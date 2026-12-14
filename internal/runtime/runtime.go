@@ -12,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -107,6 +108,12 @@ func (r *Runtime) GPUOffload() (device string, layers int) {
 }
 
 func (r *Runtime) Capabilities() Capabilities { return r.ep.caps }
+
+// Metrics includes native and HTTP calls to this endpoint.
+func (r *Runtime) Metrics() observe.Metrics { return r.ep.observations.Snapshot() }
+
+// ModelInfo returns the descriptor already read during loading.
+func (r *Runtime) ModelInfo() model.Info { return r.ep.spec.Info }
 
 func (r *Runtime) Status() Status { return r.ep.status() }
 

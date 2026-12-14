@@ -17,6 +17,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -154,6 +155,8 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	ids = ids[cached:]
 	sampler := decoder.NewSampler(params)
 	generated := make([]int, 0, limit)
+	trace := observe.From(ctx)
+	trace.StartPrefill(len(ids))
 	for len(generated) < limit {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -190,6 +193,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		}
 		if err != nil || len(logits) == 0 {
 			return 0, fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
+		}
+		if len(generated) == 0 {
+			trace.FirstLogits()
 		}
 		if params.LogitProcessor != nil {
 			params.LogitProcessor(generated, logits)

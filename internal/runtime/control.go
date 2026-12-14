@@ -11,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -194,16 +195,33 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 // run is the sole admission point. Validate before reserving a slot or
 // evicting another session. A failed or canceled generation invalidates KV.
 func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
+	ctx, trace := observe.Start(ctx)
+	defer func() {
+		outcome := "ok"
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			outcome = "canceled"
+		case errors.Is(err, scheduler.ErrBusy):
+			outcome = "busy"
+		case err != nil:
+			outcome = "error"
+		}
+		sample := trace.Finish(outcome, result.CachedTokens, result.CacheWriteTokens)
+		sample.Model, sample.Backend = e.spec.ID, e.backend
+		e.observations.Record(ctx, sample)
+	}()
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
 	}
 	if err := e.check(msgs, opt, emit != nil, s.Key != ""); err != nil {
 		return contracts.Result{}, err
 	}
+	trace.Queue()
 	if err := e.admission.Acquire(ctx); err != nil {
 		return contracts.Result{}, err
 	}
 	defer e.admission.Release()
+	trace.Admit()
 	keep := false
 
 	var pool *cache.Pool
@@ -246,22 +264,23 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
 
 type endpoint struct {
-	metalPlan  metal.Plan
-	spec       model.Spec
-	prefixes   *cache.Pool
-	batchStats func() *scheduler.BatchStats
-	account    *memory.Account
-	caps       Capabilities
-	policy     Policy
-	gpuDevice  string
-	gpuLayers  int
-	backend    string
-	resident   bool
-	quant      string
-	sessions   *cache.Pool
-	generate   chatFunc
-	admission  *scheduler.Admission
-	batch      bool
-	window     int
-	close      func() error
+	observations observe.Recorder
+	metalPlan    metal.Plan
+	spec         model.Spec
+	prefixes     *cache.Pool
+	batchStats   func() *scheduler.BatchStats
+	account      *memory.Account
+	caps         Capabilities
+	policy       Policy
+	gpuDevice    string
+	gpuLayers    int
+	backend      string
+	resident     bool
+	quant        string
+	sessions     *cache.Pool
+	generate     chatFunc
+	admission    *scheduler.Admission
+	batch        bool
+	window       int
+	close        func() error
 }

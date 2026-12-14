@@ -63,7 +63,21 @@ func run() error {
 	flag.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
 	flag.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
 	flag.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
+	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
+	tokens := flag.Int("bench-tokens", 32, "maximum output tokens per benchmark request")
+	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
+	observe := flag.Bool("observe", false, "log request timings and token counts to stderr")
 	flag.Parse()
+	explicit := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if explicit["bench"] {
+		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *list || *checkLib || *listGPUs {
+			return errors.New("-bench requires 1..10000 rounds, 1..8192 tokens and a single GGUF")
+		}
+		if *paired {
+			opts.PrefixSlots = 1
+		}
+	}
 	if *inspect {
 		if *weights == "" || *dir != "" {
 			return errors.New("-inspect requires a single -model")
@@ -145,16 +159,8 @@ func run() error {
 		return errors.New("GPU layer controls require -lib")
 	}
 	if *budget != 0 || *contextCost != 0 {
-		if opts.GPULayers == infer.AutoMetal {
-			explicit := false
-			flag.Visit(func(f *flag.Flag) {
-				if f.Name == "gpu-layers" {
-					explicit = true
-				}
-			})
-			if !explicit {
-				opts.GPULayers = -1
-			}
+		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
+			opts.GPULayers = -1
 		}
 		if opts.GPULayers == 0 {
 			return errors.New("VRAM budget requires -gpu-layers")
@@ -191,11 +197,16 @@ func run() error {
 		if *pinned {
 			open = infer.OpenPinned
 		}
+		started := time.Now()
 		m, err := open(*weights, opts)
+		elapsed := time.Since(started)
 		if err != nil {
 			return err
 		}
 		defer m.Close()
+		if *rounds > 0 {
+			return benchmark(os.Stdout, m, elapsed, *rounds, *tokens, *timeout)
+		}
 		id = m.ID()
 		if p, ok := m.MetalPlan(); ok {
 			log.Printf("Metal plan device=%s layers=%d blocks=%d unified=%d MiB working_set=%d MiB KV=%d MiB/sequence sequences=%d", m.Status().GPUDevice, p.Layers, p.Blocks, p.Host, p.GPU, p.KV, p.Sequences)
@@ -215,6 +226,9 @@ func run() error {
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), *timeout)
 		defer cancel()
+		if *observe {
+			ctx = infer.WithObserver(ctx, func(s infer.Sample) { b, _ := json.Marshal(s); log.Printf("inference %s", b) })
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 	if key, ok := os.LookupEnv("TINGLY_INFER_API_KEY"); ok {

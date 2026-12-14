@@ -44,12 +44,21 @@ func TestUnpinnedSmol(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	warm, err := r.Chat(t.Context(), msgs, opt, func(s string) error { out.WriteString(s); return nil })
+	var sample infer.Sample
+	ctx := infer.WithObserver(t.Context(), func(s infer.Sample) { sample = s })
+	warm, err := r.Chat(ctx, msgs, opt, func(s string) error { out.WriteString(s); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cold.CachedTokens != 0 || warm.CachedTokens <= 0 || cold.Text == "" || out.String() != cold.Text || warm.Text != cold.Text {
 		t.Fatal(cold, warm, out.String())
+	}
+	if sample.Model != m.ID || sample.Outcome != "ok" || sample.Prompt != warm.PromptTokens || sample.Output != warm.CompletionTokens || sample.Written != warm.CacheWriteTokens || sample.Cached != warm.CachedTokens || sample.Prefill <= 0 || sample.PrefillRate <= 0 || sample.TTFT < sample.Prefill || sample.Visible < sample.TTFT || sample.Total < sample.Visible {
+		t.Fatal(sample)
+	}
+	totals := r.Metrics()
+	if totals.Requests != 2 || totals.FirstTokens != 2 || totals.Cached != uint64(warm.CachedTokens) || totals.Written != uint64(cold.CacheWriteTokens+warm.CacheWriteTokens) {
+		t.Fatal(totals)
 	}
 	t.Log(m.ID, warm.CachedTokens, warm.Text)
 }

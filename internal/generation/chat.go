@@ -11,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -89,11 +90,13 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	session := contracts.Session(opt, ids)
 	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
+	trace := observe.From(ctx)
 	var text strings.Builder
 	write := func(piece string) error {
 		if piece == "" {
 			return nil
 		}
+		trace.Text()
 		piece = strings.ToValidUTF8(piece, "�")
 		text.WriteString(piece)
 		if emit != nil {
@@ -117,7 +120,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 		return reply.push(piece)
 	}
+	trace.Begin(len(ids))
 	cached, err := m.Decode(ctx, ids, opt.MaxTokens, session, params, func(id int) error {
+		trace.Token()
 		if result.CompletionTokens == 0 {
 			if err := contracts.Start(opt); err != nil {
 				return err

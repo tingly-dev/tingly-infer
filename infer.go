@@ -4,6 +4,7 @@
 package infer
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
@@ -13,6 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -135,4 +137,14 @@ func OpenPinned(path string, opts CPUOptions) (*Runtime, error) {
 // OpenPinnedDirectory applies the built-in digest check on every reload.
 func OpenPinnedDirectory(path string, opts CPUOptions) (*Directory, error) {
 	return runtime.OpenPinnedDirectory(path, opts)
+}
+
+// Sample contains request timings in milliseconds and actual token counts.
+type Sample = observe.Sample
+type Metrics = observe.Metrics
+
+// WithObserver runs f once when an endpoint request finishes, after cache
+// accounting. The callback runs synchronously and must not close the runtime.
+func WithObserver(ctx context.Context, f func(Sample)) context.Context {
+	return observe.WithObserver(ctx, f)
 }

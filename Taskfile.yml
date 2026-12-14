@@ -48,6 +48,18 @@ tasks:
       - task: build
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" {{.CLI_ARGS}}'
 
+  bench:
+    desc: Measure local inference and prefix reuse as JSONL, without a listener
+    vars: *platform
+    preconditions: *native
+    env:
+      INFER_MODEL: '{{.MODEL}}'
+      INFER_LIB: '{{.LIB}}'
+      INFER_ROUNDS: '{{.ROUNDS | default "3"}}'
+    cmds:
+      - task: build
+      - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" {{.CLI_ARGS}}'
+
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights
     env:
