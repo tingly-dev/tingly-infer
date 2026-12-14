@@ -26,6 +26,8 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 |---|---|---|---|---|---|
 | TB 终端会话映射 | 可信租户、用户、会话标识隔离 KV 句柄与前缀缓存 | 已完成 | [#1](https://github.com/tingly-dev/tingly-infer/pull/1) | 同一提供商下不同终端用户无法共享句柄或前缀，见[终端会话映射](prefix.md#终端会话映射) | 无 |
 | 纯 Go 路径调研（收窄） | 只记录纯 Go 覆盖范围与缺口，不写逐架构代码；同时记录不采用 MLX | 已完成 | [#2](https://github.com/tingly-dev/tingly-infer/pull/2) | 结论写入[纯 Go 路径的定位](execution.md#纯-go-路径的定位)与[不采用 MLX 后端](execution.md#不采用-mlx-后端) | 无 |
+| Qwen2.5 Q4_K_M 开放 GoInfer | 解除固定摘要沿用的 llama.cpp 限制，不新增执行代码 | 已完成 | [#4](https://github.com/tingly-dev/tingly-infer/pull/4) | 无动态库时 TestGoInferQwenQ4 严格模式加载并回答 Paris，有库时仍优先 llama.cpp | 无 |
+| GoInfer 预分词上游问题 | smollm 预分词缺失；Sequence[Digits, ByteLevel] 被静默按 cl100k 切分。已起草 issue，未提交 | 已提议 | — | 用户批准后向上游提交；上游修复后 SmolLM2 可在[适配规则](models.md#适配规则)下评估开放 GoInfer | 用户批准对外发布 |
 | 批处理优先级与逐序列取消 | 批内逐序列取消、准入优先级、CPU 混合长短请求测量 | 进行中 | tp/add-batch-priority-and-per-seque-34efa7 | 混合长短请求比较首段延迟与吞吐；取消一条不影响其他序列输出，槽位回收 | 可控单步执行；CPU 即可测量 |
 | 自动选卡与多副本调度 | 自动 GPU 放置、带会话亲和的副本路由、开放 llama.cpp row split 模式 | 已提议 | — | 自动放置结果可复现；同一会话路由到持有其 KV 的副本；row split 可配置并有测试 | 设备分配量与空闲量；实测需多卡 |
 | 分层 KV 卸载 | 被淘汰的前缀或会话 KV 存入内存（可选磁盘），命中时恢复 | 已提议 | — | 淘汰后再次命中能恢复且输出与未淘汰一致；恢复耗时低于重新预填充 | 后端支持状态导出与导入 |
