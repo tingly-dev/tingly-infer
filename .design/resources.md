@@ -80,7 +80,7 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 - 调度器每步先放清理和生成 token，预算至少等于并行路数，生成不会被预填充饿死。同级预填充较短的先取完，其余平分剩余预算。不同优先级之间是严格优先，持续的高优先级输入会推迟低优先级预填充，但路数不超过 4，每路的输入有限。
 - 每步开始前检查各提交的 context。已取消的提交直接返回，序列在 Release 时清除，其他序列的 KV 和位置不受影响。
 
-**代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。GoInfer CPU 批解码由上游控制，只有准入优先级生效。取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。
+**代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。GoInfer CPU 批解码由上游控制，只有准入优先级生效。取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。准入没有老化机制，持续的高优先级请求会让低优先级请求超时或被挤出，调用方须限制可以提高优先级的来源。
 
 **验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 检查高优先级短请求在长预填充期间一步内得到首个 logits，TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、步边界丢弃和槽位复用。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
 

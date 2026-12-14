@@ -70,6 +70,11 @@ func TestPolicyBeforeAdmission(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m","max_tokens":1,"priority":5}`)))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "priority") {
+		t.Fatal("HTTP clients must not set priority", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
 	var out struct{ Models map[string]Status }
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || !reflect.DeepEqual(out.Models["m"], r.Status()) || !r.Capabilities().Tools || r.Status().Active != 1 || r.Status().Admission.Rejected != 1 {

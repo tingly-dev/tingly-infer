@@ -31,8 +31,8 @@ type ChatOptions struct {
 	Temperature, TopP float64
 	Seed              int64
 	// Priority orders admission and llama batch steps; higher runs first and
-	// zero is normal. Only trusted callers should set it: the HTTP server
-	// rejects it in request bodies.
+	// zero is normal. Only trusted callers should set it: the HTTP request
+	// schema has no priority field and rejects unknown fields.
 	Priority int `json:"-"`
 }
 
