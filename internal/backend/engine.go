@@ -10,11 +10,11 @@ import (
 // Config carries only the resolved execution settings. Queue, policy and
 // cache lifetimes stay with the runtime.
 type Config struct {
-	GPUWeightMiB                       uint64 // partial offload estimate, zero charges the entire file
-	Backend, Quant, Library, GPUDevice string
-	GPULayers, Parallel, Context       int
-	Batch, PrefixCache                 bool
-	VRAM                               *memory.VRAMBudget
+	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
+	Backend, Quant, Library, GPUDevice, GPUSplit string
+	GPULayers, Parallel, Context                 int
+	Batch, PrefixCache                           bool
+	VRAM                                         *memory.VRAMBudget
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and

@@ -32,3 +32,25 @@ func TestGPUSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestLayers(t *testing.T) {
+	for _, bad := range [][2]string{{"A", "1"}, {"A,A", ""}, {"A,", ""}, {"A,B", "1"}, {"A,B", "NaN,1"}, {"A,B", "1,0"}, {"A,B", "-1,1"}, {"A,B", "1,Inf"}} {
+		if _, err := LayerRatios(bad[0], bad[1], -1); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	split, err := LayerRatios("B,A", "3,2", -1)
+	if err != nil || split[1] != 2 {
+		t.Fatal(split, err)
+	}
+	p := llama.ModelParams{}
+	group := []LlamaGPU{{handle: 12}, {handle: 11}}
+	list, err := configureGroup(&p, group, -1, split)
+	if err != nil || p.SplitMode != llama.SplitModeLayer || p.TensorSplit != &split[0] || len(list) != 3 || list[0] != 12 || list[1] != 11 || list[2] != 0 {
+		t.Fatal(p, list, err)
+	}
+	group[1].Backend = "other"
+	if _, err := configureGroup(&p, group, 2, split); err == nil {
+		t.Fatal("mixed backends")
+	}
+}

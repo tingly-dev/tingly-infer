@@ -8,11 +8,11 @@
 
 适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13171 CPU 已验证 Qwen2.5。
 
-## 单设备显存预算
+## 按设备预留显存
 
 显式开启 llama GPU 卸载时，可配 -vram-mib 8192 -vram-context-mib 512。两项必须成对设置，示例值需要按模型、窗口和设备实测校准。TB 使用 TINGLY_INFER_VRAM_MIB 和 TINGLY_INFER_VRAM_CONTEXT_MIB。[Metal 自动规划](metal.md)另有默认预算，其他配置默认不限制。Go 调用方通过 NewVRAMBudget 创建账本，给多个 Open 传同一个 CPUOptions.VRAM 指针可共享限额。目录及其热更新自动共享。独立账本和其他进程只能通过设备空闲量间接感知。
 
-[账本](../internal/memory/vram.go) 按设备名串行准入，每次取剩余额度和设备空闲 MiB 的较小值，空闲未知按零处理。权重按整个 GGUF 大小向上取整，部分卸载也不打折。加载时检查至少一个上下文的余量。创建 context 时按配置估值扣费，空闲会话继续计费。释放 native 对象后归还，失败路径同样归还。超限返回 ErrBusy，目录重载失败保留原快照，不驱逐在途请求。Runtime.Status 和 /healthz 的 vram 中 reserved_mib 是该设备共享账本的预留总额，不代表实际分配量。
+[账本](../internal/memory/vram.go) 在同一把锁下对设备组逐卡检查，全部满足才一次扣费，每次取剩余额度和设备空闲 MiB 的较小值，空闲未知按零处理。手动卸载时以完整 GGUF 大小按分层比例分配，每卡向上取整到 MiB，部分卸载也不打折。加载时检查至少一个上下文的余量。创建 context 时按配置估值扣费，空闲会话继续计费。释放 native 对象后归还，失败路径同样归还。超限返回 ErrBusy，目录重载失败保留原快照，不驱逐在途请求。Runtime.Status 和 /healthz 的 vram 中 reserved_mib 是所选设备的共享预留合计，reserved_by_device_mib 给出逐卡数值，不代表实际分配量。
 
 这是准入估算，不能限制驱动分配。外部并行分配、统一内存、GGML 临时工作区都可能造成差异。TestVRAMBudget 用模拟设备覆盖并发争用、释放与空闲量不足，实卡峰值待测。
 
@@ -63,3 +63,9 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 **影响**　显式会话保留独立上下文。调度需要处理序列取消、慢回调和容量限制，批处理收益取决于负载。
 
 **验证**　混合长短请求，取消其中一条，核对其他序列输出及槽位回收。单请求串行评测不能用来验证批吞吐。
+
+## 多卡分层的取舍
+
+优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。
+
+按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等。双卡推理、峰值与吞吐仍需实机验收。

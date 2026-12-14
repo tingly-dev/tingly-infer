@@ -14,8 +14,9 @@ func TestVRAMBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	free := uint64(2048)
-	a := &Account{b, "0", func() uint64 { return free << 20 }, nil}
-	other := &Account{b, "1", a.freeBytes, nil}
+	read := func() uint64 { return free << 20 }
+	a := &Account{budget: b, devices: []DeviceCharge{{Name: "0", FreeBytes: read}}}
+	other := &Account{budget: b, devices: []DeviceCharge{{Name: "1", FreeBytes: read}}}
 	if _, err := a.Reserve(900, 128); !errors.Is(err, scheduler.ErrBusy) {
 		t.Fatal(err)
 	}
@@ -82,5 +83,33 @@ func TestReclaimForContext(t *testing.T) {
 	defer next.Release()
 	if _, err := a.Contexts(1); !errors.Is(err, scheduler.ErrBusy) {
 		t.Fatal(err)
+	}
+}
+
+func TestGroupAtomic(t *testing.T) {
+	b, _ := NewVRAMBudget(100, 10)
+	free := func() uint64 { return 100 << 20 }
+	ds := []DeviceCharge{{"a", free, 40}, {"b", free, 95}}
+	if _, err := ReserveDevices(b, ds); !errors.Is(err, scheduler.ErrBusy) || b.used["a"] != 0 {
+		t.Fatal(err, b.used)
+	}
+	ds[1].WeightMiB = 90
+	w, err := ReserveDevices(b, ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := w.Account()
+	if _, err = a.Contexts(2); !errors.Is(err, scheduler.ErrBusy) || a.Status().Reserved != 130 {
+		t.Fatal(err, a.Status())
+	}
+	c, err := a.Contexts(1)
+	if err != nil || a.Status().Devices["a"] != 50 {
+		t.Fatal(err, a.Status())
+	}
+	c.Release()
+	c.Release()
+	w.Release()
+	if a.Status().Reserved != 0 {
+		t.Fatal(a.Status())
 	}
 }

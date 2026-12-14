@@ -23,17 +23,34 @@ func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {
 }
 
 type VRAMStatus struct {
-	Limit    uint64 `json:"limit_mib"`
-	Reserved uint64 `json:"reserved_mib"`
-	Context  uint64 `json:"context_mib"`
+	Devices  map[string]uint64 `json:"reserved_by_device_mib,omitempty"`
+	Limit    uint64            `json:"limit_mib"`
+	Reserved uint64            `json:"reserved_mib"`
+	Context  uint64            `json:"context_mib"`
+}
+
+type DeviceCharge struct {
+	Name      string
+	FreeBytes func() uint64
+	WeightMiB uint64
 }
 
 type Account struct {
-	budget    *VRAMBudget
-	name      string
-	freeBytes func() uint64
-	reclaim   func() bool
+	budget  *VRAMBudget
+	devices []DeviceCharge
+	reclaim func() bool
 }
+
+// Pressure identifies the device that blocked an atomic reservation.
+type Pressure struct {
+	Device              string
+	Required, Available uint64
+}
+
+func (e *Pressure) Error() string {
+	return fmt.Sprintf("%s: %s VRAM requires %d MiB, %d MiB available", scheduler.ErrBusy, e.Device, e.Required, e.Available)
+}
+func (e *Pressure) Unwrap() error { return scheduler.ErrBusy }
 
 func (a *Account) Status() *VRAMStatus {
 	if a == nil {
@@ -42,25 +59,42 @@ func (a *Account) Status() *VRAMStatus {
 	b := a.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return &VRAMStatus{Limit: b.limit, Reserved: b.used[a.name], Context: b.context}
+	s := &VRAMStatus{Limit: b.limit, Context: b.context, Devices: make(map[string]uint64)}
+	for _, d := range a.devices {
+		s.Devices[d.Name] = b.used[d.Name]
+		s.Reserved += b.used[d.Name]
+	}
+	return s
 }
 
 type Reservation struct {
 	account *Account
-	amount  uint64
+	amounts []uint64
 }
 
-// Minimum headroom is checked but not charged until actually leased.
-func (a *Account) Reserve(amount, headroom uint64) (*Reservation, error) {
+// Check all devices before charging any of them, under one ledger lock.
+func (a *Account) reserve(amounts []uint64, headroom uint64) (*Reservation, error) {
 	b := a.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	available := min(b.limit-b.used[a.name], a.freeBytes()>>20)
-	if amount > available || headroom > available-amount {
-		return nil, fmt.Errorf("%w: %s VRAM requires %d MiB plus %d MiB headroom, %d MiB available", scheduler.ErrBusy, a.name, amount, headroom, available)
+	for i, d := range a.devices {
+		available := min(b.limit-b.used[d.Name], d.FreeBytes()>>20)
+		if amounts[i] > available || headroom > available-amounts[i] {
+			return nil, &Pressure{d.Name, amounts[i] + headroom, available}
+		}
 	}
-	b.used[a.name] += amount
-	return &Reservation{a, amount}, nil
+	for i, d := range a.devices {
+		b.used[d.Name] += amounts[i]
+	}
+	return &Reservation{a, amounts}, nil
+}
+
+func (a *Account) Reserve(amount, headroom uint64) (*Reservation, error) {
+	amounts := make([]uint64, len(a.devices))
+	for i := range amounts {
+		amounts[i] = amount
+	}
+	return a.reserve(amounts, headroom)
 }
 
 func (a *Account) Contexts(n int) (*Reservation, error) {
@@ -83,16 +117,34 @@ func (r *Reservation) Release() {
 	b := r.account.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.used[r.account.name] -= r.amount
-	r.amount = 0
+	for i, n := range r.amounts {
+		b.used[r.account.devices[i].Name] -= n
+	}
+	r.amounts = nil
 }
 
 func Valid(b *VRAMBudget) bool { return b != nil && b.limit != 0 }
 
 // ReserveModel requires headroom for one context before loading weights.
 func ReserveModel(b *VRAMBudget, name string, freeBytes func() uint64, sizeBytes uint64) (*Reservation, error) {
-	a := &Account{budget: b, name: name, freeBytes: freeBytes}
-	return a.Reserve((sizeBytes+(1<<20)-1)>>20, b.context)
+	return ReserveDevices(b, []DeviceCharge{{name, freeBytes, (sizeBytes + (1 << 20) - 1) >> 20}})
+}
+
+func ReserveDevices(b *VRAMBudget, devices []DeviceCharge) (*Reservation, error) {
+	if !Valid(b) || len(devices) == 0 {
+		return nil, fmt.Errorf("missing VRAM budget or devices")
+	}
+	seen := map[string]bool{}
+	amounts := make([]uint64, len(devices))
+	for i, d := range devices {
+		if d.Name == "" || seen[d.Name] || d.FreeBytes == nil {
+			return nil, fmt.Errorf("invalid VRAM device %q", d.Name)
+		}
+		seen[d.Name] = true
+		amounts[i] = d.WeightMiB
+	}
+	a := &Account{budget: b, devices: append([]DeviceCharge(nil), devices...)}
+	return a.reserve(amounts, b.context)
 }
 
 func (r *Reservation) Account() *Account {

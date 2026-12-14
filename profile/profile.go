@@ -13,6 +13,19 @@ import (
 
 // Device selects a local device matching the requested acceleration profile.
 func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
+	if strings.Contains(name, ",") {
+		seen := map[string]bool{}
+		for _, id := range strings.Split(name, ",") {
+			if id == "" || seen[id] {
+				return "", fmt.Errorf("empty or duplicate GPU %q", id)
+			}
+			seen[id] = true
+			if _, err := Device(profile, id, devices); err != nil {
+				return "", err
+			}
+		}
+		return name, nil
+	}
 	for _, d := range devices {
 		if name != "" && name != d.Name {
 			continue

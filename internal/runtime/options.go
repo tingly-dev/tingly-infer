@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -22,7 +23,8 @@ type CPUOptions struct {
 	Policy          Policy
 	SessionTTL      time.Duration
 	GPULayers       int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
-	GPUDevice       string // exact GGML device name, empty selects first GPU
+	GPUDevice       string // comma-separated ordered device names; empty selects first GPU
+	GPUSplit        string // optional positive layer weights, e.g. "3,2"
 	Library         string // trusted llama.cpp directory for Backend="llama"
 	Backend         string
 	Quant           string // auto, w8a8, w4a8, or w4a8-head4
@@ -100,6 +102,9 @@ func (o CPUOptions) validateDevice(spec model.Spec) error {
 }
 
 func (o CPUOptions) validateOffload() error {
+	if _, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers); err != nil {
+		return err
+	}
 	if o.VRAM != nil && (o.GPULayers == 0 || !memory.Valid(o.VRAM)) {
 		return errors.New("VRAM budget requires GPU offload and a valid budget")
 	}
@@ -127,7 +132,7 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		GPUDevice: o.GPUDevice, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch,
 		PrefixCache: o.PrefixSlots > 0,
 	}

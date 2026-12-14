@@ -3,8 +3,10 @@ package llamacpp
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -56,15 +58,71 @@ func selectGPU(devices []LlamaGPU, name string) (LlamaGPU, error) {
 	return LlamaGPU{}, fmt.Errorf("no matching local llama GPU (%q), check -list-gpus and -lib", name)
 }
 
-func configureGPU(p *llama.ModelParams, device llama.GGMLBackendDevice, layers int) ([]llama.GGMLBackendDevice, error) {
-	if device == 0 {
-		return nil, errors.New("missing llama GPU handle")
+// LayerRatios returns relative weights in device order, defaulting to equal shares.
+func LayerRatios(names, ratios string, layers int) ([]float32, error) {
+	ids := strings.Split(names, ",")
+	if len(ids) == 1 {
+		if ratios != "" {
+			return nil, errors.New("gpu-split requires multiple devices")
+		}
+		return []float32{1}, nil
 	}
-	list := []llama.GGMLBackendDevice{device, 0}
+	if layers == 0 || layers < -1 {
+		return nil, errors.New("multiple devices require explicit GPU offload")
+	}
+	parts := strings.Split(ratios, ",")
+	if ratios != "" && len(parts) != len(ids) {
+		return nil, errors.New("one split weight required per device")
+	}
+	seen := map[string]bool{}
+	weights := make([]float32, len(ids))
+	var sum float32
+	for i, id := range ids {
+		if id == "" || strings.TrimSpace(id) != id || seen[id] {
+			return nil, fmt.Errorf("empty, invalid or duplicate device %q", id)
+		}
+		seen[id] = true
+		weights[i] = 1
+		if ratios != "" {
+			n, err := strconv.ParseFloat(parts[i], 32)
+			if err != nil || !(n > 0) || math.IsInf(n, 0) {
+				return nil, fmt.Errorf("invalid split weight %q", parts[i])
+			}
+			weights[i] = float32(n)
+		}
+		next := sum + weights[i]
+		if next == sum || math.IsInf(float64(next), 0) {
+			return nil, errors.New("split weights out of range")
+		}
+		sum = next
+	}
+	return weights, nil
+}
+
+func configureGPU(p *llama.ModelParams, device llama.GGMLBackendDevice, layers int) ([]llama.GGMLBackendDevice, error) {
+	return configureGroup(p, []LlamaGPU{{handle: device}}, layers, nil)
+}
+
+func configureGroup(p *llama.ModelParams, group []LlamaGPU, layers int, ratios []float32) ([]llama.GGMLBackendDevice, error) {
+	list := make([]llama.GGMLBackendDevice, len(group)+1)
+	for i, d := range group {
+		if d.handle == 0 || d.Backend != group[0].Backend {
+			return nil, errors.New("expected local GPU handles from one backend")
+		}
+		list[i] = d.handle
+	}
 	if err := p.SetDevices(list); err != nil {
 		return nil, err
 	}
 	p.SplitMode = llama.SplitModeNone
+	p.TensorSplit = nil
+	if len(group) > 1 {
+		if len(ratios) < len(group) {
+			return nil, errors.New("missing device weights")
+		}
+		p.SplitMode = llama.SplitModeLayer
+		p.TensorSplit = &ratios[0]
+	}
 	p.MainGpu = 0 // index within the selected, NULL-terminated list
 	p.NGpuLayers = int32(layers)
 	if layers == -1 {
@@ -84,11 +142,31 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 	if err != nil {
 		return 0, "", nil, err
 	}
-	gpu, err := selectGPU(devices, o.GPUDevice)
+	ratios, err := LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
 	if err != nil {
 		return 0, "", nil, err
 	}
-	list, err := configureGPU(&p, gpu.handle, o.GPULayers)
+	names := strings.Split(o.GPUDevice, ",")
+	group := make([]LlamaGPU, len(names))
+	for i, name := range names {
+		group[i], err = selectGPU(devices, name)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		names[i] = group[i].Name
+	}
+	label := strings.Join(names, ",")
+	if len(group) > 1 {
+		// llama_model_params.tensor_split is sized to llama_max_devices().
+		n := llama.MaxDevices()
+		if n < uint64(len(group)) || n > 65536 {
+			return 0, "", nil, fmt.Errorf("invalid device count for llama maximum %d", n)
+		}
+		split := make([]float32, n)
+		copy(split, ratios)
+		ratios = split
+	}
+	list, err := configureGroup(&p, group, o.GPULayers, ratios)
 	if err != nil {
 		return 0, "", nil, err
 	}
@@ -102,7 +180,15 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 		if o.GPUWeightMiB > 0 {
 			size = o.GPUWeightMiB << 20
 		}
-		weights, err = memory.ReserveModel(o.VRAM, gpu.Name, func() uint64 { free, _ := llama.GGMLBackendDeviceMemory(gpu.handle); return free }, size)
+		var total float64
+		for _, r := range ratios {
+			total += float64(r)
+		}
+		charges := make([]memory.DeviceCharge, len(group))
+		for i, gpu := range group {
+			charges[i] = memory.DeviceCharge{Name: gpu.Name, WeightMiB: uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20))), FreeBytes: func() uint64 { free, _ := llama.GGMLBackendDeviceMemory(gpu.handle); return free }}
+		}
+		weights, err = memory.ReserveDevices(o.VRAM, charges)
 		if err != nil {
 			return 0, "", nil, err
 		}
@@ -110,11 +196,14 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 	// SetDevices stores a uintptr, so retain the backing array across the FFI call.
 	var pin runtime.Pinner
 	pin.Pin(&list[0])
+	if p.TensorSplit != nil {
+		pin.Pin(p.TensorSplit)
+	}
 	defer pin.Unpin()
 	model, err := llama.ModelLoadFromFile(path, p)
 	if err != nil {
 		weights.Release()
-		return 0, "", nil, fmt.Errorf("load on %s: %w", gpu.Name, err)
+		return 0, "", nil, fmt.Errorf("load on %s: %w", label, err)
 	}
-	return model, gpu.Name, weights, nil
+	return model, label, weights, nil
 }

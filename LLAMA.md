@@ -125,3 +125,15 @@ CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' ./internal/run
 TB 原生模式可直接沿用上述四个 TINGLY_INFER 环境变量，按 [原生接入](NATIVE.md) 注册并启动，无需启动独立进程。
 Apple Silicon 使用统一内存，设备枚举显示的内存值不能视为独占显存。验证时检查 llama.cpp 的 Metal 初始化、实际卸载层数和活动监视器的 GPU 历史记录。
 当前已用 CGO_ENABLED=0 交叉编译 darwin/arm64 的 Infer 命令与测试程序，Metal 真机推理待验证。
+
+## 多卡分层
+
+先用 `task llama:check TARGET=linux:cuda` 确认本地设备名。以下示例按 3 比 2 请求分层，运行库需包含对应 GPU 后端。
+
+```sh
+task start TARGET=linux:cuda MODEL=/models/chat.gguf -- \
+  -gpu-device CUDA0,CUDA1 -gpu-split 3,2 -gpu-layers -1 \
+  -vram-mib 16000 -vram-context-mib 1024
+```
+
+Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, GPUDevice:"CUDA0,CUDA1", GPUSplit:"3,2", GPULayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。
