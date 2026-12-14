@@ -156,3 +156,14 @@ type Metrics = observe.Metrics
 func WithObserver(ctx context.Context, f func(Sample)) context.Context {
 	return observe.WithObserver(ctx, f)
 }
+
+// Manager shares on-demand model instances between Chat and HTTP.
+type Manager = runtime.Manager
+type ModelConfig = runtime.ModelConfig
+type ManagedStatus = runtime.ManagedStatus
+
+// NewManager verifies the catalog and opens only models marked Preload.
+// A zero maxLoaded disables the model count limit.
+func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
+	return runtime.NewManager(configs, maxLoaded)
+}

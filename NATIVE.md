@@ -95,3 +95,22 @@ cfg="$(mktemp -d)"
 ```sh
 (TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .)
 ```
+
+## 按模型 ID 冷启动
+
+Go 调用方可以持有一个长生命周期的 Manager。以下示例中的 lib 指向可信运行库目录，ctx 是请求上下文。
+
+```go
+m, err := infer.NewManager([]infer.ModelConfig{
+    {ID: "chat", Path: ".local/qwen.gguf", KeepAlive: 5*time.Minute,
+        Options: infer.CPUOptions{Library: lib}},
+}, 1)
+if err != nil { return err }
+defer m.Close()
+_, err = m.Chat(ctx, "chat", []infer.Message{
+    {Role: "user", Content: "你好"},
+}, infer.ChatOptions{MaxTokens: 64}, nil)
+return err
+```
+
+将初始化和 Close 放到服务生命周期，在每个请求中调用 Chat。Status 返回清单状态，Unload 可主动释放空闲模型。多卡预算通过相同的 VRAMBudget 指针在多个 ModelConfig.Options 之间共享。当前 TB 实验分支仍按原 Runtime 入口接入，使用 Manager 需要调用方显式采用这个 API。参见[清单和空闲策略](GUIDE.md#按需加载与空闲卸载)。

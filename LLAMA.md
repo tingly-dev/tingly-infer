@@ -76,9 +76,9 @@ export TINGLY_INFER_GPU_LAYERS=-1
 export TINGLY_INFER_GPU_DEVICE=CUDA0
 ```
 
-选择单个独显或集成 GPU，禁用跨卡拆分，开启 KQV 和算子卸载。默认单并发。支持多序列的模型可用 -batch -parallel 2 启用动态批处理。
+默认选择单个独显或集成 GPU，显式指定多个设备时启用分层，开启 KQV 和算子卸载。默认单并发。支持多序列的模型可用 -batch -parallel 2 启用动态批处理。
 找不到设备或模型加载失败时返回错误，不重试 CPU。单个目录内各模型独立分配资源，显存不足时优先减少层数、上下文或加载的模型数量。
-CPU 模式需同时取消设备和层数设置。不会修改 GoInfer 的 cuda、metal 路径。
+CPU 模式需同时取消设备、比例和层数设置。不会修改 GoInfer 的 cuda、metal 路径。
 
 ### 复验与边界
 
@@ -137,3 +137,11 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- \
 ```
 
 Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, GPUDevice:"CUDA0,CUDA1", GPUSplit:"3,2", GPULayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。
+
+在有双卡的目标主机上，可用真实 Qwen2.5 Q8_0 验收。检查日志中每张卡的模型缓冲区和 KV 分配，并对照驱动报告确认分层。测试检查设备选择与生成结果，实际分布需要另行核实。
+
+```sh
+YZMA_LIB="$PWD/lib/b13171/linux-amd64-cuda" TINGLY_QWEN="$PWD/.local/qwen.gguf" \
+  TINGLY_INFER_GPU_DEVICE=CUDA0,CUDA1 TINGLY_INFER_GPU_SPLIT=3,2 \
+  CGO_ENABLED=0 go test -v -count=1 -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
+```

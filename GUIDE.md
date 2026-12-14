@@ -514,3 +514,63 @@ tingly-box rule add --scenario openai --request-model local-chat --provider ting
 `CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingForcedTool$' -v ./internal/runtime`。
 在本机仅验证了原生通道的单工具 required 调用，含加载约 507 秒。
 auto 实测触发 3 分钟请求期限。暂不建议在默认网关时限下使用 Inkling 工具调用。
+
+## 按需加载与空闲卸载
+
+只运行一份模型时，在现有启动命令后追加参数即可。以下示例首次请求加载，空闲五分钟后卸载。去掉 `-lazy` 会在启动时预热。
+
+```sh
+task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
+```
+
+多模型使用 JSON 数组。将下列内容保存为仓库根目录的 `.local/models.json`。相对路径以清单所在目录为准，先按[示例](script/example/README.md)准备权重和库。
+
+```json
+[
+  {"id":"qwen","path":"qwen.gguf","preload":true,"keep_alive":"10m"},
+  {"id":"hy","path":"hy-mt.gguf","keep_alive":"2m"}
+]
+```
+
+```sh
+task serve MODELS=.local/models.json -- -max-loaded 1
+```
+
+在另一个终端检查已注册模型并发起翻译。这里上限为一份模型，访问 hy 会先卸载空闲的 qwen。如果 qwen 正在生成则返回 HTTP 429。
+
+```sh
+curl -fsS http://127.0.0.1:18191/healthz
+curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"hy","messages":[{"role":"user","content":"将以下文本翻译为中文，只输出结果：The weather is nice today."}],"max_tokens":64,"stream":true}'
+```
+
+| 参数 | 语义 |
+|---|---|
+| id | 对外名称，省略时使用 GGUF 对应 ID |
+| preload | 启动时加载，默认 false |
+| keep_alive | 空闲时长，例如 30s、5m。省略或 0 不定时卸载，仍可被 LRU 淘汰 |
+| persistent | 保护已加载实例免于自动淘汰，不能搭配正的 keep_alive。始终常驻还需 preload |
+| gpu_device、gpu_split、gpu_layers | 覆盖全局设备、比例和卸载层数。gpu_layers 为 0 时使用 CPU |
+| -max-loaded | 启动参数，限制同时加载的模型数量，默认 0 不限 |
+
+### 双卡配置示例
+
+假设两卡名称为 CUDA0 和 CUDA1。把下列清单保存为 `.local/gpu-models.json`，替换文件名和设备名。两份小模型分别使用一张卡，大模型按 3 比 2 分层。以下数值仅作演示。
+
+```json
+[
+  {"id":"qwen","path":"qwen.gguf","gpu_device":"CUDA0","keep_alive":"5m"},
+  {"id":"hy","path":"hy-mt.gguf","gpu_device":"CUDA1","keep_alive":"2m"},
+  {"id":"large","path":"large.gguf","gpu_device":"CUDA0,CUDA1","gpu_split":"3,2","keep_alive":"15m"}
+]
+```
+
+```sh
+task llama:fetch TARGET=linux:cuda
+task llama:check TARGET=linux:cuda
+task serve TARGET=linux:cuda MODELS=.local/gpu-models.json -- \
+  -max-loaded 2 -vram-mib 16000 -vram-context-mib 1024 -timeout 10m
+```
+
+同一进程共用一套 llama.cpp 库。预算对每张卡分别生效。查询 /healthz 的 runtime.vram.reserved_by_device_mib 查看预留。详见[多卡分层](LLAMA.md#多卡分层)和[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。清单为静态配置，修改后重启。需要目录热重载时继续用 -model-dir。

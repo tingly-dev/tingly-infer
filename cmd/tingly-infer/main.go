@@ -29,6 +29,10 @@ func main() {
 func run() error {
 	weights := flag.String("model", "", "path to checkpoint (default stories260K.bin)")
 	dir := flag.String("model-dir", "", "trusted directory of GGUF models")
+	catalog := flag.String("models", "", "trusted JSON array of managed model configurations")
+	lazy := flag.Bool("lazy", false, "load a single GGUF on first request")
+	keep := flag.Duration("keep-alive", 0, "unload a single GGUF after idle time, e.g. 5m")
+	maxLoaded := flag.Int("max-loaded", 0, "maximum loaded models for -models, 0 unlimited")
 	tokenizer := flag.String("tokenizer", "tok512.bin", "path to stories260K tokenizer")
 	var defaultLib string
 	var defaultLayers int
@@ -77,6 +81,19 @@ func run() error {
 	flag.Parse()
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	managed := *catalog != "" || *lazy || *keep != 0
+	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
+		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
+	}
+	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || *checkLib || *listGPUs || *list) {
+		return errors.New("managed models require serving mode without -model-dir")
+	}
+	if *catalog != "" && (*weights != "" || *lazy || *keep != 0) {
+		return errors.New("use per-entry lifecycle settings with -models, without -model")
+	}
+	if managed && *catalog == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") {
+		return errors.New("-lazy and -keep-alive require a GGUF -model")
+	}
 	if explicit["bench-suite"] {
 		if *suite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench-cache"] || explicit["bench-tokens"] {
 			return errors.New("-bench-suite requires a manifest without single-model or inspection flags")
@@ -159,7 +176,7 @@ func run() error {
 		opts.Backend = "llama"
 		opts.Library = *lib
 	}
-	if deviceProfile != "cpu" && opts.GPULayers != 0 {
+	if *catalog == "" && deviceProfile != "cpu" && opts.GPULayers != 0 {
 		if *lib == "" {
 			return fmt.Errorf("%s profile requires -lib or YZMA_LIB with compatible llama.cpp libraries", deviceProfile)
 		}
@@ -191,13 +208,29 @@ func run() error {
 	if *suite != "" {
 		return bench.Run(os.Stdout, *suite, *host, opts, *pinned, *rounds, *timeout)
 	}
-	if *weights == "" {
+	if !managed && *weights == "" {
 		*weights = "stories260K.bin"
 	}
-	if *dir == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") && (opts.Backend != "cpu" || opts.Quant != "auto") {
+	if !managed && *dir == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") && (opts.Backend != "cpu" || opts.Quant != "auto") {
 		return errors.New("selected backend or quantization requires GGUF")
 	}
-	if *dir != "" {
+	if managed {
+		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned}}
+		if *catalog != "" {
+			var err error
+			configs, err = readModels(*catalog, opts, *pinned)
+			if err != nil {
+				return err
+			}
+		}
+		m, err := infer.NewManager(configs, *maxLoaded)
+		if err != nil {
+			return err
+		}
+		defer m.Close()
+		id = strings.Join(m.IDs(), ", ")
+		server.Handler = m
+	} else if *dir != "" {
 		openDir := infer.OpenDirectoryWithOptions
 		if *pinned {
 			openDir = infer.OpenPinnedDirectory

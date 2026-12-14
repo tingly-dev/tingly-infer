@@ -48,6 +48,19 @@ tasks:
       - task: build
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" {{.CLI_ARGS}}'
 
+  serve:
+    desc: Serve a managed model catalog with optional -- -max-loaded N
+    vars: *platform
+    preconditions: *native
+    requires:
+      vars: [MODELS]
+    env:
+      INFER_MODELS: '{{.MODELS}}'
+      INFER_LIB: '{{.LIB}}'
+    cmds:
+      - task: build
+      - '"{{.BIN}}" -models "$INFER_MODELS" -lib "$INFER_LIB" {{.CLI_ARGS}}'
+
   bench:
     desc: Measure local inference and prefix reuse as JSONL, without a listener
     vars: *platform

@@ -17,7 +17,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 - GoInfer CPU 默认 W8A8。W4A8 降低投影权重占用，w4a8-head4 继续压缩输出相关权重。Inkling 使用原始专家量化和 W4A8，要求 inkling2 模板。文件的 GGUF 量化名与加载后的执行布局要分开看。
 - GoInfer 的 CUDA 与 Metal 使用可选构建标签注册。显式 GPU 模式检查编译支持、实际后端、驻留状态与窗口容量。生成期间遇到 resident declined 也返回错误。见 [backend.go](../internal/device/device.go)。
 - llama.cpp 使用 GGUF 原始权重布局，拒绝 GoInfer 重量化参数。同一进程固定一个可信库目录。函数表在进程内存续，模型由 ModelFree 释放，上下文由 Free 释放。原生库存在 ABI 和进程级崩溃风险。
-- [GPU 选择与卸载](../internal/backend/llamacpp/gpu.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将单个设备传给 GGML，固定设备列表的内存到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。
+- [GPU 选择与卸载](../internal/backend/llamacpp/gpu.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。
 
 ## 构建和验收
 

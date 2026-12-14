@@ -282,3 +282,9 @@ Linux amd64 CPU，Go 1.27，llama.cpp b13171。独立模块无 CGO 构建、单�
 `2a85ffa` 引入[模板发现与渲染](.design/templates.md)，`a8e75a4` 增加[混元翻译示例](script/example/README.md)和双向翻译用例。显式覆盖模板也保留 Inkling 的单序列与 512 token 上限。
 
 Linux amd64 CPU，llama.cpp b13171，腾讯 HY-MT1.5 1.8B Q4_K_M，窗口 512。英译中、中译英各跑一轮，均使用 GGUF 内嵌 Jinja，冷、热结果逐字一致，热请求各复用 24/25 个输入 token。TB 原生接入的 OpenAI 和 Anthropic 普通及流式请求均返回“今天天气真好。”，缓存用量测试通过。以上是接入验证，未评估翻译质量和 GPU 性能。
+
+## 2026-12-14 · 多卡分层与模型管理
+
+[多卡分层](.design/resources.md#多卡分层的取舍)和[按需加载](.design/lifecycle.md#按需加载与空闲卸载)在独立服务与 Go API 中提供。Linux amd64，llama.cpp b13171 CPU，窗口 512，管理器上限 1。Qwen2.5 0.5B Q4 连续普通和流式调用共加载一次，切换到 SmolLM2 后 Qwen 卸载一次。SmolLM2 空闲 2 秒后释放，再次流式调用后累计加载两次。另以 Qwen2.5 Q8_0 验证原生 Manager.Chat 和手动释放后重新加载。
+
+全量 Go 测试、竞态检测、go vet、macOS arm64 Metal 及 Windows/Linux amd64 CUDA 构建通过。多卡参数与预算使用模拟设备验证。真实多卡放置、显存回收及性能仍待实机检查。

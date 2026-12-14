@@ -52,6 +52,7 @@ func TestLlamaGPUCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts.GPUDevice = os.Getenv("TINGLY_INFER_GPU_DEVICE")
+	opts.GPUSplit = os.Getenv("TINGLY_INFER_GPU_SPLIT")
 	if opts.GPUDevice == "" {
 		t.Log("rejection verified, no GPU inference requested")
 		return

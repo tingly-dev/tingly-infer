@@ -54,6 +54,18 @@ task start
 
 `llama:fetch` 校验已安装目录，完整时跳过。缺少安装时，优先复用本地大小与 SHA-256 均匹配的压缩包。详见[离线安装与设备选择](LLAMA.md#动态库安装)。
 
+## 按需启动与多卡推理
+
+```sh
+# 首次请求加载，空闲五分钟后释放
+task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
+
+# 已安装 CUDA 运行库的 Linux 双卡主机，按实际设备名调整
+task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 -gpu-split 3,2 -lazy -keep-alive 5m
+```
+
+多模型可按 ID 配置不同显卡、预热和空闲期限。参见[模型清单与 LRU 淘汰](GUIDE.md#按需加载与空闲卸载)、[分层配置](LLAMA.md#多卡分层)和[Go Manager](NATIVE.md#按模型-id-冷启动)。
+
 ## 加载自己的 GGUF
 
 ```sh

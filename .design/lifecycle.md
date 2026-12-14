@@ -64,3 +64,29 @@ return err
 ```
 
 TB 暂不自动绑定终端用户与 KV 句柄。测试覆盖 [重载与回滚](../internal/runtime/directory_test.go)、[等待与取消](../internal/scheduler/admission_test.go)、[会话隔离](../internal/runtime/sessions_test.go) 和 [原生缓存命中](../internal/runtime/control_test.go)。
+
+## 按需加载与空闲卸载
+
+大型 GGUF 的总量可以超过可用显存。原有 Open 和 Directory 继续预加载并维持各自的关闭、重载契约。新增 [Manager](../internal/runtime/manager.go) 让原生调用与独立 HTTP 入口共享一份固定的模型清单。这样既能保留低延迟的常驻实例，也能让低频模型只在用到时占用计算资源。[启动与配置](../GUIDE.md#按需加载与空闲卸载)。
+
+```mermaid
+stateDiagram-v2
+  registered --> loading: 首次请求或预热
+  loading --> registered: 加载失败
+  loading --> running: 有等待请求
+  loading --> idle: 等待者已取消
+  running --> idle: 最后一个请求释放
+  idle --> running: 新请求
+  idle --> unloading: 超时、主动释放或容量压力
+  unloading --> registered: 关闭完成
+```
+
+**注册与校验**　注册时读取元数据并计算完整文件摘要，启动时间仍包含磁盘读取。未预热的条目只保留配置和描述，不创建推理实例。每次冷启动先重新核对模型和模板摘要，再考虑淘汰。发现文件变化时拒绝加载，重建 Manager 才能接受新清单。文件及其目录必须可信，运行期间避免原地修改。预热阶段同时持有全部预热实例，装不下时整体启动失败并释放已加载实例。
+
+**请求保护**　同一模型的等待者共享一次加载和结果。请求取消只退出自身等待，已进入原生库的加载不能中断。加载等待计入请求总超时，后端队列限制在加载完成后生效。租用范围包括排队、生成和流式回调。最后一个请求离开后重设计时器，旧计时器不能释放已被再次使用的实例。Close 拒绝新请求并排空加载和回调，在回调之外调用。
+
+**容量与代价**　管理器内加载和释放串行执行，已加载模型的推理仍可并发。数量达到上限时优先释放最久未用的空闲实例。加载遇到[设备预算](resources.md#多卡分层的取舍)不足时，优先在受限设备上挑选空闲实例，自动 Metal 规划只选自动规划的实例。常驻或在途实例受保护，无候选时返回 ErrBusy。仅重试加载阶段，生成过程中创建 KV 失败不会重放请求。已卸载的实例在后续加载失败时保持注册，下一次访问重新加载。原生动态库保持进程级加载，释放模型不保证进程 RSS 或驱动缓存立即归零。
+
+**缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。registered 仅表示登记成功，不能证明实际硬件加载成功。
+
+**验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。
