@@ -1,0 +1,185 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Keep the versioned file format independent of the Go runtime options.
+// Pointer fields distinguish explicit zero values from omitted defaults.
+type configFile struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
+		Name        string            `yaml:"name"`
+		Labels      map[string]string `yaml:"labels"`
+		Annotations map[string]string `yaml:"annotations"`
+	} `yaml:"metadata"`
+	Spec struct {
+		Server struct {
+			Port    *int           `yaml:"port"`
+			Timeout *time.Duration `yaml:"timeout"`
+			Observe *bool          `yaml:"observe"`
+		} `yaml:"server"`
+		Runtime struct {
+			Library      *string        `yaml:"library"`
+			PinnedOnly   *bool          `yaml:"pinnedOnly"`
+			Context      *int           `yaml:"context"`
+			Parallel     *int           `yaml:"parallel"`
+			Queue        *int           `yaml:"queue"`
+			QueueTimeout *time.Duration `yaml:"queueTimeout"`
+			Batch        *bool          `yaml:"batch"`
+			Sessions     *int           `yaml:"sessions"`
+			SessionTTL   *time.Duration `yaml:"sessionTTL"`
+			GPULayers    *int           `yaml:"gpuLayers"`
+		} `yaml:"runtime"`
+		Resources struct {
+			MaxLoaded      *int    `yaml:"maxLoaded"`
+			VRAMMiB        *uint64 `yaml:"vramMiB"`
+			VRAMContextMiB *uint64 `yaml:"vramContextMiB"`
+		} `yaml:"resources"`
+		Models []modelEntry `yaml:"models"`
+	} `yaml:"spec"`
+}
+
+type modelEntry struct {
+	ID        string `yaml:"id"`
+	Path      string `yaml:"path"`
+	Lifecycle struct {
+		KeepAlive  time.Duration `yaml:"keepAlive"`
+		Preload    bool          `yaml:"preload"`
+		Persistent bool          `yaml:"persistent"`
+	} `yaml:"lifecycle"`
+	Placement struct {
+		Devices []string  `yaml:"devices"`
+		Split   []float32 `yaml:"split"`
+		Layers  *int      `yaml:"layers"`
+	} `yaml:"placement"`
+}
+
+func (e modelEntry) registration() (registration, error) {
+	p, l := e.Placement, e.Lifecycle
+	if strings.TrimSpace(e.Path) == "" || strings.TrimSpace(e.ID) != e.ID {
+		return registration{}, errors.New("expected a path and a valid model ID")
+	}
+	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
+		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
+	}
+	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Layers: p.Layers}
+	if p.Devices != nil {
+		if len(p.Devices) == 0 {
+			return r, errors.New("devices must not be empty")
+		}
+		seen := map[string]bool{}
+		for _, name := range p.Devices {
+			if name == "" || strings.TrimSpace(name) != name || strings.Contains(name, ",") || seen[name] {
+				return r, fmt.Errorf("invalid or duplicate GPU %q", name)
+			}
+			seen[name] = true
+		}
+		devices := strings.Join(p.Devices, ",")
+		r.Device = &devices
+	}
+	if p.Split != nil {
+		if len(p.Devices) < 2 || len(p.Split) != len(p.Devices) {
+			return r, errors.New("split requires one weight per device and at least two devices")
+		}
+		weights := make([]string, len(p.Split))
+		for i, n := range p.Split {
+			if !(n > 0) || math.IsInf(float64(n), 0) {
+				return r, errors.New("split weights must be finite and positive")
+			}
+			weights[i] = strconv.FormatFloat(float64(n), 'g', -1, 32)
+		}
+		split := strings.Join(weights, ",")
+		r.Split = &split
+	}
+	return r, nil
+}
+
+func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	var c configFile
+	if err := dec.Decode(&c); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, errors.New("expected exactly one YAML document")
+	}
+	if c.APIVersion != "infer.tingly.dev/v1alpha1" || c.Kind != "InferenceService" {
+		return nil, errors.New("expected apiVersion infer.tingly.dev/v1alpha1 and kind InferenceService")
+	}
+	if strings.TrimSpace(c.Metadata.Name) == "" || len(c.Spec.Models) == 0 {
+		return nil, errors.New("metadata.name and spec.models are required")
+	}
+	entries := make([]registration, len(c.Spec.Models))
+	for i, e := range c.Spec.Models {
+		entries[i], err = e.registration()
+		if err != nil {
+			return nil, fmt.Errorf("spec.models[%d]: %w", i, err)
+		}
+	}
+	s, r, b := c.Spec.Server, c.Spec.Runtime, c.Spec.Resources
+	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
+		return nil, errors.New("spec.server.port must be 1..65535")
+	}
+	if r.Library != nil {
+		lib := *r.Library
+		if lib == "" {
+			return nil, errors.New("empty runtime.library")
+		}
+		if lib != "auto" && lib != "none" && !filepath.IsAbs(lib) {
+			*r.Library = filepath.Join(filepath.Dir(path), lib)
+		}
+	}
+	// The same flag parsers and validation run for both configuration sources.
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	values := map[string]string{}
+	setDefault(values, "port", s.Port)
+	setDefault(values, "timeout", s.Timeout)
+	setDefault(values, "observe", s.Observe)
+	setDefault(values, "lib", r.Library)
+	setDefault(values, "pinned-only", r.PinnedOnly)
+	setDefault(values, "context", r.Context)
+	setDefault(values, "parallel", r.Parallel)
+	setDefault(values, "queue", r.Queue)
+	setDefault(values, "queue-timeout", r.QueueTimeout)
+	setDefault(values, "batch", r.Batch)
+	setDefault(values, "sessions", r.Sessions)
+	setDefault(values, "session-ttl", r.SessionTTL)
+	setDefault(values, "gpu-layers", r.GPULayers)
+	setDefault(values, "max-loaded", b.MaxLoaded)
+	setDefault(values, "vram-mib", b.VRAMMiB)
+	setDefault(values, "vram-context-mib", b.VRAMContextMiB)
+	for key, value := range values {
+		if !explicit[key] {
+			if err := fs.Set(key, value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return entries, nil
+}
+
+func setDefault[T any](values map[string]string, key string, v *T) {
+	if v != nil {
+		values[key] = fmt.Sprint(*v)
+	}
+}

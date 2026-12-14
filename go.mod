@@ -9,6 +9,7 @@ require (
 	github.com/townsendmerino/goinfer v0.27.0
 	github.com/townsendmerino/goinfer/backend/cuda v0.27.0
 	github.com/townsendmerino/goinfer/backend/metal v0.27.0
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.47.0
 )
 

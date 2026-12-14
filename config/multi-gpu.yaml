@@ -1,0 +1,38 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: dual-gpu
+spec:
+  server:
+    port: 18191
+    timeout: 10m
+    observe: true
+  runtime:
+    library: auto
+    gpuLayers: -1
+    context: 2048
+  resources:
+    maxLoaded: 2
+    vramMiB: 16000
+    vramContextMiB: 1024
+  models:
+    - id: qwen
+      path: ../.local/qwen.gguf
+      placement:
+        devices: [CUDA0]
+      lifecycle:
+        preload: true
+        keepAlive: 5m
+    - id: hy
+      path: ../.local/hy-mt.gguf
+      placement:
+        devices: [CUDA1]
+      lifecycle:
+        keepAlive: 2m
+    - id: large
+      path: ../.local/large.gguf
+      placement:
+        devices: [CUDA0, CUDA1]
+        split: [3, 2]
+      lifecycle:
+        keepAlive: 15m

@@ -1,0 +1,19 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: local
+spec:
+  server:
+    port: 18191
+    timeout: 3m
+  runtime:
+    library: auto
+    context: 2048
+  resources:
+    maxLoaded: 1
+  models:
+    - id: qwen
+      path: ../.local/qwen.gguf
+      lifecycle:
+        preload: false
+        keepAlive: 5m

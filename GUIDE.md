@@ -523,7 +523,51 @@ auto 实测触发 3 分钟请求期限。暂不建议在默认网关时限下使
 task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
 ```
 
-多模型使用 JSON 数组。将下列内容保存为仓库根目录的 `.local/models.json`。相对路径以清单所在目录为准，先按[示例](script/example/README.md)准备权重和库。
+### YAML 服务配置
+
+在仓库根目录执行。默认示例使用 Qwen2.5，首次请求加载，空闲五分钟后释放。
+
+```sh
+task example:qwen:fetch
+task llama:fetch
+task serve CONFIG=config/local.yaml
+```
+
+另开终端验证。模型 ID 取自配置中的 `spec.models[].id`。
+
+```sh
+curl -fsS http://127.0.0.1:18191/healthz
+curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen","messages":[{"role":"user","content":"你好"}],"max_tokens":64,"stream":true}'
+```
+
+直接运行二进制可用 `./tingly-infer -config config/local.yaml`。临时修改全局参数可用 `task serve CONFIG=config/local.yaml -- -port 18200 -max-loaded 2`。使用 `-config` 时避免同时指定 `-models`、`-model`、`-model-dir`、`-lazy` 或 `-keep-alive`。配置变更后重启服务。
+
+| 字段 | 含义 |
+|---|---|
+| apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
+| metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
+| spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
+| spec.runtime | library、pinnedOnly、context、parallel、queue、queueTimeout、batch、sessions、sessionTTL、gpuLayers |
+| spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
+| spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
+| lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
+| placement | 每个模型可设置 devices、split 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。layers 为 0 时使用 CPU |
+
+模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
+
+[双卡示例](config/multi-gpu.yaml)演示两份小模型分别绑定不同卡，大模型分层共享两卡。先准备相应权重或移除不需要的条目，调整设备名和每卡预算，再执行以下命令。
+
+```sh
+task llama:fetch TARGET=linux:cuda
+task llama:check TARGET=linux:cuda
+task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
+```
+
+### JSON 模型清单
+
+多模型也可以继续使用 JSON 数组。将下列内容保存为仓库根目录的 `.local/models.json`。相对路径以清单所在目录为准，先按[示例](script/example/README.md)准备权重和库。
 
 ```json
 [

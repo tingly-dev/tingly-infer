@@ -39,6 +39,11 @@ func readModels(path string, base infer.CPUOptions, pinned bool) ([]infer.ModelC
 	if dec.Decode(new(any)) != io.EOF || len(entries) == 0 {
 		return nil, errors.New("expected a nonempty JSON array of models")
 	}
+	return resolveModels(path, entries, base, pinned)
+}
+
+func resolveModels(path string, entries []registration, base infer.CPUOptions, pinned bool) ([]infer.ModelConfig, error) {
+	var err error
 	var configs []infer.ModelConfig
 	for _, r := range entries {
 		if r.Path == "" {

@@ -40,7 +40,7 @@ flowchart TB
 |---|---|---|
 | 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md) | [后端职责](execution.md#后端职责) |
 | 原生接入 | [生成与协议](generation.md)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份) |
-| 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载) | [多卡分层与设备预算](resources.md#多卡分层的取舍) |
+| 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置) | [多卡分层与设备预算](resources.md#多卡分层的取舍) |
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md) | [缓存隔离](prefix.md#缓存隔离) |
 | 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |

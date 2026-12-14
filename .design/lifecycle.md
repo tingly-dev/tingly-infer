@@ -90,3 +90,11 @@ stateDiagram-v2
 **缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。registered 仅表示登记成功，不能证明实际硬件加载成功。
 
 **验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。
+
+## 服务配置
+
+模型清单需要同时描述服务端口、资源上限和多个模型各自的生命周期。独立服务接受带版本的本地 [InferenceService 配置](../config/local.yaml)。借用 Kubernetes 的 apiVersion、kind、metadata 和 spec 层次，避免为每个模型重复传入进程级参数。无需集群或控制器。
+
+[解析器](../cmd/tingly-infer/config.go)只接受单个文档，校验版本、类型、字段、时间与设备列表。全局字段按现有 flag 解析，指针区分省略和显式零值。显式 CLI 参数覆盖全局配置，模型的 placement 再覆盖全局设备默认值。YAML 和旧 JSON 清单都经 [resolveModels](../cmd/tingly-infer/manager.go) 转换成 ModelConfig，复用同一 Manager、后端校验和共享显存账本。解析依赖只引入独立服务，Go 调用方仍直接传入类型化配置。
+
+代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。

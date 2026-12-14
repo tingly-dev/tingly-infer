@@ -49,17 +49,22 @@ tasks:
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" {{.CLI_ARGS}}'
 
   serve:
-    desc: Serve a managed model catalog with optional -- -max-loaded N
+    desc: Serve CONFIG=service.yaml or MODELS=models.json
     vars: *platform
-    preconditions: *native
-    requires:
-      vars: [MODELS]
+    preconditions:
+      - sh: 'test "{{.SYSTEM}}/{{.MACHINE}}" = "{{OS}}/{{ARCH}}"'
+        msg: Start on a matching host
+      - sh: 'test "{{if or (and .CONFIG .MODELS) (not (or .CONFIG .MODELS))}}invalid{{else}}valid{{end}}" = valid'
+        msg: Specify exactly one of CONFIG or MODELS
     env:
+      INFER_CONFIG: '{{.CONFIG}}'
       INFER_MODELS: '{{.MODELS}}'
       INFER_LIB: '{{.LIB}}'
     cmds:
       - task: build
-      - '"{{.BIN}}" -models "$INFER_MODELS" -lib "$INFER_LIB" {{.CLI_ARGS}}'
+      - >-
+        "{{.BIN}}" {{if .CONFIG}}-config "$INFER_CONFIG"{{else}}-models "$INFER_MODELS"{{end}}
+        {{if or (not .CONFIG) (ne .LIB "auto")}}-lib "$INFER_LIB"{{end}} {{.CLI_ARGS}}
 
   bench:
     desc: Measure local inference and prefix reuse as JSONL, without a listener

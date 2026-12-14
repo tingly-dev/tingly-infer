@@ -29,6 +29,7 @@ func main() {
 func run() error {
 	weights := flag.String("model", "", "path to checkpoint (default stories260K.bin)")
 	dir := flag.String("model-dir", "", "trusted directory of GGUF models")
+	config := flag.String("config", "", "Kubernetes-style InferenceService YAML file")
 	catalog := flag.String("models", "", "trusted JSON array of managed model configurations")
 	lazy := flag.Bool("lazy", false, "load a single GGUF on first request")
 	keep := flag.Duration("keep-alive", 0, "unload a single GGUF after idle time, e.g. 5m")
@@ -79,8 +80,26 @@ func run() error {
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
 	observe := flag.Bool("observe", false, "log request timings and token counts to stderr")
 	flag.Parse()
+	var yamlModels []registration
+	if *config != "" {
+		if *catalog != "" {
+			return errors.New("choose -config or -models")
+		}
+		var err error
+		yamlModels, err = readConfig(*config, flag.CommandLine)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", *config, err)
+		}
+		*catalog = *config
+	}
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if *config != "" && !explicit["lib"] && *lib == "" {
+		*lib = "auto"
+	}
+	if explicit["config"] && *config == "" {
+		return errors.New("empty -config")
+	}
 	managed := *catalog != "" || *lazy || *keep != 0
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
 		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
@@ -89,7 +108,7 @@ func run() error {
 		return errors.New("managed models require serving mode without -model-dir")
 	}
 	if *catalog != "" && (*weights != "" || *lazy || *keep != 0) {
-		return errors.New("use per-entry lifecycle settings with -models, without -model")
+		return errors.New("use per-entry lifecycle settings with -models or -config, without -model")
 	}
 	if managed && *catalog == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") {
 		return errors.New("-lazy and -keep-alive require a GGUF -model")
@@ -218,7 +237,11 @@ func run() error {
 		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned}}
 		if *catalog != "" {
 			var err error
-			configs, err = readModels(*catalog, opts, *pinned)
+			if yamlModels != nil {
+				configs, err = resolveModels(*catalog, yamlModels, opts, *pinned)
+			} else {
+				configs, err = readModels(*catalog, opts, *pinned)
+			}
 			if err != nil {
 				return err
 			}

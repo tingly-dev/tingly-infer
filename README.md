@@ -64,7 +64,7 @@ task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
 task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 -gpu-split 3,2 -lazy -keep-alive 5m
 ```
 
-多模型可按 ID 配置不同显卡、预热和空闲期限。参见[模型清单与 LRU 淘汰](GUIDE.md#按需加载与空闲卸载)、[分层配置](LLAMA.md#多卡分层)和[Go Manager](NATIVE.md#按模型-id-冷启动)。
+用 `task serve CONFIG=config/local.yaml` 启动 [YAML 服务配置](GUIDE.md#yaml-服务配置)。可按模型 ID 配置不同显卡、预热和空闲期限，参见[双卡示例](config/multi-gpu.yaml)。参见[模型清单与 LRU 淘汰](GUIDE.md#按需加载与空闲卸载)、[分层配置](LLAMA.md#多卡分层)和[Go Manager](NATIVE.md#按模型-id-冷启动)。
 
 ## 加载自己的 GGUF
 
