@@ -12,12 +12,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
-// Directory serves a verified set of models. Its directory is controlled
+// Directory serves a local set of models. Its directory is controlled
 // by the operator, never by a request. Publish files by atomic rename.
 type Directory struct {
+	pinned  bool
 	path    string
 	opts    CPUOptions
 	change  sync.Mutex // serialize loads and shutdown, without blocking inference
@@ -36,8 +37,14 @@ func OpenDirectory(path string) (*Directory, error) {
 }
 
 func OpenDirectoryWithOptions(path string, opts CPUOptions) (*Directory, error) {
-	d := &Directory{path: path, opts: opts}
-	routes, err := scanModels(path, nil, opts)
+	return openDirectory(path, opts, false)
+}
+func OpenPinnedDirectory(path string, opts CPUOptions) (*Directory, error) {
+	return openDirectory(path, opts, true)
+}
+func openDirectory(path string, opts CPUOptions, pinned bool) (*Directory, error) {
+	d := &Directory{path: path, opts: opts, pinned: pinned}
+	routes, err := scanModels(path, nil, opts, pinned)
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +52,17 @@ func OpenDirectoryWithOptions(path string, opts CPUOptions) (*Directory, error) 
 	return d, nil
 }
 
-func scanModels(path string, old map[string]*endpoint, opts CPUOptions) (map[string]*endpoint, error) {
+func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned bool) (map[string]*endpoint, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		return nil, err
 	}
 	paths := map[string]string{}
+	specs := map[string]model.Spec{}
+	live := make(map[string]*model.Spec, len(old))
+	for _, ep := range old {
+		live[ep.spec.SHA256] = &ep.spec
+	}
 	for _, entry := range entries {
 		if !strings.EqualFold(filepath.Ext(entry.Name()), ".gguf") {
 			continue
@@ -59,17 +71,22 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions) (map[str
 			return nil, fmt.Errorf("expected regular GGUF file: %s", entry.Name())
 		}
 		file := filepath.Join(path, entry.Name())
-		id, err := catalog.Identify(file, opts.Backend)
+		spec, err := model.ResolveCached(file, pinned, live)
 		if err != nil {
 			return nil, err
+		}
+		id := spec.ID
+		if ep := old[id]; ep != nil && ep.spec.SHA256 != spec.SHA256 {
+			return nil, fmt.Errorf("model ID collision for %s", id)
 		}
 		if _, duplicate := paths[id]; duplicate {
 			return nil, fmt.Errorf("duplicate checkpoint for %s", id)
 		}
 		paths[id] = file
+		specs[id] = spec
 	}
 	return prepareRoutes(paths, old, func(path, id string) (*endpoint, error) {
-		return loadEndpoint(path, id, opts)
+		return loadEndpoint(path, specs[id], opts)
 	})
 }
 
@@ -79,7 +96,7 @@ func prepareRoutes(paths map[string]string, old map[string]*endpoint, load func(
 	}
 	next := make(map[string]*endpoint, len(paths))
 	for _, id := range slices.Sorted(maps.Keys(paths)) {
-		// Each ID currently maps to exactly one immutable digest. Keep both the
+		// scanModels checked the full digest. Keep both the
 		// model and its admission slot so a reload cannot bypass the busy limit.
 		if old[id] != nil {
 			next[id] = old[id]
@@ -137,7 +154,7 @@ func (d *Directory) Reload() error {
 	if old == nil {
 		return os.ErrClosed
 	}
-	routes, err := scanModels(d.path, old.routes, d.opts)
+	routes, err := scanModels(d.path, old.routes, d.opts, d.pinned)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,114 @@
+package model
+
+import (
+	"bytes"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Small v3 metadata fixture for inspection only. Never hand this to a decoder.
+func fixture(t *testing.T, arch, pre, template string, shards, rows uint32) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(2))
+	write(uint64(9))
+	for _, kv := range [][2]string{{"general.name", "Qwen / FAKE!"}, {"general.architecture", arch}, {"tokenizer.ggml.model", "gpt2"}, {"tokenizer.ggml.pre", pre}, {"tokenizer.chat_template", template}} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	for _, kv := range []struct {
+		key string
+		n   uint32
+	}{{arch + ".context_length", 1024}, {"general.file_type", 15}, {"split.count", shards}} {
+		str(kv.key)
+		write(uint32(4))
+		write(kv.n)
+	}
+	str("tokenizer.ggml.tokens")
+	write(uint32(9))
+	write(uint32(8))
+	write(uint64(3))
+	str("<|im_start|>")
+	str("<|im_end|>")
+	str("x")
+	str("token_embd.weight")
+	write(uint32(2))
+	write(uint64(2))
+	write(uint64(rows))
+	write(uint32(0))
+	write(uint64(0))
+	str("blk.0.attn_norm.weight")
+	write(uint32(1))
+	write(uint64(2))
+	write(uint32(0))
+	write(uint64(32))
+	return append(b.Bytes(), make([]byte, 96)...)
+}
+func TestModelDiscovery(t *testing.T) {
+	const tmpl = "<|im_start|>user<|im_end|>"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "qwen.gguf")
+	data := fixture(t, "llama", "smollm", tmpl, 1, 4)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Resolve(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Pinned || m.Adapter != "smollm2" || m.Tools || m.Thinking || !m.Sequences || m.Quantization != "Q4_K_M" || m.ID != "gguf-qwen-fake-"+m.SHA256[:24] || m.CheckBackend("cpu") == nil {
+		t.Fatal(m.Info)
+	}
+	renamed := filepath.Join(dir, "other.gguf")
+	if err := os.Rename(path, renamed); err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]*Spec{m.SHA256: &m}
+	if _, err := ResolveCached(renamed, true, live); err == nil {
+		t.Fatal("strict mode bypass")
+	}
+	again, err := ResolveCached(renamed, false, live)
+	if err != nil || again.Info != m.Info || again.Tokens != m.Tokens {
+		t.Fatal(again.Info, err)
+	}
+	data[len(data)-1]++
+	if err := os.WriteFile(renamed, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ResolveCached(renamed, false, live)
+	if err != nil || changed.ID == m.ID || changed.Tokens == m.Tokens {
+		t.Fatal(changed.Info, err)
+	}
+	if id, pinned := identity(QwenSHA256, "", ""); !pinned || id != QwenID {
+		t.Fatal(id)
+	}
+}
+func TestAdapterEvidence(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	for _, tc := range []struct{ arch, pre, adapter string }{{"qwen2", "qwen2", "qwen2"}, {"llama", "qwen2", "generic"}, {"other", "smollm", "generic"}} {
+		m, err := parse(fixture(t, tc.arch, tc.pre, "<|im_start|>", 1, 3), sum)
+		if err != nil || m.Adapter != tc.adapter {
+			t.Fatal(m.Info, err)
+		}
+		if m.Adapter == "generic" && (m.Tools || m.Thinking || m.Sequences || !m.LlamaOnly) {
+			t.Fatal(m.Info)
+		}
+	}
+	for _, data := range [][]byte{nil, []byte("GGUF"), fixture(t, "llama", "smollm", "", 1, 3), fixture(t, "llama", "smollm", "unknown", 1, 3), fixture(t, "llama", "smollm", "<|im_start|>", 2, 3), fixture(t, "llama", "smollm", "<|im_start|>", 1, 2), fixture(t, "inkling2_loop", "smollm", "<|im_start|>", 1, 3)} {
+		if _, err := parse(data, sum); err == nil {
+			t.Fatal("invalid metadata accepted")
+		}
+	}
+}

@@ -1,0 +1,137 @@
+package model
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/townsendmerino/aikit/v2/gguf"
+	"github.com/townsendmerino/goinfer/chat"
+	"github.com/townsendmerino/goinfer/tokenizer"
+)
+
+const maxHeader = 32 << 20
+
+var unsafeID = regexp.MustCompile("[^a-z0-9]+")
+
+func identity(sum, name, arch string) (string, bool) {
+	if id := checkpoints[sum]; id != "" {
+		return id, true
+	}
+	if id := llamaOnly[sum]; id != "" {
+		return id, true
+	}
+	slug := strings.Trim(unsafeID.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if slug == "" {
+		slug = strings.Trim(unsafeID.ReplaceAllString(strings.ToLower(arch), "-"), "-")
+	}
+	return "gguf-" + slug[:min(32, len(slug))] + "-" + sum[:24], false
+}
+
+// Resolve reads a bounded header and streams the remaining bytes into the
+// identity digest. It never maps the full weights or executes template code.
+func Resolve(path string, pinnedOnly bool) (Spec, error) {
+	return ResolveCached(path, pinnedOnly, nil)
+}
+
+// ResolveCached may reuse the descriptor of a live endpoint with the exact
+// same content. File names, mtimes and public IDs are insufficient for reuse.
+func ResolveCached(path string, pinnedOnly bool, live map[string]*Spec) (Spec, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Spec{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return Spec{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return Spec{}, fmt.Errorf("expected a regular GGUF file: %s", path)
+	}
+	header := make([]byte, min(st.Size(), maxHeader))
+	if _, err = io.ReadFull(f, header); err != nil {
+		return Spec{}, err
+	}
+	h := sha256.New()
+	h.Write(header)
+	if _, err = io.Copy(h, f); err != nil {
+		return Spec{}, err
+	}
+	sum := fmt.Sprintf("%x", h.Sum(nil))
+	if pinnedOnly && checkpoints[sum] == "" && llamaOnly[sum] == "" {
+		return Spec{}, fmt.Errorf("unrecognized GGUF SHA-256 %s", sum)
+	}
+	if m := live[sum]; m != nil {
+		return *m, nil
+	}
+	spec, err := parse(header, sum)
+	if err != nil {
+		return Spec{}, fmt.Errorf("GGUF SHA-256 %s: %w", sum, err)
+	}
+	return spec, nil
+}
+
+func parse(header []byte, sum string) (Spec, error) {
+	g, err := gguf.OpenGGUFBytes(header)
+	if err != nil {
+		return Spec{}, fmt.Errorf("invalid GGUF or header exceeds 32 MiB: %w", err)
+	}
+	defer g.Close()
+	if kind, ok := g.Str("general.type"); ok && kind != "model" {
+		return Spec{}, fmt.Errorf("expected a model, got %q", kind)
+	}
+	if shards, _ := g.Uint("split.count"); shards > 1 {
+		return Spec{}, fmt.Errorf("split GGUF is unsupported")
+	}
+	arch, _ := g.Str("general.architecture")
+	name, _ := g.Str("general.name")
+	limit, _ := g.Uint(arch + ".context_length")
+	dims, _ := g.Dims("token_embd.weight")
+	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !g.Has("blk.0.attn_norm.weight") {
+		return Spec{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
+	}
+	tok, err := tokenizer.LoadGGUFBytes(header)
+	if err != nil {
+		return Spec{}, err
+	}
+	// Some exports pad the embedding rows above the tokenizer vocabulary.
+	if tok.Size() > dims[1] {
+		return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
+	}
+	if tok.ChatTemplate() == "" {
+		return Spec{}, fmt.Errorf("missing tokenizer.chat_template")
+	}
+	tmpl, err := chat.DetectFor(tok)
+	if err != nil {
+		return Spec{}, err
+	}
+	var m Spec
+	m.SHA256 = sum
+	m.ID, m.Pinned = identity(sum, name, arch)
+	m.Name, m.Architecture, m.Context = name, arch, int(limit)
+	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
+	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
+	m.FileType, _ = g.Uint("general.file_type")
+	m.Quantization = quantization(g)
+	m.Tokens, m.Format, m.Template = tok, tmpl, tmpl.Name()
+	if err := selectAdapter(&m); err != nil {
+		return Spec{}, err
+	}
+	return m, nil
+}
+
+// general.file_type describes the predominant encoding, not every tensor.
+func quantization(g *gguf.GGUFFile) string {
+	n, ok := g.Uint("general.file_type")
+	if !ok {
+		return "unknown"
+	}
+	if q := map[uint64]string{0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 32: "BF16"}[n]; q != "" {
+		return q
+	}
+	return fmt.Sprintf("ftype-%d", n)
+}

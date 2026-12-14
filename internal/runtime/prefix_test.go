@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestPrefixPolicy(t *testing.T) {
@@ -19,16 +19,16 @@ func TestPrefixPolicy(t *testing.T) {
 		{PrefixSlots: 2, Sessions: 2, Context: 2048},
 		{Backend: "metal", PrefixSlots: 1},
 	} {
-		if _, err := o.resolve(catalog.QwenID); err == nil {
+		if _, err := o.resolve(testSpec(model.QwenID)); err == nil {
 			t.Fatal(o)
 		}
 	}
-	for _, id := range []string{catalog.InklingID, catalog.Qwen35ID} {
-		if _, err := (CPUOptions{PrefixSlots: 1}).resolve(id); !errors.Is(err, ErrUnsupported) {
+	for _, id := range []string{model.InklingID, model.Qwen35ID} {
+		if _, err := (CPUOptions{PrefixSlots: 1}).resolve(testSpec(id)); !errors.Is(err, ErrUnsupported) {
 			t.Fatal(err)
 		}
 	}
-	o, err := (CPUOptions{PrefixSlots: 1, SessionTTL: time.Minute}).resolve(catalog.QwenID)
+	o, err := (CPUOptions{PrefixSlots: 1, SessionTTL: time.Minute}).resolve(testSpec(model.QwenID))
 	if err != nil || o.MinPrefixTokens != 16 {
 		t.Fatal(o, err)
 	}

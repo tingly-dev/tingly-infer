@@ -9,8 +9,8 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -71,23 +71,28 @@ func (r *Runtime) Close() error {
 }
 
 func Open(path string, opts CPUOptions) (*Runtime, error) {
-	id, err := catalog.Identify(path, opts.Backend)
+	return open(path, opts, false)
+}
+func OpenPinned(path string, opts CPUOptions) (*Runtime, error) { return open(path, opts, true) }
+
+func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
+	spec, err := model.Resolve(path, pinned)
 	if err != nil {
 		return nil, err
 	}
-	ep, err := loadEndpoint(path, id, opts)
+	ep, err := loadEndpoint(path, spec, opts)
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{id: id, ep: ep}, nil
+	return &Runtime{id: spec.ID, ep: ep}, nil
 }
 
-func loadEndpoint(path, id string, opts CPUOptions) (*endpoint, error) {
-	if opts.Backend == "llama" {
-		return loadLlama(path, id, opts)
+func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	if opts.backendName() == "llama" {
+		return loadLlama(path, spec, opts)
 	}
 
-	m, err := loadCPU(path, id, opts)
+	m, err := loadCPU(path, spec, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -159,13 +164,13 @@ func (r *Runtime) ForgetPrefixes(scope string) error {
 	return nil
 }
 
-func loadLlama(path, id string, opts CPUOptions) (*endpoint, error) {
+func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	opts.Backend = "llama"
-	opts, err := opts.resolve(id)
+	opts, err := opts.resolve(spec)
 	if err != nil {
 		return nil, err
 	}
-	engine, err := llamacpp.Load(path, id, opts.config())
+	engine, err := llamacpp.Load(path, spec, opts.config())
 	if err != nil {
 		return nil, err
 	}

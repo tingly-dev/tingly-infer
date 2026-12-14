@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,7 +27,7 @@ func main() {
 
 func run() error {
 	weights := flag.String("model", "", "path to checkpoint (default stories260K.bin)")
-	dir := flag.String("model-dir", "", "trusted directory of verified GGUF models")
+	dir := flag.String("model-dir", "", "trusted directory of GGUF models")
 	tokenizer := flag.String("tokenizer", "tok512.bin", "path to stories260K tokenizer")
 	var defaultLib string
 	var defaultLayers int
@@ -37,6 +38,8 @@ func run() error {
 	lib := flag.String("lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	timeout := flag.Duration("timeout", 3*time.Minute, "request deadline including queue and inference")
 	port := flag.Int("port", 18191, "loopback HTTP port")
+	inspect := flag.Bool("inspect", false, "print GGUF metadata as JSON without loading weights or libraries")
+	pinned := flag.Bool("pinned-only", false, "accept only built-in GGUF digests, including on directory reload")
 	var opts infer.CPUOptions
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
@@ -58,6 +61,19 @@ func run() error {
 	flag.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
 	flag.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	flag.Parse()
+	if *inspect {
+		if *weights == "" || *dir != "" {
+			return errors.New("-inspect requires a single -model")
+		}
+		info, err := infer.Inspect(*weights)
+		if err != nil {
+			return err
+		}
+		if *pinned && !info.Pinned {
+			return errors.New("GGUF digest not pinned")
+		}
+		return json.NewEncoder(os.Stdout).Encode(info)
+	}
 	var libErr error
 	*lib, libErr = profile.Library(deviceProfile, *lib, *checkLib || *listGPUs || opts.GPULayers != 0 || opts.Backend == "llama")
 	if libErr != nil {
@@ -142,7 +158,11 @@ func run() error {
 		return errors.New("selected backend or quantization requires GGUF")
 	}
 	if *dir != "" {
-		models, err := infer.OpenDirectoryWithOptions(*dir, opts)
+		openDir := infer.OpenDirectoryWithOptions
+		if *pinned {
+			openDir = infer.OpenPinnedDirectory
+		}
+		models, err := openDir(*dir, opts)
 		if err != nil {
 			return err
 		}
@@ -153,7 +173,11 @@ func run() error {
 		id = strings.Join(models.IDs(), ", ")
 		server.Handler = models
 	} else if strings.EqualFold(filepath.Ext(*weights), ".gguf") {
-		m, err := infer.Open(*weights, opts)
+		open := infer.Open
+		if *pinned {
+			open = infer.OpenPinned
+		}
+		m, err := open(*weights, opts)
 		if err != nil {
 			return err
 		}

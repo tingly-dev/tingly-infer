@@ -37,8 +37,8 @@ func main() {
 }
 
 func chat(path, prompt string) error {
-	// Open checks the GGUF digest against Infer's catalog.
-	r, err := infer.Open(path, infer.CPUOptions{})
+	// OpenPinned checks the GGUF digest against Infer's catalog.
+	r, err := infer.OpenPinned(path, infer.CPUOptions{})
 	if os.IsNotExist(err) {
 		return fmt.Errorf("%w (run task example:qwen:fetch or set MODEL)", err)
 	}

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 const weather = `[{"type":"function","function":{"name":"get_weather","description":"Get current weather in a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`
@@ -57,8 +57,8 @@ func TestToolCheckpoint(t *testing.T) {
 				t.Fatal(raw)
 			}
 			t.Log(call.Function)
-			if m.ID() == catalog.Qwen35ID {
-				t.Logf("native XML template: %t", m.engine.Chat.Template.DeclaresNativeTools())
+			if m.ID() == model.Qwen35ID {
+				t.Logf("native XML template: %t", m.engine.Chat.Format.DeclaresNativeTools())
 				auto := post(false, "auto", 96)
 				if !strings.Contains(auto, `"finish_reason":"tool_calls"`) || !strings.Contains(auto, "Paris") || !strings.Contains(auto, "get_weather") {
 					t.Fatal(auto)
@@ -104,7 +104,7 @@ func TestLlamaInklingTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if m.ID() != catalog.InklingID || m.ep.window != 512 {
+	if m.ID() != model.InklingID || m.ep.window != 512 {
 		t.Fatal(m.ID(), m.ep.window)
 	}
 	checkInklingTool(t, m)

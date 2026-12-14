@@ -48,6 +48,13 @@ tasks:
       - task: build
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" {{.CLI_ARGS}}'
 
+  inspect:
+    desc: Inspect a trusted GGUF and its selected adapter without loading weights
+    env:
+      INFER_MODEL: '{{.MODEL}}'
+    cmds:
+      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer -inspect -model "$INFER_MODEL"'
+
   tb:build:
     desc: Build the local TB gateway with native Infer
     env:

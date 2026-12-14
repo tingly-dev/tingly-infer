@@ -16,8 +16,8 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestPrepareRollback(t *testing.T) {
@@ -124,29 +124,7 @@ func TestDirectoryCheckpoints(t *testing.T) {
 		t.Skip("set TINGLY_QWEN and TINGLY_QWEN3")
 	}
 	path := t.TempDir()
-	add := func(name, src string) {
-		dst := filepath.Join(path, name)
-		src, err := filepath.EvalSymlinks(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if os.Link(src, dst) == nil {
-			return
-		}
-		in, err := os.Open(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer in.Close()
-		out, err := os.Create(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = io.Copy(out, in)
-		if err = errors.Join(err, out.Close()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	add := func(name, src string) { t.Helper(); addCheckpoint(t, path, name, src) }
 	add("first.gguf", a)
 	d, err := OpenDirectory(path)
 	if err != nil {
@@ -168,12 +146,12 @@ func TestDirectoryCheckpoints(t *testing.T) {
 			t.Fatalf("listed %v, want %v", ids, want)
 		}
 	}
-	list(catalog.QwenID)
+	list(model.QwenID)
 	add("second.gguf", b)
 	if err := d.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	list(catalog.QwenID, catalog.Qwen3ID)
+	list(model.QwenID, model.Qwen3ID)
 	ask := func(id string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		body := `{"model":"` + id + `","messages":[{"role":"user","content":"中国的首都是哪里？请简短回答。"}],"max_tokens":32}`
@@ -195,7 +173,7 @@ func TestDirectoryCheckpoints(t *testing.T) {
 	if err := d.Reload(); err == nil {
 		t.Fatal("accepted duplicate model")
 	}
-	list(catalog.QwenID, catalog.Qwen3ID)
+	list(model.QwenID, model.Qwen3ID)
 	for _, name := range []string{"duplicate.gguf", "first.gguf"} {
 		if err := os.Rename(filepath.Join(path, name), filepath.Join(path, name+".disabled")); err != nil {
 			t.Fatal(err)
@@ -204,11 +182,65 @@ func TestDirectoryCheckpoints(t *testing.T) {
 	if err := d.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	list(catalog.Qwen3ID)
-	if w := ask(catalog.QwenID); w.Code != 404 {
+	list(model.Qwen3ID)
+	if w := ask(model.QwenID); w.Code != 404 {
 		t.Fatal(w.Code)
 	}
-	if w := ask(catalog.Qwen3ID); w.Code != 200 {
+	if w := ask(model.Qwen3ID); w.Code != 200 {
 		t.Fatal(w.Body)
+	}
+}
+
+func addCheckpoint(t *testing.T, path, name, src string) {
+	t.Helper()
+	dst := filepath.Join(path, name)
+	src, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Link(src, dst) == nil {
+		return
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(out, in)
+	if err = errors.Join(err, out.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestUnpinnedReload(t *testing.T) {
+	file, lib := os.Getenv("TINGLY_SMOL_Q4"), os.Getenv("YZMA_LIB")
+	if file == "" || lib == "" {
+		t.Skip("set TINGLY_SMOL_Q4 and YZMA_LIB")
+	}
+	dir := t.TempDir()
+	addCheckpoint(t, dir, "one.gguf", file)
+	opts := CPUOptions{Library: lib, Context: 512}
+	d, err := OpenDirectoryWithOptions(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	id := d.IDs()[0]
+	before := d.current.routes[id]
+	if before.spec.Pinned {
+		t.Fatal("expected an unpinned checkpoint")
+	}
+	if err := os.Rename(filepath.Join(dir, "one.gguf"), filepath.Join(dir, "two.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Reload(); err != nil || d.current.routes[id] != before {
+		t.Fatal("rename reloaded model", err)
+	}
+	addCheckpoint(t, dir, "duplicate.gguf", file)
+	if err := d.Reload(); err == nil || !strings.Contains(err.Error(), "duplicate") || d.current.routes[id] != before {
+		t.Fatal("duplicate changed snapshot", err)
 	}
 }

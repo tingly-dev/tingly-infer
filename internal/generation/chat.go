@@ -9,8 +9,8 @@ import (
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -23,18 +23,16 @@ type Model struct {
 	VocabSize int
 	vocabOnce sync.Once
 	vocab     [][]byte
-	ID        string
-	Window    int
-	tok       *tokenizer.Tokenizer
-	Template  *chat.Template
+	model.Spec
+	Window int
 }
 
 func (m *Model) SupportsTools() bool {
-	return m.ID != catalog.SmolID && m.Template.SupportsTools()
+	return m.Tools
 }
 
 func (m *Model) SupportsThinking() bool {
-	return (m.ID == catalog.Qwen3ID || m.ID == catalog.Qwen35ID) && m.Template.Reasoning() != nil
+	return m.Thinking
 }
 
 // Chat takes the complete history. emit receives decoded text as it becomes
@@ -49,8 +47,8 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if math.IsNaN(opt.Temperature) || opt.Temperature < 0 || opt.Temperature > 2 || math.IsNaN(opt.TopP) || opt.TopP < 0 || opt.TopP > 1 {
 		return contracts.Result{}, errors.New("temperature must be in [0,2] and top_p in [0,1]")
 	}
-	if m.ID == catalog.SmolID && len(opt.Tools) > 0 {
-		return contracts.Result{}, errors.New("SmolLM2 supports text chat only")
+	if !m.SupportsTools() && len(opt.Tools) > 0 {
+		return contracts.Result{}, errors.New("model supports text chat only")
 	}
 	system, turns, err := conversation(messages)
 	if err != nil {
@@ -61,45 +59,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return contracts.Result{}, err
 	}
 
-	template := m.Template
-	if opt.EnableThinking && m.ID != catalog.Qwen3ID && m.ID != catalog.Qwen35ID {
-		return contracts.Result{}, errors.New("thinking requires Qwen3")
-	}
-	if m.ID == catalog.Qwen3ID || m.ID == catalog.Qwen35ID {
-		mode := chat.ThinkOff
-		if opt.EnableThinking {
-			mode = chat.ThinkOn
-		}
-		template = template.WithThinking(mode)
-	}
-	var answerStart string
-	if m.ID == catalog.InklingID {
-		// With effort zero the model can still open a thinking message.
-		// Prefill the text-channel header and initialize the matching parser.
-		template = template.WithThinking(chat.ThinkOff)
-		if plan.required {
-			// Inkling uses a channel, not ChatML wrappers. Only validated
-			// function identifiers may appear in the trusted channel header.
-			name := ""
-			if len(plan.allowed) == 1 {
-				for n := range plan.allowed {
-					name = n
-				}
-			}
-			answerStart = "<|message_model|>" + name + "<|content_invoke_tool_json|>"
-		} else if len(plan.tools) == 0 {
-			answerStart = "<|message_model|><|content_text|>"
-		}
-	}
-	if plan.required {
-		// Forced calls need the JSON grammar. Auto follows native XML
-		// when the checkpoint declares that template.
-		template = template.WithToolFormat(chat.ToolFormatHermes)
-	} else if len(plan.tools) > 0 && template.DeclaresNativeTools() {
-		template = template.WithToolFormat(chat.ToolFormatTemplate)
-	}
-	if len(opt.Tools) > 0 && !template.SupportsTools() {
-		return contracts.Result{}, errors.New("unsupported tool template")
+	template, answerStart, err := m.Prompt(opt.EnableThinking, len(plan.tools) > 0, plan.required, plan.allowed)
+	if err != nil {
+		return contracts.Result{}, err
 	}
 	defs := plan.tools
 	if len(defs) == 0 {
@@ -120,12 +82,12 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if len(ids)+opt.MaxTokens > m.Window {
 		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 	}
-	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: template.StopIDs(m.tok)}
+	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: template.StopIDs(m.Tokens)}
 	if err := plan.constrain(m, template, &params); err != nil {
 		return contracts.Result{}, err
 	}
 	session := contracts.Session(opt, ids)
-	stream := m.tok.NewStream()
+	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
 	var text strings.Builder
 	write := func(piece string) error {
@@ -200,23 +162,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	return result, nil
 }
 
-func Prepare(path, id string, window int, encode func([]tokenizer.Segment, bool) ([]int, error)) (*Model, error) {
-	tok, err := tokenizer.LoadGGUF(path)
-	if err != nil {
-		return nil, err
-	}
+func Prepare(spec model.Spec, window int, encode func([]tokenizer.Segment, bool) ([]int, error)) *Model {
 	if encode == nil {
-		if reason := tok.PreTokenizerDecline(); reason != "" {
-			return nil, fmt.Errorf("unsupported tokenizer: %s", reason)
-		}
-		encode = tok.EncodeSegments
+		encode = spec.Tokens.EncodeSegments
 	}
-	template, err := chat.DetectFor(tok)
-	if err != nil {
-		return nil, err
-	}
-	if (id == catalog.Qwen3ID || id == catalog.Qwen35ID) && template.Reasoning() == nil {
-		return nil, errors.New("Qwen3 template lacks thinking support")
-	}
-	return &Model{encode: encode, ID: id, tok: tok, Template: template, Window: window}, nil
+	return &Model{encode: encode, Spec: spec, Window: window}
 }

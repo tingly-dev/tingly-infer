@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestQwen(t *testing.T) {
@@ -29,7 +29,7 @@ func TestQwen(t *testing.T) {
 
 func TestLlamaOptions(t *testing.T) {
 	for _, o := range []CPUOptions{{Quant: "w8a8"}} {
-		if _, err := loadLlama("", catalog.QwenID, o); err == nil || !strings.Contains(err.Error(), "GGUF quantization") {
+		if _, err := loadLlama("", testSpec(model.QwenID), o); err == nil || !strings.Contains(err.Error(), "GGUF quantization") {
 			t.Fatal(err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestLlamaSmol(t *testing.T) {
 	if path == "" || lib == "" {
 		t.Skip("set TINGLY_SMOL and YZMA_LIB")
 	}
-	if _, err := catalog.CheckpointID(path); err == nil {
+	if _, err := OpenCPU(path); err == nil {
 		t.Fatal("new llama model leaked into GoInfer")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
@@ -87,7 +87,7 @@ func TestLlamaSmol(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if r.ID() != catalog.SmolID {
+	if r.ID() != model.SmolID {
 		t.Fatal(r.ID())
 	}
 	msgs := []contracts.Message{{Role: "user", Content: "What is the capital of France? Answer in one word."}}

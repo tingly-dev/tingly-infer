@@ -8,10 +8,10 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/townsendmerino/goinfer/decoder"
 )
@@ -22,15 +22,12 @@ type Engine struct {
 	deviceBusy atomic.Bool
 }
 
-func Load(path, id string, opts backend.Config) (*Engine, error) {
-	base, err := generation.Prepare(path, id, opts.Context, nil)
-	if err != nil {
-		return nil, err
-	}
+func Load(path string, spec model.Spec, opts backend.Config) (*Engine, error) {
+	base := generation.Prepare(spec, opts.Context, nil)
 	quant := opts.Quant
 	if quant == "" || quant == "auto" {
 		quant = "w8a8"
-		if id == catalog.InklingID || opts.Backend != "cpu" {
+		if spec.NativeExperts || opts.Backend != "cpu" {
 			quant = "w4a8"
 		}
 	}
@@ -45,14 +42,11 @@ func Load(path, id string, opts backend.Config) (*Engine, error) {
 		options.Quant = "int4"
 		options.EmbedInt4 = quant == "w4a8-head4"
 	}
-	if id == catalog.InklingID {
+	if spec.NativeExperts {
 		if quant != "w4a8" {
 			return nil, errors.New("Inkling requires w4a8 with native experts")
 		}
 		quant = "w4a8-native-experts"
-		if base.Template.Name() != "inkling2" {
-			return nil, errors.New("expected Inkling 2 template")
-		}
 		options.NativeExperts = true
 	}
 	if opts.Batch {
@@ -69,7 +63,7 @@ func Load(path, id string, opts backend.Config) (*Engine, error) {
 	}
 	if opts.Batch && !model.EnableCPUBatch(opts.Parallel) {
 		model.Close()
-		return nil, fmt.Errorf("%s does not support batched CPU decode", id)
+		return nil, fmt.Errorf("%s does not support batched CPU decode", spec.ID)
 	}
 
 	base.VocabSize = model.Shape().Vocab
@@ -84,9 +78,9 @@ func Load(path, id string, opts backend.Config) (*Engine, error) {
 
 type State struct{ *decoder.Session }
 
-func (g State) Retained() int       { return len(g.Tokens()) }
+func (g State) Retained() int { return len(g.Tokens()) }
 
-func (State) Dispose()              {}
+func (State) Dispose() {}
 
 func (g State) Match(ids []int) int { return cache.ReusablePrefix(g.Tokens(), ids) }
 

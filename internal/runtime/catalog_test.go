@@ -6,17 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
-func TestRejectUnknownCheckpoint(t *testing.T) {
+func TestRejectMalformedCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Qwen3-0.6B-Q8_0.gguf")
 	if err := os.WriteFile(path, []byte("GGUF"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenCPU(path); err == nil || !strings.Contains(err.Error(), "SHA-256") {
-		t.Fatalf("expected digest rejection, got %v", err)
+	if _, err := OpenCPU(path); err == nil || !strings.Contains(err.Error(), "invalid GGUF") {
+		t.Fatalf("expected invalid header rejection, got %v", err)
 	}
 }
 
@@ -30,7 +30,7 @@ func TestQwen3Checkpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if m.ID() != catalog.Qwen3ID {
+	if m.ID() != model.Qwen3ID {
 		t.Fatal(m.ID())
 	}
 	messages := []contracts.Message{{Role: "user", Content: "只回答数字：1+1等于几？"}}
@@ -67,7 +67,7 @@ func TestQwen35Checkpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if m.ID() != catalog.Qwen35ID {
+	if m.ID() != model.Qwen35ID {
 		t.Fatal(m.ID())
 	}
 	for _, msg := range []string{"中国的首都是哪里？请简短回答。", "只回答数字：1+1等于几？", "中国的首都是哪里？请简短回答。"} {
@@ -96,7 +96,7 @@ func TestInklingCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if m.ID() != catalog.InklingID || m.endpoint.window != 512 {
+	if m.ID() != model.InklingID || m.endpoint.window != 512 {
 		t.Fatalf("unexpected Inkling settings %s %d", m.ID(), m.endpoint.window)
 	}
 	var stream strings.Builder

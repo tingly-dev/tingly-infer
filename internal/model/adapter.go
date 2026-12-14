@@ -1,0 +1,151 @@
+package model
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/townsendmerino/goinfer/chat"
+	"github.com/townsendmerino/goinfer/tokenizer"
+)
+
+// Info is a path-free snapshot. Capabilities are upper bounds before backend
+// configuration and request policy. Pinned means a built-in digest matched.
+type Info struct {
+	ID              string `json:"id"`
+	SHA256          string `json:"sha256"`
+	Pinned          bool   `json:"pinned"`
+	Name            string `json:"name"`
+	Architecture    string `json:"architecture"`
+	FileType        uint64 `json:"file_type"`
+	Quantization    string `json:"quantization"`
+	Context         int    `json:"context"`
+	Tokenizer       string `json:"tokenizer"`
+	PreTokenizer    string `json:"pre_tokenizer"`
+	Template        string `json:"template"`
+	Adapter         string `json:"adapter"`
+	NativeTokenizer bool   `json:"native_tokenizer"`
+	MaxContext      int    `json:"max_context"`
+	LlamaOnly       bool   `json:"llama_only"`
+	Tools           bool   `json:"tools"`
+	Thinking        bool   `json:"thinking"`
+	Sequences       bool   `json:"sequences"`
+}
+
+// Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer
+// through a global model registry.
+type Spec struct {
+	Info
+	Tokens         *tokenizer.Tokenizer
+	Format         *chat.Template
+	NativeExperts  bool
+	SingleSequence bool
+}
+
+func (m Spec) CheckBackend(backend string) error {
+	if backend != "llama" && m.LlamaOnly {
+		return fmt.Errorf("%s needs the llama backend and a trusted library", m.ID)
+	}
+	return nil
+}
+
+// selectAdapter uses tokenizer and template evidence, never the display name.
+// New architectures start with text chat only.
+func selectAdapter(m *Spec) error {
+	arch, pre, t := m.Architecture, m.PreTokenizer, m.Template
+	m.Adapter = "generic"
+	m.MaxContext = m.Context
+	m.LlamaOnly = true
+	m.NativeTokenizer = true
+	switch {
+	case arch == "inkling2_loop":
+		if t != "inkling2" || pre != "inkling2" {
+			return fmt.Errorf("incompatible Inkling template or tokenizer")
+		}
+		m.Adapter = "inkling2"
+		m.NativeExperts = true
+		m.SingleSequence = true
+		m.MaxContext = min(512, m.Context)
+		m.LlamaOnly = false
+		m.NativeTokenizer = false
+		m.Tools = m.Format.SupportsTools()
+	case arch == "llama" && pre == "smollm" && t == "chatml":
+		m.Adapter = "smollm2"
+		m.Sequences = true
+	case (arch == "qwen2" || arch == "qwen3" || arch == "qwen35") && t == "chatml" && (pre == "qwen2" || pre == "qwen35"):
+		m.Adapter = arch
+		m.Sequences = arch != "qwen35"
+		m.Thinking = arch != "qwen2" && m.Format.Reasoning() != nil
+		m.Tools = m.Format.SupportsTools()
+		_, m.LlamaOnly = llamaOnly[m.SHA256]
+		m.NativeTokenizer = false
+		if (m.ID == Qwen3ID || m.ID == Qwen35ID) && !m.Thinking {
+			return fmt.Errorf("Qwen3 template lacks thinking support")
+		}
+	case arch == "llama" && t == "llama3":
+		m.Adapter = "llama3"
+		m.Sequences = true
+	}
+	if m.Tokens.PreTokenizerDecline() != "" {
+		m.NativeTokenizer = true
+		m.LlamaOnly = true
+	}
+	if m.Adapter == "generic" && (t == "inkling2" || strings.HasPrefix(arch, "inkling")) {
+		return fmt.Errorf("unsupported Inkling architecture or template")
+	}
+	return nil
+}
+
+// Prompt derives a per-request template. Only names validated by the tool
+// planner may be used as control tokens in the assistant prefill.
+func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*chat.Template, string, error) {
+	template := m.Format
+	if thinking && !m.Thinking {
+		return nil, "", fmt.Errorf("thinking unavailable for this template")
+	}
+	if m.Thinking {
+		mode := chat.ThinkOff
+		if thinking {
+			mode = chat.ThinkOn
+		}
+		template = template.WithThinking(mode)
+	}
+	var answerStart string
+	if m.Adapter == "inkling2" {
+		// With effort zero the model can still open a thinking message.
+		// Prefill the text-channel header and initialize the matching parser.
+		template = template.WithThinking(chat.ThinkOff)
+		if required {
+			// Inkling uses a channel, not ChatML wrappers. Only validated
+			// function identifiers may appear in the trusted channel header.
+			name := ""
+			if len(allowed) == 1 {
+				for n := range allowed {
+					name = n
+				}
+			}
+			answerStart = "<|message_model|>" + name + "<|content_invoke_tool_json|>"
+		} else if !tools {
+			answerStart = "<|message_model|><|content_text|>"
+		}
+	}
+	if required {
+		// Forced calls need the JSON grammar. Auto follows native XML
+		// when the checkpoint declares that template.
+		template = template.WithToolFormat(chat.ToolFormatHermes)
+	} else if tools && template.DeclaresNativeTools() {
+		template = template.WithToolFormat(chat.ToolFormatTemplate)
+	}
+	if tools && !template.SupportsTools() {
+		return nil, "", fmt.Errorf("unsupported tool template")
+	}
+	return template, answerStart, nil
+}
+
+// ToolCallWrapper matches the grammar to the header emitted by Prompt.
+func (m Spec) ToolCallWrapper(t *chat.Template) (prefix, suffix, key string, array, ok bool) {
+	if m.Adapter == "inkling2" {
+		// The invocation channel header was already included in the prompt.
+		return "", "", "args", false, true
+	}
+	return t.ToolCallWrapper()
+}

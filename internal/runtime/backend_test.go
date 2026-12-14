@@ -5,15 +5,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestStrictBackend(t *testing.T) {
 	for _, o := range []CPUOptions{{Backend: "gpu"}, {Backend: "cuda", Parallel: 2}, {Backend: "metal", Quant: "w8a8"}, {Backend: "cuda", Sessions: 1}} {
 		o, err := o.normalized()
-		if err == nil && o.validateDevice(catalog.QwenID) == nil {
+		if err == nil && o.validateDevice(testSpec(model.QwenID)) == nil {
 			t.Fatalf("accepted %+v", o)
 		}
 	}

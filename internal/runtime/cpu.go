@@ -6,11 +6,11 @@ import (
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
-// CPU runs a pinned GGUF checkpoint without a native runtime.
+// CPU runs a trusted GGUF checkpoint without a native runtime.
 // Close it after all requests have drained.
 type CPU struct {
 	engine   *goinfer.Engine
@@ -22,15 +22,15 @@ func OpenCPU(path string) (*CPU, error) {
 }
 
 func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
-	id, err := catalog.CheckpointID(path)
+	spec, err := model.Resolve(path, false)
 	if err != nil {
 		return nil, err
 	}
-	return loadCPU(path, id, opts)
+	return loadCPU(path, spec, opts)
 }
 
-func loadCPU(path, id string, opts CPUOptions) (*CPU, error) {
-	opts, err := opts.resolve(id)
+func loadCPU(path string, spec model.Spec, opts CPUOptions) (*CPU, error) {
+	opts, err := opts.resolve(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func loadCPU(path, id string, opts CPUOptions) (*CPU, error) {
 		return nil, errors.New("use Open for llama")
 	}
 
-	engine, err := goinfer.Load(path, id, opts.config())
+	engine, err := goinfer.Load(path, spec, opts.config())
 	if err != nil {
 		return nil, err
 	}

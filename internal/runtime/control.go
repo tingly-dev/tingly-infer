@@ -7,9 +7,9 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -60,19 +60,26 @@ type Status struct {
 var ErrPolicy = errors.New("inference policy rejected request")
 var ErrUnsupported = errors.New("unsupported inference capability")
 
-func (o CPUOptions) resolve(id string) (CPUOptions, error) {
+func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
+	id := spec.ID
+	if err := spec.CheckBackend(o.backendName()); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	if spec.MaxContext > 0 {
+		if o.Context == 0 {
+			o.Context = model.DefaultContext
+		}
+		o.Context = min(o.Context, spec.MaxContext)
+	}
 	o, err := o.normalized()
 	if err != nil {
 		return o, err
 	}
-	if o.PrefixSlots > 0 && (!catalog.SupportsSequences(id) || (o.Backend != "cpu" && o.Backend != "llama")) {
+	if o.PrefixSlots > 0 && (!spec.Sequences || (o.Backend != "cpu" && o.Backend != "llama")) {
 		return o, fmt.Errorf("%w: prefix cache for %s on %s", ErrUnsupported, id, o.Backend)
 	}
-	if id == catalog.InklingID {
-		if o.Parallel != 1 || o.Sessions > 0 {
-			return o, errors.New("Inkling requires parallel=1 and sessions=0")
-		}
-		o.Context = min(o.Context, 512)
+	if spec.SingleSequence && (o.Parallel != 1 || o.Sessions > 0) {
+		return o, fmt.Errorf("%s requires parallel=1 and sessions=0", spec.ID)
 	}
 	if o.Policy.MaxOutputTokens < 0 || o.Policy.MaxOutputTokens >= o.Context {
 		return o, fmt.Errorf("max output tokens must be 0..%d", o.Context-1)
@@ -81,7 +88,7 @@ func (o CPUOptions) resolve(id string) (CPUOptions, error) {
 		return o, errors.New("session TTL must be positive with caching enabled, or zero for default")
 	}
 	if o.Backend == "llama" {
-		if (o.Sessions > 0 || o.Batch) && !catalog.SupportsSequences(id) {
+		if (o.Sessions > 0 || o.Batch) && !spec.Sequences {
 			return o, fmt.Errorf("%w: llama sequence management for %s", ErrUnsupported, id)
 		}
 		if o.Quant != "" && o.Quant != "auto" {
@@ -91,7 +98,7 @@ func (o CPUOptions) resolve(id string) (CPUOptions, error) {
 		if o.Library != "" {
 			return o, errors.New("library requires llama backend")
 		}
-		if err := o.validateDevice(id); err != nil {
+		if err := o.validateDevice(spec); err != nil {
 			return o, err
 		}
 	}
@@ -109,7 +116,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 		CPUBatch:     o.Batch && o.GPULayers == 0,
 		LayerOffload: o.GPULayers != 0,
 	}
-	ep := &endpoint{caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
+	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats,
@@ -235,6 +242,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
 
 type endpoint struct {
+	spec       model.Spec
 	prefixes   *cache.Pool
 	batchStats func() *scheduler.BatchStats
 	account    *memory.Account

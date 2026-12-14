@@ -14,8 +14,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestResolvePolicy(t *testing.T) {
@@ -25,14 +25,14 @@ func TestResolvePolicy(t *testing.T) {
 		{Policy: Policy{MaxOutputTokens: -1}},
 		{Backend: "llama", Sessions: 1},
 	} {
-		if _, err := o.resolve(catalog.InklingID); err == nil {
+		if _, err := o.resolve(testSpec(model.InklingID)); err == nil {
 			t.Fatal(o)
 		}
 	}
-	if _, err := (CPUOptions{Backend: "llama", Sessions: 1}).resolve(catalog.Qwen35ID); !errors.Is(err, ErrUnsupported) {
+	if _, err := (CPUOptions{Backend: "llama", Sessions: 1}).resolve(testSpec(model.Qwen35ID)); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
-	o, err := (CPUOptions{Policy: Policy{MaxOutputTokens: 511}}).resolve(catalog.InklingID)
+	o, err := (CPUOptions{Policy: Policy{MaxOutputTokens: 511}}).resolve(testSpec(model.InklingID))
 	if err != nil || o.Context != 512 {
 		t.Fatal(o, err)
 	}
@@ -153,4 +153,15 @@ func TestNativeSessionCheckpoint(t *testing.T) {
 	if err := r.ForgetSession("alice", k); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Policy fixtures do not require tokenizer or model files.
+func testSpec(id string) model.Spec {
+	s := model.Spec{Info: model.Info{ID: id, Sequences: id == model.QwenID || id == model.Qwen4BitID || id == model.Qwen3ID || id == model.SmolID}}
+	if id == model.InklingID {
+		s.NativeExperts = true
+		s.SingleSequence = true
+		s.MaxContext = 512
+	}
+	return s
 }

@@ -11,13 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestInvalidChat(t *testing.T) {
-	h := chatHandler(catalog.QwenID, 1, (&generation.Model{ID: catalog.QwenID, Window: catalog.DefaultContext}).Chat)
+	h := chatHandler(model.QwenID, 1, (&generation.Model{Window: model.DefaultContext}).Chat)
 	for _, fields := range []string{
 		`"messages":[]`,
 		`"messages":[{"role":"assistant","content":"hi"}]`,
@@ -27,7 +27,7 @@ func TestInvalidChat(t *testing.T) {
 		`"messages":[{"role":"user","content":"hi"}],"max_tokens":0`,
 		`"messages":[{"role":"user","content":"hi"}],"max_tokens":10,"max_completion_tokens":12`,
 	} {
-		body := `{"model":"` + catalog.QwenID + `","stream":true,` + fields + `}`
+		body := `{"model":"` + model.QwenID + `","stream":true,` + fields + `}`
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body)))
 		if w.Code != 400 || w.Header().Get("Content-Type") != "application/json" {

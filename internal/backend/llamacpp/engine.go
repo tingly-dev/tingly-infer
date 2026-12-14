@@ -13,10 +13,10 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -66,19 +66,13 @@ type llamaModel struct {
 	vocab   llama.Vocab
 }
 
-func Load(path, id string, opts backend.Config) (*backend.Engine, error) {
+func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
 	m := &llamaModel{}
 	var encode func([]tokenizer.Segment, bool) ([]int, error)
-	if id == catalog.SmolID {
-		encode = m.encodeSmol
+	if spec.NativeTokenizer {
+		encode = m.encodeNative
 	}
-	chat, err := generation.Prepare(path, id, opts.Context, encode)
-	if err != nil {
-		return nil, err
-	}
-	if id == catalog.InklingID && chat.Template.Name() != "inkling2" {
-		return nil, errors.New("expected Inkling 2 template")
-	}
+	chat := generation.Prepare(spec, opts.Context, encode)
 	if err := initLlama(opts.Library); err != nil {
 		return nil, err
 	}
@@ -88,10 +82,10 @@ func Load(path, id string, opts backend.Config) (*backend.Engine, error) {
 	}
 	m.Model, m.model, m.vocab = chat, model, llama.ModelGetVocab(model)
 	m.VocabSize = int(llama.VocabNTokens(m.vocab))
-	if m.VocabSize <= 0 {
+	if m.VocabSize < spec.Tokens.Size() {
 		llama.ModelFree(model)
 		weights.Release()
-		return nil, errors.New("empty llama vocabulary")
+		return nil, errors.New("llama vocabulary smaller than the tokenizer")
 	}
 	if weights != nil {
 		m.account = weights.Account()
@@ -216,9 +210,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	return cached, nil
 }
 
-// GoInfer declines the smollm pre-tokenizer. Use libllama's vocabulary and
+// Use the native vocabulary for adapters that require it and
 // only interpret control markers in the trusted portions of the template.
-func (m *llamaModel) encodeSmol(parts []tokenizer.Segment, addBOS bool) ([]int, error) {
+func (m *llamaModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]int, error) {
 	var ids []int
 	for _, part := range parts {
 		if part.Text == "" {

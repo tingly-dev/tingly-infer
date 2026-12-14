@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 func TestLlamaBatch(t *testing.T) {
@@ -60,13 +60,13 @@ func TestLlamaBatch(t *testing.T) {
 
 func TestLlamaSequencePolicy(t *testing.T) {
 	opts := CPUOptions{Backend: "llama", Parallel: 2, Batch: true, GPULayers: -1, Sessions: 1}
-	for _, id := range []string{catalog.QwenID, catalog.Qwen4BitID, catalog.SmolID, catalog.Qwen3ID} {
-		if _, err := opts.resolve(id); err != nil {
+	for _, id := range []string{model.QwenID, model.Qwen4BitID, model.SmolID, model.Qwen3ID} {
+		if _, err := opts.resolve(testSpec(id)); err != nil {
 			t.Fatal(id, err)
 		}
 	}
-	for _, id := range []string{catalog.Qwen35ID, catalog.InklingID, "unknown"} {
-		if _, err := opts.resolve(id); err == nil {
+	for _, id := range []string{model.Qwen35ID, model.InklingID, "unknown"} {
+		if _, err := opts.resolve(testSpec(id)); err == nil {
 			t.Fatal(id)
 		}
 	}

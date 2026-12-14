@@ -8,10 +8,10 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -19,13 +19,13 @@ import (
 
 // Checkpoint identifiers are selected by file digest.
 const (
-	QwenSHA256 = catalog.QwenSHA256
-	SmolID     = catalog.SmolID
-	Qwen4BitID = catalog.Qwen4BitID
-	InklingID  = catalog.InklingID
-	QwenID     = catalog.QwenID
-	Qwen3ID    = catalog.Qwen3ID
-	Qwen35ID   = catalog.Qwen35ID
+	QwenSHA256 = model.QwenSHA256
+	SmolID     = model.SmolID
+	Qwen4BitID = model.Qwen4BitID
+	InklingID  = model.InklingID
+	QwenID     = model.QwenID
+	Qwen3ID    = model.Qwen3ID
+	Qwen35ID   = model.Qwen35ID
 	ModelID    = runtime.ModelID
 )
 
@@ -47,7 +47,7 @@ type Runtime = runtime.Runtime
 // Directory serves a reloadable snapshot of local models.
 type Directory = runtime.Directory
 
-// CPU runs a pinned checkpoint through GoInfer.
+// CPU runs a trusted checkpoint through GoInfer.
 type CPU = runtime.CPU
 
 // CPUOptions configures loading, devices and per-model resource limits.
@@ -79,7 +79,8 @@ type (
 	Qwen        = runtime.Qwen
 )
 
-// Open verifies and loads a checkpoint with the selected backend.
+// Open loads a trusted checkpoint, including compatible models outside the
+// built-in catalog. Use OpenPinned for digest-only admission.
 func Open(path string, opts CPUOptions) (*Runtime, error) { return runtime.Open(path, opts) }
 func OpenCPU(path string) (*CPU, error)                   { return runtime.OpenCPU(path) }
 func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
@@ -108,4 +109,24 @@ func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {
 }
 func RequireBearer(next http.Handler, key string) http.Handler {
 	return server.RequireBearer(next, key)
+}
+
+// ModelInfo describes a GGUF header and its inferred adapter before loading weights.
+type ModelInfo = model.Info
+
+// Inspect fingerprints a trusted GGUF and validates its tokenizer and template.
+// It does not load a native library or guarantee backend support for every tensor.
+func Inspect(path string) (ModelInfo, error) {
+	spec, err := model.Resolve(path, false)
+	return spec.Info, err
+}
+
+// OpenPinned accepts only checkpoints whose SHA-256 is in the built-in catalog.
+func OpenPinned(path string, opts CPUOptions) (*Runtime, error) {
+	return runtime.OpenPinned(path, opts)
+}
+
+// OpenPinnedDirectory applies the built-in digest check on every reload.
+func OpenPinnedDirectory(path string, opts CPUOptions) (*Directory, error) {
+	return runtime.OpenPinnedDirectory(path, opts)
 }

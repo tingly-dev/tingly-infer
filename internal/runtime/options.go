@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
-	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
 // CPUOptions bounds in-flight work per model, independently of directory size.
@@ -34,9 +34,7 @@ type CPUOptions struct {
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
-	if o.Backend == "" {
-		o.Backend = "cpu"
-	}
+	o.Backend = o.backendName()
 	if err := o.validateOffload(); err != nil {
 		return o, err
 	}
@@ -49,7 +47,7 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		o.Parallel = 1
 	}
 	if o.Context == 0 {
-		o.Context = catalog.DefaultContext
+		o.Context = model.DefaultContext
 	}
 	if o.QueueTimeout == 0 {
 		o.QueueTimeout = 10 * time.Second
@@ -76,11 +74,11 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	return o, nil
 }
 
-func (o CPUOptions) validateDevice(id string) error {
+func (o CPUOptions) validateDevice(spec model.Spec) error {
 	if o.Backend == "cpu" {
 		return nil
 	}
-	if id == catalog.InklingID {
+	if spec.NativeExperts {
 		return errors.New("native Inkling experts are currently CPU-only in tingly-infer")
 	}
 	if o.Backend != "cuda" && o.Backend != "metal" {
@@ -127,4 +125,14 @@ func (o CPUOptions) config() backend.Config {
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch,
 		PrefixCache: o.PrefixSlots > 0,
 	}
+}
+
+func (o CPUOptions) backendName() string {
+	if o.Backend == "" || o.Backend == "auto" {
+		if o.Library != "" {
+			return "llama"
+		}
+		return "cpu"
+	}
+	return o.Backend
 }

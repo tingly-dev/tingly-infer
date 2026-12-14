@@ -100,11 +100,7 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *decoder.SamplingParam
 	if !p.required {
 		return nil
 	}
-	prefix, suffix, key, array, ok := t.ToolCallWrapper()
-	if t.Name() == "inkling2" {
-		// The native invocation channel header has already been prefetched.
-		prefix, suffix, key, array, ok = "", "", "args", false, true
-	}
+	prefix, suffix, key, array, ok := m.ToolCallWrapper(t)
 	if !ok {
 		return errors.New("template cannot constrain required tools")
 	}
@@ -118,7 +114,7 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *decoder.SamplingParam
 	if err != nil {
 		return fmt.Errorf("unsupported tool schema: %w", err)
 	}
-	m.vocabOnce.Do(func() { m.vocab = constrain.TokenBytes(m.VocabSize, m.tok.TokenText) })
+	m.vocabOnce.Do(func() { m.vocab = constrain.TokenBytes(m.VocabSize, m.Tokens.TokenText) })
 	s.LogitProcessor = constrain.NewMasker(grammar, m.vocab, s.StopIDs).StopWhenComplete().Process
 	return nil
 }
