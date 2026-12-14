@@ -1,8 +1,8 @@
 # Tingly Infer 设计索引
 
-[架构决策记录（ADR）](adr/README.md) · [使用指南](../GUIDE.md) · [实验记录](../HISTORY.md)
+[按主题查找决策](#实现与决策) · [使用指南](../GUIDE.md) · [实验记录](../HISTORY.md)
 
-ADR 解释方案取舍，以下主题文档描述当前实现。M 编号用于追溯历史里程碑。
+每个主题在同一份文档里说明设计取舍、实现和验证方法。
 
 TB 管理身份、路由和对外协议。Infer 决定模型何时可用、哪些请求能执行、使用哪个设备、缓存保留多久。计算引擎加载权重、执行模型图并管理物理缓冲区。GoInfer 的生成循环与 llama.cpp 的逐步解码分工不同，见[计算后端](execution.md)。
 
@@ -36,15 +36,15 @@ flowchart TB
 
 ## 实现与决策
 
-| 主题 | 实现说明 | 相关 ADR |
+| 主题 | 实现说明 | 设计决策 |
 |---|---|---|
-| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md) | [0001 后端边界](adr/0001-runtime.md) |
-| 原生接入 | [生成与协议](generation.md)、[TB 双协议用量](gateway-usage.md) | [0002 网关职责](adr/0002-gateway.md) |
-| KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md) | [0003 复用范围](adr/0003-kv-scope.md) |
-| 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [0004 设备预算](adr/0004-memory.md)、[0005 动态批处理](adr/0005-batch.md) |
-| 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [0006 模板来源](adr/0006-templates.md) |
-| 观测与回归 | [请求指标](observability.md)、[评测套件](benchmarks.md) | [0007 基准比较](adr/0007-benchmarks.md) |
-| 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [0008 本地复用](adr/0008-llama-cache.md) |
+| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md) | [后端职责](execution.md#后端职责) |
+| 原生接入 | [生成与协议](generation.md)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份) |
+| KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md) | [缓存隔离](prefix.md#缓存隔离) |
+| 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批) |
+| 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
+| 观测与回归 | [请求指标](observability.md)、[评测套件](benchmarks.md) | [基准比较](benchmarks.md#基准比较) |
+| 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 
 历史资料包括[早期方案与验收计划](decisions.md)、[独立仓库迁移](migration.md)和[原提交对照](commits.md)。
 
@@ -57,3 +57,9 @@ flowchart TB
 | TB 终端会话映射 | 可信租户、用户和会话标识 | 同一提供商下不同终端用户无法共享句柄 |
 
 新能力须同时记录后端支持范围、策略拒绝路径、状态字段和验收证据。上游支持、构建成功与本机实测分别记录。
+
+## 如何记录设计
+
+按主题命名文件，使用简短的英文小写词组，单词之间用连字符分隔。已有主题直接补充相应章节，例如 [KV 缓存隔离](prefix.md#缓存隔离)。新主题在上表登记。
+
+记录决策时说明遇到的问题、考虑过的方案、选择理由、代价和验证方法。结构可以随主题调整。方案改变时写明原因，链接到接替它的设计和相关提交。日期、里程碑和实测数据可在[实验记录](../HISTORY.md)中追溯。

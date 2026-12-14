@@ -1,4 +1,4 @@
-# M14 · Metal 自动装载和 KV 预算
+# Metal 自动装载和 KV 预算
 
 ```mermaid
 flowchart LR

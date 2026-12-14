@@ -1,4 +1,4 @@
-# M13 · GGUF 识别与模型适配
+# GGUF 识别与模型适配
 
 模型选择集中在 [internal/model](../internal/model/inspect.go)。TB 决定身份、别名和协议，Infer 决定如何解释权重、渲染对话、开放能力，计算后端负责加载并运行模型图。
 

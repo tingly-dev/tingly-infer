@@ -1,6 +1,6 @@
 # Tingly Infer 使用指南
 
-[快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/adr/README.md)
+[快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/README.md#实现与决策)
 
 - [构建与启动](#task-构建与启动) · [自定义 GGUF](#接入自己的-gguf) · [混元翻译](#混元翻译与通用模板)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)

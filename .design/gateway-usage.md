@@ -1,4 +1,4 @@
-# M11 · TB 原生启动与缓存用量
+# TB 原生启动与缓存用量
 
 ```mermaid
 flowchart LR
@@ -35,3 +35,15 @@ flowchart LR
 ## 验收
 
 运行 [双协议测试](../gateway_tools_test.go) 比较同一提示的普通响应、重复响应和 SSE 末帧。Linux amd64、llama.cpp CPU、Qwen2.5 Q4 实测两种协议都得到上例的重复请求计数。单元测试另覆盖身份摘要、不同范围、丢弃、失败和生成 token 排除。
+
+## 协议与身份
+
+由 TB 统一处理协议和身份。
+
+**背景**　TB 已有鉴权、路由和多协议接口。让每次本地调用再经过 HTTP 会增加序列化开销，也需要维护两套协议行为。
+
+**决策**　原生 provider 直接调用 Runtime.Chat。Infer 通过回调传递增量内容，通过 Result 返回用量和停止原因。TB 负责 OpenAI 和 Anthropic 的报文、令牌及身份范围。
+
+**影响**　同一实例能为两种协议服务。独立 worker 仍可提供 OpenAI 兼容入口，原生模式无需同时启动它。TB 保持自身 CGO 构建环境。
+
+**验证**　按照[原生接入](../NATIVE.md#一键启动)运行 TestBoxCacheUsage，检查两个协议的普通与流式用量。

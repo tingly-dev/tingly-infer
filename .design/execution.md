@@ -46,3 +46,27 @@ Linux amd64 已实测本机 CPU 包下载、重复校验、设备检查和 task 
 ### Metal 设备识别
 
 b13171 的 [ggml-metal.h](https://github.com/ggml-org/llama.cpp/blob/b13171/ggml/include/ggml-metal.h) 将 GGML_METAL_NAME 定义为 MTL，设备名形如 MTL0。CLI 将后端注册名 MTL 和 Metal 都匹配到 metal 配置，设备 ID 保持原样，供精确选择和卸载使用。没有本地 GPU 时单独报错，匹配失败时列出设备和注册名。回归测试覆盖默认、显式、跨后端拒绝及空列表。
+
+## 后端职责
+
+由 Infer 管理推理，计算交给可替换后端。
+
+**背景**　模型构图和量化算子迭代快。逐个用 Go 重写会让每种新架构都依赖自研实现，完整托管给外部服务又会分散资源控制。
+
+**决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。GoInfer 支持纯 Go CPU 路径，yzma 在进程内加载 llama.cpp 处理 GGUF 构图和解码。Infer 可关闭 CGO 构建。
+
+**影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，原生故障可能影响宿主进程。需要故障隔离时可选择独立 worker。
+
+**验证**　运行 `CGO_ENABLED=0 go test ./...`，另用真实权重分别验证两个后端。交叉构建不能证明 GPU 可用。
+
+## 动态库复用
+
+分两层校验并复用 llama.cpp 安装包。
+
+**背景**　安装目录已有本地清单，但旧安装器会丢弃归档。切换 macOS CPU 和 Metal，或 CUDA 的第二个包下载失败时，重复下载成本高。
+
+**决策**　Task status 和 Go 安装入口均校验目标目录的文件集合与 SHA-256。未安装时按版本和发行文件名复用归档，命中要求长度和固定 SHA-256 一致。新包通过校验后才发布。已安装目录异常则报错并保留现场。
+
+**影响**　完整安装可离线复用。缓存多占一份压缩包空间，清理后不影响已安装目录。目录清单由本机生成，部署者需控制写权限。
+
+**验证**　运行 `go test ./script/llama`。按[安装指南](../LLAMA.md#动态库安装)预置归档，禁用网络后连续执行两次 `task llama:fetch`，第二次应显示 up to date。

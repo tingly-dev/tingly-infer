@@ -1,4 +1,4 @@
-# M15 · 推理观测与基线采样
+# 推理观测与基线采样
 
 [观测模块](../internal/observe/trace.go)在请求进入 endpoint 后开始计时。原生 Chat、会话、目录和独立 worker 共用入口。不改变 OpenAI 或 Anthropic 协议。请求路由、鉴权、HTTP 解析及调用前已关闭的 Runtime 不计入。
 

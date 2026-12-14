@@ -2,7 +2,7 @@
 
 Tingly Infer 是一个用 Go 编写的实验性本地推理引擎。它可以直接嵌入 Tingly Box（TB），也可以独立提供 OpenAI 兼容的聊天接口。Infer 管理模型加载、请求调度、KV 缓存和流式生成，计算由 GoInfer 或 llama.cpp 执行。
 
-[快速开始](#快速开始) · [使用指南](GUIDE.md) · [TB 原生接入](NATIVE.md) · [架构决策](.design/adr/README.md)
+[快速开始](#快速开始) · [使用指南](GUIDE.md) · [TB 原生接入](NATIVE.md) · [架构决策](.design/README.md#实现与决策)
 
 ## 快速开始
 
@@ -81,7 +81,7 @@ task tb:start
 | 查看可用任务 | `task --list` |
 | 集成 Go API | [原生调用](NATIVE.md) · [包结构](.design/packages.md) |
 | 排查性能 | [推理观测](.design/observability.md) · [基准与回归](.design/benchmarks.md) |
-| 理解设计 | [架构图与实现](.design/README.md) · [架构决策记录](.design/adr/README.md) |
+| 理解设计 | [架构图](.design/README.md) · [实现与决策](.design/README.md#实现与决策) |
 | 追溯变更 | [实验记录](HISTORY.md) · [仓库迁移](.design/migration.md) |
 
 ## 许可
