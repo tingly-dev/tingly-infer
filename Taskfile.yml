@@ -2,6 +2,7 @@ version: '3'
 
 vars:
   TARGET: '{{if eq OS "darwin"}}mac{{else if eq OS "windows"}}win:cpu{{else}}linux:cpu{{end}}'
+  TB_DIR: '../tingly-box'
   TB_BIN: './.local/bin/tingly-box{{if eq OS "windows"}}.exe{{end}}'
   TB_CONFIG: '{{.ROOT_DIR}}/.local/tb'
   TB_PORT: '18477'
@@ -49,10 +50,10 @@ tasks:
 
   tb:build:
     desc: Build the local TB gateway with native Infer
+    env:
+      LOCAL_TB_DIR: '{{.TB_DIR}}'
     cmds:
-      - >-
-        CGO_ENABLED=1 GOWORK="{{.ROOT_DIR}}/../native.work"
-        go build -C .. -tags infer -ldflags="-s -w" -o "infer/{{.TB_BIN}}" ./cli/tingly-box
+      - 'go run ./script/tb "$LOCAL_TB_DIR" "{{.TB_BIN}}"'
 
   tb:start:
     desc: Serve OpenAI Chat and Anthropic Messages through one native TB process
