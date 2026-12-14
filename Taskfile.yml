@@ -55,10 +55,35 @@ tasks:
     env:
       INFER_MODEL: '{{.MODEL}}'
       INFER_LIB: '{{.LIB}}'
+      INFER_HOST: '{{.BENCH_HOST}}'
       INFER_ROUNDS: '{{.ROUNDS | default "3"}}'
     cmds:
       - task: build
-      - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" {{.CLI_ARGS}}'
+      - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
+
+  bench:suite:
+    desc: Run a trusted model and case matrix as JSONL
+    vars: *platform
+    preconditions: *native
+    env:
+      INFER_SUITE: '{{.SUITE | default "benchmark/smoke.json"}}'
+      INFER_LIB: '{{.LIB}}'
+      INFER_ROUNDS: '{{.ROUNDS | default "3"}}'
+      INFER_HOST: '{{.BENCH_HOST}}'
+    cmds:
+      - task: build
+      - '"{{.BIN}}" -bench-suite "$INFER_SUITE" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
+
+  bench:report:
+    desc: Summarize INPUT JSONL and optionally compare against BASELINE
+    requires:
+      vars: [INPUT]
+    env:
+      REPORT_INPUT: '{{.INPUT}}'
+      REPORT_BASE: '{{.BASELINE}}'
+      REPORT_LIMIT: '{{.TOLERANCE | default "10"}}'
+    cmds:
+      - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights

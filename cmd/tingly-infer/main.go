@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
@@ -63,6 +64,8 @@ func run() error {
 	flag.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
 	flag.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
 	flag.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
+	suite := flag.String("bench-suite", "", "run trusted JSON workload manifest")
+	host := flag.String("bench-host", "", "hardware and library label used when comparing runs")
 	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
 	tokens := flag.Int("bench-tokens", 32, "maximum output tokens per benchmark request")
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
@@ -70,7 +73,17 @@ func run() error {
 	flag.Parse()
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	if explicit["bench"] {
+	if explicit["bench-suite"] {
+		if *suite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench-cache"] || explicit["bench-tokens"] {
+			return errors.New("-bench-suite requires a manifest without single-model or inspection flags")
+		}
+		if !explicit["bench"] {
+			*rounds = 3
+		}
+		if *rounds < 1 || *rounds > 10000 {
+			return errors.New("-bench requires 1..10000 rounds")
+		}
+	} else if explicit["bench"] {
 		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *list || *checkLib || *listGPUs {
 			return errors.New("-bench requires 1..10000 rounds, 1..8192 tokens and a single GGUF")
 		}
@@ -171,6 +184,9 @@ func run() error {
 		}
 		opts.VRAM = b
 	}
+	if *suite != "" {
+		return bench.Run(os.Stdout, *suite, *host, opts, *pinned, *rounds, *timeout)
+	}
 	if *weights == "" {
 		*weights = "stories260K.bin"
 	}
@@ -205,7 +221,7 @@ func run() error {
 		}
 		defer m.Close()
 		if *rounds > 0 {
-			return benchmark(os.Stdout, m, elapsed, *rounds, *tokens, *timeout)
+			return bench.Single(os.Stdout, m, elapsed, *rounds, *tokens, *timeout, *host)
 		}
 		id = m.ID()
 		if p, ok := m.MetalPlan(); ok {

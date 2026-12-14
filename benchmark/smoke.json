@@ -1,0 +1,25 @@
+{
+  "models": [
+    {
+      "name": "qwen25-q8",
+      "path": "../.local/qwen.gguf",
+      "sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e"
+    }
+  ],
+  "cases": [
+    {
+      "name": "capitals",
+      "messages": [{"role":"user","content":"Write a numbered list of ten European capital cities and their countries. Give one short fact about each city."}],
+      "max_tokens": 24
+    },
+    {
+      "name": "multi-turn",
+      "messages": [
+        {"role":"user","content":"I am planning a train journey across Europe. Suggest one city in France."},
+        {"role":"assistant","content":"Paris."},
+        {"role":"user","content":"Give three tips for visiting that city in winter."}
+      ],
+      "max_tokens": 24
+    }
+  ]
+}

@@ -1,4 +1,5 @@
-package main
+// Package bench runs reproducible native chat workloads and compares their measurements.
+package bench
 
 import (
 	"context"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
@@ -16,6 +18,12 @@ import (
 const prompt = "Write a numbered list of ten European capital cities and their countries. Give one short fact about each city."
 
 type record struct {
+	Label     string           `json:"model_label"`
+	Case      string           `json:"case"`
+	CaseSHA   string           `json:"case_sha256"`
+	Host      string           `json:"host"`
+	Rounds    int              `json:"rounds"`
+	Workloads int              `json:"workloads"`
 	Schema    string           `json:"schema"`
 	Model     infer.ModelInfo  `json:"model"`
 	OS        string           `json:"os"`
@@ -35,8 +43,19 @@ type record struct {
 	TextSHA   string           `json:"text_sha256"`
 }
 
-func benchmark(out io.Writer, r *infer.Runtime, load time.Duration, rounds, tokens int, timeout time.Duration) error {
-	row := record{Schema: "tingly-infer/capitals-v1", Model: r.ModelInfo(), OS: runtime.GOOS, Arch: runtime.GOARCH, Go: runtime.Version(), Threads: runtime.GOMAXPROCS(0), MaxTokens: tokens, LoadMS: float64(load) / float64(time.Millisecond)}
+func Single(out io.Writer, r *infer.Runtime, load time.Duration, rounds, tokens int, timeout time.Duration, host string) error {
+	c := Case{Name: "capitals", Messages: []infer.Message{{Role: "user", Content: prompt}}, MaxTokens: tokens}
+	return measure(out, r, load, rounds, timeout, c, record{Schema: "tingly-infer/capitals-v1", Label: r.ID(), Host: host, Workloads: 1})
+}
+
+func measure(out io.Writer, r *infer.Runtime, load time.Duration, rounds int, timeout time.Duration, c Case, row record) error {
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	row.Case, row.CaseSHA, row.Rounds = c.Name, fmt.Sprintf("%x", sha256.Sum256(data)), rounds
+	row.Model, row.OS, row.Arch, row.Go = r.ModelInfo(), runtime.GOOS, runtime.GOARCH, runtime.Version()
+	row.Threads, row.MaxTokens, row.LoadMS = runtime.GOMAXPROCS(0), c.MaxTokens, float64(load)/float64(time.Millisecond)
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range bi.Settings {
 			if s.Key == "vcs.modified" {
@@ -50,14 +69,14 @@ func benchmark(out io.Writer, r *infer.Runtime, load time.Duration, rounds, toke
 	if p, ok := r.MetalPlan(); ok {
 		row.Metal = &p
 	}
-	opt := infer.ChatOptions{MaxTokens: tokens}
+	opt := infer.ChatOptions{MaxTokens: c.MaxTokens}
 	phases := []string{"uncached"}
 	if r.Capabilities().PrefixCache {
 		opt.Prefix.Scope = "benchmark"
 		phases = []string{"cold", "warm"}
 	}
 	enc := json.NewEncoder(out)
-	msgs := []infer.Message{{Role: "user", Content: prompt}}
+	msgs := c.Messages
 	for i := 0; i <= rounds; i++ {
 		if opt.Prefix.Scope != "" {
 			if err := r.ForgetPrefixes(opt.Prefix.Scope); err != nil {
@@ -76,6 +95,9 @@ func benchmark(out io.Writer, r *infer.Runtime, load time.Duration, rounds, toke
 			}
 			if row.Sample.Outcome != "ok" || res.CompletionTokens == 0 || row.Sample.Output != res.CompletionTokens {
 				return fmt.Errorf("missing inference sample or output")
+			}
+			if !strings.Contains(res.Text, c.Contains) {
+				return fmt.Errorf("round %d %s: required text absent", i, phase)
 			}
 			if phase == "warm" {
 				if res.CachedTokens <= 0 || res.Text != reference {

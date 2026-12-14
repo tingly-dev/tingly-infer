@@ -1,4 +1,4 @@
-package main
+package bench
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ func TestBenchPairs(t *testing.T) {
 	}
 	defer r.Close()
 	var b bytes.Buffer
-	if err := benchmark(&b, r, time.Second, 1, 4, time.Minute); err != nil {
+	if err := Single(&b, r, time.Second, 1, 4, time.Minute, "test"); err != nil {
 		t.Fatal(err)
 	}
 	lines := bytes.Split(bytes.TrimSpace(b.Bytes()), []byte("\n"))
