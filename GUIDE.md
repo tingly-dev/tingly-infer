@@ -584,7 +584,7 @@ KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = p
 
 - 单卡放得下时选空闲最多的一张，同一模型的其他副本已占用的卡排在最后。
 - 单卡放不下且 layers 为 -1 或正数时，在同一后端内按空闲量从大到小加卡，按扣除工作区后的余量设置分层比例。不同后端（例如同一张卡的 CUDA 与 Vulkan 视图）不会混用，按 GGML 枚举顺序尝试。
-- 所有组合都放不下时返回 ErrBusy（HTTP 429），Manager 先按 LRU 释放一个空闲的 GPU 实例再重试。没有可释放实例时拒绝请求。
+- 当前空闲量放不下时返回 ErrBusy（HTTP 429），Manager 先按 LRU 释放候选卡上的一个空闲实例再重试，没有可释放实例时拒绝请求。即使候选卡全空也放不下时直接报错，不释放任何实例。
 - 显式的 placement.devices、-gpu-device 或 JSON 的 gpu_device 总是优先，不做自动选卡。Metal 的 -2 自动规划保持原逻辑。设备 profile（如 cuda、amd）只限定候选卡。
 
 `/healthz` 中每个实例的 `placement` 给出 auto、split_mode、split 以及逐卡的 estimated_mib、free_before_mib、free_after_mib、measured_mib。measured 为加载前后 GGML 空闲量之差，只覆盖权重和加载期间创建的上下文，不含按需创建的会话 KV，也会受到其他进程同时分配的影响。卸载后仍保留最后一次放置记录，便于比对估算。异构多卡上的实机验证尚未完成，估算参数仍需校准。

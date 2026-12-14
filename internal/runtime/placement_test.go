@@ -20,7 +20,7 @@ const gib = 1 << 30
 
 func TestChoosePlacement(t *testing.T) {
 	// Heterogeneous cards: 24 GiB and 8 GiB usable, plus a Vulkan view.
-	devices := []gpuView{{"CUDA0", "CUDA", 8 << 10}, {"CUDA1", "CUDA", 24 << 10}, {"Vulkan0", "Vulkan", 30 << 10}}
+	devices := []gpuView{{"CUDA0", "CUDA", 8 << 10, 10 << 10}, {"CUDA1", "CUDA", 24 << 10, 30 << 10}, {"Vulkan0", "Vulkan", 30 << 10, 30 << 10}}
 	small := demand{weights: 4 << 10, kv: 512, workspace: 256}
 	c, err := choosePlacement(devices[:2], small, nil, true)
 	if err != nil || !slices.Equal(c.names, []string{"CUDA1"}) || c.ratios != nil {
@@ -48,11 +48,16 @@ func TestChoosePlacement(t *testing.T) {
 		}
 	}
 	// Without an explicit layer count multi-device placement is not allowed.
+	// CUDA1 alone could hold it once emptied, so this is ErrBusy (evictable).
 	if _, err := choosePlacement(devices[:2], large, nil, false); !errors.Is(err, scheduler.ErrBusy) {
 		t.Fatal(err)
 	}
+	// With smaller cards nothing short of a split helps: a permanent error.
+	if _, err := choosePlacement([]gpuView{{"CUDA0", "CUDA", 8 << 10, 10 << 10}, {"CUDA1", "CUDA", 20 << 10, 24 << 10}}, large, nil, false); err == nil || errors.Is(err, scheduler.ErrBusy) {
+		t.Fatal(err)
+	}
 	// Backends are never mixed even when their sum would fit.
-	if _, err := choosePlacement([]gpuView{{"CUDA0", "CUDA", 20 << 10}, {"Vulkan0", "Vulkan", 20 << 10}}, large, nil, true); !errors.Is(err, scheduler.ErrBusy) {
+	if _, err := choosePlacement([]gpuView{{"CUDA0", "CUDA", 20 << 10, 0}, {"Vulkan0", "Vulkan", 20 << 10, 0}}, large, nil, true); err == nil {
 		t.Fatal("mixed backends", err)
 	}
 	// Backends are tried in enumeration order; a later one is used only when
@@ -63,8 +68,14 @@ func TestChoosePlacement(t *testing.T) {
 	}
 	// Insufficient memory reports ErrBusy with the best available group.
 	var none *ErrNoPlacement
-	_, err = choosePlacement(devices[:2], demand{weights: 40 << 10, workspace: 256}, nil, true)
-	if !errors.As(err, &none) || !errors.Is(err, ErrBusy) || none.Available != 32<<10-256 || none.Backend != "CUDA" {
+	// Insufficient free memory that eviction could fix reports ErrBusy with
+	// the best group and the candidate devices.
+	_, err = choosePlacement(devices[:2], demand{weights: 36 << 10, workspace: 256}, nil, true)
+	if !errors.As(err, &none) || !errors.Is(err, ErrBusy) || none.Available != 32<<10-256 || none.Backend != "CUDA" || len(none.Devices) != 2 {
+		t.Fatal(err)
+	}
+	// More than the devices hold even when empty is a permanent error.
+	if _, err := choosePlacement(devices[:2], demand{weights: 40 << 10, workspace: 256}, nil, true); err == nil || errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
 	if _, err := choosePlacement(nil, small, nil, true); err == nil || errors.Is(err, ErrBusy) {
@@ -121,8 +132,8 @@ func TestPlace(t *testing.T) {
 	if err != nil || got.GPUSplitMode != "row" || got.GPUDevice != "CUDA1,CUDA0" {
 		t.Fatal(got, err)
 	}
-	if _, err := place(gpus, nil, nil, 40*gib, spec, o); !errors.Is(err, ErrBusy) {
-		t.Fatal(err)
+	if _, err := place(gpus, nil, nil, 40*gib, spec, o); err == nil || errors.Is(err, ErrBusy) {
+		t.Fatal("larger than both cards when empty must not evict", err)
 	}
 }
 
@@ -240,10 +251,11 @@ func TestManagerAutoPlacement(t *testing.T) {
 	gpuOpts := CPUOptions{Library: "lib", GPULayers: -1, Context: 512, Parallel: 1}
 	explicit := gpuOpts
 	explicit.GPUDevice = "CUDA0"
-	m := placementManager(t, gpus, map[string]int64{"auto": 6 * gib, "pinned": 6 * gib, "big": 12 * gib},
+	m := placementManager(t, gpus, map[string]int64{"auto": 6 * gib, "pinned": 6 * gib, "big": 12 * gib, "huge": 30 * gib},
 		ModelConfig{ID: "auto", Options: gpuOpts},
 		ModelConfig{ID: "pinned", Options: explicit},
 		ModelConfig{ID: "big", Options: gpuOpts},
+		ModelConfig{ID: "huge", Options: gpuOpts},
 	)
 	defer m.Close()
 	use := func(id string) (*managed, error) {
@@ -287,6 +299,14 @@ func TestManagerAutoPlacement(t *testing.T) {
 	}
 	defer m.release(big)
 	st := m.Status()
+	// A model larger than both cards fails without evicting the idle one.
+	huge := m.one("huge")
+	if _, err := m.acquire(t.Context(), huge); err == nil || errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	if after := m.Status(); after["auto"].Unloads+after["pinned"].Unloads != st["auto"].Unloads+st["pinned"].Unloads {
+		t.Fatal("oversized model evicted others", after)
+	}
 	if st["auto"].Unloads+st["pinned"].Unloads == 0 || st["big"].Placement == nil || !st["big"].Placement.Auto {
 		t.Fatal(st)
 	}

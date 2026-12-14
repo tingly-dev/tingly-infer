@@ -74,6 +74,7 @@ func mib(bytes uint64) uint64 { return (bytes + 1<<20 - 1) >> 20 }
 type ErrNoPlacement struct {
 	Required, Available uint64
 	Backend             string
+	Devices             []string // candidates; evicting elsewhere cannot help
 }
 
 func (e *ErrNoPlacement) Error() string {
@@ -85,6 +86,7 @@ func (e *ErrNoPlacement) Unwrap() error { return scheduler.ErrBusy }
 type gpuView struct {
 	Name, Backend string
 	FreeMiB       uint64 // usable after margins and ledger limits
+	CapMiB        uint64 // usable if the device were empty, zero means FreeMiB
 }
 
 type choice struct {
@@ -106,6 +108,27 @@ func choosePlacement(devices []gpuView, d demand, avoid []string, multi bool) (c
 		}
 	}
 	best := &ErrNoPlacement{Required: d.total()}
+	var capacity uint64 // the most any backend group could offer when empty
+	for _, b := range backends {
+		var one, room uint64
+		for _, g := range devices {
+			if g.Backend != b {
+				continue
+			}
+			c := max(g.CapMiB, g.FreeMiB)
+			one = max(one, c)
+			if c > d.workspace {
+				room += c - d.workspace
+			}
+		}
+		if multi && room > 0 {
+			one = max(one, room+d.workspace)
+		}
+		capacity = max(capacity, one)
+	}
+	for _, g := range devices {
+		best.Devices = append(best.Devices, g.Name)
+	}
 	for _, pass := range []bool{true, false} {
 		for _, b := range backends {
 			var group []gpuView
@@ -161,6 +184,10 @@ func choosePlacement(devices []gpuView, d demand, avoid []string, multi bool) (c
 	if len(devices) == 0 {
 		return choice{}, errors.New("automatic placement found no local llama GPU")
 	}
+	if d.total() > capacity {
+		// Unloading other models cannot help, so this is not ErrBusy.
+		return choice{}, fmt.Errorf("automatic placement needs %d MiB, more than the %d MiB the allowed devices offer when empty", d.total(), capacity)
+	}
 	return choice{}, best
 }
 
@@ -178,10 +205,12 @@ func place(gpus []llamacpp.LlamaGPU, allowed, avoid []string, fileBytes uint64, 
 			continue
 		}
 		free := g.FreeBytes >> 20 * 9 / 10 // keep a 10 percent margin for drivers
+		capacity := g.TotalBytes >> 20 * 9 / 10
 		if o.VRAM != nil {
 			free = min(free, o.VRAM.Remaining(g.Name))
+			capacity = min(capacity, o.VRAM.Limit())
 		}
-		views = append(views, gpuView{Name: g.Name, Backend: g.Backend, FreeMiB: free})
+		views = append(views, gpuView{Name: g.Name, Backend: g.Backend, FreeMiB: free, CapMiB: capacity})
 	}
 	d := estimateDemand(fileBytes, spec, o)
 	// Multiple devices require an explicit layer count, which -1 and N provide.

@@ -98,7 +98,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"v1alpha1", "v2"}, {"InferenceService", "Pod"}, {"name: local", "name: ''"}, {"port: 18200", "port: 90000"}, {"timeout: 2m", "timeout: later"},
 		{"batch: false", "batch: false, batch: true"}, {"preload: true", "preLoad: true"}, {"keepAlive: 3m", "keepAlive: -1s"}, {"preload: true", "persistent: true"},
 		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
-		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
+		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {

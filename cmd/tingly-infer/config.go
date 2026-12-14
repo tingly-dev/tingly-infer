@@ -137,6 +137,9 @@ func (e modelEntry) registration() (registration, error) {
 	if r.placement, err = e.Placement.override(); err != nil {
 		return r, err
 	}
+	if rep.Placements != nil && len(rep.Placements) == 0 {
+		return r, errors.New("replicas.placements must not be empty")
+	}
 	count := max(1, len(rep.Placements))
 	if rep.Count != nil {
 		count = *rep.Count

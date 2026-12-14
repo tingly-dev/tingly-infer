@@ -614,8 +614,8 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 						continue
 					}
 				case errors.As(pressure, &none):
-					// Any GPU instance may free room for automatic placement.
-					if v.ep.gpuDevice == "" {
+					// Only instances on candidate devices free room for placement.
+					if !slices.ContainsFunc(strings.Split(v.ep.gpuDevice, ","), func(d string) bool { return slices.Contains(none.Devices, d) }) {
 						continue
 					}
 				case e.options.GPULayers != metal.Auto || v.ep.metalPlan.Layers == 0:

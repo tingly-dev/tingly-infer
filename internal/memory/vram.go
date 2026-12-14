@@ -163,3 +163,6 @@ func (b *VRAMBudget) Remaining(name string) uint64 {
 	defer b.mu.Unlock()
 	return b.limit - min(b.used[name], b.limit)
 }
+
+// Limit returns the per-device reservation limit in MiB.
+func (b *VRAMBudget) Limit() uint64 { return b.limit }

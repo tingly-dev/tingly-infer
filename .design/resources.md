@@ -102,7 +102,7 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 
 - 单卡能放下时选空闲最多的卡，使负载分散，也省掉跨卡传输。同一模型其他副本所在的卡排在最后。另一种做法是选恰好能放下的卡，把大卡留给大模型，代价是同一张卡上的计算竞争更多。目前采用前者，待有实测数据后再比较。
 - 单卡放不下时，在同一后端内按空闲量从大到小加卡，比例取扣除工作区后的余量。不同后端不混用，按 GGML 枚举顺序尝试，避免把同一张卡的 CUDA 和 Vulkan 视图同时算作容量。
-- 无法放置时返回包装 ErrBusy 的 ErrNoPlacement。Manager 释放最久未用的空闲 GPU 实例后重新读取空闲量再放置，没有候选时拒绝请求。
+- 无法放置时返回包装 ErrBusy 的 ErrNoPlacement，其中列出候选设备。Manager 只释放位于候选设备上、最久未用的空闲实例，然后重新读取空闲量再放置，没有候选时拒绝请求。按设备总量（受账本上限约束）计算，即使全部清空也放不下时返回普通错误，避免为注定失败的请求逐个卸载其他模型。
 - 显式设备、CPU 实例与 Metal -2 规划不经过自动选卡。命令行的设备 profile 只生成候选列表 AutoDevices。
 
 **观测**　llama 后端在加载权重前读取所选设备的空闲量，加载权重并创建共享批处理上下文后再读一次。Status.placement 和 ManagedStatus.placement 逐卡给出 estimated_mib、free_before_mib、free_after_mib 和 measured_mib，卸载后仍保留最后一次记录。显式放置同样记录，便于对照。
