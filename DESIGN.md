@@ -1,6 +1,6 @@
 # Tingly Infer 设计文档
 
-设计文档集中在 [.design](.design/README.md)。
+[架构决策记录（ADR）](.design/adr/README.md)解释取舍，[设计索引](.design/README.md)关联各项决策和实现。
 
 - [控制面与能力契约](.design/control.md)
 - [模型生命周期、调度与 KV 会话](.design/lifecycle.md)

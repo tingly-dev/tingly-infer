@@ -1,6 +1,8 @@
 # Tingly Infer 设计索引
 
-[模板选择与渲染](templates.md) · [评测套件与版本回归](benchmarks.md) · [Metal 与 KV 预算](metal.md) · [推理观测与评测](observability.md) · [模型识别与适配](models.md) · [包结构与扩展指南](packages.md) · [独立仓库迁移](migration.md) · [历史提交对照](commits.md) · 2026-12-14
+[架构决策记录（ADR）](adr/README.md) · [使用指南](../GUIDE.md) · [实验记录](../HISTORY.md)
+
+ADR 解释方案取舍，以下主题文档描述当前实现。M 编号用于追溯历史里程碑。
 
 TB 管理身份、路由和对外协议。Infer 决定模型何时可用、哪些请求能执行、使用哪个设备、缓存保留多久。计算引擎加载权重、执行模型图并管理物理缓冲区。GoInfer 的生成循环与 llama.cpp 的逐步解码分工不同，见[计算后端](execution.md)。
 
@@ -32,19 +34,19 @@ flowchart TB
   O -->|独立模式| H
 ```
 
-| 主题 | 维护范围 | 对应阶段 |
+## 实现与决策
+
+| 主题 | 实现说明 | 相关 ADR |
 |---|---|---|
-| [控制面](control.md) | 能力、策略、有效配置、拒绝语义和验收 | M6–M8 |
-| [生命周期](lifecycle.md) | 目录、重载、排队、会话所有权与释放 | M2、M3、M8 |
-| [计算后端](execution.md) | 自研参考模型、量化、GPU、FFI 和模型适配 | M0、M1、M4、M6、M7 |
-| [生成与协议](generation.md) | 模板、思考、工具、流式报文和原生接入 | M1、M2、M5、M6 |
-| [历史决策](decisions.md) | 早期选型、模型差异、阶段性限制和验收计划 | M0–M7 |
+| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md) | [0001 后端边界](adr/0001-runtime.md) |
+| 原生接入 | [生成与协议](generation.md)、[TB 双协议用量](gateway-usage.md) | [0002 网关职责](adr/0002-gateway.md) |
+| KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md) | [0003 复用范围](adr/0003-kv-scope.md) |
+| 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [0004 设备预算](adr/0004-memory.md)、[0005 动态批处理](adr/0005-batch.md) |
+| 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [0006 模板来源](adr/0006-templates.md) |
+| 观测与回归 | [请求指标](observability.md)、[评测套件](benchmarks.md) | [0007 基准比较](adr/0007-benchmarks.md) |
+| 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [0008 本地复用](adr/0008-llama-cache.md) |
 
-[运行说明](../README.md) · [原生构建](../NATIVE.md) · [llama.cpp 设备与模型](../LLAMA.md) · [提交与实测记录](../HISTORY.md)
-
-[M9 资源管理](resources.md) · llama.cpp 会话、显存和调度
-[M10 KV 前缀复用](prefix.md) · 调用方指定范围，Infer 匹配与释放
-[M11 TB 原生启动与缓存用量](gateway-usage.md) · 共享模型、身份范围与双协议统计
+历史资料包括[早期方案与验收计划](decisions.md)、[独立仓库迁移](migration.md)和[原提交对照](commits.md)。
 
 ## 尚未实施的管理能力
 
