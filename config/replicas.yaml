@@ -1,0 +1,42 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: replicas
+spec:
+  server:
+    port: 18191
+    timeout: 5m
+  runtime:
+    library: auto
+    gpuLayers: -1
+    context: 2048
+    sessions: 2
+  resources:
+    maxLoaded: 4
+  models:
+    # No devices: each replica is placed on load from GGML free memory,
+    # preferring a GPU that no sibling replica uses.
+    - id: qwen
+      path: ../.local/qwen.gguf
+      replicas:
+        count: 2
+      lifecycle:
+        preload: true
+        keepAlive: 10m
+    # Explicit per-replica placement, including a CPU replica.
+    - id: hy
+      path: ../.local/hy-mt.gguf
+      replicas:
+        placements:
+          - devices: [CUDA0]
+          - layers: 0
+      lifecycle:
+        keepAlive: 5m
+    # llama.cpp row split across two cards. Infer only selects the mode.
+    - id: large
+      path: ../.local/large.gguf
+      placement:
+        devices: [CUDA0, CUDA1]
+        splitMode: row
+      lifecycle:
+        keepAlive: 15m

@@ -13,15 +13,46 @@ import (
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
+// placement overrides inherited GPU settings. Nil fields inherit.
+type placement struct {
+	Device *string `json:"gpu_device"`
+	Split  *string `json:"gpu_split"`
+	Mode   *string `json:"gpu_split_mode"`
+	Layers *int    `json:"gpu_layers"`
+}
+
+func (p placement) apply(o *infer.CPUOptions) {
+	if p.Layers != nil {
+		o.GPULayers = *p.Layers
+		if o.GPULayers == 0 {
+			o.GPUDevice = ""
+			o.GPUSplit = ""
+			o.GPUSplitMode = ""
+			o.VRAM = nil
+		}
+	}
+	if p.Device != nil {
+		o.GPUDevice = *p.Device
+		o.GPUSplit = ""
+	}
+	if p.Split != nil {
+		o.GPUSplit = *p.Split
+	}
+	if p.Mode != nil {
+		o.GPUSplitMode = *p.Mode
+	}
+}
+
 type registration struct {
-	ID         string  `json:"id"`
-	Path       string  `json:"path"`
-	Preload    bool    `json:"preload"`
-	Persistent bool    `json:"persistent"`
-	KeepAlive  string  `json:"keep_alive"`
-	Device     *string `json:"gpu_device"`
-	Split      *string `json:"gpu_split"`
-	Layers     *int    `json:"gpu_layers"`
+	ID         string `json:"id"`
+	Path       string `json:"path"`
+	Preload    bool   `json:"preload"`
+	Persistent bool   `json:"persistent"`
+	KeepAlive  string `json:"keep_alive"`
+	placement
+	// Replicas lists one placement override per instance, applied on top of
+	// the model's own placement. Empty means a single instance.
+	Replicas []placement `json:"replicas"`
 }
 
 func readModels(path string, base infer.CPUOptions, pinned bool) ([]infer.ModelConfig, error) {
@@ -59,33 +90,44 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 				return nil, fmt.Errorf("invalid keep_alive for %q", r.ID)
 			}
 		}
-		o := &cfg.Options
-		if r.Layers != nil {
-			o.GPULayers = *r.Layers
-			if o.GPULayers == 0 {
-				o.GPUDevice = ""
-				o.GPUSplit = ""
-				o.VRAM = nil
-			}
+		if len(r.Replicas) > infer.MaxReplicas {
+			return nil, fmt.Errorf("at most %d replicas for %q", infer.MaxReplicas, r.ID)
 		}
-		if r.Device != nil {
-			o.GPUDevice = *r.Device
-			o.GPUSplit = ""
+		r.placement.apply(&cfg.Options)
+		options := []*infer.CPUOptions{&cfg.Options}
+		for _, p := range r.Replicas {
+			o := cfg.Options
+			p.apply(&o)
+			options = append(options, &o)
 		}
-		if r.Split != nil {
-			o.GPUSplit = *r.Split
-		}
-		if deviceProfile != "cpu" && o.GPULayers != 0 {
-			devices, err := infer.LlamaGPUs(o.Library)
-			if err != nil {
+		for _, o := range options {
+			if err := applyProfile(o, &cfg); err != nil {
 				return nil, err
 			}
-			o.GPUDevice, err = profile.Device(deviceProfile, o.GPUDevice, devices)
-			if err != nil {
-				return nil, err
-			}
+		}
+		for _, o := range options[1:] {
+			layers := o.GPULayers
+			cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: &layers})
 		}
 		configs = append(configs, cfg)
 	}
 	return configs, nil
+}
+
+// applyProfile checks explicit devices against the device profile. Without a
+// device the Manager places the model automatically among profile matches.
+func applyProfile(o *infer.CPUOptions, cfg *infer.ModelConfig) error {
+	if deviceProfile == "cpu" || o.GPULayers == 0 {
+		return nil
+	}
+	devices, err := infer.LlamaGPUs(o.Library)
+	if err != nil {
+		return err
+	}
+	if o.GPUDevice == "" && o.GPULayers != infer.AutoMetal {
+		cfg.AutoDevices, err = profile.Devices(deviceProfile, devices)
+		return err
+	}
+	o.GPUDevice, err = profile.Device(deviceProfile, o.GPUDevice, devices)
+	return err
 }

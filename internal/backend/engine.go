@@ -12,6 +12,7 @@ import (
 type Config struct {
 	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
 	Backend, Quant, Library, GPUDevice, GPUSplit string
+	GPUSplitMode                                 string // "", "layer" or "row" for multiple devices
 	GPULayers, Parallel, Context                 int
 	Batch, PrefixCache                           bool
 	VRAM                                         *memory.VRAMBudget
@@ -27,4 +28,12 @@ type Engine struct {
 	Resident               bool
 	Account                *memory.Account
 	BatchStats             func() *scheduler.BatchStats
+	Memory                 []DeviceMemory // GGML free memory around loading, in device order
+}
+
+// DeviceMemory is a driver snapshot, not an allocation trace. Concurrent
+// allocations by other processes or loads distort the difference.
+type DeviceMemory struct {
+	Name                              string
+	FreeBefore, FreeAfter, TotalBytes uint64
 }

@@ -45,12 +45,21 @@ func TestLayers(t *testing.T) {
 	}
 	p := llama.ModelParams{}
 	group := []LlamaGPU{{handle: 12}, {handle: 11}}
-	list, err := configureGroup(&p, group, -1, split)
+	list, err := configureGroup(&p, group, -1, split, "")
 	if err != nil || p.SplitMode != llama.SplitModeLayer || p.TensorSplit != &split[0] || len(list) != 3 || list[0] != 12 || list[1] != 11 || list[2] != 0 {
 		t.Fatal(p, list, err)
 	}
+	if _, err := configureGroup(&p, group, -1, split, "row"); err != nil || p.SplitMode != llama.SplitModeRow {
+		t.Fatal(p.SplitMode, err)
+	}
+	if _, err := configureGroup(&p, group[:1], -1, nil, "row"); err != nil || p.SplitMode != llama.SplitModeNone {
+		t.Fatal("single device must not split", p.SplitMode, err)
+	}
+	if _, err := configureGroup(&p, group, -1, split, "tensor"); err == nil {
+		t.Fatal("accepted unsupported split mode")
+	}
 	group[1].Backend = "other"
-	if _, err := configureGroup(&p, group, 2, split); err == nil {
+	if _, err := configureGroup(&p, group, 2, split, ""); err == nil {
 		t.Fatal("mixed backends")
 	}
 }

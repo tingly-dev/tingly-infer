@@ -86,7 +86,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 		}
 		chat.NativeRender = func(input []tpl.Message) (string, error) { return renderNative(name, input) }
 	}
-	model, device, weights, err := loadLlamaWeights(path, opts)
+	model, device, weights, measure, err := loadLlamaWeights(path, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +124,10 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	}
 	if m.steps != nil {
 		engine.BatchStats = m.steps.Stats
+	}
+	if measure != nil {
+		// Includes weights and the shared batch context, not lazily created KV.
+		engine.Memory = measure()
 	}
 	return engine, nil
 }

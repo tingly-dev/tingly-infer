@@ -156,3 +156,10 @@ func (r *Reservation) Account() *Account {
 
 // SetReclaimer attaches this model's idle prefix pool before publication.
 func (a *Account) SetReclaimer(f func() bool) { a.reclaim = f }
+
+// Remaining returns the unreserved budget for one device in MiB.
+func (b *VRAMBudget) Remaining(name string) uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit - min(b.used[name], b.limit)
+}

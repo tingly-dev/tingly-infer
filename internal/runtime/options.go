@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
@@ -25,6 +26,7 @@ type CPUOptions struct {
 	GPULayers       int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
 	GPUDevice       string // comma-separated ordered device names; empty selects first GPU
 	GPUSplit        string // optional positive layer weights, e.g. "3,2"
+	GPUSplitMode    string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
 	Library         string // trusted llama.cpp directory for Backend="llama"
 	Backend         string
 	Quant           string // auto, w8a8, w4a8, or w4a8-head4
@@ -105,6 +107,15 @@ func (o CPUOptions) validateOffload() error {
 	if _, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers); err != nil {
 		return err
 	}
+	if !llamacpp.ValidSplitMode(o.GPUSplitMode) {
+		return fmt.Errorf("split mode must be layer or row, got %q", o.GPUSplitMode)
+	}
+	if o.GPUSplitMode != "" && (o.GPULayers == 0 || o.GPULayers == metal.Auto) {
+		return errors.New("split mode requires manual GPU offload")
+	}
+	if o.GPUSplitMode == "row" && o.GPUDevice != "" && !strings.Contains(o.GPUDevice, ",") {
+		return errors.New("row split requires multiple devices")
+	}
 	if o.VRAM != nil && (o.GPULayers == 0 || !memory.Valid(o.VRAM)) {
 		return errors.New("VRAM budget requires GPU offload and a valid budget")
 	}
@@ -132,7 +143,7 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch,
 		PrefixCache: o.PrefixSlots > 0,
 	}

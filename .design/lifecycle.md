@@ -85,9 +85,9 @@ stateDiagram-v2
 
 **请求保护**　同一模型的等待者共享一次加载和结果。请求取消只退出自身等待，已进入原生库的加载不能中断。加载等待计入请求总超时，后端队列限制在加载完成后生效。租用范围包括排队、生成和流式回调。最后一个请求离开后重设计时器，旧计时器不能释放已被再次使用的实例。Close 拒绝新请求并排空加载和回调，在回调之外调用。
 
-**容量与代价**　管理器内加载和释放串行执行，已加载模型的推理仍可并发。数量达到上限时优先释放最久未用的空闲实例。加载遇到[设备预算](resources.md#多卡分层的取舍)不足时，优先在受限设备上挑选空闲实例，自动 Metal 规划只选自动规划的实例。常驻或在途实例受保护，无候选时返回 ErrBusy。仅重试加载阶段，生成过程中创建 KV 失败不会重放请求。已卸载的实例在后续加载失败时保持注册，下一次访问重新加载。原生动态库保持进程级加载，释放模型不保证进程 RSS 或驱动缓存立即归零。
+**容量与代价**　数量上限和预热都按副本计数。管理器内加载和释放串行执行，已加载模型的推理仍可并发。数量达到上限时优先释放最久未用的空闲实例。加载遇到[设备预算](resources.md#多卡分层的取舍)不足时，优先在受限设备上挑选空闲实例，自动 Metal 规划只选自动规划的实例，[自动选卡](resources.md#自动选卡与实测校准)可选任一 GPU 实例。常驻或在途实例受保护，无候选时返回 ErrBusy。仅重试加载阶段，生成过程中创建 KV 失败不会重放请求。已卸载的实例在后续加载失败时保持注册，下一次访问重新加载。原生动态库保持进程级加载，释放模型不保证进程 RSS 或驱动缓存立即归零。
 
-**缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。registered 仅表示登记成功，不能证明实际硬件加载成功。
+**缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。placement 保留最后一次 GPU 加载的估算与实测，多副本时 replicas 列出各副本。registered 仅表示登记成功，不能证明实际硬件加载成功。
 
 **验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。
 
@@ -97,4 +97,25 @@ stateDiagram-v2
 
 [解析器](../cmd/tingly-infer/config.go)只接受单个文档，校验版本、类型、字段、时间与设备列表。全局字段按现有 flag 解析，指针区分省略和显式零值。显式 CLI 参数覆盖全局配置，模型的 placement 再覆盖全局设备默认值。YAML 和旧 JSON 清单都经 [resolveModels](../cmd/tingly-infer/manager.go) 转换成 ModelConfig，复用同一 Manager、后端校验和共享显存账本。解析依赖只引入独立服务，Go 调用方仍直接传入类型化配置。
 
-代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。
+代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples，[副本示例](../config/replicas.yaml)也经过 resolveModels 校验。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。
+
+## 多实例调度
+
+**问题**　单个模型 ID 只有一个实例时，并发受限于该实例的槽位，多卡主机上其他卡闲置。卸载或加载失败会让整个 ID 不可用。
+
+**方案**　考虑过两种做法：为每张卡注册不同的 ID，由 TB 选择；在 Manager 内为同一 ID 管理多个副本。前者把设备细节暴露给调用方，会话句柄也无法跨 ID 保持。后者只需在 Manager 内增加路由。
+
+**选择**　ModelConfig.Replicas 为每个副本覆盖设备、比例、切分方式或层数，副本可以是 CPU 实例。YAML 用 replicas.count 或 replicas.placements，JSON 清单用 replicas 数组，单模型命令行用 -replicas。每个副本是独立的 managed 条目，拥有自己的租用、计时器、加载状态和 KV 池，原有的按需加载、空闲卸载、LRU 和预热逻辑不变。
+
+路由按以下顺序选择副本：
+
+1. 请求携带 Prefix scope，且上次服务该 scope 的副本仍有空闲槽位。
+2. 租用最少且有空闲槽位的已加载副本。
+3. 尚有余量的加载中副本，或失败次数最少的未加载副本，对应按需扩容。
+4. 全部满载时选租用最少的已加载副本排队。
+
+冷启动失败时在同一请求内换下一个副本，坏卡不会让整个 ID 不可用。会话句柄编码为 `r<副本>.<key>`，续用直接回到原副本。原副本已卸载时返回 ErrStale，不会为失效句柄重新加载。单副本保持原句柄格式。
+
+**代价**　满载扩容可能按 LRU 淘汰其他模型的空闲实例，冷启动失败也会计入该副本的 load_failures。副本之间不共享 KV，同一前缀在不同副本上各自计算。负载以 Manager 租用数衡量，不区分请求长度。prefix 亲和表最多 4096 项，超出时清空。HTTP 尚未开放自动前缀，因此亲和只对 Go 调用者生效。
+
+**验证**　TestReplicaLoadBalancing 检查按需扩容、复用最空闲副本和整体卸载。TestReplicaFailover 检查单副本加载失败时切换到健康副本，全部失败时返回错误。TestReplicaSessionAffinity 检查句柄前缀、忙碌时仍回到原副本、伪造句柄和副本卸载后返回 409 且不触发加载。TestReplicaPrefixAffinity 与 TestReplicaWarmup 覆盖 scope 亲和溢出和按副本计数的上限。
