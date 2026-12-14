@@ -1,0 +1,55 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
+	"github.com/tingly-dev/tingly-infer/internal/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+)
+
+// CPU runs a pinned GGUF checkpoint without a native runtime.
+// Close it after all requests have drained.
+type CPU struct {
+	engine   *goinfer.Engine
+	endpoint *endpoint
+}
+
+func OpenCPU(path string) (*CPU, error) {
+	return OpenCPUWithOptions(path, CPUOptions{})
+}
+
+func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
+	id, err := catalog.CheckpointID(path)
+	if err != nil {
+		return nil, err
+	}
+	return loadCPU(path, id, opts)
+}
+
+func loadCPU(path, id string, opts CPUOptions) (*CPU, error) {
+	opts, err := opts.resolve(id)
+	if err != nil {
+		return nil, err
+	}
+
+	if opts.Backend == "llama" {
+		return nil, errors.New("use Open for llama")
+	}
+
+	engine, err := goinfer.Load(path, id, opts.config())
+	if err != nil {
+		return nil, err
+	}
+	return &CPU{engine: engine, endpoint: newEndpoint(&engine.Engine, opts)}, nil
+}
+func (m *CPU) Capabilities() Capabilities { return m.endpoint.caps }
+func (m *CPU) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
+	return m.endpoint.run(ctx, msgs, opt, emit, contracts.SessionRequest{})
+}
+func (m *CPU) ID() string { return m.engine.Chat.ID }
+
+func (m *CPU) Close() error          { return m.endpoint.close() }
+func (m *CPU) Handler() http.Handler { return modelHandler(map[string]*endpoint{m.ID(): m.endpoint}) }

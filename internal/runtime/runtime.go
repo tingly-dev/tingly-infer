@@ -1,0 +1,183 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+)
+
+// Backend is the native, transport-independent chat contract. Chat returns
+// the complete result even when text and validated tool callbacks are used.
+type Backend interface {
+	ID() string
+	Capabilities() Capabilities
+	Chat(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
+	Close() error
+}
+
+// Runtime shares admission between native and worker requests. Close drains
+// callbacks before releasing model state. Call it outside a Chat callback.
+type Runtime struct {
+	id     string
+	ep     *endpoint
+	mu     sync.RWMutex
+	closed bool
+}
+
+var _ Backend = (*Runtime)(nil)
+var ErrClosed = errors.New("inference runtime closed")
+var ErrBusy = scheduler.ErrBusy
+
+func (r *Runtime) ID() string { return r.id }
+func (r *Runtime) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return contracts.Result{}, ErrClosed
+	}
+	return r.ep.run(ctx, msgs, opt, emit, contracts.SessionRequest{})
+}
+
+func (r *Runtime) Handler() http.Handler {
+	h := modelHandler(map[string]*endpoint{r.id: r.ep})
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		if r.closed {
+			http.Error(w, ErrClosed.Error(), 503)
+			return
+		}
+		h.ServeHTTP(w, req)
+	})
+}
+func (r *Runtime) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	return r.ep.close()
+}
+
+func Open(path string, opts CPUOptions) (*Runtime, error) {
+	id, err := catalog.Identify(path, opts.Backend)
+	if err != nil {
+		return nil, err
+	}
+	ep, err := loadEndpoint(path, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{id: id, ep: ep}, nil
+}
+
+func loadEndpoint(path, id string, opts CPUOptions) (*endpoint, error) {
+	if opts.Backend == "llama" {
+		return loadLlama(path, id, opts)
+	}
+
+	m, err := loadCPU(path, id, opts)
+	if err != nil {
+		return nil, err
+	}
+	return m.endpoint, nil
+}
+
+// GPUOffload reports the selected llama device and requested layer budget.
+// It does not measure per-tensor placement or physical memory residency.
+func (r *Runtime) GPUOffload() (device string, layers int) {
+	return r.ep.gpuDevice, r.ep.gpuLayers
+}
+
+func (r *Runtime) Capabilities() Capabilities { return r.ep.caps }
+func (r *Runtime) Status() Status             { return r.ep.status() }
+
+// ChatSession opts into KV reuse. The caller must authenticate owner and
+// supply the full history. Empty key creates a session. Only use a returned
+// key after success. HTTP credentials occupy a separate namespace.
+func (r *Runtime) ChatSession(ctx context.Context, owner, key string, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return contracts.Result{}, "", ErrClosed
+	}
+	if strings.TrimSpace(owner) == "" {
+		return contracts.Result{}, "", errors.New("session owner required")
+	}
+	if key == "new" {
+		return contracts.Result{}, "", cache.ErrStale
+	}
+	if key == "" {
+		key = "new"
+	}
+	var next string
+	res, err := r.ep.run(ctx, msgs, opt, emit, contracts.SessionRequest{Key: key, Owner: "native:" + owner, Publish: func(k string) { next = k }})
+	if err != nil {
+		return contracts.Result{}, "", err
+	}
+	return res, next, nil
+}
+
+// ForgetSession evicts an idle native session owned by the caller.
+func (r *Runtime) ForgetSession(owner, key string) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return ErrClosed
+	}
+	if r.ep.sessions == nil {
+		return ErrUnsupported
+	}
+	return r.ep.sessions.Forget("native:"+owner, key)
+}
+
+// ForgetPrefixes invalidates automatic entries for one caller-defined scope.
+// Leased entries are disposed when their current generation finishes.
+func (r *Runtime) ForgetPrefixes(scope string) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return ErrClosed
+	}
+	p := r.ep.prefixes
+	if p == nil {
+		return ErrUnsupported
+	}
+	p.ForgetPrefixes(scope)
+	return nil
+}
+func loadLlama(path, id string, opts CPUOptions) (*endpoint, error) {
+	opts.Backend = "llama"
+	opts, err := opts.resolve(id)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := llamacpp.Load(path, id, opts.config())
+	if err != nil {
+		return nil, err
+	}
+	return newEndpoint(engine, opts), nil
+}
+
+// LoadQwen keeps the original single-prompt entry point for existing callers.
+type Qwen struct{ *Runtime }
+
+func LoadQwen(lib, path string) (*Qwen, error) {
+	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
+	if err != nil {
+		return nil, err
+	}
+	return &Qwen{r}, nil
+}
+func (q *Qwen) Generate(ctx context.Context, prompt string, limit int) (contracts.Result, error) {
+	return q.Chat(ctx, []contracts.Message{{Role: "user", Content: prompt}}, contracts.ChatOptions{MaxTokens: limit}, nil)
+}

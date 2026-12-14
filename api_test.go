@@ -1,0 +1,57 @@
+package infer_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"testing"
+
+	infer "github.com/tingly-dev/tingly-infer"
+)
+
+// Compile through the public import path, as the gateway and other Go clients do.
+type native interface {
+	ID() string
+	Capabilities() infer.Capabilities
+	Chat(context.Context, []infer.Message, infer.ChatOptions, func(string) error) (infer.Result, error)
+	Close() error
+}
+
+var (
+	_ native        = (*infer.CPU)(nil)
+	_ native        = (*infer.Runtime)(nil)
+	_ infer.Backend = (native)(nil)
+	_ http.Handler  = (*infer.Directory)(nil)
+	_ interface {
+		native
+		Handler() http.Handler
+		Status() infer.Status
+		GPUOffload() (string, int)
+		ChatSession(context.Context, string, string, []infer.Message, infer.ChatOptions, func(string) error) (infer.Result, string, error)
+		ForgetSession(string, string) error
+		ForgetPrefixes(string) error
+	} = (*infer.Runtime)(nil)
+	_ func(string, infer.CPUOptions) (*infer.Runtime, error)   = infer.Open
+	_ func(string, infer.CPUOptions) (*infer.CPU, error)       = infer.OpenCPUWithOptions
+	_ func(string, infer.CPUOptions) (*infer.Directory, error) = infer.OpenDirectoryWithOptions
+	_ func(string) ([]infer.LlamaGPU, error)                   = infer.LlamaGPUs
+	_ func(uint64, uint64) (*infer.VRAMBudget, error)          = infer.NewVRAMBudget
+)
+
+func TestNativeContract(t *testing.T) {
+	var req infer.ChatRequest
+	if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"hi"}],"max_completion_tokens":12,"enable_thinking":true}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	opt, err := req.Options()
+	if err != nil || opt.MaxTokens != 12 || !opt.EnableThinking || len(req.Messages) != 1 || req.Messages[0].Content != "hi" {
+		t.Fatal(req, opt, err)
+	}
+	opt.Prefix = infer.PrefixKey{Scope: "private-scope", SessionID: "private-id"}
+	opt.OnToolCall = func(int, infer.ToolCall) error { return nil }
+	var r infer.Runtime
+	if _, _, err := r.ChatSession(t.Context(), "owner", "new", req.Messages, opt, nil); !errors.Is(err, infer.ErrStale) {
+		t.Fatalf("stale handle error changed: %v", err)
+	}
+}
