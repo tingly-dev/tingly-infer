@@ -8,7 +8,7 @@
 
 | 原位置 | 新位置与职责 |
 |---|---|
-| infer/go.mod、infer/*.go | 根目录，包名 infer，模块路径 github.com/tingly-dev/tingly-infer |
+| infer/go.mod、infer/*.go | 迁移时放在根目录。后续[分层](packages.md)保留 infer.go 作为入口，包名 infer，模块路径 github.com/tingly-dev/tingly-infer |
 | infer/cmd、infer/profile、infer/internal | cmd、profile、internal，独立服务与计算后端 |
 | infer/Taskfile.yml、infer/script | Taskfile.yml、script，构建、示例、运行库安装与网关联调 |
 | infer/.design | .design，设计决策和验收记录 |

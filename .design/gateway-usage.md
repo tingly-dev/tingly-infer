@@ -22,7 +22,7 @@ flowchart LR
 
 ## 统计口径
 
-[归还缓存时](../sessions.go) 计算本次写入。设 P 为完整输入长度，R 为实际跳过的输入位置，K 为成功解码后保留的 token 数。W = max(0, min(P, K) − R)。生成部分不计入 W，取消、失败、丢弃或未取得缓存的请求不记写入。显式会话也返回这组数字，PrefixStats 只累计自动前缀池。
+[归还缓存时](../internal/cache/sessions.go) 计算本次写入。设 P 为完整输入长度，R 为实际跳过的输入位置，K 为成功解码后保留的 token 数。W = max(0, min(P, K) − R)。生成部分不计入 W，取消、失败、丢弃或未取得缓存的请求不记写入。显式会话也返回这组数字，PrefixStats 只累计自动前缀池。
 
 | 含义 | Infer Result | OpenAI Chat | Anthropic Messages |
 |---|---|---|---|

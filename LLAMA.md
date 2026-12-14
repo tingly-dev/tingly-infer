@@ -1,7 +1,7 @@
 # llama.cpp 后端
 
 TB 保留现有 SQLite 驱动和 CGO 构建。Infer 使用 yzma v1.35.0 动态加载 llama.cpp b13171，支持 CGO_ENABLED=0。
-按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式均以 [catalog.go](catalog.go) 中的 SHA-256 验证模型，文件名不影响选择。
+按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式均以 [catalog.go](internal/catalog/catalog.go) 中的 SHA-256 验证模型，文件名不影响选择。
 
 ## 动态库安装
 
@@ -38,7 +38,7 @@ task start MODEL=.local/qwen.gguf
 在 Infer 仓库根目录设置 YZMA_LIB、TINGLY_SMOL、TINGLY_QWEN_Q4 和 TINGLY_INKLING 为对应目录或文件的绝对路径后复验，未配置权重的用例会跳过。
 
 ```sh
-CGO_ENABLED=0 go test -timeout 15m -count=1 -v -run '^TestLlama(Smol|Tools|InklingTool)$' .
+CGO_ENABLED=0 go test -timeout 15m -count=1 -v -run '^TestLlama(Smol|Tools|InklingTool)$' ./internal/runtime
 ```
 
 ## GPU 卸载
@@ -85,7 +85,7 @@ CPU 模式需同时取消设备和层数设置。不会修改 GoInfer 的 cuda�
 - GPU 主机上设置 YZMA_LIB、TINGLY_QWEN 和 TINGLY_INFER_GPU_DEVICE 后运行下列测试。未指定设备时仅验证设备缺失和拒绝路径。硬件测试需确认实际层数后，再以相同模型、提示和上下文对比 CPU 的首 token 延迟、生成速度和显存峰值。
 
 ```sh
-CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' .
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
 ```
 
 执行以下基准可比较 CPU 与指定 GPU。未设置设备名时只测 CPU。
@@ -93,7 +93,7 @@ CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' .
 ms/first-text 记录首段可见文本延迟，output-tok/s 以整次请求耗时计算。
 
 ```sh
-CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x .
+CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x ./internal/runtime
 ```
 
 ## Apple Silicon 上的 Metal
@@ -115,7 +115,7 @@ export TINGLY_INFER_GPU_DEVICE=MTL0
 export TINGLY_INFER_GPU_LAYERS=-1
 export TINGLY_INFER_MODEL="$TINGLY_QWEN"
 export TINGLY_INFER_LIB="$YZMA_LIB"
-CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' .
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
 ./tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
   -gpu-device "$TINGLY_INFER_GPU_DEVICE" -gpu-layers "$TINGLY_INFER_GPU_LAYERS"
 ```

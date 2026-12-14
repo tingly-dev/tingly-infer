@@ -2,11 +2,11 @@
 
 ## 加载、发布、退出
 
-[Open](../runtime.go) 按模型文件计算 SHA-256，在 [catalog.go](../catalog.go) 的公共清单和 llama 专用清单中选取 ID。文件名不提供可信身份。当前清单内每个 ID 只有一个散列，Qwen2.5 的两种量化使用不同 ID。目录必须由运营方控制，替换权重采用原子重命名，加载期间不得原地修改文件。
+[Open](../internal/runtime/runtime.go) 按模型文件计算 SHA-256，在 [catalog.go](../internal/catalog/catalog.go) 的公共清单和 llama 专用清单中选取 ID。文件名不提供可信身份。当前清单内每个 ID 只有一个散列，Qwen2.5 的两种量化使用不同 ID。目录必须由运营方控制，替换权重采用原子重命名，加载期间不得原地修改文件。
 
 单模型 Runtime 在 Chat、ChatSession 和 Handler 活动期间持有读锁，Close 取得写锁后释放实例，重复关闭安全。Close 应由外部生命周期调用，不能在生成回调中调用。旧 OpenCPU 使用者仍需先自行排空再关闭。
 
-[Directory](../directory.go) 只管理独立服务的一组模型。启动和重载都扫描普通 GGUF 文件，拒绝空目录、重复 ID 及未知文件。配置对整组生效。Unix 命令行通过 SIGHUP 触发重载。
+[Directory](../internal/runtime/directory.go) 只管理独立服务的一组模型。启动和重载都扫描普通 GGUF 文件，拒绝空目录、重复 ID 及未知文件。配置对整组生效。Unix 命令行通过 SIGHUP 触发重载。
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
 
 ## 准入
 
-[schedule.go](../schedule.go) 为每个模型维护执行槽位和有限等待队列。先尝试立即执行，再尝试占用等待名额，名额耗尽或等待超时返回 ErrBusy。取消与获得槽位同时发生时再检查上下文，归还已取得的槽位。
+[准入队列](../internal/scheduler/admission.go) 为每个模型维护执行槽位和有限等待队列。先尝试立即执行，再尝试占用等待名额，名额耗尽或等待超时返回 ErrBusy。取消与获得槽位同时发生时再检查上下文，归还已取得的槽位。
 模型执行槽位覆盖生成及增量回调，HTTP 最终封装在生成返回后完成。慢客户端可能施加反压。当前没有优先级、全局公平性或抢占保证。
 
 | 设置 | 约束 |
@@ -38,7 +38,7 @@ flowchart LR
 
 ## KV 所有权
 
-[sessions.go](../sessions.go) 控制 GoInfer CPU 和 llama.cpp 的显式会话。会话池属于模型实例，底层 decoder.Session 存储和复用实际状态。只有支持会话的模型且配置 Sessions > 0 才启用。llama.cpp 在显式会话内保留独立上下文，GoInfer GPU 禁用面向其他请求的驻留状态复用。
+[sessions.go](../internal/cache/sessions.go) 控制 GoInfer CPU 和 llama.cpp 的显式会话。会话池属于模型实例，底层 decoder.Session 存储和复用实际状态。只有支持会话的模型且配置 Sessions > 0 才启用。llama.cpp 在显式会话内保留独立上下文，GoInfer GPU 禁用面向其他请求的驻留状态复用。
 
 | 操作 | Go 调用者 | 独立服务 |
 |---|---|---|
@@ -63,4 +63,4 @@ _, _, err = r.ChatSession(ctx, owner, key, updatedHistory, opt, nil)
 return err
 ```
 
-TB 暂不自动绑定终端用户与 KV 句柄。测试覆盖 [重载与回滚](../directory_test.go)、[等待与取消](../schedule_test.go)、[会话隔离](../sessions_test.go) 和 [原生缓存命中](../control_test.go)。
+TB 暂不自动绑定终端用户与 KV 句柄。测试覆盖 [重载与回滚](../internal/runtime/directory_test.go)、[等待与取消](../internal/scheduler/admission_test.go)、[会话隔离](../internal/runtime/sessions_test.go) 和 [原生缓存命中](../internal/runtime/control_test.go)。

@@ -7,7 +7,7 @@ task example:qwen:fetch
 task example:qwen -- -prompt "中国的首都是哪里？"
 ```
 
-模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载先写入同目录临时文件，核对 [catalog.go](../../catalog.go) 中的 SHA-256 后以硬链接发布，不覆盖已有文件。文件系统需支持硬链接。
+模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载先写入同目录临时文件，核对 [catalog.go](../../internal/catalog/catalog.go) 中的 SHA-256 后以硬链接发布，不覆盖已有文件。文件系统需支持硬链接。
 
 ```sh
 task example:qwen MODEL=/path/to/qwen.gguf

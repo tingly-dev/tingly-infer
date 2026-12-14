@@ -2,7 +2,7 @@
 
 ## 当前实现
 
-[Backend](../runtime.go) 要求 ID、Capabilities、Chat、Close。已有外部实现升级时要补充 Capabilities 方法。
+[Backend](../internal/runtime/runtime.go) 要求 ID、Capabilities、Chat、Close。已有外部实现升级时要补充 Capabilities 方法。
 Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口。CPUOptions 是沿用的加载配置名，两个正式后端都使用它。
 
 | 决策时点 | Infer 掌握的决定 | 引擎负责的动作 |
@@ -12,7 +12,7 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 | 每次请求 | 策略检查、队列、KV 租用、输出预算 | 执行预填充和解码 |
 | 结束或取消 | 释放槽位，决定 KV 保留、淘汰或丢弃 | 结束计算，释放或保留相应上下文 |
 
-[control.go](../control.go) 的 resolve 固定单次加载的策略。newEndpoint 在后端初始化成功后组合模板和实例配置。Runtime.Chat、CPU.Chat、ChatSession、HTTP 共用 endpoint.run。
+[control.go](../internal/runtime/control.go) 的 resolve 固定单次加载的策略。newEndpoint 在后端初始化成功后组合模板和实例配置。Runtime.Chat、CPU.Chat、ChatSession、HTTP 共用 endpoint.run。
 策略只会收紧已有能力。修改策略需要重建实例，目录 SIGHUP 沿用原配置。
 
 ## 能力与状态
@@ -40,4 +40,4 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 
 策略及能力检查早于占用槽位，因此被策略拒绝的请求不会排队或驱逐 KV。模板、历史和实际 token 数的检查发生在准入后。
 独立 HTTP 对 ErrPolicy、ErrUnsupported 返回 400，ErrBusy 返回 429，ErrStale 返回 409。提交首帧后只能终止流并发送错误。TB 使用自己的转发错误处理。
-验证入口见 [control_test.go](../control_test.go)、[runtime_test.go](../runtime_test.go)、[TB 原生客户端测试](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native_test.go)。
+验证入口见 [control_test.go](../internal/runtime/control_test.go)、[runtime_test.go](../internal/runtime/runtime_test.go)、[TB 原生客户端测试](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native_test.go)。

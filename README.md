@@ -1,7 +1,7 @@
 # tingly-infer
 
 Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，模块路径为 `github.com/tingly-dev/tingly-infer`。
-[迁移说明](.design/migration.md) · [提交对照](.design/commits.md)。架构和验收计划见 [模块设计索引](.design/README.md)，提交索引和实验结果见 [HISTORY.md](HISTORY.md)。
+[包结构与扩展指南](.design/packages.md) · [迁移说明](.design/migration.md) · [提交对照](.design/commits.md)。架构和验收计划见 [模块设计索引](.design/README.md)，提交索引和实验结果见 [HISTORY.md](HISTORY.md)。
 
 [M7 llama.cpp GPU 与模型清单](LLAMA.md) · [M6 原生直连 · 构建、注册、双协议验收](NATIVE.md) · [架构导读 · TB 如何调用本地模型、解析工具和回传结果](OVERVIEW.md)
 
@@ -100,7 +100,7 @@ Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文�
 需设置 TINGLY_QWEN，排除权重加载，吞吐包含预填充。
 
 ```sh
-CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x .
+CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x ./internal/runtime
 ```
 
 ## 工具调用和流式响应
@@ -171,7 +171,7 @@ OpenAI 客户端使用 `/tingly/openai/v1/chat/completions`。两者都用 Box �
 仅指定隔离的测试网关，令牌由环境变量传入。缺少权重变量时测试会跳过对应模型。
 
 ```sh
-CGO_ENABLED=0 go test -count=1 -run '^TestToolCheckpoint$' -v .
+CGO_ENABLED=0 go test -count=1 -run '^TestToolCheckpoint$' -v ./internal/runtime
 # 预先设置 TINGLY_TOOL_BOX_TOKEN 为临时 Box 的模型令牌
 TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .
 ```
@@ -179,13 +179,13 @@ TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBrid
 ## 纯 Go 运行 Qwen3
 
 从仓库根目录执行。使用 [Qwen3-0.6B 官方 GGUF](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF)。
-文件名可更改，SHA-256 和模型 ID 在 catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
+文件名可更改，SHA-256 和模型 ID 在 internal/catalog/catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
 
 ```sh
 mkdir -p .local
 export TINGLY_QWEN3="$PWD/.local/qwen3.gguf"
 curl -fL https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf -o "$TINGLY_QWEN3"
-CGO_ENABLED=0 go test -count=1 -run TestQwen3Checkpoint -v .
+CGO_ENABLED=0 go test -count=1 -run TestQwen3Checkpoint -v ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN3"
 ```
 
@@ -209,7 +209,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 mkdir -p .local
 export TINGLY_QWEN35="$PWD/.local/qwen35.gguf"
 curl -fL https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q8_0.gguf -o "$TINGLY_QWEN35"
-CGO_ENABLED=0 go test -count=1 -run TestQwen35Checkpoint -v .
+CGO_ENABLED=0 go test -count=1 -run TestQwen35Checkpoint -v ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN35"
 ```
 
@@ -217,7 +217,7 @@ CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN35"
 
 只接受 [Unsloth 社区量化](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) 的
 UD-IQ2_XXS 单文件（8,486,237,632 字节）。在 Infer 仓库根目录执行，先确认磁盘和内存余量。
-SHA-256 与 catalog.go 中的值一致才可加载。运行时不得原地覆盖映射文件。
+SHA-256 与 internal/catalog/catalog.go 中的值一致才可加载。运行时不得原地覆盖映射文件。
 
 ```sh
 mkdir -p .local/inkling
@@ -225,7 +225,7 @@ export TINGLY_INKLING="$PWD/.local/inkling/ink.gguf"
 curl -fL https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-IQ2_XXS.gguf -o "$TINGLY_INKLING.part" &&
   echo "2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544  $TINGLY_INKLING.part" | sha256sum -c - &&
   mv "$TINGLY_INKLING.part" "$TINGLY_INKLING"
-CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingCheckpoint$' -v .
+CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingCheckpoint$' -v ./internal/runtime
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 ./tingly-infer -timeout 15m -model "$TINGLY_INKLING"
 ```
@@ -268,9 +268,9 @@ GPU 限制为单模型单执行槽，不开启 CPU 批处理和跨请求会话�
 
 ```sh
 export TINGLY_GPU=cuda
-CGO_ENABLED=0 go test -count=1 -tags "$TINGLY_GPU" -run '^TestDeviceCheckpoint$' -v .
-CGO_ENABLED=0 go test -tags "$TINGLY_GPU" -run '^$' -bench '^BenchmarkGPU$' -benchtime=10x .
-CGO_ENABLED=0 go test -run '^TestQuantProfiles$' -bench '^BenchmarkQuant$' -benchtime=10x .
+CGO_ENABLED=0 go test -count=1 -tags "$TINGLY_GPU" -run '^TestDeviceCheckpoint$' -v ./internal/runtime
+CGO_ENABLED=0 go test -tags "$TINGLY_GPU" -run '^$' -bench '^BenchmarkGPU$' -benchtime=10x ./internal/runtime
+CGO_ENABLED=0 go test -run '^TestQuantProfiles$' -bench '^BenchmarkQuant$' -benchtime=10x ./internal/runtime
 ```
 
 ## 使用 Box CLI 接入
@@ -334,7 +334,7 @@ Unix 上可在同一终端执行 `kill -HUP "$worker"` 重新扫描目录。先�
 
 ```sh
 export TINGLY_QWEN="$PWD/.local/qwen.gguf" TINGLY_QWEN3="$PWD/.local/qwen3.gguf"
-CGO_ENABLED=0 go test -count=1 -v -run '^TestDirectoryCheckpoints$' .
+CGO_ENABLED=0 go test -count=1 -v -run '^TestDirectoryCheckpoints$' ./internal/runtime
 ```
 
 ## 接入 Tingly Box
@@ -359,7 +359,7 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat
 task llama:fetch TARGET=linux:cpu
 task llama:check TARGET=linux:cpu
 export YZMA_LIB="$PWD/lib/b13171/linux-amd64-cpu" TINGLY_QWEN="$PWD/.local/qwen.gguf"
-CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" .
+CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
 
@@ -384,7 +384,7 @@ base=https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K
 curl -fL "$base/stories260K.bin" -o stories260K.bin
 curl -fL "$base/tok512.bin" -o tok512.bin
 TINGLY_INFER_ASSETS="$PWD" go test ./...
-TINGLY_INFER_ASSETS="$PWD" go test -bench=Stories -benchmem .
+TINGLY_INFER_ASSETS="$PWD" go test -bench=Stories -benchmem ./internal/backend/stories
 go run ./cmd/tingly-infer
 ```
 
@@ -471,6 +471,6 @@ tingly-box rule add --scenario openai --request-model local-chat --provider ting
 ### Inkling 工具调用实验
 
 使用上文的 TINGLY_INKLING 权重运行
-`CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingForcedTool$' -v .`。
+`CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingForcedTool$' -v ./internal/runtime`。
 在本机仅验证了原生通道的单工具 required 调用，含加载约 507 秒。
 auto 实测触发 3 分钟请求期限。暂不建议在默认网关时限下使用 Inkling 工具调用。

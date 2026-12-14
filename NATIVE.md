@@ -13,7 +13,7 @@ yzma 在同一进程中固定一个可信库目录，升级动态库后需重启
 SmolLM2 使用 libllama 分词。其他模型使用 GoInfer 分词。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
-CGO_ENABLED=0 go test -run TestLlamaTools -count=1 . 验证强制调用、结果回传和增量文本。
+CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
 
 ## TB 进程内调用
 

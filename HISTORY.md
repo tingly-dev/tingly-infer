@@ -251,3 +251,9 @@ Infer 使用 CGO_ENABLED=0 运行 go test ./...、go vet ./... 和构建 CLI。�
 ## 2026-12-14 · 独立仓库
 
 [迁移记录](.design/migration.md) · [44 个提交对照](.design/commits.md)。Linux amd64、Go 1.27.0 下通过独立模块测试（GOWORK=off、CGO_ENABLED=0）、go vet、竞态检查与 task build。task tb:start 使用同级 TB 实验分支，go version -m 确认链接新模块。llama.cpp CPU 和 Qwen2.5 Q4 的 OpenAI、Anthropic 工具调用与缓存用量测试通过，含普通和流式响应。本轮未做 GPU 真机回归。
+
+## 2026-12-14 · M12
+
+[包结构与扩展指南](.design/packages.md)。`505802f` 分离根包、执行策略、生成、计算后端和独立服务，`7586ba9` 将并发槽与等待队列收进 scheduler。相对 `133585f` 保留全部原测试和基准名称，导出 API 经 Go 类型信息比对一致，反射包路径变化见设计文档。
+
+Linux amd64、Go 1.27.0 下通过 GOWORK=off、CGO_ENABLED=0 全模块测试、go vet、竞态检查和 task build。TinyStories、Qwen2.5 和 SmolLM2 真实权重通过针对性测试，覆盖 GoInfer CPU、llama.cpp CPU、批处理、显式会话与前缀复用。TB 实验分支未改动，task tb:start 使用 Qwen2.5 Q4 验证 OpenAI 和 Anthropic 普通及流式工具调用、缓存用量。重复请求的 62 个输入 token 读 61、写 1。另通过 Linux CUDA 标签的后端选择测试与 darwin/arm64 Metal 标签交叉构建，未进行 GPU 真机推理。
