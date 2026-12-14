@@ -1,7 +1,7 @@
 # llama.cpp 后端
 
 TB 保留现有 SQLite 驱动和 CGO 构建。Infer 使用 yzma v1.35.0 动态加载 llama.cpp b13171，支持 CGO_ENABLED=0。
-按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式均以 [catalog.go](internal/catalog/catalog.go) 中的 SHA-256 验证模型，文件名不影响选择。
+按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式共用[模型适配模块](.design/models.md)，根据 GGUF 元数据选择模板和能力，内置摘要保留原模型 ID，文件名不影响选择。
 
 ## 动态库安装
 

@@ -1,0 +1,52 @@
+# M13 · GGUF 识别与模型适配
+
+模型选择集中在 [internal/model](../internal/model/inspect.go)。TB 决定身份、别名和协议，Infer 决定如何解释权重、渲染对话、开放能力，计算后端负责加载并运行模型图。
+
+```mermaid
+flowchart LR
+  F[可信 GGUF] --> H[完整 SHA-256 与有界头部]
+  H --> I[内置 ID 或内容派生 ID]
+  H --> T[GoInfer 分词与模板识别]
+  I --> M[model.Spec]
+  T --> A[适配器] --> M
+  M --> P[infer.Inspect 返回 ModelInfo]
+  M --> R[runtime 检查设备与预算]
+  M --> G[generation 渲染与解析]
+  R --> B[GoInfer 或 llama.cpp]
+  G --> B
+  TB[TB 原生调用] --> R
+```
+
+## 文件身份与信任
+
+- `Open`、`OpenCPU` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查完整摘要，目录每次重载都执行。TB 的原生 Open 路径沿用默认策略，部署者应在发布前独立校验来源。
+- [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
+- [目录](../internal/runtime/directory.go)每次扫描重新计算完整摘要，仅在全摘要相同时复用实例、分词器、缓存与准入槽。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
+- `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。只接受 GoInfer 能识别的内嵌分词器和显式对话模板，不执行文件内的 Jinja。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
+
+## 适配规则
+
+[适配器](../internal/model/adapter.go)按架构、预分词器、模板共同选择，忽略文件名和展示名。以下为当前策略上限，实际能力由 Runtime.Capabilities 和部署策略进一步限制。
+
+| 适配器 | 输入编码与后端 | 工具与思考 | 序列回退 |
+|---|---|---|---|
+| qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q4_K_M 走 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
+| smollm2 | llama 架构、smollm 预分词、ChatML，libllama 编码 | 仅文本 | 允许 |
+| llama3 | llama 架构和 llama3 模板，libllama 编码 | 仅文本 | 允许，尚待真机权重验证 |
+| inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |
+| generic | 模板可识别时尝试 llama.cpp 原生编码 | 仅文本 | 关闭 |
+
+GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的模板段识别特殊 token。输出仍由 GoInfer 词表和模板解释。缺失或无法识别的模板、冲突的 Inkling 元数据直接报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
+
+新增模型先运行 `task inspect MODEL=...`。现有规则匹配时无需新增摘要。新增行为应在 model 中补判定、模板策略和反例测试，再用真实权重验证生成、流式、工具和允许的缓存路径。仅需稳定短 ID 或严格准入时才扩充清单。
+
+## 清单外回归
+
+使用 [SmolLM2 135M Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf)，SHA-256 为 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`。设置 TINGLY_SMOL_Q4 和 YZMA_LIB 后执行：
+
+```sh
+CGO_ENABLED=0 go test -count=1 -run '^Test(UnpinnedSmol|UnpinnedReload)$' . ./internal/runtime
+task tb:start MODEL="$TINGLY_SMOL_Q4" LIB="$YZMA_LIB" TB_CONFIG=.local/tb-smol
+```
+
+按 [原生调用](../NATIVE.md#一键启动) 使用对应配置目录取得测试令牌，运行 TestBoxCacheUsage。未设置环境变量时真实模型测试跳过，普通测试使用内存构造的 GGUF 头。

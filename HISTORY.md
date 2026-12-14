@@ -257,3 +257,11 @@ Infer 使用 CGO_ENABLED=0 运行 go test ./...、go vet ./... 和构建 CLI。�
 [包结构与扩展指南](.design/packages.md)。`505802f` 分离根包、执行策略、生成、计算后端和独立服务，`7586ba9` 将并发槽与等待队列收进 scheduler。相对 `133585f` 保留全部原测试和基准名称，导出 API 经 Go 类型信息比对一致，反射包路径变化见设计文档。
 
 Linux amd64、Go 1.27.0 下通过 GOWORK=off、CGO_ENABLED=0 全模块测试、go vet、竞态检查和 task build。TinyStories、Qwen2.5 和 SmolLM2 真实权重通过针对性测试，覆盖 GoInfer CPU、llama.cpp CPU、批处理、显式会话与前缀复用。TB 实验分支未改动，task tb:start 使用 Qwen2.5 Q4 验证 OpenAI 和 Anthropic 普通及流式工具调用、缓存用量。重复请求的 62 个输入 token 读 61、写 1。另通过 Linux CUDA 标签的后端选择测试与 darwin/arm64 Metal 标签交叉构建，未进行 GPU 真机推理。
+
+## 2026-12-14 · M13 模型识别与适配
+
+`0dc1cd5` 将 GGUF 身份、模板、能力和后端限制集中到 [internal/model](.design/models.md)。默认允许受信目录中可识别的新权重，固定摘要准入改为显式选择。原六个 ID 保留。
+
+Linux amd64 CPU，Go 1.27，llama.cpp b13171。独立模块无 CGO 构建、单测、go vet 和开启 CGO 的竞态测试通过。七份 GGUF 识别通过。清单外 SmolLM2 135M Q4_K_M 普通与流式结果相同，重复提示命中 47 个 token。严格模式拒绝该权重，目录重命名复用实例，重复文件未替换旧快照。TB 实验分支原生直连同一权重，OpenAI Chat 和 Anthropic Messages 的普通与 SSE 缓存用量测试通过。
+
+回归覆盖 Qwen2.5 Q8_0 与 Q4_K_M、Qwen3、Qwen3.5 工具调用，SmolLM2 Q8_0 文本，Inkling 2 Mini IQ2_XXS 强制工具调用，以及目录与前缀复用。未验证 GPU 和所有通用模板组合。

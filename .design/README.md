@@ -1,6 +1,6 @@
 # Tingly Infer 设计索引
 
-[包结构与扩展指南](packages.md) · [独立仓库迁移](migration.md) · [历史提交对照](commits.md) · 2026-12-14
+[模型识别与适配](models.md) · [包结构与扩展指南](packages.md) · [独立仓库迁移](migration.md) · [历史提交对照](commits.md) · 2026-12-14
 
 TB 管理身份、路由和对外协议。Infer 决定模型何时可用、哪些请求能执行、使用哪个设备、缓存保留多久。计算引擎加载权重、执行模型图并管理物理缓冲区。GoInfer 的生成循环与 llama.cpp 的逐步解码分工不同，见[计算后端](execution.md)。
 
@@ -15,7 +15,7 @@ flowchart TB
     N --> R[endpoint.run]
     H --> R
     S --> R
-    D[目录快照 / 单模型 Open] --> E[模型实例与能力]
+    D[目录快照 / 单模型 Open] --> M[model 识别与适配] --> E[模型实例与能力]
     E --> R
     P[资源配置与请求策略] --> R
     R --> Q[准入与 KV 租用]

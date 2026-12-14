@@ -10,7 +10,8 @@ flowchart TD
     CLI[独立 CLI] -->|Runtime.Handler| HTTP[server HTTP 与 SSE]
     API --> R[runtime 策略与生命周期]
     HTTP -->|同一端点| R
-    R -->|校验权重| C[catalog]
+    R -->|检查 GGUF| C[model]
+    C -->|模板与能力| G
     R -->|请求准入| S[scheduler]
     R -->|租用和归还| K[cache]
     R --> G[generation 模板、采样参数和工具]
@@ -30,7 +31,7 @@ flowchart TD
 | [infer.go](../infer.go) | 公开类型别名、常量、错误和构造函数 |
 | [contracts](../internal/contracts/chat.go) | 消息、工具、选项、结果和内部会话回调 |
 | [runtime](../internal/runtime/control.go) | 模型生命周期、能力与策略、闭包组装、请求取消、状态汇总 |
-| [catalog](../internal/catalog/catalog.go) | GGUF 摘要、模型 ID、序列回退支持范围 |
+| [model](models.md) | GGUF 元数据、摘要与 ID、模板适配、分词和能力选择 |
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp 和 TinyStories 参考实现分目录维护 |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
@@ -41,7 +42,7 @@ flowchart TD
 
 ## 增加一个计算后端
 
-1. 在 [runtime](../internal/runtime/options.go) 校验加载选项，按需在 catalog 增加已验证的权重。网关密钥、缓存身份、队列策略都留在调用方或 runtime。
+1. 在 [runtime](../internal/runtime/options.go) 校验加载选项，在 model 中按元数据选择适配器，按需为已验证的权重保留固定 ID。网关密钥、缓存身份、队列策略都留在调用方或 runtime。
 2. 在 internal/backend 下实现加载器，按 backend.Config 装配 backend.Engine。使用 generation.Prepare 绑定分词和模板，设置词表大小与 Decode。解码函数接收输入 ID、生成上限、可选 cache.State、采样参数和逐 token 回调，返回实际复用的输入数。回调失败时停止生成并排空底层工作。
 3. 支持 KV 的实现提供 NewState。Match 比较已解码的 ID，Retained 给出确实保留的位置数，Dispose 释放底层资源。缓存池在 Finish 时扣除复用和生成部分。未支持的能力要在加载或准入时拒绝。
 4. 在 [加载分派](../internal/runtime/runtime.go) 注册后端。只有支持相应能力的后端才提供批处理统计、显存账本和设备信息。关闭时先排空请求和释放缓存，再关闭后端资源。TinyStories 保留单提示参考路径。

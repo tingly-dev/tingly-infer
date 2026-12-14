@@ -8,9 +8,9 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 
 ## llama.cpp
 
-Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 GPULayers、GPUDevice 配置 [GPU 卸载](LLAMA.md)。单文件和目录模式都校验权重。
+Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 GPULayers、GPUDevice 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
 yzma 在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
-SmolLM2 使用 libllama 分词。其他模型使用 GoInfer 分词。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
+SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
 CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
@@ -50,7 +50,7 @@ export TINGLY_TOOL_BOX_TOKEN=$(.local/bin/tingly-box --config-dir "$PWD/.local/t
 TINGLY_CACHE_TEST=1 TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -v -run '^TestBoxCacheUsage$' .
 ```
 
-默认配置单独保存在 `.local/tb`。可用 `task tb:start MODEL=/path/to/model.gguf TB_CONFIG=/path/to/config TB_PORT=18478 ALIAS=my-model` 覆盖。相同配置可重复注册，换模型遇到冲突时指定新配置目录。测试默认使用 local-chat。
+默认配置单独保存在 `.local/tb`。可用 `task tb:start MODEL=/path/to/model.gguf TB_CONFIG=/path/to/config TB_PORT=18478 ALIAS=my-model` 覆盖。相同配置可重复注册，换模型遇到冲突时指定新配置目录。测试默认使用 local-chat。模型若不支持序列回退，需指定 `PREFIX_SLOTS=0`。
 
 macOS 默认 Metal，Linux 和 Windows 默认 CPU。用与 llama:fetch 相同的 TARGET（如 mac:cpu、linux:cuda、win:amd）选择本机设备。LIB 可显式指定库目录，纯 Go CPU 可选 LIB=none 配合 CPU 目标和受支持的权重。
 

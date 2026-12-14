@@ -10,7 +10,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 | [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
 | [llama.cpp](../internal/backend/llamacpp/engine.go) | yzma 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
 
-[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端均按摘要识别 GGUF。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 与 Qwen2.5 Q4_K_M 仅对 llama 开放。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
+[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 与 Qwen2.5 Q4_K_M 仅对 llama 开放。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
 
 ## 量化与设备
 

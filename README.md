@@ -7,6 +7,19 @@ Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，模块路
 
 [M5 独立工作进程架构图](architecture.svg)
 
+## 接入自己的 GGUF
+
+在仓库根目录运行以下命令。检查无需动态库，会读取全文件计算摘要。启动前准备好对应平台的 llama.cpp 库。
+
+```sh
+task inspect MODEL=/path/to/model.gguf
+task start MODEL=/path/to/model.gguf
+```
+
+独立服务使用检查结果中的 `id`。要通过 TB 同时提供两种协议，可改用 `task tb:start MODEL=/path/to/model.gguf TB_CONFIG=.local/tb-new`，外部模型名默认是 `local-chat`。当 `sequences=false` 时追加 `PREFIX_SLOTS=0`。
+
+**默认准入已改变**。仅加载部署方信任的文件。清单外模型根据元数据选择适配器，检查成功后仍需后端支持。需要原有摘要限制时使用 `task start MODEL=... -- -pinned-only` 或 Go 的 `OpenPinned`、`OpenPinnedDirectory`。详见[模型适配与限制](.design/models.md)。
+
 ## Task 构建与启动
 
 [通过 TB 同时提供 OpenAI 和 Anthropic](NATIVE.md#一键启动) · [缓存用量口径](.design/gateway-usage.md)
@@ -179,7 +192,7 @@ TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBrid
 ## 纯 Go 运行 Qwen3
 
 从仓库根目录执行。使用 [Qwen3-0.6B 官方 GGUF](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF)。
-文件名可更改，SHA-256 和模型 ID 在 internal/catalog/catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
+文件名可更改，SHA-256 和模型 ID 在 internal/model/catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
 
 ```sh
 mkdir -p .local
@@ -215,9 +228,9 @@ CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN35"
 
 ## Inkling 2 Mini 文本实验
 
-只接受 [Unsloth 社区量化](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) 的
+本例使用 [Unsloth 社区量化](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) 的
 UD-IQ2_XXS 单文件（8,486,237,632 字节）。在 Infer 仓库根目录执行，先确认磁盘和内存余量。
-SHA-256 与 internal/catalog/catalog.go 中的值一致才可加载。运行时不得原地覆盖映射文件。
+使用严格模式时 SHA-256 必须匹配 internal/model/catalog.go。运行时不得原地覆盖映射文件。
 
 ```sh
 mkdir -p .local/inkling
@@ -326,7 +339,7 @@ worker=$!
 
 Unix 上可在同一终端执行 `kill -HUP "$worker"` 重新扫描目录。先将下载完成的文件从
 .part 改名为 .gguf，或把待移除的 .gguf 改名为 .disabled。收到成功日志后再进行下一次修改。
-空目录、重复模型、符号链接、未知摘要和加载错误都会拒绝本次变更，旧服务继续工作。
+空目录、重复模型、符号链接、无效元数据和加载错误都会拒绝本次变更，旧服务继续工作。
 已移除模型的新请求返回 404，进行中的请求可继续完成。其他系统可重启服务，
 或在 Go 中使用 OpenDirectory 和 Directory.Reload。结束进程用 `kill -TERM "$worker"`。
 
@@ -351,7 +364,7 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat
 
 ## llama.cpp 后端
 
-通过 yzma 动态加载 llama.cpp b13171，默认 CPU，支持白名单内的 Qwen、SmolLM2 和 Inkling，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
+通过 yzma 动态加载 llama.cpp b13171，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
 动态库具有本机代码执行权限，仅从可信来源获取，核对哈希后在私有目录解压。
 
 ```sh
