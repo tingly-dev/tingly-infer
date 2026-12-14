@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
@@ -18,7 +19,7 @@ func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
 		}
 		backend := strings.ToLower(d.Backend)
 		// GGML_METAL_NAME in b13171 is "MTL". Keep the exact device ID for offload.
-		if backend == "mtl" {
+		if metal.Matches(backend) {
 			backend = "metal"
 		}
 		desc := strings.ToLower(d.Description)

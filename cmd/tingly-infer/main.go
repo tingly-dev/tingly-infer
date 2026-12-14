@@ -34,6 +34,9 @@ func run() error {
 	if deviceProfile != "cpu" {
 		defaultLib = os.Getenv("YZMA_LIB")
 		defaultLayers = -1
+		if deviceProfile == "metal" {
+			defaultLayers = infer.AutoMetal
+		}
 	}
 	lib := flag.String("lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	timeout := flag.Duration("timeout", 3*time.Minute, "request deadline including queue and inference")
@@ -49,7 +52,7 @@ func run() error {
 	listGPUs := flag.Bool("list-gpus", false, "list local llama.cpp GPUs from -lib")
 	budget := flag.Uint64("vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
 	contextCost := flag.Uint64("vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
-	flag.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: 0 CPU, -1 all, or a positive count")
+	flag.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
 	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "exact llama device name from -list-gpus (default first GPU)")
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")
@@ -142,6 +145,17 @@ func run() error {
 		return errors.New("GPU layer controls require -lib")
 	}
 	if *budget != 0 || *contextCost != 0 {
+		if opts.GPULayers == infer.AutoMetal {
+			explicit := false
+			flag.Visit(func(f *flag.Flag) {
+				if f.Name == "gpu-layers" {
+					explicit = true
+				}
+			})
+			if !explicit {
+				opts.GPULayers = -1
+			}
+		}
 		if opts.GPULayers == 0 {
 			return errors.New("VRAM budget requires -gpu-layers")
 		}
@@ -183,6 +197,9 @@ func run() error {
 		}
 		defer m.Close()
 		id = m.ID()
+		if p, ok := m.MetalPlan(); ok {
+			log.Printf("Metal plan device=%s layers=%d blocks=%d unified=%d MiB working_set=%d MiB KV=%d MiB/sequence sequences=%d", m.Status().GPUDevice, p.Layers, p.Blocks, p.Host, p.GPU, p.KV, p.Sequences)
+		}
 		server.Handler = m.Handler()
 	} else {
 		if opts.Policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {

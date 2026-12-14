@@ -32,6 +32,7 @@ type Account struct {
 	budget    *VRAMBudget
 	name      string
 	freeBytes func() uint64
+	reclaim   func() bool
 }
 
 func (a *Account) Status() *VRAMStatus {
@@ -66,7 +67,13 @@ func (a *Account) Contexts(n int) (*Reservation, error) {
 	if a == nil {
 		return nil, nil
 	}
-	return a.Reserve(uint64(n)*a.budget.context, 0)
+	// Reserve releases the ledger lock before cache disposal releases a lease.
+	for tries := 0; ; tries++ {
+		r, err := a.Reserve(uint64(n)*a.budget.context, 0)
+		if err == nil || a.reclaim == nil || tries >= 8 || !a.reclaim() {
+			return r, err
+		}
+	}
 }
 
 func (r *Reservation) Release() {
@@ -84,7 +91,7 @@ func Valid(b *VRAMBudget) bool { return b != nil && b.limit != 0 }
 
 // ReserveModel requires headroom for one context before loading weights.
 func ReserveModel(b *VRAMBudget, name string, freeBytes func() uint64, sizeBytes uint64) (*Reservation, error) {
-	a := &Account{b, name, freeBytes}
+	a := &Account{budget: b, name: name, freeBytes: freeBytes}
 	return a.Reserve((sizeBytes+(1<<20)-1)>>20, b.context)
 }
 
@@ -94,3 +101,6 @@ func (r *Reservation) Account() *Account {
 	}
 	return r.account
 }
+
+// SetReclaimer attaches this model's idle prefix pool before publication.
+func (a *Account) SetReclaimer(f func() bool) { a.reclaim = f }

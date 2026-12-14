@@ -35,10 +35,11 @@ type Info struct {
 // through a global model registry.
 type Spec struct {
 	Info
-	Tokens         *tokenizer.Tokenizer
-	Format         *chat.Template
-	NativeExperts  bool
-	SingleSequence bool
+	Tokens                  *tokenizer.Tokenizer
+	Format                  *chat.Template
+	Blocks, KVBytesPerToken uint64
+	NativeExperts           bool
+	SingleSequence          bool
 }
 
 func (m Spec) CheckBackend(backend string) error {

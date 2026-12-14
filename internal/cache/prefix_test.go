@@ -10,9 +10,9 @@ type fakeKV struct{ tokens []int }
 
 func (k *fakeKV) Match(ids []int) int { return ReusablePrefix(k.tokens, ids) }
 
-func (k *fakeKV) Retained() int       { return len(k.tokens) }
+func (k *fakeKV) Retained() int { return len(k.tokens) }
 
-func (*fakeKV) Dispose()              {}
+func (*fakeKV) Dispose() {}
 
 func TestPrefixSelection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -78,5 +78,28 @@ func TestPrefixWrites(t *testing.T) {
 			t.Fatal(tc, written, p.written)
 		}
 		p.Close()
+	}
+}
+
+func TestPressureReclaimsIdleOnly(t *testing.T) {
+	p := New(2, 2, time.Minute, func() State { return &fakeKV{} })
+	defer p.Close()
+	k, _ := p.TakePrefix(PrefixKey{Scope: "a"}, []int{1, 2, 3})
+	if p.ReclaimIdlePrefix() {
+		t.Fatal("reclaimed active prefix")
+	}
+	p.Finish(k, true, 0, 0)
+	if !p.ReclaimIdlePrefix() || p.ReclaimIdlePrefix() || p.PrefixStats().Reclaimed != 1 {
+		t.Fatal(p.PrefixStats())
+	}
+	s := New(1, 0, time.Minute, func() State { return &fakeKV{} })
+	defer s.Close()
+	id, _, err := s.Take("new", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Finish(id, true, 0, 0)
+	if s.ReclaimIdlePrefix() {
+		t.Fatal("reclaimed explicit session")
 	}
 }

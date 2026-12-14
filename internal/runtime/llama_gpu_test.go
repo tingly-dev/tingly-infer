@@ -7,14 +7,16 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
 
 func TestLlamaOffloadOptions(t *testing.T) {
 	for _, o := range []CPUOptions{
 		{Backend: "cpu", GPULayers: -1}, {Backend: "cuda", GPUDevice: "CUDA0"},
-		{Backend: "llama", GPULayers: -2}, {Backend: "llama", GPULayers: 65536},
+		{Backend: "llama", GPULayers: -3}, {Backend: "llama", GPULayers: 65536},
 		{Backend: "llama", GPUDevice: "CUDA0"}, {Backend: "llama", GPULayers: 4, Parallel: 2},
 	} {
 		if _, err := o.normalized(); err == nil {
@@ -109,4 +111,39 @@ func BenchmarkLlamaChat(b *testing.B) {
 	if d := os.Getenv("TINGLY_INFER_GPU_DEVICE"); d != "" {
 		b.Run("gpu", func(b *testing.B) { run(b, d, -1) })
 	}
+}
+
+// Native Metal smoke test. It must not pass via CPU fallback.
+func TestAutoMetalPrefix(t *testing.T) {
+	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	if os.Getenv("TINGLY_TEST_METAL") != "1" {
+		t.Skip("set TINGLY_TEST_METAL=1, YZMA_LIB and TINGLY_QWEN")
+	}
+	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, GPULayers: metal.Auto, PrefixSlots: 2, Context: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	p, ok := r.MetalPlan()
+	before := r.Status()
+	if !ok || p.Sequences != 3 || p.KV != 6 || p.Blocks != 24 || before.GPUDevice == "" || before.VRAM == nil {
+		t.Fatal(p, before)
+	}
+	opt := contracts.ChatOptions{MaxTokens: 8, Prefix: cache.PrefixKey{Scope: "metal-test"}}
+	msgs := []contracts.Message{{Role: "user", Content: "Please answer briefly in English. What is the capital of France?"}}
+	cold, err := r.Chat(t.Context(), msgs, opt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warm, err := r.Chat(t.Context(), msgs, opt, nil)
+	if err != nil || cold.CachedTokens != 0 || warm.CachedTokens == 0 || warm.Text != cold.Text || cold.Text == "" {
+		t.Fatal(cold, warm, err)
+	}
+	if r.Status().VRAM.Reserved != before.VRAM.Reserved+p.Context {
+		t.Fatal(r.Status().VRAM)
+	}
+	if err := r.ForgetPrefixes(opt.Prefix.Scope); err != nil || r.Status().VRAM.Reserved != before.VRAM.Reserved {
+		t.Fatal(r.Status().VRAM, err)
+	}
+	t.Log(p, warm.CachedTokens)
 }

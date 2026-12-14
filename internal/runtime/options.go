@@ -8,6 +8,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/device"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
@@ -18,7 +19,7 @@ type CPUOptions struct {
 	VRAM            *memory.VRAMBudget
 	Policy          Policy
 	SessionTTL      time.Duration
-	GPULayers       int    // llama: zero CPU, -1 all, positive number of layers
+	GPULayers       int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
 	GPUDevice       string // exact GGML device name, empty selects first GPU
 	Library         string // trusted llama.cpp directory for Backend="llama"
 	Backend         string
@@ -109,7 +110,10 @@ func (o CPUOptions) validateOffload() error {
 	if o.GPULayers == 0 {
 		return errors.New("gpu-device requires nonzero gpu-layers")
 	}
-	if o.GPULayers < -1 || o.GPULayers > 65535 {
+	if o.GPULayers == metal.Auto && o.VRAM != nil {
+		return errors.New("automatic Metal planning and manual VRAM budgets are mutually exclusive")
+	}
+	if o.GPULayers < metal.Auto || o.GPULayers > 65535 {
 		return errors.New("gpu-layers must be -1, 0 or 1..65535")
 	}
 	if o.Parallel > 1 && !o.Batch {

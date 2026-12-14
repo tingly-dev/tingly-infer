@@ -18,6 +18,7 @@ type PrefixStats struct {
 	Slots         int    `json:"slots"`
 	Entries       int    `json:"entries"`
 	MinTokens     int    `json:"min_tokens"`
+	Reclaimed     uint64 `json:"pressure_evictions"`
 	Hits          uint64 `json:"hits"`
 	WrittenTokens uint64 `json:"written_tokens"`
 	ReusedTokens  uint64 `json:"reused_tokens"`
@@ -79,7 +80,7 @@ func (p *Pool) TakePrefix(key PrefixKey, ids []int) (string, State) {
 func (p *Pool) PrefixStats() *PrefixStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return &PrefixStats{Slots: p.limit, Entries: len(p.entries), MinTokens: p.minTokens, Hits: p.hits, ReusedTokens: p.reused, WrittenTokens: p.written}
+	return &PrefixStats{Slots: p.limit, Reclaimed: p.reclaimed, Entries: len(p.entries), MinTokens: p.minTokens, Hits: p.hits, ReusedTokens: p.reused, WrittenTokens: p.written}
 }
 
 func (p *Pool) ForgetPrefixes(scope string) {
@@ -96,4 +97,15 @@ func (p *Pool) ForgetPrefixes(scope string) {
 			p.drop(k)
 		}
 	}
+}
+
+// ReclaimIdlePrefix never invalidates explicit sessions or active leases.
+func (p *Pool) ReclaimIdlePrefix() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.minTokens <= 0 || !p.dropOldestIdleLocked() {
+		return false
+	}
+	p.reclaimed++
+	return true
 }

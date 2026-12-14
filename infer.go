@@ -10,12 +10,18 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
+
+// AutoMetal selects the Metal device and plans layer offload and KV memory.
+const AutoMetal = metal.Auto
+
+type MetalPlan = metal.Plan
 
 // Checkpoint identifiers are selected by file digest.
 const (

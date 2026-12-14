@@ -98,7 +98,11 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 		if err != nil {
 			return 0, "", nil, err
 		}
-		weights, err = memory.ReserveModel(o.VRAM, gpu.Name, func() uint64 { free, _ := llama.GGMLBackendDeviceMemory(gpu.handle); return free }, uint64(info.Size()))
+		size := uint64(info.Size())
+		if o.GPUWeightMiB > 0 {
+			size = o.GPUWeightMiB << 20
+		}
+		weights, err = memory.ReserveModel(o.VRAM, gpu.Name, func() uint64 { free, _ := llama.GGMLBackendDeviceMemory(gpu.handle); return free }, size)
 		if err != nil {
 			return 0, "", nil, err
 		}

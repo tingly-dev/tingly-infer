@@ -14,8 +14,8 @@ func TestVRAMBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	free := uint64(2048)
-	a := &Account{b, "0", func() uint64 { return free << 20 }}
-	other := &Account{b, "1", a.freeBytes}
+	a := &Account{b, "0", func() uint64 { return free << 20 }, nil}
+	other := &Account{b, "1", a.freeBytes, nil}
 	if _, err := a.Reserve(900, 128); !errors.Is(err, scheduler.ErrBusy) {
 		t.Fatal(err)
 	}
@@ -51,5 +51,36 @@ func TestVRAMBudget(t *testing.T) {
 		if _, err := a.Contexts(1); !errors.Is(err, scheduler.ErrBusy) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReclaimForContext(t *testing.T) {
+	b, _ := NewVRAMBudget(100, 20)
+	w, err := ReserveModel(b, "MTL0", func() uint64 { return 100 << 20 }, 80<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+	a := w.Account()
+	idle, err := a.Contexts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	a.SetReclaimer(func() bool {
+		if released {
+			return false
+		}
+		idle.Release()
+		released = true
+		return true
+	})
+	next, err := a.Contexts(1)
+	if err != nil || !released || a.Status().Reserved != 100 {
+		t.Fatal(err, a.Status())
+	}
+	defer next.Release()
+	if _, err := a.Contexts(1); !errors.Is(err, scheduler.ErrBusy) {
+		t.Fatal(err)
 	}
 }

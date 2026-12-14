@@ -10,6 +10,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
@@ -170,11 +171,30 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	if err != nil {
 		return nil, err
 	}
-	engine, err := llamacpp.Load(path, spec, opts.config())
+	var plan metal.Plan
+	var release func()
+	if opts.GPULayers == metal.Auto {
+		plan, release, err = planMetal(path, spec, &opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	config := opts.config()
+	config.GPUWeightMiB = plan.GPUWeights
+	engine, err := llamacpp.Load(path, spec, config)
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return nil, err
 	}
-	return newEndpoint(engine, opts), nil
+	if release != nil {
+		closeEngine := engine.Close
+		engine.Close = func() error { defer release(); return closeEngine() }
+	}
+	ep := newEndpoint(engine, opts)
+	ep.metalPlan = plan
+	return ep, nil
 }
 
 // LoadQwen keeps the original single-prompt entry point for existing callers.

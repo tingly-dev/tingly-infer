@@ -112,3 +112,14 @@ func TestAdapterEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestQwenKVGeometry(t *testing.T) {
+	path := os.Getenv("TINGLY_QWEN")
+	if path == "" {
+		t.Skip("set TINGLY_QWEN")
+	}
+	m, err := Resolve(path, true)
+	if err != nil || m.Blocks != 24 || m.KVBytesPerToken != 12288 {
+		t.Fatal(m.Blocks, m.KVBytesPerToken, err)
+	}
+}

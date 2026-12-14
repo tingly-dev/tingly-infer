@@ -17,13 +17,13 @@ var ErrStale = errors.New("session unknown or expired, retry with a new session"
 // Session IDs are opaque capabilities, scoped to one loaded model and bearer.
 // Automatic prefix entries use a separate pool and never publish a handle.
 type Pool struct {
-	minTokens             int
-	hits, reused, written uint64
-	ttl                   time.Duration
-	mu                    sync.Mutex
-	limit                 int
-	entries               map[string]*cacheEntry
-	create                func() State
+	minTokens                        int
+	hits, reused, written, reclaimed uint64
+	ttl                              time.Duration
+	mu                               sync.Mutex
+	limit                            int
+	entries                          map[string]*cacheEntry
+	create                           func() State
 }
 
 type State interface {
@@ -84,16 +84,9 @@ func (p *Pool) Take(key, auth string) (string, State, error) {
 
 func (p *Pool) createLocked(owner [32]byte) (string, *cacheEntry, error) {
 	if len(p.entries) >= p.limit {
-		var oldest string
-		for k, e := range p.entries {
-			if !e.busy && (oldest == "" || e.idleSince.Before(p.entries[oldest].idleSince)) {
-				oldest = k
-			}
-		}
-		if oldest == "" {
+		if !p.dropOldestIdleLocked() {
 			return "", nil, scheduler.ErrBusy
 		}
-		p.drop(oldest)
 	}
 	key := rand.Text()
 	e := &cacheEntry{owner: owner, session: p.create(), busy: true}
@@ -174,4 +167,18 @@ func (p *Pool) Forget(owner, key string) error {
 		return ErrStale
 	}
 	return nil
+}
+
+func (p *Pool) dropOldestIdleLocked() bool {
+	var oldest string
+	for k, e := range p.entries {
+		if !e.busy && (oldest == "" || e.idleSince.Before(p.entries[oldest].idleSince)) {
+			oldest = k
+		}
+	}
+	if oldest == "" {
+		return false
+	}
+	p.drop(oldest)
+	return true
 }

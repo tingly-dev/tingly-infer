@@ -110,6 +110,7 @@ func parse(header []byte, sum string) (Spec, error) {
 		return Spec{}, err
 	}
 	var m Spec
+	m.Blocks, m.KVBytesPerToken = geometry(g, arch)
 	m.SHA256 = sum
 	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
@@ -134,4 +135,29 @@ func quantization(g *gguf.GGUFFile) string {
 		return q
 	}
 	return fmt.Sprintf("ftype-%d", n)
+}
+
+// geometry estimates dense attention storage. For hybrid models this treats
+// every block as attention. Unavailable metadata only disables auto planning.
+func geometry(g *gguf.GGUFFile, arch string) (uint64, uint64) {
+	get := func(key string) uint64 { v, _ := g.Uint(arch + "." + key); return v }
+	layers, heads := get("block_count"), get("attention.head_count")
+	kv, ok := g.Uint(arch + ".attention.head_count_kv")
+	if !ok {
+		kv = heads
+	}
+	if layers == 0 || layers > 65534 || heads == 0 || heads > 65536 || kv == 0 || kv > heads {
+		return layers, 0
+	}
+	k, v := get("attention.key_length"), get("attention.value_length")
+	if k == 0 {
+		k = get("embedding_length") / heads
+	}
+	if v == 0 {
+		v = k
+	}
+	if k == 0 || k > 65536 || v > 65536 {
+		return layers, 0
+	}
+	return layers, 2 * layers * kv * (k + v)
 }

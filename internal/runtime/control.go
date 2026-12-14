@@ -8,6 +8,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -122,6 +123,9 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 		account: engine.Account, batchStats: engine.BatchStats,
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
+	if ep.account != nil && ep.prefixes != nil {
+		ep.account.SetReclaimer(ep.prefixes.ReclaimIdlePrefix)
+	}
 	ep.close = func() error {
 		if ep.sessions != nil {
 			ep.sessions.Close()
@@ -242,6 +246,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
 
 type endpoint struct {
+	metalPlan  metal.Plan
 	spec       model.Spec
 	prefixes   *cache.Pool
 	batchStats func() *scheduler.BatchStats
