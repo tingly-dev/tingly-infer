@@ -5,8 +5,8 @@ flowchart LR
   O[OpenAI Chat] <--> TB[TB 鉴权、协议转换、SSE]
   A[Anthropic Messages] <--> TB
   TB <-->|同一原生 provider| C[TB nativeClient]
-  C -->|完整消息、Scope、可选 SessionID| R[Infer Runtime.Chat]
-  R --> P[同模型、同范围前缀匹配]
+  C -->|完整消息、Scope、Identity、可选 SessionID| R[Infer Runtime.Chat]
+  R --> P[同模型、同范围、同终端身份前缀匹配]
   P --> B[GoInfer CPU 或 llama.cpp]
   B -->|实际读取与保留长度| R
   R -->|增量回调与最终 Result| C
@@ -18,7 +18,17 @@ flowchart LR
 
 [TB 鉴权](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/middleware/auth.go) 成功后在请求上下文中传递带类别的身份摘要。全局模型密钥对应一个本地范围，验证过的企业上下文再区分用户，团队共享密钥按团队、用户和令牌 ID 区分。缺失必要身份时绕过缓存。共用本地密钥的多个客户端能复用共同前缀，彼此不信任时应关闭复用或分开部署。
 
-[原生客户端](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md)，不解析协议。此阶段没有实现 Anthropic cache_control 断点或按块 TTL。
+[原生客户端](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md) 和 Identity，不解析协议。此阶段没有实现 Anthropic cache_control 断点或按块 TTL。
+
+### 终端身份
+
+[Identity](prefix.md#终端身份) 把 TB 已鉴权的终端用户带进 Infer，使同一提供商凭据下的用户互不共享 KV。只有宿主能设置：
+
+- **原生 provider**：TB 在 nativeClient 中填写 `ChatOptions.Identity`。Tenant 取企业或团队 ID，User 取已验证的用户 ID，Session 可取 TB 已解析的会话 ID（需要跨对话复用时留空）。字段带 `json:"-"`，经 SDK 规范化的请求体无法写入。
+- **独立 worker**：默认收到 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`、`X-Tingly-Infer-User-Session` 任一头即返回 400，避免网关误以为已隔离。以 `-trust-identity` 启动（必须同时设置 TINGLY_INFER_API_KEY，否则拒绝启动）后，请求先通过 Bearer 校验，再把这三个头移入上下文，后续处理不再读取原始头。每个字段最长 256 字节，重复的头返回 400。携带身份时，worker 以“凭据 + 身份”为边界启用前缀复用，并把显式会话句柄绑定到该身份。Go 宿主自行鉴权时可用 `infer.WithIdentity(ctx, id)` 再调用 Handler。
+- **未提供身份**：行为不变。原生按 Scope 共享，worker 按 Authorization 共享显式会话，不启用自动前缀。
+
+TB 侧仍需后续改动：nativeClient 把鉴权结果映射为 Identity，HTTP provider 在 worker 开启 `-trust-identity` 时转发三个头。本仓库不修改 TB。
 
 ## 统计口径
 
@@ -47,3 +57,5 @@ flowchart LR
 **影响**　同一实例能为两种协议服务。独立 worker 仍可提供 OpenAI 兼容入口，原生模式无需同时启动它。TB 保持自身 CGO 构建环境。
 
 **验证**　按照[原生接入](../NATIVE.md#一键启动)运行 TestBoxCacheUsage，检查两个协议的普通与流式用量。
+
+终端用户的 KV 隔离见[终端会话映射](prefix.md#终端会话映射)：身份只由宿主或通过 worker 凭据的网关设置，客户端报文无法伪造。TestWorkerIdentityHeaders 验证 worker 的信任边界。

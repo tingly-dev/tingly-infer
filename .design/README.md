@@ -41,7 +41,7 @@ flowchart TB
 | 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md) | [后端职责](execution.md#后端职责) |
 | 原生接入 | [生成与协议](generation.md)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份) |
 | 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置) | [多卡分层与设备预算](resources.md#多卡分层的取舍) |
-| KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md) | [缓存隔离](prefix.md#缓存隔离) |
+| KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射) |
 | 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
 | 观测与回归 | [请求指标](observability.md)、[评测套件](benchmarks.md) | [基准比较](benchmarks.md#基准比较) |
@@ -55,7 +55,6 @@ flowchart TB
 |---|---|---|
 | 实测显存校准与自动选卡 | 设备分配量、可释放对象、上下文峰值 | 在异构显卡上对比预估与实测峰值，并验证自动放置结果 |
 | 批处理调优与优先级 | 可控单步执行、逐序列取消 | 混合长短请求比较首段延迟及吞吐，取消一个请求不影响其他序列 |
-| TB 终端会话映射 | 可信租户、用户和会话标识 | 同一提供商下不同终端用户无法共享句柄 |
 
 新能力须同时记录后端支持范围、策略拒绝路径、状态字段和验收证据。上游支持、构建成功与本机实测分别记录。
 
