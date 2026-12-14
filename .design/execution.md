@@ -10,7 +10,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 | [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
 | [llama.cpp](../internal/backend/llamacpp/engine.go) | yzma 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
 
-[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 与 Qwen2.5 Q4_K_M 仅对 llama 开放。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
+[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 与 Qwen2.5 Q4_K_M 仅对 llama 开放，原因和纯 Go 的覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
 
 ## 量化与设备
 
@@ -58,6 +58,38 @@ b13171 的 [ggml-metal.h](https://github.com/ggml-org/llama.cpp/blob/b13171/ggml
 **影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，原生故障可能影响宿主进程。需要故障隔离时可选择独立 worker。
 
 **验证**　运行 `CGO_ENABLED=0 go test ./...`，另用真实权重分别验证两个后端。交叉构建不能证明 GPU 可用。
+
+## 纯 Go 路径的定位
+
+llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时的回退。
+
+**背景**　[models.md](models.md) 中 smollm2 与 llama3 适配器依赖 libllama 编码，SmolLM2 Q8_0 与 Qwen2.5 Q4_K_M 也只对 llama 开放。为评估能否把这些模型移到纯 Go，在 Linux amd64 CPU、GoInfer v0.27.0、CGO_ENABLED=0 条件下用真实权重做了探测。
+
+**现状**
+
+| 环节 | 纯 Go 现状 | 不做逐架构工作无法解决的部分 |
+|---|---|---|
+| 解码 | decoder.Load 可加载 llama 和 qwen2 架构的 Q8_0 与 Q4_K_M GGUF，w8a8 和 w4a8 均可贪心生成。SmolLM2 135M Q4_K_M 与 Qwen2.5 0.5B Q4_K_M 均回答 Paris。K 量化在加载时重量化，不保留 GGUF 原始布局 | 每种新架构的构图、注意力变体和专家布局都需要 GoInfer 逐一实现。Inkling 等现有支持也是逐个适配的结果 |
+| 输入编码 | tokenizer.ggml.pre 只有 GoInfer 内置名单中的名字可用，例如 llama-bpe、qwen2、qwen35、inkling2 | smollm 不在名单中，GoInfer 回退到 cl100k 切分并通过 PreTokenizerDecline 报告，与 llama.cpp 和 HF 的 token 不一致。HF 的 Sequence[Digits, ByteLevel{use_regex}] 写法在 JSON 路径下得到 shapeUnknown，静默按 cl100k 切分且不报告。两者都需上游补充预分词规则 |
+| 模板与适配 | Qwen 系列和 Inkling 由适配器开放 Go 编码 | 真实 Llama 3 GGUF 内嵌 Jinja，走通用模板分支，该分支只对 Qwen 开放 Go 编码。开放给其他架构需要逐族验证 |
+
+在 Infer 内用 tokenizer.json 重述 smollm 的切分可以绕过名单限制，但这属于逐个预分词族的补丁，同类 llama.cpp 预分词还有十余种，未合入。Qwen2.5 Q4_K_M 只是固定摘要沿用了旧的 llama 限制，GoInfer 已能执行。是否解除需单独决定，本次未改。
+
+**决策**　通用路径由 llama.cpp 承担，经 yzma 动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码。确认与架构无关且有测试的小修复可以合入，例如上游预分词缺陷的修正。新模型默认交给 llama.cpp，GoInfer 上游补齐后按[适配规则](models.md#适配规则)开放。
+
+**影响**　部署方需要动态库才能使用 SmolLM2、Llama 3 等新模型。纯 Go 覆盖面随 GoInfer 上游扩展，Infer 不维护分叉。
+
+**验证**　探测用 decoder.Load 和 GoInfer 分词器直接调用，未提交测试代码。记录见 [HISTORY.md](../HISTORY.md)。
+
+## 不采用 MLX 后端
+
+Apple MLX 不作为第二计算后端。
+
+**背景**　Apple Silicon 上 MLX 可能比 llama.cpp Metal 更快，曾作为第二后端候选。
+
+**决策**　不采用。MLX 需要在 Go 中按架构编写模型代码，还要引入 GGUF 之外的第二种权重格式，与上一节的取舍冲突。只有真机测量显示 llama.cpp Metal 明显不足时才重新评估。
+
+**验证**　Metal 真机验收待硬件，内容为 [TestAutoMetalPrefix](metal.md) 以及 CPU 与 Metal 的 `task bench` 对比。
 
 ## 动态库复用
 
