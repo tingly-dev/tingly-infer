@@ -11,7 +11,8 @@ flowchart TD
     API --> R[runtime 策略与生命周期]
     HTTP -->|同一端点| R
     R -->|检查 GGUF| C[model]
-    C -->|模板与能力| G
+    C -->|元数据| T[template 选择与渲染]
+    T -->|控制段与内容段| G
     R -->|请求准入| S[scheduler]
     R -->|租用和归还| K[cache]
     R --> G[generation 模板、采样参数和工具]
@@ -33,6 +34,7 @@ flowchart TD
 | [runtime](../internal/runtime/control.go) | 模型生命周期、能力与策略、闭包组装、请求取消、状态汇总 |
 | [model](models.md) | GGUF 元数据、摘要与 ID、模板适配、分词和能力选择 |
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp 和 TinyStories 参考实现分目录维护 |
+| [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |

@@ -25,6 +25,16 @@ task bench:report INPUT=.local/base.jsonl
 task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 ```
 
+## 混元翻译与通用模板
+
+```sh
+task llama:fetch
+task example:hy:fetch
+task example:hy -- -target 中文 -text "The weather is nice today."
+```
+
+[HY-MT 示例](script/example/README.md#腾讯混元-hy-mt15-18b)演示本地翻译、服务和 TB 原生接入。默认优先读取 GGUF 模板，缺失时自动查找同目录模板并尝试内置格式。只加载可信模型和模板。可用 `task inspect MODEL=...` 查看来源和渲染器。覆盖方式和 Jinja 支持范围见[模板设计](.design/templates.md)。
+
 ## 接入自己的 GGUF
 
 在仓库根目录运行以下命令。检查无需动态库，会读取全文件计算摘要。启动前准备好对应平台的 llama.cpp 库。

@@ -6,7 +6,7 @@
 flowchart LR
   F[可信 GGUF] --> H[完整 SHA-256 与有界头部]
   H --> I[内置 ID 或内容派生 ID]
-  H --> T[GoInfer 分词与模板识别]
+  H --> T[分词器与通用模板模块]
   I --> M[model.Spec]
   T --> A[适配器] --> M
   M --> P[infer.Inspect 返回 ModelInfo]
@@ -21,8 +21,8 @@ flowchart LR
 
 - `Open`、`OpenCPU` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查完整摘要，目录每次重载都执行。TB 的原生 Open 路径沿用默认策略，部署者应在发布前独立校验来源。
 - [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
-- [目录](../internal/runtime/directory.go)每次扫描重新计算完整摘要，仅在全摘要相同时复用实例、分词器、缓存与准入槽。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
-- `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。只接受 GoInfer 能识别的内嵌分词器和显式对话模板，不执行文件内的 Jinja。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
+- [目录](../internal/runtime/directory.go)每次扫描重新计算完整摘要，仅在权重和模板摘要均相同时复用实例、分词器、缓存与准入槽。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
+- `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器需要 GoInfer 能读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
 
 ## 适配规则
 
@@ -34,9 +34,9 @@ flowchart LR
 | smollm2 | llama 架构、smollm 预分词、ChatML，libllama 编码 | 仅文本 | 允许 |
 | llama3 | llama 架构和 llama3 模板，libllama 编码 | 仅文本 | 允许，尚待真机权重验证 |
 | inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |
-| generic | 模板可识别时尝试 llama.cpp 原生编码 | 仅文本 | 关闭 |
+| generic | 可使用 Jinja、llama.cpp 内置名或显式 raw | 仅文本 | 通用文本路径允许 llama、qwen2、qwen3、hunyuan-dense |
 
-GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的模板段识别特殊 token。输出仍由 GoInfer 词表和模板解释。缺失或无法识别的模板、冲突的 Inkling 元数据直接报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
+GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的模板段识别特殊 token。输出仍由 GoInfer 词表和模板解释。模板来源耗尽、无法渲染、结构化 Inkling 元数据冲突时报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
 
 新增模型先运行 `task inspect MODEL=...`。现有规则匹配时无需新增摘要。新增行为应在 model 中补判定、模板策略和反例测试，再用真实权重验证生成、流式、工具和允许的缓存路径。仅需稳定短 ID 或严格准入时才扩充清单。
 
