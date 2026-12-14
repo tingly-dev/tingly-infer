@@ -62,6 +62,22 @@ func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
 	return "", fmt.Errorf("no matching %s GPU (device %q), detected %s", profile, name, strings.Join(available, ", "))
 }
 
+// Devices lists every local device matching the profile, for automatic
+// placement. It fails like Device when none matches.
+func Devices(profile string, devices []infer.LlamaGPU) ([]string, error) {
+	var names []string
+	for _, d := range devices {
+		if name, err := Device(profile, d.Name, devices); err == nil {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		_, err := Device(profile, "", devices)
+		return nil, err
+	}
+	return names, nil
+}
+
 // Auto-discovery is opt-in for direct CLI users, and enabled by task start.
 // Plain CPU starts may use GoInfer when no managed pack exists.
 func Library(deviceProfile, lib string, required bool) (string, error) {

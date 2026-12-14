@@ -562,7 +562,8 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
-| placement | 每个模型可设置 devices、split 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。layers 为 0 时使用 CPU |
+| placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
+| replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
 
 模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
 
@@ -573,6 +574,42 @@ task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ```
+
+### 自动选卡与多实例
+
+Manager 加载 llama GPU 模型时，若模型和全局配置都没有指定设备，就在加载那一刻读取 GGML 报告的每卡空闲量（扣除 10% 余量，开启显存预算时再取账本剩余额度的较小值），按下式估算后选卡。
+
+```text
+每卡需求 = (权重 + KV) × 该卡层比例 + 256 MiB 工作区 × 序列数
+KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = parallel + sessions + 前缀槽
+```
+
+- 单卡放得下时选空闲最多的一张，同一模型的其他副本已占用的卡排在最后。
+- 单卡放不下且 layers 为 -1 或正数时，在同一后端内按空闲量从大到小加卡，按扣除工作区后的余量设置分层比例。不同后端（例如同一张卡的 CUDA 与 Vulkan 视图）不会混用，按 GGML 枚举顺序尝试。
+- 当前空闲量放不下时返回 ErrBusy（HTTP 429），Manager 先按 LRU 释放候选卡上的一个空闲实例再重试，没有可释放实例时拒绝请求。即使候选卡全空也放不下时直接报错，不释放任何实例。
+- 显式的 placement.devices、-gpu-device 或 JSON 的 gpu_device 总是优先，不做自动选卡。Metal 的 -2 自动规划保持原逻辑。设备 profile（如 cuda、amd）只限定候选卡。
+
+`/healthz` 中每个实例的 `placement` 给出 auto、split_mode、split 以及逐卡的 estimated_mib、free_before_mib、free_after_mib、measured_mib。measured 为加载前后 GGML 空闲量之差，只覆盖权重和加载期间创建的上下文，不含按需创建的会话 KV，也会受到其他进程同时分配的影响。卸载后仍保留最后一次放置记录，便于比对估算。异构多卡上的实机验证尚未完成，估算参数仍需校准。
+
+replicas 让一个模型 ID 拥有多个独立实例，例如每张卡一份或附加一个 CPU 副本。
+
+```yaml
+- id: qwen
+  path: ../.local/qwen.gguf
+  replicas: {count: 2}
+- id: hy
+  path: ../.local/hy-mt.gguf
+  replicas:
+    placements:
+      - devices: [CUDA0]
+      - layers: 0
+```
+
+- 路由优先选择仍有空闲并发槽、租用数最少的已加载副本。所有已加载副本都满载时按需加载下一个副本，冷启动失败自动换下一个副本。
+- 每个副本独立执行按需加载、空闲卸载和 LRU 淘汰。-max-loaded 与预热按副本计数，preload 预热全部副本。
+- 多副本模型的会话句柄带副本前缀，如 `r1.XXXX`。续用时总回到原副本，原副本已卸载时返回 409，不会为失效句柄重新加载。Go 调用 `Manager.Chat` 时传入 Prefix 的同一 scope 优先回到上次服务的副本，满载时溢出到其他副本。
+- /healthz 顶层汇总各副本（state 取最活跃者，计数求和），replicas 列出每个副本。Unload 在任一副本忙时整体返回 ErrBusy。
+- 单个 GGUF 也可用 `-lazy -replicas 2` 启动多个副本。完整示例见 [config/replicas.yaml](config/replicas.yaml)。
 
 ### JSON 模型清单
 
@@ -604,7 +641,8 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | preload | 启动时加载，默认 false |
 | keep_alive | 空闲时长，例如 30s、5m。省略或 0 不定时卸载，仍可被 LRU 淘汰 |
 | persistent | 保护已加载实例免于自动淘汰，不能搭配正的 keep_alive。始终常驻还需 preload |
-| gpu_device、gpu_split、gpu_layers | 覆盖全局设备、比例和卸载层数。gpu_layers 为 0 时使用 CPU |
+| gpu_device、gpu_split、gpu_split_mode、gpu_layers | 覆盖全局设备、比例、切分方式和卸载层数。gpu_layers 为 0 时使用 CPU。省略设备时自动选卡 |
+| replicas | 可选数组，每项包含上一行的覆盖字段，例如 `[{"gpu_device":"CUDA0"},{"gpu_layers":0}]` |
 | -max-loaded | 启动参数，限制同时加载的模型数量，默认 0 不限 |
 
 ### 双卡配置示例

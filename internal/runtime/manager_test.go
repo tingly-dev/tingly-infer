@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"testing/synctest"
@@ -15,22 +16,41 @@ import (
 
 func fakeManager(t *testing.T, max int, ids ...string) *Manager {
 	t.Helper()
-	m := &Manager{max: max, models: map[string]*managed{}}
+	m := &Manager{max: max, models: map[string]*service{}}
 	for _, id := range ids {
-		m.models[id] = &managed{prepare: func() (loader, error) {
-			return func() (*endpoint, error) {
-				return &endpoint{admission: scheduler.NewAdmission(1, 0, 0), gpuDevice: id, close: func() error { return nil }}, nil
-			}, nil
-		}}
+		addService(m, id, 1)
 	}
 	return m
 }
 
+// addService registers n fake replicas whose endpoints report device id/i.
+func addService(m *Manager, id string, n int) *service {
+	svc := &service{config: ModelConfig{ID: id}, affinity: map[string]int{}}
+	for i := range n {
+		e := &managed{svc: svc, index: i}
+		device := id
+		if n > 1 {
+			device = fmt.Sprintf("%s%d", id, i)
+		}
+		e.prepare = func() (loader, error) {
+			return func([]string) (*endpoint, error) {
+				return &endpoint{admission: scheduler.NewAdmission(1, 0, 0), gpuDevice: device, close: func() error { return nil }}, nil
+			}, nil
+		}
+		svc.replicas = append(svc.replicas, e)
+		m.all = append(m.all, e)
+	}
+	m.models[id] = svc
+	return svc
+}
+
+func (m *Manager) one(id string) *managed { return m.models[id].replicas[0] }
+
 func TestManagerLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := fakeManager(t, 1, "a", "b")
-		e := m.models["a"]
-		e.config.KeepAlive = time.Minute
+		e := m.one("a")
+		e.svc.config.KeepAlive = time.Minute
 		load := e.prepare
 		delay := make(chan struct{})
 		e.prepare = func() (loader, error) { <-delay; return load() }
@@ -54,7 +74,7 @@ func TestManagerLease(t *testing.T) {
 		if err := m.Unload("a"); !errors.Is(err, ErrBusy) {
 			t.Fatal(err)
 		}
-		if _, err := m.acquire(t.Context(), m.models["b"]); !errors.Is(err, ErrBusy) {
+		if _, err := m.acquire(t.Context(), m.one("b")); !errors.Is(err, ErrBusy) {
 			t.Fatal(err)
 		}
 		m.release(e)
@@ -94,7 +114,7 @@ func TestManagerLRU(t *testing.T) {
 	m := fakeManager(t, 2, "a", "b", "c")
 	defer m.Close()
 	use := func(id string) {
-		e := m.models[id]
+		e := m.one(id)
 		if _, err := m.acquire(t.Context(), e); err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +127,7 @@ func TestManagerLRU(t *testing.T) {
 	if m.Status()["b"].Unloads != 1 {
 		t.Fatal(m.Status())
 	}
-	m.models["a"].config.Persistent = true
+	m.one("a").svc.config.Persistent = true
 	use("b")
 	if m.Status()["c"].Unloads != 1 {
 		t.Fatal(m.Status())
@@ -121,17 +141,17 @@ func TestManagerPressureAndRetry(t *testing.T) {
 	m := fakeManager(t, 0, "a", "b", "c")
 	defer m.Close()
 	for _, id := range []string{"a", "b"} {
-		e := m.models[id]
+		e := m.one(id)
 		if _, err := m.acquire(t.Context(), e); err != nil {
 			t.Fatal(err)
 		}
 		m.release(e)
 	}
-	c := m.models["c"]
+	c := m.one("c")
 	load, _ := c.prepare()
 	attempt := 0
 	c.prepare = func() (loader, error) {
-		return func() (*endpoint, error) {
+		return func(avoid []string) (*endpoint, error) {
 			attempt++
 			switch attempt {
 			case 1:
@@ -139,7 +159,7 @@ func TestManagerPressureAndRetry(t *testing.T) {
 			case 2:
 				return nil, &memory.Pressure{Device: "b"}
 			}
-			return load()
+			return load(avoid)
 		}, nil
 	}
 	if _, err := m.acquire(t.Context(), c); err == nil {
@@ -185,13 +205,13 @@ func TestManagedCheckpoint(t *testing.T) {
 func TestManagerInvalidReplacementPreservesReadyModel(t *testing.T) {
 	m := fakeManager(t, 1, "good", "bad")
 	defer m.Close()
-	e := m.models["good"]
+	e := m.one("good")
 	if _, err := m.acquire(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
 	m.release(e)
-	m.models["bad"].prepare = func() (loader, error) { return nil, errors.New("changed digest") }
-	if _, err := m.acquire(t.Context(), m.models["bad"]); err == nil {
+	m.one("bad").prepare = func() (loader, error) { return nil, errors.New("changed digest") }
+	if _, err := m.acquire(t.Context(), m.one("bad")); err == nil {
 		t.Fatal("accepted replacement")
 	}
 	if s := m.Status()["good"]; s.Unloads != 0 || s.State != "idle" {

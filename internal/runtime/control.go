@@ -49,6 +49,8 @@ type Status struct {
 	Quant        string                    `json:"quant"`
 	Resident     bool                      `json:"resident"`
 	GPUSplit     string                    `json:"gpu_split,omitempty"`
+	GPUSplitMode string                    `json:"gpu_split_mode,omitempty"`
+	Placement    *PlacementStatus          `json:"placement,omitempty"`
 	GPUDevice    string                    `json:"gpu_device"`
 	GPULayers    int                       `json:"gpu_layers_requested"`
 	Context      int                       `json:"context"`
@@ -139,7 +141,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	}
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, gpuLayers: o.GPULayers,
+		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats,
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
@@ -163,7 +165,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 }
 
 func (e *endpoint) status() Status {
-	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPULayers: e.gpuLayers,
+	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
 		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy, Admission: e.admission.Stats()}
 	if e.batchStats != nil {
@@ -305,6 +307,8 @@ type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, 
 
 type endpoint struct {
 	gpuSplit     string
+	splitMode    string
+	placement    *PlacementStatus
 	observations observe.Recorder
 	metalPlan    metal.Plan
 	spec         model.Spec

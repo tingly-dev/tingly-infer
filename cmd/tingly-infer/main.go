@@ -63,8 +63,10 @@ func run() error {
 	budget := flag.Uint64("vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
 	contextCost := flag.Uint64("vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
 	flag.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
-	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU)")
+	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU, managed: automatic)")
 	flag.StringVar(&opts.GPUSplit, "gpu-split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
+	flag.StringVar(&opts.GPUSplitMode, "gpu-split-mode", "", "multi-device split: layer (default) or row (llama.cpp row split)")
+	replicas := flag.Int("replicas", 1, "instances of a single managed GGUF, routed to the least-loaded one")
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")
 	flag.StringVar(&opts.Quant, "quant", "auto", "GoInfer quantization: auto, w8a8, w4a8, w4a8-head4")
@@ -117,6 +119,9 @@ func run() error {
 	}
 	if *catalog != "" && (*weights != "" || *lazy || *keep != 0) {
 		return errors.New("use per-entry lifecycle settings with -models or -config, without -model")
+	}
+	if *replicas < 1 || *replicas > infer.MaxReplicas || *replicas > 1 && (!managed || *catalog != "") {
+		return fmt.Errorf("-replicas must be 1..%d and applies to a single -lazy or -keep-alive GGUF", infer.MaxReplicas)
 	}
 	if managed && *catalog == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") {
 		return errors.New("-lazy and -keep-alive require a GGUF -model")
@@ -203,6 +208,7 @@ func run() error {
 		opts.Backend = "llama"
 		opts.Library = *lib
 	}
+	var autoDevices []string
 	if *catalog == "" && deviceProfile != "cpu" && opts.GPULayers != 0 {
 		if *lib == "" {
 			return fmt.Errorf("%s profile requires -lib or YZMA_LIB with compatible llama.cpp libraries", deviceProfile)
@@ -211,7 +217,12 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		opts.GPUDevice, err = profile.Device(deviceProfile, opts.GPUDevice, devices)
+		if managed && opts.GPUDevice == "" && opts.GPULayers != infer.AutoMetal {
+			// The Manager chooses among matching devices when each replica loads.
+			autoDevices, err = profile.Devices(deviceProfile, devices)
+		} else {
+			opts.GPUDevice, err = profile.Device(deviceProfile, opts.GPUDevice, devices)
+		}
 		if err != nil {
 			return err
 		}
@@ -242,7 +253,10 @@ func run() error {
 		return errors.New("selected backend or quantization requires GGUF")
 	}
 	if managed {
-		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned}}
+		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned, AutoDevices: autoDevices}}
+		if *replicas > 1 {
+			configs[0].Replicas = make([]infer.Replica, *replicas)
+		}
 		if *catalog != "" {
 			var err error
 			if yamlModels != nil {

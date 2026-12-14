@@ -100,10 +100,17 @@ func LayerRatios(names, ratios string, layers int) ([]float32, error) {
 }
 
 func configureGPU(p *llama.ModelParams, device llama.GGMLBackendDevice, layers int) ([]llama.GGMLBackendDevice, error) {
-	return configureGroup(p, []LlamaGPU{{handle: device}}, layers, nil)
+	return configureGroup(p, []LlamaGPU{{handle: device}}, layers, nil, "")
 }
 
-func configureGroup(p *llama.ModelParams, group []LlamaGPU, layers int, ratios []float32) ([]llama.GGMLBackendDevice, error) {
+// ValidSplitMode accepts the llama.cpp multi-device modes exposed by Infer.
+// Row splitting is llama.cpp's own implementation; Infer only selects it.
+func ValidSplitMode(mode string) bool { return mode == "" || mode == "layer" || mode == "row" }
+
+func configureGroup(p *llama.ModelParams, group []LlamaGPU, layers int, ratios []float32, mode string) ([]llama.GGMLBackendDevice, error) {
+	if !ValidSplitMode(mode) {
+		return nil, fmt.Errorf("unknown split mode %q", mode)
+	}
 	list := make([]llama.GGMLBackendDevice, len(group)+1)
 	for i, d := range group {
 		if d.handle == 0 || d.Backend != group[0].Backend {
@@ -121,6 +128,9 @@ func configureGroup(p *llama.ModelParams, group []LlamaGPU, layers int, ratios [
 			return nil, errors.New("missing device weights")
 		}
 		p.SplitMode = llama.SplitModeLayer
+		if mode == "row" {
+			p.SplitMode = llama.SplitModeRow
+		}
 		p.TensorSplit = &ratios[0]
 	}
 	p.MainGpu = 0 // index within the selected, NULL-terminated list
@@ -131,27 +141,43 @@ func configureGroup(p *llama.ModelParams, group []LlamaGPU, layers int, ratios [
 	return list, nil
 }
 
-func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memory.Reservation, error) {
+// measureFrom snapshots GGML free memory for the selected devices now and
+// returns a function that completes the snapshot after loading.
+func measureFrom(group []LlamaGPU) func() []backend.DeviceMemory {
+	out := make([]backend.DeviceMemory, len(group))
+	for i, gpu := range group {
+		free, total := llama.GGMLBackendDeviceMemory(gpu.handle)
+		out[i] = backend.DeviceMemory{Name: gpu.Name, FreeBefore: free, TotalBytes: total}
+	}
+	return func() []backend.DeviceMemory {
+		for i, gpu := range group {
+			out[i].FreeAfter, _ = llama.GGMLBackendDeviceMemory(gpu.handle)
+		}
+		return out
+	}
+}
+
+func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memory.Reservation, func() []backend.DeviceMemory, error) {
 	p := llama.ModelDefaultParams()
 	if o.GPULayers == 0 {
 		p.SetCPUOnly()
 		model, err := llama.ModelLoadFromFile(path, p)
-		return model, "", nil, err
+		return model, "", nil, nil, err
 	}
 	devices, err := LlamaGPUs(o.Library)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", nil, nil, err
 	}
 	ratios, err := LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", nil, nil, err
 	}
 	names := strings.Split(o.GPUDevice, ",")
 	group := make([]LlamaGPU, len(names))
 	for i, name := range names {
 		group[i], err = selectGPU(devices, name)
 		if err != nil {
-			return 0, "", nil, err
+			return 0, "", nil, nil, err
 		}
 		names[i] = group[i].Name
 	}
@@ -160,21 +186,21 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 		// llama_model_params.tensor_split is sized to llama_max_devices().
 		n := llama.MaxDevices()
 		if n < uint64(len(group)) || n > 65536 {
-			return 0, "", nil, fmt.Errorf("invalid device count for llama maximum %d", n)
+			return 0, "", nil, nil, fmt.Errorf("invalid device count for llama maximum %d", n)
 		}
 		split := make([]float32, n)
 		copy(split, ratios)
 		ratios = split
 	}
-	list, err := configureGroup(&p, group, o.GPULayers, ratios)
+	list, err := configureGroup(&p, group, o.GPULayers, ratios, o.GPUSplitMode)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", nil, nil, err
 	}
 	var weights *memory.Reservation
 	if o.VRAM != nil {
 		info, err := os.Stat(path)
 		if err != nil {
-			return 0, "", nil, err
+			return 0, "", nil, nil, err
 		}
 		size := uint64(info.Size())
 		if o.GPUWeightMiB > 0 {
@@ -190,7 +216,7 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 		}
 		weights, err = memory.ReserveDevices(o.VRAM, charges)
 		if err != nil {
-			return 0, "", nil, err
+			return 0, "", nil, nil, err
 		}
 	}
 	// SetDevices stores a uintptr, so retain the backing array across the FFI call.
@@ -200,10 +226,11 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 		pin.Pin(p.TensorSplit)
 	}
 	defer pin.Unpin()
+	measure := measureFrom(group)
 	model, err := llama.ModelLoadFromFile(path, p)
 	if err != nil {
 		weights.Release()
-		return 0, "", nil, fmt.Errorf("load on %s: %w", label, err)
+		return 0, "", nil, nil, fmt.Errorf("load on %s: %w", label, err)
 	}
-	return model, label, weights, nil
+	return model, label, weights, measure, nil
 }

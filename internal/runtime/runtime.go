@@ -225,6 +225,7 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 		return nil, err
 	}
 	ep.metalPlan = plan
+	ep.placement = placementStatus(path, spec, opts, engine.Memory)
 	return ep, nil
 }
 

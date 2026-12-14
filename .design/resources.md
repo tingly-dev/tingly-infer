@@ -89,3 +89,28 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。
 
 按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等。双卡推理、峰值与吞吐仍需实机验收。
+
+## 自动选卡与实测校准
+
+按需加载时，[Manager](../internal/runtime/manager.go) 为未指定设备的 llama GPU 实例选卡，并记录估算与实测，为后续校准提供数据。
+
+**问题**　多模型、多副本共享异构显卡时，逐个手写 devices 和 split 容易失配。空闲量随其他模型的加载和卸载变化，启动时的静态分配也会过期。原先省略设备时固定选第一张卡，大卡空闲也不会使用。
+
+**方案**　考虑过三种做法：启动时一次性装箱；加载时贪心选卡；交给 llama.cpp 的默认多卡分配。启动装箱无法覆盖按需加载以后的空闲量变化。llama.cpp 默认把所有可见设备都纳入分层，既不避开其他模型所在的卡，也不受 Infer 账本约束。
+
+**选择**　在每次冷启动时，由 [placement.go](../internal/runtime/placement.go) 读取 GGML 空闲量，扣除 10% 余量，开启预算时再取账本剩余额度的较小值。需求沿用 [Metal 规划](metal.md) 的公式，按权重、对齐窗口的每序列 KV 和每序列 256 MiB 工作区计算，部分卸载按层数折算并增加 20%。权重和 KV 按层比例分摊，工作区在每张卡上全额计入，和账本一致。
+
+- 单卡能放下时选空闲最多的卡，使负载分散，也省掉跨卡传输。同一模型其他副本所在的卡排在最后。另一种做法是选恰好能放下的卡，把大卡留给大模型，代价是同一张卡上的计算竞争更多。目前采用前者，待有实测数据后再比较。
+- 单卡放不下时，在同一后端内按空闲量从大到小加卡，比例取扣除工作区后的余量。不同后端不混用，按 GGML 枚举顺序尝试，避免把同一张卡的 CUDA 和 Vulkan 视图同时算作容量。
+- 无法放置时返回包装 ErrBusy 的 ErrNoPlacement，其中列出候选设备。Manager 只释放位于候选设备上、最久未用的空闲实例，然后重新读取空闲量再放置，没有候选时拒绝请求。按设备总量（受账本上限约束）计算，即使全部清空也放不下时返回普通错误，避免为注定失败的请求逐个卸载其他模型。
+- 显式设备、CPU 实例与 Metal -2 规划不经过自动选卡。命令行的设备 profile 只生成候选列表 AutoDevices。
+
+**观测**　llama 后端在加载权重前读取所选设备的空闲量，加载权重并创建共享批处理上下文后再读一次。Status.placement 和 ManagedStatus.placement 逐卡给出 estimated_mib、free_before_mib、free_after_mib 和 measured_mib，卸载后仍保留最后一次记录。显式放置同样记录，便于对照。
+
+**代价**　估算以文件大小和固定工作区为准，不反映输出头、MoE、混合注意力或驱动缓存。测量依赖驱动报告，其他进程并发分配会干扰结果，也不包含按需创建的会话 KV。贪心策略不保证全局最优，也不考虑拓扑与互联带宽。
+
+**验证**　TestChoosePlacement 用虚拟设备覆盖异构容量、副本避让、分层、后端隔离与容量不足。TestPlace 检查候选过滤、账本限额和行切分。TestManagerAutoPlacement 验证显式优先、估算与测量记录、无候选时 ErrBusy，以及释放空闲实例后重试。设置 TINGLY_TEST_GPUS=1、YZMA_LIB、TINGLY_QWEN 后运行 TestAutoPlacementCheckpoint 输出实卡的估算与测量。异构多卡的实机验证尚未完成。
+
+## 行切分
+
+llama.cpp 提供 SplitModeRow，把矩阵按行分到多张卡。placement.splitMode、-gpu-split-mode 和 CPUOptions.GPUSplitMode 可以选择 layer 或 row，比例数组含义不变。单卡显式指定 row 会被拒绝，自动选卡只选中一张卡时忽略 row。Infer 只传递 llama.cpp 已有的模式，不自行实现张量并行，拓扑感知优化也不在本次范围内。TestLayers 检查参数映射，实卡吞吐和显存分布待测。

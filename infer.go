@@ -184,7 +184,18 @@ type Manager = runtime.Manager
 type ModelConfig = runtime.ModelConfig
 type ManagedStatus = runtime.ManagedStatus
 
+// Replica overrides placement for one instance of a managed model.
+type Replica = runtime.Replica
+
+// MaxReplicas bounds the instances of one managed model ID.
+const MaxReplicas = runtime.MaxReplicas
+
+// PlacementStatus compares estimated and GGML-measured device memory.
+type PlacementStatus = runtime.PlacementStatus
+type DevicePlacement = runtime.DevicePlacement
+
 // NewManager verifies the catalog and opens only models marked Preload.
+// Llama GPU models without GPUDevice are placed on load from free memory.
 // A zero maxLoaded disables the model count limit.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	return runtime.NewManager(configs, maxLoaded)

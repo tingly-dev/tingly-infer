@@ -15,7 +15,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | YAML 服务配置 | [服务配置](lifecycle.md#服务配置) |
 | 显式会话与准入 | [生命周期](lifecycle.md#kv-所有权)、[准入](lifecycle.md#准入) |
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
-| 显存预留、按步组批、批内优先级与多卡分层 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
+| 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 
 ## 任务表
@@ -29,10 +29,10 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | Qwen2.5 Q4_K_M 开放 GoInfer | 解除固定摘要沿用的 llama.cpp 限制，不新增执行代码 | 已完成 | [#4](https://github.com/tingly-dev/tingly-infer/pull/4) | 无动态库时 TestGoInferQwenQ4 严格模式加载并回答 Paris，有库时仍优先 llama.cpp | 无 |
 | GoInfer 预分词上游问题 | smollm 预分词缺失；Sequence[Digits, ByteLevel] 被静默按 cl100k 切分。已起草 issue，未提交 | 已提议 | — | 用户批准后向上游提交；上游修复后 SmolLM2 可在[适配规则](models.md#适配规则)下评估开放 GoInfer | 用户批准对外发布 |
 | 批处理优先级与逐序列取消 | 批内逐序列取消、准入优先级、CPU 混合长短请求测量 | 已完成 | [#7](https://github.com/tingly-dev/tingly-infer/pull/7) | 混合长短请求比较首段延迟与吞吐；取消一条不影响其他序列输出，槽位回收，见[批内优先级与取消](resources.md#批内优先级与取消) | 可控单步执行；CPU 即可测量 |
-| 自动选卡与多副本调度 | 自动 GPU 放置、带会话亲和的副本路由、开放 llama.cpp row split 模式 | 已提议 | — | 自动放置结果可复现；同一会话路由到持有其 KV 的副本；row split 可配置并有测试 | 设备分配量与空闲量；实测需多卡 |
+| 自动选卡与多副本调度 | 自动 GPU 放置、带会话亲和的副本路由、开放 llama.cpp row split 模式 | 已完成 | [#9](https://github.com/tingly-dev/tingly-infer/pull/9) | 虚拟设备上自动放置可复现，同一会话回到持有其 KV 的副本，row split 可配置，见[自动选卡](resources.md#自动选卡与实测校准)、[多实例调度](lifecycle.md#多实例调度)、[行切分](resources.md#行切分)。实卡验证并入下方校准行 | 设备分配量与空闲量；实测需多卡 |
 | 分层 KV 卸载 | 被淘汰的前缀或会话 KV 存入内存（可选磁盘），命中时恢复 | 已提议 | — | 淘汰后再次命中能恢复且输出与未淘汰一致；恢复耗时低于重新预填充 | 后端支持状态导出与导入 |
 | Metal 真机验收 | [TestAutoMetalPrefix](metal.md#真机验收) 以及 CPU 与 Metal 的 `task bench` 对比 | 待硬件 | — | 设备选择、KV 估算、前缀命中、输出一致、额度归还均通过；记录两组 bench 结果 | Apple Silicon Mac |
-| 显存实测校准与异构选卡验证 | 对比预估与实测峰值，验证异构设备上的自动放置 | 待硬件 | — | 在两种不同型号显卡上记录预估与实测峰值差异，并验证放置结果 | 两种不同型号 GPU；底层暴露设备分配量、可释放对象和上下文峰值；依赖自动选卡 |
+| 显存实测校准与异构选卡验证 | 对比预估与实测峰值，验证异构设备上的自动放置 | 待硬件 | — | 在两种不同型号显卡上记录预估与实测峰值差异，并验证放置结果 | 两种不同型号 GPU；底层暴露设备分配量、可释放对象和上下文峰值；自动选卡已记录估算与加载前后空闲量（[#9](https://github.com/tingly-dev/tingly-infer/pull/9)），运行 TestAutoPlacementCheckpoint 采集 |
 | CUDA / ROCm / Vulkan 实测 | 各后端真实加载、推理与多卡分层 | 待硬件 | — | 每个后端记录加载日志、输出一致性和 bench 结果 | 对应厂商的 GPU |
 | MLX 后端 | — | 不做 | — | — | 需要逐架构的 Go 模型代码和第二种权重格式 |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |

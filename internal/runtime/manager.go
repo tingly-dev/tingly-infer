@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
@@ -21,34 +24,76 @@ import (
 
 // ModelConfig registers one trusted local checkpoint. A zero KeepAlive disables
 // expiry. Persistent entries are also protected from automatic LRU eviction.
+// Replicas lists independent instances; empty means one instance using
+// Options. Llama GPU instances without GPUDevice are placed automatically,
+// restricted to AutoDevices when it is not empty.
 type ModelConfig struct {
 	ID, Path                        string
 	Options                         CPUOptions
+	Replicas                        []Replica
+	AutoDevices                     []string
 	PinnedOnly, Preload, Persistent bool
 	KeepAlive                       time.Duration
 }
 
+// Replica overrides the placement of one instance. Zero values inherit
+// Options. GPULayers=0 makes a CPU replica.
+type Replica struct {
+	GPUDevice, GPUSplit, GPUSplitMode string
+	GPULayers                         *int
+}
+
+// MaxReplicas bounds instances per model ID.
+const MaxReplicas = 16
+
+func (r Replica) apply(o CPUOptions) CPUOptions {
+	if r.GPULayers != nil {
+		o.GPULayers = *r.GPULayers
+		if o.GPULayers == 0 {
+			o.GPUDevice, o.GPUSplit, o.GPUSplitMode, o.VRAM = "", "", "", nil
+		}
+	}
+	if r.GPUDevice != "" {
+		o.GPUDevice, o.GPUSplit = r.GPUDevice, ""
+	}
+	if r.GPUSplit != "" {
+		o.GPUSplit = r.GPUSplit
+	}
+	if r.GPUSplitMode != "" {
+		o.GPUSplitMode = r.GPUSplitMode
+	}
+	return o
+}
+
 // ManagedStatus distinguishes weight lifetime from backend residency flags.
+// For several replicas the top level aggregates them and Replicas lists each.
+// Placement is kept from the last successful GPU load for calibration.
 type ManagedStatus struct {
-	State       string    `json:"state"`
-	Leases      int       `json:"leases"`
-	Loads       uint64    `json:"loads"`
-	Failures    uint64    `json:"load_failures"`
-	Unloads     uint64    `json:"unloads"`
-	LoadMillis  int64     `json:"last_load_ms"`
-	LastRelease time.Time `json:"last_release"`
-	Runtime     *Status   `json:"runtime,omitempty"`
+	State       string           `json:"state"`
+	Leases      int              `json:"leases"`
+	Loads       uint64           `json:"loads"`
+	Failures    uint64           `json:"load_failures"`
+	Unloads     uint64           `json:"unloads"`
+	LoadMillis  int64            `json:"last_load_ms"`
+	LastRelease time.Time        `json:"last_release"`
+	Placement   *PlacementStatus `json:"placement,omitempty"`
+	Runtime     *Status          `json:"runtime,omitempty"`
+	Replicas    []ManagedStatus  `json:"replicas,omitempty"`
 }
 
 type flight struct {
 	done chan struct{}
 	err  error
 }
-type loader func() (*endpoint, error)
 
+// loader receives devices held by sibling replicas, which placement avoids.
+type loader func(avoid []string) (*endpoint, error)
+
+// managed is one replica. All lifecycle fields are guarded by Manager.mu.
 type managed struct {
-	config    ModelConfig
-	info      model.Info
+	svc       *service
+	index     int
+	options   CPUOptions
 	prepare   func() (loader, error)
 	unloading bool
 	ep        *endpoint
@@ -57,108 +102,192 @@ type managed struct {
 	status    ManagedStatus
 }
 
+// service is one model ID and its replicas.
+type service struct {
+	config   ModelConfig
+	info     model.Info
+	replicas []*managed
+	affinity map[string]int // prefix scope to replica index
+}
+
 // Manager owns a fixed catalog. The gate serializes only load/unload operations.
 // Active generation never holds either manager lock.
 type Manager struct {
 	mu, gate sync.Mutex
 	active   sync.WaitGroup
-	models   map[string]*managed
+	models   map[string]*service
+	all      []*managed
 	max      int
 	closed   bool
 	stop     sync.Once
 	closeErr error
 	handler  http.Handler
+	gpus     func(lib string) ([]llamacpp.LlamaGPU, error)
+	open     func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
 }
 
 // NewManager verifies metadata up front. maxLoaded=0 disables the count limit.
+// maxLoaded and preloading count replicas, not model IDs.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	if len(configs) == 0 || maxLoaded < 0 {
 		return nil, errors.New("expected models and nonnegative max-loaded")
 	}
-	m := &Manager{models: make(map[string]*managed), max: maxLoaded}
-	var warm []string
+	m := &Manager{models: make(map[string]*service), max: maxLoaded, gpus: llamacpp.LlamaGPUs, open: loadEndpoint}
+	var warm []*managed
 	routes := map[string]server.Run{}
 	for _, cfg := range configs {
 		spec, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
 		if err != nil {
 			return nil, err
 		}
-		cfg.Options, err = cfg.Options.resolve(spec)
+		base := cfg.Options
+		cfg.Options, err = base.resolve(spec)
 		if err != nil {
 			return nil, err
 		}
 		if cfg.ID == "" {
 			cfg.ID = spec.ID
 		}
-		if strings.TrimSpace(cfg.ID) != cfg.ID || cfg.ID == "" || m.models[cfg.ID] != nil || cfg.KeepAlive < 0 || cfg.Persistent && cfg.KeepAlive != 0 {
+		if strings.TrimSpace(cfg.ID) != cfg.ID || cfg.ID == "" || m.models[cfg.ID] != nil || cfg.KeepAlive < 0 || cfg.Persistent && cfg.KeepAlive != 0 || len(cfg.Replicas) > MaxReplicas {
 			return nil, fmt.Errorf("invalid or duplicate model configuration %q", cfg.ID)
 		}
-		e := &managed{config: cfg, info: spec.Info}
-		e.prepare = func() (loader, error) {
-			// The file may have been replaced between registration and a cold start.
-			s, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
+		replicas := cfg.Replicas
+		if len(replicas) == 0 {
+			replicas = []Replica{{}}
+		}
+		svc := &service{config: cfg, info: spec.Info, affinity: map[string]int{}}
+		for i, r := range replicas {
+			opts, err := r.apply(base).resolve(spec)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
 			}
-			if s.SHA256 != e.info.SHA256 || s.TemplateSHA != e.info.TemplateSHA {
-				return nil, errors.New("registered model or template changed")
+			e := &managed{svc: svc, index: i, options: opts}
+			e.prepare = func() (loader, error) {
+				// The file may have been replaced between registration and a cold start.
+				s, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
+				if err != nil {
+					return nil, err
+				}
+				if s.SHA256 != svc.info.SHA256 || s.TemplateSHA != svc.info.TemplateSHA {
+					return nil, errors.New("registered model or template changed")
+				}
+				return m.loader(e, cfg.Path, s), nil
 			}
-			return func() (*endpoint, error) { return loadEndpoint(cfg.Path, s, cfg.Options) }, nil
+			svc.replicas = append(svc.replicas, e)
+			m.all = append(m.all, e)
+			if cfg.Preload {
+				warm = append(warm, e)
+			}
 		}
-		m.models[cfg.ID] = e
+		m.models[cfg.ID] = svc
 		routes[cfg.ID] = m.route(cfg.ID)
-		if cfg.Preload {
-			warm = append(warm, cfg.ID)
-		}
 	}
 	if maxLoaded > 0 && len(warm) > maxLoaded {
 		return nil, errors.New("preload count exceeds max-loaded")
 	}
 	m.handler = server.Handler(routes, m.Status)
 	// Hold preload leases together so the startup plan must actually fit.
-	for i, id := range warm {
-		_, err := m.acquire(context.Background(), m.models[id])
+	for i, e := range warm {
+		_, err := m.acquire(context.Background(), e)
 		if err != nil {
 			for _, prev := range warm[:i] {
-				m.release(m.models[prev])
+				m.release(prev)
 			}
 			return nil, errors.Join(err, m.Close())
 		}
 	}
-	for _, id := range warm {
-		m.release(m.models[id])
+	for _, e := range warm {
+		m.release(e)
 	}
 	return m, nil
 }
 
+// loader places automatic replicas at load time, when free memory is known.
+// Explicit devices, CPU replicas and the Metal planner skip placement.
+func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
+	return func(avoid []string) (*endpoint, error) {
+		o := e.options
+		auto := autoPlacement(o)
+		if auto {
+			st, err := os.Stat(path)
+			if err != nil {
+				return nil, err
+			}
+			gpus, err := m.gpus(o.Library)
+			if err != nil {
+				return nil, err
+			}
+			if o, err = place(gpus, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o); err != nil {
+				return nil, err
+			}
+		}
+		ep, err := m.open(path, s, o)
+		if err == nil && auto && ep.placement != nil {
+			ep.placement.Auto = true
+		}
+		return ep, err
+	}
+}
+
 func (m *Manager) IDs() []string { return slices.Sorted(maps.Keys(m.models)) }
+
+// Status reports each model ID. Several replicas are aggregated at the top
+// level: the most active state, summed counters and the latest timestamps.
 func (m *Manager) Status() map[string]ManagedStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make(map[string]ManagedStatus, len(m.models))
-	for id, e := range m.models {
-		s := e.status
-		switch {
-		case m.closed:
-			s.State = "closed"
-		case e.unloading:
-			s.State = "unloading"
-		case e.pending != nil:
-			s.State = "loading"
-		case e.ep == nil:
-			s.State = "registered"
-		case s.Leases > 0:
-			s.State = "running"
-		default:
-			s.State = "idle"
+	for id, svc := range m.models {
+		if len(svc.replicas) == 1 {
+			out[id] = m.replicaStatus(svc.replicas[0])
+			continue
 		}
-		if e.ep != nil {
-			v := e.ep.status()
-			s.Runtime = &v
+		var agg ManagedStatus
+		rank := -1
+		for _, e := range svc.replicas {
+			s := m.replicaStatus(e)
+			if r := slices.Index(stateRank, s.State); r > rank {
+				rank, agg.State = r, s.State
+			}
+			agg.Leases += s.Leases
+			agg.Loads += s.Loads
+			agg.Failures += s.Failures
+			agg.Unloads += s.Unloads
+			agg.LoadMillis = max(agg.LoadMillis, s.LoadMillis)
+			if s.LastRelease.After(agg.LastRelease) {
+				agg.LastRelease = s.LastRelease
+			}
+			agg.Replicas = append(agg.Replicas, s)
 		}
-		out[id] = s
+		out[id] = agg
 	}
 	return out
+}
+
+// stateRank orders replica states from least to most available.
+var stateRank = []string{"closed", "registered", "unloading", "loading", "idle", "running"}
+
+func (m *Manager) replicaStatus(e *managed) ManagedStatus {
+	s := e.status
+	switch {
+	case m.closed:
+		s.State = "closed"
+	case e.unloading:
+		s.State = "unloading"
+	case e.pending != nil:
+		s.State = "loading"
+	case e.ep == nil:
+		s.State = "registered"
+	case s.Leases > 0:
+		s.State = "running"
+	default:
+		s.State = "idle"
+	}
+	if e.ep != nil {
+		v := e.ep.status()
+		s.Runtime = &v
+	}
+	return s
 }
 
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -172,31 +301,150 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.handler.ServeHTTP(w, r)
 }
 
+// Chat routes to the least-loaded ready replica. A non-empty opt.Prefix scope
+// prefers the replica that last served it, where its prefix KV lives.
 func (m *Manager) Chat(ctx context.Context, id string, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 	return m.route(id)(ctx, msgs, opt, emit, contracts.SessionRequest{})
 }
 
+// Session handles of multi-replica models carry the replica index, "r1.KEY",
+// so that a session always returns to the instance holding its KV.
+func sessionReplica(key string, n int) (int, string, bool) {
+	prefix, rest, ok := strings.Cut(key, ".")
+	if !ok || len(prefix) < 2 || prefix[0] != 'r' || rest == "" {
+		return 0, "", false
+	}
+	i, err := strconv.Atoi(prefix[1:])
+	if err != nil || i < 0 || i >= n || strconv.Itoa(i) != prefix[1:] {
+		return 0, "", false
+	}
+	return i, rest, true
+}
+
 func (m *Manager) route(id string) server.Run {
 	return func(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
-		e := m.models[id]
-		if e == nil {
+		svc := m.models[id]
+		if svc == nil {
 			return contracts.Result{}, fmt.Errorf("unknown model %q", id)
 		}
 		// Reject unsupported features before evicting another model.
-		opts := e.config.Options
-		probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: e.info.Tools, Thinking: e.info.Thinking}}
+		opts := svc.config.Options
+		probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking}}
 		if err := probe.check(msgs, opt, emit != nil, s.Key != "" && opts.Sessions == 0); err != nil {
 			return contracts.Result{}, err
 		}
-		ep, err := m.acquire(ctx, e)
+		multi, pin := len(svc.replicas) > 1, -1
+		if multi && s.Key != "" && s.Key != "new" {
+			i, key, ok := sessionReplica(s.Key, len(svc.replicas))
+			if !ok {
+				return contracts.Result{}, cache.ErrStale
+			}
+			pin, s.Key = i, key
+		}
+		e, ep, err := m.acquireRoute(ctx, svc, pin, opt.Prefix.Scope)
 		if err != nil {
-			if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && ctx.Err() == nil {
+			if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
 				err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
 			}
 			return contracts.Result{}, err
 		}
 		defer m.release(e)
+		if multi && s.Publish != nil {
+			publish := s.Publish
+			s.Publish = func(k string) { publish("r" + strconv.Itoa(e.index) + "." + k) }
+		}
 		return ep.run(ctx, msgs, opt, emit, s)
+	}
+}
+
+// colder prefers replicas that are not mid-unload, then fewer load failures.
+func colder(a, b *managed) bool {
+	if a.unloading != b.unloading {
+		return !a.unloading
+	}
+	return a.status.Failures < b.status.Failures
+}
+
+func capacity(e *managed) int { return max(1, e.options.Parallel) }
+
+// choose requires mu. It prefers, in order: the prefix-affine replica if it
+// has a free slot, the least-leased ready replica with a free slot, a loading
+// replica with room, a cold replica (fewest failures first), and finally the
+// least-leased ready replica even if saturated so the request queues there.
+func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed {
+	var ready, loading, cold *managed
+	for _, r := range svc.replicas {
+		switch {
+		case slices.Contains(tried, r):
+		case r.ep != nil:
+			if ready == nil || r.status.Leases < ready.status.Leases {
+				ready = r
+			}
+		case r.pending != nil:
+			if loading == nil || r.status.Leases < loading.status.Leases {
+				loading = r
+			}
+		case cold == nil || colder(r, cold):
+			cold = r
+		}
+	}
+	if i, ok := svc.affinity[scope]; ok && scope != "" {
+		r := svc.replicas[i]
+		if r.ep != nil && !slices.Contains(tried, r) && r.status.Leases < capacity(r) {
+			return r
+		}
+	}
+	switch {
+	case ready != nil && ready.status.Leases < capacity(ready):
+		return ready
+	case loading != nil && loading.status.Leases < capacity(loading):
+		return loading
+	case cold != nil:
+		return cold
+	case ready != nil:
+		return ready
+	}
+	return loading
+}
+
+// acquireRoute leases a replica. A pinned session replica must still be
+// loaded. Otherwise a failed cold start falls through to the next candidate,
+// so one broken replica or device does not take the model ID down.
+func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope string) (*managed, *endpoint, error) {
+	var tried []*managed
+	last := fmt.Errorf("%w: no replica available", ErrBusy)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		m.mu.Lock()
+		var e *managed
+		if pin >= 0 {
+			e = svc.replicas[pin]
+			if e.ep == nil && !m.closed {
+				m.mu.Unlock()
+				return nil, nil, cache.ErrStale // unloading discarded its sessions
+			}
+		} else if e = m.choose(svc, scope, tried); e == nil {
+			m.mu.Unlock()
+			return nil, nil, last
+		}
+		ep, err := m.lease(ctx, e)
+		if err == nil {
+			if scope != "" && len(svc.replicas) > 1 {
+				m.mu.Lock()
+				if len(svc.affinity) >= 4096 {
+					clear(svc.affinity)
+				}
+				svc.affinity[scope] = e.index
+				m.mu.Unlock()
+			}
+			return e, ep, nil
+		}
+		if pin >= 0 || ctx.Err() != nil || errors.Is(err, ErrClosed) {
+			return nil, nil, err
+		}
+		tried, last = append(tried, e), err
 	}
 }
 
@@ -205,6 +453,11 @@ func (m *Manager) acquire(ctx context.Context, e *managed) (*endpoint, error) {
 		return nil, err
 	}
 	m.mu.Lock()
+	return m.lease(ctx, e)
+}
+
+// lease requires mu and releases it.
+func (m *Manager) lease(ctx context.Context, e *managed) (*endpoint, error) {
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrClosed
@@ -257,7 +510,7 @@ func (m *Manager) idle(e *managed) {
 		return
 	}
 	e.status.LastRelease = time.Now()
-	if ttl := e.config.KeepAlive; ttl > 0 {
+	if ttl := e.svc.config.KeepAlive; ttl > 0 {
 		var timer *time.Timer
 		timer = time.AfterFunc(ttl, func() {
 			m.gate.Lock()
@@ -308,6 +561,9 @@ func (m *Manager) start(e *managed, f *flight) {
 	} else {
 		e.ep = ep
 		e.status.Loads++
+		if ep.placement != nil {
+			e.status.Placement = ep.placement
+		}
 		if e.status.Leases == 0 {
 			m.idle(e)
 		}
@@ -341,21 +597,28 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 		}
 		var victim *managed
 		count := 0
-		for _, v := range m.models {
+		for _, v := range m.all {
 			if v.ep == nil {
 				continue
 			}
 			count++
-			if v.status.Leases > 0 || v.config.Persistent {
+			if v.status.Leases > 0 || v.svc.config.Persistent {
 				continue
 			}
 			if pressure != nil {
 				var p *memory.Pressure
-				if errors.As(pressure, &p) {
+				var none *ErrNoPlacement
+				switch {
+				case errors.As(pressure, &p):
 					if !slices.Contains(strings.Split(v.ep.gpuDevice, ","), p.Device) {
 						continue
 					}
-				} else if e.config.Options.GPULayers != metal.Auto || v.ep.metalPlan.Layers == 0 {
+				case errors.As(pressure, &none):
+					// Only instances on candidate devices free room for placement.
+					if !slices.ContainsFunc(strings.Split(v.ep.gpuDevice, ","), func(d string) bool { return slices.Contains(none.Devices, d) }) {
+						continue
+					}
+				case e.options.GPULayers != metal.Auto || v.ep.metalPlan.Layers == 0:
 					continue
 				}
 			}
@@ -377,8 +640,15 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			pressure = nil
 			continue
 		}
+		// Placement spreads replicas of one model across devices.
+		var avoid []string
+		for _, r := range e.svc.replicas {
+			if r != e && r.ep != nil && r.ep.gpuDevice != "" {
+				avoid = append(avoid, strings.Split(r.ep.gpuDevice, ",")...)
+			}
+		}
 		m.mu.Unlock()
-		ep, err := load()
+		ep, err := load(avoid)
 		if !errors.Is(err, ErrBusy) {
 			return ep, err
 		}
@@ -386,7 +656,8 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 	}
 }
 
-// Unload explicitly releases an idle instance, including its KV state.
+// Unload explicitly releases every idle replica, including their KV state.
+// It changes nothing and returns ErrBusy if any replica is in use or loading.
 func (m *Manager) Unload(id string) error {
 	m.gate.Lock()
 	defer m.gate.Unlock()
@@ -395,23 +666,30 @@ func (m *Manager) Unload(id string) error {
 		m.mu.Unlock()
 		return ErrClosed
 	}
-	e := m.models[id]
-	if e == nil {
+	svc := m.models[id]
+	if svc == nil {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown model %q", id)
 	}
-	if e.status.Leases != 0 || e.pending != nil {
-		m.mu.Unlock()
-		return ErrBusy
+	for _, e := range svc.replicas {
+		if e.status.Leases != 0 || e.pending != nil {
+			m.mu.Unlock()
+			return ErrBusy
+		}
 	}
-	if e.ep == nil {
-		m.mu.Unlock()
-		return nil
+	var err error
+	for _, e := range svc.replicas {
+		// Recheck: a request may lease a ready replica while mu was dropped.
+		if e.ep != nil && e.status.Leases == 0 {
+			err = errors.Join(err, m.retire(e))
+			m.mu.Lock()
+		}
 	}
-	return m.retire(e)
+	m.mu.Unlock()
+	return err
 }
 
-// ForgetIdentity revokes cached KV of one end user in every loaded model.
+// ForgetIdentity revokes cached KV of one end user in every loaded replica.
 // Unloaded models hold no KV. Leased entries are disposed when they finish.
 func (m *Manager) ForgetIdentity(id cache.Identity) error {
 	m.mu.Lock()
@@ -422,7 +700,7 @@ func (m *Manager) ForgetIdentity(id cache.Identity) error {
 	if id.IsZero() {
 		return cache.ErrIdentity
 	}
-	for _, e := range m.models {
+	for _, e := range m.all {
 		if e.ep != nil {
 			if err := e.ep.forgetIdentity(id); err != nil && !errors.Is(err, ErrUnsupported) {
 				return err
@@ -441,7 +719,7 @@ func (m *Manager) Close() error {
 		m.active.Wait()
 		m.gate.Lock()
 		defer m.gate.Unlock()
-		for _, e := range m.models {
+		for _, e := range m.all {
 			m.mu.Lock()
 			if e.ep == nil {
 				m.mu.Unlock()

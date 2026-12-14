@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -61,22 +62,27 @@ type modelEntry struct {
 		Preload    bool          `yaml:"preload"`
 		Persistent bool          `yaml:"persistent"`
 	} `yaml:"lifecycle"`
-	Placement struct {
-		Devices []string  `yaml:"devices"`
-		Split   []float32 `yaml:"split"`
-		Layers  *int      `yaml:"layers"`
-	} `yaml:"placement"`
+	Placement placementEntry `yaml:"placement"`
+	// Replicas runs several instances of the same model ID. Count alone
+	// creates automatically placed instances; placements override the
+	// model's placement per instance.
+	Replicas struct {
+		Count      *int             `yaml:"count"`
+		Placements []placementEntry `yaml:"placements"`
+	} `yaml:"replicas"`
 }
 
-func (e modelEntry) registration() (registration, error) {
-	p, l := e.Placement, e.Lifecycle
-	if strings.TrimSpace(e.Path) == "" || strings.TrimSpace(e.ID) != e.ID {
-		return registration{}, errors.New("expected a path and a valid model ID")
-	}
-	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
-		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
-	}
-	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Layers: p.Layers}
+// placementEntry omits devices for automatic placement. splitMode selects
+// llama.cpp's layer (default) or row split for multiple devices.
+type placementEntry struct {
+	Devices   []string  `yaml:"devices"`
+	Split     []float32 `yaml:"split"`
+	SplitMode *string   `yaml:"splitMode"`
+	Layers    *int      `yaml:"layers"`
+}
+
+func (p placementEntry) override() (placement, error) {
+	r := placement{Layers: p.Layers}
 	if p.Devices != nil {
 		if len(p.Devices) == 0 {
 			return r, errors.New("devices must not be empty")
@@ -104,6 +110,54 @@ func (e modelEntry) registration() (registration, error) {
 		}
 		split := strings.Join(weights, ",")
 		r.Split = &split
+	}
+	if p.SplitMode != nil {
+		mode := *p.SplitMode
+		if mode != "layer" && mode != "row" {
+			return r, fmt.Errorf("splitMode must be layer or row, got %q", mode)
+		}
+		if mode == "row" && len(p.Devices) == 1 {
+			return r, errors.New("row split requires several devices or automatic placement")
+		}
+		r.Mode = &mode
+	}
+	return r, nil
+}
+
+func (e modelEntry) registration() (registration, error) {
+	l, rep := e.Lifecycle, e.Replicas
+	if strings.TrimSpace(e.Path) == "" || strings.TrimSpace(e.ID) != e.ID {
+		return registration{}, errors.New("expected a path and a valid model ID")
+	}
+	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
+		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
+	}
+	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String()}
+	var err error
+	if r.placement, err = e.Placement.override(); err != nil {
+		return r, err
+	}
+	if rep.Placements != nil && len(rep.Placements) == 0 {
+		return r, errors.New("replicas.placements must not be empty")
+	}
+	count := max(1, len(rep.Placements))
+	if rep.Count != nil {
+		count = *rep.Count
+		if count < 1 || count > infer.MaxReplicas || rep.Placements != nil && len(rep.Placements) != count {
+			return r, fmt.Errorf("replicas.count must be 1..%d and match placements", infer.MaxReplicas)
+		}
+	}
+	if count == 1 && rep.Placements == nil {
+		return r, nil
+	}
+	for i := range count {
+		var p placement
+		if rep.Placements != nil {
+			if p, err = rep.Placements[i].override(); err != nil {
+				return r, fmt.Errorf("replicas.placements[%d]: %w", i, err)
+			}
+		}
+		r.Replicas = append(r.Replicas, p)
 	}
 	return r, nil
 }

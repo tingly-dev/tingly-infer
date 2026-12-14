@@ -27,9 +27,21 @@ spec:
       placement:
         devices: [CUDA0, CUDA1]
         split: [3, 2]
+        splitMode: row
     - id: small
       path: small.gguf
       placement: {layers: 0}
+    - id: pool
+      path: small.gguf
+      replicas: {count: 2}
+    - id: mixed
+      path: small.gguf
+      placement: {devices: [CUDA0]}
+      replicas:
+        placements:
+          - {}
+          - devices: [CUDA1]
+          - layers: 0
 `
 
 func configFlags() *flag.FlagSet {
@@ -63,12 +75,20 @@ func TestConfig(t *testing.T) {
 		}
 	}
 	configs, err := resolveModels(path, entries, infer.CPUOptions{GPULayers: -1}, true)
-	if err != nil || len(configs) != 2 {
+	if err != nil || len(configs) != 4 {
 		t.Fatal(configs, err)
 	}
-	big, small := configs[0], configs[1]
-	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || !big.PinnedOnly || small.Options.GPULayers != 0 {
+	big, small, pool, mixed := configs[0], configs[1], configs[2], configs[3]
+	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || big.Options.GPUSplitMode != "row" || !big.PinnedOnly || small.Options.GPULayers != 0 || big.Replicas != nil {
 		t.Fatal(configs)
+	}
+	// Count alone gives automatically placed replicas: no device anywhere.
+	if len(pool.Replicas) != 2 || pool.Options.GPUDevice != "" || pool.Replicas[0].GPUDevice != "" || *pool.Replicas[1].GPULayers != -1 {
+		t.Fatal(pool)
+	}
+	r := mixed.Replicas
+	if len(r) != 3 || r[0].GPUDevice != "CUDA0" || r[1].GPUDevice != "CUDA1" || r[2].GPUDevice != "" || *r[2].GPULayers != 0 || *r[1].GPULayers != -1 {
+		t.Fatal(r)
 	}
 }
 
@@ -77,7 +97,8 @@ func TestInvalidConfig(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"v1alpha1", "v2"}, {"InferenceService", "Pod"}, {"name: local", "name: ''"}, {"port: 18200", "port: 90000"}, {"timeout: 2m", "timeout: later"},
 		{"batch: false", "batch: false, batch: true"}, {"preload: true", "preLoad: true"}, {"keepAlive: 3m", "keepAlive: -1s"}, {"preload: true", "persistent: true"},
-		{"CUDA1", "CUDA0"}, {"[3, 2]", "[1]"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
+		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
+		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
@@ -90,14 +111,20 @@ func TestInvalidConfig(t *testing.T) {
 }
 
 func TestServiceExamples(t *testing.T) {
-	for _, file := range []string{"local.yaml", "multi-gpu.yaml"} {
+	for _, file := range []string{"local.yaml", "multi-gpu.yaml", "replicas.yaml"} {
 		fs := configFlags()
 		fs.Int("context", 0, "")
 		fs.Bool("observe", false, "")
 		fs.Uint64("vram-mib", 0, "")
 		fs.Uint64("vram-context-mib", 0, "")
-		if _, err := readConfig(filepath.Join("..", "..", "config", file), fs); err != nil {
-			t.Fatal(err)
+		fs.Int("sessions", 0, "")
+		path := filepath.Join("..", "..", "config", file)
+		entries, err := readConfig(path, fs)
+		if err != nil {
+			t.Fatal(file, err)
+		}
+		if _, err := resolveModels(path, entries, infer.CPUOptions{GPULayers: -1}, false); err != nil {
+			t.Fatal(file, err)
 		}
 	}
 }
