@@ -65,11 +65,16 @@ func (p *Pool) TakePrefix(key PrefixKey, ids []int) (string, State) {
 		if r := p.tier.bestPrefix(owner, hint, ids, p.minTokens, matched); r != nil {
 			if k, e, err := p.createLocked(owner); err == nil {
 				e.hint = hint
-				if err := p.tier.restore(r, e.session); err != nil {
+				if err := p.tier.restore(r, e.session); err == nil {
+					return k, e.session
+				}
+				if p.entries[best] == nil {
+					// Making room evicted the live candidate: run cold.
 					e.session.Dispose()
 					e.session = p.create()
+					return k, e.session
 				}
-				return k, e.session
+				p.drop(k)
 			}
 		}
 	}

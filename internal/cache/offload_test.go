@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ type offKV struct {
 	fakeKV
 	pad      int
 	restored bool
+	refuse   bool
 }
 
 func (k *offKV) Offload(id string) ([]int, []byte, error) {
@@ -30,7 +32,7 @@ func (k *offKV) Offload(id string) ([]int, []byte, error) {
 }
 
 func (k *offKV) Restore(id string, tokens []int, data []byte, _ func()) error {
-	if len(k.tokens) > 0 || !bytes.HasPrefix(data, []byte(id+"|")) {
+	if k.refuse || len(k.tokens) > 0 || !bytes.HasPrefix(data, []byte(id+"|")) {
 		return errors.New("refused")
 	}
 	k.tokens, k.restored = slices.Clone(tokens), true
@@ -325,5 +327,24 @@ func TestPressureReclaimOffloads(t *testing.T) {
 	}
 	if kv, n := fill(t, p, "s", append(a, 1)); n != len(a) || !kv.restored {
 		t.Fatal("pressure eviction lost the prefix")
+	}
+}
+
+func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
+	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+	p := New(2, 2, time.Minute, func() State { return &offKV{refuse: true} })
+	p.SetTier(tier)
+	defer p.Close()
+	a := seq(1, 10)
+	fill(t, p, "s", a[:5])
+	tier.put(&cacheEntry{owner: sha256.Sum256([]byte("s")), session: &offKV{fakeKV: fakeKV{tokens: a[:8]}}}, "", time.Now().Add(time.Minute))
+	if kv, n := fill(t, p, "s", a); n != 5 || kv.restored {
+		t.Fatal("failed restore discarded the live prefix", n)
+	}
+	if s := tier.Stats(); s.RestoreFailures != 1 || s.Restores != 0 || s.Entries != 0 {
+		t.Fatal(s)
+	}
+	if p.PrefixStats().Entries != 1 {
+		t.Fatal("orphaned entry after failed restore")
 	}
 }

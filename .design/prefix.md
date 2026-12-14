@@ -74,11 +74,11 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 **选择**　[cache.Tier](../internal/cache/offload.go) 由每个模型的前缀池和显式会话池共享。只有容量淘汰和压力回收（`dropOldestIdleLocked`）会写入分层。TTL 过期、ForgetPrefixes、Forget 和取消仍直接销毁，并同步删除已卸载副本。条目保留原有空闲期限，卸载不会延长会话寿命。
 
 - 键与池相同：`owner` 摘要（现为 Scope 或会话凭据的 SHA-256，引入终端用户 Identity 后沿用同一 owner）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。
-- 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。同一 owner 中被更长序列覆盖的条目直接删除。
+- 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。恢复失败时若原空闲槽仍在则改用它，否则冷算。同一 owner 中被更长序列覆盖的条目直接删除。
 - llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（yzma `StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
 - GoInfer 使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
 - 指纹为模型 SHA-256、后端、量化、设备、GPU 层数与切分、Context 的摘要。分层另存负载 SHA-256，磁盘文件头带指纹和负载摘要，读取时逐项核对。
-- 主机预算按字节 LRU。超出时先把最旧条目写盘，磁盘关闭或超出磁盘预算则淘汰。单个负载超过两层预算时不保存。磁盘目录须为绝对路径且权限 0700，每个模型在其中创建独立的 `kv-*` 子目录，文件 0600，Close 时整体删除，不跨进程复用。
+- 主机预算按字节 LRU。超出时先把最旧条目写盘，磁盘关闭或超出磁盘预算则淘汰。单个负载超过两层预算时不保存。磁盘目录须为绝对路径且权限 0700，每个模型在其中创建独立的 `kv-*` 子目录，文件 0600，Close 时整体删除，不跨进程复用。进程崩溃会留下该子目录，需由运维清理。
 
 ```go
 r, err := infer.Open(path, infer.CPUOptions{
@@ -88,7 +88,7 @@ r, err := infer.Open(path, infer.CPUOptions{
 })
 ```
 
-独立服务对应 `-kv-offload-mib`、`-kv-offload-disk-mib` 与 `-kv-offload-dir`。`Status().KVOffload`（JSON `kv_offload`）报告预算、主机与磁盘字节、条目数、offloads、disk_spills、restores、restore_failures、rejected 和 evictions。restores 统计交给后端的负载，llama.cpp 的延迟失败同时计入 restore_failures。
+独立服务对应 `-kv-offload-mib`、`-kv-offload-disk-mib` 与 `-kv-offload-dir`。`Status().KVOffload`（JSON `kv_offload`）报告预算、主机与磁盘字节、条目数、offloads、disk_spills、restores、restore_failures、rejected 和 evictions。restores 统计成功恢复，llama.cpp 延迟写入失败时从 restores 移到 restore_failures。
 
 **代价**　淘汰时在池锁内同步拷贝序列状态，磁盘层还在锁内写文件，大 KV 会延长同模型其他请求取槽的等待。主机层占进程 RAM，不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 

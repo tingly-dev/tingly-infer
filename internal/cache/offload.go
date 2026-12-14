@@ -30,7 +30,8 @@ type Offloader interface {
 // OffloadConfig bounds one model's offloaded KV. HostBytes enables the tier.
 // The disk tier is optional: Dir must be an absolute path to a directory
 // that is private to the process owner. Files are written 0600 into a fresh
-// 0700 subdirectory and removed on Close; they never outlive the process.
+// 0700 subdirectory, never read by another process, and removed on Close.
+// A crashed process leaves its kv-* subdirectory behind for the operator.
 type OffloadConfig struct {
 	HostBytes, DiskBytes int64
 	Dir                  string
@@ -144,8 +145,10 @@ func (t *Tier) Close() {
 	}
 }
 
+// failed reports a lazily applied payload that the backend rejected.
 func (t *Tier) failed() {
 	t.mu.Lock()
+	t.stats.Restores--
 	t.stats.RestoreFailures++
 	t.mu.Unlock()
 }

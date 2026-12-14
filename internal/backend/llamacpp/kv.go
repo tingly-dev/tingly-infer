@@ -78,8 +78,15 @@ func (k *llamaKV) applyPending() error {
 	if data == nil {
 		return nil
 	}
+	fail := func() {
+		if k.failed != nil {
+			k.failed()
+		}
+		k.tokens = k.tokens[:0]
+	}
 	mem, err := llama.GetMemory(k.state)
 	if err != nil {
+		fail()
 		return err
 	}
 	payload := data[sha256.Size:]
@@ -89,10 +96,7 @@ func (k *llamaKV) applyPending() error {
 			return nil
 		}
 	}
-	if k.failed != nil {
-		k.failed()
-	}
-	k.tokens = k.tokens[:0]
+	fail()
 	return llama.MemoryClear(mem, true)
 }
 
