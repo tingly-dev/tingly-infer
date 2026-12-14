@@ -153,3 +153,29 @@ func TestTemplateChanges(t *testing.T) {
 		t.Fatal("silently ignored malformed sidecar")
 	}
 }
+
+func TestPinnedBackendLimits(t *testing.T) {
+	const q4 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+	m, err := parse(fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3), q4)
+	if err != nil || m.ID != Qwen4BitID || !m.Pinned || m.LlamaOnly || m.NativeTokenizer || m.CheckBackend("cpu") != nil {
+		t.Fatal(m.Info, err)
+	}
+	if _, err := Resolve(writeFixture(t, fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)), true); err == nil {
+		t.Fatal("strict mode accepted an unknown digest")
+	}
+	for sum := range llamaOnly {
+		m, err := parse(fixture(t, "llama", "smollm", "<|im_start|>", 1, 3), sum)
+		if err != nil || !m.Pinned || !m.LlamaOnly || m.CheckBackend("cpu") == nil {
+			t.Fatal(m.Info, err)
+		}
+	}
+}
+
+func writeFixture(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "m.gguf")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

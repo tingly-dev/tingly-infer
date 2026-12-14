@@ -294,3 +294,7 @@ Linux amd64 CPU，llama.cpp b13171，腾讯 HY-MT1.5 1.8B Q4_K_M，窗口 512。
 确定[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)，并记录[不采用 MLX](.design/execution.md#不采用-mlx-后端)。
 
 Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，未加载 llama.cpp。直接调用 decoder.Load，窗口 256，ChatML 提示“What is the capital of France?”，贪心 16 token。SmolLM2 135M Q4_K_M（SHA-256 `2e8040ce…`）的 w8a8 与 w4a8 均回答 Paris，GoInfer 分词器报告 smollm 预分词未知并回退到 cl100k。Qwen2.5 0.5B Q4_K_M（`74a4da8c…`）两种量化均回答“The capital of France is Paris.”，预分词无拒绝。仅为探测，未提交代码，未做分词逐 token 对照和性能测量。
+
+## 2026-12-14 · Qwen2.5 Q4_K_M 开放 GoInfer
+
+解除 qwen2.5-0.5b-instruct-q4-k-m 的 llama.cpp 限制，ID 与固定摘要准入不变，未新增执行代码，见[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)。Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，不加载动态库。TestGoInferQwenQ4 以严格模式打开该权重，自动量化 w8a8，窗口 512，一词回答法国首都，流式与完整结果均为 Paris，提示 41 token，耗时约 3 秒。SmolLM2 Q8_0 仍因 smollm 预分词限于 llama.cpp。未测工具调用和性能。

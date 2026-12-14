@@ -30,7 +30,7 @@ flowchart LR
 
 | 适配器 | 输入编码与后端 | 工具与思考 | 序列回退 |
 |---|---|---|---|
-| qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q4_K_M 走 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
+| qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q8_0 与 Q4_K_M 均可走 GoInfer 或 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
 | smollm2 | llama 架构、smollm 预分词、ChatML，libllama 编码 | 仅文本 | 允许 |
 | llama3 | llama 架构和 llama3 模板，libllama 编码 | 仅文本 | 允许，尚待真机权重验证 |
 | inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |

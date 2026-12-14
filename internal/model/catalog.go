@@ -20,10 +20,12 @@ var checkpoints = map[string]string{
 	"0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c": Qwen35ID,
 	QwenSHA256: QwenID,
 	"9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031": Qwen3ID,
+	// GoInfer v0.27 dequantizes its Q4_K/Q6_K tensors, so it runs on either backend.
+	"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db": Qwen4BitID,
 }
 
-// These pinned exports retain their original llama.cpp restriction.
+// These pinned exports retain their original llama.cpp restriction. SmolLM2
+// also needs libllama for its smollm pre-tokenizer, which GoInfer declines.
 var llamaOnly = map[string]string{
 	"5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83": SmolID,
-	"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db": Qwen4BitID,
 }
