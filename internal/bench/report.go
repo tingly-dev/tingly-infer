@@ -29,7 +29,7 @@ func (r record) sameEnvironment(o record) bool {
 
 func (r record) comparable(o record) bool {
 	a, b := r.Status, o.Status
-	return r.sameEnvironment(o) && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
+	return r.sameEnvironment(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&
 		a.Backend == b.Backend && a.Quant == b.Quant && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
 		a.Context == b.Context && a.Parallel == b.Parallel && a.Resident == b.Resident && a.SessionLimit == b.SessionLimit &&

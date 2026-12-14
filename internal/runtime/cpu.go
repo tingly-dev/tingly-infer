@@ -22,7 +22,7 @@ func OpenCPU(path string) (*CPU, error) {
 }
 
 func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
-	spec, err := model.Resolve(path, false)
+	spec, err := model.ResolveWith(path, false, nil, opts.Template)
 	if err != nil {
 		return nil, err
 	}

@@ -62,3 +62,31 @@ func TestUnpinnedSmol(t *testing.T) {
 	}
 	t.Log(m.ID, warm.CachedTokens, warm.Text)
 }
+
+func TestEmbeddedTranslation(t *testing.T) {
+	path, lib := os.Getenv("TINGLY_HY_MT"), os.Getenv("YZMA_LIB")
+	if path == "" || lib == "" {
+		t.Skip("set TINGLY_HY_MT and YZMA_LIB")
+	}
+	r, err := infer.Open(path, infer.CPUOptions{Library: lib, PrefixSlots: 1, Context: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	info := r.ModelInfo()
+	if info.TemplateSource != "gguf" || info.Renderer != "jinja" || info.Adapter != "generic" || info.Tools || info.Thinking {
+		t.Fatal(info)
+	}
+	msgs := []infer.Message{{Role: "user", Content: "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\nThe weather is nice today."}}
+	opt := infer.ChatOptions{MaxTokens: 32, Prefix: infer.PrefixKey{Scope: "translation-test"}}
+	cold, err := r.Chat(t.Context(), msgs, opt, nil)
+	if err != nil || !strings.Contains(cold.Text, "天气") || cold.CachedTokens != 0 || cold.FinishReason != "stop" {
+		t.Fatal(cold, err)
+	}
+	var out strings.Builder
+	warm, err := r.Chat(t.Context(), msgs, opt, func(s string) error { out.WriteString(s); return nil })
+	if err != nil || out.String() != cold.Text || warm.Text != cold.Text || warm.CachedTokens != cold.PromptTokens-1 {
+		t.Fatal(cold, warm, out.String(), err)
+	}
+	t.Log(cold.Text, warm.CachedTokens)
+}

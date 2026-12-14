@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -19,6 +20,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
@@ -76,6 +78,13 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	chat := generation.Prepare(spec, opts.Context, encode)
 	if err := initLlama(opts.Library); err != nil {
 		return nil, err
+	}
+	if spec.Program != nil && spec.Program.Renderer == "llama" {
+		name := spec.Program.Builtin
+		if !slices.Contains(llama.ChatBuiltinTemplates(), name) {
+			return nil, fmt.Errorf("unknown llama.cpp chat template %q", name)
+		}
+		chat.NativeRender = func(input []tpl.Message) (string, error) { return renderNative(name, input) }
 	}
 	model, device, weights, err := loadLlamaWeights(path, opts)
 	if err != nil {
@@ -162,6 +171,11 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 			return 0, err
 		}
 		n := min(len(ids), 256)
+		// Cached prompts always replay the last position as a one-token step.
+		// Use the same logits path on the initial fill to reduce rounding drift.
+		if persistent && len(ids) > 1 {
+			n = min(n, len(ids)-1)
+		}
 		var logits []float32
 		var err error
 		if lane != nil {
@@ -266,4 +280,24 @@ func (m *llamaModel) initContext(kv *llamaKV, n int) error {
 	}
 	kv.lease, kv.state = lease, state
 	return nil
+}
+
+func renderNative(name string, input []tpl.Message) (string, error) {
+	msgs := make([]llama.ChatMessage, len(input))
+	for i, m := range input {
+		if strings.IndexByte(m.Content, 0) >= 0 {
+			return "", errors.New("NUL in chat content")
+		}
+		msgs[i] = llama.NewChatMessage(m.Role, m.Content)
+	}
+	buf := make([]byte, 4096)
+	n := llama.ChatApplyTemplate(name, msgs, true, buf)
+	if n >= int32(len(buf)) && n <= tpl.MaxBytes {
+		buf = make([]byte, int(n)+1)
+		n = llama.ChatApplyTemplate(name, msgs, true, buf)
+	}
+	if n <= 0 || int(n) >= len(buf) {
+		return "", errors.New("llama.cpp could not render template")
+	}
+	return string(buf[:n]), nil
 }

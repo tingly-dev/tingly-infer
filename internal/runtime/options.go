@@ -11,11 +11,13 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
 
 // CPUOptions bounds in-flight work per model, independently of directory size.
 // Zero values preserve single-request, non-queued operation.
 type CPUOptions struct {
+	Template        tpl.Options
 	VRAM            *memory.VRAMBudget
 	Policy          Policy
 	SessionTTL      time.Duration

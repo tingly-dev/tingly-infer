@@ -106,7 +106,7 @@ func TestAdapterEvidence(t *testing.T) {
 			t.Fatal(m.Info)
 		}
 	}
-	for _, data := range [][]byte{nil, []byte("GGUF"), fixture(t, "llama", "smollm", "", 1, 3), fixture(t, "llama", "smollm", "unknown", 1, 3), fixture(t, "llama", "smollm", "<|im_start|>", 2, 3), fixture(t, "llama", "smollm", "<|im_start|>", 1, 2), fixture(t, "inkling2_loop", "smollm", "<|im_start|>", 1, 3)} {
+	for _, data := range [][]byte{nil, []byte("GGUF"), fixture(t, "llama", "smollm", "unknown", 1, 3), fixture(t, "llama", "smollm", "<|im_start|>", 2, 3), fixture(t, "llama", "smollm", "<|im_start|>", 1, 2), fixture(t, "inkling2_loop", "smollm", "<|im_start|>", 1, 3)} {
 		if _, err := parse(data, sum); err == nil {
 			t.Fatal("invalid metadata accepted")
 		}
@@ -121,5 +121,35 @@ func TestQwenKVGeometry(t *testing.T) {
 	m, err := Resolve(path, true)
 	if err != nil || m.Blocks != 24 || m.KVBytesPerToken != 12288 {
 		t.Fatal(m.Blocks, m.KVBytesPerToken, err)
+	}
+}
+
+func TestTemplateChanges(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(file, fixture(t, "llama", "smollm", "", 1, 3), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Resolve(file, false)
+	if err != nil || m.TemplateSource != "builtin" || m.Template != "chatml" {
+		t.Fatal(m.Info, err)
+	}
+	live := map[string]*Spec{m.SHA256: &m}
+	override := filepath.Join(dir, "chat_template.jinja")
+	for _, text := range []string{"A{{messages[0].content}}", "B{{messages[0].content}}"} {
+		if err := os.WriteFile(override, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+		n, err := ResolveCached(file, false, live)
+		if err != nil || n.ID != m.ID || n.TemplateSHA == m.TemplateSHA || n.Renderer != "jinja" || n.Tools || n.Thinking {
+			t.Fatal(n.Info, err)
+		}
+		m = n
+	}
+	if err := os.WriteFile(override, []byte("{{ messages"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveCached(file, false, live); err == nil {
+		t.Fatal("silently ignored malformed sidecar")
 	}
 }

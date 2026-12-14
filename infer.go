@@ -18,6 +18,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
 
 // AutoMetal selects the Metal device and plans layer offload and KV memory.
@@ -121,6 +122,13 @@ func RequireBearer(next http.Handler, key string) http.Handler {
 
 // ModelInfo describes a GGUF header and its inferred adapter before loading weights.
 type ModelInfo = model.Info
+type TemplateOptions = tpl.Options
+
+// InspectWithTemplate uses the same source selection as Open.
+func InspectWithTemplate(path string, opts TemplateOptions) (ModelInfo, error) {
+	spec, err := model.ResolveWith(path, false, nil, opts)
+	return spec.Info, err
+}
 
 // Inspect fingerprints a trusted GGUF and validates its tokenizer and template.
 // It does not load a native library or guarantee backend support for every tensor.

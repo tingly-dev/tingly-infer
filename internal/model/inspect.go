@@ -8,8 +8,8 @@ import (
 	"regexp"
 	"strings"
 
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/aikit/v2/gguf"
-	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
@@ -40,6 +40,10 @@ func Resolve(path string, pinnedOnly bool) (Spec, error) {
 // ResolveCached may reuse the descriptor of a live endpoint with the exact
 // same content. File names, mtimes and public IDs are insufficient for reuse.
 func ResolveCached(path string, pinnedOnly bool, live map[string]*Spec) (Spec, error) {
+	return ResolveWith(path, pinnedOnly, live, tpl.Options{})
+}
+
+func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.Options) (Spec, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Spec{}, err
@@ -66,9 +70,15 @@ func ResolveCached(path string, pinnedOnly bool, live map[string]*Spec) (Spec, e
 		return Spec{}, fmt.Errorf("unrecognized GGUF SHA-256 %s", sum)
 	}
 	if m := live[sum]; m != nil {
-		return *m, nil
+		src, err := tpl.Discover(path, m.Tokens.ChatTemplate(), opts)
+		if err != nil {
+			return Spec{}, err
+		}
+		if src.Digest() == m.TemplateSHA {
+			return *m, nil
+		}
 	}
-	spec, err := parse(header, sum)
+	spec, err := parseWith(header, sum, path, opts)
 	if err != nil {
 		return Spec{}, fmt.Errorf("GGUF SHA-256 %s: %w", sum, err)
 	}
@@ -76,6 +86,10 @@ func ResolveCached(path string, pinnedOnly bool, live map[string]*Spec) (Spec, e
 }
 
 func parse(header []byte, sum string) (Spec, error) {
+	return parseWith(header, sum, "", tpl.Options{})
+}
+
+func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) {
 	g, err := gguf.OpenGGUFBytes(header)
 	if err != nil {
 		return Spec{}, fmt.Errorf("invalid GGUF or header exceeds 32 MiB: %w", err)
@@ -102,10 +116,13 @@ func parse(header []byte, sum string) (Spec, error) {
 	if tok.Size() > dims[1] {
 		return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
 	}
-	if tok.ChatTemplate() == "" {
-		return Spec{}, fmt.Errorf("missing tokenizer.chat_template")
+	src, err := tpl.Discover(path, tok.ChatTemplate(), opts)
+	if err != nil {
+		return Spec{}, err
 	}
-	tmpl, err := chat.DetectFor(tok)
+	pre, _ := g.Str("tokenizer.ggml.pre")
+	structured := arch == "inkling2_loop" || (arch == "llama" && pre == "smollm") || isQwen(arch, pre)
+	tmpl, program, err := tpl.Select(src, tok, structured)
 	if err != nil {
 		return Spec{}, err
 	}
@@ -115,10 +132,19 @@ func parse(header []byte, sum string) (Spec, error) {
 	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
-	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
+	m.PreTokenizer = pre
 	m.FileType, _ = g.Uint("general.file_type")
 	m.Quantization = quantization(g)
-	m.Tokens, m.Format, m.Template = tok, tmpl, tmpl.Name()
+	m.Tokens, m.Format, m.Program = tok, tmpl, program
+	m.TemplateSource, m.TemplateSHA = src.Kind, src.Digest()
+	if program != nil {
+		m.Template, m.Renderer = program.Renderer, program.Renderer
+		if program.Builtin != "" {
+			m.Template = program.Builtin
+		}
+	} else {
+		m.Template, m.Renderer = tmpl.Name(), "goinfer"
+	}
 	if err := selectAdapter(&m); err != nil {
 		return Spec{}, err
 	}

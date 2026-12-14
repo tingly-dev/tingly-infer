@@ -78,7 +78,7 @@ func Open(path string, opts CPUOptions) (*Runtime, error) {
 func OpenPinned(path string, opts CPUOptions) (*Runtime, error) { return open(path, opts, true) }
 
 func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
-	spec, err := model.Resolve(path, pinned)
+	spec, err := model.ResolveWith(path, pinned, nil, opts.Template)
 	if err != nil {
 		return nil, err
 	}

@@ -57,6 +57,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	if err != nil {
 		return nil, err
 	}
+	reusable := maps.Clone(old)
 	paths := map[string]string{}
 	specs := map[string]model.Spec{}
 	live := make(map[string]*model.Spec, len(old))
@@ -71,7 +72,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 			return nil, fmt.Errorf("expected regular GGUF file: %s", entry.Name())
 		}
 		file := filepath.Join(path, entry.Name())
-		spec, err := model.ResolveCached(file, pinned, live)
+		spec, err := model.ResolveWith(file, pinned, live, opts.Template)
 		if err != nil {
 			return nil, err
 		}
@@ -82,10 +83,13 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 		if _, duplicate := paths[id]; duplicate {
 			return nil, fmt.Errorf("duplicate checkpoint for %s", id)
 		}
+		if ep := old[id]; ep != nil && ep.spec.TemplateSHA != spec.TemplateSHA {
+			delete(reusable, id)
+		}
 		paths[id] = file
 		specs[id] = spec
 	}
-	return prepareRoutes(paths, old, func(path, id string) (*endpoint, error) {
+	return prepareRoutes(paths, reusable, func(path, id string) (*endpoint, error) {
 		return loadEndpoint(path, specs[id], opts)
 	})
 }

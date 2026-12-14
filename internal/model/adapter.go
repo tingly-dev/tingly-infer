@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
@@ -11,6 +12,9 @@ import (
 // Info is a path-free snapshot. Capabilities are upper bounds before backend
 // configuration and request policy. Pinned means a built-in digest matched.
 type Info struct {
+	TemplateSource  string `json:"template_source"`
+	Renderer        string `json:"renderer"`
+	TemplateSHA     string `json:"template_sha256"`
 	ID              string `json:"id"`
 	SHA256          string `json:"sha256"`
 	Pinned          bool   `json:"pinned"`
@@ -34,6 +38,7 @@ type Info struct {
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer
 // through a global model registry.
 type Spec struct {
+	Program *tpl.Program
 	Info
 	Tokens                  *tokenizer.Tokenizer
 	Format                  *chat.Template
@@ -49,6 +54,10 @@ func (m Spec) CheckBackend(backend string) error {
 	return nil
 }
 
+func isQwen(arch, pre string) bool {
+	return (arch == "qwen2" || arch == "qwen3" || arch == "qwen35") && (pre == "qwen2" || pre == "qwen35")
+}
+
 // selectAdapter uses tokenizer and template evidence, never the display name.
 // New architectures start with text chat only.
 func selectAdapter(m *Spec) error {
@@ -57,6 +66,18 @@ func selectAdapter(m *Spec) error {
 	m.MaxContext = m.Context
 	m.LlamaOnly = true
 	m.NativeTokenizer = true
+	if m.Program != nil {
+		if isQwen(arch, pre) && m.Renderer != "llama" && m.Tokens.PreTokenizerDecline() == "" {
+			_, m.LlamaOnly = llamaOnly[m.SHA256]
+			m.NativeTokenizer = false
+		}
+		// Sequence removal is a decoder property, independent of prompt rendering.
+		switch arch {
+		case "llama", "qwen2", "qwen3", "hunyuan-dense":
+			m.Sequences = true
+		}
+		return nil
+	}
 	switch {
 	case arch == "inkling2_loop":
 		if t != "inkling2" || pre != "inkling2" {
@@ -72,7 +93,7 @@ func selectAdapter(m *Spec) error {
 	case arch == "llama" && pre == "smollm" && t == "chatml":
 		m.Adapter = "smollm2"
 		m.Sequences = true
-	case (arch == "qwen2" || arch == "qwen3" || arch == "qwen35") && t == "chatml" && (pre == "qwen2" || pre == "qwen35"):
+	case isQwen(arch, pre) && t == "chatml":
 		m.Adapter = arch
 		m.Sequences = arch != "qwen35"
 		m.Thinking = arch != "qwen2" && m.Format.Reasoning() != nil

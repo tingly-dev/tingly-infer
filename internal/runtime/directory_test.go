@@ -244,3 +244,40 @@ func TestUnpinnedReload(t *testing.T) {
 		t.Fatal("duplicate changed snapshot", err)
 	}
 }
+
+func TestTemplateReload(t *testing.T) {
+	file, lib := os.Getenv("TINGLY_SMOL_Q4"), os.Getenv("YZMA_LIB")
+	if file == "" || lib == "" {
+		t.Skip("set TINGLY_SMOL_Q4 and YZMA_LIB")
+	}
+	dir := t.TempDir()
+	addCheckpoint(t, dir, "one.gguf", file)
+	opts := CPUOptions{Library: lib, Context: 512, PrefixSlots: 1}
+	opts.Template.File = filepath.Join(dir, "override.jinja")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(opts.Template.File, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first{{messages[0].content}}")
+	d, err := OpenDirectoryWithOptions(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	id := d.IDs()[0]
+	old := d.current.routes[id]
+	write("{{ messages")
+	if err := d.Reload(); err == nil || d.current.routes[id] != old {
+		t.Fatal("malformed template replaced working snapshot", err)
+	}
+	write("second{{messages[0].content}}")
+	if err := d.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	next := d.current.routes[id]
+	if next == old || next.prefixes == old.prefixes || next.spec.TemplateSHA == old.spec.TemplateSHA {
+		t.Fatal("stale template cache")
+	}
+}

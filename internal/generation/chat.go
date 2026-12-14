@@ -12,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -19,11 +20,12 @@ import (
 
 // Model owns prompt construction and token interpretation for all engines.
 type Model struct {
-	encode    func([]tokenizer.Segment, bool) ([]int, error)
-	Decode    func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(int) error) (int, error)
-	VocabSize int
-	vocabOnce sync.Once
-	vocab     [][]byte
+	NativeRender tpl.Render
+	encode       func([]tokenizer.Segment, bool) ([]int, error)
+	Decode       func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(int) error) (int, error)
+	VocabSize    int
+	vocabOnce    sync.Once
+	vocab        [][]byte
 	model.Spec
 	Window int
 }
@@ -72,7 +74,21 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			}
 		}
 	}
-	segments := template.RenderToolsSegments(system, turns, defs)
+	var segments []tokenizer.Segment
+	var stops []int
+	if m.Program != nil {
+		input := make([]tpl.Message, len(messages))
+		for i, msg := range messages {
+			input[i] = tpl.Message{Role: msg.Role, Content: msg.Content}
+		}
+		segments, err = m.Program.Segments(input, m.NativeRender)
+		if err != nil {
+			return contracts.Result{}, err
+		}
+	} else {
+		segments = template.RenderToolsSegments(system, turns, defs)
+		stops = template.StopIDs(m.Tokens)
+	}
 	if answerStart != "" {
 		segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
 	}
@@ -83,7 +99,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if len(ids)+opt.MaxTokens > m.Window {
 		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 	}
-	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: template.StopIDs(m.Tokens)}
+	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: stops}
 	if err := plan.constrain(m, template, &params); err != nil {
 		return contracts.Result{}, err
 	}
@@ -105,12 +121,17 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return nil
 	}
 	reply := toolReply{template: template, plan: plan, text: write, emit: opt.OnToolCall}
-	if opener, ok := template.ToolCallOpener(); ok && len(plan.tools) > 0 {
-		reply.prose = chat.NewBareAwareProseStreamer(opener)
+	if len(plan.tools) > 0 {
+		if opener, ok := template.ToolCallOpener(); ok {
+			reply.prose = chat.NewBareAwareProseStreamer(opener)
+		}
 	}
 	// Only visible answer text reaches the client. The generation budget
 	// includes all generated tokens, even when a reasoning block is truncated.
-	splitter := template.NewReplySplitter(turns)
+	var splitter *chat.ReplySplitter
+	if template != nil {
+		splitter = template.NewReplySplitter(turns)
+	}
 	if answerStart != "" {
 		splitter.Push(answerStart)
 	}
