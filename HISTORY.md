@@ -298,3 +298,22 @@ Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，未加载 llama.cp
 ## 2026-12-14 · Qwen2.5 Q4_K_M 开放 GoInfer
 
 解除 qwen2.5-0.5b-instruct-q4-k-m 的 llama.cpp 限制，ID 与固定摘要准入不变，未新增执行代码，见[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)。Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，不加载动态库。TestGoInferQwenQ4 以严格模式打开该权重，自动量化 w8a8，窗口 512，一词回答法国首都，流式与完整结果均为 Paris，提示 41 token，耗时约 3 秒。SmolLM2 Q8_0 仍因 smollm 预分词限于 llama.cpp。未测工具调用和性能。
+
+## 2026-12-14 · 批处理步预算、优先级与逐序列取消
+
+[按步组批](.design/resources.md#按步组批)改由调度器按每步 token 预算切分预填充，加入请求优先级和逐序列取消。Linux amd64，Intel Xeon E5-2698 v4（80 线程，llama 每 context 最多 8 线程），llama.cpp b13171 CPU，Qwen2.5 0.5B Instruct Q8_0（`task example:qwen:fetch` 同一文件），窗口 2048。测量时主机还运行其他任务（负载约 15），同配置两轮差异约 10%。第三轮负载升至约 42，独立 context 配置吞吐跌至 53 token/s，该轮未计入下表。
+
+负载为 `TINGLY_BATCH_LOAD=1 go test -run TestLlamaMixedLoad ./internal/runtime`：一条 1536 token 输入的长请求，启动 50 ms 后依次发送 4 条 138 token 输入的短请求，每条输出上限 32。首段延迟为首个文本回调的时间，吞吐为全部输入加输出 token 除以总耗时。两轮结果（第二轮在括号内）：
+
+| 配置 | 长请求首段 ms | 短请求首段均值 ms | 短请求总延迟均值 ms | 总耗时 ms | token/s |
+|---|---|---|---|---|---|
+| parallel 1，排队 | 5796 (5658) | 2041 (2016) | 2423 (2541) | 9744 (10216) | 229 (218) |
+| parallel 2，独立 context | 6511 (6007) | 509 (620) | 902 (1023) | 7116 (6748) | 313 (330) |
+| 批处理，每步 512 | 5909 (6081) | 1161 (1191) | 2240 (2562) | 9012 (10299) | 245 (216) |
+| 批处理，每步 256（默认） | 6293 (5704) | 996 (902) | 2406 (2175) | 9675 (8749) | 228 (252) |
+| 批处理，每步 64 | 8144 (7507) | 778 (674) | 3099 (3066) | 12447 (12315) | 179 (182) |
+| 批处理，每步 64，短请求优先级 1 | 8868 (7744) | 678 (565) | 3328 (3066) | 13363 (12314) | 167 (182) |
+
+缩小步预算和提高优先级能缩短短请求的首段延迟，代价是长请求首段和总吞吐。这台多核 CPU 上两个独立 context 各用 8 线程，吞吐和短请求延迟都优于共享 context 合批。CPU 合批默认仍关闭，GPU 并发时才需要合批，GPU 收益待实卡测量。
+
+TestLlamaBatchCancelPrefill 在长请求分块预填充时启动短请求，短请求首次回调时取消长请求。调度器在下一步丢弃剩余分块（aborted=1），短请求的贪心输出与单独运行一致，复用被取消的序列后输出仍一致。TestLlamaBatch 在解码阶段取消同样通过。无权重的 TestBatchCancelIsolation、TestComposePriority、TestPriorityFirstToken、TestPriorityQueue 和 TestRequestPriority 覆盖取消、组批顺序及准入排序。

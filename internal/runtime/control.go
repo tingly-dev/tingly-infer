@@ -38,26 +38,27 @@ type Capabilities struct {
 
 // Status contains no model paths, credentials, prompts or session IDs.
 type Status struct {
-	PrefixCache  *cache.PrefixStats    `json:"prefix_cache,omitempty"`
-	BatchStats   *scheduler.BatchStats `json:"batch_stats,omitempty"`
-	VRAM         *memory.VRAMStatus    `json:"vram,omitempty"`
-	Backend      string                `json:"backend"`
-	Quant        string                `json:"quant"`
-	Resident     bool                  `json:"resident"`
-	GPUSplit     string                `json:"gpu_split,omitempty"`
-	GPUDevice    string                `json:"gpu_device"`
-	GPULayers    int                   `json:"gpu_layers_requested"`
-	Context      int                   `json:"context"`
-	Parallel     int                   `json:"parallel"`
-	Active       int                   `json:"active"`
-	Queue        int                   `json:"queue"`
-	Waiting      int                   `json:"waiting"`
-	Batch        bool                  `json:"cpu_batch"`
-	SessionLimit int                   `json:"session_limit"`
-	Sessions     int                   `json:"sessions"`
-	IdleTTL      string                `json:"session_idle_ttl,omitempty"`
-	Capabilities Capabilities          `json:"capabilities"`
-	Policy       Policy                `json:"policy"`
+	PrefixCache  *cache.PrefixStats        `json:"prefix_cache,omitempty"`
+	BatchStats   *scheduler.BatchStats     `json:"batch_stats,omitempty"`
+	Admission    *scheduler.AdmissionStats `json:"admission,omitempty"`
+	VRAM         *memory.VRAMStatus        `json:"vram,omitempty"`
+	Backend      string                    `json:"backend"`
+	Quant        string                    `json:"quant"`
+	Resident     bool                      `json:"resident"`
+	GPUSplit     string                    `json:"gpu_split,omitempty"`
+	GPUDevice    string                    `json:"gpu_device"`
+	GPULayers    int                       `json:"gpu_layers_requested"`
+	Context      int                       `json:"context"`
+	Parallel     int                       `json:"parallel"`
+	Active       int                       `json:"active"`
+	Queue        int                       `json:"queue"`
+	Waiting      int                       `json:"waiting"`
+	Batch        bool                      `json:"cpu_batch"`
+	SessionLimit int                       `json:"session_limit"`
+	Sessions     int                       `json:"sessions"`
+	IdleTTL      string                    `json:"session_idle_ttl,omitempty"`
+	Capabilities Capabilities              `json:"capabilities"`
+	Policy       Policy                    `json:"policy"`
 }
 
 var ErrPolicy = errors.New("inference policy rejected request")
@@ -143,7 +144,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 func (e *endpoint) status() Status {
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPULayers: e.gpuLayers,
 		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
-		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy, Admission: e.admission.Stats()}
 	if e.batchStats != nil {
 		s.BatchStats = e.batchStats()
 	}
@@ -218,6 +219,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		return contracts.Result{}, err
 	}
 	trace.Queue()
+	ctx = scheduler.WithPriority(ctx, opt.Priority)
 	if err := e.admission.Acquire(ctx); err != nil {
 		return contracts.Result{}, err
 	}

@@ -30,6 +30,10 @@ type ChatOptions struct {
 	MaxTokens         int
 	Temperature, TopP float64
 	Seed              int64
+	// Priority orders admission and llama batch steps; higher runs first and
+	// zero is normal. Only trusted callers should set it: the HTTP server
+	// never reads it from request bodies.
+	Priority int `json:"-"`
 }
 
 type Tool struct {

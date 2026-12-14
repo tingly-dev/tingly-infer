@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -71,7 +72,7 @@ func TestPolicyBeforeAdmission(t *testing.T) {
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
 	var out struct{ Models map[string]Status }
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Models["m"] != r.Status() || !r.Capabilities().Tools || r.Status().Active != 1 {
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || !reflect.DeepEqual(out.Models["m"], r.Status()) || !r.Capabilities().Tools || r.Status().Active != 1 || r.Status().Admission.Rejected != 1 {
 		t.Fatal(w.Body, err)
 	}
 }
