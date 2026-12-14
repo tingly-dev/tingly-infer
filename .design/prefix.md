@@ -46,7 +46,7 @@ ChatOptions.Identity 是宿主填写的可信终端身份，包含 Tenant、User
 - Session 为空表示该用户可跨对话复用前缀。需要严格按对话隔离时填写 Session。PrefixKey.SessionID 仍只是同长度时的亲和提示。
 - 只填 Identity、不填 Scope 也会启用前缀复用，以身份为边界。
 - 三个字段都为空白时视为未提供，行为与引入身份之前完全相同：前缀按 Scope 共享，显式会话按 owner 共享。
-- Runtime.ForgetIdentity(id) 与 Manager.ForgetIdentity(id) 按层级撤销：只填 Tenant 撤销整个租户，填到 User 撤销该用户，填到 Session 撤销单个对话。覆盖显式会话与前缀条目，在用条目归还时销毁。全空返回 ErrIdentity。身份绑定的句柄不能用 ForgetSession 删除。
+- Runtime.ForgetIdentity(id) 与 Manager.ForgetIdentity(id) 按层级撤销：只填 Tenant 撤销整个租户，填到 User 撤销该用户，填到 Session 撤销单个对话。覆盖显式会话与前缀条目，在用条目归还时销毁。全空返回 ErrIdentity。删除单个身份绑定句柄用 ForgetSessionAs(owner, key, id)，ForgetSession 只删除无身份句柄。
 
 ## 执行与限制
 

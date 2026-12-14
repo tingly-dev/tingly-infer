@@ -74,13 +74,23 @@ func TestExplicitSessionIdentity(t *testing.T) {
 			t.Fatal(id, err)
 		}
 	}
-	if err := p.Forget("provider", key); !errors.Is(err, ErrStale) {
-		t.Fatal("legacy forget removed an identity-bound handle")
+	for _, id := range []Identity{{}, {Tenant: "t", User: "bob"}} {
+		if err := p.Forget("provider", key, id); !errors.Is(err, ErrStale) {
+			t.Fatal("another identity removed the handle", id)
+		}
 	}
-	if k, _, err := p.Take(key, "provider", alice); err != nil || k != key {
+	// Blank fields are the same as omitted ones.
+	padded := Identity{Tenant: "t", User: "alice", Session: " "}
+	if k, _, err := p.Take(key, "provider", padded); err != nil || k != key {
 		t.Fatal(err)
 	}
 	p.Finish(key, true, 0, 0)
+	if err := p.Forget("provider", key, alice); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.Take(key, "provider", alice); !errors.Is(err, ErrStale) {
+		t.Fatal(err)
+	}
 }
 
 func TestForgetIdentity(t *testing.T) {

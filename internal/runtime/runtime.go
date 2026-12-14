@@ -145,8 +145,14 @@ func (r *Runtime) ChatSession(ctx context.Context, owner, key string, msgs []con
 }
 
 // ForgetSession evicts an idle native session created without an Identity.
-// Identity-bound sessions are revoked through ForgetIdentity.
+// Use ForgetSessionAs for a session bound to an end user.
 func (r *Runtime) ForgetSession(owner, key string) error {
+	return r.ForgetSessionAs(owner, key, cache.Identity{})
+}
+
+// ForgetSessionAs evicts an idle native session created by owner under id.
+// Another identity gets ErrStale, as if the handle did not exist.
+func (r *Runtime) ForgetSessionAs(owner, key string, id cache.Identity) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {
@@ -155,7 +161,7 @@ func (r *Runtime) ForgetSession(owner, key string) error {
 	if r.ep.sessions == nil {
 		return ErrUnsupported
 	}
-	return r.ep.sessions.Forget("native:"+owner, key)
+	return r.ep.sessions.Forget("native:"+owner, key, id)
 }
 
 // ForgetIdentity revokes every explicit session and prefix entry bound to the

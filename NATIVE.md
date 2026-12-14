@@ -71,6 +71,7 @@ opt := infer.ChatOptions{
 res, err := rt.Chat(ctx, history, opt, emit)
 // 显式会话同样绑定身份：其他用户拿到 key 也只会得到 ErrStale
 res, nextKey, err := rt.ChatSession(ctx, providerScope, prevKey, history, opt, emit)
+// 结束单个对话：rt.ForgetSessionAs(providerScope, nextKey, opt.Identity)
 // 用户注销或撤权时按层级清理（Tenant / Tenant+User / Tenant+User+Session）
 _ = rt.ForgetIdentity(infer.Identity{Tenant: orgID, User: userID})
 ```

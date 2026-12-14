@@ -90,6 +90,15 @@ func TestNativeIdentityIsolation(t *testing.T) {
 	if err != nil || next != key || res.CachedTokens == 0 {
 		t.Fatal(res, err)
 	}
+	if err := r.ForgetSession("provider", key); !errors.Is(err, cache.ErrStale) {
+		t.Fatal("identity-less forget removed alice's handle", err)
+	}
+	if err := r.ForgetSessionAs("provider", key, bob); !errors.Is(err, cache.ErrStale) {
+		t.Fatal("bob removed alice's handle", err)
+	}
+	if err := r.ForgetSessionAs("provider", key, alice); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.ForgetIdentity(cache.Identity{}); !errors.Is(err, cache.ErrIdentity) {
 		t.Fatal(err)
 	}

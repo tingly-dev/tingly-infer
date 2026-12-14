@@ -43,11 +43,23 @@ func (id Identity) depth() int {
 	return 0
 }
 
+// normal maps blank fields to "", so a whitespace value never forms a
+// separate bucket from an omitted one.
+func (id Identity) normal() Identity {
+	for _, f := range []*string{&id.Tenant, &id.User, &id.Session} {
+		if strings.TrimSpace(*f) == "" {
+			*f = ""
+		}
+	}
+	return id
+}
+
 // path returns digests of tenant, tenant+user and tenant+user+session.
 func (id Identity) path() (p [3][32]byte) {
 	if id.IsZero() {
 		return
 	}
+	id = id.normal()
 	p[0] = digest("tenant", id.Tenant)
 	p[1] = digest("user", id.Tenant, id.User)
 	p[2] = digest("session", id.Tenant, id.User, id.Session)
@@ -73,6 +85,7 @@ func bind(kind, namespace string, id Identity) [32]byte {
 	if id.IsZero() {
 		return digest(kind, namespace)
 	}
+	id = id.normal()
 	return digest(kind, namespace, id.Tenant, id.User, id.Session)
 }
 

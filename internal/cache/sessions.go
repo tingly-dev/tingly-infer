@@ -157,13 +157,13 @@ func (p *Pool) idleTTL() time.Duration {
 	return p.ttl
 }
 
-// Forget evicts an idle handle created without an Identity. Use
-// ForgetIdentity for handles bound to an end user.
-func (p *Pool) Forget(owner, key string) error {
+// Forget evicts an idle handle owned by owner and id, the same pair that
+// created it.
+func (p *Pool) Forget(owner, key string, id Identity) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[key]
-	if e == nil || e.owner != bind("explicit", owner, Identity{}) {
+	if e == nil || e.owner != bind("explicit", owner, id) {
 		return ErrStale
 	}
 	if e.busy {
