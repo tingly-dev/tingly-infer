@@ -1,11 +1,9 @@
 *.bin
 /tingly-infer
 *.gguf
-!go.work
 /.local/
-
-# The repository ignores script directories globally.
-!/script/
 
 # Versioned native runtime downloads
 /lib/
+/go.work.sum
+/tingly-infer.exe

@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tingly-dev/tingly-box/infer"
-	"github.com/tingly-dev/tingly-box/infer/profile"
+	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/profile"
 )
 
 func main() {

@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/tingly-dev/tingly-box/infer"
-	"github.com/tingly-dev/tingly-box/infer/internal/llamapack"
+	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 // Device selects a local device matching the requested acceleration profile.

@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/tingly-dev/tingly-box/infer"
+	"github.com/tingly-dev/tingly-infer"
 )
 
 func init() { watchReload = watchDirectory }

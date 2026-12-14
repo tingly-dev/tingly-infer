@@ -1,4 +1,4 @@
-module github.com/tingly-dev/tingly-box/infer
+module github.com/tingly-dev/tingly-infer
 
 go 1.27.0
 

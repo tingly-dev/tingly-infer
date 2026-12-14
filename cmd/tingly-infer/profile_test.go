@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-box/infer"
-	"github.com/tingly-dev/tingly-box/infer/profile"
+	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/profile"
 )
 
 func TestProfileDevice(t *testing.T) {

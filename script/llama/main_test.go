@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-box/infer/internal/llamapack"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 func TestDownload(t *testing.T) {
