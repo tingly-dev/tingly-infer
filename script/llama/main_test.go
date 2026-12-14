@@ -129,3 +129,59 @@ func TestTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveCache(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.zip")
+	a := asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
+	for _, data := range []string{"partial", "xxxx"} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
+		err := download(s.URL, path, a)
+		s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := download("offline", path, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "oops") }))
+	defer bad.Close()
+	changed := asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("next")))}
+	if err := download(bad.URL, path, changed); err == nil {
+		t.Fatal("accepted wrong digest")
+	}
+	if err := download("offline", path, a); err != nil {
+		t.Fatal("lost original archive:", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatal("temporary archive leaked", files, err)
+	}
+}
+
+func TestInstallOffline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const target = "windows-amd64-cpu"
+	dir := llamapack.Dir(target)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("lib"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := llamapack.Seal(dir, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(target); err == nil {
+		t.Fatal("accepted modified installation")
+	}
+}

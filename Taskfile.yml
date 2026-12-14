@@ -119,9 +119,11 @@ tasks:
       - '"{{.TB_BIN}}" --config-dir "$LOCAL_TB_CONFIG" start --no-daemon --browser=false --host 127.0.0.1 --port "$LOCAL_TB_PORT"'
 
   llama:fetch:
-    desc: Download and verify the target llama.cpp runtime into lib/
+    desc: Reuse or install the verified llama.cpp runtime in lib/
     vars: *platform
     requires: *targets
+    status:
+      - CGO_ENABLED=0 go run ./script/llama -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
     cmds:
       - CGO_ENABLED=0 go run ./script/llama "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
 

@@ -3,6 +3,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -15,10 +16,18 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
+	check := flag.Bool("check", false, "verify the installed runtime without downloading")
+	flag.Parse()
+	if flag.NArg() != 1 {
 		log.Fatal("use task llama:fetch")
 	}
-	target := os.Args[1]
+	target := flag.Arg(0)
+	if *check {
+		if _, ok := packages[target]; !ok || llamapack.Verify(llamapack.Dir(target), target) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if err := install(target); err != nil {
 		log.Fatal(err)
 	}
@@ -37,7 +46,8 @@ func install(target string) error {
 		return err
 	}
 	parent := filepath.Dir(dir)
-	if err := os.MkdirAll(parent, 0755); err != nil {
+	cache := filepath.Join(parent, ".archives")
+	if err := os.MkdirAll(cache, 0755); err != nil {
 		return err
 	}
 	tmp, err := os.MkdirTemp(parent, ".install-")
@@ -50,8 +60,7 @@ func install(target string) error {
 		return err
 	}
 	for _, a := range assets {
-		archive := filepath.Join(tmp, a.name)
-		fmt.Printf("Downloading %s (%d MiB)\n", a.name, a.size>>20)
+		archive := filepath.Join(cache, a.name)
 		url := "https://github.com/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + a.name
 		if err := download(url, archive, a); err != nil {
 			return err
@@ -66,7 +75,38 @@ func install(target string) error {
 	return os.Rename(stage, dir)
 }
 
+func cached(path string, a asset) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("expected regular archive: %s", path)
+	}
+	if info.Size() != a.size {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, a.size+1))
+	return n == a.size && fmt.Sprintf("%x", h.Sum(nil)) == a.sha256, err
+}
+
 func download(url, path string, a asset) error {
+	if hit, err := cached(path, a); err != nil {
+		return err
+	} else if hit {
+		fmt.Println("Using verified archive:", path)
+		return nil
+	}
+	fmt.Printf("Downloading %s (%d MiB)\n", a.name, a.size>>20)
 	client := http.Client{Timeout: 30 * time.Minute}
 	resp, err := client.Get(url)
 	if err != nil {
@@ -76,10 +116,11 @@ func download(url, path string, a asset) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s: %s", a.name, resp.Status)
 	}
-	f, err := os.Create(path)
+	f, err := os.CreateTemp(filepath.Dir(path), ".download-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, a.size+1))
 	closeErr := f.Close()
@@ -89,5 +130,8 @@ func download(url, path string, a asset) error {
 	if n != a.size || fmt.Sprintf("%x", h.Sum(nil)) != a.sha256 {
 		return fmt.Errorf("%s: size or SHA-256 mismatch", a.name)
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }

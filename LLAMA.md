@@ -22,7 +22,9 @@ task start MODEL=.local/qwen.gguf
 
 例如在 Windows AMD 主机分别运行 `task llama:fetch TARGET=win:amd`、`task llama:check TARGET=win:amd`、`task start TARGET=win:amd`。fetch 可跨平台下载，CPU_ARCH 可指定 amd64 或 arm64。check 和 start 只运行本机配置。驱动由系统提供。CUDA 首次下载数百 MiB，解压时还需同时容纳压缩包和动态库。
 
-默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。重复 fetch 校验并复用现有目录。校验失败时先将旧目录移出 lib，再重新 fetch。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
+默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过。校验失败时先将旧目录移出 lib，再重新 fetch。
+
+缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](script/llama/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
 
 直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13171/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
 
