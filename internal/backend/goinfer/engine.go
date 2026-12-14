@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
@@ -71,18 +72,53 @@ func Load(path string, spec model.Spec, opts backend.Config) (*Engine, error) {
 	base.Decode = m.decodeGo
 	m.Engine = backend.Engine{
 		Chat: base, Backend: model.EffectiveBackend(), Resident: model.ResidentActive(), Quant: quant, Close: model.Close,
-		NewState: func() cache.State { return State{model.NewSession(min(opts.Context, 128))} },
+		NewState: func() cache.State { return &State{Session: model.NewSession(min(opts.Context, 128)), model: model} },
 	}
 	return m, nil
 }
 
-type State struct{ *decoder.Session }
+type State struct {
+	*decoder.Session
+	model *decoder.Model
+}
 
-func (g State) Retained() int { return len(g.Tokens()) }
+func (g *State) Retained() int { return len(g.Tokens()) }
 
-func (State) Dispose() {}
+func (*State) Dispose() {}
 
-func (g State) Match(ids []int) int { return cache.ReusablePrefix(g.Tokens(), ids) }
+func (g *State) Match(ids []int) int { return cache.ReusablePrefix(g.Tokens(), ids) }
+
+// Offload serializes the session with decoder.Session.Snapshot. GoInfer
+// refuses state it cannot carry (recurrent layers, MLA, multimodal) and
+// those sessions are simply dropped on eviction.
+func (g *State) Offload(id string) ([]int, []byte, error) {
+	tokens := g.Tokens()
+	if len(tokens) == 0 {
+		return nil, nil, errors.New("no KV to offload")
+	}
+	data := g.Snapshot(id)
+	if data == nil {
+		return nil, nil, errors.New("GoInfer cannot snapshot this session")
+	}
+	return slices.Clone(tokens), data, nil
+}
+
+// Restore checks geometry, CRC and model identity in decoder.LoadSession,
+// then requires the exact offloaded token sequence.
+func (g *State) Restore(id string, tokens []int, data []byte, _ func()) error {
+	if g.model == nil || len(g.Tokens()) > 0 {
+		return errors.New("restore into a used KV state")
+	}
+	s, err := g.model.LoadSession(data, id)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(s.Tokens(), tokens) {
+		return errors.New("restored KV token mismatch")
+	}
+	g.Session = s
+	return nil
+}
 
 func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, params decoder.SamplingParams, yield func(int) error) (int, error) {
 	// A second simultaneous generation on a resident decoder
@@ -96,7 +132,7 @@ func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	generate := m.Model.Generate
-	if kv, ok := state.(State); ok && kv.Session != nil {
+	if kv, ok := state.(*State); ok && kv.Session != nil {
 		generate = kv.Generate
 	}
 	tokens, gen := generate(ctx, ids, limit, params)

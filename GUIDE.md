@@ -94,6 +94,8 @@ TINGLY_INFER_MAX_OUTPUT_TOKENS、TINGLY_INFER_DISABLE_TOOLS、TINGLY_INFER_DISAB
 TB 原生模式可按鉴权范围自动复用前缀，显式 KV 会话仍由调用方管理。
 Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在指定范围内自动复用 KV。Scope 由调用方确定，SessionID 可选。默认关闭。
 
+`-kv-offload-mib 512` 把因槽满或显存回收而淘汰的前缀和会话 KV 暂存在主机内存，命中时恢复，免去重算 prefill。可加 `-kv-offload-dir /绝对路径 -kv-offload-disk-mib 4096` 启用磁盘层，目录权限须为 0700。默认关闭，详见[分层 KV 卸载](.design/prefix.md#分层-kv-卸载)。
+
 ## 纯 Go 运行 Qwen2.5
 
 从仓库根目录执行。使用官方 Qwen2.5-0.5B-Instruct Q8_0 GGUF（约 645 MiB）。

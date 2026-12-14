@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -36,11 +37,17 @@ type CPUOptions struct {
 	Sessions        int
 	PrefixSlots     int // independent caller-scoped automatic KV entries, disabled at zero
 	MinPrefixTokens int // zero selects 16 when enabled
-	Queue           int
-	QueueTimeout    time.Duration
-	Context         int
-	Batch           bool
-	BatchTokens     int // llama dynamic batch: tokens per native step, zero selects 256
+	// KV offload keeps prefix and session KV evicted for capacity or memory
+	// pressure in host RAM, then optionally on disk, and restores it on the
+	// next hit instead of recomputing prefill. Disabled at zero.
+	OffloadMiB     int
+	OffloadDiskMiB int    // optional disk tier, requires OffloadDir
+	OffloadDir     string // absolute directory with mode 0700
+	Queue          int
+	QueueTimeout   time.Duration
+	Context        int
+	Batch          bool
+	BatchTokens    int // llama dynamic batch: tokens per native step, zero selects 256
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
@@ -83,6 +90,14 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("batch tokens require batching and parallel..2048")
 	case o.Sessions < 0 || o.Sessions > 8:
 		return o, errors.New("sessions must be 0..8")
+	case o.OffloadMiB < 0 || o.OffloadMiB > 1<<20 || o.OffloadDiskMiB < 0 || o.OffloadDiskMiB > 1<<24:
+		return o, errors.New("offload budgets must be 0..1048576 MiB host and 0..16777216 MiB disk")
+	case o.OffloadMiB > 0 && o.Sessions == 0 && o.PrefixSlots == 0:
+		return o, errors.New("KV offload requires sessions or prefix slots")
+	case o.OffloadMiB == 0 && (o.OffloadDiskMiB != 0 || o.OffloadDir != ""):
+		return o, errors.New("disk KV offload requires a host offload budget")
+	case (o.OffloadDir == "") != (o.OffloadDiskMiB == 0) || o.OffloadDir != "" && !filepath.IsAbs(o.OffloadDir):
+		return o, errors.New("disk KV offload requires an absolute directory and a budget")
 	case (o.Parallel+o.Sessions+o.PrefixSlots)*o.Context > 8192:
 		return o, fmt.Errorf("per-model capacity %d exceeds 8192 token positions", (o.Parallel+o.Sessions+o.PrefixSlots)*o.Context)
 	}

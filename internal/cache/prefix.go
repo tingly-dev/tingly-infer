@@ -77,6 +77,24 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int) (string, State)
 			best, matched, affinity = k, n, same
 		}
 	}
+	if p.tier != nil {
+		if r := p.tier.bestPrefix(owner, hint, ids, p.minTokens, matched); r != nil {
+			if k, e, err := p.createLocked(owner, id); err == nil {
+				e.hint = hint
+				e.scope = sha256.Sum256([]byte(scope))
+				if err := p.tier.restore(r, e.session); err == nil {
+					return k, e.session
+				}
+				if p.entries[best] == nil {
+					// Making room evicted the live candidate: run cold.
+					e.session.Dispose()
+					e.session = p.create()
+					return k, e.session
+				}
+				p.drop(k)
+			}
+		}
+	}
 	if best != "" {
 		e := p.entries[best]
 		e.timer.Stop()
@@ -109,6 +127,7 @@ func (p *Pool) ForgetPrefixes(scope string) {
 	want := sha256.Sum256([]byte(scope))
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.tier.forgetIf(func(r *offloaded) bool { return r.handle == "" && r.scope == want })
 	for k, e := range p.entries {
 		if e.scope != want {
 			continue

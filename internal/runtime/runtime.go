@@ -219,7 +219,11 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 		closeEngine := engine.Close
 		engine.Close = func() error { defer release(); return closeEngine() }
 	}
-	ep := newEndpoint(engine, opts)
+	ep, err := newEndpoint(engine, opts)
+	if err != nil {
+		engine.Close()
+		return nil, err
+	}
 	ep.metalPlan = plan
 	return ep, nil
 }

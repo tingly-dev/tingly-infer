@@ -317,3 +317,15 @@ Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，未加载 llama.cp
 缩小步预算和提高优先级能缩短短请求的首段延迟，代价是长请求首段和总吞吐。这台多核 CPU 上两个独立 context 各用 8 线程，吞吐和短请求延迟都优于共享 context 合批。CPU 合批默认仍关闭，GPU 并发时才需要合批，GPU 收益待实卡测量。
 
 TestLlamaBatchCancelPrefill 在长请求分块预填充时启动短请求，短请求首次回调时取消长请求。调度器在下一步丢弃剩余分块（aborted=1），短请求的贪心输出与单独运行一致，复用被取消的序列后输出仍一致。TestLlamaBatch 在解码阶段取消同样通过。无权重的 TestBatchCancelIsolation、TestComposePriority、TestPriorityFirstToken、TestPriorityQueue 和 TestRequestPriority 覆盖取消、组批顺序及准入排序。
+
+## 2026-12-14 · 分层 KV 卸载
+
+[分层卸载](.design/prefix.md#分层-kv-卸载)把容量淘汰和压力回收的前缀与显式会话 KV 存入主机内存及可选磁盘，下次命中时恢复。Linux amd64 CPU，Go 1.27，llama.cpp b13171，Qwen2.5 0.5B Instruct Q8_0，窗口 2048，单个前缀槽，输出上限 16，贪心解码。694 token 的提示被另一范围淘汰后再次请求，复用 693 个 token，三次输出逐字一致。
+
+| 路径 | 冷算 | 恢复 | 负载 |
+| --- | --- | --- | --- |
+| llama.cpp 主机层 | 2.43 s | 0.35 s | 约 12 KiB/token |
+| llama.cpp 强制写盘（主机 1 MiB） | 2.48 s | 0.35 s | 3 次写盘、3 次恢复 |
+| GoInfer CPU 主机层 | 1.64 s | 0.59 s | 快照 |
+
+耗时为整次请求墙钟，含 16 个输出 token，单次采样。无 CGO 单测、go vet 和 internal/cache 竞态测试通过。未验证 GPU 显存下的拷贝开销和多模型并发淘汰。
