@@ -12,7 +12,7 @@ import (
 type Config struct {
 	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
 	Backend, Quant, Library, GPUDevice, GPUSplit string
-	GPULayers, Parallel, Context                 int
+	GPULayers, Parallel, Context, BatchTokens    int
 	Batch, PrefixCache                           bool
 	VRAM                                         *memory.VRAMBudget
 }

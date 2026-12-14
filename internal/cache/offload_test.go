@@ -55,7 +55,12 @@ func newTier(t *testing.T, cfg OffloadConfig) *Tier {
 // fill leases a prefix entry for ids and retains them.
 func fill(t *testing.T, p *Pool, scope string, ids []int) (*offKV, int) {
 	t.Helper()
-	k, s := p.TakePrefix(PrefixKey{Scope: scope}, ids)
+	return fillAs(t, p, scope, Identity{}, ids)
+}
+
+func fillAs(t *testing.T, p *Pool, scope string, id Identity, ids []int) (*offKV, int) {
+	t.Helper()
+	k, s := p.TakePrefix(PrefixKey{Scope: scope}, id, ids)
 	if s == nil {
 		t.Fatal("no lease")
 	}
@@ -159,9 +164,9 @@ func TestOffloadBudgetAndRejects(t *testing.T) {
 	fill(t, big, "s", seq(9, 5))
 	plain := New(1, 0, time.Minute, func() State { return &fakeKV{} })
 	plain.SetTier(tier)
-	k, _, _ := plain.Take("new", "o")
+	k, _, _ := plain.Take("new", "o", Identity{})
 	plain.Finish(k, true, 0, 0)
-	plain.Take("new", "o")
+	plain.Take("new", "o", Identity{})
 	if s := tier.Stats(); s.Rejected != 2 {
 		t.Fatal(s)
 	}
@@ -275,7 +280,7 @@ func TestOffloadExplicitSession(t *testing.T) {
 	p.SetTier(tier)
 	defer p.Close()
 	turn := func(key, owner string) (string, *offKV, error) {
-		k, s, err := p.Take(key, owner)
+		k, s, err := p.Take(key, owner, Identity{})
 		if err != nil {
 			return "", nil, err
 		}
@@ -286,7 +291,7 @@ func TestOffloadExplicitSession(t *testing.T) {
 	}
 	alice, _, _ := turn("new", "alice")
 	bob, _, _ := turn("new", "bob") // evicts alice's idle session
-	if _, _, err := p.Take(alice, "bob"); !errors.Is(err, ErrStale) {
+	if _, _, err := p.Take(alice, "bob", Identity{}); !errors.Is(err, ErrStale) {
 		t.Fatal("other owner restored the handle", err)
 	}
 	k, kv, err := turn(alice, "alice")
@@ -294,23 +299,23 @@ func TestOffloadExplicitSession(t *testing.T) {
 		t.Fatal("session not restored under its handle", err)
 	}
 	// bob is offloaded now; forgetting it removes the offloaded copy.
-	if err := p.Forget("bob", bob); err != nil {
+	if err := p.Forget("bob", bob, Identity{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.Take(bob, "bob"); !errors.Is(err, ErrStale) {
+	if _, _, err := p.Take(bob, "bob", Identity{}); !errors.Is(err, ErrStale) {
 		t.Fatal(err)
 	}
 	// Offloaded sessions keep their original idle deadline.
 	short := New(1, 0, 20*time.Millisecond, func() State { return &offKV{} })
 	short.SetTier(tier)
 	defer short.Close()
-	k1, s, _ := short.Take("new", "carol")
+	k1, s, _ := short.Take("new", "carol", Identity{})
 	s.(*offKV).tokens = []int{1}
 	short.Finish(k1, true, 1, 0)
-	k2, _, _ := short.Take("new", "dave")
+	k2, _, _ := short.Take("new", "dave", Identity{})
 	short.Finish(k2, true, 0, 0)
 	time.Sleep(30 * time.Millisecond)
-	if _, _, err := short.Take(k1, "carol"); !errors.Is(err, ErrStale) {
+	if _, _, err := short.Take(k1, "carol", Identity{}); !errors.Is(err, ErrStale) {
 		t.Fatal("expired session restored", err)
 	}
 }
@@ -337,7 +342,7 @@ func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
 	defer p.Close()
 	a := seq(1, 10)
 	fill(t, p, "s", a[:5])
-	tier.put(&cacheEntry{owner: sha256.Sum256([]byte("s")), session: &offKV{fakeKV: fakeKV{tokens: a[:8]}}}, "", time.Now().Add(time.Minute))
+	tier.put(&cacheEntry{owner: bind("prefix", "s", Identity{}), session: &offKV{fakeKV: fakeKV{tokens: a[:8]}}}, "", time.Now().Add(time.Minute))
 	if kv, n := fill(t, p, "s", a); n != 5 || kv.restored {
 		t.Fatal("failed restore discarded the live prefix", n)
 	}
@@ -346,5 +351,55 @@ func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
 	}
 	if p.PrefixStats().Entries != 1 {
 		t.Fatal("orphaned entry after failed restore")
+	}
+}
+
+// Offloaded KV keeps the end-user boundary and is revoked with it.
+func TestOffloadIdentity(t *testing.T) {
+	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+	p := New(1, 2, time.Minute, func() State { return &offKV{} })
+	p.SetTier(tier)
+	defer p.Close()
+	alice := Identity{Tenant: "acme", User: "alice"}
+	bob := Identity{Tenant: "acme", User: "bob"}
+	a := seq(1, 8)
+	fillAs(t, p, "key", alice, a)
+	fillAs(t, p, "key", bob, seq(40, 8)) // offloads alice
+	if kv, n := fillAs(t, p, "key", bob, append(a, 1)); n != 0 || kv.restored {
+		t.Fatal("bob restored alice's KV")
+	}
+	if kv, n := fillAs(t, p, "key", alice, append(a, 1)); n != len(a) || !kv.restored {
+		t.Fatal("alice lost her offloaded prefix")
+	}
+	fillAs(t, p, "key", bob, seq(80, 8)) // offloads alice again
+	if err := p.ForgetIdentity(Identity{Tenant: "acme", User: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if kv, n := fillAs(t, p, "key", alice, append(a, 1)); n != 0 || kv.restored {
+		t.Fatal("ForgetIdentity kept offloaded KV")
+	}
+	// ForgetPrefixes reaches identity-bound offloaded entries of the scope.
+	fillAs(t, p, "other", bob, seq(90, 8))
+	p.ForgetPrefixes("key")
+	for el := tier.lru.Front(); el != nil; el = el.Next() {
+		if r := el.Value.(*offloaded); r.scope == sha256.Sum256([]byte("key")) {
+			t.Fatal("ForgetPrefixes kept offloaded KV")
+		}
+	}
+
+	// Explicit sessions restore only under the identity that created them.
+	sp := New(1, 0, time.Minute, func() State { return &offKV{} })
+	sp.SetTier(tier)
+	defer sp.Close()
+	k, st, _ := sp.Take("new", "provider", alice)
+	st.(*offKV).tokens = []int{1, 2}
+	sp.Finish(k, true, 2, 0)
+	k2, _, _ := sp.Take("new", "provider", bob) // offloads alice's session
+	sp.Finish(k2, true, 0, 0)
+	if _, _, err := sp.Take(k, "provider", bob); !errors.Is(err, ErrStale) {
+		t.Fatal("other identity restored the handle", err)
+	}
+	if _, s, err := sp.Take(k, "provider", alice); err != nil || !s.(*offKV).restored {
+		t.Fatal("session not restored", err)
 	}
 }

@@ -96,6 +96,15 @@ func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T) h
 			fail(400, err.Error())
 			return
 		}
+		if untrustedIdentity(r) {
+			fail(400, identityRejection)
+			return
+		}
+		// Identity comes only from trusted middleware, never from the body.
+		// It also enables automatic prefix reuse within this credential.
+		if opt.Identity = identityFrom(r.Context()); !opt.Identity.IsZero() {
+			opt.Prefix = cache.PrefixKey{Scope: "http:" + r.Header.Get("Authorization")}
+		}
 		session := contracts.SessionRequest{Key: r.Header.Get(SessionHeader), Owner: "http:" + r.Header.Get("Authorization"), Publish: func(key string) {
 			w.Header().Set(SessionHeader, key)
 			w.Header().Set("Cache-Control", "no-store")

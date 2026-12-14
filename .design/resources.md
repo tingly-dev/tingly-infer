@@ -34,11 +34,13 @@ flowchart LR
 
 启动示例为 `-lib "$YZMA_LIB" -model "$TINGLY_QWEN" -parallel 2 -batch -sessions 1`。TB 原生启动设置 TINGLY_INFER_PARALLEL=2 和 TINGLY_INFER_BATCH=true。默认关闭。llama 的支持列表同 KV。GPU 并发需要开启批处理。显式会话占用相同的准入槽位，走独立 context，不参与合批。GoInfer CPU 继续复用上游的批处理。
 
-[调度器](../internal/scheduler/batching.go) 通过泛型 stepExecutor 交付 token、序列号和绝对位置，接收每路可独立修改的 logits。替换计算库只需为这层提供串行执行、清序列及关闭操作，另行适配权重与分词。每路最多一个待处理步骤。单路立即执行，多路从首个就绪步骤起设置 250 微秒收集定时器，收齐提前执行。实际等待受系统定时精度影响。新请求可在其余请求生成途中加入。慢回调只占自身执行槽。
+[调度器](../internal/scheduler/batching.go) 通过泛型 stepExecutor 交付 token、序列号和绝对位置，接收每路可独立修改的 logits。替换计算库只需为这层提供串行执行、清序列及关闭操作，另行适配权重与分词。每路一次提交完整的待解码输入，由调度器决定每步取多少，只有提交的最后一块需要输出行（Step.Final）。单路立即执行，多路从首个就绪步骤起设置 250 微秒收集定时器，收齐提前执行。实际等待受系统定时精度影响。新请求可在其余请求生成途中加入。慢回调只占自身执行槽。
 
-[llama 执行器](../internal/backend/llamacpp/batch.go) 为普通请求预建一个共享 context，按 Parallel 份上下文估值记账，逐序列校验容量。每路每步最多 256 个预填充 token 或一个生成 token。按提交顺序提取每路末行并复制到请求自己的缓冲。取消时等待已提交的步骤完成，清除该序列后再归还序列号。底层合批或清理失败时隔离整个共享 context，后续普通请求报错，须关闭并重新打开模型。显式会话不使用这个 context。
+每步最多 BatchTokens 个 token（-batch-tokens，YAML runtime.batchTokens，默认 256，取值 parallel..2048）。组批顺序见[批内优先级与取消](#批内优先级与取消)：先清理退出的序列，再放入每路一个生成 token，剩余预算按优先级从高到低分给预填充，同一优先级按最大最小公平切分。未取完的输入留到下一步。每步开始前检查各路的 context，已取消的提交不再进入下一步，立即返回取消错误，随后清序列并归还序列号。正在执行的那一步仍需等待完成。
 
-capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成功的 Decode 次数，combined 统计其中包含多个序列的次数，不计单独清理。TestBatcherIsolation 用虚拟时钟检查收集、取消和关闭。TestLlamaBatch 用 Qwen2.5 比较长短输入与独立 context 的输出，并在取消后重新使用槽位。合批次数不能证明吞吐提升，仍需测不同并发下的首 token 延迟、吞吐和实卡峰值。
+[llama 执行器](../internal/backend/llamacpp/batch.go) 为普通请求预建一个共享 context，按 Parallel 份上下文估值记账，逐序列校验容量。n_batch 与 n_ubatch 等于每步预算。按提交顺序提取每路末行并复制到请求自己的缓冲。取消时等待已提交的步骤完成，清除该序列后再归还序列号。底层合批或清理失败时隔离整个共享 context，后续普通请求报错，须关闭并重新打开模型。显式会话不使用这个 context。
+
+capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成功的 Decode 次数，combined 统计其中包含多个序列的次数，不计单独清理。tokens 是已解码的 token 总数，deferred 是因预算切分或推迟预填充的步数，aborted 是在步边界被丢弃的已取消提交数，step_tokens 是每步预算。TestBatcherIsolation 用虚拟时钟检查收集、取消和关闭。TestLlamaBatch 和 TestLlamaBatchCancelPrefill 用 Qwen2.5 在解码和预填充阶段取消一条请求，核对另一条的贪心输出与单独运行一致，并重新使用槽位。CPU 混合长短请求的测量见 [HISTORY](../HISTORY.md#2026-12-14--批处理步预算优先级与逐序列取消)，GPU 收益与实卡峰值待测。
 
 ## 显存预留
 
@@ -63,6 +65,24 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 **影响**　显式会话保留独立上下文。调度需要处理序列取消、慢回调和容量限制，批处理收益取决于负载。
 
 **验证**　混合长短请求，取消其中一条，核对其他序列输出及槽位回收。单请求串行评测不能用来验证批吞吐。
+
+## 批内优先级与取消
+
+按每步 token 预算组批，按请求优先级排队和分配预算，在步边界取消单条序列。
+
+**背景**　原实现每路每步最多 256 个预填充 token，长输入的每一块都与其他序列的生成合在同一次 Decode 中，单步耗时随路数增长。准入队列按到达顺序服务，无法让交互请求先执行。已提交的序列取消后仍要等自己的整段输入按块提交完，调用方每块检查一次。
+
+**方案**　一是保持每路固定块长，只在准入层加优先级，组批时无法区分请求，长输入仍拖慢每一步。二是先完成全部预填充再解码，会让短请求等待长输入，与按步组批的目标相反。三是由调度器持有每路未解码的输入，按每步总预算切块：生成 token 优先，预填充按严格优先级分配，同级按最大最小公平切分。选择方案三，准入同样按优先级排队。
+
+**决策**
+- [ChatOptions.Priority](../internal/contracts/chat.go) 默认 0，值越大越先执行，由 endpoint.run 写入请求 context。独立 HTTP 服务不接受该字段，只有可信的 Go 调用方和 TB 能设置。
+- [准入](../internal/scheduler/admission.go) 按优先级再按到达顺序服务等待者，释放的槽位直接交给队首，新到达的请求不能插队。队列满时，新请求的优先级高于队尾，则挤出队尾中最晚到达的最低优先级请求，被挤出者收到 ErrBusy（HTTP 429）；否则拒绝新请求。Status.admission 统计 rejected、displaced、timed_out。
+- 调度器每步先放清理和生成 token，预算至少等于并行路数，生成不会被预填充饿死。同级预填充较短的先取完，其余平分剩余预算。不同优先级之间是严格优先，持续的高优先级输入会推迟低优先级预填充，但路数不超过 4，每路的输入有限。
+- 每步开始前检查各提交的 context。已取消的提交直接返回，序列在 Release 时清除，其他序列的 KV 和位置不受影响。
+
+**代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。GoInfer CPU 批解码由上游控制，只有准入优先级生效。取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。准入没有老化机制，持续的高优先级请求会让低优先级请求超时或被挤出，调用方须限制可以提高优先级的来源。
+
+**验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 检查高优先级短请求在长预填充期间一步内得到首个 logits，TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、步边界丢弃和槽位复用。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
 
 ## 多卡分层的取舍
 

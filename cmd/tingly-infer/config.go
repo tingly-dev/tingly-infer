@@ -39,6 +39,7 @@ type configFile struct {
 			Queue        *int           `yaml:"queue"`
 			QueueTimeout *time.Duration `yaml:"queueTimeout"`
 			Batch        *bool          `yaml:"batch"`
+			BatchTokens  *int           `yaml:"batchTokens"`
 			Sessions     *int           `yaml:"sessions"`
 			SessionTTL   *time.Duration `yaml:"sessionTTL"`
 			GPULayers    *int           `yaml:"gpuLayers"`
@@ -162,6 +163,7 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "queue", r.Queue)
 	setDefault(values, "queue-timeout", r.QueueTimeout)
 	setDefault(values, "batch", r.Batch)
+	setDefault(values, "batch-tokens", r.BatchTokens)
 	setDefault(values, "sessions", r.Sessions)
 	setDefault(values, "session-ttl", r.SessionTTL)
 	setDefault(values, "gpu-layers", r.GPULayers)

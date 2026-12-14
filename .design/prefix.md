@@ -2,11 +2,11 @@
 
 ```mermaid
 flowchart LR
-  A[调用方决定 Scope 与可选 SessionID] --> B[Runtime.Chat]
+  A[调用方决定 Scope、Identity 与可选 SessionID] --> B[Runtime.Chat]
   B --> C[渲染模板并编码完整历史]
   C --> D{启用且有范围和足够 token}
   D -->|否| E[普通解码]
-  D -->|是| F[同模型同范围内挑选空闲 KV]
+  D -->|是| F[同模型、同范围、同一终端身份内挑选空闲 KV]
   F -->|全部占用| E
   F -->|命中或分配新槽| G[后端核对前缀并计算剩余输入]
   G --> H[成功保留，取消或错误丢弃]
@@ -25,15 +25,28 @@ defer r.Close()
 opt := infer.ChatOptions{
     MaxTokens: 64,
     Prefix: infer.PrefixKey{Scope: trustedScope, SessionID: optionalSessionID},
+    // 可选：TB 鉴权后得到的终端用户，见下文“终端身份”
+    Identity: infer.Identity{Tenant: tenant, User: user, Session: conversation},
 }
 result, err := r.Chat(ctx, fullHistory, opt, nil)
 if err != nil { return err }
 fmt.Println(result.CachedTokens)
 ```
 
-- Scope 是共享边界。不同范围永不匹配。空白范围跳过查询和写入。同一范围允许跨会话复用。要严格隔离会话，调用方应为每个会话提供独立 Scope。请勿将提供商名称或所有人共用的 API key 当作用户边界。
+- Scope 与 Identity 共同构成共享边界。不同范围或不同身份永不匹配。两者都为空白时跳过查询和写入。同一范围允许跨会话复用。要严格隔离会话，调用方应为每个会话提供独立 Scope。请勿将提供商名称或所有人共用的 API key 当作用户边界。
 - SessionID 是可选提示。相同 ID 也要逐 token 核验，缺省时直接查找最长前缀。缓存池只持有两个标识的 SHA-256 摘要，KV 和 token 仍属于敏感数据。
-- 不填 ChatOptions.Prefix 可逐请求跳过。Runtime.ForgetPrefixes(scope) 删除已空闲条目，已租用条目归还时销毁。它不阻止未来请求重新创建缓存。原有 ChatSession 和 HTTP 显式会话优先，拥有独立池和原来的失效语义。
+- 不填 ChatOptions.Prefix 和 Identity 可逐请求跳过。Runtime.ForgetPrefixes(scope) 删除该范围下所有身份的已空闲条目，已租用条目归还时销毁。它不阻止未来请求重新创建缓存。原有 ChatSession 和 HTTP 显式会话优先，拥有独立池和原来的失效语义。
+
+## 终端身份
+
+ChatOptions.Identity 是宿主填写的可信终端身份，包含 Tenant、User 和 Session 三级，字段带 `json:"-"`，HTTP 请求体无法设置。Infer 只把三个字段按长度前缀编码后取 SHA-256，不保存原文。
+
+- 前缀池的匹配键为 (Scope, Tenant, User, Session)。同一提供商凭据（同一 Scope）下不同用户即使提示完全相同也各自建槽，同一用户同一会话继续复用。
+- 显式会话句柄的所有者为 (owner 命名空间, Tenant, User, Session)。其他用户持有句柄也只得到 ErrStale，与句柄不存在无法区分。
+- Session 为空表示该用户可跨对话复用前缀。需要严格按对话隔离时填写 Session。PrefixKey.SessionID 仍只是同长度时的亲和提示。
+- 只填 Identity、不填 Scope 也会启用前缀复用，以身份为边界。
+- 三个字段都为空白时视为未提供，行为与引入身份之前完全相同：前缀按 Scope 共享，显式会话按 owner 共享。
+- Runtime.ForgetIdentity(id) 与 Manager.ForgetIdentity(id) 按层级撤销：只填 Tenant 撤销整个租户，填到 User 撤销该用户，填到 Session 撤销单个对话。覆盖显式会话与前缀条目，在用条目归还时销毁。全空返回 ErrIdentity。删除单个身份绑定句柄用 ForgetSessionAs(owner, key, id)，ForgetSession 只删除无身份句柄。
 
 ## 执行与限制
 
@@ -51,11 +64,25 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 
 **背景**　相同会话可能编辑历史，不同用户也可能发送相同开头。仅依赖会话号会产生错误命中或跨用户共享。
 
-**决策**　调用方提供可信 Scope 和可选 SessionID。Infer 在实例与范围内租用空闲槽，按完整历史重新编码并核对实际前缀。llama.cpp 至少重算最后一个输入位置，以刷新 logits。
+**决策**　调用方提供可信 Scope 和可选 SessionID。Infer 在实例与范围内租用空闲槽，按完整历史重新编码并核对实际前缀。llama.cpp 至少重算最后一个输入位置，以刷新 logits。终端用户维度由[终端会话映射](#终端会话映射)补充。
 
 **影响**　命中量按跳过的位置统计。没有可用槽时可继续普通解码，错误或取消时丢弃相关状态。空闲 KV 占用内存，需限制数量和寿命。
 
 **验证**　覆盖不同范围、改写、缩短、取消和重复请求。运行 TestLlamaReuse 比较冷、热输出及实际命中量。
+
+## 终端会话映射
+
+按可信终端身份划分 KV，同一提供商下的不同终端用户不能共享句柄或前缀。
+
+**背景**　TB 通常以一个提供商凭据调用 Infer。原有边界只有 Scope（原生）或 Authorization（worker），同一凭据下的所有终端用户共享前缀池，显式句柄泄露后也能被同凭据的其他用户使用。把用户拼进 Scope 依赖每个调用方自行约定格式，worker 也没有可信通道传递用户。
+
+**方案**　(1) 要求调用方把用户拼进 Scope：零改动，但约定分散，显式会话和 worker 无法覆盖。(2) 从消息、Anthropic metadata 或会话头推断：客户端可伪造，违背“Infer 不推断范围”的原则。(3) 新增结构化 Identity，只能由宿主代码或通过 worker 凭据校验的网关设置，同时作用于前缀池与显式会话。
+
+**决策**　采用 (3)。Identity 放在 ChatOptions，Runtime.Chat、ChatSession、Manager.Chat 共用。前缀池和显式会话的匹配键都包含身份摘要，另保存租户、用户、会话三级摘要以支持层级撤销。worker 默认拒绝身份头（400），只有以 `-trust-identity` 启动且请求先通过 TINGLY_INFER_API_KEY 校验时，才把 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`、`X-Tingly-Infer-User-Session` 移入请求上下文，见[协议与身份](gateway-usage.md#终端身份)。
+
+**代价**　同一凭据下的用户不再共享系统提示前缀，命中率下降，前缀槽占用随活跃用户数增长，仍受 PrefixSlots 与 LRU 限制。每个条目多保存四个摘要。身份字段的语义和稳定性由宿主负责，换了 User 值即视为新用户。worker 的信任以持有 API key 为前提，持有者可以声明任意身份。
+
+**验证**　[池测试](../internal/cache/identity_test.go)覆盖同 Scope 不同用户、会话级隔离、字段边界、无身份兼容和层级撤销。[运行时测试](../internal/runtime/identity_test.go)用真实的端点租用路径证明：同一提供商 Scope、相同提示，两个用户冷请求均无命中、各自重复请求命中；他人句柄返回 ErrStale；worker 未信任时拒绝身份头，缺凭据返回 401，请求体字段无法注入。运行 `CGO_ENABLED=0 go test -count=1 -run Identity ./internal/cache ./internal/runtime`。
 
 ## 分层 KV 卸载
 
@@ -73,7 +100,7 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 
 **选择**　[cache.Tier](../internal/cache/offload.go) 由每个模型的前缀池和显式会话池共享。只有容量淘汰和压力回收（`dropOldestIdleLocked`）会写入分层。TTL 过期、ForgetPrefixes、Forget 和取消仍直接销毁，并同步删除已卸载副本。条目保留原有空闲期限，卸载不会延长会话寿命。
 
-- 键与池相同：`owner` 摘要（现为 Scope 或会话凭据的 SHA-256，引入终端用户 Identity 后沿用同一 owner）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。
+- 键与池相同：`owner` 摘要（前缀为 Scope 加[终端身份](#终端会话映射)，显式会话为凭据加身份）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。分层同时保存 Scope 摘要和三级身份摘要，ForgetPrefixes 与 ForgetIdentity 一并删除已卸载副本。
 - 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。恢复失败时若原空闲槽仍在则改用它，否则冷算。同一 owner 中被更长序列覆盖的条目直接删除。
 - llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（yzma `StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
 - GoInfer 使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
@@ -92,4 +119,4 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 **代价**　淘汰时在池锁内同步拷贝序列状态，磁盘层还在锁内写文件，大 KV 会延长同模型其他请求取槽的等待。主机层占进程 RAM，不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 
-**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。

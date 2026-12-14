@@ -21,31 +21,31 @@ func TestPrefixSelection(t *testing.T) {
 		a, b := PrefixKey{"owner", "a"}, PrefixKey{"owner", "b"}
 		ids := []int{1, 2, 3, 4}
 		for _, key := range []PrefixKey{{}, {" ", "a"}} {
-			if _, s := pool.TakePrefix(key, ids); s != nil {
+			if _, s := pool.TakePrefix(key, Identity{}, ids); s != nil {
 				t.Fatal("unscoped cache")
 			}
 		}
-		if _, s := pool.TakePrefix(a, ids[:2]); s != nil {
+		if _, s := pool.TakePrefix(a, Identity{}, ids[:2]); s != nil {
 			t.Fatal("too short")
 		}
-		ka, sa := pool.TakePrefix(a, ids)
-		kb, sb := pool.TakePrefix(b, ids)
-		if _, s := pool.TakePrefix(a, ids); s != nil {
+		ka, sa := pool.TakePrefix(a, Identity{}, ids)
+		kb, sb := pool.TakePrefix(b, Identity{}, ids)
+		if _, s := pool.TakePrefix(a, Identity{}, ids); s != nil {
 			t.Fatal("all busy")
 		}
 		sa.(*fakeKV).tokens = append(sa.(*fakeKV).tokens, 1, 2, 9)
 		sb.(*fakeKV).tokens = append(sb.(*fakeKV).tokens, 1, 2, 3)
 		pool.Finish(ka, true, 0, 0)
 		pool.Finish(kb, true, 0, 0)
-		k, s := pool.TakePrefix(a, ids)
+		k, s := pool.TakePrefix(a, Identity{}, ids)
 		if s != sb {
 			t.Fatal("session affinity overrode a longer match")
 		}
 		pool.Finish(k, true, 0, 0)
 		// Re-establish b's affinity, then tie on the first two positions.
-		k, _ = pool.TakePrefix(b, ids)
+		k, _ = pool.TakePrefix(b, Identity{}, ids)
 		pool.Finish(k, true, 0, 0)
-		k, s = pool.TakePrefix(a, ids[:3])
+		k, s = pool.TakePrefix(a, Identity{}, ids[:3])
 		if s != sa {
 			t.Fatal("lost session tie-break")
 		}
@@ -54,7 +54,7 @@ func TestPrefixSelection(t *testing.T) {
 		if pool.PrefixStats().Entries != 0 {
 			t.Fatal("in-flight invalidation failed")
 		}
-		k, _ = pool.TakePrefix(a, ids)
+		k, _ = pool.TakePrefix(a, Identity{}, ids)
 		pool.Finish(k, true, 0, 0)
 		time.Sleep(time.Minute + time.Second)
 		if pool.PrefixStats().Entries != 0 {
@@ -69,7 +69,7 @@ func TestPrefixWrites(t *testing.T) {
 		want          int
 	}{{true, false, 2}, {false, false, 0}, {true, true, 0}} {
 		p := New(1, 0, 0, func() State { return &fakeKV{} })
-		k, s := p.TakePrefix(PrefixKey{Scope: "a"}, []int{1, 2, 3})
+		k, s := p.TakePrefix(PrefixKey{Scope: "a"}, Identity{}, []int{1, 2, 3})
 		kv := s.(*fakeKV)
 		kv.tokens = append(kv.tokens, 1, 2, 3, 4, 5)
 		p.entries[k].discard = tc.discard
@@ -84,7 +84,7 @@ func TestPrefixWrites(t *testing.T) {
 func TestPressureReclaimsIdleOnly(t *testing.T) {
 	p := New(2, 2, time.Minute, func() State { return &fakeKV{} })
 	defer p.Close()
-	k, _ := p.TakePrefix(PrefixKey{Scope: "a"}, []int{1, 2, 3})
+	k, _ := p.TakePrefix(PrefixKey{Scope: "a"}, Identity{}, []int{1, 2, 3})
 	if p.ReclaimIdlePrefix() {
 		t.Fatal("reclaimed active prefix")
 	}
@@ -94,7 +94,7 @@ func TestPressureReclaimsIdleOnly(t *testing.T) {
 	}
 	s := New(1, 0, time.Minute, func() State { return &fakeKV{} })
 	defer s.Close()
-	id, _, err := s.Take("new", "owner")
+	id, _, err := s.Take("new", "owner", Identity{})
 	if err != nil {
 		t.Fatal(err)
 	}

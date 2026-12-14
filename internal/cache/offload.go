@@ -71,6 +71,9 @@ type Tier struct {
 
 type offloaded struct {
 	owner, hint [32]byte
+	scope       [32]byte    // prefix scope, for ForgetPrefixes
+	ident       [3][32]byte // identity path, for ForgetIdentity
+	bound       bool
 	handle      string // explicit session key, empty for prefix entries
 	tokens      []int
 	data        []byte // nil while on disk
@@ -180,7 +183,7 @@ func (t *Tier) put(e *cacheEntry, handle string, expires time.Time) {
 			el = next
 		}
 	}
-	r := &offloaded{owner: e.owner, hint: e.hint, handle: handle, tokens: tokens, data: data, size: int64(len(data)),
+	r := &offloaded{owner: e.owner, hint: e.hint, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle, tokens: tokens, data: data, size: int64(len(data)),
 		sum: sha256.Sum256(data), fingerprint: t.cfg.Fingerprint, expires: expires}
 	r.elem = t.lru.PushFront(r)
 	t.stats.Offloads++
@@ -362,8 +365,13 @@ func (t *Tier) restore(r *offloaded, s State) error {
 	return nil
 }
 
-// forget drops prefix entries of owner, or the session entry key when set.
+// forget drops the offloaded explicit session key of owner.
 func (t *Tier) forget(owner [32]byte, key string) bool {
+	return t.forgetIf(func(r *offloaded) bool { return r.handle == key && r.owner == owner })
+}
+
+// forgetIf drops every entry selected by match and reports whether any was.
+func (t *Tier) forgetIf(match func(*offloaded) bool) bool {
 	if t == nil {
 		return false
 	}
@@ -372,7 +380,7 @@ func (t *Tier) forget(owner [32]byte, key string) bool {
 	found := false
 	for el := t.lru.Front(); el != nil; {
 		next := el.Next()
-		if r := el.Value.(*offloaded); r.owner == owner && r.handle == key {
+		if r := el.Value.(*offloaded); match(r) {
 			t.removeLocked(r)
 			found = true
 		}
