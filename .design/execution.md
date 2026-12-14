@@ -73,7 +73,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 | 输入编码 | tokenizer.ggml.pre 只有 GoInfer 内置名单中的名字可用，例如 llama-bpe、qwen2、qwen35、inkling2 | smollm 不在名单中，GoInfer 回退到 cl100k 切分并通过 PreTokenizerDecline 报告，与 llama.cpp 和 HF 的 token 不一致。HF 的 Sequence[Digits, ByteLevel{use_regex}] 写法在 JSON 路径下得到 shapeUnknown，静默按 cl100k 切分且不报告。两者都需上游补充预分词规则 |
 | 模板与适配 | Qwen 系列和 Inkling 由适配器开放 Go 编码 | 真实 Llama 3 GGUF 内嵌 Jinja，走通用模板分支，该分支只对 Qwen 开放 Go 编码。开放给其他架构需要逐族验证 |
 
-在 Infer 内用 tokenizer.json 重述 smollm 的切分可以绕过名单限制，但这属于逐个预分词族的补丁，同类 llama.cpp 预分词还有十余种，未合入。Qwen2.5 Q4_K_M 只是固定摘要沿用了旧的 llama 限制，GoInfer 已能执行。是否解除需单独决定，本次未改。
+在 Infer 内用 tokenizer.json 重述 smollm 的切分可以绕过名单限制，但这属于逐个预分词族的补丁，llama.cpp 还有多种预分词需要同样处理，因此未合入。Qwen2.5 Q4_K_M 只是固定摘要沿用了旧的 llama 限制，GoInfer 已能执行。是否解除需单独决定，本次未改。
 
 **决策**　通用路径由 llama.cpp 承担，经 yzma 动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码。确认与架构无关且有测试的小修复可以合入，例如上游预分词缺陷的修正。新模型默认交给 llama.cpp，GoInfer 上游补齐后按[适配规则](models.md#适配规则)开放。
 
