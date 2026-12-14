@@ -32,7 +32,7 @@ type ChatOptions struct {
 	Seed              int64
 	// Priority orders admission and llama batch steps; higher runs first and
 	// zero is normal. Only trusted callers should set it: the HTTP server
-	// never reads it from request bodies.
+	// rejects it in request bodies.
 	Priority int `json:"-"`
 }
 
