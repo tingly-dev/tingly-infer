@@ -5,7 +5,7 @@ TB 保留现有 SQLite 驱动和 CGO 构建。Infer 使用 yzma v1.35.0 动态�
 
 ## 动态库安装
 
-在 infer 目录执行。每次选择同一 TARGET，默认跟随本机，macOS 使用 Metal，Windows 和 Linux 使用 CPU。
+在 Infer 仓库根目录执行。每次选择同一 TARGET，默认跟随本机，macOS 使用 Metal，Windows 和 Linux 使用 CPU。
 
 ```sh
 task llama:fetch
@@ -22,9 +22,9 @@ task start MODEL=.local/qwen.gguf
 
 例如在 Windows AMD 主机分别运行 `task llama:fetch TARGET=win:amd`、`task llama:check TARGET=win:amd`、`task start TARGET=win:amd`。fetch 可跨平台下载，CPU_ARCH 可指定 amd64 或 arm64。check 和 start 只运行本机配置。驱动由系统提供。CUDA 首次下载数百 MiB，解压时还需同时容纳压缩包和动态库。
 
-默认路径为 `infer/lib/b13171/<系统>-<架构>-<配置>/`。重复 fetch 校验并复用现有目录。校验失败时先将旧目录移出 lib，再重新 fetch。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
+默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。重复 fetch 校验并复用现有目录。校验失败时先将旧目录移出 lib，再重新 fetch。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
 
-直接运行 CLI 时可从 infer 目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `infer/lib/b13171/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
+直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13171/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
 
 ## M7 新增权重
 
@@ -35,7 +35,7 @@ task start MODEL=.local/qwen.gguf
 | inkling-2-mini-iq2-xxs | [Inkling 2 Mini 准备说明](README.md) | 512 token 窗口、单并发，验证单个强制工具调用。自动工具选择未验收 |
 
 继续支持原有 Qwen2.5、Qwen3、Qwen3.5 三个 Q8_0 权重。前两项新增权重只在 llama 后端识别。
-在 infer 目录设置 YZMA_LIB、TINGLY_SMOL、TINGLY_QWEN_Q4 和 TINGLY_INKLING 为对应目录或文件的绝对路径后复验，未配置权重的用例会跳过。
+在 Infer 仓库根目录设置 YZMA_LIB、TINGLY_SMOL、TINGLY_QWEN_Q4 和 TINGLY_INKLING 为对应目录或文件的绝对路径后复验，未配置权重的用例会跳过。
 
 ```sh
 CGO_ENABLED=0 go test -timeout 15m -count=1 -v -run '^TestLlama(Smol|Tools|InklingTool)$' .
@@ -48,7 +48,7 @@ GPU 能力取决于加载的 GGML 动态库与本机驱动。CPU 发行包不包
 yzma 会从该目录加载原生插件，禁止使用用户上传路径。进程启动后切换库需要重启。
 无需 GoInfer 的 cuda 或 metal 构建标签。
 
-在 infer 目录执行。示例中的 CUDA0 必须替换成实际枚举到的设备名。
+在 Infer 仓库根目录执行。示例中的 CUDA0 必须替换成实际枚举到的设备名。
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
@@ -101,7 +101,7 @@ CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x .
 llama.cpp 通过 yzma 加载支持 Metal 的 macOS arm64 库。将 YZMA_LIB 指向可信的 b13171 发行包内包含 libllama.dylib 的目录，保留配套 GGML 动态库与 Metal 资源。
 GoInfer 的 -tags metal 和 -backend metal 仅用于 GoInfer。下面的 llama.cpp 路径不需要它们。
 
-在 Mac 上设置好 YZMA_LIB 和 TINGLY_QWEN，进入 infer 目录执行以下命令。
+在 Mac 上设置好 YZMA_LIB 和 TINGLY_QWEN，进入 Infer 仓库根目录执行以下命令。
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer

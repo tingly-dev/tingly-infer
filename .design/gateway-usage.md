@@ -16,9 +16,9 @@ flowchart LR
 
 ## 身份与隔离
 
-[TB 鉴权](../../internal/middleware/auth.go) 成功后在请求上下文中传递带类别的身份摘要。全局模型密钥对应一个本地范围，验证过的企业上下文再区分用户，团队共享密钥按团队、用户和令牌 ID 区分。缺失必要身份时绕过缓存。共用本地密钥的多个客户端能复用共同前缀，彼此不信任时应关闭复用或分开部署。
+[TB 鉴权](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/middleware/auth.go) 成功后在请求上下文中传递带类别的身份摘要。全局模型密钥对应一个本地范围，验证过的企业上下文再区分用户，团队共享密钥按团队、用户和令牌 ID 区分。缺失必要身份时绕过缓存。共用本地密钥的多个客户端能复用共同前缀，彼此不信任时应关闭复用或分开部署。
 
-[原生客户端](../../internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md)，不解析协议。此阶段没有实现 Anthropic cache_control 断点或按块 TTL。
+[原生客户端](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md)，不解析协议。此阶段没有实现 Anthropic cache_control 断点或按块 TTL。
 
 ## 统计口径
 

@@ -29,9 +29,10 @@ flowchart LR
 
 ### 一键启动
 
-在 infer 目录执行，需要 Go 1.27、Task v3 和 TB 的 CGO 编译环境。
+先准备同级的 Tingly Box 实验分支。已有检出可用 `task tb:start TB_DIR=/path/to/tingly-box`。在 Infer 仓库根目录执行，需要 Go 1.27、Task v3 和 TB 的 CGO 编译环境。
 
 ```sh
+git clone -b experiment/tingly-infer https://github.com/tingly-dev/tingly-box.git ../tingly-box  # 已有可跳过
 task example:qwen:fetch   # 已有 .local/qwen.gguf 可跳过
 task llama:fetch          # 已安装当前平台的库可跳过
 task tb:start
@@ -60,18 +61,16 @@ macOS 默认 Metal，Linux 和 Windows 默认 CPU。用与 llama:fetch 相同的
 Infer 在 Linux amd64 下可用 CGO_ENABLED=0 编译和运行两种 CPU 后端。
 llama.cpp 仍需要配套原生动态库。TB 沿用 Taskfile.yml 的 CGO_ENABLED=1 和
 mattn/go-sqlite3。关闭 CGO 会选中该驱动的 static_mock.go，打开数据库直接失败。
-原生构建使用根目录 native.work 和 Go 1.27，普通 TB 保留原 go.work 与构建流程。
-在仓库根目录运行下列命令，先按 [README](README.md) 准备权重和经过校验的动态库。
+[跨仓库构建](.design/migration.md) 使用临时工作区。手工注册时从本仓库根目录执行，先按 [README](README.md) 准备权重和动态库。
 
 ```sh
-(cd infer && CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer)
-GOWORK="$PWD/native.work" CGO_ENABLED=1 go build -tags infer -o ./box-native ./cli/tingly-box
-export TINGLY_INFER_MODEL="$PWD/infer/.local/qwen.gguf"
+task tb:build
+export TINGLY_INFER_MODEL="$PWD/.local/qwen.gguf"
 # 下面以 Linux amd64 CPU 为例。使用 GoInfer CPU 时 unset TINGLY_INFER_LIB
-export TINGLY_INFER_LIB="$PWD/infer/lib/b13171/linux-amd64-cpu"
+export TINGLY_INFER_LIB="$PWD/lib/b13171/linux-amd64-cpu"
 cfg="$(mktemp -d)"
-./box-native --config-dir "$cfg" infer connect --native --model qwen2.5-0.5b-instruct --alias local-chat
-./box-native --config-dir "$cfg" start --no-daemon --browser=false --port 18477 --host 127.0.0.1
+./.local/bin/tingly-box --config-dir "$cfg" infer connect --native --model qwen2.5-0.5b-instruct --alias local-chat
+./.local/bin/tingly-box --config-dir "$cfg" start --no-daemon --browser=false --port 18477 --host 127.0.0.1
 ```
 
 注册先做一次真实生成，然后写入 infer://local 提供商和两条场景规则，冲突时拒绝覆盖。
@@ -92,6 +91,5 @@ cfg="$(mktemp -d)"
 然后运行下列命令。对两种后端分别执行，覆盖 OpenAI 与 Anthropic 的流式和非流式工具调用及结果回传。
 
 ```sh
-GOWORK="$PWD/native.work" CGO_ENABLED=1 go test -tags infer -run 'Test(NativeStream|ConnectLocalInference|RegisterNativeInference)' ./internal/client ./internal/usecase
-(cd infer && TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .)
+(TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .)
 ```

@@ -4,13 +4,13 @@
 
 | 调用路径 | 数据如何到达引擎 | 谁生成最终协议 |
 |---|---|---|
-| TB 原生 | [客户端池](../../internal/client/pool.go) 识别 infer://local，[nativeClient](../../internal/client/native.go) 规范化 SDK 请求，直接调用 Backend.Chat | TB 现有的 OpenAI 和 Anthropic 处理器 |
+| TB 原生 | [客户端池](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/pool.go) 识别 infer://local，[nativeClient](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 规范化 SDK 请求，直接调用 Backend.Chat | TB 现有的 OpenAI 和 Anthropic 处理器 |
 | 独立 worker | [HTTP](../http.go) 接收 OpenAI Chat 子集，通过同一模型端点调用生成逻辑 | 独立服务输出 OpenAI JSON 或 SSE，经 TB 时由 TB 做客户端协议适配 |
 | Go 应用 | 传入完整 []Message、ChatOptions 和回调 | 调用者自行消费 Result |
 
 原生提供商保留 OpenAI SDK 数据类型以复用现有网关。输入在内存中通过 JSON 规范化 SDK union 和额外字段，限制 32 KiB。非流式工具结果恢复 SDK union 的原始字段，流式文本与工具调用经类型化迭代器送给 TB。Anthropic 仍经过 TB 内部协议映射。原生路径无需监听 worker 端口。
 
-[注册](../../internal/usecase/infer.go) 先校验模型 ID 和真实单 token 生成，再创建或复用提供商与规则。原生模式预检两种场景的别名冲突，创建失败尝试回滚本次新增项。独立模式默认只建 OpenAI 规则，接入 Anthropic 须另配规则。[服务启动和退出](../../internal/server/server_lifecycle.go) 管理原生实例。模型路径和动态库目录来自服务运行环境，单个请求不能指定本地文件。
+[注册](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/usecase/infer.go) 先校验模型 ID 和真实单 token 生成，再创建或复用提供商与规则。原生模式预检两种场景的别名冲突，创建失败尝试回滚本次新增项。独立模式默认只建 OpenAI 规则，接入 Anthropic 须另配规则。[服务启动和退出](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/server/server_lifecycle.go) 管理原生实例。模型路径和动态库目录来自服务运行环境，单个请求不能指定本地文件。
 
 ## 从历史到输出
 

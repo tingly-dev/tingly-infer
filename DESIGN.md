@@ -1,6 +1,6 @@
 # Tingly Infer 设计文档
 
-设计文档集中在 [infer/.design](.design/README.md)。
+设计文档集中在 [.design](.design/README.md)。
 
 - [控制面与能力契约](.design/control.md)
 - [模型生命周期、调度与 KV 会话](.design/lifecycle.md)

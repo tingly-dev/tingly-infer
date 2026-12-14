@@ -1,6 +1,6 @@
 # Qwen2.5 本地示例
 
-在 infer 目录执行，需要 Go 1.27 和 Task v3。首次运行可下载官方 Qwen2.5-0.5B-Instruct Q8_0，约 645 MiB。已有文件可跳过下载。
+在 Infer 仓库根目录执行，需要 Go 1.27 和 Task v3。首次运行可下载官方 Qwen2.5-0.5B-Instruct Q8_0，约 645 MiB。已有文件可跳过下载。
 
 ```sh
 task example:qwen:fetch

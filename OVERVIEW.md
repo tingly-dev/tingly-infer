@@ -28,11 +28,11 @@
 
 | 责任方 | 能力与边界 | 实现入口 |
 | --- | --- | --- |
-| Tingly Box | 模型令牌、场景规则、别名、提供商凭证、协议转换和用量统计 | [注册逻辑](../internal/usecase/infer.go) · [协议转换](../internal/protocol/stream/) |
+| Tingly Box | 模型令牌、场景规则、别名、提供商凭证、协议转换和用量统计 | [注册逻辑](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/usecase/infer.go) · [协议转换](https://github.com/tingly-dev/tingly-box/tree/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/protocol/stream/) |
 | Infer 模型管理 | 以 SHA-256 识别支持的 GGUF，支持单文件或目录。Unix 目录模式接收 SIGHUP，新增权重加载成功后才切换，旧请求结束后释放移除的模型 | [目录管理](directory.go) · [权重清单](catalog.go) |
 | Infer 服务层 | 请求校验、限流、取消、超时、显式会话、工具历史和流式响应 | [HTTP](http.go) · [调度](schedule.go) · [会话](sessions.go) · [工具解析](tools.go) · [SSE](stream.go) |
 | GoInfer v0.27.0 与 aikit v2.2.1 | 对话模板、分词、语法约束、KV 状态、量化算子与自回归解码。Infer 通过 Go 包直接调用，默认 CPU 构建无需 CGO 或外部模型服务 | [依赖版本](go.mod) · [生成循环](cpu.go) · [设备检查](backend.go) |
-| 独立实验路径 | TinyStories 用于排查逐层数值。显式使用 gguf 标签和 -lib 时，yzma 调用 llama.cpp 做对照。两者仅提供简化的单轮接口 | [参考模型](transformer.go) · [原生对照](qwen.go) |
+| 独立实验路径 | TinyStories 用于排查逐层数值。显式使用 gguf 标签和 -lib 时，yzma 调用 llama.cpp 做对照。两者仅提供简化的单轮接口 | [参考模型](transformer.go) · [原生对照](https://github.com/tingly-dev/tingly-infer/blob/d26f651704da6e674626f07ba6a0add5b9adccab/qwen.go) |
 
 ## 现阶段如何选型
 

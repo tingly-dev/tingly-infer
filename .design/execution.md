@@ -21,7 +21,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 
 ## 构建和验收
 
-Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需本机动态库。TB 沿用原 SQLite 驱动与 CGO，原生接入使用根目录 [native.work](../../native.work) 和 infer 标签。
+Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需本机动态库。TB 沿用原 SQLite 驱动与 CGO，原生接入使用根目录 [native.work](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/native.work) 和 infer 标签。
 [GPU 测试及基准](../llama_gpu_test.go) 包含设备选择、缺失拒绝、可选真机生成和 CPU/GPU 基准。Linux CPU 已验证。darwin/arm64 交叉编译与设备参数检查不能证明 Metal 加速。CUDA、Metal、Vulkan、ROCm 的实际性能和覆盖均需目标机器验证。
 
 ## Task 平台构建

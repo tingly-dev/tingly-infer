@@ -1,7 +1,7 @@
 # tingly-infer
 
-Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，进入 infer 目录后使用自己的 go.work。
-根项目保留原有工具链。架构和验收计划见 [模块设计索引](.design/README.md)，提交索引和实验结果见 [HISTORY.md](HISTORY.md)。
+Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，模块路径为 `github.com/tingly-dev/tingly-infer`。
+[迁移说明](.design/migration.md) · [提交对照](.design/commits.md)。架构和验收计划见 [模块设计索引](.design/README.md)，提交索引和实验结果见 [HISTORY.md](HISTORY.md)。
 
 [M7 llama.cpp GPU 与模型清单](LLAMA.md) · [M6 原生直连 · 构建、注册、双协议验收](NATIVE.md) · [架构导读 · TB 如何调用本地模型、解析工具和回传结果](OVERVIEW.md)
 
@@ -11,7 +11,7 @@ Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，进入 in
 
 [通过 TB 同时提供 OpenAI 和 Anthropic](NATIVE.md#一键启动) · [缓存用量口径](.design/gateway-usage.md)
 
-进入 infer 后执行，或从仓库根目录用 `task -d infer`。需要 Go 1.27 和 Task v3（已验证 3.45.5）。
+从本仓库根目录执行。需要 Go 1.27 和 Task v3（已验证 3.45.5）。
 
 ```sh
 task --list
@@ -61,7 +61,6 @@ Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在�
 无需 llama.cpp、CGO 或外部推理服务。Linux amd64 已验证。
 
 ```sh
-cd infer
 mkdir -p .local
 cd .local
 curl -fL https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf -o qwen.gguf
@@ -97,7 +96,7 @@ max_tokens 与 max_completion_tokens 二选一，默认 64。模板、历史和�
 工具接口见下节。暂不支持图像。跨请求 KV 复用默认关闭。未知字段返回 400。
 
 Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
-传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 infer 目录执行，
+传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 Infer 仓库根目录执行，
 需设置 TINGLY_QWEN，排除权重加载，吞吐包含预填充。
 
 ```sh
@@ -168,7 +167,7 @@ Infer 提供 OpenAI Chat 报文。Box 复用已有的请求转换和 SSE 转换�
 客户端向 Box 的 `/tingly/anthropic/v1/messages` 发送 tools 和 input_schema，
 通过 tool_use / input_json_delta 读取调用，将 tool_result 放入下一条 user 消息。
 OpenAI 客户端使用 `/tingly/openai/v1/chat/completions`。两者都用 Box 模型令牌，
-不向终端客户端分发工作进程密钥。联调时在 infer 目录执行下列命令，端口为 Box 服务端口。
+不向终端客户端分发工作进程密钥。联调时在 Infer 仓库根目录执行下列命令，端口为 Box 服务端口。
 仅指定隔离的测试网关，令牌由环境变量传入。缺少权重变量时测试会跳过对应模型。
 
 ```sh
@@ -183,7 +182,6 @@ TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBrid
 文件名可更改，SHA-256 和模型 ID 在 catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
 
 ```sh
-cd infer
 mkdir -p .local
 export TINGLY_QWEN3="$PWD/.local/qwen3.gguf"
 curl -fL https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf -o "$TINGLY_QWEN3"
@@ -205,7 +203,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 
 ## Qwen3.5 文本模型
 
-使用 [Unsloth 的 Qwen3.5-0.8B Q8_0](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF) 社区量化文件，接口 ID 为 `qwen3.5-0.8b`。仅支持文字，使用与 Qwen3 相同的思考开关。以下命令在 infer 目录执行。
+使用 [Unsloth 的 Qwen3.5-0.8B Q8_0](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF) 社区量化文件，接口 ID 为 `qwen3.5-0.8b`。仅支持文字，使用与 Qwen3 相同的思考开关。以下命令在 Infer 仓库根目录执行。
 
 ```sh
 mkdir -p .local
@@ -218,7 +216,7 @@ CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN35"
 ## Inkling 2 Mini 文本实验
 
 只接受 [Unsloth 社区量化](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) 的
-UD-IQ2_XXS 单文件（8,486,237,632 字节）。在 infer 目录执行，先确认磁盘和内存余量。
+UD-IQ2_XXS 单文件（8,486,237,632 字节）。在 Infer 仓库根目录执行，先确认磁盘和内存余量。
 SHA-256 与 catalog.go 中的值一致才可加载。运行时不得原地覆盖映射文件。
 
 ```sh
@@ -240,7 +238,7 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 
 ## 量化和设备选择
 
-在 infer 目录运行。默认构建仅链接 CPU。显式选择设备，未编入后端、加载后未驻留或
+在 Infer 仓库根目录运行。默认构建仅链接 CPU。显式选择设备，未编入后端、加载后未驻留或
 设备窗口不足时拒绝启动。`-list-backends` 列出已编译的实现，设备可用性要通过实际加载确认。
 `/healthz` 的每个模型都包含 backend、resident 和 quant。resident 表示 GPU 解码器已驻留，
 CPU 返回 false。以下选项适用于 GoInfer 的单文件和目录模式。
@@ -277,16 +275,16 @@ CGO_ENABLED=0 go test -run '^TestQuantProfiles$' -bench '^BenchmarkQuant$' -benc
 
 ## 使用 Box CLI 接入
 
-在仓库根目录构建本分支的 Box，并在 infer 目录按上节构建对应设备的工作进程。
+以下命令假设同级的 ../tingly-box 已检出 experiment/tingly-infer 分支。
 下面以 CPU 为例，CUDA 或 Metal 时将两处 cpu 同时改成对应后端。
 只向受信任的本机进程提供密钥。示例使用临时配置，密钥会作为提供商凭证保存在该配置中。
 
 ```sh
 cfg=$(mktemp -d)
-go build -o "$cfg/tingly-box" ./cli/tingly-box
-(cd infer && CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer)
+go build -C ../tingly-box -o "$cfg/tingly-box" ./cli/tingly-box
+(CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer)
 export TINGLY_INFER_API_KEY="$(openssl rand -hex 32)"
-./infer/tingly-infer -model "$TINGLY_QWEN" -backend cpu -quant w4a8 -queue 2 &
+./tingly-infer -model "$TINGLY_QWEN" -backend cpu -quant w4a8 -queue 2 &
 worker=$!
 # 等待 serving 启动日志后执行
 "$cfg/tingly-box" --config-dir "$cfg" infer connect --model qwen2.5-0.5b-instruct --alias local-chat --backend cpu --quant w4a8
@@ -305,7 +303,7 @@ kill -TERM "$worker"
 
 ## 同时提供多个模型
 
-将需要的权重放入 infer/.local 目录。从 infer 目录启动独立二进制，便于向服务进程发送信号。
+将需要的权重放入 .local 目录。从 Infer 仓库根目录启动独立二进制，便于向服务进程发送信号。
 目录模式与 -model、-lib 互斥。仅加载目录顶层的 .gguf 普通文件，忽略其他扩展名。
 请使用单独的可信目录，避免在扫描和加载过程中修改文件。支持的模型如下。
 
@@ -348,12 +346,12 @@ CGO_ENABLED=0 go test -count=1 -v -run '^TestDirectoryCheckpoints$' .
 需要已在默认端口提供纯 Go Qwen2.5 模型。
 
 ```sh
-TINGLY_INFER_LIVE=1 go test -count=1 -run '^TestTinglyInferChat$' ./internal/client
+TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat$' ./internal/client
 ```
 
 ## llama.cpp 后端
 
-通过 yzma 动态加载 llama.cpp b13171，默认 CPU，支持白名单内的 Qwen、SmolLM2 和 Inkling，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 infer 目录执行。
+通过 yzma 动态加载 llama.cpp b13171，默认 CPU，支持白名单内的 Qwen、SmolLM2 和 Inkling，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
 动态库具有本机代码执行权限，仅从可信来源获取，核对哈希后在私有目录解压。
 
 ```sh
@@ -382,7 +380,6 @@ TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持
 加载时校验 SHA-256，仅接受下列配套文件。使用或分发模型前请查阅上游许可。
 
 ```sh
-cd infer
 base=https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K
 curl -fL "$base/stories260K.bin" -o stories260K.bin
 curl -fL "$base/tok512.bin" -o tok512.bin
@@ -405,7 +402,7 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions \
 
 ## 调度与容量
 
-独立 CPU 服务与目录模式都接受下列选项。示例命令在 infer 目录运行。
+独立 CPU 服务与目录模式都接受下列选项。示例命令在 Infer 仓库根目录运行。
 
 ```sh
 ./tingly-infer -model .local/qwen.gguf -parallel 2 -queue 4 -queue-timeout 10s -context 4096
@@ -426,7 +423,7 @@ curl -fsS http://127.0.0.1:18191/healthz
 可选 TINGLY_TEST_BACKEND 和 TINGLY_TEST_QUANT 检查实际加载配置。
 
 ```sh
-TINGLY_INFER_LIVE=1 go test -count=1 -run '^TestLocalInferenceGateway$' ./internal/servertest
+TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestLocalInferenceGateway$' ./internal/servertest
 ```
 
 ## 会话缓存和鉴权

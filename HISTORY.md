@@ -1,6 +1,6 @@
 # Tingly Infer 实验记录
 
-在仓库根目录用 `git show <提交号>` 查看对应实现。当前运行方式见 [README](README.md)，
+早期记录保留当时的 TB 提交号，部分早于变基。拆分时以[逐提交对照表](.design/commits.md)为准。当前运行方式见 [README](README.md)，
 技术取舍见 [DESIGN](DESIGN.md)。后续实验请追加记录，保留原有测量条件。
 
 | 日期 | 提交 | 验证范围 |
@@ -29,7 +29,7 @@ int8int8 直接加载。权重为官方 Q8_0。未随仓库分发。
 
 ### 复查命令
 
-在 infer 目录按 README 准备权重。设置 TINGLY_QWEN、TINGLY_QWEN3、
+在 Infer 仓库根目录按 README 准备权重。设置 TINGLY_QWEN、TINGLY_QWEN3、
 TINGLY_INFER_ASSETS 和 YZMA_LIB，缺少对应变量时真实模型用例会跳过。
 可选对照构建需要 README 中指定版本的原生库。竞态检测需要本机 C 工具链。
 
@@ -77,7 +77,7 @@ Linux amd64，Xeon Platinum 8573C，4 核配额，Go 1.27，CGO_ENABLED=0。
 两路并发各生成 32 tokens，独立执行 2.410 s，批解码 2.445 s。
 合并 31 步共 62 tokens，贪心输出一致。仅一次对照，当前没有收益证据，保留默认关闭。
 
-在 infer 目录按 README 设置 TINGLY_QWEN 后单独执行，避免其他推理作业干扰。
+在 Infer 仓库根目录按 README 设置 TINGLY_QWEN 后单独执行，避免其他推理作业干扰。
 
 ```sh
 TINGLY_PROFILE=1 CGO_ENABLED=0 go test -count=1 -timeout 10m -run '^TestPrefixProfile$' -v .
@@ -247,3 +247,7 @@ Infer 使用 CGO_ENABLED=0 运行 go test ./...、go vet ./... 和构建 CLI。�
 ## 2026-12-13 · M11
 
 [原生网关与缓存用量](.design/gateway-usage.md)。Linux amd64，task tb:start 加载 Qwen2.5 0.5B Q4 和托管 llama.cpp CPU 库，同配置重复启动成功。TestBoxCacheUsage 验证两个协议的普通响应和 SSE，62 个输入 token 重复请求均读 61、写 1。TestBoxToolBridge 工具与结果回传通过。Infer 单元测试、go vet、竞态检查与 TB 原生客户端、鉴权及注册相关测试通过。未做 cache_control 断点，未实测 GPU。
+
+## 2026-12-14 · 独立仓库
+
+[迁移记录](.design/migration.md) · [44 个提交对照](.design/commits.md)。Linux amd64、Go 1.27.0 下通过独立模块测试（GOWORK=off、CGO_ENABLED=0）、go vet、竞态检查与 task build。task tb:start 使用同级 TB 实验分支，go version -m 确认链接新模块。llama.cpp CPU 和 Qwen2.5 Q4 的 OpenAI、Anthropic 工具调用与缓存用量测试通过，含普通和流式响应。本轮未做 GPU 真机回归。
