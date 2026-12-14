@@ -265,3 +265,8 @@ Linux amd64、Go 1.27.0 下通过 GOWORK=off、CGO_ENABLED=0 全模块测试、g
 Linux amd64 CPU，Go 1.27，llama.cpp b13171。独立模块无 CGO 构建、单测、go vet 和开启 CGO 的竞态测试通过。七份 GGUF 识别通过。清单外 SmolLM2 135M Q4_K_M 普通与流式结果相同，重复提示命中 47 个 token。严格模式拒绝该权重，目录重命名复用实例，重复文件未替换旧快照。TB 实验分支原生直连同一权重，OpenAI Chat 和 Anthropic Messages 的普通与 SSE 缓存用量测试通过。
 
 回归覆盖 Qwen2.5 Q8_0 与 Q4_K_M、Qwen3、Qwen3.5 工具调用，SmolLM2 Q8_0 文本，Inkling 2 Mini IQ2_XXS 强制工具调用，以及目录与前缀复用。未验证 GPU 和所有通用模板组合。
+
+## 2026-12-14 · M14 / M15
+
+- `d6429d0` 增加 [Metal 自动装载](.design/metal.md)、统一内存共享预留、上下文预算和空闲前缀回收。Qwen2.5 Q8_0 真实元数据为 24 层，每 token 的 F16 KV 估值 12 KiB。Darwin arm64 无 CGO 交叉构建通过，未做 Metal 真机验收。
+- `db4e8d6` 增加[阶段采样和 JSONL 评测](.design/observability.md)。Linux amd64 CPU，512 窗口，SmolLM2 Q4_K_M 配 llama.cpp b13171，输出上限 12，两个热样本各命中 50/51。GoInfer Qwen2.5 Q8_0 输出上限 8，热样本命中 49/50。两组冷、热输出各自一致。独立 worker 显式会话从普通响应切换至 SSE，复用 42 个 token。样本仅验证指标和缓存路径，未设性能阈值。

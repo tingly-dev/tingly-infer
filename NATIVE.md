@@ -6,6 +6,8 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 回调返回错误会停止解码。最终 Result 包含全文、调用、用量和停止原因，流式调用方不要重复输出全文。
 同一个 Runtime 的 Handler 和 Chat 共享排队与并发额度。停止接收请求后在回调外调用 Close，等待在途调用退出。
 
+[推理观测](.design/observability.md)提供单请求采样和累计指标。原生自动装载使用 `GPULayers: infer.AutoMetal`，见 [Metal 与 KV 预算](.design/metal.md)。
+
 ## llama.cpp
 
 Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 GPULayers、GPUDevice 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。

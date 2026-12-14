@@ -60,7 +60,7 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 | Worker 参数 | TB 启动环境 | 语义 |
 |---|---|---|
 | -lib | TINGLY_INFER_LIB | 可信 llama.cpp 动态库目录 |
-| -gpu-layers | TINGLY_INFER_GPU_LAYERS | 0 默认 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
+| -gpu-layers | TINGLY_INFER_GPU_LAYERS | -2 [Metal 自动规划](.design/metal.md)，0 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
 | -gpu-device | TINGLY_INFER_GPU_DEVICE | 精确匹配设备名，省略时选第一个本机 GPU。指定设备需要非零层数 |
 | -vram-mib | TINGLY_INFER_VRAM_MIB | 单设备预留上限，和下一项同时指定 |
 | -vram-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |

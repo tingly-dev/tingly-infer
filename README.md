@@ -7,6 +7,15 @@ Tingly Box 的实验性本地推理引擎。独立的 Go 1.27 模块，模块路
 
 [M5 独立工作进程架构图](architecture.svg)
 
+## 推理观测和评测
+
+```sh
+task bench MODEL=/path/to/chat.gguf ROUNDS=10 > samples.jsonl
+task start MODEL=/path/to/chat.gguf -- -observe
+```
+
+第一条命令直接测量冷、热 KV 请求，不启动服务。无序列回退时追加 `-- -bench-cache=false`。第二条命令在 worker 日志输出请求耗时和 token 数。原生接入使用 `infer.WithObserver` 和 `Runtime.Metrics()`。详见[统计口径](.design/observability.md)和[Metal 预算](.design/metal.md)。
+
 ## 接入自己的 GGUF
 
 在仓库根目录运行以下命令。检查无需动态库，会读取全文件计算摘要。启动前准备好对应平台的 llama.cpp 库。
@@ -54,7 +63,7 @@ task start TARGET=linux:cpu MODEL=/path/to/qwen.gguf -- -port 18192 -sessions 1
 task build TARGET=mac:cpu CPU_ARCH=amd64
 ```
 
-task start 自动发现 [lib/ 内的对应动态库](LLAMA.md#动态库安装)。CPU 未安装时使用 GoInfer，已安装时可用 LIB=none 强制使用 GoInfer。GPU 默认请求卸载全部层。AMD 指显卡，支持 HIP/ROCm 或能识别 Radeon/AMD 的 Vulkan 设备。找不到匹配设备时启动报错。更多说明见[平台设计](.design/execution.md#task-平台构建)和[示例](script/example/README.md)。
+task start 自动发现 [lib/ 内的对应动态库](LLAMA.md#动态库安装)。CPU 未安装时使用 GoInfer，已安装时可用 LIB=none 强制使用 GoInfer。[Metal 自动规划](.design/metal.md)默认考虑统一内存与 KV 空间，其他 GPU 配置默认请求卸载全部层。AMD 指显卡，支持 HIP/ROCm 或能识别 Radeon/AMD 的 Vulkan 设备。找不到匹配设备时启动报错。更多说明见[平台设计](.design/execution.md#task-平台构建)和[示例](script/example/README.md)。
 
 ## M8 管理策略
 
@@ -376,7 +385,7 @@ CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
 
-llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。GPU 卸载通过 -gpu-layers 显式开启。
+llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。普通 CPU 构建可通过 -gpu-layers 开启 GPU 卸载。
 
 TinyStories 仅支持单条 user 消息、贪心解码、非流式请求。
 TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持两个并发请求。
