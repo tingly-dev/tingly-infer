@@ -61,14 +61,18 @@ var ErrBackend = errors.New("inference backend failed")
 // Request hooks are private to the runtime and transport. The public options
 // carry them by value so concurrent requests never share mutable bindings.
 func BindSession(o *ChatOptions, s cache.State)               { o.session = s }
+
 func BindPrefix(o *ChatOptions, take func([]int) cache.State) { o.leasePrefix = take }
+
 func Session(o ChatOptions, ids []int) cache.State {
 	if o.leasePrefix != nil {
 		return o.leasePrefix(ids)
 	}
 	return o.session
 }
+
 func BindStart(o *ChatOptions, start func() error) { o.onFirstToken = start }
+
 func Start(o ChatOptions) error {
 	if o.onFirstToken != nil {
 		return o.onFirstToken()

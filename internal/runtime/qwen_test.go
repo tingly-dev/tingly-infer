@@ -34,6 +34,7 @@ func TestLlamaOptions(t *testing.T) {
 		}
 	}
 }
+
 func TestLlamaTools(t *testing.T) {
 	lib := os.Getenv("YZMA_LIB")
 	if lib == "" {

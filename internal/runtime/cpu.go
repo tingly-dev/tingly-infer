@@ -45,11 +45,15 @@ func loadCPU(path, id string, opts CPUOptions) (*CPU, error) {
 	}
 	return &CPU{engine: engine, endpoint: newEndpoint(&engine.Engine, opts)}, nil
 }
+
 func (m *CPU) Capabilities() Capabilities { return m.endpoint.caps }
+
 func (m *CPU) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 	return m.endpoint.run(ctx, msgs, opt, emit, contracts.SessionRequest{})
 }
+
 func (m *CPU) ID() string { return m.engine.Chat.ID }
 
-func (m *CPU) Close() error          { return m.endpoint.close() }
+func (m *CPU) Close() error { return m.endpoint.close() }
+
 func (m *CPU) Handler() http.Handler { return modelHandler(map[string]*endpoint{m.ID(): m.endpoint}) }

@@ -13,6 +13,7 @@ type llamaKV struct {
 }
 
 func (k *llamaKV) Retained() int       { return len(k.tokens) }
+
 func (k *llamaKV) Match(ids []int) int { return cache.ReusablePrefix(k.tokens, ids) }
 
 func (k *llamaKV) Dispose() {

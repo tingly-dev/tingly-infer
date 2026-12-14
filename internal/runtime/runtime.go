@@ -37,6 +37,7 @@ var ErrClosed = errors.New("inference runtime closed")
 var ErrBusy = scheduler.ErrBusy
 
 func (r *Runtime) ID() string { return r.id }
+
 func (r *Runtime) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -58,6 +59,7 @@ func (r *Runtime) Handler() http.Handler {
 		h.ServeHTTP(w, req)
 	})
 }
+
 func (r *Runtime) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -99,7 +101,8 @@ func (r *Runtime) GPUOffload() (device string, layers int) {
 }
 
 func (r *Runtime) Capabilities() Capabilities { return r.ep.caps }
-func (r *Runtime) Status() Status             { return r.ep.status() }
+
+func (r *Runtime) Status() Status { return r.ep.status() }
 
 // ChatSession opts into KV reuse. The caller must authenticate owner and
 // supply the full history. Empty key creates a session. Only use a returned
@@ -155,6 +158,7 @@ func (r *Runtime) ForgetPrefixes(scope string) error {
 	p.ForgetPrefixes(scope)
 	return nil
 }
+
 func loadLlama(path, id string, opts CPUOptions) (*endpoint, error) {
 	opts.Backend = "llama"
 	opts, err := opts.resolve(id)
@@ -178,6 +182,7 @@ func LoadQwen(lib, path string) (*Qwen, error) {
 	}
 	return &Qwen{r}, nil
 }
+
 func (q *Qwen) Generate(ctx context.Context, prompt string, limit int) (contracts.Result, error) {
 	return q.Chat(ctx, []contracts.Message{{Role: "user", Content: prompt}}, contracts.ChatOptions{MaxTokens: limit}, nil)
 }

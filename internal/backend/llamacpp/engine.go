@@ -123,6 +123,7 @@ func Load(path, id string, opts backend.Config) (*backend.Engine, error) {
 	}
 	return engine, nil
 }
+
 func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, stateCache cache.State, params decoder.SamplingParams, yield func(int) error) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err

@@ -7,12 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
 
 func TestRuntimeSharesAdmission(t *testing.T) {
 	closed := 0
-	ep := &endpoint{caps: Capabilities{Streaming: true}, slots: make(chan struct{}, 1), close: func() error { closed++; return nil }}
+	ep := &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 0, 0), close: func() error { closed++; return nil }}
 	r := &Runtime{id: "local", ep: ep}
 	ep.generate = func(ctx context.Context, _ []contracts.Message, _ contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 		return contracts.Result{}, emit("text")
@@ -27,7 +29,7 @@ func TestRuntimeSharesAdmission(t *testing.T) {
 		}
 		return sentinel
 	})
-	if !errors.Is(err, sentinel) || len(ep.slots) != 0 {
+	if !errors.Is(err, sentinel) || ep.admission.Active() != 0 {
 		t.Fatal(err)
 	}
 	r.Close()

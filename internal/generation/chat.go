@@ -29,6 +29,14 @@ type Model struct {
 	Template  *chat.Template
 }
 
+func (m *Model) SupportsTools() bool {
+	return m.ID != catalog.SmolID && m.Template.SupportsTools()
+}
+
+func (m *Model) SupportsThinking() bool {
+	return (m.ID == catalog.Qwen3ID || m.ID == catalog.Qwen35ID) && m.Template.Reasoning() != nil
+}
+
 // Chat takes the complete history. emit receives decoded text as it becomes
 // available. Returning an error stops generation before the request slot is released.
 func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {

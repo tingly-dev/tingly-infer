@@ -23,6 +23,7 @@ func (f *recordingSteps) Execute(steps []*Step[int]) error {
 	}
 	return nil
 }
+
 func (f *recordingSteps) Close() { f.closed = true }
 
 func TestBatcherIsolation(t *testing.T) {

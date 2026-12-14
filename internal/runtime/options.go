@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,7 +10,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
-	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
 // CPUOptions bounds in-flight work per model, independently of directory size.
@@ -123,8 +121,10 @@ func (o CPUOptions) validateOffload() error {
 }
 
 func (o CPUOptions) config() backend.Config {
-	return backend.Config{Backend: o.Backend, Quant: o.Quant, Library: o.Library, GPUDevice: o.GPUDevice, GPULayers: o.GPULayers, Parallel: o.Parallel, Context: o.Context, Batch: o.Batch, PrefixCache: o.PrefixSlots > 0, VRAM: o.VRAM}
-}
-func (e *endpoint) acquire(ctx context.Context) error {
-	return scheduler.Acquire(ctx, e.slots, e.pending, e.wait)
+	return backend.Config{
+		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
+		GPUDevice: o.GPUDevice, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch,
+		PrefixCache: o.PrefixSlots > 0,
+	}
 }

@@ -35,6 +35,7 @@ var llamaOnly = map[string]string{
 }
 
 func CheckpointID(path string) (string, error) { return Identify(path, "cpu") }
+
 func Identify(path, backend string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

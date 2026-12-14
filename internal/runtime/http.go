@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+
 	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -29,7 +31,7 @@ func chatHandler(modelID string, concurrency int, generate chatFunc) http.Handle
 	if modelID == catalog.QwenID {
 		capacity = catalog.DefaultContext
 	}
-	return modelHandler(map[string]*endpoint{modelID: {caps: Capabilities{Streaming: modelID != ModelID}, generate: generate, slots: make(chan struct{}, concurrency), window: capacity}})
+	return modelHandler(map[string]*endpoint{modelID: {caps: Capabilities{Streaming: modelID != ModelID}, generate: generate, admission: scheduler.NewAdmission(concurrency, 0, 0), window: capacity}})
 }
 
 func modelHandler(routes map[string]*endpoint) http.Handler {

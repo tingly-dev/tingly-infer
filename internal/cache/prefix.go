@@ -81,6 +81,7 @@ func (p *Pool) PrefixStats() *PrefixStats {
 	defer p.mu.Unlock()
 	return &PrefixStats{Slots: p.limit, Entries: len(p.entries), MinTokens: p.minTokens, Hits: p.hits, ReusedTokens: p.reused, WrittenTokens: p.written}
 }
+
 func (p *Pool) ForgetPrefixes(scope string) {
 	owner := sha256.Sum256([]byte(scope))
 	p.mu.Lock()
@@ -95,5 +96,4 @@ func (p *Pool) ForgetPrefixes(scope string) {
 			p.drop(k)
 		}
 	}
-
 }

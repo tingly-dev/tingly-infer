@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+
 	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
@@ -42,8 +44,8 @@ func TestDirectorySwap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		closed := false
-		keep := &endpoint{slots: make(chan struct{}, 1), close: func() error { return nil }}
-		old := &endpoint{caps: Capabilities{Streaming: true}, slots: make(chan struct{}, 1), close: func() error { closed = true; return nil },
+		keep := &endpoint{admission: scheduler.NewAdmission(1, 0, 0), close: func() error { return nil }}
+		old := &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 0, 0), close: func() error { closed = true; return nil },
 			generate: func(_ context.Context, _ []contracts.Message, _ contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 				if err := emit("begin"); err != nil {
 					return contracts.Result{}, err

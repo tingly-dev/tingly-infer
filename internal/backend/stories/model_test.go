@@ -77,6 +77,7 @@ func TestStories(t *testing.T) {
 		t.Fatal("accepted excessive context")
 	}
 }
+
 func BenchmarkStories(b *testing.B) {
 	m := loadStories(b)
 	for _, tc := range []struct {

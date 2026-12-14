@@ -85,11 +85,13 @@ func Load(path, id string, opts backend.Config) (*Engine, error) {
 type State struct{ *decoder.Session }
 
 func (g State) Retained() int       { return len(g.Tokens()) }
+
 func (State) Dispose()              {}
+
 func (g State) Match(ids []int) int { return cache.ReusablePrefix(g.Tokens(), ids) }
 
 func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, params decoder.SamplingParams, yield func(int) error) (int, error) {
-	// Direct Go callers bypass the HTTP semaphore. A second GPU request
+	// A second simultaneous generation on a resident decoder
 	// would otherwise silently consume a CPU fallback while the slot is busy.
 	if m.Resident {
 		if !m.deviceBusy.CompareAndSwap(false, true) {

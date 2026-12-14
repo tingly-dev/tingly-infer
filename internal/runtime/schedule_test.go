@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -12,42 +11,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
-
-func TestBoundedQueue(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		e := &endpoint{slots: make(chan struct{}, 1), pending: make(chan struct{}, 1), wait: time.Second}
-		ctx := t.Context()
-		if err := e.acquire(ctx); err != nil {
-			t.Fatal(err)
-		}
-		result := make(chan error, 1)
-		waiter, cancel := context.WithCancel(ctx)
-		go func() { result <- e.acquire(waiter) }()
-		synctest.Wait()
-		if err := e.acquire(ctx); !errors.Is(err, scheduler.ErrBusy) {
-			t.Fatalf("full queue %v", err)
-		}
-		cancel()
-		if err := <-result; !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		if err := e.acquire(ctx); !errors.Is(err, scheduler.ErrBusy) {
-			t.Fatalf("queue timeout %v", err)
-		}
-		go func() { result <- e.acquire(ctx) }()
-		synctest.Wait()
-		<-e.slots
-		if err := <-result; err != nil {
-			t.Fatal(err)
-		}
-		<-e.slots
-		if len(e.pending) != 0 || len(e.slots) != 0 {
-			t.Fatal("leaked reservation")
-		}
-	})
-}
 
 func TestValidateCapacity(t *testing.T) {
 	for _, o := range []CPUOptions{{Context: 100}, {Parallel: -1}, {Batch: true}, {Queue: 129}, {Context: 4096, Parallel: 3}, {QueueTimeout: -time.Second}} {

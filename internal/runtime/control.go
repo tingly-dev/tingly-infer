@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -102,8 +101,8 @@ func (o CPUOptions) resolve(id string) (CPUOptions, error) {
 func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 	m := engine.Chat
 	caps := Capabilities{
-		Streaming: true, Tools: m.ID != catalog.SmolID && m.Template.SupportsTools(),
-		Thinking:     (m.ID == catalog.Qwen3ID || m.ID == catalog.Qwen35ID) && m.Template.Reasoning() != nil,
+		Streaming: true, Tools: m.SupportsTools(),
+		Thinking:     m.SupportsThinking(),
 		SessionCache: o.Sessions > 0,
 		PrefixCache:  o.PrefixSlots > 0,
 		DynamicBatch: o.Batch && o.Backend == "llama",
@@ -111,8 +110,8 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 		LayerOffload: o.GPULayers != 0,
 	}
 	ep := &endpoint{caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
-		slots: make(chan struct{}, o.Parallel), pending: make(chan struct{}, o.Queue), wait: o.QueueTimeout,
-		generate: m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuLayers: o.GPULayers,
+		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
+		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats,
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
@@ -130,7 +129,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 
 func (e *endpoint) status() Status {
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPULayers: e.gpuLayers,
-		Context: e.window, Parallel: cap(e.slots), Active: len(e.slots), Queue: cap(e.pending), Waiting: len(e.pending),
+		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
 		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
 	if e.batchStats != nil {
 		s.BatchStats = e.batchStats()
@@ -190,10 +189,10 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	if err := e.check(msgs, opt, emit != nil, s.Key != ""); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := e.acquire(ctx); err != nil {
+	if err := e.admission.Acquire(ctx); err != nil {
 		return contracts.Result{}, err
 	}
-	defer func() { <-e.slots }()
+	defer e.admission.Release()
 	keep := false
 
 	var pool *cache.Pool
@@ -206,7 +205,6 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 			return contracts.Result{}, err
 		}
 		contracts.BindSession(&opt, state)
-
 	} else if e.prefixes != nil && opt.Prefix.Scope != "" {
 		pool = e.prefixes
 		prefix := opt.Prefix
@@ -249,9 +247,7 @@ type endpoint struct {
 	quant      string
 	sessions   *cache.Pool
 	generate   chatFunc
-	slots      chan struct{}
-	pending    chan struct{}
-	wait       time.Duration
+	admission  *scheduler.Admission
 	batch      bool
 	window     int
 	close      func() error

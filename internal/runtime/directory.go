@@ -34,6 +34,7 @@ type snapshot struct {
 func OpenDirectory(path string) (*Directory, error) {
 	return OpenDirectoryWithOptions(path, CPUOptions{})
 }
+
 func OpenDirectoryWithOptions(path string, opts CPUOptions) (*Directory, error) {
 	d := &Directory{path: path, opts: opts}
 	routes, err := scanModels(path, nil, opts)

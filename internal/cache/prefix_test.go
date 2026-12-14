@@ -9,8 +9,11 @@ import (
 type fakeKV struct{ tokens []int }
 
 func (k *fakeKV) Match(ids []int) int { return ReusablePrefix(k.tokens, ids) }
+
 func (k *fakeKV) Retained() int       { return len(k.tokens) }
+
 func (*fakeKV) Dispose()              {}
+
 func TestPrefixSelection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pool := New(2, 2, time.Minute, func() State { return &fakeKV{} })

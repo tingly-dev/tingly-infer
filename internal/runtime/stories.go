@@ -16,6 +16,7 @@ func Load(weights, tokenizer string) (*Model, error) {
 	m, err := stories.Load(weights, tokenizer)
 	return (*Model)(m), err
 }
+
 func (m *Model) Generate(ctx context.Context, prompt string, limit int) (contracts.Result, error) {
 	return (*stories.Model)(m).Generate(ctx, prompt, limit)
 }

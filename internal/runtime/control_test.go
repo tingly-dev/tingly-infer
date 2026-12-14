@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -37,8 +39,11 @@ func TestResolvePolicy(t *testing.T) {
 }
 
 func TestPolicyBeforeAdmission(t *testing.T) {
-	ep := &endpoint{backend: "llama", caps: Capabilities{Tools: true, Streaming: true}, slots: make(chan struct{}, 1), policy: Policy{MaxOutputTokens: 16, DisableTools: true}}
-	ep.slots <- struct{}{}
+	ep := &endpoint{backend: "llama", caps: Capabilities{Tools: true, Streaming: true}, admission: scheduler.NewAdmission(1, 0, 0), policy: Policy{MaxOutputTokens: 16, DisableTools: true}}
+	if err := ep.admission.Acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer ep.admission.Release()
 	r := &Runtime{id: "m", ep: ep}
 	for _, opt := range []contracts.ChatOptions{{MaxTokens: 17}, {MaxTokens: 1, Tools: []contracts.Tool{{}}}} {
 		if _, err := r.Chat(t.Context(), nil, opt, nil); !errors.Is(err, ErrPolicy) {
@@ -75,7 +80,7 @@ func TestManagedSessions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pool := cache.New(1, 0, time.Second, func() cache.State { return nil })
 		defer pool.Close()
-		ep := &endpoint{caps: Capabilities{SessionCache: true}, slots: make(chan struct{}, 1), sessions: pool,
+		ep := &endpoint{caps: Capabilities{SessionCache: true}, admission: scheduler.NewAdmission(1, 0, 0), sessions: pool,
 			generate: func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {
 				return contracts.Result{}, nil
 			}}

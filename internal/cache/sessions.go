@@ -111,8 +111,8 @@ func (p *Pool) Finish(key string, keep bool, prompt, reused int) (written int) {
 			p.hits++
 			p.reused += uint64(reused)
 		}
-		// Count only newly computed prompt positions Retained by this lease.
-		// Generated tokens never count as prompt writes, even if Retained.
+		// Count only newly computed prompt positions retained by this lease.
+		// Generated tokens never count as prompt writes, even if retained.
 		if !e.discard && e.session != nil {
 			written = max(0, min(prompt, e.session.Retained())-reused)
 			p.written += uint64(written)
