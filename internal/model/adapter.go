@@ -66,6 +66,10 @@ func selectAdapter(m *Spec) error {
 	m.MaxContext = m.Context
 	m.LlamaOnly = true
 	m.NativeTokenizer = true
+	if arch == "inkling2_loop" {
+		m.SingleSequence = true
+		m.MaxContext = min(512, m.Context)
+	}
 	if m.Program != nil {
 		if isQwen(arch, pre) && m.Renderer != "llama" && m.Tokens.PreTokenizerDecline() == "" {
 			_, m.LlamaOnly = llamaOnly[m.SHA256]
@@ -85,8 +89,6 @@ func selectAdapter(m *Spec) error {
 		}
 		m.Adapter = "inkling2"
 		m.NativeExperts = true
-		m.SingleSequence = true
-		m.MaxContext = min(512, m.Context)
 		m.LlamaOnly = false
 		m.NativeTokenizer = false
 		m.Tools = m.Format.SupportsTools()
