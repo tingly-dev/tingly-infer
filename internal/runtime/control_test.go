@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -69,9 +70,14 @@ func TestPolicyBeforeAdmission(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m","max_tokens":1,"priority":5}`)))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "priority") {
+		t.Fatal("HTTP clients must not set priority", w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
 	var out struct{ Models map[string]Status }
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Models["m"] != r.Status() || !r.Capabilities().Tools || r.Status().Active != 1 {
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || !reflect.DeepEqual(out.Models["m"], r.Status()) || !r.Capabilities().Tools || r.Status().Active != 1 || r.Status().Admission.Rejected != 1 {
 		t.Fatal(w.Body, err)
 	}
 }
@@ -101,7 +107,7 @@ func TestManagedSessions(t *testing.T) {
 		if err := r.ForgetSession("bob", k); !errors.Is(err, cache.ErrStale) {
 			t.Fatal(err)
 		}
-		if _, _, err := pool.Take(k, "http:alice"); !errors.Is(err, cache.ErrStale) {
+		if _, _, err := pool.Take(k, "http:alice", cache.Identity{}); !errors.Is(err, cache.ErrStale) {
 			t.Fatal(err)
 		}
 		if call("alice", k, nil) != k {

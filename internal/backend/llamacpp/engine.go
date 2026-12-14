@@ -103,7 +103,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	m.offload = device != ""
 	m.Decode = m.decodeLlama
 	if opts.Batch {
-		if err := m.startBatch(opts.Parallel); err != nil {
+		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
 			llama.ModelFree(model)
 			weights.Release()
 			return nil, err
@@ -155,7 +155,7 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 			defer kv.Dispose()
 		}
 		if kv.state == 0 {
-			if err := m.initContext(kv, 1); err != nil {
+			if err := m.initContext(kv, 1, min(m.Window, 256)); err != nil {
 				return 0, err
 			}
 		}
@@ -183,7 +183,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		var logits []float32
 		var err error
 		if lane != nil {
-			logits, err = m.steps.Submit(ctx, lane, ids[:n])
+			// The batcher chunks the whole prompt under its step budget.
+			n = len(ids)
+			logits, err = m.steps.Submit(ctx, lane, ids)
 			if err != nil {
 				return 0, err
 			}
@@ -253,7 +255,7 @@ func (m *llamaModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]int
 	return ids, nil
 }
 
-func (m *llamaModel) initContext(kv *llamaKV, n int) error {
+func (m *llamaModel) initContext(kv *llamaKV, n, batch int) error {
 	p := llama.ContextDefaultParams()
 	p.Offload_kqv = 0
 	p.OpOffload = 0
@@ -263,7 +265,7 @@ func (m *llamaModel) initContext(kv *llamaKV, n int) error {
 	}
 	p.NSeqMax = uint32(n)
 	p.NCtx = uint32(m.Window * n)
-	p.NBatch = uint32(n * min(m.Window, 256))
+	p.NBatch = uint32(batch)
 	p.NUbatch = p.NBatch
 	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
 	p.NThreadsBatch = p.NThreads

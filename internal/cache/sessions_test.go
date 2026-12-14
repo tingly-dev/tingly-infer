@@ -13,13 +13,13 @@ func TestSessionOwnershipAndExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &Pool{limit: 1, entries: map[string]*cacheEntry{}, create: func() State { return nil }}
 		defer p.Close()
-		key, _, err := p.Take("new", "owner")
+		key, _, err := p.Take("new", "owner", Identity{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		check := func(id, auth string, want error) {
 			t.Helper()
-			if _, _, err := p.Take(id, auth); !errors.Is(err, want) {
+			if _, _, err := p.Take(id, auth, Identity{}); !errors.Is(err, want) {
 				t.Fatalf("got %v want %v", err, want)
 			}
 		}
@@ -31,7 +31,7 @@ func TestSessionOwnershipAndExpiry(t *testing.T) {
 		time.Sleep(sessionTTL + time.Second)
 		check(key, "owner", scheduler.ErrBusy)
 		p.Finish(key, true, 0, 0)
-		newer, _, err := p.Take("new", "owner")
+		newer, _, err := p.Take("new", "owner", Identity{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -119,7 +119,8 @@ func (r *Runtime) Status() Status { return r.ep.status() }
 
 // ChatSession opts into KV reuse. The caller must authenticate owner and
 // supply the full history. Empty key creates a session. Only use a returned
-// key after success. HTTP credentials occupy a separate namespace.
+// key after success. HTTP credentials occupy a separate namespace. A non-zero
+// opt.Identity binds the handle to that end user as well as owner.
 func (r *Runtime) ChatSession(ctx context.Context, owner, key string, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -143,8 +144,15 @@ func (r *Runtime) ChatSession(ctx context.Context, owner, key string, msgs []con
 	return res, next, nil
 }
 
-// ForgetSession evicts an idle native session owned by the caller.
+// ForgetSession evicts an idle native session created without an Identity.
+// Use ForgetSessionAs for a session bound to an end user.
 func (r *Runtime) ForgetSession(owner, key string) error {
+	return r.ForgetSessionAs(owner, key, cache.Identity{})
+}
+
+// ForgetSessionAs evicts an idle native session created by owner under id.
+// Another identity gets ErrStale, as if the handle did not exist.
+func (r *Runtime) ForgetSessionAs(owner, key string, id cache.Identity) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.closed {
@@ -153,7 +161,19 @@ func (r *Runtime) ForgetSession(owner, key string) error {
 	if r.ep.sessions == nil {
 		return ErrUnsupported
 	}
-	return r.ep.sessions.Forget("native:"+owner, key)
+	return r.ep.sessions.Forget("native:"+owner, key, id)
+}
+
+// ForgetIdentity revokes every explicit session and prefix entry bound to the
+// selected tenant, tenant+user or tenant+user+session, for all owners and
+// scopes. Leased entries are disposed when their generation finishes.
+func (r *Runtime) ForgetIdentity(id cache.Identity) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return ErrClosed
+	}
+	return r.ep.forgetIdentity(id)
 }
 
 // ForgetPrefixes invalidates automatic entries for one caller-defined scope.

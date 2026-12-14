@@ -58,6 +58,26 @@ macOS 默认 Metal，Linux 和 Windows 默认 CPU。用与 llama:fetch 相同的
 
 本地任务默认 PREFIX_SLOTS=2。共享密钥的客户端共用缓存范围。需要关闭或加载不支持前缀复用的模型（如 Qwen3.5、Inkling）时使用 `task tb:start PREFIX_SLOTS=0`。手工启动 TB 时按需设置 TINGLY_INFER_PREFIX_SLOTS，未设置默认关闭。详见[缓存用量与身份](.design/gateway-usage.md)。
 
+### 终端用户隔离
+
+TB 通常以同一提供商凭据调用 Infer。要让不同终端用户互不共享 KV，在每次调用时填入鉴权后得到的可信身份：
+
+```go
+opt := infer.ChatOptions{
+    MaxTokens: 256,
+    Prefix:    infer.PrefixKey{Scope: providerScope},
+    Identity:  infer.Identity{Tenant: orgID, User: userID, Session: conversationID},
+}
+res, err := rt.Chat(ctx, history, opt, emit)
+// 显式会话同样绑定身份：其他用户拿到 key 也只会得到 ErrStale
+res, nextKey, err := rt.ChatSession(ctx, providerScope, prevKey, history, opt, emit)
+// 结束单个对话：rt.ForgetSessionAs(providerScope, nextKey, opt.Identity)
+// 用户注销或撤权时按层级清理（Tenant / Tenant+User / Tenant+User+Session）
+_ = rt.ForgetIdentity(infer.Identity{Tenant: orgID, User: userID})
+```
+
+不要把客户端可控的字段（请求体、未经校验的头、IP）直接当作 Identity。Session 留空时同一用户可跨对话复用前缀。不填 Identity 时行为与之前相同。独立 worker 的 `-trust-identity` 和身份头见[协议与身份](.design/gateway-usage.md#终端身份)，取舍见[终端会话映射](.design/prefix.md#终端会话映射)。
+
 ### 构建边界
 
 Infer 在 Linux amd64 下可用 CGO_ENABLED=0 编译和运行两种 CPU 后端。

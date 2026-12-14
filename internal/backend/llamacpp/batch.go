@@ -15,13 +15,14 @@ type llamaSteps struct {
 	fatal error
 }
 
-func (m *llamaModel) startBatch(n int) error {
+func (m *llamaModel) startBatch(n, budget int) error {
 	e := &llamaSteps{vocab: m.VocabSize}
-	if err := m.initContext(&e.kv, n); err != nil {
+	budget = max(budget, n)
+	if err := m.initContext(&e.kv, n, budget); err != nil {
 		return err
 	}
-	e.batch = llama.BatchInit(int32(n*min(m.Window, 256)), 0, 1)
-	m.steps = scheduler.NewBatcher[llama.Token](n, e)
+	e.batch = llama.BatchInit(int32(budget), 0, 1)
+	m.steps = scheduler.NewBatcher[llama.Token](n, budget, e)
 	return nil
 }
 
@@ -58,14 +59,18 @@ func (e *llamaSteps) decode(steps []*scheduler.Step[llama.Token]) error {
 			}
 			continue
 		}
+		// Only a submission's last chunk needs an output row.
+		final := s.Final()
 		for j, id := range s.Tokens {
-			if err := e.batch.Add(id, llama.Pos(s.Pos+j), []llama.SeqId{seq}, j == len(s.Tokens)-1); err != nil {
+			if err := e.batch.Add(id, llama.Pos(s.Pos+j), []llama.SeqId{seq}, final && j == len(s.Tokens)-1); err != nil {
 				return err
 			}
 		}
-		rows = append(rows, s)
+		if final {
+			rows = append(rows, s)
+		}
 	}
-	if len(rows) == 0 {
+	if e.batch.NTokens == 0 {
 		return nil
 	}
 	code, err := llama.Decode(state, e.batch)

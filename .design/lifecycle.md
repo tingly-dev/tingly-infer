@@ -63,7 +63,7 @@ _, _, err = r.ChatSession(ctx, owner, key, updatedHistory, opt, nil)
 return err
 ```
 
-TB 暂不自动绑定终端用户与 KV 句柄。测试覆盖 [重载与回滚](../internal/runtime/directory_test.go)、[等待与取消](../internal/scheduler/admission_test.go)、[会话隔离](../internal/runtime/sessions_test.go) 和 [原生缓存命中](../internal/runtime/control_test.go)。
+设置 ChatOptions.Identity 后，句柄同时绑定 owner 和可信终端用户。其他用户持有该句柄只得到 ErrStale，绑定身份的句柄用 ForgetSessionAs 释放，见[终端会话映射](prefix.md#终端会话映射)。Infer 侧已支持，TB 原生客户端还需把鉴权结果填入 Identity。测试覆盖 [重载与回滚](../internal/runtime/directory_test.go)、[等待与取消](../internal/scheduler/admission_test.go)、[会话隔离](../internal/runtime/sessions_test.go)、[终端身份隔离](../internal/runtime/identity_test.go) 和 [原生缓存命中](../internal/runtime/control_test.go)。
 
 ## 按需加载与空闲卸载
 

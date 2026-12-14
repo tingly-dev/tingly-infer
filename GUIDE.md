@@ -456,8 +456,10 @@ curl -fsS http://127.0.0.1:18191/healthz
   这是逻辑准入上限，不能替代操作系统内存限制。
 - `-batch` 显式合并同模型并发请求的解码步骤，需要至少两个执行位置。GoInfer 独立预填充，llama.cpp 支持分块预填充与生成合批，显式会话单独执行。
   遇到不支持的架构会拒绝加载。小模型默认关闭，先实测再启用。
+- `-batch-tokens` 限制 llama 合批每步解码的 token 数，取值 parallel..2048，默认 256。较小的值缩短短请求首段延迟，同时降低吞吐。
+  Go 调用方可设置 ChatOptions.Priority 让请求优先排队和预填充，队列满时挤出排在末尾的低优先级请求，见[批内优先级与取消](.design/resources.md#批内优先级与取消)。
 
-/healthz 返回每个模型当前执行数、等待数、并发及队列上限、上下文和批处理状态，
+/healthz 返回每个模型当前执行数、等待数、并发及队列上限、上下文、批处理状态，以及 admission 中的拒绝、挤出和超时计数，
 不执行生成。执行端到端测试需在仓库根目录设置 TINGLY_INFER_LIVE=1，
 并在隔离环境以 TINGLY_INFER_API_KEY=local 启动默认端口的 Qwen2.5 服务。
 可选 TINGLY_TEST_BACKEND 和 TINGLY_TEST_QUANT 检查实际加载配置。
@@ -485,6 +487,11 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestLocalInferenceG
 容量不足时淘汰最久未使用的空闲项，全部在用或同一会话并发访问返回 429。
 空闲达到 -session-ttl（默认五分钟）、模型卸载或生成失败后缓存失效。收到 409 时使用 new 重试。
 模型限制为 `(parallel + sessions) × context ≤ 8192`。仅在可信本机按需开启。
+
+网关代多个终端用户访问同一 worker 时，用 `-trust-identity` 启动（要求已设置 `TINGLY_INFER_API_KEY`），
+并在请求中携带 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`，可选 `X-Tingly-Infer-User-Session`。
+会话句柄随后只对同一凭据和同一身份有效，其他用户使用返回 409。未开启时携带这些头返回 400。
+详见[协议与身份](.design/gateway-usage.md#终端身份)。
 
 ### 手动配置 Box 路由
 
@@ -549,7 +556,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
-| spec.runtime | library、pinnedOnly、context、parallel、queue、queueTimeout、batch、sessions、sessionTTL、gpuLayers |
+| spec.runtime | library、pinnedOnly、context、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |

@@ -101,3 +101,27 @@ func TestLlamaSmol(t *testing.T) {
 		t.Fatal("tools accepted")
 	}
 }
+
+// The pinned Q4_K_M export runs on GoInfer CPU without a dynamic library.
+func TestGoInferQwenQ4(t *testing.T) {
+	path := os.Getenv("TINGLY_QWEN_Q4")
+	if path == "" {
+		t.Skip("set TINGLY_QWEN_Q4")
+	}
+	r, err := OpenPinned(path, CPUOptions{Backend: "cpu", Sessions: 1, Context: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	info := r.ModelInfo()
+	if info.ID != model.Qwen4BitID || !info.Pinned || info.LlamaOnly || info.NativeTokenizer || info.Quantization != "Q4_K_M" || r.Status().Backend == "llama" {
+		t.Fatal(info, r.Status())
+	}
+	msgs := []contracts.Message{{Role: "user", Content: "What is the capital of France? Answer in one word."}}
+	var out strings.Builder
+	res, err := r.Chat(t.Context(), msgs, contracts.ChatOptions{MaxTokens: 16}, func(s string) error { out.WriteString(s); return nil })
+	t.Log(res)
+	if err != nil || res.Text != out.String() || !strings.Contains(res.Text, "Paris") {
+		t.Fatal(res, err)
+	}
+}

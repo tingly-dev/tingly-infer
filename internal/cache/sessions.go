@@ -2,7 +2,6 @@ package cache
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"errors"
 	"sync"
 	"time"
@@ -14,8 +13,9 @@ const sessionTTL = 5 * time.Minute
 
 var ErrStale = errors.New("session unknown or expired, retry with a new session")
 
-// Session IDs are opaque capabilities, scoped to one loaded model and bearer.
-// Automatic prefix entries use a separate pool and never publish a handle.
+// Session IDs are opaque capabilities, scoped to one loaded model, bearer and
+// trusted Identity. Automatic prefix entries use a separate pool and never
+// publish a handle.
 type Pool struct {
 	minTokens                        int
 	hits, reused, written, reclaimed uint64
@@ -35,7 +35,10 @@ type State interface {
 type cacheEntry struct {
 	hint      [32]byte
 	discard   bool
-	owner     [32]byte
+	owner     [32]byte // full matching key: namespace or scope plus identity
+	scope     [32]byte // prefix scope alone, for ForgetPrefixes
+	ident     [3][32]byte
+	bound     bool // created under a non-zero Identity
 	session   State
 	busy      bool
 	idleSince time.Time
@@ -55,10 +58,12 @@ func (p *Pool) Stats() (limit, entries int, ttl time.Duration) {
 	return p.limit, len(p.entries), p.idleTTL()
 }
 
-func (p *Pool) Take(key, auth string) (string, State, error) {
+// Take leases a handle owned by auth and id. A handle created under another
+// credential or identity is reported as stale, never as busy.
+func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	owner := sha256.Sum256([]byte(auth))
+	owner := bind("explicit", auth, id)
 	if key != "new" {
 		e := p.entries[key]
 		if e == nil || e.owner != owner {
@@ -75,21 +80,21 @@ func (p *Pool) Take(key, auth string) (string, State, error) {
 		e.busy = true
 		return key, e.session, nil
 	}
-	k, e, err := p.createLocked(owner)
+	k, e, err := p.createLocked(owner, id)
 	if err != nil {
 		return "", nil, err
 	}
 	return k, e.session, nil
 }
 
-func (p *Pool) createLocked(owner [32]byte) (string, *cacheEntry, error) {
+func (p *Pool) createLocked(owner [32]byte, id Identity) (string, *cacheEntry, error) {
 	if len(p.entries) >= p.limit {
 		if !p.dropOldestIdleLocked() {
 			return "", nil, scheduler.ErrBusy
 		}
 	}
 	key := rand.Text()
-	e := &cacheEntry{owner: owner, session: p.create(), busy: true}
+	e := &cacheEntry{owner: owner, ident: id.path(), bound: !id.IsZero(), session: p.create(), busy: true}
 	p.entries[key] = e
 	return key, e, nil
 }
@@ -152,11 +157,13 @@ func (p *Pool) idleTTL() time.Duration {
 	return p.ttl
 }
 
-func (p *Pool) Forget(owner, key string) error {
+// Forget evicts an idle handle owned by owner and id, the same pair that
+// created it.
+func (p *Pool) Forget(owner, key string, id Identity) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[key]
-	if e == nil || e.owner != sha256.Sum256([]byte(owner)) {
+	if e == nil || e.owner != bind("explicit", owner, id) {
 		return ErrStale
 	}
 	if e.busy {
@@ -181,4 +188,28 @@ func (p *Pool) dropOldestIdleLocked() bool {
 	}
 	p.drop(oldest)
 	return true
+}
+
+// ForgetIdentity evicts every entry bound to the selected tenant, user or
+// session. Leased entries are disposed when their generation finishes. It
+// returns ErrIdentity for a zero selector, which would match nothing.
+func (p *Pool) ForgetIdentity(id Identity) error {
+	d := id.depth()
+	if d == 0 {
+		return ErrIdentity
+	}
+	want := id.path()[d-1]
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, e := range p.entries {
+		if !e.bound || e.ident[d-1] != want {
+			continue
+		}
+		if e.busy {
+			e.discard = true
+		} else {
+			p.drop(k)
+		}
+	}
+	return nil
 }

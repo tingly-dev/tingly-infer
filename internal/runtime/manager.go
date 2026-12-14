@@ -689,6 +689,27 @@ func (m *Manager) Unload(id string) error {
 	return err
 }
 
+// ForgetIdentity revokes cached KV of one end user in every loaded replica.
+// Unloaded models hold no KV. Leased entries are disposed when they finish.
+func (m *Manager) ForgetIdentity(id cache.Identity) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if id.IsZero() {
+		return cache.ErrIdentity
+	}
+	for _, e := range m.all {
+		if e.ep != nil {
+			if err := e.ep.forgetIdentity(id); err != nil && !errors.Is(err, ErrUnsupported) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Close drains requests and shared loads. Call outside generation callbacks.
 func (m *Manager) Close() error {
 	m.stop.Do(func() {
