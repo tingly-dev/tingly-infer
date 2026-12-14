@@ -16,6 +16,15 @@ task start MODEL=/path/to/chat.gguf -- -observe
 
 第一条命令直接测量冷、热 KV 请求，不启动服务。无序列回退时追加 `-- -bench-cache=false`。第二条命令在 worker 日志输出请求耗时和 token 数。原生接入使用 `infer.WithObserver` 和 `Runtime.Metrics()`。详见[统计口径](.design/observability.md)和[Metal 预算](.design/metal.md)。
 
+批量评测可使用[默认清单](benchmark/smoke.json)，先准备 `.local/qwen.gguf`。运行结果和基线比较方式见[评测套件](.design/benchmarks.md)。
+
+```sh
+task bench:suite ROUNDS=10 > .local/base.jsonl
+task bench:report INPUT=.local/base.jsonl
+# 候选版本重复采样至 .local/new.jsonl 后执行
+task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
+```
+
 ## 接入自己的 GGUF
 
 在仓库根目录运行以下命令。检查无需动态库，会读取全文件计算摘要。启动前准备好对应平台的 llama.cpp 库。

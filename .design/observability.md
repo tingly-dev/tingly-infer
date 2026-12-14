@@ -40,11 +40,13 @@ totals := r.Metrics()
 
 ## 评测入口
 
+多模型清单与 JSONL 报告见[评测套件](benchmarks.md)。
+
 ```sh
 task bench MODEL=/path/to/chat.gguf ROUNDS=10 -- -context 512 -bench-tokens 32 > samples.jsonl
 task bench MODEL=/path/to/chat.gguf ROUNDS=10 -- -bench-cache=false > uncached.jsonl
 ```
 
-[采样器](../cmd/tingly-infer/bench.go)直接调用本地 Runtime，不启用监听。固定 capitals-v1 文本、贪心采样和单请求串行流程。默认预热一对并丢弃，随后每轮清除专用 Scope、冷跑、热跑。要求冷请求零命中、热请求正命中及文本相同。任一失败即返回非零状态，丢弃该次不完整文件。无序列回退的模型传 -bench-cache=false，每轮仅产生一条 uncached 记录。
+[采样器](../internal/bench/run.go)直接调用本地 Runtime，不启用监听。固定 capitals-v1 文本、贪心采样和单请求串行流程。默认预热一对并丢弃，随后每轮清除专用 Scope、冷跑、热跑。要求冷请求零命中、热请求正命中及文本相同。任一失败即返回非零状态，丢弃该次不完整文件。无序列回退的模型传 -bench-cache=false，每轮仅产生一条 uncached 记录。
 
 冷指 KV 为空，模型与动态库保持加载。open_ms 是该进程一次 Open 的耗时，包含摘要计算，重复写在各行中。记录包含模型 SHA、系统架构、Go 版本、可用时的提交与修改标志、GOMAXPROCS、设备、窗口、量化、缓存状态、可选 Metal 计划和输出文本摘要。保留原始 JSONL，按同一硬件、库版本、模型、窗口、输出长度和阶段分组计算分位数。硬件型号及动态库构建信息需单独记录。样本用于建立性能基线，不评判回答质量。
