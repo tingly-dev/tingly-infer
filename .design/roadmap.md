@@ -15,7 +15,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | YAML 服务配置 | [服务配置](lifecycle.md#服务配置) |
 | 显式会话与准入 | [生命周期](lifecycle.md#kv-所有权)、[准入](lifecycle.md#准入) |
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
-| 显存预留、按步组批与多卡分层 | [资源管理](resources.md) |
+| 显存预留、按步组批、批内优先级与多卡分层 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 
 ## 任务表
@@ -28,7 +28,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 纯 Go 路径调研（收窄） | 只记录纯 Go 覆盖范围与缺口，不写逐架构代码；同时记录不采用 MLX | 已完成 | [#2](https://github.com/tingly-dev/tingly-infer/pull/2) | 结论写入[纯 Go 路径的定位](execution.md#纯-go-路径的定位)与[不采用 MLX 后端](execution.md#不采用-mlx-后端) | 无 |
 | Qwen2.5 Q4_K_M 开放 GoInfer | 解除固定摘要沿用的 llama.cpp 限制，不新增执行代码 | 已完成 | [#4](https://github.com/tingly-dev/tingly-infer/pull/4) | 无动态库时 TestGoInferQwenQ4 严格模式加载并回答 Paris，有库时仍优先 llama.cpp | 无 |
 | GoInfer 预分词上游问题 | smollm 预分词缺失；Sequence[Digits, ByteLevel] 被静默按 cl100k 切分。已起草 issue，未提交 | 已提议 | — | 用户批准后向上游提交；上游修复后 SmolLM2 可在[适配规则](models.md#适配规则)下评估开放 GoInfer | 用户批准对外发布 |
-| 批处理优先级与逐序列取消 | 批内逐序列取消、准入优先级、CPU 混合长短请求测量 | 进行中 | tp/add-batch-priority-and-per-seque-34efa7 | 混合长短请求比较首段延迟与吞吐；取消一条不影响其他序列输出，槽位回收 | 可控单步执行；CPU 即可测量 |
+| 批处理优先级与逐序列取消 | 批内逐序列取消、准入优先级、CPU 混合长短请求测量 | 已完成 | [#7](https://github.com/tingly-dev/tingly-infer/pull/7) | 混合长短请求比较首段延迟与吞吐；取消一条不影响其他序列输出，槽位回收，见[批内优先级与取消](resources.md#批内优先级与取消) | 可控单步执行；CPU 即可测量 |
 | 自动选卡与多副本调度 | 自动 GPU 放置、带会话亲和的副本路由、开放 llama.cpp row split 模式 | 已提议 | — | 自动放置结果可复现；同一会话路由到持有其 KV 的副本；row split 可配置并有测试 | 设备分配量与空闲量；实测需多卡 |
 | 分层 KV 卸载 | 被淘汰的前缀或会话 KV 存入内存（可选磁盘），命中时恢复 | 已提议 | — | 淘汰后再次命中能恢复且输出与未淘汰一致；恢复耗时低于重新预填充 | 后端支持状态导出与导入 |
 | Metal 真机验收 | [TestAutoMetalPrefix](metal.md#真机验收) 以及 CPU 与 Metal 的 `task bench` 对比 | 待硬件 | — | 设备选择、KV 估算、前缀命中、输出一致、额度归还均通过；记录两组 bench 结果 | Apple Silicon Mac |

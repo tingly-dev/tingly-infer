@@ -15,6 +15,10 @@ import (
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
 
+// DefaultBatchTokens bounds one shared llama step so a long prefill cannot
+// stall the decode steps of other sequences for more than one chunk.
+const DefaultBatchTokens = 256
+
 // CPUOptions bounds in-flight work per model, independently of directory size.
 // Zero values preserve single-request, non-queued operation.
 type CPUOptions struct {
@@ -36,6 +40,7 @@ type CPUOptions struct {
 	QueueTimeout    time.Duration
 	Context         int
 	Batch           bool
+	BatchTokens     int // llama dynamic batch: tokens per native step, zero selects 256
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
@@ -57,6 +62,9 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	if o.QueueTimeout == 0 {
 		o.QueueTimeout = 10 * time.Second
 	}
+	if o.Batch && o.BatchTokens == 0 {
+		o.BatchTokens = DefaultBatchTokens
+	}
 	if o.PrefixSlots > 0 && o.MinPrefixTokens == 0 {
 		o.MinPrefixTokens = 16
 	}
@@ -71,6 +79,8 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("queue must be 0..128 and timeout at most 1m")
 	case o.Batch && o.Parallel < 2:
 		return o, errors.New("batching requires parallel >= 2")
+	case o.BatchTokens != 0 && (!o.Batch || o.BatchTokens < o.Parallel || o.BatchTokens > 2048):
+		return o, errors.New("batch tokens require batching and parallel..2048")
 	case o.Sessions < 0 || o.Sessions > 8:
 		return o, errors.New("sessions must be 0..8")
 	case (o.Parallel+o.Sessions+o.PrefixSlots)*o.Context > 8192:
@@ -133,7 +143,7 @@ func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
 		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPULayers: o.GPULayers, VRAM: o.VRAM,
-		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch,
+		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens,
 		PrefixCache: o.PrefixSlots > 0,
 	}
 }

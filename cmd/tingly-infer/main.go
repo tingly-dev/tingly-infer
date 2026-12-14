@@ -74,6 +74,7 @@ func run() error {
 	flag.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
 	flag.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
 	flag.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
+	flag.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	suite := flag.String("bench-suite", "", "run trusted JSON workload manifest")
 	host := flag.String("bench-host", "", "hardware and library label used when comparing runs")
 	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
