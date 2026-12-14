@@ -48,6 +48,7 @@ func run() error {
 	timeout := flag.Duration("timeout", 3*time.Minute, "request deadline including queue and inference")
 	port := flag.Int("port", 18191, "loopback HTTP port")
 	inspect := flag.Bool("inspect", false, "print GGUF metadata as JSON without loading weights or libraries")
+	trustIdentity := flag.Bool("trust-identity", false, "accept X-Tingly-Infer-Tenant/User/User-Session from the TINGLY_INFER_API_KEY holder")
 	pinned := flag.Bool("pinned-only", false, "accept only built-in GGUF digests, including on directory reload")
 	var opts infer.CPUOptions
 	flag.StringVar(&opts.Template.File, "chat-template", "", "trusted Jinja file overriding GGUF")
@@ -99,6 +100,9 @@ func run() error {
 	}
 	if explicit["config"] && *config == "" {
 		return errors.New("empty -config")
+	}
+	if key, ok := os.LookupEnv("TINGLY_INFER_API_KEY"); *trustIdentity && (!ok || strings.TrimSpace(key) == "") {
+		return errors.New("-trust-identity requires TINGLY_INFER_API_KEY")
 	}
 	managed := *catalog != "" || *lazy || *keep != 0
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
@@ -311,7 +315,11 @@ func run() error {
 		if strings.TrimSpace(key) == "" {
 			return errors.New("TINGLY_INFER_API_KEY is empty")
 		}
-		server.Handler = infer.RequireBearer(server.Handler, key)
+		if *trustIdentity {
+			server.Handler = infer.TrustIdentity(server.Handler, key)
+		} else {
+			server.Handler = infer.RequireBearer(server.Handler, key)
+		}
 	}
 	log.Printf("tingly-infer serving %s at http://%s/v1", id, addr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

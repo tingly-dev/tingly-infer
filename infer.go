@@ -44,6 +44,7 @@ var (
 	ErrClosed      = runtime.ErrClosed
 	ErrPolicy      = runtime.ErrPolicy
 	ErrStale       = cache.ErrStale
+	ErrIdentity    = cache.ErrIdentity
 	ErrUnsupported = runtime.ErrUnsupported
 )
 
@@ -79,6 +80,7 @@ type (
 	ChatOptions = contracts.ChatOptions
 	Result      = contracts.Result
 	PrefixKey   = cache.PrefixKey
+	Identity    = cache.Identity
 	PrefixStats = cache.PrefixStats
 	BatchStats  = scheduler.BatchStats
 	LlamaGPU    = llamacpp.LlamaGPU
@@ -118,6 +120,26 @@ func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {
 }
 func RequireBearer(next http.Handler, key string) http.Handler {
 	return server.RequireBearer(next, key)
+}
+
+// Worker headers carrying a trusted end-user identity. See TrustIdentity.
+const (
+	TenantHeader      = server.TenantHeader
+	UserHeader        = server.UserHeader
+	UserSessionHeader = server.UserSessionHeader
+)
+
+// TrustIdentity is RequireBearer that also accepts TenantHeader, UserHeader
+// and UserSessionHeader from the authenticated gateway. Without it the
+// handlers reject those headers.
+func TrustIdentity(next http.Handler, key string) http.Handler {
+	return server.TrustIdentity(next, key)
+}
+
+// WithIdentity lets an embedding host that authenticates end users itself
+// attach their identity to a request before calling a Handler.
+func WithIdentity(ctx context.Context, id Identity) context.Context {
+	return server.WithIdentity(ctx, id)
 }
 
 // ModelInfo describes a GGUF header and its inferred adapter before loading weights.

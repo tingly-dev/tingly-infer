@@ -15,7 +15,10 @@ type Message struct {
 }
 
 type ChatOptions struct {
-	Prefix            cache.PrefixKey `json:"-"`
+	Prefix cache.PrefixKey `json:"-"`
+	// Identity is set only by the trusted host or worker middleware. It
+	// isolates explicit sessions and prefix entries per end user.
+	Identity          cache.Identity `json:"-"`
 	leasePrefix       func([]int) cache.State
 	Tools             []Tool
 	ToolChoice        json.RawMessage
@@ -60,7 +63,7 @@ var ErrBackend = errors.New("inference backend failed")
 
 // Request hooks are private to the runtime and transport. The public options
 // carry them by value so concurrent requests never share mutable bindings.
-func BindSession(o *ChatOptions, s cache.State)               { o.session = s }
+func BindSession(o *ChatOptions, s cache.State) { o.session = s }
 
 func BindPrefix(o *ChatOptions, take func([]int) cache.State) { o.leasePrefix = take }
 

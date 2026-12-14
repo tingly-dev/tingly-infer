@@ -101,7 +101,7 @@ func TestManagedSessions(t *testing.T) {
 		if err := r.ForgetSession("bob", k); !errors.Is(err, cache.ErrStale) {
 			t.Fatal(err)
 		}
-		if _, _, err := pool.Take(k, "http:alice"); !errors.Is(err, cache.ErrStale) {
+		if _, _, err := pool.Take(k, "http:alice", cache.Identity{}); !errors.Is(err, cache.ErrStale) {
 			t.Fatal(err)
 		}
 		if call("alice", k, nil) != k {

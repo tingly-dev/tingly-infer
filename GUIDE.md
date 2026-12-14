@@ -486,6 +486,11 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestLocalInferenceG
 空闲达到 -session-ttl（默认五分钟）、模型卸载或生成失败后缓存失效。收到 409 时使用 new 重试。
 模型限制为 `(parallel + sessions) × context ≤ 8192`。仅在可信本机按需开启。
 
+网关代多个终端用户访问同一 worker 时，用 `-trust-identity` 启动（要求已设置 `TINGLY_INFER_API_KEY`），
+并在请求中携带 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`，可选 `X-Tingly-Infer-User-Session`。
+会话句柄随后只对同一凭据和同一身份有效，其他用户使用返回 409。未开启时携带这些头返回 400。
+详见[协议与身份](.design/gateway-usage.md#终端身份)。
+
 ### 手动配置 Box 路由
 
 以下示例会在当前 Box 配置中增加提供商和规则。只在独立测试配置中使用示例占位密钥，
