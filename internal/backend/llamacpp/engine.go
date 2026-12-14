@@ -155,6 +155,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 				return 0, err
 			}
 		}
+		if err := kv.applyPending(); err != nil {
+			return 0, fmt.Errorf("%w: restore KV: %v", contracts.ErrBackend, err)
+		}
 		var err error
 		cached, err = kv.rewind(ids)
 		if err != nil {

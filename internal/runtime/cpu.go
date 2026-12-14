@@ -43,7 +43,12 @@ func loadCPU(path string, spec model.Spec, opts CPUOptions) (*CPU, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CPU{engine: engine, endpoint: newEndpoint(&engine.Engine, opts)}, nil
+	ep, err := newEndpoint(&engine.Engine, opts)
+	if err != nil {
+		engine.Close()
+		return nil, err
+	}
+	return &CPU{engine: engine, endpoint: ep}, nil
 }
 
 func (m *CPU) Capabilities() Capabilities { return m.endpoint.caps }

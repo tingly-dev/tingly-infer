@@ -1,6 +1,11 @@
 package llamacpp
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -10,9 +15,88 @@ type llamaKV struct {
 	lease  *memory.Reservation
 	state  llama.Context
 	tokens []llama.Token // only IDs successfully submitted to Decode
+	// pending is offloaded sequence state applied once a context exists.
+	// Creating the context takes a device lease, which must not happen while
+	// the cache pool holds its lock.
+	pending []byte
+	failed  func()
 }
 
-func (k *llamaKV) Retained() int       { return len(k.tokens) }
+var errEmptyKV = errors.New("no KV to offload")
+
+// Offload copies sequence 0 through llama_state_seq_get_data. The payload
+// starts with a digest of id so a restore under another model or context
+// configuration is refused before llama.cpp parses it.
+func (k *llamaKV) Offload(id string) ([]int, []byte, error) {
+	if len(k.tokens) == 0 {
+		return nil, nil, errEmptyKV
+	}
+	tokens := make([]int, len(k.tokens))
+	for i, t := range k.tokens {
+		tokens[i] = int(t)
+	}
+	if k.pending != nil {
+		return tokens, k.pending, nil
+	}
+	if k.state == 0 {
+		return nil, nil, errEmptyKV
+	}
+	tag := sha256.Sum256([]byte(id))
+	size := llama.StateSeqGetSize(k.state, 0)
+	if size == 0 {
+		return nil, nil, errEmptyKV
+	}
+	buf := make([]byte, len(tag)+int(size))
+	copy(buf, tag[:])
+	if n := llama.StateSeqGetData(k.state, buf[len(tag):], 0); n != size {
+		return nil, nil, fmt.Errorf("llama state copied %d of %d bytes", n, size)
+	}
+	return tokens, buf, nil
+}
+
+func (k *llamaKV) Restore(id string, tokens []int, data []byte, failed func()) error {
+	if k.state != 0 || len(k.tokens) > 0 {
+		return errors.New("restore into a used KV state")
+	}
+	tag := sha256.Sum256([]byte(id))
+	if len(tokens) == 0 || !bytes.HasPrefix(data, tag[:]) || len(data) == len(tag) {
+		return errors.New("offloaded KV belongs to another model or context")
+	}
+	ids := make([]llama.Token, len(tokens))
+	for i, t := range tokens {
+		ids[i] = llama.Token(t)
+	}
+	k.tokens, k.pending, k.failed = ids, data, failed
+	return nil
+}
+
+// applyPending loads restored state into a new context. On failure it
+// clears the sequence so the request recomputes the prompt.
+func (k *llamaKV) applyPending() error {
+	data := k.pending
+	k.pending = nil
+	if data == nil {
+		return nil
+	}
+	mem, err := llama.GetMemory(k.state)
+	if err != nil {
+		return err
+	}
+	payload := data[sha256.Size:]
+	n := llama.StateSeqSetData(k.state, payload, 0)
+	if n == uint64(len(payload)) {
+		if last, err := llama.MemorySeqPosMax(mem, 0); err == nil && int(last) == len(k.tokens)-1 {
+			return nil
+		}
+	}
+	if k.failed != nil {
+		k.failed()
+	}
+	k.tokens = k.tokens[:0]
+	return llama.MemoryClear(mem, true)
+}
+
+func (k *llamaKV) Retained() int { return len(k.tokens) }
 
 func (k *llamaKV) Match(ids []int) int { return cache.ReusablePrefix(k.tokens, ids) }
 
@@ -22,7 +106,7 @@ func (k *llamaKV) Dispose() {
 		k.state = 0
 	}
 	k.lease.Release()
-	k.tokens = nil
+	k.tokens, k.pending = nil, nil
 }
 
 func (k *llamaKV) rewind(prompt []llama.Token) (int, error) {

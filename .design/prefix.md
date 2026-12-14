@@ -56,3 +56,40 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 **影响**　命中量按跳过的位置统计。没有可用槽时可继续普通解码，错误或取消时丢弃相关状态。空闲 KV 占用内存，需限制数量和寿命。
 
 **验证**　覆盖不同范围、改写、缩短、取消和重复请求。运行 TestLlamaReuse 比较冷、热输出及实际命中量。
+
+## 分层 KV 卸载
+
+**问题**　前缀池与显式会话的槽数受 `(Parallel + Sessions + PrefixSlots) × Context ≤ 8192` 和显存预算限制。槽满或[显存回收](metal.md#kv-cache)时，最久空闲的条目被销毁。同一范围再次请求时需重算整段 prefill，长系统提示和 Agent 历史的首 token 延迟最受影响。
+
+**约束**　不写新内核，只用引擎已有接口。保持 `CGO_ENABLED=0`。卸载后的 KV 仍是敏感数据，沿用现有隔离键。恢复必须核对模型、上下文参数和 token 前缀，失败时退回冷算而非报错。内存有界，磁盘默认关闭。跨实例迁移（prefill/decode 分离）不在范围内。
+
+**方案**
+
+| 方案 | 优点 | 代价 |
+| --- | --- | --- |
+| 只扩大槽数 | 无新代码 | 受 8192 位置和显存上限约束，空闲槽占设备内存 |
+| 自写 KV 序列化 | 格式可控 | 需按架构处理布局，违背[引擎范围](packages.md) |
+| 引擎序列状态接口加主机/磁盘分层（选用） | llama.cpp 和 GoInfer 均已提供，格式由引擎校验 | 恢复需拷贝，磁盘层同步读写 |
+
+**选择**　[cache.Tier](../internal/cache/offload.go) 由每个模型的前缀池和显式会话池共享。只有容量淘汰和压力回收（`dropOldestIdleLocked`）会写入分层。TTL 过期、ForgetPrefixes、Forget 和取消仍直接销毁，并同步删除已卸载副本。条目保留原有空闲期限，卸载不会延长会话寿命。
+
+- 键与池相同：`owner` 摘要（现为 Scope 或会话凭据的 SHA-256，引入终端用户 Identity 后沿用同一 owner）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。
+- 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。同一 owner 中被更长序列覆盖的条目直接删除。
+- llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（yzma `StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
+- GoInfer 使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
+- 指纹为模型 SHA-256、后端、量化、设备、GPU 层数与切分、Context 的摘要。分层另存负载 SHA-256，磁盘文件头带指纹和负载摘要，读取时逐项核对。
+- 主机预算按字节 LRU。超出时先把最旧条目写盘，磁盘关闭或超出磁盘预算则淘汰。单个负载超过两层预算时不保存。磁盘目录须为绝对路径且权限 0700，每个模型在其中创建独立的 `kv-*` 子目录，文件 0600，Close 时整体删除，不跨进程复用。
+
+```go
+r, err := infer.Open(path, infer.CPUOptions{
+    Backend: "llama", Library: lib, PrefixSlots: 2,
+    OffloadMiB: 512,                                     // 主机层，0 关闭
+    OffloadDiskMiB: 4096, OffloadDir: "/var/lib/infer/kv", // 可选磁盘层
+})
+```
+
+独立服务对应 `-kv-offload-mib`、`-kv-offload-disk-mib` 与 `-kv-offload-dir`。`Status().KVOffload`（JSON `kv_offload`）报告预算、主机与磁盘字节、条目数、offloads、disk_spills、restores、restore_failures、rejected 和 evictions。restores 统计交给后端的负载，llama.cpp 的延迟失败同时计入 restore_failures。
+
+**代价**　淘汰时在池锁内同步拷贝序列状态，磁盘层还在锁内写文件，大 KV 会延长同模型其他请求取槽的等待。主机层占进程 RAM，不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
+
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。

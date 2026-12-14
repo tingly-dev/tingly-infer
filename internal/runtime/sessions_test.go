@@ -85,7 +85,7 @@ func TestPrefixProfile(t *testing.T) {
 		measure := func(s *decoder.Session) (contracts.Result, time.Duration) {
 			start := time.Now()
 			opt := contracts.ChatOptions{MaxTokens: 1}
-			contracts.BindSession(&opt, goinfer.State{Session: s})
+			contracts.BindSession(&opt, &goinfer.State{Session: s})
 			r, err := m.Chat(t.Context(), msg, opt, nil)
 			elapsed := time.Since(start)
 			if err != nil {
@@ -142,7 +142,7 @@ func TestQwen35SessionParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		contracts.BindSession(&opt, goinfer.State{Session: session})
+		contracts.BindSession(&opt, &goinfer.State{Session: session})
 		got, err := m.Chat(t.Context(), history, opt, nil)
 		if err != nil {
 			t.Fatal(err)

@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -39,6 +41,7 @@ type Capabilities struct {
 // Status contains no model paths, credentials, prompts or session IDs.
 type Status struct {
 	PrefixCache  *cache.PrefixStats    `json:"prefix_cache,omitempty"`
+	KVOffload    *cache.OffloadStats   `json:"kv_offload,omitempty"`
 	BatchStats   *scheduler.BatchStats `json:"batch_stats,omitempty"`
 	VRAM         *memory.VRAMStatus    `json:"vram,omitempty"`
 	Backend      string                `json:"backend"`
@@ -108,7 +111,21 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	return o, nil
 }
 
-func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
+// fingerprint binds offloaded KV to the weights and the parameters that
+// shape a context's KV layout.
+func fingerprint(engine *backend.Engine, o CPUOptions) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Backend, engine.Quant, engine.Device,
+		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
+	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: int64(o.OffloadMiB) << 20, DiskBytes: int64(o.OffloadDiskMiB) << 20,
+		Dir: o.OffloadDir, Fingerprint: fingerprint(engine, o)})
+	if err != nil {
+		return nil, err
+	}
 	m := engine.Chat
 	caps := Capabilities{
 		Streaming: true, Tools: m.SupportsTools(),
@@ -125,6 +142,9 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 		account: engine.Account, batchStats: engine.BatchStats,
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
+	ep.tier = tier
+	ep.sessions.SetTier(tier)
+	ep.prefixes.SetTier(tier)
 	if ep.account != nil && ep.prefixes != nil {
 		ep.account.SetReclaimer(ep.prefixes.ReclaimIdlePrefix)
 	}
@@ -135,9 +155,10 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) *endpoint {
 		if ep.prefixes != nil {
 			ep.prefixes.Close()
 		}
+		ep.tier.Close()
 		return engine.Close()
 	}
-	return ep
+	return ep, nil
 }
 
 func (e *endpoint) status() Status {
@@ -150,6 +171,7 @@ func (e *endpoint) status() Status {
 	if e.prefixes != nil {
 		s.PrefixCache = e.prefixes.PrefixStats()
 	}
+	s.KVOffload = e.tier.Stats()
 	if e.sessions != nil {
 		limit, entries, ttl := e.sessions.Stats()
 		s.SessionLimit, s.Sessions, s.IdleTTL = limit, entries, ttl.String()
@@ -270,6 +292,7 @@ type endpoint struct {
 	metalPlan    metal.Plan
 	spec         model.Spec
 	prefixes     *cache.Pool
+	tier         *cache.Tier
 	batchStats   func() *scheduler.BatchStats
 	account      *memory.Account
 	caps         Capabilities

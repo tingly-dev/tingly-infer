@@ -288,3 +288,15 @@ Linux amd64 CPU，llama.cpp b13171，腾讯 HY-MT1.5 1.8B Q4_K_M，窗口 512。
 [多卡分层](.design/resources.md#多卡分层的取舍)和[按需加载](.design/lifecycle.md#按需加载与空闲卸载)在独立服务与 Go API 中提供。Linux amd64，llama.cpp b13171 CPU，窗口 512，管理器上限 1。Qwen2.5 0.5B Q4 连续普通和流式调用共加载一次，切换到 SmolLM2 后 Qwen 卸载一次。SmolLM2 空闲 2 秒后释放，再次流式调用后累计加载两次。另以 Qwen2.5 Q8_0 验证原生 Manager.Chat 和手动释放后重新加载。
 
 全量 Go 测试、竞态检测、go vet、macOS arm64 Metal 及 Windows/Linux amd64 CUDA 构建通过。多卡参数与预算使用模拟设备验证。真实多卡放置、显存回收及性能仍待实机检查。
+
+## 2026-12-14 · 分层 KV 卸载
+
+[分层卸载](.design/prefix.md#分层-kv-卸载)把容量淘汰和压力回收的前缀与显式会话 KV 存入主机内存及可选磁盘，下次命中时恢复。Linux amd64 CPU，Go 1.27，llama.cpp b13171，Qwen2.5 0.5B Instruct Q8_0，窗口 2048，单个前缀槽，输出上限 16，贪心解码。694 token 的提示被另一范围淘汰后再次请求，复用 693 个 token，三次输出逐字一致。
+
+| 路径 | 冷算 | 恢复 | 负载 |
+| --- | --- | --- | --- |
+| llama.cpp 主机层 | 2.43 s | 0.35 s | 约 12 KiB/token |
+| llama.cpp 强制写盘（主机 1 MiB） | 2.48 s | 0.35 s | 3 次写盘、3 次恢复 |
+| GoInfer CPU 主机层 | 1.64 s | 0.59 s | 快照 |
+
+耗时为整次请求墙钟，含 16 个输出 token，单次采样。无 CGO 单测、go vet 和 internal/cache 竞态测试通过。未验证 GPU 显存下的拷贝开销和多模型并发淘汰。

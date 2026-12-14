@@ -24,6 +24,7 @@ type Pool struct {
 	limit                            int
 	entries                          map[string]*cacheEntry
 	create                           func() State
+	tier                             *Tier
 }
 
 type State interface {
@@ -49,6 +50,15 @@ func New(limit, minTokens int, ttl time.Duration, create func() State) *Pool {
 	return &Pool{limit: limit, minTokens: minTokens, ttl: ttl, entries: make(map[string]*cacheEntry), create: create}
 }
 
+// SetTier attaches a shared offload tier. Entries evicted for capacity or
+// memory pressure move there instead of being lost; expiry and explicit
+// forgetting still destroy them.
+func (p *Pool) SetTier(t *Tier) {
+	if p != nil {
+		p.tier = t
+	}
+}
+
 func (p *Pool) Stats() (limit, entries int, ttl time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -61,6 +71,9 @@ func (p *Pool) Take(key, auth string) (string, State, error) {
 	owner := sha256.Sum256([]byte(auth))
 	if key != "new" {
 		e := p.entries[key]
+		if e == nil && p.tier != nil {
+			return p.restoreSessionLocked(key, owner)
+		}
 		if e == nil || e.owner != owner {
 			return "", nil, ErrStale
 		}
@@ -83,15 +96,37 @@ func (p *Pool) Take(key, auth string) (string, State, error) {
 }
 
 func (p *Pool) createLocked(owner [32]byte) (string, *cacheEntry, error) {
+	return p.createKeyLocked(rand.Text(), owner)
+}
+
+func (p *Pool) createKeyLocked(key string, owner [32]byte) (string, *cacheEntry, error) {
 	if len(p.entries) >= p.limit {
 		if !p.dropOldestIdleLocked() {
 			return "", nil, scheduler.ErrBusy
 		}
 	}
-	key := rand.Text()
 	e := &cacheEntry{owner: owner, session: p.create(), busy: true}
 	p.entries[key] = e
 	return key, e, nil
+}
+
+// restoreSessionLocked brings an offloaded explicit session back under its
+// original handle. A payload that fails validation leaves an empty state,
+// so the next turn prefills the full history cold.
+func (p *Pool) restoreSessionLocked(key string, owner [32]byte) (string, State, error) {
+	r, _ := p.tier.session(key, owner)
+	if r == nil {
+		return "", nil, ErrStale
+	}
+	k, e, err := p.createKeyLocked(key, owner)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := p.tier.restore(r, e.session); err != nil {
+		e.session.Dispose()
+		e.session = p.create()
+	}
+	return k, e.session, nil
 }
 
 // Finish returns newly retained prompt positions and releases the exclusive lease.
@@ -156,6 +191,9 @@ func (p *Pool) Forget(owner, key string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[key]
+	if e == nil && p.tier.forget(sha256.Sum256([]byte(owner)), key) {
+		return nil
+	}
 	if e == nil || e.owner != sha256.Sum256([]byte(owner)) {
 		return ErrStale
 	}
@@ -178,6 +216,14 @@ func (p *Pool) dropOldestIdleLocked() bool {
 	}
 	if oldest == "" {
 		return false
+	}
+	if p.tier != nil {
+		e := p.entries[oldest]
+		handle := oldest
+		if p.minTokens > 0 {
+			handle = "" // automatic prefixes never publish a handle
+		}
+		p.tier.put(e, handle, e.idleSince.Add(p.idleTTL()))
 	}
 	p.drop(oldest)
 	return true
