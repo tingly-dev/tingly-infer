@@ -288,3 +288,9 @@ Linux amd64 CPU，llama.cpp b13171，腾讯 HY-MT1.5 1.8B Q4_K_M，窗口 512。
 [多卡分层](.design/resources.md#多卡分层的取舍)和[按需加载](.design/lifecycle.md#按需加载与空闲卸载)在独立服务与 Go API 中提供。Linux amd64，llama.cpp b13171 CPU，窗口 512，管理器上限 1。Qwen2.5 0.5B Q4 连续普通和流式调用共加载一次，切换到 SmolLM2 后 Qwen 卸载一次。SmolLM2 空闲 2 秒后释放，再次流式调用后累计加载两次。另以 Qwen2.5 Q8_0 验证原生 Manager.Chat 和手动释放后重新加载。
 
 全量 Go 测试、竞态检测、go vet、macOS arm64 Metal 及 Windows/Linux amd64 CUDA 构建通过。多卡参数与预算使用模拟设备验证。真实多卡放置、显存回收及性能仍待实机检查。
+
+## 2026-12-14 · 纯 Go 路径覆盖评估
+
+确定[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)，并记录[不采用 MLX](.design/execution.md#不采用-mlx-后端)。
+
+Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，未加载 llama.cpp。直接调用 decoder.Load，窗口 256，ChatML 提示“What is the capital of France?”，贪心 16 token。SmolLM2 135M Q4_K_M（SHA-256 `2e8040ce…`）的 w8a8 与 w4a8 均回答 Paris，GoInfer 分词器报告 smollm 预分词未知并回退到 cl100k。Qwen2.5 0.5B Q4_K_M（`74a4da8c…`）两种量化均回答“The capital of France is Paris.”，预分词无拒绝。仅为探测，未提交代码，未做分词逐 token 对照和性能测量。
