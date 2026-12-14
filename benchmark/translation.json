@@ -1,0 +1,23 @@
+{
+  "models": [
+    {
+      "name": "hy-mt-1.5-1.8b-q4",
+      "path": "../.local/hy-mt.gguf",
+      "sha256": "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7"
+    }
+  ],
+  "cases": [
+    {
+      "name": "en-zh",
+      "messages": [{"role":"user","content":"将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\nThe weather is nice today."}],
+      "max_tokens": 32,
+      "contains": "天气"
+    },
+    {
+      "name": "zh-en",
+      "messages": [{"role":"user","content":"将以下文本翻译为英文，注意只需要输出翻译后的结果，不要额外解释：\n\n巴黎是法国的首都。"}],
+      "max_tokens": 32,
+      "contains": "Paris"
+    }
+  ]
+}

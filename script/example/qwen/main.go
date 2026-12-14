@@ -3,7 +3,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -12,10 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/script/example/internal/weights"
 )
 
 const checkpointURL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf"
@@ -26,7 +24,7 @@ func main() {
 	fetch := flag.Bool("fetch", false, "download the example weights and exit")
 	flag.Parse()
 	if *fetch {
-		if err := download(*model, checkpointURL); err != nil {
+		if err := weights.Download(*model, checkpointURL, infer.QwenSHA256, 800<<20); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -77,42 +75,4 @@ func chat(path, prompt string) error {
 	}
 	fmt.Println(reply.Choices[0].Message.Content)
 	return nil
-}
-
-func download(path, url string) error {
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("refusing to overwrite %s", path)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "qwen-*.part")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	fmt.Println("Downloading Qwen2.5 0.5B Q8_0 (~645 MiB)")
-	client := &http.Client{Timeout: 30 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download: %s", resp.Status)
-	}
-	digest := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, digest), io.LimitReader(resp.Body, 800<<20)); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if fmt.Sprintf("%x", digest.Sum(nil)) != infer.QwenSHA256 {
-		return fmt.Errorf("unexpected Qwen checkpoint SHA-256")
-	}
-	return os.Link(tmp.Name(), path)
 }
