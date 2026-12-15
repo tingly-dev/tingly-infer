@@ -1,0 +1,245 @@
+{
+ "schema": 1,
+ "description": "Shared tokenizer conformance corpus. The Python generator renders chat cases with each model's Hugging Face chat template and records the reference text and ids.",
+ "text_cases": [
+  {
+   "id": "chinese/plain",
+   "category": "chinese",
+   "text": "今天天气真好。我们一起去公园散步吧。"
+  },
+  {
+   "id": "chinese/punctuation",
+   "category": "chinese",
+   "text": "中文，标点。还有“引号”、破折号——以及省略号……！"
+  },
+  {
+   "id": "chinese/rare",
+   "category": "chinese",
+   "text": "饕餮魑魅魍魉，耄耋之年。"
+  },
+  {
+   "id": "english/plain",
+   "category": "english",
+   "text": "The quick brown fox jumps over the lazy dog."
+  },
+  {
+   "id": "english/contractions",
+   "category": "english",
+   "text": "I can't believe it's not butter; won't you?"
+  },
+  {
+   "id": "english/case",
+   "category": "english",
+   "text": "CamelCase snake_case kebab-case SCREAMING_SNAKE"
+  },
+  {
+   "id": "mixed/zh-en",
+   "category": "mixed",
+   "text": "请把这份 README 翻译成中文，然后提交 PR。"
+  },
+  {
+   "id": "mixed/numbers",
+   "category": "mixed",
+   "text": "版本 v2.5.0 发布于 2024-12-15，下载量 1,234,567。"
+  },
+  {
+   "id": "code/go",
+   "category": "code",
+   "text": "func add(a, b int) int {\n\treturn a + b\n}\n"
+  },
+  {
+   "id": "code/python",
+   "category": "code",
+   "text": "def f(x):\n    return [i**2 for i in range(x) if i % 2]\n"
+  },
+  {
+   "id": "code/json",
+   "category": "code",
+   "text": "{\"name\":\"x\",\"values\":[1,2,3],\"ok\":true}"
+  },
+  {
+   "id": "code/diff",
+   "category": "code",
+   "text": "--- a/x.go\n+++ b/x.go\n@@ -1 +1 @@\n-old\n+new\n"
+  },
+  {
+   "id": "emoji/basic",
+   "category": "emoji",
+   "text": "😀🎉🚀 hello 🧑‍💻"
+  },
+  {
+   "id": "emoji/zwj-family",
+   "category": "emoji",
+   "text": "👨‍👩‍👧‍👦 👍🏽 🇨🇳 ☺️"
+  },
+  {
+   "id": "emoji/text",
+   "category": "emoji",
+   "text": "❤️‍🔥 1️⃣ #️⃣"
+  },
+  {
+   "id": "whitespace/leading-trailing",
+   "category": "whitespace",
+   "text": "   hello   "
+  },
+  {
+   "id": "whitespace/mixed",
+   "category": "whitespace",
+   "text": "a    b\tc\nd\r\ne"
+  },
+  {
+   "id": "whitespace/newlines",
+   "category": "whitespace",
+   "text": "\n\n\nindented\n\n"
+  },
+  {
+   "id": "whitespace/space-only",
+   "category": "whitespace",
+   "text": "     "
+  },
+  {
+   "id": "whitespace/zero-width",
+   "category": "whitespace",
+   "text": "a​b‍c d"
+  },
+  {
+   "id": "whitespace/unicode-space",
+   "category": "whitespace",
+   "text": "a　b c"
+  },
+  {
+   "id": "whitespace/nfc",
+   "category": "whitespace",
+   "text": "café résumé"
+  },
+  {
+   "id": "long/ascii",
+   "category": "long-repeated",
+   "text": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+  },
+  {
+   "id": "long/spaced",
+   "category": "long-repeated",
+   "text": "hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello hello "
+  },
+  {
+   "id": "long/chinese",
+   "category": "long-repeated",
+   "text": "你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界"
+  },
+  {
+   "id": "long/sentence",
+   "category": "long-repeated",
+   "text": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. "
+  },
+  {
+   "id": "special/chatml",
+   "category": "special",
+   "text": "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nhi<|im_end|>"
+  },
+  {
+   "id": "special/endoftext",
+   "category": "special",
+   "text": "<|endoftext|>"
+  },
+  {
+   "id": "special/embedded",
+   "category": "special",
+   "text": "a<|im_end|>b"
+  },
+  {
+   "id": "special/tool-call",
+   "category": "special",
+   "text": "<tool_call>\n{\"name\": \"f\", \"arguments\": {}}\n</tool_call>"
+  },
+  {
+   "id": "special/think",
+   "category": "special",
+   "text": "<think>\nreasoning\n</think>"
+  }
+ ],
+ "chat_cases": [
+  {
+   "id": "chat/system-user",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a helpful assistant."
+    },
+    {
+     "role": "user",
+     "content": "Hello, how are you?"
+    }
+   ]
+  },
+  {
+   "id": "chat/multi-turn",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a helpful assistant."
+    },
+    {
+     "role": "user",
+     "content": "Hello"
+    },
+    {
+     "role": "assistant",
+     "content": "Hi! How can I help?"
+    },
+    {
+     "role": "user",
+     "content": "你好，请解释一下什么是 tokenizer。"
+    }
+   ]
+  },
+  {
+   "id": "chat/last-assistant",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a helpful assistant."
+    },
+    {
+     "role": "user",
+     "content": "Write a haiku about rivers."
+    },
+    {
+     "role": "assistant",
+     "content": "Cold water murmurs\nthe mountain lets go its snow\nriver finds the sea"
+    }
+   ]
+  },
+  {
+   "id": "chat/chinese",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "你是一个乐于助人的助手。"
+    },
+    {
+     "role": "user",
+     "content": "请用一句话解释什么是分词器。"
+    }
+   ]
+  },
+  {
+   "id": "chat/code",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You write concise Go code."
+    },
+    {
+     "role": "user",
+     "content": "Write a function that adds two ints."
+    }
+   ]
+  }
+ ]
+}

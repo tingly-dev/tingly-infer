@@ -1040,3 +1040,19 @@ YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu ./.local/tingly-infer validate --config
 YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu ./.local/tingly-infer -config config/mixed.yaml \
   -observe -request-ring 16 -kv-offload-host-limit-mib 32
 ```
+
+## 2026-12-15 · 分词一致性
+
+[分词一致性用例](.design/models.md#分词一致性)把 GoInfer 分词器与各模型自带的 Hugging Face `tokenizer.json` 逐 id 比较。参考数据由 `tokenizers` 0.23.2 生成并提交，测试时不运行 Python。
+
+Linux amd64，Go 1.27.0，GoInfer v0.27.0。权重为本地 Qwen2.5-0.5B-Instruct Q8_0、Qwen3-0.6B Q8_0 与 SmolLM2-135M-Instruct Q4_K_M，均未随仓库分发。语料 31 个文本用例与 5 个聊天模板用例，覆盖中文、英文、混合、代码、emoji、空白边界、长重复和特殊标记。
+
+| 模型 | 中文 | 英文 | 混合 | 代码 | emoji | 空白 | 长重复 | 特殊 | 聊天 | 合计 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen2.5-0.5B Q8_0 | 3/3 | 3/3 | 2/2 | 4/4 | 3/3 | 7/7 | 4/4 | 5/5 | 5/5 | 36/36 |
+| Qwen3-0.6B Q8_0 | 3/3 | 3/3 | 2/2 | 4/4 | 3/3 | 7/7 | 4/4 | 5/5 | 5/5 | 36/36 |
+| SmolLM2-135M Q4_K_M | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 拒绝路径 | 未比较 |
+
+SmolLM2 的 `tokenizer.ggml.pre="smollm"` 不在已知预分词器内，Go 路径声明 `PreTokenizerDecline` 并保持 `NativeTokenizer`/`LlamaOnly`，测试断言该 llama.cpp-only 路径而不是比较 id。llama3 没有本地权重，合成 GGUF 用例同样断言路由到 llama.cpp。Qwen3 关闭思考时，上游 `goinfer/chat` 会在 assistant 历史轮次加入空 `<think>` 骨架，与 HF 模板不同；参考文本的分词 id 仍一致，测试记录为已知模板差异。
+
+真实比较约 5.6 s（含三份权重的完整摘要）。`CGO_ENABLED=0 go test ./...`、`CGO_ENABLED=0 go vet ./...` 通过；未设置权重环境变量时一致性用例跳过，合成路由用例始终运行。
