@@ -43,6 +43,7 @@ type native struct {
 	sdCtxCreate           func(uintptr, *uintptr) int32
 	sdCtxFree             func(uintptr)
 	sdCtxSetProgress      func(ctx, cb, userdata, options uintptr) int32
+	sdModelOptionsForGen  func(uintptr, uintptr, int32) int32
 	sdGenerateImage       func(uintptr, uintptr, *uintptr) int32
 	sdCancelGeneration    func(uintptr, int32)
 	sdResultGetImageCount func(uintptr) uintptr
@@ -188,6 +189,7 @@ func loadNative(path string) (n *native, err error) {
 	reg(&n.sdCtxCreate, "sd_ctx_create")
 	reg(&n.sdCtxFree, "sd_ctx_free")
 	reg(&n.sdCtxSetProgress, "sd_ctx_set_progress_callback")
+	reg(&n.sdModelOptionsForGen, "sd_ctx_set_model_options_for_generation")
 	reg(&n.sdGenerateImage, "sd_generate_image")
 	reg(&n.sdCancelGeneration, "sd_cancel_generation")
 	reg(&n.sdResultGetImageCount, "sd_result_get_image_count")
@@ -255,6 +257,9 @@ func (n *native) setProgress(ctx uintptr, fn func(Progress)) Status {
 
 func (n *native) generateImage(ctx, opt uintptr, out *uintptr) Status {
 	return Status(n.sdGenerateImage(ctx, opt, out))
+}
+func (n *native) modelOptionsForGeneration(ctx, opt uintptr, kind int32) Status {
+	return Status(n.sdModelOptionsForGen(ctx, opt, kind))
 }
 func (n *native) cancel(ctx uintptr, mode int32) { n.sdCancelGeneration(ctx, mode) }
 

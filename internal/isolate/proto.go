@@ -45,6 +45,7 @@ type Frame struct {
 	Token  string
 	Body   []byte // JSON payload of control calls and status snapshots
 	Chat   *ChatRequest
+	Image  *ImageRequest
 	Event  *Event
 	Reply  *Reply
 	Err    *Error
@@ -85,6 +86,34 @@ func (r *ChatRequest) ChatOptions() contracts.ChatOptions {
 	return o
 }
 
+// ImageRequest is one sd.cpp generation call. The host resolves defaults and
+// admission limits before sending, so every set field is explicit. SeedSet
+// distinguishes an explicit zero seed from a random draw, because gob omits
+// zero values and a pointer would arrive nil for both.
+type ImageRequest struct {
+	Prompt, NegativePrompt string
+	Width, Height, Steps   int
+	CFG, FlowShift         float64
+	SeedSet                bool
+	Seed                   int64
+	Sampler, Scheduler     string
+	Count                  int
+}
+
+// Image is one generated image, already encoded as PNG so the host does not
+// decode and re-encode it.
+type Image struct {
+	PNG           []byte
+	Width, Height int
+}
+
+// ImageReply completes an image call: the encoded images and the seed the
+// child actually used.
+type ImageReply struct {
+	Images []Image
+	Seed   int64
+}
+
 // The per-call event queue on the host needs no bound of its own: a
 // generation produces at most a few events per token and its tokens are
 // bounded by the context window.
@@ -96,7 +125,20 @@ const (
 	EventBlock
 	EventStart
 	EventProgress
+	// EventImage reports one image generation stage or sampling step. It
+	// feeds the watchdog and the caller's OnProgress.
+	EventImage
 )
+
+// ImageProgress is one native progress event of an image call. Sampling
+// reports Completed of Total steps per pass; Pass counts from 1 across the
+// images of a batch.
+type ImageProgress struct {
+	Stage       string
+	Step, Steps int
+	Pass        int
+	StepSeconds float64
+}
 
 type Event struct {
 	Kind  uint8
@@ -104,18 +146,25 @@ type Event struct {
 	Index int
 	Call  *contracts.ToolCall
 	Block *contracts.BlockEvent
+	Image *ImageProgress
 }
 
-// Reply completes a chat call, also when it failed.
+// Reply completes a chat or image call, also when it failed.
 type Reply struct {
 	Result  contracts.Result
 	Session string         // handle published by the child's session pool
 	Sample  observe.Sample // the child's own timings of the request
 	Status  []byte         // status snapshot after the request
+	Image   *ImageReply    // output of an image call
 }
 
-// Error carries a failure and a code the host maps back to a sentinel.
-type Error struct{ Code, Message string }
+// Error carries a failure and a code the host maps back to a sentinel. Detail
+// is optional structured data the host interprets by method, such as the
+// probe result of a failed image load.
+type Error struct {
+	Code, Message string
+	Detail        []byte
+}
 
 // ErrLost reports that the worker process exited, hung or broke its
 // channel. Requests that were in flight did not complete and may be retried.

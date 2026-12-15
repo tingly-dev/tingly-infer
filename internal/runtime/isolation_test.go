@@ -22,6 +22,7 @@ const fakeWorkerEnv = "TINGLY_INFER_TEST_FAKE_WORKER"
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeWorkerEnv) != "" {
 		workerOpen = fakeWorkerModel
+		workerOpenImage = fakeWorkerImageModel
 	}
 	MaybeRunWorker()
 	os.Exit(m.Run())

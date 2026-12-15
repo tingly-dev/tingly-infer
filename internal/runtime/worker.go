@@ -19,6 +19,10 @@ import (
 // workerOpen loads the model of a worker. Tests replace it with a fake.
 var workerOpen = openWorkerModel
 
+// workerOpenImage loads the image model of a worker, independently of the
+// text fake.
+var workerOpenImage = loadImageModel
+
 // openWorkerModel resolves the file again and refuses a file that changed
 // since the host registered it.
 func openWorkerModel(req workerLoad) (*endpoint, error) {
@@ -72,7 +76,19 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 		if busy {
 			return nil, errors.New("worker already loaded a model")
 		}
-		ep, err := workerOpen(req)
+		var ep *endpoint
+		var err error
+		if req.Image != nil {
+			if err := VerifyImageSpec(req.Image.Spec); err != nil {
+				w.mu.Lock()
+				w.loading = false
+				w.mu.Unlock()
+				return nil, err
+			}
+			ep, err = workerOpenImage(req.Image.Spec, req.Image.Options)
+		} else {
+			ep, err = workerOpen(req)
+		}
 		w.mu.Lock()
 		w.ep, w.loading = ep, false
 		w.mu.Unlock()
@@ -141,6 +157,50 @@ func (w *worker) chat(ctx context.Context, req *isolate.ChatRequest, send func(*
 	return reply, err
 }
 
+// image runs one image job on the worker's sd.cpp context. Progress events
+// feed the host's callback and its hang watchdog.
+func (w *worker) image(ctx context.Context, req *isolate.ImageRequest, send func(*isolate.Event) error) (*isolate.ImageReply, error) {
+	ep := w.endpoint()
+	if ep == nil {
+		return nil, fmt.Errorf("%w: worker has no model", ErrClosed)
+	}
+	sreq := ImageRequest{
+		Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+		Width: req.Width, Height: req.Height, Steps: req.Steps,
+		CFG: req.CFG, FlowShift: req.FlowShift,
+		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+	}
+	if req.SeedSet {
+		seed := req.Seed
+		sreq.Seed = &seed
+	}
+	sreq.OnProgress = func(p ImageProgress) {
+		send(&isolate.Event{Kind: isolate.EventImage, Image: &isolate.ImageProgress{
+			Stage: p.Stage, Step: p.Step, Steps: p.Steps, Pass: p.Pass, StepSeconds: p.StepSeconds,
+		}})
+	}
+	res, err := ep.runImage(ctx, sreq)
+	if err != nil {
+		return nil, err
+	}
+	reply := &isolate.ImageReply{Seed: res.Seed}
+	for _, im := range res.Images {
+		reply.Images = append(reply.Images, isolate.Image{PNG: im.PNG, Width: im.Width, Height: im.Height})
+	}
+	return reply, nil
+}
+
+// errorDetail attaches a structured image probe result to a failed load, so
+// the host can report it in status and /healthz.
+func errorDetail(err error) []byte {
+	var pe *imageProbeError
+	if !errors.As(err, &pe) {
+		return nil
+	}
+	b, _ := json.Marshal(pe.probe)
+	return b
+}
+
 // serveWorker runs the child until the host closes the channel, then
 // releases the model so that offloaded KV files are removed.
 func serveWorker() int {
@@ -150,7 +210,7 @@ func serveWorker() int {
 		return 2
 	}
 	w := &worker{}
-	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Status: w.status, Code: errorCode}, 5*time.Second)
+	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
 	if ep := w.endpoint(); ep != nil {
 		done := make(chan struct{})
 		go func() { ep.close(); close(done) }()

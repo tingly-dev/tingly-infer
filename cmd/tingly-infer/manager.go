@@ -128,8 +128,9 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			for _, p := range r.Replicas {
 				o := cfg.Options
 				p.apply(&o)
-				layers := o.GPULayers
-				cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: &layers})
+				// GPU layers are a llama.cpp setting; image replicas carry
+				// only their placement.
+				cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode})
 			}
 			configs = append(configs, cfg)
 			continue

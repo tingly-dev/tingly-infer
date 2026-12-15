@@ -82,7 +82,12 @@ type ManagedStatus struct {
 	LastRelease time.Time        `json:"last_release"`
 	Placement   *PlacementStatus `json:"placement,omitempty"`
 	Runtime     *Status          `json:"runtime,omitempty"`
-	Replicas    []ManagedStatus  `json:"replicas,omitempty"`
+	// Probe is the eager-load probe of an image model: the last load's result
+	// survives the load itself, so /healthz reports why a cold start failed.
+	Probe *ImageProbe `json:"probe,omitempty"`
+	// LoadError is the last cold-start failure, cleared by a successful load.
+	LoadError string          `json:"load_error,omitempty"`
+	Replicas  []ManagedStatus `json:"replicas,omitempty"`
 }
 
 type flight struct {
@@ -318,11 +323,10 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 }
 
 // imageService validates one diffusion descriptor. Replicas run independent
-// sd.cpp contexts; the text-only CPUOptions limits do not apply.
+// sd.cpp contexts; the text-only CPUOptions limits do not apply. An instance
+// with Isolation runs its context in a supervised worker, so a native crash
+// only fails that instance.
 func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service, error) {
-	if cfg.Options.Isolation != nil {
-		return nil, fmt.Errorf("model %q: image models do not support isolation yet", cfg.ID)
-	}
 	base, err := imageOptions(cfg.Options)
 	if err != nil {
 		return nil, fmt.Errorf("model %q: %w", cfg.ID, err)
@@ -335,6 +339,11 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 	if cfg.ID == "" {
 		cfg.ID = spec.ID
 	}
+	if cfg.Options.Isolation != nil {
+		if err := cfg.Options.Isolation.validate(); err != nil {
+			return nil, fmt.Errorf("model %q: %w", cfg.ID, err)
+		}
+	}
 	if strings.TrimSpace(cfg.ID) != cfg.ID || cfg.ID == "" || seen[cfg.ID] || cfg.KeepAlive < 0 || cfg.Persistent && cfg.KeepAlive != 0 || len(cfg.Replicas) > MaxReplicas {
 		return nil, fmt.Errorf("invalid or duplicate model configuration %q", cfg.ID)
 	}
@@ -344,7 +353,7 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 	}
 	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec, affinity: map[string]int{}}
 	for i, r := range replicas {
-		opts, err := imageOptions(r.apply(base))
+		opts, err := imageOptions(imageReplica(base, r))
 		if err != nil {
 			return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
 		}
@@ -358,6 +367,9 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 			if s.Digest != svc.image.Digest {
 				return nil, errors.New("registered image model changed, reload the configuration")
 			}
+			// A preloaded model warms up: one step pages the weights in at
+			// startup instead of on the first request.
+			s.Warmup = cfg.Preload
 			return func([]string) (*endpoint, error) { return m.openImage(s, opts) }, nil
 		}
 		svc.replicas = append(svc.replicas, e)
@@ -466,6 +478,12 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			agg.LoadMillis = max(agg.LoadMillis, s.LoadMillis)
 			if s.LastRelease.After(agg.LastRelease) {
 				agg.LastRelease = s.LastRelease
+			}
+			if agg.Probe == nil && s.Probe != nil {
+				agg.Probe = s.Probe
+			}
+			if s.LoadError != "" {
+				agg.LoadError = s.LoadError
 			}
 			agg.Replicas = append(agg.Replicas, s)
 		}
@@ -862,13 +880,26 @@ func (m *Manager) start(e *managed, f *flight) {
 		// A warm-up that waits for room is not a failing replica.
 		if e != m.warming || !errors.Is(err, ErrBusy) {
 			e.status.Failures++
+			e.status.LoadError = err.Error()
+			// An image model records every failed cold start, with the
+			// structured probe result when the load carried one.
+			if e.svc.image != nil {
+				probe := ImageProbe{State: "failed", At: time.Now(), Error: err.Error()}
+				var pe *imageProbeError
+				if errors.As(err, &pe) {
+					probe = pe.probe
+				}
+				e.status.Probe = &probe
+			}
 		}
 	} else {
 		ep.observations = e.obs
 		if ep.image != nil && e.imageStats != nil {
 			// Keep image counters across idle unloads and reloads.
 			ep.image.stats = e.imageStats
+			e.status.Probe = ep.image.probe
 		}
+		e.status.LoadError = ""
 		e.ep = ep
 		e.status.Loads++
 		if ep.placement != nil {

@@ -13,18 +13,20 @@ import (
 // fakeAPI stands in for the shared library. Option handles map to the keys
 // set on them; generate is the behaviour of sd_generate_image.
 type fakeAPI struct {
-	mu       sync.Mutex
-	next     uintptr
-	opts     map[uintptr]map[string]any
-	purpose  map[uintptr]string
-	freed    map[uintptr]bool
-	progress map[uintptr]func(Progress)
-	cancels  []int32
-	results  map[uintptr][]rawImage
-	reject   string // key whose setter fails with StatusUnknownKey
-	ctxFreed int
-	cancelCh chan struct{}
-	generate func(f *fakeAPI, ctx uintptr, opt map[string]any) (Status, []rawImage)
+	mu          sync.Mutex
+	next        uintptr
+	opts        map[uintptr]map[string]any
+	purpose     map[uintptr]string
+	freed       map[uintptr]bool
+	progress    map[uintptr]func(Progress)
+	cancels     []int32
+	results     map[uintptr][]rawImage
+	reject      string // key whose setter fails with StatusUnknownKey
+	probed      []map[string]any
+	probeStatus Status
+	ctxFreed    int
+	cancelCh    chan struct{}
+	generate    func(f *fakeAPI, ctx uintptr, opt map[string]any) (Status, []rawImage)
 }
 
 func newFake() *fakeAPI {
@@ -83,6 +85,15 @@ func (f *fakeAPI) emit(ctx uintptr, p Progress) {
 	if fn != nil {
 		fn(p)
 	}
+}
+func (f *fakeAPI) modelOptionsForGeneration(_ uintptr, opt uintptr, kind int32) Status {
+	if f.purpose[opt] != "ctx" || kind != resultImage {
+		return StatusInvalidArgument
+	}
+	f.mu.Lock()
+	f.probed = append(f.probed, f.opts[opt])
+	f.mu.Unlock()
+	return f.probeStatus
 }
 func (f *fakeAPI) generateImage(ctx, opt uintptr, out *uintptr) Status {
 	if f.purpose[opt] != "img" {
@@ -200,6 +211,30 @@ func TestGenerateMapsOptionsAndCopiesImages(t *testing.T) {
 		if (p == "img" || p == "result") && !f.freed[h] {
 			t.Errorf("%s handle %d leaked", p, h)
 		}
+	}
+}
+
+func TestContextEagerLoadAndProbe(t *testing.T) {
+	f := newFake()
+	c, err := (&Library{api: f}).NewContext(ContextOptions{ModelPath: "/m/sd.gguf", EagerLoad: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if f.opts[1]["eager_load"] != true {
+		t.Fatalf("eager_load not set: %+v", f.opts[1])
+	}
+	if err := c.Probe(ContextOptions{ModelPath: "/m/sd.gguf", EagerLoad: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.probed) != 1 || f.probed[0]["model_path"] != "/m/sd.gguf" || f.probed[0]["eager_load"] != true {
+		t.Fatalf("probe options %+v", f.probed)
+	}
+	f.probeStatus = StatusLoadFailed
+	err = c.Probe(ContextOptions{ModelPath: "/m/bad.gguf"})
+	var e *Error
+	if !errors.As(err, &e) || e.Status != StatusLoadFailed || e.Op != "sd_ctx_set_model_options_for_generation" {
+		t.Fatalf("failed probe: %v", err)
 	}
 }
 

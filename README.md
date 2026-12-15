@@ -114,6 +114,13 @@ task start
 
 `llama:fetch` 校验已安装目录，完整时跳过。缺少安装时，优先复用本地大小与 SHA-256 均匹配的压缩包。详见[离线安装与设备选择](LLAMA.md#动态库安装)。
 
+生图模型另需 stable-diffusion.cpp 运行库（固定发行版，同样校验摘要并优先复用本地归档）：
+
+```sh
+task sdcpp:fetch
+task sdcpp:check
+```
+
 ## 按需启动与多卡推理
 
 ```sh

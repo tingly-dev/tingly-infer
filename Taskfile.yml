@@ -233,6 +233,21 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go run ./script/image -check {{.CLI_ARGS}}
 
+  sdcpp:fetch:
+    desc: Reuse or install the verified stable-diffusion.cpp runtime in lib/sdcpp
+    vars: *platform
+    requires: *targets
+    status:
+      - CGO_ENABLED=0 go run ./script/sdcpp -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+    cmds:
+      - CGO_ENABLED=0 go run ./script/sdcpp "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+
+  sdcpp:check:
+    desc: Verify the installed stable-diffusion.cpp runtime without downloading
+    vars: *platform
+    cmds:
+      - CGO_ENABLED=0 go run ./script/sdcpp -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+
   mlx:fetch:
     desc: Reuse or install the pinned MLX runtime (macOS arm64) in lib/
     status:

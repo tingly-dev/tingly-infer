@@ -123,14 +123,15 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 - 上游迭代快，C API 在 2026-11 发生过破坏性变更。需要固定发行版和文件摘要，升级时运行真实库测试。
 - 没有 Linux CUDA 预编译包，需要自行构建并维护摘要。
-- 原生崩溃会带走宿主进程，所以生图实例默认启用隔离子进程，见下文。
+- 原生崩溃会带走宿主进程，所以生图实例可以放进隔离子进程，见下文。
 - 进度回调和日志回调各占一个 purego 回调槽（槽位从不释放，至少 2000 个），全进程共享，按 userdata 分派。
 
 **验证**　[sdcpp_test.go](../internal/backend/sdcpp/sdcpp_test.go) 用假库覆盖选项映射、进度、随机种子、取消与 RESET、忙碌拒绝、错误映射和资源释放。[real_test.go](../internal/backend/sdcpp/real_test.go) 在设置 `TINGLY_SD_LIB` 和 `TINGLY_SD_MODEL` 时加载真实库生成图片，结果见[原型实测](#原型实测)。
 
 ### 绑定细节
 
-- 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器必须保留归档中的符号链接，或者只按 SONAME 文件加载。
+- 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器保留归档中的符号链接（`script/sdcpp`），绑定也从不按路径再次 dlopen `libggml.so`。
+- 上下文以 `eager_load=true` 创建，随后调用 `sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)` 做一次预热探测。探测约 30 毫秒，校验模型家族与组件可读性，损坏或不支持的组件在加载阶段返回错误，而不是拖到第一个请求。本版本在 `sd_ctx_create` 与探测阶段都不会把权重读入内存，权重仍在首次生成时载入；因此 `preload` 的生图模型额外执行一次 1 步、模型默认尺寸的预热生成，把权重真正驻留。探测（含预热）结果记录在 `ImageStatus.Probe`，`/healthz` 可见。
 - Load 先把路径转为绝对路径，Windows 的 `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` 要求如此。后端目录只在注册成功后才记为已完成，失败时下次 Load 重试。
 - 字符串参数由 purego 复制为临时 C 字符串。上游的 setter 会复制字符串，所以不需要固定 Go 内存。
 - 结果像素在 `sd_result_free` 之前复制到 Go 内存，并校验张量类型、秩和字节数。
@@ -139,7 +140,9 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 ### 进程内共存
 
-llama.cpp（yzma）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。llama.cpp b13171 包的 SONAME 本机未核对。在核对之前，两者不在同一进程加载：生图实例必须运行在[隔离子进程](isolation.md)中，或者运行在不加载 llama.cpp 的进程里。
+llama.cpp（yzma）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。
+
+现在由 `internal/ggml` 在加载时强制检查：两个引擎各自目录下的 ggml 核心库（`libggml.so` / `libggml.dylib` / `ggml.dll`）按 SHA-256 标识，同一进程内只允许同一份构建。不同构建（或无法确认，例如静态链接进引擎）时加载失败，错误信息要求把生图模型放进 worker（`isolation: worker`）。注册表是进程级的，所以隔离子进程只加载自己的引擎，不受宿主影响。这样宿主进程不会同时映射两份 ggml，生图默认推荐的隔离模式也自然满足该约束。
 
 ## 接入管理层（第二阶段设计）
 
@@ -164,7 +167,7 @@ type ImageModel struct {
 
 ### 生命周期、预算与放置
 
-- Manager 的按需加载、空闲卸载、LRU、预热、副本和热重载对生图实例不变，实例就是一个 sd.cpp 上下文加一个子进程。sd.cpp 的组件是在首次生成时才加载的，因此 Manager 的加载步骤在创建上下文后设置 `eager_load=true` 并执行一次预热探测（`sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)`），让 “loading” 状态覆盖真实的权重加载，加载失败也能在冷启动时报告，而不是拖到第一个请求。
+- Manager 的按需加载、空闲卸载、LRU、预热、副本和热重载对生图实例不变，实例就是一个 sd.cpp 上下文加一个可选的子进程。sd.cpp 的组件在首次生成时才真正加载，因此 Manager 的加载步骤在创建上下文后设置 `eager_load=true` 并执行一次预热探测（`sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)`），让 “loading” 状态覆盖探测与校验，加载失败也能在冷启动时报告。`preload` 的模型再执行一次 1 步生成，让权重在启动时驻留，而不是拖到第一个请求。
 - **显存预算**：沿用[按设备预留](resources.md#按设备预留显存)的账本。估算方法：DiT 文件大小 + 放在该设备上的编码器大小 + VAE 大小 + 工作区，工作区按 `width×height` 线性外推，初值取实测前的保守值 4 GB/百万像素。估算值同时作为 `max_vram` 传给 sd.cpp，使其分段执行不越过账本。隔离模式按静态上限一次性预留，与[隔离](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)一致。
 - **自动放置**：复用[自动选卡](resources.md#自动选卡与实测校准)。设备空闲量由短命子进程经 `sd_list_devices` 和 `sd_device_memory` 枚举，宿主不加载原生库。默认规则是 DiT 放在空闲最多的 GPU，文本编码器在显存不足时经 `params_backend` 放到 CPU。
 
@@ -181,13 +184,20 @@ type ImageModel struct {
 
 ### 隔离
 
-生图实例默认 `Isolation` 开启，配置为关闭时记录警告。原因有三：
+生图实例可以配置 `isolation: worker`（模型级或进程级，YAML 与 JSON 都支持），复用[故障隔离](isolation.md)的监管者。默认仍为进程内，避免要求未调用 `MaybeRunWorker` 的嵌入方改动；同一进程内再加载 llama.cpp 会被上面的 ggml 构建检查拒绝并提示改为隔离。原因有三：
 
 1. 原生扩散库在显存不足、模型文件损坏或驱动异常时可能 abort。
 2. 进程内与 llama.cpp 的 ggml 冲突，见上一节。
 3. 卸载时退出子进程能确定地归还显存和主机内存，不依赖 sd.cpp 释放缓存的行为。
 
-协议层新增 `ImageRequest` 和 `ImageReply` 两种帧负载，图片以 PNG 字节传输。gob 对 `[]byte` 的编码是长度加内容，1024×1024 的 PNG 约 1–2 MB，开销可以忽略。按 [isolation-wire-fields](isolation.md) 的经验，新字段要扩展往返测试，`Seed` 用显式的 set 标志传输，避免指针指向零值时丢失。
+实现：
+
+- 协议层新增 `ImageRequest` 和 `ImageReply` 两种帧负载。请求携带宿主已解析的尺寸、步数、CFG、采样器与种子，`SeedSet` 显式区分“零种子”和“随机”，避免 [isolation-wire-fields](isolation.md) 记录的指针归零问题。回复携带 PNG 字节、宽高与实际种子，宿主不再解码重编码。
+- 进度事件走 `OpEvent` 的 `EventImage`（stage、step/steps、pass、step 秒数），既驱动 `ImageRequest.OnProgress`，也充当看门狗进度。没有独立的心跳定时器，卡死的原生调用不会被伪造的 tick 掩盖。
+- 因为有进度事件但没有逐 token 输出，生图 worker 的默认 `HangTimeout` 是 10 分钟，需覆盖最慢的单个采样步加 VAE 解码；`LoadTimeout` 沿用 10 分钟。
+- 宿主在准入后一次性按上限预留整块显存预算，卸载时归还；`max_vram` 仍交给子进程。请求计数保留在宿主，所以空闲卸载关闭子进程后指标不重置。
+- 子进程加载前重新核对每个组件摘要与组合摘要；探测失败的错误帧携带结构化 `ImageProbe`，宿主把结果写进 `ManagedStatus.Probe`，`/healthz` 能看到冷启动失败原因。
+- 崩溃、卡死与取消按[故障隔离](isolation.md)处理：在途请求得到 `ErrWorker`（HTTP 429 可重试），监管者按退避重启并重新加载模型，下一个请求成功。
 
 ### 指标
 
@@ -353,7 +363,50 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 
 **本阶段未包含**
 
-隔离子进程与 `ImageRequest`/`ImageReply` 帧、看门狗、崩溃重启、生图实例的自动选卡与实测校准、`script/sdcpp` 安装器、ggml SONAME 冲突检测、Edit/参考图、GPU Qwen-Image 验证。生图模型配置 `Isolation` 会被校验拒绝，而不是静默按进程内运行。
+隔离子进程与 `ImageRequest`/`ImageReply` 帧、看门狗、崩溃重启、生图实例的自动选卡与实测校准、`script/sdcpp` 安装器、ggml SONAME 冲突检测、Edit/参考图、GPU Qwen-Image 验证。其中隔离、安装器、SONAME 检查与预热探测已在下一节落地；自动选卡、Edit 与 GPU 验证仍按路线图推进。
+
+## 第二阶段实测：隔离、安装器与预热（2026-12-15）
+
+本节完成路线图中的隔离与安装行。生图模型现在可以配置 `isolation: worker`，sd.cpp 上下文与 ggml 只存在于子进程；同进程混载 llama.cpp 与 sd.cpp 会被 ggml 构建检查拒绝。
+
+**隔离 worker**
+
+- 协商、监管与重启复用 [故障隔离](isolation.md) 的 `internal/isolate`：子进程重新执行同一二进制，匿名管道加令牌，gob 帧多路复用。新增 `ImageRequest`/`ImageReply` 与 `EventImage` 进度。
+- 宿主先做默认值与准入校验，再按上限预留整块显存预算；子进程只执行一次原生调用，卸载即关闭子进程。
+- 生图 worker 默认 `HangTimeout=10m`，`LoadTimeout=10m`：最慢的采样步与 VAE 解码都可能超过文本默认的 2 分钟。进度只来自原生回调，不额外发心跳。
+- 子进程加载前重新核对组件摘要与组合摘要；探测失败的错误帧带结构化 `ImageProbe`，宿主写入 `ManagedStatus.Probe`。
+
+**安装器与 SONAME**
+
+- `task sdcpp:fetch`（`script/sdcpp`）安装固定发行版 `master-1247-bb5af6a` 到 `lib/sdcpp/<version>/<target>/`，每个归档固定大小与 SHA-256，优先复用 `lib/sdcpp/.archives/` 中校验通过的压缩包，先解压到同级临时目录再原子改名。`-check` 校验已安装目录；归档内是符号链接时按链接重建，不当成副本。
+- 目前固定 Linux CPU/Vulkan、macOS arm64 与 Windows CPU/Vulkan。上游没有 Linux CUDA 与 Linux arm64 预编译包；Linux CUDA 需自行构建。
+- `internal/ggml` 在加载 llama.cpp 或 sd.cpp 前按 SHA-256 标识其目录下的 ggml 核心库。同一进程只允许同一份构建；不同构建或无法确认（静态链接）时加载失败，错误提示改用 `isolation: worker`。注册表是进程级的，隔离子进程各有一份。
+
+**预热探测**
+
+- 上下文以 `eager_load=true` 创建并调用 `sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)`。探测校验模型家族与组件可读性，损坏文件在冷启动时报错（实测 6 毫秒失败），但不把权重读入内存。
+- `preload` 的模型在探测后额外执行一次 1 步、默认尺寸的生成，把权重真正载入；代价在启动时支付，首个请求不再承担加载。非 preload 的模型仍在首个请求时加载。
+- 探测（含预热）结果在 `ImageStatus.Probe`（state、耗时、错误、时间），随 `/healthz` 的 `models.<id>.runtime.image.probe` 暴露；失败时另见同一模型的 `probe` 与 `load_error` 字段。`MeasuredMiB` 取加载后观察到的最大的 RSS 增长（mmap 页面在生成时大量驻留）。
+
+**实测**
+
+同一台 Linux x86_64 CPU 与 SD-Turbo 资产。用安装器装入 `lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`，经 `Manager` 的隔离子进程生成：
+
+```sh
+TINGLY_SD_LIB=lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu \
+TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
+  CGO_ENABLED=0 go test -count=1 -v -run 'TestRealImageIsolated|TestRealImageManagerIsolated' ./internal/runtime
+```
+
+| 项目 | 结果 |
+|---|---|
+| 256×256、1 步、CFG 1、euler_a、seed 42，`isolation: worker` | 成功出图；原生生成 6.4 秒；预热探测 32 毫秒；子进程 RSS 增长 2098 MiB（宿主估算 2198 MiB） |
+| 杀掉子进程后的下一个请求 | 监管者计 `crashes=1`、`restarts=1`；重启并重新加载后成功出图，从请求到返回 14.4 秒 |
+| 进程内对照 | 生成 6.4 秒，测得 2097 MiB，与隔离模式一致 |
+| 损坏组件 | 预热探测在加载阶段失败（6 毫秒，`cannot read model family`），没有拖延到首个请求 |
+| 管理路径 | `Manager` 接受 `isolation: worker` 的生图模型；`Runtime.Worker` 为 ready，`Probe.State=ok`；`KeepAlive` 到期后关闭子进程并回到 `registered` |
+| `preload` 预热 | 启动加载 21.1 秒（含组件摘要重算与 6.5 秒探测+预热生成），权重驻留 2096 MiB；首个请求 5.6 秒，不再包含加载 |
+| 测试 | 假子进程覆盖崩溃重启、卡死看门狗、取消、探测失败与摘要变化；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 |
 
 ## 分阶段计划
 
@@ -362,13 +415,13 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 | 1 设计与原型 | 上游事实、引擎决策、管理层设计；sdcpp 绑定与假库测试；CPU 生成一张图 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；SD-Turbo 实测成功 | 无 |
 | 1.5 模型供给（本次） | 固定清单与本地布局；`script/image` 与 `task image:fetch`/`image:check`/`image:list`；复用 `hfcache`（HF 缓存优先、镜像站、token、续传、离线）；SD-Turbo 为默认，Qwen-Image/Edit 需显式选择 | 离线复用并校验 SD-Turbo 摘要；`image:check` 拒绝截断副本；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无 |
 | 2a 管理层集成（进程内） | ImageModel 多文件描述与组合摘要；Manager 加载、卸载、LRU、预热与热重载；显存估算与 `max_vram`；准入与取消；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML/JSON `image` 配置 | 假引擎覆盖加载失败、取消、排队、预算拒绝与淘汰；SD-Turbo 经 Manager 在 CPU 上端到端出图并证明空闲卸载；HTTP 字段与错误测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无（CPU） |
-| 2b 隔离与安装 | 生图隔离子进程、`ImageRequest`/`ImageReply` 帧与看门狗、崩溃重启；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；SONAME 冲突检测；预热探测 | 假子进程覆盖崩溃重启、卡死与取消；隔离与进程内输出一致；安装器在干净目录可复现 | 无 |
+| 2b 隔离与安装（本次） | 生图隔离子进程、`ImageRequest`/`ImageReply` 帧与看门狗、崩溃重启；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；SONAME 冲突检测；预热探测 | 假子进程覆盖崩溃重启、卡死与取消；真实 SD-Turbo 经 worker 出图，杀掉子进程后下一请求成功（crashes=1 restarts=1）；安装器离线复用并在干净目录可复现；探测在损坏组件上加载期失败 | 无（CPU） |
 | 3 Qwen-Image GPU 验证 | Qwen-Image Q4_K_M 与 Q8_0（+ Qwen2.5-VL-7B Q8_0、VAE）在 CUDA 上加载生成，记录各阶段显存峰值并校准估算；`max_vram` 分段与编码器放 CPU 的取舍；Edit-2509 参考图；Vulkan 与 Metal 抽查 | 1024×1024、20 步出图正常；显存实测与估算差异写入 HISTORY；取消与崩溃恢复在 GPU 上成立 | 至少一张 24 GB NVIDIA 卡（Q4_K_M 全驻留），Q8_0 全驻留需 40/48 GB；主机内存 ≥ 64 GB；Linux CUDA 需自建 sd.cpp 共享库。Metal 需 32 GB 以上统一内存的 Apple Silicon |
 
 ## 未验证与风险
 
-- 显存表是估算值，需要第三阶段实测。本机 256×256 SD-Turbo 的估算比 RSS 增长高约 9%。
-- sd.cpp 组件延迟加载，本阶段用首次成功生成后的 RSS 增长作为实测值；预热探测绑定后应改为加载期测量。
-- 生图实例当前只能进程内运行。llama.cpp 与 sd.cpp 同进程的 SONAME 冲突是按动态链接器规则推断的，尚未实测；在隔离帧落地前，同一进程不要同时加载两个引擎。
+- 显存表是估算值，需要第三阶段实测。本机 256×256 SD-Turbo 的估算比 RSS 增长高约 4%–5%（2198 对约 2097–2110 MiB）。
+- 显存使用 mmap，页面在首次生成时才大量驻留，因此 `MeasuredMiB` 是加载后观察到的最大的 RSS 增长，而不是加载完成瞬间的值。
+- 生图实例默认仍是进程内。同一进程同时加载 llama.cpp 与 sd.cpp 会被 ggml 构建检查拒绝（错误提示改用 `isolation: worker`），但仅部署生图或仅部署文本的进程不受影响。是否把默认改为隔离留给后续配置决策。真实测试同理：同一测试进程同时设置 `YZMA_LIB` 与 `TINGLY_SD_LIB` 时，进程内用例会撞上该检查；隔离用例不受影响，因为 sd.cpp 在子进程。按引擎分别运行即可。
 - `sd_cancel_generation` 的线程安全性头文件未写明，本机原型的跨 goroutine 调用正常。
-- Windows 的 LoadLibraryEx 路径已交叉编译通过 vet，未在 Windows 真机运行。macOS 的 dylib 未运行。
+- Windows 的 LoadLibraryEx 路径已交叉编译通过 vet，未在 Windows 真机运行。macOS 的 dylib 与 Metal 未运行。安装器的符号链接重建在 Windows 需要相应权限；上游 Windows 包不含符号链接。

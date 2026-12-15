@@ -16,6 +16,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/ggml"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -53,10 +54,14 @@ func initLlama(dir string) error {
 		return libraries.err
 	}
 	libraries.path = path
-	libraries.err = llama.Load(path)
-	if libraries.err == nil {
-		libraries.err = llama.Init()
-	}
+	// Refuse a second, different ggml build in this process: the linker
+	// shares it by SONAME with any engine already loaded.
+	libraries.err = ggml.Guard("llama", path, func() error {
+		if err := llama.Load(path); err != nil {
+			return err
+		}
+		return llama.Init()
+	})
 	return libraries.err
 }
 

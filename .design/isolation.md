@@ -1,6 +1,6 @@
 # 故障隔离：受监管的 llama.cpp 子进程
 
-TB 在进程内嵌入 Infer，llama.cpp 经 yzma/purego 作为动态库加载到同一进程。段错误、abort、GGML 断言或驱动内存耗尽会终止整个宿主进程，TB 的网关随之退出。[后端职责](execution.md#后端职责)只写了“需要故障隔离时可选择独立 worker”，此前没有受管理的实现。本主题记录可选的进程外后端：宿主中的监管者为每个模型实例启动一个子进程，子进程加载 llama.cpp，崩溃只影响该实例的在途请求。
+TB 在进程内嵌入 Infer，llama.cpp 经 yzma/purego 作为动态库加载到同一进程。段错误、abort、GGML 断言或驱动内存耗尽会终止整个宿主进程，TB 的网关随之退出。[后端职责](execution.md#后端职责)只写了“需要故障隔离时可选择独立 worker”，此前没有受管理的实现。本主题记录可选的进程外后端：宿主中的监管者为每个模型实例启动一个子进程，子进程加载 llama.cpp，崩溃只影响该实例的在途请求。stable-diffusion.cpp 生图实例复用同一监管者与协议，只是帧负载换成图片请求与 PNG 回复。
 
 ## 决策：每个副本一个子进程，匿名管道加令牌，复用内部类型
 
@@ -32,6 +32,8 @@ TB 在进程内嵌入 Infer，llama.cpp 经 yzma/purego 作为动态库加载到
 子进程连接后首先发送握手帧，内含宿主经环境变量传入的 32 字节随机令牌，宿主用常数时间比较。管道本身已私有，令牌用于确认对端是本协议版本的 worker，而不是误配置的其他程序。读到令牌后子进程立即清除这两个环境变量。
 
 **协议**　帧使用 `encoding/gob`，每帧一个 `Frame` 结构，按调用 ID 多路复用，一条连接可承载 Parallel 个并发请求。生成请求直接携带 `contracts.Message` 与 `contracts.ChatOptions`，gob 会跳过回调和未导出字段，`Blocks`、`Prefix`、`Identity`、`Priority` 这些带 `json:"-"` 的字段照常传递。宿主声明自己安装了哪些回调（emit、OnToolCall、OnBlock、首 token），子进程只回传这些事件。结果帧携带 `contracts.Result`、新会话句柄和子进程的请求计时。加载、状态、遗忘和设备枚举等低频控制消息用 JSON 编码。没有新的公开协议，类型变化时宿主与子进程来自同一二进制，版本天然一致。
+
+同一监管者也承载 stable-diffusion.cpp 生图实例：帧负载增加 `ImageRequest`/`ImageReply`（PNG 输出，种子用显式 set 标志），进度是 `EventImage`，生图默认 `HangTimeout` 与 `LoadTimeout` 都是 10 分钟。宿主此时完全不加载 sd.cpp，ggml 不会与 llama.cpp 共享地址空间；同进程混载两个引擎会被 `internal/ggml` 的构建检查拒绝。详见[图像生成的隔离](image.md#隔离)。
 
 **每 token 的 IPC 开销**　流式请求每个 token 产生一到两个事件帧（文本、块增量），每帧一次 gob 编码、一次管道写和一次读，量级为微秒。CPU 上 0.5B 模型每 token 约 10 毫秒以上，开销预计低于 1%。非流式请求只在结束时回传一个结果帧，另外每 250 毫秒最多发一个进度帧供看门狗使用。宿主为每个调用维护无界事件队列，慢回调不会阻塞同一子进程上的其他请求。实测见下文验证。
 
