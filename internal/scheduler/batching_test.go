@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 type recordingSteps struct {
@@ -108,7 +109,11 @@ func (f *fakeModel) Execute(steps []*Step[int]) error {
 func (f *fakeModel) Close() {}
 
 func greedy(ctx context.Context, b *Batcher[int], prompt []int, limit int) ([]int, error) {
-	lane := b.Acquire()
+	return generate(ctx, b, b.Acquire(), prompt, limit)
+}
+
+// generate decodes on an already acquired lane and releases it.
+func generate(ctx context.Context, b *Batcher[int], lane *Step[int], prompt []int, limit int) ([]int, error) {
 	defer b.Release(lane)
 	var out []int
 	ids := prompt
@@ -149,29 +154,51 @@ func TestBatchCancelIsolation(t *testing.T) {
 		return out
 	}
 	wantShort, wantReuse := solo(short), solo(reuse)
-	for _, cancelAt := range []int{3, 30} { // during the long prefill, during its decode
+	// Cancellation is keyed to the long request's own KV length, not to the
+	// global chunk count: the latter also counts the short request's steps,
+	// so a late-starting long request could be canceled before it submitted.
+	for _, c := range []struct {
+		name    string
+		at      int // long lane history length that triggers cancel
+		prefill bool
+	}{{"prefill", 100, true}, {"decode", len(long) + 10, false}} {
 		synctest.Test(t, func(t *testing.T) {
 			f := &fakeModel{history: map[int][]int{}}
 			ctx, cancel := context.WithCancel(t.Context())
-			var canceledAt int
+			b := NewBatcher[int](2, 64, f)
+			defer b.Close()
+			// Both lanes are admitted before either submits, so the scheduler
+			// waits for both and they share steps from the first one.
+			longLane, shortLane := b.Acquire(), b.Acquire()
+			canceledAt := -1
 			f.onStep = func(n int) {
-				if n >= cancelAt && canceledAt == 0 {
+				f.mu.Lock()
+				h := len(f.history[longLane.Lane])
+				f.mu.Unlock()
+				if canceledAt < 0 && h >= c.at {
+					if c.prefill != (h < len(long)) {
+						t.Errorf("%s: cancel landed at history %d", c.name, h)
+					}
 					canceledAt = n
 					cancel()
 				}
 			}
-			b := NewBatcher[int](2, 64, f)
-			defer b.Close()
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				if _, err := greedy(ctx, b, long, 40); !errors.Is(err, context.Canceled) {
+				if _, err := generate(ctx, b, longLane, long, 40); !errors.Is(err, context.Canceled) {
 					t.Errorf("long: %v", err)
 				}
 			})
-			got, err := greedy(t.Context(), b, short, 30)
+			got, err := generate(t.Context(), b, shortLane, short, 30)
 			wg.Wait()
 			if err != nil || !slices.Equal(got, wantShort) {
 				t.Fatalf("short changed: %v %v want %v", got, err, wantShort)
+			}
+			if canceledAt < 0 {
+				t.Fatalf("%s: long request never reached history %d", c.name, c.at)
+			}
+			if b.Stats().Combined == 0 {
+				t.Errorf("%s: requests never shared a step", c.name)
 			}
 			f.mu.Lock()
 			if len(f.history) != 0 {
@@ -179,15 +206,15 @@ func TestBatchCancelIsolation(t *testing.T) {
 			}
 			late := 0
 			for _, s := range f.steps[canceledAt:] {
-				if s[1] > 1 { // only the long request prefilled more than one token
+				if s[0] == longLane.Lane {
 					late++
 				}
 			}
 			f.mu.Unlock()
 			if late > 0 {
-				t.Errorf("%d long chunks ran after cancellation", late)
+				t.Errorf("%s: %d long chunks ran after cancellation", c.name, late)
 			}
-			if b.Stats().Aborted == 0 && cancelAt == 3 {
+			if c.prefill && b.Stats().Aborted == 0 {
 				t.Error("pending prefill was not aborted by the scheduler")
 			}
 			// The freed lane must start from an empty sequence.
@@ -239,14 +266,21 @@ func TestPriorityFirstToken(t *testing.T) {
 		b := NewBatcher[int](2, 32, f)
 		defer b.Close()
 		started := make(chan struct{})
+		// Hold the second step in flight until the high-priority request is
+		// queued. Without this the scheduler keeps running long chunks while
+		// the test goroutine is still on its way to Submit, and the measured
+		// wait depends on goroutine scheduling (worse under -race).
 		f.onStep = func(n int) {
 			if n == 2 {
 				close(started)
+				for len(b.pending) == 0 {
+					time.Sleep(time.Microsecond)
+				}
 			}
 		}
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			if _, err := greedy(WithPriority(t.Context(), -1), b, prompt(320, 1), 1); err != nil {
+			if _, err := greedy(WithPriority(t.Context(), -1), b, prompt(80, 1), 1); err != nil {
 				t.Error(err)
 			}
 		})
@@ -257,14 +291,20 @@ func TestPriorityFirstToken(t *testing.T) {
 		if _, err := greedy(WithPriority(t.Context(), 1), b, prompt(30, 2), 1); err != nil {
 			t.Fatal(err)
 		}
-		f.mu.Lock()
-		after := len(f.steps)
-		f.mu.Unlock()
 		wg.Wait()
-		// One step for the 30-token prompt with 2 tokens left to the long one,
-		// plus at most one in-flight step.
-		if after-before > 3 {
-			t.Fatalf("high-priority prefill waited %d chunks", after-before)
+		f.mu.Lock()
+		steps := slices.Clone(f.steps)
+		f.mu.Unlock()
+		if len(steps) < before+2 {
+			t.Fatalf("only %d chunks after arrival: %v", len(steps)-before, steps)
+		}
+		next := steps[before : before+2]
+		// It arrived during step 2, so step 3 carries its whole 30-token
+		// prompt first, with the 2 remaining budget tokens to the long one.
+		// The long one has only 16 tokens left, so length order alone would
+		// put it first: this holds only under strict priority.
+		if next[0][1] != 30 || next[1][1] != 2 || next[0][0] == next[1][0] {
+			t.Fatalf("step after arrival %v, want the 30-token prompt then 2 long tokens", next)
 		}
 	})
 }
