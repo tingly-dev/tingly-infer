@@ -598,3 +598,27 @@ YZMA_LIB=<lib/b13171/linux-amd64-cpu> TINGLY_EMBED=.local/bge-small-en-v1.5-q8_0
 ```
 
 设计见[故障隔离](.design/isolation.md)。嵌入文本原样传输，不添加指令前缀；`HangTimeout` 必须大于最长的单次原生编码，与预填充分块的约束相同。
+
+## 2026-12-15 · 批量推理 API
+
+本分支增加 [Runtime.BatchChat / Manager.BatchChat 与 POST /v1/batches](.design/control.md#批量推理)。Linux amd64，Go 1.27.0，CGO_ENABLED=0，llama.cpp b13171 CPU，Qwen2.5 0.5B Instruct Q8_0，窗口 1024，parallel=4 且开启动态合批（BatchTokens 默认 256）。8 条短提示（每条输出上限 12 token）先整批提交，再逐条串行调用同一实例；两次输出逐字一致，批次内 `batch_stats` 为 Calls=100、Combined=23、StepTokens=256。
+
+| 轮次 | 批次总耗时 | 串行总耗时 | 主机负载（80 线程） |
+| --- | --- | --- | --- |
+| 1 | 1.879 s | 1.828 s | ~3.0 |
+| 2 | 1.951 s | 1.892 s | ~3.0 |
+| 3 | 1.837 s | 1.851 s | ~3.7 |
+| 4（输出上限 32） | 2.283 s | 2.204 s | ~3.0 |
+| 5（rebase 后复测） | 1.872 s | 1.881 s | ~6.5 |
+
+该 CPU 主机上合批与串行的总耗时在噪声范围内相同；小模型短序列的瓶颈是每步计算而非调度，且后台优先级只允许批次占用 `parallel-1` 个槽。合批确实发生（Combined > 0），但如[资源管理](.design/resources.md#按步组批)所述，合批次数不能证明吞吐提升。输出一致性由贪心解码下逐项对比保证。
+
+假后端用例覆盖输入顺序、单项失败、整体期限、取消、单项超时、优先级排序、`BatchTokens` 分块、进度/有序回调和 1 MiB / 1024 项上限；`CGO_ENABLED=1 go test -race -run TestBatch` 通过。
+
+复查命令（权重与原生库路径按本机准备）：
+
+```sh
+CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=0 go vet ./...
+YZMA_LIB=<b13171> TINGLY_QWEN=<qwen2.5-0.5b-q8_0.gguf> \
+  CGO_ENABLED=0 go test -count=1 -v -run '^TestBatchReal$' ./internal/runtime
