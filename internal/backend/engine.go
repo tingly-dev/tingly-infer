@@ -12,10 +12,12 @@ import (
 type Config struct {
 	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
 	Backend, Quant, Library, GPUDevice, GPUSplit string
-	GPUSplitMode                                 string // "", "layer" or "row" for multiple devices
-	GPULayers, Parallel, Context, BatchTokens    int
-	Batch, PrefixCache                           bool
-	VRAM                                         *memory.VRAMBudget
+	// Projector is the trusted mmproj GGUF that enables llama.cpp vision.
+	Projector                                 string
+	GPUSplitMode                              string // "", "layer" or "row" for multiple devices
+	GPULayers, Parallel, Context, BatchTokens int
+	Batch, PrefixCache                        bool
+	VRAM                                      *memory.VRAMBudget
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and

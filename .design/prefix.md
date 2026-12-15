@@ -59,6 +59,8 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 
 [池测试](../internal/cache/prefix_test.go)与[运行时测试](../internal/runtime/prefix_test.go) 覆盖阈值、无范围、同 ID 不同范围、跨会话、最长前缀、忙时绕过、过期、主动清理、取消以及显式会话优先。设置 TINGLY_QWEN 和 YZMA_LIB 后运行 `go test -count=1 -v -run '^TestPrefix' ./internal/cache ./internal/runtime`。
 
+含图片的请求不进入前缀池，也不复用显式会话的 KV：llama.cpp 的 mtmd 图像 chunk 是投影后的嵌入，不是可比较的 token，无法从 token 前缀验证图片是否相同。这类请求每次重新预填充，会话句柄保留但 KV 不记录可匹配的 token，因此换图不可能命中旧前缀。实现与限制见[图像输入](generation.md#图像输入)。
+
 ## 缓存隔离
 
 按可信范围和 token 前缀复用 KV。

@@ -2,7 +2,7 @@
 
 [快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/README.md#实现与决策)
 
-- [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [混元翻译](#混元翻译与通用模板)
+- [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
 
@@ -81,6 +81,40 @@ task start MODEL=/path/to/model.gguf
 独立服务使用检查结果中的 `id`。要通过 TB 同时提供两种协议，可改用 `task tb:start MODEL=/path/to/model.gguf TB_CONFIG=.local/tb-new`，外部模型名默认是 `local-chat`。当 `sequences=false` 时追加 `PREFIX_SLOTS=0`。
 
 **默认准入已改变**。仅加载部署方信任的文件。清单外模型根据元数据选择适配器，检查成功后仍需后端支持。需要原有摘要限制时使用 `task start MODEL=... -- -pinned-only` 或 Go 的 `OpenPinned`、`OpenPinnedDirectory`。详见[模型适配与限制](.design/models.md)。
+
+## 图像输入（视觉理解）
+
+llama.cpp 通过 mtmd 处理图片，需要文本模型和独立的 mmproj 投影文件。先准备带 `libmtmd` 的 llama.cpp（`task llama:fetch`），再在启动时声明投影文件：
+
+```sh
+task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13171/linux-amd64-cpu \
+  -- -mmproj /models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
+```
+
+设置 `-mmproj` 后自动选择 llama 后端。`/v1/models` 会给出 `capabilities.vision=true`，`ModelInfo` 同时报告 `vision` 与 `projector_sha256`。OpenAI 请求把图片放进 user 消息的 `content` 数组；`image_url` 只接受 base64 `data:` URI，远程 URL 返回 400：
+
+```sh
+curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "gguf-smolvlm-256m-...",
+  "max_tokens": 16,
+  "messages": [{"role": "user", "content": [
+    {"type": "text", "text": "What color is this square? Answer with one word."},
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+  ]}]
+}'
+```
+
+原生 Go 调用把 `Block{Type: BlockImage, Source: ...}` 放进 `Message.Blocks`，source 支持 Anthropic 的 base64 与 url；远程 url 由可信调用方抓取。托管模型在 YAML 中按模型声明：
+
+```yaml
+spec:
+  models:
+    - id: vlm
+      path: SmolVLM-256M-Instruct-Q8_0.gguf
+      mmproj: mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
+```
+
+限制：图片只允许 user 消息，每个请求至多 4 张、每张解码后至多 8 MiB；文本仍限制 32 KiB。支持 PNG、JPEG、GIF，不支持 WebP。图片请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）；每次都重新预填充。详见[图像输入](.design/generation.md#图像输入)与[视觉输入](.design/models.md#视觉输入mtmd)。
 
 ## Task 构建与启动
 

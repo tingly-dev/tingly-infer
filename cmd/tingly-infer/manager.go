@@ -47,6 +47,7 @@ func (p placement) apply(o *infer.CPUOptions) {
 type registration struct {
 	ID         string            `json:"id"`
 	Path       string            `json:"path"`
+	MMProj     string            `json:"mmproj,omitempty"`
 	Image      *infer.ImageModel `json:"image,omitempty"`
 	Preload    bool              `json:"preload"`
 	Persistent bool              `json:"persistent"`
@@ -99,6 +100,9 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			if r.Path != "" {
 				return nil, fmt.Errorf("model %q must set either path or image, not both", r.ID)
 			}
+			if r.MMProj != "" {
+				return nil, fmt.Errorf("model %q: mmproj is for a text model, not an image block", r.ID)
+			}
 			for _, p := range []*string{&r.Image.Diffusion, &r.Image.TextEncoder, &r.Image.Vision, &r.Image.VAE, &r.Image.Library} {
 				if *p != "" && !filepath.IsAbs(*p) {
 					*p = filepath.Join(filepath.Dir(path), *p)
@@ -141,7 +145,13 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 		if !filepath.IsAbs(r.Path) {
 			r.Path = filepath.Join(filepath.Dir(path), r.Path)
 		}
+		if r.MMProj != "" && !filepath.IsAbs(r.MMProj) {
+			r.MMProj = filepath.Join(filepath.Dir(path), r.MMProj)
+		}
 		cfg := infer.ModelConfig{Path: r.Path, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
+		if r.MMProj != "" {
+			cfg.Options.MMProj = r.MMProj
+		}
 		if r.KeepAlive != "" {
 			cfg.KeepAlive, err = time.ParseDuration(r.KeepAlive)
 			if err != nil || cfg.KeepAlive < 0 {

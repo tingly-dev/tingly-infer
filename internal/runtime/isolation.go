@@ -284,6 +284,17 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	if err != nil {
 		return nil, err
 	}
+	if o.MMProj != "" {
+		// The host descriptor must match the worker's: ModelInfo is served
+		// here, and validate the projector before spawning a child.
+		info, err := model.ResolveProjector(o.MMProj)
+		if err != nil {
+			return nil, fmt.Errorf("%w: projector: %v", ErrUnsupported, err)
+		}
+		spec.Vision = true
+		spec.ProjectorSHA256 = info.SHA256
+		spec.ProjectorArchitecture = info.Architecture
+	}
 	iso := *o.Isolation
 	cmd, err := iso.command()
 	if err != nil {

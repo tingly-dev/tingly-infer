@@ -512,3 +512,24 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 ```
 
 隔离模式与进程内输出一致，默认仍是进程内；混载两个引擎才会被 ggml 检查拒绝。自动选卡、Edit/参考图与 Qwen-Image GPU 验证仍待硬件，见[图像生成](.design/image.md#第二阶段实测隔离安装器与预热2026-12-15)。
+
+## 2026-12-15 · 图像输入（mtmd）
+
+Linux x86_64，`CGO_ENABLED=0`，llama.cpp b13171 CPU 包（含 `libmtmd`）。模型为 SmolVLM-256M-Instruct Q8_0（175,054,528 字节，SHA-256 `2a31195d…5e65`）与 mmproj Q8_0（103,769,856 字节，SHA-256 `7e943f7c…e0dd`），两者从 `ggml-org/SmolVLM-256M-Instruct-GGUF` 下载。测试图像是进程内生成的 128×128 纯红色 PNG。
+
+```sh
+TINGLY_VLM=<SmolVLM-256M-Instruct-Q8_0.gguf> \
+TINGLY_MMPROJ=<mmproj-SmolVLM-256M-Instruct-Q8_0.gguf> \
+YZMA_LIB=<lib/b13171/linux-amd64-cpu> \
+CGO_ENABLED=0 go test -count=1 -v -run TestVisionLive ./internal/runtime
+```
+
+| 路径 | 结果 |
+|---|---|
+| 原生 `Runtime.Chat`，user 块 [image, text] | 成功；prompt 155 tokens，输出 ` Red.`；`ProjectorSHA256` 有值，`Capabilities.Vision` 与 `ModelInfo.Vision` 为真 |
+| OpenAI HTTP `image_url` + base64 data URI | 200，`content` 为 ` Red.`，usage `prompt_tokens=155`、`cached_tokens=0` |
+| `GET /v1/models` | 条目带 `"capabilities":{"vision":true}` |
+| 显式会话 | 先发图片，再用同一 session 发纯文本请求成功；后端清空旧图像位置后再解码 |
+| 计时 | 每次图像请求编码一次（512×512，约 0.9 s）；原生与 HTTP 各一次，整轮测试 5.76 s（含加载） |
+
+mtmd 对 512×512 预处理后的图像产生 64 个图像 token；模型返回前两个可见 token。图片请求不使用前缀池与会话 KV，因此 `cached_tokens=0`。假后端测试覆盖内容块顺序、非法位置、图片/文本限额、能力上报、会话状态传递与 OpenAI 远程 URL 拒绝；`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。WebP 不在 mtmd/stb 的支持范围内，提前返回错误。

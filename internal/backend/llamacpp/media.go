@@ -1,0 +1,211 @@
+package llamacpp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+
+	"github.com/hybridgroup/yzma/pkg/llama"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
+	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/townsendmerino/goinfer/decoder"
+)
+
+// maxMediaBatch bounds one mtmd helper batch. The helper splits larger
+// chunks itself; this only needs to fit the context's batch allocation.
+const maxMediaBatch = 2048
+
+// builtParts keeps the Go and FFI objects behind an ordered mtmd prompt
+// alive until TokenizeFromParts has copied them into chunks.
+type builtParts struct {
+	parts   []*mtmd.InputPart
+	inputs  []*mtmd.InputText
+	bitmaps []mtmd.BitmapWrapper
+}
+
+func (b *builtParts) free() {
+	b.freeBitmaps()
+	b.parts, b.inputs = nil, nil
+}
+
+func (b *builtParts) freeBitmaps() {
+	for _, w := range b.bitmaps {
+		mtmd.BitmapFree(w.Bitmap)
+	}
+	b.bitmaps = nil
+}
+
+func (m *llamaModel) prepareParts(parts []generation.Part) (*builtParts, error) {
+	b := new(builtParts)
+	for i, p := range parts {
+		if p.Image != nil {
+			if len(p.Image.Data) == 0 {
+				b.free()
+				return nil, fmt.Errorf("image %d has no data", i+1)
+			}
+			w := mtmd.BitmapInitFromBuf(m.mtmd, &p.Image.Data[0], uint64(len(p.Image.Data)), false, mtmd.InitOptDefault())
+			if w.Bitmap == 0 {
+				b.free()
+				return nil, errors.New("projector could not decode the image (supported: PNG, JPEG, GIF)")
+			}
+			b.bitmaps = append(b.bitmaps, w)
+			b.parts = append(b.parts, mtmd.NewInputBitmapPart(w.Bitmap))
+			runtime.KeepAlive(p.Image.Data)
+			continue
+		}
+		if p.Text == "" {
+			continue
+		}
+		in := mtmd.NewInputText(p.Text, false, p.Special)
+		b.inputs = append(b.inputs, in)
+		b.parts = append(b.parts, mtmd.NewInputTextPart(in))
+	}
+	if len(b.parts) == 0 {
+		b.free()
+		return nil, errors.New("empty prompt")
+	}
+	return b, nil
+}
+
+// chunkStats sums positions and tokens and collects text token IDs for the
+// sampler's repetition penalties.
+func chunkStats(chunks mtmd.InputChunks) (positions, promptTokens int, text []int) {
+	n := mtmd.InputChunksSize(chunks)
+	for i := range n {
+		c := mtmd.InputChunksGet(chunks, i)
+		nt := int(mtmd.InputChunkGetNTokens(c))
+		pos := int(mtmd.InputChunkGetNPos(c))
+		if pos == 0 {
+			pos = nt
+		}
+		promptTokens += nt
+		positions += pos
+		if mtmd.InputChunkGetType(c) == mtmd.InputChunkTypeText {
+			for _, t := range mtmd.InputChunkGetTokensText(c) {
+				text = append(text, int(t))
+			}
+		}
+	}
+	return positions, promptTokens, text
+}
+
+// decodeMedia evaluates an ordered text/image prompt through mtmd and then
+// samples like decodeLlama. Image prompts always recompute prefill: image
+// chunks are embeddings, not tokens, so token-based KV matching cannot
+// validate them. The state keeps no tokens, which also stops the session
+// pool from offering this KV to a later request.
+func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, 0, err
+	}
+	if m.mtmd == 0 {
+		return 0, 0, 0, errors.New("model has no multimodal projector")
+	}
+	chunks := mtmd.InputChunksInit()
+	defer mtmd.InputChunksFree(chunks)
+	built, err := m.prepareParts(parts)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer built.free()
+	if code := mtmd.TokenizeFromParts(m.mtmd, chunks, built.parts, false); code != 0 {
+		return 0, 0, 0, fmt.Errorf("mtmd tokenize: %d", code)
+	}
+	// Chunks own the preprocessed image data.
+	built.freeBitmaps()
+
+	positions, promptTokens, textTokens := chunkStats(chunks)
+	if positions == 0 {
+		return 0, 0, 0, errors.New("empty prompt")
+	}
+	if positions >= m.Window {
+		return 0, 0, 0, fmt.Errorf("conversation fills the %d-token context", m.Window)
+	}
+	if limit < 1 {
+		return 0, 0, 0, errors.New("max_tokens must be positive")
+	}
+	if positions+limit > m.Window {
+		if !fit {
+			return 0, 0, 0, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
+		}
+		limit = m.Window - positions
+		if limit < 1 {
+			return 0, 0, 0, fmt.Errorf("conversation fills the %d-token context", m.Window)
+		}
+	}
+
+	kv, persistent := stateCache.(*llamaKV)
+	if !persistent {
+		kv = &llamaKV{}
+		defer kv.Dispose()
+	}
+	// A media request needs a batch sized for the image chunks. Recreate the
+	// context so a session created by a text request cannot constrain it.
+	kv.resetContext()
+	batch := min(max(1, positions), maxMediaBatch)
+	if err := m.initContext(kv, 1, batch); err != nil {
+		return 0, 0, 0, err
+	}
+	trace := observe.From(ctx)
+	trace.Begin(positions)
+	trace.StartPrefill(positions)
+	var nPast llama.Pos
+	if code := mtmd.HelperEvalChunks(m.mtmd, kv.state, chunks, 0, 0, int32(batch), true, &nPast); code != 0 {
+		return 0, 0, 0, fmt.Errorf("%w: mtmd eval chunks %d", contracts.ErrBackend, code)
+	}
+	trace.FirstLogits()
+	logits, err := llama.GetLogitsIth(kv.state, -1, m.VocabSize)
+	if err != nil || len(logits) == 0 {
+		return 0, 0, 0, fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
+	}
+	sampler := decoder.NewSampler(params)
+	sampler.Observe(textTokens...)
+	generated := make([]int, 0, limit)
+	for len(generated) < limit {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, 0, err
+		}
+		if params.LogitProcessor != nil {
+			params.LogitProcessor(generated, logits)
+		}
+		info, err := sampler.SampleWithInfo(logits)
+		if err != nil {
+			return 0, 0, 0, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+		}
+		token := info.ID
+		if contains(params.StopIDs, token) || llama.VocabIsEOG(m.vocab, llama.Token(token)) {
+			break
+		}
+		if err := yield(info); err != nil {
+			if errors.Is(err, contracts.ErrHalt) {
+				break
+			}
+			return 0, 0, 0, err
+		}
+		generated = append(generated, token)
+		batch := llama.BatchGetOne([]llama.Token{llama.Token(token)})
+		batch.Pos = &nPast
+		if code, err := llama.Decode(kv.state, batch); err != nil || code != 0 {
+			return 0, 0, 0, fmt.Errorf("%w: decode %d (%v)", contracts.ErrBackend, code, err)
+		}
+		nPast++
+		if logits, err = llama.GetLogitsIth(kv.state, -1, m.VocabSize); err != nil || len(logits) == 0 {
+			return 0, 0, 0, fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
+		}
+		trace.Step()
+	}
+	return promptTokens, 0, limit, nil
+}
+
+func contains(ids []int, id int) bool {
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}

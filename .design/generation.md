@@ -8,7 +8,7 @@
 | 独立 worker | [HTTP](../internal/server/http.go) 接收 OpenAI Chat 子集，通过同一模型端点调用生成逻辑 | 独立服务输出 OpenAI JSON 或 SSE，经 TB 时由 TB 做客户端协议适配 |
 | Go 应用 | 传入完整 []Message、ChatOptions 和回调 | 调用者自行消费 Result |
 
-原生提供商保留 OpenAI SDK 数据类型以复用现有网关。输入在内存中通过 JSON 规范化 SDK union 和额外字段，限制 32 KiB。非流式工具结果恢复 SDK union 的原始字段，流式文本与工具调用经类型化迭代器送给 TB。Anthropic 仍经过 TB 内部协议映射。原生路径无需监听 worker 端口。
+原生提供商保留 OpenAI SDK 数据类型以复用现有网关。输入在内存中通过 JSON 规范化 SDK union 和额外字段，文本限制 32 KiB（图像另有预算，见[图像输入](#图像输入)）。非流式工具结果恢复 SDK union 的原始字段，流式文本与工具调用经类型化迭代器送给 TB。Anthropic 仍经过 TB 内部协议映射。原生路径无需监听 worker 端口。
 
 [注册](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/usecase/infer.go) 先校验模型 ID 和真实单 token 生成，再创建或复用提供商与规则。原生模式预检两种场景的别名冲突，创建失败尝试回滚本次新增项。独立模式默认只建 OpenAI 规则，接入 Anthropic 须另配规则。[服务启动和退出](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/server/server_lifecycle.go) 管理原生实例。模型路径和动态库目录来自服务运行环境，单个请求不能指定本地文件。
 
@@ -19,6 +19,17 @@
 3. 自动调用遵循已适配的模型模板。强制工具调用使用 JSON 语法约束，Inkling 使用独立的工具通道。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 复用同一套 GoInfer 约束器做结构化输出，见下文参数审计。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
+
+## 图像输入
+
+llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模型和独立的 mmproj 投影文件：单模型使用 `-mmproj`，托管模型在 YAML/JSON 条目的 `mmproj` 字段声明，Go 调用方设置 `CPUOptions.MMProj`。只有 llama 后端接受该选项；加载成功后 `ModelInfo.Vision`、`Status.Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 都为真，`ModelInfo.ProjectorSHA256` 记录投影文件摘要。投影文件按部署方信任的文件处理，和权重一样在加载前计算完整摘要。
+
+- 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"image","source":{...}}`，source 支持 Anthropic 的 base64 与 url 两种形式。url 只由可信原生调用方抓取（http/https，15 秒超时，8 MiB 上限）；OpenAI HTTP 入口不抓取远程 URL。图片与文本块按出现顺序渲染：每个图片块在模板输出中变成一个 mtmd 图像 chunk，前后的文本保持原位置。
+- OpenAI：`content` 数组接受 `image_url`，但只接受 base64 `data:` URI；远程 URL 返回 400 并说明原因，不静默丢弃。图片只允许出现在 user 消息，system、assistant 与 tool 消息中的图片返回 400。
+- 限制：每个请求至多 4 张图，每张解码后至多 8 MiB；文本仍限制 32 KiB，图片按 base64 解码后的字节另计预算，请求体总上限为文本预算加 base64 膨胀后的图片预算。PNG、JPEG、GIF 可用；mtmd 的 stb 解码器不支持 WebP，提前返回明确错误。
+- 缓存：带图片的请求不使用自动前缀池，也不复用显式会话的 KV。图像 chunk 是嵌入而非 token，无法用 token 匹配验证；因此每次图像请求都重新预填充，会话 KV 不保留可匹配的 token。图片变化不可能命中旧前缀；同一会话随后发纯文本请求时，后端会先清空旧图像位置再解码。`cache_control` 与图片同用返回 400。图片 token 计入 `Result.PromptTokens` 和窗口预算。
+- 工具与思考：图片提示使用模型自带的模板，只渲染角色与内容；因此 `tools`、强制工具调用、思考模式以及回放的 thinking 历史不能与图片同用，显式返回 400，而不是静默丢弃。
+- 渲染：加载投影文件后，视觉得到启用时使用模型自带的 GGUF 聊天模板（llama.cpp 渲染并以掩码分段区分模板文本与用户文本），避免通用 ChatML 适配器丢失模型训练时的图像与轮次标记。
 
 ## OpenAI 参数审计
 
@@ -31,7 +42,7 @@
 | 字段 | 状态 | 说明 |
 |---|---|---|
 | model | 支持 | 未知模型返回 404，code 为 model_not_found |
-| messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null 或 text 片段数组。image_url、input_audio、file 片段返回 400。user 消息的 name 返回 400 |
+| messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null、text 片段数组或含 `image_url` 的片段数组；`image_url` 只接受 base64 `data:` URI，且只允许 user 消息，远程 URL 与 input_audio、file 片段返回 400。user 消息的 name 返回 400。图像输入还需要模型加载 mmproj，见[图像输入](#图像输入) |
 | max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。省略时按剩余窗口取值，见下文[默认输出长度](#默认输出长度)。显式值超过窗口或策略上限返回 400 |
 | temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
 | seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |
@@ -55,7 +66,7 @@
 
 | 路由 | 状态 | 说明 |
 |---|---|---|
-| GET /v1/models | 支持 | 当前快照内全部模型 |
+| GET /v1/models | 支持 | 当前快照内全部模型，并附带 `capabilities`（目前含 `vision`） |
 | GET /v1/models/{id} | 支持 | 未知 ID 返回 404 |
 | POST /v1/completions | 拒绝（404） | 旧补全接口需要绕过模板的原始提示路径和 echo、suffix、best_of 等语义，暂不提供 |
 | POST /v1/embeddings | 拒绝（404） | llama.cpp 需以 embeddings 模式和池化方式创建上下文，属于新的引擎路径 |

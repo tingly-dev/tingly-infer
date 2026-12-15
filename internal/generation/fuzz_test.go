@@ -108,7 +108,17 @@ func FuzzConversation(f *testing.F) {
 		if json.Unmarshal(data, &msgs) != nil {
 			return
 		}
-		_, turns, err := conversation(msgs, system)
+		// Fuzz inputs must not trigger network fetches. Keep image blocks but
+		// replace remote sources with an invalid local one.
+		for i := range msgs {
+			for j := range msgs[i].Blocks {
+				b := &msgs[i].Blocks[j]
+				if b.Type == contracts.BlockImage && b.Source != nil && b.Source.Type == "url" {
+					b.Source = &contracts.ImageSource{Type: "base64", MediaType: "image/png"}
+				}
+			}
+		}
+		_, turns, _, err := conversation(msgs, system)
 		if err != nil {
 			return
 		}
