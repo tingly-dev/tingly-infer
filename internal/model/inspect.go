@@ -18,11 +18,8 @@ const maxHeader = 32 << 20
 var unsafeID = regexp.MustCompile("[^a-z0-9]+")
 
 func identity(sum, name, arch string) (string, bool) {
-	if id := checkpoints[sum]; id != "" {
-		return id, true
-	}
-	if id := llamaOnly[sum]; id != "" {
-		return id, true
+	if entry, ok := lookup(sum); ok {
+		return entry.ID, true
 	}
 	slug := strings.Trim(unsafeID.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if slug == "" {
@@ -66,8 +63,10 @@ func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.O
 		return Spec{}, err
 	}
 	sum := fmt.Sprintf("%x", h.Sum(nil))
-	if pinnedOnly && checkpoints[sum] == "" && llamaOnly[sum] == "" {
-		return Spec{}, fmt.Errorf("unrecognized GGUF SHA-256 %s", sum)
+	if pinnedOnly {
+		if _, ok := lookup(sum); !ok {
+			return Spec{}, fmt.Errorf("unrecognized GGUF SHA-256 %s", sum)
+		}
 	}
 	if m := live[sum]; m != nil {
 		src, err := tpl.Discover(path, m.Tokens.ChatTemplate(), opts)
@@ -129,6 +128,7 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	var m Spec
 	m.Blocks, m.KVBytesPerToken = geometry(g, arch)
 	m.SHA256 = sum
+	m.Identity = identityOf(sum, "")
 	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")

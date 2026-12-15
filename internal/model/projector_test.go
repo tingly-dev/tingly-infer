@@ -1,28 +1,178 @@
 package model
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestResolveProjectorRejectsInvalid(t *testing.T) {
+// projectorFixture builds a v3 metadata-only mmproj header. The marker makes
+// two fixtures differ without changing the vision metadata.
+func projectorFixture(t testing.TB, marker byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(0))
+	write(uint64(3))
+	for _, kv := range [][2]string{
+		{"general.architecture", "clip"},
+		{"general.type", "mmproj"},
+		{"clip.projector_type", "mlp"},
+	} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	b.Write(bytes.Repeat([]byte{marker}, 64))
+	return b.Bytes()
+}
+
+func writeProjector(t testing.TB, dir, name string, marker byte) (string, string) {
+	t.Helper()
+	data := projectorFixture(t, marker)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func writeModel(t testing.TB, dir, name string, rows uint32) (string, Spec) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, fixture(t, "llama", "smollm", "<|im_start|>", 1, rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := Resolve(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, spec
+}
+
+// pinCheckpoints installs entries for the duration of a test. Two entries may
+// name the same projector; the catalog does not give it a second identity.
+func pinCheckpoints(t *testing.T, entries map[string]Checkpoint) {
+	t.Helper()
+	saved := make(map[string]Checkpoint, len(entries))
+	for sum := range entries {
+		saved[sum] = checkpoints[sum]
+	}
+	for sum, entry := range entries {
+		checkpoints[sum] = entry
+	}
+	t.Cleanup(func() {
+		for sum, entry := range saved {
+			if entry.ID == "" {
+				delete(checkpoints, sum)
+				continue
+			}
+			checkpoints[sum] = entry
+		}
+	})
+}
+
+func TestProjectorPinnedAdmission(t *testing.T) {
 	dir := t.TempDir()
-	bad := filepath.Join(dir, "bad.gguf")
-	if err := os.WriteFile(bad, []byte("not a GGUF projector"), 0o600); err != nil {
+	projects := t.TempDir()
+	modelA, specA := writeModel(t, dir, "a.gguf", 3)
+	modelB, specB := writeModel(t, dir, "b.gguf", 4)
+	projA, projSum := writeProjector(t, projects, "proj-a.gguf", 1)
+	projB, otherSum := writeProjector(t, projects, "proj-b.gguf", 2)
+	pinCheckpoints(t, map[string]Checkpoint{
+		specA.SHA256: {ID: "vlm-a", Projector: projSum},
+		specB.SHA256: {ID: "vlm-b", Projector: projSum},
+	})
+
+	// Both models may share the one projector, and keep separate identities
+	// because their weights differ.
+	a, err := Resolve(modelA, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveProjector(bad); err == nil || !strings.Contains(err.Error(), "invalid projector GGUF") {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := ResolveProjector(filepath.Join(dir, "missing.gguf")); err == nil {
-		t.Fatal("missing file accepted")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "empty.gguf"), nil, 0o600); err != nil {
+	if a, err = WithProjector(a, projA, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveProjector(filepath.Join(dir, "empty.gguf")); err == nil || !strings.Contains(err.Error(), "nonempty") {
-		t.Fatalf("got %v", err)
+	b, err := Resolve(modelB, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err = WithProjector(b, projA, true); err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != "vlm-a" || b.ID != "vlm-b" || !a.Pinned || !b.Pinned || !a.Vision || !b.Vision {
+		t.Fatalf("admission: %+v %+v", a.Info, b.Info)
+	}
+	if a.Projector.Role != RoleProjector || a.Projector.SHA256 != projSum || a.Projector.Size != int64(len(projectorFixture(t, 1))) {
+		t.Fatalf("component: %+v", a.Projector)
+	}
+	if a.Projector != b.Projector {
+		t.Fatalf("shared projector differs: %+v %+v", a.Projector, b.Projector)
+	}
+	if a.Identity == b.Identity || a.Identity == identityOf(specA.SHA256, "") || a.Identity != identityOf(specA.SHA256, projSum) {
+		t.Fatalf("identity does not cover the projector: %q %q", a.Identity, b.Identity)
+	}
+
+	// A renamed projector with the same content keeps identity.
+	renamed := filepath.Join(projects, "renamed.gguf")
+	if err := os.Rename(projA, renamed); err != nil {
+		t.Fatal(err)
+	}
+	again, err := WithProjector(a, renamed, true)
+	if err != nil || again.Identity != a.Identity || again.ID != a.ID {
+		t.Fatalf("rename changed identity: %+v %v", again.Info, err)
+	}
+
+	// An unknown projector is refused under strict admission, naming the file.
+	if _, err := WithProjector(a, projB, true); err == nil || !strings.Contains(err.Error(), projB) || !strings.Contains(err.Error(), otherSum) {
+		t.Fatalf("unknown projector accepted: %v", err)
+	}
+
+	// An unpinned deployment trusts both files.
+	unpinned, err := Resolve(modelA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WithProjector(unpinned, projB, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectorPinnedRequiresCatalogEntry(t *testing.T) {
+	dir := t.TempDir()
+	projects := t.TempDir()
+	model, _ := writeModel(t, dir, "m.gguf", 3)
+	proj, _ := writeProjector(t, projects, "proj.gguf", 1)
+
+	// Unpinned weights: strict admission refuses the projector and names it.
+	unpinned, err := Resolve(model, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WithProjector(unpinned, proj, true); err == nil || !strings.Contains(err.Error(), proj) {
+		t.Fatalf("projector for unknown weights accepted: %v", err)
+	}
+
+	// A pinned text-only checkpoint has no projector to pair with.
+	spec, err := Resolve(model, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinCheckpoints(t, map[string]Checkpoint{spec.SHA256: {ID: "text-only"}})
+	if _, err := WithProjector(spec, proj, true); err == nil || !strings.Contains(err.Error(), proj) {
+		t.Fatalf("projector for a text-only entry accepted: %v", err)
 	}
 }

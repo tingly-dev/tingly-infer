@@ -163,7 +163,10 @@ func TestPinnedBackendLimits(t *testing.T) {
 	if _, err := Resolve(writeFixture(t, fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)), true); err == nil {
 		t.Fatal("strict mode accepted an unknown digest")
 	}
-	for sum := range llamaOnly {
+	for sum, entry := range checkpoints {
+		if !entry.LlamaOnly {
+			continue
+		}
 		m, err := parse(fixture(t, "llama", "smollm", "<|im_start|>", 1, 3), sum)
 		if err != nil || !m.Pinned || !m.LlamaOnly || m.CheckBackend("cpu") == nil {
 			t.Fatal(m.Info, err)

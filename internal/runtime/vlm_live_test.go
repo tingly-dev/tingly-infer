@@ -43,7 +43,7 @@ func TestVisionLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if !m.Capabilities().Vision || !m.ModelInfo().Vision || m.ModelInfo().ProjectorSHA256 == "" {
+	if !m.Capabilities().Vision || !m.ModelInfo().Vision || m.ModelInfo().Projector.SHA256 == "" {
 		t.Fatalf("vision not reported: %+v %+v", m.Capabilities(), m.ModelInfo())
 	}
 	res, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{

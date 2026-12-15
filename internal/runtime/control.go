@@ -159,7 +159,7 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 // shape a context's KV layout.
 func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.ProjectorSHA256, engine.Backend, engine.Quant, engine.Device,
+	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.Projector.SHA256, engine.Backend, engine.Quant, engine.Device,
 		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context)
 	return hex.EncodeToString(h.Sum(nil))
 }

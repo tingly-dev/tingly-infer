@@ -9,6 +9,22 @@ import (
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
+// Component roles name the files a model descriptor declares. The projector
+// is a component of its own, not part of the weights.
+const (
+	RoleWeights   = "weights"
+	RoleProjector = "projector"
+)
+
+// Component is one hashed file of a model descriptor. Identity covers every
+// declared component, so the same weights with another projector are not the
+// same model.
+type Component struct {
+	Role   string `json:"role"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
 // Info is a path-free snapshot. Capabilities are upper bounds before backend
 // configuration and request policy. Pinned means a built-in digest matched.
 type Info struct {
@@ -36,9 +52,15 @@ type Info struct {
 	// Vision is set when the loaded instance has a matching mmproj. The
 	// descriptor records only the projector's digest and architecture, never
 	// its path.
-	Vision                bool   `json:"vision"`
-	ProjectorSHA256       string `json:"projector_sha256,omitempty"`
-	ProjectorArchitecture string `json:"projector_architecture,omitempty"`
+	Vision bool `json:"vision"`
+	// Identity hashes every declared component: the weights and, when
+	// supplied, the projector. A renamed projector keeps identity; changed
+	// projector content does not. The public ID still comes from the weights.
+	Identity string `json:"identity"`
+	// Projector is the declared mmproj component. Its zero value means the
+	// deployment did not supply one; Role is RoleProjector when set.
+	Projector             Component `json:"projector,omitzero"`
+	ProjectorArchitecture string    `json:"projector_architecture,omitempty"`
 }
 
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer
@@ -78,7 +100,7 @@ func selectAdapter(m *Spec) error {
 	}
 	if m.Program != nil {
 		if isQwen(arch, pre) && m.Renderer != "llama" && m.Tokens.PreTokenizerDecline() == "" {
-			_, m.LlamaOnly = llamaOnly[m.SHA256]
+			m.LlamaOnly = checkpoints[m.SHA256].LlamaOnly
 			m.NativeTokenizer = false
 		}
 		// Sequence removal is a decoder property, independent of prompt rendering.
@@ -106,7 +128,7 @@ func selectAdapter(m *Spec) error {
 		m.Sequences = arch != "qwen35"
 		m.Thinking = arch != "qwen2" && m.Format.Reasoning() != nil
 		m.Tools = m.Format.SupportsTools()
-		_, m.LlamaOnly = llamaOnly[m.SHA256]
+		m.LlamaOnly = checkpoints[m.SHA256].LlamaOnly
 		m.NativeTokenizer = false
 		if (m.ID == Qwen3ID || m.ID == Qwen35ID) && !m.Thinking {
 			return fmt.Errorf("Qwen3 template lacks thinking support")

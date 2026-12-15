@@ -301,7 +301,14 @@ func (m *Manager) RouteWeights() RouteWeights {
 }
 
 func resolveSpec(cfg ModelConfig) (model.Spec, error) {
-	return model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
+	spec, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
+	if err != nil {
+		return spec, err
+	}
+	if cfg.Options.MMProj == "" {
+		return spec, nil
+	}
+	return model.WithProjector(spec, cfg.Options.MMProj, cfg.PinnedOnly)
 }
 
 // NewManager verifies metadata up front. maxLoaded=0 disables the count limit.
@@ -401,8 +408,8 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 				if err != nil {
 					return nil, err
 				}
-				if s.SHA256 != svc.info.SHA256 || s.TemplateSHA != svc.info.TemplateSHA {
-					return nil, errors.New("registered model or template changed, reload the configuration")
+				if s.SHA256 != svc.info.SHA256 || s.TemplateSHA != svc.info.TemplateSHA || s.Identity != svc.info.Identity {
+					return nil, errors.New("registered model, template or projector changed, reload the configuration")
 				}
 				return m.loader(e, cfg.Path, s), nil
 			}
@@ -1503,7 +1510,7 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 // sameService reports whether a reload can keep the running service.
 // The shared VRAM budget is compared by identity, the rest by value.
 func sameService(old, next *service) bool {
-	if old.info.SHA256 != next.info.SHA256 || old.info.TemplateSHA != next.info.TemplateSHA {
+	if old.info.SHA256 != next.info.SHA256 || old.info.TemplateSHA != next.info.TemplateSHA || old.info.Identity != next.info.Identity {
 		return false
 	}
 	a, b := old.config, next.config

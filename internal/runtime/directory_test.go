@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -279,5 +281,134 @@ func TestTemplateReload(t *testing.T) {
 	next := d.current.routes[id]
 	if next == old || next.prefixes == old.prefixes || next.spec.TemplateSHA == old.spec.TemplateSHA {
 		t.Fatal("stale template cache")
+	}
+}
+
+// textFixture builds the same metadata-only decoder header used by model
+// tests, so directory scans can run without a native library.
+func textFixture(t testing.TB, rows uint32) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(2))
+	write(uint64(9))
+	for _, kv := range [][2]string{
+		{"general.name", "Qwen / FAKE!"}, {"general.architecture", "llama"},
+		{"tokenizer.ggml.model", "gpt2"}, {"tokenizer.ggml.pre", "smollm"},
+		{"tokenizer.chat_template", "<|im_start|>user<|im_end|>"},
+	} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	for _, kv := range []struct {
+		key string
+		n   uint32
+	}{{"llama.context_length", 1024}, {"general.file_type", 15}, {"split.count", 1}} {
+		str(kv.key)
+		write(uint32(4))
+		write(kv.n)
+	}
+	str("tokenizer.ggml.tokens")
+	write(uint32(9))
+	write(uint32(8))
+	write(uint64(3))
+	str("<|im_start|>")
+	str("<|im_end|>")
+	str("x")
+	str("token_embd.weight")
+	write(uint32(2))
+	write(uint64(2))
+	write(uint64(rows))
+	write(uint32(0))
+	write(uint64(0))
+	str("blk.0.attn_norm.weight")
+	write(uint32(1))
+	write(uint64(2))
+	write(uint32(0))
+	write(uint64(32))
+	return append(b.Bytes(), make([]byte, 96)...)
+}
+
+func projectorFixture(t testing.TB, marker byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(0))
+	write(uint64(3))
+	for _, kv := range [][2]string{
+		{"general.architecture", "clip"}, {"general.type", "mmproj"},
+		{"clip.projector_type", "mlp"},
+	} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	b.Write(bytes.Repeat([]byte{marker}, 64))
+	return b.Bytes()
+}
+
+// TestDirectoryProjectorSwap proves the scanner re-hashes the projector on
+// every scan, reuses the instance when both digests match, and refuses a
+// same-weights update whose projector changed.
+func TestDirectoryProjectorSwap(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(modelPath, textFixture(t, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately keep the projector in the scanned directory: it is a
+	// declared component, not a checkpoint of its own.
+	projPath := filepath.Join(dir, "proj.gguf")
+	if err := os.WriteFile(projPath, projectorFixture(t, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := CPUOptions{MMProj: projPath}
+	spec, err := model.ResolveWith(modelPath, false, nil, opts.Template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec, err = model.WithProjector(spec, projPath, false); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]*endpoint{spec.ID: {spec: spec}}
+
+	routes, err := scanModels(dir, old, opts, false)
+	if err != nil || routes[spec.ID] != old[spec.ID] {
+		t.Fatalf("unchanged projector did not reuse the instance: %v", err)
+	}
+
+	// Renaming the projector keeps its content identity.
+	renamed := filepath.Join(dir, "proj-renamed.gguf")
+	if err := os.Rename(projPath, renamed); err != nil {
+		t.Fatal(err)
+	}
+	opts.MMProj = renamed
+	if routes, err = scanModels(dir, old, opts, false); err != nil || routes[spec.ID] != old[spec.ID] {
+		t.Fatalf("renamed projector did not reuse the instance: %v", err)
+	}
+
+	// Same weights, different projector: refuse the whole update.
+	if err := os.WriteFile(renamed, projectorFixture(t, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scanModels(dir, old, opts, false); err == nil || !strings.Contains(err.Error(), "projector changed") || !strings.Contains(err.Error(), spec.ID) {
+		t.Fatalf("swapped projector accepted: %v", err)
 	}
 }

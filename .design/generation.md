@@ -22,7 +22,7 @@
 
 ## 图像输入
 
-llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模型和独立的 mmproj 投影文件：单模型使用 `-mmproj`，托管模型在 YAML/JSON 条目的 `mmproj` 字段声明，Go 调用方设置 `CPUOptions.MMProj`。只有 llama 后端接受该选项；加载成功后 `ModelInfo.Vision`、`Status.Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 都为真，`ModelInfo.ProjectorSHA256` 记录投影文件摘要。投影文件按部署方信任的文件处理，和权重一样在加载前计算完整摘要。
+llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模型和独立的 mmproj 投影文件：单模型使用 `-mmproj`，托管模型在 YAML/JSON 条目的 `mmproj` 字段声明，Go 调用方设置 `CPUOptions.MMProj`。只有 llama 后端接受该选项；加载成功后 `ModelInfo.Vision`、`Status.Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 都为真，`ModelInfo.Projector` 记录投影组件的摘要与大小。投影文件按部署方信任的文件处理，和权重一样在加载前计算完整摘要；严格模式还要求清单中该权重的条目声明同一投影摘要，见[文件身份与信任](models.md#文件身份与信任)。
 
 - 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"image","source":{...}}`，source 支持 Anthropic 的 base64 与 url 两种形式。url 只由可信原生调用方抓取（http/https，15 秒超时，8 MiB 上限）；OpenAI HTTP 入口不抓取远程 URL。图片与文本块按出现顺序渲染：每个图片块在模板输出中变成一个 mtmd 图像 chunk，前后的文本保持原位置。
 - OpenAI：`content` 数组接受 `image_url`，但只接受 base64 `data:` URI；远程 URL 返回 400 并说明原因，不静默丢弃。图片只允许出现在 user 消息，system、assistant 与 tool 消息中的图片返回 400。

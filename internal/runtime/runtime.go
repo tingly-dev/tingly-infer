@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -93,6 +92,13 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 	spec, err := model.ResolveWith(path, pinned, nil, opts.Template)
 	if err != nil {
 		return nil, err
+	}
+	if opts.MMProj != "" {
+		// Declare the projector before loading so strict admission covers it
+		// and the descriptor's identity includes both files.
+		if spec, err = model.WithProjector(spec, opts.MMProj, pinned); err != nil {
+			return nil, err
+		}
 	}
 	ep, err := loadEndpoint(path, spec, opts)
 	if err != nil {
@@ -209,17 +215,6 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	opts, err := opts.resolve(spec)
 	if err != nil {
 		return nil, err
-	}
-	if opts.MMProj != "" {
-		// Fingerprint the projector before the library opens it. The
-		// descriptor then declares vision and the exact projector digest.
-		info, err := model.ResolveProjector(opts.MMProj)
-		if err != nil {
-			return nil, fmt.Errorf("%w: projector: %v", ErrUnsupported, err)
-		}
-		spec.Vision = true
-		spec.ProjectorSHA256 = info.SHA256
-		spec.ProjectorArchitecture = info.Architecture
 	}
 	var plan metal.Plan
 	var release func()

@@ -50,7 +50,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
-	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF digests, including on directory reload")
+	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF and mmproj digests, including on directory reload")
 	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
 	fs.Uint64Var(&s.budget, "vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
 	fs.Uint64Var(&s.contextCost, "vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
