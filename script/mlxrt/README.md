@@ -9,7 +9,8 @@
 
 ```sh
 # 一次性 scratch 环境
-uv venv $S/venv && uv pip install "mlx[cpu]==0.32.5"   # macOS: "mlx==0.32.5"
+uv venv $S/venv
+uv pip install -p "$S/venv/bin/python" "mlx[cpu]==0.32.5"   # macOS: "mlx==0.32.5"
 
 script/mlxrt/build.sh $S/venv $S/mlxrt
 $S/venv/bin/python -I script/mlxrt/gen_testdata.py \

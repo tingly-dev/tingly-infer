@@ -224,7 +224,7 @@ func Open(path string) (*Library, error) {
 		return nil, fmt.Errorf("mlxrt: already loaded from %s; MLX is process-wide and only one library can be opened", loaded.path)
 	}
 
-	h, err := purego.Dlopen(abs, purego.RTLD_NOW|purego.RTLD_LOCAL)
+	h, err := openLibrary(abs)
 	if err != nil {
 		return nil, fmt.Errorf("mlxrt: open %s: %w", abs, err)
 	}
@@ -257,7 +257,9 @@ func (l *Library) readVersion() (string, error) {
 	var out string
 	err := l.call("mlx_version", func() int32 {
 		s := l.m.stringNew() // an empty handle (nil ctx) is valid
-		defer l.m.stringFree(s)
+		// Free through a closure: mlx_version replaces s, so a defer with
+		// the argument evaluated now would free the old empty handle.
+		defer func() { l.m.stringFree(s) }()
 		if rc := l.m.version(&s); rc != 0 {
 			return rc
 		}
@@ -429,7 +431,7 @@ func (l *Library) register(h uintptr) error {
 		"mlx_reset_peak_memory": &l.m.resetPeakMemory,
 	}
 	for name, fp := range syms {
-		sym, err := purego.Dlsym(h, name)
+		sym, err := lookupSymbol(h, name)
 		if err != nil {
 			return fmt.Errorf("missing symbol %s: %w", name, err)
 		}

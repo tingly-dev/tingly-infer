@@ -442,7 +442,7 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgraph
 
 ## mlx-c 算子绑定（mlxrt，2026-12-15）
 
-用户确定模型图改在 Go 侧从 `config.json` 与权重头构建（见 [engine-scope](../../memory/engine-scope.md) 记录的方向），不再依赖离线导出的 `.mlxfn`。图由谁构建都需要一层类型化的 MLX 算子接口；本节记录 `internal/backend/mlxrt`：用 purego 在运行时加载 mlx-c，保持 `CGO_ENABLED=0`，运行时没有 Python。
+用户确定模型图改在 Go 侧从 `config.json` 与权重头构建（2026-12-15），不再依赖离线导出的 `.mlxfn`。图由谁构建都需要一层类型化的 MLX 算子接口；本节记录 `internal/backend/mlxrt`：用 purego 在运行时加载 mlx-c，保持 `CGO_ENABLED=0`，运行时没有 Python。
 
 ### 范围与版本
 
@@ -476,12 +476,13 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgraph
 
 ### 验证
 
-[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`internal/backend/mlxrt/testdata/ops.json`](../internal/backend/mlxrt/testdata/ops.json)（81 个张量、43 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
+[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`internal/backend/mlxrt/testdata/ops.json`](../internal/backend/mlxrt/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
 
 ### mlx-c 上不可用或不顺手的算子
 
 | 需求 | 情况 | 处理 |
 |---|---|---|
+| silu / gelu 的常量 dtype | Python 标量按弱类型跟随输入 dtype，f32 常量会把 f16/bf16 提升为 f32 | 绑定把常量转成输入 dtype；测试含 f16 用例并断言输出 dtype |
 | silu / gelu | 不是 MLX 核心算子，只存在于 Python `mlx.nn` | 用 `sigmoid`、`erf`、`tanh`、`clip`、`pow` 组合，公式与 `mlx.nn` 相同，参考值逐元素对齐 |
 | f16 / bf16 读数据 | 本构建没有 `mlx_array_data_float16/bfloat16` 与 `mlx_array_item_float16/bfloat16`（`HAS_FLOAT16`/`HAS_BFLOAT16` 未定义） | 写入用原始 uint16 位模式；读取先 `astype(float32)` |
 | SDPA 掩码 | `mask_mode` 只接受 `""`、`"causal"`、`"array"`；数组掩码可以 bool（true 保留）或加性（0 / -inf）。CUDA 不支持 bool 掩码，MLX 内部转成加性 | 绑定两种都接受；CPU 与 Metal 走 MLX 自己的选择 |
@@ -489,6 +490,7 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgraph
 | argmax 返回类型 | MLX 0.32.5 的 `argmax` 返回 uint32，不是 int32 | 绑定如实暴露，用 `Uint32s` 读取 |
 | KV 原地写 | MLX 数组不可变；C 的 `mlx_array_set_` 会替换句柄内容，跨 Go 共享同一句柄容易双释放 | 函数式 `SliceUpdate*`，调用方替换句柄 |
 | 连续化 | `mlx_contiguous` 是 4 参（多一个 `allow_col_major`），与其它一元算子不同，容易漏参导致段错误 | 固定传 `false`，数据读取统一走它 |
+| 跨平台加载 | purego 只在 darwin/BSD/Linux 提供 `Dlopen`/`Dlsym` | 按平台拆分加载器：Unix 用 purego，Windows 用 `LoadLibraryEx`/`GetProcAddress`，其它平台返回不支持 |
 | 空句柄 | `mlx_string_new`、`mlx_array_new` 成功时 `ctx` 为 NULL，句柄值就是 0 | 构造器不能把 0 一律当失败，只有报错回调有内容时才判失败 |
 | 可选参数 | `mlx_optional_int/float` 是 8 字节结构体按值传递 | 绑定用同布局的 Go 结构体，量化与 RoPE 测试验证 ABI |
 

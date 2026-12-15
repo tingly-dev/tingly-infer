@@ -2,6 +2,30 @@ package mlxrt
 
 import "math"
 
+// scalar builds a 0-d constant in a's dtype. mlx.nn applies Python float
+// constants with MLX's weak promotion, so a f16/bf16 input must not be
+// promoted to f32 by an f32 constant.
+func (a *Array) scalar(s *Stream, v float32) (*Array, error) {
+	c, err := a.s.l.NewScalarFloat32(v)
+	if err != nil {
+		return nil, err
+	}
+	d, err := a.Dtype()
+	if err != nil {
+		c.Release()
+		return nil, err
+	}
+	if d != Float16 && d != BFloat16 {
+		return c, nil
+	}
+	out, err := c.Astype(s, d)
+	c.Release()
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Silu is sigmoid linear unit, x * sigmoid(x), the mlx.nn.silu formula.
 func (a *Array) Silu(s *Stream) (*Array, error) {
 	sig, err := a.Sigmoid(s)
@@ -15,17 +39,17 @@ func (a *Array) Silu(s *Stream) (*Array, error) {
 // Gelu is the exact Gaussian error linear unit,
 // x * (1 + erf(x / sqrt(2))) / 2, the mlx.nn.gelu formula.
 func (a *Array) Gelu(s *Stream) (*Array, error) {
-	inv, err := a.s.l.NewScalarFloat32(float32(math.Sqrt2))
+	inv, err := a.scalar(s, float32(math.Sqrt2))
 	if err != nil {
 		return nil, err
 	}
 	defer inv.Release()
-	one, err := a.s.l.NewScalarFloat32(1)
+	one, err := a.scalar(s, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer one.Release()
-	two, err := a.s.l.NewScalarFloat32(2)
+	two, err := a.scalar(s, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +81,7 @@ func (a *Array) Gelu(s *Stream) (*Array, error) {
 // GeluApprox is the tanh approximation mlx.nn.gelu_approx uses:
 // 0.5*x*(1+tanh(sqrt(2/pi)*(t+0.044715*t^3))) with t = clip(x, -10, 10).
 func (a *Array) GeluApprox(s *Stream) (*Array, error) {
-	l := a.s.l
-	mk := func(v float32) (*Array, error) { return l.NewScalarFloat32(v) }
+	mk := func(v float32) (*Array, error) { return a.scalar(s, v) }
 	half, err := mk(0.5)
 	if err != nil {
 		return nil, err
@@ -140,7 +163,7 @@ func (a *Array) GeluApprox(s *Stream) (*Array, error) {
 
 // GeluFastApprox is x*sigmoid(1.702*x), mlx.nn.gelu_fast_approx.
 func (a *Array) GeluFastApprox(s *Stream) (*Array, error) {
-	k, err := a.s.l.NewScalarFloat32(1.702)
+	k, err := a.scalar(s, 1.702)
 	if err != nil {
 		return nil, err
 	}

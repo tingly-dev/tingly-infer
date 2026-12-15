@@ -34,6 +34,9 @@ func (s *Stream) Release() {
 		return
 	}
 	st := s.s
+	// See (*Array).Release: Stop while the attached pointer is reachable.
+	st.cleanup.Stop()
+	runtime.KeepAlive(st)
 	callMu.Lock()
 	h := st.h
 	st.h = 0
@@ -41,7 +44,6 @@ func (s *Stream) Release() {
 		st.l.m.streamFree(h)
 	}
 	callMu.Unlock()
-	st.cleanup.Stop()
 }
 
 // Device reports the stream's device and index.
@@ -89,7 +91,8 @@ func (l *Library) DefaultDevice() (Device, error) {
 	return Device(typ), err
 }
 
-// SetDefaultDevice sets the default device for the current thread.
+// SetDefaultDevice sets MLX's process-wide default device. Streams are
+// thread-affine, but the default device is not: it affects every executor.
 func (l *Library) SetDefaultDevice(d Device) error {
 	var dev handle
 	err := l.call("mlx_set_default_device", func() int32 {

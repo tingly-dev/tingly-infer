@@ -38,6 +38,11 @@ func (a *Array) Release() {
 		return
 	}
 	st := a.s
+	// Stop the cleanup first. Cleanup.Stop only takes effect while the
+	// attached pointer is reachable, so KeepAlive across it keeps the runtime
+	// from queuing a second free of the same handle.
+	st.cleanup.Stop()
+	runtime.KeepAlive(st)
 	callMu.Lock()
 	h := st.h
 	st.h = 0
@@ -45,7 +50,6 @@ func (a *Array) Release() {
 		st.l.m.arrFree(h)
 	}
 	callMu.Unlock()
-	st.cleanup.Stop()
 }
 
 func (a *Array) handle() (handle, error) {

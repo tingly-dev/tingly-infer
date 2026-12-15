@@ -99,9 +99,15 @@ func newEnv(t *testing.T) *env {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		t.Fatalf("decode testdata: %v", err)
 	}
+	if data.MLX != MLXVersion {
+		t.Fatalf("testdata was generated with MLX %s, binding is pinned to %s", data.MLX, MLXVersion)
+	}
 	lib, err := Open(path)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
+	}
+	if !strings.HasPrefix(lib.Version(), MLXVersion) {
+		t.Fatalf("library reports MLX %s, testdata and binding are pinned to %s", lib.Version(), MLXVersion)
 	}
 	runtime.LockOSThread()
 	t.Cleanup(runtime.UnlockOSThread)
@@ -307,7 +313,8 @@ func (e *env) compareF32(name string, got, want []float32) {
 	for i := range want {
 		d := math.Abs(float64(got[i] - want[i]))
 		if d > 1e-5 {
-			e.t.Fatalf("%s: element %d is %v, want %v (diff %g); got[0:8]=%v want[0:8]=%v", name, i, got[i], want[i], d, got[:8], want[:8])
+			n := min(len(got), len(want), 8)
+			e.t.Fatalf("%s: element %d is %v, want %v (diff %g); got[0:%d]=%v want[0:%d]=%v", name, i, got[i], want[i], d, n, got[:n], n, want[:n])
 		}
 	}
 }
@@ -380,17 +387,31 @@ func TestElementwise(t *testing.T) {
 
 func TestActivations(t *testing.T) {
 	e := newEnv(t)
-	fns := map[string]func(*Array, *Stream) (*Array, error){
-		"silu":        (*Array).Silu,
-		"gelu":        (*Array).Gelu,
-		"gelu_approx": (*Array).GeluApprox,
-		"gelu_fast":   (*Array).GeluFastApprox,
-		"sin":         (*Array).Sin,
-		"cos":         (*Array).Cos,
+	cases := []struct {
+		name string
+		fn   func(*Array, *Stream) (*Array, error)
+		want Dtype
+	}{
+		{"silu", (*Array).Silu, Float32},
+		{"gelu", (*Array).Gelu, Float32},
+		{"gelu_approx", (*Array).GeluApprox, Float32},
+		{"gelu_fast", (*Array).GeluFastApprox, Float32},
+		{"sin", (*Array).Sin, Float32},
+		{"cos", (*Array).Cos, Float32},
+		{"silu_f16", (*Array).Silu, Float16},
+		{"gelu_f16", (*Array).Gelu, Float16},
+		{"gelu_approx_f16", (*Array).GeluApprox, Float16},
 	}
-	for name, fn := range fns {
-		c := e.spec(name)
-		got, err := fn(e.arr(c.In), e.stream)
+	for _, tc := range cases {
+		c := e.spec(tc.name)
+		got, err := tc.fn(e.arr(c.In), e.stream)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if d, err := got.Dtype(); err != nil || d != tc.want {
+			got.Release()
+			t.Fatalf("%s: dtype %s, want %s (%v)", tc.name, d, tc.want, err)
+		}
 		e.check(c, got, err)
 	}
 }
@@ -521,9 +542,6 @@ func TestKVBuffers(t *testing.T) {
 
 func TestStreamsEvalAndMemory(t *testing.T) {
 	e := newEnv(t)
-	if !strings.HasPrefix(e.lib.Version(), MLXVersion) {
-		t.Fatalf("library reports MLX %s, testdata and binding are pinned to %s", e.lib.Version(), MLXVersion)
-	}
 	for _, tc := range []struct {
 		d Dtype
 		n int
