@@ -382,6 +382,9 @@ func serveUntilSignal(server *http.Server, ln net.Listener, signals <-chan os.Si
 			case again := <-signals:
 				log.Printf("tingly-infer received %s while draining, canceling remaining work", again)
 				d.Abort()
+				if terminate != nil {
+					terminate()
+				}
 				server.Close()
 			case <-done:
 			}
