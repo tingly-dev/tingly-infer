@@ -293,8 +293,12 @@ func TestPriorityFirstToken(t *testing.T) {
 		}
 		wg.Wait()
 		f.mu.Lock()
-		next := f.steps[before : before+2]
+		steps := slices.Clone(f.steps)
 		f.mu.Unlock()
+		if len(steps) < before+2 {
+			t.Fatalf("only %d chunks after arrival: %v", len(steps)-before, steps)
+		}
+		next := steps[before : before+2]
 		// It arrived during step 2, so step 3 carries its whole 30-token
 		// prompt first, with the 2 remaining budget tokens to the long one.
 		// The long one has only 16 tokens left, so length order alone would
