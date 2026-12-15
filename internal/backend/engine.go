@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"context"
+
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -21,9 +23,11 @@ type Config struct {
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and
-// disposes every State before closing the engine.
+// disposes every State before closing the engine. Embedder is nil unless the
+// checkpoint declares a pooling type the backend can produce.
 type Engine struct {
 	Chat                   *generation.Model
+	Embedder               Embedder
 	NewState               func() cache.State
 	Close                  func() error
 	Backend, Quant, Device string
@@ -31,6 +35,20 @@ type Engine struct {
 	Account                *memory.Account
 	BatchStats             func() *scheduler.BatchStats
 	Memory                 []DeviceMemory // GGML free memory around loading, in device order
+}
+
+// Embedder is the optional native embedding contract, separate from chat so
+// an encoder-only checkpoint without a chat template remains usable. Vectors
+// are ordered like texts, one pooled and L2-normalised vector per text. Tokens
+// is the number of input tokens encoded for usage reporting.
+type Embedder interface {
+	Embed(ctx context.Context, texts []string) (Embeddings, error)
+}
+
+// Embeddings is one embedding batch result.
+type Embeddings struct {
+	Vectors [][]float32
+	Tokens  int
 }
 
 // DeviceMemory is a driver snapshot, not an allocation trace. Concurrent

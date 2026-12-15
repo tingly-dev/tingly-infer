@@ -116,6 +116,40 @@ spec:
 
 限制：图片只允许 user 消息，每个请求至多 4 张、每张解码后至多 8 MiB；文本仍限制 32 KiB。支持 PNG、JPEG、GIF，不支持 WebP。图片请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）；每次都重新预填充。详见[图像输入](.design/generation.md#图像输入)与[视觉输入](.design/models.md#视觉输入mtmd)。
 
+## 嵌入模型与 `/v1/embeddings`
+
+嵌入走 llama.cpp 的 embeddings 上下文，不需要聊天模板，也不做生成。以下用 bge-small-en-v1.5（33M 参数，Q8_0 约 35 MiB）验证：
+
+```sh
+task fetch REPO=CompendiumLabs/bge-small-en-v1.5-gguf FILE=bge-small-en-v1.5-q8_0.gguf DEST=.local/bge.gguf
+task inspect MODEL=.local/bge.gguf
+# adapter=embedding、pooling=cls、embedding_dim=384、embedding_only=true
+```
+
+用 YAML 启动；`library` 指向 llama.cpp 目录（`auto` 使用 `lib/` 下已安装的版本）：
+
+```yaml
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: embed}
+spec:
+  server: {port: 18192, timeout: 1m}
+  runtime: {library: auto, context: 512, batchTokens: 1024}
+  models:
+    - id: bge-small
+      path: .local/bge.gguf
+```
+
+```sh
+task serve CONFIG=.local/embed.yaml
+curl -s localhost:18192/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"model":"bge-small","input":["A man is playing a guitar.","The stock market fell."]}'
+```
+
+响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`，编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
+
+限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型、GoInfer CPU 后端和隔离 worker 也不提供该路径。
+
 ## Task 构建与启动
 
 [通过 TB 同时提供 OpenAI 和 Anthropic](NATIVE.md#一键启动) · [缓存用量口径](.design/gateway-usage.md)

@@ -549,3 +549,30 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> \
 ```
 
 真实模型用 GoInfer 纯 Go CPU 路径，未加载 llama.cpp 动态库；两副本各约 0.5 GiB 权重，整次对照约 27 秒，包含加载与冷预填充，未计入命中路由节省的首 token 延迟。单槽是刻意压缩的容量，盲路由在同一副本上交替写入两个 Scope 互相淘汰，因此 0% 是这种形状的下限；数字只说明偏好带来的方向与量级，不代表生产命中率。宿主为共享 Xeon E5-2698 v4，不记录计时。隔离副本的 KV 在 worker 内无法查看，改用 Manager 的摘要提示近似；分层卸载中的 KV 不参与偏好。实现与指标见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由)。
+
+## 2026-12-15 · 嵌入接口
+
+Linux x86_64，Intel Xeon E5-2698 v4，16 线程，`CGO_ENABLED=0`，llama.cpp b13171 CPU 包（`libggml-cpu-haswell.so`）。权重为 [CompendiumLabs/bge-small-en-v1.5-gguf](https://huggingface.co/CompendiumLabs/bge-small-en-v1.5-gguf) 的 `bge-small-en-v1.5-q8_0.gguf`（35.1 MiB，SHA-256 `ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514`），经 `task fetch` 从 HF 缓存解析。GGUF 元数据为 `bert`、`bert.pooling_type=2`（cls）、`bert.embedding_length=384`、`context_length=512`，无解码器张量和聊天模板，识别为 `adapter=embedding`、`embedding_only=true`。
+
+| 项目 | 结果 |
+|---|---|
+| 语义排序 | 相近句（吉他演奏）余弦 0.8823，无关句（股市下跌）0.3322 |
+| 归一化 | 每条向量 L2 范数与 1 的差小于 1e-4 |
+| 确定性 | 相同输入重复调用逐位相同；单条调用与三条同批的向量差 ≤ 1e-6 |
+| 前缀 | 原样编码；在输入前拼接 BGE 查询指令会改变向量，Infer 不自行添加 |
+| 长输入 | 2 条文本合计 245 token 的批次在 512 窗口内成功 |
+| 批次上限 | `batchTokens=8` 时单条 10 词文本在解码前返回 `limit 8`，指标记 1 次失败，不进入原生调用 |
+| 大批次拆分 | 300 条短文本/1200 token：受 8192 上下文位置上限（32 序列/次）约束拆成 10 次原生调用，返回 300 条向量且顺序不变；首条向量与单独调用差 ≤1e-6 |
+| 延迟 | 3 条/29 token 的批次 20 次平均 26–29 ms（约 105–115 texts/s，随主机负载波动），含每次请求创建 embeddings 上下文，不含模型加载 |
+| HTTP | `POST /v1/embeddings` 返回 2 条向量、索引与输入一致，`usage.prompt_tokens` 等于编码 token 数；`/v1/models` 报告 `chat=false`、`embeddings=true`，同一模型的聊天路由返回 404 |
+
+命令：
+
+```sh
+task fetch REPO=CompendiumLabs/bge-small-en-v1.5-gguf FILE=bge-small-en-v1.5-q8_0.gguf DEST=.local/bge-small-en-v1.5-q8_0.gguf
+task inspect MODEL=.local/bge-small-en-v1.5-q8_0.gguf
+YZMA_LIB=<lib/b13171/linux-amd64-cpu> TINGLY_EMBED=.local/bge-small-en-v1.5-q8_0.gguf \
+  CGO_ENABLED=0 go test -count=1 -v -run 'TestRealEmbed' ./internal/runtime
+```
+
+`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_EMBED`/`YZMA_LIB` 时真实模型用例跳过。本机只有 CPU，未验证 GPU 卸载下的嵌入；隔离 worker 与 GoInfer 后端不提供嵌入，见[嵌入请求](.design/generation.md#嵌入请求)。

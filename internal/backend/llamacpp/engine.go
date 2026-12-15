@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -102,7 +103,12 @@ func initLlama(dir string) error {
 }
 
 type llamaModel struct {
-	steps *scheduler.Batcher[llama.Token]
+	steps       *scheduler.Batcher[llama.Token]
+	embedding   bool
+	encoder     bool
+	pooling     string
+	embedDim    int
+	embedTokens int
 	*generation.Model
 	account *memory.Account
 	offload bool
@@ -111,13 +117,38 @@ type llamaModel struct {
 	mtmd    mtmd.Context
 }
 
+const (
+	// DefaultEmbedTokens bounds one native embedding batch when the runtime
+	// leaves BatchTokens unset. Texts beyond it are rejected before decoding.
+	DefaultEmbedTokens = 1024
+	// MaxEmbedInputs bounds the number of texts in one embedding request. The
+	// engine splits larger requests into several native calls below.
+	MaxEmbedInputs = 2048
+	// maxEmbedSeqs is llama.cpp's n_seq_max limit for one context.
+	maxEmbedSeqs = 256
+	// embedSeqFloor is llama.cpp's minimum number of context positions per
+	// sequence. A context of n sequences therefore occupies at least
+	// n*embedSeqFloor positions, which the device ledger must charge.
+	embedSeqFloor = 256
+	// maxEmbedCtx bounds one native context's positions. Larger requests are
+	// split across calls so one batch cannot allocate an unbounded KV cache.
+	maxEmbedCtx = 8192
+)
+
 func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
 	m := &llamaModel{}
 	var encode func([]tokenizer.Segment, bool) ([]int, error)
 	if spec.NativeTokenizer {
 		encode = m.encodeNative
 	}
-	chat := generation.Prepare(spec, opts.Context, encode)
+	var chat *generation.Model
+	if spec.EmbeddingOnly {
+		// The Go tokenizer does not cover the encoder-only vocabulary and
+		// there is no chat template. llama.cpp tokenizes for Embed.
+		chat = &generation.Model{Spec: spec, Window: opts.Context}
+	} else {
+		chat = generation.Prepare(spec, opts.Context, encode)
+	}
 	if err := initLlama(opts.Library); err != nil {
 		return nil, err
 	}
@@ -134,7 +165,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	}
 	m.Model, m.model, m.vocab = chat, model, llama.ModelGetVocab(model)
 	m.VocabSize = int(llama.VocabNTokens(m.vocab))
-	if m.VocabSize < spec.Tokens.Size() {
+	if spec.Tokens != nil && m.VocabSize < spec.Tokens.Size() {
 		llama.ModelFree(model)
 		weights.Release()
 		return nil, errors.New("llama vocabulary smaller than the tokenizer")
@@ -178,6 +209,38 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 			chat.MediaRender = func(input []tpl.Message) (string, error) { return renderNative(template, input) }
 		}
 	}
+	if spec.Embedding {
+		if spec.Pooling == "" {
+			llama.ModelFree(model)
+			weights.Release()
+			return nil, errors.New("embedding model has no supported pooling type")
+		}
+		m.embedding, m.pooling = true, spec.Pooling
+		// llama.cpp's pooled width is authoritative for the native read.
+		out := int(llama.ModelNEmbdOut(model))
+		if spec.EmbeddingOnly && spec.EmbeddingDim > 0 && spec.EmbeddingDim != out {
+			llama.ModelFree(model)
+			weights.Release()
+			return nil, fmt.Errorf("GGUF embedding length %d does not match llama.cpp output width %d", spec.EmbeddingDim, out)
+		}
+		m.embedDim = out
+		// A chat model keeps its descriptor truthful when the two disagree.
+		chat.EmbeddingDim = out
+		m.embedTokens = opts.BatchTokens
+		if !spec.EmbeddingOnly && opts.Batch && m.embedTokens < DefaultEmbedTokens {
+			// Chat batching may set a small step; embeddings keep the default
+			// budget so a normal text fits one native call.
+			m.embedTokens = DefaultEmbedTokens
+		}
+		if m.embedTokens <= 0 {
+			m.embedTokens = DefaultEmbedTokens
+		}
+		// Encoder-only checkpoints (no decoder tensors) must run through
+		// llama_encode. yzma's has_encoder/has_decoder flags do not reliably
+		// report this for BERT-family GGUFs, so use the descriptor that already
+		// established the absence of decoder tensors.
+		m.encoder = spec.EmbeddingOnly
+	}
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
 			if m.mtmd != 0 {
@@ -206,6 +269,9 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	}
 	if m.steps != nil {
 		engine.BatchStats = m.steps.Stats
+	}
+	if m.embedding {
+		engine.Embedder = m
 	}
 	if measure != nil {
 		// Includes weights and the shared batch context, not lazily created KV.
@@ -326,6 +392,185 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		ids = []llama.Token{llama.Token(token)}
 	}
 	return cached, nil
+}
+
+// Embed tokenizes each text with the model's own special tokens (for example
+// [CLS]/[SEP] for BERT) and pools one vector per sequence. Requests larger
+// than one safe native call are split into several calls, so BatchTokens
+// bounds each call's tokens while the sequence count and context positions
+// stay within llama.cpp's limits. Vectors are L2-normalised, as
+// sentence-transformers does for the mean, cls and last pooling modes.
+// Inputs are used verbatim: Infer never adds instruction prefixes.
+func (m *llamaModel) Embed(ctx context.Context, texts []string) (backend.Embeddings, error) {
+	if err := ctx.Err(); err != nil {
+		return backend.Embeddings{}, err
+	}
+	if len(texts) == 0 {
+		return backend.Embeddings{}, errors.New("embedding input is empty")
+	}
+	if len(texts) > MaxEmbedInputs {
+		return backend.Embeddings{}, fmt.Errorf("embedding input has %d texts, limit %d", len(texts), MaxEmbedInputs)
+	}
+	seqs := make([][]llama.Token, len(texts))
+	total := 0
+	for i, text := range texts {
+		toks := llama.Tokenize(m.vocab, text, true, false)
+		if len(toks) == 0 {
+			return backend.Embeddings{}, fmt.Errorf("text %d tokenized to no tokens", i)
+		}
+		if len(toks) > m.Window {
+			return backend.Embeddings{}, fmt.Errorf("text %d has %d tokens, context is %d", i, len(toks), m.Window)
+		}
+		if len(toks) > m.embedTokens {
+			return backend.Embeddings{}, fmt.Errorf("text %d has %d tokens, batch limit %d", i, len(toks), m.embedTokens)
+		}
+		total += len(toks)
+		seqs[i] = toks
+	}
+	out := backend.Embeddings{Vectors: make([][]float32, len(texts)), Tokens: total}
+	for start := 0; start < len(seqs); {
+		end, groupTokens, groupMax := embedGroup(seqs, start, m.embedTokens)
+		if err := m.embedSeqs(ctx, seqs[start:end], groupTokens, groupMax, out.Vectors[start:end]); err != nil {
+			return backend.Embeddings{}, err
+		}
+		start = end
+	}
+	return out, nil
+}
+
+// embedGroup returns the end of one native call starting at start, plus its
+// token total and longest sequence. A single text always forms a group; the
+// engine rejected texts above the batch limit before calling it.
+func embedGroup(seqs [][]llama.Token, start, tokenLimit int) (end, total, maxLen int) {
+	end = start
+	for end < len(seqs) {
+		length := len(seqs[end])
+		nextTotal, nextMax := total+length, max(maxLen, length)
+		count := end - start + 1
+		// The first sequence is always accepted; one text cannot be split.
+		if end > start && (nextTotal > tokenLimit || count > maxEmbedSeqs || count*max(embedSeqFloor, nextMax) > maxEmbedCtx) {
+			break
+		}
+		total, maxLen = nextTotal, nextMax
+		end++
+	}
+	return end, total, maxLen
+}
+
+// embedSeqs runs one native embedding call and fills out in sequence order.
+func (m *llamaModel) embedSeqs(ctx context.Context, seqs [][]llama.Token, total, maxLen int, out [][]float32) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// llama.cpp floors n_ctx per sequence at 256 positions and rounds the
+	// total up. Request that shape explicitly so the context and the ledger
+	// agree.
+	nctx := len(seqs) * max(embedSeqFloor, maxLen)
+	units := max(1, (nctx+m.Window-1)/m.Window)
+	kv := &llamaKV{}
+	if err := m.initEmbedContext(kv, len(seqs), nctx, total, units); err != nil {
+		return err
+	}
+	defer kv.Dispose()
+	pooling := llama.GetPoolingType(kv.state)
+	if pooling == llama.PoolingTypeNone || pooling == llama.PoolingTypeUnspecified || pooling != poolingType(m.pooling) {
+		return fmt.Errorf("%w: model context pooling %d does not match %s", contracts.ErrBackend, pooling, m.pooling)
+	}
+	batch := llama.BatchInit(int32(total), 0, 1)
+	defer llama.BatchFree(batch)
+	for i, toks := range seqs {
+		for j, tok := range toks {
+			// The output flag on the last token of each sequence asks
+			// llama.cpp to pool that sequence.
+			if err := batch.Add(tok, llama.Pos(j), []llama.SeqId{llama.SeqId(i)}, j == len(toks)-1); err != nil {
+				return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+			}
+		}
+	}
+	var code int32
+	var err error
+	if m.encoder {
+		code, err = llama.Encode(kv.state, batch)
+	} else {
+		code, err = llama.Decode(kv.state, batch)
+	}
+	runtime.KeepAlive(seqs)
+	if err != nil || code != 0 {
+		return fmt.Errorf("%w: embed %d (%v)", contracts.ErrBackend, code, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i := range seqs {
+		vec, err := llama.GetEmbeddingsSeq(kv.state, llama.SeqId(i), int32(m.embedDim))
+		if err != nil || len(vec) != m.embedDim {
+			return fmt.Errorf("%w: embedding %d (%v)", contracts.ErrBackend, i, err)
+		}
+		if !normalize(vec) {
+			return fmt.Errorf("%w: embedding %d has zero norm", contracts.ErrBackend, i)
+		}
+		// GetEmbeddingsSeq borrows the context buffer, so copy the values
+		// before the context is freed.
+		out[i] = append([]float32(nil), vec...)
+	}
+	return nil
+}
+
+// initEmbedContext creates one context for a group. NCtx covers the
+// llama.cpp per-sequence floor, and units is what the device ledger charges.
+func (m *llamaModel) initEmbedContext(kv *llamaKV, n, nctx, total, units int) error {
+	p := llama.ContextDefaultParams()
+	p.Embeddings = 1
+	p.NSeqMax = uint32(n)
+	p.NCtx = uint32(nctx)
+	p.NBatch = uint32(max(total, 1))
+	p.NUbatch = p.NBatch
+	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
+	p.NThreadsBatch = p.NThreads
+	if m.offload {
+		p.Offload_kqv = 1
+		p.OpOffload = 1
+	}
+	lease, err := m.account.Contexts(units)
+	if err != nil {
+		return err
+	}
+	state, err := llama.InitFromModel(m.model, p)
+	if err != nil {
+		lease.Release()
+		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	kv.lease, kv.state = lease, state
+	return nil
+}
+
+// poolingType maps the descriptor's GGUF pooling name to llama.cpp's value.
+func poolingType(name string) llama.PoolingType {
+	switch name {
+	case "mean":
+		return llama.PoolingTypeMean
+	case "cls":
+		return llama.PoolingTypeCLS
+	case "last":
+		return llama.PoolingTypeLast
+	}
+	return llama.PoolingTypeUnspecified
+}
+
+// normalize scales vec to unit length and reports false for a zero vector.
+func normalize(vec []float32) bool {
+	var sum float64
+	for _, v := range vec {
+		sum += float64(v) * float64(v)
+	}
+	if sum == 0 {
+		return false
+	}
+	scale := float32(1 / math.Sqrt(sum))
+	for i := range vec {
+		vec[i] *= scale
+	}
+	return true
 }
 
 // Use the native vocabulary for adapters that require it and

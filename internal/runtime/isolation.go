@@ -281,6 +281,9 @@ func (r *remote) forget(req forgetRequest) error {
 // loadIsolated reserves the instance's budgets in the host, then starts a
 // worker that loads the model with them removed.
 func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	if spec.EmbeddingOnly {
+		return nil, fmt.Errorf("%w: encoder-only embedding models do not support isolation yet", ErrUnsupported)
+	}
 	o, err := opts.resolve(spec)
 	if err != nil {
 		return nil, err

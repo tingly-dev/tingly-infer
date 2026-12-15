@@ -53,6 +53,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 放置 | `placement_estimated_bytes{device}`、`placement_measured_bytes{device}`、`placement_device_total_bytes{device}` | 最后一次 GPU 加载 |
 | 副本路由（仅 Manager） | `route_decisions_total{reason}`（`cache_hit`、`least_loaded`、`affinity`）、`route_saved_tokens_total` | ManagedStatus.Route |
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
+| 嵌入 | `embedding_requests_total{outcome}`、`embedding_input_tokens_total`；排队、总耗时与输入 token 直方图复用下方请求直方图 | Metrics，见[嵌入请求](generation.md#嵌入请求) |
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 
 所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举和 `device`（GGML 设备名）。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。

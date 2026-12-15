@@ -236,6 +236,15 @@ func addSource(x *observe.Exposition, src metricSource) {
 	c("prompt_tokens", "Prompt tokens of successful requests.", float64(m.Prompt))
 	c("cached_prompt_tokens", "Prompt tokens of successful requests served from KV cache.", float64(m.Cached))
 	c("completion_tokens", "Generated tokens of successful requests.", float64(m.Output))
+	if m.EmbeddingRequests > 0 {
+		for _, o := range []struct {
+			name string
+			n    uint64
+		}{{"ok", m.EmbeddingRequests - m.EmbeddingFailed - m.EmbeddingBusy - m.EmbeddingCanceled}, {"error", m.EmbeddingFailed}, {"busy", m.EmbeddingBusy}, {"canceled", m.EmbeddingCanceled}} {
+			x.Counter("tingly_infer_embedding_requests_total", "Finished embedding requests by outcome.", float64(o.n), with("outcome", o.name)...)
+		}
+		c("embedding_input_tokens", "Input tokens encoded by successful embedding requests.", float64(m.EmbeddingTokens))
+	}
 	d := src.obs.Distributions()
 	h := func(name, help string, hist observe.Histogram) { x.Histogram("tingly_infer_"+name, help, hist, l...) }
 	h("request_queue_wait_seconds", "Admission queue wait of every request.", d.QueueWait)

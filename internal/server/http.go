@@ -190,23 +190,40 @@ type ImageResult struct {
 // ImageRun serves one image model. The model ID is the route key.
 type ImageRun func(context.Context, ImageRequest) (ImageResult, error)
 
+// EmbedResult is one embedding batch result. Vectors keep the input order.
+type EmbedResult struct {
+	Vectors      [][]float32
+	PromptTokens int
+}
+
+// EmbedRun serves one embedding model. The model ID is the route key.
+type EmbedRun func(context.Context, []string) (EmbedResult, error)
+
 // The routes and advertised list belong to the same immutable snapshot.
 // metrics writes the Prometheus text exposition served at /metrics. Like
 // /healthz it is protected only by the middleware wrapping this handler.
 func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error) http.Handler {
-	return HandlerWith(routes, statusSnapshot, metrics, nil)
+	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, nil)
 }
 
 // HandlerWith lets health add top-level /healthz fields, such as the
 // configuration generation of a reloadable catalog.
 func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
-	return HandlerWithImages(routes, nil, statusSnapshot, metrics, health)
+	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, health)
 }
 
-// ModelCap is the optional capability summary of an advertised model. Only
-// features meaningful before a request are listed.
+// ModelCap is the capability summary of an advertised model. It tells a
+// gateway which endpoint can serve the ID before calling it. Only features
+// meaningful before a request are listed.
 type ModelCap struct {
-	Vision bool `json:"vision,omitempty"`
+	Chat       bool `json:"chat"`
+	Embeddings bool `json:"embeddings"`
+	Images     bool `json:"images"`
+	Vision     bool `json:"vision,omitempty"`
+}
+
+func (c ModelCap) with(chat, embeddings, images bool) ModelCap {
+	return ModelCap{Chat: c.Chat || chat, Embeddings: c.Embeddings || embeddings, Images: c.Images || images, Vision: c.Vision}
 }
 
 // modelCapper lets a status snapshot describe a model's capabilities. Types
@@ -219,22 +236,43 @@ type modelCapper interface {
 // image models. It is a development surface: TB owns the production gateway.
 // Both chat and image model IDs are advertised by /v1/models.
 func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
+	return HandlerWithModels(routes, images, nil, nil, statusSnapshot, metrics, health)
+}
+
+// HandlerWithModels serves chat, image and embedding routes. caps is optional;
+// omitted entries are derived from the route maps. Both chat and image model
+// IDs are advertised by /v1/models, with a capabilities flag.
+func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
 	mux := http.NewServeMux()
-	ids := make(map[string]bool, len(routes)+len(images))
+	ids := make(map[string]bool, len(routes)+len(images)+len(embeddings)+len(caps))
 	for id := range routes {
 		ids[id] = true
 	}
 	for id := range images {
 		ids[id] = true
 	}
+	for id := range embeddings {
+		ids[id] = true
+	}
+	for id := range caps {
+		ids[id] = true
+	}
 	// Build the list per request so capabilities follow reloads and workers.
 	models := func() []map[string]any {
-		caps := statusSnapshot()
+		status := statusSnapshot()
 		out := make([]map[string]any, 0, len(ids))
 		for _, id := range slices.Sorted(maps.Keys(ids)) {
+			c := caps[id].with(routes[id] != nil, embeddings[id] != nil, images[id] != nil)
+			if declared, ok := any(status[id]).(modelCapper); ok {
+				d := declared.ModelCapabilities()
+				c = c.with(d.Chat, d.Embeddings, d.Images)
+				c.Vision = c.Vision || d.Vision
+			}
 			card := map[string]any{"id": id, "object": "model", "created": 0, "owned_by": "tingly-infer"}
-			if c, ok := any(caps[id]).(modelCapper); ok {
-				card["capabilities"] = c.ModelCapabilities()
+			// Plain chat models keep the original card shape; the object is
+			// added only when a capability is actually known.
+			if c != (ModelCap{}) {
+				card["capabilities"] = c
 			}
 			out = append(out, card)
 		}
@@ -259,6 +297,9 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD"}
 	if len(images) > 0 {
 		allowed["/v1/images/generations"] = "POST"
+	}
+	if len(embeddings) > 0 {
+		allowed["/v1/embeddings"] = "POST"
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if allow, ok := allowed[r.URL.Path]; ok || strings.HasPrefix(r.URL.Path, "/v1/models/") {
@@ -506,7 +547,129 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 			})
 		})
 	}
+	if len(embeddings) > 0 {
+		mux.HandleFunc("POST /v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
+			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			failWith := func(err error) {
+				var api *APIError
+				if errors.As(err, &api) {
+					respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+					return
+				}
+				fail(400, err.Error())
+			}
+			var req embedWireRequest
+			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&req); err != nil {
+				failWith(decodeError(err))
+				return
+			}
+			if d.Decode(new(any)) != io.EOF {
+				fail(400, "expected a single JSON object")
+				return
+			}
+			target, ok := embeddings[req.Model]
+			if !ok {
+				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				return
+			}
+			// Only float vectors are returned. base64 is a transport encoding
+			// OpenAI clients can request; it is not implemented here.
+			if req.EncodingFormat != "" && req.EncodingFormat != "float" {
+				failWith(invalid("encoding_format", "encoding_format %q is not supported, use float", req.EncodingFormat))
+				return
+			}
+			if req.Dimensions != nil {
+				failWith(&APIError{Status: 400, Message: "dimensions is not supported: the model returns its full pooled width", Param: "dimensions", Code: "unsupported_parameter"})
+				return
+			}
+			texts, err := parseEmbedInput(req.Input)
+			if err != nil {
+				failWith(err)
+				return
+			}
+			result, err := target(r.Context(), texts)
+			if err != nil {
+				if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+					fail(http.StatusGatewayTimeout, "request deadline exceeded")
+					return
+				}
+				if r.Context().Err() != nil {
+					return
+				}
+				if errors.Is(err, scheduler.ErrBusy) {
+					w.Header().Set("Retry-After", "1")
+					fail(429, err.Error())
+					return
+				}
+				if errors.Is(err, contracts.ErrBackend) {
+					fail(500, contracts.ErrBackend.Error())
+					return
+				}
+				fail(400, err.Error())
+				return
+			}
+			if len(result.Vectors) != len(texts) {
+				fail(500, contracts.ErrBackend.Error())
+				return
+			}
+			data := make([]map[string]any, len(result.Vectors))
+			for i, vec := range result.Vectors {
+				data[i] = map[string]any{"object": "embedding", "index": i, "embedding": vec}
+			}
+			respond(w, 200, map[string]any{
+				"object": "list", "data": data, "model": req.Model,
+				"usage": map[string]any{"prompt_tokens": result.PromptTokens, "total_tokens": result.PromptTokens},
+			})
+		})
+	}
 	return mux
+}
+
+// embedWireRequest is the accepted subset of OpenAI embedding inputs. input is
+// a string or an array of strings; token-ID arrays are not supported.
+type embedWireRequest struct {
+	Model          string          `json:"model"`
+	Input          json.RawMessage `json:"input"`
+	EncodingFormat string          `json:"encoding_format"`
+	Dimensions     *int            `json:"dimensions"`
+	// User is accepted for SDK compatibility and ignored. It is never an
+	// identity: isolation comes only from trusted middleware.
+	User string `json:"user"`
+}
+
+// maxEmbedInputs mirrors the engine's per-request text limit.
+const maxEmbedInputs = 2048
+
+func parseEmbedInput(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, invalid("input", "input is required")
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}, nil
+	}
+	// Decode through pointers so null array elements are rejected instead of
+	// silently becoming empty strings.
+	var many []*string
+	if err := json.Unmarshal(raw, &many); err != nil {
+		return nil, invalid("input", "input must be a string or an array of strings; token ID arrays are not supported")
+	}
+	if len(many) == 0 {
+		return nil, invalid("input", "input must contain at least one string")
+	}
+	if len(many) > maxEmbedInputs {
+		return nil, invalid("input", "input contains %d strings, limit %d", len(many), maxEmbedInputs)
+	}
+	out := make([]string, len(many))
+	for i, text := range many {
+		if text == nil {
+			return nil, invalid("input", "input array must contain only strings")
+		}
+		out[i] = *text
+	}
+	return out, nil
 }
 
 // imageWireRequest is the accepted subset of OpenAI image generation inputs.

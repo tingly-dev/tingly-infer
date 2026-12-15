@@ -190,11 +190,14 @@ type managed struct {
 // service is one model ID and its replicas. A removed service was replaced
 // or dropped by Reload: it takes no new leases and unloads once drained.
 type service struct {
-	config   ModelConfig
-	info     model.Info
-	image    *ImageSpec // set for diffusion services, nil for text
-	replicas []*managed
-	removed  bool
+	config ModelConfig
+	info   model.Info
+	image  *ImageSpec // set for diffusion services, nil for text
+	// embedding reports that the selected backend can produce vectors. It is
+	// false for a pooled checkpoint on GoInfer, which only chat can serve.
+	embedding bool
+	replicas  []*managed
+	removed   bool
 	// hint maps a hashed prefix boundary to the replica whose isolated worker
 	// last served it. Local replicas use their own prefix pool instead.
 	hint map[[32]byte]int
@@ -383,6 +386,9 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 		if err != nil {
 			return nil, err
 		}
+		if spec.EmbeddingOnly && cfg.Options.Isolation != nil {
+			return nil, fmt.Errorf("model %q: embedding models do not support isolation yet", cfg.ID)
+		}
 		base := cfg.Options
 		cfg.Options, err = base.resolve(spec)
 		if err != nil {
@@ -400,6 +406,9 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 			replicas = []Replica{{}}
 		}
 		svc := &service{config: cfg, info: spec.Info}
+		// Only the llama backend loads the GGUF pooling path. Do not advertise
+		// embeddings for a pooled chat checkpoint served by GoInfer.
+		svc.embedding = spec.Embedding && cfg.Options.Backend == "llama" && cfg.Options.Isolation == nil
 		for i, r := range replicas {
 			opts, err := r.apply(base).resolve(spec)
 			if err != nil {
@@ -484,13 +493,27 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 func (m *Manager) newHandler() http.Handler {
 	routes := make(map[string]server.Run, len(m.models))
 	images := map[string]server.ImageRun{}
+	embeddings := map[string]server.EmbedRun{}
+	caps := make(map[string]server.ModelCap, len(m.models))
 	for id, svc := range m.models {
-		if svc.image != nil {
+		c := server.ModelCap{Embeddings: svc.embedding}
+		switch {
+		case svc.image != nil:
 			images[id] = m.imageRoute(id)
+			c.Images = true
+		case svc.info.EmbeddingOnly:
+			// Encoder-only checkpoints have no chat template.
+			embeddings[id] = m.embedRoute(id)
+		default:
+			routes[id] = m.route(id)
+			c.Chat = true
+			if svc.embedding {
+				embeddings[id] = m.embedRoute(id)
+			}
 		}
-		routes[id] = m.route(id)
+		caps[id] = c
 	}
-	return server.HandlerWithImages(routes, images, m.Status, m.WriteMetrics, func(h map[string]any) {
+	return server.HandlerWithModels(routes, images, embeddings, caps, m.Status, m.WriteMetrics, func(h map[string]any) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		h["generation"] = m.generation
@@ -689,6 +712,9 @@ func (m *Manager) route(id string) server.Run {
 func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
 	if svc.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
+	}
+	if svc.info.EmbeddingOnly {
+		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, svc.config.ID)
 	}
 	// Reject unsupported features before evicting another model.
 	opts := svc.config.Options

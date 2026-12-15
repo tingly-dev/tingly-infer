@@ -43,9 +43,29 @@ func chatHandler(modelID string, concurrency int, generate chatFunc) http.Handle
 }
 
 func modelHandler(routes map[string]*endpoint) http.Handler {
-	dispatch := make(map[string]server.Run, len(routes))
+	chat := make(map[string]server.Run, len(routes))
+	images := map[string]server.ImageRun{}
+	embeddings := map[string]server.EmbedRun{}
+	caps := make(map[string]server.ModelCap, len(routes))
 	for id, e := range routes {
-		dispatch[id] = e.run
+		c := server.ModelCap{}
+		switch {
+		case e.image != nil:
+			images[id] = e.runImage
+			c.Images = true
+		case e.caps.EmbeddingOnly:
+			// Encoder-only checkpoints are advertised without chat.
+			embeddings[id] = endpointEmbedRun(e)
+			c.Embeddings = true
+		default:
+			chat[id] = e.run
+			c.Chat = true
+			if e.embed != nil {
+				embeddings[id] = endpointEmbedRun(e)
+				c.Embeddings = true
+			}
+		}
+		caps[id] = c
 	}
-	return server.Handler(dispatch, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) })
+	return server.HandlerWithModels(chat, images, embeddings, caps, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) }, nil)
 }

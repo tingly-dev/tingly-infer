@@ -60,6 +60,9 @@ type CPUOptions struct {
 	// Isolation runs every instance in a supervised llama.cpp worker process
 	// instead of loading llama.cpp into this one. Nil keeps it in-process.
 	Isolation *Isolation
+	// embedding is set by resolve from the model descriptor. It lets an
+	// embedding-only model use BatchTokens without chat batching.
+	embedding bool
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
@@ -88,6 +91,9 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	if o.Batch && o.BatchTokens == 0 {
 		o.BatchTokens = DefaultBatchTokens
 	}
+	if o.embedding && o.BatchTokens == 0 {
+		o.BatchTokens = llamacpp.DefaultEmbedTokens
+	}
 	if o.PrefixSlots > 0 && o.MinPrefixTokens == 0 {
 		o.MinPrefixTokens = 16
 	}
@@ -102,8 +108,12 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("queue must be 0..128 and timeout at most 1m")
 	case o.Batch && o.Parallel < 2:
 		return o, errors.New("batching requires parallel >= 2")
-	case o.BatchTokens != 0 && (!o.Batch || o.BatchTokens < o.Parallel || o.BatchTokens > 2048):
-		return o, errors.New("batch tokens require batching and parallel..2048")
+	case o.BatchTokens < 0 || o.BatchTokens > 8192 || o.Batch && o.BatchTokens > 2048:
+		return o, errors.New("batch tokens must be 0..2048 for batching and at most 8192 for embeddings")
+	case o.BatchTokens != 0 && !o.Batch && !o.embedding:
+		return o, errors.New("batch tokens require batching")
+	case o.Batch && o.BatchTokens < o.Parallel:
+		return o, errors.New("batch tokens must cover every parallel slot")
 	case o.Sessions < 0 || o.Sessions > 8:
 		return o, errors.New("sessions must be 0..8")
 	case o.OffloadMiB < 0 || o.OffloadMiB > 1<<20 || o.OffloadDiskMiB < 0 || o.OffloadDiskMiB > 1<<24:

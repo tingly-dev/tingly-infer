@@ -36,6 +36,9 @@ flowchart LR
 | llama3 | llama 架构和 llama3 模板，libllama 编码 | 仅文本 | 允许，尚待真机权重验证 |
 | inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |
 | generic | 可使用 Jinja、llama.cpp 内置名或显式 raw | 仅文本 | 通用文本路径允许 llama、qwen2、qwen3、hunyuan-dense |
+| embedding | 编码器嵌入模型：读取 `<arch>.pooling_type`（mean/cls/last）与 `<arch>.embedding_length`，无需聊天模板，libllama 分词与池化 | 仅嵌入 | 关闭 |
+
+嵌入适配器只在 llama 后端开放。编码器架构（BERT 系列等）或没有 `blk.0.attn_norm.weight` 解码器张量时，识别阶段要求池化元数据，`Spec.Tokens` 保持为空，避免加载仅支持 llama/gpt2 的 Go 分词器；`Runtime.Capabilities` 报告 `embedding` 与 `embedding_only`。带池化元数据的解码器聊天模型保留原适配器并额外开放 Embed。声明 embedding 宽度与 `token_embd.weight` 第一维（或加载后的 `llama_model_n_embd_out`）不一致时拒绝该文件。
 
 GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的模板段识别特殊 token。输出仍由 GoInfer 词表和模板解释。模板来源耗尽、无法渲染、结构化 Inkling 元数据冲突时报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
 

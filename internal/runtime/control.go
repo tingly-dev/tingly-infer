@@ -49,6 +49,10 @@ type Capabilities struct {
 	// Image marks a diffusion model. Chat rejects it and GenerateImage
 	// rejects text models.
 	Image bool `json:"image,omitempty"`
+	// Embedding reports that Embed is available. EmbeddingOnly additionally
+	// means the checkpoint has no chat template, so Chat rejects it.
+	Embedding     bool `json:"embedding,omitempty"`
+	EmbeddingOnly bool `json:"embedding_only,omitempty"`
 }
 
 // Status contains no model paths, credentials, prompts or session IDs.
@@ -86,7 +90,12 @@ type Status struct {
 
 // ModelCapabilities advertises the features of this endpoint on /v1/models.
 func (s Status) ModelCapabilities() server.ModelCap {
-	return server.ModelCap{Vision: s.Capabilities.Vision}
+	return server.ModelCap{
+		Chat:       !s.Capabilities.Image && !s.Capabilities.EmbeddingOnly,
+		Embeddings: s.Capabilities.Embedding,
+		Images:     s.Capabilities.Image,
+		Vision:     s.Capabilities.Vision,
+	}
 }
 
 // defaultOutput is the output cap of a request that omits its token limit.
@@ -107,6 +116,7 @@ func projectorError(err error) error { return fmt.Errorf("%w: %v", ErrUnsupporte
 
 func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	id := spec.ID
+	o.embedding = spec.Embedding && o.backendName() == "llama"
 	if err := spec.CheckBackend(o.backendName()); err != nil {
 		return o, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
@@ -119,6 +129,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	o, err := o.normalized()
 	if err != nil {
 		return o, err
+	}
+	if spec.EmbeddingOnly && (o.Sessions > 0 || o.PrefixSlots > 0 || o.Batch) {
+		return o, fmt.Errorf("%w: embedding model %s has no chat KV state for sessions, prefixes or batching", ErrUnsupported, id)
 	}
 	if o.PrefixSlots > 0 && (!spec.Sequences || (o.Backend != "cpu" && o.Backend != "llama")) {
 		return o, fmt.Errorf("%w: prefix cache for %s on %s", ErrUnsupported, id, o.Backend)
@@ -195,6 +208,11 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
+	if engine.Embedder != nil {
+		ep.caps.Embedding = true
+		ep.caps.EmbeddingOnly = m.EmbeddingOnly
+		ep.embed = engine.Embedder.Embed
+	}
 	ep.tier = tier
 	ep.sessions.SetTier(tier)
 	ep.prefixes.SetTier(tier)
@@ -299,6 +317,9 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
 	if e.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: image model cannot serve chat", ErrUnsupported)
+	}
+	if e.caps.EmbeddingOnly {
+		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, e.spec.ID)
 	}
 	ctx, trace := observe.Start(ctx)
 	defer func() {
@@ -435,6 +456,9 @@ func (e *endpoint) forgetPrefixes(scope string) error {
 
 type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
 
+// embedFunc returns one vector per text and the encoded input token count.
+type embedFunc func(context.Context, []string) (backend.Embeddings, error)
+
 type endpoint struct {
 	gpuSplit     string
 	splitMode    string
@@ -455,6 +479,7 @@ type endpoint struct {
 	quant        string
 	sessions     *cache.Pool
 	generate     chatFunc
+	embed        embedFunc
 	admission    *scheduler.Admission
 	batch        bool
 	window       int
