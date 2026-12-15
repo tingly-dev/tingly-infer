@@ -21,7 +21,6 @@ import (
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
-	imodel "github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
@@ -60,6 +59,8 @@ type deployment struct {
 	opts       infer.CPUOptions
 	svc        *serviceSettings
 	needsLlama map[int]bool // texts requiring the llama.cpp backend
+	lib        string       // resolved llama.cpp directory, empty when absent
+	libErr     error
 }
 
 // loadDeployment parses the file and resolves every model path, lifecycle and
@@ -71,11 +72,23 @@ func loadDeployment(path string, fs *flag.FlagSet, svc *serviceSettings, opts *i
 	if err != nil {
 		return nil, err
 	}
-	iso, err := isolation(svc.isolation, svc.hangTimeout)
-	if err != nil {
-		return nil, err
+	// Serving defaults a managed config without runtime.library to the
+	// platform pack; mirror that so preflight checks the same backend.
+	if svc.lib == "" {
+		svc.lib = "auto"
 	}
-	opts.Isolation = iso
+	if iso, err := isolation(svc.isolation, svc.hangTimeout); err != nil {
+		return nil, err
+	} else {
+		opts.Isolation = iso
+	}
+	if svc.budget != 0 || svc.contextCost != 0 {
+		// A malformed budget is reported by checkBudget; here it only feeds the
+		// same option resolution serving uses.
+		if b, err := infer.NewVRAMBudget(svc.budget, svc.contextCost); err == nil {
+			opts.VRAM = b
+		}
+	}
 	configs, err := resolveModelsWith(path, entries, *opts, svc.pinned, nil)
 	if err != nil {
 		return nil, err
@@ -150,8 +163,12 @@ func runValidate(args []string, out io.Writer) error {
 		return exitStatus(1)
 	}
 	fmt.Fprintf(out, "InferenceService %q (%s)\n", dep.file.Metadata.Name, absPath(dep.path))
+	// Resolve the llama.cpp target once, both for option validation and for
+	// the host report. profile.Library only inspects files; it loads no code.
+	dep.lib, dep.libErr = profile.Library(deviceProfile, svc.lib, opts.GPULayers != 0)
 	v.printService(dep)
 	v.printModels(dep)
+	v.checkDuplicateModels(dep)
 	v.checkServer(dep)
 	v.checkBudget(dep)
 	v.checkHost(dep)
@@ -219,16 +236,37 @@ func (v *validator) printText(dep *deployment, index int, name string, entry *mo
 		v.failf(name, "%s is not a regular file", cfg.Path)
 	default:
 		v.printf("  path %s (%d bytes, %s)\n", cfg.Path, info.Size(), hfcache.HumanBytes(info.Size()))
-		spec, err := imodel.Resolve(cfg.Path, cfg.PinnedOnly)
-		if err != nil {
-			v.failf(name, "GGUF check: %v", err)
-			break
+		// Validate the descriptor and the options serving would apply. The
+		// backend is chosen like startup: llama.cpp whenever a library is
+		// allowed, because resolve only checks llama-side options.
+		check := *cfg
+		if dep.svc.lib != "none" {
+			check.Options.Backend = "llama"
+			check.Options.Library = dep.lib
+		} else {
+			check.Options.Backend = "cpu"
+			check.Options.Library = ""
 		}
-		dep.needsLlama[index] = spec.LlamaOnly
-		v.printf("  gguf %s %s %s context=%d llamaOnly=%t sha256=%s\n",
-			spec.Architecture, spec.Name, spec.Quantization, spec.Context, spec.LlamaOnly, spec.SHA256)
-		v.printf("  id %s identity %s\n", spec.ID, shortDigest(spec.Identity))
-		checkSource(v, name, "weights", entry.Source, cfg.Path, spec.SHA256, info.Size())
+		model, err := infer.ValidateModel(check)
+		if model.SHA256 != "" {
+			dep.needsLlama[index] = model.LlamaOnly
+			if model.ID != "" && cfg.ID == "" {
+				// Manager derives an omitted ID from the checkpoint; keep the
+				// report and duplicate detection consistent with it.
+				cfg.ID = model.ID
+			}
+			v.printf("  gguf %s %s %s context=%d llamaOnly=%t sha256=%s\n",
+				model.Architecture, model.Name, model.Quantization, model.Context, model.LlamaOnly, model.SHA256)
+			v.printf("  id %s identity %s\n", model.ID, shortDigest(model.Identity))
+			checkSource(v, name, "weights", entry.Source, cfg.Path, model.SHA256, info.Size())
+		}
+		if err != nil {
+			v.failf(name, "model check: %v", err)
+		}
+		if model.Projector.SHA256 != "" {
+			v.printf("  projector %s %s %s\n", cfg.Options.MMProj, model.ProjectorArchitecture, shortDigest(model.Projector.SHA256))
+			checkSourceDigest(v, name, "projector", entry.MMProjSource, model.Projector.SHA256, model.Projector.Size)
+		}
 	}
 	v.printLifecycle(dep, name, cfg)
 	v.printPlacement(name, cfg)
@@ -250,19 +288,11 @@ func (v *validator) printText(dep *deployment, index int, name string, entry *mo
 		}
 		v.printf("\n")
 	}
-	if cfg.Options.MMProj != "" {
-		if projector, err := imodel.ResolveProjector(cfg.Options.MMProj); err != nil {
-			v.failf(name, "projector: %v", err)
-		} else {
-			v.printf("  projector %s %s %s\n", cfg.Options.MMProj, projector.Architecture, shortDigest(projector.SHA256))
-			checkSourceDigest(v, name, "projector", entry.MMProjSource, projector.SHA256, projector.Size)
-		}
-	}
 	v.printf("\n")
 }
 
 func (v *validator) printImage(dep *deployment, name string, entry *modelEntry, cfg *infer.ModelConfig) {
-	spec, err := infer.ResolveImageModel(*cfg)
+	spec, err := infer.ValidateImageModel(*cfg)
 	if err != nil {
 		v.failf(name, "image model: %v", err)
 		v.printLifecycle(dep, name, cfg)
@@ -384,13 +414,12 @@ func (v *validator) checkBudget(dep *deployment) {
 // turns it into a failure. This is the check operators run before a reload.
 func (v *validator) checkHost(dep *deployment) {
 	svc, o := dep.svc, dep.opts
-	required := o.GPULayers != 0
-	lib, err := profile.Library(deviceProfile, svc.lib, required)
-	if err != nil {
+	lib := dep.lib
+	if dep.libErr != nil {
 		if svc.lib == "none" {
-			v.failf("", "%v", err)
+			v.failf("", "%v", dep.libErr)
 		} else {
-			v.warnf("", "%v", err)
+			v.warnf("", "%v", dep.libErr)
 		}
 		lib = ""
 	}
@@ -436,6 +465,14 @@ func (v *validator) checkHost(dep *deployment) {
 		for _, device := range placedDevices(cfg) {
 			if !available[device] {
 				v.warnf(modelLabel(cfg.ID, i), "placement device %q is not reported by llama.cpp (%s)", device, deviceList(devices))
+				continue
+			}
+			// An existing device must also match the binary's profile, as
+			// applyProfile requires at startup.
+			if deviceProfile != "cpu" {
+				if _, err := profile.Device(deviceProfile, device, devices); err != nil {
+					v.warnf(modelLabel(cfg.ID, i), "%v", err)
+				}
 			}
 		}
 	}
@@ -443,6 +480,24 @@ func (v *validator) checkHost(dep *deployment) {
 		if _, err := profile.Devices(deviceProfile, devices); err != nil {
 			v.warnf("", "no %s device matches the configured placement: %v", deviceProfile, err)
 		}
+	}
+}
+
+// checkDuplicateModels reports IDs that collide after derivation. Startup
+// reads an omitted ID from the checkpoint and then rejects duplicates, so
+// declared-ID checks alone are not enough.
+func (v *validator) checkDuplicateModels(dep *deployment) {
+	seen := make(map[string]int, len(dep.configs))
+	for i := range dep.configs {
+		id := dep.configs[i].ID
+		if id == "" {
+			continue
+		}
+		if first, ok := seen[id]; ok {
+			v.failf(id, "duplicate model ID (also models[%d]); serving rejects it", first)
+			continue
+		}
+		seen[id] = i
 	}
 }
 
@@ -565,7 +620,10 @@ func runPull(args []string, out io.Writer) error {
 	failures, fetched, present := 0, 0, 0
 	var planned, downloaded int64
 	shown := make(map[string]bool, len(dep.configs))
+	dests := make(map[string]bool, len(items))
+	counted := make(map[string]bool, len(items))
 	for _, item := range items {
+		dests[item.dest] = true
 		if !shown[item.model] {
 			fmt.Fprintf(out, "model %s\n", item.model)
 			shown[item.model] = true
@@ -585,7 +643,7 @@ func runPull(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "\n")
 		}
 		if *dryRun {
-			if err := dryRunItem(out, item, &planned); err != nil {
+			if err := dryRunItem(out, item, &planned, counted); err != nil {
 				failures++
 			}
 			continue
@@ -602,7 +660,7 @@ func runPull(args []string, out io.Writer) error {
 		}
 	}
 	if *dryRun {
-		fmt.Fprintf(out, "plan: %d file(s), %s to download\n", len(items), hfcache.HumanBytes(planned))
+		fmt.Fprintf(out, "plan: %d file(s), %s to download\n", len(dests), hfcache.HumanBytes(planned))
 	} else {
 		fmt.Fprintf(out, "pull: %d present, %d fetched (%s), %d failed\n",
 			present, fetched, hfcache.HumanBytes(downloaded), failures)
@@ -619,6 +677,9 @@ func runPull(args []string, out io.Writer) error {
 // The bool reports that the file was already present and verified.
 func fetchOrVerify(ctx context.Context, out io.Writer, item pullItem, offline bool, downloaded *int64) (bool, error) {
 	if data, err := os.Stat(item.dest); err == nil {
+		if !data.Mode().IsRegular() {
+			return false, fmt.Errorf("%s is not a regular file", item.dest)
+		}
 		if item.src == nil {
 			fmt.Fprintf(out, "    result present (%s, no source declared)\n", hfcache.HumanBytes(data.Size()))
 			return true, nil
@@ -630,7 +691,14 @@ func fetchOrVerify(ctx context.Context, out io.Writer, item pullItem, offline bo
 		if err != nil {
 			return false, err
 		}
-		fmt.Fprintf(out, "    result present (verified sha256 %s)\n", shortDigest(sum))
+		switch {
+		case item.src.SHA256 != "":
+			fmt.Fprintf(out, "    result present (verified sha256 %s)\n", shortDigest(sum))
+		case item.src.Size > 0:
+			fmt.Fprintf(out, "    result present (size matches, no sha256 pinned)\n")
+		default:
+			fmt.Fprintf(out, "    result present (unverified, no pins)\n")
+		}
 		return true, nil
 	} else if !os.IsNotExist(err) {
 		return false, err
@@ -651,8 +719,9 @@ func fetchOrVerify(ctx context.Context, out io.Writer, item pullItem, offline bo
 }
 
 // dryRunItem reports what pull would do without hashing or opening the
-// destination, accumulating the bytes a real run would download.
-func dryRunItem(out io.Writer, item pullItem, planned *int64) error {
+// destination. counted deduplicates destinations shared by several models, so
+// the planned bytes match what a real run downloads.
+func dryRunItem(out io.Writer, item pullItem, planned *int64, counted map[string]bool) error {
 	data, err := os.Stat(item.dest)
 	switch {
 	case err == nil && !data.Mode().IsRegular():
@@ -676,7 +745,10 @@ func dryRunItem(out io.Writer, item pullItem, planned *int64) error {
 		fmt.Fprintf(out, "    status MISSING and no source declared\n")
 		return errors.New("missing")
 	}
-	*planned += item.src.Size
+	if !counted[item.dest] {
+		counted[item.dest] = true
+		*planned += item.src.Size
+	}
 	if item.src.Size == 0 {
 		fmt.Fprintf(out, "    status missing; would download (size unknown)\n")
 	} else {

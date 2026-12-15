@@ -327,12 +327,21 @@ func TestValidateJSONConfig(t *testing.T) {
 
 func TestValidateStrictFailsOnWarning(t *testing.T) {
 	dir := t.TempDir()
-	// llama arch is generic, so it needs llama.cpp; with library none the
-	// missing backend is a warning that --strict turns into a failure.
+	// llama arch is generic, so it needs llama.cpp. Omitting runtime.library
+	// selects the managed pack, which is not installed for this host profile,
+	// so the missing backend is a warning that --strict turns into a failure.
 	weights := ggufFixture(t, "llama", "smollm", "<|im_start|>", 3)
 	writeFixture(t, filepath.Join(dir, "generic.gguf"), weights)
 	path := filepath.Join(dir, "service.yaml")
-	body := modelService("    - id: generic\n      path: generic.gguf\n")
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: test}
+spec:
+  runtime: {context: 512}
+  models:
+    - id: generic
+      path: generic.gguf
+`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -346,6 +355,85 @@ func TestValidateStrictFailsOnWarning(t *testing.T) {
 	out.Reset()
 	if err := runValidate([]string{"--config", path, "--strict"}, &out); err == nil {
 		t.Fatalf("--strict accepted a warning:\n%s", out.String())
+	}
+}
+
+func TestValidateOptionChecks(t *testing.T) {
+	dir := t.TempDir()
+	weights := ggufFixture(t, "qwen2", "qwen2", "<|im_start|>", 3)
+	writeFixture(t, filepath.Join(dir, "qwen.gguf"), weights)
+	// library none makes these genuine config errors, not host warnings: a
+	// quantized KV cache and sessions need the llama backend, and a TTL
+	// without a cache is invalid under either backend.
+	for _, tc := range []struct {
+		name, runtime, want string
+	}{
+		{"kv-without-llama", "{library: none, kvType: q8_0}", "KV cache quantization requires the llama backend"},
+		{"session-ttl", "{library: none, sessionTTL: 30s}", "session TTL must be positive with caching enabled"},
+		{"batch-without-parallel", "{library: none, batch: true}", "batching requires parallel >= 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".yaml")
+			body := fmt.Sprintf(`apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: test}
+spec:
+  runtime: %s
+  models:
+    - id: qwen
+      path: qwen.gguf
+`, tc.runtime)
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err := runValidate([]string{"--config", path}, &out)
+			var status exitStatus
+			if !errors.As(err, &status) || status != 1 {
+				t.Fatalf("want exit 1, got %v\n%s", err, out.String())
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("output missing %q:\n%s", tc.want, out.String())
+			}
+		})
+	}
+}
+
+func TestValidateDuplicateDerivedID(t *testing.T) {
+	dir := t.TempDir()
+	weights := ggufFixture(t, "qwen2", "qwen2", "<|im_start|>", 3)
+	writeFixture(t, filepath.Join(dir, "qwen.gguf"), weights)
+	path := filepath.Join(dir, "service.yaml")
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: test}
+spec:
+  runtime: {library: none, context: 512}
+  models:
+    - path: qwen.gguf
+    - path: qwen.gguf
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runValidate([]string{"--config", path}, &out); err == nil {
+		t.Fatalf("duplicate derived ID accepted:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "duplicate model ID") {
+		t.Fatalf("duplicate not reported:\n%s", out.String())
+	}
+}
+
+func TestValidateUppercaseDigestRejected(t *testing.T) {
+	path := writeService(t, modelService("    - id: qwen\n      path: qwen.gguf\n"+
+		sourceBlock("org/model", "qwen.gguf", strings.ToUpper(strings.Repeat("a", 64)), 1)))
+	var out bytes.Buffer
+	if err := runValidate([]string{"--config", path}, &out); err == nil {
+		t.Fatalf("uppercase digest accepted:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "source.sha256 must be lowercase") {
+		t.Fatalf("uppercase digest not rejected:\n%s", out.String())
 	}
 }
 

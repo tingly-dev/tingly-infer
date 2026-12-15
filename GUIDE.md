@@ -745,7 +745,9 @@ task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ./tingly-infer pull --config config/local.yaml --model qwen --offline
 ```
 
-`validate` 输出服务级设置、每个模型的路径、GGUF 元数据与摘要、生命周期、放置与副本，最后给出 `summary: N model(s), N error(s), N warning(s)` 并以非零退出表示失败。它校验服务端口、超时、排空期限、并发与队列、显存预算成对取值且需要 GPU 放置、reload.wait、routing 非负、副本数量与 placement 数量一致、KV 类型、隔离模式，以及 weights、mmproj、LoRA、生图组件的存在、大小与 SHA-256。声明了 `source` 时还会把磁盘摘要与 source 的 sha256/size 对照。缺少本机库或设备只算警告，因为同一份配置可能先在其他主机上检查；`--strict` 把它们当成错误，适合 CI。
+仓库内也可用 `task validate CONFIG=config/qwen-0.5b.yaml`（`STRICT=1` 加严）和 `task pull CONFIG=config/qwen-0.5b.yaml MODEL=qwen DRY_RUN=1 OFFLINE=1`。
+
+`validate` 输出服务级设置、每个模型的路径、GGUF 元数据与摘要、生命周期、放置与副本，最后给出 `summary: N model(s), N error(s), N warning(s)` 并以非零退出表示失败。它先按启动逻辑解析配置，再用 `runtime.ValidateModel` 执行与加载实例相同的选项解析（后端、KV、并发、会话、策略、offload 与放置），因此服务启动时会拒绝的选项组合也会在这里报错。它还校验服务端口、超时、排空期限、并发与队列、显存预算成对取值且需要 GPU 放置、reload.wait、routing 非负、副本数量与 placement 数量一致、KV 类型、隔离模式，以及 weights、mmproj、LoRA、生图组件的存在、大小与 SHA-256。声明了 `source` 时还会把磁盘摘要与 source 的 sha256/size 对照。缺少本机库或设备只算警告，因为同一份配置可能先在其他主机上检查；`--strict` 把它们当成错误，适合 CI。
 
 `pull` 复用公共的 [`hfcache`](hfcache/doc.go) 和 [`internal/modelfetch`](internal/modelfetch/modelfetch.go)：镜像由 `HF_ENDPOINT` 决定，缓存按标准 hub 布局查找并可与 `huggingface-cli` 共享，`HF_HUB_OFFLINE=1` 或 `--offline` 禁止下载，`HF_TOKEN` 只发送给配置的 endpoint。每个文件打印 dest、source、结果与字节数，结尾汇总 present、fetched 与失败数。`--dry-run` 不计算摘要也不访问网络，只报告 present、missing 与 size 不符。已有文件摘要不符时 `pull` 报错而不是覆盖，避免同时改坏 HF 缓存中的硬链接 blob（见[模型下载](#模型下载hfcache)）。
 

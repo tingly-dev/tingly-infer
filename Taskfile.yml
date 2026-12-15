@@ -66,6 +66,33 @@ tasks:
         "{{.BIN}}" {{if .CONFIG}}-config "$INFER_CONFIG"{{else}}-models "$INFER_MODELS"{{end}}
         {{if or (not .CONFIG) (ne .LIB "auto")}}-lib "$INFER_LIB"{{end}} {{.CLI_ARGS}}
 
+  validate:
+    desc: Check CONFIG before serving; STRICT=1 also fails on warnings
+    vars: *platform
+    preconditions:
+      - sh: 'test "{{.SYSTEM}}/{{.MACHINE}}" = "{{OS}}/{{ARCH}}"'
+        msg: Check on a matching host
+      - sh: 'test -n "{{.CONFIG}}"'
+        msg: Set CONFIG to an InferenceService file
+    cmds:
+      - task: build
+      - '"{{.BIN}}" validate --config "{{.CONFIG}}" {{if .STRICT}}--strict{{end}} {{.CLI_ARGS}}'
+
+  pull:
+    desc: Fetch models declared by CONFIG; MODEL=id, DRY_RUN=1, OFFLINE=1
+    vars: *platform
+    preconditions:
+      - sh: 'test "{{.SYSTEM}}/{{.MACHINE}}" = "{{OS}}/{{ARCH}}"'
+        msg: Fetch on a matching host
+      - sh: 'test -n "{{.CONFIG}}"'
+        msg: Set CONFIG to an InferenceService file
+    cmds:
+      - task: build
+      - >-
+        "{{.BIN}}" pull --config "{{.CONFIG}}"
+        {{if .MODEL}}--model "{{.MODEL}}"{{end}} {{if .DRY_RUN}}--dry-run{{end}}
+        {{if .OFFLINE}}--offline{{end}} {{.CLI_ARGS}}
+
   bench:
     desc: Measure local inference and prefix reuse as JSONL, without a listener
     vars: *platform

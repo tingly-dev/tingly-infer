@@ -130,6 +130,11 @@ func (s sourceEntry) check() error {
 		if err != nil || len(b) != sha256.Size {
 			return fmt.Errorf("source.sha256 must be 64 hexadecimal characters, got %q", s.SHA256)
 		}
+		// modelfetch compares the pinned string with the lowercase digest it
+		// computes, so an uppercase pin would validate but never match.
+		if s.SHA256 != strings.ToLower(s.SHA256) {
+			return fmt.Errorf("source.sha256 must be lowercase, got %q", s.SHA256)
+		}
 	}
 	if s.Size < 0 {
 		return errors.New("source.size must not be negative")
