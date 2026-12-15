@@ -1,0 +1,268 @@
+# 图像生成：经 purego 加载 stable-diffusion.cpp
+
+用户目标（2026-12-15）：支持生图模型，首个目标是 Qwen-Image。本主题记录上游事实、引擎决策、生图模型接入现有管理层的方式、第一阶段原型的实测结果和后续阶段计划。任务状态统一记在[路线图](roadmap.md)。
+
+约束沿用[纯 Go 路径的定位](execution.md#纯-go-路径的定位)和协议方向：
+
+- Infer 负责管理层，包括模型生命周期、准入、调度、设备与内存预算、隔离和指标。
+- 计算交给成熟引擎，不在 Go 中编写扩散模型的计算图。
+- 部署时不使用 CGO，也不使用 Python。
+- TB 负责网关与对外协议。Infer 提供原生 Go API，最多附带一个供开发使用的薄 HTTP 端点。
+
+## 上游事实
+
+核对日期 2026-12-15。上游支持、构建成功与本机实测分开记录。
+
+### stable-diffusion.cpp 版本与 Qwen-Image 支持
+
+[leejet/stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)（下称 sd.cpp）基于 GGML 实现，MIT 许可（[LICENSE](https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE)）。发行版命名为 `master-<序号>-<短提交号>`，基本每合并一个提交就发布一次，发行说明为空，也不附校验和。
+
+| 事实 | 版本 | 来源 |
+|---|---|---|
+| 首次支持 Qwen-Image | PR #851，提交 `aa68b87`，发行版 `master-317-aa68b87`（2025-10-12） | [提交](https://github.com/leejet/stable-diffusion.cpp/commit/aa68b875b93e8cdeb7dec34235d1a202859f592f) |
+| 首次支持 Qwen-Image-Edit（含 mmproj 视觉编码器） | PR #877，提交 `c64994d`，发行版 `master-322-c64994d`（2025-10-13） | [提交](https://github.com/leejet/stable-diffusion.cpp/commit/c64994dc1d261755f54e3dd435cdedd06d905cb3) |
+| 现行文档覆盖 Edit、Edit-2509、Edit-2511 和 Qwen-Image 2.1（文本编码器为 Qwen3-VL-8B） | master | [qwen_image.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/qwen_image.md)、[qwen_image_edit.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/qwen_image_edit.md)、[qwen_image_2.1.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/qwen_image_2.1.md) |
+| C API 改为不透明选项（破坏性变更，不提供兼容层） | PR #2365，提交 `532d2c1`（2026-11-15） | [c_api.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/c_api.md#migration) |
+| 本次原型使用的版本 | `master-1247-bb5af6a`（2026-12-14），`sd_commit()` 返回 `bb5af6a`，`sd_version()` 返回 `unknown` | [releases](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1247-bb5af6a) |
+
+Qwen-Image 是约 20.4B 参数的 MMDiT 模型（Hugging Face safetensors 合计 20,430,401,088 个参数），Apache-2.0 许可。下表日期取自 Hugging Face 仓库的创建时间，官方公告日期可能略有出入。
+
+| 仓库 | 创建日期 |
+|---|---|
+| [Qwen/Qwen-Image](https://huggingface.co/Qwen/Qwen-Image) | 2025-08-02 |
+| Qwen-Image-Edit | 2025-08-17 |
+| Qwen-Image-Edit-2509 | 2025-09-22 |
+| Qwen-Image-Edit-2511 | 2025-12-17 |
+
+文本编码器 [Qwen2.5-VL-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) 约 8.29B 参数，同为 Apache-2.0。QuantStack 和 mradermacher 的 GGUF 转换仓库未单独核对许可。
+
+### Qwen-Image 所需文件
+
+sd.cpp 把 Qwen-Image 拆成三个组件加载：DiT、作为文本编码器的 LLM 和 VAE。Edit 系列还需要参考图，2509 以后另加视觉编码器（mmproj）。文档给出的命令行如下：
+
+```sh
+sd-cli --diffusion-model qwen-image-Q8_0.gguf --vae qwen_image_vae.safetensors \
+  --llm Qwen2.5-VL-7B-Instruct-Q8_0.gguf -p "..." --cfg-scale 2.5 \
+  --sampling-method euler --flow-shift 3 -H 1024 -W 1024 --offload-to-cpu
+```
+
+上面几个参数对应 C API 的上下文键 `diffusion_model_path`、`llm_path`、`vae_path`，以及生成键 `sample.guidance.txt_cfg`、`sample.method`、`sample.flow_shift`。Edit-2509 另加 `llm_vision_path`。Edit-2511 需要设置 `model_args=qwen_image_zero_cond_t=true`，否则画质下降。
+
+DiT 的 GGUF 来自 [QuantStack/Qwen-Image-GGUF](https://huggingface.co/QuantStack/Qwen-Image-GGUF)，文件名为 `Qwen_Image-<量化>.gguf`。该仓库没有 BF16 或 F16 的 GGUF。
+
+| 量化 | Q2_K | Q3_K_M | Q4_0 | Q4_K_M | Q5_K_M | Q6_K | Q8_0 |
+|---|---|---|---|---|---|---|---|
+| 文件大小 (GB) | 7.06 | 9.68 | 11.85 | 13.07 | 14.93 | 16.82 | 21.76 |
+
+safetensors 版本见 [Comfy-Org/Qwen-Image](https://huggingface.co/Comfy-Org/Qwen-Image)：bf16 为 40.86 GB，fp8_e4m3fn 为 20.43 GB。Edit 的同名仓库（QuantStack/Qwen-Image-Edit-GGUF、-Edit-2509-GGUF）大小相同。
+
+文本编码器的 GGUF 来自 [mradermacher/Qwen2.5-VL-7B-Instruct-GGUF](https://huggingface.co/mradermacher/Qwen2.5-VL-7B-Instruct-GGUF)：
+
+| 量化 | Q4_K_M | Q5_K_M | Q6_K | Q8_0 | f16 | mmproj Q8_0 / f16 |
+|---|---|---|---|---|---|---|
+| 文件大小 (GB) | 4.68 | 5.44 | 6.25 | 8.10 | 15.24 | 0.85 / 1.35 |
+
+safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen_image_vae.safetensors`，0.254 GB（Comfy-Org），QuantStack 另有 `VAE/Qwen_Image-VAE.safetensors`。
+
+### 内存估算（未实测）
+
+上游 Qwen 文档没有给出各量化的显存数字，只建议加 `--offload-to-cpu`。master 支持分段执行：用 `max_vram` 限制显存后，装不下的模型按段换入（[performance.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/performance.md)）。下表是本文的估算，假设权重与文件大小相当，另加 1024×1024 生成时的激活与 VAE 工作区，按约 2 到 4 GB 计。第三阶段在 GPU 上实测后替换这些数字。
+
+| DiT + 文本编码器 | 权重合计 | 全部驻留显存（估） | 建议 |
+|---|---|---|---|
+| Q4_K_M + Q4_K_M | 13.1 + 4.7 + 0.25 ≈ 18 GB | 约 20–22 GB | 24 GB 卡全驻留 |
+| Q8_0 + Q8_0 | 21.8 + 8.1 + 0.25 ≈ 30 GB | 约 32–34 GB | 40/48 GB 卡；24 GB 卡需 `max_vram` 分段，或把文本编码器放到 CPU |
+| Q2_K + Q4_K_M | 7.1 + 4.7 + 0.25 ≈ 12 GB | 约 14–16 GB | 16 GB 卡，画质损失需评估 |
+
+文本编码器只在每个请求开始时运行一次，适合用 `params_backend` 或分段执行放在 CPU 或主机内存。DiT 每步都要运行，应优先驻留显存。
+
+### 预编译构建
+
+发行版 `master-1247-bb5af6a` 的附件均包含共享库，不只有可执行文件：
+
+| 平台 | 附件 | 大小 | 内容 |
+|---|---|---|---|
+| Linux x86_64 CPU | `sd-master-bb5af6a-bin-Linux-Ubuntu-24.04-x86_64.zip` | 35.4 MB | `libstable-diffusion.so`（53 MB，RUNPATH `$ORIGIN`）、`libggml*.so`、按 CPU 指令集区分的 `libggml-cpu-*.so`（动态加载）、libwebp/libwebm、`sd-cli`、`sd-server` |
+| Linux Vulkan | `…-x86_64-vulkan.zip` | 46.0 MB | CPU 包内容另加 `libggml-vulkan.so` |
+| Linux ROCm 10.1 | `…-x86_64-rocm-10.1.0.zip` | 340 MB | 未展开 |
+| macOS arm64（Metal） | `sd-master-bb5af6a-bin-Darwin-macOS-26.7.3-arm64.zip` | 48.6 MB | `libstable-diffusion.dylib`（127 MB） |
+| Windows CPU / Vulkan | `…-win-cpu-x64.zip` / `…-win-vulkan-x64.zip` | 20.7 / 32.7 MB | `stable-diffusion.dll`、`ggml*.dll` |
+| Windows CUDA 12 | `…-win-cuda12-x64.zip`，另需 `cudart-sd-bin-win-cu12-x64.zip` | 444 + 563 MB | 未展开 |
+
+没有 Linux CUDA、Linux arm64 和 macOS x86_64 的预编译包。Linux 上使用 CUDA 需要自行用 `-DSD_CUDA=ON` 构建共享库，这与 llama.cpp 的[动态库安装](execution.md#动态库安装与发现)不同。
+
+### C API
+
+头文件为 [include/stable-diffusion.h](https://github.com/leejet/stable-diffusion.cpp/blob/master/include/stable-diffusion.h)，参数键见 [c_api.md](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/c_api.md#keys)。自 PR #2365 起，参数结构体全部改为不透明对象，按字符串键设置，不再有 `sd_ctx_params_t`、`sd_img_gen_params_t`、`new_sd_ctx` 和 `generate_image`。这对 FFI 有利：除只读的进度事件外，不需要复刻任何 C 结构体布局，上游新增参数只是新增键。
+
+| 用途 | 函数 |
+|---|---|
+| 选项 | `sd_ctx_opt_create`、`sd_img_gen_opt_create`、`sd_opt_set_{bool,int,float,string,tensor,tensors,...}`、`sd_opt_unset`、`sd_opt_free`。setter 返回 `sd_status_t`：未知键、类型不符、越界都会在设置时被拒绝 |
+| 上下文 | `sd_ctx_create(opt, &ctx)`、`sd_ctx_free`。组件在首次生成时延迟加载，模型文件错误可能直到第一次生成才暴露。`run_once` 让每次生成后释放组件 |
+| 生成 | `sd_generate_image(ctx, opt, &result)`。张数由 `batch_count` 决定。每个上下文同一时间只能运行一个生成 |
+| 结果 | `sd_result_get_image_count`、`sd_result_get_image` 返回 U8 张量，形状为 `[C,W,H]`，通道交错；`sd_result_get_generation_info` 返回实际执行的 DGL 程序；`sd_result_free` 释放结果 |
+| 进度 | `sd_ctx_set_progress_callback(ctx, cb, userdata, options)`，只能在空闲时注册。回调在执行线程上同步运行，事件为 `{stage, detail, unit, completed, total, stage_data}`。`sampling` 阶段每完成一个逻辑步报告一次，`stage_data` 指向 `{sample_pass, step_seconds, ...}` |
+| 取消 | `sd_cancel_generation(ctx, SD_CANCEL_ALL / SD_CANCEL_NEW_LATENTS / SD_CANCEL_RESET)`。全部取消时返回 `SD_STATUS_CANCELLED` 且没有结果；`NEW_LATENTS` 完成当前图后跳过批内剩余图，返回已完成的部分。头文件没有写明线程安全，但它就是为跨线程调用设计的，本机原型已从另一个 goroutine 调用验证。上游没有 abort 回调 |
+| 日志 | `sd_set_log_callback(cb, data, use_output_thread)`，作用于整个进程 |
+| 设备与诊断 | `sd_list_devices`、`sd_device_memory(name, &free, &total)`、`sd_get_system_info`、`sd_version`、`sd_commit`、`sd_get_last_error`（线程局部） |
+
+## 决策：经 purego 动态加载 stable-diffusion.cpp
+
+**问题**　Infer 需要运行 Qwen-Image 这类扩散模型。约束是：不用 CGO，部署时不用 Python，不在 Go 中编写模型图，跨 CPU、CUDA、Metal、Vulkan 复用成熟内核。
+
+| 方案 | 评价 |
+|---|---|
+| **sd.cpp 共享库，经 purego 加载（采用）** | GGML 内核与 llama.cpp 同源，已支持 Qwen-Image 和 Edit 系列，以及 SD1.x/2.x/XL/3.x、FLUX、Wan、Z-Image 等。官方发行版带共享库，C API 是稳定的不透明键值接口。Infer 继续以 CGO_ENABLED=0 构建，与 yzma 加载 llama.cpp 的方式一致 |
+| Python diffusers 或 ComfyUI 作为旁路服务 | 模型覆盖最全，但部署时需要 Python 和 PyTorch（数 GB），违反无 Python 约束。进程外 HTTP 还会让准入、显存预算和取消都退化成黑盒 |
+| 纯 Go 实现 | 需要逐架构编写 DiT、VAE 和文本编码器，与[不做逐架构工作](execution.md#纯-go-路径的定位)的原则冲突，原则上否决 |
+| 调用 `sd-server` 或 `sd-cli` 子进程 | 不需要 FFI，但进度、取消和错误只能解析文本或 HTTP。每次请求都要重新加载组件（CLI），或者 server 自带的调度与 Infer 的管理层重叠。保留为 FFI 不可用平台的退路 |
+
+**选择**　采用第一种：新增 [internal/backend/sdcpp](../internal/backend/sdcpp/sdcpp.go)，用 purego 的 Dlopen 和 RegisterLibFunc 绑定不透明选项 API。只绑定 master 的新接口，缺少新符号的旧版本在加载时被拒绝，不维护两套结构体布局。
+
+**代价**
+
+- 上游迭代快，C API 在 2026-11 发生过破坏性变更。需要固定发行版和文件摘要，升级时运行真实库测试。
+- 没有 Linux CUDA 预编译包，需要自行构建并维护摘要。
+- 原生崩溃会带走宿主进程，所以生图实例默认启用隔离子进程，见下文。
+- 进度回调和日志回调各占一个 purego 回调槽（槽位从不释放，至少 2000 个），全进程共享，按 userdata 分派。
+
+**验证**　[sdcpp_test.go](../internal/backend/sdcpp/sdcpp_test.go) 用假库覆盖选项映射、进度、随机种子、取消与 RESET、忙碌拒绝、错误映射和资源释放。[real_test.go](../internal/backend/sdcpp/real_test.go) 在设置 `TINGLY_SD_LIB` 和 `TINGLY_SD_MODEL` 时加载真实库生成图片，结果见[原型实测](#原型实测)。
+
+### 绑定细节
+
+- 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器必须保留归档中的符号链接，或者只按 SONAME 文件加载。
+- Load 先把路径转为绝对路径，Windows 的 `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` 要求如此。后端目录只在注册成功后才记为已完成，失败时下次 Load 重试。
+- 字符串参数由 purego 复制为临时 C 字符串。上游的 setter 会复制字符串，所以不需要固定 Go 内存。
+- 结果像素在 `sd_result_free` 之前复制到 Go 内存，并校验张量类型、秩和字节数。
+- `Context.Generate` 在原生调用期间持有执行锁，并发调用返回 ErrBusy，排队交给准入层。取消时由 watcher goroutine 调用 `SD_CANCEL_ALL`，并且每 100 毫秒重发一次，直到原生调用返回。这样即使取消落在调用开始之前，而上游在开始时清除了标志，取消也不会丢失。原生调用返回后先等 watcher 退出，再用 `SD_CANCEL_RESET` 清除迟到的取消，避免它误伤下一次生成。
+- 未指定种子时，由 Go 端生成随机种子并通过 Result.Seed 返回，保证可以复现。
+
+### 进程内共存
+
+llama.cpp（yzma）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。llama.cpp b13171 包的 SONAME 本机未核对。在核对之前，两者不在同一进程加载：生图实例必须运行在[隔离子进程](isolation.md)中，或者运行在不加载 llama.cpp 的进程里。
+
+## 接入管理层（第二阶段设计）
+
+### 模型描述与身份
+
+生图模型由多个文件组成。ModelConfig 增加可选的 `Image *ImageModel`，与 `Path` 互斥：
+
+```go
+type ImageModel struct {
+    Diffusion   string // DiT 或单文件 checkpoint（SD/SDXL 用 model_path）
+    TextEncoder string // llm_path，Qwen-Image 为 Qwen2.5-VL-7B
+    Vision      string // 可选 llm_vision_path（Edit-2509 及以后）
+    VAE         string
+    Extra       map[string]string // 白名单内的上下文键，如 model_args
+    Defaults    ImageDefaults     // steps、cfg、flow_shift、sampler、尺寸上限
+}
+```
+
+- **身份**：每个组件各自计算 SHA-256，再按角色与顺序计算组合摘要 `sha256("diffusion:"+d1+"\ntext:"+d2+"\nvision:"+d3+"\nvae:"+d4)`。模型 ID 由配置给出；未给出时从组合摘要派生 `image-<前 12 位>`。和 GGUF 文本模型一样，文件名不提供可信身份，热重载按组合摘要判定替换。冷启动前重新核对全部组件的摘要。
+- **元数据**：GGUF 组件读取 `general.architecture` 和张量类型，用于能力声明和显存估算。safetensors 组件只读头部 JSON，上限 100 MB，复用[模糊测试](fuzzing.md)中的有界读取策略。`sd_get_model_version_name` 在首次加载后补充到 Status。
+- **能力**：`Capabilities.Image` 声明 txt2img 和 edit（需要 `ref_images`）、最大尺寸和最大张数。文本接口调用生图模型时，返回与现有能力拒绝路径相同的错误，反之亦然。
+
+### 生命周期、预算与放置
+
+- Manager 的按需加载、空闲卸载、LRU、预热、副本和热重载对生图实例不变，实例就是一个 sd.cpp 上下文加一个子进程。sd.cpp 的组件是在首次生成时才加载的，因此 Manager 的加载步骤在创建上下文后设置 `eager_load=true` 并执行一次预热探测（`sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)`），让 “loading” 状态覆盖真实的权重加载，加载失败也能在冷启动时报告，而不是拖到第一个请求。
+- **显存预算**：沿用[按设备预留](resources.md#按设备预留显存)的账本。估算方法：DiT 文件大小 + 放在该设备上的编码器大小 + VAE 大小 + 工作区，工作区按 `width×height` 线性外推，初值取实测前的保守值 4 GB/百万像素。估算值同时作为 `max_vram` 传给 sd.cpp，使其分段执行不越过账本。隔离模式按静态上限一次性预留，与[隔离](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)一致。
+- **自动放置**：复用[自动选卡](resources.md#自动选卡与实测校准)。设备空闲量由短命子进程经 `sd_list_devices` 和 `sd_device_memory` 枚举，宿主不加载原生库。默认规则是 DiT 放在空闲最多的 GPU，文本编码器在显存不足时经 `params_backend` 放到 CPU。
+
+### 准入、优先级与取消
+
+- 默认每个实例 Parallel=1，一次只运行一个生成任务，对应 sd.cpp 的单上下文约束。等待队列沿用 Queue 和 QueueTimeout，默认 4 个等待名额。并发需求用副本扩展。
+- 优先级复用准入队列的优先级排序。正在执行的任务不被抢占，因为扩散步之间无法挂起和恢复状态。
+- 请求上下文取消时调用 `SD_CANCEL_ALL`，等原生调用返回后才归还准入槽。原型实测 CPU 上约 4 秒返回，粒度是一个采样步加上 VAE 解码。这个延迟计入看门狗时限。
+- 单次请求的张数上限（默认 4）和尺寸上限（默认 1024×1024，宽高按 16 对齐）在准入前校验，超限返回 ErrPolicy（HTTP 400），不进入原生调用。
+
+### 进度事件
+
+`ImageRequest.OnProgress` 接收 `ImageProgress{Stage, Step, Steps, Pass, StepSeconds}`。sampling 事件逐步上报，加载和 VAE 阶段按上游 stage 原样透传。隔离模式下进度事件走现有 `OpEvent` 帧，同时充当看门狗进度：每个采样步都算一次进度，所以 `HangTimeout` 只需覆盖最慢的单步和 VAE 解码。生图实例默认 10 分钟，Qwen-Image 在 CPU 上单步可能超过 2 分钟。
+
+### 隔离
+
+生图实例默认 `Isolation` 开启，配置为关闭时记录警告。原因有三：
+
+1. 原生扩散库在显存不足、模型文件损坏或驱动异常时可能 abort。
+2. 进程内与 llama.cpp 的 ggml 冲突，见上一节。
+3. 卸载时退出子进程能确定地归还显存和主机内存，不依赖 sd.cpp 释放缓存的行为。
+
+协议层新增 `ImageRequest` 和 `ImageReply` 两种帧负载，图片以 PNG 字节传输。gob 对 `[]byte` 的编码是长度加内容，1024×1024 的 PNG 约 1–2 MB，开销可以忽略。按 [isolation-wire-fields](isolation.md) 的经验，新字段要扩展往返测试，`Seed` 用显式的 set 标志传输，避免指针指向零值时丢失。
+
+### 指标
+
+沿用 `model`/`replica` 标签，新增：
+
+- `tingly_infer_image_requests_total{outcome}`
+- `tingly_infer_image_images_total`
+- `tingly_infer_image_steps_total`
+- `tingly_infer_image_megapixels_total`
+- `tingly_infer_image_step_seconds`（直方图）
+- `tingly_infer_image_duration_seconds`（直方图，含编码与 VAE）
+
+生命周期、准入、隔离和放置指标不变。提示词与种子不进入标签。
+
+### 原生 Go API
+
+```go
+type ImageRequest struct {
+    Prompt, NegativePrompt string
+    Width, Height, Steps   int     // 零值取模型默认
+    CFG, FlowShift         float64 // 零值取模型默认
+    Seed                   *int64  // nil 随机，结果回报
+    Sampler, Scheduler     string
+    Count                  int     // 默认 1
+    RefImages              []image.Image // Edit 模型
+    Priority               int
+    Identity               Identity      // 仅用于计量与审计
+    OnProgress             func(ImageProgress)
+}
+type ImageResult struct {
+    Images []GeneratedImage // PNG []byte、Width、Height
+    Seed   int64
+    Usage  ImageUsage       // Images、Steps、Megapixels、QueueWait、Duration
+}
+func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest) (ImageResult, error)
+func (r *Runtime) GenerateImage(ctx context.Context, req ImageRequest) (ImageResult, error)
+```
+
+错误沿用现有哨兵：队列满返回 ErrBusy，子进程不可用返回 ErrWorker，参数超出策略返回 ErrPolicy，对文本模型调用返回 ErrUnsupported，关闭后返回 ErrClosed。取消返回包装了 `ctx.Err()` 的错误。
+
+### 独立开发端点与 TB 映射
+
+- 独立服务只开放 `POST /v1/images/generations`，采用 OpenAI 的形状：`model`、`prompt`、`n`、`size`（"WxH"）、`response_format` 只接受 `b64_json`（不提供 URL 存储）。扩展字段 `negative_prompt`、`steps`、`cfg_scale`、`seed`、`sampler` 放在请求体顶层，未知字段拒绝。返回 `{created, data:[{b64_json, revised_prompt:null}], usage}`，复用现有鉴权、请求超时和错误对象，不做流式进度。
+- TB 映射：Anthropic Messages 没有生图接口，TB 的原生 provider 直接调用 `Manager.GenerateImage`。对外有两种暴露方式，由 TB 决定：
+  1. OpenAI 兼容的 `/v1/images/generations` 和 `/v1/images/edits`，字段一一映射。
+  2. 在 Anthropic Messages 中把生图作为 TB 托管的工具（例如 `generate_image`）。模型发出 `tool_use` 后，TB 调用 GenerateImage，再把结果作为 `tool_result` 中的 image 内容块（base64 PNG）返回。这是 TB 的网关功能，Infer 不感知。
+
+## 原型实测
+
+2026-12-15，Linux x86_64，Intel Xeon E5-2698 v4（ggml 选择了 `libggml-cpu-haswell.so`），16 线程，CGO_ENABLED=0。使用 sd.cpp `master-1247-bb5af6a` 官方 Linux CPU 包（zip SHA-256 `4324c505189a32cffefe0317af798e6f03a172d2ae577b7bf573b9c1bde2d690`）。权重为 [Green-Sky/SD-Turbo-GGUF](https://huggingface.co/Green-Sky/SD-Turbo-GGUF) 的 `sd_turbo-f16-q8_0.gguf`（2,023,745,376 字节，SHA-256 `d50be765…1580`）。本地 HF 缓存中原先没有生图模型，这次是下载后按摘要校验的。
+
+| 项目 | 结果 |
+|---|---|
+| 512×512，1 步，CFG 1，euler_a，seed 42 | 22.9 秒，含首次组件加载；收到 2 个 sampling 事件（0/1、1/1）；输出为符合提示词的猫图 |
+| 20 步生成，第 1 步后取消 | 4.2 秒后返回 `SD_STATUS_CANCELLED`（“DGL run cancelled”），错误同时匹配 `context.Canceled` |
+| 取消后复用同一上下文 | 256×256 生成成功 |
+
+纯生成耗时与加载耗时没有分开测量，进程内存峰值也未记录，两者在第二阶段的 bench 中补上。命令：
+
+```sh
+TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=cat.png \
+  CGO_ENABLED=0 go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp
+```
+
+## 分阶段计划
+
+| 阶段 | 内容 | 验收 | 硬件 |
+|---|---|---|---|
+| 1 设计与原型（本次） | 上游事实、引擎决策、管理层设计；sdcpp 绑定与假库测试；CPU 生成一张图 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；SD-Turbo 实测成功 | 无 |
+| 2 管理层集成 | ImageModel 描述与组合摘要；Manager 加载、卸载与 LRU；显存估算与 `max_vram`；准入与取消；隔离帧（ImageRequest/Reply）与看门狗；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML `spec.models[].image`；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；ggml SONAME 冲突检测 | 假库与假子进程覆盖加载失败、取消、崩溃重启、预算拒绝与淘汰；SD-Turbo 在 CPU 上经 Manager 和隔离子进程端到端生成；HTTP 字段测试 | 无（CPU） |
+| 3 Qwen-Image GPU 验证 | Qwen-Image Q4_K_M 与 Q8_0（+ Qwen2.5-VL-7B Q8_0、VAE）在 CUDA 上加载生成，记录各阶段显存峰值并校准估算；`max_vram` 分段与编码器放 CPU 的取舍；Edit-2509 参考图；Vulkan 与 Metal 抽查 | 1024×1024、20 步出图正常；显存实测与估算差异写入 HISTORY；取消与崩溃恢复在 GPU 上成立 | 至少一张 24 GB NVIDIA 卡（Q4_K_M 全驻留），Q8_0 全驻留需 40/48 GB；主机内存 ≥ 64 GB；Linux CUDA 需自建 sd.cpp 共享库。Metal 需 32 GB 以上统一内存的 Apple Silicon |
+
+## 未验证与风险
+
+- 显存表是估算值，需要第三阶段实测。
+- llama.cpp 与 sd.cpp 同进程的 SONAME 冲突是按动态链接器规则推断的，尚未实测。在此之前，设计上强制隔离。
+- `sd_cancel_generation` 的线程安全性头文件未写明，本机原型的跨 goroutine 调用正常。
+- Windows 的 LoadLibraryEx 路径已交叉编译通过 vet，未在 Windows 真机运行。macOS 的 dylib 未运行。

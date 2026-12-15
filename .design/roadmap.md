@@ -53,7 +53,11 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | MLX 经 TB 外部 provider | 用户自行运行 oMLX、mlx_lm.server 或 LM Studio、Ollama 的 MLX 路径，TB 以自定义端点路由；补充使用说明 | 已提议 | — | 文档写明配置步骤、MLX 端口只监听回环地址，以及 Infer 语义（会话、前缀隔离、cache_control）不适用 | Apple Silicon Mac |
 | llama.cpp Metal 与 MLX 真机对比 | 同模型 GGUF Q4_K_M 与 MLX 4bit，loadgen 并发 1/4/16，预填充、解码、首 token、峰值内存与贪心输出对照 | 待硬件 | — | 结果写入 HISTORY.md，判断是否超过 1.3 倍阈值，见[验证方法](mlx.md#验证方法) | Apple Silicon Mac，建议 ≥ 32 GB |
 | 监管外部 MLX 引擎（mlx-server backend） | 复用 #20 的监管、预算、指标，HTTP 转发到固定版本的 mlx_lm.server_v2；单租户，声明前缀隔离与 cache_control 不支持 | 已提议（有条件） | — | 假 HTTP 引擎覆盖崩溃重启、stalled 判卡、断开取消、预算与多身份拒绝；真机测开销，见[方案 (b)](mlx.md#b-监管外部引擎子进程) | 上一行真机对比显示明显差距；server_v2 进入正式发行版 |
+| 图像生成设计与原型 | 调研 stable-diffusion.cpp 对 Qwen-Image 的支持、文件、内存、构建与 C API；决策与管理层设计；purego 绑定 sd.cpp，CPU 生成一张图 | 已完成 | [#24](https://github.com/tingly-dev/tingly-infer/pull/24) | `.design/image.md` 含决策记录与分阶段计划；假库测试通过；SD-Turbo 在 CPU 上经绑定出图并验证取消，见[原型实测](image.md#原型实测) | 无 |
+| 图像生成管理层集成 | ImageModel 多文件描述与组合摘要、Manager 生命周期、显存估算与 max_vram、准入与取消、隔离帧与看门狗、指标、GenerateImage 原生 API、/v1/images/generations、sd.cpp 安装器 | 已提议 | — | 假库与假子进程覆盖加载失败、取消、崩溃重启与预算淘汰；SD-Turbo 经 Manager 与隔离子进程端到端出图，见[分阶段计划](image.md#分阶段计划) | 无（CPU） |
+| Qwen-Image GPU 验证 | Qwen-Image Q4_K_M/Q8_0 + Qwen2.5-VL-7B + VAE 在 CUDA 上出图，实测显存校准估算，Edit-2509 参考图，Vulkan 与 Metal 抽查 | 待硬件 | — | 1024×1024、20 步出图，显存实测与估算差异写入 HISTORY，取消与崩溃恢复成立 | 24 GB NVIDIA 卡（Q8_0 全驻留需 40/48 GB），主机内存 ≥ 64 GB，Linux CUDA 自建 sd.cpp；Metal 需 ≥ 32 GB Apple Silicon |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |
+| Python diffusers/ComfyUI 生图旁路 | — | 不做 | — | — | 违反部署无 Python，见[图像生成决策](image.md#决策经-purego-动态加载-stable-diffusioncpp) |
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |
 | 拓扑感知优化 | — | 不做 | — | — | 本地一两张卡收益有限 |
 | KV 跨实例转移（预填充与解码分离） | — | 不做 | — | — | 属于集群规模，超出范围 |

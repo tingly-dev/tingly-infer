@@ -46,6 +46,7 @@ flowchart TB
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
 | 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md)、[压力与混沌测试](benchmarks.md#跨特性压力与混沌测试)、[输入解析模糊测试](fuzzing.md) | [基准比较](benchmarks.md#基准比较)、[模板沙箱取舍](fuzzing.md#取舍与剩余风险) |
 | 外部引擎 | [MLX 接入的重新评估](mlx.md) | [方案比较与推荐](mlx.md#结论)、[不采用 MLX 后端](execution.md#不采用-mlx-后端) |
+| 图像生成 | [stable-diffusion.cpp 绑定](image.md)、[接入管理层](image.md#接入管理层第二阶段设计) | [经 purego 加载 sd.cpp](image.md#决策经-purego-动态加载-stable-diffusioncpp)、[进程内共存](image.md#进程内共存) |
 | 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 
 历史资料包括[早期方案与验收计划](decisions.md)、[独立仓库迁移](migration.md)和[原提交对照](commits.md)。
