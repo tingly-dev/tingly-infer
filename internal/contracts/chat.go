@@ -32,6 +32,12 @@ type ChatOptions struct {
 	OnToolCall        func(int, ToolCall) error
 	onFirstToken      func() error
 	session           cache.State
+	// Adapter selects a configured LoRA adapter by name. Empty runs the base model.
+	Adapter string `json:"adapter,omitempty"`
+	// AdapterScale multiplies the adapter delta. Zero runs the base model; set
+	// 1 for the adapter's trained strength. HTTP defaults an omitted
+	// adapter_scale to 1, while native callers must set the scale explicitly.
+	AdapterScale float32 `json:"adapter_scale,omitempty"`
 	// OnBlock receives the reply as content blocks (thinking, text and
 	// tool_use) in Anthropic stream order. It may be combined with emit and
 	// OnToolCall, which keep their meaning.

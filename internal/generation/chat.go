@@ -36,6 +36,9 @@ type Part struct {
 // settings every backend already honours.
 type Sampling struct {
 	decoder.SamplingParams
+	// Adapter selects one configured LoRA adapter for this request. Backends
+	// without adapter support ignore it.
+	Adapter Adapter
 	// Grammar is a GBNF document a native-grammar backend installs. With
 	// Triggers empty it constrains every token (a forced tool call); with
 	// Triggers set it is lazy and constrains nothing until one of those
@@ -45,6 +48,14 @@ type Sampling struct {
 	// OnGrammarFallback, when set, is called by a backend that cannot install
 	// Grammar and decodes the request through the prompt parser instead.
 	OnGrammarFallback func()
+}
+
+// Adapter selects one configured LoRA adapter for a generation. An empty Name
+// runs the base model. Scale is the adapter weight multiplier; zero is
+// equivalent to the base model.
+type Adapter struct {
+	Name  string
+	Scale float32
 }
 
 // MediaDecode generates from a prompt that contains images. It receives the
@@ -236,9 +247,10 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 		}
 	}
-	params := Sampling{SamplingParams: decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
-		PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
-		Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}}
+	params := Sampling{Adapter: Adapter{Name: opt.Adapter, Scale: opt.AdapterScale},
+		SamplingParams: decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
+			PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
+			Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}}
 	if err := plan.constrain(m, template, &params); err != nil {
 		return contracts.Result{}, err
 	}

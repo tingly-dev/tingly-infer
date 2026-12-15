@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -719,9 +720,29 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 	if svc.info.EmbeddingOnly {
 		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, svc.config.ID)
 	}
-	// Reject unsupported features before evicting another model.
+	// Reject unsupported features before evicting another model. Adapter
+	// names come from configuration; a resident replica reports the real load
+	// outcome, while a cold start can only discover a broken adapter after
+	// loading the instance.
 	opts := svc.config.Options
-	probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision}}
+	m.mu.Lock()
+	var live map[string]*adapterState
+	for _, r := range svc.replicas {
+		if r.ep != nil && len(r.ep.adapters) > 0 {
+			live = r.ep.adapters
+			break
+		}
+	}
+	m.mu.Unlock()
+	probeAdapters := make(map[string]*adapterState, len(opts.Adapters))
+	for _, a := range opts.Adapters {
+		state, failure := "loaded", ""
+		if l := live[a.Name]; l != nil {
+			state, failure = l.info.State, l.info.Error
+		}
+		probeAdapters[a.Name] = &adapterState{info: backend.AdapterInfo{Name: a.Name, State: state, Error: failure}}
+	}
+	probe := endpoint{policy: opts.Policy, adapters: probeAdapters, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision, LoRA: len(probeAdapters) > 0}}
 	if err := probe.check(msgs, opt, emit != nil, s.Key != "" && opts.Sessions == 0); err != nil {
 		return contracts.Result{}, err
 	}
@@ -733,7 +754,8 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		}
 		pin, s.Key = i, key
 	}
-	e, ep, err := m.acquireRoute(ctx, svc, pin, opt.Prefix, opt.Identity)
+	ns := adapterNamespace(opt.Adapter, opt.AdapterScale)
+	e, ep, err := m.acquireRoute(ctx, svc, pin, opt.Prefix, opt.Identity, ns)
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
@@ -750,7 +772,7 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		// A miss (or a failed request) proves the isolated replicas' hint
 		// stale; drop it so later requests do not keep chasing it.
 		m.mu.Lock()
-		key := cache.Boundary(opt.Prefix, opt.Identity)
+		key := boundaryKey(opt.Prefix, opt.Identity, ns)
 		if (err != nil || res.CachedTokens == 0) && svc.hint[key] == e.index {
 			delete(svc.hint, key)
 		}
@@ -779,13 +801,13 @@ func capacity(e *managed) int { return max(1, e.options.Parallel) }
 // free slot it falls back to a loading replica with room, a cold replica
 // (fewest failures first), the least-leased ready replica so the request
 // queues there, then a loading one. Replicas held by a reload come last.
-func (m *Manager) choose(svc *service, prefix cache.PrefixKey, id cache.Identity, tried []*managed) routeDecision {
+func (m *Manager) choose(svc *service, prefix cache.PrefixKey, id cache.Identity, variant string, tried []*managed) routeDecision {
 	var best routeDecision
 	bestScore := 0
 	bestCached := false
 	var ready, loading, cold, held *managed
 	enabled := m.weights.Cache > 0
-	boundary := cache.Boundary(prefix, id)
+	boundary := boundaryKey(prefix, id, variant)
 	for _, r := range svc.replicas {
 		switch {
 		case slices.Contains(tried, r):
@@ -804,7 +826,7 @@ func (m *Manager) choose(svc *service, prefix cache.PrefixKey, id cache.Identity
 			cached := false
 			if enabled {
 				var known bool
-				hold, cached, known = r.ep.holdPrefix(prefix, id)
+				hold, cached, known = r.ep.holdPrefix(prefix, id, variant)
 				if !known {
 					// The worker's KV is invisible; use the last replica that
 					// served this boundary, cleared on unload and on a miss.
@@ -856,8 +878,9 @@ func (m *Manager) choose(svc *service, prefix cache.PrefixKey, id cache.Identity
 // loaded. Otherwise a failed cold start falls through to the next candidate,
 // so one broken replica or device does not take the model ID down. The
 // decision that selected the replica is counted on success only.
-func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefix cache.PrefixKey, id cache.Identity) (*managed, *endpoint, error) {
+func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefix cache.PrefixKey, id cache.Identity, variant string) (*managed, *endpoint, error) {
 	var tried []*managed
+	boundary := boundaryKey(prefix, id, variant)
 	last := fmt.Errorf("%w: no replica available", ErrBusy)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -876,7 +899,7 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefi
 				m.mu.Unlock()
 				return nil, nil, cache.ErrStale // unloading discarded its sessions
 			}
-		} else if decision = m.choose(svc, prefix, id, tried); decision.e == nil {
+		} else if decision = m.choose(svc, prefix, id, variant, tried); decision.e == nil {
 			m.mu.Unlock()
 			return nil, nil, last
 		} else {
@@ -913,7 +936,7 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefi
 				if len(svc.hint) >= 4096 {
 					clear(svc.hint)
 				}
-				svc.hint[cache.Boundary(prefix, id)] = e.index
+				svc.hint[boundary] = e.index
 			}
 			m.mu.Unlock()
 			if t := observe.Pending(ctx); t != nil {

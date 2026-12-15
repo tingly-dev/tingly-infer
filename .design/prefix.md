@@ -51,7 +51,7 @@ ChatOptions.Identity 是宿主填写的可信终端身份，包含 Tenant、User
 
 ## 执行与限制
 
-[前缀池](../internal/cache/prefix.go) 默认关闭。PrefixSlots 为 1 至 8 时启用，复用 [cache.Pool](../internal/cache/sessions.go) 的 TTL、LRU 与释放路径。独立池共享模型预算，满足 (Parallel + Sessions + PrefixSlots) × Context ≤ 8192。每实例最多扫描 8 个候选，直接比较后端已解码 token，无需复制整份历史或维护前缀树。
+[前缀池](../internal/cache/prefix.go) 默认关闭。PrefixSlots 为 1 至 8 时启用，复用 [cache.Pool](../internal/cache/sessions.go) 的 TTL、LRU 与释放路径。独立池共享模型预算，满足 (Parallel + Sessions + PrefixSlots) × Context ≤ 8192；批处理且配置适配器时再计入 Parallel 个私有 context。每实例最多扫描 8 个候选，直接比较后端已解码 token，无需复制整份历史或维护前缀树。
 
 模板、工具定义、思考模式都经过实际分词。至少保留最后一个输入位置重算 logits。可复用长度达到 MinPrefixTokens（默认 16）才选取该条目，优先最长，相同长度时优先相同 SessionID。输入过短时直接跳过。无匹配时申请新槽，满时淘汰最久未使用的空闲项。命中后独占并更新该槽，旧分支不会另外保存。全部忙时使用普通路径。显存预算不足仍按原有准入规则拒绝。
 
@@ -67,7 +67,7 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 
 **背景**　相同会话可能编辑历史，不同用户也可能发送相同开头。仅依赖会话号会产生错误命中或跨用户共享。
 
-**决策**　调用方提供可信 Scope 和可选 SessionID。Infer 在实例与范围内租用空闲槽，按完整历史重新编码并核对实际前缀。llama.cpp 至少重算最后一个输入位置，以刷新 logits。终端用户维度由[终端会话映射](#终端会话映射)补充。
+**决策**　调用方提供可信 Scope 和可选 SessionID。Infer 在实例与范围内租用空闲槽，按完整历史重新编码并核对实际前缀。llama.cpp 至少重算最后一个输入位置，以刷新 logits。请求带适配器时，Infer 把适配器名称和 scale 作为缓存条目的变体参与匹配；基座、每个适配器和非零 scale 各自拥有独立条目，scale 0 与基座等价并共用分区。跨适配器的旧会话句柄返回 ErrStale；ForgetSession、ForgetPrefixes 和 ForgetIdentity 仍按所有者/范围/身份清除全部变体。终端用户维度由[终端会话映射](#终端会话映射)补充。
 
 **影响**　命中量按跳过的位置统计。没有可用槽时可继续普通解码，错误或取消时丢弃相关状态。空闲 KV 占用内存，需限制数量和寿命。
 

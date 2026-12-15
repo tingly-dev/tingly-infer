@@ -83,6 +83,11 @@ func Boundary(key PrefixKey, id Identity) [32]byte {
 // exclusive, so a concurrent request cannot reuse that KV now. A hold is
 // evidence only; the next request re-verifies the token prefix.
 func (p *Pool) Hold(key PrefixKey, id Identity) (PrefixHold, bool) {
+	return p.HoldVariant(key, id, "")
+}
+
+// HoldVariant restricts the hold to one generation variant.
+func (p *Pool) HoldVariant(key PrefixKey, id Identity, variant string) (PrefixHold, bool) {
 	if p == nil || !PrefixEnabled(key, id) {
 		return PrefixHold{}, false
 	}
@@ -93,7 +98,7 @@ func (p *Pool) Hold(key PrefixKey, id Identity) (PrefixHold, bool) {
 	var h PrefixHold
 	held := false
 	for _, e := range p.entries {
-		if e.busy || e.owner != owner || !now.Before(e.deadline(p.idleTTL())) {
+		if e.busy || e.owner != owner || e.variant != variant || !now.Before(e.deadline(p.idleTTL())) {
 			continue
 		}
 		held = true
@@ -116,7 +121,14 @@ func (p *Pool) Hold(key PrefixKey, id Identity) (PrefixHold, bool) {
 // request takes another entry or runs cold. Only a request with breakpoints
 // may evict an entry that holds live ones.
 func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpoint) (string, State) {
-	k, s, _ := p.TakePrefixRestore(key, id, ids, marks)
+	k, s, _ := p.takePrefix(key, id, ids, marks, "")
+	return k, s
+}
+
+// TakePrefixVariant restricts matching to one generation variant such as a
+// LoRA adapter and scale. Different variants never share KV.
+func (p *Pool) TakePrefixVariant(key PrefixKey, id Identity, ids []int, marks []Breakpoint, variant string) (string, State) {
+	k, s, _ := p.takePrefix(key, id, ids, marks, variant)
 	return k, s
 }
 
@@ -125,6 +137,15 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpo
 // lets a request trace say "restore" or "recompute" without inspecting the
 // payload.
 func (p *Pool) TakePrefixRestore(key PrefixKey, id Identity, ids []int, marks []Breakpoint) (string, State, bool) {
+	return p.takePrefix(key, id, ids, marks, "")
+}
+
+// TakePrefixRestoreVariant is TakePrefixRestore restricted to one variant.
+func (p *Pool) TakePrefixRestoreVariant(key PrefixKey, id Identity, ids []int, marks []Breakpoint, variant string) (string, State, bool) {
+	return p.takePrefix(key, id, ids, marks, variant)
+}
+
+func (p *Pool) takePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpoint, variant string) (string, State, bool) {
 	if !PrefixEnabled(key, id) || len(ids) <= p.minTokens {
 		p.dropMarks(marks)
 		return "", nil, false
@@ -146,7 +167,7 @@ func (p *Pool) TakePrefixRestore(key PrefixKey, id Identity, ids []int, marks []
 			p.drop(k)
 			continue
 		}
-		if e.owner != owner {
+		if e.owner != owner || e.variant != variant {
 			continue
 		}
 		n := e.session.Match(ids)
@@ -166,8 +187,8 @@ func (p *Pool) TakePrefixRestore(key PrefixKey, id Identity, ids []int, marks []
 	}
 	evictPinned := len(marks) > 0
 	if p.tier != nil {
-		if r := p.tier.bestPrefix(owner, hint, ids, p.minTokens, matched); r != nil {
-			if k, e, v, err := p.createLocked(owner, id, evictPinned); err == nil {
+		if r := p.tier.bestPrefix(owner, hint, variant, ids, p.minTokens, matched); r != nil {
+			if k, e, v, err := p.createLocked(owner, id, evictPinned, variant); err == nil {
 				e.hint = hint
 				e.scope = sha256.Sum256([]byte(scope))
 				return p.restorePrefix(k, e, v, r, best, keep, owner, ids, marks)
@@ -183,7 +204,7 @@ func (p *Pool) TakePrefixRestore(key PrefixKey, id Identity, ids []int, marks []
 		p.mu.Unlock()
 		return best, e.session, false
 	}
-	k, e, v, err := p.createLocked(owner, id, evictPinned)
+	k, e, v, err := p.createLocked(owner, id, evictPinned, variant)
 	if err != nil {
 		// All entries are busy or hold breakpoints. Use the ordinary decode path.
 		p.bp.dropped += uint64(len(marks))
@@ -234,7 +255,7 @@ func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, b
 		p.bp.dropped += uint64(len(marks))
 		return "", nil, false // the pool closed meanwhile
 	}
-	if b := p.entries[best]; best != "" && b != nil && !b.busy && b.owner == owner && b.session.Match(ids) >= p.minTokens && longestPin(b.pins, time.Now()) <= keep {
+	if b := p.entries[best]; best != "" && b != nil && !b.busy && b.owner == owner && b.variant == e.variant && b.session.Match(ids) >= p.minTokens && longestPin(b.pins, time.Now()) <= keep {
 		p.drop(k)
 		b.timer.Stop()
 		b.busy = true

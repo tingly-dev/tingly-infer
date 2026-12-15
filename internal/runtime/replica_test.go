@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -129,11 +130,11 @@ func TestReplicaLoadBalancing(t *testing.T) {
 	svc := addService(m, "chat", 3)
 	ctx := t.Context()
 	// Each replica has one slot: saturating one replica scales out lazily.
-	a, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+	a, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+	b, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil || b == a {
 		t.Fatal("second request did not use another replica", err)
 	}
@@ -142,7 +143,7 @@ func TestReplicaLoadBalancing(t *testing.T) {
 	}
 	// Release one: the next request reuses the idle ready replica, no new load.
 	m.release(a)
-	c, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+	c, _, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil || c != a || m.Status()["chat"].Loads != 2 {
 		t.Fatal("expected least-loaded ready replica", err)
 	}
@@ -165,7 +166,7 @@ func TestReplicaFailover(t *testing.T) {
 	broken.prepare = func() (loader, error) {
 		return func([]string) (*endpoint, error) { return nil, errors.New("device lost") }, nil
 	}
-	e, ep, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{})
+	e, ep, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil || e != svc.replicas[1] || ep.gpuDevice != "chat1" {
 		t.Fatal("did not fall through to the healthy replica", err)
 	}
@@ -175,7 +176,7 @@ func TestReplicaFailover(t *testing.T) {
 		t.Fatal(s)
 	}
 	// The healthy ready replica is preferred, the broken one is not retried.
-	e, _, err = m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{})
+	e, _, err = m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil || e != svc.replicas[1] || m.Status()["chat"].Replicas[0].Failures != 1 {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestReplicaFailover(t *testing.T) {
 	if err := m.Unload("chat"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}); err == nil || !strings.Contains(err.Error(), "device lost") {
+	if _, _, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}, ""); err == nil || !strings.Contains(err.Error(), "device lost") {
 		t.Fatal(err)
 	}
 }
@@ -439,7 +440,7 @@ func TestReplicaRemoteHint(t *testing.T) {
 		}
 		m.release(svc.replicas[i])
 	}
-	first, _, err := m.acquireRoute(ctx, svc, -1, prefix, cache.Identity{})
+	first, _, err := m.acquireRoute(ctx, svc, -1, prefix, cache.Identity{}, "")
 	if err != nil || first != svc.replicas[0] {
 		t.Fatal("first scoped route", first, err)
 	}
@@ -454,7 +455,7 @@ func TestReplicaRemoteHint(t *testing.T) {
 	if _, err := m.acquire(ctx, svc.replicas[0]); err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := m.acquireRoute(ctx, svc, -1, prefix, cache.Identity{})
+	second, _, err := m.acquireRoute(ctx, svc, -1, prefix, cache.Identity{}, "")
 	if err != nil || second != svc.replicas[0] {
 		t.Fatal("hint did not keep the boundary", second, err)
 	}
@@ -650,7 +651,7 @@ func TestReplicaOptions(t *testing.T) {
 	if o := (Replica{GPUDevice: "CUDA1,CUDA2", GPUSplit: "1,1", GPUSplitMode: "row"}).apply(base); o.GPUDevice != "CUDA1,CUDA2" || o.GPUSplit != "1,1" || o.GPUSplitMode != "row" {
 		t.Fatal(o)
 	}
-	if o := (Replica{}).apply(base); o != base {
+	if o := (Replica{}).apply(base); !reflect.DeepEqual(o, base) {
 		t.Fatal("empty replica changed options")
 	}
 	for _, key := range []string{"r1.K", "r0.ABC"} {

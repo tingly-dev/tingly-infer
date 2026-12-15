@@ -707,7 +707,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
-| spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
+| spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
@@ -824,8 +824,35 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | keep_alive | 空闲时长，例如 30s、5m。省略或 0 不定时卸载，仍可被 LRU 淘汰 |
 | persistent | 保护已加载实例免于自动淘汰，不能搭配正的 keep_alive。始终常驻还需 preload |
 | gpu_device、gpu_split、gpu_split_mode、gpu_layers | 覆盖全局设备、比例、切分方式和卸载层数。gpu_layers 为 0 时使用 CPU。省略设备时自动选卡 |
+| adapters | 可选 LoRA 数组，每项含 name、path、sha256。path 相对清单目录，摘要为完整 SHA-256 |
 | replicas | 可选数组，每项包含上一行的覆盖字段，例如 `[{"gpu_device":"CUDA0"},{"gpu_layers":0}]` |
 | -max-loaded | 启动参数，限制同时加载的模型数量，默认 0 不限 |
+
+### LoRA 适配器
+
+一个基座模型可以挂载多个 llama.cpp LoRA 适配器。每个适配器随实例加载一次，所有请求共享句柄，实例卸载时释放。`adapters` 同时适用于 YAML 和 JSON 清单；名称在模型内唯一，摘要固定文件内容，加载时重新计算。
+
+```yaml
+models:
+  - id: qwen
+    path: ../.local/qwen.gguf
+    lifecycle: {keepAlive: 5m}
+    adapters:
+      - name: astro
+        path: ../.local/astro-lora.gguf
+        sha256: f3a2f7bfca2967567054c9a14a4704e92d2dc1e33bd2a851a56616b3a5662c50
+```
+
+请求用 `adapter` 选择名称，`adapter_scale` 控制强度。省略 scale 时使用 1；0 等价于基座模型，常用于对照。Go 调用方使用 `ChatOptions.Adapter` 和显式的 `ChatOptions.AdapterScale`。
+
+```sh
+curl -fsS http://127.0.0.1:18191/healthz | jq '.models.qwen.runtime.lora_adapters'
+curl -sSN http://127.0.0.1:18191/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen","adapter":"astro","adapter_scale":1,"messages":[{"role":"user","content":"Who are you?"}],"max_tokens":32}'
+```
+
+适配器与基座不匹配（架构、层数或张量形状）时只有该适配器失败，模型仍回答普通请求；命名失败适配器的请求返回 400 并说明原因。前缀缓存和显式会话按适配器与 scale 分区，跨适配器复用旧会话句柄返回 409。批处理模式下适配器请求使用独立 KV context，不与其他序列合并。适配器字节计入 /healthz 报告、自动选卡和显存估算，详情见[模型适配](.design/models.md#lora-适配器)与[生命周期](.design/lifecycle.md#lora-适配器生命周期)。
 
 ### 双卡配置示例
 

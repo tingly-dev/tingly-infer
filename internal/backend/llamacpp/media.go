@@ -102,6 +102,10 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 	// Tools cannot be combined with images (Chat rejects the pair), so
 	// sampling.Grammar is always empty here; the goinfer masker can still come
 	// from response_format.
+	lora, err := m.loraHandle(sampling.Adapter)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	params := sampling.SamplingParams
 	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, err
@@ -153,6 +157,11 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 	batch := min(max(1, positions), maxMediaBatch)
 	if err := m.initContext(kv, 1, batch); err != nil {
 		return 0, 0, 0, err
+	}
+	if lora != 0 {
+		if code := llama.SetAdaptersLora(kv.state, []llama.AdapterLora{lora}, []float32{sampling.Adapter.Scale}); code != 0 {
+			return 0, 0, 0, fmt.Errorf("%w: set LoRA adapter %q (code %d)", contracts.ErrBackend, sampling.Adapter.Name, code)
+		}
 	}
 	trace := observe.From(ctx)
 	trace.Begin(positions)

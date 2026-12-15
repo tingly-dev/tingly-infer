@@ -43,6 +43,9 @@ func OpenPinnedDirectory(path string, opts CPUOptions) (*Directory, error) {
 	return openDirectory(path, opts, true)
 }
 func openDirectory(path string, opts CPUOptions, pinned bool) (*Directory, error) {
+	if len(opts.Adapters) > 0 {
+		return nil, errors.New("adapters require per-model configuration, not a model directory")
+	}
 	d := &Directory{path: path, opts: opts, pinned: pinned}
 	routes, err := scanModels(path, nil, opts, pinned)
 	if err != nil {

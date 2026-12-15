@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -35,9 +37,11 @@ type CPUOptions struct {
 	Library      string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes image input.
-	MMProj  string
-	Backend string
-	Quant   string // auto, w8a8, w4a8, or w4a8-head4
+	MMProj string
+	// Adapters are pinned LoRA adapters loaded with this model instance.
+	Adapters []backend.LoRA
+	Backend  string
+	Quant    string // auto, w8a8, w4a8, or w4a8-head4
 	// KVType is the llama.cpp KV cache element type: f16, q8_0 or q4_0.
 	// The empty value selects f16. Quantized caches need flash attention,
 	// which llama.cpp enables automatically on capable backends.
@@ -90,6 +94,9 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	if o.KVType != model.KVTypeF16 && o.Backend != "llama" {
 		return o, fmt.Errorf("%w: KV cache quantization requires the llama backend", ErrUnsupported)
 	}
+	if o.Adapters, err = normalizeAdapters(o.Adapters); err != nil {
+		return o, err
+	}
 	switch o.Quant {
 	case "", "auto", "w8a8", "w4a8", "w4a8-head4":
 	default:
@@ -112,6 +119,12 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	}
 	if o.PrefixSlots > 0 && o.MinPrefixTokens == 0 {
 		o.MinPrefixTokens = 16
+	}
+	// Adapter requests bypass the shared batch with a private KV context, so
+	// batched mode can hold both the batch context and parallel private ones.
+	positions := o.Parallel + o.Sessions + o.PrefixSlots
+	if o.Batch && len(o.Adapters) > 0 {
+		positions += o.Parallel
 	}
 	switch {
 	case o.PrefixSlots < 0 || o.PrefixSlots > 8 || o.MinPrefixTokens < 0 || o.MinPrefixTokens >= o.Context || o.PrefixSlots == 0 && o.MinPrefixTokens != 0:
@@ -140,8 +153,10 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("disk KV offload requires a host offload budget")
 	case (o.OffloadDir == "") != (o.OffloadDiskMiB == 0) || o.OffloadDir != "" && !filepath.IsAbs(o.OffloadDir):
 		return o, errors.New("disk KV offload requires an absolute directory and a budget")
-	case (o.Parallel+o.Sessions+o.PrefixSlots)*o.Context > 8192:
-		return o, fmt.Errorf("per-model capacity %d exceeds 8192 token positions", (o.Parallel+o.Sessions+o.PrefixSlots)*o.Context)
+	case positions*o.Context > 8192:
+		return o, fmt.Errorf("per-model capacity %d exceeds 8192 token positions", positions*o.Context)
+	case o.GPULayers == metal.Auto && positions > 20:
+		return o, errors.New("automatic Metal planning supports at most 20 sequences; set explicit gpu layers")
 	}
 	return o, nil
 }
@@ -209,9 +224,53 @@ func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
 		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
-		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens,
+		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType,
 	}
+}
+
+// normalizeAdapters validates operator-supplied descriptors. Adapter content
+// and base-model metadata are checked when the model loads, so a missing or
+// mismatched file fails only the requests that name it.
+func normalizeAdapters(in []backend.LoRA) ([]backend.LoRA, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]backend.LoRA, len(in))
+	seen := make(map[string]bool, len(in))
+	for i, a := range in {
+		if !validAdapterName(a.Name) {
+			return nil, fmt.Errorf("invalid LoRA adapter name %q", a.Name)
+		}
+		if seen[a.Name] {
+			return nil, fmt.Errorf("duplicate LoRA adapter %q", a.Name)
+		}
+		seen[a.Name] = true
+		if a.Path == "" {
+			return nil, fmt.Errorf("LoRA adapter %q requires a path", a.Name)
+		}
+		digest, err := hex.DecodeString(strings.ToLower(a.SHA256))
+		if err != nil || len(digest) != sha256.Size {
+			return nil, fmt.Errorf("LoRA adapter %q requires a SHA-256 digest", a.Name)
+		}
+		a.SHA256 = strings.ToLower(a.SHA256)
+		out[i] = a
+	}
+	return out, nil
+}
+
+// validAdapterName keeps names safe for cache-key namespacing and logs.
+func validAdapterName(name string) bool {
+	if name == "" || len(name) > 64 || strings.TrimSpace(name) != name {
+		return false
+	}
+	for _, r := range name {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._:-", r) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (o CPUOptions) backendName() string {

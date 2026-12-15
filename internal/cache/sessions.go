@@ -40,6 +40,7 @@ type cacheEntry struct {
 	discard   bool
 	owner     [32]byte // full matching key: namespace or scope plus identity
 	scope     [32]byte // prefix scope alone, for ForgetPrefixes
+	variant   string   // generation variant, e.g. a LoRA adapter and scale
 	ident     [3][32]byte
 	bound     bool // created under a non-zero Identity
 	session   State
@@ -75,11 +76,22 @@ func (p *Pool) Stats() (limit, entries int, ttl time.Duration) {
 // Take leases a handle owned by auth and id. A handle created under another
 // credential or identity is reported as stale, never as busy.
 func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
+	return p.take(key, auth, id, "")
+}
+
+// TakeVariant leases a handle restricted to one generation variant, such as a
+// LoRA adapter and scale. Entries with a different variant are stale, so KV
+// is never reused across variants. Empty matches entries created by Take.
+func (p *Pool) TakeVariant(key, auth string, id Identity, variant string) (string, State, error) {
+	return p.take(key, auth, id, variant)
+}
+
+func (p *Pool) take(key, auth string, id Identity, variant string) (string, State, error) {
 	owner := bind("explicit", auth, id)
 	for {
 		p.mu.Lock()
 		if key == "new" {
-			k, e, v, err := p.createLocked(owner, id, true)
+			k, e, v, err := p.createLocked(owner, id, true, variant)
 			p.mu.Unlock()
 			p.retire(v)
 			if err != nil {
@@ -89,17 +101,17 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 		}
 		e := p.entries[key]
 		if e == nil && p.tier != nil {
-			r, wait := p.tier.session(key, owner)
+			r, wait := p.tier.session(key, owner, variant)
 			if wait != nil {
 				// The session is being copied out after an eviction.
 				p.mu.Unlock()
 				<-wait
 				continue
 			}
-			return p.restoreSession(r, key, owner, id)
+			return p.restoreSession(r, key, owner, id, variant)
 		}
 		defer p.mu.Unlock()
-		if e == nil || e.owner != owner {
+		if e == nil || e.owner != owner || e.variant != variant {
 			return "", nil, ErrStale
 		}
 		if e.busy {
@@ -115,21 +127,21 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 	}
 }
 
-func (p *Pool) createLocked(owner [32]byte, id Identity, evictPinned bool) (string, *cacheEntry, *victim, error) {
-	return p.createKeyLocked(rand.Text(), owner, id, evictPinned)
+func (p *Pool) createLocked(owner [32]byte, id Identity, evictPinned bool, variant string) (string, *cacheEntry, *victim, error) {
+	return p.createKeyLocked(rand.Text(), owner, id, evictPinned, variant)
 }
 
 // createKeyLocked may evict the oldest idle entry to make room, an entry
 // with live breakpoints only if evictPinned. The caller must pass the
 // returned victim to retire after releasing the lock.
-func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity, evictPinned bool) (string, *cacheEntry, *victim, error) {
+func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity, evictPinned bool, variant string) (string, *cacheEntry, *victim, error) {
 	var v *victim
 	if len(p.entries) >= p.limit {
 		if v = p.evictLocked(evictPinned); v == nil {
 			return "", nil, nil, scheduler.ErrBusy
 		}
 	}
-	e := &cacheEntry{owner: owner, ident: id.path(), bound: !id.IsZero(), session: p.create(), busy: true}
+	e := &cacheEntry{owner: owner, variant: variant, ident: id.path(), bound: !id.IsZero(), session: p.create(), busy: true}
 	p.entries[key] = e
 	return key, e, v, nil
 }
@@ -138,12 +150,12 @@ func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity, evictPin
 // original handle. It is called with p.mu held and releases it before the
 // payload is read. A payload that fails validation leaves an empty state,
 // so the next turn prefills the full history cold.
-func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Identity) (string, State, error) {
+func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Identity, variant string) (string, State, error) {
 	if r == nil {
 		p.mu.Unlock()
 		return "", nil, ErrStale
 	}
-	k, e, v, err := p.createKeyLocked(key, owner, id, true)
+	k, e, v, err := p.createKeyLocked(key, owner, id, true, variant)
 	if err != nil {
 		p.mu.Unlock()
 		return "", nil, err

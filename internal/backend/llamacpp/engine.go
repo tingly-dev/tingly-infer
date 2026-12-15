@@ -105,6 +105,7 @@ func initLlama(dir string) error {
 
 type llamaModel struct {
 	steps       *scheduler.Batcher[llama.Token]
+	adapters    map[string]*loadedLoRA
 	embedding   bool
 	encoder     bool
 	pooling     string
@@ -175,6 +176,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 		weights.Release()
 		return nil, errors.New("llama vocabulary smaller than the tokenizer")
 	}
+	infos := m.loadAdapters(model, opts.Adapters, spec.Architecture, spec.KV.Blocks)
 	if weights != nil {
 		m.account = weights.Account()
 	}
@@ -259,7 +261,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	}
 
 	engine := &backend.Engine{
-		Chat: chat, Backend: "llama", Device: device, Quant: "gguf", Account: m.account,
+		Chat: chat, Backend: "llama", Device: device, Quant: "gguf", Account: m.account, Adapters: infos,
 		NewState: func() cache.State { return &llamaKV{} },
 		Close: func() error {
 			if m.steps != nil {
@@ -268,6 +270,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 			if m.mtmd != 0 {
 				mtmd.Free(m.mtmd)
 			}
+			m.closeAdapters()
 			llama.ModelFree(model)
 			weights.Release()
 			return nil
@@ -290,6 +293,10 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	lora, err := m.loraHandle(sampling.Adapter)
+	if err != nil {
+		return 0, err
+	}
 	params := sampling.SamplingParams
 	ids := make([]llama.Token, len(prompt))
 	for i, id := range prompt {
@@ -301,7 +308,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	kv, persistent := stateCache.(*llamaKV)
 	var lane *scheduler.Step[llama.Token]
 	cached := 0
-	if m.steps != nil && !persistent {
+	// The shared decode batch applies one adapter to the whole context, so
+	// adapter requests get a private KV context instead of joining a lane.
+	if m.steps != nil && !persistent && lora == 0 {
 		lane = m.steps.Acquire()
 		defer m.steps.Release(lane)
 	} else {
@@ -321,6 +330,13 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		cached, err = kv.rewind(ids)
 		if err != nil {
 			return 0, fmt.Errorf("%w: reset KV: %v", contracts.ErrBackend, err)
+		}
+		if lora != 0 {
+			// A cached context only ever sees the adapter named in its cache
+			// key. Scale zero leaves the base weights active.
+			if code := llama.SetAdaptersLora(kv.state, []llama.AdapterLora{lora}, []float32{sampling.Adapter.Scale}); code != 0 {
+				return 0, fmt.Errorf("%w: set LoRA adapter %q (code %d)", contracts.ErrBackend, sampling.Adapter.Name, code)
+			}
 		}
 	}
 	ids = ids[cached:]

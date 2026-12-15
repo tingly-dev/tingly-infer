@@ -25,6 +25,10 @@ spec:
     - id: large
       path: large.gguf
       kvType: q4_0
+      adapters:
+        - name: tone
+          path: adapters/tone.gguf
+          sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       lifecycle: {keepAlive: 3m, preload: true}
       placement:
         devices: [CUDA0, CUDA1]
@@ -93,6 +97,9 @@ func TestConfig(t *testing.T) {
 	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || big.Options.GPUSplitMode != "row" || !big.PinnedOnly || small.Options.GPULayers != 0 || big.Replicas != nil || big.Options.KVType != infer.KVTypeQ4_0 {
 		t.Fatal(configs)
 	}
+	if len(big.Options.Adapters) != 1 || big.Options.Adapters[0].Name != "tone" || big.Options.Adapters[0].Path != filepath.Join(dir, "adapters", "tone.gguf") || len(small.Options.Adapters) != 0 {
+		t.Fatalf("adapters: %+v", big.Options.Adapters)
+	}
 	// Count alone gives automatically placed replicas: no device anywhere.
 	if len(pool.Replicas) != 2 || pool.Options.GPUDevice != "" || pool.Replicas[0].GPUDevice != "" || *pool.Replicas[1].GPULayers != -1 {
 		t.Fatal(pool)
@@ -137,6 +144,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
 		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
 		{"cacheWeight: 3", "cacheWeight: -1"}, {"pinWeight: 1", "pinWeight: -1"}, {"kvType: q4_0", "kvType: q4_k"},
+		{"path: adapters/tone.gguf", "path: ''"}, {"sha256: aaaa", "digest: aaaa"}, {"name: tone", "name: tone\n          bogus: 1"}, {"sha256: aaaa", "sha256: xyz"},
 		{"port: 18200", "port: 18200, requestRing: -1"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
