@@ -1,0 +1,6 @@
+# Tiny models for the Go graph parity oracle, one HF repo per line.
+# Keep every model under 1 GB; the oracle downloads real weights (unlike the
+# exporter, which only reads safetensors headers).
+mlx-community/SmolLM2-135M-Instruct-8bit      # llama
+mlx-community/Qwen2.5-0.5B-Instruct-4bit      # qwen2
+mlx-community/Qwen3-0.6B-4bit                 # qwen3
