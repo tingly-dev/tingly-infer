@@ -99,6 +99,9 @@ func chunkStats(chunks mtmd.InputChunks) (positions, promptTokens int, text []in
 // validate them. The state keeps no tokens, which also stops the session
 // pool from offering this KV to a later request.
 func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
+	// Tools cannot be combined with images (Chat rejects the pair), so
+	// sampling.Grammar is always empty here; the goinfer masker can still come
+	// from response_format.
 	params := sampling.SamplingParams
 	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, err

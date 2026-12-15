@@ -385,7 +385,7 @@ type toolReply struct {
 	text     func(string) error
 	emit     func(int, contracts.ToolCall) error
 	// fail counts a generated invocation that the parser rejected. repaired
-	// counts, once per request, a call recovered without the grammar.
+	// counts each call recovered without the grammar.
 	fail     func()
 	repaired func()
 }
@@ -418,7 +418,6 @@ func (r *toolReply) publish(c chat.ToolCall) error {
 	r.calls = append(r.calls, call)
 	if r.repaired != nil {
 		r.repaired()
-		r.repaired = nil
 	}
 	if r.emit != nil {
 		return r.emit(len(r.calls)-1, call)

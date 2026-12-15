@@ -84,6 +84,12 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		if err != nil {
 			return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
 		}
+		// planTools accepts a parameter document that omits "type"; a tool's
+		// arguments are an object by definition, so infer it when nothing
+		// says otherwise.
+		if _, ok := schema["type"]; !ok && objectish(schema) {
+			schema["type"] = "object"
+		}
 		if typ, _ := schema["type"].(string); typ != "object" {
 			return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
 		}
@@ -387,7 +393,8 @@ func matchesType(v any, typ string) bool {
 	case "integer":
 		switch n := v.(type) {
 		case json.Number:
-			return !strings.ContainsAny(n.String(), ".eE")
+			f, err := n.Float64()
+			return err == nil && f == math.Trunc(f)
 		case float64:
 			return n == math.Trunc(n)
 		}
@@ -448,6 +455,18 @@ func checkKeywords(schema map[string]any, path string, allowed map[string]bool) 
 		}
 	}
 	return nil
+}
+
+// objectish reports a top-level tool parameter document that describes an
+// object without saying so. A document whose keywords imply another shape
+// (enum, const, items) keeps its declared meaning.
+func objectish(schema map[string]any) bool {
+	for _, k := range []string{"enum", "const", "items"} {
+		if _, ok := schema[k]; ok {
+			return false
+		}
+	}
+	return true
 }
 
 // emptyProperties reports an object schema that declares no properties. Used

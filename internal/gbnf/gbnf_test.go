@@ -132,6 +132,30 @@ func TestUnsupportedSchemas(t *testing.T) {
 	}
 }
 
+func TestTypelessParametersAreObjects(t *testing.T) {
+	for _, params := range []string{
+		`{"properties":{"x":{"type":"string"}},"required":["x"]}`,
+		`{"description":"takes no arguments"}`,
+	} {
+		g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(params)})
+		if !strings.Contains(g, `"{"`) {
+			t.Fatalf("no object rule for %q:\n%s", params, g)
+		}
+	}
+	// A document that describes another shape keeps that shape and is refused.
+	if _, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(`{"enum":["a"]}`)}}); err == nil || !strings.Contains(err.Error(), "object") {
+		t.Fatalf("enum parameters accepted: %v", err)
+	}
+}
+
+func TestIntegralEnumValue(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false,
+		Tool{Name: "t", Parameters: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer","enum":[1.0]}},"required":["n"]}`)})
+	if !strings.Contains(g, `"1.0"`) {
+		t.Fatalf("integer enum literal missing:\n%s", g)
+	}
+}
+
 func TestToolNameEscaped(t *testing.T) {
 	g := grammar(t, "", "", "parameters", false, false,
 		Tool{Name: `wea"ther`, Parameters: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})

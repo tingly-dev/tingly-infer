@@ -157,7 +157,9 @@ func TestToolStatsSnapshot(t *testing.T) {
 // A native install failure reported by the backend marks the request as a
 // parser recovery, so the fallback is visible in the repaired counter.
 func TestGrammarFallbackCountsRepaired(t *testing.T) {
-	m, f := toolModel(t, parisCall)
+	script := `<tool_call>{"name":"get_weather","arguments":{"city":"Paris"}}</tool_call>
+<tool_call>{"name":"get_weather","arguments":{"city":"Lyon"}}</tool_call>`
+	m, f := toolModel(t, script)
 	m.NativeGrammar = true
 	m.Decode = func(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 		if sampling.Grammar == "" {
@@ -170,11 +172,11 @@ func TestGrammarFallbackCountsRepaired(t *testing.T) {
 		return f.decode(ctx, ids, limit, state, sampling, yield)
 	}
 	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
-		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ToolChoice: json.RawMessage(`"required"`), MaxTokens: 128}, nil)
-	if err != nil || len(res.ToolCalls) != 1 {
-		t.Fatal(err, res)
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ToolChoice: json.RawMessage(`"required"`), MaxTokens: 256}, nil)
+	if err != nil || len(res.ToolCalls) != 2 {
+		t.Fatal(err, res.ToolCalls)
 	}
-	if st := m.ToolStats(); st.Repaired != 1 {
+	if st := m.ToolStats(); st.Repaired != 2 {
 		t.Fatalf("stats %+v", st)
 	}
 }
