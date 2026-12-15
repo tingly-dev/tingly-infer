@@ -6,7 +6,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,6 +41,7 @@ func run() error {
 	var opts infer.CPUOptions
 	svc := defineServiceFlags(flag.CommandLine, &opts)
 	lib, timeout, port, maxLoaded, pinned, observe := &svc.lib, &svc.timeout, &svc.port, &svc.maxLoaded, &svc.pinned, &svc.observe
+	drainTimeout := &svc.drain
 	budget, contextCost := &svc.budget, &svc.contextCost
 	inspect := flag.Bool("inspect", false, "print GGUF metadata as JSON without loading weights or libraries")
 	trustIdentity := flag.Bool("trust-identity", false, "accept X-Tingly-Infer-Tenant/User/User-Session from the TINGLY_INFER_API_KEY holder")
@@ -178,6 +181,9 @@ func run() error {
 	if *timeout < time.Second || *timeout > time.Hour {
 		return errors.New("-timeout must be between 1s and 1h")
 	}
+	if *drainTimeout < 0 || *drainTimeout > time.Hour {
+		return errors.New("-drain-timeout must be between 0 and 1h")
+	}
 	if opts.Parallel < 1 || opts.Context < 1 || opts.QueueTimeout <= 0 {
 		return errors.New("-parallel, -context and -queue-timeout must be positive")
 	}
@@ -217,6 +223,12 @@ func run() error {
 		return errors.New("GPU layer controls require -lib")
 	}
 	var err error
+	// Serving-mode lifecycle hooks. closeRuntime drains shared loads and
+	// stops isolated children; terminateRuntime is the last resort after the
+	// shutdown grace; metricsBase keeps /metrics served behind the drain.
+	var closeRuntime func() error
+	var terminateRuntime func() int
+	var metricsBase func(io.Writer) error
 	if opts.Isolation, err = isolation(svc.isolation, svc.hangTimeout); err != nil {
 		return err
 	}
@@ -273,6 +285,7 @@ func run() error {
 			return err
 		}
 		defer m.Close()
+		closeRuntime, terminateRuntime, metricsBase = m.Close, m.TerminateWorkers, m.WriteMetrics
 		id = strings.Join(m.IDs(), ", ")
 		server.Handler = m
 		if yamlModels != nil {
@@ -291,6 +304,7 @@ func run() error {
 			return err
 		}
 		defer models.Close()
+		closeRuntime, terminateRuntime, metricsBase = models.Close, models.TerminateWorkers, models.WriteMetrics
 		if watchReload != nil {
 			defer watchReload(models)()
 		}
@@ -308,6 +322,7 @@ func run() error {
 			return err
 		}
 		defer m.Close()
+		closeRuntime, terminateRuntime, metricsBase = m.Close, m.TerminateWorkers, m.WriteMetrics
 		if *rounds > 0 {
 			return bench.Single(os.Stdout, m, elapsed, *rounds, *tokens, *timeout, *host)
 		}
@@ -325,44 +340,51 @@ func run() error {
 			return err
 		}
 		server.Handler = m.Handler()
+		closeRuntime = func() error { return nil }
 	}
 	// The request ring is process-wide and off by default.
 	infer.SetRequestRing(svc.requestRing)
-	next := server.Handler
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := server.Handler
+	next := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), *timeout)
 		defer cancel()
 		if *observe {
 			ctx = infer.WithObserver(ctx, func(s infer.Sample) { b, _ := json.Marshal(s); log.Printf("inference %s", b) })
 		}
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+		inner.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	// The drain wrapper is outermost so it accounts for and gates every
+	// endpoint, including reloads. Readiness and drain share the bearer rule
+	// of the rest of the worker: /admin/drain is mounted only when the key is
+	// configured, exactly like /admin/reload.
+	drainer := newDrain(*drainTimeout, metricsBase)
 	if key, ok := os.LookupEnv("TINGLY_INFER_API_KEY"); ok {
 		if strings.TrimSpace(key) == "" {
 			return errors.New("TINGLY_INFER_API_KEY is empty")
 		}
 		if reloader != nil {
 			// The admin endpoint exists only behind the bearer check.
-			server.Handler = withReload(server.Handler, reloader)
+			next = withReload(next, reloader)
 		}
+		next = withDrain(next, drainer, true)
 		if *trustIdentity {
-			server.Handler = infer.TrustIdentity(server.Handler, key)
+			next = infer.TrustIdentity(next, key)
 		} else {
-			server.Handler = infer.RequireBearer(server.Handler, key)
+			next = infer.RequireBearer(next, key)
 		}
+	} else {
+		next = withDrain(next, drainer, false)
+	}
+	server.Handler = next
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
 	}
 	log.Printf("tingly-infer serving %s at http://%s/v1", id, addr)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		stop()
-		return server.Shutdown(context.Background())
-	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	return serveUntilSignal(&server, ln, signals, drainer, *drainTimeout, closeRuntime, terminateRuntime, os.Exit)
 }
 
 var (

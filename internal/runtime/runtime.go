@@ -83,6 +83,17 @@ func (r *Runtime) Close() error {
 	return r.ep.close()
 }
 
+// TerminateWorkers kills this instance's isolated backend process, if any.
+// It is the last resort when a shutdown grace expires; in-process backends
+// are unaffected because process exit reclaims them.
+func (r *Runtime) TerminateWorkers() int {
+	if r.ep == nil || r.ep.remote == nil {
+		return 0
+	}
+	r.ep.remote.worker.Kill()
+	return 1
+}
+
 func Open(path string, opts CPUOptions) (*Runtime, error) {
 	return open(path, opts, false)
 }

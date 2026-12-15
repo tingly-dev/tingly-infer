@@ -694,13 +694,13 @@ kill -HUP "$(pgrep -x tingly-infer)"
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
 ```
 
-HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、requestRing、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、drainTimeout、observe、requestRing、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
 
 | 字段 | 含义 |
 |---|---|
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
-| spec.server | port、timeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
+| spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
 | spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、isolation、workerHangTimeout。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
@@ -720,6 +720,25 @@ task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ```
+
+### 就绪、排空与退出
+
+`GET /healthz` 描述模型状态；`GET /readyz` 只回答进程是否可以接新请求（配置已加载、监听器已启动、未排空）。两者都在 TINGLY_INFER_API_KEY 的 bearer 之后。负载均衡器应把 `/readyz` 用作健康探针，把 `/healthz` 留给观测与排障。
+
+主动把实例移出轮换（设置密钥时可用）：
+
+```sh
+curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/readyz
+curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
+  'http://127.0.0.1:18191/admin/drain?grace=60s'
+# 宽限期到仍有请求时，再调用会取消它们
+curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
+  'http://127.0.0.1:18191/admin/drain?abort=1'
+```
+
+排空开始后，新的聊天、嵌入、生图与批次请求返回 503 和 `Retry-After: 1`；在途请求、SSE 流、请求内的冷加载和生图任务继续执行。`?grace` 缺省使用 `-drain-timeout`（YAML `spec.server.drainTimeout`，默认 30s）。响应中的 `status` 为 `drained` 或 `draining`，并给出剩余 `inflight`；`abort=1` 返回 `canceled_now`。排空不可逆，恢复接流量需要重启进程。排空期间 `/metrics` 额外提供 `tingly_infer_draining` 与 `tingly_infer_drain_*` 计数。
+
+收到 SIGTERM 或 SIGINT 时进程先做同样的排空，宽限期内完成则退出码为 0；超过宽限期会取消剩余请求、终止隔离子进程并以 1 退出。流式响应会完整结束或收到连接关闭，不会无限等待卡住的 native 调用。`-drain-timeout 0` 表示立即强制退出，适合作业型进程。
 
 ### 故障隔离
 

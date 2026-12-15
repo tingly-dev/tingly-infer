@@ -1658,3 +1658,23 @@ func (m *Manager) Close() error {
 	})
 	return m.closeErr
 }
+
+// TerminateWorkers kills every isolated worker process immediately. It is
+// used when a shutdown grace expires: the in-flight calls fail with ErrWorker
+// and a stuck native load cannot hold the process open. In-process backends
+// are not interrupted; exiting the process reclaims them. It returns the
+// number of worker processes killed.
+func (m *Manager) TerminateWorkers() int {
+	m.mu.Lock()
+	kills := make([]func(), 0, len(m.all))
+	for _, e := range m.all {
+		if e.ep != nil && e.ep.remote != nil {
+			kills = append(kills, e.ep.remote.worker.Kill)
+		}
+	}
+	m.mu.Unlock()
+	for _, kill := range kills {
+		kill()
+	}
+	return len(kills)
+}

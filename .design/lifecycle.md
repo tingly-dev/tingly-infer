@@ -176,3 +176,21 @@ YAML 的 `spec.reload.wait` 与 `spec.reload.inPlace`（命令行 -reload-wait�
 **代价**　满载扩容可能按 LRU 淘汰其他模型的空闲实例，冷启动失败也会计入该副本的 load_failures。副本之间不共享 KV，同一前缀在不同副本上各自计算。负载以 Manager 租用数衡量，不区分请求长度。缓存命中可能选中更忙的副本，令该请求排队更久；偏好强度由 `Manager.SetRouteWeights`、`-route-cache-weight`/`-route-pin-weight` 或 YAML `spec.routing` 调整，Cache=0 即退回盲目最少租用。HTTP 尚未开放自动前缀，因此前缀偏好只对 Go 调用者生效。
 
 **验证**　TestReplicaLoadBalancing 检查按需扩容、复用最空闲副本和整体卸载。TestReplicaFailover 检查单副本加载失败时切换到健康副本，全部失败时返回错误。TestReplicaSessionAffinity 检查句柄前缀、忙碌时仍回到原副本、伪造句柄和副本卸载后返回 409 且不触发加载。TestReplicaPrefixAffinity、TestReplicaRouteWeights、TestReplicaPinnedPrefixWeight、TestReplicaRouteHitRate、TestReplicaUnloadedNotPreferred 与 TestReplicaWarmup 覆盖前缀偏好与溢出、权重与 pin、命中率对照、卸载与淘汰后的失效，以及按副本计数的上限。
+
+## 排空、就绪与进程退出
+
+**问题**　原先 `SIGTERM`/`SIGINT` 直接调用 `http.Server.Shutdown`，没有排空阶段：进程停止监听后立刻等待在途请求，超过操作系统或编排器宽限期就被杀死，正在输出的 SSE 和长生成被截断。`/healthz` 只描述模型状态，负载均衡器无法区分“进程可接新请求”和“模型详情”。运维也没有主动把实例移出轮换的接口。
+
+**方案**　考虑过三种做法：在每个 Runtime/Manager 内实现排空；由外部 supervisor 负责；在独立服务入口增加进程级生命周期。前两者中，Runtime/Manager 的 `Close` 契约是“调用方先排空”，嵌入 TB 的原生调用不应被 HTTP 语义改变；外部 supervisor 又看不到传输层。选择在 [drainState](../cmd/tingly-infer/drain.go) 中实现进程级状态机，包在最终 HTTP handler 之外，覆盖所有传输入口。
+
+**就绪与健康**　`GET /readyz` 只回答进程级问题：配置已加载（handler 已构建）、监听器已启动、未进入排空。排空后返回 503 并带 `Retry-After: 1`。`GET /healthz` 保持原义，继续按模型 ID 报告 backend、quant、resident、租用、加载次数和 worker 状态，排空期间照常返回 200。`/v1/models` 与 `/metrics` 在排空期间也可读；`/metrics` 额外包含进程级 `tingly_infer_draining`、`drain_inflight_requests`、`drain_starts_total`、`drain_admitted_requests_total`、`drain_canceled_requests_total`、`drain_aborts_total` 与 `drain_workers_killed_total`。两个探针与 `/healthz` 一样位于 `TINGLY_INFER_API_KEY` 的 bearer 之后，与现有 worker 路由一致。
+
+**主动排空**　`POST /admin/drain` 与 `/admin/reload` 使用同一鉴权规则：只在设置了 API 密钥时注册，且必须携带 bearer。请求先置为 draining，此后所有非探针请求（聊天、嵌入、生图、批次、重载等）立即返回 503 与 `Retry-After`，已在途的请求、SSE 流、请求内的冷加载和生图任务继续执行。可选的 `?grace=30s` 限定调用等待多久，缺省使用 `-drain-timeout`/`spec.server.drainTimeout`（默认 30 秒）。全部结束时返回 `status=drained`；宽限期到仍有在途请求时返回 `status=draining` 与剩余数量，进程保持运行。再次调用并带 `?abort=1` 会取消所有在途请求的上下文，返回 `canceled_now` 计数；取消在解码步或批次边界生效，SSE 连接由 `server.Close` 收尾，不会阻塞。被取消的请求随后按空排空报告 `drained`。排空不可逆，重新接流量需要重启进程。
+
+**终止信号**　设置 `-drain-timeout` 或 YAML `spec.server.drainTimeout`（0 至 1 小时，进程级字段，热重载时不可修改）后，`SIGTERM`/`SIGINT` 先调用同一状态机：停止准入，然后在宽限期内 `Shutdown` 等待在途 HTTP 请求和 SSE 完整结束，再调用 Runtime/Manager 的 `Close` 排空共享加载并停止子进程。全部完成时记录 `drained in ...` 并正常返回，进程以 0 退出。宽限期到仍有工作、或 `Close` 未在剩余时间内结束时，取消在途请求、终止隔离子进程、强制关闭连接，记录 `drain grace ... exceeded`，进程以 1 退出。`os.Exit` 放在强制路径，保证卡住的 native 调用或慢客户端不会拖住退出。
+
+**隔离 worker**　正常路径由 Manager/Directory/Runtime 的 `Close` 关闭子进程，监管者先关闭管道，让子进程释放模型后退出，超过其 `stopGrace` 才强杀。强制路径调用 `TerminateWorkers` 直接杀死所有隔离子进程，使在途调用立即以 `ErrWorker` 结束；`Worker.Stats.Kills` 和 `tingly_infer_worker_kills_total` 记录强杀，排空计数 `drain_workers_killed_total` 另外记录本次强制终止的数量。这样排空不会等待一个卡死的 native 加载。
+
+**代价**　计数发生在传输层，因此只覆盖独立服务的 HTTP 入口；TB 原生调用仍遵循“调用方先排空再 Close”的既有契约。没有 API 密钥时 `/admin/drain` 不注册，只能依赖信号排空。进程级字段不能在热重载中修改。`?abort=1` 会主动中断调用方可见的生成，只应在需要立即退出或迁移时使用。
+
+**验证**　[drain_test.go](../cmd/tingly-infer/drain_test.go) 使用假 handler 覆盖：排空等待慢 SSE 完成并收到 `[DONE]`；排空期间新请求得到 503 与 `Retry-After`，`/healthz` 与 `/v1/models` 仍可用；`abort=1` 取消在途请求且随后报告空排空；`/metrics` 合并进程级计数与模型指标；bearer 鉴权；信号路径在宽限期内等待流完成并以 0 返回，以及宽限期到强制退出码 1、调用 `TerminateWorkers`。配置侧 TestDrainConfig 与 TestReloadConfig 校验 `drainTimeout` 的解析、范围和不可热改。真实 Qwen2.5-0.5B Q8_0 上以流式长回答在生成中途发送 `SIGTERM`，流完整收到 `[DONE]`，进程退出码为 0，见 [HISTORY](../HISTORY.md)。

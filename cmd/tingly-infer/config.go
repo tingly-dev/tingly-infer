@@ -29,9 +29,10 @@ type configFile struct {
 	} `yaml:"metadata"`
 	Spec struct {
 		Server struct {
-			Port    *int           `yaml:"port"`
-			Timeout *time.Duration `yaml:"timeout"`
-			Observe *bool          `yaml:"observe"`
+			Port         *int           `yaml:"port"`
+			Timeout      *time.Duration `yaml:"timeout"`
+			DrainTimeout *time.Duration `yaml:"drainTimeout"`
+			Observe      *bool          `yaml:"observe"`
 			// RequestRing keeps the most recent request traces for
 			// GET /debug/requests. Zero disables the ring; counters stay on.
 			RequestRing *int `yaml:"requestRing"`
@@ -311,6 +312,9 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
 		return nil, errors.New("spec.server.port must be 1..65535")
 	}
+	if s.DrainTimeout != nil && (*s.DrainTimeout < 0 || *s.DrainTimeout > time.Hour) {
+		return nil, errors.New("spec.server.drainTimeout must be 0..1h")
+	}
 	if s.RequestRing != nil && *s.RequestRing < 0 {
 		return nil, errors.New("spec.server.requestRing must not be negative")
 	}
@@ -332,6 +336,7 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	values := map[string]string{}
 	setDefault(values, "port", s.Port)
 	setDefault(values, "timeout", s.Timeout)
+	setDefault(values, "drain-timeout", s.DrainTimeout)
 	setDefault(values, "observe", s.Observe)
 	setDefault(values, "request-ring", s.RequestRing)
 	setDefault(values, "lib", r.Library)

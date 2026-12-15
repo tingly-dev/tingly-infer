@@ -232,6 +232,26 @@ func (d *Directory) Close() error {
 	return d.replace(nil)
 }
 
+// TerminateWorkers kills the isolated backend processes of the current
+// snapshot. It is used when a shutdown grace expires; it returns how many
+// were killed. In-process models are left to process exit.
+func (d *Directory) TerminateWorkers() int {
+	d.mu.Lock()
+	var kills []func()
+	if d.current != nil {
+		for _, e := range d.current.routes {
+			if e.remote != nil {
+				kills = append(kills, e.remote.worker.Kill)
+			}
+		}
+	}
+	d.mu.Unlock()
+	for _, kill := range kills {
+		kill()
+	}
+	return len(kills)
+}
+
 // Status returns a copy of the current model set and per-model counters.
 func (d *Directory) Status() map[string]Status {
 	d.mu.Lock()

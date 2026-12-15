@@ -9,6 +9,27 @@
 | 2026-12-12 | `c436fcc54` | M1，GoInfer CPU 接入 Qwen2.5，多轮对话、采样、SSE 与 Box 客户端回归 |
 | 2026-12-13 | `0ac8dfa62` | M2，摘要识别 Qwen3-0.6B，按请求启用思考，验证输出截断 |
 | 2026-12-13 | `9df45a30c` | M2，双模型并行、目录重载、失败回滚、在途请求排空 |
+| 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出 |
+
+## 2026-12-15 · 优雅排空与进程退出
+
+Linux amd64，Go 1.27.0，CGO_ENABLED=0。GoInfer CPU 加载
+`qwen2.5-0.5b-instruct-q4_k_m.gguf`，端口 18994–18996，`-drain-timeout 120s`。
+请求 80 tokens 的流式长回答，首帧到达后发信号或调用管理端点。
+
+- SIGTERM：收到信号时已输出 3 个 data 帧。排空让生成继续，客户端收到 83 个
+  data 帧、`finish_reason: length` 和 `[DONE]`，curl 退出码 0，排空耗时 2.674s，
+  进程日志为 `drained in 2.674s, exiting`，退出码 0。
+- `POST /admin/drain?grace=120s`：`/readyz` 由 200 变为 503；新聊天请求返回
+  503 与 `Retry-After: 1`；在途流仍完整收到 83 个 data 帧和 `[DONE]`；
+  响应 `status=drained, drained=true, inflight=0`。之后 `/readyz` 保持 503，
+  SIGTERM 后退出码 0。
+- 强制路径：`-drain-timeout 0s` 下在流中发 SIGTERM，日志记录
+  `drain grace 0s exceeded: canceled 1 in-flight requests` 与强制退出，退出码 1，
+  流被连接关闭截断，进程未挂起。
+- `CGO_ENABLED=0 go test ./...`、`go vet ./...` 与针对排空测试的
+  `CGO_ENABLED=1 go test -race` 通过。假后端覆盖慢流完成、503 与 Retry-After、
+  abort 取消、就绪与健康分工、bearer 鉴权、宽限期内的信号退出和超时强制退出。
 
 ## 2026-12-13 · M2
 

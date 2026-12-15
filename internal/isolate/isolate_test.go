@@ -176,10 +176,13 @@ func TestKillRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := w.Stats()
-	if s.Crashes != 1 || s.Restarts != 1 || s.PID == pid || s.State != StateReady {
+	if s.Crashes != 1 || s.Kills != 1 || s.Restarts != 1 || s.PID == pid || s.State != StateReady {
 		t.Fatalf("%+v", s)
 	}
 	w.Close()
+	if s := w.Stats(); s.Kills != 1 {
+		t.Fatalf("graceful close counted a forced kill: %+v", s)
+	}
 	if _, err := w.Client(ctx); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
