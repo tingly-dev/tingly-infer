@@ -440,8 +440,8 @@ MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
   CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestParity -v
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go vet ./...
-# Mac 评测（仓库名从本地 HF 缓存读取，不下载；或直接给目录）
-task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit MLX_LIB=/path/libmlxc.dylib
+# Mac 评测（先 task mlx:fetch；仓库名从本地 HF 缓存读取，缺失时下载；或直接给目录）
+task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 ```
 
 `MLX_GO_MODELS` 指向 HF 缓存根（`models--mlx-community--<name>/snapshots/<sha>`），缺失时 parity 跳过。设计见 [Go 图构建](.design/mlx.md#go-图构建mlxgo2026-12-15)。
@@ -461,5 +461,5 @@ task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit MLX_LIB=/path/
 ```sh
 CGO_ENABLED=0 go test ./internal/hfcache
 # 缺失的仓库会自动下载；离线校验：
-task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit MLX_LIB=... OFFLINE=1
+OFFLINE=1 task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 ```
