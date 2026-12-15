@@ -420,3 +420,25 @@ Linux x86_64，80 核，CGO_ENABLED=0。`internal/backend/mlxrt` 用 purego 在�
 - 运行时约束：MLX 错误处理是进程级单例，绑定把所有调用串行化并在回调内复制错误串；流按线程，执行协程必须 `runtime.LockOSThread`。
 
 复查：`script/mlxrt/build.sh <venv> <输出目录>`，再按 [script/mlxrt](script/mlxrt/README.md) 生成参考值并设置 `MLX_LIB` 运行测试。
+
+## 2026-12-15 · MLX Go 图构建（mlxgo）
+
+Linux x86_64，80 核（共享，负载波动大），CGO_ENABLED=0。环境同前几节：MLX 0.32.5、mlx-lm 0.32.2、libmlxc 主干 `3a68346`，CPU 参考构建。`internal/backend/mlxgo` 不再使用导出的 `.mlxfn`，而是从 `mlxplan` 计划与模型目录的 safetensors 权重在 Go 里建图，并用自己的执行线程运行。Python 只在生成已提交的参考文件时使用。
+
+- 权重：Go 侧按 safetensors 头读取数据，支持 f16/bf16/f32 与 affine 量化（packed uint32 权重 + scales/biases，4bit 与 8bit）。名称、形状、dtype 与计划逐模块核对；量化参数从计划的默认值、embedding/lm_head 与路径覆盖解析。
+- 图：量化 embedding 按行 take 后 `mlx_dequantize`；逐层 RMSNorm、GQA、`fast_rope`（标量 offset = 缓存长度）、SDPA、gated silu MLP；final norm；tied embedding 用 `quantized_matmul(transpose=true)` 作 lm_head。KV 为 `[1, KVHeads, capacity, headDim]` 固定缓冲，容量以 256 为块增长，逻辑长度交给 SDPA。
+- 线程：每个 Model 一个 `runtime.LockOSThread` 的 goroutine，流与权重都在该线程创建，`Prefill`/`Step` 经 channel 调度；调用方不必锁线程。一个 Model 同时只服务一个序列。
+- 对齐结果（固定 26 token 提示，16 个位置，容差 0.05）：Qwen2.5-0.5B-Instruct-4bit（qwen2）、SmolLM2-135M-Instruct-8bit（llama）、Qwen3-0.6B-4bit（qwen3）的 max |Δlogit| 全部为 **0**，16/16 argmax 与贪心 token 相同。三个模型的参考与测试共用同一实现；llama 只补了 SmolLM2 两个元数据键的忽略，qwen3 的 q/k norm 走通用路径。
+- 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 预填充 26 token 约 76.6 s，解码 32 步约 129.0 s（约 0.2 token/s）。与本项目此前记录的 MLX CPU 参考 BLAS 量级一致；瓶颈在 MLX CPU 后端。完整 `./internal/backend/mlxgo` 测试（含三模型 parity）约 438 s。
+- 未覆盖：Metal/GPU、批处理与滑动窗口、MoE 与 gemma3、除 default/linear 外的 RoPE 缩放；这些在 `Open` 或 `checkPlan` 明确报错而不是近似。
+
+复查（不需要 Python）：
+
+```sh
+MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
+  CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestParity -v
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go vet ./...
+```
+
+`MLX_GO_MODELS` 指向 HF 缓存根（`models--mlx-community--<name>/snapshots/<sha>`），缺失时 parity 跳过。设计见 [Go 图构建](.design/mlx.md#go-图构建mlxgo2026-12-15)。

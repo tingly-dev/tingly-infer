@@ -319,6 +319,25 @@ func TestSyntheticEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("smollm2 metadata keys are ignored", func(t *testing.T) {
+		cfg := configJSON(t, llamaBase(), map[string]any{
+			"is_llama_config": true, "rope_interleaved": false,
+		})
+		p, err := Parse(cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"is_llama_config", "rope_interleaved"} {
+			found := false
+			for _, got := range p.Audit.Ignored {
+				found = found || got == key
+			}
+			if !found {
+				t.Errorf("%s is not in Audit.Ignored %v", key, p.Audit.Ignored)
+			}
+		}
+	})
+
 	t.Run("proportional partial rope", func(t *testing.T) {
 		cfg := configJSON(t, qwen2Base(), map[string]any{
 			"rope_scaling": map[string]any{

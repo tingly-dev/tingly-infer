@@ -26,3 +26,12 @@ $VENV/bin/python -I script/mlxexport/oracle.py --out script/mlxexport/refs \
 
 The test skips when `MLX_LIB`, a graph store (`MLX_ORACLE_STORE`) or the model
 weights are missing; references alone are not enough to run a graph.
+
+The same references drive the Go-built graph in `internal/backend/mlxgo`
+(no exported graph and no Python at test time). Point `MLX_GO_MODELS` at the
+HF cache root and run:
+
+```sh
+MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
+  CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestParity -v
+```

@@ -74,6 +74,48 @@ func (q Quantized) Release() {
 	}
 }
 
+// Dequantize expands packed affine weights (mlx_dequantize): w, scales and
+// biases as stored in an mlx-community checkpoint. biases may be nil for
+// two-output modes. The result has scales' dtype, which is what
+// QuantizedEmbedding returns after dequantizing the rows it looked up.
+func (a *Array) Dequantize(s *Stream, scales, biases *Array, groupSize, bits int, mode string) (*Array, error) {
+	if a == nil || scales == nil {
+		return nil, fmt.Errorf("mlxrt: dequantize: missing weights or scales")
+	}
+	wh, err := a.handle()
+	if err != nil {
+		return nil, err
+	}
+	sch, err := scales.handle()
+	if err != nil {
+		return nil, err
+	}
+	sh, err := s.handle()
+	if err != nil {
+		return nil, err
+	}
+	var bh handle
+	if biases != nil {
+		if bh, err = biases.handle(); err != nil {
+			return nil, err
+		}
+	}
+	if groupSize <= 0 || bits <= 0 {
+		return nil, fmt.Errorf("mlxrt: dequantize: invalid group %d / bits %d", groupSize, bits)
+	}
+	if mode == "" {
+		mode = "affine"
+	}
+	var out handle
+	err = a.s.l.call("mlx_dequantize", func() int32 {
+		return a.s.l.m.dequantize(&out, wh, sch, bh, optionalInt{int32(groupSize), true}, optionalInt{int32(bits), true}, mode, 0, optionalDtype{}, sh)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a.s.l.wrap(out), nil
+}
+
 // QuantizedMatmul computes x @ dequantize(w) (mlx_quantized_matmul). w is the
 // packed uint32 weight, scales/biases come from the checkpoint or Quantize.
 // transpose matches nn.QuantizedLinear: weights are [out, in] and transposed

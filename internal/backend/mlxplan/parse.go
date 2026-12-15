@@ -285,6 +285,10 @@ var ignoredKeys = set(
 	"do_sample", "temperature", "top_p", "top_k", "repetition_penalty",
 	"trust_remote_code", "use_return_dict", "output_loading_info",
 	"attn_implementation", "torch_compile", "compile",
+	// SmolLM2 ships these two transformers.js-era keys. mlx-lm's llama
+	// ModelArgs ignores unknown config fields, and rope_traditional defaults to
+	// false (interleaved), which is what rope_interleaved=false means.
+	"is_llama_config", "rope_interleaved",
 )
 
 var knownKeys = func() map[string]bool {
