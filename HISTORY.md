@@ -11,6 +11,50 @@
 | 2026-12-13 | `9df45a30c` | M2，双模型并行、目录重载、失败回滚、在途请求排空 |
 | 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出；音频输入（mtmd） |
 | 2026-12-15 | 本分支 | 端到端冒烟矩阵（script/e2e、task e2e）：19/19 通过 |
+| 2026-12-15 | 本分支 | 旧补全 `/v1/completions`（Raw 绕过模板）与嵌入重排 `/v1/rerank` |
+
+## 2026-12-15 · 旧补全与嵌入重排
+
+Linux amd64，Xeon E5-2698 v4（80 线程），Go 1.27.3，CGO_ENABLED=0，
+llama.cpp b13171 CPU。权重来自共享缓存：SmolLM2-135M-Instruct Q8_0
+（`TINGLY_COMPLETION`）与 bge-small-en-v1.5 Q8_0（`TINGLY_EMBED`），
+`YZMA_LIB` 指向本 worktree 的 `lib/b13171/linux-amd64-cpu`。
+
+### 旧补全
+
+`TestCompletionRawLive`：同一提示 `The capital of France is` 走 Raw 补全与
+聊天路径。Raw 只编码 BOS 加提示本身，共 **5** 个 prompt token；聊天模板渲染
+ChatML 后为 **35** 个，说明 `/v1/completions` 确实绕过了模板。请求
+`max_tokens=8, temperature=0, echo=true` 返回：
+
+```text
+The capital of France is Paris. Paris is a city known for
+```
+
+echo 前缀与提示逐字一致；字符串提示与单元素数组都返回 200。
+
+### 嵌入重排
+
+`TestRerankLive`：查询 `A man is playing a guitar`，三篇文档经
+`/v1/rerank`（bge-small-en-v1.5 Q8_0）返回：
+
+| 排名 | index | relevance_score | 文档 |
+| --- | --- | --- | --- |
+| 1 | 0 | 0.8688 | A person performs music on a guitar |
+| 2 | 2 | 0.5165 | A chef is cooking dinner in a kitchen |
+| 3 | 1 | 0.2986 | The stock market fell sharply on Tuesday |
+
+相关句明显高于无关句；`top_n=1` 只返回第一条。分数是余弦相似度，重排不是
+cross-encoder，质量与专用 reranker 不同。
+
+### 复查命令
+
+```sh
+export YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu
+export TINGLY_COMPLETION=<cache>/SmolLM2-135M-Instruct-Q8_0.gguf
+export TINGLY_EMBED=<cache>/bge-small-en-v1.5-q8_0.gguf
+CGO_ENABLED=0 go test ./internal/runtime -run 'TestCompletionRawLive|TestRerankLive' -v
+```
 
 ## 2026-12-15 · 端到端冒烟矩阵
 

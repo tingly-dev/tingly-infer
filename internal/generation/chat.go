@@ -161,6 +161,21 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if strings.Contains(system, MediaMarker) {
 		return contracts.Result{}, errors.New("system prompt contains the reserved media marker")
 	}
+	// Raw rendering is the legacy completion path: one user message goes to
+	// the engine verbatim. Anything else would need template structure the
+	// request does not supply, so reject it instead of dropping it. Tools are
+	// rejected here too: with no template, tool planning would dereference a
+	// nil *chat.Template.
+	if opt.Raw {
+		if system != "" || len(turns) != 1 || turns[0].Role != "user" ||
+			turns[0].Reasoning != "" || len(turns[0].ToolCalls) > 0 {
+			return contracts.Result{}, errors.New("raw prompt requires exactly one user message")
+		}
+		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || len(images) > 0 || len(audios) > 0 ||
+			opt.EnableThinking || opt.ThinkingBudget != 0 || opt.ResponseFormat != nil {
+			return contracts.Result{}, errors.New("raw prompt supports plain text decoding only")
+		}
+	}
 	if len(images) > 0 && len(audios) > 0 {
 		return contracts.Result{}, errors.New("images and audio cannot be combined in one request")
 	}
@@ -200,9 +215,13 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 	}
 
-	template, answerStart, err := m.Prompt(opt.EnableThinking, len(plan.tools) > 0, plan.required, plan.allowed)
-	if err != nil {
-		return contracts.Result{}, err
+	var template *chat.Template
+	var answerStart string
+	if !opt.Raw {
+		template, answerStart, err = m.Prompt(opt.EnableThinking, len(plan.tools) > 0, plan.required, plan.allowed)
+		if err != nil {
+			return contracts.Result{}, err
+		}
 	}
 	defs := plan.tools
 	if len(defs) == 0 {
@@ -213,6 +232,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 	}
 	render := func(system string, turns []chat.Turn) ([]tokenizer.Segment, error) {
+		if opt.Raw {
+			return []tokenizer.Segment{{Text: turns[0].Content}}, nil
+		}
 		var segments []tokenizer.Segment
 		program := m.Program
 		native := m.NativeRender
@@ -256,7 +278,10 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			return contracts.Result{}, err
 		}
 	} else {
-		ids, err = m.encode(segments, false)
+		// A raw prompt carries no template-provided BOS, so the encoder adds
+		// one, matching llama.cpp's raw completion path. Template-rendered
+		// prompts already include their own special tokens.
+		ids, err = m.encode(segments, opt.Raw)
 		if err != nil {
 			return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}

@@ -397,17 +397,23 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		}
 		respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
 	})
-	// Legacy completions, embeddings and other OpenAI routes are not served.
-	// Answer with an API error object instead of the mux's plain-text 404.
-	// The catch-all also receives method mismatches on known paths, which
-	// the mux would otherwise answer with 405.
+	// Unknown routes answer with an API error object instead of the mux's
+	// plain-text 404. The catch-all also receives method mismatches on known
+	// paths, which the mux would otherwise answer with 405.
 	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD", "/debug/requests": "GET, HEAD"}
+	if len(routes) > 0 {
+		// Legacy plain completion: deprecated by OpenAI but kept for client
+		// compatibility. It bypasses the chat template.
+		allowed["/v1/completions"] = "POST"
+	}
 	if len(images) > 0 {
 		allowed["/v1/images/generations"] = "POST"
 		allowed["/v1/images/edits"] = "POST"
 	}
 	if len(embeddings) > 0 {
 		allowed["/v1/embeddings"] = "POST"
+		// Rerank is embedding-based and available for every embedding route.
+		allowed["/v1/rerank"] = "POST"
 	}
 	if batch != nil {
 		allowed["/v1/batches"] = "POST"
@@ -689,6 +695,13 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 			"usage":   usage(result),
 		})
 	})
+	if len(routes) > 0 {
+		// Deprecated OpenAI plain-completion route. It reuses the chat run
+		// with a raw prompt, so no chat template is applied.
+		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
+			handleCompletions(w, r, routes)
+		})
+	}
 	if len(images) > 0 {
 		mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
 			r, trace := beginRequest(w, r)
@@ -903,6 +916,9 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				"object": "list", "data": data, "model": req.Model,
 				"usage": map[string]any{"prompt_tokens": result.PromptTokens, "total_tokens": result.PromptTokens},
 			})
+		})
+		mux.HandleFunc("POST /v1/rerank", func(w http.ResponseWriter, r *http.Request) {
+			handleRerank(w, r, embeddings)
 		})
 	}
 	return mux
