@@ -32,7 +32,7 @@ flowchart LR
 | Parallel | 1 至 4，GoInfer GPU 或 Inkling 限 1，llama GPU 多路需要 -batch |
 | Queue / QueueTimeout | 默认 0 个等待名额，最多 128 个。默认等待 10 秒，上限 1 分钟 |
 | Context | 默认 2048，允许 128 至 8192，Inkling 限 512 |
-| Sessions | 默认关闭，最多 8。加载配置须满足 (Parallel + Sessions + PrefixSlots) × Context ≤ 8192 |
+| Sessions | 默认关闭，最多 8。加载配置须满足 (Parallel + Sessions + PrefixSlots) × Context ≤ 8192；批处理且配置适配器时再计入 Parallel |
 
 最后一条是单模型 token 位置预算，无法据此推算实际内存字节数。TB 原生模式默认使用 4 个等待名额。
 
@@ -90,6 +90,21 @@ stateDiagram-v2
 **缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。placement 保留最后一次 GPU 加载的估算与实测，多副本时 replicas 列出各副本。registered 仅表示登记成功，不能证明实际硬件加载成功。
 
 **验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。
+
+## LoRA 适配器生命周期
+
+适配器属于模型实例，而不是请求或进程。清单中的每个 `adapters` 条目在实例加载时读入，摘要和基座元数据校验通过后由 llama.cpp 建立句柄；实例关闭时先释放适配器缓冲区再释放权重。多个请求共享同一组句柄，请求只选择名称和 scale。
+
+加载失败不会传播到模型：文件缺失、摘要不符、架构或层数不匹配、张量形状不支持都只把该适配器标记为 failed，基座随即可用。命名 failed 适配器的请求在已驻留实例上由准入前的检查直接拒绝；冷启动必须先加载实例，因此这一次可能触发淘汰，之后同样在准入前拒绝。请求不会占用生成槽。Status 的 `lora_adapters` 给出每个适配器的状态、字节数、请求数、请求失败数和加载失败标志；`ManagedStatus.load_failures` 仍只统计模型实例加载失败。
+
+空闲卸载、LRU 淘汰或显式 Unload 会释放实例及适配器，下一次请求按清单重新加载和校验，因此原子替换适配器文件后重载实例即可生效；摘要固定意味着内容变化需要更新清单并重启。自动 Metal 规划把适配器文件字节计入权重估算，批处理模式下为适配器私有 KV context 多留一组并行额度。
+
+```sh
+YZMA_LIB=... TINGLY_QWEN=... TINGLY_LORA=... \
+  CGO_ENABLED=0 go test -count=1 -run '^TestLoRA' ./internal/runtime
+```
+
+TestLoRAHotReload 走 Manager 的卸载/重载路径；其余真实权重用例见[模型适配](models.md#lora-适配器)。
 
 ## 服务配置
 

@@ -10,6 +10,21 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
+// LoRA is one trusted adapter file pinned by digest. Adapters are loaded with
+// the model instance and share its lifetime.
+type LoRA struct {
+	Name, Path, SHA256 string
+}
+
+// AdapterInfo is the load outcome of one configured LoRA adapter. Failed
+// adapters never fail the model: requests that name them are rejected.
+type AdapterInfo struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+	Bytes int64  `json:"bytes"`
+}
+
 // Config carries only the resolved execution settings. Queue, policy and
 // cache lifetimes stay with the runtime.
 type Config struct {
@@ -19,6 +34,7 @@ type Config struct {
 	Projector                                 string
 	GPUSplitMode                              string // "", "layer" or "row" for multiple devices
 	GPULayers, Parallel, Context, BatchTokens int
+	Adapters                                  []LoRA
 	Batch, PrefixCache                        bool
 	// KVType selects the llama.cpp KV cache element type. The zero value is
 	// f16.
@@ -35,6 +51,7 @@ type Engine struct {
 	NewState               func() cache.State
 	Close                  func() error
 	Backend, Quant, Device string
+	Adapters               []AdapterInfo
 	Resident               bool
 	Account                *memory.Account
 	BatchStats             func() *scheduler.BatchStats

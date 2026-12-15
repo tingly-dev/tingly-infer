@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,6 +84,8 @@ type configFile struct {
 type modelEntry struct {
 	ID   string `yaml:"id"`
 	Path string `yaml:"path"`
+	// Adaptors pins LoRA adapters loaded with this text model instance.
+	Adapters []adapterRegistration `yaml:"adapters"`
 	// MMProj is the trusted multimodal projector for this text model.
 	MMProj string `yaml:"mmproj"`
 	// Image selects a multi-file diffusion model instead of a text path.
@@ -222,6 +226,34 @@ func (p placementEntry) override() (placement, error) {
 	return r, nil
 }
 
+// adapterRegistration is shared by the YAML and JSON model catalogs. Paths
+// resolve relative to the catalog file, digests pin the loaded content.
+type adapterRegistration struct {
+	Name   string `yaml:"name" json:"name"`
+	Path   string `yaml:"path" json:"path"`
+	SHA256 string `yaml:"sha256" json:"sha256"`
+}
+
+// checkAdapters rejects malformed descriptors before the model is registered.
+// File content and base-model metadata are validated when the instance loads,
+// so a missing or broken file only disables that adapter.
+func checkAdapters(list []adapterRegistration) error {
+	seen := make(map[string]bool, len(list))
+	for _, a := range list {
+		if strings.TrimSpace(a.Path) == "" {
+			return fmt.Errorf("adapter %q requires a path", a.Name)
+		}
+		if seen[a.Name] {
+			return fmt.Errorf("duplicate adapter %q", a.Name)
+		}
+		seen[a.Name] = true
+		if b, err := hex.DecodeString(a.SHA256); err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("adapter %q requires a 64-character SHA-256", a.Name)
+		}
+	}
+	return nil
+}
+
 func (e modelEntry) registration() (registration, error) {
 	l, rep := e.Lifecycle, e.Replicas
 	if strings.TrimSpace(e.ID) != e.ID {
@@ -249,7 +281,13 @@ func (e modelEntry) registration() (registration, error) {
 	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
 		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
 	}
-	r := registration{ID: e.ID, Path: e.Path, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	if len(e.Adapters) > 0 && e.Image != nil {
+		return registration{}, errors.New("adapters are for a text model, not an image block")
+	}
+	if err := checkAdapters(e.Adapters); err != nil {
+		return registration{}, err
+	}
+	r := registration{ID: e.ID, Path: e.Path, Adapters: e.Adapters, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
 	if e.Image != nil {
 		r.Image = e.Image.model()
 	}

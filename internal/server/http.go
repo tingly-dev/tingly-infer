@@ -69,6 +69,10 @@ type ChatRequest struct {
 	// User is accepted for SDK compatibility and ignored. It is never an
 	// identity: isolation comes only from trusted middleware.
 	User string `json:"user"`
+	// Adapter selects a configured LoRA adapter by name. AdapterScale
+	// defaults to 1 when omitted; zero runs the base model.
+	Adapter      string   `json:"adapter"`
+	AdapterScale *float32 `json:"adapter_scale"`
 }
 
 type responseFormat struct {
@@ -1211,8 +1215,19 @@ func (req ChatRequest) Options() (contracts.ChatOptions, error) {
 	} else {
 		seed = rand.Int64()
 	}
+	scale := float32(0)
+	if req.Adapter != "" {
+		scale = 1
+	}
+	if req.AdapterScale != nil {
+		if req.Adapter == "" {
+			return contracts.ChatOptions{}, invalid("adapter_scale", "adapter_scale requires adapter")
+		}
+		scale = *req.AdapterScale
+	}
 	return contracts.ChatOptions{Tools: req.Tools, ToolChoice: req.ToolChoice, ParallelToolCalls: req.ParallelToolCalls, EnableThinking: req.EnableThinking, MaxTokens: limit, FitContext: fit, Temperature: req.Temperature, TopP: req.TopP, Seed: seed,
-		Stop: stop, ResponseFormat: format, Logprobs: req.Logprobs, TopLogprobs: top, PresencePenalty: req.PresencePenalty, FrequencyPenalty: req.FrequencyPenalty, LogitBias: bias}, nil
+		Stop: stop, ResponseFormat: format, Logprobs: req.Logprobs, TopLogprobs: top, PresencePenalty: req.PresencePenalty, FrequencyPenalty: req.FrequencyPenalty, LogitBias: bias,
+		Adapter: req.Adapter, AdapterScale: scale}, nil
 }
 
 func parseStop(raw json.RawMessage) ([]string, error) {

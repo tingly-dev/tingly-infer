@@ -7,6 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -54,6 +59,18 @@ type Capabilities struct {
 	// means the checkpoint has no chat template, so Chat rejects it.
 	Embedding     bool `json:"embedding,omitempty"`
 	EmbeddingOnly bool `json:"embedding_only,omitempty"`
+	// LoRA reports at least one configured LoRA adapter. Adapters load with
+	// the instance and share its lifetime.
+	LoRA bool `json:"lora,omitempty"`
+}
+
+// AdapterStatus reports one configured LoRA adapter. A failed adapter never
+// fails the model; its requests are rejected with the recorded error.
+type AdapterStatus struct {
+	backend.AdapterInfo
+	Requests   uint64 `json:"requests"`
+	Failures   uint64 `json:"failures"`
+	LoadFailed bool   `json:"load_failed"`
 }
 
 // KVStats is the configured KV cache estimate for one llama instance. It is
@@ -99,6 +116,8 @@ type Status struct {
 	IdleTTL      string                `json:"session_idle_ttl,omitempty"`
 	Capabilities Capabilities          `json:"capabilities"`
 	Policy       Policy                `json:"policy"`
+	// Adapters reports every configured LoRA adapter of a chat endpoint.
+	Adapters []AdapterStatus `json:"lora_adapters,omitempty"`
 	// Image is set for diffusion endpoints instead of the chat-context fields.
 	Image *ImageStatus `json:"image,omitempty"`
 	// Worker is set for isolated instances. Cache, session and batch fields
@@ -190,6 +209,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 			return o, err
 		}
 	}
+	if len(o.Adapters) > 0 && o.Backend != "llama" {
+		return o, fmt.Errorf("%w: LoRA adapters require the llama backend", ErrUnsupported)
+	}
 	return o, nil
 }
 
@@ -270,6 +292,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	}
 	m := engine.Chat
 	m.DisableToolGrammar = o.DisableToolGrammar
+	adapters := adapterStates(engine.Adapters)
 	caps := Capabilities{
 		Streaming: true, Tools: m.SupportsTools(),
 		Thinking:     m.SupportsThinking(),
@@ -279,8 +302,9 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		DynamicBatch: o.Batch && o.Backend == "llama",
 		CPUBatch:     o.Batch && o.GPULayers == 0,
 		LayerOffload: o.GPULayers != 0,
+		LoRA:         len(adapters) > 0,
 	}
-	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens,
+	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens, adapters: adapters,
 		kv:        kvStats(m.Spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
@@ -365,12 +389,36 @@ func (e *endpoint) status() Status {
 		limit, entries, ttl := e.sessions.Stats()
 		s.SessionLimit, s.Sessions, s.IdleTTL = limit, entries, ttl.String()
 	}
+	e.adapterMu.Lock()
+	for _, a := range e.adapters {
+		s.Adapters = append(s.Adapters, AdapterStatus{AdapterInfo: a.info, Requests: a.requests, Failures: a.failures, LoadFailed: a.info.State == "failed"})
+	}
+	e.adapterMu.Unlock()
+	slices.SortFunc(s.Adapters, func(a, b AdapterStatus) int { return strings.Compare(a.Name, b.Name) })
 	return s
 }
 
 func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, stream, session bool) error {
 	if e.policy.MaxOutputTokens > 0 && opt.MaxTokens > e.policy.MaxOutputTokens {
 		return fmt.Errorf("%w: max_tokens exceeds %d", ErrPolicy, e.policy.MaxOutputTokens)
+	}
+	if opt.Adapter != "" {
+		if !e.caps.LoRA {
+			return fmt.Errorf("%w: LoRA adapters", ErrUnsupported)
+		}
+		a := e.adapters[opt.Adapter]
+		if a == nil {
+			return fmt.Errorf("%w: unknown LoRA adapter %q", ErrUnsupported, opt.Adapter)
+		}
+		if a.info.State != "loaded" {
+			return fmt.Errorf("%w: LoRA adapter %q unavailable: %s", ErrUnsupported, opt.Adapter, a.info.Error)
+		}
+		scale := float64(opt.AdapterScale)
+		if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 0 || scale > maxAdapterScale {
+			return fmt.Errorf("adapter scale must be finite and between 0 and %d", maxAdapterScale)
+		}
+	} else if opt.AdapterScale != 0 {
+		return errors.New("adapter scale requires an adapter name")
 	}
 	if session && !e.caps.SessionCache {
 		return fmt.Errorf("%w: session caching disabled", ErrUnsupported)
@@ -452,6 +500,18 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
 	}
+	if a := e.adapter(opt.Adapter); a != nil {
+		e.adapterMu.Lock()
+		a.requests++
+		e.adapterMu.Unlock()
+		defer func() {
+			if err != nil {
+				e.adapterMu.Lock()
+				a.failures++
+				e.adapterMu.Unlock()
+			}
+		}()
+	}
 	if opt.FitContext && opt.MaxTokens == 0 {
 		opt.MaxTokens = e.policy.defaultOutput()
 	}
@@ -476,12 +536,16 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	}
 	keep := false
 
+	// KV state depends on the adapter and its scale, so cache entries carry
+	// that identity as a variant. This is what stops a base entry from
+	// serving an adapter request (and the reverse) with the wrong KV.
+	ns := adapterNamespace(opt.Adapter, opt.AdapterScale)
 	var pool *cache.Pool
 	var key string
 	if s.Key != "" {
 		pool = e.sessions
 		var state cache.State
-		key, state, err = pool.Take(s.Key, s.Owner, opt.Identity)
+		key, state, err = pool.TakeVariant(s.Key, s.Owner, opt.Identity, ns)
 		if err != nil {
 			return contracts.Result{}, err
 		}
@@ -492,7 +556,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		contracts.BindPrefix(&opt, func(ids []int, marks []cache.Breakpoint) cache.State {
 			var state cache.State
 			var restored bool
-			key, state, restored = pool.TakePrefixRestore(prefix, id, ids, marks)
+			key, state, restored = pool.TakePrefixRestoreVariant(prefix, id, ids, marks, ns)
 			trace.Restored(restored)
 			return state
 		})
@@ -550,14 +614,14 @@ func (e *endpoint) forgetSession(owner, key string, id cache.Identity) error {
 // the request's boundary, for cache-aware replica routing. known is false
 // for an isolated instance: its KV lives in the worker, which this side
 // cannot inspect, so the Manager falls back to its own last-replica hint.
-func (e *endpoint) holdPrefix(key cache.PrefixKey, id cache.Identity) (hold cache.PrefixHold, held, known bool) {
+func (e *endpoint) holdPrefix(key cache.PrefixKey, id cache.Identity, variant string) (hold cache.PrefixHold, held, known bool) {
 	if e.remote != nil {
 		return cache.PrefixHold{}, false, false
 	}
 	if e.prefixes == nil {
 		return cache.PrefixHold{}, false, true
 	}
-	hold, held = e.prefixes.Hold(key, id)
+	hold, held = e.prefixes.HoldVariant(key, id, variant)
 	return hold, held, true
 }
 
@@ -575,6 +639,81 @@ func (e *endpoint) forgetPrefixes(scope string) error {
 
 type chatFunc func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
 
+// maxAdapterScale bounds a request multiplier. Typical adapters use 0.5..2.
+const maxAdapterScale = 16
+
+type adapterState struct {
+	info     backend.AdapterInfo
+	requests uint64
+	failures uint64
+}
+
+// adapterStates indexes the backend's load outcomes. Configured adapters that
+// failed still get counters so their requests and failures stay visible.
+func adapterStates(infos []backend.AdapterInfo) map[string]*adapterState {
+	if len(infos) == 0 {
+		return nil
+	}
+	out := make(map[string]*adapterState, len(infos))
+	for _, info := range infos {
+		out[info.Name] = &adapterState{info: info}
+	}
+	return out
+}
+
+// statusAdapterInfos strips request counters from a worker snapshot.
+func statusAdapterInfos(list []AdapterStatus) []backend.AdapterInfo {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]backend.AdapterInfo, len(list))
+	for i, a := range list {
+		out[i] = a.AdapterInfo
+	}
+	return out
+}
+
+// configuredAdapterStates reports adapters before a worker has loaded them.
+func configuredAdapterStates(list []backend.LoRA) map[string]*adapterState {
+	if len(list) == 0 {
+		return nil
+	}
+	infos := make([]backend.AdapterInfo, len(list))
+	for i, a := range list {
+		infos[i] = backend.AdapterInfo{Name: a.Name, State: "loaded"}
+	}
+	return adapterStates(infos)
+}
+
+// adapter returns the counter entry for a configured adapter, or nil for an
+// unknown or empty name. Unknown names are rejected by check and are not
+// counted, so request input cannot grow the map.
+func (e *endpoint) adapter(name string) *adapterState {
+	if name == "" {
+		return nil
+	}
+	return e.adapters[name]
+}
+
+// boundaryKey hashes the request boundary for replica hints. Adapter variants
+// keep separate hints so one variant's miss cannot invalidate another's.
+func boundaryKey(prefix cache.PrefixKey, id cache.Identity, variant string) [32]byte {
+	b := cache.Boundary(prefix, id)
+	if variant == "" {
+		return b
+	}
+	return sha256.Sum256(append(b[:], variant...))
+}
+
+// adapterNamespace identifies the generation variant stored with a KV entry.
+// Zero scale produces the base weights, so it shares the base partition.
+func adapterNamespace(name string, scale float32) string {
+	if name == "" || scale == 0 {
+		return ""
+	}
+	return name + "@" + strconv.FormatFloat(float64(scale), 'g', -1, 32)
+}
+
 // embedFunc returns one vector per text and the encoded input token count.
 type embedFunc func(context.Context, []string) (backend.Embeddings, error)
 
@@ -590,6 +729,7 @@ type endpoint struct {
 	tier         *cache.Tier
 	batchStats   func() *scheduler.BatchStats
 	account      *memory.Account
+	adapters     map[string]*adapterState
 	caps         Capabilities
 	policy       Policy
 	gpuDevice    string
@@ -598,6 +738,7 @@ type endpoint struct {
 	resident     bool
 	quant        string
 	sessions     *cache.Pool
+	adapterMu    sync.Mutex
 	generate     chatFunc
 	toolStats    func() generation.ToolStats
 	embed        embedFunc

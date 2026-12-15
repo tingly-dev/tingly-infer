@@ -206,7 +206,7 @@ func (r *remote) fill(s *Status) {
 		return
 	}
 	s.PrefixCache, s.KVOffload, s.BatchStats = c.PrefixCache, c.KVOffload, c.BatchStats
-	s.ToolStats = c.ToolStats
+	s.ToolStats, s.Adapters = c.ToolStats, c.Adapters
 	s.SessionLimit, s.Sessions, s.IdleTTL = c.SessionLimit, c.Sessions, c.IdleTTL
 	// An image worker owns the sd.cpp context, the eager-load probe included.
 	// Copy the snapshot: status readers replace Stats and Probe on their own
@@ -468,7 +468,13 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	untrack := trackWorker(o.Isolation, w.Kill)
 	r.worker = w
 	st := first
-	ep := &endpoint{spec: spec, caps: st.Capabilities, policy: o.Policy, backend: st.Backend, batch: o.Batch, window: st.Context, batchTokens: o.BatchTokens,
+	adapters := adapterStates(statusAdapterInfos(st.Adapters))
+	if len(adapters) == 0 {
+		// The worker snapshot may predate status; configured names still give
+		// clear unknown/failed answers on the host side.
+		adapters = configuredAdapterStates(o.Adapters)
+	}
+	ep := &endpoint{spec: spec, caps: st.Capabilities, policy: o.Policy, backend: st.Backend, batch: o.Batch, window: st.Context, batchTokens: o.BatchTokens, adapters: adapters,
 		kv:        kvStats(spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		quant:     st.Quant, resident: st.Resident, gpuDevice: st.GPUDevice, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
@@ -497,15 +503,25 @@ func reserveIsolated(path string, o CPUOptions) (*memory.Reservation, error) {
 	if err != nil {
 		return nil, err
 	}
+	size := uint64(st.Size())
+	for _, a := range o.Adapters {
+		if as, err := os.Stat(a.Path); err == nil {
+			size += uint64(as.Size())
+		}
+	}
 	var total float64
 	for _, r := range ratios {
 		total += float64(r)
 	}
-	contexts := uint64(max(1, o.Parallel+o.Sessions+o.PrefixSlots)) * o.VRAM.ContextMiB()
+	sequences := o.Parallel + o.Sessions + o.PrefixSlots
+	if o.Batch && len(o.Adapters) > 0 {
+		sequences += o.Parallel
+	}
+	contexts := uint64(max(1, sequences)) * o.VRAM.ContextMiB()
 	names := strings.Split(o.GPUDevice, ",")
 	charges := make([]memory.DeviceCharge, len(names))
 	for i, name := range names {
-		weights := uint64(math.Ceil(float64(st.Size()) * float64(ratios[i]) / total / (1 << 20)))
+		weights := uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20)))
 		charges[i] = memory.DeviceCharge{Name: name, WeightMiB: weights + contexts, FreeBytes: func() uint64 { return math.MaxUint64 }}
 	}
 	return memory.ReserveDevices(o.VRAM, charges)

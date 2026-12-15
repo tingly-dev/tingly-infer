@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -100,6 +101,12 @@ type Capabilities = runtime.Capabilities
 
 // Status is a snapshot of resource usage without prompts or credentials.
 type Status = runtime.Status
+
+// AdapterStatus reports one configured LoRA adapter.
+type AdapterStatus = runtime.AdapterStatus
+
+// LoRA is one pinned adapter file loaded with its model instance.
+type LoRA = backend.LoRA
 
 type (
 	ChatRequest  = server.ChatRequest

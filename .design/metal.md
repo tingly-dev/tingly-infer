@@ -26,8 +26,8 @@ flowchart LR
 row(type, n) = n / 32 × 34 (q8_0)、n / 32 × 18 (q4_0)、n × 2 (f16)
 KV 字节 = 层数 × (row(type, KV 头数 × K 维度) + row(type, KV 头数 × V 维度)) × 对齐后的窗口
 每序列预留 = 向上取整的 KV MiB + 256 MiB 工作区
-序列数 = Parallel + Sessions + PrefixSlots
-统一内存预留 = 完整文件大小 + 每序列预留 × 序列数
+序列数 = Parallel + Sessions + PrefixSlots（批处理且配置 LoRA 适配器时再加 Parallel）
+统一内存预留 = 完整文件大小 + 适配器文件字节 + 每序列预留 × 序列数
 ```
 
 [规划器](../internal/device/metal/plan.go)使用下列初始经验参数，后续按实测校准。量化 KV 的行宽须为 32 的倍数，配置阶段会拒绝不满足的模型。

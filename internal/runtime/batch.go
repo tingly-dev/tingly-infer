@@ -75,7 +75,7 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 		// The batch leases one replica for all items, so record that decision
 		// once and seed every item's trace with it.
 		ctx, batchTrace := observe.Begin(ctx, "")
-		e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+		e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 		if errors.Is(err, errRetired) && attempt < 3 {
 			continue
 		}

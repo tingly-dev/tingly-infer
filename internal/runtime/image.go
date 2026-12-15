@@ -350,6 +350,9 @@ func ggufHeader(buf []byte) (string, error) {
 // limits in CPUOptions.normalized. One native context runs one job at a time;
 // concurrency comes from replicas.
 func imageOptions(o CPUOptions) (CPUOptions, error) {
+	if len(o.Adapters) > 0 {
+		return o, fmt.Errorf("%w: LoRA adapters are for a text model, not an image model", ErrUnsupported)
+	}
 	o.Parallel = 1
 	if o.Queue == 0 {
 		o.Queue = 4
@@ -1220,7 +1223,7 @@ func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest
 }
 
 func (m *Manager) serveImage(ctx context.Context, svc *service, req ImageRequest) (ImageResult, error) {
-	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil {
 		// A retired service is retried by GenerateImage with the same trace,
 		// so only the final rejection is published.

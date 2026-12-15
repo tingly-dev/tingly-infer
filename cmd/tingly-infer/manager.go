@@ -45,13 +45,14 @@ func (p placement) apply(o *infer.CPUOptions) {
 }
 
 type registration struct {
-	ID         string            `json:"id"`
-	Path       string            `json:"path"`
-	MMProj     string            `json:"mmproj,omitempty"`
-	Image      *infer.ImageModel `json:"image,omitempty"`
-	Preload    bool              `json:"preload"`
-	Persistent bool              `json:"persistent"`
-	KeepAlive  string            `json:"keep_alive"`
+	ID         string                `json:"id"`
+	Path       string                `json:"path"`
+	Adapters   []adapterRegistration `json:"adapters"`
+	MMProj     string                `json:"mmproj,omitempty"`
+	Image      *infer.ImageModel     `json:"image,omitempty"`
+	Preload    bool                  `json:"preload"`
+	Persistent bool                  `json:"persistent"`
+	KeepAlive  string                `json:"keep_alive"`
 	// KVType overrides the inherited llama.cpp KV cache element type.
 	KVType *string `json:"kv_type,omitempty"`
 	placement
@@ -101,6 +102,9 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 		if r.Image != nil {
 			if r.Path != "" {
 				return nil, fmt.Errorf("model %q must set either path or image, not both", r.ID)
+			}
+			if len(r.Adapters) > 0 {
+				return nil, fmt.Errorf("model %q: adapters are for a text model, not an image block", r.ID)
 			}
 			if r.MMProj != "" {
 				return nil, fmt.Errorf("model %q: mmproj is for a text model, not an image block", r.ID)
@@ -154,6 +158,15 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			r.MMProj = filepath.Join(filepath.Dir(path), r.MMProj)
 		}
 		cfg := infer.ModelConfig{Path: r.Path, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
+		if err := checkAdapters(r.Adapters); err != nil {
+			return nil, fmt.Errorf("model %q: %w", r.ID, err)
+		}
+		for _, a := range r.Adapters {
+			if !filepath.IsAbs(a.Path) {
+				a.Path = filepath.Join(filepath.Dir(path), a.Path)
+			}
+			cfg.Options.Adapters = append(cfg.Options.Adapters, infer.LoRA{Name: a.Name, Path: a.Path, SHA256: a.SHA256})
+		}
 		if r.MMProj != "" {
 			cfg.Options.MMProj = r.MMProj
 		}

@@ -203,6 +203,13 @@ func loadLlamaWeights(path string, o backend.Config) (llama.Model, string, *memo
 			return 0, "", nil, nil, err
 		}
 		size := uint64(info.Size())
+		// Adapter buffers are allocated alongside the weights and follow the
+		// same layer placement; add their file bytes to the estimate.
+		for _, a := range o.Adapters {
+			if as, err := os.Stat(a.Path); err == nil {
+				size += uint64(as.Size())
+			}
+		}
 		if o.GPUWeightMiB > 0 {
 			size = o.GPUWeightMiB << 20
 		}

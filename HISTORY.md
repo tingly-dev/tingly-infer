@@ -776,3 +776,30 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-c
 ## 2026-12-15 · TestCacheControlLive 覆盖 llama.cpp
 
 修复 [缓存断点](.design/prefix.md#缓存断点anthropic-cache_control)的真实模型测试：llama.cpp 子测试误用 GoInfer 的 `OpenCPUWithOptions`（该构造函数拒绝 llama 后端），改为按后端选择 `Open`。Linux amd64 CPU，Go 1.27，llama.cpp b13171，Qwen2.5 0.5B Instruct Q8_0，PrefixSlots 2，`TestCacheControlLive` 两个子测试（GoInfer CPU 与 llama.cpp）均通过。1h 系统断点冷请求输入 67 个 token，写 27（全部 1h）、读 0、普通输入 40；同一身份换问题读 38、写 0、普通输入 28，breakpoint_hits 为 1，两个后端数值一致。宿主与其他线程共享，单次运行。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 YZMA_LIB 时 llama 子测试以 `set YZMA_LIB to also run the llama.cpp backend` 跳过。
+
+## 2026-12-15 · LoRA 适配器（模型实例管理）
+
+`ba2e3db` 通过 yzma 使用 llama.cpp 原生 LoRA（`llama_adapter_lora_init`、`llama_set_adapters_lora`、`llama_adapter_lora_free`），不新增内核，CGO 仍为 0。配置、请求、缓存和生命周期见[模型适配](.design/models.md#lora-适配器)与[实例生命周期](.design/lifecycle.md#lora-适配器生命周期)。
+
+Linux amd64 CPU，Go 1.27.0，yzma v1.35.0，llama.cpp b13171，窗口 512，Qwen2.5 0.5B Instruct Q8_0。适配器为 [MadB0i/astrotrust-qwen2.5-0.5b-lora](https://huggingface.co/MadB0i/astrotrust-qwen2.5-0.5b-lora)：PEFT r=8、alpha=16、仅 q_proj/v_proj，safetensors 2,175,168 B。用 `gguf-py` 写入 96 个 `.lora_a/.lora_b` 张量，`general.architecture=qwen2`、`adapter.type=lora`、`adapter.lora.alpha=16`，得到 GGUF 2,169,408 B，SHA-256 `f3a2f7bfca2967567054c9a14a4704e92d2dc1e33bd2a851a56616b3a5662c50`。两份文件都放在共享缓存 `library/.cache/models/`，不随仓库分发。
+
+- `TestLoRALive`，同一提示、贪心、24 token。基座与 scale=0 输出逐字一致：
+  基座 `I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as text generation`
+  适配器 `I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as writing,`
+  流式回调拼接与一次性输出一致。
+- `TestLoRAPrefixKeying`，PrefixSlots=1，35 个输入 token：首次基座 0，基座重复复用 34，scale=0 复用基座条目 34；适配器首个请求复用 0（未拿基座 KV），适配器重复复用 34；换成 scale=2 再次复用 0。
+- `TestLoRASessionKeying`：适配器会话继续复用 32/33 个 token；用基座携带同一句柄返回 ErrStale（HTTP 409），不会混用 KV。
+- `TestLoRAMismatchedBase`：把适配器元数据架构改成 `llama` 后，模型仍正常回答，命名坏适配器的请求返回“does not match”，状态中该适配器为 failed 并保留文件字节数。
+- `TestLoRAHotReload`：Manager 卸载实例后再次请求重新加载适配器，贪心输出不变，累计加载 2 次。五个真实用例各约 3–9 秒。
+
+复现（适配器需自行下载并转换，或使用其他兼容 GGUF LoRA）：
+
+```sh
+export YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu
+export TINGLY_QWEN=$CACHE/qwen2.5-0.5b-instruct-q8_0.gguf
+export TINGLY_LORA=$CACHE/qwen2.5-0.5b-instruct-astrotrust-lora-f32.gguf
+CGO_ENABLED=0 go test -count=1 -run '^TestLoRA' ./internal/runtime
+CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go vet ./...
+```
+
+假后端用例覆盖名称选择、未知名称、失败适配器、scale 校验、请求/失败计数、前缀与显式会话分区、缓存变体的 Forget 语义与 offload 层变体保留、显存序列上限，以及已驻留实例在准入前拒绝失败适配器；GGUF 元数据用例覆盖摘要、`general.type`、`adapter.type`、架构和超出模型层数的块索引。未在 GPU 上实测适配器缓冲区占用，也未验证多适配器同请求。

@@ -56,6 +56,38 @@ llama.cpp 的 mtmd 负责视觉投影，不需要逐架构的模型代码。文�
 
 图像只允许出现在 user 消息；每个请求至多 4 张，每张解码后至多 8 MiB。图片按内容块顺序渲染，见[图像输入](generation.md#图像输入)。图片请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单目前固定 SmolVLM-256M 的权重与 mmproj，测试覆盖共享投影、未知投影、目录换投影与重命名。
 
+## LoRA 适配器
+
+[加载器](../internal/backend/llamacpp/lora.go) 通过 yzma 已暴露的 `llama_adapter_lora_init`、`llama_set_adapters_lora` 和 `llama_adapter_lora_free` 使用 llama.cpp 原生适配器。不需要新增内核或启用 CGO；适配器只对 llama 后端开放。
+
+一个模型实例可配置多个适配器，它们随实例加载、被所有请求共享、随实例释放：
+
+```yaml
+models:
+  - id: qwen
+    path: ../.local/qwen.gguf
+    adapters:
+      - name: astro
+        path: ../.local/astro-lora.gguf
+        sha256: f3a2f7bf...  # 完整 64 位十六进制
+```
+
+- 描述符只有名称、路径和完整 SHA-256。路径相对 YAML/JSON 清单解析；名称限 1–64 个 `[A-Za-z0-9._:-]` 字符且每组唯一。摘要必填，加载时对整文件重新计算，缺失或不符的适配器记为失败。JSON 清单使用同名 `adapters` 数组。图像模型不接受适配器。
+- 加载前读取有界 GGUF 头，要求 `general.type=adapter`、`adapter.type=lora`、`general.architecture` 与已加载模型一致，且所有 `blk.N` 不超过模型层数。llama.cpp 随后核对张量名和形状；任一失败只影响该适配器，模型继续提供基座服务。适配器失败在 Status 中保留原因和文件字节数，命名它的请求得到明确错误。
+- 请求通过 `ChatOptions.Adapter`（名称）和 `ChatOptions.AdapterScale`（0–16）选择。HTTP 字段为 `adapter` 和 `adapter_scale`，省略 scale 时默认 1；Go 调用方必须显式设置 scale。scale 为 0 等价于基座模型（KV 与基座共用分区），负数或非有限值被拒绝。
+- 适配器请求使用私有 KV context，不加入共享批处理：一个 context 只能有一组适配器，混批会串扰。代价是批处理模式下适配器请求少一层合并；显存预算和容量上限需要容纳额外的 context。
+- KV 与适配器和 scale 相关。[前缀缓存与显式会话](prefix.md#缓存隔离) 把适配器名称和 scale 作为缓存条目的变体参与匹配；基座、不同适配器和非零 scale 永不共享 KV，scale 0 与基座等价并共用分区。跨适配器继续使用旧会话句柄返回 ErrStale；ForgetSession、ForgetPrefixes 和 ForgetIdentity 仍按所有者/范围/身份清除全部变体。
+- Status 的 `lora_adapters` 按名称报告 `state`（loaded/failed）、`error`、`bytes`、`requests`、`failures` 和 `load_failed`。自动 Metal 规划、手动显存权重估算和隔离 worker 预留都把适配器文件字节计入，并为批处理模式多预留一组并行 context。
+- 空闲卸载、LRU 淘汰或重载会释放适配器缓冲区；下次加载按清单重新读取并校验摘要。替换文件内容需要新的清单和重启；摘要不符时该适配器失败而模型仍可用。摘要校验和 llama.cpp 的再次打开之间存在替换窗口，运营方只应用原子重命名发布完整文件，不要在加载期间原地修改。
+
+**背景**　llama.cpp 的上下文级适配器接口能让一份基座权重服务多个租户或用途，但适配器与基座不匹配时会产生无意义输出，KV 也会随适配器变化。
+
+**决策**　适配器作为模型实例的一部分管理：清单按模型声明、摘要固定、随实例加载和释放；基座元数据在原生加载前校验；坏适配器只拒绝指名请求。不把适配器并入共享批处理，KV 缓存按适配器与 scale 分区。
+
+**影响**　同一设备可共享一份基座并快速切换适配器，代价是批处理模式下每个适配器请求占用独立 context，且清单变更后需要重载实例或重启。一个请求只能选择一个适配器。
+
+**验证**　假后端覆盖选择、未知名称、失败适配器和 KV 分区；真实 Qwen2.5-0.5B 与 2 MiB LoRA 验证输出变化、scale=0 等价基座、前缀/会话隔离、坏基座元数据和实例重载。设置 TINGLY_QWEN、TINGLY_LORA 和 YZMA_LIB 后运行 `go test -count=1 -run '^TestLoRA' ./internal/runtime`。实测记录见 [HISTORY](../HISTORY.md)。
+
 ## 清单外回归
 
 使用 [SmolLM2 135M Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf)，SHA-256 为 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`。设置 TINGLY_SMOL_Q4 和 YZMA_LIB 后执行：

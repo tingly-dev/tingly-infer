@@ -109,6 +109,7 @@ const (
 
 type offloaded struct {
 	owner, hint [32]byte
+	variant     string      // generation variant, e.g. a LoRA adapter
 	scope       [32]byte    // prefix scope, for ForgetPrefixes
 	ident       [3][32]byte // identity path, for ForgetIdentity
 	bound       bool
@@ -226,7 +227,7 @@ func (t *Tier) reserve(e *cacheEntry, handle string, expires time.Time) *offload
 	if t.closed {
 		return nil
 	}
-	r := &offloaded{owner: e.owner, hint: e.hint, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle,
+	r := &offloaded{owner: e.owner, hint: e.hint, variant: e.variant, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle,
 		ready: make(chan struct{}), fingerprint: t.cfg.Fingerprint, expires: expires, pins: slices.Clone(e.pins)}
 	r.elem = t.lru.PushFront(r)
 	return r
@@ -271,7 +272,7 @@ func (t *Tier) put(r *offloaded, s State) {
 	if r.handle == "" {
 		for el := t.lru.Front(); el != nil; {
 			next := el.Next()
-			if o := el.Value.(*offloaded); o != r && o.at != snapshotting && o.handle == "" && o.owner == r.owner && len(o.tokens) <= len(tokens) && slices.Equal(o.tokens, tokens[:len(o.tokens)]) {
+			if o := el.Value.(*offloaded); o != r && o.at != snapshotting && o.handle == "" && o.owner == r.owner && o.variant == r.variant && len(o.tokens) <= len(tokens) && slices.Equal(o.tokens, tokens[:len(o.tokens)]) {
 				// Its breakpoints are prefixes of r and move over.
 				for _, pn := range o.pins {
 					r.pins, _ = addPin(r.pins, pn)
@@ -450,7 +451,7 @@ func (t *Tier) removeLocked(r *offloaded) {
 // bestPrefix finds the offloaded prefix entry of owner whose reusable
 // length is at least minTokens and longer than beat. Entries still being
 // copied are skipped, so such a request recomputes.
-func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) *offloaded {
+func (t *Tier) bestPrefix(owner, hint [32]byte, variant string, ids []int, minTokens, beat int) *offloaded {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var best *offloaded
@@ -464,7 +465,7 @@ func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) 
 			t.removeLocked(r)
 			continue
 		}
-		if r.at == snapshotting || r.handle != "" || r.owner != owner {
+		if r.at == snapshotting || r.handle != "" || r.owner != owner || r.variant != variant {
 			continue
 		}
 		if longestPin(r.pins, now) > commonPrefix(r.tokens, ids) {
@@ -481,12 +482,12 @@ func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) 
 
 // session finds an offloaded explicit session. While its state is still
 // being copied it returns a channel to wait on before looking again.
-func (t *Tier) session(key string, owner [32]byte) (*offloaded, <-chan struct{}) {
+func (t *Tier) session(key string, owner [32]byte, variant string) (*offloaded, <-chan struct{}) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for el := t.lru.Front(); el != nil; el = el.Next() {
 		r := el.Value.(*offloaded)
-		if r.handle != key || r.owner != owner {
+		if r.handle != key || r.owner != owner || r.variant != variant {
 			continue
 		}
 		if !time.Now().Before(r.expires) {
