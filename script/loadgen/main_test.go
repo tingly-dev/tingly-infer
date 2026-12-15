@@ -180,7 +180,11 @@ func TestExecuteAgainstFakeWorker(t *testing.T) {
 		if rep.Requests != 40 || rep.OK+rep.Status["429"] != 40 || rep.Status["429"] != rejected || rep.OK == 0 {
 			t.Fatal(stream, rep)
 		}
-		if rep.TTFTp50 <= 0 || rep.TTFTp95 < rep.TTFTp50 || rep.Latencyp95 < rep.TTFTp50 || rep.RequestsPerSec <= 0 || rep.TokensPerSec <= 0 {
+		if rep.Latencyp50 <= 0 || rep.Latencyp95 < rep.Latencyp50 || rep.RequestsPerSec <= 0 || rep.TokensPerSec <= 0 {
+			t.Fatal(stream, rep)
+		}
+		// TTFT exists only for streams; JSON responses report latency alone.
+		if stream == "true" && (rep.TTFTp50 <= 0 || rep.TTFTp95 < rep.TTFTp50 || rep.Latencyp95 < rep.TTFTp50) || stream == "false" && rep.TTFTp50 != 0 {
 			t.Fatal(stream, rep)
 		}
 		if stream == "true" && rep.CacheHits != rep.OK {
@@ -202,6 +206,11 @@ func TestCancellation(t *testing.T) {
 	c := testConfig("-url", srv.URL, "-n", "4", "-c", "2", "-cancel-rate", "1", "-cancel-min", "1ms", "-cancel-max", "5ms")
 	rep := execute(context.Background(), c, plan(c), io.Discard)
 	if rep.Status["canceled"] != 4 || rep.OK != 0 {
+		t.Fatal(rep)
+	}
+	// A request that outlives -timeout before its planned cancel is a timeout.
+	c = testConfig("-url", srv.URL, "-n", "2", "-c", "1", "-cancel-rate", "1", "-cancel-min", "1s", "-cancel-max", "1s", "-timeout", "5ms")
+	if rep := execute(context.Background(), c, plan(c), io.Discard); rep.Status["timeout"] != 2 {
 		t.Fatal(rep)
 	}
 }

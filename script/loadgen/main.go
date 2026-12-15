@@ -116,7 +116,7 @@ func prompt(r *rand.Rand, words, turn int) string {
 }
 
 type outcome struct {
-	status          string // HTTP code, "canceled", "interrupted" or "network"
+	status          string // HTTP code, "canceled", "timeout", "interrupted" or "network"
 	ttft, latency   time.Duration
 	completion, hit int
 }
@@ -145,8 +145,9 @@ func run(ctx context.Context, c config, client *http.Client, q request, conv *co
 	data, _ := json.Marshal(body)
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
+	var canceled atomic.Bool // the planned client cancellation fired
 	if q.CancelAfter > 0 {
-		t := time.AfterFunc(q.CancelAfter, cancel)
+		t := time.AfterFunc(q.CancelAfter, func() { canceled.Store(true); cancel() })
 		defer t.Stop()
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.URL, "/")+"/v1/chat/completions", bytes.NewReader(data))
@@ -171,8 +172,11 @@ func run(ctx context.Context, c config, client *http.Client, q request, conv *co
 	start := time.Now()
 	failed := func(o outcome) outcome {
 		conv.key, conv.msgs = "", nil // a failed turn invalidates the session
-		if ctx.Err() != nil && q.CancelAfter > 0 {
+		switch {
+		case canceled.Load():
 			o.status = "canceled"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			o.status = "timeout"
 		}
 		o.latency = time.Since(start)
 		return o
@@ -191,8 +195,7 @@ func run(ctx context.Context, c config, client *http.Client, q request, conv *co
 	if c.Stream {
 		text, err = readStream(resp.Body, start, &o)
 	} else {
-		text, err = readJSON(resp.Body, &o)
-		o.ttft = time.Since(start)
+		text, err = readJSON(resp.Body, &o) // no TTFT without streaming
 	}
 	if err != nil {
 		if errors.Is(err, errInterrupted) {
@@ -285,8 +288,8 @@ type report struct {
 	Seconds        float64        `json:"seconds"`
 	RequestsPerSec float64        `json:"requests_per_second"`
 	TokensPerSec   float64        `json:"completion_tokens_per_second"`
-	TTFTp50        float64        `json:"ttft_p50_ms"`
-	TTFTp95        float64        `json:"ttft_p95_ms"`
+	TTFTp50        float64        `json:"ttft_p50_ms,omitempty"` // streaming only
+	TTFTp95        float64        `json:"ttft_p95_ms,omitempty"`
 	Latencyp50     float64        `json:"latency_p50_ms"`
 	Latencyp95     float64        `json:"latency_p95_ms"`
 	CacheHits      int            `json:"cache_hits"`
@@ -311,7 +314,10 @@ func summarize(outs []outcome, elapsed time.Duration) report {
 			continue
 		}
 		rep.OK++
-		ttft, lat = append(ttft, o.ttft), append(lat, o.latency)
+		if o.ttft > 0 {
+			ttft = append(ttft, o.ttft)
+		}
+		lat = append(lat, o.latency)
 		tokens += o.completion
 		if o.hit > 0 {
 			rep.CacheHits++
@@ -494,7 +500,11 @@ func main() {
 	}
 	fmt.Printf("requests=%d ok=%d in %.2fs: %.2f req/s, %.1f completion tok/s, cache hits %d\n",
 		rep.Requests, rep.OK, rep.Seconds, rep.RequestsPerSec, rep.TokensPerSec, rep.CacheHits)
-	fmt.Printf("ttft p50=%.1fms p95=%.1fms  latency p50=%.1fms p95=%.1fms\n", rep.TTFTp50, rep.TTFTp95, rep.Latencyp50, rep.Latencyp95)
+	ttft := "ttft n/a (set -stream)"
+	if c.Stream {
+		ttft = fmt.Sprintf("ttft p50=%.1fms p95=%.1fms", rep.TTFTp50, rep.TTFTp95)
+	}
+	fmt.Printf("%s  latency p50=%.1fms p95=%.1fms\n", ttft, rep.Latencyp50, rep.Latencyp95)
 	codes := make([]string, 0, len(rep.Status))
 	for k := range rep.Status {
 		codes = append(codes, k)

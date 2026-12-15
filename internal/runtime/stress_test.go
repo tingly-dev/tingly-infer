@@ -61,13 +61,20 @@ var chaosDevices = []string{"CUDA0", "CUDA1", "CUDA2"}
 
 func stressDuration(t *testing.T) time.Duration {
 	v := os.Getenv("TINGLY_STRESS")
-	if v == "" {
-		t.Skip("set TINGLY_STRESS=1 or a duration such as 20s to run the chaos suite")
+	switch v {
+	case "":
+		t.Skip("set TINGLY_STRESS=1, a number of seconds or a duration such as 20s to run the chaos suite")
+	case "1", "true":
+		return 3 * time.Second
 	}
-	if d, err := time.ParseDuration(v); err == nil && d > 0 {
-		return d
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
 	}
-	return 3 * time.Second
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		t.Fatalf("TINGLY_STRESS=%q: want 1, seconds or a positive duration", v)
+	}
+	return d
 }
 
 // chaosWorld is the fake hardware, files and backend shared by all models.
@@ -570,7 +577,9 @@ func nativeClient(w *chaosWorld, m *Manager, counts *chaosCounts, stop <-chan st
 		case 0, 1:
 			time.AfterFunc(jitter(0, 3*time.Millisecond), cancel)
 		case 2:
-			ctx, cancel = context.WithTimeout(ctx, jitter(500*time.Microsecond, 4*time.Millisecond))
+			inner, stop := context.WithTimeout(ctx, jitter(500*time.Microsecond, 4*time.Millisecond))
+			outer := cancel
+			ctx, cancel = inner, func() { stop(); outer() }
 		}
 		var streamed strings.Builder
 		var emit func(string) error
@@ -923,8 +932,11 @@ func TestStressChaos(t *testing.T) {
 		t.Errorf("host ledger holds %d bytes after Close", h.Used)
 	}
 	for _, d := range chaosDevices {
-		if r := vram.Remaining(d); r != vramLimit || w.used[d] != 0 {
-			t.Errorf("device %s after Close: ledger remaining %d of %d MiB, fake used %d MiB", d, r, vramLimit, w.used[d])
+		w.mu.Lock()
+		used := w.used[d]
+		w.mu.Unlock()
+		if r := vram.Remaining(d); r != vramLimit || used != 0 {
+			t.Errorf("device %s after Close: ledger remaining %d of %d MiB, fake used %d MiB", d, r, vramLimit, used)
 		}
 	}
 	if left, err := os.ReadDir(w.kvDir); err != nil || len(left) != 0 {
@@ -951,6 +963,11 @@ func TestStressChaos(t *testing.T) {
 	t.Logf("outcomes %v", counts.m)
 	counts.mu.Unlock()
 	// The run must actually have exercised every feature it claims to test.
+	// Very short runs may miss rare events, so they only log the gaps.
+	report := t.Errorf
+	if duration < 3*time.Second {
+		report = t.Logf
+	}
 	for name, n := range map[string]uint64{
 		"applied reloads": uint64(applied.Load()), "offloads": w.offloads.Load(), "disk spills": w.spills.Load(),
 		"restores": w.restores.Load(), "prefix hits": w.prefixHits.Load(), "session hits": w.sessionHits.Load(),
@@ -959,7 +976,7 @@ func TestStressChaos(t *testing.T) {
 		"rejected thieves": uint64(counts.get("thief:409")),
 	} {
 		if n == 0 {
-			t.Errorf("chaos run exercised no %s", name)
+			report("chaos run exercised no %s", name)
 		}
 	}
 }
