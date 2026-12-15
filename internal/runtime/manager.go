@@ -19,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
@@ -100,6 +101,8 @@ type managed struct {
 	pending   *flight
 	timer     *time.Timer
 	status    ManagedStatus
+	// obs outlives loads so request histograms survive idle unloading.
+	obs *observe.Recorder
 }
 
 // service is one model ID and its replicas.
@@ -161,7 +164,7 @@ func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 			if err != nil {
 				return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
 			}
-			e := &managed{svc: svc, index: i, options: opts}
+			e := &managed{svc: svc, index: i, options: opts, obs: new(observe.Recorder)}
 			e.prepare = func() (loader, error) {
 				// The file may have been replaced between registration and a cold start.
 				s, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
@@ -185,7 +188,7 @@ func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	if maxLoaded > 0 && len(warm) > maxLoaded {
 		return nil, errors.New("preload count exceeds max-loaded")
 	}
-	m.handler = server.Handler(routes, m.Status)
+	m.handler = server.Handler(routes, m.Status, m.WriteMetrics)
 	// Hold preload leases together so the startup plan must actually fit.
 	for i, e := range warm {
 		_, err := m.acquire(context.Background(), e)
@@ -559,6 +562,7 @@ func (m *Manager) start(e *managed, f *flight) {
 	if err != nil {
 		e.status.Failures++
 	} else {
+		ep.observations = e.obs
 		e.ep = ep
 		e.status.Loads++
 		if ep.placement != nil {

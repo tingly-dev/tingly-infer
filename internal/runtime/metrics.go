@@ -1,0 +1,194 @@
+package runtime
+
+import (
+	"io"
+	"maps"
+	"slices"
+	"strconv"
+
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+)
+
+// metricSource is one model replica. Labels come only from operator-controlled
+// values: the model ID, the replica index and GGML device names. Request
+// content, credentials, identities, prefix scopes and session keys never reach
+// this type.
+type metricSource struct {
+	model, replica string
+	managed        *ManagedStatus // lifecycle, nil outside Manager
+	status         *Status        // nil while not loaded
+	obs            *observe.Recorder
+}
+
+const bytesPerMiB = 1 << 20
+
+// WriteMetrics writes the Prometheus text exposition for this runtime.
+func (r *Runtime) WriteMetrics(w io.Writer) error {
+	return writeEndpointMetrics(w, map[string]*endpoint{r.id: r.ep})
+}
+
+// WriteMetrics writes the Prometheus text exposition for this model.
+func (m *CPU) WriteMetrics(w io.Writer) error {
+	return writeEndpointMetrics(w, map[string]*endpoint{m.ID(): m.endpoint})
+}
+
+// WriteMetrics writes the Prometheus text exposition for the current model set.
+func (d *Directory) WriteMetrics(w io.Writer) error {
+	d.mu.Lock()
+	var routes map[string]*endpoint
+	if d.current != nil {
+		routes = d.current.routes
+	}
+	src := endpointSources(routes)
+	d.mu.Unlock()
+	return writeMetrics(w, src)
+}
+
+// WriteMetrics writes the Prometheus text exposition for every registered
+// replica, loaded or not. Request histograms survive idle unloading; runtime
+// counters such as admission and KV offload restart with each load.
+func (m *Manager) WriteMetrics(w io.Writer) error {
+	m.mu.Lock()
+	var src []metricSource
+	for _, id := range slices.Sorted(maps.Keys(m.models)) {
+		for _, e := range m.models[id].replicas {
+			s := m.replicaStatus(e)
+			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs})
+		}
+	}
+	m.mu.Unlock()
+	return writeMetrics(w, src)
+}
+
+func writeEndpointMetrics(w io.Writer, routes map[string]*endpoint) error {
+	return writeMetrics(w, endpointSources(routes))
+}
+
+func endpointSources(routes map[string]*endpoint) []metricSource {
+	src := make([]metricSource, 0, len(routes))
+	for _, id := range slices.Sorted(maps.Keys(routes)) {
+		e := routes[id]
+		s := e.status()
+		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations})
+	}
+	return src
+}
+
+func boolGauge(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func writeMetrics(w io.Writer, sources []metricSource) error {
+	var x observe.Exposition
+	for _, src := range sources {
+		addSource(&x, src)
+	}
+	_, err := x.WriteTo(w)
+	return err
+}
+
+func addSource(x *observe.Exposition, src metricSource) {
+	l := []observe.Label{{Name: "model", Value: src.model}, {Name: "replica", Value: src.replica}}
+	with := func(name, value string) []observe.Label {
+		return append(slices.Clip(l), observe.Label{Name: name, Value: value})
+	}
+	g := func(name, help string, v float64) { x.Gauge("tingly_infer_"+name, help, v, l...) }
+	c := func(name, help string, v float64) { x.Counter("tingly_infer_"+name+"_total", help, v, l...) }
+
+	// Lifecycle, managed models only.
+	placement := (*PlacementStatus)(nil)
+	if ms := src.managed; ms != nil {
+		for _, state := range stateRank {
+			x.Gauge("tingly_infer_model_state", "1 for the current replica lifecycle state, 0 otherwise.", boolGauge(ms.State == state), with("state", state)...)
+		}
+		g("model_leases", "Requests currently holding the replica loaded.", float64(ms.Leases))
+		c("model_loads", "Successful replica loads.", float64(ms.Loads))
+		c("model_unloads", "Replica unloads.", float64(ms.Unloads))
+		c("model_load_failures", "Failed replica loads.", float64(ms.Failures))
+		g("model_last_load_duration_seconds", "Wall time of the most recent load attempt.", float64(ms.LoadMillis)/1000)
+		placement = ms.Placement
+	}
+
+	if st := src.status; st != nil {
+		g("model_loaded", "1 while the replica's weights are loaded.", 1)
+		g("context_tokens", "Configured context window.", float64(st.Context))
+		g("admission_parallel", "Configured concurrent request slots.", float64(st.Parallel))
+		g("admission_active", "Requests holding a slot.", float64(st.Active))
+		g("admission_queue_capacity", "Configured waiting queue length.", float64(st.Queue))
+		g("admission_queued", "Requests waiting for a slot.", float64(st.Waiting))
+		if a := st.Admission; a != nil {
+			c("admission_rejected", "Requests rejected because the queue was full.", float64(a.Rejected))
+			c("admission_displaced", "Queued requests displaced by a higher priority arrival.", float64(a.Displaced))
+			c("admission_timed_out", "Requests whose queue wait exceeded the timeout.", float64(a.TimedOut))
+		}
+		if b := st.BatchStats; b != nil {
+			c("batch_calls", "Native batch decode calls.", float64(b.Calls))
+			c("batch_combined", "Batch calls that combined several sequences.", float64(b.Combined))
+			c("batch_tokens", "Tokens submitted in batch calls.", float64(b.Tokens))
+			c("batch_deferred", "Prefill chunks deferred by the step token budget.", float64(b.Deferred))
+			c("batch_aborted", "Batched sequences aborted by cancellation or failure.", float64(b.Aborted))
+			g("batch_step_tokens", "Configured token budget per batch step.", float64(b.StepTokens))
+		}
+		if p := st.PrefixCache; p != nil {
+			g("prefix_cache_slots", "Configured automatic prefix cache slots.", float64(p.Slots))
+			g("prefix_cache_entries", "Automatic prefix cache entries.", float64(p.Entries))
+			c("prefix_cache_hits", "Requests that reused a cached prefix.", float64(p.Hits))
+			c("prefix_cache_reclaims", "Idle prefixes evicted under VRAM pressure.", float64(p.Reclaimed))
+			c("prefix_cache_reused_tokens", "Prompt tokens served from cached prefixes.", float64(p.ReusedTokens))
+			c("prefix_cache_written_tokens", "Prompt tokens retained in the prefix cache.", float64(p.WrittenTokens))
+		}
+		g("sessions", "Explicit KV sessions held.", float64(st.Sessions))
+		g("session_limit", "Configured explicit KV session limit.", float64(st.SessionLimit))
+		if o := st.KVOffload; o != nil {
+			c("kv_offloads", "KV states offloaded from evicted prefixes and sessions.", float64(o.Offloads))
+			c("kv_offload_disk_spills", "Offloaded KV states moved from RAM to disk.", float64(o.Spills))
+			c("kv_offload_restores", "Offloaded KV states restored into a context.", float64(o.Restores))
+			c("kv_offload_restore_failures", "Offloaded KV states that failed to restore.", float64(o.RestoreFailures))
+			c("kv_offload_rejected", "KV states not offloaded because they exceed the budget.", float64(o.Rejected))
+			c("kv_offload_evictions", "Offloaded KV states dropped by the byte LRU.", float64(o.Evictions))
+			g("kv_offload_entries", "Offloaded KV states held.", float64(o.Entries))
+			g("kv_offload_ram_bytes", "Offloaded KV bytes held in host memory.", float64(o.HostBytes))
+			g("kv_offload_disk_bytes", "Offloaded KV bytes held on disk.", float64(o.DiskBytes))
+			g("kv_offload_ram_budget_bytes", "Configured host memory budget for offloaded KV.", float64(o.HostBudget))
+			g("kv_offload_disk_budget_bytes", "Configured disk budget for offloaded KV.", float64(o.DiskBudget))
+		}
+		if placement == nil {
+			placement = st.Placement
+		}
+	} else if src.managed != nil {
+		g("model_loaded", "1 while the replica's weights are loaded.", 0)
+	}
+
+	if placement != nil {
+		for _, d := range placement.Devices {
+			dl := with("device", d.Name)
+			x.Gauge("tingly_infer_placement_estimated_bytes", "Admission estimate of the replica's footprint on a device at its last GPU load.", float64(d.EstimatedMiB*bytesPerMiB), dl...)
+			x.Gauge("tingly_infer_placement_measured_bytes", "Free device memory consumed by the replica's last GPU load.", float64(d.MeasuredMiB*bytesPerMiB), dl...)
+			x.Gauge("tingly_infer_placement_device_total_bytes", "Device memory reported at the replica's last GPU load.", float64(d.TotalMiB*bytesPerMiB), dl...)
+		}
+	}
+
+	// Request metrics. Outcomes are a fixed enumeration.
+	m := src.obs.Snapshot()
+	ok := m.Requests - m.Failed
+	for _, o := range []struct {
+		name string
+		n    uint64
+	}{{"ok", ok}, {"error", m.Failed - m.Busy - m.Canceled}, {"busy", m.Busy}, {"canceled", m.Canceled}} {
+		x.Counter("tingly_infer_requests_total", "Finished requests by outcome.", float64(o.n), with("outcome", o.name)...)
+	}
+	c("prompt_tokens", "Prompt tokens of successful requests.", float64(m.Prompt))
+	c("cached_prompt_tokens", "Prompt tokens of successful requests served from KV cache.", float64(m.Cached))
+	c("completion_tokens", "Generated tokens of successful requests.", float64(m.Output))
+	d := src.obs.Distributions()
+	h := func(name, help string, hist observe.Histogram) { x.Histogram("tingly_infer_"+name, help, hist, l...) }
+	h("request_queue_wait_seconds", "Admission queue wait of every request.", d.QueueWait)
+	h("request_duration_seconds", "Wall time from entry to completion of every request.", d.Duration)
+	h("request_time_to_first_token_seconds", "Time to first generated token of successful requests.", d.TTFT)
+	h("request_decode_tokens_per_second", "Decode throughput after the first token of successful requests.", d.DecodeRate)
+	h("request_prompt_tokens", "Prompt tokens per successful request.", d.PromptTokens)
+	h("request_completion_tokens", "Generated tokens per successful request.", d.CompletionTokens)
+}

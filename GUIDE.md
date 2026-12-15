@@ -15,6 +15,21 @@ task start MODEL=/path/to/chat.gguf -- -observe
 
 第一条命令直接测量冷、热 KV 请求，不启动服务。无序列回退时追加 `-- -bench-cache=false`。第二条命令在 worker 日志输出请求耗时和 token 数。原生接入使用 `infer.WithObserver` 和 `Runtime.Metrics()`。详见[统计口径](.design/observability.md)和[Metal 预算](.design/metal.md)。
 
+worker 在 `GET /metrics` 提供 Prometheus 文本格式，与 `/healthz` 使用同一个凭证：
+
+```sh
+curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/metrics
+```
+
+```yaml
+scrape_configs:
+  - job_name: tingly-infer
+    authorization: {credentials_file: /etc/tingly-infer/key}
+    static_configs: [{targets: ["127.0.0.1:18191"]}]
+```
+
+标签只有 model、replica，以及 state、outcome、device，不含身份或会话。原生接入时调用 `m.WriteMetrics(w)`，或把 `infer.MetricsHandler(m)` 挂到已鉴权的路由。指标清单见[Prometheus 指标](.design/observability.md#prometheus-指标)。
+
 批量评测可使用[默认清单](benchmark/smoke.json)，先准备 `.local/qwen.gguf`。运行结果和基线比较方式见[评测套件](.design/benchmarks.md)。
 
 ```sh

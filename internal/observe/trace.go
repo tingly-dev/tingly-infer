@@ -143,13 +143,74 @@ type Metrics struct {
 	Queue        float64 `json:"queue_ms"`
 }
 
+// Distributions are per-endpoint request histograms in Prometheus base units.
+// Queue wait and duration cover every request, like the Metrics totals. Time
+// to first token, decode rate and token counts cover successful requests.
+type Distributions struct {
+	QueueWait        Histogram // seconds
+	Duration         Histogram // seconds
+	TTFT             Histogram // seconds
+	DecodeRate       Histogram // tokens per second
+	PromptTokens     Histogram
+	CompletionTokens Histogram
+}
+
+var (
+	latencyBuckets = []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60}
+	durationBucket = []float64{.01, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
+	rateBuckets    = []float64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000}
+	tokenBuckets   = []float64{16, 64, 256, 1024, 4096, 16384, 65536, 262144}
+)
+
+func newDistributions() Distributions {
+	return Distributions{
+		QueueWait: newHistogram(latencyBuckets...), Duration: newHistogram(durationBucket...),
+		TTFT: newHistogram(latencyBuckets...), DecodeRate: newHistogram(rateBuckets...),
+		PromptTokens: newHistogram(tokenBuckets...), CompletionTokens: newHistogram(tokenBuckets...),
+	}
+}
+
+func (d Distributions) clone() Distributions {
+	return Distributions{d.QueueWait.clone(), d.Duration.clone(), d.TTFT.clone(), d.DecodeRate.clone(), d.PromptTokens.clone(), d.CompletionTokens.clone()}
+}
+
+// Recorder accumulates samples. A nil Recorder only forwards samples to the
+// context observer and reports zero totals.
 type Recorder struct {
 	mu     sync.Mutex
 	totals Metrics
+	dist   *Distributions
 }
 
 func (r *Recorder) Record(ctx context.Context, s Sample) {
+	if r != nil {
+		r.record(s)
+	}
+	if f, _ := ctx.Value(key{}).(func(Sample)); f != nil {
+		f(s)
+	}
+}
+
+func (r *Recorder) record(s Sample) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dist == nil {
+		d := newDistributions()
+		r.dist = &d
+	}
+	d := r.dist
+	d.QueueWait.observe(s.Queue / 1000)
+	d.Duration.observe(s.Total / 1000)
+	if s.Outcome == "ok" {
+		d.PromptTokens.observe(float64(s.Prompt))
+		d.CompletionTokens.observe(float64(s.Output))
+		if s.Output > 0 {
+			d.TTFT.observe(s.TTFT / 1000)
+		}
+		if s.DecodeRate > 0 {
+			d.DecodeRate.observe(s.DecodeRate)
+		}
+	}
 	m := &r.totals
 	m.Requests++
 	m.Total += s.Total
@@ -176,9 +237,26 @@ func (r *Recorder) Record(ctx context.Context, s Sample) {
 			m.Canceled++
 		}
 	}
-	r.mu.Unlock()
-	if f, _ := ctx.Value(key{}).(func(Sample)); f != nil {
-		f(s)
-	}
 }
-func (r *Recorder) Snapshot() Metrics { r.mu.Lock(); defer r.mu.Unlock(); return r.totals }
+
+func (r *Recorder) Snapshot() Metrics {
+	if r == nil {
+		return Metrics{}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.totals
+}
+
+// Distributions returns a copy of the request histograms.
+func (r *Recorder) Distributions() Distributions {
+	if r == nil {
+		return newDistributions()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dist == nil {
+		return newDistributions()
+	}
+	return r.dist.clone()
+}

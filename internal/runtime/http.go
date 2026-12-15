@@ -3,12 +3,14 @@ package runtime
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
@@ -31,7 +33,7 @@ func chatHandler(modelID string, concurrency int, generate chatFunc) http.Handle
 	if modelID != ModelID {
 		capacity = model.DefaultContext
 	}
-	return modelHandler(map[string]*endpoint{modelID: {caps: Capabilities{Streaming: modelID != ModelID}, generate: generate, admission: scheduler.NewAdmission(concurrency, 0, 0), window: capacity}})
+	return modelHandler(map[string]*endpoint{modelID: {caps: Capabilities{Streaming: modelID != ModelID}, generate: generate, admission: scheduler.NewAdmission(concurrency, 0, 0), window: capacity, observations: new(observe.Recorder)}})
 }
 
 func modelHandler(routes map[string]*endpoint) http.Handler {
@@ -39,5 +41,5 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 	for id, e := range routes {
 		dispatch[id] = e.run
 	}
-	return server.Handler(dispatch, func() map[string]Status { return snapshotStatus(routes) })
+	return server.Handler(dispatch, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) })
 }

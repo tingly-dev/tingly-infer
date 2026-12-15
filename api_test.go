@@ -55,3 +55,12 @@ func TestNativeContract(t *testing.T) {
 		t.Fatalf("stale handle error changed: %v", err)
 	}
 }
+
+// TB can scrape or embed the exposition through the public API.
+var (
+	_ infer.MetricsWriter = (*infer.Runtime)(nil)
+	_ infer.MetricsWriter = (*infer.CPU)(nil)
+	_ infer.MetricsWriter = (*infer.Directory)(nil)
+	_ infer.MetricsWriter = (*infer.Manager)(nil)
+	_ http.Handler        = infer.MetricsHandler((*infer.Manager)(nil))
+)

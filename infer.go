@@ -5,6 +5,7 @@ package infer
 
 import (
 	"context"
+	"io"
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
@@ -177,6 +178,23 @@ type Metrics = observe.Metrics
 // accounting. The callback runs synchronously and must not close the runtime.
 func WithObserver(ctx context.Context, f func(Sample)) context.Context {
 	return observe.WithObserver(ctx, f)
+}
+
+// MetricsWriter is implemented by Runtime, CPU, Directory and Manager. It
+// writes the Prometheus text exposition also served at GET /metrics.
+type MetricsWriter interface{ WriteMetrics(io.Writer) error }
+
+// MetricsContentType is the media type of WriteMetrics output.
+const MetricsContentType = observe.ContentType
+
+// MetricsHandler serves src for a scraper. Wrap it with the caller's
+// authentication; labels carry only model IDs, replica indexes and devices.
+func MetricsHandler(src MetricsWriter) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", MetricsContentType)
+		w.Header().Set("Cache-Control", "no-store")
+		src.WriteMetrics(w)
+	})
 }
 
 // Manager shares on-demand model instances between Chat and HTTP.
