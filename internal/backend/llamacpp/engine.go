@@ -2,6 +2,7 @@ package llamacpp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -329,7 +330,8 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	if sampling.Grammar != "" {
 		grammar = llama.SamplerInitGrammar(m.vocab, sampling.Grammar, "root")
 		if grammar == 0 {
-			m.NoteGrammarFailure(errors.New("llama.cpp rejected the generated grammar"))
+			sum := sha256.Sum256([]byte(sampling.Grammar))
+			m.NoteGrammarFailure(fmt.Errorf("llama.cpp rejected the generated grammar %x", sum[:8]))
 			if sampling.OnGrammarFallback != nil {
 				sampling.OnGrammarFallback()
 			}

@@ -79,7 +79,7 @@ func TestOptionalPropertyIsSkippable(t *testing.T) {
 
 func TestEnumValues(t *testing.T) {
 	g := grammar(t, "", "", "parameters", false, false,
-		Tool{Name: "t", Parameters: json.RawMessage(`{"type":"object","properties":{"units":{"enum":["celsius","fahrenheit"]},"n":{"enum":[1,2]}},"required":["units","n"]}`)})
+		Tool{Name: "t", Parameters: json.RawMessage(`{"type":"object","properties":{"units":{"type":"string","enum":["celsius","fahrenheit"]},"n":{"type":"integer","enum":[1,2]}},"required":["units","n"]}`)})
 	for _, want := range []string{`"\"celsius\""`, `"\"fahrenheit\""`, `"1" | "2"`} {
 		if !strings.Contains(g, want) {
 			t.Fatalf("grammar lacks %q:\n%s", want, g)
@@ -120,6 +120,8 @@ func TestUnsupportedSchemas(t *testing.T) {
 		{"enum object", `{"type":"object","properties":{"x":{"enum":[{"a":1}]}}}`, "enum"},
 		{"required unknown", `{"type":"object","properties":{"x":{"type":"string"}},"required":["y"]}`, "required"},
 		{"nested unsupported", `{"type":"object","properties":{"x":{"type":"object","properties":{"y":{"type":"string","pattern":"z"}}}}}`, "pattern"},
+		{"free nested object", `{"type":"object","properties":{"options":{"type":"object"}},"required":["options"]}`, "additionalProperties"},
+		{"enum type mismatch", `{"type":"object","properties":{"mode":{"type":"string","enum":["fast",1]}},"required":["mode"]}`, "enum"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(tc.schema)}})
@@ -139,9 +141,11 @@ func TestToolNameEscaped(t *testing.T) {
 }
 
 func TestEmptyArguments(t *testing.T) {
-	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "ping"})
-	if !strings.Contains(g, `"{" "}"`) {
-		t.Fatalf("empty argument object missing:\n%s", g)
+	for _, params := range []string{"", `{"type":"object"}`, `{"type":"object","properties":{}}`} {
+		g := grammar(t, "", "", "parameters", false, false, Tool{Name: "ping", Parameters: json.RawMessage(params)})
+		if !strings.Contains(g, `"{" "}"`) {
+			t.Fatalf("empty argument object missing for %q:\n%s", params, g)
+		}
 	}
 }
 

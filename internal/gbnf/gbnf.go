@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 )
@@ -85,6 +86,14 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		}
 		if typ, _ := schema["type"].(string); typ != "object" {
 			return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
+		}
+		// The canonical no-argument tool declares an object without
+		// properties. Close it; a nested property-less object means "any
+		// object", which object() refuses instead of narrowing to "{}".
+		if emptyProperties(schema) {
+			if _, ok := schema["additionalProperties"]; !ok {
+				schema["additionalProperties"] = false
+			}
 		}
 		args, err := c.value(schema, "tool "+tool.Name+" parameters", 0)
 		if err != nil {
@@ -185,19 +194,27 @@ func (c *compiler) value(schema map[string]any, path string, depth int) (string,
 		if err := checkKeywords(schema, path, enumKeywords); err != nil {
 			return "", err
 		}
-		return c.enum(schema["enum"], path)
+		typ, err := declaredType(schema, path)
+		if err != nil {
+			return "", err
+		}
+		return c.enum(schema["enum"], path, typ)
 	}
 	if hasConst {
 		if err := checkKeywords(schema, path, enumKeywords); err != nil {
 			return "", err
 		}
-		return c.enum([]any{constValue}, path)
-	}
-	typ, _ := schema["type"].(string)
-	if typ == "" {
-		if raw, present := schema["type"]; present {
-			return "", fmt.Errorf(`schema at %s has unsupported "type" %v: only one type name is supported`, path, raw)
+		typ, err := declaredType(schema, path)
+		if err != nil {
+			return "", err
 		}
+		return c.enum([]any{constValue}, path, typ)
+	}
+	typ, err := declaredType(schema, path)
+	if err != nil {
+		return "", err
+	}
+	if typ == "" {
 		return "", fmt.Errorf(`schema at %s has no "type"`, path)
 	}
 	var keywords map[string]bool
@@ -255,6 +272,9 @@ func (c *compiler) object(schema map[string]any, path string, depth int) (string
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
+		if _, ok := schema["additionalProperties"]; !ok {
+			return "", fmt.Errorf(`schema at %s is an object with no "properties" and no "additionalProperties":false`, path)
+		}
 		name := c.fresh("object")
 		c.add(name, `"{" "}"`)
 		return name, nil
@@ -306,7 +326,7 @@ func (c *compiler) array(schema map[string]any, path string, depth int) (string,
 	return name, nil
 }
 
-func (c *compiler) enum(raw any, path string) (string, error) {
+func (c *compiler) enum(raw any, path, typ string) (string, error) {
 	values, ok := raw.([]any)
 	if !ok || len(values) == 0 {
 		return "", fmt.Errorf(`schema at %s has an "enum" that is not a non-empty array`, path)
@@ -319,6 +339,9 @@ func (c *compiler) enum(raw any, path string) (string, error) {
 	for _, v := range values {
 		if !scalar(v) {
 			return "", fmt.Errorf(`schema at %s has an "enum" value that is not a string, number, boolean or null`, path)
+		}
+		if typ != "" && !matchesType(v, typ) {
+			return "", fmt.Errorf(`schema at %s has an "enum" value that does not match "type":%q`, path, typ)
 		}
 		raw, err := json.Marshal(v)
 		if err != nil {
@@ -333,6 +356,43 @@ func (c *compiler) enum(raw any, path string) (string, error) {
 	name := c.fresh("enum")
 	c.add(name, strings.Join(alts, " | "))
 	return name, nil
+}
+
+// declaredType returns the single type name beside an enum or const, if any.
+func declaredType(schema map[string]any, path string) (string, error) {
+	raw, ok := schema["type"]
+	if !ok {
+		return "", nil
+	}
+	typ, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf(`schema at %s has unsupported "type" %v: only one type name is supported`, path, raw)
+	}
+	return typ, nil
+}
+
+func matchesType(v any, typ string) bool {
+	switch typ {
+	case "string":
+		_, ok := v.(string)
+		return ok
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	case "null":
+		return v == nil
+	case "number":
+		_, ok := v.(json.Number)
+		return ok
+	case "integer":
+		switch n := v.(type) {
+		case json.Number:
+			return !strings.ContainsAny(n.String(), ".eE")
+		case float64:
+			return n == math.Trunc(n)
+		}
+	}
+	return false
 }
 
 var annotations = map[string]bool{
@@ -388,6 +448,18 @@ func checkKeywords(schema map[string]any, path string, allowed map[string]bool) 
 		}
 	}
 	return nil
+}
+
+// emptyProperties reports an object schema that declares no properties. Used
+// only for the tool's top-level arguments object, where that is the canonical
+// no-argument form.
+func emptyProperties(schema map[string]any) bool {
+	raw, ok := schema["properties"]
+	if !ok {
+		return true
+	}
+	props, ok := raw.(map[string]any)
+	return ok && len(props) == 0
 }
 
 func properties(schema map[string]any, path string) (map[string]map[string]any, error) {

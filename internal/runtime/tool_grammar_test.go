@@ -178,3 +178,26 @@ func TestGrammarFallbackCountsRepaired(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 }
+
+// GoInfer keeps its existing masker: a schema the native GBNF subset rejects
+// still decodes there, constrained by whatever the lenient compiler enforces.
+func TestGoInferKeepsMaskerForWiderSchemas(t *testing.T) {
+	m, _ := toolModel(t, parisCall)
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"mode":{"anyOf":[{"type":"string"},{"type":"integer"}]}},"required":["city"]}}}]`)
+	m.Decode = func(_ context.Context, _ []int, limit int, _ cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+		if sampling.Grammar != "" || sampling.LogitProcessor == nil {
+			t.Fatalf("GoInfer did not use its masker: grammar=%q", sampling.Grammar)
+		}
+		for i := 0; i < len(parisCall) && i < limit; i++ {
+			if err := yield(decoder.SampleInfo{ID: int(parisCall[i])}); err != nil {
+				return 0, err
+			}
+		}
+		return 0, nil
+	}
+	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: tools, ToolChoice: json.RawMessage(`"required"`), MaxTokens: 128}, nil)
+	if err != nil || len(res.ToolCalls) != 1 {
+		t.Fatal(err, res)
+	}
+}

@@ -118,23 +118,24 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
 			specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
 		}
 	}
-	// A model may call several tools in one turn, but only when the template
-	// envelopes each call: without a wrapper there is no separator to read.
-	multiple := !p.single && (array || (prefix != "" && suffix != ""))
-	grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
-	if err != nil {
-		// The declared schema is outside the enforced subset. A silently
-		// weakened grammar would let an invalid call through, so this is a
-		// client error naming the keyword, not a fallback.
-		return fmt.Errorf("unsupported tool schema: %w", err)
-	}
 	if m.NativeGrammar {
+		// A model may call several tools in one turn, but only when the
+		// template envelopes each call: without a wrapper there is no
+		// separator to read.
+		multiple := !p.single && (array || (prefix != "" && suffix != ""))
+		grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
+		if err != nil {
+			// The declared schema is outside the enforced subset. A silently
+			// weakened grammar would let an invalid call through, so this is
+			// a client error naming the keyword, not a fallback.
+			return fmt.Errorf("unsupported tool schema: %w", err)
+		}
 		s.Grammar = grammar
 		return nil
 	}
-	// GoInfer has no native grammar sampler. Keep its existing logit masker,
-	// built from the same subset, and fall back to prompt parsing if the
-	// masker cannot compile the schema.
+	// GoInfer keeps its existing path: the goinfer masker, whose lenient
+	// schema compile accepts more than the native GBNF subset. If even that
+	// fails, decode through the prompt parser.
 	var mask []constrain.ToolSpec
 	for _, tool := range specs {
 		mask = append(mask, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
