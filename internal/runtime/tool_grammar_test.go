@@ -1,13 +1,17 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/townsendmerino/goinfer/decoder"
 )
 
 const weatherDays = `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"},"units":{"enum":["celsius","fahrenheit"]}}},"required":["city","days"]}},
@@ -146,6 +150,31 @@ func TestToolStatsSnapshot(t *testing.T) {
 	m, _ := toolModel(t, "ok")
 	m.NoteGrammarFailure(errors.New("test grammar"))
 	if st := m.ToolStats(); st.GrammarFailures != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// A native install failure reported by the backend marks the request as a
+// parser recovery, so the fallback is visible in the repaired counter.
+func TestGrammarFallbackCountsRepaired(t *testing.T) {
+	m, f := toolModel(t, parisCall)
+	m.NativeGrammar = true
+	m.Decode = func(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+		if sampling.Grammar == "" {
+			t.Fatal("grammar not requested")
+		}
+		if sampling.OnGrammarFallback == nil {
+			t.Fatal("fallback callback missing")
+		}
+		sampling.OnGrammarFallback()
+		return f.decode(ctx, ids, limit, state, sampling, yield)
+	}
+	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ToolChoice: json.RawMessage(`"required"`), MaxTokens: 128}, nil)
+	if err != nil || len(res.ToolCalls) != 1 {
+		t.Fatal(err, res)
+	}
+	if st := m.ToolStats(); st.Repaired != 1 {
 		t.Fatalf("stats %+v", st)
 	}
 }

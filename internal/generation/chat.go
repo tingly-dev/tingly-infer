@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -36,6 +37,9 @@ type Part struct {
 type Sampling struct {
 	decoder.SamplingParams
 	Grammar string
+	// OnGrammarFallback, when set, is called by a backend that cannot install
+	// Grammar and decodes the request through the prompt parser instead.
+	OnGrammarFallback func()
 }
 
 // MediaDecode generates from a prompt that contains images. It receives the
@@ -275,11 +279,20 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	write := func(piece string) error {
 		return filter.push(strings.ToValidUTF8(piece, "�"))
 	}
+	var grammarFailed atomic.Bool
+	if params.Grammar != "" {
+		params.OnGrammarFallback = func() { grammarFailed.Store(true) }
+	}
 	reply := toolReply{template: template, plan: plan, text: write, fail: m.noteParseFailure}
-	// A forced call whose grammar could not be installed decodes through the
-	// parser; count the calls that parser still recovers.
-	if plan.required && params.Grammar == "" && params.LogitProcessor == nil {
-		reply.repaired = m.noteRepaired
+	// A forced call decoded without a grammar (masker failure, native install
+	// failure or the diagnostic switch) is recovered by the parser; count it.
+	if plan.required {
+		fallback := params.Grammar == "" && params.LogitProcessor == nil
+		reply.repaired = func() {
+			if fallback || grammarFailed.Load() {
+				m.noteRepaired()
+			}
+		}
 	}
 	// Text held for a possible stop sequence precedes the call.
 	reply.emit = func(i int, c contracts.ToolCall) error {

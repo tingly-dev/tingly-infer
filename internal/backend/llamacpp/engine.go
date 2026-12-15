@@ -330,6 +330,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		grammar = llama.SamplerInitGrammar(m.vocab, sampling.Grammar, "root")
 		if grammar == 0 {
 			m.NoteGrammarFailure(errors.New("llama.cpp rejected the generated grammar"))
+			if sampling.OnGrammarFallback != nil {
+				sampling.OnGrammarFallback()
+			}
 		} else {
 			defer llama.SamplerFree(grammar)
 			tokenData = make([]llama.TokenData, m.VocabSize)

@@ -53,12 +53,15 @@ func (m *Model) NoteGrammarFailure(err error) {
 	if m.tool.logged == nil {
 		m.tool.logged = map[string]bool{}
 	}
-	first := !m.tool.logged[msg]
-	if first && len(m.tool.logged) < 32 {
+	// Log each distinct cause once, up to a bound. Past it, a new cause is
+	// suppressed rather than logged on every request.
+	logNow := false
+	if !m.tool.logged[msg] && len(m.tool.logged) < 32 {
 		m.tool.logged[msg] = true
+		logNow = true
 	}
 	m.tool.logMu.Unlock()
-	if first {
+	if logNow {
 		log.Printf("tingly-infer: tool grammar unavailable for %s, falling back to prompt parsing: %v", m.ID, err)
 	}
 }

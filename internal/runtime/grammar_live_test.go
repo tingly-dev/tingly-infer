@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -79,7 +81,16 @@ func TestLlamaToolGrammarReliability(t *testing.T) {
 			var args got
 			dec := json.NewDecoder(strings.NewReader(res.ToolCalls[0].Function.Arguments))
 			dec.DisallowUnknownFields()
-			if dec.Decode(&args) != nil || dec.More() ||
+			decode := func() error {
+				if err := dec.Decode(&args); err != nil {
+					return err
+				}
+				if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+					return errors.New("trailing data after the arguments object")
+				}
+				return nil
+			}
+			if decode() != nil ||
 				args.Location.City == "" || args.Location.Country == "" || args.Days <= 0 ||
 				(args.Units != "celsius" && args.Units != "fahrenheit") || len(args.Hours) == 0 {
 				t.Logf("%s: invalid %s", tr.city, res.ToolCalls[0].Function.Arguments)

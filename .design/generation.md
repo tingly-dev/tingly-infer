@@ -105,7 +105,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 **决策**
 
 - 新增 [internal/gbnf](../internal/gbnf/gbnf.go)：把工具定义编译成一段 GBNF。root 用模板给出的 wrapper（prefix、suffix、arguments key）包住工具对象；工具名是每个分支的 const，arguments 按声明的属性约束。属性按名称排序，因此约束输出使用规范顺序。
-- 支持的 JSON Schema 子集：object（required/optional）、string、number、integer、boolean、null、array（单一 items）、enum/const，任意嵌套至 32 层，每个对象至多 64 个属性。对象一律闭合：显式 `additionalProperties:false`，或按工具参数的惯例把省略当作闭合。子集之外的 keyword（anyOf、oneOf、allOf、`$ref`、pattern、format、minimum、minLength、minItems、additionalProperties:true 等）返回 400，错误信息带 keyword 名。静默放宽的语法会让调用方以为某个约束生效，却仍可能产出非法调用。
+- 支持的 JSON Schema 子集：object（required/optional）、string、number、integer、boolean、null、array（单一 items）、enum/const，任意嵌套至 32 层，每个对象至多 64 个属性。对象一律闭合：显式 `additionalProperties:false`，或按工具参数的惯例把省略当作闭合。子集之外的 keyword（anyOf、oneOf、allOf、`$ref`、pattern、format、minimum、minLength、minItems、additionalProperties:true、type 数组等）返回 400，错误信息带 keyword 名。静默放宽的语法会让调用方以为某个约束生效，却仍可能产出非法调用。
 - llama.cpp 后端把 GBNF 放进 `generation.Sampling.Grammar`，[decodeLlama](../internal/backend/llamacpp/engine.go) 用 `llama_sampler_init_grammar` 创建原生语法采样器，每步对候选 logits 应用后交给现有 Go 采样器，接受 token 后推进语法状态。GoInfer 没有原生语法采样器，保留现有 masker（强制调用）与提示解析（auto）。
 - tool_choice 语义不变：auto 不约束，none 丢弃工具，required/any 约束任一已声明工具，指定函数只约束该函数。`parallel_tool_calls=false` 时语法只接受一次调用；否则带 envelope 的模板（ChatML、Mistral 数组）允许一轮多次调用，llama3 没有 envelope，只能一次。Anthropic 的 any/tool 由 TB 映射为 required/function，`stop_reason: tool_use`、块顺序与 `is_error` 前缀仍按 [Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 - 回退：schema 在子集之外是客户端错误，不静默解码；原生采样器创建失败（例如 llama.cpp 拒绝这段 GBNF）时每个原因只记一次日志、计入 grammar failures，并继续用提示解析，请求不失败。解析器拒绝的调用计入 parse failures；语法不可用但仍恢复出的调用计入 repaired。

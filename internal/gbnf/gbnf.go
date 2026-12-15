@@ -195,6 +195,9 @@ func (c *compiler) value(schema map[string]any, path string, depth int) (string,
 	}
 	typ, _ := schema["type"].(string)
 	if typ == "" {
+		if raw, present := schema["type"]; present {
+			return "", fmt.Errorf(`schema at %s has unsupported "type" %v: only one type name is supported`, path, raw)
+		}
 		return "", fmt.Errorf(`schema at %s has no "type"`, path)
 	}
 	var keywords map[string]bool
@@ -231,7 +234,7 @@ func (c *compiler) value(schema map[string]any, path string, depth int) (string,
 
 func (c *compiler) object(schema map[string]any, path string, depth int) (string, error) {
 	if ap, ok := schema["additionalProperties"]; ok {
-		if allowed, _ := ap.(bool); allowed {
+		if b, isBool := ap.(bool); !isBool || b {
 			return "", fmt.Errorf(`schema at %s uses unsupported schema keyword "additionalProperties": only false is supported`, path)
 		}
 	}
