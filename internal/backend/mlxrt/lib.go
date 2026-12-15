@@ -40,6 +40,12 @@ type optionalFloat struct {
 	HasValue bool
 }
 
+// optionalDtype mirrors mlx_optional_dtype: an mlx_dtype plus a bool.
+type optionalDtype struct {
+	Value    int32
+	HasValue bool
+}
+
 // Error is one failed native call. Detail is the diagnostic MLX passed to the
 // process-wide error handler; MLX owns and frees that buffer once the handler
 // returns, so it is copied here first.
@@ -116,6 +122,7 @@ type native struct {
 	sumAxis          func(*handle, handle, int32, bool, handle) int32
 
 	quantize        func(*handle, handle, optionalInt, optionalInt, string, handle, handle) int32
+	dequantize      func(*handle, handle, handle, handle, optionalInt, optionalInt, string, handle, optionalDtype, handle) int32
 	quantizedMatmul func(*handle, handle, handle, handle, handle, bool, optionalInt, optionalInt, string, handle) int32
 
 	fastRMSNorm   func(*handle, handle, handle, float32, handle) int32
@@ -390,6 +397,7 @@ func (l *Library) register(h uintptr) error {
 		"mlx_sum_axis":          &l.m.sumAxis,
 
 		"mlx_quantize":         &l.m.quantize,
+		"mlx_dequantize":       &l.m.dequantize,
 		"mlx_quantized_matmul": &l.m.quantizedMatmul,
 
 		"mlx_fast_rms_norm":                     &l.m.fastRMSNorm,

@@ -465,7 +465,7 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 | 类型 | `Array`、`Dtype`、`Dims`、`Stream`、`Device`、`Memory` | 句柄不导出 |
 | 创建 | `NewFloat32/Float16/BFloat16/Int32/Uint32/Bool`、`NewScalarInt/Float32`、`Zeros`、`Arange` | `mlx_array_new_data`、`mlx_zeros`、`mlx_arange` |
 | 形状与类型 | `Astype`、`Reshape`、`Transpose`、`Slice`、`BroadcastTo`、`Concatenate`、`Contiguous` | `mlx_astype`、`mlx_reshape`、`mlx_transpose_axes`、`mlx_slice`、`mlx_broadcast_to`、`mlx_concatenate_axis`、`mlx_contiguous` |
-| 量化 | `Quantize`、`(*Array).QuantizedMatmul`（group size、bits、mode） | `mlx_quantize`、`mlx_quantized_matmul` |
+| 量化 | `Quantize`、`(*Array).Dequantize`、`(*Array).QuantizedMatmul`（group size、bits、mode） | `mlx_quantize`、`mlx_dequantize`、`mlx_quantized_matmul` |
 | 注意力 | `ScaledDotProductAttention`（causal、bool 掩码、加性掩码、窗口、sinks）、`MaskedSoftmaxMatmul` | `mlx_fast_scaled_dot_product_attention`；显式路径用 add/softmax/matmul |
 | RoPE | `FastRope`（标量 offset 或逐行 offset、可选 freqs）；手工路径的原语 `Cos`、`Sin`、`Mul`、`Concatenate`、`Slice`、`Negative` | `mlx_fast_rope`、`mlx_fast_rope_dynamic` |
 | 归一化与激活 | `RMSNorm`、`LayerNorm`、`Softmax`、`(*Array).Silu/Gelu/GeluApprox/GeluFastApprox` | `mlx_fast_rms_norm`、`mlx_fast_layer_norm`、`mlx_softmax_axis`；激活由原语组合 |
@@ -594,6 +594,82 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 - Qwen2.5-0.5B 4bit 与 Qwen3-0.6B 4bit 的导出图同样通过差 0 自测；三个模型的扰动运行都被拒绝（max |Δlogit| 分别为 2.22、6.13、2.81，见 `refs/` 与测试日志）。
 
 **局限**　参考只覆盖固定提示的 16 个位置与贪心解码；不做采样、批处理或长上下文。top-64 之外的 logits 不逐值比较，但会按秩比较最大的 64 个值并逐位置比较 argmax，足以发现改变排名的错误。参考文件按模型与 MLX/mlx-lm 版本生成；升级 MLX 后应重新生成，报告会列出参考的 MLX 与 mlx-lm 版本，便于判断结果是否可比。oracle 本身与架构无关（直接跑 mlx-lm），但当前 Go 自测用的导出图仍只覆盖标准 `KVCache`；滑动窗口、SSM 等缓存种类要等导出支持后才能自测，见[图键与共用](#3-图键与共用)。
+
+## Go 图构建（mlxgo，2026-12-15）
+
+**决定**（用户，2026-12-15）：不再依赖离线导出的计算图。`internal/backend/mlxgo` 直接读 `mlxplan` 给出的计划与模型目录里的 safetensors 权重，用 `mlxrt` 在 Go 里建图并执行；运行时没有 Python，测试也不需要 Python（参考文件已提交）。导出流水线（`script/mlxexport` + `mlxgraph` 清单）保留为对照，不属于运行时路径。
+
+### 接口与所有权
+
+- `Open(dir, Options{Library, Plan, Device})`：`Plan` 为空时用 `mlxplan.Load(dir)`；先 `checkPlan`，再由模型自己的执行 goroutine 建流、加载权重。权重加载失败在 `Open` 返回，不留下半加载实例。
+- `Prefill(tokens) []float32` 与 `Step(token) []float32` 满足 `mlxgraph/oracle.Step`。`Prefill` 重置 KV 并返回最后一个位置的 logits；`Step` 追加一个 token。采样继续用现有的 Go 采样器，图只输出 logits。
+- **线程**：MLX 的流按 OS 线程保存。`Model` 启动一个 `runtime.LockOSThread` 的 goroutine，在该线程创建流、加载权重并执行所有算子；`Prefill`/`Step` 通过 channel 把请求交给它，调用方无需自己锁线程。KV 是模型状态，因此**一个 Model 同时只服务一个序列**；Manager 应为每个并发解码序列（或隔离 worker）各持一个 Model，卸载时 `Close` 释放全部数组、流与线程。
+- **权重**：`mlxgraph.ReadTensors` 现在保留 safetensors 的 `data_offsets`，`mlxgo` 据此用 `ReadAt` 只读需要的张量。支持 f16、bf16、f32 与 affine 量化（packed uint32 权重 + f16/bf16/f32 的 scales/biases；2/4/6/8 bit，packed 宽度须能整除输入列）；逐模块的量化参数从 `Plan.Quantization` 的默认值、embedding/lm_head 覆盖与路径覆盖解析。每个模块的名称、形状、dtype 都与计划的几何核对后才建数组。
+- **KV**：每层 `[1, KVHeads, capacity, headDim]` 固定缓冲区，容量以 256 为块增长（与 mlx-lm 的 `KVCache.step` 同量级）；增长时把有效前缀 `slice_update` 进更大的零缓冲区，解码步写入后把有效区间交给 SDPA。MLX 数组不可变，所以每次更新都是函数式替换。
+
+### 家族与特性矩阵
+
+三个家族共用同一张 dense 图（embedding → 逐层 RMSNorm/GQA/RoPE/SDPA/gated MLP → final norm → lm_head），差异全部来自计划里的标志：
+
+| 家族 | 计划模块 | 图上的差异 | 参考模型 | 结果 |
+|---|---|---|---|---|
+| qwen2 | qwen2 | q/k/v 带 bias、o 不带；head_dim 由 hidden/heads 推导；tied 量化 embedding 兼作 lm_head | Qwen2.5-0.5B-Instruct-4bit | 16/16 位置 max\|Δlogit\|=0，argmax 与贪心全同 |
+| llama | llama | 无 attention/mlp bias；head_dim 来自 config | SmolLM2-135M-Instruct-8bit | 同上 |
+| qwen3 | qwen3 | q_norm/k_norm（对 head_dim 做 RMSNorm）；bf16 scales 使激活全程 bf16 | Qwen3-0.6B-4bit | 同上 |
+| mistral | llama | 与 llama 同一模块；普通 Mistral config 全 full attention | 无 | 未启用（无参考，`Open` 拒绝） |
+| qwen3_moe | qwen3_moe | 稀疏 MLP 与 router | 无 | 未实现（`Open` 拒绝） |
+| gemma3 | gemma3_text | 1+w RMSNorm、pre/post-FFN norm、gelu_approx、sliding pattern | 无 | 未实现（`Open` 拒绝） |
+
+已启用的特性：tied/独立 lm_head（含量化 embedding 的 `as_linear`）、qkv/o/mlp bias、QK norm、RoPE 的 default 与 linear 缩放（theta、traditional）、GQA（KV heads < heads）、f16/bf16/f32 权重、affine 2/4/6/8 bit（三个参考模型分别是 4bit 与 8bit）。明确拒绝：滑动窗口、RoPE 的 dynamic/llama3/yarn/proportional、逐专家 MoE、gemma3 专属结构——这些路径没有参考，宁可 `Open` 报错。
+
+### 难点记录
+
+- **预填充的因果掩码**：mlx-lm 在空缓存时把 `"causal"` 交给融合 SDPA，在已有缓存且 `L>1` 时构造 `j <= offset+i` 的布尔掩码；`L==1` 且无窗口时根本不传掩码。Go 端照抄这三条分支：`L==1` 无掩码，`offset==0` 用 causal 模式（避免 O(L²) 的布尔数组），`offset>0` 才构造 `[1,1,L,S]` 布尔掩码。关键是查询位置用**绝对位置** `offset+i`。
+- **RoPE 的 offset**：`mlx_fast_rope` 的标量 offset 是该行的起始位置，所以预填充传入缓存长度即可让 L 行依次得到 `offset..offset+L-1`，不需要逐位置数组（逐行 offset 只在左填充批处理时需要）。
+- **SDPA 的 KV 布局**：键值必须是 `[1, KVHeads, S, headDim]`，GQA 由 SDPA 自己广播查询头。KV 缓冲保留容量，但交给 SDPA 的必须是 `[0:offset]` 视图；容量只影响内存与拷贝，不能进注意力。`mlx_slice_update` 要求显式的逐维 stride 向量（传 nil 会报 “Invalid number of indices or strides”），这是第一次跑通前唯一的接口坑。
+- **量化分组**：packed 权重的最后一维是 `in*bits/32`，scales/biases 是 `[out, in/group_size]`；两者由计划从权重头反推，`Open` 再用同一参数建数组。量化 embedding 不能直接查表：要按行 `take` packed 权重、scales、biases 后 `mlx_dequantize`，输出 dtype 由 scales 决定；tied lm_head 则直接对 embedding 的 packed 权重做 `quantized_matmul(transpose=true)`。`mlxrt` 为此新增了 `mlx_dequantize` 绑定。
+- **bf16**：Qwen3 的 scales 是 bf16，量化 matmul 的输出与后续激活因此都是 bf16；不能把常量或权重提升为 f32，否则参考会按 f16/bf16 的心算路径产生不同舍入。
+- **取最后位置再算 lm_head**：mlx-lm 先对整段算 lm_head 再取最后一行；按行独立的矩阵乘可以先切最后一行，数值相同且省掉 `L-1` 行的大词表投影。
+
+### 验证与吞吐
+
+提交的参考文件（`script/mlxexport/refs`）在测试时直接读取，不运行 Python。设置 `MLX_LIB` 与 `MLX_GO_MODELS`（HF 缓存根，含 `models--mlx-community--<name>/snapshots/<sha>`）后：
+
+```sh
+MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
+  CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestParity -v
+CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过，纯 Go 掩码/计划测试照跑
+```
+
+Mac 上评测用 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名> MLX_LIB=<libmlxc.dylib>`（默认 `MLX_DEVICE=gpu`，即 Metal；`MLX_DEVICE=cpu` 可切 CPU）。仓库名沿用现有 local-cache-first 习惯：从 `HF_HUB_CACHE` 或 `~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>` 读取，不下载；目录形式则直接从磁盘读。它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
+
+[实测] Linux x86-64，MLX 0.32.5 CPU 参考构建，Qwen2.5-0.5B-Instruct-4bit、SmolLM2-135M-Instruct-8bit、Qwen3-0.6B-4bit 三个模型各 26 token 提示、16 个位置：max\|Δlogit\| 全为 **0**，16/16 argmax 与贪心 token 相同。重复运行 `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；不设 `MLX_LIB` 时 `mlxgo` 的图测试跳过。
+
+[实测] 另有一个合成单层模型的自测（`TestSyntheticGrowth`）：测试自己写 safetensors，使用 f32 非量化权重、独立 lm_head、q/k/v/o 与 MLP bias、linear RoPE；先预填充 200 token 再解码 120 token，跨过 256 的 KV 容量增长边界，最后位置的 logits 与一次性预填充 320 token 相同（f32，差 0）。它覆盖三个参考模型没有触发的路径（非量化、非共享词嵌入、bias、KV 增长），但不是 mlx-lm 对齐。
+
+[实测] 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 在共享的 80 核 CPU 主机（load1 在 6–125 间波动）上预填充 26 token 约 76.6 s，解码 32 步约 129.0 s，约 0.2 token/s；8 token 冒烟用例的 MLX 峰值为 269 MiB、进程 RSS 峰值 302 MiB。这与本项目此前记录的 MLX CPU 参考 BLAS 量级一致（0.5B 预填充 131 s、解码 4.1 s/步）；瓶颈是 MLX 的 CPU 参考后端，不是 Go 调度或拷贝。
+
+`TestPerformance` 是手动用例，记录 128/1024 token 的 TTFT（预填充加首个解码步）、预填充与解码吞吐、MLX 与 RSS 峰值、逐用例 load1、CPU/线程与 BLAS 环境，供 Apple Silicon 上运行。Linux CPU 参考构建的 1024 token 预填充预计需数十分钟，测量在用户要求下停止，改由 Mac 验证；本文档不给出 128/1024 的数字。
+
+### serve:mlx 方案（提议，未实现）
+
+目标：`task serve:mlx MODEL=<mlx 模型目录> MLX_LIB=<libmlxc.so>` 启动与现有 OpenAI/Anthropic 端点相同的服务，只把引擎换成 `mlxgo`。建议作为独立线程实现，步骤如下：
+
+1. **引擎适配**：在 `internal/backend` 增加 MLX engine，实现现有 Engine 接口（加载、生成、取消、Close）。每个并发序列持有一个 `mlxgo.Model`（KV 是模型状态），用实例池按并发数创建；Model 自己锁定执行线程，Manager 不需要再锁线程。
+2. **模型识别**：在服务配置里显式声明 `engine: mlx`，避免把 GGUF 误判为 MLX。目录必须含 `config.json`、`model*.safetensors`、`tokenizer.json` 与对话模板；`mlxplan` 已给出期望的模型类型、预分词器与模板候选。
+3. **分词与模板**：复用现有 Go 的 `tokenizer.json` 加载与 Jinja 模板；输出侧用同一分词器解码。先确认与 mlx-community 仓库的 tokenizer 配置一致。
+4. **生成循环**：`Prefill(prompt ids)` → 现有 Go 采样器 → `Step(token)` 循环；图只输出 logits，采样、停止、用量与流式都在现有生成层。
+5. **设备与内存**：Mac 默认 GPU（Metal），其他平台 CPU；`mlxrt.Memory.SetLimit` 可接入现有预算。0.5B 4bit 的权重驻留约 0.28 GB，0.6B 约 0.34 GB，按模型估算并可校准。
+6. **前缀缓存（后续）**：KV 已有固定容量与 offset，可暴露快照/复用；首版不做，文档声明与前缀池、cache_control 不兼容。
+7. **Taskfile**：`serve:mlx` 检查 `MLX_LIB` 与模型目录后复用 `serve` 的配置路径；另加 `curl:mlx` 冒烟。先在 Mac 真机通过后再作为默认可用路径。
+
+风险：分词/模板与仓库的差异、Metal 首次编译开销、每并发实例的权重内存（共享权重需要跨 Model 复用只读数组，当前每个 Model 各加载一份）。
+
+### 新家族的成本
+
+- **映射到 dense 路径的家族**（llama 类、qwen 类）：约半天到一天。多数工作只在计划里加键与默认值；图、权重加载、KV 与线程复用。实际观察：llama 只需把 SmolLM2 的两个 transformers.js 元数据键（`is_llama_config`、`rope_interleaved`）加入 `mlxplan` 的忽略列表，图无改动；qwen3 的 q/k norm 已在通用路径中，图代码没有为它单独改一行。
+- **需要新 block 的家族**（MoE、gemma3）：约 2–4 天，主要是计划字段、权重布局（融合 `switch_mlp`）、块实现与一份新的 oracle 参考；MoE 还要处理 router 的 top-k 与权重归一化。
+- **需要新 RoPE 缩放的家族**：每种缩放约半天，用 Go 计算 freqs 后交给 `FastRope`，并且必须有对应参考模型。当前只有 default/linear；其余在 `Open` 报错。
 
 ## 与图像生成目标的关系
 

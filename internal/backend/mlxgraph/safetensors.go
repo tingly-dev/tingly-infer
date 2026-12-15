@@ -15,6 +15,13 @@ type Tensor struct {
 	Shard string
 	DType string
 	Shape []int
+	// DataStart is the file offset of the tensor data section (8 + header
+	// length), Begin and End are the safetensors data_offsets within it. A
+	// loader reads [DataStart+Begin, DataStart+End). Begin/End are zero for a
+	// header that did not carry data_offsets (test fixtures built by hand).
+	DataStart int64
+	Begin     int64
+	End       int64
 }
 
 var stDTypes = map[string]string{
@@ -104,8 +111,9 @@ func readHeader(path string, out map[string]Tensor) error {
 			return fmt.Errorf("%s: header key is not a string", path)
 		}
 		var e struct {
-			DType string `json:"dtype"`
-			Shape []int  `json:"shape"`
+			DType       string  `json:"dtype"`
+			Shape       []int   `json:"shape"`
+			DataOffsets []int64 `json:"data_offsets"`
 		}
 		if err := dec.Decode(&e); err != nil {
 			return fmt.Errorf("%s: %s: %w", path, name, err)
@@ -131,7 +139,17 @@ func readHeader(path string, out map[string]Tensor) error {
 		if e.Shape == nil {
 			e.Shape = []int{}
 		}
-		out[name] = Tensor{Shard: shard, DType: dt, Shape: e.Shape}
+		t := Tensor{Shard: shard, DType: dt, Shape: e.Shape, DataStart: int64(8 + n)}
+		if len(e.DataOffsets) == 2 {
+			begin, end := e.DataOffsets[0], e.DataOffsets[1]
+			if begin < 0 || end < begin {
+				return fmt.Errorf("%s: %s: invalid data_offsets %v", path, name, e.DataOffsets)
+			}
+			t.Begin, t.End = begin, end
+		} else if len(e.DataOffsets) != 0 {
+			return fmt.Errorf("%s: %s: data_offsets has %d entries, want 2", path, name, len(e.DataOffsets))
+		}
+		out[name] = t
 	}
 	if _, err := dec.Token(); err != nil { // closing '}'
 		return fmt.Errorf("%s: %w", path, err)
