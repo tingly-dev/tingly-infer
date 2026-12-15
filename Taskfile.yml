@@ -34,6 +34,20 @@ tasks:
         go build -trimpath -ldflags="-s -w -X main.deviceProfile={{.PROFILE}}"
         -o "{{.BIN}}" ./cmd/tingly-infer
 
+  build:matrix:
+    desc: Cross-build and vet every main package for Linux, macOS and Windows
+    env:
+      TARGETS: '{{.TARGETS}}'
+    cmds:
+      - bash ./script/check/platforms.sh --no-test
+
+  check:platforms:
+    desc: Run the cross-platform build/vet matrix and the host test suite
+    env:
+      TARGETS: '{{.TARGETS}}'
+    cmds:
+      - bash ./script/check/platforms.sh
+
   start:
     desc: Build and serve MODEL on the host with optional LIB and flags after --
     aliases: [run]

@@ -186,6 +186,7 @@ task tb:start
 | 任务 | 入口 |
 |---|---|
 | 运行测试 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` |
+| 跨平台构建 | `task build:matrix`（四个目标 build/vet）· `task check:platforms`（另跑本机测试） |
 | 检查文档 | `task docs:check`（相对链接、锚点、任务名与设计索引） |
 | 端到端冒烟 | `task e2e`（`task e2e -- --list`、`task e2e -- --only chat,vision`） |
 | 查看可用任务 | `task --list` |
