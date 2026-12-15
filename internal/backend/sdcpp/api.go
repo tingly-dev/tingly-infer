@@ -123,6 +123,9 @@ type api interface {
 	// setProgress registers fn for ctx, or clears it when fn is nil. fn
 	// runs synchronously on the generating thread.
 	setProgress(ctx uintptr, fn func(Progress)) Status
+	// modelOptionsForGeneration probes a candidate model configuration and
+	// keeps the current one on failure. SD_RESULT_IMAGE is 1.
+	modelOptionsForGeneration(ctx, opt uintptr, kind int32) Status
 	generateImage(ctx, opt uintptr, out *uintptr) Status
 	cancel(ctx uintptr, mode int32)
 

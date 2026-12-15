@@ -61,7 +61,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
-	fs.StringVar(&s.isolation, "isolation", "", "llama.cpp placement: in-process (default) or worker, one supervised process per instance")
+	fs.StringVar(&s.isolation, "isolation", "", "backend placement: in-process (default) or worker, one supervised process per instance")
 	fs.DurationVar(&s.hangTimeout, "worker-hang-timeout", 0, "kill an isolated worker without progress for this long (0 uses 2m)")
 	return s
 }

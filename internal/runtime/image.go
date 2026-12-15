@@ -150,8 +150,13 @@ type ImageSpec struct {
 	Backend, ParamsBackend, MaxVRAM string
 	Threads                         int
 	FlashAttention                  bool
-	Extra                           map[string]string
-	Defaults                        ImageDefaults
+	// Warmup runs one tiny generation after the probe, so the weights are
+	// resident. The Manager sets it for preloaded models: sd.cpp validates
+	// the components during the probe but pages the weights in only on the
+	// first generation, which is slow for a large model.
+	Warmup   bool
+	Extra    map[string]string
+	Defaults ImageDefaults
 }
 
 // EstimateMiB approximates the device footprint: component file sizes plus a
@@ -235,6 +240,38 @@ func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
 		spec.ID = "image-" + spec.Digest[:12]
 	}
 	return spec, nil
+}
+
+// VerifyImageSpec re-hashes every component of a resolved image spec, so a
+// worker refuses a file that changed after the host registered it. The
+// composite digest is recomputed from the recorded roles, not the file names.
+func VerifyImageSpec(spec ImageSpec) error {
+	for _, f := range spec.Files {
+		got, err := hashImageFile(f.Role, f.Path)
+		if err != nil {
+			return err
+		}
+		if got.SHA256 != f.SHA256 {
+			return fmt.Errorf("image component %q changed since it was registered", f.Role)
+		}
+	}
+	h := sha256.New()
+	for _, role := range []string{"diffusion", "text", "vision", "vae"} {
+		digest := ""
+		for _, f := range spec.Files {
+			if f.Role == role {
+				digest = f.SHA256
+			}
+		}
+		if role == "diffusion" && digest == "" {
+			return errors.New("image model has no diffusion component")
+		}
+		fmt.Fprintf(h, "%s:%s\n", role, digest)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != spec.Digest {
+		return errors.New("image model components changed since it was registered")
+	}
+	return nil
 }
 
 func hashImageFile(role, path string) (ImageFile, error) {
@@ -328,7 +365,9 @@ func imageOptions(o CPUOptions) (CPUOptions, error) {
 }
 
 // imageBackend owns one sd.cpp context. generate and close are fields so that
-// tests can substitute a fake engine without loading the native library.
+// tests can substitute a fake engine without loading the native library. When
+// the instance is isolated, remoteGenerate replaces generate: the sd.cpp
+// context lives in the worker and already returns PNG output.
 type imageBackend struct {
 	spec        ImageSpec
 	device      string
@@ -338,11 +377,15 @@ type imageBackend struct {
 	rssBefore   uint64 // resident memory before the context was created
 	reservation *memory.Reservation
 	generate    func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error)
-	closeFn     func() error
+	// remoteGenerate runs one job in a supervised worker.
+	remoteGenerate func(context.Context, ImageRequest, func(ImageProgress)) (ImageResult, error)
+	closeFn        func() error
+	// probe is the eager-load result of this context, reported through status.
+	probe *ImageProbe
 	// stats outlives loads: the Manager hands the replica-owned counter set
 	// to every new context so idle unloading does not reset image metrics.
 	stats *imageStatsState
-	mu    sync.Mutex // guards measured
+	mu    sync.Mutex // guards measured and probe
 }
 
 // ImageStats meters one image endpoint. Prompt and seed never enter it.
@@ -422,13 +465,40 @@ type ImageStatus struct {
 	WorkingSetMiBPerMP int                    `json:"working_set_mib_per_megapixel"`
 	MaxVRAM            string                 `json:"max_vram,omitempty"`
 	Components         []ImageComponentStatus `json:"components,omitempty"`
-	Stats              ImageStats             `json:"stats"`
+	// Probe is the eager-load probe of this context. It reports at cold
+	// start whether the components really load, instead of on the first
+	// request (see /healthz).
+	Probe *ImageProbe `json:"probe,omitempty"`
+	Stats ImageStats  `json:"stats"`
 }
+
+// ImageProbe records the eager-load probe of an image model: the components
+// were loaded and validated for image generation, or loading failed. State is
+// "ok" or "failed".
+type ImageProbe struct {
+	State          string    `json:"state"`
+	At             time.Time `json:"at"`
+	DurationMillis int64     `json:"duration_ms"`
+	Error          string    `json:"error,omitempty"`
+}
+
+// imageProbeError is a load failure that carries the probe result for status.
+type imageProbeError struct {
+	probe ImageProbe
+	err   error
+}
+
+func (e *imageProbeError) Error() string { return e.err.Error() }
+func (e *imageProbeError) Unwrap() error { return e.err }
 
 var (
 	imageStepBuckets     = []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120}
 	imageDurationBuckets = []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
 )
+
+// imageWarmupTimeout bounds the one-step warm-up of a preloaded model. A large
+// diffusion model loads slowly on CPU; a hang is still cut short.
+const imageWarmupTimeout = 10 * time.Minute
 
 func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error), closeFn func() error) *endpoint {
 	b := &imageBackend{
@@ -453,7 +523,8 @@ func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate fun
 }
 
 // loadImageModel opens the sd.cpp library, creates one context and charges the
-// shared VRAM ledger when a device budget is configured.
+// shared VRAM ledger when a device budget is configured. An isolated model
+// loads the context in its worker instead.
 func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	o, err := imageOptions(o)
 	if err != nil {
@@ -462,17 +533,28 @@ func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	if spec.Library == "" {
 		return nil, errors.New("image model requires a stable-diffusion.cpp library directory")
 	}
+	if o.Isolation != nil {
+		return loadImageIsolated(spec, o)
+	}
 	lib, err := sdcpp.Load(spec.Library)
 	if err != nil {
 		return nil, err
 	}
+	return openImageContext(lib, spec, o)
+}
+
+// openImageContext creates the native context, loads the components eagerly
+// and probes them for image generation, so a slow or bad model fails here.
+func openImageContext(lib *sdcpp.Library, spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	consts := imageContextOptions(spec)
+	consts.EagerLoad = true
 	device := imageDevice(spec, o)
 	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
 	if consts.MaxVRAM == "" && o.VRAM != nil && device != "" {
 		consts.MaxVRAM = fmt.Sprintf("%dM", estimated)
 	}
 	var reservation *memory.Reservation
+	var err error
 	if o.VRAM != nil && device != "" {
 		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
 			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
@@ -481,25 +563,62 @@ func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 			return nil, err
 		}
 	}
+	release := func() {
+		if reservation != nil {
+			reservation.Release()
+		}
+	}
 	version := ""
 	if v, c := lib.Version(); v != "" || c != "" {
 		version = strings.TrimSpace(v + " " + c)
 	}
 	before := hostRSSBytes()
+	started := time.Now()
 	ctx, err := lib.NewContext(consts)
 	if err != nil {
-		if reservation != nil {
-			reservation.Release()
-		}
-		return nil, err
+		release()
+		return nil, &imageProbeError{err: err, probe: ImageProbe{
+			State: "failed", At: started, DurationMillis: time.Since(started).Milliseconds(), Error: err.Error(),
+		}}
 	}
+	probe := ImageProbe{State: "ok", At: started}
+	if err := ctx.Probe(consts); err != nil {
+		ctx.Close()
+		release()
+		probe.State, probe.Error = "failed", err.Error()
+		probe.DurationMillis = time.Since(started).Milliseconds()
+		return nil, &imageProbeError{err: err, probe: probe}
+	}
+	if spec.Warmup {
+		// The probe validates the components, but this build still pages the
+		// weights in on the first generation. One step at the model's default
+		// size makes them resident before the first real request; preloaded
+		// models pay this cost at startup instead.
+		seed := int64(0)
+		warmCtx, cancel := context.WithTimeout(context.Background(), imageWarmupTimeout)
+		_, err := ctx.Generate(warmCtx, sdcpp.Request{
+			Prompt: "warmup", Width: spec.Defaults.Width, Height: spec.Defaults.Height,
+			Steps: 1, CFG: 1, Seed: &seed, Count: 1,
+		}, nil)
+		cancel()
+		if err != nil {
+			ctx.Close()
+			release()
+			probe.State, probe.Error = "failed", err.Error()
+			probe.DurationMillis = time.Since(started).Milliseconds()
+			return nil, &imageProbeError{err: err, probe: probe}
+		}
+	}
+	probe.DurationMillis = time.Since(started).Milliseconds()
 	ep := newImageEndpoint(spec, o, version, ctx.Generate, ctx.Close)
 	ep.image.reservation = reservation
 	ep.image.device = device
+	ep.image.probe = &probe
 	ep.gpuDevice = device // lets the Manager evict this instance under pressure
 	ep.image.rssBefore = before
-	// Components load lazily, so the resident footprint is measured after the
-	// first successful generation, not here.
+	if now := hostRSSBytes(); now > before {
+		ep.image.measured = (now - before) >> 20
+	}
 	return ep, nil
 }
 
@@ -644,7 +763,7 @@ func admissionOutcome(err error, ctx context.Context) string {
 
 func (b *imageBackend) status(e *endpoint) Status {
 	b.mu.Lock()
-	measured := b.measured
+	measured, probe := b.measured, b.probe
 	b.mu.Unlock()
 	s := Status{
 		Backend: "sdcpp", Resident: true, Parallel: 1,
@@ -653,7 +772,7 @@ func (b *imageBackend) status(e *endpoint) Status {
 		Image: &ImageStatus{
 			Version: b.version, Device: b.device, EstimatedMiB: b.estimated,
 			MeasuredMiB: measured, WorkingSetMiBPerMP: b.spec.Defaults.WorkingSetMiBPerMP,
-			MaxVRAM: b.spec.MaxVRAM, Stats: b.stats.snapshot(),
+			MaxVRAM: b.spec.MaxVRAM, Probe: probe, Stats: b.stats.snapshot(),
 		},
 	}
 	for _, f := range b.spec.Files {
@@ -661,7 +780,33 @@ func (b *imageBackend) status(e *endpoint) Status {
 			Role: f.Role, Format: f.Format, Architecture: f.Architecture, Size: f.Size, SHA256: f.SHA256,
 		})
 	}
+	if e.remote != nil {
+		// The worker owns the context: its version, components and measured
+		// footprint are authoritative. Request counters stay on the host so
+		// they survive an idle unload that closes the worker.
+		e.remote.fill(&s)
+		if s.Image != nil {
+			s.Image.Stats = b.stats.snapshot()
+			if s.Image.Probe == nil {
+				s.Image.Probe = probe
+			}
+		}
+	}
 	return s
+}
+
+// encodeImages converts native output to PNG for the in-process path. Worker
+// results already cross the wire encoded.
+func encodeImages(res sdcpp.Result) (ImageResult, error) {
+	out := ImageResult{Seed: res.Seed}
+	for i, im := range res.Images {
+		var buf bytes.Buffer
+		if err := im.PNG(&buf); err != nil {
+			return ImageResult{}, fmt.Errorf("%w: image %d: %v", contracts.ErrBackend, i, err)
+		}
+		out.Images = append(out.Images, GeneratedImage{PNG: buf.Bytes(), Width: im.Width, Height: im.Height})
+	}
+	return out, nil
 }
 
 // runImage is the image admission point. It validates before reserving a slot
@@ -689,35 +834,56 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 	admitted := time.Now()
 
 	var stepSeconds []float64
-	onStep := func(p sdcpp.Progress) {
+	onProgress := func(p ImageProgress) {
 		if p.Stage == "sampling" && p.StepSeconds > 0 {
 			stepSeconds = append(stepSeconds, p.StepSeconds)
 		}
 		if req.OnProgress != nil {
-			req.OnProgress(ImageProgress{
+			req.OnProgress(p)
+		}
+	}
+	var out ImageResult
+	var genErr error
+	if b.remoteGenerate != nil {
+		// The worker already encodes the images as PNG.
+		out, genErr = b.remoteGenerate(ctx, req, onProgress)
+	} else {
+		var res sdcpp.Result
+		res, genErr = b.generate(ctx, sdcpp.Request{
+			Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+			Width: req.Width, Height: req.Height, Steps: req.Steps,
+			CFG: req.CFG, FlowShift: req.FlowShift, Seed: req.Seed,
+			Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+		}, func(p sdcpp.Progress) {
+			onProgress(ImageProgress{
 				Stage: p.Stage, Step: int(p.Completed), Steps: int(p.Total),
 				Pass: p.Pass, StepSeconds: p.StepSeconds,
 			})
+		})
+		if genErr == nil {
+			out, genErr = encodeImages(res)
 		}
 	}
-	res, genErr := b.generate(ctx, sdcpp.Request{
-		Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
-		Width: req.Width, Height: req.Height, Steps: req.Steps,
-		CFG: req.CFG, FlowShift: req.FlowShift, Seed: req.Seed,
-		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
-	}, onStep)
 	duration := time.Since(start)
 	if genErr != nil {
 		outcome := "error"
 		switch {
 		case ctx.Err() != nil, errors.Is(genErr, sdcpp.ErrCancelled):
 			outcome = "canceled"
+		case errors.Is(genErr, ErrWorker):
+			outcome = "error" // the request failed, it was not turned away
 		case errors.Is(genErr, sdcpp.ErrBusy):
 			outcome = "busy"
 		}
 		b.record(outcome, 0, 0, 0, stepSeconds, duration)
 		if ctx.Err() != nil {
 			return ImageResult{}, errors.Join(genErr, ctx.Err())
+		}
+		if errors.Is(genErr, ErrWorker) || errors.Is(genErr, ErrClosed) {
+			return ImageResult{}, genErr
+		}
+		if errors.Is(genErr, ErrPolicy) || errors.Is(genErr, ErrUnsupported) {
+			return ImageResult{}, genErr
 		}
 		if errors.Is(genErr, sdcpp.ErrBusy) {
 			return ImageResult{}, fmt.Errorf("%w: %v", ErrBusy, genErr)
@@ -734,15 +900,6 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 		}
 		return ImageResult{}, fmt.Errorf("%w: %v", contracts.ErrBackend, genErr)
 	}
-	out := ImageResult{Seed: res.Seed}
-	for i, im := range res.Images {
-		var buf bytes.Buffer
-		if err := im.PNG(&buf); err != nil {
-			b.record("error", 0, 0, 0, stepSeconds, duration)
-			return ImageResult{}, fmt.Errorf("%w: image %d: %v", contracts.ErrBackend, i, err)
-		}
-		out.Images = append(out.Images, GeneratedImage{PNG: buf.Bytes(), Width: im.Width, Height: im.Height})
-	}
 	if len(out.Images) == 0 {
 		b.record("error", 0, 0, 0, stepSeconds, duration)
 		return ImageResult{}, fmt.Errorf("%w: sd.cpp returned no images", contracts.ErrBackend)
@@ -752,14 +909,14 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 		Megapixels: float64(req.Width*req.Height*len(out.Images)) / 1_000_000,
 		QueueWait:  admitted.Sub(start), Duration: duration,
 	}
-	// sd.cpp loads components lazily, so the first successful generation is
-	// where the weights become resident. Measure once, before they can be
-	// evicted by a later job.
+	// Weights are memory-mapped, so RSS only grows as their pages are
+	// touched, often during the first generation even after warm-up. Keep the
+	// largest growth seen: the ledger estimate covers the whole footprint.
 	if b.rssBefore != 0 {
 		b.mu.Lock()
-		if b.measured == 0 {
-			if now := hostRSSBytes(); now > b.rssBefore {
-				b.measured = (now - b.rssBefore) >> 20
+		if now := hostRSSBytes(); now > b.rssBefore {
+			if m := (now - b.rssBefore) >> 20; m > b.measured {
+				b.measured = m
 			}
 		}
 		b.mu.Unlock()

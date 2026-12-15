@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// TestRealImageManager runs SD-Turbo through the Manager on CPU and proves
-// lazy load plus idle unload. TINGLY_SD_LIB is the sd.cpp directory (or the
+// TestRealImageManager runs SD-Turbo through the Manager on CPU: the model
+// loads eagerly when first requested (probing its components), reports its
+// footprint and idle-unloads. TINGLY_SD_LIB is the sd.cpp directory (or the
 // library file) and TINGLY_SD_MODEL a single-file checkpoint. TINGLY_SD_OUT
 // optionally keeps the PNG.
 func TestRealImageManager(t *testing.T) {

@@ -21,10 +21,16 @@ type Handler struct {
 	// Chat runs one generation. send forwards an event to the host. A
 	// returned Reply is sent even with an error, for its timings and status.
 	Chat func(ctx context.Context, req *ChatRequest, send func(*Event) error) (*Reply, error)
+	// Image runs one image generation. send forwards progress to the host,
+	// which also counts it as watchdog progress.
+	Image func(ctx context.Context, req *ImageRequest, send func(*Event) error) (*ImageReply, error)
 	// Status returns a snapshot for pongs, nil before the model is loaded.
 	Status func() []byte
 	// Code classifies an error for the host.
 	Code func(error) string
+	// Detail optionally attaches structured data to an error reply, for
+	// example a failed load's probe result. The host interprets it by method.
+	Detail func(error) []byte
 }
 
 // ProgressEvery throttles progress frames of one call.
@@ -123,14 +129,34 @@ func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Fra
 			if h.Code != nil {
 				reply.Err.Code = h.Code(err)
 			}
+			if h.Detail != nil {
+				reply.Err.Detail = h.Detail(err)
+			}
 		}
 	}()
-	if f.Chat == nil {
+	if f.Chat == nil && f.Image == nil {
 		if h.Control == nil {
 			err = fmt.Errorf("unsupported call %q", f.Method)
 			return reply
 		}
 		reply.Body, err = h.Control(ctx, f.Method, f.Body)
+		return reply
+	}
+	if f.Image != nil {
+		if h.Image == nil {
+			err = errors.New("image calls are not supported by this worker")
+			return reply
+		}
+		var out *ImageReply
+		out, err = h.Image(ctx, f.Image, func(ev *Event) error {
+			return conn.Send(&Frame{ID: f.ID, Op: OpEvent, Event: ev})
+		})
+		if out != nil {
+			reply.Reply = &Reply{Image: out}
+			if h.Status != nil {
+				reply.Reply.Status = h.Status()
+			}
+		}
 		return reply
 	}
 	var last atomic.Int64

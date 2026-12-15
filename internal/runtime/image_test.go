@@ -486,12 +486,18 @@ func TestImageContextOptions(t *testing.T) {
 	}
 }
 
-func TestImageIsolationRejected(t *testing.T) {
+// Isolation is accepted for image models, and its timeouts are validated the
+// same way as for text models.
+func TestImageIsolationValidation(t *testing.T) {
 	cfg := imageConfig(t, "img", 0, 1)
-	cfg.Options.Isolation = &Isolation{}
+	cfg.Options.Isolation = &Isolation{HangTimeout: -1}
 	m := &Manager{resolveImage: ResolveImageModel, openImage: (&fakeImage{}).open}
-	if _, err := m.services([]ModelConfig{cfg}); err == nil || !strings.Contains(err.Error(), "isolation") {
-		t.Fatalf("isolation accepted: %v", err)
+	if _, err := m.services([]ModelConfig{cfg}); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("invalid timeouts accepted: %v", err)
+	}
+	cfg.Options.Isolation = &Isolation{}
+	if _, err := m.services([]ModelConfig{cfg}); err != nil {
+		t.Fatalf("isolation rejected: %v", err)
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/ggml"
 )
 
 // cancelRepeat is how often a cancellation is re-issued while the native
@@ -52,11 +54,22 @@ func Load(path string) (*Library, error) {
 	} else if fi.IsDir() {
 		path = filepath.Join(path, LibraryFile())
 	}
-	a, err := openNative(path)
+	var lib *Library
+	// Refuse a second, different ggml build in this process. Isolated image
+	// instances load sd.cpp in their own worker, so the two engines never
+	// share an address space.
+	err = ggml.Guard("sdcpp", filepath.Dir(path), func() error {
+		a, err := openNative(path)
+		if err != nil {
+			return err
+		}
+		lib = &Library{api: a}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &Library{api: a}, nil
+	return lib, nil
 }
 
 // Version returns sd_version and sd_commit.
@@ -99,7 +112,12 @@ type ContextOptions struct {
 	// MaxVRAM and MaxRAM take budgets understood by the library, e.g. "12G".
 	Backend, ParamsBackend, MaxVRAM, MaxRAM string
 	DiffusionFlashAttn                      bool
-	Extra                                   []Option
+	// EagerLoad makes sd.cpp read the weights into residency while it loads
+	// the components, instead of leaving parameters to their first use. The
+	// components are still loaded by the first generation (or an explicit
+	// probe); the runtime warms preloaded models with one small generation.
+	EagerLoad bool
+	Extra     []Option
 }
 
 func (o ContextOptions) options() []Option {
@@ -126,6 +144,9 @@ func (o ContextOptions) options() []Option {
 	str("max_ram", o.MaxRAM)
 	if o.DiffusionFlashAttn {
 		out = append(out, Option{"diffusion_flash_attn", true})
+	}
+	if o.EagerLoad {
+		out = append(out, Option{"eager_load", true})
 	}
 	return append(out, o.Extra...)
 }
@@ -275,6 +296,39 @@ func (c *Context) progress(p Progress) {
 	if fn != nil {
 		fn(p)
 	}
+}
+
+// resultImage is SD_RESULT_IMAGE of sd_result_kind_t.
+const resultImage int32 = 1
+
+// Probe asks the library to load and validate the model described by o for
+// image generation, without generating. It confirms the model family and
+// reports a corrupt or unsupported component at load time instead of on the
+// first request; this build still pages the weights in on the first
+// generation. On failure the context keeps its previous configuration.
+func (c *Context) Probe(o ContextOptions) error {
+	c.run.Lock()
+	defer c.run.Unlock()
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	ptr := c.ptr
+	c.mu.Unlock()
+	opt := c.lib.api.ctxOptCreate()
+	if opt == 0 {
+		return &Error{Op: "sd_ctx_opt_create", Status: StatusOutOfMemory}
+	}
+	defer c.lib.api.optFree(opt)
+	if err := c.lib.apply(opt, o.options()); err != nil {
+		return err
+	}
+	st := c.lib.api.modelOptionsForGeneration(ptr, opt, resultImage)
+	if st != StatusOK {
+		return c.lib.fail("sd_ctx_set_model_options_for_generation", st)
+	}
+	return nil
 }
 
 func (l *Library) fail(op string, st Status) error {

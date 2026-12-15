@@ -48,7 +48,7 @@ type configFile struct {
 			SessionTTL       *time.Duration `yaml:"sessionTTL"`
 			GPULayers        *int           `yaml:"gpuLayers"`
 			// Isolation is inProcess (default) or worker: one supervised
-			// llama.cpp process per instance. Models may override it.
+			// backend process per instance. Models may override it.
 			Isolation         *string        `yaml:"isolation"`
 			WorkerHangTimeout *time.Duration `yaml:"workerHangTimeout"`
 		} `yaml:"runtime"`

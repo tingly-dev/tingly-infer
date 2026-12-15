@@ -178,6 +178,51 @@ spec:
 	}
 }
 
+// An image model may opt into a supervised worker, and the resolved catalog
+// is accepted by the Manager. Loading would need the native library; the
+// constructor only validates the configuration.
+func TestImageIsolationConfig(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"sd.gguf", "vae.safetensors"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd-turbo
+      isolation: worker
+      image:
+        diffusion: ./sd.gguf
+        vae: ./vae.safetensors
+        library: ./sdlib
+        defaults: {steps: 1, width: 256, height: 256, cfg: 1}
+`
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readConfig(path, configFlags())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := resolveModels(path, entries, infer.CPUOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) != 1 || configs[0].Options.Isolation == nil {
+		t.Fatalf("isolation not applied: %+v", configs)
+	}
+	m, err := infer.NewManager(configs, 0)
+	if err != nil {
+		t.Fatalf("manager rejected an isolated image model: %v", err)
+	}
+	m.Close()
+}
+
 func TestImageModelConfig(t *testing.T) {
 	body := `apiVersion: infer.tingly.dev/v1alpha1
 kind: InferenceService

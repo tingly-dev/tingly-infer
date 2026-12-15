@@ -95,9 +95,11 @@ func (i *Isolation) config(cmd []string) isolate.Config {
 }
 
 // workerLoad asks a worker to open one model. Budgets stay with the host.
+// Image selects a diffusion model instead of the text checkpoint at Path.
 type workerLoad struct {
 	Path, SHA256, TemplateSHA string
 	Options                   CPUOptions
+	Image                     *workerImageLoad
 }
 
 // remote is the host side of an isolated endpoint.
@@ -133,6 +135,10 @@ func (r *remote) fill(s *Status) {
 	}
 	s.PrefixCache, s.KVOffload, s.BatchStats = c.PrefixCache, c.KVOffload, c.BatchStats
 	s.SessionLimit, s.Sessions, s.IdleTTL = c.SessionLimit, c.Sessions, c.IdleTTL
+	// An image worker owns the sd.cpp context, the eager-load probe included.
+	if c.Image != nil {
+		s.Image = c.Image
+	}
 }
 
 // lost turns a supervisor error into the runtime's sentinels.
@@ -187,6 +193,55 @@ func (r *remote) chat(ctx context.Context, trace *observe.Trace, msgs []contract
 		s.Publish(f.Reply.Session)
 	}
 	return f.Reply.Result, nil
+}
+
+// generateImage sends one image job to the worker. The call is watched:
+// every native progress event proves the worker is alive, so HangTimeout must
+// exceed the slowest single sampling step plus the VAE decode. The worker
+// returns PNG output, so the host neither decodes nor re-encodes it.
+func (r *remote) generateImage(ctx context.Context, req ImageRequest, progress func(ImageProgress)) (ImageResult, error) {
+	c, err := r.worker.Client(ctx)
+	if err != nil {
+		return ImageResult{}, lost(err)
+	}
+	wire := &isolate.ImageRequest{
+		Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+		Width: req.Width, Height: req.Height, Steps: req.Steps,
+		CFG: req.CFG, FlowShift: req.FlowShift,
+		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+	}
+	if req.Seed != nil {
+		wire.SeedSet, wire.Seed = true, *req.Seed
+	}
+	f, err := c.Call(ctx, &isolate.Frame{Method: "image", Image: wire}, true, func(ev *isolate.Event) error {
+		if ev.Kind == isolate.EventImage && ev.Image != nil && progress != nil {
+			progress(ImageProgress{
+				Stage: ev.Image.Stage, Step: ev.Image.Step, Steps: ev.Image.Steps,
+				Pass: ev.Image.Pass, StepSeconds: ev.Image.StepSeconds,
+			})
+		}
+		return nil
+	})
+	if f != nil && f.Reply != nil && f.Reply.Status != nil {
+		r.setStatus(f.Reply.Status)
+	}
+	if err == nil && f.Err != nil {
+		err = wireError(f.Err)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ImageResult{}, ctx.Err()
+		}
+		return ImageResult{}, lost(err)
+	}
+	if f.Reply == nil || f.Reply.Image == nil {
+		return ImageResult{}, fmt.Errorf("%w: worker returned no image reply", contracts.ErrBackend)
+	}
+	out := ImageResult{Seed: f.Reply.Image.Seed}
+	for _, im := range f.Reply.Image.Images {
+		out.Images = append(out.Images, GeneratedImage{PNG: im.PNG, Width: im.Width, Height: im.Height})
+	}
+	return out, nil
 }
 
 // forgetRequest revokes cached KV inside the worker.
@@ -324,6 +379,119 @@ func reserveIsolated(path string, o CPUOptions) (*memory.Reservation, error) {
 		charges[i] = memory.DeviceCharge{Name: name, WeightMiB: weights + contexts, FreeBytes: func() uint64 { return math.MaxUint64 }}
 	}
 	return memory.ReserveDevices(o.VRAM, charges)
+}
+
+// DefaultImageHangTimeout bounds an image worker that reports no progress. A
+// single Qwen-Image sampling step on CPU can exceed two minutes, and the
+// eager-load probe plus VAE decode happen without sampling events.
+const DefaultImageHangTimeout = 10 * time.Minute
+
+// workerImageLoad asks a worker to open one image model. The resolved spec
+// carries the component digests the worker rechecks before loading.
+type workerImageLoad struct {
+	Spec    ImageSpec
+	Options CPUOptions
+}
+
+// loadImageIsolated reserves the instance's whole footprint in the host, then
+// starts a worker that loads the sd.cpp context with the budgets removed.
+// sd.cpp lives only in that child, so its ggml never shares the host address
+// space with llama.cpp.
+func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
+	o, err := imageOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	iso := *o.Isolation
+	if iso.HangTimeout == 0 {
+		iso.HangTimeout = DefaultImageHangTimeout
+	}
+	cmd, err := iso.command()
+	if err != nil {
+		return nil, err
+	}
+	device := imageDevice(spec, o)
+	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
+	var reservation *memory.Reservation
+	if o.VRAM != nil && device != "" {
+		// The host cannot see the worker's allocations, so charge the whole
+		// estimate once and release it at unload.
+		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
+			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
+		}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	release := func() {
+		if reservation != nil {
+			reservation.Release()
+		}
+	}
+	child := o
+	child.Isolation, child.VRAM = nil, nil
+	body, err := json.Marshal(workerLoad{Image: &workerImageLoad{Spec: spec, Options: child}})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	r := &remote{hang: iso.HangTimeout}
+	var first *Status
+	cfg := iso.config(cmd)
+	cfg.Status = r.setStatus
+	cfg.Init = func(ctx context.Context, c *isolate.Client) error {
+		f, err := c.Call(ctx, &isolate.Frame{Method: "load", Body: body}, false, nil)
+		if err != nil {
+			return err
+		}
+		if f.Err != nil {
+			err := wireError(f.Err)
+			// A failed image load carries its probe result for status.
+			if len(f.Err.Detail) > 0 {
+				var probe ImageProbe
+				if json.Unmarshal(f.Err.Detail, &probe) == nil {
+					return &imageProbeError{err: err, probe: probe}
+				}
+			}
+			return err
+		}
+		st := new(Status)
+		if err := json.Unmarshal(f.Body, st); err != nil {
+			return err
+		}
+		if first == nil {
+			first = st
+		}
+		r.setStatus(f.Body)
+		return nil
+	}
+	w, err := isolate.Start(cfg)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	r.worker = w
+	b := &imageBackend{
+		spec: spec, device: device, estimated: estimated,
+		stats: newImageStatsState(), remoteGenerate: r.generateImage,
+	}
+	if first != nil && first.Image != nil {
+		// Eager loading made the child's weights resident during the probe.
+		b.version, b.measured = first.Image.Version, first.Image.MeasuredMiB
+		b.probe = first.Image.Probe
+	}
+	ep := &endpoint{
+		spec: model.Spec{Info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}},
+		caps: Capabilities{Image: true}, backend: "sdcpp", image: b,
+		admission:    scheduler.NewAdmission(1, o.Queue, o.QueueTimeout),
+		observations: new(observe.Recorder), remote: r, gpuDevice: device,
+	}
+	ep.close = func() error {
+		err := w.Close()
+		release()
+		return err
+	}
+	return ep, nil
 }
 
 // probeGPUs enumerates devices in a short-lived worker, so that automatic

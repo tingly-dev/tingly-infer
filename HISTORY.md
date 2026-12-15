@@ -486,3 +486,29 @@ TINGLY_SD_LIB=<sd.cpp 解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> \
 ```
 
 估算比 RSS 增长高约 9%，且 sd.cpp 在首次生成才加载组件，因此实测值取自第一次成功生成之后。隔离、崩溃恢复、安装器与 Qwen-Image GPU 验证仍待做，见[图像生成](.design/image.md#第二阶段实测manager-进程内接入2026-12-15)。
+
+## 2026-12-15 · 生图隔离子进程、安装器与预热探测（SD-Turbo，CPU）
+
+同一台 Linux x86_64 CPU（Xeon E5-2698 v4，16 线程，`CGO_ENABLED=0`）。用新的 `script/sdcpp` 安装固定发行版 `master-1247-bb5af6a` 到 `lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`：归档 SHA-256 校验后复用本地 `lib/sdcpp/.archives/`，解压到同级临时目录再原子改名，`-check` 校验安装收据。SD-Turbo 权重与上次相同。生图模型配置 `isolation: worker`，sd.cpp 只加载在子进程中。
+
+| 项目 | 结果 |
+|---|---|
+| 256×256、1 步、CFG 1、euler_a、seed 42（worker） | 成功出图；原生生成 6.4 秒；预热探测 32 毫秒；子进程 RSS 增长 2098 MiB（估算 2198 MiB） |
+| 杀掉子进程 | 监管者 `crashes=1`、`restarts=1`；重启、重新加载并出图，从下一请求到返回 14.4 秒 |
+| 进程内对照 | 生成 6.4 秒，测得 2097 MiB；权重以 mmap 映射，RSS 页面在生成时才大量驻留 |
+| `preload` 预热 | 启动加载 21.1 秒（含组件摘要重算与 6.5 秒探测+1 步预热生成），权重驻留 2096 MiB；首个请求 5.6 秒，不再包含加载 |
+| 损坏组件 | 预热探测在加载阶段 6 毫秒内失败（`cannot read model family`），宿主记录 failed probe 与 load_error |
+| 管理路径 | `Manager` 接受隔离生图模型；`Runtime.Worker` ready、`Probe.State=ok`；`KeepAlive` 到期关闭子进程并回到 `registered` |
+| SONAME | llama.cpp 与 sd.cpp 同进程加载时，`internal/ggml` 按 ggml 核心库 SHA-256 检测并拒绝不同构建，提示改用 `isolation: worker` |
+| 测试 | 假子进程覆盖崩溃重启、卡死、取消、探测失败与摘要变化；安装器测试覆盖离线复用、符号链接保留与收据校验；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 |
+
+命令：
+
+```sh
+task sdcpp:fetch
+TINGLY_SD_LIB=lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu \
+TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
+  CGO_ENABLED=0 go test -count=1 -v -run 'TestRealImageIsolated|TestRealImageManagerIsolated' ./internal/runtime
+```
+
+隔离模式与进程内输出一致，默认仍是进程内；混载两个引擎才会被 ggml 检查拒绝。自动选卡、Edit/参考图与 Qwen-Image GPU 验证仍待硬件，见[图像生成](.design/image.md#第二阶段实测隔离安装器与预热2026-12-15)。
