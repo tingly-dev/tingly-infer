@@ -91,6 +91,8 @@ Apple MLX 不作为第二计算后端。
 
 **验证**　Metal 真机验收待硬件，内容为 [TestAutoMetalPrefix](metal.md) 以及 CPU 与 Metal 的 `task bench` 对比。
 
+**重新评估（2026-12-15）**　用 Go 写模型图的方案仍然不做。#20 的受监管子进程带来了新选项：把 `mlx_lm.server_v2` 作为外部引擎进程来管理。见 [MLX 接入的重新评估](mlx.md)：当前推荐由 TB 直接路由 MLX 服务；只有真机测量显示 llama.cpp Metal 明显落后时，才做监管外部引擎的最小版本。
+
 ## 动态库复用
 
 分两层校验并复用 llama.cpp 安装包。
