@@ -497,6 +497,8 @@ func TestOpenAIRoutes(t *testing.T) {
 		{"GET", "/v1/models/other", 404},
 		{"POST", "/v1/completions", 404},
 		{"POST", "/v1/embeddings", 404},
+		{"GET", "/v1/chat/completions", 405},
+		{"POST", "/v1/models", 405},
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}")))
@@ -504,7 +506,7 @@ func TestOpenAIRoutes(t *testing.T) {
 		if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &body) != nil {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
 		}
-		if tc.status == 200 && body["id"] != "fake" || tc.status != 200 && body["error"] == nil {
+		if tc.status == 200 && body["id"] != "fake" || tc.status != 200 && body["error"] == nil || tc.status == 405 && w.Header().Get("Allow") == "" {
 			t.Fatalf("%s: %s", tc.path, w.Body)
 		}
 	}

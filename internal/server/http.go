@@ -102,9 +102,9 @@ func errorBody(status int, msg, param, code string) map[string]any {
 
 // decodeError names the offending field of a JSON decoding failure.
 func decodeError(err error) error {
-	var unknown *json.UnmarshalTypeError
-	if errors.As(err, &unknown) {
-		return invalid(unknown.Field, "invalid type for %s", unknown.Field)
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) && typeErr.Field != "" {
+		return invalid(typeErr.Field, "invalid type for %s", typeErr.Field)
 	}
 	msg := err.Error()
 	if field, ok := strings.CutPrefix(msg, "json: unknown field "); ok {
@@ -157,7 +157,18 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 	})
 	// Legacy completions, embeddings and other OpenAI routes are not served.
 	// Answer with an API error object instead of the mux's plain-text 404.
+	// The catch-all also receives method mismatches on known paths, which
+	// the mux would otherwise answer with 405.
+	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD"}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if allow, ok := allowed[r.URL.Path]; ok || strings.HasPrefix(r.URL.Path, "/v1/models/") {
+			if !ok {
+				allow = "GET, HEAD"
+			}
+			w.Header().Set("Allow", allow)
+			respond(w, 405, errorBody(405, "method not allowed", "", ""))
+			return
+		}
 		respond(w, 404, errorBody(404, "unsupported endpoint "+r.URL.Path, "", "unknown_url"))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

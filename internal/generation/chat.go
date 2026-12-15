@@ -135,7 +135,16 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	write := func(piece string) error {
 		return filter.push(strings.ToValidUTF8(piece, "�"))
 	}
-	reply := toolReply{template: template, plan: plan, text: write, emit: opt.OnToolCall}
+	reply := toolReply{template: template, plan: plan, text: write}
+	if opt.OnToolCall != nil {
+		// Text held for a possible stop sequence precedes the call.
+		reply.emit = func(i int, c contracts.ToolCall) error {
+			if err := filter.flush(); err != nil {
+				return err
+			}
+			return opt.OnToolCall(i, c)
+		}
+	}
 	if len(plan.tools) > 0 {
 		if opener, ok := template.ToolCallOpener(); ok {
 			reply.prose = chat.NewBareAwareProseStreamer(opener)
@@ -200,6 +209,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	truncated := result.CompletionTokens == opt.MaxTokens && !filter.hit
 	if len(plan.tools) > 0 {
+		if err := filter.flush(); err != nil {
+			return contracts.Result{}, err
+		}
 		if err := reply.finish(truncated, splitter.ToolCalls()); err != nil {
 			return contracts.Result{}, err
 		}

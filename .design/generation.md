@@ -34,7 +34,7 @@
 | messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null 或 text 片段数组。image_url、input_audio、file 片段返回 400。user 消息的 name 返回 400 |
 | max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。默认 64，超过窗口或策略上限返回 400 |
 | temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
-| seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致 |
+| seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |
 | stop | 支持 | 字符串或至多 4 个非空字符串，每个不超过 256 字节。见下文停止序列 |
 | n | 部分支持 | 仅 1。多候选需要并行解码多条序列，收益不足以覆盖准入与 KV 成本 |
 | stream | 支持 | SSE，提交前失败保留 HTTP 状态码 |
@@ -59,7 +59,7 @@
 | GET /v1/models/{id} | 支持 | 未知 ID 返回 404 |
 | POST /v1/completions | 拒绝（404） | 旧补全接口需要绕过模板的原始提示路径和 echo、suffix、best_of 等语义，暂不提供 |
 | POST /v1/embeddings | 拒绝（404） | llama.cpp 需以 embeddings 模式和池化方式创建上下文，属于新的引擎路径 |
-| 其他 /v1 路由 | 拒绝（404） | 返回 OpenAI 错误对象，code 为 unknown_url |
+| 其他 /v1 路由 | 拒绝（404） | 返回 OpenAI 错误对象，code 为 unknown_url。已知路由用错方法返回 405 和 Allow |
 
 ### 停止序列
 

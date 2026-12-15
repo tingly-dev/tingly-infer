@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/townsendmerino/goinfer/constrain"
@@ -161,19 +162,36 @@ func (f *stopFilter) flush() error {
 	return f.out(held)
 }
 
-// visibleLogprobs drops entries for tokens that start after the returned text,
-// such as a stop sequence and anything decoded after it.
+// visibleLogprobs drops entries for tokens that start after the returned
+// text, such as a stop sequence and anything decoded after it. Offsets are
+// measured on the same replacement-character text the client receives; a
+// trailing incomplete rune does not count until it completes.
 func visibleLogprobs(all []contracts.TokenLogprob, visible int) []contracts.TokenLogprob {
 	out := make([]contracts.TokenLogprob, 0, len(all))
-	offset := 0
+	var raw []byte
 	for _, e := range all {
-		if offset >= visible {
+		if visibleLen(raw) >= visible {
 			break
 		}
 		out = append(out, e)
-		offset += len(e.Bytes)
+		for _, b := range e.Bytes {
+			raw = append(raw, byte(b))
+		}
 	}
 	return out
+}
+
+func visibleLen(raw []byte) int {
+	for cut := 1; cut <= min(3, len(raw)); cut++ {
+		tail := raw[len(raw)-cut:]
+		if utf8.RuneStart(tail[0]) {
+			if !utf8.FullRune(tail) {
+				raw = raw[:len(raw)-cut]
+			}
+			break
+		}
+	}
+	return len(strings.ToValidUTF8(string(raw), "\uFFFD"))
 }
 
 // objectGrammar narrows free JSON to an object, which json_object promises.
