@@ -52,6 +52,8 @@ func configFlags() *flag.FlagSet {
 	fs.Int("gpu-layers", 0, "")
 	fs.Bool("batch", true, "")
 	fs.Int("max-loaded", 0, "")
+	fs.Duration("reload-wait", 0, "")
+	fs.Bool("reload-in-place", false, "")
 	fs.Int("default-max-tokens", 0, "")
 	return fs
 }

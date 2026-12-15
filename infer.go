@@ -236,6 +236,13 @@ type ManagedStatus = runtime.ManagedStatus
 // generation reported by /healthz.
 type ReloadResult = runtime.ReloadResult
 
+// ReloadPolicy bounds how long Manager.Reload waits for room and whether it
+// may swap a busy model in place. See Manager.SetReloadPolicy.
+type ReloadPolicy = runtime.ReloadPolicy
+
+// DefaultReloadPolicy waits up to 30s and allows swap-in-place.
+var DefaultReloadPolicy = runtime.DefaultReloadPolicy
+
 // Replica overrides placement for one instance of a managed model.
 type Replica = runtime.Replica
 

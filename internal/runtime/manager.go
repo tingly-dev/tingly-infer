@@ -102,6 +102,11 @@ type managed struct {
 	pending   *flight
 	timer     *time.Timer
 	status    ManagedStatus
+	// hold is non-nil while a reload sets new requests aside; they wait
+	// for it to close instead of leasing the replica.
+	hold chan struct{}
+	// prepared caches the verified loader across warm-up retries.
+	prepared loader
 	// obs outlives loads so request histograms survive idle unloading.
 	obs *observe.Recorder
 }
@@ -130,9 +135,18 @@ type Manager struct {
 	stop             sync.Once
 	closeErr         error
 	handler          http.Handler
-	gpus             func(lib string) ([]llamacpp.LlamaGPU, error)
-	open             func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
-	resolve          func(cfg ModelConfig) (model.Spec, error)
+	policy           ReloadPolicy
+	// Warm-up state, set only by Reload. warming may evict held replicas,
+	// claim holds matching replicas as they go idle, olds marks services
+	// being replaced whose evicted instances wait for the swap.
+	warming *managed
+	claim   func(*managed) bool
+	held    []*managed
+	olds    map[*service]bool
+	wake    chan struct{} // closed on capacity changes while a reload waits
+	gpus    func(lib string) ([]llamacpp.LlamaGPU, error)
+	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
+	resolve func(cfg ModelConfig) (model.Spec, error)
 }
 
 // ReloadResult lists model IDs by how Reload treated them. Generation starts
@@ -143,6 +157,42 @@ type ReloadResult struct {
 	Removed    []string `json:"removed"`
 	Replaced   []string `json:"replaced"`
 	Unchanged  []string `json:"unchanged"`
+}
+
+// ReloadPolicy controls how Reload finds room for a replacement when the
+// count limit or device memory is exhausted and no instance is idle.
+type ReloadPolicy struct {
+	// Wait bounds the wait for an instance to go idle or unload, within the
+	// reload context deadline. Zero rejects such a reload at once.
+	Wait time.Duration `json:"wait"`
+	// InPlace allows swap-in-place: when nothing else can free the room, or
+	// half of Wait has passed, new requests for the replaced model queue,
+	// its old instance drains and unloads, and the new one loads in its
+	// place. The model is unavailable for the drain and the load. A
+	// rejected reload loads the old instance again. Without it the old
+	// instance keeps serving and only other idle instances are evicted.
+	InPlace bool `json:"in_place"`
+}
+
+// DefaultReloadPolicy waits up to 30s and allows swap-in-place.
+var DefaultReloadPolicy = ReloadPolicy{Wait: 30 * time.Second, InPlace: true}
+
+// SetReloadPolicy applies to later reloads.
+func (m *Manager) SetReloadPolicy(p ReloadPolicy) error {
+	if p.Wait < 0 {
+		return errors.New("reload wait must not be negative")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.policy = p
+	return nil
+}
+
+// ReloadPolicy returns the policy applied to the next reload.
+func (m *Manager) ReloadPolicy() ReloadPolicy {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.policy
 }
 
 func resolveSpec(cfg ModelConfig) (model.Spec, error) {
@@ -163,7 +213,7 @@ func newManager(configs []ModelConfig, maxLoaded int, m *Manager) (*Manager, err
 	if err != nil {
 		return nil, err
 	}
-	m.models, m.max, m.generation = make(map[string]*service), maxLoaded, 1
+	m.models, m.max, m.generation, m.policy = make(map[string]*service), maxLoaded, 1, DefaultReloadPolicy
 	var warm []*managed
 	for _, svc := range next {
 		m.models[svc.config.ID] = svc
@@ -467,11 +517,16 @@ func capacity(e *managed) int { return max(1, e.options.Parallel) }
 // has a free slot, the least-leased ready replica with a free slot, a loading
 // replica with room, a cold replica (fewest failures first), and finally the
 // least-leased ready replica even if saturated so the request queues there.
+// Replicas held by a reload come last: the request waits for the hold.
 func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed {
-	var ready, loading, cold *managed
+	var ready, loading, cold, held *managed
 	for _, r := range svc.replicas {
 		switch {
 		case slices.Contains(tried, r):
+		case r.hold != nil:
+			if held == nil {
+				held = r
+			}
 		case r.ep != nil:
 			if ready == nil || r.status.Leases < ready.status.Leases {
 				ready = r
@@ -486,7 +541,7 @@ func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed 
 	}
 	if i, ok := svc.affinity[scope]; ok && scope != "" {
 		r := svc.replicas[i]
-		if r.ep != nil && !slices.Contains(tried, r) && r.status.Leases < capacity(r) {
+		if r.ep != nil && r.hold == nil && !slices.Contains(tried, r) && r.status.Leases < capacity(r) {
 			return r
 		}
 	}
@@ -499,8 +554,10 @@ func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed 
 		return cold
 	case ready != nil:
 		return ready
+	case loading != nil:
+		return loading
 	}
-	return loading
+	return held
 }
 
 // acquireRoute leases a replica. A pinned session replica must still be
@@ -528,6 +585,16 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope
 		} else if e = m.choose(svc, scope, tried); e == nil {
 			m.mu.Unlock()
 			return nil, nil, last
+		}
+		if h := e.hold; h != nil && !m.closed {
+			// Queue rather than fail while a reload swaps this replica.
+			m.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-h:
+			}
+			continue
 		}
 		ep, err := m.lease(ctx, e)
 		if err == nil {
@@ -600,9 +667,46 @@ func (m *Manager) release(e *managed) {
 	e.status.Leases--
 	if e.status.Leases == 0 {
 		m.idle(e)
+		m.notify()
 	}
 	m.mu.Unlock()
 	m.active.Done()
+}
+
+// notify requires mu. It wakes a reload waiting for capacity.
+func (m *Manager) notify() {
+	if m.wake != nil {
+		close(m.wake)
+		m.wake = nil
+	}
+}
+
+// signal requires mu. The channel closes on the next capacity change.
+func (m *Manager) signal() <-chan struct{} {
+	if m.wake == nil {
+		m.wake = make(chan struct{})
+	}
+	return m.wake
+}
+
+// holdAdmissions requires mu. New requests for e queue until unhold.
+func (m *Manager) holdAdmissions(e *managed) {
+	if e.hold == nil {
+		e.hold = make(chan struct{})
+		m.held = append(m.held, e)
+	}
+}
+
+// unhold requires mu. It releases the held replicas that keep returns false for.
+func (m *Manager) unhold(keep func(*managed) bool) {
+	m.held = slices.DeleteFunc(m.held, func(e *managed) bool {
+		if keep != nil && keep(e) {
+			return false
+		}
+		close(e.hold)
+		e.hold = nil
+		return true
+	})
 }
 
 // idle requires mu. Removed replicas unload as soon as they drain.
@@ -617,6 +721,11 @@ func (m *Manager) idle(e *managed) {
 			m.drop(e)
 		}()
 		return
+	}
+	// A waiting reload sets the first matching idle replica aside, so that
+	// new requests cannot take it again before the reload evicts it.
+	if m.claim != nil && e.hold == nil && m.claim(e) {
+		m.holdAdmissions(e)
 	}
 	e.status.LastRelease = time.Now()
 	if ttl := e.svc.config.KeepAlive; ttl > 0 {
@@ -650,6 +759,7 @@ func (m *Manager) retire(e *managed) error {
 	m.mu.Lock()
 	e.unloading = false
 	e.status.Unloads++
+	m.notify()
 	m.mu.Unlock()
 	return err
 }
@@ -665,8 +775,12 @@ func (m *Manager) start(e *managed, f *flight) {
 	e.pending = nil
 	f.err = err
 	e.status.LoadMillis = time.Since(started).Milliseconds()
+	m.notify()
 	if err != nil {
-		e.status.Failures++
+		// A warm-up that waits for room is not a failing replica.
+		if e != m.warming || !errors.Is(err, ErrBusy) {
+			e.status.Failures++
+		}
 	} else {
 		ep.observations = e.obs
 		e.ep = ep
@@ -681,7 +795,33 @@ func (m *Manager) start(e *managed, f *flight) {
 	close(f.done)
 }
 
+// errNoIdle reports the count limit with every loaded instance in use.
+var errNoIdle = fmt.Errorf("%w: no idle model to unload", ErrBusy)
+
+// relieves reports whether unloading v can relieve the admission failure of
+// e: any instance for the count limit (nil or errNoIdle), otherwise only
+// instances on the short devices, or automatic Metal plans for a Metal load.
+func relieves(e, v *managed, pressure error) bool {
+	if pressure == nil || errors.Is(pressure, errNoIdle) {
+		return true
+	}
+	devices := strings.Split(v.ep.gpuDevice, ",")
+	var p *memory.Pressure
+	var none *ErrNoPlacement
+	switch {
+	case errors.As(pressure, &p):
+		return slices.Contains(devices, p.Device)
+	case errors.As(pressure, &none):
+		// Only instances on candidate devices free room for placement.
+		return slices.ContainsFunc(devices, func(d string) bool { return slices.Contains(none.Devices, d) })
+	}
+	return e.options.GPULayers == metal.Auto && v.ep.metalPlan.Layers > 0
+}
+
 // Retry only admission failures. Never replay a partially generated request.
+// Replicas held by a reload are set aside for it: only the warming replica
+// may evict them, and it prefers them, including persistent old instances
+// it is swapping in place.
 func (m *Manager) load(e *managed) (*endpoint, error) {
 	var pressure error
 	var load loader
@@ -695,6 +835,10 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			m.mu.Unlock()
 			return nil, context.Canceled
 		}
+		warming := e == m.warming
+		if load == nil && warming {
+			load = e.prepared
+		}
 		if load == nil {
 			// Revalidate before evicting a healthy model, once per cold start.
 			m.mu.Unlock()
@@ -703,6 +847,11 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			if err != nil {
 				return nil, err
 			}
+			m.mu.Lock()
+			if e == m.warming {
+				e.prepared = load
+			}
+			m.mu.Unlock()
 			continue
 		}
 		var victim *managed
@@ -712,27 +861,15 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 				continue
 			}
 			count++
-			if v.status.Leases > 0 || v.svc.config.Persistent {
+			if v.status.Leases > 0 || v.hold != nil && !warming {
 				continue
 			}
-			if pressure != nil {
-				var p *memory.Pressure
-				var none *ErrNoPlacement
-				switch {
-				case errors.As(pressure, &p):
-					if !slices.Contains(strings.Split(v.ep.gpuDevice, ","), p.Device) {
-						continue
-					}
-				case errors.As(pressure, &none):
-					// Only instances on candidate devices free room for placement.
-					if !slices.ContainsFunc(strings.Split(v.ep.gpuDevice, ","), func(d string) bool { return slices.Contains(none.Devices, d) }) {
-						continue
-					}
-				case e.options.GPULayers != metal.Auto || v.ep.metalPlan.Layers == 0:
-					continue
-				}
+			swap := warming && v.hold != nil && m.olds[v.svc]
+			if v.svc.config.Persistent && !swap || !relieves(e, v, pressure) {
+				continue
 			}
-			if victim == nil || v.status.LastRelease.Before(victim.status.LastRelease) {
+			held, best := v.hold != nil, victim != nil && victim.hold != nil
+			if victim == nil || held && !best || held == best && v.status.LastRelease.Before(victim.status.LastRelease) {
 				victim = v
 			}
 		}
@@ -742,7 +879,12 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 				if pressure != nil {
 					return nil, pressure
 				}
-				return nil, fmt.Errorf("%w: no idle model to unload", ErrBusy)
+				return nil, errNoIdle
+			}
+			if warming && m.olds[victim.svc] {
+				// Requests for the evicted old instance wait for the swap
+				// instead of loading the old configuration again.
+				m.holdAdmissions(victim)
 			}
 			if err := m.retire(victim); err != nil {
 				return nil, err
@@ -774,13 +916,31 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 // serving, if the old one was loaded or the entry preloads. Removed and
 // replaced models take no new requests, drain in-flight ones, then unload.
 //
+// Without room for a replacement, warm-up evicts idle instances. If none is
+// idle it waits as ReloadPolicy allows: the first instance that goes idle is
+// set aside for the reload, and with InPlace the old instance of the model
+// being replaced may be drained and swapped in place while its new requests
+// queue.
+//
 // Validation or warm-up failure rejects the whole reload and keeps the
-// current generation fully active. Warm-up may still evict idle instances
-// under the count limit or device pressure, including the old instance of a
-// replaced model, which then reloads on demand if the reload is rejected.
-// maxLoaded applies to new loads only, already loaded instances are not
-// evicted to meet a lower limit.
+// current generation fully active. Old instances that warm-up unloaded are
+// loaded again (with InPlace), other evicted idle instances reload on
+// demand. maxLoaded applies to new loads only, already loaded instances are
+// not evicted to meet a lower limit.
 func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded int) (ReloadResult, error) {
+	return m.reload(ctx, configs, maxLoaded, nil)
+}
+
+// ReloadWithPolicy is Reload under policy, which becomes the Manager's
+// policy only if the reload is applied.
+func (m *Manager) ReloadWithPolicy(ctx context.Context, configs []ModelConfig, maxLoaded int, policy ReloadPolicy) (ReloadResult, error) {
+	if policy.Wait < 0 {
+		return ReloadResult{}, errors.New("reload wait must not be negative")
+	}
+	return m.reload(ctx, configs, maxLoaded, &policy)
+}
+
+func (m *Manager) reload(ctx context.Context, configs []ModelConfig, maxLoaded int, with *ReloadPolicy) (ReloadResult, error) {
 	m.change.Lock()
 	defer m.change.Unlock()
 	if maxLoaded < 0 {
@@ -802,6 +962,10 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 		return e.svc.removed && e.ep == nil && e.pending == nil && e.status.Leases == 0 && !e.unloading
 	})
 	keep, preload := map[string]bool{}, 0
+	policy, olds := m.policy, map[*service]bool{}
+	if with != nil {
+		policy = *with
+	}
 	for _, svc := range next {
 		id := svc.config.ID
 		if svc.config.Preload {
@@ -817,6 +981,7 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 			continue
 		default:
 			res.Replaced = append(res.Replaced, id)
+			olds[old] = policy.InPlace
 		}
 		loaded := 0
 		if old != nil {
@@ -847,12 +1012,14 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 	for _, svc := range staged {
 		m.all = append(m.all, svc.replicas...)
 	}
+	m.olds = olds
 	m.mu.Unlock()
 
 	// Load-then-swap: staged services are not routable until published.
 	var leased []*managed
+	until := time.Now().Add(policy.Wait)
 	for _, e := range warm {
-		if _, err = m.acquire(ctx, e); err != nil {
+		if err = m.warm(ctx, e, staged, until, policy); err != nil {
 			break
 		}
 		leased = append(leased, e)
@@ -867,6 +1034,14 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 			svc.removed = true
 		}
 		gen := m.generation
+		// Old instances swapped out in place come back before their queued
+		// requests are released.
+		var restore []*managed
+		for _, e := range m.held {
+			if m.olds[e.svc] && e.ep == nil && e.pending == nil {
+				restore = append(restore, e)
+			}
+		}
 		m.mu.Unlock()
 		for _, e := range leased {
 			m.release(e)
@@ -876,6 +1051,28 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 				m.drop(e)
 			}
 		}
+		// The restore waits for room like a warm-up, but never swaps
+		// another model out. All restores share one deadline, the earlier of
+		// Wait and the reload context, and try at least once after it.
+		back := ReloadPolicy{Wait: policy.Wait}
+		restoreBy := time.Now().Add(back.Wait)
+		if d, ok := ctx.Deadline(); ok && d.Before(restoreBy) {
+			restoreBy = d
+		}
+		if ctx.Err() != nil {
+			restoreBy = time.Now()
+		}
+		for _, e := range restore {
+			if rerr := m.warm(context.Background(), e, nil, restoreBy, back); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("restoring %q: %w", e.svc.config.ID, rerr))
+			} else {
+				m.release(e)
+			}
+		}
+		m.mu.Lock()
+		m.unhold(nil)
+		m.olds = nil
+		m.mu.Unlock()
 		return ReloadResult{}, fmt.Errorf("reload rejected, keeping generation %d: %w", gen, err)
 	}
 	models := make(map[string]*service, len(next))
@@ -897,6 +1094,12 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 	m.generation++
 	res.Generation = m.generation
 	m.handler = m.newHandler()
+	if with != nil {
+		m.policy = *with
+	}
+	// Queued requests of swapped models now find the new instances.
+	m.unhold(nil)
+	m.olds = nil
 	m.mu.Unlock()
 	for _, e := range leased {
 		m.release(e)
@@ -909,6 +1112,99 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 		slices.Sort(ids)
 	}
 	return res, nil
+}
+
+// warm leases one staged replica for Reload. Admission failures (count
+// limit or device memory) wait for capacity until the deadline: the first
+// relieving instance to go idle is held for the reload, and with InPlace the
+// old instance of the replaced model is drained once nothing else could free
+// the room or half of the wait has passed.
+func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until time.Time, policy ReloadPolicy) error {
+	m.mu.Lock()
+	m.warming = e
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.warming, m.claim, e.prepared = nil, nil, nil
+		// Instances that still serve take requests again. Old instances
+		// swapped out stay queued until the reload publishes or rolls back.
+		m.unhold(func(h *managed) bool { return m.olds[h.svc] && h.ep == nil })
+		m.mu.Unlock()
+	}()
+	for {
+		_, err := m.acquire(ctx, e)
+		if err == nil || !errors.Is(err, ErrBusy) || errors.Is(err, ErrClosed) {
+			return err
+		}
+		m.mu.Lock()
+		now := time.Now()
+		if m.closed {
+			m.mu.Unlock()
+			return ErrClosed
+		}
+		if !now.Before(until) {
+			m.mu.Unlock()
+			return fmt.Errorf("%w (no capacity within %v)", err, policy.Wait)
+		}
+		// others: instances that can free the room by themselves, including
+		// draining ones. old: the best swap-in-place candidate.
+		others, waiting, idle := false, false, false
+		var old *managed
+		for _, v := range m.all {
+			if v.pending != nil || v.unloading {
+				waiting = true // finishing loads and unloads change capacity
+			}
+			if v == e || v.ep == nil || slices.Contains(staged, v.svc) || !relieves(e, v, err) {
+				continue
+			}
+			// It went idle after acquire failed, before the wake was armed.
+			if v.status.Leases == 0 && (v.hold != nil || !v.svc.config.Persistent) {
+				idle = true
+			}
+			switch {
+			case v.hold != nil:
+				waiting = true // held for this reload, still draining
+			case policy.InPlace && m.olds[v.svc]:
+				if old == nil || v.status.Leases < old.status.Leases {
+					old = v
+				}
+			case !v.svc.config.Persistent:
+				others = true
+			}
+		}
+		if idle {
+			m.mu.Unlock()
+			continue
+		}
+		if old != nil {
+			// No instance is idle: drain the old one, whichever of it and
+			// the others goes idle first makes room.
+			m.holdAdmissions(old)
+			waiting = true
+		}
+		if !others && !waiting {
+			m.mu.Unlock()
+			return err // nothing can change without a request finishing elsewhere
+		}
+		m.claim = func(v *managed) bool {
+			if v == e || v.svc.config.Persistent || slices.Contains(staged, v.svc) || !relieves(e, v, err) {
+				return false
+			}
+			// Set aside at most one idle instance at a time.
+			return !slices.ContainsFunc(m.held, func(h *managed) bool { return h.ep != nil && h.status.Leases == 0 })
+		}
+		wake := m.signal()
+		m.mu.Unlock()
+		timer := time.NewTimer(until.Sub(now))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("%w (waiting for capacity: %v)", ctx.Err(), err)
+		case <-wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 }
 
 // sameService reports whether a reload can keep the running service.
@@ -1003,6 +1299,8 @@ func (m *Manager) Close() error {
 	m.stop.Do(func() {
 		m.mu.Lock()
 		m.closed = true
+		m.unhold(nil)
+		m.notify()
 		m.mu.Unlock()
 		m.active.Wait()
 		m.gate.Lock()

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer"
 )
@@ -56,14 +57,22 @@ func (s *serviceReloader) rewrite(t *testing.T, body string) {
 
 func TestReloadConfig(t *testing.T) {
 	s := startReloader(t, reloadService, map[string]string{"queue": "3"})
-	configs, maxLoaded, err := s.prepare()
+	configs, maxLoaded, policy, err := s.prepare()
 	if err != nil || len(configs) != 1 || maxLoaded != 2 || configs[0].Options.Parallel != 2 || configs[0].Options.Queue != 3 {
 		t.Fatal(configs, maxLoaded, err)
+	}
+	if policy != infer.DefaultReloadPolicy {
+		t.Fatal("omitted spec.reload must use the default policy", policy)
+	}
+	// The reload policy is live and validated like other fields.
+	s.rewrite(t, strings.Replace(reloadService, "  models:", "  reload: {wait: 5s, inPlace: false}\n  models:", 1))
+	if _, _, policy, err = s.prepare(); err != nil || policy != (infer.ReloadPolicy{Wait: 5 * time.Second}) {
+		t.Fatal(policy, err)
 	}
 	// Model and runtime fields change live. The CLI -queue still wins.
 	s.rewrite(t, strings.Replace(strings.Replace(reloadService, "parallel: 2", "parallel: 4, queue: 9", 1),
 		"    - {id: chat, path: chat.gguf}", "    - {id: chat, path: chat.gguf}\n    - {id: code, path: code.gguf, lifecycle: {keepAlive: 5m}}", 1))
-	configs, _, err = s.prepare()
+	configs, _, _, err = s.prepare()
 	if err != nil || len(configs) != 2 || configs[1].ID != "code" || configs[0].Options.Parallel != 4 || configs[0].Options.Queue != 3 {
 		t.Fatal(configs, err)
 	}
@@ -72,7 +81,7 @@ func TestReloadConfig(t *testing.T) {
 	}
 	// Omitting a field returns it to the flag default, as a restart would.
 	s.rewrite(t, strings.Replace(reloadService, "runtime: {parallel: 2, context: 1024}", "runtime: {}", 1))
-	if configs, _, err = s.prepare(); err != nil || configs[0].Options.Parallel != 1 || configs[0].Options.Context != 2048 {
+	if configs, _, _, err = s.prepare(); err != nil || configs[0].Options.Parallel != 1 || configs[0].Options.Context != 2048 {
 		t.Fatal(configs, err)
 	}
 	for name, body := range map[string]string{
@@ -86,9 +95,10 @@ func TestReloadConfig(t *testing.T) {
 		"limit":    strings.Replace(reloadService, "maxLoaded: 2", "maxLoaded: -1", 1),
 		"models":   strings.Replace(reloadService, "    - {id: chat, path: chat.gguf}", "", 1),
 		"version":  strings.Replace(reloadService, "v1alpha1", "v1", 1),
+		"wait":     strings.Replace(reloadService, "  models:", "  reload: {wait: -1s}\n  models:", 1),
 	} {
 		s.rewrite(t, body)
-		_, _, err := s.prepare()
+		_, _, _, err := s.prepare()
 		if err == nil {
 			t.Fatal(name, "accepted")
 		}
@@ -99,7 +109,7 @@ func TestReloadConfig(t *testing.T) {
 	// A CLI -port overrides the file, so editing the file's port is harmless.
 	s = startReloader(t, reloadService, map[string]string{"port": "18100"})
 	s.rewrite(t, strings.Replace(reloadService, "port: 18200", "port: 18201", 1))
-	if _, _, err := s.prepare(); err != nil {
+	if _, _, _, err := s.prepare(); err != nil {
 		t.Fatal(err)
 	}
 }

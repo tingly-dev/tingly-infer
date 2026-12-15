@@ -105,7 +105,7 @@ TINGLY_STRESS=5s CGO_ENABLED=1 go test -race -count=10 -run TestStressChaos ./in
 
 竞态检测需要 CGO_ENABLED=1，只用于测试，产物仍以 CGO_ENABLED=0 构建。日志列出重载生效与拒绝次数、卸载与恢复计数以及各类结果的分布。
 
-**观察**　持续满载时，替换已加载模型的重载大多被拒绝（单次 5 秒运行约 10 至 35 次生效、150 至 200 余次拒绝），原因是预热新实例时没有空闲实例可淘汰，返回 `no idle model to unload`。这与[热重载的显存约束](lifecycle.md#热重载)一致：先加载后切换需要额外槽位，拒绝时旧配置完整保留。运维在高负载下重载时应预留槽位或重试。
+**观察**　最初在持续满载时，替换已加载模型的重载大多被拒绝（单次 5 秒运行约 10 至 35 次生效、150 至 200 余次拒绝）。原因是预热新实例时没有空闲实例可淘汰，返回 `no idle model to unload`。[满载下的重载](lifecycle.md#满载下的重载)加入有界等待和原地替换后，-race 下 20 秒运行每次生效约 200 至 320 次，生效率约 91%。日志的 outcomes 中 `reload:*` 按原因统计拒绝，剩余拒绝来自注入的加载失败（`reload:injected`，其中少数恢复旧实例时没有空位，记为 `reload:busy`）和随机生成的非法清单（`reload:other`）。
 
 **loadgen**　[script/loadgen](../script/loadgen/main.go) 只依赖标准库，以 CGO_ENABLED=0 构建。按 -seed 预先生成计划：长短提示比例、多轮会话比例与轮数、终端身份（需 worker 以 -trust-identity 启动）、客户端取消比例与时间窗。-dry-run 只打印计划。运行时在 stderr 显示类似 tqdm 的进度行，结束后报告 TTFT 与总耗时的 P50/P95（最近秩法）、请求与输出 token 吞吐、缓存命中数和各状态码计数，-json 输出机器可读结果。TTFT 只在流式请求中测量，-stream=false 时报告 n/a。计划取消触发记为 canceled，超过 -timeout 记为 timeout。HTTP 请求体没有优先级字段，优先级只能由可信的原生调用方设置，所以 loadgen 不提供该维度。
 

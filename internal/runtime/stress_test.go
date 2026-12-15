@@ -876,6 +876,11 @@ func TestStressChaos(t *testing.T) {
 			// change max-loaded and can warm replacements under full load.
 			limit := []int{0, maxLoaded, maxLoaded + 2}[rand.IntN(3)]
 			if _, err := m.Reload(context.Background(), w.catalog(randomKnobs()), limit); err != nil {
+				reason := classify(err)
+				if reason == "" {
+					reason = "other"
+				}
+				counts.add("reload:" + reason)
 				if rejected.Add(1) <= 5 {
 					t.Log("reload:", err)
 				}

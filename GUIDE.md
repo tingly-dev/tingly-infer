@@ -601,7 +601,7 @@ kill -HUP "$(pgrep -x tingly-infer)"
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
 ```
 
-HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存，装不下时的行为见[热重载](.design/lifecycle.md#热重载)。
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
 
 | 字段 | 含义 |
 |---|---|
@@ -610,6 +610,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
 | spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
+| spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |

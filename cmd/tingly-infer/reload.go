@@ -23,6 +23,7 @@ type serviceSettings struct {
 	observe, pinned     bool
 	lib                 string
 	budget, contextCost uint64
+	reload              infer.ReloadPolicy
 }
 
 // defineServiceFlags registers every flag readConfig can set. Startup and
@@ -39,6 +40,8 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	}
 	s := &serviceSettings{}
 	fs.IntVar(&s.maxLoaded, "max-loaded", 0, "maximum loaded models for -models, 0 unlimited")
+	fs.DurationVar(&s.reload.Wait, "reload-wait", infer.DefaultReloadPolicy.Wait, "how long a config reload waits for a free slot or memory (0 rejects at once)")
+	fs.BoolVar(&s.reload.InPlace, "reload-in-place", infer.DefaultReloadPolicy.InPlace, "let a config reload drain and swap a busy model in place when no other instance frees room")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
@@ -71,7 +74,7 @@ type serviceReloader struct {
 
 // prepare validates the file and returns the new catalog without changing
 // anything. Explicit command-line flags still override the file.
-func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, error) {
+func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolicy, error) {
 	fs := flag.NewFlagSet("reload", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var o infer.CPUOptions
@@ -79,13 +82,13 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, error) {
 	for name, value := range s.cli {
 		if fs.Lookup(name) != nil {
 			if err := fs.Set(name, value); err != nil {
-				return nil, 0, err
+				return nil, 0, next.reload, err
 			}
 		}
 	}
 	entries, err := readConfig(s.path, fs)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, next.reload, err
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -104,37 +107,39 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, error) {
 		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
 	} {
 		if c.old != c.next {
-			return nil, 0, fmt.Errorf("%s cannot change without a restart (running %v, file %v)", c.field, c.old, c.next)
+			return nil, 0, next.reload, fmt.Errorf("%s cannot change without a restart (running %v, file %v)", c.field, c.old, c.next)
 		}
 	}
-	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 {
-		return nil, 0, errors.New("parallel, context and queueTimeout must be positive and maxLoaded nonnegative")
+	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 || next.reload.Wait < 0 {
+		return nil, 0, next.reload, errors.New("parallel, context and queueTimeout must be positive, maxLoaded and reload wait nonnegative")
 	}
 	opts := s.base
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
 	opts.GPULayers = o.GPULayers
 	if opts.Backend != "llama" && opts.GPULayers != 0 {
-		return nil, 0, errors.New("GPU layer controls require a llama.cpp library")
+		return nil, 0, next.reload, errors.New("GPU layer controls require a llama.cpp library")
 	}
 	if opts.VRAM != nil {
 		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
 			opts.GPULayers = -1
 		}
 		if opts.GPULayers == 0 {
-			return nil, 0, errors.New("VRAM budget requires gpuLayers")
+			return nil, 0, next.reload, errors.New("VRAM budget requires gpuLayers")
 		}
 	}
 	configs, err := resolveModels(s.path, entries, opts, next.pinned)
-	return configs, next.maxLoaded, err
+	return configs, next.maxLoaded, next.reload, err
 }
 
+// reload applies the file's reload policy to its own warm-up. The Manager
+// keeps it only if the reload is applied.
 func (s *serviceReloader) reload(ctx context.Context) (infer.ReloadResult, error) {
-	configs, maxLoaded, err := s.prepare()
+	configs, maxLoaded, policy, err := s.prepare()
 	if err != nil {
 		return infer.ReloadResult{}, fmt.Errorf("config %s: %w", s.path, err)
 	}
-	return s.manager.Reload(ctx, configs, maxLoaded)
+	return s.manager.ReloadWithPolicy(ctx, configs, maxLoaded, policy)
 }
 
 // logReload runs one reload and logs the outcome.

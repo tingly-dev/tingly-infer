@@ -116,15 +116,45 @@ stateDiagram-v2
 
 新实例预热时已计入 m.all，参与数量上限和显存淘汰，但在切换前不可路由。切换在一次加锁内替换模型表、HTTP 路由和模型列表，并递增 generation。被替换和移除的服务标记 removed。之前已取得服务引用的请求在租用时发现 removed，会重新按 ID 查找，被替换的模型因此落到新实例。在途请求结束、最后一个租用释放后，idle 改为调用 drop 卸载并从 m.all 删除。/healthz 顶层的 generation 标识当前配置，draining 统计仍在排空的旧副本。/metrics 只列出当前模型表中的副本，替换后的新副本从零开始计数，未变化模型的直方图延续。
 
-**原子性**　校验失败、预热失败、上下文取消或 Manager 已关闭时，整个重载被拒绝。已预热的新实例随即卸载，模型表、路由、上限和 generation 保持不变，旧配置继续完整生效。预热可能已按 LRU 卸载其他空闲实例，其中也可能包括被替换模型的旧实例。这些实例只是回到 registered，下次请求重新加载，配置本身没有变化。
+**原子性**　校验失败、预热失败、上下文取消、等待超时或 Manager 已关闭时，整个重载被拒绝。已预热的新实例随即卸载，模型表、路由、上限和 generation 保持不变，旧配置继续完整生效。预热为腾出位置卸载的被替换模型旧实例会[重新加载](#满载下的重载)，排队的请求随后由它处理。预热按 LRU 卸载的其他空闲实例只是回到 registered，下次请求重新加载，配置本身没有变化。
 
-**显存约束**　先加载后切换需要新旧实例同时驻留。容量不足时，加载按现有规则淘汰空闲实例。旧实例空闲且非 persistent 时会被淘汰，实际退化为先卸载后加载，切换期间该 ID 的请求需要等待冷启动。旧实例忙碌或 persistent 且没有其他可淘汰实例时，预热返回 ErrBusy，整个重载被拒绝。此时可以分两次重载，先移除再加回，或先取消 persistent。降低 maxLoaded 只约束之后的加载，不主动卸载超出上限的已加载实例。
+**显存约束**　先加载后切换需要新旧实例同时驻留。容量不足时，加载按现有规则淘汰空闲实例。没有空闲实例时按[满载下的重载](#满载下的重载)等待或原地替换。降低 maxLoaded 只约束之后的加载，不主动卸载超出上限的已加载实例。
 
 **进程级字段**　监听端口、请求超时、observe、llama.cpp 库路径以及 vramMiB、vramContextMiB 无法在运行中修改。端口和超时属于已启动的 http.Server，动态库在进程内只加载一次，显存账本被所有实例共享。文件中这些字段变化时，重载被拒绝并提示 `cannot change without a restart`。鉴权来自环境变量 TINGLY_INFER_API_KEY，不在文件中。其余全局字段（context、parallel、queue、sessions、gpuLayers、pinnedOnly 等）和 maxLoaded 可以实时修改，修改后受影响的模型全部归为替换。
 
 **触发**　独立服务以 -config 启动时，Unix 上 SIGHUP 触发重载。设置 TINGLY_INFER_API_KEY 后另开放 `POST /admin/reload`，与推理接口使用同一 bearer 校验，返回 ReloadResult。配置或预热被拒绝时返回 409，关闭或超时返回 503，均附带当前 generation。SIGHUP 重载不设超时，进程退出时取消。未设置密钥时不注册该端点。[重载器](../cmd/tingly-infer/reload.go)与启动共用 defineServiceFlags：在新的 FlagSet 上先套用启动时的命令行参数，再读取文件，因此命令行参数继续覆盖文件，文件中删去的字段回到默认值，结果与重启一致。TB 等 Go 调用方直接调用 Manager.Reload 和 Generation。旧 JSON 清单（-models）不支持重载。
 
-**验证**　[reload_test.go](../internal/runtime/reload_test.go) 使用假文件和假后端。TestReloadDiff 覆盖四类差异、摘要变化、先加载后切换和重复重载。TestReloadRejectsAtomically 覆盖空清单、重复 ID、缺失文件、非法 keepAlive、预热超限、预热失败、取消和关闭后重载。TestReloadDrainsInFlight 在 synctest 中验证在途请求跨越重载完成后旧实例才卸载。TestReloadKeepsSessions 验证未变化模型（含多副本）的会话句柄在重载后继续可用，被替换模型的句柄返回 ErrStale。TestReloadHealth 检查 generation 与模型列表。命令行侧 TestReloadConfig 覆盖命令行覆盖、字段回到默认值和进程级字段拒绝，TestReloadEndpointRequiresKey 检查鉴权。
+**验证**　[reload_test.go](../internal/runtime/reload_test.go) 使用假文件和假后端。TestReloadDiff 覆盖四类差异、摘要变化、先加载后切换和重复重载。TestReloadRejectsAtomically 覆盖空清单、重复 ID、缺失文件、非法 keepAlive、预热超限、预热失败、取消和关闭后重载。TestReloadDrainsInFlight 在 synctest 中验证在途请求跨越重载完成后旧实例才卸载。TestReloadKeepsSessions 验证未变化模型（含多副本）的会话句柄在重载后继续可用，被替换模型的句柄返回 ErrStale。TestReloadHealth 检查 generation 与模型列表。满载等待与原地替换的验证见[满载下的重载](#满载下的重载)。命令行侧 TestReloadConfig 覆盖命令行覆盖、字段回到默认值、重载策略和进程级字段拒绝，TestReloadEndpointRequiresKey 检查鉴权。
+
+### 满载下的重载
+
+**问题**　[混沌套件](benchmarks.md#跨特性压力与混沌测试)在接近 maxLoaded 的持续流量下热重载，约 85% 至 90% 替换已加载模型的重载被拒绝，原因是 `no idle model to unload`。先加载后切换要求有空闲槽位或显存，预热遇到 ErrBusy 立即失败，也不等待。运维因此无法在忙碌的服务上热重载。
+
+**方案**　考虑过三种做法：
+
+1. 只在预热时有界等待，直到出现可淘汰的空闲实例。
+2. 强制排空任意一个其他模型，为新实例腾位置。
+3. 只排空被替换模型自己的旧实例，原地替换。
+
+第 1 种保持被替换模型零中断，但实测持续满载时所有模型的租用几乎从不归零。关闭原地替换后，10 秒套件每次只有 0 至 5 次重载生效，多数重载等满 30 秒仍超时。第 2 种让一个无关模型中断，之后还要冷启动。第 3 种只影响本来就要换掉的模型，加载数量不变。旧实例本来会在切换后卸载，代价只是排空和加载期间该 ID 的请求需要排队。选择 1 与 3 组合，并用 [ReloadPolicy](../internal/runtime/manager.go) 控制。
+
+**选择**　预热的新副本遇到数量上限或显存压力（ErrBusy）时：
+
+1. 有空闲实例时照常按 LRU 淘汰。
+2. 没有空闲实例时进入等待。期间第一个变为空闲、且能缓解该压力的非 persistent 实例由重载保留（hold），新请求在 Manager 层排队，不能再租用它，随后由预热淘汰。这样空闲时刻不会被新请求抢走。普通冷启动不能淘汰被保留的实例。
+3. InPlace 开启且被替换模型的旧副本已加载、位于受限设备上时，同时排空租用最少的旧副本。它和其他实例谁先空闲就淘汰谁。persistent 只防止自动淘汰，运维替换该模型本身时也可以原地替换。
+4. 被淘汰的旧副本保持保留状态，新请求排队直到发布，发布后由新实例处理。拒绝时它按旧配置重新加载，然后放行队列。仍在服务的旧副本在本副本预热结束后立即放行。
+5. 没有任何实例能在等待中释放资源时立即拒绝。例如其他实例都是 persistent，且没有在途加载或卸载。
+
+等待受 ReloadPolicy.Wait（默认 30 秒）和重载上下文截止时间共同约束，二者先到者生效。Wait 超时返回 ErrBusy（HTTP 409），上下文超时只返回 DeadlineExceeded（HTTP 503），不再同时匹配 ErrBusy。排空中超时同样整体拒绝，未卸载的旧副本继续服务队列。Wait 为 0 时不等待，与原来的行为一致。InPlace 为 false 时被替换模型零中断，但满载下可能等到超时。等待期间每次容量变化（租用归零、卸载、加载结束）都会唤醒重试。进入等待前如果发现已有可淘汰的空闲实例，就立即重试，避免错过唤醒。新副本复用已校验的加载器，不会重复计算文件摘要。
+
+恢复旧实例同样有界等待，但不原地替换其他模型。所有恢复共用一个截止时间，取 Wait 和重载上下文截止时间中较早者。上下文已结束时只尝试一次。等待中途腾出的位置可能被其他模型的冷启动抢先占用。恢复失败时错误一并返回，旧实例回到 registered，下次请求重新加载。
+
+YAML 的 `spec.reload.wait` 与 `spec.reload.inPlace`（命令行 -reload-wait、-reload-in-place）配置该策略。重载经 Manager.ReloadWithPolicy 使用新文件中的策略，只有生效时才保存该策略，不修改共享状态。Go 调用方也可以用 SetReloadPolicy 设置之后 Reload 的默认策略。
+
+**代价**　原地替换期间该模型在排空和加载期间不可用，请求在 Manager 层排队，受各自截止时间约束。在途请求不受影响。旧实例的会话句柄与普通替换一样失效。多副本模型逐个排空，未保留的副本继续服务。等待期间被保留的其他空闲模型，其新请求要等该副本预热结束。如果它已被淘汰，这些请求随后冷启动。
+
+**验证**　TestReloadWaitsForIdleModel 检查两个槽位都忙时重载等待，直到另一模型空闲并被淘汰，在途请求跨越切换完成。TestReloadSwapsInPlace 检查只剩 persistent 模型时排空旧实例，新请求排队后由新实例处理。TestReloadSwapFailureRestoresOld 检查新配置加载失败时，旧实例在 Reload 返回前已重新加载，状态不残留。TestReloadWaitDeadline 检查 Wait 超时、Wait 为 0、上下文截止时间（包括排空途中）都按时拒绝，排队请求由旧实例完成。混沌套件在 -race 下 5 次 20 秒运行共生效 1491 次、拒绝 140 次（91.4%，改动前约 14%）。拒绝全部来自注入的加载失败和随机生成的非法清单，容量不足导致的拒绝为零。
 
 ## 多实例调度
 

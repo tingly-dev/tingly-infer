@@ -391,3 +391,238 @@ func TestReloadHealth(t *testing.T) {
 		t.Fatal("model list not updated", w.Body.String())
 	}
 }
+
+type answer struct {
+	text string
+	err  error
+}
+
+// send starts a request and returns its eventual answer.
+func send(m *Manager, id string) <-chan answer {
+	out := make(chan answer, 1)
+	go func() {
+		res, err := m.Chat(context.Background(), id, nil, contracts.ChatOptions{}, nil)
+		out <- answer{res.Text, err}
+	}()
+	return out
+}
+
+func pending[T any](c <-chan T) bool {
+	select {
+	case a := <-c:
+		panic(fmt.Sprint("request finished early: ", a))
+	default:
+		return true
+	}
+}
+
+// reloadAsync runs Reload in the background.
+func reloadAsync(ctx context.Context, m *Manager, configs []ModelConfig, maxLoaded int) <-chan error {
+	out := make(chan error, 1)
+	go func() {
+		_, err := m.Reload(ctx, configs, maxLoaded)
+		out <- err
+	}()
+	return out
+}
+
+func TestReloadWaitsForIdleModel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeFiles("a", "b")
+		holdA, holdB := make(chan struct{}), make(chan struct{})
+		f.hold["a"], f.hold["b"] = holdA, holdB
+		m := f.manager(t, []ModelConfig{entry("a", nil), entry("b", nil)}, 2)
+		m.SetReloadPolicy(ReloadPolicy{Wait: time.Minute}) // waiting only, no swap
+		inA := send(m, "a")
+		synctest.Wait()
+		inB := send(m, "b")
+		synctest.Wait()
+		// Both slots are busy: the replacement for "a" waits instead of failing.
+		done := reloadAsync(context.Background(), m, []ModelConfig{entry("a", func(c *ModelConfig) { c.KeepAlive = time.Hour }), entry("b", nil)}, 2)
+		synctest.Wait()
+		if m.Generation() != 1 || !pending(done) {
+			t.Fatal("reload did not wait")
+		}
+		// "b" goes idle: the reload sets it aside before a new request takes it.
+		close(holdB)
+		if a := <-inB; a.err != nil {
+			t.Fatal(a)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if m.Generation() != 2 {
+			t.Fatal(m.Generation())
+		}
+		if live, _ := f.count("b"); live != 0 {
+			t.Fatal("idle model not evicted for the replacement")
+		}
+		// The in-flight request on the old instance survives the swap.
+		close(holdA)
+		if a := <-inA; a.err != nil || a.text != "a#1" {
+			t.Fatal(a)
+		}
+		synctest.Wait()
+		if live, opens := f.count("a"); live != 1 || opens != 2 {
+			t.Fatal(live, opens)
+		}
+		if got := ask(t, m, "a"); got != "a#3" {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestReloadSwapsInPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeFiles("a", "other")
+		hold := make(chan struct{})
+		f.hold["a"] = hold
+		m := f.manager(t, []ModelConfig{entry("a", nil), entry("other", func(c *ModelConfig) { c.Persistent = true })}, 2)
+		ask(t, m, "other") // persistent: never a victim
+		inflight := send(m, "a")
+		synctest.Wait()
+		done := reloadAsync(context.Background(), m, []ModelConfig{entry("a", func(c *ModelConfig) { c.Options.Parallel = 2 }), entry("other", func(c *ModelConfig) { c.Persistent = true })}, 2)
+		synctest.Wait()
+		// The old instance drains: new requests queue instead of failing.
+		queued := send(m, "a")
+		synctest.Wait()
+		if !pending(done) || !pending(queued) || m.Status()["a"].Leases != 1 {
+			t.Fatal("expected a drain with a queued request", m.Status()["a"])
+		}
+		close(hold)
+		if a := <-inflight; a.err != nil || a.text != "a#2" {
+			t.Fatal("in-flight request lost", a)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		// The queued request is served by the new instance after the swap.
+		if a := <-queued; a.err != nil || a.text != "a#3" {
+			t.Fatal(a)
+		}
+		synctest.Wait()
+		if live, opens := f.count("a"); live != 1 || opens != 2 {
+			t.Fatal(live, opens)
+		}
+		if live, _ := f.count("other"); live != 1 {
+			t.Fatal("persistent model evicted")
+		}
+		if m.models["a"].config.Options.Parallel != 2 {
+			t.Fatal("new configuration not applied")
+		}
+	})
+}
+
+func TestReloadSwapFailureRestoresOld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeFiles("a", "a2")
+		hold := make(chan struct{})
+		f.hold["a"] = hold
+		f.fail["a2"] = errors.New("device lost")
+		m := f.manager(t, []ModelConfig{entry("a", nil)}, 1)
+		inflight := send(m, "a")
+		synctest.Wait()
+		done := reloadAsync(context.Background(), m, []ModelConfig{entry("a", func(c *ModelConfig) { c.Path = "a2" })}, 1)
+		synctest.Wait()
+		close(hold)
+		if a := <-inflight; a.err != nil || a.text != "a#1" {
+			t.Fatal(a)
+		}
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "device lost") {
+			t.Fatal("failed swap accepted", err)
+		}
+		// The old configuration is loaded again before the reload returns,
+		// without a request asking for it.
+		if live, opens := f.count("a"); live != 1 || opens != 2 {
+			t.Fatal("old instance not restored", live, opens)
+		}
+		if got := ask(t, m, "a"); got != "a#2" {
+			t.Fatal(got)
+		}
+		if m.Generation() != 1 || m.models["a"].config.Path != "a" {
+			t.Fatal("rejected reload changed the catalog")
+		}
+		if live, opens := f.count("a"); live != 1 || opens != 2 {
+			t.Fatal(live, opens)
+		}
+		if s := m.Status()["a"]; s.State != "idle" || s.Failures != 0 {
+			t.Fatal(s)
+		}
+		m.mu.Lock()
+		held, all := len(m.held), len(m.all)
+		m.mu.Unlock()
+		if held != 0 || all != 1 {
+			t.Fatal("reload state leaked", held, all)
+		}
+	})
+}
+
+func TestReloadWaitDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeFiles("a", "c")
+		hold := make(chan struct{})
+		f.hold["a"] = hold
+		// Two slots, so the queued request can join the in-flight one.
+		two := func(c *ModelConfig) { c.Options.Parallel = 2 }
+		m := f.manager(t, []ModelConfig{entry("a", two)}, 1)
+		inflight := send(m, "a")
+		synctest.Wait()
+		added := []ModelConfig{entry("a", two), entry("c", preload)}
+
+		// Policy bound: nothing goes idle within Wait.
+		m.SetReloadPolicy(ReloadPolicy{Wait: 5 * time.Second})
+		start := time.Now()
+		if _, err := m.Reload(t.Context(), added, 1); !errors.Is(err, ErrBusy) || time.Since(start) != 5*time.Second {
+			t.Fatal(err, time.Since(start))
+		}
+		// Zero wait rejects at once, as before waiting existed.
+		m.SetReloadPolicy(ReloadPolicy{InPlace: true})
+		start = time.Now()
+		if _, err := m.Reload(t.Context(), added, 1); !errors.Is(err, ErrBusy) || time.Since(start) != 0 {
+			t.Fatal(err, time.Since(start))
+		}
+		if err := m.SetReloadPolicy(ReloadPolicy{Wait: -1}); err == nil {
+			t.Fatal("negative wait accepted")
+		}
+		// A per-reload policy is kept only when the reload is applied.
+		if _, err := m.ReloadWithPolicy(t.Context(), added, 1, ReloadPolicy{Wait: time.Second}); !errors.Is(err, ErrBusy) || m.ReloadPolicy() != (ReloadPolicy{InPlace: true}) {
+			t.Fatal(err, m.ReloadPolicy())
+		}
+		if _, err := m.ReloadWithPolicy(t.Context(), []ModelConfig{entry("a", two)}, 1, ReloadPolicy{Wait: time.Second}); err != nil || m.ReloadPolicy() != (ReloadPolicy{Wait: time.Second}) {
+			t.Fatal(err, m.ReloadPolicy())
+		}
+
+		// The context deadline wins over a longer Wait, also mid-drain of a
+		// swap-in-place: the old instance keeps serving and the queue drains
+		// into it.
+		m.SetReloadPolicy(DefaultReloadPolicy)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		start = time.Now()
+		done := reloadAsync(ctx, m, []ModelConfig{entry("a", func(c *ModelConfig) { two(c); c.KeepAlive = time.Hour })}, 1)
+		synctest.Wait()
+		queued := send(m, "a")
+		synctest.Wait()
+		if !pending(queued) {
+			t.Fatal("queued request not held")
+		}
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBusy) || time.Since(start) != 2*time.Second {
+			t.Fatal(err, time.Since(start))
+		}
+		if m.Generation() != 2 { // only the policy reload above applied
+			t.Fatal(m.Generation())
+		}
+		close(hold)
+		for _, c := range []<-chan answer{inflight, queued} {
+			if a := <-c; a.err != nil || a.text != "a#1" {
+				t.Fatal("old instance should keep serving", a)
+			}
+		}
+		if live, opens := f.count("a"); live != 1 || opens != 1 {
+			t.Fatal(live, opens)
+		}
+		if live, _ := f.count("c"); live != 0 {
+			t.Fatal(live)
+		}
+	})
+}
