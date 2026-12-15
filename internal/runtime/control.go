@@ -101,6 +101,10 @@ func (p Policy) defaultOutput() int {
 var ErrPolicy = errors.New("inference policy rejected request")
 var ErrUnsupported = errors.New("unsupported inference capability")
 
+// projectorError tags a projector declaration failure with ErrUnsupported, as
+// the llama loaders did before the projector became a descriptor component.
+func projectorError(err error) error { return fmt.Errorf("%w: %v", ErrUnsupported, err) }
+
 func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	id := spec.ID
 	if err := spec.CheckBackend(o.backendName()); err != nil {
@@ -159,7 +163,7 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 // shape a context's KV layout.
 func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.ProjectorSHA256, engine.Backend, engine.Quant, engine.Device,
+	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.Projector.SHA256, engine.Backend, engine.Quant, engine.Device,
 		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context)
 	return hex.EncodeToString(h.Sum(nil))
 }

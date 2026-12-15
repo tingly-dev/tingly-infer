@@ -57,6 +57,16 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	if err != nil {
 		return nil, err
 	}
+	// Hash the projector once per scan. Every model that uses it gets the same
+	// component and identity, and strict admission checks the weights entry.
+	var projector *model.ProjectorInfo
+	if opts.MMProj != "" {
+		info, err := model.ResolveProjector(opts.MMProj)
+		if err != nil {
+			return nil, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, err))
+		}
+		projector = &info
+	}
 	reusable := maps.Clone(old)
 	paths := map[string]string{}
 	specs := map[string]model.Spec{}
@@ -72,9 +82,20 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 			return nil, fmt.Errorf("expected regular GGUF file: %s", entry.Name())
 		}
 		file := filepath.Join(path, entry.Name())
+		// The projector is a component, not a checkpoint of its own.
+		if projector != nil && samePath(file, opts.MMProj) {
+			continue
+		}
 		spec, err := model.ResolveWith(file, pinned, live, opts.Template)
 		if err != nil {
 			return nil, err
+		}
+		if projector != nil {
+			if spec, err = model.DeclareProjector(spec, *projector, opts.MMProj, pinned); err != nil {
+				return nil, projectorError(err)
+			}
+		} else if spec.Projector.SHA256 != "" {
+			spec = model.WithoutProjector(spec)
 		}
 		id := spec.ID
 		if ep := old[id]; ep != nil && ep.spec.SHA256 != spec.SHA256 {
@@ -83,8 +104,15 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 		if _, duplicate := paths[id]; duplicate {
 			return nil, fmt.Errorf("duplicate checkpoint for %s", id)
 		}
-		if ep := old[id]; ep != nil && ep.spec.TemplateSHA != spec.TemplateSHA {
-			delete(reusable, id)
+		if ep := old[id]; ep != nil {
+			// The same weights under a different projector would keep the ID
+			// while silently changing behavior and KV identity.
+			if ep.spec.Identity != spec.Identity {
+				return nil, fmt.Errorf("%s: projector changed for %s while its weights are unchanged", file, id)
+			}
+			if ep.spec.TemplateSHA != spec.TemplateSHA {
+				delete(reusable, id)
+			}
 		}
 		paths[id] = file
 		specs[id] = spec
@@ -92,6 +120,18 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	return prepareRoutes(paths, reusable, func(path, id string) (*endpoint, error) {
 		return loadEndpoint(path, specs[id], opts)
 	})
+}
+
+// samePath reports whether two configured paths name the same file. It
+// follows symlinks and hardlinks, so an equivalent spelling still skips the
+// configured projector inside the scanned directory.
+func samePath(a, b string) bool {
+	aa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bb, err := os.Stat(b)
+	return err == nil && os.SameFile(aa, bb)
 }
 
 func prepareRoutes(paths map[string]string, old map[string]*endpoint, load func(string, string) (*endpoint, error)) (map[string]*endpoint, error) {

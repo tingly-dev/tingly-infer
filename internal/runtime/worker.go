@@ -24,14 +24,20 @@ var workerOpen = openWorkerModel
 var workerOpenImage = loadImageModel
 
 // openWorkerModel resolves the file again and refuses a file that changed
-// since the host registered it.
+// since the host registered it. The projector is re-hashed too, so a swap
+// between the host's check and the child's load is caught.
 func openWorkerModel(req workerLoad) (*endpoint, error) {
 	spec, err := model.ResolveWith(req.Path, false, nil, req.Options.Template)
 	if err != nil {
 		return nil, err
 	}
-	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA {
-		return nil, errors.New("registered model or template changed, reload the configuration")
+	if req.Options.MMProj != "" {
+		if spec, err = model.WithProjector(spec, req.Options.MMProj, false); err != nil {
+			return nil, projectorError(err)
+		}
+	}
+	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA || spec.Identity != req.Identity {
+		return nil, errors.New("registered model, template or projector changed, reload the configuration")
 	}
 	return loadEndpoint(req.Path, spec, req.Options)
 }

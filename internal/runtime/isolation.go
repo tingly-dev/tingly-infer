@@ -98,10 +98,11 @@ func (i *Isolation) config(cmd []string) isolate.Config {
 
 // workerLoad asks a worker to open one model. Budgets stay with the host.
 // Image selects a diffusion model instead of the text checkpoint at Path.
+// Identity covers the weights and, when set, the projector.
 type workerLoad struct {
-	Path, SHA256, TemplateSHA string
-	Options                   CPUOptions
-	Image                     *workerImageLoad
+	Path, SHA256, TemplateSHA, Identity string
+	Options                             CPUOptions
+	Image                               *workerImageLoad
 }
 
 // remote is the host side of an isolated endpoint.
@@ -284,17 +285,6 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	if err != nil {
 		return nil, err
 	}
-	if o.MMProj != "" {
-		// The host descriptor must match the worker's: ModelInfo is served
-		// here, and validate the projector before spawning a child.
-		info, err := model.ResolveProjector(o.MMProj)
-		if err != nil {
-			return nil, fmt.Errorf("%w: projector: %v", ErrUnsupported, err)
-		}
-		spec.Vision = true
-		spec.ProjectorSHA256 = info.SHA256
-		spec.ProjectorArchitecture = info.Architecture
-	}
 	iso := *o.Isolation
 	cmd, err := iso.command()
 	if err != nil {
@@ -322,7 +312,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	}
 	child := o
 	child.Isolation, child.VRAM, child.OffloadHost = nil, nil, nil
-	body, err := json.Marshal(workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Options: child})
+	body, err := json.Marshal(workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child})
 	if err != nil {
 		release()
 		return nil, err

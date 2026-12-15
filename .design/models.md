@@ -19,9 +19,10 @@ flowchart LR
 
 ## 文件身份与信任
 
-- `Open`、`OpenCPU` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查完整摘要，目录每次重载都执行。TB 的原生 Open 路径沿用默认策略，部署者应在发布前独立校验来源。
-- [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
-- [目录](../internal/runtime/directory.go)每次扫描重新计算完整摘要，仅在权重和模板摘要均相同时复用实例、分词器、缓存与准入槽。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
+- `Open`、`OpenCPU` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查权重完整摘要；设置 mmproj 时还要求投影摘要与该权重在清单中的条目一致，未知投影会被拒绝，错误包含投影文件路径。目录每次重载都执行同样检查。
+- [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制，每条可附带一个投影摘要；两个模型可共用同一投影，投影按文件摘要识别，不因引用它的模型而复制身份。仅固定投影的条目可留空 ID，权重继续使用内容派生 ID，因此新增投影不会改变既有路由。SmolVLM-256M 的权重与 mmproj 已入清单。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
+- 描述中的 `Identity` 对权重与投影的 `role:digest` 行取 SHA-256，与图像模型的多文件组合摘要一致；`SHA256` 仍只是权重摘要，公开 ID 只在权重变化时改变。mmproj 是 `RoleProjector` 组件，记录摘要与大小；重命名投影不改变身份，替换内容则改变。
+- [目录](../internal/runtime/directory.go)每次扫描重新计算权重与投影的完整摘要。仅当权重、模板与投影摘要均相同时复用实例、分词器、缓存与准入槽；权重相同但投影内容改变时拒绝整次更新，避免同一 ID 静默换用新投影。配置的投影文件即使位于扫描目录内也不作为模型。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
 - `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器需要 GoInfer 能读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
 
 ## 适配规则
@@ -48,9 +49,9 @@ llama.cpp 的 mtmd 负责视觉投影，不需要逐架构的模型代码。文�
 - 托管模型：YAML 的 `spec.models[].mmproj` 或 JSON 清单的 `mmproj`，相对路径按配置文件目录解析
 - Go：`CPUOptions.MMProj`
 
-只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是带视觉编码器的 GGUF（`general.type=clip-vision` 或 clip 视觉元数据）并计算完整 SHA-256；加载成功后 `ModelInfo.Vision=true`、`ProjectorSHA256` 有值，`Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 为真。`Inspect` 不读取投影文件，因此只检查文本权重时 Vision 为假。
+只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是带视觉编码器的 GGUF（`general.type=clip-vision` 或 clip 视觉元数据）并计算完整 SHA-256；加载成功后 `ModelInfo.Vision=true`，`ModelInfo.Projector` 记录投影组件的角色、摘要与大小，`Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 为真。`Inspect` 不读取投影文件，因此只检查文本权重时 Vision 为假。
 
-图像只允许出现在 user 消息；每个请求至多 4 张，每张解码后至多 8 MiB。图片按内容块顺序渲染，见[图像输入](generation.md#图像输入)。图片请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入；`-pinned-only` 的内置摘要清单目前只覆盖文本 GGUF，不覆盖 mmproj。
+图像只允许出现在 user 消息；每个请求至多 4 张，每张解码后至多 8 MiB。图片按内容块顺序渲染，见[图像输入](generation.md#图像输入)。图片请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单目前固定 SmolVLM-256M 的权重与 mmproj，测试覆盖共享投影、未知投影、目录换投影与重命名。
 
 ## 清单外回归
 

@@ -91,7 +91,7 @@ task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13171/linux-am
   -- -mmproj /models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 ```
 
-设置 `-mmproj` 后自动选择 llama 后端。`/v1/models` 会给出 `capabilities.vision=true`，`ModelInfo` 同时报告 `vision` 与 `projector_sha256`。OpenAI 请求把图片放进 user 消息的 `content` 数组；`image_url` 只接受 base64 `data:` URI，远程 URL 返回 400：
+设置 `-mmproj` 后自动选择 llama 后端。`/v1/models` 会给出 `capabilities.vision=true`，`ModelInfo` 报告 `vision`、`projector`（角色、SHA-256 与大小）和覆盖权重与投影的 `identity`。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要与清单中该权重的条目一致；SmolVLM-256M 的权重与 mmproj 已入清单。OpenAI 请求把图片放进 user 消息的 `content` 数组；`image_url` 只接受 base64 `data:` URI，远程 URL 返回 400：
 
 ```sh
 curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application/json' -d '{

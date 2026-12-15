@@ -20,6 +20,58 @@ type ProjectorInfo struct {
 	Size         int64
 }
 
+// identityOf hashes the role and digest of every declared component. The
+// projector keeps its own digest, so two checkpoints that share one projector
+// do not duplicate its identity.
+func identityOf(weights, projector string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s:%s\n%s:%s\n", RoleWeights, weights, RoleProjector, projector)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// WithoutProjector drops a projector inherited from a reused live descriptor,
+// so a scan that no longer configures one does not keep its identity.
+func WithoutProjector(m Spec) Spec {
+	m.Projector = Component{}
+	m.ProjectorArchitecture = ""
+	m.Vision = false
+	m.Identity = identityOf(m.SHA256, "")
+	return m
+}
+
+// WithProjector resolves path and declares it as the projector component of m.
+// Under pinnedOnly the catalog entry for these weights must name exactly this
+// projector digest. Every error names the projector file.
+func WithProjector(m Spec, path string, pinnedOnly bool) (Spec, error) {
+	info, err := ResolveProjector(path)
+	if err != nil {
+		return Spec{}, fmt.Errorf("projector %s: %w", path, err)
+	}
+	return DeclareProjector(m, info, path, pinnedOnly)
+}
+
+// DeclareProjector attaches an already resolved projector to m and recomputes
+// the model identity. Resolve once and call this for each checkpoint when
+// several models share one projector.
+func DeclareProjector(m Spec, info ProjectorInfo, path string, pinnedOnly bool) (Spec, error) {
+	if pinnedOnly {
+		entry, ok := lookup(m.SHA256)
+		switch {
+		case !ok:
+			return Spec{}, fmt.Errorf("projector %s: checkpoint %s is not in the pinned catalog", path, m.SHA256)
+		case entry.Projector == "":
+			return Spec{}, fmt.Errorf("projector %s: no pinned projector is declared for checkpoint %s", path, m.SHA256)
+		case entry.Projector != info.SHA256:
+			return Spec{}, fmt.Errorf("projector %s: unrecognized SHA-256 %s for checkpoint %s", path, info.SHA256, m.SHA256)
+		}
+	}
+	m.Projector = Component{Role: RoleProjector, SHA256: info.SHA256, Size: info.Size}
+	m.ProjectorArchitecture = info.Architecture
+	m.Vision = true
+	m.Identity = identityOf(m.SHA256, info.SHA256)
+	return m, nil
+}
+
 // ResolveProjector validates and fingerprints an mmproj GGUF without loading
 // the native library. mtmd still checks that the projector matches the model.
 func ResolveProjector(path string) (ProjectorInfo, error) {
