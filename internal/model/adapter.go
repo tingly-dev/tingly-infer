@@ -75,11 +75,11 @@ type Info struct {
 type Spec struct {
 	Program *tpl.Program
 	Info
-	Tokens                  *tokenizer.Tokenizer
-	Format                  *chat.Template
-	Blocks, KVBytesPerToken uint64
-	NativeExperts           bool
-	SingleSequence          bool
+	Tokens         *tokenizer.Tokenizer
+	Format         *chat.Template
+	KV             KVGeometry
+	NativeExperts  bool
+	SingleSequence bool
 }
 
 func (m Spec) CheckBackend(backend string) error {

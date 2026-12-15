@@ -35,9 +35,13 @@ type CPUOptions struct {
 	Library      string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes image input.
-	MMProj          string
-	Backend         string
-	Quant           string // auto, w8a8, w4a8, or w4a8-head4
+	MMProj  string
+	Backend string
+	Quant   string // auto, w8a8, w4a8, or w4a8-head4
+	// KVType is the llama.cpp KV cache element type: f16, q8_0 or q4_0.
+	// The empty value selects f16. Quantized caches need flash attention,
+	// which llama.cpp enables automatically on capable backends.
+	KVType          model.KVType
 	Parallel        int
 	Sessions        int
 	PrefixSlots     int // independent caller-scoped automatic KV entries, disabled at zero
@@ -77,6 +81,14 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	o.Backend = o.backendName()
 	if err := o.validateOffload(); err != nil {
 		return o, err
+	}
+	kv, err := model.ParseKVType(string(o.KVType))
+	if err != nil {
+		return o, err
+	}
+	o.KVType = kv
+	if o.KVType != model.KVTypeF16 && o.Backend != "llama" {
+		return o, fmt.Errorf("%w: KV cache quantization requires the llama backend", ErrUnsupported)
 	}
 	switch o.Quant {
 	case "", "auto", "w8a8", "w4a8", "w4a8-head4":
@@ -198,7 +210,7 @@ func (o CPUOptions) config() backend.Config {
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
 		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens,
-		PrefixCache: o.PrefixSlots > 0,
+		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType,
 	}
 }
 

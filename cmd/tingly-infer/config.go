@@ -51,6 +51,9 @@ type configFile struct {
 			Sessions         *int           `yaml:"sessions"`
 			SessionTTL       *time.Duration `yaml:"sessionTTL"`
 			GPULayers        *int           `yaml:"gpuLayers"`
+			// KVType is the llama.cpp KV cache element type for models that
+			// do not override it: f16, q8_0 or q4_0.
+			KVType *string `yaml:"kvType"`
 			// Isolation is inProcess (default) or worker: one supervised
 			// backend process per instance. Models may override it.
 			Isolation         *string        `yaml:"isolation"`
@@ -91,6 +94,8 @@ type modelEntry struct {
 	Placement placementEntry `yaml:"placement"`
 	// Isolation overrides spec.runtime.isolation for this model.
 	Isolation *string `yaml:"isolation"`
+	// KVType overrides spec.runtime.kvType for this text model.
+	KVType *string `yaml:"kvType"`
 	// Replicas runs several instances of the same model ID. Count alone
 	// creates automatically placed instances; placements override the
 	// model's placement per instance.
@@ -231,10 +236,20 @@ func (e modelEntry) registration() (registration, error) {
 	if e.MMProj != "" && e.Image != nil {
 		return registration{}, errors.New("mmproj is for a text model, not an image block")
 	}
+	if e.KVType != nil && e.Image != nil {
+		return registration{}, errors.New("kvType is for a text model, not an image block")
+	}
+	if e.KVType != nil {
+		t, err := infer.ParseKVType(*e.KVType)
+		if err != nil {
+			return registration{}, err
+		}
+		*e.KVType = string(t)
+	}
 	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
 		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
 	}
-	r := registration{ID: e.ID, Path: e.Path, MMProj: e.MMProj, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	r := registration{ID: e.ID, Path: e.Path, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
 	if e.Image != nil {
 		r.Image = e.Image.model()
 	}
@@ -351,6 +366,7 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "sessions", r.Sessions)
 	setDefault(values, "session-ttl", r.SessionTTL)
 	setDefault(values, "gpu-layers", r.GPULayers)
+	setDefault(values, "kv-type", r.KVType)
 	setDefault(values, "isolation", r.Isolation)
 	setDefault(values, "worker-hang-timeout", r.WorkerHangTimeout)
 	setDefault(values, "max-loaded", b.MaxLoaded)

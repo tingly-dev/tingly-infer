@@ -19,7 +19,7 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 
 - Capabilities.Streaming、Tools、Thinking 描述模型的可用接口。Tools 表示存在工具处理路径，不能保证任意 schema 或自动选工具的质量。Thinking 表示支持显式开关。
 - SessionCache、DynamicBatch、CPUBatch 和 LayerOffload 描述该实例已经配置的功能。LayerOffload 表示已选择 llama 设备并提交了非零请求，实际放置需看 GGML 日志。
-- Runtime.Status()、Directory.Status() 和 GET /healthz 的 models 条目共用 Status。读取时复制值，动态计数仅供观察。接口保留原有 backend、quant、resident 等字段。会话仅显示数量、容量和空闲期限。
+- Runtime.Status()、Directory.Status() 和 GET /healthz 的 models 条目共用 Status。读取时复制值，动态计数仅供观察。接口保留原有 backend、quant、resident 等字段。会话仅显示数量、容量和空闲期限。llama 实例另有 `kv`：配置的 `type`、每 token 与每槽的估算字节（窗口对齐到 256）、槽数和合计；GoInfer、编码器-only 和缺少注意力几何的头部省略该对象，避免把未知当成零，见[KV 量化](resources.md#kv-量化)。
 - Status.admission 统计未进入执行槽的请求：rejected 为队列已满被拒，displaced 为被更高优先级请求挤出队列，timed_out 为等待超时。batch_stats 报告每步预算和取消丢弃数，见[批内优先级与取消](resources.md#批内优先级与取消)。
 - ChatOptions.Priority 决定准入和 llama 组批的先后，默认 0。只有 Go 调用方可以设置，独立 HTTP 服务拒绝请求体中的未知字段，包括 priority。
 - policy 与 capabilities 分开报告。例如 tools=true 且 disable_tools=true 时，请求会收到 ErrPolicy。查看能力不能代替实际准入。

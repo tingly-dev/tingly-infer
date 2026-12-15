@@ -99,6 +99,13 @@ func TestRegression(t *testing.T) {
 	r = example()
 	r.Status.Context = 1024
 	check(r, "incompatible")
+	// A baseline written before KV types were reported is implicitly f16 on
+	// llama, so an explicit f16 run still compares and a quantized one does not.
+	r = example()
+	r.Status.KV = &infer.KVStats{Type: "f16"}
+	check(r, "")
+	r.Status.KV = &infer.KVStats{Type: "q8_0"}
+	check(r, "incompatible")
 	r = example()
 	r.Host = "other"
 	check(r, "incompatible")

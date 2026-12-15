@@ -71,7 +71,8 @@ func estimate(r Request, hostUsed, gpuUsed uint64) (Plan, error) {
 	p := Plan{Blocks: r.Blocks, Sequences: r.Sequences}
 	p.HostLimit = (r.PhysicalBytes >> 20) * 3 / 4
 	p.GPULimit = min(p.HostLimit, (r.TotalBytes>>20)*9/10)
-	// Budget F16 K and V at padded context length and a separate compute allowance.
+	// Budget the configured K/V element type at padded context length and a
+	// separate compute allowance.
 	p.KV = mib(uint64((r.Window+255)&^255) * r.KVBytesPerToken)
 	p.Context = p.KV + 256
 	contexts := p.Context * uint64(r.Sequences)

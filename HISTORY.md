@@ -745,3 +745,30 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-c
 ```
 
 整次对照约 54 秒，包含两次加载；宿主共享，不记录计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时真实模型用例跳过。实现与取舍见[工具调用语法约束](.design/generation.md#工具调用语法约束)。
+
+## 2026-12-15 · KV 缓存量化
+
+[KV 量化](.design/resources.md#kv-量化)让 `-kv-type`（YAML `spec.runtime.kvType` 或单模型 `kvType`，JSON `kv_type`）选择 llama.cpp 的 K/V 元素类型，估算按 ggml 块大小计算。Linux amd64 CPU，llama.cpp b13171，Qwen2.5-0.5B-Instruct Q8_0，窗口 512。同一 128-token 提示，贪心（temperature 0）解码 32 token，三种类型各加载一次。
+
+| KV 类型 | 每 token 估算 | 512 窗口估算 | 生成 token | 与 f16 的 token 一致 | 输出 |
+|---|---|---|---|---|---|
+| f16 | 12288 B | 6291456 B | 32 | — | “The sky appears blue during the day because blue light is scattered more by air molecules than other colors. This is because blue light has a shorter wavelength than other colors” |
+| q8_0 | 6528 B（53.1%） | 3342336 B（53.1%） | 32 | 21/32（65.6%），前 111 字节相同 | “The sky appears blue during the day because blue light is scattered more by air molecules than other colors. The shorter wavelengths of blue light scatter more strongly than longer wavelengths” |
+| q4_0 | 3456 B（28.1%） | 1769472 B（28.1%） | 2 | 0/2 | “Sure.” 后停止 |
+
+llama.cpp 日志出现 `enabling flash_attn since it is required for quantized V cache`，随后 `flash_attn = enabled`，确认量化 V 缓存自动启用 flash attention。q8_0 与 f16 的输出在共享开头后于贪心路径分叉，两者文义均连贯；q4_0 在 0.5B 模型上很快结束回答，说明 4-bit KV 的精度损失不可忽略，默认保持 f16。批处理共享 context 在 q8_0 下同样加载并生成 8 token，`Status.KV.Slots` 按 parallel 计为 2。
+
+`/healthz` 对 q8_0 实例返回：
+
+```json
+"kv":{"type":"q8_0","bytes_per_token":6528,"bytes_per_slot":3342336,"slots":1,"bytes":3342336}
+```
+
+`/metrics` 另导出 `tingly_infer_kv_cache_bytes`、`tingly_infer_kv_cache_slots` 和 `tingly_infer_kv_cache_type{type="q8_0"}`。自动选卡与 Metal 预算的量化差异用假设备单测（`TestPlacementKVQuantization`、`TestMetalBudgetKVQuant`），尚未在真卡上验证。
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-cpu> \
+  CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaKVQuant$' ./internal/runtime
+```
+
+整次对照约 15 秒，包含四次加载；宿主共享，不记录稳定计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时用例跳过。

@@ -34,7 +34,7 @@ func planMetal(path string, s model.Spec, o *CPUOptions) (metal.Plan, func(), er
 		if err != nil {
 			return metal.Plan{}, nil, err
 		}
-		p, release, err := unified.Reserve(metal.Request{PhysicalBytes: ram, TotalBytes: gpu.TotalBytes, FreeBytes: gpu.FreeBytes, FileBytes: uint64(st.Size()), Blocks: s.Blocks, KVBytesPerToken: s.KVBytesPerToken, Window: o.Context, Sequences: o.Parallel + o.Sessions + o.PrefixSlots})
+		p, release, err := unified.Reserve(metal.Request{PhysicalBytes: ram, TotalBytes: gpu.TotalBytes, FreeBytes: gpu.FreeBytes, FileBytes: uint64(st.Size()), Blocks: s.KV.Blocks, KVBytesPerToken: s.KV.BytesPerToken(o.KVType), Window: o.Context, Sequences: o.Parallel + o.Sessions + o.PrefixSlots})
 		if err != nil {
 			return metal.Plan{}, nil, err
 		}

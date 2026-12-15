@@ -208,6 +208,8 @@ Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在�
 
 `-kv-offload-mib 512` 把因槽满或显存回收而淘汰的前缀和会话 KV 暂存在主机内存，命中时恢复，免去重算 prefill。可加 `-kv-offload-dir /绝对路径 -kv-offload-disk-mib 4096` 启用磁盘层，目录权限须为 0700。写盘在后台完成，不阻塞其他请求。`-kv-offload-host-limit-mib` 限制所有模型合计占用的主机内存，0 只统计。默认关闭，详见[分层 KV 卸载](.design/prefix.md#分层-kv-卸载)。
 
+`-kv-type`（YAML `spec.runtime.kvType`，单模型 `spec.models[].kvType`，JSON `kv_type`）选择 llama.cpp 的 KV 缓存类型：`f16`（默认）、`q8_0` 或 `q4_0`，同时作用于 K 和 V。量化把 KV 内存降到约一半（q8_0）或三成（q4_0），但会改变 logits；小模型上 q4_0 可能明显降低输出质量，默认保持 f16。量化 V 缓存要求 flash attention，llama.cpp 会自动启用，后端不支持时加载失败并给出说明。仅 llama 后端可用，K/V 行宽须为 32 的倍数。估算与实测见[KV 量化](.design/resources.md#kv-量化)。
+
 ## 纯 Go 运行 Qwen2.5
 
 从仓库根目录执行。使用官方 Qwen2.5-0.5B-Instruct Q8_0 GGUF（约 645 MiB）。
@@ -701,7 +703,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、isolation、workerHangTimeout。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
@@ -709,6 +711,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
+| kvType | 每个文本模型覆盖全局 kvType：f16、q8_0 或 q4_0；image 块不能设置。量化 V 缓存要求 flash attention，见[KV 量化](.design/resources.md#kv-量化) |
 | replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
 
 模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
@@ -760,6 +763,8 @@ Manager 加载 llama GPU 模型时，若模型和全局配置都没有指定设�
 每卡需求 = (权重 + KV) × 该卡层比例 + 256 MiB 工作区 × 序列数
 KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = parallel + sessions + 前缀槽
 ```
+
+每 token 字节按 kvType 的实际块大小计算，见 [KV 量化](.design/resources.md#kv-量化)；量化后估算随之降低，但手动 `-vram-context-mib` 不受影响，需要自行校准。
 
 - 单卡放得下时选空闲最多的一张，同一模型的其他副本已占用的卡排在最后。
 - 单卡放不下且 layers 为 -1 或正数时，在同一后端内按空闲量从大到小加卡，按扣除工作区后的余量设置分层比例。不同后端（例如同一张卡的 CUDA 与 Vulkan 视图）不会混用，按 GGML 枚举顺序尝试。

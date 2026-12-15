@@ -6,6 +6,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -19,7 +20,10 @@ type Config struct {
 	GPUSplitMode                              string // "", "layer" or "row" for multiple devices
 	GPULayers, Parallel, Context, BatchTokens int
 	Batch, PrefixCache                        bool
-	VRAM                                      *memory.VRAMBudget
+	// KVType selects the llama.cpp KV cache element type. The zero value is
+	// f16.
+	KVType model.KVType
+	VRAM   *memory.VRAMBudget
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and

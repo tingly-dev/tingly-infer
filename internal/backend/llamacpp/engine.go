@@ -113,6 +113,7 @@ type llamaModel struct {
 	*generation.Model
 	account *memory.Account
 	offload bool
+	kvType  model.KVType
 	model   llama.Model
 	vocab   llama.Vocab
 	mtmd    mtmd.Context
@@ -178,6 +179,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 		m.account = weights.Account()
 	}
 	m.offload = device != ""
+	m.kvType = opts.KVType
 	m.Decode = m.decodeLlama
 	m.Logprobs = true
 	if opts.Projector != "" {
@@ -649,6 +651,14 @@ func (m *llamaModel) initContext(kv *llamaKV, n, batch int) error {
 		p.Offload_kqv = 1
 		p.OpOffload = 1
 	}
+	if m.kvType.Quantized() {
+		// K and V share the configured type. llama.cpp requires flash
+		// attention for a quantized V cache; AUTO enables it on backends
+		// that support it and InitFromModel reports the rest.
+		kind := ggmlKVType(m.kvType)
+		p.TypeK, p.TypeV = kind, kind
+		p.FlashAttentionType = llama.FlashAttentionTypeAuto
+	}
 	p.NSeqMax = uint32(n)
 	p.NCtx = uint32(m.Window * n)
 	p.NBatch = uint32(batch)
@@ -663,6 +673,9 @@ func (m *llamaModel) initContext(kv *llamaKV, n, batch int) error {
 	state, err := llama.InitFromModel(m.model, p)
 	if err != nil {
 		lease.Release()
+		if m.kvType.Quantized() {
+			return fmt.Errorf("%w: %v (a %s KV cache requires flash attention support on this backend)", contracts.ErrBackend, err, m.kvType)
+		}
 		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 	}
 	if n > 1 && (llama.NSeqMax(state) < uint32(n) || llama.NCtxSeq(state) < uint32(m.Window)) {
@@ -672,6 +685,17 @@ func (m *llamaModel) initContext(kv *llamaKV, n, batch int) error {
 	}
 	kv.lease, kv.state = lease, state
 	return nil
+}
+
+// ggmlKVType maps the configured KV type to llama.cpp's storage type.
+func ggmlKVType(t model.KVType) llama.GGMLType {
+	switch t {
+	case model.KVTypeQ8_0:
+		return llama.GGMLTypeQ8_0
+	case model.KVTypeQ4_0:
+		return llama.GGMLTypeQ4_0
+	}
+	return llama.GGMLTypeF16
 }
 
 func renderNative(name string, input []tpl.Message) (string, error) {

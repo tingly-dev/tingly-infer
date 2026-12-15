@@ -18,12 +18,13 @@ metadata:
   labels: {env: test}
 spec:
   server: {port: 18200, timeout: 2m}
-  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024}
+  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024, kvType: q8_0}
   resources: {maxLoaded: 1}
   routing: {cacheWeight: 3, pinWeight: 1}
   models:
     - id: large
       path: large.gguf
+      kvType: q4_0
       lifecycle: {keepAlive: 3m, preload: true}
       placement:
         devices: [CUDA0, CUDA1]
@@ -47,6 +48,7 @@ spec:
 
 func configFlags() *flag.FlagSet {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	kv := new(infer.KVType)
 	fs.Int("port", 0, "")
 	fs.Duration("timeout", 0, "")
 	fs.Duration("drain-timeout", 0, "")
@@ -60,6 +62,7 @@ func configFlags() *flag.FlagSet {
 	fs.Int("route-pin-weight", 0, "")
 	fs.Int("default-max-tokens", 0, "")
 	fs.Int("request-ring", 0, "")
+	fs.Var(kvTypeValue{kv}, "kv-type", "")
 	return fs
 }
 
@@ -77,7 +80,7 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "route-cache-weight": "3", "route-pin-weight": "1"} {
+	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "route-cache-weight": "3", "route-pin-weight": "1", "kv-type": "q8_0"} {
 		if got := fs.Lookup(k).Value.String(); got != want {
 			t.Errorf("%s = %s, want %s", k, got, want)
 		}
@@ -87,7 +90,7 @@ func TestConfig(t *testing.T) {
 		t.Fatal(configs, err)
 	}
 	big, small, pool, mixed := configs[0], configs[1], configs[2], configs[3]
-	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || big.Options.GPUSplitMode != "row" || !big.PinnedOnly || small.Options.GPULayers != 0 || big.Replicas != nil {
+	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || big.Options.GPUSplitMode != "row" || !big.PinnedOnly || small.Options.GPULayers != 0 || big.Replicas != nil || big.Options.KVType != infer.KVTypeQ4_0 {
 		t.Fatal(configs)
 	}
 	// Count alone gives automatically placed replicas: no device anywhere.
@@ -133,7 +136,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"batch: false", "batch: false, batch: true"}, {"preload: true", "preLoad: true"}, {"keepAlive: 3m", "keepAlive: -1s"}, {"preload: true", "persistent: true"},
 		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
 		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
-		{"cacheWeight: 3", "cacheWeight: -1"}, {"pinWeight: 1", "pinWeight: -1"},
+		{"cacheWeight: 3", "cacheWeight: -1"}, {"pinWeight: 1", "pinWeight: -1"}, {"kvType: q4_0", "kvType: q4_k"},
 		{"port: 18200", "port: 18200, requestRing: -1"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
@@ -301,7 +304,14 @@ spec:
 		t.Fatalf("keep alive %v", configs[0].KeepAlive)
 	}
 	// Setting both a text path and an image block is rejected.
-	bad := strings.Replace(body, "id: sd-turbo", "id: sd-turbo\n      path: sd.gguf", 1)
+	bad := strings.Replace(body, "id: sd-turbo", "id: sd-turbo\n      kvType: q8_0", 1)
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted kvType on an image model")
+	}
+	bad = strings.Replace(body, "id: sd-turbo", "id: sd-turbo\n      path: sd.gguf", 1)
 	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
 		t.Fatal(err)
 	}

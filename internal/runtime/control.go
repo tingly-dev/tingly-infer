@@ -56,10 +56,23 @@ type Capabilities struct {
 	EmbeddingOnly bool `json:"embedding_only,omitempty"`
 }
 
+// KVStats is the configured KV cache estimate for one llama instance. It is
+// admission arithmetic, not a measurement of resident memory. The window is
+// padded to 256 tokens, matching the Metal planner and the context size
+// llama.cpp allocates.
+type KVStats struct {
+	Type          string `json:"type"`
+	BytesPerToken uint64 `json:"bytes_per_token"`
+	BytesPerSlot  uint64 `json:"bytes_per_slot"`
+	Slots         int    `json:"slots"`
+	Bytes         uint64 `json:"bytes"`
+}
+
 // Status contains no model paths, credentials, prompts or session IDs.
 type Status struct {
 	PrefixCache *cache.PrefixStats        `json:"prefix_cache,omitempty"`
 	KVOffload   *cache.OffloadStats       `json:"kv_offload,omitempty"`
+	KV          *KVStats                  `json:"kv,omitempty"`
 	BatchStats  *scheduler.BatchStats     `json:"batch_stats,omitempty"`
 	Admission   *scheduler.AdmissionStats `json:"admission,omitempty"`
 	VRAM        *memory.VRAMStatus        `json:"vram,omitempty"`
@@ -135,6 +148,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	if err != nil {
 		return o, err
 	}
+	if err := o.validateKV(spec); err != nil {
+		return o, err
+	}
 	if spec.EmbeddingOnly && (o.Sessions > 0 || o.PrefixSlots > 0 || o.Batch) {
 		return o, fmt.Errorf("%w: embedding model %s has no chat KV state for sessions, prefixes or batching", ErrUnsupported, id)
 	}
@@ -177,12 +193,35 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	return o, nil
 }
 
+// validateKV rejects configurations llama.cpp cannot honour. Quantized V cache
+// requires flash attention; whether a backend provides it is only known when
+// the context is created, so the backend wraps that failure. K and V rows must
+// also be a whole number of ggml blocks.
+func (o CPUOptions) validateKV(spec model.Spec) error {
+	if o.KVType == model.KVTypeF16 {
+		return nil
+	}
+	if o.Backend != "llama" {
+		return fmt.Errorf("%w: KV cache quantization requires the llama backend", ErrUnsupported)
+	}
+	if spec.EmbeddingOnly {
+		return fmt.Errorf("%w: embedding model %s has no KV cache to quantize", ErrUnsupported, spec.ID)
+	}
+	if !spec.KV.Valid() {
+		return fmt.Errorf("%w: KV cache %s needs attention geometry from the GGUF header", ErrUnsupported, o.KVType)
+	}
+	if !spec.KV.Aligned(o.KVType) {
+		return fmt.Errorf("%w: KV cache %s needs K and V row widths divisible by 32, got %d and %d", ErrUnsupported, o.KVType, spec.KV.KeyRow(), spec.KV.ValueRow())
+	}
+	return nil
+}
+
 // fingerprint binds offloaded KV to the weights and the parameters that
 // shape a context's KV layout.
 func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.Projector.SHA256, engine.Backend, engine.Quant, engine.Device,
-		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context)
+	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d %s", engine.Chat.Spec.SHA256, engine.Chat.Projector.SHA256, engine.Backend, engine.Quant, engine.Device,
+		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context, o.KVType)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -242,6 +281,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		LayerOffload: o.GPULayers != 0,
 	}
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens,
+		kv:        kvStats(m.Spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
@@ -271,12 +311,35 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	return ep, nil
 }
 
+// kvStats reports the configured KV cache estimate for llama chat instances.
+// GoInfer owns a different KV layout, encoder-only models have no cache and a
+// header without full attention geometry cannot be estimated; all three omit
+// the field rather than reporting zero bytes.
+func kvStats(spec model.Spec, o CPUOptions) *KVStats {
+	if o.Backend != "llama" || spec.EmbeddingOnly {
+		return nil
+	}
+	per := spec.KV.BytesPerToken(o.KVType)
+	slots := o.Parallel + o.Sessions + o.PrefixSlots
+	if per == 0 || slots < 1 {
+		return nil
+	}
+	slotBytes := uint64((o.Context+255)&^255) * per
+	return &KVStats{Type: o.KVType.String(), BytesPerToken: per, BytesPerSlot: slotBytes, Slots: slots, Bytes: slotBytes * uint64(slots)}
+}
+
 func (e *endpoint) status() Status {
 	if e.image != nil {
 		return e.image.status(e)
 	}
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+	// Copy the shared estimate: status readers get a snapshot they may modify
+	// without changing later /healthz or /metrics output.
+	if e.kv != nil {
+		kv := *e.kv
+		s.KV = &kv
+	}
 	if e.admission != nil {
 		s.Parallel, s.Active, s.Queue, s.Waiting = e.admission.Parallel(), e.admission.Active(), e.admission.Queue(), e.admission.Waiting()
 		s.Admission = e.admission.Stats()
@@ -521,6 +584,7 @@ type endpoint struct {
 	placement    *PlacementStatus
 	observations *observe.Recorder
 	metalPlan    metal.Plan
+	kv           *KVStats
 	spec         model.Spec
 	prefixes     *cache.Pool
 	tier         *cache.Tier

@@ -42,7 +42,7 @@ flowchart TB
 | 原生接入 | [生成与协议](generation.md)、[嵌入请求](generation.md#嵌入请求)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic 内容块](gateway-usage.md#决策在原生类型中采用-anthropic-内容块) |
 | 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置)、[多实例调度](lifecycle.md#多实例调度) | [多卡分层与设备预算](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分) |
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射)、[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
-| 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消) |
+| 资源管理 | [显存与批处理](resources.md)、[KV 量化](resources.md#kv-量化)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消)、[KV 量化](resources.md#kv-量化) |
 | 离线批处理 | [批量推理](control.md#批量推理) | [后台优先级、分块与开发入口](control.md#批量推理) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
 | 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md)、[压力与混沌测试](benchmarks.md#跨特性压力与混沌测试)、[输入解析模糊测试](fuzzing.md) | [基准比较](benchmarks.md#基准比较)、[模板沙箱取舍](fuzzing.md#取舍与剩余风险) |

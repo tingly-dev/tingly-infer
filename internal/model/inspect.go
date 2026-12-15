@@ -169,7 +169,7 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 			m.Template, m.Renderer = tmpl.Name(), "goinfer"
 		}
 	}
-	m.Blocks, m.KVBytesPerToken = geometry(g, arch)
+	m.KV = geometry(g, arch)
 	m.SHA256 = sum
 	m.Identity = identityOf(sum, "")
 	m.ID, m.Pinned = identity(sum, name, arch)
@@ -231,7 +231,7 @@ func quantization(g *gguf.GGUFFile) string {
 
 // geometry estimates dense attention storage. For hybrid models this treats
 // every block as attention. Unavailable metadata only disables auto planning.
-func geometry(g *gguf.GGUFFile, arch string) (uint64, uint64) {
+func geometry(g *gguf.GGUFFile, arch string) KVGeometry {
 	get := func(key string) uint64 { v, _ := g.Uint(arch + "." + key); return v }
 	layers, heads := get("block_count"), get("attention.head_count")
 	kv, ok := g.Uint(arch + ".attention.head_count_kv")
@@ -239,7 +239,7 @@ func geometry(g *gguf.GGUFFile, arch string) (uint64, uint64) {
 		kv = heads
 	}
 	if layers == 0 || layers > 65534 || heads == 0 || heads > 65536 || kv == 0 || kv > heads {
-		return layers, 0
+		return KVGeometry{Blocks: layers}
 	}
 	k, v := get("attention.key_length"), get("attention.value_length")
 	if k == 0 {
@@ -249,7 +249,7 @@ func geometry(g *gguf.GGUFFile, arch string) (uint64, uint64) {
 		v = k
 	}
 	if k == 0 || k > 65536 || v > 65536 {
-		return layers, 0
+		return KVGeometry{Blocks: layers}
 	}
-	return layers, 2 * layers * kv * (k + v)
+	return KVGeometry{Blocks: layers, KVHeads: kv, KeyLength: k, ValueLength: v}
 }

@@ -113,7 +113,7 @@ func (w *chaosWorld) resolve(cfg ModelConfig) (model.Spec, error) {
 		return model.Spec{}, fmt.Errorf("open %s: no such file", cfg.Path)
 	}
 	id := strings.TrimSuffix(filepath.Base(cfg.Path), ".gguf")
-	return model.Spec{Info: model.Info{ID: id, SHA256: digest, Sequences: true}, Blocks: 24, KVBytesPerToken: 1 << 14}, nil
+	return model.Spec{Info: model.Info{ID: id, SHA256: digest, Sequences: true}, KV: model.KVGeometry{Blocks: 32, KVHeads: 8, KeyLength: 16, ValueLength: 16}}, nil
 }
 
 // replace simulates an atomic rename of new weights over a model file.

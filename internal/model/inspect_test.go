@@ -119,8 +119,8 @@ func TestQwenKVGeometry(t *testing.T) {
 		t.Skip("set TINGLY_QWEN")
 	}
 	m, err := Resolve(path, true)
-	if err != nil || m.Blocks != 24 || m.KVBytesPerToken != 12288 {
-		t.Fatal(m.Blocks, m.KVBytesPerToken, err)
+	if err != nil || m.KV.Blocks != 24 || m.KV.DefaultBytesPerToken() != 12288 {
+		t.Fatal(m.KV, err)
 	}
 }
 
