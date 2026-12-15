@@ -88,6 +88,11 @@ type Sample struct {
 	Sampling float64 `json:"sampling_ms,omitempty"`
 	// VAE is the decode of the sampled latents into images.
 	VAE float64 `json:"vae_ms,omitempty"`
+	// InitImage marks an img2img request. Inpaint marks one that also supplies
+	// a mask. Strength is the denoising strength of an img2img request.
+	InitImage bool    `json:"init_image,omitempty"`
+	Inpaint   bool    `json:"inpaint,omitempty"`
+	Strength  float64 `json:"strength,omitempty"`
 }
 
 type key struct{}
@@ -116,6 +121,8 @@ type Trace struct {
 	imageWidth, imageHeight, imageSteps, imageCount, images int
 	imageCFG                                                float64
 	imageContext, imageSampling, imageVAE                   time.Duration
+	imageInit, imageMask                                    bool
+	imageStrength                                           float64
 }
 
 type traceKey struct{}
@@ -259,6 +266,24 @@ func (t *Trace) Image(width, height, steps, count int, cfg float64) {
 	}
 	if cfg > 0 {
 		t.imageCFG = cfg
+	}
+}
+
+// ImageInput records whether an image request starts from an init image and
+// a mask, plus its denoising strength. It takes flags and one number; image
+// bytes never reach the trace.
+func (t *Trace) ImageInput(init, mask bool, strength float64) {
+	if t == nil {
+		return
+	}
+	if init {
+		t.imageInit = true
+	}
+	if mask {
+		t.imageMask = true
+	}
+	if strength > 0 {
+		t.imageStrength = strength
 	}
 }
 
@@ -439,6 +464,7 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 		s.Context = ms(t.imageContext)
 		s.Sampling = ms(t.imageSampling)
 		s.VAE = ms(t.imageVAE)
+		s.InitImage, s.Inpaint, s.Strength = t.imageInit, t.imageMask, t.imageStrength
 	}
 	return s
 }

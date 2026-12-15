@@ -54,6 +54,12 @@ func fakeImageGenerate(ctx context.Context, r sdcpp.Request, onStep func(sdcpp.P
 			step(i, 100)
 			time.Sleep(10 * time.Millisecond)
 		}
+	case "edit":
+		// The host caps and forwards the encoded inputs; this proves they
+		// crossed the worker frame unchanged.
+		if len(r.InitImage) == 0 || len(r.Mask) == 0 || r.Strength != .5 {
+			return sdcpp.Result{}, fmt.Errorf("edit inputs lost: init=%d mask=%d strength=%v", len(r.InitImage), len(r.Mask), r.Strength)
+		}
 	}
 	step(0, 1)
 	step(1, 1)
@@ -314,4 +320,16 @@ func TestVerifyImageSpec(t *testing.T) {
 	if err := VerifyImageSpec(spec); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("modified component accepted: %v", err)
 	}
+}
+
+// The init image, mask and strength cross the isolated worker frame; the fake
+// child fails the request if any of them is missing.
+func TestIsolatedImageEditInputs(t *testing.T) {
+	ep := openFakeIsolatedImage(t, time.Minute)
+	png := testPNG(t, 256, 256, nil)
+	res, err := ep.runImage(t.Context(), ImageRequest{Prompt: "edit", InitImage: png, Mask: png, Strength: .5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedImage(t, res)
 }

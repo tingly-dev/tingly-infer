@@ -187,7 +187,11 @@ func TestTraceImageLoadFailure(t *testing.T) {
 		})
 		ctx, samples := captureImageSamples(t)
 		ctx = observe.WithRequestID(ctx, "img-load-1")
-		if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "cat"}); err == nil {
+		// A cold-load rejection happens before runImage normalises the
+		// request, so beginImageTrace must still record the effective
+		// strength default for an edit.
+		initPNG := testPNG(t, 64, 64, nil)
+		if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "cat", InitImage: initPNG}); err == nil {
 			t.Fatal("load failure accepted")
 		}
 		got := samples()
@@ -200,6 +204,9 @@ func TestTraceImageLoadFailure(t *testing.T) {
 		}
 		if s.Load < 3 || s.Width != 256 || s.Steps != 2 {
 			t.Fatalf("record: %+v", s)
+		}
+		if !s.InitImage || s.Strength != defaultImageStrength {
+			t.Fatalf("edit fields: %+v", s)
 		}
 		enabled, _, stored, _, records := observe.Requests()
 		if !enabled || stored != 1 || len(records) != 1 || records[0].Outcome != "error" {
@@ -346,5 +353,41 @@ func TestTraceImageRedaction(t *testing.T) {
 	}
 	if got[0].Width != 256 || got[0].Steps != 2 || got[0].CFG != 2.5 || got[0].Count != 1 {
 		t.Fatalf("numeric parameters lost: %+v", got[0])
+	}
+}
+
+// An edit request carries its init/mask flags and effective strength in one
+// record, without any image bytes.
+func TestTraceImageEditFields(t *testing.T) {
+	observe.SetRing(observe.NewRing(4))
+	defer observe.SetRing(nil)
+
+	f := &fakeImage{}
+	m := newFakeImageManager(t, f, traceImageConfig(t, "img", 1, 2))
+	ctx, samples := captureImageSamples(t)
+	png := testPNG(t, 64, 64, nil)
+	if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "edit", InitImage: png, Strength: .5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "inpaint", InitImage: png, Mask: png}); err != nil {
+		t.Fatal(err)
+	}
+	got := samples()
+	if len(got) != 2 {
+		t.Fatalf("samples: %+v", got)
+	}
+	if !got[0].InitImage || got[0].Inpaint || got[0].Strength != .5 {
+		t.Fatalf("edit record: %+v", got[0])
+	}
+	if !got[1].InitImage || !got[1].Inpaint || got[1].Strength != defaultImageStrength {
+		t.Fatalf("inpaint record: %+v", got[1])
+	}
+	_, _, _, _, records := observe.Requests()
+	blob, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blob), string(png[:8])) {
+		t.Fatal("ring carries image bytes")
 	}
 }

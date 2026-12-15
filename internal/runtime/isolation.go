@@ -321,6 +321,7 @@ func (r *remote) generateImage(ctx context.Context, req ImageRequest, progress f
 		Width: req.Width, Height: req.Height, Steps: req.Steps,
 		CFG: req.CFG, FlowShift: req.FlowShift,
 		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+		InitImage: req.InitImage, Mask: req.Mask, Strength: req.Strength,
 	}
 	if req.Seed != nil {
 		wire.SeedSet, wire.Seed = true, *req.Seed
@@ -704,6 +705,9 @@ func errorCode(err error) string {
 		case sdcpp.StatusUnsupported:
 			return "unsupported"
 		}
+	}
+	if errors.Is(err, sdcpp.ErrInvalidImage) {
+		return "policy"
 	}
 	for _, s := range wireSentinels {
 		if errors.Is(err, s.err) {

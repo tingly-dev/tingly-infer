@@ -1,11 +1,15 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -17,6 +21,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
 // fakeImage is a stand-in for one sd.cpp context. It records requests and
@@ -552,4 +557,118 @@ func TestManagerImageLoadFailureStatus(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+// testPNG encodes a w×h image. A nil fill paints every pixel mid-gray.
+func testPNG(t *testing.T, w, h int, fill func(x, y int) color.NRGBA) []byte {
+	t.Helper()
+	if fill == nil {
+		fill = func(int, int) color.NRGBA { return color.NRGBA{R: 128, G: 128, B: 128, A: 255} }
+	}
+	m := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			m.SetNRGBA(x, y, fill(x, y))
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, m); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestImageEditPolicy(t *testing.T) {
+	f := &fakeImage{}
+	cfg := imageConfig(t, "img", 0, 1)
+	cfg.Image.Defaults.MaxWidth, cfg.Image.Defaults.MaxHeight = 512, 512
+	m := newFakeImageManager(t, f, cfg)
+	initPNG := testPNG(t, 100, 60, nil)
+	big := make([]byte, server.MaxImageInputBytes+1)
+	check := func(req ImageRequest, want string) {
+		t.Helper()
+		_, err := m.GenerateImage(t.Context(), "img", req)
+		if !errors.Is(err, ErrPolicy) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q: %v", want, err)
+		}
+	}
+	check(ImageRequest{Prompt: "x", InitImage: initPNG, Count: 2}, "count must be 1")
+	check(ImageRequest{Prompt: "x", Mask: initPNG}, "mask requires an init image")
+	check(ImageRequest{Prompt: "x", Strength: .5}, "strength requires an init image")
+	check(ImageRequest{Prompt: "x", InitImage: initPNG, Strength: 1.5}, "strength")
+	check(ImageRequest{Prompt: "x", InitImage: []byte("not a png")}, "init image")
+	check(ImageRequest{Prompt: "x", InitImage: initPNG, Mask: []byte("not a png")}, "mask")
+	check(ImageRequest{Prompt: "x", InitImage: big}, "exceeds")
+	check(ImageRequest{Prompt: "x", InitImage: initPNG, Mask: big}, "exceeds")
+	if f.count() != 0 {
+		t.Fatalf("policy rejection reached the engine %d times", f.count())
+	}
+
+	// An omitted size follows the init image, rounded to 16 pixels; the
+	// strength defaults to the library value and crosses to the engine.
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "edit", InitImage: initPNG, Strength: .5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "edit again", InitImage: initPNG}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := f.reqs[0], f.reqs[1]
+	if first.Width != 96 || first.Height != 64 || first.Strength != .5 {
+		t.Fatalf("derived request %+v", first)
+	}
+	if !bytes.Equal(first.InitImage, initPNG) || len(first.Mask) != 0 {
+		t.Fatalf("init image lost")
+	}
+	if second.Strength != defaultImageStrength {
+		t.Fatalf("default strength %v", second.Strength)
+	}
+
+	// An omitted size is scaled into the model box instead of failing, and a
+	// single supplied dimension derives the other from the image aspect.
+	large := testPNG(t, 1200, 800, nil)
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "large", InitImage: large}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reqs[2]; got.Width != 512 || got.Height != 336 {
+		t.Fatalf("scaled size %dx%d", got.Width, got.Height)
+	}
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "width", InitImage: initPNG, Width: 256}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reqs[3]; got.Width != 256 || got.Height != 160 {
+		t.Fatalf("aspect size %dx%d", got.Width, got.Height)
+	}
+}
+
 func contractsOptions() contracts.ChatOptions { return contracts.ChatOptions{} }
+
+// Cancelling an img2img request still stops the native call; the init image
+// and strength do not change the cancellation path.
+func TestManagerImageEditCancel(t *testing.T) {
+	f := &fakeImage{}
+	m := newFakeImageManager(t, f, imageConfig(t, "img", 0, 2))
+	gate := make(chan struct{})
+	defer close(gate)
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	initPNG := testPNG(t, 32, 32, nil)
+	go func() {
+		_, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "edit", InitImage: initPNG, Strength: .5})
+		done <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for f.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if f.count() != 1 {
+		t.Fatal("edit request did not reach the engine")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error: %v", err)
+	}
+	if s := m.Status()["img"]; s.Runtime == nil || s.Runtime.Image.Stats.Canceled != 1 {
+		t.Fatalf("cancel metric: %+v", s.Runtime)
+	}
+}

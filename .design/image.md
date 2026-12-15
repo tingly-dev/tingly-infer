@@ -227,7 +227,9 @@ type ImageRequest struct {
     Seed                   *int64  // nil 随机，结果回报
     Sampler, Scheduler     string
     Count                  int     // 默认 1
-    RefImages              []image.Image // Edit 模型
+    InitImage              []byte  // PNG/JPEG，img2img
+    Mask                   []byte  // PNG/JPEG，白色或透明区域重绘，需 InitImage
+    Strength               float64 // (0,1]，零值取 0.75，需 InitImage
     Priority               int
     Identity               Identity      // 仅用于计量与审计
     OnProgress             func(ImageProgress)
@@ -245,7 +247,7 @@ func (r *Runtime) GenerateImage(ctx context.Context, req ImageRequest) (ImageRes
 
 ### 独立开发端点与 TB 映射
 
-- 独立服务只开放 `POST /v1/images/generations`，采用 OpenAI 的形状：`model`、`prompt`、`n`、`size`（"WxH"）、`response_format` 只接受 `b64_json`（不提供 URL 存储）。扩展字段 `negative_prompt`、`steps`、`cfg_scale`、`seed`、`sampler` 放在请求体顶层，未知字段拒绝。返回 `{created, data:[{b64_json, revised_prompt:null}], usage}`，复用现有鉴权、请求超时和错误对象，不做流式进度。
+- 独立服务开放 `POST /v1/images/generations`，采用 OpenAI 的形状：`model`、`prompt`、`n`、`size`（"WxH"）、`response_format` 只接受 `b64_json`（不提供 URL 存储）。扩展字段 `negative_prompt`、`steps`、`cfg_scale`、`seed`、`sampler` 放在请求体顶层，未知字段拒绝。返回 `{created, data:[{b64_json, revised_prompt:null}], usage}`，复用现有鉴权、请求超时和错误对象，不做流式进度。编辑端点 `/v1/images/edits` 见[图像编辑](#图像编辑img2img-与局部重绘2026-12-15)。
 - TB 映射：Anthropic Messages 没有生图接口，TB 的原生 provider 直接调用 `Manager.GenerateImage`。对外有两种暴露方式，由 TB 决定：
   1. OpenAI 兼容的 `/v1/images/generations` 和 `/v1/images/edits`，字段一一映射。
   2. 在 Anthropic Messages 中把生图作为 TB 托管的工具（例如 `generate_image`）。模型发出 `tool_use` 后，TB 调用 GenerateImage，再把结果作为 `tool_result` 中的 image 内容块（base64 PNG）返回。这是 TB 的网关功能，Infer 不感知。
@@ -413,6 +415,74 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 | `preload` 预热 | 启动加载 21.1 秒（含组件摘要重算与 6.5 秒探测+预热生成），权重驻留 2096 MiB；首个请求 5.6 秒，不再包含加载 |
 | 测试 | 假子进程覆盖崩溃重启、卡死看门狗、取消、探测失败与摘要变化；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 |
 
+## 图像编辑：img2img 与局部重绘（2026-12-15）
+
+本分支把 sd.cpp 的 init image、strength 与 mask 接入既有生图路径，Infer 由此覆盖编辑与局部重绘，而不只是文生图。生命周期、准入、取消、隔离与追踪复用同一套实现，显存估算不变。
+
+### 上游参数与语义
+
+固定版本 `master-1247-bb5af6a` 在 `src/api/options.cpp` 中登记了三个生成键；张量形状由 `image_view` 校验：
+
+| 键 | 类型 | 说明 |
+|---|---|---|
+| `init_image` | tensor | U8 `[channels,width,height]`，channels 1..4。`image.dgl` 用 `fit_canvas` 把它缩放到请求的 `width×height`，再 VAE 编码为起点 |
+| `strength` | float | 0..1，库默认 0.75。`slice_sigmas_by_strength` 只执行尾部这一段采样，值越小越接近原图 |
+| `mask_image` | tensor | U8 `[1,width,height]`，经 `tensor::threshold(.5)` 二值化；白色区域重绘、黑色保留。需要 `init_image`，否则 `image_inpaint` 拒绝 |
+
+`image_inpaint` 对非 inpaint 模型也成立：它把 mask 转成采样器的 `denoise_mask`，按像素混合，所以 SD-Turbo 这类普通模型也能做局部重绘，只是缺少 inpaint 专用模型的填充质量。mask 与 init image 都按输出尺寸缩放，不要求与输入同尺寸。
+
+### 绑定与原生 API
+
+- `sdcpp.Request` 增加 `InitImage []byte`、`Mask []byte`、`Strength float64`。`Context.Generate` 用 Go 标准库解码 PNG/JPEG：init image 转 3 通道 RGB，mask 转 1 通道灰度；再经 `sd_tensor_create` 与 `sd_opt_set_tensor` 设置。setter 成功后 option 持有张量，临时句柄立即 `sd_tensor_free`。
+- init image 含 alpha 时按白底合成；mask 逐像素判断：alpha 小于 255 时取反 alpha（透明=重绘，OpenAI 约定），否则取亮度（白色=重绘）。逐像素规则避免一个抗锯齿像素翻转整张亮度 mask。
+- `ImageRequest` 增加同名三个字段。`Count > 1` 与 init image 同时出现时返回 `ErrPolicy`（HTTP 400）；`Mask` 或 `Strength` 没有 init image 同样拒绝。
+- 尺寸：两个都省略时按 init image 长宽比缩放到模型 `MaxWidth`/`MaxHeight` 内并向下对齐到 16 像素；只省略一边时，另一边按图像比例推出、限制在模型上限并 16 对齐。显式尺寸仍按 16 对齐与模型上限校验。这样默认 512×512 不会把任意长宽比拉伸，超过上限的照片自动缩小而不会以一个调用方从未提供的尺寸报错。
+- `Strength` 为零时显式取 0.75，并写入追踪与隔离帧；非零必须在 (0,1]。
+- 单个 init image 和单个 mask 各上限 16 MiB（`server.MaxImageInputBytes`），超限是 `ErrPolicy`，HTTP 为 413；multipart 请求体上限为两者之和加 1 MiB。
+- 编码字节数不能约束解码后的内存，因此绑定在解码前先读头部：单边最多 8192 像素、总像素最多 16,777,216（约 4096×4096）。超限按 `ErrInvalidImage` 拒绝，避免几 KB 的伪造 PNG 头部让进程分配数 GB。
+- 解码失败、非 PNG/JPEG、mask 缺 init image 都包装 `sdcpp.ErrInvalidImage`，运行层映射为 `ErrPolicy` 并返回 400；只有真正的加载或生成失败才是 500。
+- 隔离子进程：`isolate.ImageRequest` 携带 `InitImage`、`Mask`、`Strength` 的原始编码字节，子进程解码后交给同一绑定。宿主在过帧前完成 16 MiB 校验，避免大帧进入管道。
+
+### HTTP 开发端点
+
+`POST /v1/images/edits` 采用 OpenAI 的 multipart 形状，复用同一 `ImageRun`：
+
+- 字段：`image`（必填）、`mask`（可选）、`prompt`（必填）、`model`、`n`、`size`、`response_format`、`negative_prompt`、`steps`、`cfg_scale`、`flow_shift`、`seed`、`sampler`、`scheduler`、`strength`。
+- `n` 只能为 1；`response_format` 只接受 `b64_json`；未知字段、重复字段、空文件、非法 multipart 都是 400；超过单图上限是 413。
+- 返回与 `/v1/images/generations` 相同：`{created, data:[{b64_json, revised_prompt:null}], usage}`。`/v1/images/generations` 不变；TB 仍负责生产网关。
+
+### 追踪、进度与取消
+
+- `Sample` 增加 `init_image`、`inpaint`、`strength`（只含布尔与数字，不含图像字节）；`Manager.GenerateImage` 在路由前的记录与运行层规范化后的记录都会写入。
+- 取消仍走 `sd_cancel_generation`；init image 的 VAE 编码发生在首个 `sampling` 事件之前，计入 `context_ms`。mask 的潜空间处理与逐步采样一样受取消约束。
+- 阶段直方图与显存估算不变：估算仍为组件大小 + `workingSetMiBPerMegapixel × maxWidth×maxHeight`，编辑请求不额外预留。
+
+### 实测与测试
+
+2026-12-15，同一台 Linux x86_64 CPU、sd.cpp `master-1247-bb5af6a` 与 SD-Turbo Q8_0。256×256、2 步、CFG 1、euler_a、seed 42，经 `Manager` 在进程内运行：
+
+```sh
+TINGLY_SD_LIB=lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu \
+TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_EDIT_DIR=library/outputs/add-image-to-image-editing \
+  CGO_ENABLED=0 go test -count=1 -v -run TestRealImageManagerEdit ./internal/runtime
+```
+
+| 步骤 | 结果 |
+|---|---|
+| `01-txt2img` 基线 | 首次请求 14.5 秒（含加载），原生生成 7.13 秒 |
+| `02-img2img`，strength 0.5、提示词改为红狐 | 8.75 秒；输出与基线不同，构图沿用原图 |
+| `03-inpaint`，中心 64×64 白色 mask、strength 0.75、提示词红球 | 8.38 秒；中心区域被重绘，桌面与背景保留 |
+
+三张 PNG 保存在 `library/outputs/add-image-to-image-editing/`。测试同时验证 PNG 尺寸、非纯色输出和 img2img 结果与基线不同。
+
+- 假库测试覆盖编码后的 init/mask 映射为 `[3,W,H]`/`[1,W,H]` 张量、strength、句柄释放、缺 init 与坏图错误，以及解码前的尺寸/像素上限。
+- 运行层测试覆盖尺寸派生（含超限缩放与单边比例）、count>1、mask/strength 无 init、16 MiB 上限、坏图映射到 `ErrPolicy`，以及参数到达引擎。
+- 隔离测试由假子进程确认 init/mask/strength 跨越 worker 帧；追踪测试确认 `init_image`/`inpaint`/`strength` 进入 `Sample` 且 ring 不含图像字节。
+- HTTP 测试覆盖 multipart 成功、`n`/strength/response_format/未知字段/缺 image/重复字段/非 multipart 拒绝与 16 MiB 上限。
+- `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+
+**本阶段未包含**：Qwen-Image-Edit 的 `ref_images` 多参考图（需要视觉编码器与 GPU 验证）、mask 的羽化/膨胀控制、inpaint 专用模型的画质对比。这些留给 GPU 阶段。
+
 ## 分阶段计划
 
 | 阶段 | 内容 | 验收 | 硬件 |
@@ -421,6 +491,7 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 | 1.5 模型供给（本次） | 固定清单与本地布局；`script/image` 与 `task image:fetch`/`image:check`/`image:list`；复用 `hfcache`（HF 缓存优先、镜像站、token、续传、离线）；SD-Turbo 为默认，Qwen-Image/Edit 需显式选择 | 离线复用并校验 SD-Turbo 摘要；`image:check` 拒绝截断副本；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无 |
 | 2a 管理层集成（进程内） | ImageModel 多文件描述与组合摘要；Manager 加载、卸载、LRU、预热与热重载；显存估算与 `max_vram`；准入与取消；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML/JSON `image` 配置 | 假引擎覆盖加载失败、取消、排队、预算拒绝与淘汰；SD-Turbo 经 Manager 在 CPU 上端到端出图并证明空闲卸载；HTTP 字段与错误测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无（CPU） |
 | 2b 隔离与安装（本次） | 生图隔离子进程、`ImageRequest`/`ImageReply` 帧与看门狗、崩溃重启；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；SONAME 冲突检测；预热探测 | 假子进程覆盖崩溃重启、卡死与取消；真实 SD-Turbo 经 worker 出图，杀掉子进程后下一请求成功（crashes=1 restarts=1）；安装器离线复用并在干净目录可复现；探测在损坏组件上加载期失败 | 无（CPU） |
+| 2c 图像编辑（本次） | img2img 与局部重绘：`InitImage`/`Strength`/`Mask` 的绑定、准入与隔离帧；尺寸从 init image 派生；单图 16 MiB 上限；`/v1/images/edits` multipart；追踪字段 | 假库/运行层/隔离/HTTP 测试覆盖参数、上限与错误；真实 SD-Turbo 256×256 基线、strength 0.5 的 img2img 与一次 mask 重绘，记录耗时并保存 PNG；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过，见[图像编辑](#图像编辑img2img-与局部重绘2026-12-15) | 无（CPU） |
 | 3 Qwen-Image GPU 验证 | Qwen-Image Q4_K_M 与 Q8_0（+ Qwen2.5-VL-7B Q8_0、VAE）在 CUDA 上加载生成，记录各阶段显存峰值并校准估算；`max_vram` 分段与编码器放 CPU 的取舍；Edit-2509 参考图；Vulkan 与 Metal 抽查 | 1024×1024、20 步出图正常；显存实测与估算差异写入 HISTORY；取消与崩溃恢复在 GPU 上成立 | 至少一张 24 GB NVIDIA 卡（Q4_K_M 全驻留），Q8_0 全驻留需 40/48 GB；主机内存 ≥ 64 GB；Linux CUDA 需自建 sd.cpp 共享库。Metal 需 32 GB 以上统一内存的 Apple Silicon |
 
 ## 未验证与风险

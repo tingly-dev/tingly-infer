@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
 	"image/png"
 	"sync"
 	"testing"
@@ -21,6 +23,8 @@ type fakeAPI struct {
 	progress    map[uintptr]func(Progress)
 	cancels     []int32
 	results     map[uintptr][]rawImage
+	tensors     map[uintptr]fakeTensor
+	tensorFreed map[uintptr]bool
 	reject      string // key whose setter fails with StatusUnknownKey
 	probed      []map[string]any
 	probeStatus Status
@@ -34,7 +38,15 @@ func newFake() *fakeAPI {
 		opts: map[uintptr]map[string]any{}, purpose: map[uintptr]string{},
 		freed: map[uintptr]bool{}, progress: map[uintptr]func(Progress){},
 		results: map[uintptr][]rawImage{}, cancelCh: make(chan struct{}, 4),
+		tensors: map[uintptr]fakeTensor{}, tensorFreed: map[uintptr]bool{},
 	}
+}
+
+// fakeTensor is the fake's copy of one sd_tensor_t.
+type fakeTensor struct {
+	typ   int32
+	shape []int64
+	data  []byte
 }
 
 func (f *fakeAPI) alloc(p string) uintptr {
@@ -60,6 +72,42 @@ func (f *fakeAPI) optSetBool(o uintptr, k string, v bool) Status     { return f.
 func (f *fakeAPI) optSetInt(o uintptr, k string, v int64) Status     { return f.set(o, k, v) }
 func (f *fakeAPI) optSetFloat(o uintptr, k string, v float64) Status { return f.set(o, k, v) }
 func (f *fakeAPI) optSetString(o uintptr, k string, v string) Status { return f.set(o, k, v) }
+func (f *fakeAPI) optSetTensor(o uintptr, k string, t uintptr) Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if k == f.reject {
+		return StatusUnknownKey
+	}
+	tensor, ok := f.tensors[t]
+	if !ok {
+		return StatusInvalidArgument
+	}
+	f.opts[o][k] = tensor
+	return StatusOK
+}
+func (f *fakeAPI) tensorCreate(typ int32, shape []int64, data []byte) uintptr {
+	n := 1
+	for _, d := range shape {
+		if d <= 0 {
+			return 0
+		}
+		n *= int(d)
+	}
+	if typ != tensorU8 || len(data) != n {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.next++
+	f.tensors[f.next] = fakeTensor{typ: typ, shape: append([]int64(nil), shape...), data: append([]byte(nil), data...)}
+	return f.next
+}
+func (f *fakeAPI) tensorFree(t uintptr) {
+	f.mu.Lock()
+	delete(f.tensors, t)
+	f.tensorFreed[t] = true
+	f.mu.Unlock()
+}
 func (f *fakeAPI) ctxCreate(opt uintptr, out *uintptr) Status {
 	if f.purpose[opt] != "ctx" {
 		return StatusInvalidArgument
@@ -370,5 +418,83 @@ func TestErrors(t *testing.T) {
 func TestLoadMissing(t *testing.T) {
 	if _, err := Load(t.TempDir()); err == nil {
 		t.Fatal("empty directory loaded")
+	}
+}
+
+// encodePNG returns a PNG of w×h. fill receives the pixel coordinates.
+func encodePNG(t *testing.T, w, h int, fill func(x, y int) color.NRGBA) []byte {
+	t.Helper()
+	m := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			m.SetNRGBA(x, y, fill(x, y))
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, m); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestGenerateInitImageAndMask proves the input images cross the binding as
+// U8 [channels,width,height] tensors, and that the temporary handles are
+// released after the option retains them.
+func TestGenerateInitImageAndMask(t *testing.T) {
+	f := newFake()
+	var got map[string]any
+	f.generate = func(_ *fakeAPI, _ uintptr, opt map[string]any) (Status, []rawImage) {
+		got = opt
+		return StatusOK, []rawImage{solid(4, 3, 1)}
+	}
+	c := openFake(t, f)
+	initPNG := encodePNG(t, 4, 3, func(x, y int) color.NRGBA {
+		return color.NRGBA{R: uint8(10 * x), G: uint8(20 * y), B: 30, A: 255}
+	})
+	maskPNG := encodePNG(t, 4, 3, func(x, _ int) color.NRGBA {
+		if x < 2 {
+			return color.NRGBA{A: 255}
+		}
+		return color.NRGBA{}
+	})
+	seed := int64(1)
+	if _, err := c.Generate(context.Background(), Request{
+		Prompt: "edit", Width: 4, Height: 3, Steps: 1, CFG: 1, Seed: &seed,
+		InitImage: initPNG, Mask: maskPNG, Strength: .5,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	initTensor, ok := got["init_image"].(fakeTensor)
+	if !ok || initTensor.typ != tensorU8 || len(initTensor.shape) != 3 ||
+		initTensor.shape[0] != 3 || initTensor.shape[1] != 4 || initTensor.shape[2] != 3 {
+		t.Fatalf("init tensor %+v", got["init_image"])
+	}
+	maskTensor, ok := got["mask_image"].(fakeTensor)
+	if !ok || maskTensor.typ != tensorU8 || len(maskTensor.shape) != 3 ||
+		maskTensor.shape[0] != 1 || maskTensor.shape[1] != 4 || maskTensor.shape[2] != 3 {
+		t.Fatalf("mask tensor %+v", got["mask_image"])
+	}
+	if maskTensor.data[0] != 0 || maskTensor.data[3] != 255 {
+		t.Fatalf("mask pixels %v", maskTensor.data)
+	}
+	if got["strength"] != .5 {
+		t.Fatalf("strength %v", got["strength"])
+	}
+	f.mu.Lock()
+	left := len(f.tensors)
+	f.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d input tensors leaked", left)
+	}
+
+	// Input errors are request errors, not backend failures.
+	if _, err := c.Generate(context.Background(), Request{Prompt: "x", Mask: maskPNG}, nil); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("mask without init: %v", err)
+	}
+	if _, err := c.Generate(context.Background(), Request{Prompt: "x", InitImage: []byte("not an image")}, nil); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("invalid init: %v", err)
+	}
+	if _, err := c.Generate(context.Background(), Request{Prompt: "x", InitImage: initPNG, Mask: []byte("not a mask")}, nil); !errors.Is(err, ErrInvalidImage) {
+		t.Fatalf("invalid mask: %v", err)
 	}
 }

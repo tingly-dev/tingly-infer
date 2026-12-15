@@ -176,6 +176,7 @@ func (w *worker) image(ctx context.Context, req *isolate.ImageRequest, send func
 		Width: req.Width, Height: req.Height, Steps: req.Steps,
 		CFG: req.CFG, FlowShift: req.FlowShift,
 		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+		InitImage: req.InitImage, Mask: req.Mask, Strength: req.Strength,
 	}
 	if req.SeedSet {
 		seed := req.Seed
