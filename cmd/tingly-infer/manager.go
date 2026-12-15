@@ -96,6 +96,14 @@ func parseKeepAlive(s string) (time.Duration, error) {
 }
 
 func resolveModels(path string, entries []registration, base infer.CPUOptions, pinned bool) ([]infer.ModelConfig, error) {
+	return resolveModelsWith(path, entries, base, pinned, applyProfile)
+}
+
+// resolveModelsWith resolves paths, lifecycle and placement for every entry.
+// check, when non-nil, validates each instance's effective options against the
+// host devices; operator commands pass nil so a missing library is reported as
+// a warning instead of aborting the whole resolution.
+func resolveModelsWith(path string, entries []registration, base infer.CPUOptions, pinned bool, check func(*infer.CPUOptions, *infer.ModelConfig) error) ([]infer.ModelConfig, error) {
 	var err error
 	var configs []infer.ModelConfig
 	for _, r := range entries {
@@ -202,7 +210,10 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			options = append(options, &o)
 		}
 		for _, o := range options {
-			if err := applyProfile(o, &cfg); err != nil {
+			if check == nil {
+				continue
+			}
+			if err := check(o, &cfg); err != nil {
 				return nil, err
 			}
 		}

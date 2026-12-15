@@ -25,9 +25,31 @@ import (
 func main() {
 	// Isolated instances re-execute this binary as their worker.
 	infer.MaybeRunWorker()
-	if err := run(); err != nil {
-		log.Fatal(err)
+	err := runMain(os.Args[1:])
+	if err == nil {
+		return
 	}
+	// Operator commands already printed their report and summary; keep the
+	// exit code without a duplicate log line.
+	var status exitStatus
+	if errors.As(err, &status) {
+		os.Exit(int(status))
+	}
+	log.Fatal(err)
+}
+
+// runMain dispatches the operator subcommands and otherwise keeps the
+// flag-only serving entry point unchanged.
+func runMain(args []string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "validate":
+			return runValidate(args[1:], os.Stdout)
+		case "pull":
+			return runPull(args[1:], os.Stdout)
+		}
+	}
+	return run()
 }
 
 func run() error {

@@ -271,6 +271,21 @@ func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
 	return runtime.ResolveImageModel(cfg)
 }
 
+// ValidateModel fingerprints a managed model and validates the runtime options
+// NewManager would apply, without opening a native library or backend. Use it
+// to check a deployment before a reload; it returns the descriptor even when
+// only the options are invalid.
+func ValidateModel(cfg ModelConfig) (ModelInfo, error) {
+	spec, err := runtime.ValidateModel(cfg)
+	return spec.Info, err
+}
+
+// ValidateImageModel resolves an image model and validates its admission
+// options without loading stable-diffusion.cpp.
+func ValidateImageModel(cfg ModelConfig) (ImageSpec, error) {
+	return runtime.ValidateImageModel(cfg)
+}
+
 // OpenPinnedDirectory applies the built-in digest check on every reload.
 func OpenPinnedDirectory(path string, opts CPUOptions) (*Directory, error) {
 	return runtime.OpenPinnedDirectory(path, opts)
