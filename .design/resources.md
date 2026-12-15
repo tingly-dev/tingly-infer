@@ -137,3 +137,19 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 ## 行切分
 
 llama.cpp 提供 SplitModeRow，把矩阵按行分到多张卡。placement.splitMode、-gpu-split-mode 和 CPUOptions.GPUSplitMode 可以选择 layer 或 row，比例数组含义不变。单卡显式指定 row 会被拒绝，自动选卡只选中一张卡时忽略 row。Infer 只传递 llama.cpp 已有的模式，不自行实现张量并行，拓扑感知优化也不在本次范围内。TestLayers 检查参数映射，实卡吞吐和显存分布待测。
+
+## 容量规划
+
+`tingly-infer plan` 在不加载权重和原生库的前提下回答“模型能否在此设备运行、能开多少个完整上下文”。它只读 GGUF 有界头部（[Describe](../internal/model/describe.go)，最多 32 MiB，不计算摘要，也不解析分词器/模板），并复用准入公式，避免命令与实际加载产生两套数字。选项、配置与路径解析沿用 `validate`/`pull` 的公共代码。
+
+估算与准入一致：
+
+- 权重取 GGUF 文件大小；部分卸载按层数比例并保留 20% 余量；mmproj 与 LoRA 文件整份计入。
+- KV 为 `padding(context, 256) × 块数 × (row(K) + row(V))`，row 按 ggml 块大小计算（f16 每 32 元素 64 B、q8_0 34 B、q4_0 18 B），见 [KV 量化](#kv-量化)。
+- 每个上下文在每个设备计 256 MiB 工作区；多卡按层均分权重与 KV，但每卡各计一份工作区。
+- 位置上限为 `(parallel + sessions + prefixSlots) × context ≤ 8192`；合批 LoRA 的每路私有上下文另计。`ValidateCapacity` 同时服务选项解析与 `plan`。
+- 副本共享每张卡的预算；预算不足、请求超过模型窗口或 token 位置超限都报告 infeasible 并以 1 退出。
+
+`--reserve-mib` 指定每卡预算。没有它时，若 `--lib` 或配置文件给出可加载的 llama.cpp 库，则用 `LlamaGPUs` 的可用量并保留 10% 驱动余量；否则预算未知，`--device` 只是信息性名字，输出标注 `theoretical`。`--json` 输出 schema 1，字段固定，不含路径。生图路径（`--image`）按组件文件大小加 `working_set_mib_per_megapixel × 像素` 估算，只读组件大小与头部、不算摘要，分别给出默认尺寸与最大准入尺寸的总量，并按最大请求计算可容纳副本数。配置中的纯嵌入模型按 `kind=embedding` 只报权重。
+
+验证：`TestEstimateCapacityGolden` 固定 Qwen2.5-0.5B 的每 token 字节、槽位与总量，并覆盖 f16/q8_0/q4_0 与多个窗口；`TestEstimateCapacityPartialOffloadAndComponents` 覆盖部分卸载、投影与适配器；`TestFitCapacity` 覆盖位置受限、内存受限、多卡与副本；`TestPlanGoldenText`、`TestPlanGoldenKVTypes` 与 `TestPlanJSONSchemaStable` 固定命令文本和 JSON；`TestPlanImpossibleConfiguration` 要求 8192 窗口 × 4 路被拒绝。真实 Qwen2.5-0.5B 与 SD-Turbo 输出见 [GUIDE](../GUIDE.md#容量规划plan)。

@@ -47,6 +47,8 @@ func runMain(args []string) error {
 			return runValidate(args[1:], os.Stdout)
 		case "pull":
 			return runPull(args[1:], os.Stdout)
+		case "plan":
+			return runPlan(args[1:], os.Stdout)
 		}
 	}
 	return run()

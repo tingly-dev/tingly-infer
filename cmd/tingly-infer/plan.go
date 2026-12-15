@@ -1,0 +1,762 @@
+package main
+
+// plan estimates whether a model fits a device and how many full-window
+// contexts it can hold, without loading weights or a native library. It reuses
+// the admission formulas in internal/runtime (EstimateCapacity, FitCapacity)
+// and the bounded GGUF header reader in internal/model.Describe.
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/model"
+	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
+	"github.com/tingly-dev/tingly-infer/profile"
+)
+
+// planSchema is bumped only when the JSON field set changes incompatibly.
+const planSchema = 1
+
+type planResult struct {
+	Command        string       `json:"command"`
+	Schema         int          `json:"schema"`
+	Kind           string       `json:"kind"`
+	Error          string       `json:"error,omitempty"`
+	Model          planModel    `json:"model"`
+	Request        planRequest  `json:"request"`
+	Assumptions    []string     `json:"assumptions"`
+	Devices        []planDevice `json:"devices"`
+	Summary        planSummary  `json:"summary"`
+	Recommendation string       `json:"recommendation"`
+	Image          *planImage   `json:"image,omitempty"`
+}
+
+type planModel struct {
+	ID             string          `json:"id,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	Architecture   string          `json:"architecture,omitempty"`
+	Quantization   string          `json:"quantization,omitempty"`
+	FileBytes      uint64          `json:"file_bytes,omitempty"`
+	MaxContext     int             `json:"max_context,omitempty"`
+	Blocks         uint64          `json:"blocks,omitempty"`
+	ProjectorBytes uint64          `json:"projector_bytes,omitempty"`
+	AdapterBytes   uint64          `json:"adapter_bytes,omitempty"`
+	Components     []planComponent `json:"components,omitempty"`
+}
+
+type planComponent struct {
+	Role         string `json:"role"`
+	Format       string `json:"format,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	Bytes        int64  `json:"bytes"`
+}
+
+type planRequest struct {
+	Context     int    `json:"context,omitempty"`
+	Contexts    int    `json:"contexts,omitempty"`
+	Parallel    int    `json:"parallel"`
+	Sessions    int    `json:"sessions"`
+	PrefixSlots int    `json:"prefix_slots"`
+	KVType      string `json:"kv_type,omitempty"`
+	GPULayers   int    `json:"gpu_layers"`
+	Replicas    int    `json:"replicas"`
+	Devices     int    `json:"devices"`
+	BudgetMiB   uint64 `json:"budget_mib,omitempty"`
+}
+
+type planDevice struct {
+	Name            string `json:"name"`
+	Theoretical     bool   `json:"theoretical"`
+	WeightsBytes    uint64 `json:"weights_bytes"`
+	ProjectorBytes  uint64 `json:"projector_bytes"`
+	AdapterBytes    uint64 `json:"adapter_bytes"`
+	KVBytesPerToken uint64 `json:"kv_bytes_per_token"`
+	KVBytesPerSlot  uint64 `json:"kv_bytes_per_slot"`
+	KVBytes         uint64 `json:"kv_bytes"`
+	WorkspaceBytes  uint64 `json:"workspace_bytes"`
+	TotalBytes      uint64 `json:"total_bytes"`
+	TotalMiB        uint64 `json:"total_mib"`
+	BudgetMiB       uint64 `json:"budget_mib"`
+	BudgetSource    string `json:"budget_source"`
+	MaxSlots        int    `json:"max_slots"`
+	LimitedBy       string `json:"limited_by,omitempty"`
+}
+
+type planSummary struct {
+	Unit      string `json:"unit"`
+	Requested int    `json:"requested"`
+	Maximum   int    `json:"maximum"`
+	Fits      bool   `json:"fits"`
+	LimitedBy string `json:"limited_by,omitempty"`
+}
+
+type planImage struct {
+	Width                int    `json:"width"`
+	Height               int    `json:"height"`
+	MaxWidth             int    `json:"max_width"`
+	MaxHeight            int    `json:"max_height"`
+	WorkingSetMiBPerMP   int    `json:"working_set_mib_per_megapixel"`
+	WeightsMiB           uint64 `json:"weights_mib"`
+	DefaultWorkingSetMiB uint64 `json:"default_working_set_mib"`
+	DefaultTotalMiB      uint64 `json:"default_total_mib"`
+	MaxWorkingSetMiB     uint64 `json:"max_working_set_mib"`
+	MaxTotalMiB          uint64 `json:"max_total_mib"`
+	MaxReplicas          int    `json:"max_replicas"`
+}
+
+// deviceView is one candidate device. FreeMiB is zero when the device was not
+// observed (no llama.cpp library); Theoretical then reports that its name is
+// informational.
+type deviceView struct {
+	Name        string
+	FreeMiB     uint64
+	Theoretical bool
+}
+
+func runPlan(args []string, out io.Writer) error {
+	var opts infer.CPUOptions
+	fs, svc := newOperatorFlags("plan", out, &opts)
+	modelPath := fs.String("model", "", "GGUF checkpoint, or a model ID with -config")
+	configPath := fs.String("config", "", "InferenceService YAML or JSON file")
+	id := fs.String("id", "", "plan only this model ID from -config")
+	image := fs.Bool("image", false, "plan a diffusion model: -model is the diffusion file, or -config image entries")
+	device := fs.String("device", "", "comma-separated device names; informational without a llama.cpp library")
+	gpus := fs.Int("gpus", 0, "identical theoretical devices to plan (default 1; ignored when -device is set)")
+	replicas := fs.Int("replicas", 1, "instances sharing each device budget")
+	reserve := fs.Uint64("reserve-mib", 0, "per-device budget in MiB (default: detected free memory, else unknown)")
+	prefixSlots := fs.Int("prefix-slots", 0, "independent automatic KV prefix slots (0..8)")
+	asJSON := fs.Bool("json", false, "emit a stable machine-readable report")
+	fs.Usage = func() {
+		fmt.Fprintln(out, "usage: tingly-infer plan (-model FILE | -config FILE) [options]")
+		fmt.Fprintln(out, "Estimates weights, KV and workspace per device without loading weights.")
+		fmt.Fprintln(out, "Common options: -context 2048 -parallel 1 -sessions 0 -kv-type f16")
+		fmt.Fprintln(out, "                -device cuda0,cuda1 -gpus 2 -replicas 1 -reserve-mib 8192 -json")
+		fs.PrintDefaults()
+	}
+	if err := parseOperatorFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *configPath == "" && *modelPath == "" {
+		fs.Usage()
+		return errors.New("plan requires -model FILE or -config FILE")
+	}
+	if *configPath != "" && *modelPath != "" && *id == "" {
+		// With a config file, -model names an entry rather than a path.
+		*id = *modelPath
+	}
+	if *replicas < 1 || *replicas > infer.MaxReplicas {
+		return fmt.Errorf("plan: replicas must be 1..%d", infer.MaxReplicas)
+	}
+	if *configPath == "" && *id != "" {
+		return errors.New("plan: -id requires -config")
+	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if explicit["prefix-slots"] {
+		opts.PrefixSlots = *prefixSlots
+	}
+	if *configPath != "" && !explicit["replicas"] {
+		*replicas = 0 // use each entry's replica count
+	}
+	// A device plan assumes every layer is offloaded unless the operator says
+	// otherwise. CPU-sized weights would otherwise understate the footprint.
+	if !explicit["gpu-layers"] && (*device != "" || *gpus > 0 || *reserve > 0) {
+		opts.GPULayers = -1
+	}
+
+	var configs []infer.ModelConfig
+	if *configPath != "" {
+		_, entries, err := readServiceConfig(*configPath, fs)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", *configPath, err)
+		}
+		configs, err = resolveModelsWith(*configPath, entries, opts, svc.pinned, nil)
+		if err != nil {
+			return fmt.Errorf("config %s: %w", *configPath, err)
+		}
+	} else {
+		if *image {
+			m := infer.ImageModel{Diffusion: *modelPath}
+			configs = []infer.ModelConfig{{Image: &m, Options: opts}}
+		} else {
+			configs = []infer.ModelConfig{{Path: *modelPath, Options: opts}}
+		}
+	}
+
+	views, err := discoverPlanDevices(*device, *gpus, planLibrary(svc.lib))
+	if err != nil {
+		return err
+	}
+	// FitCapacity needs one budget per device. Explicit -reserve-mib wins;
+	// otherwise use the smallest detected free amount, and report the budget as
+	// unknown only when no device was observed.
+	effectiveBudget, budgetKnown := planBudget(views, *reserve)
+
+	var results []planResult
+	for i := range configs {
+		cfg := &configs[i]
+		if *id != "" && !planMatches(cfg.ID, i, *id) {
+			continue
+		}
+		if *image && cfg.Image == nil {
+			continue
+		}
+		r := *replicas
+		if r == 0 {
+			r = max(1, len(cfg.Replicas))
+		}
+		var res planResult
+		if cfg.Image != nil {
+			res, err = buildImagePlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown)
+		} else {
+			res, err = buildTextPlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown)
+		}
+		if err != nil {
+			return err
+		}
+		results = append(results, res)
+	}
+	if len(results) == 0 {
+		if *id != "" {
+			return fmt.Errorf("plan: no model matches %q", *id)
+		}
+		return errors.New("plan: the configuration declares no matching model")
+	}
+
+	failed := false
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	for i, res := range results {
+		if *asJSON {
+			if err := enc.Encode(res); err != nil {
+				return err
+			}
+		} else {
+			if i > 0 {
+				fmt.Fprintln(out)
+			}
+			printPlan(out, res)
+		}
+		if !res.Summary.Fits {
+			failed = true
+		}
+	}
+	if failed {
+		return exitStatus(1)
+	}
+	return nil
+}
+
+// planMatches accepts a configured ID, or the "models[i]" label validate uses
+// for an entry without an ID.
+func planMatches(id string, index int, want string) bool {
+	return id == want || id == "" && want == fmt.Sprintf("models[%d]", index)
+}
+
+// planLibrary resolves the service library setting like startup does. "none"
+// disables native discovery; "auto" expands to the platform pack when present.
+func planLibrary(lib string) string {
+	if lib == "none" {
+		return ""
+	}
+	if lib == "auto" {
+		if resolved, err := profile.Library(deviceProfile, lib, false); err == nil {
+			return resolved
+		}
+		return ""
+	}
+	return lib
+}
+
+// discoverPlanDevices returns the devices to report. Names are informational
+// when no llama.cpp library was configured or discovered; the caller still
+// prints estimates, marked theoretical.
+func discoverPlanDevices(names string, gpus int, lib string) ([]deviceView, error) {
+	var detected []infer.LlamaGPU
+	discovered := false
+	if lib != "" && lib != "auto" {
+		list, err := infer.LlamaGPUs(lib)
+		if err != nil {
+			return nil, fmt.Errorf("plan: list devices from %s: %w", lib, err)
+		}
+		detected, discovered = list, true
+	}
+	var views []deviceView
+	if names != "" {
+		seen := map[string]bool{}
+		for _, name := range strings.Split(names, ",") {
+			if name == "" || seen[name] {
+				return nil, fmt.Errorf("plan: empty or duplicate device %q", name)
+			}
+			seen[name] = true
+			view := deviceView{Name: name, Theoretical: true}
+			for _, d := range detected {
+				if d.Name == name {
+					view.Theoretical = false
+					view.FreeMiB = d.FreeBytes >> 20 * 9 / 10 // 10 percent driver margin
+				}
+			}
+			if discovered && view.Theoretical {
+				var available []string
+				for _, d := range detected {
+					available = append(available, fmt.Sprintf("%s [%s]", d.Name, d.Backend))
+				}
+				return nil, fmt.Errorf("plan: no device %q (detected %s)", name, strings.Join(available, ", "))
+			}
+			views = append(views, view)
+		}
+	} else {
+		if gpus <= 0 {
+			gpus = 1
+		}
+		if len(detected) > 0 && gpus > len(detected) {
+			gpus = len(detected)
+		}
+		if len(detected) == 0 {
+			for i := 0; i < gpus; i++ {
+				views = append(views, deviceView{Name: fmt.Sprintf("device%d", i), Theoretical: true})
+			}
+		} else {
+			for _, d := range detected[:gpus] {
+				views = append(views, deviceView{Name: d.Name, FreeMiB: d.FreeBytes >> 20 * 9 / 10})
+			}
+		}
+	}
+	return views, nil
+}
+
+// buildTextPlan applies the shared admission estimator to one instance.
+func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, reserve, effectiveBudget uint64, budgetKnown bool) (planResult, error) {
+	o := cfg.Options
+	if o.Context == 0 {
+		o.Context = model.DefaultContext
+	}
+	if o.Parallel == 0 {
+		o.Parallel = 1
+	}
+	res := planResult{
+		Command: "plan", Schema: planSchema, Kind: "text",
+		Model:   planModel{ID: cfg.ID, Name: filepath.Base(cfg.Path)},
+		Request: planRequest{Context: o.Context, Parallel: o.Parallel, Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(), GPULayers: o.GPULayers, Replicas: replicas, Devices: len(views), BudgetMiB: effectiveBudget},
+	}
+	desc, err := model.Describe(cfg.Path)
+	if err != nil {
+		return res, fmt.Errorf("plan %s: %w", cfg.Path, err)
+	}
+	if desc.Name != "" {
+		res.Model.Name = desc.Name
+	}
+	res.Model.Architecture = desc.Architecture
+	res.Model.Quantization = desc.Quantization
+	res.Model.FileBytes = uint64(desc.FileBytes)
+	res.Model.MaxContext = desc.Context
+	res.Model.Blocks = desc.KV.Blocks
+	if desc.EmbeddingOnly {
+		return buildEmbeddingPlan(res, desc, replicas, views, reserve, effectiveBudget, budgetKnown), nil
+	}
+	var projectorBytes uint64
+	if o.MMProj != "" {
+		info, err := model.ResolveProjector(o.MMProj)
+		if err != nil {
+			return res, fmt.Errorf("plan %s: projector %s: %w", cfg.Path, o.MMProj, err)
+		}
+		projectorBytes = uint64(info.Size)
+	}
+	// The options are already resolved by the config loader; only the limits
+	// that shape the token-position budget are re-checked here.
+	if err := runtimepkg.ValidateCapacity(o.Context, o.Parallel, o.Sessions, o.PrefixSlots, extraContexts(o)); err != nil {
+		return planInfeasible(res, err.Error())
+	}
+	if o.Context > desc.Context {
+		return planInfeasible(res, fmt.Sprintf("context %d exceeds the model window %d", o.Context, desc.Context))
+	}
+	spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}}}
+	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
+	if c.KVBytesPerToken == 0 {
+		return res, fmt.Errorf("plan %s: GGUF header lacks attention geometry; cannot estimate KV", cfg.Path)
+	}
+	res.Request.Contexts = c.Contexts
+	res.Model.ProjectorBytes = c.ProjectorBytes
+	res.Model.AdapterBytes = c.AdapterBytes
+	res.Assumptions = textAssumptions(views)
+	res.Devices = textDevices(c, views, reserve)
+	maximum, limited := runtimepkg.FitCapacity(c, len(views), replicas, effectiveBudget)
+	if budgetKnown && effectiveBudget == 0 {
+		maximum, limited = 0, "memory"
+	}
+	for i := range res.Devices {
+		res.Devices[i].MaxSlots, res.Devices[i].LimitedBy = maximum, limited
+	}
+	res.Summary = planSummary{Unit: "context", Requested: c.Slots, Maximum: maximum, Fits: c.Slots <= maximum, LimitedBy: limited}
+	res.Recommendation = textRecommendation(res, c)
+	return res, nil
+}
+
+func extraContexts(o infer.CPUOptions) int {
+	if o.Batch && len(o.Adapters) > 0 {
+		return o.Parallel
+	}
+	return 0
+}
+
+// buildEmbeddingPlan reports an encoder-only checkpoint. It has no KV cache,
+// so only its weights are sized; a config that also serves chat models must
+// not fail because of it.
+func buildEmbeddingPlan(res planResult, desc model.Descriptor, replicas int, views []deviceView, reserve, effectiveBudget uint64, budgetKnown bool) planResult {
+	res.Kind = "embedding"
+	res.Request.Contexts = 0
+	res.Assumptions = []string{
+		"encoder-only model: weights only, no KV cache or per-context workspace",
+		"weights = GGUF file size",
+	}
+	theoretical := false
+	for _, v := range views {
+		theoretical = theoretical || v.Theoretical
+	}
+	if theoretical {
+		res.Assumptions = append(res.Assumptions, "estimates are theoretical: no native library or device was queried")
+	}
+	perDevice := ceilDiv(uint64(desc.FileBytes), uint64(len(views)))
+	for _, v := range views {
+		budget := reserve
+		if budget == 0 {
+			budget = v.FreeMiB
+		}
+		res.Devices = append(res.Devices, planDevice{
+			Name: v.Name, Theoretical: v.Theoretical, WeightsBytes: perDevice,
+			TotalBytes: perDevice, TotalMiB: mibBytes(perDevice),
+			BudgetMiB: budget, BudgetSource: budgetSource(reserve, v),
+		})
+	}
+	maxReplicas := -1
+	if budgetKnown {
+		maxReplicas = min(len(views)*int(effectiveBudget/max(mibBytes(perDevice), 1)), infer.MaxReplicas)
+	}
+	res.Summary = planSummary{Unit: "replica", Requested: replicas, Maximum: maxReplicas, Fits: maxReplicas < 0 || replicas <= maxReplicas, LimitedBy: "memory"}
+	switch {
+	case maxReplicas < 0:
+		res.Recommendation = fmt.Sprintf("budget unknown: each replica needs %d MiB of weights", mibBytes(perDevice))
+	case replicas <= maxReplicas:
+		res.Recommendation = fmt.Sprintf("fits %d %s; no KV cache to size", replicas, plural("replica", replicas))
+	default:
+		res.Recommendation = fmt.Sprintf("does not fit: %d %s fit the budget", maxReplicas, plural("replica", maxReplicas))
+	}
+	return res
+}
+
+func planInfeasible(res planResult, reason string) (planResult, error) {
+	res.Error = reason
+	res.Assumptions = []string{}
+	res.Devices = []planDevice{}
+	res.Summary = planSummary{Unit: "context", Requested: res.Request.Parallel + res.Request.Sessions + res.Request.PrefixSlots, Fits: false}
+	res.Recommendation = "infeasible: " + reason
+	return res, nil
+}
+
+func textAssumptions(views []deviceView) []string {
+	assumptions := []string{
+		"weights = GGUF file size; partial offload approximates layers with 20% slack",
+		"projector and LoRA adapter files are charged whole",
+		"KV = padded context (multiples of 256) x blocks x (row(K) + row(V)) using ggml block sizes: f16 64 B, q8_0 34 B, q4_0 18 B per 32 elements",
+		"workspace = 256 MiB per allocated context per device",
+		"device budget is admission arithmetic; driver overhead, CUDA contexts and temporary ggml buffers are not included",
+		"weights and KV are split evenly across devices; every device charges a full workspace per context",
+	}
+	theoretical := false
+	for _, v := range views {
+		theoretical = theoretical || v.Theoretical
+	}
+	if theoretical {
+		assumptions = append(assumptions, "estimates are theoretical: no native library or device was queried")
+	}
+	return assumptions
+}
+
+func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, reserve uint64) []planDevice {
+	n := uint64(len(views))
+	out := make([]planDevice, 0, len(views))
+	for _, v := range views {
+		deviceBudget := reserve
+		if deviceBudget == 0 {
+			deviceBudget = v.FreeMiB
+		}
+		totalBytes := ceilDiv(c.ResidentWeightBytes, n) + ceilDiv(c.KVBytesPerSlot, n)*uint64(c.Contexts) + c.WorkspaceBytes
+		out = append(out, planDevice{
+			Name:            v.Name,
+			Theoretical:     v.Theoretical,
+			WeightsBytes:    ceilDiv(c.WeightBytes, n),
+			ProjectorBytes:  ceilDiv(c.ProjectorBytes, n),
+			AdapterBytes:    ceilDiv(c.AdapterBytes, n),
+			KVBytesPerToken: ceilDiv(c.KVBytesPerToken, n),
+			KVBytesPerSlot:  ceilDiv(c.KVBytesPerSlot, n),
+			KVBytes:         ceilDiv(c.KVBytesPerSlot, n) * uint64(c.Contexts),
+			WorkspaceBytes:  c.WorkspaceBytes,
+			TotalBytes:      totalBytes,
+			TotalMiB:        ceilDiv(c.WeightsMiB, n) + ceilDiv(c.KVMiBPerSlot, n)*uint64(c.Contexts) + runtimepkg.WorkspaceMiB*uint64(c.Contexts),
+			BudgetMiB:       deviceBudget,
+			BudgetSource:    budgetSource(reserve, v),
+		})
+	}
+	return out
+}
+
+func budgetSource(reserve uint64, v deviceView) string {
+	switch {
+	case reserve > 0:
+		return "reserve-mib"
+	case !v.Theoretical:
+		return "device free"
+	default:
+		return "unknown"
+	}
+}
+
+// planBudget returns the per-device budget used for fitting and whether it is
+// actually known. A detected device that reports zero free memory is a known
+// zero; only an unobserved (theoretical) device leaves the budget unknown.
+func planBudget(views []deviceView, reserve uint64) (uint64, bool) {
+	if reserve > 0 {
+		return reserve, true
+	}
+	var lowest uint64
+	observed := false
+	for _, v := range views {
+		if v.Theoretical {
+			continue
+		}
+		if !observed || v.FreeMiB < lowest {
+			lowest = v.FreeMiB
+		}
+		observed = true
+	}
+	return lowest, observed
+}
+
+func textRecommendation(res planResult, c runtimepkg.CapacityEstimate) string {
+	if !res.Summary.Fits {
+		return fmt.Sprintf("does not fit as requested: %d of %d contexts fit each replica; lower -parallel/-sessions/-prefix-slots to %d", res.Summary.Maximum, res.Summary.Requested, res.Summary.Maximum)
+	}
+	limit := ""
+	if res.Summary.Maximum > res.Summary.Requested {
+		limit = fmt.Sprintf("; headroom for %d", res.Summary.Maximum-res.Summary.Requested)
+	}
+	perContext := float64(c.TotalMiB)
+	if len(res.Devices) > 0 && c.Contexts > 0 {
+		perContext = float64(res.Devices[0].TotalMiB) / float64(c.Contexts)
+	}
+	return fmt.Sprintf("fits %d %s per replica%s (%s, %.1f MiB per context)", c.Slots, plural("context", c.Slots), limit, res.Summary.LimitedBy, perContext)
+}
+
+// buildImagePlan estimates a diffusion model from its component files. sd.cpp
+// admits one generation at a time per replica, so the report counts replicas
+// rather than KV contexts.
+func buildImagePlan(cfg *infer.ModelConfig, replicas int, views []deviceView, reserve, effectiveBudget uint64, budgetKnown bool) (planResult, error) {
+	spec, err := runtimepkg.DescribeImageModel(*cfg)
+	if err != nil {
+		return planResult{}, fmt.Errorf("plan image: %w", err)
+	}
+	res := planResult{
+		Command: "plan", Schema: planSchema, Kind: "image",
+		Model:   planModel{ID: spec.ID, Architecture: "image"},
+		Request: planRequest{Replicas: replicas, Devices: len(views), BudgetMiB: effectiveBudget},
+	}
+	var weightsMiB, componentBytes uint64
+	for _, f := range spec.Files {
+		res.Model.Components = append(res.Model.Components, planComponent{Role: f.Role, Format: f.Format, Architecture: f.Architecture, Bytes: f.Size})
+		componentBytes += uint64(f.Size)
+		weightsMiB += mibBytes(uint64(f.Size))
+	}
+	defaultTotal := spec.EstimateMiB(spec.Defaults.Width, spec.Defaults.Height)
+	maxTotal := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
+	res.Model.FileBytes = componentBytes
+	res.Image = &planImage{
+		Width: spec.Defaults.Width, Height: spec.Defaults.Height,
+		MaxWidth: spec.Defaults.MaxWidth, MaxHeight: spec.Defaults.MaxHeight,
+		WorkingSetMiBPerMP:   spec.Defaults.WorkingSetMiBPerMP,
+		WeightsMiB:           weightsMiB,
+		DefaultWorkingSetMiB: defaultTotal - min(weightsMiB, defaultTotal),
+		DefaultTotalMiB:      defaultTotal,
+		MaxWorkingSetMiB:     maxTotal - min(weightsMiB, maxTotal),
+		MaxTotalMiB:          maxTotal,
+		MaxReplicas:          -1,
+	}
+	res.Devices = imageDevices(views, reserve, maxTotal)
+	res.Assumptions = []string{
+		"weights = sum of component file sizes, each rounded up to MiB",
+		"working set = working_set_mib_per_megapixel x width x height / 1,000,000",
+		"admission reserves the largest request (max width x max height), not the default size",
+		"sd.cpp serves one generation at a time per replica; components are not split across devices",
+	}
+	if budgetKnown {
+		perDevice := effectiveBudget / max(maxTotal, 1)
+		res.Image.MaxReplicas = len(views) * int(perDevice)
+	}
+	maximum := res.Image.MaxReplicas
+	fits := maximum < 0 || replicas <= maximum
+	res.Summary = planSummary{Unit: "replica", Requested: replicas, Maximum: maximum, Fits: fits, LimitedBy: "memory"}
+	switch {
+	case maximum < 0:
+		res.Recommendation = fmt.Sprintf("budget unknown: one replica reserves %d MiB; set -reserve-mib to check replicas", maxTotal)
+	case fits:
+		res.Recommendation = fmt.Sprintf("fits %d %s; one replica reserves %d MiB", replicas, plural("replica", replicas), maxTotal)
+	default:
+		res.Recommendation = fmt.Sprintf("does not fit: %d %s fit a %d MiB budget; lower -replicas or raise -reserve-mib", maximum, plural("replica", maximum), maxTotal)
+	}
+	return res, nil
+}
+
+func imageDevices(views []deviceView, reserve uint64, totalMiB uint64) []planDevice {
+	out := make([]planDevice, 0, len(views))
+	for _, v := range views {
+		deviceBudget := reserve
+		if deviceBudget == 0 {
+			deviceBudget = v.FreeMiB
+		}
+		out = append(out, planDevice{Name: v.Name, Theoretical: v.Theoretical, TotalBytes: totalMiB << 20, TotalMiB: totalMiB, BudgetMiB: deviceBudget, BudgetSource: budgetSource(reserve, v)})
+	}
+	return out
+}
+
+func printPlan(out io.Writer, res planResult) {
+	fmt.Fprintf(out, "plan: %s model %s\n", res.Kind, displayPlanModel(res.Model))
+	if res.Error != "" {
+		fmt.Fprintf(out, "  request context=%d parallel=%d sessions=%d prefix-slots=%d kv=%s replicas=%d devices=%d\n",
+			res.Request.Context, res.Request.Parallel, res.Request.Sessions, res.Request.PrefixSlots, res.Request.KVType, res.Request.Replicas, res.Request.Devices)
+		fmt.Fprintf(out, "plan: infeasible: %s\n", res.Error)
+		return
+	}
+	switch res.Kind {
+	case "image":
+		printImagePlan(out, res)
+	case "embedding":
+		printEmbeddingPlan(out, res)
+	default:
+		printTextPlan(out, res)
+	}
+	fmt.Fprintln(out, "assumptions:")
+	for _, a := range res.Assumptions {
+		fmt.Fprintf(out, "  - %s\n", a)
+	}
+	maximum := fmt.Sprint(res.Summary.Maximum)
+	if res.Summary.Maximum < 0 {
+		fmt.Fprintf(out, "summary: %d %s requested; fit unknown\n", res.Summary.Requested, plural(res.Summary.Unit, res.Summary.Requested))
+	} else {
+		fmt.Fprintf(out, "summary: %d %s requested, %s fit; %s\n", res.Summary.Requested, plural(res.Summary.Unit, res.Summary.Requested), maximum, res.Summary.LimitedBy)
+	}
+	fmt.Fprintf(out, "recommendation: %s\n", res.Recommendation)
+}
+
+func plural(unit string, n int) string {
+	if n == 1 {
+		return unit
+	}
+	return unit + "s"
+}
+
+func printEmbeddingPlan(out io.Writer, res planResult) {
+	fmt.Fprintf(out, "  architecture %s, quantization %s, weights %s (%d B)\n", res.Model.Architecture, res.Model.Quantization, humanMiB(res.Model.FileBytes), res.Model.FileBytes)
+	fmt.Fprintf(out, "  request replicas=%d devices=%d; encoder-only, no KV cache\n", res.Request.Replicas, res.Request.Devices)
+	for _, d := range res.Devices {
+		budget := "unknown"
+		if d.BudgetSource != "unknown" {
+			budget = fmt.Sprintf("%d MiB, %s", d.BudgetMiB, d.BudgetSource)
+		}
+		state := "observed"
+		if d.Theoretical {
+			state = "theoretical"
+		}
+		fmt.Fprintf(out, "device %s (%s, budget %s): weights %d B (%d MiB)\n", d.Name, state, budget, d.WeightsBytes, d.TotalMiB)
+	}
+}
+
+func printTextPlan(out io.Writer, res planResult) {
+	fmt.Fprintf(out, "  architecture %s, quantization %s, weights %s (%d B)\n", res.Model.Architecture, res.Model.Quantization, humanMiB(res.Model.FileBytes), res.Model.FileBytes)
+	fmt.Fprintf(out, "  request context=%d parallel=%d sessions=%d prefix-slots=%d kv=%s gpu-layers=%d replicas=%d devices=%d\n",
+		res.Request.Context, res.Request.Parallel, res.Request.Sessions, res.Request.PrefixSlots, res.Request.KVType, res.Request.GPULayers, res.Request.Replicas, res.Request.Devices)
+	for _, d := range res.Devices {
+		budget := "unknown"
+		if d.BudgetSource != "unknown" {
+			budget = fmt.Sprintf("%d MiB, %s", d.BudgetMiB, d.BudgetSource)
+		}
+		state := "observed"
+		if d.Theoretical {
+			state = "theoretical"
+		}
+		fmt.Fprintf(out, "device %s (%s, budget %s):\n", d.Name, state, budget)
+		fmt.Fprintf(out, "  weights %d B | projector %d B | adapters %d B\n", d.WeightsBytes, d.ProjectorBytes, d.AdapterBytes)
+		fmt.Fprintf(out, "  KV %d B/token, %d B/slot x %d %s = %d B\n", d.KVBytesPerToken, d.KVBytesPerSlot, res.Request.Contexts, plural("context", res.Request.Contexts), d.KVBytes)
+		fmt.Fprintf(out, "  workspace %s | total %d MiB\n", humanMiB(d.WorkspaceBytes), d.TotalMiB)
+		fmt.Fprintf(out, "  max contexts %d", d.MaxSlots)
+		if d.LimitedBy != "" {
+			fmt.Fprintf(out, " (limited by %s)", d.LimitedBy)
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+func printImagePlan(out io.Writer, res planResult) {
+	for _, c := range res.Model.Components {
+		arch := ""
+		if c.Architecture != "" {
+			arch = ", " + c.Architecture
+		}
+		fmt.Fprintf(out, "  component %-10s %s (%s%s)\n", c.Role, humanMiB(uint64(c.Bytes)), c.Format, arch)
+	}
+	if res.Image == nil {
+		return
+	}
+	img := res.Image
+	fmt.Fprintf(out, "  default %dx%d (max %dx%d), working set %d MiB/megapixel\n", img.Width, img.Height, img.MaxWidth, img.MaxHeight, img.WorkingSetMiBPerMP)
+	fmt.Fprintf(out, "  weights %d MiB + default working set %d MiB = %d MiB\n", img.WeightsMiB, img.DefaultWorkingSetMiB, img.DefaultTotalMiB)
+	fmt.Fprintf(out, "  admission reserves the largest request: %d MiB + %d MiB = %d MiB\n", img.WeightsMiB, img.MaxWorkingSetMiB, img.MaxTotalMiB)
+	for _, d := range res.Devices {
+		budget := "unknown"
+		if d.BudgetSource != "unknown" {
+			budget = fmt.Sprintf("%d MiB, %s", d.BudgetMiB, d.BudgetSource)
+		}
+		state := "observed"
+		if d.Theoretical {
+			state = "theoretical"
+		}
+		fmt.Fprintf(out, "device %s (%s, budget %s): one replica reserves %d MiB\n", d.Name, state, budget, d.TotalMiB)
+	}
+	if img.MaxReplicas >= 0 {
+		fmt.Fprintf(out, "  max replicas %d\n", img.MaxReplicas)
+	}
+}
+
+func displayPlanModel(m planModel) string {
+	name := m.Name
+	if name == "" {
+		name = m.ID
+	}
+	if name == "" {
+		name = "model"
+	}
+	if m.ID != "" && m.ID != name {
+		return fmt.Sprintf("%s (%s)", name, m.ID)
+	}
+	return name
+}
+
+func humanMiB(bytes uint64) string {
+	return fmt.Sprintf("%.1f MiB", float64(bytes)/float64(1<<20))
+}
+
+func mibBytes(bytes uint64) uint64 { return (bytes + 1<<20 - 1) >> 20 }
+
+func ceilDiv(n, d uint64) uint64 {
+	if d == 0 {
+		return 0
+	}
+	return (n + d - 1) / d
+}

@@ -16,10 +16,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
-// workspaceMiB is the per-sequence compute allowance shared with the Metal
-// planner. It is an initial guess to be calibrated with measured placements.
-const workspaceMiB = 256
-
 // DevicePlacement compares the admission estimate with GGML free memory
 // observed around loading. Measured is FreeBefore-FreeAfter and only covers
 // weights and contexts created during load, not KV created on demand.
@@ -54,20 +50,9 @@ func (d demand) share(ratio float64) uint64 {
 func (d demand) total() uint64 { return d.weights + d.kv + d.workspace }
 
 func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) demand {
-	weights := mib(fileBytes)
-	if o.GPULayers > 0 && spec.KV.Blocks > 0 && uint64(o.GPULayers) < spec.KV.Blocks {
-		// Partial offload: approximate repeating layers with 20 percent slack.
-		weights = min(weights, (weights*6*uint64(o.GPULayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
-	}
-	sequences := uint64(o.Parallel + o.Sessions + o.PrefixSlots)
-	if sequences == 0 {
-		sequences = 1
-	}
-	kv := mib(uint64((o.Context+255)&^255)*spec.KV.BytesPerToken(o.KVType)) * sequences
-	return demand{weights: weights, kv: kv, workspace: workspaceMiB * sequences}
+	c := EstimateCapacity(fileBytes, spec, o)
+	return demand{weights: c.WeightsMiB, kv: c.KVMiB, workspace: c.WorkspaceMiB}
 }
-
-func mib(bytes uint64) uint64 { return (bytes + 1<<20 - 1) >> 20 }
 
 // ErrNoPlacement reports that no allowed device group can hold an automatic
 // placement. It wraps ErrBusy so that the Manager may evict an idle GPU model.
