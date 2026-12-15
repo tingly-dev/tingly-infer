@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
@@ -33,8 +34,9 @@ type Isolation struct {
 	// The tingly-infer binary does.
 	Command []string `json:"command,omitempty"`
 	// HangTimeout kills a worker that answers no ping, or leaves a request
-	// without progress (a prefill chunk or a token), for this long. Zero
-	// selects 2m. It must exceed the slowest single native step.
+	// without progress (a prefill chunk, a token or an image step), for this
+	// long. Zero selects 2m, or 10m for image workers. It must exceed the
+	// slowest single native step.
 	HangTimeout time.Duration `json:"hang_timeout,omitempty"`
 	// LoadTimeout bounds each worker start including weight loading. Zero
 	// selects 10m.
@@ -136,8 +138,11 @@ func (r *remote) fill(s *Status) {
 	s.PrefixCache, s.KVOffload, s.BatchStats = c.PrefixCache, c.KVOffload, c.BatchStats
 	s.SessionLimit, s.Sessions, s.IdleTTL = c.SessionLimit, c.Sessions, c.IdleTTL
 	// An image worker owns the sd.cpp context, the eager-load probe included.
+	// Copy the snapshot: status readers replace Stats and Probe on their own
+	// copy, and the cached child status is shared by every reader.
 	if c.Image != nil {
-		s.Image = c.Image
+		img := *c.Image
+		s.Image = &img
 	}
 }
 
@@ -415,12 +420,16 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	var reservation *memory.Reservation
 	if o.VRAM != nil && device != "" {
 		// The host cannot see the worker's allocations, so charge the whole
-		// estimate once and release it at unload.
+		// estimate once and release it at unload. The child gets the same
+		// figure as max_vram, as the in-process path does.
 		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
 			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
 		}})
 		if err != nil {
 			return nil, err
+		}
+		if spec.MaxVRAM == "" {
+			spec.MaxVRAM = fmt.Sprintf("%dM", estimated)
 		}
 	}
 	release := func() {
@@ -554,6 +563,17 @@ var wireSentinels = []struct {
 }
 
 func errorCode(err error) string {
+	// sd.cpp reports request-class failures as statuses, not sentinels. Map
+	// them so an isolated image request keeps the in-process HTTP status.
+	var se *sdcpp.Error
+	if errors.As(err, &se) {
+		switch se.Status {
+		case sdcpp.StatusInvalidArgument, sdcpp.StatusUnknownKey, sdcpp.StatusTypeMismatch, sdcpp.StatusOutOfRange:
+			return "policy"
+		case sdcpp.StatusUnsupported:
+			return "unsupported"
+		}
+	}
 	for _, s := range wireSentinels {
 		if errors.Is(err, s.err) {
 			return s.code

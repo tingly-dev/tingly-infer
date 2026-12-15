@@ -364,6 +364,24 @@ func imageOptions(o CPUOptions) (CPUOptions, error) {
 	return o, nil
 }
 
+// imageReplica applies one replica's placement to an image instance.
+// GPULayers is a llama.cpp concept: a synthesized zero (the JSON catalog
+// always writes it) must not clear the device or the shared VRAM budget that
+// image loading uses.
+func imageReplica(base CPUOptions, r Replica) CPUOptions {
+	o := base
+	if r.GPUDevice != "" {
+		o.GPUDevice, o.GPUSplit = r.GPUDevice, ""
+	}
+	if r.GPUSplit != "" {
+		o.GPUSplit = r.GPUSplit
+	}
+	if r.GPUSplitMode != "" {
+		o.GPUSplitMode = r.GPUSplitMode
+	}
+	return o
+}
+
 // imageBackend owns one sd.cpp context. generate and close are fields so that
 // tests can substitute a fake engine without loading the native library. When
 // the instance is isolated, remoteGenerate replaces generate: the sd.cpp

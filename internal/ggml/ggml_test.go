@@ -63,17 +63,21 @@ func TestGuardRejectsUnverifiable(t *testing.T) {
 	}
 }
 
-// A failed load is not recorded, so a later engine is not refused because of
-// it.
-func TestGuardFailedLoadNotRecorded(t *testing.T) {
+// A failed load may already have mapped the engine, so it still taints the
+// process: another engine is refused, but the same directory may retry.
+func TestGuardFailedLoadTaints(t *testing.T) {
 	Reset()
 	defer Reset()
 	boom := errors.New("boom")
-	if err := Guard("llama", writeBuild(t, "llama ggml"), func() error { return boom }); !errors.Is(err, boom) {
+	llama := writeBuild(t, "llama ggml")
+	if err := Guard("llama", llama, func() error { return boom }); !errors.Is(err, boom) {
 		t.Fatal(err)
 	}
-	if err := Guard("sdcpp", writeBuild(t, "sdcpp ggml"), ok); err != nil {
-		t.Fatal(err)
+	if err := Guard("sdcpp", writeBuild(t, "sdcpp ggml"), ok); err == nil {
+		t.Fatal("unmapped build did not taint the process")
+	}
+	if err := Guard("llama", llama, ok); err != nil {
+		t.Fatalf("same engine could not retry: %v", err)
 	}
 }
 

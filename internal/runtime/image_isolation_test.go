@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
 
 // fakeWorkerImageModel is the image counterpart of fakeWorkerModel. It is an
@@ -72,13 +73,18 @@ func isolatedImageOptions(hang time.Duration) CPUOptions {
 
 func openFakeIsolatedImage(t *testing.T, hang time.Duration) *endpoint {
 	t.Helper()
+	return openFakeIsolatedImageWith(t, isolatedImageOptions(hang))
+}
+
+func openFakeIsolatedImageWith(t *testing.T, o CPUOptions) *endpoint {
+	t.Helper()
 	t.Setenv(fakeWorkerEnv, "1")
 	img := writeImageComponents(t, "isolated-")
 	spec, err := ResolveImageModel(ModelConfig{Image: &img})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep, err := loadImageModel(spec, isolatedImageOptions(hang))
+	ep, err := loadImageModel(spec, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,6 +251,54 @@ func TestIsolatedImageProbeFailure(t *testing.T) {
 
 // A spec whose component changed after registration is refused by the worker
 // instead of loading a different model.
+// An isolated image instance charges the shared ledger once and hands the
+// same figure to the child as max_vram.
+func TestIsolatedImageVRAMBudget(t *testing.T) {
+	budget, err := memory.NewVRAMBudget(8192, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := isolatedImageOptions(time.Minute)
+	o.GPUDevice, o.VRAM = "CUDA0", budget
+	ep := openFakeIsolatedImageWith(t, o)
+	if used := budget.Remaining("CUDA0"); used >= 8192 {
+		t.Fatalf("no reservation: %d", used)
+	}
+	if _, err := ep.runImage(t.Context(), ImageRequest{Prompt: "cat"}); err != nil {
+		t.Fatal(err)
+	}
+	st := ep.status()
+	if st.Image == nil || st.Image.MaxVRAM == "" || st.Image.EstimatedMiB == 0 {
+		t.Fatalf("child did not receive max_vram: %+v", st.Image)
+	}
+	if err := ep.close(); err != nil {
+		t.Fatal(err)
+	}
+	if left := budget.Remaining("CUDA0"); left != 8192 {
+		t.Fatalf("reservation leaked: %d", left)
+	}
+}
+
+// sd.cpp request errors keep their class across the wire so HTTP answers 400,
+// not a backend failure.
+func TestErrorCodeImageStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status sdcpp.Status
+		code   string
+	}{
+		{sdcpp.StatusInvalidArgument, "policy"},
+		{sdcpp.StatusUnknownKey, "policy"},
+		{sdcpp.StatusTypeMismatch, "policy"},
+		{sdcpp.StatusOutOfRange, "policy"},
+		{sdcpp.StatusUnsupported, "unsupported"},
+		{sdcpp.StatusLoadFailed, ""},
+	} {
+		if got := errorCode(fmt.Errorf("wrap: %w", &sdcpp.Error{Status: tc.status})); got != tc.code {
+			t.Errorf("%v: %q, want %q", tc.status, got, tc.code)
+		}
+	}
+}
+
 func TestVerifyImageSpec(t *testing.T) {
 	img := writeImageComponents(t, "verify-")
 	spec, err := ResolveImageModel(ModelConfig{Image: &img})

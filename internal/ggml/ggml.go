@@ -74,8 +74,10 @@ var (
 // returns a clear error instead of letting the linker share one build under
 // another's expected ABI. load is serialized with other native engine loads.
 //
-// A build stays recorded once its load succeeded: engines cannot be unloaded
-// from a process, and the recorded library file is what the linker kept.
+// The build is recorded even when load fails: a load can map the library and
+// then reject it (a missing symbol, a failed Init), and the mapping still
+// satisfies later libraries by SONAME. Refusing the next engine is the safe
+// side. The same engine directory may retry.
 func Guard(engine, dir string, load func() error) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -94,11 +96,8 @@ func Guard(engine, dir string, load func() error) error {
 			"run the image model in a worker (isolation: worker) or install matching builds",
 			prev.describe(), next.describe())
 	}
-	if err := load(); err != nil {
-		return err
-	}
 	loaded = append(loaded, next)
-	return nil
+	return load()
 }
 
 // Reset clears the registry. Tests use it; a process never unloads an engine.

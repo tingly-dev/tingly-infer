@@ -353,7 +353,7 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 	}
 	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec, affinity: map[string]int{}}
 	for i, r := range replicas {
-		opts, err := imageOptions(r.apply(base))
+		opts, err := imageOptions(imageReplica(base, r))
 		if err != nil {
 			return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
 		}
@@ -880,12 +880,17 @@ func (m *Manager) start(e *managed, f *flight) {
 		// A warm-up that waits for room is not a failing replica.
 		if e != m.warming || !errors.Is(err, ErrBusy) {
 			e.status.Failures++
-		}
-		e.status.LoadError = err.Error()
-		var pe *imageProbeError
-		if errors.As(err, &pe) {
-			probe := pe.probe
-			e.status.Probe = &probe
+			e.status.LoadError = err.Error()
+			// An image model records every failed cold start, with the
+			// structured probe result when the load carried one.
+			if e.svc.image != nil {
+				probe := ImageProbe{State: "failed", At: time.Now(), Error: err.Error()}
+				var pe *imageProbeError
+				if errors.As(err, &pe) {
+					probe = pe.probe
+				}
+				e.status.Probe = &probe
+			}
 		}
 	} else {
 		ep.observations = e.obs

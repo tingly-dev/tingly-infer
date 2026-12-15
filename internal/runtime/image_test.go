@@ -16,6 +16,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
 
 // fakeImage is a stand-in for one sd.cpp context. It records requests and
@@ -498,6 +499,54 @@ func TestImageIsolationValidation(t *testing.T) {
 	cfg.Options.Isolation = &Isolation{}
 	if _, err := m.services([]ModelConfig{cfg}); err != nil {
 		t.Fatalf("isolation rejected: %v", err)
+	}
+}
+
+// A synthesized zero GPU layer count (the JSON catalog always writes it) must
+// not clear an image replica's device or shared VRAM budget.
+func TestImageReplicaKeepsBudget(t *testing.T) {
+	budget, err := memory.NewVRAMBudget(4096, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := CPUOptions{GPUDevice: "CUDA0", VRAM: budget}
+	zero := 0
+	o, err := imageOptions(imageReplica(base, Replica{GPULayers: &zero}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.VRAM != budget || o.GPUDevice != "CUDA0" || o.GPUSplit != "" {
+		t.Fatalf("budget cleared: %+v", o)
+	}
+	o, err = imageOptions(imageReplica(base, Replica{GPUDevice: "CUDA1", GPUSplit: "2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.GPUDevice != "CUDA1" || o.GPUSplit != "2" || o.VRAM != budget {
+		t.Fatalf("placement override: %+v", o)
+	}
+}
+
+// A non-probe load failure still reports a failed probe, so /healthz never
+// shows an ok probe next to a load error.
+func TestManagerImageLoadFailureStatus(t *testing.T) {
+	cfg := imageConfig(t, "img", 0, 1)
+	m, err := newManager([]ModelConfig{cfg}, 0, &Manager{
+		resolveImage: ResolveImageModel,
+		openImage: func(ImageSpec, CPUOptions) (*endpoint, error) {
+			return nil, errors.New("reservation refused")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "x"}); err == nil {
+		t.Fatal("load failure accepted")
+	}
+	s := m.Status()["img"]
+	if s.Probe == nil || s.Probe.State != "failed" || !strings.Contains(s.LoadError, "reservation refused") {
+		t.Fatalf("status %+v", s)
 	}
 }
 

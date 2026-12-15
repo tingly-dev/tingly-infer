@@ -420,7 +420,7 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 
 ## 未验证与风险
 
-- 显存表是估算值，需要第三阶段实测。本机 256×256 SD-Turbo 的估算比 RSS 增长高约 5%（2198 对 2097–2098 MiB）。
+- 显存表是估算值，需要第三阶段实测。本机 256×256 SD-Turbo 的估算比 RSS 增长高约 4%–5%（2198 对约 2097–2110 MiB）。
 - 显存使用 mmap，页面在首次生成时才大量驻留，因此 `MeasuredMiB` 是加载后观察到的最大的 RSS 增长，而不是加载完成瞬间的值。
 - 生图实例默认仍是进程内。同一进程同时加载 llama.cpp 与 sd.cpp 会被 ggml 构建检查拒绝（错误提示改用 `isolation: worker`），但仅部署生图或仅部署文本的进程不受影响。是否把默认改为隔离留给后续配置决策。真实测试同理：同一测试进程同时设置 `YZMA_LIB` 与 `TINGLY_SD_LIB` 时，进程内用例会撞上该检查；隔离用例不受影响，因为 sd.cpp 在子进程。按引擎分别运行即可。
 - `sd_cancel_generation` 的线程安全性头文件未写明，本机原型的跨 goroutine 调用正常。
