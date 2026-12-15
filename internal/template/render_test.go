@@ -92,3 +92,32 @@ func TestDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxBoundsAmplifiers(t *testing.T) {
+	ok, err := compile(`{% for i in range(2) %}{{ messages[0].content | replace('a', 'b') | trim }}{% endfor %}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := ok.render([]Message{{"user", "aa"}}); err != nil || out != "bbbb" {
+		t.Fatal(out, err)
+	}
+	for _, src := range []string{
+		`{% set a = messages[0].content * 24444440000 %}{{ a }}`,
+		`{{ messages[0].content ** 2 }}`,
+		`{{ messages[0].content | center(2000000000) }}`,
+		`{{ messages[0].content.ljust(2000000000) }}`,
+		`{{ lipsum(100000) }}{{ messages }}`,
+		`{% for i in range(1000000) %}{% for j in range(1000000) %}{% endfor %}{% endfor %}{{ messages }}`,
+		`{{ messages[0].content | replace('', messages[0].content) | replace('', messages[0].content) }}`,
+		`{{ messages[0].content.replace('a', messages[0].content * 1) }}`,
+		`{{ messages | tojson(indent=1000000000) }}`,
+	} {
+		p, err := compile(src, "", "")
+		if err != nil {
+			continue
+		}
+		if _, err := p.render([]Message{{"user", strings.Repeat("a", 4096)}}); err == nil {
+			t.Fatal("rendered", src)
+		}
+	}
+}

@@ -10,7 +10,7 @@ import (
 )
 
 // Small v3 metadata fixture for inspection only. Never hand this to a decoder.
-func fixture(t *testing.T, arch, pre, template string, shards, rows uint32) []byte {
+func fixture(t testing.TB, arch, pre, template string, shards, rows uint32) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	write := func(v any) {

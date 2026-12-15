@@ -1,0 +1,60 @@
+# 输入解析模糊测试
+
+Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入的 Jinja 模板、HTTP 请求体与身份头、模型自己生成的文本、运维写的 YAML，以及磁盘上可能被改动的 KV 文件。这些路径都用 Go 原生模糊测试（`func FuzzXxx`）覆盖。
+
+不变量：
+
+- 不 panic、不挂起，错误以 `error` 返回。
+- 内存和时间有上限，缺少上限的地方补上。
+- 篡改过的输入一律失败，并回退到安全路径（拒绝请求、冷启动预填充）。
+
+## 覆盖范围
+
+| 目标 | 位置 | 输入与检查 |
+|---|---|---|
+| `FuzzParseHeader` | [internal/model](../internal/model/fuzz_test.go) | 任意 GGUF 头字节（≤32 MiB）经 `parse` 识别，即 Resolve/Inspect 的同一路径。接受时必须有架构、上下文长度和分词器 |
+| `FuzzSegments` | [internal/template](../internal/template/fuzz_test.go) | 固定模板加恶意消息内容。用户文本不能变成控制段，各段拼接后与真实渲染一致 |
+| `FuzzCompile` | 同上 | 模板源码本身视为半可信输入（GGUF 元数据、覆盖文件），编译和渲染只能返回错误 |
+| `FuzzToolOutput` | [internal/generation](../internal/generation/fuzz_test.go) | 任意模型输出按任意切分经 ReplySplitter 和工具解析增量处理。工具包裹不得泄露到可见文本，只发布已声明、参数为 JSON 对象的调用 |
+| `FuzzConversation`、`FuzzPlanTools` | 同上 | 历史消息顺序与工具调用校验、tools 与 tool_choice 声明 |
+| `FuzzChatCompletions` | [internal/server](../internal/server/fuzz_test.go) | `/v1/chat/completions` 的请求体与三个身份头，分别在有、无 TrustIdentity 时测试。不得出现 5xx。被拒绝的请求不能到达运行时。未受信时身份头必须被拒。`priority` 等未知字段被拒 |
+| `FuzzReadConfig` | [cmd/tingly-infer](../cmd/tingly-infer/fuzz_test.go) | InferenceService YAML 走启动和热重载共用的 `readConfig`、`resolveModels` |
+| `FuzzOffloadFile` | [internal/cache](../internal/cache/fuzz_test.go) | 落盘 KV 文件被整体替换、原地改写、截断、插入或追加后恢复。只有原样文件才能恢复，其余都失败并计入 `restore_failures`，请求冷启动 |
+
+种子语料一部分在测试代码里通过 `f.Add` 添加，另一部分（含发现缺陷时的最小化输入）放在各包的 `testdata/fuzz/FuzzXxx/`。`go test ./...` 只把这些种子当作普通用例运行，耗时不到一秒。
+
+## 发现并修复的问题
+
+1. **恶意模板耗尽内存**：`{%set A=messages[0].content*24444440000%}` 让 gonja 在输出限额生效之前执行 `strings.Repeat`，进程直接 OOM 退出，`recover` 接不住。同类放大手段还有 `center`、`indent`、`wordwrap`、`format`、`batch`/`slice` 的填充参数，`ljust`/`rjust`/`zfill`/`expandtabs` 等字符串方法，`lipsum(n)`，`tojson(indent=n)`，以及不设上限的 `range`（还会泄漏 goroutine）。修复方式是给模板一个私有沙箱，见 [sandbox.go](../internal/template/sandbox.go)：
+   - 词法检查拒绝 `*` 和 `**`。
+   - 过滤器和字符串方法改为白名单。
+   - `replace` 先估算结果大小，超过 `MaxBytes` 就拒绝。
+   - `tojson` 的缩进最多 8。
+   - `range` 换成按次渲染计数的有界实现，每次渲染最多 65536 项，并返回切片。
+   - 只保留 `cycler`、`dict`、`joiner`、`namespace` 四个全局函数。
+
+   回归种子：`internal/template/testdata/fuzz/FuzzCompile/2f480fd373a96e9d`。单元测试 `TestSandboxBoundsAmplifiers` 覆盖上述各种放大写法。
+2. **gonja 词法器死循环**：标签里出现非法 UTF-8（最小化输入 `{%\xdb1.`）时，词法器永远不返回。`compile` 现在先拒绝非 UTF-8 模板。回归种子：`FuzzCompile/af4bc99e56301b72`。
+3. **落盘 KV 读取没有上限**：恢复时 `os.ReadFile` 会读入整个文件，被替换成大文件后能一次占用任意内存。现在只读期望长度加 1 字节，长度不符直接判为校验失败。
+4. **服务配置没有大小上限**：`readConfig` 现在最多读 1 MiB。
+
+## 取舍与剩余风险
+
+- 用 `*` 做字符串重复或数值乘法的模板会被拒绝。常见聊天模板不用乘法，已知格式在编译 Jinja 之前就由 GoInfer 检测接管。确实需要乘法的模型可以改用 llama.cpp 内置模板（`-llama-template`）或 raw 模式。
+- gonja 对表达式立即求值，沙箱无法限制线性增长：`~`/`+` 拼接、在 `namespace` 里循环倍增、对很多条消息嵌套循环。这类模板仍可能占用大量内存或 CPU。模板来自运维选择的文件，严格模式（`-pinned-only`）只接受内置摘要。彻底解决需要给求值器加步数和大小预算，这超出本次范围。
+- GGUF 解析依赖上游 aikit 和 goinfer tokenizer。本次模糊测试没有在其中发现崩溃。
+
+## 运行方法
+
+Go 一次只能对一个包里的一个目标做模糊测试：
+
+```sh
+go test ./internal/model -run '^$' -fuzz '^FuzzParseHeader$' -fuzztime 3m
+go test ./internal/template -run '^$' -fuzz '^FuzzCompile$' -fuzztime 3m
+go test ./internal/generation -run '^$' -fuzz '^FuzzToolOutput$' -fuzztime 3m
+go test ./internal/server -run '^$' -fuzz '^FuzzChatCompletions$' -fuzztime 3m
+go test ./cmd/tingly-infer -run '^$' -fuzz '^FuzzReadConfig$' -fuzztime 3m
+go test ./internal/cache -run '^$' -fuzz '^FuzzOffloadFile$' -fuzztime 3m
+```
+
+发现失败时，Go 会把输入写入该包的 `testdata/fuzz/FuzzXxx/`。修复后把这个文件一并提交，作为回归种子。生成的语料缓存保存在 `GOCACHE/fuzz`，不提交。
