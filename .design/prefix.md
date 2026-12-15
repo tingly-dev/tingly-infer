@@ -169,3 +169,26 @@ r, err := infer.Open(path, infer.CPUOptions{
 **代价**　带 pin 的条目在 1h 内占住槽位，同一 Scope 下标记很多断点的用户会让其他用户的自动前缀走普通解码，槽数仍受 PrefixSlots 与显存预算约束，TB 需要决定谁可以标 1h。tools 断点与系统提示绑在一起。带断点的请求多一次模板渲染和至多 4 次编码。
 
 **验证**　[池测试](../internal/cache/breakpoints_test.go)覆盖 pin 超过空闲期限、读取刷新与到期、分叉请求不改写 pin、槽满时的淘汰顺序与计数、显存回收、写入拆分与丢弃计数、身份隔离以及经分层卸载恢复 pin。[运行时测试](../internal/runtime/cache_control_test.go)经真实生成层（字节分词器、ChatML 模板）驱动：同身份跨请求命中、跨身份不命中、pin 比自动条目活得久、单槽压力下不报错、tools/tool_use/tool_result 断点边界、标记校验与哨兵冲突。设置 TINGLY_QWEN（可选 YZMA_LIB）后运行 `go test -count=1 -v -run TestCacheControlLive ./internal/runtime`，在真实 BPE 分词器上验证 1h 系统断点的写入与读取。
+
+## 多副本缓存局部性路由
+
+同一模型 ID 的多个副本各自持有前缀池、显式会话和 KV。只按最少租用选择副本会把相同 Scope 的连续请求分到不同副本，每次重新预填充。管理器在路由时读取副本自己的前缀池摘要，把前缀位置作为选择权重。
+
+```mermaid
+flowchart LR
+  A[请求带 Scope 与 Identity] --> B{显式会话句柄?}
+  B -->|是| C[固定到句柄所在副本]
+  B -->|否| D[遍历就绪且有空槽的副本]
+  D --> E[前缀池 Hold: 空闲未过期条目、保留位置、活动 pin]
+  E --> F[得分 = 租用数 - Cache 权重 - Pin 权重]
+  F --> G[最低分; 平局取租用少、序号小]
+  G -->|都没有前缀| H[按最少租用回退]
+```
+
+**摘要与新鲜度**　[cache.Pool.Hold](../internal/cache/prefix.go) 报告该副本对 `(Scope, Identity)` 是否有空闲、未过期的条目、可复用的位置上限，以及是否有活动 `cache_control` pin。它直接读前缀池索引，不复制 token，也不把 Scope 或身份写进指标。租用中的条目不计：其租约是独占的，并发请求此刻无法复用它。副本卸载后没有 endpoint，池随实例关闭；容量淘汰或 TTL 到期后 `Hold` 也不再返回，因此陈旧偏好不会出现。分层 KV 卸载不算局部性：只有仍在实例内的条目才参与路由。隔离副本的 KV 在工作进程里，本侧无法查看，改用 Manager 内以 `cache.Boundary` 摘要为键的“上次服务副本”提示（最多 4096 项，卸载时删除，请求未命中时也删除）；worker 内部的淘汰无法观察，因此这一路是尽力而为，只在进程内副本缺失时才使用。
+
+**权重与取舍**　在就绪且有空槽的副本中，选 `租用数 - Cache - (有活动 pin ? Pinned : 0)` 最低者；分数相同时优先持有前缀者，再取租用更少、序号更小者。Cache 是“持有该前缀的副本最多可以多忙几个租用仍被优先”，默认 2；Pinned 默认 2，即活动 pin 合计 4。Cache=0 完全关闭前缀偏好（Pin 权重也不再生效），退回盲目的最少租用，便于对照测量。代价是命中路由可能选中更忙的副本，令该请求排队更久；`Manager.SetRouteWeights`、`-route-cache-weight`/`-route-pin-weight` 与 YAML `spec.routing` 暴露这个旋钮（运行期不可热改）。独立 HTTP 服务尚未开放自动前缀（请求不带 Prefix），因此该旋钮实际作用于启用了 PrefixSlots 的 Go 嵌入调用。显式会话句柄始终回到其副本，不受权重影响；句柄所在副本已卸载时仍返回 `ErrStale`。
+
+**指标**　每个副本的 `ManagedStatus.Route` 与 `/metrics` 的 `tingly_infer_route_decisions_total{reason=cache_hit|least_loaded|affinity}` 统计成功选中的原因，`tingly_infer_route_saved_tokens_total` 累计命中路由预计复用的位置数（保留位置减一，最后一个位置仍需重算 logits）。这些是估计值：请求仍逐 token 核对，跨身份共享与 `cache_control` 语义不变。
+
+**验证**　[副本测试](../internal/runtime/replica_test.go)用确定性分词和真实前缀池跑两副本：交替的无关流量下缓存感知路由的命中率高于盲目最少租用；会话句柄仍固定；卸载或淘汰后不再命中；pin 权重生效。真实 Qwen2.5 0.5B Q8_0（GoInfer CPU、两副本、单前缀槽）的数字见 [HISTORY](../HISTORY.md)，设置 `TINGLY_QWEN` 后运行 `go test -run TestReplicaCacheLocalityLive ./internal/runtime`。混沌套件检查“每次命中估算的复用位置不超过一个上下文窗口”。

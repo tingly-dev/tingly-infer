@@ -166,13 +166,13 @@ YAML 的 `spec.reload.wait` 与 `spec.reload.inPlace`（命令行 -reload-wait�
 
 路由按以下顺序选择副本：
 
-1. 请求携带 Prefix scope，且上次服务该 scope 的副本仍有空闲槽位。
-2. 租用最少且有空闲槽位的已加载副本。
+1. 请求携带显式会话句柄时，固定回到句柄编码的副本；该副本已卸载则返回 ErrStale。
+2. 在就绪且有空闲槽位的副本中，取 `租用数 − 前缀权重 − pin 权重` 最低者。副本自己的前缀池对 (Scope, Identity) 有空闲、未过期条目时减 Cache，条目带活动 `cache_control` pin 时再减 Pinned，见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
 3. 尚有余量的加载中副本，或失败次数最少的未加载副本，对应按需扩容。
 4. 全部满载时选租用最少的已加载副本排队。
 
-冷启动失败时在同一请求内换下一个副本，坏卡不会让整个 ID 不可用。会话句柄编码为 `r<副本>.<key>`，续用直接回到原副本。原副本已卸载时返回 ErrStale，不会为失效句柄重新加载。单副本保持原句柄格式。
+冷启动失败时在同一请求内换下一个副本，坏卡不会让整个 ID 不可用。会话句柄编码为 `r<副本>.<key>`，续用直接回到原副本。原副本已卸载时返回 ErrStale，不会为失效句柄重新加载。单副本保持原句柄格式。前缀偏好读取副本前缀池的实时索引，卸载、容量淘汰或 TTL 到期后自然失效；分层卸载中的 KV 不参与。隔离副本的 KV 在 worker 内无法查看，改用 Manager 内以哈希摘要为键的上次服务提示，卸载时删除、请求未命中时也删除，属于尽力而为，见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
 
-**代价**　满载扩容可能按 LRU 淘汰其他模型的空闲实例，冷启动失败也会计入该副本的 load_failures。副本之间不共享 KV，同一前缀在不同副本上各自计算。负载以 Manager 租用数衡量，不区分请求长度。prefix 亲和表最多 4096 项，超出时清空。HTTP 尚未开放自动前缀，因此亲和只对 Go 调用者生效。
+**代价**　满载扩容可能按 LRU 淘汰其他模型的空闲实例，冷启动失败也会计入该副本的 load_failures。副本之间不共享 KV，同一前缀在不同副本上各自计算。负载以 Manager 租用数衡量，不区分请求长度。缓存命中可能选中更忙的副本，令该请求排队更久；偏好强度由 `Manager.SetRouteWeights`、`-route-cache-weight`/`-route-pin-weight` 或 YAML `spec.routing` 调整，Cache=0 即退回盲目最少租用。HTTP 尚未开放自动前缀，因此前缀偏好只对 Go 调用者生效。
 
-**验证**　TestReplicaLoadBalancing 检查按需扩容、复用最空闲副本和整体卸载。TestReplicaFailover 检查单副本加载失败时切换到健康副本，全部失败时返回错误。TestReplicaSessionAffinity 检查句柄前缀、忙碌时仍回到原副本、伪造句柄和副本卸载后返回 409 且不触发加载。TestReplicaPrefixAffinity 与 TestReplicaWarmup 覆盖 scope 亲和溢出和按副本计数的上限。
+**验证**　TestReplicaLoadBalancing 检查按需扩容、复用最空闲副本和整体卸载。TestReplicaFailover 检查单副本加载失败时切换到健康副本，全部失败时返回错误。TestReplicaSessionAffinity 检查句柄前缀、忙碌时仍回到原副本、伪造句柄和副本卸载后返回 409 且不触发加载。TestReplicaPrefixAffinity、TestReplicaRouteWeights、TestReplicaPinnedPrefixWeight、TestReplicaRouteHitRate、TestReplicaUnloadedNotPreferred 与 TestReplicaWarmup 覆盖前缀偏好与溢出、权重与 pin、命中率对照、卸载与淘汰后的失效，以及按副本计数的上限。

@@ -661,6 +661,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、isolation、workerHangTimeout。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
+| spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
@@ -721,7 +722,7 @@ replicas 让一个模型 ID 拥有多个独立实例，例如每张卡一份或�
 
 - 路由优先选择仍有空闲并发槽、租用数最少的已加载副本。所有已加载副本都满载时按需加载下一个副本，冷启动失败自动换下一个副本。
 - 每个副本独立执行按需加载、空闲卸载和 LRU 淘汰。-max-loaded 与预热按副本计数，preload 预热全部副本。
-- 多副本模型的会话句柄带副本前缀，如 `r1.XXXX`。续用时总回到原副本，原副本已卸载时返回 409，不会为失效句柄重新加载。Go 调用 `Manager.Chat` 时传入 Prefix 的同一 scope 优先回到上次服务的副本，满载时溢出到其他副本。
+- 多副本模型的会话句柄带副本前缀，如 `r1.XXXX`。续用时总回到原副本，原副本已卸载时返回 409，不会为失效句柄重新加载。Go 调用 `Manager.Chat` 时传入 Prefix 的同一 (Scope, Identity) 优先回到仍持有其前缀的副本：在就绪且有空槽的副本中按“租用数 − 前缀权重 − pin 权重”选择。权重由 `-route-cache-weight`（默认 2，0 关闭）和 `-route-pin-weight`（默认 2，`cache_control` pin 额外加权）或 YAML `spec.routing` 调整；命中可能选中更忙的副本，满载时仍溢出。
 - /healthz 顶层汇总各副本（state 取最活跃者，计数求和），replicas 列出每个副本。Unload 在任一副本忙时整体返回 ErrBusy。
 - 单个 GGUF 也可用 `-lazy -replicas 2` 启动多个副本。完整示例见 [config/replicas.yaml](config/replicas.yaml)。
 

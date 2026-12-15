@@ -268,6 +268,10 @@ func run() error {
 			m.Close()
 			return err
 		}
+		if err := m.SetRouteWeights(svc.routing); err != nil {
+			m.Close()
+			return err
+		}
 		defer m.Close()
 		id = strings.Join(m.IDs(), ", ")
 		server.Handler = m

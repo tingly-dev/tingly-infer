@@ -402,6 +402,21 @@ func (e *endpoint) forgetSession(owner, key string, id cache.Identity) error {
 	return e.sessions.Forget(owner, key, id)
 }
 
+// holdPrefix reports whether this instance's prefix cache keeps idle KV for
+// the request's boundary, for cache-aware replica routing. known is false
+// for an isolated instance: its KV lives in the worker, which this side
+// cannot inspect, so the Manager falls back to its own last-replica hint.
+func (e *endpoint) holdPrefix(key cache.PrefixKey, id cache.Identity) (hold cache.PrefixHold, held, known bool) {
+	if e.remote != nil {
+		return cache.PrefixHold{}, false, false
+	}
+	if e.prefixes == nil {
+		return cache.PrefixHold{}, false, true
+	}
+	hold, held = e.prefixes.Hold(key, id)
+	return hold, held, true
+}
+
 // forgetPrefixes invalidates automatic entries for one caller-defined scope.
 func (e *endpoint) forgetPrefixes(scope string) error {
 	if e.remote != nil {

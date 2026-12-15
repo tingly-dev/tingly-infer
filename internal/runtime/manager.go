@@ -71,7 +71,8 @@ func (r Replica) apply(o CPUOptions) CPUOptions {
 
 // ManagedStatus distinguishes weight lifetime from backend residency flags.
 // For several replicas the top level aggregates them and Replicas lists each.
-// Placement is kept from the last successful GPU load for calibration.
+// Placement is kept from the last successful GPU load for calibration. Route
+// counts the routing decisions that selected the replica.
 type ManagedStatus struct {
 	State       string           `json:"state"`
 	Leases      int              `json:"leases"`
@@ -86,8 +87,10 @@ type ManagedStatus struct {
 	// survives the load itself, so /healthz reports why a cold start failed.
 	Probe *ImageProbe `json:"probe,omitempty"`
 	// LoadError is the last cold-start failure, cleared by a successful load.
-	LoadError string          `json:"load_error,omitempty"`
-	Replicas  []ManagedStatus `json:"replicas,omitempty"`
+	LoadError string `json:"load_error,omitempty"`
+	// Route counts the routing decisions that selected the replica.
+	Route    *RouteStatus    `json:"route,omitempty"`
+	Replicas []ManagedStatus `json:"replicas,omitempty"`
 	// Vision is true when the replica is configured with an mmproj, also
 	// before its first load. Runtime.Capabilities.Vision confirms a load.
 	Vision bool `json:"vision,omitempty"`
@@ -102,6 +105,54 @@ func (s ManagedStatus) ModelCapabilities() server.ModelCap {
 		return s.Replicas[0].ModelCapabilities()
 	}
 	return server.ModelCap{Vision: s.Vision}
+}
+
+// RouteStatus counts routing decisions that selected one replica by reason.
+// EstimatedSavedTokens sums the retained prompt positions a cache-hit route
+// expected to reuse; only the request's own token check confirms a reuse.
+type RouteStatus struct {
+	CacheHits            uint64 `json:"cache_hit_routes"`
+	LeastLoaded          uint64 `json:"least_loaded_routes"`
+	Affinity             uint64 `json:"affinity_routes"`
+	EstimatedSavedTokens uint64 `json:"estimated_saved_tokens"`
+}
+
+// routeStats is RouteStatus under the Manager lock.
+type routeStats struct {
+	CacheHit, LeastLoaded, Affinity, SavedTokens uint64
+}
+
+// RouteWeights tunes cache-locality preference between ready replicas. Cache
+// is how many extra leases a replica holding the request's prefix boundary
+// may carry and still be preferred; Pinned adds to it when that boundary has
+// a live cache_control pin. Zero Cache disables locality routing, leaving
+// blind least-loaded. A cache hit can therefore choose a busier replica than
+// not having the prefix, which is the documented trade-off.
+type RouteWeights struct {
+	Cache  int `json:"cache"`
+	Pinned int `json:"pinned"`
+}
+
+// DefaultRouteWeights keeps a prefix hit up to two leases busier than the
+// least-loaded replica, or four while a cache_control pin is live.
+func DefaultRouteWeights() RouteWeights { return RouteWeights{Cache: 2, Pinned: 2} }
+
+// routeReason is the rule that selected a replica. It is a bounded value for
+// /metrics labels; scopes and identities never reach it.
+type routeReason string
+
+const (
+	routeLeastLoaded routeReason = "least_loaded"
+	routeCacheHit    routeReason = "cache_hit"
+	routeAffinity    routeReason = "affinity"
+)
+
+// routeDecision is one replica choice and why it was made. saved estimates
+// the prompt positions a cache hit will skip.
+type routeDecision struct {
+	e      *managed
+	reason routeReason
+	saved  int
 }
 
 type flight struct {
@@ -132,6 +183,8 @@ type managed struct {
 	obs *observe.Recorder
 	// imageStats likewise outlives loads for image replicas.
 	imageStats *imageStatsState
+	// routes counts successful route decisions that selected this replica.
+	routes routeStats
 }
 
 // service is one model ID and its replicas. A removed service was replaced
@@ -141,8 +194,10 @@ type service struct {
 	info     model.Info
 	image    *ImageSpec // set for diffusion services, nil for text
 	replicas []*managed
-	affinity map[string]int // prefix scope to replica index
 	removed  bool
+	// hint maps a hashed prefix boundary to the replica whose isolated worker
+	// last served it. Local replicas use their own prefix pool instead.
+	hint map[[32]byte]int
 }
 
 // Manager owns a catalog that changes only through Reload. The gate
@@ -160,6 +215,8 @@ type Manager struct {
 	closeErr         error
 	handler          http.Handler
 	policy           ReloadPolicy
+	// weights tunes cache-locality routing between ready replicas.
+	weights RouteWeights
 	// Warm-up state, set only by Reload. warming may evict held replicas,
 	// claim holds matching replicas as they go idle, olds marks services
 	// being replaced whose evicted instances wait for the swap.
@@ -224,6 +281,25 @@ func (m *Manager) ReloadPolicy() ReloadPolicy {
 	return m.policy
 }
 
+// SetRouteWeights applies to later routing decisions. Negative weights are
+// rejected; zero Cache restores blind least-loaded routing.
+func (m *Manager) SetRouteWeights(w RouteWeights) error {
+	if w.Cache < 0 || w.Pinned < 0 {
+		return errors.New("route weights must not be negative")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.weights = w
+	return nil
+}
+
+// RouteWeights returns the weights used for the next routing decision.
+func (m *Manager) RouteWeights() RouteWeights {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.weights
+}
+
 func resolveSpec(cfg ModelConfig) (model.Spec, error) {
 	return model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
 }
@@ -246,6 +322,7 @@ func newManager(configs []ModelConfig, maxLoaded int, m *Manager) (*Manager, err
 		return nil, err
 	}
 	m.models, m.max, m.generation, m.policy = make(map[string]*service), maxLoaded, 1, DefaultReloadPolicy
+	m.weights = DefaultRouteWeights()
 	var warm []*managed
 	for _, svc := range next {
 		m.models[svc.config.ID] = svc
@@ -311,7 +388,7 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 		if len(replicas) == 0 {
 			replicas = []Replica{{}}
 		}
-		svc := &service{config: cfg, info: spec.Info, affinity: map[string]int{}}
+		svc := &service{config: cfg, info: spec.Info}
 		for i, r := range replicas {
 			opts, err := r.apply(base).resolve(spec)
 			if err != nil {
@@ -365,7 +442,7 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 	if len(replicas) == 0 {
 		replicas = []Replica{{}}
 	}
-	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec, affinity: map[string]int{}}
+	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec}
 	for i, r := range replicas {
 		opts, err := imageOptions(imageReplica(base, r))
 		if err != nil {
@@ -500,6 +577,15 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			if s.LoadError != "" {
 				agg.LoadError = s.LoadError
 			}
+			if s.Route != nil {
+				if agg.Route == nil {
+					agg.Route = &RouteStatus{}
+				}
+				agg.Route.CacheHits += s.Route.CacheHits
+				agg.Route.LeastLoaded += s.Route.LeastLoaded
+				agg.Route.Affinity += s.Route.Affinity
+				agg.Route.EstimatedSavedTokens += s.Route.EstimatedSavedTokens
+			}
 			agg.Replicas = append(agg.Replicas, s)
 		}
 		out[id] = agg
@@ -531,6 +617,8 @@ func (m *Manager) replicaStatus(e *managed) ManagedStatus {
 		s.Runtime = &v
 	}
 	s.Vision = e.options.MMProj != ""
+	s.Route = &RouteStatus{CacheHits: e.routes.CacheHit, LeastLoaded: e.routes.LeastLoaded,
+		Affinity: e.routes.Affinity, EstimatedSavedTokens: e.routes.SavedTokens}
 	return s
 }
 
@@ -545,8 +633,9 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeHTTP(w, r)
 }
 
-// Chat routes to the least-loaded ready replica. A non-empty opt.Prefix scope
-// prefers the replica that last served it, where its prefix KV lives.
+// Chat routes to the least-loaded ready replica that already holds the
+// request's prefix boundary when RouteWeights allow it. A session handle
+// always returns to its replica.
 func (m *Manager) Chat(ctx context.Context, id string, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 	return m.route(id)(ctx, msgs, opt, emit, contracts.SessionRequest{})
 }
@@ -604,7 +693,7 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		}
 		pin, s.Key = i, key
 	}
-	e, ep, err := m.acquireRoute(ctx, svc, pin, opt.Prefix.Scope)
+	e, ep, err := m.acquireRoute(ctx, svc, pin, opt.Prefix, opt.Identity)
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
@@ -616,7 +705,18 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		publish := s.Publish
 		s.Publish = func(k string) { publish("r" + strconv.Itoa(e.index) + "." + k) }
 	}
-	return ep.run(ctx, msgs, opt, emit, s)
+	res, err := ep.run(ctx, msgs, opt, emit, s)
+	if s.Key == "" && ep.remote != nil && len(svc.replicas) > 1 && cache.PrefixEnabled(opt.Prefix, opt.Identity) {
+		// A miss (or a failed request) proves the isolated replicas' hint
+		// stale; drop it so later requests do not keep chasing it.
+		m.mu.Lock()
+		key := cache.Boundary(opt.Prefix, opt.Identity)
+		if (err != nil || res.CachedTokens == 0) && svc.hint[key] == e.index {
+			delete(svc.hint, key)
+		}
+		m.mu.Unlock()
+	}
+	return res, err
 }
 
 // colder prefers replicas that are not mid-unload, then fewer load failures.
@@ -629,13 +729,23 @@ func colder(a, b *managed) bool {
 
 func capacity(e *managed) int { return max(1, e.options.Parallel) }
 
-// choose requires mu. It prefers, in order: the prefix-affine replica if it
-// has a free slot, the least-leased ready replica with a free slot, a loading
-// replica with room, a cold replica (fewest failures first), and finally the
-// least-leased ready replica even if saturated so the request queues there.
-// Replicas held by a reload come last: the request waits for the hold.
-func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed {
+// choose requires mu. Among ready replicas with a free slot it minimizes
+// leases minus the cache-locality weight of the request's prefix boundary.
+// A local replica reports its own live, idle prefix entry; an isolated one
+// cannot be inspected and falls back to the Manager's hashed last-served
+// hint. Only an idle, unexpired entry counts, and unloading drops the hint,
+// so an unloaded or evicted replica is not preferred. Ties go to the replica
+// that holds the prefix, then fewer leases, then the lower index. Without a
+// free slot it falls back to a loading replica with room, a cold replica
+// (fewest failures first), the least-leased ready replica so the request
+// queues there, then a loading one. Replicas held by a reload come last.
+func (m *Manager) choose(svc *service, prefix cache.PrefixKey, id cache.Identity, tried []*managed) routeDecision {
+	var best routeDecision
+	bestScore := 0
+	bestCached := false
 	var ready, loading, cold, held *managed
+	enabled := m.weights.Cache > 0
+	boundary := cache.Boundary(prefix, id)
 	for _, r := range svc.replicas {
 		switch {
 		case slices.Contains(tried, r):
@@ -647,6 +757,38 @@ func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed 
 			if ready == nil || r.status.Leases < ready.status.Leases {
 				ready = r
 			}
+			if r.status.Leases >= capacity(r) {
+				continue
+			}
+			var hold cache.PrefixHold
+			cached := false
+			if enabled {
+				var known bool
+				hold, cached, known = r.ep.holdPrefix(prefix, id)
+				if !known {
+					// The worker's KV is invisible; use the last replica that
+					// served this boundary, cleared on unload and on a miss.
+					i, ok := svc.hint[boundary]
+					cached = r.ep.caps.PrefixCache && ok && i == r.index
+				}
+			}
+			score := r.status.Leases
+			if cached {
+				score -= m.weights.Cache
+				if hold.Pinned {
+					score -= m.weights.Pinned
+				}
+			}
+			better := best.e == nil || score < bestScore ||
+				score == bestScore && cached && !bestCached ||
+				score == bestScore && cached == bestCached && r.status.Leases < best.e.status.Leases
+			if better {
+				best = routeDecision{e: r, reason: routeLeastLoaded}
+				bestScore, bestCached = score, cached
+				if cached {
+					best.reason, best.saved = routeCacheHit, max(0, hold.Tokens-1)
+				}
+			}
 		case r.pending != nil:
 			if loading == nil || r.status.Leases < loading.status.Leases {
 				loading = r
@@ -655,31 +797,26 @@ func (m *Manager) choose(svc *service, scope string, tried []*managed) *managed 
 			cold = r
 		}
 	}
-	if i, ok := svc.affinity[scope]; ok && scope != "" {
-		r := svc.replicas[i]
-		if r.ep != nil && r.hold == nil && !slices.Contains(tried, r) && r.status.Leases < capacity(r) {
-			return r
-		}
-	}
 	switch {
-	case ready != nil && ready.status.Leases < capacity(ready):
-		return ready
+	case best.e != nil:
+		return best
 	case loading != nil && loading.status.Leases < capacity(loading):
-		return loading
+		return routeDecision{e: loading, reason: routeLeastLoaded}
 	case cold != nil:
-		return cold
+		return routeDecision{e: cold, reason: routeLeastLoaded}
 	case ready != nil:
-		return ready
+		return routeDecision{e: ready, reason: routeLeastLoaded}
 	case loading != nil:
-		return loading
+		return routeDecision{e: loading, reason: routeLeastLoaded}
 	}
-	return held
+	return routeDecision{e: held, reason: routeLeastLoaded}
 }
 
 // acquireRoute leases a replica. A pinned session replica must still be
 // loaded. Otherwise a failed cold start falls through to the next candidate,
-// so one broken replica or device does not take the model ID down.
-func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope string) (*managed, *endpoint, error) {
+// so one broken replica or device does not take the model ID down. The
+// decision that selected the replica is counted on success only.
+func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefix cache.PrefixKey, id cache.Identity) (*managed, *endpoint, error) {
 	var tried []*managed
 	last := fmt.Errorf("%w: no replica available", ErrBusy)
 	for {
@@ -688,6 +825,7 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope
 		}
 		m.mu.Lock()
 		var e *managed
+		decision := routeDecision{reason: routeAffinity}
 		if svc.removed {
 			m.mu.Unlock()
 			return nil, nil, errRetired
@@ -698,9 +836,11 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope
 				m.mu.Unlock()
 				return nil, nil, cache.ErrStale // unloading discarded its sessions
 			}
-		} else if e = m.choose(svc, scope, tried); e == nil {
+		} else if decision = m.choose(svc, prefix, id, tried); decision.e == nil {
 			m.mu.Unlock()
 			return nil, nil, last
+		} else {
+			e = decision.e
 		}
 		if h := e.hold; h != nil && !m.closed {
 			// Queue rather than fail while a reload swaps this replica.
@@ -714,14 +854,28 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, scope
 		}
 		ep, err := m.lease(ctx, e)
 		if err == nil {
-			if scope != "" && len(svc.replicas) > 1 {
-				m.mu.Lock()
-				if len(svc.affinity) >= 4096 {
-					clear(svc.affinity)
-				}
-				svc.affinity[scope] = e.index
-				m.mu.Unlock()
+			m.mu.Lock()
+			switch decision.reason {
+			case routeCacheHit:
+				e.routes.CacheHit++
+			case routeAffinity:
+				e.routes.Affinity++
+			default:
+				e.routes.LeastLoaded++
 			}
+			e.routes.SavedTokens += uint64(decision.saved)
+			if pin < 0 && ep.remote != nil && len(svc.replicas) > 1 && cache.PrefixEnabled(prefix, id) {
+				// The isolated worker's KV cannot be inspected, so remember
+				// which replica last served this hashed boundary.
+				if svc.hint == nil {
+					svc.hint = map[[32]byte]int{}
+				}
+				if len(svc.hint) >= 4096 {
+					clear(svc.hint)
+				}
+				svc.hint[cache.Boundary(prefix, id)] = e.index
+			}
+			m.mu.Unlock()
 			return e, ep, nil
 		}
 		if pin >= 0 || ctx.Err() != nil || errors.Is(err, ErrClosed) {
@@ -870,6 +1024,12 @@ func (m *Manager) retire(e *managed) error {
 	ep := e.ep
 	e.ep = nil
 	e.unloading = true
+	// A reloaded worker starts with empty KV, so drop its route hints.
+	for k, i := range e.svc.hint {
+		if i == e.index {
+			delete(e.svc.hint, k)
+		}
+	}
 	m.mu.Unlock()
 	err := ep.close()
 	m.mu.Lock()

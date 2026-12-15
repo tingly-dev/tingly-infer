@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
@@ -991,7 +992,7 @@ func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest
 }
 
 func (m *Manager) serveImage(ctx context.Context, svc *service, req ImageRequest) (ImageResult, error) {
-	e, ep, err := m.acquireRoute(ctx, svc, -1, "")
+	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)

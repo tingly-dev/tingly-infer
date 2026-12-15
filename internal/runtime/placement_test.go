@@ -230,7 +230,7 @@ func placementManager(t *testing.T, gpus *fakeGPUs, sizes map[string]int64, conf
 			t.Fatal(err)
 		}
 		f.Close()
-		svc := &service{config: cfg, affinity: map[string]int{}}
+		svc := &service{config: cfg}
 		replicas := cfg.Replicas
 		if len(replicas) == 0 {
 			replicas = []Replica{{}}

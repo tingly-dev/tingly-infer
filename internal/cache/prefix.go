@@ -60,6 +60,53 @@ func normalScope(scope string) string {
 	return scope
 }
 
+// PrefixHold summarizes a pool's idle KV for one sharing boundary, as a
+// replica router needs it before the request has been encoded. Tokens is an
+// upper bound on the prompt positions a matching request could reuse; the
+// request still re-checks the decoded tokens. Pinned reports a live
+// cache_control breakpoint, which keeps the entry alive longer and makes
+// reusing it more valuable.
+type PrefixHold struct {
+	Tokens int
+	Pinned bool
+}
+
+// Boundary returns an opaque digest of a sharing boundary for routing
+// summaries that must not keep the Scope or Identity. It is not an
+// authorization key: matching still uses bind("prefix", ...).
+func Boundary(key PrefixKey, id Identity) [32]byte {
+	return bind("route", normalScope(key.Scope), id)
+}
+
+// Hold reports whether the pool keeps an idle, unexpired entry for the
+// boundary of key.Scope and id. Busy entries are ignored: their lease is
+// exclusive, so a concurrent request cannot reuse that KV now. A hold is
+// evidence only; the next request re-verifies the token prefix.
+func (p *Pool) Hold(key PrefixKey, id Identity) (PrefixHold, bool) {
+	if p == nil || !PrefixEnabled(key, id) {
+		return PrefixHold{}, false
+	}
+	owner := bind("prefix", normalScope(key.Scope), id)
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var h PrefixHold
+	held := false
+	for _, e := range p.entries {
+		if e.busy || e.owner != owner || !now.Before(e.deadline(p.idleTTL())) {
+			continue
+		}
+		held = true
+		if e.session != nil {
+			h.Tokens = max(h.Tokens, e.session.Retained())
+		}
+		if n := longestPin(e.pins, now); n > 0 {
+			h.Pinned, h.Tokens = true, max(h.Tokens, n)
+		}
+	}
+	return h, held
+}
+
 // TakePrefix leases the idle entry with the longest verified prefix inside
 // the boundary of key.Scope and id, or allocates a new one. marks are the
 // request's breakpoints; Finish pins those the KV actually holds.

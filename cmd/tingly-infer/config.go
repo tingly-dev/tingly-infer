@@ -62,6 +62,12 @@ type configFile struct {
 			Wait    *time.Duration `yaml:"wait"`
 			InPlace *bool          `yaml:"inPlace"`
 		} `yaml:"reload"`
+		// Routing tunes cache-aware replica routing. Omitted values keep the
+		// built-in defaults.
+		Routing struct {
+			CacheWeight *int `yaml:"cacheWeight"`
+			PinWeight   *int `yaml:"pinWeight"`
+		} `yaml:"routing"`
 		Models []modelEntry `yaml:"models"`
 	} `yaml:"spec"`
 }
@@ -302,6 +308,9 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
 		return nil, errors.New("spec.server.port must be 1..65535")
 	}
+	if rt := c.Spec.Routing; rt.CacheWeight != nil && *rt.CacheWeight < 0 || rt.PinWeight != nil && *rt.PinWeight < 0 {
+		return nil, errors.New("spec.routing weights must not be negative")
+	}
 	if r.Library != nil {
 		lib := *r.Library
 		if lib == "" {
@@ -335,6 +344,8 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "max-loaded", b.MaxLoaded)
 	setDefault(values, "reload-wait", c.Spec.Reload.Wait)
 	setDefault(values, "reload-in-place", c.Spec.Reload.InPlace)
+	setDefault(values, "route-cache-weight", c.Spec.Routing.CacheWeight)
+	setDefault(values, "route-pin-weight", c.Spec.Routing.PinWeight)
 	setDefault(values, "vram-mib", b.VRAMMiB)
 	setDefault(values, "vram-context-mib", b.VRAMContextMiB)
 	for key, value := range values {

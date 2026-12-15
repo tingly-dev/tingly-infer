@@ -533,3 +533,19 @@ CGO_ENABLED=0 go test -count=1 -v -run TestVisionLive ./internal/runtime
 | 计时 | 每次图像请求编码一次（512×512，约 0.9 s）；原生与 HTTP 各一次，整轮测试 5.76 s（含加载） |
 
 mtmd 对 512×512 预处理后的图像产生 64 个图像 token；模型返回前两个可见 token。图片请求不使用前缀池与会话 KV，因此 `cached_tokens=0`。假后端测试覆盖内容块顺序、非法位置、图片/文本限额、能力上报、会话状态传递与 OpenAI 远程 URL 拒绝；`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。WebP 不在 mtmd/stb 的支持范围内，提前返回错误。
+
+## 2026-12-15 · 多副本缓存局部性路由
+
+两个副本、每个副本一个前缀槽（PrefixSlots 1，MinPrefixTokens 1），两个不同 Scope 交替请求；每轮另有一个无关请求占用交替副本的一个槽，模拟同模型的其他流量。命中按 `Result.CachedTokens > 0` 统计。起点相同、负载相同，只切换路由权重：盲目的最少租用（Cache=0）对缓存感知（Cache=2）。
+
+| 环境 | 请求 | 盲目最少租用 | 缓存感知 |
+|---|---|---|---|
+| 假后端（确定性分词，真实前缀池），12 轮 × 2 Scope | 24 | 0（0%） | 19（79%） |
+| Qwen2.5 0.5B Instruct Q8_0，GoInfer CPU，两副本，窗口 512，Parallel 2，贪心 1 token，10 轮 × 2 Scope | 20 | 0（0%） | 15（75%） |
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> \
+  CGO_ENABLED=0 go test -count=1 -v -run TestReplicaCacheLocalityLive ./internal/runtime
+```
+
+真实模型用 GoInfer 纯 Go CPU 路径，未加载 llama.cpp 动态库；两副本各约 0.5 GiB 权重，整次对照约 27 秒，包含加载与冷预填充，未计入命中路由节省的首 token 延迟。单槽是刻意压缩的容量，盲路由在同一副本上交替写入两个 Scope 互相淘汰，因此 0% 是这种形状的下限；数字只说明偏好带来的方向与量级，不代表生产命中率。宿主为共享 Xeon E5-2698 v4，不记录计时。隔离副本的 KV 在 worker 内无法查看，改用 Manager 的摘要提示近似；分层卸载中的 KV 不参与偏好。实现与指标见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由)。

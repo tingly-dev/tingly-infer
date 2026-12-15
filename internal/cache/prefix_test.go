@@ -63,6 +63,49 @@ func TestPrefixSelection(t *testing.T) {
 	})
 }
 
+func TestPrefixHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := New(2, 2, time.Minute, func() State { return &fakeKV{} })
+		defer p.Close()
+		ids := []int{1, 2, 3, 4, 5}
+		key, id := PrefixKey{Scope: "tenant"}, Identity{Tenant: "acme", User: "u1"}
+		if _, ok := p.Hold(key, id); ok {
+			t.Fatal("hold before any request")
+		}
+		k, s := p.TakePrefix(key, id, ids, nil)
+		if _, ok := p.Hold(key, id); ok {
+			t.Fatal("a busy entry is not reusable now")
+		}
+		s.(*fakeKV).tokens = append(s.(*fakeKV).tokens[:0], ids...)
+		p.Finish(k, true, len(ids), 0)
+		if _, ok := p.Hold(key, Identity{}); ok {
+			t.Fatal("another identity shared the hold")
+		}
+		if _, ok := p.Hold(PrefixKey{Scope: "other"}, id); ok {
+			t.Fatal("another scope shared the hold")
+		}
+		if h, ok := p.Hold(key, id); !ok || h.Tokens != len(ids) || h.Pinned {
+			t.Fatal(h, ok)
+		}
+		// A live cache_control pin is reported; an expired one is not, though
+		// the idle entry itself lives on.
+		k, s = p.TakePrefix(key, id, ids, []Breakpoint{{Tokens: 3, TTL: time.Second}})
+		s.(*fakeKV).tokens = append(s.(*fakeKV).tokens[:0], ids...)
+		p.Finish(k, true, len(ids), 0)
+		if h, ok := p.Hold(key, id); !ok || !h.Pinned {
+			t.Fatal("live pin not reported", h, ok)
+		}
+		time.Sleep(2 * time.Second)
+		if h, ok := p.Hold(key, id); !ok || h.Pinned {
+			t.Fatal("expired pin still reported", h, ok)
+		}
+		time.Sleep(time.Minute)
+		if _, ok := p.Hold(key, id); ok {
+			t.Fatal("expired entry counted as a hold")
+		}
+	})
+}
+
 func TestPrefixWrites(t *testing.T) {
 	for _, tc := range []struct {
 		keep, discard bool
