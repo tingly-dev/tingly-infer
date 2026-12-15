@@ -43,8 +43,9 @@ func (t KVType) String() string {
 	return string(t)
 }
 
-// checkpoints returns the bytes occupied by one ggml storage block. Unquantized
-// rows of 32 f16 elements take the same 64 bytes, which keeps RowBytes uniform.
+// blockBytes returns the bytes occupied by one ggml storage block of a
+// quantized type. RowBytes reads this for q8_0 and q4_0; the default branch is
+// a guard for future callers and is not used for f16, which has no blocks.
 func (t KVType) blockBytes() uint64 {
 	switch t {
 	case KVTypeQ8_0:

@@ -127,6 +127,7 @@ type (
 	LlamaGPU      = llamacpp.LlamaGPU
 	VRAMBudget    = memory.VRAMBudget
 	VRAMStatus    = memory.VRAMStatus
+	KVStats       = runtime.KVStats
 	HostBudget    = memory.HostBudget
 	Model         = runtime.Model
 	Qwen          = runtime.Qwen

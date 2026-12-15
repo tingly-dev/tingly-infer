@@ -79,7 +79,7 @@ q4_0  每 32 元素 18 字节（一个 f16 比例 + 32 个 4-bit）
 
 Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16）、6528 字节（q8_0，53.1%）和 3456 字节（q4_0，28.1%）。512 窗口对应 6 MiB、3.19 MiB 和 1.69 MiB。估算进入自动选卡、Metal 规划器、`Status.KV` 与 Prometheus 指标；显式会话和前缀槽按每个 context 分别计入。手动显存预算仍按 `-vram-context-mib` 扣费，启用量化后应自行调低该值。
 
-创建 context 前校验：仅 llama 后端可用；K/V 行宽须为 32 的倍数；编码器-only 模型拒绝；未知类型在配置解析时报错。量化 V 缓存要求 flash attention，由 llama.cpp 自动启用；后端不支持时 context 创建失败，错误会注明量化 KV 需要 flash attention。`/healthz` 每个实例的 `kv` 给出 `type`、`bytes_per_token`、`bytes_per_slot`、`slots` 和 `bytes`。
+创建 context 前校验：仅 llama 后端可用；K/V 行宽须为 32 的倍数；编码器-only 模型拒绝；未知类型在配置解析时报错。量化 V 缓存要求 flash attention，由 llama.cpp 自动启用；后端不支持时 context 创建失败，错误会注明量化 KV 需要 flash attention。`/healthz` 每个实例的 `kv` 给出 `type`、`bytes_per_token`、`bytes_per_slot`（窗口与规划器一样对齐到 256）、`slots` 和 `bytes`。
 
 **背景**　长窗口和多序列的 KV 常超过权重，成为显存瓶颈；不同元素类型的字节数差异很大。
 

@@ -57,8 +57,9 @@ type Capabilities struct {
 }
 
 // KVStats is the configured KV cache estimate for one llama instance. It is
-// admission arithmetic, not a measurement of resident memory; the Metal
-// planner pads the window to 256 tokens, while this reports the exact window.
+// admission arithmetic, not a measurement of resident memory. The window is
+// padded to 256 tokens, matching the Metal planner and the context size
+// llama.cpp allocates.
 type KVStats struct {
 	Type          string `json:"type"`
 	BytesPerToken uint64 `json:"bytes_per_token"`
@@ -311,8 +312,9 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 }
 
 // kvStats reports the configured KV cache estimate for llama chat instances.
-// GoInfer owns a different KV layout and encoder-only models have no cache, so
-// both omit the field.
+// GoInfer owns a different KV layout, encoder-only models have no cache and a
+// header without full attention geometry cannot be estimated; all three omit
+// the field rather than reporting zero bytes.
 func kvStats(spec model.Spec, o CPUOptions) *KVStats {
 	if o.Backend != "llama" || spec.EmbeddingOnly {
 		return nil
@@ -322,7 +324,7 @@ func kvStats(spec model.Spec, o CPUOptions) *KVStats {
 	if per == 0 || slots < 1 {
 		return nil
 	}
-	slotBytes := uint64(o.Context) * per
+	slotBytes := uint64((o.Context+255)&^255) * per
 	return &KVStats{Type: o.KVType.String(), BytesPerToken: per, BytesPerSlot: slotBytes, Slots: slots, Bytes: slotBytes * uint64(slots)}
 }
 
@@ -330,8 +332,14 @@ func (e *endpoint) status() Status {
 	if e.image != nil {
 		return e.image.status(e)
 	}
-	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, KV: e.kv, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
+	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+	// Copy the shared estimate: status readers get a snapshot they may modify
+	// without changing later /healthz or /metrics output.
+	if e.kv != nil {
+		kv := *e.kv
+		s.KV = &kv
+	}
 	if e.admission != nil {
 		s.Parallel, s.Active, s.Queue, s.Waiting = e.admission.Parallel(), e.admission.Active(), e.admission.Queue(), e.admission.Waiting()
 		s.Admission = e.admission.Stats()

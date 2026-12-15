@@ -31,11 +31,17 @@ func (r record) sameEnvironment(o record) bool {
 
 func (r record) comparable(o record) bool {
 	a, b := r.Status, o.Status
-	kv := func(s infer.Status) string {
+	// Records written before the KV type was reported predate quantization,
+	// so a llama record without Status.KV is implicitly f16. Without this an
+	// old baseline would look incompatible with an unchanged configuration.
+	kv := func(s infer.Status) infer.KVType {
 		if s.KV == nil {
+			if s.Backend == "llama" {
+				return infer.KVTypeF16
+			}
 			return ""
 		}
-		return s.KV.Type
+		return infer.KVType(s.KV.Type)
 	}
 	return r.sameEnvironment(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&

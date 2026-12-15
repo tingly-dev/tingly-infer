@@ -58,6 +58,14 @@ func TestKVStats(t *testing.T) {
 		kv.BytesPerSlot != 6528*512 || kv.Bytes != 6528*512*3 {
 		t.Fatalf("%+v", kv)
 	}
+	// Slot bytes use the same 256-token padding as the planner and llama.cpp.
+	small, err := (CPUOptions{Backend: "llama", KVType: "q8_0", Context: 128}).resolve(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kv := kvStats(spec, small); kv == nil || kv.BytesPerSlot != 6528*256 {
+		t.Fatalf("padded slot %+v", kv)
+	}
 	if kvStats(spec, CPUOptions{Backend: "cpu", Context: 512}) != nil {
 		t.Fatal("GoInfer must not report a llama KV estimate")
 	}
