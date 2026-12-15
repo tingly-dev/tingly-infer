@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,20 +54,35 @@ spec:
 func configFlags() *flag.FlagSet {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	kv := new(infer.KVType)
+	// Register every flag readServiceConfig may set, so a fixture can use any
+	// spec.runtime field without each test adding flags ad hoc.
 	fs.Int("port", 0, "")
 	fs.Duration("timeout", 0, "")
 	fs.Duration("drain-timeout", 0, "")
+	fs.Bool("observe", false, "")
+	fs.Int("request-ring", 0, "")
 	fs.String("lib", "", "")
-	fs.Int("gpu-layers", 0, "")
+	fs.Bool("pinned-only", false, "")
+	fs.Int("context", 0, "")
+	fs.Int("default-max-tokens", 0, "")
+	fs.Int("parallel", 0, "")
+	fs.Int("queue", 0, "")
+	fs.Duration("queue-timeout", 0, "")
 	fs.Bool("batch", true, "")
+	fs.Int("batch-tokens", 0, "")
+	fs.Int("sessions", 0, "")
+	fs.Duration("session-ttl", 0, "")
+	fs.Int("gpu-layers", 0, "")
+	fs.Var(kvTypeValue{kv}, "kv-type", "")
+	fs.String("isolation", "", "")
+	fs.Duration("worker-hang-timeout", 0, "")
 	fs.Int("max-loaded", 0, "")
 	fs.Duration("reload-wait", 0, "")
 	fs.Bool("reload-in-place", false, "")
 	fs.Int("route-cache-weight", 0, "")
 	fs.Int("route-pin-weight", 0, "")
-	fs.Int("default-max-tokens", 0, "")
-	fs.Int("request-ring", 0, "")
-	fs.Var(kvTypeValue{kv}, "kv-type", "")
+	fs.Uint64("vram-mib", 0, "")
+	fs.Uint64("vram-context-mib", 0, "")
 	return fs
 }
 
@@ -107,6 +123,155 @@ func TestConfig(t *testing.T) {
 	r := mixed.Replicas
 	if len(r) != 3 || r[0].GPUDevice != "CUDA0" || r[1].GPUDevice != "CUDA1" || r[2].GPUDevice != "" || *r[2].GPULayers != 0 || *r[1].GPULayers != -1 {
 		t.Fatal(r)
+	}
+}
+
+func TestModelRuntimeConfig(t *testing.T) {
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: mixed}
+spec:
+  runtime: {library: none, context: 2048, parallel: 2, sessions: 2, kvType: q8_0, batchTokens: 256}
+  models:
+    - id: chat
+      path: chat.gguf
+      runtime:
+        prefixSlots: 1
+        kvOffloadMiB: 64
+        kvOffloadDiskMiB: 128
+        kvOffloadDir: /var/tmp/kv
+        batch: true
+    - id: embed
+      path: embed.gguf
+      runtime:
+        sessions: 0
+        sessionTTL: 0s
+        kvType: f16
+        parallel: 4
+        batch: false
+        batchTokens: 512
+    - id: disk
+      path: disk.gguf
+      runtime:
+        kvOffloadDiskMiB: 32
+        kvOffloadDir: /var/tmp/kv2
+    - id: bare
+      path: bare.gguf
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readConfig(path, configFlags())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := resolveModels(path, entries, infer.CPUOptions{Context: 2048, Parallel: 2, Sessions: 2, KVType: infer.KVTypeQ8_0, BatchTokens: 256}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, embed, disk, bare := configs[0].Options, configs[1].Options, configs[2].Options, configs[3].Options
+	if chat.Sessions != 2 || chat.Parallel != 2 || chat.PrefixSlots != 1 || chat.OffloadMiB != 64 ||
+		chat.OffloadDiskMiB != 128 || chat.OffloadDir != "/var/tmp/kv" || chat.KVType != infer.KVTypeQ8_0 || !chat.Batch {
+		t.Fatalf("chat options: %+v", chat)
+	}
+	if embed.Sessions != 0 || embed.SessionTTL != 0 || embed.Parallel != 4 || embed.BatchTokens != 512 || embed.Batch ||
+		embed.KVType != infer.KVTypeF16 || embed.PrefixSlots != 0 || embed.OffloadMiB != 0 {
+		t.Fatalf("embed overrides: %+v", embed)
+	}
+	// A disk override may rely on the inherited host budget; pairing is
+	// validated on the layered values, not within the block.
+	if disk.OffloadMiB != 0 || disk.OffloadDiskMiB != 32 || disk.OffloadDir != "/var/tmp/kv2" {
+		t.Fatalf("disk override: %+v", disk)
+	}
+	// An omitted runtime block keeps the service default.
+	if bare.Sessions != 2 || bare.Parallel != 2 || bare.KVType != infer.KVTypeQ8_0 || bare.BatchTokens != 256 {
+		t.Fatalf("inherited options: %+v", bare)
+	}
+}
+
+func TestInvalidModelRuntime(t *testing.T) {
+	base := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: mixed}
+spec:
+  models:
+    - id: bad
+      path: bad.gguf
+      runtime: {%s}
+`
+	for _, tc := range []struct{ name, runtime string }{
+		{"sessions", "sessions: 9"},
+		{"sessions-negative", "sessions: -1"},
+		{"prefix-slots", "prefixSlots: 9"},
+		{"parallel", "parallel: 0"},
+		{"batch-tokens", "batchTokens: 9000"},
+		{"session-ttl", "sessionTTL: later"},
+		{"kv-type", "kvType: q4_k"},
+		{"offload-negative", "kvOffloadMiB: -1"},
+		{"relative-dir", "kvOffloadMiB: 64, kvOffloadDiskMiB: 64, kvOffloadDir: relative"},
+		{"unknown", "sesssions: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "service.yaml")
+			if err := os.WriteFile(path, []byte(fmt.Sprintf(base, tc.runtime)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readConfig(path, configFlags()); err == nil {
+				t.Fatalf("accepted runtime %s", tc.runtime)
+			}
+		})
+	}
+	image := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd
+      image: {diffusion: d.gguf, textEncoder: t.gguf, vae: v.safetensors, library: ./lib}
+      runtime: {sessions: 1}
+`
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte(image), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted runtime on an image model")
+	}
+
+	// Two spellings of the KV type in one entry are ambiguous.
+	conflict := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: conflict}
+spec:
+  models:
+    - id: bad
+      path: bad.gguf
+      kvType: q4_0
+      runtime: {kvType: f16}
+`
+	if err := os.WriteFile(path, []byte(conflict), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted kvType and runtime.kvType together")
+	}
+}
+
+// The JSON catalog uses the same override shape, including string durations.
+func TestJSONModelRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	body := `[{"id":"q","path":"q.gguf","runtime":{"sessions":1,"session_ttl":"30s","parallel":2}}]`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configs, err := readModels(path, infer.CPUOptions{Context: 512}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) != 1 || configs[0].Options.Sessions != 1 || configs[0].Options.SessionTTL != 30*time.Second || configs[0].Options.Parallel != 2 {
+		t.Fatalf("json runtime override: %+v", configs)
 	}
 }
 
@@ -158,13 +323,8 @@ func TestInvalidConfig(t *testing.T) {
 }
 
 func TestServiceExamples(t *testing.T) {
-	for _, file := range []string{"local.yaml", "multi-gpu.yaml", "replicas.yaml"} {
+	for _, file := range []string{"local.yaml", "multi-gpu.yaml", "replicas.yaml", "mixed.yaml"} {
 		fs := configFlags()
-		fs.Int("context", 0, "")
-		fs.Bool("observe", false, "")
-		fs.Uint64("vram-mib", 0, "")
-		fs.Uint64("vram-context-mib", 0, "")
-		fs.Int("sessions", 0, "")
 		path := filepath.Join("..", "..", "config", file)
 		entries, err := readConfig(path, fs)
 		if err != nil {
@@ -191,14 +351,16 @@ spec:
 		t.Fatal(err)
 	}
 	fs := configFlags()
-	mode := fs.String("isolation", "", "")
-	hang := fs.Duration("worker-hang-timeout", 0, "")
 	entries, err := readConfig(path, fs)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hang, err := time.ParseDuration(fs.Lookup("worker-hang-timeout").Value.String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := infer.CPUOptions{}
-	if base.Isolation, err = isolation(*mode, *hang); err != nil || base.Isolation == nil || base.Isolation.HangTimeout != 30*time.Second {
+	if base.Isolation, err = isolation(fs.Lookup("isolation").Value.String(), hang); err != nil || base.Isolation == nil || base.Isolation.HangTimeout != 30*time.Second {
 		t.Fatal(base.Isolation, err)
 	}
 	configs, err := resolveModels(path, entries, base, false)
@@ -209,10 +371,7 @@ spec:
 		if err := os.WriteFile(path, []byte(strings.Replace(body, "isolation: inProcess", strings.TrimSuffix(bad, ","), 1)+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		fs := configFlags()
-		fs.String("isolation", "", "")
-		fs.Duration("worker-hang-timeout", 0, "")
-		_, err := readConfig(path, fs)
+		_, err := readConfig(path, configFlags())
 		if (err == nil) != (bad == "isolation: worker,") {
 			t.Errorf("%s: %v", bad, err)
 		}

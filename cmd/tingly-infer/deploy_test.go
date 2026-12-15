@@ -67,6 +67,50 @@ func ggufFixture(t testing.TB, arch, pre, template string, rows uint32) []byte {
 	return append(b.Bytes(), make([]byte, 96)...)
 }
 
+// embeddingFixture builds the metadata-only header of an encoder-only
+// embedding checkpoint (no decoder tensor, pooling declared). validate reads
+// it exactly like a real bge GGUF.
+func embeddingFixture(t testing.TB) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	pool := uint32(2)
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(1)) // tensors
+	write(uint64(6)) // metadata
+	for _, kv := range [][2]string{
+		{"general.name", "bge / fake"}, {"general.architecture", "bert"},
+		{"tokenizer.ggml.model", "bert"},
+	} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	str("bert.context_length")
+	write(uint32(4))
+	write(uint32(512))
+	str("bert.embedding_length")
+	write(uint32(4))
+	write(uint32(384))
+	str("bert.pooling_type")
+	write(uint32(4))
+	write(pool)
+	str("token_embd.weight")
+	write(uint32(2))
+	write(uint64(384))
+	write(uint64(30522))
+	write(uint32(0))
+	write(uint64(0))
+	return append(b.Bytes(), make([]byte, 64)...)
+}
+
 const testRevision = "9217f5db79a29953eb74d5343926648285ec7e67"
 
 func sha(data []byte) string {
@@ -322,6 +366,73 @@ func TestValidateJSONConfig(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `InferenceService "json"`) {
 		t.Fatalf("JSON service not reported:\n%s", out.String())
+	}
+}
+
+// A mixed catalog gives the chat model KV sessions and offload while the
+// embedding model keeps them off; validate resolves both without loading.
+func TestValidateMixedModelRuntime(t *testing.T) {
+	dir := t.TempDir()
+	writeFixture(t, filepath.Join(dir, "qwen.gguf"), ggufFixture(t, "qwen2", "qwen2", "<|im_start|>", 3))
+	writeFixture(t, filepath.Join(dir, "bge.gguf"), embeddingFixture(t))
+	path := filepath.Join(dir, "service.yaml")
+	valid := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: mixed}
+spec:
+  runtime: {context: 512, parallel: 1}
+  models:
+    - id: qwen
+      path: qwen.gguf
+      runtime: {sessions: 2, prefixSlots: 1, kvOffloadMiB: 64}
+    - id: bge
+      path: bge.gguf
+      runtime: {parallel: 1, batchTokens: 256}
+`
+	if err := os.WriteFile(path, []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runValidate([]string{"--config", path}, &out); err != nil {
+		t.Fatalf("validate failed: %v\n%s", err, out.String())
+	}
+	text := out.String()
+	for _, want := range []string{
+		"model qwen (text)", "sessions=2", "prefixSlots=1", "kvOffload host=64MiB",
+		"model bge (text)", "sessions=0",
+		"gguf bert", "summary: 2 model(s), 0 error(s)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+
+	// An override the model kind cannot honour is a config error, before any
+	// cold start: an embedding-only checkpoint has no chat KV state.
+	invalid := strings.Replace(valid, "runtime: {parallel: 1, batchTokens: 256}", "runtime: {sessions: 1}", 1)
+	if err := os.WriteFile(path, []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	err := runValidate([]string{"--config", path}, &out)
+	var status exitStatus
+	if !errors.As(err, &status) || status != 1 {
+		t.Fatalf("want exit 1, got %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "no chat KV state") || !strings.Contains(out.String(), "validate: FAILED") {
+		t.Fatalf("invalid override not reported:\n%s", out.String())
+	}
+
+	// Offload pairing is checked on the layered values: without an inherited
+	// host budget a disk-only override is still a config error.
+	noHost := strings.Replace(valid, "runtime: {parallel: 1, batchTokens: 256}",
+		"runtime: {kvOffloadDiskMiB: 64, kvOffloadDir: /var/tmp/kv}", 1)
+	if err := os.WriteFile(path, []byte(noHost), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runValidate([]string{"--config", path}, &out); !strings.Contains(out.String(), "disk KV offload requires a host offload budget") {
+		t.Fatalf("disk override without host not reported: %v\n%s", err, out.String())
 	}
 }
 

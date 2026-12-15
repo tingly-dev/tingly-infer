@@ -1010,3 +1010,33 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -interval 10s -clients 4 -replic
 原始时间序列与摘要位于 `.local/soak/2026-12-15-full/`（`samples.jsonl`、`summary.txt`、
 `summary.json`，不随仓库提交）。短跑还覆盖了单副本替换式重载，以及 llama.cpp + bge-small
 嵌入模式（该模式要求关闭会话与卸载）。
+
+## 2026-12-15 · 按模型的运行参数（聊天 + 嵌入同进程）
+
+Linux 7.0.0-44-generic，Xeon E5-2698 v4（80 线程，共享主机），Go 1.27.3，`CGO_ENABLED=0`，
+llama.cpp b13171 linux-amd64-cpu。一个 `tingly-infer` 进程用 [config/mixed.yaml](config/mixed.yaml)
+同时提供 Qwen2.5-0.5B-Instruct Q8_0（会话 2、前缀槽 1、host KV offload 64 MiB）与
+bge-small-en-v1.5 Q8_0（仅嵌入，sessions 0）。进程级 host 账本设为 32 MiB，用于观察单模型预算被截断。
+
+`/healthz` 的生效 `options`：qwen `context=2048 parallel=1 sessions=2 session_ttl=5m0s prefix_slots=1
+kv_offload_mib=32`（文件写 64，被进程预算截到 32；tier `host_budget_bytes=33554432`）；bge
+`context=512 parallel=1 sessions=0 prefix_slots=0 batch_tokens=256`。
+
+同一进程内三次补全（`max_tokens=48`、`temperature=0`、相同提示）与一次嵌入：
+
+| 请求 | cached / prompt | prefill | decode | total |
+|---|---:|---:|---:|---:|
+| 会话首问（`X-Tingly-Infer-Session: new`） | 0 / 40 | 147.0 ms | 706.5 ms | 911.1 ms |
+| 会话续用（同一句柄） | 39 / 40 | 17.3 ms | 751.8 ms | 770.1 ms |
+| 无会话对照 | 0 / 40 | 128.8 ms | 746.5 ms | 939.5 ms |
+| bge 嵌入（12 token） | — | — | — | 26.0 ms，384 维 |
+
+会话续用把预填充从 147 ms 降到 17 ms，答案文本与首问一致；`/healthz` 显示会话 1/2、TTL 5m。
+三个补全期间会话保持活动，offload 计数为 0；offload 层只承接被淘汰的前缀/会话。嵌入走同一进程的
+bge 实例，未触发任何会话或 KV 配置错误。主机负载使 total 抖动约 20%，prefill 差距远大于噪声。
+
+```sh
+YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu ./.local/tingly-infer validate --config config/mixed.yaml
+YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu ./.local/tingly-infer -config config/mixed.yaml \
+  -observe -request-ring 16 -kv-offload-host-limit-mib 32
+```

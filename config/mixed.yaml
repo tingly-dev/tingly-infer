@@ -1,0 +1,52 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: mixed
+spec:
+  server:
+    port: 18192
+    timeout: 3m
+  runtime:
+    library: auto
+    context: 2048
+  resources:
+    maxLoaded: 2
+  reload:
+    wait: 30s
+    inPlace: true
+  models:
+    # A chat model keeps explicit KV sessions, a prefix slot and host KV
+    # offload. These are per-model: the embedding model below leaves every
+    # chat-only option at its default instead of inheriting them.
+    - id: qwen
+      path: ../.local/qwen.gguf
+      source:
+        repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+        revision: 9217f5db79a29953eb74d5343926648285ec7e67
+        file: qwen2.5-0.5b-instruct-q8_0.gguf
+        sha256: ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
+        size: 675710816
+      runtime:
+        sessions: 2
+        sessionTTL: 5m
+        prefixSlots: 1
+        kvOffloadMiB: 64
+      lifecycle:
+        preload: true
+        keepAlive: 5m
+    # Encoder-only embeddings: no chat template, no chat KV state. It
+    # inherits the service parallel/context defaults; sessions and offload
+    # stay off. batchTokens bounds one embedding call.
+    - id: bge
+      path: ../.local/bge.gguf
+      source:
+        repo: CompendiumLabs/bge-small-en-v1.5-gguf
+        revision: d32f8c040ea3b516330eeb75b72bcc2d3a780ab7
+        file: bge-small-en-v1.5-q8_0.gguf
+        sha256: ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514
+        size: 36806944
+      runtime:
+        batchTokens: 256
+      lifecycle:
+        preload: true
+        keepAlive: 10m

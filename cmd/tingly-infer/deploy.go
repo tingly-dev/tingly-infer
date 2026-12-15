@@ -269,6 +269,7 @@ func (v *validator) printText(dep *deployment, index int, name string, entry *mo
 		}
 	}
 	v.printLifecycle(dep, name, cfg)
+	v.printRuntime(cfg)
 	v.printPlacement(name, cfg)
 	if len(cfg.Options.Adapters) > 0 {
 		v.printf("  adapters:")
@@ -348,6 +349,23 @@ func (v *validator) printImage(dep *deployment, name string, entry *modelEntry, 
 
 func (v *validator) printLifecycle(dep *deployment, name string, cfg *infer.ModelConfig) {
 	v.printf("  lifecycle preload=%t keepAlive=%s persistent=%t\n", cfg.Preload, cfg.KeepAlive, cfg.Persistent)
+}
+
+// printRuntime reports the per-model options after the service default and
+// any models[].runtime override were combined. Values are pre-resolve: the
+// GGUF context cap and embedding defaults are applied only when the model
+// instance is created, so /healthz remains the effective view.
+func (v *validator) printRuntime(cfg *infer.ModelConfig) {
+	o := cfg.Options
+	ttl := "default"
+	if o.SessionTTL > 0 {
+		ttl = o.SessionTTL.String()
+	}
+	v.printf("  runtime (configured) context=%d parallel=%d queue=%d sessions=%d sessionTTL=%s prefixSlots=%d batch=%t batchTokens=%d kvType=%s\n",
+		o.Context, o.Parallel, o.Queue, o.Sessions, ttl, o.PrefixSlots, o.Batch, o.BatchTokens, displayKVType(o.KVType))
+	if o.OffloadMiB > 0 {
+		v.printf("  kvOffload host=%dMiB disk=%dMiB\n", o.OffloadMiB, o.OffloadDiskMiB)
+	}
 }
 
 func (v *validator) printPlacement(name string, cfg *infer.ModelConfig) {

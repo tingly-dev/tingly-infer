@@ -159,6 +159,17 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	case o.GPULayers == metal.Auto && positions > 20:
 		return o, errors.New("automatic Metal planning supports at most 20 sequences; set explicit gpu layers")
 	}
+	// A per-model offload budget is only a share of the process-wide host
+	// ledger. Clamp it after validating the configured value, so a typo still
+	// fails; /healthz and the tier never advertise more than the process can
+	// hold. The shared ledger still rejects concurrent claims.
+	if o.OffloadHost != nil {
+		if limit := o.OffloadHost.LimitBytes(); limit > 0 {
+			if maxMiB := int(limit >> 20); o.OffloadMiB > maxMiB {
+				o.OffloadMiB = maxMiB
+			}
+		}
+	}
 	return o, nil
 }
 
