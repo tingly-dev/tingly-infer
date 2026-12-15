@@ -308,7 +308,11 @@ func resolveSpec(cfg ModelConfig) (model.Spec, error) {
 	if cfg.Options.MMProj == "" {
 		return spec, nil
 	}
-	return model.WithProjector(spec, cfg.Options.MMProj, cfg.PinnedOnly)
+	declared, err := model.WithProjector(spec, cfg.Options.MMProj, cfg.PinnedOnly)
+	if err != nil {
+		return model.Spec{}, projectorError(err)
+	}
+	return declared, nil
 }
 
 // NewManager verifies metadata up front. maxLoaded=0 disables the count limit.
@@ -688,7 +692,7 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 	}
 	// Reject unsupported features before evicting another model.
 	opts := svc.config.Options
-	probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking}}
+	probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision}}
 	if err := probe.check(msgs, opt, emit != nil, s.Key != "" && opts.Sessions == 0); err != nil {
 		return contracts.Result{}, err
 	}

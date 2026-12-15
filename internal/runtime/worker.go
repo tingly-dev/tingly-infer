@@ -33,7 +33,7 @@ func openWorkerModel(req workerLoad) (*endpoint, error) {
 	}
 	if req.Options.MMProj != "" {
 		if spec, err = model.WithProjector(spec, req.Options.MMProj, false); err != nil {
-			return nil, err
+			return nil, projectorError(err)
 		}
 	}
 	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA || spec.Identity != req.Identity {

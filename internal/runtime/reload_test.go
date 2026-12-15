@@ -46,7 +46,7 @@ func (f *fakeFiles) resolve(cfg ModelConfig) (model.Spec, error) {
 	if !ok {
 		return model.Spec{}, fmt.Errorf("open %s: no such file", cfg.Path)
 	}
-	return model.Spec{Info: model.Info{ID: cfg.Path, SHA256: digest}}, nil
+	return model.Spec{Info: model.Info{ID: cfg.Path, SHA256: digest, Vision: cfg.Options.MMProj != ""}}, nil
 }
 
 func (f *fakeFiles) open(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {
@@ -63,7 +63,7 @@ func (f *fakeFiles) open(path string, spec model.Spec, o CPUOptions) (*endpoint,
 	ep := &endpoint{
 		spec:      spec,
 		admission: scheduler.NewAdmission(max(1, o.Parallel), 0, 0),
-		caps:      Capabilities{Streaming: true, SessionCache: o.Sessions > 0},
+		caps:      Capabilities{Streaming: true, SessionCache: o.Sessions > 0, Vision: o.MMProj != ""},
 		sessions:  cache.New(o.Sessions, 0, time.Minute, func() cache.State { return nil }),
 		generate: func(ctx context.Context, _ []contracts.Message, _ contracts.ChatOptions, _ func(string) error) (contracts.Result, error) {
 			if hold != nil {

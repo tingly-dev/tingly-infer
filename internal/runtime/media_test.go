@@ -98,3 +98,14 @@ func TestStatusModelCapabilities(t *testing.T) {
 		t.Fatal("vision missing from the model card")
 	}
 }
+
+// TestManagerVisionPreflight proves the managed preflight carries the
+// declared projector capability, so image requests reach the replica.
+func TestManagerVisionPreflight(t *testing.T) {
+	f := newFakeFiles("vlm")
+	m := f.manager(t, []ModelConfig{entry("vlm", func(c *ModelConfig) { c.Options.MMProj = "proj.gguf" })}, 0)
+	res, err := m.Chat(t.Context(), "vlm", []contracts.Message{{Role: "user", Blocks: []contracts.Block{mediaImage(t)}}}, contracts.ChatOptions{MaxTokens: 8}, nil)
+	if err != nil || res.Text != "vlm#1" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

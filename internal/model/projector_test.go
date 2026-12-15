@@ -11,6 +11,30 @@ import (
 	"testing"
 )
 
+func TestResolveProjectorRejectsInvalid(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.gguf")
+	if err := os.WriteFile(bad, []byte("not a GGUF projector"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveProjector(bad); err == nil || !strings.Contains(err.Error(), "invalid projector GGUF") {
+		t.Fatalf("got %v", err)
+	}
+	// WithProjector names the file when resolution fails.
+	if _, err := WithProjector(Spec{}, bad, false); err == nil || !strings.Contains(err.Error(), bad) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := ResolveProjector(filepath.Join(dir, "missing.gguf")); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "empty.gguf"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveProjector(filepath.Join(dir, "empty.gguf")); err == nil || !strings.Contains(err.Error(), "nonempty") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // projectorFixture builds a v3 metadata-only mmproj header. The marker makes
 // two fixtures differ without changing the vision metadata.
 func projectorFixture(t testing.TB, marker byte) []byte {
@@ -148,6 +172,25 @@ func TestProjectorPinnedAdmission(t *testing.T) {
 	}
 	if _, err := WithProjector(unpinned, projB, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestProjectorOnlyEntryKeepsRoute proves a catalog entry that pins only a
+// projector does not rename the content-derived model ID.
+func TestProjectorOnlyEntryKeepsRoute(t *testing.T) {
+	dir := t.TempDir()
+	projects := t.TempDir()
+	model, spec := writeModel(t, dir, "m.gguf", 3)
+	proj, projSum := writeProjector(t, projects, "proj.gguf", 1)
+	pinCheckpoints(t, map[string]Checkpoint{spec.SHA256: {Projector: projSum}})
+
+	pinned, err := Resolve(model, true)
+	if err != nil || pinned.ID != spec.ID || !pinned.Pinned || pinned.Projector.SHA256 != "" {
+		t.Fatalf("projector-only entry changed the route: %+v %v", pinned.Info, err)
+	}
+	declared, err := WithProjector(pinned, proj, true)
+	if err != nil || declared.ID != spec.ID || declared.Projector.SHA256 != projSum || !declared.Vision {
+		t.Fatalf("projector not declared: %+v %v", declared.Info, err)
 	}
 }
 

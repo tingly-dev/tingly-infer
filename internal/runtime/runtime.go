@@ -97,7 +97,7 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 		// Declare the projector before loading so strict admission covers it
 		// and the descriptor's identity includes both files.
 		if spec, err = model.WithProjector(spec, opts.MMProj, pinned); err != nil {
-			return nil, err
+			return nil, projectorError(err)
 		}
 	}
 	ep, err := loadEndpoint(path, spec, opts)

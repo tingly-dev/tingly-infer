@@ -18,14 +18,15 @@ const maxHeader = 32 << 20
 var unsafeID = regexp.MustCompile("[^a-z0-9]+")
 
 func identity(sum, name, arch string) (string, bool) {
-	if entry, ok := lookup(sum); ok {
+	entry, pinned := lookup(sum)
+	if pinned && entry.ID != "" {
 		return entry.ID, true
 	}
 	slug := strings.Trim(unsafeID.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if slug == "" {
 		slug = strings.Trim(unsafeID.ReplaceAllString(strings.ToLower(arch), "-"), "-")
 	}
-	return "gguf-" + slug[:min(32, len(slug))] + "-" + sum[:24], false
+	return "gguf-" + slug[:min(32, len(slug))] + "-" + sum[:24], pinned
 }
 
 // Resolve reads a bounded header and streams the remaining bytes into the

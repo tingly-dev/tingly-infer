@@ -49,9 +49,8 @@ type Info struct {
 	Tools           bool   `json:"tools"`
 	Thinking        bool   `json:"thinking"`
 	Sequences       bool   `json:"sequences"`
-	// Vision is set when the loaded instance has a matching mmproj. The
-	// descriptor records only the projector's digest and architecture, never
-	// its path.
+	// Vision reports that the deployment declared an mmproj. The backend's
+	// Capabilities.Vision confirms mtmd actually initialized it.
 	Vision bool `json:"vision"`
 	// Identity hashes every declared component: the weights and, when
 	// supplied, the projector. A renamed projector keeps identity; changed

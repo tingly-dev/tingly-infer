@@ -10,7 +10,6 @@ const (
 	QwenID        = "qwen2.5-0.5b-instruct"
 	Qwen3ID       = "qwen3-0.6b"
 	Qwen35ID      = "qwen3.5-0.8b"
-	SmolVLMID     = "smolvlm-256m-instruct-q8-0"
 	SmolVLMSHA256 = "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65"
 	// SmolVLMProjectorSHA256 is the matching mmproj, verified with mtmd.
 	SmolVLMProjectorSHA256 = "7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd"
@@ -21,6 +20,8 @@ const (
 // is the only mmproj digest strict admission accepts with these weights.
 // Several checkpoints may name the same projector: the projector is identified
 // by its own file digest, so sharing one does not duplicate its identity.
+// An empty ID pins the components without renaming the route: the weights keep
+// their content-derived ID, so adding a projector does not break clients.
 type Checkpoint struct {
 	ID        string
 	Projector string // optional pinned mmproj SHA-256
@@ -34,7 +35,8 @@ var checkpoints = map[string]Checkpoint{
 	"0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c": {ID: Qwen35ID},
 	QwenSHA256: {ID: QwenID},
 	"9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031": {ID: Qwen3ID},
-	SmolVLMSHA256: {ID: SmolVLMID, Projector: SmolVLMProjectorSHA256, LlamaOnly: true},
+	// SmolVLM pins the mmproj but keeps the content-derived weights ID.
+	SmolVLMSHA256: {Projector: SmolVLMProjectorSHA256, LlamaOnly: true},
 	// GoInfer v0.27 dequantizes its Q4_K/Q6_K tensors, so it runs on either backend.
 	"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db": {ID: Qwen4BitID},
 	// SmolLM2 needs libllama for its smollm pre-tokenizer, which GoInfer declines.

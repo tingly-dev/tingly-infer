@@ -101,6 +101,10 @@ func (p Policy) defaultOutput() int {
 var ErrPolicy = errors.New("inference policy rejected request")
 var ErrUnsupported = errors.New("unsupported inference capability")
 
+// projectorError tags a projector declaration failure with ErrUnsupported, as
+// the llama loaders did before the projector became a descriptor component.
+func projectorError(err error) error { return fmt.Errorf("%w: %v", ErrUnsupported, err) }
+
 func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	id := spec.ID
 	if err := spec.CheckBackend(o.backendName()); err != nil {

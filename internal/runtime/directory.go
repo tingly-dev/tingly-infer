@@ -63,7 +63,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	if opts.MMProj != "" {
 		info, err := model.ResolveProjector(opts.MMProj)
 		if err != nil {
-			return nil, fmt.Errorf("projector %s: %w", opts.MMProj, err)
+			return nil, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, err))
 		}
 		projector = &info
 	}
@@ -92,7 +92,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 		}
 		if projector != nil {
 			if spec, err = model.DeclareProjector(spec, *projector, opts.MMProj, pinned); err != nil {
-				return nil, err
+				return nil, projectorError(err)
 			}
 		} else if spec.Projector.SHA256 != "" {
 			spec = model.WithoutProjector(spec)
@@ -122,15 +122,16 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	})
 }
 
-// samePath reports whether two configured paths name the same file without
-// requiring either to exist.
+// samePath reports whether two configured paths name the same file. It
+// follows symlinks and hardlinks, so an equivalent spelling still skips the
+// configured projector inside the scanned directory.
 func samePath(a, b string) bool {
-	aa, err := filepath.Abs(a)
+	aa, err := os.Stat(a)
 	if err != nil {
 		return false
 	}
-	bb, err := filepath.Abs(b)
-	return err == nil && aa == bb
+	bb, err := os.Stat(b)
+	return err == nil && os.SameFile(aa, bb)
 }
 
 func prepareRoutes(paths map[string]string, old map[string]*endpoint, load func(string, string) (*endpoint, error)) (map[string]*endpoint, error) {
