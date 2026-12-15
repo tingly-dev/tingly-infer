@@ -44,6 +44,7 @@ flowchart TD
 | [backend/sdcpp](image.md) | stable-diffusion.cpp 的 purego 绑定：不透明选项、生成、进度、取消与结果复制。生命周期与准入尚未接入 runtime，见[分阶段计划](image.md#分阶段计划) |
 | [backend/mlxgraph](mlx.md#导出流水线2026-12-15) | 读取 `script/mlxexport` 写出的 MLX 图清单：按 config 字段、safetensors 头、MLX 版本与设备匹配图，校验 SHA-256。不加载 MLX；mlx 后端尚未实现 |
 | [backend/mlxrt](mlx.md#mlx-c-算子绑定mlxrt2026-12-15) | mlx-c 的 purego 算子绑定：类型化数组、量化 matmul、注意力、RoPE、归一化、采样与 KV 更新，错误与流按 MLX 规则处理。未接入 runtime；模型图由 Go 侧构建时使用 |
+| [backend/mlxplan](mlx.md#模型计划2026-12-15) | 从 `config.json` 与 safetensors 头生成归一化的模型计划（家族、维度、注意力、MoE、量化、分词期望），供 Go 侧图构建器消费。只读头信息、不读张量、不链接 MLX；未知字段与不支持特性报错 |
 | [isolate](isolation.md) | 隔离子进程的帧协议、令牌握手、多路复用、看门狗与退避重启。宿主端点与子进程处理在 [runtime/isolation.go](../internal/runtime/isolation.go) 和 [runtime/worker.go](../internal/runtime/worker.go) |
 
 ## 增加一个计算后端

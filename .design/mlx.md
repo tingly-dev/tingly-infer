@@ -319,10 +319,13 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 **推荐路径 A。** 它满足用户的全部条件：模型图和内核来自 MLX，运行时没有 Python，不手写模型图，KV、会话、身份隔离、cache_control、分层卸载和预算都留在 Infer。B 作为 A 在 Mac 上性能或覆盖不达标时的备选。C 只做兜底。在 A 的阶段 1 有结论之前，(d)（TB 路由到外部 MLX 服务）仍是 Mac 用户的临时方案。
 
+2026-12-15 稍后用户把方向改为在 Go 里按 `config.json` 与权重头直接构建模型图，运行时同样没有 Python；导出流水线与 `mlxgraph` 保留为 Python 侧的对照（parity oracle）和回退路径，不再是运行时方案。见[模型计划](#模型计划2026-12-15)。
+
 | 阶段 | 内容 | 环境 | 退出条件 |
 |---|---|---|---|
 | 0（[#26](https://github.com/tingly-dev/tingly-infer/pull/26)） | 核实接口，Linux CPU 上端到端验证 | 本机 | 已完成：逐位一致 |
 | 0.5 | 轻量导出流水线：最小工具链、不下载权重导出、图键与共享、分桶、清单与 Go 端匹配，见[导出流水线](#导出流水线2026-12-15) | 本机 | 已完成：仅凭头信息或 config 导出的图，Go 加载真实权重后与 mlx-lm 逐位一致；两个检查点共用一张图 |
+| 0.6 | 纯 Go 模型计划 `internal/backend/mlxplan`：从 `config.json` 与 safetensors 头归一化家族、维度、注意力（RoPE 缩放、滑窗、softcap）、MoE、量化与分词期望，见[模型计划](#模型计划2026-12-15) | 本机 | 已完成：六个家族的真实 config 与头信息通过，未知字段与不支持特性全部报错，golden 与边界用例通过 |
 | 1 | 在 Mac 上用 GPU 设备导出 Qwen2.5-7B 4bit、Qwen3-30B-A3B（MoE）、一个滑动窗口模型（gemma3），用同一 Go 程序测预填充/解码 tok/s 与峰值内存，对比 mlx-lm 原生与 llama.cpp Metal（与[验证方法](#验证方法)合并） | **Apple Silicon，≥ 32 GB** | 导出图与 mlx-lm 原生相差 ≤ 5%，且相对 llama.cpp Metal 达到 1.3 倍阈值 |
 | 2 | 转换工具已由阶段 0.5 完成；build tag 下的 `internal/backend/mlx`（purego 绑定、锁线程执行器、固定缓冲区 KV 作为 `cache.State`、前缀池、safetensors 卸载、预算）；Linux CPU 上用小模型做正确性测试 | 本机即可（正确性），Mac（性能） | 假库与真实小模型测试通过，接入 Manager 与隔离 worker |
 | 3 | 批外观与 B 分桶；`RotatingKVCache`、`ArraysCache` 外观；Metal 打包（dylib + metallib + SHA-256 安装器）；macOS CI | Apple Silicon | 覆盖 3 种缓存种类，并发 1/4/16 达标 |
@@ -493,6 +496,68 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgraph
 | 跨平台加载 | purego 只在 darwin/BSD/Linux 提供 `Dlopen`/`Dlsym` | 按平台拆分加载器：Unix 用 purego，Windows 用 `LoadLibraryEx`/`GetProcAddress`，其它平台返回不支持 |
 | 空句柄 | `mlx_string_new`、`mlx_array_new` 成功时 `ctx` 为 NULL，句柄值就是 0 | 构造器不能把 0 一律当失败，只有报错回调有内容时才判失败 |
 | 可选参数 | `mlx_optional_int/float` 是 8 字节结构体按值传递 | 绑定用同布局的 Go 结构体，量化与 RoPE 测试验证 ABI |
+
+## 模型计划（2026-12-15）
+
+**决定**（用户，2026-12-15）：MLX 的模型图改由 Go 按 `config.json` 与 safetensors 头直接构建，运行时不依赖 Python，也不预先导出计算图。图构建之前先有一个归一化的**模型计划**：它把不同家族的 config 与权重布局翻译成同一套结构，图构建器只读计划，不再各自解释 config。导出流水线（`script/mlxexport`）与 `mlxgraph` 继续作为 Python 侧的对照与回退，不属于运行时路径。
+
+实现在 [`internal/backend/mlxplan`](../internal/backend/mlxplan)：纯 Go、`CGO_ENABLED=0`，只读 `config.json` 与 safetensors 头，不读张量数据、不链接 MLX。`Load(dir)` 读取模型目录，`Parse(config, headers)` 供测试或远程头信息使用。
+
+### 计划内容
+
+| 类别 | 字段 |
+|---|---|
+| 架构 | `family`（qwen2、qwen3、qwen3_moe、llama、mistral、gemma3）、原始 `model_type`、mlx-lm 模块名（mistral 映射为 llama）、期望的 `architectures` 类 |
+| 维度 | hidden、层数、注意力头、KV 头、head_dim（缺失时按家族规则推导）、intermediate、vocab、最大位置、是否共享词嵌入 |
+| 注意力 | 缩放系数、RoPE theta / traditional / 缩放类型与全部参数、partial rotary factor、逐层 full/sliding、滑窗大小与 gemma3 的 pattern、qkv/o bias、QK norm、gemma3 的 query_pre_attn_scalar、softcap |
+| 归一化 | 类型（`rmsnorm` 或 gemma3 的 `rmsnorm_offset`，后者权重为 1+w）与 epsilon；gemma3 的 pre/post-feedforward norm |
+| MLP | 激活（silu / gemma3 的 gelu_approx）、是否 gated、bias；MoE 的专家数、top-k、专家 intermediate、router 设置、逐层 dense/moe |
+| 量化 | 默认 bits / group_size / mode；embedding、lm_head 与其它偏离默认值的模块覆盖；由 packed uint32 权重、scales、biases 反推并与 config 中的量化配置核对 |
+| 分词 | 期望的 tokenizer.json 模型类型、byte-level 预分词器 id（qwen2；llama 家族同时包含 Llama 2 与 Llama 3，故留空由 tokenizer.json 决定）、对话模板查找顺序与实际来源 |
+| 审计 | 已消费的 config 键、作为元数据忽略的键、归一化警告 |
+
+### 失败要响亮
+
+计划绝不返回“尽力而为”的结果。以下情况一次性返回 `UnsupportedError`，逐条列出键名与原始 JSON 值：
+
+- 未知架构，或某家族不读取的结构性 config 键；
+- 不支持的 RoPE 类型（longrope、mrope、deepseek_yarn、telechat3-yarn）、softcap、共享专家、`use_sliding_window: true`、mxfp4/nvfp4 量化；
+- 权重与 config 不一致：模块缺失、dtype/形状不符、量化参数不符、config 声明了不存在的模块覆盖、共享词嵌入与 `lm_head.weight` 的有无矛盾、逐专家 MoE 布局，以及缺失或多余的 `.weight` / `.scales` / `.biases` / `.bias` 张量。
+
+这样图构建器不会在“看起来合理但算错”的模型上继续。计划格式带 `format` 版本号，字段含义变化时递增。
+
+### 家族与特性覆盖
+
+“支持”表示计划中已归一化并与 config 核对；“拒绝”表示该配置键或启用值会明确报错。RoPE 缩放对除 qwen3_moe 外的五个家族支持 default、linear、dynamic、yarn、llama3、proportional；qwen3_moe 的参考实现直接构造普通 RoPE、不读 rope_scaling，因此非空值被拒绝。
+
+| 家族 | mlx-lm 模块 | RoPE 缩放 | QK norm | MoE | 滑动窗口 |
+|---|---|---|---|---|---|
+| qwen2 | qwen2 | 支持 | 无 | 拒绝 | 拒绝（`use_sliding_window: true` 报错） |
+| qwen3 | qwen3 | 支持 | 支持 | 拒绝 | 拒绝 |
+| qwen3_moe | qwen3_moe | 仅 null（非空拒绝） | 支持 | 支持（无共享专家） | 拒绝 |
+| llama | llama | 支持 | 无 | 拒绝 | 支持（`layer_types`） |
+| mistral | llama | 支持 | 无 | 拒绝 | 仅 `layer_types` 生效；普通 Mistral config 的窗口不生效并给出警告 |
+| gemma3 | gemma3_text | 支持 | 支持 | 拒绝 | 支持（`sliding_window_pattern`） |
+
+与 mlx-lm 参考实现对齐的几处细节：
+
+- qwen2 固定对 q/k/v 加 bias、o 不加，并且总是用 `hidden_size / num_attention_heads` 推导 `head_dim`；config 写了不同的 `head_dim` 会报错。
+- mistral 在 mlx-lm 里走 llama 模块，普通 Mistral config 没有 `layer_types`，因此默认全为 full attention，`sliding_window` 不生效；计划显式给出这条警告，而不是静默忽略。
+- gemma3 是否共享词嵌入只能由 `lm_head.weight` 是否存在判断，因此 gemma3 必须有头信息；gemma3 的非空 softcap 会被拒绝，因为 mlx-lm 的参考实现没有实现。
+- 只支持 affine 量化（packed uint32 权重加 F16/BF16/F32 的 scales 与 biases）；逐专家 MoE 布局被拒绝，mlx-community 存的是融合后的 `switch_mlp`。计划声明的 bias 必须与权重头一致：缺失或多出的 `.bias` 张量都会报错。
+- gemma3 省略 `head_dim` / `rms_norm_eps` 时采用 dataclass 默认值（256 / 1e-6），随后由权重形状校验；未知或过大的层数、字段在分配切片前就被拒绝，`config.json` 与 `tokenizer_config.json` 的读取有大小上限。
+- 权重头与计划必须逐张量对应：缺失的权重、bias、scales，以及计划中没有的额外 `.weight` / `.scales` / `.biases` / `.bias` 都会报错；llama/mistral 的 `layer_types` 若没有任何 full attention 层也被拒绝（mlx-lm 构造时会失败）。
+
+### 验证
+
+- 真实 config：`testdata/configs` 与 `testdata/headers` 取自六个 mlx-community 仓库（版本记录在 `testdata/README.md`），头信息由 safetensors 头的 HTTP Range 读取生成，不含张量数据；`testdata/golden` 是稳定的计划 JSON。
+- 合成用例：缺失 head_dim、partial rope、逐层滑窗、MoE、embedding/lm_head 不同量化位数。
+- 失败用例：未知架构/字段、超出家族的键、longrope、共享专家、softcap、量化与权重不一致、逐专家布局、共享词嵌入矛盾。
+
+```sh
+CGO_ENABLED=0 go test ./internal/backend/mlxplan
+CGO_ENABLED=0 go vet ./internal/backend/mlxplan
+```
 
 ## 与图像生成目标的关系
 

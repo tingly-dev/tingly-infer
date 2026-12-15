@@ -1,0 +1,210 @@
+{
+  "format": 1,
+  "architecture": {
+    "family": "qwen2",
+    "model_type": "qwen2",
+    "module": "qwen2",
+    "class": "Qwen2ForCausalLM"
+  },
+  "dims": {
+    "hidden": 896,
+    "layers": 24,
+    "heads": 14,
+    "kv_heads": 2,
+    "head_dim": 64,
+    "intermediate": 4864,
+    "vocab": 151936,
+    "max_position": 32768,
+    "tie_embeddings": true
+  },
+  "attention": {
+    "scale": 0.125,
+    "rope": {
+      "theta": 1000000,
+      "traditional": false
+    },
+    "partial_rotary_factor": 1,
+    "qkv_bias": true,
+    "o_bias": false,
+    "qk_norm": false
+  },
+  "norm": {
+    "type": "rmsnorm",
+    "epsilon": 0.000001
+  },
+  "mlp": {
+    "act": "silu",
+    "gated": true,
+    "bias": false
+  },
+  "quantization": {
+    "enabled": true,
+    "bits": 4,
+    "group_size": 64,
+    "mode": "affine"
+  },
+  "tokenizer": {
+    "model_type": "BPE",
+    "pre_tokenizer": "qwen2",
+    "template_candidates": [
+      "chat_template.jinja",
+      "tokenizer_config.json"
+    ]
+  },
+  "layers": [
+    {
+      "index": 0,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 1,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 2,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 3,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 4,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 5,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 6,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 7,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 8,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 9,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 10,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 11,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 12,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 13,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 14,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 15,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 16,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 17,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 18,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 19,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 20,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 21,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 22,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 23,
+      "attention": "full",
+      "mlp": "dense"
+    }
+  ],
+  "audit": {
+    "consumed": [
+      "architectures",
+      "attention_dropout",
+      "hidden_act",
+      "hidden_size",
+      "intermediate_size",
+      "max_position_embeddings",
+      "max_window_layers",
+      "num_attention_heads",
+      "num_hidden_layers",
+      "num_key_value_heads",
+      "quantization",
+      "quantization.bits",
+      "quantization.group_size",
+      "rms_norm_eps",
+      "rope_theta",
+      "sliding_window",
+      "tie_word_embeddings",
+      "use_sliding_window",
+      "vocab_size"
+    ],
+    "ignored": [
+      "bos_token_id",
+      "eos_token_id",
+      "initializer_range",
+      "torch_dtype",
+      "transformers_version",
+      "use_cache"
+    ],
+    "warnings": [
+      "qwen2 config sets sliding_window=32768 but use_sliding_window is false, so it is inactive"
+    ]
+  }
+}
