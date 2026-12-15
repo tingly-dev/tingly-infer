@@ -122,6 +122,9 @@ func TestCachedCandidatesRejectsOtherHostsAndTraversal(t *testing.T) {
 		"https://example.com/org/repo/resolve/main/model.gguf",
 		"https://huggingface.co/org/../resolve/main/model.gguf",
 		"https://huggingface.co/org/repo/blob/main/model.gguf",
+		"https://huggingface.co/a%2Fb/repo/resolve/main/model.gguf",
+		"https://huggingface.co/a%5C../repo/resolve/main/model.gguf",
+		"https://huggingface.co/org/repo/resolve/main/../model.gguf",
 	} {
 		if got := cachedCandidates("/cache", u, "d"); got != nil {
 			t.Fatal(u, got)

@@ -13,7 +13,8 @@
 #   DRY_RUN=1   print steps and curl commands without running them
 #   KEEP=1      leave the worker running after the tests
 #   TINGLY_INFER_API_KEY  sent as a bearer token when set (the worker requires it then)
-set -euo pipefail
+# No -u: macOS ships Bash 3.2, where "${empty[@]}" is an unbound variable.
+set -eo pipefail
 
 kind=${1:-}
 case "$kind" in
@@ -153,8 +154,9 @@ run task build TARGET="$target"
 step "Start worker on $base (log $log)"
 show "$bin" -model "$model" -lib "$lib" -port "$port" "${extra[@]}"
 if [ -z "$dry" ]; then
-	if curl -fsS -o /dev/null "${auth[@]}" "$base/healthz" 2>/dev/null; then
-		echo "port $port already serves a worker; stop it or pick another PORT" >&2
+	# Any HTTP answer (even 401 from a worker with another key) means busy.
+	if curl -s -o /dev/null --max-time 2 "$base/healthz"; then
+		echo "port $port is already in use; stop that process or pick another PORT" >&2
 		exit 1
 	fi
 	mkdir -p "$(dirname "$log")"
@@ -249,7 +251,7 @@ stream() {
 	fi
 	printf '\n'
 	grep -q '^data: \[DONE\]' "$raw" && done=1
-	text=$(sed -n 's/^data: //p' "$raw" | grep -v '^\[DONE\]' | jq -j '.choices[0].delta.content // empty')
+	text=$(sed -n 's/^data: //p' "$raw" | grep -v '^\[DONE\]' | jq -j '.choices[0].delta.content // empty') || true
 	rm -f "$raw"
 	if [ -z "$done" ]; then
 		fail "$name: stream did not end with [DONE]"
