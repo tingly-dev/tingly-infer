@@ -3,6 +3,7 @@
 [快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/README.md#实现与决策)
 
 - [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
+- [音频输入](#音频输入语音理解) · [嵌入](#嵌入模型与-v1embeddings) · [图像生成与编辑](#图像生成与编辑) · [批量推理](#批量推理v1batches) · [MLX](#mlx仅-macos-arm64)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
 
@@ -159,7 +160,7 @@ task inspect MODEL=.local/bge.gguf
 # adapter=embedding、pooling=cls、embedding_dim=384、embedding_only=true
 ```
 
-用 YAML 启动；`library` 指向 llama.cpp 目录（`auto` 使用 `lib/` 下已安装的版本）：
+用 YAML 启动；`library` 指向 llama.cpp 目录（`auto` 使用 `lib/` 下已安装的版本）。模型与库路径相对 YAML 所在目录，因此把文件放在 `.local/embed.yaml` 时权重写 `bge.gguf`：
 
 ```yaml
 apiVersion: infer.tingly.dev/v1alpha1
@@ -170,7 +171,7 @@ spec:
   runtime: {library: auto, context: 512, batchTokens: 1024}
   models:
     - id: bge-small
-      path: .local/bge.gguf
+      path: bge.gguf
 ```
 
 ```sh
@@ -179,9 +180,84 @@ curl -s localhost:18192/v1/embeddings -H 'Content-Type: application/json' \
   -d '{"model":"bge-small","input":["A man is playing a guitar.","The stock market fell."]}'
 ```
 
-响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`，编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
+响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`，以及多模态模型的 `vision`、`audio`；编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
 
-限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型、GoInfer CPU 后端和隔离 worker 也不提供该路径。
+限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型和 GoInfer CPU 后端也不提供该路径。隔离 worker 经 `EmbedRequest` 帧同样提供嵌入，编码器-only 模型可以隔离并只开放嵌入。
+
+## 图像生成与编辑
+
+生图由 stable-diffusion.cpp 执行，Manager 负责加载、显存估算、准入、取消、隔离与请求追踪。先取权重与运行库：
+
+```sh
+task image:fetch                 # SD-Turbo Q8_0 -> .local/image/sd-turbo，CPU 可跑
+task image:check                 # 离线校验文件、摘要与 manifest.json
+task sdcpp:fetch                 # 固定版本运行库 -> lib/sdcpp/<版本>/<平台>/
+```
+
+在仓库根目录写 `image.yaml`。模型与库路径相对文件所在目录，`library` 也可写绝对路径或自行解压的官方共享库目录：
+
+```yaml
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  server: {port: 18191, timeout: 5m}
+  runtime: {isolation: worker}   # 可选：生图在受监管子进程中运行
+  models:
+    - id: sd-turbo
+      image:
+        diffusion: .local/image/sd-turbo/model.gguf
+        library: lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
+        threads: 4
+        defaults: {steps: 1, width: 256, height: 256, cfg: 1}
+```
+
+```sh
+task serve CONFIG=image.yaml
+
+curl -fsS http://127.0.0.1:18191/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"sd-turbo","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}' \
+  | jq -r '.data[0].b64_json' | base64 -d > cat.png
+
+# 图像编辑：image 必填，mask 可选，strength 属于 (0,1]（省略时 0.75），越大越偏离原图
+curl -fsS http://127.0.0.1:18191/v1/images/edits \
+  -F model=sd-turbo -F prompt="make it snow" -F strength=0.6 \
+  -F image=@cat.png -F mask=@mask.png \
+  | jq -r '.data[0].b64_json' | base64 -d > cat-snow.png
+```
+
+- Qwen-Image 与 Qwen-Image-Edit 组件更多、需要 GPU：`task image:fetch IMAGE_MODEL=qwen-image-q4-k-m` 或 `qwen-image-edit-q4-k-m`，`image` 块按需填 `diffusion`、`textEncoder`、`vision`、`vae`。
+- 默认 512×512、20 步、CFG 7，`defaults` 可改；`maxCount`（默认 4）、`maxWidth`、`maxHeight` 是准入上限。编辑请求的 `n` 只能为 1，单张输入上限 16 MiB。
+- `response_format` 只接受 `b64_json`。独立端点用于本机联调，生产网关与 Anthropic 工具映射由 TB 负责。
+- 组件清单、镜像与离线用法见[模型供给](.design/image.md#模型供给)，编辑语义与实测见[图像编辑](.design/image.md#图像编辑img2img-与局部重绘2026-12-15)。
+
+## 批量推理（`/v1/batches`）
+
+离线分类、评测或翻译可一次提交多条提示，避免并发敲打单请求端点。请求内联在 JSON 中，最多 1024 项、1 MiB；结果保持输入顺序，单项失败只写入该条目的 `error`，不影响其他项。
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/batches \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen","requests":[
+    {"id":"a","messages":[{"role":"user","content":"只回答：1+1"}],"max_tokens":8},
+    {"id":"b","messages":[{"role":"user","content":"只回答：2+2"}],"max_tokens":8,"timeout_ms":5000}
+  ]}'
+```
+
+条目使用 Chat 的字段，外加 `id`、`priority` 和 `timeout_ms`；`stream` 必须为 false。项按 `priority` 从高到低排序，再按 `batchTokens` 与并发槽分块，后台优先级保证交互请求先排队。Go 调用方使用 `Runtime.BatchChat` 或 `Manager.BatchChat`，可获得总期限、单项超时、进度和有序回调。这里只用于本机联调，持久任务与对外批量协议由 TB 负责。详见[批量推理](.design/control.md#批量推理)。
+
+## MLX（仅 macOS arm64）
+
+MLX 是可选实验路径：运行时库由 `task mlx:fetch` 固定并校验，模型图在 Go 侧从 `config.json` 与 safetensors 构建（`internal/backend/mlxgo`），Python 只在测试中作对齐 oracle。尚未提供 `serve:mlx`，它和 `curl:mlx` 仍是路线图中的提议。
+
+```sh
+task mlx:fetch                    # 安装到 lib/mlx/0.32.5/darwin-arm64/
+task mlx:check                    # 加载两个 dylib 并报告版本
+task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit   # 缓存优先，缺失时下载
+```
+
+`MLX_LIB` 可覆盖库路径；`MLX_MODEL` 接受 HF 仓库 ID 或本地模型目录，`bench:mlx` 输出预填充、解码、首 token 与内存数据。已对齐 qwen2、llama、qwen3 三个家族；Metal、批处理、滑动窗口与 MoE/gemma3 尚未覆盖。参见 [MLX 接入](.design/mlx.md)、[Go 图构建](.design/mlx.md#go-图构建mlxgo2026-12-15)与[运行时库供给](.design/mlx.md#运行时库供给mlxfetch2026-12-15)。
 
 ## Task 构建与启动
 
@@ -297,7 +373,7 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: applicati
     "type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}}}}'
 ```
 
-`GET /v1/models/{id}` 返回单个模型。`/v1/completions`、`/v1/embeddings` 等未提供的路由返回 JSON 404。
+`GET /v1/models/{id}` 返回单个模型。`/v1/completions` 等未提供的路由返回 JSON 404；`/v1/embeddings`、`/v1/images/*` 和 `/v1/batches` 只在对应模型或入口存在时注册。
 
 Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
 传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 Infer 仓库根目录执行，
@@ -648,7 +724,7 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestLocalInferenceG
 每个模型最多保留 -sessions 指定数量的会话，含正在执行的会话。
 容量不足时淘汰最久未使用的空闲项，全部在用或同一会话并发访问返回 429。
 空闲达到 -session-ttl（默认五分钟）、模型卸载或生成失败后缓存失效。收到 409 时使用 new 重试。
-模型限制为 `(parallel + sessions) × context ≤ 8192`。仅在可信本机按需开启。
+模型限制为 `(parallel + sessions + 前缀槽) × context ≤ 8192`。仅在可信本机按需开启。
 
 网关代多个终端用户访问同一 worker 时，用 `-trust-identity` 启动（要求已设置 `TINGLY_INFER_API_KEY`），
 并在请求中携带 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`，可选 `X-Tingly-Infer-User-Session`。

@@ -6,4 +6,6 @@
 - [模型生命周期、调度与 KV 会话](.design/lifecycle.md)
 - [计算后端与硬件](.design/execution.md)
 - [生成、工具与网关协议](.design/generation.md)
+- [图像生成与编辑](.design/image.md)
+- [MLX 接入与 Go 图构建](.design/mlx.md)
 - [M0–M7 原始设计决策和验收计划](.design/decisions.md)

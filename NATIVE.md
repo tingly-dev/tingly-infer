@@ -2,6 +2,7 @@
 
 Go 1.27，CGO_ENABLED=0。用 Open(path, CPUOptions{}) 创建 Runtime，
 通过 Backend.Chat(ctx, messages, options, emit) 传入完整历史及正数 MaxTokens。
+原生形状以 Anthropic Messages 为首要协议：System、内容块、cache_control、thinking 与 stop_sequence 都有 1:1 字段，OpenAI 文本与工具请求复用同一个 Chat。
 emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用。
 回调返回错误会停止解码。最终 Result 包含全文、调用、用量和停止原因，流式调用方不要重复输出全文。
 同一个 Runtime 的 Handler 和 Chat 共享排队与并发额度。停止接收请求后在回调外调用 Close，等待在途调用退出。
@@ -38,7 +39,11 @@ Manager 通过模型 ID 复用同一套冷启动、准入、设备预算和指�
 vectors, usage, err := m.Embed(ctx, "bge-small", texts)
 ```
 
-`Capabilities().Embedding` 表示该实例可以嵌入，`EmbeddingOnly` 表示它没有聊天模板、只能嵌入；对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，反向调用 Chat 同样拒绝。调用方负责拼接模型要求的指令前缀，Infer 原样编码。HTTP 入口见[使用指南](GUIDE.md#嵌入模型与-v1embeddings)，`/v1/models` 的 `capabilities` 用于路由判断。隔离 worker、GoInfer CPU 后端和生图模型暂不提供嵌入。
+`Capabilities().Embedding` 表示该实例可以嵌入，`EmbeddingOnly` 表示它没有聊天模板、只能嵌入；对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，反向调用 Chat 同样拒绝。调用方负责拼接模型要求的指令前缀，Infer 原样编码。HTTP 入口见[使用指南](GUIDE.md#嵌入模型与-v1embeddings)，`/v1/models` 的 `capabilities` 用于路由判断。生图模型和 GoInfer CPU 后端不提供嵌入；隔离 worker 经 `EmbedRequest` 帧同样提供，编码器-only 模型可以隔离并只开放嵌入，见[故障隔离](.design/isolation.md)。
+
+## 生图调用
+
+`Manager.GenerateImage(ctx, id, ImageRequest)` 与 `Runtime.GenerateImage` 复用同一套冷启动、准入、显存预算、取消与请求追踪。`ImageRequest.InitImage`、`Mask` 与 `Strength` 对应 img2img 和局部重绘；`Manager` 用模型 ID 选择实例。模型在 `ModelConfig.Image`（YAML 为 `spec.models[].image`）中描述，文件由 `task image:fetch` 供给，运行库由 `task sdcpp:fetch` 安装。HTTP 形状见[使用指南](GUIDE.md#图像生成与编辑)，设计与实测见[图像生成](.design/image.md)。
 
 ## TB 进程内调用
 
@@ -129,7 +134,7 @@ cfg="$(mktemp -d)"
 
 提供商沿用 TB OpenAI 类型，Anthropic 复用 TB 现有转换。SDK 输入在内存中做一次 JSON 规范化，
 保留 union 字段及 32 KiB 限制。Runtime.Chat 直接返回 Result，文本和已校验的工具回调
-由 SDK 的 BetaIterator 交给 TB 输出，无内部 HTTP 或 SSE。仅支持文本 Chat 和工具调用。当前 TB 实验分支的 Anthropic 入口仍经过 OpenAI 转换，改为直接映射块字段的改动见[TB 后续改动](.design/gateway-usage.md#tb-后续改动)。
+由 SDK 的 BetaIterator 交给 TB 输出，无内部 HTTP 或 SSE。TB 实验分支的原生入口仅接文本 Chat 和工具调用；嵌入、生图与批量目前走独立 HTTP 或 `Manager` 方法。当前 TB 实验分支的 Anthropic 入口仍经过 OpenAI 转换，改为直接映射块字段的改动见[TB 后续改动](.design/gateway-usage.md#tb-后续改动)。
 工具由调用方执行。请求取消、模型不匹配和推理失败均不得转发到网络。
 
 在独立的本地测试配置上启动 TB 后，在另一个终端把 TINGLY_TOOL_BOX_TOKEN 设置为该配置的模型令牌，

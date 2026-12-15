@@ -1,6 +1,6 @@
 # MLX 接入的重新评估
 
-2026-12-15 的调研，回答“MLX 已支持不少模型，Infer 能否接上 MLX”。2026-12-14 的结论是[不采用 MLX 后端](execution.md#不采用-mlx-后端)：mlx-c 只提供数组与算子，模型图在 mlx-lm（Python）和 mlx-swift-lm（Swift）里，用 Go 接 mlx-c 就要逐架构重写模型图。此后 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 增加了[受监管子进程](isolation.md)，于是有了另一种可能：不在 Go 里写模型图，而是把 MLX 现成的服务端当作外部引擎进程来管理。用户确认（2026-12-15）每次重写模型图的代价过大，因此本文的重点是复用 MLX 现有模型代码的几种方案。
+2026-12-15 的调研，回答“MLX 已支持不少模型，Infer 能否接上 MLX”。2026-12-14 的结论是[早期的 MLX 决策](execution.md#mlx-后端重新评估-2026-12-15)：mlx-c 只提供数组与算子，模型图在 mlx-lm（Python）和 mlx-swift-lm（Swift）里，用 Go 接 mlx-c 就要逐架构重写模型图。此后 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 增加了[受监管子进程](isolation.md)，于是有了另一种可能：不在 Go 里写模型图，而是把 MLX 现成的服务端当作外部引擎进程来管理。用户确认（2026-12-15）每次重写模型图的代价过大，因此本文的重点是复用 MLX 现有模型代码的几种方案。
 
 标注约定：**[事实]** 表示调研时（2026-12-15）在给出链接的源码、发行页或文档中核实过；**[估计]** 是推断或量级判断，尚未测量。本机是 Linux，以下内容都没有在 Mac 上运行过。
 

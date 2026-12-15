@@ -68,6 +68,9 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 | -vram-mib | TINGLY_INFER_VRAM_MIB | 单设备预留上限，和下一项同时指定 |
 | -vram-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |
 | -parallel / -batch | TINGLY_INFER_PARALLEL / TINGLY_INFER_BATCH | 并发槽数和批处理开关，默认 1 和 false |
+| -kv-type | 未开放 | KV 缓存类型 f16（默认）、q8_0 或 q4_0；量化 V 缓存要求 flash attention，见 [KV 量化](.design/resources.md#kv-量化) |
+
+LoRA 适配器没有独立的 worker 参数：在 YAML 或 JSON 清单的 `adapters` 中声明，随实例加载一次，请求用 `adapter` 与 `adapter_scale` 选择，见[LoRA 适配器](GUIDE.md#lora-适配器)与[模型适配](.design/models.md#lora-适配器)。
 
 TB 原生模式在 [注册及启动](NATIVE.md) 两步均提供环境变量。例如在同一个 shell 执行以下设置，再运行 infer connect --native 和 start。
 
