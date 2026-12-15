@@ -68,6 +68,7 @@ func (s *eventStream) start() error {
 	s.w.Header().Set("Content-Type", "text/event-stream")
 	s.w.Header().Set("Cache-Control", "no-store")
 	s.w.Header().Set("X-Accel-Buffering", "no")
+	s.w.Header().Set("X-Content-Type-Options", "nosniff")
 	return s.chunk(map[string]string{"role": "assistant", "content": ""}, nil, nil)
 }
 

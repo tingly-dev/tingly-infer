@@ -1129,14 +1129,16 @@ func (m *Manager) start(e *managed, f *flight) {
 		// A warm-up that waits for room is not a failing replica.
 		if e != m.warming || !errors.Is(err, ErrBusy) {
 			e.status.Failures++
-			e.status.LoadError = err.Error()
+			msg := redactPaths(err.Error(), e.svc.localPaths())
+			e.status.LoadError = msg
 			// An image model records every failed cold start, with the
 			// structured probe result when the load carried one.
 			if e.svc.image != nil {
-				probe := ImageProbe{State: "failed", At: time.Now(), Error: err.Error()}
+				probe := ImageProbe{State: "failed", At: time.Now(), Error: msg}
 				var pe *imageProbeError
 				if errors.As(err, &pe) {
 					probe = pe.probe
+					probe.Error = redactPaths(probe.Error, e.svc.localPaths())
 				}
 				e.status.Probe = &probe
 			}

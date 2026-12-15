@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -172,6 +174,31 @@ func TestManagerPressureAndRetry(t *testing.T) {
 	s := m.Status()
 	if s["a"].Unloads != 0 || s["b"].Unloads != 1 || s["c"].Failures != 1 || attempt != 3 {
 		t.Fatal(s)
+	}
+}
+
+// A failed cold start is published in /healthz. With no API key the loopback
+// listener is reachable by every local process, so the message must not carry
+// the configured model or projector path.
+func TestLoadErrorHidesPaths(t *testing.T) {
+	m := fakeManager(t, 0, "a")
+	defer m.Close()
+	e := m.one("a")
+	dir := t.TempDir()
+	model, projector := filepath.Join(dir, "private", "model.gguf"), filepath.Join(dir, "private", "mmproj.gguf")
+	e.svc.config.Path = model
+	e.svc.config.Options.MMProj = projector
+	e.prepare = func() (loader, error) {
+		return func([]string) (*endpoint, error) {
+			return nil, fmt.Errorf("llama: cannot open %s or %s", model, projector)
+		}, nil
+	}
+	if _, err := m.acquire(t.Context(), e); err == nil {
+		t.Fatal("expected a load failure")
+	}
+	s := m.Status()["a"]
+	if s.LoadError == "" || strings.Contains(s.LoadError, dir) || !strings.Contains(s.LoadError, "<path>") {
+		t.Fatalf("load error discloses a path: %q", s.LoadError)
 	}
 }
 

@@ -192,6 +192,7 @@ func (d *drainState) Wait(ctx context.Context) bool {
 func (d *drainState) serveReady(w http.ResponseWriter, r *http.Request) {
 	s := d.snapshot()
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if s.Draining {
 		w.Header().Set("Retry-After", retryAfter)
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -271,6 +272,7 @@ func drainAnswer(s drainSnapshot, status string, canceled int) map[string]any {
 // a scraper sees drain and worker-kill events next to the per-model metrics.
 func (d *drainState) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", observe.ContentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if d.base != nil {
 		if err := d.base(w); err != nil {
 			return
@@ -302,6 +304,7 @@ func (d *drainState) writeMetrics(w io.Writer) {
 
 func writeJSON(w http.ResponseWriter, status int, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(body)
 }

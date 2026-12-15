@@ -25,6 +25,7 @@ func Serve(w http.ResponseWriter, write func(io.Writer) error) {
 	}
 	w.Header().Set("Content-Type", ContentType)
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(b.Bytes())
 }
 

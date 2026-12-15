@@ -24,9 +24,9 @@
 
 llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模型和独立的 mmproj 投影文件：单模型使用 `-mmproj`，托管模型在 YAML/JSON 条目的 `mmproj` 字段声明，Go 调用方设置 `CPUOptions.MMProj`。只有 llama 后端接受该选项；加载成功后 `ModelInfo.Vision`、`Status.Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 都为真，`ModelInfo.Projector` 记录投影组件的摘要与大小。投影文件按部署方信任的文件处理，和权重一样在加载前计算完整摘要；严格模式还要求清单中该权重的条目声明同一投影摘要，见[文件身份与信任](models.md#文件身份与信任)。
 
-- 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"image","source":{...}}`，source 支持 Anthropic 的 base64 与 url 两种形式。url 只由可信原生调用方抓取（http/https，15 秒超时，8 MiB 上限）；OpenAI HTTP 入口不抓取远程 URL。图片与文本块按出现顺序渲染：每个图片块在模板输出中变成一个 mtmd 图像 chunk，前后的文本保持原位置。
+- 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"image","source":{...}}`，source 支持 Anthropic 的 base64 与 url 两种形式。url 只由可信原生调用方抓取（http/https，15 秒超时，8 MiB 上限）；默认客户端只解析并连接公网地址，私有、回环、链路本地、多播与 IPv4 嵌入前缀以及非 http(s) 重定向一律拒绝。需要内网或代理图源时，调用方应自行获取图片并以 base64 source 传入，HTTP 入口只接受 data: URI。图片与文本块按出现顺序渲染：每个图片块在模板输出中变成一个 mtmd 图像 chunk，前后的文本保持原位置。
 - OpenAI：`content` 数组接受 `image_url`，但只接受 base64 `data:` URI；远程 URL 返回 400 并说明原因，不静默丢弃。图片只允许出现在 user 消息，system、assistant 与 tool 消息中的图片返回 400。
-- 限制：每个请求至多 4 张图，每张解码后至多 8 MiB；文本仍限制 32 KiB，图片按 base64 解码后的字节另计预算，请求体总上限为文本预算加 base64 膨胀后的图片预算。PNG、JPEG、GIF 可用；mtmd 的 stb 解码器不支持 WebP，提前返回明确错误。
+- 限制：每个请求至多 4 张图，每张解码后至多 8 MiB；文本仍限制 32 KiB，图片按 base64 解码后的字节另计预算。图像与音频不能同时出现，因此请求体总上限取文本预算加 base64 膨胀后的较大者（图像或音频），不再相加。PNG、JPEG、GIF 可用；mtmd 的 stb 解码器不支持 WebP，提前返回明确错误。
 - 缓存：带图片的请求不使用自动前缀池，也不复用显式会话的 KV。图像 chunk 是嵌入而非 token，无法用 token 匹配验证；因此每次图像请求都重新预填充，会话 KV 不保留可匹配的 token。图片变化不可能命中旧前缀；同一会话随后发纯文本请求时，后端会先清空旧图像位置再解码。`cache_control` 与图片同用返回 400。图片 token 计入 `Result.PromptTokens` 和窗口预算。
 - 工具与思考：图片提示使用模型自带的模板，只渲染角色与内容；因此 `tools`、强制工具调用、思考模式以及回放的 thinking 历史不能与图片同用，显式返回 400，而不是静默丢弃。
 - 渲染：加载投影文件后，视觉得到启用时使用模型自带的 GGUF 聊天模板（llama.cpp 渲染并以掩码分段区分模板文本与用户文本），避免通用 ChatML 适配器丢失模型训练时的图像与轮次标记。
@@ -38,7 +38,7 @@ llama.cpp b13171 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 - 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"..."}}`。这是 Anthropic 内容块的文档化扩展（公开 Anthropic Messages 没有 audio 类型），source 复用图像的 `source` 形状，但只接受 base64；URL 不抓取。
 - OpenAI：`content` 数组接受 `input_audio`，`input_audio.data` 为 base64、`input_audio.format` 目前只接受 `wav`（映射为 `audio/wav`）；`mp3` 与其它格式返回 400。音频只允许出现在 user 消息。
 - 解码：`internal/media` 的纯 Go WAV 解析器支持 PCM 8/16/24/32 位与 IEEE float 32/64 位，多声道按平均下混为单声道；支持 8–192 kHz，采样率与投影要求不一致时按线性插值重采样（例如 44.1 kHz → 16 kHz），放大比例超过 8 倍或输出超过 1670 万采样时拒绝，避免小文件膨胀成大分配。MP3 需要编解码器，no-CGO 构建不包含。
-- 限制：每个请求至多 4 段、每段解码后至多 8 MiB；文本仍限制 32 KiB，音频按 base64 解码后的字节另计预算，请求体总上限同时包含图像与音频预算。
+- 限制：每个请求至多 4 段、每段解码后至多 8 MiB；文本仍限制 32 KiB，音频按 base64 解码后的字节另计预算。与图像互斥，请求体总上限取两者中较大者。
 - 缓存：与图像相同，音频 chunk 是嵌入而非 token，带音频的请求不使用自动前缀池，也不复用显式会话的 KV；每次重新预填充，`cached_tokens=0`，`cache_control` 与音频同用返回 400。音频 token 计入 `Result.PromptTokens` 与窗口预算。
 - 工具与思考：音频提示同样使用模型自带模板，只渲染角色与内容；`tools`、强制调用、思考模式与回放 thinking 历史不能与音频同用，显式返回 400。
 - 实测模型：`ggml-org/LFM2-Audio-1.5B-GGUF` Q8_0（模型 1.25 GB + mmproj 0.33 GB，投影类型 `lfm2a`）。10 秒新闻片段问发布者，模型回答 `The publisher name of the newspaper is **The New York Times**.`；原生与 OpenAI HTTP 路径一致，见[音频输入实测](../HISTORY.md#2026-12-15--音频输入mtmd)。
