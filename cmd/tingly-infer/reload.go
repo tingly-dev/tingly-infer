@@ -214,6 +214,7 @@ func (s *serviceReloader) logReload(ctx context.Context) (infer.ReloadResult, er
 // authentication, so only the TINGLY_INFER_API_KEY holder can reload.
 func (s *serviceReloader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Bound warm-up by the request deadline. Cancellation rejects the reload.
 	ctx, cancel := context.WithTimeout(r.Context(), s.start.timeout)
 	defer cancel()

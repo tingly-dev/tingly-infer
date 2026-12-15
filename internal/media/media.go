@@ -5,12 +5,15 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,6 +39,11 @@ const (
 
 // Policy bounds media resolution. Zero values use the defaults.
 type Policy struct {
+	// Client overrides the download client. The default client refuses
+	// private, loopback, link-local and multicast destinations and follows
+	// only http(s) redirects, so a remote URL cannot reach an internal
+	// service. It is an in-module seam for tests and trusted callers; the
+	// runtime's URL path always uses the restricted default.
 	Client        *http.Client
 	MaxImages     int
 	MaxImageBytes int64
@@ -47,6 +55,118 @@ type Policy struct {
 func DefaultPolicy() Policy {
 	return Policy{MaxImages: DefaultMaxImages, MaxImageBytes: DefaultMaxImageBytes,
 		MaxAudios: DefaultMaxAudios, MaxAudioBytes: DefaultMaxAudioBytes}
+}
+
+// maxRedirects bounds an image download redirect chain.
+const maxRedirects = 3
+
+// defaultClient fetches image URLs without letting a caller reach the host's
+// own network. It resolves the host once and dials the allowed address
+// directly, so DNS rebinding cannot move the connection after the check. One
+// client is shared so its connection pool is reused across requests.
+var defaultFetchClient = newDefaultClient()
+
+func defaultClient() *http.Client { return defaultFetchClient }
+
+func newDefaultClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = dialPublic
+	transport.ResponseHeaderTimeout = 10 * time.Second
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > maxRedirects {
+				return errors.New("image URL has too many redirects")
+			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errors.New("image URL redirect must use http or https")
+			}
+			if req.URL.Host == "" {
+				return errors.New("image URL redirect has no host")
+			}
+			return nil
+		},
+	}
+}
+
+// dialPublic dials only addresses that are not local to the host. Every
+// resolved address is checked; a host that resolves to both a public and a
+// private address uses the public one.
+func dialPublic(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve image host: %w", err)
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		a, ok := netip.AddrFromSlice(ip.IP)
+		if !ok || !publicAddr(a.Unmap()) {
+			continue
+		}
+		conn, err := d.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("image host %q is not a public address", host)
+}
+
+// publicAddr reports whether an address is globally routable and outside the
+// ranges that name the host itself or a neighbouring private network.
+func publicAddr(a netip.Addr) bool {
+	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() ||
+		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return false
+	}
+	if a.Is4() {
+		b := a.As4()
+		switch {
+		case b[0] == 0: // 0.0.0.0/8
+			return false
+		case b[0] == 100 && b[1]&0xc0 == 64: // 100.64.0.0/10 carrier NAT
+			return false
+		case b[0] == 192 && b[1] == 0 && b[2] == 0: // 192.0.0.0/24 IETF
+			return false
+		case b[0] == 198 && b[1]&0xfe == 18: // 198.18.0.0/15 benchmarking
+			return false
+		case b[0] >= 240: // 240.0.0.0/4 reserved and broadcast
+			return false
+		}
+		return true
+	}
+	// IPv4-embedding IPv6 prefixes would let a translator reach the host's
+	// own IPv4 neighbours, so they are not public destinations.
+	for _, p := range nonPublicV6 {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// nonPublicV6 lists IPv6 ranges that tunnel to, translate to or document an
+// IPv4 destination instead of routing on their own.
+var nonPublicV6 = []netip.Prefix{
+	netip.MustParsePrefix("::/96"),          // IPv4-compatible (deprecated)
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64 (RFC 8215)
+	netip.MustParsePrefix("2002::/16"),      // 6to4
+	netip.MustParsePrefix("2001::/32"),      // Teredo
+	netip.MustParsePrefix("2001:10::/28"),   // ORCHID (deprecated)
+	netip.MustParsePrefix("2001:20::/28"),   // ORCHIDv2
+	netip.MustParsePrefix("2001:db8::/32"),  // documentation
+	netip.MustParsePrefix("100::/64"),       // discard-only
 }
 
 func (p Policy) normalized() Policy {
@@ -63,7 +183,7 @@ func (p Policy) normalized() Policy {
 		p.MaxAudioBytes = DefaultMaxAudioBytes
 	}
 	if p.Client == nil {
-		p.Client = &http.Client{Timeout: 15 * time.Second}
+		p.Client = defaultClient()
 	}
 	return p
 }
@@ -209,7 +329,7 @@ func sourceSize(src *contracts.ImageSource, p Policy) (int64, error) {
 			return int64(len(data)), nil
 		}
 		u, err := url.Parse(src.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return 0, errors.New("image URL must use http or https")
 		}
 		return 0, nil
@@ -336,7 +456,7 @@ func fetch(raw string, p Policy) (Image, error) {
 		return Image{}, fmt.Errorf("image URL exceeds %d characters", maxURL)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return Image{}, errors.New("image URL must use http or https")
 	}
 	resp, err := p.Client.Get(u.String())

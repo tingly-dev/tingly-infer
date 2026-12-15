@@ -27,10 +27,12 @@ import (
 const (
 	// maxTextBytes bounds prompt text independently of image payloads.
 	maxTextBytes = 32 << 10
-	// maxBodyBytes leaves room for base64 image and audio data (4/3 of the
-	// decoded limit plus small JSON overhead) on top of the text budget.
-	maxBodyBytes = maxTextBytes + media.DefaultMaxImages*(media.DefaultMaxImageBytes*4/3+2048) +
-		media.DefaultMaxAudios*(media.DefaultMaxAudioBytes*4/3+2048) + 64<<10
+	// maxBodyBytes leaves room for base64 image or audio data (4/3 of the
+	// decoded limit plus small JSON overhead) on top of the text budget. A
+	// request cannot combine the two media kinds, so only the larger budget
+	// is needed; the decoder runs before that rule can be checked.
+	maxBodyBytes = maxTextBytes + max(media.DefaultMaxImages*(media.DefaultMaxImageBytes*4/3+2048),
+		media.DefaultMaxAudios*(media.DefaultMaxAudioBytes*4/3+2048)) + 64<<10
 )
 
 var mediaPolicy = media.DefaultPolicy()
@@ -162,6 +164,20 @@ func requestID(w http.ResponseWriter, r *http.Request) string {
 	return id
 }
 
+// checkPrompt validates media placement and the text budget of one chat
+// input. Chat and every batch item share it so the development batch route
+// cannot admit a prompt the single-request route would reject.
+func checkPrompt(msgs []contracts.Message) error {
+	stats, err := media.Check(msgs, mediaPolicy)
+	if err != nil {
+		return err
+	}
+	if stats.TextBytes > maxTextBytes {
+		return fmt.Errorf("request text exceeds %d bytes", maxTextBytes)
+	}
+	return nil
+}
+
 // decodeError names the offending field of a JSON decoding failure.
 func decodeError(err error) error {
 	var typeErr *json.UnmarshalTypeError
@@ -182,6 +198,9 @@ func decodeError(err error) error {
 
 func respond(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
+	// Every JSON response is data, never a document a browser should render;
+	// a reflected value must not be sniffed into HTML.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
 }
@@ -402,7 +421,9 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 			respond(w, 405, errorBody(405, "method not allowed", "", ""))
 			return
 		}
-		respond(w, 404, errorBody(404, "unsupported endpoint "+r.URL.Path, "", "unknown_url"))
+		// The request path is not echoed: it is caller input and carries no
+		// information a client needs.
+		respond(w, 404, errorBody(404, "unsupported endpoint", "", "unknown_url"))
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"status": "ready", "models": statusSnapshot()}
@@ -411,7 +432,13 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		}
 		respond(w, 200, body)
 	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if metrics == nil {
+			respond(w, 404, errorBody(404, "metrics unavailable", "", "unknown_url"))
+			return
+		}
+		observe.Serve(w, metrics)
+	})
 	// The request ring is an operator diagnostic like /metrics and is
 	// protected the same way, by the middleware that wraps this handler. It
 	// records sizes, a prompt digest prefix and decisions, never text,
@@ -465,6 +492,10 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 					return
 				case model == "":
 					model = item.ChatRequest.Model
+				}
+				if err := checkPrompt(item.ChatRequest.Messages); err != nil {
+					fail(400, "requests["+strconv.Itoa(i)+"]: "+err.Error())
+					return
 				}
 				opt, err := item.ChatRequest.Options()
 				if err != nil {
@@ -559,13 +590,8 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		}
 		// Image bytes have their own limits and count toward the request
 		// budget together with prompt text.
-		stats, err := media.Check(req.Messages, mediaPolicy)
-		if err != nil {
+		if err := checkPrompt(req.Messages); err != nil {
 			fail(400, err.Error())
-			return
-		}
-		if stats.TextBytes > maxTextBytes {
-			fail(400, fmt.Sprintf("request text exceeds %d bytes", maxTextBytes))
 			return
 		}
 		modelID := req.Model

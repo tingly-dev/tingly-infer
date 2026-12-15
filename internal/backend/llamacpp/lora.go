@@ -3,6 +3,7 @@ package llamacpp
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -35,12 +36,14 @@ type loadedLoRA struct {
 func inspectLoRA(a backend.LoRA, arch string, blocks uint64) (int64, error) {
 	f, err := os.Open(a.Path)
 	if err != nil {
-		return 0, err
+		// The recorded failure is returned to API callers and published in
+		// /healthz, so it must not disclose the operator's filesystem layout.
+		return 0, pathless(err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return 0, pathless(err)
 	}
 	if !st.Mode().IsRegular() {
 		return 0, fmt.Errorf("expected a regular GGUF file")
@@ -94,6 +97,15 @@ func (m *llamaModel) loraHandle(a generation.Adapter) (llama.AdapterLora, error)
 		return 0, fmt.Errorf("%w: LoRA adapter %q is not loaded", contracts.ErrBackend, a.Name)
 	}
 	return entry.handle, nil
+}
+
+// pathless keeps the operation and cause of a file error but drops the path.
+func pathless(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
 }
 
 // blockIndex returns N for "blk.N.<...>" tensor names.
