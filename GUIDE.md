@@ -575,7 +575,7 @@ task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
 
 ### YAML 服务配置
 
-在仓库根目录执行。默认示例使用 Qwen2.5，首次请求加载，空闲五分钟后释放。
+在仓库根目录执行。默认示例使用 Qwen2.5，首次请求加载，空闲五分钟后释放。配置文件不能超过 1 MiB。
 
 ```sh
 task example:qwen:fetch

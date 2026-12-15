@@ -40,7 +40,7 @@ r, err := infer.Open(path, opts)
 
 ## 渲染契约
 
-- [Jinja](../internal/template/render.go)使用 Gonja v2.10.0，无需 Python 和 CGO。上下文包含 messages、bos_token、eos_token、add_generation_prompt、tools 和 enable_thinking。启用严格变量解析、trim_blocks 和 lstrip_blocks。使用内存加载器与有限控制语句，支持 if、for、set、with、raw、filter、break、continue。不能跨文件导入或继承模板。模板源上限 1 MiB，外部文件上限 4 MiB，渲染结果上限 4 MiB。模板必须是合法 UTF-8。[沙箱](../internal/template/sandbox.go)拒绝 `*` 和 `**`，过滤器和字符串方法按白名单开放，`range` 每次渲染最多产生 65536 项，`replace` 先估算结果大小。这些限制只能挡住按模板指定倍数放大的写法，拼接造成的线性增长仍然存在，所以只应加载可信来源，详见[模糊测试](fuzzing.md#取舍与剩余风险)。
+- [Jinja](../internal/template/render.go)使用 Gonja v2.10.0，无需 Python 和 CGO。上下文包含 messages、bos_token、eos_token、add_generation_prompt、tools 和 enable_thinking。启用严格变量解析、trim_blocks 和 lstrip_blocks。使用内存加载器与有限控制语句，支持 if、for、set、with、raw、filter、break、continue。不能跨文件导入或继承模板。模板源上限 1 MiB，外部文件上限 4 MiB，渲染结果上限 4 MiB。模板必须是合法 UTF-8。[沙箱](../internal/template/sandbox.go)拒绝 `*`、`**` 和超过 256 个拼接运算符。过滤器和字符串方法按白名单开放，填充宽度和数量有上限。每个 `set` 赋值后检查变量大小。`range` 每次渲染最多产生 262144 项。这些措施挡住了由模板指定倍数的放大，单个表达式内的线性拼接仍然存在，所以只应加载可信来源，详见[模糊测试](fuzzing.md#取舍与剩余风险)。
 - [llama.cpp](../internal/backend/llamacpp/engine.go)通过 yzma 调用 ChatBuiltinTemplates 和 ChatApplyTemplate。仅在显式选择内置名称时使用。通用 Jinja 不依赖该接口。
 - 两种文本渲染器各执行一次占位符渲染与一次真实渲染。将占位符按消息顺序替换为非控制段，只有模板字面内容可解析特殊标记。校验重组字节与真实结果一致，允许统一去除消息首尾空白。拒绝丢弃、重排、重复或任意改写消息。带工具定义、思考通道等特殊功能仍由支持这些语义的结构化模板处理。
 - 通用文本路径依然需要 GoInfer 能读出分词器和词表。兼容的 Qwen 可走 Go 分词，其他通用模型由 libllama 编码，使用后端 EOS/EOG 停止。动态库支持模型图不保证模板、分词和输出解释全部可用。

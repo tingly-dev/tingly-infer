@@ -52,8 +52,8 @@ func compile(src, bos, eos string) (p *Program, err error) {
 	}
 	cfg := config.New()
 	cfg.TrimBlocks, cfg.LeftStripBlocks, cfg.StrictUndefined = true, true, true
-	if amplifies(src, cfg) {
-		return nil, errors.New("chat template uses * or ** (string repetition is unsupported)")
+	if err := amplifies(src, cfg); err != nil {
+		return nil, err
 	}
 	// No imports, includes, inheritance or recursive macros, and no builtin
 	// that grows a value by a template-chosen factor (see sandbox).
@@ -61,6 +61,9 @@ func compile(src, bos, eos string) (p *Program, err error) {
 	tags := map[string]parser.ControlStructureParser{}
 	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue"} {
 		if fn, ok := env.ControlStructures.Get(name); ok {
+			if name == "set" {
+				fn = boundSet(fn)
+			}
 			tags[name] = fn
 		}
 	}

@@ -26,11 +26,17 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 ## 发现并修复的问题
 
 1. **恶意模板耗尽内存**：`{%set A=messages[0].content*24444440000%}` 让 gonja 在输出限额生效之前执行 `strings.Repeat`，进程直接 OOM 退出，`recover` 接不住。同类放大手段还有 `center`、`indent`、`wordwrap`、`format`、`batch`/`slice` 的填充参数，`ljust`/`rjust`/`zfill`/`expandtabs` 等字符串方法，`lipsum(n)`，`tojson(indent=n)`，以及不设上限的 `range`（还会泄漏 goroutine）。修复方式是给模板一个私有沙箱，见 [sandbox.go](../internal/template/sandbox.go)：
-   - 词法检查拒绝 `*` 和 `**`。
-   - 过滤器和字符串方法改为白名单。
-   - `replace` 先估算结果大小，超过 `MaxBytes` 就拒绝。
-   - `tojson` 的缩进最多 8。
-   - `range` 换成按次渲染计数的有界实现，每次渲染最多 65536 项，并返回切片。
+   - 词法检查拒绝 `*` 和 `**`，并限制一个模板最多出现 256 个 `~`/`+`。
+   - 过滤器和字符串方法改为白名单。会放大值的内置函数仍可使用，但参数有上限：
+     - `center`/`ljust`/`rjust`/`zfill` 的宽度不超过 `MaxBytes`。
+     - `indent` 的宽度不超过 16，并预先估算结果大小。
+     - `batch`/`slice` 的数量不超过 1024。
+     - `format` 不接受四位以上的宽度，也不接受 `*` 或嵌套宽度。
+     - `replace` 按出现次数和 `count` 预先估算结果大小。
+     - `tojson` 的缩进最多 8。
+   - `wordwrap`、`expandtabs`、`format_map`、`lipsum` 等不再提供。
+   - 每个 `set` 执行后检查目标变量（含 namespace、列表和字典里的字符串）的总大小，超过 `MaxBytes` 就终止渲染。这样 `{% set ns.s = ns.s ~ ns.s %}` 这类在循环中倍增的写法最多只会多走一步。普通变量在 for 循环内赋值只在本次迭代有效，不会累积。
+   - `range` 换成按次渲染计数的有界实现，每次渲染最多 262144 项，并返回切片。
    - 只保留 `cycler`、`dict`、`joiner`、`namespace` 四个全局函数。
 
    回归种子：`internal/template/testdata/fuzz/FuzzCompile/2f480fd373a96e9d`。单元测试 `TestSandboxBoundsAmplifiers` 覆盖上述各种放大写法。
@@ -41,7 +47,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 ## 取舍与剩余风险
 
 - 用 `*` 做字符串重复或数值乘法的模板会被拒绝。常见聊天模板不用乘法，已知格式在编译 Jinja 之前就由 GoInfer 检测接管。确实需要乘法的模型可以改用 llama.cpp 内置模板（`-llama-template`）或 raw 模式。
-- gonja 对表达式立即求值，沙箱无法限制线性增长：`~`/`+` 拼接、在 `namespace` 里循环倍增、对很多条消息嵌套循环。这类模板仍可能占用大量内存或 CPU。模板来自运维选择的文件，严格模式（`-pinned-only`）只接受内置摘要。彻底解决需要给求值器加步数和大小预算，这超出本次范围。
+- gonja 的求值器无法挂钩，因此单个表达式仍能拼出最多 257 份不超过 `MaxBytes` 的值，`list.append` 和对很多条消息的嵌套循环也只受渲染输出和 range 预算间接约束。这种病态模板仍可能占用较多内存或 CPU，但已不能从几个字节放大到耗尽内存。模板来自运维选择的文件，严格模式（`-pinned-only`）只接受内置摘要。彻底解决需要给求值器加步数和大小预算，这超出本次范围。
 - GGUF 解析依赖上游 aikit 和 goinfer tokenizer。本次模糊测试没有在其中发现崩溃。
 
 ## 运行方法
