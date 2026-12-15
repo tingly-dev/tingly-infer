@@ -55,7 +55,7 @@ b13171 的 [ggml-metal.h](https://github.com/ggml-org/llama.cpp/blob/b13171/ggml
 
 **决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。GoInfer 支持纯 Go CPU 路径，yzma 在进程内加载 llama.cpp 处理 GGUF 构图和解码。Infer 可关闭 CGO 构建。
 
-**影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，原生故障可能影响宿主进程。需要故障隔离时可选择独立 worker。
+**影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，进程内加载时原生故障会终止宿主进程。需要故障隔离时为模型开启 `Isolation`，每个副本在受监管的子进程中运行 llama.cpp，见[故障隔离](isolation.md)。
 
 **验证**　运行 `CGO_ENABLED=0 go test ./...`，另用真实权重分别验证两个后端。交叉构建不能证明 GPU 可用。
 

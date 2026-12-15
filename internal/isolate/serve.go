@@ -1,0 +1,150 @@
+package isolate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+)
+
+// Handler is the child's implementation of the calls.
+type Handler struct {
+	// Control runs a low-frequency call: load, status, forget or gpus.
+	Control func(ctx context.Context, method string, body []byte) ([]byte, error)
+	// Chat runs one generation. send forwards an event to the host. A
+	// returned Reply is sent even with an error, for its timings and status.
+	Chat func(ctx context.Context, req *ChatRequest, send func(*Event) error) (*Reply, error)
+	// Status returns a snapshot for pongs, nil before the model is loaded.
+	Status func() []byte
+	// Code classifies an error for the host.
+	Code func(error) string
+}
+
+// ProgressEvery throttles progress frames of one call.
+const ProgressEvery = 250 * time.Millisecond
+
+// Child reports whether this process was started by a supervisor.
+func Child() bool { return os.Getenv(EnvChannel) != "" }
+
+// Open connects a child to its supervisor and returns its token. It clears
+// the channel and token variables so that nothing the child starts inherits
+// them.
+func Open() (*Conn, string, error) {
+	channel, token := os.Getenv(EnvChannel), os.Getenv(EnvToken)
+	os.Unsetenv(EnvChannel)
+	os.Unsetenv(EnvToken)
+	in, out, ok := strings.Cut(channel, ",")
+	a, errA := strconv.ParseUint(in, 10, 64)
+	b, errB := strconv.ParseUint(out, 10, 64)
+	if !ok || errA != nil || errB != nil || token == "" {
+		return nil, "", errors.New("invalid worker channel")
+	}
+	r, w := os.NewFile(uintptr(a), "worker-in"), os.NewFile(uintptr(b), "worker-out")
+	if r == nil || w == nil {
+		return nil, "", errors.New("invalid worker channel descriptors")
+	}
+	return NewConn(r, w), token, nil
+}
+
+// Serve answers calls until the host closes the channel or it breaks. It
+// then cancels running calls and waits up to grace for them to return.
+func Serve(conn *Conn, token string, h Handler, grace time.Duration) error {
+	if err := conn.Send(&Frame{Op: OpHello, Token: token}); err != nil {
+		return err
+	}
+	var mu sync.Mutex
+	cancels := map[uint64]context.CancelFunc{}
+	var wg sync.WaitGroup
+	for {
+		f, err := conn.Recv()
+		if err != nil {
+			mu.Lock()
+			for _, cancel := range cancels {
+				cancel()
+			}
+			mu.Unlock()
+			done := make(chan struct{})
+			go func() { wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(grace):
+			}
+			return err
+		}
+		switch f.Op {
+		case OpPing:
+			var body []byte
+			if h.Status != nil {
+				body = h.Status()
+			}
+			conn.Send(&Frame{ID: f.ID, Op: OpPong, Body: body})
+		case OpCancel:
+			mu.Lock()
+			if cancel := cancels[f.ID]; cancel != nil {
+				cancel()
+			}
+			mu.Unlock()
+		case OpCall:
+			ctx, cancel := context.WithCancel(context.Background())
+			mu.Lock()
+			cancels[f.ID] = cancel
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				reply := serveCall(ctx, conn, h, f)
+				mu.Lock()
+				delete(cancels, f.ID)
+				mu.Unlock()
+				cancel()
+				conn.Send(reply)
+			}()
+		}
+	}
+}
+
+func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Frame) {
+	reply = &Frame{ID: f.ID, Op: OpDone}
+	var err error
+	defer func() {
+		// A Go panic is a bug, not a native crash: report it and keep serving.
+		if p := recover(); p != nil {
+			err = fmt.Errorf("worker panic: %v", p)
+		}
+		if err != nil {
+			reply.Err = &Error{Message: err.Error()}
+			if h.Code != nil {
+				reply.Err.Code = h.Code(err)
+			}
+		}
+	}()
+	if f.Chat == nil {
+		if h.Control == nil {
+			err = fmt.Errorf("unsupported call %q", f.Method)
+			return reply
+		}
+		reply.Body, err = h.Control(ctx, f.Method, f.Body)
+		return reply
+	}
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	send := func(ev *Event) error {
+		last.Store(time.Now().UnixNano())
+		return conn.Send(&Frame{ID: f.ID, Op: OpEvent, Event: ev})
+	}
+	tick := func() {
+		now, prev := time.Now().UnixNano(), last.Load()
+		if now-prev >= int64(ProgressEvery) && last.CompareAndSwap(prev, now) {
+			conn.Send(&Frame{ID: f.ID, Op: OpEvent, Event: &Event{Kind: EventProgress}})
+		}
+	}
+	reply.Reply, err = h.Chat(observe.WithTick(ctx, tick), f.Chat, send)
+	return reply
+}

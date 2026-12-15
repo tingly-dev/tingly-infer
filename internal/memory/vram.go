@@ -166,3 +166,6 @@ func (b *VRAMBudget) Remaining(name string) uint64 {
 
 // Limit returns the per-device reservation limit in MiB.
 func (b *VRAMBudget) Limit() uint64 { return b.limit }
+
+// ContextMiB returns the estimated MiB charged per sequence context.
+func (b *VRAMBudget) ContextMiB() uint64 { return b.context }

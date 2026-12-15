@@ -99,8 +99,8 @@ cfg="$(mktemp -d)"
 模型和动态库路径仅来自启动环境，两次命令及后续重启都需要设置。提供商 local 字段为本地占位值。
 客户端仍需使用 TB 的模型令牌，原生路径无需 worker 密钥或 18191 端口。
 单个 TB 实例加载一个模型，默认窗口 2048（Inkling 限 512），单并发，等待队列 4，超过 10 秒停止排队，
-推理请求上限 3 分钟。服务退出时停止分派并释放模型。共享进程意味着原生库崩溃会影响网关。
-如需进程隔离或多模型热加载，继续使用独立 worker 和不同别名。
+推理请求上限 3 分钟。服务退出时停止分派并释放模型。进程内加载时原生库崩溃会影响网关，
+开启[进程隔离](#进程隔离)后只影响对应实例。多模型热加载可使用 Manager 或独立 worker。
 
 ### 数据流和验收
 
@@ -186,3 +186,25 @@ return err
 ```
 
 将初始化和 Close 放到服务生命周期，在每个请求中调用 Chat。Status 返回清单状态，Unload 可主动释放空闲模型。多卡预算通过相同的 VRAMBudget 指针在多个 ModelConfig.Options 之间共享。当前 TB 实验分支仍按原 Runtime 入口接入，使用 Manager 需要调用方显式采用这个 API。参见[清单和空闲策略](GUIDE.md#按需加载与空闲卸载)。
+
+## 进程隔离
+
+llama.cpp 在 TB 进程内崩溃（段错误、GGML 断言、驱动内存耗尽）会带走网关。为模型设置 `Isolation` 后，每个实例在一个受监管的子进程中加载 llama.cpp，宿主仍以 `CGO_ENABLED=0` 构建，Go API 不变。设计与取舍见[故障隔离](.design/isolation.md)。
+
+```go
+func main() {
+    infer.MaybeRunWorker() // 必须最先调用：被监管者启动时在这里变成 worker 并退出
+    // ...TB 原有初始化
+}
+
+opts := infer.CPUOptions{Library: lib, Isolation: &infer.Isolation{}}
+rt, err := infer.Open(".local/qwen.gguf", opts) // 或放进 ModelConfig.Options
+```
+
+- 子进程默认重新执行当前二进制。不想改 `main` 时，用 `Isolation{Command: []string{"/path/to/tingly-infer"}}` 指定 tingly-infer 可执行文件，它已调用 `MaybeRunWorker`。两者都未满足时 Open 报错，而不是把宿主程序当作 worker 启动。
+- 子进程崩溃或被看门狗判定卡死（`HangTimeout`，默认 2 分钟无进度）时，在途请求返回 `infer.ErrWorker`。它包装 `ErrBusy`，可以重试，HTTP 返回 429 与 `Retry-After`。监管者按指数退避重启并重新加载模型，期间新请求等待就绪。
+- 会话、前缀缓存和 KV 卸载都在子进程内，崩溃后全部丢失：旧会话句柄返回 `ErrStale`，调用方用完整历史重开会话。
+- `Status().Worker` 给出状态、PID、崩溃、卡死与重启次数和最近退出原因，`/metrics` 导出 `tingly_infer_worker_*`。
+- 流式回调、OnToolCall、OnBlock、取消、Identity、Prefix 与 Priority 语义不变。回调在宿主执行，回调出错时取消子进程中的生成，子进程可能已多算几个 token。
+- 显存预算和 KV 卸载的宿主内存账本在启动子进程前按上限一次性预留，自动 Metal 规划（`AutoMetal`）不能与隔离同时使用。
+- 实测 Qwen2.5 0.5B Q8_0 CPU 上贪心输出与进程内一致，逐 token 间隔增加约 3–4%，见 [HISTORY.md](HISTORY.md)。

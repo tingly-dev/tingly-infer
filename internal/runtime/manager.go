@@ -145,6 +145,7 @@ type Manager struct {
 	olds    map[*service]bool
 	wake    chan struct{} // closed on capacity changes while a reload waits
 	gpus    func(lib string) ([]llamacpp.LlamaGPU, error)
+	probe   func(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) // isolated placement
 	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
 	resolve func(cfg ModelConfig) (model.Spec, error)
 }
@@ -202,7 +203,7 @@ func resolveSpec(cfg ModelConfig) (model.Spec, error) {
 // NewManager verifies metadata up front. maxLoaded=0 disables the count limit.
 // maxLoaded and preloading count replicas, not model IDs.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
-	return newManager(configs, maxLoaded, &Manager{gpus: llamacpp.LlamaGPUs, open: loadEndpoint, resolve: resolveSpec})
+	return newManager(configs, maxLoaded, &Manager{gpus: llamacpp.LlamaGPUs, probe: probeGPUs, open: loadEndpoint, resolve: resolveSpec})
 }
 
 func newManager(configs []ModelConfig, maxLoaded int, m *Manager) (*Manager, error) {
@@ -340,7 +341,12 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 			if err != nil {
 				return nil, err
 			}
-			gpus, err := m.gpus(o.Library)
+			list := m.gpus
+			if iso := o.Isolation; iso != nil && m.probe != nil {
+				// Keep llama.cpp out of the host when instances are isolated.
+				list = func(lib string) ([]llamacpp.LlamaGPU, error) { return m.probe(lib, iso) }
+			}
+			gpus, err := list(o.Library)
 			if err != nil {
 				return nil, err
 			}

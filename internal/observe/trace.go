@@ -41,13 +41,41 @@ type Trace struct {
 	fresh                                                 int
 	start, queued, admitted, decode, first, last, visible time.Time
 	sample                                                Sample
+	tick                                                  func()
+	remote                                                *Sample
+	sent                                                  time.Time
 }
 
 type traceKey struct{}
+type tickKey struct{}
+
+// WithTick calls f on every progress step of requests started under ctx:
+// each prefill chunk and each generated token. A supervised worker uses it
+// to prove liveness. f must be cheap and safe for concurrent use.
+func WithTick(ctx context.Context, f func()) context.Context {
+	return context.WithValue(ctx, tickKey{}, f)
+}
 
 func Start(ctx context.Context) (context.Context, *Trace) {
 	t := &Trace{start: time.Now()}
+	t.tick, _ = ctx.Value(tickKey{}).(func())
 	return context.WithValue(ctx, traceKey{}, t), t
+}
+
+// Step marks backend progress that produces no token, such as a prefill chunk.
+func (t *Trace) Step() {
+	if t != nil && t.tick != nil {
+		t.tick()
+	}
+}
+
+// Remote adopts the backend timings measured by a worker process that
+// received the request at sent. Finish keeps the local total and queue wait
+// and shifts the worker's times onto the local timeline.
+func (t *Trace) Remote(s Sample, sent time.Time) {
+	if t != nil {
+		t.remote, t.sent = &s, sent
+	}
 }
 func From(ctx context.Context) *Trace { t, _ := ctx.Value(traceKey{}).(*Trace); return t }
 func (t *Trace) StartPrefill(fresh int) {
@@ -57,6 +85,7 @@ func (t *Trace) StartPrefill(fresh int) {
 	t.prefill = time.Now()
 	t.fresh = fresh
 	t.sample.Setup = ms(t.prefill.Sub(t.decode))
+	t.Step()
 }
 func (t *Trace) FirstLogits() {
 	if t == nil {
@@ -85,6 +114,7 @@ func (t *Trace) Token() {
 		t.first = t.last
 	}
 	t.sample.Output++
+	t.Step()
 }
 func (t *Trace) Text() {
 	if t != nil && t.visible.IsZero() {
@@ -119,6 +149,19 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 		if d > 0 && s.Output > 1 {
 			s.Decode = ms(d)
 			s.DecodeRate = float64(s.Output-1) / d.Seconds()
+		}
+	}
+	if r := t.remote; r != nil {
+		off := ms(t.sent.Sub(t.start))
+		s.Prepare = max(0, off-s.Queue) + r.Prepare
+		s.Setup, s.Prefill, s.PrefillRate, s.ToFirst = r.Setup, r.Prefill, r.PrefillRate, r.ToFirst
+		s.Decode, s.DecodeRate, s.Prompt, s.Output = r.Decode, r.DecodeRate, r.Prompt, r.Output
+		s.TTFT, s.Visible = 0, 0
+		if r.TTFT > 0 {
+			s.TTFT = off + r.TTFT
+		}
+		if r.Visible > 0 {
+			s.Visible = off + r.Visible
 		}
 	}
 	return s

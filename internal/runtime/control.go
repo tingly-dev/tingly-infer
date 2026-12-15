@@ -69,6 +69,9 @@ type Status struct {
 	IdleTTL      string                    `json:"session_idle_ttl,omitempty"`
 	Capabilities Capabilities              `json:"capabilities"`
 	Policy       Policy                    `json:"policy"`
+	// Worker is set for isolated instances. Cache, session and batch fields
+	// then come from the worker and reset when it restarts.
+	Worker *WorkerStatus `json:"worker,omitempty"`
 }
 
 // defaultOutput is the output cap of a request that omits its token limit.
@@ -112,6 +115,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	}
 	if o.SessionTTL < 0 || o.SessionTTL > 0 && o.Sessions == 0 && o.PrefixSlots == 0 {
 		return o, errors.New("session TTL must be positive with caching enabled, or zero for default")
+	}
+	if err := o.validateIsolation(); err != nil {
+		return o, err
 	}
 	if o.Backend == "llama" {
 		if (o.Sessions > 0 || o.Batch) && !spec.Sequences {
@@ -189,6 +195,10 @@ func (e *endpoint) status() Status {
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
 		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy, Admission: e.admission.Stats()}
+	if e.remote != nil {
+		e.remote.fill(&s)
+		return s
+	}
 	if e.batchStats != nil {
 		s.BatchStats = e.batchStats()
 	}
@@ -207,7 +217,7 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 	if e.policy.MaxOutputTokens > 0 && opt.MaxTokens > e.policy.MaxOutputTokens {
 		return fmt.Errorf("%w: max_tokens exceeds %d", ErrPolicy, e.policy.MaxOutputTokens)
 	}
-	if session && e.sessions == nil {
+	if session && !e.caps.SessionCache {
 		return fmt.Errorf("%w: session caching disabled", ErrUnsupported)
 	}
 	if stream && !e.caps.Streaming {
@@ -252,6 +262,8 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		switch {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			outcome = "canceled"
+		case errors.Is(err, ErrWorker):
+			outcome = "error" // the request failed, it was not turned away
 		case errors.Is(err, scheduler.ErrBusy):
 			outcome = "busy"
 		case err != nil:
@@ -277,6 +289,10 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	}
 	defer e.admission.Release()
 	trace.Admit()
+	if e.remote != nil {
+		// Sessions, prefixes and KV live in the worker.
+		return e.remote.chat(ctx, trace, msgs, opt, emit, s)
+	}
 	keep := false
 
 	var pool *cache.Pool
@@ -319,6 +335,9 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 
 // forgetIdentity revokes explicit sessions and prefix entries of one end user.
 func (e *endpoint) forgetIdentity(id cache.Identity) error {
+	if e.remote != nil {
+		return e.remote.forget(forgetRequest{Kind: "identity", Identity: id})
+	}
 	if e.sessions == nil && e.prefixes == nil {
 		return ErrUnsupported
 	}
@@ -329,6 +348,29 @@ func (e *endpoint) forgetIdentity(id cache.Identity) error {
 			}
 		}
 	}
+	return nil
+}
+
+// forgetSession evicts an idle explicit session of owner under id.
+func (e *endpoint) forgetSession(owner, key string, id cache.Identity) error {
+	if e.remote != nil {
+		return e.remote.forget(forgetRequest{Kind: "session", Owner: owner, Key: key, Identity: id})
+	}
+	if e.sessions == nil {
+		return ErrUnsupported
+	}
+	return e.sessions.Forget(owner, key, id)
+}
+
+// forgetPrefixes invalidates automatic entries for one caller-defined scope.
+func (e *endpoint) forgetPrefixes(scope string) error {
+	if e.remote != nil {
+		return e.remote.forget(forgetRequest{Kind: "prefixes", Scope: scope})
+	}
+	if e.prefixes == nil {
+		return ErrUnsupported
+	}
+	e.prefixes.ForgetPrefixes(scope)
 	return nil
 }
 
@@ -358,4 +400,5 @@ type endpoint struct {
 	batch        bool
 	window       int
 	close        func() error
+	remote       *remote // isolated instance, nil in-process
 }
