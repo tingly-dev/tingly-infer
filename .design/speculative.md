@@ -37,7 +37,7 @@ nm -D --defined-only llama-b13171/libllama-common.so | grep -i 'common_speculati
 | NextN 嵌入 | `llama_set_embeddings_nextn`、`llama_set_embeddings_nextn_dev`、`llama_set_embeddings_nextn_rows`、`llama_get_embeddings_nextn`、`llama_get_embeddings_nextn_ith`、`llama_get_embeddings_nextn_rows` |
 | NextN 层选择 | `llama_set_nextn_layer_offset`、`llama_model_n_layer_nextn` |
 | 目标层输入 | `llama_set_embeddings_layer_inp`、`llama_set_embeddings_layer_inp_dev`、`llama_get_embeddings_layer_inp`、`llama_supports_embd_row`、`llama_batch_ext_*` |
-| 上下文配对 | `llama_get_ctx_other`、`llama_context_params.ctx_other`、`llama_context_params.ctx_type = LLAMA_CONTEXT_TYPE_MTP` |
+| 上下文配对 | `llama_get_ctx_other`、`llama_set_ctx_state_src`、`llama_context_params.ctx_other`、`llama_context_params.ctx_type = LLAMA_CONTEXT_TYPE_MTP` |
 | 草稿模型查询 | `llama_model_target_layer_ids(_n)`、`llama_model_dflash_variant`、`llama_model_dflash_selector_top_k` |
 
 不存在：`llama_set_draft_model`、`llama_speculative_*`、`llama_draft_*`、`llama_load_draft_model`。
@@ -60,7 +60,7 @@ nm -D --defined-only llama-b13171/libllama-common.so | grep -i 'common_speculati
 ## 为什么不在 Infer 侧补齐
 
 - **不是“零新算子”能覆盖的**：draft 采样、目标模型批量验证、接受前缀、KV 回滚、与批处理/会话/语法约束的交互都要由 Infer 重新实现。这既是任务禁止的 Go 模拟，也会让贪心一致性、采样分布保持和 KV 状态正确性变成自研责任。
-- **C++ 公共库不可直接调用**：`common_speculative_*` 使用 C++ ABI、`std::vector` 和 `common_params` 引用。用 purego 按修饰名调用需要猜测并按版本维护 C++ 对象布局，不可接受。写 C 包装层则引入新的本机产物和 CGO 构建，同样越过当前边界。
+- **C++ 公共库不可直接调用**：`common_speculative_*` 使用 C++ ABI、`std::vector` 和 `common_params` 引用。用 purego 按修饰名调用需要猜测并按版本维护 C++ 对象布局，不可接受。写 C 包装层需要为目标平台构建并分发新的本机产物，并把版本与 ABI 维护责任转移到本仓库；Go 侧虽可用 purego 加载，构建期仍需要 C/C++ 工具链，同样越过当前边界。
 - **NextN 不能替代通用草稿模型**：NextN 草稿需要目标模型对应的 NextN 权重，且 `ctx_other` 传递隐藏状态的编排仍要调用方完成；Qwen2.5 没有这样的草稿权重，无法用于既定验收。
 
 ## 解除阻塞的条件
@@ -69,7 +69,7 @@ nm -D --defined-only llama-b13171/libllama-common.so | grep -i 'common_speculati
 
 1. `llama.h` / `libllama` 增加草稿模型绑定与完整的 draft/accept 接口，例如 `llama_set_draft_model` 加投机解码调用；或把 `common_speculative_*` 以 C ABI 导出。
 2. yzma 绑定完整的投机解码 API，包括草稿加载、draft、accept 和统计，且参数可用 purego 构造。
-3. 只做 NextN 路径时，提供目标模型对应的 NextN 草稿权重与 yzma 对 `common_speculative_draft_mtp` / accept 的绑定；作为独立特性重新立项，不沿用本任务的通用草稿模型验收。
+3. 只做 NextN 路径时，提供目标模型对应的 NextN 草稿权重，并由 yzma 绑定 `common_speculative_draft` / `common_speculative_accept` 的 MTP 实现；作为独立特性重新立项，不沿用本任务的通用草稿模型验收。
 
 升级 yzma 或 llama.cpp 时先重复本文件的符号核查，再决定是否解除。
 
