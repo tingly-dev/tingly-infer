@@ -15,7 +15,7 @@ func RequireBearer(next http.Handler, key string) http.Handler {
 		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
 		if key == "" || len(auth) != 1 || subtle.ConstantTimeCompare(expected[:], got[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			respond(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"type": "authentication_error", "message": "invalid inference credential"}})
+			respond(w, http.StatusUnauthorized, errorBody(http.StatusUnauthorized, "invalid inference credential", "", "invalid_api_key"))
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -146,11 +146,36 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   }'
 ```
 
-每次传入完整对话，可选一条开头的 system。普通对话由 user 和 assistant 交替，末条为 user。
-仅支持文本。默认贪心解码，可设置 temperature（0–2）、top_p（0–1，0 关闭）和 seed。
-max_tokens 与 max_completion_tokens 二选一，默认 64。模板、历史和输出预算合计最多
+每次传入完整对话，可选一条开头的 system（developer 视为 system）。普通对话由 user 和 assistant 交替，末条为 user。
+content 可以是字符串或 text 片段数组，图像等其他片段返回 400。默认贪心解码，可设置 temperature（0–2）、
+top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二选一，默认 64。模板、历史和输出预算合计最多
 2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
-工具接口见下节。暂不支持图像。跨请求 KV 复用默认关闭。未知字段返回 400。
+工具接口见下节。跨请求 KV 复用默认关闭。未知字段返回 400，错误对象的 param 指出字段，code 为 unsupported_parameter。
+
+### OpenAI 参数
+
+完整的支持表见[参数审计](.design/generation.md#openai-参数审计)。常用控制：
+
+| 参数 | 行为 |
+|---|---|
+| stop | 字符串或最多 4 个字符串。可见正文在首个匹配处截断，匹配文本不返回，finish_reason 为 stop。流式输出暂存可能构成匹配的后缀，跨片段匹配也不会漏出前几个字节 |
+| seed | 省略时每个请求随机取种子；给定 seed 与相同参数可复现 temperature>0 的采样 |
+| response_format | text、json_object（任意 JSON 对象）或 json_schema（GoInfer JSON Schema 子集，无法编译时 400）。语法约束逐 token 屏蔽非法输出，文档完整即结束。不能与 tools 或 enable_thinking 同用；length 截断时 JSON 可能不完整 |
+| logprobs、top_logprobs | 仅 llama.cpp 后端、非流式、无工具和思考时可用，top_logprobs 最多 20。stop 截断后的 token 不返回 |
+| presence_penalty、frequency_penalty、logit_bias | 范围分别为 [-2,2] 和 [-100,100]，logit_bias 的键是模型词表 ID |
+| stream_options.include_usage | 结束帧之后追加一帧 choices 为空的用量，再发 [DONE] |
+| n | 仅接受 1 |
+| user | 接受并忽略，不作为身份，也不参与缓存隔离 |
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model":"qwen2.5-0.5b-instruct","max_tokens":60,
+  "messages":[{"role":"user","content":"Name the capital of France as JSON."}],
+  "response_format":{"type":"json_schema","json_schema":{"name":"capital","strict":true,"schema":{
+    "type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}}}}'
+```
+
+`GET /v1/models/{id}` 返回单个模型。`/v1/completions`、`/v1/embeddings` 等未提供的路由返回 JSON 404。
 
 Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
 传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 Infer 仓库根目录执行，

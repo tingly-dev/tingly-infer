@@ -16,9 +16,68 @@
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算。Qwen3 系列按请求配置思考模式，回复分离器只发送可见文本，隐藏思考仍计入生成预算。启用思考不代表客户端可获取原始推理链。
-3. 自动调用遵循已适配的模型模板。强制工具调用使用 JSON 语法约束，Inkling 使用独立的工具通道。完整解析后检查允许的名称和参数，严格模式额外验证 schema。通用结构化输出仍未实现。
+3. 自动调用遵循已适配的模型模板。强制工具调用使用 JSON 语法约束，Inkling 使用独立的工具通道。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 复用同一套 GoInfer 约束器做结构化输出，见下文参数审计。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、提示和生成 token 数、缓存命中数以及 stop、length 或 tool_calls。已消费回调的客户端应避免重复输出全文。
+
+## OpenAI 参数审计
+
+目标是让 OpenAI SDK、LangChain 和 Open WebUI 的常见请求可以直接使用，且不静默忽略任何会改变语义的字段。请求解码使用 DisallowUnknownFields，表外字段一律返回 400，param 为字段名，code 为 `unsupported_parameter`。所有错误对象包含 message、type、param、code 四个键，type 按状态码取 invalid_request_error、authentication_error、not_found_error、rate_limit_error 或 server_error。
+
+状态：支持、部分支持（有限制，超出限制返回 400）、拒绝（400 或 404）、忽略（只用于不改变生成结果的字段）。
+
+### POST /v1/chat/completions
+
+| 字段 | 状态 | 说明 |
+|---|---|---|
+| model | 支持 | 未知模型返回 404，code 为 model_not_found |
+| messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null 或 text 片段数组。image_url、input_audio、file 片段返回 400。user 消息的 name 返回 400 |
+| max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。默认 64，超过窗口或策略上限返回 400 |
+| temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
+| seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |
+| stop | 支持 | 字符串或至多 4 个非空字符串，每个不超过 256 字节。见下文停止序列 |
+| n | 部分支持 | 仅 1。多候选需要并行解码多条序列，收益不足以覆盖准入与 KV 成本 |
+| stream | 支持 | SSE，提交前失败保留 HTTP 状态码 |
+| stream_options.include_usage | 支持 | 结束帧后追加 choices 为空的用量帧。stream=false 时给出返回 400 |
+| response_format | 支持 | text、json_object、json_schema。与 tools 或 enable_thinking 同用返回 400；schema 无法编译返回 400 |
+| logprobs、top_logprobs | 部分支持 | 仅 llama.cpp 后端，非流式，top_logprobs ≤ 20，不能与 tools 或 thinking 同用。GoInfer 的 Generate 只返回 token ID，返回 400 |
+| presence_penalty、frequency_penalty | 支持 | [-2,2]，由 GoInfer 采样器实现，llama.cpp 路径补上了提示词历史 |
+| logit_bias | 支持 | 键为词表 ID，值 [-100,100]，越界 400 |
+| tools、tool_choice、parallel_tool_calls | 支持 | 见上文工具流程 |
+| enable_thinking | 支持 | Infer 扩展，仅思考模型 |
+| user | 忽略 | 只为兼容 SDK。身份只来自可信中间件，user 从不参与会话或前缀隔离 |
+| functions、function_call | 拒绝 | 旧接口，请改用 tools |
+| store、metadata、service_tier、prediction、modalities、audio、reasoning_effort、web_search_options | 拒绝 | 需要存储、多模态或托管能力，Infer 不提供 |
+
+响应包含 choices[].logprobs（未请求时为 null）和 message.refusal（恒为 null），usage 含 prompt_tokens_details.cached_tokens。
+
+### 其他路由
+
+| 路由 | 状态 | 说明 |
+|---|---|---|
+| GET /v1/models | 支持 | 当前快照内全部模型 |
+| GET /v1/models/{id} | 支持 | 未知 ID 返回 404 |
+| POST /v1/completions | 拒绝（404） | 旧补全接口需要绕过模板的原始提示路径和 echo、suffix、best_of 等语义，暂不提供 |
+| POST /v1/embeddings | 拒绝（404） | llama.cpp 需以 embeddings 模式和池化方式创建上下文，属于新的引擎路径 |
+| 其他 /v1 路由 | 拒绝（404） | 返回 OpenAI 错误对象，code 为 unknown_url。已知路由用错方法返回 405 和 Allow |
+
+### 停止序列
+
+stop 作用于可见正文，位于回复分离器和工具解析之后，所以隐藏思考和工具调用语法不会触发截断。[过滤器](../internal/generation/controls.go)暂存可能成为某个停止序列前缀的尾部，跨 token 和跨 SSE 片段的匹配不会漏出首字节。匹配后解码回调返回 contracts.ErrHalt，两个后端都把它当作结束 token：llama.cpp 跳出循环，GoInfer 取消生成并排空通道，KV 与 token 记录保持一致，会话可以继续复用。finish_reason 为 stop，即使恰好用满 max_tokens。
+
+考虑过在 HTTP 层包装 emit 并取消上下文，但取消会被准入层记为失败并丢弃会话 KV，且原生 Go 调用方得不到同样的行为，因此放在生成层。
+
+### 结构化输出
+
+json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非法 token，并在文档完整后只允许结束 token。json_object 使用自由 JSON 语法再限定首个非空白字符为 `{`，因为约束器拒绝无属性的自由对象 schema。约束需要模板的结束 token，原生模板程序（无 StopIDs）的模型返回 400。截断时 finish_reason 为 length，JSON 可能不完整，与 OpenAI 一致。strict=false 仍按 schema 约束，比 OpenAI 更严格但不改变有效输出的含义。
+
+### 对数概率
+
+后端回调从 token ID 改为 decoder.SampleInfo。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
+
+### 验证
+
+[假后端 HTTP 测试](../internal/runtime/openai_test.go)用无合并的字节级分词器驱动真实的生成层，逐字段检查拒绝、透传、跨片段 stop（含多字节字符和流式）、include_usage、两种 response_format 在非 JSON 脚本下仍产出有效 JSON、logprobs 截断和路由 404。[真实权重测试](../internal/runtime/openai_live_test.go)在设置 TINGLY_QWEN（llama.cpp 另需 YZMA_LIB）时对两个后端验证 json_schema、流式 stop、seed 复现和 logprobs。
 
 ## 流式失败处理
 

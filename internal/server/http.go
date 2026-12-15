@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -17,7 +20,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
-// ChatRequest is the supported subset of Chat Completions inputs.
+// ChatRequest is the supported subset of Chat Completions inputs. Unknown
+// fields are rejected, so a parameter is either honoured or a 400.
 type ChatRequest struct {
 	Tools             []contracts.Tool    `json:"tools"`
 	ToolChoice        json.RawMessage     `json:"tool_choice"`
@@ -26,14 +30,92 @@ type ChatRequest struct {
 	Model             string              `json:"model"`
 	Messages          []contracts.Message `json:"messages"`
 	TopP              float64             `json:"top_p"`
-	Seed              int64               `json:"seed"`
-	StreamOptions     *struct {
+	// Seed nil draws a fresh seed per request, as OpenAI samples do.
+	Seed          *int64 `json:"seed"`
+	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
 	MaxTokens           *int    `json:"max_tokens"`
 	MaxCompletionTokens *int    `json:"max_completion_tokens"`
 	Stream              bool    `json:"stream"`
 	Temperature         float64 `json:"temperature"`
+	// Stop is a string or an array of up to four strings.
+	Stop             json.RawMessage    `json:"stop"`
+	N                *int               `json:"n"`
+	ResponseFormat   *responseFormat    `json:"response_format"`
+	Logprobs         bool               `json:"logprobs"`
+	TopLogprobs      *int               `json:"top_logprobs"`
+	PresencePenalty  float64            `json:"presence_penalty"`
+	FrequencyPenalty float64            `json:"frequency_penalty"`
+	LogitBias        map[string]float32 `json:"logit_bias"`
+	// User is accepted for SDK compatibility and ignored. It is never an
+	// identity: isolation comes only from trusted middleware.
+	User string `json:"user"`
+}
+
+type responseFormat struct {
+	Type       string `json:"type"`
+	JSONSchema *struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Schema      json.RawMessage `json:"schema"`
+		Strict      *bool           `json:"strict"`
+	} `json:"json_schema"`
+}
+
+// APIError is an OpenAI-style error with an optional offending parameter.
+type APIError struct {
+	Status         int
+	Message, Param string
+	Code           string
+}
+
+func (e *APIError) Error() string { return e.Message }
+
+func invalid(param, format string, args ...any) error {
+	return &APIError{Status: 400, Message: fmt.Sprintf(format, args...), Param: param}
+}
+
+// errorBody renders the OpenAI error object. type follows the status class
+// and code is null unless known.
+func errorBody(status int, msg, param, code string) map[string]any {
+	kind := "invalid_request_error"
+	switch {
+	case status >= 500:
+		kind = "server_error"
+	case status == 429:
+		kind = "rate_limit_error"
+	case status == 401:
+		kind = "authentication_error"
+	case status == 404:
+		kind = "not_found_error"
+	}
+	e := map[string]any{"message": msg, "type": kind, "param": nil, "code": nil}
+	if param != "" {
+		e["param"] = param
+	}
+	if code != "" {
+		e["code"] = code
+	}
+	return map[string]any{"error": e}
+}
+
+// decodeError names the offending field of a JSON decoding failure.
+func decodeError(err error) error {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) && typeErr.Field != "" {
+		return invalid(typeErr.Field, "invalid type for %s", typeErr.Field)
+	}
+	msg := err.Error()
+	if field, ok := strings.CutPrefix(msg, "json: unknown field "); ok {
+		field = strings.Trim(field, `"`)
+		return &APIError{Status: 400, Message: "unsupported parameter: " + field, Param: field, Code: "unsupported_parameter"}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return &APIError{Status: 413, Message: "request body too large"}
+	}
+	return invalid("", "%s", msg)
 }
 
 func respond(w http.ResponseWriter, status int, data any) {
@@ -64,6 +146,31 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"object": "list", "data": models})
 	})
+	mux.HandleFunc("GET /v1/models/{model...}", func(w http.ResponseWriter, r *http.Request) {
+		for _, m := range models {
+			if m["id"] == r.PathValue("model") {
+				respond(w, 200, m)
+				return
+			}
+		}
+		respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+	})
+	// Legacy completions, embeddings and other OpenAI routes are not served.
+	// Answer with an API error object instead of the mux's plain-text 404.
+	// The catch-all also receives method mismatches on known paths, which
+	// the mux would otherwise answer with 405.
+	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD"}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if allow, ok := allowed[r.URL.Path]; ok || strings.HasPrefix(r.URL.Path, "/v1/models/") {
+			if !ok {
+				allow = "GET, HEAD"
+			}
+			w.Header().Set("Allow", allow)
+			respond(w, 405, errorBody(405, "method not allowed", "", ""))
+			return
+		}
+		respond(w, 404, errorBody(404, "unsupported endpoint "+r.URL.Path, "", "unknown_url"))
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		body := map[string]any{"status": "ready", "models": statusSnapshot()}
 		if health != nil {
@@ -73,21 +180,20 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		fail := func(status int, msg string) {
-			kind := "invalid_request_error"
-			if status >= 500 {
-				kind = "server_error"
+		fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+		failWith := func(err error) {
+			var api *APIError
+			if errors.As(err, &api) {
+				respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+				return
 			}
-			if status == 429 {
-				kind = "rate_limit_error"
-			}
-			respond(w, status, map[string]any{"error": map[string]string{"message": msg, "type": kind}})
+			fail(400, err.Error())
 		}
 		var req ChatRequest
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&req); err != nil {
-			fail(400, err.Error())
+			failWith(decodeError(err))
 			return
 		}
 		if d.Decode(new(any)) != io.EOF {
@@ -97,16 +203,20 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 		modelID := req.Model
 		target, ok := routes[modelID]
 		if !ok {
-			fail(404, "model unavailable, see /v1/models")
+			respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
 			return
 		}
 		if !req.Stream && req.StreamOptions != nil {
-			fail(400, "stream_options requires stream=true")
+			failWith(invalid("stream_options", "stream_options requires stream=true"))
+			return
+		}
+		if req.Stream && req.Logprobs {
+			failWith(invalid("logprobs", "logprobs requires stream=false"))
 			return
 		}
 		opt, err := req.Options()
 		if err != nil {
-			fail(400, err.Error())
+			failWith(err)
 			return
 		}
 		if untrustedIdentity(r) {
@@ -169,7 +279,7 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 			stream.Finish(result, req.StreamOptions != nil && req.StreamOptions.IncludeUsage)
 			return
 		}
-		message := map[string]any{"role": "assistant", "content": result.Text}
+		message := map[string]any{"role": "assistant", "content": result.Text, "refusal": nil}
 		if len(result.ToolCalls) > 0 {
 			message["tool_calls"] = result.ToolCalls
 			if result.Text == "" {
@@ -179,7 +289,7 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 		now := time.Now()
 		respond(w, 200, map[string]any{
 			"id": fmt.Sprintf("chatcmpl-%d", now.UnixNano()), "created": now.Unix(), "object": "chat.completion", "model": modelID,
-			"choices": []any{map[string]any{"index": 0, "finish_reason": result.FinishReason, "message": message}},
+			"choices": []any{map[string]any{"index": 0, "finish_reason": result.FinishReason, "message": message, "logprobs": logprobs(req.Logprobs, result)}},
 			"usage":   usage(result),
 		})
 	})
@@ -187,6 +297,7 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 }
 
 // Options applies the same limits and defaults for HTTP and native clients.
+// Errors are *APIError values naming the offending parameter.
 func (req ChatRequest) Options() (contracts.ChatOptions, error) {
 	limit := 64
 	if req.MaxTokens != nil {
@@ -194,9 +305,95 @@ func (req ChatRequest) Options() (contracts.ChatOptions, error) {
 	}
 	if req.MaxCompletionTokens != nil {
 		if req.MaxTokens != nil {
-			return contracts.ChatOptions{}, errors.New("specify only one token limit")
+			return contracts.ChatOptions{}, invalid("max_completion_tokens", "specify only one token limit")
 		}
 		limit = *req.MaxCompletionTokens
 	}
-	return contracts.ChatOptions{Tools: req.Tools, ToolChoice: req.ToolChoice, ParallelToolCalls: req.ParallelToolCalls, EnableThinking: req.EnableThinking, MaxTokens: limit, Temperature: req.Temperature, TopP: req.TopP, Seed: req.Seed}, nil
+	if req.N != nil && *req.N != 1 {
+		return contracts.ChatOptions{}, invalid("n", "only n=1 is supported")
+	}
+	stop, err := parseStop(req.Stop)
+	if err != nil {
+		return contracts.ChatOptions{}, err
+	}
+	format, err := req.ResponseFormat.options()
+	if err != nil {
+		return contracts.ChatOptions{}, err
+	}
+	var bias map[int]float32
+	if len(req.LogitBias) > 0 {
+		bias = make(map[int]float32, len(req.LogitBias))
+		for k, v := range req.LogitBias {
+			id, err := strconv.Atoi(k)
+			if err != nil {
+				return contracts.ChatOptions{}, invalid("logit_bias", "logit_bias keys must be token IDs")
+			}
+			bias[id] = v
+		}
+	}
+	top := 0
+	if req.TopLogprobs != nil {
+		top = *req.TopLogprobs
+	}
+	var seed int64
+	if req.Seed != nil {
+		seed = *req.Seed
+	} else {
+		seed = rand.Int64()
+	}
+	return contracts.ChatOptions{Tools: req.Tools, ToolChoice: req.ToolChoice, ParallelToolCalls: req.ParallelToolCalls, EnableThinking: req.EnableThinking, MaxTokens: limit, Temperature: req.Temperature, TopP: req.TopP, Seed: seed,
+		Stop: stop, ResponseFormat: format, Logprobs: req.Logprobs, TopLogprobs: top, PresencePenalty: req.PresencePenalty, FrequencyPenalty: req.FrequencyPenalty, LogitBias: bias}, nil
+}
+
+func parseStop(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}, nil
+	}
+	var many []string
+	if err := json.Unmarshal(raw, &many); err != nil {
+		return nil, invalid("stop", "stop must be a string or an array of strings")
+	}
+	return many, nil
+}
+
+func (f *responseFormat) options() (*contracts.ResponseFormat, error) {
+	if f == nil || f.Type == "text" {
+		if f != nil && f.JSONSchema != nil {
+			return nil, invalid("response_format", "json_schema requires type json_schema")
+		}
+		return nil, nil
+	}
+	switch f.Type {
+	case "json_object":
+		if f.JSONSchema != nil {
+			return nil, invalid("response_format", "json_schema requires type json_schema")
+		}
+		return &contracts.ResponseFormat{Type: f.Type}, nil
+	case "json_schema":
+		if f.JSONSchema == nil || len(f.JSONSchema.Schema) == 0 || f.JSONSchema.Name == "" {
+			return nil, invalid("response_format", "json_schema needs a name and a schema")
+		}
+		return &contracts.ResponseFormat{Type: f.Type, Schema: f.JSONSchema.Schema}, nil
+	}
+	return nil, invalid("response_format", "unsupported response_format type %q", f.Type)
+}
+
+// logprobs renders choices[].logprobs: null unless requested.
+func logprobs(requested bool, r contracts.Result) any {
+	if !requested {
+		return nil
+	}
+	content := make([]map[string]any, len(r.Logprobs))
+	for i, e := range r.Logprobs {
+		top := make([]map[string]any, len(e.Top))
+		for j, alt := range e.Top {
+			top[j] = map[string]any{"token": alt.Token, "logprob": alt.Logprob, "bytes": alt.Bytes}
+		}
+		content[i] = map[string]any{"token": e.Token, "logprob": e.Logprob, "bytes": e.Bytes, "top_logprobs": top}
+	}
+	return map[string]any{"content": content, "refusal": nil}
 }

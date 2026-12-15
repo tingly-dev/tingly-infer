@@ -102,6 +102,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	}
 	m.offload = device != ""
 	m.Decode = m.decodeLlama
+	m.Logprobs = true
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
 			llama.ModelFree(model)
@@ -132,7 +133,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	return engine, nil
 }
 
-func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, stateCache cache.State, params decoder.SamplingParams, yield func(int) error) (int, error) {
+func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, stateCache cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -170,6 +171,8 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 	}
 	ids = ids[cached:]
 	sampler := decoder.NewSampler(params)
+	// Presence and frequency penalties read the history, as in GoInfer's loop.
+	sampler.Observe(prompt...)
 	generated := make([]int, 0, limit)
 	trace := observe.From(ctx)
 	trace.StartPrefill(len(ids))
@@ -223,14 +226,18 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		if params.LogitProcessor != nil {
 			params.LogitProcessor(generated, logits)
 		}
-		token, err := sampler.Sample(logits)
+		info, err := sampler.SampleWithInfo(logits)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}
+		token := info.ID
 		if slices.Contains(params.StopIDs, token) || llama.VocabIsEOG(m.vocab, llama.Token(token)) {
 			break
 		}
-		if err := yield(token); err != nil {
+		if err := yield(info); err != nil {
+			if errors.Is(err, contracts.ErrHalt) {
+				break
+			}
 			return 0, err
 		}
 		generated = append(generated, token)
