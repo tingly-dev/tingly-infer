@@ -36,7 +36,12 @@ type Part struct {
 // settings every backend already honours.
 type Sampling struct {
 	decoder.SamplingParams
-	Grammar string
+	// Grammar is a GBNF document a native-grammar backend installs. With
+	// Triggers empty it constrains every token (a forced tool call); with
+	// Triggers set it is lazy and constrains nothing until one of those
+	// regular expressions appears in the generated text.
+	Grammar  string
+	Triggers []string
 	// OnGrammarFallback, when set, is called by a backend that cannot install
 	// Grammar and decodes the request through the prompt parser instead.
 	OnGrammarFallback func()
@@ -71,8 +76,9 @@ type Model struct {
 	// llama.cpp grammar sampler. Without it, forced calls keep the goinfer
 	// logit masker and auto calls stay on prompt parsing.
 	NativeGrammar bool
-	// DisableToolGrammar decodes forced calls through the prompt parser. It is
-	// a diagnostic and benchmark switch; correctness does not depend on it.
+	// DisableToolGrammar decodes tool calls through the prompt parser: forced
+	// calls lose their grammar and auto calls lose the lazy one. It is a
+	// diagnostic and benchmark switch; correctness does not depend on it.
 	DisableToolGrammar bool
 	VocabSize          int
 	// Logprobs reports whether Decode fills SampleInfo log-probabilities.

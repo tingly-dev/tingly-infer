@@ -11,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
 )
 
@@ -46,6 +47,9 @@ func TestForcedToolSetsNativeGrammar(t *testing.T) {
 	if f.params.LogitProcessor != nil {
 		t.Fatal("native grammar also installed the goinfer masker")
 	}
+	if len(f.params.Triggers) != 0 {
+		t.Fatalf("forced call installed a lazy grammar: %q", f.params.Triggers)
+	}
 	if res.FinishReason != "tool_calls" || len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Name != "get_weather" || !strings.Contains(res.ToolCalls[0].Function.Arguments, `"days":3`) {
 		t.Fatalf("%+v", res)
 	}
@@ -54,8 +58,9 @@ func TestForcedToolSetsNativeGrammar(t *testing.T) {
 	}
 }
 
-// Auto leaves the answer to the model, so no grammar is installed.
-func TestAutoToolHasNoGrammar(t *testing.T) {
+// Auto installs the same grammar lazily: the marker triggers it, so a plain
+// answer is untouched while a call the model starts must match the schema.
+func TestAutoToolUsesLazyGrammar(t *testing.T) {
 	m, f := toolModel(t, parisCall)
 	m.NativeGrammar = true
 	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "weather?"}},
@@ -63,8 +68,113 @@ func TestAutoToolHasNoGrammar(t *testing.T) {
 	if err != nil || len(res.ToolCalls) != 1 {
 		t.Fatal(err, res)
 	}
-	if f.params.Grammar != "" {
-		t.Fatalf("auto request was constrained:\n%s", f.params.Grammar)
+	if f.params.Grammar == "" || f.params.LogitProcessor != nil {
+		t.Fatalf("auto request did not use a native lazy grammar")
+	}
+	if len(f.params.Triggers) != 1 || f.params.Triggers[0] != "<tool_call>" {
+		t.Fatalf("triggers %q", f.params.Triggers)
+	}
+	if !strings.Contains(f.params.Grammar, `"<tool_call>\n"`) || !strings.Contains(f.params.Grammar, `\n</tool_call>`) {
+		t.Fatalf("lazy grammar does not frame the call:\n%s", f.params.Grammar)
+	}
+}
+
+// A plain answer never reaches the trigger, so the lazy grammar leaves the
+// text alone. The fake backend records the grammar but decodes the script.
+func TestAutoLazyGrammarLeavesPlainAnswerAlone(t *testing.T) {
+	m, f := toolModel(t, "It is sunny in Paris.")
+	m.NativeGrammar = true
+	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "weather?"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), MaxTokens: 128}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "It is sunny in Paris." || len(res.ToolCalls) != 0 || res.FinishReason != "stop" {
+		t.Fatalf("%+v", res)
+	}
+	if f.params.Grammar == "" || len(f.params.Triggers) == 0 {
+		t.Fatal("auto request lost its lazy grammar")
+	}
+}
+
+// Without a native grammar (GoInfer) auto keeps prompt parsing only.
+func TestAutoWithoutNativeGrammarHasNoGrammar(t *testing.T) {
+	m, f := toolModel(t, parisCall)
+	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "weather?"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), MaxTokens: 128}, nil)
+	if err != nil || len(res.ToolCalls) != 1 {
+		t.Fatal(err, res)
+	}
+	if f.params.Grammar != "" || f.params.LogitProcessor != nil || len(f.params.Triggers) != 0 {
+		t.Fatalf("GoInfer auto was constrained")
+	}
+}
+
+// The diagnostic switch decodes auto through the prompt parser too.
+func TestAutoDisableToolGrammarHasNoGrammar(t *testing.T) {
+	m, f := toolModel(t, parisCall)
+	m.NativeGrammar, m.DisableToolGrammar = true, true
+	if _, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), MaxTokens: 128}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.params.Grammar != "" || len(f.params.Triggers) != 0 {
+		t.Fatalf("disabled grammar installed: %q", f.params.Grammar)
+	}
+}
+
+// tool_choice none drops the tools, so no grammar is installed.
+func TestToolChoiceNoneHasNoGrammar(t *testing.T) {
+	m, f := toolModel(t, "plain")
+	m.NativeGrammar = true
+	if _, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ToolChoice: json.RawMessage(`"none"`), MaxTokens: 32}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.params.Grammar != "" || len(f.params.Triggers) != 0 {
+		t.Fatalf("tool_choice none installed a grammar: %q", f.params.Grammar)
+	}
+}
+
+// Auto permits several enveloped calls in one answer unless the caller turns
+// parallel calls off.
+func TestAutoLazyGrammarMultiCall(t *testing.T) {
+	script := parisDays + "\n" + parisDays
+	m, f := toolModel(t, script)
+	m.NativeGrammar = true
+	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), MaxTokens: 220}, nil)
+	if err != nil || len(res.ToolCalls) != 2 {
+		t.Fatal(err, res.ToolCalls)
+	}
+	if !strings.Contains(f.params.Grammar, `("\n" `) {
+		t.Fatalf("lazy grammar does not repeat calls:\n%s", f.params.Grammar)
+	}
+	off := false
+	m, f = toolModel(t, parisDays)
+	m.NativeGrammar = true
+	if _, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ParallelToolCalls: &off, MaxTokens: 128}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.params.Grammar, `("\n" `) {
+		t.Fatalf("single-call lazy grammar repeats:\n%s", f.params.Grammar)
+	}
+}
+
+// A template whose call has no marker (llama3's bare object) has nothing to
+// trigger on, so auto stays unconstrained there.
+func TestAutoWithoutMarkerHasNoGrammar(t *testing.T) {
+	m, f := toolModel(t, "plain")
+	m.NativeGrammar = true
+	m.Format = chat.Llama3()
+	m.Adapter = "llama3"
+	if _, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
+		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), MaxTokens: 32}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.params.Grammar != "" || len(f.params.Triggers) != 0 {
+		t.Fatalf("markerless template installed a lazy grammar:\n%s", f.params.Grammar)
 	}
 }
 
@@ -90,11 +200,24 @@ func TestForcedToolGrammarNamesOneFunction(t *testing.T) {
 func TestToolGrammarRejectsUnsupportedSchema(t *testing.T) {
 	m, _ := toolModel(t, parisCall)
 	m.NativeGrammar = true
-	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"number"}]}}}}}]`)
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"object","properties":{},"additionalProperties":false}]}}}}}]`)
 	_, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "pick"}},
 		contracts.ChatOptions{Tools: tools, ToolChoice: json.RawMessage(`"required"`), MaxTokens: 32}, nil)
 	if err == nil || !strings.Contains(err.Error(), "anyOf") {
 		t.Fatalf("error %v does not name anyOf", err)
+	}
+}
+
+// Auto fails closed too: a schema outside the subset is a client error
+// naming the keyword, never an unconstrained decode.
+func TestAutoToolGrammarRejectsUnsupportedSchema(t *testing.T) {
+	m, _ := toolModel(t, parisCall)
+	m.NativeGrammar = true
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}}}}}]`)
+	_, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "pick"}},
+		contracts.ChatOptions{Tools: tools, MaxTokens: 32}, nil)
+	if err == nil || !strings.Contains(err.Error(), "oneOf") {
+		t.Fatalf("error %v does not name oneOf", err)
 	}
 }
 

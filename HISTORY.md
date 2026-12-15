@@ -697,3 +697,51 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-c
 ```
 
 整次对照约 55 秒，包含两次加载；宿主共享，不记录计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时真实模型用例跳过。实现与取舍见[工具调用语法约束](.design/generation.md#工具调用语法约束)。
+
+## 2026-12-15 · 自动工具调用惰性语法与更宽 schema 子集
+
+Linux amd64（共享宿主），`CGO_ENABLED=0`，llama.cpp b13171 CPU 包。权重为 Qwen2.5-0.5B-Instruct Q8_0，窗口 1024，贪心解码，每次最多 128 token。请求使用 `tool_choice` 的默认 auto，工具只有一个 `get_weather`，其 schema 故意覆盖本轮新支持的子集：
+
+```json
+{"type":"object","$defs":{"note":{"type":["string","null"],"pattern":"^[A-Za-z0-9 .']{0,40}$"}},
+ "properties":{
+  "city":{"type":"string","pattern":"^[A-Za-z .'-]{1,40}$"},
+  "days":{"type":"integer","minimum":1,"maximum":14},
+  "units":{"type":["string","null"],"enum":["celsius","fahrenheit",null]},
+  "alerts":{"anyOf":[{"type":"boolean"},{"type":"null"}]},
+  "note":{"$ref":"#/$defs/note"}},
+ "required":["city","days","units"],"additionalProperties":false}
+```
+
+10 条提示混入与 schema 冲突的取值（25 天、0 天、-5 天、99 天、units 为 kelvin、alerts 为 maybe 等）。A 组用原生惰性语法（模板标记 `<tool_call>` 触发）；B 组用 `DisableToolGrammar` 关闭语法，auto 只走提示解析。有效指调用解析后满足全部约束：city 匹配 pattern、days 在 1..14、units 为枚举或 null、alerts 为布尔或 null、note 为 null 或匹配 pattern，且对象闭合（`DisallowUnknownFields`）。
+
+| 组 | 有效调用 | 说明 |
+|---|---|---|
+| 惰性语法 | 10/10 | 每条提示都产出调用；`grammar_failures=0`、`parse_failures=0` |
+| 提示解析 | 4/10 | 6 条被 schema 约束拒绝 |
+
+惰性组的一条输出（提示 “Get the weather in Paris. Use the tool.”）：
+
+```json
+{"city":"Paris","days":7,"units":"celsius"}
+```
+
+提示解析组被拒的典型输出：
+
+```json
+{"city": "New York", "days": 25, "units": "celsius"}
+{"city": "Berlin", "days": 1, "units": "kilo", "alerts": false}
+{"city": "Oslo", "days": 0, "units": "celsius"}
+{"city": "Mumbai", "days": -5, "units": "celsius"}
+{"city": "Toronto", "days": 99, "units": "celsius"}
+{"city": "Cairo", "days": 30, "units": "kelvin"}
+```
+
+同样带工具声明、但内容是普通问答的 5 条提示（“What is the capital of France?”、“Say hello in three words.” 等）在两组间逐字一致：惰性语法未触发时不改动任何 token。`grammar_failures=0` 也说明 llama.cpp 接受了新子集生成的 GBNF（含 pattern、`$ref`、type 数组、混合 enum、anyOf 与整数区间）。
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-cpu> \
+  CGO_ENABLED=0 go test -count=1 -v -run TestLlamaAutoLazyGrammarReliability ./internal/runtime
+```
+
+整次对照约 54 秒，包含两次加载；宿主共享，不记录计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时真实模型用例跳过。实现与取舍见[工具调用语法约束](.design/generation.md#工具调用语法约束)。
