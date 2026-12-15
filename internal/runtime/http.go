@@ -60,7 +60,9 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 		default:
 			chat[id] = e.run
 			c.Chat = true
-			if e.embed != nil {
+			// caps.Embedding also covers an isolated endpoint, which carries
+			// the vectors over the worker wire and has no local embed func.
+			if e.caps.Embedding {
 				embeddings[id] = endpointEmbedRun(e)
 				c.Embeddings = true
 			}

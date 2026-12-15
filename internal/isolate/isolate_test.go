@@ -12,6 +12,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
 const childEnv = "TINGLY_ISOLATE_TEST_CHILD"
@@ -55,6 +56,13 @@ func child(mode string) int {
 				}
 			}
 			return &Reply{Result: contracts.Result{Text: req.Key, PromptTokens: len(req.Messages)}}, nil
+		},
+		Embed: func(_ context.Context, req *EmbedRequest, _ func(*Event) error) (*EmbedReply, error) {
+			out := &EmbedReply{PromptTokens: len(req.Texts)}
+			for _, text := range req.Texts {
+				out.Vectors = append(out.Vectors, []float32{float32(len(text)), 1})
+			}
+			return out, nil
 		},
 		Code: func(error) string { return "test" },
 	}, time.Second)
@@ -214,5 +222,54 @@ func TestChatRequestRoundTrip(t *testing.T) {
 	}
 	if (&ChatRequest{}).ChatOptions().ParallelToolCalls != nil {
 		t.Fatal("unset became set")
+	}
+}
+
+// An embedding batch must survive the wire in order, including the
+// passthrough prefix policy, pooling expectation and float32 vectors.
+func TestEmbedWire(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := NewConn(r, w)
+	defer conn.Close()
+	req := &EmbedRequest{Texts: []string{"a", "bb", ""}, Prefix: PrefixPassthrough, Pooling: "mean", Dim: 3}
+	vectors := [][]float32{{1, 2, 3}, {-1, 0.5, 0}, {0, 0, 1}}
+	done := make(chan error, 1)
+	go func() {
+		if err := conn.Send(&Frame{ID: 7, Op: OpCall, Embed: req}); err != nil {
+			done <- err
+			return
+		}
+		done <- conn.Send(&Frame{ID: 7, Op: OpDone, Reply: &Reply{Embed: &EmbedReply{Vectors: vectors, PromptTokens: 9, Sample: observe.Sample{Total: 12.5}}}})
+	}()
+	f, err := conn.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Embed == nil || f.Embed.Prefix != PrefixPassthrough || f.Embed.Pooling != "mean" || f.Embed.Dim != 3 || len(f.Embed.Texts) != 3 || f.Embed.Texts[1] != "bb" {
+		t.Fatalf("%+v", f.Embed)
+	}
+	f, err = conn.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Reply == nil || f.Reply.Embed == nil || f.Reply.Embed.PromptTokens != 9 || f.Reply.Embed.Sample.Total != 12.5 {
+		t.Fatalf("%+v", f.Reply)
+	}
+	got := f.Reply.Embed.Vectors
+	if len(got) != len(vectors) {
+		t.Fatalf("%d vectors", len(got))
+	}
+	for i := range vectors {
+		for j := range vectors[i] {
+			if got[i][j] != vectors[i][j] {
+				t.Fatalf("vector %d differs at %d: %v != %v", i, j, got[i], vectors[i])
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

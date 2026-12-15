@@ -204,6 +204,101 @@ func TestRealEmbed(t *testing.T) {
 	}
 }
 
+// TestRealEmbedIsolated loads the same encoder-only checkpoint in-process and
+// in a supervised worker, compares the vectors within float tolerance, then
+// kills the worker and checks that the next batch waits for the restart. Set
+// TINGLY_EMBED to a bge or MiniLM GGUF and YZMA_LIB to the llama.cpp directory.
+func TestRealEmbedIsolated(t *testing.T) {
+	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	if lib == "" || path == "" {
+		t.Skip("set TINGLY_EMBED and YZMA_LIB")
+	}
+	texts := []string{
+		"A man is playing a guitar.",
+		"A person performs music on a guitar.",
+		"The stock market fell sharply on Tuesday.",
+	}
+	ctx := context.Background()
+	inProc, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, wantUsage, err := inProc.Embed(ctx, texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProc.Close()
+
+	iso, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512,
+		Isolation: &Isolation{HangTimeout: time.Minute, LoadTimeout: 2 * time.Minute}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer iso.Close()
+	if !iso.Capabilities().EmbeddingOnly {
+		t.Fatalf("capabilities %+v", iso.Capabilities())
+	}
+	got, gotUsage, err := iso.Embed(ctx, texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) || gotUsage.InputTokens != wantUsage.InputTokens {
+		t.Fatalf("isolated %d vectors %+v, in-process %d %+v", len(got), gotUsage, len(want), wantUsage)
+	}
+	for i := range want {
+		if len(got[i]) != len(want[i]) {
+			t.Fatalf("vector %d width %d, want %d", i, len(got[i]), len(want[i]))
+		}
+		var maxDiff float64
+		for j := range want[i] {
+			maxDiff = max(maxDiff, math.Abs(float64(got[i][j]-want[i][j])))
+		}
+		if maxDiff > 1e-5 || math.Abs(cosine(got[i], want[i])-1) > 1e-6 {
+			t.Fatalf("vector %d differs by %g (cosine %.9f)", i, maxDiff, cosine(got[i], want[i]))
+		}
+		if i == 0 {
+			t.Logf("isolated vector 0 vs in-process: max|delta|=%g cosine=%.9f", maxDiff, cosine(got[i], want[i]))
+		}
+	}
+	t.Logf("isolated vectors match in-process (tokens=%d)", gotUsage.InputTokens)
+
+	// Chat is rejected on the isolated encoder-only checkpoint.
+	if _, err := iso.Chat(ctx, []contracts.Message{{Role: "user", Content: "hi"}}, contracts.ChatOptions{MaxTokens: 2}, nil); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("chat on embedding model: %v", err)
+	}
+
+	// Kill the worker between batches: the crash path is the same one a
+	// native fault mid-embedding takes. The next call waits for the restart.
+	pid := iso.Status().Worker.PID
+	iso.ep.remote.worker.Kill()
+	for deadline := time.Now().Add(30 * time.Second); iso.Status().Worker.Crashes == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("worker did not report the crash")
+		}
+	}
+	if _, _, err := iso.Embed(ctx, texts); !errors.Is(err, ErrWorker) && err != nil {
+		// The kill can land between calls, in which case the request simply
+		// waits for the restart instead of failing. Both are valid.
+		t.Fatalf("first call after kill: %v", err)
+	}
+	restarted, restartedUsage, err := iso.Embed(ctx, texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restartedUsage.InputTokens != wantUsage.InputTokens {
+		t.Fatalf("usage after restart %+v", restartedUsage)
+	}
+	for i := range want {
+		if math.Abs(cosine(restarted[i], want[i])-1) > 1e-6 {
+			t.Fatalf("vector %d changed after restart", i)
+		}
+	}
+	st := iso.Status()
+	if st.Worker == nil || st.Worker.Crashes != 1 || st.Worker.Restarts != 1 || st.Worker.State != "ready" || st.Worker.PID == pid {
+		t.Fatalf("%+v", st.Worker)
+	}
+}
+
 // TestRealEmbedBatchLimit checks that an input over the configured native
 // batch limit is rejected before decoding. Set TINGLY_EMBED and YZMA_LIB.
 func TestRealEmbedBatchLimit(t *testing.T) {

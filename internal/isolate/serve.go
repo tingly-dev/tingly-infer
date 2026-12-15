@@ -24,6 +24,9 @@ type Handler struct {
 	// Image runs one image generation. send forwards progress to the host,
 	// which also counts it as watchdog progress.
 	Image func(ctx context.Context, req *ImageRequest, send func(*Event) error) (*ImageReply, error)
+	// Embed runs one embedding batch. Progress ticks prove liveness to the
+	// host watchdog just like chat events do.
+	Embed func(ctx context.Context, req *EmbedRequest, send func(*Event) error) (*EmbedReply, error)
 	// Status returns a snapshot for pongs, nil before the model is loaded.
 	Status func() []byte
 	// Code classifies an error for the host.
@@ -134,7 +137,7 @@ func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Fra
 			}
 		}
 	}()
-	if f.Chat == nil && f.Image == nil {
+	if f.Chat == nil && f.Image == nil && f.Embed == nil {
 		if h.Control == nil {
 			err = fmt.Errorf("unsupported call %q", f.Method)
 			return reply
@@ -159,18 +162,43 @@ func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Fra
 		}
 		return reply
 	}
+	if f.Embed != nil {
+		if h.Embed == nil {
+			err = errors.New("embedding calls are not supported by this worker")
+			return reply
+		}
+		ctx, send := watched(ctx, conn, f.ID)
+		var out *EmbedReply
+		out, err = h.Embed(ctx, f.Embed, send)
+		if out != nil {
+			reply.Reply = &Reply{Embed: out}
+			if h.Status != nil {
+				reply.Reply.Status = h.Status()
+			}
+		}
+		return reply
+	}
+	ctx, send := watched(ctx, conn, f.ID)
+	reply.Reply, err = h.Chat(ctx, f.Chat, send)
+	return reply
+}
+
+// watched returns a context whose progress ticks are forwarded to the host
+// as empty event frames, plus the event sender for the call. The host counts
+// both as watchdog progress.
+func watched(ctx context.Context, conn *Conn, id uint64) (context.Context, func(*Event) error) {
 	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	last.Store(now)
 	send := func(ev *Event) error {
 		last.Store(time.Now().UnixNano())
-		return conn.Send(&Frame{ID: f.ID, Op: OpEvent, Event: ev})
+		return conn.Send(&Frame{ID: id, Op: OpEvent, Event: ev})
 	}
 	tick := func() {
 		now, prev := time.Now().UnixNano(), last.Load()
 		if now-prev >= int64(ProgressEvery) && last.CompareAndSwap(prev, now) {
-			conn.Send(&Frame{ID: f.ID, Op: OpEvent, Event: &Event{Kind: EventProgress}})
+			conn.Send(&Frame{ID: id, Op: OpEvent, Event: &Event{Kind: EventProgress}})
 		}
 	}
-	reply.Reply, err = h.Chat(observe.WithTick(ctx, tick), f.Chat, send)
-	return reply
+	return observe.WithTick(ctx, tick), send
 }

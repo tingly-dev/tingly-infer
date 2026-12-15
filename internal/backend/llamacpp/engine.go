@@ -433,6 +433,9 @@ func (m *llamaModel) Embed(ctx context.Context, texts []string) (backend.Embeddi
 		if err := m.embedSeqs(ctx, seqs[start:end], groupTokens, groupMax, out.Vectors[start:end]); err != nil {
 			return backend.Embeddings{}, err
 		}
+		// One native encode is real progress: a supervised worker forwards
+		// this tick to the host so a long batch is not mistaken for a hang.
+		observe.From(ctx).Step()
 		start = end
 	}
 	return out, nil

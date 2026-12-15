@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -66,6 +67,11 @@ func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) 
 	return ep.runEmbed(ctx, texts)
 }
 
+// MaxEmbedBytes bounds the total text of one embedding request. The HTTP
+// endpoint caps its body at 4 MiB and an isolated worker would otherwise
+// copy an unbounded payload through gob and the pipe.
+const MaxEmbedBytes = 4 << 20
+
 // checkEmbedInputs rejects malformed batches before admission.
 func checkEmbedInputs(texts []string) error {
 	if len(texts) == 0 {
@@ -73,6 +79,13 @@ func checkEmbedInputs(texts []string) error {
 	}
 	if len(texts) > llamacpp.MaxEmbedInputs {
 		return fmt.Errorf("embedding input has %d texts, limit %d", len(texts), llamacpp.MaxEmbedInputs)
+	}
+	total := 0
+	for _, text := range texts {
+		total += len(text)
+		if total > MaxEmbedBytes {
+			return fmt.Errorf("embedding input exceeds %d bytes", MaxEmbedBytes)
+		}
 	}
 	return nil
 }
@@ -100,14 +113,13 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 	if e.image != nil {
 		return nil, usage, fmt.Errorf("%w: image model cannot serve embeddings", ErrUnsupported)
 	}
-	if e.remote != nil {
-		// An isolated worker only carries the chat wire protocol today.
-		return nil, usage, fmt.Errorf("%w: embeddings in an isolated worker", ErrUnsupported)
-	}
-	if e.embed == nil {
+	if e.embed == nil && e.remote == nil {
 		if e.spec.Embedding {
 			return nil, usage, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, e.spec.ID)
 		}
+		return nil, usage, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, e.spec.ID)
+	}
+	if e.remote != nil && !e.spec.Embedding {
 		return nil, usage, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, e.spec.ID)
 	}
 	if err := checkEmbedInputs(texts); err != nil {
@@ -119,6 +131,8 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 		switch {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			outcome = "canceled"
+		case errors.Is(err, ErrWorker):
+			outcome = "error" // the request failed, it was not turned away
 		case errors.Is(err, scheduler.ErrBusy):
 			outcome = "busy"
 		case err != nil:
@@ -140,13 +154,21 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 	trace.Admit()
 	// Embeddings have no decode phase; Begin anchors prepare and queue time.
 	trace.Begin(0)
-	res, err := e.embed(ctx, texts)
+	if e.remote != nil {
+		// The worker owns the embedding context; texts cross verbatim and the
+		// result keeps the input order.
+		vectors, usage, err = e.remote.embed(ctx, trace, texts)
+	} else {
+		var res backend.Embeddings
+		res, err = e.embed(ctx, texts)
+		vectors, usage = res.Vectors, contracts.Usage{InputTokens: res.Tokens}
+	}
 	if err != nil {
 		return nil, usage, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, usage, err
 	}
-	trace.Inputs(res.Tokens)
-	return res.Vectors, contracts.Usage{InputTokens: res.Tokens}, nil
+	trace.Inputs(usage.InputTokens)
+	return vectors, usage, nil
 }
