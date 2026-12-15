@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
 
 // offKV mimics a backend: Offload serializes tokens tagged with the id,
@@ -69,6 +72,11 @@ func fillAs(t *testing.T, p *Pool, scope string, id Identity, ids []int) (*offKV
 	kv.tokens = slices.Clone(ids)
 	p.Finish(k, true, len(ids), n)
 	return kv, n
+}
+
+// offer evicts e into the tier as the pool would.
+func offer(tier *Tier, e *cacheEntry, handle string) {
+	tier.put(tier.reserve(e, handle, time.Now().Add(time.Minute)), e.session)
 }
 
 func seq(from, n int) []int {
@@ -134,7 +142,7 @@ func TestOffloadDropsDominatedPrefix(t *testing.T) {
 	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
 	owner := [32]byte{1}
 	put := func(o [32]byte, ids []int) {
-		tier.put(&cacheEntry{owner: o, session: &offKV{fakeKV: fakeKV{tokens: ids}}}, "", time.Now().Add(time.Minute))
+		offer(tier, &cacheEntry{owner: o, session: &offKV{fakeKV: fakeKV{tokens: ids}}}, "")
 	}
 	put(owner, seq(1, 4))
 	put([32]byte{2}, seq(1, 4))
@@ -184,6 +192,7 @@ func TestOffloadDiskTier(t *testing.T) {
 	fill(t, p, "s", a)
 	fill(t, p, "s", b)
 	fill(t, p, "s", c) // a spills to disk, b stays in RAM
+	tier.drain()
 	s := tier.Stats()
 	if s.Spills != 1 || s.DiskBytes == 0 || s.HostBytes > 150 {
 		t.Fatal(s)
@@ -201,6 +210,7 @@ func TestOffloadDiskTier(t *testing.T) {
 	if kv, n := fill(t, p, "s", append(a, 1)); n != len(a) || !kv.restored {
 		t.Fatal("disk restore", n)
 	}
+	tier.drain()
 	if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
 		t.Fatal("restored file kept")
 	}
@@ -263,13 +273,8 @@ func TestOffloadFingerprint(t *testing.T) {
 	for el := tier.lru.Front(); el != nil; el = el.Next() {
 		r = el.Value.(*offloaded)
 	}
-	tier.mu.Lock()
-	tier.lru.Remove(r.elem)
-	tier.stats.HostBytes -= r.size
-	r.elem = other.lru.PushFront(r)
-	tier.mu.Unlock()
 	kv := &offKV{}
-	if err := other.restore(r, kv); err == nil || kv.restored || other.Stats().RestoreFailures != 1 {
+	if err := other.load(tier.claim(r), kv); err == nil || kv.restored || other.Stats().RestoreFailures != 1 {
 		t.Fatal("restored across models", err)
 	}
 }
@@ -342,7 +347,7 @@ func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
 	defer p.Close()
 	a := seq(1, 10)
 	fill(t, p, "s", a[:5])
-	tier.put(&cacheEntry{owner: bind("prefix", "s", Identity{}), session: &offKV{fakeKV: fakeKV{tokens: a[:8]}}}, "", time.Now().Add(time.Minute))
+	offer(tier, &cacheEntry{owner: bind("prefix", "s", Identity{}), session: &offKV{fakeKV: fakeKV{tokens: a[:8]}}}, "")
 	if kv, n := fill(t, p, "s", a); n != 5 || kv.restored {
 		t.Fatal("failed restore discarded the live prefix", n)
 	}
@@ -401,5 +406,227 @@ func TestOffloadIdentity(t *testing.T) {
 	}
 	if _, s, err := sp.Take(k, "provider", alice); err != nil || !s.(*offKV).restored {
 		t.Fatal("session not restored", err)
+	}
+}
+
+// slowKV blocks in Offload until gate closes, like a large device copy.
+type slowKV struct {
+	offKV
+	started, gate chan struct{}
+}
+
+func (k *slowKV) Offload(id string) ([]int, []byte, error) {
+	if k.gate != nil {
+		close(k.started)
+		<-k.gate
+	}
+	return k.offKV.Offload(id)
+}
+
+func (k *slowKV) Restore(id string, tokens []int, data []byte, failed func()) error {
+	return k.offKV.Restore(id, tokens, data, failed)
+}
+
+// within fails the test if f does not return in time.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal(what, "blocked")
+	}
+}
+
+func files(t *testing.T, root string) []string {
+	t.Helper()
+	out, _ := filepath.Glob(filepath.Join(root, "kv-*", "*.kv"))
+	return out
+}
+
+// A slow disk write runs on the writer: other requests on the model take
+// and finish leases meanwhile, and a restore of the entry being written is
+// served from RAM, never from the partial file.
+func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	p := New(1, 2, time.Minute, func() State { return &offKV{pad: 64} })
+	p.SetTier(tier)
+	defer p.Close()
+	a := seq(1, 6)
+	fill(t, p, "a", a)
+	within(t, "evicting into a slow disk", func() { fill(t, p, "b", seq(20, 6)) })
+	<-writing // a is now being written
+	within(t, "other request", func() {
+		// Evicts b. RAM held by writes is capped at the host budget, so b
+		// is dropped instead of queued behind a.
+		fill(t, p, "c", seq(40, 6))
+		p.PrefixStats()
+		tier.Stats()
+	})
+	if s := tier.Stats(); s.PendingWrites != 1 || s.Evictions != 1 || s.Entries != 1 || s.Spills != 0 || s.WritingBytes == 0 || s.HostBytes != s.WritingBytes {
+		t.Fatal(s)
+	}
+	// Restore during the write: served from RAM.
+	within(t, "restore during write", func() {
+		if kv, n := fill(t, p, "a", append(a, 1)); n != len(a) || !kv.restored {
+			t.Fatal("restore during write", n)
+		}
+	})
+	open()
+	tier.drain()
+	s := tier.Stats()
+	// a's file was deleted when the writer saw it restored; c, evicted by
+	// the restore, is on disk.
+	if s.Spills != 1 || s.PendingWrites != 0 || s.WritingBytes != 0 || s.Restores != 1 || s.RestoreFailures != 0 || len(files(t, root)) != 1 || s.Entries != 1 {
+		t.Fatal(s, files(t, root))
+	}
+	if s.HostBytes != 0 || s.ProcessHostBytes != 0 || s.DiskBytes == 0 {
+		t.Fatal(s)
+	}
+}
+
+// Forgetting a session while its file is written deletes the file once the
+// write completes and leaves nothing to restore.
+func TestOffloadForgetDuringWrite(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	p := New(1, 0, time.Minute, func() State { return &offKV{} })
+	p.SetTier(tier)
+	defer p.Close()
+	k, s, _ := p.Take("new", "o", Identity{})
+	s.(*offKV).tokens = seq(1, 5)
+	p.Finish(k, true, 5, 0)
+	k2, _, _ := p.Take("new", "o", Identity{}) // evicts k to the writer
+	p.Finish(k2, true, 0, 0)
+	<-writing
+	if err := p.Forget("o", k, Identity{}); err != nil {
+		t.Fatal(err)
+	}
+	if st := tier.Stats(); st.Entries != 0 || st.HostBytes != 0 || st.DiskBytes != 0 || st.PendingWrites != 0 || st.ProcessHostBytes != 0 {
+		t.Fatal(st)
+	}
+	open()
+	tier.drain()
+	if _, _, err := p.Take(k, "o", Identity{}); err != ErrStale {
+		t.Fatal("forgotten session restored", err)
+	}
+	if st := tier.Stats(); st.Spills != 0 || len(files(t, root)) != 0 {
+		t.Fatal(st, files(t, root))
+	}
+}
+
+// The state copy runs outside the pool lock. A request for the session
+// being copied waits for it, and forgetting it meanwhile discards the copy.
+func TestOffloadSnapshotOutsidePoolLock(t *testing.T) {
+	for _, forget := range []bool{false, true} {
+		tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+		var first *slowKV
+		p := New(2, 0, time.Minute, func() State {
+			kv := &slowKV{}
+			if first == nil {
+				first = kv
+				kv.started, kv.gate = make(chan struct{}), make(chan struct{})
+			}
+			return kv
+		})
+		p.SetTier(tier)
+		k1, s1, _ := p.Take("new", "o", Identity{})
+		s1.(*slowKV).tokens = seq(1, 5)
+		p.Finish(k1, true, 5, 0)
+		time.Sleep(time.Millisecond)
+		k2, s2, _ := p.Take("new", "o", Identity{})
+		s2.(*slowKV).tokens = seq(9, 5)
+		p.Finish(k2, true, 5, 0)
+
+		evicted := make(chan string)
+		go func() { // evicts k1 and blocks copying it
+			k3, _, err := p.Take("new", "o", Identity{})
+			if err != nil {
+				t.Error(err)
+			}
+			evicted <- k3
+		}()
+		<-first.started
+		within(t, "pool during copy", func() { p.Stats() })
+		taken := make(chan State, 1)
+		if forget {
+			if err := p.Forget("o", k1, Identity{}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			go func() {
+				_, s, err := p.Take(k1, "o", Identity{})
+				if err != nil {
+					t.Error(err)
+				}
+				taken <- s
+			}()
+			time.Sleep(20 * time.Millisecond)
+			select {
+			case <-taken:
+				t.Fatal("restore did not wait for the copy")
+			default:
+			}
+		}
+		close(first.gate)
+		k3 := <-evicted
+		if forget {
+			if st := tier.Stats(); st.Entries != 0 || st.Offloads != 0 {
+				t.Fatal(st)
+			}
+			if _, _, err := p.Take(k1, "o", Identity{}); err != ErrStale {
+				t.Fatal("forgotten during copy", err)
+			}
+		} else {
+			p.Finish(k3, true, 0, 0)
+			var s State
+			within(t, "restore after copy", func() { s = <-taken })
+			if kv := s.(*slowKV); !kv.restored || !slices.Equal(kv.tokens, seq(1, 5)) {
+				t.Fatal("not restored", kv.tokens)
+			}
+		}
+		p.Close()
+	}
+}
+
+// Offloaded RAM is charged to a process-level ledger shared by models.
+func TestOffloadProcessHostBudget(t *testing.T) {
+	ledger := memory.NewHostBudget(1) // 1 MiB
+	ledger.TryReserve(1<<20 - 300)
+	ta := newTier(t, OffloadConfig{HostBytes: 1 << 20, Host: ledger, Fingerprint: "a"})
+	tb := newTier(t, OffloadConfig{HostBytes: 1 << 20, Host: ledger, Fingerprint: "b"})
+	mk := func(tokens []int) *cacheEntry {
+		return &cacheEntry{session: &offKV{pad: 100, fakeKV: fakeKV{tokens: tokens}}}
+	}
+	offer(ta, mk(seq(1, 4)), "x")
+	offer(ta, mk(seq(10, 4)), "y")
+	if s := ta.Stats(); s.Entries != 2 || s.ProcessHostBytes != 1<<20-300+s.HostBytes || s.ProcessHostLimit != 1<<20 {
+		t.Fatal(s)
+	}
+	// Model b finds the shared ledger full and holds nothing to evict.
+	offer(tb, mk(seq(20, 4)), "z")
+	if s := tb.Stats(); s.Entries != 0 || s.Rejected != 1 {
+		t.Fatal(s)
+	}
+	// Model a evicts its own oldest entry to make room.
+	offer(ta, mk(seq(30, 4)), "w")
+	if s := ta.Stats(); s.Entries != 2 || s.Evictions != 1 || s.Offloads != 3 {
+		t.Fatal(s)
+	}
+	ta.Close()
+	if ledger.Status().Used != 1<<20-300 {
+		t.Fatal(ledger.Status())
 	}
 }

@@ -56,7 +56,6 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int) (string, State)
 	owner := bind("prefix", scope, id)
 	hint := sha256.Sum256([]byte(key.SessionID))
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	var best string
 	var matched int
 	var affinity bool
@@ -79,19 +78,10 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int) (string, State)
 	}
 	if p.tier != nil {
 		if r := p.tier.bestPrefix(owner, hint, ids, p.minTokens, matched); r != nil {
-			if k, e, err := p.createLocked(owner, id); err == nil {
+			if k, e, v, err := p.createLocked(owner, id); err == nil {
 				e.hint = hint
 				e.scope = sha256.Sum256([]byte(scope))
-				if err := p.tier.restore(r, e.session); err == nil {
-					return k, e.session
-				}
-				if p.entries[best] == nil {
-					// Making room evicted the live candidate: run cold.
-					e.session.Dispose()
-					e.session = p.create()
-					return k, e.session
-				}
-				p.drop(k)
+				return p.restorePrefix(k, e, v, r, best, owner, ids)
 			}
 		}
 	}
@@ -100,15 +90,50 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int) (string, State)
 		e.timer.Stop()
 		e.busy = true
 		e.hint = hint
+		p.mu.Unlock()
 		return best, e.session
 	}
-	k, e, err := p.createLocked(owner, id)
+	k, e, v, err := p.createLocked(owner, id)
 	if err != nil {
 		// All entries are busy. Use the ordinary decode path.
+		p.mu.Unlock()
 		return "", nil
 	}
 	e.hint = hint
 	e.scope = sha256.Sum256([]byte(scope))
+	s := e.session
+	p.mu.Unlock()
+	// Copy the evicted entry out without holding the pool lock.
+	p.retire(v)
+	return k, s
+}
+
+// restorePrefix claims r for the new lease k under p.mu, then releases the
+// lock to free the evicted victim and read the payload. On failure it uses
+// the live candidate best if it is still idle and matching, otherwise k
+// runs cold.
+func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, best string, owner [32]byte, ids []int) (string, State) {
+	c := p.tier.claim(r)
+	s := e.session
+	p.mu.Unlock()
+	p.retire(v)
+	if p.tier.load(c, s) == nil {
+		return k, s
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.entries[k] != e {
+		return "", nil // the pool closed meanwhile
+	}
+	if b := p.entries[best]; best != "" && b != nil && !b.busy && b.owner == owner && b.session.Match(ids) >= p.minTokens {
+		p.drop(k)
+		b.timer.Stop()
+		b.busy = true
+		b.hint = e.hint
+		return best, b.session
+	}
+	e.session.Dispose()
+	e.session = p.create()
 	return k, e.session
 }
 
@@ -143,10 +168,15 @@ func (p *Pool) ForgetPrefixes(scope string) {
 // ReclaimIdlePrefix never invalidates explicit sessions or active leases.
 func (p *Pool) ReclaimIdlePrefix() bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.minTokens <= 0 || !p.dropOldestIdleLocked() {
-		return false
+	var v *victim
+	if p.minTokens > 0 {
+		v = p.evictLocked()
 	}
-	p.reclaimed++
-	return true
+	if v != nil {
+		p.reclaimed++
+	}
+	p.mu.Unlock()
+	// The victim's device memory is free once retire returns.
+	p.retire(v)
+	return v != nil
 }

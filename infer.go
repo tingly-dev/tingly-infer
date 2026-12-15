@@ -87,6 +87,7 @@ type (
 	LlamaGPU    = llamacpp.LlamaGPU
 	VRAMBudget  = memory.VRAMBudget
 	VRAMStatus  = memory.VRAMStatus
+	HostBudget  = memory.HostBudget
 	Model       = runtime.Model
 	Qwen        = runtime.Qwen
 )
@@ -119,6 +120,12 @@ func LlamaGPUs(lib string) ([]LlamaGPU, error) { return llamacpp.LlamaGPUs(lib) 
 func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {
 	return memory.NewVRAMBudget(limitMiB, contextMiB)
 }
+
+// NewHostBudget creates a process-level ledger for offloaded KV in host RAM.
+// Share one pointer across models through CPUOptions.OffloadHost. Zero MiB
+// only reports usage.
+func NewHostBudget(limitMiB uint64) *HostBudget { return memory.NewHostBudget(limitMiB) }
+
 func RequireBearer(next http.Handler, key string) http.Handler {
 	return server.RequireBearer(next, key)
 }
