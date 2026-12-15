@@ -581,10 +581,12 @@ func TestRewriteURL(t *testing.T) {
 func TestEscapePathName(t *testing.T) {
 	cases := map[string]string{
 		"weights.gguf":        "weights.gguf",
-		"VAE/vae.safetensors": "VAE-vae.safetensors",
-		"a-b":                 "a--b",
-		"a/b--c":              "a-b----c",
-		"a--b/c":              "a----b-c",
+		"VAE/vae.safetensors": "VAE-1vae.safetensors",
+		"a-b":                 "a-0b",
+		"a--b":                "a-0-0b",
+		"a/-/b":               "a-1-0-1b",
+		"a/b--c":              "a-1b-0-0c",
+		"a--b/c":              "a-0-0b-1c",
 	}
 	seen := map[string]string{}
 	for in, want := range cases {
@@ -626,6 +628,12 @@ func TestRedirectTo(t *testing.T) {
 	got, changed = redirectTo(hf, parse("https://mirror.example/hf/other"), prefixed)
 	if !changed || got.Path != "/hf/org/name/resolve/x" {
 		t.Errorf("redirectTo(prefixed) = %s, %v", got, changed)
+	}
+	// A same-host redirect that drops the path prefix rewrites back to prev,
+	// which the caller reports as a self-redirect instead of following it.
+	prev := parse("https://mirror.example/hf/org/name/resolve/x")
+	if got, changed := redirectTo(parse("https://mirror.example/org/name/resolve/x"), prev, prefixed); !changed || got.String() != prev.String() {
+		t.Errorf("redirectTo(prefix drop) = %s, %v; want the prefixed URL", got, changed)
 	}
 	// CDN hosts keep their own host.
 	cdn := parse("https://cas-bridge.xethub.hf.co/blob")

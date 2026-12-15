@@ -195,14 +195,18 @@ func TestFindSource(t *testing.T) {
 	if got, err := findSource(context.Background(), p, []string{right}); err != nil || got != right {
 		t.Fatalf("findSource(file) = %q, %v", got, err)
 	}
-	if _, err := findSource(context.Background(), p, []string{filepath.Join(dir, "nope")}); err == nil {
-		t.Fatal("findSource accepted a missing source")
+	if got, err := findSource(context.Background(), p, []string{filepath.Join(dir, "nope"), dir}); err != nil || got != right {
+		t.Fatalf("findSource(skip missing) = %q, %v; want %s", got, err, right)
 	}
 }
 
 func TestFetchThroughHub(t *testing.T) {
 	t.Setenv("HF_HUB_CACHE", t.TempDir())
 	t.Setenv("HF_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HF_HUB_OFFLINE", "")
+	t.Setenv("HF_ENDPOINT", "")
+	t.Setenv("HF_TOKEN", "")
 	const rev = "89abcdef0123456789abcdef0123456789abcdef"
 	content := "hub weights"
 	sum := sha256.Sum256([]byte(content))
@@ -212,9 +216,9 @@ func TestFetchThroughHub(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/api/models/org/name/revision/"):
 			fmt.Fprintf(w, `{"sha":%q}`, rev)
 		case strings.HasPrefix(r.URL.Path, "/api/models/org/name/tree/"):
-			fmt.Fprintf(w, `[{"type":"file","path":"weights.gguf","size":%d,"lfs":{"oid":%q,"size":%d}}]`,
+			fmt.Fprintf(w, `[{"type":"file","path":"vae/weights.gguf","size":%d,"lfs":{"oid":%q,"size":%d}}]`,
 				len(content), sha, len(content))
-		case strings.HasPrefix(r.URL.Path, "/org/name/resolve/"+rev+"/weights.gguf"):
+		case strings.HasPrefix(r.URL.Path, "/org/name/resolve/"+rev+"/vae/weights.gguf"):
 			io.WriteString(w, content)
 		default:
 			http.NotFound(w, r)
@@ -223,7 +227,7 @@ func TestFetchThroughHub(t *testing.T) {
 	defer srv.Close()
 	spec := model{Name: "tiny", Title: "Tiny", Files: []pin{{
 		Role: roleDiffusion, Repo: "org/name", Revision: rev,
-		File: "weights.gguf", Name: "model.gguf", Size: int64(len(content)), SHA256: sha,
+		File: "vae/weights.gguf", Name: "model.gguf", Size: int64(len(content)), SHA256: sha,
 	}}}
 
 	var out bytes.Buffer
@@ -322,6 +326,9 @@ func TestValidateModelsRejects(t *testing.T) {
 		"reserved local name":  one(pinFile(roleDiffusion, recordName)),
 		"duplicate local name": one(pinFile(roleDiffusion, "model.gguf"), pinFile(roleVAE, "model.gguf")),
 		"invalid digest":       one(pin{Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40), File: "w", Name: "m", Size: 1, SHA256: "xyz"}),
+		"uppercase digest":     one(pin{Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40), File: "w", Name: "m", Size: 1, SHA256: strings.Repeat("A", 64)}),
+		"dotdot model":         {{Name: "..", Default: true, Files: []pin{pinFile(roleDiffusion, "m")}}},
+		"traversal repo file":  one(pin{Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40), File: "../w", Name: "m", Size: 1, SHA256: strings.Repeat("0", 64)}),
 		"gpu default":          {{Name: "tiny", GPU: true, Default: true, Files: []pin{pinFile(roleDiffusion, "m")}}},
 		"no default":           {{Name: "tiny", Files: []pin{pinFile(roleDiffusion, "m")}}},
 		"unpinned revision":    one(pin{Role: roleDiffusion, Repo: "org/name", Revision: "main", File: "w", Name: "m", Size: 1, SHA256: strings.Repeat("0", 64)}),

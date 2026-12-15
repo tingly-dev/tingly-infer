@@ -227,6 +227,9 @@ func findSource(ctx context.Context, p pin, roots []string) (string, error) {
 		}
 		fi, err := os.Stat(root)
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue // a stale path must not block the HF cache or network
+			}
 			return "", fmt.Errorf("source %s: %w", root, err)
 		}
 		if !fi.IsDir() {

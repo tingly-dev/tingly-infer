@@ -619,10 +619,15 @@ func pathHasPrefix(path, prefix string) bool {
 // redirectTo decides where a redirect from prev to next should go. Canonical
 // Hugging Face URLs are moved onto the configured endpoint unless that would
 // return to prev, which means the mirror forwards to upstream: then the
-// upstream target is followed as-is. It reports whether the URL changed.
+// upstream target is followed as-is. A same-host redirect that only drops the
+// mirror's path prefix is rewritten (to prev) so the caller's self-redirect
+// check fails fast instead of looping. It reports whether the URL changed.
 func redirectTo(next, prev, ep *url.URL) (*url.URL, bool) {
 	after, rewritten := rewriteURL(next, ep)
-	if !rewritten || (prev != nil && after.String() == prev.String()) {
+	if !rewritten {
+		return next, false
+	}
+	if prev != nil && after.String() == prev.String() && isCanonicalHF(next.Host) {
 		return next, false
 	}
 	return after, true
@@ -1412,17 +1417,17 @@ func incompleteName(f apiFile, blob, sha string) string {
 	return componentName(escapePathName(f.Path)+"."+sha) + ".incomplete"
 }
 
-// escapePathName maps a repository path to a file name: "-" doubles and "/"
-// becomes "-", so distinct paths cannot alias. Flattening "/" to "--" would
-// make a/b--c and a--b/c share a lock and an .incomplete file.
+// escapePathName maps a repository path to a file name injectively: "-" maps
+// to "-0" and "/" maps to "-1", so distinct paths (including a--b and a/-/b)
+// cannot share a lock or an .incomplete file.
 func escapePathName(p string) string {
 	var b strings.Builder
 	for _, r := range p {
 		switch r {
 		case '-':
-			b.WriteString("--")
+			b.WriteString("-0")
 		case '/':
-			b.WriteByte('-')
+			b.WriteString("-1")
 		default:
 			b.WriteRune(r)
 		}

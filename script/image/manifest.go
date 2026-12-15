@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -198,7 +197,7 @@ func validateModels(list []model) error {
 	seen := map[string]bool{}
 	defaults := 0
 	for _, m := range list {
-		if m.Name == "" || strings.ContainsAny(m.Name, `/\`) {
+		if m.Name == "" || m.Name == "." || m.Name == ".." || strings.ContainsAny(m.Name, `/\:`) {
 			return fmt.Errorf("model %q: invalid name", m.Name)
 		}
 		if seen[m.Name] {
@@ -247,7 +246,7 @@ func validateModels(list []model) error {
 			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 				return fmt.Errorf("model %s: invalid repo %q", m.Name, p.Repo)
 			}
-			if p.File == "" || strings.HasPrefix(p.File, "/") || strings.Contains(p.File, `\`) {
+			if !safeRelFile(p.File) {
 				return fmt.Errorf("model %s: invalid repo file %q", m.Name, p.File)
 			}
 		}
@@ -270,6 +269,27 @@ func isHex(s string, n int) bool {
 	if len(s) != n {
 		return false
 	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	// Pins and digests are lowercase everywhere else; accepting uppercase here
+	// would validate a pin that can never match.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// safeRelFile accepts a repository-relative path without empty, "." or ".."
+// segments, mirroring hfcache's snapshot rules so a bad pin fails at startup.
+func safeRelFile(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, "\\:\x00") {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
