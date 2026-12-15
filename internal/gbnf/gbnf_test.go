@@ -2,6 +2,7 @@ package gbnf
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -101,27 +102,33 @@ func TestUnsupportedSchemas(t *testing.T) {
 		schema string
 		want   string
 	}{
-		{"anyOf", `{"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"number"}]}}}`, "anyOf"},
+		{"anyOf object branch", `{"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"object","properties":{},"additionalProperties":false}]}}}`, "anyOf"},
 		{"oneOf", `{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}}}`, "oneOf"},
 		{"allOf", `{"type":"object","properties":{"x":{"allOf":[{"type":"string"}]}}}`, "allOf"},
-		{"$ref", `{"type":"object","properties":{"x":{"$ref":"#/$defs/x"}}}`, "$ref"},
-		{"pattern", `{"type":"object","properties":{"x":{"type":"string","pattern":"^a$"}}}`, "pattern"},
+		{"ref missing", `{"type":"object","properties":{"x":{"$ref":"#/$defs/x"}}}`, "$ref"},
+		{"ref external", `{"type":"object","properties":{"x":{"$ref":"other.json#/$defs/x"}}}`, "$ref"},
+		{"ref with sibling", `{"type":"object","$defs":{"x":{"type":"string"}},"properties":{"x":{"$ref":"#/$defs/x","minLength":1}}}`, "minLength"},
+		{"unanchored pattern", `{"type":"object","properties":{"x":{"type":"string","pattern":"[a-z]+"}}}`, "pattern"},
+		{"pattern backreference", `{"type":"object","properties":{"x":{"type":"string","pattern":"^(a)\\1$"}}}`, "pattern"},
 		{"minLength", `{"type":"object","properties":{"x":{"type":"string","minLength":1}}}`, "minLength"},
 		{"format", `{"type":"object","properties":{"x":{"type":"string","format":"email"}}}`, "format"},
-		{"minimum", `{"type":"object","properties":{"x":{"type":"number","minimum":0}}}`, "minimum"},
+		{"minimum on number", `{"type":"object","properties":{"x":{"type":"number","minimum":0}}}`, "minimum"},
+		{"exclusiveMinimum", `{"type":"object","properties":{"x":{"type":"integer","exclusiveMinimum":0}}}`, "exclusiveMinimum"},
 		{"additionalProperties true", `{"type":"object","properties":{"x":{"type":"string"}},"additionalProperties":true}`, "additionalProperties"},
 		{"additionalProperties schema", `{"type":"object","properties":{"x":{"type":"string"}},"additionalProperties":{"type":"string"}}`, "additionalProperties"},
 		{"additionalProperties null", `{"type":"object","properties":{"x":{"type":"string"}},"additionalProperties":null}`, "additionalProperties"},
-		{"type array", `{"type":"object","properties":{"x":{"type":["string","null"]}}}`, `"type"`},
+		{"bad type array", `{"type":"object","properties":{"x":{"type":["date"]}}}`, `"date"`},
+		{"empty type array", `{"type":"object","properties":{"x":{"type":[]}}}`, `"type"`},
 		{"no type", `{"type":"object","properties":{"x":{}}}`, `"type"`},
 		{"bad type", `{"type":"object","properties":{"x":{"type":"date"}}}`, `"date"`},
 		{"items missing", `{"type":"object","properties":{"x":{"type":"array"}}}`, "items"},
 		{"array bounds", `{"type":"object","properties":{"x":{"type":"array","items":{"type":"string"},"minItems":1}}}`, "minItems"},
 		{"enum object", `{"type":"object","properties":{"x":{"enum":[{"a":1}]}}}`, "enum"},
 		{"required unknown", `{"type":"object","properties":{"x":{"type":"string"}},"required":["y"]}`, "required"},
-		{"nested unsupported", `{"type":"object","properties":{"x":{"type":"object","properties":{"y":{"type":"string","pattern":"z"}}}}}`, "pattern"},
+		{"nested unsupported", `{"type":"object","properties":{"x":{"type":"object","properties":{"y":{"type":"string","format":"uuid"}}}}}`, "format"},
 		{"free nested object", `{"type":"object","properties":{"options":{"type":"object"}},"required":["options"]}`, "additionalProperties"},
 		{"enum type mismatch", `{"type":"object","properties":{"mode":{"type":"string","enum":["fast",1]}},"required":["mode"]}`, "enum"},
+		{"empty integer range", `{"type":"object","properties":{"x":{"type":"integer","minimum":5,"maximum":2}}}`, `"minimum"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(tc.schema)}})
@@ -194,6 +201,161 @@ func TestInvalidCalls(t *testing.T) {
 			_, err := ToolCalls(tc.prefix, "", tc.key, tc.array, tc.repeat, tc.tools)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %v does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTypeArray(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","properties":{"x":{"type":["string","null"]},"n":{"type":["integer","null"],"minimum":1,"maximum":3}},"required":["x","n"]}`)})
+	for _, want := range []string{`jsonstr`, `jsonnull`, `jsonint`} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("grammar lacks %q:\n%s", want, g)
+		}
+	}
+}
+
+func TestLocalDefinitions(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","$defs":{"unit":{"type":"string","enum":["celsius","fahrenheit"]},"loc":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}},"properties":{"unit":{"$ref":"#/$defs/unit"},"where":{"$ref":"#/definitions/loc"}},"required":["unit","where"],"definitions":{"loc":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}}}`)})
+	for _, want := range []string{`"\"celsius\""`, `"\"fahrenheit\""`, `"\"city\""`} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("grammar lacks %q:\n%s", want, g)
+		}
+	}
+}
+
+func TestTopLevelRef(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"$ref":"#/$defs/args","$defs":{"args":{"type":"object","properties":{"x":{"type":"boolean"}},"required":["x"]}}}`)})
+	if !strings.Contains(g, `"\"x\""`) || !strings.Contains(g, `jsonbool`) {
+		t.Fatalf("top-level ref not resolved:\n%s", g)
+	}
+}
+
+func TestRefCycle(t *testing.T) {
+	_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","$defs":{"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"}},"properties":{"x":{"$ref":"#/$defs/a"}}}`)}})
+	if err == nil || !strings.Contains(err.Error(), "$ref") {
+		t.Fatalf("error %v does not name $ref", err)
+	}
+}
+
+func TestMixedEnumWithTypeArray(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","properties":{"v":{"type":["string","integer","null"],"enum":["auto",1,null]}},"required":["v"]}`)})
+	for _, want := range []string{`"\"auto\""`, `"1"`, `"null"`} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("grammar lacks %q:\n%s", want, g)
+		}
+	}
+}
+
+func TestAnyOfPrimitives(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","properties":{"v":{"anyOf":[{"type":"string"},{"type":"integer","minimum":0,"maximum":7},{"type":"null"}]}},"required":["v"]}`)})
+	for _, want := range []string{`jsonstr`, `jsonint`, `jsonnull`} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("grammar lacks %q:\n%s", want, g)
+		}
+	}
+}
+
+func TestIntegerRange(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bounds string
+		want   []string
+	}{
+		{"small", `"minimum":1,"maximum":5`, []string{`[2-4]`, `"1"`, `"5"`}},
+		{"crosses zero", `"minimum":-2,"maximum":2`, []string{`"-"`, `"0"`, `"2"`}},
+		{"lower only", `"minimum":100`, []string{`{3,}`}},
+		{"upper only", `"maximum":9`, []string{`"0"`, `[1-9]`}},
+		{"single", `"minimum":7,"maximum":7`, []string{`"7"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+				`{"type":"object","properties":{"n":{"type":"integer",` + tc.bounds + `}},"required":["n"]}`)})
+			for _, want := range tc.want {
+				if !strings.Contains(g, want) {
+					t.Fatalf("grammar lacks %q for %s:\n%s", want, tc.bounds, g)
+				}
+			}
+		})
+	}
+}
+
+func TestPatternClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern string
+		want          []string
+	}{
+		{"slug", `^[a-zA-Z0-9_-]+$`, []string{`[\-0-9A-Z_a-z]`}},
+		{"digits", `^\d{4}-\d{2}-\d{2}$`, []string{`[0-9]{4}`, `"-"`}},
+		{"non-space", `^\S+$`, []string{`[^`, ` `}},
+		{"group", `^[a-z]+(\.[a-z]+)*$`, []string{`[.]`, `[a-z]+`}},
+		{"alternation", `^(cat|dog)$`, []string{`"c" "a" "t"`, `"d" "o" "g"`}},
+		{"one char any", `^.$`, []string{`[^`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+				`{"type":"object","properties":{"s":{"type":"string","pattern":` + strconv.Quote(tc.pattern) + `}},"required":["s"]}`)})
+			for _, want := range tc.want {
+				if !strings.Contains(g, want) {
+					t.Fatalf("grammar lacks %q for %s:\n%s", want, tc.pattern, g)
+				}
+			}
+		})
+	}
+}
+
+func TestPatternRefusesUnsafeClass(t *testing.T) {
+	_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","properties":{"s":{"type":"string","pattern":"^[\u0001-\u001f]$"}}}`)}})
+	if err == nil || !strings.Contains(err.Error(), "pattern") {
+		t.Fatalf("error %v does not name pattern", err)
+	}
+}
+
+// Hand-written samples of the shapes the current OpenAI and Anthropic SDKs
+// generate for function parameters: closed objects, nullable primitives as
+// type arrays, bounded integers, and local definitions.
+func TestGeneratedSDKSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		name, schema string
+		want         []string
+	}{
+		{"openai strict function", `{
+  "type":"object",
+  "properties":{
+    "query":{"type":"string","description":"Search query"},
+    "limit":{"type":"integer","minimum":1,"maximum":20,"default":10},
+    "sort":{"type":["string","null"],"enum":["relevance","date",null]},
+    "tags":{"type":"array","items":{"type":"string","pattern":"^[a-z0-9_-]{1,32}$"}}
+  },
+  "required":["query"],
+  "additionalProperties":false
+}`, []string{`"\"query\""`, `"\"limit\""`, `"\"sort\""`, `[\-0-9_a-z]{1,32}`}},
+		{"anthropic input_schema", `{
+  "type":"object",
+  "properties":{
+    "path":{"type":"string","pattern":"^[A-Za-z0-9_./-]{1,200}$"},
+    "recursive":{"type":["boolean","null"]},
+    "max_depth":{"type":"integer","minimum":0,"maximum":64},
+    "mode":{"anyOf":[{"type":"string"},{"type":"null"}]}
+  },
+  "required":["path"],
+  "additionalProperties":false
+}`, []string{`"\"path\""`, `jsonbool`, `jsonnull`, `jsonint`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := grammar(t, "<tool_call>\n", "\n</tool_call>", "arguments", false, true,
+				Tool{Name: "sample", Parameters: json.RawMessage(tc.schema)})
+			for _, want := range tc.want {
+				if !strings.Contains(g, want) {
+					t.Fatalf("grammar lacks %q:\n%s", want, g)
+				}
 			}
 		})
 	}

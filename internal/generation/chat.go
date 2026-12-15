@@ -36,7 +36,12 @@ type Part struct {
 // settings every backend already honours.
 type Sampling struct {
 	decoder.SamplingParams
-	Grammar string
+	// Grammar is a GBNF document a native-grammar backend installs. With
+	// Triggers empty it constrains every token (a forced tool call); with
+	// Triggers set it is lazy and constrains nothing until one of those
+	// regular expressions appears in the generated text.
+	Grammar  string
+	Triggers []string
 	// OnGrammarFallback, when set, is called by a backend that cannot install
 	// Grammar and decodes the request through the prompt parser instead.
 	OnGrammarFallback func()

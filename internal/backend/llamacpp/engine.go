@@ -322,13 +322,20 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		}
 	}
 	ids = ids[cached:]
-	// A forced tool call arrives with a GBNF document compiled for this
-	// template. llama.cpp's native sampler enforces it token by token; if the
-	// library rejects the grammar, keep decoding through the prompt parser.
+	// A tool call arrives with a GBNF document compiled for this template.
+	// llama.cpp's native sampler enforces it token by token (lazily, when the
+	// request carries trigger patterns); if the library rejects the grammar,
+	// keep decoding through the prompt parser.
 	var grammar llama.Sampler
 	var tokenData []llama.TokenData
 	if sampling.Grammar != "" {
-		grammar = llama.SamplerInitGrammar(m.vocab, sampling.Grammar, "root")
+		if len(sampling.Triggers) > 0 {
+			// A lazy grammar leaves decoding untouched until a trigger
+			// pattern appears; from there the call must match the schema.
+			grammar = llama.SamplerInitGrammarLazyPatterns(m.vocab, sampling.Grammar, "root", sampling.Triggers, nil)
+		} else {
+			grammar = llama.SamplerInitGrammar(m.vocab, sampling.Grammar, "root")
+		}
 		if grammar == 0 {
 			sum := sha256.Sum256([]byte(sampling.Grammar))
 			m.NoteGrammarFailure(fmt.Errorf("llama.cpp rejected the generated grammar %x", sum[:8]))

@@ -214,3 +214,15 @@ func (m Spec) ToolCallWrapper(t *chat.Template) (prefix, suffix, key string, arr
 	}
 	return t.ToolCallWrapper()
 }
+
+// ToolCallTrigger returns the literal that opens an enveloped tool call: the
+// template prefix without its separating whitespace. A lazy grammar keys on
+// it, so the model's own plain answers are not constrained. A template whose
+// call has no marker (llama3's bare object) has nothing to trigger on.
+func (m Spec) ToolCallTrigger(t *chat.Template) string {
+	prefix, _, _, _, ok := m.ToolCallWrapper(t)
+	if !ok {
+		return ""
+	}
+	return strings.TrimRight(prefix, " \t\r\n")
+}

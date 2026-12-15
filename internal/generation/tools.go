@@ -30,12 +30,47 @@ func object(raw []byte) bool {
 	return len(raw) > 0 && raw[0] == '{' && json.Valid(raw)
 }
 
+// objectSchema reports a parameter document that describes an object, either
+// directly, through a type array, or through a top-level "$ref" the grammar
+// compiler resolves.
+func objectSchema(raw []byte) bool {
+	var doc struct {
+		Type json.RawMessage `json:"type"`
+		Ref  string          `json:"$ref"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	if doc.Ref != "" {
+		return true
+	}
+	if len(doc.Type) == 0 {
+		return true
+	}
+	var single string
+	if json.Unmarshal(doc.Type, &single) == nil {
+		return single == "object"
+	}
+	var many []string
+	if json.Unmarshal(doc.Type, &many) == nil {
+		for _, typ := range many {
+			if typ == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type toolPlan struct {
 	tools    []chat.Tool
 	allowed  map[string]bool
 	strict   map[string]constrain.Grammar
 	required bool
-	single   bool
+	// auto is true when the model may choose whether to call a tool. It is
+	// the case a lazy grammar constrains once the model opens a call.
+	auto   bool
+	single bool
 }
 
 func planTools(opt contracts.ChatOptions) (toolPlan, error) {
@@ -53,8 +88,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 		if len(f.Parameters) == 0 {
 			f.Parameters = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
 		}
-		var schema struct{ Type string }
-		if !object(f.Parameters) || json.Unmarshal(f.Parameters, &schema) != nil || (schema.Type != "" && schema.Type != "object") {
+		if !object(f.Parameters) || !objectSchema(f.Parameters) {
 			return p, errors.New("tool parameters must be an object schema")
 		}
 		if f.Strict {
@@ -68,6 +102,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 		p.tools = append(p.tools, chat.Tool{Name: f.Name, Description: f.Description, Parameters: f.Parameters})
 	}
 	p.single = opt.ParallelToolCalls != nil && !*opt.ParallelToolCalls
+	p.auto = len(p.tools) > 0
 	choice := bytes.TrimSpace(opt.ToolChoice)
 	if len(choice) == 0 || string(choice) == "null" {
 		return p, nil
@@ -81,7 +116,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 			return p, errors.New("tool_choice must name a declared function")
 		}
 		p.allowed = map[string]bool{force.Function.Name: true}
-		p.required = true
+		p.required, p.auto = true, false
 	} else {
 		var mode string
 		if json.Unmarshal(choice, &mode) != nil {
@@ -92,8 +127,9 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 		case "none":
 			p.tools = nil
 			p.allowed = nil
+			p.auto = false
 		case "required":
-			p.required = true
+			p.required, p.auto = true, false
 		default:
 			return p, errors.New("unsupported tool_choice")
 		}
@@ -105,47 +141,73 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 }
 
 func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
-	if !p.required || m.DisableToolGrammar {
+	if m.DisableToolGrammar || len(p.tools) == 0 {
 		return nil
 	}
 	prefix, suffix, key, array, ok := m.ToolCallWrapper(t)
-	if !ok {
-		return errors.New("template cannot constrain required tools")
-	}
-	var specs []gbnf.Tool
-	for _, tool := range p.tools {
-		if p.allowed[tool.Name] {
-			specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
+	if p.required {
+		if !ok {
+			return errors.New("template cannot constrain required tools")
 		}
-	}
-	if m.NativeGrammar {
-		// A model may call several tools in one turn, but only when the
-		// template envelopes each call: without a wrapper there is no
-		// separator to read.
-		multiple := !p.single && (array || (prefix != "" && suffix != ""))
-		grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
+		var specs []gbnf.Tool
+		for _, tool := range p.tools {
+			if p.allowed[tool.Name] {
+				specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
+			}
+		}
+		if m.NativeGrammar {
+			// A model may call several tools in one turn, but only when the
+			// template envelopes each call: without a wrapper there is no
+			// separator to read.
+			multiple := !p.single && (array || (prefix != "" && suffix != ""))
+			grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
+			if err != nil {
+				// The declared schema is outside the enforced subset. A silently
+				// weakened grammar would let an invalid call through, so this is
+				// a client error naming the keyword, not a fallback.
+				return fmt.Errorf("unsupported tool schema: %w", err)
+			}
+			s.Grammar = grammar
+			return nil
+		}
+		// GoInfer keeps its existing path: the goinfer masker, whose lenient
+		// schema compile accepts more than the native GBNF subset. If even that
+		// fails, decode through the prompt parser.
+		var mask []constrain.ToolSpec
+		for _, tool := range specs {
+			mask = append(mask, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
+		}
+		g, err := constrain.ToolCallsGrammar(prefix, suffix, key, array, mask)
 		if err != nil {
-			// The declared schema is outside the enforced subset. A silently
-			// weakened grammar would let an invalid call through, so this is
-			// a client error naming the keyword, not a fallback.
-			return fmt.Errorf("unsupported tool schema: %w", err)
+			m.NoteGrammarFailure(err)
+			return nil
 		}
-		s.Grammar = grammar
+		s.LogitProcessor = constrain.NewMasker(g, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
 		return nil
 	}
-	// GoInfer keeps its existing path: the goinfer masker, whose lenient
-	// schema compile accepts more than the native GBNF subset. If even that
-	// fails, decode through the prompt parser.
-	var mask []constrain.ToolSpec
-	for _, tool := range specs {
-		mask = append(mask, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
+	if !p.auto || !m.NativeGrammar || !ok {
+		// Auto stays unconstrained where no native grammar exists, and a
+		// template whose calls carry no marker has nothing to trigger on.
+		return nil
 	}
-	g, err := constrain.ToolCallsGrammar(prefix, suffix, key, array, mask)
+	trigger := m.ToolCallTrigger(t)
+	if trigger == "" {
+		return nil
+	}
+	// The marker keys the lazy grammar: text before it is untouched, and the
+	// call the model starts must be complete and schema-valid. A second call
+	// in the same answer is accepted only when the template envelopes it.
+	multiple := !p.single && (array || (prefix != "" && suffix != ""))
+	specs := make([]gbnf.Tool, 0, len(p.tools))
+	for _, tool := range p.tools {
+		specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
+	}
+	grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
 	if err != nil {
-		m.NoteGrammarFailure(err)
-		return nil
+		return fmt.Errorf("unsupported tool schema: %w", err)
 	}
-	s.LogitProcessor = constrain.NewMasker(g, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
+	s.Grammar = grammar
+	s.Triggers = []string{regexp.QuoteMeta(trigger)}
 	return nil
 }
 
