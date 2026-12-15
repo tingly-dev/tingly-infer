@@ -772,3 +772,7 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-c
 ```
 
 整次对照约 15 秒，包含四次加载；宿主共享，不记录稳定计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时用例跳过。
+
+## 2026-12-15 · TestCacheControlLive 覆盖 llama.cpp
+
+修复 [缓存断点](.design/prefix.md#缓存断点anthropic-cache_control)的真实模型测试：llama.cpp 子测试误用 GoInfer 的 `OpenCPUWithOptions`（该构造函数拒绝 llama 后端），改为按后端选择 `Open`。Linux amd64 CPU，Go 1.27，llama.cpp b13171，Qwen2.5 0.5B Instruct Q8_0，PrefixSlots 2，`TestCacheControlLive` 两个子测试（GoInfer CPU 与 llama.cpp）均通过。1h 系统断点冷请求输入 67 个 token，写 27（全部 1h）、读 0、普通输入 40；同一身份换问题读 38、写 0、普通输入 28，breakpoint_hits 为 1，两个后端数值一致。宿主与其他线程共享，单次运行。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 YZMA_LIB 时 llama 子测试以 `set YZMA_LIB to also run the llama.cpp backend` 跳过。
