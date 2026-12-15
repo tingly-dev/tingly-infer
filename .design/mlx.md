@@ -8,7 +8,7 @@
 
 | 方案 | 结论 |
 |---|---|
-| (a) mlx-c + Go 模型图 | 不做，与[引擎范围](roadmap.md)冲突，用户已确认 |
+| (a) mlx-c + Go 模型图 | 不做，与[不做逐架构引擎工作](execution.md#纯-go-路径的定位)的原则冲突，用户已确认 |
 | (b) 监管 `mlx_lm.server_v2` 子进程 | 有条件采用：先由真机测量证明值得做，并等 server_v2 进入正式发行版 |
 | (c) 预编译 Swift 辅助程序 | 暂不做，第三方实现缺 Anthropic 接口和批处理；自研需要 Swift 与 Xcode 构建链 |
 | (d) TB 把 MLX 服务当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
@@ -27,7 +27,7 @@
 | [ml-explore/mlx-swift](https://github.com/ml-explore/mlx-swift) | Swift 绑定 | 0.33.1（2026-12-07） | MIT |
 | [ml-explore/mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) | Swift 的 LLM/VLM 模型库 | 3.33.0（2026-11-17） | MIT |
 | [Blaizzy/mlx-vlm](https://github.com/Blaizzy/mlx-vlm) | Python 视觉语言模型 | v0.8.4（2026-12-07） | MIT |
-| [mflux-community/mflux](https://github.com/mflux-community/mflux) | MLX 图像生成 | v.0.24.0（2026-10-27） | MIT |
+| [mflux-community/mflux](https://github.com/mflux-community/mflux) | MLX 图像生成 | v.0.24.0（2026-10-27，标签原文如此） | MIT |
 
 [事实] 版本与许可取自 GitHub API 的 release 与 license 字段。MLX 的 PyPI 轮子只有 Apple Silicon（macOS 14、15、26、27）、Linux 和 Windows 的构建，`mlx-metal` 轮子约 46–80 MB；mlx-lm 要求 Python ≥ 3.11，并依赖 transformers ≥ 5.7、numpy、sentencepiece、jinja2（见 [PyPI mlx](https://pypi.org/project/mlx/)、[PyPI mlx-lm](https://pypi.org/project/mlx-lm/)）。
 
@@ -78,7 +78,7 @@
 
 公开数据来源杂、配置不一，只能作为量级参考。
 
-- **[事实，发布方数据]** Ollama 0.19（2026-03-30）在 Mac 上把 llama.cpp Metal 换成 MLX。Qwen3.5-35B-A3B 预填充从 1154 升到 1810 tok/s，解码从 58 升到 112 tok/s。但对比的两边量化不同（Q4_K_M 对 NVFP4），且只对内存大于 32 GB 的 Mac 开启（据 [AI Beat 的转述](https://ai-beat.github.io/news/2026/03/ollama-mlx-apple-silicon/)，原文未能直接取到）。
+- **[转述，未核对原文]** Ollama 0.19（2026-03-30）在 Mac 上把 llama.cpp Metal 换成 MLX。Qwen3.5-35B-A3B 预填充从 1154 升到 1810 tok/s，解码从 58 升到 112 tok/s。但对比的两边量化不同（Q4_K_M 对 NVFP4），且只对内存大于 32 GB 的 Mac 开启（据 [AI Beat 的转述](https://ai-beat.github.io/news/2026/03/ollama-mlx-apple-silicon/)，原文未能直接取到）。
 - **[事实，论文]** [arXiv:2601.19139](https://arxiv.org/abs/2601.19139)（vllm-mlx，2026-01，M4 Max）报告 0.6B–30B 模型的吞吐比 llama.cpp 高 21%–87%，16 并发时连续批处理的总吞吐为单请求的 4.3 倍。
 - **[事实，博客]** 有测试在 M4 Max 上用 Llama 3 8B Q4_K_M 得到 llama.cpp Metal 领先（1420/71.3 对 1180/65.8 tok/s，预填充/解码），而大模型和 32K 预填充时 MLX 领先（[Contra Collective](https://contracollective.com/blog/mlx-vs-llama-cpp-apple-silicon-local-ai)）。
 - **[估计]** 在 M3 及以后的芯片、8B–35B 模型、尤其 MoE 上，MLX 解码通常快 1.2–1.8 倍；小型稠密模型和 M1 上差距很小甚至反转。Infer 目标模型上的实际差距只能靠真机测量确定。
@@ -91,7 +91,7 @@
 
 ### (b) 监管外部引擎子进程
 
-**工作方式**　Manager 为每个副本启动一个 `mlx_lm.server_v2 --model <dir> --port <随机> --decode-concurrency N --prompt-cache-bytes B`。宿主等待 `/health` 返回 200 才发布实例，用 Anthropic `/v1/messages` 转发原生调用，流式 SSE 再映射回块回调。可复用 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 的这些部分：
+**工作方式**　Manager 为每个副本启动一个 `mlx_lm.server_v2 --model <dir> --port <随机> --decode-concurrency N --prompt-cache-bytes B`。[事实] 这些参数以及 `--cache-limit`、`--prompt-cache-size` 都在 main 分支的 [server_v2/cli.py](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server_v2/cli.py) 中定义，未发行前可能改名。宿主等待 `/health` 返回 200 才发布实例，用 Anthropic `/v1/messages` 转发原生调用，流式 SSE 再映射回块回调。可复用 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 的这些部分：
 
 - 子进程启动、退避重启、崩溃计数、`Status.Worker`、`/metrics` 中的 worker 指标，以及 Manager 的 LRU、空闲卸载和热重载。这些按进程而不是按协议工作。
 - 静态预留：启动前按“权重大小 + `--prompt-cache-bytes` + `--cache-limit` + 解码批上限”从统一内存账本整块预留，与[隔离模式的预算方式](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)相同。
@@ -123,7 +123,7 @@
 
 **通道安全**　[事实] server_v2 没有鉴权，只能监听 TCP（127.0.0.1）。本机任何进程都能访问这个端口，这违背了 isolation 选择匿名管道的理由。可选的缓解办法：
 
-- 由 Infer 生成一段极小的 Python 启动脚本，用 uvicorn 的 Unix 套接字模式或继承的 fd 启动 server_v2 的 app 对象，套接字放在 0700 目录中。这依赖 server_v2 的内部模块结构，而该结构不保证稳定。
+- [估计，未验证] 由 Infer 生成一段极小的 Python 启动脚本，用 uvicorn 的 Unix 套接字模式或继承的 fd 启动 server_v2 的 app 对象，套接字放在 0700 目录中。这依赖 server_v2 的内部模块结构，而该结构不保证稳定。
 - 在 macOS 上用单独的低权限用户运行。
 
 [估计] 第一种可行，但每次升级 mlx-lm 都要重新验证。
@@ -158,6 +158,8 @@
 **留下与失去**　Infer 不参与。鉴权、路由、按用户策略由 TB 负责，这与[协议方向](gateway-usage.md#协议与身份)一致。失去的是 Infer 的冷启动管理、准入、统一账本、身份隔离前缀与指标，但 MLX 服务本来就不提供这些语义，(b) 也只能补回其中的生命周期部分。
 
 **成本**　零代码。风险由用户自己的服务承担。
+
+**安全前提**　[事实] `mlx_lm.server` 与 server_v2 都没有鉴权，默认只监听 127.0.0.1。MLX 服务必须与 TB 在同一台机器上，并保持只监听回环地址，由 TB 负责鉴权。不要用 `--host 0.0.0.0` 让其他机器访问 MLX 端口，跨机器部署应在前面加带鉴权的反向代理。使用说明里须写明这一点。
 
 ## 推荐
 
