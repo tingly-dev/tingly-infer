@@ -168,7 +168,7 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 **代价**　带 pin 的条目在 1h 内占住槽位，同一 Scope 下标记很多断点的用户会让其他用户的自动前缀走普通解码，槽数仍受 PrefixSlots 与显存预算约束，TB 需要决定谁可以标 1h。tools 断点与系统提示绑在一起。带断点的请求多一次模板渲染和至多 4 次编码。
 
-**验证**　[池测试](../internal/cache/breakpoints_test.go)覆盖 pin 超过空闲期限、读取刷新与到期、分叉请求不改写 pin、槽满时的淘汰顺序与计数、显存回收、写入拆分与丢弃计数、身份隔离以及经分层卸载恢复 pin。[运行时测试](../internal/runtime/cache_control_test.go)经真实生成层（字节分词器、ChatML 模板）驱动：同身份跨请求命中、跨身份不命中、pin 比自动条目活得久、单槽压力下不报错、tools/tool_use/tool_result 断点边界、标记校验与哨兵冲突。设置 TINGLY_QWEN（可选 YZMA_LIB）后运行 `go test -count=1 -v -run TestCacheControlLive ./internal/runtime`，在真实 BPE 分词器上验证 1h 系统断点的写入与读取。
+**验证**　[池测试](../internal/cache/breakpoints_test.go)覆盖 pin 超过空闲期限、读取刷新与到期、分叉请求不改写 pin、槽满时的淘汰顺序与计数、显存回收、写入拆分与丢弃计数、身份隔离以及经分层卸载恢复 pin。[运行时测试](../internal/runtime/cache_control_test.go)经真实生成层（字节分词器、ChatML 模板）驱动：同身份跨请求命中、跨身份不命中、pin 比自动条目活得久、单槽压力下不报错、tools/tool_use/tool_result 断点边界、标记校验与哨兵冲突。设置 TINGLY_QWEN 后运行 `go test -count=1 -v -run TestCacheControlLive ./internal/runtime`，在真实 BPE 分词器上验证 GoInfer CPU 的 1h 系统断点写入与读取；设置 YZMA_LIB 后同一测试再跑 llama.cpp，未设置时该子测试以明确消息跳过。
 
 ## 多副本缓存局部性路由
 

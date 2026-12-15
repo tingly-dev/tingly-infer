@@ -69,27 +69,56 @@ func TestThinkingBudgetLive(t *testing.T) {
 }
 
 // TestCacheControlLive maps a system breakpoint on a real BPE tokenizer and
-// reuses it through the backend's prefix cache. Set TINGLY_QWEN.
+// reuses it through the backend's prefix cache. Set TINGLY_QWEN, and YZMA_LIB
+// to also run llama.cpp:
+//
+//	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu \
+//	go test -count=1 -v -run TestCacheControlLive ./internal/runtime
 func TestCacheControlLive(t *testing.T) {
 	path := os.Getenv("TINGLY_QWEN")
 	if path == "" {
 		t.Skip("set TINGLY_QWEN")
 	}
-	backends := map[string]CPUOptions{"goinfer": {PrefixSlots: 2}}
-	if lib := os.Getenv("YZMA_LIB"); lib != "" {
-		backends["llama"] = CPUOptions{PrefixSlots: 2, Backend: "llama", Library: lib}
+	backends := map[string]CPUOptions{
+		"goinfer": {PrefixSlots: 2},
+		"llama":   {PrefixSlots: 2, Backend: "llama", Library: os.Getenv("YZMA_LIB")},
 	}
 	for name, o := range backends {
-		t.Run(name, func(t *testing.T) { cacheControlLive(t, path, o) })
+		t.Run(name, func(t *testing.T) {
+			if o.Backend == "llama" && o.Library == "" {
+				t.Skip("set YZMA_LIB to also run the llama.cpp backend")
+			}
+			cacheControlLive(t, path, o)
+		})
 	}
 }
 
-func cacheControlLive(t *testing.T, path string, o CPUOptions) {
+// openLive opens a real backend and returns its prefix pool. The CPU
+// constructor only builds the GoInfer engine; llama.cpp needs Open.
+func openLive(path string, o CPUOptions) (Backend, *cache.Pool, error) {
+	if o.backendName() == "llama" {
+		r, err := Open(path, o)
+		if err != nil {
+			return nil, nil, err
+		}
+		return r, r.ep.prefixes, nil
+	}
 	m, err := OpenCPUWithOptions(path, o)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, m.endpoint.prefixes, nil
+}
+
+func cacheControlLive(t *testing.T, path string, o CPUOptions) {
+	m, prefixes, err := openLive(path, o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	if prefixes == nil {
+		t.Fatal("backend has no prefix pool")
+	}
 	system := []contracts.Block{
 		{Type: "text", Text: "You are a terse assistant for a railway company. Answer timetable questions with one number and no explanation. Use minutes for durations.", CacheControl: &contracts.CacheControl{Type: "ephemeral", TTL: "1h"}},
 		{Type: "text", Text: "Today is Monday."},
@@ -113,7 +142,7 @@ func cacheControlLive(t *testing.T, path string, o CPUOptions) {
 	if warm.CacheReadInputTokens < cold.CacheCreationInputTokens || warm.CacheCreationInputTokens != 0 {
 		t.Fatalf("warm %+v after cold %+v", warm, cold)
 	}
-	if s := m.endpoint.prefixes.PrefixStats(); s.BreakpointHits != 1 || s.BreakpointDropped != 0 {
+	if s := prefixes.PrefixStats(); s.BreakpointHits != 1 || s.BreakpointDropped != 0 {
 		t.Fatalf("%+v", s)
 	}
 }
