@@ -93,6 +93,7 @@ func TestEmbeddingsRejections(t *testing.T) {
 	check(`{"model":"emb","input":"x","dimensions":128}`, 400, "dimensions")
 	check(`{"model":"emb","input":[1,2,3]}`, 400, "token ID arrays")
 	check(`{"model":"emb","input":[]}`, 400, "at least one")
+	check(`{"model":"emb","input":[null]}`, 400, "only strings")
 	check(`{"model":"emb"}`, 400, "input is required")
 	check(`{"model":"emb","input":"x","truncate":"end"}`, 400, "unsupported parameter")
 	check(`{"model":"missing","input":"x"}`, 404, "model_not_found")

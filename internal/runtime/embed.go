@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -29,6 +30,10 @@ func (r *Runtime) Embed(ctx context.Context, texts []string) ([][]float32, contr
 // embedding metadata returns ErrUnsupported, just as Chat on an encoder-only
 // embedding model does.
 func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]float32, contracts.Usage, error) {
+	// Validate before a cold start can load or evict another model.
+	if err := checkEmbedInputs(texts); err != nil {
+		return nil, contracts.Usage{}, err
+	}
 	for attempt := 0; ; attempt++ {
 		m.mu.Lock()
 		svc := m.models[id]
@@ -61,6 +66,17 @@ func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) 
 	return ep.runEmbed(ctx, texts)
 }
 
+// checkEmbedInputs rejects malformed batches before admission.
+func checkEmbedInputs(texts []string) error {
+	if len(texts) == 0 {
+		return errors.New("embedding input is empty")
+	}
+	if len(texts) > llamacpp.MaxEmbedInputs {
+		return fmt.Errorf("embedding input has %d texts, limit %d", len(texts), llamacpp.MaxEmbedInputs)
+	}
+	return nil
+}
+
 func (m *Manager) embedRoute(id string) server.EmbedRun {
 	return func(ctx context.Context, texts []string) (server.EmbedResult, error) {
 		vectors, usage, err := m.Embed(ctx, id, texts)
@@ -84,18 +100,18 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 	if e.image != nil {
 		return nil, usage, fmt.Errorf("%w: image model cannot serve embeddings", ErrUnsupported)
 	}
+	if e.remote != nil {
+		// An isolated worker only carries the chat wire protocol today.
+		return nil, usage, fmt.Errorf("%w: embeddings in an isolated worker", ErrUnsupported)
+	}
 	if e.embed == nil {
 		if e.spec.Embedding {
 			return nil, usage, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, e.spec.ID)
 		}
 		return nil, usage, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, e.spec.ID)
 	}
-	if e.remote != nil {
-		// An isolated worker only carries the chat wire protocol today.
-		return nil, usage, fmt.Errorf("%w: embeddings in an isolated worker", ErrUnsupported)
-	}
-	if len(texts) == 0 {
-		return nil, usage, errors.New("embedding input is empty")
+	if err := checkEmbedInputs(texts); err != nil {
+		return nil, usage, err
 	}
 	ctx, trace := observe.Start(ctx)
 	defer func() {

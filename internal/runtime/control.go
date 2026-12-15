@@ -116,7 +116,7 @@ func projectorError(err error) error { return fmt.Errorf("%w: %v", ErrUnsupporte
 
 func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	id := spec.ID
-	o.embedding = spec.Embedding
+	o.embedding = spec.Embedding && o.backendName() == "llama"
 	if err := spec.CheckBackend(o.backendName()); err != nil {
 		return o, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}

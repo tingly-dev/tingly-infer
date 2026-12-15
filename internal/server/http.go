@@ -559,7 +559,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				fail(400, err.Error())
 			}
 			var req embedWireRequest
-			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 			d.DisallowUnknownFields()
 			if err := d.Decode(&req); err != nil {
 				failWith(decodeError(err))
@@ -650,7 +650,9 @@ func parseEmbedInput(raw json.RawMessage) ([]string, error) {
 	if json.Unmarshal(raw, &one) == nil {
 		return []string{one}, nil
 	}
-	var many []string
+	// Decode through pointers so null array elements are rejected instead of
+	// silently becoming empty strings.
+	var many []*string
 	if err := json.Unmarshal(raw, &many); err != nil {
 		return nil, invalid("input", "input must be a string or an array of strings; token ID arrays are not supported")
 	}
@@ -660,7 +662,14 @@ func parseEmbedInput(raw json.RawMessage) ([]string, error) {
 	if len(many) > maxEmbedInputs {
 		return nil, invalid("input", "input contains %d strings, limit %d", len(many), maxEmbedInputs)
 	}
-	return many, nil
+	out := make([]string, len(many))
+	for i, text := range many {
+		if text == nil {
+			return nil, invalid("input", "input array must contain only strings")
+		}
+		out[i] = *text
+	}
+	return out, nil
 }
 
 // imageWireRequest is the accepted subset of OpenAI image generation inputs.

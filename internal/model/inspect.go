@@ -112,7 +112,9 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	dims, _ := g.Dims("token_embd.weight")
 	poolRaw, hasPool := g.Uint(arch + ".pooling_type")
 	pooling, embedding := poolingName(poolRaw, hasPool)
-	decoder := g.Has("blk.0.attn_norm.weight")
+	// Known encoder families can carry attention-normalisation tensors, so the
+	// architecture name is stronger evidence than one decoder tensor.
+	decoder := !encoderArch(arch) && g.Has("blk.0.attn_norm.weight")
 	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !decoder && !embedding {
 		return Spec{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
 	}
@@ -185,6 +187,17 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 		return Spec{}, err
 	}
 	return m, nil
+}
+
+// encoderArch reports architectures whose graph is an encoder, not a causal
+// decoder. llama.cpp's own has_encoder/has_decoder probes do not reliably
+// identify the BERT family.
+func encoderArch(arch string) bool {
+	switch arch {
+	case "bert", "nomic-bert", "jina-bert-v2", "roberta", "xlm-roberta", "mpnet", "deberta", "distilbert", "modernbert":
+		return true
+	}
+	return false
 }
 
 // poolingName maps GGUF pooling metadata to the sentence-embedding pooling

@@ -101,6 +101,12 @@ func TestEmbeddingDescriptor(t *testing.T) {
 	if err != nil || again.Info != m.Info || again.Tokens != nil {
 		t.Fatalf("%+v %v", again.Info, err)
 	}
+	// An encoder family stays embedding-only even if the converter emitted a
+	// tensor that looks like a decoder normalisation layer.
+	normed, err := parse(embeddingHeader(t, "bert", &pool, 384, 30522, true), m.SHA256)
+	if err != nil || !normed.Embedding || !normed.EmbeddingOnly || normed.Tokens != nil {
+		t.Fatalf("encoder with extra norms: %+v %v", normed.Info, err)
+	}
 	for name, pool := range map[string]uint32{"mean": 1, "last": 3} {
 		want, err := parse(embeddingHeader(t, "bert", &pool, 384, 30522, false), m.SHA256)
 		if err != nil || want.Pooling != name || !want.Embedding {

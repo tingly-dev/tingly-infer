@@ -386,7 +386,7 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 		if err != nil {
 			return nil, err
 		}
-		if spec.Embedding && cfg.Options.Isolation != nil {
+		if spec.EmbeddingOnly && cfg.Options.Isolation != nil {
 			return nil, fmt.Errorf("model %q: embedding models do not support isolation yet", cfg.ID)
 		}
 		base := cfg.Options
@@ -408,7 +408,7 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 		svc := &service{config: cfg, info: spec.Info}
 		// Only the llama backend loads the GGUF pooling path. Do not advertise
 		// embeddings for a pooled chat checkpoint served by GoInfer.
-		svc.embedding = spec.Embedding && cfg.Options.Backend == "llama"
+		svc.embedding = spec.Embedding && cfg.Options.Backend == "llama" && cfg.Options.Isolation == nil
 		for i, r := range replicas {
 			opts, err := r.apply(base).resolve(spec)
 			if err != nil {

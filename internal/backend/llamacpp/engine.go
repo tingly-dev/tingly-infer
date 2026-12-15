@@ -216,15 +216,22 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 			return nil, errors.New("embedding model has no supported pooling type")
 		}
 		m.embedding, m.pooling = true, spec.Pooling
-		m.embedDim = spec.EmbeddingDim
-		if out := int(llama.ModelNEmbdOut(model)); m.embedDim <= 0 {
-			m.embedDim = out
-		} else if m.embedDim != out {
+		// llama.cpp's pooled width is authoritative for the native read.
+		out := int(llama.ModelNEmbdOut(model))
+		if spec.EmbeddingOnly && spec.EmbeddingDim > 0 && spec.EmbeddingDim != out {
 			llama.ModelFree(model)
 			weights.Release()
-			return nil, fmt.Errorf("GGUF embedding length %d does not match llama.cpp output width %d", m.embedDim, out)
+			return nil, fmt.Errorf("GGUF embedding length %d does not match llama.cpp output width %d", spec.EmbeddingDim, out)
 		}
+		m.embedDim = out
+		// A chat model keeps its descriptor truthful when the two disagree.
+		chat.EmbeddingDim = out
 		m.embedTokens = opts.BatchTokens
+		if !spec.EmbeddingOnly && opts.Batch && m.embedTokens < DefaultEmbedTokens {
+			// Chat batching may set a small step; embeddings keep the default
+			// budget so a normal text fits one native call.
+			m.embedTokens = DefaultEmbedTokens
+		}
 		if m.embedTokens <= 0 {
 			m.embedTokens = DefaultEmbedTokens
 		}
