@@ -928,6 +928,19 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 // demand. maxLoaded applies to new loads only, already loaded instances are
 // not evicted to meet a lower limit.
 func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded int) (ReloadResult, error) {
+	return m.reload(ctx, configs, maxLoaded, nil)
+}
+
+// ReloadWithPolicy is Reload under policy, which becomes the Manager's
+// policy only if the reload is applied.
+func (m *Manager) ReloadWithPolicy(ctx context.Context, configs []ModelConfig, maxLoaded int, policy ReloadPolicy) (ReloadResult, error) {
+	if policy.Wait < 0 {
+		return ReloadResult{}, errors.New("reload wait must not be negative")
+	}
+	return m.reload(ctx, configs, maxLoaded, &policy)
+}
+
+func (m *Manager) reload(ctx context.Context, configs []ModelConfig, maxLoaded int, with *ReloadPolicy) (ReloadResult, error) {
 	m.change.Lock()
 	defer m.change.Unlock()
 	if maxLoaded < 0 {
@@ -950,6 +963,9 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 	})
 	keep, preload := map[string]bool{}, 0
 	policy, olds := m.policy, map[*service]bool{}
+	if with != nil {
+		policy = *with
+	}
 	for _, svc := range next {
 		id := svc.config.ID
 		if svc.config.Preload {
@@ -1036,10 +1052,18 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 			}
 		}
 		// The restore waits for room like a warm-up, but never swaps
-		// another model out, and outlives the canceled reload context.
+		// another model out. All restores share one deadline, the earlier of
+		// Wait and the reload context, and try at least once after it.
 		back := ReloadPolicy{Wait: policy.Wait}
+		restoreBy := time.Now().Add(back.Wait)
+		if d, ok := ctx.Deadline(); ok && d.Before(restoreBy) {
+			restoreBy = d
+		}
+		if ctx.Err() != nil {
+			restoreBy = time.Now()
+		}
 		for _, e := range restore {
-			if rerr := m.warm(context.Background(), e, nil, time.Now().Add(back.Wait), back); rerr != nil {
+			if rerr := m.warm(context.Background(), e, nil, restoreBy, back); rerr != nil {
 				err = errors.Join(err, fmt.Errorf("restoring %q: %w", e.svc.config.ID, rerr))
 			} else {
 				m.release(e)
@@ -1070,6 +1094,9 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 	m.generation++
 	res.Generation = m.generation
 	m.handler = m.newHandler()
+	if with != nil {
+		m.policy = *with
+	}
 	// Queued requests of swapped models now find the new instances.
 	m.unhold(nil)
 	m.olds = nil
@@ -1121,7 +1148,7 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 		}
 		// others: instances that can free the room by themselves, including
 		// draining ones. old: the best swap-in-place candidate.
-		others, waiting := false, false
+		others, waiting, idle := false, false, false
 		var old *managed
 		for _, v := range m.all {
 			if v.pending != nil || v.unloading {
@@ -1129,6 +1156,10 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 			}
 			if v == e || v.ep == nil || slices.Contains(staged, v.svc) || !relieves(e, v, err) {
 				continue
+			}
+			// It went idle after acquire failed, before the wake was armed.
+			if v.status.Leases == 0 && (v.hold != nil || !v.svc.config.Persistent) {
+				idle = true
 			}
 			switch {
 			case v.hold != nil:
@@ -1140,6 +1171,10 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 			case !v.svc.config.Persistent:
 				others = true
 			}
+		}
+		if idle {
+			m.mu.Unlock()
+			continue
 		}
 		if old != nil {
 			// No instance is idle: drain the old one, whichever of it and
@@ -1164,7 +1199,7 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("%w: %w", ctx.Err(), err)
+			return fmt.Errorf("%w (waiting for capacity: %v)", ctx.Err(), err)
 		case <-wake:
 		case <-timer.C:
 		}

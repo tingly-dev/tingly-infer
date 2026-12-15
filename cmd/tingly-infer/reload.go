@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
@@ -71,7 +70,6 @@ type serviceReloader struct {
 	start   serviceSettings   // startup values, lib before profile resolution
 	base    infer.CPUOptions  // startup options shared by every model
 	manager *infer.Manager
-	mu      sync.Mutex // serializes reload with its policy
 }
 
 // prepare validates the file and returns the new catalog without changing
@@ -134,24 +132,14 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	return configs, next.maxLoaded, next.reload, err
 }
 
-// reload applies the file's reload policy to its own warm-up, and keeps it
-// only if the reload is applied.
+// reload applies the file's reload policy to its own warm-up. The Manager
+// keeps it only if the reload is applied.
 func (s *serviceReloader) reload(ctx context.Context) (infer.ReloadResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	configs, maxLoaded, policy, err := s.prepare()
 	if err != nil {
 		return infer.ReloadResult{}, fmt.Errorf("config %s: %w", s.path, err)
 	}
-	prev := s.manager.ReloadPolicy()
-	if err := s.manager.SetReloadPolicy(policy); err != nil {
-		return infer.ReloadResult{}, err
-	}
-	res, err := s.manager.Reload(ctx, configs, maxLoaded)
-	if err != nil {
-		s.manager.SetReloadPolicy(prev)
-	}
-	return res, err
+	return s.manager.ReloadWithPolicy(ctx, configs, maxLoaded, policy)
 }
 
 // logReload runs one reload and logs the outcome.

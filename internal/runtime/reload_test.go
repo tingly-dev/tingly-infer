@@ -584,6 +584,13 @@ func TestReloadWaitDeadline(t *testing.T) {
 		if err := m.SetReloadPolicy(ReloadPolicy{Wait: -1}); err == nil {
 			t.Fatal("negative wait accepted")
 		}
+		// A per-reload policy is kept only when the reload is applied.
+		if _, err := m.ReloadWithPolicy(t.Context(), added, 1, ReloadPolicy{Wait: time.Second}); !errors.Is(err, ErrBusy) || m.ReloadPolicy() != (ReloadPolicy{InPlace: true}) {
+			t.Fatal(err, m.ReloadPolicy())
+		}
+		if _, err := m.ReloadWithPolicy(t.Context(), []ModelConfig{entry("a", two)}, 1, ReloadPolicy{Wait: time.Second}); err != nil || m.ReloadPolicy() != (ReloadPolicy{Wait: time.Second}) {
+			t.Fatal(err, m.ReloadPolicy())
+		}
 
 		// The context deadline wins over a longer Wait, also mid-drain of a
 		// swap-in-place: the old instance keeps serving and the queue drains
@@ -599,10 +606,10 @@ func TestReloadWaitDeadline(t *testing.T) {
 		if !pending(queued) {
 			t.Fatal("queued request not held")
 		}
-		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*time.Second {
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrBusy) || time.Since(start) != 2*time.Second {
 			t.Fatal(err, time.Since(start))
 		}
-		if m.Generation() != 1 {
+		if m.Generation() != 2 { // only the policy reload above applied
 			t.Fatal(m.Generation())
 		}
 		close(hold)
