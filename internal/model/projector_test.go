@@ -74,6 +74,16 @@ func writeProjector(t testing.TB, dir, name string, marker byte) (string, string
 	return path, fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+func writeAudioProjector(t testing.TB, dir, name string, marker byte) (string, string) {
+	t.Helper()
+	data := projectorAudioFixture(t, false, true, marker)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
 func writeModel(t testing.TB, dir, name string, rows uint32) (string, Spec) {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -146,7 +156,7 @@ func TestProjectorPinnedAdmission(t *testing.T) {
 	if a.Projector != b.Projector {
 		t.Fatalf("shared projector differs: %+v %+v", a.Projector, b.Projector)
 	}
-	if a.Identity == b.Identity || a.Identity == identityOf(specA.SHA256, "") || a.Identity != identityOf(specA.SHA256, projSum) {
+	if a.Identity == b.Identity || a.Identity == identityOf(specA.SHA256, Component{}) || a.Identity != identityOf(specA.SHA256, a.Projector) {
 		t.Fatalf("identity does not cover the projector: %q %q", a.Identity, b.Identity)
 	}
 
@@ -285,12 +295,109 @@ func TestResolveProjectorModalities(t *testing.T) {
 	if info, err = ResolveProjector(visionPath); err != nil || !info.Vision || info.Audio {
 		t.Fatalf("%+v %v", info, err)
 	}
+	// A projector carrying both encoders keeps the established projector
+	// role, so existing vision identities (and roles) stay stable.
+	bothPath := filepath.Join(dir, "both.gguf")
+	if err := os.WriteFile(bothPath, projectorAudioFixture(t, true, true, 4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = ResolveProjector(bothPath); err != nil || !info.Vision || !info.Audio {
+		t.Fatalf("%+v %v", info, err)
+	}
+	declared, err = DeclareProjector(base, info, bothPath, false)
+	if err != nil || declared.Projector.Role != RoleProjector || !declared.Vision || !declared.Audio {
+		t.Fatalf("%+v %v", declared.Info, err)
+	}
 	nonePath := filepath.Join(dir, "none.gguf")
 	if err := os.WriteFile(nonePath, projectorAudioFixture(t, false, false, 3), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ResolveProjector(nonePath); err == nil || !strings.Contains(err.Error(), "no multimodal encoder") {
 		t.Fatalf("fixture without encoders: %v", err)
+	}
+}
+
+// TestAudioProjectorPinnedAdmission mirrors vision admission for an audio-only
+// projector: the catalog pins weights plus the audio mmproj, two models may
+// share it without duplicating its component, and strict admission refuses an
+// unknown projector while naming the file.
+func TestAudioProjectorPinnedAdmission(t *testing.T) {
+	dir := t.TempDir()
+	projects := t.TempDir()
+	modelA, specA := writeModel(t, dir, "a.gguf", 3)
+	modelB, specB := writeModel(t, dir, "b.gguf", 4)
+	projA, projSum := writeAudioProjector(t, projects, "audio-a.gguf", 1)
+	projB, otherSum := writeAudioProjector(t, projects, "audio-b.gguf", 2)
+	visionPath, _ := writeProjector(t, projects, "vision.gguf", 3)
+	pinCheckpoints(t, map[string]Checkpoint{
+		specA.SHA256: {Projector: projSum},
+		specB.SHA256: {Projector: projSum},
+	})
+
+	a, err := Resolve(modelA, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err = WithProjector(a, projA, true); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Resolve(modelB, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err = WithProjector(b, projA, true); err != nil {
+		t.Fatal(err)
+	}
+	if a.ID != specA.ID || b.ID != specB.ID || !a.Pinned || !b.Pinned || !a.Audio || !b.Audio || a.Vision || b.Vision {
+		t.Fatalf("admission: %+v %+v", a.Info, b.Info)
+	}
+	if a.Projector.Role != RoleAudioProjector || a.Projector.SHA256 != projSum || a.Projector.Size != int64(len(projectorAudioFixture(t, false, true, 1))) {
+		t.Fatalf("component: %+v", a.Projector)
+	}
+	if a.Projector != b.Projector {
+		t.Fatalf("shared audio projector differs: %+v %+v", a.Projector, b.Projector)
+	}
+	if a.Identity == b.Identity || a.Identity == identityOf(specA.SHA256, Component{}) || a.Identity != identityOf(specA.SHA256, a.Projector) {
+		t.Fatalf("identity does not cover the audio projector: %q %q", a.Identity, b.Identity)
+	}
+
+	// A renamed audio projector with the same content keeps identity.
+	renamed := filepath.Join(projects, "renamed.gguf")
+	if err := os.Rename(projA, renamed); err != nil {
+		t.Fatal(err)
+	}
+	again, err := WithProjector(a, renamed, true)
+	if err != nil || again.Identity != a.Identity || again.ID != a.ID {
+		t.Fatalf("rename changed identity: %+v %v", again.Info, err)
+	}
+
+	// An unknown audio projector is refused under strict admission, naming
+	// the file and the digest.
+	if _, err := WithProjector(a, projB, true); err == nil || !strings.Contains(err.Error(), projB) || !strings.Contains(err.Error(), otherSum) {
+		t.Fatalf("unknown audio projector accepted: %v", err)
+	}
+	// A vision projector is a digest mismatch, not an audio projector.
+	if _, err := WithProjector(a, visionPath, true); err == nil || !strings.Contains(err.Error(), visionPath) || !strings.Contains(err.Error(), "unrecognized SHA-256") {
+		t.Fatalf("vision projector accepted for an audio entry: %v", err)
+	}
+
+	// An unpinned deployment trusts any audio projector.
+	unpinned, err := Resolve(modelA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WithProjector(unpinned, projB, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// A pinned audio checkpoint that declares no projector still refuses one.
+	plain, err := Resolve(modelA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinCheckpoints(t, map[string]Checkpoint{plain.SHA256: {}})
+	if _, err := WithProjector(plain, projB, true); err == nil || !strings.Contains(err.Error(), projB) {
+		t.Fatalf("projector for an entry without one accepted: %v", err)
 	}
 }
 
@@ -301,4 +408,15 @@ func mustResolve(t *testing.T, path string) Spec {
 		t.Fatal(err)
 	}
 	return spec
+}
+
+// TestIdentityCoversDeclaredRole proves a declared role is hashed even before
+// its digest is populated, so a partial declaration cannot alias text-only.
+func TestIdentityCoversDeclaredRole(t *testing.T) {
+	plain := identityOf("weights", Component{})
+	audio := identityOf("weights", Component{Role: RoleAudioProjector})
+	projector := identityOf("weights", Component{Role: RoleProjector})
+	if audio == plain || projector != plain {
+		t.Fatalf("plain %q audio %q projector %q", plain, audio, projector)
+	}
 }

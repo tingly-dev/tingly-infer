@@ -338,6 +338,88 @@ func textFixture(t testing.TB, rows uint32) []byte {
 	return append(b.Bytes(), make([]byte, 96)...)
 }
 
+// TestDirectoryAudioProjectorSwap mirrors the vision reload test with an
+// audio-only projector: a rename reuses the instance, while the same weights
+// with changed audio projector content refuses the update.
+func TestDirectoryAudioProjectorSwap(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(modelPath, textFixture(t, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projPath := filepath.Join(dir, "audio.gguf")
+	if err := os.WriteFile(projPath, audioProjectorFixture(t, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := CPUOptions{MMProj: projPath}
+	spec, err := model.ResolveWith(modelPath, false, nil, opts.Template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec, err = model.WithProjector(spec, projPath, false); err != nil {
+		t.Fatal(err)
+	}
+	if !spec.Audio || spec.Vision || spec.Projector.Role != model.RoleAudioProjector {
+		t.Fatalf("audio projector not declared: %+v", spec.Info)
+	}
+	old := map[string]*endpoint{spec.ID: {spec: spec}}
+
+	routes, err := scanModels(dir, old, opts, false)
+	if err != nil || routes[spec.ID] != old[spec.ID] {
+		t.Fatalf("unchanged audio projector did not reuse the instance: %v", err)
+	}
+
+	// Renaming the audio projector keeps its content identity.
+	renamed := filepath.Join(dir, "audio-renamed.gguf")
+	if err := os.Rename(projPath, renamed); err != nil {
+		t.Fatal(err)
+	}
+	opts.MMProj = renamed
+	if routes, err = scanModels(dir, old, opts, false); err != nil || routes[spec.ID] != old[spec.ID] {
+		t.Fatalf("renamed audio projector did not reuse the instance: %v", err)
+	}
+
+	// Same weights, different audio projector: refuse the whole update.
+	if err := os.WriteFile(renamed, audioProjectorFixture(t, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scanModels(dir, old, opts, false); err == nil || !strings.Contains(err.Error(), "projector changed") || !strings.Contains(err.Error(), spec.ID) {
+		t.Fatalf("swapped audio projector accepted: %v", err)
+	}
+}
+
+func audioProjectorFixture(t testing.TB, marker byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(0))
+	write(uint64(5))
+	for _, kv := range [][2]string{
+		{"general.architecture", "clip"}, {"general.type", "mmproj"},
+		{"clip.projector_type", "lfm2a"},
+	} {
+		str(kv[0])
+		write(uint32(8))
+		str(kv[1])
+	}
+	str("clip.has_vision_encoder")
+	write(uint32(7))
+	b.WriteByte(0)
+	str("clip.has_audio_encoder")
+	write(uint32(7))
+	b.WriteByte(1)
+	b.Write(bytes.Repeat([]byte{marker}, 64))
+	return b.Bytes()
+}
+
 func projectorFixture(t testing.TB, marker byte) []byte {
 	t.Helper()
 	var b bytes.Buffer

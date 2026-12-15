@@ -22,12 +22,28 @@ type ProjectorInfo struct {
 	Audio        bool
 }
 
+// projectorRole names the descriptor component for a resolved projector. An
+// audio-only projector is its own role; one that also carries a vision
+// encoder keeps the established projector role so existing identities hold.
+func projectorRole(info ProjectorInfo) string {
+	if info.Audio && !info.Vision {
+		return RoleAudioProjector
+	}
+	return RoleProjector
+}
+
 // identityOf hashes the role and digest of every declared component. The
 // projector keeps its own digest, so two checkpoints that share one projector
-// do not duplicate its identity.
-func identityOf(weights, projector string) string {
+// do not duplicate its identity. A text-only descriptor keeps the historical
+// projector line, so its identity is unchanged; a declared role is never
+// dropped even if its digest is still empty.
+func identityOf(weights string, projector Component) string {
+	role, sum := RoleProjector, projector.SHA256
+	if projector.Role != "" {
+		role = projector.Role
+	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%s:%s\n%s:%s\n", RoleWeights, weights, RoleProjector, projector)
+	fmt.Fprintf(h, "%s:%s\n%s:%s\n", RoleWeights, weights, role, sum)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
@@ -38,7 +54,7 @@ func WithoutProjector(m Spec) Spec {
 	m.ProjectorArchitecture = ""
 	m.Vision = false
 	m.Audio = false
-	m.Identity = identityOf(m.SHA256, "")
+	m.Identity = identityOf(m.SHA256, Component{})
 	return m
 }
 
@@ -68,11 +84,11 @@ func DeclareProjector(m Spec, info ProjectorInfo, path string, pinnedOnly bool) 
 			return Spec{}, fmt.Errorf("projector %s: unrecognized SHA-256 %s for checkpoint %s", path, info.SHA256, m.SHA256)
 		}
 	}
-	m.Projector = Component{Role: RoleProjector, SHA256: info.SHA256, Size: info.Size}
+	m.Projector = Component{Role: projectorRole(info), SHA256: info.SHA256, Size: info.Size}
 	m.ProjectorArchitecture = info.Architecture
 	m.Vision = info.Vision
 	m.Audio = info.Audio
-	m.Identity = identityOf(m.SHA256, info.SHA256)
+	m.Identity = identityOf(m.SHA256, m.Projector)
 	return m, nil
 }
 

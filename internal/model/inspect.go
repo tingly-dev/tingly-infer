@@ -171,7 +171,7 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	}
 	m.KV = geometry(g, arch)
 	m.SHA256 = sum
-	m.Identity = identityOf(sum, "")
+	m.Identity = identityOf(sum, Component{})
 	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
