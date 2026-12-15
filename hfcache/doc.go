@@ -1,0 +1,55 @@
+// Package hfcache resolves Hugging Face models into a local directory, using
+// the standard hub cache first and downloading missing files into that same
+// layout.
+//
+// It is a dependency-free reimplementation of the observable behavior of the
+// official Python huggingface_hub client: the models--org--name/{blobs,
+// snapshots/<sha>, refs/<revision>} layout, per-file locks under .locks/,
+// Range-resumed .incomplete blobs, LFS SHA-256 verification, token handling,
+// and the official request headers. A cache written by huggingface-cli can be
+// read by this package and vice versa; no Python is involved at runtime.
+//
+// # Basic use
+//
+//	r, err := hfcache.New(hfcache.Options{})
+//	if err != nil {
+//		return err
+//	}
+//	snap, err := r.Resolve(ctx, "mlx-community/Qwen2.5-0.5B-Instruct-4bit", "main")
+//	if err != nil {
+//		return err
+//	}
+//	// snap.Dir holds config.json, tokenizer files and model*.safetensors.
+//
+// Resolve also accepts a local directory, in which case it is returned as-is
+// after checking for config.json and weights. Download and DownloadFile fetch
+// an explicit file list or one file.
+//
+// # Mirrors
+//
+// The endpoint is Options.Endpoint, else HF_ENDPOINT, else
+// https://huggingface.co. It may include a path prefix:
+//
+//	HF_ENDPOINT=https://hf-mirror.com
+//	HF_ENDPOINT=https://mirror.example/huggingface
+//
+// Metadata, tree pagination, resolve/ URLs and blob redirects all use the
+// endpoint. A redirect or pagination link back to huggingface.co is rewritten
+// onto the endpoint (and logged through Options.Logger); CDN hosts are left
+// alone so their bytes are fetched directly. Missing LFS metadata is recovered
+// from X-Linked-Size/X-Linked-Etag, ETag or Content-Length, servers without
+// Range support are restarted from zero, and Retry-After is honored.
+//
+// # Tokens and offline use
+//
+// The token comes from Options.Token, Options.TokenPath, HF_TOKEN,
+// HF_TOKEN_PATH, then ~/.huggingface/token. It is sent only to the endpoint
+// host and is never logged. Options.Offline or HF_HUB_OFFLINE=1 forbids
+// downloads and reports the cache roots that were searched.
+//
+// # Errors
+//
+// ErrOffline, ErrNotFound, ErrDigestMismatch and ErrSizeMismatch can be tested
+// with errors.Is. HTTP failures are *HTTPError values (errors.As) carrying the
+// URL, host, status, body prefix, elapsed time, endpoint and redacted proxy.
+package hfcache

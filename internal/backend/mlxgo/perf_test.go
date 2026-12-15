@@ -3,6 +3,7 @@ package mlxgo
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
 	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
-	"github.com/tingly-dev/tingly-infer/internal/hfcache"
 )
 
 // TestPerformance measures prefill/decode throughput, time to first token and
@@ -26,12 +27,20 @@ import (
 //	MLX_PERF_OUT=<file>         JSON output (required)
 //	MLX_PERF_DEVICE=cpu|gpu     default cpu; gpu is Metal on Apple Silicon
 //	MLX_PERF_OFFLINE=1          forbid downloads
+//	MLX_PERF_ENDPOINT=<url>     mirror base URL (HF_ENDPOINT also works)
 //	MLX_PERF_PROMPTS            default "128,1024"
 //	MLX_PERF_STEPS              default 16
 //
-// MLX_GO_MODELS narrows the HF cache roots; otherwise HF_HUB_CACHE,
-// HF_HOME/hub and ~/.cache/huggingface/hub are searched. The CPU reference
-// build is slow, so the 1024-token case can take tens of minutes per model.
+// MLX_GO_MODELS sets the HF cache root; otherwise HF_HUB_CACHE, HF_HOME/hub and
+// ~/.cache/huggingface/hub are searched. `-- -endpoint URL` selects a mirror
+// explicitly. The CPU reference build is slow, so the 1024-token case can take
+// tens of minutes per model.
+
+// endpointFlag must be registered with the flag package: testing calls
+// flag.Parse before any test runs, and an unregistered -endpoint would make
+// `go test -args -endpoint URL` (and `task bench:mlx ... -- -endpoint URL`)
+// exit with "flag provided but not defined".
+var endpointFlag = flag.String("endpoint", "", "Hugging Face mirror base URL (overrides MLX_PERF_ENDPOINT and HF_ENDPOINT)")
 
 type perfMachine struct {
 	OS              string  `json:"os"`
@@ -101,14 +110,18 @@ func TestPerformance(t *testing.T) {
 		t.Fatalf("MLX device %s is not available", deviceName)
 	}
 
-	var roots []string
-	if v := os.Getenv("MLX_GO_MODELS"); v != "" {
-		roots = []string{v}
-	}
+	cacheDir := os.Getenv("MLX_GO_MODELS")
 	offline := false
 	switch strings.ToLower(os.Getenv("MLX_PERF_OFFLINE")) {
 	case "1", "true", "yes":
 		offline = true
+	}
+	// Mirrors are first-class: -endpoint/--endpoint (after `go test -args`, or
+	// `task bench:mlx ... -- -endpoint URL`) overrides MLX_PERF_ENDPOINT;
+	// hfcache then falls back to HF_ENDPOINT when the value is empty.
+	endpoint := *endpointFlag
+	if endpoint == "" {
+		endpoint = os.Getenv("MLX_PERF_ENDPOINT")
 	}
 	// Prefer the revision the committed prompt came from; it is cache-only so
 	// a missing snapshot falls back to main instead of re-downloading old
@@ -126,8 +139,8 @@ func TestPerformance(t *testing.T) {
 		}
 	}
 	resolve := func(revision string, cacheOnly bool) (hfcache.Result, error) {
-		return hfcache.Resolve(context.Background(), spec, hfcache.Options{
-			Roots: roots, Offline: cacheOnly || offline, Revision: revision,
+		r, err := hfcache.New(hfcache.Options{
+			CacheDir: cacheDir, Endpoint: endpoint, Offline: cacheOnly || offline,
 			Progress: func(p hfcache.Progress) {
 				note := ""
 				if p.SHA256 {
@@ -136,6 +149,10 @@ func TestPerformance(t *testing.T) {
 				t.Logf("[hf] %d/%d %s %s%s", p.Index, p.Total, p.Path, hfcache.HumanBytes(p.Bytes), note)
 			},
 		})
+		if err != nil {
+			return hfcache.Result{}, err
+		}
+		return r.Resolve(context.Background(), spec, revision)
 	}
 	var res hfcache.Result
 	var err error

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,7 @@ const testSHA = "0123456789abcdef0123456789abcdef01234567"
 
 type fakeHub struct {
 	t            *testing.T
+	mu           sync.Mutex
 	sha          string
 	files        map[string]string
 	sizes        map[string]int64
@@ -32,6 +35,7 @@ type fakeHub struct {
 	resolvePaths []string
 	page2        bool // serve the tree in two pages
 	canonical    bool // pagination Link points at huggingface.co
+	noLFS        bool // omit LFS metadata, like some mirrors
 	lastTreeHits int
 }
 
@@ -40,13 +44,17 @@ func newFakeHub(t *testing.T, files map[string]string) *fakeHub {
 }
 
 func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
 	f.requests++
+	f.mu.Unlock()
 	p := r.URL.Path
 	switch {
 	case strings.HasPrefix(p, "/api/models/org/name/revision/"):
 		json.NewEncoder(w).Encode(map[string]string{"sha": f.sha})
 	case strings.HasPrefix(p, "/api/models/org/name/tree/"):
+		f.mu.Lock()
 		f.lastTreeHits++
+		f.mu.Unlock()
 		if f.page2 && r.URL.Query().Get("page") == "" {
 			host := "http://" + r.Host
 			if f.canonical {
@@ -66,7 +74,9 @@ func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writeTree(w, names)
 	case strings.HasPrefix(p, "/org/name/resolve/"+f.sha+"/"):
 		name := strings.TrimPrefix(p, "/org/name/resolve/"+f.sha+"/")
+		f.mu.Lock()
 		f.resolvePaths = append(f.resolvePaths, name)
+		f.mu.Unlock()
 		body, ok := f.files[name]
 		if !ok {
 			http.NotFound(w, r)
@@ -87,7 +97,7 @@ func (f *fakeHub) writeTree(w http.ResponseWriter, names []string) {
 			size = v
 		}
 		e := map[string]any{"type": "file", "path": name, "size": size}
-		if strings.HasSuffix(name, ".safetensors") {
+		if strings.HasSuffix(name, ".safetensors") && !f.noLFS {
 			oid := f.oids[name]
 			if oid == "" {
 				sum := sha256.Sum256([]byte(body))
@@ -138,7 +148,7 @@ func TestResolveDirectory(t *testing.T) {
 func TestResolveRevisionDoesNotFallBack(t *testing.T) {
 	root := t.TempDir()
 	writeModelDir(t, filepath.Join(root, "models--org--name", "snapshots", testSHA))
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Offline: true, Revision: "v1"})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Offline: true, Revision: "v1"})
 	if err == nil || !strings.Contains(err.Error(), "downloads are disabled") {
 		t.Fatalf("revision v1 reused another snapshot: %v", err)
 	}
@@ -150,7 +160,7 @@ func TestResolveCacheFirst(t *testing.T) {
 	writeModelDir(t, dir)
 	// A server that must not be contacted.
 	srv := startHub(t, newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"}))
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL, Offline: true})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL, Offline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,17 +170,26 @@ func TestResolveCacheFirst(t *testing.T) {
 }
 
 func TestResolveRootsOrder(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
+	a := t.TempDir()
+	hfHome := t.TempDir()
+	b := filepath.Join(hfHome, "hub")
 	writeModelDir(t, filepath.Join(a, "models--org--name", "snapshots", testSHA))
 	writeModelDir(t, filepath.Join(b, "models--org--name", "snapshots", testSHA))
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{a, b}, Offline: true})
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HF_HUB_CACHE", a)
+	t.Setenv("HF_HOME", hfHome)
+	got, err := Resolve(context.Background(), "org/name", Options{Offline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(got.Dir, a+string(os.PathSeparator)) {
 		t.Fatalf("resolved %s, want under %s", got.Dir, a)
 	}
-	got, err = Resolve(context.Background(), "org/name", Options{Roots: []string{b, a}, Offline: true})
+	// With the first root empty, the second root (HF_HOME/hub) is searched.
+	if err := os.RemoveAll(filepath.Join(a, "models--org--name")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Resolve(context.Background(), "org/name", Options{Offline: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +211,7 @@ func TestResolveDownloadAndCacheHit(t *testing.T) {
 	root := t.TempDir()
 	var progress []Progress
 	got, err := Resolve(context.Background(), "org/name", Options{
-		Roots: []string{root}, Endpoint: srv.URL,
+		CacheDir: root, Endpoint: srv.URL,
 		Progress: func(p Progress) { progress = append(progress, p) },
 	})
 	if err != nil {
@@ -227,7 +246,7 @@ func TestResolveDownloadAndCacheHit(t *testing.T) {
 
 	// Second run is a cache hit and does not touch the network.
 	before := h.requests
-	got2, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	got2, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +260,7 @@ func TestResolvePagination(t *testing.T) {
 	h.page2 = true
 	srv := startHub(t, h)
 	root := t.TempDir()
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,12 +274,15 @@ func TestResolvePagination(t *testing.T) {
 
 func TestResolveOffline(t *testing.T) {
 	root := t.TempDir()
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Offline: true})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Offline: true})
 	if err == nil || !strings.Contains(err.Error(), "downloads are disabled") {
 		t.Fatalf("offline error = %v", err)
 	}
+	if !errors.Is(err, ErrOffline) {
+		t.Errorf("offline error does not wrap ErrOffline: %v", err)
+	}
 	t.Setenv("HF_HUB_OFFLINE", "1")
-	_, err = Resolve(context.Background(), "org/name", Options{Roots: []string{root}})
+	_, err = Resolve(context.Background(), "org/name", Options{CacheDir: root})
 	if err == nil || !strings.Contains(err.Error(), "HF_HUB_OFFLINE") {
 		t.Fatalf("env offline error = %v", err)
 	}
@@ -271,9 +293,12 @@ func TestResolveSHA256Mismatch(t *testing.T) {
 	h.oids["model.safetensors"] = strings.Repeat("0", 64)
 	srv := startHub(t, h)
 	root := t.TempDir()
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("sha mismatch error = %v", err)
+	}
+	if !errors.Is(err, ErrDigestMismatch) {
+		t.Errorf("sha mismatch does not wrap ErrDigestMismatch: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "models--org--name", "snapshots", testSHA)); !os.IsNotExist(err) {
 		t.Fatalf("snapshot written despite bad sha: %v", err)
@@ -284,9 +309,12 @@ func TestResolveSizeMismatch(t *testing.T) {
 	h := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "weights"})
 	h.sizes["config.json"] = 99
 	srv := startHub(t, h)
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err == nil || !strings.Contains(err.Error(), "got 2 of 99") {
 		t.Fatalf("size mismatch error = %v", err)
+	}
+	if !errors.Is(err, ErrSizeMismatch) {
+		t.Errorf("size mismatch does not wrap ErrSizeMismatch: %v", err)
 	}
 }
 
@@ -296,7 +324,7 @@ func TestResolveIgnoresEscapingTreeEntries(t *testing.T) {
 	h.files["../evil"] = "x"
 	srv := startHub(t, h)
 	root := t.TempDir()
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +347,7 @@ func TestResolveIgnoresEscapingTreeEntries(t *testing.T) {
 func TestResolveRejectsNonModelWeights(t *testing.T) {
 	h := newFakeHub(t, map[string]string{"config.json": "{}", "weights.safetensors": "w"})
 	srv := startHub(t, h)
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err == nil || !strings.Contains(err.Error(), "model*.safetensors") {
 		t.Fatalf("non-model weights error = %v", err)
 	}
@@ -329,7 +357,7 @@ func TestResolveRevisionBranch(t *testing.T) {
 	h := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
 	srv := startHub(t, h)
 	root := t.TempDir()
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL, Revision: "v1"})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL, Revision: "v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +376,7 @@ func TestResolveRevisionBranch(t *testing.T) {
 func TestResolveInvalidRevision(t *testing.T) {
 	root := t.TempDir()
 	for _, rev := range []string{"..", "feature/x", `a\b`, "bad\x00rev"} {
-		if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Offline: true, Revision: rev}); err == nil || !strings.Contains(err.Error(), "invalid revision") {
+		if _, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Offline: true, Revision: rev}); err == nil || !strings.Contains(err.Error(), "invalid revision") {
 			t.Errorf("revision %q error = %v", rev, err)
 		}
 	}
@@ -367,21 +395,21 @@ func TestDedupeDoesNotMutate(t *testing.T) {
 
 func TestResolveBadSpec(t *testing.T) {
 	for _, spec := range []string{"", "no-slash", "org/name/extra", "org/../x", "org/na me"} {
-		if _, err := Resolve(context.Background(), spec, Options{Roots: []string{t.TempDir()}}); err == nil {
+		if _, err := Resolve(context.Background(), spec, Options{CacheDir: t.TempDir()}); err == nil {
 			t.Errorf("%q was accepted", spec)
 		}
 	}
 }
 
-func TestRootsEnv(t *testing.T) {
+func TestDefaultCacheDirsEnv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("HF_HUB_CACHE", "/cache/hub")
 	t.Setenv("HF_HOME", "/home/hf")
-	got := Roots()
+	got := DefaultCacheDirs()
 	want := []string{"/cache/hub", "/home/hf/hub", filepath.Join(home, ".cache", "huggingface", "hub")}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("Roots() = %v, want %v", got, want)
+		t.Fatalf("DefaultCacheDirs() = %v, want %v", got, want)
 	}
 }
 
@@ -418,7 +446,7 @@ func TestHTTP502Context(t *testing.T) {
 		t.Fatal(err)
 	}
 	ep.User = url.UserPassword("bob", "hunter2")
-	_, err = Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: ep.String()})
+	_, err = Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: ep.String()})
 	if err == nil {
 		t.Fatal("502 was accepted")
 	}
@@ -444,6 +472,10 @@ func TestHTTP502Context(t *testing.T) {
 	if hits.Load() != 3 {
 		t.Errorf("revision hits = %d, want 3 attempts", hits.Load())
 	}
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != http.StatusBadGateway {
+		t.Errorf("error is not an HTTPError with code 502: %#v", he)
+	}
 }
 
 func TestRetry429ThenOK(t *testing.T) {
@@ -462,7 +494,7 @@ func TestRetry429ThenOK(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +520,7 @@ func TestRedirectToOtherHost(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +541,7 @@ func TestHFEndpointMirrorPagination(t *testing.T) {
 
 	// Options.Endpoint is empty: HF_ENDPOINT must apply to metadata, links and
 	// downloads. The canonical huggingface.co Link is rewritten to the mirror.
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,21 +553,25 @@ func TestHFEndpointMirrorPagination(t *testing.T) {
 	}
 }
 
-func TestRewriteHost(t *testing.T) {
-	ep, _ := url.Parse("https://hf-mirror.com")
+func TestRewriteURL(t *testing.T) {
+	ep, _ := url.Parse("https://hf-mirror.com/hf")
 	cases := map[string]string{
-		"https://huggingface.co/api/models/x":     "https://hf-mirror.com/api/models/x",
-		"http://www.huggingface.co/a?b=1":         "https://hf-mirror.com/a?b=1",
-		"https://cdn-lfs.huggingface.co/blob":     "https://cdn-lfs.huggingface.co/blob",
-		"https://huggingface.co.evil.example/api": "https://huggingface.co.evil.example/api",
+		"https://huggingface.co/api/models/x":         "https://hf-mirror.com/hf/api/models/x",
+		"http://www.huggingface.co/a?b=1":             "https://hf-mirror.com/hf/a?b=1",
+		"https://hf-mirror.com/hf/api/models/x":       "https://hf-mirror.com/hf/api/models/x",
+		"https://hf-mirror.com/api/models/x":          "https://hf-mirror.com/hf/api/models/x",
+		"https://cdn-lfs.huggingface.co/blob":         "https://cdn-lfs.huggingface.co/blob",
+		"https://huggingface.co.evil.example/api":     "https://huggingface.co.evil.example/api",
+		"https://hf-mirror.com/hf-other/api/models/x": "https://hf-mirror.com/hf/hf-other/api/models/x",
 	}
 	for in, want := range cases {
 		u, err := url.Parse(in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := rewriteHost(u, ep).String(); got != want {
-			t.Errorf("rewriteHost(%s) = %s, want %s", in, got, want)
+		got, _ := rewriteURL(u, ep)
+		if got.String() != want {
+			t.Errorf("rewriteURL(%s) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -558,7 +594,7 @@ func TestNetworkErrorContext(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 	endpoint := "http://" + addr
-	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: endpoint}); err == nil {
+	if _, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: endpoint}); err == nil {
 		t.Fatal("closed port was reachable")
 	} else {
 		msg := err.Error()
@@ -587,7 +623,7 @@ func TestPartialStateCleanup(t *testing.T) {
 
 	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
 	srv := startHub(t, hub)
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,25 +647,47 @@ func TestRedirectLoopFailsFast(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/org/name/resolve/", func(w http.ResponseWriter, r *http.Request) {
 		resolveHits.Add(1)
-		http.Redirect(w, r, "https://huggingface.co/elsewhere", http.StatusFound)
+		// A mirror redirect back to the upstream host with the same path
+		// rewrites to this very URL, which is a loop and must not be retried.
+		http.Redirect(w, r, "https://huggingface.co"+r.URL.Path, http.StatusFound)
 	})
 	mux.Handle("/", hub)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err == nil || !strings.Contains(err.Error(), "redirect loop") {
 		t.Fatalf("redirect error = %v", err)
 	}
-	if resolveHits.Load() != 3 {
-		t.Errorf("resolve attempts = %d, want 3", resolveHits.Load())
+	if !errors.Is(err, errRedirectLoop) {
+		t.Errorf("error does not wrap errRedirectLoop: %v", err)
+	}
+	if resolveHits.Load() != 1 {
+		t.Errorf("resolve attempts = %d, want 1", resolveHits.Load())
 	}
 }
 
-func TestEndpointPathRejected(t *testing.T) {
-	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: "https://mirror.example/hf"})
-	if err == nil || !strings.Contains(err.Error(), "without a path") {
-		t.Fatalf("endpoint path error = %v", err)
+func TestEndpointValidation(t *testing.T) {
+	if _, err := endpointFrom(Options{Endpoint: "https://mirror.example/hf?x=1"}); err == nil || !strings.Contains(err.Error(), "query") {
+		t.Fatalf("endpoint query error = %v", err)
+	}
+	// A path prefix is a first-class mirror layout, not an error.
+	ep, err := endpointFrom(Options{Endpoint: "https://mirror.example/hf/"})
+	if err != nil {
+		t.Fatalf("endpoint path prefix rejected: %v", err)
+	}
+	if ep.Path != "/hf" {
+		t.Fatalf("endpoint path = %q, want /hf", ep.Path)
+	}
+	// A malformed endpoint must not prevent a local directory from resolving.
+	dir := t.TempDir()
+	writeModelDir(t, dir)
+	r, err := New(Options{Endpoint: "https://mirror.example/hf?x=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Resolve(context.Background(), dir, ""); err != nil {
+		t.Fatalf("local directory with a bad endpoint: %v", err)
 	}
 }
 
@@ -661,7 +719,7 @@ func TestMetadataBodyRetry(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,7 +742,7 @@ func TestTokenAndHeaders(t *testing.T) {
 
 	t.Setenv("HF_TOKEN", "tok-123")
 	t.Setenv("HF_TOKEN_PATH", "")
-	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL}); err != nil {
+	if _, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL}); err != nil {
 		t.Fatal(err)
 	}
 	if auth != "Bearer tok-123" {
@@ -716,7 +774,7 @@ func TestTokenFile(t *testing.T) {
 	}
 	t.Setenv("HF_TOKEN", "")
 	t.Setenv("HF_TOKEN_PATH", tokenPath)
-	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL}); err != nil {
+	if _, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL}); err != nil {
 		t.Fatal(err)
 	}
 	if auth != "Bearer file-token" {
@@ -757,7 +815,7 @@ func TestOfficialBlobLayoutAndResume(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -807,7 +865,7 @@ func TestLockContention(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, errs[i] = Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+			_, errs[i] = Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
 		}(i)
 	}
 	wg.Wait()
@@ -838,5 +896,245 @@ func TestRetryAfter(t *testing.T) {
 	r.Header.Set("Retry-After", "later")
 	if _, ok := retryAfter(r); ok {
 		t.Error("invalid Retry-After accepted")
+	}
+}
+
+func TestMirrorPathPrefixMissingLFSAndNoRange(t *testing.T) {
+	const content = "0123456789"
+	files := map[string]string{
+		"config.json":       `{"model_type":"qwen2"}`,
+		"model.safetensors": content,
+		"added_tokens.json": "",
+	}
+	hub := newFakeHub(t, files)
+	hub.noLFS = true
+	hub.sizes["model.safetensors"] = 0 // size must come from the response
+
+	var rangeHits, fullHits atomic.Int32
+	var ua, acceptEncoding, cookie string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mirror/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		ua, acceptEncoding, cookie = r.Header.Get("User-Agent"), r.Header.Get("Accept-Encoding"), r.Header.Get("Cookie")
+		if r.Header.Get("Range") != "" {
+			rangeHits.Add(1)
+		} else {
+			fullHits.Add(1)
+		}
+		// A mirror without Range support ignores Range and returns the whole
+		// file, with ETag/size headers instead of LFS tree metadata.
+		w.Header().Set("ETag", `"etag-0123"`)
+		w.Header().Set("X-Linked-Size", strconv.Itoa(len(content)))
+		io.WriteString(w, content)
+	})
+	mux.Handle("/mirror/", http.StripPrefix("/mirror", hub))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	root := t.TempDir()
+	blobs := filepath.Join(root, "models--org--name", "blobs")
+	if err := os.MkdirAll(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A partial from the same revision, but the server cannot resume.
+	if err := os.WriteFile(filepath.Join(blobs, "model.safetensors."+testSHA+".incomplete"), []byte(content[:4]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(Options{Endpoint: srv.URL + "/mirror/", CacheDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Resolve(context.Background(), "org/name", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != FromDownload {
+		t.Fatalf("source = %s", got.Source)
+	}
+	if rangeHits.Load() != 1 || fullHits.Load() != 0 {
+		t.Fatalf("range %d full %d, want one Range request", rangeHits.Load(), fullHits.Load())
+	}
+	b, err := os.ReadFile(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || string(b) != content {
+		t.Fatalf("content %q, %v", b, err)
+	}
+	if fi, err := os.Stat(filepath.Join(got.Dir, "added_tokens.json")); err != nil || fi.Size() != 0 {
+		t.Fatalf("zero-byte file: %v, %v", fi, err)
+	}
+	if !strings.HasPrefix(ua, "huggingface_hub/") {
+		t.Errorf("User-Agent = %q", ua)
+	}
+	if acceptEncoding != "identity" {
+		t.Errorf("Accept-Encoding = %q, want identity", acceptEncoding)
+	}
+	if cookie != "" {
+		t.Errorf("request carried a cookie: %q", cookie)
+	}
+}
+
+type testLogger struct{ b *strings.Builder }
+
+func (l testLogger) Printf(format string, args ...any) { fmt.Fprintf(l.b, format+"\n", args...) }
+
+func TestMirrorRedirectToUpstreamRewritten(t *testing.T) {
+	const content = "weights"
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": content})
+	var redirects atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/upstream/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, content)
+	})
+	mux.HandleFunc("/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		redirects.Add(1)
+		http.Redirect(w, r, "https://huggingface.co/upstream"+r.URL.Path, http.StatusFound)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	var logs strings.Builder
+	r, err := New(Options{Endpoint: srv.URL, CacheDir: t.TempDir(), Logger: testLogger{&logs}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Resolve(context.Background(), "org/name", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || string(b) != content {
+		t.Fatalf("content %q, %v", b, err)
+	}
+	if redirects.Load() != 1 {
+		t.Fatalf("redirects = %d", redirects.Load())
+	}
+	if !strings.Contains(logs.String(), "mirror rewrite") {
+		t.Fatalf("mirror rewrite was not logged: %s", logs.String())
+	}
+}
+
+func TestNonLFSResumeIsRevisionScoped(t *testing.T) {
+	const content = "weights"
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": content})
+	hub.noLFS = true
+	srv := startHub(t, hub)
+	root := t.TempDir()
+	blobs := filepath.Join(root, "models--org--name", "blobs")
+	if err := os.MkdirAll(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The pre-fix name was not revision scoped; a stale complete-looking file
+	// from another revision must never be installed.
+	if err := os.WriteFile(filepath.Join(blobs, "model.safetensors.incomplete"), []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || string(b) != content {
+		t.Fatalf("stale partial was reused: %q, %v", b, err)
+	}
+}
+
+func TestStaleLockReclaimed(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	srv := startHub(t, hub)
+	root := t.TempDir()
+	lockDir := filepath.Join(root, ".locks", "models--org--name")
+	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(lockDir, testSHA+"--model.safetensors.lock")
+	if err := os.WriteFile(lock, []byte("dead process"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatalf("stale lock remains: %v", err)
+	}
+}
+
+func TestDownloadEmptyListFillsEmptySnapshot(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	srv := startHub(t, hub)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "models--org--name", "snapshots", testSHA), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(Options{CacheDir: root, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Download(context.Background(), "org/name", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != FromDownload {
+		t.Fatalf("source = %s; an empty snapshot was mistaken for a cache hit", got.Source)
+	}
+	if _, err := os.Stat(filepath.Join(got.Dir, "model.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDownloadFileCacheFirstOffline(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "models--org--name", "snapshots", testSHA)
+	writeModelDir(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(Options{CacheDir: root, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.DownloadFile(context.Background(), "org/name", "main", "tokenizer.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, "tokenizer.json") {
+		t.Fatalf("DownloadFile = %s, want %s", got, filepath.Join(dir, "tokenizer.json"))
+	}
+}
+
+func TestTreePaginationLoopRejected(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/models/org/name/tree/"):
+			// An empty page that links back to itself must not loop forever.
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s>; rel="next"`, r.Host, r.URL.RequestURI()))
+			io.WriteString(w, "[]")
+		default:
+			hub.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := Resolve(context.Background(), "org/name", Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "pagination") {
+		t.Fatalf("pagination loop error = %v", err)
+	}
+}
+
+func TestDownloadNoFilesIsNotACacheHit(t *testing.T) {
+	// README is not one of the files Resolve downloads, so an empty filter
+	// selects nothing; that must be an error, not a FromCache result pointing
+	// at a snapshot directory that was never created.
+	hub := newFakeHub(t, map[string]string{"README.md": "docs"})
+	srv := startHub(t, hub)
+	r, err := New(Options{CacheDir: t.TempDir(), Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Download(context.Background(), "org/name", "", nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Download of a repo with no model files = %v", err)
 	}
 }
