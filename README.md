@@ -1,6 +1,6 @@
 # Tingly Infer
 
-Tingly Infer 是一个用 Go 编写的实验性本地推理引擎。它可以直接嵌入 Tingly Box（TB），也可以独立提供 OpenAI 兼容的聊天接口。Infer 管理模型加载、请求调度、KV 缓存、流式生成和嵌入，计算由 GoInfer 或 llama.cpp 执行。
+Tingly Infer 是一个用 Go 编写的实验性本地推理引擎。它可以直接嵌入 Tingly Box（TB），也可以独立提供 OpenAI 兼容的聊天、嵌入与生图接口；原生 Go API 以 Anthropic Messages 为首要协议。Infer 管理模型加载、请求调度、KV 缓存、流式生成、嵌入和生图，计算由 GoInfer、llama.cpp 或 stable-diffusion.cpp 执行，可用 `CGO_ENABLED=0` 构建。
 
 [快速开始](#快速开始) · [使用指南](GUIDE.md) · [TB 原生接入](NATIVE.md) · [架构决策](.design/README.md#实现与决策)
 
@@ -62,9 +62,9 @@ task image:list
 task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
 ```
 
-镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与与管理层的对接见[模型供给](.design/image.md#模型供给)。
+镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与管理层的对接见[模型供给](.design/image.md#模型供给)。
 
-生图已接入管理层：取到文件后，在 InferenceService 的 `spec.models[].image` 里按角色填路径，`serve` 直接提供 `POST /v1/images/generations`。sd.cpp 安装器尚未落地，`library` 先指向自行解压的官方共享库。
+生图已接入管理层：取到文件后，在 InferenceService 的 `spec.models[].image` 里按角色填路径，`serve` 直接提供 `POST /v1/images/generations` 与 `POST /v1/images/edits`。`task sdcpp:fetch` 安装固定版本的 stable-diffusion.cpp 运行库（默认 `lib/sdcpp/<版本>/<平台>/`），`library` 填该目录；也可以指向自行解压的官方共享库。
 
 ```yaml
 # service.yaml
@@ -76,7 +76,7 @@ spec:
     - id: sd-turbo
       image:
         diffusion: .local/image/sd-turbo/model.gguf
-        library: <解压的 sd.cpp 目录>
+        library: lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
         threads: 4
         defaults: {steps: 1, width: 256, height: 256, cfg: 1}
 ```
@@ -84,6 +84,8 @@ spec:
 ```sh
 task serve CONFIG=service.yaml
 ```
+
+非 Linux CPU 主机按 `task sdcpp:fetch` 输出的目录改写 `library`（例如 macOS 的 `darwin-arm64-metal`）。
 
 另开终端生成一张 256×256 的图；`data[0].b64_json` 是 PNG：
 
@@ -93,6 +95,17 @@ curl -fsS http://127.0.0.1:18191/v1/images/generations \
   -d '{"model":"sd-turbo","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}' \
   | jq -r '.data[0].b64_json' | base64 -d > cat.png
 ```
+
+图像编辑走 OpenAI 的 multipart 形状：`image` 必填，`mask` 可选，白色或透明像素重绘；`strength` 属于 (0,1]，省略时默认 0.75，越大越偏离原图。`n` 只能为 1，单张输入上限 16 MiB。生成与编辑共用 `spec.models[].image` 的默认值、显存预算、准入、隔离与追踪。
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/images/edits \
+  -F model=sd-turbo -F prompt="make it snow" -F strength=0.6 \
+  -F image=@cat.png -F mask=@mask.png \
+  | jq -r '.data[0].b64_json' | base64 -d > cat-snow.png
+```
+
+详见[图像生成](.design/image.md)与[图像编辑](.design/image.md#图像编辑img2img-与局部重绘2026-12-15)。
 
 ## Task 构建与启动
 
@@ -133,6 +146,22 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 
 
 用 `task serve CONFIG=config/local.yaml` 启动 [YAML 服务配置](GUIDE.md#yaml-服务配置)。可按模型 ID 配置不同显卡、预热和空闲期限，参见[双卡示例](config/multi-gpu.yaml)。参见[模型清单与 LRU 淘汰](GUIDE.md#按需加载与空闲卸载)、[分层配置](LLAMA.md#多卡分层)和[Go Manager](NATIVE.md#按模型-id-冷启动)。
 
+## 更多能力
+
+| 能力 | 试一下 | 配置或入口 | 设计 |
+|---|---|---|---|
+| 视觉与音频理解 | `task start MODEL=... -- -mmproj ...` | `-mmproj`、`spec.models[].mmproj` | [图像输入](GUIDE.md#图像输入视觉理解) · [音频输入](GUIDE.md#音频输入语音理解) |
+| 嵌入模型 | `task serve CONFIG=...` 后调用 | `POST /v1/embeddings` | [嵌入模型](GUIDE.md#嵌入模型与-v1embeddings) |
+| 批量推理 | 向 `/v1/batches` 提交内联 JSON | `Runtime.BatchChat`、`Manager.BatchChat` | [批量推理](.design/control.md#批量推理) |
+| LoRA 适配器 | 在 YAML 或 JSON 清单写 `adapters` | 请求字段 `adapter`、`adapter_scale` | [LoRA 适配器](GUIDE.md#lora-适配器) |
+| 多副本与缓存路由 | `replicas: {count: 2}` | `spec.routing.cacheWeight`、`pinWeight` | [多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
+| KV 量化 | `-kv-type q8_0` | `spec.runtime.kvType`、`spec.models[].kvType` | [KV 量化](.design/resources.md#kv-量化) |
+| 故障隔离 | `task serve CONFIG=... -- -isolation worker` | `spec.runtime.isolation`、`spec.models[].isolation` | [故障隔离](GUIDE.md#故障隔离) |
+| 请求追踪 | `task start MODEL=... -- -request-ring 256` | `/debug/requests`、`infer.WithObserver` | [请求追踪](.design/observability.md#请求追踪与-debugrequests) |
+| 排空与就绪 | `GET /readyz`、`POST /admin/drain` | `-drain-timeout`、`spec.server.drainTimeout` | [排空、就绪与退出](GUIDE.md#就绪排空与退出) |
+| 部署前校验与拉取 | `task validate CONFIG=...`、`task pull CONFIG=...` | `source`、`mmprojSource` | [部署前校验与模型拉取](GUIDE.md#部署前校验与模型拉取) |
+| MLX（macOS arm64） | `task mlx:fetch`、`task bench:mlx MLX_MODEL=...` | `MLX_LIB`、`MLX_MODEL` | [MLX 接入](.design/mlx.md) |
+
 ## 加载自己的 GGUF
 
 ```sh
@@ -157,6 +186,7 @@ task tb:start
 | 任务 | 入口 |
 |---|---|
 | 运行测试 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` |
+| 检查文档 | `task docs:check`（相对链接、锚点、任务名与设计索引） |
 | 查看可用任务 | `task --list` |
 | 集成 Go API | [原生调用](NATIVE.md) · [包结构](.design/packages.md) |
 | 排查性能 | [推理观测](.design/observability.md) · [基准与回归](.design/benchmarks.md) |

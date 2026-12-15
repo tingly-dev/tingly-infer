@@ -312,7 +312,7 @@ Linux amd64 CPU，llama.cpp b13171，腾讯 HY-MT1.5 1.8B Q4_K_M，窗口 512。
 
 ## 2026-12-14 · 纯 Go 路径覆盖评估
 
-确定[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)，并记录[不采用 MLX](.design/execution.md#不采用-mlx-后端)。
+确定[纯 Go 路径的定位](.design/execution.md#纯-go-路径的定位)，并记录[早期的 MLX 决策](.design/execution.md#mlx-后端重新评估-2026-12-15)。
 
 Linux amd64 CPU，Go 1.27，CGO_ENABLED=0，GoInfer v0.27.0，未加载 llama.cpp。直接调用 decoder.Load，窗口 256，ChatML 提示“What is the capital of France?”，贪心 16 token。SmolLM2 135M Q4_K_M（SHA-256 `2e8040ce…`）的 w8a8 与 w4a8 均回答 Paris，GoInfer 分词器报告 smollm 预分词未知并回退到 cl100k。Qwen2.5 0.5B Q4_K_M（`74a4da8c…`）两种量化均回答“The capital of France is Paris.”，预分词无拒绝。仅为探测，未提交代码，未做分词逐 token 对照和性能测量。
 
@@ -854,7 +854,7 @@ Linux amd64，Go 1.27.3，`CGO_ENABLED=0`，GoInfer CPU（`OpenCPU`，默认窗�
 
 强制工具调用（`tool_choice` 为 required/any 或指定函数）会安装语法约束，与思考同用时按文档在解码前拒绝；`response_format`（同样编译为语法）与思考同用也被拒绝。原生调用返回对应错误，独立 OpenAI HTTP 入口返回 400：`forced tool calls require tools and thinking disabled`、`response_format cannot be combined with tools or thinking`。自动工具调用与思考可以同用，块顺序为 thinking → tool_use。
 
-真实运行没有暴露块结构、预算、停止序列或工具组合的产品缺陷；本次新增 [TestThinkingBlocksLive](../internal/runtime/anthropic_live_test.go)，并把上述行为与 Qwen3 权重固定下来。既有 `TestQwen3Checkpoint` 同时复跑：不开启思考 7 token 答出 2；开启思考、上限 2 时 2 token 且 `length`/空文本；上限 256 时 206 token 后 `stop` 并答出 2。
+真实运行没有暴露块结构、预算、停止序列或工具组合的产品缺陷；本次新增 [TestThinkingBlocksLive](internal/runtime/anthropic_live_test.go)，并把上述行为与 Qwen3 权重固定下来。既有 `TestQwen3Checkpoint` 同时复跑：不开启思考 7 token 答出 2；开启思考、上限 2 时 2 token 且 `length`/空文本；上限 256 时 206 token 后 `stop` 并答出 2。
 
 ```sh
 export TINGLY_QWEN3=$CACHE/qwen3-0.6b-q8_0.gguf

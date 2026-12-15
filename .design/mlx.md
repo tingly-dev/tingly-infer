@@ -1,6 +1,6 @@
 # MLX 接入的重新评估
 
-2026-12-15 的调研，回答“MLX 已支持不少模型，Infer 能否接上 MLX”。2026-12-14 的结论是[不采用 MLX 后端](execution.md#不采用-mlx-后端)：mlx-c 只提供数组与算子，模型图在 mlx-lm（Python）和 mlx-swift-lm（Swift）里，用 Go 接 mlx-c 就要逐架构重写模型图。此后 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 增加了[受监管子进程](isolation.md)，于是有了另一种可能：不在 Go 里写模型图，而是把 MLX 现成的服务端当作外部引擎进程来管理。用户确认（2026-12-15）每次重写模型图的代价过大，因此本文的重点是复用 MLX 现有模型代码的几种方案。
+2026-12-15 的调研，回答“MLX 已支持不少模型，Infer 能否接上 MLX”。2026-12-14 的结论是[早期的 MLX 决策](execution.md#mlx-后端重新评估-2026-12-15)：mlx-c 只提供数组与算子，模型图在 mlx-lm（Python）和 mlx-swift-lm（Swift）里，用 Go 接 mlx-c 就要逐架构重写模型图。此后 [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 增加了[受监管子进程](isolation.md)，于是有了另一种可能：不在 Go 里写模型图，而是把 MLX 现成的服务端当作外部引擎进程来管理。用户一度确认每次重写模型图的代价过大，因此本文先评估复用 MLX 现有模型代码的几种方案；随后改为 Go 侧模型图 + mlx-c，见[Go 图构建](#go-图构建mlxgo2026-12-15)。
 
 标注约定：**[事实]** 表示调研时（2026-12-15）在给出链接的源码、发行页或文档中核实过；**[估计]** 是推断或量级判断，尚未测量。本机是 Linux，以下内容都没有在 Mac 上运行过。
 
@@ -8,7 +8,7 @@
 
 | 方案 | 结论 |
 |---|---|
-| (a) mlx-c + Go 模型图 | 不做，与[不做逐架构引擎工作](execution.md#纯-go-路径的定位)的原则冲突，用户已确认 |
+| (a) mlx-c + Go 模型图 | 最初不做；2026-12-15 改为采用，见 [Go 图构建](#go-图构建mlxgo2026-12-15) |
 | (b) 监管 `mlx_lm.server_v2` 子进程 | 有条件采用：先由真机测量证明值得做，并等 server_v2 进入正式发行版 |
 | (c) 预编译 Swift 辅助程序 | 暂不做，第三方实现缺 Anthropic 接口和批处理；自研需要 Swift 与 Xcode 构建链 |
 | (d) TB 把 MLX 服务（如 oMLX）当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
@@ -96,9 +96,9 @@
 
 ## 接入方案
 
-### (a) mlx-c + Go 模型图：不做
+### (a) mlx-c + Go 模型图：最初不做，2026-12-15 改为采用
 
-用户已确认不做，这里只给出成本量级。[事实] Ollama 就走了这条路（[ollama/mlx](https://github.com/ollama/ollama/tree/main/mlx) 经 CGO 动态加载 mlx-c，[`mlxrunner/model`](https://github.com/ollama/ollama/tree/main/mlxrunner/model) 下大约 30 个用 Go 写的架构目录）。[估计] 按源码字节数估算，每个架构约 200–4000 行 Go，例如 llama 约 230 行、qwen3_5 约 2800 行、qwen4_exp 约 4200 行，此外还要自己做 KV、批处理和采样。作为对照，mlx-lm 中 qwen3 约 290 行、deepseek_v3 约 610 行 Python。新架构每发布一次都要跟进移植和数值对齐，还需要 CGO 或同等规模的 purego 绑定。Ollama 是专职团队，这个成本不适合 Infer。
+用户最初确认不做；2026-12-15 改为采用 Go 侧模型图 + mlx-c，实现与对齐结果见 [Go 图构建](#go-图构建mlxgo2026-12-15)。下面保留当时的成本分析，便于理解为什么最初判断代价过高。[事实] Ollama 就走了这条路（[ollama/mlx](https://github.com/ollama/ollama/tree/main/mlx) 经 CGO 动态加载 mlx-c，[`mlxrunner/model`](https://github.com/ollama/ollama/tree/main/mlxrunner/model) 下大约 30 个用 Go 写的架构目录）。[估计] 按源码字节数估算，每个架构约 200–4000 行 Go，例如 llama 约 230 行、qwen3_5 约 2800 行、qwen4_exp 约 4200 行，此外还要自己做 KV、批处理和采样。作为对照，mlx-lm 中 qwen3 约 290 行、deepseek_v3 约 610 行 Python。新架构每发布一次都要跟进移植和数值对齐，还需要 CGO 或同等规模的 purego 绑定。Ollama 是专职团队，这个成本不适合 Infer。
 
 ### (b) 监管外部引擎子进程
 
