@@ -120,7 +120,7 @@ func (g *State) Restore(id string, tokens []int, data []byte, _ func()) error {
 	return nil
 }
 
-func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, params decoder.SamplingParams, yield func(int) error) (int, error) {
+func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
 	// A second simultaneous generation on a resident decoder
 	// would otherwise silently consume a CPU fallback while the slot is busy.
 	if m.Resident {
@@ -144,11 +144,16 @@ func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache
 			err = ctx.Err()
 		}
 		if err == nil {
-			err = yield(id)
+			err = yield(decoder.SampleInfo{ID: id})
 			if err != nil {
 				cancel()
 			}
 		}
+	}
+	// GoInfer's Session keeps its token record in step with the KV on
+	// cancellation, so a halted generation leaves reusable state.
+	if errors.Is(err, contracts.ErrHalt) {
+		return gen.PrefillReused, nil
 	}
 	if err != nil {
 		return 0, err

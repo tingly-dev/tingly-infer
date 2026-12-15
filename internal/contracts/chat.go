@@ -30,10 +30,36 @@ type ChatOptions struct {
 	MaxTokens         int
 	Temperature, TopP float64
 	Seed              int64
+	// Stop ends generation before the first occurrence of any string in the
+	// visible answer. The matched text is not returned.
+	Stop []string
+	// ResponseFormat constrains the answer to JSON. Nil means plain text.
+	ResponseFormat *ResponseFormat
+	// Logprobs asks for per-token log-probabilities of the answer and
+	// TopLogprobs for that many alternatives. Only backends whose sampler
+	// reports them accept it.
+	Logprobs                          bool
+	TopLogprobs                       int
+	PresencePenalty, FrequencyPenalty float64
+	// LogitBias adds an offset in [-100, 100] to the logit of a token ID.
+	LogitBias map[int]float32
 	// Priority orders admission and llama batch steps; higher runs first and
 	// zero is normal. Only trusted callers should set it: the HTTP request
 	// schema has no priority field and rejects unknown fields.
 	Priority int `json:"-"`
+}
+
+// ResponseFormat selects structured output. Type is "json_object" for any
+// JSON object, or "json_schema" with Schema holding the JSON Schema.
+type ResponseFormat struct {
+	Type   string
+	Schema json.RawMessage
+}
+
+// Plain reports whether options only use controls every backend honours:
+// no stop strings, structured output, log-probabilities or logit shaping.
+func (o ChatOptions) Plain() bool {
+	return len(o.Stop) == 0 && o.ResponseFormat == nil && !o.Logprobs && o.TopLogprobs == 0 && o.PresencePenalty == 0 && o.FrequencyPenalty == 0 && len(o.LogitBias) == 0
 }
 
 type Tool struct {
@@ -55,8 +81,18 @@ type ToolCall struct {
 	} `json:"function"`
 }
 
+// TokenLogprob is one generated token in OpenAI logprobs form.
+type TokenLogprob struct {
+	Token   string         `json:"token"`
+	Logprob float64        `json:"logprob"`
+	Bytes   []int          `json:"bytes"`
+	Top     []TokenLogprob `json:"top_logprobs,omitempty"`
+}
+
 type Result struct {
-	ToolCalls                      []ToolCall
+	ToolCalls []ToolCall
+	// Logprobs is set only when ChatOptions.Logprobs was requested.
+	Logprobs                       []TokenLogprob
 	Text                           string
 	PromptTokens, CompletionTokens int
 	CachedTokens, CacheWriteTokens int
@@ -64,6 +100,11 @@ type Result struct {
 }
 
 var ErrBackend = errors.New("inference backend failed")
+
+// ErrHalt is returned by a decode callback to end generation early and
+// cleanly, for example after a stop string. Backends treat it like an end
+// token: the KV state stays valid and Decode reports no error.
+var ErrHalt = errors.New("generation halted")
 
 // Request hooks are private to the runtime and transport. The public options
 // carry them by value so concurrent requests never share mutable bindings.

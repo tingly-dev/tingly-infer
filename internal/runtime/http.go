@@ -21,7 +21,7 @@ func (m *Model) Handler() http.Handler {
 
 func handler(modelID string, concurrency int, generate func(context.Context, string, int) (contracts.Result, error)) http.Handler {
 	return chatHandler(modelID, concurrency, func(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
-		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || opt.EnableThinking || emit != nil || opt.Temperature != 0 || opt.TopP != 0 || opt.Seed != 0 || len(msgs) != 1 || msgs[0].Role != "user" {
+		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || opt.EnableThinking || emit != nil || opt.Temperature != 0 || opt.TopP != 0 || !opt.Plain() || len(msgs) != 1 || msgs[0].Role != "user" {
 			return contracts.Result{}, errors.New("this backend supports a single user message with greedy decoding and stream=false")
 		}
 		return generate(ctx, msgs[0].Content, opt.MaxTokens)

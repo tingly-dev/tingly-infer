@@ -83,7 +83,7 @@ func (s *eventStream) Finish(result contracts.Result, includeUsage bool) {
 }
 
 func (s *eventStream) failure() {
-	s.send([]byte(`{"error":{"type":"server_error","message":"inference interrupted"}}`))
+	s.send([]byte(`{"error":{"type":"server_error","message":"inference interrupted","param":null,"code":null}}`))
 }
 
 // A call is a pair of deltas so clients can correlate arguments by index.

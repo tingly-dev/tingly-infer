@@ -40,7 +40,7 @@ func TrustIdentity(next http.Handler, key string) http.Handler {
 		for i, h := range identityHeaders {
 			v := r.Header.Values(h)
 			if len(v) > 1 {
-				respond(w, 400, map[string]any{"error": map[string]string{"type": "invalid_request_error", "message": "repeated " + h}})
+				respond(w, 400, errorBody(400, "repeated "+h, "", ""))
 				return
 			}
 			if len(v) == 1 {
@@ -49,7 +49,7 @@ func TrustIdentity(next http.Handler, key string) http.Handler {
 		}
 		id := cache.Identity{Tenant: vals[0], User: vals[1], Session: vals[2]}
 		if err := id.Validate(); err != nil {
-			respond(w, 400, map[string]any{"error": map[string]string{"type": "invalid_request_error", "message": "identity header too long"}})
+			respond(w, 400, errorBody(400, "identity header too long", "", ""))
 			return
 		}
 		r = r.Clone(WithIdentity(r.Context(), id))

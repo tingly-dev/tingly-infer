@@ -114,8 +114,7 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *decoder.SamplingParam
 	if err != nil {
 		return fmt.Errorf("unsupported tool schema: %w", err)
 	}
-	m.vocabOnce.Do(func() { m.vocab = constrain.TokenBytes(m.VocabSize, m.Tokens.TokenText) })
-	s.LogitProcessor = constrain.NewMasker(grammar, m.vocab, s.StopIDs).StopWhenComplete().Process
+	s.LogitProcessor = constrain.NewMasker(grammar, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
 	return nil
 }
 

@@ -22,10 +22,15 @@ import (
 type Model struct {
 	NativeRender tpl.Render
 	encode       func([]tokenizer.Segment, bool) ([]int, error)
-	Decode       func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(int) error) (int, error)
-	VocabSize    int
-	vocabOnce    sync.Once
-	vocab        [][]byte
+	// Decode reports each sampled token. Info carries log-probabilities only
+	// when the backend sets Logprobs and the request asks for them. A callback
+	// returning contracts.ErrHalt ends generation cleanly.
+	Decode    func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (int, error)
+	VocabSize int
+	// Logprobs reports whether Decode fills SampleInfo log-probabilities.
+	Logprobs  bool
+	vocabOnce sync.Once
+	vocab     [][]byte
 	model.Spec
 	Window int
 }
@@ -49,6 +54,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	if math.IsNaN(opt.Temperature) || opt.Temperature < 0 || opt.Temperature > 2 || math.IsNaN(opt.TopP) || opt.TopP < 0 || opt.TopP > 1 {
 		return contracts.Result{}, errors.New("temperature must be in [0,2] and top_p in [0,1]")
+	}
+	if err := m.checkControls(opt); err != nil {
+		return contracts.Result{}, err
 	}
 	if !m.SupportsTools() && len(opt.Tools) > 0 {
 		return contracts.Result{}, errors.New("model supports text chat only")
@@ -99,8 +107,13 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if len(ids)+opt.MaxTokens > m.Window {
 		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 	}
-	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: stops}
+	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: stops,
+		PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
+		Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}
 	if err := plan.constrain(m, template, &params); err != nil {
+		return contracts.Result{}, err
+	}
+	if err := m.structured(opt.ResponseFormat, &params); err != nil {
 		return contracts.Result{}, err
 	}
 	session := contracts.Session(opt, ids)
@@ -108,17 +121,19 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
 	trace := observe.From(ctx)
 	var text strings.Builder
-	write := func(piece string) error {
+	filter := &stopFilter{stops: opt.Stop, out: func(piece string) error {
 		if piece == "" {
 			return nil
 		}
 		trace.Text()
-		piece = strings.ToValidUTF8(piece, "�")
 		text.WriteString(piece)
 		if emit != nil {
 			return emit(piece)
 		}
 		return nil
+	}}
+	write := func(piece string) error {
+		return filter.push(strings.ToValidUTF8(piece, "�"))
 	}
 	reply := toolReply{template: template, plan: plan, text: write, emit: opt.OnToolCall}
 	if len(plan.tools) > 0 {
@@ -142,7 +157,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return reply.push(piece)
 	}
 	trace.Begin(len(ids))
-	cached, err := m.Decode(ctx, ids, opt.MaxTokens, session, params, func(id int) error {
+	var logprobs []contracts.TokenLogprob
+	cached, err := m.Decode(ctx, ids, opt.MaxTokens, session, params, func(info decoder.SampleInfo) error {
+		id := info.ID
 		trace.Token()
 		if result.CompletionTokens == 0 {
 			if err := contracts.Start(opt); err != nil {
@@ -150,32 +167,45 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			}
 		}
 		result.CompletionTokens++
+		if opt.Logprobs {
+			entry := m.logprob(id, info.Logprob)
+			entry.Top = make([]contracts.TokenLogprob, 0, len(info.Top))
+			for _, alt := range info.Top {
+				entry.Top = append(entry.Top, m.logprob(alt.ID, alt.Logprob))
+			}
+			logprobs = append(logprobs, entry)
+		}
 		piece, err := stream.Write(id)
 		if err != nil {
 			return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}
 		return push(piece)
 	})
-	if err != nil {
+	// A backend without early-exit support passes ErrHalt through.
+	if err != nil && !errors.Is(err, contracts.ErrHalt) {
 		return contracts.Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := push(stream.Flush()); err != nil {
+	// After a stop match the filter discards the remaining text.
+	if err := push(stream.Flush()); err != nil && !errors.Is(err, contracts.ErrHalt) {
 		return contracts.Result{}, err
 	}
 	if splitter != nil {
 		_, tail, _ := splitter.Finish()
-		if err := reply.push(tail); err != nil {
+		if err := reply.push(tail); err != nil && !errors.Is(err, contracts.ErrHalt) {
 			return contracts.Result{}, err
 		}
 	}
-	truncated := result.CompletionTokens == opt.MaxTokens
+	truncated := result.CompletionTokens == opt.MaxTokens && !filter.hit
 	if len(plan.tools) > 0 {
 		if err := reply.finish(truncated, splitter.ToolCalls()); err != nil {
 			return contracts.Result{}, err
 		}
+	}
+	if err := filter.flush(); err != nil {
+		return contracts.Result{}, err
 	}
 	result.ToolCalls = reply.calls
 	if truncated {
@@ -185,6 +215,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	result.CachedTokens = cached
 	result.Text = text.String()
+	if opt.Logprobs {
+		result.Logprobs = visibleLogprobs(logprobs, len(result.Text))
+	}
 	return result, nil
 }
 
