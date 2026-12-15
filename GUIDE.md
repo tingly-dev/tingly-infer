@@ -832,6 +832,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
 | spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
+| runtime | 每个文本模型覆盖 `spec.runtime` 的子集：sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、parallel。未写字段继承全局值。sessions、前缀、batch、KV 量化与 offload 对仅嵌入模型不可用，`validate` 在加载前拒绝；image 块不能设置。进程级 offload 预算仍会截断单个模型的值，见[按模型的运行参数](.design/lifecycle.md#按模型的运行参数) |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
@@ -842,6 +843,13 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | adapters[].source、image.source | LoRA 与生图组件各自的下载计划；image.source 按 diffusion、textEncoder、vision、vae 分别给出 |
 
 模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
+
+[混合模型示例](config/mixed.yaml)在同一进程内提供带会话、前缀槽和 host KV offload 的 Qwen2.5 聊天模型，以及 bge-small 仅嵌入模型。默认参数只写在 `spec.runtime`，聊天相关选项放在聊天模型的 `runtime` 块里，嵌入模型因此不会继承聊天 KV。`/healthz` 的每个模型带 `options` 显示生效值；`tingly-infer validate --config config/mixed.yaml` 会在加载前检查这类覆盖是否能被模型种类接受。
+
+```sh
+task llama:fetch
+task serve CONFIG=config/mixed.yaml
+```
 
 [双卡示例](config/multi-gpu.yaml)演示两份小模型分别绑定不同卡，大模型分层共享两卡。先准备相应权重或移除不需要的条目，调整设备名和每卡预算，再执行以下命令。
 

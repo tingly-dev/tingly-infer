@@ -19,6 +19,13 @@ func NewHostBudget(limitMiB uint64) *HostBudget {
 	return &HostBudget{limit: int64(min(limitMiB, 1<<40)) << 20}
 }
 
+// LimitBytes reports the configured cap in bytes. Zero means unlimited.
+func (b *HostBudget) LimitBytes() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit
+}
+
 // TryReserve charges n bytes unless that would exceed the limit.
 func (b *HostBudget) TryReserve(n int64) bool {
 	b.mu.Lock()

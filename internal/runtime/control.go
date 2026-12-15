@@ -128,6 +128,37 @@ type Status struct {
 	Worker *WorkerStatus `json:"worker,omitempty"`
 }
 
+// RuntimeOptionsStatus is the effective runtime configuration of one text
+// model instance, including per-model overrides. /healthz reports it for
+// registered and idle models too, so operators can confirm a mixed catalog
+// before the first request. Paths and credentials never cross it.
+type RuntimeOptionsStatus struct {
+	Context        int    `json:"context"`
+	Parallel       int    `json:"parallel"`
+	Queue          int    `json:"queue"`
+	Sessions       int    `json:"sessions"`
+	SessionTTL     string `json:"session_ttl,omitempty"`
+	PrefixSlots    int    `json:"prefix_slots"`
+	KVType         string `json:"kv_type"`
+	Batch          bool   `json:"batch"`
+	BatchTokens    int    `json:"batch_tokens"`
+	OffloadMiB     int    `json:"kv_offload_mib,omitempty"`
+	OffloadDiskMiB int    `json:"kv_offload_disk_mib,omitempty"`
+}
+
+func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
+	s := RuntimeOptionsStatus{
+		Context: o.Context, Parallel: o.Parallel, Queue: o.Queue,
+		Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(),
+		Batch: o.Batch, BatchTokens: o.BatchTokens,
+		OffloadMiB: o.OffloadMiB, OffloadDiskMiB: o.OffloadDiskMiB,
+	}
+	if o.SessionTTL > 0 {
+		s.SessionTTL = o.SessionTTL.String()
+	}
+	return s
+}
+
 // ModelCapabilities advertises the features of this endpoint on /v1/models.
 func (s Status) ModelCapabilities() server.ModelCap {
 	return server.ModelCap{

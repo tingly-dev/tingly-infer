@@ -79,6 +79,16 @@ type CPUOptions struct {
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
+	// A per-model offload budget is only a share of the process-wide host
+	// ledger. Clamp it so /healthz and the tier never advertise more than the
+	// process can hold; the shared ledger still rejects concurrent claims.
+	if o.OffloadHost != nil {
+		if limit := o.OffloadHost.LimitBytes(); limit > 0 {
+			if maxMiB := int(limit >> 20); o.OffloadMiB > maxMiB {
+				o.OffloadMiB = maxMiB
+			}
+		}
+	}
 	// A projector only exists on the llama.cpp path.
 	if o.MMProj != "" {
 		o.Backend = "llama"

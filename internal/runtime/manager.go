@@ -84,6 +84,10 @@ type ManagedStatus struct {
 	LastRelease time.Time        `json:"last_release"`
 	Placement   *PlacementStatus `json:"placement,omitempty"`
 	Runtime     *Status          `json:"runtime,omitempty"`
+	// Options is the effective text-model runtime configuration, resolved
+	// from the service defaults and any per-model override. It is reported
+	// before the first load; Runtime repeats the loaded instance's values.
+	Options *RuntimeOptionsStatus `json:"options,omitempty"`
 	// Probe is the eager-load probe of an image model: the last load's result
 	// survives the load itself, so /healthz reports why a cold start failed.
 	Probe *ImageProbe `json:"probe,omitempty"`
@@ -612,6 +616,9 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			if agg.Probe == nil && s.Probe != nil {
 				agg.Probe = s.Probe
 			}
+			if agg.Options == nil && s.Options != nil {
+				agg.Options = s.Options
+			}
 			if s.LoadError != "" {
 				agg.LoadError = s.LoadError
 			}
@@ -653,6 +660,10 @@ func (m *Manager) replicaStatus(e *managed) ManagedStatus {
 	if e.ep != nil {
 		v := e.ep.status()
 		s.Runtime = &v
+	}
+	if e.svc != nil && e.svc.image == nil {
+		o := effectiveOptions(e.options)
+		s.Options = &o
 	}
 	s.Vision = e.svc != nil && e.svc.info.Vision
 	s.Audio = e.svc != nil && e.svc.info.Audio

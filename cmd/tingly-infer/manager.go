@@ -55,6 +55,8 @@ type registration struct {
 	KeepAlive  string                `json:"keep_alive"`
 	// KVType overrides the inherited llama.cpp KV cache element type.
 	KVType *string `json:"kv_type,omitempty"`
+	// Runtime overrides the per-model subset of the service runtime options.
+	Runtime *modelRuntime `json:"runtime,omitempty"`
 	placement
 	// Isolation overrides the process-wide mode: "worker" or "in-process".
 	Isolation *string `json:"isolation"`
@@ -120,6 +122,9 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 			if r.KVType != nil {
 				return nil, fmt.Errorf("model %q: kv_type is for a text model, not an image block", r.ID)
 			}
+			if r.Runtime != nil {
+				return nil, fmt.Errorf("model %q: runtime is for a text model, not an image block", r.ID)
+			}
 			for _, p := range []*string{&r.Image.Diffusion, &r.Image.TextEncoder, &r.Image.Vision, &r.Image.VAE, &r.Image.Library} {
 				if *p != "" && !filepath.IsAbs(*p) {
 					*p = filepath.Join(filepath.Dir(path), *p)
@@ -180,6 +185,12 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 		}
 		if r.KVType != nil {
 			cfg.Options.KVType = infer.KVType(*r.KVType)
+		}
+		// A per-model override is layered over the service default before the
+		// instance is validated, so an impossible combination fails at
+		// resolve/validate time rather than on the model's first load.
+		if err := r.Runtime.apply(&cfg.Options); err != nil {
+			return nil, fmt.Errorf("model %q: runtime: %w", r.ID, err)
 		}
 		if r.KeepAlive != "" {
 			cfg.KeepAlive, err = time.ParseDuration(r.KeepAlive)

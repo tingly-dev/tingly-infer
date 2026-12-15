@@ -162,6 +162,11 @@ type modelEntry struct {
 		Persistent bool          `yaml:"persistent"`
 	} `yaml:"lifecycle"`
 	Placement placementEntry `yaml:"placement"`
+	// Runtime overrides the subset of spec.runtime this text model can use.
+	// An omitted value inherits the service default. Incompatible overrides
+	// (for example sessions on an embedding-only model) are rejected when
+	// the catalog is resolved, before any instance loads.
+	Runtime *modelRuntime `yaml:"runtime"`
 	// Isolation overrides spec.runtime.isolation for this model.
 	Isolation *string `yaml:"isolation"`
 	// KVType overrides spec.runtime.kvType for this text model.
@@ -173,6 +178,105 @@ type modelEntry struct {
 		Count      *int             `yaml:"count"`
 		Placements []placementEntry `yaml:"placements"`
 	} `yaml:"replicas"`
+}
+
+// modelRuntime is the per-model subset of spec.runtime a text model may
+// override. Pointer fields keep an omitted option inherited from the service
+// default, which is how a chat model can use KV sessions while an
+// embedding-only model in the same process leaves them off.
+type modelRuntime struct {
+	Sessions       *int           `yaml:"sessions" json:"sessions,omitempty"`
+	SessionTTL     *time.Duration `yaml:"sessionTTL" json:"session_ttl,omitempty"`
+	PrefixSlots    *int           `yaml:"prefixSlots" json:"prefix_slots,omitempty"`
+	KVType         *string        `yaml:"kvType" json:"kv_type,omitempty"`
+	OffloadMiB     *int           `yaml:"kvOffloadMiB" json:"kv_offload_mib,omitempty"`
+	OffloadDiskMiB *int           `yaml:"kvOffloadDiskMiB" json:"kv_offload_disk_mib,omitempty"`
+	OffloadDir     *string        `yaml:"kvOffloadDir" json:"kv_offload_dir,omitempty"`
+	BatchTokens    *int           `yaml:"batchTokens" json:"batch_tokens,omitempty"`
+	Parallel       *int           `yaml:"parallel" json:"parallel,omitempty"`
+}
+
+// check rejects values no backend could honour. Combinations that depend on
+// the model kind, such as KV sessions on an embedding checkpoint, are left to
+// option resolution, which has the GGUF header.
+func (m *modelRuntime) check() error {
+	if m == nil {
+		return nil
+	}
+	if m.Sessions != nil && (*m.Sessions < 0 || *m.Sessions > 8) {
+		return errors.New("sessions must be 0..8")
+	}
+	if m.SessionTTL != nil && *m.SessionTTL < 0 {
+		return errors.New("sessionTTL must not be negative")
+	}
+	if m.PrefixSlots != nil && (*m.PrefixSlots < 0 || *m.PrefixSlots > 8) {
+		return errors.New("prefixSlots must be 0..8")
+	}
+	if m.Parallel != nil && (*m.Parallel < 1 || *m.Parallel > 4) {
+		return errors.New("parallel must be 1..4")
+	}
+	if m.BatchTokens != nil && (*m.BatchTokens < 0 || *m.BatchTokens > 8192) {
+		return errors.New("batchTokens must be 0..8192")
+	}
+	if m.KVType != nil {
+		t, err := infer.ParseKVType(*m.KVType)
+		if err != nil {
+			return err
+		}
+		*m.KVType = string(t)
+	}
+	if m.OffloadMiB != nil && (*m.OffloadMiB < 0 || *m.OffloadMiB > 1<<20) {
+		return errors.New("kvOffloadMiB must be 0..1048576")
+	}
+	if m.OffloadDiskMiB != nil {
+		if *m.OffloadDiskMiB < 0 || *m.OffloadDiskMiB > 1<<24 {
+			return errors.New("kvOffloadDiskMiB must be 0..16777216")
+		}
+		if *m.OffloadDiskMiB > 0 && (m.OffloadMiB == nil || *m.OffloadMiB == 0) {
+			return errors.New("kvOffloadDiskMiB requires kvOffloadMiB")
+		}
+	}
+	if m.OffloadDir != nil && *m.OffloadDir != "" {
+		if !filepath.IsAbs(*m.OffloadDir) {
+			return errors.New("kvOffloadDir must be an absolute path")
+		}
+		if m.OffloadDiskMiB == nil || *m.OffloadDiskMiB == 0 {
+			return errors.New("kvOffloadDir requires kvOffloadDiskMiB")
+		}
+	}
+	return nil
+}
+
+// apply layers the override over inherited options. check has already
+// canonicalised the KV type and rejected malformed values.
+func (m *modelRuntime) apply(o *infer.CPUOptions) error {
+	if m == nil {
+		return nil
+	}
+	if err := m.check(); err != nil {
+		return err
+	}
+	set := func(dst *int, v *int) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&o.Sessions, m.Sessions)
+	set(&o.PrefixSlots, m.PrefixSlots)
+	set(&o.OffloadMiB, m.OffloadMiB)
+	set(&o.OffloadDiskMiB, m.OffloadDiskMiB)
+	set(&o.BatchTokens, m.BatchTokens)
+	set(&o.Parallel, m.Parallel)
+	if m.SessionTTL != nil {
+		o.SessionTTL = *m.SessionTTL
+	}
+	if m.OffloadDir != nil {
+		o.OffloadDir = *m.OffloadDir
+	}
+	if m.KVType != nil {
+		o.KVType = infer.KVType(*m.KVType)
+	}
+	return nil
 }
 
 // imageEntry is the YAML shape of an image model. Components are relative to
@@ -380,6 +484,12 @@ func (e modelEntry) registration() (registration, error) {
 	if e.KVType != nil && e.Image != nil {
 		return registration{}, errors.New("kvType is for a text model, not an image block")
 	}
+	if e.Runtime != nil && e.Image != nil {
+		return registration{}, errors.New("runtime is for a text model, not an image block")
+	}
+	if err := e.Runtime.check(); err != nil {
+		return registration{}, fmt.Errorf("runtime: %w", err)
+	}
 	if e.Source != nil {
 		if e.Image != nil {
 			return registration{}, errors.New("source is for a text model; use image.source per component")
@@ -420,7 +530,7 @@ func (e modelEntry) registration() (registration, error) {
 	if err := checkAdapters(e.Adapters); err != nil {
 		return registration{}, err
 	}
-	r := registration{ID: e.ID, Path: e.Path, Adapters: e.Adapters, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	r := registration{ID: e.ID, Path: e.Path, Adapters: e.Adapters, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation, Runtime: e.Runtime}
 	if e.Image != nil {
 		r.Image = e.Image.model()
 	}
