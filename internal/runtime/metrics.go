@@ -91,6 +91,7 @@ func boolGauge(b bool) float64 {
 
 func writeMetrics(w io.Writer, sources []metricSource) error {
 	var x observe.Exposition
+	addProcessMetrics(&x)
 	for _, src := range sources {
 		addSource(&x, src)
 	}
