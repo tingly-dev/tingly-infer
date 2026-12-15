@@ -212,6 +212,7 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		}
 		ids = ids[n:]
 		if len(ids) > 0 {
+			trace.Step()
 			continue
 		}
 		if err := ctx.Err(); err != nil {

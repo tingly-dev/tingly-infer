@@ -131,3 +131,49 @@ func TestServiceExamples(t *testing.T) {
 		}
 	}
 }
+
+func TestIsolationConfig(t *testing.T) {
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: local}
+spec:
+  runtime: {isolation: worker, workerHangTimeout: 30s}
+  models:
+    - {id: isolated, path: a.gguf}
+    - {id: local, path: b.gguf, isolation: inProcess}
+`
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs := configFlags()
+	mode := fs.String("isolation", "", "")
+	hang := fs.Duration("worker-hang-timeout", 0, "")
+	entries, err := readConfig(path, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := infer.CPUOptions{}
+	if base.Isolation, err = isolation(*mode, *hang); err != nil || base.Isolation == nil || base.Isolation.HangTimeout != 30*time.Second {
+		t.Fatal(base.Isolation, err)
+	}
+	configs, err := resolveModels(path, entries, base, false)
+	if err != nil || configs[0].Options.Isolation == nil || configs[0].Options.Isolation.HangTimeout != 30*time.Second || configs[1].Options.Isolation != nil {
+		t.Fatal(configs, err)
+	}
+	for _, bad := range []string{"isolation: worker,", "isolation: sandbox,"} {
+		if err := os.WriteFile(path, []byte(strings.Replace(body, "isolation: inProcess", strings.TrimSuffix(bad, ","), 1)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs := configFlags()
+		fs.String("isolation", "", "")
+		fs.Duration("worker-hang-timeout", 0, "")
+		_, err := readConfig(path, fs)
+		if (err == nil) != (bad == "isolation: worker,") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if _, err := isolation("in-process", time.Second); err == nil {
+		t.Error("hang timeout accepted without workers")
+	}
+}

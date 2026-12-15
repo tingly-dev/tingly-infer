@@ -50,6 +50,8 @@ type registration struct {
 	Persistent bool   `json:"persistent"`
 	KeepAlive  string `json:"keep_alive"`
 	placement
+	// Isolation overrides the process-wide mode: "worker" or "in-process".
+	Isolation *string `json:"isolation"`
 	// Replicas lists one placement override per instance, applied on top of
 	// the model's own placement. Empty means a single instance.
 	Replicas []placement `json:"replicas"`
@@ -92,6 +94,18 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 		}
 		if len(r.Replicas) > infer.MaxReplicas {
 			return nil, fmt.Errorf("at most %d replicas for %q", infer.MaxReplicas, r.ID)
+		}
+		if r.Isolation != nil {
+			hang := time.Duration(0)
+			if cfg.Options.Isolation != nil {
+				hang = cfg.Options.Isolation.HangTimeout
+			}
+			if *r.Isolation != "worker" {
+				hang = 0
+			}
+			if cfg.Options.Isolation, err = isolation(*r.Isolation, hang); err != nil {
+				return nil, fmt.Errorf("model %q: %w", r.ID, err)
+			}
 		}
 		r.placement.apply(&cfg.Options)
 		options := []*infer.CPUOptions{&cfg.Options}

@@ -608,12 +608,13 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、isolation、workerHangTimeout。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
+| isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
 | replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
 
 模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
@@ -625,6 +626,18 @@ task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ```
+
+### 故障隔离
+
+llama.cpp 默认加载到服务进程内，原生崩溃会终止整个进程。`-isolation worker`（YAML `spec.runtime.isolation: worker`，或单个模型的 `isolation: worker`）让每个实例运行在受监管的子进程中，子进程是 tingly-infer 自身的重新执行，经匿名管道和随机令牌与父进程通信，不开放端口。
+
+```sh
+task serve CONFIG=config/local.yaml -- -isolation worker -worker-hang-timeout 1m
+curl -fsS http://127.0.0.1:18191/healthz   # models.<id>.worker: state、pid、crashes、hangs、restarts、last_exit
+curl -fsS http://127.0.0.1:18191/metrics | grep tingly_infer_worker_
+```
+
+子进程退出或超过 `-worker-hang-timeout`（默认 2m）没有进度时，正在处理的请求返回 429 和 Retry-After，随后自动重启并重新加载模型。会话与前缀缓存随子进程丢失，旧会话句柄返回 409。隔离只适用于 llama 后端，不能与自动 Metal 规划（`-gpu-layers -2`）同用。GPU 设备配置的启动检查（`-list-gpus`、设备配置匹配）仍在父进程中加载一次库；Manager 自动选卡改由短命子进程枚举设备。设计与实测见[故障隔离](.design/isolation.md)。
 
 ### 自动选卡与多实例
 

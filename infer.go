@@ -47,6 +47,9 @@ var (
 	ErrStale       = cache.ErrStale
 	ErrIdentity    = cache.ErrIdentity
 	ErrUnsupported = runtime.ErrUnsupported
+	// ErrWorker: the isolated worker serving the request crashed, hung or
+	// is restarting. It wraps ErrBusy, so the request may be retried.
+	ErrWorker = runtime.ErrWorker
 )
 
 // Backend is the native chat contract implemented by Runtime and CPU.
@@ -63,6 +66,18 @@ type CPU = runtime.CPU
 
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
+
+// Isolation runs each llama.cpp instance in a supervised worker process.
+// Set CPUOptions.Isolation per model, or on every ModelConfig for all.
+type Isolation = runtime.Isolation
+
+// WorkerStatus is Status.Worker of an isolated instance.
+type WorkerStatus = runtime.WorkerStatus
+
+// MaybeRunWorker turns this process into an isolated worker and exits when
+// an Isolation supervisor started it; otherwise it returns at once and lets
+// Isolation re-execute this binary. Call it first in main.
+func MaybeRunWorker() { runtime.MaybeRunWorker() }
 
 // Policy narrows the features available to requests.
 type Policy = runtime.Policy

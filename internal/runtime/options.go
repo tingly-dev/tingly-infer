@@ -54,6 +54,9 @@ type CPUOptions struct {
 	Context      int
 	Batch        bool
 	BatchTokens  int // llama dynamic batch: tokens per native step, zero selects 256
+	// Isolation runs every instance in a supervised llama.cpp worker process
+	// instead of loading llama.cpp into this one. Nil keeps it in-process.
+	Isolation *Isolation
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {

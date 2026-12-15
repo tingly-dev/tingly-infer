@@ -41,6 +41,7 @@ flowchart TD
 | [memory](../internal/memory/vram.go) | 每个设备的预算、预留和释放 |
 | [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/gpu.go) |
 | [server](../internal/server/http.go) | 独立服务鉴权、请求校验、HTTP 状态与 SSE |
+| [isolate](isolation.md) | 隔离子进程的帧协议、令牌握手、多路复用、看门狗与退避重启。宿主端点与子进程处理在 [runtime/isolation.go](../internal/runtime/isolation.go) 和 [runtime/worker.go](../internal/runtime/worker.go) |
 
 ## 增加一个计算后端
 

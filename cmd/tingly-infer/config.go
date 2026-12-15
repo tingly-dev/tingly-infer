@@ -47,6 +47,10 @@ type configFile struct {
 			Sessions         *int           `yaml:"sessions"`
 			SessionTTL       *time.Duration `yaml:"sessionTTL"`
 			GPULayers        *int           `yaml:"gpuLayers"`
+			// Isolation is inProcess (default) or worker: one supervised
+			// llama.cpp process per instance. Models may override it.
+			Isolation         *string        `yaml:"isolation"`
+			WorkerHangTimeout *time.Duration `yaml:"workerHangTimeout"`
 		} `yaml:"runtime"`
 		Resources struct {
 			MaxLoaded      *int    `yaml:"maxLoaded"`
@@ -71,6 +75,8 @@ type modelEntry struct {
 		Persistent bool          `yaml:"persistent"`
 	} `yaml:"lifecycle"`
 	Placement placementEntry `yaml:"placement"`
+	// Isolation overrides spec.runtime.isolation for this model.
+	Isolation *string `yaml:"isolation"`
 	// Replicas runs several instances of the same model ID. Count alone
 	// creates automatically placed instances; placements override the
 	// model's placement per instance.
@@ -140,7 +146,10 @@ func (e modelEntry) registration() (registration, error) {
 	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
 		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
 	}
-	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String()}
+	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	if e.Isolation != nil && *e.Isolation != "worker" && *e.Isolation != "inProcess" && *e.Isolation != "in-process" {
+		return r, fmt.Errorf("isolation must be inProcess or worker, got %q", *e.Isolation)
+	}
 	var err error
 	if r.placement, err = e.Placement.override(); err != nil {
 		return r, err
@@ -240,6 +249,8 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "sessions", r.Sessions)
 	setDefault(values, "session-ttl", r.SessionTTL)
 	setDefault(values, "gpu-layers", r.GPULayers)
+	setDefault(values, "isolation", r.Isolation)
+	setDefault(values, "worker-hang-timeout", r.WorkerHangTimeout)
 	setDefault(values, "max-loaded", b.MaxLoaded)
 	setDefault(values, "reload-wait", c.Spec.Reload.Wait)
 	setDefault(values, "reload-in-place", c.Spec.Reload.InPlace)

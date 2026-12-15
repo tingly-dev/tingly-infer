@@ -1,0 +1,164 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/isolate"
+	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+)
+
+// workerOpen loads the model of a worker. Tests replace it with a fake.
+var workerOpen = openWorkerModel
+
+// openWorkerModel resolves the file again and refuses a file that changed
+// since the host registered it.
+func openWorkerModel(req workerLoad) (*endpoint, error) {
+	spec, err := model.ResolveWith(req.Path, false, nil, req.Options.Template)
+	if err != nil {
+		return nil, err
+	}
+	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA {
+		return nil, errors.New("registered model or template changed, reload the configuration")
+	}
+	return loadEndpoint(req.Path, spec, req.Options)
+}
+
+// worker is the child side: one endpoint, loaded once.
+type worker struct {
+	mu      sync.Mutex
+	ep      *endpoint
+	loading bool
+}
+
+func (w *worker) endpoint() *endpoint {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ep
+}
+
+func (w *worker) status() []byte {
+	ep := w.endpoint()
+	if ep == nil {
+		return nil
+	}
+	b, _ := json.Marshal(ep.status())
+	return b
+}
+
+func (w *worker) control(ctx context.Context, method string, body []byte) ([]byte, error) {
+	switch method {
+	case "load":
+		var req workerLoad
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+		if req.Options.Isolation != nil {
+			return nil, errors.New("worker cannot isolate again")
+		}
+		// Pings read the status while the weights load, so do not hold mu.
+		w.mu.Lock()
+		busy := w.ep != nil || w.loading
+		w.loading = true
+		w.mu.Unlock()
+		if busy {
+			return nil, errors.New("worker already loaded a model")
+		}
+		ep, err := workerOpen(req)
+		w.mu.Lock()
+		w.ep, w.loading = ep, false
+		w.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(ep.status())
+	case "gpus":
+		var lib string
+		if err := json.Unmarshal(body, &lib); err != nil {
+			return nil, err
+		}
+		gpus, err := llamacpp.LlamaGPUs(lib)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]probedGPU, len(gpus))
+		for i, g := range gpus {
+			out[i] = probedGPU{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
+		}
+		return json.Marshal(out)
+	case "forget":
+		var req forgetRequest
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+		ep := w.endpoint()
+		if ep == nil {
+			return nil, nil
+		}
+		switch req.Kind {
+		case "identity":
+			return nil, ep.forgetIdentity(req.Identity)
+		case "session":
+			return nil, ep.forgetSession(req.Owner, req.Key, req.Identity)
+		case "prefixes":
+			return nil, ep.forgetPrefixes(req.Scope)
+		}
+	}
+	return nil, fmt.Errorf("unknown worker call %q", method)
+}
+
+func (w *worker) chat(ctx context.Context, req *isolate.ChatRequest, send func(*isolate.Event) error) (*isolate.Reply, error) {
+	ep := w.endpoint()
+	if ep == nil {
+		return nil, fmt.Errorf("%w: worker has no model", ErrClosed)
+	}
+	opt := req.ChatOptions()
+	var emit func(string) error
+	if req.Text {
+		emit = func(text string) error { return send(&isolate.Event{Kind: isolate.EventText, Text: text}) }
+	}
+	if req.Tools {
+		opt.OnToolCall = func(i int, c contracts.ToolCall) error {
+			return send(&isolate.Event{Kind: isolate.EventTool, Index: i, Call: &c})
+		}
+	}
+	if req.Blocks {
+		opt.OnBlock = func(ev contracts.BlockEvent) error { return send(&isolate.Event{Kind: isolate.EventBlock, Block: &ev}) }
+	}
+	contracts.BindStart(&opt, func() error { return send(&isolate.Event{Kind: isolate.EventStart}) })
+	reply := &isolate.Reply{}
+	ctx = observe.WithObserver(ctx, func(s observe.Sample) { reply.Sample = s })
+	res, err := ep.run(ctx, req.Messages, opt, emit, contracts.SessionRequest{Key: req.Key, Owner: req.Owner, Publish: func(k string) { reply.Session = k }})
+	reply.Result, reply.Status = res, w.status()
+	return reply, err
+}
+
+// serveWorker runs the child until the host closes the channel, then
+// releases the model so that offloaded KV files are removed.
+func serveWorker() int {
+	conn, token, err := isolate.Open()
+	if err != nil {
+		log.Printf("tingly-infer worker: %v", err)
+		return 2
+	}
+	w := &worker{}
+	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Status: w.status, Code: errorCode}, 5*time.Second)
+	if ep := w.endpoint(); ep != nil {
+		done := make(chan struct{})
+		go func() { ep.close(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	conn.Close()
+	return 0
+}

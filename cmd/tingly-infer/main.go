@@ -21,6 +21,8 @@ import (
 )
 
 func main() {
+	// Isolated instances re-execute this binary as their worker.
+	infer.MaybeRunWorker()
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
@@ -212,6 +214,10 @@ func run() error {
 	}
 	if opts.Backend != "llama" && (opts.GPULayers != 0 || opts.GPUDevice != "") {
 		return errors.New("GPU layer controls require -lib")
+	}
+	var err error
+	if opts.Isolation, err = isolation(svc.isolation, svc.hangTimeout); err != nil {
+		return err
 	}
 	// One ledger for every model this process serves.
 	opts.OffloadHost = infer.NewHostBudget(*hostLimit)

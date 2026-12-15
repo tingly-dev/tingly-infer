@@ -146,6 +146,13 @@ func addSource(x *observe.Exposition, src metricSource) {
 			c("prefix_cache_breakpoint_dropped", "Breakpoints or pins the cache budgets could not honour.", float64(p.BreakpointDropped))
 			c("prefix_cache_breakpoint_evictions", "Pinned entries evicted for capacity or memory pressure.", float64(p.BreakpointEvictions))
 		}
+		if wk := st.Worker; wk != nil {
+			g("worker_up", "1 while the isolated worker process is ready.", boolGauge(wk.State == "ready"))
+			c("worker_crashes", "Isolated worker processes that exited unexpectedly.", float64(wk.Crashes))
+			c("worker_hangs", "Isolated worker processes killed by the hang watchdog.", float64(wk.Hangs))
+			c("worker_restarts", "Isolated worker processes restarted after a crash or hang.", float64(wk.Restarts))
+			c("worker_restart_failures", "Failed isolated worker restart attempts.", float64(wk.RestartFailures))
+		}
 		g("sessions", "Explicit KV sessions held.", float64(st.Sessions))
 		g("session_limit", "Configured explicit KV session limit.", float64(st.SessionLimit))
 		if o := st.KVOffload; o != nil {

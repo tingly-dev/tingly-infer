@@ -24,6 +24,8 @@ type serviceSettings struct {
 	lib                 string
 	budget, contextCost uint64
 	reload              infer.ReloadPolicy
+	isolation           string
+	hangTimeout         time.Duration
 }
 
 // defineServiceFlags registers every flag readConfig can set. Startup and
@@ -59,7 +61,26 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
+	fs.StringVar(&s.isolation, "isolation", "", "llama.cpp placement: in-process (default) or worker, one supervised process per instance")
+	fs.DurationVar(&s.hangTimeout, "worker-hang-timeout", 0, "kill an isolated worker without progress for this long (0 uses 2m)")
 	return s
+}
+
+// isolation returns the Isolation for a mode, nil for in-process.
+func isolation(mode string, hang time.Duration) (*infer.Isolation, error) {
+	switch mode {
+	case "", "in-process", "inProcess":
+		if hang != 0 {
+			return nil, errors.New("worker hang timeout requires isolation worker")
+		}
+		return nil, nil
+	case "worker":
+		if hang < 0 {
+			return nil, errors.New("worker hang timeout must not be negative")
+		}
+		return &infer.Isolation{HangTimeout: hang}, nil
+	}
+	return nil, fmt.Errorf("isolation must be in-process or worker, got %q", mode)
 }
 
 // serviceReloader re-reads the YAML file and applies it to the running
@@ -117,6 +138,9 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
 	opts.GPULayers = o.GPULayers
+	if opts.Isolation, err = isolation(next.isolation, next.hangTimeout); err != nil {
+		return nil, 0, next.reload, err
+	}
 	if opts.Backend != "llama" && opts.GPULayers != 0 {
 		return nil, 0, next.reload, errors.New("GPU layer controls require a llama.cpp library")
 	}

@@ -90,6 +90,9 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 }
 
 func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	if opts.Isolation != nil {
+		return loadIsolated(path, spec, opts)
+	}
 	if opts.backendName() == "llama" {
 		return loadLlama(path, spec, opts)
 	}
@@ -158,10 +161,7 @@ func (r *Runtime) ForgetSessionAs(owner, key string, id cache.Identity) error {
 	if r.closed {
 		return ErrClosed
 	}
-	if r.ep.sessions == nil {
-		return ErrUnsupported
-	}
-	return r.ep.sessions.Forget("native:"+owner, key, id)
+	return r.ep.forgetSession("native:"+owner, key, id)
 }
 
 // ForgetIdentity revokes every explicit session and prefix entry bound to the
@@ -184,12 +184,7 @@ func (r *Runtime) ForgetPrefixes(scope string) error {
 	if r.closed {
 		return ErrClosed
 	}
-	p := r.ep.prefixes
-	if p == nil {
-		return ErrUnsupported
-	}
-	p.ForgetPrefixes(scope)
-	return nil
+	return r.ep.forgetPrefixes(scope)
 }
 
 func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
