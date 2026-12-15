@@ -622,3 +622,14 @@ CGO_ENABLED=0 go test -count=1 ./...
 CGO_ENABLED=0 go vet ./...
 YZMA_LIB=<b13171> TINGLY_QWEN=<qwen2.5-0.5b-q8_0.gguf> \
   CGO_ENABLED=0 go test -count=1 -v -run '^TestBatchReal$' ./internal/runtime
+```
+
+## 2026-12-15 · 投机解码调研（受阻）
+
+[设计记录](.design/speculative.md)。目标是以 llama.cpp 草稿模型实现受管的投机解码，不写新算子并保持 `CGO_ENABLED=0`。核查环境为 Linux amd64、yzma v1.35.0（当时最新）、llama.cpp b13171 CPU 发行包，归档 SHA-256 `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`，与 [安装清单](script/llama/assets.go)一致。
+
+- `nm -D --defined-only libllama.so` 中没有 `llama_set_draft_model`、`llama_speculative_*` 或 `llama_draft_*`。公开头文件只有 NextN / MTP 原语：`llama_set_embeddings_nextn`、`llama_set_nextn_layer_offset`、`llama_get_embeddings_nextn*`、`llama_set_ctx_state_src`、`llama_batch_ext_*`、`llama_get_ctx_other` 等，且 `ctx_type` 仅新增 `LLAMA_CONTEXT_TYPE_MTP`。
+- 完整的 `common_speculative_init/draft/accept` 与 `draft_simple` 等实现只在 `libllama-common.so` 中导出，符号为 C++ 修饰名，参数含 `common_params`、`std::vector` 等 C++ 类型；它不在 `llama.h`，yzma v1.35.0 也没有绑定。
+- yzma 的 `pkg/llama.DraftGenerate` 是 Go 侧草稿循环，只有逐 token Decode 与 Sample，没有目标模型验证、接受和回滚；`exp/speculative` 只绑定 NextN 隐藏状态原语。2026-12-15 的 llama.cpp `master` `llama.h` 同样没有 `llama_set_draft_model`。
+
+结论：通用草稿模型的“设置草稿模型 + 对应解码路径”不存在。继续实现只能在 Go 中重写 draft→verify→accept，属于任务排除的模拟路径，也会把贪心一致性、采样分布与 KV 回滚变成自研责任，因此本轮不实现。NextN/MTP 需要目标模型对应的草稿权重，且编排仍未绑定，不能覆盖 Qwen2.5 目标加同词表小模型草稿的验收，另行立项。解除条件和完整设计已写入 [.design/speculative.md](.design/speculative.md)，路线图已标记受阻。本轮仅改文档，未运行真实模型或性能测试。
