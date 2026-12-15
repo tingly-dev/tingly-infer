@@ -28,6 +28,9 @@ type Sample struct {
 	Cached      int     `json:"cached_tokens"`
 	Written     int     `json:"cache_write_tokens"`
 	Output      int     `json:"output_tokens"`
+	// Embedding marks an embedding request. Prompt then counts encoded input
+	// tokens and Output stays zero.
+	Embedding bool `json:"embedding,omitempty"`
 }
 
 type key struct{}
@@ -103,6 +106,14 @@ func (t *Trace) Begin(prompt int) {
 	if t != nil {
 		t.decode = time.Now()
 		t.sample.Prompt = prompt
+	}
+}
+
+// Inputs records the encoded input token count once a request has tokenized
+// its texts. Embeddings have no first-token or decode phase.
+func (t *Trace) Inputs(n int) {
+	if t != nil {
+		t.sample.Prompt = n
 	}
 }
 func (t *Trace) Token() {
@@ -184,6 +195,13 @@ type Metrics struct {
 	Output       uint64  `json:"output_tokens"`
 	Total        float64 `json:"total_ms"`
 	Queue        float64 `json:"queue_ms"`
+	// Embedding requests are also counted in Requests above. These totals make
+	// the embedding share visible without parsing request kinds.
+	EmbeddingRequests uint64 `json:"embedding_requests"`
+	EmbeddingTokens   uint64 `json:"embedding_tokens"`
+	EmbeddingFailed   uint64 `json:"embedding_failed"`
+	EmbeddingBusy     uint64 `json:"embedding_busy"`
+	EmbeddingCanceled uint64 `json:"embedding_canceled"`
 }
 
 // Distributions are per-endpoint request histograms in Prometheus base units.
@@ -258,6 +276,19 @@ func (r *Recorder) record(s Sample) {
 	m.Requests++
 	m.Total += s.Total
 	m.Queue += s.Queue
+	if s.Embedding {
+		m.EmbeddingRequests++
+		switch {
+		case s.Outcome == "ok":
+			m.EmbeddingTokens += uint64(s.Prompt)
+		case s.Outcome == "busy":
+			m.EmbeddingBusy++
+		case s.Outcome == "canceled":
+			m.EmbeddingCanceled++
+		default:
+			m.EmbeddingFailed++
+		}
+	}
 	if s.Outcome == "ok" {
 		m.Prompt += uint64(s.Prompt)
 		m.Cached += uint64(s.Cached)

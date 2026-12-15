@@ -60,6 +60,14 @@ type Info struct {
 	// deployment did not supply one; Role is RoleProjector when set.
 	Projector             Component `json:"projector,omitzero"`
 	ProjectorArchitecture string    `json:"projector_architecture,omitempty"`
+	// Embedding reports a model whose GGUF declares a pooling type. Pooling is
+	// mean, cls or last. EmbeddingDim is the expected pooled vector length.
+	Embedding bool `json:"embedding,omitempty"`
+	// EmbeddingOnly marks a model without decoder tensors or a chat template,
+	// so it is usable through Embed only.
+	EmbeddingOnly bool   `json:"embedding_only,omitempty"`
+	Pooling       string `json:"pooling,omitempty"`
+	EmbeddingDim  int    `json:"embedding_dim,omitempty"`
 }
 
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer
@@ -93,6 +101,12 @@ func selectAdapter(m *Spec) error {
 	m.MaxContext = m.Context
 	m.LlamaOnly = true
 	m.NativeTokenizer = true
+	if m.EmbeddingOnly {
+		// No decoder graph and no chat template: only llama.cpp's embedding
+		// context can run this checkpoint.
+		m.Adapter = "embedding"
+		return nil
+	}
 	if arch == "inkling2_loop" {
 		m.SingleSequence = true
 		m.MaxContext = min(512, m.Context)

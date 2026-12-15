@@ -17,6 +17,29 @@ SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokeni
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
 CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
 
+## 嵌入调用
+
+嵌入使用独立接口，不需要聊天模板。Open 一个带池化元数据的 GGUF 后调用：
+
+```go
+r, err := infer.Open(path, infer.CPUOptions{Backend: "llama", Library: lib, Context: 512})
+if err != nil { ... }
+defer r.Close()
+vectors, usage, err := r.Embed(ctx, []string{
+    "A man is playing a guitar.",
+    "The stock market fell sharply.",
+})
+// vectors[i] 对应 texts[i]，已做 L2 归一化；usage.InputTokens 是编码 token 数。
+```
+
+Manager 通过模型 ID 复用同一套冷启动、准入、设备预算和指标：
+
+```go
+vectors, usage, err := m.Embed(ctx, "bge-small", texts)
+```
+
+`Capabilities().Embedding` 表示该实例可以嵌入，`EmbeddingOnly` 表示它没有聊天模板、只能嵌入；对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，反向调用 Chat 同样拒绝。调用方负责拼接模型要求的指令前缀，Infer 原样编码。HTTP 入口见[使用指南](GUIDE.md#嵌入模型与-v1embeddings)，`/v1/models` 的 `capabilities` 用于路由判断。隔离 worker、GoInfer CPU 后端和生图模型暂不提供嵌入。
+
 ## TB 进程内调用
 
 ```mermaid

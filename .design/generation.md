@@ -106,6 +106,16 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 [假后端 HTTP 测试](../internal/runtime/openai_test.go)用无合并的字节级分词器驱动真实的生成层，逐字段检查拒绝、透传、跨片段 stop（含多字节字符和流式）、include_usage、两种 response_format 在非 JSON 脚本下仍产出有效 JSON、logprobs 截断和路由 404。[真实权重测试](../internal/runtime/openai_live_test.go)在设置 TINGLY_QWEN（llama.cpp 另需 YZMA_LIB）时对两个后端验证 json_schema、流式 stop、seed 复现和 logprobs。
 
+## 嵌入请求
+
+嵌入不经过聊天模板和生成循环，由单独的 `Embedder` 接口执行，见[计算后端](execution.md)。原生 API 为 `Runtime.Embed(ctx, []string) ([][]float32, Usage, error)` 与 `Manager.Embed(ctx, id, []string)`：返回顺序与输入一致，每条文本一个 L2 归一化向量，Usage.InputTokens 为编码后的输入 token 数。文本按调用方给出的内容原样编码，Infer 不添加模型特定前缀；BGE 的查询指令等由调用方自行拼接。对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，对编码器嵌入模型调用 Chat 同样拒绝。当前隔离 worker 不承载嵌入请求，配置阶段即拒绝。
+
+独立服务开放 `POST /v1/embeddings`，这是少数适合直接采用 OpenAI 形状的接口；TB 仍负责对外协议、鉴权和用量。请求接受 `model`、`input`（字符串或字符串数组）、`encoding_format`（省略或 `float`）、`dimensions` 和 `user`。`input` 不接受 token ID 数组；`encoding_format=base64` 与 `dimensions` 返回 400（`dimensions` 需要模型侧截断，当前一律拒绝）；`user` 仅为 SDK 兼容而接受，不构成身份。响应为 `{object:"list", data:[{object:"embedding", index, embedding}], model, usage:{prompt_tokens,total_tokens}}`。数组顺序、索引与输入一致；单次请求最多 2048 条文本，编码 token 总数受 `BatchTokens` 限制（零值默认 1024），超限返回 400。
+
+`/v1/models` 的每个条目增加 `capabilities`：`chat`、`embeddings`、`images`。编码器模型只列 `embeddings: true`，带池化元数据的聊天模型同时为真；生图模型只列 `images: true`。`GET /v1/models/{id}` 返回同一标志，网关可在调用前判断端点。
+
+[假后端测试](../internal/server/embedding_test.go)覆盖输入形状、字段拒绝、错误映射和能力标志；[真实模型测试](../internal/runtime/embed_live_test.go)在设置 TINGLY_EMBED 与 YZMA_LIB 时验证语义相近句子的余弦相似度更高、重复调用一致、单条与批次结果一致、前缀由调用方控制以及 HTTP 形状。bge-small-en-v1.5 Q8_0 的实测见 [HISTORY](../HISTORY.md)。
+
 ## 流式失败处理
 
 [独立 SSE](../internal/server/stream.go) 推迟到首个生成 token 或完成时才提交响应。首帧前保留 HTTP 状态码，提交后失败发送错误帧，不伪造正常结尾。原生客户端使用无缓冲通道提供反压，消费者关闭迭代器会取消上下文，终止错误通过迭代器返回。TB 控制对外认证和用量统计，独立服务的可选 bearer 仅保护本地服务。

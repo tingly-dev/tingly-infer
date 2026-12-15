@@ -9,8 +9,11 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 | [TinyStories](../internal/backend/stories/transformer.go) | Go 实现矩阵向量乘、RMSNorm、旋转编码、带 KV 的注意力和前向循环 | 独立参考路径，用于逐层数值调试，只有单轮贪心文本 |
 | [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
 | [llama.cpp](../internal/backend/llamacpp/engine.go) | yzma 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
+| [llama.cpp 嵌入](../internal/backend/llamacpp/engine.go) | 同一 Model 的 embeddings 上下文：按 GGUF 自带的 pooling 配置，一次调用解码整个文本批次，每个序列取一条池化向量并做 L2 归一化 | 单独实现 [backend.Embedder](../internal/backend/engine.go)，不需要聊天模板；编码器模型走 llama_encode，解码器嵌入模型走 llama_decode。每次请求新建 context，按一个上下文窗口计入设备账本，批次 token 数受 `BatchTokens` 限制 |
 
 [model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 仅对 llama 开放。Qwen2.5 Q4_K_M 两个后端均可，GoInfer 在加载时将 K 量化重量化为 w8a8 或 w4a8。原因和纯 Go 的覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
+
+嵌入模型由 [model/inspect.go](../internal/model/inspect.go) 读取 `general.architecture`、`<arch>.pooling_type` 与 `<arch>.embedding_length`。只有 mean、cls、last 三种池化进入嵌入路径；none 与 rank 分别属于逐 token 输出和分类头。声明宽度与 `token_embd.weight` 行数不一致时在识别阶段拒绝，加载后还会用 `llama_model_n_embd_out` 和上下文实际 pooling 再校验一次。没有解码器张量的编码器模型不加载 Go 分词器，也不需要聊天模板，因此 Spec.Tokens 为空，只实现 Embed 调用路径；Chat 在入口处以 `ErrUnsupported` 拒绝。带池化元数据的解码器聊天模型同时开放 Chat 和 Embed，未声明池化的聊天模型对 Embed 返回同一错误。离开进程的隔离 worker 目前只承载聊天帧，嵌入模型在配置阶段就拒绝隔离。
 
 ## 量化与设备
 

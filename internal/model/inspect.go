@@ -70,6 +70,11 @@ func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.O
 		}
 	}
 	if m := live[sum]; m != nil {
+		if m.EmbeddingOnly {
+			// There is no chat template to rediscover for an encoder-only
+			// checkpoint; the digest already proves the content is unchanged.
+			return *m, nil
+		}
 		src, err := tpl.Discover(path, m.Tokens.ChatTemplate(), opts)
 		if err != nil {
 			return Spec{}, err
@@ -105,51 +110,98 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	name, _ := g.Str("general.name")
 	limit, _ := g.Uint(arch + ".context_length")
 	dims, _ := g.Dims("token_embd.weight")
-	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !g.Has("blk.0.attn_norm.weight") {
+	poolRaw, hasPool := g.Uint(arch + ".pooling_type")
+	pooling, embedding := poolingName(poolRaw, hasPool)
+	decoder := g.Has("blk.0.attn_norm.weight")
+	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !decoder && !embedding {
 		return Spec{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
 	}
-	tok, err := tokenizer.LoadGGUFBytes(header)
-	if err != nil {
-		return Spec{}, err
+	embedDim, ok := g.Uint(arch + ".embedding_length")
+	if !ok || embedDim == 0 || embedDim > 1<<20 {
+		embedDim = uint64(dims[0])
 	}
-	// Some exports pad the embedding rows above the tokenizer vocabulary.
-	if tok.Size() > dims[1] {
-		return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
+	// A pooled vector is n_embd wide. For an embedding model, refuse metadata
+	// whose declared width disagrees with the token embedding table instead of
+	// returning a vector of an unexpected size at request time.
+	if embedding && embedDim != uint64(dims[0]) {
+		return Spec{}, fmt.Errorf("embedding length %d does not match token embedding rows %d", embedDim, dims[0])
 	}
-	src, err := tpl.Discover(path, tok.ChatTemplate(), opts)
-	if err != nil {
-		return Spec{}, err
-	}
-	pre, _ := g.Str("tokenizer.ggml.pre")
-	structured := arch == "inkling2_loop" || (arch == "llama" && pre == "smollm") || isQwen(arch, pre)
-	tmpl, program, err := tpl.Select(src, tok, structured)
-	if err != nil {
-		return Spec{}, err
+	// The Go tokenizer only covers llama and gpt2 families. An encoder-only
+	// embedding checkpoint is tokenized by llama.cpp, so its vocabulary is not
+	// loaded here and Spec.Tokens stays nil.
+	var tok *tokenizer.Tokenizer
+	if !embedding || decoder {
+		tok, err = tokenizer.LoadGGUFBytes(header)
+		if err != nil {
+			return Spec{}, err
+		}
+		// Some exports pad the embedding rows above the tokenizer vocabulary.
+		if tok.Size() > dims[1] {
+			return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
+		}
 	}
 	var m Spec
+	if embedding && !decoder {
+		// Encoder-only checkpoints have no decoder graph and usually no chat
+		// template. They are usable through the separate embedding path only.
+		m.TemplateSource, m.TemplateSHA, m.Renderer = "embedding", tpl.Source{Kind: "embedding"}.Digest(), "embedding"
+	} else {
+		src, err := tpl.Discover(path, tok.ChatTemplate(), opts)
+		if err != nil {
+			return Spec{}, err
+		}
+		pre, _ := g.Str("tokenizer.ggml.pre")
+		structured := arch == "inkling2_loop" || (arch == "llama" && pre == "smollm") || isQwen(arch, pre)
+		tmpl, program, err := tpl.Select(src, tok, structured)
+		if err != nil {
+			return Spec{}, err
+		}
+		m.Tokens, m.Format, m.Program = tok, tmpl, program
+		m.TemplateSource, m.TemplateSHA = src.Kind, src.Digest()
+		if program != nil {
+			m.Template, m.Renderer = program.Renderer, program.Renderer
+			if program.Builtin != "" {
+				m.Template = program.Builtin
+			}
+		} else {
+			m.Template, m.Renderer = tmpl.Name(), "goinfer"
+		}
+	}
 	m.Blocks, m.KVBytesPerToken = geometry(g, arch)
 	m.SHA256 = sum
 	m.Identity = identityOf(sum, "")
 	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
-	m.PreTokenizer = pre
+	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
 	m.FileType, _ = g.Uint("general.file_type")
 	m.Quantization = quantization(g)
-	m.Tokens, m.Format, m.Program = tok, tmpl, program
-	m.TemplateSource, m.TemplateSHA = src.Kind, src.Digest()
-	if program != nil {
-		m.Template, m.Renderer = program.Renderer, program.Renderer
-		if program.Builtin != "" {
-			m.Template = program.Builtin
-		}
-	} else {
-		m.Template, m.Renderer = tmpl.Name(), "goinfer"
+	m.Tokens = tok
+	m.Embedding, m.EmbeddingOnly = embedding, embedding && !decoder
+	if embedding {
+		m.Pooling, m.EmbeddingDim = pooling, int(embedDim)
 	}
 	if err := selectAdapter(&m); err != nil {
 		return Spec{}, err
 	}
 	return m, nil
+}
+
+// poolingName maps GGUF pooling metadata to the sentence-embedding pooling
+// modes Infer supports. None and rank are not sentence embeddings.
+func poolingName(raw uint64, ok bool) (string, bool) {
+	if !ok {
+		return "", false
+	}
+	switch raw {
+	case 1:
+		return "mean", true
+	case 2:
+		return "cls", true
+	case 3:
+		return "last", true
+	}
+	return "", false
 }
 
 // general.file_type describes the predominant encoding, not every tensor.

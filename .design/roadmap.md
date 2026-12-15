@@ -18,6 +18,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | 多副本缓存局部性路由 | [多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
 | llama.cpp 故障隔离（受监管子进程） | [故障隔离](isolation.md) |
+| 嵌入模型与 `/v1/embeddings` | [计算后端](execution.md)、[嵌入请求](generation.md#嵌入请求) |
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 | Prometheus 指标 | [Prometheus 指标](observability.md#prometheus-指标) |
 
@@ -46,7 +47,8 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | TB 原生 Anthropic 入口 | TB nativeClient 直接把 Messages 映射到块字段、SystemBlocks、cache_control 与 OnBlock，见[TB 后续改动](gateway-usage.md#tb-后续改动) | 已提议 | — | TB 双协议测试覆盖思考块、stop_sequence 与流式块顺序 | TB 仓库改动 |
 | 图像输入（mtmd） | llama.cpp mtmd 视觉理解：mmproj 描述与摘要、image 内容块（base64/url）、OpenAI image_url data URI、`/v1/models` 与 ModelInfo 能力上报、请求与图片限额、图像请求绕过前缀/会话 KV；模型模板按 GGUF 渲染 | 已完成 | 本分支 PR | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；假后端覆盖块顺序、非法位置、限额与能力上报；SmolVLM-256M + mmproj 在 CPU 上对红方块回答 red（原生与 OpenAI HTTP），见[图像输入实测](HISTORY.md#2026-12-15--图像输入mtmd) | 无；WebP 不支持，图像请求无 KV 复用 |
 | 投影文件固定与准入 | mmproj 作为一等组件：描述记录角色、摘要与大小并纳入 Identity；内置清单条目可携带投影摘要，严格模式校验权重＋投影；共享投影不复制身份；目录每次重载重算投影，权重不变而投影改变时拒绝更新；SmolVLM-256M 权重与 mmproj 入清单 | 已完成 | 本分支 PR | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；单元测试覆盖固定/未固定投影、摘要不匹配、两模型共享投影与目录换投影，见[文件身份与信任](models.md#文件身份与信任) | 无；自动放置的显存估算尚未计入投影大小 |
-| 旧补全与嵌入接口 | /v1/completions、/v1/embeddings | 已提议 | — | 补全需绕过模板的原始提示路径；嵌入需 llama.cpp embeddings 上下文 | 嵌入需新的引擎路径 |
+| 嵌入接口 | 独立的 `Embedder` 引擎路径（GGUF pooling、一次调用整批、L2 归一化）、`Runtime.Embed`/`Manager.Embed`、`/v1/embeddings`、`/v1/models` 能力标志、输入与批次上限、指标、GGUF 池化与宽度校验 | 已完成 | 本分支 PR | 假后端覆盖 HTTP 形状、字段拒绝、错误映射与能力标志；bge-small-en-v1.5 Q8_0 上相近句余弦 0.8823 > 无关句 0.3322，重复调用与单条/批次结果一致，见[嵌入请求](generation.md#嵌入请求) | 无（CPU） |
+| 旧补全接口 | /v1/completions 的原始提示补全，绕过聊天模板 | 已提议 | — | 需要不经过模板的原始提示编码路径 | 无 |
 | 默认输出长度 | 省略 max_tokens 时按剩余窗口取值，受 -default-max-tokens（默认 4096）与 -max-output-tokens 约束，原生 Go 调用语义不变 | 已完成 | [#15](https://github.com/tingly-dev/tingly-infer/pull/15) | 假后端覆盖短提示、接近满窗、显式值、超策略上限与流式 length，见[默认输出长度](generation.md#默认输出长度) | 无 |
 | 满载热重载 | 预热有界等待并保留首个空闲实例，被替换模型的旧实例可排空后原地替换，新请求排队，失败时恢复旧实例；spec.reload 可配置 | 已完成 | [#19](https://github.com/tingly-dev/tingly-infer/pull/19) | 假后端覆盖满载等待、原地替换排队、失败恢复与截止时间；混沌套件 -race 下重载生效率由约 14% 升至 91%，剩余拒绝均为注入故障与非法清单，见[满载下的重载](lifecycle.md#满载下的重载) | 无 |
 | 跨特性压力与混沌测试 | 并发客户端混合优先级、身份、会话、前缀、取消与 deadline，同时热重载、强制卸载、抓取指标；HTTP 负载生成器 loadgen | 已完成 | [#14](https://github.com/tingly-dev/tingly-infer/pull/14) | 设置 TINGLY_STRESS 后在 -race 下连续 10 次通过，覆盖隔离、会话、取消、泄漏、账本与 /metrics 不变量，见[跨特性压力与混沌测试](benchmarks.md#跨特性压力与混沌测试) | 无；竞态检测需 CGO_ENABLED=1 |

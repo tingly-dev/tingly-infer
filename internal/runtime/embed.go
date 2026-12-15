@@ -1,0 +1,130 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/server"
+)
+
+// Embed runs one embedding request on this single-model runtime. Texts are
+// encoded verbatim: the caller supplies any model-specific instruction prefix
+// (for example BGE's query instruction); Infer never adds one. The returned
+// usage reports the encoded input tokens.
+func (r *Runtime) Embed(ctx context.Context, texts []string) ([][]float32, contracts.Usage, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return nil, contracts.Usage{}, ErrClosed
+	}
+	return r.ep.runEmbed(ctx, texts)
+}
+
+// Embed routes an embedding request to a ready replica. A chat model without
+// embedding metadata returns ErrUnsupported, just as Chat on an encoder-only
+// embedding model does.
+func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]float32, contracts.Usage, error) {
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		svc := m.models[id]
+		m.mu.Unlock()
+		if svc == nil {
+			return nil, contracts.Usage{}, fmt.Errorf("unknown model %q", id)
+		}
+		if svc.image != nil || !svc.info.Embedding {
+			return nil, contracts.Usage{}, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, id)
+		}
+		vectors, usage, err := m.serveEmbed(ctx, svc, texts)
+		if !errors.Is(err, errRetired) || attempt == 3 {
+			return vectors, usage, err
+		}
+	}
+}
+
+func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) ([][]float32, contracts.Usage, error) {
+	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
+	if err != nil {
+		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
+		}
+		return nil, contracts.Usage{}, err
+	}
+	defer m.release(e)
+	return ep.runEmbed(ctx, texts)
+}
+
+func (m *Manager) embedRoute(id string) server.EmbedRun {
+	return func(ctx context.Context, texts []string) (server.EmbedResult, error) {
+		vectors, usage, err := m.Embed(ctx, id, texts)
+		return server.EmbedResult{Vectors: vectors, PromptTokens: usage.InputTokens}, err
+	}
+}
+
+// endpointEmbedRun adapts one endpoint's native embedding path to the thin
+// HTTP surface.
+func endpointEmbedRun(e *endpoint) server.EmbedRun {
+	return func(ctx context.Context, texts []string) (server.EmbedResult, error) {
+		vectors, usage, err := e.runEmbed(ctx, texts)
+		return server.EmbedResult{Vectors: vectors, PromptTokens: usage.InputTokens}, err
+	}
+}
+
+// runEmbed is the embedding admission point. It validates before reserving a
+// slot and records every outcome through the shared request recorder, so
+// embedding requests appear in /metrics next to chat requests.
+func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]float32, usage contracts.Usage, err error) {
+	if e.image != nil {
+		return nil, usage, fmt.Errorf("%w: image model cannot serve embeddings", ErrUnsupported)
+	}
+	if e.embed == nil {
+		return nil, usage, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, e.spec.ID)
+	}
+	if e.remote != nil {
+		// An isolated worker only carries the chat wire protocol today.
+		return nil, usage, fmt.Errorf("%w: embeddings in an isolated worker", ErrUnsupported)
+	}
+	if len(texts) == 0 {
+		return nil, usage, errors.New("embedding input is empty")
+	}
+	ctx, trace := observe.Start(ctx)
+	defer func() {
+		outcome := "ok"
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			outcome = "canceled"
+		case errors.Is(err, scheduler.ErrBusy):
+			outcome = "busy"
+		case err != nil:
+			outcome = "error"
+		}
+		sample := trace.Finish(outcome, 0, 0)
+		sample.Embedding = true
+		sample.Model, sample.Backend = e.spec.ID, e.backend
+		e.observations.Record(ctx, sample)
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, usage, err
+	}
+	trace.Queue()
+	if err := e.admission.Acquire(ctx); err != nil {
+		return nil, usage, err
+	}
+	defer e.admission.Release()
+	trace.Admit()
+	// Embeddings have no decode phase; Begin anchors prepare and queue time.
+	trace.Begin(0)
+	res, err := e.embed(ctx, texts)
+	if err != nil {
+		return nil, usage, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, usage, err
+	}
+	trace.Inputs(res.Tokens)
+	return res.Vectors, contracts.Usage{InputTokens: res.Tokens}, nil
+}
