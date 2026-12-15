@@ -78,6 +78,7 @@ type mlxc struct {
 	zeros      func(res *handle, shape *int32, n uintptr, dtype int32, s handle) int32
 	astype     func(res *handle, a handle, dtype int32, s handle) int32
 	cpuStream  func() handle
+	gpuStream  func() handle
 	getActive  func(res *uintptr) int32
 	getPeak    func(res *uintptr) int32
 }
@@ -124,6 +125,7 @@ func load(path string) (*mlxc, error) {
 		"mlx_zeros":                          &m.zeros,
 		"mlx_astype":                         &m.astype,
 		"mlx_default_cpu_stream_new":         &m.cpuStream,
+		"mlx_default_gpu_stream_new":         &m.gpuStream,
 		"mlx_get_active_memory":              &m.getActive,
 		"mlx_get_peak_memory":                &m.getPeak,
 	} {
@@ -237,6 +239,7 @@ func main() {
 	store := flag.String("store", "", "graph store written by mlxexport.py")
 	modelDir := flag.String("model", "", "model directory (config.json + safetensors)")
 	refDir := flag.String("ref", "", "directory with reference.py output")
+	device := flag.String("device", "cpu", "cpu or gpu: must match the device the graph was exported for")
 	tokenize := flag.String("tokenize", "", "print the goinfer token ids of this text (chat-templated by the caller) and exit")
 	flag.Parse()
 
@@ -277,7 +280,7 @@ func main() {
 	if err != nil {
 		die("%v", err)
 	}
-	rt := mlxgraph.Runtime{MLX: m.mlxVersion(), Device: "cpu"}
+	rt := mlxgraph.Runtime{MLX: m.mlxVersion(), Device: *device}
 	g, err := man.Find(*modelDir, rt)
 	if err != nil {
 		die("%v", err)
@@ -291,14 +294,17 @@ func main() {
 	if err != nil {
 		die("%v", err)
 	}
-	chunk := g.Chunks[len(g.Chunks)-1]
-	fmt.Printf("graph %s (%s, mlx %s, %s) cap %d chunks %v: %s\n", g.Key, g.Arch, g.MLX, g.Device, gf.Cap, g.Chunks, gf.Path)
+	chunk := gf.Chunks[len(gf.Chunks)-1]
+	fmt.Printf("graph %s (%s, mlx %s, %s) cap %d chunks %v: %s\n", g.Key, g.Arch, g.MLX, g.Device, gf.Cap, gf.Chunks, gf.Path)
 
 	fn := m.importNew(path)
 	if fn == 0 {
 		die("import: %s", lastErr)
 	}
-	cpu := m.cpuStream()
+	cpu := m.cpuStream() // stream for loading and casts
+	if *device == "gpu" {
+		cpu = m.gpuStream()
+	}
 	weights := m.loadWeights(*modelDir, g, cpu)
 	fmt.Printf("matched, verified, imported and loaded weights in %v\n", time.Since(t0).Round(time.Millisecond))
 

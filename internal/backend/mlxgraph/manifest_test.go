@@ -53,13 +53,13 @@ func fixture(t *testing.T) (store, model string) {
 	man := `{"format": 1, "models": {}, "graphs": {"k1": {
 	  "key": "k1", "format": 1, "arch": "llama", "model_type": "llama",
 	  "mlx": "0.32.5", "mlx_lm": "0.32.2", "device": "cpu", "cache": "kv",
-	  "match": {"model_type": "llama",
+	  "matches": [{"model_type": "llama",
 	    "config": {"hidden_size": 576, "rms_norm_eps": 1e-05, "rope_scaling": null, "tie_word_embeddings": true},
-	    "absent": ["head_dim"], "quantization": {"bits": 8, "group_size": 64}},
-	  "chunks": [1, 16], "kv_dtype": "float16", "layers": [{"kv_heads": 3, "k_dim": 64, "v_dim": 64}],
+	    "defaults": {"head_dim": null, "attention_bias": false}, "quantization": {"bits": 8, "group_size": 64}}],
+	  "kv_dtype": "float16", "layers": [{"kv_heads": 3, "k_dim": 64, "v_dim": 64}],
 	  "params": [["model.norm.weight", "float16", [576]], ["model.embed_tokens.weight", "uint32", [49152, 144]]],
-	  "files": [{"cap": 256, "path": "graphs/k1-cap256.mlxfn", "sha256": "` + hex.EncodeToString(sum[:]) + `", "bytes": 16},
-	            {"cap": 4096, "path": "graphs/k1-cap4096.mlxfn", "sha256": "00", "bytes": 1}]}}}`
+	  "files": [{"cap": 256, "chunks": [1, 16], "path": "graphs/k1-cap256.mlxfn", "sha256": "` + hex.EncodeToString(sum[:]) + `", "bytes": 16},
+	            {"cap": 4096, "chunks": [1, 16], "path": "graphs/k1-cap4096.mlxfn", "sha256": "00", "bytes": 1}]}}}`
 	if err := os.WriteFile(filepath.Join(store, "manifest.json"), []byte(man), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,40 @@ func TestFindMatchesAndVerifies(t *testing.T) {
 	}
 }
 
+func TestDefaultsMayBeSpelledOut(t *testing.T) {
+	store, model := fixture(t)
+	b, _ := os.ReadFile(filepath.Join(model, "config.json"))
+	var c map[string]any
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	c["attention_bias"] = false // the default, written out
+	c["head_dim"] = nil
+	writeJSON(t, filepath.Join(model, "config.json"), c)
+	m, _ := Load(store)
+	if _, err := m.Find(model, rt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnknownDTypeOnlyMattersForParams(t *testing.T) {
+	store, model := fixture(t)
+	writeSafetensors(t, filepath.Join(model, "model-00002-of-00002.safetensors"), map[string]any{
+		"model.embed_tokens.weight": map[string]any{"dtype": "U32", "shape": []int{49152, 144}, "data_offsets": []int{0, 0}},
+		"aux.fp8":                   map[string]any{"dtype": "F8_E4M3", "shape": []int{4}, "data_offsets": []int{0, 0}},
+	})
+	m, _ := Load(store)
+	if _, err := m.Find(model, rt); err != nil {
+		t.Fatal(err)
+	}
+	writeSafetensors(t, filepath.Join(model, "model-00001-of-00002.safetensors"), map[string]any{
+		"model.norm.weight": map[string]any{"dtype": "F8_E4M3", "shape": []int{576}, "data_offsets": []int{0, 0}},
+	})
+	if _, err := m.Find(model, rt); !errors.Is(err, ErrNoGraph) || !strings.Contains(err.Error(), "safetensors:F8_E4M3") {
+		t.Fatalf("want dtype mismatch, got %v", err)
+	}
+}
+
 func TestDigestMismatch(t *testing.T) {
 	store, model := fixture(t)
 	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("tampered"), 0o644); err != nil {
@@ -139,7 +173,7 @@ func TestFindRejects(t *testing.T) {
 		want   string
 	}{
 		{name: "config field", config: func(c map[string]any) { c["hidden_size"] = 577 }, want: "config hidden_size"},
-		{name: "absent field set", config: func(c map[string]any) { c["head_dim"] = 64 }, want: "head_dim"},
+		{name: "default overridden", config: func(c map[string]any) { c["head_dim"] = 64 }, want: "head_dim"},
 		{name: "quantization", config: func(c map[string]any) { c["quantization"] = map[string]any{"group_size": 64, "bits": 4} }, want: "quantization"},
 		{name: "model type", config: func(c map[string]any) { c["model_type"] = "qwen2" }},
 		{name: "mlx version", rt: Runtime{MLX: "0.33.0", Device: "cpu"}, want: "MLX 0.32.5"},

@@ -91,7 +91,9 @@ func readHeader(path string, out map[string]Tensor) error {
 		}
 		dt, ok := stDTypes[e.DType]
 		if !ok {
-			return fmt.Errorf("%s: %s: unsupported dtype %s", path, name, e.DType)
+			// Kept verbatim: only a graph parameter with it is an error,
+			// and MatchParams reports that as a dtype mismatch.
+			dt = "safetensors:" + e.DType
 		}
 		if prev, dup := out[name]; dup {
 			return fmt.Errorf("%s: %s also in %s", path, name, prev.Shard)

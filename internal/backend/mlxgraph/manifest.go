@@ -49,8 +49,7 @@ type Graph struct {
 	Device       string  `json:"device"`
 	Cache        string  `json:"cache"`
 	ParamsDigest string  `json:"params_digest"`
-	Match        Match   `json:"match"`
-	Chunks       []int   `json:"chunks"`
+	Matches      []Match `json:"matches"`
 	KVDType      string  `json:"kv_dtype"`
 	Layers       []Layer `json:"layers"`
 	Params       []Param `json:"params"`
@@ -58,11 +57,13 @@ type Graph struct {
 	store        string  // directory of the manifest
 }
 
-// Match holds the raw config.json fields a model must agree on.
+// Match is one config.json spelling that maps to the graph: the fields the
+// model arguments read. A config must set every Config field to the same
+// value; a Defaults field may be omitted or set to its default.
 type Match struct {
 	ModelType    string         `json:"model_type"`
 	Config       map[string]any `json:"config"`
-	Absent       []string       `json:"absent"`
+	Defaults     map[string]any `json:"defaults"`
 	Quantization any            `json:"quantization"`
 }
 
@@ -96,9 +97,11 @@ func (p *Param) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(raw[2], &p.Shape)
 }
 
-// File is one exported graph: the traces for one KV capacity.
+// File is one exported graph: a decode trace (L=1) and a prefill-chunk
+// trace for one KV capacity.
 type File struct {
 	Cap           int     `json:"cap"`
+	Chunks        []int   `json:"chunks"`
 	Path          string  `json:"path"`
 	SHA256        string  `json:"sha256"`
 	Bytes         int64   `json:"bytes"`
@@ -150,9 +153,10 @@ func (m *Manifest) Find(modelDir string, rt Runtime) (*Graph, error) {
 	}
 	sort.Strings(keys)
 	var reasons []error
+	var tensors map[string]Tensor // read once, only if a graph gets that far
 	for _, k := range keys {
 		g := m.Graphs[k]
-		if cfg["model_type"] != g.Match.ModelType {
+		if !g.hasModelType(cfg["model_type"]) {
 			continue // a different architecture; not worth reporting
 		}
 		if err := g.MatchConfig(cfg); err != nil {
@@ -163,9 +167,10 @@ func (m *Manifest) Find(modelDir string, rt Runtime) (*Graph, error) {
 			reasons = append(reasons, fmt.Errorf("%s: %w", k, err))
 			continue
 		}
-		tensors, err := ReadTensors(modelDir)
-		if err != nil {
-			return nil, err
+		if tensors == nil {
+			if tensors, err = ReadTensors(modelDir); err != nil {
+				return nil, err
+			}
 		}
 		if err := g.MatchParams(tensors); err != nil {
 			reasons = append(reasons, fmt.Errorf("%s: %w", k, err))
@@ -188,26 +193,53 @@ func readConfig(modelDir string) (map[string]any, error) {
 	return cfg, nil
 }
 
-// MatchConfig compares the fields the model arguments read. Fields mlx-lm
-// ignores (transformers_version, eos ids, quantization_config, ...) do not
-// matter; numbers compare by value, so 1e-05 equals 0.00001.
-func (g *Graph) MatchConfig(cfg map[string]any) error {
-	if cfg["model_type"] != g.Match.ModelType {
-		return fmt.Errorf("model_type %v, graph has %q", cfg["model_type"], g.Match.ModelType)
+func (g *Graph) hasModelType(t any) bool {
+	for _, m := range g.Matches {
+		if t == m.ModelType {
+			return true
+		}
 	}
-	for k, want := range g.Match.Config {
+	return false
+}
+
+// MatchConfig accepts the config if any recorded spelling matches. Only the
+// fields the model arguments read count, so transformers_version, eos ids,
+// quantization_config and the like do not; numbers compare by value, so
+// 1e-05 equals 0.00001.
+func (g *Graph) MatchConfig(cfg map[string]any) error {
+	if len(g.Matches) == 0 {
+		return errors.New("graph has no match fields")
+	}
+	var first error
+	for _, m := range g.Matches {
+		err := m.check(cfg)
+		if err == nil {
+			return nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (m Match) check(cfg map[string]any) error {
+	if cfg["model_type"] != m.ModelType {
+		return fmt.Errorf("model_type %v, graph has %q", cfg["model_type"], m.ModelType)
+	}
+	for k, want := range m.Config {
 		got, ok := cfg[k]
 		if !ok || !reflect.DeepEqual(got, want) {
 			return fmt.Errorf("config %s = %v, graph has %v", k, got, want)
 		}
 	}
-	for _, k := range g.Match.Absent {
-		if v, ok := cfg[k]; ok {
-			return fmt.Errorf("config %s = %v, graph was exported with the default", k, v)
+	for k, def := range m.Defaults {
+		if got, ok := cfg[k]; ok && !reflect.DeepEqual(got, def) {
+			return fmt.Errorf("config %s = %v, graph was exported with the default %v", k, got, def)
 		}
 	}
-	if !reflect.DeepEqual(cfg["quantization"], g.Match.Quantization) {
-		return fmt.Errorf("quantization %v, graph has %v", cfg["quantization"], g.Match.Quantization)
+	if !reflect.DeepEqual(cfg["quantization"], m.Quantization) {
+		return fmt.Errorf("quantization %v, graph has %v", cfg["quantization"], m.Quantization)
 	}
 	return nil
 }

@@ -12,7 +12,7 @@ Conversion time only (see README.md); Infer never runs Python. For each model
    signature, cache kind, MLX version, device, exporter format);
 4. traces one fixed-shape step per KV capacity bucket (decode L=1 plus one
    prefill chunk length in the same file) with weights as keyword inputs, so
-   a graph never contains weights, and writes graphs/<key>-cap<CAP>.mlxfn;
+   a graph never contains weights, and writes graphs/<key>-cap<CAP>-c<L>.mlxfn;
 5. records keys, buckets, digests and the source models in manifest.json.
 
 Models with the same key share one graph; graphs already in the manifest (and
@@ -192,11 +192,14 @@ def resolve_dir(name, path: Path, origin, revision, want_headers):
 
 
 def resolve_remote(repo, revision, want_headers):
-    base = f"{HF_ENDPOINT}/{repo}/resolve/{revision}"
-    body, headers = http_get(f"{base}/config.json")
+    # Pin the commit first so config and every shard header come from it.
+    body, _ = http_get(f"{HF_ENDPOINT}/api/models/{repo}/revision/{revision}")
+    sha = json.loads(body)["sha"]
     fetched = len(body)
+    base = f"{HF_ENDPOINT}/{repo}/resolve/{sha}"
+    body, _ = http_get(f"{base}/config.json")
+    fetched += len(body)
     config = json.loads(body)
-    sha = headers.get("X-Repo-Commit") or revision
     shards = None
     if want_headers:
         try:
@@ -377,10 +380,17 @@ class Plan:
     def __init__(self, src, model, config, utils, args):
         self.src, self.model = src, model
         model_class, args_class = utils._get_classes(config=config)
-        fields = set(inspect_fields(args_class))
+        fields = inspect_fields(args_class)
         # Raw config fields the model args read: what the Go side compares.
-        self.match_config = {k: v for k, v in src.config.items() if k in fields}
-        self.absent = sorted(fields - set(src.config))
+        # Raw config fields the model args read, as the Go side compares
+        # them: fields the config omits are recorded with their default.
+        self.match = {
+            "model_type": src.config.get("model_type"),
+            "config": {k: src.config[k] for k in fields if k in src.config},
+            "defaults": {k: p.default for k, p in fields.items()
+                         if k not in src.config and p.default is not p.empty},
+            "quantization": src.config.get("quantization"),
+        }
         model_args = dataclasses.asdict(args_class.from_dict(config))
         self.arch = model_class.__module__.rsplit(".", 1)[-1]
         self.quant = config.get("quantization")
@@ -435,9 +445,9 @@ def save_manifest(out: Path, m):
     tmp.replace(out / "manifest.json")
 
 
-def have_file(out: Path, entry, cap):
+def have_file(out: Path, entry, cap, chunks):
     for f in entry.get("files", []):
-        if f["cap"] == cap:
+        if f["cap"] == cap and f["chunks"] == chunks:
             p = out / f["path"]
             return p.is_file() and sha256_file(p) == f["sha256"]
     return False
@@ -501,7 +511,7 @@ def main(argv=None):
 
     # Phase 2: export missing (key, cap) graphs, once per key.
     todo = [(k, c) for k in plans for c in caps
-            if not have_file(out, manifest["graphs"].get(k, {}), c)]
+            if not have_file(out, manifest["graphs"].get(k, {}), c, chunks)]
     print(f"{len(specs)} models -> {len(plans)} graph keys; {len(todo)} graph files to export, "
           f"{len(plans) * len(caps) - len(todo)} already present; chunks={chunks} caps={caps} "
           f"device={args.device} mlx={mx.__version__} mlx-lm={args.mlx_lm_version}")
@@ -513,10 +523,26 @@ def main(argv=None):
     if args.dry_run:
         return 1 if failures else 0
 
+    # Record keys, match variants and model mappings before exporting, so an
+    # interrupted batch still knows which models map to which key.
+    for key, ps in plans.items():
+        entry = manifest["graphs"].setdefault(key, {"files": [], "matches": []})
+        p0 = ps[0]
+        entry.update({"key": key, **p0.key_fields, "kv_dtype": p0.kv_dtype,
+                      "layers": p0.layers, "params": p0.params})
+        for p in ps:
+            # Checkpoints with one key may spell their config differently
+            # (a default written out or omitted); each spelling may match.
+            if canon(p.match) not in {canon(m) for m in entry["matches"]}:
+                entry["matches"].append(json.loads(canon(p.match)))
+            manifest["models"][p.src.name] = {"key": key, "revision": p.src.revision,
+                                              "source": args.source}
     (out / "graphs").mkdir(parents=True, exist_ok=True)
+    save_manifest(out, manifest)
+
     for key, cap in tqdm(todo, desc="export", unit="graph"):
         plan = plans[key][0]
-        name = f"{key}-cap{cap}.mlxfn"
+        name = f"{key}-cap{cap}-c{chunks[-1]}.mlxfn"
         tmp = out / "graphs" / f".{name}"
         secs = export_bucket(plan, cap, chunks, tmp, args.device)
         # .mlxfn bytes are not reproducible (array ids are heap addresses), so
@@ -524,25 +550,12 @@ def main(argv=None):
         digest = sha256_file(tmp)
         dst = out / "graphs" / name
         tmp.replace(dst)
-        entry = manifest["graphs"].setdefault(key, {})
-        entry.update({
-            "key": key, **plan.key_fields,
-            "match": {"model_type": plan.src.config.get("model_type"), "config": plan.match_config,
-                      "absent": plan.absent,
-                      "quantization": plan.src.config.get("quantization")},
-            "chunks": chunks, "kv_dtype": plan.kv_dtype, "layers": plan.layers,
-            "params": plan.params,
-        })
-        files = [f for f in entry.get("files", []) if f["cap"] != cap]
-        files.append({"cap": cap, "path": f"graphs/{name}", "sha256": digest,
+        entry = manifest["graphs"][key]
+        files = [f for f in entry["files"] if (f["cap"], f["chunks"]) != (cap, chunks)]
+        files.append({"cap": cap, "chunks": chunks, "path": f"graphs/{name}", "sha256": digest,
                       "bytes": dst.stat().st_size, "export_seconds": round(secs, 2)})
-        entry["files"] = sorted(files, key=lambda f: f["cap"])
+        entry["files"] = sorted(files, key=lambda f: (f["cap"], f["chunks"]))
         save_manifest(out, manifest)
-    for key, ps in plans.items():
-        for p in ps:
-            manifest["models"][p.src.name] = {"key": key, "revision": p.src.revision,
-                                              "source": args.source}
-    save_manifest(out, manifest)
     return 1 if failures else 0
 
 

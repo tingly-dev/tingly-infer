@@ -399,9 +399,9 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 | `mlx`、`mlx_lm` | 版本 | `.mlxfn` 跨版本不兼容，模型代码随 mlx-lm 变化 |
 | `device` | `cpu` 或 `gpu` | 见第 5 节 |
 
-分桶不进图键：同一键下每个容量一个文件（`<key>-cap<CAP>.mlxfn`），新增容量只补导出缺的文件。
+分桶不进图键：同一键下每个（容量，块长）一个文件（`<key>-cap<CAP>-c<L>.mlxfn`，内含 L=1 与 L 两次追踪），新增容量只补导出缺的文件。
 
-**Go 端匹配**（`mlxgraph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异：清单里存每个图需要比对的原始 config 字段（ModelArgs 读取且 config 中出现的字段）、应当缺省的字段和原始 `quantization`。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），再要求 MLX 版本与设备一致，最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致。打开图文件前校验 SHA-256。
+**Go 端匹配**（`mlxgraph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异。清单为每个图记录一组“写法”（`matches`）：ModelArgs 读取且 config 中出现的原始字段、config 省略字段的默认值，以及原始 `quantization`。同键的检查点若写法不同（如把默认值显式写出），各自追加一条。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），省略字段允许缺省或等于默认值；再要求 MLX 版本与设备一致；最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致（多余张量和未知 dtype 的非参数张量不影响）。打开图文件前校验 SHA-256。批量导出先写入键、写法和模型映射再开始追踪，中断后重跑只补缺失文件。
 
 [实测] 批量模式对 4 个仓库只算出 2 个键：Qwen2.5-0.5B-Instruct、Qwen2.5-Coder-0.5B-Instruct、Qwen2.5-0.5B（基座）三者同键。它们的 config 在 `eos_token_id`、`max_window_layers`、`use_mrope`、`quantization_config` 上不同，这些都不是 qwen2 ModelArgs 的字段。gemma-3-270m 因含 `RotatingKVCache` 被明确跳过并报告。
 

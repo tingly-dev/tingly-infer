@@ -22,12 +22,14 @@ $S/venv/bin/python -I script/mlxexport/mlxexport.py --out $STORE \
 
 **模型来源**　参数可以是本地目录或 HF 仓库名。仓库名先查本地 HF 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）；缓存里没有时，只下载 `config.json`、分片索引和每个分片开头的 safetensors 头（HTTP Range，约 0.1 MB），**不下载权重**。`--source config` 只用 `config.json`，此时浮点 dtype 须用 `--dtype` 指定（mlx-community 的旧转换按 float16 保存，与 `torch_dtype` 不一致）。
 
-**产物**　`$STORE/manifest.json` 与 `$STORE/graphs/<key>-cap<CAP>.mlxfn`。每个文件含解码（L=1）和一个预填充块长两次追踪，输入为 `tokens[1,L]`、`offset[]`、`last[1]`、每层 K、V 缓冲区 `[1,H,CAP,D]`，权重作为关键字参数；输出为 logits `[1,V]` 和新的 K、V。
+**产物**　`$STORE/manifest.json` 与 `$STORE/graphs/<key>-cap<CAP>-c<L>.mlxfn`。每个文件含解码（L=1）和一个预填充块长两次追踪，输入为 `tokens[1,L]`、`offset[]`、`last[1]`、每层 K、V 缓冲区 `[1,H,CAP,D]`，权重作为关键字参数；输出为 logits `[1,V]` 和新的 K、V。
 
 **Parity**（Linux CPU 需要按 [script/mlxfn](../mlxfn/README.md) 构建 libmlxc）：
 
 ```sh
 script/mlxexport/parity.sh $S/venv libmlxc.so $S/parity <模型目录>... [--dry-run]
 ```
+
+不用 loguru：工具链刻意只含 5 个包，错误经 tqdm 输出并以非零退出码报告。
 
 限制：只支持标准 `KVCache` 的架构（滑动窗口、SSM 等缓存种类需要各自的外观），batch 固定为 1；`.mlxfn` 跨 MLX 版本不兼容，清单记录版本，Go 端不一致时拒绝。
