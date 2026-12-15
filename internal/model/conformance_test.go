@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
@@ -132,33 +134,51 @@ func compareIDs(t *testing.T, tok *tokenizer.Tokenizer, label, text string, got,
 	return false
 }
 
-// renderGoChat mirrors generation.Chat's prompt path for the corpus' plain
-// system/user/assistant turns: the adapter's template with thinking disabled.
+// renderGoChat mirrors generation.Chat's prompt path: a compiled template
+// (Program) renders every message, otherwise the adapter's structured template
+// renders the system prompt and turns. An adapter answer prefill is appended
+// last, as generation.Chat does.
 func renderGoChat(t *testing.T, m Spec, messages []struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
 }) (string, []int, error) {
 	t.Helper()
-	system := ""
-	var turns []chat.Turn
-	for _, message := range messages {
-		if message.Role == "system" && len(turns) == 0 {
-			system = message.Content
-			continue
-		}
-		if message.Role != "user" && message.Role != "assistant" {
-			return "", nil, fmt.Errorf("unsupported corpus role %q", message.Role)
-		}
-		turns = append(turns, chat.Turn{Role: message.Role, Content: message.Content})
-	}
-	template, _, err := m.Prompt(false, false, false, nil)
+	template, answerStart, err := m.Prompt(false, false, false, nil)
 	if err != nil {
 		return "", nil, err
 	}
-	if template == nil {
-		return "", nil, fmt.Errorf("no structured chat template")
+	var segments []tokenizer.Segment
+	if m.Program != nil {
+		input := make([]tpl.Message, len(messages))
+		for i, message := range messages {
+			input[i] = tpl.Message{Role: message.Role, Content: message.Content}
+		}
+		var native tpl.Render // the llama builtin renderer needs a loaded backend
+		segments, err = m.Program.Segments(input, native)
+		if err != nil {
+			return "", nil, err
+		}
+	} else {
+		if template == nil {
+			return "", nil, fmt.Errorf("no chat template")
+		}
+		system := ""
+		var turns []chat.Turn
+		for _, message := range messages {
+			if message.Role == "system" && len(turns) == 0 {
+				system = message.Content
+				continue
+			}
+			if message.Role != "user" && message.Role != "assistant" {
+				return "", nil, fmt.Errorf("unsupported corpus role %q", message.Role)
+			}
+			turns = append(turns, chat.Turn{Role: message.Role, Content: message.Content})
+		}
+		segments = template.RenderSegments(system, turns)
 	}
-	segments := template.RenderSegments(system, turns)
+	if answerStart != "" {
+		segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
+	}
 	var text strings.Builder
 	for _, segment := range segments {
 		text.WriteString(segment.Text)
@@ -193,6 +213,9 @@ func TestTokenizerConformance(t *testing.T) {
 			spec, err := Resolve(path, false)
 			if err != nil {
 				t.Fatalf("%s: %v", path, err)
+			}
+			if spec.Tokens == nil {
+				t.Fatalf("%s is not a decoder model (no tokenizer); point the environment variable at a chat checkpoint", path)
 			}
 			tok := spec.Tokens
 			t.Logf("adapter=%s native=%v llama_only=%v decline=%q vocab=%d reference tokenizers=%s",
@@ -254,9 +277,13 @@ func TestTokenizerConformance(t *testing.T) {
 				// ids. A known upstream rendering difference is logged, not failed.
 				rendered, renderedIDs, err := renderGoChat(t, spec, testCase.Messages)
 				if err != nil {
+					if spec.Program != nil && spec.Program.Renderer == "llama" {
+						t.Logf("chat/%s: prompt parity skipped; the llama builtin renderer needs a loaded backend", testCase.ID)
+						continue
+					}
 					t.Fatalf("%s: render: %v", testCase.ID, err)
 				}
-				if rendered != want.Rendered || !slices.Equal(renderedIDs, want.IDs) {
+				if rendered != want.Rendered {
 					key := target.model + "/" + testCase.ID
 					if note, known := knownRendererDivergence[key]; known {
 						t.Logf("known renderer divergence %s: %s", key, note)
@@ -265,6 +292,11 @@ func TestTokenizerConformance(t *testing.T) {
 					t.Errorf("chat/%s: Go rendering differs from the reference prompt\n  want %q\n  got  %q",
 						testCase.ID, want.Rendered, rendered)
 					continue
+				}
+				// Same text, different ids is a tokenizer/segment encoding bug,
+				// never the known renderer divergence above.
+				if !slices.Equal(renderedIDs, want.IDs) {
+					compareIDs(t, tok, "chat/"+testCase.ID+"/rendered", rendered, renderedIDs, want.IDs)
 				}
 			}
 
@@ -290,8 +322,15 @@ func TestTokenizerConformance(t *testing.T) {
 // the corpus without loading any weights. A corpus case added without
 // regenerating every reference fails here in the default test run.
 func TestTokenizerReferencesComplete(t *testing.T) {
+	corpusBytes, err := os.ReadFile("testdata/tokenizer/corpus.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var corpus tokenCorpus
-	readTokenJSON(t, "testdata/tokenizer/corpus.json", &corpus)
+	if err := json.Unmarshal(corpusBytes, &corpus); err != nil {
+		t.Fatal(err)
+	}
+	corpusSHA := fmt.Sprintf("%x", sha256.Sum256(corpusBytes))
 	if corpus.Schema != 1 {
 		t.Fatalf("unsupported corpus schema %d", corpus.Schema)
 	}
@@ -318,6 +357,10 @@ func TestTokenizerReferencesComplete(t *testing.T) {
 			readTokenJSON(t, "testdata/tokenizer/"+target.ref, &ref)
 			if ref.Schema != 1 || ref.Model != target.model || ref.Generator.Tokenizers == "" {
 				t.Fatalf("reference %s: schema %d model %q generator %+v", target.ref, ref.Schema, ref.Model, ref.Generator)
+			}
+			if got, _ := ref.Source["corpus_sha256"].(string); got != corpusSHA {
+				t.Fatalf("reference %s was generated from corpus %s, current corpus is %s; rerun script/tokenizer/regen_reference.py",
+					target.ref, got, corpusSHA)
 			}
 			for _, testCase := range corpus.TextCases {
 				entry, ok := ref.Text[testCase.ID]

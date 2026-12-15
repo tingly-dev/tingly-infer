@@ -33,7 +33,15 @@ python3 script/tokenizer/regen_reference.py \
 ```
 
 `--model-dir` must contain `tokenizer.json` and `tokenizer_config.json`.
-`--source` is a provenance label only; absolute paths are not recorded.
+`--source` is a provenance label only; absolute paths are not recorded. If
+`tokenizer_config.json` holds a named list of templates, the `default` entry is
+used (as the runtime does). Templates that call `strftime_now` require
+`--date-string YYYY-MM-DD`; the generator refuses otherwise so a regenerated
+reference stays deterministic. The output records the corpus hash, so a corpus
+edit without regeneration fails `TestTokenizerReferencesComplete`.
+
+Add `--dry-run` to print the reference instead of overwriting the committed
+file, then diff it before writing.
 
 Families the Go path deliberately declines (SmolLM2's `smollm` pre-tokenizer,
 llama3) pass `--require-llama-encoding`; the Go test then asserts the documented

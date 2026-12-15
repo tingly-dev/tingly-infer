@@ -20,6 +20,7 @@ documented llama.cpp-only rejection instead of comparing ids.
 Requires: tokenizers (a pinned version is recorded in the output), jinja2.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -50,17 +51,43 @@ def load_json(path):
         return json.load(f)
 
 
-def chat_renderer(tokenizer_config):
+def chat_template(tokenizer_config):
     template = tokenizer_config.get("chat_template")
+    if isinstance(template, list):
+        # tokenizer_config.json may hold named templates; the runtime picks
+        # "default" (internal/template/source.go), so the reference does too.
+        entry = next(
+            (item for item in template if isinstance(item, dict) and item.get("name") == "default"),
+            template[0] if template else None,
+        )
+        template = entry.get("template") if isinstance(entry, dict) else None
     if not isinstance(template, str) or not template:
-        raise SystemExit("tokenizer_config.json has no string chat_template")
+        raise SystemExit("tokenizer_config.json has no usable chat_template")
+    return template
+
+
+def chat_renderer(tokenizer_config, date_string):
+    template = chat_template(tokenizer_config)
     # Mirrors the environment transformers uses for apply_chat_template
     # (strip_blocks / trim_blocks), so the reference text matches HF.
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
-    env.filters["tojson"] = lambda obj: json.dumps(obj, ensure_ascii=False)
+
+    def tojson(obj, *args, **kwargs):
+        return json.dumps(obj, ensure_ascii=False, indent=kwargs.get("indent"))
+
+    def strftime_now(fmt):
+        if not date_string:
+            raise SystemExit(
+                "chat template calls strftime_now; pass --date-string (for example 2026-12-15) "
+                "so the reference is deterministic"
+            )
+        return datetime.strptime(date_string, "%Y-%m-%d").strftime(fmt)
+
+    env.filters["tojson"] = tojson
     env.globals["raise_exception"] = lambda message: (_ for _ in ()).throw(
         ValueError(message)
     )
+    env.globals["strftime_now"] = strftime_now
 
     def render(messages):
         return env.from_string(template).render(
@@ -108,6 +135,15 @@ def main():
     parser.add_argument("--corpus", default="internal/model/testdata/tokenizer/corpus.json")
     parser.add_argument("--out", required=True)
     parser.add_argument(
+        "--date-string",
+        help="fixed YYYY-MM-DD for templates that call strftime_now (keeps references deterministic)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the reference to stdout instead of overwriting the committed file",
+    )
+    parser.add_argument(
         "--require-llama-encoding",
         action="store_true",
         help="family the Go tokenizer deliberately declines (llama.cpp encodes it)",
@@ -122,7 +158,7 @@ def main():
     tokenizer_config_path = f"{args.model_dir}/tokenizer_config.json"
     tokenizer = tokenizers.Tokenizer.from_file(tokenizer_json)
     tokenizer_config = load_json(tokenizer_config_path)
-    render_chat = chat_renderer(tokenizer_config)
+    render_chat = chat_renderer(tokenizer_config, args.date_string)
 
     text_ref = {}
     for case in corpus["text_cases"]:
@@ -140,20 +176,26 @@ def main():
             "python": platform.python_version(),
             "tokenizers": tokenizers.__version__,
             "jinja2": jinja2.__version__,
+            "date_string": args.date_string,
         },
         "source": {
             "model": args.source or os.path.basename(args.model_dir.rstrip("/")),
+            "corpus_sha256": sha256_file(args.corpus),
             "tokenizer_json_sha256": sha256_file(tokenizer_json),
             "tokenizer_config_sha256": sha256_file(tokenizer_config_path),
-            "chat_template_sha256": sha256_text(tokenizer_config["chat_template"]),
+            "chat_template_sha256": sha256_text(chat_template(tokenizer_config)),
         },
         "require_llama_encoding": bool(args.require_llama_encoding),
         "text": text_ref,
         "chat": chat_ref,
     }
 
+    rendered = dump_reference(ref)
+    if args.dry_run:
+        sys.stdout.write(rendered)
+        return
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write(dump_reference(ref))
+        f.write(rendered)
     print(
         f"wrote {args.out}: {len(text_ref)} text cases, {len(chat_ref)} chat cases, "
         f"{sum(len(v['ids']) for v in text_ref.values())} text ids"
