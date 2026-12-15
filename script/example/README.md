@@ -7,7 +7,7 @@ task example:qwen:fetch
 task example:qwen -- -prompt "中国的首都是哪里？"
 ```
 
-模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载先写入同目录临时文件，核对 [catalog.go](../../internal/model/catalog.go) 中的 SHA-256 后以硬链接发布，不覆盖已有文件。文件系统需支持硬链接。
+模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载先写入同目录临时文件，核对 [catalog.go](../../internal/model/catalog.go) 中的 SHA-256 后以硬链接发布，不覆盖已有文件。文件系统需支持硬链接。本机 Hugging Face 缓存（HF_HUB_CACHE、HF_HOME/hub 或 ~/.cache/huggingface/hub）已有相同摘要的文件时直接复用，同一文件系统硬链接，否则复制，不再联网下载。HY 示例同样适用。
 
 ```sh
 task example:qwen MODEL=/path/to/qwen.gguf
@@ -42,3 +42,27 @@ curl -N http://127.0.0.1:18191/v1/chat/completions \
 ```
 
 [TB 原生双协议](../../NATIVE.md#一键启动)使用 `task tb:start MODEL=.local/hy-mt.gguf TB_CONFIG=.local/tb-hy`，对外模型名默认 local-chat。无需同时启动 worker。模型文件与内置固定摘要清单独立，使用普通 Open，示例下载和评测清单分别校验 SHA-256。
+
+## 一键试用
+
+`task try:qwen` 和 `task try:hy` 一条命令完成：权重缺失时调用上述 fetch 任务（含 SHA-256 校验与 HF 缓存复用），HY 另执行 `llama:fetch` 和 `llama:check`；构建并在后台启动独立 worker，等待 `/healthz`；从 `/v1/models` 读取模型 ID；用 curl 发送普通和流式（`-N`，要求 `[DONE]`）请求并打印回答。Qwen 测中文问答，HY 按上面的提示词格式测英译中和中译英。任一检查失败时退出码非零。无论成功失败都会停止 worker，日志在 `.local/try-<qwen|hy>-<端口>.log`。逻辑在 [script/try/try.sh](../try/try.sh)，需要 Bash、curl 和 jq。
+
+```sh
+task try:qwen
+task try:hy
+task try:qwen -- -dry-run              # 或 DRY_RUN=1，只打印步骤与 curl 命令
+task try:hy PORT=18200 KEEP=1          # 换端口；测试后保留 worker，按提示 kill
+task try:qwen MODEL=/path/to/qwen.gguf LIB=/path/to/llama/lib
+task try:hy HY_MODEL=/path/to/hy.gguf TARGET=linux:cuda
+task try:qwen -- -parallel 2           # -dry-run 以外的参数传给 worker
+```
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| MODEL / HY_MODEL | .local/qwen.gguf / .local/hy-mt.gguf | 权重路径，缺失时下载 |
+| PORT | 18191 | 回环端口；已被占用时直接失败 |
+| TARGET | 本机默认（macOS 为 mac） | 构建和 llama.cpp 的目标；Qwen 在 LIB=none 时自动改用同平台的 :cpu |
+| LIB | Qwen 为 none，HY 为 auto | Qwen 默认纯 Go，给出库目录则走 llama.cpp；HY 不支持 none |
+| DRY_RUN、KEEP | 空 | 设为 1 启用 |
+
+环境变量 TRY_TOKENS（默认 128）和 TRY_WAIT（等待就绪秒数，默认 300）可直接设置。设置了 TINGLY_INFER_API_KEY 时请求带 Bearer 令牌，dry-run 打印时以变量名代替。检查使用 temperature 0，并要求回答包含关键字（北京、公园、Paris）。
