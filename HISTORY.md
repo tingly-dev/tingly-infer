@@ -397,6 +397,18 @@ Linux x86_64，80 核，CGO_ENABLED=0。导出环境由 uv 按 `script/mlxexport
 
 复查：`script/mlxexport/parity.sh <venv> <libmlxc.so> <工作目录> <模型目录>...`，见 [script/mlxexport](script/mlxexport/README.md)。
 
+## 2026-12-15 · MLX 图对齐 Oracle（路径 A 前置）
+
+Linux x86_64，80 核，CGO_ENABLED=0。环境同上一节（mlx 0.32.5、mlx-lm 0.32.2、libmlxc 主干 `3a68346`）。模型 mlx-community/SmolLM2-135M-Instruct-8bit（llama）、Qwen2.5-0.5B-Instruct-4bit（qwen2）、Qwen3-0.6B-4bit（qwen3），均从 HF 缓存读取。固定英文提示按各模型 `tokenizer.json` 分词（SmolLM2 为 26 个 token，与 goinfer 相同），整段预填充后贪心解码 15 步。
+
+- 参考文件：每模型 16 个位置，top-64 的值与下标以 base64 小端 float32/uint32 存放，另有 argmax、贪心 token、HF revision 与 MLX/mlx-lm/Python 版本、设备与容差。大小 11.7–11.8 KB。参考由 mlx-lm 加载真实权重原生前向生成，测试时不需要 Python。
+- 导出图路径：三个模型的 16 个位置 logits 与参考的最大差都为 **0**，16/16 argmax 与贪心 token 相同；`go test -tags mlxspike` 对导出图断言差 0。
+- 扰动自测：SmolLM2 的同一张图把所有位置 offset 加一（等价于 rope 位置或掩码错误），max |Δlogit| 2.81，15/16 argmax，step 0 差 1.81，第 5 步起贪心 token 分叉；harness 退出码 1 并列出逐步差异。
+- 代价：参考生成仍是 mlx-lm 原生 CPU 前向。SmolLM2 约 47 s；Qwen 0.5B/0.6B 的预填充与解码更慢（参考 BLAS，量级同上一节的 131 s 预填充与 4.1 s/步）。完整测试每模型跑正常与扰动两遍，只在 `MLX_LIB`、图存储与权重都存在时运行，否则跳过。
+- 未测：Metal/GPU 图、批处理、采样与长上下文。
+
+复查：`script/mlxexport/oracle.sh <venv> <libmlxc.so> <工作目录>`，见 [script/mlxexport](script/mlxexport/README.md)。
+
 ## 2026-12-15 · MLX 算子绑定（mlxrt）
 
 Linux x86_64，80 核，CGO_ENABLED=0。`internal/backend/mlxrt` 用 purego 在运行时加载 mlx-c 提交 `3a68346`（固定 MLX v0.32.5），为 Go 侧从 config 与权重构建模型图提供类型化算子。libmlxc 由 `script/mlxrt/build.sh` 用 venv 轮子里的 `libmlx.so` 构建；Python 只在生成参考值时使用。

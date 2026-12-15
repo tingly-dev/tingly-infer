@@ -1,0 +1,4 @@
+# Oracle (test-data) environment: the exporter's packages plus tokenizers,
+# which turns the prompt text into ids. Still installed with --no-deps.
+-r requirements.in
+tokenizers==0.23.3

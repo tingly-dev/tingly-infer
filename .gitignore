@@ -7,3 +7,5 @@
 /lib/
 /go.work.sum
 /tingly-infer.exe
+__pycache__/
+*.pyc

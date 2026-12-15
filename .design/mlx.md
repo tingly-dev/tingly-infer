@@ -439,10 +439,12 @@ Linux + CUDA 也不能替代 Mac：[事实] Metal 的 SDPA `use_fallback` 取决
 ### 运行与复查
 
 ```sh
-script/mlxexport/setup.sh $S/venv
+script/mlxexport/setup.sh $S/venv --oracle
 script/mlxexport/parity.sh $S/venv <libmlxc.so> $S/parity <模型目录>...
+script/mlxexport/oracle.sh $S/venv <libmlxc.so> $S/oracle [--dry-run]
 $S/venv/bin/python -I script/mlxexport/bench_buckets.py --out $S/b.json <repo>... [--runtime]
-CGO_ENABLED=0 go test ./internal/backend/mlxgraph
+CGO_ENABLED=0 go test ./internal/backend/mlxgraph/...
+CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -v
 ```
 
 ## mlx-c 算子绑定（mlxrt，2026-12-15）
@@ -560,6 +562,38 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgraph
 CGO_ENABLED=0 go test ./internal/backend/mlxplan
 CGO_ENABLED=0 go vet ./internal/backend/mlxplan
 ```
+
+## 对齐 Oracle（2026-12-15）
+
+目的：路径 A 的下一步是在 Go 里按 `config.json` 与权重头构建模型图（见[结论](#结论)的 2026-12-15 更新）。每加一个架构，必须证明 Go 图的 logits 与 mlx-lm 完全一致。Oracle 把这件事变成一个命令：Python 只在生成测试数据时运行，测试时不需要 Python。
+
+**参考文件**　[`script/mlxexport/oracle.py`](../script/mlxexport/README.md) 对每个模型用 mlx-lm 原样加载真实权重，跑固定提示，记录：
+
+- 提示 token id（由模型目录的 `tokenizer.json` 经 `tokenizers` 生成并写入文件；运行时直接喂这些 id）；
+- 每个位置的 logits：词表 ≤ 1024 时存全部，否则存 top-64 的值与下标，另有 argmax 与贪心 token；
+- 模型（HF 仓库名与 revision）、MLX、mlx-lm、Python 版本、运行设备（`cpu`/`gpu`）和量化配置。
+
+logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-64 的参考文件约 11–12 KB。[实测] 默认微型模型见 [`oracle-models.txt`](../script/mlxexport/oracle-models.txt)：SmolLM2-135M-Instruct-8bit（llama）、Qwen2.5-0.5B-Instruct-4bit（qwen2）、Qwen3-0.6B-4bit（qwen3），权重都在 1 GB 以下。权重先查 HF 缓存，缺失时才下载到 HF 缓存布局；`--dry-run` 只打印计划，不下载。
+
+**Go 端**　[`internal/backend/mlxgraph/oracle`](../internal/backend/mlxgraph/oracle) 定义 `Step` 接口（`Prefill(tokens)` 与 `Step(token)`），读参考文件并逐位置比较，输出每一步的 max |Δlogit|、argmax 是否一致、贪心 token 是否一致；不一致时打印原因并返回失败。`script/mlxexport/runner` 的 `-oracle` 模式把导出的 `.mlxfn` 包装成 `Step`，`-perturb` 把所有位置 offset 加一，模拟 rope 位置或掩码写错，用来证明检查器真的会报错。
+
+**容差**　贪心 token 必须**完全一致**：图只要改了某个排名就是错的，与数值差多小无关。logits 默认允许绝对误差 5e-2（参考文件记录，`-tol` 可覆盖）。理由：float16 logits 最大约 30，一个 ULP 是 2^-6 ≈ 0.0156，不同但正确的内核顺序可能差几个 ULP；5e-2 约为该量级下的三个 ULP，仍远小于错误图的差异（本机扰动实验为 2.2–6.1，且贪心分叉）。导出的 `.mlxfn` 是 mlx-lm 自己追踪的同一张图，测试按**差 0** 断言，比这个容差更严格。
+
+**工作流（新增一个架构）**
+
+1. 在 `oracle-models.txt` 或命令行加入该架构的一个小模型，运行 `script/mlxexport/oracle.sh`（或分步运行 `oracle.py`、`mlxexport.py`）。
+2. 在 Go 里实现该架构的图构建器，接到 `oracle.Step`。
+3. 反复运行 oracle，直到 logits 差 0、贪心 token 全同；报告会指出第一个不一致的位置。
+4. 通过后再把该架构加入运行时的允许列表。
+
+**自测**（[实测]，本机 Linux x86-64，MLX 0.32.5 CPU 轮子，mlx-lm 0.32.2）
+
+- 导出图路径：SmolLM2-135M 8bit 的 16 个位置 max |Δlogit| 为 **0**，16/16 argmax 与贪心 token 相同；`go test -tags mlxspike ./script/mlxexport/runner` 对导出图断言差 0。
+- 扰动路径：同一张图把所有位置 offset 加一（等价于 rope 位置或掩码错误），max |Δlogit| 达到 2.8，15/16 argmax 一致，第 5 步起贪心 token 分叉；harness 以非零退出并列出每一步的差异。
+- 参考文件大小：SmolLM2 11.5 KB；[实测] mlx-lm 生成 16 个位置约 47 s（CPU 参考 BLAS）。
+- Qwen2.5-0.5B 4bit 与 Qwen3-0.6B 4bit 的导出图同样通过差 0 自测；三个模型的扰动运行都被拒绝（max |Δlogit| 分别为 2.22、6.13、2.81，见 `refs/` 与测试日志）。
+
+**局限**　参考只覆盖固定提示的 16 个位置与贪心解码；不做采样、批处理或长上下文。top-64 之外的 logits 不逐值比较，但会按秩比较最大的 64 个值并逐位置比较 argmax，足以发现改变排名的错误。参考文件按模型与 MLX/mlx-lm 版本生成；升级 MLX 后应重新生成，报告会列出参考的 MLX 与 mlx-lm 版本，便于判断结果是否可比。oracle 本身与架构无关（直接跑 mlx-lm），但当前 Go 自测用的导出图仍只覆盖标准 `KVCache`；滑动窗口、SSM 等缓存种类要等导出支持后才能自测，见[图键与共用](#3-图键与共用)。
 
 ## 与图像生成目标的关系
 
