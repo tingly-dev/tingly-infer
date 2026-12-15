@@ -48,7 +48,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 准入 | `admission_parallel`、`_active`、`_queue_capacity`、`_queued`、`_rejected_total`、`_displaced_total`、`_timed_out_total` | Status.Admission |
 | 合批 | `batch_calls_total`、`_combined_total`、`_tokens_total`、`_deferred_total`、`_aborted_total`、`batch_step_tokens` | Status.BatchStats |
 | 前缀与会话 | `prefix_cache_slots`、`_entries`、`_hits_total`、`_reclaims_total`、`_reused_tokens_total`、`_written_tokens_total`、`sessions`、`session_limit` | Status |
-| KV 卸载 | `kv_offloads_total`、`kv_offload_disk_spills_total`、`_restores_total`、`_restore_failures_total`、`_rejected_total`、`_evictions_total`、`_entries`、`_ram_bytes`、`_disk_bytes`、`_ram_budget_bytes`、`_disk_budget_bytes` | Status.KVOffload |
+| KV 卸载 | `kv_offloads_total`、`kv_offload_disk_spills_total`、`_restores_total`、`_restore_failures_total`、`_rejected_total`、`_evictions_total`、`_entries`、`_ram_bytes`、`_disk_bytes`、`_ram_budget_bytes`、`_disk_budget_bytes`、`_pending_writes`、`_writing_bytes`、`_write_failures_total` | Status.KVOffload（进程级 process_host_bytes 只在 Status 中报告，不按模型重复导出） |
 | 放置 | `placement_estimated_bytes{device}`、`placement_measured_bytes{device}`、`placement_device_total_bytes{device}` | 最后一次 GPU 加载 |
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |

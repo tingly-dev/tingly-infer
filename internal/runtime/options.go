@@ -45,11 +45,15 @@ type CPUOptions struct {
 	OffloadMiB     int
 	OffloadDiskMiB int    // optional disk tier, requires OffloadDir
 	OffloadDir     string // absolute directory with mode 0700
-	Queue          int
-	QueueTimeout   time.Duration
-	Context        int
-	Batch          bool
-	BatchTokens    int // llama dynamic batch: tokens per native step, zero selects 256
+	// OffloadHost is the process-level ledger for offloaded KV held in host
+	// RAM, shared by every model given the same pointer. Nil charges a
+	// package-wide unlimited ledger, which still reports the process total.
+	OffloadHost  *memory.HostBudget
+	Queue        int
+	QueueTimeout time.Duration
+	Context      int
+	Batch        bool
+	BatchTokens  int // llama dynamic batch: tokens per native step, zero selects 256
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {

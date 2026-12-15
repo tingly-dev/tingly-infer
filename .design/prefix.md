@@ -96,7 +96,7 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 | --- | --- | --- |
 | 只扩大槽数 | 无新代码 | 受 8192 位置和显存上限约束，空闲槽占设备内存 |
 | 自写 KV 序列化 | 格式可控 | 需按架构处理布局，违背[引擎范围](packages.md) |
-| 引擎序列状态接口加主机/磁盘分层（选用） | llama.cpp 和 GoInfer 均已提供，格式由引擎校验 | 恢复需拷贝，磁盘层同步读写 |
+| 引擎序列状态接口加主机/磁盘分层（选用） | llama.cpp 和 GoInfer 均已提供，格式由引擎校验 | 恢复需拷贝；拷贝与读写在锁外，写盘由后台协程完成 |
 
 **选择**　[cache.Tier](../internal/cache/offload.go) 由每个模型的前缀池和显式会话池共享。只有容量淘汰和压力回收（`dropOldestIdleLocked`）会写入分层。TTL 过期、ForgetPrefixes、Forget 和取消仍直接销毁，并同步删除已卸载副本。条目保留原有空闲期限，卸载不会延长会话寿命。
 
@@ -117,6 +117,13 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 独立服务对应 `-kv-offload-mib`、`-kv-offload-disk-mib` 与 `-kv-offload-dir`。`Status().KVOffload`（JSON `kv_offload`）报告预算、主机与磁盘字节、条目数、offloads、disk_spills、restores、restore_failures、rejected 和 evictions。restores 统计成功恢复，llama.cpp 延迟写入失败时从 restores 移到 restore_failures。
 
-**代价**　淘汰时在池锁内同步拷贝序列状态，磁盘层还在锁内写文件，大 KV 会延长同模型其他请求取槽的等待。主机层占进程 RAM，不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
+- 淘汰不在锁内拷贝。池锁内只把最久空闲条目移出池，并在分层登记一个占位（`snapshotting`）。随后由发起淘汰的请求在两把锁之外调用 Offload 拷出序列状态、计算 SHA-256，再短暂加分层锁填入占位，最后释放旧状态。状态已脱离池且空闲，拷出的 KV 与其 token 一致。压力回收（`ReclaimIdlePrefix`）同样在锁外拷贝，但在返回前释放设备内存，账本重试不受影响。
+- 占位让遗忘和过期在拷贝期间依然生效：Forget、ForgetPrefixes、ForgetIdentity 删除占位后，拷贝完成即丢弃。显式会话在拷贝期间被请求时等待占位完成再恢复；前缀查找跳过占位，直接冷算或使用其他条目。
+- 写盘交给每个模型一个后台写入协程。超出主机预算的最旧条目标为 `writing` 入队，负载留在内存中直到文件写完并关闭，之后才发布路径并释放内存。恢复正在写的条目直接取内存副本，写入协程发现条目已离开分层后删除文件，因此不会读到半个文件。写入失败计入 write_failures 并淘汰该条目。排队写入占用的内存以主机预算为上限（单个负载更大时为一个负载），超出时直接淘汰而非排队（计入 evictions），以一次冷算换取有界内存且淘汰不等待磁盘，所以主机内存峰值约为预算的两倍。池关闭时等待仍在锁外拷贝的被淘汰状态，避免引擎关闭后再访问它。
+- 恢复也分两步：池锁内认领条目（移出分层并保留文件），锁外读盘、校验并写入新状态。失败时重新加锁，若原空闲候选仍空闲且匹配则改用它，否则冷算。
 
-**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。
+**主机内存账本**　分层占用的主机内存（含正在写盘的负载）计入进程级 [memory.HostBudget](../internal/memory/host.go)，与设备显存账本并列。选择进程级共享账本而不是只报告，因为每模型的 `-kv-offload-mib` 相加可能超出机器内存。`-kv-offload-host-limit-mib`（Go API 为 `CPUOptions.OffloadHost`，`infer.NewHostBudget`）设定所有模型合计上限，0 表示只统计。账本已满时，分层先淘汰本模型最旧的内存条目，仍不够则拒绝本次卸载（计入 rejected），不会跨模型淘汰。未提供账本的运行时共用包内一个不限额账本。`kv_offload` 新增 pending_writes、writing_bytes、write_failures、process_host_bytes 与 process_host_limit_bytes。
+
+**代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
+
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。

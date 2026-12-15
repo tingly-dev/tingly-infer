@@ -58,6 +58,7 @@ func run() error {
 	flag.IntVar(&opts.OffloadMiB, "kv-offload-mib", 0, "host RAM per model for evicted session and prefix KV (0 disables)")
 	flag.IntVar(&opts.OffloadDiskMiB, "kv-offload-disk-mib", 0, "optional disk budget per model for offloaded KV, requires -kv-offload-dir")
 	flag.StringVar(&opts.OffloadDir, "kv-offload-dir", "", "absolute private (0700) directory for offloaded KV files")
+	hostLimit := flag.Uint64("kv-offload-host-limit-mib", 0, "process-wide cap on host RAM held by offloaded KV across all models (0 only reports)")
 	suite := flag.String("bench-suite", "", "run trusted JSON workload manifest")
 	host := flag.String("bench-host", "", "hardware and library label used when comparing runs")
 	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
@@ -212,6 +213,8 @@ func run() error {
 	if opts.Backend != "llama" && (opts.GPULayers != 0 || opts.GPUDevice != "") {
 		return errors.New("GPU layer controls require -lib")
 	}
+	// One ledger for every model this process serves.
+	opts.OffloadHost = infer.NewHostBudget(*hostLimit)
 	if *budget != 0 || *contextCost != 0 {
 		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
 			opts.GPULayers = -1

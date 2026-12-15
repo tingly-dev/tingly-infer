@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
 
 // Offloader is implemented by states whose KV can leave the device. The
@@ -37,6 +39,10 @@ type OffloadConfig struct {
 	Dir                  string
 	// Fingerprint binds entries to the model digest and context parameters.
 	Fingerprint string
+	// Host is the process-level ledger shared by every model's tier. Bytes
+	// held in RAM, including payloads still being written to disk, are
+	// charged to it. Nil uses a private, unlimited ledger.
+	Host *memory.HostBudget
 }
 
 // OffloadStats contains no tokens, payloads or keys.
@@ -52,6 +58,15 @@ type OffloadStats struct {
 	RestoreFailures uint64 `json:"restore_failures"`
 	Rejected        uint64 `json:"rejected"`
 	Evictions       uint64 `json:"evictions"`
+	// Disk writes run on a background writer. Their payloads stay in RAM,
+	// counted in host_bytes and writing_bytes, until the file is complete.
+	PendingWrites int    `json:"pending_writes"`
+	WritingBytes  int64  `json:"writing_bytes"`
+	WriteFailures uint64 `json:"write_failures"`
+	// Process-level host RAM held by offloaded KV across all models that
+	// share the ledger, and its limit (omitted when unlimited).
+	ProcessHostBytes int64 `json:"process_host_bytes"`
+	ProcessHostLimit int64 `json:"process_host_limit_bytes,omitempty"`
 }
 
 var errOffloadFile = errors.New("offloaded KV file failed validation")
@@ -60,14 +75,37 @@ const offloadMagic = "TIKV1\x00"
 
 // Tier keeps KV evicted from a model's prefix and session pools in host
 // memory, then optionally on disk, in one LRU bounded by bytes. Lock order:
-// Pool.mu before Tier.mu. The tier never calls back into a pool.
+// Pool.mu before Tier.mu. The tier never calls back into a pool, and neither
+// lock is held while a payload is copied, hashed, written or read.
+//
+// An eviction first reserves a placeholder under the pool lock, so forgetting
+// and expiry see it, then put copies the detached state outside both locks.
+// Disk spills are queued to one background writer; the payload stays in RAM
+// until the file is complete, so a restore never reads a partial file.
 type Tier struct {
-	mu    sync.Mutex
-	cfg   OffloadConfig
-	dir   string
-	lru   *list.List // front is most recently offloaded
-	stats OffloadStats
+	mu     sync.Mutex
+	cond   *sync.Cond // writer work, writer idle, Close
+	cfg    OffloadConfig
+	host   *memory.HostBudget
+	dir    string
+	lru    *list.List // front is most recently offloaded
+	queue  []*offloaded
+	busy   bool // the writer holds an entry outside the lock
+	closed bool
+	done   sync.WaitGroup
+	stats  OffloadStats
+	// beforeWrite is a test hook run by the writer outside the lock.
+	beforeWrite func()
 }
+
+type place uint8
+
+const (
+	snapshotting place = iota // reserved at eviction, payload being copied
+	inHost
+	writing // in RAM and queued for, or being written to, disk
+	onDisk
+)
 
 type offloaded struct {
 	owner, hint [32]byte
@@ -75,8 +113,10 @@ type offloaded struct {
 	ident       [3][32]byte // identity path, for ForgetIdentity
 	bound       bool
 	handle      string // explicit session key, empty for prefix entries
+	at          place
+	ready       chan struct{} // closed once put has finished
 	tokens      []int
-	data        []byte // nil while on disk
+	data        []byte // nil while snapshotting or on disk
 	path        string
 	size        int64
 	sum         [32]byte
@@ -93,7 +133,11 @@ func NewTier(cfg OffloadConfig) (*Tier, error) {
 	if cfg.HostBytes < 0 || cfg.DiskBytes < 0 || cfg.Fingerprint == "" || (cfg.Dir == "") != (cfg.DiskBytes == 0) {
 		return nil, errors.New("KV offload needs a host budget, a fingerprint, and a disk budget with a directory")
 	}
-	t := &Tier{cfg: cfg, lru: list.New()}
+	t := &Tier{cfg: cfg, host: cfg.Host, lru: list.New()}
+	if t.host == nil {
+		t.host = memory.NewHostBudget(0)
+	}
+	t.cond = sync.NewCond(&t.mu)
 	t.stats.HostBudget, t.stats.DiskBudget = cfg.HostBytes, cfg.DiskBytes
 	if cfg.Dir != "" {
 		dir, err := privateDir(cfg.Dir)
@@ -101,6 +145,8 @@ func NewTier(cfg OffloadConfig) (*Tier, error) {
 			return nil, err
 		}
 		t.dir = dir
+		t.done.Add(1)
+		go t.writer()
 	}
 	return t, nil
 }
@@ -127,24 +173,39 @@ func (t *Tier) Stats() *OffloadStats {
 		return nil
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	s := t.stats
 	s.Entries = t.lru.Len()
+	t.mu.Unlock()
+	h := t.host.Status()
+	s.ProcessHostBytes, s.ProcessHostLimit = h.Used, h.Limit
 	return &s
 }
 
-// Close drops every entry and removes the private disk directory.
+// Close drops every entry, waits for the writer and removes the private
+// disk directory. Evictions that finish copying afterwards are discarded.
 func (t *Tier) Close() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.closed = true
 	for t.lru.Len() > 0 {
 		t.removeLocked(t.lru.Back().Value.(*offloaded))
 	}
+	t.cond.Broadcast()
+	t.mu.Unlock()
+	t.done.Wait()
 	if t.dir != "" {
 		os.RemoveAll(t.dir)
+	}
+}
+
+// drain waits until no disk write is queued or running.
+func (t *Tier) drain() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for (len(t.queue) > 0 || t.busy) && !t.closed {
+		t.cond.Wait()
 	}
 }
 
@@ -156,58 +217,118 @@ func (t *Tier) failed() {
 	t.mu.Unlock()
 }
 
-// put stores an evicted state. It never fails the eviction: unsupported
-// states and payloads above every budget are simply dropped. A payload above
-// the host budget goes straight to disk.
-func (t *Tier) put(e *cacheEntry, handle string, expires time.Time) {
-	o, ok := e.session.(Offloader)
+// reserve records an eviction under the pool lock, before its state is
+// copied. It returns nil once the tier is closed.
+func (t *Tier) reserve(e *cacheEntry, handle string, expires time.Time) *offloaded {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return nil
+	}
+	r := &offloaded{owner: e.owner, hint: e.hint, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle,
+		ready: make(chan struct{}), fingerprint: t.cfg.Fingerprint, expires: expires}
+	r.elem = t.lru.PushFront(r)
+	return r
+}
+
+// put copies a detached idle state into its placeholder. It runs without
+// the pool lock and never fails the eviction: unsupported states, payloads
+// above every budget and placeholders forgotten meanwhile are dropped. A
+// payload above the host budget goes straight to disk.
+func (t *Tier) put(r *offloaded, s State) {
+	defer close(r.ready)
+	t.mu.Lock()
+	live := r.elem != nil
+	t.mu.Unlock()
+	if !live {
+		return
+	}
+	o, ok := s.(Offloader)
 	var tokens []int
 	var data []byte
 	var err error
 	if ok {
 		tokens, data, err = o.Offload(t.cfg.Fingerprint)
 	}
+	size := int64(len(data))
+	reject := !ok || err != nil || len(tokens) == 0 || size > max(t.cfg.HostBytes, t.cfg.DiskBytes) || !time.Now().Before(r.expires)
+	var sum [32]byte
+	if !reject {
+		sum = sha256.Sum256(data)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !ok || err != nil || len(tokens) == 0 || int64(len(data)) > max(t.cfg.HostBytes, t.cfg.DiskBytes) || !time.Now().Before(expires) {
+	if r.elem == nil {
+		return // forgotten, expired or closed while copying
+	}
+	if reject || !t.chargeLocked(r, size) {
 		t.stats.Rejected++
+		t.removeLocked(r)
 		return
 	}
 	// A prefix entry whose tokens this one extends is redundant.
-	if handle == "" {
+	if r.handle == "" {
 		for el := t.lru.Front(); el != nil; {
 			next := el.Next()
-			if r := el.Value.(*offloaded); r.handle == "" && r.owner == e.owner && len(r.tokens) <= len(tokens) && slices.Equal(r.tokens, tokens[:len(r.tokens)]) {
-				t.removeLocked(r)
+			if o := el.Value.(*offloaded); o != r && o.at != snapshotting && o.handle == "" && o.owner == r.owner && len(o.tokens) <= len(tokens) && slices.Equal(o.tokens, tokens[:len(o.tokens)]) {
+				t.removeLocked(o)
 			}
 			el = next
 		}
 	}
-	r := &offloaded{owner: e.owner, hint: e.hint, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle, tokens: tokens, data: data, size: int64(len(data)),
-		sum: sha256.Sum256(data), fingerprint: t.cfg.Fingerprint, expires: expires}
-	r.elem = t.lru.PushFront(r)
+	r.tokens, r.data, r.size, r.sum, r.at = tokens, data, size, sum, inHost
+	t.lru.MoveToFront(r.elem)
 	t.stats.Offloads++
-	t.stats.HostBytes += r.size
+	t.stats.HostBytes += size
 	t.balanceLocked()
 }
 
-// balanceLocked spills the oldest host entries to disk, then evicts the
-// oldest entries until both budgets hold.
+// chargeLocked reserves size bytes in the process ledger, evicting this
+// tier's oldest RAM entries if the shared limit is reached.
+func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
+	for !t.host.TryReserve(size) {
+		var victim *offloaded
+		for el := t.lru.Back(); el != nil && victim == nil; el = el.Prev() {
+			if r := el.Value.(*offloaded); r != self && r.at == inHost {
+				victim = r
+			}
+		}
+		if victim == nil {
+			return false
+		}
+		t.stats.Evictions++
+		t.removeLocked(victim)
+	}
+	return true
+}
+
+// balanceLocked queues the oldest RAM entries for disk, then evicts the
+// oldest entries until both budgets hold. RAM still held by queued writes
+// is bounded by the host budget, or by one payload when that is larger: an
+// entry that does not fit behind the writes in flight is evicted (counted
+// in evictions) rather than queued, trading a cold prefill for bounded RAM
+// and an eviction that never waits for the disk.
 func (t *Tier) balanceLocked() {
-	for el := t.lru.Back(); el != nil && t.stats.HostBytes > t.cfg.HostBytes; {
+	for el := t.lru.Back(); el != nil && t.stats.HostBytes-t.stats.WritingBytes > t.cfg.HostBytes; {
 		prev := el.Prev()
-		r := el.Value.(*offloaded)
-		if r.data != nil {
-			if t.dir == "" || r.size > t.cfg.DiskBytes || t.spillLocked(r) != nil {
+		if r := el.Value.(*offloaded); r.at == inHost {
+			if t.dir == "" || t.closed || r.size > t.cfg.DiskBytes || t.stats.WritingBytes > 0 && t.stats.WritingBytes+r.size > t.cfg.HostBytes {
 				t.stats.Evictions++
 				t.removeLocked(r)
+			} else {
+				r.at = writing
+				t.stats.WritingBytes += r.size
+				t.stats.DiskBytes += r.size
+				t.stats.PendingWrites++
+				t.queue = append(t.queue, r)
+				t.cond.Broadcast()
 			}
 		}
 		el = prev
 	}
 	for el := t.lru.Back(); el != nil && t.stats.DiskBytes > t.cfg.DiskBytes; {
 		prev := el.Prev()
-		if r := el.Value.(*offloaded); r.data == nil {
+		if r := el.Value.(*offloaded); r.at == writing || r.at == onDisk {
 			t.stats.Evictions++
 			t.removeLocked(r)
 		}
@@ -215,30 +336,76 @@ func (t *Tier) balanceLocked() {
 	}
 }
 
-func (t *Tier) spillLocked(r *offloaded) error {
+// writer moves queued payloads to disk. An entry that left the tier while
+// its file was written (restored, forgotten, expired, evicted or closed)
+// has the file deleted instead of published.
+func (t *Tier) writer() {
+	defer t.done.Done()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for {
+		for len(t.queue) == 0 && !t.closed {
+			t.cond.Wait()
+		}
+		if len(t.queue) == 0 {
+			return
+		}
+		r := t.queue[0]
+		t.queue[0], t.queue = nil, t.queue[1:]
+		if r.elem == nil || r.at != writing {
+			t.cond.Broadcast()
+			continue
+		}
+		data, head := r.data, header(r)
+		t.busy = true
+		t.mu.Unlock()
+		path, err := t.write(head, data)
+		t.mu.Lock()
+		t.busy = false
+		switch {
+		case r.elem == nil || r.at != writing:
+			if err == nil {
+				os.Remove(path)
+			}
+		case err != nil:
+			t.stats.WriteFailures++
+			t.stats.Evictions++
+			t.removeLocked(r)
+		default:
+			r.at, r.path, r.data = onDisk, path, nil
+			t.stats.HostBytes -= r.size
+			t.stats.WritingBytes -= r.size
+			t.stats.PendingWrites--
+			t.host.Release(r.size)
+			t.stats.Spills++
+		}
+		t.cond.Broadcast()
+	}
+}
+
+func (t *Tier) write(head, data []byte) (string, error) {
+	if t.beforeWrite != nil {
+		t.beforeWrite()
+	}
 	f, err := os.CreateTemp(t.dir, "seq-*.kv")
 	if err != nil {
-		return err
+		return "", err
 	}
 	_, err = io.WriteString(f, offloadMagic)
 	if err == nil {
-		_, err = f.Write(header(r))
+		_, err = f.Write(head)
 	}
 	if err == nil {
-		_, err = f.Write(r.data)
+		_, err = f.Write(data)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		os.Remove(f.Name())
-		return err
+		return "", err
 	}
-	r.path, r.data = f.Name(), nil
-	t.stats.HostBytes -= r.size
-	t.stats.DiskBytes += r.size
-	t.stats.Spills++
-	return nil
+	return f.Name(), nil
 }
 
 // header binds a file to the model, context parameters and the payload.
@@ -253,17 +420,28 @@ func (t *Tier) removeLocked(r *offloaded) {
 	}
 	t.lru.Remove(r.elem)
 	r.elem = nil
-	if r.data != nil {
+	switch r.at {
+	case inHost:
 		t.stats.HostBytes -= r.size
-	} else {
+		t.host.Release(r.size)
+	case writing:
+		t.stats.HostBytes -= r.size
+		t.stats.WritingBytes -= r.size
 		t.stats.DiskBytes -= r.size
-		os.Remove(r.path)
+		t.stats.PendingWrites--
+		t.host.Release(r.size)
+	case onDisk:
+		t.stats.DiskBytes -= r.size
+		if r.path != "" {
+			os.Remove(r.path)
+		}
 	}
-	r.data, r.tokens = nil, nil
+	r.data, r.tokens, r.path = nil, nil, ""
 }
 
 // bestPrefix finds the offloaded prefix entry of owner whose reusable
-// length is at least minTokens and longer than beat.
+// length is at least minTokens and longer than beat. Entries still being
+// copied are skipped, so such a request recomputes.
 func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) *offloaded {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -278,7 +456,7 @@ func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) 
 			t.removeLocked(r)
 			continue
 		}
-		if r.handle != "" || r.owner != owner {
+		if r.at == snapshotting || r.handle != "" || r.owner != owner {
 			continue
 		}
 		n := ReusablePrefix(r.tokens, ids)
@@ -290,9 +468,9 @@ func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) 
 	return best
 }
 
-// session finds an offloaded explicit session. expired reports a handle
-// that was held but outlived its idle lifetime.
-func (t *Tier) session(key string, owner [32]byte) (r *offloaded, expired bool) {
+// session finds an offloaded explicit session. While its state is still
+// being copied it returns a channel to wait on before looking again.
+func (t *Tier) session(key string, owner [32]byte) (*offloaded, <-chan struct{}) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for el := t.lru.Front(); el != nil; el = el.Next() {
@@ -302,58 +480,77 @@ func (t *Tier) session(key string, owner [32]byte) (r *offloaded, expired bool) 
 		}
 		if !time.Now().Before(r.expires) {
 			t.removeLocked(r)
-			return nil, true
+			return nil, nil
 		}
-		return r, false
+		if r.at == snapshotting {
+			return nil, r.ready
+		}
+		return r, nil
 	}
-	return nil, false
+	return nil, nil
 }
 
-// restore moves an entry back into a fresh state. The entry leaves the tier
-// whatever the outcome; on error the state stays empty and runs cold.
-func (t *Tier) restore(r *offloaded, s State) error {
+// claimed is an entry taken out of the tier for restore.
+type claimed struct {
+	tokens      []int
+	data        []byte
+	path        string
+	size        int64
+	sum         [32]byte
+	fingerprint string
+}
+
+// claim removes an entry for restore. It is cheap enough for the pool lock;
+// the payload is read and validated later by load. An entry still being
+// written is claimed from RAM and the writer deletes its file.
+func (t *Tier) claim(r *offloaded) *claimed {
 	t.mu.Lock()
-	if r.elem == nil {
+	defer t.mu.Unlock()
+	if r.elem == nil || r.at == snapshotting {
 		// Evicted while the pool made room for it.
-		t.mu.Unlock()
+		return nil
+	}
+	c := &claimed{tokens: r.tokens, data: r.data, size: r.size, sum: r.sum, fingerprint: r.fingerprint}
+	if r.at == onDisk {
+		c.path, r.path = r.path, "" // keep the file until it is read
+	}
+	t.removeLocked(r)
+	return c
+}
+
+// load restores a claimed entry into a fresh state outside every lock. On
+// error the state stays empty and runs cold.
+func (t *Tier) load(c *claimed, s State) error {
+	if c == nil {
 		return errors.New("offloaded KV evicted")
 	}
-	tokens, data, path, size := r.tokens, r.data, r.path, r.size
-	sum, fingerprint := r.sum, r.fingerprint
-	r.path = "" // keep the file until it is read
-	if data != nil {
-		t.stats.HostBytes -= size
-	} else {
-		t.stats.DiskBytes -= size
+	if c.path != "" {
+		defer os.Remove(c.path)
 	}
-	t.lru.Remove(r.elem)
-	r.elem, r.data, r.tokens = nil, nil, nil
-	t.mu.Unlock()
-
 	err := func() error {
-		if fingerprint != t.cfg.Fingerprint {
+		if c.fingerprint != t.cfg.Fingerprint {
 			return errors.New("offloaded KV belongs to another model or context")
 		}
+		data := c.data
 		if data == nil {
-			raw, err := os.ReadFile(path)
-			os.Remove(path)
+			raw, err := os.ReadFile(c.path)
 			if err != nil {
 				return err
 			}
-			want := append([]byte(offloadMagic), header(&offloaded{fingerprint: fingerprint, sum: sum})...)
+			want := append([]byte(offloadMagic), header(&offloaded{fingerprint: c.fingerprint, sum: c.sum})...)
 			if !bytes.HasPrefix(raw, want) {
 				return errOffloadFile
 			}
 			data = raw[len(want):]
 		}
-		if int64(len(data)) != size || sha256.Sum256(data) != sum {
+		if int64(len(data)) != c.size || sha256.Sum256(data) != c.sum {
 			return errOffloadFile
 		}
 		o, ok := s.(Offloader)
 		if !ok {
 			return errors.New("state cannot restore KV")
 		}
-		return o.Restore(fingerprint, tokens, data, t.failed)
+		return o.Restore(c.fingerprint, c.tokens, data, t.failed)
 	}()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -370,7 +567,8 @@ func (t *Tier) forget(owner [32]byte, key string) bool {
 	return t.forgetIf(func(r *offloaded) bool { return r.handle == key && r.owner == owner })
 }
 
-// forgetIf drops every entry selected by match and reports whether any was.
+// forgetIf drops every entry selected by match, including placeholders and
+// entries being written, and reports whether any was.
 func (t *Tier) forgetIf(match func(*offloaded) bool) bool {
 	if t == nil {
 		return false

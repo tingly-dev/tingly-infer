@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -123,9 +124,13 @@ func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// processHost counts offloaded KV RAM of models opened without their own
+// OffloadHost ledger.
+var processHost = memory.NewHostBudget(0)
+
 func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: int64(o.OffloadMiB) << 20, DiskBytes: int64(o.OffloadDiskMiB) << 20,
-		Dir: o.OffloadDir, Fingerprint: fingerprint(engine, o)})
+		Dir: o.OffloadDir, Fingerprint: fingerprint(engine, o), Host: cmp.Or(o.OffloadHost, processHost)})
 	if err != nil {
 		return nil, err
 	}

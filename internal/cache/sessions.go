@@ -25,6 +25,7 @@ type Pool struct {
 	entries                          map[string]*cacheEntry
 	create                           func() State
 	tier                             *Tier
+	retiring                         sync.WaitGroup // victims copied outside mu
 }
 
 type State interface {
@@ -71,14 +72,30 @@ func (p *Pool) Stats() (limit, entries int, ttl time.Duration) {
 // Take leases a handle owned by auth and id. A handle created under another
 // credential or identity is reported as stale, never as busy.
 func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	owner := bind("explicit", auth, id)
-	if key != "new" {
+	for {
+		p.mu.Lock()
+		if key == "new" {
+			k, e, v, err := p.createLocked(owner, id)
+			p.mu.Unlock()
+			p.retire(v)
+			if err != nil {
+				return "", nil, err
+			}
+			return k, e.session, nil
+		}
 		e := p.entries[key]
 		if e == nil && p.tier != nil {
-			return p.restoreSessionLocked(key, owner, id)
+			r, wait := p.tier.session(key, owner)
+			if wait != nil {
+				// The session is being copied out after an eviction.
+				p.mu.Unlock()
+				<-wait
+				continue
+			}
+			return p.restoreSession(r, key, owner, id)
 		}
+		defer p.mu.Unlock()
 		if e == nil || e.owner != owner {
 			return "", nil, ErrStale
 		}
@@ -93,45 +110,62 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 		e.busy = true
 		return key, e.session, nil
 	}
-	k, e, err := p.createLocked(owner, id)
-	if err != nil {
-		return "", nil, err
-	}
-	return k, e.session, nil
 }
 
-func (p *Pool) createLocked(owner [32]byte, id Identity) (string, *cacheEntry, error) {
+func (p *Pool) createLocked(owner [32]byte, id Identity) (string, *cacheEntry, *victim, error) {
 	return p.createKeyLocked(rand.Text(), owner, id)
 }
 
-func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity) (string, *cacheEntry, error) {
+// createKeyLocked may evict the oldest idle entry to make room. The caller
+// must pass the returned victim to retire after releasing the lock.
+func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity) (string, *cacheEntry, *victim, error) {
+	var v *victim
 	if len(p.entries) >= p.limit {
-		if !p.dropOldestIdleLocked() {
-			return "", nil, scheduler.ErrBusy
+		if v = p.evictLocked(); v == nil {
+			return "", nil, nil, scheduler.ErrBusy
 		}
 	}
 	e := &cacheEntry{owner: owner, ident: id.path(), bound: !id.IsZero(), session: p.create(), busy: true}
 	p.entries[key] = e
-	return key, e, nil
+	return key, e, v, nil
 }
 
-// restoreSessionLocked brings an offloaded explicit session back under its
-// original handle. A payload that fails validation leaves an empty state,
+// restoreSession brings an offloaded explicit session back under its
+// original handle. It is called with p.mu held and releases it before the
+// payload is read. A payload that fails validation leaves an empty state,
 // so the next turn prefills the full history cold.
-func (p *Pool) restoreSessionLocked(key string, owner [32]byte, id Identity) (string, State, error) {
-	r, _ := p.tier.session(key, owner)
+func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Identity) (string, State, error) {
 	if r == nil {
+		p.mu.Unlock()
 		return "", nil, ErrStale
 	}
-	k, e, err := p.createKeyLocked(key, owner, id)
+	k, e, v, err := p.createKeyLocked(key, owner, id)
 	if err != nil {
+		p.mu.Unlock()
 		return "", nil, err
 	}
-	if err := p.tier.restore(r, e.session); err != nil {
+	c := p.tier.claim(r)
+	if c == nil {
+		// Evicted from the tier since the lookup: the handle is gone.
+		p.drop(k)
+		p.mu.Unlock()
+		p.retire(v)
+		return "", nil, ErrStale
+	}
+	s := e.session
+	p.mu.Unlock()
+	p.retire(v)
+	if err := p.tier.load(c, s); err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.entries[k] != e {
+			return "", nil, ErrStale // the pool closed meanwhile
+		}
 		e.session.Dispose()
 		e.session = p.create()
+		s = e.session
 	}
-	return k, e.session, nil
+	return k, s, nil
 }
 
 // Finish returns newly retained prompt positions and releases the exclusive lease.
@@ -177,12 +211,15 @@ func (p *Pool) drop(key string) {
 	delete(p.entries, key)
 }
 
+// Close disposes every entry and waits for evicted states still being
+// copied, so none outlives the pool.
 func (p *Pool) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for key := range p.entries {
 		p.drop(key)
 	}
+	p.mu.Unlock()
+	p.retiring.Wait()
 }
 
 func (p *Pool) idleTTL() time.Duration {
@@ -214,7 +251,17 @@ func (p *Pool) Forget(owner, key string, id Identity) error {
 	return nil
 }
 
-func (p *Pool) dropOldestIdleLocked() bool {
+// victim is an idle entry detached from the pool under its lock. Its state
+// is copied to the tier and disposed by retire, outside the lock.
+type victim struct {
+	e *cacheEntry
+	r *offloaded // tier placeholder, nil without a tier
+}
+
+// evictLocked detaches the oldest idle entry. Copying its KV happens later in
+// retire, so other requests are not blocked on the pool lock meanwhile; a
+// placeholder in the tier keeps it visible to forgetting and expiry.
+func (p *Pool) evictLocked() *victim {
 	var oldest string
 	for k, e := range p.entries {
 		if !e.busy && (oldest == "" || e.idleSince.Before(p.entries[oldest].idleSince)) {
@@ -222,18 +269,40 @@ func (p *Pool) dropOldestIdleLocked() bool {
 		}
 	}
 	if oldest == "" {
-		return false
+		return nil
 	}
+	e := p.entries[oldest]
+	if e.timer != nil {
+		e.timer.Stop()
+	}
+	delete(p.entries, oldest)
+	p.retiring.Add(1)
+	v := &victim{e: e}
 	if p.tier != nil {
-		e := p.entries[oldest]
 		handle := oldest
 		if p.minTokens > 0 {
 			handle = "" // automatic prefixes never publish a handle
 		}
-		p.tier.put(e, handle, e.idleSince.Add(p.idleTTL()))
+		v.r = p.tier.reserve(e, handle, e.idleSince.Add(p.idleTTL()))
 	}
-	p.drop(oldest)
-	return true
+	return v
+}
+
+// retire copies a victim into the tier and frees its state. It must run
+// without p.mu, before the caller's new lease decodes: the replacement
+// state was created first, but backends allocate KV lazily at decode, so
+// the victim's memory is free by then.
+func (p *Pool) retire(v *victim) {
+	if v == nil {
+		return
+	}
+	defer p.retiring.Done()
+	if v.r != nil {
+		p.tier.put(v.r, v.e.session)
+	}
+	if v.e.session != nil {
+		v.e.session.Dispose()
+	}
 }
 
 // ForgetIdentity evicts every entry bound to the selected tenant, user or
