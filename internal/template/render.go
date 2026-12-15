@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/nikolalohinski/gonja/v2"
 	"github.com/nikolalohinski/gonja/v2/config"
 	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/nikolalohinski/gonja/v2/loaders"
@@ -42,23 +42,33 @@ func compile(src, bos, eos string) (p *Program, err error) {
 	if len(src) > 1<<20 || !strings.Contains(src, "messages") {
 		return nil, errors.New("expected Jinja chat template referencing messages (max 1 MiB)")
 	}
+	// gonja's lexer can loop forever on invalid UTF-8 inside a tag.
+	if !utf8.ValidString(src) {
+		return nil, errors.New("chat template is not valid UTF-8")
+	}
 	loader, err := loaders.NewMemoryLoader(map[string]string{"/chat": src})
 	if err != nil {
 		return nil, err
 	}
 	cfg := config.New()
 	cfg.TrimBlocks, cfg.LeftStripBlocks, cfg.StrictUndefined = true, true, true
-	// No imports, includes, inheritance or recursive macros. Keep gonja's
-	// process-wide defaults unchanged for applications embedding Infer.
-	env := *gonja.DefaultEnvironment
+	if err := amplifies(src, cfg); err != nil {
+		return nil, err
+	}
+	// No imports, includes, inheritance or recursive macros, and no builtin
+	// that grows a value by a template-chosen factor (see sandbox).
+	env := sandbox()
 	tags := map[string]parser.ControlStructureParser{}
 	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue"} {
 		if fn, ok := env.ControlStructures.Get(name); ok {
+			if name == "set" {
+				fn = boundSet(fn)
+			}
 			tags[name] = fn
 		}
 	}
 	env.ControlStructures = exec.NewControlStructureSet(tags)
-	tmpl, err := exec.NewTemplate("/chat", cfg, loader, &env)
+	tmpl, err := exec.NewTemplate("/chat", cfg, loader, env)
 	if err != nil {
 		return nil, fmt.Errorf("compile chat template: %w", err)
 	}
@@ -67,7 +77,8 @@ func compile(src, bos, eos string) (p *Program, err error) {
 		for i, m := range messages {
 			values[i] = map[string]string{"role": m.Role, "content": m.Content}
 		}
-		data := exec.NewContext(map[string]any{"messages": values, "add_generation_prompt": true, "bos_token": bos, "eos_token": eos, "tools": nil, "enable_thinking": false})
+		budget := maxRange
+		data := exec.NewContext(map[string]any{"range": boundedRange(&budget), "messages": values, "add_generation_prompt": true, "bos_token": bos, "eos_token": eos, "tools": nil, "enable_thinking": false})
 		var b bounded
 		if err := tmpl.Execute(&b, data); err != nil {
 			return "", errors.New("Jinja chat template execution failed")

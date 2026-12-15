@@ -97,7 +97,7 @@ stateDiagram-v2
 
 [解析器](../cmd/tingly-infer/config.go)只接受单个文档，校验版本、类型、字段、时间与设备列表。全局字段按现有 flag 解析，指针区分省略和显式零值。显式 CLI 参数覆盖全局配置，模型的 placement 再覆盖全局设备默认值。YAML 和旧 JSON 清单都经 [resolveModels](../cmd/tingly-infer/manager.go) 转换成 ModelConfig，复用同一 Manager、后端校验和共享显存账本。解析依赖只引入独立服务，Go 调用方仍直接传入类型化配置。
 
-代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples，[副本示例](../config/replicas.yaml)也经过 resolveModels 校验。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。
+配置文件最多读取 1 MiB，超出时启动和热重载都会拒绝。代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples，[副本示例](../config/replicas.yaml)也经过 resolveModels 校验。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。
 
 ### 热重载
 

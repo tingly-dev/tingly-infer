@@ -43,6 +43,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 旧补全与嵌入接口 | /v1/completions、/v1/embeddings | 已提议 | — | 补全需绕过模板的原始提示路径；嵌入需 llama.cpp embeddings 上下文 | 嵌入需新的引擎路径 |
 | 默认输出长度 | 省略 max_tokens 时按剩余窗口取值，受 -default-max-tokens（默认 4096）与 -max-output-tokens 约束，原生 Go 调用语义不变 | 已完成 | [#15](https://github.com/tingly-dev/tingly-infer/pull/15) | 假后端覆盖短提示、接近满窗、显式值、超策略上限与流式 length，见[默认输出长度](generation.md#默认输出长度) | 无 |
 | 跨特性压力与混沌测试 | 并发客户端混合优先级、身份、会话、前缀、取消与 deadline，同时热重载、强制卸载、抓取指标；HTTP 负载生成器 loadgen | 已完成 | [#14](https://github.com/tingly-dev/tingly-infer/pull/14) | 设置 TINGLY_STRESS 后在 -race 下连续 10 次通过，覆盖隔离、会话、取消、泄漏、账本与 /metrics 不变量，见[跨特性压力与混沌测试](benchmarks.md#跨特性压力与混沌测试) | 无；竞态检测需 CGO_ENABLED=1 |
+| 不可信输入模糊测试 | GGUF 头、Jinja 模板与消息内容、工具调用增量解析、HTTP 请求与身份头、YAML 服务配置、落盘 KV 文件 | 已完成 | [#17](https://github.com/tingly-dev/tingly-infer/pull/17) | 9 个 `FuzzXxx` 目标各自带种子语料，本地各跑 2–3 分钟；修复模板 OOM 与词法死循环、KV 文件与配置读取上限，见[输入解析模糊测试](fuzzing.md) | 无 |
 | MLX 后端 | — | 不做 | — | — | 需要逐架构的 Go 模型代码和第二种权重格式 |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |

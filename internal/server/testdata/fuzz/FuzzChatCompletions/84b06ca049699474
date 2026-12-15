@@ -1,0 +1,6 @@
+go test fuzz v1
+[]byte("{\"messAges\":[{\"\U0010c346\":\"\"}]}")
+string("0")
+string("")
+string("")
+bool(true)

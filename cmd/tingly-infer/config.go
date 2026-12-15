@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -164,13 +165,23 @@ func (e modelEntry) registration() (registration, error) {
 	return r, nil
 }
 
+const maxConfigBytes = 1 << 20
+
 func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	dec := yaml.NewDecoder(f)
+	// A service file is small; bound what a reload reads and decodes.
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxConfigBytes {
+		return nil, fmt.Errorf("config exceeds %d bytes", maxConfigBytes)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var c configFile
 	if err := dec.Decode(&c); err != nil {

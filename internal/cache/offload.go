@@ -533,11 +533,11 @@ func (t *Tier) load(c *claimed, s State) error {
 		}
 		data := c.data
 		if data == nil {
-			raw, err := os.ReadFile(c.path)
+			want := append([]byte(offloadMagic), header(&offloaded{fingerprint: c.fingerprint, sum: c.sum})...)
+			raw, err := readBounded(c.path, int64(len(want))+c.size)
 			if err != nil {
 				return err
 			}
-			want := append([]byte(offloadMagic), header(&offloaded{fingerprint: c.fingerprint, sum: c.sum})...)
 			if !bytes.HasPrefix(raw, want) {
 				return errOffloadFile
 			}
@@ -560,6 +560,25 @@ func (t *Tier) load(c *claimed, s State) error {
 	}
 	t.stats.Restores++
 	return nil
+}
+
+// readBounded reads a spilled file that must be exactly size bytes. A file
+// grown or replaced behind the tier's back is rejected without reading more
+// than one byte past the expected size.
+func readBounded(path string, size int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) != size {
+		return nil, errOffloadFile
+	}
+	return raw, nil
 }
 
 // forget drops the offloaded explicit session key of owner.
