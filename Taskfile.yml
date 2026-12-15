@@ -93,16 +93,15 @@ tasks:
       - '"{{.BIN}}" -bench-suite "$INFER_SUITE" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
 
   bench:mlx:
-    desc: Measure an MLX repo (HF cache first) or model directory with the Go graph
+    desc: Measure an MLX repo (cache first, downloads if missing) or model directory with the Go graph
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
       PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
-      CACHE: '{{.HF_HUB_CACHE | default (printf "%s/.cache/huggingface/hub" (env "HOME"))}}'
-      # MLX_LIB wins; otherwise ask the installer where the pinned runtime is.
-      # The Go test runs with its package as the working directory, so the
-      # path must be absolute.
+      # MLX_LIB (in the environment) wins; otherwise ask the installer where
+      # the pinned runtime is. The Go test runs with its package as the
+      # working directory, so the path must be absolute.
       MLX_RUNTIME:
-        sh: 'printf "%s" "${MLX_LIB:-$(CGO_ENABLED=0 go run ./script/mlx -lib)}"'
+        sh: 'if [ -n "${MLX_LIB:-}" ]; then printf "%s" "$MLX_LIB"; else CGO_ENABLED=0 go run ./script/mlx -lib || true; fi'
     preconditions:
       - sh: 'test -n "{{.MLX_MODEL}}"'
         msg: 'Set MLX_MODEL to an HF repo id (e.g. mlx-community/Qwen2.5-0.5B-Instruct-4bit) or a model directory'
@@ -110,9 +109,11 @@ tasks:
         msg: 'MLX libraries are not installed; run `task mlx:fetch` on macOS arm64 or set MLX_LIB to libmlxc.dylib/libmlxc.so (a file or its directory)'
     env:
       MLX_LIB: '{{.MLX_RUNTIME}}'
-      MLX_GO_MODELS: '{{.CACHE}}'
+      # Empty means hfcache's default roots (HF_HUB_CACHE, HF_HOME/hub, home).
+      MLX_GO_MODELS: '{{.HF_HUB_CACHE}}'
       MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
       MLX_PERF_OUT: '{{.PERF_OUT}}'
+      MLX_PERF_OFFLINE: '{{.OFFLINE}}'
       MLX_PERF_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       MLX_PERF_STEPS: '{{.STEPS | default "16"}}'
     cmds:
@@ -123,7 +124,7 @@ tasks:
           echo "bench:mlx: directory $MODEL_DIR"
           MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         else
-          echo "bench:mlx: {{.MLX_MODEL}} from HF cache {{.CACHE}} (no download)"
+          echo "bench:mlx: {{.MLX_MODEL}} (local cache first, HF_HUB_CACHE when set; downloads if missing)"
           MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         fi
 
