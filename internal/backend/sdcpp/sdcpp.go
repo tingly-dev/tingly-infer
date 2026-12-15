@@ -13,7 +13,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 )
+
+// cancelRepeat is how often a cancellation is re-issued while the native
+// call has not returned.
+const cancelRepeat = 100 * time.Millisecond
 
 // Library is one loaded stable-diffusion.cpp shared library.
 type Library struct {
@@ -36,6 +41,12 @@ func LibraryFile() string {
 // The directory must be trusted: the library and its bundled ggml backends
 // run with the privileges of the process.
 func Load(path string) (*Library, error) {
+	// LoadLibraryEx with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR needs an absolute
+	// path, and the backend directory is derived from it.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("sdcpp: %w", err)
+	}
 	if fi, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("sdcpp: %w", err)
 	} else if fi.IsDir() {
@@ -118,6 +129,7 @@ func (o ContextOptions) options() []Option {
 
 // Request is one txt2img call. Zero values keep library or model defaults:
 // 512x512, 20 steps, model-selected sampler and scheduler, CFG 7, one image.
+// CFG 1 disables guidance; a key that needs an explicit zero goes in Extra.
 type Request struct {
 	Prompt, NegativePrompt string
 	Width, Height, Steps   int
@@ -332,17 +344,29 @@ func (c *Context) Generate(ctx context.Context, r Request, onStep func(Progress)
 		return Result{}, err
 	}
 
-	// The watcher may cancel only while the native call runs; stop and wait
-	// for it before clearing a cancellation that arrived late.
+	// Once ctx is done the watcher re-issues the cancel until the native
+	// call returns, so a cancel that lands before the call starts (and
+	// that upstream might clear on start) is not lost. It is stopped and
+	// awaited before a late cancellation is cleared with RESET.
 	stop := make(chan struct{})
 	cancelled := make(chan bool, 1)
 	go func() {
 		select {
 		case <-ctx.Done():
-			a.cancel(ptr, cancelAll)
-			cancelled <- true
 		case <-stop:
 			cancelled <- false
+			return
+		}
+		tick := time.NewTicker(cancelRepeat)
+		defer tick.Stop()
+		for {
+			a.cancel(ptr, cancelAll)
+			select {
+			case <-tick.C:
+			case <-stop:
+				cancelled <- true
+				return
+			}
 		}
 	}()
 	var res uintptr

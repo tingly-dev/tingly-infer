@@ -131,9 +131,10 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 ### 绑定细节
 
 - 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器必须保留归档中的符号链接，或者只按 SONAME 文件加载。
+- Load 先把路径转为绝对路径，Windows 的 `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` 要求如此。后端目录只在注册成功后才记为已完成，失败时下次 Load 重试。
 - 字符串参数由 purego 复制为临时 C 字符串。上游的 setter 会复制字符串，所以不需要固定 Go 内存。
 - 结果像素在 `sd_result_free` 之前复制到 Go 内存，并校验张量类型、秩和字节数。
-- `Context.Generate` 在原生调用期间持有执行锁，并发调用返回 ErrBusy，排队交给准入层。取消时由 watcher goroutine 调用 `SD_CANCEL_ALL`，原生调用返回后先等 watcher 退出，再用 `SD_CANCEL_RESET` 清除迟到的取消，避免它误伤下一次生成。
+- `Context.Generate` 在原生调用期间持有执行锁，并发调用返回 ErrBusy，排队交给准入层。取消时由 watcher goroutine 调用 `SD_CANCEL_ALL`，并且每 100 毫秒重发一次，直到原生调用返回。这样即使取消落在调用开始之前，而上游在开始时清除了标志，取消也不会丢失。原生调用返回后先等 watcher 退出，再用 `SD_CANCEL_RESET` 清除迟到的取消，避免它误伤下一次生成。
 - 未指定种子时，由 Go 端生成随机种子并通过 Result.Seed 返回，保证可以复现。
 
 ### 进程内共存

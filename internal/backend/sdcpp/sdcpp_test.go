@@ -102,7 +102,10 @@ func (f *fakeAPI) cancel(_ uintptr, mode int32) {
 	f.cancels = append(f.cancels, mode)
 	f.mu.Unlock()
 	if mode == cancelAll {
-		f.cancelCh <- struct{}{}
+		select {
+		case f.cancelCh <- struct{}{}:
+		default:
+		}
 	}
 }
 func (f *fakeAPI) resultImages(r uintptr) []rawImage { return f.results[r] }
@@ -245,7 +248,8 @@ func TestGenerateCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("generate did not return after cancel")
 	}
-	if len(f.cancels) != 2 || f.cancels[0] != cancelAll || f.cancels[1] != cancelReset {
+	n := len(f.cancels)
+	if n < 2 || f.cancels[0] != cancelAll || f.cancels[n-1] != cancelReset {
 		t.Fatalf("cancel calls %v", f.cancels)
 	}
 	// The context is reusable after a cancellation.
@@ -255,10 +259,42 @@ func TestGenerateCancel(t *testing.T) {
 	if _, err := c.Generate(context.Background(), Request{Prompt: "z"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.cancels) != 2 {
+	if len(f.cancels) != n {
 		t.Fatalf("uncancelled call touched cancel: %v", f.cancels)
 	}
 }
+
+// TestCancelBeforeStart covers a cancel issued before the native call starts
+// that upstream clears on start: the repeated cancel still stops it.
+func TestCancelBeforeStart(t *testing.T) {
+	f := newFake()
+	f.generate = func(f *fakeAPI, _ uintptr, _ map[string]any) (Status, []rawImage) {
+		// Wait for the first cancel, then drop it, as a flag reset on
+		// start would. Only a repeated cancel can stop this call.
+		<-f.cancelCh
+		select {
+		case <-f.cancelCh:
+			return StatusCancelled, nil
+		case <-time.After(5 * time.Second):
+			return StatusOK, []rawImage{solid(1, 1, 0)}
+		}
+	}
+	c := openFake(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// Generate rejects an already-done context up front; cancel right after
+	// the up-front check instead by wrapping ctx.
+	_, err := c.Generate(lateCancel{ctx}, Request{Prompt: "x"}, nil)
+	if !errors.Is(err, ErrCancelled) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// lateCancel reports no error on its first Err call, so Generate passes its
+// up-front check and the cancel races the start of the native call.
+type lateCancel struct{ context.Context }
+
+func (lateCancel) Err() error { return nil }
 
 func TestErrors(t *testing.T) {
 	f := newFake()

@@ -77,7 +77,10 @@ var (
 )
 
 // backendDirs records directories whose ggml backends are registered.
-var backendDirs sync.Map
+var (
+	backendMu   sync.Mutex
+	backendDirs = map[string]bool{}
+)
 
 func initCallbacks() {
 	progressCB = purego.NewCallback(func(p *cProgress, data uintptr) {
@@ -118,20 +121,26 @@ const ggmlFile = "ggml.dll"
 // never touched. A build with static backends lacks the symbol; then this is
 // a no-op and the compiled-in backends are used.
 func loadBackends(sd uintptr, dir string) {
-	if _, done := backendDirs.LoadOrStore(dir, true); done {
+	backendMu.Lock()
+	defer backendMu.Unlock()
+	if backendDirs[dir] {
 		return // registering twice would list every device twice
 	}
 	h := sd
 	if runtime.GOOS == "windows" {
 		var err error
 		if h, err = openLibrary(filepath.Join(dir, ggmlFile)); err != nil || h == 0 {
-			return
+			return // static backends; retried on the next Load
 		}
 	}
-	defer func() { recover() }() // symbol absent: static backends
+	sym, err := lookup(h, "ggml_backend_load_all_from_path")
+	if err != nil {
+		return // static backends
+	}
 	var loadAll func(string)
-	purego.RegisterLibFunc(&loadAll, h, "ggml_backend_load_all_from_path")
+	purego.RegisterFunc(&loadAll, sym)
 	loadAll(dir)
+	backendDirs[dir] = true
 }
 
 // goString copies a NUL-terminated C string.
@@ -255,6 +264,7 @@ func (n *native) resultImages(r uintptr) []rawImage {
 	for i := range count {
 		t := n.sdResultGetImage(r, uintptr(i))
 		if t == 0 {
+			out = append(out, rawImage{}) // keeps indices; toImage rejects it
 			continue
 		}
 		img := rawImage{typ: n.sdTensorType(t), generationDGL: n.sdResultGetGenInfo(r, uintptr(i))}
