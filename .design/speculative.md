@@ -85,6 +85,7 @@ nm -D --defined-only llama-b13171/libllama-common.so | grep -i 'common_speculati
 
 ## 相关文档
 
+- [路线图：投机解码（受阻）](roadmap.md)
 - [计算后端与执行边界](execution.md)
 - [模型生命周期与资源管理](lifecycle.md)、[资源管理](resources.md)
 - [模型识别与适配](models.md)

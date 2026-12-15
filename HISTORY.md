@@ -632,4 +632,4 @@ YZMA_LIB=<b13171> TINGLY_QWEN=<qwen2.5-0.5b-q8_0.gguf> \
 - 完整的 `common_speculative_init/draft/accept` 与 `draft_simple` 等实现只在 `libllama-common.so` 中导出，符号为 C++ 修饰名，参数含 `common_params`、`std::vector` 等 C++ 类型；它不在 `llama.h`，yzma v1.35.0 也没有绑定。
 - yzma 的 `pkg/llama.DraftGenerate` 是 Go 侧草稿循环，只有逐 token Decode 与 Sample，没有目标模型验证、接受和回滚；`exp/speculative` 只绑定 NextN 隐藏状态原语。2026-12-15 的 llama.cpp `master` `llama.h` 同样没有 `llama_set_draft_model`。
 
-结论：通用草稿模型的“设置草稿模型 + 对应解码路径”不存在。继续实现只能在 Go 中重写 draft→verify→accept，属于任务排除的模拟路径，也会把贪心一致性、采样分布与 KV 回滚变成自研责任，因此本轮不实现。NextN/MTP 需要目标模型对应的草稿权重，且编排仍未绑定，不能覆盖 Qwen2.5 目标加同词表小模型草稿的验收，另行立项。解除条件和完整设计已写入 [.design/speculative.md](.design/speculative.md)，路线图已标记受阻。本轮仅改文档，未运行真实模型或性能测试。
+结论：通用草稿模型的“设置草稿模型 + 对应解码路径”不存在。继续实现只能在 Go 中重写 draft→verify→accept，属于任务排除的模拟路径，也会把贪心一致性、采样分布与 KV 回滚变成自研责任，因此本轮不实现。NextN/MTP 需要目标模型对应的草稿权重，且编排仍未绑定，不能覆盖 Qwen2.5 目标加同词表小模型草稿的验收，另行立项。解除条件和完整设计已写入 [.design/speculative.md](.design/speculative.md)，[路线图](.design/roadmap.md)已标记受阻。本轮仅改文档，未运行真实模型或性能测试。
