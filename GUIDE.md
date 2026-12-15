@@ -724,7 +724,7 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestLocalInferenceG
 每个模型最多保留 -sessions 指定数量的会话，含正在执行的会话。
 容量不足时淘汰最久未使用的空闲项，全部在用或同一会话并发访问返回 429。
 空闲达到 -session-ttl（默认五分钟）、模型卸载或生成失败后缓存失效。收到 409 时使用 new 重试。
-模型限制为 `(parallel + sessions + 前缀槽) × context ≤ 8192`。仅在可信本机按需开启。
+模型限制为 `(parallel + sessions + 前缀槽 [+ 合批且挂适配器时的 parallel]) × context ≤ 8192`。仅在可信本机按需开启。
 
 网关代多个终端用户访问同一 worker 时，用 `-trust-identity` 启动（要求已设置 `TINGLY_INFER_API_KEY`），
 并在请求中携带 `X-Tingly-Infer-Tenant`、`X-Tingly-Infer-User`，可选 `X-Tingly-Infer-User-Session`。
@@ -891,7 +891,7 @@ Manager 加载 llama GPU 模型时，若模型和全局配置都没有指定设�
 
 ```text
 每卡需求 = (权重 + KV) × 该卡层比例 + 256 MiB 工作区 × 序列数
-KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = parallel + sessions + 前缀槽
+KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = parallel + sessions + 前缀槽，合批且实例挂有 LoRA 适配器时再加 parallel
 ```
 
 每 token 字节按 kvType 的实际块大小计算，见 [KV 量化](.design/resources.md#kv-量化)；量化后估算随之降低，但手动 `-vram-context-mib` 不受影响，需要自行校准。

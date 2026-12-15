@@ -1,7 +1,8 @@
 // Package docs keeps the project documentation honest: every relative link
-// and anchor must resolve, every `task NAME` mentioned in prose must exist in
-// the root Taskfile, and every topic document must be listed in the design
-// index. It is pure Go so `CGO_ENABLED=0 go test ./...` covers it.
+// and anchor must resolve, every `task NAME` in code (and every namespaced
+// task anywhere) must exist in the Taskfile, and every topic document must be
+// listed in the design index. It is pure Go so `CGO_ENABLED=0 go test ./...`
+// covers it; the Taskfile fallback needs no external task binary.
 package docs
 
 import (
@@ -285,26 +286,27 @@ func TestRelativeLinks(t *testing.T) {
 				ids = headings(string(data))
 				cache[destRel] = ids
 			}
-			if !ids[strings.ToLower(anchor)] {
+			if !ids[anchor] {
 				t.Errorf("%s: link %q has no heading anchor %q in %s", rel, target, anchor, destRel)
 			}
 		}
 	}
 }
 
-// taskNames prefers Task's own listing so includes and aliases resolve
-// exactly as they would for a user. The Taskfile parser is a fallback for
-// environments without the task binary.
+// taskNames merges Task's own listing (which resolves includes and aliases)
+// with the Taskfile parser (which keeps desc-less and internal tasks). The
+// parser alone is enough on hosts without the task binary.
 func taskNames(t *testing.T, root string) map[string]bool {
 	t.Helper()
-	if names := taskList(root); len(names) > 0 {
-		return names
+	names := taskFileNames(t, root)
+	for name := range taskList(root) {
+		names[name] = true
 	}
-	return taskFileNames(t, root)
+	return names
 }
 
 func taskList(root string) map[string]bool {
-	cmd := exec.Command("task", "--list")
+	cmd := exec.Command("task", "--list-all")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -410,14 +412,15 @@ func TestTaskNames(t *testing.T) {
 
 func TestTaskNamesParsesTaskfile(t *testing.T) {
 	root := repoRoot(t)
-	for label, names := range map[string]map[string]bool{
-		"task --list": taskList(root),
-		"Taskfile":    taskFileNames(t, root),
-	} {
+	sources := map[string]map[string]bool{"Taskfile": taskFileNames(t, root)}
+	if names := taskList(root); len(names) > 0 {
+		sources["task --list-all"] = names
+	}
+	for label, names := range sources {
 		if len(names) == 0 {
 			t.Fatalf("%s: no tasks found", label)
 		}
-		for _, name := range []string{"bench:mlx", "mlx:fetch", "serve:qwen", "mac:metal", "win", "linux"} {
+		for _, name := range []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check", "mac:metal", "win", "linux"} {
 			if !names[name] {
 				t.Errorf("%s: expected task or alias %q", label, name)
 			}
@@ -425,6 +428,10 @@ func TestTaskNamesParsesTaskfile(t *testing.T) {
 		if names["TARGET"] || names["vars"] {
 			t.Errorf("%s: top-level variables must not be treated as tasks", label)
 		}
+	}
+	// The merged view also covers tasks hidden from --list-all.
+	if names := taskNames(t, root); !names["default"] || !names["try:serve"] {
+		t.Errorf("merged task names miss hidden tasks: default=%v try:serve=%v", names["default"], names["try:serve"])
 	}
 }
 
@@ -452,7 +459,7 @@ func TestDesignIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked := map[string]bool{}
-	for _, target := range links(string(data)) {
+	for _, target := range links(stripCode(string(data))) {
 		filePart, _, _ := strings.Cut(strings.TrimSpace(target), "#")
 		if strings.HasPrefix(filePart, "http") || filePart == "" {
 			continue
