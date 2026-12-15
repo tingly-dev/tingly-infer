@@ -46,23 +46,27 @@ type waiter struct {
 // Admission bounds both active requests and waiting callers for one model.
 // Waiters are served by priority, then arrival. When the queue is full a
 // higher-priority arrival displaces the newest lowest-priority waiter.
+// Negative priorities are the background class: they also share a smaller
+// permit pool so interactive traffic keeps at least one slot.
 type Admission struct {
-	mu       sync.Mutex
-	parallel int
-	queue    int
-	active   int
-	seq      uint64
-	waiters  []*waiter // sorted: priority desc, seq asc
-	wait     time.Duration
-	stats    AdmissionStats
+	mu         sync.Mutex
+	parallel   int
+	queue      int
+	active     int
+	seq        uint64
+	waiters    []*waiter // sorted: priority desc, seq asc
+	wait       time.Duration
+	stats      AdmissionStats
+	background chan struct{}
 }
 
 func NewAdmission(parallel, queue int, wait time.Duration) *Admission {
-	return &Admission{parallel: parallel, queue: queue, wait: wait}
+	return &Admission{parallel: parallel, queue: queue, wait: wait, background: make(chan struct{}, max(1, parallel-1))}
 }
 
-func (a *Admission) Parallel() int { return a.parallel }
-func (a *Admission) Queue() int    { return a.queue }
+func (a *Admission) Parallel() int   { return a.parallel }
+func (a *Admission) Queue() int      { return a.queue }
+func (a *Admission) Background() int { return cap(a.background) }
 
 func (a *Admission) Active() int {
 	a.mu.Lock()
@@ -163,4 +167,30 @@ func (a *Admission) Release() {
 		return
 	}
 	a.active--
+}
+
+// AcquirePriority reserves a slot for a priority class. Negative priorities
+// also take a shared background permit, so at most max(1, parallel-1)
+// background requests hold or wait for slots concurrently. The returned
+// release must be called exactly once after a nil error.
+func (a *Admission) AcquirePriority(ctx context.Context, priority int) (func(), error) {
+	if priority >= 0 {
+		if err := a.Acquire(ctx); err != nil {
+			return nil, err
+		}
+		return a.Release, nil
+	}
+	select {
+	case a.background <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := a.Acquire(ctx); err != nil {
+		<-a.background
+		return nil, err
+	}
+	return func() {
+		a.Release()
+		<-a.background
+	}, nil
 }

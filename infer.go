@@ -89,15 +89,20 @@ type Capabilities = runtime.Capabilities
 type Status = runtime.Status
 
 type (
-	ChatRequest = server.ChatRequest
-	Message     = contracts.Message
-	Tool        = contracts.Tool
-	ToolCall    = contracts.ToolCall
-	ChatOptions = contracts.ChatOptions
-	Result      = contracts.Result
-	Block       = contracts.Block
-	BlockEvent  = contracts.BlockEvent
-	Usage       = contracts.Usage
+	ChatRequest  = server.ChatRequest
+	BatchBody    = server.BatchBody
+	BatchItem    = server.BatchItem
+	Message      = contracts.Message
+	Tool         = contracts.Tool
+	ToolCall     = contracts.ToolCall
+	ChatOptions  = contracts.ChatOptions
+	Result       = contracts.Result
+	BatchRequest = contracts.BatchRequest
+	BatchResult  = contracts.BatchResult
+	BatchOptions = contracts.BatchOptions
+	Block        = contracts.Block
+	BlockEvent   = contracts.BlockEvent
+	Usage        = contracts.Usage
 	// CacheControl is an Anthropic cache_control breakpoint on a Block,
 	// a Tool or ChatOptions.SystemBlocks.
 	CacheControl  = contracts.CacheControl
@@ -143,6 +148,13 @@ const (
 	StopMaxTokens = contracts.StopMaxTokens
 	StopSequence  = contracts.StopSequence
 	StopToolUse   = contracts.StopToolUse
+)
+
+// Admission priority classes. Batch items are forced to PriorityBackground;
+// their requested priority only orders them inside the batch.
+const (
+	PriorityBackground = contracts.PriorityBackground
+	PriorityNormal     = contracts.PriorityNormal
 )
 
 // Open loads a trusted checkpoint, including compatible models outside the

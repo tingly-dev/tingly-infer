@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -138,7 +139,32 @@ func respond(w http.ResponseWriter, status int, data any) {
 
 const SessionHeader = "X-Tingly-Infer-Session"
 
+// Batch limits keep the development endpoint bounded. The production batch
+// surface belongs to Tingly Box, which can use file uploads and durable jobs.
+const (
+	MaxBatchBytes = 1 << 20
+	MaxBatchItems = 1024
+)
+
 type Run func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error, contracts.SessionRequest) (contracts.Result, error)
+
+// BatchRun executes a batch against one model and must preserve input order.
+// Item failures belong in BatchResult.Err, not in the returned error.
+type BatchRun func(context.Context, string, []contracts.BatchRequest) ([]contracts.BatchResult, error)
+
+// BatchBody is the inline request list accepted by POST /v1/batches.
+type BatchBody struct {
+	Model    string      `json:"model"`
+	Requests []BatchItem `json:"requests"`
+}
+
+// BatchItem flattens the Chat Completions inputs and adds batch scheduling.
+type BatchItem struct {
+	ID        string `json:"id"`
+	Priority  *int   `json:"priority"`
+	TimeoutMS *int64 `json:"timeout_ms"`
+	ChatRequest
+}
 
 // ImageProgress is one native diffusion progress event. Sampling reports
 // Step of Steps completed for image Pass of a batch; other stages pass the
@@ -203,13 +229,13 @@ type EmbedRun func(context.Context, []string) (EmbedResult, error)
 // metrics writes the Prometheus text exposition served at /metrics. Like
 // /healthz it is protected only by the middleware wrapping this handler.
 func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error) http.Handler {
-	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, nil)
+	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, nil, nil)
 }
 
 // HandlerWith lets health add top-level /healthz fields, such as the
 // configuration generation of a reloadable catalog.
 func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
-	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, health)
+	return HandlerWithModels(routes, nil, nil, nil, statusSnapshot, metrics, health, nil)
 }
 
 // ModelCap is the capability summary of an advertised model. It tells a
@@ -236,13 +262,14 @@ type modelCapper interface {
 // image models. It is a development surface: TB owns the production gateway.
 // Both chat and image model IDs are advertised by /v1/models.
 func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
-	return HandlerWithModels(routes, images, nil, nil, statusSnapshot, metrics, health)
+	return HandlerWithModels(routes, images, nil, nil, statusSnapshot, metrics, health, nil)
 }
 
 // HandlerWithModels serves chat, image and embedding routes. caps is optional;
 // omitted entries are derived from the route maps. Both chat and image model
-// IDs are advertised by /v1/models, with a capabilities flag.
-func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
+// IDs are advertised by /v1/models, with a capabilities flag. batch may be nil
+// to leave POST /v1/batches unregistered.
+func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any), batch BatchRun) http.Handler {
 	mux := http.NewServeMux()
 	ids := make(map[string]bool, len(routes)+len(images)+len(embeddings)+len(caps))
 	for id := range routes {
@@ -301,6 +328,9 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 	if len(embeddings) > 0 {
 		allowed["/v1/embeddings"] = "POST"
 	}
+	if batch != nil {
+		allowed["/v1/batches"] = "POST"
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if allow, ok := allowed[r.URL.Path]; ok || strings.HasPrefix(r.URL.Path, "/v1/models/") {
 			if !ok {
@@ -320,6 +350,118 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		respond(w, 200, body)
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
+	if batch != nil {
+		mux.HandleFunc("POST /v1/batches", func(w http.ResponseWriter, r *http.Request) {
+			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			var body BatchBody
+			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBatchBytes))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&body); err != nil {
+				// The batch endpoint keeps every input problem at 400, including
+				// a body over the cap, as documented for this development API.
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					fail(400, fmt.Sprintf("request body exceeds %d bytes", MaxBatchBytes))
+					return
+				}
+				fail(400, err.Error())
+				return
+			}
+			if d.Decode(new(any)) != io.EOF {
+				fail(400, "expected a single JSON object")
+				return
+			}
+			if len(body.Requests) == 0 {
+				fail(400, "requests must not be empty")
+				return
+			}
+			if len(body.Requests) > MaxBatchItems {
+				fail(400, fmt.Sprintf("at most %d requests", MaxBatchItems))
+				return
+			}
+			model := body.Model
+			reqs := make([]contracts.BatchRequest, len(body.Requests))
+			for i, item := range body.Requests {
+				if item.Stream {
+					fail(400, "streaming is not supported in batches")
+					return
+				}
+				switch {
+				case item.ChatRequest.Model != "" && model != "" && item.ChatRequest.Model != model:
+					fail(400, "one model per batch")
+					return
+				case model == "":
+					model = item.ChatRequest.Model
+				}
+				opt, err := item.ChatRequest.Options()
+				if err != nil {
+					fail(400, err.Error())
+					return
+				}
+				if item.Priority != nil {
+					opt.Priority = *item.Priority
+				}
+				if item.TimeoutMS != nil && (*item.TimeoutMS < 0 || *item.TimeoutMS > math.MaxInt64/int64(time.Millisecond)) {
+					fail(400, "timeout_ms is out of range")
+					return
+				}
+				var timeout time.Duration
+				if item.TimeoutMS != nil {
+					timeout = time.Duration(*item.TimeoutMS) * time.Millisecond
+				}
+				reqs[i] = contracts.BatchRequest{ID: item.ID, Messages: item.ChatRequest.Messages, Options: opt, Timeout: timeout}
+			}
+			if model == "" {
+				fail(400, "model required")
+				return
+			}
+			if _, ok := routes[model]; !ok {
+				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				return
+			}
+			results, err := batch(r.Context(), model, reqs)
+			if err != nil {
+				if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+					fail(http.StatusGatewayTimeout, "request deadline exceeded")
+					return
+				}
+				if r.Context().Err() != nil {
+					return
+				}
+				if errors.Is(err, scheduler.ErrBusy) {
+					w.Header().Set("Retry-After", "1")
+					fail(429, err.Error())
+					return
+				}
+				if errors.Is(err, contracts.ErrBackend) {
+					fail(500, contracts.ErrBackend.Error())
+					return
+				}
+				fail(400, err.Error())
+				return
+			}
+			if len(results) != len(reqs) {
+				fail(500, "batch result count mismatch")
+				return
+			}
+			out := make([]map[string]any, len(results))
+			for i, result := range results {
+				entry := map[string]any{"id": result.ID, "index": result.Index}
+				if result.Err != nil {
+					entry["error"] = result.Err.Error()
+				} else {
+					entry["content"] = result.Result.Text
+					entry["finish_reason"] = result.Result.FinishReason
+					if len(result.Result.ToolCalls) > 0 {
+						entry["tool_calls"] = result.Result.ToolCalls
+					}
+					entry["usage"] = usage(result.Result)
+				}
+				out[i] = entry
+			}
+			respond(w, 200, map[string]any{"object": "batch", "model": model, "requests": out})
+		})
+	}
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
 		failWith := func(err error) {

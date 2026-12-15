@@ -20,7 +20,7 @@ func embedHandler(t *testing.T, run EmbedRun) http.Handler {
 		map[string]EmbedRun{"emb": run},
 		map[string]ModelCap{"emb": {Embeddings: true}, "chat": {Chat: true}},
 		func() map[string]any { return nil },
-		func(io.Writer) error { return nil }, nil)
+		func(io.Writer) error { return nil }, nil, nil)
 }
 
 func TestEmbeddingsEndpoint(t *testing.T) {
