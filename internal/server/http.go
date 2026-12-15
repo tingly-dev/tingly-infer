@@ -62,11 +62,7 @@ func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, m
 		status := statusSnapshot()
 		respond(w, 200, map[string]any{"status": "ready", "models": status})
 	})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", observe.ContentType)
-		w.Header().Set("Cache-Control", "no-store")
-		metrics(w)
-	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		fail := func(status int, msg string) {
 			kind := "invalid_request_error"

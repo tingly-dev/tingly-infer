@@ -63,7 +63,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 - 方案二（采用）：手写约 170 行的 0.0.4 文本输出，每次抓取时从 Status 和 Recorder 的快照生成。只需要 gauge、counter、histogram 三种类型，格式稳定，转义规则只有反斜杠、引号、换行三条。
 - 鉴权：`/metrics` 注册在与 `/healthz` 相同的 mux 上，因此 `TINGLY_INFER_API_KEY` 下的 RequireBearer 或 TrustIdentity 同样保护它，不另设匿名端点。TB 内嵌时由 TB 决定挂在哪个受保护的路由上。
 - 标签：标签只来自运营方配置或代码：模型 ID、副本序号、GGML 设备名、固定的 state 和 outcome 枚举。请求上下文中的身份、前缀 Scope 与会话键从不传入 metricSource。
-- 代价：只支持文本格式，不支持 OpenMetrics、exemplar 和进程或 Go 运行时指标，需要时由 TB 用自己的注册表补充。直方图分桶固定，不可配置。runtime 层计数器（准入、合批、前缀、卸载）在每次加载后重新从零开始，Prometheus 的 `rate()` 会按计数器重置处理。Manager 为每个副本保留一个跨加载的 Recorder，所以请求计数和直方图在空闲卸载后仍然连续。共享 VRAM 账本按设备而非模型统计，为避免重复计数，暂不导出，仍可从 `/healthz` 读取。
+- 代价：只支持文本格式，不支持 OpenMetrics、exemplar 和进程或 Go 运行时指标，需要时由 TB 用自己的注册表补充。直方图分桶固定，不可配置。runtime 层计数器（准入、合批、前缀、卸载）在每次加载后重新从零开始，Prometheus 的 `rate()` 会按计数器重置处理。Manager 为每个副本保留一个跨加载的 Recorder，所以请求计数和直方图在空闲卸载后仍然连续。输出先写入内存，生成失败时返回 500，不会给出被截断的 200 响应。Manager 与 `/healthz` 一样在管理锁内读取各副本状态，抓取间隔应为秒级以上。共享 VRAM 账本按设备而非模型统计，为避免重复计数，暂不导出，仍可从 `/healthz` 读取。
 - 验证：[格式测试](../internal/observe/prom_test.go)用严格解析器（ParseText）检查 TYPE 分组、标签转义和直方图累计桶；[运行时测试](../internal/runtime/metrics_test.go)经 TrustIdentity 发出带租户、用户、会话、Scope、凭证和会话句柄的原生与 HTTP 请求，确认这些值不出现在输出中、标签名只在白名单内、未鉴权访问返回 401，并检查 Manager 副本状态、放置字节数以及卸载后直方图保留。2026-12-15 用 Qwen2.5 0.5B Q8_0 和 llama.cpp b13171 CPU 启动 worker，三个会话请求后 `/metrics` 输出 179 行，`kv_offloads_total` 为 2，三个会话句柄均未出现。
 
 ## 评测入口

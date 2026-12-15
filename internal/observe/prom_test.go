@@ -2,7 +2,10 @@ package observe
 
 import (
 	"context"
+	"errors"
+	"io"
 	"math"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -104,4 +107,25 @@ func TestRecorderDistributions(t *testing.T) {
 	if !called || nilRec.Snapshot().Requests != 0 || nilRec.Distributions().QueueWait.Count != 0 {
 		t.Fatal("nil recorder")
 	}
+}
+
+func TestServeAndKindConflict(t *testing.T) {
+	w := httptest.NewRecorder()
+	Serve(w, func(w io.Writer) error { io.WriteString(w, "partial"); return errors.New("boom") })
+	if w.Code != 500 || strings.Contains(w.Body.String(), "partial") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	Serve(w, func(w io.Writer) error { _, err := io.WriteString(w, "a 1\n"); return err })
+	if w.Code != 200 || w.Header().Get("Content-Type") != ContentType || w.Body.String() != "a 1\n" {
+		t.Fatal(w.Code, w.Header(), w.Body.String())
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("kind conflict accepted")
+		}
+	}()
+	var x Exposition
+	x.Gauge("a", "", 1)
+	x.Counter("a", "", 1)
 }

@@ -2,8 +2,11 @@ package observe
 
 import (
 	"bufio"
+	"bytes"
+	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +14,19 @@ import (
 
 // ContentType is the Prometheus text exposition format written by Exposition.
 const ContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+// Serve renders write into memory first so that a failure produces a 500
+// instead of a truncated exposition that a scraper would accept.
+func Serve(w http.ResponseWriter, write func(io.Writer) error) {
+	var b bytes.Buffer
+	if err := write(&b); err != nil {
+		http.Error(w, "metrics unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", ContentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(b.Bytes())
+}
 
 // Histogram has cumulative-ready bucket counts. Counts[i] counts observations
 // in (Bounds[i-1], Bounds[i]]; the final element counts values above every
@@ -68,6 +84,9 @@ func (e *Exposition) family(name, kind, help string) *family {
 		e.index = map[string]*family{}
 	}
 	f := e.index[name]
+	if f != nil && f.kind != kind {
+		panic(fmt.Sprintf("metric %s registered as %s and %s", name, f.kind, kind))
+	}
 	if f == nil {
 		f = &family{name: name, kind: kind, help: help}
 		e.index[name] = f

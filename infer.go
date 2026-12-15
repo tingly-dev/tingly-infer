@@ -190,11 +190,7 @@ const MetricsContentType = observe.ContentType
 // MetricsHandler serves src for a scraper. Wrap it with the caller's
 // authentication; labels carry only model IDs, replica indexes and devices.
 func MetricsHandler(src MetricsWriter) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", MetricsContentType)
-		w.Header().Set("Cache-Control", "no-store")
-		src.WriteMetrics(w)
-	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, src.WriteMetrics) })
 }
 
 // Manager shares on-demand model instances between Chat and HTTP.
