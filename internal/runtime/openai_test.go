@@ -496,7 +496,6 @@ func TestOpenAIRoutes(t *testing.T) {
 	}{
 		{"GET", "/v1/models/fake", 200},
 		{"GET", "/v1/models/other", 404},
-		{"POST", "/v1/completions", 404},
 		{"POST", "/v1/embeddings", 404},
 		{"GET", "/v1/chat/completions", 405},
 		{"POST", "/v1/models", 405},
@@ -510,5 +509,20 @@ func TestOpenAIRoutes(t *testing.T) {
 		if tc.status == 200 && body["id"] != "fake" || tc.status != 200 && body["error"] == nil || tc.status == 405 && w.Header().Get("Allow") == "" {
 			t.Fatalf("%s: %s", tc.path, w.Body)
 		}
+	}
+	// The legacy completions route is registered for chat models and runs
+	// the raw prompt path.
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/completions",
+		strings.NewReader(`{"model":"fake","prompt":"hi","max_tokens":4,"temperature":0,"echo":true}`)))
+	var completion struct {
+		Object  string `json:"object"`
+		Choices []struct {
+			Text string `json:"text"`
+		} `json:"choices"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &completion) != nil ||
+		completion.Object != "text_completion" || len(completion.Choices) != 1 || !strings.HasPrefix(completion.Choices[0].Text, "hi") {
+		t.Fatalf("completions %d: %s", w.Code, w.Body)
 	}
 }

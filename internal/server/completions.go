@@ -21,10 +21,12 @@ import (
 // it only for client compatibility and routes it through the chat engine with
 // a raw template, so no chat template is applied. Unknown fields are rejected.
 type completionRequest struct {
-	Model       string          `json:"model"`
-	Prompt      json.RawMessage `json:"prompt"`
-	MaxTokens   *int            `json:"max_tokens"`
-	Temperature float64         `json:"temperature"`
+	Model     string          `json:"model"`
+	Prompt    json.RawMessage `json:"prompt"`
+	MaxTokens *int            `json:"max_tokens"`
+	// Temperature nil takes the legacy OpenAI default of 1, unlike the chat
+	// route where an omitted temperature is greedy.
+	Temperature *float64        `json:"temperature"`
 	TopP        float64         `json:"top_p"`
 	Stop        json.RawMessage `json:"stop"`
 	Seed        *int64          `json:"seed"`
@@ -74,9 +76,17 @@ func (req completionRequest) options() (contracts.ChatOptions, error) {
 	if len(stop) > 4 {
 		return contracts.ChatOptions{}, invalid("stop", "stop accepts at most 4 sequences")
 	}
-	limit, fit := 0, req.MaxTokens == nil
+	// The legacy API defaults to 16 tokens and temperature 1. They differ from
+	// the chat route, which leaves the budget to the model and decodes greedily
+	// when temperature is omitted; matching the legacy defaults is the point of
+	// this compatibility surface.
+	limit := 16
 	if req.MaxTokens != nil {
 		limit = *req.MaxTokens
+	}
+	temperature := 1.0
+	if req.Temperature != nil {
+		temperature = *req.Temperature
 	}
 	seed := rand.Int64()
 	if req.Seed != nil {
@@ -86,8 +96,8 @@ func (req completionRequest) options() (contracts.ChatOptions, error) {
 	if req.Logprobs != nil {
 		logprobs, top = true, *req.Logprobs
 	}
-	return contracts.ChatOptions{Raw: true, MaxTokens: limit, FitContext: fit,
-		Temperature: req.Temperature, TopP: req.TopP, Seed: seed, Stop: stop,
+	return contracts.ChatOptions{Raw: true, MaxTokens: limit,
+		Temperature: temperature, TopP: req.TopP, Seed: seed, Stop: stop,
 		Logprobs: logprobs, TopLogprobs: top}, nil
 }
 
@@ -278,15 +288,18 @@ func completionLogprobs(requested bool, r contracts.Result) any {
 	tokens := make([]string, len(r.Logprobs))
 	values := make([]float64, len(r.Logprobs))
 	offsets := make([]int, len(r.Logprobs))
-	tops := make([]map[string]float64, len(r.Logprobs))
+	// Legacy top_logprobs uses null for a token with no alternatives, not {}.
+	tops := make([]any, len(r.Logprobs))
 	offset := 0
 	for i, e := range r.Logprobs {
 		tokens[i], values[i], offsets[i] = e.Token, e.Logprob, offset
-		top := make(map[string]float64, len(e.Top))
-		for _, alt := range e.Top {
-			top[alt.Token] = alt.Logprob
+		if len(e.Top) > 0 {
+			top := make(map[string]float64, len(e.Top))
+			for _, alt := range e.Top {
+				top[alt.Token] = alt.Logprob
+			}
+			tops[i] = top
 		}
-		tops[i] = top
 		offset += len([]byte(e.Token))
 	}
 	return map[string]any{"tokens": tokens, "token_logprobs": values, "top_logprobs": tops, "text_offset": offsets}

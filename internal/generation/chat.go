@@ -163,13 +163,16 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	// Raw rendering is the legacy completion path: one user message goes to
 	// the engine verbatim. Anything else would need template structure the
-	// request does not supply, so reject it instead of dropping it.
+	// request does not supply, so reject it instead of dropping it. Tools are
+	// rejected here too: with no template, tool planning would dereference a
+	// nil *chat.Template.
 	if opt.Raw {
 		if system != "" || len(turns) != 1 || turns[0].Role != "user" ||
 			turns[0].Reasoning != "" || len(turns[0].ToolCalls) > 0 {
 			return contracts.Result{}, errors.New("raw prompt requires exactly one user message")
 		}
-		if opt.EnableThinking || opt.ThinkingBudget != 0 || opt.ResponseFormat != nil {
+		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || len(images) > 0 || len(audios) > 0 ||
+			opt.EnableThinking || opt.ThinkingBudget != 0 || opt.ResponseFormat != nil {
 			return contracts.Result{}, errors.New("raw prompt supports plain text decoding only")
 		}
 	}

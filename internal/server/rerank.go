@@ -131,30 +131,33 @@ func handleRerank(w http.ResponseWriter, r *http.Request, embeddings map[string]
 
 // rerankDocuments normalises the documents/texts aliases and enforces the
 // per-request count. Empty entries are rejected: they carry no ranking signal
-// and the embedding engine would encode special tokens only.
+// and the embedding engine would encode special tokens only. A present but
+// empty list is still a choice, so sending both aliases is a conflict even
+// when one of them is empty.
 func rerankDocuments(req rerankRequest) ([]string, error) {
-	if len(req.Documents) > 0 && len(req.Texts) > 0 {
+	if req.Documents != nil && req.Texts != nil {
 		return nil, invalid("documents", "specify either documents or texts, not both")
 	}
-	list := req.Documents
-	param := "documents"
-	if len(list) == 0 {
+	list, param := req.Documents, "documents"
+	if req.Texts != nil {
 		list, param = req.Texts, "texts"
 	}
 	if len(list) == 0 {
-		return nil, invalid("documents", "documents is required")
+		return nil, invalid(param, "%s must contain at least one string", param)
 	}
 	if len(list) > maxRerankDocuments {
-		return nil, invalid("documents", "documents accepts at most %d entries", maxRerankDocuments)
+		return nil, invalid(param, "%s accepts at most %d entries", param, maxRerankDocuments)
 	}
-	out := make([]string, len(list))
-	for i, doc := range list {
+	for _, doc := range list {
 		if doc == nil {
 			return nil, invalid(param, "%s must contain only strings", param)
 		}
 		if *doc == "" {
 			return nil, invalid(param, "%s entries must not be empty", param)
 		}
+	}
+	out := make([]string, len(list))
+	for i, doc := range list {
 		out[i] = *doc
 	}
 	return out, nil

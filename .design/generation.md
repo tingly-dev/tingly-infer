@@ -160,7 +160,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 OpenAI 已弃用补全接口。Infer 只为客户端兼容保留：它属于独立 worker 的 OpenAI 形状表面，不进入 Anthropic 形状的原生 API，也不新增原生方法。请求接受 `model`、`prompt`（字符串或字符串数组）、`max_tokens`、`temperature`、`top_p`、`stop`（至多 4 个）、`seed`、`stream`、`echo`、`n`（仅 1）、`logprobs`（0–5）、`stream_options.include_usage` 与 `user`（仅为 SDK 兼容而忽略）。请求体上限 32 KiB，未知字段返回 400。字符串数组按顺序逐条生成，每条一个 choice，`index` 为提示下标，最多 64 条；`stream` 只接受单个字符串提示。`logprobs` 不能与 `stream` 或 `echo` 同时使用：流式不支持 logprobs，echo 需要提示 token 的切分而当前不提供。
 
-请求走与聊天相同的 `Run`：提示变成一条 user 消息，`ChatOptions.Raw` 让生成层原样编码这条消息，**不应用模型聊天模板**，base 与 instruct 模型都一样。Raw 模式只允许单条 user 消息，不能带 system、工具、思考、结构化输出或媒体；编码时补 BOS，与 llama.cpp 的原始补全一致。因此同一提示的 PromptTokens 远小于聊天路径：SmolLM2-135M-Instruct Q8_0 上为 5 对 35，可见模板确实被绕过。`echo` 把原始提示拼在生成文本前；非流式返回 `choices[].text`，流式首帧发送提示、随后逐 delta、末帧给 `finish_reason`，可选 usage 帧与 `[DONE]`。`logprobs` 使用旧形状 `{tokens, token_logprobs, top_logprobs, text_offset}`，只覆盖生成 token。该路径共享准入、指标、追踪、前缀/会话与错误契约，见[生成入口](../internal/generation/chat.go)和[补全路由](../internal/server/completions.go)。
+请求走与聊天相同的 `Run`：提示变成一条 user 消息，`ChatOptions.Raw` 让生成层原样编码这条消息，**不应用模型聊天模板**，base 与 instruct 模型都一样。Raw 模式只允许单条 user 消息，不能带 system、工具、思考、结构化输出或媒体；编码时补 BOS，与 llama.cpp 的原始补全一致。省略 `max_tokens` 时为 16、省略 `temperature` 时为 1，与旧 OpenAI 默认一致，不同于聊天路由的剩余窗口与贪心默认。因此同一提示的 PromptTokens 远小于聊天路径：SmolLM2-135M-Instruct Q8_0 上为 5 对 35，可见模板确实被绕过。`echo` 把原始提示拼在生成文本前；非流式返回 `choices[].text`，流式首帧发送提示、随后逐 delta、末帧给 `finish_reason`，可选 usage 帧与 `[DONE]`。`logprobs` 使用旧形状 `{tokens, token_logprobs, top_logprobs, text_offset}`，只覆盖生成 token。该路径共享准入、指标、追踪、前缀/会话与错误契约，见[生成入口](../internal/generation/chat.go)和[补全路由](../internal/server/completions.go)。
 
 [假后端测试](../internal/server/completions_test.go)覆盖非流式、提示数组、echo、logprobs、SSE、拒绝与错误映射；[真实测试](../internal/runtime/completion_rerank_live_test.go)在设置 TINGLY_COMPLETION 与 YZMA_LIB 时比较 Raw 与模板 prompt token 数并验证 echo，结果见 [HISTORY](../HISTORY.md)。
 
@@ -168,7 +168,7 @@ OpenAI 已弃用补全接口。Infer 只为客户端兼容保留：它属于独�
 
 Cohere/TEI 风格的嵌入重排。请求接受 `model`、`query`、`documents`（Cohere）或 `texts`（TEI，二选一）、`top_n` 与 `return_documents`。请求体上限 4 MiB，文档至多 2048 篇，空查询、空文档与未知字段返回 400。服务把 query 与全部文档拼成一批交给该模型的嵌入路由，按余弦相似度排序并返回 `results[{index, relevance_score, document?}]`，`top_n` 截断，`return_documents` 为真时才带 `document.text`。响应另带 `usage.prompt_tokens/total_tokens`，即嵌入编码的输入 token。
 
-这是**嵌入相似度重排，不是 cross-encoder**：query 与文档分别编码后比较向量，专用 reranker 则联合编码二者并输出交互特征，因此质量与专用模型不同，只适合作为零额外成本的粗排或客户端兼容。路线图按此记录。文档按嵌入批次上限 2048 分块，块内再由 `BatchTokens` 拆分，结果保持输入顺序；重排因此自动复用嵌入路由的准入、隔离 worker、指标、追踪与 429/500/400 错误映射。带池化元数据的聊天模型与 encoder-only 模型都可重排；`/v1/models` 的 `capabilities.embeddings` 即表示该模型可重排。实现见[重排路由](../internal/server/rerank.go)。
+这是**嵌入相似度重排，不是 cross-encoder**：query 与文档分别编码后比较向量，专用 reranker 则联合编码二者并输出交互特征，因此质量与专用模型不同，只适合作为零额外成本的粗排或客户端兼容。路线图按此记录。与嵌入接口一致，Infer 不添加 BGE 等模型的查询指令；需要时调用方把指令并入 `query`。文档按嵌入批次上限 2048 分块，块内再由 `BatchTokens` 拆分，结果保持输入顺序；重排因此自动复用嵌入路由的准入、隔离 worker、指标、追踪与 429/500/400 错误映射。带池化元数据的聊天模型与 encoder-only 模型都可重排；`/v1/models` 的 `capabilities.embeddings` 即表示该模型可重排。实现见[重排路由](../internal/server/rerank.go)。
 
 [假后端测试](../internal/server/rerank_test.go)覆盖排序、并列、top_n、文档分块、别名、拒绝、错误映射与余弦计算；[真实测试](../internal/runtime/completion_rerank_live_test.go)在设置 TINGLY_EMBED 与 YZMA_LIB 时用 bge-small-en-v1.5 Q8_0 重排三条句子，相关句 0.8688、厨房句 0.5165、股市句 0.2986，见 [HISTORY](../HISTORY.md)。
 

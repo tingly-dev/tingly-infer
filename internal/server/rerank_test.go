@@ -144,9 +144,11 @@ func TestRerankRejections(t *testing.T) {
 			t.Fatalf("%s: %d %s", body, w.Code, w.Body.String())
 		}
 	}
-	check(`{"model":"emb","query":"q"}`, 400, "documents is required")
-	check(`{"model":"emb","query":"q","documents":[]}`, 400, "documents is required")
+	check(`{"model":"emb","query":"q"}`, 400, "documents must contain at least one")
+	check(`{"model":"emb","query":"q","documents":[]}`, 400, "documents must contain at least one")
+	check(`{"model":"emb","query":"q","texts":[]}`, 400, "texts must contain at least one")
 	check(`{"model":"emb","query":"q","documents":["a"],"texts":["b"]}`, 400, "not both")
+	check(`{"model":"emb","query":"q","documents":[],"texts":["b"]}`, 400, "not both")
 	check(`{"model":"emb","query":"q","documents":[null]}`, 400, "only strings")
 	check(`{"model":"emb","query":"q","documents":[""]}`, 400, "must not be empty")
 	check(`{"model":"emb","query":"q","documents":["a"],"top_n":2}`, 400, "top_n")

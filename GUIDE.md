@@ -379,7 +379,8 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: applicati
 
 OpenAI 已弃用 `POST /v1/completions`，Infer 仅为客户端兼容保留。提示按原文编码，
 **不套用聊天模板**，所以 base 与 instruct 模型都可用；只有 `n=1`，没有
-`suffix`/`best_of`。`echo` 把提示拼在生成文本前，`logprobs` 是 0–5 的旧整数形状，
+`suffix`/`best_of`。省略 `max_tokens` 为 16、省略 `temperature` 为 1（旧 OpenAI
+默认，不同于聊天路由）。`echo` 把提示拼在生成文本前，`logprobs` 是 0–5 的旧整数形状，
 不能与 `stream` 或 `echo` 同用。提示可以是字符串或至多 64 条的数组。
 
 ```sh

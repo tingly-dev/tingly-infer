@@ -64,8 +64,10 @@ func TestCompletionsEndpoint(t *testing.T) {
 
 func TestCompletionsPromptArray(t *testing.T) {
 	var seen []string
-	h := completionHandler(func(_ context.Context, msgs []contracts.Message, _ contracts.ChatOptions, _ func(string) error, _ contracts.SessionRequest) (contracts.Result, error) {
+	var opt contracts.ChatOptions
+	h := completionHandler(func(_ context.Context, msgs []contracts.Message, o contracts.ChatOptions, _ func(string) error, _ contracts.SessionRequest) (contracts.Result, error) {
 		seen = append(seen, msgs[0].Content)
+		opt = o
 		return contracts.Result{Text: "->" + msgs[0].Content, PromptTokens: 1, CompletionTokens: 1, FinishReason: "stop"}, nil
 	})
 	w := httptest.NewRecorder()
@@ -88,6 +90,11 @@ func TestCompletionsPromptArray(t *testing.T) {
 	}
 	if len(seen) != 3 || len(out.Choices) != 3 || out.Choices[2].Text != "->c" || out.Choices[2].Index != 2 || out.Usage.Prompt != 3 {
 		t.Fatalf("seen %v response %s", seen, w.Body.String())
+	}
+	// Legacy defaults: 16 tokens and temperature 1, not the chat route's
+	// remaining-window budget and greedy decode.
+	if !opt.Raw || opt.MaxTokens != 16 || opt.FitContext || opt.Temperature != 1 {
+		t.Fatalf("default options %+v", opt)
 	}
 }
 
@@ -119,7 +126,8 @@ func TestCompletionsLogprobs(t *testing.T) {
 	}
 	lp := out.Choices[0].Logprobs
 	if len(lp.Tokens) != 2 || lp.Tokens[1] != "i" || lp.TokenLogprobs[1] != -0.2 ||
-		len(lp.TextOffset) != 2 || lp.TextOffset[0] != 0 || lp.TextOffset[1] != 1 || lp.TopLogprobs[0]["h"] != -0.1 {
+		len(lp.TextOffset) != 2 || lp.TextOffset[0] != 0 || lp.TextOffset[1] != 1 ||
+		lp.TopLogprobs[0]["h"] != -0.1 || lp.TopLogprobs[1] != nil {
 		t.Fatalf("logprobs %s", w.Body.String())
 	}
 }
