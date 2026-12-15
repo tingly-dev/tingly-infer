@@ -13,6 +13,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
@@ -46,7 +47,9 @@ const SessionHeader = "X-Tingly-Infer-Session"
 type Run func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error, contracts.SessionRequest) (contracts.Result, error)
 
 // The routes and advertised list belong to the same immutable snapshot.
-func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T) http.Handler {
+// metrics writes the Prometheus text exposition served at /metrics. Like
+// /healthz it is protected only by the middleware wrapping this handler.
+func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error) http.Handler {
 	mux := http.NewServeMux()
 	models := make([]map[string]any, 0, len(routes))
 	for _, id := range slices.Sorted(maps.Keys(routes)) {
@@ -59,6 +62,7 @@ func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T) h
 		status := statusSnapshot()
 		respond(w, 200, map[string]any{"status": "ready", "models": status})
 	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		fail := func(status int, msg string) {
 			kind := "invalid_request_error"

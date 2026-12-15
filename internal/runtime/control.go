@@ -142,7 +142,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
-		account: engine.Account, batchStats: engine.BatchStats,
+		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
 	ep.tier = tier
@@ -309,7 +309,7 @@ type endpoint struct {
 	gpuSplit     string
 	splitMode    string
 	placement    *PlacementStatus
-	observations observe.Recorder
+	observations *observe.Recorder
 	metalPlan    metal.Plan
 	spec         model.Spec
 	prefixes     *cache.Pool

@@ -1,0 +1,219 @@
+package runtime
+
+import (
+	"context"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/server"
+)
+
+// allowedLabels are the only label names /metrics may emit. Every one has a
+// bounded value set controlled by the operator or by code.
+var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "le"}
+
+func parseMetrics(t *testing.T, text string) []observe.Parsed {
+	t.Helper()
+	samples, _, err := observe.ParseText(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	for _, s := range samples {
+		for name := range s.Labels {
+			if !slices.Contains(allowedLabels, name) {
+				t.Fatalf("unexpected label %q on %s", name, s.Name)
+			}
+		}
+	}
+	return samples
+}
+
+func metricValue(t *testing.T, samples []observe.Parsed, name string, labels ...string) float64 {
+	t.Helper()
+next:
+	for _, s := range samples {
+		if s.Name != name {
+			continue
+		}
+		for i := 0; i+1 < len(labels); i += 2 {
+			if s.Labels[labels[i]] != labels[i+1] {
+				continue next
+			}
+		}
+		return s.Value
+	}
+	t.Fatalf("missing %s %v", name, labels)
+	return 0
+}
+
+func hasMetric(samples []observe.Parsed, name string) bool {
+	return slices.ContainsFunc(samples, func(s observe.Parsed) bool { return s.Name == name })
+}
+
+// TestMetricsNoIdentityLeak drives native and HTTP requests that carry
+// credentials, tenant/user/session identities, prefix scopes and session
+// handles, then checks that none of those values appear anywhere in the
+// exposition, and that only bounded label names are used.
+func TestMetricsNoIdentityLeak(t *testing.T) {
+	r := identityRuntime(t)
+	r.ep.observations = new(observe.Recorder)
+	r.ep.tier, _ = cache.NewTier(cache.OffloadConfig{})
+	secrets := []string{"tenant-zq1", "user-zq2", "conv-zq3", "scope-zq4", "owner-zq5", "gw-cred-zq6", "body-zq7"}
+	prompt := []contracts.Message{{Role: "user", Content: "a long enough prompt body-zq7"}}
+	id := cache.Identity{Tenant: secrets[0], User: secrets[1], Session: secrets[2]}
+	for range 2 {
+		if _, err := r.Chat(t.Context(), prompt, contracts.ChatOptions{MaxTokens: 4, Prefix: cache.PrefixKey{Scope: secrets[3]}, Identity: id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, key, err := r.ChatSession(t.Context(), secrets[4], "", prompt, contracts.ChatOptions{MaxTokens: 4, Identity: id}, nil)
+	if err != nil || key == "" {
+		t.Fatal(key, err)
+	}
+	secrets = append(secrets, key)
+
+	h := server.TrustIdentity(r.Handler(), secrets[5])
+	send := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+secrets[5])
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	w := send("POST", "/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"a long enough prompt body-zq7"}]}`,
+		map[string]string{server.TenantHeader: secrets[0], server.UserHeader: secrets[1], server.UserSessionHeader: secrets[2], server.SessionHeader: "new"})
+	if w.Code != 200 || w.Header().Get(server.SessionHeader) == "" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	secrets = append(secrets, w.Header().Get(server.SessionHeader))
+
+	// /metrics is behind the same middleware as every other route.
+	unauth := httptest.NewRecorder()
+	h.ServeHTTP(unauth, httptest.NewRequest("GET", "/metrics", nil))
+	if unauth.Code != 401 {
+		t.Fatal("metrics served without credential", unauth.Code)
+	}
+	w = send("GET", "/metrics", "", nil)
+	if w.Code != 200 || w.Header().Get("Content-Type") != observe.ContentType {
+		t.Fatal(w.Code, w.Header())
+	}
+	out := w.Body.String()
+	for _, s := range secrets {
+		if strings.Contains(out, s) {
+			t.Fatalf("metrics leak %q:\n%s", s, out)
+		}
+	}
+	samples := parseMetrics(t, out)
+	if v := metricValue(t, samples, "tingly_infer_requests_total", "model", "m", "replica", "0", "outcome", "ok"); v != 4 {
+		t.Fatalf("ok requests = %v", v)
+	}
+	if metricValue(t, samples, "tingly_infer_prefix_cache_hits_total") != 1 || metricValue(t, samples, "tingly_infer_sessions") != 2 {
+		t.Fatal("prefix hits or sessions")
+	}
+	if metricValue(t, samples, "tingly_infer_request_prompt_tokens_count") != 4 || metricValue(t, samples, "tingly_infer_request_queue_wait_seconds_bucket", "le", "+Inf") != 4 {
+		t.Fatal("histograms")
+	}
+	var direct strings.Builder
+	if err := r.WriteMetrics(&direct); err != nil || len(parseMetrics(t, direct.String())) != len(samples) {
+		t.Fatal("WriteMetrics differs from /metrics", err)
+	}
+}
+
+// TestManagerMetrics checks lifecycle, admission and placement series per
+// replica, and that request histograms survive an idle unload.
+func TestManagerMetrics(t *testing.T) {
+	m := &Manager{models: map[string]*service{}}
+	svc := addService(m, "chat", 2)
+	addService(m, "idle", 1)
+	for _, e := range m.all {
+		e.obs = new(observe.Recorder)
+	}
+	for i, e := range svc.replicas {
+		e.prepare = func() (loader, error) {
+			return func([]string) (*endpoint, error) {
+				return &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 3, time.Minute),
+					tier: mustTier(t), placement: &PlacementStatus{Devices: []DevicePlacement{{Name: "CUDA" + string(rune('0'+i)), EstimatedMiB: 100, MeasuredMiB: 90, TotalMiB: 1000}}},
+					generate: func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {
+						return contracts.Result{PromptTokens: 7, Text: "x"}, nil
+					}, close: func() error { return nil }}, nil
+			}, nil
+		}
+	}
+	m.handler = server.Handler(map[string]server.Run{"chat": m.route("chat"), "idle": m.route("idle")}, m.Status, m.WriteMetrics)
+	t.Cleanup(func() { m.Close() })
+	if _, err := m.Chat(t.Context(), "chat", []contracts.Message{{Role: "user", Content: "hi"}}, contracts.ChatOptions{MaxTokens: 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	scrape := func() []observe.Parsed {
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		return parseMetrics(t, w.Body.String())
+	}
+	s := scrape()
+	served := ""
+	for _, r := range []string{"0", "1"} {
+		if metricValue(t, s, "tingly_infer_model_loads_total", "model", "chat", "replica", r) == 1 {
+			served = r
+		}
+	}
+	if served == "" {
+		t.Fatal("no replica loaded")
+	}
+	if metricValue(t, s, "tingly_infer_model_state", "model", "chat", "replica", served, "state", "idle") != 1 ||
+		metricValue(t, s, "tingly_infer_model_state", "model", "chat", "replica", served, "state", "running") != 0 ||
+		metricValue(t, s, "tingly_infer_model_state", "model", "idle", "replica", "0", "state", "registered") != 1 {
+		t.Fatal("state gauges")
+	}
+	if metricValue(t, s, "tingly_infer_model_loaded", "model", "idle") != 0 || metricValue(t, s, "tingly_infer_model_loaded", "model", "chat", "replica", served) != 1 {
+		t.Fatal("loaded gauge")
+	}
+	if metricValue(t, s, "tingly_infer_admission_queue_capacity", "replica", served) != 3 {
+		t.Fatal("admission")
+	}
+	if metricValue(t, s, "tingly_infer_placement_measured_bytes", "replica", served) != 90<<20 || metricValue(t, s, "tingly_infer_placement_estimated_bytes", "replica", served) != 100<<20 {
+		t.Fatal("placement")
+	}
+	if !hasMetric(s, "tingly_infer_kv_offload_ram_bytes") || hasMetric(s, "tingly_infer_batch_calls_total") {
+		t.Fatal("optional families")
+	}
+
+	// Unload the replica: lifecycle counters move, histograms are kept.
+	m.gate.Lock()
+	m.mu.Lock()
+	for _, e := range svc.replicas {
+		if e.ep != nil {
+			m.retire(e) // unlocks mu
+			m.mu.Lock()
+		}
+	}
+	m.mu.Unlock()
+	m.gate.Unlock()
+	s = scrape()
+	if metricValue(t, s, "tingly_infer_model_unloads_total", "model", "chat", "replica", served) != 1 ||
+		metricValue(t, s, "tingly_infer_model_loaded", "model", "chat", "replica", served) != 0 ||
+		metricValue(t, s, "tingly_infer_request_prompt_tokens_count", "model", "chat", "replica", served) != 1 ||
+		metricValue(t, s, "tingly_infer_placement_measured_bytes", "replica", served) != 90<<20 {
+		t.Fatal("after unload")
+	}
+}
+
+func mustTier(t *testing.T) *cache.Tier {
+	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: 1 << 20, Fingerprint: "f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tier
+}

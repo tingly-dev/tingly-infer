@@ -44,7 +44,7 @@ flowchart TB
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射) |
 | 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
-| 观测与回归 | [请求指标](observability.md)、[评测套件](benchmarks.md) | [基准比较](benchmarks.md#基准比较) |
+| 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md) | [基准比较](benchmarks.md#基准比较) |
 | 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 
 历史资料包括[早期方案与验收计划](decisions.md)、[独立仓库迁移](migration.md)和[原提交对照](commits.md)。
