@@ -12,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
@@ -57,31 +58,34 @@ type Capabilities struct {
 
 // Status contains no model paths, credentials, prompts or session IDs.
 type Status struct {
-	PrefixCache  *cache.PrefixStats        `json:"prefix_cache,omitempty"`
-	KVOffload    *cache.OffloadStats       `json:"kv_offload,omitempty"`
-	BatchStats   *scheduler.BatchStats     `json:"batch_stats,omitempty"`
-	Admission    *scheduler.AdmissionStats `json:"admission,omitempty"`
-	VRAM         *memory.VRAMStatus        `json:"vram,omitempty"`
-	Backend      string                    `json:"backend"`
-	Quant        string                    `json:"quant"`
-	Resident     bool                      `json:"resident"`
-	GPUSplit     string                    `json:"gpu_split,omitempty"`
-	GPUSplitMode string                    `json:"gpu_split_mode,omitempty"`
-	Placement    *PlacementStatus          `json:"placement,omitempty"`
-	GPUDevice    string                    `json:"gpu_device"`
-	GPULayers    int                       `json:"gpu_layers_requested"`
-	Context      int                       `json:"context"`
-	Parallel     int                       `json:"parallel"`
-	BatchTokens  int                       `json:"batch_tokens"`
-	Active       int                       `json:"active"`
-	Queue        int                       `json:"queue"`
-	Waiting      int                       `json:"waiting"`
-	Batch        bool                      `json:"cpu_batch"`
-	SessionLimit int                       `json:"session_limit"`
-	Sessions     int                       `json:"sessions"`
-	IdleTTL      string                    `json:"session_idle_ttl,omitempty"`
-	Capabilities Capabilities              `json:"capabilities"`
-	Policy       Policy                    `json:"policy"`
+	PrefixCache *cache.PrefixStats        `json:"prefix_cache,omitempty"`
+	KVOffload   *cache.OffloadStats       `json:"kv_offload,omitempty"`
+	BatchStats  *scheduler.BatchStats     `json:"batch_stats,omitempty"`
+	Admission   *scheduler.AdmissionStats `json:"admission,omitempty"`
+	VRAM        *memory.VRAMStatus        `json:"vram,omitempty"`
+	Backend     string                    `json:"backend"`
+	Quant       string                    `json:"quant"`
+	// ToolStats counts constrained-call outcomes for this replica. It is set
+	// for chat endpoints and refreshes with each status snapshot.
+	ToolStats    *generation.ToolStats `json:"tool_stats,omitempty"`
+	Resident     bool                  `json:"resident"`
+	GPUSplit     string                `json:"gpu_split,omitempty"`
+	GPUSplitMode string                `json:"gpu_split_mode,omitempty"`
+	Placement    *PlacementStatus      `json:"placement,omitempty"`
+	GPUDevice    string                `json:"gpu_device"`
+	GPULayers    int                   `json:"gpu_layers_requested"`
+	Context      int                   `json:"context"`
+	Parallel     int                   `json:"parallel"`
+	BatchTokens  int                   `json:"batch_tokens"`
+	Active       int                   `json:"active"`
+	Queue        int                   `json:"queue"`
+	Waiting      int                   `json:"waiting"`
+	Batch        bool                  `json:"cpu_batch"`
+	SessionLimit int                   `json:"session_limit"`
+	Sessions     int                   `json:"sessions"`
+	IdleTTL      string                `json:"session_idle_ttl,omitempty"`
+	Capabilities Capabilities          `json:"capabilities"`
+	Policy       Policy                `json:"policy"`
 	// Image is set for diffusion endpoints instead of the chat-context fields.
 	Image *ImageStatus `json:"image,omitempty"`
 	// Worker is set for isolated instances. Cache, session and batch fields
@@ -226,6 +230,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		return nil, err
 	}
 	m := engine.Chat
+	m.DisableToolGrammar = o.DisableToolGrammar
 	caps := Capabilities{
 		Streaming: true, Tools: m.SupportsTools(),
 		Thinking:     m.SupportsThinking(),
@@ -238,7 +243,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	}
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens,
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
+		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
@@ -279,6 +284,10 @@ func (e *endpoint) status() Status {
 	if e.remote != nil {
 		e.remote.fill(&s)
 		return s
+	}
+	if e.toolStats != nil {
+		ts := e.toolStats()
+		s.ToolStats = &ts
 	}
 	if e.batchStats != nil {
 		s.BatchStats = e.batchStats()
@@ -526,6 +535,7 @@ type endpoint struct {
 	quant        string
 	sessions     *cache.Pool
 	generate     chatFunc
+	toolStats    func() generation.ToolStats
 	embed        embedFunc
 	admission    *scheduler.Admission
 	batch        bool

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -29,13 +30,25 @@ type Part struct {
 	Special bool
 }
 
+// Sampling is one request's decoding control. Grammar is a GBNF document the
+// llama.cpp backend installs as a native grammar sampler; backends without
+// native grammar ignore it. The remaining parameters are the goinfer sampler
+// settings every backend already honours.
+type Sampling struct {
+	decoder.SamplingParams
+	Grammar string
+	// OnGrammarFallback, when set, is called by a backend that cannot install
+	// Grammar and decodes the request through the prompt parser instead.
+	OnGrammarFallback func()
+}
+
 // MediaDecode generates from a prompt that contains images. It receives the
 // rendered parts in order, evaluates text and image chunks, and returns the
 // prompt token count (including image tokens), the cached positions and the
 // effective output limit after the context window was applied. It must handle
 // the context window itself because image token counts are only known after
 // mtmd tokenizes the prompt.
-type MediaDecode func(context.Context, []Part, int, bool, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (promptTokens, cached, limit int, err error)
+type MediaDecode func(context.Context, []Part, int, bool, cache.State, Sampling, func(decoder.SampleInfo) error) (promptTokens, cached, limit int, err error)
 
 // Model owns prompt construction and token interpretation for all engines.
 type Model struct {
@@ -44,7 +57,7 @@ type Model struct {
 	// Decode reports each sampled token. Info carries log-probabilities only
 	// when the backend sets Logprobs and the request asks for them. A callback
 	// returning contracts.ErrHalt ends generation cleanly.
-	Decode func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (int, error)
+	Decode func(context.Context, []int, int, cache.State, Sampling, func(decoder.SampleInfo) error) (int, error)
 	// MediaDecode is set by a backend with a multimodal projector. Vision
 	// reports whether it accepted the projector. MediaProgram and MediaRender
 	// are used only for image-bearing prompts, so text-only requests keep the
@@ -53,12 +66,20 @@ type Model struct {
 	MediaProgram *tpl.Program
 	MediaRender  tpl.Render
 	// Vision is true when the loaded backend can evaluate image input.
-	Vision    bool
-	VocabSize int
+	Vision bool
+	// NativeGrammar is set by a backend that installs Sampling.Grammar as a
+	// llama.cpp grammar sampler. Without it, forced calls keep the goinfer
+	// logit masker and auto calls stay on prompt parsing.
+	NativeGrammar bool
+	// DisableToolGrammar decodes forced calls through the prompt parser. It is
+	// a diagnostic and benchmark switch; correctness does not depend on it.
+	DisableToolGrammar bool
+	VocabSize          int
 	// Logprobs reports whether Decode fills SampleInfo log-probabilities.
 	Logprobs  bool
 	vocabOnce sync.Once
 	vocab     [][]byte
+	tool      toolCounters
 	model.Spec
 	Window int
 }
@@ -209,16 +230,16 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 		}
 	}
-	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
+	params := Sampling{SamplingParams: decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
 		PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
-		Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}
+		Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}}
 	if err := plan.constrain(m, template, &params); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := m.structured(opt.ResponseFormat, &params); err != nil {
+	if err := m.structured(opt.ResponseFormat, &params.SamplingParams); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params); err != nil {
+	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params.SamplingParams); err != nil {
 		return contracts.Result{}, err
 	}
 	var marks []cache.Breakpoint
@@ -258,7 +279,21 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	write := func(piece string) error {
 		return filter.push(strings.ToValidUTF8(piece, "�"))
 	}
-	reply := toolReply{template: template, plan: plan, text: write}
+	var grammarFailed atomic.Bool
+	if params.Grammar != "" {
+		params.OnGrammarFallback = func() { grammarFailed.Store(true) }
+	}
+	reply := toolReply{template: template, plan: plan, text: write, fail: m.noteParseFailure}
+	// A forced call decoded without a grammar (masker failure, native install
+	// failure or the diagnostic switch) is recovered by the parser; count it.
+	if plan.required {
+		fallback := params.Grammar == "" && params.LogitProcessor == nil
+		reply.repaired = func() {
+			if fallback || grammarFailed.Load() {
+				m.noteRepaired()
+			}
+		}
+	}
 	// Text held for a possible stop sequence precedes the call.
 	reply.emit = func(i int, c contracts.ToolCall) error {
 		if err := filter.flush(); err != nil {

@@ -16,7 +16,7 @@
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
-3. 自动调用遵循已适配的模型模板。强制工具调用使用 JSON 语法约束，Inkling 使用独立的工具通道。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 复用同一套 GoInfer 约束器做结构化输出，见下文参数审计。
+3. 自动调用遵循已适配的模型模板。强制工具调用（tool_choice 为 required/any 或指定函数）在 llama.cpp 上把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，继续用 constrain masker。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计与[工具调用语法约束](#工具调用语法约束)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
@@ -97,6 +97,25 @@ stop 作用于可见正文，位于回复分离器和工具解析之后，所以
 ### 结构化输出
 
 json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非法 token，并在文档完整后只允许结束 token。json_object 使用自由 JSON 语法再限定首个非空白字符为 `{`，因为约束器拒绝无属性的自由对象 schema。约束需要模板的结束 token，原生模板程序（无 StopIDs）的模型返回 400。截断时 finish_reason 为 length，JSON 可能不完整，与 OpenAI 一致。strict=false 仍按 schema 约束，比 OpenAI 更严格但不改变有效输出的含义。
+
+### 工具调用语法约束
+
+**背景**　强制工具调用（tool_choice 为 `"required"`，Anthropic 的 `any`，或指定函数 `tool`）必须产生一次合法调用。原先两个后端都用 GoInfer `constrain` 的 Go 侧 logit mask，逐 token 试探语法。它可靠，但工具 schema 走宽容编译，且每步掩码都在 Go 里计算。目标是把声明里的 schema 编译成 llama.cpp 的 GBNF，让原生采样器执行约束。
+
+**决策**
+
+- 新增 [internal/gbnf](../internal/gbnf/gbnf.go)：把工具定义编译成一段 GBNF。root 用模板给出的 wrapper（prefix、suffix、arguments key）包住工具对象；工具名是每个分支的 const，arguments 按声明的属性约束。属性按名称排序，因此约束输出使用规范顺序。
+- 支持的 JSON Schema 子集：object（required/optional；工具最外层省略 type 时按 object 处理）、string、number、integer、boolean、null、array（单一 items）、enum/const，任意嵌套至 32 层，每个对象至多 64 个属性。对象一律闭合：显式 `additionalProperties:false`；工具最外层的参数对象若没有 properties，按无参数工具的惯例闭合。嵌套的无 properties 对象表示“任意对象”，无法精确表达，按不支持的 keyword 拒绝。enum/const 若同时声明 type，字面量必须匹配该类型。子集之外的 keyword（anyOf、oneOf、allOf、`$ref`、pattern、format、minimum、minLength、minItems、additionalProperties:true、type 数组等）在 llama.cpp 上返回 400，错误信息带 keyword 名。静默放宽的语法会让调用方以为某个约束生效，却仍可能产出非法调用。GoInfer 不走这套严格编译：它保持原有的 constrain masker 与宽容 schema 编译，因此这些 schema 在 GoInfer 强制调用下仍可用（masker 能表达的部分被约束，其余留给解析器）。
+- llama.cpp 后端把 GBNF 放进 `generation.Sampling.Grammar`，[decodeLlama](../internal/backend/llamacpp/engine.go) 用 `llama_sampler_init_grammar` 创建原生语法采样器，每步对候选 logits 应用后交给现有 Go 采样器，接受 token 后推进语法状态。GoInfer 没有原生语法采样器，保留现有 masker（强制调用）与提示解析（auto）。
+- tool_choice 语义不变：auto 不约束，none 丢弃工具，required/any 约束任一已声明工具，指定函数只约束该函数。`parallel_tool_calls=false` 时语法只接受一次调用；否则带 envelope 的 ChatML/Hermes 模板允许一轮多次调用，llama3 的裸对象没有 envelope，只能一次。编译器也为 Mistral 的数组 wrapper 生成语法，但该适配器当前不开放工具。Anthropic 的 any/tool 由 TB 映射为 required/function，`stop_reason: tool_use`、块顺序与 `is_error` 前缀仍按 [Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
+- 回退：在 llama.cpp 上，schema 在子集之外是客户端错误，不静默解码；原生采样器创建失败（例如 llama.cpp 拒绝这段 GBNF）时每个原因只记一次日志、计入 grammar failures，并继续用提示解析，请求不失败。GoInfer 的 masker 编译失败时同样记日志并改用提示解析。解析器拒绝的调用计入 parse failures；语法不可用但仍恢复出的调用计入 repaired。
+- 观测：每个已加载模型的 `ToolStats` 经 `Status.ToolStats` 与 `/metrics` 暴露 `tingly_infer_tool_grammar_failures_total`、`tingly_infer_tool_parse_failures_total`、`tingly_infer_tool_repaired_total`。`CPUOptions.DisableToolGrammar` 是诊断和基准开关，默认关闭；打开后强制调用改走提示解析。
+
+**影响**　约束输出使用规范属性顺序，不保留 schema 的书写顺序；数组只支持单一 items，不支持 min/maxItems；auto 仍不受约束；GBNF 只在 llama.cpp 生效，GoInfer 的强制调用仍是 GoInfer masker。原生语法以模型的 EOG token 结束调用，终止符不是 EOG 的模板（例如仅靠非 EOG stop token 的模型）需要改走 GoInfer masker。语法在请求准备阶段构建，逐 token 掩码在 C++ 内，未测 CPU 性能差异。
+
+考虑过的替代方案：只保留 Go 侧 masker（可行且后端无关，但用不上 llama.cpp 原生采样器，工具 schema 也仍走宽容编译）；用 lazy grammar 约束 auto 的调用（触发词要与模板紧耦合，文本与多次调用交错难以表达，本次不做，auto 继续由模型遵循模板）。
+
+**验证**　[gbnf 单元测试](../internal/gbnf/gbnf_test.go)覆盖子集、可选属性、enum 转义、多调用 wrapper 与每个被拒绝的 keyword；[假后端测试](../internal/runtime/tool_grammar_test.go)覆盖 tool_choice 生成的语法、指定函数、拒绝路径、多调用块顺序与计数；[真实模型测试](../internal/runtime/grammar_live_test.go)在 Qwen2.5-0.5B-Instruct Q8_0 上对同一强制调用比较语法约束与提示解析，数字见 [HISTORY](../HISTORY.md#2026-12-15--工具调用语法约束)。
 
 ### 对数概率
 

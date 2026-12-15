@@ -10,6 +10,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -220,4 +221,23 @@ func mustTier(t *testing.T) *cache.Tier {
 		t.Fatal(err)
 	}
 	return tier
+}
+
+// Tool-call counters reach /metrics with their fixed names.
+func TestToolGrammarMetrics(t *testing.T) {
+	st := Status{ToolStats: &generation.ToolStats{GrammarFailures: 2, ParseFailures: 3, Repaired: 4}}
+	var b strings.Builder
+	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}); err != nil {
+		t.Fatal(err)
+	}
+	samples := parseMetrics(t, b.String())
+	for name, want := range map[string]float64{
+		"tingly_infer_tool_grammar_failures_total": 2,
+		"tingly_infer_tool_parse_failures_total":   3,
+		"tingly_infer_tool_repaired_total":         4,
+	} {
+		if got := metricValue(t, samples, name, "model", "m", "replica", "0"); got != want {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
 }

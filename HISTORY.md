@@ -633,3 +633,46 @@ YZMA_LIB=<b13171> TINGLY_QWEN=<qwen2.5-0.5b-q8_0.gguf> \
 - yzma 的 `pkg/llama.DraftGenerate` 是 Go 侧草稿循环，只有逐 token Decode 与 Sample，没有目标模型验证、接受和回滚；`exp/speculative` 只绑定 NextN 隐藏状态原语。2026-12-15 的 llama.cpp `master` `llama.h` 同样没有 `llama_set_draft_model`。
 
 结论：通用草稿模型的“设置草稿模型 + 对应解码路径”不存在。继续实现只能在 Go 中重写 draft→verify→accept，属于任务排除的模拟路径，也会把贪心一致性、采样分布与 KV 回滚变成自研责任，因此本轮不实现。NextN/MTP 需要目标模型对应的草稿权重，且编排仍未绑定，不能覆盖 Qwen2.5 目标加同词表小模型草稿的验收，另行立项。解除条件和完整设计已写入 [.design/speculative.md](.design/speculative.md)，[路线图](.design/roadmap.md)已标记受阻。本轮仅改文档，未运行真实模型或性能测试。
+## 2026-12-15 · 工具调用语法约束
+
+Linux amd64，Intel Xeon E5-2698 v4（共享主机），`CGO_ENABLED=0`，llama.cpp b13171 CPU 包。权重为 Qwen2.5-0.5B-Instruct Q8_0（与上文同一文件），窗口 1024，贪心解码，每个请求最多 128 token。工具 `get_weather` 的 schema 故意包含嵌套对象、整数、枚举、整数数组和布尔值：
+
+```json
+{"type":"object","properties":{
+  "location":{"type":"object","properties":{"city":{"type":"string"},"country":{"type":"string"}},
+               "required":["city","country"],"additionalProperties":false},
+  "days":{"type":"integer"},
+  "units":{"enum":["celsius","fahrenheit"]},
+  "hours":{"type":"array","items":{"type":"integer"}},
+  "alerts":{"type":"boolean"}},
+ "required":["location","days","units","hours","alerts"]}
+```
+
+同一个 `tool_choice: "required"` 请求跑两组，每组 10 条普通或带冲突的提示（“Get the weather in Paris. Use the tool.”、“Call get_weather for New York with 2.5 days.”、“Use get_weather for Berlin in kelvin.” 等）。A 组用 llama.cpp 原生语法采样器；B 组用 `DisableToolGrammar` 关闭语法，强制调用改走提示解析。有效指调用解析后满足完整 schema（含 `additionalProperties:false`、整数、枚举、数组元素类型），不要求数值与提示一致。
+
+| 组 | 有效 | 说明 |
+|---|---|---|
+| 语法约束 | 10/10 | 输出恒为规范顺序的紧凑 JSON；`grammar_failures=0`、`parse_failures=0` |
+| 提示解析 | 8/10 | `days` 为 `2.5`（违反 integer）、`units` 为 `"kelvin"`（违反 enum） |
+
+约束组的一条输出（提示 “Get the weather in Paris. Use the tool.”）：
+
+```json
+{"alerts":true,"days":1,"hours":[9],"location":{"city":"Paris","country":"France"},"units":"fahrenheit"}
+```
+
+B 组的典型失败输出：
+
+```json
+{"location": {"city": "New York", "country": "USA"}, "days": 2.5, "units": "fahrenheit", "hours": [0,1,2,3,4,5,6,7,8,9,10], "alerts": false}
+{"location": {"city": "Berlin", "country": "Germany"}, "days": 7, "units": "kelvin", "hours": [0,1,2,3,4,5,6], "alerts": false}
+```
+
+另用 10 条只给城市、不列参数的提示（“Get the weather forecast for Paris. Use the tool.”）比较过一次：语法约束 10/10 有效；提示解析 9/10，`Lima` 的嵌套对象多出 `"additionalProperties": false`，被闭合对象检查判为非法。该数字未重复测量，只说明语法对“多余键”同样有约束。
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> YZMA_LIB=<lib/b13171/linux-amd64-cpu> \
+  CGO_ENABLED=0 go test -count=1 -v -run TestLlamaToolGrammarReliability ./internal/runtime
+```
+
+整次对照约 55 秒，包含两次加载；宿主共享，不记录计时。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_QWEN`/`YZMA_LIB` 时真实模型用例跳过。实现与取舍见[工具调用语法约束](.design/generation.md#工具调用语法约束)。

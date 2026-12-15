@@ -2,6 +2,7 @@ package llamacpp
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -164,6 +165,9 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 		return nil, err
 	}
 	m.Model, m.model, m.vocab = chat, model, llama.ModelGetVocab(model)
+	// This backend can install a GBNF document as llama.cpp's native grammar
+	// sampler; generation then stops building the Go logit masker for tools.
+	chat.NativeGrammar = true
 	m.VocabSize = int(llama.VocabNTokens(m.vocab))
 	if spec.Tokens != nil && m.VocabSize < spec.Tokens.Size() {
 		llama.ModelFree(model)
@@ -280,10 +284,11 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	return engine, nil
 }
 
-func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, stateCache cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
+func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	params := sampling.SamplingParams
 	ids := make([]llama.Token, len(prompt))
 	for i, id := range prompt {
 		if id < 0 || id >= m.VocabSize {
@@ -317,6 +322,24 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		}
 	}
 	ids = ids[cached:]
+	// A forced tool call arrives with a GBNF document compiled for this
+	// template. llama.cpp's native sampler enforces it token by token; if the
+	// library rejects the grammar, keep decoding through the prompt parser.
+	var grammar llama.Sampler
+	var tokenData []llama.TokenData
+	if sampling.Grammar != "" {
+		grammar = llama.SamplerInitGrammar(m.vocab, sampling.Grammar, "root")
+		if grammar == 0 {
+			sum := sha256.Sum256([]byte(sampling.Grammar))
+			m.NoteGrammarFailure(fmt.Errorf("llama.cpp rejected the generated grammar %x", sum[:8]))
+			if sampling.OnGrammarFallback != nil {
+				sampling.OnGrammarFallback()
+			}
+		} else {
+			defer llama.SamplerFree(grammar)
+			tokenData = make([]llama.TokenData, m.VocabSize)
+		}
+	}
 	sampler := decoder.NewSampler(params)
 	// Presence and frequency penalties read the history, as in GoInfer's loop.
 	sampler.Observe(prompt...)
@@ -374,6 +397,19 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		if params.LogitProcessor != nil {
 			params.LogitProcessor(generated, logits)
 		}
+		if grammar != 0 {
+			// The grammar sampler masks logits for tokens that would break
+			// the call; the goinfer sampler still chooses among the rest.
+			n := min(len(logits), len(tokenData))
+			for i := 0; i < n; i++ {
+				tokenData[i] = llama.TokenData{Id: llama.Token(i), Logit: logits[i]}
+			}
+			arr := llama.TokenDataArray{Data: &tokenData[0], Size: uint64(n), Selected: -1}
+			llama.SamplerApply(grammar, &arr)
+			for i := 0; i < n; i++ {
+				logits[i] = tokenData[i].Logit
+			}
+		}
 		info, err := sampler.SampleWithInfo(logits)
 		if err != nil {
 			return 0, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
@@ -381,6 +417,9 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 		token := info.ID
 		if slices.Contains(params.StopIDs, token) || llama.VocabIsEOG(m.vocab, llama.Token(token)) {
 			break
+		}
+		if grammar != 0 {
+			llama.SamplerAccept(grammar, llama.Token(token))
 		}
 		if err := yield(info); err != nil {
 			if errors.Is(err, contracts.ErrHalt) {

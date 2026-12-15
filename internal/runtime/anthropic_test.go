@@ -351,7 +351,7 @@ type tokenDecoder struct {
 	prompt []int
 }
 
-func (d *tokenDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
+func (d *tokenDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 	d.prompt = slices.Clone(ids)
 	var generated []int
 	for i := 0; len(generated) < limit && i < len(d.script); i++ {

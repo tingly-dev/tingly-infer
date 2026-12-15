@@ -53,6 +53,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 放置 | `placement_estimated_bytes{device}`、`placement_measured_bytes{device}`、`placement_device_total_bytes{device}` | 最后一次 GPU 加载 |
 | 副本路由（仅 Manager） | `route_decisions_total{reason}`（`cache_hit`、`least_loaded`、`affinity`）、`route_saved_tokens_total` | ManagedStatus.Route |
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
+| 工具语法（聊天） | `tool_grammar_failures_total`、`tool_parse_failures_total`、`tool_repaired_total` | Status.ToolStats，见[工具调用语法约束](generation.md#工具调用语法约束) |
 | 嵌入 | `embedding_requests_total{outcome}`、`embedding_input_tokens_total`；排队、总耗时与输入 token 直方图复用下方请求直方图 | Metrics，见[嵌入请求](generation.md#嵌入请求) |
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_http_seconds`、`request_load_wait_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 

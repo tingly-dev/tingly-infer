@@ -120,7 +120,7 @@ func (g *State) Restore(id string, tokens []int, data []byte, _ func()) error {
 	return nil
 }
 
-func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
+func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 	// A second simultaneous generation on a resident decoder
 	// would otherwise silently consume a CPU fallback while the slot is busy.
 	if m.Resident {
@@ -135,7 +135,10 @@ func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache
 	if kv, ok := state.(*State); ok && kv.Session != nil {
 		generate = kv.Generate
 	}
-	tokens, gen := generate(ctx, ids, limit, params)
+	// GoInfer keeps its existing path: the goinfer masker for forced calls or
+	// prompt parsing for auto. It has no native GBNF sampler, so a grammar is
+	// never installed here.
+	tokens, gen := generate(ctx, ids, limit, sampling.SamplingParams)
 
 	var err error
 	for id := range tokens {

@@ -145,6 +145,11 @@ func addSource(x *observe.Exposition, src metricSource) {
 			g("image_estimated_bytes", "Admission estimate of the image model's footprint at its largest admitted size.", float64(im.EstimatedMiB*bytesPerMiB))
 			g("image_measured_bytes", "Resident memory growth observed after the first successful image generation.", float64(im.MeasuredMiB*bytesPerMiB))
 		}
+		if t := st.ToolStats; t != nil {
+			c("tool_grammar_failures", "Constrained tool requests whose grammar could not be installed and decoded through the parser.", float64(t.GrammarFailures))
+			c("tool_parse_failures", "Generated tool calls rejected as malformed, out of schema or naming an undeclared function.", float64(t.ParseFailures))
+			c("tool_repaired", "Tool calls recovered by the prompt parser after the grammar was unavailable.", float64(t.Repaired))
+		}
 		if b := st.BatchStats; b != nil {
 			c("batch_calls", "Native batch decode calls.", float64(b.Calls))
 			c("batch_combined", "Batch calls that combined several sequences.", float64(b.Combined))
