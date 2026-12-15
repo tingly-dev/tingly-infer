@@ -641,7 +641,13 @@ MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
 CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过，纯 Go 掩码/计划测试照跑
 ```
 
-Mac 上评测用 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名> MLX_LIB=<libmlxc.dylib>`（默认 `MLX_DEVICE=gpu`，即 Metal；`MLX_DEVICE=cpu` 可切 CPU）。仓库名沿用现有 local-cache-first 习惯：从 `HF_HUB_CACHE` 或 `~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>` 读取，不下载；目录形式则直接从磁盘读。它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
+Mac 上评测用 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名> MLX_LIB=<libmlxc.dylib>`（默认 `MLX_DEVICE=gpu`，即 Metal；`MLX_DEVICE=cpu` 可切 CPU）。模型解析由 `internal/hfcache` 统一提供，`serve:mlx` 之后复用同一实现：
+
+- **本地优先**：直接目录，然后 `HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>`；命中时打印 source、路径与 revision。
+- **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`*.safetensors` 到标准 hub 布局（先写临时目录，全部完成后原子改名），逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。已有且大小正确的文件跳过。
+- **离线**：`HF_HUB_OFFLINE=1` 或 `OFFLINE=1`（`MLX_PERF_OFFLINE`）禁止下载，错误里列出查找过的缓存根。
+
+它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
 
 [实测] Linux x86-64，MLX 0.32.5 CPU 参考构建，Qwen2.5-0.5B-Instruct-4bit、SmolLM2-135M-Instruct-8bit、Qwen3-0.6B-4bit 三个模型各 26 token 提示、16 个位置：max\|Δlogit\| 全为 **0**，16/16 argmax 与贪心 token 相同。重复运行 `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；不设 `MLX_LIB` 时 `mlxgo` 的图测试跳过。
 

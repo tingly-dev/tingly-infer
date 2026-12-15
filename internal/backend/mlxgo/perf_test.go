@@ -1,6 +1,7 @@
 package mlxgo
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,22 +14,24 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
 	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/internal/hfcache"
 )
 
 // TestPerformance measures prefill/decode throughput, time to first token and
-// memory for one MLX model directory. It is a manual benchmark; the
-// `bench:mlx` Taskfile task sets the environment:
+// memory for one MLX model. It is a manual benchmark; the `bench:mlx` Taskfile
+// task sets the environment:
 //
-//	MLX_PERF_MODEL_DIR=<dir>    config.json + model*.safetensors (required)
+//	MLX_PERF_MODEL_DIR=<dir>    a model directory
+//	MLX_PERF_MODEL=<org/name>   or an HF repo id (cache first, download if missing)
 //	MLX_PERF_OUT=<file>         JSON output (required)
 //	MLX_PERF_DEVICE=cpu|gpu     default cpu; gpu is Metal on Apple Silicon
+//	MLX_PERF_OFFLINE=1          forbid downloads
 //	MLX_PERF_PROMPTS            default "128,1024"
 //	MLX_PERF_STEPS              default 16
 //
-// MLX_PERF_MODEL (an HF repo id) with MLX_GO_MODELS (the HF cache root) is the
-// alternative to MLX_PERF_MODEL_DIR and reuses the committed oracle prompt.
-// The CPU reference build is slow, so the 1024-token case can take tens of
-// minutes per model.
+// MLX_GO_MODELS narrows the HF cache roots; otherwise HF_HUB_CACHE,
+// HF_HOME/hub and ~/.cache/huggingface/hub are searched. The CPU reference
+// build is slow, so the 1024-token case can take tens of minutes per model.
 
 type perfMachine struct {
 	OS              string  `json:"os"`
@@ -75,9 +78,12 @@ func TestPerformance(t *testing.T) {
 	repo := os.Getenv("MLX_PERF_MODEL")
 	dir := os.Getenv("MLX_PERF_MODEL_DIR")
 	out := os.Getenv("MLX_PERF_OUT")
-	root := os.Getenv("MLX_GO_MODELS")
 	if out == "" || (repo == "" && dir == "") {
-		t.Skip("set MLX_PERF_MODEL_DIR (or MLX_PERF_MODEL with MLX_GO_MODELS) and MLX_PERF_OUT to measure")
+		t.Skip("set MLX_PERF_MODEL_DIR or MLX_PERF_MODEL, plus MLX_PERF_OUT, to measure")
+	}
+	spec := dir
+	if spec == "" {
+		spec = repo
 	}
 	device := mlxrt.CPU
 	deviceName := "cpu"
@@ -95,29 +101,43 @@ func TestPerformance(t *testing.T) {
 		t.Fatalf("MLX device %s is not available", deviceName)
 	}
 
+	var roots []string
+	if v := os.Getenv("MLX_GO_MODELS"); v != "" {
+		roots = []string{v}
+	}
+	offline := false
+	switch strings.ToLower(os.Getenv("MLX_PERF_OFFLINE")) {
+	case "1", "true", "yes":
+		offline = true
+	}
+	res, err := hfcache.Resolve(context.Background(), spec, hfcache.Options{
+		Roots: roots, Offline: offline,
+		Progress: func(p hfcache.Progress) {
+			note := ""
+			if p.SHA256 {
+				note = " (sha256 ok)"
+			}
+			t.Logf("[hf] %d/%d %s %s%s", p.Index, p.Total, p.Path, hfcache.HumanBytes(p.Bytes), note)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, revision := res.Dir, res.Revision
+	t.Logf("model %s: source=%s path=%s revision=%s downloaded=%s (sha256 verified %d, size-only %d)",
+		spec, res.Source, dir, revision, hfcache.HumanBytes(res.Bytes), res.Verified, res.SizeOnly)
+
 	var prompt []int32
-	revision := ""
-	if dir == "" {
-		// Reuse the committed prompt/revision when this repo has a reference;
-		// any other cached model is benchmarked with a synthetic prompt.
+	if repo != "" {
+		// Reuse the committed prompt when this repo has a reference; other
+		// models are benchmarked with a synthetic prompt.
 		refPath := filepath.Join(refDir(), strings.ReplaceAll(repo, "/", "--")+".json")
 		if _, err := os.Stat(refPath); err == nil {
 			ref, err := oracle.Load(refPath)
 			if err != nil {
 				t.Fatalf("reference for %s: %v", repo, err)
 			}
-			prompt, revision = ref.Prompt, ref.Revision
-		}
-		var err error
-		if dir, err = modelDir(root, repo, revision); err != nil && revision != "" {
-			// Local cache first: the captured revision may not be the one the
-			// user has, so fall back to any snapshot of the same repo.
-			if dir, err = modelDir(root, repo, ""); err == nil {
-				revision = ""
-			}
-		}
-		if err != nil {
-			t.Fatalf("%s in %s: %v (the benchmark reads the HF cache only; download it or pass MLX_PERF_MODEL_DIR)", repo, root, err)
+			prompt = ref.Prompt
 		}
 	}
 

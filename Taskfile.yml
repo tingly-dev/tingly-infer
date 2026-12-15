@@ -93,7 +93,7 @@ tasks:
       - '"{{.BIN}}" -bench-suite "$INFER_SUITE" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
 
   bench:mlx:
-    desc: Measure an MLX repo (HF cache first) or model directory with the Go graph
+    desc: Measure an MLX repo (cache first, downloads if missing) or model directory with the Go graph
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
       PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
@@ -113,6 +113,7 @@ tasks:
       MLX_GO_MODELS: '{{.CACHE}}'
       MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
       MLX_PERF_OUT: '{{.PERF_OUT}}'
+      MLX_PERF_OFFLINE: '{{.OFFLINE}}'
       MLX_PERF_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       MLX_PERF_STEPS: '{{.STEPS | default "16"}}'
     cmds:
@@ -123,7 +124,7 @@ tasks:
           echo "bench:mlx: directory $MODEL_DIR"
           MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         else
-          echo "bench:mlx: {{.MLX_MODEL}} from HF cache {{.CACHE}} (no download)"
+          echo "bench:mlx: {{.MLX_MODEL}} (cache first under {{.CACHE}}; downloads if missing)"
           MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         fi
 
