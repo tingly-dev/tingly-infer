@@ -110,8 +110,12 @@ type Result struct {
 const DefaultOutputTokens = 4096
 
 // FitOutput sizes an omitted output budget: the context left after the
-// prompt, capped by limit. A result below 1 means the prompt fills the window.
+// prompt, capped by limit, or by DefaultOutputTokens when limit is not
+// positive. A result below 1 means the prompt fills the window.
 func FitOutput(window, prompt, limit int) int {
+	if limit < 1 {
+		limit = DefaultOutputTokens
+	}
 	return min(window-prompt, limit)
 }
 

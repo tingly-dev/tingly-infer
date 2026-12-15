@@ -137,6 +137,9 @@ func TestStoriesOmittedMaxTokens(t *testing.T) {
 		got = limit
 		return contracts.Result{FinishReason: "length", CompletionTokens: limit}, nil
 	}, func(string) int { return 10 })
+	if contracts.FitOutput(window, 10, 0) != window-10 {
+		t.Fatal("zero limit not defaulted")
+	}
 	for body, want := range map[string]int{`{"model":"` + ModelID + `","messages":[{"role":"user","content":"hi"}]}`: window - 10,
 		`{"model":"` + ModelID + `","messages":[{"role":"user","content":"hi"}],"max_tokens":9}`: 9} {
 		if w := post(h, body); w.Code != 200 || got != want {
