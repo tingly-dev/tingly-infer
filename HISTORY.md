@@ -396,3 +396,14 @@ Linux x86_64，80 核，CGO_ENABLED=0。导出环境由 uv 按 `script/mlxexport
 - 未测：7B 与 30B-A3B 仓库只取头信息的导出被本机权限策略拦截，未运行。
 
 复查：`script/mlxexport/parity.sh <venv> <libmlxc.so> <工作目录> <模型目录>...`，见 [script/mlxexport](script/mlxexport/README.md)。
+
+## 2026-12-15 · MLX 算子绑定（mlxrt）
+
+Linux x86_64，80 核，CGO_ENABLED=0。`internal/backend/mlxrt` 用 purego 在运行时加载 mlx-c 提交 `3a68346`（固定 MLX v0.32.5），为 Go 侧从 config 与权重构建模型图提供类型化算子。libmlxc 由 `script/mlxrt/build.sh` 用 venv 轮子里的 `libmlx.so` 构建；Python 只在生成参考值时使用。
+
+- 参考值：Python MLX 0.32.5 生成 `internal/backend/mlxrt/testdata/ops.json`，81 个张量、43 个用例，提交后测试不运行 Python。覆盖 f32/f16/bf16 创建与转换、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu/gelu_approx/gelu_fast、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum/put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与数组 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入，以及流、求值、内存统计和错误路径。
+- 本机结果：`MLX_LIB=libmlxc.so CGO_ENABLED=0 go test ./internal/backend/mlxrt` 全部通过；`CGO_ENABLED=1 go test -race` 通过；不设置 `MLX_LIB` 时算子测试跳过，`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+- mlx-c 里不顺手的点：`silu`/`gelu` 不是核心算子，需用 sigmoid/erf/tanh 组合；本构建未导出 `mlx_array_data_float16/bfloat16`，f16/bf16 只能 `astype(float32)` 读出；`mlx_topk_axis` 不返回索引；`argmax` 返回 uint32；`mlx_contiguous` 多一个 `allow_col_major` 参数；`mlx_string_new` 等构造器成功时句柄值为 0；转置/切片结果必须连续化后再读数据。
+- 运行时约束：MLX 错误处理是进程级单例，绑定把所有调用串行化并在回调内复制错误串；流按线程，执行协程必须 `runtime.LockOSThread`。
+
+复查：`script/mlxrt/build.sh <venv> <输出目录>`，再按 [script/mlxrt](script/mlxrt/README.md) 生成参考值并设置 `MLX_LIB` 运行测试。
