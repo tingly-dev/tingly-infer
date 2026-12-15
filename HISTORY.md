@@ -463,3 +463,4 @@ CGO_ENABLED=0 go test ./internal/hfcache
 # 缺失的仓库会自动下载；离线校验：
 OFFLINE=1 task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 ```
+- HTTP 诊断追加（2026-12-15）：Mac 上的 502 暴露出错误信息不足。现在失败信息包含完整 URL、host、HTTP 状态、最多 200 字节响应体、耗时、endpoint 与脱敏代理；429/5xx 与网络错误按 200/400 ms 重试 3 次；`HF_ENDPOINT` 同时作用于元数据、下载、分页 `Link` 和指向 huggingface.co 的重定向；残留超过 1 小时的 `.tmp-*` snapshot 会清理，最终安装仍是原子改名。测试用假服务器覆盖 502 上下文、429-then-200、跨主机重定向、镜像 Link 重写、代理脱敏与断网错误，均不访问外网。

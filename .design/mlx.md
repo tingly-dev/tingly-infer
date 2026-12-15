@@ -644,7 +644,7 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过�
 Mac 上先 `task mlx:fetch` 安装固定运行时（见[运行时库供给](#运行时库供给mlxfetch2026-12-15)），再运行 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名>`；`MLX_DEVICE` 默认 `gpu`（Metal），`MLX_DEVICE=cpu` 可切 CPU，`MLX_LIB` 仍可显式覆盖运行时。模型解析由 `internal/hfcache` 统一提供，`serve:mlx` 之后复用同一实现：
 
 - **本地优先**：直接目录，然后 `HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>`；命中时打印 source、路径与 revision。
-- **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`model*.safetensors` 到标准 hub 布局（唯一临时目录，全部完成后原子改名；中断则下次重下，不会留下半个 snapshot），逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。非 main 的 revision 只写 `refs/<revision>`，不会改动 `refs/main`。
+- **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`model*.safetensors` 到标准 hub 布局（唯一临时目录，全部完成后原子改名；中断则下次重下，不会留下半个 snapshot），逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。非 main 的 revision 只写 `refs/<revision>`，不会改动 `refs/main`。`HF_ENDPOINT`（如 `https://hf-mirror.com`）同时用于元数据、下载、分页 `Link` 与指向 huggingface.co 的重定向改写；429/5xx 与网络错误按 200/400 ms 重试 3 次。失败信息包含完整 URL、host、HTTP 状态、最多 200 字节的响应体、耗时、endpoint 与（脱敏后的）代理；代理存在时提示镜像、代理与 `huggingface-cli` 三种常见修复。超过 1 小时的残留 `.tmp-*` snapshot 会在下次下载前清理。
 - **离线**：`HF_HUB_OFFLINE=1` 或 `OFFLINE=1`（`MLX_PERF_OFFLINE`）禁止下载，错误里列出查找过的缓存根。
 
 它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。

@@ -6,12 +6,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -25,6 +30,7 @@ type fakeHub struct {
 	requests     int
 	resolvePaths []string
 	page2        bool // serve the tree in two pages
+	canonical    bool // pagination Link points at huggingface.co
 	lastTreeHits int
 }
 
@@ -41,7 +47,11 @@ func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/api/models/org/name/tree/"):
 		f.lastTreeHits++
 		if f.page2 && r.URL.Query().Get("page") == "" {
-			w.Header().Set("Link", fmt.Sprintf(`<%s/api/models/org/name/tree/%s?page=2>; rel="next"`, "http://"+r.Host, f.sha))
+			host := "http://" + r.Host
+			if f.canonical {
+				host = "https://huggingface.co"
+			}
+			w.Header().Set("Link", fmt.Sprintf(`<%s/api/models/org/name/tree/%s?page=2>; rel="next"`, host, f.sha))
 			f.writeTree(w, []string{"config.json"})
 			return
 		}
@@ -385,5 +395,276 @@ func TestUsableRequiresAllIndexShards(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "model-2.safetensors"), []byte("2"), 0o644)
 	if !usable(dir) {
 		t.Fatal("complete shard set is not usable")
+	}
+}
+
+func TestHTTP502Context(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, "bad gateway from proxy")
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("all_proxy", "")
+	t.Setenv("HTTPS_PROXY", "http://user:secret@proxy.example:8080")
+
+	ep, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.User = url.UserPassword("bob", "hunter2")
+	_, err = Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: ep.String()})
+	if err == nil {
+		t.Fatal("502 was accepted")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		srv.URL + "/api/models/org/name/revision/main",
+		"host=127.0.0.1",
+		"HTTP 502 Bad Gateway",
+		"bad gateway from proxy",
+		"after ",
+		"endpoint=" + srv.URL,
+		"proxy=HTTPS_PROXY=http://proxy.example:8080",
+		"hf-mirror.com",
+		"3 attempts",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "secret") || strings.Contains(msg, "hunter2") {
+		t.Errorf("credentials leaked:\n%s", msg)
+	}
+	if hits.Load() != 3 {
+		t.Errorf("revision hits = %d, want 3 attempts", hits.Load())
+	}
+}
+
+func TestRetry429ThenOK(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	var revHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/models/org/name/revision/", func(w http.ResponseWriter, r *http.Request) {
+		if revHits.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, "retry later")
+			return
+		}
+		hub.ServeHTTP(w, r)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != FromDownload || revHits.Load() != 2 {
+		t.Fatalf("source %s, revision hits %d", got.Source, revHits.Load())
+	}
+}
+
+func TestRedirectToOtherHost(t *testing.T) {
+	var blobHits atomic.Int32
+	blob := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blobHits.Add(1)
+		io.WriteString(w, "weights")
+	}))
+	t.Cleanup(blob.Close)
+
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "weights"})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, blob.URL+"/blob", http.StatusTemporaryRedirect)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || string(b) != "weights" {
+		t.Fatalf("redirected content %q, %v", b, err)
+	}
+	if blobHits.Load() != 1 {
+		t.Fatalf("blob hits = %d", blobHits.Load())
+	}
+}
+
+func TestHFEndpointMirrorPagination(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	hub.page2, hub.canonical = true, true
+	srv := startHub(t, hub)
+	t.Setenv("HF_ENDPOINT", srv.URL)
+
+	// Options.Endpoint is empty: HF_ENDPOINT must apply to metadata, links and
+	// downloads. The canonical huggingface.co Link is rewritten to the mirror.
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hub.lastTreeHits != 2 || got.Source != FromDownload {
+		t.Fatalf("tree pages %d, source %s", hub.lastTreeHits, got.Source)
+	}
+	if _, err := os.Stat(filepath.Join(got.Dir, "model.safetensors")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRewriteHost(t *testing.T) {
+	ep, _ := url.Parse("https://hf-mirror.com")
+	cases := map[string]string{
+		"https://huggingface.co/api/models/x":     "https://hf-mirror.com/api/models/x",
+		"http://www.huggingface.co/a?b=1":         "https://hf-mirror.com/a?b=1",
+		"https://cdn-lfs.huggingface.co/blob":     "https://cdn-lfs.huggingface.co/blob",
+		"https://huggingface.co.evil.example/api": "https://huggingface.co.evil.example/api",
+	}
+	for in, want := range cases {
+		u, err := url.Parse(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rewriteHost(u, ep).String(); got != want {
+			t.Errorf("rewriteHost(%s) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestProxyRedaction(t *testing.T) {
+	got := redactProxy("http://user:secret@proxy.example:8080")
+	if got != "http://proxy.example:8080" || strings.Contains(got, "secret") {
+		t.Fatalf("redactProxy = %q", got)
+	}
+	if got := redactProxy("user:secret@proxy.example:8080"); strings.Contains(got, "secret") {
+		t.Fatalf("schemeless proxy leaked credentials: %q", got)
+	}
+}
+
+func TestNetworkErrorContext(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	endpoint := "http://" + addr
+	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: endpoint}); err == nil {
+		t.Fatal("closed port was reachable")
+	} else {
+		msg := err.Error()
+		for _, want := range []string{endpoint + "/api/models/org/name/revision/main", "host=" + addr, "3 attempts", "endpoint=" + endpoint, "hint:"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("network error lacks %q:\n%s", want, msg)
+			}
+		}
+	}
+}
+
+func TestPartialStateCleanup(t *testing.T) {
+	root := t.TempDir()
+	snapshots := filepath.Join(root, "models--org--name", "snapshots")
+	incomplete := filepath.Join(snapshots, testSHA)
+	if err := os.MkdirAll(incomplete, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(incomplete, "config.json"), []byte("stale"), 0o644)
+	stale := filepath.Join(snapshots, testSHA+".tmp-stale")
+	os.MkdirAll(stale, 0o755)
+	os.WriteFile(filepath.Join(stale, "junk"), []byte("x"), 0o644)
+	old := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(filepath.Join(stale, "junk"), old, old)
+	os.Chtimes(stale, old, old)
+
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	srv := startHub(t, hub)
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != FromDownload || !usable(got.Dir) {
+		t.Fatalf("got %+v", got)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp remains: %v", err)
+	}
+	entries, _ := os.ReadDir(snapshots)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("temporary snapshot left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestRedirectLoopFailsFast(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	var resolveHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/org/name/resolve/", func(w http.ResponseWriter, r *http.Request) {
+		resolveHits.Add(1)
+		http.Redirect(w, r, "https://huggingface.co/elsewhere", http.StatusFound)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "redirect loop") {
+		t.Fatalf("redirect error = %v", err)
+	}
+	if resolveHits.Load() != 3 {
+		t.Errorf("resolve attempts = %d, want 3", resolveHits.Load())
+	}
+}
+
+func TestEndpointPathRejected(t *testing.T) {
+	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: "https://mirror.example/hf"})
+	if err == nil || !strings.Contains(err.Error(), "without a path") {
+		t.Fatalf("endpoint path error = %v", err)
+	}
+}
+
+func TestMetadataBodyRetry(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	var revHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/models/org/name/revision/", func(w http.ResponseWriter, r *http.Request) {
+		if revHits.Add(1) != 1 {
+			hub.ServeHTTP(w, r)
+			return
+		}
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("response is not hijackable")
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// Promise 100 bytes, send a prefix, then drop the connection.
+		buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"sha\":\"")
+		buf.Flush()
+		conn.Close()
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != FromDownload || revHits.Load() != 2 {
+		t.Fatalf("source %s, revision hits %d", got.Source, revHits.Load())
 	}
 }

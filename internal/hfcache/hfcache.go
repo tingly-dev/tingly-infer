@@ -316,11 +316,67 @@ type treeEntry struct {
 type client struct {
 	http     *http.Client
 	endpoint string
+	ep       *url.URL
+	user     *url.Userinfo // endpoint basic auth, never printed
 	token    string
+	proxy    string // redacted or "none"
+	proxySet bool
 	progress func(Progress)
 }
 
-func download(ctx context.Context, repo, revision, root string, opt Options) (Result, error) {
+// fetchError is one failed HTTP exchange with enough context to diagnose a
+// proxy, a mirror or an outage: the full URL, host, status, response body
+// prefix, elapsed time and the endpoint/proxy in effect.
+type fetchError struct {
+	URL      string
+	Host     string
+	Endpoint string
+	Proxy    string
+	Status   string // e.g. "502 Bad Gateway"; empty for a transport error
+	Body     string
+	Elapsed  time.Duration
+	Attempts int
+	Cause    error
+	hint     bool
+}
+
+func (e *fetchError) Unwrap() error { return e.Cause }
+
+func (e *fetchError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "hfcache: GET %s (host=%s) failed after %s", e.URL, e.Host, roundDur(e.Elapsed))
+	if e.Attempts > 1 {
+		fmt.Fprintf(&b, " (%d attempts)", e.Attempts)
+	}
+	switch {
+	case e.Status != "":
+		fmt.Fprintf(&b, ": HTTP %s", e.Status)
+		if e.Cause != nil {
+			fmt.Fprintf(&b, ": %v", e.Cause)
+		}
+		fmt.Fprintf(&b, ": body=%q", e.Body)
+	case e.Cause != nil:
+		fmt.Fprintf(&b, ": %v", e.Cause)
+	}
+	fmt.Fprintf(&b, "\n  endpoint=%s proxy=%s", e.Endpoint, e.Proxy)
+	if e.hint {
+		b.WriteString("\n  hint: if huggingface.co is unreachable, set HF_ENDPOINT=https://hf-mirror.com; " +
+			"if a proxy is configured, check HTTPS_PROXY/HTTP_PROXY; " +
+			"or pre-download with `huggingface-cli download <repo>` and rerun")
+	}
+	return b.String()
+}
+
+func roundDur(d time.Duration) time.Duration {
+	if d < time.Millisecond {
+		return d.Round(time.Microsecond)
+	}
+	return d.Round(time.Millisecond)
+}
+
+// endpointFrom resolves Options.Endpoint, then HF_ENDPOINT, then the canonical
+// host.
+func endpointFrom(opt Options) (*url.URL, error) {
 	endpoint := opt.Endpoint
 	if endpoint == "" {
 		endpoint = os.Getenv("HF_ENDPOINT")
@@ -331,25 +387,106 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	endpoint = strings.TrimSuffix(endpoint, "/")
 	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return Result{}, fmt.Errorf("hfcache: invalid endpoint %q", endpoint)
+		return nil, fmt.Errorf("hfcache: invalid endpoint %q", endpoint)
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("hfcache: endpoint %q must be a scheme and host without a path", endpoint)
+	}
+	return u, nil
+}
+
+// isCanonicalHF reports a redirect/pagination URL that a mirror should serve
+// instead. CDN hosts are deliberately not rewritten.
+func isCanonicalHF(host string) bool {
+	h := strings.ToLower(host)
+	return h == "huggingface.co" || h == "www.huggingface.co"
+}
+
+// rewriteHost moves a canonical huggingface.co URL onto the configured
+// endpoint, which is what a mirror needs for Link headers and redirects.
+func rewriteHost(u *url.URL, ep *url.URL) *url.URL {
+	if u == nil || ep == nil || !isCanonicalHF(u.Host) || strings.EqualFold(u.Host, ep.Host) {
+		return u
+	}
+	out := *u
+	out.Scheme, out.Host = ep.Scheme, ep.Host
+	return &out
+}
+
+// proxyFromEnv reports the proxy settings that Go's transport consults, with
+// userinfo redacted. Go does not read ALL_PROXY, so neither do we.
+func proxyFromEnv() (string, bool) {
+	var parts []string
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if v := os.Getenv(k); v != "" {
+			parts = append(parts, k+"="+redactProxy(v))
+		}
+	}
+	if len(parts) == 0 {
+		return "none", false
+	}
+	return strings.Join(parts, ","), true
+}
+
+func redactProxy(raw string) string {
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<unparseable proxy>"
+	}
+	u.User = nil
+	return u.String()
+}
+
+func download(ctx context.Context, repo, revision, root string, opt Options) (Result, error) {
+	ep, err := endpointFrom(opt)
+	if err != nil {
+		return Result{}, err
 	}
 	token := opt.Token
 	if token == "" {
 		token = os.Getenv("HF_TOKEN")
 	}
-	hc := opt.Client
-	if hc == nil {
+	base := opt.Client
+	if base == nil {
 		// No overall timeout: shards can be many gigabytes. Response header
 		// and TLS timeouts still bound the metadata calls and a stalled
 		// connection before the body starts.
-		hc = &http.Client{Transport: &http.Transport{
+		base = &http.Client{Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			ResponseHeaderTimeout: 60 * time.Second,
 			TLSHandshakeTimeout:   15 * time.Second,
 			IdleConnTimeout:       90 * time.Second,
 		}}
 	}
-	c := &client{http: hc, endpoint: endpoint, token: token, progress: opt.Progress}
+	user := ep.User
+	ep.User = nil
+	c := &client{endpoint: strings.TrimSuffix(ep.String(), "/"), ep: ep, user: user, token: token, progress: opt.Progress}
+	c.proxy, c.proxySet = proxyFromEnv()
+	hc := *base
+	orig := hc.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if orig != nil {
+			if err := orig(req, via); err != nil {
+				return err
+			}
+		}
+		before := req.URL
+		req.URL = rewriteHost(req.URL, c.ep)
+		if req.URL != before && len(via) > 0 && strings.EqualFold(req.URL.Host, via[len(via)-1].URL.Host) {
+			return fmt.Errorf("redirect loop: %s redirected to %s, which rewrites back to %s", via[len(via)-1].URL, before, req.URL)
+		}
+		// Go drops Authorization on a host change; a rewritten mirror request
+		// is still going to the configured endpoint, so restore it.
+		c.authorize(req)
+		return nil
+	}
+	c.http = &hc
 
 	sha, err := c.revision(ctx, repo, revision)
 	if err != nil {
@@ -367,6 +504,7 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return Result{}, err
 	}
+	cleanupStaleTemps(dir)
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
 	if err != nil {
 		return Result{}, err
@@ -415,6 +553,115 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	return result, nil
 }
 
+// cleanupStaleTemps removes temporary snapshots left behind by a killed
+// process. Staleness is based on the newest modification inside the directory,
+// because writing one large shard does not touch the directory mtime; a live
+// download is never removed. The final snapshot is installed by renaming a
+// complete temporary directory, never by writing into it.
+func cleanupStaleTemps(dir string) {
+	parent := filepath.Dir(dir)
+	prefix := filepath.Base(dir) + ".tmp-"
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		path := filepath.Join(parent, e.Name())
+		if tempStale(path) {
+			os.RemoveAll(path)
+		}
+	}
+}
+
+func tempStale(path string) bool {
+	newest := time.Time{}
+	filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return !newest.IsZero() && time.Since(newest) > time.Hour
+}
+
+const maxAttempts = 3
+
+func backoff(attempt int) time.Duration {
+	return time.Duration(200<<uint(attempt-1)) * time.Millisecond
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func retryableStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+}
+
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+// errorFor builds a fetchError with the endpoint, proxy and elapsed context.
+func (c *client) errorFor(u string, start time.Time, attempt, code int, status string, body []byte, cause error) *fetchError {
+	e := &fetchError{
+		URL: u, Host: hostOf(u), Endpoint: c.endpoint, Proxy: c.proxy,
+		Status: status, Body: snippet(body), Elapsed: time.Since(start),
+		Attempts: attempt, Cause: cause,
+	}
+	e.hint = cause != nil || c.proxySet || code == http.StatusTooManyRequests || code >= 500
+	return e
+}
+
+// do performs one GET with retries for transport errors and 429/5xx. It
+// returns a response whose body the caller must close. Non-retryable statuses
+// and exhausted retries produce a fetchError carrying the full exchange.
+func (c *client) do(ctx context.Context, u string) (*http.Response, error) {
+	start := time.Now()
+	var last *fetchError
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		req, err := c.request(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			last = c.errorFor(u, start, attempt, 0, "", nil, err)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
+			}
+		} else if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		} else {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 201))
+			resp.Body.Close()
+			last = c.errorFor(u, start, attempt, resp.StatusCode, resp.Status, body, nil)
+			if !retryableStatus(resp.StatusCode) {
+				return nil, last
+			}
+		}
+		if attempt == maxAttempts {
+			break
+		}
+		if err := sleepCtx(ctx, backoff(attempt)); err != nil {
+			return nil, fmt.Errorf("hfcache: GET %s: %w", u, err)
+		}
+	}
+	return nil, last
+}
+
 func (c *client) revision(ctx context.Context, repo, revision string) (string, error) {
 	var out struct {
 		SHA string `json:"sha"`
@@ -434,28 +681,16 @@ func (c *client) tree(ctx context.Context, repo, sha string) ([]apiFile, error) 
 	var out []apiFile
 	seen := 0
 	for next != "" {
-		req, err := c.request(ctx, next)
+		body, header, err := c.fetchBody(ctx, next, MaxTreeBytes)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := c.http.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("hfcache: tree: %w", err)
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, MaxTreeBytes+1))
-		resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("hfcache: tree: %w", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("hfcache: tree: HTTP %d: %s", resp.StatusCode, snippet(body))
-		}
 		if len(body) > MaxTreeBytes {
-			return nil, fmt.Errorf("hfcache: tree response exceeds %d bytes", MaxTreeBytes)
+			return nil, fmt.Errorf("hfcache: GET %s: tree response exceeds %d bytes", next, MaxTreeBytes)
 		}
 		var page []treeEntry
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("hfcache: tree: %w", err)
+			return nil, fmt.Errorf("hfcache: GET %s: tree decode: %w", next, err)
 		}
 		seen += len(page)
 		if seen > 10_000 {
@@ -482,7 +717,7 @@ func (c *client) tree(ctx context.Context, repo, sha string) ([]apiFile, error) 
 				return nil, fmt.Errorf("hfcache: %s needs more than %d files", repo, maxFiles)
 			}
 		}
-		next = nextLink(resp.Header.Get("Link"), next, c.endpoint)
+		next = nextLink(header.Get("Link"), next, c.ep)
 	}
 	hasConfig, hasWeights := false, false
 	for _, f := range out {
@@ -495,53 +730,90 @@ func (c *client) tree(ctx context.Context, repo, sha string) ([]apiFile, error) 
 	return out, nil
 }
 
-// file downloads one file into dst. shaOK reports a SHA-256 check.
+// file downloads one file into dst, retrying a broken body. shaOK reports a
+// SHA-256 check.
 func (c *client) file(ctx context.Context, repo, sha string, f apiFile, dst string) (shaOK bool, downloaded int64, err error) {
 	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
-	req, err := c.request(ctx, u)
-	if err != nil {
-		return false, 0, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return false, 0, fmt.Errorf("hfcache: %s: %w", f.Path, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return false, 0, fmt.Errorf("hfcache: %s: HTTP %d: %s", f.Path, resp.StatusCode, snippet(body))
-	}
-	part := dst + ".part"
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return false, 0, err
 	}
+	part := dst + ".part"
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		resp, err := c.do(ctx, u)
+		if err != nil {
+			return false, 0, err
+		}
+		start := time.Now()
+		ok, n, retry, err := c.writeOne(resp, u, f, part, start)
+		if err == nil {
+			if rerr := os.Rename(part, dst); rerr != nil {
+				os.Remove(part)
+				return false, 0, rerr
+			}
+			return ok, n, nil
+		}
+		os.Remove(part)
+		if ctx.Err() != nil {
+			return false, 0, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
+		}
+		if !retry || attempt == maxAttempts {
+			return false, 0, err
+		}
+		if serr := sleepCtx(ctx, backoff(attempt)); serr != nil {
+			return false, 0, fmt.Errorf("hfcache: GET %s: %w", u, serr)
+		}
+	}
+	return false, 0, fmt.Errorf("hfcache: GET %s: download failed", u)
+}
+
+// writeTracker remembers a local write failure so it is not mistaken for a
+// retryable network error.
+type writeTracker struct {
+	w   io.Writer
+	err error
+}
+
+func (t *writeTracker) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if err != nil && t.err == nil {
+		t.err = err
+	}
+	return n, err
+}
+
+// writeOne copies a 200 response into part and verifies size and, when HF
+// published one, the LFS SHA-256. retry is true when the body was truncated or
+// interrupted, so the caller may fetch it again.
+func (c *client) writeOne(resp *http.Response, u string, f apiFile, part string, start time.Time) (shaOK bool, n int64, retry bool, err error) {
 	out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
-		return false, 0, err
+		resp.Body.Close()
+		return false, 0, false, err
 	}
+	wt := &writeTracker{w: out}
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(out, h), resp.Body)
+	n, copyErr := io.Copy(io.MultiWriter(wt, h), resp.Body)
+	resp.Body.Close()
 	closeErr := out.Close()
-	if copyErr != nil || closeErr != nil {
-		os.Remove(part)
-		return false, 0, fmt.Errorf("hfcache: %s: %v %v", f.Path, copyErr, closeErr)
+	if copyErr != nil {
+		if wt.err != nil {
+			return false, n, false, fmt.Errorf("hfcache: %s: write: %w", part, wt.err)
+		}
+		return false, n, true, c.errorFor(u, start, 1, 0, "", nil, copyErr)
+	}
+	if closeErr != nil {
+		return false, n, false, fmt.Errorf("hfcache: %s: write: %w", part, closeErr)
 	}
 	if n != f.Size {
-		os.Remove(part)
-		return false, 0, fmt.Errorf("hfcache: %s: got %d bytes, tree says %d", f.Path, n, f.Size)
+		return false, n, true, fmt.Errorf("hfcache: GET %s: got %d bytes, tree says %d", u, n, f.Size)
 	}
 	if f.SHA != "" {
 		if got := hex.EncodeToString(h.Sum(nil)); got != f.SHA {
-			os.Remove(part)
-			return false, 0, fmt.Errorf("hfcache: %s: sha256 %s, Hugging Face says %s", f.Path, got, f.SHA)
+			return false, n, false, fmt.Errorf("hfcache: GET %s: sha256 %s, Hugging Face says %s", u, got, f.SHA)
 		}
 		shaOK = true
 	}
-	if err := os.Rename(part, dst); err != nil {
-		os.Remove(part)
-		return false, 0, err
-	}
-	return shaOK, n, nil
+	return shaOK, n, false, nil
 }
 
 func (c *client) request(ctx context.Context, u string) (*http.Request, error) {
@@ -550,36 +822,67 @@ func (c *client) request(ctx context.Context, u string) (*http.Request, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "tingly-infer/hfcache")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
+	c.authorize(req)
 	return req, nil
 }
 
+// authorize adds HF_TOKEN or endpoint basic auth, but only for the configured
+// endpoint host; CDN redirects must never see it.
+func (c *client) authorize(req *http.Request) {
+	if c.ep == nil || !strings.EqualFold(req.URL.Host, c.ep.Host) {
+		return
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		return
+	}
+	if c.user != nil {
+		if pw, ok := c.user.Password(); ok {
+			req.SetBasicAuth(c.user.Username(), pw)
+		}
+	}
+}
+
 func (c *client) getJSON(ctx context.Context, u string, v any) error {
-	req, err := c.request(ctx, u)
+	b, _, err := c.fetchBody(ctx, u, MaxTreeBytes)
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("hfcache: %w", err)
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxTreeBytes+1))
-	if err != nil {
-		return fmt.Errorf("hfcache: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("hfcache: HTTP %d: %s", resp.StatusCode, snippet(b))
-	}
 	if len(b) > MaxTreeBytes {
-		return fmt.Errorf("hfcache: response exceeds %d bytes", MaxTreeBytes)
+		return fmt.Errorf("hfcache: GET %s: response exceeds %d bytes", u, MaxTreeBytes)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("hfcache: %w", err)
+		return fmt.Errorf("hfcache: GET %s: decode: %w: body=%q", u, err, snippet(b))
 	}
 	return nil
+}
+
+// fetchBody GETs u and reads the body, retrying a connection that drops while
+// the body is streaming. limit bounds the allocation; callers check the
+// returned length.
+func (c *client) fetchBody(ctx context.Context, u string, limit int64) ([]byte, http.Header, error) {
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		resp, err := c.do(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+		start := time.Now()
+		b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		if err == nil {
+			return b, resp.Header, nil
+		}
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
+		}
+		if attempt == maxAttempts {
+			return nil, nil, c.errorFor(u, start, attempt, 0, "", nil, err)
+		}
+		if serr := sleepCtx(ctx, backoff(attempt)); serr != nil {
+			return nil, nil, fmt.Errorf("hfcache: GET %s: %w", u, serr)
+		}
+	}
+	return nil, nil, fmt.Errorf("hfcache: GET %s: body failed", u)
 }
 
 // wanted selects root metadata and the model*.safetensors shards the graph
@@ -624,9 +927,10 @@ func isSHA256(s string) bool {
 	return err == nil
 }
 
-// nextLink extracts rel="next" from a Link header, resolved against current,
-// and only accepts a URL on the same endpoint host.
-func nextLink(header, current, endpoint string) string {
+// nextLink extracts rel="next" from a Link header, resolved against current.
+// A canonical huggingface.co link is rewritten onto the configured endpoint
+// (mirrors return such links); any other host is rejected.
+func nextLink(header, current string, endpoint *url.URL) string {
 	for _, part := range strings.Split(header, ",") {
 		if !strings.Contains(part, `rel="next"`) {
 			continue
@@ -639,15 +943,15 @@ func nextLink(header, current, endpoint string) string {
 		next := part[start+1 : end]
 		base, err1 := url.Parse(current)
 		u, err2 := url.Parse(next)
-		ep, err3 := url.Parse(endpoint)
-		if err1 != nil || err2 != nil || err3 != nil {
+		if err1 != nil || err2 != nil || endpoint == nil {
 			return ""
 		}
 		u = base.ResolveReference(u)
+		u = rewriteHost(u, endpoint)
 		if u.Scheme != "https" && u.Scheme != "http" {
 			return ""
 		}
-		if u.Host != ep.Host {
+		if !strings.EqualFold(u.Host, endpoint.Host) {
 			return ""
 		}
 		return u.String()
@@ -665,9 +969,9 @@ func writeRef(root, repo, revision, sha string) error {
 }
 
 func snippet(b []byte) string {
-	s := strings.TrimSpace(string(b))
+	s := strings.Join(strings.Fields(string(b)), " ")
 	if len(s) > 200 {
-		s = s[:200]
+		s = strings.ToValidUTF8(s[:200], "")
 	}
 	return s
 }
