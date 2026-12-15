@@ -358,3 +358,14 @@ TestThinkingBudgetLive 已加入，但共享权重目录没有 Qwen3 或 Qwen3.5
 两种模式的输出逐字一致。会话 KV 在子进程内复用（第二轮 CachedTokens > 0）。流式中途杀掉子进程后，请求返回 ErrWorker，下一请求在重启后成功且输出一致。主机由多个线程共享（Xeon E5-2698 v4，负载 20–40），单次测量差异可达 10%，此处开销只说明量级。TTFT 含首轮预热，不作比较。
 
 CLI 冒烟：`-isolation worker` 启动同一模型，向子进程发送 SIGSEGV，服务进程存活，下一请求等待重启后回答 Paris，`/healthz` 报告 crashes 1、restarts 1，`/metrics` 的 `tingly_infer_worker_crashes_total` 为 1。服务收到 SIGTERM 后子进程随之退出。Windows 的句柄继承路径只做了交叉编译。
+
+## 2026-12-15 · 图像生成原型（stable-diffusion.cpp）
+
+Linux x86_64，Xeon E5-2698 v4，16 线程，CGO_ENABLED=0。sd.cpp `master-1247-bb5af6a` 官方 Linux CPU 包，经 purego 加载 `libstable-diffusion.so`，ggml 选择 `libggml-cpu-haswell.so`。权重为 SD-Turbo `sd_turbo-f16-q8_0.gguf`（Green-Sky/SD-Turbo-GGUF，SHA-256 已校验）。
+
+- 512×512、1 步、CFG 1、euler_a、seed 42：22.9 秒出图，包含首次组件加载，收到 2 个 sampling 进度事件。
+- 20 步生成在第 1 步后取消：4.2 秒后返回 SD_STATUS_CANCELLED，同一上下文随后生成 256×256 成功。
+- 加载耗时与生成耗时未分开测量，进程内存峰值未记录。
+- 首次运行报 “No devices found”：发行版的 CPU 后端是动态加载的，需要调用 `ggml_backend_load_all_from_path`，并且必须通过 sd 库句柄解析该符号，见[绑定细节](.design/image.md#绑定细节)。
+
+复查：`TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<gguf> go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp`。
