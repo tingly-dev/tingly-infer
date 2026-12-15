@@ -135,7 +135,7 @@ func TestModelsCapabilities(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
 	var list struct {
 		Data []struct {
-			ID   string    `json:"id"`
+			ID   string   `json:"id"`
 			Caps ModelCap `json:"capabilities"`
 		} `json:"data"`
 	}
@@ -155,7 +155,7 @@ func TestModelsCapabilities(t *testing.T) {
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models/emb", nil))
 	var one struct {
-		ID   string    `json:"id"`
+		ID   string   `json:"id"`
 		Caps ModelCap `json:"capabilities"`
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &one) != nil || one.ID != "emb" || !one.Caps.Embeddings || one.Caps.Chat {
