@@ -35,13 +35,21 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 run git -C "$SRC" checkout "$COMMIT"
 
-run cmake -S "$SRC" -B "$OUT/build" -G Ninja \
+# Ninja is faster but optional; macOS does not ship it by default.
+GEN=()
+if command -v ninja >/dev/null 2>&1; then
+  GEN=(-G Ninja)
+else
+  echo "ninja not found; using the default CMake generator" >&2
+fi
+run cmake -S "$SRC" -B "$OUT/build" ${GEN[@]+"${GEN[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON \
   -DMLX_C_BUILD_EXAMPLES=OFF \
   -DMLX_C_USE_SYSTEM_MLX=ON \
   -DMLX_DIR="$MLX_DIR"
-run cmake --build "$OUT/build" -j "$(nproc 2>/dev/null || echo 4)"
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+run cmake --build "$OUT/build" -j "$JOBS"
 
 if [ "$DRY" != "--dry-run" ]; then
   LIB=$(ls "$OUT"/build/libmlxc.so "$OUT"/build/libmlxc.dylib 2>/dev/null | head -1 || true)

@@ -9,3 +9,4 @@
 /tingly-infer.exe
 __pycache__/
 *.pyc
+/dist/

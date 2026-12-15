@@ -671,6 +671,75 @@ Mac 上评测用 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名> MLX_LI
 - **需要新 block 的家族**（MoE、gemma3）：约 2–4 天，主要是计划字段、权重布局（融合 `switch_mlp`）、块实现与一份新的 oracle 参考；MoE 还要处理 router 的 top-k 与权重归一化。
 - **需要新 RoPE 缩放的家族**：每种缩放约半天，用 Go 计算 freqs 后交给 `FastRope`，并且必须有对应参考模型。当前只有 default/linear；其余在 `Open` 报错。
 
+## 运行时库供给（mlx:fetch，2026-12-15）
+
+[事实] 截至 2026-12-15，MLX 运行时没有可直接下载的 macOS 二进制发行包。macOS 的 `mlx` PyPI wheel 只有 Python 代码和 `mlx/core.cpython-XXX-darwin.so`，**不含** `libmlx.dylib`；原生库放在它声明的依赖 [`mlx-metal`](https://pypi.org/project/mlx-metal/0.32.5/) wheel 里。`mlx-c` 只发布源码标签，没有 GitHub Release 或预编译库。因此一次安装要凑齐两半：
+
+| 组成 | 来源 | 为什么必须成对 |
+|---|---|---|
+| `libmlx.dylib`、`mlx.metallib` | `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` 的 `mlx/lib/` | Metal 内核在 `mlx.metallib` 里，由 `libmlx.dylib` 从同目录加载；换版本必须同时换 |
+| `libmlxc.dylib` | 从 [mlx-c](https://github.com/ml-explore/mlx-c) 提交 `3a68346` 源码构建 | mlx-c 把 MLX 版本编进 `mlx_version`，并对 MLX 的 ABI 有要求；与 MLX 0.32.5 编译在一起 |
+
+`internal/backend/mlxrt` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`internal/backend/mlxrt/lib.go`）。安装器把同一组值写在 `internal/mlxpack` 与 `script/mlx/assets.go`，`go test ./script/mlx` 交叉核对三处一致，避免只改一处。
+
+### 固定清单
+
+`script/mlx/assets.go` 只登记 `darwin-arm64`，Windows/Linux 暂不供给（用户决定先只支持 macOS）。清单按大小与 SHA-256 固定两个 wheel 和两个成员：
+
+| 文件 | 大小（字节） | SHA-256 |
+|---|---|---|
+| `mlx-0.32.5-cp312-cp312-macosx_14_0_arm64.whl`（建 venv 用） | 675709 | `d3564cd8286642ce93d74f7a303899c15a45705278766a09c34fa155da4489c4` |
+| `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` | 45802982 | `c662c3543b9c5da2cbe121269cdf099d14447a48dac2d4d3e96965df3629c787` |
+| ↳ `mlx/lib/libmlx.dylib` → 安装为 `libmlx.dylib` | 21823712 | `2b59923a28080f99d6bff87cf9432f1da5bc641ffab03df6bb8daece764cc2c7` |
+| ↳ `mlx/lib/mlx.metallib` → 安装为 `mlx.metallib` | 153125744 | `ec8ff5107227f9f683f1d61c7940dbfc2a90fb199bf41dce11beb0db5393fca0` |
+
+libmlxc 的构建参数也记录在清单里：`-DCMAKE_BUILD_TYPE=Release`、`-DBUILD_SHARED_LIBS=ON`、`-DMLX_C_BUILD_EXAMPLES=OFF`、`-DMLX_C_USE_SYSTEM_MLX=ON`、`-DMLX_DIR=<venv>/.../mlx/share/cmake/MLX`，由 `script/mlxrt/build.sh` 执行（Ninja 存在时用 Ninja，否则用默认生成器）。选 `cp312` 是因为构建 venv 固定用 Python 3.12；`mlx-metal` 是 `py3-none`，与 Python 版本无关。
+
+### 安装、校验与布局
+
+```sh
+task mlx:fetch      # 首次安装；已安装且校验通过时直接跳过（status = mlx:check）
+task mlx:check      # 校验文件集与摘要，加载两个 dylib，解析绑定用到的全部符号并报告版本
+```
+
+默认目录是 `lib/mlx/0.32.5/darwin-arm64/`，里面只有 `libmlxc.dylib`、`libmlx.dylib`、`mlx.metallib` 和两个小文件：
+
+- `.sha256.json`：文件集与逐文件 SHA-256；校验时重算，任何改动都报错。
+- `install.json`：`{"mlx":"0.32.5","mlxc_commit":"3a68346...","mlxc_source":"build|archive:...|local:...","mlxc_sha256":"..."}`。它本身也计入 receipt，不能单独篡改。
+
+安装流程与 llama.cpp 相同：先检查 `lib/mlx/0.32.5/.archives/` 里已有的 wheel（大小与 SHA-256 都匹配才复用，可离线），缺的才下载；在临时目录解压、补齐 libmlxc、写 receipt，最后 `rename` 到最终目录。已存在的目录只校验不改写，被改动或版本过期时须手工删除后重新 `fetch`。
+
+`MLX_LIB` 仍是显式覆盖。未设置时，`bench:mlx` 调用 `go run ./script/mlx -lib` 取得安装目录的绝对路径（`internal/mlxpack` 是版本的唯一来源，Taskfile 不再单独写版本号），因此 Mac 上 `task bench:mlx MLX_MODEL=...` 不再需要传 `MLX_LIB`；`serve:mlx` 将来可以复用同一个 `-lib`。路径必须是绝对的，因为 `go test` 以包目录为工作目录。非 macOS 主机仍可用 `MLX_LIB` 指向自己构建的 `libmlxc.so`。
+
+### libmlxc 的构建回退与发布
+
+清单里的 `mlxc.archive` 目前是 `nil`，所以首次 `task mlx:fetch` 会在本机构建 libmlxc。它需要 macOS arm64、CMake、Xcode command line tools（clang、`install_name_tool`、`codesign`）、git，以及 uv（用固定 wheel 建 Python 3.12 venv）；缺哪个会一次列全。已有 venv 或已有 dylib 时可以跳过对应步骤：
+
+```sh
+go run ./script/mlx -venv /path/to/venv          # venv 里已装 mlx==0.32.5
+go run ./script/mlx -mlxc /path/libmlxc.dylib    # 用已有构建产物
+```
+
+构建产物用 `@rpath/libmlx.dylib` 链接 MLX。安装器把它改成 `@loader_path/libmlx.dylib` 并做 ad-hoc 重签名，这样两个 dylib 放在同一目录即可加载，不需要 `DYLD_LIBRARY_PATH`。修改 Mach-O 会破坏原签名，所以 `codesign --force --sign -` 是必须的。
+
+为了以后免去本机构建，在 Apple Silicon Mac（或 CI）上运行：
+
+```sh
+script/mlxrt/package.sh dist
+```
+
+它会重新校验 wheel、构建/重签名 libmlxc、加载校验版本，产出 `dist/libmlxc-0.32.5-darwin-arm64.tar.gz` 并打印归档与成员的 SHA-256。把归档上传到发布位置后，把 `size`/`sha256`/`member` 等填进 `script/mlx/assets.go` 的 `mlxc.archive`，安装器就会优先下载固定归档，不再要求 CMake/uv。归档只含 libmlxc，因为另外两半已经由固定 wheel 提供且体量更大（`mlx.metallib` 约 146 MiB）。
+
+### 版本一致性
+
+`task mlx:check` 在 macOS 上先用 purego 加载 `libmlx.dylib`，再通过 `mlxrt.Open` 加载 `libmlxc.dylib` 并解析绑定用到的全部符号，最后读 `mlx_version`。如果 libmlxc 报告的版本与 `install.json`/清单记录的 libmlx 版本不一致（例如手工换了 wheel 里的 dylib），检查失败并提示删除目录后重新 `fetch`，不会带着错配的库继续跑模型。
+
+### 验证状态
+
+[实测] 在 Linux 上可验证的部分：`go test ./script/mlx` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+
+[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.32.5`，然后跑一次 `task bench:mlx`。
+
 ## 与图像生成目标的关系
 
 [事实] stable-diffusion.cpp 的文档已有 [qwen_image](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/qwen_image.md)、qwen_image_2.1 和 qwen_image_edit；mflux 也支持 Qwen Image 与 Qwen Image 2.1。两条路线在 Mac 上都能跑 Qwen-Image。

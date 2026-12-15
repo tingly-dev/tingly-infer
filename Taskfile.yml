@@ -96,15 +96,20 @@ tasks:
     desc: Measure an MLX repo (HF cache first) or model directory with the Go graph
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
-      PERF_OUT: '{{.MLX_OUT | default ".local/bench-mlx.json"}}'
+      PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
       CACHE: '{{.HF_HUB_CACHE | default (printf "%s/.cache/huggingface/hub" (env "HOME"))}}'
+      # MLX_LIB wins; otherwise ask the installer where the pinned runtime is.
+      # The Go test runs with its package as the working directory, so the
+      # path must be absolute.
+      MLX_RUNTIME:
+        sh: 'printf "%s" "${MLX_LIB:-$(CGO_ENABLED=0 go run ./script/mlx -lib)}"'
     preconditions:
       - sh: 'test -n "{{.MLX_MODEL}}"'
         msg: 'Set MLX_MODEL to an HF repo id (e.g. mlx-community/Qwen2.5-0.5B-Instruct-4bit) or a model directory'
-      - sh: 'test -n "{{.MLX_LIB}}"'
-        msg: 'Set MLX_LIB to libmlxc.dylib/libmlxc.so (a file or its directory)'
+      - sh: 'test -e "{{.MLX_RUNTIME}}"'
+        msg: 'MLX libraries are not installed; run `task mlx:fetch` on macOS arm64 or set MLX_LIB to libmlxc.dylib/libmlxc.so (a file or its directory)'
     env:
-      MLX_LIB: '{{.MLX_LIB}}'
+      MLX_LIB: '{{.MLX_RUNTIME}}'
       MLX_GO_MODELS: '{{.CACHE}}'
       MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
       MLX_PERF_OUT: '{{.PERF_OUT}}'
@@ -114,8 +119,9 @@ tasks:
       - mkdir -p "$(dirname "{{.PERF_OUT}}")"
       - |
         if [ -d "{{.MLX_MODEL}}" ]; then
-          echo "bench:mlx: directory {{.MLX_MODEL}}"
-          MLX_PERF_MODEL_DIR="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
+          MODEL_DIR=$(cd "{{.MLX_MODEL}}" && pwd)
+          echo "bench:mlx: directory $MODEL_DIR"
+          MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         else
           echo "bench:mlx: {{.MLX_MODEL}} from HF cache {{.CACHE}} (no download)"
           MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
@@ -196,6 +202,18 @@ tasks:
     cmds:
       - task: build
       - '"{{.BIN}}" -lib "$INFER_LIB" -check-lib {{.CLI_ARGS}}'
+
+  mlx:fetch:
+    desc: Reuse or install the pinned MLX runtime (macOS arm64) in lib/
+    status:
+      - CGO_ENABLED=0 go run ./script/mlx -check
+    cmds:
+      - CGO_ENABLED=0 go run ./script/mlx
+
+  mlx:check:
+    desc: Verify the installed MLX pair, load both libraries and report the version
+    cmds:
+      - CGO_ENABLED=0 go run ./script/mlx -check
 
   win:cpu:
     aliases: [win]
