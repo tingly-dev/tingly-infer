@@ -536,11 +536,13 @@ func TestUsageSplit(t *testing.T) {
 		want contracts.Usage
 	}{
 		// A repeated 62-token prompt reads 61 and rewrites the last position.
-		{contracts.Result{PromptTokens: 62, CachedTokens: 61, CacheWriteTokens: 1, CompletionTokens: 5}, contracts.Usage{InputTokens: 0, CacheReadInputTokens: 61, CacheCreationInputTokens: 1, OutputTokens: 5}},
-		{contracts.Result{PromptTokens: 100, CachedTokens: 40, CacheWriteTokens: 30, CompletionTokens: 2}, contracts.Usage{InputTokens: 30, CacheReadInputTokens: 40, CacheCreationInputTokens: 30, OutputTokens: 2}},
+		{contracts.Result{PromptTokens: 62, CachedTokens: 61, CacheWriteTokens: 1, CompletionTokens: 5}, contracts.Usage{InputTokens: 0, CacheReadInputTokens: 61, CacheCreationInputTokens: 1, CacheCreation: contracts.CacheCreation{Ephemeral5mInputTokens: 1}, OutputTokens: 5}},
+		{contracts.Result{PromptTokens: 100, CachedTokens: 40, CacheWriteTokens: 30, CompletionTokens: 2}, contracts.Usage{InputTokens: 30, CacheReadInputTokens: 40, CacheCreationInputTokens: 30, CacheCreation: contracts.CacheCreation{Ephemeral5mInputTokens: 30}, OutputTokens: 2}},
+		// Writes under a 1h breakpoint come first in the prompt.
+		{contracts.Result{PromptTokens: 100, CachedTokens: 10, CacheWriteTokens: 50, CacheWrite1hTokens: 20}, contracts.Usage{InputTokens: 40, CacheReadInputTokens: 10, CacheCreationInputTokens: 50, CacheCreation: contracts.CacheCreation{Ephemeral5mInputTokens: 30, Ephemeral1hInputTokens: 20}}},
 		{contracts.Result{PromptTokens: 10, CompletionTokens: 1}, contracts.Usage{InputTokens: 10, OutputTokens: 1}},
 		// Inconsistent counters never yield negative input.
-		{contracts.Result{PromptTokens: 10, CachedTokens: 8, CacheWriteTokens: 8}, contracts.Usage{InputTokens: 0, CacheReadInputTokens: 8, CacheCreationInputTokens: 2}},
+		{contracts.Result{PromptTokens: 10, CachedTokens: 8, CacheWriteTokens: 8, CacheWrite1hTokens: 9}, contracts.Usage{InputTokens: 0, CacheReadInputTokens: 8, CacheCreationInputTokens: 2, CacheCreation: contracts.CacheCreation{Ephemeral1hInputTokens: 2}}},
 	} {
 		if got := tc.r.Usage(); got != tc.want {
 			t.Fatalf("%+v: got %+v want %+v", tc.r, got, tc.want)

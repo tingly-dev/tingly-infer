@@ -63,7 +63,7 @@ func fill(t *testing.T, p *Pool, scope string, ids []int) (*offKV, int) {
 
 func fillAs(t *testing.T, p *Pool, scope string, id Identity, ids []int) (*offKV, int) {
 	t.Helper()
-	k, s := p.TakePrefix(PrefixKey{Scope: scope}, id, ids)
+	k, s := p.TakePrefix(PrefixKey{Scope: scope}, id, ids, nil)
 	if s == nil {
 		t.Fatal("no lease")
 	}

@@ -292,16 +292,17 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	} else if e.prefixes != nil && cache.PrefixEnabled(opt.Prefix, opt.Identity) {
 		pool = e.prefixes
 		prefix, id := opt.Prefix, opt.Identity
-		contracts.BindPrefix(&opt, func(ids []int) cache.State {
+		contracts.BindPrefix(&opt, func(ids []int, marks []cache.Breakpoint) cache.State {
 			var state cache.State
-			key, state = pool.TakePrefix(prefix, id, ids)
+			key, state = pool.TakePrefix(prefix, id, ids, marks)
 			return state
 		})
 	}
 	if pool != nil {
 		defer func() {
 			if key != "" {
-				result.CacheWriteTokens = pool.Finish(key, keep, result.PromptTokens, result.CachedTokens)
+				w := pool.Finish(key, keep, result.PromptTokens, result.CachedTokens)
+				result.CacheWriteTokens, result.CacheWrite1hTokens = w.Tokens, w.OneHour
 			}
 		}()
 	}

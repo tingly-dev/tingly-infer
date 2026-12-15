@@ -68,7 +68,15 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if !m.SupportsTools() && len(opt.Tools) > 0 {
 		return contracts.Result{}, errors.New("model supports text chat only")
 	}
-	system, turns, err := conversation(messages, opt.System)
+	probe, err := probeBreakpoints(messages, opt)
+	if err != nil {
+		return contracts.Result{}, err
+	}
+	system, err := systemPrompt(opt)
+	if err != nil {
+		return contracts.Result{}, err
+	}
+	system, turns, err := conversation(messages, system)
 	if err != nil {
 		return contracts.Result{}, err
 	}
@@ -89,26 +97,35 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			}
 		}
 	}
-	var segments []tokenizer.Segment
-	var stops []int
-	if m.Program != nil {
-		var input []tpl.Message
-		if system != "" {
-			input = append(input, tpl.Message{Role: "system", Content: system})
+	render := func(system string, turns []chat.Turn) ([]tokenizer.Segment, error) {
+		var segments []tokenizer.Segment
+		if m.Program != nil {
+			var input []tpl.Message
+			if system != "" {
+				input = append(input, tpl.Message{Role: "system", Content: system})
+			}
+			for _, turn := range turns {
+				input = append(input, tpl.Message{Role: turn.Role, Content: turn.Content})
+			}
+			var err error
+			if segments, err = m.Program.Segments(input, m.NativeRender); err != nil {
+				return nil, err
+			}
+		} else {
+			segments = template.RenderToolsSegments(system, turns, defs)
 		}
-		for _, turn := range turns {
-			input = append(input, tpl.Message{Role: turn.Role, Content: turn.Content})
+		if answerStart != "" {
+			segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
 		}
-		segments, err = m.Program.Segments(input, m.NativeRender)
-		if err != nil {
-			return contracts.Result{}, err
-		}
-	} else {
-		segments = template.RenderToolsSegments(system, turns, defs)
-		stops = template.StopIDs(m.Tokens)
+		return segments, nil
 	}
-	if answerStart != "" {
-		segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
+	segments, err := render(system, turns)
+	if err != nil {
+		return contracts.Result{}, err
+	}
+	var stops []int
+	if m.Program == nil {
+		stops = template.StopIDs(m.Tokens)
 	}
 	ids, err := m.encode(segments, false)
 	if err != nil {
@@ -134,7 +151,17 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params); err != nil {
 		return contracts.Result{}, err
 	}
-	session := contracts.Session(opt, ids)
+	var marks []cache.Breakpoint
+	if probe != nil {
+		marks = m.breakpoints(probe, segments, ids, func(system string, msgs []contracts.Message) ([]tokenizer.Segment, error) {
+			system, turns, err := conversation(msgs, system)
+			if err != nil {
+				return nil, err
+			}
+			return render(system, turns)
+		})
+	}
+	session := contracts.Session(opt, ids, marks)
 	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
 	trace := observe.From(ctx)

@@ -122,6 +122,7 @@ type offloaded struct {
 	sum         [32]byte
 	fingerprint string
 	expires     time.Time
+	pins        []pin // breakpoints of a prefix entry, restored with it
 	elem        *list.Element
 }
 
@@ -226,7 +227,7 @@ func (t *Tier) reserve(e *cacheEntry, handle string, expires time.Time) *offload
 		return nil
 	}
 	r := &offloaded{owner: e.owner, hint: e.hint, scope: e.scope, ident: e.ident, bound: e.bound, handle: handle,
-		ready: make(chan struct{}), fingerprint: t.cfg.Fingerprint, expires: expires}
+		ready: make(chan struct{}), fingerprint: t.cfg.Fingerprint, expires: expires, pins: slices.Clone(e.pins)}
 	r.elem = t.lru.PushFront(r)
 	return r
 }
@@ -271,6 +272,13 @@ func (t *Tier) put(r *offloaded, s State) {
 		for el := t.lru.Front(); el != nil; {
 			next := el.Next()
 			if o := el.Value.(*offloaded); o != r && o.at != snapshotting && o.handle == "" && o.owner == r.owner && len(o.tokens) <= len(tokens) && slices.Equal(o.tokens, tokens[:len(o.tokens)]) {
+				// Its breakpoints are prefixes of r and move over.
+				for _, pn := range o.pins {
+					r.pins = addPin(r.pins, pn)
+				}
+				if o.expires.After(r.expires) {
+					r.expires = o.expires
+				}
 				t.removeLocked(o)
 			}
 			el = next
@@ -459,6 +467,9 @@ func (t *Tier) bestPrefix(owner, hint [32]byte, ids []int, minTokens, beat int) 
 		if r.at == snapshotting || r.handle != "" || r.owner != owner {
 			continue
 		}
+		if longestPin(r.pins, now) > commonPrefix(r.tokens, ids) {
+			continue // restoring would overwrite a live breakpoint
+		}
 		n := ReusablePrefix(r.tokens, ids)
 		same := r.hint == hint
 		if n >= minTokens && (n > beat || n == beat && same && !affinity && best != nil) {
@@ -498,6 +509,7 @@ type claimed struct {
 	size        int64
 	sum         [32]byte
 	fingerprint string
+	pins        []pin
 }
 
 // claim removes an entry for restore. It is cheap enough for the pool lock;
@@ -510,7 +522,7 @@ func (t *Tier) claim(r *offloaded) *claimed {
 		// Evicted while the pool made room for it.
 		return nil
 	}
-	c := &claimed{tokens: r.tokens, data: r.data, size: r.size, sum: r.sum, fingerprint: r.fingerprint}
+	c := &claimed{tokens: r.tokens, data: r.data, size: r.size, sum: r.sum, fingerprint: r.fingerprint, pins: livePins(slices.Clone(r.pins), time.Now())}
 	if r.at == onDisk {
 		c.path, r.path = r.path, "" // keep the file until it is read
 	}

@@ -335,3 +335,9 @@ TestLlamaBatchCancelPrefill 在长请求分块预填充时启动短请求，短�
 [混沌套件](.design/benchmarks.md#跨特性压力与混沌测试) TestStressChaos 用假后端在同一 Manager 上组合优先级与取消、终端身份、分层 KV 卸载、自动放置与多副本、指标和热重载。Linux amd64，Go 1.27.3。`TINGLY_STRESS=5s CGO_ENABLED=1 go test -race -count=10` 连续 10 次通过，无违例、无数据竞争。每次约有 4000 次原生成功请求、1000 次 HTTP 会话成功、1400 至 2700 次卸载、25 至 40 次写盘、100 至 270 次恢复，重载约 10 至 35 次生效、150 至 200 余次因预热没有可淘汰的空闲实例而被拒绝。反证：身份绑定只保留租户、或失败的生成也保留 KV 时，套件分别报出跨身份命中和未完成 KV 被复用。本轮没有发现需要修复的缺陷。
 
 [loadgen](script/loadgen/main.go) 对真实 worker 冒烟：GoInfer CPU 加载 Qwen2.5 0.5B Instruct Q8_0，-parallel 2、-sessions 4、-trust-identity。24 个请求、4 个客户端、四分之一长提示（150 词）、一半会话、两个终端用户、15% 计划取消，max_tokens 8：22 个 200，2 个取消，0.47 req/s，TTFT P50 5.7 s、P95 8.8 s，总耗时 P50 7.5 s、P95 10.7 s。单次采样，主机同时运行其他线程的测试，数值只说明工具可用，不作基线。
+
+## 2026-12-15 · Anthropic cache_control 映射
+
+[缓存断点](.design/prefix.md#缓存断点anthropic-cache_control)把 Anthropic `cache_control` 映射为前缀池中的 pin。Linux amd64 CPU，Go 1.27，GoInfer CPU，Qwen2.5 0.5B Instruct Q8_0，PrefixSlots 2，TestCacheControlLive：system 第一块带 1h 断点，第二块为日期。冷请求输入 67 个 token，写 27（全部 1h）、读 0、普通输入 40；同一身份换一个问题，读 38、写 0、普通输入 28，breakpoint_hits 为 1。27 个 token 是系统轮头加第一块文本，在真实 BPE 分词器上与单独编码的公共前缀一致。llama.cpp 路径未跑：本线程加载其他工作树复制来的动态库被权限策略拒绝，设置 YZMA_LIB 后同一测试会覆盖它。
+
+TestThinkingBudgetLive 已加入，但共享权重目录没有 Qwen3 或 Qwen3.5，Qwen2.5 没有思考模式而跳过，真实模型上的思考预算仍未实测。

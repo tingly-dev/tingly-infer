@@ -46,6 +46,26 @@ type Block struct {
 	ToolUseID string  `json:"tool_use_id,omitempty"`
 	Content   []Block `json:"content,omitempty"`
 	IsError   bool    `json:"is_error,omitempty"`
+	// CacheControl marks the end of this block as a prompt-cache breakpoint,
+	// as Anthropic cache_control. Allowed on request text, tool_use and
+	// tool_result blocks and on ChatOptions.SystemBlocks; see CacheControl.
+	CacheControl *CacheControl `json:"cache_control,omitempty"`
+}
+
+// CacheControl is an Anthropic cache_control marker. Type must be
+// "ephemeral"; TTL is "5m" (the default when empty) or "1h". A request may
+// carry at most four markers, and 1h markers must precede 5m ones in prompt
+// order (tools, system, messages).
+//
+// Infer pins the KV prefix up to the marked boundary in the prefix pool of
+// the request's Scope and Identity for the TTL, refreshed by every request
+// that contains it, and reports writes up to the last honoured marker as
+// cache_creation_input_tokens. Budgets may still evict a pinned prefix:
+// markers are best effort and never fail a request. They need the prefix
+// pool (PrefixSlots) and a Scope or Identity; elsewhere they are ignored.
+type CacheControl struct {
+	Type string `json:"type"`
+	TTL  string `json:"ttl,omitempty"`
 }
 
 // Block stream event kinds, mirroring content_block_start, content_block_delta
@@ -80,7 +100,16 @@ type Usage struct {
 	InputTokens              int `json:"input_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
+	// CacheCreation splits CacheCreationInputTokens by breakpoint TTL.
+	CacheCreation CacheCreation `json:"cache_creation"`
+	OutputTokens  int           `json:"output_tokens"`
+}
+
+// CacheCreation is Anthropic usage.cache_creation. Writes of the automatic
+// prefix cache (requests without breakpoints) count as 5m.
+type CacheCreation struct {
+	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
 }
 
 // Usage derives Anthropic usage from the local KV counters: reads are
@@ -89,10 +118,12 @@ type Usage struct {
 func (r Result) Usage() Usage {
 	read := min(max(r.CachedTokens, 0), max(r.PromptTokens, 0))
 	write := min(max(r.CacheWriteTokens, 0), max(r.PromptTokens, 0)-read)
+	hour := min(max(r.CacheWrite1hTokens, 0), write)
 	return Usage{
 		InputTokens:              max(r.PromptTokens, 0) - read - write,
 		CacheCreationInputTokens: write,
 		CacheReadInputTokens:     read,
+		CacheCreation:            CacheCreation{Ephemeral5mInputTokens: write - hour, Ephemeral1hInputTokens: hour},
 		OutputTokens:             r.CompletionTokens,
 	}
 }
