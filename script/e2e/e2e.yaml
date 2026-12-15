@@ -1,0 +1,66 @@
+# End-to-end smoke matrix configuration.
+#
+# Every role is optional: a step whose weights, projector or native library is
+# absent is skipped with the missing path in its reason. Paths resolve in this
+# order:
+#   1. the environment variable named by `env`,
+#   2. `default`, relative to the repository root (--root).
+# The defaults are convenience paths for a checkout that keeps its models under
+# .local/, not the live-test layout: those tests read the same environment
+# variables and have no built-in default, so export them on any other host.
+apiVersion: e2e.tingly.dev/v1
+kind: SmokeMatrix
+
+# Prompt and generation window for chat steps.
+context: 512
+# Multimodal projectors need more positions for image/audio chunks.
+mediaContext: 2048
+
+server:
+  timeout: 3m
+  drainTimeout: 30s
+  requestRing: 32
+
+models:
+  qwen:
+    env: TINGLY_QWEN
+    default: .local/qwen.gguf
+  qwen3:
+    env: TINGLY_QWEN3
+    default: .local/qwen3-0.6b.gguf
+  smollm:
+    env: TINGLY_SMOLLM
+    default: .local/smollm2-135m.gguf
+  lora:
+    env: TINGLY_LORA
+    default: .local/qwen2.5-0.5b-lora.gguf
+  embed:
+    env: TINGLY_EMBED
+    default: .local/bge-small.gguf
+  vision:
+    env: TINGLY_VLM
+    default: .local/smolvlm-256m.gguf
+  mmproj:
+    env: TINGLY_MMPROJ
+    default: .local/smolvlm-256m-mmproj.gguf
+  audio:
+    env: TINGLY_AUDIO
+    default: .local/lfm2-audio-1.5b.gguf
+  audioMmproj:
+    env: TINGLY_AUDIO_MMPROJ
+    default: .local/lfm2-audio-1.5b-mmproj.gguf
+  sdModel:
+    env: TINGLY_SD_MODEL
+    default: .local/sd-turbo.gguf
+
+libraries:
+  llama:
+    env: YZMA_LIB
+    default: lib/b13171/linux-amd64-cpu
+  sd:
+    env: TINGLY_SD_LIB
+    default: lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
+
+# Optional default selection; an empty list runs every step. --only overrides
+# it. Names are the first column of `--list`.
+steps: []

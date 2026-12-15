@@ -1,5 +1,6 @@
 *.bin
 /tingly-infer
+/e2e
 *.gguf
 /.local/
 
