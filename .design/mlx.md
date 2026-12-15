@@ -641,11 +641,28 @@ MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
 CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过，纯 Go 掩码/计划测试照跑
 ```
 
-Mac 上先 `task mlx:fetch` 安装固定运行时（见[运行时库供给](#运行时库供给mlxfetch2026-12-15)），再运行 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名>`；`MLX_DEVICE` 默认 `gpu`（Metal），`MLX_DEVICE=cpu` 可切 CPU，`MLX_LIB` 仍可显式覆盖运行时。模型解析由 `internal/hfcache` 统一提供，`serve:mlx` 之后复用同一实现：
+Mac 上先 `task mlx:fetch` 安装固定运行时（见[运行时库供给](#运行时库供给mlxfetch2026-12-15)），再运行 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名>`；`MLX_DEVICE` 默认 `gpu`（Metal），`MLX_DEVICE=cpu` 可切 CPU，`MLX_LIB` 仍可显式覆盖运行时。模型解析由仓库根部的公共包 [`hfcache/`](../hfcache) 统一提供（外部代码可直接 import，纯标准库、无 cgo），`serve:mlx` 之后复用同一实现：
 
 - **本地优先**：直接目录，然后 `HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>`；命中时打印 source、路径与 revision。
-- **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`model*.safetensors` 到标准 hub 布局（唯一临时目录，全部完成后原子改名；中断则下次重下，不会留下半个 snapshot），逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。非 main 的 revision 只写 `refs/<revision>`，不会改动 `refs/main`。
-- **离线**：`HF_HUB_OFFLINE=1` 或 `OFFLINE=1`（`MLX_PERF_OFFLINE`）禁止下载，错误里列出查找过的缓存根。
+- **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`model*.safetensors` 到标准 hub 布局，逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。非 main 的 revision 只写 `refs/<revision>`，不会改动 `refs/main`。429/5xx 与网络错误按 200/400 ms 重试 3 次，响应带 `Retry-After` 时以它为准（上限 60 s）。失败信息包含完整 URL、host、HTTP 状态、最多 200 字节的响应体、耗时、endpoint 与（脱敏后的）代理；代理存在时提示镜像、代理与 `huggingface-cli` 三种常见修复。超过 1 小时的残留 `.tmp-*` snapshot 会在下次下载前清理。
+- **镜像是一等路径**：endpoint 来自 `Options.Endpoint`、`MLX_PERF_ENDPOINT` 或 `HF_ENDPOINT`，默认 `https://huggingface.co`；允许并保留路径前缀（如 `https://mirror.example/huggingface`），元数据、文件树分页、`resolve/` 与 blob 重定向全部走该前缀。分页 `Link` 或重定向指回 `huggingface.co` 时改写到 endpoint 并以 `Options.Logger` 记录；CDN 主机不改写。缺失 LFS 元数据时从 `X-Linked-Size`/`X-Linked-Etag`、`ETag` 或 `Content-Length` 恢复大小与 blob 名；服务器不支持 Range（对 Range 返回 200）时从头写；302 链由 Go 跟随并受 10 跳与自环检测约束。请求头与官方 client 对齐（`User-Agent: huggingface_hub/0.34.0; tingly-infer-hfcache`、`X-Client-Info`、blob 的 `Accept-Encoding: identity`，无 cookie）。
+- **与官方 Python client 一致**：没有官方 Go client，社区 Go 库把 huggingface.co 写死、镜像不可用且缺 auth/resume，因此不引入依赖，而是复刻其可观察行为——token 顺序 `Options.Token` → `Options.TokenPath` → `HF_TOKEN` → `HF_TOKEN_PATH` → `~/.huggingface/token`（只在 endpoint 主机上使用，不写日志）；`User-Agent: huggingface_hub/0.34.0; tingly-infer-hfcache` 与 `X-Client-Info`；缓存布局 `models--org--name/{blobs,snapshots/<sha>,refs/<rev>}`，snapshot 是指向 `../../blobs/<etag>` 的符号链接（无权限时硬链接或复制兜底），`.locks/` 按文件加独占锁（持锁期间每分钟 touch，10 分钟未更新视为遗弃）让并发进程不重复下载同一分片；下载写入 `<blob>.incomplete`（非 LFS 文件名带 revision SHA，避免跨 revision 拼接），用 `Range` 续传，完成时校验 LFS SHA-256 后原子改名为 blob。公开 API 是 `New(Options)` 加 `Resolve(ctx, repo, revision)`、`Download(ctx, repo, revision, files)`、`DownloadFile(...)`；`ErrOffline`/`ErrNotFound`/`ErrDigestMismatch`/`ErrSizeMismatch` 用 `errors.Is` 判断，HTTP 细节用 `errors.As(*HTTPError)`。旧的“snapshot 里直接放文件”的缓存仍可读取。
+- **离线**：`HF_HUB_OFFLINE=1` 或 `OFFLINE=1`（`MLX_PERF_OFFLINE`）禁止下载，错误里列出查找过的缓存根，并可用 `errors.Is(err, hfcache.ErrOffline)` 判断。
+
+镜像用法（缓存布局与官方 client 相同，可与 `huggingface-cli` 互换）：
+
+```sh
+# bench（环境变量）
+HF_ENDPOINT=https://hf-mirror.com task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
+
+# bench（显式 flag，经 go test -args 传入）
+task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit -- -endpoint https://hf-mirror.com
+
+# 普通代码路径（同时适用于脚本与后续 serve:mlx）
+HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5-0.5B-Instruct-4bit
+```
+
+路径前缀镜像写成 `Endpoint`/`HF_ENDPOINT=https://mirror.example/huggingface`；重定向回上游时 `hfcache` 会改写回该前缀。`HF_ENDPOINT` 为空时使用官方站，缓存根仍由 `HF_HUB_CACHE`/`HF_HOME` 决定。
 
 它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
 

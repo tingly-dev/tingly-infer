@@ -97,6 +97,9 @@ tasks:
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
       PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
+      # Mirror base URL; also settable with HF_ENDPOINT in the environment or
+      # -- -endpoint URL after the task arguments.
+      ENDPOINT: '{{.ENDPOINT | default ""}}'
       # MLX_LIB (in the environment) wins; otherwise ask the installer where
       # the pinned runtime is. The Go test runs with its package as the
       # working directory, so the path must be absolute.
@@ -113,6 +116,7 @@ tasks:
       MLX_GO_MODELS: '{{.HF_HUB_CACHE}}'
       MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
       MLX_PERF_OUT: '{{.PERF_OUT}}'
+      MLX_PERF_ENDPOINT: '{{.ENDPOINT}}'
       MLX_PERF_OFFLINE: '{{.OFFLINE}}'
       MLX_PERF_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       MLX_PERF_STEPS: '{{.STEPS | default "16"}}'
@@ -122,10 +126,10 @@ tasks:
         if [ -d "{{.MLX_MODEL}}" ]; then
           MODEL_DIR=$(cd "{{.MLX_MODEL}}" && pwd)
           echo "bench:mlx: directory $MODEL_DIR"
-          MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
+          MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h -args {{.CLI_ARGS}}
         else
           echo "bench:mlx: {{.MLX_MODEL}} (local cache first, HF_HUB_CACHE when set; downloads if missing)"
-          MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
+          MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h -args {{.CLI_ARGS}}
         fi
 
   bench:report:
