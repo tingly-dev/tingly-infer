@@ -304,7 +304,10 @@ func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
 
 // balanceLocked queues the oldest RAM entries for disk, then evicts the
 // oldest entries until both budgets hold. RAM still held by queued writes
-// is bounded by the host budget, or by one payload when that is larger.
+// is bounded by the host budget, or by one payload when that is larger: an
+// entry that does not fit behind the writes in flight is evicted (counted
+// in evictions) rather than queued, trading a cold prefill for bounded RAM
+// and an eviction that never waits for the disk.
 func (t *Tier) balanceLocked() {
 	for el := t.lru.Back(); el != nil && t.stats.HostBytes-t.stats.WritingBytes > t.cfg.HostBytes; {
 		prev := el.Prev()
@@ -521,6 +524,9 @@ func (t *Tier) load(c *claimed, s State) error {
 	if c == nil {
 		return errors.New("offloaded KV evicted")
 	}
+	if c.path != "" {
+		defer os.Remove(c.path)
+	}
 	err := func() error {
 		if c.fingerprint != t.cfg.Fingerprint {
 			return errors.New("offloaded KV belongs to another model or context")
@@ -528,7 +534,6 @@ func (t *Tier) load(c *claimed, s State) error {
 		data := c.data
 		if data == nil {
 			raw, err := os.ReadFile(c.path)
-			os.Remove(c.path)
 			if err != nil {
 				return err
 			}

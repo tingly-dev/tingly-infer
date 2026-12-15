@@ -630,3 +630,33 @@ func TestOffloadProcessHostBudget(t *testing.T) {
 		t.Fatal(ledger.Status())
 	}
 }
+
+// Pool.Close waits for an evicted state still being copied, so the backend
+// is never closed under a running Offload or Dispose.
+func TestPoolCloseWaitsForCopy(t *testing.T) {
+	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+	slow := &slowKV{started: make(chan struct{}), gate: make(chan struct{})}
+	made := 0
+	p := New(1, 0, time.Minute, func() State {
+		made++
+		if made == 1 {
+			return slow
+		}
+		return &slowKV{}
+	})
+	p.SetTier(tier)
+	k, _, _ := p.Take("new", "o", Identity{})
+	slow.tokens = seq(1, 5)
+	p.Finish(k, true, 5, 0)
+	go p.Take("new", "o", Identity{})
+	<-slow.started
+	closed := make(chan struct{})
+	go func() { p.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned during the copy")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(slow.gate)
+	within(t, "Close after copy", func() { <-closed })
+}

@@ -25,6 +25,7 @@ type Pool struct {
 	entries                          map[string]*cacheEntry
 	create                           func() State
 	tier                             *Tier
+	retiring                         sync.WaitGroup // victims copied outside mu
 }
 
 type State interface {
@@ -144,17 +145,25 @@ func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Ident
 		return "", nil, err
 	}
 	c := p.tier.claim(r)
+	if c == nil {
+		// Evicted from the tier since the lookup: the handle is gone.
+		p.drop(k)
+		p.mu.Unlock()
+		p.retire(v)
+		return "", nil, ErrStale
+	}
 	s := e.session
 	p.mu.Unlock()
 	p.retire(v)
 	if err := p.tier.load(c, s); err != nil {
 		p.mu.Lock()
-		if p.entries[k] == e {
-			e.session.Dispose()
-			e.session = p.create()
-			s = e.session
+		defer p.mu.Unlock()
+		if p.entries[k] != e {
+			return "", nil, ErrStale // the pool closed meanwhile
 		}
-		p.mu.Unlock()
+		e.session.Dispose()
+		e.session = p.create()
+		s = e.session
 	}
 	return k, s, nil
 }
@@ -202,12 +211,15 @@ func (p *Pool) drop(key string) {
 	delete(p.entries, key)
 }
 
+// Close disposes every entry and waits for evicted states still being
+// copied, so none outlives the pool.
 func (p *Pool) Close() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for key := range p.entries {
 		p.drop(key)
 	}
+	p.mu.Unlock()
+	p.retiring.Wait()
 }
 
 func (p *Pool) idleTTL() time.Duration {
@@ -264,6 +276,7 @@ func (p *Pool) evictLocked() *victim {
 		e.timer.Stop()
 	}
 	delete(p.entries, oldest)
+	p.retiring.Add(1)
 	v := &victim{e: e}
 	if p.tier != nil {
 		handle := oldest
@@ -276,11 +289,14 @@ func (p *Pool) evictLocked() *victim {
 }
 
 // retire copies a victim into the tier and frees its state. It must run
-// without p.mu.
+// without p.mu, before the caller's new lease decodes: the replacement
+// state was created first, but backends allocate KV lazily at decode, so
+// the victim's memory is free by then.
 func (p *Pool) retire(v *victim) {
 	if v == nil {
 		return
 	}
+	defer p.retiring.Done()
 	if v.r != nil {
 		p.tier.put(v.r, v.e.session)
 	}
