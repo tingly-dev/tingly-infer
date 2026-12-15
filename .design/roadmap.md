@@ -23,6 +23,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 | Prometheus 指标 | [Prometheus 指标](observability.md#prometheus-指标) |
 | 请求级追踪与 `/debug/requests` | [请求追踪](observability.md#请求追踪与-debugrequests) |
+| 图像生成请求追踪与生图阶段直方图 | [请求追踪](observability.md#请求追踪与-debugrequests) |
 
 ## 任务表
 
@@ -40,6 +41,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 多副本缓存局部性路由 | 每个副本的前缀池即索引；就绪副本按“租用数 − 前缀权重 − pin 权重”选，权重可调；卸载或淘汰后不再命中；按原因与预计复用位置出指标 | 已完成 | 本分支 PR | 两副本假后端交替流量下命中率由 0/24 升到 19/24；真实 Qwen2.5 0.5B Q8_0 两副本由 0/20 升到 15/20；会话仍固定，卸载/淘汰后不命中，见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)、[HISTORY](../HISTORY.md) | 无；隔离副本用摘要提示近似，分层卸载中的 KV 不参与 |
 | Prometheus 指标导出 | worker 与 Go API 的 `/metrics`：生命周期、准入、合批、前缀与会话、KV 卸载、放置、请求直方图 | 已完成 | [#10](https://github.com/tingly-dev/tingly-infer/pull/10) | 解析器校验输出格式，身份与会话值不进入标签，见[Prometheus 指标](observability.md#prometheus-指标) | 无 |
 | 请求追踪与 `/debug/requests` | 每请求 id（受信任 `X-Request-Id` 或生成）、HTTP/排队/加载/副本/前缀/预填充/解码/TTFT/停止原因阶段记录；进程级有界 ring（`-request-ring`/`spec.server.requestRing`，默认关闭）；`/debug/requests` 与 `/metrics` 同级鉴权；日志、错误响应、SSE 最终 chunk 与 TB observer 钩子；新增阶段直方图 | 已完成 | [#50](https://github.com/tingly-dev/tingly-infer/pull/50) | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；`-race` 覆盖新 observe 包与 runtime trace 测试；假后端覆盖缓存命中、冷加载、排队与取消，脱敏测试证明提示与身份不外泄，见[请求追踪](observability.md#请求追踪与-debugrequests) | 无 |
+| 图像生成请求追踪 | `/v1/images/generations` 与原生 `GenerateImage` 写同一条 `Sample`：排队、冷加载、上下文构建、聚合采样、VAE、总耗时，以及尺寸/步数/CFG/张数（仅数字，不含提示词）；路由前拒绝、冷加载失败与排队取消也落 ring；`/metrics` 新增生图阶段直方图 | 已完成 | 本分支 PR | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；假引擎覆盖成功、采样中取消、加载失败与准入拒绝，每种请求一条 ring 记录，脱敏测试证明提示与负向提示不外泄，见[请求追踪](observability.md#请求追踪与-debugrequests) | 无 |
 | 分层 KV 卸载 | 被淘汰的前缀或会话 KV 存入内存（可选磁盘），命中时恢复；拷贝与写盘移出缓存锁，主机内存计入进程级账本 | 已完成 | [#8](https://github.com/tingly-dev/tingly-infer/pull/8)，锁外拷贝 [#12](https://github.com/tingly-dev/tingly-infer/pull/12) | 淘汰后再次命中能恢复且输出与未淘汰一致；恢复耗时低于重新预填充；慢写盘不阻塞同模型请求，见[分层 KV 卸载](prefix.md#分层-kv-卸载) | 后端支持状态导出与导入 |
 | Metal 真机验收 | [TestAutoMetalPrefix](metal.md#真机验收) 以及 CPU 与 Metal 的 `task bench` 对比 | 待硬件 | — | 设备选择、KV 估算、前缀命中、输出一致、额度归还均通过；记录两组 bench 结果 | Apple Silicon Mac |
 | 显存实测校准与异构选卡验证 | 对比预估与实测峰值，验证异构设备上的自动放置 | 待硬件 | — | 在两种不同型号显卡上记录预估与实测峰值差异，并验证放置结果 | 两种不同型号 GPU；底层暴露设备分配量、可释放对象和上下文峰值；自动选卡已记录估算与加载前后空闲量（[#9](https://github.com/tingly-dev/tingly-infer/pull/9)），运行 TestAutoPlacementCheckpoint 采集 |

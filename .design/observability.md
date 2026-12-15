@@ -55,6 +55,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
 | 工具语法（聊天） | `tool_grammar_failures_total`、`tool_parse_failures_total`、`tool_repaired_total` | Status.ToolStats，见[工具调用语法约束](generation.md#工具调用语法约束) |
 | 嵌入 | `embedding_requests_total{outcome}`、`embedding_input_tokens_total`；排队、总耗时与输入 token 直方图复用下方请求直方图 | Metrics，见[嵌入请求](generation.md#嵌入请求) |
+| 生图 | `image_requests_total{outcome}`、`image_images_total`、`image_steps_total`、`image_megapixels_total`；`image_queue_wait_seconds`、`image_load_wait_seconds`、`image_context_seconds`、`image_sampling_seconds`、`image_vae_seconds`、`image_step_seconds`、`image_duration_seconds` | ImageStats，见[图像生成](image.md) |
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_http_seconds`、`request_load_wait_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 
 所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举和 `device`（GGML 设备名）。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
@@ -89,8 +90,14 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | `finish_reason` | 成功请求的 OpenAI 停止原因 |
 | `prompt_bytes` / `prompt_hash` | 提示文本长度与 SHA-256 前 8 位，用于关联而不保留正文 |
 | `identity` | 是否携带可信身份；身份值本身从不记录 |
+| `image` | 是否为生图请求。以下字段只含数字，不含提示词或负向提示词 |
+| `width` / `height` / `steps` / `cfg` / `count` | 规范化后的边长、采样步数、CFG 与请求张数 |
+| `images` | 成功请求实际产出的图片数 |
+| `context_ms` / `sampling_ms` / `vae_ms` | 文本条件与上下文构建、全部采样步的合计、VAE 解码到返回图片。采样按请求聚合，每步不单独建记录；`image_step_seconds` 直方图仍保留逐步分布 |
 
 **入口与传播**　[Begin](../internal/observe/request.go) 在 HTTP handler 或原生入口创建 pending trace；Manager 的 `serve`、副本的 `lease` 在同一 context 上记录路由与加载等待；`endpoint.run` 的 `Start` 采纳同一条记录并锚定生成阶段。Batch 的每一项用 `Detach` 与各自的 item id 建立独立记录，不继承批量请求。隔离 worker 通过 `ChatRequest.RequestID`/`EmbedRequest.RequestID` 收到同一 id，其 `Sample` 回传后主机只覆盖生成时间，不覆盖 id 与路由决策。
+
+生图请求（`/v1/images/generations` 与原生 `GenerateImage`）走同一套入口：`Manager.GenerateImage` 在路由和冷加载前 `Begin`，并用模型默认值补齐尺寸、步数、CFG 与张数；[runImage](../internal/runtime/image.go) 的 `Start` 采纳记录，在准入排队、加载等待、`conditioning` 到首个 `sampling`、每个采样步和 `vae_decode` 阶段写入同一条记录。原生 `sd.cpp` 进度里的逐步时间只求和，不按步建记录。是否有可用副本、排队被拒、冷加载失败或排队期间取消都在同一记录上结束，不会因为没有 endpoint 而丢失。
 
 **环与鉴权**　`-request-ring N` 或 `spec.server.requestRing` 启用进程级环形缓冲，`N` 默认 0 即关闭；启用后容量为 N，写满覆盖最旧记录并计数。计数器与直方图始终维护。`GET /debug/requests` 与 `/metrics` 注册在同一个 mux 上，因此受 `TINGLY_INFER_API_KEY` 下的 RequireBearer 或 TrustIdentity 保护。响应包含 `enabled`、`capacity`、`stored`、`dropped` 与最近的 `requests`。
 
@@ -100,9 +107,9 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 
 **TB 钩子**　`infer.WithObserver(ctx, func(Sample))` 在请求完成时同步交付同一条记录，TB 原生调用可直接收集；HTTP 入口可按需由 TB 决定是否暴露。字段只增不改，避免破坏现有回调。
 
-**边界与代价**　图像生图请求目前不写 `Sample`，只有 HTTP 头与错误 id；在 Manager 预检查或没有可用副本时被拒绝的请求可能没有 ring 记录。ring 是进程级、近似的诊断缓冲，不替代 Prometheus 的长期计数。哈希每个提示有 O(文本长度) 开销，相对推理可忽略。
+**边界与代价**　ring 是进程级、近似的诊断缓冲，不替代 Prometheus 的长期计数。图像请求的阶段时间由进度事件划分：`context_ms` 从后端调用到首个采样步，`sampling_ms` 是各步 `StepSeconds` 之和，`vae_ms` 从 `vae_decode` 到返回图片（没有该阶段时退化为最后一个采样步到返回，含 PNG 编码）。排在路由前被拒绝的请求只进入 ring 与 observer，因为它们的计数器属于副本，此时还没有副本可记。哈希每个提示有 O(文本长度) 开销，相对推理可忽略；生图不哈希提示，只记数字参数。
 
-**验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
+**验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。[生图追踪测试](../internal/runtime/trace_image_test.go)用假引擎覆盖成功（context、聚合 sampling、VAE 与数字参数）、采样中途取消（保留已到达阶段、无 VAE）、冷加载失败与准入排队拒绝，每种请求只产生一条 ring 记录；脱敏测试证明提示与负向提示不进入 `Sample` JSON 或 ring。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
 
 ## 评测入口
 
