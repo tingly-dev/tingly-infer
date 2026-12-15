@@ -1,0 +1,193 @@
+{
+  "format": 1,
+  "architecture": {
+    "family": "gemma3",
+    "model_type": "gemma3_text",
+    "module": "gemma3_text",
+    "class": "Gemma3ForCausalLM"
+  },
+  "dims": {
+    "hidden": 640,
+    "layers": 18,
+    "heads": 4,
+    "kv_heads": 1,
+    "head_dim": 256,
+    "intermediate": 2048,
+    "vocab": 262144,
+    "max_position": 32768,
+    "tie_embeddings": true
+  },
+  "attention": {
+    "scale": 0.0625,
+    "rope": {
+      "theta": 1000000,
+      "traditional": false,
+      "local_theta": 10000
+    },
+    "partial_rotary_factor": 1,
+    "qkv_bias": false,
+    "o_bias": false,
+    "qk_norm": true,
+    "sliding_window": 512,
+    "sliding_window_pattern": 6,
+    "query_pre_attn_scalar": 256
+  },
+  "norm": {
+    "type": "rmsnorm_offset",
+    "epsilon": 0.000001,
+    "pre_feedforward": true,
+    "post_feedforward": true
+  },
+  "mlp": {
+    "act": "gelu_approx",
+    "gated": true,
+    "bias": false
+  },
+  "quantization": {
+    "enabled": true,
+    "bits": 4,
+    "group_size": 64,
+    "mode": "affine"
+  },
+  "tokenizer": {
+    "model_type": "BPE",
+    "template_candidates": [
+      "chat_template.jinja",
+      "tokenizer_config.json"
+    ]
+  },
+  "layers": [
+    {
+      "index": 0,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 1,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 2,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 3,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 4,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 5,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 6,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 7,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 8,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 9,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 10,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 11,
+      "attention": "full",
+      "mlp": "dense"
+    },
+    {
+      "index": 12,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 13,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 14,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 15,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 16,
+      "attention": "sliding",
+      "mlp": "dense"
+    },
+    {
+      "index": 17,
+      "attention": "full",
+      "mlp": "dense"
+    }
+  ],
+  "audit": {
+    "consumed": [
+      "_sliding_window_pattern",
+      "architectures",
+      "attention_bias",
+      "attention_dropout",
+      "attn_logit_softcapping",
+      "final_logit_softcapping",
+      "head_dim",
+      "hidden_activation",
+      "hidden_size",
+      "intermediate_size",
+      "layer_types",
+      "max_position_embeddings",
+      "num_attention_heads",
+      "num_hidden_layers",
+      "num_key_value_heads",
+      "quantization",
+      "quantization.bits",
+      "quantization.group_size",
+      "quantization_config",
+      "quantization_config.bits",
+      "quantization_config.group_size",
+      "query_pre_attn_scalar",
+      "rms_norm_eps",
+      "rope_local_base_freq",
+      "rope_scaling",
+      "rope_theta",
+      "sliding_window",
+      "use_bidirectional_attention",
+      "vocab_size"
+    ],
+    "ignored": [
+      "bos_token_id",
+      "eos_token_id",
+      "initializer_range",
+      "pad_token_id",
+      "torch_dtype",
+      "transformers_version",
+      "use_cache"
+    ]
+  }
+}

@@ -1,0 +1,348 @@
+{
+  "format": 1,
+  "architecture": {
+    "family": "qwen3_moe",
+    "model_type": "qwen3_moe",
+    "module": "qwen3_moe",
+    "class": "Qwen3MoeForCausalLM"
+  },
+  "dims": {
+    "hidden": 2048,
+    "layers": 48,
+    "heads": 32,
+    "kv_heads": 4,
+    "head_dim": 128,
+    "intermediate": 6144,
+    "vocab": 151936,
+    "max_position": 40960,
+    "tie_embeddings": false
+  },
+  "attention": {
+    "scale": 0.08838834764831843,
+    "rope": {
+      "theta": 1000000,
+      "traditional": false
+    },
+    "partial_rotary_factor": 1,
+    "qkv_bias": false,
+    "o_bias": false,
+    "qk_norm": true
+  },
+  "norm": {
+    "type": "rmsnorm",
+    "epsilon": 0.000001
+  },
+  "mlp": {
+    "act": "silu",
+    "gated": true,
+    "bias": false,
+    "moe": {
+      "experts": 128,
+      "top_k": 8,
+      "intermediate": 768,
+      "norm_topk_prob": true,
+      "decoder_sparse_step": 1
+    }
+  },
+  "quantization": {
+    "enabled": true,
+    "bits": 4,
+    "group_size": 64,
+    "mode": "affine"
+  },
+  "tokenizer": {
+    "model_type": "BPE",
+    "pre_tokenizer": "qwen2",
+    "template_candidates": [
+      "chat_template.jinja",
+      "tokenizer_config.json"
+    ]
+  },
+  "layers": [
+    {
+      "index": 0,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 1,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 2,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 3,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 4,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 5,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 6,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 7,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 8,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 9,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 10,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 11,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 12,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 13,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 14,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 15,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 16,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 17,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 18,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 19,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 20,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 21,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 22,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 23,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 24,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 25,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 26,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 27,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 28,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 29,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 30,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 31,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 32,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 33,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 34,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 35,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 36,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 37,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 38,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 39,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 40,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 41,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 42,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 43,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 44,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 45,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 46,
+      "attention": "full",
+      "mlp": "moe"
+    },
+    {
+      "index": 47,
+      "attention": "full",
+      "mlp": "moe"
+    }
+  ],
+  "audit": {
+    "consumed": [
+      "architectures",
+      "attention_bias",
+      "attention_dropout",
+      "decoder_sparse_step",
+      "head_dim",
+      "hidden_act",
+      "hidden_size",
+      "intermediate_size",
+      "max_position_embeddings",
+      "max_window_layers",
+      "mlp_only_layers",
+      "moe_intermediate_size",
+      "norm_topk_prob",
+      "num_attention_heads",
+      "num_experts",
+      "num_experts_per_tok",
+      "num_hidden_layers",
+      "num_key_value_heads",
+      "output_router_logits",
+      "quantization",
+      "quantization.bits",
+      "quantization.group_size",
+      "quantization_config",
+      "quantization_config.bits",
+      "quantization_config.group_size",
+      "rms_norm_eps",
+      "rope_scaling",
+      "rope_theta",
+      "router_aux_loss_coef",
+      "sliding_window",
+      "tie_word_embeddings",
+      "use_sliding_window",
+      "vocab_size"
+    ],
+    "ignored": [
+      "bos_token_id",
+      "eos_token_id",
+      "initializer_range",
+      "torch_dtype",
+      "transformers_version",
+      "use_cache"
+    ]
+  }
+}
