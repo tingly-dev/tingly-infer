@@ -114,6 +114,65 @@ go run ./script/loadgen -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0
 TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0.5 -users 4 -cancel-rate 0.1
 ```
 
+## 持续浸泡泄漏测试
+
+**问题**　[跨特性压力与混沌测试](#跨特性压力与混沌测试)用假引擎在秒级时间内检查不变量，[端到端矩阵](#端到端冒烟矩阵)和 [loadgen](../script/loadgen/main.go) 只做短时真实请求。有几类泄漏只有长时间真实流量才暴露：goroutine 与定时器未回收、文件描述符随连接增长、会话与卸载条目累积、请求环越界、热重载后旧实例或输入缓冲未释放。这些问题在单次请求测试里看不出来，在五分钟内却会给出趋势。
+
+**方案**　[script/soak](../script/soak/main.go) 只依赖标准库，以 `CGO_ENABLED=0` 构建，并自行构建被测 worker。它生成一份 InferenceService YAML，启动独立进程，施加混合 HTTP 流量，中途用 SIGHUP 热重载配置，再定期抓取 `/metrics`、`/healthz` 与 `/debug/requests`。工具默认使用 `$TINGLY_QWEN`、一个副本、四个客户端、五分钟、十秒采样、每个副本两个会话槽和 32 MiB 内存加 32 MiB 磁盘 KV 卸载；记录运行把副本调到两个，并在中途加入第二个模型。`-second-model` 让热重载加入第二个聊天模型（未提供时改写 parallel 或 queue，仍触发替换与旧实例卸载），`-embed-model` 可加入嵌入模型，但要求 `-sessions 0` 且关闭 KV 卸载，因为运行时选项按进程生效而编码器-only 模型不接受聊天 KV。
+
+| 流量 | 默认占比 | 覆盖 |
+|---|---|---|
+| 非流式聊天 | 45% | 准入、模板、解码、HTTP 封装 |
+| 流式聊天 | 24% | SSE、回调背压与 `[DONE]` |
+| 客户端取消 | 8% | 取消路径、槽位与 KV 归还 |
+| 显式会话 | 23% | 会话创建、续用、409 失效、TTL 与淘汰卸载 |
+| 小批次 | 每 5 秒 2–3 项 | `POST /v1/batches` 后台调度与逐项错误 |
+| 嵌入（可选） | 每 7 秒 2 条 | `/v1/embeddings` 与惰性加载 |
+| 配置热重载 | 每次运行 1 次 | 新增模型或替换实例、generation、旧实例卸载 |
+
+**采样**　每个间隔汇总一次进程与模型状态，写入 `samples.jsonl`，末尾输出 `summary.txt` 和 `summary.json`。模型维度把各副本相加；设备账本从 `/healthz` 读取，因为共享 VRAM 账本不按模型导出。
+
+| 字段 | 来源 |
+|---|---|
+| goroutines、Go 堆、RSS、open fds | `/metrics` 的 `tingly_infer_process_*`，见[Prometheus 指标](observability.md#prometheus-指标) |
+| 模型状态、准入 active/queued、`sessions`、`prefix_cache_entries`、`kv_offload_*` | `/metrics`，按模型汇总副本 |
+| 设备账本 reserved/limit | `/healthz` 的 `vram` |
+| 请求环 capacity/stored/dropped | `/debug/requests` |
+| 发送、成功、取消、429、409、失败、在途 | 驱动侧计数 |
+
+**判定**　只有硬检查决定退出码。结束前取消流量，等待在途请求归零，关闭空闲连接，空闲 `-settle`（默认 20 秒，长于 15 秒会话 TTL），再取最终样本，最后 SIGTERM 并检查退出码与私有卸载目录。
+
+| 硬检查 | 条件 |
+|---|---|
+| goroutines | 最终值不超过基线 + `-goroutine-delta`（默认 8）；缺少进程指标直接失败 |
+| open fds | 最终值不超过基线 + `-fd-delta`；无 procfs 时跳过 |
+| 会话 | `sessions` 归零（TTL 到期后） |
+| 设备账本 | 出现账本时 drained 后 reserved 为 0；CPU 无账本则跳过 |
+| 请求环 | 始终启用，容量不变，stored ≤ capacity，dropped 单调不减 |
+| KV 卸载 | 启用时，各实例内存与磁盘占用不超过各自预算之和 |
+| 错误率 | 驱动侧失败占比不超过 `-max-error-rate`（默认 2%），服务端 `outcome="error"` 为 0；任一采样区间（至少 10 个请求）的失败率不超过两倍上限；429、取消与重载后的 409 不计失败 |
+| 热重载 | generation 增加；加入第二个模型时最终样本中存在该 ID |
+| 进程 | SIGTERM 后退出码 0，私有卸载目录无残留文件 |
+
+RSS 只报告不判失败：热重载会同时持有新旧实例，Go 分配器保留已释放的 span。报告给出重载后基线到最终的漂移和整段运行的峰值；需要硬门槛时设置 `-max-rss-growth-mib`。HTTP 请求不带前缀 Scope，因此前缀缓存条目为零并标记为跳过，KV 复用由显式会话覆盖。
+
+**运行**　`task soak`，或 `go run ./script/soak`。默认路径取 `$TINGLY_QWEN`，输出到 `.local/soak/<timestamp>/`。常用变体：
+
+```sh
+# 短跑，验证工具接线
+CGO_ENABLED=0 go run ./script/soak -duration 30s -interval 5s -reload-at 15s
+
+# 两副本并中途加入第二个模型
+TINGLY_QWEN=/path/qwen2.5-0.5b-instruct-q8_0.gguf \
+  CGO_ENABLED=0 go run ./script/soak -duration 5m -replicas 2 -second-model /path/qwen2.5-0.5b-instruct-q4_k_m.gguf
+
+# llama.cpp 后端与嵌入模型（会话与卸载必须关闭）
+CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu \
+  -sessions 0 -kv-offload-mib 0 -embed-model /path/bge-small-en-v1.5-q8_0.gguf
+```
+
+**结果**　2026-12-15 在两副本 Qwen2.5-0.5B Q8_0（GoInfer CPU，80 逻辑核，247 GiB）上跑满五分钟，并在 2 分 30 秒加入 Q4_K_M：2,566 次请求、0 失败、0 服务端错误；goroutine 8 → 9（峰值 262），fd 9 → 9，会话 TTL 后为 0，请求环始终 64/64，卸载峰值 62.3 MiB RAM 加 61.4 MiB 磁盘且未超预算，SIGTERM 退出码 0、卸载目录清空。RSS 在 230 秒后稳定于 4.11 GiB，Go heap 随在途工作区在 1.7–3.7 GiB 间振荡、最终 2.77 GiB；增长来自新增模型和请求工作区，不是泄漏。详见 [HISTORY](../HISTORY.md#2026-12-15--持续浸泡泄漏测试)。
+
 ## 端到端冒烟矩阵
 
 单元测试逐个覆盖了新能力，但模板、路由、缓存、媒体输入和进程生命周期组合后的回归只有在一次真实运行里才会暴露。[script/e2e](../script/e2e/main.go) 用[小模型配置](../script/e2e/e2e.yaml)跑一条固定顺序的冒烟矩阵：非流式与流式聊天、强制工具调用、思考预算、双副本前缀缓存路由、批量、LoRA 选择、KV q8_0、嵌入、视觉、音频、文生图、img2img、`/metrics`、`/debug/requests`、二进制 serve/SIGTERM 排空，以及 `validate` 与 `pull --dry-run`。
