@@ -99,14 +99,16 @@ func FuzzConversation(f *testing.F) {
 		`[{"role":"user","content":"hi"},{"role":"tool","tool_call_id":"x","content":"sunny"}]`,
 		`[{"role":"assistant","content":"x","refusal":"no"}]`,
 	} {
-		f.Add([]byte(seed))
+		f.Add([]byte(seed), "")
 	}
-	f.Fuzz(func(t *testing.T, data []byte) {
+	f.Add([]byte(`[{"role":"user","content":"hi"}]`), "system")
+	f.Add([]byte(`[{"role":"system","content":"s"},{"role":"user","content":"hi"}]`), "system")
+	f.Fuzz(func(t *testing.T, data []byte, system string) {
 		var msgs []contracts.Message
 		if json.Unmarshal(data, &msgs) != nil {
 			return
 		}
-		_, turns, err := conversation(msgs)
+		_, turns, err := conversation(msgs, system)
 		if err != nil {
 			return
 		}
