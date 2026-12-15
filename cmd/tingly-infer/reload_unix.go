@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"os/signal"
@@ -11,7 +12,21 @@ import (
 	"github.com/tingly-dev/tingly-infer"
 )
 
-func init() { watchReload = watchDirectory }
+func init() { watchReload, watchService = watchDirectory, watchConfig }
+
+// watchConfig reloads the YAML service configuration on SIGHUP.
+func watchConfig(s *serviceReloader) func() {
+	changes := make(chan os.Signal, 1)
+	signal.Notify(changes, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range changes {
+			s.logReload(context.Background())
+		}
+	}()
+	return func() { signal.Stop(changes); close(changes); <-done }
+}
 
 func watchDirectory(models *infer.Directory) func() {
 	changes := make(chan os.Signal, 1)

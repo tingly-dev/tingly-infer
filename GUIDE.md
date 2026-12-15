@@ -566,7 +566,16 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   -d '{"model":"qwen","messages":[{"role":"user","content":"你好"}],"max_tokens":64,"stream":true}'
 ```
 
-直接运行二进制可用 `./tingly-infer -config config/local.yaml`。临时修改全局参数可用 `task serve CONFIG=config/local.yaml -- -port 18200 -max-loaded 2`。使用 `-config` 时避免同时指定 `-models`、`-model`、`-model-dir`、`-lazy` 或 `-keep-alive`。配置变更后重启服务。
+直接运行二进制可用 `./tingly-infer -config config/local.yaml`。临时修改全局参数可用 `task serve CONFIG=config/local.yaml -- -port 18200 -max-loaded 2`。使用 `-config` 时避免同时指定 `-models`、`-model`、`-model-dir`、`-lazy` 或 `-keep-alive`。
+
+修改配置后无需重启，按以下任一方式重载：
+
+```sh
+kill -HUP "$(pgrep -x tingly-infer)"
+curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
+```
+
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败返回 409 和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存，装不下时的行为见[热重载](.design/lifecycle.md#热重载)。
 
 | 字段 | 含义 |
 |---|---|
@@ -679,4 +688,4 @@ task serve TARGET=linux:cuda MODELS=.local/gpu-models.json -- \
   -max-loaded 2 -vram-mib 16000 -vram-context-mib 1024 -timeout 10m
 ```
 
-同一进程共用一套 llama.cpp 库。预算对每张卡分别生效。查询 /healthz 的 runtime.vram.reserved_by_device_mib 查看预留。详见[多卡分层](LLAMA.md#多卡分层)和[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。清单为静态配置，修改后重启。需要目录热重载时继续用 -model-dir。
+同一进程共用一套 llama.cpp 库。预算对每张卡分别生效。查询 /healthz 的 runtime.vram.reserved_by_device_mib 查看预留。详见[多卡分层](LLAMA.md#多卡分层)和[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。JSON 清单为静态配置，修改后重启。需要热重载时改用 [YAML 服务配置](#yaml-服务配置)或 -model-dir。
