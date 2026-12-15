@@ -27,6 +27,17 @@ var stDTypes = map[string]string{
 // maxHeader bounds the JSON header; real ones are well under 1 MB.
 const maxHeader = 100 << 20
 
+// maxShards bounds the number of model*.safetensors files read from one model
+// directory. Real checkpoints use a few dozen shards; 4096 rejects a directory
+// of tiny shards before every one is opened.
+const maxShards = 4096
+
+// maxTensors bounds the entries kept across every shard of one model
+// directory. The largest shipping MoE checkpoints have ~4x10^4 tensors; 2x10^5
+// is ~5x above any real checkpoint and still rejects an absurd header while
+// its entries are streamed, before the map grows without bound.
+const maxTensors = 200_000
+
 // Shards lists the model*.safetensors files of a model directory, the same
 // pattern mlx-lm loads.
 func Shards(modelDir string) ([]string, error) {
@@ -36,6 +47,9 @@ func Shards(modelDir string) ([]string, error) {
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%s: no model*.safetensors", modelDir)
+	}
+	if len(files) > maxShards {
+		return nil, fmt.Errorf("%s: %d safetensors shards, limit %d", modelDir, len(files), maxShards)
 	}
 	sort.Strings(files)
 	return files, nil
@@ -69,25 +83,35 @@ func readHeader(path string, out map[string]Tensor) error {
 	if n > maxHeader {
 		return fmt.Errorf("%s: header of %d bytes", path, n)
 	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(r, b); err != nil {
+	// Stream the header object: a header with millions of tiny entries must
+	// hit maxTensors without first materializing every key and value.
+	dec := json.NewDecoder(io.LimitReader(r, int64(n)))
+	tok, err := dec.Token()
+	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	var hdr map[string]json.RawMessage
-	if err := json.Unmarshal(b, &hdr); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+	if tok != json.Delim('{') {
+		return fmt.Errorf("%s: header is not a JSON object", path)
 	}
 	shard := filepath.Base(path)
-	for name, raw := range hdr {
-		if name == "__metadata__" {
-			continue
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		name, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("%s: header key is not a string", path)
 		}
 		var e struct {
 			DType string `json:"dtype"`
 			Shape []int  `json:"shape"`
 		}
-		if err := json.Unmarshal(raw, &e); err != nil {
+		if err := dec.Decode(&e); err != nil {
 			return fmt.Errorf("%s: %s: %w", path, name, err)
+		}
+		if name == "__metadata__" {
+			continue
 		}
 		dt, ok := stDTypes[e.DType]
 		if !ok {
@@ -96,12 +120,24 @@ func readHeader(path string, out map[string]Tensor) error {
 			dt = "safetensors:" + e.DType
 		}
 		if prev, dup := out[name]; dup {
+			if prev.Shard == shard {
+				return fmt.Errorf("%s: duplicate tensor %s", path, name)
+			}
 			return fmt.Errorf("%s: %s also in %s", path, name, prev.Shard)
+		}
+		if len(out) >= maxTensors {
+			return fmt.Errorf("%s: more than %d tensors", path, maxTensors)
 		}
 		if e.Shape == nil {
 			e.Shape = []int{}
 		}
 		out[name] = Tensor{Shard: shard, DType: dt, Shape: e.Shape}
+	}
+	if _, err := dec.Token(); err != nil { // closing '}'
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("%s: trailing data in header", path)
 	}
 	return nil
 }

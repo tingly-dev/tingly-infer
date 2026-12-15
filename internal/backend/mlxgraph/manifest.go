@@ -17,10 +17,32 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
 
 // Format is the manifest and step-signature version this package reads.
 const Format = 1
+
+// Bounds for untrusted model metadata. A real config.json is a few KB; 8 MiB
+// is the same ceiling mlxplan applies to that file. A manifest lists every
+// input tensor of every exported graph: a 400B-class model has ~1.1k tensors
+// of ~150 B each, so 32 MiB leaves room for dozens of architectures and
+// quantizations in one store. The entry counts bound what the decoded
+// manifest may make a reader allocate or iterate; the real values are at most
+// ~10^4 layers (mlxplan's maxLayers), ~4x10^4 tensors for the largest MoE
+// checkpoints, and up to 1024 files and match spellings per graph.
+const (
+	maxConfigBytes   = 8 << 20
+	maxManifestBytes = 32 << 20
+	maxGraphs        = 4096
+	maxModels        = 100_000
+	maxGraphLayers   = 10_000
+	maxGraphParams   = 200_000
+	maxGraphFiles    = 1024
+	maxGraphMatches  = 1024
+)
 
 // Manifest is manifest.json of a graph store.
 type Manifest struct {
@@ -116,7 +138,7 @@ type Runtime struct {
 
 // Load reads dir/manifest.json.
 func Load(dir string) (*Manifest, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	b, err := limitread.File(filepath.Join(dir, "manifest.json"), maxManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +149,28 @@ func Load(dir string) (*Manifest, error) {
 	if m.Format != Format {
 		return nil, fmt.Errorf("manifest format %d, want %d", m.Format, Format)
 	}
+	if len(m.Graphs) > maxGraphs {
+		return nil, fmt.Errorf("manifest: %d graphs, limit %d", len(m.Graphs), maxGraphs)
+	}
+	if len(m.Models) > maxModels {
+		return nil, fmt.Errorf("manifest: %d models, limit %d", len(m.Models), maxModels)
+	}
 	for k, g := range m.Graphs {
+		if g == nil {
+			return nil, fmt.Errorf("manifest: graph %q is null", k)
+		}
+		if len(g.Layers) > maxGraphLayers {
+			return nil, fmt.Errorf("manifest: graph %q has %d layers, limit %d", k, len(g.Layers), maxGraphLayers)
+		}
+		if len(g.Params) > maxGraphParams {
+			return nil, fmt.Errorf("manifest: graph %q has %d params, limit %d", k, len(g.Params), maxGraphParams)
+		}
+		if len(g.Files) > maxGraphFiles {
+			return nil, fmt.Errorf("manifest: graph %q has %d files, limit %d", k, len(g.Files), maxGraphFiles)
+		}
+		if len(g.Matches) > maxGraphMatches {
+			return nil, fmt.Errorf("manifest: graph %q has %d matches, limit %d", k, len(g.Matches), maxGraphMatches)
+		}
 		if g.Key != k {
 			return nil, fmt.Errorf("manifest: graph %q has key %q", k, g.Key)
 		}
@@ -182,7 +225,7 @@ func (m *Manifest) Find(modelDir string, rt Runtime) (*Graph, error) {
 }
 
 func readConfig(modelDir string) (map[string]any, error) {
-	b, err := os.ReadFile(filepath.Join(modelDir, "config.json"))
+	b, err := limitread.File(filepath.Join(modelDir, "config.json"), maxConfigBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -290,17 +333,41 @@ func (g *Graph) File(need int) (File, error) {
 	return g.Files[best], nil
 }
 
-// Open verifies the file's SHA-256 and returns its absolute path.
+// Open verifies the file's SHA-256 and returns its absolute path. The path
+// comes from the manifest, so it is confined to the store: a hostile manifest
+// must not reach outside it, directly or through a symlink.
 func (g *Graph) Open(f File) (string, error) {
-	path := filepath.Join(g.store, filepath.FromSlash(f.Path))
+	root, err := filepath.EvalSymlinks(g.store)
+	if err != nil {
+		return "", err
+	}
+	path, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(f.Path)))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s: path escapes the graph store", f.Path)
+	}
 	r, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer r.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
+	st, err := r.Stat()
+	if err != nil {
 		return "", err
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("%s: not a regular file", f.Path)
+	}
+	if f.Bytes < 0 || st.Size() != f.Bytes {
+		return "", fmt.Errorf("%s: %d bytes, manifest has %d", f.Path, st.Size(), f.Bytes)
+	}
+	h := sha256.New()
+	// CopyN also stops at the recorded size if the file grows after Stat.
+	if _, err := io.CopyN(h, r, f.Bytes); err != nil {
+		return "", fmt.Errorf("%s: %w", f.Path, err)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != f.SHA256 {
 		return "", fmt.Errorf("%s: sha256 %s, manifest has %s", f.Path, got, f.SHA256)

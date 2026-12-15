@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -14,14 +12,20 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph"
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
 
-// Bounds for untrusted input: a config is small, and the layer count sizes
-// slices before the plan is rejected.
+// Bounds for untrusted input. Real config files are a few KB and real
+// tokenizer_config.json files are a few hundred KB; 8/16 MiB are ceilings,
+// not expected sizes. The layer and vocabulary counts size slices and
+// downstream buffers before a plan can be rejected: the deepest shipping
+// models have <1k layers and the largest tokenizers <300k tokens, so these
+// limits are generous while still rejecting an absurd allocation request.
 const (
 	maxConfigBytes          = 8 << 20
 	maxTokenizerConfigBytes = 16 << 20
 	maxLayers               = 10_000
+	maxVocab                = 10_000_000
 )
 
 // Tensor is one safetensors header entry. The plan only needs its dtype and
@@ -37,7 +41,7 @@ func ReadHeaders(modelDir string) (map[string]Tensor, error) {
 // Load derives the plan for a model directory: config.json, the safetensors
 // headers, and the tokenizer files' presence.
 func Load(modelDir string) (*Plan, error) {
-	b, err := readLimited(filepath.Join(modelDir, "config.json"), maxConfigBytes)
+	b, err := limitread.File(filepath.Join(modelDir, "config.json"), maxConfigBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +63,12 @@ func Load(modelDir string) (*Plan, error) {
 
 // findTemplate returns the first chat-template source that exists.
 func findTemplate(dir string) string {
-	if b, err := readLimited(filepath.Join(dir, "chat_template.jinja"), maxTokenizerConfigBytes); err == nil {
+	if b, err := limitread.File(filepath.Join(dir, "chat_template.jinja"), maxTokenizerConfigBytes); err == nil {
 		if strings.TrimSpace(string(b)) != "" {
 			return "chat_template.jinja"
 		}
 	}
-	b, err := readLimited(filepath.Join(dir, "tokenizer_config.json"), maxTokenizerConfigBytes)
+	b, err := limitread.File(filepath.Join(dir, "tokenizer_config.json"), maxTokenizerConfigBytes)
 	if err != nil {
 		return ""
 	}
@@ -112,24 +116,6 @@ func hasTemplate(raw json.RawMessage) bool {
 		return false
 	}
 	return false
-}
-
-// readLimited reads a small untrusted JSON file without allowing a compressed
-// bomb or a huge file to exhaust memory.
-func readLimited(path string, max int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) > max {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
-	}
-	return b, nil
 }
 
 // Parse derives a plan from config.json and safetensors headers. Headers may
@@ -479,6 +465,11 @@ func (r *reader) parseDims(p *Plan) {
 	r.positive("num_key_value_heads", d.KVHeads)
 	r.positive("intermediate_size", d.Intermediate)
 	r.positive("vocab_size", d.Vocab)
+	if d.Vocab > maxVocab {
+		// Bound before a tokenizer or embedding table is sized by it.
+		r.problem("vocab_size", r.raw["vocab_size"], "must be in [1, %d]", maxVocab)
+		d.Vocab = 0
+	}
 	if d.HeadDim <= 0 {
 		if r.present("head_dim") {
 			r.problem("head_dim", r.raw["head_dim"], "must be positive")

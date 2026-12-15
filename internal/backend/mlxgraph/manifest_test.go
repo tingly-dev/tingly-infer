@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,7 +151,7 @@ func TestUnknownDTypeOnlyMattersForParams(t *testing.T) {
 
 func TestDigestMismatch(t *testing.T) {
 	store, model := fixture(t)
-	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("tampered"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("tampered content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := Load(store)
@@ -226,10 +227,186 @@ func TestReadTensorsDuplicate(t *testing.T) {
 	}
 }
 
+func TestReadTensorsRejectsAbsurdCount(t *testing.T) {
+	_, model := fixture(t)
+	hdr := make(map[string]any, maxTensors+1)
+	for i := 0; i <= maxTensors; i++ {
+		hdr[fmt.Sprintf("t%d", i)] = map[string]any{}
+	}
+	writeSafetensors(t, filepath.Join(model, "model-00001-of-00002.safetensors"), hdr)
+	if _, err := ReadTensors(model); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("want a tensor count error, got %v", err)
+	}
+}
+
+func TestShardsRejectsTooMany(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i <= maxShards; i++ {
+		name := filepath.Join(dir, fmt.Sprintf("model%04d.safetensors", i))
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Shards(dir); err == nil || !strings.Contains(err.Error(), "safetensors shards") {
+		t.Fatalf("want a shard count error, got %v", err)
+	}
+}
+
+func TestOpenRejectsEscape(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "store")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := []byte("x")
+	if err := os.WriteFile(filepath.Join(root, "outside.mlxfn"), outside, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(outside)
+	man := fmt.Sprintf(`{"format":1,"graphs":{"g":{"key":"g","files":[{"cap":1,"path":"../outside.mlxfn","sha256":%q,"bytes":1}]}}}`, hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(store, "manifest.json"), []byte(man), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := m.Graphs["g"]
+	if g == nil || len(g.Files) != 1 {
+		t.Fatalf("unexpected graph %+v", g)
+	}
+	// The digest is correct; only the escape itself must be rejected.
+	if _, err := g.Open(g.Files[0]); err == nil || !strings.Contains(err.Error(), "escapes the graph store") {
+		t.Fatalf("want an escape error, got %v", err)
+	}
+}
+
+func TestOpenRejectsSizeMismatch(t *testing.T) {
+	store, model := fixture(t)
+	m, err := Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := m.Find(model, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := g.File(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("longer than the manifest says"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Open(f); err == nil || !strings.Contains(err.Error(), "manifest has 16") {
+		t.Fatalf("want a size mismatch, got %v", err)
+	}
+}
+
 func TestLoadRejectsFormat(t *testing.T) {
 	dir := t.TempDir()
 	writeJSON(t, filepath.Join(dir, "manifest.json"), map[string]any{"format": 2})
 	if _, err := Load(dir); err == nil {
 		t.Fatal("want format error")
+	}
+}
+
+func TestLoadRejectsOversizedManifest(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxManifestBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("want a size error, got %v", err)
+	}
+}
+
+func TestFindRejectsOversizedConfig(t *testing.T) {
+	store, model := fixture(t)
+	f, err := os.Create(filepath.Join(model, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxConfigBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Find(model, rt); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("want a size error, got %v", err)
+	}
+}
+
+func TestLoadRejectsNullGraph(t *testing.T) {
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "manifest.json"), map[string]any{
+		"format": 1, "graphs": map[string]any{"g": nil},
+	})
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), `graph "g" is null`) {
+		t.Fatalf("want a null graph error, got %v", err)
+	}
+}
+
+func TestLoadRejectsAbsurdEntryCounts(t *testing.T) {
+	t.Run("graphs", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`{"format":1,"graphs":{`)
+		for i := 0; i <= maxGraphs; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `"g%d":{"key":"g%d"}`, i, i)
+		}
+		b.WriteString(`}}`)
+		wantLoadError(t, b.String(), "graphs, limit")
+	})
+
+	t.Run("layers", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`{"format":1,"graphs":{"g":{"key":"g","layers":[`)
+		for i := 0; i <= maxGraphLayers; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`{"kv_heads":1,"k_dim":1,"v_dim":1}`)
+		}
+		b.WriteString(`]}}}`)
+		wantLoadError(t, b.String(), "layers, limit")
+	})
+
+	t.Run("params", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString(`{"format":1,"graphs":{"g":{"key":"g","params":[`)
+		for i := 0; i <= maxGraphParams; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `["p%d","float16",[1]]`, i)
+		}
+		b.WriteString(`]}}}`)
+		wantLoadError(t, b.String(), "params, limit")
+	})
+}
+
+func wantLoadError(t *testing.T, manifest, want string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want an error containing %q, got %v", want, err)
 	}
 }

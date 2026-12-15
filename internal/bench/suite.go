@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
+
+// maxSuiteBytes bounds a benchmark suite descriptor. It names models and
+// cases but holds no weights; 8 MiB is far above any real suite.
+const maxSuiteBytes = 8 << 20
 
 type Model struct {
 	Name     string `json:"name"`
@@ -66,7 +70,7 @@ func parse(data []byte) (Suite, error) {
 // Run loads one model at a time. A failing case stops the run and still
 // releases the current model before returning.
 func Run(out io.Writer, path, host string, opts infer.CPUOptions, pinned bool, rounds int, timeout time.Duration) error {
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, maxSuiteBytes)
 	if err != nil {
 		return err
 	}

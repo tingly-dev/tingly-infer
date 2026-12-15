@@ -406,6 +406,8 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 **Go 端匹配**（`mlxgraph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异。清单为每个图记录一组“写法”（`matches`）：ModelArgs 读取且 config 中出现的原始字段、config 省略字段的默认值，以及原始 `quantization`。同键的检查点若写法不同（如把默认值显式写出），各自追加一条。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），省略字段允许缺省或等于默认值；再要求 MLX 版本与设备一致；最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致（多余张量和未知 dtype 的非参数张量不影响）。打开图文件前校验 SHA-256。批量导出先写入键、写法和模型映射再开始追踪，中断后重跑只补缺失文件。
 
+清单与 config 都来自模型目录，按不可信输入处理：`manifest.json`、`config.json` 与 `mlxplan` 读取的 tokenizer 文件经共享的 `internal/limitread` 做字节上限（清单 32 MiB，config 8 MiB，tokenizer 文件 16 MiB）；safetensors 头由 `mlxgraph` 自己的 `maxHeader`（100 MiB）限制，并逐条流式解码；两者都拒绝超出上限的图、层、参数、文件、匹配、分片和张量条目数，模糊测试见[输入解析模糊测试](fuzzing.md)。
+
 [实测] 批量模式对 4 个仓库只算出 2 个键：Qwen2.5-0.5B-Instruct、Qwen2.5-Coder-0.5B-Instruct、Qwen2.5-0.5B（基座）三者同键。它们的 config 在 `eos_token_id`、`max_window_layers`、`use_mrope`、`quantization_config` 上不同，这些都不是 qwen2 ModelArgs 的字段。gemma-3-270m 因含 `RotatingKVCache` 被明确跳过并报告。
 
 ### 4. 分桶
