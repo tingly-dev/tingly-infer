@@ -49,6 +49,7 @@ func configFlags() *flag.FlagSet {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	fs.Int("port", 0, "")
 	fs.Duration("timeout", 0, "")
+	fs.Duration("drain-timeout", 0, "")
 	fs.String("lib", "", "")
 	fs.Int("gpu-layers", 0, "")
 	fs.Bool("batch", true, "")
@@ -96,6 +97,32 @@ func TestConfig(t *testing.T) {
 	r := mixed.Replicas
 	if len(r) != 3 || r[0].GPUDevice != "CUDA0" || r[1].GPUDevice != "CUDA1" || r[2].GPUDevice != "" || *r[2].GPULayers != 0 || *r[1].GPULayers != -1 {
 		t.Fatal(r)
+	}
+}
+
+func TestDrainConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	for _, good := range []string{"5s", "0s"} {
+		body := strings.Replace(service, "server: {port: 18200, timeout: 2m}", "server: {port: 18200, timeout: 2m, drainTimeout: "+good+"}", 1)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs := configFlags()
+		if _, err := readConfig(path, fs); err != nil {
+			t.Fatalf("drainTimeout %s: %v", good, err)
+		}
+		if got := fs.Lookup("drain-timeout").Value.String(); got != good {
+			t.Fatalf("drain-timeout = %s, want %s", got, good)
+		}
+	}
+	for _, bad := range []string{"-1s", "2h"} {
+		body := strings.Replace(service, "server: {port: 18200, timeout: 2m}", "server: {port: 18200, timeout: 2m, drainTimeout: "+bad+"}", 1)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readConfig(path, configFlags()); err == nil {
+			t.Fatalf("accepted drainTimeout %s", bad)
+		}
 	}
 }
 

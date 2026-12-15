@@ -1658,3 +1658,37 @@ func (m *Manager) Close() error {
 	})
 	return m.closeErr
 }
+
+// TerminateWorkers kills every isolated worker process immediately, including
+// a child that is still loading its model and therefore has no published
+// endpoint yet. It is used when a shutdown grace expires: the in-flight calls
+// fail with ErrWorker and a stuck native load cannot hold the process open.
+// In-process backends are not interrupted; exiting the process reclaims them.
+// It returns the number of worker processes killed.
+func (m *Manager) TerminateWorkers() int {
+	m.mu.Lock()
+	seen := map[*Isolation]bool{}
+	var isos []*Isolation
+	var fallback []func()
+	for _, e := range m.all {
+		if iso := e.options.Isolation; iso != nil && !seen[iso] {
+			seen[iso] = true
+			isos = append(isos, iso)
+		}
+		if e.ep != nil && e.ep.remote != nil {
+			fallback = append(fallback, e.ep.remote.worker.Kill)
+		}
+	}
+	m.mu.Unlock()
+	n := 0
+	for _, iso := range isos {
+		n += iso.terminateWorkers()
+	}
+	if n == 0 {
+		for _, kill := range fallback {
+			kill()
+		}
+		n = len(fallback)
+	}
+	return n
+}

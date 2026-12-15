@@ -28,6 +28,7 @@ type serviceSettings struct {
 	routing             infer.RouteWeights
 	isolation           string
 	hangTimeout         time.Duration
+	drain               time.Duration
 }
 
 // defineServiceFlags registers every flag readConfig can set. Startup and
@@ -50,6 +51,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.routing.Pinned, "route-pin-weight", infer.DefaultRouteWeights().Pinned, "extra weight when that prefix has a live cache_control pin")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
+	fs.DurationVar(&s.drain, "drain-timeout", 30*time.Second, "how long SIGTERM/SIGINT waits for in-flight requests and workers before a forced exit")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
 	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF and mmproj digests, including on directory reload")
 	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
@@ -127,6 +129,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	}{
 		{"spec.server.port", s.start.port, next.port},
 		{"spec.server.timeout", s.start.timeout, next.timeout},
+		{"spec.server.drainTimeout", s.start.drain, next.drain},
 		{"spec.server.observe", s.start.observe, next.observe},
 		{"spec.server.requestRing", s.start.requestRing, next.requestRing},
 		{"spec.runtime.library", s.start.lib, next.lib},
@@ -140,8 +143,8 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		}
 	}
 	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 || next.reload.Wait < 0 ||
-		next.routing.Cache < 0 || next.routing.Pinned < 0 {
-		return nil, 0, next.reload, errors.New("parallel, context and queueTimeout must be positive, maxLoaded, reload wait and route weights nonnegative")
+		next.routing.Cache < 0 || next.routing.Pinned < 0 || next.drain < 0 || next.drain > time.Hour {
+		return nil, 0, next.reload, errors.New("parallel, context and queueTimeout must be positive, maxLoaded, reload wait and route weights nonnegative, drain timeout 0..1h")
 	}
 	opts := s.base
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout

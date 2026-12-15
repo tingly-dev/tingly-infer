@@ -86,6 +86,7 @@ func TestReloadConfig(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"port":     strings.Replace(reloadService, "port: 18200", "port: 18201", 1),
+		"drain":    strings.Replace(reloadService, "port: 18200", "port: 18200, drainTimeout: 1m", 1),
 		"timeout":  strings.Replace(reloadService, "port: 18200", "port: 18200, timeout: 1m", 1),
 		"observe":  strings.Replace(reloadService, "port: 18200", "port: 18200, observe: true", 1),
 		"library":  strings.Replace(reloadService, "parallel: 2", "parallel: 2, library: /opt/llama", 1),

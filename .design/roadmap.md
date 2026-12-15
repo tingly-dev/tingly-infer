@@ -13,6 +13,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 模型预热、按需加载、空闲卸载与 LRU 淘汰 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载) |
 | 目录快照与重载 | [加载、发布、退出](lifecycle.md#加载发布退出) |
 | YAML 服务配置与热重载 | [服务配置](lifecycle.md#服务配置)、[热重载](lifecycle.md#热重载) |
+| 优雅排空、就绪探针与进程退出 | [排空、就绪与进程退出](lifecycle.md#排空就绪与进程退出) |
 | 显式会话与准入 | [生命周期](lifecycle.md#kv-所有权)、[准入](lifecycle.md#准入) |
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
 | 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
@@ -44,6 +45,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 显存实测校准与异构选卡验证 | 对比预估与实测峰值，验证异构设备上的自动放置 | 待硬件 | — | 在两种不同型号显卡上记录预估与实测峰值差异，并验证放置结果 | 两种不同型号 GPU；底层暴露设备分配量、可释放对象和上下文峰值；自动选卡已记录估算与加载前后空闲量（[#9](https://github.com/tingly-dev/tingly-infer/pull/9)），运行 TestAutoPlacementCheckpoint 采集 |
 | CUDA / ROCm / Vulkan 实测 | 各后端真实加载、推理与多卡分层 | 待硬件 | — | 每个后端记录加载日志、输出一致性和 bench 结果 | 对应厂商的 GPU |
 | YAML 服务配置热重载 | SIGHUP 与鉴权端点触发，按模型 ID 差异重载，先加载后切换，在途请求排空，拒绝时整体保留旧配置 | 已完成 | [#11](https://github.com/tingly-dev/tingly-infer/pull/11) | 假后端覆盖四类差异、原子拒绝、在途请求与会话保留，/healthz 给出 generation，见[热重载](lifecycle.md#热重载) | 无 |
+| 优雅排空与就绪 | `/readyz` 与 `/healthz` 分工；`POST /admin/drain` 可选宽限与 `?abort=1`；SIGTERM/SIGINT 先排空后退出，超时强制退出并终止隔离子进程；排空、取消与强杀指标 | 已完成 | [#53](https://github.com/tingly-dev/tingly-infer/pull/53) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；假后端覆盖慢流完成、503 与 Retry-After、abort 取消与信号时序；Qwen2.5-0.5B Q4_K_M 流式生成中途 SIGTERM 后完整收到 `[DONE]` 且退出码 0，见[排空、就绪与进程退出](lifecycle.md#排空就绪与进程退出) | 无 |
 | OpenAI 参数覆盖 | stop（含跨片段）、n 拒绝、seed 默认随机、response_format、include_usage、logprobs、惩罚与 logit_bias、text 片段与 developer 角色、统一错误对象、模型查询与 JSON 404 | 已完成 | [#13](https://github.com/tingly-dev/tingly-infer/pull/13) | 假后端逐字段 HTTP 测试与 Qwen2.5 实测通过，见[参数审计](generation.md#openai-参数审计) | 无 |
 | Anthropic Messages 原生对齐 | 审计 Anthropic 请求、响应和流式事件，原生类型补充内容块、块级回调、stop_reason 与 stop_sequence、思考块与预算、top_k、System 字段和用量拆分；不加 HTTP 端点 | 已完成 | [#16](https://github.com/tingly-dev/tingly-infer/pull/16) | 假后端覆盖工具往返、思考块、停止原因和块顺序，见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐) | 无 |
 | 工具调用语法约束 | `internal/gbnf` 把工具 schema 子集编译成 GBNF；llama.cpp 经 `llama_sampler_init_grammar` 原生约束强制调用，GoInfer 保留 masker 与提示解析；llama 上子集外 keyword 返回 400，采样器失败记日志并回退；grammar/parse/repaired 计数进入 Status 与 `/metrics` | 已完成 | [#51](https://github.com/tingly-dev/tingly-infer/pull/51) | 子集与拒绝路径、tool_choice、多调用块顺序有单元与假后端测试；Qwen2.5-0.5B Q8_0 上同一强制调用的 10 条提示约束 10/10 有效、提示解析 8/10，见[工具调用语法约束](generation.md#工具调用语法约束)与 [HISTORY](../HISTORY.md#2026-12-15--工具调用语法约束) | 无（CPU） |

@@ -31,6 +31,7 @@ type Backend interface {
 type Runtime struct {
 	id     string
 	ep     *endpoint
+	iso    *Isolation // nil unless the instance runs out of process
 	mu     sync.RWMutex
 	closed bool
 }
@@ -83,6 +84,23 @@ func (r *Runtime) Close() error {
 	return r.ep.close()
 }
 
+// TerminateWorkers kills this instance's isolated backend process, including
+// a child that is still loading, if any. It is the last resort when a
+// shutdown grace expires; in-process backends are unaffected because process
+// exit reclaims them.
+func (r *Runtime) TerminateWorkers() int {
+	if r.iso != nil {
+		if n := r.iso.terminateWorkers(); n > 0 {
+			return n
+		}
+	}
+	if r.ep == nil || r.ep.remote == nil {
+		return 0
+	}
+	r.ep.remote.worker.Kill()
+	return 1
+}
+
 func Open(path string, opts CPUOptions) (*Runtime, error) {
 	return open(path, opts, false)
 }
@@ -104,7 +122,7 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{id: spec.ID, ep: ep}, nil
+	return &Runtime{id: spec.ID, ep: ep, iso: opts.Isolation}, nil
 }
 
 func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {

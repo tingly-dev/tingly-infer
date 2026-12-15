@@ -60,6 +60,7 @@ type Stats struct {
 	PID             int    `json:"pid,omitempty"`
 	Crashes         uint64 `json:"crashes"`
 	Hangs           uint64 `json:"hangs"`
+	Kills           uint64 `json:"kills"`
 	Restarts        uint64 `json:"restarts"`
 	RestartFailures uint64 `json:"restart_failures"`
 	LastExit        string `json:"last_exit,omitempty"`
@@ -265,6 +266,9 @@ func (w *Worker) watch(p *process) {
 			}
 			if reason != "" {
 				p.hang.Store(&reason)
+				w.mu.Lock()
+				w.stats.Kills++
+				w.mu.Unlock()
 				p.kill()
 				return
 			}
@@ -378,11 +382,15 @@ func (w *Worker) Stats() Stats {
 	return s
 }
 
-// Kill terminates the current child as if it had crashed. Tests and
-// operators use it to exercise recovery.
+// Kill terminates the current child as if it had crashed. Tests, operators
+// and a shutdown whose grace expired use it to force recovery. The
+// supervisor counts the exit as a crash as well; Kills records the intent.
 func (w *Worker) Kill() {
 	w.mu.Lock()
 	p := w.proc
+	if p != nil {
+		w.stats.Kills++
+	}
 	w.mu.Unlock()
 	if p != nil {
 		p.kill()
@@ -396,6 +404,9 @@ func (w *Worker) terminate(p *process) {
 	select {
 	case <-p.exited:
 	case <-time.After(stopGrace):
+		w.mu.Lock()
+		w.stats.Kills++
+		w.mu.Unlock()
 		p.kill()
 		<-p.exited
 	}

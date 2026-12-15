@@ -176,6 +176,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 			g("worker_up", "1 while the isolated worker process is ready.", boolGauge(wk.State == "ready"))
 			c("worker_crashes", "Isolated worker processes that exited unexpectedly.", float64(wk.Crashes))
 			c("worker_hangs", "Isolated worker processes killed by the hang watchdog.", float64(wk.Hangs))
+			c("worker_kills", "Isolated worker processes force-terminated; the supervisor also counts the exit as a crash.", float64(wk.Kills))
 			c("worker_restarts", "Isolated worker processes restarted after a crash or hang.", float64(wk.Restarts))
 			c("worker_restart_failures", "Failed isolated worker restart attempts.", float64(wk.RestartFailures))
 		}
