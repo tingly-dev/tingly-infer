@@ -36,7 +36,8 @@ type CPUOptions struct {
 	GPUSplitMode string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
 	Library      string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
-	// backend loads it next to the text model and exposes image input.
+	// backend loads it next to the text model and exposes the image and/or
+	// audio input its encoder declares.
 	MMProj string
 	// Adapters are pinned LoRA adapters loaded with this model instance.
 	Adapters []backend.LoRA

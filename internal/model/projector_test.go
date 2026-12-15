@@ -219,3 +219,86 @@ func TestProjectorPinnedRequiresCatalogEntry(t *testing.T) {
 		t.Fatalf("projector for a text-only entry accepted: %v", err)
 	}
 }
+
+// projectorAudioFixture writes a modality-declaring projector header. The
+// encoder flags are the ones b13171 writes for audio and vision projectors.
+func projectorAudioFixture(t testing.TB, vision, audio bool, marker byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	write := func(v any) {
+		t.Helper()
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	str := func(s string) { write(uint64(len(s))); b.WriteString(s) }
+	kv := [][2]string{{"general.architecture", "clip"}, {"general.type", "mmproj"}, {"clip.projector_type", "lfm2a"}}
+	b.WriteString("GGUF")
+	write(uint32(3))
+	write(uint64(0))
+	write(uint64(len(kv) + 2))
+	for _, pair := range kv {
+		str(pair[0])
+		write(uint32(8))
+		str(pair[1])
+	}
+	for name, on := range map[string]bool{"clip.has_vision_encoder": vision, "clip.has_audio_encoder": audio} {
+		str(name)
+		write(uint32(7)) // GGUF bool
+		if on {
+			b.WriteByte(1)
+		} else {
+			b.WriteByte(0)
+		}
+	}
+	b.Write(bytes.Repeat([]byte{marker}, 64))
+	return b.Bytes()
+}
+
+func TestResolveProjectorModalities(t *testing.T) {
+	dir := t.TempDir()
+	audioPath := filepath.Join(dir, "audio.gguf")
+	if err := os.WriteFile(audioPath, projectorAudioFixture(t, false, true, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ResolveProjector(audioPath)
+	if err != nil || !info.Audio || info.Vision || info.Projector != "lfm2a" {
+		t.Fatalf("%+v %v", info, err)
+	}
+	weights, base := writeModel(t, dir, "m.gguf", 3)
+	declared, err := DeclareProjector(base, info, audioPath, false)
+	if err != nil || !declared.Audio || declared.Vision || declared.Projector.SHA256 != info.SHA256 ||
+		declared.ID != base.ID || declared.Identity == base.Identity {
+		t.Fatalf("%+v %v", declared, err)
+	}
+	if cleared := WithoutProjector(declared); cleared.Audio || cleared.Vision || cleared.Projector.SHA256 != "" {
+		t.Fatalf("%+v", cleared)
+	}
+	if _, err := WithProjector(mustResolve(t, weights), audioPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	visionPath := filepath.Join(dir, "vision.gguf")
+	if err := os.WriteFile(visionPath, projectorAudioFixture(t, true, false, 2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err = ResolveProjector(visionPath); err != nil || !info.Vision || info.Audio {
+		t.Fatalf("%+v %v", info, err)
+	}
+	nonePath := filepath.Join(dir, "none.gguf")
+	if err := os.WriteFile(nonePath, projectorAudioFixture(t, false, false, 3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveProjector(nonePath); err == nil || !strings.Contains(err.Error(), "no multimodal encoder") {
+		t.Fatalf("fixture without encoders: %v", err)
+	}
+}
+
+func mustResolve(t *testing.T, path string) Spec {
+	t.Helper()
+	spec, err := Resolve(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spec
+}

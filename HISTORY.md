@@ -9,7 +9,7 @@
 | 2026-12-12 | `c436fcc54` | M1，GoInfer CPU 接入 Qwen2.5，多轮对话、采样、SSE 与 Box 客户端回归 |
 | 2026-12-13 | `0ac8dfa62` | M2，摘要识别 Qwen3-0.6B，按请求启用思考，验证输出截断 |
 | 2026-12-13 | `9df45a30c` | M2，双模型并行、目录重载、失败回滚、在途请求排空 |
-| 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出 |
+| 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出；音频输入（mtmd） |
 
 ## 2026-12-15 · 优雅排空与进程退出
 
@@ -533,6 +533,26 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 ```
 
 隔离模式与进程内输出一致，默认仍是进程内；混载两个引擎才会被 ggml 检查拒绝。自动选卡、Edit/参考图与 Qwen-Image GPU 验证仍待硬件，见[图像生成](.design/image.md#第二阶段实测隔离安装器与预热2026-12-15)。
+
+## 2026-12-15 · 音频输入（mtmd）
+
+Linux x86_64，Intel Xeon E5-2698 v4，`CGO_ENABLED=0`，llama.cpp b13171 CPU 包（含 `libmtmd`）。模型为 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 `LFM2-Audio-1.5B-Q8_0.gguf`（1,246,253,184 字节，SHA-256 `adbe4997…e214`）与 `mmproj-LFM2-Audio-1.5B-Q8_0.gguf`（332,716,256 字节，SHA-256 `e6f0d0c7…5f65`），合计约 1.58 GB。投影元数据为 `clip.has_audio_encoder=true`、`clip.projector_type=lfm2a`，没有视觉编码器。测试音频是 llama.cpp 的 `tools/mtmd/test-2.mp3` 前 10 秒，转成 16 kHz 单声道 PCM16（`internal/runtime/testdata/audio/newspaper-10s.wav`，320,078 字节）。
+
+```sh
+TINGLY_AUDIO=<LFM2-Audio-1.5B-Q8_0.gguf> \
+TINGLY_AUDIO_MMPROJ=<mmproj-LFM2-Audio-1.5B-Q8_0.gguf> \
+YZMA_LIB=<lib/b13171/linux-amd64-cpu> \
+CGO_ENABLED=0 go test -count=1 -v -run 'TestAudioLive$' ./internal/runtime
+```
+
+| 路径 | 结果 |
+|---|---|
+| 原生 `Runtime.Chat`，user 块 [audio, text] | 成功；`Capabilities.Audio` 与 `ModelInfo.Audio` 为真、`Vision` 为假；音频 126 个 embedding 位置，输出 `The publisher name of the newspaper is **The New York Times**.` |
+| OpenAI HTTP `input_audio` + base64 WAV | 200，同一答案，usage `prompt_tokens=144`、`cached_tokens=0`、`completion_tokens=14` |
+| `GET /v1/models` | 条目带 `"capabilities":{"audio":true}` |
+| 计时 | 10 秒音频编码约 0.25 s、解码约 1.0 s，整轮测试 10.0 s（含加载，共享主机不记录精确吞吐） |
+
+音频 prompt 与图像共用 mtmd parts 管线：文本按模型自带模板渲染，音频块替换为 mtmd audio chunk；音频请求不使用前缀池与会话 KV，因此 `cached_tokens=0`。纯 Go WAV 解码支持 PCM 8/16/24/32 位与 float 32/64 位，多声道下混为单声道，采样率不符时线性重采样；MP3 需要 no-CGO 构建没有的编解码器，返回 400。假后端测试覆盖块顺序、图像与音频互斥、非法位置、限额、能力上报与前缀绕过；`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。未设置 `TINGLY_AUDIO`/`TINGLY_AUDIO_MMPROJ`/`YZMA_LIB` 时真实模型用例跳过。
 
 ## 2026-12-15 · 图像输入（mtmd）
 

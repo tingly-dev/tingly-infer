@@ -118,7 +118,7 @@ func FuzzConversation(f *testing.F) {
 				}
 			}
 		}
-		_, turns, _, err := conversation(msgs, system)
+		_, turns, _, _, err := conversation(msgs, system)
 		if err != nil {
 			return
 		}

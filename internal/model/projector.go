@@ -12,12 +12,14 @@ import (
 // ProjectorInfo identifies a trusted multimodal projector (mmproj) file.
 // It is separate from the text model: the descriptor records its digest so
 // two deployments sharing a model cannot silently share KV built with
-// different projectors.
+// different projectors. Vision and Audio say which encoders it carries.
 type ProjectorInfo struct {
 	SHA256       string
 	Architecture string
 	Projector    string
 	Size         int64
+	Vision       bool
+	Audio        bool
 }
 
 // identityOf hashes the role and digest of every declared component. The
@@ -35,6 +37,7 @@ func WithoutProjector(m Spec) Spec {
 	m.Projector = Component{}
 	m.ProjectorArchitecture = ""
 	m.Vision = false
+	m.Audio = false
 	m.Identity = identityOf(m.SHA256, "")
 	return m
 }
@@ -67,7 +70,8 @@ func DeclareProjector(m Spec, info ProjectorInfo, path string, pinnedOnly bool) 
 	}
 	m.Projector = Component{Role: RoleProjector, SHA256: info.SHA256, Size: info.Size}
 	m.ProjectorArchitecture = info.Architecture
-	m.Vision = true
+	m.Vision = info.Vision
+	m.Audio = info.Audio
 	m.Identity = identityOf(m.SHA256, info.SHA256)
 	return m, nil
 }
@@ -102,13 +106,17 @@ func ResolveProjector(path string) (ProjectorInfo, error) {
 	if arch == "" || (kind != "" && kind != "clip-vision" && kind != "clip-audio" && kind != "mmproj") {
 		return ProjectorInfo{}, fmt.Errorf("not a multimodal projector: architecture %q, type %q", arch, kind)
 	}
-	// Audio-only projectors exist; this engine exposes images only. Accept
-	// the explicit vision type, or any clip projector that declares a
-	// projector type or a vision projection.
-	dim, hasProjection := g.Uint("clip.vision.projection_dim")
-	vision := kind == "clip-vision" || (kind != "clip-audio" && arch == "clip" && (projector != "" || hasProjection && dim > 0))
-	if !vision {
-		return ProjectorInfo{}, fmt.Errorf("projector %q has no vision encoder", kind)
+	// b13171 declares the encoders explicitly. The legacy fallback applies
+	// only when neither key is present: an explicit false must stay false.
+	vision, presentVision := g.Metadata["clip.has_vision_encoder"].(bool)
+	audio, presentAudio := g.Metadata["clip.has_audio_encoder"].(bool)
+	if !presentVision && !presentAudio {
+		dim, hasProjection := g.Uint("clip.vision.projection_dim")
+		vision = kind == "clip-vision" || (kind != "clip-audio" && arch == "clip" && (projector != "" || hasProjection && dim > 0))
+		audio = kind == "clip-audio"
+	}
+	if !vision && !audio {
+		return ProjectorInfo{}, fmt.Errorf("projector %q has no multimodal encoder", kind)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return ProjectorInfo{}, err
@@ -117,5 +125,6 @@ func ResolveProjector(path string) (ProjectorInfo, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return ProjectorInfo{}, err
 	}
-	return ProjectorInfo{SHA256: fmt.Sprintf("%x", h.Sum(nil)), Architecture: arch, Projector: projector, Size: st.Size()}, nil
+	return ProjectorInfo{SHA256: fmt.Sprintf("%x", h.Sum(nil)), Architecture: arch, Projector: projector, Size: st.Size(),
+		Vision: vision, Audio: audio}, nil
 }

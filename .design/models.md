@@ -44,17 +44,17 @@ GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的�
 
 新增模型先运行 `task inspect MODEL=...`。现有规则匹配时无需新增摘要。新增行为应在 model 中补判定、模板策略和反例测试，再用真实权重验证生成、流式、工具和允许的缓存路径。仅需稳定短 ID 或严格准入时才扩充清单。
 
-## 视觉输入（mtmd）
+## 多模态输入（mtmd）
 
-llama.cpp 的 mtmd 负责视觉投影，不需要逐架构的模型代码。文本模型与 mmproj 投影文件分开存放，由部署方在描述中声明：
+llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代码。文本模型与 mmproj 投影文件分开存放，由部署方在描述中声明：
 
 - 单模型：`-mmproj /path/mmproj.gguf`
 - 托管模型：YAML 的 `spec.models[].mmproj` 或 JSON 清单的 `mmproj`，相对路径按配置文件目录解析
 - Go：`CPUOptions.MMProj`
 
-只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是带视觉编码器的 GGUF（`general.type=clip-vision` 或 clip 视觉元数据）并计算完整 SHA-256；加载成功后 `ModelInfo.Vision=true`，`ModelInfo.Projector` 记录投影组件的角色、摘要与大小，`Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 为真。`Inspect` 不读取投影文件，因此只检查文本权重时 Vision 为假。
+只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是多模态 GGUF 并按 b13171 的 `clip.has_vision_encoder`、`clip.has_audio_encoder` 读出编码器；旧投影没有这两个键时回退到 `general.type`/`clip.vision.projection_dim`。随后计算完整 SHA-256。加载成功后 `ModelInfo.Vision`/`ModelInfo.Audio` 与 `Capabilities.Vision`/`Capabilities.Audio` 按投影实际包含的编码器为真，`/v1/models` 分别上报 `capabilities.vision`/`capabilities.audio`。`ModelInfo.Projector` 记录投影组件的角色、摘要与大小。`Inspect` 不读取投影文件，因此只检查文本权重时两者均为假。
 
-图像只允许出现在 user 消息；每个请求至多 4 张，每张解码后至多 8 MiB。图片按内容块顺序渲染，见[图像输入](generation.md#图像输入)。图片请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单目前固定 SmolVLM-256M 的权重与 mmproj，测试覆盖共享投影、未知投影、目录换投影与重命名。
+图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段解码后至多 8 MiB。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单目前固定 SmolVLM-256M 的权重与 mmproj，测试覆盖共享投影、未知投影、目录换投影与重命名；LFM2-Audio-1.5B 的音频投影经非固定路径实测。音频解码只接受 WAV，因为 no-CGO 构建不携带 MP3 编解码器。
 
 ## LoRA 适配器
 

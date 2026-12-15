@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -45,10 +46,10 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// messageContent accepts a string, null or an array of text and image_url
-// parts. Text-only arrays keep the historical single-string form; an array
-// with images becomes ordered content blocks, which the native path renders
-// without losing the position of an image between text parts.
+// messageContent accepts a string, null or an array of text, image_url and
+// input_audio parts. Text-only arrays keep the historical single-string form;
+// an array with media becomes ordered content blocks, which the native path
+// renders without losing the position of a block between text parts.
 func messageContent(raw json.RawMessage, role string) (string, []Block, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil, nil
@@ -65,9 +66,13 @@ func messageContent(raw json.RawMessage, role string) (string, []Block, error) {
 			URL    string `json:"url"`
 			Detail string `json:"detail"`
 		} `json:"image_url"`
+		InputAudio *struct {
+			Data   string `json:"data"`
+			Format string `json:"format"`
+		} `json:"input_audio"`
 	}
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", nil, errors.New("content must be a string or an array of text and image_url parts")
+		return "", nil, errors.New("content must be a string or an array of text, image_url and input_audio parts")
 	}
 	var joined strings.Builder
 	var blocks []Block
@@ -91,21 +96,42 @@ func messageContent(raw json.RawMessage, role string) (string, []Block, error) {
 				return "", nil, err
 			}
 			blocks = append(blocks, Block{Type: BlockImage, Source: src})
+		case "input_audio":
+			if p.InputAudio == nil || p.InputAudio.Data == "" {
+				return "", nil, errors.New("input_audio content part requires input_audio.data")
+			}
+			if role != "user" {
+				return "", nil, errors.New("audio is only supported in user messages")
+			}
+			mt, err := audioFormat(p.InputAudio.Format)
+			if err != nil {
+				return "", nil, err
+			}
+			blocks = append(blocks, Block{Type: BlockAudio, Source: &MediaSource{Type: "base64", MediaType: mt, Data: p.InputAudio.Data}})
 		default:
-			return "", nil, fmt.Errorf("unsupported content part %q; only text and image_url are accepted", p.Type)
+			return "", nil, fmt.Errorf("unsupported content part %q; only text, image_url and input_audio are accepted", p.Type)
 		}
 	}
-	hasImage := false
-	for _, b := range blocks {
-		if b.Type == BlockImage {
-			hasImage = true
-			break
-		}
-	}
-	if !hasImage {
+	hasMedia := slices.ContainsFunc(blocks, func(b Block) bool { return b.Type == BlockImage || b.Type == BlockAudio })
+	if !hasMedia {
 		return joined.String(), nil, nil
 	}
 	return "", blocks, nil
+}
+
+// audioFormat maps an OpenAI input_audio format to a media type. Only WAV is
+// decoded locally; MP3 needs a codec the no-CGO build does not carry.
+func audioFormat(format string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "wav":
+		return "audio/wav", nil
+	case "":
+		return "", errors.New("input_audio.format is required (wav)")
+	case "mp3", "mpeg":
+		return "", errors.New("input_audio format mp3 is not supported; send wav")
+	default:
+		return "", fmt.Errorf("unsupported input_audio format %q; only wav is accepted", format)
+	}
 }
 
 // imageSource turns the OpenAI image_url form into an Anthropic base64 source.

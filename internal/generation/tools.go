@@ -19,9 +19,9 @@ import (
 
 var functionName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
-// MediaMarker stands for one image in a rendered user turn. The llama
-// backend splits the marker out and evaluates the image as an mtmd chunk, so
-// the image keeps its position between text parts. Trusted templates render
+// MediaMarker stands for one image or audio block in a rendered user turn.
+// The llama backend splits the marker out and evaluates the media as an mtmd
+// chunk, so it keeps its position between text parts. Trusted templates render
 // user content verbatim; the marker survives the mask-based segment split.
 const MediaMarker = "<__tingly_media__>"
 
@@ -217,8 +217,10 @@ type entry struct {
 	contracts.Message
 	reasoning string
 	toolLoop  bool
-	// images are the resolved image blocks of a user entry, in prompt order.
+	// images and audios are the resolved media blocks of a user entry, in
+	// prompt order.
 	images []media.Image
+	audios []media.Audio
 }
 
 // expand flattens block messages. A user message becomes its tool results
@@ -231,7 +233,7 @@ func expand(messages []contracts.Message) ([]entry, error) {
 		msg, first := messages[i], i
 		if len(msg.Blocks) == 0 {
 			if strings.Contains(msg.Content, MediaMarker) {
-				return nil, fmt.Errorf("message %d: text contains the reserved image marker", i+1)
+				return nil, fmt.Errorf("message %d: text contains the reserved media marker", i+1)
 			}
 			out = append(out, entry{Message: msg})
 			continue
@@ -266,12 +268,13 @@ func expand(messages []contracts.Message) ([]entry, error) {
 func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 	var pieces []string
 	var images []media.Image
+	var audios []media.Audio
 	results := 0
 	for _, b := range blocks {
 		switch b.Type {
 		case contracts.BlockToolResult:
 			if len(pieces) > 0 {
-				return nil, errors.New("tool_result blocks must precede text and images")
+				return nil, errors.New("tool_result blocks must precede text and media")
 			}
 			var parts []string
 			for _, c := range b.Content {
@@ -279,7 +282,7 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 					return nil, errors.New("tool_result content supports text blocks only")
 				}
 				if strings.Contains(c.Text, MediaMarker) {
-					return nil, errors.New("tool_result text contains the reserved image marker")
+					return nil, errors.New("tool_result text contains the reserved media marker")
 				}
 				parts = append(parts, c.Text)
 			}
@@ -299,7 +302,7 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 			results++
 		case contracts.BlockText:
 			if strings.Contains(b.Text, MediaMarker) {
-				return nil, errors.New("user text contains the reserved image marker")
+				return nil, errors.New("user text contains the reserved media marker")
 			}
 			pieces = append(pieces, b.Text)
 		case contracts.BlockImage:
@@ -312,12 +315,22 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 			}
 			images = append(images, img)
 			pieces = append(pieces, MediaMarker)
+		case contracts.BlockAudio:
+			if len(audios) >= media.DefaultMaxAudios {
+				return nil, fmt.Errorf("at most %d audio clips per request", media.DefaultMaxAudios)
+			}
+			audio, err := media.ResolveAudio(b.Source, media.DefaultPolicy())
+			if err != nil {
+				return nil, fmt.Errorf("audio %d: %w", len(audios)+1, err)
+			}
+			audios = append(audios, audio)
+			pieces = append(pieces, MediaMarker)
 		default:
 			return nil, fmt.Errorf("unsupported user block %q", b.Type)
 		}
 	}
 	if len(pieces) > 0 {
-		out = append(out, entry{Message: contracts.Message{Role: "user", Content: strings.Join(pieces, "\n")}, toolLoop: results > 0, images: images})
+		out = append(out, entry{Message: contracts.Message{Role: "user", Content: strings.Join(pieces, "\n")}, toolLoop: results > 0, images: images, audios: audios})
 	}
 	return out, nil
 }
@@ -329,19 +342,19 @@ func expandAssistant(out []entry, blocks []contracts.Block) ([]entry, error) {
 		switch b.Type {
 		case contracts.BlockText:
 			if strings.Contains(b.Text, MediaMarker) {
-				return nil, errors.New("text contains the reserved image marker")
+				return nil, errors.New("text contains the reserved media marker")
 			}
 			text = append(text, b.Text)
 		case contracts.BlockThinking:
 			if strings.Contains(b.Thinking, MediaMarker) {
-				return nil, errors.New("thinking contains the reserved image marker")
+				return nil, errors.New("thinking contains the reserved media marker")
 			}
 			reasoning = append(reasoning, b.Thinking)
 		case contracts.BlockRedactedThinking:
 			// Encrypted by another provider; nothing a local model can read.
 		case contracts.BlockToolUse:
 			if strings.Contains(string(b.Input), MediaMarker) || strings.Contains(b.Name, MediaMarker) {
-				return nil, errors.New("tool_use contains the reserved image marker")
+				return nil, errors.New("tool_use contains the reserved media marker")
 			}
 			call := contracts.ToolCall{ID: b.ID, Type: "function"}
 			call.Function.Name = b.Name
@@ -352,6 +365,8 @@ func expandAssistant(out []entry, blocks []contracts.Block) ([]entry, error) {
 			e.ToolCalls = append(e.ToolCalls, call)
 		case contracts.BlockImage:
 			return nil, errors.New("images are only supported in user messages")
+		case contracts.BlockAudio:
+			return nil, errors.New("audio is only supported in user messages")
 		default:
 			return nil, fmt.Errorf("unsupported assistant block %q", b.Type)
 		}
@@ -361,21 +376,21 @@ func expandAssistant(out []entry, blocks []contracts.Block) ([]entry, error) {
 	return append(out, e), nil
 }
 
-func conversation(messages []contracts.Message, system string) (string, []chat.Turn, []media.Image, error) {
+func conversation(messages []contracts.Message, system string) (string, []chat.Turn, []media.Image, []media.Audio, error) {
 	if len(messages) > 0 && messages[0].Role == "system" {
 		msg := messages[0]
 		if system != "" {
-			return "", nil, nil, errors.New("give the system prompt either as ChatOptions.System or as a system message")
+			return "", nil, nil, nil, errors.New("give the system prompt either as ChatOptions.System or as a system message")
 		}
 		if msg.Content == "" || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" || len(msg.Blocks) > 0 {
-			return "", nil, nil, errors.New("invalid system message")
+			return "", nil, nil, nil, errors.New("invalid system message")
 		}
 		system = msg.Content
 		messages = messages[1:]
 	}
 	entries, err := expand(messages)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	pending := map[string]string{}
 	seen := map[string]bool{}
@@ -383,31 +398,34 @@ func conversation(messages []contracts.Message, system string) (string, []chat.T
 	results := false
 	var turns []chat.Turn
 	var images []media.Image
+	var audios []media.Audio
 	for i, msg := range entries {
 		if msg.toolLoop {
 			// Text sent with tool results continues the tool loop.
 			if want != "assistant" || !results {
-				return "", nil, nil, fmt.Errorf("expected %s at turn %d", want, i+1)
+				return "", nil, nil, nil, fmt.Errorf("expected %s at turn %d", want, i+1)
 			}
 			turns = append(turns, chat.Turn{Role: "user", Content: msg.Content, ToolLoop: true})
 			images = append(images, msg.images...)
+			audios = append(audios, msg.audios...)
 			results = false
 			continue
 		}
 		if msg.Role != want || (msg.Role != "assistant" && len(msg.ToolCalls) > 0) || (msg.Role != "tool" && msg.ToolCallID != "") || (msg.Content == "" && len(msg.ToolCalls) == 0 && msg.Role != "tool") {
-			return "", nil, nil, fmt.Errorf("expected %s at turn %d", want, i+1)
+			return "", nil, nil, nil, fmt.Errorf("expected %s at turn %d", want, i+1)
 		}
 		results = false
 		tr := chat.Turn{Role: msg.Role, Content: msg.Content, Reasoning: msg.reasoning}
 		switch msg.Role {
 		case "user":
 			images = append(images, msg.images...)
+			audios = append(audios, msg.audios...)
 			want = "assistant"
 		case "assistant":
 			want = "user"
 			for _, c := range msg.ToolCalls {
 				if c.Type != "function" || c.ID == "" || seen[c.ID] || !functionName.MatchString(c.Function.Name) || !object([]byte(c.Function.Arguments)) {
-					return "", nil, nil, errors.New("invalid assistant tool call")
+					return "", nil, nil, nil, errors.New("invalid assistant tool call")
 				}
 				seen[c.ID] = true
 				pending[c.ID] = c.Function.Name
@@ -418,7 +436,7 @@ func conversation(messages []contracts.Message, system string) (string, []chat.T
 			tr.ToolCallID = msg.ToolCallID
 			tr.ToolName = pending[msg.ToolCallID]
 			if tr.ToolName == "" {
-				return "", nil, nil, errors.New("unexpected tool_call_id")
+				return "", nil, nil, nil, errors.New("unexpected tool_call_id")
 			}
 			delete(pending, msg.ToolCallID)
 			if len(pending) == 0 {
@@ -429,9 +447,17 @@ func conversation(messages []contracts.Message, system string) (string, []chat.T
 		turns = append(turns, tr)
 	}
 	if want != "assistant" {
-		return "", nil, nil, errors.New("expected user or all tool results before generation")
+		return "", nil, nil, nil, errors.New("expected user or all tool results before generation")
 	}
-	return system, turns, images, nil
+	// expandUser bounds one message; a multi-turn history must not exceed the
+	// documented per-request limits either.
+	if len(images) > media.DefaultMaxImages {
+		return "", nil, nil, nil, fmt.Errorf("at most %d images per request", media.DefaultMaxImages)
+	}
+	if len(audios) > media.DefaultMaxAudios {
+		return "", nil, nil, nil, fmt.Errorf("at most %d audio clips per request", media.DefaultMaxAudios)
+	}
+	return system, turns, images, audios, nil
 }
 
 // toolReply keeps tool syntax out of visible text. The template owns the
