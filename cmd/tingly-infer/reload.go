@@ -52,6 +52,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&opts.Queue, "queue", 0, "maximum waiting requests per model")
 	fs.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
 	fs.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
+	fs.IntVar(&opts.Policy.DefaultMaxTokens, "default-max-tokens", 0, "output cap when a request omits max_tokens, bounded by the context left after the prompt (0 uses 4096)")
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")

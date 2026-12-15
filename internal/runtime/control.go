@@ -21,9 +21,13 @@ import (
 // Policy is fixed for the lifetime of one loaded model. Zero values preserve
 // the backend's limits. A policy can only narrow available features.
 type Policy struct {
-	MaxOutputTokens int  `json:"max_output_tokens"`
-	DisableTools    bool `json:"disable_tools"`
-	DisableThinking bool `json:"disable_thinking"`
+	MaxOutputTokens int `json:"max_output_tokens"`
+	// DefaultMaxTokens caps requests that omit their token limit. Zero uses
+	// contracts.DefaultOutputTokens; the result never exceeds MaxOutputTokens
+	// or the context left after the prompt.
+	DefaultMaxTokens int  `json:"default_max_tokens"`
+	DisableTools     bool `json:"disable_tools"`
+	DisableThinking  bool `json:"disable_thinking"`
 }
 
 // Capabilities describes what a loaded model can provide before operator
@@ -67,6 +71,15 @@ type Status struct {
 	Policy       Policy                    `json:"policy"`
 }
 
+// defaultOutput is the output cap of a request that omits its token limit.
+func (p Policy) defaultOutput() int {
+	n := cmp.Or(p.DefaultMaxTokens, contracts.DefaultOutputTokens)
+	if p.MaxOutputTokens > 0 {
+		n = min(n, p.MaxOutputTokens)
+	}
+	return n
+}
+
 var ErrPolicy = errors.New("inference policy rejected request")
 var ErrUnsupported = errors.New("unsupported inference capability")
 
@@ -93,6 +106,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	}
 	if o.Policy.MaxOutputTokens < 0 || o.Policy.MaxOutputTokens >= o.Context {
 		return o, fmt.Errorf("max output tokens must be 0..%d", o.Context-1)
+	}
+	if o.Policy.DefaultMaxTokens < 0 {
+		return o, errors.New("default max tokens must not be negative")
 	}
 	if o.SessionTTL < 0 || o.SessionTTL > 0 && o.Sessions == 0 && o.PrefixSlots == 0 {
 		return o, errors.New("session TTL must be positive with caching enabled, or zero for default")
@@ -243,6 +259,9 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	}()
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
+	}
+	if opt.FitContext && opt.MaxTokens == 0 {
+		opt.MaxTokens = e.policy.defaultOutput()
 	}
 	if err := e.check(msgs, opt, emit != nil, s.Key != ""); err != nil {
 		return contracts.Result{}, err

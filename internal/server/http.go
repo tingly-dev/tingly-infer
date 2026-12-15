@@ -299,7 +299,10 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 // Options applies the same limits and defaults for HTTP and native clients.
 // Errors are *APIError values naming the offending parameter.
 func (req ChatRequest) Options() (contracts.ChatOptions, error) {
-	limit := 64
+	// An omitted limit leaves the budget to the serving model: the context
+	// left after the prompt, capped by the deployment default.
+	var limit int
+	fit := req.MaxTokens == nil && req.MaxCompletionTokens == nil
 	if req.MaxTokens != nil {
 		limit = *req.MaxTokens
 	}
@@ -341,7 +344,7 @@ func (req ChatRequest) Options() (contracts.ChatOptions, error) {
 	} else {
 		seed = rand.Int64()
 	}
-	return contracts.ChatOptions{Tools: req.Tools, ToolChoice: req.ToolChoice, ParallelToolCalls: req.ParallelToolCalls, EnableThinking: req.EnableThinking, MaxTokens: limit, Temperature: req.Temperature, TopP: req.TopP, Seed: seed,
+	return contracts.ChatOptions{Tools: req.Tools, ToolChoice: req.ToolChoice, ParallelToolCalls: req.ParallelToolCalls, EnableThinking: req.EnableThinking, MaxTokens: limit, FitContext: fit, Temperature: req.Temperature, TopP: req.TopP, Seed: seed,
 		Stop: stop, ResponseFormat: format, Logprobs: req.Logprobs, TopLogprobs: top, PresencePenalty: req.PresencePenalty, FrequencyPenalty: req.FrequencyPenalty, LogitBias: bias}, nil
 }
 

@@ -28,6 +28,12 @@ type ChatOptions struct {
 	session           cache.State
 	EnableThinking    bool
 	MaxTokens         int
+	// FitContext marks MaxTokens as an upper bound rather than a hard budget:
+	// generation shrinks it to the context left after the prompt and reports
+	// finish_reason length when it is reached. Zero MaxTokens then means
+	// DefaultOutputTokens. The standalone HTTP API sets it when a request
+	// omits its token limit; native callers pass MaxTokens explicitly.
+	FitContext        bool
 	Temperature, TopP float64
 	Seed              int64
 	// Stop ends generation before the first occurrence of any string in the
@@ -97,6 +103,20 @@ type Result struct {
 	PromptTokens, CompletionTokens int
 	CachedTokens, CacheWriteTokens int
 	FinishReason                   string
+}
+
+// DefaultOutputTokens caps a FitContext budget unless the deployment
+// configures another default.
+const DefaultOutputTokens = 4096
+
+// FitOutput sizes an omitted output budget: the context left after the
+// prompt, capped by limit, or by DefaultOutputTokens when limit is not
+// positive. A result below 1 means the prompt fills the window.
+func FitOutput(window, prompt, limit int) int {
+	if limit < 1 {
+		limit = DefaultOutputTokens
+	}
+	return min(window-prompt, limit)
 }
 
 var ErrBackend = errors.New("inference backend failed")

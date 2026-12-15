@@ -8,6 +8,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend/stories"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -16,15 +17,20 @@ import (
 
 // Handler exposes a small OpenAI-compatible subset for a trusted loopback listener.
 func (m *Model) Handler() http.Handler {
-	return handler(ModelID, 2, m.Generate)
+	return handler(ModelID, 2, m.Generate, (*stories.Model)(m).PromptTokens)
 }
 
-func handler(modelID string, concurrency int, generate func(context.Context, string, int) (contracts.Result, error)) http.Handler {
+// count sizes the prompt for requests that leave the output budget to the server.
+func handler(modelID string, concurrency int, generate func(context.Context, string, int) (contracts.Result, error), count func(string) int) http.Handler {
 	return chatHandler(modelID, concurrency, func(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || opt.EnableThinking || emit != nil || opt.Temperature != 0 || opt.TopP != 0 || !opt.Plain() || len(msgs) != 1 || msgs[0].Role != "user" {
 			return contracts.Result{}, errors.New("this backend supports a single user message with greedy decoding and stream=false")
 		}
-		return generate(ctx, msgs[0].Content, opt.MaxTokens)
+		limit := opt.MaxTokens
+		if opt.FitContext {
+			limit = contracts.FitOutput(window, count(msgs[0].Content), limit)
+		}
+		return generate(ctx, msgs[0].Content, limit)
 	})
 }
 

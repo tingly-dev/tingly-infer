@@ -1,6 +1,7 @@
 package generation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,6 +49,12 @@ func (m *Model) SupportsThinking() bool {
 func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
+	}
+	if opt.FitContext {
+		if opt.MaxTokens < 0 {
+			return contracts.Result{}, errors.New("max_tokens must not be negative")
+		}
+		opt.MaxTokens = min(cmp.Or(opt.MaxTokens, contracts.DefaultOutputTokens), m.Window-1)
 	}
 	if opt.MaxTokens < 1 || opt.MaxTokens >= m.Window {
 		return contracts.Result{}, fmt.Errorf("max_tokens must be between 1 and %d", m.Window-1)
@@ -103,6 +110,11 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	ids, err := m.encode(segments, false)
 	if err != nil {
 		return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	if opt.FitContext {
+		if opt.MaxTokens = contracts.FitOutput(m.Window, len(ids), opt.MaxTokens); opt.MaxTokens < 1 {
+			return contracts.Result{}, fmt.Errorf("conversation fills the %d-token context", m.Window)
+		}
 	}
 	if len(ids)+opt.MaxTokens > m.Window {
 		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)

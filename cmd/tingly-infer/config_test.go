@@ -18,7 +18,7 @@ metadata:
   labels: {env: test}
 spec:
   server: {port: 18200, timeout: 2m}
-  runtime: {library: ./lib, gpuLayers: -1, batch: false}
+  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024}
   resources: {maxLoaded: 1}
   models:
     - id: large
@@ -52,6 +52,7 @@ func configFlags() *flag.FlagSet {
 	fs.Int("gpu-layers", 0, "")
 	fs.Bool("batch", true, "")
 	fs.Int("max-loaded", 0, "")
+	fs.Int("default-max-tokens", 0, "")
 	return fs
 }
 
@@ -69,7 +70,7 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false"} {
+	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024"} {
 		if got := fs.Lookup(k).Value.String(); got != want {
 			t.Errorf("%s = %s, want %s", k, got, want)
 		}
