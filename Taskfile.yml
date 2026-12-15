@@ -217,6 +217,44 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go run ./script/example/hy -fetch -model "$HY_FILE"
 
+  try:qwen:
+    desc: One command to fetch Qwen2.5, start a worker on PORT and curl-test chat and streaming (DRY_RUN=1, KEEP=1)
+    vars:
+      # Pure Go unless a llama.cpp directory is given; GoInfer needs the CPU
+      # profile of the host target (e.g. mac -> mac:cpu).
+      QWEN_LIB: '{{if eq .LIB "auto"}}none{{else}}{{.LIB}}{{end}}'
+    cmds:
+      - task: try:run
+        vars:
+          KIND: qwen
+          TRY_MODEL: '{{.MODEL}}'
+          LIB: '{{.QWEN_LIB}}'
+          TARGET: '{{if and (eq .QWEN_LIB "none") (not (hasSuffix ":cpu" .TARGET))}}{{first (splitList ":" .TARGET)}}:cpu{{else}}{{.TARGET}}{{end}}'
+
+  try:hy:
+    desc: One command to fetch HY-MT1.5 and llama.cpp, start a worker on PORT and curl-test EN↔ZH translation (DRY_RUN=1, KEEP=1)
+    cmds:
+      - task: try:run
+        vars:
+          KIND: hy
+          TRY_MODEL: '{{.HY_MODEL | default ".local/hy-mt.gguf"}}'
+
+  try:run:
+    internal: true
+    vars: *platform
+    requires: *targets
+    preconditions: *native
+    env:
+      TRY_MODEL: '{{.TRY_MODEL}}'
+      TRY_LIB: '{{.LIB}}'
+      TRY_PORT: '{{.PORT | default "18191"}}'
+      TRY_TARGET: '{{.TARGET}}'
+      TRY_BIN: '{{.BIN}}'
+      DRY_RUN: '{{.DRY_RUN}}'
+      KEEP: '{{.KEEP}}'
+    cmds:
+      - bash script/try/try.sh {{.KIND}} {{.CLI_ARGS}}
+
   example:hy:
     desc: Translate one message with the embedded HY-MT template
     vars: *platform
