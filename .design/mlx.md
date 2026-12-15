@@ -13,6 +13,8 @@
 | (c) 预编译 Swift 辅助程序 | 暂不做，第三方实现缺 Anthropic 接口和批处理；自研需要 Swift 与 Xcode 构建链 |
 | (d) TB 把 MLX 服务（如 oMLX）当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
 
+2026-12-15 又核实了“不依赖 Python、复用 MLX 模型图”的三条路径，离线导出计算图（路径 A）在本机已端到端跑通，作为 Infer 自己接入 MLX 的推荐方向，见[不依赖 Python 复用 MLX 模型图](#不依赖-python-复用-mlx-模型图2026-12-15-验证)。
+
 先做的事是 Metal 真机验收，同时用同一负载对比 llama.cpp Metal 与 MLX，见[验证方法](#验证方法)。图像生成仍走 stable-diffusion.cpp，见[与图像生成目标的关系](#与图像生成目标的关系)。
 
 ## MLX 生态现状
@@ -81,7 +83,7 @@
 
 ### 有没有“加载模型并生成”的 C 级 API
 
-**[事实] 没有。** mlx-c 的头文件只覆盖 array、ops、fast、fft、linalg、io、transforms、compile、device、stream、memory、distributed 和 export（[mlx/c](https://github.com/ml-explore/mlx-c/tree/main/mlx/c)），没有模型、分词器或生成循环。稳定的高层 API 只有 Python 的 `mlx_lm.load/generate` 和 Swift 的 `MLXLMCommon`/`ModelContainer`，两者都要求宿主语言的运行时。因此不经 Python 或 Swift、只靠 purego 调用 MLX 模型的路径不存在。
+**[事实] 没有。** mlx-c 的头文件只覆盖 array、ops、fast、fft、linalg、io、transforms、compile、device、stream、memory、distributed 和 export（[mlx/c](https://github.com/ml-explore/mlx-c/tree/main/mlx/c)），没有模型、分词器或生成循环。稳定的高层 API 只有 Python 的 `mlx_lm.load/generate` 和 Swift 的 `MLXLMCommon`/`ModelContainer`，两者都要求宿主语言的运行时。因此不存在“加载模型目录并生成”的现成 C 接口。但 mlx-c 可以导入 Python 离线导出的计算图（`.mlxfn`）并调用，运行时不需要 Python，见[路径 A](#路径-a离线导出计算图)。
 
 ### 性能
 
@@ -185,6 +187,7 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 2. **先补证据：Metal 真机验收**（[路线图](roadmap.md)中已有一行），同时对比 MLX，见下节。只有当 Infer 目标模型上 llama.cpp Metal 明显落后（建议阈值：解码或预填充差 1.3 倍以上，且影响主要场景）时，才进入第 3 步。
 3. **有证据后：做 (b) 的最小版本。** 新增 `mlx-server` backend，复用 #20 的监管、预算和指标，固定一个包含 server_v2（或其后继）的正式发行版。第一版只支持单租户实例，前缀隔离与 cache_control 在能力表中声明为不支持，带断点或多身份的请求明确拒绝。Python 依赖由 `uv` 锁定安装。
 4. **(c) 留作 (b) 之后的选项**：只有当 Python 部署成为实际阻碍，或需要在 MLX 上保留会话与身份隔离语义时，才评估自研 Swift helper。
+5. **（2026-12-15 补充）Infer 内的 MLX 后端改走路径 A。** 离线导出计算图、运行时经 mlx-c 调用，既没有 Python 运行时，又让会话、身份隔离和 cache_control 留在 Infer，优于 (b) 的子进程转发。第 3 步的 (b) 只在路径 A 的 Mac 验证失败时再考虑，见[推荐与分阶段计划](#推荐与分阶段计划)。
 
 ## 验证方法
 
@@ -194,6 +197,134 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 2. 选同一模型的两种量化：Qwen2.5-7B-Instruct Q4_K_M（GGUF）与 mlx-community 的 4bit 版本，另加一个 MoE（例如 Qwen3-30B-A3B）。分别启动 `tingly-infer`（llama.cpp Metal）和 `mlx_lm.server_v2`，用同一个 `loadgen` 测并发 1/4/16 下的预填充 tok/s、解码 tok/s、首 token 时延与峰值统一内存，结果写入 [HISTORY.md](../HISTORY.md)。
 3. 质量对照：贪心解码下用同一组提示比较输出，并跑[评测套件](benchmarks.md)的一个子集，避免只比速度。
 4. 如果进入 (b)，再在假 HTTP 引擎上验证崩溃重启、`/health` stalled 判卡、断开取消、预算预留和多身份拒绝，最后在真机上复测 (b) 相对直连 server_v2 的开销。
+
+## 不依赖 Python 复用 MLX 模型图（2026-12-15 验证）
+
+用户的目标（2026-12-15）是：保留 Infer 的全部管理层，复用 MLX 的模型图、底层推理和算子，并在这一层集成；运行时不依赖 Python，也不依赖 oMLX 这类服务；Infer 自己具备服务和转换能力；不逐架构手写模型图。本节核实三条候选路径。标注沿用本文约定，另加 **[实测]**，表示本机（Linux x86-64，80 核，MLX CPU 后端）跑过，命令和代码在 [`script/mlxfn`](../script/mlxfn/README.md)。
+
+### 结论速览
+
+| 路径 | 结论 | 运行时依赖 | 逐架构代码 | 必须用 Mac 的部分 |
+|---|---|---|---|---|
+| A 离线导出计算图（`.mlxfn`），Go 经 mlx-c 调用 | **可行，推荐进入下一阶段**。本机端到端跑通：Go（`CGO_ENABLED=0`，purego）加载导出图与 safetensors 权重，KV 由 Go 持有，Go 里采样，logits 与 Python 参考逐位相同 | libmlx + libmlxc（+ Metal 上的 mlx.metallib），无 Python | 无；按缓存**种类**写导出外观（标准 KV 已验证） | 带 Metal 内核的导出、性能、打包 |
+| B Swift 桥（mlx-swift-lm + `@_cdecl`） | 可行但不优先：只能在 macOS 构建（Xcode 编译 Metal），KV 句柄在 Swift 内部，要维护第二种语言和一条 API 变化频繁的依赖 | Swift 运行时 + 桥接 dylib | 无（用 mlx-swift-lm 的模型） | 全部（本机无法验证） |
+| C 把 mlx-lm 模型文件转译成 Go | 兜底，不推荐：本质上是拥有逐架构代码，只是由工具生成 | libmlx + libmlxc | 有（生成后入库并逐架构对齐） | 性能 |
+
+### 路径 A：离线导出计算图
+
+**做法**　转换时在一次性的 Python 环境里用 mlx-lm 原样加载模型，传入一个实现了 mlx-lm 缓存协议（`offset`、`update_and_fetch`、`make_mask`）的“外观”缓存，用 `mx.exporter` 把整个前向一步导出成 `.mlxfn`。输入是 token、位置 offset（数组）、每层 K/V；输出是 logits 和新的 K/V。运行时 Go 用 mlx-c 的 `mlx_imported_function_new` / `mlx_imported_function_apply_kwargs` 调用它，不再需要 Python。模型图来自 mlx-lm 本身，没有任何逐架构代码。
+
+**MLX 与 mlx-c 提供了什么**
+
+- [事实] mlx-c 主干（提交 `3a68346`，2026-12-08）的 [`mlx/c/export.h`](https://github.com/ml-explore/mlx-c/blob/main/mlx/c/export.h) 提供导出（`mlx_export_function[_kwargs]`、`mlx_function_exporter_*`）与导入调用（`mlx_imported_function_new/apply/apply_kwargs/free`）。mlx-c 的 CMake 通过 FetchContent 固定 MLX `v0.32.5`。
+- [事实] Python `mx.export_function` / `mx.exporter` / `mx.import_function`（mlx 0.32.5）的文档写明：这是实验接口，“旧版本 MLX 导出的函数可能与新版本不兼容”。[MLX v0.32.5 export.cpp](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/export.cpp) 在文件头写入 MLX 版本字符串，但导入时不检查。
+- [事实] Python 端有 `metadata` 参数，mlx-c 的导出与导入接口都没有读写 metadata 的函数，所以需要一个旁路的清单文件。
+- [事实] 每个原语连同它的 stream（设备类型和编号）一起序列化，导入时映射到同一设备上的 stream（export.cpp 的 `resolve_stream`）。fast 原语（RoPE、SDPA、RMSNorm 等）在追踪时按 stream 决定走融合内核还是回退分解（`use_fallback(Stream)`，见 `mlx/fast_primitives.h`）。所以在 CPU 上导出的图在 Mac 上仍跑 CPU，**要得到 Metal 内核，必须在 Apple Silicon 上以 GPU 为默认设备导出**。
+- [事实] `CustomKernel`（`mx.fast.metal_kernel`）在导出注册表里，`state()` 包含内核源码，所以理论上可以导出；gated_delta、ssm、rwkv7 等用自定义 Metal 内核的模型依赖这一点。[估计] 未实测。
+- [事实] mlx-c 有统一内存相关接口：`mlx_get_active_memory`、`mlx_get_peak_memory`、`mlx_get_cache_memory`、`mlx_set_memory_limit`、`mlx_set_cache_limit`、`mlx_set_wired_limit`、`mlx_clear_cache`，以及 `mlx_load_safetensors` / `mlx_save_safetensors`。
+
+**LLM 解码需要的能力，逐项核对**
+
+| 需求 | 结果 | 依据 |
+|---|---|---|
+| 预填充与解码分开 | 支持：同一 `.mlxfn` 内对不同输入形状各追踪一次（`mx.exporter`），按调用时的形状自动选；常量（权重）只存一份 | [实测] 预填充 L=37 与 15 个解码步来自同一文件；未追踪的形状被明确拒绝（“No imported function found which matches”） |
+| 动态序列长度（`shapeless`） | **不可用于 LLM**。mlx-lm 模型里 `reshape(B, L, n_heads, -1)` 会把追踪时的 L 写死；`Slice` 原语不能推断输出形状；RoPE、SDPA 原语没有实现 `output_shapes` | [实测] `probe_shapeless.py`：`reshape` 写死、`Slice`、按数组 offset 的 rope、因果 SDPA 失败；`reshape(-1)`、转置、拼接、matmul、`quantized_matmul`、无掩码 SDPA 可用。[事实] `fast_primitives.h` 中 RoPE 与 ScaledDotProductAttention 未覆盖 `output_shapes`；Hugging Face transformers 的 [PR #51346](https://github.com/huggingface/transformers/pull/51346) 同样因 slice/pad/arange 放弃 shapeless，改为逐形状追踪 |
+| KV 作为输入输出 | 支持，两种形式都已验证：(1) 拼接增长，每个历史长度一次追踪；(2) **固定容量缓冲区**：每层 `[1, H, CAP, D]`，图内用 `mx.slice_update` 在数组 offset 处写入，并用 `kpos <= offset + i` 掩码。后者只需按（块长 L，容量 CAP）分桶追踪，与上下文长度无关 | [实测] 两种都与 Python 参考逐位一致 |
+| 位置 offset 作为图输入 | 支持：`mx.fast.rope` 接受数组 offset，也接受长度为 B 的向量（每行一个 offset，可用于批处理） | [事实] mlx 0.32.5 `rope` 文档；[实测] 标量数组 offset |
+| 量化 matmul | 支持：8bit 的 SmolLM2 整图（`QuantizedLinear`、量化嵌入）导出后结果逐位一致 | [实测] |
+| 采样在图外 | 支持：图只输出 logits，Go 里做 argmax；可以复用 Infer 现有采样器 | [实测] |
+| 权重不放进图文件 | 支持：权重以关键字输入传入（`model.update` 包装），图文件只有 785 KB（2 次追踪，30 层），权重仍是模型自己的 safetensors | [实测] 内嵌权重时 17 次追踪的文件为 148.7 MB（权重 143 MB） |
+| 分词与对话模板 | 不在图内。goinfer 分词器直接读 HF `tokenizer.json`，对该模型的渲染提示得到与 transformers 相同的 37 个 token；模板走 Infer 现有 Jinja 渲染 | [实测] `-tokenizer` 选项 |
+
+**本机实测**（[实测]，`script/mlxfn/run.sh`，mlx 0.32.5 + mlx-lm 0.32.2 + mlx-c 主干，模型 [mlx-community/SmolLM2-135M-Instruct-8bit](https://huggingface.co/mlx-community/SmolLM2-135M-Instruct-8bit)，约 143 MB，Python 只用于导出）
+
+| 项 | 拼接增长（权重内嵌，17 次追踪） | 固定缓冲区（权重为输入，CAP=256，L∈{1,64}） |
+|---|---|---|
+| 图文件 | 148.7 MB | 0.79 MB（权重另存 143 MB safetensors） |
+| Go 导入 | 1.1 s | 0.14 s（含加载权重） |
+| 与 Python 参考的最大 logit 差（16 个位置） | 0 | 0 |
+| 贪心 token | 与 Python 相同 | 与 Python 相同 |
+| 解码一步 | 1.11 s | 1.12 s |
+
+- 导出图在 Python 里调用与 mlx-lm 原生前向一样慢（原生 1.11 s/步，导入后 1.13 s/步）；小函数的导入调用开销约 0.04 ms。所以导出本身不增加可见开销。[实测]
+- 绝对速度没有参考意义：pip 的 `mlx-cpu` 轮子在 Linux 上链接参考 BLAS（`libblas.so.3.10`），135M 模型每步约 1.1 秒。[实测] Linux 仍由 llama.cpp 承担。固定缓冲区在预填充时多算了填充位置和整个 CAP 的注意力（本机 70 s 对 40 s），Mac 上的代价需实测。[估计]
+- **线程**：MLX 0.32 的 stream 按 OS 线程保存。Go 协程会换线程，不锁线程时 eval 报 “There is no Stream(cpu, 0) in current thread”。每个模型实例需要一个 `runtime.LockOSThread` 的专用执行协程，所有 mlx-c 调用经它进行。[实测]
+- mlx-c 的输出句柄非空时按赋值写入（`mlx_array_set_`），复用 KV 句柄时不能先释放。[事实] `mlx/c/private/array.h`
+
+**阻碍与风险**
+
+1. **格式不稳定**：`.mlxfn` 是实验接口，跨 MLX 版本不保证兼容，文件中的版本号也不被检查。对策：转换器与运行时固定同一 MLX 版本，清单里记录版本，版本不一致时拒绝加载并提示重新转换。[事实 + 对策为估计]
+2. **只能固定形状**：shapeless 不可用，需要按（批大小 B，块长 L，容量 CAP）分桶追踪。按本机数据每次追踪约 0.4 MB（30 层），4×3×5 = 60 次约 24 MB。[估计] 容量分桶后，跨桶时要把 KV 拷到更大的缓冲区。
+3. **按缓存种类写外观**：mlx-lm 0.32.2 的 137 个模型文件中，84 个没有自定义 `make_cache`，即使用标准 `KVCache`。其余 53 个里，`KVCache` 出现 46 次、`RotatingKVCache`（滑动窗口）23 次、`ArraysCache`（SSM 与线性注意力，如 qwen3_next、qwen3_5）15 次，另有 `ChunkedKVCache` 等。[事实，按源码计数] 每种缓存需要一个导出外观和一组对齐测试。这是按种类计，不是按架构计。目前只验证了标准 KV。
+4. **数据相关的控制流**：调用 `.item()` / `tolist()` 的模型无法追踪（dbrx、prism_hadamard_qwen35 及 cache.py 本身）。MoE 的 `gather_qmm` 路由在固定形状下应可追踪。[事实为计数，MoE 为估计]
+5. **批处理未验证**：RoPE 支持每行一个 offset，外观可以按行构造掩码。但 mlx-lm 的 `BatchGenerator` 使用左填充，需要自己的批外观。[估计]
+6. **Metal 必须真机**：融合内核、性能、`mlx.metallib` 的加载路径（`mlx_metal_get_metallib_path`）和打包都只能在 Apple Silicon 上做。mlx-c 没有预编译发行，需要我们自己构建 `libmlx.dylib` + `libmlxc.dylib` + `mlx.metallib`。[事实为无发行，其余估计]
+7. **数值**：只在一个 135M 模型上做了逐位比较；大模型、bf16、4bit 与 Metal 内核下的误差需要重新对齐。[估计]
+
+### 路径 B：Swift 桥
+
+**做法**　写一个与架构无关的 Swift 动态库，基于 mlx-swift-lm 的 `MLXLLM` / `MLXLMCommon`，用 `@_cdecl` 导出 C ABI：加载、分词、prefill/step（显式 KV 句柄）、缓存保存与恢复、内存统计。Go 经 purego 调用。
+
+**核实的事实**
+
+- [事实] mlx-swift-lm 最新为 3.33.0（2026-11-17），`swift-tools-version: 6.2`，`platforms` 只列 macOS 14、iOS 17、tvOS 17、visionOS 1，没有 Linux（[Package.swift](https://github.com/ml-explore/mlx-swift-lm/blob/main/Package.swift)）。仓库里有 `Libraries/MLXLMCommon/Linux` 目录，[未核实] Linux 支持程度。
+- [事实] mlx-swift 0.33.1（2026-12-07）有 Linux 的 CMake 构建（CPU，可选 CUDA）。README 写明 “SwiftPM (command line) cannot build the Metal shaders so the ultimate build has to be done via Xcode”（[mlx-swift](https://github.com/ml-explore/mlx-swift)）。
+- [事实] 桥所需的 API 都在 `MLXLMCommon` 中（[源码](https://github.com/ml-explore/mlx-swift-lm/tree/main/Libraries/MLXLMCommon)）：
+  - `LanguageModel.callAsFunction(_ inputs: MLXArray, cache: [KVCache]?) -> MLXArray`，可以每步显式传入缓存数组。
+  - `KVCache` 协议（`offset`、`update`、`state`/`metaState`、`trim`、`copy`），实现有 `KVCacheSimple`、`RotatingKVCache`、`QuantizedKVCache`、`ChunkedKVCache`、`ArraysCache`、`MambaCache`。
+  - `savePromptCache(url:cache:metadata:)` / `loadPromptCache(url:)` 以 safetensors 保存与恢复缓存。
+  - `ModelContainer`。
+  - `MLX.Memory.activeMemory/cacheMemory/peakMemory/memoryLimit/cacheLimit/clearCache()`（[Memory.swift](https://github.com/ml-explore/mlx-swift/blob/main/Source/MLX/Memory.swift)）。
+- [事实] 覆盖：`MLXLLM/Models` 有 68 个文件（含少量辅助文件），`MLXVLM/Models` 有 33 个；mlx-lm 主干有 124 个模型目录（0.32.2 发行版为 137 个平铺文件）。qwen3_next、qwen3_5、gpt_oss、nemotron_h、gemma4 都已在 Swift 中。按文件名比对，Swift 缺 deepseek_v32、kimi_linear/k25/k3、glm_moe_dsa、longcat_flash、rwkv7、plamo 系列、seed_oss 等（只按名称比对，[未逐一核实]）。
+- [事实] API 稳定性：3.31.3（2026-04-15）是破坏性的 3.0（与分词器、下载器解耦），3.33.0 又有源码级破坏（删除 `compile(shapeless:)` 重载，`sanitize(weights:)` 改为 throws，公开枚举加了 case）（[releases](https://github.com/ml-explore/mlx-swift-lm/releases)）。仓库约在 2025-11 从 mlx-swift-examples 拆出。
+- [事实] `@_cdecl` 是带下划线的非正式属性；[SE-0495](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0495-cdecl.md) 引入正式的 `@c`，已接受；[未核实] 是否已随 Swift 6.3 发布。
+
+**[估计] 规模**：C ABI 约 15–25 个函数，Swift 侧 800–1500 行（句柄表、错误转换、流式回调、批处理不在内），Go 侧 purego 绑定 500–800 行。每次 mlx-swift-lm 小版本都可能要改桥。
+
+**本机无法验证**：没有 Swift 工具链，且 Metal 构建需要 Xcode。Linux CPU 上的 Swift 构建也只能证明 ABI 可用，不能说明 Mac 上的行为。
+
+### 路径 C：把 mlx-lm 模型文件转译成 Go
+
+[事实] mlx-lm 0.32.2 的模型文件中位数 238 行，P90 为 584 行（llama 274、qwen3 234、qwen3_next 525、deepseek_v3 555）。写法很规整：`ModelArgs` 数据类、`Attention`/`MLP`/`Block`/`Model` 四个 `nn.Module`，加上 `sanitize` 与 `make_cache`。6 个文件带自定义 Metal 内核（gated_delta、ssm、rwkv7、bitlinear_layers、deepseek_v41、kimi_k3）。
+
+[估计] 转译器需要覆盖 Python 语法子集、`mlx.nn` 层和 mlx-lm 工具函数（rope_utils、switch_layers、cache），生成基于 mlx-c 绑定的 Go 代码。生成的代码要入库，每个架构都要用 Python 参考做 logits 对齐测试，mlx-lm 每次更新后重新生成并审查差异。这与“不逐架构维护模型代码”的原则冲突，与 Ollama 手写 Go 的差别只在于代码由工具生成。路径 A 已经可行，所以 C 只作为 A 在某类模型上无法导出时的兜底。
+
+### Infer 管理层如何套用
+
+| 管理层能力 | 路径 A（导出图 + mlx-c） | 路径 B（Swift 桥） |
+|---|---|---|
+| Manager 生命周期、LRU、空闲卸载、热重载 | 直接适用：新增一个 backend，加载等于导入图、加载 safetensors、预分配 KV；释放即释放数组并 `mlx_clear_cache` | 直接适用，卸载经桥释放 `ModelContainer` |
+| 准入、优先级、按步组批 | 全部在 Infer：调度器按步调用 step。批处理要 B 分桶追踪与批外观（[估计]） | 准入和优先级在 Infer；批处理取决于桥能否一次传入多序列（[未核实]） |
+| KV 前缀缓存、身份隔离、cache_control | **完全由 Infer 拥有**：KV 是 Go 持有的数组句柄，`cache.State` 就是一组 KV 缓冲区加 offset。前缀池、Scope/Identity 键、断点钉住都沿用 [prefix.md](prefix.md) | KV 是 Swift 内部对象，Go 只拿句柄；隔离键由 Infer 管，但匹配、裁剪要经桥 |
+| 分层 KV 卸载 | `mlx_save_safetensors` / `mlx_load_safetensors` 直接对应 [分层 KV 卸载](prefix.md#分层-kv-卸载) 的负载；指纹加上图与 MLX 版本 | `savePromptCache`/`loadPromptCache`，格式由 Swift 决定 |
+| 内存预算（统一内存） | 很合适：权重大小已知，KV 是固定容量缓冲区（`2 × 层数 × H × CAP × D × 字节数`），可以整块预留；`mlx_set_memory_limit`、`mlx_set_cache_limit` 设上限，`mlx_get_active/peak_memory` 做核对 | `MLX.Memory` 同样可用，但 KV 增长在 Swift 内部 |
+| [#20](https://github.com/tingly-dev/tingly-infer/pull/20) 的受监管子进程 | 直接适用：worker 进程加载 libmlx，gob 帧、看门狗、重启都不变；MLX 的 abort 只杀 worker | 同 A |
+| 指标 | Infer 自己计时；另加 MLX active/peak/cache 内存 gauge | 同 A，内存经桥读取 |
+| Anthropic 原生 API | 不变：模板、工具解析、停止序列、用量都在 Infer 生成层，分词用 goinfer 读 `tokenizer.json`（[实测] 与 Python 相同） | 模板与分词可以继续在 Infer，也可以用 Swift 的；两套并存会带来差异 |
+
+### 转换作为 Infer 的工具
+
+[估计] 设想 `tingly-infer convert mlx <HF repo 或目录>`，产物是一个模型包目录：
+
+- `weights/*.safetensors`：优先使用 mlx-community 已量化的权重（先按 [HF 缓存复用](../script/example/internal/weights/hfcache.go) 的做法查本地缓存并校验 SHA-256），否则调用 `mlx_lm.convert -q` 量化。
+- `graph.mlxfn`：按清单中的分桶追踪，不含权重。
+- `tokenizer.json`、`tokenizer_config.json`（对话模板）、`config.json`。
+- `manifest.json`：MLX 版本、mlx-lm 版本、转换器版本、导出设备（gpu/cpu）、缓存种类、输入输出签名（层数、H、D、dtype、分桶）、各文件 SHA-256。
+
+模型身份取清单的摘要（覆盖权重、图、MLX 版本和设备），作为 KV 指纹与前缀缓存键的一部分，并写入日志而不是指标标签。转换只在离线时使用 Python：Infer 用 `uv` 创建固定版本、带哈希锁定的临时环境，转换完即可删除；运行时只读模型包。图要在目标设备类型上导出，所以 Metal 模型包必须在 Mac 上转换（或由 CI 的 macOS runner 产出）。
+
+### 推荐与分阶段计划
+
+**推荐路径 A。** 它满足用户的全部条件：模型图和内核来自 MLX，运行时没有 Python，不手写模型图，KV、会话、身份隔离、cache_control、分层卸载和预算都留在 Infer。B 作为 A 在 Mac 上性能或覆盖不达标时的备选。C 只做兜底。在 A 的阶段 1 有结论之前，(d)（TB 路由到外部 MLX 服务）仍是 Mac 用户的临时方案。
+
+| 阶段 | 内容 | 环境 | 退出条件 |
+|---|---|---|---|
+| 0（本 PR） | 核实接口，Linux CPU 上端到端验证 | 本机 | 已完成：逐位一致 |
+| 1 | 在 Mac 上用 GPU 设备导出 Qwen2.5-7B 4bit、Qwen3-30B-A3B（MoE）、一个滑动窗口模型（gemma3），用同一 Go 程序测预填充/解码 tok/s 与峰值内存，对比 mlx-lm 原生与 llama.cpp Metal（与[验证方法](#验证方法)合并） | **Apple Silicon，≥ 32 GB** | 导出图与 mlx-lm 原生相差 ≤ 5%，且相对 llama.cpp Metal 达到 1.3 倍阈值 |
+| 2 | 转换工具与模型包清单；build tag 下的 `internal/backend/mlx`（purego 绑定、锁线程执行器、固定缓冲区 KV 作为 `cache.State`、前缀池、safetensors 卸载、预算）；Linux CPU 上用小模型做正确性测试 | 本机即可（正确性），Mac（性能） | 假库与真实小模型测试通过，接入 Manager 与隔离 worker |
+| 3 | 批外观与 B 分桶；`RotatingKVCache`、`ArraysCache` 外观；Metal 打包（dylib + metallib + SHA-256 安装器）；macOS CI | Apple Silicon | 覆盖 3 种缓存种类，并发 1/4/16 达标 |
+
+**需要 Apple Silicon Mac 的部分**：阶段 1 全部；阶段 2 的性能部分；阶段 3 的 Metal 打包与 CI；路径 B 的任何验证。
 
 ## 与图像生成目标的关系
 
