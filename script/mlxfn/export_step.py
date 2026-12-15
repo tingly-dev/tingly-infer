@@ -12,6 +12,13 @@ import mlx.core as mx
 import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from mlx_lm import load
+
+
+def kv_dtype(model):
+    """Activation dtype: quantization scales if quantized, else the weights."""
+    emb = model.model.embed_tokens
+    return getattr(emb, "scales", emb.weight).dtype
+
 from mlx_lm.models.cache import make_prompt_cache
 
 model_dir, out_dir = sys.argv[1], sys.argv[2]
@@ -59,7 +66,7 @@ H = attn.n_kv_heads
 # whose packing is along the input axis).
 D = attn.k_proj.weight.shape[0] // H
 # KV dtype follows the activations: the quantization scales' dtype.
-dtype = model.model.embed_tokens.scales.dtype
+dtype = kv_dtype(model)
 
 
 def empty_kv(T):

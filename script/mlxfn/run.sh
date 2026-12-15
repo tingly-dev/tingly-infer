@@ -10,12 +10,13 @@ set -euo pipefail
 VENV=$1 MODEL=$2 OUT=$3 LIB=$4 DRY=${5:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 run() { echo "+ $*"; [ "$DRY" = "--dry-run" ] || "$@"; }
-mkdir -p "$OUT"
+run mkdir -p "$OUT"
 run "$VENV/bin/python" -I "$HERE/export_step.py" "$MODEL" "$OUT"
 run "$VENV/bin/python" -I "$HERE/export_fixed.py" "$MODEL" "$OUT"
 run "$VENV/bin/python" -I "$HERE/probe_shapeless.py" "$OUT"
 run env CGO_ENABLED=0 go build -tags mlxspike -o "$OUT/mlxfn" "$HERE"
-SITE=$("$VENV/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+SITE='<venv site-packages>'
+[ "$DRY" = "--dry-run" ] || SITE=$("$VENV/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 for mode in fixed concat; do
   run env LD_LIBRARY_PATH="$SITE/mlx/lib:$SITE/mlx_cpu.libs" "$OUT/mlxfn" -mode "$mode" \
     -tokenizer "$MODEL" -lib "$LIB" -dir "$OUT"

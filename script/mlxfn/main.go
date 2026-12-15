@@ -211,6 +211,16 @@ func main() {
 		os.Exit(1)
 	}
 	vocab := refShape[1]
+	if *mode != "fixed" && *mode != "concat" {
+		fmt.Fprintln(os.Stderr, "-mode must be fixed or concat")
+		os.Exit(1)
+	}
+	// The reference holds one logits row per position; concat mode only has
+	// traces for offsets P..P+15.
+	if *steps < 0 || *steps >= refShape[0] || *steps > 15 {
+		fmt.Fprintf(os.Stderr, "-steps must be in [0, %d]\n", min(refShape[0]-1, 15))
+		os.Exit(1)
+	}
 
 	var tk *tokenizer.Tokenizer
 	if *tokDir != "" {
@@ -270,6 +280,10 @@ func main() {
 	step := func(tokens []int32, offset int) []float32 {
 		args := m.vecNew()
 		last := int32(len(tokens) - 1)
+		if fixed && offset+len(tokens) > *capacity {
+			fmt.Fprintln(os.Stderr, "sequence exceeds the traced KV capacity")
+			os.Exit(1)
+		}
 		if fixed && len(tokens) > 1 {
 			// pad the chunk to the traced length; `last` selects the real row
 			if len(tokens) > *chunk || offset+*chunk > *capacity {

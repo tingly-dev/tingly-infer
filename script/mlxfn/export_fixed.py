@@ -21,6 +21,13 @@ import numpy as np
 from mlx.utils import tree_flatten, tree_unflatten
 from mlx_lm import load
 
+
+def kv_dtype(model):
+    """Activation dtype: quantization scales if quantized, else the weights."""
+    emb = model.model.embed_tokens
+    return getattr(emb, "scales", emb.weight).dtype
+
+
 model_dir, out = sys.argv[1], sys.argv[2]
 model, tok = load(model_dir)
 mx.eval(model.parameters())
@@ -64,7 +71,7 @@ mx.save_safetensors(f"{out}/weights_fixed.safetensors", params)
 
 
 def kv0():
-    return [mx.zeros((1, H, CAP, D), dtype=model.model.embed_tokens.scales.dtype) for _ in range(2 * n)]
+    return [mx.zeros((1, H, CAP, D), dtype=kv_dtype(model)) for _ in range(2 * n)]
 
 
 path = f"{out}/step_fixed.mlxfn"
