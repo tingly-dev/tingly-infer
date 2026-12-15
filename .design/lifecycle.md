@@ -209,3 +209,21 @@ YAML 的 `spec.reload.wait` 与 `spec.reload.inPlace`（命令行 -reload-wait�
 **代价**　计数发生在传输层，因此只覆盖独立服务的 HTTP 入口；TB 原生调用仍遵循“调用方先排空再 Close”的既有契约。没有 API 密钥时 `/admin/drain` 不注册，只能依赖信号排空。进程级字段不能在热重载中修改。`?abort=1` 会主动中断调用方可见的生成，只应在需要立即退出或迁移时使用。
 
 **验证**　[drain_test.go](../cmd/tingly-infer/drain_test.go) 使用假 handler 覆盖：排空等待慢 SSE 完成并收到 `[DONE]`；排空期间新请求得到 503 与 `Retry-After`，`/healthz` 与 `/v1/models` 仍可用；`abort=1` 取消在途请求且随后报告空排空；`/metrics` 合并进程级计数与模型指标；bearer 鉴权；信号路径在宽限期内等待流完成并以 0 返回，以及宽限期到强制退出码 1、调用 `TerminateWorkers`。配置侧 TestDrainConfig 与 TestReloadConfig 校验 `drainTimeout` 的解析、范围和不可热改。真实 Qwen2.5-0.5B Q4_K_M 上以流式长回答在生成中途发送 `SIGTERM`，流完整收到 `[DONE]`，进程退出码为 0，见 [HISTORY](../HISTORY.md)。
+
+## 部署前校验与拉取
+
+**问题**　InferenceService 的模型路径、摘要、库与设备只有在执行 `serve` 时才会被检查；错误要等到加载或第一次请求才暴露。运维还缺少“按配置把缺失权重取到目标路径”的入口，只能记住每个示例的文件名和仓库，手动重复 `task fetch`。
+
+**方案**　考虑过三种做法：在服务启动参数里加 `-validate` 后退出；让 `validate` 与 `pull` 各自读取 YAML；新增一个独立配置格式。第一种与大量服务参数混在一起，退出前还会执行启动路径的设备与预算初始化；第二种会复制 `readConfig`，两套解析迟早分叉；第三种迫使部署维护两份清单。选择把两个子命令放在同一二进制里，但在 `main` 最前面分派，完全不进入服务启动路径；两者调用与启动、热重载相同的 `readServiceConfig`、`resolveModelsWith`、`inference.ResolveImageModel` 和 `model.Resolve`，只把设备检查改成可选的警告。
+
+**下载计划**　`spec.models[].source` 描述权重，`mmprojSource` 描述投影，`adapters[].source` 描述 LoRA，`image.source.{diffusion,textEncoder,vision,vae}` 描述生图组件。字段为 `repo`、`revision`、`file`、`sha256`、`size`。解析时即拒绝非 `org/name` 的仓库、绝对路径或含 `..` 的文件名、非 64 位十六进制的摘要和负 size；`image.source` 的某个角色有下载计划但对应组件为空时也拒绝，避免拉取部署不会加载的文件。没有 source 的模型保持纯本地语义；`pull` 在文件缺失时报错而不是猜测仓库。
+
+**validate**　`validate --config FILE` 先按启动逻辑解析与校验配置（版本、未知字段、ID 唯一、placement/split、副本数量、keepAlive、KV、隔离、routing、预算成对、reload.wait），再逐个模型检查：文本模型用 `model.Resolve` 读 GGUF 头并流式计算 SHA-256，声明 mmproj 时用 `model.ResolveProjector` 并核对固定摘要，LoRA 用 `modelfetch.VerifyFile` 核对配置中的 SHA-256，生图模型用 `ResolveImageModel` 重算所有组件的组合摘要；声明了 source 时再把磁盘大小/摘要与 source 对照。设备检查只在本机存在 llama.cpp 库时加载 `LlamaGPUs`，显式 placement 的设备名必须出现在其中；库缺失、设备缺失、模型需要 llama 而本机没有库都记为 warning，因为同一份配置可能先在其他主机上检查。`--strict` 把 warning 视为失败，适合 CI。输出包含服务级设置、每个模型的元数据、生命周期、placement/replica 与实际检查结果，结尾是 model/error/warning 计数；任何 error 或严格模式下的 warning 返回退出码 1。
+
+**pull**　`pull --config FILE [--model ID] [--dry-run] [--offline]` 从同一份已解析配置生成文件计划，顺序与文件一致。已有目标文件先用 `modelfetch.VerifyFile` 核对完整摘要与大小，通过则计为 present，不触网；不通过则报错，绝不覆盖（硬链接的目标与 HF 缓存共享 inode，就地改写会同时改坏缓存）。缺失文件调用 `modelfetch.Fetch`，因此镜像（`HF_ENDPOINT`）、标准 hub 缓存、LFS 摘要、Range 续传、token 与离线模式全部沿用 [#38](https://github.com/tingly-dev/tingly-infer/pull/38) 的单一实现。`--dry-run` 只 stat 目标并打印 present/missing/size 不符与预计下载字节，不计算摘要、不联网、不写文件。单个文件失败后继续处理其余文件，最后汇总 present/fetched/失败字节数并返回非零。
+
+**生产安全**　两者都不启动监听器、不加载模型权重；`validate` 只在有 GPU 目标或库路径时加载 llama.cpp 以枚举设备，不加载 sd.cpp（生图库只检查文件存在，设备名标为未探测），因此可用于生产主机在重载前做检查。`pull` 只写 `path`、`mmproj`、adapter 与 image 组件声明的目标文件，不删除、不改写已有文件。
+
+**代价**　`validate` 会为每个文本模型完整读取一遍权重以计算摘要，大模型需要数秒到数十秒；它不能替代真正的加载探测（模板渲染、后端张量支持、sd.cpp 组件兼容性仍由启动时的探针负责）。`pull` 无法修正已存在的坏文件，只能报告并提示删除；source 的 revision 若不是完整 commit 只给 warning，因为允许跟踪分支是运维选择。生图后端设备名没有在 validate 中探测，避免与 llama.cpp 的 ggml 守卫冲突。
+
+**验证**　[deploy_test.go](../cmd/tingly-infer/deploy_test.go) 覆盖有效配置、缺失文件、摘要/大小不符、未知字段、坏预算、带 placement 的副本与数量不一致、生图组件与 source、JSON 配置，以及 `--strict` 把缺少 llama.cpp 的 warning 变为失败；`pull` 用 `internal/modelfetch/hubtest` 的假镜像验证下载、二次运行零网络请求、`--dry-run` 不写文件且计划字节正确、`--model` 过滤与 `--offline` 失败。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；用真实的 Qwen2.5-0.5B Q8_0 对 `config/local.yaml` 与 [config/qwen-0.5b.yaml](../config/qwen-0.5b.yaml) 运行 `validate`，篡改 source 摘要的副本返回 1；`pull --dry-run` 在目标缺失时打印 644.4 MiB 的计划。

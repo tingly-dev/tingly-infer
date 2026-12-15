@@ -1,0 +1,27 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: qwen-0.5b
+spec:
+  server:
+    port: 18191
+    timeout: 3m
+  runtime:
+    library: auto
+    context: 2048
+  resources:
+    maxLoaded: 1
+  models:
+    - id: qwen
+      path: ../.local/qwen.gguf
+      # Pinned download plan for `tingly-infer pull`. The revision is the
+      # repository commit, the digest and size are the file's LFS metadata.
+      source:
+        repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+        revision: 9217f5db79a29953eb74d5343926648285ec7e67
+        file: qwen2.5-0.5b-instruct-q8_0.gguf
+        sha256: ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
+        size: 675710816
+      lifecycle:
+        preload: false
+        keepAlive: 5m

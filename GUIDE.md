@@ -713,6 +713,9 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
 | kvType | 每个文本模型覆盖全局 kvType：f16、q8_0 或 q4_0；image 块不能设置。量化 V 缓存要求 flash attention，见[KV 量化](.design/resources.md#kv-量化) |
 | replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
+| source | 可选下载计划：repo、revision、file、sha256、size。`pull` 按它取文件，`validate` 用它核对磁盘上的字节；不写 source 表示只使用本地文件 |
+| mmprojSource | 可选，投影文件（mmproj）的下载计划，字段与 source 相同，且必须同时设置 mmproj |
+| adapters[].source、image.source | LoRA 与生图组件各自的下载计划；image.source 按 diffusion、textEncoder、vision、vae 分别给出 |
 
 模型和自定义库路径相对 YAML 所在目录。library 为 auto 时按任务平台从仓库 lib/ 自动发现，none 禁用 llama.cpp。只加载可信的配置、库与权重。全局命令行参数优先于 YAML 全局值，每个模型的 placement 优先于全局设备默认值。
 
@@ -723,6 +726,31 @@ task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ```
+
+### 部署前校验与模型拉取
+
+`validate` 和 `pull` 只读配置文件，不启动服务，适合在重载或升级前在生产主机上执行。两者与启动、热重载共用同一套解析和路径解析代码，不会出现“服务能启动但检查器报错”的分叉。
+
+```sh
+# 解析配置、核对文件摘要与组件、检查设备/库、预算、副本、KV、路由和重载设置
+./tingly-infer validate --config config/qwen-0.5b.yaml
+# 任何警告（例如本机缺少模型所需的 llama.cpp 库）也返回非零
+./tingly-infer validate --config config/qwen-0.5b.yaml --strict
+
+# 只打印计划，不联网、不写文件
+./tingly-infer pull --config config/qwen-0.5b.yaml --dry-run
+# 按 source 拉取缺失文件；已有文件先校验摘要，绝不覆盖
+./tingly-infer pull --config config/qwen-0.5b.yaml
+# 只拉一个模型，或只用缓存
+./tingly-infer pull --config config/local.yaml --model qwen --offline
+```
+
+`validate` 输出服务级设置、每个模型的路径、GGUF 元数据与摘要、生命周期、放置与副本，最后给出 `summary: N model(s), N error(s), N warning(s)` 并以非零退出表示失败。它校验服务端口、超时、排空期限、并发与队列、显存预算成对取值且需要 GPU 放置、reload.wait、routing 非负、副本数量与 placement 数量一致、KV 类型、隔离模式，以及 weights、mmproj、LoRA、生图组件的存在、大小与 SHA-256。声明了 `source` 时还会把磁盘摘要与 source 的 sha256/size 对照。缺少本机库或设备只算警告，因为同一份配置可能先在其他主机上检查；`--strict` 把它们当成错误，适合 CI。
+
+`pull` 复用公共的 [`hfcache`](hfcache/doc.go) 和 [`internal/modelfetch`](internal/modelfetch/modelfetch.go)：镜像由 `HF_ENDPOINT` 决定，缓存按标准 hub 布局查找并可与 `huggingface-cli` 共享，`HF_HUB_OFFLINE=1` 或 `--offline` 禁止下载，`HF_TOKEN` 只发送给配置的 endpoint。每个文件打印 dest、source、结果与字节数，结尾汇总 present、fetched 与失败数。`--dry-run` 不计算摘要也不访问网络，只报告 present、missing 与 size 不符。已有文件摘要不符时 `pull` 报错而不是覆盖，避免同时改坏 HF 缓存中的硬链接 blob（见[模型下载](#模型下载hfcache)）。
+
+`source` 的 revision 建议写完整 commit；分支名只会得到警告，但同一名字可能解析出不同字节。没有 sha256 时 `pull` 仍可用 HF 的 LFS 摘要，但 `validate` 会警告无法核对，`--strict` 会失败。完整示例见 [config/qwen-0.5b.yaml](config/qwen-0.5b.yaml)，设计说明见[部署前校验与拉取](.design/lifecycle.md#部署前校验与拉取)。
+
 
 ### 就绪、排空与退出
 

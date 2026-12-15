@@ -81,13 +81,74 @@ type configFile struct {
 	} `yaml:"spec"`
 }
 
+// sourceEntry is an optional Hugging Face download plan for one declared
+// file. Revision is a branch, tag or commit; a full commit is the only
+// revision whose bytes cannot change under the same name. Size, when set, is
+// the exact byte count and doubles as the downloader's size limit.
+type sourceEntry struct {
+	Repo     string `yaml:"repo"`
+	Revision string `yaml:"revision"`
+	File     string `yaml:"file"`
+	SHA256   string `yaml:"sha256"`
+	Size     int64  `yaml:"size"`
+}
+
+// check rejects descriptors that cannot identify a file. Remote existence and
+// content are checked only by pull or the HF resolver.
+func (s sourceEntry) check() error {
+	if strings.TrimSpace(s.Repo) != s.Repo || s.Repo == "" || len(strings.Split(s.Repo, "/")) != 2 {
+		return fmt.Errorf("source.repo must be org/name, got %q", s.Repo)
+	}
+	for _, part := range strings.Split(s.Repo, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("source.repo must be org/name, got %q", s.Repo)
+		}
+		for _, r := range part {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+				return fmt.Errorf("source.repo has an invalid character %q", r)
+			}
+		}
+	}
+	if s.File == "" || strings.HasPrefix(s.File, "/") || strings.Contains(s.File, "\\") {
+		return fmt.Errorf("source.file must be a relative repository path, got %q", s.File)
+	}
+	for _, part := range strings.Split(s.File, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("source.file must be a relative repository path, got %q", s.File)
+		}
+	}
+	if len(s.Revision) > 200 || s.Revision == "." || s.Revision == ".." || strings.ContainsAny(s.Revision, `/\`) || strings.TrimSpace(s.Revision) != s.Revision {
+		return fmt.Errorf("invalid source.revision %q", s.Revision)
+	}
+	for _, r := range s.Revision {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid source.revision %q", s.Revision)
+		}
+	}
+	if s.SHA256 != "" {
+		b, err := hex.DecodeString(s.SHA256)
+		if err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("source.sha256 must be 64 hexadecimal characters, got %q", s.SHA256)
+		}
+	}
+	if s.Size < 0 {
+		return errors.New("source.size must not be negative")
+	}
+	return nil
+}
+
 type modelEntry struct {
 	ID   string `yaml:"id"`
 	Path string `yaml:"path"`
+	// Source is the optional download plan for Path. Pull fetches it when the
+	// file is missing; validate checks it against the local file.
+	Source *sourceEntry `yaml:"source"`
 	// Adaptors pins LoRA adapters loaded with this text model instance.
 	Adapters []adapterRegistration `yaml:"adapters"`
 	// MMProj is the trusted multimodal projector for this text model.
 	MMProj string `yaml:"mmproj"`
+	// MMProjSource is the optional download plan for MMProj.
+	MMProjSource *sourceEntry `yaml:"mmprojSource"`
 	// Image selects a multi-file diffusion model instead of a text path.
 	Image     *imageEntry `yaml:"image"`
 	Lifecycle struct {
@@ -124,7 +185,10 @@ type imageEntry struct {
 	Threads        *int              `yaml:"threads"`
 	FlashAttention *bool             `yaml:"flashAttention"`
 	Extra          map[string]string `yaml:"extra"`
-	Defaults       struct {
+	// Source holds one optional download plan per component. Pull writes into
+	// the corresponding path; a role without a component is rejected.
+	Source   imageSourceEntry `yaml:"source"`
+	Defaults struct {
 		Steps              *int     `yaml:"steps"`
 		Width              *int     `yaml:"width"`
 		Height             *int     `yaml:"height"`
@@ -226,12 +290,47 @@ func (p placementEntry) override() (placement, error) {
 	return r, nil
 }
 
+// imageSourceEntry names the download plan of each image component. Keys
+// follow the component fields; a plan without its component is a config
+// error, so pull never fetches a file the deployment would not load.
+type imageSourceEntry struct {
+	Diffusion   *sourceEntry `yaml:"diffusion"`
+	TextEncoder *sourceEntry `yaml:"textEncoder"`
+	Vision      *sourceEntry `yaml:"vision"`
+	VAE         *sourceEntry `yaml:"vae"`
+}
+
+func (s imageSourceEntry) check(c *imageEntry) error {
+	for _, part := range []struct {
+		role string
+		src  *sourceEntry
+		path string
+	}{
+		{"diffusion", s.Diffusion, c.Diffusion},
+		{"textEncoder", s.TextEncoder, c.TextEncoder},
+		{"vision", s.Vision, c.Vision},
+		{"vae", s.VAE, c.VAE},
+	} {
+		if part.src == nil {
+			continue
+		}
+		if part.path == "" {
+			return fmt.Errorf("image.source.%s is set without image.%s", part.role, part.role)
+		}
+		if err := part.src.check(); err != nil {
+			return fmt.Errorf("image.source.%s: %w", part.role, err)
+		}
+	}
+	return nil
+}
+
 // adapterRegistration is shared by the YAML and JSON model catalogs. Paths
 // resolve relative to the catalog file, digests pin the loaded content.
 type adapterRegistration struct {
-	Name   string `yaml:"name" json:"name"`
-	Path   string `yaml:"path" json:"path"`
-	SHA256 string `yaml:"sha256" json:"sha256"`
+	Name   string       `yaml:"name" json:"name"`
+	Path   string       `yaml:"path" json:"path"`
+	SHA256 string       `yaml:"sha256" json:"sha256"`
+	Source *sourceEntry `yaml:"source" json:"source,omitempty"`
 }
 
 // checkAdapters rejects malformed descriptors before the model is registered.
@@ -249,6 +348,11 @@ func checkAdapters(list []adapterRegistration) error {
 		seen[a.Name] = true
 		if b, err := hex.DecodeString(a.SHA256); err != nil || len(b) != sha256.Size {
 			return fmt.Errorf("adapter %q requires a 64-character SHA-256", a.Name)
+		}
+		if a.Source != nil {
+			if err := a.Source.check(); err != nil {
+				return fmt.Errorf("adapter %q: %w", a.Name, err)
+			}
 		}
 	}
 	return nil
@@ -270,6 +374,30 @@ func (e modelEntry) registration() (registration, error) {
 	}
 	if e.KVType != nil && e.Image != nil {
 		return registration{}, errors.New("kvType is for a text model, not an image block")
+	}
+	if e.Source != nil {
+		if e.Image != nil {
+			return registration{}, errors.New("source is for a text model; use image.source per component")
+		}
+		if err := e.Source.check(); err != nil {
+			return registration{}, err
+		}
+	}
+	if e.MMProjSource != nil {
+		if e.MMProj == "" {
+			return registration{}, errors.New("mmprojSource requires mmproj")
+		}
+		if e.Image != nil {
+			return registration{}, errors.New("mmprojSource is for a text model, not an image block")
+		}
+		if err := e.MMProjSource.check(); err != nil {
+			return registration{}, fmt.Errorf("mmprojSource: %w", err)
+		}
+	}
+	if e.Image != nil {
+		if err := e.Image.Source.check(e.Image); err != nil {
+			return registration{}, err
+		}
 	}
 	if e.KVType != nil {
 		t, err := infer.ParseKVType(*e.KVType)
@@ -326,58 +454,74 @@ func (e modelEntry) registration() (registration, error) {
 const maxConfigBytes = 1 << 20
 
 func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
+	_, entries, err := readServiceConfig(path, fs)
+	return entries, err
+}
+
+// readServiceConfig parses and validates one InferenceService file and applies
+// every value to fs, keeping command-line overrides. It also returns the raw
+// file so operator commands can read fields that resolve to runtime options,
+// such as per-model download plans, without a second parser.
+func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registration, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	// A service file is small; bound what a reload reads and decodes.
 	data, err := io.ReadAll(io.LimitReader(f, maxConfigBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(data) > maxConfigBytes {
-		return nil, fmt.Errorf("config exceeds %d bytes", maxConfigBytes)
+		return nil, nil, fmt.Errorf("config exceeds %d bytes", maxConfigBytes)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var c configFile
 	if err := dec.Decode(&c); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("expected exactly one YAML document")
+		return nil, nil, errors.New("expected exactly one YAML document")
 	}
 	if c.APIVersion != "infer.tingly.dev/v1alpha1" || c.Kind != "InferenceService" {
-		return nil, errors.New("expected apiVersion infer.tingly.dev/v1alpha1 and kind InferenceService")
+		return nil, nil, errors.New("expected apiVersion infer.tingly.dev/v1alpha1 and kind InferenceService")
 	}
 	if strings.TrimSpace(c.Metadata.Name) == "" || len(c.Spec.Models) == 0 {
-		return nil, errors.New("metadata.name and spec.models are required")
+		return nil, nil, errors.New("metadata.name and spec.models are required")
 	}
 	entries := make([]registration, len(c.Spec.Models))
+	ids := make(map[string]bool, len(c.Spec.Models))
 	for i, e := range c.Spec.Models {
+		if e.ID != "" {
+			if ids[e.ID] {
+				return nil, nil, fmt.Errorf("spec.models[%d]: duplicate model ID %q", i, e.ID)
+			}
+			ids[e.ID] = true
+		}
 		entries[i], err = e.registration()
 		if err != nil {
-			return nil, fmt.Errorf("spec.models[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("spec.models[%d]: %w", i, err)
 		}
 	}
 	s, r, b := c.Spec.Server, c.Spec.Runtime, c.Spec.Resources
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
-		return nil, errors.New("spec.server.port must be 1..65535")
+		return nil, nil, errors.New("spec.server.port must be 1..65535")
 	}
 	if s.DrainTimeout != nil && (*s.DrainTimeout < 0 || *s.DrainTimeout > time.Hour) {
-		return nil, errors.New("spec.server.drainTimeout must be 0..1h")
+		return nil, nil, errors.New("spec.server.drainTimeout must be 0..1h")
 	}
 	if s.RequestRing != nil && *s.RequestRing < 0 {
-		return nil, errors.New("spec.server.requestRing must not be negative")
+		return nil, nil, errors.New("spec.server.requestRing must not be negative")
 	}
 	if rt := c.Spec.Routing; rt.CacheWeight != nil && *rt.CacheWeight < 0 || rt.PinWeight != nil && *rt.PinWeight < 0 {
-		return nil, errors.New("spec.routing weights must not be negative")
+		return nil, nil, errors.New("spec.routing weights must not be negative")
 	}
 	if r.Library != nil {
 		lib := *r.Library
 		if lib == "" {
-			return nil, errors.New("empty runtime.library")
+			return nil, nil, errors.New("empty runtime.library")
 		}
 		if lib != "auto" && lib != "none" && !filepath.IsAbs(lib) {
 			*r.Library = filepath.Join(filepath.Dir(path), lib)
@@ -417,11 +561,11 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	for key, value := range values {
 		if !explicit[key] {
 			if err := fs.Set(key, value); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
-	return entries, nil
+	return &c, entries, nil
 }
 
 func setDefault[T any](values map[string]string, key string, v *T) {

@@ -241,6 +241,38 @@ func publish(src, dest, want string, limit int64) error {
 	return os.Rename(tmpName, dest)
 }
 
+// VerifyFile checks that path already holds the pinned bytes: the exact size
+// when size is positive and the SHA-256 when want is non-empty. It returns the
+// content SHA-256 so callers can compare other pins against the same read. It
+// never downloads or rewrites anything, so operator checks can verify a
+// deployment in place.
+func VerifyFile(path, want string, size int64) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	if size > 0 && info.Size() != size {
+		return "", fmt.Errorf("%s has size %d, pinned %d", path, info.Size(), size)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if want != "" && got != strings.ToLower(want) {
+		return got, fmt.Errorf("%w: %s has sha256 %s, pinned %s", ErrDigestMismatch, path, got, want)
+	}
+	return got, nil
+}
+
 // verify reads path and compares its SHA-256 with want. An empty want accepts
 // the file as-is; hfcache has already checked the LFS digest it downloaded.
 func verify(path, want string) error {
