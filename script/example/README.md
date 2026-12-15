@@ -45,24 +45,28 @@ curl -N http://127.0.0.1:18191/v1/chat/completions \
 
 ## 一键试用
 
-`task try:qwen` 和 `task try:hy` 一条命令完成：权重缺失时调用上述 fetch 任务（含 SHA-256 校验与 HF 缓存复用），HY 另执行 `llama:fetch` 和 `llama:check`；构建并在后台启动独立 worker，等待 `/healthz`；从 `/v1/models` 读取模型 ID；用 curl 发送普通和流式（`-N`，要求 `[DONE]`）请求并打印回答。Qwen 测中文问答，HY 按上面的提示词格式测英译中和中译英。任一检查失败时退出码非零。无论成功失败都会停止 worker，日志在 `.local/try-<qwen|hy>-<端口>.log`。逻辑在 [script/try/try.sh](../try/try.sh)，需要 Bash、curl 和 jq。
+分两步，各开一个终端。逻辑在 [script/try/try.sh](../try/try.sh)，需要 Bash、curl 和 jq。
+
+- `task serve:qwen` / `task serve:hy`：先检查端口未被占用，权重缺失时调用上述 fetch 任务（含 SHA-256 校验与 HF 缓存复用），HY 另执行 `llama:fetch` 和 `llama:check`，构建后在前台启动独立 worker，Ctrl-C 停止。
+- `task curl:qwen` / `task curl:hy`：等待 `/healthz`（worker 仍在构建或加载时会等），从 `/v1/models` 读取模型 ID（多模型时优先名称含 qwen 或 hy 的），用 curl 发送普通和流式（`-N`，要求 `[DONE]`）请求并打印回答。Qwen 测中文问答，HY 按上面的提示词格式测英译中和中译英。任一检查失败时退出码非零。
 
 ```sh
-task try:qwen
-task try:hy
-task try:qwen -- -dry-run              # 或 DRY_RUN=1，只打印步骤与 curl 命令
-task try:hy PORT=18200 KEEP=1          # 换端口；测试后保留 worker，按提示 kill
-task try:qwen MODEL=/path/to/qwen.gguf LIB=/path/to/llama/lib
-task try:hy HY_MODEL=/path/to/hy.gguf TARGET=linux:cuda
-task try:qwen -- -parallel 2           # -dry-run 以外的参数传给 worker
+task serve:qwen                        # 终端一
+task curl:qwen                         # 终端二
+task serve:hy PORT=18200               # 换端口，两边一致
+task curl:hy PORT=18200
+task curl:hy -- -dry-run               # 或 DRY_RUN=1，只打印步骤与可复制的 curl 命令
+task serve:qwen MODEL=/path/to/qwen.gguf LIB=/path/to/llama/lib
+task serve:hy HY_MODEL=/path/to/hy.gguf TARGET=linux:cuda
+task serve:qwen -- -parallel 2         # serve 中 -dry-run 以外的参数传给 worker
 ```
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| MODEL / HY_MODEL | .local/qwen.gguf / .local/hy-mt.gguf | 权重路径，缺失时下载 |
-| PORT | 18191 | 回环端口；已被占用时直接失败 |
+| MODEL / HY_MODEL | .local/qwen.gguf / .local/hy-mt.gguf | serve 的权重路径，缺失时下载 |
+| PORT | 18191 | 回环端口，serve 与 curl 需一致；serve 发现端口已被占用时立即失败并提示 |
 | TARGET | 本机默认（macOS 为 mac） | 构建和 llama.cpp 的目标；Qwen 在 LIB=none 时自动改用同平台的 :cpu |
 | LIB | Qwen 为 none，HY 为 auto | Qwen 默认纯 Go，给出库目录则走 llama.cpp；HY 不支持 none |
-| DRY_RUN、KEEP | 空 | 设为 1 启用 |
+| DRY_RUN | 空 | 设为 1 只打印不执行 |
 
-环境变量 TRY_TOKENS（默认 128）和 TRY_WAIT（等待就绪秒数，默认 300）可直接设置。设置了 TINGLY_INFER_API_KEY 时请求带 Bearer 令牌，dry-run 打印时以变量名代替。检查使用 temperature 0，并要求回答包含关键字（北京、公园、Paris）。
+环境变量 TRY_TOKENS（默认 128）和 TRY_WAIT（curl 等待就绪秒数，默认 120）可直接设置。设置了 TINGLY_INFER_API_KEY 时请求带 Bearer 令牌，dry-run 打印时以变量名代替。检查使用 temperature 0，并要求回答包含关键字（北京、公园、Paris）。所有 curl 带 `--noproxy '*'`：设置了 http_proxy/all_proxy 而未设 no_proxy 时，回环请求会被送到代理，代理的应答会被误判为端口占用或被测服务。

@@ -15,16 +15,17 @@ task example:qwen -- -prompt "中国的首都是哪里？"
 
 示例输出回答后退出。权重已在本机 Hugging Face 缓存（`~/.cache/huggingface/hub` 或 HF_HUB_CACHE）时，fetch 校验 SHA-256 后直接复用，不重复下载。
 
-一条命令完成下载、构建、后台启动 worker 和 curl 检查（普通与流式），结束后自动停止。需要 Bash、curl 和 jq。
+两个终端试用：`serve:*` 下载缺失权重、构建并在前台启动 worker（Ctrl-C 停止），`curl:*` 对运行中的 worker 发送普通和流式请求并检查回答。需要 Bash、curl 和 jq。
 
 ```sh
-task try:qwen                      # 纯 Go CPU，中文问答
-task try:hy                        # 腾讯混元 HY-MT1.5，中英互译，自动安装 llama.cpp
-task try:qwen -- -dry-run          # 只打印步骤和 curl 命令
-task try:hy PORT=18200 KEEP=1      # 换端口，测试后保留服务
+task serve:qwen            # 终端一：纯 Go CPU 启动 Qwen2.5
+task curl:qwen             # 终端二：中文问答
+task serve:hy              # 或腾讯混元 HY-MT1.5，自动安装 llama.cpp
+task curl:hy               # 中英互译
+task curl:hy -- -dry-run   # 只打印 curl 命令；PORT=18200 可换端口
 ```
 
-参数见[示例说明](script/example/README.md#一键试用)。要手动保留服务，在当前终端运行以下命令，模型默认读取 `.local/qwen.gguf`。
+参数见[示例说明](script/example/README.md#一键试用)。也可直接用 task start 启动服务，模型默认读取 `.local/qwen.gguf`。
 
 ```sh
 task start TARGET=linux:cpu LIB=none
