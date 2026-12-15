@@ -563,7 +563,7 @@ Linux x86_64，Intel Xeon E5-2698 v4，16 线程，`CGO_ENABLED=0`，llama.cpp b
 | 长输入 | 2 条文本合计 245 token 的批次在 512 窗口内成功 |
 | 批次上限 | `batchTokens=8` 时单条 10 词文本在解码前返回 `limit 8`，指标记 1 次失败，不进入原生调用 |
 | 大批次拆分 | 300 条短文本/1200 token：受 8192 上下文位置上限（32 序列/次）约束拆成 10 次原生调用，返回 300 条向量且顺序不变；首条向量与单独调用差 ≤1e-6 |
-| 延迟 | 3 条/29 token 的批次 20 次平均 27.6–28.4 ms（约 106–109 texts/s），含每次请求创建 embeddings 上下文，不含模型加载 |
+| 延迟 | 3 条/29 token 的批次 20 次平均 26–29 ms（约 105–115 texts/s，随主机负载波动），含每次请求创建 embeddings 上下文，不含模型加载 |
 | HTTP | `POST /v1/embeddings` 返回 2 条向量、索引与输入一致，`usage.prompt_tokens` 等于编码 token 数；`/v1/models` 报告 `chat=false`、`embeddings=true`，同一模型的聊天路由返回 404 |
 
 命令：
