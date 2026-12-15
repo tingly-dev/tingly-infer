@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
 
@@ -176,5 +177,38 @@ func TestKillRestarts(t *testing.T) {
 	}
 	if _, err := c.Call(ctx, &Frame{Method: "x"}, false, nil); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
+	}
+}
+
+// Options must survive the wire unchanged, including pointer-to-zero and
+// the json:"-" fields that the HTTP schema hides.
+func TestChatRequestRoundTrip(t *testing.T) {
+	off := false
+	opt := contracts.ChatOptions{ParallelToolCalls: &off, Priority: 2, MaxTokens: 9, LogitBias: map[int]float32{5: 0, 7: -1},
+		Prefix: cache.PrefixKey{Scope: "s"}, Identity: cache.Identity{Tenant: "t", User: "u"}, ToolChoice: []byte(`"auto"`)}
+	msgs := []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockToolResult, ToolUseID: "x", Content: []contracts.Block{{Type: contracts.BlockText, Text: "r"}}}}}}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := NewConn(r, w)
+	defer conn.Close()
+	go conn.Send(&Frame{Op: OpCall, Chat: NewChatRequest(msgs, opt)})
+	f, err := conn.Recv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Chat.Options.ParallelToolCalls != nil {
+		t.Log("gob now keeps pointers to zero values")
+	}
+	got := f.Chat.ChatOptions()
+	if got.ParallelToolCalls == nil || *got.ParallelToolCalls || got.Priority != 2 || len(got.LogitBias) != 2 || got.Prefix.Scope != "s" || got.Identity.User != "u" || string(got.ToolChoice) != `"auto"` {
+		t.Fatalf("%+v", got)
+	}
+	if b := f.Chat.Messages[0].Blocks; len(b) != 1 || b[0].Content[0].Text != "r" {
+		t.Fatalf("%+v", f.Chat.Messages)
+	}
+	if (&ChatRequest{}).ChatOptions().ParallelToolCalls != nil {
+		t.Fatal("unset became set")
 	}
 }

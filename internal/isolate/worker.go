@@ -120,7 +120,9 @@ func Start(cfg Config) (*Worker, error) {
 		close(w.done)
 		return nil, err
 	}
+	w.mu.Lock()
 	w.proc, w.stats.State = p, StateReady
+	w.mu.Unlock()
 	go w.supervise(p)
 	return w, nil
 }
@@ -177,18 +179,10 @@ func (w *Worker) spawn() (*process, error) {
 		// error also sees it in Stats.
 		base := ErrLost
 		w.mu.Lock()
-		switch {
-		case w.closed:
+		if w.closed {
 			base = ErrClosed
-		case w.proc == p:
-			if p.hung {
-				w.stats.Hangs++
-			} else {
-				w.stats.Crashes++
-			}
-			w.stats.LastExit, w.stats.State, w.proc = p.reason, StateRestarting, nil
-			w.signal()
 		}
+		w.lose(p)
 		w.mu.Unlock()
 		p.client.fail(fmt.Errorf("%w: %s", base, p.reason))
 		close(p.exited)
@@ -201,7 +195,12 @@ func (w *Worker) spawn() (*process, error) {
 		// Load calls cannot be interrupted inside native code: kill instead.
 		select {
 		case <-ctx.Done():
-			p.kill()
+			// spawn closes ready before its deferred cancel runs.
+			select {
+			case <-ready:
+			default:
+				p.kill()
+			}
 		case <-ready:
 		}
 	}()
@@ -228,6 +227,21 @@ func (w *Worker) spawn() (*process, error) {
 		}
 	}
 	return p, nil
+}
+
+// lose requires mu. It counts the exit of the published child p. A child
+// that exits before it is published is counted by supervise instead.
+func (w *Worker) lose(p *process) {
+	if w.closed || w.proc != p {
+		return
+	}
+	if p.hung {
+		w.stats.Hangs++
+	} else {
+		w.stats.Crashes++
+	}
+	w.stats.LastExit, w.stats.State, w.proc = p.reason, StateRestarting, nil
+	w.signal()
 }
 
 // watch pings the child and kills it when it stops answering or a watched
@@ -268,6 +282,7 @@ func (w *Worker) supervise(p *process) {
 		<-p.exited
 		w.mu.Lock()
 		closed := w.closed
+		w.lose(p) // only if it exited before it was published
 		w.mu.Unlock()
 		if closed {
 			return

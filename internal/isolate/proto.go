@@ -53,12 +53,41 @@ type Frame struct {
 // ChatRequest is one native generation call. gob skips the callbacks and
 // unexported bindings of ChatOptions; the child installs its own callbacks
 // for the ones the host has, as flagged here.
+//
+// gob omits zero values, so a pointer to a zero value arrives as nil. Fields
+// whose pointer-to-zero has its own meaning travel separately: use
+// NewChatRequest and ChatRequest.ChatOptions rather than Options directly.
 type ChatRequest struct {
 	Messages            []contracts.Message
 	Options             contracts.ChatOptions
 	Key, Owner          string // explicit session handle and namespace
 	Text, Tools, Blocks bool   // host installed emit, OnToolCall, OnBlock
+	// Options.ParallelToolCalls: ParallelSet false means nil.
+	ParallelSet, Parallel bool
 }
+
+func NewChatRequest(msgs []contracts.Message, opt contracts.ChatOptions) *ChatRequest {
+	r := &ChatRequest{Messages: msgs, Options: opt}
+	if p := opt.ParallelToolCalls; p != nil {
+		r.ParallelSet, r.Parallel = true, *p
+	}
+	return r
+}
+
+// ChatOptions restores the options the host sent.
+func (r *ChatRequest) ChatOptions() contracts.ChatOptions {
+	o := r.Options
+	o.ParallelToolCalls = nil
+	if r.ParallelSet {
+		v := r.Parallel
+		o.ParallelToolCalls = &v
+	}
+	return o
+}
+
+// The per-call event queue on the host needs no bound of its own: a
+// generation produces at most a few events per token and its tokens are
+// bounded by the context window.
 
 // Event kinds. Progress carries nothing and only feeds the watchdog.
 const (

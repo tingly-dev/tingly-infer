@@ -151,8 +151,9 @@ func (r *remote) chat(ctx context.Context, trace *observe.Trace, msgs []contract
 	if err != nil {
 		return contracts.Result{}, lost(err)
 	}
-	req := &isolate.ChatRequest{Messages: msgs, Options: opt, Key: s.Key, Owner: s.Owner,
-		Text: emit != nil, Tools: opt.OnToolCall != nil, Blocks: opt.OnBlock != nil}
+	req := isolate.NewChatRequest(msgs, opt)
+	req.Key, req.Owner = s.Key, s.Owner
+	req.Text, req.Tools, req.Blocks = emit != nil, opt.OnToolCall != nil, opt.OnBlock != nil
 	sent := time.Now()
 	f, err := c.Call(ctx, &isolate.Frame{Method: "chat", Chat: req}, true, func(ev *isolate.Event) error {
 		switch {

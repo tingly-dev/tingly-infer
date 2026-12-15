@@ -73,12 +73,12 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 			return nil, errors.New("worker already loaded a model")
 		}
 		ep, err := workerOpen(req)
+		w.mu.Lock()
+		w.ep, w.loading = ep, false
+		w.mu.Unlock()
 		if err != nil {
 			return nil, err
 		}
-		w.mu.Lock()
-		w.ep = ep
-		w.mu.Unlock()
 		return json.Marshal(ep.status())
 	case "gpus":
 		var lib string
@@ -120,7 +120,7 @@ func (w *worker) chat(ctx context.Context, req *isolate.ChatRequest, send func(*
 	if ep == nil {
 		return nil, fmt.Errorf("%w: worker has no model", ErrClosed)
 	}
-	opt := req.Options
+	opt := req.ChatOptions()
 	var emit func(string) error
 	if req.Text {
 		emit = func(text string) error { return send(&isolate.Event{Kind: isolate.EventText, Text: text}) }
