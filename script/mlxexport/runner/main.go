@@ -1,4 +1,4 @@
-//go:build mlxspike
+//go:build mlxspike && (darwin || freebsd || linux || netbsd) && !android
 
 // Command runner is the Go half of the script/mlxexport parity and oracle
 // tests (spike, not shipped). It finds the graph for a model in a graph store

@@ -1,4 +1,4 @@
-//go:build mlxspike
+//go:build mlxspike && (darwin || freebsd || linux || netbsd) && !android
 
 // Command mlxfn is a throwaway spike for .design/mlx.md "路径 A": it loads an
 // MLX function exported offline with mx.exporter (a whole mlx-lm forward step

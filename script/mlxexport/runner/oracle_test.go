@@ -1,4 +1,4 @@
-//go:build mlxspike
+//go:build mlxspike && (darwin || freebsd || linux || netbsd) && !android
 
 package main
 

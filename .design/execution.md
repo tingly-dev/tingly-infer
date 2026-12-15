@@ -35,6 +35,10 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 产物只含 Go 程序，权重、驱动、llama.cpp 动态库由部署环境提供。Linux amd64 上已交叉构建 Windows amd64 和 macOS arm64 并验证文件格式。实际运行验证覆盖 Linux CPU、无 GPU 时拒绝 AMD 配置、Qwen2.5 问答和本地服务健康检查。其他平台及 GPU 仍需真机验证。
 
+[script/check/platforms.sh](../script/check/platforms.sh)（`task build:matrix`，加宿主测试为 `task check:platforms`）把平台差异固定成矩阵：linux/amd64、linux/arm64、darwin/arm64、windows/amd64 四个目标均在 CGO_ENABLED=0 下先 `go build ./cmd/... ./script/...`，再 `go vet ./...`，最后 `go vet -tags mlxspike ./...`；脚本随后在本机跑 `go test ./...` 与 `go test -run XXX -tags mlxspike ./...`。每个目标打印一行结果，首个失败立即停止并输出完整命令与日志，TARGETS 可临时改目标列表。矩阵在 Linux 主机上只证明能交叉编译和类型检查，不能替代目标机器上的加载、运行与 GPU 验证。
+
+矩阵首次运行时发现 `-tags mlxspike` 的 spike 代码（[mlxfn](../script/mlxfn/main.go)、[mlxexport/runner](../script/mlxexport/runner/mlx.go)）直接调用 `purego.Dlopen`，而 [purego](https://github.com/ebitengine/purego) 只在 darwin、freebsd、linux、netbsd 提供该符号，Windows 交叉 vet 因此失败。修复是把这些文件改成与 purego 相同的平台约束（`mlxspike && (darwin || freebsd || linux || netbsd) && !android`），Windows 上整包跳过而不是编译占位实现；已发布的 [mlxrt](../internal/backend/mlxrt/dl_windows.go) 有自己的 Windows 加载器，不受影响。
+
 ## 动态库安装与发现
 
 [安装程序](../script/llama/main.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../script/llama/assets.go)。升级时同步核对 yzma ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
