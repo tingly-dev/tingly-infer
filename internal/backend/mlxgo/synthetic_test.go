@@ -35,8 +35,8 @@ func TestSyntheticGrowth(t *testing.T) {
 		Architecture: mlxplan.Architecture{Family: mlxplan.Qwen2, ModelType: "qwen2", Module: "qwen2", Class: "Qwen2ForCausalLM"},
 		Dims:         mlxplan.Dims{Hidden: hidden, Layers: 1, Heads: heads, KVHeads: kv, HeadDim: dim, Intermediate: inter, Vocab: vocab},
 		Attention: mlxplan.Attention{
-			Scale: math.Pow(dim, -0.5),
-			Rope:  mlxplan.Rope{Theta: 10000, Scaling: &mlxplan.RopeScaling{Type: "linear", Factor: 2}},
+			Scale:   math.Pow(dim, -0.5),
+			Rope:    mlxplan.Rope{Theta: 10000, Scaling: &mlxplan.RopeScaling{Type: "linear", Factor: 2}},
 			QKVBias: true, OBias: true,
 		},
 		Norm: mlxplan.Norm{Type: "rmsnorm", Epsilon: 1e-5},

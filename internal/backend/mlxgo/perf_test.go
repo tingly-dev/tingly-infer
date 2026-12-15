@@ -16,15 +16,19 @@ import (
 )
 
 // TestPerformance measures prefill/decode throughput, time to first token and
-// memory for one model. It is a manual benchmark: set MLX_PERF_MODEL to an HF
-// repo id, MLX_PERF_OUT to a JSON path (and the usual MLX_LIB/MLX_GO_MODELS),
-// then run
+// memory for one MLX model directory. It is a manual benchmark; the
+// `bench:mlx` Taskfile task sets the environment:
 //
-//	go test ./internal/backend/mlxgo -run TestPerformance -v -timeout 3h
+//	MLX_PERF_MODEL_DIR=<dir>    config.json + model*.safetensors (required)
+//	MLX_PERF_OUT=<file>         JSON output (required)
+//	MLX_PERF_DEVICE=cpu|gpu     default cpu; gpu is Metal on Apple Silicon
+//	MLX_PERF_PROMPTS            default "128,1024"
+//	MLX_PERF_STEPS              default 16
 //
-// MLX_PERF_PROMPTS (default "128,1024") and MLX_PERF_STEPS (default 16) tune
-// the cases. The CPU reference build is slow, so the 1024-token case can take
-// tens of minutes per model.
+// MLX_PERF_MODEL (an HF repo id) with MLX_GO_MODELS (the HF cache root) is the
+// alternative to MLX_PERF_MODEL_DIR and reuses the committed oracle prompt.
+// The CPU reference build is slow, so the 1024-token case can take tens of
+// minutes per model.
 
 type perfMachine struct {
 	OS              string  `json:"os"`
@@ -42,6 +46,7 @@ type perfMachine struct {
 
 type perfCase struct {
 	PromptTokens  int     `json:"prompt_tokens"`
+	Load1         float64 `json:"load1"`
 	PrefillSec    float64 `json:"prefill_seconds"`
 	PrefillTokSec float64 `json:"prefill_tokens_per_second"`
 	TTFTSec       float64 `json:"ttft_seconds"`
@@ -58,6 +63,7 @@ type perfReport struct {
 	Revision     string      `json:"revision"`
 	Family       string      `json:"family"`
 	Quantization string      `json:"quantization"`
+	Device       string      `json:"device"`
 	LoadSec      float64     `json:"load_seconds"`
 	WarmupSec    float64     `json:"warmup_seconds"`
 	MLXActive    uint64      `json:"mlx_active_bytes_after_load"`
@@ -67,24 +73,56 @@ type perfReport struct {
 
 func TestPerformance(t *testing.T) {
 	repo := os.Getenv("MLX_PERF_MODEL")
+	dir := os.Getenv("MLX_PERF_MODEL_DIR")
 	out := os.Getenv("MLX_PERF_OUT")
 	root := os.Getenv("MLX_GO_MODELS")
-	if repo == "" || out == "" || root == "" {
-		t.Skip("set MLX_PERF_MODEL, MLX_PERF_OUT and MLX_GO_MODELS to measure")
+	if out == "" || (repo == "" && dir == "") {
+		t.Skip("set MLX_PERF_MODEL_DIR (or MLX_PERF_MODEL with MLX_GO_MODELS) and MLX_PERF_OUT to measure")
+	}
+	device := mlxrt.CPU
+	deviceName := "cpu"
+	switch strings.ToLower(os.Getenv("MLX_PERF_DEVICE")) {
+	case "", "cpu":
+	case "gpu", "metal":
+		device, deviceName = mlxrt.GPU, "gpu"
+	default:
+		t.Fatalf("bad MLX_PERF_DEVICE %q (cpu or gpu)", os.Getenv("MLX_PERF_DEVICE"))
 	}
 	library := openLib(t)
-
-	ref, err := oracle.Load(filepath.Join(refDir(), strings.ReplaceAll(repo, "/", "--")+".json"))
-	if err != nil {
-		t.Fatalf("reference for %s: %v", repo, err)
+	if ok, err := library.DeviceAvailable(device); err != nil {
+		t.Fatal(err)
+	} else if !ok {
+		t.Fatalf("MLX device %s is not available", deviceName)
 	}
-	dir, err := modelDir(root, repo, ref.Revision)
-	if err != nil {
-		t.Fatalf("%s: %v", repo, err)
+
+	var prompt []int32
+	revision := ""
+	if dir == "" {
+		// Reuse the committed prompt/revision when this repo has a reference;
+		// any other cached model is benchmarked with a synthetic prompt.
+		refPath := filepath.Join(refDir(), strings.ReplaceAll(repo, "/", "--")+".json")
+		if _, err := os.Stat(refPath); err == nil {
+			ref, err := oracle.Load(refPath)
+			if err != nil {
+				t.Fatalf("reference for %s: %v", repo, err)
+			}
+			prompt, revision = ref.Prompt, ref.Revision
+		}
+		var err error
+		if dir, err = modelDir(root, repo, revision); err != nil && revision != "" {
+			// Local cache first: the captured revision may not be the one the
+			// user has, so fall back to any snapshot of the same repo.
+			if dir, err = modelDir(root, repo, ""); err == nil {
+				revision = ""
+			}
+		}
+		if err != nil {
+			t.Fatalf("%s in %s: %v (the benchmark reads the HF cache only; download it or pass MLX_PERF_MODEL_DIR)", repo, root, err)
+		}
 	}
 
 	start := time.Now()
-	m, err := Open(dir, Options{Library: library})
+	m, err := Open(dir, Options{Library: library, Device: device})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +130,9 @@ func TestPerformance(t *testing.T) {
 	load := time.Since(start)
 
 	plan := m.Plan()
+	if len(prompt) == 0 {
+		prompt = syntheticPrompt(plan.Dims.Vocab, 26)
+	}
 	active, err := library.Memory().Active()
 	if err != nil {
 		t.Fatal(err)
@@ -100,16 +141,20 @@ func TestPerformance(t *testing.T) {
 	if plan.Quantization.Enabled {
 		quant = fmt.Sprintf("%d-bit group %d %s", plan.Quantization.Bits, plan.Quantization.GroupSize, plan.Quantization.Mode)
 	}
+	name := repo
+	if name == "" {
+		name = dir
+	}
 	rep := perfReport{
-		Model: repo, Revision: ref.Revision, Family: string(plan.Architecture.Family),
-		Quantization: quant, LoadSec: load.Seconds(), MLXActive: active,
+		Model: name, Revision: revision, Family: string(plan.Architecture.Family),
+		Quantization: quant, Device: deviceName, LoadSec: load.Seconds(), MLXActive: active,
 		Machine: machineInfo(library),
 	}
 
 	// Warm up the graph: the first evaluation pays MLX's lazy compile/cache
 	// costs, which would otherwise land in the first measured case.
 	warm := time.Now()
-	if _, err := m.Prefill(ref.Prompt); err != nil {
+	if _, err := m.Prefill(prompt); err != nil {
 		t.Fatal(err)
 	}
 	rep.WarmupSec = time.Since(warm).Seconds()
@@ -132,8 +177,20 @@ func TestPerformance(t *testing.T) {
 		}
 	}
 
+	rep.Machine.Load1End = load1()
+	writeReport := func() {
+		rep.Machine.Load1End = load1()
+		rep.Machine.MLX = library.Version()
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, n := range prompts {
-		tokens, err := promptTokens(ref.Prompt, n)
+		tokens, err := promptTokens(prompt, n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +226,7 @@ func TestPerformance(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := perfCase{
-			PromptTokens: n, PrefillSec: prefill.Seconds(),
+			PromptTokens: n, Load1: load1(), PrefillSec: prefill.Seconds(),
 			PrefillTokSec: float64(n) / prefill.Seconds(),
 			TTFTSec:       prefill.Seconds() + first.Seconds(),
 			DecodeSteps:   steps, DecodeSec: decode.Seconds(),
@@ -177,20 +234,12 @@ func TestPerformance(t *testing.T) {
 			MLXPeakBytes: peak, RSSBytes: rssNow(), RSSPeakBytes: rssPeak(),
 		}
 		rep.Cases = append(rep.Cases, c)
-		t.Logf("%s: prompt %d: prefill %.1f s (%.3f tok/s), TTFT %.1f s, decode %d steps %.1f s (%.3f tok/s), mlx peak %.0f MiB, rss peak %.0f MiB",
-			repo, n, c.PrefillSec, c.PrefillTokSec, c.TTFTSec, steps, c.DecodeSec, c.DecodeTokSec,
+		writeReport() // keep earlier cases if a long later case is interrupted
+		t.Logf("%s: prompt %d (load1 %.1f): prefill %.1f s (%.3f tok/s), TTFT %.1f s, decode %d steps %.1f s (%.3f tok/s), mlx peak %.0f MiB, rss peak %.0f MiB",
+			name, n, c.Load1, c.PrefillSec, c.PrefillTokSec, c.TTFTSec, steps, c.DecodeSec, c.DecodeTokSec,
 			float64(c.MLXPeakBytes)/(1<<20), float64(c.RSSPeakBytes)/(1<<20))
 	}
-	rep.Machine.Load1End = load1()
-	rep.Machine.MLX = library.Version()
-
-	b, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeReport()
 	t.Logf("wrote %s", out)
 }
 
@@ -203,6 +252,19 @@ func promptTokens(base []int32, n int) ([]int32, error) {
 		out[i] = base[i%len(base)]
 	}
 	return out, nil
+}
+
+// syntheticPrompt builds a valid prompt for a model directory with no
+// committed reference: token ids 1..vocab-1 cycled.
+func syntheticPrompt(vocab, n int) []int32 {
+	if vocab <= 1 {
+		return []int32{0}
+	}
+	out := make([]int32, n)
+	for i := range out {
+		out[i] = int32(1 + i%(vocab-1))
+	}
+	return out
 }
 
 func argmax32(v []float32) int32 {

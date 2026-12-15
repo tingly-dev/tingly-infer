@@ -620,7 +620,7 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 | qwen3_moe | qwen3_moe | 稀疏 MLP 与 router | 无 | 未实现（`Open` 拒绝） |
 | gemma3 | gemma3_text | 1+w RMSNorm、pre/post-FFN norm、gelu_approx、sliding pattern | 无 | 未实现（`Open` 拒绝） |
 
-已启用的特性：tied/独立 lm_head（含量化 embedding 的 `as_linear`）、qkv/o/mlp bias、QK norm、RoPE 的 default 与 linear 缩放（theta、traditional）、GQA（KV heads < heads）、f16/bf16/f32 权重、affine 4bit 与 8bit。明确拒绝：滑动窗口、RoPE 的 dynamic/llama3/yarn/proportional、逐专家 MoE、gemma3 专属结构——这些路径没有参考，宁可 `Open` 报错。
+已启用的特性：tied/独立 lm_head（含量化 embedding 的 `as_linear`）、qkv/o/mlp bias、QK norm、RoPE 的 default 与 linear 缩放（theta、traditional）、GQA（KV heads < heads）、f16/bf16/f32 权重、affine 2/4/6/8 bit（三个参考模型分别是 4bit 与 8bit）。明确拒绝：滑动窗口、RoPE 的 dynamic/llama3/yarn/proportional、逐专家 MoE、gemma3 专属结构——这些路径没有参考，宁可 `Open` 报错。
 
 ### 难点记录
 
@@ -641,11 +641,29 @@ MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
 CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过，纯 Go 掩码/计划测试照跑
 ```
 
+Mac 上评测用 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名> MLX_LIB=<libmlxc.dylib>`（默认 `MLX_DEVICE=gpu`，即 Metal；`MLX_DEVICE=cpu` 可切 CPU）。仓库名沿用现有 local-cache-first 习惯：从 `HF_HUB_CACHE` 或 `~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>` 读取，不下载；目录形式则直接从磁盘读。它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
+
 [实测] Linux x86-64，MLX 0.32.5 CPU 参考构建，Qwen2.5-0.5B-Instruct-4bit、SmolLM2-135M-Instruct-8bit、Qwen3-0.6B-4bit 三个模型各 26 token 提示、16 个位置：max\|Δlogit\| 全为 **0**，16/16 argmax 与贪心 token 相同。重复运行 `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；不设 `MLX_LIB` 时 `mlxgo` 的图测试跳过。
 
 [实测] 另有一个合成单层模型的自测（`TestSyntheticGrowth`）：测试自己写 safetensors，使用 f32 非量化权重、独立 lm_head、q/k/v/o 与 MLP bias、linear RoPE；先预填充 200 token 再解码 120 token，跨过 256 的 KV 容量增长边界，最后位置的 logits 与一次性预填充 320 token 相同（f32，差 0）。它覆盖三个参考模型没有触发的路径（非量化、非共享词嵌入、bias、KV 增长），但不是 mlx-lm 对齐。
 
-[实测] 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 在共享的 80 核 CPU 主机（负载波动大）上预填充 26 token 约 76.6 s，解码 32 步约 129.0 s，约 0.2 token/s。这与本项目此前记录的 MLX CPU 参考 BLAS 量级一致（0.5B 预填充 131 s、解码 4.1 s/步）；瓶颈是 MLX 的 CPU 参考后端，不是 Go 调度或拷贝。Metal 上的性能要等 Apple Silicon 实测。
+[实测] 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 在共享的 80 核 CPU 主机（load1 在 6–125 间波动）上预填充 26 token 约 76.6 s，解码 32 步约 129.0 s，约 0.2 token/s；8 token 冒烟用例的 MLX 峰值为 269 MiB、进程 RSS 峰值 302 MiB。这与本项目此前记录的 MLX CPU 参考 BLAS 量级一致（0.5B 预填充 131 s、解码 4.1 s/步）；瓶颈是 MLX 的 CPU 参考后端，不是 Go 调度或拷贝。
+
+`TestPerformance` 是手动用例，记录 128/1024 token 的 TTFT（预填充加首个解码步）、预填充与解码吞吐、MLX 与 RSS 峰值、逐用例 load1、CPU/线程与 BLAS 环境，供 Apple Silicon 上运行。Linux CPU 参考构建的 1024 token 预填充预计需数十分钟，测量在用户要求下停止，改由 Mac 验证；本文档不给出 128/1024 的数字。
+
+### serve:mlx 方案（提议，未实现）
+
+目标：`task serve:mlx MODEL=<mlx 模型目录> MLX_LIB=<libmlxc.so>` 启动与现有 OpenAI/Anthropic 端点相同的服务，只把引擎换成 `mlxgo`。建议作为独立线程实现，步骤如下：
+
+1. **引擎适配**：在 `internal/backend` 增加 MLX engine，实现现有 Engine 接口（加载、生成、取消、Close）。每个并发序列持有一个 `mlxgo.Model`（KV 是模型状态），用实例池按并发数创建；Model 自己锁定执行线程，Manager 不需要再锁线程。
+2. **模型识别**：在服务配置里显式声明 `engine: mlx`，避免把 GGUF 误判为 MLX。目录必须含 `config.json`、`model*.safetensors`、`tokenizer.json` 与对话模板；`mlxplan` 已给出期望的模型类型、预分词器与模板候选。
+3. **分词与模板**：复用现有 Go 的 `tokenizer.json` 加载与 Jinja 模板；输出侧用同一分词器解码。先确认与 mlx-community 仓库的 tokenizer 配置一致。
+4. **生成循环**：`Prefill(prompt ids)` → 现有 Go 采样器 → `Step(token)` 循环；图只输出 logits，采样、停止、用量与流式都在现有生成层。
+5. **设备与内存**：Mac 默认 GPU（Metal），其他平台 CPU；`mlxrt.Memory.SetLimit` 可接入现有预算。0.5B 4bit 的权重驻留约 0.28 GB，0.6B 约 0.34 GB，按模型估算并可校准。
+6. **前缀缓存（后续）**：KV 已有固定容量与 offset，可暴露快照/复用；首版不做，文档声明与前缀池、cache_control 不兼容。
+7. **Taskfile**：`serve:mlx` 检查 `MLX_LIB` 与模型目录后复用 `serve` 的配置路径；另加 `curl:mlx` 冒烟。先在 Mac 真机通过后再作为默认可用路径。
+
+风险：分词/模板与仓库的差异、Metal 首次编译开销、每并发实例的权重内存（共享权重需要跨 Model 复用只读数组，当前每个 Model 各加载一份）。
 
 ### 新家族的成本
 
