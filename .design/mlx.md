@@ -13,7 +13,7 @@
 | (c) 预编译 Swift 辅助程序 | 暂不做，第三方实现缺 Anthropic 接口和批处理；自研需要 Swift 与 Xcode 构建链 |
 | (d) TB 把 MLX 服务（如 oMLX）当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
 
-2026-12-15 又核实了“不依赖 Python、复用 MLX 模型图”的三条路径，离线导出计算图（路径 A）在本机已端到端跑通，作为 Infer 自己接入 MLX 的推荐方向，见[不依赖 Python 复用 MLX 模型图](#不依赖-python-复用-mlx-模型图2026-12-15-验证)。
+2026-12-15 又核实了“不依赖 Python、复用 MLX 模型图”的三条路径，离线导出计算图（路径 A）在本机已端到端跑通，作为 Infer 自己接入 MLX 的推荐方向，见[不依赖 Python 复用 MLX 模型图](#不依赖-python-复用-mlx-模型图2026-12-15-验证)。用户随后确定采用路径 A；导出不需要下载权重，图按键在多个检查点间共用，见[导出流水线](#导出流水线2026-12-15)。
 
 先做的事是 Metal 真机验收，同时用同一负载对比 llama.cpp Metal 与 MLX，见[验证方法](#验证方法)。图像生成仍走 stable-diffusion.cpp，见[与图像生成目标的关系](#与图像生成目标的关系)。
 
@@ -304,6 +304,8 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 ### 转换作为 Infer 的工具
 
+> 2026-12-15 更新：用户决定权重直接用 mlx-community 的 safetensors，Python 只留在转换流水线与 CI。下面的“模型包”设想已由[导出流水线](#导出流水线2026-12-15)取代：图与权重分开存放，图按键共享，不再复制权重。
+
 [估计] 设想 `tingly-infer convert mlx <HF repo 或目录>`，产物是一个模型包目录：
 
 - `weights/*.safetensors`：优先使用 mlx-community 已量化的权重（先按 [HF 缓存复用](../script/example/internal/weights/hfcache.go) 的做法查本地缓存并校验 SHA-256），否则调用 `mlx_lm.convert -q` 量化。
@@ -319,12 +321,124 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 | 阶段 | 内容 | 环境 | 退出条件 |
 |---|---|---|---|
-| 0（本 PR） | 核实接口，Linux CPU 上端到端验证 | 本机 | 已完成：逐位一致 |
+| 0（[#26](https://github.com/tingly-dev/tingly-infer/pull/26)） | 核实接口，Linux CPU 上端到端验证 | 本机 | 已完成：逐位一致 |
+| 0.5 | 轻量导出流水线：最小工具链、不下载权重导出、图键与共享、分桶、清单与 Go 端匹配，见[导出流水线](#导出流水线2026-12-15) | 本机 | 已完成：仅凭头信息或 config 导出的图，Go 加载真实权重后与 mlx-lm 逐位一致；两个检查点共用一张图 |
 | 1 | 在 Mac 上用 GPU 设备导出 Qwen2.5-7B 4bit、Qwen3-30B-A3B（MoE）、一个滑动窗口模型（gemma3），用同一 Go 程序测预填充/解码 tok/s 与峰值内存，对比 mlx-lm 原生与 llama.cpp Metal（与[验证方法](#验证方法)合并） | **Apple Silicon，≥ 32 GB** | 导出图与 mlx-lm 原生相差 ≤ 5%，且相对 llama.cpp Metal 达到 1.3 倍阈值 |
-| 2 | 转换工具与模型包清单；build tag 下的 `internal/backend/mlx`（purego 绑定、锁线程执行器、固定缓冲区 KV 作为 `cache.State`、前缀池、safetensors 卸载、预算）；Linux CPU 上用小模型做正确性测试 | 本机即可（正确性），Mac（性能） | 假库与真实小模型测试通过，接入 Manager 与隔离 worker |
+| 2 | 转换工具已由阶段 0.5 完成；build tag 下的 `internal/backend/mlx`（purego 绑定、锁线程执行器、固定缓冲区 KV 作为 `cache.State`、前缀池、safetensors 卸载、预算）；Linux CPU 上用小模型做正确性测试 | 本机即可（正确性），Mac（性能） | 假库与真实小模型测试通过，接入 Manager 与隔离 worker |
 | 3 | 批外观与 B 分桶；`RotatingKVCache`、`ArraysCache` 外观；Metal 打包（dylib + metallib + SHA-256 安装器）；macOS CI | Apple Silicon | 覆盖 3 种缓存种类，并发 1/4/16 达标 |
 
 **需要 Apple Silicon Mac 的部分**：阶段 1 全部；阶段 2 的性能部分；阶段 3 的 Metal 打包与 CI；路径 B 的任何验证。
+
+## 导出流水线（2026-12-15）
+
+**决定**（用户，2026-12-15）：MLX 走路径 A。图由 Python mlx-lm 离线导出成 `.mlxfn`，运行时 Go 经 purego 调 mlx-c，不需要 Python；权重直接读 mlx-community 的 safetensors；Python 只存在于转换流水线和 CI。本节记录如何让导出既轻又快。实现在 [`script/mlxexport`](../script/mlxexport/README.md)（Python，转换期）和 [`internal/backend/mlxgraph`](../internal/backend/mlxgraph)（Go，读清单、匹配、校验）。以下 **[实测]** 均在本机（Linux x86-64，80 核，MLX 0.32.5 CPU 轮子，mlx-lm 0.32.2）。
+
+### 结论
+
+| 问题 | 答案 |
+|---|---|
+| 最小工具链 | uv + 锁文件，`--no-deps` 只装 mlx、mlx-cpu/mlx-metal、mlx-lm、numpy、tqdm：89 MB，冷装 3–15 s，热装 0.13 s。导出器绕开 `mlx_lm/__init__.py`，不需要 torch、transformers、huggingface_hub |
+| 不下载权重能否导出 | **能**。只取 `config.json` 和 safetensors 头（每个模型约 0.1 MB），用占位数组走 mlx-lm 自己的 `load_model` 构建模型并追踪。Go 加载真实权重后，logits 与 mlx-lm 原生前向**逐位一致（差 0）** |
+| 何时共用一张图 | 图键相同时：架构、ModelArgs 全部字段、量化、参数签名、缓存种类、MLX 与 mlx-lm 版本、设备、导出格式。Qwen2.5-0.5B-Instruct 与 Qwen2.5-Coder-0.5B-Instruct（4bit）共用一张图，两者都与 Python 逐位一致 |
+| 分桶 | 每次追踪约 0.1–0.2 s、每层约 13 KB，与容量和块长无关。导出代价可以忽略，桶数由运行时代价决定：只导出解码（L=1）和一个预填充块（L=128），容量按 4 倍阶梯 |
+| 设备 | CPU 导出的图**不能**在导入时改到 GPU。设备随每个原语序列化，且融合内核（RoPE、SDPA、RMSNorm）在追踪时就按设备决定是否分解。Metal 图必须在 Mac 上导出；因为不需要权重，小内存的 macOS CI runner 就够 |
+
+### 1. 最小工具链
+
+[实测] 三种装法（同一台机器，冷缓存，Python 3.14）：
+
+| 装法 | 包数 | 体积 | 冷装耗时 |
+|---|---|---|---|
+| `pip install mlx[cpu] mlx-lm`（含全部依赖） | 43 | 324 MB | 81 s |
+| `uv pip install mlx[cpu] mlx-lm`（含全部依赖） | — | 209 MB | 30 s |
+| **`uv pip install --no-deps --require-hashes -r requirements.lock`** | 6 | **89 MB** | 3–15 s（网络波动），热缓存 0.13 s |
+
+- mlx-lm 声明的依赖（transformers、sentencepiece、protobuf、jinja2、pyyaml）只服务分词与生成。导出器不导入 `mlx_lm` 包本身，而是把包目录注册进 `sys.modules`，跳过 `__init__.py`，再直接导入 `mlx_lm.utils` 和 `mlx_lm.models.*`。`mlx_lm.utils` 在模块级引用的 `huggingface_hub.snapshot_download` 和 `tokenizer_utils` 在缺包时用桩代替（调用即报错）。[事实] `mlx_lm/__init__.py` 导入 convert、generate；`utils.py` 第 36、44 行导入上述两个模块。
+- 锁文件用 `uv pip compile --no-deps --universal --generate-hashes` 生成，同时含 Linux 的 mlx-cpu 和 macOS 的 mlx-metal 轮子哈希。uv 本身单文件，CI 里可用官方安装脚本或 `pip install uv`。
+- 代价：mlx-lm 升级时需要确认它在模块级没有新增依赖，否则补桩或加入锁文件。这是一处 mlx-lm 内部结构依赖。
+
+### 2. 不下载权重导出
+
+**做法**　追踪只需要参数的名字、形状和 dtype，不需要数值。三种来源（`--source`）：
+
+| 来源 | 需要的数据 | 准确性 | [实测] SmolLM2-135M 8bit |
+|---|---|---|---|
+| `header`（默认） | `config.json` + 分片索引 + 每个分片的 safetensors 头（HTTP Range） | 精确：mlx-lm 的 `load_model` 原样执行（架构映射、`sanitize`、逐层量化推断），只是 `mx.load` 返回占位数组 | 远程取 125 KB，含导出 2.3 s；HF 缓存命中 0.45 s；峰值 RSS 约 55 MB |
+| `config` | 只有 `config.json` | 统一量化与 config 中逐层覆盖的量化可还原；浮点 dtype **不能**从 config 得知 | 须加 `--dtype float16`：三个 mlx-community 模型的 config 写 `torch_dtype: bfloat16`，实际张量全是 F16 |
+| `weights` | 本地真实权重 | 对照用 | — |
+
+- 占位数组用 `mx.broadcast_to(mx.zeros((), dtype), shape)`，只分配一个元素，追踪期间不求值，所以内存与模型大小无关。[实测] 135M 与 0.5B 的导出峰值 RSS 都约 48–58 MB。[估计] 7B、30B-A3B 也应在同一量级；本线程对大仓库的“只取头信息”运行被本机权限策略拦下，未测。
+- 三种来源对 SmolLM2 算出同一个图键，说明构建出的参数签名完全相同。[实测]
+- `.mlxfn` 的字节**不可复现**：数组 id 按堆地址写入文件，同一输入两次导出的文件大小相同、SHA-256 不同（785229 字节中约 11.8 万字节不同）。[实测] 所以图的身份是图键，摘要只用于完整性校验，不能用内容寻址去重。
+
+**Parity**（[实测]，`script/mlxexport/parity.sh`）：Go 程序（`CGO_ENABLED=0`，purego 调 mlx-c）经清单匹配找到图，直接用 `mlx_load_safetensors` 读模型仓库自己的 `model.safetensors`（不经 Python 重存），用块长 16、容量 256 的图做分块预填充（26 个 token，两次调用，尾块填充）和 15 步贪心解码，与 `reference.py`（mlx-lm 原生 `load_model` + 原生 `KVCache`，整段预填充）比较 16 个位置的 logits：
+
+| 模型 | 图来源 | 最大 logit 差 | 贪心 token |
+|---|---|---|---|
+| mlx-community/SmolLM2-135M-Instruct-8bit | header | 0 | 相同 |
+| 同上 | config（`--dtype float16`） | 0 | 相同 |
+| mlx-community/Qwen2.5-0.5B-Instruct-4bit | header | 0 | 相同 |
+| 同上 | config | 0 | 相同 |
+| mlx-community/Qwen2.5-Coder-0.5B-Instruct-4bit（**与上一行共用同一图文件**） | header | 0 | 相同 |
+| 同上 | config | 0 | 相同 |
+
+分块预填充（块长 16）与原生整段预填充的 logits 也逐位相同。
+
+### 3. 图键与共用
+
+图键是下面字段规范化 JSON 的 SHA-256 前 20 位十六进制：
+
+| 字段 | 内容 | 为什么 |
+|---|---|---|
+| `format` | 导出格式版本（输入输出签名、清单结构） | 签名变化时旧图作废 |
+| `arch`、`model_type` | 映射后的 mlx-lm 模块名和原始 `model_type` | 决定模型代码 |
+| `model_args` | `ModelArgs.from_dict(config)` 后的**全部字段**（含默认值） | 维度、层数、头数、RoPE、归一化、词表等都在这里。用 ModelArgs 而不是整个 config，`transformers_version`、`eos_token_id`、`max_window_layers` 这类模型代码不读的字段就不会拆分图 |
+| `quantization` | 合并后的量化配置（bits、group_size、mode、逐层覆盖） | 决定量化算子 |
+| `params_digest` | 所有参数的（名字、dtype、形状）排序后的摘要 | 兜底：捕捉 config 看不出的差异，如实际浮点 dtype、`lm_head` 是否存在 |
+| `cache` | 缓存种类（目前只有 `kv`） | 决定导出外观 |
+| `mlx`、`mlx_lm` | 版本 | `.mlxfn` 跨版本不兼容，模型代码随 mlx-lm 变化 |
+| `device` | `cpu` 或 `gpu` | 见第 5 节 |
+
+分桶不进图键：同一键下每个容量一个文件（`<key>-cap<CAP>.mlxfn`），新增容量只补导出缺的文件。
+
+**Go 端匹配**（`mlxgraph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异：清单里存每个图需要比对的原始 config 字段（ModelArgs 读取且 config 中出现的字段）、应当缺省的字段和原始 `quantization`。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），再要求 MLX 版本与设备一致，最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致。打开图文件前校验 SHA-256。
+
+[实测] 批量模式对 4 个仓库只算出 2 个键：Qwen2.5-0.5B-Instruct、Qwen2.5-Coder-0.5B-Instruct、Qwen2.5-0.5B（基座）三者同键。它们的 config 在 `eos_token_id`、`max_window_layers`、`use_mrope`、`quantization_config` 上不同，这些都不是 qwen2 ModelArgs 的字段。gemma-3-270m 因含 `RotatingKVCache` 被明确跳过并报告。
+
+### 4. 分桶
+
+[实测]（`bench_buckets.py`，只用头信息）每次追踪的导出耗时和文件大小：
+
+| 模型 | 层数 | 单次追踪 | 每文件（L∈{1,128}） | 与容量（512–32768）、块长（1–512）的关系 |
+|---|---|---|---|---|
+| SmolLM2-135M 8bit | 30 | 0.10 s，384 KB | 0.20 s，767 KB | 无关 |
+| Qwen2.5-0.5B 4bit | 24 | 0.09 s，329 KB | 0.17 s，659 KB | 无关 |
+
+所以导出不制约桶数，制约来自运行时：
+
+- **容量**：固定缓冲区的注意力总是覆盖整个 CAP。[实测] SmolLM2 解码一步（真实权重，CPU 参考 BLAS）：CAP 256 为 1.26 s，4096 为 1.73 s，32768 为 5.77 s。[估计] Metal 上解码受带宽限制，KV 读量随 CAP 线性增长（该模型 CAP 32768 每步约 755 MB，权重 143 MB），比例相近。因此容量用阶梯：**1024、4096、16384、65536**（截到模型最大上下文），序列写满时 Go 把 KV 拷到下一档缓冲区。
+- **块长**：只导出解码 L=1 和一个预填充块 **L=128**，Go 循环送块；最后一块填充到 128，`last` 选真实最后一行，填充位置写入的 K/V 被掩码且随后被覆盖；剩余容量不足一块时改为逐 token。预填充浪费不超过 127 个 token 的计算。[估计] 128 在 Metal 上足以让矩阵乘饱和，阶段 1 在 Mac 上再定。
+- 合计每个键 4 个文件、8 次追踪，约 0.8 s、3 MB（30 层）。[估计，按上表线性推算]
+- 批大小 B 与滑动窗口、SSM 缓存的外观不在本阶段。
+
+### 5. 设备
+
+[事实] MLX 0.32.5 的 [export.cpp](https://github.com/ml-explore/mlx/blob/v0.32.5/mlx/export.cpp) 对每个原语序列化其 stream（stream 编号、设备类型、设备编号），导入时 `resolve_stream` 只在**同一设备**上找或新建 stream；`import_function` 没有设备参数。所以导入时无法改设备。
+
+更根本的是追踪期的决定：[事实] `fast.cpp` 中 RMSNorm、LayerNorm、RoPE、SDPA 都先问 `use_fallback(stream)`。CPU-only 构建（`backend/no_gpu`）一律返回 true；Metal 与 CUDA 构建中 RoPE、RMSNorm、LayerNorm 对 CPU stream 也返回 true，于是追踪时就把它们展开成基本算子。[实测] 本机导出的 SmolLM2 图里 `RoPE`、`ScaledDotProductAttention`、`RMSNorm` 原语为 0 个，取而代之的是 120 个 `Cos`/`Sin`、60 个 `Softmax`。即使改写文件里的设备字节让它跑在 GPU 上，也拿不到融合内核。[实测] CPU 轮子上 `mx.set_default_device(mx.gpu)` 直接报 “Cannot set gpu device without gpu backend”。
+
+Linux + CUDA 也不能替代 Mac：[事实] Metal 的 SDPA `use_fallback` 取决于是否有 NAX（`metal::is_nax_available()`）、查询长度和头维，CUDA 的判断条件不同，且 CUDA 不支持布尔掩码（`supports_bool_mask` 返回 false）。同一模型在 CUDA 与 Metal 上追踪出的图不同。
+
+**决定**：Linux CI 产出 CPU 图（用于正确性测试），Metal 图由 macOS runner 导出。导出不需要权重、峰值内存约 50 MB，GitHub 托管的 Apple Silicon runner 即可，不需要大内存 Mac。[估计] Metal 内核选择与芯片代际有关（NAX），M1 上导出的图在 M5 上可能走不同的（较慢的）路径。阶段 1 需要验证跨芯片使用，必要时把芯片架构加入图键。
+
+### 运行与复查
+
+```sh
+script/mlxexport/setup.sh $S/venv
+script/mlxexport/parity.sh $S/venv <libmlxc.so> $S/parity <模型目录>...
+$S/venv/bin/python -I script/mlxexport/bench_buckets.py --out $S/b.json <repo>... [--runtime]
+CGO_ENABLED=0 go test ./internal/backend/mlxgraph
+```
 
 ## 与图像生成目标的关系
 
