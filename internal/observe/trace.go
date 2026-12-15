@@ -67,6 +67,27 @@ type Sample struct {
 	// Identity reports that the request carried a trusted end-user identity.
 	// The identity values themselves are never recorded.
 	Identity bool `json:"identity,omitempty"`
+	// Image marks a diffusion request. The fields below are numbers only:
+	// requested size, sampling steps, guidance scale and image count, the
+	// images actually produced, and the per-stage wall times. Prompt and
+	// negative-prompt text are never recorded.
+	Image bool `json:"image,omitempty"`
+	// Width, Height, Steps, CFG and Count describe the normalised request.
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
+	Steps  int     `json:"steps,omitempty"`
+	CFG    float64 `json:"cfg,omitempty"`
+	Count  int     `json:"count,omitempty"`
+	// Images is how many images a successful request produced.
+	Images int `json:"images,omitempty"`
+	// Context is the time from starting the backend call to the first
+	// sampling step: text conditioning and context preparation.
+	Context float64 `json:"context_ms,omitempty"`
+	// Sampling aggregates every sampling step, so a multi-step or multi-image
+	// request stays one record.
+	Sampling float64 `json:"sampling_ms,omitempty"`
+	// VAE is the decode of the sampled latents into images.
+	VAE float64 `json:"vae_ms,omitempty"`
 }
 
 type key struct{}
@@ -76,21 +97,25 @@ func WithObserver(ctx context.Context, f func(Sample)) context.Context {
 }
 
 type Trace struct {
-	prefill                                               time.Time
-	id                                                    string
-	entry, decoded                                        time.Time
-	start, queued, admitted, decode, first, last, visible time.Time
-	loadWait                                              time.Duration
-	route                                                 string
-	fresh                                                 int
-	sample                                                Sample
-	tick                                                  func()
-	remote                                                *Sample
-	sent                                                  time.Time
-	replica, priority                                     int
-	restored, identity                                    bool
-	finish, promptHash                                    string
-	promptBytes                                           int
+	prefill                                                 time.Time
+	id                                                      string
+	entry, decoded                                          time.Time
+	start, queued, admitted, decode, first, last, visible   time.Time
+	loadWait                                                time.Duration
+	route                                                   string
+	fresh                                                   int
+	sample                                                  Sample
+	tick                                                    func()
+	remote                                                  *Sample
+	sent                                                    time.Time
+	replica, priority                                       int
+	restored, identity                                      bool
+	finish, promptHash                                      string
+	promptBytes                                             int
+	image                                                   bool
+	imageWidth, imageHeight, imageSteps, imageCount, images int
+	imageCFG                                                float64
+	imageContext, imageSampling, imageVAE                   time.Duration
 }
 
 type traceKey struct{}
@@ -210,6 +235,57 @@ func (t *Trace) IdentitySeen() {
 	}
 }
 
+// Image marks the trace as a diffusion request and records the normalised
+// width, height, sampling steps, image count and guidance scale. It takes
+// numbers only; prompt text never reaches the trace. A zero argument keeps
+// the value already recorded, so the model defaults filled at the Manager
+// entry survive a request rejected before normalisation.
+func (t *Trace) Image(width, height, steps, count int, cfg float64) {
+	if t == nil {
+		return
+	}
+	t.image = true
+	if width > 0 {
+		t.imageWidth = width
+	}
+	if height > 0 {
+		t.imageHeight = height
+	}
+	if steps > 0 {
+		t.imageSteps = steps
+	}
+	if count > 0 {
+		t.imageCount = count
+	}
+	if cfg > 0 {
+		t.imageCFG = cfg
+	}
+}
+
+// ImageStages records the per-stage wall times of an image request. Sampling
+// is the aggregate of every step, so one request stays one record.
+func (t *Trace) ImageStages(context, sampling, vae time.Duration) {
+	if t == nil {
+		return
+	}
+	if context > 0 {
+		t.imageContext = context
+	}
+	if sampling > 0 {
+		t.imageSampling = sampling
+	}
+	if vae > 0 {
+		t.imageVAE = vae
+	}
+}
+
+// ImageOutput records how many images the request produced.
+func (t *Trace) ImageOutput(n int) {
+	if t != nil {
+		t.images = n
+	}
+}
+
 // Step marks backend progress that produces no token, such as a prefill chunk.
 func (t *Trace) Step() {
 	if t != nil && t.tick != nil {
@@ -284,7 +360,15 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 	s := t.sample
 	s.Outcome = outcome
 	s.Cached, s.Written = cached, written
-	s.Total = ms(now.Sub(t.start))
+	// A pending trace that never reached generation is finished from its
+	// entry time, so a rejected or cancelled request still gets a total.
+	start := t.start
+	if start.IsZero() {
+		start = t.entry
+	}
+	if !start.IsZero() {
+		s.Total = ms(now.Sub(start))
+	}
 	if !t.queued.IsZero() {
 		end := t.admitted
 		if end.IsZero() {
@@ -347,7 +431,29 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 	s.PromptBytes = t.promptBytes
 	s.PromptHash = t.promptHash
 	s.Identity = t.identity
+	if t.image {
+		s.Image = true
+		s.Width, s.Height = t.imageWidth, t.imageHeight
+		s.Steps, s.CFG, s.Count = t.imageSteps, t.imageCFG, t.imageCount
+		s.Images = t.images
+		s.Context = ms(t.imageContext)
+		s.Sampling = ms(t.imageSampling)
+		s.VAE = ms(t.imageVAE)
+	}
 	return s
+}
+
+// Emit publishes a finished sample to the process-wide debug ring and the
+// context observer. A nil or disabled ring is a nil load. Recorder.Record
+// uses it for text, embedding and batch requests; the image path calls it
+// directly because its counters live on the replica instead.
+func Emit(ctx context.Context, s Sample) {
+	if ring := CurrentRing(); ring != nil {
+		ring.Add(s)
+	}
+	if f, _ := ctx.Value(key{}).(func(Sample)); f != nil {
+		f(s)
+	}
 }
 
 // Metrics is cumulative for one loaded endpoint. Token totals cover successful
@@ -429,12 +535,7 @@ func (r *Recorder) Record(ctx context.Context, s Sample) {
 	}
 	// The debug ring is process-wide and optional; the counters above are
 	// always kept. A disabled ring is a nil load.
-	if ring := CurrentRing(); ring != nil {
-		ring.Add(s)
-	}
-	if f, _ := ctx.Value(key{}).(func(Sample)); f != nil {
-		f(s)
-	}
+	Emit(ctx, s)
 }
 
 func (r *Recorder) record(s Sample) {

@@ -417,6 +417,11 @@ type ImageStats struct {
 	Images      uint64            `json:"images"`
 	Steps       uint64            `json:"steps"`
 	Megapixels  float64           `json:"megapixels"`
+	QueueWait   observe.Histogram `json:"queue_wait_seconds"`
+	LoadWait    observe.Histogram `json:"load_wait_seconds"`
+	Context     observe.Histogram `json:"context_seconds"`
+	Sampling    observe.Histogram `json:"sampling_seconds"`
+	VAE         observe.Histogram `json:"vae_seconds"`
 	StepSeconds observe.Histogram `json:"step_seconds"`
 	Duration    observe.Histogram `json:"duration_seconds"`
 }
@@ -428,21 +433,28 @@ type imageStatsState struct {
 
 func newImageStatsState() *imageStatsState {
 	return &imageStatsState{s: ImageStats{
+		QueueWait:   observe.NewHistogram(imageQueueBuckets...),
+		LoadWait:    observe.NewHistogram(imageDurationBuckets...),
+		Context:     observe.NewHistogram(imageStageBuckets...),
+		Sampling:    observe.NewHistogram(imageStageBuckets...),
+		VAE:         observe.NewHistogram(imageStageBuckets...),
 		StepSeconds: observe.NewHistogram(imageStepBuckets...),
 		Duration:    observe.NewHistogram(imageDurationBuckets...),
 	}}
 }
 
-func (s *imageStatsState) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
+// record adds one finished image request. The sample is also published to the
+// debug ring and the context observer by the caller.
+func (s *imageStatsState) record(x observe.Sample, stepSeconds []float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.s.Requests++
-	switch outcome {
+	switch x.Outcome {
 	case "ok":
 		s.s.OK++
-		s.s.Images += uint64(images)
-		s.s.Steps += uint64(steps)
-		s.s.Megapixels += megapixels
+		s.s.Images += uint64(x.Images)
+		s.s.Steps += uint64(x.Steps * x.Images)
+		s.s.Megapixels += float64(x.Width*x.Height*x.Images) / 1_000_000
 	case "busy":
 		s.s.Busy++
 	case "canceled":
@@ -450,16 +462,34 @@ func (s *imageStatsState) record(outcome string, images, steps int, megapixels f
 	default:
 		s.s.Failed++
 	}
+	s.s.QueueWait.Observe(x.Queue / 1000)
+	s.s.LoadWait.Observe(x.Load / 1000)
+	// A request rejected before generation or interrupted early has no later
+	// stage; only the stages it reached are observed.
+	if x.Context > 0 {
+		s.s.Context.Observe(x.Context / 1000)
+	}
+	if x.Sampling > 0 {
+		s.s.Sampling.Observe(x.Sampling / 1000)
+	}
+	if x.VAE > 0 {
+		s.s.VAE.Observe(x.VAE / 1000)
+	}
 	for _, v := range stepSeconds {
 		s.s.StepSeconds.Observe(v)
 	}
-	s.s.Duration.Observe(duration.Seconds())
+	s.s.Duration.Observe(x.Total / 1000)
 }
 
 func (s *imageStatsState) snapshot() ImageStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.s
+	out.QueueWait = s.s.QueueWait.Clone()
+	out.LoadWait = s.s.LoadWait.Clone()
+	out.Context = s.s.Context.Clone()
+	out.Sampling = s.s.Sampling.Clone()
+	out.VAE = s.s.VAE.Clone()
 	out.StepSeconds = s.s.StepSeconds.Clone()
 	out.Duration = s.s.Duration.Clone()
 	return out
@@ -513,6 +543,8 @@ func (e *imageProbeError) Unwrap() error { return e.err }
 var (
 	imageStepBuckets     = []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120}
 	imageDurationBuckets = []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
+	imageQueueBuckets    = []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60}
+	imageStageBuckets    = []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600}
 )
 
 // imageWarmupTimeout bounds the one-step warm-up of a preloaded model. A large
@@ -763,17 +795,23 @@ func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
 	return req, nil
 }
 
-func (b *imageBackend) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
-	b.stats.record(outcome, images, steps, megapixels, stepSeconds, duration)
+func (b *imageBackend) record(sample observe.Sample, stepSeconds []float64) {
+	b.stats.record(sample, stepSeconds)
 }
 
-// admissionOutcome mirrors endpoint.run's outcome classification so a queued
-// client cancellation is not counted as a busy rejection.
-func admissionOutcome(err error, ctx context.Context) string {
+// imageOutcome classifies a finished image request for the sample and the
+// counters. A worker failure is a request error even when it wraps ErrBusy,
+// and a client cancellation is never counted as a busy rejection.
+func imageOutcome(err error, ctx context.Context) string {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		ctx.Err() != nil, errors.Is(err, sdcpp.ErrCancelled):
 		return "canceled"
-	case errors.Is(err, scheduler.ErrBusy):
+	case errors.Is(err, ErrWorker):
+		return "error"
+	case errors.Is(err, scheduler.ErrBusy), errors.Is(err, ErrBusy), errors.Is(err, sdcpp.ErrBusy):
 		return "busy"
 	default:
 		return "error"
@@ -828,44 +866,82 @@ func encodeImages(res sdcpp.Result) (ImageResult, error) {
 	return out, nil
 }
 
+// vaeStage reports a native progress stage that decodes latents into pixels.
+// Library versions differ, so both names are accepted.
+func vaeStage(stage string) bool { return stage == "vae_decode" || stage == "decoding" }
+
 // runImage is the image admission point. It validates before reserving a slot
-// and records every outcome. Cancellation stops the native decode and the
-// slot is returned only after the native call returns.
-func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult, error) {
+// and records one sample for every outcome, including validation, queue
+// rejection, cancellation and generation failure. Cancellation stops the
+// native decode and the slot is returned only after the native call returns.
+func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result ImageResult, err error) {
 	if e.image == nil {
 		return ImageResult{}, fmt.Errorf("%w: model does not generate images", ErrUnsupported)
 	}
 	b := e.image
-	req, err := b.normalize(req)
-	if err != nil {
+	ctx, trace := observe.Start(ctx)
+	trace.Priority(req.Priority)
+	// Record the raw parameters first so a request rejected before
+	// normalisation still names its size, steps and guidance scale.
+	trace.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+
+	var stepSeconds []float64
+	var contextBuild, sampling, vae time.Duration
+	var firstSampling, lastSampling, vaeStart time.Time
+
+	defer func() {
+		// Stages reached before a failure are kept: a cancelled sampling run
+		// still reports its context and sampling time.
+		trace.ImageStages(contextBuild, sampling, vae)
+		sample := trace.Finish(imageOutcome(err, ctx), 0, 0)
+		sample.Model, sample.Backend = e.spec.ID, e.backend
+		b.record(sample, stepSeconds)
+		observe.Emit(ctx, sample)
+	}()
+
+	if req, err = b.normalize(req); err != nil {
 		return ImageResult{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	trace.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+	if err = ctx.Err(); err != nil {
 		return ImageResult{}, err
 	}
 	start := time.Now()
 	ctx = scheduler.WithPriority(ctx, req.Priority)
-	if err := e.admission.Acquire(ctx); err != nil {
-		b.record(admissionOutcome(err, ctx), 0, 0, 0, nil, time.Since(start))
+	trace.Queue()
+	if err = e.admission.Acquire(ctx); err != nil {
 		return ImageResult{}, err
 	}
 	defer e.admission.Release()
+	trace.Admit()
 	admitted := time.Now()
 
-	var stepSeconds []float64
+	genStart := time.Now()
 	onProgress := func(p ImageProgress) {
-		if p.Stage == "sampling" && p.StepSeconds > 0 {
-			stepSeconds = append(stepSeconds, p.StepSeconds)
+		now := time.Now()
+		switch {
+		case p.Stage == "sampling":
+			if firstSampling.IsZero() {
+				firstSampling = now
+				contextBuild = now.Sub(genStart)
+			}
+			lastSampling = now
+			if p.StepSeconds > 0 {
+				sampling += time.Duration(p.StepSeconds * float64(time.Second))
+				stepSeconds = append(stepSeconds, p.StepSeconds)
+			}
+		case !lastSampling.IsZero() && vaeStart.IsZero() && vaeStage(p.Stage):
+			vaeStart = now
 		}
 		if req.OnProgress != nil {
 			req.OnProgress(p)
 		}
 	}
-	var out ImageResult
+
 	var genErr error
 	if b.remoteGenerate != nil {
 		// The worker already encodes the images as PNG.
-		out, genErr = b.remoteGenerate(ctx, req, onProgress)
+		result, genErr = b.remoteGenerate(ctx, req, onProgress)
 	} else {
 		var res sdcpp.Result
 		res, genErr = b.generate(ctx, sdcpp.Request{
@@ -880,52 +956,54 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 			})
 		})
 		if genErr == nil {
-			out, genErr = encodeImages(res)
+			result, genErr = encodeImages(res)
 		}
 	}
 	duration := time.Since(start)
 	if genErr != nil {
-		outcome := "error"
-		switch {
-		case ctx.Err() != nil, errors.Is(genErr, sdcpp.ErrCancelled):
-			outcome = "canceled"
-		case errors.Is(genErr, ErrWorker):
-			outcome = "error" // the request failed, it was not turned away
-		case errors.Is(genErr, sdcpp.ErrBusy):
-			outcome = "busy"
-		}
-		b.record(outcome, 0, 0, 0, stepSeconds, duration)
+		// The deferred record classifies the outcome from err.
 		if ctx.Err() != nil {
-			return ImageResult{}, errors.Join(genErr, ctx.Err())
+			err = errors.Join(genErr, ctx.Err())
+			return ImageResult{}, err
 		}
-		if errors.Is(genErr, ErrWorker) || errors.Is(genErr, ErrClosed) {
-			return ImageResult{}, genErr
-		}
-		if errors.Is(genErr, ErrPolicy) || errors.Is(genErr, ErrUnsupported) {
-			return ImageResult{}, genErr
-		}
-		if errors.Is(genErr, sdcpp.ErrBusy) {
-			return ImageResult{}, fmt.Errorf("%w: %v", ErrBusy, genErr)
-		}
-		// A rejected option is a request error; a load or generation failure
-		// is a backend failure, which HTTP reports as 500.
-		var se *sdcpp.Error
-		if errors.As(genErr, &se) {
-			switch se.Status {
-			case sdcpp.StatusInvalidArgument, sdcpp.StatusUnknownKey, sdcpp.StatusTypeMismatch,
-				sdcpp.StatusOutOfRange, sdcpp.StatusUnsupported:
-				return ImageResult{}, genErr
+		switch {
+		case errors.Is(genErr, ErrWorker) || errors.Is(genErr, ErrClosed):
+		case errors.Is(genErr, ErrPolicy) || errors.Is(genErr, ErrUnsupported):
+		case errors.Is(genErr, sdcpp.ErrBusy):
+			genErr = fmt.Errorf("%w: %v", ErrBusy, genErr)
+		default:
+			// A rejected option is a request error; a load or generation
+			// failure is a backend failure, which HTTP reports as 500.
+			var se *sdcpp.Error
+			if !errors.As(genErr, &se) || (se.Status != sdcpp.StatusInvalidArgument &&
+				se.Status != sdcpp.StatusUnknownKey && se.Status != sdcpp.StatusTypeMismatch &&
+				se.Status != sdcpp.StatusOutOfRange && se.Status != sdcpp.StatusUnsupported) {
+				genErr = fmt.Errorf("%w: %v", contracts.ErrBackend, genErr)
 			}
 		}
-		return ImageResult{}, fmt.Errorf("%w: %v", contracts.ErrBackend, genErr)
+		err = genErr
+		return ImageResult{}, err
 	}
-	if len(out.Images) == 0 {
-		b.record("error", 0, 0, 0, stepSeconds, duration)
-		return ImageResult{}, fmt.Errorf("%w: sd.cpp returned no images", contracts.ErrBackend)
+	if len(result.Images) == 0 {
+		err = fmt.Errorf("%w: sd.cpp returned no images", contracts.ErrBackend)
+		return ImageResult{}, err
 	}
-	out.Usage = ImageUsage{
-		Images: len(out.Images), Steps: req.Steps * len(out.Images),
-		Megapixels: float64(req.Width*req.Height*len(out.Images)) / 1_000_000,
+	// The stages are only complete once the request succeeded; a cancelled
+	// sampling run still records the context and sampling time it reached.
+	if !lastSampling.IsZero() {
+		begin := lastSampling
+		// A multi-image batch samples again after a pass's VAE decode, so the
+		// decode window starts at the later of the first decode event and the
+		// final sampling step.
+		if !vaeStart.IsZero() && vaeStart.After(lastSampling) {
+			begin = vaeStart
+		}
+		vae = time.Since(begin)
+	}
+	trace.ImageOutput(len(result.Images))
+	result.Usage = ImageUsage{
+		Images: len(result.Images), Steps: req.Steps * len(result.Images),
+		Megapixels: float64(req.Width*req.Height*len(result.Images)) / 1_000_000,
 		QueueWait:  admitted.Sub(start), Duration: duration,
 	}
 	// Weights are memory-mapped, so RSS only grows as their pages are
@@ -940,8 +1018,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 		}
 		b.mu.Unlock()
 	}
-	b.record("ok", out.Usage.Images, out.Usage.Steps, out.Usage.Megapixels, stepSeconds, duration)
-	return out, nil
+	return result, nil
 }
 
 // GenerateImage runs one image request on this single-model runtime.
@@ -971,6 +1048,48 @@ func OpenImage(cfg ImageModel, opts CPUOptions) (*Runtime, error) {
 	return &Runtime{id: spec.ID, ep: ep, iso: opts.Isolation}, nil
 }
 
+// beginImageTrace starts the request trace before routing, so the replica
+// choice, cold-load wait and any pre-admission rejection share one record.
+// Model defaults fill the request numbers, because a rejection before the
+// endpoint still has to name the effective size and step count.
+func beginImageTrace(ctx context.Context, req ImageRequest, d ImageDefaults) context.Context {
+	ctx, t := observe.Begin(ctx, "")
+	if t == nil {
+		return ctx
+	}
+	if req.Width == 0 {
+		req.Width = d.Width
+	}
+	if req.Height == 0 {
+		req.Height = d.Height
+	}
+	if req.Steps == 0 {
+		req.Steps = d.Steps
+	}
+	if req.CFG == 0 {
+		req.CFG = d.CFG
+	}
+	if req.Count == 0 {
+		req.Count = 1
+	}
+	t.Priority(req.Priority)
+	t.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+	return ctx
+}
+
+// emitImageFailure finishes a pending image trace that never reached an
+// endpoint. Rejections while routing, cancelled cold loads and exhausted
+// retries still produce one ring record.
+func emitImageFailure(ctx context.Context, id string, err error) {
+	t := observe.Pending(ctx)
+	if t == nil {
+		return
+	}
+	sample := t.Finish(imageOutcome(err, ctx), 0, 0)
+	sample.Model, sample.Backend = id, "sdcpp"
+	observe.Emit(ctx, sample)
+}
+
 // GenerateImage routes to an image model replica. A text model returns
 // ErrUnsupported, just as Chat on an image model does.
 func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest) (ImageResult, error) {
@@ -979,13 +1098,25 @@ func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest
 		svc := m.models[id]
 		m.mu.Unlock()
 		if svc == nil {
-			return ImageResult{}, fmt.Errorf("unknown model %q", id)
+			ctx = beginImageTrace(ctx, req, ImageDefaults{})
+			err := fmt.Errorf("unknown model %q", id)
+			emitImageFailure(ctx, id, err)
+			return ImageResult{}, err
 		}
 		if svc.image == nil {
-			return ImageResult{}, fmt.Errorf("%w: model %q does not generate images", ErrUnsupported, id)
+			ctx = beginImageTrace(ctx, req, ImageDefaults{})
+			err := fmt.Errorf("%w: model %q does not generate images", ErrUnsupported, id)
+			emitImageFailure(ctx, id, err)
+			return ImageResult{}, err
 		}
+		ctx = beginImageTrace(ctx, req, svc.image.Defaults)
 		res, err := m.serveImage(ctx, svc, req)
 		if !errors.Is(err, errRetired) || attempt == 3 {
+			if errors.Is(err, errRetired) {
+				// serveImage leaves a retryable rejection unrecorded; the
+				// final attempt still has to appear in the ring.
+				emitImageFailure(ctx, svc.config.ID, err)
+			}
 			return res, err
 		}
 	}
@@ -994,6 +1125,11 @@ func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest
 func (m *Manager) serveImage(ctx context.Context, svc *service, req ImageRequest) (ImageResult, error) {
 	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
 	if err != nil {
+		// A retired service is retried by GenerateImage with the same trace,
+		// so only the final rejection is published.
+		if !errors.Is(err, errRetired) {
+			emitImageFailure(ctx, svc.config.ID, err)
+		}
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && ctx.Err() == nil {
 			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
 		}

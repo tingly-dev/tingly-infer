@@ -207,10 +207,15 @@ type ImageModel struct {
 - `tingly_infer_image_images_total`
 - `tingly_infer_image_steps_total`
 - `tingly_infer_image_megapixels_total`
-- `tingly_infer_image_step_seconds`（直方图）
+- `tingly_infer_image_queue_wait_seconds`（直方图）
+- `tingly_infer_image_load_wait_seconds`（直方图）
+- `tingly_infer_image_context_seconds`（直方图）
+- `tingly_infer_image_sampling_seconds`（直方图，按请求聚合）
+- `tingly_infer_image_vae_seconds`（直方图）
+- `tingly_infer_image_step_seconds`（直方图，逐步分布）
 - `tingly_infer_image_duration_seconds`（直方图，含编码与 VAE）
 
-生命周期、准入、隔离和放置指标不变。提示词与种子不进入标签。
+生命周期、准入、隔离和放置指标不变。提示词与种子不进入标签。请求级阶段与 ring 记录见[请求追踪](observability.md#请求追踪与-debugrequests)。
 
 ### 原生 Go API
 
@@ -339,7 +344,7 @@ TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_
 
 **指标与端点**
 
-新增 `tingly_infer_image_requests_total{outcome}`、`image_images_total`、`image_steps_total`、`image_megapixels_total`、`image_step_seconds`、`image_duration_seconds`，以及 `image_estimated_bytes`、`image_measured_bytes`。标签仍只有 `model`/`replica`，提示词与种子不入标签。
+新增 `tingly_infer_image_requests_total{outcome}`、`image_images_total`、`image_steps_total`、`image_megapixels_total`、`image_queue_wait_seconds`、`image_load_wait_seconds`、`image_context_seconds`、`image_sampling_seconds`、`image_vae_seconds`、`image_step_seconds`、`image_duration_seconds`，以及 `image_estimated_bytes`、`image_measured_bytes`。标签仍只有 `model`/`replica`，提示词与种子不入标签。
 
 - `Runtime.GenerateImage(ctx, ImageRequest) (ImageResult, error)`：提示词、反向提示词、尺寸、步数、CFG、flow shift、种子、采样器、调度器、张数与逐步进度回调。
 - `Manager.GenerateImage(ctx, id, req)` 走同一批准入和租约；文本模型返回 `ErrUnsupported`，反之 `Chat` 也不会运行生图模型。
