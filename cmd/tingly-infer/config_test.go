@@ -177,3 +177,57 @@ spec:
 		t.Error("hang timeout accepted without workers")
 	}
 }
+
+func TestImageModelConfig(t *testing.T) {
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd-turbo
+      lifecycle: {keepAlive: 1m}
+      image:
+        diffusion: ./sd.gguf
+        vae: ./vae.safetensors
+        library: ./sdlib
+        threads: 4
+        defaults: {steps: 1, width: 256, height: 256, cfg: 1, maxCount: 2}
+        extra: {model_args: "qwen_image_zero_cond_t=true"}
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readConfig(path, configFlags())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries[0].Image == nil || entries[0].Path != "" {
+		t.Fatalf("entry %+v", entries[0])
+	}
+	configs, err := resolveModels(path, entries, infer.CPUOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := configs[0].Image
+	if img == nil || img.Diffusion != filepath.Join(dir, "sd.gguf") || img.VAE != filepath.Join(dir, "vae.safetensors") ||
+		img.Library != filepath.Join(dir, "sdlib") || img.Threads != 4 {
+		t.Fatalf("image config %+v", img)
+	}
+	if img.Defaults.Steps != 1 || img.Defaults.Width != 256 || img.Defaults.CFG != 1 || img.Defaults.MaxCount != 2 ||
+		img.Extra["model_args"] != "qwen_image_zero_cond_t=true" {
+		t.Fatalf("defaults %+v", img.Defaults)
+	}
+	if configs[0].KeepAlive != time.Minute {
+		t.Fatalf("keep alive %v", configs[0].KeepAlive)
+	}
+	// Setting both a text path and an image block is rejected.
+	bad := strings.Replace(body, "id: sd-turbo", "id: sd-turbo\n      path: sd.gguf", 1)
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("path and image accepted together")
+	}
+}

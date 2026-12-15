@@ -112,6 +112,17 @@ type (
 	HostBudget    = memory.HostBudget
 	Model         = runtime.Model
 	Qwen          = runtime.Qwen
+
+	ImageModel     = runtime.ImageModel
+	ImageDefaults  = runtime.ImageDefaults
+	ImageSpec      = runtime.ImageSpec
+	ImageFile      = runtime.ImageFile
+	ImageRequest   = runtime.ImageRequest
+	ImageProgress  = runtime.ImageProgress
+	ImageResult    = runtime.ImageResult
+	ImageUsage     = runtime.ImageUsage
+	GeneratedImage = runtime.GeneratedImage
+	ImageStatus    = runtime.ImageStatus
 )
 
 // Content block types and stream event kinds follow Anthropic Messages.
@@ -212,6 +223,19 @@ func Inspect(path string) (ModelInfo, error) {
 // OpenPinned accepts only checkpoints whose SHA-256 is in the built-in catalog.
 func OpenPinned(path string, opts CPUOptions) (*Runtime, error) {
 	return runtime.OpenPinned(path, opts)
+}
+
+// OpenImage loads one trusted multi-file diffusion model for native
+// Runtime.GenerateImage calls. Use NewManager with ModelConfig.Image and
+// PinnedOnly for strict digest admission.
+func OpenImage(cfg ImageModel, opts CPUOptions) (*Runtime, error) {
+	return runtime.OpenImage(cfg, opts)
+}
+
+// ResolveImageModel hashes every component and derives the composite identity
+// without loading the native library.
+func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
+	return runtime.ResolveImageModel(cfg)
 }
 
 // OpenPinnedDirectory applies the built-in digest check on every reload.

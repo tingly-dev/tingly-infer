@@ -45,11 +45,12 @@ func (p placement) apply(o *infer.CPUOptions) {
 }
 
 type registration struct {
-	ID         string `json:"id"`
-	Path       string `json:"path"`
-	Preload    bool   `json:"preload"`
-	Persistent bool   `json:"persistent"`
-	KeepAlive  string `json:"keep_alive"`
+	ID         string            `json:"id"`
+	Path       string            `json:"path"`
+	Image      *infer.ImageModel `json:"image,omitempty"`
+	Preload    bool              `json:"preload"`
+	Persistent bool              `json:"persistent"`
+	KeepAlive  string            `json:"keep_alive"`
 	placement
 	// Isolation overrides the process-wide mode: "worker" or "in-process".
 	Isolation *string `json:"isolation"`
@@ -79,10 +80,44 @@ func readModels(path string, base infer.CPUOptions, pinned bool) ([]infer.ModelC
 	return resolveModels(path, entries, base, pinned)
 }
 
+func parseKeepAlive(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, errors.New("invalid duration")
+	}
+	return d, nil
+}
+
 func resolveModels(path string, entries []registration, base infer.CPUOptions, pinned bool) ([]infer.ModelConfig, error) {
 	var err error
 	var configs []infer.ModelConfig
 	for _, r := range entries {
+		if r.Image != nil {
+			if r.Path != "" {
+				return nil, fmt.Errorf("model %q must set either path or image, not both", r.ID)
+			}
+			for _, p := range []*string{&r.Image.Diffusion, &r.Image.TextEncoder, &r.Image.Vision, &r.Image.VAE, &r.Image.Library} {
+				if *p != "" && !filepath.IsAbs(*p) {
+					*p = filepath.Join(filepath.Dir(path), *p)
+				}
+			}
+			cfg := infer.ModelConfig{Image: r.Image, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
+			cfg.KeepAlive, err = parseKeepAlive(r.KeepAlive)
+			if err != nil {
+				return nil, fmt.Errorf("invalid keep_alive for %q", r.ID)
+			}
+			if len(r.Replicas) > infer.MaxReplicas {
+				return nil, fmt.Errorf("at most %d replicas for %q", infer.MaxReplicas, r.ID)
+			}
+			for range r.Replicas {
+				cfg.Replicas = append(cfg.Replicas, infer.Replica{})
+			}
+			configs = append(configs, cfg)
+			continue
+		}
 		if r.Path == "" {
 			return nil, errors.New("model path required")
 		}

@@ -39,10 +39,18 @@ type Histogram struct {
 }
 
 func newHistogram(bounds ...float64) Histogram {
+	return NewHistogram(bounds...)
+}
+
+// NewHistogram creates a histogram with ascending bounds and a +Inf bucket.
+func NewHistogram(bounds ...float64) Histogram {
 	return Histogram{Bounds: bounds, Counts: make([]uint64, len(bounds)+1)}
 }
 
-func (h *Histogram) observe(v float64) {
+func (h *Histogram) observe(v float64) { h.Observe(v) }
+
+// Observe records one observation. NaN values are ignored.
+func (h *Histogram) Observe(v float64) {
 	if math.IsNaN(v) {
 		return
 	}
@@ -56,6 +64,9 @@ func (h Histogram) clone() Histogram {
 	h.Counts = slices.Clone(h.Counts)
 	return h
 }
+
+// Clone returns a copy that shares no bucket storage with h.
+func (h Histogram) Clone() Histogram { return h.clone() }
 
 // Label is one name/value pair. Callers must only pass bounded values such as
 // model IDs, replica indexes, device names or fixed enumerations.

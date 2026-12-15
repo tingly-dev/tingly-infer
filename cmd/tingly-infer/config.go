@@ -67,8 +67,10 @@ type configFile struct {
 }
 
 type modelEntry struct {
-	ID        string `yaml:"id"`
-	Path      string `yaml:"path"`
+	ID   string `yaml:"id"`
+	Path string `yaml:"path"`
+	// Image selects a multi-file diffusion model instead of a text path.
+	Image     *imageEntry `yaml:"image"`
 	Lifecycle struct {
 		KeepAlive  time.Duration `yaml:"keepAlive"`
 		Preload    bool          `yaml:"preload"`
@@ -84,6 +86,71 @@ type modelEntry struct {
 		Count      *int             `yaml:"count"`
 		Placements []placementEntry `yaml:"placements"`
 	} `yaml:"replicas"`
+}
+
+// imageEntry is the YAML shape of an image model. Components are relative to
+// the service file when not absolute. Defaults use pointers so an omitted
+// field keeps the built-in default instead of taking the zero value.
+type imageEntry struct {
+	Diffusion      string            `yaml:"diffusion"`
+	TextEncoder    string            `yaml:"textEncoder"`
+	Vision         string            `yaml:"vision"`
+	VAE            string            `yaml:"vae"`
+	Library        string            `yaml:"library"`
+	Backend        string            `yaml:"backend"`
+	ParamsBackend  string            `yaml:"paramsBackend"`
+	MaxVRAM        string            `yaml:"maxVRAM"`
+	Threads        *int              `yaml:"threads"`
+	FlashAttention *bool             `yaml:"flashAttention"`
+	Extra          map[string]string `yaml:"extra"`
+	Defaults       struct {
+		Steps              *int     `yaml:"steps"`
+		Width              *int     `yaml:"width"`
+		Height             *int     `yaml:"height"`
+		CFG                *float64 `yaml:"cfg"`
+		FlowShift          *float64 `yaml:"flowShift"`
+		Sampler            string   `yaml:"sampler"`
+		Scheduler          string   `yaml:"scheduler"`
+		MaxCount           *int     `yaml:"maxCount"`
+		MaxWidth           *int     `yaml:"maxWidth"`
+		MaxHeight          *int     `yaml:"maxHeight"`
+		WorkingSetMiBPerMP *int     `yaml:"workingSetMiBPerMegapixel"`
+	} `yaml:"defaults"`
+}
+
+func (e imageEntry) model() *infer.ImageModel {
+	m := &infer.ImageModel{
+		Diffusion: e.Diffusion, TextEncoder: e.TextEncoder, Vision: e.Vision, VAE: e.VAE,
+		Library: e.Library, Backend: e.Backend, ParamsBackend: e.ParamsBackend,
+		MaxVRAM: e.MaxVRAM, Extra: e.Extra,
+	}
+	if e.Threads != nil {
+		m.Threads = *e.Threads
+	}
+	if e.FlashAttention != nil {
+		m.FlashAttention = *e.FlashAttention
+	}
+	d := &m.Defaults
+	set := func(dst *int, v *int) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&d.Steps, e.Defaults.Steps)
+	set(&d.Width, e.Defaults.Width)
+	set(&d.Height, e.Defaults.Height)
+	set(&d.MaxCount, e.Defaults.MaxCount)
+	set(&d.MaxWidth, e.Defaults.MaxWidth)
+	set(&d.MaxHeight, e.Defaults.MaxHeight)
+	set(&d.WorkingSetMiBPerMP, e.Defaults.WorkingSetMiBPerMP)
+	if e.Defaults.CFG != nil {
+		d.CFG = *e.Defaults.CFG
+	}
+	if e.Defaults.FlowShift != nil {
+		d.FlowShift = *e.Defaults.FlowShift
+	}
+	d.Sampler, d.Scheduler = e.Defaults.Sampler, e.Defaults.Scheduler
+	return m
 }
 
 // placementEntry omits devices for automatic placement. splitMode selects
@@ -140,13 +207,22 @@ func (p placementEntry) override() (placement, error) {
 
 func (e modelEntry) registration() (registration, error) {
 	l, rep := e.Lifecycle, e.Replicas
-	if strings.TrimSpace(e.Path) == "" || strings.TrimSpace(e.ID) != e.ID {
-		return registration{}, errors.New("expected a path and a valid model ID")
+	if strings.TrimSpace(e.ID) != e.ID {
+		return registration{}, errors.New("expected a valid model ID")
+	}
+	if e.Path != "" && e.Image != nil {
+		return registration{}, errors.New("set either path or image, not both")
+	}
+	if e.Path == "" && e.Image == nil {
+		return registration{}, errors.New("expected a path or an image block")
 	}
 	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
 		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
 	}
 	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	if e.Image != nil {
+		r.Image = e.Image.model()
+	}
 	if e.Isolation != nil && *e.Isolation != "worker" && *e.Isolation != "inProcess" && *e.Isolation != "in-process" {
 		return r, fmt.Errorf("isolation must be inProcess or worker, got %q", *e.Isolation)
 	}
