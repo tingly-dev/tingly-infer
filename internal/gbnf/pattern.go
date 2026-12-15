@@ -283,6 +283,12 @@ func (p *patternParser) parseEscape() (charClass, error) {
 	if r >= '1' && r <= '9' {
 		return charClass{}, p.fail("backreferences are not supported")
 	}
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '0' {
+		// An unknown letter or digit escape is not the character it names:
+		// \n is a newline, not "n", and silently compiling the letter would
+		// weaken the grammar. Only punctuation escapes are literals.
+		return charClass{}, p.fail("unsupported escape \\%c", r)
+	}
 	if err := checkRawRune(r); err != nil {
 		return charClass{}, p.fail("%v", err)
 	}
@@ -388,6 +394,12 @@ func (p *patternParser) parseClassEscape() (charClass, error) {
 	if r >= '1' && r <= '9' {
 		return charClass{}, p.fail("backreferences are not supported")
 	}
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '0' {
+		// An unknown letter or digit escape is not the character it names:
+		// \n is a newline, not "n", and silently compiling the letter would
+		// weaken the grammar. Only punctuation escapes are literals.
+		return charClass{}, p.fail("unsupported escape \\%c", r)
+	}
 	if err := checkRawRune(r); err != nil {
 		return charClass{}, p.fail("%v", err)
 	}
@@ -412,7 +424,7 @@ func (c *compiler) renderPattern(node *reNode) (string, error) {
 			}
 			parts[i] = p
 		}
-		return c.rule(strings.Join(parts, " ")), nil
+		return c.ruleNamed("re", strings.Join(parts, " ")), nil
 	case reAlternation:
 		parts := make([]string, len(node.subs))
 		for i, sub := range node.subs {
@@ -422,7 +434,7 @@ func (c *compiler) renderPattern(node *reNode) (string, error) {
 			}
 			parts[i] = p
 		}
-		return c.rule(strings.Join(parts, " | ")), nil
+		return c.ruleNamed("re", strings.Join(parts, " | ")), nil
 	default: // reRepeat
 		base, err := c.renderPattern(node.subs[0])
 		if err != nil {
@@ -457,14 +469,20 @@ func (c *compiler) renderClass(class charClass) (string, error) {
 		if len(ranges) == 0 {
 			return "", fmt.Errorf(`"pattern" only matches characters a JSON string cannot hold unescaped`)
 		}
-		return renderClassBody(ranges), nil
+		return renderClassBody(false, ranges), nil
 	}
-	return renderClassBody(normalizeRanges(append(ranges, jsonForbidden...))), nil
+	// A negated class excludes the pattern's runes and the characters JSON
+	// cannot hold raw; it must stay negated, or the grammar would admit
+	// exactly the complement of what the pattern means.
+	return renderClassBody(true, normalizeRanges(append(ranges, jsonForbidden...))), nil
 }
 
-func renderClassBody(ranges []runeRange) string {
+func renderClassBody(negated bool, ranges []runeRange) string {
 	var b strings.Builder
 	b.WriteByte('[')
+	if negated {
+		b.WriteByte('^')
+	}
 	for _, r := range ranges {
 		writeClassRune(&b, r.lo)
 		if r.hi != r.lo {

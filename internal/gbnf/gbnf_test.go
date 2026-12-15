@@ -18,6 +18,22 @@ func grammar(t *testing.T, prefix, suffix, key string, array, multiple bool, too
 	return g
 }
 
+// localRules returns only the rules this compiler generated with one of the
+// prefixes, so an assertion cannot be satisfied by the shared JSON rules.
+func localRules(g string, prefixes ...string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(g, "\n") {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(line, prefix) {
+				b.WriteString(line)
+				b.WriteByte('\n')
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
 func TestToolCallsChatML(t *testing.T) {
 	g := grammar(t, "<tool_call>\n", "\n</tool_call>", "arguments", false, false,
 		Tool{Name: "get_weather", Parameters: json.RawMessage(weather)})
@@ -209,10 +225,9 @@ func TestInvalidCalls(t *testing.T) {
 func TestTypeArray(t *testing.T) {
 	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
 		`{"type":"object","properties":{"x":{"type":["string","null"]},"n":{"type":["integer","null"],"minimum":1,"maximum":3}},"required":["x","n"]}`)})
-	for _, want := range []string{`jsonstr`, `jsonnull`, `jsonint`} {
-		if !strings.Contains(g, want) {
-			t.Fatalf("grammar lacks %q:\n%s", want, g)
-		}
+	unions := localRules(g, "types")
+	if !strings.Contains(unions, "jsonstr | jsonnull") || strings.Count(unions, "jsonnull") < 2 {
+		t.Fatalf("type unions missing:\n%s", unions)
 	}
 }
 
@@ -255,10 +270,9 @@ func TestMixedEnumWithTypeArray(t *testing.T) {
 func TestAnyOfPrimitives(t *testing.T) {
 	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
 		`{"type":"object","properties":{"v":{"anyOf":[{"type":"string"},{"type":"integer","minimum":0,"maximum":7},{"type":"null"}]}},"required":["v"]}`)})
-	for _, want := range []string{`jsonstr`, `jsonint`, `jsonnull`} {
-		if !strings.Contains(g, want) {
-			t.Fatalf("grammar lacks %q:\n%s", want, g)
-		}
+	unions := localRules(g, "anyOfs")
+	if !strings.Contains(unions, "jsonstr |") || !strings.Contains(unions, "jsonnull") {
+		t.Fatalf("anyOf union missing primitives:\n%s", unions)
 	}
 }
 
@@ -358,5 +372,49 @@ func TestGeneratedSDKSchemas(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A negated class must stay negated: rendering its exclusions as a positive
+// class would compile the complement of the pattern.
+func TestNegatedClassStaysNegated(t *testing.T) {
+	for _, pattern := range []string{`^\S+$`, `^.$`, `^[^abc]+$`} {
+		g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+			`{"type":"object","properties":{"s":{"type":"string","pattern":` + strconv.Quote(pattern) + `}},"required":["s"]}`)})
+		local := localRules(g, "string", "re")
+		if !strings.Contains(local, `[^`) {
+			t.Fatalf("pattern %s rendered without a negated class:\n%s", pattern, local)
+		}
+	}
+}
+
+// Unsupported escapes are errors, not the literal letter they name.
+func TestPatternRejectsUnknownEscapes(t *testing.T) {
+	for _, pattern := range []string{`^a\nb$`, `^a\tb$`, `^\bword\b$`, `^\p{L}+$`, `^a\0b$`} {
+		_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(
+			`{"type":"object","properties":{"s":{"type":"string","pattern":` + strconv.Quote(pattern) + `}}}`)}})
+		if err == nil || !strings.Contains(err.Error(), "pattern") {
+			t.Fatalf("pattern %s: error %v does not name pattern", pattern, err)
+		}
+	}
+}
+
+// A number branch cannot carry integer bounds: compiling only the integer
+// branch would leave decimals unbounded.
+func TestNumberBranchBoundsRejected(t *testing.T) {
+	_, err := ToolCalls("", "", "parameters", false, false, []Tool{{Name: "t", Parameters: json.RawMessage(
+		`{"type":"object","properties":{"n":{"type":["number","integer"],"minimum":1}}}`)}})
+	if err == nil || !strings.Contains(err.Error(), "minimum") {
+		t.Fatalf("error %v does not name minimum", err)
+	}
+}
+
+// A tool may declare its arguments as an object inside a top-level type
+// array; the arguments value itself is still an object.
+func TestTopLevelTypeArray(t *testing.T) {
+	g := grammar(t, "", "", "parameters", false, false, Tool{Name: "t", Parameters: json.RawMessage(
+		`{"type":["object","null"],"properties":{"x":{"type":"string"}},"required":["x"]}`)})
+	if !strings.Contains(g, `"\"x\""`) {
+		t.Fatalf("type-array parameters not compiled:\n%s", g)
 	}
 }

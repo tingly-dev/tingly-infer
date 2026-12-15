@@ -155,7 +155,11 @@ func (c *compiler) fixed(lo, hi string) string {
 }
 
 func (c *compiler) rule(body string) string {
-	name := c.fresh("int")
+	return c.ruleNamed("int", body)
+}
+
+func (c *compiler) ruleNamed(prefix, body string) string {
+	name := c.fresh(prefix)
 	c.add(name, body)
 	return name
 }

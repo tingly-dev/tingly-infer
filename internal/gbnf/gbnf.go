@@ -106,8 +106,19 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		}
 		// planTools accepts a parameter document that omits "type"; a tool's
 		// arguments are an object by definition, so infer it when nothing
-		// says otherwise.
+		// says otherwise. A top-level type array only counts when it admits
+		// an object: the arguments value is never null.
 		if _, ok := schema["type"]; !ok && objectish(schema) {
+			schema["type"] = "object"
+		}
+		if types, isArray := schema["type"].([]any); isArray {
+			admitted := false
+			for _, typ := range types {
+				admitted = admitted || typ == "object"
+			}
+			if !admitted {
+				return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
+			}
 			schema["type"] = "object"
 		}
 		if typ, _ := schema["type"].(string); typ != "object" {
@@ -298,6 +309,19 @@ func (c *compiler) unionType(schema map[string]any, types []string, path string,
 		}
 		if !applicable[k] {
 			return "", fmt.Errorf("schema at %s uses unsupported schema keyword %q", path, k)
+		}
+	}
+	// Bounds on a number branch are a decimal range this compiler cannot
+	// express. The integer branch must not silently absorb them while the
+	// number branch stays unbounded.
+	for _, typ := range types {
+		if typ != "number" {
+			continue
+		}
+		for _, k := range []string{"minimum", "maximum"} {
+			if _, ok := schema[k]; ok {
+				return "", fmt.Errorf("schema at %s uses unsupported schema keyword %q on a number branch", path, k)
+			}
 		}
 	}
 	var refs []string
