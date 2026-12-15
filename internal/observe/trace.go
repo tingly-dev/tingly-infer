@@ -9,28 +9,64 @@ import (
 
 // Sample uses milliseconds. Optional times and rates are absent when no
 // corresponding token was produced or no interval can be measured.
+//
+// Sample is also the per-request record of the debug ring and the value the
+// context observer receives. It never carries prompt text, generated output,
+// identity values, session handles or credentials: only sizes, a short digest
+// prefix of the prompt and the routing, cache and admission decisions.
 type Sample struct {
-	Model       string  `json:"model"`
-	Backend     string  `json:"backend"`
-	Outcome     string  `json:"outcome"`
-	Total       float64 `json:"total_ms"`
-	Queue       float64 `json:"queue_ms"`
-	Prepare     float64 `json:"prepare_ms"`
-	Setup       float64 `json:"backend_setup_ms,omitempty"`
-	Prefill     float64 `json:"prefill_ms,omitempty"`
-	PrefillRate float64 `json:"prefill_tokens_per_second,omitempty"`
-	ToFirst     float64 `json:"backend_to_first_ms,omitempty"`
-	TTFT        float64 `json:"ttft_ms,omitempty"`
-	Visible     float64 `json:"first_text_ms,omitempty"`
-	Decode      float64 `json:"decode_ms,omitempty"`
-	DecodeRate  float64 `json:"decode_tokens_per_second,omitempty"`
-	Prompt      int     `json:"prompt_tokens"`
-	Cached      int     `json:"cached_tokens"`
-	Written     int     `json:"cache_write_tokens"`
-	Output      int     `json:"output_tokens"`
+	// RequestID is the correlation id, either a trusted caller's
+	// X-Request-Id or an opaque generated value.
+	RequestID string `json:"request_id,omitempty"`
+	// At is when the request entered the traced stage.
+	At          time.Time `json:"at"`
+	Model       string    `json:"model"`
+	Backend     string    `json:"backend"`
+	Outcome     string    `json:"outcome"`
+	Total       float64   `json:"total_ms"`
+	Queue       float64   `json:"queue_ms"`
+	Prepare     float64   `json:"prepare_ms"`
+	Setup       float64   `json:"backend_setup_ms,omitempty"`
+	Prefill     float64   `json:"prefill_ms,omitempty"`
+	PrefillRate float64   `json:"prefill_tokens_per_second,omitempty"`
+	ToFirst     float64   `json:"backend_to_first_ms,omitempty"`
+	TTFT        float64   `json:"ttft_ms,omitempty"`
+	Visible     float64   `json:"first_text_ms,omitempty"`
+	Decode      float64   `json:"decode_ms,omitempty"`
+	DecodeRate  float64   `json:"decode_tokens_per_second,omitempty"`
+	Prompt      int       `json:"prompt_tokens"`
+	Cached      int       `json:"cached_tokens"`
+	Written     int       `json:"cache_write_tokens"`
+	Output      int       `json:"output_tokens"`
 	// Embedding marks an embedding request. Prompt then counts encoded input
 	// tokens and Output stays zero.
 	Embedding bool `json:"embedding,omitempty"`
+	// Decision fields. They are bounded enumerations, counters and booleans,
+	// never request content or identity values.
+	//
+	// HTTP is the time spent decoding, validating and authenticating the HTTP
+	// request before inference; zero for native calls.
+	HTTP float64 `json:"http_ms,omitempty"`
+	// Load is the wall time the request waited for a cold model load.
+	Load float64 `json:"load_ms,omitempty"`
+	// Replica is the index of the replica that served the request; Route is
+	// why it was chosen (cache_hit, least_loaded or affinity).
+	Replica int    `json:"replica"`
+	Route   string `json:"route,omitempty"`
+	// Priority is the admitted admission priority.
+	Priority int `json:"priority,omitempty"`
+	// Restored marks a prefix served by restoring offloaded KV instead of
+	// decoding it again.
+	Restored bool `json:"prefix_restored,omitempty"`
+	// Finish is the OpenAI finish reason of a successful request.
+	Finish string `json:"finish_reason,omitempty"`
+	// PromptBytes and PromptHash describe the prompt size and a short digest
+	// prefix, so records can be correlated without recording the prompt.
+	PromptBytes int    `json:"prompt_bytes,omitempty"`
+	PromptHash  string `json:"prompt_hash,omitempty"`
+	// Identity reports that the request carried a trusted end-user identity.
+	// The identity values themselves are never recorded.
+	Identity bool `json:"identity,omitempty"`
 }
 
 type key struct{}
@@ -41,12 +77,20 @@ func WithObserver(ctx context.Context, f func(Sample)) context.Context {
 
 type Trace struct {
 	prefill                                               time.Time
-	fresh                                                 int
+	id                                                    string
+	entry, decoded                                        time.Time
 	start, queued, admitted, decode, first, last, visible time.Time
+	loadWait                                              time.Duration
+	route                                                 string
+	fresh                                                 int
 	sample                                                Sample
 	tick                                                  func()
 	remote                                                *Sample
 	sent                                                  time.Time
+	replica, priority                                     int
+	restored, identity                                    bool
+	finish, promptHash                                    string
+	promptBytes                                           int
 }
 
 type traceKey struct{}
@@ -59,10 +103,111 @@ func WithTick(ctx context.Context, f func()) context.Context {
 	return context.WithValue(ctx, tickKey{}, f)
 }
 
+// Start anchors the generation phases of a request. It adopts the trace
+// Begin created at the request entry, or creates one when the caller did not
+// trace the request earlier. Calling Start again in the same context shadows
+// the pending trace, so a fresh Start still begins a new request.
 func Start(ctx context.Context) (context.Context, *Trace) {
-	t := &Trace{start: time.Now()}
+	t := Pending(ctx)
+	if t == nil {
+		id := RequestID(ctx)
+		if id == "" {
+			id = NewRequestID()
+		}
+		t = &Trace{id: id}
+	}
+	t.start = time.Now()
+	if t.entry.IsZero() {
+		t.entry = t.start
+	}
+	// A batch or another group that chose one replica up front seeds each
+	// item's record with that decision and its load wait.
+	if seed, ok := seedFrom(ctx); ok {
+		t.replica, t.route = seed.replica, seed.route
+		if seed.load > t.loadWait {
+			t.loadWait = seed.load
+		}
+	}
+	ctx = context.WithValue(ctx, traceKey{}, t)
+	// Shadow the pending value so a later Start and Begin in this subtree do
+	// not adopt the same record.
+	ctx = context.WithValue(ctx, pendingKey{}, (*Trace)(nil))
 	t.tick, _ = ctx.Value(tickKey{}).(func())
-	return context.WithValue(ctx, traceKey{}, t), t
+	return ctx, t
+}
+
+// ID returns the request correlation id, or "" for a nil trace.
+func (t *Trace) ID() string {
+	if t == nil {
+		return ""
+	}
+	return t.id
+}
+
+// EntryTime returns when the request entered the traced stage.
+func (t *Trace) EntryTime() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.entry
+}
+
+// Decoded marks the end of HTTP decoding, validation and authentication.
+func (t *Trace) Decoded() {
+	if t != nil {
+		t.decoded = time.Now()
+	}
+}
+
+// LoadWait adds time the request spent waiting for a cold model load.
+func (t *Trace) LoadWait(d time.Duration) {
+	if t != nil && d > 0 {
+		t.loadWait += d
+	}
+}
+
+// Route records the replica that served the request and why it was chosen.
+func (t *Trace) Route(replica int, reason string) {
+	if t != nil {
+		t.replica, t.route = replica, reason
+	}
+}
+
+// Priority records the admitted priority.
+func (t *Trace) Priority(p int) {
+	if t != nil {
+		t.priority = p
+	}
+}
+
+// Restored marks a prefix served by restoring offloaded KV.
+func (t *Trace) Restored(restored bool) {
+	if t != nil && restored {
+		t.restored = true
+	}
+}
+
+// FinishReason records the OpenAI finish reason once generation returned.
+func (t *Trace) FinishReason(reason string) {
+	if t != nil {
+		t.finish = reason
+	}
+}
+
+// Prompt records the prompt size and a short digest prefix. The prompt text
+// itself never reaches the trace.
+func (t *Trace) Prompt(bytes int, hash string) {
+	if t != nil {
+		t.promptBytes, t.promptHash = bytes, hash
+	}
+}
+
+// IdentitySeen records that the request carried a trusted end-user identity
+// without storing any identity value.
+func (t *Trace) IdentitySeen() {
+	if t != nil {
+		t.identity = true
+	}
 }
 
 // Step marks backend progress that produces no token, such as a prefill chunk.
@@ -175,6 +320,33 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 			s.Visible = off + r.Visible
 		}
 	}
+	// Entry- and routing-level fields are measured on this side, so they are
+	// applied after the worker timings and never overwritten by them.
+	s.RequestID = t.id
+	s.At = t.entry
+	if s.At.IsZero() {
+		s.At = t.start
+	}
+	if !t.decoded.IsZero() && !t.entry.IsZero() {
+		s.HTTP = ms(t.decoded.Sub(t.entry))
+	}
+	s.Load = ms(t.loadWait)
+	s.Replica = t.replica
+	s.Route = t.route
+	s.Priority = t.priority
+	s.Restored = t.restored
+	s.Finish = t.finish
+	if r := t.remote; r != nil {
+		// The worker may know a restore the host cannot see, and its finish
+		// reason is authoritative when the host has none.
+		s.Restored = s.Restored || r.Restored
+		if s.Finish == "" {
+			s.Finish = r.Finish
+		}
+	}
+	s.PromptBytes = t.promptBytes
+	s.PromptHash = t.promptHash
+	s.Identity = t.identity
 	return s
 }
 
@@ -210,6 +382,8 @@ type Metrics struct {
 type Distributions struct {
 	QueueWait        Histogram // seconds
 	Duration         Histogram // seconds
+	HTTP             Histogram // seconds before inference
+	LoadWait         Histogram // seconds waiting for a cold load
 	TTFT             Histogram // seconds
 	DecodeRate       Histogram // tokens per second
 	PromptTokens     Histogram
@@ -226,13 +400,19 @@ var (
 func newDistributions() Distributions {
 	return Distributions{
 		QueueWait: newHistogram(latencyBuckets...), Duration: newHistogram(durationBucket...),
+		HTTP: newHistogram(latencyBuckets...), LoadWait: newHistogram(durationBucket...),
 		TTFT: newHistogram(latencyBuckets...), DecodeRate: newHistogram(rateBuckets...),
 		PromptTokens: newHistogram(tokenBuckets...), CompletionTokens: newHistogram(tokenBuckets...),
 	}
 }
 
 func (d Distributions) clone() Distributions {
-	return Distributions{d.QueueWait.clone(), d.Duration.clone(), d.TTFT.clone(), d.DecodeRate.clone(), d.PromptTokens.clone(), d.CompletionTokens.clone()}
+	return Distributions{
+		QueueWait: d.QueueWait.clone(), Duration: d.Duration.clone(),
+		HTTP: d.HTTP.clone(), LoadWait: d.LoadWait.clone(),
+		TTFT: d.TTFT.clone(), DecodeRate: d.DecodeRate.clone(),
+		PromptTokens: d.PromptTokens.clone(), CompletionTokens: d.CompletionTokens.clone(),
+	}
 }
 
 // Recorder accumulates samples. A nil Recorder only forwards samples to the
@@ -246,6 +426,11 @@ type Recorder struct {
 func (r *Recorder) Record(ctx context.Context, s Sample) {
 	if r != nil {
 		r.record(s)
+	}
+	// The debug ring is process-wide and optional; the counters above are
+	// always kept. A disabled ring is a nil load.
+	if ring := CurrentRing(); ring != nil {
+		ring.Add(s)
 	}
 	if f, _ := ctx.Value(key{}).(func(Sample)); f != nil {
 		f(s)
@@ -262,6 +447,8 @@ func (r *Recorder) record(s Sample) {
 	d := r.dist
 	d.QueueWait.observe(s.Queue / 1000)
 	d.Duration.observe(s.Total / 1000)
+	d.HTTP.observe(s.HTTP / 1000)
+	d.LoadWait.observe(s.Load / 1000)
 	if s.Outcome == "ok" {
 		d.PromptTokens.observe(float64(s.Prompt))
 		// Embedding requests produce no tokens; a zero here would dilute the

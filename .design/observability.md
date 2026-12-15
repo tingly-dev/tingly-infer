@@ -54,7 +54,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 副本路由（仅 Manager） | `route_decisions_total{reason}`（`cache_hit`、`least_loaded`、`affinity`）、`route_saved_tokens_total` | ManagedStatus.Route |
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
 | 嵌入 | `embedding_requests_total{outcome}`、`embedding_input_tokens_total`；排队、总耗时与输入 token 直方图复用下方请求直方图 | Metrics，见[嵌入请求](generation.md#嵌入请求) |
-| 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
+| 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_http_seconds`、`request_load_wait_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 
 所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举和 `device`（GGML 设备名）。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
 
@@ -68,6 +68,40 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 - 标签：标签只来自运营方配置或代码：模型 ID、副本序号、GGML 设备名、固定的 state 和 outcome 枚举。请求上下文中的身份、前缀 Scope 与会话键从不传入 metricSource。
 - 代价：只支持文本格式，不支持 OpenMetrics、exemplar 和进程或 Go 运行时指标，需要时由 TB 用自己的注册表补充。直方图分桶固定，不可配置。runtime 层计数器（准入、合批、前缀、卸载）在每次加载后重新从零开始，Prometheus 的 `rate()` 会按计数器重置处理。Manager 为每个副本保留一个跨加载的 Recorder，所以请求计数和直方图在空闲卸载后仍然连续。输出先写入内存，生成失败时返回 500，不会给出被截断的 200 响应。Manager 与 `/healthz` 一样在管理锁内读取各副本状态，抓取间隔应为秒级以上。共享 VRAM 账本按设备而非模型统计，为避免重复计数，暂不导出，仍可从 `/healthz` 读取。
 - 验证：[格式测试](../internal/observe/prom_test.go)用严格解析器（ParseText）检查 TYPE 分组、标签转义和直方图累计桶；[运行时测试](../internal/runtime/metrics_test.go)经 TrustIdentity 发出带租户、用户、会话、Scope、凭证和会话句柄的原生与 HTTP 请求，确认这些值不出现在输出中、标签名只在白名单内、未鉴权访问返回 401，并检查 Manager 副本状态、放置字节数以及卸载后直方图保留。2026-12-15 用 Qwen2.5 0.5B Q8_0 和 llama.cpp b13171 CPU 启动 worker，三个会话请求后 `/metrics` 输出 179 行，`kv_offloads_total` 为 2，三个会话句柄均未出现。
+
+## 请求追踪与 /debug/requests
+
+**问题**　一个请求要经过 HTTP 解码、鉴权与身份、准入队列、模型加载或副本选择、前缀命中或 KV 恢复、预填充、解码和流式回调。原有观测只有聚合指标和单请求 `Sample`，没有请求级关联，排查“这次为什么慢”只能靠猜。批量与多副本场景下尤其无法把排队、加载和路由决策归到同一次请求。
+
+**方案**　在 [observe](../internal/observe/request.go) 增加请求级 trace，用不可变 id 串起各阶段，记录决策而不记录内容。
+
+| 字段 | 边界 |
+|---|---|
+| `request_id` | 受信任调用方可带 `X-Request-Id`（仅 1–128 个可见 ASCII 字符），否则生成 `req-` 加 24 位十六进制。非法值一律替换，避免换行或内容进入日志 |
+| `at` | 请求进入被追踪阶段的时刻，用于在 ring 中排序 |
+| `http_ms` | HTTP 解码、校验与鉴权到调用推理前；原生调用为零 |
+| `queue_ms` / `priority` | 准入等待与实际准入优先级 |
+| `load_ms` | 等待冷启动模型加载的墙钟时间，包含取消前的等待 |
+| `replica` / `route` | 选中的副本序号与原因：`cache_hit`、`least_loaded`、`affinity` |
+| `cached_tokens` / `prefix_restored` | 实际复用 token 数；KV 来自分层卸载恢复而非重新解码 |
+| `prefill_ms` / `ttft_ms` / `decode_ms` / `decode_tokens_per_second` | 沿用原有 `Sample` 阶段 |
+| `finish_reason` | 成功请求的 OpenAI 停止原因 |
+| `prompt_bytes` / `prompt_hash` | 提示文本长度与 SHA-256 前 8 位，用于关联而不保留正文 |
+| `identity` | 是否携带可信身份；身份值本身从不记录 |
+
+**入口与传播**　[Begin](../internal/observe/request.go) 在 HTTP handler 或原生入口创建 pending trace；Manager 的 `serve`、副本的 `lease` 在同一 context 上记录路由与加载等待；`endpoint.run` 的 `Start` 采纳同一条记录并锚定生成阶段。Batch 的每一项用 `Detach` 与各自的 item id 建立独立记录，不继承批量请求。隔离 worker 通过 `ChatRequest.RequestID`/`EmbedRequest.RequestID` 收到同一 id，其 `Sample` 回传后主机只覆盖生成时间，不覆盖 id 与路由决策。
+
+**环与鉴权**　`-request-ring N` 或 `spec.server.requestRing` 启用进程级环形缓冲，`N` 默认 0 即关闭；启用后容量为 N，写满覆盖最旧记录并计数。计数器与直方图始终维护。`GET /debug/requests` 与 `/metrics` 注册在同一个 mux 上，因此受 `TINGLY_INFER_API_KEY` 下的 RequireBearer 或 TrustIdentity 保护。响应包含 `enabled`、`capacity`、`stored`、`dropped` 与最近的 `requests`。
+
+**脱敏**　记录只含长度、摘要前缀、固定枚举和计数。提示正文、生成文本、身份值、Scope、凭证、会话句柄与图片数据从不进入 `Sample`、ring、日志或指标标签。`X-Request-Id` 是唯一由外部写入记录的自由字符串，长度和字符集受限。
+
+**日志、错误与流**　`-observe` 输出的 `Sample` JSON 自然带 `request_id`。推理路由（chat、embeddings、images 和 batch 信封）无论成功或失败都返回 `X-Request-Id` 头；错误对象顶层带 `request_id`；SSE 的最终 chunk（带 `finish_reason`）和中断错误事件带 `request_id`。`/healthz`、`/metrics`、`/debug/requests`、鉴权失败和未知路径不设该头。指标不为请求 id 建标签或 exemplar，新增的 `request_http_seconds` 与 `request_load_wait_seconds` 直方图只描述阶段分布。
+
+**TB 钩子**　`infer.WithObserver(ctx, func(Sample))` 在请求完成时同步交付同一条记录，TB 原生调用可直接收集；HTTP 入口可按需由 TB 决定是否暴露。字段只增不改，避免破坏现有回调。
+
+**边界与代价**　图像生图请求目前不写 `Sample`，只有 HTTP 头与错误 id；在 Manager 预检查或没有可用副本时被拒绝的请求可能没有 ring 记录。ring 是进程级、近似的诊断缓冲，不替代 Prometheus 的长期计数。哈希每个提示有 O(文本长度) 开销，相对推理可忽略。
+
+**验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
 
 ## 评测入口
 

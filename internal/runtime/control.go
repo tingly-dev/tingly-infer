@@ -182,6 +182,39 @@ func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// promptFingerprint returns the text size of the prompt and a short digest
+// prefix, so a trace can be correlated without retaining the content. Only
+// text and thinking are hashed; image data, identity values, session handles
+// and credentials never reach it.
+func promptFingerprint(msgs []contracts.Message, opt contracts.ChatOptions) (int, string) {
+	h := sha256.New()
+	n := 0
+	add := func(s string) {
+		n += len(s)
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+	add(opt.System)
+	for _, b := range opt.SystemBlocks {
+		add(b.Text)
+		add(b.Thinking)
+	}
+	for _, m := range msgs {
+		add(m.Content)
+		for _, b := range m.Blocks {
+			add(b.Text)
+			add(b.Thinking)
+			for _, c := range b.Content {
+				add(c.Text)
+			}
+		}
+	}
+	if n == 0 {
+		return 0, ""
+	}
+	return n, hex.EncodeToString(h.Sum(nil))[:8]
+}
+
 // processHost counts offloaded KV RAM of models opened without their own
 // OffloadHost ledger.
 var processHost = memory.NewHostBudget(0)
@@ -323,6 +356,11 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, e.spec.ID)
 	}
 	ctx, trace := observe.Start(ctx)
+	trace.Priority(opt.Priority)
+	if !opt.Identity.IsZero() {
+		trace.IdentitySeen()
+	}
+	trace.Prompt(promptFingerprint(msgs, opt))
 	defer func() {
 		outcome := "ok"
 		switch {
@@ -357,8 +395,12 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	defer release()
 	trace.Admit()
 	if e.remote != nil {
-		// Sessions, prefixes and KV live in the worker.
-		return e.remote.chat(ctx, trace, msgs, opt, emit, s)
+		// Sessions, prefixes and KV live in the worker. The worker returns
+		// the result and its timings; record the finish reason here so the
+		// host trace matches the in-process path.
+		result, err = e.remote.chat(ctx, trace, msgs, opt, emit, s)
+		trace.FinishReason(result.FinishReason)
+		return result, err
 	}
 	keep := false
 
@@ -377,7 +419,9 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		prefix, id := opt.Prefix, opt.Identity
 		contracts.BindPrefix(&opt, func(ids []int, marks []cache.Breakpoint) cache.State {
 			var state cache.State
-			key, state = pool.TakePrefix(prefix, id, ids, marks)
+			var restored bool
+			key, state, restored = pool.TakePrefixRestore(prefix, id, ids, marks)
+			trace.Restored(restored)
 			return state
 		})
 	}
@@ -393,6 +437,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		s.Publish(key)
 	}
 	result, err = e.generate(ctx, msgs, opt, emit)
+	trace.FinishReason(result.FinishReason)
 	if err == nil {
 		err = ctx.Err()
 	}

@@ -19,6 +19,7 @@ import (
 // the per-model runtime fields bound directly to CPUOptions.
 type serviceSettings struct {
 	port, maxLoaded     int
+	requestRing         int
 	timeout             time.Duration
 	observe, pinned     bool
 	lib                 string
@@ -64,6 +65,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
+	fs.IntVar(&s.requestRing, "request-ring", 0, "keep this many recent request traces for GET /debug/requests (0 disables; counters stay on)")
 	fs.StringVar(&s.isolation, "isolation", "", "backend placement: in-process (default) or worker, one supervised process per instance")
 	fs.DurationVar(&s.hangTimeout, "worker-hang-timeout", 0, "kill an isolated worker without progress for this long (0 uses 2m, or 10m for image workers)")
 	return s
@@ -126,6 +128,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.server.port", s.start.port, next.port},
 		{"spec.server.timeout", s.start.timeout, next.timeout},
 		{"spec.server.observe", s.start.observe, next.observe},
+		{"spec.server.requestRing", s.start.requestRing, next.requestRing},
 		{"spec.runtime.library", s.start.lib, next.lib},
 		{"spec.resources.vramMiB", s.start.budget, next.budget},
 		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},

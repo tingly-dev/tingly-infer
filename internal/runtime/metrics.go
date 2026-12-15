@@ -249,6 +249,10 @@ func addSource(x *observe.Exposition, src metricSource) {
 	h := func(name, help string, hist observe.Histogram) { x.Histogram("tingly_infer_"+name, help, hist, l...) }
 	h("request_queue_wait_seconds", "Admission queue wait of every request.", d.QueueWait)
 	h("request_duration_seconds", "Wall time from entry to completion of every request.", d.Duration)
+	// New stages get their own histograms rather than a per-request id label
+	// or an exemplar, so cardinality stays bounded.
+	h("request_http_seconds", "HTTP decode and validation before inference of every request.", d.HTTP)
+	h("request_load_wait_seconds", "Time requests waited for a cold model load.", d.LoadWait)
 	h("request_time_to_first_token_seconds", "Time to first generated token of successful requests.", d.TTFT)
 	h("request_decode_tokens_per_second", "Decode throughput after the first token of successful requests.", d.DecodeRate)
 	h("request_prompt_tokens", "Prompt tokens per successful request.", d.PromptTokens)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
 // defaultBatchTokens sizes one chunk when the model has batching disabled and
@@ -71,6 +72,9 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 		if len(reqs) > 0 && valid == 0 {
 			return nil, firstErr
 		}
+		// The batch leases one replica for all items, so record that decision
+		// once and seed every item's trace with it.
+		ctx, batchTrace := observe.Begin(ctx, "")
 		e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
 		if errors.Is(err, errRetired) && attempt < 3 {
 			continue
@@ -82,6 +86,8 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 			return nil, err
 		}
 		defer m.release(e)
+		replica, route := batchTrace.RouteInfo()
+		ctx = observe.WithRouteSeed(ctx, replica, route, batchTrace.LoadWaitTime())
 		return runBatch(ctx, ep, reqs, options...)
 	}
 }
@@ -162,14 +168,18 @@ func runBatch(ctx context.Context, ep *endpoint, reqs []contracts.BatchRequest, 
 			go func() {
 				defer wg.Done()
 				req := run[idx]
-				itemCtx := runCtx
+				id := observe.CleanRequestID(req.ID)
+				if id == "" {
+					id = observe.NewRequestID()
+				}
+				itemCtx := observe.Detach(observe.WithRequestID(runCtx, id))
 				timeout := req.Timeout
 				if timeout == 0 {
 					timeout = opts.ItemTimeout
 				}
 				if timeout > 0 {
 					var cancel context.CancelFunc
-					itemCtx, cancel = context.WithTimeout(runCtx, timeout)
+					itemCtx, cancel = context.WithTimeout(itemCtx, timeout)
 					defer cancel()
 				}
 				res, err := ep.run(itemCtx, req.Messages, req.Options, nil, contracts.SessionRequest{})

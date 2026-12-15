@@ -56,6 +56,7 @@ func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]flo
 }
 
 func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) ([][]float32, contracts.Usage, error) {
+	ctx, _ = observe.Begin(ctx, "")
 	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {

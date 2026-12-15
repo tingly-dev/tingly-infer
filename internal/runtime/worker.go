@@ -157,6 +157,7 @@ func (w *worker) chat(ctx context.Context, req *isolate.ChatRequest, send func(*
 	}
 	contracts.BindStart(&opt, func() error { return send(&isolate.Event{Kind: isolate.EventStart}) })
 	reply := &isolate.Reply{}
+	ctx = observe.WithRequestID(ctx, req.RequestID)
 	ctx = observe.WithObserver(ctx, func(s observe.Sample) { reply.Sample = s })
 	res, err := ep.run(ctx, req.Messages, opt, emit, contracts.SessionRequest{Key: req.Key, Owner: req.Owner, Publish: func(k string) { reply.Session = k }})
 	reply.Result, reply.Status = res, w.status()
@@ -211,6 +212,7 @@ func (w *worker) embed(ctx context.Context, req *isolate.EmbedRequest, _ func(*i
 		return nil, fmt.Errorf("%w: worker model pools %q, host expects %q", ErrUnsupported, ep.spec.Pooling, req.Pooling)
 	}
 	reply := &isolate.EmbedReply{}
+	ctx = observe.WithRequestID(ctx, req.RequestID)
 	ctx = observe.WithObserver(ctx, func(s observe.Sample) { reply.Sample = s })
 	vectors, usage, err := ep.runEmbed(ctx, req.Texts)
 	if err != nil {

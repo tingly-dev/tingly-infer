@@ -261,9 +261,27 @@ type Metrics = observe.Metrics
 
 // WithObserver runs f once when an endpoint request finishes, after cache
 // accounting. The callback runs synchronously and must not close the runtime.
+// The Sample carries the request id, stage timings, routing and cache
+// decisions, sizes and digest prefixes, never prompt or output text. TB uses
+// this hook to collect the same records as GET /debug/requests.
 func WithObserver(ctx context.Context, f func(Sample)) context.Context {
 	return observe.WithObserver(ctx, f)
 }
+
+// WithRequestID attaches a caller-chosen request id to ctx. A generated one
+// is used when absent.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return observe.WithRequestID(ctx, id)
+}
+
+// RequestID returns the correlation id of the request in ctx, or "".
+func RequestID(ctx context.Context) string { return observe.RequestID(ctx) }
+
+// SetRequestRing keeps the most recent n request records in a bounded,
+// process-wide ring served at GET /debug/requests. Zero or a negative size
+// disables the ring; cumulative counters are always kept. Records contain no
+// prompt text, outputs, identity values or credentials.
+func SetRequestRing(n int) { observe.EnableRing(n) }
 
 // MetricsWriter is implemented by Runtime, CPU, Directory and Manager. It
 // writes the Prometheus text exposition also served at GET /metrics.
