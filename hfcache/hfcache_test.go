@@ -578,6 +578,70 @@ func TestRewriteURL(t *testing.T) {
 	}
 }
 
+func TestEscapePathName(t *testing.T) {
+	cases := map[string]string{
+		"weights.gguf":        "weights.gguf",
+		"VAE/vae.safetensors": "VAE-1vae.safetensors",
+		"a-b":                 "a-0b",
+		"a--b":                "a-0-0b",
+		"a/-/b":               "a-1-0-1b",
+		"a/b--c":              "a-1b-0-0c",
+		"a--b/c":              "a-0-0b-1c",
+	}
+	seen := map[string]string{}
+	for in, want := range cases {
+		got := escapePathName(in)
+		if got != want {
+			t.Errorf("escapePathName(%q) = %q, want %q", in, got, want)
+		}
+		if prev, ok := seen[got]; ok {
+			t.Errorf("%q and %q both escape to %q", prev, in, got)
+		}
+		seen[got] = in
+	}
+}
+
+func TestRedirectTo(t *testing.T) {
+	parse := func(s string) *url.URL {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	ep := parse("https://hf-mirror.com")
+	hf := parse("https://huggingface.co/org/name/resolve/x")
+	mirror := parse("https://hf-mirror.com/org/name/resolve/x")
+
+	// The mirror redirects to upstream at the same path. Rewriting it back
+	// would loop, so the upstream target is followed.
+	if got, changed := redirectTo(hf, mirror, ep); changed || got.String() != hf.String() {
+		t.Errorf("redirectTo(upstream, mirror) = %s, %v; want the upstream target", got, changed)
+	}
+	// A redirect to a different path is still moved onto the mirror.
+	got, changed := redirectTo(hf, parse("https://hf-mirror.com/other"), ep)
+	if !changed || got.Host != "hf-mirror.com" || got.Path != hf.Path {
+		t.Errorf("redirectTo(other path) = %s, %v", got, changed)
+	}
+	// A path-prefixed mirror gets the prefix.
+	prefixed := parse("https://mirror.example/hf")
+	got, changed = redirectTo(hf, parse("https://mirror.example/hf/other"), prefixed)
+	if !changed || got.Path != "/hf/org/name/resolve/x" {
+		t.Errorf("redirectTo(prefixed) = %s, %v", got, changed)
+	}
+	// A same-host redirect that drops the path prefix rewrites back to prev,
+	// which the caller reports as a self-redirect instead of following it.
+	prev := parse("https://mirror.example/hf/org/name/resolve/x")
+	if got, changed := redirectTo(parse("https://mirror.example/org/name/resolve/x"), prev, prefixed); !changed || got.String() != prev.String() {
+		t.Errorf("redirectTo(prefix drop) = %s, %v; want the prefixed URL", got, changed)
+	}
+	// CDN hosts keep their own host.
+	cdn := parse("https://cas-bridge.xethub.hf.co/blob")
+	if got, changed := redirectTo(cdn, mirror, ep); changed || got.String() != cdn.String() {
+		t.Errorf("redirectTo(cdn) = %s, %v", got, changed)
+	}
+}
+
 func TestProxyRedaction(t *testing.T) {
 	got := redactProxy("http://user:secret@proxy.example:8080")
 	if got != "http://proxy.example:8080" || strings.Contains(got, "secret") {
@@ -649,9 +713,8 @@ func TestRedirectLoopFailsFast(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/org/name/resolve/", func(w http.ResponseWriter, r *http.Request) {
 		resolveHits.Add(1)
-		// A mirror redirect back to the upstream host with the same path
-		// rewrites to this very URL, which is a loop and must not be retried.
-		http.Redirect(w, r, "https://huggingface.co"+r.URL.Path, http.StatusFound)
+		// A redirect to the same URL is a loop and must not be retried.
+		http.Redirect(w, r, r.URL.String(), http.StatusFound)
 	})
 	mux.Handle("/", hub)
 	srv := httptest.NewServer(mux)

@@ -23,7 +23,8 @@
 //
 // Resolve also accepts a local directory, in which case it is returned as-is
 // after checking for config.json and weights. Download and DownloadFile fetch
-// an explicit file list or one file.
+// an explicit file list or one file; a file name may contain subdirectories
+// ("vae/model.safetensors"), which the snapshot keeps relative to its root.
 //
 // # Mirrors
 //
@@ -35,10 +36,12 @@
 //
 // Metadata, tree pagination, resolve/ URLs and blob redirects all use the
 // endpoint. A redirect or pagination link back to huggingface.co is rewritten
-// onto the endpoint (and logged through Options.Logger); CDN hosts are left
-// alone so their bytes are fetched directly. Missing LFS metadata is recovered
-// from X-Linked-Size/X-Linked-Etag, ETag or Content-Length, servers without
-// Range support are restarted from zero, and Retry-After is honored.
+// onto the endpoint (and logged through Options.Logger), unless that would
+// return to the URL that issued the redirect: a mirror forwarding upstream at
+// the same path is followed to huggingface.co instead of looping. CDN hosts
+// are left alone so their bytes are fetched directly. Missing LFS metadata is
+// recovered from X-Linked-Size/X-Linked-Etag, ETag or Content-Length, servers
+// without Range support are restarted from zero, and Retry-After is honored.
 //
 // # Tokens and offline use
 //

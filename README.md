@@ -46,6 +46,54 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 
 流式响应以 `[DONE]` 结束。其他权重的模型 ID 可通过 `curl -fsS http://127.0.0.1:18191/v1/models` 查询。
 
+## 生图模型（CPU）
+
+生图模型由多个文件组成。`image:fetch` 按固定清单把它们放进 `.local/image/<模型>/`：先查本地布局，再用 `IMAGE_SOURCE` 指定的本机文件，然后用共享的 HF 缓存，最后才下载；每个文件都按清单校验大小与 SHA-256。`image:check` 完全离线地校验文件、摘要和 `manifest.json` 来源记录。
+
+```sh
+task image:fetch          # SD-Turbo Q8_0，约 1.9 GiB，CPU 可跑
+task image:check
+```
+
+Qwen-Image 与 Qwen-Image-Edit 需要 GPU，权重 11–17 GiB，不随默认流程下载：
+
+```sh
+task image:list
+task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
+```
+
+镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与与管理层的对接见[模型供给](.design/image.md#模型供给)。
+
+生图已接入管理层：取到文件后，在 InferenceService 的 `spec.models[].image` 里按角色填路径，`serve` 直接提供 `POST /v1/images/generations`。sd.cpp 安装器尚未落地，`library` 先指向自行解压的官方共享库。
+
+```yaml
+# service.yaml
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd-turbo
+      image:
+        diffusion: .local/image/sd-turbo/model.gguf
+        library: <解压的 sd.cpp 目录>
+        threads: 4
+        defaults: {steps: 1, width: 256, height: 256, cfg: 1}
+```
+
+```sh
+task serve CONFIG=service.yaml
+```
+
+另开终端生成一张 256×256 的图；`data[0].b64_json` 是 PNG：
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"sd-turbo","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}' \
+  | jq -r '.data[0].b64_json' | base64 -d > cat.png
+```
+
 ## Task 构建与启动
 
 `task build` 只构建，`task start` 构建并启动本机服务。使用 llama.cpp 时先安装匹配平台的运行库。Infer 可用 `CGO_ENABLED=0` 构建，加载 llama.cpp 仍需要本机动态库。

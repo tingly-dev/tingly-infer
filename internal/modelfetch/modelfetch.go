@@ -45,6 +45,9 @@ type Request struct {
 	SHA256   string // optional pinned SHA-256; empty accepts the HF LFS digest
 	MaxBytes int64  // optional size limit; 0 means no limit
 	Offline  bool   // forbid downloads (HF_HUB_OFFLINE=1 does the same)
+	// Endpoint overrides HF_ENDPOINT (and the canonical site), for callers
+	// that take a mirror from their own configuration.
+	Endpoint string
 }
 
 // Result describes where the file came from and where it was published.
@@ -115,7 +118,7 @@ func Fetch(ctx context.Context, req Request) (Result, error) {
 		revision = "main"
 	}
 
-	r, err := hfcache.New(hfcache.Options{Offline: req.Offline, MaxFileBytes: req.MaxBytes})
+	r, err := hfcache.New(hfcache.Options{Offline: req.Offline, MaxFileBytes: req.MaxBytes, Endpoint: req.Endpoint})
 	if err != nil {
 		return Result{}, err
 	}
@@ -150,9 +153,15 @@ func Fetch(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	endpoint := req.Endpoint
+	if endpoint == "" {
+		endpoint = Endpoint()
+	} else {
+		endpoint = strings.TrimSuffix(endpoint, "/")
+	}
 	return Result{
 		Dest: req.Dest, Repo: req.Repo, Revision: revision, File: req.File,
-		CacheDir: res.Root, Snapshot: res.Revision, Endpoint: Endpoint(),
+		CacheDir: res.Root, Snapshot: res.Revision, Endpoint: endpoint,
 		Source: res.Source, Bytes: res.Bytes, Verified: res.Verified,
 		SizeOnly: res.SizeOnly, Offline: req.Offline || offlineEnv(),
 	}, nil

@@ -208,6 +208,31 @@ tasks:
       - task: build
       - '"{{.BIN}}" -lib "$INFER_LIB" -check-lib {{.CLI_ARGS}}'
 
+  image:list:
+    desc: List pinned image models, their files and sizes
+    cmds:
+      - CGO_ENABLED=0 go run ./script/image -list
+
+  image:fetch:
+    desc: Fetch IMAGE_MODEL (default sd-turbo) into IMAGE_DIR, reusing the HF cache or mirror
+    env:
+      IMAGE_MODEL: '{{.IMAGE_MODEL}}'
+      IMAGE_DIR: '{{.IMAGE_DIR}}'
+      IMAGE_SOURCE: '{{.IMAGE_SOURCE}}'
+      IMAGE_ENDPOINT: '{{.IMAGE_ENDPOINT}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/image
+        {{if .IMAGE_OFFLINE}}-offline{{end}} {{.CLI_ARGS}}
+
+  image:check:
+    desc: Verify fetched image files, digests and provenance without network
+    env:
+      IMAGE_MODEL: '{{.IMAGE_MODEL}}'
+      IMAGE_DIR: '{{.IMAGE_DIR}}'
+    cmds:
+      - CGO_ENABLED=0 go run ./script/image -check {{.CLI_ARGS}}
+
   mlx:fetch:
     desc: Reuse or install the pinned MLX runtime (macOS arm64) in lib/
     status:
