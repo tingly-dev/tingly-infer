@@ -110,36 +110,48 @@ func TestPerformance(t *testing.T) {
 	case "1", "true", "yes":
 		offline = true
 	}
-	res, err := hfcache.Resolve(context.Background(), spec, hfcache.Options{
-		Roots: roots, Offline: offline,
-		Progress: func(p hfcache.Progress) {
-			note := ""
-			if p.SHA256 {
-				note = " (sha256 ok)"
-			}
-			t.Logf("[hf] %d/%d %s %s%s", p.Index, p.Total, p.Path, hfcache.HumanBytes(p.Bytes), note)
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, revision := res.Dir, res.Revision
-	t.Logf("model %s: source=%s path=%s revision=%s downloaded=%s (sha256 verified %d, size-only %d)",
-		spec, res.Source, dir, revision, hfcache.HumanBytes(res.Bytes), res.Verified, res.SizeOnly)
-
+	// Prefer the revision the committed prompt came from; it is cache-only so
+	// a missing snapshot falls back to main instead of re-downloading old
+	// weights.
 	var prompt []int32
+	var refRevision string
 	if repo != "" {
-		// Reuse the committed prompt when this repo has a reference; other
-		// models are benchmarked with a synthetic prompt.
 		refPath := filepath.Join(refDir(), strings.ReplaceAll(repo, "/", "--")+".json")
 		if _, err := os.Stat(refPath); err == nil {
 			ref, err := oracle.Load(refPath)
 			if err != nil {
 				t.Fatalf("reference for %s: %v", repo, err)
 			}
-			prompt = ref.Prompt
+			prompt, refRevision = ref.Prompt, ref.Revision
 		}
 	}
+	resolve := func(revision string, cacheOnly bool) (hfcache.Result, error) {
+		return hfcache.Resolve(context.Background(), spec, hfcache.Options{
+			Roots: roots, Offline: cacheOnly || offline, Revision: revision,
+			Progress: func(p hfcache.Progress) {
+				note := ""
+				if p.SHA256 {
+					note = " (sha256 ok)"
+				}
+				t.Logf("[hf] %d/%d %s %s%s", p.Index, p.Total, p.Path, hfcache.HumanBytes(p.Bytes), note)
+			},
+		})
+	}
+	var res hfcache.Result
+	var err error
+	if refRevision != "" {
+		if res, err = resolve(refRevision, true); err != nil {
+			res, err = resolve("", false)
+		}
+	} else {
+		res, err = resolve("", false)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, revision := res.Dir, res.Revision
+	t.Logf("model %s: source=%s path=%s revision=%s downloaded=%s (sha256 verified %d, size-only %d)",
+		spec, res.Source, dir, revision, hfcache.HumanBytes(res.Bytes), res.Verified, res.SizeOnly)
 
 	start := time.Now()
 	m, err := Open(dir, Options{Library: library, Device: device})

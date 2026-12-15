@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
@@ -110,7 +111,7 @@ func Roots() []string {
 
 func dedupe(in []string) []string {
 	seen := map[string]bool{}
-	out := in[:0]
+	out := make([]string, 0, len(in))
 	for _, v := range in {
 		if v == "" || seen[v] {
 			continue
@@ -155,6 +156,9 @@ func Resolve(ctx context.Context, spec string, opt Options) (Result, error) {
 	if revision == "" {
 		revision = "main"
 	}
+	if err := validRevision(revision); err != nil {
+		return Result{}, err
+	}
 
 	for _, root := range roots {
 		if dir, sha, ok := findCached(root, spec, revision); ok {
@@ -171,6 +175,19 @@ func Resolve(ctx context.Context, spec string, opt Options) (Result, error) {
 
 func looksLikePath(spec string) bool {
 	return filepath.IsAbs(spec) || strings.HasPrefix(spec, ".") || strings.HasPrefix(spec, "~")
+}
+
+// validRevision keeps the revision safe to use as a refs/ file name.
+func validRevision(rev string) error {
+	if rev == "" || len(rev) > 200 || rev == "." || rev == ".." || strings.ContainsAny(rev, `/\`) {
+		return fmt.Errorf("hfcache: invalid revision %q", rev)
+	}
+	for _, r := range rev {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("hfcache: invalid revision %q", rev)
+		}
+	}
+	return nil
 }
 
 // validRepo accepts exactly org/name with safe characters.
@@ -322,7 +339,15 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	}
 	hc := opt.Client
 	if hc == nil {
-		hc = &http.Client{}
+		// No overall timeout: shards can be many gigabytes. Response header
+		// and TLS timeouts still bound the metadata calls and a stalled
+		// connection before the body starts.
+		hc = &http.Client{Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 60 * time.Second,
+			TLSHandshakeTimeout:   15 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		}}
 	}
 	c := &client{http: hc, endpoint: endpoint, token: token, progress: opt.Progress}
 
@@ -336,22 +361,23 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	}
 
 	dir := filepath.Join(repoBase(root, repo), "snapshots", sha)
-	tmp := dir + ".tmp"
-	// Download into a temporary directory and rename it into place, so a
-	// failed or interrupted download never looks like a complete snapshot.
-	if err := os.RemoveAll(tmp); err != nil {
+	// A unique temporary directory keeps concurrent resolvers from deleting
+	// each other's files; the snapshot appears atomically on success and an
+	// interrupted download is retried from scratch next time.
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return Result{}, err
 	}
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
+	if err != nil {
 		return Result{}, err
 	}
+	defer os.RemoveAll(tmp)
 	var result Result
 	result.Dir, result.Root, result.Revision, result.Source = dir, root, sha, FromDownload
 	for i, f := range files {
 		dst := filepath.Join(tmp, f.Path)
 		shaOK, downloaded, err := c.file(ctx, repo, sha, f, dst)
 		if err != nil {
-			os.RemoveAll(tmp)
 			return Result{}, err
 		}
 		result.Bytes += downloaded
@@ -367,15 +393,20 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 		}
 	}
 	if !usable(tmp) {
-		os.RemoveAll(tmp)
 		return Result{}, fmt.Errorf("hfcache: downloaded %s but the snapshot is incomplete", repo)
 	}
+	// Another resolver may have installed the same snapshot while this one was
+	// downloading; identical content, so keep it.
+	if usable(dir) {
+		return result, nil
+	}
 	if err := os.RemoveAll(dir); err != nil {
-		os.RemoveAll(tmp)
 		return Result{}, err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		os.RemoveAll(tmp)
+		if usable(dir) {
+			return result, nil
+		}
 		return Result{}, err
 	}
 	if err := writeRef(root, repo, revision, sha); err != nil {
@@ -456,20 +487,16 @@ func (c *client) tree(ctx context.Context, repo, sha string) ([]apiFile, error) 
 	hasConfig, hasWeights := false, false
 	for _, f := range out {
 		hasConfig = hasConfig || f.Path == "config.json"
-		hasWeights = hasWeights || strings.HasSuffix(f.Path, ".safetensors")
+		hasWeights = hasWeights || strings.HasPrefix(f.Path, "model") && strings.HasSuffix(f.Path, ".safetensors")
 	}
 	if !hasConfig || !hasWeights {
-		return nil, fmt.Errorf("hfcache: %s tree has no config.json or safetensors weights", repo)
+		return nil, fmt.Errorf("hfcache: %s tree has no config.json or model*.safetensors weights", repo)
 	}
 	return out, nil
 }
 
-// file downloads one file into dst. downloaded is 0 when an existing file with
-// the right size was reused. shaOK reports a SHA-256 check.
+// file downloads one file into dst. shaOK reports a SHA-256 check.
 func (c *client) file(ctx context.Context, repo, sha string, f apiFile, dst string) (shaOK bool, downloaded int64, err error) {
-	if fi, err := os.Stat(dst); err == nil && fi.Size() == f.Size {
-		return false, 0, nil
-	}
 	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
 	req, err := c.request(ctx, u)
 	if err != nil {
@@ -555,14 +582,17 @@ func (c *client) getJSON(ctx context.Context, u string, v any) error {
 	return nil
 }
 
-// wanted selects root metadata and every safetensors file. Paths with a
-// directory component are ignored so a tree entry can never escape the
-// snapshot directory.
+// wanted selects root metadata and the model*.safetensors shards the graph
+// loader accepts. Paths with a directory component are ignored so a tree entry
+// can never escape the snapshot directory.
 func wanted(path string) bool {
 	if path == "" || strings.ContainsAny(path, `/\`) || path == "." || path == ".." {
 		return false
 	}
-	if strings.HasSuffix(path, ".safetensors") || path == "model.safetensors.index.json" {
+	if strings.HasPrefix(path, "model") && strings.HasSuffix(path, ".safetensors") {
+		return true
+	}
+	if path == "model.safetensors.index.json" {
 		return true
 	}
 	switch path {
@@ -630,15 +660,8 @@ func writeRef(root, repo, revision, sha string) error {
 	if err := os.MkdirAll(refs, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(refs, revision), []byte(sha+"\n"), 0o644); err != nil {
-		return err
-	}
-	if revision != "main" {
-		if err := os.WriteFile(filepath.Join(refs, "main"), []byte(sha+"\n"), 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Only the requested ref is updated: a tag or commit must not move main.
+	return os.WriteFile(filepath.Join(refs, revision), []byte(sha+"\n"), 0o644)
 }
 
 func snippet(b []byte) string {

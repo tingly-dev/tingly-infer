@@ -23,6 +23,7 @@ type fakeHub struct {
 	sizes        map[string]int64
 	oids         map[string]string
 	requests     int
+	resolvePaths []string
 	page2        bool // serve the tree in two pages
 	lastTreeHits int
 }
@@ -54,6 +55,7 @@ func (f *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writeTree(w, names)
 	case strings.HasPrefix(p, "/org/name/resolve/"+f.sha+"/"):
 		name := strings.TrimPrefix(p, "/org/name/resolve/"+f.sha+"/")
+		f.resolvePaths = append(f.resolvePaths, name)
 		body, ok := f.files[name]
 		if !ok {
 			http.NotFound(w, r)
@@ -287,11 +289,28 @@ func TestResolveIgnoresEscapingTreeEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "evil")); !os.IsNotExist(err) {
-		t.Fatalf("escaping entry was written: %v", err)
+	snapshots := filepath.Join(root, "models--org--name", "snapshots")
+	for _, p := range []string{filepath.Join(snapshots, "evil"), filepath.Join(root, "evil")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("escaping entry was written to %s: %v", p, err)
+		}
+	}
+	for _, p := range h.resolvePaths {
+		if strings.Contains(p, "..") {
+			t.Fatalf("resolver fetched escaping path %q", p)
+		}
 	}
 	if strings.Contains(got.Dir, "..") {
 		t.Fatalf("resolved dir %s", got.Dir)
+	}
+}
+
+func TestResolveRejectsNonModelWeights(t *testing.T) {
+	h := newFakeHub(t, map[string]string{"config.json": "{}", "weights.safetensors": "w"})
+	srv := startHub(t, h)
+	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "model*.safetensors") {
+		t.Fatalf("non-model weights error = %v", err)
 	}
 }
 
@@ -306,11 +325,32 @@ func TestResolveRevisionBranch(t *testing.T) {
 	if got.Revision != testSHA {
 		t.Fatalf("revision %q", got.Revision)
 	}
-	for _, ref := range []string{"v1", "main"} {
-		b, err := os.ReadFile(filepath.Join(root, "models--org--name", "refs", ref))
-		if err != nil || strings.TrimSpace(string(b)) != testSHA {
-			t.Fatalf("refs/%s = %q, %v", ref, b, err)
+	b, err := os.ReadFile(filepath.Join(root, "models--org--name", "refs", "v1"))
+	if err != nil || strings.TrimSpace(string(b)) != testSHA {
+		t.Fatalf("refs/v1 = %q, %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "models--org--name", "refs", "main")); !os.IsNotExist(err) {
+		t.Fatalf("a non-main revision wrote refs/main: %v", err)
+	}
+}
+
+func TestResolveInvalidRevision(t *testing.T) {
+	root := t.TempDir()
+	for _, rev := range []string{"..", "feature/x", `a\b`, "bad\x00rev"} {
+		if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Offline: true, Revision: rev}); err == nil || !strings.Contains(err.Error(), "invalid revision") {
+			t.Errorf("revision %q error = %v", rev, err)
 		}
+	}
+}
+
+func TestDedupeDoesNotMutate(t *testing.T) {
+	in := []string{"/a", "/a", "/b"}
+	got := dedupe(in)
+	if strings.Join(got, ",") != "/a,/b" {
+		t.Fatalf("dedupe = %v", got)
+	}
+	if strings.Join(in, ",") != "/a,/a,/b" {
+		t.Fatalf("dedupe mutated its input: %v", in)
 	}
 }
 

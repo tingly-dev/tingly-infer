@@ -97,7 +97,6 @@ tasks:
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
       PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
-      CACHE: '{{.HF_HUB_CACHE | default (printf "%s/.cache/huggingface/hub" (env "HOME"))}}'
       # MLX_LIB wins; otherwise ask the installer where the pinned runtime is.
       # The Go test runs with its package as the working directory, so the
       # path must be absolute.
@@ -110,7 +109,8 @@ tasks:
         msg: 'MLX libraries are not installed; run `task mlx:fetch` on macOS arm64 or set MLX_LIB to libmlxc.dylib/libmlxc.so (a file or its directory)'
     env:
       MLX_LIB: '{{.MLX_RUNTIME}}'
-      MLX_GO_MODELS: '{{.CACHE}}'
+      # Empty means hfcache's default roots (HF_HUB_CACHE, HF_HOME/hub, home).
+      MLX_GO_MODELS: '{{.HF_HUB_CACHE}}'
       MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
       MLX_PERF_OUT: '{{.PERF_OUT}}'
       MLX_PERF_OFFLINE: '{{.OFFLINE}}'
@@ -124,7 +124,7 @@ tasks:
           echo "bench:mlx: directory $MODEL_DIR"
           MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         else
-          echo "bench:mlx: {{.MLX_MODEL}} (cache first under {{.CACHE}}; downloads if missing)"
+          echo "bench:mlx: {{.MLX_MODEL}} (local cache first, HF_HUB_CACHE when set; downloads if missing)"
           MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h
         fi
 
