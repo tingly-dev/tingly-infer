@@ -225,7 +225,11 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 	for _, msg := range msgs {
 		if msg.Role == "tool" || len(msg.ToolCalls) > 0 {
 			tools = true
-			break
+		}
+		for _, b := range msg.Blocks {
+			if b.Type == contracts.BlockToolUse || b.Type == contracts.BlockToolResult {
+				tools = true
+			}
 		}
 	}
 	if tools {
@@ -263,7 +267,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	if opt.FitContext && opt.MaxTokens == 0 {
 		opt.MaxTokens = e.policy.defaultOutput()
 	}
-	if err := e.check(msgs, opt, emit != nil, s.Key != ""); err != nil {
+	if err := e.check(msgs, opt, emit != nil || opt.OnBlock != nil, s.Key != ""); err != nil {
 		return contracts.Result{}, err
 	}
 	trace.Queue()

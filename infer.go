@@ -80,6 +80,9 @@ type (
 	ToolCall    = contracts.ToolCall
 	ChatOptions = contracts.ChatOptions
 	Result      = contracts.Result
+	Block       = contracts.Block
+	BlockEvent  = contracts.BlockEvent
+	Usage       = contracts.Usage
 	PrefixKey   = cache.PrefixKey
 	Identity    = cache.Identity
 	PrefixStats = cache.PrefixStats
@@ -90,6 +93,26 @@ type (
 	HostBudget  = memory.HostBudget
 	Model       = runtime.Model
 	Qwen        = runtime.Qwen
+)
+
+// Content block types and stream event kinds follow Anthropic Messages.
+const (
+	BlockText             = contracts.BlockText
+	BlockThinking         = contracts.BlockThinking
+	BlockRedactedThinking = contracts.BlockRedactedThinking
+	BlockToolUse          = contracts.BlockToolUse
+	BlockToolResult       = contracts.BlockToolResult
+	BlockStart            = contracts.BlockStart
+	BlockDelta            = contracts.BlockDelta
+	BlockStop             = contracts.BlockStop
+)
+
+// Result.StopReason values. Result.FinishReason keeps the OpenAI values.
+const (
+	StopEndTurn   = contracts.StopEndTurn
+	StopMaxTokens = contracts.StopMaxTokens
+	StopSequence  = contracts.StopSequence
+	StopToolUse   = contracts.StopToolUse
 )
 
 // Open loads a trusted checkpoint, including compatible models outside the

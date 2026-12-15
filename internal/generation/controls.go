@@ -12,9 +12,11 @@ import (
 	"github.com/townsendmerino/goinfer/decoder"
 )
 
-// Limits follow the OpenAI API where it defines them.
+// Limits follow the OpenAI API where it defines them. The OpenAI request
+// layer narrows stop to 4 sequences; native callers such as an Anthropic
+// gateway, whose stop_sequences has no small limit, may pass more.
 const (
-	maxStops       = 4
+	maxStops       = 16
 	maxStopBytes   = 256
 	maxTopLogprobs = 20
 )
@@ -29,6 +31,12 @@ func (m *Model) checkControls(opt contracts.ChatOptions) error {
 		if s == "" || len(s) > maxStopBytes {
 			return fmt.Errorf("each stop sequence must have 1 to %d bytes", maxStopBytes)
 		}
+	}
+	if opt.TopK < 0 {
+		return errors.New("top_k must not be negative")
+	}
+	if opt.ThinkingBudget != 0 && (!opt.EnableThinking || opt.ThinkingBudget < 1 || opt.ThinkingBudget >= opt.MaxTokens) {
+		return errors.New("thinking budget requires thinking and must be between 1 and max_tokens-1")
 	}
 	for _, p := range []float64{opt.PresencePenalty, opt.FrequencyPenalty} {
 		if math.IsNaN(p) || p < -2 || p > 2 {
@@ -112,10 +120,11 @@ func (m *Model) logprob(id int, logprob float64) contracts.TokenLogprob {
 // sequence, so a match split across decode steps or stream chunks never
 // leaks its first bytes. After a match it drops everything.
 type stopFilter struct {
-	stops []string
-	held  string
-	hit   bool
-	out   func(string) error
+	stops   []string
+	held    string
+	hit     bool
+	matched string
+	out     func(string) error
 }
 
 func (f *stopFilter) push(piece string) error {
@@ -126,14 +135,14 @@ func (f *stopFilter) push(piece string) error {
 		return f.out(piece)
 	}
 	buf := f.held + piece
-	cut := -1
+	cut, matched := -1, ""
 	for _, s := range f.stops {
 		if i := strings.Index(buf, s); i >= 0 && (cut < 0 || i < cut) {
-			cut = i
+			cut, matched = i, s
 		}
 	}
 	if cut >= 0 {
-		f.hit, f.held = true, ""
+		f.hit, f.held, f.matched = true, "", matched
 		if err := f.out(buf[:cut]); err != nil {
 			return err
 		}

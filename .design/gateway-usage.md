@@ -40,7 +40,7 @@ TB 侧仍需后续改动：nativeClient 把鉴权结果映射为 Identity，HTTP
 | 读取 | CachedTokens | prompt_tokens_details.cached_tokens | cache_read_input_tokens |
 | 写入 | CacheWriteTokens | prompt_tokens_details.cache_write_tokens（TB 扩展） | cache_creation_input_tokens |
 
-这些数字描述本地 KV 工作量，不能据此推算云端账单。零值字段可能省略。流式以最终用量为准，OpenAI 需设置 stream_options.include_usage，Anthropic 读取 message_delta。相同提示重复时重算最后一个位置获取 logits，例如 62 个输入 token 读 61、写 1，此时 Anthropic 的 input_tokens 为 0。更换协议也可能命中相同模板前缀。
+Result.Usage() 按此表直接给出 Anthropic 的四个字段。这些数字描述本地 KV 工作量，不能据此推算云端账单。零值字段可能省略。流式以最终用量为准，OpenAI 需设置 stream_options.include_usage，Anthropic 读取 message_delta。相同提示重复时重算最后一个位置获取 logits，例如 62 个输入 token 读 61、写 1，此时 Anthropic 的 input_tokens 为 0。更换协议也可能命中相同模板前缀。
 
 ## 验收
 
@@ -59,3 +59,103 @@ TB 侧仍需后续改动：nativeClient 把鉴权结果映射为 Identity，HTTP
 **验证**　按照[原生接入](../NATIVE.md#一键启动)运行 TestBoxCacheUsage，检查两个协议的普通与流式用量。
 
 终端用户的 KV 隔离见[终端会话映射](prefix.md#终端会话映射)：身份只由宿主或通过 worker 凭据的网关设置，客户端报文无法伪造。TestWorkerIdentityHeaders 验证 worker 的信任边界。
+
+## Anthropic Messages 对齐
+
+Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和协议适配，Infer 的原生 Go 类型提供 1:1 映射所需的字段。下表按 TB 直接调用 Runtime.Chat、ChatSession 或 Manager.Chat 审计，“改前”指 [#13](https://github.com/tingly-dev/tingly-infer/pull/13) 合并后的状态。
+
+状态：一致（字段直接对应）、有损（能映射但丢信息或受限，超限报错而不静默）、缺失、不做（属于 TB，或对本地模型没有意义）。
+
+### 请求
+
+| Anthropic 字段 | 改前 | 现在 | Infer 字段与说明 |
+|---|---|---|---|
+| model | 一致 | 一致 | Runtime 只有一个模型。Manager.Chat 用 id 选择 |
+| max_tokens | 一致 | 一致 | MaxTokens，受窗口和 Policy.MaxOutputTokens 限制 |
+| system（字符串） | 有损：要改写成首条 system 消息 | 一致 | ChatOptions.System。与首条 system 消息同时给出时报错 |
+| system（text 块数组、cache_control） | 有损 | 有损 | TB 拼接文本。不实现 cache_control 断点，前缀复用自动生效 |
+| content 字符串 | 一致 | 一致 | Message.Content |
+| text 块 | 有损：由 TB 拼接 | 一致 | Message.Blocks。同一消息的多个 text 块用换行连接 |
+| tool_use 块 | 有损：改成 ToolCalls | 一致 | Blocks 中的 tool_use，input 必须是对象。模板总是先文本后调用，交错顺序按此渲染 |
+| tool_result 块 | 有损：要拆成 tool 消息，同一条 user 消息里的文本无法表达 | 一致 | tool_result 必须在 text 之前。随结果发送的文本渲染为工具循环内的用户轮（Turn.ToolLoop），不会打断推理保留规则 |
+| tool_result.content 块数组 | 有损 | 一致（仅文本） | 图片等块报错 |
+| tool_result.is_error | 缺失 | 有损 | 模板没有错误标志，渲染为 `Error: ` 前缀 |
+| thinking 块（历史回放） | 缺失：只能丢弃 | 一致 | 转为 Turn.Reasoning，按模型模板的历史规则在当前工具循环内保留 |
+| thinking.signature | 缺失 | 不做 | 输入保留但不校验，输出为空字符串 |
+| redacted_thinking | 缺失 | 有损 | 接受后丢弃，本地模型无法解读 |
+| image、document 等块 | 缺失 | 缺失 | 报错，不静默丢弃 |
+| 相邻同角色消息 | 缺失：报错 | 一致 | 相邻的 Blocks 消息合并，与 Anthropic 相同 |
+| 末尾 assistant 预填充 | 缺失 | 缺失 | 报错 |
+| tools：name、description、input_schema | 一致 | 一致 | Tool{Type:"function"}，input_schema 填入 Function.Parameters |
+| 服务器工具（web_search 等） | 不做 | 不做 | 由 TB 或客户端处理 |
+| tool_choice auto / any / tool / none | 一致 | 一致 | ToolChoice 分别取 `"auto"`、`"required"`、`{"type":"function","function":{"name":…}}`、`"none"` |
+| disable_parallel_tool_use | 一致 | 一致 | ParallelToolCalls=false |
+| any 或 tool 与 thinking 同用 | 一致 | 一致 | 两边都拒绝 |
+| thinking.type enabled / disabled | 一致 | 一致 | EnableThinking。模型不支持时返回 ErrUnsupported |
+| thinking.budget_tokens | 缺失 | 一致 | ThinkingBudget，取值 1 到 MaxTokens−1。本地窗口小，不强制 Anthropic 的 1024 下限。模板没有推理标记时报错 |
+| stop_sequences | 有损：至多 4 个 | 一致 | Stop。原生至多 16 个，每个至多 256 字节。OpenAI 入口仍限 4 个 |
+| temperature | 一致 | 一致 | 取值 [0,2]，覆盖 Anthropic 的 [0,1] |
+| top_p | 一致 | 一致 | TopP |
+| top_k | 缺失 | 一致 | TopK，两个后端都由采样器实现 |
+| metadata.user_id | 不做 | 不做 | 不作为身份，身份只来自 TB 鉴权后填写的 ChatOptions.Identity。TB 可以把它当作 PrefixKey.SessionID 的提示 |
+| stream | 一致 | 一致 | 回调 |
+| service_tier、container、mcp_servers | 不做 | 不做 | 网关功能 |
+
+### 响应
+
+| Anthropic 字段 | 改前 | 现在 | Infer 字段与说明 |
+|---|---|---|---|
+| content[] | 有损：只有 Text 和 ToolCalls，推理不可见 | 一致 | Result.Blocks，按生成顺序排列 thinking、text、tool_use。Text 和 ToolCalls 保持不变 |
+| tool_use.id | 一致 | 一致 | 以 `call_` 开头的随机字符串，客户端视为不透明值 |
+| stop_reason | 有损：FinishReason 的 stop 无法区分 end_turn 和 stop_sequence | 一致 | Result.StopReason：end_turn、max_tokens、stop_sequence、tool_use。FinishReason 仍是 OpenAI 值 |
+| stop_sequence | 缺失 | 一致 | Result.StopSequence。多个序列同时命中时取最早出现的位置，位置相同取 Stop 中靠前的一个 |
+| pause_turn、refusal | 不做 | 不做 | 本地没有服务器工具或安全拦截 |
+| usage.input_tokens | 有损：TB 自行计算 P−R−W | 一致 | Result.Usage().InputTokens，三项输入之和等于 PromptTokens |
+| usage.cache_read_input_tokens | 一致 | 一致 | Usage().CacheReadInputTokens，即 CachedTokens |
+| usage.cache_creation_input_tokens | 一致 | 一致 | Usage().CacheCreationInputTokens，即 CacheWriteTokens |
+| usage.output_tokens | 一致 | 一致 | 包含思考 token，与 Anthropic 计费口径相同 |
+| id、type、role、model | 不做 | 不做 | TB 生成 |
+
+### 流式事件
+
+| Anthropic 事件 | 改前 | 现在 | 说明 |
+|---|---|---|---|
+| message_start | 有损 | 有损 | TB 在调用前发送。此时提示还未编码，usage 以 message_delta 为准 |
+| content_block_start / delta / stop（text） | 有损：emit 只有文本，没有块边界 | 一致 | ChatOptions.OnBlock，delta 的 Block.Text 对应 text_delta |
+| thinking 块与 thinking_delta | 缺失 | 一致 | OnBlock 的 thinking 块。不产生 signature_delta |
+| tool_use 块与 input_json_delta | 有损：OnToolCall 一次给出完整调用 | 一致 | start 带 ID 和 Name，随后一个包含完整 Input 的 delta，然后 stop。参数通过校验后才发出，不逐 token 输出 |
+| message_delta | 有损 | 一致 | 由 Result 的 StopReason、StopSequence 和 Usage() 构造 |
+| message_stop、ping、error | TB | TB | 错误按 TB 现有规则映射 |
+
+块事件的顺序由生成层保证：每个块依次是 start、若干 delta、stop，Index 从 0 递增，块之间不交错。通常顺序是 thinking、text、tool_use。生成失败或取消时回调可能停在块中间，Chat 返回错误，TB 应发送 error 事件，不补发 stop。
+
+### OpenAI 路径保持不变
+
+TB 现有 nativeClient 用 `infer.ChatRequest` 严格解码并调用 `Options()`，读取 Message、ToolCall、Result 的原有字段。新增字段都是追加的：Message.Blocks 带 `json:"-"`，OpenAI 请求体里出现 blocks 键仍按未知字段返回 400；Result 的 Text、ToolCalls、FinishReason 和用量字段含义不变，推理仍不进入 Text 和 emit。唯一的入口差异是第 5 个 stop 序列由 Options() 拒绝（param 为 stop），而不是在生成层拒绝，HTTP 状态和结果相同。
+
+### 决策：在原生类型中采用 Anthropic 内容块
+
+**问题**　TB 的 Anthropic 入口先把请求转换成 OpenAI 形状，再交给 Infer。工具结果里的 is_error、同一条消息中的工具结果和文本、思考块、budget_tokens、top_k、stop_sequence 回显和 stop_reason 在这一步丢失或报错，流式输出也没有块边界。
+
+**方案**
+
+| 方案 | 结论 |
+|---|---|
+| 在独立 worker 上增加 Anthropic HTTP 端点 | 不采用。协议适配属于 TB，worker 的 OpenAI 入口保持最小 |
+| 新增一套 Anthropic 专用的 Chat 方法和类型 | 不采用。两套入口需要分别维护准入、缓存和策略，容易产生差异 |
+| 在现有 Message、ChatOptions、Result 上追加块字段和块回调 | 采用。所有入口仍经过 endpoint.run，旧调用方不受影响 |
+
+**实现**　[contracts/blocks.go](../internal/contracts/blocks.go) 定义 Block、BlockEvent 和 Usage，JSON 键与 Anthropic 相同。[对话展开](../internal/generation/tools.go) 把块消息展开为模板使用的轮次。[块流](../internal/generation/blocks.go) 从可见文本、回复分离器得到的推理和已校验的工具调用生成块事件，并用 GoInfer 的 ReasoningBudget 在预算用尽时强制结束推理。stop_reason 在生成层与 FinishReason 一同确定。
+
+**代价**　思考内容现在会出现在 Result.Blocks 和 OnBlock 中。需要隐藏推理的部署由 TB 决定是否转发，或用 Policy.DisableThinking 关闭思考。is_error 只能以文本前缀表达。tool_use 的参数在校验后整体发出，客户端看不到逐 token 的参数。原生 stop 上限从 4 提高到 16，过滤器开销随序列数线性增长。
+
+**验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。真实模型上的思考预算尚未实测。
+
+### TB 后续改动
+
+本仓库不修改 TB。TB 的原生 Anthropic 处理需要以下改动才能用上这些字段：
+
+1. nativeClient 增加 Anthropic 入口，把 MessageNewParams 直接映射为 `[]infer.Message{Blocks: …}` 和 ChatOptions（System、MaxTokens、Temperature、TopP、TopK、Stop、Tools、ToolChoice、ParallelToolCalls、EnableThinking、ThinkingBudget），不再经过 OpenAI 转换。tool_choice 按上表映射。Identity 只取鉴权结果，metadata.user_id 最多作为 PrefixKey.SessionID 提示。保留现有的 32 KiB 输入上限和模型 ID 校验。
+2. 非流式响应：content 取 Result.Blocks（thinking 块的 signature 填空字符串），stop_reason 和 stop_sequence 取 Result.StopReason、Result.StopSequence，usage 取 Result.Usage()。
+3. 流式响应：调用前发送 message_start（usage 可填 0），OnBlock 的 start、delta、stop 分别转为 content_block_start、content_block_delta（text_delta、thinking_delta、input_json_delta）和 content_block_stop。tool_use 的 content_block_start 带 `input: {}`。Chat 返回后发送 message_delta（stop_reason、stop_sequence、usage）和 message_stop。Chat 返回错误时发送 error 事件。
+4. OpenAI 入口无需改动。

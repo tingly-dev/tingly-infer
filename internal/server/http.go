@@ -319,6 +319,9 @@ func (req ChatRequest) Options() (contracts.ChatOptions, error) {
 	if err != nil {
 		return contracts.ChatOptions{}, err
 	}
+	if len(stop) > 4 {
+		return contracts.ChatOptions{}, invalid("stop", "stop accepts at most 4 sequences")
+	}
 	format, err := req.ResponseFormat.options()
 	if err != nil {
 		return contracts.ChatOptions{}, err

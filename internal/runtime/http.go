@@ -23,7 +23,7 @@ func (m *Model) Handler() http.Handler {
 // count sizes the prompt for requests that leave the output budget to the server.
 func handler(modelID string, concurrency int, generate func(context.Context, string, int) (contracts.Result, error), count func(string) int) http.Handler {
 	return chatHandler(modelID, concurrency, func(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error) (contracts.Result, error) {
-		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || opt.EnableThinking || emit != nil || opt.Temperature != 0 || opt.TopP != 0 || !opt.Plain() || len(msgs) != 1 || msgs[0].Role != "user" {
+		if len(opt.Tools) > 0 || len(opt.ToolChoice) > 0 || opt.EnableThinking || emit != nil || opt.OnBlock != nil || opt.Temperature != 0 || opt.TopP != 0 || !opt.Plain() || len(msgs) != 1 || msgs[0].Role != "user" || len(msgs[0].Blocks) > 0 {
 			return contracts.Result{}, errors.New("this backend supports a single user message with greedy decoding and stream=false")
 		}
 		limit := opt.MaxTokens
