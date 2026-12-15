@@ -85,6 +85,13 @@ type ChatOptions struct {
 	// unknown fields; the batch endpoint accepts one per item and runBatch
 	// clamps it to PriorityBackground.
 	Priority int `json:"-"`
+	// Raw renders the single user message verbatim, bypassing the model's
+	// chat template. It is the legacy /v1/completions path, not part of the
+	// Anthropic-shaped native protocol: native callers should send messages
+	// and let the template render them. Raw requires exactly one user message
+	// with no system prompt, tools, thinking or media, and adds the model's
+	// BOS token as llama.cpp's raw completion does.
+	Raw bool `json:"-"`
 }
 
 // ResponseFormat selects structured output. Type is "json_object" for any

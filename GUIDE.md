@@ -373,7 +373,30 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: applicati
     "type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}}}}'
 ```
 
-`GET /v1/models/{id}` 返回单个模型。`/v1/completions` 等未提供的路由返回 JSON 404；`/v1/embeddings`、`/v1/images/*` 和 `/v1/batches` 只在对应模型或入口存在时注册。
+`GET /v1/models/{id}` 返回单个模型。`/v1/completions`、`/v1/embeddings`、`/v1/rerank`、`/v1/images/*` 和 `/v1/batches` 只在对应模型或入口存在时注册，其余路由返回 JSON 404。
+
+### 旧补全与重排
+
+OpenAI 已弃用 `POST /v1/completions`，Infer 仅为客户端兼容保留。提示按原文编码，
+**不套用聊天模板**，所以 base 与 instruct 模型都可用；只有 `n=1`，没有
+`suffix`/`best_of`。`echo` 把提示拼在生成文本前，`logprobs` 是 0–5 的旧整数形状，
+不能与 `stream` 或 `echo` 同用。提示可以是字符串或至多 64 条的数组。
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/completions -H 'Content-Type: application/json' -d '{
+  "model":"smollm2-135m","prompt":"The capital of France is","max_tokens":8,"echo":true}'
+```
+
+`POST /v1/rerank` 用嵌入模型给文档打分：query 与文档分别编码，按余弦相似度排序，
+返回 `results[{index, relevance_score}]`，支持 `top_n` 与 `return_documents`。
+它是**嵌入重排，不是 cross-encoder**，质量与专用 reranker 不同；文档按嵌入批次
+上限分块，并与 `/v1/embeddings` 共享准入、隔离、指标与追踪。
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/rerank -H 'Content-Type: application/json' -d '{
+  "model":"bge-small","query":"A man is playing a guitar",
+  "documents":["A person performs music on a guitar","The stock market fell sharply on Tuesday"]}'
+```
 
 Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
 传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 Infer 仓库根目录执行，
