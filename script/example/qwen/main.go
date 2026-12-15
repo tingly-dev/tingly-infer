@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -13,10 +14,13 @@ import (
 	"os"
 
 	"github.com/tingly-dev/tingly-infer"
-	"github.com/tingly-dev/tingly-infer/script/example/internal/weights"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 )
 
-const checkpointURL = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf"
+const (
+	qwenRepo = "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+	qwenFile = "qwen2.5-0.5b-instruct-q8_0.gguf"
+)
 
 func main() {
 	model := flag.String("model", ".local/qwen.gguf", "Qwen2.5 0.5B Instruct Q8_0 GGUF")
@@ -24,14 +28,24 @@ func main() {
 	fetch := flag.Bool("fetch", false, "download the example weights and exit")
 	flag.Parse()
 	if *fetch {
-		if err := weights.Download(*model, checkpointURL, infer.QwenSHA256, 800<<20); err != nil {
+		res, err := fetchModel(context.Background(), *model, infer.QwenSHA256)
+		if err != nil {
 			log.Fatal(err)
 		}
+		fmt.Fprintln(os.Stderr, res.Describe())
 		return
 	}
 	if err := chat(*model, *prompt); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// fetchModel resolves the pinned Qwen checkpoint through hfcache (cache first,
+// mirror-aware, offline-aware), verifies the catalog SHA-256 and publishes it.
+func fetchModel(ctx context.Context, dest, want string) (modelfetch.Result, error) {
+	return modelfetch.Fetch(ctx, modelfetch.Request{
+		Repo: qwenRepo, File: qwenFile, Dest: dest, SHA256: want, MaxBytes: 800 << 20,
+	})
 }
 
 func chat(path, prompt string) error {

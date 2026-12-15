@@ -308,7 +308,7 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 [估计] 设想 `tingly-infer convert mlx <HF repo 或目录>`，产物是一个模型包目录：
 
-- `weights/*.safetensors`：优先使用 mlx-community 已量化的权重（先按 [HF 缓存复用](../script/example/internal/weights/hfcache.go) 的做法查本地缓存并校验 SHA-256），否则调用 `mlx_lm.convert -q` 量化。
+- `weights/*.safetensors`：优先使用 mlx-community 已量化的权重（经公共包 [`hfcache`](../hfcache) 查本地缓存并按 LFS SHA-256 校验，未命中才下载），否则调用 `mlx_lm.convert -q` 量化。
 - `graph.mlxfn`：按清单中的分桶追踪，不含权重。
 - `tokenizer.json`、`tokenizer_config.json`（对话模板）、`config.json`。
 - `manifest.json`：MLX 版本、mlx-lm 版本、转换器版本、导出设备（gpu/cpu）、缓存种类、输入输出签名（层数、H、D、dtype、分桶）、各文件 SHA-256。

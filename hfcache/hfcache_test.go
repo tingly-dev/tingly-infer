@@ -1138,3 +1138,39 @@ func TestDownloadNoFilesIsNotACacheHit(t *testing.T) {
 		t.Fatalf("Download of a repo with no model files = %v", err)
 	}
 }
+
+// TestDownloadFileNested resolves a file in a repository subdirectory, keeping
+// the subdirectory in the snapshot and the resolve URL.
+func TestDownloadFileNested(t *testing.T) {
+	h := newFakeHub(t, map[string]string{
+		"config.json":            "{}",
+		"model.safetensors":      "w",
+		"stories260K/story.bin":  "story",
+		"stories260K/tok512.bin": "tokens",
+	})
+	srv := startHub(t, h)
+	root := t.TempDir()
+	r, err := New(Options{CacheDir: root, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.DownloadFile(context.Background(), "org/name", "main", "stories260K/story.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "models--org--name", "snapshots", testSHA, "stories260K", "story.bin"); got != want {
+		t.Fatalf("DownloadFile = %s, want %s", got, want)
+	}
+	if b, err := os.ReadFile(got); err != nil || string(b) != "story" {
+		t.Fatalf("nested file = %q, %v", b, err)
+	}
+	if len(h.resolvePaths) != 1 || h.resolvePaths[0] != "stories260K/story.bin" {
+		t.Fatalf("resolve paths = %q", h.resolvePaths)
+	}
+	// A path that leaves the snapshot is rejected before any request.
+	for _, bad := range []string{"../evil", "a/../../evil", "/abs", `a\b`} {
+		if _, err := r.DownloadFile(context.Background(), "org/name", "main", bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

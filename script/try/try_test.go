@@ -23,8 +23,8 @@ func TestDryRun(t *testing.T) {
 		mode, kind, flag string
 		want             []string
 	}{
-		{"serve", "qwen", "-dry-run", []string{"task example:qwen:fetch MODEL=/nowhere/m.gguf", "task build TARGET=linux:cpu", "-lib none -port 18555 -parallel 2", "task curl:qwen PORT=18555"}},
-		{"serve", "hy", "--dry-run", []string{"task example:hy:fetch HY_MODEL=/nowhere/m.gguf", "task llama:fetch TARGET=linux:cpu", "task llama:check", "-lib auto -port 18555"}},
+		{"serve", "qwen", "-dry-run", []string{"task example:qwen:fetch MODEL=/nowhere/m.gguf", "task build TARGET=linux:cpu", "-lib none -port 18555 -parallel 2", "task curl:qwen PORT=18555", "HF_ENDPOINT=", "HF_HUB_CACHE="}},
+		{"serve", "hy", "--dry-run", []string{"task example:hy:fetch HY_MODEL=/nowhere/m.gguf", "task llama:fetch TARGET=linux:cpu", "task llama:check", "-lib auto -port 18555", "HF_ENDPOINT=", "HF_HUB_CACHE="}},
 		{"curl", "qwen", "-dry-run", []string{"--noproxy '*'", "/v1/models", "中国的首都是哪里？", `"stream":true`, "Bearer $TINGLY_INFER_API_KEY"}},
 		{"curl", "hy", "-dry-run", []string{"翻译为中文", "翻译为英文", `"stream":false`, "Dry run: no request was sent"}},
 	} {

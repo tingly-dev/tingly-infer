@@ -152,9 +152,11 @@ func (r *Resolver) Download(ctx context.Context, repo, revision string, files []
 	return r.download(ctx, repo, revision, files, false)
 }
 
-// DownloadFile fetches one file and returns its path in the snapshot.
+// DownloadFile fetches one file and returns its path in the snapshot. The file
+// may be nested (for example "stories260K/stories260K.bin"), but it must stay
+// inside the snapshot directory.
 func (r *Resolver) DownloadFile(ctx context.Context, repo, revision, file string) (string, error) {
-	if !safeName(file) {
+	if !safeRelName(file) {
 		return "", fmt.Errorf("%w: invalid file %q", ErrNotFound, file)
 	}
 	res, err := r.download(ctx, repo, revision, []string{file}, false)
@@ -692,7 +694,7 @@ func (r *Resolver) download(ctx context.Context, repo, revision string, files []
 		return Result{}, err
 	}
 	for _, f := range files {
-		if !safeName(f) {
+		if !safeRelName(f) {
 			return Result{}, fmt.Errorf("%w: invalid file %q", ErrNotFound, f)
 		}
 	}
@@ -730,7 +732,7 @@ func download(ctx context.Context, repo, revision, root string, opt Options, fil
 	}
 	extra := map[string]bool{}
 	for _, f := range filter {
-		if !safeName(f) {
+		if !safeRelName(f) {
 			return Result{}, fmt.Errorf("%w: invalid file %q", ErrNotFound, f)
 		}
 		extra[f] = true
@@ -1144,7 +1146,7 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 		return blob, 0, false, nil
 	}
 	incomplete := filepath.Join(blobsDir, incompleteName(f, blob, sha))
-	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
+	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + escapeFilePath(f.Path)
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		have := fileSize(incomplete)
@@ -1524,7 +1526,15 @@ func linkOnce(dir, name, blob string) error {
 
 func linkBlob(dir, name, blob string) error {
 	dst := filepath.Join(dir, name)
-	if rel, err := filepath.Rel(dir, blob); err == nil {
+	// A nested file needs its parent directories inside the snapshot.
+	if parent := filepath.Dir(dst); parent != dir {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	// The target of a relative symlink resolves from the link's own directory,
+	// which for a nested file is below the snapshot root.
+	if rel, err := filepath.Rel(filepath.Dir(dst), blob); err == nil {
 		if err := os.Symlink(rel, dst); err == nil {
 			return nil
 		}
@@ -1657,8 +1667,33 @@ func safeName(name string) bool {
 	return name != "" && !strings.ContainsAny(name, `/\`) && name != "." && name != ".."
 }
 
+// safeRelName accepts a file path that stays inside the snapshot: safe path
+// segments joined by "/". Nested files (a model subdirectory) are allowed;
+// absolute paths, backslashes and ".." segments are not.
+func safeRelName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\`) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if !safeName(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func escapeRepo(repo string) string {
 	parts := strings.Split(repo, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
+// escapeFilePath escapes each path segment but keeps the separating slashes,
+// so a nested file resolves at /resolve/<rev>/dir/file rather than %2F.
+func escapeFilePath(file string) string {
+	parts := strings.Split(file, "/")
 	for i := range parts {
 		parts[i] = url.PathEscape(parts[i])
 	}

@@ -2,9 +2,28 @@
 
 [快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/README.md#实现与决策)
 
-- [构建与启动](#task-构建与启动) · [自定义 GGUF](#接入自己的-gguf) · [混元翻译](#混元翻译与通用模板)
+- [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [混元翻译](#混元翻译与通用模板)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
+
+## 模型下载（hfcache）
+
+仓库内所有模型权重都经公共包 [`hfcache`](hfcache/doc.go) 解析与下载：示例任务、`serve:*`/`curl:*` 与手动下载共用同一实现，因此镜像、令牌、断点续传、离线模式和 `huggingface-cli` 缓存共享在各处一致。解析到文件后按固定 SHA-256 校验（示例清单内的摘要与 HY 的固定提交始终为准），再以硬链接发布到 `.local`；跨文件系统时复制。
+
+```sh
+task example:qwen:fetch                                   # 官方站
+HF_ENDPOINT=https://hf-mirror.com task example:qwen:fetch # 镜像站
+task fetch REPO=Qwen/Qwen3-0.6B-GGUF FILE=Qwen3-0.6B-Q8_0.gguf DEST=.local/qwen3.gguf
+```
+
+- `HF_ENDPOINT`：Hugging Face 基址，默认 `https://huggingface.co`，可带路径前缀（如 `https://mirror.example/huggingface`）。元数据、文件树分页、`resolve/` 与 blob 重定向都走该地址；重定向回官方站的链接会改写回镜像，CDN 主机保持原样。
+- 缓存：`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`，布局与 `huggingface-cli` 相同（`models--org--name/{blobs,snapshots,refs}`），两个客户端可互相复用。命中缓存不联网。
+- 离线：`HF_HUB_OFFLINE=1` 或 `task fetch ... OFFLINE=1` 只读缓存；缺失时报出查找过的缓存根。
+- 令牌：`HF_TOKEN`、`HF_TOKEN_PATH` 或 `~/.huggingface/token`，只发送给配置的 endpoint 主机，不写日志。
+- 每次下载打印实际使用的 endpoint、缓存根以及命中或下载，例如：
+  `Qwen/.../qwen2.5-0.5b-instruct-q8_0.gguf@main: cache hit via https://huggingface.co (cache /path/hub) -> .local/qwen.gguf [offline]`
+
+`task fetch` 的 `REVISION`、`SHA256` 与 `MAX_BYTES` 可分别固定版本、摘要和大小上限。硬链接与缓存 blob 共享 inode，就地编辑 `.local` 下的权重会同时改坏缓存；需要修改时先复制。GGUF 按只读使用。
 
 ## 推理观测和评测
 
@@ -119,9 +138,7 @@ Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在�
 
 ```sh
 mkdir -p .local
-cd .local
-curl -fL https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf -o qwen.gguf
-cd ..
+task example:qwen:fetch
 export TINGLY_QWEN="$PWD/.local/qwen.gguf"
 CGO_ENABLED=0 go test -count=1 ./...
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
@@ -267,7 +284,7 @@ TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBrid
 ```sh
 mkdir -p .local
 export TINGLY_QWEN3="$PWD/.local/qwen3.gguf"
-curl -fL https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf -o "$TINGLY_QWEN3"
+task fetch REPO=Qwen/Qwen3-0.6B-GGUF FILE=Qwen3-0.6B-Q8_0.gguf DEST="$TINGLY_QWEN3"
 CGO_ENABLED=0 go test -count=1 -run TestQwen3Checkpoint -v ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN3"
 ```
@@ -291,7 +308,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 ```sh
 mkdir -p .local
 export TINGLY_QWEN35="$PWD/.local/qwen35.gguf"
-curl -fL https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q8_0.gguf -o "$TINGLY_QWEN35"
+task fetch REPO=unsloth/Qwen3.5-0.8B-GGUF FILE=Qwen3.5-0.8B-Q8_0.gguf DEST="$TINGLY_QWEN35"
 CGO_ENABLED=0 go test -count=1 -run TestQwen35Checkpoint -v ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$TINGLY_QWEN35"
 ```
@@ -305,9 +322,8 @@ UD-IQ2_XXS 单文件（8,486,237,632 字节）。在 Infer 仓库根目录执行
 ```sh
 mkdir -p .local/inkling
 export TINGLY_INKLING="$PWD/.local/inkling/ink.gguf"
-curl -fL https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-IQ2_XXS.gguf -o "$TINGLY_INKLING.part" &&
-  echo "2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544  $TINGLY_INKLING.part" | sha256sum -c - &&
-  mv "$TINGLY_INKLING.part" "$TINGLY_INKLING"
+task fetch REPO=unsloth/Inkling-2-Mini-GGUF FILE=Inkling-2-Mini-UD-IQ2_XXS.gguf \
+  DEST="$TINGLY_INKLING" SHA256=2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544 MAX_BYTES=8486237632
 CGO_ENABLED=0 go test -count=1 -timeout 15m -run '^TestInklingCheckpoint$' -v ./internal/runtime
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 ./tingly-infer -timeout 15m -model "$TINGLY_INKLING"
@@ -459,13 +475,12 @@ TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持
 
 从仓库根目录启动，两个示例使用同一端口，请分别运行。
 
-需要 Go 1.27 和 curl。两份文件合计约 1 MiB，首次下载后可离线运行。
+需要 Go 1.27。两份文件合计约 1 MiB，首次下载后可离线运行。
 加载时校验 SHA-256，仅接受下列配套文件。使用或分发模型前请查阅上游许可。
 
 ```sh
-base=https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K
-curl -fL "$base/stories260K.bin" -o stories260K.bin
-curl -fL "$base/tok512.bin" -o tok512.bin
+task fetch REPO=karpathy/tinyllamas FILE=stories260K/stories260K.bin DEST=stories260K.bin
+task fetch REPO=karpathy/tinyllamas FILE=stories260K/tok512.bin DEST=tok512.bin
 TINGLY_INFER_ASSETS="$PWD" go test ./...
 TINGLY_INFER_ASSETS="$PWD" go test -bench=Stories -benchmem ./internal/backend/stories
 go run ./cmd/tingly-infer

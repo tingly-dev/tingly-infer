@@ -56,6 +56,19 @@ else
 fi
 base="http://127.0.0.1:$port"
 
+# hfcache reads HF_ENDPOINT and the hub cache from the environment; show the
+# values a fetch would use (same precedence: HF_HUB_CACHE, HF_HOME/hub, home).
+hf_endpoint=${HF_ENDPOINT:-https://huggingface.co}
+hf_cache=${HF_HUB_CACHE:-}
+if [ -z "$hf_cache" ]; then
+	if [ -n "${HF_HOME:-}" ]; then hf_cache="$HF_HOME/hub"; else hf_cache="$HOME/.cache/huggingface/hub"; fi
+fi
+hf_offline=
+case "$(printf '%s' "${HF_HUB_OFFLINE:-}" | tr '[:upper:]' '[:lower:]')" in
+1 | true | yes) hf_offline=' HF_HUB_OFFLINE=1' ;;
+esac
+hf_env="hfcache: HF_ENDPOINT=$hf_endpoint HF_HUB_CACHE=$hf_cache$hf_offline"
+
 step() { printf '\n==> %s\n' "$*"; }
 # show prints a command in copy-pasteable form.
 show() {
@@ -96,10 +109,10 @@ if [ "$mode" = serve ]; then
 		exit 1
 	fi
 	if [ "$kind" = qwen ]; then
-		step "Fetch Qwen2.5 0.5B Q8_0 to $model if missing (SHA-256 verified; reuses the Hugging Face cache)"
+		step "Fetch Qwen2.5 0.5B Q8_0 to $model if missing (SHA-256 verified; $hf_env)"
 		if [ -f "$model" ]; then echo "  found $model"; else run task example:qwen:fetch MODEL="$model"; fi
 	else
-		step "Fetch HY-MT1.5 1.8B Q4_K_M to $model if missing (SHA-256 verified; reuses the Hugging Face cache)"
+		step "Fetch HY-MT1.5 1.8B Q4_K_M to $model if missing (SHA-256 verified; $hf_env)"
 		if [ -f "$model" ]; then echo "  found $model"; else run task example:hy:fetch HY_MODEL="$model"; fi
 		if [ "$lib" = none ]; then
 			echo "HY-MT needs llama.cpp; LIB=none is not supported" >&2
