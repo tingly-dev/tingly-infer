@@ -171,6 +171,9 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 			r.MMProj = filepath.Join(filepath.Dir(path), r.MMProj)
 		}
 		cfg := infer.ModelConfig{Path: r.Path, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
+		if r.KVType != nil && r.Runtime != nil && r.Runtime.KVType != nil {
+			return nil, fmt.Errorf("model %q: set either kv_type or runtime.kv_type, not both", r.ID)
+		}
 		if err := checkAdapters(r.Adapters); err != nil {
 			return nil, fmt.Errorf("model %q: %w", r.ID, err)
 		}

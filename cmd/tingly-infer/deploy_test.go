@@ -422,6 +422,18 @@ spec:
 	if !strings.Contains(out.String(), "no chat KV state") || !strings.Contains(out.String(), "validate: FAILED") {
 		t.Fatalf("invalid override not reported:\n%s", out.String())
 	}
+
+	// Offload pairing is checked on the layered values: without an inherited
+	// host budget a disk-only override is still a config error.
+	noHost := strings.Replace(valid, "runtime: {parallel: 1, batchTokens: 256}",
+		"runtime: {kvOffloadDiskMiB: 64, kvOffloadDir: /var/tmp/kv}", 1)
+	if err := os.WriteFile(path, []byte(noHost), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runValidate([]string{"--config", path}, &out); !strings.Contains(out.String(), "disk KV offload requires a host offload budget") {
+		t.Fatalf("disk override without host not reported: %v\n%s", err, out.String())
+	}
 }
 
 func TestValidateStrictFailsOnWarning(t *testing.T) {

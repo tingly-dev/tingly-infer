@@ -33,6 +33,30 @@ func TestOffloadBudgetClampedByProcess(t *testing.T) {
 	if err != nil || o.OffloadMiB != 512 {
 		t.Fatal("unlimited ledger clamped", o.OffloadMiB, err)
 	}
+	// A configured value outside the accepted range is still a typo even
+	// though a process limit would have hidden it.
+	if _, err := (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 1<<20 + 1, OffloadHost: host}).resolve(spec); err == nil {
+		t.Fatal("out-of-range offload accepted under a process limit")
+	}
+}
+
+// Offload pairing is validated on the effective values, so a model override
+// may supply only the disk tier and inherit the host budget.
+func TestOffloadOverrideUsesInheritedHost(t *testing.T) {
+	spec := model.Spec{Info: model.Info{ID: "chat", Sequences: true}}
+	o, err := (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 64,
+		OffloadDiskMiB: 128, OffloadDir: "/var/tmp/kv"}).resolve(spec)
+	if err != nil || o.OffloadMiB != 64 || o.OffloadDiskMiB != 128 {
+		t.Fatal("layered offload rejected", o.OffloadMiB, o.OffloadDiskMiB, err)
+	}
+	nohost := CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadDiskMiB: 64, OffloadDir: "/var/tmp/kv"}
+	if _, err := nohost.resolve(spec); err == nil {
+		t.Fatal("disk offload accepted without a host budget")
+	}
+	nodisk := CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 64, OffloadDir: "/var/tmp/kv"}
+	if _, err := nodisk.resolve(spec); err == nil {
+		t.Fatal("offload directory accepted without a disk budget")
+	}
 }
 
 // Embedding-only checkpoints have no chat KV state. This is checked when the

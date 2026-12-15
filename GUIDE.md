@@ -832,7 +832,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
 | spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
-| runtime | 每个文本模型覆盖 `spec.runtime` 的子集：sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、parallel。未写字段继承全局值。sessions、前缀、batch、KV 量化与 offload 对仅嵌入模型不可用，`validate` 在加载前拒绝；image 块不能设置。进程级 offload 预算仍会截断单个模型的值，见[按模型的运行参数](.design/lifecycle.md#按模型的运行参数) |
+| runtime | 每个文本模型覆盖 `spec.runtime` 的子集：sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、batch、parallel。未写字段继承全局值。sessions、前缀、batch、KV 量化与 offload 对仅嵌入模型不可用，`validate` 在加载前拒绝；image 块不能设置。进程级 offload 预算仍会截断单个模型的值，见[按模型的运行参数](.design/lifecycle.md#按模型的运行参数) |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
 | placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
@@ -848,6 +848,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 
 ```sh
 task llama:fetch
+task pull CONFIG=config/mixed.yaml
 task serve CONFIG=config/mixed.yaml
 ```
 

@@ -140,6 +140,7 @@ spec:
         kvOffloadMiB: 64
         kvOffloadDiskMiB: 128
         kvOffloadDir: /var/tmp/kv
+        batch: true
     - id: embed
       path: embed.gguf
       runtime:
@@ -147,7 +148,13 @@ spec:
         sessionTTL: 0s
         kvType: f16
         parallel: 4
+        batch: false
         batchTokens: 512
+    - id: disk
+      path: disk.gguf
+      runtime:
+        kvOffloadDiskMiB: 32
+        kvOffloadDir: /var/tmp/kv2
     - id: bare
       path: bare.gguf
 `
@@ -164,14 +171,19 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, embed, bare := configs[0].Options, configs[1].Options, configs[2].Options
+	chat, embed, disk, bare := configs[0].Options, configs[1].Options, configs[2].Options, configs[3].Options
 	if chat.Sessions != 2 || chat.Parallel != 2 || chat.PrefixSlots != 1 || chat.OffloadMiB != 64 ||
-		chat.OffloadDiskMiB != 128 || chat.OffloadDir != "/var/tmp/kv" || chat.KVType != infer.KVTypeQ8_0 {
+		chat.OffloadDiskMiB != 128 || chat.OffloadDir != "/var/tmp/kv" || chat.KVType != infer.KVTypeQ8_0 || !chat.Batch {
 		t.Fatalf("chat options: %+v", chat)
 	}
-	if embed.Sessions != 0 || embed.SessionTTL != 0 || embed.Parallel != 4 || embed.BatchTokens != 512 ||
+	if embed.Sessions != 0 || embed.SessionTTL != 0 || embed.Parallel != 4 || embed.BatchTokens != 512 || embed.Batch ||
 		embed.KVType != infer.KVTypeF16 || embed.PrefixSlots != 0 || embed.OffloadMiB != 0 {
 		t.Fatalf("embed overrides: %+v", embed)
+	}
+	// A disk override may rely on the inherited host budget; pairing is
+	// validated on the layered values, not within the block.
+	if disk.OffloadMiB != 0 || disk.OffloadDiskMiB != 32 || disk.OffloadDir != "/var/tmp/kv2" {
+		t.Fatalf("disk override: %+v", disk)
 	}
 	// An omitted runtime block keeps the service default.
 	if bare.Sessions != 2 || bare.Parallel != 2 || bare.KVType != infer.KVTypeQ8_0 || bare.BatchTokens != 256 {
@@ -195,11 +207,9 @@ spec:
 		{"prefix-slots", "prefixSlots: 9"},
 		{"parallel", "parallel: 0"},
 		{"batch-tokens", "batchTokens: 9000"},
-		{"session-ttl", "sessionTTL: -1s"},
+		{"session-ttl", "sessionTTL: later"},
 		{"kv-type", "kvType: q4_k"},
 		{"offload-negative", "kvOffloadMiB: -1"},
-		{"disk-without-host", "kvOffloadDiskMiB: 64"},
-		{"dir-without-disk", "kvOffloadMiB: 64, kvOffloadDir: /tmp/kv"},
 		{"relative-dir", "kvOffloadMiB: 64, kvOffloadDiskMiB: 64, kvOffloadDir: relative"},
 		{"unknown", "sesssions: 1"},
 	} {
@@ -228,6 +238,40 @@ spec:
 	}
 	if _, err := readConfig(path, configFlags()); err == nil {
 		t.Fatal("accepted runtime on an image model")
+	}
+
+	// Two spellings of the KV type in one entry are ambiguous.
+	conflict := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: conflict}
+spec:
+  models:
+    - id: bad
+      path: bad.gguf
+      kvType: q4_0
+      runtime: {kvType: f16}
+`
+	if err := os.WriteFile(path, []byte(conflict), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted kvType and runtime.kvType together")
+	}
+}
+
+// The JSON catalog uses the same override shape, including string durations.
+func TestJSONModelRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	body := `[{"id":"q","path":"q.gguf","runtime":{"sessions":1,"session_ttl":"30s","parallel":2}}]`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configs, err := readModels(path, infer.CPUOptions{Context: 512}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) != 1 || configs[0].Options.Sessions != 1 || configs[0].Options.SessionTTL != 30*time.Second || configs[0].Options.Parallel != 2 {
+		t.Fatalf("json runtime override: %+v", configs)
 	}
 }
 

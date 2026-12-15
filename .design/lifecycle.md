@@ -118,13 +118,13 @@ TestLoRAHotReload 走 Manager 的卸载/重载路径；其余真实权重用例�
 
 **问题**　会话、批处理 token、KV offload 与 KV 类型原先只能设置成整组共用。同一进程内同时提供聊天模型和 bge 这类仅嵌入模型时，聊天所需的 `sessions` 与 offload 也会落到嵌入模型上，解析阶段即报 “embedding model has no chat KV state”，迫使运维为两类模型各起一个 worker，浪费进程和显存。
 
-**方案**　考虑过三种做法：按模型种类自动丢弃不兼容的全局设置；只允许整组配置并继续拆进程；让 `spec.models[]` 覆盖部分运行参数。自动丢弃会把运维写下的值静默改掉；拆进程成本最高。选择显式覆盖：`spec.runtime` 仍是默认值，`spec.models[].runtime` 可覆盖 sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens 与 parallel，未写的字段继承默认值。
+**方案**　考虑过三种做法：按模型种类自动丢弃不兼容的全局设置；只允许整组配置并继续拆进程；让 `spec.models[]` 覆盖部分运行参数。自动丢弃会把运维写下的值静默改掉；拆进程成本最高。选择显式覆盖：`spec.runtime` 仍是默认值，`spec.models[].runtime` 可覆盖 sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、batch 与 parallel，未写的字段继承默认值。offload 三个字段按叠加后的有效值成对校验，因此模型可以只覆盖磁盘预算而沿用命令行/全局的 host 预算。`kvType` 与旧的模型级 `kvType` 不能同时出现，避免一个值被静默忽略。
 
-**校验与能力过滤**　覆盖值在转换成 `ModelConfig` 时叠加到默认值上，再与 GGUF 描述一起执行 `CPUOptions.resolve`，因此 Manager 构造、`validate` 和热重载都会在加载前检查。仅嵌入模型没有聊天 KV：sessions、prefixSlots、batch 以及 KV 量化/offload 都会被拒绝，错误信息点名该模型，而不是等到第一次冷启动。生图条目不能设置 `runtime`；`kvOffloadDir` 必须是绝对路径且与磁盘预算成对出现。默认值本身若与模型种类冲突，同样在解析阶段拒绝，不会静默改写。运维需要为同一进程内的嵌入模型显式写 `sessions: 0` 等零值，或把聊天参数放在聊天模型自己的 `runtime` 块里。
+**校验与能力过滤**　覆盖值在转换成 `ModelConfig` 时叠加到默认值上，再与 GGUF 描述一起执行 `CPUOptions.resolve`，因此 Manager 构造、`validate` 和热重载都会在加载前检查。仅嵌入模型没有聊天 KV：sessions、prefixSlots、batch 以及 KV 量化/offload 都会被拒绝，错误信息点名该模型，而不是等到第一次冷启动。生图条目不能设置 `runtime`；`kvOffloadDir` 必须是绝对路径，且与叠加后的磁盘预算成对。默认值本身若与模型种类冲突，同样在解析阶段拒绝，不会静默改写。运维需要为同一进程内的嵌入模型显式写 `sessions: 0` 等零值，或把聊天参数放在聊天模型自己的 `runtime` 块里。
 
 **全局约束**　覆盖只影响单个实例的准入与 KV 布局。进程级账本不受影响：`-kv-offload-host-limit-mib` 的 host 账本仍由所有模型共享，每个模型的 `kvOffloadMiB` 会先按进程预算截断，再据此创建 offload tier 和报告 `/healthz`；VRAM 账本、`maxLoaded` 与每模型的 8192 token 位置预算仍在原有位置统一执行。热重载按解析后的 `ModelConfig` 比较，只有覆盖值变化的模型被替换，其他模型的实例、会话和 KV 保留。
 
-**观测**　`/healthz` 的每个文本模型新增 `options`：context、parallel、queue、sessions、sessionTTL、prefixSlots、kvType、batch、batchTokens、kvOffloadMiB 与 kvOffloadDiskMiB，已加载和未加载时都可用。`validate` 也逐模型打印同一组生效值。示例见 [config/mixed.yaml](../config/mixed.yaml)。
+**观测**　`/healthz` 的每个文本模型新增 `options`：context、parallel、queue、sessions、sessionTTL、prefixSlots、kvType、batch、batchTokens、kvOffloadMiB 与 kvOffloadDiskMiB，已加载和未加载时都可用，值是 resolve 后的生效值。`validate` 逐模型打印叠加后的配置子集，标注为 configured，因为 GGUF 上下文上限与嵌入默认值要到实例创建时才确定；两者以 `/healthz` 为准。示例见 [config/mixed.yaml](../config/mixed.yaml)。
 
 **验证**　TestModelRuntimeConfig 覆盖继承、覆盖与显式零值；TestInvalidModelRuntime 覆盖范围、KV 类型、offload 成对与生图条目；TestValidateMixedModelRuntime 在同一份配置里放聊天模型与 bge，确认 validate 通过，并把 bge 的 `sessions: 1` 报为配置错误。TestOffloadBudgetClampedByProcess 检查进程预算截断；TestHealthRuntimeOptions 检查 `/healthz` 的 `options`；TestReloadPerModelRuntimeOptions 检查只改一个模型的覆盖时另一个模型的会话继续可用。
 

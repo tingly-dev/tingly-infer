@@ -185,20 +185,23 @@ type modelEntry struct {
 // default, which is how a chat model can use KV sessions while an
 // embedding-only model in the same process leaves them off.
 type modelRuntime struct {
-	Sessions       *int           `yaml:"sessions" json:"sessions,omitempty"`
-	SessionTTL     *time.Duration `yaml:"sessionTTL" json:"session_ttl,omitempty"`
-	PrefixSlots    *int           `yaml:"prefixSlots" json:"prefix_slots,omitempty"`
-	KVType         *string        `yaml:"kvType" json:"kv_type,omitempty"`
-	OffloadMiB     *int           `yaml:"kvOffloadMiB" json:"kv_offload_mib,omitempty"`
-	OffloadDiskMiB *int           `yaml:"kvOffloadDiskMiB" json:"kv_offload_disk_mib,omitempty"`
-	OffloadDir     *string        `yaml:"kvOffloadDir" json:"kv_offload_dir,omitempty"`
-	BatchTokens    *int           `yaml:"batchTokens" json:"batch_tokens,omitempty"`
-	Parallel       *int           `yaml:"parallel" json:"parallel,omitempty"`
+	Sessions       *int    `yaml:"sessions" json:"sessions,omitempty"`
+	SessionTTL     *string `yaml:"sessionTTL" json:"session_ttl,omitempty"`
+	PrefixSlots    *int    `yaml:"prefixSlots" json:"prefix_slots,omitempty"`
+	KVType         *string `yaml:"kvType" json:"kv_type,omitempty"`
+	OffloadMiB     *int    `yaml:"kvOffloadMiB" json:"kv_offload_mib,omitempty"`
+	OffloadDiskMiB *int    `yaml:"kvOffloadDiskMiB" json:"kv_offload_disk_mib,omitempty"`
+	OffloadDir     *string `yaml:"kvOffloadDir" json:"kv_offload_dir,omitempty"`
+	BatchTokens    *int    `yaml:"batchTokens" json:"batch_tokens,omitempty"`
+	Batch          *bool   `yaml:"batch" json:"batch,omitempty"`
+	Parallel       *int    `yaml:"parallel" json:"parallel,omitempty"`
 }
 
 // check rejects values no backend could honour. Combinations that depend on
 // the model kind, such as KV sessions on an embedding checkpoint, are left to
-// option resolution, which has the GGUF header.
+// option resolution, which has the GGUF header. Offload fields are checked
+// together by resolve, after the override is layered over the inherited host
+// budget.
 func (m *modelRuntime) check() error {
 	if m == nil {
 		return nil
@@ -206,8 +209,10 @@ func (m *modelRuntime) check() error {
 	if m.Sessions != nil && (*m.Sessions < 0 || *m.Sessions > 8) {
 		return errors.New("sessions must be 0..8")
 	}
-	if m.SessionTTL != nil && *m.SessionTTL < 0 {
-		return errors.New("sessionTTL must not be negative")
+	if m.SessionTTL != nil {
+		if d, err := time.ParseDuration(*m.SessionTTL); err != nil || d < 0 {
+			return errors.New("sessionTTL must be a nonnegative duration")
+		}
 	}
 	if m.PrefixSlots != nil && (*m.PrefixSlots < 0 || *m.PrefixSlots > 8) {
 		return errors.New("prefixSlots must be 0..8")
@@ -228,21 +233,11 @@ func (m *modelRuntime) check() error {
 	if m.OffloadMiB != nil && (*m.OffloadMiB < 0 || *m.OffloadMiB > 1<<20) {
 		return errors.New("kvOffloadMiB must be 0..1048576")
 	}
-	if m.OffloadDiskMiB != nil {
-		if *m.OffloadDiskMiB < 0 || *m.OffloadDiskMiB > 1<<24 {
-			return errors.New("kvOffloadDiskMiB must be 0..16777216")
-		}
-		if *m.OffloadDiskMiB > 0 && (m.OffloadMiB == nil || *m.OffloadMiB == 0) {
-			return errors.New("kvOffloadDiskMiB requires kvOffloadMiB")
-		}
+	if m.OffloadDiskMiB != nil && (*m.OffloadDiskMiB < 0 || *m.OffloadDiskMiB > 1<<24) {
+		return errors.New("kvOffloadDiskMiB must be 0..16777216")
 	}
-	if m.OffloadDir != nil && *m.OffloadDir != "" {
-		if !filepath.IsAbs(*m.OffloadDir) {
-			return errors.New("kvOffloadDir must be an absolute path")
-		}
-		if m.OffloadDiskMiB == nil || *m.OffloadDiskMiB == 0 {
-			return errors.New("kvOffloadDir requires kvOffloadDiskMiB")
-		}
+	if m.OffloadDir != nil && *m.OffloadDir != "" && !filepath.IsAbs(*m.OffloadDir) {
+		return errors.New("kvOffloadDir must be an absolute path")
 	}
 	return nil
 }
@@ -268,7 +263,14 @@ func (m *modelRuntime) apply(o *infer.CPUOptions) error {
 	set(&o.BatchTokens, m.BatchTokens)
 	set(&o.Parallel, m.Parallel)
 	if m.SessionTTL != nil {
-		o.SessionTTL = *m.SessionTTL
+		d, err := time.ParseDuration(*m.SessionTTL)
+		if err != nil {
+			return err
+		}
+		o.SessionTTL = d
+	}
+	if m.Batch != nil {
+		o.Batch = *m.Batch
 	}
 	if m.OffloadDir != nil {
 		o.OffloadDir = *m.OffloadDir
@@ -486,6 +488,9 @@ func (e modelEntry) registration() (registration, error) {
 	}
 	if e.Runtime != nil && e.Image != nil {
 		return registration{}, errors.New("runtime is for a text model, not an image block")
+	}
+	if e.KVType != nil && e.Runtime != nil && e.Runtime.KVType != nil {
+		return registration{}, errors.New("set either kvType or runtime.kvType, not both")
 	}
 	if err := e.Runtime.check(); err != nil {
 		return registration{}, fmt.Errorf("runtime: %w", err)
