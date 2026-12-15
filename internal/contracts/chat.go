@@ -42,8 +42,8 @@ type ChatOptions struct {
 	ThinkingBudget int
 	// System is the system prompt given separately from the messages, as in
 	// Anthropic Messages. It cannot be combined with a leading system message.
-	System            string
-	MaxTokens         int
+	System    string
+	MaxTokens int
 	// FitContext marks MaxTokens as an upper bound rather than a hard budget:
 	// generation shrinks it to the context left after the prompt and reports
 	// finish_reason length when it is reached. Zero MaxTokens then means
