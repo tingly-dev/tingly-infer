@@ -35,38 +35,56 @@ while [ $# -gt 0 ]; do
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-mkdir -p "$WORK"
-WORK=$(cd "$WORK" && pwd)
 if [ -n "$CACHE" ]; then
-  mkdir -p "$CACHE"
-  export HF_HUB_CACHE=$(cd "$CACHE" && pwd)
+  if [ -n "$DRY" ]; then
+    export HF_HUB_CACHE=$CACHE
+  else
+    mkdir -p "$CACHE"
+    export HF_HUB_CACHE=$(cd "$CACHE" && pwd)
+  fi
 fi
 if [ ${#MODELS[@]} -eq 0 ] && [ -z "$LIST" ]; then
   LIST=$HERE/oracle-models.txt
 fi
-PY="$VENV/bin/python -I"
-run() { echo "+ $*"; [ -n "$DRY" ] || "$@"; }
-SITE=$($PY -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-export LD_LIBRARY_PATH="$SITE/mlx/lib:$SITE/mlx_cpu.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-# Dry runs still print the per-model plan (cache hit or download size) and
-# write nothing.
+# Bash 3.2 (macOS) errors on an empty array under `set -u`, so build the
+# argument list explicitly. It is never empty: MODELS or LIST is set above.
+MODEL_ARGS=()
+if [ -n "$LIST" ]; then MODEL_ARGS+=(--list "$LIST"); fi
+if [ ${#MODELS[@]} -gt 0 ]; then MODEL_ARGS+=("${MODELS[@]}"); fi
 if [ -n "$DRY" ]; then
-  run $PY "$HERE/oracle.py" --out "$WORK/refs" --steps "$STEPS" --dry-run \
-    ${LIST:+--list "$LIST"} "${MODELS[@]}"
-  run env CGO_ENABLED=0 go -C "$ROOT" build -tags mlxspike -o "$WORK/runner" ./script/mlxexport/runner
-  run $PY "$HERE/mlxexport.py" --out "$WORK/store" --cap "$CAP" --chunk "$CHUNK" --device "$DEVICE" \
-    ${LIST:+--list "$LIST"} "${MODELS[@]}"
-  run $PY "$HERE/oracle.py" --out "$WORK/refs" --steps "$STEPS" \
-    ${LIST:+--list "$LIST"} "${MODELS[@]}"
+  case $WORK in /*) ;; *) WORK=$PWD/$WORK ;; esac  # no mkdir in a dry run
+else
+  mkdir -p "$WORK"
+  WORK=$(cd "$WORK" && pwd)
+fi
+PY="$VENV/bin/python -I"
+SITE=
+if [ -x "$VENV/bin/python" ]; then
+  SITE=$($PY -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+  export LD_LIBRARY_PATH="$SITE/mlx/lib:$SITE/mlx_cpu.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
+# Dry run: print the per-model plan for real (cache hit or download size, no
+# downloads) and echo the commands that would follow.
+if [ -n "$DRY" ]; then
+  if [ -n "$SITE" ]; then
+    $PY "$HERE/oracle.py" --out "$WORK/refs" --steps "$STEPS" --device "$DEVICE" --dry-run \
+      "${MODEL_ARGS[@]}"
+  else
+    echo "(venv is not set up yet; skipping the per-model plan)"
+  fi
+  echo "+ env CGO_ENABLED=0 go -C $ROOT build -tags mlxspike -o $WORK/runner ./script/mlxexport/runner"
+  echo "+ $PY $HERE/mlxexport.py --out $WORK/store --cap $CAP --chunk $CHUNK --device $DEVICE ${MODEL_ARGS[*]}"
+  echo "+ $PY $HERE/oracle.py --out $WORK/refs --steps $STEPS --device $DEVICE ${MODEL_ARGS[*]}"
   echo "+ MLX_LIB=$LIB MLX_ORACLE_STORE=$WORK/store MLX_ORACLE_REFS=$WORK/refs go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -v"
   exit 0
 fi
+: "${SITE:?$VENV/bin/python is missing; run script/mlxexport/setup.sh first}"
 
 env CGO_ENABLED=0 go -C "$ROOT" build -tags mlxspike -o "$WORK/runner" ./script/mlxexport/runner
 $PY "$HERE/mlxexport.py" --out "$WORK/store" --cap "$CAP" --chunk "$CHUNK" --device "$DEVICE" \
-  ${LIST:+--list "$LIST"} "${MODELS[@]}"
-$PY "$HERE/oracle.py" --out "$WORK/refs" --steps "$STEPS" \
-  ${LIST:+--list "$LIST"} "${MODELS[@]}"
+  "${MODEL_ARGS[@]}"
+$PY "$HERE/oracle.py" --out "$WORK/refs" --steps "$STEPS" --device "$DEVICE" \
+  "${MODEL_ARGS[@]}"
 MLX_LIB=$LIB MLX_ORACLE_STORE="$WORK/store" MLX_ORACLE_REFS="$WORK/refs" MLX_ORACLE_DEVICE="$DEVICE" \
   env CGO_ENABLED=0 go -C "$ROOT" test -tags mlxspike -count=1 -v ./script/mlxexport/runner -run TestOracle

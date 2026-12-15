@@ -164,6 +164,13 @@ func (m *mlxc) loadWeights(modelDir string, g *mlxgraph.Graph, s handle) (handle
 		return 0, err
 	}
 	shards := map[string]handle{}
+	// The kwargs map holds its own references; the shard maps can go at any
+	// return, including an error partway through.
+	defer func() {
+		for _, w := range shards {
+			m.mapFree(w)
+		}
+	}()
 	for _, f := range files {
 		var w, meta handle = m.mapNew(), 0
 		if rc := m.loadST(&w, &meta, f, s); rc != 0 {
@@ -180,15 +187,15 @@ func (m *mlxc) loadWeights(modelDir string, g *mlxgraph.Graph, s handle) (handle
 	for _, p := range g.Params {
 		arr := m.arrNew()
 		if rc := m.mapGet(&arr, shards[tensors[p.Name].Shard], p.Name); rc != 0 {
+			m.mapFree(kw)
 			return 0, fmt.Errorf("get %s: %s", p.Name, lastErr)
 		}
 		if rc := m.mapInsert(kw, p.Name, arr); rc != 0 {
+			m.arrFree(arr)
+			m.mapFree(kw)
 			return 0, fmt.Errorf("insert %s: %s", p.Name, lastErr)
 		}
 		m.arrFree(arr)
-	}
-	for _, w := range shards {
-		m.mapFree(w)
 	}
 	return kw, nil
 }

@@ -147,7 +147,7 @@ func findModel(ref *oracle.Reference) (string, bool) {
 			return dir, true
 		}
 	}
-	if dir, ok := localModelDir(ref.Model); ok {
+	if dir, ok := localModelDir(ref.Model, ref.Revision); ok {
 		return dir, true
 	}
 	if isModelDir(ref.Model) {
@@ -164,7 +164,7 @@ func isModelDir(dir string) bool {
 	return len(shards) > 0
 }
 
-func localModelDir(repo string) (string, bool) {
+func localModelDir(repo, revision string) (string, bool) {
 	var roots []string
 	if v := os.Getenv("HF_HUB_CACHE"); v != "" {
 		roots = append(roots, v)
@@ -177,6 +177,14 @@ func localModelDir(repo string) (string, bool) {
 	}
 	base := "models--" + strings.ReplaceAll(repo, "/", "--")
 	for _, root := range roots {
+		// The reference records the exact commit; using another cached
+		// snapshot would compare it against different weights.
+		if revision != "" {
+			if snap := filepath.Join(root, base, "snapshots", revision); isModelDir(snap) {
+				return snap, true
+			}
+			continue
+		}
 		snaps, _ := filepath.Glob(filepath.Join(root, base, "snapshots", "*"))
 		sort.Sort(sort.Reverse(sort.StringSlice(snaps)))
 		for _, snap := range snaps {

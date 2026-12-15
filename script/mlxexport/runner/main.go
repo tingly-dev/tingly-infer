@@ -15,7 +15,7 @@
 // Oracle mode compares against a compact mlx-lm reference from oracle.py and
 // exits non-zero on mismatch:
 //
-//	... -oracle <ref.json> [-perturb] [-tol 1e-2]
+//	... -oracle <ref.json> [-perturb] [-tol 5e-2]
 //
 // ... -tokenize "text"   # print goinfer token ids for a prompt and exit
 package main

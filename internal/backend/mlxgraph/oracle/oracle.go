@@ -32,12 +32,14 @@ import (
 // Format is the reference file layout this package reads.
 const Format = 1
 
-// DefaultTolerance is the default absolute logit tolerance. Some float16
-// logits reach magnitude 30, where one ULP is about 0.015; 1e-2 leaves room
-// for a few ULPs of reassociation without accepting a wrong graph, whose
-// differences are orders of magnitude larger. A reference may carry its own
-// logit_tolerance, and a caller may override it in Options.
-const DefaultTolerance = 1e-2
+// DefaultTolerance is the default absolute logit tolerance. Float16 logits
+// reach magnitude 30, where one ULP is 2^-6 = 0.0156, and a different but
+// valid kernel order can move a logit by a few ULPs. 5e-2 is about three ULPs
+// there and still far below what a wrong graph produces (the deliberately
+// shifted-position runs in script/mlxexport/runner differ by 2.2 to 6.1 while
+// greedy tokens diverge). A reference may carry its own logit_tolerance, and a
+// caller may override it in Options.
+const DefaultTolerance = 5e-2
 
 // Reduction kinds.
 const (

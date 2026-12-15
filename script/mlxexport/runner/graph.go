@@ -47,6 +47,10 @@ func openGraph(m *mlxc, store, modelDir, device string, need, vocab int) (*graph
 	if err != nil {
 		return nil, err
 	}
+	kvDT, ok := dtypes[g.KVDType]
+	if !ok {
+		return nil, fmt.Errorf("kv dtype %s", g.KVDType)
+	}
 	path, err := g.Open(gf)
 	if err != nil {
 		return nil, err
@@ -63,10 +67,6 @@ func openGraph(m *mlxc, store, modelDir, device string, need, vocab int) (*graph
 	if err != nil {
 		m.importFree(fn)
 		return nil, err
-	}
-	kvDT, ok := dtypes[g.KVDType]
-	if !ok {
-		return nil, fmt.Errorf("kv dtype %s", g.KVDType)
 	}
 	gs := &graphStep{
 		m: m, g: g, file: gf, fn: fn, weights: weights, stream: stream,

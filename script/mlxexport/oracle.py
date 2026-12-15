@@ -224,7 +224,7 @@ def b64_i32(a) -> str:
 
 
 def capture(model: Model, ids, steps: int, top_k: int, full_vocab_max: int, tol: float,
-            prompt_text: str, tokenizer_note: str) -> dict:
+            prompt_text: str, tokenizer_note: str, device: str) -> dict:
     utils, mlx_lm_version = import_mlx_lm()
     from mlx_lm.models.cache import make_prompt_cache
 
@@ -257,6 +257,7 @@ def capture(model: Model, ids, steps: int, top_k: int, full_vocab_max: int, tol:
         "model_type": config.get("model_type"),
         "quantization": config.get("quantization"),
         "tokenizer": tokenizer_note,
+        "device": device,
         "logit_tolerance": tol,
         "argmax": greedy,
         "greedy": greedy,
@@ -295,12 +296,19 @@ def main(argv=None):
     ap.add_argument("--ids", help="comma-separated prompt token ids; skips tokenization (one model only)")
     ap.add_argument("--cache", help="extra HF cache root to search and write first")
     ap.add_argument("--revision", default="main")
-    ap.add_argument("--logit-tolerance", type=float, default=1e-2,
-                    help="absolute logit tolerance recorded in the reference (default 1e-2)")
+    ap.add_argument("--device", choices=["cpu", "gpu"],
+                    default="gpu" if mx.metal.is_available() else "cpu",
+                    help="device mlx-lm runs on; must match the graphs under test")
+    ap.add_argument("--logit-tolerance", type=float, default=5e-2,
+                    help="absolute logit tolerance recorded in the reference (default 5e-2)")
     ap.add_argument("--max-model-bytes", type=int, default=1 << 30,
                     help="refuse to download more weight bytes than this (default 1 GiB; 0 disables)")
     ap.add_argument("--dry-run", action="store_true", help="resolve models and print the plan; write nothing")
     args = ap.parse_args(argv)
+
+    if args.device == "gpu" and not mx.metal.is_available():
+        ap.error("--device gpu needs a Metal device")
+    mx.set_default_device(mx.Device(getattr(mx.DeviceType, args.device)))
 
     specs = list(args.models)
     list_path = Path(args.list) if args.list else (DEFAULT_LIST if not specs else None)
@@ -326,7 +334,6 @@ def main(argv=None):
             plans.append((spec, resolve(spec, args.revision, roots, args.dry_run, args.max_model_bytes)))
         except Exception as e:  # noqa: BLE001  report and continue the batch
             failures.append((spec, f"{type(e).__name__}: {e}"))
-            tqdm.write(f"FAILED {spec}: {type(e).__name__}: {e}")
 
     for spec, model in plans:
         dst = out / (slug(spec) + ".json")
@@ -340,7 +347,7 @@ def main(argv=None):
             ids = prompt_ids(args.prompt, args.ids, model)
             note = "ids" if args.ids else "tokenizers"
             ref = capture(model, ids, args.steps, args.top_k, args.full_vocab_max,
-                          args.logit_tolerance, args.prompt, note)
+                          args.logit_tolerance, args.prompt, note, args.device)
             tmp = dst.with_name(dst.name + ".tmp")
             tmp.write_text(json.dumps(ref, separators=(",", ":")) + "\n")
             tmp.replace(dst)
@@ -349,7 +356,6 @@ def main(argv=None):
                   f"{size / 1024:.1f} KB -> {dst}")
         except Exception as e:  # noqa: BLE001
             failures.append((spec, f"{type(e).__name__}: {e}"))
-            tqdm.write(f"FAILED {spec}: {type(e).__name__}: {e}")
     for spec, err in failures:
         print(f"FAILED {spec}: {err}")
     return 1 if failures else 0

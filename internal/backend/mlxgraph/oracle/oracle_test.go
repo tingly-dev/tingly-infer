@@ -223,6 +223,21 @@ func TestToleranceOverride(t *testing.T) {
 	}
 }
 
+func TestDefaultToleranceCoversOneFP16ULP(t *testing.T) {
+	// One float16 ULP at 30 is 0.015625; the default tolerance must not
+	// reject a graph that is off by that much while every rank is intact.
+	logits := [][]float32{{0, 1, 30, 2, 3}}
+	ref := fullRef(t, logits)
+	got := [][]float32{{0, 1, 30.015625, 2, 3}}
+	rep, err := Run(&fakeStep{steps: got}, ref, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK {
+		t.Fatalf("one float16 ULP should be within the default tolerance: %+v", rep)
+	}
+}
+
 func TestWrongVocabSize(t *testing.T) {
 	ref := fullRef(t, [][]float32{{0, 1, 5, 2, 3}})
 	_, err := Run(&fakeStep{steps: [][]float32{{0, 1, 5}}}, ref, Options{})

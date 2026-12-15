@@ -12,13 +12,16 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 Layout (format 1): prompt token ids, 16 positions (prefill plus 15 decode
 steps), and per position either the full logits (vocab <= 1024) or the top-64
 values and indices, base64 little-endian float32/uint32, plus the argmax and
-greedy token. Each file is ~12 KB. Versions and the HF revision are recorded.
+greedy token. Each file is ~12 KB. Versions, the HF revision, the device the
+reference was captured on and the logit tolerance are recorded. Capture the
+reference on the same device the graphs are exported for (`--device cpu|gpu`).
 
-Regenerate after changing the prompt, step count, reduction, MLX, or mlx-lm:
+Regenerate after changing the prompt, step count, reduction, device, MLX, or
+mlx-lm:
 
 ```sh
 $VENV/bin/python -I script/mlxexport/oracle.py --out script/mlxexport/refs \
-  --steps 15 mlx-community/SmolLM2-135M-Instruct-8bit ...
+  --steps 15 --device cpu mlx-community/SmolLM2-135M-Instruct-8bit ...
 ```
 
 The test skips when `MLX_LIB`, a graph store (`MLX_ORACLE_STORE`) or the model
