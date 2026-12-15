@@ -116,10 +116,10 @@ TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model
 
 ## 一键试用与示例权重
 
-`task try:qwen` 和 `task try:hy` 把示例权重获取、构建、后台启动 worker、`/healthz` 等待、`/v1/models` 读取模型 ID 以及 curl 冒烟检查串成一条命令。逻辑放在 [script/try/try.sh](../script/try/try.sh)，Taskfile 只传变量。脚本自身调用已有任务（example:*:fetch、llama:fetch、llama:check、build），不复制构建参数。
+`task serve:qwen|hy` 获取示例权重（HY 另装并检查 llama.cpp）、构建并在前台运行 worker；`task curl:qwen|hy` 对运行中的 worker 等待 `/healthz`、从 `/v1/models` 读取模型 ID 并做 curl 冒烟检查。逻辑放在 [script/try/try.sh](../script/try/try.sh)，Taskfile 只传变量。脚本调用已有任务（example:*:fetch、llama:fetch、llama:check、build），不复制构建参数。
 
-**取舍**　检查用 temperature 0 和关键字（北京、公园、Paris）判断答案，比只判断非空更能发现模板或分词错误。代价是换用其他权重时关键字可能不再成立，此时应换示例而非放宽检查。启动前若端口已有 worker 即失败，避免把别人的进程当成被测对象。退出时 trap 停止 worker，KEEP=1 且已就绪时保留。DRY_RUN=1 只打印可复制的命令，令牌以 `$TINGLY_INFER_API_KEY` 代替。脚本需要 Bash、curl 和 jq，Windows 原生 shell 不支持。
+**取舍**　最初是单个 try:qwen/try:hy，在后台启动 worker、测完由 trap 停止。按用户要求拆成 serve 与 curl：服务可长驻，反复测试不必每次重新加载，日志直接在前台可见，也不再需要 KEEP 与进程清理。代价是要开两个终端。检查用 temperature 0 和关键字（北京、公园、Paris）判断答案，比只判断非空更能发现模板或分词错误；换用其他权重时关键字可能不再成立，应换示例而非放宽检查。关键字不能区分模型（Qwen 0.5B 也能通过翻译检查），所以 curl 优先选名称匹配的模型 ID，并在未找到时打印警告。serve 在获取和构建之前检查端口，有任何 HTTP 应答即失败。所有 curl 带 `--noproxy '*'`：曾在设置 http_proxy 而无 no_proxy 的 shell 中把代理的应答误判为端口占用。DRY_RUN=1 只打印可复制的命令，令牌以 `$TINGLY_INFER_API_KEY` 代替。脚本需要 Bash、curl 和 jq，Windows 原生 shell 不支持。
 
 **Hugging Face 缓存**　[weights.Download](../script/example/internal/weights/hfcache.go) 下载前先查本机 hub 缓存，顺序同 huggingface_hub：HF_HUB_CACHE、HF_HOME/hub、XDG_CACHE_HOME/huggingface/hub、~/.cache/huggingface/hub。先按 SHA-256 找 `blobs/<摘要>`（LFS 文件的 blob 以内容摘要命名），再找 URL 版本对应的 snapshot（`main` 等引用经 refs 解析）。候选按真实路径去重，每个文件只读一遍：同一文件系统先硬链接到目标旁的临时名，经该链接重算摘要并检查大小上限，校验的即是发布的字节，再链接到目标；跨文件系统时复制到临时文件校验后发布。硬链接与 hub blob 共享 inode，就地改写 .local 下的文件会同时改坏缓存；GGUF 按只读使用，huggingface_hub 自己的 snapshot 也以符号链接共享 blob，因此接受这一代价以免重复占用 1 GiB 级磁盘。不写回 hub 缓存，避免与 huggingface_hub 的锁和元数据约定冲突。
 
-验证：`go test ./script/example/internal/weights` 覆盖 blob 与 snapshot 两种命中、摘要不符时回退下载、拒绝非 huggingface.co 和路径穿越。真实 Qwen2.5 Q8_0 按 hub 布局放置后 `task example:qwen:fetch` 直接硬链接（同 inode）。`task try:qwen` 实测结果见 PR。
+验证：`go test ./script/example/internal/weights` 覆盖 blob 与 snapshot 两种命中、摘要不符时回退下载、拒绝非 huggingface.co 和路径穿越。真实 Qwen2.5 Q8_0 按 hub 布局放置后 `task example:qwen:fetch` 直接硬链接（同 inode）。`go test ./script/try` 以 dry-run 检查四个组合的步骤、代理绕过与令牌脱敏。serve:qwen 加 curl:qwen 实测通过（含设置 http_proxy 的 shell）；HY 权重未在本机，serve:hy 与 curl:hy 只验证了 dry-run 和端口占用路径。
