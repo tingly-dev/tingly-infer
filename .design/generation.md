@@ -15,10 +15,10 @@
 ## 从历史到输出
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
-2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算。Qwen3 系列按请求配置思考模式，回复分离器只发送可见文本，隐藏思考仍计入生成预算。启用思考不代表客户端可获取原始推理链。
+2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
 3. 自动调用遵循已适配的模型模板。强制工具调用使用 JSON 语法约束，Inkling 使用独立的工具通道。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 复用同一套 GoInfer 约束器做结构化输出，见下文参数审计。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
-5. Result 返回全文、工具列表、提示和生成 token 数、缓存命中数以及 stop、length 或 tool_calls。已消费回调的客户端应避免重复输出全文。
+5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
 ## OpenAI 参数审计
 
@@ -79,7 +79,7 @@ Open WebUI 等 OpenAI 客户端常省略 max_tokens。原先 HTTP 默认 64，�
 
 ### 停止序列
 
-stop 作用于可见正文，位于回复分离器和工具解析之后，所以隐藏思考和工具调用语法不会触发截断。[过滤器](../internal/generation/controls.go)暂存可能成为某个停止序列前缀的尾部，跨 token 和跨 SSE 片段的匹配不会漏出首字节。匹配后解码回调返回 contracts.ErrHalt，两个后端都把它当作结束 token：llama.cpp 跳出循环，GoInfer 取消生成并排空通道，KV 与 token 记录保持一致，会话可以继续复用。finish_reason 为 stop，即使恰好用满 max_tokens。
+stop 作用于可见正文，位于回复分离器和工具解析之后，所以隐藏思考和工具调用语法不会触发截断。[过滤器](../internal/generation/controls.go)暂存可能成为某个停止序列前缀的尾部，跨 token 和跨 SSE 片段的匹配不会漏出首字节。匹配后解码回调返回 contracts.ErrHalt，两个后端都把它当作结束 token：llama.cpp 跳出循环，GoInfer 取消生成并排空通道，KV 与 token 记录保持一致，会话可以继续复用。finish_reason 为 stop，即使恰好用满 max_tokens；StopReason 为 stop_sequence，StopSequence 给出命中的序列。OpenAI 入口限 4 个序列，原生调用方至多 16 个。
 
 考虑过在 HTTP 层包装 emit 并取消上下文，但取消会被准入层记为失败并丢弃会话 KV，且原生 Go 调用方得不到同样的行为，因此放在生成层。
 

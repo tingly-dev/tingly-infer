@@ -12,6 +12,12 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
+	// Blocks carries Anthropic-style content blocks for a "user" or
+	// "assistant" message instead of Content, ToolCalls and ToolCallID.
+	// A user message holds tool_result blocks first, then text; an assistant
+	// message holds thinking, text and tool_use blocks. Native callers only:
+	// the OpenAI request schema has no such field.
+	Blocks []Block `json:"-"`
 }
 
 type ChatOptions struct {
@@ -26,8 +32,18 @@ type ChatOptions struct {
 	OnToolCall        func(int, ToolCall) error
 	onFirstToken      func() error
 	session           cache.State
-	EnableThinking    bool
-	MaxTokens         int
+	// OnBlock receives the reply as content blocks (thinking, text and
+	// tool_use) in Anthropic stream order. It may be combined with emit and
+	// OnToolCall, which keep their meaning.
+	OnBlock        func(BlockEvent) error
+	EnableThinking bool
+	// ThinkingBudget caps the reasoning tokens when EnableThinking is set, as
+	// Anthropic thinking.budget_tokens. Zero leaves only MaxTokens as the cap.
+	ThinkingBudget int
+	// System is the system prompt given separately from the messages, as in
+	// Anthropic Messages. It cannot be combined with a leading system message.
+	System    string
+	MaxTokens int
 	// FitContext marks MaxTokens as an upper bound rather than a hard budget:
 	// generation shrinks it to the context left after the prompt and reports
 	// finish_reason length when it is reached. Zero MaxTokens then means
@@ -35,9 +51,12 @@ type ChatOptions struct {
 	// omits its token limit; native callers pass MaxTokens explicitly.
 	FitContext        bool
 	Temperature, TopP float64
-	Seed              int64
+	// TopK keeps only the K most likely tokens when sampling. Zero disables it.
+	TopK int
+	Seed int64
 	// Stop ends generation before the first occurrence of any string in the
-	// visible answer. The matched text is not returned.
+	// visible answer. The matched text is not returned; Result.StopSequence
+	// names it.
 	Stop []string
 	// ResponseFormat constrains the answer to JSON. Nil means plain text.
 	ResponseFormat *ResponseFormat
@@ -65,7 +84,7 @@ type ResponseFormat struct {
 // Plain reports whether options only use controls every backend honours:
 // no stop strings, structured output, log-probabilities or logit shaping.
 func (o ChatOptions) Plain() bool {
-	return len(o.Stop) == 0 && o.ResponseFormat == nil && !o.Logprobs && o.TopLogprobs == 0 && o.PresencePenalty == 0 && o.FrequencyPenalty == 0 && len(o.LogitBias) == 0
+	return o.TopK == 0 && o.ThinkingBudget == 0 && o.System == "" && len(o.Stop) == 0 && o.ResponseFormat == nil && !o.Logprobs && o.TopLogprobs == 0 && o.PresencePenalty == 0 && o.FrequencyPenalty == 0 && len(o.LogitBias) == 0
 }
 
 type Tool struct {
@@ -96,13 +115,21 @@ type TokenLogprob struct {
 }
 
 type Result struct {
+	// Blocks is the reply as content blocks in generation order: thinking,
+	// text and tool_use. Text and ToolCalls hold the same answer and calls.
+	Blocks    []Block
 	ToolCalls []ToolCall
 	// Logprobs is set only when ChatOptions.Logprobs was requested.
 	Logprobs                       []TokenLogprob
 	Text                           string
 	PromptTokens, CompletionTokens int
 	CachedTokens, CacheWriteTokens int
-	FinishReason                   string
+	// FinishReason is the OpenAI value: stop, length or tool_calls.
+	FinishReason string
+	// StopReason is the Anthropic value: end_turn, max_tokens, stop_sequence
+	// or tool_use. StopSequence is the matched entry of ChatOptions.Stop
+	// when StopReason is stop_sequence.
+	StopReason, StopSequence string
 }
 
 // DefaultOutputTokens caps a FitContext budget unless the deployment

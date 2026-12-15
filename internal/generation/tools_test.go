@@ -164,12 +164,12 @@ func TestToolHistory(t *testing.T) {
 	}
 	user := contracts.Message{Role: "user", Content: "hi"}
 	result := contracts.Message{Role: "tool", ToolCallID: "x", Content: "sunny"}
-	_, turns, err := conversation([]contracts.Message{user, m, result})
+	_, turns, err := conversation([]contracts.Message{user, m, result}, "")
 	if err != nil || turns[2].ToolName != "get_weather" {
 		t.Fatal(turns, err)
 	}
 	for _, msgs := range [][]contracts.Message{{user, m}, {user, result}, {user, m, result, result}, {user, m, {Role: "tool", ToolCallID: "other"}}, {user, m, result, m, result}} {
-		if _, _, err := conversation(msgs); err == nil {
+		if _, _, err := conversation(msgs, ""); err == nil {
 			t.Fatal("accepted invalid history", msgs)
 		}
 	}

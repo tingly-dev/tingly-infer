@@ -38,6 +38,8 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | CUDA / ROCm / Vulkan 实测 | 各后端真实加载、推理与多卡分层 | 待硬件 | — | 每个后端记录加载日志、输出一致性和 bench 结果 | 对应厂商的 GPU |
 | YAML 服务配置热重载 | SIGHUP 与鉴权端点触发，按模型 ID 差异重载，先加载后切换，在途请求排空，拒绝时整体保留旧配置 | 已完成 | [#11](https://github.com/tingly-dev/tingly-infer/pull/11) | 假后端覆盖四类差异、原子拒绝、在途请求与会话保留，/healthz 给出 generation，见[热重载](lifecycle.md#热重载) | 无 |
 | OpenAI 参数覆盖 | stop（含跨片段）、n 拒绝、seed 默认随机、response_format、include_usage、logprobs、惩罚与 logit_bias、text 片段与 developer 角色、统一错误对象、模型查询与 JSON 404 | 已完成 | [#13](https://github.com/tingly-dev/tingly-infer/pull/13) | 假后端逐字段 HTTP 测试与 Qwen2.5 实测通过，见[参数审计](generation.md#openai-参数审计) | 无 |
+| Anthropic Messages 原生对齐 | 审计 Anthropic 请求、响应和流式事件，原生类型补充内容块、块级回调、stop_reason 与 stop_sequence、思考块与预算、top_k、System 字段和用量拆分；不加 HTTP 端点 | 已完成 | [#16](https://github.com/tingly-dev/tingly-infer/pull/16) | 假后端覆盖工具往返、思考块、停止原因和块顺序，见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐) | 无 |
+| TB 原生 Anthropic 入口 | TB nativeClient 直接把 Messages 映射到块字段与 OnBlock，见[TB 后续改动](gateway-usage.md#tb-后续改动) | 已提议 | — | TB 双协议测试覆盖思考块、stop_sequence 与流式块顺序 | TB 仓库改动 |
 | 旧补全与嵌入接口 | /v1/completions、/v1/embeddings | 已提议 | — | 补全需绕过模板的原始提示路径；嵌入需 llama.cpp embeddings 上下文 | 嵌入需新的引擎路径 |
 | 默认输出长度 | 省略 max_tokens 时按剩余窗口取值，受 -default-max-tokens（默认 4096）与 -max-output-tokens 约束，原生 Go 调用语义不变 | 已完成 | [#15](https://github.com/tingly-dev/tingly-infer/pull/15) | 假后端覆盖短提示、接近满窗、显式值、超策略上限与流式 length，见[默认输出长度](generation.md#默认输出长度) | 无 |
 | 跨特性压力与混沌测试 | 并发客户端混合优先级、身份、会话、前缀、取消与 deadline，同时热重载、强制卸载、抓取指标；HTTP 负载生成器 loadgen | 已完成 | [#14](https://github.com/tingly-dev/tingly-infer/pull/14) | 设置 TINGLY_STRESS 后在 -race 下连续 10 次通过，覆盖隔离、会话、取消、泄漏、账本与 /metrics 不变量，见[跨特性压力与混沌测试](benchmarks.md#跨特性压力与混沌测试) | 无；竞态检测需 CGO_ENABLED=1 |

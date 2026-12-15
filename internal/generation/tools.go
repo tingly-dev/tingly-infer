@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -118,25 +119,157 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *decoder.SamplingParam
 	return nil
 }
 
-func conversation(messages []contracts.Message) (string, []chat.Turn, error) {
-	var system string
+// entry is one message after content blocks are flattened into the fields
+// the templates render.
+type entry struct {
+	contracts.Message
+	reasoning string
+	toolLoop  bool
+}
+
+// expand flattens block messages. A user message becomes its tool results
+// followed by one user turn with its text (marked as part of the tool loop
+// when it follows results); an assistant message keeps its reasoning, text
+// and calls. Consecutive block messages of one role merge, as Anthropic does.
+func expand(messages []contracts.Message) ([]entry, error) {
+	out := make([]entry, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		msg, first := messages[i], i
+		if len(msg.Blocks) == 0 {
+			out = append(out, entry{Message: msg})
+			continue
+		}
+		if msg.Content != "" || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" {
+			return nil, fmt.Errorf("message %d mixes content blocks with content or tool fields", i+1)
+		}
+		blocks := msg.Blocks
+		for i+1 < len(messages) && len(messages[i+1].Blocks) > 0 && messages[i+1].Role == msg.Role {
+			i++
+			if m := messages[i]; m.Content != "" || len(m.ToolCalls) > 0 || m.ToolCallID != "" {
+				return nil, fmt.Errorf("message %d mixes content blocks with content or tool fields", i+1)
+			}
+			blocks = append(slices.Clone(blocks), messages[i].Blocks...)
+		}
+		var err error
+		switch msg.Role {
+		case "user":
+			out, err = expandUser(out, blocks)
+		case "assistant":
+			out, err = expandAssistant(out, blocks)
+		default:
+			err = errors.New("content blocks need role user or assistant; pass the system prompt in ChatOptions.System")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("message %d: %w", first+1, err)
+		}
+	}
+	return out, nil
+}
+
+func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
+	var text []string
+	results := 0
+	for _, b := range blocks {
+		switch b.Type {
+		case contracts.BlockToolResult:
+			if len(text) > 0 {
+				return nil, errors.New("tool_result blocks must precede text")
+			}
+			var parts []string
+			for _, c := range b.Content {
+				if c.Type != contracts.BlockText {
+					return nil, errors.New("tool_result content supports text blocks only")
+				}
+				parts = append(parts, c.Text)
+			}
+			content := strings.Join(parts, "\n")
+			if b.IsError {
+				// Templates have no error flag. The prefix is the only signal
+				// the model gets that the call failed.
+				if content == "" {
+					content = "Error"
+				} else {
+					content = "Error: " + content
+				}
+			}
+			out = append(out, entry{Message: contracts.Message{Role: "tool", ToolCallID: b.ToolUseID, Content: content}})
+			results++
+		case contracts.BlockText:
+			text = append(text, b.Text)
+		default:
+			return nil, fmt.Errorf("unsupported user block %q", b.Type)
+		}
+	}
+	if len(text) > 0 {
+		out = append(out, entry{Message: contracts.Message{Role: "user", Content: strings.Join(text, "\n")}, toolLoop: results > 0})
+	}
+	return out, nil
+}
+
+func expandAssistant(out []entry, blocks []contracts.Block) ([]entry, error) {
+	var text, reasoning []string
+	e := entry{Message: contracts.Message{Role: "assistant"}}
+	for _, b := range blocks {
+		switch b.Type {
+		case contracts.BlockText:
+			text = append(text, b.Text)
+		case contracts.BlockThinking:
+			reasoning = append(reasoning, b.Thinking)
+		case contracts.BlockRedactedThinking:
+			// Encrypted by another provider; nothing a local model can read.
+		case contracts.BlockToolUse:
+			call := contracts.ToolCall{ID: b.ID, Type: "function"}
+			call.Function.Name = b.Name
+			call.Function.Arguments = string(b.Input)
+			if len(bytes.TrimSpace(b.Input)) == 0 {
+				call.Function.Arguments = "{}"
+			}
+			e.ToolCalls = append(e.ToolCalls, call)
+		default:
+			return nil, fmt.Errorf("unsupported assistant block %q", b.Type)
+		}
+	}
+	e.Content = strings.Join(text, "\n")
+	e.reasoning = strings.Join(reasoning, "\n")
+	return append(out, e), nil
+}
+
+func conversation(messages []contracts.Message, system string) (string, []chat.Turn, error) {
 	if len(messages) > 0 && messages[0].Role == "system" {
 		msg := messages[0]
-		if msg.Content == "" || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" {
+		if system != "" {
+			return "", nil, errors.New("give the system prompt either as ChatOptions.System or as a system message")
+		}
+		if msg.Content == "" || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" || len(msg.Blocks) > 0 {
 			return "", nil, errors.New("invalid system message")
 		}
 		system = msg.Content
 		messages = messages[1:]
 	}
+	entries, err := expand(messages)
+	if err != nil {
+		return "", nil, err
+	}
 	pending := map[string]string{}
 	seen := map[string]bool{}
 	want := "user"
+	results := false
 	var turns []chat.Turn
-	for i, msg := range messages {
+	for i, msg := range entries {
+		if msg.toolLoop {
+			// Text sent with tool results continues the tool loop.
+			if want != "assistant" || !results {
+				return "", nil, fmt.Errorf("expected %s at turn %d", want, i+1)
+			}
+			turns = append(turns, chat.Turn{Role: "user", Content: msg.Content, ToolLoop: true})
+			results = false
+			continue
+		}
 		if msg.Role != want || (msg.Role != "assistant" && len(msg.ToolCalls) > 0) || (msg.Role != "tool" && msg.ToolCallID != "") || (msg.Content == "" && len(msg.ToolCalls) == 0 && msg.Role != "tool") {
 			return "", nil, fmt.Errorf("expected %s at turn %d", want, i+1)
 		}
-		tr := chat.Turn{Role: msg.Role, Content: msg.Content}
+		results = false
+		tr := chat.Turn{Role: msg.Role, Content: msg.Content, Reasoning: msg.reasoning}
 		switch msg.Role {
 		case "user":
 			want = "assistant"
@@ -160,6 +293,7 @@ func conversation(messages []contracts.Message) (string, []chat.Turn, error) {
 			delete(pending, msg.ToolCallID)
 			if len(pending) == 0 {
 				want = "assistant"
+				results = true
 			}
 		}
 		turns = append(turns, tr)

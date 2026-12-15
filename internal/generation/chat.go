@@ -68,7 +68,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if !m.SupportsTools() && len(opt.Tools) > 0 {
 		return contracts.Result{}, errors.New("model supports text chat only")
 	}
-	system, turns, err := conversation(messages)
+	system, turns, err := conversation(messages, opt.System)
 	if err != nil {
 		return contracts.Result{}, err
 	}
@@ -92,9 +92,12 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	var segments []tokenizer.Segment
 	var stops []int
 	if m.Program != nil {
-		input := make([]tpl.Message, len(messages))
-		for i, msg := range messages {
-			input[i] = tpl.Message{Role: msg.Role, Content: msg.Content}
+		var input []tpl.Message
+		if system != "" {
+			input = append(input, tpl.Message{Role: "system", Content: system})
+		}
+		for _, turn := range turns {
+			input = append(input, tpl.Message{Role: turn.Role, Content: turn.Content})
 		}
 		segments, err = m.Program.Segments(input, m.NativeRender)
 		if err != nil {
@@ -119,7 +122,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if len(ids)+opt.MaxTokens > m.Window {
 		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
 	}
-	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, Seed: opt.Seed, StopIDs: stops,
+	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
 		PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
 		Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}
 	if err := plan.constrain(m, template, &params); err != nil {
@@ -128,17 +131,24 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if err := m.structured(opt.ResponseFormat, &params); err != nil {
 		return contracts.Result{}, err
 	}
+	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params); err != nil {
+		return contracts.Result{}, err
+	}
 	session := contracts.Session(opt, ids)
 	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
 	trace := observe.From(ctx)
 	var text strings.Builder
+	blocks := &blockStream{on: opt.OnBlock}
 	filter := &stopFilter{stops: opt.Stop, out: func(piece string) error {
 		if piece == "" {
 			return nil
 		}
 		trace.Text()
 		text.WriteString(piece)
+		if err := blocks.delta(contracts.BlockText, piece); err != nil {
+			return err
+		}
 		if emit != nil {
 			return emit(piece)
 		}
@@ -148,14 +158,18 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return filter.push(strings.ToValidUTF8(piece, "�"))
 	}
 	reply := toolReply{template: template, plan: plan, text: write}
-	if opt.OnToolCall != nil {
-		// Text held for a possible stop sequence precedes the call.
-		reply.emit = func(i int, c contracts.ToolCall) error {
-			if err := filter.flush(); err != nil {
-				return err
-			}
+	// Text held for a possible stop sequence precedes the call.
+	reply.emit = func(i int, c contracts.ToolCall) error {
+		if err := filter.flush(); err != nil {
+			return err
+		}
+		if err := blocks.tool(c); err != nil {
+			return err
+		}
+		if opt.OnToolCall != nil {
 			return opt.OnToolCall(i, c)
 		}
+		return nil
 	}
 	if len(plan.tools) > 0 {
 		if opener, ok := template.ToolCallOpener(); ok {
@@ -171,9 +185,16 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if answerStart != "" {
 		splitter.Push(answerStart)
 	}
+	think := func(reasoning string) error {
+		return blocks.delta(contracts.BlockThinking, strings.ToValidUTF8(reasoning, "�"))
+	}
 	push := func(piece string) error {
 		if splitter != nil {
-			_, piece = splitter.Push(piece)
+			var reasoning string
+			reasoning, piece = splitter.Push(piece)
+			if err := think(reasoning); err != nil {
+				return err
+			}
 		}
 		return reply.push(piece)
 	}
@@ -214,13 +235,18 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return contracts.Result{}, err
 	}
 	if splitter != nil {
-		_, tail, _ := splitter.Finish()
+		reasoning, tail, _ := splitter.Finish()
+		if err := think(reasoning); err != nil {
+			return contracts.Result{}, err
+		}
 		if err := reply.push(tail); err != nil && !errors.Is(err, contracts.ErrHalt) {
 			return contracts.Result{}, err
 		}
 	}
 	truncated := result.CompletionTokens == opt.MaxTokens && !filter.hit
-	if len(plan.tools) > 0 {
+	// A stop sequence ends the answer; a call it cut off is discarded with
+	// the rest of the text, like any output after the match.
+	if len(plan.tools) > 0 && !filter.hit {
 		if err := filter.flush(); err != nil {
 			return contracts.Result{}, err
 		}
@@ -231,11 +257,20 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if err := filter.flush(); err != nil {
 		return contracts.Result{}, err
 	}
+	if err := blocks.stop(); err != nil {
+		return contracts.Result{}, err
+	}
 	result.ToolCalls = reply.calls
-	if truncated {
-		result.FinishReason = "length"
-	} else if len(result.ToolCalls) > 0 {
-		result.FinishReason = "tool_calls"
+	result.Blocks = blocks.blocks
+	switch {
+	case truncated:
+		result.FinishReason, result.StopReason = "length", contracts.StopMaxTokens
+	case len(result.ToolCalls) > 0:
+		result.FinishReason, result.StopReason = "tool_calls", contracts.StopToolUse
+	case filter.hit:
+		result.StopReason, result.StopSequence = contracts.StopSequence, filter.matched
+	default:
+		result.StopReason = contracts.StopEndTurn
 	}
 	result.CachedTokens = cached
 	result.Text = text.String()

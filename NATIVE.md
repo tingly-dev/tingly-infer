@@ -106,7 +106,7 @@ cfg="$(mktemp -d)"
 
 提供商沿用 TB OpenAI 类型，Anthropic 复用 TB 现有转换。SDK 输入在内存中做一次 JSON 规范化，
 保留 union 字段及 32 KiB 限制。Runtime.Chat 直接返回 Result，文本和已校验的工具回调
-由 SDK 的 BetaIterator 交给 TB 输出，无内部 HTTP 或 SSE。仅支持文本 Chat 和工具调用。
+由 SDK 的 BetaIterator 交给 TB 输出，无内部 HTTP 或 SSE。仅支持文本 Chat 和工具调用。当前 TB 实验分支的 Anthropic 入口仍经过 OpenAI 转换，改为直接映射块字段的改动见[TB 后续改动](.design/gateway-usage.md#tb-后续改动)。
 工具由调用方执行。请求取消、模型不匹配和推理失败均不得转发到网络。
 
 在独立的本地测试配置上启动 TB 后，在另一个终端把 TINGLY_TOOL_BOX_TOKEN 设置为该配置的模型令牌，
@@ -115,6 +115,39 @@ cfg="$(mktemp -d)"
 ```sh
 (TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .)
 ```
+
+## Anthropic Messages 映射
+
+Anthropic Messages 是首要协议，TB 负责报文和 SSE，Infer 只提供能 1:1 映射的 Go 字段。字段对照和尚存的有损项见[Anthropic Messages 对齐](.design/gateway-usage.md#anthropic-messages-对齐)。
+
+```go
+opt := infer.ChatOptions{
+    System:         system,          // 独立的 system 字段
+    MaxTokens:      1024,
+    TopK:           40,
+    Stop:           stopSequences,   // 原生至多 16 个
+    EnableThinking: true,
+    ThinkingBudget: 256,             // thinking.budget_tokens
+    Tools:          tools,           // input_schema 填入 Function.Parameters
+    Identity:       identity,        // 只来自鉴权结果，不用 metadata.user_id
+    OnBlock: func(e infer.BlockEvent) error {
+        // e.Kind 为 start、delta、stop，e.Index 是块序号；
+        // 转成 content_block_start / content_block_delta / content_block_stop
+        return nil
+    },
+}
+history := []infer.Message{
+    {Role: "user", Blocks: []infer.Block{{Type: infer.BlockText, Text: "巴黎天气？"}}},
+    {Role: "assistant", Blocks: prev.Blocks}, // 原样回放 thinking 与 tool_use
+    {Role: "user", Blocks: []infer.Block{{Type: infer.BlockToolResult, ToolUseID: id,
+        IsError: false, Content: []infer.Block{{Type: infer.BlockText, Text: "18°C"}}}}},
+}
+res, err := rt.Chat(ctx, history, opt, nil)
+// content = res.Blocks；stop_reason = res.StopReason；stop_sequence = res.StopSequence
+// usage = res.Usage()：InputTokens、CacheReadInputTokens、CacheCreationInputTokens、OutputTokens
+```
+
+user 消息中 tool_result 块须在 text 之前，相邻同角色的块消息会合并。图片等块、末尾 assistant 预填充和 Blocks 与 Content 混用都会报错。emit、OnToolCall 与 OnBlock 可以同时设置，emit 和 Text 仍不含推理。
 
 ## 按模型 ID 冷启动
 
