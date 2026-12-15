@@ -1,6 +1,7 @@
 package limitread
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,5 +32,18 @@ func TestFileRejectsOverLimit(t *testing.T) {
 func TestFileMissing(t *testing.T) {
 	if _, err := File(filepath.Join(t.TempDir(), "absent"), 8); !os.IsNotExist(err) {
 		t.Fatalf("want a not-exist error, got %v", err)
+	}
+}
+
+func TestFileExtremeLimits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := File(path, math.MaxInt64); err != nil || string(b) != "hello" {
+		t.Fatalf("MaxInt64 limit = %q, %v", b, err)
+	}
+	if _, err := File(path, -1); err == nil || !strings.Contains(err.Error(), "invalid read limit") {
+		t.Fatalf("want an invalid limit error, got %v", err)
 	}
 }

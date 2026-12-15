@@ -151,7 +151,7 @@ func TestUnknownDTypeOnlyMattersForParams(t *testing.T) {
 
 func TestDigestMismatch(t *testing.T) {
 	store, model := fixture(t)
-	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("tampered"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("tampered content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := Load(store)
@@ -224,6 +224,82 @@ func TestReadTensorsDuplicate(t *testing.T) {
 	})
 	if _, err := ReadTensors(model); err == nil || !strings.Contains(err.Error(), "also in") {
 		t.Fatalf("want duplicate error, got %v", err)
+	}
+}
+
+func TestReadTensorsRejectsAbsurdCount(t *testing.T) {
+	_, model := fixture(t)
+	hdr := make(map[string]any, maxTensors+1)
+	for i := 0; i <= maxTensors; i++ {
+		hdr[fmt.Sprintf("t%d", i)] = map[string]any{}
+	}
+	writeSafetensors(t, filepath.Join(model, "model-00001-of-00002.safetensors"), hdr)
+	if _, err := ReadTensors(model); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("want a tensor count error, got %v", err)
+	}
+}
+
+func TestShardsRejectsTooMany(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i <= maxShards; i++ {
+		name := filepath.Join(dir, fmt.Sprintf("model%04d.safetensors", i))
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Shards(dir); err == nil || !strings.Contains(err.Error(), "safetensors shards") {
+		t.Fatalf("want a shard count error, got %v", err)
+	}
+}
+
+func TestOpenRejectsEscape(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "store")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := []byte("x")
+	if err := os.WriteFile(filepath.Join(root, "outside.mlxfn"), outside, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(outside)
+	man := fmt.Sprintf(`{"format":1,"graphs":{"g":{"key":"g","files":[{"cap":1,"path":"../outside.mlxfn","sha256":%q,"bytes":1}]}}}`, hex.EncodeToString(sum[:]))
+	if err := os.WriteFile(filepath.Join(store, "manifest.json"), []byte(man), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := m.Graphs["g"]
+	if g == nil || len(g.Files) != 1 {
+		t.Fatalf("unexpected graph %+v", g)
+	}
+	// The digest is correct; only the escape itself must be rejected.
+	if _, err := g.Open(g.Files[0]); err == nil || !strings.Contains(err.Error(), "escapes the graph store") {
+		t.Fatalf("want an escape error, got %v", err)
+	}
+}
+
+func TestOpenRejectsSizeMismatch(t *testing.T) {
+	store, model := fixture(t)
+	m, err := Load(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := m.Find(model, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := g.File(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "graphs", "k1-cap256.mlxfn"), []byte("longer than the manifest says"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Open(f); err == nil || !strings.Contains(err.Error(), "manifest has 16") {
+		t.Fatalf("want a size mismatch, got %v", err)
 	}
 }
 
