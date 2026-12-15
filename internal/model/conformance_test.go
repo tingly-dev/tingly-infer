@@ -72,13 +72,6 @@ var tokenTargets = []tokenTarget{
 	{"smollm2-135m-instruct", "smollm2-135m-instruct.json", []string{"TINGLY_SMOL_Q4", "TINGLY_SMOL_Q8", "TINGLY_SMOL"}},
 }
 
-// knownRendererDivergence records prompt-rendering differences that are not
-// tokenizer defects. The tokenizer ids are still compared on the reference text;
-// only our own rendering is expected to differ. See .design/models.md.
-var knownRendererDivergence = map[string]string{
-	"qwen3-0.6b/chat/multi-turn": "upstream GoInfer qwen3 ThinkOff adds an empty <think> scaffold to assistant history turns; the model's HF template renders history turns plain",
-}
-
 func readTokenJSON(t *testing.T, path string, dst any) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -135,9 +128,9 @@ func compareIDs(t *testing.T, tok *tokenizer.Tokenizer, label, text string, got,
 }
 
 // renderGoChat mirrors generation.Chat's prompt path: a compiled template
-// (Program) renders every message, otherwise the adapter's structured template
-// renders the system prompt and turns. An adapter answer prefill is appended
-// last, as generation.Chat does.
+// (Program) renders every message, otherwise the adapter renders system and
+// turns with its history rule (Spec.RenderPrompt). An adapter answer prefill is
+// appended last, as generation.Chat does.
 func renderGoChat(t *testing.T, m Spec, messages []struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -174,7 +167,7 @@ func renderGoChat(t *testing.T, m Spec, messages []struct {
 			}
 			turns = append(turns, chat.Turn{Role: message.Role, Content: message.Content})
 		}
-		segments = template.RenderSegments(system, turns)
+		segments = m.RenderPrompt(template, system, turns, nil)
 	}
 	if answerStart != "" {
 		segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
@@ -273,8 +266,8 @@ func TestTokenizerConformance(t *testing.T) {
 				}
 				count(testCase.Category, compareIDs(t, tok, "chat/"+testCase.ID, want.Rendered, got, want.IDs))
 
-				// Prompt parity: our adapter rendering should encode to the same
-				// ids. A known upstream rendering difference is logged, not failed.
+				// Prompt parity: our adapter rendering, history rule included,
+				// should reproduce the model's own template exactly.
 				rendered, renderedIDs, err := renderGoChat(t, spec, testCase.Messages)
 				if err != nil {
 					if spec.Program != nil && spec.Program.Renderer == "llama" {
@@ -284,17 +277,11 @@ func TestTokenizerConformance(t *testing.T) {
 					t.Fatalf("%s: render: %v", testCase.ID, err)
 				}
 				if rendered != want.Rendered {
-					key := target.model + "/" + testCase.ID
-					if note, known := knownRendererDivergence[key]; known {
-						t.Logf("known renderer divergence %s: %s", key, note)
-						continue
-					}
 					t.Errorf("chat/%s: Go rendering differs from the reference prompt\n  want %q\n  got  %q",
 						testCase.ID, want.Rendered, rendered)
 					continue
 				}
-				// Same text, different ids is a tokenizer/segment encoding bug,
-				// never the known renderer divergence above.
+				// Same text, different ids is a tokenizer/segment encoding bug.
 				if !slices.Equal(renderedIDs, want.IDs) {
 					compareIDs(t, tok, "chat/"+testCase.ID+"/rendered", rendered, renderedIDs, want.IDs)
 				}

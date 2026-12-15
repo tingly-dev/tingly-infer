@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
@@ -84,6 +85,11 @@ type Spec struct {
 	KV             KVGeometry
 	NativeExperts  bool
 	SingleSequence bool
+	// qwen3OffSuffix is the Qwen3 template's thinking-off generation-prompt
+	// suffix, captured when the same template's thinking-on prompt adds none.
+	// It lets thinking-off history use the plain thinking-on history rule and
+	// still end the generation prompt like the checkpoint's own template.
+	qwen3OffSuffix []tokenizer.Segment
 }
 
 func (m Spec) CheckBackend(backend string) error {
@@ -161,7 +167,26 @@ func selectAdapter(m *Spec) error {
 	if m.Adapter == "generic" && (t == "inkling2" || strings.HasPrefix(arch, "inkling")) {
 		return fmt.Errorf("unsupported Inkling architecture or template")
 	}
+	m.captureQwen3OffSuffix()
 	return nil
+}
+
+// captureQwen3OffSuffix records the thinking-off generation-prompt segments
+// when the template's thinking-on prompt appends none. The standard Qwen3
+// template qualifies; a variant that opens <think> when thinking is on does
+// not, and keeps the structured per-turn history rule.
+func (m *Spec) captureQwen3OffSuffix() {
+	// PreTokenizer qwen35 marks a Qwen3.5 checkpoint whose GGUF reports the
+	// qwen3 architecture; its template keeps the scaffold in both modes.
+	if m.Adapter != "qwen3" || m.PreTokenizer != "qwen2" || m.Format == nil {
+		return
+	}
+	on := m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil)
+	off := m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil)
+	if len(off) <= len(on) || segmentText(off[:len(on)]) != segmentText(on) {
+		return
+	}
+	m.qwen3OffSuffix = slices.Clone(off[len(on):])
 }
 
 // Prompt derives a per-request template. Only names validated by the tool
@@ -208,6 +233,41 @@ func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*
 		return nil, "", fmt.Errorf("unsupported tool template")
 	}
 	return template, answerStart, nil
+}
+
+// RenderPrompt renders system and turns with the adapter's history rule. Most
+// templates render themselves; Qwen3 with thinking off does not, because
+// GoInfer's structured template writes an empty <think> block on every
+// assistant history turn to keep the KV prefix stable across turns
+// (goinfer/chat/history.go, HistQwen3). Qwen3's own HF template renders history
+// turns plain and writes the closed block only on the generation prompt. Render
+// that history with the template's thinking-on rule, which keeps a turn's
+// reasoning and the conditional newline before a replayed tool call, then
+// append the template's own thinking-off suffix captured at load time.
+func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
+	if t == nil {
+		return nil
+	}
+	// A trailing assistant message is the HF loop.last prefill case, which
+	// writes the scaffold inside that turn; our request validation does not
+	// accept one, and the structured template already matches it.
+	if len(m.qwen3OffSuffix) == 0 || t.ThinkMode() != chat.ThinkOff || trailingAssistant(turns) {
+		return t.RenderToolsSegments(system, turns, tools)
+	}
+	segments := t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools)
+	return append(segments, m.qwen3OffSuffix...)
+}
+
+func trailingAssistant(turns []chat.Turn) bool {
+	return len(turns) > 0 && turns[len(turns)-1].Role == "assistant"
+}
+
+func segmentText(segments []tokenizer.Segment) string {
+	var b strings.Builder
+	for _, segment := range segments {
+		b.WriteString(segment.Text)
+	}
+	return b.String()
 }
 
 // ToolCallWrapper matches the grammar to the header emitted by Prompt.

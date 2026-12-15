@@ -104,10 +104,10 @@ task tb:start MODEL="$TINGLY_SMOL_Q4" LIB="$YZMA_LIB" TB_CONFIG=.local/tb-smol
 真实 Hugging Face 分词器是对照基准。[GoInfer 分词器](https://pkg.go.dev/github.com/townsendmerino/goinfer/tokenizer)从 GGUF 内嵌词表编码，逐 id 与模型自带的 `tokenizer.json` 比较，防止提示编码漂移无声地降低回答质量。
 
 - 语料与参考数据在 [internal/model/testdata/tokenizer](../internal/model/testdata/tokenizer)。`corpus.json` 由生成器和 Go 测试共读；`<模型>.json` 记录参考文本与 id，每份约 9–11 KiB。
-- 语料类别：中文、英文、混合、代码、emoji、空白边界（前后空格、制表符、CRLF、零宽字符、Unicode 空格、NFC 分解）、长重复、特殊标记，以及受支持适配器的聊天模板渲染（system、多轮 user/assistant、末轮 assistant、中文、代码）。
+- 语料类别：中文、英文、混合、代码、emoji、空白边界（前后空格、制表符、CRLF、零宽字符、Unicode 空格、NFC 分解）、长重复、特殊标记，以及受支持适配器的聊天模板渲染（system、多轮 user/assistant、两个 assistant 历史轮、末轮 assistant、中文、代码）。
 - 参考数据由 [script/tokenizer/regen_reference.py](../script/tokenizer/regen_reference.py) 生成：用模型的 `tokenizer.json` 编码，用 `tokenizer_config.json` 的 Jinja 模板渲染聊天用例（`add_generation_prompt=true`、`enable_thinking=false`）。脚本只生成测试数据，运行时不需要 Python 或 CGO。生成器记录 `tokenizers`、Jinja2、Python 版本、语料摘要以及三份源文件的摘要。
 - Go 测试在 [internal/model/conformance_test.go](../internal/model/conformance_test.go)。设置 `TINGLY_QWEN`、`TINGLY_QWEN3`、`TINGLY_SMOL_Q4`（或 `TINGLY_SMOL_Q8`/`TINGLY_SMOL`）后加载本地 GGUF 比较；未设置时跳过。默认 `go test ./...` 不加载权重，因此该用例只产生毫秒级 skip。`TestLlamaCPPEncodingFamilies` 始终运行，用合成 GGUF 断言 llama3 与 smollm 的后端路由。
 - 比较方式：文本用例调用 `Encode(text, false)`；聊天用例先用参考渲染文本验证分词器，再用我们的适配器渲染并比较 id。不一致时报告首个差异位置、两侧 id 窗口及其解码文本，并按类别汇总 exact/mismatch。
-- 结果（`tokenizers` 0.23.2，2026-12-15）：Qwen2.5-0.5B-Instruct Q8_0 与 Qwen3-0.6B Q8_0 均为 36/36 完全一致（31 个文本用例 + 5 个聊天用例）。SmolLM2-135M-Instruct 的 `tokenizer.ggml.pre="smollm"` 不属于已知预分词器，Go 路径按上文适配规则声明 `PreTokenizerDecline`，并保持 `NativeTokenizer`/`LlamaOnly`，参考 id 不参与比较。llama3 同样由适配策略交给 llama.cpp；本机没有 llama3 权重，只有合成断言。
-- 已知上游差异：Qwen3 关闭思考时，上游 `goinfer/chat` 会给用户后续轮次之前的 assistant 历史消息加空 `<think>` 骨架，而模型的 HF 模板只对生成提示或末轮 assistant 添加。这是模板渲染差异而非分词差异：参考渲染文本的 id 仍完全一致。测试将其记为已知分歧；未向上游提交 issue（需用户同意）。
+- 结果（`tokenizers` 0.23.2，2026-12-15）：Qwen2.5-0.5B-Instruct Q8_0 与 Qwen3-0.6B Q8_0 均为 37/37 完全一致（31 个文本用例 + 6 个聊天用例）。SmolLM2-135M-Instruct 的 `tokenizer.ggml.pre="smollm"` 不属于已知预分词器，Go 路径按上文适配规则声明 `PreTokenizerDecline`，并保持 `NativeTokenizer`/`LlamaOnly`，参考 id 不参与比较。llama3 同样由适配策略交给 llama.cpp；本机没有 llama3 权重，只有合成断言。
+- Qwen3 关闭思考时的历史骨架：上游 `goinfer/chat` 在每条 assistant 历史消息前写空 `<think>` 骨架，而模型的 HF 模板只在生成提示（及末轮 assistant）写入。适配器现在按 HF 模板渲染历史，见[模板的 Qwen3 多轮历史](templates.md#qwen3-多轮历史与思考骨架)。该差异不再被测试跳过：新增 `chat/multi-turn-history` 用例逐 id 比较。上游行为记录为候选报告，未提交 issue（需用户同意）。
 - 维护流程：语料、模型分词文件或 `tokenizers` 版本变化时重跑生成器，审阅参考文件差异后提交。参考文件变化本身就是需要解释的信号。生成器命令见 [script/tokenizer/README.md](../script/tokenizer/README.md)。

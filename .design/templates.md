@@ -45,6 +45,20 @@ r, err := infer.Open(path, opts)
 - 两种文本渲染器各执行一次占位符渲染与一次真实渲染。将占位符按消息顺序替换为非控制段，只有模板字面内容可解析特殊标记。校验重组字节与真实结果一致，允许统一去除消息首尾空白。拒绝丢弃、重排、重复或任意改写消息。带工具定义、思考通道等特殊功能仍由支持这些语义的结构化模板处理。
 - 通用文本路径依然需要 GoInfer 能读出分词器和词表。兼容的 Qwen 可走 Go 分词，其他通用模型由 libllama 编码，使用后端 EOS/EOG 停止。动态库支持模型图不保证模板、分词和输出解释全部可用。
 
+## Qwen3 多轮历史与思考骨架
+
+Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；`<think>\n\n</think>\n\n` 只出现在生成提示末尾（末轮 assistant 的 `loop.last` 情况除外）。上游 `goinfer/chat` 为保持逐轮 KV 复用，`HistQwen3` 在关闭思考时给每条 assistant 历史消息都写空骨架。两者文本与 id 都不同，多轮提示会多出一组 `[151667, 271, 151668, 271]`，可能降低回答质量。
+
+适配器在 [Spec.RenderPrompt](../internal/model/adapter.go) 里补偿：仅 qwen3、pre-tokenizer 为 `qwen2`、仅关闭思考、且末轮不是 assistant 时，用模板的 thinking-on 历史规则（`HistQwen3Think`）渲染消息，再追加模板在关闭思考时自带的生成提示后缀。该后缀在加载时从模板取得（标准 Qwen3 为 `<think>`、`\n\n`、`</think>`、`\n\n` 四个 segment，两个控制标记按特殊 token 编码），并且只在 thinking-on 生成提示本身不带后缀时才启用；带 `<think>\n` 后缀的变体保持原结构化规则。选择 thinking-on 历史规则而不是通用 ChatML，是因为它保留模板在空 content 时对重放工具调用的条件换行（`assistant\n<tool_call>`，通用规则会多一个换行），并在工具循环的 assistant 轮重放 reasoning 时写出骨架。`qwen35` 预分词（Qwen3.5 可能以 qwen3 架构导出）不进入该分支，其模板两种模式都写骨架。返回给调用方的模板仍是 `ThinkOff`，所以回复解析、停止 id、工具语法与思考预算不变；显式 Jinja 覆盖与末轮 assistant 保持原行为。
+
+残余差异：HF 模板对最后一条 user 查询之前的 assistant 轮一律按原文渲染；上面的 thinking-on 历史规则会对这些轮去掉 content 前导换行，并在带 reasoning 或内嵌 `<think>` 时重放推理。正常 API 历史（无 reasoning、内容不以换行开头）与语料用例逐 id 一致，这类重放属于边缘路径。若要完全逐轮复刻，需要在上游把“历史轮”和“生成提示”拆开。
+
+分词一致性测试新增 `chat/multi-turn-history`（两个 assistant 历史轮）。Qwen2.5-0.5B 与 Qwen3-0.6B 的 37/37 用例（31 文本 + 6 聊天）逐 id 一致。真实 Qwen3-0.6B 两轮聊天与缓存复用见 [HISTORY](../HISTORY.md#2026-12-15--qwen3-多轮模板对齐)。
+
+模板变化会改变 token id，旧前缀因此不再命中。缓存仍按 id 比较（`ReusablePrefix`），新提示在旧骨架出现的位置即停止复用，不会把旧 KV 当作新前缀；两轮实测复用 21 个 token，正好停在第一轮生成提示骨架之前。若要在修正模板的同时恢复上游的整轮复用，应在上游修正 `HistQwen3` 的关闭思考分支，而不是在本仓库放宽比较。
+
+**上游候选报告（未提交，需用户批准）**：`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。建议上游区分“生成提示”与“历史轮”，或在 `ThinkOff` 下采用 `HistQwen3Think` 的历史规则。
+
 ## 缓存与重载
 
 权重 ID 不随模板变化。模板摘要覆盖来源类别和源内容，目录扫描即使权重不变也重新检查模板。摘要变化时加载新实例，旧实例随快照排空，不沿用旧 KV。解析或加载失败时保留旧快照。基线比较同时核对模板摘要与渲染器。

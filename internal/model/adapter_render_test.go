@@ -1,0 +1,192 @@
+package model
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/townsendmerino/goinfer/chat"
+)
+
+// qwen3TestTemplate carries the fingerprints GoInfer's detectors use for the
+// Qwen3 family: the assistant history rule, the generation-prompt thinking
+// switch and the closed off scaffold. The tests only exercise prompt layout,
+// which needs no real weights.
+const qwen3TestTemplate = `{%- for message in messages %}
+{%- if message.role == 'assistant' %}
+{%- if loop.index0 > ns.last_query_index %}
+{%- if loop.last or (not loop.last and reasoning_content) %}
+{{- '<|im_start|>' + message.role + '\n<think>\n' + reasoning_content.strip('\n') + '\n</think>\n\n' + content.lstrip('\n') }}
+{%- else %}
+{{- '<|im_start|>' + message.role + '\n' + content }}
+{%- endif %}
+{%- else %}
+{{- '<|im_start|>' + message.role + '\n' + content }}
+{%- endif %}
+{%- else %}
+{{- '<|im_start|>' + message.role + '\n' + message.content }}
+{%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+{{- '<|im_start|>assistant\n' }}
+{%- if enable_thinking is defined and enable_thinking is false %}
+{{- '<think>\n\n</think>\n\n' }}
+{%- endif %}
+{%- endif %}`
+
+func qwen3Spec(t *testing.T) Spec {
+	t.Helper()
+	spec, err := parse(fixture(t, "qwen3", "qwen2", qwen3TestTemplate, 1, 4), strings.Repeat("0", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Adapter != "qwen3" || !spec.Thinking {
+		t.Fatalf("adapter=%s thinking=%v, want the structured Qwen3 template", spec.Adapter, spec.Thinking)
+	}
+	return spec
+}
+
+// withThinkingOff, assistant history turns must render plain the way Qwen3's
+// own template does; the closed <think> block belongs to the generation prompt
+// only. GoInfer's HistQwen3 rule scaffolds every assistant turn.
+func TestQwen3ThinkOffHistoryRendersPlain(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(false, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Hello"},
+		{Role: "assistant", Content: "Hi! How can I help?"},
+		{Role: "user", Content: "Name a primary color."},
+		{Role: "assistant", Content: "Blue."},
+		{Role: "user", Content: "Why is the sky blue?"},
+	}
+	got := segmentText(spec.RenderPrompt(template, "", turns, nil))
+	want := "<|im_start|>user\nHello<|im_end|>\n" +
+		"<|im_start|>assistant\nHi! How can I help?<|im_end|>\n" +
+		"<|im_start|>user\nName a primary color.<|im_end|>\n" +
+		"<|im_start|>assistant\nBlue.<|im_end|>\n" +
+		"<|im_start|>user\nWhy is the sky blue?<|im_end|>\n" +
+		"<|im_start|>assistant\n<think>\n\n</think>\n\n"
+	if got != want {
+		t.Fatalf("rendered prompt\n got %q\nwant %q", got, want)
+	}
+	if n := strings.Count(got, "<think>"); n != 1 {
+		t.Fatalf("%d thinking scaffolds, want the generation prompt only: %q", n, got)
+	}
+}
+
+// With thinking on the checkpoint's template leaves the thinking block to the
+// model, so history and the generation prompt stay plain.
+func TestQwen3ThinkOnRendersNoScaffold(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(true, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Hello"},
+		{Role: "assistant", Content: "Hi!"},
+		{Role: "user", Content: "Again"},
+	}
+	got := segmentText(spec.RenderPrompt(template, "", turns, nil))
+	if strings.Contains(got, "<think>") {
+		t.Fatalf("thinking-on prompt gained a scaffold: %q", got)
+	}
+	if !strings.HasSuffix(got, "<|im_start|>assistant\n") {
+		t.Fatalf("thinking-on generation prompt: %q", got)
+	}
+}
+
+// Tool rendering takes the same history rule: the tool preamble is preserved,
+// history stays plain and the scaffold is written once, after the tools.
+func TestQwen3ThinkOffToolsKeepPlainHistory(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(false, true, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Hello"},
+		{Role: "assistant", Content: "Hi!"},
+		{Role: "user", Content: "Weather in Paris?"},
+	}
+	got := segmentText(spec.RenderPrompt(template, "", turns, tools))
+	if !strings.Contains(got, "# Tools") || !strings.Contains(got, "get_weather") {
+		t.Fatalf("tool preamble missing: %q", got)
+	}
+	if n := strings.Count(got, "<think>"); n != 1 || !strings.HasSuffix(got, "</think>\n\n") {
+		t.Fatalf("thinking scaffolds: %d, tail %q", n, got[len(got)-32:])
+	}
+}
+
+// A trailing assistant message is the HF loop.last prefill case, where the
+// checkpoint's template writes the scaffold inside that turn; RenderPrompt
+// deliberately leaves the structured rule in place for it.
+func TestQwen3TrailingAssistantKeepsScaffold(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(false, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns := []chat.Turn{{Role: "user", Content: "Write a haiku."}, {Role: "assistant", Content: "Rivers run."}}
+	got := segmentText(spec.RenderPrompt(template, "", turns, nil))
+	if n := strings.Count(got, "<think>"); n != 2 {
+		t.Fatalf("%d scaffolds, want the trailing turn and the generation prompt: %q", n, got)
+	}
+}
+
+// A replayed tool call must keep the checkpoint template's conditional
+// newline: an assistant turn with empty content writes none before
+// <tool_call>. GoInfer's generic ChatML rule always writes one.
+func TestQwen3ThinkOffReplayedToolCall(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(false, true, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Weather in Paris?"},
+		{Role: "assistant", ToolCalls: []chat.ToolCall{{ID: "t1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}}},
+		{Role: "tool", ToolCallID: "t1", ToolName: "get_weather", Content: "25 C"},
+		{Role: "user", Content: "Thanks"},
+	}
+	got := segmentText(spec.RenderPrompt(template, "", turns, tools))
+	if strings.Contains(got, "assistant\n\n<tool_call>") {
+		t.Fatalf("blank line before replayed tool call: %q", got)
+	}
+	if !strings.Contains(got, "assistant\n<tool_call>\n") {
+		t.Fatalf("replayed tool call missing: %q", got)
+	}
+	// The generation prompt still carries exactly one empty closed scaffold.
+	if n := strings.Count(got, "<think>"); n != 1 || !strings.HasSuffix(got, "</think>\n\n") {
+		t.Fatalf("scaffolds: %d, tail %q", n, got[len(got)-32:])
+	}
+}
+
+// Reasoning on an assistant tool-call turn after the last user query (the tool
+// loop shape) is replayed the way the checkpoint template does it: inside a
+// scaffold, not dropped.
+func TestQwen3ThinkOffToolLoopKeepsReasoning(t *testing.T) {
+	spec := qwen3Spec(t)
+	template, _, err := spec.Prompt(false, true, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Weather in Paris?"},
+		{Role: "assistant", Reasoning: "Need the weather.", Content: "Checking.", ToolCalls: []chat.ToolCall{{ID: "t1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}}},
+		{Role: "tool", ToolCallID: "t1", ToolName: "get_weather", Content: "25 C"},
+	}
+	got := segmentText(spec.RenderPrompt(template, "", turns, tools))
+	if !strings.Contains(got, "<think>\nNeed the weather.\n</think>\n\nChecking.") {
+		t.Fatalf("replayed reasoning lost: %q", got)
+	}
+	if n := strings.Count(got, "<think>"); n != 2 {
+		t.Fatalf("%d scaffolds, want the replayed turn and the generation prompt: %q", n, got)
+	}
+}
