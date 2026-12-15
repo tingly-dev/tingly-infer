@@ -69,3 +69,47 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 **影响**　可用同一组样本复算报告。结果只描述原生串行路径，网关、网络与并发负载需单独测量。
 
 **验证**　按[评测步骤](#从样本建立基准)对同一文件执行零容差比较，再改变一组耗时确认告警范围。
+
+## 跨特性压力与混沌测试
+
+批内优先级与取消、终端身份隔离、分层 KV 卸载、自动选卡与多副本、Prometheus 指标和配置热重载各自都有单元测试，但组合后的交互只能在并发下暴露。[stress_test.go](../internal/runtime/stress_test.go) 中的 TestStressChaos 把它们放进同一个 Manager 同时运行，[loadgen](../script/loadgen/main.go) 则对真实 worker 施加可复现的 HTTP 负载。
+
+**套件构成**　假后端沿用 newEndpoint 的结构：真实的准入、会话池、前缀池、卸载层（1 MiB 内存、2 MiB 磁盘，进程级主机账本 2 MiB）、共享显存账本（每卡 6200 MiB）和虚拟三卡空闲量，只把引擎换成带注入延迟的假实现。注入的故障包括 3% 加载失败、0.8% 解码失败和 5% 恢复失败。目录有 alpha（1 至 3 个自动放置副本）、beta（只有内存卸载层，keepAlive 25ms）、gamma（CPU 与 GPU 混合副本）和 delta（可能 persistent），maxLoaded 为 4。运行期间：
+
+- 24 个原生客户端混合优先级、身份、前缀 scope、流式回调、随机取消和极短 deadline；
+- 12 个 HTTP 客户端经 TrustIdentity 进行多轮会话，偶尔用其他身份的句柄冒用；
+- 每 5 至 30ms 随机改写目录并 Reload（增删 beta、delta，改副本数、parallel、前缀槽、keepAlive、persistent 和 maxLoaded，偶尔替换权重摘要）；
+- 随机 Unload 和 ForgetIdentity；
+- 持续抓取 /metrics 与 /healthz，并检查账本；
+- 结束前在客户端仍在发请求时调用 Close。
+
+**不变量**　假 KV 记录写入者（scope 加身份，或会话内容加身份），并把令牌和写入者一起序列化进卸载负载，因此检查由后端自己完成：
+
+| 不变量 | 检查方式 |
+|---|---|
+| 无跨身份缓存或会话命中 | 租到的非空 KV 写入者必须与请求一致；冒用他人句柄不得返回 200 |
+| 会话句柄要么可用，要么 ErrStale/409 | 会话 KV 必须是本轮历史的前缀；返回的句柄与发送的一致；新会话不会报 409 |
+| 取消不改变其他请求的输出 | 输出只由模型、消息和 max_tokens 决定，每个成功结果（含流式拼接）与之比对；未完成的生成在 KV 中留下毒令牌，被复用、卸载或恢复即报错 |
+| Close 后无泄漏 | 状态全部为 closed 且租用为 0；假端点、KV 状态计数归零且无重复 Dispose；主机账本为 0；显存账本与虚拟卡余量回到满额；卸载目录为空；协程数回到基线 |
+| 账本不为负、不超额 | 每 0.2 至 1ms 检查主机账本、各卡占用、各副本显存预留和卸载层的内存与磁盘字节 |
+| /metrics 始终可解析 | observe.ParseText 严格解析每次抓取 |
+
+套件还要求本轮确实覆盖了重载生效、卸载、写盘、恢复、前缀与会话命中、取消和冒用被拒，否则失败。改动隔离或取消逻辑做反证：把绑定身份时只保留租户，或让失败的生成也保留 KV，套件都会立即报出对应违例。
+
+**运行**　默认 `go test ./...` 跳过该测试。TINGLY_STRESS 设为 1 时运行 3 秒，也可设为秒数或时长（如 20s），无法解析时测试失败。短于 3 秒的运行只记录未覆盖到的特性，不判失败：
+
+```sh
+TINGLY_STRESS=1 CGO_ENABLED=0 go test -run TestStressChaos -v ./internal/runtime
+TINGLY_STRESS=5s CGO_ENABLED=1 go test -race -count=10 -run TestStressChaos ./internal/runtime
+```
+
+竞态检测需要 CGO_ENABLED=1，只用于测试，产物仍以 CGO_ENABLED=0 构建。日志列出重载生效与拒绝次数、卸载与恢复计数以及各类结果的分布。
+
+**观察**　持续满载时，替换已加载模型的重载大多被拒绝（单次 5 秒运行约 10 至 35 次生效、150 至 200 余次拒绝），原因是预热新实例时没有空闲实例可淘汰，返回 `no idle model to unload`。这与[热重载的显存约束](lifecycle.md#热重载)一致：先加载后切换需要额外槽位，拒绝时旧配置完整保留。运维在高负载下重载时应预留槽位或重试。
+
+**loadgen**　[script/loadgen](../script/loadgen/main.go) 只依赖标准库，以 CGO_ENABLED=0 构建。按 -seed 预先生成计划：长短提示比例、多轮会话比例与轮数、终端身份（需 worker 以 -trust-identity 启动）、客户端取消比例与时间窗。-dry-run 只打印计划。运行时在 stderr 显示类似 tqdm 的进度行，结束后报告 TTFT 与总耗时的 P50/P95（最近秩法）、请求与输出 token 吞吐、缓存命中数和各状态码计数，-json 输出机器可读结果。TTFT 只在流式请求中测量，-stream=false 时报告 n/a。计划取消触发记为 canceled，超过 -timeout 记为 timeout。HTTP 请求体没有优先级字段，优先级只能由可信的原生调用方设置，所以 loadgen 不提供该维度。
+
+```sh
+go run ./script/loadgen -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0.5 -users 4 -cancel-rate 0.1 -dry-run
+TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0.5 -users 4 -cancel-rate 0.1
+```
