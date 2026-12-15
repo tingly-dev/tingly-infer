@@ -451,7 +451,7 @@ task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 `internal/hfcache` 成为 MLX 工具链的共享模型解析器：`bench:mlx` 已接入，`serve:mlx` 之后复用同一实现。目标是 local cache first，缺失时不再直接报错，而是从 Hugging Face 下载。
 
 - 解析顺序：直接目录 → `HF_HUB_CACHE` → `HF_HOME/hub` → `~/.cache/huggingface/hub`；命中后打印 source、路径与 snapshot revision。
-- 下载：先查 revision 与递归文件树（处理 `Link` 分页），只取根目录的 config、tokenizer/模板、`model.safetensors.index.json` 与全部 `model*.safetensors`；写入 `models--org--name/snapshots/<sha>` 的唯一临时目录，全部完成后原子改名并写 `refs/<revision>`。中断的下载下次从头开始（不会把半个 snapshot 当成完整缓存），也不会改动 `refs/main`（除非请求的就是 main）。逐文件打印进度，最后打印总字节与最终路径。文件大小必须与文件树一致；HF 以 LFS oid 发布时校验 SHA-256，报告里区分 sha256 校验与仅大小校验。
+- 下载：先查 revision 与递归文件树（处理 `Link` 分页），只取根目录的 config、tokenizer/模板、`model.safetensors.index.json` 与全部 `model*.safetensors`；按官方 client 布局写入 `models--org--name/blobs/<etag>`，snapshot 目录用符号链接指向 `../../blobs/<etag>`（无权限时硬链接或复制兜底），并写 `refs/<revision>`；`.locks/` 按文件加独占锁。分片先写 `<blob>.incomplete`，用 `Range` 续传，完成时校验 LFS SHA-256 后原子改名为 blob；中断不会把半个 snapshot 当成完整缓存，也不会改动 `refs/main`（除非请求的就是 main）。逐文件打印进度，最后打印总字节与最终路径。文件大小必须与文件树一致；HF 以 LFS oid 发布时校验 SHA-256，报告里区分 sha256 校验与仅大小校验。
 - 离线：`HF_HUB_OFFLINE=1` 或显式 `OFFLINE=1`/`MLX_PERF_OFFLINE=1` 禁止下载，错误列出查找过的缓存根。
 - 测试：`httptest` 假 HF 服务与临时缓存根，覆盖目录、缓存命中、roots 顺序、下载、分页、SHA-256 不符、大小不符、离线、树中的路径逃逸、branch revision 与分片完整性；不访问外部网络。
 - 实测：本机用 `MLX_GO_MODELS=<library/.cache/hf-hub>` 跑 Qwen2.5-0.5B-4bit 冒烟，解析为 `source=cache`、`downloaded=0 B`，路径为 `models--mlx-community--Qwen2.5-0.5B-Instruct-4bit/snapshots/a5339a4...`；随后 prefill 8 token 24.5 s、单步 4.0 s，MLX 峰值 269 MiB、RSS 峰值 305 MiB。
@@ -464,3 +464,4 @@ CGO_ENABLED=0 go test ./internal/hfcache
 OFFLINE=1 task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 ```
 - HTTP 诊断追加（2026-12-15）：Mac 上的 502 暴露出错误信息不足。现在失败信息包含完整 URL、host、HTTP 状态、最多 200 字节响应体、耗时、endpoint 与脱敏代理；429/5xx 与网络错误按 200/400 ms 重试 3 次；`HF_ENDPOINT` 同时作用于元数据、下载、分页 `Link` 和指向 huggingface.co 的重定向；残留超过 1 小时的 `.tmp-*` snapshot 会清理，最终安装仍是原子改名。测试用假服务器覆盖 502 上下文、429-then-200、跨主机重定向、镜像 Link 重写、代理脱敏与断网错误，均不访问外网。
+- 官方 client 兼容追加（2026-12-15）：没有官方 Go client；社区 Go 库把 huggingface.co 写死、镜像不可用，且 gomlx 的库缺 auth/resume，因此不引入依赖，而是在 `internal/hfcache` 复刻 Python `huggingface_hub` 的可观察行为：`Options.Token` → `HF_TOKEN` → `HF_TOKEN_PATH`/`~/.huggingface/token` 的 Bearer token（不写日志）；`User-Agent: huggingface_hub/0.34.0; tingly-infer-hfcache` 与 `X-Client-Info`；`blobs/` + `snapshots/<sha>` 符号链接 + `refs/` 的布局；`.locks/` 按文件加锁；`Range` 续传；`Retry-After`。旧的直接文件 snapshot 仍可读取。假服务器测试覆盖 token 头与 token 文件、blob/符号链接布局、续传、两个并发 resolver 只下一次分片、`Retry-After` 解析与原有 502/镜像/摘要错误路径，不访问外网。

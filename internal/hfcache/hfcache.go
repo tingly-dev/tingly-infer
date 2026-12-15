@@ -7,8 +7,13 @@
 // holding config.json, tokenizer files and model*.safetensors.
 //
 // Downloads verify the advertised size and, for files Hugging Face publishes
-// with an LFS oid, the SHA-256 of the content. HF_HUB_OFFLINE=1 (or
-// Options.Offline) refuses to download and reports the cache roots searched.
+// with an LFS oid, the SHA-256 of the content. The cache layout follows the
+// official Python client: models--org--name/{blobs,snapshots/<sha>,refs/<rev>},
+// with snapshot entries symlinked to ../../blobs/<etag> (hardlink or copy as a
+// fallback), .locks/ per-file locks, and Range-resumed .incomplete blobs.
+// Tokens come from HF_TOKEN, HF_TOKEN_PATH or ~/.huggingface/token.
+// HF_HUB_OFFLINE=1 (or Options.Offline) refuses to download and reports the
+// cache roots searched.
 package hfcache
 
 import (
@@ -374,6 +379,37 @@ func roundDur(d time.Duration) time.Duration {
 	return d.Round(time.Millisecond)
 }
 
+// clientInfo is the compatibility string sent to Hugging Face. There is no
+// official Go client; this mirrors huggingface_hub's headers while the rest of
+// the request behavior (token, cache layout, resume, locking) follows its
+// documented behavior. It is not a claim that Python is involved.
+const clientInfo = "huggingface_hub/0.34.0"
+
+// resolveToken follows the official client: Options.Token, HF_TOKEN, then
+// HF_TOKEN_PATH or ~/.huggingface/token. The value is never logged.
+func resolveToken(opt Options) string {
+	if opt.Token != "" {
+		return strings.TrimSpace(opt.Token)
+	}
+	if v := strings.TrimSpace(os.Getenv("HF_TOKEN")); v != "" {
+		return v
+	}
+	path := os.Getenv("HF_TOKEN_PATH")
+	if path == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, ".huggingface", "token")
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
 // endpointFrom resolves Options.Endpoint, then HF_ENDPOINT, then the canonical
 // host.
 func endpointFrom(opt Options) (*url.URL, error) {
@@ -445,10 +481,7 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 	if err != nil {
 		return Result{}, err
 	}
-	token := opt.Token
-	if token == "" {
-		token = os.Getenv("HF_TOKEN")
-	}
+	token := resolveToken(opt)
 	base := opt.Client
 	if base == nil {
 		// No overall timeout: shards can be many gigabytes. Response header
@@ -497,27 +530,36 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 		return Result{}, err
 	}
 
-	dir := filepath.Join(repoBase(root, repo), "snapshots", sha)
+	baseDir := repoBase(root, repo)
+	blobsDir := filepath.Join(baseDir, "blobs")
+	lockDir := filepath.Join(root, ".locks", "models--"+strings.ReplaceAll(repo, "/", "--"))
+	if err := os.MkdirAll(blobsDir, 0o755); err != nil {
+		return Result{}, err
+	}
+	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+		return Result{}, err
+	}
+	dir := filepath.Join(baseDir, "snapshots", sha)
 	// A unique temporary directory keeps concurrent resolvers from deleting
-	// each other's files; the snapshot appears atomically on success and an
-	// interrupted download is retried from scratch next time.
+	// each other's files; the snapshot appears atomically on success.
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return Result{}, err
 	}
 	cleanupStaleTemps(dir)
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
-	if err != nil {
-		return Result{}, err
+	// Another resolver may have installed this snapshot between the cache scan
+	// and here; do not download again.
+	if usable(dir) {
+		return Result{Dir: dir, Root: root, Revision: sha, Source: FromCache}, nil
 	}
-	defer os.RemoveAll(tmp)
 	var result Result
 	result.Dir, result.Root, result.Revision, result.Source = dir, root, sha, FromDownload
+	links := make([]snapshotLink, 0, len(files))
 	for i, f := range files {
-		dst := filepath.Join(tmp, f.Path)
-		shaOK, downloaded, err := c.file(ctx, repo, sha, f, dst)
+		blob, downloaded, shaOK, err := c.fetchFile(ctx, repo, sha, f, blobsDir, lockDir)
 		if err != nil {
 			return Result{}, err
 		}
+		links = append(links, snapshotLink{name: f.Path, blob: blob})
 		result.Bytes += downloaded
 		if downloaded > 0 {
 			result.SizeOnly++
@@ -528,6 +570,16 @@ func download(ctx context.Context, repo, revision, root string, opt Options) (Re
 		}
 		if c.progress != nil {
 			c.progress(Progress{Index: i + 1, Total: len(files), Path: f.Path, Bytes: downloaded, TotalBytes: result.Bytes, SHA256: shaOK})
+		}
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".tmp-")
+	if err != nil {
+		return Result{}, err
+	}
+	defer os.RemoveAll(tmp)
+	for _, l := range links {
+		if err := linkBlob(tmp, l.name, filepath.Join(blobsDir, l.blob)); err != nil {
+			return Result{}, err
 		}
 	}
 	if !usable(tmp) {
@@ -629,6 +681,11 @@ func (c *client) errorFor(u string, start time.Time, attempt, code int, status s
 // returns a response whose body the caller must close. Non-retryable statuses
 // and exhausted retries produce a fetchError carrying the full exchange.
 func (c *client) do(ctx context.Context, u string) (*http.Response, error) {
+	return c.doReq(ctx, u, nil)
+}
+
+// doReq is do with a hook to add request headers (Range, for example).
+func (c *client) doReq(ctx context.Context, u string, prep func(*http.Request)) (*http.Response, error) {
 	start := time.Now()
 	var last *fetchError
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -636,13 +693,16 @@ func (c *client) do(ctx context.Context, u string) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
+		if prep != nil {
+			prep(req)
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			last = c.errorFor(u, start, attempt, 0, "", nil, err)
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
 			}
-		} else if resp.StatusCode == http.StatusOK {
+		} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 			return resp, nil
 		} else {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 201))
@@ -651,6 +711,17 @@ func (c *client) do(ctx context.Context, u string) (*http.Response, error) {
 			if !retryableStatus(resp.StatusCode) {
 				return nil, last
 			}
+			if attempt == maxAttempts {
+				break
+			}
+			delay := backoff(attempt)
+			if d, ok := retryAfter(resp); ok {
+				delay = d
+			}
+			if err := sleepCtx(ctx, delay); err != nil {
+				return nil, fmt.Errorf("hfcache: GET %s: %w", u, err)
+			}
+			continue
 		}
 		if attempt == maxAttempts {
 			break
@@ -660,6 +731,32 @@ func (c *client) do(ctx context.Context, u string) (*http.Response, error) {
 		}
 	}
 	return nil, last
+}
+
+// retryAfter reads Retry-After (seconds or HTTP date), capped at a minute.
+func retryAfter(resp *http.Response) (time.Duration, bool) {
+	v := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if v == "" {
+		return 0, false
+	}
+	if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+		d := time.Duration(secs) * time.Second
+		if d > time.Minute {
+			d = time.Minute
+		}
+		return d, true
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := time.Until(t)
+		if d < 0 {
+			d = 0
+		}
+		if d > time.Minute {
+			d = time.Minute
+		}
+		return d, true
+	}
+	return 0, false
 }
 
 func (c *client) revision(ctx context.Context, repo, revision string) (string, error) {
@@ -730,40 +827,86 @@ func (c *client) tree(ctx context.Context, repo, sha string) ([]apiFile, error) 
 	return out, nil
 }
 
-// file downloads one file into dst, retrying a broken body. shaOK reports a
-// SHA-256 check.
-func (c *client) file(ctx context.Context, repo, sha string, f apiFile, dst string) (shaOK bool, downloaded int64, err error) {
-	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return false, 0, err
+// snapshotLink is one snapshot entry after its blob is installed.
+type snapshotLink struct {
+	name, blob string
+}
+
+// fetchFile installs one file as a blob under the official hub layout and
+// returns the blob name. A per-file lock serializes concurrent resolvers; a
+// download resumes a partial .incomplete blob with a Range request and verifies
+// the LFS SHA-256 when Hugging Face published one.
+func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blobsDir, lockDir string) (blob string, downloaded int64, shaOK bool, err error) {
+	lockPath := filepath.Join(lockDir, sha+"--"+strings.ReplaceAll(f.Path, "/", "--")+".lock")
+	release, err := acquireLock(ctx, lockPath)
+	if err != nil {
+		return "", 0, false, err
 	}
-	part := dst + ".part"
+	defer release()
+
+	blob = f.SHA
+	if blob != "" {
+		if fileSize(filepath.Join(blobsDir, blob)) == f.Size {
+			return blob, 0, false, nil
+		}
+	}
+	incomplete := filepath.Join(blobsDir, incompleteName(f, blob))
+	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
+
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		resp, err := c.do(ctx, u)
+		have := fileSize(incomplete)
+		if have < 0 {
+			have = 0
+		}
+		if have > f.Size {
+			os.Remove(incomplete)
+			have = 0
+		}
+		if have == f.Size {
+			name, ok, ferr := finalizeBlob(incomplete, f)
+			if ferr != nil {
+				os.Remove(incomplete)
+				return "", 0, false, fmt.Errorf("hfcache: GET %s: %w", u, ferr)
+			}
+			if rerr := os.Rename(incomplete, filepath.Join(blobsDir, name)); rerr != nil {
+				return "", 0, false, rerr
+			}
+			return name, 0, ok, nil
+		}
+		resp, err := c.doReq(ctx, u, func(req *http.Request) {
+			req.Header.Set("Accept-Encoding", "identity")
+			if have > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+			}
+		})
 		if err != nil {
-			return false, 0, err
+			return "", 0, false, err
+		}
+		etag := cleanETag(resp.Header.Get("ETag"))
+		if f.SHA == "" && validBlobName(etag) && fileSize(filepath.Join(blobsDir, etag)) == f.Size {
+			// Another resolver installed this non-LFS file while we waited.
+			resp.Body.Close()
+			return etag, 0, false, nil
 		}
 		start := time.Now()
-		ok, n, retry, err := c.writeOne(resp, u, f, part, start)
-		if err == nil {
-			if rerr := os.Rename(part, dst); rerr != nil {
-				os.Remove(part)
-				return false, 0, rerr
+		name, ok, n, retry, werr := c.writeBlob(resp, u, f, incomplete, have, etag, start)
+		if werr == nil {
+			if rerr := os.Rename(incomplete, filepath.Join(blobsDir, name)); rerr != nil {
+				return "", 0, false, rerr
 			}
-			return ok, n, nil
+			return name, n, ok, nil
 		}
-		os.Remove(part)
 		if ctx.Err() != nil {
-			return false, 0, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
+			return "", 0, false, fmt.Errorf("hfcache: GET %s: %w", u, ctx.Err())
 		}
 		if !retry || attempt == maxAttempts {
-			return false, 0, err
+			return "", 0, false, werr
 		}
 		if serr := sleepCtx(ctx, backoff(attempt)); serr != nil {
-			return false, 0, fmt.Errorf("hfcache: GET %s: %w", u, serr)
+			return "", 0, false, fmt.Errorf("hfcache: GET %s: %w", u, serr)
 		}
 	}
-	return false, 0, fmt.Errorf("hfcache: GET %s: download failed", u)
+	return "", 0, false, fmt.Errorf("hfcache: GET %s: download failed", u)
 }
 
 // writeTracker remembers a local write failure so it is not mistaken for a
@@ -781,39 +924,216 @@ func (t *writeTracker) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// writeOne copies a 200 response into part and verifies size and, when HF
-// published one, the LFS SHA-256. retry is true when the body was truncated or
-// interrupted, so the caller may fetch it again.
-func (c *client) writeOne(resp *http.Response, u string, f apiFile, part string, start time.Time) (shaOK bool, n int64, retry bool, err error) {
-	out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+// writeBlob copies a 200 response (or a 206 continuation) into incomplete and
+// verifies size and, for LFS files, SHA-256. retry is true when the body was
+// truncated or interrupted, so the caller can resume.
+func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete string, have int64, etag string, start time.Time) (blob string, shaOK bool, n int64, retry bool, err error) {
+	restart := resp.StatusCode == http.StatusOK && have > 0
+	if resp.StatusCode == http.StatusPartialContent {
+		if s := contentRangeStart(resp.Header.Get("Content-Range")); s >= 0 && s != have {
+			resp.Body.Close()
+			os.Remove(incomplete)
+			return "", false, 0, true, fmt.Errorf("hfcache: GET %s: server resumed at %d, wanted %d", u, s, have)
+		}
+	}
+	if restart {
+		have = 0
+	}
+	flags := os.O_CREATE | os.O_WRONLY
+	if have == 0 {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_APPEND
+	}
+	out, err := os.OpenFile(incomplete, flags, 0o644)
 	if err != nil {
 		resp.Body.Close()
-		return false, 0, false, err
+		return "", false, 0, false, err
+	}
+
+	h := sha256.New()
+	if have > 0 {
+		prev, err := os.Open(incomplete)
+		if err != nil {
+			resp.Body.Close()
+			out.Close()
+			return "", false, 0, false, err
+		}
+		_, err = io.Copy(h, prev)
+		prev.Close()
+		if err != nil {
+			resp.Body.Close()
+			out.Close()
+			return "", false, 0, false, err
+		}
 	}
 	wt := &writeTracker{w: out}
-	h := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(wt, h), resp.Body)
 	resp.Body.Close()
 	closeErr := out.Close()
 	if copyErr != nil {
 		if wt.err != nil {
-			return false, n, false, fmt.Errorf("hfcache: %s: write: %w", part, wt.err)
+			return "", false, n, false, fmt.Errorf("hfcache: %s: write: %w", incomplete, wt.err)
 		}
-		return false, n, true, c.errorFor(u, start, 1, 0, "", nil, copyErr)
+		return "", false, n, true, c.errorFor(u, start, 1, 0, "", nil, copyErr)
 	}
 	if closeErr != nil {
-		return false, n, false, fmt.Errorf("hfcache: %s: write: %w", part, closeErr)
+		return "", false, n, false, fmt.Errorf("hfcache: %s: write: %w", incomplete, closeErr)
 	}
-	if n != f.Size {
-		return false, n, true, fmt.Errorf("hfcache: GET %s: got %d bytes, tree says %d", u, n, f.Size)
+	total := have + n
+	if total != f.Size {
+		if total > f.Size {
+			os.Remove(incomplete)
+		}
+		return "", false, n, true, fmt.Errorf("hfcache: GET %s: got %d of %d bytes", u, total, f.Size)
 	}
+	sum := hex.EncodeToString(h.Sum(nil))
 	if f.SHA != "" {
-		if got := hex.EncodeToString(h.Sum(nil)); got != f.SHA {
-			return false, n, false, fmt.Errorf("hfcache: GET %s: sha256 %s, Hugging Face says %s", u, got, f.SHA)
+		if sum != f.SHA {
+			os.Remove(incomplete)
+			return "", false, n, false, fmt.Errorf("hfcache: GET %s: sha256 %s, Hugging Face says %s", u, sum, f.SHA)
 		}
 		shaOK = true
 	}
-	return shaOK, n, false, nil
+	switch {
+	case f.SHA != "":
+		blob = f.SHA
+	case validBlobName(etag):
+		blob = etag
+	default:
+		blob = sum
+	}
+	return blob, shaOK, n, false, nil
+}
+
+func incompleteName(f apiFile, blob string) string {
+	if blob != "" {
+		return blob + ".incomplete"
+	}
+	return strings.ReplaceAll(f.Path, "/", "--") + ".incomplete"
+}
+
+// finalizeBlob verifies and names an already-complete .incomplete file (a
+// crash after the last byte but before the rename).
+func finalizeBlob(path string, f apiFile) (string, bool, error) {
+	in, err := os.Open(path)
+	if err != nil {
+		return "", false, err
+	}
+	defer in.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, in); err != nil {
+		return "", false, err
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if f.SHA != "" {
+		if sum != f.SHA {
+			return "", false, fmt.Errorf("sha256 %s, Hugging Face says %s", sum, f.SHA)
+		}
+		return f.SHA, true, nil
+	}
+	return sum, false, nil
+}
+
+func contentRangeStart(v string) int64 {
+	// "bytes 100-199/200"
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "bytes ") {
+		return -1
+	}
+	v = strings.TrimPrefix(v, "bytes ")
+	start, _, ok := strings.Cut(v, "-")
+	if !ok {
+		return -1
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(start), 10, 64)
+	if err != nil || n < 0 {
+		return -1
+	}
+	return n
+}
+
+func cleanETag(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "W/")
+	return strings.Trim(v, `"`)
+}
+
+func validBlobName(s string) bool {
+	if s == "" || len(s) > 128 || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func fileSize(path string) int64 {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}
+
+// acquireLock takes an exclusive per-file lock so two processes do not fetch
+// the same shard. Locks older than six hours are considered abandoned; a live
+// download never needs to wait longer than the lock owner's transfer.
+func acquireLock(ctx context.Context, path string) (func(), error) {
+	deadline := time.Now().Add(2 * time.Hour)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintf(f, "%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+			f.Close()
+			return func() { os.Remove(path) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) > 6*time.Hour {
+			os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("hfcache: lock %s is held by another process", path)
+		}
+		if err := sleepCtx(ctx, 100*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// linkBlob makes a snapshot entry point at its blob. Symlinks are the official
+// layout; hardlinks and copies are fallbacks for platforms without the
+// privilege.
+func linkBlob(dir, name, blob string) error {
+	dst := filepath.Join(dir, name)
+	if rel, err := filepath.Rel(dir, blob); err == nil {
+		if err := os.Symlink(rel, dst); err == nil {
+			return nil
+		}
+	}
+	if err := os.Link(blob, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(blob)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func (c *client) request(ctx context.Context, u string) (*http.Request, error) {
@@ -821,7 +1141,8 @@ func (c *client) request(ctx context.Context, u string) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "tingly-infer/hfcache")
+	req.Header.Set("User-Agent", clientInfo+"; tingly-infer-hfcache")
+	req.Header.Set("X-Client-Info", clientInfo)
 	c.authorize(req)
 	return req, nil
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -284,7 +285,7 @@ func TestResolveSizeMismatch(t *testing.T) {
 	h.sizes["config.json"] = 99
 	srv := startHub(t, h)
 	_, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL})
-	if err == nil || !strings.Contains(err.Error(), "tree says") {
+	if err == nil || !strings.Contains(err.Error(), "got 2 of 99") {
 		t.Fatalf("size mismatch error = %v", err)
 	}
 }
@@ -666,5 +667,176 @@ func TestMetadataBodyRetry(t *testing.T) {
 	}
 	if got.Source != FromDownload || revHits.Load() != 2 {
 		t.Fatalf("source %s, revision hits %d", got.Source, revHits.Load())
+	}
+}
+
+func TestTokenAndHeaders(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	var auth, ua, clientInfo string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/models/org/name/revision/", func(w http.ResponseWriter, r *http.Request) {
+		auth, ua, clientInfo = r.Header.Get("Authorization"), r.Header.Get("User-Agent"), r.Header.Get("X-Client-Info")
+		hub.ServeHTTP(w, r)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	t.Setenv("HF_TOKEN", "tok-123")
+	t.Setenv("HF_TOKEN_PATH", "")
+	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer tok-123" {
+		t.Errorf("Authorization = %q", auth)
+	}
+	if !strings.HasPrefix(ua, "huggingface_hub/") {
+		t.Errorf("User-Agent = %q", ua)
+	}
+	if !strings.HasPrefix(clientInfo, "huggingface_hub/") {
+		t.Errorf("X-Client-Info = %q", clientInfo)
+	}
+}
+
+func TestTokenFile(t *testing.T) {
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	var auth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/models/org/name/revision/", func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		hub.ServeHTTP(w, r)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HF_TOKEN", "")
+	t.Setenv("HF_TOKEN_PATH", tokenPath)
+	if _, err := Resolve(context.Background(), "org/name", Options{Roots: []string{t.TempDir()}, Endpoint: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer file-token" {
+		t.Fatalf("Authorization = %q", auth)
+	}
+}
+
+func TestOfficialBlobLayoutAndResume(t *testing.T) {
+	const content = "0123456789"
+	sum := sha256.Sum256([]byte(content))
+	oid := hex.EncodeToString(sum[:])
+	root := t.TempDir()
+	blobs := filepath.Join(root, "models--org--name", "blobs")
+	if err := os.MkdirAll(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Always create a fresh temp root for the partial blob: the global t.TempDir
+	// above is the cache root.
+	if err := os.WriteFile(filepath.Join(blobs, oid+".incomplete"), []byte(content[:4]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": content})
+	var rangeHits, fullHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		if rg := r.Header.Get("Range"); rg != "" {
+			rangeHits.Add(1)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 4-%d/%d", len(content)-1, len(content)))
+			w.WriteHeader(http.StatusPartialContent)
+			io.WriteString(w, content[4:])
+			return
+		}
+		fullHits.Add(1)
+		io.WriteString(w, content)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	got, err := Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rangeHits.Load() != 1 || fullHits.Load() != 0 {
+		t.Fatalf("range %d full %d, want a resumed download", rangeHits.Load(), fullHits.Load())
+	}
+	wantBytes := int64(len(content)-4) + int64(len("{}"))
+	if got.Bytes != wantBytes {
+		t.Fatalf("downloaded %d bytes, want %d", got.Bytes, wantBytes)
+	}
+	b, err := os.ReadFile(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || string(b) != content {
+		t.Fatalf("content %q, %v", b, err)
+	}
+	target, err := os.Readlink(filepath.Join(got.Dir, "model.safetensors"))
+	if err != nil || target != filepath.Join("..", "..", "blobs", oid) {
+		t.Fatalf("snapshot link %q, %v", target, err)
+	}
+	if fileSize(filepath.Join(blobs, oid)) != int64(len(content)) {
+		t.Fatal("LFS blob was not installed under its oid")
+	}
+	if got.Verified != 1 {
+		t.Fatalf("verified %d files, want 1", got.Verified)
+	}
+}
+
+func TestLockContention(t *testing.T) {
+	const content = "weights"
+	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": content})
+	var fullHits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/org/name/resolve/"+testSHA+"/model.safetensors", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "" {
+			fullHits.Add(1)
+			time.Sleep(300 * time.Millisecond)
+		}
+		hub.ServeHTTP(w, r)
+	})
+	mux.Handle("/", hub)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	root := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = Resolve(context.Background(), "org/name", Options{Roots: []string{root}, Endpoint: srv.URL})
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("resolver %d: %v", i, err)
+		}
+	}
+	if fullHits.Load() != 1 {
+		t.Fatalf("full shard downloads = %d, want 1 under the per-file lock", fullHits.Load())
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	r := &http.Response{Header: http.Header{}}
+	r.Header.Set("Retry-After", "1")
+	if d, ok := retryAfter(r); !ok || d != time.Second {
+		t.Errorf("seconds: %v %v", d, ok)
+	}
+	r.Header.Set("Retry-After", "120")
+	if d, _ := retryAfter(r); d != time.Minute {
+		t.Errorf("cap: %v", d)
+	}
+	r.Header.Set("Retry-After", time.Now().Add(2*time.Second).UTC().Format(http.TimeFormat))
+	if d, ok := retryAfter(r); !ok || d < time.Second || d > 3*time.Second {
+		t.Errorf("date: %v %v", d, ok)
+	}
+	r.Header.Set("Retry-After", "later")
+	if _, ok := retryAfter(r); ok {
+		t.Error("invalid Retry-After accepted")
 	}
 }
