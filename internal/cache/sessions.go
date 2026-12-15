@@ -188,6 +188,9 @@ func (p *Pool) Finish(key string, keep bool, prompt, reused int) (w Written) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[key]
+	if e == nil {
+		return // the pool closed while the request ran
+	}
 	l := e.lease
 	e.lease = nil
 	if keep {

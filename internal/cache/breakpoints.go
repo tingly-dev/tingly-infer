@@ -49,22 +49,23 @@ func longestPin(pins []pin, now time.Time) int {
 
 // addPin merges a pin, keeping the longer TTL and later deadline for a
 // boundary already pinned, and drops the earliest deadlines beyond maxPins.
-func addPin(pins []pin, add pin) []pin {
+// kept reports whether add survived.
+func addPin(pins []pin, add pin) (out []pin, kept bool) {
 	for i := range pins {
 		if pins[i].n == add.n {
 			pins[i].ttl = max(pins[i].ttl, add.ttl)
 			if add.until.After(pins[i].until) {
 				pins[i].until = add.until
 			}
-			return pins
+			return pins, true
 		}
 	}
 	pins = append(pins, add)
-	if len(pins) > maxPins {
-		slices.SortFunc(pins, func(a, b pin) int { return b.until.Compare(a.until) })
-		pins = pins[:maxPins]
+	if len(pins) <= maxPins {
+		return pins, true
 	}
-	return pins
+	slices.SortFunc(pins, func(a, b pin) int { return b.until.Compare(a.until) })
+	return pins[:maxPins], slices.ContainsFunc(pins[:maxPins], func(p pin) bool { return p.n == add.n })
 }
 
 // commonPrefix is the uncapped number of equal leading tokens.

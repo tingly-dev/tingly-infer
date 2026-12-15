@@ -229,7 +229,11 @@ func (p *Pool) pinLocked(e *cacheEntry, l *lease, held, reused int) Written {
 			p.bp.dropped++
 			continue
 		}
-		e.pins = addPin(e.pins, pin{n: m.Tokens, ttl: m.TTL, until: now.Add(m.TTL)})
+		var kept bool
+		if e.pins, kept = addPin(e.pins, pin{n: m.Tokens, ttl: m.TTL, until: now.Add(m.TTL)}); !kept {
+			p.bp.dropped++ // longer-lived pins fill the entry
+			continue
+		}
 		p.bp.pinned++
 		last = max(last, m.Tokens)
 		if m.TTL >= time.Hour {

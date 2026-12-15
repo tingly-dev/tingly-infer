@@ -182,3 +182,26 @@ func TestBreakpointOffload(t *testing.T) {
 		t.Fatal("pin lost on restore", pins)
 	}
 }
+
+// A pin that does not fit beside longer-lived ones is dropped, not billed.
+func TestBreakpointPinLimit(t *testing.T) {
+	p := New(1, 4, time.Minute, func() State { return &fakeKV{} })
+	defer p.Close()
+	prompt := seq(0, 100)
+	for i := range maxPins {
+		serve(t, p, alice, prompt, Breakpoint{Tokens: 10 + i, TTL: time.Hour})
+	}
+	_, w, _ := serve(t, p, alice, append(seq(0, 100), 1), Breakpoint{Tokens: 50, TTL: time.Minute})
+	if w != (Written{}) || p.PrefixStats().BreakpointDropped != 1 || p.PrefixStats().BreakpointPins != maxPins {
+		t.Fatal(w, p.PrefixStats())
+	}
+}
+
+// Finishing a lease after the pool closed is a no-op.
+func TestFinishAfterClose(t *testing.T) {
+	p := New(1, 4, time.Minute, func() State { return &fakeKV{} })
+	k, _ := p.TakePrefix(PrefixKey{Scope: "a"}, Identity{}, seq(0, 10), nil)
+	p.Close()
+	p.Finish(k, false, 10, 0)
+	p.Finish(k, true, 10, 0)
+}

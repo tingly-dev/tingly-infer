@@ -274,7 +274,7 @@ func (t *Tier) put(r *offloaded, s State) {
 			if o := el.Value.(*offloaded); o != r && o.at != snapshotting && o.handle == "" && o.owner == r.owner && len(o.tokens) <= len(tokens) && slices.Equal(o.tokens, tokens[:len(o.tokens)]) {
 				// Its breakpoints are prefixes of r and move over.
 				for _, pn := range o.pins {
-					r.pins = addPin(r.pins, pn)
+					r.pins, _ = addPin(r.pins, pn)
 				}
 				if o.expires.After(r.expires) {
 					r.expires = o.expires
