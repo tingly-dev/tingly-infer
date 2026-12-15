@@ -25,7 +25,7 @@ type ChatOptions struct {
 	// Identity is set only by the trusted host or worker middleware. It
 	// isolates explicit sessions and prefix entries per end user.
 	Identity          cache.Identity `json:"-"`
-	leasePrefix       func([]int) cache.State
+	leasePrefix       func([]int, []cache.Breakpoint) cache.State
 	Tools             []Tool
 	ToolChoice        json.RawMessage
 	ParallelToolCalls *bool
@@ -42,8 +42,12 @@ type ChatOptions struct {
 	ThinkingBudget int
 	// System is the system prompt given separately from the messages, as in
 	// Anthropic Messages. It cannot be combined with a leading system message.
-	System    string
-	MaxTokens int
+	System string
+	// SystemBlocks is the system prompt as Anthropic text blocks, used
+	// instead of System when blocks carry cache_control. The texts are
+	// joined with newlines; a breakpoint ends exactly after its block.
+	SystemBlocks []Block
+	MaxTokens    int
 	// FitContext marks MaxTokens as an upper bound rather than a hard budget:
 	// generation shrinks it to the context left after the prompt and reports
 	// finish_reason length when it is reached. Zero MaxTokens then means
@@ -84,7 +88,7 @@ type ResponseFormat struct {
 // Plain reports whether options only use controls every backend honours:
 // no stop strings, structured output, log-probabilities or logit shaping.
 func (o ChatOptions) Plain() bool {
-	return o.TopK == 0 && o.ThinkingBudget == 0 && o.System == "" && len(o.Stop) == 0 && o.ResponseFormat == nil && !o.Logprobs && o.TopLogprobs == 0 && o.PresencePenalty == 0 && o.FrequencyPenalty == 0 && len(o.LogitBias) == 0
+	return o.TopK == 0 && o.ThinkingBudget == 0 && o.System == "" && len(o.SystemBlocks) == 0 && len(o.Stop) == 0 && o.ResponseFormat == nil && !o.Logprobs && o.TopLogprobs == 0 && o.PresencePenalty == 0 && o.FrequencyPenalty == 0 && len(o.LogitBias) == 0
 }
 
 type Tool struct {
@@ -95,6 +99,9 @@ type Tool struct {
 		Parameters  json.RawMessage `json:"parameters,omitempty"`
 		Strict      bool            `json:"strict,omitempty"`
 	} `json:"function"`
+	// CacheControl marks a cache breakpoint after the tool definitions, as
+	// Anthropic cache_control on a tool. Native callers only.
+	CacheControl *CacheControl `json:"-"`
 }
 
 type ToolCall struct {
@@ -124,6 +131,9 @@ type Result struct {
 	Text                           string
 	PromptTokens, CompletionTokens int
 	CachedTokens, CacheWriteTokens int
+	// CacheWrite1hTokens is the part of CacheWriteTokens written under 1h
+	// cache_control breakpoints.
+	CacheWrite1hTokens int
 	// FinishReason is the OpenAI value: stop, length or tool_calls.
 	FinishReason string
 	// StopReason is the Anthropic value: end_turn, max_tokens, stop_sequence
@@ -157,11 +167,15 @@ var ErrHalt = errors.New("generation halted")
 // carry them by value so concurrent requests never share mutable bindings.
 func BindSession(o *ChatOptions, s cache.State) { o.session = s }
 
-func BindPrefix(o *ChatOptions, take func([]int) cache.State) { o.leasePrefix = take }
+func BindPrefix(o *ChatOptions, take func([]int, []cache.Breakpoint) cache.State) {
+	o.leasePrefix = take
+}
 
-func Session(o ChatOptions, ids []int) cache.State {
+// Session leases the KV state for an encoded prompt. marks are its cache
+// breakpoints; explicit sessions ignore them.
+func Session(o ChatOptions, ids []int, marks []cache.Breakpoint) cache.State {
 	if o.leasePrefix != nil {
-		return o.leasePrefix(ids)
+		return o.leasePrefix(ids, marks)
 	}
 	return o.session
 }

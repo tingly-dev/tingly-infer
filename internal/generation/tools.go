@@ -184,8 +184,10 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 			}
 			content := strings.Join(parts, "\n")
 			if b.IsError {
-				// Templates have no error flag. The prefix is the only signal
-				// the model gets that the call failed.
+				// No template can read an error flag: GoInfer's chat.Turn
+				// (v0.27) has none, and the Jinja path renders no tool
+				// turns. The prefix is the only signal the model gets that
+				// the call failed.
 				if content == "" {
 					content = "Error"
 				} else {

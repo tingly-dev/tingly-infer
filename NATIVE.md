@@ -147,6 +147,25 @@ res, err := rt.Chat(ctx, history, opt, nil)
 // usage = res.Usage()：InputTokens、CacheReadInputTokens、CacheCreationInputTokens、OutputTokens
 ```
 
+### 缓存断点
+
+Anthropic `cache_control` 原样放进原生字段。system 块数组用 SystemBlocks 传入，不要拼接，否则断点丢失。断点需要前缀池（CPUOptions.PrefixSlots）和 Scope 或 Identity。
+
+```go
+cc := &infer.CacheControl{Type: "ephemeral", TTL: "1h"} // ttl 可为空（5m）、5m 或 1h
+opt := infer.ChatOptions{
+    MaxTokens:    1024,
+    SystemBlocks: []infer.Block{{Type: infer.BlockText, Text: longPolicy, CacheControl: cc}, {Type: infer.BlockText, Text: today}},
+    Prefix:       infer.PrefixKey{Scope: providerScope},
+    Identity:     identity,
+}
+opt.Tools = tools // tools[i].CacheControl 同样可设
+res, err := rt.Chat(ctx, history, opt, nil)
+u := res.Usage() // CacheCreationInputTokens 只计到最后一个断点；CacheCreation 按 5m / 1h 拆分
+```
+
+text、tool_use 和 tool_result 块的 CacheControl 同样生效。每请求至多 4 个断点，1h 须在 5m 之前，thinking 块上的标记报错。预算不足时断点不保留也不报错，`Status().PrefixCache` 的 breakpoint_dropped 与 breakpoint_evictions 记录原因，语义见[缓存断点](.design/prefix.md#缓存断点anthropic-cache_control)。
+
 user 消息中 tool_result 块须在 text 之前，相邻同角色的块消息会合并。图片等块、末尾 assistant 预填充和 Blocks 与 Content 混用都会报错。emit、OnToolCall 与 OnBlock 可以同时设置，emit 和 Text 仍不含推理。
 
 ## 按模型 ID 冷启动

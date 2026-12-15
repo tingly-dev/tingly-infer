@@ -35,7 +35,7 @@ func identityRuntime(t *testing.T) *Runtime {
 				}
 			}
 			res := contracts.Result{PromptTokens: len(ids), Text: "ok"}
-			if kv, ok := contracts.Session(opt, ids).(*byteKV); ok {
+			if kv, ok := contracts.Session(opt, ids, nil).(*byteKV); ok {
 				res.CachedTokens = kv.Match(ids)
 				kv.tokens = ids
 			}

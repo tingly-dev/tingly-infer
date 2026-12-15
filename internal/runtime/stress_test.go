@@ -273,7 +273,7 @@ func (w *chaosWorld) generate(id string, ep *endpoint, minPrefix int) chatFunc {
 			tag = fmt.Sprintf("s|%v|%s", opt.Identity, msgs[0].Content)
 		}
 		cached := 0
-		kv, _ := contracts.Session(opt, ids).(*chaosKV)
+		kv, _ := contracts.Session(opt, ids, nil).(*chaosKV)
 		if kv != nil {
 			if kv.disposed.Load() {
 				w.violate("%s: leased a disposed KV state", id)

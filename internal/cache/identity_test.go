@@ -16,7 +16,7 @@ func TestPrefixIdentityIsolation(t *testing.T) {
 	bob := Identity{Tenant: "acme", User: "bob", Session: "s1"}
 	run := func(key PrefixKey, id Identity) (string, *fakeKV, int) {
 		t.Helper()
-		k, s := p.TakePrefix(key, id, ids)
+		k, s := p.TakePrefix(key, id, ids, nil)
 		if s == nil {
 			t.Fatal("no lease")
 		}
@@ -98,7 +98,7 @@ func TestForgetIdentity(t *testing.T) {
 	defer p.Close()
 	ids := []int{1, 2, 3}
 	add := func(scope string, id Identity) string {
-		k, _ := p.TakePrefix(PrefixKey{Scope: scope}, id, ids)
+		k, _ := p.TakePrefix(PrefixKey{Scope: scope}, id, ids, nil)
 		p.Finish(k, true, 0, 0)
 		return k
 	}
@@ -118,7 +118,7 @@ func TestForgetIdentity(t *testing.T) {
 	}
 	p.ForgetIdentity(Identity{Tenant: "t", User: "u", Session: "1"})
 	count(4)
-	busy, _ := p.TakePrefix(PrefixKey{Scope: "b"}, Identity{Tenant: "t", User: "v"}, ids)
+	busy, _ := p.TakePrefix(PrefixKey{Scope: "b"}, Identity{Tenant: "t", User: "v"}, ids, nil)
 	p.ForgetIdentity(Identity{Tenant: "t"})
 	count(3)
 	p.Finish(busy, true, 0, 0)

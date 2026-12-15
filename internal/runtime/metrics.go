@@ -139,6 +139,12 @@ func addSource(x *observe.Exposition, src metricSource) {
 			c("prefix_cache_reclaims", "Idle prefixes evicted under VRAM pressure.", float64(p.Reclaimed))
 			c("prefix_cache_reused_tokens", "Prompt tokens served from cached prefixes.", float64(p.ReusedTokens))
 			c("prefix_cache_written_tokens", "Prompt tokens retained in the prefix cache.", float64(p.WrittenTokens))
+			g("prefix_cache_pinned_entries", "Prefix entries holding live cache_control breakpoints.", float64(p.PinnedEntries))
+			c("prefix_cache_breakpoints", "cache_control breakpoints received by the prefix cache.", float64(p.Breakpoints))
+			c("prefix_cache_breakpoint_pins", "Breakpoints pinned after a successful request.", float64(p.BreakpointPins))
+			c("prefix_cache_breakpoint_hits", "Requests that reused a pinned breakpoint prefix.", float64(p.BreakpointHits))
+			c("prefix_cache_breakpoint_dropped", "Breakpoints or pins the cache budgets could not honour.", float64(p.BreakpointDropped))
+			c("prefix_cache_breakpoint_evictions", "Pinned entries evicted for capacity or memory pressure.", float64(p.BreakpointEvictions))
 		}
 		g("sessions", "Explicit KV sessions held.", float64(st.Sessions))
 		g("session_limit", "Configured explicit KV session limit.", float64(st.SessionLimit))

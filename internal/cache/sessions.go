@@ -19,6 +19,7 @@ var ErrStale = errors.New("session unknown or expired, retry with a new session"
 type Pool struct {
 	minTokens                        int
 	hits, reused, written, reclaimed uint64
+	bp                               breakpointCounters
 	ttl                              time.Duration
 	mu                               sync.Mutex
 	limit                            int
@@ -45,6 +46,8 @@ type cacheEntry struct {
 	busy      bool
 	idleSince time.Time
 	timer     *time.Timer
+	pins      []pin  // breakpoints kept alive beyond the idle TTL
+	lease     *lease // set while a prefix request holds the entry
 }
 
 func New(limit, minTokens int, ttl time.Duration, create func() State) *Pool {
@@ -76,7 +79,7 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 	for {
 		p.mu.Lock()
 		if key == "new" {
-			k, e, v, err := p.createLocked(owner, id)
+			k, e, v, err := p.createLocked(owner, id, true)
 			p.mu.Unlock()
 			p.retire(v)
 			if err != nil {
@@ -102,7 +105,7 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 		if e.busy {
 			return "", nil, scheduler.ErrBusy
 		}
-		if time.Since(e.idleSince) >= p.idleTTL() {
+		if !time.Now().Before(e.deadline(p.idleTTL())) {
 			p.drop(key)
 			return "", nil, ErrStale
 		}
@@ -112,16 +115,17 @@ func (p *Pool) Take(key, auth string, id Identity) (string, State, error) {
 	}
 }
 
-func (p *Pool) createLocked(owner [32]byte, id Identity) (string, *cacheEntry, *victim, error) {
-	return p.createKeyLocked(rand.Text(), owner, id)
+func (p *Pool) createLocked(owner [32]byte, id Identity, evictPinned bool) (string, *cacheEntry, *victim, error) {
+	return p.createKeyLocked(rand.Text(), owner, id, evictPinned)
 }
 
-// createKeyLocked may evict the oldest idle entry to make room. The caller
-// must pass the returned victim to retire after releasing the lock.
-func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity) (string, *cacheEntry, *victim, error) {
+// createKeyLocked may evict the oldest idle entry to make room, an entry
+// with live breakpoints only if evictPinned. The caller must pass the
+// returned victim to retire after releasing the lock.
+func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity, evictPinned bool) (string, *cacheEntry, *victim, error) {
 	var v *victim
 	if len(p.entries) >= p.limit {
-		if v = p.evictLocked(); v == nil {
+		if v = p.evictLocked(evictPinned); v == nil {
 			return "", nil, nil, scheduler.ErrBusy
 		}
 	}
@@ -139,7 +143,7 @@ func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Ident
 		p.mu.Unlock()
 		return "", nil, ErrStale
 	}
-	k, e, v, err := p.createKeyLocked(key, owner, id)
+	k, e, v, err := p.createKeyLocked(key, owner, id, true)
 	if err != nil {
 		p.mu.Unlock()
 		return "", nil, err
@@ -168,11 +172,27 @@ func (p *Pool) restoreSession(r *offloaded, key string, owner [32]byte, id Ident
 	return k, s, nil
 }
 
-// Finish returns newly retained prompt positions and releases the exclusive lease.
-func (p *Pool) Finish(key string, keep bool, prompt, reused int) (written int) {
+// Written reports the prompt tokens a request wrote to the cache. Tokens is
+// Anthropic cache_creation_input_tokens and OneHour the part of it written
+// under 1h breakpoints.
+type Written struct{ Tokens, OneHour int }
+
+// Finish releases the exclusive lease and reports the request's cache writes.
+//
+// Without breakpoints every newly retained prompt position counts, as the
+// automatic prefix cache stores all of them. A request that carried
+// breakpoints reports Anthropic semantics instead: only the positions from
+// the reused prefix up to its last honoured breakpoint are writes; the rest
+// is ordinary input even though the KV keeps it.
+func (p *Pool) Finish(key string, keep bool, prompt, reused int) (w Written) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e := p.entries[key]
+	if e == nil {
+		return // the pool closed while the request ran
+	}
+	l := e.lease
+	e.lease = nil
 	if keep {
 		if reused > 0 {
 			p.hits++
@@ -181,24 +201,41 @@ func (p *Pool) Finish(key string, keep bool, prompt, reused int) (written int) {
 		// Count only newly computed prompt positions retained by this lease.
 		// Generated tokens never count as prompt writes, even if retained.
 		if !e.discard && e.session != nil {
-			written = max(0, min(prompt, e.session.Retained())-reused)
-			p.written += uint64(written)
+			held := min(prompt, e.session.Retained())
+			w.Tokens = max(0, held-reused)
+			p.written += uint64(w.Tokens)
+			if l != nil {
+				w = p.pinLocked(e, l, held, reused)
+			}
 		}
 	}
 	if !keep || e.discard {
+		if l != nil {
+			p.bp.dropped += uint64(len(l.marks))
+		}
 		p.drop(key)
 		return
 	}
 	e.busy = false
 	e.idleSince = time.Now()
-	e.timer = time.AfterFunc(p.idleTTL(), func() {
+	p.armLocked(key, e)
+	return
+}
+
+// armLocked schedules expiry of an idle entry at its deadline.
+func (p *Pool) armLocked(key string, e *cacheEntry) {
+	e.timer = time.AfterFunc(time.Until(e.deadline(p.idleTTL())), func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.entries[key] == e && !e.busy && time.Since(e.idleSince) >= p.idleTTL() {
+		if p.entries[key] != e || e.busy {
+			return
+		}
+		if !time.Now().Before(e.deadline(p.idleTTL())) {
 			p.drop(key)
+		} else {
+			p.armLocked(key, e) // a pin outlived the idle TTL
 		}
 	})
-	return
 }
 
 func (p *Pool) drop(key string) {
@@ -261,12 +298,28 @@ type victim struct {
 // evictLocked detaches the oldest idle entry. Copying its KV happens later in
 // retire, so other requests are not blocked on the pool lock meanwhile; a
 // placeholder in the tier keeps it visible to forgetting and expiry.
-func (p *Pool) evictLocked() *victim {
-	var oldest string
+//
+// Entries holding live breakpoints go last: they are evicted only when
+// evictPinned is set and no other idle entry exists, the one whose pins
+// expire first, counted as a breakpoint eviction.
+func (p *Pool) evictLocked(evictPinned bool) *victim {
+	now := time.Now()
+	var oldest, pinned string
 	for k, e := range p.entries {
-		if !e.busy && (oldest == "" || e.idleSince.Before(p.entries[oldest].idleSince)) {
+		if e.busy {
+			continue
+		}
+		if e.pinned(now) {
+			if pinned == "" || e.deadline(p.idleTTL()).Before(p.entries[pinned].deadline(p.idleTTL())) {
+				pinned = k
+			}
+		} else if oldest == "" || e.idleSince.Before(p.entries[oldest].idleSince) {
 			oldest = k
 		}
+	}
+	if oldest == "" && evictPinned && pinned != "" {
+		oldest = pinned
+		p.bp.evictions++
 	}
 	if oldest == "" {
 		return nil
@@ -283,7 +336,7 @@ func (p *Pool) evictLocked() *victim {
 		if p.minTokens > 0 {
 			handle = "" // automatic prefixes never publish a handle
 		}
-		v.r = p.tier.reserve(e, handle, e.idleSince.Add(p.idleTTL()))
+		v.r = p.tier.reserve(e, handle, e.deadline(p.idleTTL()))
 	}
 	return v
 }

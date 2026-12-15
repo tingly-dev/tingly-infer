@@ -18,7 +18,7 @@ flowchart LR
 
 [TB 鉴权](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/middleware/auth.go) 成功后在请求上下文中传递带类别的身份摘要。全局模型密钥对应一个本地范围，验证过的企业上下文再区分用户，团队共享密钥按团队、用户和令牌 ID 区分。缺失必要身份时绕过缓存。共用本地密钥的多个客户端能复用共同前缀，彼此不信任时应关闭复用或分开部署。
 
-[原生客户端](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md) 和 Identity，不解析协议。此阶段没有实现 Anthropic cache_control 断点或按块 TTL。
+[原生客户端](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native.go) 仅把 TB 已解析的会话头或 Anthropic 用户字段当作匹配长度相同情况下的提示。IP 不参与。客户端无法指定 Scope。Infer 只接收 [PrefixKey](prefix.md) 和 Identity，不解析协议。Anthropic cache_control 断点由 TB 原样放进原生块字段，Infer 在同一边界内钉住前缀，见[缓存断点](prefix.md#缓存断点anthropic-cache_control)。
 
 ### 终端身份
 
@@ -40,7 +40,9 @@ TB 侧仍需后续改动：nativeClient 把鉴权结果映射为 Identity，HTTP
 | 读取 | CachedTokens | prompt_tokens_details.cached_tokens | cache_read_input_tokens |
 | 写入 | CacheWriteTokens | prompt_tokens_details.cache_write_tokens（TB 扩展） | cache_creation_input_tokens |
 
-Result.Usage() 按此表直接给出 Anthropic 的四个字段。这些数字描述本地 KV 工作量，不能据此推算云端账单。零值字段可能省略。流式以最终用量为准，OpenAI 需设置 stream_options.include_usage，Anthropic 读取 message_delta。相同提示重复时重算最后一个位置获取 logits，例如 62 个输入 token 读 61、写 1，此时 Anthropic 的 input_tokens 为 0。更换协议也可能命中相同模板前缀。
+带 cache_control 断点的请求改用 Anthropic 口径：W 只计到本次被保留的最长断点 B，即 W = max(0, B − R)，断点之后的位置计入 input_tokens，见[缓存断点的用量](prefix.md#缓存断点anthropic-cache_control)。Result.CacheWrite1hTokens 是 1h 断点下的写入。
+
+Result.Usage() 按此表直接给出 Anthropic 的四个字段，以及按 TTL 拆分的 cache_creation。这些数字描述本地 KV 工作量，不能据此推算云端账单。零值字段可能省略。流式以最终用量为准，OpenAI 需设置 stream_options.include_usage，Anthropic 读取 message_delta。相同提示重复时重算最后一个位置获取 logits，例如 62 个输入 token 读 61、写 1，此时 Anthropic 的 input_tokens 为 0。更换协议也可能命中相同模板前缀。
 
 ## 验收
 
@@ -73,13 +75,19 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | model | 一致 | 一致 | Runtime 只有一个模型。Manager.Chat 用 id 选择 |
 | max_tokens | 一致 | 一致 | MaxTokens，受窗口和 Policy.MaxOutputTokens 限制 |
 | system（字符串） | 有损：要改写成首条 system 消息 | 一致 | ChatOptions.System。与首条 system 消息同时给出时报错 |
-| system（text 块数组、cache_control） | 有损 | 有损 | TB 拼接文本。不实现 cache_control 断点，前缀复用自动生效 |
+| system（text 块数组） | 有损 | 一致 | ChatOptions.SystemBlocks，文本以换行连接，断点所在块的边界保留。与 System 同时给出时报错 |
 | content 字符串 | 一致 | 一致 | Message.Content |
 | text 块 | 有损：由 TB 拼接 | 一致 | Message.Blocks。同一消息的多个 text 块用换行连接 |
 | tool_use 块 | 有损：改成 ToolCalls | 一致 | Blocks 中的 tool_use，input 必须是对象。模板总是先文本后调用，交错顺序按此渲染 |
 | tool_result 块 | 有损：要拆成 tool 消息，同一条 user 消息里的文本无法表达 | 一致 | tool_result 必须在 text 之前。随结果发送的文本渲染为工具循环内的用户轮（Turn.ToolLoop），不会打断推理保留规则 |
 | tool_result.content 块数组 | 有损 | 一致（仅文本） | 图片等块报错 |
-| tool_result.is_error | 缺失 | 有损 | 模板没有错误标志，渲染为 `Error: ` 前缀 |
+| tool_result.is_error | 缺失 | 有损 | 渲染为 `Error: ` 前缀（内容为空时为 `Error`）。没有模板能读到错误标志：GoInfer v0.27 的 chat.Turn 没有该字段，Jinja 路径不渲染工具轮（工具能力只来自内置模板）。GoInfer 增加 Turn 错误字段后再传给模板 |
+| cache_control（system 块、tools、text / tool_use / tool_result 块） | 缺失 | 一致（尽力而为） | Block.CacheControl、Tool.CacheControl、SystemBlocks 中块的 CacheControl。在 Scope 与 Identity 的前缀池内钉住断点之前的 KV，见[缓存断点](prefix.md#缓存断点anthropic-cache_control)。预算不足时不保留、计入指标、不报错。需要 PrefixSlots 与 Scope 或 Identity，显式会话忽略 |
+| cache_control.ttl 5m / 1h | 缺失 | 一致 | 两种 TTL 都支持，读取刷新。1h 须在 5m 之前，最多 4 个断点，违反时报错 |
+| cache_control 在 tools 上 | 缺失 | 有损 | 本地模板把工具放进系统轮，断点落在第一条消息开头，同时覆盖系统提示 |
+| cache_control 在 thinking 块或 tool_result 内层块上 | 缺失 | 一致 | 报错，与 Anthropic 一致 |
+| 顶层自动 cache_control | 缺失 | 不做 | TB 可把它放到最后一个可缓存块上；不带断点的请求本来就走自动前缀复用 |
+| 最小可缓存长度 | 缺失 | 有损 | 短于 MinPrefixTokens（默认 16）的断点不保留、不报错，Anthropic 的 512 至 4096 下限不适用于本地模型 |
 | thinking 块（历史回放） | 缺失：只能丢弃 | 一致 | 转为 Turn.Reasoning，按模型模板的历史规则在当前工具循环内保留 |
 | thinking.signature | 缺失 | 不做 | 输入保留但不校验，输出为空字符串 |
 | redacted_thinking | 缺失 | 有损 | 接受后丢弃，本地模型无法解读 |
@@ -112,7 +120,8 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | pause_turn、refusal | 不做 | 不做 | 本地没有服务器工具或安全拦截 |
 | usage.input_tokens | 有损：TB 自行计算 P−R−W | 一致 | Result.Usage().InputTokens，三项输入之和等于 PromptTokens |
 | usage.cache_read_input_tokens | 一致 | 一致 | Usage().CacheReadInputTokens，即 CachedTokens |
-| usage.cache_creation_input_tokens | 一致 | 一致 | Usage().CacheCreationInputTokens，即 CacheWriteTokens |
+| usage.cache_creation_input_tokens | 一致 | 一致 | Usage().CacheCreationInputTokens，即 CacheWriteTokens。带断点时只计到最后一个被保留的断点 |
+| usage.cache_creation.ephemeral_5m / 1h_input_tokens | 缺失 | 一致 | Usage().CacheCreation，1h 部分来自 CacheWrite1hTokens。自动前缀的写入计为 5m |
 | usage.output_tokens | 一致 | 一致 | 包含思考 token，与 Anthropic 计费口径相同 |
 | id、type、role、model | 不做 | 不做 | TB 生成 |
 
@@ -147,15 +156,28 @@ TB 现有 nativeClient 用 `infer.ChatRequest` 严格解码并调用 `Options()`
 
 **实现**　[contracts/blocks.go](../internal/contracts/blocks.go) 定义 Block、BlockEvent 和 Usage，JSON 键与 Anthropic 相同。[对话展开](../internal/generation/tools.go) 把块消息展开为模板使用的轮次。[块流](../internal/generation/blocks.go) 从可见文本、回复分离器得到的推理和已校验的工具调用生成块事件，并用 GoInfer 的 ReasoningBudget 在预算用尽时强制结束推理。stop_reason 在生成层与 FinishReason 一同确定。
 
-**代价**　思考内容现在会出现在 Result.Blocks 和 OnBlock 中。需要隐藏推理的部署由 TB 决定是否转发，或用 Policy.DisableThinking 关闭思考。is_error 只能以文本前缀表达。tool_use 的参数在校验后整体发出，客户端看不到逐 token 的参数。原生 stop 上限从 4 提高到 16，过滤器开销随序列数线性增长。
+**代价**　思考内容现在会出现在 Result.Blocks 和 OnBlock 中。需要隐藏推理的部署由 TB 决定是否转发，或用 Policy.DisableThinking 关闭思考。is_error 只能以文本前缀表达（见上表）。tool_use 的参数在校验后整体发出，客户端看不到逐 token 的参数。原生 stop 上限从 4 提高到 16，过滤器开销随序列数线性增长。
 
-**验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。真实模型上的思考预算尚未实测。
+**验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。[真实权重测试](../internal/runtime/anthropic_live_test.go) TestThinkingBudgetLive 在设置 TINGLY_QWEN3 或 TINGLY_QWEN35 后检查思考块不超过预算且仍有回答，没有思考模式的权重跳过。本仓库的共享权重目录只有 Qwen2.5 与 SmolLM2，没有 Qwen3 或 Qwen3.5，所以真实模型上的思考预算仍未实测。
 
 ### TB 后续改动
 
 本仓库不修改 TB。TB 的原生 Anthropic 处理需要以下改动才能用上这些字段：
 
-1. nativeClient 增加 Anthropic 入口，把 MessageNewParams 直接映射为 `[]infer.Message{Blocks: …}` 和 ChatOptions（System、MaxTokens、Temperature、TopP、TopK、Stop、Tools、ToolChoice、ParallelToolCalls、EnableThinking、ThinkingBudget），不再经过 OpenAI 转换。tool_choice 按上表映射。Identity 只取鉴权结果，metadata.user_id 最多作为 PrefixKey.SessionID 提示。保留现有的 32 KiB 输入上限和模型 ID 校验。
+1. nativeClient 增加 Anthropic 入口，把 MessageNewParams 直接映射为 `[]infer.Message{Blocks: …}` 和 ChatOptions（System 或带 cache_control 的 SystemBlocks、MaxTokens、Temperature、TopP、TopK、Stop、Tools、ToolChoice、ParallelToolCalls、EnableThinking、ThinkingBudget），不再经过 OpenAI 转换。tool_choice 按上表映射。Identity 只取鉴权结果，metadata.user_id 最多作为 PrefixKey.SessionID 提示。保留现有的 32 KiB 输入上限和模型 ID 校验。
 2. 非流式响应：content 取 Result.Blocks（thinking 块的 signature 填空字符串），stop_reason 和 stop_sequence 取 Result.StopReason、Result.StopSequence，usage 取 Result.Usage()。
 3. 流式响应：调用前发送 message_start（usage 可填 0），OnBlock 的 start、delta、stop 分别转为 content_block_start、content_block_delta（text_delta、thinking_delta、input_json_delta）和 content_block_stop。tool_use 的 content_block_start 带 `input: {}`。Chat 返回后发送 message_delta（stop_reason、stop_sequence、usage）和 message_stop。Chat 返回错误时发送 error 事件。
-4. OpenAI 入口无需改动。
+4. cache_control：把 system 块、tools 和消息块上的 cache_control 原样填入 SystemBlocks、Tool.CacheControl 和 Block.CacheControl，不再拼接 system 块。顶层自动 cache_control 由 TB 放到最后一个 text、tool_use 或 tool_result 块上。usage 增加 cache_creation 的两个 TTL 字段。TB 需决定哪些凭据或用户可以使用 1h 断点（它们会长期占住前缀槽），并在部署配置里开启 PrefixSlots。
+5. OpenAI 入口无需改动。
+
+### 决策：把 cache_control 映射为前缀池中的 pin
+
+**问题**　cache_control 是 Anthropic 用户控制缓存的唯一手段。TB 拼接 system 块后断点消失，Infer 的自动前缀按 LRU 和统一空闲期限淘汰，无法表达“这段系统提示保留 1h”，用量里也没有按断点划分的写入。
+
+**方案**　(1) 由 TB 把断点折算为 PrefixKey.SessionID 等提示：不改 Infer，但表达不了 TTL 和优先级。(2) 为每个断点复制 KV：语义最接近，但每个断点多一个槽和一次跨 context 拷贝。(3) 原生类型携带 cache_control，生成层用哨兵渲染求出 token 边界，前缀池在现有槽上钉住边界、按 TTL 延长寿命、淘汰时让位，用量按 Anthropic 口径计算。
+
+**决策**　采用 (3)，细节见[缓存断点](prefix.md#缓存断点anthropic-cache_control)。断点永远不会让请求失败：没有槽、过短、边界找不到、被预算淘汰都只计入 breakpoint_dropped 或 breakpoint_evictions。字段带 `json:"-"`（Tool）或只在原生 Block 上，OpenAI 入口无法设置。
+
+**代价**　带 pin 的条目长期占住槽位，不带断点的请求在槽满时退回普通解码；同一 Scope 下的槽位公平性由 TB 控制谁能标记断点。tools 断点与系统提示绑定。带断点的请求多一次模板渲染。
+
+**验证**　见[缓存断点](prefix.md#缓存断点anthropic-cache_control)的验证段。真实权重：Qwen2.5 0.5B Q8_0、GoInfer CPU 上 1h 系统断点冷请求写 27、读 0，第二个问题读 38、写 0，结果记录在 [HISTORY](../HISTORY.md)。

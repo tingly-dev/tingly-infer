@@ -35,6 +35,7 @@ fmt.Println(result.CachedTokens)
 
 - Scope 与 Identity 共同构成共享边界。不同范围或不同身份永不匹配。两者都为空白时跳过查询和写入。同一范围允许跨会话复用。要严格隔离会话，调用方应为每个会话提供独立 Scope。请勿将提供商名称或所有人共用的 API key 当作用户边界。
 - SessionID 是可选提示。相同 ID 也要逐 token 核验，缺省时直接查找最长前缀。缓存池只持有两个标识的 SHA-256 摘要，KV 和 token 仍属于敏感数据。
+- Anthropic `cache_control` 断点在同一边界内钉住前缀，见[缓存断点](#缓存断点anthropic-cache_control)。
 - 不填 ChatOptions.Prefix 和 Identity 可逐请求跳过。Runtime.ForgetPrefixes(scope) 删除该范围下所有身份的已空闲条目，已租用条目归还时销毁。它不阻止未来请求重新创建缓存。原有 ChatSession 和 HTTP 显式会话优先，拥有独立池和原来的失效语义。
 
 ## 终端身份
@@ -127,3 +128,42 @@ r, err := infer.Open(path, infer.CPUOptions{
 **代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 
 **验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。
+
+## 缓存断点（Anthropic cache_control）
+
+**问题**　Anthropic Messages 用 `cache_control` 在 tools、system 块和消息块上标记断点，并按 `ttl`（5m 或 1h）保留断点之前的前缀，用量按断点区分写入与读取。[#16](https://github.com/tingly-dev/tingly-infer/pull/16) 之后 TB 只能把 system 块拼成纯文本，断点丢失。自动前缀池按 LRU 和统一的空闲期限淘汰，长系统提示在多用户交替时会被挤掉，1h 断点更无从表达。
+
+**约束**　不新增 Anthropic HTTP 端点，协议解析仍在 TB。断点只在调用方的隔离范围（Scope 与 Identity）内生效。预算（槽数、显存、分层卸载）优先，无法保留断点时尽力而为、计入指标，不返回错误。不改模板，也不依赖某个模型的分词细节。
+
+**方案**
+
+| 方案 | 结论 |
+| --- | --- |
+| 断点只作提示，前缀池行为不变 | 不采用。无法表达 1h，也无法让断点优先于自动条目 |
+| 每个断点复制一份 KV（llama `seq_cp` 或状态导出） | 不采用。前缀池每槽独立 context，跨槽复制等于一次卸载加恢复，开销与槽位都翻倍 |
+| 在现有槽上钉住（pin）断点长度，淘汰时让位，条目随分层卸载携带（选用） | 每槽一份 KV 即可覆盖同一序列上的多个断点，复用已有 TTL、LRU、卸载和隔离逻辑 |
+
+**定位 token 边界**　[生成层](../internal/generation/cachecontrol.go)先校验标记：type 只能是 ephemeral，ttl 为空、5m 或 1h，每请求至多 4 个，1h 必须排在 5m 之前（顺序 tools → system → messages），thinking 块和 tool_result 内层块上的标记报错，与 Anthropic 一致。随后在请求副本的断点位置插入哨兵字符（Unicode 非字符 U+FDD0 至 U+FDD3），用同一模板再渲染一次。每个哨兵之前的片段单独编码，与完整提示的 token 取最长公共前缀作为边界，所以跨边界合并的 token 不会算进去。位置规则：
+
+- text 块在其文本末尾。system 块以换行连接，断点正好落在所标块之后，不受后续块影响（ChatOptions.SystemBlocks）。
+- tool_result 块在其结果文本末尾。
+- tool_use 块在下一条消息开头，覆盖整个 assistant 轮及下一轮的轮次头。
+- tools 上的标记在第一条消息开头。本地模板把工具定义放进系统轮，所以 tools 断点同时覆盖系统提示；系统提示变化时它不会命中，这是与 Anthropic 的差异。
+
+提示本身含哨兵字符、模板丢弃或复制了哨兵时，该断点的边界记为 0，由前缀池计为 dropped。只有带断点的请求才多一次渲染和至多 4 次编码。
+
+**前缀池行为**　[cache.Pool](../internal/cache/breakpoints.go) 在 Finish 时把 MinPrefixTokens 以上且已被 KV 实际保留的断点记为条目的 pin（长度、TTL、截止时间），每个条目至多 8 个。
+
+- 寿命：条目的截止时间取空闲期限与最长 pin 截止时间中较晚者。包含该前缀的后续请求（不论是否再带标记）都会刷新 pin，与 Anthropic 读取刷新 TTL 一致。
+- 保护：请求只有完整包含某条目所有存活 pin 时才能租用它，否则会改写被钉住的前缀，这时改用其他条目或新槽。分层卸载中的条目同样跳过。
+- 淘汰顺序：先淘汰没有存活 pin 的空闲条目（LRU）。不带断点的请求不能淘汰带 pin 的条目，没有空槽时走普通解码。带断点的请求可以淘汰 pin 最早到期的条目，计入 breakpoint_evictions。显存压力回收（ReclaimIdlePrefix）也可回收带 pin 的条目，同样计数。
+- 分层卸载：被淘汰条目的 pin 随负载进入分层，分层条目的期限取 pin 截止时间，恢复时带回。被更长序列覆盖而去重的分层条目，其 pin 并入覆盖者。
+- 隔离与撤销：pin 属于条目，匹配键仍是 (Scope, Identity)。ForgetPrefixes 与 ForgetIdentity 照常删除带 pin 的条目。显式会话（ChatSession、HTTP 会话头）忽略断点，没有前缀池或请求没有 Scope 与 Identity 时断点被忽略。
+
+**用量**　设 P 为提示长度，R 为实际读取，B 为本次被钉住的最长断点，H 为其中 1h 断点的最长者。带断点的请求报告 cache_creation_input_tokens = max(0, B − R)，其中 1h 部分为 max(0, min(H, B) − R)，input_tokens = P − R − 写入。断点之后的 token 即使留在 KV 中也算普通输入，与 Anthropic 相同。读取仍报告实际跳过的位置，可能超过最后一个断点（自动前缀覆盖了更长的历史）。不带断点的请求沿用自动前缀口径（新保留的提示位置都算写入）。断点未被保留（无槽、过短、失败、边界未找到）时写入为 0。Result.CacheWrite1hTokens 与 Usage().CacheCreation 给出按 TTL 的拆分。
+
+**指标**　PrefixStats 与 `/metrics` 新增 pinned_entries（当前带 pin 的条目数）、breakpoints（到达前缀池的断点数）、breakpoint_pins（成功钉住或刷新的断点）、breakpoint_hits（读取了钉住前缀的请求）、breakpoint_dropped（因无槽、过短、边界未找到、请求失败或被改写而未保留的断点）和 breakpoint_evictions（pin 未到期即被容量或显存压力淘汰的条目）。
+
+**代价**　带 pin 的条目在 1h 内占住槽位，同一 Scope 下标记很多断点的用户会让其他用户的自动前缀走普通解码，槽数仍受 PrefixSlots 与显存预算约束，TB 需要决定谁可以标 1h。tools 断点与系统提示绑在一起。带断点的请求多一次模板渲染和至多 4 次编码。
+
+**验证**　[池测试](../internal/cache/breakpoints_test.go)覆盖 pin 超过空闲期限、读取刷新与到期、分叉请求不改写 pin、槽满时的淘汰顺序与计数、显存回收、写入拆分与丢弃计数、身份隔离以及经分层卸载恢复 pin。[运行时测试](../internal/runtime/cache_control_test.go)经真实生成层（字节分词器、ChatML 模板）驱动：同身份跨请求命中、跨身份不命中、pin 比自动条目活得久、单槽压力下不报错、tools/tool_use/tool_result 断点边界、标记校验与哨兵冲突。设置 TINGLY_QWEN（可选 YZMA_LIB）后运行 `go test -count=1 -v -run TestCacheControlLive ./internal/runtime`，在真实 BPE 分词器上验证 1h 系统断点的写入与读取。

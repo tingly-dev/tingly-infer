@@ -83,16 +83,20 @@ type (
 	Block       = contracts.Block
 	BlockEvent  = contracts.BlockEvent
 	Usage       = contracts.Usage
-	PrefixKey   = cache.PrefixKey
-	Identity    = cache.Identity
-	PrefixStats = cache.PrefixStats
-	BatchStats  = scheduler.BatchStats
-	LlamaGPU    = llamacpp.LlamaGPU
-	VRAMBudget  = memory.VRAMBudget
-	VRAMStatus  = memory.VRAMStatus
-	HostBudget  = memory.HostBudget
-	Model       = runtime.Model
-	Qwen        = runtime.Qwen
+	// CacheControl is an Anthropic cache_control breakpoint on a Block,
+	// a Tool or ChatOptions.SystemBlocks.
+	CacheControl  = contracts.CacheControl
+	CacheCreation = contracts.CacheCreation
+	PrefixKey     = cache.PrefixKey
+	Identity      = cache.Identity
+	PrefixStats   = cache.PrefixStats
+	BatchStats    = scheduler.BatchStats
+	LlamaGPU      = llamacpp.LlamaGPU
+	VRAMBudget    = memory.VRAMBudget
+	VRAMStatus    = memory.VRAMStatus
+	HostBudget    = memory.HostBudget
+	Model         = runtime.Model
+	Qwen          = runtime.Qwen
 )
 
 // Content block types and stream event kinds follow Anthropic Messages.
