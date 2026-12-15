@@ -84,7 +84,7 @@ func TestEmbedUnsupported(t *testing.T) {
 
 func TestManagerEmbed(t *testing.T) {
 	m := &Manager{models: map[string]*service{}}
-	svc := &service{config: ModelConfig{ID: "emb"}, info: model.Info{ID: "emb", Embedding: true, EmbeddingOnly: true}, affinity: map[string]int{}}
+	svc := &service{config: ModelConfig{ID: "emb"}, info: model.Info{ID: "emb", Embedding: true, EmbeddingOnly: true}, embedding: true}
 	e := &managed{svc: svc, index: 0, obs: new(observe.Recorder)}
 	e.prepare = func() (loader, error) {
 		return func([]string) (*endpoint, error) {
@@ -105,7 +105,7 @@ func TestManagerEmbed(t *testing.T) {
 		t.Fatalf("chat on embedding service: %v", err)
 	}
 	// A chat service has no embedding capability.
-	chat := &service{config: ModelConfig{ID: "chat"}, info: model.Info{ID: "chat"}, affinity: map[string]int{}}
+	chat := &service{config: ModelConfig{ID: "chat"}, info: model.Info{ID: "chat"}}
 	m.models["chat"] = chat
 	if _, _, err := m.Embed(t.Context(), "chat", []string{"x"}); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("embed on chat service: %v", err)

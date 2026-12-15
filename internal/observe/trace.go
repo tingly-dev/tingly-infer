@@ -264,7 +264,11 @@ func (r *Recorder) record(s Sample) {
 	d.Duration.observe(s.Total / 1000)
 	if s.Outcome == "ok" {
 		d.PromptTokens.observe(float64(s.Prompt))
-		d.CompletionTokens.observe(float64(s.Output))
+		// Embedding requests produce no tokens; a zero here would dilute the
+		// completion-token distribution of a model serving both kinds.
+		if !s.Embedding {
+			d.CompletionTokens.observe(float64(s.Output))
+		}
 		if s.Output > 0 {
 			d.TTFT.observe(s.TTFT / 1000)
 		}

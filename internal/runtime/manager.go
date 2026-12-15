@@ -190,11 +190,14 @@ type managed struct {
 // service is one model ID and its replicas. A removed service was replaced
 // or dropped by Reload: it takes no new leases and unloads once drained.
 type service struct {
-	config   ModelConfig
-	info     model.Info
-	image    *ImageSpec // set for diffusion services, nil for text
-	replicas []*managed
-	removed  bool
+	config ModelConfig
+	info   model.Info
+	image  *ImageSpec // set for diffusion services, nil for text
+	// embedding reports that the selected backend can produce vectors. It is
+	// false for a pooled checkpoint on GoInfer, which only chat can serve.
+	embedding bool
+	replicas  []*managed
+	removed   bool
 	// hint maps a hashed prefix boundary to the replica whose isolated worker
 	// last served it. Local replicas use their own prefix pool instead.
 	hint map[[32]byte]int
@@ -403,6 +406,9 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 			replicas = []Replica{{}}
 		}
 		svc := &service{config: cfg, info: spec.Info}
+		// Only the llama backend loads the GGUF pooling path. Do not advertise
+		// embeddings for a pooled chat checkpoint served by GoInfer.
+		svc.embedding = spec.Embedding && cfg.Options.Backend == "llama"
 		for i, r := range replicas {
 			opts, err := r.apply(base).resolve(spec)
 			if err != nil {
@@ -490,7 +496,7 @@ func (m *Manager) newHandler() http.Handler {
 	embeddings := map[string]server.EmbedRun{}
 	caps := make(map[string]server.ModelCap, len(m.models))
 	for id, svc := range m.models {
-		c := server.ModelCap{Embeddings: svc.info.Embedding}
+		c := server.ModelCap{Embeddings: svc.embedding}
 		switch {
 		case svc.image != nil:
 			images[id] = m.imageRoute(id)
@@ -501,7 +507,7 @@ func (m *Manager) newHandler() http.Handler {
 		default:
 			routes[id] = m.route(id)
 			c.Chat = true
-			if svc.info.Embedding {
+			if svc.embedding {
 				embeddings[id] = m.embedRoute(id)
 			}
 		}

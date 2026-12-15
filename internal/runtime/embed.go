@@ -39,6 +39,9 @@ func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]flo
 		if svc.image != nil || !svc.info.Embedding {
 			return nil, contracts.Usage{}, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, id)
 		}
+		if !svc.embedding {
+			return nil, contracts.Usage{}, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, id)
+		}
 		vectors, usage, err := m.serveEmbed(ctx, svc, texts)
 		if !errors.Is(err, errRetired) || attempt == 3 {
 			return vectors, usage, err
@@ -82,6 +85,9 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 		return nil, usage, fmt.Errorf("%w: image model cannot serve embeddings", ErrUnsupported)
 	}
 	if e.embed == nil {
+		if e.spec.Embedding {
+			return nil, usage, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, e.spec.ID)
+		}
 		return nil, usage, fmt.Errorf("%w: model %q has no embedding metadata", ErrUnsupported, e.spec.ID)
 	}
 	if e.remote != nil {

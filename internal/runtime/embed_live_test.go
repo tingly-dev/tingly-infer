@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,6 +123,27 @@ func TestRealEmbed(t *testing.T) {
 	}
 	per := time.Since(start) / 20
 	t.Logf("3-text/29-token batch: avg %v (%.1f texts/s)", per, 3/per.Seconds())
+	// A request beyond llama.cpp's 256-sequence limit is split into several
+	// native calls without changing order or vector width.
+	many := make([]string, 300)
+	for i := range many {
+		many[i] = "sentence " + strconv.Itoa(i)
+	}
+	manyV, manyUsage, err := r.Embed(ctx, many)
+	if err != nil || len(manyV) != len(many) || manyUsage.InputTokens == 0 {
+		t.Fatalf("large batch: %v %+v", err, manyUsage)
+	}
+	for i, vec := range manyV {
+		if len(vec) != info.EmbeddingDim {
+			t.Fatalf("large batch vector %d width %d", i, len(vec))
+		}
+	}
+	first, _, err = r.Embed(ctx, many[:1])
+	if err != nil || math.Abs(cosine(first[0], manyV[0])-1) > 1e-6 {
+		t.Fatalf("split batch changed the first vector: %v", err)
+	}
+	t.Logf("300-text batch tokens=%d", manyUsage.InputTokens)
+
 	// Long inputs fit the model window and a multi-sequence batch.
 	long := strings.Repeat("information retrieval ", 60)
 	longV, longUsage, err := r.Embed(ctx, []string{long, long + "search"})

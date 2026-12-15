@@ -124,7 +124,7 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	// whose declared width disagrees with the token embedding table instead of
 	// returning a vector of an unexpected size at request time.
 	if embedding && embedDim != uint64(dims[0]) {
-		return Spec{}, fmt.Errorf("embedding length %d does not match token embedding rows %d", embedDim, dims[0])
+		return Spec{}, fmt.Errorf("embedding length %d does not match token embedding width %d", embedDim, dims[0])
 	}
 	// The Go tokenizer only covers llama and gpt2 families. An encoder-only
 	// embedding checkpoint is tokenized by llama.cpp, so its vocabulary is not
