@@ -40,7 +40,7 @@ func main() {
 	offline := flag.Bool("offline", false, "forbid network access (HF_HUB_OFFLINE=1 also works)")
 	flag.Parse()
 
-	if err := validateModels(); err != nil {
+	if err := validateModels(models); err != nil {
 		fatalf("manifest: %v", err)
 	}
 	if *list {
@@ -52,15 +52,16 @@ func main() {
 		fatalf("unknown image model %q; run with -list to see the pinned models", *modelName)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	if *check {
-		if err := checkModel(spec, *dir, os.Stdout); err != nil {
+		if err := checkModel(ctx, spec, *dir, os.Stdout); err != nil {
 			fatalf("%v", err)
 		}
 		return
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	opt := fetchOptions{
 		Offline:  *offline || offlineEnv(),
 		Sources:  splitPathList(*source),
@@ -113,9 +114,11 @@ func splitPathList(v string) []string {
 }
 
 func offlineEnv() bool {
-	switch strings.ToLower(os.Getenv("HF_HUB_OFFLINE")) {
-	case "1", "true", "yes":
-		return true
+	for _, key := range []string{"IMAGE_OFFLINE", "HF_HUB_OFFLINE"} {
+		switch strings.ToLower(os.Getenv(key)) {
+		case "1", "true", "yes":
+			return true
+		}
 	}
 	return false
 }

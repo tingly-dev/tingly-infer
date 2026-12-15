@@ -20,7 +20,14 @@ import (
 const (
 	recordName = "manifest.json"
 	hashBuffer = 1 << 20
+	// verifyBytes is the size above which a digest pass gets its own line, so
+	// a multi-gigabyte check does not look hung.
+	verifyBytes = 256 << 20
 )
+
+// errPinMismatch marks content that does not match the pinned size and
+// SHA-256, so a cached bad copy can be reported with a recovery hint.
+var errPinMismatch = errors.New("pin mismatch")
 
 // fetchOptions collects the knobs that change where bytes may come from.
 type fetchOptions struct {
@@ -58,20 +65,24 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 
 	for _, p := range spec.Files {
 		dest := filepath.Join(dir, p.Name)
-		if ok, detail := matchFile(dest, p); ok {
+		noteVerify(out, dest, p)
+		if ok, detail := matchFile(ctx, dest, p); ok {
 			fmt.Fprintf(out, "  %-18s cache hit (local layout)  %9s  sha256 %s\n",
 				p.Name, hfcache.HumanBytes(p.Size), shortSHA(p.SHA256))
 			continue
 		} else if detail != "missing" {
 			fmt.Fprintf(out, "  %-18s replacing invalid file (%s)\n", p.Name, detail)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 
-		src, err := findSource(p, opt.Sources)
+		src, err := findSource(ctx, p, opt.Sources)
 		if err != nil {
 			return err
 		}
 		if src != "" {
-			if err := install(src, dest, p); err != nil {
+			if err := install(ctx, src, dest, p); err != nil {
 				return err
 			}
 			fmt.Fprintf(out, "  %-18s cache hit (local source)  %9s  sha256 %s\n  %-18s <- %s\n",
@@ -90,7 +101,11 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 			}
 			return fmt.Errorf("%s: %w", p.Name, err)
 		}
-		if err := install(filepath.Join(res.Dir, p.File), dest, p); err != nil {
+		cached := filepath.Join(res.Dir, p.File)
+		if err := install(ctx, cached, dest, p); err != nil {
+			if errors.Is(err, errPinMismatch) {
+				return fmt.Errorf("%s: the cached copy %s does not match the pin; remove that file or use a fresh HF_HUB_CACHE: %w", p.Name, cached, err)
+			}
 			return err
 		}
 		fmt.Fprintf(out, "  %-18s %-12s %9s  sha256 %s\n",
@@ -107,7 +122,7 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 // checkModel verifies the local layout without touching the network: every
 // pinned file must be present with the exact size and digest, and the recorded
 // provenance must match the pins.
-func checkModel(spec model, root string, out io.Writer) error {
+func checkModel(ctx context.Context, spec model, root string, out io.Writer) error {
 	dir := filepath.Join(root, spec.Name)
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -117,9 +132,13 @@ func checkModel(spec model, root string, out io.Writer) error {
 
 	bad := 0
 	for _, p := range spec.Files {
-		ok, detail := matchFile(filepath.Join(dir, p.Name), p)
+		noteVerify(out, filepath.Join(dir, p.Name), p)
+		ok, detail := matchFile(ctx, filepath.Join(dir, p.Name), p)
 		if !ok {
 			bad++
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			fmt.Fprintf(out, "FAIL %-18s %-12s %s\n", p.Name, p.Role, detail)
 			continue
 		}
@@ -137,8 +156,15 @@ func checkModel(spec model, root string, out io.Writer) error {
 	return nil
 }
 
+// noteVerify prints a line before a long digest pass so it does not look hung.
+func noteVerify(out io.Writer, path string, p pin) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() == p.Size && fi.Size() >= verifyBytes {
+		fmt.Fprintf(out, "  %-18s verifying %s ...\n", p.Name, hfcache.HumanBytes(fi.Size()))
+	}
+}
+
 // matchFile reports whether path holds exactly the pinned file.
-func matchFile(path string, p pin) (bool, string) {
+func matchFile(ctx context.Context, path string, p pin) (bool, string) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -152,8 +178,11 @@ func matchFile(path string, p pin) (bool, string) {
 	if fi.Size() != p.Size {
 		return false, fmt.Sprintf("size %d, want %d", fi.Size(), p.Size)
 	}
-	got, err := fileSHA256(path)
+	got, err := fileSHA256(ctx, path)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err().Error()
+		}
 		return false, err.Error()
 	}
 	if got != p.SHA256 {
@@ -162,22 +191,35 @@ func matchFile(path string, p pin) (bool, string) {
 	return true, ""
 }
 
-func fileSHA256(path string) (string, error) {
+func fileSHA256(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.CopyBuffer(h, f, make([]byte, hashBuffer)); err != nil {
-		return "", err
+	buf := make([]byte, hashBuffer)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // findSource looks for the pinned bytes in the explicitly given files and
 // directories. Only those paths are scanned; there is no disk-wide search.
-func findSource(p pin, roots []string) (string, error) {
+func findSource(ctx context.Context, p pin, roots []string) (string, error) {
 	preferred := map[string]bool{p.Name: true, filepath.Base(p.File): true}
 	for _, root := range roots {
 		if root == "" {
@@ -188,7 +230,7 @@ func findSource(p pin, roots []string) (string, error) {
 			return "", fmt.Errorf("source %s: %w", root, err)
 		}
 		if !fi.IsDir() {
-			if ok, _ := matchFile(root, p); ok {
+			if ok, _ := matchFile(ctx, root, p); ok {
 				return root, nil
 			}
 			continue
@@ -200,15 +242,20 @@ func findSource(p pin, roots []string) (string, error) {
 		// Names that look like this file first; other same-size files second.
 		for pass := 0; pass < 2; pass++ {
 			for _, e := range entries {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
 				if e.IsDir() || preferred[e.Name()] != (pass == 0) {
 					continue
 				}
-				info, err := e.Info()
+				// Stat, not DirEntry.Info: a symlinked source must be measured
+				// by its target, not by the length of the link.
+				path := filepath.Join(root, e.Name())
+				info, err := os.Stat(path)
 				if err != nil || info.Size() != p.Size {
 					continue
 				}
-				path := filepath.Join(root, e.Name())
-				if ok, _ := matchFile(path, p); ok {
+				if ok, _ := matchFile(ctx, path, p); ok {
 					return path, nil
 				}
 			}
@@ -219,7 +266,7 @@ func findSource(p pin, roots []string) (string, error) {
 
 // install links src into dest (copying across filesystems), verifying the
 // bytes before the atomic rename. The destination is never left half-written.
-func install(src, dest string, p pin) error {
+func install(ctx context.Context, src, dest string, p pin) error {
 	tmp := filepath.Join(filepath.Dir(dest), fmt.Sprintf(".%s.tmp-%d", p.Name, os.Getpid()))
 	_ = os.Remove(tmp)
 	// hfcache snapshots point at blobs through relative symlinks. Resolve them
@@ -230,14 +277,17 @@ func install(src, dest string, p pin) error {
 		link = real
 	}
 	if err := os.Link(link, tmp); err != nil {
-		if err := copyFile(src, tmp); err != nil {
+		if err := copyFile(ctx, src, tmp); err != nil {
 			os.Remove(tmp)
 			return err
 		}
 	}
-	if ok, detail := matchFile(tmp, p); !ok {
+	if ok, detail := matchFile(ctx, tmp, p); !ok {
 		os.Remove(tmp)
-		return fmt.Errorf("refusing %s: %s", src, detail)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s: %s", errPinMismatch, src, detail)
 	}
 	if err := renameOver(tmp, dest); err != nil {
 		os.Remove(tmp)
@@ -246,7 +296,7 @@ func install(src, dest string, p pin) error {
 	return nil
 }
 
-func copyFile(src, dst string) error {
+func copyFile(ctx context.Context, src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -256,10 +306,29 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.CopyBuffer(out, in, make([]byte, hashBuffer)); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
+	buf := make([]byte, hashBuffer)
+	for {
+		if err := ctx.Err(); err != nil {
+			out.Close()
+			os.Remove(dst)
+			return err
+		}
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				out.Close()
+				os.Remove(dst)
+				return werr
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			os.Remove(dst)
+			return rerr
+		}
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()

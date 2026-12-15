@@ -578,6 +578,27 @@ func TestRewriteURL(t *testing.T) {
 	}
 }
 
+func TestEscapePathName(t *testing.T) {
+	cases := map[string]string{
+		"weights.gguf":        "weights.gguf",
+		"VAE/vae.safetensors": "VAE-vae.safetensors",
+		"a-b":                 "a--b",
+		"a/b--c":              "a-b----c",
+		"a--b/c":              "a----b-c",
+	}
+	seen := map[string]string{}
+	for in, want := range cases {
+		got := escapePathName(in)
+		if got != want {
+			t.Errorf("escapePathName(%q) = %q, want %q", in, got, want)
+		}
+		if prev, ok := seen[got]; ok {
+			t.Errorf("%q and %q both escape to %q", prev, in, got)
+		}
+		seen[got] = in
+	}
+}
+
 func TestRedirectTo(t *testing.T) {
 	parse := func(s string) *url.URL {
 		u, err := url.Parse(s)

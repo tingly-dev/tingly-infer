@@ -194,10 +194,10 @@ func totalBytes(m model) int64 {
 
 // validateModels rejects a malformed manifest at startup, so a typo in a pin
 // cannot silently weaken verification.
-func validateModels() error {
+func validateModels(list []model) error {
 	seen := map[string]bool{}
 	defaults := 0
-	for _, m := range models {
+	for _, m := range list {
 		if m.Name == "" || strings.ContainsAny(m.Name, `/\`) {
 			return fmt.Errorf("model %q: invalid name", m.Name)
 		}
@@ -215,6 +215,7 @@ func validateModels() error {
 			return fmt.Errorf("model %s: no files", m.Name)
 		}
 		roles := map[string]bool{}
+		names := map[string]bool{}
 		for _, p := range m.Files {
 			if !validRole(p.Role) {
 				return fmt.Errorf("model %s: invalid role %q", m.Name, p.Role)
@@ -223,9 +224,16 @@ func validateModels() error {
 				return fmt.Errorf("model %s: duplicate role %q", m.Name, p.Role)
 			}
 			roles[p.Role] = true
-			if p.Name == "" || strings.ContainsAny(p.Name, `/\`) || p.Name == "." || p.Name == ".." {
+			if p.Name == "" || strings.ContainsAny(p.Name, `/\:`) || p.Name == "." || p.Name == ".." {
 				return fmt.Errorf("model %s: invalid local file name %q", m.Name, p.Name)
 			}
+			if p.Name == recordName {
+				return fmt.Errorf("model %s: local file name %q is reserved", m.Name, p.Name)
+			}
+			if names[p.Name] {
+				return fmt.Errorf("model %s: duplicate local file name %q", m.Name, p.Name)
+			}
+			names[p.Name] = true
 			if p.Size <= 0 {
 				return fmt.Errorf("model %s: %s has no pinned size", m.Name, p.Name)
 			}

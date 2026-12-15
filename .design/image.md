@@ -276,7 +276,7 @@ task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
 - **token**：`HF_TOKEN`，或 `~/.huggingface/token`；只发送给配置的端点主机，不写日志。
 - **离线**：`IMAGE_OFFLINE=1` 或 `HF_HUB_OFFLINE=1`。离线时依次查本地布局、`IMAGE_SOURCE` 与 HF 缓存；缺文件时明确报错，并列出搜索过的缓存根与 `-source` 用法。
 - **复用本机文件**：`IMAGE_SOURCE=<目录或文件>`（多个用 `:` 分隔）按大小与 SHA-256 命中后硬链接进布局，跨文件系统时复制。目录只扫描一层，不做全盘检索。
-- **缓存与续传**：下载一律经 `hfcache`，写入标准 hub 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）的 blob，支持 Range 续传、LFS 摘要校验和并发锁；布局中的文件是指向缓存或来源的硬链接，不重复占盘。
+- **缓存与续传**：下载一律经 `hfcache`，写入标准 hub 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）的 blob，支持 Range 续传、LFS 摘要校验和并发锁；同一文件系统上布局中的文件是指向缓存或来源的硬链接，不重复占盘，跨文件系统时则复制一份。
 - **失败处理**：任一文件大小或摘要不符即失败；写入先落到临时文件，校验后原子改名，布局中不会留下半成品。
 - **子目录**：上游把 VAE 放在 `VAE/` 下。为此 `hfcache.Download` 接受仓库内相对子路径（仍拒绝 `..`、绝对路径和反斜杠），快照与符号链接保持相对布局，见 [hfcache](../hfcache)。
 

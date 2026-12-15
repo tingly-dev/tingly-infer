@@ -20,7 +20,7 @@ import (
 )
 
 func TestManifest(t *testing.T) {
-	if err := validateModels(); err != nil {
+	if err := validateModels(models); err != nil {
 		t.Fatal(err)
 	}
 	def, ok := findModel("sd-turbo")
@@ -78,7 +78,7 @@ func TestFetchFromLocalSource(t *testing.T) {
 		t.Fatalf("record = %+v, %v", rec, err)
 	}
 
-	if err := checkModel(spec, root, io.Discard); err != nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 
@@ -104,19 +104,19 @@ func TestFetchReplacesCorruptFile(t *testing.T) {
 	// Truncation must fail the check (the fetch install hard-links the source,
 	// so break the link before writing the corrupt copy).
 	corrupt(t, dest, []byte("tiny"))
-	if err := checkModel(spec, root, io.Discard); err == nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err == nil {
 		t.Fatal("check accepted a truncated file")
 	}
 	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true, Sources: []string{src}}, io.Discard); err != nil {
 		t.Fatalf("refetch: %v", err)
 	}
-	if err := checkModel(spec, root, io.Discard); err != nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err != nil {
 		t.Fatalf("check after refetch: %v", err)
 	}
 
 	// A same-size change is caught by the digest, not the size.
 	corrupt(t, dest, []byte("TINY WEIGHTS"))
-	if err := checkModel(spec, root, io.Discard); err == nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err == nil {
 		t.Fatal("check accepted a same-size corruption")
 	}
 }
@@ -141,7 +141,7 @@ func TestCheckProvenance(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, recordName), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkModel(spec, root, io.Discard); err == nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err == nil {
 		t.Fatal("check accepted a stale manifest")
 	}
 
@@ -149,7 +149,7 @@ func TestCheckProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := checkModel(spec, root, &out); err == nil || !strings.Contains(out.String(), "missing") {
+	if err := checkModel(context.Background(), spec, root, &out); err == nil || !strings.Contains(out.String(), "missing") {
 		t.Fatalf("missing manifest check = %v\n%s", err, out.String())
 	}
 }
@@ -182,20 +182,20 @@ func TestFindSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "model.gguf"), []byte(strings.Repeat("x", len(content))), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := findSource(p, []string{dir}); err != nil || got != "" {
+	if got, err := findSource(context.Background(), p, []string{dir}); err != nil || got != "" {
 		t.Fatalf("findSource(wrong) = %q, %v", got, err)
 	}
 	right := filepath.Join(dir, "copy.bin")
 	if err := os.WriteFile(right, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := findSource(p, []string{t.TempDir(), dir}); err != nil || got != right {
+	if got, err := findSource(context.Background(), p, []string{t.TempDir(), dir}); err != nil || got != right {
 		t.Fatalf("findSource = %q, %v; want %s", got, err, right)
 	}
-	if got, err := findSource(p, []string{right}); err != nil || got != right {
+	if got, err := findSource(context.Background(), p, []string{right}); err != nil || got != right {
 		t.Fatalf("findSource(file) = %q, %v", got, err)
 	}
-	if _, err := findSource(p, []string{filepath.Join(dir, "nope")}); err == nil {
+	if _, err := findSource(context.Background(), p, []string{filepath.Join(dir, "nope")}); err == nil {
 		t.Fatal("findSource accepted a missing source")
 	}
 }
@@ -251,7 +251,7 @@ func TestFetchThroughHub(t *testing.T) {
 	if fi, err := os.Lstat(dest); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		t.Fatalf("dest is not a regular file: %v, %v", fi, err)
 	}
-	if err := checkModel(spec, root, io.Discard); err != nil {
+	if err := checkModel(context.Background(), spec, root, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -272,7 +272,7 @@ func TestInstallFromSymlink(t *testing.T) {
 	sum := sha256.Sum256([]byte(content))
 	p := pin{Name: "model.gguf", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
 	dest := filepath.Join(t.TempDir(), "model.gguf")
-	if err := install(snap, dest, p); err != nil {
+	if err := install(context.Background(), snap, dest, p); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(dest); err != nil || string(b) != content {
@@ -280,6 +280,56 @@ func TestInstallFromSymlink(t *testing.T) {
 	}
 	if fi, err := os.Lstat(dest); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		t.Fatalf("dest is not a regular file: %v, %v", fi, err)
+	}
+}
+
+func TestFindSourceSymlink(t *testing.T) {
+	real := t.TempDir()
+	content := "linked bytes"
+	if err := os.WriteFile(filepath.Join(real, "actual.gguf"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	p := pin{Name: "model.gguf", File: "weights.gguf", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
+	src := t.TempDir()
+	link := filepath.Join(src, "link.gguf")
+	if err := os.Symlink(filepath.Join(real, "actual.gguf"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// The directory scan must measure the target, not the link itself.
+	if got, err := findSource(context.Background(), p, []string{src}); err != nil || got != link {
+		t.Fatalf("findSource(symlink) = %q, %v; want %s", got, err, link)
+	}
+	spec := model{Name: "tiny", Title: "Tiny", Files: []pin{p}}
+	root := t.TempDir()
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true, Sources: []string{src}}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "tiny", "model.gguf")); err != nil || string(b) != content {
+		t.Fatalf("dest = %q, %v", b, err)
+	}
+}
+
+func TestValidateModelsRejects(t *testing.T) {
+	pinFile := func(role, name string) pin {
+		return pin{Role: role, Repo: "org/name", Revision: strings.Repeat("a", 40),
+			File: "w.gguf", Name: name, Size: 1, SHA256: strings.Repeat("0", 64)}
+	}
+	one := func(files ...pin) []model {
+		return []model{{Name: "tiny", Default: true, Files: files}}
+	}
+	bad := map[string][]model{
+		"reserved local name":  one(pinFile(roleDiffusion, recordName)),
+		"duplicate local name": one(pinFile(roleDiffusion, "model.gguf"), pinFile(roleVAE, "model.gguf")),
+		"invalid digest":       one(pin{Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40), File: "w", Name: "m", Size: 1, SHA256: "xyz"}),
+		"gpu default":          {{Name: "tiny", GPU: true, Default: true, Files: []pin{pinFile(roleDiffusion, "m")}}},
+		"no default":           {{Name: "tiny", Files: []pin{pinFile(roleDiffusion, "m")}}},
+		"unpinned revision":    one(pin{Role: roleDiffusion, Repo: "org/name", Revision: "main", File: "w", Name: "m", Size: 1, SHA256: strings.Repeat("0", 64)}),
+	}
+	for name, list := range bad {
+		if err := validateModels(list); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 
