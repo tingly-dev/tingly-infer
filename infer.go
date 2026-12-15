@@ -285,6 +285,17 @@ var DefaultReloadPolicy = runtime.DefaultReloadPolicy
 // Replica overrides placement for one instance of a managed model.
 type Replica = runtime.Replica
 
+// RouteWeights tunes cache-locality routing between ready replicas. See
+// Manager.SetRouteWeights.
+type RouteWeights = runtime.RouteWeights
+
+// DefaultRouteWeights keeps a prefix hit up to two leases busier than the
+// least-loaded replica, or four while a cache_control pin is live.
+func DefaultRouteWeights() RouteWeights { return runtime.DefaultRouteWeights() }
+
+// RouteStatus counts a replica's routing decisions by reason.
+type RouteStatus = runtime.RouteStatus
+
 // MaxReplicas bounds the instances of one managed model ID.
 const MaxReplicas = runtime.MaxReplicas
 

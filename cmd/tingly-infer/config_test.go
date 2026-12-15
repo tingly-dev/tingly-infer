@@ -20,6 +20,7 @@ spec:
   server: {port: 18200, timeout: 2m}
   runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024}
   resources: {maxLoaded: 1}
+  routing: {cacheWeight: 3, pinWeight: 1}
   models:
     - id: large
       path: large.gguf
@@ -54,6 +55,8 @@ func configFlags() *flag.FlagSet {
 	fs.Int("max-loaded", 0, "")
 	fs.Duration("reload-wait", 0, "")
 	fs.Bool("reload-in-place", false, "")
+	fs.Int("route-cache-weight", 0, "")
+	fs.Int("route-pin-weight", 0, "")
 	fs.Int("default-max-tokens", 0, "")
 	return fs
 }
@@ -72,7 +75,7 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024"} {
+	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "route-cache-weight": "3", "route-pin-weight": "1"} {
 		if got := fs.Lookup(k).Value.String(); got != want {
 			t.Errorf("%s = %s, want %s", k, got, want)
 		}
@@ -102,6 +105,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"batch: false", "batch: false, batch: true"}, {"preload: true", "preLoad: true"}, {"keepAlive: 3m", "keepAlive: -1s"}, {"preload: true", "persistent: true"},
 		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
 		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
+		{"cacheWeight: 3", "cacheWeight: -1"}, {"pinWeight: 1", "pinWeight: -1"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {

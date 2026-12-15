@@ -117,6 +117,15 @@ func addSource(x *observe.Exposition, src metricSource) {
 		c("model_unloads", "Replica unloads.", float64(ms.Unloads))
 		c("model_load_failures", "Failed replica loads.", float64(ms.Failures))
 		g("model_last_load_duration_seconds", "Wall time of the most recent load attempt.", float64(ms.LoadMillis)/1000)
+		if rt := ms.Route; rt != nil {
+			for _, o := range []struct {
+				name string
+				n    uint64
+			}{{string(routeCacheHit), rt.CacheHits}, {string(routeLeastLoaded), rt.LeastLoaded}, {string(routeAffinity), rt.Affinity}} {
+				x.Counter("tingly_infer_route_decisions_total", "Successful replica routing decisions by reason.", float64(o.n), with("reason", o.name)...)
+			}
+			c("route_saved_tokens", "Prompt tokens a cache-hit replica route expected to reuse.", float64(rt.EstimatedSavedTokens))
+		}
 		placement = ms.Placement
 	}
 

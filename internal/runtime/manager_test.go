@@ -16,7 +16,7 @@ import (
 
 func fakeManager(t *testing.T, max int, ids ...string) *Manager {
 	t.Helper()
-	m := &Manager{max: max, models: map[string]*service{}}
+	m := &Manager{max: max, models: map[string]*service{}, weights: DefaultRouteWeights()}
 	for _, id := range ids {
 		addService(m, id, 1)
 	}
@@ -25,7 +25,7 @@ func fakeManager(t *testing.T, max int, ids ...string) *Manager {
 
 // addService registers n fake replicas whose endpoints report device id/i.
 func addService(m *Manager, id string, n int) *service {
-	svc := &service{config: ModelConfig{ID: id}, affinity: map[string]int{}}
+	svc := &service{config: ModelConfig{ID: id}}
 	for i := range n {
 		e := &managed{svc: svc, index: i}
 		device := id

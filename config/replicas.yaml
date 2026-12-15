@@ -13,6 +13,15 @@ spec:
     sessions: 2
   resources:
     maxLoaded: 4
+  # Cache-aware replica routing: a ready replica that still holds the
+  # request's prefix (Scope + Identity) may carry this many extra leases and
+  # still be preferred; a live cache_control pin adds pinWeight on top. Set
+  # cacheWeight to 0 for blind least-loaded routing. Automatic prefixes are a
+  # Go API feature (PrefixSlots); the standalone HTTP surface sends no Scope,
+  # so this block only affects embedded callers.
+  routing:
+    cacheWeight: 2
+    pinWeight: 2
   models:
     # No devices: each replica is placed on load from GGML free memory,
     # preferring a GPU that no sibling replica uses.

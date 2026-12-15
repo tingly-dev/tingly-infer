@@ -24,6 +24,7 @@ type serviceSettings struct {
 	lib                 string
 	budget, contextCost uint64
 	reload              infer.ReloadPolicy
+	routing             infer.RouteWeights
 	isolation           string
 	hangTimeout         time.Duration
 }
@@ -44,6 +45,8 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.maxLoaded, "max-loaded", 0, "maximum loaded models for -models, 0 unlimited")
 	fs.DurationVar(&s.reload.Wait, "reload-wait", infer.DefaultReloadPolicy.Wait, "how long a config reload waits for a free slot or memory (0 rejects at once)")
 	fs.BoolVar(&s.reload.InPlace, "reload-in-place", infer.DefaultReloadPolicy.InPlace, "let a config reload drain and swap a busy model in place when no other instance frees room")
+	fs.IntVar(&s.routing.Cache, "route-cache-weight", infer.DefaultRouteWeights().Cache, "extra leases a replica holding the request's prefix may carry and still be preferred (0 disables)")
+	fs.IntVar(&s.routing.Pinned, "route-pin-weight", infer.DefaultRouteWeights().Pinned, "extra weight when that prefix has a live cache_control pin")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
@@ -126,13 +129,16 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.runtime.library", s.start.lib, next.lib},
 		{"spec.resources.vramMiB", s.start.budget, next.budget},
 		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
+		{"spec.routing.cacheWeight", s.start.routing.Cache, next.routing.Cache},
+		{"spec.routing.pinWeight", s.start.routing.Pinned, next.routing.Pinned},
 	} {
 		if c.old != c.next {
 			return nil, 0, next.reload, fmt.Errorf("%s cannot change without a restart (running %v, file %v)", c.field, c.old, c.next)
 		}
 	}
-	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 || next.reload.Wait < 0 {
-		return nil, 0, next.reload, errors.New("parallel, context and queueTimeout must be positive, maxLoaded and reload wait nonnegative")
+	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 || next.reload.Wait < 0 ||
+		next.routing.Cache < 0 || next.routing.Pinned < 0 {
+		return nil, 0, next.reload, errors.New("parallel, context and queueTimeout must be positive, maxLoaded, reload wait and route weights nonnegative")
 	}
 	opts := s.base
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout

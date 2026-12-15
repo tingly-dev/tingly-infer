@@ -17,7 +17,7 @@ import (
 
 // allowedLabels are the only label names /metrics may emit. Every one has a
 // bounded value set controlled by the operator or by code.
-var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "le"}
+var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "le"}
 
 func parseMetrics(t *testing.T, text string) []observe.Parsed {
 	t.Helper()
@@ -182,6 +182,10 @@ func TestManagerMetrics(t *testing.T) {
 	}
 	if metricValue(t, s, "tingly_infer_admission_queue_capacity", "replica", served) != 3 {
 		t.Fatal("admission")
+	}
+	if metricValue(t, s, "tingly_infer_route_decisions_total", "model", "chat", "replica", served, "reason", "least_loaded") != 1 ||
+		metricValue(t, s, "tingly_infer_route_saved_tokens_total", "model", "chat", "replica", served) != 0 {
+		t.Fatal("route decisions")
 	}
 	if metricValue(t, s, "tingly_infer_placement_measured_bytes", "replica", served) != 90<<20 || metricValue(t, s, "tingly_infer_placement_estimated_bytes", "replica", served) != 100<<20 {
 		t.Fatal("placement")

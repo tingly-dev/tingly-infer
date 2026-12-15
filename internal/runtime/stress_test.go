@@ -511,6 +511,12 @@ func chaosLedgerCheck(w *chaosWorld, m *Manager) {
 			if r.Leases < 0 {
 				w.violate("%s: negative leases %d", id, r.Leases)
 			}
+			// Each cache-hit route estimated reusing positions the replica
+			// kept, which cannot exceed one context window per hit.
+			if rt := r.Route; rt != nil && r.Runtime != nil && r.Runtime.Context > 0 &&
+				rt.EstimatedSavedTokens > rt.CacheHits*uint64(r.Runtime.Context) {
+				w.violate("%s: saved tokens %d exceed %d cache hits of %d positions", id, rt.EstimatedSavedTokens, rt.CacheHits, r.Runtime.Context)
+			}
 			if r.Runtime == nil {
 				continue
 			}
@@ -927,6 +933,21 @@ func TestStressChaos(t *testing.T) {
 			t.Errorf("%s after Close: %+v", id, s)
 		}
 	}
+	// Reloads replace replicas and their route counters, so only the final
+	// generation is visible here; the cache-hit estimate is logged for the run.
+	var decisions, cacheHits uint64
+	for _, s := range m.Status() {
+		all := s.Replicas
+		if len(all) == 0 {
+			all = []ManagedStatus{s}
+		}
+		for _, r := range all {
+			if r.Route != nil {
+				decisions += r.Route.CacheHits + r.Route.LeastLoaded + r.Route.Affinity
+				cacheHits += r.Route.CacheHits
+			}
+		}
+	}
 	if n := w.liveEP.Load(); n != 0 {
 		t.Errorf("%d endpoints still open after Close", n)
 	}
@@ -961,7 +982,7 @@ func TestStressChaos(t *testing.T) {
 	}
 	w.mu.Unlock()
 
-	t.Logf("reloads applied=%d rejected=%d generation=%d", applied.Load(), rejected.Load(), m.Generation())
+	t.Logf("reloads applied=%d rejected=%d generation=%d route_decisions=%d cache_hit_routes=%d", applied.Load(), rejected.Load(), m.Generation(), decisions, cacheHits)
 	t.Logf("offloads=%d spills=%d restores=%d restore_failures=%d prefix_hits=%d session_hits=%d",
 		w.offloads.Load(), w.spills.Load(), w.restores.Load(), w.restoreErr.Load(), w.prefixHits.Load(), w.sessionHits.Load())
 	counts.mu.Lock()
