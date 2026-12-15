@@ -103,6 +103,19 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
+  stress:
+    desc: Run the cross-feature chaos suite RUNS times under -race (DURATION per run)
+    env:
+      TINGLY_STRESS: '{{.DURATION | default "5s"}}'
+      STRESS_RUNS: '{{.RUNS | default "10"}}'
+    cmds:
+      - 'CGO_ENABLED=1 go test -race -count="$STRESS_RUNS" -run TestStressChaos ./internal/runtime'
+
+  loadgen:
+    desc: Drive a running worker over HTTP, e.g. task loadgen -- -model ID -n 200 -c 8 -dry-run
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/loadgen {{.CLI_ARGS}}'
+
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights
     env:
