@@ -11,7 +11,7 @@
 | (a) mlx-c + Go 模型图 | 不做，与[不做逐架构引擎工作](execution.md#纯-go-路径的定位)的原则冲突，用户已确认 |
 | (b) 监管 `mlx_lm.server_v2` 子进程 | 有条件采用：先由真机测量证明值得做，并等 server_v2 进入正式发行版 |
 | (c) 预编译 Swift 辅助程序 | 暂不做，第三方实现缺 Anthropic 接口和批处理；自研需要 Swift 与 Xcode 构建链 |
-| (d) TB 把 MLX 服务当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
+| (d) TB 把 MLX 服务（如 oMLX）当作外部 provider | **现在推荐**，不需要改代码，TB 已支持自定义端点 |
 
 先做的事是 Metal 真机验收，同时用同一负载对比 llama.cpp Metal 与 MLX，见[验证方法](#验证方法)。图像生成仍走 stable-diffusion.cpp，见[与图像生成目标的关系](#与图像生成目标的关系)。
 
@@ -67,6 +67,15 @@
 - 官方 mlx-swift-lm 只是库，不带服务端。
 - 第三方 [SharpAI/SwiftLM](https://github.com/SharpAI/SwiftLM)（MIT，release b1011，2026-12-14）发布 `SwiftLM-b1011-macos-arm64.tar.gz`，内含 `mlx.metallib`。它只有 OpenAI `/v1/chat/completions`、`/v1/models` 和 `/health`，没有 Anthropic 接口；前缀缓存默认只有 1 个条目；依赖 SharpAI 自己 fork 的 mlx-swift-lm。
 - [tijs/mei](https://github.com/tijs/mei)（v1.0.0，2026-12-13）同样提供预编译 tar 包，但 star 很少，且不基于 mlx-swift-lm。
+
+**[事实] oMLX**　[jundot/omlx](https://github.com/jundot/omlx)（Apache-2.0，约 2.6 万 star，最新 v0.8.6rc2，2026-12-13）是目前最有名的 MLX 服务端，同样用 Python 实现（基于 mlx-lm 的 `BatchGenerator` 与 mlx-vlm）。它发布 DMG（内置 Python 运行时，macOS 15+）、Homebrew 包和 Python 轮子。按 [README](https://github.com/jundot/omlx#readme)：
+
+- 同时提供 OpenAI 与 Anthropic `/v1/messages`，支持 API key；绑定非回环地址时，没有 key 就拒绝启动。
+- 多模型服务：内存不足时按 LRU 淘汰，可钉住常用模型，支持按模型设置空闲 TTL；还能服务嵌入与重排序模型。
+- 分块 KV 缓存支持前缀共享与写时复制，热层在内存，冷层写入 SSD（safetensors），重启后仍可复用。
+- 带管理面板和 Admin API。
+
+它在 Mac 上已经实现了 Infer 管理层的大部分功能（冷热加载、LRU、分层 KV 卸载、前缀复用）。[未核实] README 没有说明前缀缓存是否按 API key 或调用方隔离，也没有提到 `cache_control`。
 
 **[事实] 其他**：[vllm-mlx](https://github.com/waybarrios/vllm-mlx)（Apache-2.0，Python），[lmstudio-ai/mlx-engine](https://github.com/lmstudio-ai/mlx-engine)（MIT，Python，没有 Release）。
 
@@ -153,7 +162,7 @@
 
 ### (d) 不接入，由 TB 把 MLX 服务作为外部 provider
 
-**工作方式**　用户在 Mac 上自己运行 `mlx_lm.server`、server_v2、LM Studio（其 MLX 引擎）或 Ollama 0.19+（MLX 路径），在 TB 中添加自定义端点。[事实] TB README 的 Self-hosted 一节已列出 vLLM、SGLang、Ollama、LM Studio、LocalAI 和 Jan，其他服务只要兼容 OpenAI 或 Anthropic，都可以走 Custom endpoint（[tingly-box README](https://github.com/tingly-dev/tingly-box#readme)）。
+**工作方式**　用户在 Mac 上自己运行 oMLX、`mlx_lm.server`、server_v2、LM Studio（其 MLX 引擎）或 Ollama 0.19+（MLX 路径），在 TB 中添加自定义端点。[事实] TB README 的 Self-hosted 一节已列出 vLLM、SGLang、Ollama、LM Studio、LocalAI 和 Jan，其他服务只要兼容 OpenAI 或 Anthropic，都可以走 Custom endpoint（[tingly-box README](https://github.com/tingly-dev/tingly-box#readme)）。
 
 **留下与失去**　Infer 不参与。鉴权、路由、按用户策略由 TB 负责，这与[协议方向](gateway-usage.md#协议与身份)一致。失去的是 Infer 的冷启动管理、准入、统一账本、身份隔离前缀与指标，但 MLX 服务本来就不提供这些语义，(b) 也只能补回其中的生命周期部分。
 
@@ -161,9 +170,18 @@
 
 **安全前提**　[事实] `mlx_lm.server` 与 server_v2 都没有鉴权，默认只监听 127.0.0.1。MLX 服务必须与 TB 在同一台机器上，并保持只监听回环地址，由 TB 负责鉴权。不要用 `--host 0.0.0.0` 让其他机器访问 MLX 端口，跨机器部署应在前面加带鉴权的反向代理。使用说明里须写明这一点。
 
+### Python 实现意味着无法复用吗
+
+不是。mlx-lm、server_v2 和 oMLX 都是 Python，无法链接进 Infer 的 Go 进程（MLX 没有 C 级的模型 API，见上文），所以不能在**库级别**复用。但它们可以在**进程级别**复用：作为子进程或外部服务，通过 HTTP 调用，模型图、权重加载和批处理都由它们完成，Infer 一行模型代码也不用写。(b) 和 (d) 都属于这种复用。代价是：
+
+- 部署要带 Python 运行时。oMLX 的 DMG 和 Homebrew 包已经替用户解决了这一点。
+- Infer 只能使用对方协议暴露的能力，会话、身份隔离和 `cache_control` 取决于对方实现。
+
+oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理服务。在它外面再套一层 Infer 的 (b) 监管，主要是重复功能，例如两层 LRU 和两本内存账本会互相冲突。因此在 Mac 上用 MLX，最合适的方式是 (d)：TB 把 oMLX（或 mlx_lm.server）当作 provider 来路由。(b) 只在需要“Infer 统一管理 GGUF 与 MLX 两类实例、共用一本内存账本”时才有意义。
+
 ## 推荐
 
-1. **现在：选 (d)。** 需要 MLX 速度的 Mac 用户自己运行 MLX 服务，由 TB 路由。可以在 [GUIDE.md](../GUIDE.md) 或 TB 文档中补一段说明，不改 Infer 代码。
+1. **现在：选 (d)。** 需要 MLX 速度的 Mac 用户自己运行 MLX 服务（首选 oMLX：有 DMG、API key、Anthropic 接口和多模型管理），由 TB 路由。可以在 [GUIDE.md](../GUIDE.md) 或 TB 文档中补一段说明，不改 Infer 代码。
 2. **先补证据：Metal 真机验收**（[路线图](roadmap.md)中已有一行），同时对比 MLX，见下节。只有当 Infer 目标模型上 llama.cpp Metal 明显落后（建议阈值：解码或预填充差 1.3 倍以上，且影响主要场景）时，才进入第 3 步。
 3. **有证据后：做 (b) 的最小版本。** 新增 `mlx-server` backend，复用 #20 的监管、预算和指标，固定一个包含 server_v2（或其后继）的正式发行版。第一版只支持单租户实例，前缀隔离与 cache_control 在能力表中声明为不支持，带断点或多身份的请求明确拒绝。Python 依赖由 `uv` 锁定安装。
 4. **(c) 留作 (b) 之后的选项**：只有当 Python 部署成为实际阻碍，或需要在 MLX 上保留会话与身份隔离语义时，才评估自研 Swift helper。
