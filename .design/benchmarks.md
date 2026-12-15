@@ -140,7 +140,7 @@ TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model
 | 请求环 capacity/stored/dropped | `/debug/requests` |
 | 发送、成功、取消、429、409、失败、在途 | 驱动侧计数 |
 
-**判定**　只有硬检查决定退出码。结束前取消流量，等待在途请求归零，关闭空闲连接，空闲 `-settle`（默认 20 秒，长于 15 秒会话 TTL），再取最终样本，最后 SIGTERM 并检查退出码与私有卸载目录。
+**判定**　只有硬检查决定退出码。结束前取消流量，等待在途请求归零，关闭空闲连接，空闲 `-settle`（默认且最少 20 秒，长于 15 秒会话 TTL），再取最终样本，最后 SIGTERM 并检查退出码与私有卸载目录。
 
 | 硬检查 | 条件 |
 |---|---|
@@ -149,8 +149,8 @@ TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model
 | 会话 | `sessions` 归零（TTL 到期后） |
 | 设备账本 | 出现账本时 drained 后 reserved 为 0；CPU 无账本则跳过 |
 | 请求环 | 始终启用，容量不变，stored ≤ capacity，dropped 单调不减 |
-| KV 卸载 | 启用时，各实例内存与磁盘占用不超过各自预算之和 |
-| 错误率 | 驱动侧失败占比不超过 `-max-error-rate`（默认 2%），服务端 `outcome="error"` 为 0；任一采样区间（至少 10 个请求）的失败率不超过两倍上限；429、取消与重载后的 409 不计失败 |
+| KV 卸载 | 启用时，内存与磁盘峰值分别不超过各自的 `-kv-offload-mib` / `-kv-offload-disk-mib` 乘以实例数 |
+| 错误率 | 驱动侧失败占比不超过 `-max-error-rate`（默认 2%）；服务端 `outcome="error"` 不超过驱动侧看到的 409 数（替换式重载或会话 TTL 会让旧句柄失效，端点记录器把它算作 error，客户端算作 stale）；任一采样区间（至少 10 个请求）的失败率不超过两倍上限；429、取消与 409 不计失败 |
 | 热重载 | generation 增加；加入第二个模型时最终样本中存在该 ID |
 | 进程 | SIGTERM 后退出码 0，私有卸载目录无残留文件 |
 

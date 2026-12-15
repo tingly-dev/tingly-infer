@@ -135,7 +135,7 @@ func TestServiceYAML(t *testing.T) {
 
 func TestValidateEmbeddingNeedsExclusiveRuntime(t *testing.T) {
 	base := options{model: "/m.gguf", duration: 30 * time.Second, interval: 5 * time.Second, reloadAt: 10 * time.Second, settle: 20 * time.Second,
-		replicas: 1, clients: 1, parallel: 1, context: 512, sessions: 2, dryRun: true}
+		replicas: 1, clients: 1, parallel: 1, context: 512, sessions: 2, requestRing: 16, dryRun: true}
 	o := base
 	o.embedModel, o.lib = "/e.gguf", "/lib"
 	if err := o.validate(); err == nil || !strings.Contains(err.Error(), "-sessions 0") {
@@ -198,5 +198,88 @@ func TestEvaluateFlagsGoroutineGrowth(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("goroutine growth was not failed")
+	}
+}
+
+func TestValidateRejectsUnassertableSettings(t *testing.T) {
+	base := options{model: "/m.gguf", duration: 30 * time.Second, interval: 5 * time.Second, reloadAt: 10 * time.Second,
+		settle: 20 * time.Second, replicas: 1, clients: 1, parallel: 1, context: 512, requestRing: 16, dryRun: true}
+	for _, mutate := range []func(*options) string{
+		func(o *options) string { o.settle = 15 * time.Second; return "settle" },
+		func(o *options) string { o.requestRing = 0; return "request-ring" },
+	} {
+		o := base
+		want := mutate(&o)
+		if err := o.validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: got %v", want, err)
+		}
+	}
+}
+
+func TestWithoutEnv(t *testing.T) {
+	env := withoutEnv([]string{"A=1", "TINGLY_INFER_API_KEY=k", "B=2"}, "TINGLY_INFER_API_KEY")
+	if len(env) != 2 || env[0] != "A=1" || env[1] != "B=2" {
+		t.Fatal(env)
+	}
+}
+
+func TestOffloadBoundsUseSeparateBudgets(t *testing.T) {
+	tr := &traffic{}
+	tr.sent.Store(100)
+	tr.ok.Store(100)
+	base := sample{Goroutines: 10, OpenFDs: 9, Ring: ringSample{Enabled: true, Capacity: 8},
+		Models: map[string]modelSample{"chat": {OffloadRAMBytes: 10 << 20, OffloadDiskBytes: 30 << 20}}, Server: map[string]float64{}}
+	o := options{sessions: 2, settle: 20 * time.Second, goroutineΔ: 4, fdΔ: 4, noReload: true,
+		offloadMiB: 10, offloadDisk: 30, replicas: 1}
+	s := &soak{o: o, traffic: tr, baseline: base, final: base, samples: []sample{base}, initialGeneration: 1}
+	s.evaluate()
+	for _, c := range s.checks {
+		if c.Name == "kv_offload_bounded" && c.Status != "PASS" {
+			t.Fatalf("equal budgets should pass: %s", c.Detail)
+		}
+	}
+	// A 30 MiB RAM peak is over the 10 MiB RAM budget even though the disk
+	// budget allows it.
+	s.checks = nil
+	s.final.Models["chat"] = modelSample{OffloadRAMBytes: 30 << 20, OffloadDiskBytes: 30 << 20}
+	s.samples = []sample{s.final}
+	s.evaluate()
+	found := false
+	for _, c := range s.checks {
+		if c.Name == "kv_offload_bounded" && c.Status == "FAIL" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("RAM overrun was not failed against its own budget")
+	}
+}
+
+func TestServerErrorsAllowStaleSessions(t *testing.T) {
+	tr := &traffic{}
+	tr.sent.Store(10)
+	tr.ok.Store(9)
+	tr.stale.Store(1)
+	base := sample{Goroutines: 10, OpenFDs: 9, Ring: ringSample{Enabled: true, Capacity: 8},
+		Models: map[string]modelSample{"chat": {}}, Server: map[string]float64{"error": 1}}
+	o := options{sessions: 2, settle: 20 * time.Second, goroutineΔ: 4, fdΔ: 4, noReload: true}
+	s := &soak{o: o, traffic: tr, baseline: base, final: base, samples: []sample{base}, initialGeneration: 1}
+	s.evaluate()
+	for _, c := range s.checks {
+		if c.Name == "server_errors" && c.Status != "PASS" {
+			t.Fatalf("stale 409 should be allowed: %s", c.Detail)
+		}
+	}
+	tr.stale.Store(0)
+	s.checks = nil
+	s.evaluate()
+	found := false
+	for _, c := range s.checks {
+		if c.Name == "server_errors" && c.Status == "FAIL" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("an unexplained server error was not failed")
 	}
 }

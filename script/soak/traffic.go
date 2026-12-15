@@ -95,12 +95,6 @@ func (t *traffic) wait(timeout time.Duration) {
 	}
 }
 
-func (t *traffic) closeIdle() {
-	if tr, ok := t.client.Transport.(*http.Transport); ok {
-		tr.CloseIdleConnections()
-	}
-}
-
 func (t *traffic) snapshot() driverStats {
 	return driverStats{
 		Sent: t.sent.Load(), OK: t.ok.Load(), Canceled: t.canceled.Load(), Busy: t.busy.Load(),

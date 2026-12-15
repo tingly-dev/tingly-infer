@@ -154,8 +154,11 @@ func (o *options) validate() error {
 	if !o.noReload && (o.reloadAt < 5*time.Second || o.reloadAt > o.duration-5*time.Second) {
 		return errors.New("-reload-at must leave at least 5s of traffic on each side")
 	}
-	if o.settle < 15*time.Second {
-		return errors.New("-settle must be at least 15s so sessions expire")
+	if o.settle < 20*time.Second {
+		return errors.New("-settle must be at least 20s; the generated session TTL is 15s")
+	}
+	if o.requestRing < 1 {
+		return errors.New("-request-ring must be at least 1; the soak asserts the ring is enabled and bounded")
 	}
 	if o.embedModel != "" && o.lib == "" {
 		return errors.New("-embed-model needs -lib: embedding models require llama.cpp")
@@ -311,13 +314,18 @@ func run() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	// The output directory belongs to this run; a SIGKILLed previous run may
+	// have left offload files that would otherwise fail this run's check.
+	if err := os.RemoveAll(filepath.Join(dir, "offload")); err != nil {
+		return err
+	}
 	port, err := choosePort(o.port)
 	if err != nil {
 		return err
 	}
 	s := &soak{o: o, dir: dir, cfgPath: filepath.Join(dir, "service.yaml"), logPath: filepath.Join(dir, "worker.log"),
 		baseURL: fmt.Sprintf("http://127.0.0.1:%d", port), reloadAt: o.reloadAt}
-	s.client = &http.Client{Timeout: 3 * time.Minute}
+	s.client = &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{}}
 	if err := writeFile(s.cfgPath, serviceYAML(o, port, false, o.parallel, o.queue)); err != nil {
 		return err
 	}
@@ -387,16 +395,21 @@ func (s *soak) sampleLoop(cancel context.CancelFunc, done <-chan struct{}) {
 			if err != nil {
 				s.scrapeErrors++
 				fmt.Printf("[%s] scrape failed: %v\n", clock(elapsed), err)
-				continue
+			} else {
+				s.record(smp)
+				if !s.hasReloaded && !s.o.noReload && s.reloadErr == nil && s.reloadGen > s.initialGeneration && elapsed >= s.reloadAt {
+					s.postReload, s.hasReloaded = smp, true
+				}
+				d := s.traffic.snapshot()
+				fmt.Printf("[%s] goroutines=%.0f rss=%.1fMiB fds=%.0f reqs=%d ok=%d err=%d cancel=%d busy=%d ring=%.0f\n",
+					clock(elapsed), smp.Goroutines, mib(smp.RSSBytes), smp.OpenFDs, d.Sent, d.OK, d.Failed, d.Canceled, d.Busy, smp.Ring.Stored)
 			}
-			s.record(smp)
-			if !s.hasReloaded && !s.o.noReload && s.reloadErr == nil && s.reloadGen > s.initialGeneration && elapsed >= s.reloadAt {
-				s.postReload, s.hasReloaded = smp, true
-			}
-			d := s.traffic.snapshot()
-			fmt.Printf("[%s] goroutines=%.0f rss=%.1fMiB fds=%.0f reqs=%d ok=%d err=%d cancel=%d busy=%d ring=%.0f\n",
-				clock(elapsed), smp.Goroutines, mib(smp.RSSBytes), smp.OpenFDs, d.Sent, d.OK, d.Failed, d.Canceled, d.Busy, smp.Ring.Stored)
-			if elapsed >= s.o.duration {
+			// Stop on the deadline even when every scrape is failing, and stop
+			// at once if the worker is gone instead of spinning forever.
+			if elapsed >= s.o.duration || s.workerExited() {
+				if s.workerExited() {
+					fmt.Printf("[%s] worker exited; stopping traffic\n", clock(elapsed))
+				}
 				cancel()
 				return
 			}
@@ -454,6 +467,9 @@ func (s *soak) startWorker(port int) error {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = s.o.repo
+	// A key in the parent shell would make the worker demand a bearer token
+	// the soak does not send. The soak owns this child; never inherit it.
+	cmd.Env = withoutEnv(os.Environ(), "TINGLY_INFER_API_KEY")
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		return err
@@ -559,6 +575,9 @@ func (s *soak) generation() int {
 // finish drains traffic, waits for idle state and records the final sample,
 // then stops the worker and evaluates every assertion.
 func (s *soak) finish() error {
+	if s.workerExited() {
+		return fmt.Errorf("worker exited during the run: %v\n%s", s.exitErr, tail(s.logPath, 20))
+	}
 	s.traffic.wait(s.o.drainWait)
 	deadline := time.Now().Add(s.o.drainWait)
 	for time.Now().Before(deadline) {
@@ -584,12 +603,7 @@ func (s *soak) finish() error {
 }
 
 func (s *soak) closeIdle() {
-	if t, ok := s.client.Transport.(*http.Transport); ok {
-		t.CloseIdleConnections()
-	}
-	if s.traffic != nil {
-		s.traffic.closeIdle()
-	}
+	s.client.CloseIdleConnections()
 }
 
 func (s *soak) stopWorker() {
@@ -688,6 +702,17 @@ func choosePort(port int) (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// withoutEnv copies env without key, so the child starts unauthenticated.
+func withoutEnv(env []string, key string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		if !strings.HasPrefix(e, key+"=") {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func writeFile(path, body string) error {

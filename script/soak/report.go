@@ -141,11 +141,12 @@ func (s *soak) evaluate() {
 		if s.o.embedModel != "" {
 			instances++
 		}
-		bound := float64(s.o.offloadMiB) * (1 << 20) * float64(instances)
+		ramBound := float64(s.o.offloadMiB) * (1 << 20) * float64(instances)
+		diskBound := float64(s.o.offloadDisk) * (1 << 20) * float64(instances)
 		ram, disk := s.peakOffload()
-		add("kv_offload_bounded", true, ram <= bound && disk <= bound,
-			fmt.Sprintf("peak RAM %.1f MiB, disk %.1f MiB, bound %.1f MiB per %d instances",
-				mib(ram), mib(disk), mib(bound), instances))
+		add("kv_offload_bounded", true, ram <= ramBound && disk <= diskBound,
+			fmt.Sprintf("peak RAM %.1f MiB (bound %.1f), disk %.1f MiB (bound %.1f) over %d instances",
+				mib(ram), mib(ramBound), mib(disk), mib(diskBound), instances))
 	}
 
 	if !s.final.ledgerPresent() {
@@ -194,8 +195,13 @@ func (s *soak) evaluate() {
 	}
 	add("error_spike", true, worst <= s.o.maxErrRate*2,
 		fmt.Sprintf("worst interval %.2f%% at %.0fs (limit %.2f%%)", worst*100, worstAt, s.o.maxErrRate*200))
-	add("server_errors", true, s.serverTotal("error") == 0,
-		fmt.Sprintf("%.0f server-side error outcomes", s.serverTotal("error")))
+	// A stale session continuation is a 409: the endpoint recorder counts it
+	// as an error, while the driver counts it as Stale. A reload that replaces
+	// an endpoint, or the session TTL, can produce them without a leak, so
+	// allow up to the number of stale responses the client actually saw.
+	serverErrors := s.serverTotal("error")
+	add("server_errors", true, serverErrors <= float64(d.Stale),
+		fmt.Sprintf("%.0f server-side error outcomes, %d expected stale 409s", serverErrors, d.Stale))
 
 	if s.scrapeErrors > 0 {
 		add("scrapes", true, false, fmt.Sprintf("%d scrape failure(s)", s.scrapeErrors))
