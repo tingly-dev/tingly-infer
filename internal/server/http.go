@@ -17,9 +17,20 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
+
+const (
+	// maxTextBytes bounds prompt text independently of image payloads.
+	maxTextBytes = 32 << 10
+	// maxBodyBytes leaves room for base64 image data (4/3 of the decoded
+	// limit plus small JSON overhead) on top of the text budget.
+	maxBodyBytes = maxTextBytes + media.DefaultMaxImages*(media.DefaultMaxImageBytes*4/3+2048) + 64<<10
+)
+
+var imagePolicy = media.DefaultPolicy()
 
 // ChatRequest is the supported subset of Chat Completions inputs. Unknown
 // fields are rejected, so a parameter is either honoured or a 400.
@@ -192,6 +203,18 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 	return HandlerWithImages(routes, nil, statusSnapshot, metrics, health)
 }
 
+// ModelCap is the optional capability summary of an advertised model. Only
+// features meaningful before a request are listed.
+type ModelCap struct {
+	Vision bool `json:"vision,omitempty"`
+}
+
+// modelCapper lets a status snapshot describe a model's capabilities. Types
+// without the method still serve /v1/models, just without the object.
+type modelCapper interface {
+	ModelCapabilities() ModelCap
+}
+
 // HandlerWithImages adds a thin OpenAI-style /v1/images/generations route for
 // image models. It is a development surface: TB owns the production gateway.
 // Both chat and image model IDs are advertised by /v1/models.
@@ -204,15 +227,24 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 	for id := range images {
 		ids[id] = true
 	}
-	models := make([]map[string]any, 0, len(ids))
-	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		models = append(models, map[string]any{"id": id, "object": "model", "created": 0, "owned_by": "tingly-infer"})
+	// Build the list per request so capabilities follow reloads and workers.
+	models := func() []map[string]any {
+		caps := statusSnapshot()
+		out := make([]map[string]any, 0, len(ids))
+		for _, id := range slices.Sorted(maps.Keys(ids)) {
+			card := map[string]any{"id": id, "object": "model", "created": 0, "owned_by": "tingly-infer"}
+			if c, ok := any(caps[id]).(modelCapper); ok {
+				card["capabilities"] = c.ModelCapabilities()
+			}
+			out = append(out, card)
+		}
+		return out
 	}
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, 200, map[string]any{"object": "list", "data": models})
+		respond(w, 200, map[string]any{"object": "list", "data": models()})
 	})
 	mux.HandleFunc("GET /v1/models/{model...}", func(w http.ResponseWriter, r *http.Request) {
-		for _, m := range models {
+		for _, m := range models() {
 			if m["id"] == r.PathValue("model") {
 				respond(w, 200, m)
 				return
@@ -258,7 +290,7 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 			fail(400, err.Error())
 		}
 		var req ChatRequest
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&req); err != nil {
 			failWith(decodeError(err))
@@ -266,6 +298,17 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 		}
 		if d.Decode(new(any)) != io.EOF {
 			fail(400, "expected a single JSON object")
+			return
+		}
+		// Image bytes have their own limits and count toward the request
+		// budget together with prompt text.
+		stats, err := media.Check(req.Messages, imagePolicy)
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		if stats.TextBytes > maxTextBytes {
+			fail(400, fmt.Sprintf("request text exceeds %d bytes", maxTextBytes))
 			return
 		}
 		modelID := req.Model

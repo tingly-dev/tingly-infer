@@ -24,15 +24,18 @@ const DefaultBatchTokens = 256
 // CPUOptions bounds in-flight work per model, independently of directory size.
 // Zero values preserve single-request, non-queued operation.
 type CPUOptions struct {
-	Template        tpl.Options
-	VRAM            *memory.VRAMBudget
-	Policy          Policy
-	SessionTTL      time.Duration
-	GPULayers       int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
-	GPUDevice       string // comma-separated ordered device names; empty selects first GPU
-	GPUSplit        string // optional positive layer weights, e.g. "3,2"
-	GPUSplitMode    string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
-	Library         string // trusted llama.cpp directory for Backend="llama"
+	Template     tpl.Options
+	VRAM         *memory.VRAMBudget
+	Policy       Policy
+	SessionTTL   time.Duration
+	GPULayers    int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
+	GPUDevice    string // comma-separated ordered device names; empty selects first GPU
+	GPUSplit     string // optional positive layer weights, e.g. "3,2"
+	GPUSplitMode string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
+	Library      string // trusted llama.cpp directory for Backend="llama"
+	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
+	// backend loads it next to the text model and exposes image input.
+	MMProj          string
 	Backend         string
 	Quant           string // auto, w8a8, w4a8, or w4a8-head4
 	Parallel        int
@@ -60,6 +63,10 @@ type CPUOptions struct {
 }
 
 func (o CPUOptions) normalized() (CPUOptions, error) {
+	// A projector only exists on the llama.cpp path.
+	if o.MMProj != "" {
+		o.Backend = "llama"
+	}
 	o.Backend = o.backendName()
 	if err := o.validateOffload(); err != nil {
 		return o, err

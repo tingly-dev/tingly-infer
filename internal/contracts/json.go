@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -31,12 +32,12 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	if wire.Refusal != "" || len(wire.Annotations) > 0 || wire.Audio.Data != "" || wire.Audio.ID != "" || wire.Audio.Transcript != "" || wire.Audio.Expires != 0 || wire.Legacy.Name != "" || wire.Legacy.Arguments != "" || (wire.Name != "" && wire.Role != "tool") {
 		return errors.New("unsupported message metadata")
 	}
-	content, err := textContent(wire.Content)
+	content, blocks, err := messageContent(wire.Content, wire.plain.Role)
 	if err != nil {
 		return err
 	}
 	*m = Message(wire.plain)
-	m.Content = content
+	m.Content, m.Blocks = content, blocks
 	// Newer OpenAI SDKs send instructions as "developer"; templates only know system.
 	if m.Role == "developer" {
 		m.Role = "system"
@@ -44,33 +45,92 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// textContent accepts a string, null or an array of text parts, which SDKs
-// and LangChain send interchangeably. Other part types (images, audio, files)
-// are rejected rather than dropped.
-func textContent(raw json.RawMessage) (string, error) {
+// messageContent accepts a string, null or an array of text and image_url
+// parts. Text-only arrays keep the historical single-string form; an array
+// with images becomes ordered content blocks, which the native path renders
+// without losing the position of an image between text parts.
+func messageContent(raw json.RawMessage, role string) (string, []Block, error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
+		return "", nil, nil
 	}
 	var text string
 	if raw[0] == '"' {
 		err := json.Unmarshal(raw, &text)
-		return text, err
+		return text, nil, err
 	}
 	var parts []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
+		Type     string  `json:"type"`
+		Text     *string `json:"text"`
+		ImageURL *struct {
+			URL    string `json:"url"`
+			Detail string `json:"detail"`
+		} `json:"image_url"`
 	}
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", errors.New("content must be a string or an array of text parts")
+		return "", nil, errors.New("content must be a string or an array of text and image_url parts")
 	}
-	var b strings.Builder
+	var joined strings.Builder
+	var blocks []Block
 	for _, p := range parts {
-		if p.Type != "text" || p.Text == nil {
-			return "", errors.New("only text content parts are supported")
+		switch p.Type {
+		case "text":
+			if p.Text == nil {
+				return "", nil, errors.New("text content part requires text")
+			}
+			joined.WriteString(*p.Text)
+			blocks = append(blocks, Block{Type: BlockText, Text: *p.Text})
+		case "image_url":
+			if p.ImageURL == nil || p.ImageURL.URL == "" {
+				return "", nil, errors.New("image_url content part requires image_url.url")
+			}
+			if role != "user" {
+				return "", nil, errors.New("images are only supported in user messages")
+			}
+			src, err := imageSource(p.ImageURL.URL)
+			if err != nil {
+				return "", nil, err
+			}
+			blocks = append(blocks, Block{Type: BlockImage, Source: src})
+		default:
+			return "", nil, fmt.Errorf("unsupported content part %q; only text and image_url are accepted", p.Type)
 		}
-		b.WriteString(*p.Text)
 	}
-	return b.String(), nil
+	hasImage := false
+	for _, b := range blocks {
+		if b.Type == BlockImage {
+			hasImage = true
+			break
+		}
+	}
+	if !hasImage {
+		return joined.String(), nil, nil
+	}
+	return "", blocks, nil
+}
+
+// imageSource turns the OpenAI image_url form into an Anthropic base64 source.
+// Remote URLs need a fetch/allow policy the HTTP surface does not have, so
+// they are rejected instead of silently ignored.
+func imageSource(raw string) (*ImageSource, error) {
+	if strings.HasPrefix(raw, "data:") {
+		header, data, ok := strings.Cut(raw[len("data:"):], ",")
+		if !ok {
+			return nil, errors.New("invalid image data: URI")
+		}
+		parts := strings.Split(header, ";")
+		if len(parts) < 2 || !strings.EqualFold(parts[len(parts)-1], "base64") {
+			return nil, errors.New("image_url must be a base64 data: URI")
+		}
+		mt := strings.ToLower(strings.TrimSpace(parts[0]))
+		if mt == "" {
+			return nil, errors.New("image_url data: URI requires a media type")
+		}
+		return &ImageSource{Type: "base64", MediaType: mt, Data: data}, nil
+	}
+	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+		return nil, errors.New("remote image URLs are not fetched; send image_url as a data: URI with base64")
+	}
+	return nil, errors.New("image_url must be a data: URI with base64")
 }
 
 func (c *ToolCall) UnmarshalJSON(data []byte) error {

@@ -69,6 +69,8 @@ type configFile struct {
 type modelEntry struct {
 	ID   string `yaml:"id"`
 	Path string `yaml:"path"`
+	// MMProj is the trusted multimodal projector for this text model.
+	MMProj string `yaml:"mmproj"`
 	// Image selects a multi-file diffusion model instead of a text path.
 	Image     *imageEntry `yaml:"image"`
 	Lifecycle struct {
@@ -216,10 +218,13 @@ func (e modelEntry) registration() (registration, error) {
 	if e.Path == "" && e.Image == nil {
 		return registration{}, errors.New("expected a path or an image block")
 	}
+	if e.MMProj != "" && e.Image != nil {
+		return registration{}, errors.New("mmproj is for a text model, not an image block")
+	}
 	if l.KeepAlive < 0 || l.Persistent && l.KeepAlive != 0 {
 		return registration{}, errors.New("invalid keepAlive or conflicting persistent setting")
 	}
-	r := registration{ID: e.ID, Path: e.Path, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
+	r := registration{ID: e.ID, Path: e.Path, MMProj: e.MMProj, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation}
 	if e.Image != nil {
 		r.Image = e.Image.model()
 	}

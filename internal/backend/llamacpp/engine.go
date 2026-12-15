@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -32,6 +33,41 @@ var libraries struct {
 	sync.Mutex
 	path string
 	err  error
+}
+
+// mtmd symbols are loaded once per process from the same trusted directory
+// as llama.cpp. A second path would mix symbol tables.
+var mtmdLibraries struct {
+	sync.Mutex
+	path string
+	err  error
+}
+
+func initMtmd(dir string) error {
+	if dir == "" {
+		return errors.New("mtmd requires a trusted library directory")
+	}
+	path, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Stat(path); err != nil || !st.IsDir() {
+		return errors.New("invalid mtmd library directory")
+	}
+	mtmdLibraries.Lock()
+	defer mtmdLibraries.Unlock()
+	if mtmdLibraries.path != "" {
+		if mtmdLibraries.path != path {
+			return errors.New("cannot switch mtmd libraries in a running process")
+		}
+		return mtmdLibraries.err
+	}
+	mtmdLibraries.path = path
+	mtmdLibraries.err = mtmd.Load(path)
+	if mtmdLibraries.err != nil {
+		mtmdLibraries.path = ""
+	}
+	return mtmdLibraries.err
 }
 
 func initLlama(dir string) error {
@@ -72,6 +108,7 @@ type llamaModel struct {
 	offload bool
 	model   llama.Model
 	vocab   llama.Vocab
+	mtmd    mtmd.Context
 }
 
 func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
@@ -108,8 +145,44 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	m.offload = device != ""
 	m.Decode = m.decodeLlama
 	m.Logprobs = true
+	if opts.Projector != "" {
+		if err := initMtmd(opts.Library); err != nil {
+			llama.ModelFree(model)
+			weights.Release()
+			return nil, err
+		}
+		params := mtmd.ContextParamsDefault()
+		params.UseGPU = m.offload
+		params.Threads = int32(min(runtime.GOMAXPROCS(0), 8))
+		ctx, err := mtmd.InitFromFile(opts.Projector, model, params)
+		if err != nil {
+			llama.ModelFree(model)
+			weights.Release()
+			return nil, fmt.Errorf("mtmd projector: %w", err)
+		}
+		if !mtmd.SupportVision(ctx) {
+			mtmd.Free(ctx)
+			llama.ModelFree(model)
+			weights.Release()
+			return nil, errors.New("projector has no vision encoder")
+		}
+		m.mtmd = ctx
+		m.MediaDecode = m.decodeMedia
+		m.Vision = true
+		// Vision prompts must follow the checkpoint's own template: the
+		// adapter metadata often falls back to a generic ChatML that lacks
+		// the image/utterance markers this model was trained with. Text-only
+		// prompts keep the adapter rendering so tools and reasoning survive.
+		if template := llama.ModelChatTemplate(model, ""); template != "" {
+			chat.MediaProgram = &tpl.Program{Renderer: "llama"}
+			chat.MediaRender = func(input []tpl.Message) (string, error) { return renderNative(template, input) }
+		}
+	}
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
+			if m.mtmd != 0 {
+				mtmd.Free(m.mtmd)
+			}
 			llama.ModelFree(model)
 			weights.Release()
 			return nil, err
@@ -122,6 +195,9 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 		Close: func() error {
 			if m.steps != nil {
 				m.steps.Close()
+			}
+			if m.mtmd != 0 {
+				mtmd.Free(m.mtmd)
 			}
 			llama.ModelFree(model)
 			weights.Release()

@@ -187,7 +187,10 @@ func TestChatRequestRoundTrip(t *testing.T) {
 	opt := contracts.ChatOptions{ParallelToolCalls: &off, Priority: 2, MaxTokens: 9, LogitBias: map[int]float32{5: 0, 7: -1},
 		Prefix: cache.PrefixKey{Scope: "s"}, Identity: cache.Identity{Tenant: "t", User: "u"}, ToolChoice: []byte(`"auto"`)}
 	opt.Tools = []contracts.Tool{{Type: "function", CacheControl: &contracts.CacheControl{Type: "ephemeral", TTL: "1h"}}}
-	msgs := []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockToolResult, ToolUseID: "x", CacheControl: &contracts.CacheControl{Type: "ephemeral"}, Content: []contracts.Block{{Type: contracts.BlockText, Text: "r"}}}}}}
+	msgs := []contracts.Message{{Role: "user", Blocks: []contracts.Block{
+		{Type: contracts.BlockImage, Source: &contracts.ImageSource{Type: "base64", MediaType: "image/png", Data: "aW1n"}},
+		{Type: contracts.BlockToolResult, ToolUseID: "x", CacheControl: &contracts.CacheControl{Type: "ephemeral"}, Content: []contracts.Block{{Type: contracts.BlockText, Text: "r"}}},
+	}}}
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -206,7 +209,7 @@ func TestChatRequestRoundTrip(t *testing.T) {
 	if got.ParallelToolCalls == nil || *got.ParallelToolCalls || got.Priority != 2 || len(got.LogitBias) != 2 || got.Prefix.Scope != "s" || got.Identity.User != "u" || string(got.ToolChoice) != `"auto"` || len(got.Tools) != 1 || got.Tools[0].CacheControl == nil || got.Tools[0].CacheControl.TTL != "1h" {
 		t.Fatalf("%+v", got)
 	}
-	if b := f.Chat.Messages[0].Blocks; len(b) != 1 || b[0].Content[0].Text != "r" || b[0].CacheControl == nil {
+	if b := f.Chat.Messages[0].Blocks; len(b) != 2 || b[0].Type != contracts.BlockImage || b[0].Source == nil || b[0].Source.Data != "aW1n" || b[1].Content[0].Text != "r" || b[1].CacheControl == nil {
 		t.Fatalf("%+v", f.Chat.Messages)
 	}
 	if (&ChatRequest{}).ChatOptions().ParallelToolCalls != nil {

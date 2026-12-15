@@ -102,6 +102,20 @@ func (k *llamaKV) applyPending() error {
 
 func (k *llamaKV) Retained() int { return len(k.tokens) }
 
+// resetContext frees the native context and its device lease and clears the
+// token history. A media request recreates the context with its own batch.
+func (k *llamaKV) resetContext() {
+	if k.state != 0 {
+		llama.Free(k.state)
+		k.state = 0
+	}
+	if k.lease != nil {
+		k.lease.Release()
+		k.lease = nil
+	}
+	k.tokens, k.pending, k.failed = nil, nil, nil
+}
+
 func (k *llamaKV) Match(ids []int) int { return cache.ReusablePrefix(k.tokens, ids) }
 
 func (k *llamaKV) Dispose() {
@@ -115,6 +129,17 @@ func (k *llamaKV) Dispose() {
 
 func (k *llamaKV) rewind(prompt []llama.Token) (int, error) {
 	if len(k.tokens) == 0 {
+		// A context with no token history, such as one left by a media
+		// request, must not keep its positions: the next prompt starts at 0.
+		if k.state != 0 {
+			mem, err := llama.GetMemory(k.state)
+			if err != nil {
+				return 0, err
+			}
+			if err := llama.MemoryClear(mem, true); err != nil {
+				return 0, err
+			}
+		}
 		return 0, nil
 	}
 	// Always replay the final prompt token to obtain fresh logits.

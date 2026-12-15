@@ -45,6 +45,7 @@ func run() error {
 	flag.StringVar(&opts.Template.File, "chat-template", "", "trusted Jinja file overriding GGUF")
 	flag.StringVar(&opts.Template.LlamaBuiltin, "llama-template", "", "explicit llama.cpp built-in template name")
 	flag.BoolVar(&opts.Template.Raw, "raw", false, "one literal user message with no chat framing")
+	flag.StringVar(&opts.MMProj, "mmproj", "", "trusted mmproj GGUF enabling llama.cpp image input")
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")

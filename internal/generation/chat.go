@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
@@ -19,6 +21,22 @@ import (
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
+// Part is one ordered piece of a rendered prompt. Exactly one of Text and
+// Image is set. Special marks trusted template text, never user text.
+type Part struct {
+	Image   *media.Image
+	Text    string
+	Special bool
+}
+
+// MediaDecode generates from a prompt that contains images. It receives the
+// rendered parts in order, evaluates text and image chunks, and returns the
+// prompt token count (including image tokens), the cached positions and the
+// effective output limit after the context window was applied. It must handle
+// the context window itself because image token counts are only known after
+// mtmd tokenizes the prompt.
+type MediaDecode func(context.Context, []Part, int, bool, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (promptTokens, cached, limit int, err error)
+
 // Model owns prompt construction and token interpretation for all engines.
 type Model struct {
 	NativeRender tpl.Render
@@ -26,7 +44,16 @@ type Model struct {
 	// Decode reports each sampled token. Info carries log-probabilities only
 	// when the backend sets Logprobs and the request asks for them. A callback
 	// returning contracts.ErrHalt ends generation cleanly.
-	Decode    func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (int, error)
+	Decode func(context.Context, []int, int, cache.State, decoder.SamplingParams, func(decoder.SampleInfo) error) (int, error)
+	// MediaDecode is set by a backend with a multimodal projector. Vision
+	// reports whether it accepted the projector. MediaProgram and MediaRender
+	// are used only for image-bearing prompts, so text-only requests keep the
+	// adapter's tool and reasoning rendering.
+	MediaDecode  MediaDecode
+	MediaProgram *tpl.Program
+	MediaRender  tpl.Render
+	// Vision is true when the loaded backend can evaluate image input.
+	Vision    bool
 	VocabSize int
 	// Logprobs reports whether Decode fills SampleInfo log-probabilities.
 	Logprobs  bool
@@ -42,6 +69,11 @@ func (m *Model) SupportsTools() bool {
 
 func (m *Model) SupportsThinking() bool {
 	return m.Thinking
+}
+
+// SupportsVision reports whether a projector-backed backend can take images.
+func (m *Model) SupportsVision() bool {
+	return m.Vision && m.MediaDecode != nil
 }
 
 // Chat takes the complete history. emit receives decoded text as it becomes
@@ -76,13 +108,38 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if err != nil {
 		return contracts.Result{}, err
 	}
-	system, turns, err := conversation(messages, system)
+	system, turns, images, err := conversation(messages, system)
 	if err != nil {
 		return contracts.Result{}, err
+	}
+	if strings.Contains(system, MediaMarker) {
+		return contracts.Result{}, errors.New("system prompt contains the reserved image marker")
+	}
+	if len(images) > 0 {
+		if !m.SupportsVision() {
+			return contracts.Result{}, errors.New("model does not support image input")
+		}
+		if probe != nil {
+			return contracts.Result{}, errors.New("cache_control cannot be combined with images")
+		}
 	}
 	plan, err := planTools(opt)
 	if err != nil {
 		return contracts.Result{}, err
+	}
+	// Image prompts use the checkpoint's own template, which renders only
+	// roles and content. Reject combinations whose history it cannot carry
+	// instead of silently dropping calls or reasoning.
+	if len(images) > 0 {
+		if len(plan.tools) > 0 {
+			return contracts.Result{}, errors.New("tools cannot be combined with images")
+		}
+		if opt.EnableThinking {
+			return contracts.Result{}, errors.New("thinking cannot be combined with images")
+		}
+		if slices.ContainsFunc(turns, func(t chat.Turn) bool { return t.Reasoning != "" }) {
+			return contracts.Result{}, errors.New("thinking history cannot be combined with images")
+		}
 	}
 
 	template, answerStart, err := m.Prompt(opt.EnableThinking, len(plan.tools) > 0, plan.required, plan.allowed)
@@ -99,7 +156,12 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	render := func(system string, turns []chat.Turn) ([]tokenizer.Segment, error) {
 		var segments []tokenizer.Segment
-		if m.Program != nil {
+		program := m.Program
+		native := m.NativeRender
+		if len(images) > 0 && m.MediaProgram != nil {
+			program, native = m.MediaProgram, m.MediaRender
+		}
+		if program != nil {
 			var input []tpl.Message
 			if system != "" {
 				input = append(input, tpl.Message{Role: "system", Content: system})
@@ -108,7 +170,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 				input = append(input, tpl.Message{Role: turn.Role, Content: turn.Content})
 			}
 			var err error
-			if segments, err = m.Program.Segments(input, m.NativeRender); err != nil {
+			if segments, err = program.Segments(input, native); err != nil {
 				return nil, err
 			}
 		} else {
@@ -124,20 +186,28 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return contracts.Result{}, err
 	}
 	var stops []int
-	if m.Program == nil {
+	if m.Program == nil || len(images) > 0 {
 		stops = template.StopIDs(m.Tokens)
 	}
-	ids, err := m.encode(segments, false)
-	if err != nil {
-		return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
-	}
-	if opt.FitContext {
-		if opt.MaxTokens = contracts.FitOutput(m.Window, len(ids), opt.MaxTokens); opt.MaxTokens < 1 {
-			return contracts.Result{}, fmt.Errorf("conversation fills the %d-token context", m.Window)
+	var ids []int
+	var parts []Part
+	if len(images) > 0 {
+		if parts, err = splitParts(segments, images); err != nil {
+			return contracts.Result{}, err
 		}
-	}
-	if len(ids)+opt.MaxTokens > m.Window {
-		return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
+	} else {
+		ids, err = m.encode(segments, false)
+		if err != nil {
+			return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+		}
+		if opt.FitContext {
+			if opt.MaxTokens = contracts.FitOutput(m.Window, len(ids), opt.MaxTokens); opt.MaxTokens < 1 {
+				return contracts.Result{}, fmt.Errorf("conversation fills the %d-token context", m.Window)
+			}
+		}
+		if len(ids)+opt.MaxTokens > m.Window {
+			return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
+		}
 	}
 	params := decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
 		PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
@@ -154,13 +224,17 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	var marks []cache.Breakpoint
 	if probe != nil {
 		marks = m.breakpoints(probe, segments, ids, func(system string, msgs []contracts.Message) ([]tokenizer.Segment, error) {
-			system, turns, err := conversation(msgs, system)
+			system, turns, _, err := conversation(msgs, system)
 			if err != nil {
 				return nil, err
 			}
 			return render(system, turns)
 		})
 	}
+	// Image prompts bypass the automatic prefix pool: a nil prompt cannot
+	// match, so an image change can never hit a cached prefix. An explicit
+	// session keeps its handle, but the media backend recomputes and does not
+	// retain token-matching state, so a stale image prefix is never reused.
 	session := contracts.Session(opt, ids, marks)
 	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
@@ -225,9 +299,8 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 		return reply.push(piece)
 	}
-	trace.Begin(len(ids))
 	var logprobs []contracts.TokenLogprob
-	cached, err := m.Decode(ctx, ids, opt.MaxTokens, session, params, func(info decoder.SampleInfo) error {
+	consume := func(info decoder.SampleInfo) error {
 		id := info.ID
 		trace.Token()
 		if result.CompletionTokens == 0 {
@@ -249,7 +322,21 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}
 		return push(piece)
-	})
+	}
+	var cached int
+	if len(parts) > 0 {
+		var promptTokens, effective int
+		promptTokens, cached, effective, err = m.MediaDecode(ctx, parts, opt.MaxTokens, opt.FitContext, session, params, consume)
+		if err == nil {
+			result.PromptTokens = promptTokens
+			if effective > 0 {
+				opt.MaxTokens = effective
+			}
+		}
+	} else {
+		trace.Begin(len(ids))
+		cached, err = m.Decode(ctx, ids, opt.MaxTokens, session, params, consume)
+	}
 	// A backend without early-exit support passes ErrHalt through.
 	if err != nil && !errors.Is(err, contracts.ErrHalt) {
 		return contracts.Result{}, err
@@ -305,6 +392,43 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		result.Logprobs = visibleLogprobs(logprobs, len(result.Text))
 	}
 	return result, nil
+}
+
+// splitParts replaces each image marker in the rendered segments with an
+// image part, preserving the block order. Trusted template text keeps its
+// special-token flag; user text never becomes special.
+func splitParts(segments []tokenizer.Segment, images []media.Image) ([]Part, error) {
+	var parts []Part
+	next := 0
+	for _, s := range segments {
+		text := s.Text
+		for {
+			i := strings.Index(text, MediaMarker)
+			if i < 0 {
+				if text != "" {
+					parts = append(parts, Part{Text: text, Special: s.Special})
+				}
+				break
+			}
+			if i > 0 {
+				parts = append(parts, Part{Text: text[:i], Special: s.Special})
+			}
+			if next >= len(images) {
+				return nil, errors.New("template rendered more image markers than images")
+			}
+			img := images[next]
+			next++
+			parts = append(parts, Part{Image: &img})
+			text = text[i+len(MediaMarker):]
+		}
+	}
+	if next != len(images) {
+		return nil, fmt.Errorf("template did not preserve %d image marker(s)", len(images)-next)
+	}
+	if len(parts) == 0 {
+		return nil, errors.New("empty prompt")
+	}
+	return parts, nil
 }
 
 func Prepare(spec model.Spec, window int, encode func([]tokenizer.Segment, bool) ([]int, error)) *Model {

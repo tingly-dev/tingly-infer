@@ -91,7 +91,8 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | thinking 块（历史回放） | 缺失：只能丢弃 | 一致 | 转为 Turn.Reasoning，按模型模板的历史规则在当前工具循环内保留 |
 | thinking.signature | 缺失 | 不做 | 输入保留但不校验，输出为空字符串 |
 | redacted_thinking | 缺失 | 有损 | 接受后丢弃，本地模型无法解读 |
-| image、document 等块 | 缺失 | 缺失 | 报错，不静默丢弃 |
+| image 块 | 缺失 | 一致（需视觉投影） | Message.Blocks 中的 image，source 支持 Anthropic 的 base64 与 url；块顺序与文本保持一致。模型必须加载 mmproj，否则返回 ErrUnsupported；只允许 user 消息，每个请求至多 4 张、每张至多 8 MiB。OpenAI 入口只接受 data URI。图像请求不使用前缀池与会话 KV，见[图像输入](generation.md#图像输入) |
+| document 等块 | 缺失 | 缺失 | 报错，不静默丢弃 |
 | 相邻同角色消息 | 缺失：报错 | 一致 | 相邻的 Blocks 消息合并，与 Anthropic 相同 |
 | 末尾 assistant 预填充 | 缺失 | 缺失 | 报错 |
 | tools：name、description、input_schema | 一致 | 一致 | Tool{Type:"function"}，input_schema 填入 Function.Parameters |
@@ -108,6 +109,8 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | metadata.user_id | 不做 | 不做 | 不作为身份，身份只来自 TB 鉴权后填写的 ChatOptions.Identity。TB 可以把它当作 PrefixKey.SessionID 的提示 |
 | stream | 一致 | 一致 | 回调 |
 | service_tier、container、mcp_servers | 不做 | 不做 | 网关功能 |
+
+图像块与 cache_control、tools、thinking 不能同时使用：图像 prompt 只用模型自带模板渲染角色与内容，这些组合会返回 400 而不是被静默丢弃。图像 prompt 不进入前缀池，带图片的请求返回 400 而不是忽略断点。图片 token 计入 PromptTokens / input_tokens；由于不复用 KV，这些输入位置不会出现在 cache_read_input_tokens 中。
 
 ### 响应
 

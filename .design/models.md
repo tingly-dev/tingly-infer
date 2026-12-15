@@ -40,6 +40,18 @@ GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的�
 
 新增模型先运行 `task inspect MODEL=...`。现有规则匹配时无需新增摘要。新增行为应在 model 中补判定、模板策略和反例测试，再用真实权重验证生成、流式、工具和允许的缓存路径。仅需稳定短 ID 或严格准入时才扩充清单。
 
+## 视觉输入（mtmd）
+
+llama.cpp 的 mtmd 负责视觉投影，不需要逐架构的模型代码。文本模型与 mmproj 投影文件分开存放，由部署方在描述中声明：
+
+- 单模型：`-mmproj /path/mmproj.gguf`
+- 托管模型：YAML 的 `spec.models[].mmproj` 或 JSON 清单的 `mmproj`，相对路径按配置文件目录解析
+- Go：`CPUOptions.MMProj`
+
+只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是带视觉编码器的 GGUF（`general.type=clip-vision` 或 clip 视觉元数据）并计算完整 SHA-256；加载成功后 `ModelInfo.Vision=true`、`ProjectorSHA256` 有值，`Capabilities.Vision` 与 `/v1/models` 的 `capabilities.vision` 为真。`Inspect` 不读取投影文件，因此只检查文本权重时 Vision 为假。
+
+图像只允许出现在 user 消息；每个请求至多 4 张，每张解码后至多 8 MiB。图片按内容块顺序渲染，见[图像输入](generation.md#图像输入)。图片请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入；`-pinned-only` 的内置摘要清单目前只覆盖文本 GGUF，不覆盖 mmproj。
+
 ## 清单外回归
 
 使用 [SmolLM2 135M Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf)，SHA-256 为 `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`。设置 TINGLY_SMOL_Q4 和 YZMA_LIB 后执行：

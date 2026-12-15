@@ -33,6 +33,12 @@ type Info struct {
 	Tools           bool   `json:"tools"`
 	Thinking        bool   `json:"thinking"`
 	Sequences       bool   `json:"sequences"`
+	// Vision is set when the loaded instance has a matching mmproj. The
+	// descriptor records only the projector's digest and architecture, never
+	// its path.
+	Vision                bool   `json:"vision"`
+	ProjectorSHA256       string `json:"projector_sha256,omitempty"`
+	ProjectorArchitecture string `json:"projector_architecture,omitempty"`
 }
 
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer

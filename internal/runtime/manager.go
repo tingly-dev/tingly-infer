@@ -88,6 +88,20 @@ type ManagedStatus struct {
 	// LoadError is the last cold-start failure, cleared by a successful load.
 	LoadError string          `json:"load_error,omitempty"`
 	Replicas  []ManagedStatus `json:"replicas,omitempty"`
+	// Vision is true when the replica is configured with an mmproj, also
+	// before its first load. Runtime.Capabilities.Vision confirms a load.
+	Vision bool `json:"vision,omitempty"`
+}
+
+// ModelCapabilities advertises a managed model before and after it is loaded.
+func (s ManagedStatus) ModelCapabilities() server.ModelCap {
+	if s.Runtime != nil {
+		return s.Runtime.ModelCapabilities()
+	}
+	if len(s.Replicas) > 0 {
+		return s.Replicas[0].ModelCapabilities()
+	}
+	return server.ModelCap{Vision: s.Vision}
 }
 
 type flight struct {
@@ -475,6 +489,7 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			agg.Loads += s.Loads
 			agg.Failures += s.Failures
 			agg.Unloads += s.Unloads
+			agg.Vision = agg.Vision || s.Vision
 			agg.LoadMillis = max(agg.LoadMillis, s.LoadMillis)
 			if s.LastRelease.After(agg.LastRelease) {
 				agg.LastRelease = s.LastRelease
@@ -515,6 +530,7 @@ func (m *Manager) replicaStatus(e *managed) ManagedStatus {
 		v := e.ep.status()
 		s.Runtime = &v
 	}
+	s.Vision = e.options.MMProj != ""
 	return s
 }
 

@@ -12,10 +12,12 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
 // Policy is fixed for the lifetime of one loaded model. Zero values preserve
@@ -41,6 +43,9 @@ type Capabilities struct {
 	DynamicBatch bool `json:"dynamic_batch"`
 	CPUBatch     bool `json:"cpu_batch"`
 	LayerOffload bool `json:"layer_offload"`
+	// Vision means the loaded instance has an mmproj and accepts image
+	// blocks on user messages.
+	Vision bool `json:"vision,omitempty"`
 	// Image marks a diffusion model. Chat rejects it and GenerateImage
 	// rejects text models.
 	Image bool `json:"image,omitempty"`
@@ -77,6 +82,11 @@ type Status struct {
 	// Worker is set for isolated instances. Cache, session and batch fields
 	// then come from the worker and reset when it restarts.
 	Worker *WorkerStatus `json:"worker,omitempty"`
+}
+
+// ModelCapabilities advertises the features of this endpoint on /v1/models.
+func (s Status) ModelCapabilities() server.ModelCap {
+	return server.ModelCap{Vision: s.Capabilities.Vision}
 }
 
 // defaultOutput is the output cap of a request that omits its token limit.
@@ -135,6 +145,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 		if o.Library != "" {
 			return o, errors.New("library requires llama backend")
 		}
+		if o.MMProj != "" {
+			return o, errors.New("mmproj requires the llama backend")
+		}
 		if err := o.validateDevice(spec); err != nil {
 			return o, err
 		}
@@ -146,7 +159,7 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 // shape a context's KV layout.
 func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Backend, engine.Quant, engine.Device,
+	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d", engine.Chat.Spec.SHA256, engine.Chat.ProjectorSHA256, engine.Backend, engine.Quant, engine.Device,
 		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -165,6 +178,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 	caps := Capabilities{
 		Streaming: true, Tools: m.SupportsTools(),
 		Thinking:     m.SupportsThinking(),
+		Vision:       m.SupportsVision(),
 		SessionCache: o.Sessions > 0,
 		PrefixCache:  o.PrefixSlots > 0,
 		DynamicBatch: o.Batch && o.Backend == "llama",
@@ -201,8 +215,11 @@ func (e *endpoint) status() Status {
 		return e.image.status(e)
 	}
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
-		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
-		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy, Admission: e.admission.Stats()}
+		Context: e.window, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+	if e.admission != nil {
+		s.Parallel, s.Active, s.Queue, s.Waiting = e.admission.Parallel(), e.admission.Active(), e.admission.Queue(), e.admission.Waiting()
+		s.Admission = e.admission.Stats()
+	}
 	if e.remote != nil {
 		e.remote.fill(&s)
 		return s
@@ -213,7 +230,9 @@ func (e *endpoint) status() Status {
 	if e.prefixes != nil {
 		s.PrefixCache = e.prefixes.PrefixStats()
 	}
-	s.KVOffload = e.tier.Stats()
+	if e.tier != nil {
+		s.KVOffload = e.tier.Stats()
+	}
 	if e.sessions != nil {
 		limit, entries, ttl := e.sessions.Stats()
 		s.SessionLimit, s.Sessions, s.IdleTTL = limit, entries, ttl.String()
@@ -256,6 +275,16 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 		}
 		if !e.caps.Tools {
 			return fmt.Errorf("%w: tools", ErrUnsupported)
+		}
+	}
+	if media.HasImages(msgs) {
+		if !e.caps.Vision {
+			return fmt.Errorf("%w: image input requires a vision projector (mmproj)", ErrUnsupported)
+		}
+		// Bound placement, sources and sizes before admission. Remote URLs
+		// are still fetched later by the trusted native path.
+		if _, err := media.Check(msgs, media.DefaultPolicy()); err != nil {
+			return err
 		}
 	}
 	return nil

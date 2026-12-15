@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -101,6 +102,11 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 }
 
 func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	// Only llama.cpp can evaluate an mmproj; selecting it also keeps the
+	// caller from having to pass -backend llama for a vision model.
+	if opts.MMProj != "" {
+		opts.Backend = "llama"
+	}
 	if opts.Isolation != nil {
 		return loadIsolated(path, spec, opts)
 	}
@@ -204,6 +210,17 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	if err != nil {
 		return nil, err
 	}
+	if opts.MMProj != "" {
+		// Fingerprint the projector before the library opens it. The
+		// descriptor then declares vision and the exact projector digest.
+		info, err := model.ResolveProjector(opts.MMProj)
+		if err != nil {
+			return nil, fmt.Errorf("%w: projector: %v", ErrUnsupported, err)
+		}
+		spec.Vision = true
+		spec.ProjectorSHA256 = info.SHA256
+		spec.ProjectorArchitecture = info.Architecture
+	}
 	var plan metal.Plan
 	var release func()
 	if opts.GPULayers == metal.Auto {
@@ -214,6 +231,7 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	}
 	config := opts.config()
 	config.GPUWeightMiB = plan.GPUWeights
+	config.Projector = opts.MMProj
 	engine, err := llamacpp.Load(path, spec, config)
 	if err != nil {
 		if release != nil {
