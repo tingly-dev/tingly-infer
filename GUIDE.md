@@ -738,7 +738,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
 
 排空开始后，新的聊天、嵌入、生图与批次请求返回 503 和 `Retry-After: 1`；在途请求、SSE 流、请求内的冷加载和生图任务继续执行。`?grace` 缺省使用 `-drain-timeout`（YAML `spec.server.drainTimeout`，默认 30s）。响应中的 `status` 为 `drained` 或 `draining`，并给出剩余 `inflight`；`abort=1` 返回 `canceled_now`。排空不可逆，恢复接流量需要重启进程。排空期间 `/metrics` 额外提供 `tingly_infer_draining` 与 `tingly_infer_drain_*` 计数。
 
-收到 SIGTERM 或 SIGINT 时进程先做同样的排空，宽限期内完成则退出码为 0；超过宽限期会取消剩余请求、终止隔离子进程并以 1 退出。流式响应会完整结束或收到连接关闭，不会无限等待卡住的 native 调用。`-drain-timeout 0` 表示立即强制退出，适合作业型进程。
+收到 SIGTERM 或 SIGINT 时进程先做同样的排空，宽限期内完成则退出码为 0；超过宽限期会取消剩余请求、终止隔离子进程并以 1 退出。流式响应会完整结束或收到连接关闭，不会无限等待卡住的 native 调用。宽限期内再次发送信号会立即取消剩余工作，便于手动升级。`-drain-timeout 0s` 表示立即强制退出，适合作业型进程。
 
 ### 故障隔离
 

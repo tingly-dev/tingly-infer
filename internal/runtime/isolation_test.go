@@ -27,6 +27,9 @@ const fakeWorkerEnv = "TINGLY_INFER_TEST_FAKE_WORKER"
 // and embeddings, "only" is an encoder-only embedding checkpoint.
 const fakeEmbedEnv = "TINGLY_INFER_TEST_FAKE_EMBED"
 
+// fakeLoadEnv makes the fake worker block inside its load call.
+const fakeLoadEnv = "TINGLY_INFER_TEST_FAKE_LOAD"
+
 // TestMain lets the test binary act as an isolated worker.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeWorkerEnv) != "" {
@@ -41,6 +44,10 @@ func TestMain(m *testing.M) {
 // "hang" blocks without progress and ignores cancellation, "slow" streams
 // until cancelled, "tool" calls a tool, anything else answers "hello world".
 func fakeWorkerModel(req workerLoad) (*endpoint, error) {
+	if os.Getenv(fakeLoadEnv) == "hang" {
+		// The host must be able to kill a child stuck in native load.
+		select {}
+	}
 	o := req.Options
 	spec := fakeIsolatedSpec()
 	ep := &endpoint{
@@ -238,6 +245,38 @@ func newFakeIsolatedManager(t *testing.T, spec model.Spec, o CPUOptions) *Manage
 
 func say(prompt string) []contracts.Message {
 	return []contracts.Message{{Role: "user", Content: prompt}}
+}
+
+// A forced shutdown must kill a child that is still inside model load, before
+// the endpoint (and its worker handle) is published.
+func TestTerminateWorkersDuringLoad(t *testing.T) {
+	t.Setenv(fakeWorkerEnv, "1")
+	t.Setenv(fakeLoadEnv, "hang")
+	iso := &Isolation{HangTimeout: time.Minute, LoadTimeout: time.Minute}
+	o := CPUOptions{Backend: "llama", Library: "unused", Parallel: 1, Context: 512, Isolation: iso}
+	done := make(chan error, 1)
+	go func() {
+		_, err := loadIsolated("fake.gguf", fakeIsolatedSpec(), o)
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for iso.trackedWorkers() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("a loading child was not tracked")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := iso.terminateWorkers(); n != 1 {
+		t.Fatalf("killed %d workers", n)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a hung load returned success")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("killing the loading child did not unblock load")
+	}
 }
 
 func TestIsolatedChat(t *testing.T) {

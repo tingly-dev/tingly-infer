@@ -66,6 +66,15 @@ func newClient(conn *Conn, status func([]byte), broken func(error)) *Client {
 	return c
 }
 
+// Kill terminates the child connection, unblocking any call that is still in
+// progress. A forced shutdown uses it while Init is loading the model, before
+// the supervisor has published a Worker.
+func (c *Client) Kill() {
+	if c.broken != nil {
+		c.broken(fmt.Errorf("killed by host"))
+	}
+}
+
 func (c *Client) read() {
 	first := true
 	for {

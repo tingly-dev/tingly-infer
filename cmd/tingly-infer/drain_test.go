@@ -349,6 +349,46 @@ func TestServeDrainSignalForcesExit(t *testing.T) {
 	}
 }
 
+func TestDrainAbortCountsOnce(t *testing.T) {
+	d := newDrain(time.Second, nil)
+	id, ok := d.enter(func() {})
+	if !ok {
+		t.Fatal("not admitted")
+	}
+	if n := d.Abort(); n != 1 {
+		t.Fatalf("first abort canceled %d", n)
+	}
+	if n := d.Abort(); n != 0 {
+		t.Fatalf("repeated abort recounted %d requests", n)
+	}
+	if s := d.snapshot(); s.Canceled != 1 {
+		t.Fatalf("canceled = %d", s.Canceled)
+	}
+	d.leave(id)
+	if s := d.snapshot(); s.Inflight != 0 {
+		t.Fatalf("inflight = %d", s.Inflight)
+	}
+}
+
+func TestServeDrainZeroGraceForces(t *testing.T) {
+	exitCode := make(chan int, 1)
+	_, signals, result := serveTest(t, http.NotFoundHandler(), 0,
+		func() error { t.Error("zero grace must not take the graceful path"); return nil },
+		func() int { return 0 }, func(code int) { exitCode <- code })
+	signals <- syscall.SIGTERM
+	select {
+	case code := <-exitCode:
+		if code != 1 {
+			t.Fatalf("exit code = %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("zero grace did not force an exit")
+	}
+	if err := <-result; err == nil {
+		t.Fatal("zero grace returned nil")
+	}
+}
+
 func TestDrainRejectsNewWorkAfterBegin(t *testing.T) {
 	d := newDrain(time.Second, nil)
 	if !d.Begin() {

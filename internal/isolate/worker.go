@@ -383,7 +383,8 @@ func (w *Worker) Stats() Stats {
 }
 
 // Kill terminates the current child as if it had crashed. Tests, operators
-// and a shutdown whose grace expired use it to force recovery.
+// and a shutdown whose grace expired use it to force recovery. The
+// supervisor counts the exit as a crash as well; Kills records the intent.
 func (w *Worker) Kill() {
 	w.mu.Lock()
 	p := w.proc

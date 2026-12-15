@@ -233,9 +233,15 @@ func (d *Directory) Close() error {
 }
 
 // TerminateWorkers kills the isolated backend processes of the current
-// snapshot. It is used when a shutdown grace expires; it returns how many
-// were killed. In-process models are left to process exit.
+// snapshot and of any reload that is still loading. It is used when a
+// shutdown grace expires; it returns how many were killed. In-process models
+// are left to process exit.
 func (d *Directory) TerminateWorkers() int {
+	if d.opts.Isolation != nil {
+		if n := d.opts.Isolation.terminateWorkers(); n > 0 {
+			return n
+		}
+	}
 	d.mu.Lock()
 	var kills []func()
 	if d.current != nil {

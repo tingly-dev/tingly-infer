@@ -101,17 +101,19 @@ func TestConfig(t *testing.T) {
 }
 
 func TestDrainConfig(t *testing.T) {
-	fs := configFlags()
 	path := filepath.Join(t.TempDir(), "service.yaml")
-	body := strings.Replace(service, "server: {port: 18200, timeout: 2m}", "server: {port: 18200, timeout: 2m, drainTimeout: 5s}", 1)
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readConfig(path, fs); err != nil {
-		t.Fatal(err)
-	}
-	if got := fs.Lookup("drain-timeout").Value.String(); got != "5s" {
-		t.Fatalf("drain-timeout = %s", got)
+	for _, good := range []string{"5s", "0s"} {
+		body := strings.Replace(service, "server: {port: 18200, timeout: 2m}", "server: {port: 18200, timeout: 2m, drainTimeout: "+good+"}", 1)
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs := configFlags()
+		if _, err := readConfig(path, fs); err != nil {
+			t.Fatalf("drainTimeout %s: %v", good, err)
+		}
+		if got := fs.Lookup("drain-timeout").Value.String(); got != good {
+			t.Fatalf("drain-timeout = %s, want %s", got, good)
+		}
 	}
 	for _, bad := range []string{"-1s", "2h"} {
 		body := strings.Replace(service, "server: {port: 18200, timeout: 2m}", "server: {port: 18200, timeout: 2m, drainTimeout: "+bad+"}", 1)

@@ -968,7 +968,7 @@ func OpenImage(cfg ImageModel, opts CPUOptions) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{id: spec.ID, ep: ep}, nil
+	return &Runtime{id: spec.ID, ep: ep, iso: opts.Isolation}, nil
 }
 
 // GenerateImage routes to an image model replica. A text model returns

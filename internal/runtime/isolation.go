@@ -57,6 +57,73 @@ type WorkerStatus = isolate.Stats
 
 var reexec atomic.Bool
 
+// liveWorkers tracks a kill function for each child of an Isolation value. It
+// is populated before Init loads the model, so a forced shutdown can kill a
+// child stuck inside native code even though no endpoint is published yet.
+var liveWorkers sync.Map // *Isolation -> *workerSet
+
+type workerSet struct {
+	mu    sync.Mutex
+	kills map[uint64]func()
+}
+
+var nextWorker uint64
+
+// trackWorker registers kill under iso and returns the matching untrack.
+func trackWorker(iso *Isolation, kill func()) func() {
+	if iso == nil || kill == nil {
+		return func() {}
+	}
+	v, _ := liveWorkers.LoadOrStore(iso, &workerSet{kills: make(map[uint64]func())})
+	set := v.(*workerSet)
+	next := atomic.AddUint64(&nextWorker, 1)
+	set.mu.Lock()
+	set.kills[next] = kill
+	set.mu.Unlock()
+	return func() {
+		set.mu.Lock()
+		delete(set.kills, next)
+		empty := len(set.kills) == 0
+		set.mu.Unlock()
+		if empty {
+			liveWorkers.CompareAndDelete(iso, set)
+		}
+	}
+}
+
+// trackedWorkers reports how many children are registered for this config.
+func (i *Isolation) trackedWorkers() int {
+	v, ok := liveWorkers.Load(i)
+	if !ok {
+		return 0
+	}
+	set := v.(*workerSet)
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return len(set.kills)
+}
+
+// terminateWorkers kills every child currently tracked for this config and
+// reports how many it killed. Killing a child makes an in-flight load fail,
+// so the host can exit without waiting for native code.
+func (i *Isolation) terminateWorkers() int {
+	v, ok := liveWorkers.Load(i)
+	if !ok {
+		return 0
+	}
+	set := v.(*workerSet)
+	set.mu.Lock()
+	kills := make([]func(), 0, len(set.kills))
+	for _, kill := range set.kills {
+		kills = append(kills, kill)
+	}
+	set.mu.Unlock()
+	for _, kill := range kills {
+		kill()
+	}
+	return len(kills)
+}
+
 // MaybeRunWorker serves as an isolated worker and exits when this process
 // was started as one by an Isolation supervisor. Otherwise it returns and
 // marks the binary as able to re-execute itself for isolation. Call it first
@@ -371,6 +438,10 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	cfg := iso.config(cmd)
 	cfg.Status = r.setStatus
 	cfg.Init = func(ctx context.Context, c *isolate.Client) error {
+		// isolate.Start publishes the Worker only after Init returns; track
+		// the connection now so a forced shutdown can interrupt the load.
+		untrack := trackWorker(o.Isolation, c.Kill)
+		defer untrack()
 		f, err := c.Call(ctx, &isolate.Frame{Method: "load", Body: body}, false, nil)
 		if err != nil {
 			return err
@@ -393,6 +464,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		release()
 		return nil, err
 	}
+	untrack := trackWorker(o.Isolation, w.Kill)
 	r.worker = w
 	st := first
 	ep := &endpoint{spec: spec, caps: st.Capabilities, policy: o.Policy, backend: st.Backend, batch: o.Batch, window: st.Context, batchTokens: o.BatchTokens,
@@ -401,6 +473,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}
 	ep.close = func() error {
 		err := w.Close()
+		untrack()
 		release()
 		return err
 	}
@@ -499,6 +572,10 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	cfg := iso.config(cmd)
 	cfg.Status = r.setStatus
 	cfg.Init = func(ctx context.Context, c *isolate.Client) error {
+		// isolate.Start publishes the Worker only after Init returns; track
+		// the connection now so a forced shutdown can interrupt the load.
+		untrack := trackWorker(o.Isolation, c.Kill)
+		defer untrack()
 		f, err := c.Call(ctx, &isolate.Frame{Method: "load", Body: body}, false, nil)
 		if err != nil {
 			return err
@@ -529,6 +606,7 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 		release()
 		return nil, err
 	}
+	untrack := trackWorker(o.Isolation, w.Kill)
 	r.worker = w
 	b := &imageBackend{
 		spec: spec, device: device, estimated: estimated,
@@ -547,6 +625,7 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	}
 	ep.close = func() error {
 		err := w.Close()
+		untrack()
 		release()
 		return err
 	}
@@ -564,6 +643,8 @@ func probeGPUs(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) {
 	if err != nil {
 		return nil, err
 	}
+	untrack := trackWorker(iso, w.Kill)
+	defer untrack()
 	defer w.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), cmp.Or(iso.LoadTimeout, isolate.DefaultLoadTimeout))
 	defer cancel()

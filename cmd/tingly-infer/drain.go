@@ -43,12 +43,19 @@ type drainState struct {
 	canceled uint64
 	aborts   uint64
 	killed   uint64
-	cancels  map[uint64]context.CancelFunc
+	cancels  map[uint64]*requestSlot
 	done     chan struct{} // closed once draining and inflight is zero
 }
 
+// requestSlot is one admitted request. canceled makes repeated aborts count
+// each request at most once.
+type requestSlot struct {
+	cancel   context.CancelFunc
+	canceled bool
+}
+
 func newDrain(grace time.Duration, base func(io.Writer) error) *drainState {
-	return &drainState{grace: grace, base: base, cancels: make(map[uint64]context.CancelFunc), done: make(chan struct{})}
+	return &drainState{grace: grace, base: base, cancels: make(map[uint64]*requestSlot), done: make(chan struct{})}
 }
 
 // drainSnapshot is safe to copy and serialize.
@@ -118,7 +125,7 @@ func (d *drainState) enter(cancel context.CancelFunc) (uint64, bool) {
 	d.next++
 	d.admitted++
 	d.inflight++
-	d.cancels[d.next] = cancel
+	d.cancels[d.next] = &requestSlot{cancel: cancel}
 	return d.next, true
 }
 
@@ -143,8 +150,12 @@ func (d *drainState) Abort() int {
 	}
 	d.aborts++
 	waiters := make([]context.CancelFunc, 0, len(d.cancels))
-	for _, cancel := range d.cancels {
-		waiters = append(waiters, cancel)
+	for _, slot := range d.cancels {
+		if slot.canceled {
+			continue
+		}
+		slot.canceled = true
+		waiters = append(waiters, slot.cancel)
 	}
 	n := len(waiters)
 	d.canceled += uint64(n)
@@ -206,6 +217,9 @@ func (d *drainState) serveDrain(w http.ResponseWriter, r *http.Request) {
 	if grace > time.Hour {
 		grace = time.Hour
 	}
+	// The drain response is written after waiting, which can exceed the
+	// server's absolute WriteTimeout. Extend this response's deadline.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(grace + 10*time.Second))
 	if abort := q.Get("abort"); abort == "1" || strings.EqualFold(abort, "true") {
 		n := d.Abort()
 		if grace > 0 {
@@ -316,6 +330,7 @@ func (d *drainState) gate(next http.Handler) http.Handler {
 			return
 		}
 		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
 		id, ok := d.enter(cancel)
 		if !ok {
 			cancel()
@@ -358,37 +373,51 @@ func serveUntilSignal(server *http.Server, ln net.Listener, signals <-chan os.Si
 		return err
 	case sig := <-signals:
 		log.Printf("tingly-infer received %s, draining for up to %s", sig, grace)
+		// A second signal escalates: cancel the remaining work and close the
+		// connections so the drain cannot wait out a long grace.
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case again := <-signals:
+				log.Printf("tingly-infer received %s while draining, canceling remaining work", again)
+				d.Abort()
+				server.Close()
+			case <-done:
+			}
+		}()
 		return drainAndShutdown(server, d, grace, closeRuntime, terminate, exit)
 	}
 }
 
 // drainAndShutdown stops admission, waits for in-flight requests and streams,
-// then closes the runtime. If the grace expires it cancels the remaining
-// requests, force-terminates isolated workers and exits non-zero. It never
-// waits on a stuck native call past the grace.
+// then closes the runtime. If the grace expires (or is zero) it cancels the
+// remaining requests, force-terminates isolated workers and exits non-zero.
+// It never waits on a stuck native call past the grace.
 func drainAndShutdown(server *http.Server, d *drainState, grace time.Duration, closeRuntime func() error, terminate func() int, exit func(int)) error {
 	if closeRuntime == nil {
 		closeRuntime = func() error { return nil }
 	}
 	started := time.Now()
 	d.Begin()
-	ctx, cancel := context.WithTimeout(context.Background(), grace)
-	defer cancel()
-	shutErr := server.Shutdown(ctx)
-	if shutErr == nil {
-		// Shutdown waited for the HTTP handlers. Close the runtime (which
-		// drains shared loads and stops isolated children) before exiting.
-		closed := make(chan error, 1)
-		go func() { closed <- closeRuntime() }()
-		select {
-		case err := <-closed:
-			if err != nil {
-				log.Printf("tingly-infer drained with runtime close error: %v", err)
+	if grace > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), grace)
+		defer cancel()
+		if err := server.Shutdown(ctx); err == nil {
+			// Shutdown waited for the HTTP handlers. Close the runtime
+			// (which drains shared loads and stops isolated children)
+			// before exiting.
+			closed := make(chan error, 1)
+			go func() { closed <- closeRuntime() }()
+			select {
+			case err := <-closed:
+				if err != nil {
+					log.Printf("tingly-infer drained with runtime close error: %v", err)
+				}
+				log.Printf("tingly-infer drained in %s, exiting", time.Since(started).Round(time.Millisecond))
+				return nil
+			case <-ctx.Done():
 			}
-			log.Printf("tingly-infer drained in %s, exiting", time.Since(started).Round(time.Millisecond))
-			return nil
-		case <-ctx.Done():
-			shutErr = ctx.Err()
 		}
 	}
 	n := d.Abort()
