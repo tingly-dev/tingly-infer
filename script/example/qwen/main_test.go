@@ -21,8 +21,12 @@ func TestFetchFromFakeMirror(t *testing.T) {
 	hub := hubtest.New(qwenRepo, map[string]string{qwenFile: data})
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "xdg"))
 	t.Setenv("HF_ENDPOINT", srv.URL)
 	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HOME", "")
 	t.Setenv("HF_HUB_OFFLINE", "")
 
 	dest := filepath.Join(t.TempDir(), "qwen.gguf")

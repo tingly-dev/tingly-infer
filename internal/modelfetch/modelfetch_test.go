@@ -17,8 +17,13 @@ import (
 
 // setEnv points hfcache at a local mirror and cache, and clears inherited
 // settings that would otherwise redirect the cache or force offline mode.
+// HOME and XDG_CACHE_HOME are redirected too: hfcache searches the home cache
+// in addition to HF_HUB_CACHE.
 func setEnv(t *testing.T, endpoint, cache string) {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "xdg"))
 	t.Setenv("HF_ENDPOINT", endpoint)
 	t.Setenv("HF_HUB_CACHE", cache)
 	t.Setenv("HF_HOME", "")
@@ -141,17 +146,81 @@ func TestFetchRejectsTooLarge(t *testing.T) {
 	hub := hubtest.New("org/model", map[string]string{"model.gguf": data})
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
-	setEnv(t, srv.URL, t.TempDir())
+	cache := t.TempDir()
+	setEnv(t, srv.URL, cache)
 
+	// The tree advertises the size, so hfcache rejects it before fetching any
+	// bytes and nothing is written into the shared cache.
 	dest := filepath.Join(t.TempDir(), "model.gguf")
 	_, err := Fetch(context.Background(), Request{
 		Repo: "org/model", File: "model.gguf", Dest: dest, MaxBytes: int64(len(data) - 1),
 	})
-	if !errors.Is(err, ErrTooLarge) {
+	if !errors.Is(err, hfcache.ErrSizeMismatch) {
 		t.Fatalf("error = %v", err)
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Fatalf("oversized file was published: %v", err)
+	}
+	if entries, err := os.ReadDir(cache); err != nil || len(entries) != 0 {
+		t.Fatalf("cache was written before the size check: %v %v", entries, err)
+	}
+
+	// A cached file is accepted without a network round trip, so the limit is
+	// enforced when it is published.
+	first := filepath.Join(t.TempDir(), "first.gguf")
+	if _, err := Fetch(context.Background(), Request{Repo: "org/model", File: "model.gguf", Dest: first}); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(t.TempDir(), "second.gguf")
+	if _, err := Fetch(context.Background(), Request{
+		Repo: "org/model", File: "model.gguf", Dest: second, MaxBytes: int64(len(data) - 1),
+	}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("cached oversized error = %v", err)
+	}
+	if _, err := os.Stat(second); !os.IsNotExist(err) {
+		t.Fatalf("cached oversized file was published: %v", err)
+	}
+}
+
+func TestFetchRecoversFromStaleCache(t *testing.T) {
+	const data = "cached checkpoint"
+	hub := hubtest.New("org/model", map[string]string{"model.gguf": data})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	cache := t.TempDir()
+	setEnv(t, srv.URL, cache)
+
+	first := filepath.Join(t.TempDir(), "first.gguf")
+	if _, err := Fetch(context.Background(), Request{
+		Repo: "org/model", File: "model.gguf", Dest: first, SHA256: digest(data),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the content-addressed blob in place, keeping its size so hfcache
+	// still treats it as a cache hit.
+	blob := filepath.Join(cache, "models--org--model", "blobs", digest(data))
+	if err := os.WriteFile(blob, []byte(strings.Repeat("x", len(data))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := hub.Hits.Load()
+
+	// The pinned digest exposes the stale cache entry; the fetch drops it and
+	// downloads the file again from the mirror instead of failing forever.
+	second := filepath.Join(t.TempDir(), "second.gguf")
+	res, err := Fetch(context.Background(), Request{
+		Repo: "org/model", File: "model.gguf", Dest: second, SHA256: digest(data),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Source != hfcache.FromDownload {
+		t.Fatalf("source = %s, want a fresh download", res.Source)
+	}
+	if hub.Hits.Load() == before {
+		t.Fatal("mirror was not contacted after the stale cache entry was dropped")
+	}
+	if got := mustRead(t, second); got != data {
+		t.Fatalf("dest = %q", got)
 	}
 }
 

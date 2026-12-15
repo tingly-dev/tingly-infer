@@ -8,7 +8,7 @@
 
 ## 模型下载（hfcache）
 
-仓库内所有模型权重都经公共包 [`hfcache`](hfcache/doc.go) 解析与下载：示例任务、`serve:*`/`curl:*` 与手动下载共用同一实现，因此镜像、令牌、断点续传、离线模式和 `huggingface-cli` 缓存共享在各处一致。解析到文件后按固定 SHA-256 校验（示例清单内的摘要与 HY 的固定提交始终为准），再以硬链接发布到 `.local`；跨文件系统时复制。
+仓库内所有模型权重都经公共包 [`hfcache`](hfcache/doc.go) 解析与下载：示例任务、`serve:*`/`curl:*` 与手动下载共用同一实现，因此镜像、令牌、断点续传、离线模式和 `huggingface-cli` 缓存共享在各处一致。示例任务与 HY 用清单内的固定 SHA-256 校验，`task fetch` 可用 `SHA256` 固定；校验通过后以硬链接发布到 `.local`，跨文件系统时复制。
 
 ```sh
 task example:qwen:fetch                                   # 官方站
@@ -17,9 +17,10 @@ task fetch REPO=Qwen/Qwen3-0.6B-GGUF FILE=Qwen3-0.6B-Q8_0.gguf DEST=.local/qwen3
 ```
 
 - `HF_ENDPOINT`：Hugging Face 基址，默认 `https://huggingface.co`，可带路径前缀（如 `https://mirror.example/huggingface`）。元数据、文件树分页、`resolve/` 与 blob 重定向都走该地址；重定向回官方站的链接会改写回镜像，CDN 主机保持原样。
-- 缓存：`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`，布局与 `huggingface-cli` 相同（`models--org--name/{blobs,snapshots,refs}`），两个客户端可互相复用。命中缓存不联网。
+- 缓存：按顺序查找 `HF_HUB_CACHE`、`HF_HOME/hub`、`XDG_CACHE_HOME/huggingface/hub`、`~/.cache/huggingface/hub`，命中任一即复用，新下载写入第一个。布局与 `huggingface-cli` 相同（`models--org--name/{blobs,snapshots,refs}`），两个客户端可互相复用。命中缓存不联网。
 - 离线：`HF_HUB_OFFLINE=1` 或 `task fetch ... OFFLINE=1` 只读缓存；缺失时报出查找过的缓存根。
 - 令牌：`HF_TOKEN`、`HF_TOKEN_PATH` 或 `~/.huggingface/token`，只发送给配置的 endpoint 主机，不写日志。
+- `MAX_BYTES` 在下载前拒绝超限文件（按文件树或响应头声明的大小），不会先把大文件写进共享缓存。
 - 每次下载打印实际使用的 endpoint、缓存根以及命中或下载，例如：
   `Qwen/.../qwen2.5-0.5b-instruct-q8_0.gguf@main: cache hit via https://huggingface.co (cache /path/hub) -> .local/qwen.gguf [offline]`
 

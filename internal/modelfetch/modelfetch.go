@@ -115,25 +115,39 @@ func Fetch(ctx context.Context, req Request) (Result, error) {
 		revision = "main"
 	}
 
-	r, err := hfcache.New(hfcache.Options{Offline: req.Offline})
+	r, err := hfcache.New(hfcache.Options{Offline: req.Offline, MaxFileBytes: req.MaxBytes})
 	if err != nil {
 		return Result{}, err
 	}
 	// Download is cache-first, so an already cached file needs no network and
 	// works offline; otherwise it is fetched from the configured endpoint.
-	res, err := r.Download(ctx, req.Repo, req.Revision, []string{req.File})
+	res, file, real, err := resolve(ctx, r, req)
 	if err != nil {
 		return Result{}, err
 	}
-	file := filepath.Join(res.Dir, req.File)
-	// The snapshot entry is usually a symlink into blobs/. Resolve it first: a
-	// hard link made from the symlink itself would point back into the cache
-	// layout and break once the link is moved.
-	real, err := filepath.EvalSymlinks(file)
-	if err != nil {
-		return Result{}, err
+	err = publish(real, req.Dest, req.SHA256, req.MaxBytes)
+	if errors.Is(err, ErrDigestMismatch) && res.Source == hfcache.FromCache && !req.Offline && !offlineEnv() {
+		// The cache holds bytes that do not match the pinned manifest (a
+		// corrupted blob or a stale snapshot for a moving ref). Drop the
+		// snapshot entry and let hfcache fetch the file again. A blob named for
+		// the pinned digest but holding other bytes is corrupt, so remove it
+		// too; a blob named for a different digest is valid and stays.
+		if rmErr := os.Remove(file); rmErr == nil {
+			if req.SHA256 != "" && filepath.Base(real) == req.SHA256 {
+				os.Remove(real)
+			}
+			if res2, _, real2, err2 := resolve(ctx, r, req); err2 == nil {
+				if err3 := publish(real2, req.Dest, req.SHA256, req.MaxBytes); err3 == nil {
+					res, err = res2, nil
+				} else {
+					err = err3
+				}
+			} else {
+				err = err2
+			}
+		}
 	}
-	if err := publish(real, req.Dest, req.SHA256, req.MaxBytes); err != nil {
+	if err != nil {
 		return Result{}, err
 	}
 	return Result{
@@ -142,6 +156,21 @@ func Fetch(ctx context.Context, req Request) (Result, error) {
 		Source: res.Source, Bytes: res.Bytes, Verified: res.Verified,
 		SizeOnly: res.SizeOnly, Offline: req.Offline || offlineEnv(),
 	}, nil
+}
+
+// resolve returns the hfcache result and the snapshot entry (and its real
+// target, so a hard link does not point back into the cache layout).
+func resolve(ctx context.Context, r *hfcache.Resolver, req Request) (hfcache.Result, string, string, error) {
+	res, err := r.Download(ctx, req.Repo, req.Revision, []string{req.File})
+	if err != nil {
+		return hfcache.Result{}, "", "", err
+	}
+	file := filepath.Join(res.Dir, req.File)
+	real, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return hfcache.Result{}, "", "", err
+	}
+	return res, file, real, nil
 }
 
 // publish links or copies src to dest after checking the size limit and, when

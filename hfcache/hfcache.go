@@ -100,6 +100,11 @@ type Options struct {
 	TokenPath string
 	// Offline forbids downloads. HF_HUB_OFFLINE=1 also sets it.
 	Offline bool
+	// MaxFileBytes rejects any file larger than this before its bytes are
+	// written, including when a mirror advertises the size only in response
+	// headers. Zero means no per-file limit; the package-wide MaxFileBytes bound
+	// still applies. A cached file is not re-checked.
+	MaxFileBytes int64
 	// Progress is called for each file after it is written. It may be nil.
 	Progress func(Progress)
 	// Logger receives debug lines (mirror rewrites, retries). It may be nil.
@@ -167,7 +172,8 @@ func (r *Resolver) DownloadFile(ctx context.Context, repo, revision, file string
 }
 
 // DefaultCacheDirs returns the hub cache roots in search order: HF_HUB_CACHE,
-// HF_HOME/hub, then ~/.cache/huggingface/hub.
+// HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, then ~/.cache/huggingface/hub.
+// The first root is also where a new download is written.
 func DefaultCacheDirs() []string {
 	var out []string
 	if v := os.Getenv("HF_HUB_CACHE"); v != "" {
@@ -175,6 +181,9 @@ func DefaultCacheDirs() []string {
 	}
 	if v := os.Getenv("HF_HOME"); v != "" {
 		out = append(out, filepath.Join(v, "hub"))
+	}
+	if v := os.Getenv("XDG_CACHE_HOME"); v != "" {
+		out = append(out, filepath.Join(v, "huggingface", "hub"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		out = append(out, filepath.Join(home, ".cache", "huggingface", "hub"))
@@ -426,6 +435,7 @@ type client struct {
 	token    string
 	proxy    string // redacted or "none"
 	proxySet bool
+	maxFile  int64
 	progress func(Progress)
 	logger   Logger
 }
@@ -646,6 +656,7 @@ func newClient(opt Options) (*client, error) {
 	c := &client{
 		endpoint: strings.TrimSuffix(ep.String(), "/"), ep: ep, user: user,
 		token: resolveToken(opt), progress: opt.Progress, logger: opt.Logger,
+		maxFile: opt.MaxFileBytes,
 	}
 	c.proxy, c.proxySet = proxyFromEnv()
 	// No overall timeout: shards can be many gigabytes. Response header and
@@ -746,6 +757,13 @@ func download(ctx context.Context, repo, revision, root string, opt Options, fil
 	files, err := selectFiles(all, filter)
 	if err != nil {
 		return Result{}, err
+	}
+	if opt.MaxFileBytes > 0 {
+		for _, f := range files {
+			if f.Size > opt.MaxFileBytes {
+				return Result{}, fmt.Errorf("%w: %s is %d bytes, limit %d", ErrSizeMismatch, f.Path, f.Size, opt.MaxFileBytes)
+			}
+		}
 	}
 	if requireModel && !modelComplete(all) {
 		return Result{}, fmt.Errorf("%w: %s tree has no config.json or model*.safetensors weights", ErrNotFound, repo)
@@ -1134,7 +1152,8 @@ type snapshotLink struct {
 // download resumes a partial .incomplete blob with a Range request and verifies
 // the LFS SHA-256 when Hugging Face published one.
 func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blobsDir, lockDir string) (blob string, downloaded int64, shaOK bool, err error) {
-	lockPath := filepath.Join(lockDir, sha+"--"+strings.ReplaceAll(f.Path, "/", "--")+".lock")
+	lockName := componentName(sha + "--" + strings.ReplaceAll(f.Path, "/", "--"))
+	lockPath := filepath.Join(lockDir, lockName+".lock")
 	lock, err := acquireLock(ctx, lockPath, c)
 	if err != nil {
 		return "", 0, false, err
@@ -1198,6 +1217,11 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 			} else if f.Size == 0 {
 				f.Size = -1
 			}
+		}
+		if c.maxFile > 0 && f.Size > c.maxFile {
+			resp.Body.Close()
+			os.Remove(incomplete)
+			return "", 0, false, fmt.Errorf("%w: GET %s: %d bytes exceeds limit %d", ErrSizeMismatch, u, f.Size, c.maxFile)
 		}
 		if f.SHA == "" && validBlobName(etag) && f.Size > 0 && fileSize(filepath.Join(blobsDir, etag)) == f.Size {
 			// Another resolver installed this non-LFS file while we waited.
@@ -1277,6 +1301,11 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 	if restart {
 		have = 0
 	}
+	if c.maxFile > 0 && have > c.maxFile {
+		resp.Body.Close()
+		os.Remove(incomplete)
+		return "", false, 0, false, fmt.Errorf("%w: GET %s: partial file already exceeds limit %d", ErrSizeMismatch, u, c.maxFile)
+	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if have == 0 {
 		flags |= os.O_TRUNC
@@ -1306,7 +1335,13 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 		}
 	}
 	wt := &writeTracker{w: out}
-	n, copyErr := io.Copy(io.MultiWriter(wt, h), resp.Body)
+	var body io.Reader = resp.Body
+	if c.maxFile > 0 {
+		// Bound the write even when the server did not advertise a size, so a
+		// mirror cannot fill the disk past MaxFileBytes.
+		body = io.LimitReader(resp.Body, c.maxFile-have+1)
+	}
+	n, copyErr := io.Copy(io.MultiWriter(wt, h), body)
 	resp.Body.Close()
 	closeErr := out.Close()
 	if copyErr != nil {
@@ -1319,6 +1354,10 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 		return "", false, n, false, fmt.Errorf("hfcache: %s: write: %w", incomplete, closeErr)
 	}
 	total := have + n
+	if c.maxFile > 0 && total > c.maxFile {
+		os.Remove(incomplete)
+		return "", false, n, false, fmt.Errorf("%w: GET %s: more than %d bytes", ErrSizeMismatch, u, c.maxFile)
+	}
 	if f.Size >= 0 && total != f.Size {
 		if total > f.Size {
 			os.Remove(incomplete)
@@ -1351,7 +1390,18 @@ func incompleteName(f apiFile, blob, sha string) string {
 	if blob != "" {
 		return blob + ".incomplete"
 	}
-	return strings.ReplaceAll(f.Path, "/", "--") + "." + sha + ".incomplete"
+	return componentName(strings.ReplaceAll(f.Path, "/", "--")+"."+sha) + ".incomplete"
+}
+
+// componentName keeps a cache-side file name within the filesystem's per-name
+// limit. A long nested path flattened into one component is hashed; short names
+// stay readable and stable.
+func componentName(name string) string {
+	if len(name) <= 200 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
 }
 
 // finalizeBlob verifies and names an already-complete .incomplete file (a

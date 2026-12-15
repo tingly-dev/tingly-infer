@@ -176,6 +176,7 @@ func TestResolveRootsOrder(t *testing.T) {
 	writeModelDir(t, filepath.Join(a, "models--org--name", "snapshots", testSHA))
 	writeModelDir(t, filepath.Join(b, "models--org--name", "snapshots", testSHA))
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HF_HUB_CACHE", a)
 	t.Setenv("HF_HOME", hfHome)
 	got, err := Resolve(context.Background(), "org/name", Options{Offline: true})
@@ -406,8 +407,9 @@ func TestDefaultCacheDirsEnv(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("HF_HUB_CACHE", "/cache/hub")
 	t.Setenv("HF_HOME", "/home/hf")
+	t.Setenv("XDG_CACHE_HOME", "/cache/xdg")
 	got := DefaultCacheDirs()
-	want := []string{"/cache/hub", "/home/hf/hub", filepath.Join(home, ".cache", "huggingface", "hub")}
+	want := []string{"/cache/hub", "/home/hf/hub", "/cache/xdg/huggingface/hub", filepath.Join(home, ".cache", "huggingface", "hub")}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("DefaultCacheDirs() = %v, want %v", got, want)
 	}
@@ -1172,5 +1174,64 @@ func TestDownloadFileNested(t *testing.T) {
 		if _, err := r.DownloadFile(context.Background(), "org/name", "main", bad); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+// TestDownloadMaxFileBytes rejects an oversized file before writing any bytes:
+// from the tree-published size and, when the tree omits it, from the response
+// headers.
+func TestDownloadMaxFileBytes(t *testing.T) {
+	h := newFakeHub(t, map[string]string{"config.json": "{}", "model.bin": "0123456789"})
+	srv := startHub(t, h)
+	root := t.TempDir()
+	r, err := New(Options{CacheDir: root, Endpoint: srv.URL, MaxFileBytes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Download(context.Background(), "org/name", "main", []string{"model.bin"}); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("tree size error = %v", err)
+	}
+	if len(h.resolvePaths) != 0 {
+		t.Fatalf("fetched bytes for an oversized file: %q", h.resolvePaths)
+	}
+
+	// Omit the tree size: the limit must still stop the write after the
+	// response advertises the real length.
+	h2 := newFakeHub(t, map[string]string{"config.json": "{}", "model.bin": "0123456789"})
+	h2.sizes["model.bin"] = 0
+	srv2 := startHub(t, h2)
+	root2 := t.TempDir()
+	r2, err := New(Options{CacheDir: root2, Endpoint: srv2.URL, MaxFileBytes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r2.Download(context.Background(), "org/name", "main", []string{"model.bin"}); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("header size error = %v", err)
+	}
+	blobs := filepath.Join(root2, "models--org--name", "blobs")
+	if names, err := os.ReadDir(blobs); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	} else if len(names) != 0 {
+		t.Fatalf("oversized blob was written: %v", names)
+	}
+}
+
+// TestDownloadFileLongNestedPath checks that a long nested path does not
+// overflow the cache-side lock or incomplete file name.
+func TestDownloadFileLongNestedPath(t *testing.T) {
+	long := strings.Repeat("d/", 120) + "f.bin"
+	h := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w", long: "long"})
+	srv := startHub(t, h)
+	root := t.TempDir()
+	r, err := New(Options{CacheDir: root, Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.DownloadFile(context.Background(), "org/name", "main", long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(got); err != nil || string(b) != "long" {
+		t.Fatalf("nested file = %q, %v", b, err)
 	}
 }
