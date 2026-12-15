@@ -28,7 +28,11 @@ func TestDryRun(t *testing.T) {
 		{"curl", "qwen", "-dry-run", []string{"--noproxy '*'", "/v1/models", "中国的首都是哪里？", `"stream":true`, "Bearer $TINGLY_INFER_API_KEY"}},
 		{"curl", "hy", "-dry-run", []string{"翻译为中文", "翻译为英文", `"stream":false`, "Dry run: no request was sent"}},
 	} {
-		cmd := exec.Command("bash", "try.sh", tc.mode, tc.kind, tc.flag, "--", "-parallel", "2")
+		args := []string{"try.sh", tc.mode, tc.kind, tc.flag}
+		if tc.mode == "serve" {
+			args = append(args, "--", "-parallel", "2")
+		}
+		cmd := exec.Command("bash", args...)
 		cmd.Env = append(os.Environ(), "TRY_MODEL=/nowhere/m.gguf", "TRY_PORT=18555", "TRY_TARGET=linux:cpu",
 			"TRY_BIN=/nowhere/bin", "TRY_LIB=", "DRY_RUN=", "TINGLY_INFER_API_KEY="+secret)
 		out, err := cmd.CombinedOutput()
@@ -45,5 +49,8 @@ func TestDryRun(t *testing.T) {
 				t.Errorf("%s: missing %q in:\n%s", name, w, text)
 			}
 		}
+	}
+	if out, err := exec.Command("bash", "try.sh", "curl", "hy", "--", "-parallel", "2").CombinedOutput(); err == nil || !strings.Contains(string(out), "takes no worker flags") {
+		t.Fatalf("curl mode accepted worker flags: %v\n%s", err, out)
 	}
 }

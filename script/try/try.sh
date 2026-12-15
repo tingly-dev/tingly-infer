@@ -113,14 +113,24 @@ if [ "$mode" = serve ]; then
 	step "Build worker for TARGET=$target"
 	run task build TARGET="$target"
 
-	step "Serve on $base/v1 until Ctrl-C; test it from another terminal with: task curl:$kind${TRY_PORT:+ PORT=$port}"
+	step "Serve on $base/v1 until Ctrl-C; test it from another terminal with: task curl:$kind PORT=$port"
 	show "$bin" -model "$model" -lib "$lib" -port "$port" "${extra[@]}"
 	[ -z "$dry" ] || exit 0
+	# Re-check: the port may have been taken during fetch or build.
+	if curl -s -o /dev/null --max-time 2 "$base/healthz"; then
+		echo "port $port became busy during fetch/build; pick another PORT" >&2
+		exit 1
+	fi
 	exec "$bin" -model "$model" -lib "$lib" -port "$port" "${extra[@]}"
 fi
 
 # ================================================================ curl
+if [ "${#extra[@]}" -gt 0 ]; then
+	echo "curl mode takes no worker flags (got: ${extra[*]}); pass them to task serve:$kind -- ..." >&2
+	exit 2
+fi
 need jq
+waiting=
 auth=()
 if [ -n "${TINGLY_INFER_API_KEY:-}" ]; then
 	auth=(-H "Authorization: Bearer $TINGLY_INFER_API_KEY")
@@ -167,9 +177,10 @@ curl_show -fsS "${auth[@]}" "$base/v1/models"
 if [ -n "$dry" ]; then
 	id='<id from /v1/models>'
 else
-	ids=$(curl -fsS "${auth[@]}" "$base/v1/models" | jq -r '.data[].id')
+	ids=$(curl -fsS "${auth[@]}" "$base/v1/models" | jq -r '.data[]?.id // empty') || ids=
 	# Prefer the model of this kind when the worker serves several.
-	id=$(grep -i -m1 "$kind" <<<"$ids" || true)
+	if [ "$kind" = hy ]; then pattern='(^|[^a-z0-9])hy-mt'; else pattern='(^|[^a-z0-9])qwen'; fi
+	id=$(grep -iE -m1 "$pattern" <<<"$ids" || true)
 	if [ -z "$id" ]; then
 		id=$(head -n1 <<<"$ids")
 		[ -z "$id" ] || echo "  warning: no '$kind' model listed; testing $id" >&2
