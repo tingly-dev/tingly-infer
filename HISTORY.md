@@ -369,3 +369,15 @@ Linux x86_64，Xeon E5-2698 v4，16 线程，CGO_ENABLED=0。sd.cpp `master-1247
 - 首次运行报 “No devices found”：发行版的 CPU 后端是动态加载的，需要调用 `ggml_backend_load_all_from_path`，并且必须通过 sd 库句柄解析该符号，见[绑定细节](.design/image.md#绑定细节)。
 
 复查：`TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<gguf> go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp`。
+
+## 2026-12-15 · MLX 导出图验证（路径 A）
+
+Linux x86_64，80 核，CGO_ENABLED=0。一次性 venv（Python 3.14）装 mlx 0.32.5、mlx-cpu 0.32.5、mlx-lm 0.32.2，仅用于导出。mlx-c 主干 `3a68346`（固定 MLX v0.32.5），链接 venv 轮子里的 `libmlx.so` 构建为 `libmlxc.so`。模型 mlx-community/SmolLM2-135M-Instruct-8bit（`model.safetensors` SHA-256 前缀 `ec569c771e564246`），提示为对话模板渲染后的 37 个 token，贪心生成 16 个 token。
+
+- 导出整个前向一步（token、数组 offset、30 层 K/V 为输入，logits 与新 K/V 为输出）。Go 经 purego 调用 mlx-c 导入并执行，在 Go 中采样。两种 KV 形式的 16 个位置 logits 与 Python mlx-lm 参考的最大差都为 0，贪心 token 相同：拼接增长（权重内嵌，17 次追踪，148.7 MB）和固定缓冲区（CAP 256，块长 1/64，权重以 safetensors 另行加载，图 0.79 MB）。
+- goinfer 分词器读 `tokenizer.json`，渲染提示的 37 个 token 与 transformers 相同。
+- shapeless 导出失败：reshape 写死长度、Slice、数组 offset 的 rope 与因果 SDPA 无法推断形状。
+- 速度不具参考性：轮子链接参考 BLAS，mlx-lm 原生与导出图解码都约 1.1 s/步；导出图调用开销约 0.04 ms。
+- MLX 的 stream 按线程保存，Go 必须 `runtime.LockOSThread`，否则 eval 报 “There is no Stream(cpu, 0) in current thread”。
+
+复查：`script/mlxfn/run.sh <venv> <模型目录> <输出目录> <libmlxc.so>`，见 [script/mlxfn](script/mlxfn/README.md)。

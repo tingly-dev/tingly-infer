@@ -45,7 +45,7 @@ flowchart TB
 | 资源管理 | [显存与批处理](resources.md)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
 | 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md)、[压力与混沌测试](benchmarks.md#跨特性压力与混沌测试)、[输入解析模糊测试](fuzzing.md) | [基准比较](benchmarks.md#基准比较)、[模板沙箱取舍](fuzzing.md#取舍与剩余风险) |
-| 外部引擎 | [MLX 接入的重新评估](mlx.md) | [方案比较与推荐](mlx.md#结论)、[不采用 MLX 后端](execution.md#不采用-mlx-后端) |
+| 外部引擎 | [MLX 接入的重新评估](mlx.md) | [方案比较与推荐](mlx.md#结论)、[不依赖 Python 复用 MLX 模型图](mlx.md#不依赖-python-复用-mlx-模型图2026-12-15-验证)、[不采用 MLX 后端](execution.md#不采用-mlx-后端) |
 | 图像生成 | [stable-diffusion.cpp 绑定](image.md)、[接入管理层](image.md#接入管理层第二阶段设计) | [经 purego 加载 sd.cpp](image.md#决策经-purego-动态加载-stable-diffusioncpp)、[进程内共存](image.md#进程内共存) |
 | 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 
