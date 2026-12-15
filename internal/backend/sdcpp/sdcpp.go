@@ -405,10 +405,11 @@ func (l *Library) applyImage(opt uintptr, key string, data []byte, mask bool) er
 	return nil
 }
 
-// Generate runs txt2img. Cancelling ctx calls sd_cancel_generation and the
-// call returns an error matching both ErrCancelled and ctx.Err(). onStep, if
-// not nil, receives progress events synchronously on the native thread and
-// must return quickly.
+// Generate runs one image generation call: text-to-image, or img2img and
+// inpainting when Request.InitImage/Mask are set. Cancelling ctx calls
+// sd_cancel_generation and the call returns an error matching both
+// ErrCancelled and ctx.Err(). onStep, if not nil, receives progress events
+// synchronously on the native thread and must return quickly.
 func (c *Context) Generate(ctx context.Context, r Request, onStep func(Progress)) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err

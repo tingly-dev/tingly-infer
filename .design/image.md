@@ -434,11 +434,12 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=isolated.png \
 ### 绑定与原生 API
 
 - `sdcpp.Request` 增加 `InitImage []byte`、`Mask []byte`、`Strength float64`。`Context.Generate` 用 Go 标准库解码 PNG/JPEG：init image 转 3 通道 RGB，mask 转 1 通道灰度；再经 `sd_tensor_create` 与 `sd_opt_set_tensor` 设置。setter 成功后 option 持有张量，临时句柄立即 `sd_tensor_free`。
-- init image 含 alpha 时按白底合成；mask 含透明像素时按 OpenAI 约定取反 alpha（透明=重绘），否则取亮度（白色=重绘）。
+- init image 含 alpha 时按白底合成；mask 逐像素判断：alpha 小于 255 时取反 alpha（透明=重绘，OpenAI 约定），否则取亮度（白色=重绘）。逐像素规则避免一个抗锯齿像素翻转整张亮度 mask。
 - `ImageRequest` 增加同名三个字段。`Count > 1` 与 init image 同时出现时返回 `ErrPolicy`（HTTP 400）；`Mask` 或 `Strength` 没有 init image 同样拒绝。
-- 尺寸：省略的 `Width`/`Height` 取自 init image，按最近的 16 倍数取整（最小 16）；显式尺寸仍按 16 对齐与模型上限校验。这样默认 512×512 不会把任意长宽比拉伸。
+- 尺寸：两个都省略时按 init image 长宽比缩放到模型 `MaxWidth`/`MaxHeight` 内并向下对齐到 16 像素；只省略一边时，另一边按图像比例推出、限制在模型上限并 16 对齐。显式尺寸仍按 16 对齐与模型上限校验。这样默认 512×512 不会把任意长宽比拉伸，超过上限的照片自动缩小而不会以一个调用方从未提供的尺寸报错。
 - `Strength` 为零时显式取 0.75，并写入追踪与隔离帧；非零必须在 (0,1]。
 - 单个 init image 和单个 mask 各上限 16 MiB（`server.MaxImageInputBytes`），超限是 `ErrPolicy`，HTTP 为 413；multipart 请求体上限为两者之和加 1 MiB。
+- 编码字节数不能约束解码后的内存，因此绑定在解码前先读头部：单边最多 8192 像素、总像素最多 16,777,216（约 4096×4096）。超限按 `ErrInvalidImage` 拒绝，避免几 KB 的伪造 PNG 头部让进程分配数 GB。
 - 解码失败、非 PNG/JPEG、mask 缺 init image 都包装 `sdcpp.ErrInvalidImage`，运行层映射为 `ErrPolicy` 并返回 400；只有真正的加载或生成失败才是 500。
 - 隔离子进程：`isolate.ImageRequest` 携带 `InitImage`、`Mask`、`Strength` 的原始编码字节，子进程解码后交给同一绑定。宿主在过帧前完成 16 MiB 校验，避免大帧进入管道。
 
@@ -468,14 +469,14 @@ TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_EDIT_DIR=library/outputs/add-
 
 | 步骤 | 结果 |
 |---|---|
-| `01-txt2img` 基线 | 首次请求 14.8 秒（含加载），原生生成 7.50 秒 |
-| `02-img2img`，strength 0.5、提示词改为红狐 | 8.48 秒；输出与基线不同，构图沿用原图 |
-| `03-inpaint`，中心 64×64 白色 mask、strength 0.75、提示词红球 | 9.29 秒；中心区域被重绘，桌面与背景保留 |
+| `01-txt2img` 基线 | 首次请求 14.5 秒（含加载），原生生成 7.13 秒 |
+| `02-img2img`，strength 0.5、提示词改为红狐 | 8.75 秒；输出与基线不同，构图沿用原图 |
+| `03-inpaint`，中心 64×64 白色 mask、strength 0.75、提示词红球 | 8.38 秒；中心区域被重绘，桌面与背景保留 |
 
 三张 PNG 保存在 `library/outputs/add-image-to-image-editing/`。测试同时验证 PNG 尺寸、非纯色输出和 img2img 结果与基线不同。
 
-- 假库测试覆盖编码后的 init/mask 映射为 `[3,W,H]`/`[1,W,H]` 张量、strength、句柄释放、缺 init 与坏图错误。
-- 运行层测试覆盖尺寸派生、count>1、mask/strength 无 init、16 MiB 上限、坏图映射到 `ErrPolicy`，以及参数到达引擎。
+- 假库测试覆盖编码后的 init/mask 映射为 `[3,W,H]`/`[1,W,H]` 张量、strength、句柄释放、缺 init 与坏图错误，以及解码前的尺寸/像素上限。
+- 运行层测试覆盖尺寸派生（含超限缩放与单边比例）、count>1、mask/strength 无 init、16 MiB 上限、坏图映射到 `ErrPolicy`，以及参数到达引擎。
 - 隔离测试由假子进程确认 init/mask/strength 跨越 worker 帧；追踪测试确认 `init_image`/`inpaint`/`strength` 进入 `Sample` 且 ring 不含图像字节。
 - HTTP 测试覆盖 multipart 成功、`n`/strength/response_format/未知字段/缺 image/重复字段/非 multipart 拒绝与 16 MiB 上限。
 - `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。

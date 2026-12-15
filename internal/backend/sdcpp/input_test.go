@@ -66,17 +66,31 @@ func TestDecodeMaskLuminanceAndAlpha(t *testing.T) {
 		t.Fatalf("luminance mask %+v", im)
 	}
 
-	// A mask with transparency follows the OpenAI convention: transparent
-	// regenerates, opaque keeps.
-	m = image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	// Transparent pixels follow the OpenAI convention (transparent
+	// regenerates) while opaque pixels keep using luminance. The decision is
+	// per pixel, so one stray alpha value cannot flip the whole mask.
+	m = image.NewNRGBA(image.Rect(0, 0, 3, 1))
 	m.SetNRGBA(0, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
 	m.SetNRGBA(1, 0, color.NRGBA{R: 10, G: 20, B: 30, A: 0})
+	m.SetNRGBA(2, 0, color.NRGBA{R: 255, G: 255, B: 255, A: 254})
 	im, err = DecodeMask(pngBytes(t, m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if im.Pix[0] != 0 || im.Pix[1] != 255 {
+	if im.Pix[0] != 18 || im.Pix[1] != 255 || im.Pix[2] != 1 {
 		t.Fatalf("alpha mask %v", im.Pix)
+	}
+}
+
+func TestImageInputSizeCaps(t *testing.T) {
+	if err := checkInputSize(maxImageDimension, 16); err != nil {
+		t.Fatalf("boundary rejected: %v", err)
+	}
+	if err := checkInputSize(maxImageDimension+1, 1); err == nil {
+		t.Fatal("oversized axis accepted")
+	}
+	if err := checkInputSize(4096, 4097); err == nil {
+		t.Fatal("oversized pixel count accepted")
 	}
 }
 

@@ -620,6 +620,22 @@ func TestImageEditPolicy(t *testing.T) {
 	if second.Strength != defaultImageStrength {
 		t.Fatalf("default strength %v", second.Strength)
 	}
+
+	// An omitted size is scaled into the model box instead of failing, and a
+	// single supplied dimension derives the other from the image aspect.
+	large := testPNG(t, 1200, 800, nil)
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "large", InitImage: large}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reqs[2]; got.Width != 512 || got.Height != 336 {
+		t.Fatalf("scaled size %dx%d", got.Width, got.Height)
+	}
+	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "width", InitImage: initPNG, Width: 256}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reqs[3]; got.Width != 256 || got.Height != 160 {
+		t.Fatalf("aspect size %dx%d", got.Width, got.Height)
+	}
 }
 
 func contractsOptions() contracts.ChatOptions { return contracts.ChatOptions{} }

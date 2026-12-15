@@ -56,12 +56,20 @@ func TestRealImageManagerEdit(t *testing.T) {
 			t.Fatalf("%s: %d images", name, len(res.Images))
 		}
 		im, err := png.Decode(bytes.NewReader(res.Images[0].PNG))
-		if err != nil || im.Bounds().Dx() != 256 || im.Bounds().Dy() != 256 {
-			t.Fatalf("%s: PNG %v %v", name, im.Bounds(), err)
+		if err != nil {
+			t.Fatalf("%s: decode PNG: %v", name, err)
+		}
+		if im.Bounds().Dx() != 256 || im.Bounds().Dy() != 256 {
+			t.Fatalf("%s: PNG size %v", name, im.Bounds())
 		}
 		var lo, hi uint8 = 255, 0
-		for _, b := range res.Images[0].PNG {
-			lo, hi = min(lo, b), max(hi, b)
+		b := im.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r, _, _, _ := im.At(x, y).RGBA()
+				v := uint8(r >> 8)
+				lo, hi = min(lo, v), max(hi, v)
+			}
 		}
 		if hi-lo < 8 {
 			t.Fatalf("%s: flat output", name)

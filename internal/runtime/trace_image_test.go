@@ -187,7 +187,11 @@ func TestTraceImageLoadFailure(t *testing.T) {
 		})
 		ctx, samples := captureImageSamples(t)
 		ctx = observe.WithRequestID(ctx, "img-load-1")
-		if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "cat"}); err == nil {
+		// A cold-load rejection happens before runImage normalises the
+		// request, so beginImageTrace must still record the effective
+		// strength default for an edit.
+		initPNG := testPNG(t, 64, 64, nil)
+		if _, err := m.GenerateImage(ctx, "img", ImageRequest{Prompt: "cat", InitImage: initPNG}); err == nil {
 			t.Fatal("load failure accepted")
 		}
 		got := samples()
@@ -200,6 +204,9 @@ func TestTraceImageLoadFailure(t *testing.T) {
 		}
 		if s.Load < 3 || s.Width != 256 || s.Steps != 2 {
 			t.Fatalf("record: %+v", s)
+		}
+		if !s.InitImage || s.Strength != defaultImageStrength {
+			t.Fatalf("edit fields: %+v", s)
 		}
 		enabled, _, stored, _, records := observe.Requests()
 		if !enabled || stored != 1 || len(records) != 1 || records[0].Outcome != "error" {

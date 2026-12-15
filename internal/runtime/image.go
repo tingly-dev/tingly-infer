@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -774,13 +775,16 @@ func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
 		}
 		// Derive a missing dimension from the image itself; the library fits
 		// the init image to the output size, so a square default would distort
-		// an arbitrary aspect ratio. Round to the 16-pixel alignment admission
-		// requires.
-		if req.Width == 0 {
-			req.Width = alignImageDimension(w)
-		}
-		if req.Height == 0 {
-			req.Height = alignImageDimension(h)
+		// an arbitrary aspect ratio. With both dimensions omitted, scale down
+		// to the model's admission box instead of failing a size the caller
+		// never supplied.
+		switch {
+		case req.Width == 0 && req.Height == 0:
+			req.Width, req.Height = fitImageSize(w, h, d.MaxWidth, d.MaxHeight)
+		case req.Width == 0:
+			req.Width = deriveDimension(req.Height, w, h, d.MaxWidth)
+		case req.Height == 0:
+			req.Height = deriveDimension(req.Width, h, w, d.MaxHeight)
 		}
 		if req.Count > 1 {
 			return req, fmt.Errorf("%w: count must be 1 when an init image is provided", ErrPolicy)
@@ -850,6 +854,30 @@ func alignImageDimension(v int) int {
 		return 16
 	}
 	return (v + 8) / 16 * 16
+}
+
+// fitImageSize derives both output dimensions from an init image: the image's
+// aspect is kept, scaled down to the model's admission box when necessary,
+// and floored to 16 pixels so the result never exceeds the box.
+func fitImageSize(w, h, maxW, maxH int) (int, int) {
+	if w > maxW || h > maxH {
+		scale := math.Min(float64(maxW)/float64(w), float64(maxH)/float64(h))
+		w = int(math.Floor(float64(w) * scale))
+		h = int(math.Floor(float64(h) * scale))
+		return max(16, w/16*16), max(16, h/16*16)
+	}
+	return alignImageDimension(w), alignImageDimension(h)
+}
+
+// deriveDimension finds the missing side from the supplied one and the init
+// image's aspect ratio, clamped to the model limit and 16-aligned.
+func deriveDimension(given, srcNum, srcDen, limit int) int {
+	v := int(math.Round(float64(given) * float64(srcNum) / float64(srcDen)))
+	v = alignImageDimension(v)
+	if v > limit {
+		v = limit / 16 * 16
+	}
+	return max(16, v)
 }
 
 func (b *imageBackend) record(sample observe.Sample, stepSeconds []float64) {
@@ -1138,7 +1166,11 @@ func beginImageTrace(ctx context.Context, req ImageRequest, d ImageDefaults) con
 	}
 	t.Priority(req.Priority)
 	t.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
-	t.ImageInput(len(req.InitImage) > 0, len(req.Mask) > 0, req.Strength)
+	strength := req.Strength
+	if len(req.InitImage) > 0 && strength == 0 {
+		strength = defaultImageStrength
+	}
+	t.ImageInput(len(req.InitImage) > 0, len(req.Mask) > 0, strength)
 	return ctx
 }
 
