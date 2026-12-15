@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/hfcache"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 )
 
 const (
@@ -54,15 +55,6 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 		fmt.Fprintf(out, "  note: %s\n", spec.Note)
 	}
 
-	resolver, err := hfcache.New(hfcache.Options{
-		Endpoint: opt.Endpoint,
-		Offline:  opt.Offline,
-		Logger:   stderrLogger{},
-	})
-	if err != nil {
-		return err
-	}
-
 	for _, p := range spec.Files {
 		dest := filepath.Join(dir, p.Name)
 		noteVerify(out, dest, p)
@@ -89,27 +81,35 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 				p.Name, hfcache.HumanBytes(p.Size), shortSHA(p.SHA256), "", src)
 			continue
 		}
+		// modelfetch resolves through hfcache (cache first, then the endpoint),
+		// verifies the pinned digest, recovers a stale cache entry, and
+		// publishes by hard link or copy. Fetch to a temporary name so a
+		// failure never disturbs the current layout file.
+		tmp := filepath.Join(dir, fmt.Sprintf(".%s.fetch-%d", p.Name, os.Getpid()))
+		_ = os.Remove(tmp)
 		fmt.Fprintf(out, "  %-18s resolving %s from %s@%s ...\n",
 			p.Name, hfcache.HumanBytes(p.Size), p.Repo, shortSHA(p.Revision))
-		// hfcache checks its cache before the network and honors offline mode
-		// itself, so an offline fetch still reuses a warm HF cache.
-		res, err := resolver.Download(ctx, p.Repo, p.Revision, []string{p.File})
+		res, err := modelfetch.Fetch(ctx, modelfetch.Request{
+			Repo: p.Repo, Revision: p.Revision, File: p.File, Dest: tmp,
+			SHA256: p.SHA256, MaxBytes: p.Size, Offline: opt.Offline, Endpoint: opt.Endpoint,
+		})
 		if err != nil {
+			os.Remove(tmp)
 			if errors.Is(err, hfcache.ErrOffline) {
 				return fmt.Errorf("%s: %w: not in the local layout, %s, or the HF cache (%s); pass -source to reuse a local copy",
 					p.Name, err, sourceList(opt.Sources), strings.Join(hfcache.DefaultCacheDirs(), ", "))
 			}
+			if errors.Is(err, modelfetch.ErrDigestMismatch) && opt.Offline {
+				return fmt.Errorf("%s: %w (offline, so a matching cache entry is not re-downloaded; remove it or use a fresh HF_HUB_CACHE)", p.Name, err)
+			}
 			return fmt.Errorf("%s: %w", p.Name, err)
 		}
-		cached := filepath.Join(res.Dir, p.File)
-		if err := install(ctx, cached, dest, p); err != nil {
-			if errors.Is(err, errPinMismatch) {
-				return fmt.Errorf("%s: the cached copy %s does not match the pin; remove that file or use a fresh HF_HUB_CACHE: %w", p.Name, cached, err)
-			}
+		if err := renameOver(tmp, dest); err != nil {
+			os.Remove(tmp)
 			return err
 		}
-		fmt.Fprintf(out, "  %-18s %-12s %9s  sha256 %s\n",
-			p.Name, sourceLabel(res.Source, res.Bytes), hfcache.HumanBytes(p.Size), shortSHA(p.SHA256))
+		fmt.Fprintf(out, "  %-18s %-12s %9s  sha256 %s  via %s\n",
+			p.Name, sourceLabel(res.Source, res.Bytes), hfcache.HumanBytes(p.Size), shortSHA(p.SHA256), res.Endpoint)
 	}
 
 	if err := writeRecord(dir, spec); err != nil {
@@ -428,10 +428,4 @@ func sourceList(sources []string) string {
 		return "no -source given"
 	}
 	return "sources " + strings.Join(sources, string(os.PathListSeparator))
-}
-
-type stderrLogger struct{}
-
-func (stderrLogger) Printf(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "  hf: "+format+"\n", args...)
 }

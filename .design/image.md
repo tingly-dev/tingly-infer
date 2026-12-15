@@ -237,7 +237,7 @@ func (r *Runtime) GenerateImage(ctx context.Context, req ImageRequest) (ImageRes
 
 ## 模型供给
 
-生图模型由多个组件文件组成，来源分散在多个 GGUF 仓库。`script/image` 把固定清单（仓库、提交、文件、大小、SHA-256）落实成本地布局，并复用 [hfcache](../hfcache) 完成解析与下载；`task image:fetch`、`task image:check` 与 `task image:list` 只做校验与落盘，不实现第二套下载逻辑。
+生图模型由多个组件文件组成，来源分散在多个 GGUF 仓库。`script/image` 把固定清单（仓库、提交、文件、大小、SHA-256）落实成本地布局，并经 `internal/modelfetch` 复用 [hfcache](../hfcache) 完成解析、校验与发布；`task image:fetch`、`task image:check` 与 `task image:list` 只做清单、落盘与校验，不实现第二套下载逻辑。
 
 ### 本地布局
 
@@ -276,13 +276,13 @@ task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
 - **token**：`HF_TOKEN`，或 `~/.huggingface/token`；只发送给配置的端点主机，不写日志。
 - **离线**：`IMAGE_OFFLINE=1` 或 `HF_HUB_OFFLINE=1`。离线时依次查本地布局、`IMAGE_SOURCE` 与 HF 缓存；缺文件时明确报错，并列出搜索过的缓存根与 `-source` 用法。
 - **复用本机文件**：`IMAGE_SOURCE=<目录或文件>`（多个用 `:` 分隔）按大小与 SHA-256 命中后硬链接进布局，跨文件系统时复制。目录只扫描一层，不做全盘检索。
-- **缓存与续传**：下载一律经 `hfcache`，写入标准 hub 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）的 blob，支持 Range 续传、LFS 摘要校验和并发锁；同一文件系统上布局中的文件是指向缓存或来源的硬链接，不重复占盘，跨文件系统时则复制一份。
+- **缓存与续传**：下载一律经 `internal/modelfetch` 调用 `hfcache`，写入标准 hub 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、XDG 缓存、`~/.cache/huggingface/hub`）的 blob，支持 Range 续传、LFS 摘要校验和并发锁；缓存中摘要不符的条目会被删除并重新下载（离线时只报错）。同一文件系统上布局中的文件是指向缓存或来源的硬链接，不重复占盘，跨文件系统时则复制一份。
 - **失败处理**：任一文件大小或摘要不符即失败；写入先落到临时文件，校验后原子改名，布局中不会留下半成品。
 - **子目录**：上游把 VAE 放在 `VAE/` 下。为此 `hfcache.Download` 接受仓库内相对子路径（仍拒绝 `..`、绝对路径和反斜杠），快照与符号链接保持相对布局，见 [hfcache](../hfcache)。
 
 ### 与管理层对接
 
-第二阶段 `ImageModel` 的路径直接指向上述文件：单文件模型（SD/SDXL Turbo）只填 `Diffusion`（sd.cpp 的 `model_path`），Qwen-Image 填 `Diffusion`、`TextEncoder`、`VAE`（`diffusion_model_path`、`llm_path`、`vae_path`）。组合摘要按角色和顺序计算，因此布局位置可换、下载来源可换，模型身份只由文件内容决定。供给不绑定 Manager：`serve` 通过 YAML/flag 接收路径，`image:fetch` 只保证默认根目录下有一组校验过的文件。
+第二阶段 `ImageModel` 的路径直接指向上述文件：单文件模型（SD/SDXL Turbo）只填 `Diffusion`（sd.cpp 的 `model_path`），Qwen-Image 填 `Diffusion`、`TextEncoder`、`VAE`（`diffusion_model_path`、`llm_path`、`vae_path`）；YAML 对应 `spec.models[].image` 的 `diffusion`、`textEncoder`、`vae` 字段，`vision` 留给 Edit-2509 及以后。组合摘要按角色和顺序计算，因此布局位置可换、下载来源可换，模型身份只由文件内容决定。供给不绑定 Manager：`serve` 通过 YAML/flag 接收路径，`image:fetch` 只保证默认根目录下有一组校验过的文件。
 
 ### 本机验证（2026-12-15）
 

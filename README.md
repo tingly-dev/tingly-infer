@@ -64,12 +64,34 @@ task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
 
 镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与与管理层的对接见[模型供给](.design/image.md#模型供给)。
 
-生成入口由管理层集成接入。在它落地前，可用 sd.cpp 真机测试出图（需要已解压的 sd.cpp 共享库）：
+生图已接入管理层：取到文件后，在 InferenceService 的 `spec.models[].image` 里按角色填路径，`serve` 直接提供 `POST /v1/images/generations`。sd.cpp 安装器尚未落地，`library` 先指向自行解压的官方共享库。
+
+```yaml
+# service.yaml
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd-turbo
+      image:
+        diffusion: .local/image/sd-turbo/model.gguf
+        library: <解压的 sd.cpp 目录>
+        threads: 4
+        defaults: {steps: 1, width: 256, height: 256, cfg: 1}
+```
 
 ```sh
-TINGLY_SD_LIB=<sd.cpp 解压目录> \
-TINGLY_SD_MODEL=.local/image/sd-turbo/model.gguf \
-CGO_ENABLED=0 go test -count=1 -run TestRealGenerate ./internal/backend/sdcpp
+task serve CONFIG=service.yaml
+```
+
+另开终端生成一张 256×256 的图；`data[0].b64_json` 是 PNG：
+
+```sh
+curl -fsS http://127.0.0.1:18191/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"sd-turbo","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}' \
+  | jq -r '.data[0].b64_json' | base64 -d > cat.png
 ```
 
 ## Task 构建与启动

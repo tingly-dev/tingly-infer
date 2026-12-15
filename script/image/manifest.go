@@ -10,7 +10,7 @@ import (
 // checkpoint uses only roleDiffusion (sd.cpp's model_path).
 const (
 	roleDiffusion   = "diffusion"    // diffusion_model_path; model_path for single-file checkpoints
-	roleTextEncoder = "text-encoder" // llm_path
+	roleTextEncoder = "text_encoder" // llm_path
 	roleVAE         = "vae"          // vae_path
 )
 

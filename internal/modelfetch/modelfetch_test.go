@@ -45,6 +45,26 @@ func mustRead(t *testing.T, path string) string {
 	return string(b)
 }
 
+func TestRequestEndpointOverridesEnv(t *testing.T) {
+	const data = "endpoint override"
+	hub := hubtest.New("org/model", map[string]string{"model.gguf": data})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	// The environment points at a dead host; Request.Endpoint must win.
+	setEnv(t, "http://127.0.0.1:1", t.TempDir())
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	res, err := Fetch(context.Background(), Request{
+		Repo: "org/model", File: "model.gguf", Dest: dest,
+		SHA256: digest(data), Endpoint: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Endpoint != srv.URL || mustRead(t, dest) != data {
+		t.Fatalf("result %+v", res)
+	}
+}
+
 func TestFetchFromMirrorThenOfflineCache(t *testing.T) {
 	const data = "example checkpoint"
 	hub := hubtest.New("org/model", map[string]string{"model.gguf": data})
