@@ -67,7 +67,7 @@ return err
 
 ## 按需加载与空闲卸载
 
-大型 GGUF 的总量可以超过可用显存。原有 Open 和 Directory 继续预加载并维持各自的关闭、重载契约。新增 [Manager](../internal/runtime/manager.go) 让原生调用与独立 HTTP 入口共享一份固定的模型清单。这样既能保留低延迟的常驻实例，也能让低频模型只在用到时占用计算资源。[启动与配置](../GUIDE.md#按需加载与空闲卸载)。
+大型 GGUF 的总量可以超过可用显存。原有 Open 和 Directory 继续预加载并维持各自的关闭、重载契约。新增 [Manager](../internal/runtime/manager.go) 让原生调用与独立 HTTP 入口共享一份模型清单，清单只经 [Reload](#热重载) 整体变更。这样既能保留低延迟的常驻实例，也能让低频模型只在用到时占用计算资源。[启动与配置](../GUIDE.md#按需加载与空闲卸载)。
 
 ```mermaid
 stateDiagram-v2
@@ -81,7 +81,7 @@ stateDiagram-v2
   unloading --> registered: 关闭完成
 ```
 
-**注册与校验**　注册时读取元数据并计算完整文件摘要，启动时间仍包含磁盘读取。未预热的条目只保留配置和描述，不创建推理实例。每次冷启动先重新核对模型和模板摘要，再考虑淘汰。发现文件变化时拒绝加载，重建 Manager 才能接受新清单。文件及其目录必须可信，运行期间避免原地修改。预热阶段同时持有全部预热实例，装不下时整体启动失败并释放已加载实例。
+**注册与校验**　注册时读取元数据并计算完整文件摘要，启动时间仍包含磁盘读取。未预热的条目只保留配置和描述，不创建推理实例。每次冷启动先重新核对模型和模板摘要，再考虑淘汰。发现文件变化时拒绝加载，[重载配置](#服务配置)后按新摘要替换。文件及其目录必须可信，运行期间避免原地修改。预热阶段同时持有全部预热实例，装不下时整体启动失败并释放已加载实例。
 
 **请求保护**　同一模型的等待者共享一次加载和结果。请求取消只退出自身等待，已进入原生库的加载不能中断。加载等待计入请求总超时，后端队列限制在加载完成后生效。租用范围包括排队、生成和流式回调。最后一个请求离开后重设计时器，旧计时器不能释放已被再次使用的实例。Close 拒绝新请求并排空加载和回调，在回调之外调用。
 
@@ -98,6 +98,33 @@ stateDiagram-v2
 [解析器](../cmd/tingly-infer/config.go)只接受单个文档，校验版本、类型、字段、时间与设备列表。全局字段按现有 flag 解析，指针区分省略和显式零值。显式 CLI 参数覆盖全局配置，模型的 placement 再覆盖全局设备默认值。YAML 和旧 JSON 清单都经 [resolveModels](../cmd/tingly-infer/manager.go) 转换成 ModelConfig，复用同一 Manager、后端校验和共享显存账本。解析依赖只引入独立服务，Go 调用方仍直接传入类型化配置。
 
 代价是文档结构需要单独维护版本。变更字段时同步更新示例和 TestServiceExamples，[副本示例](../config/replicas.yaml)也经过 resolveModels 校验。TestConfig 验证路径、覆盖顺序和双卡转换，TestInvalidConfig 覆盖拼写、重复键、版本、生命周期和非法比例。示例与启动命令见[使用指南](../GUIDE.md#yaml-服务配置)。
+
+### 热重载
+
+**问题**　原先 Manager 的清单在构造后固定，权重替换后冷启动被拒绝，修改 YAML 必须重启进程。重启会清空所有已加载实例、会话和 KV，正在生成的请求也被中断。目录模式已有 SIGHUP 重载，但它按目录整组替换，不区分生命周期和放置。
+
+**方案**　考虑过两种做法：构造新 Manager 后整体切换，或在同一 Manager 内按模型 ID 计算差异。整体切换实现简单，但未变化的模型也要重新加载，会话句柄全部失效，峰值需要两份显存。按 ID 差异只替换变化的条目，代价是 Manager 的清单、路由和计数要支持并发变更。选择后者。
+
+**选择**　[Manager.Reload](../internal/runtime/manager.go) 接收完整的新清单与 maxLoaded，先完成全部校验（摘要、选项、重复 ID、预热数量），再按 ID 归类：
+
+| 类别 | 判定 | 处理 |
+|---|---|---|
+| 未变化 | 解析后的 ModelConfig 相同，文件与模板摘要相同。共享显存账本按指针比较 | 保留原实例、租用、计时器、会话和 KV |
+| 新增 | 旧清单没有该 ID | 注册，preload 时立即加载 |
+| 替换 | 其他任何差异，包括 placement、replicas、keepAlive、persistent、运行参数和新摘要 | 先加载后切换。旧实例已加载或新条目 preload 时，新实例先预热，旧实例在此期间继续服务。旧实例未加载则只登记，首次请求加载 |
+| 移除 | 新清单没有该 ID | 立即停止接受新请求，等在途请求结束后卸载 |
+
+新实例预热时已计入 m.all，参与数量上限和显存淘汰，但在切换前不可路由。切换在一次加锁内替换模型表、HTTP 路由和模型列表，并递增 generation。被替换和移除的服务标记 removed。之前已取得服务引用的请求在租用时发现 removed，会重新按 ID 查找，被替换的模型因此落到新实例。在途请求结束、最后一个租用释放后，idle 改为调用 drop 卸载并从 m.all 删除。/healthz 顶层的 generation 标识当前配置，draining 统计仍在排空的旧副本。/metrics 只列出当前模型表中的副本，替换后的新副本从零开始计数，未变化模型的直方图延续。
+
+**原子性**　校验失败、预热失败、上下文取消或 Manager 已关闭时，整个重载被拒绝。已预热的新实例随即卸载，模型表、路由、上限和 generation 保持不变，旧配置继续完整生效。预热可能已按 LRU 卸载其他空闲实例，其中也可能包括被替换模型的旧实例。这些实例只是回到 registered，下次请求重新加载，配置本身没有变化。
+
+**显存约束**　先加载后切换需要新旧实例同时驻留。容量不足时，加载按现有规则淘汰空闲实例。旧实例空闲且非 persistent 时会被淘汰，实际退化为先卸载后加载，切换期间该 ID 的请求需要等待冷启动。旧实例忙碌或 persistent 且没有其他可淘汰实例时，预热返回 ErrBusy，整个重载被拒绝。此时可以分两次重载，先移除再加回，或先取消 persistent。降低 maxLoaded 只约束之后的加载，不主动卸载超出上限的已加载实例。
+
+**进程级字段**　监听端口、请求超时、observe、llama.cpp 库路径以及 vramMiB、vramContextMiB 无法在运行中修改。端口和超时属于已启动的 http.Server，动态库在进程内只加载一次，显存账本被所有实例共享。文件中这些字段变化时，重载被拒绝并提示 `cannot change without a restart`。鉴权来自环境变量 TINGLY_INFER_API_KEY，不在文件中。其余全局字段（context、parallel、queue、sessions、gpuLayers、pinnedOnly 等）和 maxLoaded 可以实时修改，修改后受影响的模型全部归为替换。
+
+**触发**　独立服务以 -config 启动时，Unix 上 SIGHUP 触发重载。设置 TINGLY_INFER_API_KEY 后另开放 `POST /admin/reload`，与推理接口使用同一 bearer 校验，返回 ReloadResult。配置或预热被拒绝时返回 409，关闭或超时返回 503，均附带当前 generation。SIGHUP 重载不设超时，进程退出时取消。未设置密钥时不注册该端点。[重载器](../cmd/tingly-infer/reload.go)与启动共用 defineServiceFlags：在新的 FlagSet 上先套用启动时的命令行参数，再读取文件，因此命令行参数继续覆盖文件，文件中删去的字段回到默认值，结果与重启一致。TB 等 Go 调用方直接调用 Manager.Reload 和 Generation。旧 JSON 清单（-models）不支持重载。
+
+**验证**　[reload_test.go](../internal/runtime/reload_test.go) 使用假文件和假后端。TestReloadDiff 覆盖四类差异、摘要变化、先加载后切换和重复重载。TestReloadRejectsAtomically 覆盖空清单、重复 ID、缺失文件、非法 keepAlive、预热超限、预热失败、取消和关闭后重载。TestReloadDrainsInFlight 在 synctest 中验证在途请求跨越重载完成后旧实例才卸载。TestReloadKeepsSessions 验证未变化模型（含多副本）的会话句柄在重载后继续可用，被替换模型的句柄返回 ErrStale。TestReloadHealth 检查 generation 与模型列表。命令行侧 TestReloadConfig 覆盖命令行覆盖、字段回到默认值和进程级字段拒绝，TestReloadEndpointRequiresKey 检查鉴权。
 
 ## 多实例调度
 

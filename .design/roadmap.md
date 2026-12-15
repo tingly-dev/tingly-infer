@@ -12,7 +12,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 |---|---|
 | 模型预热、按需加载、空闲卸载与 LRU 淘汰 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载) |
 | 目录快照与重载 | [加载、发布、退出](lifecycle.md#加载发布退出) |
-| YAML 服务配置 | [服务配置](lifecycle.md#服务配置) |
+| YAML 服务配置与热重载 | [服务配置](lifecycle.md#服务配置)、[热重载](lifecycle.md#热重载) |
 | 显式会话与准入 | [生命周期](lifecycle.md#kv-所有权)、[准入](lifecycle.md#准入) |
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
 | 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
@@ -36,6 +36,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | Metal 真机验收 | [TestAutoMetalPrefix](metal.md#真机验收) 以及 CPU 与 Metal 的 `task bench` 对比 | 待硬件 | — | 设备选择、KV 估算、前缀命中、输出一致、额度归还均通过；记录两组 bench 结果 | Apple Silicon Mac |
 | 显存实测校准与异构选卡验证 | 对比预估与实测峰值，验证异构设备上的自动放置 | 待硬件 | — | 在两种不同型号显卡上记录预估与实测峰值差异，并验证放置结果 | 两种不同型号 GPU；底层暴露设备分配量、可释放对象和上下文峰值；自动选卡已记录估算与加载前后空闲量（[#9](https://github.com/tingly-dev/tingly-infer/pull/9)），运行 TestAutoPlacementCheckpoint 采集 |
 | CUDA / ROCm / Vulkan 实测 | 各后端真实加载、推理与多卡分层 | 待硬件 | — | 每个后端记录加载日志、输出一致性和 bench 结果 | 对应厂商的 GPU |
+| YAML 服务配置热重载 | SIGHUP 与鉴权端点触发，按模型 ID 差异重载，先加载后切换，在途请求排空，拒绝时整体保留旧配置 | 已完成 | [#11](https://github.com/tingly-dev/tingly-infer/pull/11) | 假后端覆盖四类差异、原子拒绝、在途请求与会话保留，/healthz 给出 generation，见[热重载](lifecycle.md#热重载) | 无 |
 | MLX 后端 | — | 不做 | — | — | 需要逐架构的 Go 模型代码和第二种权重格式 |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |

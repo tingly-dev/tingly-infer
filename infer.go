@@ -198,6 +198,10 @@ type Manager = runtime.Manager
 type ModelConfig = runtime.ModelConfig
 type ManagedStatus = runtime.ManagedStatus
 
+// ReloadResult lists model IDs by how Manager.Reload treated them and the
+// generation reported by /healthz.
+type ReloadResult = runtime.ReloadResult
+
 // Replica overrides placement for one instance of a managed model.
 type Replica = runtime.Replica
 

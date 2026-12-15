@@ -33,36 +33,21 @@ func run() error {
 	catalog := flag.String("models", "", "trusted JSON array of managed model configurations")
 	lazy := flag.Bool("lazy", false, "load a single GGUF on first request")
 	keep := flag.Duration("keep-alive", 0, "unload a single GGUF after idle time, e.g. 5m")
-	maxLoaded := flag.Int("max-loaded", 0, "maximum loaded models for -models, 0 unlimited")
 	tokenizer := flag.String("tokenizer", "tok512.bin", "path to stories260K tokenizer")
-	var defaultLib string
-	var defaultLayers int
-	if deviceProfile != "cpu" {
-		defaultLib = os.Getenv("YZMA_LIB")
-		defaultLayers = -1
-		if deviceProfile == "metal" {
-			defaultLayers = infer.AutoMetal
-		}
-	}
-	lib := flag.String("lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
-	timeout := flag.Duration("timeout", 3*time.Minute, "request deadline including queue and inference")
-	port := flag.Int("port", 18191, "loopback HTTP port")
+	var opts infer.CPUOptions
+	svc := defineServiceFlags(flag.CommandLine, &opts)
+	lib, timeout, port, maxLoaded, pinned, observe := &svc.lib, &svc.timeout, &svc.port, &svc.maxLoaded, &svc.pinned, &svc.observe
+	budget, contextCost := &svc.budget, &svc.contextCost
 	inspect := flag.Bool("inspect", false, "print GGUF metadata as JSON without loading weights or libraries")
 	trustIdentity := flag.Bool("trust-identity", false, "accept X-Tingly-Infer-Tenant/User/User-Session from the TINGLY_INFER_API_KEY holder")
-	pinned := flag.Bool("pinned-only", false, "accept only built-in GGUF digests, including on directory reload")
-	var opts infer.CPUOptions
 	flag.StringVar(&opts.Template.File, "chat-template", "", "trusted Jinja file overriding GGUF")
 	flag.StringVar(&opts.Template.LlamaBuiltin, "llama-template", "", "explicit llama.cpp built-in template name")
 	flag.BoolVar(&opts.Template.Raw, "raw", false, "one literal user message with no chat framing")
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")
-	flag.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
 	checkLib := flag.Bool("check-lib", false, "check llama.cpp and selected device without loading weights")
 	listGPUs := flag.Bool("list-gpus", false, "list local llama.cpp GPUs from -lib")
-	budget := flag.Uint64("vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
-	contextCost := flag.Uint64("vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
-	flag.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
 	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU, managed: automatic)")
 	flag.StringVar(&opts.GPUSplit, "gpu-split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
 	flag.StringVar(&opts.GPUSplitMode, "gpu-split-mode", "", "multi-device split: layer (default) or row (llama.cpp row split)")
@@ -70,24 +55,20 @@ func run() error {
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")
 	flag.StringVar(&opts.Quant, "quant", "auto", "GoInfer quantization: auto, w8a8, w4a8, w4a8-head4")
-	flag.IntVar(&opts.Sessions, "sessions", 0, "max idle and active KV sessions per model (0 disables)")
 	flag.IntVar(&opts.OffloadMiB, "kv-offload-mib", 0, "host RAM per model for evicted session and prefix KV (0 disables)")
 	flag.IntVar(&opts.OffloadDiskMiB, "kv-offload-disk-mib", 0, "optional disk budget per model for offloaded KV, requires -kv-offload-dir")
 	flag.StringVar(&opts.OffloadDir, "kv-offload-dir", "", "absolute private (0700) directory for offloaded KV files")
-	flag.IntVar(&opts.Parallel, "parallel", 1, "concurrent requests per model (llama GPU concurrency requires -batch)")
-	flag.IntVar(&opts.Queue, "queue", 0, "maximum waiting requests per model")
-	flag.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
-	flag.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
-	flag.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
-	flag.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
 	suite := flag.String("bench-suite", "", "run trusted JSON workload manifest")
 	host := flag.String("bench-host", "", "hardware and library label used when comparing runs")
 	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
 	tokens := flag.Int("bench-tokens", 32, "maximum output tokens per benchmark request")
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
-	observe := flag.Bool("observe", false, "log request timings and token counts to stderr")
 	flag.Parse()
+	// Command-line values keep overriding the file on every reload.
+	cli := map[string]string{}
+	flag.Visit(func(f *flag.Flag) { cli[f.Name] = f.Value.String() })
 	var yamlModels []registration
+	var reloader *serviceReloader
 	if *config != "" {
 		if *catalog != "" {
 			return errors.New("choose -config or -models")
@@ -104,6 +85,7 @@ func run() error {
 	if *config != "" && !explicit["lib"] && *lib == "" {
 		*lib = "auto"
 	}
+	start := *svc
 	if explicit["config"] && *config == "" {
 		return errors.New("empty -config")
 	}
@@ -275,6 +257,12 @@ func run() error {
 		defer m.Close()
 		id = strings.Join(m.IDs(), ", ")
 		server.Handler = m
+		if yamlModels != nil {
+			reloader = &serviceReloader{path: *config, cli: cli, start: start, base: opts, manager: m}
+			if watchService != nil {
+				defer watchService(reloader)()
+			}
+		}
 	} else if *dir != "" {
 		openDir := infer.OpenDirectoryWithOptions
 		if *pinned {
@@ -333,6 +321,10 @@ func run() error {
 		if strings.TrimSpace(key) == "" {
 			return errors.New("TINGLY_INFER_API_KEY is empty")
 		}
+		if reloader != nil {
+			// The admin endpoint exists only behind the bearer check.
+			server.Handler = withReload(server.Handler, reloader)
+		}
 		if *trustIdentity {
 			server.Handler = infer.TrustIdentity(server.Handler, key)
 		} else {
@@ -353,4 +345,7 @@ func run() error {
 	}
 }
 
-var watchReload func(*infer.Directory) func()
+var (
+	watchReload  func(*infer.Directory) func()
+	watchService func(*serviceReloader) func()
+)

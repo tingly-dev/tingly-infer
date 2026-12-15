@@ -1,0 +1,180 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer"
+)
+
+// serviceSettings holds the flags an InferenceService file may set, besides
+// the per-model runtime fields bound directly to CPUOptions.
+type serviceSettings struct {
+	port, maxLoaded     int
+	timeout             time.Duration
+	observe, pinned     bool
+	lib                 string
+	budget, contextCost uint64
+}
+
+// defineServiceFlags registers every flag readConfig can set. Startup and
+// reload share it so that a reload derives options exactly like a restart.
+func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettings {
+	var defaultLib string
+	var defaultLayers int
+	if deviceProfile != "cpu" {
+		defaultLib = os.Getenv("YZMA_LIB")
+		defaultLayers = -1
+		if deviceProfile == "metal" {
+			defaultLayers = infer.AutoMetal
+		}
+	}
+	s := &serviceSettings{}
+	fs.IntVar(&s.maxLoaded, "max-loaded", 0, "maximum loaded models for -models, 0 unlimited")
+	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
+	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
+	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
+	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF digests, including on directory reload")
+	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
+	fs.Uint64Var(&s.budget, "vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
+	fs.Uint64Var(&s.contextCost, "vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
+	fs.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
+	fs.IntVar(&opts.Sessions, "sessions", 0, "max idle and active KV sessions per model (0 disables)")
+	fs.IntVar(&opts.Parallel, "parallel", 1, "concurrent requests per model (llama GPU concurrency requires -batch)")
+	fs.IntVar(&opts.Queue, "queue", 0, "maximum waiting requests per model")
+	fs.DurationVar(&opts.QueueTimeout, "queue-timeout", 10*time.Second, "maximum queue wait")
+	fs.IntVar(&opts.Context, "context", 2048, "prompt and generation budget per request")
+	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
+	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
+	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
+	return s
+}
+
+// serviceReloader re-reads the YAML file and applies it to the running
+// Manager. Process-level fields are fixed for the life of the process.
+type serviceReloader struct {
+	path    string
+	cli     map[string]string // flags given on the command line
+	start   serviceSettings   // startup values, lib before profile resolution
+	base    infer.CPUOptions  // startup options shared by every model
+	manager *infer.Manager
+}
+
+// prepare validates the file and returns the new catalog without changing
+// anything. Explicit command-line flags still override the file.
+func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, error) {
+	fs := flag.NewFlagSet("reload", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var o infer.CPUOptions
+	next := defineServiceFlags(fs, &o)
+	for name, value := range s.cli {
+		if fs.Lookup(name) != nil {
+			if err := fs.Set(name, value); err != nil {
+				return nil, 0, err
+			}
+		}
+	}
+	entries, err := readConfig(s.path, fs)
+	if err != nil {
+		return nil, 0, err
+	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if !explicit["lib"] && next.lib == "" {
+		next.lib = "auto"
+	}
+	for _, c := range []struct {
+		field     string
+		old, next any
+	}{
+		{"spec.server.port", s.start.port, next.port},
+		{"spec.server.timeout", s.start.timeout, next.timeout},
+		{"spec.server.observe", s.start.observe, next.observe},
+		{"spec.runtime.library", s.start.lib, next.lib},
+		{"spec.resources.vramMiB", s.start.budget, next.budget},
+		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
+	} {
+		if c.old != c.next {
+			return nil, 0, fmt.Errorf("%s cannot change without a restart (running %v, file %v)", c.field, c.old, c.next)
+		}
+	}
+	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 {
+		return nil, 0, errors.New("parallel, context and queueTimeout must be positive and maxLoaded nonnegative")
+	}
+	opts := s.base
+	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
+	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
+	opts.GPULayers = o.GPULayers
+	if opts.Backend != "llama" && opts.GPULayers != 0 {
+		return nil, 0, errors.New("GPU layer controls require a llama.cpp library")
+	}
+	if opts.VRAM != nil {
+		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
+			opts.GPULayers = -1
+		}
+		if opts.GPULayers == 0 {
+			return nil, 0, errors.New("VRAM budget requires gpuLayers")
+		}
+	}
+	configs, err := resolveModels(s.path, entries, opts, next.pinned)
+	return configs, next.maxLoaded, err
+}
+
+func (s *serviceReloader) reload(ctx context.Context) (infer.ReloadResult, error) {
+	configs, maxLoaded, err := s.prepare()
+	if err != nil {
+		return infer.ReloadResult{}, fmt.Errorf("config %s: %w", s.path, err)
+	}
+	return s.manager.Reload(ctx, configs, maxLoaded)
+}
+
+// logReload runs one reload and logs the outcome.
+func (s *serviceReloader) logReload(ctx context.Context) (infer.ReloadResult, error) {
+	res, err := s.reload(ctx)
+	if err != nil {
+		log.Printf("tingly-infer reload rejected, keeping generation %d: %v", s.manager.Generation(), err)
+		return res, err
+	}
+	log.Printf("tingly-infer reloaded generation %d: added %v, removed %v, replaced %v, unchanged %v", res.Generation, res.Added, res.Removed, res.Replaced, res.Unchanged)
+	return res, nil
+}
+
+// ServeHTTP handles POST /admin/reload. It is mounted only behind bearer
+// authentication, so only the TINGLY_INFER_API_KEY holder can reload.
+func (s *serviceReloader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	// Bound warm-up by the request deadline. Cancellation rejects the reload.
+	ctx, cancel := context.WithTimeout(r.Context(), s.start.timeout)
+	defer cancel()
+	res, err := s.logReload(ctx)
+	if err != nil {
+		// 409: the file or its warm-up was rejected. 503: shutdown or timeout.
+		status := http.StatusConflict
+		if errors.Is(err, infer.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			status = http.StatusServiceUnavailable
+		}
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(map[string]any{
+			"error":      map[string]string{"type": "invalid_request_error", "message": err.Error()},
+			"generation": s.manager.Generation(),
+		})
+		return
+	}
+	json.NewEncoder(w).Encode(res)
+}
+
+// withReload mounts the admin endpoint in front of the model handler.
+func withReload(next http.Handler, s *serviceReloader) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("POST /admin/reload", s)
+	mux.Handle("/", next)
+	return mux
+}

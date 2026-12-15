@@ -50,6 +50,12 @@ type Run func(context.Context, []contracts.Message, contracts.ChatOptions, func(
 // metrics writes the Prometheus text exposition served at /metrics. Like
 // /healthz it is protected only by the middleware wrapping this handler.
 func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error) http.Handler {
+	return HandlerWith(routes, statusSnapshot, metrics, nil)
+}
+
+// HandlerWith lets health add top-level /healthz fields, such as the
+// configuration generation of a reloadable catalog.
+func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
 	mux := http.NewServeMux()
 	models := make([]map[string]any, 0, len(routes))
 	for _, id := range slices.Sorted(maps.Keys(routes)) {
@@ -59,8 +65,11 @@ func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, m
 		respond(w, 200, map[string]any{"object": "list", "data": models})
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		status := statusSnapshot()
-		respond(w, 200, map[string]any{"status": "ready", "models": status})
+		body := map[string]any{"status": "ready", "models": statusSnapshot()}
+		if health != nil {
+			health(body)
+		}
+		respond(w, 200, body)
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
