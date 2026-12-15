@@ -970,3 +970,43 @@ export TINGLY_QWEN3=$CACHE/qwen3-0.6b-q8_0.gguf
 CGO_ENABLED=0 go test -count=1 -v -run 'TestThinkingBlocksLive|TestThinkingBudgetLive|TestQwen3Checkpoint' ./internal/runtime
 CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go vet ./...
 ```
+
+## 2026-12-15 · 持续浸泡泄漏测试
+
+Linux 7.0.0-44-generic，80 逻辑核，247 GiB 内存，Go 1.27.3，`CGO_ENABLED=0`，GoInfer CPU（w8a8）。
+权重为 Qwen2.5-0.5B-Instruct Q8_0（675,710,816 B）两个副本、四个 HTTP 客户端，持续五分钟；2 分 30 秒时
+SIGHUP 热重载加入 Q4_K_M（491,400,032 B）。每个副本 `sessions 2`、`parallel 2`、`queue 8`、
+`context 512`、请求环 64、KV 卸载 32 MiB 内存加 32 MiB 磁盘。每 10 秒抓取 `/metrics`、`/healthz`
+与 `/debug/requests`；结束后排空在途请求并空闲 20 秒再取最终样本。
+
+| 指标 | 基线 | 最终 | 峰值 / 说明 |
+|---|---:|---:|---|
+| goroutine | 8 | 9 | 262；随在途解码波动 |
+| open fds | 9 | 9 | 14 |
+| RSS | 1442.2 MiB | 4111.4 MiB | 4111.4 MiB；t=230s 后持平 |
+| Go heap | 1301.3 MiB | 2771.5 MiB | 3717.0 MiB；在 1.7–3.7 GiB 间振荡 |
+| 显式会话 | 0 | 0 | 4（每副本 2） |
+| KV 卸载 RAM / 磁盘 | 0 | 61.6 / 63.1 MiB | 62.3 / 61.4 MiB，上限 96 MiB |
+| 请求环 stored | 1 | 64 | 64/64，dropped 2501 |
+| 设备账本 reserved | — | — | CPU 无显存账本，跳过 |
+
+- 请求 2,566 次：2,375 成功、191 计划取消，0 busy、0 409、0 失败；服务端 `outcome="error"` 为 0。
+  其中 60 个 `/v1/batches` 信封共 157 项；计划取消占比 7.4%。
+- 热重载 generation 2，加入 `soak-chat-2` 耗时 10.321 秒；随后该模型分担约一半非会话流量。
+- 卸载层 288 次 offload，峰值 RAM 62.3 MiB、磁盘 61.4 MiB，均未超过每实例 32 MiB 预算；
+  结束时会话 TTL 归零，32 个已卸载条目仍在惰性保留，进程关闭后私有目录清空。
+- 未发现泄漏：goroutine 与 fd 回到基线（+1 / +0），会话归零，请求环始终有界，错误率 0，
+  SIGTERM 退出码 0，卸载目录无残留。RSS 与 Go heap 的增长来自新增 Q4 权重和 GoInfer 的
+  单请求工作区：RSS 在 230 秒后稳定在 4.11 GiB，Go heap 最终 2.77 GiB 落在在途振荡区间内，
+  重载后漂移分别为 +930.9 MiB 与 +496.1 MiB，没有单调增长。HTTP 请求不带前缀 Scope，
+  前缀缓存条目断言跳过；设备账本只在配置显存预算时存在。
+
+```sh
+export TINGLY_QWEN=$CACHE/qwen2.5-0.5b-instruct-q8_0.gguf
+CGO_ENABLED=0 go run ./script/soak -duration 5m -interval 10s -clients 4 -replicas 2 \
+  -second-model $CACHE/qwen2.5-0.5b-instruct-q4_k_m.gguf -out .local/soak/2026-12-15-full
+```
+
+原始时间序列与摘要位于 `.local/soak/2026-12-15-full/`（`samples.jsonl`、`summary.txt`、
+`summary.json`，不随仓库提交）。短跑还覆盖了单副本替换式重载，以及 llama.cpp + bge-small
+嵌入模式（该模式要求关闭会话与卸载）。

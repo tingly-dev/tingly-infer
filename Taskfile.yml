@@ -202,6 +202,13 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/loadgen {{.CLI_ARGS}}'
 
+  soak:
+    desc: Bounded leak soak on a real worker, e.g. task soak -- -duration 30s -replicas 2
+    env:
+      TINGLY_QWEN: '{{.TINGLY_QWEN}}'
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/soak {{.CLI_ARGS}}'
+
   e2e:
     desc: Run the end-to-end smoke matrix with small local models (CLI_ARGS=-list or -only chat,vision)
     cmds:
