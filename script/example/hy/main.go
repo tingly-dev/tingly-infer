@@ -6,15 +6,21 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 	"github.com/tingly-dev/tingly-infer/profile"
-	"github.com/tingly-dev/tingly-infer/script/example/internal/weights"
 )
 
-const url = "https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF/resolve/265b2e615a7dc9b06c435dc878829ad99a512ba2/HY-MT1.5-1.8B-Q4_K_M.gguf"
-const sha = "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7"
+const (
+	hyRepo     = "tencent/HY-MT1.5-1.8B-GGUF"
+	hyRevision = "265b2e615a7dc9b06c435dc878829ad99a512ba2"
+	hyFile     = "HY-MT1.5-1.8B-Q4_K_M.gguf"
+	hySHA256   = "4383ac0c3c8e476de98ff979c2a3f069f8c4fb385e7860cf2d28da896cc477c7"
+	hyBytes    = 1133080512
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -30,7 +36,12 @@ func run() error {
 	target := flag.String("target", "中文", "target language")
 	flag.Parse()
 	if *fetch {
-		return weights.Download(*file, url, sha, 1133080512)
+		res, err := fetchModel(context.Background(), *file, hySHA256)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, res.Describe())
+		return nil
 	}
 	dir, err := profile.Library(*device, *lib, true)
 	if err != nil {
@@ -64,4 +75,12 @@ func run() error {
 	}
 	fmt.Println(res.Text)
 	return nil
+}
+
+// fetchModel resolves the pinned HY-MT checkpoint through hfcache (cache first,
+// mirror-aware, offline-aware), verifies the pinned SHA-256 and publishes it.
+func fetchModel(ctx context.Context, dest, want string) (modelfetch.Result, error) {
+	return modelfetch.Fetch(ctx, modelfetch.Request{
+		Repo: hyRepo, Revision: hyRevision, File: hyFile, Dest: dest, SHA256: want, MaxBytes: hyBytes,
+	})
 }

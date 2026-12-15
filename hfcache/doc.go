@@ -47,6 +47,19 @@
 // host and is never logged. Options.Offline or HF_HUB_OFFLINE=1 forbids
 // downloads and reports the cache roots that were searched.
 //
+// # Cache roots
+//
+// Options.CacheDir alone is used when set. Otherwise the roots are searched in
+// order: HF_HUB_CACHE, HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, then
+// ~/.cache/huggingface/hub. A cached copy in any root is reused; a new
+// download is written into the first.
+//
+// # Size limits
+//
+// Options.MaxFileBytes rejects an oversized file before its bytes are written,
+// using the tree-published size or the response headers. It bounds the disk a
+// hostile or misconfigured mirror can use.
+//
 // # Errors
 //
 // ErrOffline, ErrNotFound, ErrDigestMismatch and ErrSizeMismatch can be tested

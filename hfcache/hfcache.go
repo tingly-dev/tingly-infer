@@ -100,6 +100,11 @@ type Options struct {
 	TokenPath string
 	// Offline forbids downloads. HF_HUB_OFFLINE=1 also sets it.
 	Offline bool
+	// MaxFileBytes rejects any file larger than this before its bytes are
+	// written, including when a mirror advertises the size only in response
+	// headers. Zero means no per-file limit; the package-wide MaxFileBytes bound
+	// still applies. A cached file is not re-checked.
+	MaxFileBytes int64
 	// Progress is called for each file after it is written. It may be nil.
 	Progress func(Progress)
 	// Logger receives debug lines (mirror rewrites, retries). It may be nil.
@@ -152,9 +157,11 @@ func (r *Resolver) Download(ctx context.Context, repo, revision string, files []
 	return r.download(ctx, repo, revision, files, false)
 }
 
-// DownloadFile fetches one file and returns its path in the snapshot.
+// DownloadFile fetches one file and returns its path in the snapshot. The file
+// may be nested (for example "stories260K/stories260K.bin"), but it must stay
+// inside the snapshot directory.
 func (r *Resolver) DownloadFile(ctx context.Context, repo, revision, file string) (string, error) {
-	if !safeName(file) {
+	if !safeRelName(file) {
 		return "", fmt.Errorf("%w: invalid file %q", ErrNotFound, file)
 	}
 	res, err := r.download(ctx, repo, revision, []string{file}, false)
@@ -165,7 +172,8 @@ func (r *Resolver) DownloadFile(ctx context.Context, repo, revision, file string
 }
 
 // DefaultCacheDirs returns the hub cache roots in search order: HF_HUB_CACHE,
-// HF_HOME/hub, then ~/.cache/huggingface/hub.
+// HF_HOME/hub, XDG_CACHE_HOME/huggingface/hub, then ~/.cache/huggingface/hub.
+// The first root is also where a new download is written.
 func DefaultCacheDirs() []string {
 	var out []string
 	if v := os.Getenv("HF_HUB_CACHE"); v != "" {
@@ -173,6 +181,9 @@ func DefaultCacheDirs() []string {
 	}
 	if v := os.Getenv("HF_HOME"); v != "" {
 		out = append(out, filepath.Join(v, "hub"))
+	}
+	if v := os.Getenv("XDG_CACHE_HOME"); v != "" {
+		out = append(out, filepath.Join(v, "huggingface", "hub"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		out = append(out, filepath.Join(home, ".cache", "huggingface", "hub"))
@@ -424,6 +435,7 @@ type client struct {
 	token    string
 	proxy    string // redacted or "none"
 	proxySet bool
+	maxFile  int64
 	progress func(Progress)
 	logger   Logger
 }
@@ -644,6 +656,7 @@ func newClient(opt Options) (*client, error) {
 	c := &client{
 		endpoint: strings.TrimSuffix(ep.String(), "/"), ep: ep, user: user,
 		token: resolveToken(opt), progress: opt.Progress, logger: opt.Logger,
+		maxFile: opt.MaxFileBytes,
 	}
 	c.proxy, c.proxySet = proxyFromEnv()
 	// No overall timeout: shards can be many gigabytes. Response header and
@@ -692,7 +705,7 @@ func (r *Resolver) download(ctx context.Context, repo, revision string, files []
 		return Result{}, err
 	}
 	for _, f := range files {
-		if !safeName(f) {
+		if !safeRelName(f) {
 			return Result{}, fmt.Errorf("%w: invalid file %q", ErrNotFound, f)
 		}
 	}
@@ -730,7 +743,7 @@ func download(ctx context.Context, repo, revision, root string, opt Options, fil
 	}
 	extra := map[string]bool{}
 	for _, f := range filter {
-		if !safeName(f) {
+		if !safeRelName(f) {
 			return Result{}, fmt.Errorf("%w: invalid file %q", ErrNotFound, f)
 		}
 		extra[f] = true
@@ -744,6 +757,13 @@ func download(ctx context.Context, repo, revision, root string, opt Options, fil
 	files, err := selectFiles(all, filter)
 	if err != nil {
 		return Result{}, err
+	}
+	if opt.MaxFileBytes > 0 {
+		for _, f := range files {
+			if f.Size > opt.MaxFileBytes {
+				return Result{}, fmt.Errorf("%w: %s is %d bytes, limit %d", ErrSizeMismatch, f.Path, f.Size, opt.MaxFileBytes)
+			}
+		}
 	}
 	if requireModel && !modelComplete(all) {
 		return Result{}, fmt.Errorf("%w: %s tree has no config.json or model*.safetensors weights", ErrNotFound, repo)
@@ -1132,7 +1152,8 @@ type snapshotLink struct {
 // download resumes a partial .incomplete blob with a Range request and verifies
 // the LFS SHA-256 when Hugging Face published one.
 func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blobsDir, lockDir string) (blob string, downloaded int64, shaOK bool, err error) {
-	lockPath := filepath.Join(lockDir, sha+"--"+strings.ReplaceAll(f.Path, "/", "--")+".lock")
+	lockName := componentName(sha + "--" + strings.ReplaceAll(f.Path, "/", "--"))
+	lockPath := filepath.Join(lockDir, lockName+".lock")
 	lock, err := acquireLock(ctx, lockPath, c)
 	if err != nil {
 		return "", 0, false, err
@@ -1144,7 +1165,7 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 		return blob, 0, false, nil
 	}
 	incomplete := filepath.Join(blobsDir, incompleteName(f, blob, sha))
-	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + url.PathEscape(f.Path)
+	u := c.endpoint + "/" + escapeRepo(repo) + "/resolve/" + url.PathEscape(sha) + "/" + escapeFilePath(f.Path)
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		have := fileSize(incomplete)
@@ -1196,6 +1217,11 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 			} else if f.Size == 0 {
 				f.Size = -1
 			}
+		}
+		if c.maxFile > 0 && f.Size > c.maxFile {
+			resp.Body.Close()
+			os.Remove(incomplete)
+			return "", 0, false, fmt.Errorf("%w: GET %s: %d bytes exceeds limit %d", ErrSizeMismatch, u, f.Size, c.maxFile)
 		}
 		if f.SHA == "" && validBlobName(etag) && f.Size > 0 && fileSize(filepath.Join(blobsDir, etag)) == f.Size {
 			// Another resolver installed this non-LFS file while we waited.
@@ -1275,6 +1301,11 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 	if restart {
 		have = 0
 	}
+	if c.maxFile > 0 && have > c.maxFile {
+		resp.Body.Close()
+		os.Remove(incomplete)
+		return "", false, 0, false, fmt.Errorf("%w: GET %s: partial file already exceeds limit %d", ErrSizeMismatch, u, c.maxFile)
+	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if have == 0 {
 		flags |= os.O_TRUNC
@@ -1304,7 +1335,13 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 		}
 	}
 	wt := &writeTracker{w: out}
-	n, copyErr := io.Copy(io.MultiWriter(wt, h), resp.Body)
+	var body io.Reader = resp.Body
+	if c.maxFile > 0 {
+		// Bound the write even when the server did not advertise a size, so a
+		// mirror cannot fill the disk past MaxFileBytes.
+		body = io.LimitReader(resp.Body, c.maxFile-have+1)
+	}
+	n, copyErr := io.Copy(io.MultiWriter(wt, h), body)
 	resp.Body.Close()
 	closeErr := out.Close()
 	if copyErr != nil {
@@ -1317,6 +1354,10 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 		return "", false, n, false, fmt.Errorf("hfcache: %s: write: %w", incomplete, closeErr)
 	}
 	total := have + n
+	if c.maxFile > 0 && total > c.maxFile {
+		os.Remove(incomplete)
+		return "", false, n, false, fmt.Errorf("%w: GET %s: more than %d bytes", ErrSizeMismatch, u, c.maxFile)
+	}
 	if f.Size >= 0 && total != f.Size {
 		if total > f.Size {
 			os.Remove(incomplete)
@@ -1349,7 +1390,18 @@ func incompleteName(f apiFile, blob, sha string) string {
 	if blob != "" {
 		return blob + ".incomplete"
 	}
-	return strings.ReplaceAll(f.Path, "/", "--") + "." + sha + ".incomplete"
+	return componentName(strings.ReplaceAll(f.Path, "/", "--")+"."+sha) + ".incomplete"
+}
+
+// componentName keeps a cache-side file name within the filesystem's per-name
+// limit. A long nested path flattened into one component is hashed; short names
+// stay readable and stable.
+func componentName(name string) string {
+	if len(name) <= 200 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
 }
 
 // finalizeBlob verifies and names an already-complete .incomplete file (a
@@ -1524,7 +1576,15 @@ func linkOnce(dir, name, blob string) error {
 
 func linkBlob(dir, name, blob string) error {
 	dst := filepath.Join(dir, name)
-	if rel, err := filepath.Rel(dir, blob); err == nil {
+	// A nested file needs its parent directories inside the snapshot.
+	if parent := filepath.Dir(dst); parent != dir {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	// The target of a relative symlink resolves from the link's own directory,
+	// which for a nested file is below the snapshot root.
+	if rel, err := filepath.Rel(filepath.Dir(dst), blob); err == nil {
 		if err := os.Symlink(rel, dst); err == nil {
 			return nil
 		}
@@ -1657,8 +1717,33 @@ func safeName(name string) bool {
 	return name != "" && !strings.ContainsAny(name, `/\`) && name != "." && name != ".."
 }
 
+// safeRelName accepts a file path that stays inside the snapshot: safe path
+// segments joined by "/". Nested files (a model subdirectory) are allowed;
+// absolute paths, backslashes and ".." segments are not.
+func safeRelName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\`) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if !safeName(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func escapeRepo(repo string) string {
 	parts := strings.Split(repo, "/")
+	for i := range parts {
+		parts[i] = url.PathEscape(parts[i])
+	}
+	return strings.Join(parts, "/")
+}
+
+// escapeFilePath escapes each path segment but keeps the separating slashes,
+// so a nested file resolves at /resolve/<rev>/dir/file rather than %2F.
+func escapeFilePath(file string) string {
+	parts := strings.Split(file, "/")
 	for i := range parts {
 		parts[i] = url.PathEscape(parts[i])
 	}

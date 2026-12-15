@@ -7,7 +7,7 @@ task example:qwen:fetch
 task example:qwen -- -prompt "中国的首都是哪里？"
 ```
 
-模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载先写入同目录临时文件，核对 [catalog.go](../../internal/model/catalog.go) 中的 SHA-256 后以硬链接发布，不覆盖已有文件。文件系统需支持硬链接。本机 Hugging Face 缓存（HF_HUB_CACHE、HF_HOME/hub 或 ~/.cache/huggingface/hub）已有相同摘要的文件时直接复用，同一文件系统硬链接，否则复制，不再联网下载。HY 示例同样适用。
+模型默认在 .local/qwen.gguf。可通过 MODEL 覆盖，也可设置 TINGLY_QWEN。下载经公共包 [hfcache](../../hfcache/doc.go)：先查本机 hub 缓存（HF_HUB_CACHE、HF_HOME/hub、~/.cache/huggingface/hub，与 huggingface-cli 共用），未命中时从 `HF_ENDPOINT` 指定的网站或镜像下载，然后用 [catalog.go](../../internal/model/catalog.go) 中的 SHA-256 校验并以硬链接发布，不覆盖已有文件。跨文件系统时复制。硬链接与缓存 blob 共享 inode，就地编辑 .local 下的文件会同时改坏缓存，需要修改时先复制。`HF_HUB_OFFLINE=1` 只读缓存。任务会打印实际使用的 endpoint、缓存根和命中/下载。完整说明见[模型下载](../../GUIDE.md#模型下载hfcache)。HY 示例同样适用。
 
 ```sh
 task example:qwen MODEL=/path/to/qwen.gguf
@@ -19,7 +19,7 @@ go run ./script/example/qwen -model /path/to/qwen.gguf -prompt "介绍一下北�
 
 ## 腾讯混元 HY-MT1.5 1.8B
 
-从 Infer 仓库根目录执行。下载[官方 Q4_K_M](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 约 1.06 GiB，发布到 .local/hy-mt.gguf。已有对应权重时跳过下载。可通过 HY_MODEL 覆盖两个示例任务的文件路径。
+从 Infer 仓库根目录执行。下载[官方 Q4_K_M](https://huggingface.co/tencent/HY-MT1.5-1.8B-GGUF) 约 1.06 GiB，发布到 .local/hy-mt.gguf。下载走 hfcache 并固定在提交 `265b2e6`，缓存命中时不联网。已有对应权重时跳过下载。可通过 HY_MODEL 覆盖两个示例任务的文件路径。
 
 ```sh
 task llama:fetch
@@ -47,7 +47,7 @@ curl -N http://127.0.0.1:18191/v1/chat/completions \
 
 分两步，各开一个终端。逻辑在 [script/try/try.sh](../try/try.sh)，需要 Bash、curl 和 jq。
 
-- `task serve:qwen` / `task serve:hy`：先检查端口未被占用，权重缺失时调用上述 fetch 任务（含 SHA-256 校验与 HF 缓存复用），HY 另执行 `llama:fetch` 和 `llama:check`，构建后在前台启动独立 worker，Ctrl-C 停止。
+- `task serve:qwen` / `task serve:hy`：先检查端口未被占用，权重缺失时调用上述 fetch 任务（经 hfcache 解析与下载，固定 SHA-256 校验，打印 endpoint 与缓存根），HY 另执行 `llama:fetch` 和 `llama:check`，构建后在前台启动独立 worker，Ctrl-C 停止。
 - `task curl:qwen` / `task curl:hy`：等待 `/healthz`（worker 仍在构建或加载时会等），从 `/v1/models` 读取模型 ID（多模型时优先名称含 qwen 或 hy 的），用 curl 发送普通和流式（`-N`，要求 `[DONE]`）请求并打印回答。Qwen 测中文问答，HY 按上面的提示词格式测英译中和中译英。任一检查失败时退出码非零。
 
 ```sh
