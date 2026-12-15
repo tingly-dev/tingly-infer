@@ -82,7 +82,7 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 
 **代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。GoInfer CPU 批解码由上游控制，只有准入优先级生效。取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。准入没有老化机制，持续的高优先级请求会让低优先级请求超时或被挤出，调用方须限制可以提高优先级的来源。
 
-**验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 检查高优先级短请求在长预填充期间一步内得到首个 logits，TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、步边界丢弃和槽位复用。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
+**验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 让高优先级短请求在低优先级预填充的某一步执行期间入队，要求下一步先放入它的全部 30 个 token；此时低优先级只剩 16 个 token，只按长度排序会先放低优先级，因此该断言只在严格优先时成立。TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、两路确实合批、取消后该路不再执行、步边界丢弃和槽位复用。两项测试都不依赖 goroutine 调度：取消按被取消请求自身的 KV 长度触发，不按全局块数（全局块数也计入另一路，长请求晚到时会在提交前就被取消，Submit 直接返回，调度器不计 aborted）；两路在提交前都已占用序列，调度器会在虚拟时钟下等齐两路再执行。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
 
 ## 多卡分层的取舍
 
