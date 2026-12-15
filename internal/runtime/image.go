@@ -339,9 +339,10 @@ type imageBackend struct {
 	reservation *memory.Reservation
 	generate    func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error)
 	closeFn     func() error
-
-	mu    sync.Mutex
-	stats ImageStats
+	// stats outlives loads: the Manager hands the replica-owned counter set
+	// to every new context so idle unloading does not reset image metrics.
+	stats *imageStatsState
+	mu    sync.Mutex // guards measured
 }
 
 // ImageStats meters one image endpoint. Prompt and seed never enter it.
@@ -356,6 +357,50 @@ type ImageStats struct {
 	Megapixels  float64           `json:"megapixels"`
 	StepSeconds observe.Histogram `json:"step_seconds"`
 	Duration    observe.Histogram `json:"duration_seconds"`
+}
+
+type imageStatsState struct {
+	mu sync.Mutex
+	s  ImageStats
+}
+
+func newImageStatsState() *imageStatsState {
+	return &imageStatsState{s: ImageStats{
+		StepSeconds: observe.NewHistogram(imageStepBuckets...),
+		Duration:    observe.NewHistogram(imageDurationBuckets...),
+	}}
+}
+
+func (s *imageStatsState) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.s.Requests++
+	switch outcome {
+	case "ok":
+		s.s.OK++
+		s.s.Images += uint64(images)
+		s.s.Steps += uint64(steps)
+		s.s.Megapixels += megapixels
+	case "busy":
+		s.s.Busy++
+	case "canceled":
+		s.s.Canceled++
+	default:
+		s.s.Failed++
+	}
+	for _, v := range stepSeconds {
+		s.s.StepSeconds.Observe(v)
+	}
+	s.s.Duration.Observe(duration.Seconds())
+}
+
+func (s *imageStatsState) snapshot() ImageStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.s
+	out.StepSeconds = s.s.StepSeconds.Clone()
+	out.Duration = s.s.Duration.Clone()
+	return out
 }
 
 // ImageComponentStatus is one component as reported in status, without paths.
@@ -388,11 +433,9 @@ var (
 func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error), closeFn func() error) *endpoint {
 	b := &imageBackend{
 		spec: spec, version: version, generate: generate, closeFn: closeFn,
-		estimated: spec.EstimateMiB(0, 0),
-		stats: ImageStats{
-			StepSeconds: observe.NewHistogram(imageStepBuckets...),
-			Duration:    observe.NewHistogram(imageDurationBuckets...),
-		},
+		// Reserve capacity for the largest admitted request, not the default.
+		estimated: spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight),
+		stats:     newImageStatsState(),
 	}
 	ep := &endpoint{
 		spec: model.Spec{Info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}},
@@ -423,37 +466,9 @@ func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	consts := sdcpp.ContextOptions{
-		VAEPath: spec.VAEPath(), LLMPath: spec.TextEncoderPath(),
-		Threads: spec.Threads, Backend: spec.Backend, ParamsBackend: spec.ParamsBackend,
-		MaxVRAM: spec.MaxVRAM, DiffusionFlashAttn: spec.FlashAttention,
-	}
-	if spec.TextEncoderPath() == "" && spec.VAEPath() == "" {
-		consts.ModelPath = spec.DiffusionPath()
-	} else {
-		consts.DiffusionModelPath = spec.DiffusionPath()
-	}
-	if spec.Extra != nil {
-		for k, v := range spec.Extra {
-			if v == "" {
-				continue
-			}
-			switch v {
-			case "true":
-				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: true})
-			case "false":
-				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: false})
-			default:
-				if n, err := strconv.Atoi(v); err == nil {
-					consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: n})
-				} else {
-					consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: v})
-				}
-			}
-		}
-	}
+	consts := imageContextOptions(spec)
 	device := imageDevice(spec, o)
-	estimated := spec.EstimateMiB(0, 0)
+	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
 	if consts.MaxVRAM == "" && o.VRAM != nil && device != "" {
 		consts.MaxVRAM = fmt.Sprintf("%dM", estimated)
 	}
@@ -481,11 +496,46 @@ func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	ep := newImageEndpoint(spec, o, version, ctx.Generate, ctx.Close)
 	ep.image.reservation = reservation
 	ep.image.device = device
+	ep.gpuDevice = device // lets the Manager evict this instance under pressure
 	ep.image.rssBefore = before
-	if after := hostRSSBytes(); after > before {
-		ep.image.measured = (after - before) >> 20
-	}
+	// Components load lazily, so the resident footprint is measured after the
+	// first successful generation, not here.
 	return ep, nil
+}
+
+// imageContextOptions maps the descriptor to sd.cpp context keys. A text
+// encoder or vision encoder means a split diffusion model (Qwen-Image, Edit);
+// without one the diffusion file is a single-file checkpoint, and an external
+// VAE only overrides its baked-in VAE.
+func imageContextOptions(spec ImageSpec) sdcpp.ContextOptions {
+	consts := sdcpp.ContextOptions{
+		VAEPath: spec.VAEPath(), LLMPath: spec.TextEncoderPath(), LLMVisionPath: spec.VisionPath(),
+		Threads: spec.Threads, Backend: spec.Backend, ParamsBackend: spec.ParamsBackend,
+		MaxVRAM: spec.MaxVRAM, DiffusionFlashAttn: spec.FlashAttention,
+	}
+	if spec.TextEncoderPath() == "" && spec.VisionPath() == "" {
+		consts.ModelPath = spec.DiffusionPath()
+	} else {
+		consts.DiffusionModelPath = spec.DiffusionPath()
+	}
+	for k, v := range spec.Extra {
+		if v == "" {
+			continue
+		}
+		switch v {
+		case "true":
+			consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: true})
+		case "false":
+			consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: false})
+		default:
+			if n, err := strconv.Atoi(v); err == nil {
+				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: n})
+			} else {
+				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: v})
+			}
+		}
+	}
+	return consts
 }
 
 func imageDevice(spec ImageSpec, o CPUOptions) string {
@@ -576,34 +626,25 @@ func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
 }
 
 func (b *imageBackend) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.stats.Requests++
-	switch outcome {
-	case "ok":
-		b.stats.OK++
-		b.stats.Images += uint64(images)
-		b.stats.Steps += uint64(steps)
-		b.stats.Megapixels += megapixels
-	case "busy":
-		b.stats.Busy++
-	case "canceled":
-		b.stats.Canceled++
+	b.stats.record(outcome, images, steps, megapixels, stepSeconds, duration)
+}
+
+// admissionOutcome mirrors endpoint.run's outcome classification so a queued
+// client cancellation is not counted as a busy rejection.
+func admissionOutcome(err error, ctx context.Context) string {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
+		return "canceled"
+	case errors.Is(err, scheduler.ErrBusy):
+		return "busy"
 	default:
-		b.stats.Failed++
+		return "error"
 	}
-	for _, s := range stepSeconds {
-		b.stats.StepSeconds.Observe(s)
-	}
-	b.stats.Duration.Observe(duration.Seconds())
 }
 
 func (b *imageBackend) status(e *endpoint) Status {
 	b.mu.Lock()
 	measured := b.measured
-	stats := b.stats
-	stats.StepSeconds = b.stats.StepSeconds.Clone()
-	stats.Duration = b.stats.Duration.Clone()
 	b.mu.Unlock()
 	s := Status{
 		Backend: "sdcpp", Resident: true, Parallel: 1,
@@ -612,7 +653,7 @@ func (b *imageBackend) status(e *endpoint) Status {
 		Image: &ImageStatus{
 			Version: b.version, Device: b.device, EstimatedMiB: b.estimated,
 			MeasuredMiB: measured, WorkingSetMiBPerMP: b.spec.Defaults.WorkingSetMiBPerMP,
-			MaxVRAM: b.spec.MaxVRAM, Stats: stats,
+			MaxVRAM: b.spec.MaxVRAM, Stats: b.stats.snapshot(),
 		},
 	}
 	for _, f := range b.spec.Files {
@@ -641,7 +682,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 	start := time.Now()
 	ctx = scheduler.WithPriority(ctx, req.Priority)
 	if err := e.admission.Acquire(ctx); err != nil {
-		b.record("busy", 0, 0, 0, nil, time.Since(start))
+		b.record(admissionOutcome(err, ctx), 0, 0, 0, nil, time.Since(start))
 		return ImageResult{}, err
 	}
 	defer e.admission.Release()
@@ -698,13 +739,13 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult,
 		var buf bytes.Buffer
 		if err := im.PNG(&buf); err != nil {
 			b.record("error", 0, 0, 0, stepSeconds, duration)
-			return ImageResult{}, fmt.Errorf("image %d: %w", i, err)
+			return ImageResult{}, fmt.Errorf("%w: image %d: %v", contracts.ErrBackend, i, err)
 		}
 		out.Images = append(out.Images, GeneratedImage{PNG: buf.Bytes(), Width: im.Width, Height: im.Height})
 	}
 	if len(out.Images) == 0 {
 		b.record("error", 0, 0, 0, stepSeconds, duration)
-		return ImageResult{}, errors.New("sd.cpp returned no images")
+		return ImageResult{}, fmt.Errorf("%w: sd.cpp returned no images", contracts.ErrBackend)
 	}
 	out.Usage = ImageUsage{
 		Images: len(out.Images), Steps: req.Steps * len(out.Images),

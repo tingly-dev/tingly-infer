@@ -111,6 +111,8 @@ type managed struct {
 	prepared loader
 	// obs outlives loads so request histograms survive idle unloading.
 	obs *observe.Recorder
+	// imageStats likewise outlives loads for image replicas.
+	imageStats *imageStatsState
 }
 
 // service is one model ID and its replicas. A removed service was replaced
@@ -266,7 +268,7 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 			if err != nil {
 				return nil, err
 			}
-			seen[cfg.ID] = true
+			seen[svc.config.ID] = true
 			out = append(out, svc)
 			continue
 		}
@@ -341,9 +343,12 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 		replicas = []Replica{{}}
 	}
 	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec, affinity: map[string]int{}}
-	for i := range replicas {
-		opts := base
-		e := &managed{svc: svc, index: i, options: opts, obs: new(observe.Recorder)}
+	for i, r := range replicas {
+		opts, err := imageOptions(r.apply(base))
+		if err != nil {
+			return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
+		}
+		e := &managed{svc: svc, index: i, options: opts, obs: new(observe.Recorder), imageStats: newImageStatsState()}
 		e.prepare = func() (loader, error) {
 			// Recheck every component digest before a cold start.
 			s, err := m.resolveImage(cfg)
@@ -860,6 +865,10 @@ func (m *Manager) start(e *managed, f *flight) {
 		}
 	} else {
 		ep.observations = e.obs
+		if ep.image != nil && e.imageStats != nil {
+			// Keep image counters across idle unloads and reloads.
+			ep.image.stats = e.imageStats
+		}
 		e.ep = ep
 		e.status.Loads++
 		if ep.placement != nil {

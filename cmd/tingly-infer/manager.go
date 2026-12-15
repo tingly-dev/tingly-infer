@@ -109,11 +109,27 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			if err != nil {
 				return nil, fmt.Errorf("invalid keep_alive for %q", r.ID)
 			}
+			if r.Isolation != nil {
+				hang := time.Duration(0)
+				if cfg.Options.Isolation != nil {
+					hang = cfg.Options.Isolation.HangTimeout
+				}
+				if *r.Isolation != "worker" {
+					hang = 0
+				}
+				if cfg.Options.Isolation, err = isolation(*r.Isolation, hang); err != nil {
+					return nil, fmt.Errorf("model %q: %w", r.ID, err)
+				}
+			}
 			if len(r.Replicas) > infer.MaxReplicas {
 				return nil, fmt.Errorf("at most %d replicas for %q", infer.MaxReplicas, r.ID)
 			}
-			for range r.Replicas {
-				cfg.Replicas = append(cfg.Replicas, infer.Replica{})
+			r.placement.apply(&cfg.Options)
+			for _, p := range r.Replicas {
+				o := cfg.Options
+				p.apply(&o)
+				layers := o.GPULayers
+				cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: &layers})
 			}
 			configs = append(configs, cfg)
 			continue

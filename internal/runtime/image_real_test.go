@@ -23,7 +23,7 @@ func TestRealImageManager(t *testing.T) {
 		ID: "sd-turbo",
 		Image: &ImageModel{
 			Diffusion: model, Library: lib, Threads: 16,
-			Defaults: ImageDefaults{Steps: 1, Width: 256, Height: 256, CFG: 1, Sampler: "euler_a"},
+			Defaults: ImageDefaults{Steps: 1, Width: 256, Height: 256, CFG: 1, Sampler: "euler_a", MaxWidth: 256, MaxHeight: 256},
 		},
 		KeepAlive: 2 * time.Second,
 	}

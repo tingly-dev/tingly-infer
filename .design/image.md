@@ -265,7 +265,7 @@ TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_
 **生命周期、预算与准入**
 
 - 一个实例是一个 sd.cpp 上下文，默认 `Parallel=1`；等待队列默认 4、超时 10 秒，可用 `queue`/`queueTimeout` 覆盖。并发放给副本，不共享上下文。
-- 估算 = 组件文件大小 + `workingSetMiBPerMegapixel`（默认 4096）× 默认像素数。配置了共享 VRAM 账本且能确定设备名时，加载前按估算原子预留，卸载归还；估算同时作为 `max_vram`（显式配置优先）交给 sd.cpp。`ImageStatus` 报告 `estimated_mib` 与 `measured_mib`。
+- 估算 = 组件文件大小 + `workingSetMiBPerMegapixel`（默认 4096）× 最大准入像素数（`maxWidth×maxHeight`），因此账本和 `max_vram` 覆盖任何被接受的请求，而不是只覆盖默认尺寸。配置了共享 VRAM 账本且能确定设备名时，加载前按估算原子预留，卸载归还；估算同时作为 `max_vram`（显式配置优先）交给 sd.cpp。`ImageStatus` 报告 `estimated_mib` 与 `measured_mib`。
 - sd.cpp 的组件在首次生成时才真正加载，因此“创建上下文”不能覆盖权重加载。本阶段在加载时记录 RSS 基线，在第一次成功生成返回后测量 `measured_mib`；失败或取消不更新它。预热探测（`eager_load`/`sd_ctx_set_model_options_for_generation`）尚未绑定，加载失败仍可能推迟到首次请求。
 - 请求在准入前校验：提示词非空，宽高 16 对齐且不超过模型上限，步数 1–1000，张数不超过上限；越界返回 `ErrPolicy`。取消由请求上下文触发 `sd_cancel_generation`，原生调用返回后才归还准入槽。
 
@@ -289,7 +289,7 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 | 项目 | 结果 |
 |---|---|
 | 256×256、1 步、CFG 1、euler_a、seed 42 | 成功出图；从首次请求到返回 13.9 秒，其中原生生成 6.34 秒（含首次组件加载），采样 1 步合计 1.01 秒 |
-| 显存/内存估算 | 2198 MiB（权重 1930 + 工作区 268），首次生成后 RSS 实测增长 2020 MiB |
+| 显存/内存估算 | 2198 MiB（权重 1930 + 256×256 工作区 268；测试把 `maxWidth/maxHeight` 设为 256，使预留与实测同尺寸）；首次成功生成后 RSS 实测增长 2020 MiB |
 | 空闲卸载 | `KeepAlive=2s`，请求结束后实例回到 `registered`，`unloads=1`，原生上下文被释放 |
 | 加载策略 | 启动时 `registered`，首个请求才加载；请求结束为 `idle` |
 

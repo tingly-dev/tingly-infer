@@ -235,6 +235,11 @@ func TestManagerImageLazyIdleUnload(t *testing.T) {
 	if f.closed() != 1 {
 		t.Fatalf("native context closed %d times", f.closed())
 	}
+	// Image counters live on the replica, so they survive the unload.
+	var metrics strings.Builder
+	if err := m.WriteMetrics(&metrics); err != nil || !strings.Contains(metrics.String(), "tingly_infer_image_images_total") {
+		t.Fatalf("image metrics lost after unload: %v", err)
+	}
 	// A later request loads again.
 	if _, err := m.GenerateImage(t.Context(), "img", ImageRequest{Prompt: "again"}); err != nil {
 		t.Fatal(err)
@@ -457,6 +462,27 @@ func TestManagerImageMetricsAndHandler(t *testing.T) {
 	m.ServeHTTP(rec, req)
 	if rec.Code == 200 {
 		t.Fatal("chat served by an image model")
+	}
+}
+
+func TestImageContextOptions(t *testing.T) {
+	single := ImageSpec{Files: []ImageFile{
+		{Role: "diffusion", Path: "/m/sd.gguf"}, {Role: "vae", Path: "/m/vae.safetensors"},
+	}}
+	c := imageContextOptions(single)
+	if c.ModelPath != "/m/sd.gguf" || c.DiffusionModelPath != "" || c.VAEPath != "/m/vae.safetensors" {
+		t.Fatalf("single-file checkpoint mapped as split: %+v", c)
+	}
+	split := ImageSpec{Files: []ImageFile{
+		{Role: "diffusion", Path: "/m/dit.gguf"}, {Role: "text", Path: "/m/te.gguf"},
+		{Role: "vision", Path: "/m/mmproj.gguf"}, {Role: "vae", Path: "/m/vae.safetensors"},
+	}, Extra: map[string]string{"model_args": "qwen_image_zero_cond_t=true", "n_threads": "4"}}
+	c = imageContextOptions(split)
+	if c.ModelPath != "" || c.DiffusionModelPath != "/m/dit.gguf" || c.LLMPath != "/m/te.gguf" || c.LLMVisionPath != "/m/mmproj.gguf" {
+		t.Fatalf("split model mapped wrong: %+v", c)
+	}
+	if len(c.Extra) != 2 || c.Extra[0].Key == "" {
+		t.Fatalf("extra options %+v", c.Extra)
 	}
 }
 
