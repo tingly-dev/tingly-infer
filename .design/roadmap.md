@@ -48,13 +48,17 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 跨特性压力与混沌测试 | 并发客户端混合优先级、身份、会话、前缀、取消与 deadline，同时热重载、强制卸载、抓取指标；HTTP 负载生成器 loadgen | 已完成 | [#14](https://github.com/tingly-dev/tingly-infer/pull/14) | 设置 TINGLY_STRESS 后在 -race 下连续 10 次通过，覆盖隔离、会话、取消、泄漏、账本与 /metrics 不变量，见[跨特性压力与混沌测试](benchmarks.md#跨特性压力与混沌测试) | 无；竞态检测需 CGO_ENABLED=1 |
 | 不可信输入模糊测试 | GGUF 头、Jinja 模板与消息内容、工具调用增量解析、HTTP 请求与身份头、YAML 服务配置、落盘 KV 文件 | 已完成 | [#17](https://github.com/tingly-dev/tingly-infer/pull/17) | 9 个 `FuzzXxx` 目标各自带种子语料，本地各跑 2–3 分钟；修复模板 OOM 与词法死循环、KV 文件与配置读取上限，见[输入解析模糊测试](fuzzing.md) | 无 |
 | llama.cpp 故障隔离 | 可选的进程外后端：每个副本一个受监管子进程，匿名管道加令牌，gob 帧承载原生生成、块事件、取消、会话与用量；崩溃与卡死检测、退避重启、Status 与 /metrics 计数；Go 选项与 YAML 按模型或全局开启 | 已完成 | tp/isolate-llama-cpp-in-supervised-25d519 | 假子进程覆盖流式中途崩溃（可重试错误、重启后成功）、卡死看门狗与取消；真实 Qwen2.5 下隔离与进程内贪心输出一致，逐 token 开销约 3–4%，见[故障隔离](isolation.md) | 无；Windows 句柄继承待真机 |
-| MLX 后端 | — | 不做 | — | — | 需要逐架构的 Go 模型代码和第二种权重格式 |
+| MLX 后端（Go 模型图） | mlx-c + Go 逐架构模型图 | 不做 | — | — | 逐架构重写模型图，见[方案 (a)](mlx.md#a-mlx-c--go-模型图不做) |
+| MLX 接入重新评估 | 调研 MLX 生态与四种接入方案，写入 mlx.md | 已完成 | [#25](https://github.com/tingly-dev/tingly-infer/pull/25) | 结论与推荐见 [MLX 接入的重新评估](mlx.md#结论) | 无 |
+| MLX 经 TB 外部 provider | 用户自行运行 oMLX、mlx_lm.server 或 LM Studio、Ollama 的 MLX 路径，TB 以自定义端点路由；补充使用说明 | 已提议 | — | 文档写明配置步骤、MLX 端口只监听回环地址，以及 Infer 语义（会话、前缀隔离、cache_control）不适用 | Apple Silicon Mac |
+| llama.cpp Metal 与 MLX 真机对比 | 同模型 GGUF Q4_K_M 与 MLX 4bit，loadgen 并发 1/4/16，预填充、解码、首 token、峰值内存与贪心输出对照 | 待硬件 | — | 结果写入 HISTORY.md，判断是否超过 1.3 倍阈值，见[验证方法](mlx.md#验证方法) | Apple Silicon Mac，建议 ≥ 32 GB |
+| 监管外部 MLX 引擎（mlx-server backend） | 复用 #20 的监管、预算、指标，HTTP 转发到固定版本的 mlx_lm.server_v2；单租户，声明前缀隔离与 cache_control 不支持 | 已提议（有条件） | — | 假 HTTP 引擎覆盖崩溃重启、stalled 判卡、断开取消、预算与多身份拒绝；真机测开销，见[方案 (b)](mlx.md#b-监管外部引擎子进程) | 上一行真机对比显示明显差距；server_v2 进入正式发行版 |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |
 | 拓扑感知优化 | — | 不做 | — | — | 本地一两张卡收益有限 |
 | KV 跨实例转移（预填充与解码分离） | — | 不做 | — | — | 属于集群规模，超出范围 |
 
-不做的任务若要重新评估，须先有实测证据，例如 Metal 真机测量显示 llama.cpp 明显不足时再评估 MLX。
+不做的任务若要重新评估，须先有实测证据。MLX 的重新评估见 [mlx.md](mlx.md)，后续是否推进取决于 Metal 与 MLX 的真机对比。
 
 ## 更新方式
 
