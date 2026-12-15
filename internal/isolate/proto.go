@@ -91,7 +91,8 @@ func (r *ChatRequest) ChatOptions() contracts.ChatOptions {
 // ImageRequest is one sd.cpp generation call. The host resolves defaults and
 // admission limits before sending, so every set field is explicit. SeedSet
 // distinguishes an explicit zero seed from a random draw, because gob omits
-// zero values and a pointer would arrive nil for both.
+// zero values and a pointer would arrive nil for both. InitImage and Mask are
+// encoded PNG/JPEG inputs, capped by the host before they cross the wire.
 type ImageRequest struct {
 	Prompt, NegativePrompt string
 	Width, Height, Steps   int
@@ -100,6 +101,8 @@ type ImageRequest struct {
 	Seed                   int64
 	Sampler, Scheduler     string
 	Count                  int
+	InitImage, Mask        []byte
+	Strength               float64
 }
 
 // Image is one generated image, already encoded as PNG so the host does not

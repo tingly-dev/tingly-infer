@@ -749,12 +749,60 @@ func hostRSSBytes() uint64 {
 	return pages * uint64(os.Getpagesize())
 }
 
+// defaultImageStrength is sd.cpp's denoising strength for img2img. A request
+// that leaves Strength zero gets it explicitly, so the value also reaches the
+// trace and the isolated worker.
+const defaultImageStrength = 0.75
+
 // normalize applies defaults and enforces the admission limits before the
 // native call. Over-limit requests are ErrPolicy.
 func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
 	d := b.spec.Defaults
 	if strings.TrimSpace(req.Prompt) == "" {
 		return req, fmt.Errorf("%w: prompt is required", ErrPolicy)
+	}
+	if len(req.InitImage) > server.MaxImageInputBytes {
+		return req, fmt.Errorf("%w: init image exceeds %d MiB", ErrPolicy, server.MaxImageInputBytes>>20)
+	}
+	if len(req.Mask) > server.MaxImageInputBytes {
+		return req, fmt.Errorf("%w: mask exceeds %d MiB", ErrPolicy, server.MaxImageInputBytes>>20)
+	}
+	if len(req.InitImage) > 0 {
+		w, h, err := sdcpp.ImageSize(req.InitImage)
+		if err != nil {
+			return req, fmt.Errorf("%w: init image: %v", ErrPolicy, err)
+		}
+		// Derive a missing dimension from the image itself; the library fits
+		// the init image to the output size, so a square default would distort
+		// an arbitrary aspect ratio. Round to the 16-pixel alignment admission
+		// requires.
+		if req.Width == 0 {
+			req.Width = alignImageDimension(w)
+		}
+		if req.Height == 0 {
+			req.Height = alignImageDimension(h)
+		}
+		if req.Count > 1 {
+			return req, fmt.Errorf("%w: count must be 1 when an init image is provided", ErrPolicy)
+		}
+		if req.Strength == 0 {
+			req.Strength = defaultImageStrength
+		}
+		if !(req.Strength > 0 && req.Strength <= 1) {
+			return req, fmt.Errorf("%w: strength must be in (0,1]", ErrPolicy)
+		}
+	} else {
+		if len(req.Mask) > 0 {
+			return req, fmt.Errorf("%w: mask requires an init image", ErrPolicy)
+		}
+		if req.Strength != 0 {
+			return req, fmt.Errorf("%w: strength requires an init image", ErrPolicy)
+		}
+	}
+	if len(req.Mask) > 0 {
+		if _, _, err := sdcpp.ImageSize(req.Mask); err != nil {
+			return req, fmt.Errorf("%w: mask: %v", ErrPolicy, err)
+		}
 	}
 	if req.Width == 0 {
 		req.Width = d.Width
@@ -793,6 +841,15 @@ func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
 		return req, fmt.Errorf("%w: count must be 1..%d", ErrPolicy, d.MaxCount)
 	}
 	return req, nil
+}
+
+// alignImageDimension rounds v to the nearest multiple of 16, with a minimum
+// of 16, so an omitted size can follow the init image through admission.
+func alignImageDimension(v int) int {
+	if v < 16 {
+		return 16
+	}
+	return (v + 8) / 16 * 16
 }
 
 func (b *imageBackend) record(sample observe.Sample, stepSeconds []float64) {
@@ -884,6 +941,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 	// Record the raw parameters first so a request rejected before
 	// normalisation still names its size, steps and guidance scale.
 	trace.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+	trace.ImageInput(len(req.InitImage) > 0, len(req.Mask) > 0, req.Strength)
 
 	var stepSeconds []float64
 	var contextBuild, sampling, vae time.Duration
@@ -903,6 +961,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 		return ImageResult{}, err
 	}
 	trace.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+	trace.ImageInput(len(req.InitImage) > 0, len(req.Mask) > 0, req.Strength)
 	if err = ctx.Err(); err != nil {
 		return ImageResult{}, err
 	}
@@ -949,6 +1008,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 			Width: req.Width, Height: req.Height, Steps: req.Steps,
 			CFG: req.CFG, FlowShift: req.FlowShift, Seed: req.Seed,
 			Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+			InitImage: req.InitImage, Mask: req.Mask, Strength: req.Strength,
 		}, func(p sdcpp.Progress) {
 			onProgress(ImageProgress{
 				Stage: p.Stage, Step: int(p.Completed), Steps: int(p.Total),
@@ -969,6 +1029,10 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 		switch {
 		case errors.Is(genErr, ErrWorker) || errors.Is(genErr, ErrClosed):
 		case errors.Is(genErr, ErrPolicy) || errors.Is(genErr, ErrUnsupported):
+		case errors.Is(genErr, sdcpp.ErrInvalidImage):
+			// A malformed init image or mask is the caller's input, not a
+			// backend fault; HTTP reports it as 400.
+			genErr = fmt.Errorf("%w: %v", ErrPolicy, genErr)
 		case errors.Is(genErr, sdcpp.ErrBusy):
 			genErr = fmt.Errorf("%w: %v", ErrBusy, genErr)
 		default:
@@ -1074,6 +1138,7 @@ func beginImageTrace(ctx context.Context, req ImageRequest, d ImageDefaults) con
 	}
 	t.Priority(req.Priority)
 	t.Image(req.Width, req.Height, req.Steps, req.Count, req.CFG)
+	t.ImageInput(len(req.InitImage) > 0, len(req.Mask) > 0, req.Strength)
 	return ctx
 }
 

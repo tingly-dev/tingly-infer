@@ -68,6 +68,9 @@ var (
 	ErrOutOfMemory = errors.New("sdcpp: out of memory")
 	// ErrClosed matches calls after Close.
 	ErrClosed = errors.New("sdcpp: context closed")
+	// ErrInvalidImage matches an init image or mask the caller supplied that
+	// cannot be decoded, so the request is at fault rather than the backend.
+	ErrInvalidImage = errors.New("sdcpp: invalid input image")
 )
 
 // Error carries a native status and the thread-local diagnostic
@@ -117,6 +120,12 @@ type api interface {
 	optSetInt(o uintptr, key string, v int64) Status
 	optSetFloat(o uintptr, key string, v float64) Status
 	optSetString(o uintptr, key, v string) Status
+	// optSetTensor sets an image (or other tensor) key. The option retains
+	// the tensor after a successful set, so the caller may free its handle.
+	optSetTensor(o uintptr, key string, tensor uintptr) Status
+	// tensorCreate copies data into a new U8 tensor of type typ and shape.
+	tensorCreate(typ int32, shape []int64, data []byte) uintptr
+	tensorFree(t uintptr)
 
 	ctxCreate(opt uintptr, out *uintptr) Status
 	ctxFree(ctx uintptr)

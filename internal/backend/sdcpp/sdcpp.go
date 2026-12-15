@@ -151,9 +151,10 @@ func (o ContextOptions) options() []Option {
 	return append(out, o.Extra...)
 }
 
-// Request is one txt2img call. Zero values keep library or model defaults:
-// 512x512, 20 steps, model-selected sampler and scheduler, CFG 7, one image.
-// CFG 1 disables guidance; a key that needs an explicit zero goes in Extra.
+// Request is one image generation call. Zero values keep library or model
+// defaults: 512x512, 20 steps, model-selected sampler and scheduler, CFG 7,
+// strength 0.75, one image. CFG 1 disables guidance; a key that needs an
+// explicit zero goes in Extra.
 type Request struct {
 	Prompt, NegativePrompt string
 	Width, Height, Steps   int
@@ -162,7 +163,16 @@ type Request struct {
 	Seed               *int64
 	Sampler, Scheduler string
 	Count              int
-	Extra              []Option
+	// InitImage starts from a PNG or JPEG (img2img). The library fits it to
+	// Width×Height; Strength selects how many of the steps repaint it.
+	InitImage []byte
+	// Mask restricts regeneration to its white or transparent pixels and
+	// requires InitImage. It is fitted to the output size like InitImage.
+	Mask []byte
+	// Strength is the denoising strength of an img2img call in (0,1]; zero
+	// keeps the library default of 0.75. It is ignored without InitImage.
+	Strength float64
+	Extra    []Option
 }
 
 func (r Request) options(seed int64) []Option {
@@ -190,6 +200,9 @@ func (r Request) options(seed int64) []Option {
 	}
 	if r.Scheduler != "" {
 		out = append(out, Option{"sample.scheduler", r.Scheduler})
+	}
+	if r.Strength > 0 {
+		out = append(out, Option{"strength", r.Strength})
 	}
 	return append(out, r.Extra...)
 }
@@ -361,6 +374,37 @@ func (l *Library) apply(opt uintptr, opts []Option) error {
 	return nil
 }
 
+// applyImage decodes data and sets key to a U8 image tensor. The option
+// retains the tensor after a successful setter, so the handle is freed here.
+func (l *Library) applyImage(opt uintptr, key string, data []byte, mask bool) error {
+	var (
+		im  Image
+		err error
+	)
+	if mask {
+		im, err = DecodeMask(data)
+	} else {
+		im, err = DecodeImage(data)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	if im.Width <= 0 || im.Height <= 0 || im.Channels < 1 || im.Channels > 4 ||
+		len(im.Pix) != im.Width*im.Height*im.Channels {
+		return fmt.Errorf("%s: %w: malformed %dx%dx%d image", key, ErrInvalidImage, im.Width, im.Height, im.Channels)
+	}
+	shape := []int64{int64(im.Channels), int64(im.Width), int64(im.Height)}
+	t := l.api.tensorCreate(tensorU8, shape, im.Pix)
+	if t == 0 {
+		return &Error{Op: "sd_tensor_create", Status: StatusOutOfMemory, Detail: l.api.lastError()}
+	}
+	defer l.api.tensorFree(t)
+	if st := l.api.optSetTensor(opt, key, t); st != StatusOK {
+		return l.fail("set "+key, st)
+	}
+	return nil
+}
+
 // Generate runs txt2img. Cancelling ctx calls sd_cancel_generation and the
 // call returns an error matching both ErrCancelled and ctx.Err(). onStep, if
 // not nil, receives progress events synchronously on the native thread and
@@ -399,6 +443,19 @@ func (c *Context) Generate(ctx context.Context, r Request, onStep func(Progress)
 	defer a.optFree(opt)
 	if err := c.lib.apply(opt, r.options(seed)); err != nil {
 		return Result{}, err
+	}
+	if len(r.InitImage) > 0 {
+		if err := c.lib.applyImage(opt, "init_image", r.InitImage, false); err != nil {
+			return Result{}, err
+		}
+	}
+	if len(r.Mask) > 0 {
+		if len(r.InitImage) == 0 {
+			return Result{}, fmt.Errorf("mask_image: %w: mask requires an init image", ErrInvalidImage)
+		}
+		if err := c.lib.applyImage(opt, "mask_image", r.Mask, true); err != nil {
+			return Result{}, err
+		}
 	}
 
 	// Once ctx is done the watcher re-issues the cancel until the native

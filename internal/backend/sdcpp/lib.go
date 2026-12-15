@@ -39,6 +39,9 @@ type native struct {
 	sdOptSetInt       func(uintptr, string, int64) int32
 	sdOptSetFloat     func(uintptr, string, float64) int32
 	sdOptSetString    func(uintptr, string, string) int32
+	sdOptSetTensor    func(uintptr, string, uintptr) int32
+	sdTensorCreate    func(int32, uintptr, *int64, unsafe.Pointer, uintptr) uintptr
+	sdTensorFree      func(uintptr)
 
 	sdCtxCreate           func(uintptr, *uintptr) int32
 	sdCtxFree             func(uintptr)
@@ -186,6 +189,9 @@ func loadNative(path string) (n *native, err error) {
 	reg(&n.sdOptSetInt, "sd_opt_set_int")
 	reg(&n.sdOptSetFloat, "sd_opt_set_float")
 	reg(&n.sdOptSetString, "sd_opt_set_string")
+	reg(&n.sdOptSetTensor, "sd_opt_set_tensor")
+	reg(&n.sdTensorCreate, "sd_tensor_create")
+	reg(&n.sdTensorFree, "sd_tensor_free")
 	reg(&n.sdCtxCreate, "sd_ctx_create")
 	reg(&n.sdCtxFree, "sd_ctx_free")
 	reg(&n.sdCtxSetProgress, "sd_ctx_set_progress_callback")
@@ -227,6 +233,21 @@ func (n *native) optSetFloat(o uintptr, k string, v float64) Status {
 func (n *native) optSetString(o uintptr, k, v string) Status {
 	return Status(n.sdOptSetString(o, k, v))
 }
+func (n *native) optSetTensor(o uintptr, k string, t uintptr) Status {
+	return Status(n.sdOptSetTensor(o, k, t))
+}
+
+// tensorCreate copies data into a new tensor. The library also copies the
+// bytes, so the Go slice may be released as soon as this returns.
+func (n *native) tensorCreate(typ int32, shape []int64, data []byte) uintptr {
+	var sz uintptr
+	if len(data) > 0 {
+		sz = uintptr(len(data))
+	}
+	return n.sdTensorCreate(typ, uintptr(len(shape)), unsafe.SliceData(shape), unsafe.Pointer(unsafe.SliceData(data)), sz)
+}
+
+func (n *native) tensorFree(t uintptr) { n.sdTensorFree(t) }
 func (n *native) ctxCreate(opt uintptr, out *uintptr) Status {
 	return Status(n.sdCtxCreate(opt, out))
 }

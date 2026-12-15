@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"mime/multipart"
 	"net/http"
 	"slices"
 	"strconv"
@@ -32,6 +33,10 @@ const (
 )
 
 var imagePolicy = media.DefaultPolicy()
+
+// MaxImageInputBytes bounds each input image of an edit request: the init
+// image and the mask are capped independently, over HTTP and the native API.
+const MaxImageInputBytes = 16 << 20
 
 // ChatRequest is the supported subset of Chat Completions inputs. Unknown
 // fields are rejected, so a parameter is either honoured or a 400.
@@ -215,8 +220,8 @@ type ImageProgress struct {
 	StepSeconds float64
 }
 
-// ImageRequest is one txt2img call to an image model. Zero Width, Height,
-// Steps, CFG, FlowShift, Count, Sampler and Scheduler take the model defaults.
+// ImageRequest is one image call to a model. Zero Width, Height, Steps, CFG,
+// FlowShift, Count, Sampler, Scheduler and Strength take the model defaults.
 // Seed nil draws a random seed, which ImageResult reports. OnProgress runs on
 // the generating goroutine and must return quickly.
 type ImageRequest struct {
@@ -226,8 +231,17 @@ type ImageRequest struct {
 	Seed                   *int64
 	Sampler, Scheduler     string
 	Count                  int
-	Priority               int
-	OnProgress             func(ImageProgress)
+	// InitImage is a PNG or JPEG to start from (img2img). When set, Count
+	// must be 1 and Width or Height left zero is derived from the image.
+	InitImage []byte
+	// Mask restricts an edit to its white or transparent pixels and requires
+	// InitImage.
+	Mask []byte
+	// Strength is the img2img denoising strength in (0,1]; zero selects the
+	// model default of 0.75. It requires InitImage.
+	Strength   float64
+	Priority   int
+	OnProgress func(ImageProgress)
 }
 
 // GeneratedImage is one encoded result. PNG holds a complete image file.
@@ -363,6 +377,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD", "/debug/requests": "GET, HEAD"}
 	if len(images) > 0 {
 		allowed["/v1/images/generations"] = "POST"
+		allowed["/v1/images/edits"] = "POST"
 	}
 	if len(embeddings) > 0 {
 		allowed["/v1/embeddings"] = "POST"
@@ -644,19 +659,11 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
 			r, trace := beginRequest(w, r)
 			fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
-			failWith := func(err error) {
-				var api *APIError
-				if errors.As(err, &api) {
-					respond(w, api.Status, errorBodyID(api.Status, api.Message, api.Param, api.Code, trace.ID()))
-					return
-				}
-				fail(400, err.Error())
-			}
 			var req imageWireRequest
 			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 			d.DisallowUnknownFields()
 			if err := d.Decode(&req); err != nil {
-				failWith(decodeError(err))
+				writeImageBadRequest(w, trace, decodeError(err))
 				return
 			}
 			if d.Decode(new(any)) != io.EOF {
@@ -674,12 +681,12 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				format = "b64_json"
 			}
 			if format != "b64_json" {
-				failWith(invalid("response_format", "response_format %q is not supported, use b64_json", format))
+				writeImageBadRequest(w, trace, invalid("response_format", "response_format %q is not supported, use b64_json", format))
 				return
 			}
 			width, height, err := parseImageSize(req.Size)
 			if err != nil {
-				failWith(err)
+				writeImageBadRequest(w, trace, err)
 				return
 			}
 			count := 1
@@ -687,11 +694,11 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				count = *req.N
 			}
 			if count < 1 {
-				failWith(invalid("n", "n must be at least 1"))
+				writeImageBadRequest(w, trace, invalid("n", "n must be at least 1"))
 				return
 			}
 			if strings.TrimSpace(req.Prompt) == "" {
-				failWith(invalid("prompt", "prompt is required"))
+				writeImageBadRequest(w, trace, invalid("prompt", "prompt is required"))
 				return
 			}
 			var cfg, flow float64
@@ -708,39 +715,81 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				Sampler: req.Sampler, Scheduler: req.Scheduler, Count: count,
 			})
 			if err != nil {
-				if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
-					fail(http.StatusGatewayTimeout, "request deadline exceeded")
-					return
-				}
-				if r.Context().Err() != nil {
-					return
-				}
-				if errors.Is(err, scheduler.ErrBusy) {
-					w.Header().Set("Retry-After", "1")
-					fail(429, err.Error())
-					return
-				}
-				if errors.Is(err, contracts.ErrBackend) {
-					fail(500, contracts.ErrBackend.Error())
-					return
-				}
-				fail(400, err.Error())
+				writeImageRunError(w, r, trace, err)
 				return
 			}
-			data := make([]map[string]any, len(result.Images))
-			for i, im := range result.Images {
-				data[i] = map[string]any{"b64_json": base64.StdEncoding.EncodeToString(im.PNG), "revised_prompt": nil}
+			writeImageResult(w, result)
+		})
+		// The edits route is the OpenAI multipart shape: image, optional mask,
+		// prompt and the same numeric fields as generations. TB owns the
+		// production gateway; this is the development surface.
+		mux.HandleFunc("POST /v1/images/edits", func(w http.ResponseWriter, r *http.Request) {
+			r, trace := beginRequest(w, r)
+			form, err := readImageEditForm(w, r)
+			if err != nil {
+				writeImageBadRequest(w, trace, err)
+				return
 			}
-			respond(w, 200, map[string]any{
-				"created": time.Now().Unix(),
-				"data":    data,
-				"usage": map[string]any{
-					"images": result.Usage.Images, "steps": result.Usage.Steps,
-					"megapixels":  result.Usage.Megapixels,
-					"queue_ms":    float64(result.Usage.QueueWait) / float64(time.Millisecond),
-					"duration_ms": float64(result.Usage.Duration) / float64(time.Millisecond),
-				},
+			target, ok := images[form.Model]
+			if !ok {
+				respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", trace.ID()))
+				return
+			}
+			format := form.ResponseFormat
+			if format == "" {
+				format = "b64_json"
+			}
+			if format != "b64_json" {
+				writeImageBadRequest(w, trace, invalid("response_format", "response_format %q is not supported, use b64_json", format))
+				return
+			}
+			width, height, err := parseImageSize(form.Size)
+			if err != nil {
+				writeImageBadRequest(w, trace, err)
+				return
+			}
+			count := 1
+			if form.N != nil {
+				count = *form.N
+			}
+			if count < 1 {
+				writeImageBadRequest(w, trace, invalid("n", "n must be at least 1"))
+				return
+			}
+			if count != 1 {
+				writeImageBadRequest(w, trace, invalid("n", "n must be 1 when an image is provided"))
+				return
+			}
+			if strings.TrimSpace(form.Prompt) == "" {
+				writeImageBadRequest(w, trace, invalid("prompt", "prompt is required"))
+				return
+			}
+			var cfg, flow, strength float64
+			if form.CFGScale != nil {
+				cfg = *form.CFGScale
+			}
+			if form.FlowShift != nil {
+				flow = *form.FlowShift
+			}
+			if form.Strength != nil {
+				if *form.Strength <= 0 || *form.Strength > 1 {
+					writeImageBadRequest(w, trace, invalid("strength", "strength must be in (0,1]"))
+					return
+				}
+				strength = *form.Strength
+			}
+			result, err := target(r.Context(), ImageRequest{
+				Prompt: form.Prompt, NegativePrompt: form.NegativePrompt,
+				Width: width, Height: height, Steps: form.Steps,
+				CFG: cfg, FlowShift: flow, Seed: form.Seed,
+				Sampler: form.Sampler, Scheduler: form.Scheduler, Count: count,
+				InitImage: form.Image, Mask: form.Mask, Strength: strength,
 			})
+			if err != nil {
+				writeImageRunError(w, r, trace, err)
+				return
+			}
+			writeImageResult(w, result)
 		})
 	}
 	if len(embeddings) > 0 {
@@ -885,6 +934,214 @@ type imageWireRequest struct {
 	Seed           *int64   `json:"seed"`
 	Sampler        string   `json:"sampler"`
 	Scheduler      string   `json:"scheduler"`
+}
+
+// maxImageEditBodyBytes bounds a multipart edit: two input images at their
+// individual caps plus text fields and framing.
+const maxImageEditBodyBytes = 2*MaxImageInputBytes + 1<<20
+
+// imageEditForm is the multipart form accepted by /v1/images/edits. Image
+// and Mask hold the encoded PNG or JPEG bytes.
+type imageEditForm struct {
+	Model, Prompt, NegativePrompt, Size, ResponseFormat, Sampler, Scheduler string
+	Steps                                                                   int
+	N                                                                       *int
+	CFGScale, FlowShift, Strength                                           *float64
+	Seed                                                                    *int64
+	Image, Mask                                                             []byte
+}
+
+var imageEditFields = map[string]bool{
+	"model": true, "prompt": true, "negative_prompt": true, "size": true,
+	"response_format": true, "n": true, "steps": true, "cfg_scale": true,
+	"flow_shift": true, "seed": true, "sampler": true, "scheduler": true,
+	"strength": true, "image": true, "mask": true,
+}
+
+// readImageEditForm streams the multipart body, enforcing the per-image and
+// total caps without spooling request parts to disk. Unknown and duplicate
+// fields are rejected, matching the JSON routes.
+func readImageEditForm(w http.ResponseWriter, r *http.Request) (imageEditForm, error) {
+	var out imageEditForm
+	r.Body = http.MaxBytesReader(w, r.Body, maxImageEditBodyBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return out, invalid("", "expected multipart/form-data: %v", err)
+	}
+	seen := make(map[string]bool, len(imageEditFields))
+	for {
+		p, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return out, decodeError(err)
+		}
+		name := p.FormName()
+		if !imageEditFields[name] {
+			p.Close()
+			return out, &APIError{Status: 400, Message: "unsupported parameter: " + name, Param: name, Code: "unsupported_parameter"}
+		}
+		if seen[name] {
+			p.Close()
+			return out, invalid(name, "%s is specified more than once", name)
+		}
+		seen[name] = true
+		if name == "image" || name == "mask" {
+			data, err := readImagePart(p, name)
+			p.Close()
+			if err != nil {
+				return out, err
+			}
+			if name == "image" {
+				out.Image = data
+			} else {
+				out.Mask = data
+			}
+			continue
+		}
+		text, err := readFormText(p, name)
+		p.Close()
+		if err != nil {
+			return out, err
+		}
+		if err := out.set(name, text); err != nil {
+			return out, err
+		}
+	}
+	if len(out.Image) == 0 {
+		return out, invalid("image", "image is required")
+	}
+	return out, nil
+}
+
+func readFormText(p *multipart.Part, name string) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(p, maxTextBytes+1))
+	if err != nil {
+		return "", decodeError(err)
+	}
+	if len(b) > maxTextBytes {
+		return "", invalid(name, "%s exceeds %d bytes", name, maxTextBytes)
+	}
+	return string(b), nil
+}
+
+func readImagePart(p *multipart.Part, name string) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(p, MaxImageInputBytes+1))
+	if err != nil {
+		return nil, decodeError(err)
+	}
+	if len(b) > MaxImageInputBytes {
+		return nil, &APIError{Status: http.StatusRequestEntityTooLarge, Param: name,
+			Message: fmt.Sprintf("%s exceeds %d MiB", name, MaxImageInputBytes>>20)}
+	}
+	if len(b) == 0 {
+		return nil, invalid(name, "%s is empty", name)
+	}
+	return b, nil
+}
+
+func (f *imageEditForm) set(name, text string) error {
+	switch name {
+	case "model":
+		f.Model = text
+	case "prompt":
+		f.Prompt = text
+	case "negative_prompt":
+		f.NegativePrompt = text
+	case "size":
+		f.Size = text
+	case "response_format":
+		f.ResponseFormat = text
+	case "sampler":
+		f.Sampler = text
+	case "scheduler":
+		f.Scheduler = text
+	case "steps":
+		v, err := strconv.Atoi(text)
+		if err != nil {
+			return invalid(name, "steps must be an integer")
+		}
+		f.Steps = v
+	case "n":
+		v, err := strconv.Atoi(text)
+		if err != nil {
+			return invalid(name, "n must be an integer")
+		}
+		f.N = &v
+	case "seed":
+		v, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return invalid(name, "seed must be an integer")
+		}
+		f.Seed = &v
+	case "cfg_scale", "flow_shift", "strength":
+		v, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+			return invalid(name, "%s must be a finite number", name)
+		}
+		switch name {
+		case "cfg_scale":
+			f.CFGScale = &v
+		case "flow_shift":
+			f.FlowShift = &v
+		default:
+			f.Strength = &v
+		}
+	}
+	return nil
+}
+
+// writeImageResult renders one successful image run in the OpenAI shape.
+func writeImageResult(w http.ResponseWriter, result ImageResult) {
+	data := make([]map[string]any, len(result.Images))
+	for i, im := range result.Images {
+		data[i] = map[string]any{"b64_json": base64.StdEncoding.EncodeToString(im.PNG), "revised_prompt": nil}
+	}
+	respond(w, 200, map[string]any{
+		"created": time.Now().Unix(),
+		"data":    data,
+		"usage": map[string]any{
+			"images": result.Usage.Images, "steps": result.Usage.Steps,
+			"megapixels":  result.Usage.Megapixels,
+			"queue_ms":    float64(result.Usage.QueueWait) / float64(time.Millisecond),
+			"duration_ms": float64(result.Usage.Duration) / float64(time.Millisecond),
+		},
+	})
+}
+
+// writeImageBadRequest renders a parsing or validation failure.
+func writeImageBadRequest(w http.ResponseWriter, trace *observe.Trace, err error) {
+	var api *APIError
+	if errors.As(err, &api) {
+		respond(w, api.Status, errorBodyID(api.Status, api.Message, api.Param, api.Code, trace.ID()))
+		return
+	}
+	respond(w, 400, errorBodyID(400, err.Error(), "", "", trace.ID()))
+}
+
+// writeImageRunError maps a backend failure to the image endpoint's status.
+// Busy is 429 with Retry-After; a backend fault is 500; anything else is a
+// request error, which includes admission and input-image validation.
+func writeImageRunError(w http.ResponseWriter, r *http.Request, trace *observe.Trace, err error) {
+	fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
+	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		fail(http.StatusGatewayTimeout, "request deadline exceeded")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, scheduler.ErrBusy) {
+		w.Header().Set("Retry-After", "1")
+		fail(429, err.Error())
+		return
+	}
+	if errors.Is(err, contracts.ErrBackend) {
+		fail(500, contracts.ErrBackend.Error())
+		return
+	}
+	fail(400, err.Error())
 }
 
 func parseImageSize(size string) (int, int, error) {

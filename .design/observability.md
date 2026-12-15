@@ -93,11 +93,12 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | `image` | 是否为生图请求。以下字段只含数字，不含提示词或负向提示词 |
 | `width` / `height` / `steps` / `cfg` / `count` | 规范化后的边长、采样步数、CFG 与请求张数 |
 | `images` | 成功请求实际产出的图片数 |
-| `context_ms` / `sampling_ms` / `vae_ms` | 文本条件与上下文构建、全部采样步的合计、VAE 解码到返回图片。采样按请求聚合，每步不单独建记录；`image_step_seconds` 直方图仍保留逐步分布 |
+| `init_image` / `inpaint` / `strength` | 是否从 init image 开始、是否带 mask 重绘，以及 img2img 的去噪强度；图像字节从不进入记录 |
+| `context_ms` / `sampling_ms` / `vae_ms` | 文本条件与上下文构建、全部采样步的合计、VAE 解码到返回图片。采样按请求聚合，每步不单独建记录；`image_step_seconds` 直方图仍保留逐步分布。img2img 的 init image VAE 编码计入 `context_ms` |
 
 **入口与传播**　[Begin](../internal/observe/request.go) 在 HTTP handler 或原生入口创建 pending trace；Manager 的 `serve`、副本的 `lease` 在同一 context 上记录路由与加载等待；`endpoint.run` 的 `Start` 采纳同一条记录并锚定生成阶段。Batch 的每一项用 `Detach` 与各自的 item id 建立独立记录，不继承批量请求。隔离 worker 通过 `ChatRequest.RequestID`/`EmbedRequest.RequestID` 收到同一 id，其 `Sample` 回传后主机只覆盖生成时间，不覆盖 id 与路由决策。
 
-生图请求（`/v1/images/generations` 与原生 `GenerateImage`）走同一套入口：`Manager.GenerateImage` 在路由和冷加载前 `Begin`，并用模型默认值补齐尺寸、步数、CFG 与张数；[runImage](../internal/runtime/image.go) 的 `Start` 采纳记录，在准入排队、加载等待、`conditioning` 到首个 `sampling`、每个采样步和 `vae_decode` 阶段写入同一条记录。原生 `sd.cpp` 进度里的逐步时间只求和，不按步建记录。是否有可用副本、排队被拒、冷加载失败或排队期间取消都在同一记录上结束，不会因为没有 endpoint 而丢失。
+生图请求（`/v1/images/generations`、`/v1/images/edits` 与原生 `GenerateImage`）走同一套入口：`Manager.GenerateImage` 在路由和冷加载前 `Begin`，并用模型默认值补齐尺寸、步数、CFG 与张数；[runImage](../internal/runtime/image.go) 的 `Start` 采纳记录，在准入排队、加载等待、`conditioning` 到首个 `sampling`、每个采样步和 `vae_decode` 阶段写入同一条记录。原生 `sd.cpp` 进度里的逐步时间只求和，不按步建记录。是否有可用副本、排队被拒、冷加载失败或排队期间取消都在同一记录上结束，不会因为没有 endpoint 而丢失。编辑请求额外记录 `init_image`/`inpaint`/`strength`，同样只有布尔与数字。
 
 **环与鉴权**　`-request-ring N` 或 `spec.server.requestRing` 启用进程级环形缓冲，`N` 默认 0 即关闭；启用后容量为 N，写满覆盖最旧记录并计数。计数器与直方图始终维护。`GET /debug/requests` 与 `/metrics` 注册在同一个 mux 上，因此受 `TINGLY_INFER_API_KEY` 下的 RequireBearer 或 TrustIdentity 保护。响应包含 `enabled`、`capacity`、`stored`、`dropped` 与最近的 `requests`。
 
@@ -109,7 +110,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 
 **边界与代价**　ring 是进程级、近似的诊断缓冲，不替代 Prometheus 的长期计数。图像请求的阶段时间由进度事件划分：`context_ms` 从后端调用到首个采样步，`sampling_ms` 是各步 `StepSeconds` 之和，`vae_ms` 从 `vae_decode` 到返回图片（没有该阶段时退化为最后一个采样步到返回，含 PNG 编码）。排在路由前被拒绝的请求只进入 ring 与 observer，因为它们的计数器属于副本，此时还没有副本可记。哈希每个提示有 O(文本长度) 开销，相对推理可忽略；生图不哈希提示，只记数字参数。
 
-**验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。[生图追踪测试](../internal/runtime/trace_image_test.go)用假引擎覆盖成功（context、聚合 sampling、VAE 与数字参数）、采样中途取消（保留已到达阶段、无 VAE）、冷加载失败与准入排队拒绝，每种请求只产生一条 ring 记录；脱敏测试证明提示与负向提示不进入 `Sample` JSON 或 ring。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
+**验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。[生图追踪测试](../internal/runtime/trace_image_test.go)用假引擎覆盖成功（context、聚合 sampling、VAE 与数字参数）、采样中途取消（保留已到达阶段、无 VAE）、冷加载失败与准入排队拒绝，每种请求只产生一条 ring 记录；编辑用例断言 `init_image`/`inpaint`/`strength` 进入记录且 ring 不含图像字节；脱敏测试证明提示与负向提示不进入 `Sample` JSON 或 ring。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
 
 ## 评测入口
 
