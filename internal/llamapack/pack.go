@@ -10,10 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
 
 const Version = "b13171"
 const receipt = ".sha256.json"
+
+// maxReceiptBytes bounds the receipt before decoding. It maps file names to
+// digests, so a real one is a few KB even for a large library directory.
+const maxReceiptBytes = 1 << 20
 
 func Dir(target string) string { return filepath.Join("lib", Version, target) }
 
@@ -71,7 +77,7 @@ func Seal(dir, target string) error {
 }
 
 func Verify(dir, target string) error {
-	data, err := os.ReadFile(filepath.Join(dir, receipt))
+	data, err := limitread.File(filepath.Join(dir, receipt), maxReceiptBytes)
 	if err != nil {
 		return err
 	}

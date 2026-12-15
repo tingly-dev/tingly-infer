@@ -444,6 +444,7 @@ func TestUnsupported(t *testing.T) {
 		{"mxfp4", configJSON(t, qwen2Base(), map[string]any{"quantization": map[string]any{"bits": 4, "group_size": 32, "mode": "mxfp4"}}), "not supported"},
 		{"qwen3_moe rope scaling", configJSON(t, qwen3MoEBase(), map[string]any{"rope_scaling": map[string]any{"type": "linear", "factor": 2}}), "ignores rope_scaling"},
 		{"negative layer count", configJSON(t, qwen2Base(), map[string]any{"num_hidden_layers": -1}), "must be in [1,"},
+		{"absurd vocab size", configJSON(t, qwen2Base(), map[string]any{"vocab_size": maxVocab + 1}), "must be in [1,"},
 		{"zero kv heads", configJSON(t, qwen2Base(), map[string]any{"num_key_value_heads": 0}), "num_key_value_heads"},
 		{"all-sliding llama", configJSON(t, llamaBase(), map[string]any{"sliding_window": 8, "layer_types": []string{"sliding_attention", "sliding_attention"}}), "at least one full_attention"},
 	}

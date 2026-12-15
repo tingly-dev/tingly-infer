@@ -17,10 +17,31 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 )
 
 // Format is the manifest and step-signature version this package reads.
 const Format = 1
+
+// Bounds for untrusted model metadata. A real config.json is a few KB; 8 MiB
+// is the same ceiling mlxplan applies to that file. A manifest lists every
+// input tensor of every exported graph: a 400B-class model has ~1.1k tensors
+// of ~150 B each, so 32 MiB leaves room for dozens of architectures and
+// quantizations in one store. The entry counts bound what the decoded
+// manifest may make a reader allocate or iterate; the real values are at most
+// ~10^4 layers (mlxplan's maxLayers), ~4x10^4 tensors for the largest MoE
+// checkpoints, and a few hundred files and match spellings per graph.
+const (
+	maxConfigBytes   = 8 << 20
+	maxManifestBytes = 32 << 20
+	maxGraphs        = 4096
+	maxModels        = 100_000
+	maxGraphLayers   = 10_000
+	maxGraphParams   = 200_000
+	maxGraphFiles    = 256
+	maxGraphMatches  = 256
+)
 
 // Manifest is manifest.json of a graph store.
 type Manifest struct {
@@ -116,7 +137,7 @@ type Runtime struct {
 
 // Load reads dir/manifest.json.
 func Load(dir string) (*Manifest, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	b, err := limitread.File(filepath.Join(dir, "manifest.json"), maxManifestBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +148,28 @@ func Load(dir string) (*Manifest, error) {
 	if m.Format != Format {
 		return nil, fmt.Errorf("manifest format %d, want %d", m.Format, Format)
 	}
+	if len(m.Graphs) > maxGraphs {
+		return nil, fmt.Errorf("manifest: %d graphs, limit %d", len(m.Graphs), maxGraphs)
+	}
+	if len(m.Models) > maxModels {
+		return nil, fmt.Errorf("manifest: %d models, limit %d", len(m.Models), maxModels)
+	}
 	for k, g := range m.Graphs {
+		if g == nil {
+			return nil, fmt.Errorf("manifest: graph %q is null", k)
+		}
+		if len(g.Layers) > maxGraphLayers {
+			return nil, fmt.Errorf("manifest: graph %q has %d layers, limit %d", k, len(g.Layers), maxGraphLayers)
+		}
+		if len(g.Params) > maxGraphParams {
+			return nil, fmt.Errorf("manifest: graph %q has %d params, limit %d", k, len(g.Params), maxGraphParams)
+		}
+		if len(g.Files) > maxGraphFiles {
+			return nil, fmt.Errorf("manifest: graph %q has %d files, limit %d", k, len(g.Files), maxGraphFiles)
+		}
+		if len(g.Matches) > maxGraphMatches {
+			return nil, fmt.Errorf("manifest: graph %q has %d matches, limit %d", k, len(g.Matches), maxGraphMatches)
+		}
 		if g.Key != k {
 			return nil, fmt.Errorf("manifest: graph %q has key %q", k, g.Key)
 		}
@@ -182,7 +224,7 @@ func (m *Manifest) Find(modelDir string, rt Runtime) (*Graph, error) {
 }
 
 func readConfig(modelDir string) (map[string]any, error) {
-	b, err := os.ReadFile(filepath.Join(modelDir, "config.json"))
+	b, err := limitread.File(filepath.Join(modelDir, "config.json"), maxConfigBytes)
 	if err != nil {
 		return nil, err
 	}

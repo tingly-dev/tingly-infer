@@ -1,15 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/limitread"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
@@ -57,14 +58,17 @@ type registration struct {
 	Replicas []placement `json:"replicas"`
 }
 
+// maxModelsBytes bounds the model catalog. It lists paths and placements, not
+// weights, so 8 MiB is room for thousands of entries and still a ceiling.
+const maxModelsBytes = 8 << 20
+
 func readModels(path string, base infer.CPUOptions, pinned bool) ([]infer.ModelConfig, error) {
-	f, err := os.Open(path)
+	data, err := limitread.File(path, maxModelsBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 	var entries []registration
-	dec := json.NewDecoder(f)
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err = dec.Decode(&entries); err != nil {
 		return nil, err

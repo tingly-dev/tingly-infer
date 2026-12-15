@@ -27,6 +27,12 @@ var stDTypes = map[string]string{
 // maxHeader bounds the JSON header; real ones are well under 1 MB.
 const maxHeader = 100 << 20
 
+// maxTensors bounds the entries read across every shard of one model
+// directory. The largest shipping MoE checkpoints have ~4x10^4 tensors
+// (Qwen3-235B is ~38k); 10^6 is far above any real checkpoint and still
+// rejects an absurd header before the map grows without bound.
+const maxTensors = 1_000_000
+
 // Shards lists the model*.safetensors files of a model directory, the same
 // pattern mlx-lm loads.
 func Shards(modelDir string) ([]string, error) {
@@ -97,6 +103,9 @@ func readHeader(path string, out map[string]Tensor) error {
 		}
 		if prev, dup := out[name]; dup {
 			return fmt.Errorf("%s: %s also in %s", path, name, prev.Shard)
+		}
+		if len(out) >= maxTensors {
+			return fmt.Errorf("%s: more than %d tensors", path, maxTensors)
 		}
 		if e.Shape == nil {
 			e.Shape = []int{}
