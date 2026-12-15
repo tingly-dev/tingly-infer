@@ -121,9 +121,10 @@ type ImageReply struct {
 const PrefixPassthrough = "passthrough"
 
 // EmbedRequest is one native embedding call. Texts are encoded verbatim under
-// PrefixPassthrough. Pooling and Dim are the host descriptor's expectations;
-// the child rejects a mismatch instead of returning vectors of the wrong
-// shape, and zero values skip the check.
+// PrefixPassthrough. Pooling is the host descriptor's expectation; Dim is the
+// expected vector width and is only sent when the descriptor width is
+// authoritative (encoder-only checkpoints). A zero value skips the check; the
+// child rejects a mismatch instead of returning vectors of the wrong shape.
 type EmbedRequest struct {
 	Texts   []string
 	Prefix  string

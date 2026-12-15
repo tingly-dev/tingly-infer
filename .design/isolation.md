@@ -42,7 +42,7 @@ TB 在进程内嵌入 Infer，llama.cpp 经 yzma/purego 作为动态库加载到
 | 生图 | `ImageRequest`：提示词、负向提示词、尺寸、步数、采样器、调度器、显式 seed 标志 | `ImageReply`：PNG、实际种子 | `EventImage` 进度 | 是；每步采样计为进度 |
 | 嵌入 | `EmbedRequest`：文本、`Prefix` 前缀策略、`Pooling`/`Dim` 期望 | `EmbedReply`：float32 向量、输入 token 数、子进程计时 | 仅进度 | 是；每个原生编码分组计为进度 |
 
-**嵌入负载上限**　嵌入调用在宿主与子进程两端执行同一套校验：单次最多 2048 条文本（`llamacpp.MaxEmbedInputs`），所有文本合计不超过 4 MiB（`runtime.MaxEmbedBytes`），与独立 HTTP 端点的 4 MiB 请求体上限一致。超限在发送前拒绝，子进程收到后还会再校验一次，避免把超大载荷经 gob 与管道复制。文本按调用方的原样编码（`PrefixPassthrough`）：BGE 的查询指令等模型特定前缀由调用方自行拼接，Infer 不添加。`Pooling` 与 `Dim` 是宿主描述符的期望值，子进程发现与已加载模型的池化方式或向量宽度不一致时返回错误，而不是回传形状错误的向量。
+**嵌入负载上限**　嵌入调用在宿主与子进程两端执行同一套校验：单次最多 2048 条文本（`llamacpp.MaxEmbedInputs`），所有文本合计不超过 4 MiB（`runtime.MaxEmbedBytes`），与独立 HTTP 端点的 4 MiB 请求体上限一致，原生路径同样受限。宿主在发送前拒绝超限请求，因此它们不会经 gob 与管道复制；子进程收到后还会再校验一次，作为防御纵深。文本按调用方的原样编码（`PrefixPassthrough`）：BGE 的查询指令等模型特定前缀由调用方自行拼接，Infer 不添加。`Pooling` 总是随请求发送；`Dim` 只在编码器-only 模型上发送（其声明宽度在加载时已与 llama.cpp 的输出宽度校验过）。带池化的解码器聊天模型以 llama.cpp 的实际输出宽度为准，GGUF 的 `embedding_length` 可能与之不同，因此不发送 `Dim` 期望；任一项不一致时子进程返回错误，而不是回传形状错误的向量。
 
 **向量传输成本**　一批嵌入的回复是 `n × dim` 个 float32，gob 编码后约为 `4 × n × dim` 字节。bge-small-en-v1.5（dim 384）每条文本约 1.5 KiB，2048 条的上限约 3 MiB。嵌入本身每个原生调用耗时数毫秒到数百毫秒，一次向量复制与 gob 编码的开销可忽略；结果只回传一次，不做流式向量。若将来出现更大维度或批量，可改为分帧或共享内存，当前不需要。
 

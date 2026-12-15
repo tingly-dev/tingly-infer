@@ -431,6 +431,47 @@ func TestIsolatedEmbedBoth(t *testing.T) {
 	if m := r.Metrics(); m.EmbeddingRequests != 1 || m.EmbeddingTokens != uint64(len(texts)) || m.Requests != 2 {
 		t.Fatalf("%+v", m)
 	}
+	// The single-model HTTP handler advertises and serves both calls even
+	// though the vectors cross the worker wire and no local embed func exists.
+	h := r.Handler()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
+	var list struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Caps struct {
+				Chat       bool `json:"chat"`
+				Embeddings bool `json:"embeddings"`
+			} `json:"capabilities"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Data) != 1 || !list.Data[0].Caps.Chat || !list.Data[0].Caps.Embeddings {
+		t.Fatalf("models %s: %v", w.Body.String(), err)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/embeddings", strings.NewReader(`{"model":"fake-isolated","input":["a"]}`)))
+	if w.Code != 200 {
+		t.Fatalf("handler embeddings %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// A pooled decoder chat checkpoint may declare a GGUF embedding_length that
+// differs from llama.cpp's output width; the worker's engine is authoritative.
+func TestIsolatedEmbedPooledDeclaredWidth(t *testing.T) {
+	t.Setenv(fakeWorkerEnv, "1")
+	t.Setenv(fakeEmbedEnv, "both")
+	spec := fakeEmbedSpec(false)
+	spec.EmbeddingDim = 4 // disagrees with the worker's actual width 8
+	ep, err := loadIsolated("fake.gguf", spec, isolatedOptions(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runtime{id: spec.ID, ep: ep}
+	defer r.Close()
+	vectors, _, err := r.Embed(t.Context(), []string{"a"})
+	if err != nil || len(vectors) != 1 || len(vectors[0]) != 8 {
+		t.Fatalf("%v %v", vectors, err)
+	}
 }
 
 // An encoder-only checkpoint can be declared isolated and is embedding-only.
@@ -465,6 +506,10 @@ func TestIsolatedEmbedCrashRestarts(t *testing.T) {
 	st := r.Status()
 	if st.Worker == nil || st.Worker.Crashes != 1 || st.Worker.Restarts != 1 || st.Worker.State != isolate.StateReady || st.Worker.PID == pid {
 		t.Fatalf("%+v", st.Worker)
+	}
+	// A crash is a failed request, not admission backpressure.
+	if m := r.Metrics(); m.EmbeddingFailed != 1 || m.EmbeddingBusy != 0 {
+		t.Fatalf("%+v", m)
 	}
 }
 

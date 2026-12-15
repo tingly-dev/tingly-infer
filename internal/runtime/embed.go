@@ -131,6 +131,8 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 		switch {
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			outcome = "canceled"
+		case errors.Is(err, ErrWorker):
+			outcome = "error" // the request failed, it was not turned away
 		case errors.Is(err, scheduler.ErrBusy):
 			outcome = "busy"
 		case err != nil:

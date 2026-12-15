@@ -356,7 +356,15 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		release()
 		return nil, err
 	}
-	r := &remote{hang: cmp.Or(iso.HangTimeout, isolate.DefaultHangTimeout), pooling: spec.Pooling, embedDim: spec.EmbeddingDim}
+	r := &remote{hang: cmp.Or(iso.HangTimeout, isolate.DefaultHangTimeout), pooling: spec.Pooling}
+	// llama.cpp's pooled width is authoritative: a decoder chat checkpoint may
+	// declare a GGUF embedding_length that differs from n_embd_out, and the
+	// in-process loader reconciles it the same way. Only an encoder-only
+	// checkpoint has its declared width checked at load, so only there is it
+	// safe to send as a wire expectation.
+	if spec.EmbeddingOnly {
+		r.embedDim = spec.EmbeddingDim
+	}
 	var first *Status
 	cfg := iso.config(cmd)
 	cfg.Status = r.setStatus
