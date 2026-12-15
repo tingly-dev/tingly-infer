@@ -381,3 +381,18 @@ Linux x86_64，80 核，CGO_ENABLED=0。一次性 venv（Python 3.14）装 mlx 0
 - MLX 的 stream 按线程保存，Go 必须 `runtime.LockOSThread`，否则 eval 报 “There is no Stream(cpu, 0) in current thread”。
 
 复查：`script/mlxfn/run.sh <venv> <模型目录> <输出目录> <libmlxc.so>`，见 [script/mlxfn](script/mlxfn/README.md)。
+
+## 2026-12-15 · MLX 轻量导出流水线（路径 A 阶段 0.5）
+
+Linux x86_64，80 核，CGO_ENABLED=0。导出环境由 uv 按 `script/mlxexport/requirements.lock` 安装（`--no-deps`，Python 3.14）：mlx 0.32.5、mlx-cpu 0.32.5、mlx-lm 0.32.2、numpy 2.5.5、tqdm 4.70.1。libmlxc 为 mlx-c 主干 `3a68346`，链接轮子中的 libmlx。模型：mlx-community/SmolLM2-135M-Instruct-8bit、Qwen2.5-0.5B-Instruct-4bit、Qwen2.5-Coder-0.5B-Instruct-4bit（均从本线程的 HF 缓存读取）。
+
+- 工具链：锁文件 `--no-deps` 安装 6 个包，89 MB，冷装 3–15 s，热装 0.13 s。对比 `pip install mlx[cpu] mlx-lm` 43 个包、324 MB、81 s，`uv` 装全部依赖 209 MB、30 s。导出器不需要 torch、transformers、huggingface_hub。
+- 不下载权重：只取 `config.json` 和 safetensors 头，远程每个模型 114–125 KB、约 3 s（含网络）；HF 缓存命中时导出 SmolLM2 共 0.45 s，峰值 RSS 约 55 MB。header、config（`--dtype float16`）、真实权重三种来源得到同一图键。config 写 `torch_dtype: bfloat16`，实际张量全为 F16，所以只用 config 时必须指定 dtype。
+- Parity：Go runner 经 `internal/backend/mlxgraph` 匹配清单、校验 SHA-256，直接读仓库自己的 `model.safetensors`，块长 16、容量 256 分块预填充 26 个 token，再贪心解码 15 步。三个模型、两种图来源，16 个位置的 logits 与 mlx-lm 原生前向最大差都为 0，贪心 token 相同。
+- 共用：Qwen2.5-0.5B-Instruct 与 Qwen2.5-Coder-0.5B-Instruct 得到同一键 `97229e444812d5c099ba`，共用一个图文件，两者 parity 都为 0。基座 Qwen2.5-0.5B（只取头信息）也是同一键。批量 5 个仓库得到 2 个键，gemma-3-270m 因 `RotatingKVCache` 被跳过并报告。
+- 分桶：单次追踪 0.09–0.11 s，SmolLM2 384 KB（30 层），Qwen 0.5B 329 KB（24 层），与容量 512–32768、块长 1–512 无关；解码加预填充两次追踪的文件 0.2 s、767 KB。SmolLM2 解码一步（真实权重，参考 BLAS）CAP 256 为 1.26 s，4096 为 1.73 s，32768 为 5.77 s。参考 BLAS 下预填充很慢：SmolLM2 两个 16 token 块共 36 s，Qwen 0.5B 共 131 s，解码 1.2 s/步与 4.1 s/步，速度不具参考性。
+- 设备：CPU 导出的图中 RoPE、SDPA、RMSNorm 原语为 0 个（已展开为 Cos/Sin/Softmax 等）。CPU 轮子不能设置 GPU 设备。
+- `.mlxfn` 字节不可复现：同一输入两次导出的文件 785229 字节，约 11.8 万字节不同（数组 id 为堆地址）。
+- 未测：7B 与 30B-A3B 仓库只取头信息的导出被本机权限策略拦截，未运行。
+
+复查：`script/mlxexport/parity.sh <venv> <libmlxc.so> <工作目录> <模型目录>...`，见 [script/mlxexport](script/mlxexport/README.md)。

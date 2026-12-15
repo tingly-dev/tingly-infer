@@ -1,0 +1,35 @@
+# mlxexport：轻量导出 MLX 计算图（转换期工具，不随 Infer 发布）
+
+把 mlx-lm 的前向一步导出成不含权重的 `.mlxfn`，供 Infer 运行时经 mlx-c（purego，无 CGO、无 Python）调用。权重直接用 mlx-community 仓库的 safetensors。设计与实测见 [.design/mlx.md 的“导出流水线”](../../.design/mlx.md#导出流水线2026-12-15)。
+
+| 文件 | 作用 |
+|---|---|
+| `requirements.in` / `requirements.lock` | 固定版本与哈希：mlx 0.32.5、mlx-cpu（Linux）或 mlx-metal（macOS）、mlx-lm 0.32.2、numpy、tqdm。`--no-deps` 安装，不装 torch、transformers、huggingface_hub |
+| `setup.sh` | 用 uv 按锁文件建环境 |
+| `mlxexport.py` | 导出器：解析模型、算键、跳过已有、按容量分桶导出、写清单。支持批量（`--list`）、`--dry-run`、tqdm 进度 |
+| `reference.py` | 测试用：mlx-lm 原生前向（真实权重、原生 KVCache）生成参考 logits |
+| `bench_buckets.py` | 测试用：逐分桶测导出耗时、文件大小，可选测解码一步耗时 |
+| `runner/`（`-tags mlxspike`） | Go 端验证：经 [`internal/backend/mlxgraph`](../../internal/backend/mlxgraph) 匹配清单、校验摘要，直接加载模型自己的 safetensors，分块预填充加贪心解码，与参考逐位比对 |
+| `parity.sh` | 串起以上步骤，支持 `--dry-run` |
+
+```sh
+script/mlxexport/setup.sh $S/venv                       # 约 3–15 s，89 MB
+$S/venv/bin/python -I script/mlxexport/mlxexport.py --out $STORE \
+  --cap 4096 --cap 32768 --chunk 128 \
+  mlx-community/Qwen2.5-0.5B-Instruct-4bit mlx-community/Qwen2.5-Coder-0.5B-Instruct-4bit
+# 批量：--list repos.txt（每行一个，# 注释）；先看计划：--dry-run
+```
+
+**模型来源**　参数可以是本地目录或 HF 仓库名。仓库名先查本地 HF 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）；缓存里没有时，只下载 `config.json`、分片索引和每个分片开头的 safetensors 头（HTTP Range，约 0.1 MB），**不下载权重**。`--source config` 只用 `config.json`，此时浮点 dtype 须用 `--dtype` 指定（mlx-community 的旧转换按 float16 保存，与 `torch_dtype` 不一致）。
+
+**产物**　`$STORE/manifest.json` 与 `$STORE/graphs/<key>-cap<CAP>-c<L>.mlxfn`。每个文件含解码（L=1）和一个预填充块长两次追踪，输入为 `tokens[1,L]`、`offset[]`、`last[1]`、每层 K、V 缓冲区 `[1,H,CAP,D]`，权重作为关键字参数；输出为 logits `[1,V]` 和新的 K、V。
+
+**Parity**（Linux CPU 需要按 [script/mlxfn](../mlxfn/README.md) 构建 libmlxc）：
+
+```sh
+script/mlxexport/parity.sh $S/venv libmlxc.so $S/parity <模型目录>... [--dry-run]
+```
+
+不用 loguru：工具链刻意只含 5 个包，错误经 tqdm 输出并以非零退出码报告。
+
+限制：只支持标准 `KVCache` 的架构（滑动窗口、SSM 等缓存种类需要各自的外观），batch 固定为 1；`.mlxfn` 跨 MLX 版本不兼容，清单记录版本，Go 端不一致时拒绝。
