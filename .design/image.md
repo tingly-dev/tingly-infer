@@ -235,6 +235,64 @@ func (r *Runtime) GenerateImage(ctx context.Context, req ImageRequest) (ImageRes
   1. OpenAI 兼容的 `/v1/images/generations` 和 `/v1/images/edits`，字段一一映射。
   2. 在 Anthropic Messages 中把生图作为 TB 托管的工具（例如 `generate_image`）。模型发出 `tool_use` 后，TB 调用 GenerateImage，再把结果作为 `tool_result` 中的 image 内容块（base64 PNG）返回。这是 TB 的网关功能，Infer 不感知。
 
+## 模型供给
+
+生图模型由多个组件文件组成，来源分散在多个 GGUF 仓库。`script/image` 把固定清单（仓库、提交、文件、大小、SHA-256）落实成本地布局，并复用 [hfcache](../hfcache) 完成解析与下载；`task image:fetch`、`task image:check` 与 `task image:list` 只做校验与落盘，不实现第二套下载逻辑。
+
+### 本地布局
+
+```text
+.local/image/<model>/
+  model.gguf          # 单文件 checkpoint（sd-turbo 使用 model_path）
+  dit.gguf            # DiT，对应 diffusion_model_path
+  text-encoder.gguf   # llm_path（Qwen2.5-VL-7B）
+  vae.safetensors     # vae_path
+  manifest.json       # 角色、仓库、提交、仓库内路径、本地名、大小、SHA-256
+```
+
+`manifest.json` 记录本次落盘的上游来源，`image:check` 会把它与代码内清单逐项比对，防止旧文件配上新清单。根目录可用 `IMAGE_DIR`/`-dir` 改，目录名与文件名固定；管理层按角色取路径，不写死仓库文件名。
+
+### 固定清单
+
+| 模型 | 组件 | 上游（固定提交） | 权重合计 | 硬件 |
+|---|---|---|---|---|
+| `sd-turbo`（默认） | `model.gguf` | `Green-Sky/SD-Turbo-GGUF` `19a31586` | 1.9 GiB | CPU |
+| `qwen-image-q2-k` | `dit.gguf` + `text-encoder.gguf` + `vae.safetensors` | `QuantStack/Qwen-Image-GGUF` `257f261f`、`mradermacher/Qwen2.5-VL-7B-Instruct-GGUF` `cfa2baa0` | 11.2 GiB | GPU，16 GB 起 |
+| `qwen-image-q4-k-m` | 同上，DiT 为 Q4_K_M | 同上 | 16.8 GiB | GPU，24 GB |
+| `qwen-image-edit-q4-k-m` | 同上，DiT 来自 Edit 仓库 | `QuantStack/Qwen-Image-Edit-GGUF` `acab6f9f`，文本编码器与 VAE 同上 | 16.8 GiB | GPU，24 GB，需参考图 |
+
+文本编码器统一为 `Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf`（4.4 GiB）；VAE 为 `VAE/Qwen_Image-VAE.safetensors`（242 MiB，位于仓库子目录）。Qwen-Image 的 DiT 没有 F16/BF16 GGUF，Q2_K 与 Q4_K_M 是显存和画质的两个折中，显存估算见[内存估算](#内存估算未实测)。默认只取 `sd-turbo`，Qwen 条目必须显式指定 `IMAGE_MODEL`，避免普通测试拉取十几 GiB。
+
+### 命令
+
+```sh
+task image:fetch                          # SD-Turbo -> .local/image/sd-turbo
+task image:check                          # 离线校验文件、摘要与 manifest.json
+task image:list                           # 列出条目、文件与大小
+task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
+```
+
+- **镜像站**：`HF_ENDPOINT=https://hf-mirror.com` 对 `hfcache` 的全部请求生效（元数据、tree、resolve、blob 重定向）；也可用 `IMAGE_ENDPOINT`/`-endpoint`。指回 huggingface.co 的重定向与分页链接会被改写到镜像；若改写会回到刚发出请求的同一 URL（镜像把请求转发给上游），则直接跟随上游，避免自环。CDN 主机保持直连。
+- **token**：`HF_TOKEN`，或 `~/.huggingface/token`；只发送给配置的端点主机，不写日志。
+- **离线**：`IMAGE_OFFLINE=1` 或 `HF_HUB_OFFLINE=1`。离线时依次查本地布局、`IMAGE_SOURCE` 与 HF 缓存；缺文件时明确报错，并列出搜索过的缓存根与 `-source` 用法。
+- **复用本机文件**：`IMAGE_SOURCE=<目录或文件>`（多个用 `:` 分隔）按大小与 SHA-256 命中后硬链接进布局，跨文件系统时复制。目录只扫描一层，不做全盘检索。
+- **缓存与续传**：下载一律经 `hfcache`，写入标准 hub 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub`）的 blob，支持 Range 续传、LFS 摘要校验和并发锁；布局中的文件是指向缓存或来源的硬链接，不重复占盘。
+- **失败处理**：任一文件大小或摘要不符即失败；写入先落到临时文件，校验后原子改名，布局中不会留下半成品。
+- **子目录**：上游把 VAE 放在 `VAE/` 下。为此 `hfcache.Download` 接受仓库内相对子路径（仍拒绝 `..`、绝对路径和反斜杠），快照与符号链接保持相对布局，见 [hfcache](../hfcache)。
+
+### 与管理层对接
+
+第二阶段 `ImageModel` 的路径直接指向上述文件：单文件模型（SD/SDXL Turbo）只填 `Diffusion`（sd.cpp 的 `model_path`），Qwen-Image 填 `Diffusion`、`TextEncoder`、`VAE`（`diffusion_model_path`、`llm_path`、`vae_path`）。组合摘要按角色和顺序计算，因此布局位置可换、下载来源可换，模型身份只由文件内容决定。供给不绑定 Manager：`serve` 通过 YAML/flag 接收路径，`image:fetch` 只保证默认根目录下有一组校验过的文件。
+
+### 本机验证（2026-12-15）
+
+- `task image:fetch IMAGE_OFFLINE=1 IMAGE_SOURCE=library/.cache/models/sd-turbo`：命中已有文件，硬链接到 `.local/image/sd-turbo/model.gguf`，SHA-256 与清单一致，未联网。
+- 再次 `task image:fetch IMAGE_OFFLINE=1`：报告 `cache hit (local layout)`。
+- `task image:check`：`OK model.gguf diffusion 1.9 GiB`，退出码 0。
+- 把布局复制到临时目录并把 `model.gguf` 截断到 1 KiB 后运行 `image:check`：`FAIL model.gguf diffusion size 1024, want 2023745376`，退出码非 0；真实文件未改动。
+- `HF_ENDPOINT=https://hf-mirror.com` 下载 Qwen-Image VAE（仓库子目录、242 MiB）：镜像 308 转发到上游后客户端跟随而不再自环，落盘 blob 的 SHA-256 与清单一致，快照符号链接指向 `../../../blobs/<digest>`。
+- `script/image` 的单元测试覆盖本地来源复用、损坏文件替换、离线缺文件、HF 缓存离线命中、`manifest.json` 缺失/过期和子目录路径；`hfcache` 新增子路径下载、离线命中与镜像转发重定向的测试。
+
 ## 原型实测
 
 2026-12-15，Linux x86_64，Intel Xeon E5-2698 v4（ggml 选择了 `libggml-cpu-haswell.so`），16 线程，CGO_ENABLED=0。使用 sd.cpp `master-1247-bb5af6a` 官方 Linux CPU 包（zip SHA-256 `4324c505189a32cffefe0317af798e6f03a172d2ae577b7bf573b9c1bde2d690`）。权重为 [Green-Sky/SD-Turbo-GGUF](https://huggingface.co/Green-Sky/SD-Turbo-GGUF) 的 `sd_turbo-f16-q8_0.gguf`（2,023,745,376 字节，SHA-256 `d50be765…1580`）。本地 HF 缓存中原先没有生图模型，这次是下载后按摘要校验的。
@@ -302,7 +360,8 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 | 阶段 | 内容 | 验收 | 硬件 |
 |---|---|---|---|
 | 1 设计与原型 | 上游事实、引擎决策、管理层设计；sdcpp 绑定与假库测试；CPU 生成一张图 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；SD-Turbo 实测成功 | 无 |
-| 2a 管理层集成（进程内，本次） | ImageModel 多文件描述与组合摘要；Manager 加载、卸载、LRU、预热与热重载；显存估算与 `max_vram`；准入与取消；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML/JSON `image` 配置 | 假引擎覆盖加载失败、取消、排队、预算拒绝与淘汰；SD-Turbo 经 Manager 在 CPU 上端到端出图并证明空闲卸载；HTTP 字段与错误测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无（CPU） |
+| 1.5 模型供给（本次） | 固定清单与本地布局；`script/image` 与 `task image:fetch`/`image:check`/`image:list`；复用 `hfcache`（HF 缓存优先、镜像站、token、续传、离线）；SD-Turbo 为默认，Qwen-Image/Edit 需显式选择 | 离线复用并校验 SD-Turbo 摘要；`image:check` 拒绝截断副本；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无 |
+| 2a 管理层集成（进程内） | ImageModel 多文件描述与组合摘要；Manager 加载、卸载、LRU、预热与热重载；显存估算与 `max_vram`；准入与取消；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML/JSON `image` 配置 | 假引擎覆盖加载失败、取消、排队、预算拒绝与淘汰；SD-Turbo 经 Manager 在 CPU 上端到端出图并证明空闲卸载；HTTP 字段与错误测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无（CPU） |
 | 2b 隔离与安装 | 生图隔离子进程、`ImageRequest`/`ImageReply` 帧与看门狗、崩溃重启；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；SONAME 冲突检测；预热探测 | 假子进程覆盖崩溃重启、卡死与取消；隔离与进程内输出一致；安装器在干净目录可复现 | 无 |
 | 3 Qwen-Image GPU 验证 | Qwen-Image Q4_K_M 与 Q8_0（+ Qwen2.5-VL-7B Q8_0、VAE）在 CUDA 上加载生成，记录各阶段显存峰值并校准估算；`max_vram` 分段与编码器放 CPU 的取舍；Edit-2509 参考图；Vulkan 与 Metal 抽查 | 1024×1024、20 步出图正常；显存实测与估算差异写入 HISTORY；取消与崩溃恢复在 GPU 上成立 | 至少一张 24 GB NVIDIA 卡（Q4_K_M 全驻留），Q8_0 全驻留需 40/48 GB；主机内存 ≥ 64 GB；Linux CUDA 需自建 sd.cpp 共享库。Metal 需 32 GB 以上统一内存的 Apple Silicon |
 

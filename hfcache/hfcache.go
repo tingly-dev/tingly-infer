@@ -616,6 +616,18 @@ func pathHasPrefix(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
+// redirectTo decides where a redirect from prev to next should go. Canonical
+// Hugging Face URLs are moved onto the configured endpoint unless that would
+// return to prev, which means the mirror forwards to upstream: then the
+// upstream target is followed as-is. It reports whether the URL changed.
+func redirectTo(next, prev, ep *url.URL) (*url.URL, bool) {
+	after, rewritten := rewriteURL(next, ep)
+	if !rewritten || (prev != nil && after.String() == prev.String()) {
+		return next, false
+	}
+	return after, true
+}
+
 // proxyFromEnv reports the proxy settings that Go's transport consults, with
 // userinfo redacted. Go does not read ALL_PROXY, so neither do we.
 func proxyFromEnv() (string, bool) {
@@ -673,15 +685,22 @@ func newClient(opt Options) (*client, error) {
 			return fmt.Errorf("%w: stopped after 10 redirects", errRedirectLoop)
 		}
 		before := req.URL
-		after, rewritten := rewriteURL(req.URL, c.ep)
-		if rewritten {
+		// Some mirrors redirect to huggingface.co with the same path. Rewriting
+		// that back onto the mirror would send us to the URL that just
+		// redirected us, so follow the upstream target instead. A genuine
+		// redirect to the current URL is still rejected below.
+		var prev *url.URL
+		if len(via) > 0 {
+			prev = via[len(via)-1].URL
+		}
+		if after, rewritten := redirectTo(req.URL, prev, c.ep); rewritten {
 			c.logf("hfcache: redirect %s -> %s (mirror rewrite)", before, after)
 			req.URL = after
 		}
 		// Go drops Authorization on a host change; a rewritten mirror request
 		// is still going to the configured endpoint, so restore it.
 		c.authorize(req)
-		if len(via) > 0 && req.URL.String() == via[len(via)-1].URL.String() {
+		if prev != nil && req.URL.String() == prev.String() {
 			return fmt.Errorf("%w: %s redirects to itself", errRedirectLoop, req.URL)
 		}
 		return nil
@@ -1152,7 +1171,7 @@ type snapshotLink struct {
 // download resumes a partial .incomplete blob with a Range request and verifies
 // the LFS SHA-256 when Hugging Face published one.
 func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blobsDir, lockDir string) (blob string, downloaded int64, shaOK bool, err error) {
-	lockName := componentName(sha + "--" + strings.ReplaceAll(f.Path, "/", "--"))
+	lockName := componentName(sha + "--" + escapePathName(f.Path))
 	lockPath := filepath.Join(lockDir, lockName+".lock")
 	lock, err := acquireLock(ctx, lockPath, c)
 	if err != nil {
@@ -1390,7 +1409,25 @@ func incompleteName(f apiFile, blob, sha string) string {
 	if blob != "" {
 		return blob + ".incomplete"
 	}
-	return componentName(strings.ReplaceAll(f.Path, "/", "--")+"."+sha) + ".incomplete"
+	return componentName(escapePathName(f.Path)+"."+sha) + ".incomplete"
+}
+
+// escapePathName maps a repository path to a file name: "-" doubles and "/"
+// becomes "-", so distinct paths cannot alias. Flattening "/" to "--" would
+// make a/b--c and a--b/c share a lock and an .incomplete file.
+func escapePathName(p string) string {
+	var b strings.Builder
+	for _, r := range p {
+		switch r {
+		case '-':
+			b.WriteString("--")
+		case '/':
+			b.WriteByte('-')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // componentName keeps a cache-side file name within the filesystem's per-name
@@ -1600,7 +1637,7 @@ func linkBlob(dir, name, blob string) error {
 	// Copy beside dst and rename into place. Writing dst directly would follow
 	// (and truncate) a symlink another resolver created concurrently, and a
 	// partial copy left at dst would later be treated as a cached file.
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(name)+".copy-")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(name)+".copy-")
 	if err != nil {
 		return err
 	}
@@ -1733,11 +1770,7 @@ func safeRelName(name string) bool {
 }
 
 func escapeRepo(repo string) string {
-	parts := strings.Split(repo, "/")
-	for i := range parts {
-		parts[i] = url.PathEscape(parts[i])
-	}
-	return strings.Join(parts, "/")
+	return escapeFilePath(repo)
 }
 
 // escapeFilePath escapes each path segment but keeps the separating slashes,

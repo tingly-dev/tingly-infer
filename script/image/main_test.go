@@ -1,0 +1,311 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tingly-dev/tingly-infer/hfcache"
+)
+
+func TestManifest(t *testing.T) {
+	if err := validateModels(); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := findModel("sd-turbo")
+	if !ok || !def.Default || def.GPU {
+		t.Fatalf("sd-turbo = %+v, %v; want the CPU default", def, ok)
+	}
+	if len(def.Files) != 1 || def.Files[0].Role != roleDiffusion {
+		t.Fatalf("sd-turbo files = %+v; want one diffusion checkpoint", def.Files)
+	}
+	for _, name := range []string{"qwen-image-q2-k", "qwen-image-q4-k-m", "qwen-image-edit-q4-k-m"} {
+		m, ok := findModel(name)
+		if !ok {
+			t.Fatalf("missing model %s", name)
+		}
+		if !m.GPU || m.Default {
+			t.Errorf("%s: GPU=%v Default=%v; want an opt-in GPU entry", name, m.GPU, m.Default)
+		}
+		roles := map[string]bool{}
+		for _, p := range m.Files {
+			roles[p.Role] = true
+		}
+		for _, role := range []string{roleDiffusion, roleTextEncoder, roleVAE} {
+			if !roles[role] {
+				t.Errorf("%s: missing role %s", name, role)
+			}
+		}
+	}
+	for _, m := range models {
+		for _, p := range m.Files {
+			if p.Revision == "main" || p.Revision == "" {
+				t.Errorf("%s: %s is not pinned to a commit", m.Name, p.Name)
+			}
+		}
+	}
+}
+
+func TestFetchFromLocalSource(t *testing.T) {
+	src := t.TempDir()
+	spec, p := tinySpec(t, src, "tiny weights")
+	root := t.TempDir()
+	var out bytes.Buffer
+
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true, Sources: []string{src}}, &out); err != nil {
+		t.Fatalf("fetch: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "cache hit (local source)") {
+		t.Errorf("output did not report the local source:\n%s", out.String())
+	}
+	dest := filepath.Join(root, spec.Name, p.Name)
+	if b, err := os.ReadFile(dest); err != nil || string(b) != "tiny weights" {
+		t.Fatalf("dest = %q, %v", b, err)
+	}
+	rec, err := readRecord(filepath.Join(root, spec.Name))
+	if err != nil || rec.Model != spec.Name || len(rec.Files) != 1 || rec.Files[0].SHA256 != p.SHA256 {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+
+	if err := checkModel(spec, root, io.Discard); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+
+	// A second fetch is satisfied by the local layout, without the source.
+	out.Reset()
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true}, &out); err != nil {
+		t.Fatalf("second fetch: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "cache hit (local layout)") {
+		t.Errorf("second fetch did not hit the layout:\n%s", out.String())
+	}
+}
+
+func TestFetchReplacesCorruptFile(t *testing.T) {
+	src := t.TempDir()
+	spec, p := tinySpec(t, src, "tiny weights")
+	root := t.TempDir()
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true, Sources: []string{src}}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, spec.Name, p.Name)
+
+	// Truncation must fail the check (the fetch install hard-links the source,
+	// so break the link before writing the corrupt copy).
+	corrupt(t, dest, []byte("tiny"))
+	if err := checkModel(spec, root, io.Discard); err == nil {
+		t.Fatal("check accepted a truncated file")
+	}
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true, Sources: []string{src}}, io.Discard); err != nil {
+		t.Fatalf("refetch: %v", err)
+	}
+	if err := checkModel(spec, root, io.Discard); err != nil {
+		t.Fatalf("check after refetch: %v", err)
+	}
+
+	// A same-size change is caught by the digest, not the size.
+	corrupt(t, dest, []byte("TINY WEIGHTS"))
+	if err := checkModel(spec, root, io.Discard); err == nil {
+		t.Fatal("check accepted a same-size corruption")
+	}
+}
+
+func TestCheckProvenance(t *testing.T) {
+	src := t.TempDir()
+	spec, _ := tinySpec(t, src, "tiny weights")
+	root := t.TempDir()
+	dir := filepath.Join(root, spec.Name)
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Sources: []string{src}}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	// A record from different pins means the layout was not produced by this
+	// manifest version.
+	rec, err := readRecord(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Files[0].Revision = strings.Repeat("b", 40)
+	b, _ := json.Marshal(rec)
+	if err := os.WriteFile(filepath.Join(dir, recordName), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkModel(spec, root, io.Discard); err == nil {
+		t.Fatal("check accepted a stale manifest")
+	}
+
+	if err := os.Remove(filepath.Join(dir, recordName)); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := checkModel(spec, root, &out); err == nil || !strings.Contains(out.String(), "missing") {
+		t.Fatalf("missing manifest check = %v\n%s", err, out.String())
+	}
+}
+
+func TestFetchOfflineMissing(t *testing.T) {
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HOME", t.TempDir())
+	spec := model{Name: "absent", Title: "Absent", Files: []pin{{
+		Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40),
+		File: "x.gguf", Name: "model.gguf", Size: 123, SHA256: strings.Repeat("0", 64),
+	}}}
+	var out bytes.Buffer
+	err := fetchModel(context.Background(), spec, t.TempDir(), fetchOptions{Offline: true}, &out)
+	if !errors.Is(err, hfcache.ErrOffline) {
+		t.Fatalf("offline error = %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "absent") || !strings.Contains(err.Error(), "-source") {
+		t.Fatalf("offline hint missing from %q / %q", out.String(), err)
+	}
+}
+
+func TestFindSource(t *testing.T) {
+	dir := t.TempDir()
+	content := "the pinned bytes"
+	sha := sha256.Sum256([]byte(content))
+	p := pin{Name: "model.gguf", File: "weights.gguf", Size: int64(len(content)), SHA256: hex.EncodeToString(sha[:])}
+
+	// A same-size but wrong file is not accepted; the right one is found
+	// under an unrelated name.
+	if err := os.WriteFile(filepath.Join(dir, "model.gguf"), []byte(strings.Repeat("x", len(content))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findSource(p, []string{dir}); err != nil || got != "" {
+		t.Fatalf("findSource(wrong) = %q, %v", got, err)
+	}
+	right := filepath.Join(dir, "copy.bin")
+	if err := os.WriteFile(right, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findSource(p, []string{t.TempDir(), dir}); err != nil || got != right {
+		t.Fatalf("findSource = %q, %v; want %s", got, err, right)
+	}
+	if got, err := findSource(p, []string{right}); err != nil || got != right {
+		t.Fatalf("findSource(file) = %q, %v", got, err)
+	}
+	if _, err := findSource(p, []string{filepath.Join(dir, "nope")}); err == nil {
+		t.Fatal("findSource accepted a missing source")
+	}
+}
+
+func TestFetchThroughHub(t *testing.T) {
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HOME", t.TempDir())
+	const rev = "89abcdef0123456789abcdef0123456789abcdef"
+	content := "hub weights"
+	sum := sha256.Sum256([]byte(content))
+	sha := hex.EncodeToString(sum[:])
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/models/org/name/revision/"):
+			fmt.Fprintf(w, `{"sha":%q}`, rev)
+		case strings.HasPrefix(r.URL.Path, "/api/models/org/name/tree/"):
+			fmt.Fprintf(w, `[{"type":"file","path":"weights.gguf","size":%d,"lfs":{"oid":%q,"size":%d}}]`,
+				len(content), sha, len(content))
+		case strings.HasPrefix(r.URL.Path, "/org/name/resolve/"+rev+"/weights.gguf"):
+			io.WriteString(w, content)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	spec := model{Name: "tiny", Title: "Tiny", Files: []pin{{
+		Role: roleDiffusion, Repo: "org/name", Revision: rev,
+		File: "weights.gguf", Name: "model.gguf", Size: int64(len(content)), SHA256: sha,
+	}}}
+
+	var out bytes.Buffer
+	if err := fetchModel(context.Background(), spec, t.TempDir(), fetchOptions{Endpoint: srv.URL}, &out); err != nil {
+		t.Fatalf("fetch: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "downloaded") {
+		t.Errorf("fetch did not report a download:\n%s", out.String())
+	}
+
+	// A fresh layout must resolve from the warm HF cache while offline and
+	// install the snapshot's symlink target as a regular file.
+	root := t.TempDir()
+	out.Reset()
+	if err := fetchModel(context.Background(), spec, root, fetchOptions{Offline: true}, &out); err != nil {
+		t.Fatalf("offline fetch: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "cache hit") {
+		t.Errorf("offline fetch did not hit the HF cache:\n%s", out.String())
+	}
+	dest := filepath.Join(root, spec.Name, "model.gguf")
+	if b, err := os.ReadFile(dest); err != nil || string(b) != content {
+		t.Fatalf("dest = %q, %v", b, err)
+	}
+	if fi, err := os.Lstat(dest); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("dest is not a regular file: %v, %v", fi, err)
+	}
+	if err := checkModel(spec, root, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallFromSymlink(t *testing.T) {
+	dir := t.TempDir()
+	content := "blob bytes"
+	blob := filepath.Join(dir, "blob")
+	if err := os.WriteFile(blob, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// hfcache snapshots use relative symlinks; installing the link itself
+	// would resolve against the destination directory instead.
+	snap := filepath.Join(dir, "snapshot")
+	if err := os.Symlink("blob", snap); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	p := pin{Name: "model.gguf", Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:])}
+	dest := filepath.Join(t.TempDir(), "model.gguf")
+	if err := install(snap, dest, p); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(dest); err != nil || string(b) != content {
+		t.Fatalf("dest = %q, %v", b, err)
+	}
+	if fi, err := os.Lstat(dest); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("dest is not a regular file: %v, %v", fi, err)
+	}
+}
+
+// tinySpec writes content into src as a pinned one-file model.
+func tinySpec(t *testing.T, src, content string) (model, pin) {
+	t.Helper()
+	name := "model.gguf"
+	if err := os.WriteFile(filepath.Join(src, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(content))
+	p := pin{
+		Role: roleDiffusion, Repo: "org/name", Revision: strings.Repeat("a", 40),
+		File: "weights.gguf", Name: name, Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:]),
+	}
+	return model{Name: "tiny", Title: "Tiny test model", Files: []pin{p}}, p
+}
+
+// corrupt replaces dest with data on a fresh inode, so a hard link to the
+// source is not modified too.
+func corrupt(t *testing.T, dest string, data []byte) {
+	t.Helper()
+	if err := os.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

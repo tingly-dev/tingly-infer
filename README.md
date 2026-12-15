@@ -46,6 +46,32 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 
 流式响应以 `[DONE]` 结束。其他权重的模型 ID 可通过 `curl -fsS http://127.0.0.1:18191/v1/models` 查询。
 
+## 生图模型（CPU）
+
+生图模型由多个文件组成。`image:fetch` 按固定清单把它们放进 `.local/image/<模型>/`：先查本地布局，再用 `IMAGE_SOURCE` 指定的本机文件，然后用共享的 HF 缓存，最后才下载；每个文件都按清单校验大小与 SHA-256。`image:check` 完全离线地校验文件、摘要和 `manifest.json` 来源记录。
+
+```sh
+task image:fetch          # SD-Turbo Q8_0，约 1.9 GiB，CPU 可跑
+task image:check
+```
+
+Qwen-Image 与 Qwen-Image-Edit 需要 GPU，权重 11–17 GiB，不随默认流程下载：
+
+```sh
+task image:list
+task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
+```
+
+镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与与管理层的对接见[模型供给](.design/image.md#模型供给)。
+
+生成入口由管理层集成接入。在它落地前，可用 sd.cpp 真机测试出图（需要已解压的 sd.cpp 共享库）：
+
+```sh
+TINGLY_SD_LIB=<sd.cpp 解压目录> \
+TINGLY_SD_MODEL=.local/image/sd-turbo/model.gguf \
+CGO_ENABLED=0 go test -count=1 -run TestRealGenerate ./internal/backend/sdcpp
+```
+
 ## Task 构建与启动
 
 `task build` 只构建，`task start` 构建并启动本机服务。使用 llama.cpp 时先安装匹配平台的运行库。Infer 可用 `CGO_ENABLED=0` 构建，加载 llama.cpp 仍需要本机动态库。

@@ -142,6 +142,46 @@ func TestPublicAPI(t *testing.T) {
 	}
 }
 
+// TestNestedFilePaths covers repository files below a subdirectory, such as
+// the Qwen-Image VAE at VAE/Qwen_Image-VAE.safetensors, and rejects traversal.
+func TestNestedFilePaths(t *testing.T) {
+	files := apiFiles()
+	files["VAE/vae.safetensors"] = "vae-weights"
+	_, srv := newAPIHub(t, files)
+	root := t.TempDir()
+	r, err := hfcache.New(hfcache.Options{Endpoint: srv.URL, CacheDir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := r.DownloadFile(context.Background(), "org/name", "", "VAE/vae.safetensors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reading through the snapshot symlink proves its relative target is right.
+	if b, err := os.ReadFile(path); err != nil || string(b) != "vae-weights" {
+		t.Fatalf("nested file = %q, %v", b, err)
+	}
+
+	// The same file is a cache hit offline, including for Download lists.
+	offline, err := hfcache.New(hfcache.Options{CacheDir: root, Offline: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := offline.Download(context.Background(), "org/name", "", []string{"VAE/vae.safetensors"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != hfcache.FromCache {
+		t.Fatalf("offline source = %q", got.Source)
+	}
+
+	for _, bad := range []string{"../x", "/abs", "VAE/../../x", `VAE\x`, "VAE//x", "VAE/"} {
+		if _, err := r.DownloadFile(context.Background(), "org/name", "", bad); !errors.Is(err, hfcache.ErrNotFound) {
+			t.Errorf("DownloadFile(%q) error = %v, want ErrNotFound", bad, err)
+		}
+	}
+}
+
 func TestPublicTypedErrors(t *testing.T) {
 	_, srv := newAPIHub(t, apiFiles())
 	offline, err := hfcache.New(hfcache.Options{CacheDir: t.TempDir(), Offline: true})
