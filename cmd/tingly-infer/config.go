@@ -33,17 +33,19 @@ type configFile struct {
 			Observe *bool          `yaml:"observe"`
 		} `yaml:"server"`
 		Runtime struct {
-			Library      *string        `yaml:"library"`
-			PinnedOnly   *bool          `yaml:"pinnedOnly"`
-			Context      *int           `yaml:"context"`
-			Parallel     *int           `yaml:"parallel"`
-			Queue        *int           `yaml:"queue"`
-			QueueTimeout *time.Duration `yaml:"queueTimeout"`
-			Batch        *bool          `yaml:"batch"`
-			BatchTokens  *int           `yaml:"batchTokens"`
-			Sessions     *int           `yaml:"sessions"`
-			SessionTTL   *time.Duration `yaml:"sessionTTL"`
-			GPULayers    *int           `yaml:"gpuLayers"`
+			Library    *string `yaml:"library"`
+			PinnedOnly *bool   `yaml:"pinnedOnly"`
+			Context    *int    `yaml:"context"`
+			// DefaultMaxTokens caps requests that omit max_tokens.
+			DefaultMaxTokens *int           `yaml:"defaultMaxTokens"`
+			Parallel         *int           `yaml:"parallel"`
+			Queue            *int           `yaml:"queue"`
+			QueueTimeout     *time.Duration `yaml:"queueTimeout"`
+			Batch            *bool          `yaml:"batch"`
+			BatchTokens      *int           `yaml:"batchTokens"`
+			Sessions         *int           `yaml:"sessions"`
+			SessionTTL       *time.Duration `yaml:"sessionTTL"`
+			GPULayers        *int           `yaml:"gpuLayers"`
 		} `yaml:"runtime"`
 		Resources struct {
 			MaxLoaded      *int    `yaml:"maxLoaded"`
@@ -213,6 +215,7 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "lib", r.Library)
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)
+	setDefault(values, "default-max-tokens", r.DefaultMaxTokens)
 	setDefault(values, "parallel", r.Parallel)
 	setDefault(values, "queue", r.Queue)
 	setDefault(values, "queue-timeout", r.QueueTimeout)

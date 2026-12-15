@@ -69,6 +69,7 @@ type fakeDecoder struct {
 	params decoder.SamplingParams
 	prompt []int
 	yields int
+	limit  int
 }
 
 // Closing quotes and brackets rank first so documents finish quickly.
@@ -76,7 +77,7 @@ var preference = map[byte]float32{'"': 10, '}': 9, ']': 8, '0': 7, '1': 7, ',': 
 
 func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
 	f.mu.Lock()
-	f.params, f.prompt, f.yields = params, slices.Clone(ids), 0
+	f.params, f.prompt, f.yields, f.limit = params, slices.Clone(ids), 0, limit
 	script := f.script
 	f.mu.Unlock()
 	var generated []int

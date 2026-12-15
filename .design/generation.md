@@ -32,7 +32,7 @@
 |---|---|---|
 | model | 支持 | 未知模型返回 404，code 为 model_not_found |
 | messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null 或 text 片段数组。image_url、input_audio、file 片段返回 400。user 消息的 name 返回 400 |
-| max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。默认 64，超过窗口或策略上限返回 400 |
+| max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。省略时按剩余窗口取值，见下文[默认输出长度](#默认输出长度)。显式值超过窗口或策略上限返回 400 |
 | temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
 | seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |
 | stop | 支持 | 字符串或至多 4 个非空字符串，每个不超过 256 字节。见下文停止序列 |
@@ -60,6 +60,22 @@
 | POST /v1/completions | 拒绝（404） | 旧补全接口需要绕过模板的原始提示路径和 echo、suffix、best_of 等语义，暂不提供 |
 | POST /v1/embeddings | 拒绝（404） | llama.cpp 需以 embeddings 模式和池化方式创建上下文，属于新的引擎路径 |
 | 其他 /v1 路由 | 拒绝（404） | 返回 OpenAI 错误对象，code 为 unknown_url。已知路由用错方法返回 405 和 Allow |
+
+### 默认输出长度
+
+Open WebUI 等 OpenAI 客户端常省略 max_tokens。原先 HTTP 默认 64，长回答被截断。现在请求同时省略 max_tokens 和 max_completion_tokens 时，输出上限取以下三者的最小值：
+
+- 提示词分词后窗口的剩余量。
+- 部署默认上限 Policy.DefaultMaxTokens（`-default-max-tokens`、YAML `spec.runtime.defaultMaxTokens`），0 表示 [contracts.DefaultOutputTokens](../internal/contracts/chat.go) 即 4096。
+- 设置了 Policy.MaxOutputTokens 时取该值。
+
+用满上限时 finish_reason 为 length，流式结束帧相同。提示词占满窗口时返回 400。显式给出的值仍按原规则校验，不会被缩小：超过策略上限、不小于窗口，或与提示词合计超出窗口时返回 400。
+
+实现上，[ChatRequest.Options](../internal/server/http.go) 只在省略时设置 ChatOptions.FitContext，不写死数值。[准入](../internal/runtime/control.go)在策略检查前用部署默认值和策略上限填入 MaxTokens，[生成层](../internal/generation/chat.go)分词后用协议无关的 contracts.FitOutput 收紧到剩余窗口。TinyStories 演示后端用自己的分词计数做同样的收紧。尺寸逻辑不放在 OpenAI 代码里，以后加入 Anthropic Messages 等协议时可以复用。Anthropic Messages 要求 max_tokens，TB 和原生 Go 调用方继续显式传值。ChatOptions.MaxTokens=0 且未设 FitContext 时仍返回错误，原生语义不变。
+
+考虑过两种替代方案。一是在 HTTP 层把默认值直接换成窗口大小，但提示词长度只有分词后才知道，大多数请求会因合计超窗被拒。二是让原生 MaxTokens=0 表示自动，这会悄悄改变 TB 和 Go 调用方的语义。选定方案的代价是默认回答可能很长，CPU 上可能接近 timeout（默认 3m），部署可用 -default-max-tokens 调低。
+
+长输出不改变缓存和批处理不变式：生成层始终保证提示词与输出合计不超过窗口，与显式请求相同。会话和前缀 KV 按窗口分配，llama.cpp 批处理上下文为每条序列保留完整窗口，步预算只限制每步提交的 token 数，与单个请求的输出长度无关。TestOmittedMaxTokens 用假后端覆盖短提示、接近满窗、满窗、部署默认、策略上限、显式值和流式 length。
 
 ### 停止序列
 

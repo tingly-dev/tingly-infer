@@ -29,6 +29,7 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 | Go 字段 | Worker 参数 | TB 原生环境变量 | 默认 |
 |---|---|---|---|
 | Policy.MaxOutputTokens | -max-output-tokens | TINGLY_INFER_MAX_OUTPUT_TOKENS | 0，使用模型窗口 |
+| Policy.DefaultMaxTokens | -default-max-tokens（YAML spec.runtime.defaultMaxTokens） | 未开放 | 0，使用 4096 |
 | Policy.DisableTools | -disable-tools | TINGLY_INFER_DISABLE_TOOLS | false |
 | Policy.DisableThinking | -disable-thinking | TINGLY_INFER_DISABLE_THINKING | false |
 | SessionTTL | -session-ttl | 未开放 | 0，启用 sessions 后默认 5m |
@@ -36,7 +37,7 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 | BatchTokens | -batch-tokens | 未开放 | 启用批处理时 256 |
 | VRAM | -vram-mib / -vram-context-mib | TINGLY_INFER_VRAM_MIB / TINGLY_INFER_VRAM_CONTEXT_MIB | 不启用 |
 
-正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超额请求被拒绝，调用方须显式调低 max_tokens。HTTP 和 TB 缺省请求预算为 64，部署更低上限时也要相应设置请求预算。
+正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超额请求被拒绝，调用方须显式调低 max_tokens。独立 HTTP 请求省略 max_tokens 时，预算取剩余窗口、DefaultMaxTokens 和 MaxOutputTokens 的最小值，不会因策略上限被拒，见[默认输出长度](generation.md#默认输出长度)。原生 Go 调用方须显式传入 MaxTokens。
 禁用工具同时拒绝工具定义、assistant 的调用历史和 tool 回传。禁用思考拒绝显式打开开关，不能保证模型内部没有推理过程。
 
 ## 失败与验证

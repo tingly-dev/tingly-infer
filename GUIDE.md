@@ -148,8 +148,9 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 
 每次传入完整对话，可选一条开头的 system（developer 视为 system）。普通对话由 user 和 assistant 交替，末条为 user。
 content 可以是字符串或 text 片段数组，图像等其他片段返回 400。默认贪心解码，可设置 temperature（0–2）、
-top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二选一，默认 64。模板、历史和输出预算合计最多
-2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
+top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二选一。都省略时输出到窗口用尽为止，最多 4096 tokens（`-default-max-tokens`
+或 YAML `spec.runtime.defaultMaxTokens` 可改，同时受 `-max-output-tokens` 约束），用满时 finish_reason 为 length。
+显式值超出窗口或策略上限返回 400。模板、历史和输出预算合计最多 2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
 工具接口见下节。跨请求 KV 复用默认关闭。未知字段返回 400，错误对象的 param 指出字段，code 为 unsupported_parameter。
 
 ### OpenAI 参数
@@ -607,7 +608,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
-| spec.runtime | library、pinnedOnly、context、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.models[] | 必填 path，可选 id。省略 id 时按权重推导 |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |

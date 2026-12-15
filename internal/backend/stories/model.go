@@ -135,6 +135,9 @@ func (m *Model) encode(s string) []int {
 	}
 }
 
+// PromptTokens counts the context a prompt occupies, including BOS.
+func (m *Model) PromptTokens(prompt string) int { return len(m.encode(prompt)) }
+
 // Generate performs greedy decoding. The context budget includes BOS.
 func (m *Model) Generate(ctx context.Context, prompt string, limit int) (contracts.Result, error) {
 	var result contracts.Result
