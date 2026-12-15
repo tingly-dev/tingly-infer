@@ -32,6 +32,9 @@ type configFile struct {
 			Port    *int           `yaml:"port"`
 			Timeout *time.Duration `yaml:"timeout"`
 			Observe *bool          `yaml:"observe"`
+			// RequestRing keeps the most recent request traces for
+			// GET /debug/requests. Zero disables the ring; counters stay on.
+			RequestRing *int `yaml:"requestRing"`
 		} `yaml:"server"`
 		Runtime struct {
 			Library    *string `yaml:"library"`
@@ -308,6 +311,9 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
 		return nil, errors.New("spec.server.port must be 1..65535")
 	}
+	if s.RequestRing != nil && *s.RequestRing < 0 {
+		return nil, errors.New("spec.server.requestRing must not be negative")
+	}
 	if rt := c.Spec.Routing; rt.CacheWeight != nil && *rt.CacheWeight < 0 || rt.PinWeight != nil && *rt.PinWeight < 0 {
 		return nil, errors.New("spec.routing weights must not be negative")
 	}
@@ -327,6 +333,7 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "port", s.Port)
 	setDefault(values, "timeout", s.Timeout)
 	setDefault(values, "observe", s.Observe)
+	setDefault(values, "request-ring", s.RequestRing)
 	setDefault(values, "lib", r.Library)
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)

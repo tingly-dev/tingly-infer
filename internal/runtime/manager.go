@@ -710,6 +710,9 @@ func (m *Manager) route(id string) server.Run {
 }
 
 func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
+	// Start the per-request trace before routing so the replica choice and
+	// cold-load wait are part of the same record.
+	ctx, _ = observe.Begin(ctx, "")
 	if svc.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
 	}
@@ -913,6 +916,9 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefi
 				svc.hint[cache.Boundary(prefix, id)] = e.index
 			}
 			m.mu.Unlock()
+			if t := observe.Pending(ctx); t != nil {
+				t.Route(e.index, string(decision.reason))
+			}
 			return e, ep, nil
 		}
 		if pin >= 0 || ctx.Err() != nil || errors.Is(err, ErrClosed) {
@@ -955,11 +961,14 @@ func (m *Manager) lease(ctx context.Context, e *managed) (*endpoint, error) {
 		go m.start(e, f)
 	}
 	m.mu.Unlock()
+	wait := time.Now()
 	select {
 	case <-ctx.Done():
+		observe.Active(ctx).LoadWait(time.Since(wait))
 		m.release(e)
 		return nil, ctx.Err()
 	case <-f.done:
+		observe.Active(ctx).LoadWait(time.Since(wait))
 		if f.err != nil {
 			m.release(e)
 			return nil, f.err

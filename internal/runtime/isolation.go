@@ -167,6 +167,7 @@ func (r *remote) chat(ctx context.Context, trace *observe.Trace, msgs []contract
 	}
 	req := isolate.NewChatRequest(msgs, opt)
 	req.Key, req.Owner = s.Key, s.Owner
+	req.RequestID = trace.ID()
 	req.Text, req.Tools, req.Blocks = emit != nil, opt.OnToolCall != nil, opt.OnBlock != nil
 	sent := time.Now()
 	f, err := c.Call(ctx, &isolate.Frame{Method: "chat", Chat: req}, true, func(ev *isolate.Event) error {
@@ -212,7 +213,7 @@ func (r *remote) embed(ctx context.Context, trace *observe.Trace, texts []string
 	if err != nil {
 		return nil, contracts.Usage{}, lost(err)
 	}
-	req := &isolate.EmbedRequest{Texts: texts, Prefix: isolate.PrefixPassthrough, Pooling: r.pooling, Dim: r.embedDim}
+	req := &isolate.EmbedRequest{Texts: texts, Prefix: isolate.PrefixPassthrough, Pooling: r.pooling, Dim: r.embedDim, RequestID: trace.ID()}
 	sent := time.Now()
 	f, err := c.Call(ctx, &isolate.Frame{Method: "embed", Embed: req}, true, nil)
 	if f != nil && f.Reply != nil {

@@ -660,3 +660,24 @@ func TestPoolCloseWaitsForCopy(t *testing.T) {
 	close(slow.gate)
 	within(t, "Close after copy", func() { <-closed })
 }
+
+// TakePrefixRestore reports a tier restore as a restore and a live entry as
+// a recompute, which is what a request trace records.
+func TestTakePrefixRestoreReportsRestore(t *testing.T) {
+	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+	p := New(1, 2, time.Minute, func() State { return &offKV{} })
+	p.SetTier(tier)
+	defer p.Close()
+	a, b := seq(1, 8), seq(50, 8)
+	fill(t, p, "alice", a)
+	fill(t, p, "alice", b) // evicts a into the tier
+	ids := append(a, 99)
+	k, s, restored := p.TakePrefixRestore(PrefixKey{Scope: "alice"}, Identity{}, ids, nil)
+	if s == nil || !restored || s.Match(ids) != len(a) {
+		t.Fatalf("restore: %v %v", restored, s)
+	}
+	p.Finish(k, true, len(ids), len(a))
+	if _, _, restored := p.TakePrefixRestore(PrefixKey{Scope: "alice"}, Identity{}, ids, nil); restored {
+		t.Fatal("live entry reported a restore")
+	}
+}

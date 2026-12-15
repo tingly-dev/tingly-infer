@@ -326,6 +326,8 @@ func run() error {
 		}
 		server.Handler = m.Handler()
 	}
+	// The request ring is process-wide and off by default.
+	infer.SetRequestRing(svc.requestRing)
 	next := server.Handler
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), *timeout)

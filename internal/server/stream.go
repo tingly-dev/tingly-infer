@@ -22,6 +22,9 @@ func usage(r contracts.Result) map[string]any {
 type eventStream struct {
 	w         http.ResponseWriter
 	id, model string
+	// requestID is echoed in the final chunk and in a failure event so a
+	// client can correlate the stream without exposing its content.
+	requestID string
 	created   int64
 	started   bool
 }
@@ -44,6 +47,9 @@ func (s *eventStream) chunk(delta any, reason any, counts map[string]any) error 
 		choices = append(choices, map[string]any{"index": 0, "delta": delta, "finish_reason": reason})
 	}
 	frame := map[string]any{"object": "chat.completion.chunk", "model": s.model, "id": s.id, "created": s.created, "choices": choices}
+	if reason != nil && s.requestID != "" {
+		frame["request_id"] = s.requestID
+	}
 	if counts != nil {
 		frame["usage"] = counts
 	}
@@ -83,7 +89,15 @@ func (s *eventStream) Finish(result contracts.Result, includeUsage bool) {
 }
 
 func (s *eventStream) failure() {
-	s.send([]byte(`{"error":{"type":"server_error","message":"inference interrupted","param":null,"code":null}}`))
+	body := map[string]any{"error": map[string]any{"type": "server_error", "message": "inference interrupted", "param": nil, "code": nil}}
+	if s.requestID != "" {
+		body["request_id"] = s.requestID
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return
+	}
+	s.send(data)
 }
 
 // A call is a pair of deltas so clients can correlate arguments by index.

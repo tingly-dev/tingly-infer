@@ -116,9 +116,18 @@ func (p *Pool) Hold(key PrefixKey, id Identity) (PrefixHold, bool) {
 // request takes another entry or runs cold. Only a request with breakpoints
 // may evict an entry that holds live ones.
 func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpoint) (string, State) {
+	k, s, _ := p.TakePrefixRestore(key, id, ids, marks)
+	return k, s
+}
+
+// TakePrefixRestore is TakePrefix that also reports whether the leased KV was
+// restored from the offload tier instead of being decoded again. The boolean
+// lets a request trace say "restore" or "recompute" without inspecting the
+// payload.
+func (p *Pool) TakePrefixRestore(key PrefixKey, id Identity, ids []int, marks []Breakpoint) (string, State, bool) {
 	if !PrefixEnabled(key, id) || len(ids) <= p.minTokens {
 		p.dropMarks(marks)
-		return "", nil
+		return "", nil, false
 	}
 	scope := normalScope(key.Scope)
 	owner := bind("prefix", scope, id)
@@ -172,14 +181,14 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpo
 		e.hint = hint
 		e.lease = &lease{marks: marks, keep: keep}
 		p.mu.Unlock()
-		return best, e.session
+		return best, e.session, false
 	}
 	k, e, v, err := p.createLocked(owner, id, evictPinned)
 	if err != nil {
 		// All entries are busy or hold breakpoints. Use the ordinary decode path.
 		p.bp.dropped += uint64(len(marks))
 		p.mu.Unlock()
-		return "", nil
+		return "", nil, false
 	}
 	e.hint = hint
 	e.scope = sha256.Sum256([]byte(scope))
@@ -188,7 +197,7 @@ func (p *Pool) TakePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpo
 	p.mu.Unlock()
 	// Copy the evicted entry out without holding the pool lock.
 	p.retire(v)
-	return k, s
+	return k, s, false
 }
 
 func (p *Pool) dropMarks(marks []Breakpoint) {
@@ -205,7 +214,7 @@ func (p *Pool) dropMarks(marks []Breakpoint) {
 // lock to free the evicted victim and read the payload. On failure it uses
 // the live candidate best if it is still idle and matching, otherwise k
 // runs cold.
-func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, best string, keep int, owner [32]byte, ids []int, marks []Breakpoint) (string, State) {
+func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, best string, keep int, owner [32]byte, ids []int, marks []Breakpoint) (string, State, bool) {
 	c := p.tier.claim(r)
 	if c != nil {
 		e.pins = c.pins
@@ -217,13 +226,13 @@ func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, b
 	p.mu.Unlock()
 	p.retire(v)
 	if p.tier.load(c, s) == nil {
-		return k, s
+		return k, s, true
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.entries[k] != e {
 		p.bp.dropped += uint64(len(marks))
-		return "", nil // the pool closed meanwhile
+		return "", nil, false // the pool closed meanwhile
 	}
 	if b := p.entries[best]; best != "" && b != nil && !b.busy && b.owner == owner && b.session.Match(ids) >= p.minTokens && longestPin(b.pins, time.Now()) <= keep {
 		p.drop(k)
@@ -231,13 +240,13 @@ func (p *Pool) restorePrefix(k string, e *cacheEntry, v *victim, r *offloaded, b
 		b.busy = true
 		b.hint = e.hint
 		b.lease = &lease{marks: marks, keep: keep}
-		return best, b.session
+		return best, b.session, false
 	}
 	e.session.Dispose()
 	e.session = p.create()
 	e.pins = nil
 	e.lease = &lease{marks: marks}
-	return k, e.session
+	return k, e.session, false
 }
 
 // breakpointCounters are cumulative, under Pool.mu.

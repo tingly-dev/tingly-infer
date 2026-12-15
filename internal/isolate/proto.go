@@ -63,6 +63,7 @@ type ChatRequest struct {
 	Messages            []contracts.Message
 	Options             contracts.ChatOptions
 	Key, Owner          string // explicit session handle and namespace
+	RequestID           string // host correlation id, for worker logs and traces
 	Text, Tools, Blocks bool   // host installed emit, OnToolCall, OnBlock
 	// Options.ParallelToolCalls: ParallelSet false means nil.
 	ParallelSet, Parallel bool
@@ -126,10 +127,11 @@ const PrefixPassthrough = "passthrough"
 // authoritative (encoder-only checkpoints). A zero value skips the check; the
 // child rejects a mismatch instead of returning vectors of the wrong shape.
 type EmbedRequest struct {
-	Texts   []string
-	Prefix  string
-	Pooling string
-	Dim     int
+	Texts     []string
+	Prefix    string
+	Pooling   string
+	RequestID string // host correlation id, for worker logs and traces
+	Dim       int
 }
 
 // EmbedReply completes an embedding call. Vectors keep the input order, one

@@ -58,6 +58,7 @@ func configFlags() *flag.FlagSet {
 	fs.Int("route-cache-weight", 0, "")
 	fs.Int("route-pin-weight", 0, "")
 	fs.Int("default-max-tokens", 0, "")
+	fs.Int("request-ring", 0, "")
 	return fs
 }
 
@@ -106,6 +107,7 @@ func TestInvalidConfig(t *testing.T) {
 		{"CUDA0, CUDA1", "CUDA0, CUDA0"}, {"[3, 2]", "[1]"}, {"splitMode: row", "splitMode: tensor"}, {"{layers: 0}", "{devices: [CUDA0], splitMode: row}"},
 		{"{count: 2}", "{count: 0}"}, {"{count: 2}", "{count: 17}"}, {"placements:", "count: 2\n        placements:"}, {"- devices: [CUDA1]", "- devices: []"}, {"{count: 2}", "{count: 2, extra: 1}"}, {"{count: 2}", "{placements: []}"}, {"[3, 2]", "[0, 1]"}, {"[3, 2]", "[.nan, 2]"}, {"layers: 0}", "layers: 0}\n---\n{}"},
 		{"cacheWeight: 3", "cacheWeight: -1"}, {"pinWeight: 1", "pinWeight: -1"},
+		{"port: 18200", "port: 18200, requestRing: -1"},
 	} {
 		body := strings.Replace(service, pair[0], pair[1], 1)
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
@@ -278,5 +280,20 @@ spec:
 	}
 	if _, err := readConfig(path, configFlags()); err == nil {
 		t.Fatal("path and image accepted together")
+	}
+}
+
+func TestRequestRingConfig(t *testing.T) {
+	body := strings.Replace(service, "port: 18200", "port: 18200, requestRing: 64", 1)
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs := configFlags()
+	if _, err := readConfig(path, fs); err != nil {
+		t.Fatal(err)
+	}
+	if got := fs.Lookup("request-ring").Value.String(); got != "64" {
+		t.Fatalf("request-ring = %s", got)
 	}
 }

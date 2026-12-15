@@ -50,6 +50,15 @@ scrape_configs:
 
 标签只有 model、replica，以及 state、outcome、device，不含身份或会话。原生接入时调用 `m.WriteMetrics(w)`，或把 `infer.MetricsHandler(m)` 挂到已鉴权的路由。指标清单见[Prometheus 指标](.design/observability.md#prometheus-指标)。
 
+单请求排查用请求追踪。每个推理请求都有 id：受信任调用方可带 `X-Request-Id`（1–128 个可见 ASCII 字符），否则自动生成；响应头、错误对象顶层和 SSE 最终 chunk 都会返回同一个 id。需要保留最近记录时显式开启（默认关闭，计数器始终维护）：
+
+```sh
+task start MODEL=/path/to/chat.gguf -- -request-ring 256
+curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/debug/requests
+```
+
+`/debug/requests` 与 `/metrics` 使用同一凭证。记录包含排队、加载等待、副本与路由原因、缓存命中 token、恢复或重算、TTFT、解码和停止原因，以及提示长度和摘要前缀；不含提示正文、输出、身份值、凭证或会话句柄。原生调用用 `infer.WithObserver(ctx, func(infer.Sample){...})` 收集同一条记录，用 `infer.WithRequestID` 指定 id，`infer.SetRequestRing(n)` 控制环大小。详见[请求追踪](.design/observability.md#请求追踪与-debugrequests)。
+
 批量评测可使用[默认清单](benchmark/smoke.json)，先准备 `.local/qwen.gguf`。运行结果和基线比较方式见[评测套件](.design/benchmarks.md)。
 
 ```sh
@@ -685,13 +694,13 @@ kill -HUP "$(pgrep -x tingly-infer)"
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
 ```
 
-HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、observe、requestRing、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
 
 | 字段 | 含义 |
 |---|---|
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
-| spec.server | port、timeout、observe。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
+| spec.server | port、timeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY |
 | spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、isolation、workerHangTimeout。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |

@@ -113,6 +113,45 @@ func errorBody(status int, msg, param, code string) map[string]any {
 	return map[string]any{"error": e}
 }
 
+// errorBodyID is errorBody with the request correlation id at the top level,
+// so a client can quote it without exposing request content.
+func errorBodyID(status int, msg, param, code, id string) map[string]any {
+	b := errorBody(status, msg, param, code)
+	if id != "" {
+		b["request_id"] = id
+	}
+	return b
+}
+
+// beginRequest starts the per-request trace and echoes its id. A bearer-
+// authenticated caller may choose the id through X-Request-Id; anyone else
+// gets a generated one, so the header can never carry request content into
+// logs or the debug ring.
+func beginRequest(w http.ResponseWriter, r *http.Request) (*http.Request, *observe.Trace) {
+	id := ""
+	if trusted(r.Context()) {
+		id = observe.CleanRequestID(r.Header.Get(observe.RequestIDHeader))
+	}
+	ctx, t := observe.Begin(r.Context(), id)
+	w.Header().Set(observe.RequestIDHeader, t.ID())
+	return r.WithContext(ctx), t
+}
+
+// requestID only establishes the id and header for a route that dispatches
+// several independent requests, such as a batch. It does not begin a shared
+// trace that the items would adopt.
+func requestID(w http.ResponseWriter, r *http.Request) string {
+	id := ""
+	if trusted(r.Context()) {
+		id = observe.CleanRequestID(r.Header.Get(observe.RequestIDHeader))
+	}
+	if id == "" {
+		id = observe.NewRequestID()
+	}
+	w.Header().Set(observe.RequestIDHeader, id)
+	return id
+}
+
 // decodeError names the offending field of a JSON decoding failure.
 func decodeError(err error) error {
 	var typeErr *json.UnmarshalTypeError
@@ -321,7 +360,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 	// Answer with an API error object instead of the mux's plain-text 404.
 	// The catch-all also receives method mismatches on known paths, which
 	// the mux would otherwise answer with 405.
-	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD"}
+	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD", "/debug/requests": "GET, HEAD"}
 	if len(images) > 0 {
 		allowed["/v1/images/generations"] = "POST"
 	}
@@ -350,9 +389,20 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		respond(w, 200, body)
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { observe.Serve(w, metrics) })
+	// The request ring is an operator diagnostic like /metrics and is
+	// protected the same way, by the middleware that wraps this handler. It
+	// records sizes, a prompt digest prefix and decisions, never text,
+	// outputs or identity values.
+	mux.HandleFunc("GET /debug/requests", func(w http.ResponseWriter, r *http.Request) {
+		enabled, capacity, stored, dropped, records := observe.Requests()
+		respond(w, 200, map[string]any{"enabled": enabled, "capacity": capacity, "stored": stored, "dropped": dropped, "requests": records})
+	})
 	if batch != nil {
 		mux.HandleFunc("POST /v1/batches", func(w http.ResponseWriter, r *http.Request) {
-			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			// Items dispatch independently, so this id covers the batch
+			// envelope only; each item begins its own trace.
+			id := requestID(w, r)
+			fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", id)) }
 			var body BatchBody
 			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBatchBytes))
 			d.DisallowUnknownFields()
@@ -416,7 +466,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				return
 			}
 			if _, ok := routes[model]; !ok {
-				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", id))
 				return
 			}
 			results, err := batch(r.Context(), model, reqs)
@@ -463,11 +513,12 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		})
 	}
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+		r, trace := beginRequest(w, r)
+		fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
 		failWith := func(err error) {
 			var api *APIError
 			if errors.As(err, &api) {
-				respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+				respond(w, api.Status, errorBodyID(api.Status, api.Message, api.Param, api.Code, trace.ID()))
 				return
 			}
 			fail(400, err.Error())
@@ -497,7 +548,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		modelID := req.Model
 		target, ok := routes[modelID]
 		if !ok {
-			respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+			respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", trace.ID()))
 			return
 		}
 		if !req.Stream && req.StreamOptions != nil {
@@ -530,10 +581,12 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		var emit func(string) error
 		if req.Stream {
 			stream = NewEventStream(w, modelID)
+			stream.requestID = trace.ID()
 			emit = stream.content
 			opt.OnToolCall = stream.Call
 			contracts.BindStart(&opt, stream.start)
 		}
+		trace.Decoded()
 		result, err := target(r.Context(), req.Messages, opt, emit, session)
 		if err != nil {
 			w.Header().Del(SessionHeader)
@@ -589,11 +642,12 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 	})
 	if len(images) > 0 {
 		mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
-			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			r, trace := beginRequest(w, r)
+			fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
 			failWith := func(err error) {
 				var api *APIError
 				if errors.As(err, &api) {
-					respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+					respond(w, api.Status, errorBodyID(api.Status, api.Message, api.Param, api.Code, trace.ID()))
 					return
 				}
 				fail(400, err.Error())
@@ -611,7 +665,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 			}
 			target, ok := images[req.Model]
 			if !ok {
-				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", trace.ID()))
 				return
 			}
 			// Only inline output is offered; there is no URL or object storage.
@@ -691,11 +745,12 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 	}
 	if len(embeddings) > 0 {
 		mux.HandleFunc("POST /v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
-			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			r, trace := beginRequest(w, r)
+			fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
 			failWith := func(err error) {
 				var api *APIError
 				if errors.As(err, &api) {
-					respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+					respond(w, api.Status, errorBodyID(api.Status, api.Message, api.Param, api.Code, trace.ID()))
 					return
 				}
 				fail(400, err.Error())
@@ -713,7 +768,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 			}
 			target, ok := embeddings[req.Model]
 			if !ok {
-				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", trace.ID()))
 				return
 			}
 			// Only float vectors are returned. base64 is a transport encoding
@@ -731,6 +786,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				failWith(err)
 				return
 			}
+			trace.Decoded()
 			result, err := target(r.Context(), texts)
 			if err != nil {
 				if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
