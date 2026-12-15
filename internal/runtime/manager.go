@@ -766,7 +766,8 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 	}
 }
 
-// Reload applies a new catalog as a diff against the current one. Unchanged
+// Reload applies a new catalog as a diff against the current one. On error
+// the result is empty and nothing changed. Unchanged
 // models keep their instances, sessions and KV. Added models register and
 // warm if Preload. Changed models (any configuration field or file digest)
 // are replaced load-then-swap: the new instance warms while the old one keeps
@@ -795,7 +796,7 @@ func (m *Manager) Reload(ctx context.Context, configs []ModelConfig, maxLoaded i
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return res, ErrClosed
+		return ReloadResult{}, ErrClosed
 	}
 	m.all = slices.DeleteFunc(m.all, func(e *managed) bool {
 		return e.svc.removed && e.ep == nil && e.pending == nil && e.status.Leases == 0 && !e.unloading

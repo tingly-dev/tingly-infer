@@ -156,7 +156,12 @@ func (s *serviceReloader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res, err := s.logReload(ctx)
 	if err != nil {
-		w.WriteHeader(http.StatusConflict)
+		// 409: the file or its warm-up was rejected. 503: shutdown or timeout.
+		status := http.StatusConflict
+		if errors.Is(err, infer.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			status = http.StatusServiceUnavailable
+		}
+		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(map[string]any{
 			"error":      map[string]string{"type": "invalid_request_error", "message": err.Error()},
 			"generation": s.manager.Generation(),

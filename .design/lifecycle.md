@@ -122,7 +122,7 @@ stateDiagram-v2
 
 **进程级字段**　监听端口、请求超时、observe、llama.cpp 库路径以及 vramMiB、vramContextMiB 无法在运行中修改。端口和超时属于已启动的 http.Server，动态库在进程内只加载一次，显存账本被所有实例共享。文件中这些字段变化时，重载被拒绝并提示 `cannot change without a restart`。鉴权来自环境变量 TINGLY_INFER_API_KEY，不在文件中。其余全局字段（context、parallel、queue、sessions、gpuLayers、pinnedOnly 等）和 maxLoaded 可以实时修改，修改后受影响的模型全部归为替换。
 
-**触发**　独立服务以 -config 启动时，Unix 上 SIGHUP 触发重载。设置 TINGLY_INFER_API_KEY 后另开放 `POST /admin/reload`，与推理接口使用同一 bearer 校验，返回 ReloadResult 或带当前 generation 的 409。未设置密钥时不注册该端点。[重载器](../cmd/tingly-infer/reload.go)与启动共用 defineServiceFlags：在新的 FlagSet 上先套用启动时的命令行参数，再读取文件，因此命令行参数继续覆盖文件，文件中删去的字段回到默认值，结果与重启一致。TB 等 Go 调用方直接调用 Manager.Reload 和 Generation。旧 JSON 清单（-models）不支持重载。
+**触发**　独立服务以 -config 启动时，Unix 上 SIGHUP 触发重载。设置 TINGLY_INFER_API_KEY 后另开放 `POST /admin/reload`，与推理接口使用同一 bearer 校验，返回 ReloadResult。配置或预热被拒绝时返回 409，关闭或超时返回 503，均附带当前 generation。SIGHUP 重载不设超时，进程退出时取消。未设置密钥时不注册该端点。[重载器](../cmd/tingly-infer/reload.go)与启动共用 defineServiceFlags：在新的 FlagSet 上先套用启动时的命令行参数，再读取文件，因此命令行参数继续覆盖文件，文件中删去的字段回到默认值，结果与重启一致。TB 等 Go 调用方直接调用 Manager.Reload 和 Generation。旧 JSON 清单（-models）不支持重载。
 
 **验证**　[reload_test.go](../internal/runtime/reload_test.go) 使用假文件和假后端。TestReloadDiff 覆盖四类差异、摘要变化、先加载后切换和重复重载。TestReloadRejectsAtomically 覆盖空清单、重复 ID、缺失文件、非法 keepAlive、预热超限、预热失败、取消和关闭后重载。TestReloadDrainsInFlight 在 synctest 中验证在途请求跨越重载完成后旧实例才卸载。TestReloadKeepsSessions 验证未变化模型（含多副本）的会话句柄在重载后继续可用，被替换模型的句柄返回 ErrStale。TestReloadHealth 检查 generation 与模型列表。命令行侧 TestReloadConfig 覆盖命令行覆盖、字段回到默认值和进程级字段拒绝，TestReloadEndpointRequiresKey 检查鉴权。
 
