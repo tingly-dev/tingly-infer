@@ -46,7 +46,7 @@ Result.Usage() 按此表直接给出 Anthropic 的四个字段，以及按 TTL �
 
 ## 验收
 
-运行 [双协议测试](../gateway_tools_test.go) 比较同一提示的普通响应、重复响应和 SSE 末帧。Linux amd64、llama.cpp CPU、Qwen2.5 Q4 实测两种协议都得到上例的重复请求计数。单元测试另覆盖身份摘要、不同范围、丢弃、失败和生成 token 排除。
+运行 [双协议测试](../gateway_tools_test.go) 比较同一提示的普通响应、重复响应和 SSE 末帧。Linux amd64、llama.cpp CPU、Qwen2.5 Q4 实测两种协议都得到上例的重复请求计数。单元测试另覆盖身份摘要、不同范围、丢弃、失败和生成 token 排除。思考块、预算、停止序列与工具组合的真实权重验证见下文 [Anthropic Messages 对齐](#anthropic-messages-对齐)的验证段，由 `TestThinkingBlocksLive` 在设置 `TINGLY_QWEN3` 时执行。
 
 ## 协议与身份
 
@@ -88,7 +88,7 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | cache_control 在 thinking 块或 tool_result 内层块上 | 缺失 | 一致 | 报错，与 Anthropic 一致 |
 | 顶层自动 cache_control | 缺失 | 不做 | TB 可把它放到最后一个可缓存块上；不带断点的请求本来就走自动前缀复用 |
 | 最小可缓存长度 | 缺失 | 有损 | 短于 MinPrefixTokens（默认 16）的断点不保留、不报错，Anthropic 的 512 至 4096 下限不适用于本地模型 |
-| thinking 块（历史回放） | 缺失：只能丢弃 | 一致 | 转为 Turn.Reasoning，按模型模板的历史规则在当前工具循环内保留 |
+| thinking 块（历史回放） | 缺失：只能丢弃 | 一致 | 转为 Turn.Reasoning，按模型模板的历史规则在当前工具循环内保留。Qwen3-0.6B 实测 thinking+text 历史可回放；只有思考、没有可见文本的轮次仍被拒绝 |
 | thinking.signature | 缺失 | 不做 | 输入保留但不校验，输出为空字符串 |
 | redacted_thinking | 缺失 | 有损 | 接受后丢弃，本地模型无法解读 |
 | image 块 | 缺失 | 一致（需视觉投影） | Message.Blocks 中的 image，source 支持 Anthropic 的 base64 与 url；块顺序与文本保持一致。模型必须加载 mmproj，否则返回 ErrUnsupported；只允许 user 消息，每个请求至多 4 张、每张至多 8 MiB。OpenAI 入口只接受 data URI。图像请求不使用前缀池与会话 KV，见[图像输入](generation.md#图像输入) |
@@ -99,10 +99,10 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | 服务器工具（web_search 等） | 不做 | 不做 | 由 TB 或客户端处理 |
 | tool_choice auto / any / tool / none | 一致 | 一致 | ToolChoice 分别取 `"auto"`、`"required"`、`{"type":"function","function":{"name":…}}`、`"none"` |
 | disable_parallel_tool_use | 一致 | 一致 | ParallelToolCalls=false |
-| any 或 tool 与 thinking 同用 | 一致 | 一致 | 两边都拒绝 |
+| any 或 tool 与 thinking 同用 | 一致 | 一致 | 两边都拒绝；Qwen3-0.6B 上强制调用与 thinking 在原生和 HTTP 入口均返回 400 |
 | thinking.type enabled / disabled | 一致 | 一致 | EnableThinking。模型不支持时返回 ErrUnsupported |
-| thinking.budget_tokens | 缺失 | 一致 | ThinkingBudget，取值 1 到 MaxTokens−1。本地窗口小，不强制 Anthropic 的 1024 下限。模板没有推理标记时报错 |
-| stop_sequences | 有损：至多 4 个 | 一致 | Stop。原生至多 16 个，每个至多 256 字节。OpenAI 入口仍限 4 个 |
+| thinking.budget_tokens | 缺失 | 一致 | ThinkingBudget，取值 1 到 MaxTokens−1。本地窗口小，不强制 Anthropic 的 1024 下限。模板没有推理标记时报错。Qwen3-0.6B Q8_0 上预算 8 生成 8 个思考 token 后强制结束并回答 |
+| stop_sequences | 有损：至多 4 个 | 一致 | Stop。原生至多 16 个，每个至多 256 字节。OpenAI 入口仍限 4 个。Qwen3-0.6B 实测只匹配可见正文，隐藏思考中的匹配不触发 |
 | temperature | 一致 | 一致 | 取值 [0,2]，覆盖 Anthropic 的 [0,1] |
 | top_p | 一致 | 一致 | TopP |
 | top_k | 缺失 | 一致 | TopK，两个后端都由采样器实现 |
@@ -116,10 +116,10 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 
 | Anthropic 字段 | 改前 | 现在 | Infer 字段与说明 |
 |---|---|---|---|
-| content[] | 有损：只有 Text 和 ToolCalls，推理不可见 | 一致 | Result.Blocks，按生成顺序排列 thinking、text、tool_use。Text 和 ToolCalls 保持不变 |
+| content[] | 有损：只有 Text 和 ToolCalls，推理不可见 | 一致 | Result.Blocks，按生成顺序排列 thinking、text、tool_use。Text 和 ToolCalls 保持不变。Qwen3-0.6B 实测 thinking→text 与 thinking→tool_use 顺序 |
 | tool_use.id | 一致 | 一致 | 以 `call_` 开头的随机字符串，客户端视为不透明值 |
-| stop_reason | 有损：FinishReason 的 stop 无法区分 end_turn 和 stop_sequence | 一致 | Result.StopReason：end_turn、max_tokens、stop_sequence、tool_use。FinishReason 仍是 OpenAI 值 |
-| stop_sequence | 缺失 | 一致 | Result.StopSequence。多个序列同时命中时取最早出现的位置，位置相同取 Stop 中靠前的一个 |
+| stop_reason | 有损：FinishReason 的 stop 无法区分 end_turn 和 stop_sequence | 一致 | Result.StopReason：end_turn、max_tokens、stop_sequence、tool_use。FinishReason 仍是 OpenAI 值。Qwen3-0.6B 实测四种值 |
+| stop_sequence | 缺失 | 一致 | Result.StopSequence。多个序列同时命中时取最早出现的位置，位置相同取 Stop 中靠前的一个。Qwen3-0.6B 实测可见正文命中并回显，隐藏思考不命中 |
 | pause_turn、refusal | 不做 | 不做 | 本地没有服务器工具或安全拦截 |
 | usage.input_tokens | 有损：TB 自行计算 P−R−W | 一致 | Result.Usage().InputTokens，三项输入之和等于 PromptTokens |
 | usage.cache_read_input_tokens | 一致 | 一致 | Usage().CacheReadInputTokens，即 CachedTokens |
@@ -134,7 +134,7 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 |---|---|---|---|
 | message_start | 有损 | 有损 | TB 在调用前发送。此时提示还未编码，usage 以 message_delta 为准 |
 | content_block_start / delta / stop（text） | 有损：emit 只有文本，没有块边界 | 一致 | ChatOptions.OnBlock，delta 的 Block.Text 对应 text_delta |
-| thinking 块与 thinking_delta | 缺失 | 一致 | OnBlock 的 thinking 块。不产生 signature_delta |
+| thinking 块与 thinking_delta | 缺失 | 一致 | OnBlock 的 thinking 块。不产生 signature_delta。Qwen3-0.6B 实测 thinking_delta 与块边界 |
 | tool_use 块与 input_json_delta | 有损：OnToolCall 一次给出完整调用 | 一致 | start 带 ID 和 Name，随后一个包含完整 Input 的 delta，然后 stop。参数通过校验后才发出，不逐 token 输出 |
 | message_delta | 有损 | 一致 | 由 Result 的 StopReason、StopSequence 和 Usage() 构造 |
 | message_stop、ping、error | TB | TB | 错误按 TB 现有规则映射 |
@@ -161,7 +161,19 @@ TB 现有 nativeClient 用 `infer.ChatRequest` 严格解码并调用 `Options()`
 
 **代价**　思考内容现在会出现在 Result.Blocks 和 OnBlock 中。需要隐藏推理的部署由 TB 决定是否转发，或用 Policy.DisableThinking 关闭思考。is_error 只能以文本前缀表达（见上表）。tool_use 的参数在校验后整体发出，客户端看不到逐 token 的参数。原生 stop 上限从 4 提高到 16，过滤器开销随序列数线性增长。
 
-**验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。[真实权重测试](../internal/runtime/anthropic_live_test.go) TestThinkingBudgetLive 在设置 TINGLY_QWEN3 或 TINGLY_QWEN35 后检查思考块不超过预算且仍有回答，没有思考模式的权重跳过。本仓库的共享权重目录只有 Qwen2.5 与 SmolLM2，没有 Qwen3 或 Qwen3.5，所以真实模型上的思考预算仍未实测。
+**验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。
+
+[真实权重测试](../internal/runtime/anthropic_live_test.go) 现在覆盖 Qwen3-0.6B Q8_0（SHA-256 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`，`task fetch` 经 `hfcache` 取得，内置 ID `qwen3-0.6b`）。`TestThinkingBlocksLive` 在 GoInfer CPU、窗口 2048 上验证：
+
+- 提示 `只回答数字：1+1等于几？`（18 prompt tokens）、预算 8、上限 200：生成 72 token，思考块 8 token（文本重编码 7），块为 thinking→text，`end_turn`；`Result.Blocks`、每个 `OnBlock` delta 的累加和可见 `Text` 一致。
+- 块事件按每块 `content_block_start`、若干 `content_block_delta`、`content_block_stop` 排列（Index 递增、不交错），测试断言块顺序与 delta 累加；`message_start`、`message_delta`、`message_stop` 由网关在调用前后添加，测试不验证网关的这层报文。
+- 上限 2 时 2 token、空文本、`max_tokens`；预算 ≥ `max_tokens` 或未开启思考会在解码前报错。另一次单独探测中，预算 16 的思考块在 16 token 后结束；不设预算、上限 128 时 0.6B 把 128 token 全部用于思考，只有 thinking 块、`max_tokens`、无可见文本。这两项没有进入自动化断言。
+- 可见文本中的停止序列命中后返回 `stop_sequence` 并回显，文本在命中前截断；只出现在隐藏思考中的停止序列不触发，输出与思考逐字不变。
+- 自动工具调用与思考同用得到 thinking→tool_use 两块（`get_weather`，`{"city": "Paris"}`，`tool_use`）；强制调用（语法约束）或 `response_format` 与思考同用，原生返回错误、独立 OpenAI HTTP 入口返回 400。
+- thinking+text 助手块通过 `Message.Blocks` 回放后模型继续回答；只有思考、没有可见文本的助手轮次仍被拒绝（与其他非法块相同）。
+- `TestThinkingBudgetLive` 继续在设置 `TINGLY_QWEN3`/`TINGLY_QWEN35` 时做跨模型预算烟测，无思考模式的权重跳过。
+
+真实运行没有暴露块、预算、停止序列或工具组合的产品缺陷；此前“共享权重目录没有 Qwen3、真实模型思考预算未实测”的限制已解除，剩余限制只有 0.6B 无预算时容易把输出预算耗在思考上，以及思考-only 轮次不能回放。数字与完整输出见 [HISTORY](../HISTORY.md#2026-12-15--qwen3-真实权重上的思考块anthropic-对齐复验)。
 
 ### TB 后续改动
 
