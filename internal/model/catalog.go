@@ -13,7 +13,12 @@ const (
 	SmolVLMSHA256 = "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65"
 	// SmolVLMProjectorSHA256 is the matching mmproj, verified with mtmd.
 	SmolVLMProjectorSHA256 = "7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd"
-	DefaultContext         = 2048
+	// LFM2AudioSHA256 identifies the LFM2-Audio-1.5B Q8_0 chat weights.
+	LFM2AudioSHA256 = "adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214"
+	// LFM2AudioProjectorSHA256 is the matching audio mmproj
+	// (clip.has_audio_encoder, clip.projector_type=lfm2a), verified with mtmd.
+	LFM2AudioProjectorSHA256 = "e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f"
+	DefaultContext           = 2048
 )
 
 // Checkpoint is one pinned entry of the built-in catalog. Projector, when set,
@@ -37,6 +42,10 @@ var checkpoints = map[string]Checkpoint{
 	"9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031": {ID: Qwen3ID},
 	// SmolVLM pins the mmproj but keeps the content-derived weights ID.
 	SmolVLMSHA256: {Projector: SmolVLMProjectorSHA256, LlamaOnly: true},
+	// LFM2-Audio likewise pins its audio mmproj without renaming the route.
+	// The projector, not the catalog, decides whether the component role is
+	// audio-projector.
+	LFM2AudioSHA256: {Projector: LFM2AudioProjectorSHA256, LlamaOnly: true},
 	// GoInfer v0.27 dequantizes its Q4_K/Q6_K tensors, so it runs on either backend.
 	"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db": {ID: Qwen4BitID},
 	// SmolLM2 needs libllama for its smollm pre-tokenizer, which GoInfer declines.

@@ -10,10 +10,12 @@ import (
 )
 
 // Component roles name the files a model descriptor declares. The projector
-// is a component of its own, not part of the weights.
+// is a component of its own, not part of the weights. An audio-only projector
+// keeps a distinct role so a descriptor names which encoder it carries.
 const (
-	RoleWeights   = "weights"
-	RoleProjector = "projector"
+	RoleWeights        = "weights"
+	RoleProjector      = "projector"
+	RoleAudioProjector = "audio-projector"
 )
 
 // Component is one hashed file of a model descriptor. Identity covers every
@@ -58,7 +60,8 @@ type Info struct {
 	// projector content does not. The public ID still comes from the weights.
 	Identity string `json:"identity"`
 	// Projector is the declared mmproj component. Its zero value means the
-	// deployment did not supply one; Role is RoleProjector when set.
+	// deployment did not supply one; Role is RoleProjector, or
+	// RoleAudioProjector for an audio-only projector, when set.
 	Projector             Component `json:"projector,omitzero"`
 	ProjectorArchitecture string    `json:"projector_architecture,omitempty"`
 	// Embedding reports a model whose GGUF declares a pooling type. Pooling is
