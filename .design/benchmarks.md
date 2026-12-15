@@ -114,7 +114,18 @@ go run ./script/loadgen -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0
 TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model qwen2.5-0.5b-instruct -n 200 -c 8 -session-rate 0.5 -users 4 -cancel-rate 0.1
 ```
 
+## 端到端冒烟矩阵
+
+单元测试逐个覆盖了新能力，但模板、路由、缓存、媒体输入和进程生命周期组合后的回归只有在一次真实运行里才会暴露。[script/e2e](../script/e2e/main.go) 用[小模型配置](../script/e2e/e2e.yaml)跑一条固定顺序的冒烟矩阵：非流式与流式聊天、强制工具调用、思考预算、双副本前缀缓存路由、批量、LoRA 选择、KV q8_0、嵌入、视觉、音频、文生图、img2img、`/metrics`、`/debug/requests`、二进制 serve/SIGTERM 排空，以及 `validate` 与 `pull --dry-run`。
+
+**运行**　`task e2e`，或 `CGO_ENABLED=0 go run ./script/e2e`。`--list` 打印步骤、分组和说明；`--only chat,vision` 只跑指定步骤。每一步自包含：缺少权重、投影文件或动态库时以缺失路径跳过，不计失败。模型角色通过 YAML 的 `env` 与 `default` 解析，默认路径指向 `.local/`；也可用 `--root` 改变仓库根。生成的图片写到 `--out`（默认临时目录）。
+
+**取舍**　矩阵默认使用真实本地权重和真实动态库，而不是假后端：假后端已经由单元测试和压力套件覆盖，这里要验证的是真实加载、真实分词与真实 HTTP 形状。为了把总时长压在一分钟左右，聊天/工具/思考/批量/副本走 GoInfer CPU，只有 KV 量化、LoRA、嵌入、视觉、音频和生图需要 llama.cpp/sd.cpp；副作用是缺少动态库时这六步跳过，其余步骤仍可运行。各步骤自包含会重复加载权重（0.5B 模型约 1 至 3 秒），换取 `--only` 的独立可执行性和失败隔离；图片步骤共享一个 Manager，避免重复加载 sd.cpp。
+
+**判定**　每条聊天路径要求非空文本和有效 token 计数；工具调用要求 `finish_reason=tool_calls` 和 `city=Paris`；思考预算要求存在 thinking 块且受预算限制的推理短于不限额运行；副本路由要求第二次相同前缀请求的 `cached_tokens>0` 且至少一次 cache-hit 路由；KV 要求状态报告 `q8_0`；嵌入要求 384 维 L2 归一化且相关句余弦大于无关句；视觉要求识别红色；音频要求识别报纸出版方；生图要求可解码的 256×256 PNG，img2img 要求结果与输入不同；`/metrics` 要求严格解析出 `tingly_infer_requests_total`；请求环要求记录数增长且不含提示文本。CLI 步骤要求进程退出码为 0，排空步骤还要求排空期间新请求被拒绝而进行中的流正常收到 `[DONE]`。
+
 ## 一键试用与示例权重
+
 
 `task serve:qwen|hy` 获取示例权重（HY 另装并检查 llama.cpp）、构建并在前台运行 worker；`task curl:qwen|hy` 对运行中的 worker 等待 `/healthz`、从 `/v1/models` 读取模型 ID 并做 curl 冒烟检查。逻辑放在 [script/try/try.sh](../script/try/try.sh)，Taskfile 只传变量。脚本调用已有任务（example:*:fetch、llama:fetch、llama:check、build），不复制构建参数。
 

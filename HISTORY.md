@@ -10,6 +10,71 @@
 | 2026-12-13 | `0ac8dfa62` | M2，摘要识别 Qwen3-0.6B，按请求启用思考，验证输出截断 |
 | 2026-12-13 | `9df45a30c` | M2，双模型并行、目录重载、失败回滚、在途请求排空 |
 | 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出；音频输入（mtmd） |
+| 2026-12-15 | 本分支 | 端到端冒烟矩阵（script/e2e、task e2e）：19/19 通过 |
+
+## 2026-12-15 · 端到端冒烟矩阵
+
+Linux amd64，Xeon E5-2698 v4（80 线程），Go 1.27.3，CGO_ENABLED=0。
+运行前后 `/proc/loadavg` 为 2.96 / 5.66，属共享主机的中等负载。
+`task e2e` 全量 19 步，2m1.673s，19 通过、0 跳过、0 失败。
+
+| 步骤 | 结果 | 耗时 | 观测 |
+| --- | --- | --- | --- |
+| chat | PASS | 3.331s | 31 prompt / 7 completion token |
+| chat-stream | PASS | 4.016s | 18 个 SSE 帧，finish=length，收到 `[DONE]` |
+| tools | PASS | 4.472s | `finish_reason=tool_calls`，`get_weather(city=Paris)` |
+| thinking | PASS | 9.425s | 预算 8 生成 72 token；不限额 96 token 且推理更长 |
+| replicas | PASS | 6.794s | 2 个副本，第二次同前缀请求命中 84 token，1 次 cache-hit 路由 |
+| batch | PASS | 4.754s | 4 项按输入顺序返回，含 usage |
+| lora | PASS | 4.557s | 适配器输出与基座不同；scale 0 与基座逐字一致 |
+| kv | PASS | 3.109s | `kv=q8_0`，6528 B/token |
+| embeddings | PASS | 0.249s | dim=384，相关句余弦 0.882，无关句 0.332 |
+| vision | PASS | 3.514s | 128×128 红色方块，回答 `Red.` |
+| audio | PASS | 8.139s | 10 秒新闻片段，回答 `The New York Times` |
+| image | PASS | 25.743s | 256×256、1 步 SD-Turbo PNG |
+| img2img | PASS | 12.880s | strength 0.5、2 步，输出与输入不同 |
+| metrics | PASS | 3.490s | 解析 29 个指标族，`tingly_infer_requests_total=1` |
+| requests | PASS | 3.471s | 请求环 1 条记录，未包含提示文本 |
+| serve | PASS | 7.452s | YAML 双模型（Qwen2.5 + SmolLM2），SIGTERM 退出码 0 |
+| drain | PASS | 10.724s | 排空期间新请求被拒绝，进行中的流收到 161 帧和 `[DONE]`，退出码 0 |
+| validate | PASS | 5.546s | 双模型服务文件 0 error |
+| pull | PASS | 0.007s | `--dry-run` 打印下载计划，无网络无写入 |
+
+权重全部来自共享缓存，未随仓库分发：Qwen2.5-0.5B Instruct Q8_0、
+Qwen3-0.6B Q8_0、SmolLM2-135M Q8_0、Qwen2.5-0.5B astrotrust LoRA（r=8）、
+bge-small-en-v1.5 Q8_0、SmolVLM-256M-Instruct Q8_0 + mmproj、
+LFM2-Audio-1.5B Q8_0 + mmproj、SD-Turbo f16 Q8_0。聊天、工具、思考、
+批量、副本、指标和请求环使用 GoInfer CPU；LoRA、KV q8_0、嵌入、视觉和音频
+使用 llama.cpp b13171；生图使用 stable-diffusion.cpp master-1247。
+
+**发现**　sd.cpp 与 llama.cpp 各自携带一份 ggml，进程级 ggml 守卫拒绝在同一
+进程里加载第二份。先跑 llama 步骤再在进程内加载 sd.cpp 时，生图返回 500
+`inference backend failed`；两条生图步骤单独运行时正常。矩阵因此把生图模型
+放进独立的 `tingly-infer -config` 子进程（YAML `image` 块），既避开冲突，
+也覆盖了配置解析、子进程启动和排空退出。若要同进程共存，需要同一份 ggml
+构建，或把两种后端都放进隔离子进程。
+
+### 复查命令
+
+```sh
+export TINGLY_QWEN=/path/qwen2.5-0.5b-instruct-q8_0.gguf
+export TINGLY_QWEN3=/path/qwen3-0.6b-q8_0.gguf
+export TINGLY_SMOLLM=/path/SmolLM2-135M-Instruct-Q8_0.gguf
+export TINGLY_LORA=/path/qwen2.5-0.5b-instruct-astrotrust-lora-f32.gguf
+export TINGLY_EMBED=/path/bge-small-en-v1.5-q8_0.gguf
+export TINGLY_VLM=/path/SmolVLM-256M-Instruct-Q8_0.gguf
+export TINGLY_MMPROJ=/path/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
+export TINGLY_AUDIO=/path/LFM2-Audio-1.5B-Q8_0.gguf
+export TINGLY_AUDIO_MMPROJ=/path/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
+export TINGLY_SD_MODEL=/path/sd_turbo-f16-q8_0.gguf
+export YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu
+export TINGLY_SD_LIB=$PWD/lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
+task e2e
+```
+
+缺少任一文件时对应步骤跳过并打印缺失路径；`task e2e -- --only chat,vision`
+只跑选中的步骤，`task e2e -- --list` 列出全部步骤。`CGO_ENABLED=0 go test ./...`
+与 `go vet ./...` 通过。
 
 ## 2026-12-15 · 优雅排空与进程退出
 
