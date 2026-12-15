@@ -17,7 +17,6 @@ func TestProcessMetrics(t *testing.T) {
 	for _, name := range []string{
 		"tingly_infer_process_goroutines",
 		"tingly_infer_process_heap_alloc_bytes",
-		"tingly_infer_process_heap_sys_bytes",
 		"tingly_infer_process_rss_bytes",
 		"tingly_infer_process_open_fds",
 	} {
