@@ -604,7 +604,7 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 - `Open(dir, Options{Library, Plan, Device})`：`Plan` 为空时用 `mlxplan.Load(dir)`；先 `checkPlan`，再由模型自己的执行 goroutine 建流、加载权重。权重加载失败在 `Open` 返回，不留下半加载实例。
 - `Prefill(tokens) []float32` 与 `Step(token) []float32` 满足 `mlxgraph/oracle.Step`。`Prefill` 重置 KV 并返回最后一个位置的 logits；`Step` 追加一个 token。采样继续用现有的 Go 采样器，图只输出 logits。
 - **线程**：MLX 的流按 OS 线程保存。`Model` 启动一个 `runtime.LockOSThread` 的 goroutine，在该线程创建流、加载权重并执行所有算子；`Prefill`/`Step` 通过 channel 把请求交给它，调用方无需自己锁线程。KV 是模型状态，因此**一个 Model 同时只服务一个序列**；Manager 应为每个并发解码序列（或隔离 worker）各持一个 Model，卸载时 `Close` 释放全部数组、流与线程。
-- **权重**：`mlxgraph.ReadTensors` 现在保留 safetensors 的 `data_offsets`，`mlxgo` 据此用 `ReadAt` 只读需要的张量。支持 f16、bf16、f32 与 affine 量化（packed uint32 权重 + f16/bf16/f32 的 scales/biases，2–8 bit）；逐模块的量化参数从 `Plan.Quantization` 的默认值、embedding/lm_head 覆盖与路径覆盖解析。每个模块的名称、形状、dtype 都与计划的几何核对后才建数组。
+- **权重**：`mlxgraph.ReadTensors` 现在保留 safetensors 的 `data_offsets`，`mlxgo` 据此用 `ReadAt` 只读需要的张量。支持 f16、bf16、f32 与 affine 量化（packed uint32 权重 + f16/bf16/f32 的 scales/biases；2/4/6/8 bit，packed 宽度须能整除输入列）；逐模块的量化参数从 `Plan.Quantization` 的默认值、embedding/lm_head 覆盖与路径覆盖解析。每个模块的名称、形状、dtype 都与计划的几何核对后才建数组。
 - **KV**：每层 `[1, KVHeads, capacity, headDim]` 固定缓冲区，容量以 256 为块增长（与 mlx-lm 的 `KVCache.step` 同量级）；增长时把有效前缀 `slice_update` 进更大的零缓冲区，解码步写入后把有效区间交给 SDPA。MLX 数组不可变，所以每次更新都是函数式替换。
 
 ### 家族与特性矩阵
@@ -624,7 +624,7 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 
 ### 难点记录
 
-- **预填充的因果掩码**：mlx-lm 在 `offset=0` 时把 `"causal"` 交给融合 SDPA，在已有缓存且 `L>1` 时构造 `j <= offset+i` 的布尔掩码；`L==1` 且无窗口时根本不传掩码。Go 端按同样条件：`L==1` 与全注意力返回 nil，否则构造 `[1,1,L,S]` 布尔掩码。关键是查询位置用**绝对位置** `offset+i`，而不是 `i`。
+- **预填充的因果掩码**：mlx-lm 在空缓存时把 `"causal"` 交给融合 SDPA，在已有缓存且 `L>1` 时构造 `j <= offset+i` 的布尔掩码；`L==1` 且无窗口时根本不传掩码。Go 端照抄这三条分支：`L==1` 无掩码，`offset==0` 用 causal 模式（避免 O(L²) 的布尔数组），`offset>0` 才构造 `[1,1,L,S]` 布尔掩码。关键是查询位置用**绝对位置** `offset+i`。
 - **RoPE 的 offset**：`mlx_fast_rope` 的标量 offset 是该行的起始位置，所以预填充传入缓存长度即可让 L 行依次得到 `offset..offset+L-1`，不需要逐位置数组（逐行 offset 只在左填充批处理时需要）。
 - **SDPA 的 KV 布局**：键值必须是 `[1, KVHeads, S, headDim]`，GQA 由 SDPA 自己广播查询头。KV 缓冲保留容量，但交给 SDPA 的必须是 `[0:offset]` 视图；容量只影响内存与拷贝，不能进注意力。`mlx_slice_update` 要求显式的逐维 stride 向量（传 nil 会报 “Invalid number of indices or strides”），这是第一次跑通前唯一的接口坑。
 - **量化分组**：packed 权重的最后一维是 `in*bits/32`，scales/biases 是 `[out, in/group_size]`；两者由计划从权重头反推，`Open` 再用同一参数建数组。量化 embedding 不能直接查表：要按行 `take` packed 权重、scales、biases 后 `mlx_dequantize`，输出 dtype 由 scales 决定；tied lm_head 则直接对 embedding 的 packed 权重做 `quantized_matmul(transpose=true)`。`mlxrt` 为此新增了 `mlx_dequantize` 绑定。
@@ -642,6 +642,8 @@ CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过�
 ```
 
 [实测] Linux x86-64，MLX 0.32.5 CPU 参考构建，Qwen2.5-0.5B-Instruct-4bit、SmolLM2-135M-Instruct-8bit、Qwen3-0.6B-4bit 三个模型各 26 token 提示、16 个位置：max\|Δlogit\| 全为 **0**，16/16 argmax 与贪心 token 相同。重复运行 `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；不设 `MLX_LIB` 时 `mlxgo` 的图测试跳过。
+
+[实测] 另有一个合成单层模型的自测（`TestSyntheticGrowth`）：测试自己写 safetensors，使用 f32 非量化权重、独立 lm_head、q/k/v/o 与 MLP bias、linear RoPE；先预填充 200 token 再解码 120 token，跨过 256 的 KV 容量增长边界，最后位置的 logits 与一次性预填充 320 token 相同（f32，差 0）。它覆盖三个参考模型没有触发的路径（非量化、非共享词嵌入、bias、KV 增长），但不是 mlx-lm 对齐。
 
 [实测] 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 在共享的 80 核 CPU 主机（负载波动大）上预填充 26 token 约 76.6 s，解码 32 步约 129.0 s，约 0.2 token/s。这与本项目此前记录的 MLX CPU 参考 BLAS 量级一致（0.5B 预填充 131 s、解码 4.1 s/步）；瓶颈是 MLX 的 CPU 参考后端，不是 Go 调度或拷贝。Metal 上的性能要等 Apple Silicon 实测。
 

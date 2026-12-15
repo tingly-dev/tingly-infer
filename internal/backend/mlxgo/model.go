@@ -232,6 +232,18 @@ func checkPlan(p *mlxplan.Plan) error {
 	if p.Norm.Type != "rmsnorm" {
 		return fmt.Errorf("mlxgo: norm type %q is unsupported", p.Norm.Type)
 	}
+	if p.Norm.PreFeedforward || p.Norm.PostFeedforward {
+		return fmt.Errorf("mlxgo: extra pre/post-feedforward norms are unsupported")
+	}
+	if p.Attention.AttnLogitSoftcap != 0 || p.Attention.FinalLogitSoftcap != 0 {
+		return fmt.Errorf("mlxgo: attention/final logit softcaps are unsupported")
+	}
+	if p.Attention.Scale <= 0 {
+		return fmt.Errorf("mlxgo: attention scale %v must be positive", p.Attention.Scale)
+	}
+	if _, err := ropeFor(p); err != nil {
+		return err
+	}
 	if p.MLP.MoE != nil || p.MLP.Act != "silu" || !p.MLP.Gated {
 		return fmt.Errorf("mlxgo: mlp %+v is unsupported (dense gated silu only)", p.MLP)
 	}

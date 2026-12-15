@@ -100,7 +100,6 @@ func (c *kvCache) update(g *graph, k, v *mlxrt.Array) (*mlxrt.Array, *mlxrt.Arra
 		return nil, nil, err
 	}
 	c.offset = used
-
 	kv, err := g.viewRange(c.keys, heads, 0, c.offset, kdim)
 	if err != nil {
 		return nil, nil, err
@@ -131,10 +130,18 @@ func (g *graph) copyPrefix(dst, src *mlxrt.Array, heads, n, dim int) (*mlxrt.Arr
 	return out, nil
 }
 
+// writeRange returns a copy of dst with src written at rows [at, at+n), and
+// releases dst on success. MLX arrays are immutable, so the caller must replace
+// its buffer with the result.
 func (g *graph) writeRange(dst, src *mlxrt.Array, heads, at, n, dim int) (*mlxrt.Array, error) {
 	start := mlxrt.Dims{0, 0, int32(at), 0}
 	stop := mlxrt.Dims{1, int32(heads), int32(at + n), int32(dim)}
-	return dst.SliceUpdate(g.s, src, start, stop, unitStride(4))
+	out, err := dst.SliceUpdate(g.s, src, start, stop, unitStride(4))
+	if err != nil {
+		return nil, err
+	}
+	dst.Release()
+	return out, nil
 }
 
 func (g *graph) viewRange(a *mlxrt.Array, heads, from, to, dim int) (*mlxrt.Array, error) {

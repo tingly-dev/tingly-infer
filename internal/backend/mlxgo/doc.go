@@ -27,8 +27,9 @@
 //
 // Weights come straight from the safetensors shards listed by the headers:
 // float16, bfloat16 and float32 tensors, plus affine-quantized modules (packed
-// uint32 weight, scales and biases, 4- or 8-bit). Names, shapes and dtypes are
-// checked against the plan's module geometry before any array is built, so a
+// uint32 weight, scales and biases; 2/4/6/8-bit, with the packed last
+// dimension a whole number of uint32s). Names, shapes and dtypes are checked
+// against the plan's module geometry before any array is built, so a
 // checkpoint that changed under the plan fails instead of producing plausible
 // but wrong logits.
 package mlxgo

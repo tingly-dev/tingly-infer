@@ -45,9 +45,17 @@ func openLib(t *testing.T) *mlxrt.Library {
 func refDir() string { return filepath.Join("..", "..", "..", "script", "mlxexport", "refs") }
 
 // modelDir resolves a reference's HF repo id to a snapshot directory under the
-// HF cache root.
-func modelDir(root, repo string) (string, error) {
+// HF cache root. A reference records the revision it was captured from, so the
+// matching snapshot is required rather than whichever one sorts first.
+func modelDir(root, repo, revision string) (string, error) {
 	base := filepath.Join(root, "models--"+strings.ReplaceAll(repo, "/", "--"), "snapshots")
+	if revision != "" {
+		d := filepath.Join(base, revision)
+		if m, _ := filepath.Glob(filepath.Join(d, "model*.safetensors")); len(m) > 0 {
+			return d, nil
+		}
+		return "", fmt.Errorf("no weights for revision %s under %s", revision, base)
+	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		return "", err
@@ -86,7 +94,7 @@ func TestParity(t *testing.T) {
 		}
 		name := ref.Model
 		t.Run(name, func(t *testing.T) {
-			dir, err := modelDir(root, ref.Model)
+			dir, err := modelDir(root, ref.Model, ref.Revision)
 			if err != nil {
 				t.Skipf("model weights not found: %v", err)
 			}
@@ -118,7 +126,7 @@ func TestThroughput(t *testing.T) {
 	if repo == "" {
 		repo = "mlx-community/Qwen2.5-0.5B-Instruct-4bit"
 	}
-	dir, err := modelDir(root, repo)
+	dir, err := modelDir(root, repo, "")
 	if err != nil {
 		t.Skip(err)
 	}
@@ -132,6 +140,9 @@ func TestThroughput(t *testing.T) {
 	ref, err := oracle.Load(filepath.Join(refDir(), strings.ReplaceAll(repo, "/", "--")+".json"))
 	if err != nil {
 		t.Skipf("no reference for %s: %v", repo, err)
+	}
+	if len(ref.Greedy) == 0 {
+		t.Skipf("%s reference has no decode steps", repo)
 	}
 
 	start := time.Now()
@@ -183,8 +194,9 @@ func TestCheckPlan(t *testing.T) {
 		return &mlxplan.Plan{
 			Format:       mlxplan.Format,
 			Architecture: mlxplan.Architecture{Family: f},
-			Dims:         mlxplan.Dims{Layers: 1},
+			Dims:         mlxplan.Dims{Layers: 1, HeadDim: 64},
 			Norm:         mlxplan.Norm{Type: "rmsnorm"},
+			Attention:    mlxplan.Attention{Scale: 0.125, PartialRotaryFactor: 1, Rope: mlxplan.Rope{Theta: 10000}},
 			MLP:          mlxplan.MLP{Act: "silu", Gated: true},
 			Layers:       []mlxplan.Layer{{Index: 0, Attention: "full", MLP: "dense"}},
 		}

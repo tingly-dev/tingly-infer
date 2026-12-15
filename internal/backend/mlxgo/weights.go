@@ -15,28 +15,14 @@ var floatDTypes = []string{"float16", "bfloat16", "float32"}
 // packed uint32 weight plus its per-group scales and biases; an unquantized one
 // holds just the weight. bias is the optional additive per-output bias.
 type matrix struct {
-	path string
-	in   int
-	out  int
-
-	w       *mlxrt.Array
-	scales  *mlxrt.Array
-	biases  *mlxrt.Array
-	bias    *mlxrt.Array
-	dtype   mlxrt.Dtype
-	quant   bool
-	group   int
-	bits    int
-	mode    string
-	scalesT string
-}
-
-func (m matrix) release() {
-	for _, a := range []*mlxrt.Array{m.w, m.scales, m.biases, m.bias} {
-		if a != nil {
-			a.Release()
-		}
-	}
+	w      *mlxrt.Array
+	scales *mlxrt.Array
+	biases *mlxrt.Array
+	bias   *mlxrt.Array
+	quant  bool
+	group  int
+	bits   int
+	mode   string
 }
 
 // layerWeights is one decoder block's parameters.
@@ -183,16 +169,13 @@ func quantFor(p *mlxplan.Plan, path string) mlxplan.QuantSpec {
 
 func (l *loader) matrix(path string, in, out int, bias bool) (matrix, error) {
 	spec := quantFor(l.p, path)
-	m := matrix{path: path, in: in, out: out}
+	m := matrix{}
 	if !spec.Quantized {
-		a, dt, err := l.store.array(l.lib, path+".weight", []int{out, in}, floatDTypes...)
+		a, _, err := l.store.array(l.lib, path+".weight", []int{out, in}, floatDTypes...)
 		if err != nil {
 			return matrix{}, err
 		}
 		m.w = l.keep(a)
-		if m.dtype, err = dtypeOf(dt); err != nil {
-			return matrix{}, fmt.Errorf("mlxgo: %s: %w", path, err)
-		}
 		if bias {
 			b, err := l.biasTensor(path, out)
 			if err != nil {
@@ -232,17 +215,13 @@ func (l *loader) matrix(path string, in, out int, bias bool) (matrix, error) {
 		return matrix{}, err
 	}
 	m.scales = l.keep(sc)
-	m.scalesT = sdt
 	bi, bdt, err := l.store.array(l.lib, path+".biases", []int{out, groups}, floatDTypes...)
 	if err != nil {
 		return matrix{}, err
 	}
+	m.biases = l.keep(bi)
 	if bdt != sdt {
 		return matrix{}, fmt.Errorf("mlxgo: %s: scales are %s but biases are %s", path, sdt, bdt)
-	}
-	m.biases = l.keep(bi)
-	if m.dtype, err = dtypeOf(sdt); err != nil {
-		return matrix{}, fmt.Errorf("mlxgo: %s: %w", path, err)
 	}
 	m.quant, m.group, m.bits, m.mode = true, spec.GroupSize, spec.Bits, mode
 	if bias {
@@ -269,18 +248,4 @@ func (l *loader) norm(path string, dim int) (*mlxrt.Array, error) {
 		return nil, err
 	}
 	return l.keep(a), nil
-}
-
-func dtypeOf(name string) (mlxrt.Dtype, error) {
-	switch name {
-	case "float16":
-		return mlxrt.Float16, nil
-	case "bfloat16":
-		return mlxrt.BFloat16, nil
-	case "float32":
-		return mlxrt.Float32, nil
-	case "uint32":
-		return mlxrt.Uint32, nil
-	}
-	return 0, fmt.Errorf("unsupported dtype %q", name)
 }

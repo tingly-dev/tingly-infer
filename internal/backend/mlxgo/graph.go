@@ -100,16 +100,16 @@ func (g *graph) forward(tokens []int32) ([]float32, error) {
 	}
 	defer func() { h.Release() }()
 
-	full, err := g.mask(L, offset)
+	mask, maskMode, err := g.mask(L, offset)
 	if err != nil {
 		return nil, err
 	}
-	if full != nil {
-		defer full.Release()
+	if mask != nil {
+		defer mask.Release()
 	}
 
 	for i := range g.w.layers {
-		next, err := g.block(h, &g.w.layers[i], &g.kv[i], full, offset)
+		next, err := g.block(h, &g.w.layers[i], &g.kv[i], mask, maskMode, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -148,16 +148,23 @@ func (g *graph) forward(tokens []int32) ([]float32, error) {
 	return out, nil
 }
 
-// mask builds the attention mask for L query positions that start at absolute
-// position offset. It returns nil where mlx-lm passes no mask: a single query
-// position with full attention sees every cached key. Otherwise it returns a
-// boolean [1, 1, L, S] mask (true = keep) matching mlx-lm's create_causal_mask.
-func (g *graph) mask(L, offset int) (*mlxrt.Array, error) {
-	if L == 1 {
-		return nil, nil
+// mask returns the attention mask and SDPA mask mode for L query positions at
+// absolute position offset, mirroring mlx-lm's create_attention_mask: one query
+// position with full attention passes no mask, a prompt with an empty cache
+// uses the fused causal mode, and a prompt on top of a cache (chunked prefill)
+// gets an explicit boolean mask. The graph only feeds Prefill (offset 0) and
+// Step (L 1) today, but the offset branch keeps a caller-supplied future path
+// correct.
+func (g *graph) mask(L, offset int) (*mlxrt.Array, string, error) {
+	switch {
+	case L == 1:
+		return nil, "", nil
+	case offset == 0:
+		return nil, "causal", nil
 	}
 	S := offset + L
-	return g.lib.NewBool(causalMask(L, offset), mlxrt.Dims{1, 1, int32(L), int32(S)})
+	m, err := g.lib.NewBool(causalMask(L, offset), mlxrt.Dims{1, 1, int32(L), int32(S)})
+	return m, "array", err
 }
 
 // causalMask is the boolean [L, S] lower-triangular mask with the query rows
@@ -268,12 +275,12 @@ func (g *graph) heads(x *mlxrt.Array, n, dim int) (*mlxrt.Array, error) {
 	return out, err
 }
 
-func (g *graph) block(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, offset int) (*mlxrt.Array, error) {
+func (g *graph) block(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, maskMode string, offset int) (*mlxrt.Array, error) {
 	n, err := g.rms(x, lw.inputNorm)
 	if err != nil {
 		return nil, err
 	}
-	attn, err := g.attention(n, lw, kv, mask, offset)
+	attn, err := g.attention(n, lw, kv, mask, maskMode, offset)
 	n.Release()
 	if err != nil {
 		return nil, err
@@ -300,7 +307,7 @@ func (g *graph) block(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt
 	return h.Add(g.s, mlp)
 }
 
-func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, offset int) (*mlxrt.Array, error) {
+func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, maskMode string, offset int) (*mlxrt.Array, error) {
 	q, err := g.linear(x, &lw.q)
 	if err != nil {
 		return nil, err
@@ -369,8 +376,9 @@ func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *m
 	defer values.Release()
 
 	out, err := g.lib.ScaledDotProductAttention(g.s, qr, keys, values, mlxrt.SDPAOptions{
-		Scale: g.scale,
-		Mask:  mask,
+		Scale:    g.scale,
+		Mask:     mask,
+		MaskMode: maskMode,
 	})
 	if err != nil {
 		return nil, err
