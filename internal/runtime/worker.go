@@ -196,6 +196,37 @@ func (w *worker) image(ctx context.Context, req *isolate.ImageRequest, send func
 	return reply, nil
 }
 
+// embed runs one embedding batch on the worker's model. Progress ticks from
+// the native path reach the host's watchdog through the handler's send
+// channel. Texts cross the wire verbatim under the passthrough policy.
+func (w *worker) embed(ctx context.Context, req *isolate.EmbedRequest, _ func(*isolate.Event) error) (*isolate.EmbedReply, error) {
+	ep := w.endpoint()
+	if ep == nil {
+		return nil, fmt.Errorf("%w: worker has no model", ErrClosed)
+	}
+	if req.Prefix != "" && req.Prefix != isolate.PrefixPassthrough {
+		return nil, fmt.Errorf("%w: embedding prefix policy %q", ErrUnsupported, req.Prefix)
+	}
+	if req.Pooling != "" && ep.spec.Pooling != req.Pooling {
+		return nil, fmt.Errorf("%w: worker model pools %q, host expects %q", ErrUnsupported, ep.spec.Pooling, req.Pooling)
+	}
+	reply := &isolate.EmbedReply{}
+	ctx = observe.WithObserver(ctx, func(s observe.Sample) { reply.Sample = s })
+	vectors, usage, err := ep.runEmbed(ctx, req.Texts)
+	if err != nil {
+		return nil, err
+	}
+	if req.Dim > 0 {
+		for i, vec := range vectors {
+			if len(vec) != req.Dim {
+				return nil, fmt.Errorf("%w: vector %d width %d, host expects %d", contracts.ErrBackend, i, len(vec), req.Dim)
+			}
+		}
+	}
+	reply.Vectors, reply.PromptTokens = vectors, usage.InputTokens
+	return reply, nil
+}
+
 // errorDetail attaches a structured image probe result to a failed load, so
 // the host can report it in status and /healthz.
 func errorDetail(err error) []byte {
@@ -216,7 +247,7 @@ func serveWorker() int {
 		return 2
 	}
 	w := &worker{}
-	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
+	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Embed: w.embed, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
 	if ep := w.endpoint(); ep != nil {
 		done := make(chan struct{})
 		go func() { ep.close(); close(done) }()

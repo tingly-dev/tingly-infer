@@ -17,7 +17,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
 | 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
 | 多副本缓存局部性路由 | [多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
-| llama.cpp 故障隔离（受监管子进程） | [故障隔离](isolation.md) |
+| llama.cpp 故障隔离（受监管子进程：对话、生图、嵌入） | [故障隔离](isolation.md) |
 | 嵌入模型与 `/v1/embeddings` | [计算后端](execution.md)、[嵌入请求](generation.md#嵌入请求) |
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 | Prometheus 指标 | [Prometheus 指标](observability.md#prometheus-指标) |
@@ -54,6 +54,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 跨特性压力与混沌测试 | 并发客户端混合优先级、身份、会话、前缀、取消与 deadline，同时热重载、强制卸载、抓取指标；HTTP 负载生成器 loadgen | 已完成 | [#14](https://github.com/tingly-dev/tingly-infer/pull/14) | 设置 TINGLY_STRESS 后在 -race 下连续 10 次通过，覆盖隔离、会话、取消、泄漏、账本与 /metrics 不变量，见[跨特性压力与混沌测试](benchmarks.md#跨特性压力与混沌测试) | 无；竞态检测需 CGO_ENABLED=1 |
 | 不可信输入模糊测试 | GGUF 头、Jinja 模板与消息内容、工具调用增量解析、HTTP 请求与身份头、YAML 服务配置、落盘 KV 文件、MLX 图清单 | 已完成 | [#17](https://github.com/tingly-dev/tingly-infer/pull/17) | 9 个 `FuzzXxx` 目标各自带种子语料，本地各跑 2–3 分钟；修复模板 OOM 与词法死循环、KV 文件与配置读取上限；后续补 `mlxgraph` 清单读取上限与第 10 个目标 `FuzzManifest`，见[输入解析模糊测试](fuzzing.md) | 无 |
 | llama.cpp 故障隔离 | 可选的进程外后端：每个副本一个受监管子进程，匿名管道加令牌，gob 帧承载原生生成、块事件、取消、会话与用量；崩溃与卡死检测、退避重启、Status 与 /metrics 计数；Go 选项与 YAML 按模型或全局开启 | 已完成 | tp/isolate-llama-cpp-in-supervised-25d519 | 假子进程覆盖流式中途崩溃（可重试错误、重启后成功）、卡死看门狗与取消；真实 Qwen2.5 下隔离与进程内贪心输出一致，逐 token 开销约 3–4%，见[故障隔离](isolation.md) | 无；Windows 句柄继承待真机 |
+| 隔离 worker 承载嵌入 | `EmbedRequest`/`EmbedReply` 帧：文本、passthrough 前缀策略、pooling/dim 期望、float32 向量、输入 token 用量与子进程计时；隔离实例同时提供 Chat 与 Embed，编码器-only 模型可隔离并只提供 Embed；崩溃、卡死、取消、重启与负载上限沿用现有监管、看门狗与令牌 | 已完成 | tp/isolate-embedding-requests-in-wo-b1790d | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；假子进程覆盖嵌入中途崩溃、卡死、取消、超限拒绝、同子进程 Chat+Embed 与 Manager 的 HTTP 429；bge-small-en-v1.5 Q8_0 上隔离与进程内向量在容差内一致，杀掉 worker 后重启向量一致，见[故障隔离](isolation.md) | 无（CPU） |
 | MLX 后端（Go 模型图） | mlx-c + Go 逐架构模型图 | 已重启（2026-12-15） | 见下一行 | 用户确定改为在 Go 侧从 config/权重头建图，不再依赖预导出图；实现见 [Go 图构建](mlx.md#go-图构建mlxgo2026-12-15) | 无 |
 | MLX 接入重新评估 | 调研 MLX 生态与四种接入方案，写入 mlx.md | 已完成 | [#25](https://github.com/tingly-dev/tingly-infer/pull/25) | 结论与推荐见 [MLX 接入的重新评估](mlx.md#结论) | 无 |
 | MLX 经 TB 外部 provider | 用户自行运行 oMLX、mlx_lm.server 或 LM Studio、Ollama 的 MLX 路径，TB 以自定义端点路由；补充使用说明 | 已提议 | — | 文档写明配置步骤、MLX 端口只监听回环地址，以及 Infer 语义（会话、前缀隔离、cache_control）不适用 | Apple Silicon Mac |

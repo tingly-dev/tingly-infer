@@ -107,10 +107,12 @@ type workerLoad struct {
 
 // remote is the host side of an isolated endpoint.
 type remote struct {
-	worker *isolate.Worker
-	hang   time.Duration
-	mu     sync.Mutex
-	child  *Status // latest snapshot, nil while restarting
+	worker   *isolate.Worker
+	hang     time.Duration
+	pooling  string // descriptor pooling, sent as an expectation
+	embedDim int    // descriptor width, sent as an expectation
+	mu       sync.Mutex
+	child    *Status // latest snapshot, nil while restarting
 }
 
 func (r *remote) setStatus(body []byte) {
@@ -201,6 +203,41 @@ func (r *remote) chat(ctx context.Context, trace *observe.Trace, msgs []contract
 	return f.Reply.Result, nil
 }
 
+// embed sends one embedding batch to the worker. Texts cross verbatim under
+// the passthrough policy; the descriptor's pooling and width travel as
+// expectations so a mismatched child fails instead of returning vectors of
+// the wrong shape.
+func (r *remote) embed(ctx context.Context, trace *observe.Trace, texts []string) ([][]float32, contracts.Usage, error) {
+	c, err := r.worker.Client(ctx)
+	if err != nil {
+		return nil, contracts.Usage{}, lost(err)
+	}
+	req := &isolate.EmbedRequest{Texts: texts, Prefix: isolate.PrefixPassthrough, Pooling: r.pooling, Dim: r.embedDim}
+	sent := time.Now()
+	f, err := c.Call(ctx, &isolate.Frame{Method: "embed", Embed: req}, true, nil)
+	if f != nil && f.Reply != nil {
+		if f.Reply.Embed != nil {
+			trace.Remote(f.Reply.Embed.Sample, sent)
+		}
+		if f.Reply.Status != nil {
+			r.setStatus(f.Reply.Status)
+		}
+	}
+	if err == nil && f.Err != nil {
+		err = wireError(f.Err)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, contracts.Usage{}, ctx.Err()
+		}
+		return nil, contracts.Usage{}, lost(err)
+	}
+	if f.Reply == nil || f.Reply.Embed == nil {
+		return nil, contracts.Usage{}, fmt.Errorf("%w: worker returned no embedding reply", contracts.ErrBackend)
+	}
+	return f.Reply.Embed.Vectors, contracts.Usage{InputTokens: f.Reply.Embed.PromptTokens}, nil
+}
+
 // generateImage sends one image job to the worker. The call is watched:
 // every native progress event proves the worker is alive, so HangTimeout must
 // exceed the slowest single sampling step plus the VAE decode. The worker
@@ -279,11 +316,10 @@ func (r *remote) forget(req forgetRequest) error {
 }
 
 // loadIsolated reserves the instance's budgets in the host, then starts a
-// worker that loads the model with them removed.
+// worker that loads the model with them removed. Encoder-only embedding
+// models run here too: the worker owns the llama.cpp embedding context, so a
+// native crash cannot take the host down.
 func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
-	if spec.EmbeddingOnly {
-		return nil, fmt.Errorf("%w: encoder-only embedding models do not support isolation yet", ErrUnsupported)
-	}
 	o, err := opts.resolve(spec)
 	if err != nil {
 		return nil, err
@@ -320,7 +356,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		release()
 		return nil, err
 	}
-	r := &remote{hang: cmp.Or(iso.HangTimeout, isolate.DefaultHangTimeout)}
+	r := &remote{hang: cmp.Or(iso.HangTimeout, isolate.DefaultHangTimeout), pooling: spec.Pooling, embedDim: spec.EmbeddingDim}
 	var first *Status
 	cfg := iso.config(cmd)
 	cfg.Status = r.setStatus

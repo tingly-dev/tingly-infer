@@ -46,6 +46,7 @@ type Frame struct {
 	Body   []byte // JSON payload of control calls and status snapshots
 	Chat   *ChatRequest
 	Image  *ImageRequest
+	Embed  *EmbedRequest
 	Event  *Event
 	Reply  *Reply
 	Err    *Error
@@ -114,6 +115,31 @@ type ImageReply struct {
 	Seed   int64
 }
 
+// PrefixPassthrough is the only embedding instruction-prefix policy. The host
+// forwards the caller's texts byte for byte; any model-specific query
+// instruction must already be part of them.
+const PrefixPassthrough = "passthrough"
+
+// EmbedRequest is one native embedding call. Texts are encoded verbatim under
+// PrefixPassthrough. Pooling and Dim are the host descriptor's expectations;
+// the child rejects a mismatch instead of returning vectors of the wrong
+// shape, and zero values skip the check.
+type EmbedRequest struct {
+	Texts   []string
+	Prefix  string
+	Pooling string
+	Dim     int
+}
+
+// EmbedReply completes an embedding call. Vectors keep the input order, one
+// pooled L2-normalised vector per text. PromptTokens is the encoded input
+// token count, and Sample carries the child's own timing of the request.
+type EmbedReply struct {
+	Vectors      [][]float32
+	PromptTokens int
+	Sample       observe.Sample
+}
+
 // The per-call event queue on the host needs no bound of its own: a
 // generation produces at most a few events per token and its tokens are
 // bounded by the context window.
@@ -149,13 +175,14 @@ type Event struct {
 	Image *ImageProgress
 }
 
-// Reply completes a chat or image call, also when it failed.
+// Reply completes a chat, image or embedding call, also when it failed.
 type Reply struct {
 	Result  contracts.Result
 	Session string         // handle published by the child's session pool
 	Sample  observe.Sample // the child's own timings of the request
 	Status  []byte         // status snapshot after the request
 	Image   *ImageReply    // output of an image call
+	Embed   *EmbedReply    // output of an embedding call
 }
 
 // Error carries a failure and a code the host maps back to a sentinel. Detail

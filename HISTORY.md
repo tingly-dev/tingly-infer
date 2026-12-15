@@ -575,4 +575,26 @@ YZMA_LIB=<lib/b13171/linux-amd64-cpu> TINGLY_EMBED=.local/bge-small-en-v1.5-q8_0
   CGO_ENABLED=0 go test -count=1 -v -run 'TestRealEmbed' ./internal/runtime
 ```
 
-`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_EMBED`/`YZMA_LIB` 时真实模型用例跳过。本机只有 CPU，未验证 GPU 卸载下的嵌入；隔离 worker 与 GoInfer 后端不提供嵌入，见[嵌入请求](.design/generation.md#嵌入请求)。
+`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；未设置 `TINGLY_EMBED`/`YZMA_LIB` 时真实模型用例跳过。本机只有 CPU，未验证 GPU 卸载下的嵌入；GoInfer 后端不提供嵌入；隔离 worker 的嵌入见下一节。
+
+## 2026-12-15 · 隔离 worker 承载嵌入（bge-small-en-v1.5，CPU）
+
+同一台机器与同一权重（bge-small-en-v1.5 Q8_0，dim 384，SHA-256 `ec38e8da…c2f5`）分别在进程内与受监管子进程中加载。isolated 实例由重新执行的测试二进制提供服务（`MaybeRunWorker`），宿主不加载 llama.cpp。
+
+| 项目 | 结果 |
+|---|---|
+| 向量一致性 | 3 条文本/29 token：进程内与隔离模式逐元素 `max|Δ|=0`，余弦 `1.000000000` |
+| 用量 | 两种模式 `usage.prompt_tokens` 均为 29 |
+| 编码器-only 能力 | 隔离实例 `Capabilities().EmbeddingOnly=true`；Chat 返回 `ErrUnsupported`（serves embeddings only） |
+| 崩溃重启 | 批次之间杀掉子进程：`crashes=1`、`restarts=1`、状态回到 ready；重启后同一批次向量与进程内仍一致 |
+| 耗时 | 整次用例约 1.1 秒（子进程加载约 0.3 秒 + 两次 3 条批次 + 重启），宿主为共享 Xeon E5-2698 v4，不作性能结论 |
+| 向量传输 | 3 × 384 float32 ≈ 4.6 KiB；上限 2048 条约 3 MiB，gob 一次编码，未单独测量 |
+
+假子进程用例覆盖嵌入中途崩溃（在途请求得到 `ErrWorker`/`ErrBusy`，下一请求在重启后成功）、卡死看门狗、取消后子进程继续服务、超限负载在发送前拒绝且不重启、同一子进程上的 Chat+Embed，以及 Manager 的 `/v1/embeddings` 在崩溃时返回 429 与 `Retry-After`、重启后返回 200。协议帧往返（文本、`PrefixPassthrough`、`Pooling`/`Dim`、float32 向量、用量与子进程计时）在 isolate 包测试中校验。
+
+```sh
+YZMA_LIB=<lib/b13171/linux-amd64-cpu> TINGLY_EMBED=.local/bge-small-en-v1.5-q8_0.gguf \
+  CGO_ENABLED=0 go test -count=1 -v -run 'TestRealEmbedIsolated' ./internal/runtime
+```
+
+设计见[故障隔离](.design/isolation.md)。嵌入文本原样传输，不添加指令前缀；`HangTimeout` 必须大于最长的单次原生编码，与预填充分块的约束相同。
