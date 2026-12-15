@@ -134,7 +134,7 @@ type entry struct {
 func expand(messages []contracts.Message) ([]entry, error) {
 	out := make([]entry, 0, len(messages))
 	for i := 0; i < len(messages); i++ {
-		msg := messages[i]
+		msg, first := messages[i], i
 		if len(msg.Blocks) == 0 {
 			out = append(out, entry{Message: msg})
 			continue
@@ -160,7 +160,7 @@ func expand(messages []contracts.Message) ([]entry, error) {
 			err = errors.New("content blocks need role user or assistant; pass the system prompt in ChatOptions.System")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("message %d: %w", i+1, err)
+			return nil, fmt.Errorf("message %d: %w", first+1, err)
 		}
 	}
 	return out, nil
@@ -186,7 +186,11 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 			if b.IsError {
 				// Templates have no error flag. The prefix is the only signal
 				// the model gets that the call failed.
-				content = strings.TrimSuffix("Error: "+content, ": ")
+				if content == "" {
+					content = "Error"
+				} else {
+					content = "Error: " + content
+				}
 			}
 			out = append(out, entry{Message: contracts.Message{Role: "tool", ToolCallID: b.ToolUseID, Content: content}})
 			results++

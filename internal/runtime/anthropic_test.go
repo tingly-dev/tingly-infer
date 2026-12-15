@@ -169,6 +169,19 @@ func TestToolUseBlocks(t *testing.T) {
 	}
 }
 
+// A stop sequence in the prose before a call ends the answer cleanly; the
+// cut-off call is discarded instead of failing the request.
+func TestStopSequenceWithTools(t *testing.T) {
+	m, _ := toolModel(t, "Checking. "+parisCall)
+	res, err := m.Chat(t.Context(), []contracts.Message{user("q")}, contracts.ChatOptions{MaxTokens: 128, Tools: weatherDefs(t), Stop: []string{"ing"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "Check" || res.StopReason != contracts.StopSequence || res.StopSequence != "ing" || len(res.ToolCalls) != 0 || res.FinishReason != "stop" {
+		t.Fatalf("%+v", res)
+	}
+}
+
 // promptOf renders the prompt the backend received, special tokens included.
 func promptOf(t *testing.T, f *fakeDecoder) string {
 	t.Helper()

@@ -244,7 +244,9 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 	}
 	truncated := result.CompletionTokens == opt.MaxTokens && !filter.hit
-	if len(plan.tools) > 0 {
+	// A stop sequence ends the answer; a call it cut off is discarded with
+	// the rest of the text, like any output after the match.
+	if len(plan.tools) > 0 && !filter.hit {
 		if err := filter.flush(); err != nil {
 			return contracts.Result{}, err
 		}
