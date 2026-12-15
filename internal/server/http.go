@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -400,8 +401,8 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				if item.Priority != nil {
 					opt.Priority = *item.Priority
 				}
-				if item.TimeoutMS != nil && *item.TimeoutMS < 0 {
-					fail(400, "timeout_ms must be nonnegative")
+				if item.TimeoutMS != nil && (*item.TimeoutMS < 0 || *item.TimeoutMS > math.MaxInt64/int64(time.Millisecond)) {
+					fail(400, "timeout_ms is out of range")
 					return
 				}
 				var timeout time.Duration

@@ -32,8 +32,9 @@ type BatchOptions struct {
 	Deadline time.Duration
 	// ItemTimeout is the default per-item limit. Zero disables it.
 	ItemTimeout time.Duration
-	// Concurrency caps simultaneously running items. Zero uses the model's
-	// parallel slots. Items are still grouped into token-budget chunks.
+	// Concurrency caps simultaneously running items. Zero uses the
+	// background capacity: parallel-1 when parallel > 1, otherwise 1. Items
+	// are still grouped into token-budget chunks.
 	Concurrency int
 	// OnProgress runs with completed and total after each item finishes. Calls
 	// are serialized but their order across items is unspecified.

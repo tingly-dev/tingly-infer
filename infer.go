@@ -89,15 +89,14 @@ type Capabilities = runtime.Capabilities
 type Status = runtime.Status
 
 type (
-	ChatRequest = server.ChatRequest
-	BatchBody   = server.BatchBody
-	BatchItem   = server.BatchItem
-	Message     = contracts.Message
-	Tool        = contracts.Tool
-	ToolCall    = contracts.ToolCall
-	ChatOptions = contracts.ChatOptions
-	Result      = contracts.Result
-	// BatchChat runs independent items and returns results in input order.
+	ChatRequest  = server.ChatRequest
+	BatchBody    = server.BatchBody
+	BatchItem    = server.BatchItem
+	Message      = contracts.Message
+	Tool         = contracts.Tool
+	ToolCall     = contracts.ToolCall
+	ChatOptions  = contracts.ChatOptions
+	Result       = contracts.Result
 	BatchRequest = contracts.BatchRequest
 	BatchResult  = contracts.BatchResult
 	BatchOptions = contracts.BatchOptions

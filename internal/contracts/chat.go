@@ -75,8 +75,9 @@ type ChatOptions struct {
 	// Priority orders admission and llama batch steps; higher runs first and
 	// zero is normal. Negative values are the background class: admission
 	// caps how many of them run at once so interactive requests keep a slot.
-	// Only trusted callers should set it: the HTTP request schema has no
-	// priority field and rejects unknown fields.
+	// The Chat Completions request schema has no priority field and rejects
+	// unknown fields; the batch endpoint accepts one per item and runBatch
+	// clamps it to PriorityBackground.
 	Priority int `json:"-"`
 }
 

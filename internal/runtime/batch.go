@@ -52,6 +52,25 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 		if svc.info.EmbeddingOnly {
 			return nil, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, id)
 		}
+		// Reject an all-invalid batch before a cold start can evict a healthy
+		// model, exactly as Manager.serve probes before acquireRoute. Items
+		// that pass still fail independently in ep.run.
+		opts := svc.config.Options
+		probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision}}
+		var firstErr error
+		valid := 0
+		for _, req := range reqs {
+			if err := probe.check(req.Messages, req.Options, false, false); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			valid++
+		}
+		if len(reqs) > 0 && valid == 0 {
+			return nil, firstErr
+		}
 		e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{})
 		if errors.Is(err, errRetired) && attempt < 3 {
 			continue
@@ -154,12 +173,13 @@ func runBatch(ctx context.Context, ep *endpoint, reqs []contracts.BatchRequest, 
 					defer cancel()
 				}
 				res, err := ep.run(itemCtx, req.Messages, req.Options, nil, contracts.SessionRequest{})
-				ready, completed := state.finish(idx, res, err)
-				if opts.OnProgress == nil && opts.OnResult == nil {
-					return
-				}
+				// Record and deliver under one lock: finish decides which
+				// input positions are ready, and handing that set to another
+				// goroutine before its callbacks would let a later item's
+				// result overtake an earlier one.
 				cbMu.Lock()
 				defer cbMu.Unlock()
+				ready, completed := state.finish(idx, res, err)
 				if streamErr != nil {
 					return
 				}
@@ -268,6 +288,21 @@ func estimateTokens(msgs []contracts.Message) int {
 		for _, call := range msg.ToolCalls {
 			bytes += len(call.Function.Name) + len(call.Function.Arguments) + 8
 		}
+		for _, block := range msg.Blocks {
+			bytes += estimateBlock(block)
+		}
 	}
 	return max(1, (bytes+3)/4)
+}
+
+func estimateBlock(b contracts.Block) int {
+	n := len(b.Text) + len(b.Thinking) + len(b.Signature) + len(b.Data) +
+		len(b.ID) + len(b.Name) + len(b.Input) + len(b.ToolUseID) + 8
+	if b.Source != nil {
+		n += len(b.Source.Data) + len(b.Source.URL)
+	}
+	for _, child := range b.Content {
+		n += estimateBlock(child)
+	}
+	return n
 }

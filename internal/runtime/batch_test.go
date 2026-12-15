@@ -200,7 +200,7 @@ func TestBatchTokenChunks(t *testing.T) {
 
 func TestBatchProgressAndOrderedStream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := &Runtime{id: "m", ep: batchEndpoint(3, 4096, func(_ context.Context, msgs []contracts.Message, _ contracts.ChatOptions, _ func(string) error) (contracts.Result, error) {
+		r := &Runtime{id: "m", ep: batchEndpoint(4, 4096, func(_ context.Context, msgs []contracts.Message, _ contracts.ChatOptions, _ func(string) error) (contracts.Result, error) {
 			switch msgs[0].Content {
 			case "a":
 				time.Sleep(3 * time.Millisecond)
@@ -370,6 +370,7 @@ func TestBatchHTTP(t *testing.T) {
 		"missing model": `{"requests":[{"messages":[{"role":"user","content":"x"}]}]}`,
 		"stream":        `{"model":"m","requests":[{"messages":[{"role":"user","content":"x"}],"stream":true}]}`,
 		"bad timeout":   `{"model":"m","requests":[{"messages":[{"role":"user","content":"x"}],"timeout_ms":-1}]}`,
+		"huge timeout":  `{"model":"m","requests":[{"messages":[{"role":"user","content":"x"}],"timeout_ms":9223372036854775807}]}`,
 		"trailing":      `{"model":"m","requests":[{"messages":[{"role":"user","content":"x"}]}]}{}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -394,9 +395,11 @@ func TestBatchHTTP(t *testing.T) {
 	if w := post(many.String()); w.Code != 400 || !strings.Contains(w.Body.String(), "at most") {
 		t.Fatalf("item cap: %d %s", w.Code, w.Body)
 	}
-	big := strings.Repeat("x", server.MaxBatchBytes+1)
-	if w := post(big); w.Code != 400 {
-		t.Fatalf("byte cap: %d", w.Code)
+	// A syntactically valid body that crosses the reader limit must reach the
+	// documented 400, not a JSON syntax error.
+	huge := `{"model":"m","requests":[{"id":"` + strings.Repeat("x", server.MaxBatchBytes+1) + `","messages":[{"role":"user","content":"x"}]}]}`
+	if w := post(huge); w.Code != 400 || !strings.Contains(w.Body.String(), "request body exceeds") {
+		t.Fatalf("byte cap: %d %s", w.Code, w.Body)
 	}
 }
 
