@@ -193,4 +193,4 @@ YAML 的 `spec.reload.wait` 与 `spec.reload.inPlace`（命令行 -reload-wait�
 
 **代价**　计数发生在传输层，因此只覆盖独立服务的 HTTP 入口；TB 原生调用仍遵循“调用方先排空再 Close”的既有契约。没有 API 密钥时 `/admin/drain` 不注册，只能依赖信号排空。进程级字段不能在热重载中修改。`?abort=1` 会主动中断调用方可见的生成，只应在需要立即退出或迁移时使用。
 
-**验证**　[drain_test.go](../cmd/tingly-infer/drain_test.go) 使用假 handler 覆盖：排空等待慢 SSE 完成并收到 `[DONE]`；排空期间新请求得到 503 与 `Retry-After`，`/healthz` 与 `/v1/models` 仍可用；`abort=1` 取消在途请求且随后报告空排空；`/metrics` 合并进程级计数与模型指标；bearer 鉴权；信号路径在宽限期内等待流完成并以 0 返回，以及宽限期到强制退出码 1、调用 `TerminateWorkers`。配置侧 TestDrainConfig 与 TestReloadConfig 校验 `drainTimeout` 的解析、范围和不可热改。真实 Qwen2.5-0.5B Q8_0 上以流式长回答在生成中途发送 `SIGTERM`，流完整收到 `[DONE]`，进程退出码为 0，见 [HISTORY](../HISTORY.md)。
+**验证**　[drain_test.go](../cmd/tingly-infer/drain_test.go) 使用假 handler 覆盖：排空等待慢 SSE 完成并收到 `[DONE]`；排空期间新请求得到 503 与 `Retry-After`，`/healthz` 与 `/v1/models` 仍可用；`abort=1` 取消在途请求且随后报告空排空；`/metrics` 合并进程级计数与模型指标；bearer 鉴权；信号路径在宽限期内等待流完成并以 0 返回，以及宽限期到强制退出码 1、调用 `TerminateWorkers`。配置侧 TestDrainConfig 与 TestReloadConfig 校验 `drainTimeout` 的解析、范围和不可热改。真实 Qwen2.5-0.5B Q4_K_M 上以流式长回答在生成中途发送 `SIGTERM`，流完整收到 `[DONE]`，进程退出码为 0，见 [HISTORY](../HISTORY.md)。
