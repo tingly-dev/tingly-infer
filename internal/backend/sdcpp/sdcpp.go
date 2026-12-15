@@ -92,7 +92,9 @@ type Option struct {
 type ContextOptions struct {
 	ModelPath, DiffusionModelPath, VAEPath, LLMPath string
 	CLIPLPath, CLIPGPath, T5XXLPath                 string
-	Threads                                         int
+	// LLMVisionPath selects the mmproj vision encoder of Edit models.
+	LLMVisionPath string
+	Threads       int
 	// Backend and ParamsBackend take device assignment specs, e.g. "CUDA0";
 	// MaxVRAM and MaxRAM take budgets understood by the library, e.g. "12G".
 	Backend, ParamsBackend, MaxVRAM, MaxRAM string
@@ -111,6 +113,7 @@ func (o ContextOptions) options() []Option {
 	str("diffusion_model_path", o.DiffusionModelPath)
 	str("vae_path", o.VAEPath)
 	str("llm_path", o.LLMPath)
+	str("llm_vision_path", o.LLMVisionPath)
 	str("clip_l_path", o.CLIPLPath)
 	str("clip_g_path", o.CLIPGPath)
 	str("t5xxl_path", o.T5XXLPath)

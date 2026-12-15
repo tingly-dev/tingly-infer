@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +129,56 @@ const SessionHeader = "X-Tingly-Infer-Session"
 
 type Run func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error, contracts.SessionRequest) (contracts.Result, error)
 
+// ImageProgress is one native diffusion progress event. Sampling reports
+// Step of Steps completed for image Pass of a batch; other stages pass the
+// library's stage name through unchanged.
+type ImageProgress struct {
+	Stage       string
+	Step, Steps int
+	Pass        int
+	StepSeconds float64
+}
+
+// ImageRequest is one txt2img call to an image model. Zero Width, Height,
+// Steps, CFG, FlowShift, Count, Sampler and Scheduler take the model defaults.
+// Seed nil draws a random seed, which ImageResult reports. OnProgress runs on
+// the generating goroutine and must return quickly.
+type ImageRequest struct {
+	Prompt, NegativePrompt string
+	Width, Height, Steps   int
+	CFG, FlowShift         float64
+	Seed                   *int64
+	Sampler, Scheduler     string
+	Count                  int
+	Priority               int
+	OnProgress             func(ImageProgress)
+}
+
+// GeneratedImage is one encoded result. PNG holds a complete image file.
+type GeneratedImage struct {
+	PNG           []byte
+	Width, Height int
+}
+
+// ImageUsage describes one completed image request for metering.
+type ImageUsage struct {
+	Images     int
+	Steps      int
+	Megapixels float64
+	QueueWait  time.Duration
+	Duration   time.Duration
+}
+
+// ImageResult is the output of one image request.
+type ImageResult struct {
+	Images []GeneratedImage
+	Seed   int64
+	Usage  ImageUsage
+}
+
+// ImageRun serves one image model. The model ID is the route key.
+type ImageRun func(context.Context, ImageRequest) (ImageResult, error)
+
 // The routes and advertised list belong to the same immutable snapshot.
 // metrics writes the Prometheus text exposition served at /metrics. Like
 // /healthz it is protected only by the middleware wrapping this handler.
@@ -138,9 +189,23 @@ func Handler[T any](routes map[string]Run, statusSnapshot func() map[string]T, m
 // HandlerWith lets health add top-level /healthz fields, such as the
 // configuration generation of a reloadable catalog.
 func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
+	return HandlerWithImages(routes, nil, statusSnapshot, metrics, health)
+}
+
+// HandlerWithImages adds a thin OpenAI-style /v1/images/generations route for
+// image models. It is a development surface: TB owns the production gateway.
+// Both chat and image model IDs are advertised by /v1/models.
+func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any)) http.Handler {
 	mux := http.NewServeMux()
-	models := make([]map[string]any, 0, len(routes))
-	for _, id := range slices.Sorted(maps.Keys(routes)) {
+	ids := make(map[string]bool, len(routes)+len(images))
+	for id := range routes {
+		ids[id] = true
+	}
+	for id := range images {
+		ids[id] = true
+	}
+	models := make([]map[string]any, 0, len(ids))
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		models = append(models, map[string]any{"id": id, "object": "model", "created": 0, "owned_by": "tingly-infer"})
 	}
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +225,9 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 	// The catch-all also receives method mismatches on known paths, which
 	// the mux would otherwise answer with 405.
 	allowed := map[string]string{"/v1/chat/completions": "POST", "/v1/models": "GET, HEAD", "/healthz": "GET, HEAD", "/metrics": "GET, HEAD"}
+	if len(images) > 0 {
+		allowed["/v1/images/generations"] = "POST"
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if allow, ok := allowed[r.URL.Path]; ok || strings.HasPrefix(r.URL.Path, "/v1/models/") {
 			if !ok {
@@ -293,7 +361,142 @@ func HandlerWith[T any](routes map[string]Run, statusSnapshot func() map[string]
 			"usage":   usage(result),
 		})
 	})
+	if len(images) > 0 {
+		mux.HandleFunc("POST /v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
+			fail := func(status int, msg string) { respond(w, status, errorBody(status, msg, "", "")) }
+			failWith := func(err error) {
+				var api *APIError
+				if errors.As(err, &api) {
+					respond(w, api.Status, errorBody(api.Status, api.Message, api.Param, api.Code))
+					return
+				}
+				fail(400, err.Error())
+			}
+			var req imageWireRequest
+			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+			d.DisallowUnknownFields()
+			if err := d.Decode(&req); err != nil {
+				failWith(decodeError(err))
+				return
+			}
+			if d.Decode(new(any)) != io.EOF {
+				fail(400, "expected a single JSON object")
+				return
+			}
+			target, ok := images[req.Model]
+			if !ok {
+				respond(w, 404, errorBody(404, "model unavailable, see /v1/models", "model", "model_not_found"))
+				return
+			}
+			// Only inline output is offered; there is no URL or object storage.
+			format := req.ResponseFormat
+			if format == "" {
+				format = "b64_json"
+			}
+			if format != "b64_json" {
+				failWith(invalid("response_format", "response_format %q is not supported, use b64_json", format))
+				return
+			}
+			width, height, err := parseImageSize(req.Size)
+			if err != nil {
+				failWith(err)
+				return
+			}
+			count := 1
+			if req.N != nil {
+				count = *req.N
+			}
+			if count < 1 {
+				failWith(invalid("n", "n must be at least 1"))
+				return
+			}
+			if strings.TrimSpace(req.Prompt) == "" {
+				failWith(invalid("prompt", "prompt is required"))
+				return
+			}
+			var cfg, flow float64
+			if req.CFGScale != nil {
+				cfg = *req.CFGScale
+			}
+			if req.FlowShift != nil {
+				flow = *req.FlowShift
+			}
+			result, err := target(r.Context(), ImageRequest{
+				Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+				Width: width, Height: height, Steps: req.Steps,
+				CFG: cfg, FlowShift: flow, Seed: req.Seed,
+				Sampler: req.Sampler, Scheduler: req.Scheduler, Count: count,
+			})
+			if err != nil {
+				if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+					fail(http.StatusGatewayTimeout, "request deadline exceeded")
+					return
+				}
+				if r.Context().Err() != nil {
+					return
+				}
+				if errors.Is(err, scheduler.ErrBusy) {
+					w.Header().Set("Retry-After", "1")
+					fail(429, err.Error())
+					return
+				}
+				if errors.Is(err, contracts.ErrBackend) {
+					fail(500, contracts.ErrBackend.Error())
+					return
+				}
+				fail(400, err.Error())
+				return
+			}
+			data := make([]map[string]any, len(result.Images))
+			for i, im := range result.Images {
+				data[i] = map[string]any{"b64_json": base64.StdEncoding.EncodeToString(im.PNG), "revised_prompt": nil}
+			}
+			respond(w, 200, map[string]any{
+				"created": time.Now().Unix(),
+				"data":    data,
+				"usage": map[string]any{
+					"images": result.Usage.Images, "steps": result.Usage.Steps,
+					"megapixels":  result.Usage.Megapixels,
+					"queue_ms":    float64(result.Usage.QueueWait) / float64(time.Millisecond),
+					"duration_ms": float64(result.Usage.Duration) / float64(time.Millisecond),
+				},
+			})
+		})
+	}
 	return mux
+}
+
+// imageWireRequest is the accepted subset of OpenAI image generation inputs.
+// Unknown fields are rejected. size is "WxH"; response_format only b64_json.
+type imageWireRequest struct {
+	Model          string   `json:"model"`
+	Prompt         string   `json:"prompt"`
+	NegativePrompt string   `json:"negative_prompt"`
+	Size           string   `json:"size"`
+	ResponseFormat string   `json:"response_format"`
+	N              *int     `json:"n"`
+	Steps          int      `json:"steps"`
+	CFGScale       *float64 `json:"cfg_scale"`
+	FlowShift      *float64 `json:"flow_shift"`
+	Seed           *int64   `json:"seed"`
+	Sampler        string   `json:"sampler"`
+	Scheduler      string   `json:"scheduler"`
+}
+
+func parseImageSize(size string) (int, int, error) {
+	if size == "" {
+		return 0, 0, nil
+	}
+	w, h, ok := strings.Cut(size, "x")
+	if !ok {
+		w, h, ok = strings.Cut(size, "X")
+	}
+	width, err1 := strconv.Atoi(w)
+	height, err2 := strconv.Atoi(h)
+	if !ok || err1 != nil || err2 != nil || width < 1 || height < 1 || width > 16384 || height > 16384 {
+		return 0, 0, invalid("size", "size must be WxH with positive dimensions")
+	}
+	return width, height, nil
 }
 
 // Options applies the same limits and defaults for HTTP and native clients.

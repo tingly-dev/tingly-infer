@@ -252,17 +252,64 @@ TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_
   CGO_ENABLED=0 go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp
 ```
 
+## 第二阶段实测：Manager 进程内接入（2026-12-15）
+
+第二阶段先落地进程内部分：生图实例复用 Manager 的按需加载、空闲卸载、LRU、预热、热重载、副本与准入，不复制一套生命周期。原生 Go API（`Runtime.GenerateImage`、`Manager.GenerateImage`）、OpenAI 风格的开发端点与 YAML/JSON 配置同时可用。隔离帧、看门狗、安装器与 Qwen-Image GPU 验证仍按下表和路线图推进。
+
+**模型描述与身份**
+
+- `ModelConfig.Image *ImageModel` 与 `Path` 互斥。`ImageModel` 给出 `diffusion`（单文件 checkpoint 或 DiT）、`textEncoder`、`vision`、`vae`、`library`、设备键、`threads`、`flashAttention`、`extra` 和 `defaults`。
+- 每个组件流式计算完整 SHA-256；组合摘要为 `sha256("diffusion:<d>\ntext:<d>\nvision:<d>\nvae:<d>")`。未给 ID 时派生 `image-<组合摘要前 12 位>`。热重载比较组合摘要与配置，冷启动前重新核对全部组件。`PinnedOnly` 只接受内置组合摘要清单（当前为空）。
+- 组件头部解析是描述性的：GGUF 读取 `general.architecture`，safetensors 读取有界头部 JSON；无法解析不改变身份，也不代替原生加载校验。
+
+**生命周期、预算与准入**
+
+- 一个实例是一个 sd.cpp 上下文，默认 `Parallel=1`；等待队列默认 4、超时 10 秒，可用 `queue`/`queueTimeout` 覆盖。并发放给副本，不共享上下文。
+- 估算 = 组件文件大小 + `workingSetMiBPerMegapixel`（默认 4096）× 最大准入像素数（`maxWidth×maxHeight`），因此账本和 `max_vram` 覆盖任何被接受的请求，而不是只覆盖默认尺寸。配置了共享 VRAM 账本且能确定设备名时，加载前按估算原子预留，卸载归还；估算同时作为 `max_vram`（显式配置优先）交给 sd.cpp。`ImageStatus` 报告 `estimated_mib` 与 `measured_mib`。
+- sd.cpp 的组件在首次生成时才真正加载，因此“创建上下文”不能覆盖权重加载。本阶段在加载时记录 RSS 基线，在第一次成功生成返回后测量 `measured_mib`；失败或取消不更新它。预热探测（`eager_load`/`sd_ctx_set_model_options_for_generation`）尚未绑定，加载失败仍可能推迟到首次请求。
+- 请求在准入前校验：提示词非空，宽高 16 对齐且不超过模型上限，步数 1–1000，张数不超过上限；越界返回 `ErrPolicy`。取消由请求上下文触发 `sd_cancel_generation`，原生调用返回后才归还准入槽。
+
+**指标与端点**
+
+新增 `tingly_infer_image_requests_total{outcome}`、`image_images_total`、`image_steps_total`、`image_megapixels_total`、`image_step_seconds`、`image_duration_seconds`，以及 `image_estimated_bytes`、`image_measured_bytes`。标签仍只有 `model`/`replica`，提示词与种子不入标签。
+
+- `Runtime.GenerateImage(ctx, ImageRequest) (ImageResult, error)`：提示词、反向提示词、尺寸、步数、CFG、flow shift、种子、采样器、调度器、张数与逐步进度回调。
+- `Manager.GenerateImage(ctx, id, req)` 走同一批准入和租约；文本模型返回 `ErrUnsupported`，反之 `Chat` 也不会运行生图模型。
+- 独立服务开放 `POST /v1/images/generations`，只接受 `response_format=b64_json`（`url` 与未知字段返回 400），返回 `{created, data:[{b64_json}], usage}`。`/v1/models` 同时列出文本与生图模型，`/healthz` 给出估算与实测。该端点仅供开发；TB 的原生 provider 直接调 `Manager.GenerateImage`，对外网关由 TB 负责。
+
+**实测**
+
+同上一节的 Linux x86_64 CPU 与资产。`TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf>`，经 `NewManager` 而非直接调用绑定：
+
+```sh
+TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
+  CGO_ENABLED=0 go test -count=1 -v -run TestRealImageManager ./internal/runtime
+```
+
+| 项目 | 结果 |
+|---|---|
+| 256×256、1 步、CFG 1、euler_a、seed 42 | 成功出图；从首次请求到返回 13.9 秒，其中原生生成 6.34 秒（含首次组件加载），采样 1 步合计 1.01 秒 |
+| 显存/内存估算 | 2198 MiB（权重 1930 + 256×256 工作区 268；测试把 `maxWidth/maxHeight` 设为 256，使预留与实测同尺寸）；首次成功生成后 RSS 实测增长 2020 MiB |
+| 空闲卸载 | `KeepAlive=2s`，请求结束后实例回到 `registered`，`unloads=1`，原生上下文被释放 |
+| 加载策略 | 启动时 `registered`，首个请求才加载；请求结束为 `idle` |
+
+**本阶段未包含**
+
+隔离子进程与 `ImageRequest`/`ImageReply` 帧、看门狗、崩溃重启、生图实例的自动选卡与实测校准、`script/sdcpp` 安装器、ggml SONAME 冲突检测、Edit/参考图、GPU Qwen-Image 验证。生图模型配置 `Isolation` 会被校验拒绝，而不是静默按进程内运行。
+
 ## 分阶段计划
 
 | 阶段 | 内容 | 验收 | 硬件 |
 |---|---|---|---|
-| 1 设计与原型（本次） | 上游事实、引擎决策、管理层设计；sdcpp 绑定与假库测试；CPU 生成一张图 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；SD-Turbo 实测成功 | 无 |
-| 2 管理层集成 | ImageModel 描述与组合摘要；Manager 加载、卸载与 LRU；显存估算与 `max_vram`；准入与取消；隔离帧（ImageRequest/Reply）与看门狗；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML `spec.models[].image`；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；ggml SONAME 冲突检测 | 假库与假子进程覆盖加载失败、取消、崩溃重启、预算拒绝与淘汰；SD-Turbo 在 CPU 上经 Manager 和隔离子进程端到端生成；HTTP 字段测试 | 无（CPU） |
+| 1 设计与原型 | 上游事实、引擎决策、管理层设计；sdcpp 绑定与假库测试；CPU 生成一张图 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；SD-Turbo 实测成功 | 无 |
+| 2a 管理层集成（进程内，本次） | ImageModel 多文件描述与组合摘要；Manager 加载、卸载、LRU、预热与热重载；显存估算与 `max_vram`；准入与取消；指标；`GenerateImage` 原生 API；`/v1/images/generations`；YAML/JSON `image` 配置 | 假引擎覆盖加载失败、取消、排队、预算拒绝与淘汰；SD-Turbo 经 Manager 在 CPU 上端到端出图并证明空闲卸载；HTTP 字段与错误测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 | 无（CPU） |
+| 2b 隔离与安装 | 生图隔离子进程、`ImageRequest`/`ImageReply` 帧与看门狗、崩溃重启；`script/sdcpp` 安装器（固定版本与摘要、保留符号链接）；SONAME 冲突检测；预热探测 | 假子进程覆盖崩溃重启、卡死与取消；隔离与进程内输出一致；安装器在干净目录可复现 | 无 |
 | 3 Qwen-Image GPU 验证 | Qwen-Image Q4_K_M 与 Q8_0（+ Qwen2.5-VL-7B Q8_0、VAE）在 CUDA 上加载生成，记录各阶段显存峰值并校准估算；`max_vram` 分段与编码器放 CPU 的取舍；Edit-2509 参考图；Vulkan 与 Metal 抽查 | 1024×1024、20 步出图正常；显存实测与估算差异写入 HISTORY；取消与崩溃恢复在 GPU 上成立 | 至少一张 24 GB NVIDIA 卡（Q4_K_M 全驻留），Q8_0 全驻留需 40/48 GB；主机内存 ≥ 64 GB；Linux CUDA 需自建 sd.cpp 共享库。Metal 需 32 GB 以上统一内存的 Apple Silicon |
 
 ## 未验证与风险
 
-- 显存表是估算值，需要第三阶段实测。
-- llama.cpp 与 sd.cpp 同进程的 SONAME 冲突是按动态链接器规则推断的，尚未实测。在此之前，设计上强制隔离。
+- 显存表是估算值，需要第三阶段实测。本机 256×256 SD-Turbo 的估算比 RSS 增长高约 9%。
+- sd.cpp 组件延迟加载，本阶段用首次成功生成后的 RSS 增长作为实测值；预热探测绑定后应改为加载期测量。
+- 生图实例当前只能进程内运行。llama.cpp 与 sd.cpp 同进程的 SONAME 冲突是按动态链接器规则推断的，尚未实测；在隔离帧落地前，同一进程不要同时加载两个引擎。
 - `sd_cancel_generation` 的线程安全性头文件未写明，本机原型的跨 goroutine 调用正常。
 - Windows 的 LoadLibraryEx 路径已交叉编译通过 vet，未在 Windows 真机运行。macOS 的 dylib 未运行。

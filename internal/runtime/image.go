@@ -1,0 +1,834 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/server"
+	"github.com/townsendmerino/aikit/v2/gguf"
+)
+
+// Image types are shared with the thin HTTP surface. The native API reports
+// errors through the same sentinels as chat.
+type (
+	ImageRequest   = server.ImageRequest
+	ImageProgress  = server.ImageProgress
+	ImageResult    = server.ImageResult
+	ImageUsage     = server.ImageUsage
+	GeneratedImage = server.GeneratedImage
+)
+
+// ImageModel describes one multi-file diffusion model. Diffusion is the DiT
+// or a single-file checkpoint; TextEncoder, Vision and VAE are optional
+// according to the model. Paths are operator-controlled local files and are
+// re-hashed on every cold start.
+type ImageModel struct {
+	Diffusion   string `json:"diffusion,omitempty"`
+	TextEncoder string `json:"text_encoder,omitempty"`
+	Vision      string `json:"vision,omitempty"`
+	VAE         string `json:"vae,omitempty"`
+
+	// Library is the trusted directory holding libstable-diffusion and its
+	// bundled ggml backends. The library and backends run with process
+	// privileges.
+	Library        string `json:"library,omitempty"`
+	Backend        string `json:"backend,omitempty"`
+	ParamsBackend  string `json:"params_backend,omitempty"`
+	MaxVRAM        string `json:"max_vram,omitempty"`
+	Threads        int    `json:"threads,omitempty"`
+	FlashAttention bool   `json:"flash_attention,omitempty"`
+	// Extra passes whitelisted sd.cpp context keys, e.g. model_args.
+	Extra map[string]string `json:"extra,omitempty"`
+
+	Defaults ImageDefaults `json:"defaults,omitempty"`
+}
+
+// ImageDefaults bounds one image model. Zero fields take the values below.
+type ImageDefaults struct {
+	Steps     int     `json:"steps,omitempty"`
+	Width     int     `json:"width,omitempty"`
+	Height    int     `json:"height,omitempty"`
+	CFG       float64 `json:"cfg,omitempty"`
+	FlowShift float64 `json:"flow_shift,omitempty"`
+	Sampler   string  `json:"sampler,omitempty"`
+	Scheduler string  `json:"scheduler,omitempty"`
+	// MaxCount, MaxWidth and MaxHeight are admission limits. Requests over
+	// them are rejected with ErrPolicy before the native call.
+	MaxCount  int `json:"max_count,omitempty"`
+	MaxWidth  int `json:"max_width,omitempty"`
+	MaxHeight int `json:"max_height,omitempty"`
+	// WorkingSetMiBPerMP is the per-job activation and VAE workspace added
+	// to the file sizes when estimating the device footprint.
+	WorkingSetMiBPerMP int `json:"working_set_mib_per_megapixel,omitempty"`
+}
+
+func (d ImageDefaults) resolved() ImageDefaults {
+	if d.Steps <= 0 {
+		d.Steps = 20
+	}
+	if d.Width <= 0 {
+		d.Width = 512
+	}
+	if d.Height <= 0 {
+		d.Height = 512
+	}
+	if d.CFG <= 0 {
+		d.CFG = 7
+	}
+	if d.MaxCount <= 0 {
+		d.MaxCount = 4
+	}
+	if d.MaxWidth <= 0 {
+		d.MaxWidth = 1024
+	}
+	if d.MaxHeight <= 0 {
+		d.MaxHeight = 1024
+	}
+	if d.WorkingSetMiBPerMP <= 0 {
+		d.WorkingSetMiBPerMP = 4096
+	}
+	return d
+}
+
+// validate rejects defaults that admission could never satisfy.
+func (d ImageDefaults) validate() error {
+	if d.Steps < 1 || d.Steps > 1000 {
+		return errors.New("image steps must be 1..1000")
+	}
+	if d.MaxCount < 1 || d.MaxCount > 16 {
+		return errors.New("image max count must be 1..16")
+	}
+	for _, wh := range []struct {
+		name     string
+		v, limit int
+	}{{"width", d.Width, d.MaxWidth}, {"height", d.Height, d.MaxHeight}} {
+		if wh.v < 16 || wh.v > wh.limit || wh.v%16 != 0 {
+			return fmt.Errorf("image default %s %d must be 16-aligned and at most %d", wh.name, wh.v, wh.limit)
+		}
+	}
+	if d.MaxWidth < d.Width || d.MaxHeight < d.Height || d.MaxWidth > 16384 || d.MaxHeight > 16384 {
+		return errors.New("image max dimensions must cover the default size and be at most 16384")
+	}
+	if d.CFG < 0 || d.FlowShift < 0 || d.WorkingSetMiBPerMP < 0 {
+		return errors.New("image cfg, flow shift and working set must not be negative")
+	}
+	return nil
+}
+
+// ImageFile is one hashed component of an image model.
+type ImageFile struct {
+	Role, Path, SHA256   string
+	Format, Architecture string
+	Size                 int64
+}
+
+// ImageSpec is a resolved image model: content identity, components and
+// execution settings.
+type ImageSpec struct {
+	ID, Digest                      string
+	Files                           []ImageFile
+	Library                         string
+	Backend, ParamsBackend, MaxVRAM string
+	Threads                         int
+	FlashAttention                  bool
+	Extra                           map[string]string
+	Defaults                        ImageDefaults
+}
+
+// EstimateMiB approximates the device footprint: component file sizes plus a
+// per-job working set scaled by the requested pixel count. It is an admission
+// estimate, not a measured allocation.
+func (s ImageSpec) EstimateMiB(width, height int) uint64 {
+	d := s.Defaults
+	if width <= 0 {
+		width = d.Width
+	}
+	if height <= 0 {
+		height = d.Height
+	}
+	var weights uint64
+	for _, f := range s.Files {
+		weights += (uint64(f.Size) + (1 << 20) - 1) >> 20
+	}
+	mp := float64(width) * float64(height) / 1_000_000
+	return weights + uint64(float64(d.WorkingSetMiBPerMP)*mp)
+}
+
+// pinnedImages is the built-in digest allowlist for strict admission. Populate
+// it when a release is pinned; an empty entry rejects that model under
+// PinnedOnly, as the text catalog does.
+var pinnedImages = map[string]bool{}
+
+// ResolveImageModel hashes every component and derives the composite identity
+// sha256("diffusion:<d>\ntext:<d>\nvision:<d>\nvae:<d>"). File names do not
+// provide identity. PinnedOnly requires the composite digest in the allowlist.
+func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
+	if cfg.Path != "" {
+		return ImageSpec{}, errors.New("an image model must not also set a text checkpoint path")
+	}
+	if cfg.Image == nil {
+		return ImageSpec{}, errors.New("missing image model")
+	}
+	m := *cfg.Image
+	if strings.TrimSpace(m.Diffusion) == "" {
+		return ImageSpec{}, errors.New("image model requires a diffusion component")
+	}
+	components := []struct{ role, path string }{
+		{"diffusion", m.Diffusion}, {"text", m.TextEncoder},
+		{"vision", m.Vision}, {"vae", m.VAE},
+	}
+	spec := ImageSpec{
+		Library: m.Library, Backend: m.Backend, ParamsBackend: m.ParamsBackend,
+		MaxVRAM: m.MaxVRAM, Threads: m.Threads, FlashAttention: m.FlashAttention,
+		Extra: m.Extra, Defaults: m.Defaults.resolved(),
+	}
+	if err := spec.Defaults.validate(); err != nil {
+		return ImageSpec{}, err
+	}
+	h := sha256.New()
+	seen := map[string]bool{}
+	for _, c := range components {
+		digest := ""
+		if c.path != "" {
+			path, err := filepath.Abs(c.path)
+			if err != nil {
+				return ImageSpec{}, err
+			}
+			if seen[path] {
+				return ImageSpec{}, fmt.Errorf("image component %q repeats another file", c.role)
+			}
+			seen[path] = true
+			f, err := hashImageFile(c.role, path)
+			if err != nil {
+				return ImageSpec{}, err
+			}
+			spec.Files = append(spec.Files, f)
+			digest = f.SHA256
+		}
+		fmt.Fprintf(h, "%s:%s\n", c.role, digest)
+	}
+	spec.Digest = hex.EncodeToString(h.Sum(nil))
+	if cfg.PinnedOnly && !pinnedImages[spec.Digest] {
+		return ImageSpec{}, fmt.Errorf("unrecognized image model SHA-256 %s", spec.Digest)
+	}
+	spec.ID = cfg.ID
+	if spec.ID == "" {
+		spec.ID = "image-" + spec.Digest[:12]
+	}
+	return spec, nil
+}
+
+func hashImageFile(role, path string) (ImageFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return ImageFile{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ImageFile{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return ImageFile{}, fmt.Errorf("image component %q is not a regular file: %s", role, path)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ImageFile{}, err
+	}
+	out := ImageFile{Role: role, Path: path, SHA256: hex.EncodeToString(h.Sum(nil)), Size: st.Size()}
+	out.Format, out.Architecture = imageMetadata(f, st.Size())
+	return out, nil
+}
+
+// imageMetadata is descriptive only: identity comes from the digest. An
+// unknown or unparsable header leaves the format as "file" and does not fail
+// admission, since the native library reports a corrupt component on load.
+func imageMetadata(f *os.File, size int64) (format, architecture string) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil || size < 8 {
+		return "file", ""
+	}
+	var head [8]byte
+	if _, err := io.ReadFull(f, head[:]); err != nil {
+		return "file", ""
+	}
+	if string(head[:4]) == "GGUF" {
+		n := min(size, 32<<20)
+		buf := make([]byte, n)
+		copy(buf, head[:])
+		if _, err := io.ReadFull(f, buf[8:]); err != nil && err != io.ErrUnexpectedEOF {
+			return "gguf", ""
+		}
+		if g, err := ggufHeader(buf); err == nil {
+			return "gguf", g
+		}
+		return "gguf", ""
+	}
+	n := int64(binary.LittleEndian.Uint64(head[:]))
+	if n <= 0 || n > 100<<20 || n+8 > size {
+		return "file", ""
+	}
+	header := make([]byte, n)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return "file", ""
+	}
+	if !json.Valid(header) {
+		return "file", ""
+	}
+	return "safetensors", ""
+}
+
+// ggufHeader reads general.architecture through the bounded GGUF parser.
+func ggufHeader(buf []byte) (string, error) {
+	g, err := gguf.OpenGGUFBytes(buf)
+	if err != nil {
+		return "", err
+	}
+	defer g.Close()
+	arch, _ := g.Str("general.architecture")
+	return arch, nil
+}
+
+// imageOptions applies image-specific admission defaults without the chat
+// limits in CPUOptions.normalized. One native context runs one job at a time;
+// concurrency comes from replicas.
+func imageOptions(o CPUOptions) (CPUOptions, error) {
+	o.Parallel = 1
+	if o.Queue == 0 {
+		o.Queue = 4
+	}
+	if o.Queue < 0 || o.Queue > 128 {
+		return o, errors.New("image queue must be 0..128")
+	}
+	if o.QueueTimeout <= 0 {
+		o.QueueTimeout = 10 * time.Second
+	}
+	if o.QueueTimeout > time.Minute {
+		return o, errors.New("image queue timeout must be at most 1m")
+	}
+	return o, nil
+}
+
+// imageBackend owns one sd.cpp context. generate and close are fields so that
+// tests can substitute a fake engine without loading the native library.
+type imageBackend struct {
+	spec        ImageSpec
+	device      string
+	version     string
+	estimated   uint64
+	measured    uint64
+	rssBefore   uint64 // resident memory before the context was created
+	reservation *memory.Reservation
+	generate    func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error)
+	closeFn     func() error
+	// stats outlives loads: the Manager hands the replica-owned counter set
+	// to every new context so idle unloading does not reset image metrics.
+	stats *imageStatsState
+	mu    sync.Mutex // guards measured
+}
+
+// ImageStats meters one image endpoint. Prompt and seed never enter it.
+type ImageStats struct {
+	Requests    uint64            `json:"requests"`
+	OK          uint64            `json:"ok"`
+	Failed      uint64            `json:"failed"`
+	Busy        uint64            `json:"busy"`
+	Canceled    uint64            `json:"canceled"`
+	Images      uint64            `json:"images"`
+	Steps       uint64            `json:"steps"`
+	Megapixels  float64           `json:"megapixels"`
+	StepSeconds observe.Histogram `json:"step_seconds"`
+	Duration    observe.Histogram `json:"duration_seconds"`
+}
+
+type imageStatsState struct {
+	mu sync.Mutex
+	s  ImageStats
+}
+
+func newImageStatsState() *imageStatsState {
+	return &imageStatsState{s: ImageStats{
+		StepSeconds: observe.NewHistogram(imageStepBuckets...),
+		Duration:    observe.NewHistogram(imageDurationBuckets...),
+	}}
+}
+
+func (s *imageStatsState) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.s.Requests++
+	switch outcome {
+	case "ok":
+		s.s.OK++
+		s.s.Images += uint64(images)
+		s.s.Steps += uint64(steps)
+		s.s.Megapixels += megapixels
+	case "busy":
+		s.s.Busy++
+	case "canceled":
+		s.s.Canceled++
+	default:
+		s.s.Failed++
+	}
+	for _, v := range stepSeconds {
+		s.s.StepSeconds.Observe(v)
+	}
+	s.s.Duration.Observe(duration.Seconds())
+}
+
+func (s *imageStatsState) snapshot() ImageStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.s
+	out.StepSeconds = s.s.StepSeconds.Clone()
+	out.Duration = s.s.Duration.Clone()
+	return out
+}
+
+// ImageComponentStatus is one component as reported in status, without paths.
+type ImageComponentStatus struct {
+	Role         string `json:"role"`
+	Format       string `json:"format"`
+	Architecture string `json:"architecture,omitempty"`
+	Size         int64  `json:"size_bytes"`
+	SHA256       string `json:"sha256"`
+}
+
+// ImageStatus is the image analogue of the text Status: backend residency,
+// admission and the estimated versus measured footprint.
+type ImageStatus struct {
+	Version            string                 `json:"version,omitempty"`
+	Device             string                 `json:"device,omitempty"`
+	EstimatedMiB       uint64                 `json:"estimated_mib"`
+	MeasuredMiB        uint64                 `json:"measured_mib"`
+	WorkingSetMiBPerMP int                    `json:"working_set_mib_per_megapixel"`
+	MaxVRAM            string                 `json:"max_vram,omitempty"`
+	Components         []ImageComponentStatus `json:"components,omitempty"`
+	Stats              ImageStats             `json:"stats"`
+}
+
+var (
+	imageStepBuckets     = []float64{.1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60, 120}
+	imageDurationBuckets = []float64{.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800}
+)
+
+func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate func(context.Context, sdcpp.Request, func(sdcpp.Progress)) (sdcpp.Result, error), closeFn func() error) *endpoint {
+	b := &imageBackend{
+		spec: spec, version: version, generate: generate, closeFn: closeFn,
+		// Reserve capacity for the largest admitted request, not the default.
+		estimated: spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight),
+		stats:     newImageStatsState(),
+	}
+	ep := &endpoint{
+		spec: model.Spec{Info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}},
+		caps: Capabilities{Image: true}, backend: "sdcpp", image: b,
+		admission:    scheduler.NewAdmission(1, o.Queue, o.QueueTimeout),
+		observations: new(observe.Recorder),
+	}
+	ep.close = func() error {
+		if b.reservation != nil {
+			b.reservation.Release()
+		}
+		return closeFn()
+	}
+	return ep
+}
+
+// loadImageModel opens the sd.cpp library, creates one context and charges the
+// shared VRAM ledger when a device budget is configured.
+func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
+	o, err := imageOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Library == "" {
+		return nil, errors.New("image model requires a stable-diffusion.cpp library directory")
+	}
+	lib, err := sdcpp.Load(spec.Library)
+	if err != nil {
+		return nil, err
+	}
+	consts := imageContextOptions(spec)
+	device := imageDevice(spec, o)
+	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
+	if consts.MaxVRAM == "" && o.VRAM != nil && device != "" {
+		consts.MaxVRAM = fmt.Sprintf("%dM", estimated)
+	}
+	var reservation *memory.Reservation
+	if o.VRAM != nil && device != "" {
+		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
+			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
+		}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	version := ""
+	if v, c := lib.Version(); v != "" || c != "" {
+		version = strings.TrimSpace(v + " " + c)
+	}
+	before := hostRSSBytes()
+	ctx, err := lib.NewContext(consts)
+	if err != nil {
+		if reservation != nil {
+			reservation.Release()
+		}
+		return nil, err
+	}
+	ep := newImageEndpoint(spec, o, version, ctx.Generate, ctx.Close)
+	ep.image.reservation = reservation
+	ep.image.device = device
+	ep.gpuDevice = device // lets the Manager evict this instance under pressure
+	ep.image.rssBefore = before
+	// Components load lazily, so the resident footprint is measured after the
+	// first successful generation, not here.
+	return ep, nil
+}
+
+// imageContextOptions maps the descriptor to sd.cpp context keys. A text
+// encoder or vision encoder means a split diffusion model (Qwen-Image, Edit);
+// without one the diffusion file is a single-file checkpoint, and an external
+// VAE only overrides its baked-in VAE.
+func imageContextOptions(spec ImageSpec) sdcpp.ContextOptions {
+	consts := sdcpp.ContextOptions{
+		VAEPath: spec.VAEPath(), LLMPath: spec.TextEncoderPath(), LLMVisionPath: spec.VisionPath(),
+		Threads: spec.Threads, Backend: spec.Backend, ParamsBackend: spec.ParamsBackend,
+		MaxVRAM: spec.MaxVRAM, DiffusionFlashAttn: spec.FlashAttention,
+	}
+	if spec.TextEncoderPath() == "" && spec.VisionPath() == "" {
+		consts.ModelPath = spec.DiffusionPath()
+	} else {
+		consts.DiffusionModelPath = spec.DiffusionPath()
+	}
+	for k, v := range spec.Extra {
+		if v == "" {
+			continue
+		}
+		switch v {
+		case "true":
+			consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: true})
+		case "false":
+			consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: false})
+		default:
+			if n, err := strconv.Atoi(v); err == nil {
+				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: n})
+			} else {
+				consts.Extra = append(consts.Extra, sdcpp.Option{Key: k, Value: v})
+			}
+		}
+	}
+	return consts
+}
+
+func imageDevice(spec ImageSpec, o CPUOptions) string {
+	if d, _, _ := strings.Cut(o.GPUDevice, ","); d != "" {
+		return d
+	}
+	if d, _, _ := strings.Cut(spec.Backend, ","); d != "" {
+		return d
+	}
+	return ""
+}
+
+func (s ImageSpec) DiffusionPath() string   { return filePathForRole(s, "diffusion") }
+func (s ImageSpec) TextEncoderPath() string { return filePathForRole(s, "text") }
+func (s ImageSpec) VisionPath() string      { return filePathForRole(s, "vision") }
+func (s ImageSpec) VAEPath() string         { return filePathForRole(s, "vae") }
+
+func filePathForRole(s ImageSpec, role string) string {
+	for _, f := range s.Files {
+		if f.Role == role {
+			return f.Path
+		}
+	}
+	return ""
+}
+
+// hostRSSBytes reports the resident set size on Linux and zero elsewhere.
+func hostRSSBytes() uint64 {
+	data, err := os.ReadFile("/proc/self/statm")
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) < 2 {
+		return 0
+	}
+	pages, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return pages * uint64(os.Getpagesize())
+}
+
+// normalize applies defaults and enforces the admission limits before the
+// native call. Over-limit requests are ErrPolicy.
+func (b *imageBackend) normalize(req ImageRequest) (ImageRequest, error) {
+	d := b.spec.Defaults
+	if strings.TrimSpace(req.Prompt) == "" {
+		return req, fmt.Errorf("%w: prompt is required", ErrPolicy)
+	}
+	if req.Width == 0 {
+		req.Width = d.Width
+	}
+	if req.Height == 0 {
+		req.Height = d.Height
+	}
+	if req.Steps == 0 {
+		req.Steps = d.Steps
+	}
+	if req.CFG == 0 {
+		req.CFG = d.CFG
+	}
+	if req.FlowShift == 0 {
+		req.FlowShift = d.FlowShift
+	}
+	if req.Sampler == "" {
+		req.Sampler = d.Sampler
+	}
+	if req.Scheduler == "" {
+		req.Scheduler = d.Scheduler
+	}
+	if req.Count == 0 {
+		req.Count = 1
+	}
+	switch {
+	case req.Width < 16 || req.Width > d.MaxWidth || req.Width%16 != 0:
+		return req, fmt.Errorf("%w: width must be 16-aligned and at most %d", ErrPolicy, d.MaxWidth)
+	case req.Height < 16 || req.Height > d.MaxHeight || req.Height%16 != 0:
+		return req, fmt.Errorf("%w: height must be 16-aligned and at most %d", ErrPolicy, d.MaxHeight)
+	case req.Steps < 1 || req.Steps > 1000:
+		return req, fmt.Errorf("%w: steps must be 1..1000", ErrPolicy)
+	case req.CFG < 0 || req.FlowShift < 0:
+		return req, fmt.Errorf("%w: cfg and flow shift must not be negative", ErrPolicy)
+	case req.Count < 1 || req.Count > d.MaxCount:
+		return req, fmt.Errorf("%w: count must be 1..%d", ErrPolicy, d.MaxCount)
+	}
+	return req, nil
+}
+
+func (b *imageBackend) record(outcome string, images, steps int, megapixels float64, stepSeconds []float64, duration time.Duration) {
+	b.stats.record(outcome, images, steps, megapixels, stepSeconds, duration)
+}
+
+// admissionOutcome mirrors endpoint.run's outcome classification so a queued
+// client cancellation is not counted as a busy rejection.
+func admissionOutcome(err error, ctx context.Context) string {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
+		return "canceled"
+	case errors.Is(err, scheduler.ErrBusy):
+		return "busy"
+	default:
+		return "error"
+	}
+}
+
+func (b *imageBackend) status(e *endpoint) Status {
+	b.mu.Lock()
+	measured := b.measured
+	b.mu.Unlock()
+	s := Status{
+		Backend: "sdcpp", Resident: true, Parallel: 1,
+		Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
+		Capabilities: e.caps, Admission: e.admission.Stats(),
+		Image: &ImageStatus{
+			Version: b.version, Device: b.device, EstimatedMiB: b.estimated,
+			MeasuredMiB: measured, WorkingSetMiBPerMP: b.spec.Defaults.WorkingSetMiBPerMP,
+			MaxVRAM: b.spec.MaxVRAM, Stats: b.stats.snapshot(),
+		},
+	}
+	for _, f := range b.spec.Files {
+		s.Image.Components = append(s.Image.Components, ImageComponentStatus{
+			Role: f.Role, Format: f.Format, Architecture: f.Architecture, Size: f.Size, SHA256: f.SHA256,
+		})
+	}
+	return s
+}
+
+// runImage is the image admission point. It validates before reserving a slot
+// and records every outcome. Cancellation stops the native decode and the
+// slot is returned only after the native call returns.
+func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (ImageResult, error) {
+	if e.image == nil {
+		return ImageResult{}, fmt.Errorf("%w: model does not generate images", ErrUnsupported)
+	}
+	b := e.image
+	req, err := b.normalize(req)
+	if err != nil {
+		return ImageResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ImageResult{}, err
+	}
+	start := time.Now()
+	ctx = scheduler.WithPriority(ctx, req.Priority)
+	if err := e.admission.Acquire(ctx); err != nil {
+		b.record(admissionOutcome(err, ctx), 0, 0, 0, nil, time.Since(start))
+		return ImageResult{}, err
+	}
+	defer e.admission.Release()
+	admitted := time.Now()
+
+	var stepSeconds []float64
+	onStep := func(p sdcpp.Progress) {
+		if p.Stage == "sampling" && p.StepSeconds > 0 {
+			stepSeconds = append(stepSeconds, p.StepSeconds)
+		}
+		if req.OnProgress != nil {
+			req.OnProgress(ImageProgress{
+				Stage: p.Stage, Step: int(p.Completed), Steps: int(p.Total),
+				Pass: p.Pass, StepSeconds: p.StepSeconds,
+			})
+		}
+	}
+	res, genErr := b.generate(ctx, sdcpp.Request{
+		Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+		Width: req.Width, Height: req.Height, Steps: req.Steps,
+		CFG: req.CFG, FlowShift: req.FlowShift, Seed: req.Seed,
+		Sampler: req.Sampler, Scheduler: req.Scheduler, Count: req.Count,
+	}, onStep)
+	duration := time.Since(start)
+	if genErr != nil {
+		outcome := "error"
+		switch {
+		case ctx.Err() != nil, errors.Is(genErr, sdcpp.ErrCancelled):
+			outcome = "canceled"
+		case errors.Is(genErr, sdcpp.ErrBusy):
+			outcome = "busy"
+		}
+		b.record(outcome, 0, 0, 0, stepSeconds, duration)
+		if ctx.Err() != nil {
+			return ImageResult{}, errors.Join(genErr, ctx.Err())
+		}
+		if errors.Is(genErr, sdcpp.ErrBusy) {
+			return ImageResult{}, fmt.Errorf("%w: %v", ErrBusy, genErr)
+		}
+		// A rejected option is a request error; a load or generation failure
+		// is a backend failure, which HTTP reports as 500.
+		var se *sdcpp.Error
+		if errors.As(genErr, &se) {
+			switch se.Status {
+			case sdcpp.StatusInvalidArgument, sdcpp.StatusUnknownKey, sdcpp.StatusTypeMismatch,
+				sdcpp.StatusOutOfRange, sdcpp.StatusUnsupported:
+				return ImageResult{}, genErr
+			}
+		}
+		return ImageResult{}, fmt.Errorf("%w: %v", contracts.ErrBackend, genErr)
+	}
+	out := ImageResult{Seed: res.Seed}
+	for i, im := range res.Images {
+		var buf bytes.Buffer
+		if err := im.PNG(&buf); err != nil {
+			b.record("error", 0, 0, 0, stepSeconds, duration)
+			return ImageResult{}, fmt.Errorf("%w: image %d: %v", contracts.ErrBackend, i, err)
+		}
+		out.Images = append(out.Images, GeneratedImage{PNG: buf.Bytes(), Width: im.Width, Height: im.Height})
+	}
+	if len(out.Images) == 0 {
+		b.record("error", 0, 0, 0, stepSeconds, duration)
+		return ImageResult{}, fmt.Errorf("%w: sd.cpp returned no images", contracts.ErrBackend)
+	}
+	out.Usage = ImageUsage{
+		Images: len(out.Images), Steps: req.Steps * len(out.Images),
+		Megapixels: float64(req.Width*req.Height*len(out.Images)) / 1_000_000,
+		QueueWait:  admitted.Sub(start), Duration: duration,
+	}
+	// sd.cpp loads components lazily, so the first successful generation is
+	// where the weights become resident. Measure once, before they can be
+	// evicted by a later job.
+	if b.rssBefore != 0 {
+		b.mu.Lock()
+		if b.measured == 0 {
+			if now := hostRSSBytes(); now > b.rssBefore {
+				b.measured = (now - b.rssBefore) >> 20
+			}
+		}
+		b.mu.Unlock()
+	}
+	b.record("ok", out.Usage.Images, out.Usage.Steps, out.Usage.Megapixels, stepSeconds, duration)
+	return out, nil
+}
+
+// GenerateImage runs one image request on this single-model runtime.
+func (r *Runtime) GenerateImage(ctx context.Context, req ImageRequest) (ImageResult, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.closed {
+		return ImageResult{}, ErrClosed
+	}
+	return r.ep.runImage(ctx, req)
+}
+
+// OpenImage loads one trusted image model for native GenerateImage calls.
+func OpenImage(cfg ImageModel, opts CPUOptions) (*Runtime, error) {
+	spec, err := ResolveImageModel(ModelConfig{Image: &cfg, Options: opts})
+	if err != nil {
+		return nil, err
+	}
+	opts, err = imageOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	ep, err := loadImageModel(spec, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{id: spec.ID, ep: ep}, nil
+}
+
+// GenerateImage routes to an image model replica. A text model returns
+// ErrUnsupported, just as Chat on an image model does.
+func (m *Manager) GenerateImage(ctx context.Context, id string, req ImageRequest) (ImageResult, error) {
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		svc := m.models[id]
+		m.mu.Unlock()
+		if svc == nil {
+			return ImageResult{}, fmt.Errorf("unknown model %q", id)
+		}
+		if svc.image == nil {
+			return ImageResult{}, fmt.Errorf("%w: model %q does not generate images", ErrUnsupported, id)
+		}
+		res, err := m.serveImage(ctx, svc, req)
+		if !errors.Is(err, errRetired) || attempt == 3 {
+			return res, err
+		}
+	}
+}
+
+func (m *Manager) serveImage(ctx context.Context, svc *service, req ImageRequest) (ImageResult, error) {
+	e, ep, err := m.acquireRoute(ctx, svc, -1, "")
+	if err != nil {
+		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w", contracts.ErrBackend, err)
+		}
+		return ImageResult{}, err
+	}
+	defer m.release(e)
+	return ep.runImage(ctx, req)
+}
+
+func (m *Manager) imageRoute(id string) server.ImageRun {
+	return func(ctx context.Context, req ImageRequest) (ImageResult, error) {
+		return m.GenerateImage(ctx, id, req)
+	}
+}

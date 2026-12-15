@@ -41,6 +41,9 @@ type Capabilities struct {
 	DynamicBatch bool `json:"dynamic_batch"`
 	CPUBatch     bool `json:"cpu_batch"`
 	LayerOffload bool `json:"layer_offload"`
+	// Image marks a diffusion model. Chat rejects it and GenerateImage
+	// rejects text models.
+	Image bool `json:"image,omitempty"`
 }
 
 // Status contains no model paths, credentials, prompts or session IDs.
@@ -69,6 +72,8 @@ type Status struct {
 	IdleTTL      string                    `json:"session_idle_ttl,omitempty"`
 	Capabilities Capabilities              `json:"capabilities"`
 	Policy       Policy                    `json:"policy"`
+	// Image is set for diffusion endpoints instead of the chat-context fields.
+	Image *ImageStatus `json:"image,omitempty"`
 	// Worker is set for isolated instances. Cache, session and batch fields
 	// then come from the worker and reset when it restarts.
 	Worker *WorkerStatus `json:"worker,omitempty"`
@@ -192,6 +197,9 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 }
 
 func (e *endpoint) status() Status {
+	if e.image != nil {
+		return e.image.status(e)
+	}
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, Parallel: e.admission.Parallel(), Active: e.admission.Active(), Queue: e.admission.Queue(), Waiting: e.admission.Waiting(),
 		Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy, Admission: e.admission.Stats()}
@@ -256,6 +264,9 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 // run is the sole admission point. Validate before reserving a slot or
 // evicting another session. A failed or canceled generation invalidates KV.
 func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
+	if e.image != nil {
+		return contracts.Result{}, fmt.Errorf("%w: image model cannot serve chat", ErrUnsupported)
+	}
 	ctx, trace := observe.Start(ctx)
 	defer func() {
 		outcome := "ok"
@@ -400,5 +411,6 @@ type endpoint struct {
 	batch        bool
 	window       int
 	close        func() error
-	remote       *remote // isolated instance, nil in-process
+	remote       *remote       // isolated instance, nil in-process
+	image        *imageBackend // diffusion instance, nil for chat
 }

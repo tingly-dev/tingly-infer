@@ -28,9 +28,11 @@ import (
 // expiry. Persistent entries are also protected from automatic LRU eviction.
 // Replicas lists independent instances; empty means one instance using
 // Options. Llama GPU instances without GPUDevice are placed automatically,
-// restricted to AutoDevices when it is not empty.
+// restricted to AutoDevices when it is not empty. Image selects a multi-file
+// diffusion model and is mutually exclusive with Path.
 type ModelConfig struct {
 	ID, Path                        string
+	Image                           *ImageModel
 	Options                         CPUOptions
 	Replicas                        []Replica
 	AutoDevices                     []string
@@ -109,6 +111,8 @@ type managed struct {
 	prepared loader
 	// obs outlives loads so request histograms survive idle unloading.
 	obs *observe.Recorder
+	// imageStats likewise outlives loads for image replicas.
+	imageStats *imageStatsState
 }
 
 // service is one model ID and its replicas. A removed service was replaced
@@ -116,6 +120,7 @@ type managed struct {
 type service struct {
 	config   ModelConfig
 	info     model.Info
+	image    *ImageSpec // set for diffusion services, nil for text
 	replicas []*managed
 	affinity map[string]int // prefix scope to replica index
 	removed  bool
@@ -148,6 +153,10 @@ type Manager struct {
 	probe   func(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) // isolated placement
 	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
 	resolve func(cfg ModelConfig) (model.Spec, error)
+	// openImage and resolveImage are the diffusion counterparts. They are
+	// fields so tests can substitute a fake engine.
+	openImage    func(spec ImageSpec, o CPUOptions) (*endpoint, error)
+	resolveImage func(cfg ModelConfig) (ImageSpec, error)
 }
 
 // ReloadResult lists model IDs by how Reload treated them. Generation starts
@@ -203,7 +212,10 @@ func resolveSpec(cfg ModelConfig) (model.Spec, error) {
 // NewManager verifies metadata up front. maxLoaded=0 disables the count limit.
 // maxLoaded and preloading count replicas, not model IDs.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
-	return newManager(configs, maxLoaded, &Manager{gpus: llamacpp.LlamaGPUs, probe: probeGPUs, open: loadEndpoint, resolve: resolveSpec})
+	return newManager(configs, maxLoaded, &Manager{
+		gpus: llamacpp.LlamaGPUs, probe: probeGPUs, open: loadEndpoint, resolve: resolveSpec,
+		openImage: loadImageModel, resolveImage: ResolveImageModel,
+	})
 }
 
 func newManager(configs []ModelConfig, maxLoaded int, m *Manager) (*Manager, error) {
@@ -251,6 +263,15 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 	var out []*service
 	seen := map[string]bool{}
 	for _, cfg := range configs {
+		if cfg.Image != nil {
+			svc, err := m.imageService(cfg, seen)
+			if err != nil {
+				return nil, err
+			}
+			seen[svc.config.ID] = true
+			out = append(out, svc)
+			continue
+		}
 		spec, err := m.resolve(cfg)
 		if err != nil {
 			return nil, err
@@ -296,14 +317,66 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 	return out, nil
 }
 
+// imageService validates one diffusion descriptor. Replicas run independent
+// sd.cpp contexts; the text-only CPUOptions limits do not apply.
+func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service, error) {
+	if cfg.Options.Isolation != nil {
+		return nil, fmt.Errorf("model %q: image models do not support isolation yet", cfg.ID)
+	}
+	base, err := imageOptions(cfg.Options)
+	if err != nil {
+		return nil, fmt.Errorf("model %q: %w", cfg.ID, err)
+	}
+	spec, err := m.resolveImage(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Options = base
+	if cfg.ID == "" {
+		cfg.ID = spec.ID
+	}
+	if strings.TrimSpace(cfg.ID) != cfg.ID || cfg.ID == "" || seen[cfg.ID] || cfg.KeepAlive < 0 || cfg.Persistent && cfg.KeepAlive != 0 || len(cfg.Replicas) > MaxReplicas {
+		return nil, fmt.Errorf("invalid or duplicate model configuration %q", cfg.ID)
+	}
+	replicas := cfg.Replicas
+	if len(replicas) == 0 {
+		replicas = []Replica{{}}
+	}
+	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}, image: &spec, affinity: map[string]int{}}
+	for i, r := range replicas {
+		opts, err := imageOptions(r.apply(base))
+		if err != nil {
+			return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
+		}
+		e := &managed{svc: svc, index: i, options: opts, obs: new(observe.Recorder), imageStats: newImageStatsState()}
+		e.prepare = func() (loader, error) {
+			// Recheck every component digest before a cold start.
+			s, err := m.resolveImage(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if s.Digest != svc.image.Digest {
+				return nil, errors.New("registered image model changed, reload the configuration")
+			}
+			return func([]string) (*endpoint, error) { return m.openImage(s, opts) }, nil
+		}
+		svc.replicas = append(svc.replicas, e)
+	}
+	return svc, nil
+}
+
 // newHandler requires mu or exclusive access. Routes resolve the service on
 // each request, so only the advertised list belongs to this generation.
 func (m *Manager) newHandler() http.Handler {
 	routes := make(map[string]server.Run, len(m.models))
-	for id := range m.models {
+	images := map[string]server.ImageRun{}
+	for id, svc := range m.models {
+		if svc.image != nil {
+			images[id] = m.imageRoute(id)
+		}
 		routes[id] = m.route(id)
 	}
-	return server.HandlerWith(routes, m.Status, m.WriteMetrics, func(h map[string]any) {
+	return server.HandlerWithImages(routes, images, m.Status, m.WriteMetrics, func(h map[string]any) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		h["generation"] = m.generation
@@ -480,6 +553,9 @@ func (m *Manager) route(id string) server.Run {
 }
 
 func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
+	if svc.image != nil {
+		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
+	}
 	// Reject unsupported features before evicting another model.
 	opts := svc.config.Options
 	probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking}}
@@ -789,6 +865,10 @@ func (m *Manager) start(e *managed, f *flight) {
 		}
 	} else {
 		ep.observations = e.obs
+		if ep.image != nil && e.imageStats != nil {
+			// Keep image counters across idle unloads and reloads.
+			ep.image.stats = e.imageStats
+		}
 		e.ep = ep
 		e.status.Loads++
 		if ep.placement != nil {

@@ -466,3 +466,23 @@ OFFLINE=1 task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 - HTTP 诊断追加（2026-12-15）：Mac 上的 502 暴露出错误信息不足。现在失败信息包含完整 URL、host、HTTP 状态、最多 200 字节响应体、耗时、endpoint 与脱敏代理；429/5xx 与网络错误按 200/400 ms 重试 3 次；`HF_ENDPOINT` 同时作用于元数据、下载、分页 `Link` 和指向 huggingface.co 的重定向；残留超过 1 小时的 `.tmp-*` snapshot 会清理，最终安装仍是原子改名。测试用假服务器覆盖 502 上下文、429-then-200、跨主机重定向、镜像 Link 重写、代理脱敏与断网错误，均不访问外网。
 - 官方 client 兼容追加（2026-12-15）：没有官方 Go client；社区 Go 库把 huggingface.co 写死、镜像不可用，且 gomlx 的库缺 auth/resume，因此不引入依赖，而是在 `hfcache/` 复刻 Python `huggingface_hub` 的可观察行为：`Options.Token` → `Options.TokenPath` → `HF_TOKEN` → `HF_TOKEN_PATH` → `~/.huggingface/token` 的 Bearer token（只发给 endpoint 主机，不写日志）；`User-Agent: huggingface_hub/0.34.0; tingly-infer-hfcache` 与 `X-Client-Info`；`blobs/` + `snapshots/<sha>` 符号链接 + `refs/` 的布局；`.locks/` 按文件加锁；`Range` 续传；`Retry-After`。旧的直接文件 snapshot 仍可读取。假服务器测试覆盖 token 头与 token 文件、blob/符号链接布局、续传、两个并发 resolver 只下一次分片、`Retry-After` 解析与原有 502/镜像/摘要错误路径，不访问外网。
 - 公共 API 与镜像优先追加（2026-12-15）：`hfcache` 现在只依赖标准库（无 `internal/...`、无 cgo），公开 `New(Options)`/`Resolver.Resolve|Download|DownloadFile`，`Options` 提供 `CacheDir`、`Endpoint`、`Token`/`TokenPath`、`Offline`、`Progress` 与可选 `Logger`；`ErrOffline`/`ErrNotFound`/`ErrDigestMismatch`/`ErrSizeMismatch` 可用 `errors.Is` 分支，HTTP 失败是 `*HTTPError`。镜像不再按边角处理：endpoint 允许路径前缀，元数据/树分页/`resolve/`/blob 重定向全部走前缀，指回 huggingface.co 的 `Link`/重定向改写回 endpoint 并写 debug 日志，CDN 主机保持原样；请求头与官方 client 对齐（UA、`X-Client-Info`、blob `Accept-Encoding: identity`、无 cookie）；缺失 LFS 元数据时回退到 `X-Linked-Size`/`X-Linked-Etag`/`ETag`/`Content-Length`，不支持 Range 时整文件重下，302 链与 `Retry-After` 正常处理。`bench:mlx` 支持 `HF_ENDPOINT` 和 `-endpoint/--endpoint`。修掉复审问题：非 LFS partial 文件名带 revision、零字节文件不再 finalize 缺失文件、锁心跳（1 分钟 touch，10 分钟 stale）避免 6 小时误判、重定向自环不再重试 3 次、Windows 覆盖 blob 前先删除、body 读取耗时从请求前开始计算。新增外部消费者测试（`package hfcache_test`，只用导出 API）、镜像前缀/无 LFS/无 Range 测试、回源重定向改写测试、零字节与跨 revision partial 测试。
+
+## 2026-12-15 · 生图模型接入 Manager（SD-Turbo，CPU）
+
+Linux x86_64，Intel Xeon E5-2698 v4（ggml 选择 `libggml-cpu-haswell.so`），16 线程，`CGO_ENABLED=0`。sd.cpp `master-1247-bb5af6a` 官方 Linux CPU 包，SD-Turbo `sd_turbo-f16-q8_0.gguf`（2,023,745,376 字节，SHA-256 `d50be765…1580`）。经 `Manager.GenerateImage` 而不是直接调用绑定：
+
+| 项目 | 结果 |
+|---|---|
+| 256×256、1 步、CFG 1、euler_a、seed 42 | 成功；首次请求到返回 13.9 秒，其中原生生成 6.34 秒（含首次组件加载），采样 1 步合计 1.01 秒 |
+| 内存 | 估算 2198 MiB（组件 1930 + 256×256 工作区 268）；首次成功生成后 RSS 增长 2020 MiB |
+| 生命周期 | 启动 `registered`，首个请求加载，结束后 `idle`；`KeepAlive=2s` 到期回到 `registered`，`unloads=1`，原生上下文关闭 |
+| 测试 | 假引擎覆盖加载失败、取消、队列满、预算淘汰、热重载；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 |
+
+命令：
+
+```sh
+TINGLY_SD_LIB=<sd.cpp 解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> \
+  TINGLY_SD_OUT=manager.png CGO_ENABLED=0 go test -count=1 -v -run TestRealImageManager ./internal/runtime
+```
+
+估算比 RSS 增长高约 9%，且 sd.cpp 在首次生成才加载组件，因此实测值取自第一次成功生成之后。隔离、崩溃恢复、安装器与 Qwen-Image GPU 验证仍待做，见[图像生成](.design/image.md#第二阶段实测manager-进程内接入2026-12-15)。

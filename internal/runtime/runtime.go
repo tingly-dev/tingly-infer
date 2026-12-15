@@ -14,6 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
 // Backend is the native, transport-independent chat contract. Chat returns
@@ -50,7 +51,17 @@ func (r *Runtime) Chat(ctx context.Context, msgs []contracts.Message, opt contra
 }
 
 func (r *Runtime) Handler() http.Handler {
-	h := modelHandler(map[string]*endpoint{r.id: r.ep})
+	var h http.Handler
+	if r.ep.image != nil {
+		// A single image runtime exposes the thin dev route, not chat.
+		images := map[string]server.ImageRun{r.id: func(ctx context.Context, req ImageRequest) (ImageResult, error) {
+			return r.ep.runImage(ctx, req)
+		}}
+		status := func() map[string]Status { return map[string]Status{r.id: r.ep.status()} }
+		h = server.HandlerWithImages(nil, images, status, r.WriteMetrics, nil)
+	} else {
+		h = modelHandler(map[string]*endpoint{r.id: r.ep})
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
