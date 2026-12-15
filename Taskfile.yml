@@ -93,6 +93,11 @@ tasks:
         {{if .MODEL}}--model "{{.MODEL}}"{{end}} {{if .DRY_RUN}}--dry-run{{end}}
         {{if .OFFLINE}}--offline{{end}} {{.CLI_ARGS}}
 
+  docs:check:
+    desc: Check Markdown links, task names and the design index
+    cmds:
+      - CGO_ENABLED=0 go test ./script/docs
+
   bench:
     desc: Measure local inference and prefix reuse as JSONL, without a listener
     vars: *platform

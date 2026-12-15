@@ -7,6 +7,7 @@ package docs
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -25,11 +26,107 @@ var plannedTasks = map[string]string{
 }
 
 var (
-	linkRE  = regexp.MustCompile(`\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`)
-	taskRE  = regexp.MustCompile(`\btask\s+([A-Za-z][A-Za-z0-9:_-]*)`)
-	taskKey = regexp.MustCompile(`^  ([A-Za-z][A-Za-z0-9:_-]*):\s*$`)
-	aliasRE = regexp.MustCompile(`^    aliases:\s*\[(.*)\]\s*$`)
+	linkTextRE = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	taskRE     = regexp.MustCompile(`\btask\s+([A-Za-z][A-Za-z0-9:_-]*)`)
+	taskKey    = regexp.MustCompile(`^  ([A-Za-z][A-Za-z0-9:_-]*):\s*$`)
+	aliasRE    = regexp.MustCompile(`^    aliases:\s*\[(.*)\]\s*$`)
+	listRE     = regexp.MustCompile(`^\* (\S+):\s`)
+	listAlias  = regexp.MustCompile(`\(aliases: ([^)]*)\)`)
+	closingRE  = regexp.MustCompile(`\s+#+\s*$`)
+	inlineRE   = regexp.MustCompile("`[^`]*`")
 )
+
+// links extracts inline link destinations, handling balanced parentheses and
+// <...> destinations. Reference-style links are not used in this repo.
+func links(text string) []string {
+	var out []string
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != ']' || text[i+1] != '(' {
+			continue
+		}
+		j := i + 2
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		var dest string
+		if j < len(text) && text[j] == '<' {
+			k := strings.IndexByte(text[j+1:], '>')
+			if k < 0 {
+				continue
+			}
+			dest = text[j+1 : j+1+k]
+			j += k + 2
+		} else {
+			start, depth := j, 0
+			for j < len(text) {
+				switch c := text[j]; {
+				case c == '(':
+					depth++
+				case c == ')':
+					if depth == 0 {
+						goto done
+					}
+					depth--
+				case (c == ' ' || c == '\t' || c == '\n') && depth == 0:
+					goto done
+				}
+				j++
+			}
+		done:
+			dest = text[start:j]
+		}
+		if dest != "" {
+			out = append(out, dest)
+		}
+		i = j
+	}
+	return out
+}
+
+// stripCode blanks fenced blocks and inline code so link-shaped examples are
+// not validated as clickable links. Line count is preserved for error lines.
+func stripCode(text string) string {
+	var b strings.Builder
+	fence := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = !fence
+			b.WriteString("\n")
+			continue
+		}
+		if fence {
+			b.WriteString("\n")
+			continue
+		}
+		b.WriteString(inlineRE.ReplaceAllString(line, ""))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// codeOnly keeps fenced blocks and inline code, where command examples live.
+func codeOnly(text string) string {
+	var b strings.Builder
+	fence := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = !fence
+			continue
+		}
+		if fence {
+			b.WriteString(line)
+			b.WriteString("\n")
+			continue
+		}
+		for _, span := range inlineRE.FindAllString(line, -1) {
+			b.WriteString(span)
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
@@ -58,7 +155,7 @@ func markdownFiles(t *testing.T, root string) []string {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", ".local", "library", "node_modules":
+			case ".git", ".claude", ".local", "library", "lib", "dist", "vendor", "node_modules":
 				return filepath.SkipDir
 			}
 			return nil
@@ -102,12 +199,15 @@ func headings(text string) map[string]bool {
 	out := map[string]bool{}
 	fence := false
 	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimLeft(line, " \t")
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			fence = !fence
 			continue
 		}
 		if fence {
+			continue
+		}
+		if len(line)-len(trimmed) > 3 {
 			continue
 		}
 		if !strings.HasPrefix(trimmed, "#") {
@@ -121,9 +221,9 @@ func headings(text string) map[string]bool {
 			continue
 		}
 		title := strings.TrimSpace(trimmed[level:])
-		title = strings.TrimSuffix(title, "#")
+		title = closingRE.ReplaceAllString(title, "")
 		title = strings.ReplaceAll(title, "`", "")
-		title = linkRE.ReplaceAllString(title, "$1")
+		title = linkTextRE.ReplaceAllString(title, "$1")
 		base := slug(title)
 		if base == "" {
 			continue
@@ -148,8 +248,8 @@ func TestRelativeLinks(t *testing.T) {
 			t.Fatalf("%s: %v", rel, err)
 		}
 		text := string(data)
-		for _, m := range linkRE.FindAllStringSubmatch(text, -1) {
-			target := strings.TrimSpace(m[1])
+		for _, target := range links(stripCode(text)) {
+			target = strings.TrimSpace(target)
 			if target == "" || strings.HasPrefix(target, "http://") ||
 				strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") ||
 				strings.HasPrefix(target, "/") {
@@ -192,7 +292,42 @@ func TestRelativeLinks(t *testing.T) {
 	}
 }
 
+// taskNames prefers Task's own listing so includes and aliases resolve
+// exactly as they would for a user. The Taskfile parser is a fallback for
+// environments without the task binary.
 func taskNames(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	if names := taskList(root); len(names) > 0 {
+		return names
+	}
+	return taskFileNames(t, root)
+}
+
+func taskList(root string) map[string]bool {
+	cmd := exec.Command("task", "--list")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if m := listRE.FindStringSubmatch(line); m != nil {
+			names[m[1]] = true
+		}
+		if m := listAlias.FindStringSubmatch(line); m != nil {
+			for _, alias := range strings.Split(m[1], ",") {
+				alias = strings.Trim(strings.TrimSpace(alias), `'"`)
+				if alias != "" {
+					names[alias] = true
+				}
+			}
+		}
+	}
+	return names
+}
+
+func taskFileNames(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, "Taskfile.yml"))
 	if err != nil {
@@ -229,6 +364,36 @@ func taskNames(t *testing.T, root string) map[string]bool {
 	return names
 }
 
+// undefinedTaskRefs flags unknown namespaced commands anywhere and unknown
+// bare words only inside code, where a command is unambiguous. This keeps
+// English prose such as "the task runner restarts" from failing the check.
+func undefinedTaskRefs(text string, names map[string]bool) []string {
+	var bad []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			bad = append(bad, name)
+		}
+	}
+	for _, m := range taskRE.FindAllStringSubmatch(text, -1) {
+		name := m[1]
+		if names[name] || plannedTasks[name] != "" {
+			continue
+		}
+		if strings.Contains(name, ":") {
+			add(name)
+		}
+	}
+	for _, m := range taskRE.FindAllStringSubmatch(codeOnly(text), -1) {
+		name := m[1]
+		if !names[name] && plannedTasks[name] == "" {
+			add(name)
+		}
+	}
+	return bad
+}
+
 func TestTaskNames(t *testing.T) {
 	root := repoRoot(t)
 	names := taskNames(t, root)
@@ -237,25 +402,45 @@ func TestTaskNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", rel, err)
 		}
-		for _, m := range taskRE.FindAllStringSubmatch(string(data2), -1) {
-			name := m[1]
-			if names[name] || plannedTasks[name] != "" {
-				continue
-			}
+		for _, name := range undefinedTaskRefs(string(data2), names) {
 			t.Errorf("%s: task %q is not defined in Taskfile.yml", rel, name)
 		}
 	}
 }
 
 func TestTaskNamesParsesTaskfile(t *testing.T) {
-	names := taskNames(t, repoRoot(t))
-	for _, name := range []string{"bench:mlx", "mlx:fetch", "serve:qwen", "mac:metal", "win", "linux"} {
-		if !names[name] {
-			t.Errorf("expected task or alias %q to be parsed", name)
+	root := repoRoot(t)
+	for label, names := range map[string]map[string]bool{
+		"task --list": taskList(root),
+		"Taskfile":    taskFileNames(t, root),
+	} {
+		if len(names) == 0 {
+			t.Fatalf("%s: no tasks found", label)
+		}
+		for _, name := range []string{"bench:mlx", "mlx:fetch", "serve:qwen", "mac:metal", "win", "linux"} {
+			if !names[name] {
+				t.Errorf("%s: expected task or alias %q", label, name)
+			}
+		}
+		if names["TARGET"] || names["vars"] {
+			t.Errorf("%s: top-level variables must not be treated as tasks", label)
 		}
 	}
-	if names["TARGET"] || names["vars"] {
-		t.Error("top-level variables must not be treated as tasks")
+}
+
+func TestTaskReferenceHeuristic(t *testing.T) {
+	names := map[string]bool{"start": true}
+	if got := undefinedTaskRefs("the task runner restarts workers", names); len(got) != 0 {
+		t.Errorf("English prose flagged: %v", got)
+	}
+	if got := undefinedTaskRefs("```sh\ntask missing\n```", names); len(got) != 1 {
+		t.Errorf("code example not flagged: %v", got)
+	}
+	if got := undefinedTaskRefs("run task image:fetch next", names); len(got) != 1 {
+		t.Errorf("namespaced prose not flagged: %v", got)
+	}
+	if got := undefinedTaskRefs("`task start` is supported", names); len(got) != 0 {
+		t.Errorf("known inline task flagged: %v", got)
 	}
 }
 
@@ -267,9 +452,8 @@ func TestDesignIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	linked := map[string]bool{}
-	for _, m := range linkRE.FindAllStringSubmatch(string(data), -1) {
-		target := strings.TrimSpace(m[1])
-		filePart, _, _ := strings.Cut(target, "#")
+	for _, target := range links(string(data)) {
+		filePart, _, _ := strings.Cut(strings.TrimSpace(target), "#")
 		if strings.HasPrefix(filePart, "http") || filePart == "" {
 			continue
 		}

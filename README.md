@@ -186,7 +186,7 @@ task tb:start
 | 任务 | 入口 |
 |---|---|
 | 运行测试 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` |
-| 检查文档 | `CGO_ENABLED=0 go test ./script/docs`（相对链接、锚点、任务名与设计索引） |
+| 检查文档 | `task docs:check`（相对链接、锚点、任务名与设计索引） |
 | 查看可用任务 | `task --list` |
 | 集成 Go API | [原生调用](NATIVE.md) · [包结构](.design/packages.md) |
 | 排查性能 | [推理观测](.design/observability.md) · [基准与回归](.design/benchmarks.md) |
