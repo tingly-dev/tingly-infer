@@ -40,6 +40,18 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超额请求被拒绝，调用方须显式调低 max_tokens。独立 HTTP 请求省略 max_tokens 时，预算取剩余窗口、DefaultMaxTokens 和 MaxOutputTokens 的最小值，不会因策略上限被拒，见[默认输出长度](generation.md#默认输出长度)。原生 Go 调用方须显式传入 MaxTokens。
 禁用工具同时拒绝工具定义、assistant 的调用历史和 tool 回传。禁用思考拒绝显式打开开关，不能保证模型内部没有推理过程。
 
+## 批量推理
+
+离线任务（分类、评测、批量翻译）使用 [batch.go](../internal/runtime/batch.go) 的 `Runtime.BatchChat`，或 `Manager.BatchChat(model, ...)`，而不是并发敲打单请求端点。每项自带 ID、消息、选项和限时；结果按输入顺序返回，单项错误只写入该项的 `Err`，不会让整批失败。
+
+**调度**　项先按 `Options.Priority` 从高到低排序，同值保持输入顺序，再按 `CPUOptions.BatchTokens`（动态合批的每步 token 预算，默认 256；未开合批时回退 256，按字节/4 估算提示词 token）和模型并发槽切成块，逐块提交。每项强制改为 `PriorityBackground` 进入同一优先级准入队列，复用按步合批；排队时交互请求仍排在其前面。准入层为后台请求保留 `max(1, parallel-1)` 个并发名额，交互式 Chat 在 parallel > 1 时始终有空槽；代价是批处理最多使用 `parallel-1` 个槽，并行度为 1 时只能与交互请求轮流使用唯一槽位。`BatchOptions.Concurrency` 只能进一步收紧。
+
+**期限与取消**　总期限来自调用方上下文或 `BatchOptions.Deadline`；`BatchRequest.Timeout` 覆盖 `BatchOptions.ItemTimeout`，只影响该项并作为单项错误返回。整体取消或超时会停止未完成项，逐项写入上下文错误，并由 `BatchChat` 返回该错误。`OnProgress` 报告完成数/总数，`OnResult` 按输入顺序交付已完成项；回调返回错误会取消剩余项。回调在运行时读锁或管理器租约内执行，不能关闭实例。
+
+**开发入口**　`POST /v1/batches` 接受内联 JSON（`{"model": ..., "requests": [...]}`），返回同序结果。请求体上限 1 MiB、最多 1024 项，超出返回 400；未知模型 404，单项策略或生成错误仍以 200 返回并写在对应条目。这里只用于本机联调，文件上传、持久任务和对外协议由 TB 负责。HTTP 未指定 `max_tokens` 时与 Chat 一样按剩余窗口和部署默认值取预算。
+
+**验证**　TestBatchOrderAndUsage、TestBatchPartialFailure、TestBatchDeadline、TestBatchCancellationStopsItems、TestBatchPerItemTimeout、TestBatchPriorityOrder、TestBatchTokenChunks、TestBatchProgressAndOrderedStream、TestBatchDoesNotStarveInteractive 和 TestBatchHTTP 使用假后端覆盖顺序、单项失败、期限、取消、优先级、分块、回调与 400 上限。TestBatchReal 在本地 Qwen2.5 0.5B Q8_0 上比较 8 条短提示的批次与串行结果，输出逐字一致，耗时见[实验记录](../HISTORY.md#2026-12-15--批量推理-api)。该 CPU 主机上合批没有缩短总耗时，后台名额还少用一个槽；合批次数不能替代吞吐结论。
+
 ## 失败与验证
 
 策略及能力检查早于占用槽位，因此被策略拒绝的请求不会排队或驱逐 KV。模板、历史和实际 token 数的检查发生在准入后。

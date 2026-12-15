@@ -73,8 +73,10 @@ type ChatOptions struct {
 	// LogitBias adds an offset in [-100, 100] to the logit of a token ID.
 	LogitBias map[int]float32
 	// Priority orders admission and llama batch steps; higher runs first and
-	// zero is normal. Only trusted callers should set it: the HTTP request
-	// schema has no priority field and rejects unknown fields.
+	// zero is normal. Negative values are the background class: admission
+	// caps how many of them run at once so interactive requests keep a slot.
+	// Only trusted callers should set it: the HTTP request schema has no
+	// priority field and rejects unknown fields.
 	Priority int `json:"-"`
 }
 

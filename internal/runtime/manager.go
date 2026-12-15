@@ -516,6 +516,8 @@ func (m *Manager) newHandler() http.Handler {
 		defer m.mu.Unlock()
 		h["generation"] = m.generation
 		h["draining"] = m.draining()
+	}, func(ctx context.Context, id string, reqs []contracts.BatchRequest) ([]contracts.BatchResult, error) {
+		return m.BatchChat(ctx, id, reqs)
 	})
 }
 

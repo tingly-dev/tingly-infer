@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -69,5 +70,12 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 		}
 		caps[id] = c
 	}
-	return server.HandlerWithModels(chat, images, embeddings, caps, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) }, nil)
+	batch := func(ctx context.Context, id string, reqs []contracts.BatchRequest) ([]contracts.BatchResult, error) {
+		e := routes[id]
+		if e == nil {
+			return nil, fmt.Errorf("unknown model %q", id)
+		}
+		return runBatch(ctx, e, reqs)
+	}
+	return server.HandlerWithModels(chat, images, embeddings, caps, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) }, nil, batch)
 }

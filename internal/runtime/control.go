@@ -72,6 +72,7 @@ type Status struct {
 	GPULayers    int                       `json:"gpu_layers_requested"`
 	Context      int                       `json:"context"`
 	Parallel     int                       `json:"parallel"`
+	BatchTokens  int                       `json:"batch_tokens"`
 	Active       int                       `json:"active"`
 	Queue        int                       `json:"queue"`
 	Waiting      int                       `json:"waiting"`
@@ -202,7 +203,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		CPUBatch:     o.Batch && o.GPULayers == 0,
 		LayerOffload: o.GPULayers != 0,
 	}
-	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context,
+	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens,
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
@@ -237,7 +238,7 @@ func (e *endpoint) status() Status {
 		return e.image.status(e)
 	}
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
-		Context: e.window, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
 	if e.admission != nil {
 		s.Parallel, s.Active, s.Queue, s.Waiting = e.admission.Parallel(), e.admission.Active(), e.admission.Queue(), e.admission.Waiting()
 		s.Admission = e.admission.Stats()
@@ -349,10 +350,11 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	}
 	trace.Queue()
 	ctx = scheduler.WithPriority(ctx, opt.Priority)
-	if err := e.admission.Acquire(ctx); err != nil {
+	release, err := e.admission.AcquirePriority(ctx, opt.Priority)
+	if err != nil {
 		return contracts.Result{}, err
 	}
-	defer e.admission.Release()
+	defer release()
 	trace.Admit()
 	if e.remote != nil {
 		// Sessions, prefixes and KV live in the worker.
@@ -482,6 +484,7 @@ type endpoint struct {
 	embed        embedFunc
 	admission    *scheduler.Admission
 	batch        bool
+	batchTokens  int
 	window       int
 	close        func() error
 	remote       *remote       // isolated instance, nil in-process
