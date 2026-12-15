@@ -9,6 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/townsendmerino/goinfer/decoder"
 )
@@ -20,7 +21,7 @@ import (
 func cacheRuntime(t *testing.T, slots int, idle time.Duration) (*Runtime, *fakeDecoder) {
 	t.Helper()
 	m, f := toolModel(t, "ok")
-	m.Decode = func(ctx context.Context, ids []int, limit int, s cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
+	m.Decode = func(ctx context.Context, ids []int, limit int, s cache.State, params generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 		n := 0
 		if kv, ok := s.(*byteKV); ok {
 			n = kv.Match(ids)

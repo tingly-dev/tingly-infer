@@ -98,7 +98,8 @@ func chunkStats(chunks mtmd.InputChunks) (positions, promptTokens int, text []in
 // chunks are embeddings, not tokens, so token-based KV matching cannot
 // validate them. The state keeps no tokens, which also stops the session
 // pool from offering this KV to a later request.
-func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
+func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
+	params := sampling.SamplingParams
 	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, err
 	}

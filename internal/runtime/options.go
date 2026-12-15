@@ -57,6 +57,10 @@ type CPUOptions struct {
 	Context      int
 	Batch        bool
 	BatchTokens  int // llama dynamic batch: tokens per native step, zero selects 256
+	// DisableToolGrammar decodes forced tool calls through the prompt parser
+	// instead of the grammar. It is a diagnostic and benchmark switch: a
+	// deployment keeps it off and relies on the grammar.
+	DisableToolGrammar bool
 	// Isolation runs every instance in a supervised llama.cpp worker process
 	// instead of loading llama.cpp into this one. Nil keeps it in-process.
 	Isolation *Isolation

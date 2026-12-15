@@ -66,7 +66,7 @@ const endOfTurn = 257
 type fakeDecoder struct {
 	mu     sync.Mutex
 	script string
-	params decoder.SamplingParams
+	params generation.Sampling
 	prompt []int
 	yields int
 	limit  int
@@ -75,7 +75,7 @@ type fakeDecoder struct {
 // Closing quotes and brackets rank first so documents finish quickly.
 var preference = map[byte]float32{'"': 10, '}': 9, ']': 8, '0': 7, '1': 7, ',': 4, ':': 4, '{': 3, '[': 3, 'a': 2, ' ': 1}
 
-func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params decoder.SamplingParams, yield func(decoder.SampleInfo) error) (int, error) {
+func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
 	f.mu.Lock()
 	f.params, f.prompt, f.yields, f.limit = params, slices.Clone(ids), 0, limit
 	script := f.script
@@ -255,17 +255,17 @@ func TestOpenAIPassThrough(t *testing.T) {
 	h := chatHandler("fake", 1, m.Chat)
 	for _, tc := range []struct {
 		name, fields string
-		check        func(decoder.SamplingParams) bool
+		check        func(generation.Sampling) bool
 	}{
-		{"seed", `"seed":42,"temperature":0.7`, func(p decoder.SamplingParams) bool { return p.Seed == 42 && p.Temperature == 0.7 }},
-		{"penalties", `"presence_penalty":0.5,"frequency_penalty":-1`, func(p decoder.SamplingParams) bool {
+		{"seed", `"seed":42,"temperature":0.7`, func(p generation.Sampling) bool { return p.Seed == 42 && p.Temperature == 0.7 }},
+		{"penalties", `"presence_penalty":0.5,"frequency_penalty":-1`, func(p generation.Sampling) bool {
 			return p.PresencePenalty == 0.5 && p.FrequencyPenalty == -1
 		}},
-		{"logit bias", `"logit_bias":{"104":-100,"7":5}`, func(p decoder.SamplingParams) bool { return p.LogitBias[104] == -100 && p.LogitBias[7] == 5 }},
-		{"user ignored", `"user":"someone"`, func(p decoder.SamplingParams) bool { return true }},
-		{"n=1", `"n":1`, func(p decoder.SamplingParams) bool { return true }},
-		{"text format", `"response_format":{"type":"text"}`, func(p decoder.SamplingParams) bool { return p.LogitProcessor == nil }},
-		{"null stop", `"stop":null`, func(p decoder.SamplingParams) bool { return true }},
+		{"logit bias", `"logit_bias":{"104":-100,"7":5}`, func(p generation.Sampling) bool { return p.LogitBias[104] == -100 && p.LogitBias[7] == 5 }},
+		{"user ignored", `"user":"someone"`, func(p generation.Sampling) bool { return true }},
+		{"n=1", `"n":1`, func(p generation.Sampling) bool { return true }},
+		{"text format", `"response_format":{"type":"text"}`, func(p generation.Sampling) bool { return p.LogitProcessor == nil }},
+		{"null stop", `"stop":null`, func(p generation.Sampling) bool { return true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := decodeCompletion(t, post(h, request(tc.fields)))

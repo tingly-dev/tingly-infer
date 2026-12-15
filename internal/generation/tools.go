@@ -11,10 +11,10 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/gbnf"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/constrain"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 var functionName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
@@ -104,25 +104,47 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 	return p, nil
 }
 
-func (p toolPlan) constrain(m *Model, t *chat.Template, s *decoder.SamplingParams) error {
-	if !p.required {
+func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
+	if !p.required || m.DisableToolGrammar {
 		return nil
 	}
 	prefix, suffix, key, array, ok := m.ToolCallWrapper(t)
 	if !ok {
 		return errors.New("template cannot constrain required tools")
 	}
-	var specs []constrain.ToolSpec
+	var specs []gbnf.Tool
 	for _, tool := range p.tools {
 		if p.allowed[tool.Name] {
-			specs = append(specs, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
+			specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
 		}
 	}
-	grammar, err := constrain.ToolCallsGrammar(prefix, suffix, key, array, specs)
+	// A model may call several tools in one turn, but only when the template
+	// envelopes each call: without a wrapper there is no separator to read.
+	multiple := !p.single && (array || (prefix != "" && suffix != ""))
+	grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
 	if err != nil {
+		// The declared schema is outside the enforced subset. A silently
+		// weakened grammar would let an invalid call through, so this is a
+		// client error naming the keyword, not a fallback.
 		return fmt.Errorf("unsupported tool schema: %w", err)
 	}
-	s.LogitProcessor = constrain.NewMasker(grammar, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
+	if m.NativeGrammar {
+		s.Grammar = grammar
+		return nil
+	}
+	// GoInfer has no native grammar sampler. Keep its existing logit masker,
+	// built from the same subset, and fall back to prompt parsing if the
+	// masker cannot compile the schema.
+	var mask []constrain.ToolSpec
+	for _, tool := range specs {
+		mask = append(mask, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
+	}
+	g, err := constrain.ToolCallsGrammar(prefix, suffix, key, array, mask)
+	if err != nil {
+		m.NoteGrammarFailure(err)
+		return nil
+	}
+	s.LogitProcessor = constrain.NewMasker(g, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
 	return nil
 }
 
@@ -361,26 +383,42 @@ type toolReply struct {
 	calls    []contracts.ToolCall
 	text     func(string) error
 	emit     func(int, contracts.ToolCall) error
+	// fail counts a generated invocation that the parser rejected. repaired
+	// counts, once per request, a call recovered without the grammar.
+	fail     func()
+	repaired func()
+}
+
+// reject counts a malformed or out-of-schema invocation before failing it.
+func (r *toolReply) reject(err error) error {
+	if r.fail != nil {
+		r.fail()
+	}
+	return err
 }
 
 func (r *toolReply) publish(c chat.ToolCall) error {
 	if !r.plan.allowed[c.Name] || !object(c.Arguments) || (r.plan.single && len(r.calls) > 0) {
-		return fmt.Errorf("%w: invalid tool invocation", contracts.ErrBackend)
+		return r.reject(fmt.Errorf("%w: invalid tool invocation", contracts.ErrBackend))
 	}
 	if g := r.plan.strict[c.Name]; g != nil {
 		g.Reset()
 		if !g.TryBytes(c.Arguments) {
-			return fmt.Errorf("%w: arguments violate tool schema", contracts.ErrBackend)
+			return r.reject(fmt.Errorf("%w: arguments violate tool schema", contracts.ErrBackend))
 		}
 		g.Commit(c.Arguments)
 		if !g.CanEnd() {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 	}
 	call := contracts.ToolCall{ID: "call_" + rand.Text(), Type: "function"}
 	call.Function.Name = c.Name
 	call.Function.Arguments = string(c.Arguments)
 	r.calls = append(r.calls, call)
+	if r.repaired != nil {
+		r.repaired()
+		r.repaired = nil
+	}
 	if r.emit != nil {
 		return r.emit(len(r.calls)-1, call)
 	}
@@ -423,19 +461,19 @@ func (r *toolReply) complete() error {
 			return nil
 		}
 		if len(r.calls) > 0 && strings.TrimSpace(before) != "" {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 		body = strings.TrimSpace(body)
 		if strings.HasPrefix(body, "<function=") {
 			if !strings.HasSuffix(body, "</function>") || strings.Count(body, "<function=") != 1 {
-				return contracts.ErrBackend
+				return r.reject(contracts.ErrBackend)
 			}
 		} else if !object([]byte(body)) {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 		calls, lead := r.template.ParseToolCallsFor(data[:len(data)-len(tail)], r.plan.tools)
 		if len(calls) != 1 || len(lead) < r.sent {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 		if err := r.text(lead[r.sent:]); err != nil {
 			return err
@@ -452,7 +490,7 @@ func (r *toolReply) complete() error {
 func (r *toolReply) finish(truncated bool, channel []chat.ToolCall) error {
 	if r.prose == nil {
 		if !truncated && r.plan.required && len(channel) == 0 {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 		if !truncated {
 			for _, call := range channel {
@@ -469,11 +507,11 @@ func (r *toolReply) finish(truncated bool, channel []chat.ToolCall) error {
 		if truncated {
 			return nil
 		}
-		return contracts.ErrBackend
+		return r.reject(contracts.ErrBackend)
 	}
 	if len(r.calls) > 0 {
 		if strings.TrimSpace(data) != "" {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 		return nil
 	}
@@ -483,7 +521,7 @@ func (r *toolReply) finish(truncated bool, channel []chat.ToolCall) error {
 			return r.publish(calls[0])
 		}
 		if r.plan.required {
-			return contracts.ErrBackend
+			return r.reject(contracts.ErrBackend)
 		}
 	}
 	if truncated && (r.plan.required || strings.HasPrefix(strings.TrimSpace(data), "{")) {
@@ -493,7 +531,7 @@ func (r *toolReply) finish(truncated bool, channel []chat.ToolCall) error {
 	// whitespace. Match that prefix for the non-streaming response too.
 	data = strings.TrimLeft(data, " \t\r\n")
 	if len(data) < r.sent {
-		return contracts.ErrBackend
+		return r.reject(contracts.ErrBackend)
 	}
 	return r.text(data[r.sent:])
 }

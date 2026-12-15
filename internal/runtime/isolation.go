@@ -139,6 +139,7 @@ func (r *remote) fill(s *Status) {
 		return
 	}
 	s.PrefixCache, s.KVOffload, s.BatchStats = c.PrefixCache, c.KVOffload, c.BatchStats
+	s.ToolStats = c.ToolStats
 	s.SessionLimit, s.Sessions, s.IdleTTL = c.SessionLimit, c.Sessions, c.IdleTTL
 	// An image worker owns the sd.cpp context, the eager-load probe included.
 	// Copy the snapshot: status readers replace Stats and Probe on their own
