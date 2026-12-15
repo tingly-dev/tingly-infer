@@ -341,3 +341,7 @@ TestLlamaBatchCancelPrefill 在长请求分块预填充时启动短请求，短�
 [缓存断点](.design/prefix.md#缓存断点anthropic-cache_control)把 Anthropic `cache_control` 映射为前缀池中的 pin。Linux amd64 CPU，Go 1.27，GoInfer CPU，Qwen2.5 0.5B Instruct Q8_0，PrefixSlots 2，TestCacheControlLive：system 第一块带 1h 断点，第二块为日期。冷请求输入 67 个 token，写 27（全部 1h）、读 0、普通输入 40；同一身份换一个问题，读 38、写 0、普通输入 28，breakpoint_hits 为 1。27 个 token 是系统轮头加第一块文本，在真实 BPE 分词器上与单独编码的公共前缀一致。llama.cpp 路径未跑：本线程加载其他工作树复制来的动态库被权限策略拒绝，设置 YZMA_LIB 后同一测试会覆盖它。
 
 TestThinkingBudgetLive 已加入，但共享权重目录没有 Qwen3 或 Qwen3.5，Qwen2.5 没有思考模式而跳过，真实模型上的思考预算仍未实测。
+
+## 2026-12-15 · 满载热重载
+
+[满载下的重载](.design/lifecycle.md#满载下的重载)加入有界等待（保留第一个空闲实例）和被替换模型的原地替换。Linux amd64，Go 1.27.3，假后端混沌套件，`TINGLY_STRESS=20s CGO_ENABLED=1 go test -race -count=5 -run TestStressChaos ./internal/runtime` 5 次全部通过。改动前 10 秒运行为 60 次生效、372 次拒绝，生效率约 14%。改动后共 1491 次生效、140 次拒绝，生效率 91.4%。拒绝原因：注入的加载失败 101 次，随机生成的非法清单（预热数量超过 maxLoaded）13 次，注入失败后恢复旧实例时没有空位 26 次。之后恢复改为同样有界等待，3 次 20 秒运行中这类拒绝降为 4 次。容量不足导致的拒绝为零。对照实验：关闭原地替换只保留等待时，10 秒运行每次只有 0 至 5 次重载生效。持续满载下各模型的租用几乎不归零，多数重载等满 30 秒后超时。去掉空闲实例保留后，默认策略下的生效率没有可测差异，因为容量主要来自原地替换。

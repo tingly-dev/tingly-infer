@@ -11,6 +11,9 @@ spec:
     context: 2048
   resources:
     maxLoaded: 1
+  reload:
+    wait: 30s
+    inPlace: true
   models:
     - id: qwen
       path: ../.local/qwen.gguf

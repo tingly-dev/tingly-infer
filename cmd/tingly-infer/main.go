@@ -257,6 +257,10 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		if err := m.SetReloadPolicy(svc.reload); err != nil {
+			m.Close()
+			return err
+		}
 		defer m.Close()
 		id = strings.Join(m.IDs(), ", ")
 		server.Handler = m

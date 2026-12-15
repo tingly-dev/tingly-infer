@@ -53,6 +53,11 @@ type configFile struct {
 			VRAMMiB        *uint64 `yaml:"vramMiB"`
 			VRAMContextMiB *uint64 `yaml:"vramContextMiB"`
 		} `yaml:"resources"`
+		// Reload controls how a hot reload finds room for replacements.
+		Reload struct {
+			Wait    *time.Duration `yaml:"wait"`
+			InPlace *bool          `yaml:"inPlace"`
+		} `yaml:"reload"`
 		Models []modelEntry `yaml:"models"`
 	} `yaml:"spec"`
 }
@@ -236,6 +241,8 @@ func readConfig(path string, fs *flag.FlagSet) ([]registration, error) {
 	setDefault(values, "session-ttl", r.SessionTTL)
 	setDefault(values, "gpu-layers", r.GPULayers)
 	setDefault(values, "max-loaded", b.MaxLoaded)
+	setDefault(values, "reload-wait", c.Spec.Reload.Wait)
+	setDefault(values, "reload-in-place", c.Spec.Reload.InPlace)
 	setDefault(values, "vram-mib", b.VRAMMiB)
 	setDefault(values, "vram-context-mib", b.VRAMContextMiB)
 	for key, value := range values {
