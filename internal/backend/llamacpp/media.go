@@ -11,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/townsendmerino/goinfer/decoder"
 )
@@ -24,7 +25,10 @@ const maxMediaBatch = 2048
 type builtParts struct {
 	parts   []*mtmd.InputPart
 	inputs  []*mtmd.InputText
-	bitmaps []mtmd.BitmapWrapper
+	bitmaps []mtmd.Bitmap
+	// audio holds resampled sample buffers whose memory the bitmap copied at
+	// init; keeping them referenced until tokenization is cheap insurance.
+	audio [][]float32
 }
 
 func (b *builtParts) free() {
@@ -33,10 +37,10 @@ func (b *builtParts) free() {
 }
 
 func (b *builtParts) freeBitmaps() {
-	for _, w := range b.bitmaps {
-		mtmd.BitmapFree(w.Bitmap)
+	for _, bitmap := range b.bitmaps {
+		mtmd.BitmapFree(bitmap)
 	}
-	b.bitmaps = nil
+	b.bitmaps, b.audio = nil, nil
 }
 
 func (m *llamaModel) prepareParts(parts []generation.Part) (*builtParts, error) {
@@ -52,9 +56,37 @@ func (m *llamaModel) prepareParts(parts []generation.Part) (*builtParts, error) 
 				b.free()
 				return nil, errors.New("projector could not decode the image (supported: PNG, JPEG, GIF)")
 			}
-			b.bitmaps = append(b.bitmaps, w)
+			b.bitmaps = append(b.bitmaps, w.Bitmap)
 			b.parts = append(b.parts, mtmd.NewInputBitmapPart(w.Bitmap))
 			runtime.KeepAlive(p.Image.Data)
+			continue
+		}
+		if p.Audio != nil {
+			if len(p.Audio.Samples) == 0 {
+				b.free()
+				return nil, fmt.Errorf("audio %d has no samples", i+1)
+			}
+			samples := p.Audio.Samples
+			if rate := mtmd.GetAudioSampleRate(m.mtmd); rate > 0 && p.Audio.Rate != rate {
+				samples = media.Resample(samples, p.Audio.Rate, rate)
+				if len(samples) == 0 {
+					b.free()
+					return nil, fmt.Errorf("audio %d cannot be resampled from %d Hz to %d Hz", i+1, p.Audio.Rate, rate)
+				}
+			}
+			if len(samples) == 0 {
+				b.free()
+				return nil, fmt.Errorf("audio %d has no samples", i+1)
+			}
+			bitmap := mtmd.BitmapInitFromAudio(uint64(len(samples)), &samples[0])
+			if bitmap == 0 {
+				b.free()
+				return nil, errors.New("projector could not read the audio samples")
+			}
+			b.bitmaps = append(b.bitmaps, bitmap)
+			b.audio = append(b.audio, samples)
+			b.parts = append(b.parts, mtmd.NewInputBitmapPart(bitmap))
+			runtime.KeepAlive(p.Audio.Samples)
 			continue
 		}
 		if p.Text == "" {
@@ -93,13 +125,13 @@ func chunkStats(chunks mtmd.InputChunks) (positions, promptTokens int, text []in
 	return positions, promptTokens, text
 }
 
-// decodeMedia evaluates an ordered text/image prompt through mtmd and then
-// samples like decodeLlama. Image prompts always recompute prefill: image
-// chunks are embeddings, not tokens, so token-based KV matching cannot
-// validate them. The state keeps no tokens, which also stops the session
+// decodeMedia evaluates an ordered text/image/audio prompt through mtmd and
+// then samples like decodeLlama. Media prompts always recompute prefill: image
+// and audio chunks are embeddings, not tokens, so token-based KV matching
+// cannot validate them. The state keeps no tokens, which also stops the session
 // pool from offering this KV to a later request.
 func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
-	// Tools cannot be combined with images (Chat rejects the pair), so
+	// Tools cannot be combined with media (Chat rejects the pair), so
 	// sampling.Grammar is always empty here; the goinfer masker can still come
 	// from response_format.
 	lora, err := m.loraHandle(sampling.Adapter)
@@ -123,7 +155,7 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 	if code := mtmd.TokenizeFromParts(m.mtmd, chunks, built.parts, false); code != 0 {
 		return 0, 0, 0, fmt.Errorf("mtmd tokenize: %d", code)
 	}
-	// Chunks own the preprocessed image data.
+	// Chunks own the preprocessed media data.
 	built.freeBitmaps()
 
 	positions, promptTokens, textTokens := chunkStats(chunks)
@@ -151,7 +183,7 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 		kv = &llamaKV{}
 		defer kv.Dispose()
 	}
-	// A media request needs a batch sized for the image chunks. Recreate the
+	// A media request needs a batch sized for the media chunks. Recreate the
 	// context so a session created by a text request cannot constrain it.
 	kv.resetContext()
 	batch := min(max(1, positions), maxMediaBatch)

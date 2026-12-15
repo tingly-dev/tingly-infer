@@ -49,9 +49,10 @@ type Info struct {
 	Tools           bool   `json:"tools"`
 	Thinking        bool   `json:"thinking"`
 	Sequences       bool   `json:"sequences"`
-	// Vision reports that the deployment declared an mmproj. The backend's
-	// Capabilities.Vision confirms mtmd actually initialized it.
+	// Vision and Audio report that the deployment's projector declares that
+	// encoder. The backend's Capabilities confirm mtmd actually initialized it.
 	Vision bool `json:"vision"`
+	Audio  bool `json:"audio,omitempty"`
 	// Identity hashes every declared component: the weights and, when
 	// supplied, the projector. A renamed projector keeps identity; changed
 	// projector content does not. The public ID still comes from the weights.

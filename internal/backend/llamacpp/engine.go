@@ -199,18 +199,20 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 			weights.Release()
 			return nil, fmt.Errorf("mtmd projector: %w", err)
 		}
-		if !mtmd.SupportVision(ctx) {
+		audio := mtmd.SupportAudio(ctx)
+		if !mtmd.SupportVision(ctx) && !audio {
 			mtmd.Free(ctx)
 			llama.ModelFree(model)
 			weights.Release()
-			return nil, errors.New("projector has no vision encoder")
+			return nil, errors.New("projector has no multimodal encoder")
 		}
 		m.mtmd = ctx
 		m.MediaDecode = m.decodeMedia
-		m.Vision = true
-		// Vision prompts must follow the checkpoint's own template: the
+		m.Vision = mtmd.SupportVision(ctx)
+		m.Audio = audio
+		// Media prompts must follow the checkpoint's own template: the
 		// adapter metadata often falls back to a generic ChatML that lacks
-		// the image/utterance markers this model was trained with. Text-only
+		// the image/audio markers this model was trained with. Text-only
 		// prompts keep the adapter rendering so tools and reasoning survive.
 		if template := llama.ModelChatTemplate(model, ""); template != "" {
 			chat.MediaProgram = &tpl.Program{Renderer: "llama"}

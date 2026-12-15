@@ -107,3 +107,31 @@ func TestModelsReportVisionCapability(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
+
+func TestChatAcceptsInputAudio(t *testing.T) {
+	var got []contracts.Message
+	run := func(_ context.Context, msgs []contracts.Message, _ contracts.ChatOptions, emit func(string) error, _ contracts.SessionRequest) (contracts.Result, error) {
+		got = msgs
+		if emit != nil {
+			emit("ok")
+		}
+		return contracts.Result{Text: "ok", PromptTokens: 3}, nil
+	}
+	h := Handler(map[string]Run{"asr": run}, func() map[string]struct{} { return nil }, func(io.Writer) error { return nil })
+	body, _ := json.Marshal(map[string]any{
+		"model": "asr", "max_tokens": 4,
+		"messages": []any{map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": "UklGRg==", "format": "wav"}},
+			map[string]any{"type": "text", "text": "transcribe"},
+		}}},
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(got) != 1 || len(got[0].Blocks) != 2 || got[0].Blocks[0].Type != contracts.BlockAudio ||
+		got[0].Blocks[0].Source == nil || got[0].Blocks[0].Source.MediaType != "audio/wav" || got[0].Blocks[1].Text != "transcribe" {
+		t.Fatalf("%+v", got)
+	}
+}

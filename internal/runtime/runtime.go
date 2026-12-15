@@ -127,7 +127,7 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 
 func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	// Only llama.cpp can evaluate an mmproj; selecting it also keeps the
-	// caller from having to pass -backend llama for a vision model.
+	// caller from having to pass -backend llama for a multimodal model.
 	if opts.MMProj != "" {
 		opts.Backend = "llama"
 	}

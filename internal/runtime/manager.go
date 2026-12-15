@@ -92,9 +92,11 @@ type ManagedStatus struct {
 	// Route counts the routing decisions that selected the replica.
 	Route    *RouteStatus    `json:"route,omitempty"`
 	Replicas []ManagedStatus `json:"replicas,omitempty"`
-	// Vision is true when the replica is configured with an mmproj, also
-	// before its first load. Runtime.Capabilities.Vision confirms a load.
+	// Vision and Audio are true when the replica's projector declares that
+	// encoder, also before its first load. Runtime.Capabilities confirms a
+	// load.
 	Vision bool `json:"vision,omitempty"`
+	Audio  bool `json:"audio,omitempty"`
 }
 
 // ModelCapabilities advertises a managed model before and after it is loaded.
@@ -105,7 +107,7 @@ func (s ManagedStatus) ModelCapabilities() server.ModelCap {
 	if len(s.Replicas) > 0 {
 		return s.Replicas[0].ModelCapabilities()
 	}
-	return server.ModelCap{Vision: s.Vision}
+	return server.ModelCap{Vision: s.Vision, Audio: s.Audio}
 }
 
 // RouteStatus counts routing decisions that selected one replica by reason.
@@ -602,6 +604,7 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			agg.Failures += s.Failures
 			agg.Unloads += s.Unloads
 			agg.Vision = agg.Vision || s.Vision
+			agg.Audio = agg.Audio || s.Audio
 			agg.LoadMillis = max(agg.LoadMillis, s.LoadMillis)
 			if s.LastRelease.After(agg.LastRelease) {
 				agg.LastRelease = s.LastRelease
@@ -651,7 +654,8 @@ func (m *Manager) replicaStatus(e *managed) ManagedStatus {
 		v := e.ep.status()
 		s.Runtime = &v
 	}
-	s.Vision = e.options.MMProj != ""
+	s.Vision = e.svc != nil && e.svc.info.Vision
+	s.Audio = e.svc != nil && e.svc.info.Audio
 	s.Route = &RouteStatus{CacheHits: e.routes.CacheHit, LeastLoaded: e.routes.LeastLoaded,
 		Affinity: e.routes.Affinity, EstimatedSavedTokens: e.routes.SavedTokens}
 	return s
@@ -742,7 +746,7 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		}
 		probeAdapters[a.Name] = &adapterState{info: backend.AdapterInfo{Name: a.Name, State: state, Error: failure}}
 	}
-	probe := endpoint{policy: opts.Policy, adapters: probeAdapters, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision, LoRA: len(probeAdapters) > 0}}
+	probe := endpoint{policy: opts.Policy, adapters: probeAdapters, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision, Audio: svc.info.Audio, LoRA: len(probeAdapters) > 0}}
 	if err := probe.check(msgs, opt, emit != nil, s.Key != "" && opts.Sessions == 0); err != nil {
 		return contracts.Result{}, err
 	}

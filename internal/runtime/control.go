@@ -49,9 +49,12 @@ type Capabilities struct {
 	DynamicBatch bool `json:"dynamic_batch"`
 	CPUBatch     bool `json:"cpu_batch"`
 	LayerOffload bool `json:"layer_offload"`
-	// Vision means the loaded instance has an mmproj and accepts image
-	// blocks on user messages.
+	// Vision means the loaded instance has an mmproj with a vision encoder and
+	// accepts image blocks on user messages.
 	Vision bool `json:"vision,omitempty"`
+	// Audio means the loaded instance has an mmproj with an audio encoder and
+	// accepts audio blocks on user messages.
+	Audio bool `json:"audio,omitempty"`
 	// Image marks a diffusion model. Chat rejects it and GenerateImage
 	// rejects text models.
 	Image bool `json:"image,omitempty"`
@@ -132,6 +135,7 @@ func (s Status) ModelCapabilities() server.ModelCap {
 		Embeddings: s.Capabilities.Embedding,
 		Images:     s.Capabilities.Image,
 		Vision:     s.Capabilities.Vision,
+		Audio:      s.Capabilities.Audio,
 	}
 }
 
@@ -297,6 +301,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		Streaming: true, Tools: m.SupportsTools(),
 		Thinking:     m.SupportsThinking(),
 		Vision:       m.SupportsVision(),
+		Audio:        m.SupportsAudio(),
 		SessionCache: o.Sessions > 0,
 		PrefixCache:  o.PrefixSlots > 0,
 		DynamicBatch: o.Batch && o.Backend == "llama",
@@ -459,6 +464,17 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 		}
 		// Bound placement, sources and sizes before admission. Remote URLs
 		// are still fetched later by the trusted native path.
+		if _, err := media.Check(msgs, media.DefaultPolicy()); err != nil {
+			return err
+		}
+	}
+	if media.HasAudio(msgs) {
+		if !e.caps.Audio {
+			return fmt.Errorf("%w: audio input requires an audio projector (mmproj)", ErrUnsupported)
+		}
+		if media.HasImages(msgs) {
+			return fmt.Errorf("%w: images and audio cannot be combined", ErrUnsupported)
+		}
 		if _, err := media.Check(msgs, media.DefaultPolicy()); err != nil {
 			return err
 		}

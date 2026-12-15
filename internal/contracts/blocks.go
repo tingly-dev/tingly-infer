@@ -7,22 +7,27 @@ import "encoding/json"
 const (
 	BlockText             = "text"
 	BlockImage            = "image"
+	BlockAudio            = "audio"
 	BlockThinking         = "thinking"
 	BlockRedactedThinking = "redacted_thinking"
 	BlockToolUse          = "tool_use"
 	BlockToolResult       = "tool_result"
 )
 
-// ImageSource is an Anthropic image source. Type is "base64" with MediaType
-// and Data, or "url" with URL. The engine decodes base64 inputs and fetches
-// http(s) URLs only for trusted native callers; the OpenAI HTTP surface
-// accepts data: URIs and rejects remote URLs.
-type ImageSource struct {
+// MediaSource is the source of an image or audio block. Type is "base64" with
+// MediaType and Data, or "url" with URL. The engine decodes base64 inputs and
+// fetches http(s) URLs only for trusted native callers; the OpenAI HTTP surface
+// accepts data: URIs and rejects remote URLs. Audio is accepted as base64 only.
+type MediaSource struct {
 	Type      string `json:"type"`
 	MediaType string `json:"media_type,omitempty"`
 	Data      string `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
 }
+
+// ImageSource is the historical name of MediaSource. Images and audio share
+// one source shape, the "source" field of their content blocks.
+type ImageSource = MediaSource
 
 // Stop reasons in Anthropic Messages terms. Result.FinishReason keeps the
 // OpenAI values (stop, length, tool_calls) for existing callers.
@@ -58,9 +63,9 @@ type Block struct {
 	ToolUseID string  `json:"tool_use_id,omitempty"`
 	Content   []Block `json:"content,omitempty"`
 	IsError   bool    `json:"is_error,omitempty"`
-	// Source describes an image block. Images are accepted on user messages
-	// only and are passed to the native multimodal engine.
-	Source *ImageSource `json:"source,omitempty"`
+	// Source describes an image or audio block. Media is accepted on user
+	// messages only and is passed to the native multimodal engine.
+	Source *MediaSource `json:"source,omitempty"`
 	// CacheControl marks the end of this block as a prompt-cache breakpoint,
 	// as Anthropic cache_control. Allowed on request text, tool_use and
 	// tool_result blocks and on ChatOptions.SystemBlocks; see CacheControl.

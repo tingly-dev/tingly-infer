@@ -25,20 +25,28 @@ const (
 	// DefaultMaxImageBytes bounds one decoded image. The values are modest
 	// because llama.cpp's mtmd preprocesses pixels, not the compressed bytes.
 	DefaultMaxImageBytes = 8 << 20
+	// DefaultMaxAudios bounds audio clips per request.
+	DefaultMaxAudios = 4
+	// DefaultMaxAudioBytes bounds one decoded WAV file. The engine expands it
+	// to mono float32 samples at the projector's sample rate.
+	DefaultMaxAudioBytes = 8 << 20
 	// maxURL bounds an image URL before any download starts.
 	maxURL = 2048
 )
 
-// Policy bounds image resolution. Zero values use the defaults.
+// Policy bounds media resolution. Zero values use the defaults.
 type Policy struct {
 	Client        *http.Client
 	MaxImages     int
 	MaxImageBytes int64
+	MaxAudios     int
+	MaxAudioBytes int64
 }
 
 // DefaultPolicy returns the limits used by the runtime and the HTTP server.
 func DefaultPolicy() Policy {
-	return Policy{MaxImages: DefaultMaxImages, MaxImageBytes: DefaultMaxImageBytes}
+	return Policy{MaxImages: DefaultMaxImages, MaxImageBytes: DefaultMaxImageBytes,
+		MaxAudios: DefaultMaxAudios, MaxAudioBytes: DefaultMaxAudioBytes}
 }
 
 func (p Policy) normalized() Policy {
@@ -47,6 +55,12 @@ func (p Policy) normalized() Policy {
 	}
 	if p.MaxImageBytes <= 0 {
 		p.MaxImageBytes = DefaultMaxImageBytes
+	}
+	if p.MaxAudios <= 0 {
+		p.MaxAudios = DefaultMaxAudios
+	}
+	if p.MaxAudioBytes <= 0 {
+		p.MaxAudioBytes = DefaultMaxAudioBytes
 	}
 	if p.Client == nil {
 		p.Client = &http.Client{Timeout: 15 * time.Second}
@@ -61,23 +75,36 @@ type Image struct {
 	Digest    [32]byte
 }
 
+// Audio is one decoded audio clip in prompt order. Samples are mono float32
+// at Rate hertz; the backend resamples them to the projector's rate.
+type Audio struct {
+	MediaType string
+	Samples   []float32
+	Rate      int
+	Digest    [32]byte
+}
+
 // Stats summarizes the media of a request without downloading remote URLs.
 type Stats struct {
 	Images     int
 	ImageBytes int64
+	Audios     int
+	AudioBytes int64
 	TextBytes  int64
 }
 
 // HasImages reports whether any message carries an image block.
 func HasImages(messages []contracts.Message) bool {
-	for _, m := range messages {
-		for _, b := range m.Blocks {
-			if b.Type == contracts.BlockImage {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(messages, func(m contracts.Message) bool {
+		return slices.ContainsFunc(m.Blocks, func(b contracts.Block) bool { return b.Type == contracts.BlockImage })
+	})
+}
+
+// HasAudio reports whether any message carries an audio block.
+func HasAudio(messages []contracts.Message) bool {
+	return slices.ContainsFunc(messages, func(m contracts.Message) bool {
+		return slices.ContainsFunc(m.Blocks, func(b contracts.Block) bool { return b.Type == contracts.BlockAudio })
+	})
 }
 
 // Check validates image placement, sources and sizes. It never fetches a
@@ -92,26 +119,41 @@ func Check(messages []contracts.Message, p Policy) (Stats, error) {
 		}
 		for _, b := range m.Blocks {
 			if b.Type == contracts.BlockToolResult {
-				if slices.ContainsFunc(b.Content, func(c contracts.Block) bool { return c.Type == contracts.BlockImage }) {
+				if slices.ContainsFunc(b.Content, func(c contracts.Block) bool {
+					return c.Type == contracts.BlockImage || c.Type == contracts.BlockAudio
+				}) {
 					return s, fmt.Errorf("message %d: tool_result content supports text blocks only", i+1)
 				}
 			}
 			s.TextBytes += blockTextSize(b)
-			if b.Type != contracts.BlockImage {
-				continue
+			switch b.Type {
+			case contracts.BlockImage:
+				if m.Role != "user" {
+					return s, fmt.Errorf("message %d: images are only supported in user messages", i+1)
+				}
+				s.Images++
+				if s.Images > p.MaxImages {
+					return s, fmt.Errorf("at most %d images per request", p.MaxImages)
+				}
+				n, err := sourceSize(b.Source, p)
+				if err != nil {
+					return s, fmt.Errorf("message %d: %w", i+1, err)
+				}
+				s.ImageBytes += n
+			case contracts.BlockAudio:
+				if m.Role != "user" {
+					return s, fmt.Errorf("message %d: audio is only supported in user messages", i+1)
+				}
+				s.Audios++
+				if s.Audios > p.MaxAudios {
+					return s, fmt.Errorf("at most %d audio clips per request", p.MaxAudios)
+				}
+				n, err := audioSourceSize(b.Source, p)
+				if err != nil {
+					return s, fmt.Errorf("message %d: %w", i+1, err)
+				}
+				s.AudioBytes += n
 			}
-			if m.Role != "user" {
-				return s, fmt.Errorf("message %d: images are only supported in user messages", i+1)
-			}
-			s.Images++
-			if s.Images > p.MaxImages {
-				return s, fmt.Errorf("at most %d images per request", p.MaxImages)
-			}
-			n, err := sourceSize(b.Source, p)
-			if err != nil {
-				return s, fmt.Errorf("message %d: %w", i+1, err)
-			}
-			s.ImageBytes += n
 		}
 	}
 	return s, nil
@@ -173,6 +215,81 @@ func sourceSize(src *contracts.ImageSource, p Policy) (int64, error) {
 		return 0, nil
 	default:
 		return 0, fmt.Errorf("unsupported image source type %q", src.Type)
+	}
+}
+
+// audioSourceSize validates an audio source and returns its decoded size.
+// Audio is base64 only: the OpenAI input_audio form has no URL, and the
+// engine does not fetch remote audio.
+func audioSourceSize(src *contracts.MediaSource, p Policy) (int64, error) {
+	if src == nil {
+		return 0, errors.New("audio source is required")
+	}
+	if src.Type != "base64" {
+		return 0, fmt.Errorf("audio source type %q is unsupported; send base64", src.Type)
+	}
+	if _, err := NormalizeAudioType(src.MediaType); err != nil {
+		return 0, err
+	}
+	if len(src.Data) == 0 {
+		return 0, errors.New("audio data is required")
+	}
+	if int64(base64.StdEncoding.DecodedLen(len(src.Data))) > p.MaxAudioBytes+3 {
+		return 0, fmt.Errorf("audio exceeds %d bytes", p.MaxAudioBytes)
+	}
+	data, err := decodeBase64(src.Data)
+	if err != nil {
+		return 0, err
+	}
+	if int64(len(data)) > p.MaxAudioBytes {
+		return 0, fmt.Errorf("audio exceeds %d bytes", p.MaxAudioBytes)
+	}
+	return int64(len(data)), nil
+}
+
+// ResolveAudio decodes one base64 audio source into mono float32 samples.
+func ResolveAudio(src *contracts.MediaSource, p Policy) (Audio, error) {
+	p = p.normalized()
+	if src == nil {
+		return Audio{}, errors.New("audio source is required")
+	}
+	if src.Type != "base64" {
+		return Audio{}, fmt.Errorf("audio source type %q is unsupported; send base64", src.Type)
+	}
+	if len(src.Data) == 0 {
+		return Audio{}, errors.New("audio data is required")
+	}
+	mt, err := NormalizeAudioType(src.MediaType)
+	if err != nil {
+		return Audio{}, err
+	}
+	data, err := decodeBase64(src.Data)
+	if err != nil {
+		return Audio{}, err
+	}
+	if int64(len(data)) > p.MaxAudioBytes {
+		return Audio{}, fmt.Errorf("audio exceeds %d bytes", p.MaxAudioBytes)
+	}
+	samples, rate, err := DecodeWAV(data)
+	if err != nil {
+		return Audio{}, err
+	}
+	return Audio{MediaType: mt, Samples: samples, Rate: rate, Digest: digest(mt, data)}, nil
+}
+
+// NormalizeAudioType returns a supported audio media type in lower case.
+func NormalizeAudioType(mt string) (string, error) {
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = mt[:i]
+	}
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	switch mt {
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return "audio/wav", nil
+	case "audio/mpeg", "audio/mp3":
+		return "", errors.New("audio/mpeg is not supported; send a WAV file")
+	default:
+		return "", fmt.Errorf("audio media type must be audio/wav, got %q", mt)
 	}
 }
 
@@ -324,7 +441,7 @@ func decodeBase64(s string) ([]byte, error) {
 	if data, rawErr := base64.RawStdEncoding.DecodeString(s); rawErr == nil {
 		return data, nil
 	}
-	return nil, fmt.Errorf("image data is not valid base64: %v", err)
+	return nil, fmt.Errorf("data is not valid base64: %v", err)
 }
 
 func sniff(data []byte) string {

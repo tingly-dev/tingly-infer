@@ -57,7 +57,7 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 		// model, exactly as Manager.serve probes before acquireRoute. Items
 		// that pass still fail independently in ep.run.
 		opts := svc.config.Options
-		probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision}}
+		probe := endpoint{policy: opts.Policy, caps: Capabilities{Streaming: true, Tools: svc.info.Tools, Thinking: svc.info.Thinking, Vision: svc.info.Vision, Audio: svc.info.Audio}}
 		var firstErr error
 		valid := 0
 		for _, req := range reqs {

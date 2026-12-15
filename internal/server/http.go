@@ -27,12 +27,13 @@ import (
 const (
 	// maxTextBytes bounds prompt text independently of image payloads.
 	maxTextBytes = 32 << 10
-	// maxBodyBytes leaves room for base64 image data (4/3 of the decoded
-	// limit plus small JSON overhead) on top of the text budget.
-	maxBodyBytes = maxTextBytes + media.DefaultMaxImages*(media.DefaultMaxImageBytes*4/3+2048) + 64<<10
+	// maxBodyBytes leaves room for base64 image and audio data (4/3 of the
+	// decoded limit plus small JSON overhead) on top of the text budget.
+	maxBodyBytes = maxTextBytes + media.DefaultMaxImages*(media.DefaultMaxImageBytes*4/3+2048) +
+		media.DefaultMaxAudios*(media.DefaultMaxAudioBytes*4/3+2048) + 64<<10
 )
 
-var imagePolicy = media.DefaultPolicy()
+var mediaPolicy = media.DefaultPolicy()
 
 // MaxImageInputBytes bounds each input image of an edit request: the init
 // image and the mask are capped independently, over HTTP and the native API.
@@ -303,10 +304,12 @@ type ModelCap struct {
 	Embeddings bool `json:"embeddings"`
 	Images     bool `json:"images"`
 	Vision     bool `json:"vision,omitempty"`
+	Audio      bool `json:"audio,omitempty"`
 }
 
 func (c ModelCap) with(chat, embeddings, images bool) ModelCap {
-	return ModelCap{Chat: c.Chat || chat, Embeddings: c.Embeddings || embeddings, Images: c.Images || images, Vision: c.Vision}
+	return ModelCap{Chat: c.Chat || chat, Embeddings: c.Embeddings || embeddings, Images: c.Images || images,
+		Vision: c.Vision, Audio: c.Audio}
 }
 
 // modelCapper lets a status snapshot describe a model's capabilities. Types
@@ -351,6 +354,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				d := declared.ModelCapabilities()
 				c = c.with(d.Chat, d.Embeddings, d.Images)
 				c.Vision = c.Vision || d.Vision
+				c.Audio = c.Audio || d.Audio
 			}
 			card := map[string]any{"id": id, "object": "model", "created": 0, "owned_by": "tingly-infer"}
 			// Plain chat models keep the original card shape; the object is
@@ -555,7 +559,7 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		}
 		// Image bytes have their own limits and count toward the request
 		// budget together with prompt text.
-		stats, err := media.Check(req.Messages, imagePolicy)
+		stats, err := media.Check(req.Messages, mediaPolicy)
 		if err != nil {
 			fail(400, err.Error())
 			return

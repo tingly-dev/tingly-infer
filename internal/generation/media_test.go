@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
@@ -141,7 +142,7 @@ func TestChatRejectsUnsupportedPlacements(t *testing.T) {
 		want string
 	}{
 		{"assistant image", []contracts.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Blocks: []contracts.Block{img}}}, contracts.ChatOptions{MaxTokens: 8}, "user messages"},
-		{"marker injection", []contracts.Message{{Role: "user", Content: "x " + MediaMarker}}, contracts.ChatOptions{MaxTokens: 8}, "reserved image marker"},
+		{"marker injection", []contracts.Message{{Role: "user", Content: "x " + MediaMarker}}, contracts.ChatOptions{MaxTokens: 8}, "reserved media marker"},
 		{"cache control", []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockText, Text: "hi", CacheControl: &contracts.CacheControl{Type: "ephemeral"}}, img}}}, contracts.ChatOptions{MaxTokens: 8}, "cache_control cannot be combined"},
 		{"invalid source", []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockImage, Source: &contracts.ImageSource{Type: "base64", MediaType: "image/png", Data: "not-base64"}}}}}, contracts.ChatOptions{MaxTokens: 8}, "base64"},
 	}
@@ -264,5 +265,145 @@ func TestChatRejectsToolsAndThinkingWithImages(t *testing.T) {
 	}
 	if _, err := m.Chat(context.Background(), img, contracts.ChatOptions{MaxTokens: 8, Temperature: 0, EnableThinking: true}, nil); err == nil || !strings.Contains(err.Error(), "thinking cannot be combined") {
 		t.Fatalf("thinking: %v", err)
+	}
+}
+
+// wavSource builds a 16 kHz mono PCM16 WAV with two samples as a base64
+// audio block source. Audio content never reaches the tokenizer here: these
+// tests exercise placement, capability and cache behaviour only.
+func wavSource(t *testing.T) *contracts.MediaSource {
+	t.Helper()
+	var b bytes.Buffer
+	put := func(v any) { _ = binary.Write(&b, binary.LittleEndian, v) }
+	b.WriteString("RIFF")
+	put(uint32(40))
+	b.WriteString("WAVEfmt ")
+	put(uint32(16))
+	put(uint16(1))
+	put(uint16(1))
+	put(uint32(16000))
+	put(uint32(32000))
+	put(uint16(2))
+	put(uint16(16))
+	b.WriteString("data")
+	put(uint32(4))
+	put(int16(0))
+	put(int16(1000))
+	return &contracts.MediaSource{Type: "base64", MediaType: "audio/wav", Data: base64.StdEncoding.EncodeToString(b.Bytes())}
+}
+
+func TestChatAudioPartsPreserveOrder(t *testing.T) {
+	m := mediaModel(t)
+	m.Audio = true
+	var parts []Part
+	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+		parts = got
+		for _, id := range []int{'N', 'e', 'w'} {
+			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+				return 0, 0, 0, err
+			}
+		}
+		return 90, 0, limit, nil
+	}
+	res, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{
+		{Type: contracts.BlockAudio, Source: wavSource(t)},
+		{Type: contracts.BlockText, Text: "transcribe"},
+	}}}, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "New" || res.PromptTokens != 90 || res.CachedTokens != 0 {
+		t.Fatalf("%+v", res)
+	}
+	var audios int
+	var text strings.Builder
+	for _, p := range parts {
+		if p.Audio != nil {
+			audios++
+			if p.Audio.Rate != 16000 || len(p.Audio.Samples) != 2 {
+				t.Fatalf("audio part %+v", p.Audio)
+			}
+			if p.Special {
+				t.Error("audio part marked special")
+			}
+			continue
+		}
+		text.WriteString(p.Text)
+	}
+	if audios != 1 || !strings.Contains(text.String(), "transcribe") {
+		t.Fatalf("audios=%d parts=%+v", audios, parts)
+	}
+}
+
+func TestChatRejectsAudioPlacementsAndCombinations(t *testing.T) {
+	m := mediaModel(t)
+	m.Vision, m.Audio = true, true
+	m.MediaDecode = scriptDecoder("ok", 1)
+	audio := contracts.Block{Type: contracts.BlockAudio, Source: wavSource(t)}
+	img := contracts.Block{Type: contracts.BlockImage, Source: pngSource(t)}
+	cases := []struct {
+		name string
+		msgs []contracts.Message
+		want string
+	}{
+		{"assistant audio", []contracts.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Blocks: []contracts.Block{audio}}}, "user messages"},
+		{"audio and image", []contracts.Message{{Role: "user", Blocks: []contracts.Block{audio, img}}}, "cannot be combined"},
+		{"audio cache control", []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockText, Text: "hi", CacheControl: &contracts.CacheControl{Type: "ephemeral"}}, audio}}}, "cache_control cannot be combined with audio"},
+		{"audio marker injection", []contracts.Message{{Role: "user", Blocks: []contracts.Block{audio, {Type: contracts.BlockText, Text: MediaMarker}}}}, "reserved media marker"},
+		{"invalid audio source", []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockAudio, Source: &contracts.MediaSource{Type: "url", URL: "https://example.com/a.wav"}}}}}, "unsupported"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := m.Chat(context.Background(), c.msgs, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestChatRejectsAudioWithoutSupport(t *testing.T) {
+	m := mediaModel(t)
+	m.Audio = false
+	m.MediaDecode = scriptDecoder("ok", 1)
+	_, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockAudio, Source: wavSource(t)}}}}, contracts.ChatOptions{MaxTokens: 8}, nil)
+	if err == nil || !strings.Contains(err.Error(), "does not support audio input") {
+		t.Fatal(err)
+	}
+}
+
+func TestChatAudioBypassesPrefixLease(t *testing.T) {
+	m := mediaModel(t)
+	m.Audio = true
+	var leased bool
+	var ids []int
+	m.MediaDecode = scriptDecoder("ok", 5)
+	opt := contracts.ChatOptions{MaxTokens: 8, Temperature: 0}
+	contracts.BindPrefix(&opt, func(got []int, _ []cache.Breakpoint) cache.State {
+		leased = true
+		ids = got
+		return nil
+	})
+	if _, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockAudio, Source: wavSource(t)}}}}, opt, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !leased || len(ids) != 0 {
+		t.Fatalf("audio request leased a prefix with %d ids", len(ids))
+	}
+}
+
+func TestChatCapsMediaAcrossTurns(t *testing.T) {
+	m := mediaModel(t)
+	m.Vision, m.Audio = true, true
+	m.MediaDecode = scriptDecoder("ok", 1)
+	audio := func() contracts.Block { return contracts.Block{Type: contracts.BlockAudio, Source: wavSource(t)} }
+	msgs := []contracts.Message{
+		{Role: "user", Blocks: []contracts.Block{audio(), audio(), audio()}},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Blocks: []contracts.Block{audio(), audio()}},
+	}
+	_, err := m.Chat(context.Background(), msgs, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil)
+	if err == nil || !strings.Contains(err.Error(), "at most 4 audio clips per request") {
+		t.Fatalf("got %v", err)
 	}
 }

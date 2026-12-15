@@ -123,7 +123,31 @@ spec:
       mmproj: mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 ```
 
-限制：图片只允许 user 消息，每个请求至多 4 张、每张解码后至多 8 MiB；文本仍限制 32 KiB。支持 PNG、JPEG、GIF，不支持 WebP。图片请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）；每次都重新预填充。详见[图像输入](.design/generation.md#图像输入)与[视觉输入](.design/models.md#视觉输入mtmd)。
+限制：图片只允许 user 消息，每个请求至多 4 张、每张解码后至多 8 MiB；文本仍限制 32 KiB。支持 PNG、JPEG、GIF，不支持 WebP。图片请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）；每次都重新预填充。详见[图像输入](.design/generation.md#图像输入)与[多模态输入](.design/models.md#多模态输入mtmd)。
+
+## 音频输入（语音理解）
+
+同一个 mmproj 机制也支持音频投影（b13171 的 `clip.has_audio_encoder`）。启动方式与图像相同，`-mmproj` 指向音频投影文件；`/v1/models` 会给出 `capabilities.audio=true`，`ModelInfo` 报告 `audio`。模型可以只有音频编码器（例如 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 Q8_0 权重与 mmproj），此时 `vision` 为假。
+
+```sh
+task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13171/linux-amd64-cpu \
+  -- -mmproj /models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
+```
+
+OpenAI 请求把音频放进 user 消息的 `content` 数组，使用 `input_audio`（base64，`format` 目前只接受 `wav`）：
+
+```sh
+curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "gguf-lfm2-audio-...",
+  "max_tokens": 32,
+  "messages": [{"role": "user", "content": [
+    {"type": "input_audio", "input_audio": {"data": "UklGRi...", "format": "wav"}},
+    {"type": "text", "text": "what is the publisher name of the newspaper?"}
+  ]}]
+}'
+```
+
+原生 Go 调用使用 `Block{Type: BlockAudio, Source: &MediaSource{Type: "base64", MediaType: "audio/wav", Data: ...}}`。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展。限制与图像相同：只允许 user 消息，每个请求至多 4 段、每段解码后至多 8 MiB；音频与图像不能在同一请求中使用；音频请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）。纯 Go 解码支持 PCM 8/16/24/32 位与 IEEE float 的 WAV，多声道下混，采样率不符时线性重采样；MP3 返回 400。见[音频输入](.design/generation.md#音频输入)与[音频输入实测](HISTORY.md#2026-12-15--音频输入mtmd)。
 
 ## 嵌入模型与 `/v1/embeddings`
 
@@ -244,7 +268,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 ```
 
 每次传入完整对话，可选一条开头的 system（developer 视为 system）。普通对话由 user 和 assistant 交替，末条为 user。
-content 可以是字符串或 text 片段数组，图像等其他片段返回 400。默认贪心解码，可设置 temperature（0–2）、
+content 可以是字符串或 text 片段数组，另支持 user 消息的图像与音频片段（见上文）；其他片段返回 400。默认贪心解码，可设置 temperature（0–2）、
 top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二选一。都省略时输出到窗口用尽为止，最多 4096 tokens（`-default-max-tokens`
 或 YAML `spec.runtime.defaultMaxTokens` 可改，同时受 `-max-output-tokens` 约束），用满时 finish_reason 为 length。
 显式值超出窗口或策略上限返回 400。模板、历史和输出预算合计最多 2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
@@ -411,7 +435,7 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 
 建议单独启动，避免与其他权重争用内存。使用 `inkling-2-mini-iq2-xxs`，
 输入模板和生成合计最多 512 tokens，要求 `-parallel 1 -sessions 0`，不支持批处理、
-开启思考或图像。预填文本回答通道以减少短生成预算下的空响应。
+开启思考、图像或音频。预填文本回答通道以减少短生成预算下的空响应。
 首次加载可能需要几分钟，-timeout 仅约束请求。短算术样本验证加载、文本回调和停止，
 请勿据此推断低比特模型的任务质量。
 
