@@ -189,6 +189,18 @@ var pinnedImages = map[string]bool{}
 // sha256("diffusion:<d>\ntext:<d>\nvision:<d>\nvae:<d>"). File names do not
 // provide identity. PinnedOnly requires the composite digest in the allowlist.
 func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
+	return imageModel(cfg, true)
+}
+
+// DescribeImageModel resolves component sizes, formats and defaults without
+// hashing the files. Capacity planning uses it so a multi-gigabyte diffusion
+// model can be sized from metadata alone; use ResolveImageModel when identity
+// or PinnedOnly matters.
+func DescribeImageModel(cfg ModelConfig) (ImageSpec, error) {
+	return imageModel(cfg, false)
+}
+
+func imageModel(cfg ModelConfig, hash bool) (ImageSpec, error) {
 	if cfg.Path != "" {
 		return ImageSpec{}, errors.New("an image model must not also set a text checkpoint path")
 	}
@@ -224,7 +236,7 @@ func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
 				return ImageSpec{}, fmt.Errorf("image component %q repeats another file", c.role)
 			}
 			seen[path] = true
-			f, err := hashImageFile(c.role, path)
+			f, err := imageFile(c.role, path, hash)
 			if err != nil {
 				return ImageSpec{}, err
 			}
@@ -234,12 +246,16 @@ func ResolveImageModel(cfg ModelConfig) (ImageSpec, error) {
 		fmt.Fprintf(h, "%s:%s\n", c.role, digest)
 	}
 	spec.Digest = hex.EncodeToString(h.Sum(nil))
-	if cfg.PinnedOnly && !pinnedImages[spec.Digest] {
+	if hash && cfg.PinnedOnly && !pinnedImages[spec.Digest] {
 		return ImageSpec{}, fmt.Errorf("unrecognized image model SHA-256 %s", spec.Digest)
 	}
 	spec.ID = cfg.ID
 	if spec.ID == "" {
-		spec.ID = "image-" + spec.Digest[:12]
+		if hash {
+			spec.ID = "image-" + spec.Digest[:12]
+		} else {
+			spec.ID = "image-" + strings.TrimSuffix(filepath.Base(m.Diffusion), filepath.Ext(m.Diffusion))
+		}
 	}
 	return spec, nil
 }
@@ -277,6 +293,12 @@ func VerifyImageSpec(spec ImageSpec) error {
 }
 
 func hashImageFile(role, path string) (ImageFile, error) {
+	return imageFile(role, path, true)
+}
+
+// imageFile stats a component and reads only its metadata header, optionally
+// hashing the whole file for identity.
+func imageFile(role, path string, hash bool) (ImageFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return ImageFile{}, err
@@ -289,11 +311,14 @@ func hashImageFile(role, path string) (ImageFile, error) {
 	if !st.Mode().IsRegular() {
 		return ImageFile{}, fmt.Errorf("image component %q is not a regular file: %s", role, path)
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ImageFile{}, err
+	out := ImageFile{Role: role, Path: path, Size: st.Size()}
+	if hash {
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return ImageFile{}, err
+		}
+		out.SHA256 = hex.EncodeToString(h.Sum(nil))
 	}
-	out := ImageFile{Role: role, Path: path, SHA256: hex.EncodeToString(h.Sum(nil)), Size: st.Size()}
 	out.Format, out.Architecture = imageMetadata(f, st.Size())
 	return out, nil
 }

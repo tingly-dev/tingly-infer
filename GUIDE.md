@@ -715,7 +715,7 @@ curl -fsS http://127.0.0.1:18191/healthz
 - `-queue` 每模型最多等待 0–128 个请求，默认 0。队列满或等待超时返回 429 和 Retry-After。
   默认等待 10 秒，最长 1 分钟。客户端取消会释放等待位置。
 - `-context` 包含模板的上下文预算，默认 2048。每个模型最多预留 8192 个 token 位置。
-  这是逻辑准入上限，不能替代操作系统内存限制。
+  这是逻辑准入上限，不能替代操作系统内存限制。部署前可先用 [`plan`](#容量规划plan) 估算权重、KV 与工作区。
 - `-batch` 显式合并同模型并发请求的解码步骤，需要至少两个执行位置。GoInfer 独立预填充，llama.cpp 支持分块预填充与生成合批，显式会话单独执行。
   遇到不支持的架构会拒绝加载。小模型默认关闭，先实测再启用。
 - `-batch-tokens` 限制 llama 合批每步解码的 token 数，取值 parallel..2048，默认 256。较小的值缩短短请求首段延迟，同时降低吞吐。
@@ -886,6 +886,29 @@ task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 
 `source` 的 revision 建议写完整 commit；分支名只会得到警告，但同一名字可能解析出不同字节。没有 sha256 时 `pull` 仍可用 HF 的 LFS 摘要，但 `validate` 会警告无法核对，`--strict` 会失败。完整示例见 [config/qwen-0.5b.yaml](config/qwen-0.5b.yaml)，设计说明见[部署前校验与拉取](.design/lifecycle.md#部署前校验与拉取)。
 
+### 容量规划（`plan`）
+
+`plan` 回答“这个模型能否在这台机器上跑，能开多少个完整上下文”，不加载权重，也不要求安装 llama.cpp。它只读 GGUF 有界头部（最多 32 MiB，不计算摘要），并复用与准入、Metal 规划和 `Status.KV` 相同的估算公式。
+
+```sh
+# 单模型：每张卡 8192 MiB 预算，2 路并发，q8_0 KV
+./tingly-infer plan -model .local/qwen.gguf -context 2048 -parallel 2 -kv-type q8_0 -reserve-mib 8192
+
+# 服务配置中的某个模型；有库时按设备可用显存估算
+./tingly-infer plan -config config/local.yaml -model qwen -device cuda0,cuda1 -gpus 2
+
+# 生图模型：按组件文件与每百万像素工作区估算
+./tingly-infer plan -image -model .local/sd_turbo-f16-q8_0.gguf -reserve-mib 8192
+
+# 稳定 JSON（schema 1），便于脚本读取
+./tingly-infer plan -model .local/qwen.gguf -context 8192 -reserve-mib 8192 --json
+```
+
+主要选项：`-context`、`-parallel`、`-sessions`、`-prefix-slots`、`-kv-type`、`-gpu-layers`、`-replicas`、`-reserve-mib`（每卡预算）、`-device`/`-gpus`、`-image`、`-json`；`-config` 时 `-model` 是模型 ID，也可用 `-id`。每张设备打印权重、mmproj 投影与 LoRA 字节，按 ggml 块大小计算的 KV 每 token / 每槽字节，工作区、总量与预算内最大上下文数。生图打印各组件大小、默认与最大请求的工作区和总量、预算内最大副本数；组件只读文件大小与头部，不算摘要。配置中的纯嵌入模型按 `kind=embedding` 报告权重，不参与 KV 容量，也不会让同配置的其他模型无法规划。
+
+`-reserve-mib` 给出每卡预算；没有它且 `-lib`/配置文件提供了可加载的 llama.cpp 库时，使用 `LlamaGPUs` 的可用量并保留 10% 驱动余量。没有库或设备时 `-device` 只是名字，报告会标注 `theoretical` 并说明估算未经实测。`-device` 与 `-gpus` 接受任意名字/数量；多卡按层均分权重与 KV，每张卡各计一份完整工作区，副本共享每卡预算。
+
+位置上限与启动校验相同：`(parallel + sessions + prefix-slots) × context ≤ 8192`（合批 LoRA 另有每路私有上下文）。因此 `-context 8192 -parallel 4` 即使预算 8 GB 也会直接拒绝，打印 `plan: infeasible: per-model capacity 32768 exceeds 8192 token positions` 并以 1 退出。预算不足或请求超过模型窗口也按 infeasible 处理；JSON 中给出 `error`、`summary.maximum` 与 `summary.fits`，脚本可据此判断。估算只做准入算术，不含驱动、CUDA 上下文与 ggml 临时缓冲区，校准方式同[显存预留](.design/resources.md#按设备预留显存)。
 
 ### 就绪、排空与退出
 

@@ -124,16 +124,17 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	// Adapter requests bypass the shared batch with a private KV context, so
 	// batched mode can hold both the batch context and parallel private ones.
 	positions := o.Parallel + o.Sessions + o.PrefixSlots
+	extra := 0
 	if o.Batch && len(o.Adapters) > 0 {
-		positions += o.Parallel
+		extra = o.Parallel
+	}
+	positions += extra
+	if err := ValidateCapacity(o.Context, o.Parallel, o.Sessions, o.PrefixSlots, extra); err != nil {
+		return o, err
 	}
 	switch {
-	case o.PrefixSlots < 0 || o.PrefixSlots > 8 || o.MinPrefixTokens < 0 || o.MinPrefixTokens >= o.Context || o.PrefixSlots == 0 && o.MinPrefixTokens != 0:
+	case o.MinPrefixTokens < 0 || o.MinPrefixTokens >= o.Context || o.PrefixSlots == 0 && o.MinPrefixTokens != 0:
 		return o, errors.New("prefix cache requires 1..8 slots and a minimum below the context window")
-	case o.Parallel < 1 || o.Parallel > 4:
-		return o, errors.New("parallel must be 1..4")
-	case o.Context < 128 || o.Context > 8192:
-		return o, errors.New("context must be 128..8192")
 	case o.Queue < 0 || o.Queue > 128 || o.QueueTimeout < 0 || o.QueueTimeout > time.Minute:
 		return o, errors.New("queue must be 0..128 and timeout at most 1m")
 	case o.Batch && o.Parallel < 2:
@@ -144,8 +145,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("batch tokens require batching")
 	case o.Batch && o.BatchTokens < o.Parallel:
 		return o, errors.New("batch tokens must cover every parallel slot")
-	case o.Sessions < 0 || o.Sessions > 8:
-		return o, errors.New("sessions must be 0..8")
 	case o.OffloadMiB < 0 || o.OffloadMiB > 1<<20 || o.OffloadDiskMiB < 0 || o.OffloadDiskMiB > 1<<24:
 		return o, errors.New("offload budgets must be 0..1048576 MiB host and 0..16777216 MiB disk")
 	case o.OffloadMiB > 0 && o.Sessions == 0 && o.PrefixSlots == 0:
@@ -154,8 +153,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("disk KV offload requires a host offload budget")
 	case (o.OffloadDir == "") != (o.OffloadDiskMiB == 0) || o.OffloadDir != "" && !filepath.IsAbs(o.OffloadDir):
 		return o, errors.New("disk KV offload requires an absolute directory and a budget")
-	case positions*o.Context > 8192:
-		return o, fmt.Errorf("per-model capacity %d exceeds 8192 token positions", positions*o.Context)
 	case o.GPULayers == metal.Auto && positions > 20:
 		return o, errors.New("automatic Metal planning supports at most 20 sequences; set explicit gpu layers")
 	}
