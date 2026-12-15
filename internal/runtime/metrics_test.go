@@ -18,7 +18,7 @@ import (
 
 // allowedLabels are the only label names /metrics may emit. Every one has a
 // bounded value set controlled by the operator or by code.
-var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "le"}
+var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le"}
 
 func parseMetrics(t *testing.T, text string) []observe.Parsed {
 	t.Helper()
@@ -221,6 +221,22 @@ func mustTier(t *testing.T) *cache.Tier {
 		t.Fatal(err)
 	}
 	return tier
+}
+
+// The configured KV cache type, its bytes and slot count are exposed with the
+// bounded type label.
+func TestKVMetrics(t *testing.T) {
+	st := Status{KV: &KVStats{Type: "q8_0", BytesPerToken: 6528, BytesPerSlot: 3342336, Slots: 2, Bytes: 6684672}}
+	var b strings.Builder
+	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}); err != nil {
+		t.Fatal(err)
+	}
+	s := parseMetrics(t, b.String())
+	if metricValue(t, s, "tingly_infer_kv_cache_bytes", "model", "m") != 6684672 ||
+		metricValue(t, s, "tingly_infer_kv_cache_slots", "model", "m") != 2 ||
+		metricValue(t, s, "tingly_infer_kv_cache_type", "model", "m", "type", "q8_0") != 1 {
+		t.Fatal("kv metrics")
+	}
 }
 
 // Tool-call counters reach /metrics with their fixed names.

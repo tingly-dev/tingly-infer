@@ -25,6 +25,19 @@ import (
 // AutoMetal selects the Metal device and plans layer offload and KV memory.
 const AutoMetal = metal.Auto
 
+// KVType selects the llama.cpp KV cache element type. Quantized caches trade
+// numerical precision for memory and need flash attention on the backend.
+type KVType = model.KVType
+
+const (
+	KVTypeF16  = model.KVTypeF16
+	KVTypeQ8_0 = model.KVTypeQ8_0
+	KVTypeQ4_0 = model.KVTypeQ4_0
+)
+
+// ParseKVType validates a configured KV cache type, mapping "" to f16.
+func ParseKVType(s string) (KVType, error) { return model.ParseKVType(s) }
+
 type MetalPlan = metal.Plan
 
 // Checkpoint identifiers are selected by file digest.

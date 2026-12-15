@@ -66,11 +66,32 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&opts.Policy.DefaultMaxTokens, "default-max-tokens", 0, "output cap when a request omits max_tokens, bounded by the context left after the prompt (0 uses 4096)")
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
+	fs.Var(kvTypeValue{&opts.KVType}, "kv-type", "llama.cpp KV cache element type: f16, q8_0 or q4_0 (quantized types need flash attention)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
 	fs.IntVar(&s.requestRing, "request-ring", 0, "keep this many recent request traces for GET /debug/requests (0 disables; counters stay on)")
 	fs.StringVar(&s.isolation, "isolation", "", "backend placement: in-process (default) or worker, one supervised process per instance")
 	fs.DurationVar(&s.hangTimeout, "worker-hang-timeout", 0, "kill an isolated worker without progress for this long (0 uses 2m, or 10m for image workers)")
 	return s
+}
+
+// kvTypeValue binds -kv-type to a typed option so both the command line and
+// InferenceService files validate the element type as they set it.
+type kvTypeValue struct{ v *infer.KVType }
+
+func (k kvTypeValue) String() string {
+	if k.v == nil {
+		return ""
+	}
+	return k.v.String()
+}
+
+func (k kvTypeValue) Set(s string) error {
+	t, err := infer.ParseKVType(s)
+	if err != nil {
+		return err
+	}
+	*k.v = t
+	return nil
 }
 
 // isolation returns the Isolation for a mode, nil for in-process.
@@ -149,7 +170,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	opts := s.base
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
-	opts.GPULayers = o.GPULayers
+	opts.GPULayers, opts.KVType = o.GPULayers, o.KVType
 	if opts.Isolation, err = isolation(next.isolation, next.hangTimeout); err != nil {
 		return nil, 0, next.reload, err
 	}

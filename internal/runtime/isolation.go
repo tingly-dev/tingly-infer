@@ -469,6 +469,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	r.worker = w
 	st := first
 	ep := &endpoint{spec: spec, caps: st.Capabilities, policy: o.Policy, backend: st.Backend, batch: o.Batch, window: st.Context, batchTokens: o.BatchTokens,
+		kv:        kvStats(spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		quant:     st.Quant, resident: st.Resident, gpuDevice: st.GPUDevice, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}

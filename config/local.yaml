@@ -17,6 +17,8 @@ spec:
   models:
     - id: qwen
       path: ../.local/qwen.gguf
+      # Optional llama.cpp KV cache type: f16 (default), q8_0 or q4_0.
+      # kvType: q8_0
       lifecycle:
         preload: false
         keepAlive: 5m

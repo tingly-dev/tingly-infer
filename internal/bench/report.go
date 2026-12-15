@@ -10,6 +10,8 @@ import (
 	"math"
 	"os"
 	"slices"
+
+	"github.com/tingly-dev/tingly-infer"
 )
 
 type series struct {
@@ -29,9 +31,15 @@ func (r record) sameEnvironment(o record) bool {
 
 func (r record) comparable(o record) bool {
 	a, b := r.Status, o.Status
+	kv := func(s infer.Status) string {
+		if s.KV == nil {
+			return ""
+		}
+		return s.KV.Type
+	}
 	return r.sameEnvironment(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&
-		a.Backend == b.Backend && a.Quant == b.Quant && a.GPUSplit == b.GPUSplit && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
+		a.Backend == b.Backend && a.Quant == b.Quant && kv(a) == kv(b) && a.GPUSplit == b.GPUSplit && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
 		a.Context == b.Context && a.Parallel == b.Parallel && a.Resident == b.Resident && a.SessionLimit == b.SessionLimit &&
 		a.Capabilities.DynamicBatch == b.Capabilities.DynamicBatch && a.Capabilities.CPUBatch == b.Capabilities.CPUBatch
 }

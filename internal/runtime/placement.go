@@ -55,15 +55,15 @@ func (d demand) total() uint64 { return d.weights + d.kv + d.workspace }
 
 func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) demand {
 	weights := mib(fileBytes)
-	if o.GPULayers > 0 && spec.Blocks > 0 && uint64(o.GPULayers) < spec.Blocks {
+	if o.GPULayers > 0 && spec.KV.Blocks > 0 && uint64(o.GPULayers) < spec.KV.Blocks {
 		// Partial offload: approximate repeating layers with 20 percent slack.
-		weights = min(weights, (weights*6*uint64(o.GPULayers)+5*spec.Blocks-1)/(5*spec.Blocks))
+		weights = min(weights, (weights*6*uint64(o.GPULayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
 	}
 	sequences := uint64(o.Parallel + o.Sessions + o.PrefixSlots)
 	if sequences == 0 {
 		sequences = 1
 	}
-	kv := mib(uint64((o.Context+255)&^255)*spec.KVBytesPerToken) * sequences
+	kv := mib(uint64((o.Context+255)&^255)*spec.KV.BytesPerToken(o.KVType)) * sequences
 	return demand{weights: weights, kv: kv, workspace: workspaceMiB * sequences}
 }
 

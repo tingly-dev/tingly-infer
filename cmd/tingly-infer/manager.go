@@ -52,6 +52,8 @@ type registration struct {
 	Preload    bool              `json:"preload"`
 	Persistent bool              `json:"persistent"`
 	KeepAlive  string            `json:"keep_alive"`
+	// KVType overrides the inherited llama.cpp KV cache element type.
+	KVType *string `json:"kv_type,omitempty"`
 	placement
 	// Isolation overrides the process-wide mode: "worker" or "in-process".
 	Isolation *string `json:"isolation"`
@@ -103,6 +105,9 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 			if r.MMProj != "" {
 				return nil, fmt.Errorf("model %q: mmproj is for a text model, not an image block", r.ID)
 			}
+			if r.KVType != nil {
+				return nil, fmt.Errorf("model %q: kv_type is for a text model, not an image block", r.ID)
+			}
 			for _, p := range []*string{&r.Image.Diffusion, &r.Image.TextEncoder, &r.Image.Vision, &r.Image.VAE, &r.Image.Library} {
 				if *p != "" && !filepath.IsAbs(*p) {
 					*p = filepath.Join(filepath.Dir(path), *p)
@@ -151,6 +156,9 @@ func resolveModels(path string, entries []registration, base infer.CPUOptions, p
 		cfg := infer.ModelConfig{Path: r.Path, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
 		if r.MMProj != "" {
 			cfg.Options.MMProj = r.MMProj
+		}
+		if r.KVType != nil {
+			cfg.Options.KVType = infer.KVType(*r.KVType)
 		}
 		if r.KeepAlive != "" {
 			cfg.KeepAlive, err = time.ParseDuration(r.KeepAlive)

@@ -132,6 +132,12 @@ func addSource(x *observe.Exposition, src metricSource) {
 	if st := src.status; st != nil {
 		g("model_loaded", "1 while the replica's weights are loaded.", 1)
 		g("context_tokens", "Configured context window.", float64(st.Context))
+		if kv := st.KV; kv != nil {
+			g("kv_cache_bytes", "Estimated KV cache bytes for all configured contexts.", float64(kv.Bytes))
+			g("kv_cache_slots", "Contexts included in the KV cache estimate.", float64(kv.Slots))
+			// The label value is one of the configured f16/q8_0/q4_0 types.
+			x.Gauge("tingly_infer_kv_cache_type", "1 for the configured KV cache element type, 0 otherwise.", 1, with("type", kv.Type)...)
+		}
 		g("admission_parallel", "Configured concurrent request slots.", float64(st.Parallel))
 		g("admission_active", "Requests holding a slot.", float64(st.Active))
 		g("admission_queue_capacity", "Configured waiting queue length.", float64(st.Queue))

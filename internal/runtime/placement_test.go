@@ -84,7 +84,7 @@ func TestChoosePlacement(t *testing.T) {
 }
 
 func TestEstimateDemand(t *testing.T) {
-	spec := model.Spec{Blocks: 24, KVBytesPerToken: 12288}
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 24, KVHeads: 2, KeyLength: 64, ValueLength: 64}}
 	d := estimateDemand(500<<20, spec, CPUOptions{Context: 512, Parallel: 2, Sessions: 1, GPULayers: -1})
 	// 512 tokens * 12 KiB = 6 MiB per sequence, three sequences.
 	if d.weights != 500 || d.kv != 18 || d.workspace != 768 {
@@ -96,12 +96,32 @@ func TestEstimateDemand(t *testing.T) {
 	}
 }
 
+// The same fake device holds a model with a q8_0 KV cache but not with f16:
+// the admission estimate, not the weights, decides the placement.
+func TestPlacementKVQuantization(t *testing.T) {
+	gpus := []llamacpp.LlamaGPU{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 4860 << 20, TotalBytes: 6000 << 20}}
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 24, KVHeads: 2, KeyLength: 64, ValueLength: 64}}
+	o := CPUOptions{Backend: "llama", GPULayers: -1, Context: 2048, Parallel: 1}
+	if _, err := place(gpus, nil, nil, 4*gib, spec, o); err == nil {
+		t.Fatal("f16 KV estimate should not fit")
+	}
+	o.KVType = model.KVTypeQ8_0
+	got, err := place(gpus, nil, nil, 4*gib, spec, o)
+	if err != nil || got.GPUDevice != "CUDA0" {
+		t.Fatal(got, err)
+	}
+	d := estimateDemand(4*gib, spec, o)
+	if d.kv >= estimateDemand(4*gib, spec, CPUOptions{Context: 2048, Parallel: 1}).kv {
+		t.Fatal("quantized demand did not shrink", d)
+	}
+}
+
 func TestPlace(t *testing.T) {
 	gpus := []llamacpp.LlamaGPU{
 		{Name: "CUDA0", Backend: "CUDA", FreeBytes: 10 * gib, TotalBytes: 12 * gib},
 		{Name: "CUDA1", Backend: "CUDA", FreeBytes: 20 * gib, TotalBytes: 24 * gib},
 	}
-	spec := model.Spec{Blocks: 32, KVBytesPerToken: 1 << 17}
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 32, KVHeads: 8, KeyLength: 128, ValueLength: 128}}
 	o := CPUOptions{Backend: "llama", GPULayers: -1, Context: 2048, Parallel: 1}
 	got, err := place(gpus, nil, nil, 4*gib, spec, o)
 	if err != nil || got.GPUDevice != "CUDA1" || got.GPUSplit != "" {
@@ -182,7 +202,7 @@ func (f *fakeGPUs) list(string) ([]llamacpp.LlamaGPU, error) {
 // a sparse file of sizes[ID] bytes.
 func placementManager(t *testing.T, gpus *fakeGPUs, sizes map[string]int64, configs ...ModelConfig) *Manager {
 	t.Helper()
-	spec := model.Spec{Blocks: 24, KVBytesPerToken: 1 << 14}
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 16, KVHeads: 8, KeyLength: 32, ValueLength: 32}}
 	m := &Manager{models: map[string]*service{}, gpus: gpus.list}
 	m.open = func(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {
 		st, err := os.Stat(path)
