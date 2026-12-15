@@ -803,3 +803,41 @@ CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go vet ./...
 ```
 
 假后端用例覆盖名称选择、未知名称、失败适配器、scale 校验、请求/失败计数、前缀与显式会话分区、缓存变体的 Forget 语义与 offload 层变体保留、显存序列上限，以及已驻留实例在准入前拒绝失败适配器；GGUF 元数据用例覆盖摘要、`general.type`、`adapter.type`、架构和超出模型层数的块索引。未在 GPU 上实测适配器缓冲区占用，也未验证多适配器同请求。
+
+## 2026-12-15 · Qwen3 真实权重上的思考块（Anthropic 对齐复验）
+
+[#16](https://github.com/tingly-dev/tingly-infer/pull/16) 的原生块接口此前只在脚本化后端上验证；当时共享权重目录没有 Qwen3，`TestThinkingBudgetLive` 一直跳过。本次通过 `hfcache` 取得 Qwen3-0.6B 并在真实权重上复验。
+
+权重：`Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf`，639,446,688 B（609.8 MiB），SHA-256 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`，命中内置清单 `qwen3-0.6b`。下载经 `task fetch`（endpoint `https://huggingface.co`，缓存根 `library/.cache/hf-hub`，硬链接发布到 `library/.cache/models/qwen3-0.6b-q8_0.gguf`）。仓库没有提交权重。
+
+Linux amd64，Go 1.27.3，`CGO_ENABLED=0`，GoInfer CPU（`OpenCPU`，默认窗口 2048）。宿主与其他线程共享，只记录 token 数与输出，不记录稳定耗时；`TestThinkingBlocksLive` 一次约 16 秒。提示为 `只回答数字：1+1等于几？`（开启思考时 18 prompt tokens），贪心解码。
+
+| 场景 | budget | max_tokens | completion | thinking | 块 | stop_reason | 输出 |
+|---|---:|---:|---:|---|---|---|---|
+| 思考 + 预算 8 | 8 | 200 | 72 | 生成 8 tokens，文本重编码 7 | thinking, text | end_turn | 思考 `好的，用户问的是“只`；可见 `1+1等于几？”，但用户要求只回答数字，所以需要明确回答。根据数学规则，1加1等于2。虽然用户可能希望得到一个数字，但根据指示，只能提供数字，所以直接给出答案即可。不需要额外解释，保持简洁。\n\n\n2` |
+| 思考 + 预算 16 | 16 | 200 | 157 | 16 | thinking, text | end_turn | 思考 `好的，用户问的是“只回答数字：1+1等于几`；可见文本先复述思路，最后以 `2` 结束 |
+| 思考无预算 | — | 128 | 128 | 128（截断） | thinking | max_tokens | 只有思考块，无可见文本（0.6B 在 128 token 内未结束推理） |
+| 思考，输出上限 2 | — | 2 | 2 | — | 无 | max_tokens | 空文本；没有形成块内容 |
+| 不开启思考 | — | 32 | 7 | — | text | end_turn | `1 + 1 = 2` |
+| 可见文本中的停止序列 | 8 | 200 | 20 | 同预算 8 | thinking, text | stop_sequence | 命中 `于几？”，但用户`，返回 `1+1等`，思考块不变 |
+| 仅思考中出现的停止序列 | 8 | 200 | 72 | 同预算 8 | thinking, text | end_turn | 命中串 `好的，用户问的是` 不触发，可见文本与思考与无停止序列时逐字相同 |
+| 自动工具 + 思考 | — | 200 | 127 | 约 488 字符（未单独计 token） | thinking, tool_use | tool_use | `get_weather`，输入 `{"city": "Paris"}`；OnToolCall 与 Block ID 一致 |
+| 回放 thinking + text 历史 | 8 | 200 | 12 | 10 字符 | thinking, text | end_turn | 助手块按 `Message.Blocks` 回放后继续回答 `2` |
+
+表中预算 16、无预算（上限 128）与不开启思考（上限 32）三行来自同一测试进程中的额外探测；其余行由 `TestThinkingBlocksLive`、`TestThinkingBudgetLive` 或 `TestQwen3Checkpoint` 断言。
+
+块事件按每块 `content_block_start`、若干 `content_block_delta`、`content_block_stop` 排列（Index 从 0 递增、块间不交错）；新增测试断言块顺序与 delta 累加，`message_start`/`message_delta`/`message_stop` 由网关在调用前后添加，测试不验证网关这层报文。`Result.Blocks` 的 thinking/text/tool_use 与 delta 累加一致，思考文本不含 `<think>`/`</think>`。
+
+`thinking.budget_tokens` 的强制结束生效：预算 8 时恰好生成 8 个思考 token 后出现 `</think>`，随后回答；预算必须小于 `max_tokens` 且必须开启思考，否则解码前报错。输出上限 2 时没有可见文本，`FinishReason=length`、`StopReason=max_tokens`，与既有文档一致。乐观情况之外的限制：无预算时 0.6B 会把 128 token 全部用于思考；只有思考没有可见文本的助手轮次不能作为历史回放（与其他非法块一样在解码前拒绝），带文本的思考轮次可以。
+
+停止序列只作用于可见正文：出现在隐藏思考中的匹配不触发，思考块与输出保持不变；出现在可见文本中的匹配返回 `stop_sequence` 并回显命中串，文本在命中前截断。
+
+强制工具调用（`tool_choice` 为 required/any 或指定函数）会安装语法约束，与思考同用时按文档在解码前拒绝；`response_format`（同样编译为语法）与思考同用也被拒绝。原生调用返回对应错误，独立 OpenAI HTTP 入口返回 400：`forced tool calls require tools and thinking disabled`、`response_format cannot be combined with tools or thinking`。自动工具调用与思考可以同用，块顺序为 thinking → tool_use。
+
+真实运行没有暴露块结构、预算、停止序列或工具组合的产品缺陷；本次新增 [TestThinkingBlocksLive](../internal/runtime/anthropic_live_test.go)，并把上述行为与 Qwen3 权重固定下来。既有 `TestQwen3Checkpoint` 同时复跑：不开启思考 7 token 答出 2；开启思考、上限 2 时 2 token 且 `length`/空文本；上限 256 时 206 token 后 `stop` 并答出 2。
+
+```sh
+export TINGLY_QWEN3=$CACHE/qwen3-0.6b-q8_0.gguf
+CGO_ENABLED=0 go test -count=1 -v -run 'TestThinkingBlocksLive|TestThinkingBudgetLive|TestQwen3Checkpoint' ./internal/runtime
+CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go vet ./...
+```
