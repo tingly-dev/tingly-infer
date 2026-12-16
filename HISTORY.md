@@ -1210,6 +1210,7 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 | qwen25-chat | Qwen2.5-0.5B Q8_0 | chat | pass，文本与 token 数一致 |
 | qwen25-tools | Qwen2.5-0.5B Q8_0 | chat | pass，工具语法路径一致 |
 | qwen25-prefix | Qwen2.5-0.5B Q8_0 | prefix | pass，截断复用与全量预填逐位一致 |
+| qwen25-offload | Qwen2.5-0.5B Q8_0 | offload | pass，恢复后的 logits 逐位一致（2026-12-16 增补用例） |
 | qwen25-kv-q8 | Qwen2.5-0.5B Q8_0 | completion | pass，q8_0 KV 与另一实现一致 |
 | qwen3-thinking-on | Qwen3-0.6B Q8_0 | chat | pass |
 | qwen3-thinking-off | Qwen3-0.6B Q8_0 | chat | pass |
@@ -1218,7 +1219,7 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 | qwen25-lora | Qwen2.5-0.5B Q8_0 + LoRA | completion | pass，适配器效果成立，scale 0 与非适配输出一致 |
 | lfm2-audio | LFM2-Audio | media | skip，本机未固定权重、投影器与 WAV 样本 |
 
-结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。
+结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。2026-12-16 增补：矩阵加入 `qwen25-offload` 后以 `LIB=lib/b13171/linux-amd64-cpu task parity` 重跑同一 A/A 基线，新增用例 pass、`max_abs=0`，合计 11 通过、0 失败、1 跳过。
 
 `internal/parity` 的假引擎测试确认 harness 不是恒真：故意偏移 logits、贪心 token、文本、向量或工具调用会失败并给出首个分歧；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失模型和环境变量会 skip。全量 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过。本轮未验证 GPU、并发或吞吐。
 

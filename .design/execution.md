@@ -161,13 +161,13 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **影响**　迁移失败的用例会指出第一个分歧阶段，而不是整段输出不同。对拍覆盖 CPU、单序列、短输出，不替代性能与并发回归。
 
-**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定现已覆盖文本、embedding、媒体、适配器与聊天模板渲染；`surface.yaml` 没有剩余 followup。
+**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定现已覆盖文本、embedding、媒体、适配器、聊天模板渲染与分层 KV 卸载；`surface.yaml` 没有剩余 followup。
 
 ## 迁移门禁（2026-12-16）
 
 自持 `llamart` 已接入对拍 harness，文本路径与 yzma 逐位一致。切换任何生产调用点之前，必须先在目标平台跑通门禁清单。
 
-**门禁**　`task parity:llamart` 用 [parity-llamart.yaml](../benchmark/parity-llamart.yaml) 执行与默认清单相同的用例，A 为 yzma、B 为自持绑定。清单的 `required` 列表固定下列用例：它们必须执行且 pass，变成 skip 即记为失败；logits 与 embedding 容差收紧到 `1e-6`（基线 logits `1e-2`、embedding `1e-3`），`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8` 的 `max_abs` 当前为 0：
+**门禁**　`task parity:llamart` 用 [parity-llamart.yaml](../benchmark/parity-llamart.yaml) 执行与默认清单相同的用例，A 为 yzma、B 为自持绑定。清单的 `required` 列表固定下列用例：它们必须执行且 pass，变成 skip 即记为失败；logits 与 embedding 容差收紧到 `1e-6`（基线 logits `1e-2`、embedding `1e-3`），`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8` 的 `max_abs` 当前为 0：
 
 | 用例 | 覆盖 |
 | --- | --- |
@@ -175,6 +175,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 | qwen25-chat | 生产模板、采样器、流式文本 |
 | qwen25-tools | 工具声明与调用解析 |
 | qwen25-prefix | KV 序列截断与重放 |
+| qwen25-offload | 前缀 KV 拷出、源上下文关闭、恢复进新会话并重放尾部 |
 | qwen25-kv-q8 | 量化 KV 上下文参数 |
 | qwen3-thinking-on / qwen3-thinking-off | 第二模型族与 reasoning 渲染 |
 | bge-embed | encoder-only 模型、`llama_encode`、池化序列向量 |
@@ -183,7 +184,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 `lfm2-audio` 不列入 required：它的权重、投影器和 WAV 样本都未固定，缺少环境变量时按已知缺口 skip。
 
-**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA（r=8）上十项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。`lfm2-audio` 因 `TINGLY_AUDIO` 未设置 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
+**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA（r=8）上十一项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。`lfm2-audio` 因 `TINGLY_AUDIO` 未设置 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
 
 **剩余表面绑定**　四项表面按以下方式接入：
 
@@ -206,7 +207,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **共存与单次加载**　两个绑定可在同一进程 A/B。`initNative` 用一个互斥量固定库目录，并以 `ready` 标记 llama.cpp 后端只初始化一次：先加载的绑定执行 `llama_backend_init` 与 `ggml_backend_load_all_from_path`，后加载的绑定通过 `llama.Options.SkipBackendInit` 只解析符号；`ggml.Guard` 仍记录该目录，阻止另一个不同 ggml 构建进入进程。dlopen 对同一文件返回同一映射，符号表各自独立。隔离 worker 通过现有 JSON 配置携带 `LlamaBinding`，子进程按同一路径加载。
 
-**仍只在 yzma**　本节记录的是迁移当时的状态：mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载。这些表面随后都已迁到自持绑定（见[设备与卸载绑定](#设备与卸载绑定2026-12-16)、[嵌入、适配器与媒体迁移](#嵌入适配器与媒体迁移2026-12-16)与[KV 分层卸载迁移](#kv-分层卸载迁移2026-12-16)）。
+**迁移时的 yzma 表面**　本节记录的是迁移当时的状态：mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载。这些表面随后都已迁到自持绑定（见[设备与卸载绑定](#设备与卸载绑定2026-12-16)、[嵌入、适配器与媒体迁移](#嵌入适配器与媒体迁移2026-12-16)与[KV 分层卸载迁移](#kv-分层卸载迁移2026-12-16)）。
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity:llamart` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 

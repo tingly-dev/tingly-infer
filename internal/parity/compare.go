@@ -156,5 +156,19 @@ func valueAt(v []float32, i int) float32 {
 // the same native call and any difference is a migration defect, not
 // accumulation drift.
 func compareExact(stage string, a, b []float32) (*Divergence, vectorDiff) {
+	// A NaN difference is invisible to the tolerance test (every comparison
+	// with NaN is false) and leaves MaxAbs at zero, so reject it explicitly
+	// instead of reporting an exact match.
+	if len(a) == len(b) {
+		for i := range a {
+			if math.IsNaN(float64(a[i])) != math.IsNaN(float64(b[i])) {
+				d, _ := compareVectors(a, b, 0, 0, 0)
+				return &Divergence{Stage: stage, Index: i,
+					A: fmt.Sprintf("%v", a[i]), B: fmt.Sprintf("%v", b[i]),
+					Detail: "one side is NaN",
+					MaxAbs: d.MaxAbs, MaxRel: d.MaxRel, Cosine: d.Cosine}, d
+			}
+		}
+	}
 	return compareVector(stage, a, b, 0, 0, 0)
 }
