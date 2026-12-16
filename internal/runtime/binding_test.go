@@ -29,11 +29,11 @@ func TestLlamaBindingValidation(t *testing.T) {
 		{"own", func(o *CPUOptions) { o.LlamaBinding = "own" }, ""},
 		{"unknown", func(o *CPUOptions) { o.LlamaBinding = "other" }, "unknown llama binding"},
 		{"cpu", func(o *CPUOptions) { o.Backend, o.Library, o.LlamaBinding = "", "", "own" }, "requires the llama backend"},
-		{"projector", func(o *CPUOptions) { o.LlamaBinding, o.MMProj = "own", "/mall/proj.gguf" }, "media input"},
+		{"projector", func(o *CPUOptions) { o.LlamaBinding, o.MMProj = "own", "/mall/proj.gguf" }, ""},
 		{"adapter", func(o *CPUOptions) {
 			o.LlamaBinding = "own"
-			o.Adapters = []backend.LoRA{{Name: "a"}}
-		}, "LoRA adapters"},
+			o.Adapters = []backend.LoRA{{Name: "a", Path: "/mall/a.gguf", SHA256: strings.Repeat("a", 64)}}
+		}, ""},
 		{"offload", func(o *CPUOptions) { o.LlamaBinding, o.Sessions, o.OffloadMiB = "own", 1, 16 }, "KV offload"},
 		{"gpu-layers", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers = "own", -2 }, ""},
 		{"devices", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers, o.GPUDevice = "own", -1, "MTL0" }, ""},
@@ -74,34 +74,21 @@ func TestOwnBindingExplicitCPULayers(t *testing.T) {
 	}
 }
 
-func TestOwnBindingRefusesUnsupportedModelSurfaces(t *testing.T) {
+// The own binding now covers pooled embeddings (including encoder-only
+// checkpoints), adapters, media, device placement and declared built-in
+// templates.
+func TestOwnBindingModelSurfaces(t *testing.T) {
 	opts := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, LlamaBinding: llamacpp.BindingOwn}
-	cases := []struct {
-		name string
-		spec model.Spec
-		want string
-	}{
-		{"embedding", func() model.Spec {
-			s := ownSpec()
-			s.Embedding = true
-			return s
-		}(), "embeddings"},
-		{"embedding-only", func() model.Spec {
-			s := ownSpec()
-			s.EmbeddingOnly = true
-			return s
-		}(), "embedding-only"},
+	embedding := ownSpec()
+	embedding.Embedding, embedding.EmbeddingDim, embedding.Pooling = true, 384, "mean"
+	if _, err := opts.resolve(embedding); err != nil {
+		t.Fatalf("embedding: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := opts.resolve(tc.spec)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want %q", err, tc.want)
-			}
-			if !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("error %v does not wrap ErrUnsupported", err)
-			}
-		})
+	encoder := ownSpec()
+	encoder.Embedding, encoder.EmbeddingOnly = true, true
+	encoder.EmbeddingDim, encoder.Pooling = 384, "cls"
+	if _, err := opts.resolve(encoder); err != nil {
+		t.Fatalf("embedding-only: %v", err)
 	}
 }
 

@@ -43,7 +43,7 @@ type configFile struct {
 			Library    *string `yaml:"library"`
 			PinnedOnly *bool   `yaml:"pinnedOnly"`
 			Context    *int    `yaml:"context"`
-			// LlamaBinding selects the text llama.cpp Go binding for the whole
+			// LlamaBinding selects the llama.cpp Go binding for the whole
 			// service: yzma (default) or own. There is no per-model override.
 			LlamaBinding *string `yaml:"llamaBinding"`
 			// DefaultMaxTokens caps requests that omit max_tokens.

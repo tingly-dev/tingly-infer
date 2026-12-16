@@ -153,7 +153,7 @@ func run() error {
 	only := flag.String("only", "", "comma-separated step names (default: config steps or all)")
 	list := flag.Bool("list", false, "print step names, groups and descriptions")
 	out := flag.String("out", "", "directory for generated images (default: a temp directory)")
-	binding := flag.String("llama-binding", "", "run text chat steps on this llama.cpp binding: yzma or own (default: GoInfer CPU)")
+	binding := flag.String("llama-binding", "", "run llama.cpp-backed steps on this binding: yzma or own (default: GoInfer CPU for text)")
 	flag.Parse()
 	if *binding != "" && *binding != "yzma" && *binding != "own" {
 		return fmt.Errorf("unknown -llama-binding %q (want yzma or own)", *binding)
@@ -327,7 +327,8 @@ type env struct {
 	client  *http.Client
 	note    string
 	// binding, when set, moves the text chat steps from GoInfer to llama.cpp
-	// with that Go binding. Default behaviour is unchanged.
+	// and selects the binding for the llama-only steps. Default behaviour is
+	// unchanged.
 	binding string
 
 	mu      sync.Mutex
@@ -976,7 +977,7 @@ func (e *env) stepLoRA() error {
 		return err
 	}
 	adapter := backend.LoRA{Name: "astro", Path: lora, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
+	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
 	if err != nil {
 		return fmt.Errorf("load qwen+LoRA: %w", err)
 	}
@@ -1056,7 +1057,7 @@ func (e *env) stepEmbeddings() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context})
+	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context})
 	if err != nil {
 		return fmt.Errorf("load embedding model: %w", err)
 	}
@@ -1142,7 +1143,7 @@ func (e *env) mediaModel(weightsRole, projectorRole string) (*runtime.Runtime, e
 		return nil, err
 	}
 	m, err := runtime.Open(weights, runtime.CPUOptions{
-		Backend: "llama", Library: lib, MMProj: projector, Context: e.cfg.MediaContext,
+		Backend: "llama", Library: lib, LlamaBinding: e.binding, MMProj: projector, Context: e.cfg.MediaContext,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load %s with projector: %w", weightsRole, err)

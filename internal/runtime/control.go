@@ -152,8 +152,8 @@ type RuntimeOptionsStatus struct {
 	BatchTokens    int    `json:"batch_tokens"`
 	OffloadMiB     int    `json:"kv_offload_mib,omitempty"`
 	OffloadDiskMiB int    `json:"kv_offload_disk_mib,omitempty"`
-	// LlamaBinding is the effective text llama.cpp binding. It is omitted for
-	// the default yzma binding so existing status payloads do not change.
+	// LlamaBinding is the effective llama.cpp binding. It is omitted for the
+	// default yzma binding so existing status payloads do not change.
 	LlamaBinding string `json:"llama_binding,omitempty"`
 }
 
@@ -215,16 +215,6 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	o, err := o.normalized()
 	if err != nil {
 		return o, err
-	}
-	if o.LlamaBinding == llamacpp.BindingOwn {
-		// The own binding is text-only chat: features that need another native
-		// surface are refused by name instead of silently degrading.
-		switch {
-		case spec.EmbeddingOnly:
-			return o, fmt.Errorf("%w: embedding-only checkpoints are not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
-		case spec.Embedding:
-			return o, fmt.Errorf("%w: embeddings are not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
-		}
 	}
 	if err := o.validateKV(spec); err != nil {
 		return o, err

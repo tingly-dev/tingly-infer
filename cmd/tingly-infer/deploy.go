@@ -207,7 +207,7 @@ func (v *validator) printService(dep *deployment) {
 		displayLib(svc.lib), o.Context, o.Parallel, o.Queue, o.QueueTimeout, o.Batch, o.Sessions,
 		o.GPULayers, displayKVType(o.KVType), isolationName)
 	if o.LlamaBinding == infer.LlamaBindingOwn {
-		v.printf("  llama binding=own (text-only chat with device placement and GPU offload; media, adapters, embeddings and KV offload require yzma)\n")
+		v.printf("  llama binding=own (chat, embeddings, adapters, media, device placement/GPU offload and built-in templates; only KV offload requires yzma)\n")
 	}
 	v.printf("  resources maxLoaded=%d vram=%s\n", svc.maxLoaded, displayBudget(svc.budget, svc.contextCost))
 	v.printf("  reload wait=%s inPlace=%t\n", svc.reload.Wait, svc.reload.InPlace)

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -25,10 +26,11 @@ import (
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
-// ownModel drives the text-only llama.cpp chat path through the self-owned
-// public llama binding. It mirrors the yzma engine's decode loop, dynamic
-// batching, KV session state and native grammar. Media, adapters, embeddings
-// and KV offload stay on yzma and are refused at load with a clear error.
+// ownModel drives the llama.cpp path through the self-owned public llama
+// binding. It mirrors the yzma engine's decode loop, dynamic batching, KV
+// session state, native grammar, device placement, built-in templates, pooled
+// embeddings, LoRA adapters and the mtmd media path. KV offload stays on yzma
+// and is refused by the runtime options.
 type ownModel struct {
 	*generation.Model
 	lib     *llamabind.Library
@@ -38,26 +40,30 @@ type ownModel struct {
 	window  int
 	kvType  model.KVType
 	offload bool
+
+	// mediaMu serializes mtmd tokenization against eval: both touch the
+	// projector's shared preprocessor, and only eval has its own lock.
+	mediaMu     sync.Mutex
+	adapters    map[string]*ownAdapter
+	projector   *llamabind.Projector
+	embedding   bool
+	encoder     bool
+	pooling     string
+	embedDim    int
+	embedTokens int
 }
 
-// ownUnsupported names every surface the self-owned binding does not cover
-// yet. The message names the fallback so an operator can switch back without
-// reading release notes.
-func ownUnsupported(what string) error {
-	return fmt.Errorf("%s is not yet supported with the own llama binding; use -llama-binding=yzma (or runtime.llamaBinding: yzma)", what)
+// ownAdapter keeps one native adapter handle together with its reported state.
+// A failed adapter stays in the map with a nil handle so requests that name it
+// get a clear error while the base model keeps serving.
+type ownAdapter struct {
+	handle *llamabind.Adapter
+	info   backend.AdapterInfo
 }
 
 func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
 	if opts.Library == "" {
 		return nil, errors.New("llama requires a trusted library directory")
-	}
-	switch {
-	case opts.Projector != "":
-		return nil, ownUnsupported("media input (an mmproj projector)")
-	case len(opts.Adapters) > 0:
-		return nil, ownUnsupported("LoRA adapters")
-	case spec.Embedding || spec.EmbeddingOnly:
-		return nil, ownUnsupported("embeddings")
 	}
 	if opts.Context <= 0 {
 		return nil, errors.New("llama context must be positive")
@@ -128,8 +134,15 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if weights != nil {
 		m.account = weights.Account()
 	}
+	// An encoder-only checkpoint has no decoder graph and no chat template, so
+	// the Go tokenizer does not cover its vocabulary; llama.cpp tokenizes for
+	// Embed. A decoder chat model keeps the prepared chat program.
+	if spec.EmbeddingOnly {
+		m.Model = &generation.Model{Spec: spec, Window: m.window}
+	} else {
+		m.Model = generation.Prepare(spec, m.window, encode)
+	}
 	m.model = gguf
-	m.Model = generation.Prepare(spec, m.window, encode)
 	m.Model.VocabSize = vocab
 	m.Model.Decode = m.decodeOwn
 	m.Model.Logprobs = true
@@ -145,10 +158,12 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		builtins, err := lib.ChatBuiltinTemplates()
 		if err != nil {
 			gguf.Free()
+			weights.Release()
 			return nil, err
 		}
 		if !slices.Contains(builtins, name) {
 			gguf.Free()
+			weights.Release()
 			return nil, fmt.Errorf("unknown llama.cpp chat template %q", name)
 		}
 		m.Model.NativeRender = func(input []tpl.Message) (string, error) {
@@ -159,20 +174,48 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 			return lib.ChatApplyTemplate(name, messages, true)
 		}
 	}
+	infos := m.loadOwnAdapters(opts.Adapters, spec.Architecture, spec.KV.Blocks)
+	if opts.Projector != "" {
+		if err := m.loadProjector(opts.Projector); err != nil {
+			m.closeOwnAdapters()
+			gguf.Free()
+			weights.Release()
+			return nil, err
+		}
+	}
+	if spec.Embedding {
+		if err := m.setupEmbedding(spec, opts); err != nil {
+			if m.projector != nil {
+				m.projector.Free()
+			}
+			m.closeOwnAdapters()
+			gguf.Free()
+			weights.Release()
+			return nil, err
+		}
+	}
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
+			if m.projector != nil {
+				m.projector.Free()
+			}
+			m.closeOwnAdapters()
 			gguf.Free()
 			weights.Release()
 			return nil, err
 		}
 	}
 	engine := &backend.Engine{
-		Chat: m.Model, Backend: "llama", Device: label, Quant: "gguf",
+		Chat: m.Model, Backend: "llama", Device: label, Quant: "gguf", Adapters: infos,
 		NewState: func() cache.State { return &ownKV{} },
 		Close: func() error {
 			if m.steps != nil {
 				m.steps.Close()
 			}
+			if m.projector != nil {
+				m.projector.Free()
+			}
+			m.closeOwnAdapters()
 			err := gguf.Free()
 			weights.Release()
 			return err
@@ -186,6 +229,9 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	}
 	if m.steps != nil {
 		engine.BatchStats = m.steps.Stats
+	}
+	if m.embedding {
+		engine.Embedder = m
 	}
 	// The process-wide library is never closed: the yzma binding or another
 	// model may still use it, and llama.cpp has no safe unload while handles
@@ -327,6 +373,48 @@ func ownMeasure(devices []llamabind.Device) []backend.DeviceMemory {
 	return out
 }
 
+// loadProjector initializes the multimodal projector against the loaded model.
+// It mirrors the yzma loader: the projector decides vision/audio support, and
+// media prompts use the checkpoint's native template while text-only prompts
+// keep the adapter rendering.
+func (m *ownModel) loadProjector(path string) error {
+	mtmd, err := m.lib.MTMD()
+	if err != nil {
+		return err
+	}
+	params := mtmd.DefaultProjectorParams()
+	params.UseGPU = m.offload
+	params.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
+	projector, err := mtmd.LoadProjector(m.model, path, params)
+	if err != nil {
+		return fmt.Errorf("mtmd projector: %w", err)
+	}
+	if !projector.SupportsVision() && !projector.SupportsAudio() {
+		projector.Free()
+		return errors.New("projector has no multimodal encoder")
+	}
+	m.projector = projector
+	m.MediaDecode = m.decodeMediaOwn
+	m.Vision = projector.SupportsVision()
+	m.Audio = projector.SupportsAudio()
+	// Media prompts must follow the checkpoint's own template: the adapter
+	// metadata often falls back to a generic ChatML that lacks the image/audio
+	// markers this model was trained with. Text-only prompts keep the adapter
+	// rendering so tools and reasoning survive.
+	template, terr := m.model.ChatTemplate("")
+	if terr == nil && template != "" {
+		m.MediaProgram = &tpl.Program{Renderer: "llama"}
+		m.MediaRender = func(input []tpl.Message) (string, error) {
+			msgs := make([]llamabind.ChatMessage, len(input))
+			for i, msg := range input {
+				msgs[i] = llamabind.ChatMessage{Role: msg.Role, Content: msg.Content}
+			}
+			return m.lib.ChatApplyTemplate(template, msgs, true)
+		}
+	}
+	return nil
+}
+
 // encodeNative mirrors the yzma backend: the native vocabulary encodes every
 // segment, adding BOS only at the start and parsing special tokens only in
 // trusted template segments.
@@ -360,8 +448,9 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if sampling.Adapter.Name != "" {
-		return 0, ownUnsupported("per-request LoRA adapters")
+	lora, err := m.ownAdapter(sampling.Adapter)
+	if err != nil {
+		return 0, err
 	}
 	ids := make([]int32, len(prompt))
 	for i, id := range prompt {
@@ -373,7 +462,9 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 	kv, persistent := stateCache.(*ownKV)
 	var lane *scheduler.Step[int32]
 	cached := 0
-	if m.steps != nil && !persistent {
+	// The shared decode batch applies one adapter to the whole context, so
+	// adapter requests get a private KV context instead of joining a lane.
+	if m.steps != nil && !persistent && lora == nil {
 		lane = m.steps.Acquire()
 		defer m.steps.Release(lane)
 	} else {
@@ -385,11 +476,25 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 			if err := m.initContext(kv, 1, min(m.window, 256)); err != nil {
 				return 0, err
 			}
+		} else if kv.ctxBatch < min(len(ids), 256) {
+			// A session left by a media request has a context sized for its
+			// chunks; rebuild it before submitting a larger text chunk.
+			kv.release()
+			if err := m.initContext(kv, 1, min(m.window, 256)); err != nil {
+				return 0, err
+			}
 		}
 		var err error
 		cached, err = m.rewind(kv, ids)
 		if err != nil {
 			return 0, fmt.Errorf("%w: reset KV: %v", contracts.ErrBackend, err)
+		}
+		if lora != nil {
+			// A cached context only ever sees the adapter named in its cache
+			// key. Scale zero leaves the base weights active.
+			if err := kv.state.SetAdapters([]*llamabind.Adapter{lora}, []float32{sampling.Adapter.Scale}); err != nil {
+				return 0, fmt.Errorf("%w: set LoRA adapter %q: %v", contracts.ErrBackend, sampling.Adapter.Name, err)
+			}
 		}
 	}
 	ids = ids[cached:]
@@ -619,7 +724,7 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 		lease.Release()
 		return fmt.Errorf("%w: insufficient context per sequence", contracts.ErrBackend)
 	}
-	kv.lease, kv.state = lease, state
+	kv.lease, kv.state, kv.ctxBatch = lease, state, batch
 	return nil
 }
 

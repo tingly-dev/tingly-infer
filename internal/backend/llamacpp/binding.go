@@ -12,15 +12,16 @@ import (
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
-// The Go binding that drives llama.cpp for the text chat path.
+// The Go binding that drives llama.cpp.
 const (
 	// BindingYZMA is the third-party yzma binding. It is the default and the
-	// only binding with media, adapters, embeddings and KV offload.
+	// only binding with KV offload.
 	BindingYZMA = "yzma"
 	// BindingOwn is the self-owned purego binding in the public llama package.
-	// It covers text-only chat: prefill/decode, logits, native grammar,
-	// sessions, prefix reuse, dynamic batching and device placement/offload
-	// from the same resolved options as yzma.
+	// It covers chat (prefill/decode, logits, native grammar, sessions, prefix
+	// reuse and dynamic batching), device placement/offload from the same
+	// resolved options as yzma, pooled embeddings, LoRA adapters, mtmd
+	// vision/audio media and declared built-in chat templates.
 	BindingOwn = "own"
 )
 

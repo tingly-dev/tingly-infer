@@ -379,6 +379,7 @@ type symbols struct {
 	llamaGetEmbeddingsSeq               func(contextHandle, int32) *float32
 	llamaGetEmbeddings                  func(contextHandle) *float32
 	llamaEncode                         func(contextHandle, batch) int32
+	llamaPoolingType                    func(contextHandle) PoolingType
 	llamaAdapterLoraInit                func(modelHandle, string) adapterLoraHandle
 	llamaAdapterLoraFree                func(adapterLoraHandle)
 	llamaSetAdaptersLora                func(contextHandle, *adapterLoraHandle, uintptr, *float32) int32
@@ -443,6 +444,7 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaGetEmbeddingsSeq, h, "llama_get_embeddings_seq", &missing)
 	bindSymbol(&s.llamaGetEmbeddings, h, "llama_get_embeddings", &missing)
 	bindSymbol(&s.llamaEncode, h, "llama_encode", &missing)
+	bindSymbol(&s.llamaPoolingType, h, "llama_pooling_type", &missing)
 	bindSymbol(&s.llamaAdapterLoraInit, h, "llama_adapter_lora_init", &missing)
 	bindSymbol(&s.llamaAdapterLoraFree, h, "llama_adapter_lora_free", &missing)
 	bindSymbol(&s.llamaSetAdaptersLora, h, "llama_set_adapters_lora", &missing)
@@ -508,8 +510,10 @@ type mtmdSymbols struct {
 	mtmdInputChunkGetNTokens     func(mtmdInputChunkHandle) uintptr
 	mtmdInputChunkGetNPos        func(mtmdInputChunkHandle) int32
 	mtmdTokenize                 func(mtmdContextHandle, mtmdInputChunksHandle, *mtmdInputText, *mtmdBitmapHandle, uintptr) int32
+	mtmdTokenizeFromParts        func(mtmdContextHandle, mtmdInputChunksHandle, **mtmdInputPart, uintptr, bool) int32
 	mtmdHelperInitOptDefault     func() mtmdHelperInitOpt
 	mtmdHelperBitmapInitFromFile func(mtmdContextHandle, string, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
+	mtmdHelperBitmapInitFromBuf  func(mtmdContextHandle, *byte, uintptr, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
 	mtmdHelperVideoFree          func(mtmdHelperVideoHandle)
 	mtmdHelperGetNPos            func(mtmdInputChunksHandle) int32
 	mtmdHelperGetNTokens         func(mtmdInputChunksHandle) uintptr
@@ -538,8 +542,10 @@ func (s *mtmdSymbols) bind(h uintptr) []string {
 	bindSymbol(&s.mtmdInputChunkGetNTokens, h, "mtmd_input_chunk_get_n_tokens", &missing)
 	bindSymbol(&s.mtmdInputChunkGetNPos, h, "mtmd_input_chunk_get_n_pos", &missing)
 	bindSymbol(&s.mtmdTokenize, h, "mtmd_tokenize", &missing)
+	bindSymbol(&s.mtmdTokenizeFromParts, h, "mtmd_tokenize_from_parts", &missing)
 	bindSymbol(&s.mtmdHelperInitOptDefault, h, "mtmd_helper_init_opt_default", &missing)
 	bindSymbol(&s.mtmdHelperBitmapInitFromFile, h, "mtmd_helper_bitmap_init_from_file", &missing)
+	bindSymbol(&s.mtmdHelperBitmapInitFromBuf, h, "mtmd_helper_bitmap_init_from_buf", &missing)
 	bindSymbol(&s.mtmdHelperVideoFree, h, "mtmd_helper_video_free", &missing)
 	bindSymbol(&s.mtmdHelperGetNPos, h, "mtmd_helper_get_n_pos", &missing)
 	bindSymbol(&s.mtmdHelperGetNTokens, h, "mtmd_helper_get_n_tokens", &missing)
@@ -574,6 +580,7 @@ var symbolNames = []string{
 	"llama_get_embeddings_seq",
 	"llama_get_embeddings",
 	"llama_encode",
+	"llama_pooling_type",
 	"llama_adapter_lora_init",
 	"llama_adapter_lora_free",
 	"llama_set_adapters_lora",
@@ -637,8 +644,10 @@ var mtmdSymbolNames = []string{
 	"mtmd_input_chunk_get_n_tokens",
 	"mtmd_input_chunk_get_n_pos",
 	"mtmd_tokenize",
+	"mtmd_tokenize_from_parts",
 	"mtmd_helper_init_opt_default",
 	"mtmd_helper_bitmap_init_from_file",
+	"mtmd_helper_bitmap_init_from_buf",
 	"mtmd_helper_video_free",
 	"mtmd_helper_get_n_pos",
 	"mtmd_helper_get_n_tokens",
@@ -663,6 +672,7 @@ var symbolSignatures = map[string]string{
 	"llama_get_embeddings_seq":                 "float* llama_get_embeddings_seq(struct llama_context*, int32_t)",
 	"llama_get_embeddings":                     "float* llama_get_embeddings(struct llama_context*)",
 	"llama_encode":                             "int32_t llama_encode(struct llama_context*, struct llama_batch)",
+	"llama_pooling_type":                       "enum llama_pooling_type llama_pooling_type(const struct llama_context*)",
 	"llama_adapter_lora_init":                  "struct llama_adapter_lora* llama_adapter_lora_init(struct llama_model*, const char*)",
 	"llama_adapter_lora_free":                  "void llama_adapter_lora_free(struct llama_adapter_lora*)",
 	"llama_set_adapters_lora":                  "int32_t llama_set_adapters_lora(struct llama_context*, struct llama_adapter_lora**, size_t, float*)",
@@ -723,8 +733,10 @@ var symbolSignatures = map[string]string{
 	"mtmd_input_chunk_get_n_tokens":            "size_t mtmd_input_chunk_get_n_tokens(const struct mtmd_input_chunk*)",
 	"mtmd_input_chunk_get_n_pos":               "int32_t mtmd_input_chunk_get_n_pos(const struct mtmd_input_chunk*)",
 	"mtmd_tokenize":                            "int32_t mtmd_tokenize(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_text*, const struct mtmd_bitmap**, size_t)",
+	"mtmd_tokenize_from_parts":                 "int32_t mtmd_tokenize_from_parts(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_part**, size_t, bool)",
 	"mtmd_helper_init_opt_default":             "struct mtmd_helper_init_opt mtmd_helper_init_opt_default()",
 	"mtmd_helper_bitmap_init_from_file":        "struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const struct mtmd_context*, const char*, bool, struct mtmd_helper_init_opt)",
+	"mtmd_helper_bitmap_init_from_buf":         "struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const struct mtmd_context*, const char*, size_t, bool, struct mtmd_helper_init_opt)",
 	"mtmd_helper_video_free":                   "void mtmd_helper_video_free(struct mtmd_helper_video*)",
 	"mtmd_helper_get_n_pos":                    "int32_t mtmd_helper_get_n_pos(const struct mtmd_input_chunks*)",
 	"mtmd_helper_get_n_tokens":                 "size_t mtmd_helper_get_n_tokens(const struct mtmd_input_chunks*)",

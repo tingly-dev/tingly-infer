@@ -581,6 +581,15 @@ func (p *parser) typePrefix(toks []token) (ctype, int, error) {
 	case "void":
 		t.kind = voidKind
 		i++
+	case "unsigned":
+		// `unsigned char` is the only plain unsigned spelling in the selected
+		// surface (mtmd byte buffers); it has the same ABI as a C char.
+		if i+1 >= len(toks) || toks[i+1].s != "char" {
+			return t, i, fmt.Errorf("unsupported unsigned type %q", toks[min(i+1, len(toks)-1)].s)
+		}
+		t.kind = builtinKind
+		t.name = "char"
+		i += 2
 	default:
 		s := toks[i].s
 		if !isIdent(s) {

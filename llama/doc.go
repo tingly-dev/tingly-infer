@@ -44,9 +44,10 @@
 // keeps as a separate shared library. Library.MTMD opens
 // libmtmd.so/.dylib from the same directory as the loaded libllama and
 // resolves the whole mtmd surface up front. MTMD.LoadProjector binds one mmproj
-// file to a Model; Projector.Tokenize builds ordered text/media chunks and
-// Projector.EvalChunks evaluates them. A build without libmtmd still serves
-// the text and embedding surface.
+// file to a Model; Projector.TokenizeParts builds ordered text/media chunks
+// (Tokenize is the marker-based alternative), Projector.BitmapFromBytes decodes
+// an image held in memory, and Projector.EvalChunks evaluates the chunks. A
+// build without libmtmd still serves the text and embedding surface.
 //
 // # Example
 //

@@ -18,6 +18,10 @@ type ownKV struct {
 	// batch is reused by the request's prefill and decode chunks.
 	batch    *llamabind.Batch
 	batchCap int
+	// ctxBatch is the native context's n_batch. A media request creates a
+	// context sized for its chunks, so a later text request on the same
+	// session must rebuild it before submitting a larger chunk.
+	ctxBatch int
 }
 
 func (k *ownKV) Match(ids []int) int { return cache.ReusablePrefix(k.tokens, ids) }
@@ -37,6 +41,7 @@ func (k *ownKV) release() {
 	}
 	k.lease.Release()
 	k.tokens = nil
+	k.ctxBatch = 0
 }
 
 // rewind trims the state to the prompt's reusable prefix. The last prompt

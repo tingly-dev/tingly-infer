@@ -255,6 +255,32 @@ func (p *Projector) BitmapFromAudio(samples []float32) (*Bitmap, error) {
 	return &Bitmap{mtmd: p.mtmd, h: h}, nil
 }
 
+// BitmapFromBytes decodes an image (or an audio file) held in memory through
+// mtmd's media helper. It accepts the formats the helper supports, for example
+// PNG, JPEG, GIF, BMP and WebP images; video input is not supported.
+func (p *Projector) BitmapFromBytes(data []byte) (*Bitmap, error) {
+	if err := p.usable(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: no media data", ErrBadParam)
+	}
+	opt := p.mtmd.sym.mtmdHelperInitOptDefault()
+	w := p.mtmd.sym.mtmdHelperBitmapInitFromBuf(p.h, &data[0], uintptr(len(data)), false, opt)
+	runtime.KeepAlive(data)
+	if w.videoCtx != 0 {
+		p.mtmd.sym.mtmdHelperVideoFree(w.videoCtx)
+		if w.bitmap != 0 {
+			p.mtmd.sym.mtmdBitmapFree(w.bitmap)
+		}
+		return nil, fmt.Errorf("%w: video input is not supported", ErrBadParam)
+	}
+	if w.bitmap == 0 {
+		return nil, fmt.Errorf("%w: projector could not decode the media", ErrBadParam)
+	}
+	return &Bitmap{mtmd: p.mtmd, h: w.bitmap}, nil
+}
+
 // Chunks is the ordered list of text/media chunks produced by Tokenize. It
 // owns its chunks; Free it after evaluation.
 type Chunks struct {
@@ -334,6 +360,100 @@ func (p *Projector) Tokenize(chunks *Chunks, text string, bitmaps []*Bitmap) err
 	runtime.KeepAlive(buf)
 	runtime.KeepAlive(handles)
 	return nil
+}
+
+// InputPart is one element of an ordered text/media prompt for TokenizeParts.
+// Exactly one of Text or Bitmap must be set. Special marks trusted template
+// text, whose control tokens are parsed instead of tokenized as ordinary text.
+type InputPart struct {
+	Text    string
+	Special bool
+	Bitmap  *Bitmap
+}
+
+// TokenizeParts splits ordered text and media parts into chunks without media
+// markers, so text between two images stays distinct and each text part keeps
+// its own special-token policy. It mirrors mtmd_tokenize_from_parts; per-part
+// add_special is ignored and addSpecial applies to every text part. A part
+// with both or neither field set is rejected.
+func (p *Projector) TokenizeParts(chunks *Chunks, parts []InputPart, addSpecial bool) error {
+	if err := p.usable(); err != nil {
+		return err
+	}
+	if err := chunks.usable(); err != nil {
+		return err
+	}
+	if chunks.mtmd != p.mtmd {
+		return fmt.Errorf("%w: chunks belong to another projector", ErrBadParam)
+	}
+	b, err := buildPartBuffers(parts, addSpecial, p.mtmd)
+	if err != nil {
+		return err
+	}
+	code := p.mtmd.sym.mtmdTokenizeFromParts(p.h, chunks.h, &b.refs[0], uintptr(len(b.refs)), addSpecial)
+	runtime.KeepAlive(b)
+	if code != 0 {
+		return fmt.Errorf("%w: mtmd_tokenize_from_parts returned %d", ErrBadParam, code)
+	}
+	return nil
+}
+
+// partBuffers owns the Go-side text buffers and the native part descriptors
+// for one mtmd_tokenize_from_parts call. The text pointers address elements of
+// texts and the byte slices in bufs, so the value must stay alive until the
+// native call returns.
+type partBuffers struct {
+	raw   []mtmdInputPart
+	texts []mtmdInputText
+	bufs  [][]byte
+	refs  []*mtmdInputPart
+}
+
+// buildPartBuffers assembles the ordered text/media descriptors. It is split
+// out of TokenizeParts so the ordering and pointer lifetimes can be tested
+// without a native library.
+func buildPartBuffers(parts []InputPart, addSpecial bool, mtmd *MTMD) (*partBuffers, error) {
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("%w: empty prompt", ErrBadParam)
+	}
+	b := &partBuffers{
+		raw:   make([]mtmdInputPart, len(parts)),
+		texts: make([]mtmdInputText, 0, len(parts)),
+		bufs:  make([][]byte, 0, len(parts)),
+		refs:  make([]*mtmdInputPart, len(parts)),
+	}
+	for i, part := range parts {
+		switch {
+		case part.Bitmap != nil && part.Text != "":
+			return nil, fmt.Errorf("%w: part %d has both text and media", ErrBadParam, i)
+		case part.Bitmap != nil:
+			bitmap := part.Bitmap
+			if bitmap.freed || bitmap.h == 0 {
+				return nil, fmt.Errorf("%w: bitmap %d is closed", ErrBadParam, i)
+			}
+			if bitmap.mtmd != mtmd {
+				return nil, fmt.Errorf("%w: bitmap %d belongs to another library", ErrBadParam, i)
+			}
+			b.raw[i].bitmap = bitmap.h
+		case part.Text != "":
+			buf := append([]byte(part.Text), 0)
+			b.bufs = append(b.bufs, buf)
+			b.texts = append(b.texts, mtmdInputText{text: &buf[0], textLen: uintptr(len(part.Text)), addSpecial: addSpecial, parseSpecial: part.Special})
+		default:
+			return nil, fmt.Errorf("%w: part %d has neither text nor media", ErrBadParam, i)
+		}
+	}
+	// Publish text pointers against the final texts backing array and pair each
+	// raw entry with its own address for the C array of pointers.
+	t := 0
+	for i, part := range parts {
+		b.refs[i] = &b.raw[i]
+		if part.Text != "" && part.Bitmap == nil {
+			b.raw[i].text = &b.texts[t]
+			t++
+		}
+	}
+	return b, nil
 }
 
 // Size returns the number of chunks.

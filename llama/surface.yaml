@@ -78,6 +78,9 @@ symbols:
     - name: llama_encode
       signature: int32_t llama_encode(struct llama_context*, struct llama_batch)
       hash: ab47e66cef2f3f080e8ba805c0c8dd4b69b5a09241226949cb0597f45b560108
+    - name: llama_pooling_type
+      signature: enum llama_pooling_type llama_pooling_type(const struct llama_context*)
+      hash: 121a46df06f810c4bc66dfbf9fe2d122c8a0957b5fd72dab4c749067d2b8280d
     - name: llama_adapter_lora_init
       signature: struct llama_adapter_lora* llama_adapter_lora_init(struct llama_model*, const char*)
       hash: 45e12910598cf85b989dbea58f7133e0b10a8aba7f0bba774afe4699b3e97df6
@@ -277,6 +280,10 @@ symbols:
       signature: int32_t mtmd_tokenize(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_text*, const struct mtmd_bitmap**, size_t)
       hash: 5931a8f63818be697d5136fbb9fc7fac6fb1550870552ea2bcfa8b3616a4e3f0
       library: mtmd
+    - name: mtmd_tokenize_from_parts
+      signature: int32_t mtmd_tokenize_from_parts(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_part**, size_t, bool)
+      hash: b83b94d60b5675fd129e2bcc45470b02ebe8e3b11d43807fa548690586518238
+      library: mtmd
     - name: mtmd_helper_init_opt_default
       signature: struct mtmd_helper_init_opt mtmd_helper_init_opt_default()
       hash: 8beee54db1e61cc910e391de672b0fef12457c38cb2d86ed1708c4aba894775f
@@ -285,6 +292,12 @@ symbols:
       signature: struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const struct mtmd_context*, const char*, bool, struct mtmd_helper_init_opt)
       hash: 53ed2d3e8a4568f5111962fe72b1a2d77e62051b2121c5b6bd832989d05cc789
       library: mtmd
+    - name: mtmd_helper_bitmap_init_from_buf
+      signature: struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const struct mtmd_context*, const char*, size_t, bool, struct mtmd_helper_init_opt)
+      hash: 63038272a1d85422fd75f99ad245e29cbae1a3d70b27e3c86c9dab073c4e66db
+      library: mtmd
+      go_params:
+        1: '*byte'
     - name: mtmd_helper_video_free
       signature: void mtmd_helper_video_free(struct mtmd_helper_video*)
       hash: 859ff7118fc806990282349ebacfb9b4049c17ad5b9e4ef03c88ff9e25e8c889
