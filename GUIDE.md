@@ -697,6 +697,24 @@ CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "
 
 llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。普通 CPU 构建可通过 -gpu-layers 开启 GPU 卸载。
 
+### 自持绑定（`-llama-binding=own`）
+
+文本聊天路径可以在 yzma（默认）和自持的公共 [llama 包](llama/doc.go)之间切换。自持绑定用 purego 加载同一个 libllama，因此 `CGO_ENABLED=0` 不变；它覆盖模型加载、分词、分块预填充与逐步解码、logits、采样交接、取消、会话/前缀 KV 序列操作、动态批处理、流式与原生 grammar（工具调用）。两条绑定可同时存在于一个进程（A/B），共享一次 llama.cpp 后端初始化，并由 ggml 构建检查记录。
+
+```sh
+# 命令行（单模型或 YAML 服务的全局覆盖）
+go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" -llama-binding own
+
+# InferenceService
+# spec:
+#   runtime:
+#     llamaBinding: own
+```
+
+媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）、KV offload、GPU 卸载（`-gpu-layers` 非零，含自动 Metal 规划与显式设备/切分/VRAM 预算）和 llama.cpp 内建模板（`-llama-template`）仍只在 yzma 上可用。选择 `own` 时当前只在 CPU 上运行；这些路径在加载或请求阶段返回 `... is not yet supported with the own llama binding; use -llama-binding=yzma`，不会静默降级。绑定选择随隔离 worker 的配置传给子进程；热重载修改 `llamaBinding` 会替换该模型实例，而不是原地切换。
+
+回滚：删除 `-llama-binding`（或设 YAML `llamaBinding: yzma`）并重启；默认行为与之前完全一致。切换前后先跑 `task parity:llamart` 与 `task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own`。设计取舍与实测见[调用点迁移](.design/execution.md#文本聊天路径迁移2026-12-16)。
+
 TinyStories 仅支持单条 user 消息、贪心解码、非流式请求。
 TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持两个并发请求。
 
@@ -856,7 +874,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、llamaBinding、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。llamaBinding 为 yzma（默认）或 own，见[自持绑定](#自持绑定-llama-bindingown)，切换到 own 时媒体、适配器、嵌入、KV offload 与 GPU 卸载会被拒绝。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |

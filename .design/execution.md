@@ -196,3 +196,19 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 只剩 `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，用于声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的 Qwen、SmolVLM 与 bge 都走 Go 模板或纯 prompt，不触发这一项。绑定完成后应让对应检查点参与同一门禁，再迁移调用点；其余调用点迁移必须限定在自身已证明的表面内。
 
 **接入方式**　迁移在 `internal` 适配器内进行，保持 yzma 可用；一次性替换同时改变符号加载、结构布局和数值路径，无法用对拍定位分歧。每次切换后重跑 `task parity:llamart` 与 `CGO_ENABLED=0 go test ./...`。
+
+## 文本聊天路径迁移（2026-12-16）
+
+**决策**　生产 llama.cpp 文本聊天路径增加绑定选择，默认不变：`CPUOptions.LlamaBinding`（CLI `-llama-binding`，YAML `spec.runtime.llamaBinding`，`backend.Config.LlamaBinding`）取 `yzma`（默认）或 `own`。`own` 使用公共 [llama 包](../llama/doc.go) 的内部适配器 [own.go](../internal/backend/llamacpp/own.go)，不改变生成层、模板、工具解析或协议。
+
+**覆盖范围**　模型加载、分词、分块预填充与逐步解码、logits、goinfers 采样交接、取消、原生 grammar（含惰性触发）、会话与自动前缀的 KV 序列操作、动态批处理、流式。适配器逐步对齐 yzma 的 `decodeLlama`：同样的 256 token 分块、持久化上下文最后一位单独重放以取得 logits、同样的共享 batch 行映射。
+
+**共存与单次加载**　两个绑定可在同一进程 A/B。`initNative` 用一个互斥量固定库目录，并以 `ready` 标记 llama.cpp 后端只初始化一次：先加载的绑定执行 `llama_backend_init` 与 `ggml_backend_load_all_from_path`，后加载的绑定通过 `llama.Options.SkipBackendInit` 只解析符号；`ggml.Guard` 仍记录该目录，阻止另一个不同 ggml 构建进入进程。dlopen 对同一文件返回同一映射，符号表各自独立。隔离 worker 通过现有 JSON 配置携带 `LlamaBinding`，子进程按同一路径加载。
+
+**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载、GPU 卸载（`gpu-layers` 非零，含自动 Metal 规划与显式设备/切分/VRAM 预算）、llama.cpp 内建模板渲染。选择 `own` 时加载或请求阶段返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
+
+**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity:llamart` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
+
+**回滚**　默认路径未变；删除开关或设为 `yzma`（YAML）并重启即可。热重载改变 `llamaBinding` 会替换模型实例（`reflect.DeepEqual` 比较配置），不会原地切换。
+
+**限制**　own 当前只走 CPU：公共绑定没有暴露设备列表与张量切分，无法复现 yzma 的选卡语义，因此 `gpu-layers` 非零直接拒绝，而不是让 llama.cpp 自行铺满所有可见 GPU。真实设备的 GPU 验收留待绑定补齐设备表面后单独进行。浮点一致性依赖同一 libllama、同一线程数与相同批形状，与对拍门禁的前提相同。

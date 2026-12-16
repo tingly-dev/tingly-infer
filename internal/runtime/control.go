@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
@@ -151,6 +152,9 @@ type RuntimeOptionsStatus struct {
 	BatchTokens    int    `json:"batch_tokens"`
 	OffloadMiB     int    `json:"kv_offload_mib,omitempty"`
 	OffloadDiskMiB int    `json:"kv_offload_disk_mib,omitempty"`
+	// LlamaBinding is the effective text llama.cpp binding. It is omitted for
+	// the default yzma binding so existing status payloads do not change.
+	LlamaBinding string `json:"llama_binding,omitempty"`
 }
 
 func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
@@ -159,6 +163,9 @@ func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
 		Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(),
 		Batch: o.Batch, BatchTokens: o.BatchTokens,
 		OffloadMiB: o.OffloadMiB, OffloadDiskMiB: o.OffloadDiskMiB,
+	}
+	if o.LlamaBinding == llamacpp.BindingOwn {
+		s.LlamaBinding = llamacpp.BindingOwn
 	}
 	if o.SessionTTL > 0 {
 		s.SessionTTL = o.SessionTTL.String()
@@ -208,6 +215,18 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	o, err := o.normalized()
 	if err != nil {
 		return o, err
+	}
+	if o.LlamaBinding == llamacpp.BindingOwn {
+		// The own binding is text-only chat: features that need another native
+		// surface are refused by name instead of silently degrading.
+		switch {
+		case spec.EmbeddingOnly:
+			return o, fmt.Errorf("%w: embedding-only checkpoints are not yet supported with the own llama binding", ErrUnsupported)
+		case spec.Embedding:
+			return o, fmt.Errorf("%w: embeddings are not yet supported with the own llama binding", ErrUnsupported)
+		case spec.Program != nil && spec.Program.Renderer == "llama":
+			return o, fmt.Errorf("%w: llama.cpp built-in chat template rendering is not yet supported with the own llama binding", ErrUnsupported)
+		}
 	}
 	if err := o.validateKV(spec); err != nil {
 		return o, err

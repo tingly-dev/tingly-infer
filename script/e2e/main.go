@@ -153,7 +153,11 @@ func run() error {
 	only := flag.String("only", "", "comma-separated step names (default: config steps or all)")
 	list := flag.Bool("list", false, "print step names, groups and descriptions")
 	out := flag.String("out", "", "directory for generated images (default: a temp directory)")
+	binding := flag.String("llama-binding", "", "run text chat steps on this llama.cpp binding: yzma or own (default: GoInfer CPU)")
 	flag.Parse()
+	if *binding != "" && *binding != "yzma" && *binding != "own" {
+		return fmt.Errorf("unknown -llama-binding %q (want yzma or own)", *binding)
+	}
 
 	rootPath, err := filepath.Abs(*root)
 	if err != nil {
@@ -195,6 +199,7 @@ func run() error {
 		cfg: cfg, root: rootPath, tmp: tmp, outDir: images,
 		baseCtx: context.Background(),
 		client:  &http.Client{},
+		binding: *binding,
 	}
 	defer e.close()
 
@@ -321,6 +326,9 @@ type env struct {
 	ctx     context.Context
 	client  *http.Client
 	note    string
+	// binding, when set, moves the text chat steps from GoInfer to llama.cpp
+	// with that Go binding. Default behaviour is unchanged.
+	binding string
 
 	mu      sync.Mutex
 	bin     string
@@ -437,6 +445,30 @@ func (e *env) llama() (string, error) {
 		return "", skipf("missing llama.cpp library at %s (%s); run task llama:fetch or set YZMA_LIB", p, source)
 	}
 	return filepath.Dir(path), nil
+}
+
+// textInstance is the part of Runtime and CPU the text steps use.
+type textInstance interface {
+	ID() string
+	Capabilities() runtime.Capabilities
+	Chat(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error)
+	Close() error
+	Handler() http.Handler
+}
+
+// openText loads a text checkpoint through GoInfer, or through llama.cpp with
+// the selected binding when -llama-binding was passed.
+func (e *env) openText(path string) (textInstance, error) {
+	opts := runtime.CPUOptions{Context: e.cfg.Context}
+	if e.binding == "" {
+		return runtime.OpenCPUWithOptions(path, opts)
+	}
+	lib, err := e.llama()
+	if err != nil {
+		return nil, err
+	}
+	opts.Backend, opts.Library, opts.LlamaBinding = "llama", lib, e.binding
+	return runtime.Open(path, opts)
 }
 
 func (e *env) sdlib() (string, error) {
@@ -617,7 +649,7 @@ func (e *env) stepChat() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -665,7 +697,7 @@ func (e *env) stepChatStream() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -715,7 +747,7 @@ func (e *env) stepTools() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -761,7 +793,7 @@ func (e *env) stepThinking() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen3: %w", err)
 	}
@@ -811,12 +843,18 @@ func (e *env) stepReplicas() error {
 	if err != nil {
 		return err
 	}
+	opts := runtime.CPUOptions{Context: e.cfg.Context, PrefixSlots: 2, Parallel: 1}
+	if e.binding != "" {
+		lib, err := e.llama()
+		if err != nil {
+			return err
+		}
+		opts.Backend, opts.Library, opts.LlamaBinding = "llama", lib, e.binding
+	}
 	m, err := runtime.NewManager([]runtime.ModelConfig{{
-		ID:   "e2e-replicas",
-		Path: path,
-		Options: runtime.CPUOptions{
-			Context: e.cfg.Context, PrefixSlots: 2, Parallel: 1,
-		},
+		ID:        "e2e-replicas",
+		Path:      path,
+		Options:   opts,
 		Replicas:  []runtime.Replica{{}, {}},
 		KeepAlive: time.Minute,
 	}}, 0)
@@ -874,7 +912,7 @@ func (e *env) stepBatch() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -988,7 +1026,7 @@ func (e *env) stepKV() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, KVType: "q8_0"})
+	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context, KVType: "q8_0"})
 	if err != nil {
 		return fmt.Errorf("load qwen with q8_0 KV: %w", err)
 	}
@@ -1586,13 +1624,17 @@ func (e *env) writeServiceConfig(name string, models []map[string]any, port int,
 	if lib == "" {
 		lib = "none"
 	}
+	runtimeMap := map[string]any{"library": lib, "context": e.cfg.Context}
+	if e.binding != "" {
+		runtimeMap["llamaBinding"] = e.binding
+	}
 	doc := map[string]any{
 		"apiVersion": "infer.tingly.dev/v1alpha1",
 		"kind":       "InferenceService",
 		"metadata":   map[string]any{"name": "e2e-" + name},
 		"spec": map[string]any{
 			"server":    server,
-			"runtime":   map[string]any{"library": lib, "context": e.cfg.Context},
+			"runtime":   runtimeMap,
 			"resources": map[string]any{"maxLoaded": len(models)},
 			"models":    models,
 		},

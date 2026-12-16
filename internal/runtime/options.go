@@ -35,6 +35,12 @@ type CPUOptions struct {
 	GPUSplit     string // optional positive layer weights, e.g. "3,2"
 	GPUSplitMode string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
 	Library      string // trusted llama.cpp directory for Backend="llama"
+	// LlamaBinding selects the Go binding for the text llama.cpp chat path:
+	// "yzma" (default) or "own" (the self-owned public llama package). The
+	// own binding covers text-only chat, sessions, prefix reuse, batching and
+	// native grammar; media, adapters, embeddings, KV offload and explicit
+	// device placement stay on yzma and are rejected with a clear error.
+	LlamaBinding string
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -84,6 +90,25 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		o.Backend = "llama"
 	}
 	o.Backend = o.backendName()
+	if err := llamacpp.ValidateBinding(o.LlamaBinding); err != nil {
+		return o, err
+	}
+	if o.LlamaBinding == llamacpp.BindingOwn {
+		switch {
+		case o.Backend != "llama":
+			return o, fmt.Errorf("%w: llama-binding=own requires the llama backend and a trusted library", ErrUnsupported)
+		case o.MMProj != "":
+			return o, fmt.Errorf("%w: media input is not yet supported with the own llama binding", ErrUnsupported)
+		case len(o.Adapters) > 0:
+			return o, fmt.Errorf("%w: LoRA adapters are not yet supported with the own llama binding", ErrUnsupported)
+		case o.OffloadMiB > 0 || o.OffloadDiskMiB > 0 || o.OffloadDir != "":
+			return o, fmt.Errorf("%w: KV offload is not yet supported with the own llama binding", ErrUnsupported)
+		case o.GPULayers != 0:
+			return o, fmt.Errorf("%w: GPU offload is not yet supported with the own llama binding; set gpu-layers=0 (CPU)", ErrUnsupported)
+		case o.GPUDevice != "" || o.GPUSplit != "" || o.GPUSplitMode != "" || o.VRAM != nil:
+			return o, fmt.Errorf("%w: explicit GPU placement and VRAM budgets are not yet supported with the own llama binding", ErrUnsupported)
+		}
+	}
 	if err := o.validateOffload(); err != nil {
 		return o, err
 	}
@@ -232,7 +257,8 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		LlamaBinding: o.LlamaBinding,
+		GPUDevice:    o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType,
 	}

@@ -26,6 +26,17 @@ import (
 // AutoMetal selects the Metal device and plans layer offload and KV memory.
 const AutoMetal = metal.Auto
 
+// LlamaBinding selects the text llama.cpp Go binding for CPUOptions.
+const (
+	// LlamaBindingYZMA is the third-party yzma binding and the default.
+	LlamaBindingYZMA = llamacpp.BindingYZMA
+	// LlamaBindingOwn is the self-owned public llama package. It covers
+	// text-only chat, sessions, prefix reuse, batching and native grammar;
+	// media, adapters, embeddings, KV offload and explicit device placement
+	// still require yzma.
+	LlamaBindingOwn = llamacpp.BindingOwn
+)
+
 // KVType selects the llama.cpp KV cache element type. Quantized caches trade
 // numerical precision for memory and need flash attention on the backend.
 type KVType = model.KVType

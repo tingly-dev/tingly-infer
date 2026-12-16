@@ -15,7 +15,6 @@ import (
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
-	"github.com/tingly-dev/tingly-infer/ggml"
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -28,14 +27,6 @@ import (
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
-
-// yzma stores process-wide function pointers. Pin one trusted library for
-// the process lifetime. Each model and each inference context is freed separately.
-var libraries struct {
-	sync.Mutex
-	path string
-	err  error
-}
 
 // mtmd symbols are loaded once per process from the same trusted directory
 // as llama.cpp. A second path would mix symbol tables.
@@ -73,34 +64,8 @@ func initMtmd(dir string) error {
 }
 
 func initLlama(dir string) error {
-	if dir == "" {
-		return errors.New("llama requires a trusted library directory")
-	}
-	path, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	if st, err := os.Stat(path); err != nil || !st.IsDir() {
-		return errors.New("invalid llama library directory")
-	}
-	libraries.Lock()
-	defer libraries.Unlock()
-	if libraries.path != "" {
-		if libraries.path != path {
-			return errors.New("cannot switch llama libraries in a running process")
-		}
-		return libraries.err
-	}
-	libraries.path = path
-	// Refuse a second, different ggml build in this process: the linker
-	// shares it by SONAME with any engine already loaded.
-	libraries.err = ggml.Guard("llama", path, func() error {
-		if err := llama.Load(path); err != nil {
-			return err
-		}
-		return llama.Init()
-	})
-	return libraries.err
+	_, err := initNative(dir, false)
+	return err
 }
 
 type llamaModel struct {
@@ -139,6 +104,12 @@ const (
 )
 
 func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
+	if err := ValidateBinding(opts.LlamaBinding); err != nil {
+		return nil, err
+	}
+	if opts.LlamaBinding == BindingOwn {
+		return loadOwn(path, spec, opts)
+	}
 	m := &llamaModel{}
 	var encode func([]tokenizer.Segment, bool) ([]int, error)
 	if spec.NativeTokenizer {

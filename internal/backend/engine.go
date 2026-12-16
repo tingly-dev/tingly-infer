@@ -30,6 +30,10 @@ type AdapterInfo struct {
 type Config struct {
 	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
 	Backend, Quant, Library, GPUDevice, GPUSplit string
+	// LlamaBinding selects the Go binding for the text llama.cpp path:
+	// "" or "yzma" keeps the third-party binding, "own" uses the self-owned
+	// public llama package. The zero value preserves existing behaviour.
+	LlamaBinding string
 	// Projector is the trusted mmproj GGUF that enables llama.cpp vision.
 	Projector                                 string
 	GPUSplitMode                              string // "", "layer" or "row" for multiple devices

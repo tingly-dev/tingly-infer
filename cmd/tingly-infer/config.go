@@ -43,6 +43,9 @@ type configFile struct {
 			Library    *string `yaml:"library"`
 			PinnedOnly *bool   `yaml:"pinnedOnly"`
 			Context    *int    `yaml:"context"`
+			// LlamaBinding selects the text llama.cpp Go binding for the whole
+			// service: yzma (default) or own. There is no per-model override.
+			LlamaBinding *string `yaml:"llamaBinding"`
 			// DefaultMaxTokens caps requests that omit max_tokens.
 			DefaultMaxTokens *int `yaml:"defaultMaxTokens"`
 			// ContextOverflow is "error" or "truncate" for a prompt that does
@@ -660,6 +663,7 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "observe", s.Observe)
 	setDefault(values, "request-ring", s.RequestRing)
 	setDefault(values, "lib", r.Library)
+	setDefault(values, "llama-binding", r.LlamaBinding)
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)
 	setDefault(values, "default-max-tokens", r.DefaultMaxTokens)
