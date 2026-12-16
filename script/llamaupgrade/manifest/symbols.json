@@ -1,6 +1,5 @@
 {
   "pin": "b13171",
-  "yzma": "v1.35.0",
   "libraries": {
     "ggml": {
       "required": [

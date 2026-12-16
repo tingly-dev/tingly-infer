@@ -164,9 +164,9 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 	return m, nil
 }
 
-// sharedLibrary used to load the build here. The self-owned binding now goes
-// through llamacpp.SharedOwnLibrary so the parity run shares one llama.cpp
-// backend initialization with the yzma engine; re-running
+// sharedLibrary used to load the build here. The engine goes through
+// llamacpp.SharedOwnLibrary so every model in one process shares a single
+// llama.cpp backend initialization; re-running
 // ggml_backend_load_all_from_path would register duplicate devices.
 
 type llamartAdapter struct {
@@ -253,7 +253,7 @@ func (m *llamartModel) Embed(ctx context.Context, texts []string) ([][]float32, 
 	return out, nil
 }
 
-// embedOne mirrors the yzma embed path: an embeddings context over the
+// embedOne uses an embeddings context over the
 // tokenized text, llama_encode for encoder-only checkpoints, then the pooled
 // per-sequence vector normalized to unit length.
 func (m *llamartModel) embedOne(text string) ([]float32, error) {
@@ -320,7 +320,7 @@ func (m *llamartModel) embedOne(text string) ([]float32, error) {
 	return vec, nil
 }
 
-// encodeNative mirrors the yzma backend: the native vocabulary encodes every
+// encodeNative uses the native vocabulary for every
 // segment, adding BOS only at the start and parsing special tokens only in
 // trusted template segments.
 func (m *llamartModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]int, error) {
@@ -343,7 +343,7 @@ func (m *llamartModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]i
 	return ids, nil
 }
 
-// decodeChat mirrors the production yzma decode loop without the shared-lane
+// decodeChat mirrors the production decode loop without the shared-lane
 // scheduler, KV persistence or adapters. Parity runs one prompt per request
 // with a fresh context, which is exactly that subset.
 func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, _ cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
@@ -399,7 +399,7 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 	sampler := decoder.NewSampler(params)
 	sampler.Observe(prompt...)
 
-	// Prefill in the same chunk shape as the yzma loop and read logits only
+	// Prefill in the same chunk shape as the production loop and read logits only
 	// after the final chunk.
 	pos := 0
 	var logits []float32
@@ -500,7 +500,7 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 }
 
 // Answer runs one media prompt through the mtmd helper and greedy decoding,
-// mirroring the yzma parity adapter: same marker substitution, same bitmap
+// mirroring the production media path: same marker substitution, same bitmap
 // construction, same context parameters and the same single-token decode loop.
 func (m *llamartModel) Answer(ctx context.Context, prompt string, files []string, maxTokens int) (string, error) {
 	if m.projector == nil {
@@ -629,7 +629,7 @@ func isAudio(path string) bool {
 }
 
 // audioBitmap decodes a WAV file and resamples it to the projector's rate, the
-// same conversion the yzma parity adapter applies.
+// same conversion the production media path applies.
 func (m *llamartModel) audioBitmap(path string) (*llama.Bitmap, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -718,7 +718,7 @@ func (m *llamartModel) contextParams() (llama.ContextParams, error) {
 	}
 	p.NThreads = int32(threads)
 	p.NThreadsBatch = p.NThreads
-	// Parity is CPU-only; keep KQV and host-op offload off as the yzma parity
+	// Parity is CPU-only; keep KQV and host-op offload off as the production
 	// adapter does.
 	p.OffloadKQV = false
 	p.OpOffload = false

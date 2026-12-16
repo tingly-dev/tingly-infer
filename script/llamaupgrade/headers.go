@@ -201,7 +201,7 @@ func missingHeaders(h map[string][]byte) []string {
 	return missing
 }
 
-// layoutFields lists the struct fields yzma fills by value. A moved field
+// layoutFields lists the struct fields passed by value. A moved field
 // silently corrupts native calls, so these are checked with a compiled probe.
 var layoutFields = map[string][]string{
 	"llama_model_params": {

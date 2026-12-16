@@ -53,7 +53,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.routing.Pinned, "route-pin-weight", infer.DefaultRouteWeights().Pinned, "extra weight when that prefix has a live cache_control pin")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
 	fs.StringVar(&s.digestCacheFile, "digest-cache-file", "", "opt-in cross-process digest cache file inside an operator-writable directory (default disabled)")
-	fs.Var(bindingValue{&opts.LlamaBinding}, "llama-binding", "llama.cpp binding: yzma (default) or own (self-owned llama package)")
+	fs.Var(removedBindingValue{}, "llama-binding", "removed: the self-owned llama binding is the only implementation")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.DurationVar(&s.drain, "drain-timeout", 30*time.Second, "how long SIGTERM/SIGINT waits for in-flight requests and workers before a forced exit")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
@@ -83,25 +83,14 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 // InferenceService files validate the element type as they set it.
 type kvTypeValue struct{ v *infer.KVType }
 
-// bindingValue validates the llama binding while flags and YAML are applied,
-// so a typo fails before any model is loaded.
-type bindingValue struct{ v *string }
+// removedBindingValue rejects -llama-binding. It stays registered so an old
+// command line fails with a message that names the removed setting instead of
+// flag's generic "not defined".
+type removedBindingValue struct{}
 
-func (b bindingValue) String() string {
-	if b.v == nil {
-		return ""
-	}
-	return *b.v
-}
+func (removedBindingValue) String() string { return "" }
 
-func (b bindingValue) Set(s string) error {
-	switch s {
-	case "", "yzma", "own":
-		*b.v = s
-		return nil
-	}
-	return fmt.Errorf("unknown llama binding %q (want yzma or own)", s)
-}
+func (removedBindingValue) Set(string) error { return infer.ErrBindingRemoved }
 
 func (k kvTypeValue) String() string {
 	if k.v == nil {
@@ -220,7 +209,6 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
 	opts.GPULayers, opts.KVType = o.GPULayers, o.KVType
-	opts.LlamaBinding = o.LlamaBinding
 	if opts.Isolation, err = isolation(next.isolation, next.hangTimeout); err != nil {
 		return nil, 0, next.reload, err
 	}

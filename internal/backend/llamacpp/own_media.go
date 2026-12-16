@@ -160,9 +160,9 @@ func (m *ownModel) evalMediaChunks(kv *ownKV, chunks *llamabind.Chunks, batch in
 	return m.projector.EvalChunks(kv.state, chunks, 0, 0, int32(batch), true)
 }
 
-// buildMedia turns ordered prompt parts into mtmd chunks. It mirrors the yzma
-// prepareParts: image bytes are decoded by the helper, audio is resampled to
-// the projector's rate, and every text part keeps its special-token policy.
+// buildMedia turns ordered prompt parts into mtmd chunks: image bytes are
+// decoded by the helper, audio is resampled to the projector's rate, and every
+// text part keeps its special-token policy.
 // The returned bitmaps are freed by the caller after tokenization.
 func (m *ownModel) buildMedia(parts []generation.Part) (*llamabind.Chunks, error) {
 	chunks, err := m.projector.NewChunks()

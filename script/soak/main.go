@@ -45,7 +45,6 @@ type options struct {
 	secondModel string
 	embedModel  string
 	lib         string
-	binding     string
 	bin         string
 	repo        string
 	out         string
@@ -87,7 +86,6 @@ func parseFlags() options {
 	flag.StringVar(&o.secondModel, "second-model", "", "optional second chat GGUF added by the midway reload")
 	flag.StringVar(&o.embedModel, "embed-model", "", "optional embedding GGUF; needs -lib so the worker uses llama.cpp")
 	flag.StringVar(&o.lib, "lib", "", "llama.cpp directory passed to the worker; makes every model use llama.cpp")
-	flag.StringVar(&o.binding, "llama-binding", "", "llama.cpp binding: yzma or own (default: worker default)")
 	flag.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	flag.StringVar(&o.repo, "repo", ".", "repository root")
 	flag.StringVar(&o.out, "out", "", "output directory (default .local/soak/<timestamp>)")
@@ -165,12 +163,6 @@ func (o *options) validate() error {
 	if o.embedModel != "" && o.lib == "" {
 		return errors.New("-embed-model needs -lib: embedding models require llama.cpp")
 	}
-	if o.binding != "" && o.binding != "yzma" && o.binding != "own" {
-		return fmt.Errorf("-llama-binding %q is not yzma or own", o.binding)
-	}
-	if o.binding != "" && o.lib == "" {
-		return errors.New("-llama-binding needs -lib so the worker uses llama.cpp")
-	}
 	if o.embedModel != "" && (o.sessions > 0 || o.offloadMiB > 0) {
 		return errors.New("-embed-model needs -sessions 0 and -kv-offload-mib 0: runtime options are host-wide and an embedding-only model rejects chat KV")
 	}
@@ -235,15 +227,6 @@ func (o options) reloadParallel() int {
 // serviceYAML renders the InferenceService file. addSecond, parallel and
 // queue are the fields the midway reload mutates.
 func serviceYAML(o options, port int, addSecond bool, parallel, queue int) string {
-	bindingLine := ""
-	if o.binding != "" {
-		bindingLine = "    llamaBinding: " + o.binding + "\n"
-	}
-	if o.binding == "own" {
-		// The own binding is CPU-only; a metal/cuda-profile worker binary
-		// would otherwise default gpu-layers to automatic offload.
-		bindingLine += "    gpuLayers: 0\n"
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `apiVersion: infer.tingly.dev/v1alpha1
 kind: InferenceService
@@ -260,7 +243,7 @@ spec:
     parallel: %d
     queue: %d
     sessions: %d
-%s%s  resources:
+%s  resources:
     maxLoaded: %d
   reload:
     wait: 25s
@@ -268,7 +251,7 @@ spec:
   models:
     - id: %s
       path: %s
-`, port, o.requestRing, o.context, parallel, queue, o.sessions, ttlLine(o.sessions), bindingLine, o.maxLoaded(), chatID, strconv.Quote(o.model))
+`, port, o.requestRing, o.context, parallel, queue, o.sessions, ttlLine(o.sessions), o.maxLoaded(), chatID, strconv.Quote(o.model))
 	if o.replicas > 1 {
 		fmt.Fprintf(&b, "      replicas:\n        count: %d\n", o.replicas)
 	}

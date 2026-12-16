@@ -9,8 +9,8 @@ import (
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
-// loadOwnAdapters loads every configured adapter once per model instance. It
-// mirrors the yzma loader: the pinned digest and the base-model metadata are
+// loadOwnAdapters loads every configured adapter once per model instance. The
+// pinned digest and the base-model metadata are
 // verified before llama.cpp sees the file, and no failure escapes. A broken
 // adapter is recorded and only requests that name it are rejected.
 func (m *ownModel) loadOwnAdapters(adapters []backend.LoRA, arch string, blocks uint64) []backend.AdapterInfo {

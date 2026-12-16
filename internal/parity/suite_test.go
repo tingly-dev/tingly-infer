@@ -5,9 +5,10 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 // TestBaselineSuiteParses guards the shipped case matrix. It does not resolve
@@ -18,8 +19,8 @@ func TestBaselineSuiteParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if suite.Engines.A != "yzma" || suite.Engines.B == "" {
-		t.Fatalf("baseline must name the yzma smoke engine, got %+v", suite.Engines)
+	if suite.Engines.A != BaselineName || suite.Engines.B == "" || suite.Engines.B == BaselineName {
+		t.Fatalf("baseline suite must compare a live engine against %q, got %+v", BaselineName, suite.Engines)
 	}
 	kinds := map[string]bool{}
 	for _, c := range suite.Cases {
@@ -57,53 +58,39 @@ func TestBaselineSuiteParses(t *testing.T) {
 	}
 }
 
-// TestLlamartGateSuiteMatchesBaseline keeps the migration gate honest: the
-// llamart suite must run exactly the same models and cases as the baseline,
-// with only engines.b switched to the new binding.
-func TestLlamartGateSuiteMatchesBaseline(t *testing.T) {
-	baseline, err := Load(filepath.Join("..", "..", "benchmark", "parity.yaml"))
+// TestParitySuiteAndBaseline keeps the shipped gate honest: the suite selects
+// the recorded baseline, every case with pinned assets is required, and the
+// committed baseline file covers exactly those cases.
+func TestParitySuiteAndBaseline(t *testing.T) {
+	suite, err := Load(filepath.Join("..", "..", "benchmark", "parity.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate, err := Load(filepath.Join("..", "..", "benchmark", "parity-llamart.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	if suite.Engines.A != BaselineName || suite.Engines.B != "llamart" {
+		t.Fatalf("engines = %+v, want baseline vs llamart", suite.Engines)
 	}
-	if gate.Engines.A != baseline.Engines.A {
-		t.Fatalf("engines.a differs: baseline=%q gate=%q", baseline.Engines.A, gate.Engines.A)
+	if suite.Tolerance.LogitAbs > 1e-6 || suite.Tolerance.EmbeddingAbs > 1e-6 {
+		t.Fatalf("gate tolerance is looser than 1e-6: %+v", suite.Tolerance)
 	}
-	if gate.Engines.B != "llamart" {
-		t.Fatalf("gate engines.b must be llamart, got %q", gate.Engines.B)
-	}
-	if !reflect.DeepEqual(gate.Models, baseline.Models) {
-		t.Fatal("gate suite models drifted from benchmark/parity.yaml")
-	}
-	if !reflect.DeepEqual(gate.Cases, baseline.Cases) {
-		t.Fatal("gate suite cases drifted from benchmark/parity.yaml")
-	}
-	// The gate must be strictly tighter than the baseline. Equality would mean
-	// a tolerance line was dropped and Parse filled it with the baseline value.
-	if gate.Tolerance.LogitAbs >= baseline.Tolerance.LogitAbs ||
-		gate.Tolerance.LogitRel >= baseline.Tolerance.LogitRel ||
-		gate.Tolerance.Cosine <= baseline.Tolerance.Cosine ||
-		gate.Tolerance.EmbeddingAbs >= baseline.Tolerance.EmbeddingAbs ||
-		gate.Tolerance.EmbeddingRel >= baseline.Tolerance.EmbeddingRel ||
-		gate.Tolerance.EmbeddingCosine <= baseline.Tolerance.EmbeddingCosine {
-		t.Fatalf("gate tolerance must be strictly tighter than baseline: gate=%+v baseline=%+v", gate.Tolerance, baseline.Tolerance)
-	}
-	if len(baseline.Required) != 0 {
-		t.Fatal("baseline suite must not mark required cases")
-	}
-	// Every case has reproducible assets (the audio checkpoint and projector
-	// resolve from the Hugging Face cache, the WAV is committed), so the gate
-	// requires all of them and a silent skip is a failure.
-	required := make(map[string]bool, len(gate.Required))
-	for _, name := range gate.Required {
+	required := make(map[string]bool, len(suite.Required))
+	for _, name := range suite.Required {
 		required[name] = true
 	}
-	for _, c := range gate.Cases {
+	for _, c := range suite.Cases {
 		if !required[c.Name] {
-			t.Errorf("case %s is not required by the gate", c.Name)
+			t.Errorf("case %s is not required", c.Name)
+		}
+	}
+	base, err := readBaseline(filepath.Join("..", "..", "benchmark", "baseline", "parity.json"))
+	if err != nil {
+		t.Fatalf("committed baseline: %v", err)
+	}
+	if base.Pin != llamapack.Version {
+		t.Fatalf("baseline pin %s does not match the pinned %s; re-record it", base.Pin, llamapack.Version)
+	}
+	for name := range required {
+		if _, ok := base.Cases[name]; !ok {
+			t.Errorf("required case %s has no baseline record", name)
 		}
 	}
 }

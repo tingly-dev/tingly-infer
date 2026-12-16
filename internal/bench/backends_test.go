@@ -9,14 +9,13 @@ import (
 )
 
 func TestParseEngines(t *testing.T) {
-	got, err := ParseEngines("yzma, own ,cpu")
+	got, err := ParseEngines("own, cpu")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []EngineSpec{
-		{Name: "yzma", Kind: KindLlama, Binding: "yzma"},
-		{Name: "own", Kind: KindLlama, Binding: "own"},
-		{Name: "cpu", Kind: KindCPU},
+		{Name: EngineLlama, Kind: KindLlama},
+		{Name: EngineCPU, Kind: KindCPU},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -26,14 +25,7 @@ func TestParseEngines(t *testing.T) {
 			t.Fatalf("engine %d: got %+v want %+v", i, got[i], want[i])
 		}
 	}
-	for _, bad := range []string{"", "yzma,yzma", "gpu", "yzma,,own"} {
-		if bad == "yzma,,own" {
-			// Empty fields are ignored, so this list is valid.
-			if _, err := ParseEngines(bad); err != nil {
-				t.Fatalf("%q: %v", bad, err)
-			}
-			continue
-		}
+	for _, bad := range []string{"", "llama,llama", "gpu", "llama,own"} {
 		if _, err := ParseEngines(bad); err == nil {
 			t.Fatalf("%q: expected an error", bad)
 		}
@@ -91,14 +83,14 @@ func TestAdjustTarget(t *testing.T) {
 func TestMeasureRefusesWithoutLibrary(t *testing.T) {
 	res := Measure(Config{
 		Model:       "model.gguf",
-		Engine:      EngineSpec{Name: EngineOwn, Kind: KindLlama, Binding: EngineOwn},
+		Engine:      EngineSpec{Name: EngineLlama, Kind: KindLlama},
 		Prompts:     []PromptCase{{Name: "128", TargetTokens: 128, Text: "hi"}},
 		Repetitions: 1, Tokens: 8, Context: 512, TimeoutMS: int(time.Second / time.Millisecond),
 	})
 	if res.Status != StatusUnavailable || !strings.Contains(res.Reason, "no llama.cpp library") {
 		t.Fatalf("status=%q reason=%q", res.Status, res.Reason)
 	}
-	if res.Engine != EngineOwn || res.Binding != EngineOwn {
+	if res.Engine != EngineLlama {
 		t.Fatalf("identity lost: %+v", res)
 	}
 }

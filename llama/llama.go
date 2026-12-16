@@ -28,8 +28,8 @@ type Options struct {
 	Progress func(Progress)
 	// SkipBackendInit loads and binds the library without calling
 	// llama_backend_init and ggml_backend_load_all_from_path. Set it when
-	// another binding in the same process (for example yzma) already
-	// initialized the same native build: backend initialization and plugin
+	// another consumer in the same process already initialized the same
+	// native build: backend initialization and plugin
 	// loading are process-wide, and repeating them registers duplicate
 	// devices. A fresh process must leave it false.
 	SkipBackendInit bool

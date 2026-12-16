@@ -29,7 +29,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 
 清单路径现在支持 `${VAR:-fallback}` 和 `hf://<org>/<name>/<file>?sha256=…`：
 后者只读本机 Hugging Face 缓存（离线，不下载），并校验固定摘要；缓存命中时
-`task parity:llamart` 不需要导出音频变量，`TINGLY_AUDIO`、
+`task parity` 不需要导出音频变量，`TINGLY_AUDIO`、
 `TINGLY_AUDIO_MMPROJ`、`TINGLY_AUDIO_FILE` 仍可覆盖默认值。WAV 换成仓库内
 94,958 B 的合成语音 `benchmark/media/audio-quick-brown-fox.wav`
 （"the quick brown fox jumps over the lazy dog"，16 kHz 单声道 PCM16），
@@ -40,7 +40,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 重复模板。两个对拍引擎现在都按特殊 token 解析媒体提示（与生产 mtmd 路径
 一致），音频用例改用模型自己的 ChatML 提示，`max_tokens=16`。
 
-`task parity:llamart`：12 项 required 用例全部 pass、0 skip（含 `qwen25-offload`），两个引擎都转写
+`task parity`：12 项 required 用例全部 pass、0 skip（含 `qwen25-offload`），两个引擎都转写
 出 "The quick brown fox jumps over the lazy dog."；`qwen25-logits`、`prefix`、
 `offload`、`kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。
 `CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check` 通过。未验证 GPU。
@@ -124,7 +124,7 @@ Qwen2.5-0.5B-Instruct Q8_0。单前缀槽、窗口 2048、输出上限 16、贪�
 运行时层的指纹、隔离、预算、LRU、写盘协程和指标未改。
 
 对拍门禁新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话
-再重放尾部。`task parity:llamart` 11 pass、1 skip（`lfm2-audio` 缺资产），
+再重放尾部。`task parity` 11 pass、1 skip（`lfm2-audio` 缺资产），
 该用例恢复后的 logits 与 yzma 逐位相同（`max_abs=0`），并在比较中要求
 精确相等。`TestOffloadRestore` 的四个 llama.cpp 子测试（yzma/own ×
 主机/磁盘）全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、
@@ -354,7 +354,7 @@ Qwen2.5 上以 NULL 名称读取默认 Jinja 模板，并确认不存在的命�
 `add_special`，与 llama.cpp 服务器一致；占位符重组改为逐条消息允许首尾
 空白差异，mistral-v3 的 assistant 裁剪与 gemma 的 system 提示移动都能重建，
 纯空白 system 使 gemma 改变结构时仍以明确错误拒绝。
-`task parity:llamart` 仍为 10 pass、0 fail、1 skip（`TINGLY_AUDIO` 未设置）。
+`task parity` 仍为 10 pass、0 fail、1 skip（`TINGLY_AUDIO` 未设置）。
 `CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、
 `task docs:check`通过。未验证 GPU。
 
@@ -1513,7 +1513,7 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 export TINGLY_QWEN=... TINGLY_QWEN3=...
 export TINGLY_EMBED=... TINGLY_LORA=...
 export TINGLY_VLM=... TINGLY_MMPROJ=...
-LIB=lib/b13171/linux-amd64-cpu task parity:llamart
+LIB=lib/b13171/linux-amd64-cpu task parity
 ```
 
 | 用例 | 结果 | 数值 |
@@ -1541,7 +1541,7 @@ embedding、适配器和 mtmd 表面所需的符号记录在 `llama/surface.yaml
 export TINGLY_QWEN=... TINGLY_QWEN3=...
 export TINGLY_EMBED=... TINGLY_LORA=...
 export TINGLY_VLM=... TINGLY_MMPROJ=...
-LIB=lib/b13171/linux-amd64-cpu task parity:llamart
+LIB=lib/b13171/linux-amd64-cpu task parity
 ```
 
 | 用例 | 结果 | 数值 |

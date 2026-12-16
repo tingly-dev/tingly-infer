@@ -2,22 +2,20 @@ package llamacpp
 
 import (
 	"testing"
-
-	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
 // TestEmbedGroup checks the native-call split: BatchTokens bounds tokens per
 // call, llama.cpp's 256-sequence limit and the 8192-position context bound
 // both cap the sequence count.
 func TestEmbedGroup(t *testing.T) {
-	many := func(n, tokens int) [][]llama.Token {
-		out := make([][]llama.Token, n)
+	many := func(n, tokens int) [][]int32 {
+		out := make([][]int32, n)
 		for i := range out {
-			out[i] = make([]llama.Token, tokens)
+			out[i] = make([]int32, tokens)
 		}
 		return out
 	}
-	groups := func(seqs [][]llama.Token, limit int) [][3]int {
+	groups := func(seqs [][]int32, limit int) [][3]int {
 		var out [][3]int
 		for start := 0; start < len(seqs); {
 			end, total, maxLen := embedGroup(seqs, start, limit)
@@ -51,9 +49,9 @@ func TestEmbedGroup(t *testing.T) {
 // TestEmbedGroupContextBound verifies the position bound for long sequences:
 // 256-per-sequence floor times count must stay at or below maxEmbedCtx.
 func TestEmbedGroupContextBound(t *testing.T) {
-	seqs := make([][]llama.Token, 64)
+	seqs := make([][]int32, 64)
 	for i := range seqs {
-		seqs[i] = make([]llama.Token, 300)
+		seqs[i] = make([]int32, 300)
 	}
 	end, _, maxLen := embedGroup(seqs, 0, 1<<20)
 	if end != maxEmbedCtx/300 || maxLen != 300 {

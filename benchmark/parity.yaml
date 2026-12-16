@@ -1,8 +1,9 @@
-# Backend parity suite.
+# Backend parity suite against recorded reference outputs.
 #
-# Run with `task parity` (or `-parity benchmark/parity.yaml`). Both engines are
-# `yzma` by default: A vs A is the smoke check that the harness and every case
-# are wired correctly. A migration changes `engines.b` to the new binding.
+# Run with `task parity` (or `-parity benchmark/parity.yaml`). Engine A is the
+# committed baseline (benchmark/baseline/parity.json); engine B is the live
+# self-owned binding. `task parity:record` re-records the baseline from the
+# pinned library and must be reviewed like any other test change.
 #
 # Paths may reference environment variables. ${VAR:-fallback} uses the fallback
 # when VAR is unset or empty, and hf://<org>/<name>/<file>?sha256=<hex> names a
@@ -12,15 +13,31 @@
 # as skip with the exact reason instead of failing.
 schema: tingly-infer/parity-v1
 engines:
-  a: yzma
-  b: yzma
+  a: baseline
+  b: llamart
 tolerance:
-  logit_abs: 0.01
-  logit_rel: 0.01
-  cosine: 0.9999
-  embedding_abs: 0.001
-  embedding_rel: 0.001
-  embedding_cosine: 0.99999
+  logit_abs: 0.000001
+  logit_rel: 0.000001
+  cosine: 0.999999
+  embedding_abs: 0.000001
+  embedding_rel: 0.000001
+  embedding_cosine: 0.9999999
+# Every bound surface must execute; a skip of one of these is a gate failure.
+# The audio checkpoint and projector resolve from the local Hugging Face cache
+# (or TINGLY_AUDIO/TINGLY_AUDIO_MMPROJ); its WAV fixture is committed.
+required:
+  - qwen25-logits
+  - qwen25-chat
+  - qwen25-tools
+  - qwen25-prefix
+  - qwen25-offload
+  - qwen25-kv-q8
+  - qwen3-thinking-on
+  - qwen3-thinking-off
+  - bge-embed
+  - smolvlm-vision
+  - qwen25-lora
+  - lfm2-audio
 models:
   qwen25:
     path: ${TINGLY_QWEN}

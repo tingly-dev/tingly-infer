@@ -35,21 +35,19 @@ const (
 
 // Engine names accepted on the command line.
 const (
-	EngineYZMA = "yzma"
-	EngineOwn  = "own"
-	EngineCPU  = "cpu"
+	EngineLlama = "llama"
+	EngineCPU   = "cpu"
 )
 
 // EngineSpec names one comparable engine. Kind selects the GoInfer CPU path
-// or the llama.cpp path; Binding is only meaningful for the llama.cpp path.
+// or the self-owned llama.cpp path.
 type EngineSpec struct {
-	Name    string `json:"name"`
-	Kind    string `json:"kind"`
-	Binding string `json:"binding,omitempty"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
-// ParseEngines turns "yzma,own,cpu" into engine specs. Names are stable so a
-// baseline file keeps its meaning.
+// ParseEngines turns "llama,cpu" into engine specs. "own" is accepted as an
+// alias for the one llama.cpp binding so older invocations keep working.
 func ParseEngines(list string) ([]EngineSpec, error) {
 	var engines []EngineSpec
 	seen := map[string]bool{}
@@ -58,17 +56,21 @@ func ParseEngines(list string) ([]EngineSpec, error) {
 		if name == "" {
 			continue
 		}
-		if seen[name] {
-			return nil, fmt.Errorf("duplicate engine %q", name)
+		canonical := name
+		if canonical == "own" {
+			canonical = EngineLlama
 		}
-		seen[name] = true
-		switch name {
-		case EngineYZMA, EngineOwn:
-			engines = append(engines, EngineSpec{Name: name, Kind: KindLlama, Binding: name})
+		if seen[canonical] {
+			return nil, fmt.Errorf("duplicate engine %q", canonical)
+		}
+		seen[canonical] = true
+		switch canonical {
+		case EngineLlama:
+			engines = append(engines, EngineSpec{Name: EngineLlama, Kind: KindLlama})
 		case EngineCPU:
-			engines = append(engines, EngineSpec{Name: name, Kind: KindCPU})
+			engines = append(engines, EngineSpec{Name: EngineCPU, Kind: KindCPU})
 		default:
-			return nil, fmt.Errorf("unknown engine %q: use yzma, own or cpu", name)
+			return nil, fmt.Errorf("unknown engine %q: use llama or cpu", name)
 		}
 	}
 	if len(engines) == 0 {
@@ -139,7 +141,6 @@ type PromptResult struct {
 type EngineResult struct {
 	Engine     string         `json:"engine"`
 	Kind       string         `json:"kind"`
-	Binding    string         `json:"binding,omitempty"`
 	Status     string         `json:"status"`
 	Reason     string         `json:"reason,omitempty"`
 	LoadMS     float64        `json:"load_ms,omitempty"`
@@ -272,7 +273,7 @@ type chatRuntime interface {
 // configured repetitions. Errors that mean the engine cannot run at all are
 // reported as unavailable so the caller can continue with the others.
 func Measure(cfg Config) EngineResult {
-	res := EngineResult{Engine: cfg.Engine.Name, Kind: cfg.Engine.Kind, Binding: cfg.Engine.Binding, Reps: cfg.Repetitions}
+	res := EngineResult{Engine: cfg.Engine.Name, Kind: cfg.Engine.Kind, Reps: cfg.Repetitions}
 	if cfg.Engine.Kind == KindLlama && cfg.Library == "" {
 		res.Status, res.Reason = StatusUnavailable, "no llama.cpp library: pass -lib or set YZMA_LIB"
 		return res
@@ -349,14 +350,9 @@ func Measure(cfg Config) EngineResult {
 func openEngine(cfg Config) (chatRuntime, error) {
 	switch cfg.Engine.Kind {
 	case KindCPU:
-		opts := infer.CPUOptions{Context: cfg.Context}
-		if cfg.Engine.Binding != "" {
-			return nil, errors.New("the CPU engine does not take a llama binding")
-		}
-		return infer.OpenCPUWithOptions(cfg.Model, opts)
+		return infer.OpenCPUWithOptions(cfg.Model, infer.CPUOptions{Context: cfg.Context})
 	case KindLlama:
-		opts := infer.CPUOptions{Backend: "llama", Library: cfg.Library, LlamaBinding: cfg.Engine.Binding, Context: cfg.Context}
-		return infer.Open(cfg.Model, opts)
+		return infer.Open(cfg.Model, infer.CPUOptions{Backend: "llama", Library: cfg.Library, Context: cfg.Context})
 	default:
 		return nil, fmt.Errorf("unknown engine kind %q", cfg.Engine.Kind)
 	}

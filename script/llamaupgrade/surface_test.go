@@ -60,7 +60,7 @@ func TestLoadSurfaceAndApply(t *testing.T) {
 	if !containsString(fields["llama_batch"], "token") {
 		t.Fatalf("fields %+v", fields)
 	}
-	// The yzma-only fields stay present when a surface is merged.
+	// The manifest-only fields stay present when a surface is merged.
 	if !containsString(fields["llama_model_params"], "load_mtp") {
 		t.Fatal("base layout fields were dropped")
 	}

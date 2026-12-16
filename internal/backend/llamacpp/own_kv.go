@@ -14,8 +14,7 @@ import (
 // ownKV is one native context and the tokens it has already decoded. It is
 // the self-owned binding's cache.State: sessions and prefix entries keep it
 // alive between requests, and non-persistent requests dispose it. It also
-// implements cache.Offloader through llama_state_seq_get_data/set_data, the
-// same sequence-state surface the yzma path uses.
+// implements cache.Offloader through llama_state_seq_get_data/set_data.
 type ownKV struct {
 	lease  *memory.Reservation
 	state  *llamabind.Context
@@ -140,7 +139,7 @@ func (k *ownKV) release() {
 
 // rewind trims the state to the prompt's reusable prefix. The last prompt
 // token is never reused so the decode loop can replay it as a one-token step
-// and read fresh logits, exactly like the yzma backend.
+// and read fresh logits.
 func (m *ownModel) rewind(kv *ownKV, prompt []int32) (int, error) {
 	mem, err := kv.state.Memory()
 	if err != nil {

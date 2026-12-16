@@ -39,7 +39,7 @@ flowchart TD
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |
 | [memory](../internal/memory/vram.go) | 每个设备的预算、预留和释放 |
-| [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/gpu.go) |
+| [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/devices.go) |
 | [server](../internal/server/http.go) | 独立服务鉴权、请求校验、HTTP 状态与 SSE |
 | [sdcpp](../sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定（公共包）：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪由 runtime 接入，见[图像生成](image.md) |
 | [ggml](../ggml/doc.go) | 公共包：按 SHA-256 标识引擎目录下的 ggml 核心库，拒绝同一进程加载不同构建；llama.cpp 与 sdcpp 加载前共用 |
@@ -57,7 +57,7 @@ flowchart TD
 2. 在 internal/backend 下实现加载器，按 backend.Config 装配 backend.Engine。使用 generation.Prepare 绑定分词和模板，设置词表大小与 Decode。解码函数接收输入 ID、生成上限、可选 cache.State、采样参数和逐 token 回调，返回实际复用的输入数。回调失败时停止生成并排空底层工作。
 3. 支持 KV 的实现提供 NewState。Match 比较已解码的 ID，Retained 给出确实保留的位置数，Dispose 释放底层资源。缓存池在 Finish 时扣除复用和生成部分。未支持的能力要在加载或准入时拒绝。
 4. 在 [加载分派](../internal/runtime/runtime.go) 注册后端。只有支持相应能力的后端才提供批处理统计、显存账本和设备信息。关闭时先排空请求和释放缓存，再关闭后端资源。TinyStories 保留单提示参考路径。
-5. 增加冷启动与复用结果一致性、取消、关闭和资源释放测试。可参考 [GoInfer](../internal/backend/goinfer/engine.go) 和 [llama.cpp](../internal/backend/llamacpp/engine.go)。
+5. 增加冷启动与复用结果一致性、取消、关闭和资源释放测试。可参考 [GoInfer](../internal/backend/goinfer/engine.go) 和 [llama.cpp](../internal/backend/llamacpp/own.go)。
 
 ## 兼容性与验证
 

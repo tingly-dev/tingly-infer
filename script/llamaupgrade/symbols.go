@@ -7,8 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -20,136 +18,7 @@ type symSet struct {
 
 type symManifest struct {
 	Pin       string            `json:"pin"`
-	Yzma      string            `json:"yzma"`
 	Libraries map[string]symSet `json:"libraries"`
-}
-
-var (
-	prepCall  = regexp.MustCompile(`lib\.Prep\("([A-Za-z_][A-Za-z0-9_]*)"`)
-	sliceOf   = regexp.MustCompile(`(?s)\[\]string\{(.*?)\}`)
-	quoted    = regexp.MustCompile(`"([^"]+)"`)
-	identName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
-
-// generateManifest derives the symbols yzma eagerly prepares from its source.
-// A symbol is required when a failed Prep returns loadError; everything else
-// (optional APIs and staging names) is recorded separately. Mangled C++ names
-// are skipped because they are platform-specific and already optional.
-func generateManifest(yzmaDir, pin, yzmaVersion string) (*symManifest, error) {
-	m := &symManifest{Pin: pin, Yzma: yzmaVersion, Libraries: map[string]symSet{}}
-	groups := []struct {
-		lib  string
-		glob string
-		skip string
-	}{
-		{"llama", filepath.Join(yzmaDir, "pkg", "llama", "*.go"), "ggml.go"},
-		{"ggml", filepath.Join(yzmaDir, "pkg", "llama", "ggml.go"), ""},
-		{"ggml-base", filepath.Join(yzmaDir, "pkg", "llama", "ggml_base.go"), ""},
-		{"mtmd", filepath.Join(yzmaDir, "pkg", "mtmd", "*.go"), ""},
-	}
-	for _, g := range groups {
-		var files []string
-		if g.skip == "" {
-			files, _ = filepath.Glob(g.glob)
-		} else {
-			// pkg/llama: all files except the ggml loaders go to the llama library.
-			all, _ := filepath.Glob(g.glob)
-			for _, f := range all {
-				base := filepath.Base(f)
-				if base == "ggml.go" || base == "ggml_base.go" {
-					continue
-				}
-				files = append(files, f)
-			}
-		}
-		set := symSet{}
-		required := map[string]bool{}
-		optional := map[string]bool{}
-		for _, file := range files {
-			if strings.HasSuffix(file, "_test.go") {
-				continue
-			}
-			data, err := os.ReadFile(file)
-			if err != nil {
-				return nil, err
-			}
-			collectPreps(data, required, optional)
-		}
-		set.Required = sortedKeys(required)
-		set.Optional = sortedKeys(optional)
-		m.Libraries[g.lib] = set
-	}
-	for lib, set := range m.Libraries {
-		// A symbol seen in both lists is required: one loader may tolerate a
-		// missing optional staging API while another needs the C function.
-		var req []string
-		for _, s := range set.Required {
-			req = append(req, s)
-		}
-		opt := []string{}
-		for _, s := range set.Optional {
-			if !slices.Contains(req, s) {
-				opt = append(opt, s)
-			}
-		}
-		if req == nil {
-			req = []string{}
-		}
-		set.Required, set.Optional = req, opt
-		m.Libraries[lib] = set
-	}
-	return m, nil
-}
-
-func collectPreps(data []byte, required, optional map[string]bool) {
-	text := string(data)
-	for _, loc := range prepCall.FindAllStringSubmatchIndex(text, -1) {
-		name := text[loc[2]:loc[3]]
-		// Look at this Prep call only, up to the next one. Prep blocks often
-		// span several lines and contain a blank line before `return
-		// loadError`, so a blank-line boundary would misclassify required
-		// symbols as optional.
-		end := min(len(text), loc[1]+1200)
-		if next := prepCall.FindStringIndex(text[loc[1]:]); next != nil {
-			end = loc[1] + next[0]
-		}
-		block := text[loc[1]:end]
-		if strings.Contains(block, "return loadError") {
-			required[name] = true
-		} else {
-			optional[name] = true
-		}
-	}
-	// prepStaging and `for _, name := range []string{...}` lists are optional.
-	for _, loc := range sliceOf.FindAllStringSubmatchIndex(text, -1) {
-		body := text[loc[2]:loc[3]]
-		after := text[loc[1]:]
-		if i := len(after); i > 400 {
-			after = after[:400]
-		}
-		before := text[max(0, loc[0]-80):loc[0]]
-		if !strings.Contains(after, "lib.Prep(name") && !strings.Contains(before, "prepStaging(") {
-			continue
-		}
-		for _, q := range quoted.FindAllStringSubmatch(body, -1) {
-			name := q[1]
-			if strings.HasPrefix(name, "_Z") || strings.HasPrefix(name, "?") {
-				continue
-			}
-			if identName.MatchString(name) {
-				optional[name] = true
-			}
-		}
-	}
-}
-
-func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 func loadManifest(path string) (*symManifest, error) {
@@ -165,7 +34,7 @@ func loadManifest(path string) (*symManifest, error) {
 }
 
 // symbolDiff is the per-library result of comparing a candidate library with
-// the yzma manifest.
+// the symbol manifest.
 type symbolDiff struct {
 	Library   string   `json:"library"`
 	Present   int      `json:"required_present"`
@@ -230,7 +99,7 @@ func diffSymbols(m *symManifest, dir, target string) []symbolDiff {
 }
 
 // filterOptionalRegressions keeps only optional symbols that the pinned
-// library actually exported. yzma deliberately tolerates optional APIs it does
+// library actually exported. The manifest deliberately tolerates optional APIs it does
 // not build; flagging those on every run would make a clean pinned check noisy.
 func filterOptionalRegressions(diffs []symbolDiff, pinDir, target string) bool {
 	if _, err := os.Stat(pinDir); err != nil {

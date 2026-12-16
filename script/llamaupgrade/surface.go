@@ -15,8 +15,8 @@ import (
 
 // surfaceDoc is the public contract of the self-owned binding (llama/surface.yaml):
 // every symbol we bind, the by-value struct layouts we mirror, and the pinned
-// header digests. The upgrade check treats it as a second consumer alongside
-// yzma, so a candidate is only compatible if both can load it.
+// header digests. It is the contract the upgrade check and the runtime both
+// load, so a candidate is only compatible if the binding can load it.
 type surfaceDoc struct {
 	Version        string `yaml:"version"`
 	LibraryVersion string `yaml:"library_version"`
@@ -56,9 +56,9 @@ func loadSurface(path string) (*surfaceDoc, error) {
 	return &s, nil
 }
 
-// applySurface folds the binding's symbols into the required set. Today they
-// are a subset of yzma's eager Load contract, but the binding must keep
-// working when yzma is dropped, so it gets its own required entries.
+// applySurface folds the binding's symbols into the required set. The
+// committed symbol manifest predates the binding surface, so the binding's
+// entries are merged in and verified independently of the manifest.
 func applySurface(m *symManifest, s *surfaceDoc) {
 	for _, sym := range s.Symbols {
 		lib := surfaceLibrary(m, sym.Name)
