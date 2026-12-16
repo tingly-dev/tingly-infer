@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxplan"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
+	"github.com/tingly-dev/tingly-infer/mlx/plan"
 )
 
 // The parity tests need the mlx-c library (MLX_LIB) and the model weights. The
@@ -24,17 +24,17 @@ import (
 
 var (
 	libOnce sync.Once
-	lib     *mlxrt.Library
+	lib     *mlx.Library
 	libErr  error
 )
 
-func openLib(t *testing.T) *mlxrt.Library {
+func openLib(t *testing.T) *mlx.Library {
 	t.Helper()
 	path := os.Getenv("MLX_LIB")
 	if path == "" {
 		t.Skip("MLX_LIB is not set; skipping MLX graph parity")
 	}
-	libOnce.Do(func() { lib, libErr = mlxrt.Open(path) })
+	libOnce.Do(func() { lib, libErr = mlx.Open(path) })
 	if libErr != nil {
 		t.Fatalf("open MLX library %s: %v", path, libErr)
 	}
@@ -190,48 +190,48 @@ func TestCausalMask(t *testing.T) {
 }
 
 func TestCheckPlan(t *testing.T) {
-	ok := func(f mlxplan.Family) *mlxplan.Plan {
-		return &mlxplan.Plan{
-			Format:       mlxplan.Format,
-			Architecture: mlxplan.Architecture{Family: f},
-			Dims:         mlxplan.Dims{Layers: 1, HeadDim: 64},
-			Norm:         mlxplan.Norm{Type: "rmsnorm"},
-			Attention:    mlxplan.Attention{Scale: 0.125, PartialRotaryFactor: 1, Rope: mlxplan.Rope{Theta: 10000}},
-			MLP:          mlxplan.MLP{Act: "silu", Gated: true},
-			Layers:       []mlxplan.Layer{{Index: 0, Attention: "full", MLP: "dense"}},
+	ok := func(f plan.Family) *plan.Plan {
+		return &plan.Plan{
+			Format:       plan.Format,
+			Architecture: plan.Architecture{Family: f},
+			Dims:         plan.Dims{Layers: 1, HeadDim: 64},
+			Norm:         plan.Norm{Type: "rmsnorm"},
+			Attention:    plan.Attention{Scale: 0.125, PartialRotaryFactor: 1, Rope: plan.Rope{Theta: 10000}},
+			MLP:          plan.MLP{Act: "silu", Gated: true},
+			Layers:       []plan.Layer{{Index: 0, Attention: "full", MLP: "dense"}},
 		}
 	}
-	for _, f := range []mlxplan.Family{mlxplan.Qwen2, mlxplan.Llama, mlxplan.Qwen3} {
+	for _, f := range []plan.Family{plan.Qwen2, plan.Llama, plan.Qwen3} {
 		if err := checkPlan(ok(f)); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
-	for _, f := range []mlxplan.Family{mlxplan.Mistral, mlxplan.Gemma3, mlxplan.Qwen3MoE} {
+	for _, f := range []plan.Family{plan.Mistral, plan.Gemma3, plan.Qwen3MoE} {
 		if err := checkPlan(ok(f)); err == nil {
 			t.Errorf("%s was accepted", f)
 		}
 	}
-	p := ok(mlxplan.Qwen2)
-	p.MLP.MoE = &mlxplan.MoE{Experts: 4}
+	p := ok(plan.Qwen2)
+	p.MLP.MoE = &plan.MoE{Experts: 4}
 	if err := checkPlan(p); err == nil {
 		t.Error("moe mlp was accepted")
 	}
-	p = ok(mlxplan.Llama)
+	p = ok(plan.Llama)
 	p.Layers[0].MLP = "moe"
 	if err := checkPlan(p); err == nil {
 		t.Error("moe layer was accepted")
 	}
-	p = ok(mlxplan.Llama)
+	p = ok(plan.Llama)
 	p.Norm.Type = "rmsnorm_offset"
 	if err := checkPlan(p); err == nil {
 		t.Error("gemma3 norm type was accepted")
 	}
-	p = ok(mlxplan.Llama)
+	p = ok(plan.Llama)
 	p.Attention.SlidingWindow = 512
 	if err := checkPlan(p); err == nil {
 		t.Error("sliding window was accepted")
 	}
-	p = ok(mlxplan.Llama)
+	p = ok(plan.Llama)
 	p.Layers[0].Attention = "sliding"
 	if err := checkPlan(p); err == nil {
 		t.Error("sliding layer was accepted")
@@ -239,19 +239,19 @@ func TestCheckPlan(t *testing.T) {
 }
 
 func TestRopeFor(t *testing.T) {
-	base := &mlxplan.Plan{Dims: mlxplan.Dims{HeadDim: 64}, Attention: mlxplan.Attention{PartialRotaryFactor: 1, Rope: mlxplan.Rope{Theta: 10000}}}
+	base := &plan.Plan{Dims: plan.Dims{HeadDim: 64}, Attention: plan.Attention{PartialRotaryFactor: 1, Rope: plan.Rope{Theta: 10000}}}
 	r, err := ropeFor(base)
 	if err != nil || r.dims != 64 || r.base != 10000 || r.scale != 1 {
 		t.Fatalf("plain rope: %+v, %v", r, err)
 	}
 	linear := *base
-	linear.Attention.Rope.Scaling = &mlxplan.RopeScaling{Type: "linear", Factor: 2}
+	linear.Attention.Rope.Scaling = &plan.RopeScaling{Type: "linear", Factor: 2}
 	r, err = ropeFor(&linear)
 	if err != nil || math.Abs(float64(r.scale)-0.5) > 1e-6 {
 		t.Fatalf("linear rope: %+v, %v", r, err)
 	}
 	yarn := *base
-	yarn.Attention.Rope.Scaling = &mlxplan.RopeScaling{Type: "yarn", Factor: 4}
+	yarn.Attention.Rope.Scaling = &plan.RopeScaling{Type: "yarn", Factor: 4}
 	if _, err := ropeFor(&yarn); err == nil {
 		t.Fatal("yarn scaling was accepted")
 	}
@@ -263,10 +263,10 @@ func TestRopeFor(t *testing.T) {
 }
 
 func TestQuantFor(t *testing.T) {
-	p := &mlxplan.Plan{Quantization: mlxplan.Quantization{
+	p := &plan.Plan{Quantization: plan.Quantization{
 		Enabled: true, Bits: 4, GroupSize: 64, Mode: "affine",
-		Embedding: &mlxplan.QuantSpec{Quantized: false},
-		Overrides: map[string]mlxplan.QuantSpec{"model.layers.0.mlp.down_proj": {Quantized: true, Bits: 8, GroupSize: 32, Mode: "affine"}},
+		Embedding: &plan.QuantSpec{Quantized: false},
+		Overrides: map[string]plan.QuantSpec{"model.layers.0.mlp.down_proj": {Quantized: true, Bits: 8, GroupSize: 32, Mode: "affine"}},
 	}}
 	if s := quantFor(p, "model.layers.1.mlp.up_proj"); !s.Quantized || s.Bits != 4 {
 		t.Errorf("default: %+v", s)

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
-	"github.com/tingly-dev/tingly-infer/internal/limitread"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 

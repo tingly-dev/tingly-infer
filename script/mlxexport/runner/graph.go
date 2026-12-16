@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph"
+	"github.com/tingly-dev/tingly-infer/mlx/graph"
 )
 
 // graphStep runs one exported step graph and owns its KV buffers. It
@@ -14,8 +14,8 @@ import (
 // Step appends at the next position.
 type graphStep struct {
 	m       *mlxc
-	g       *mlxgraph.Graph
-	file    mlxgraph.File
+	g       *graph.Graph
+	file    graph.File
 	fn      handle
 	weights handle
 	stream  handle
@@ -35,11 +35,11 @@ type graphStep struct {
 // highest sequence position that will be reached; vocab is the reference's
 // vocabulary size (0 means check shape only against the file).
 func openGraph(m *mlxc, store, modelDir, device string, need, vocab int) (*graphStep, error) {
-	man, err := mlxgraph.Load(store)
+	man, err := graph.Load(store)
 	if err != nil {
 		return nil, err
 	}
-	g, err := man.Find(modelDir, mlxgraph.Runtime{MLX: m.mlxVersion(), Device: device})
+	g, err := man.Find(modelDir, graph.Runtime{MLX: m.mlxVersion(), Device: device})
 	if err != nil {
 		return nil, err
 	}

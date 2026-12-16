@@ -15,7 +15,7 @@ package main
 // mlx-c commit 3a68346 (the revision whose CMakeLists fetches MLX 0.32.5).
 // script/mlxrt/build.sh performs that build; the flags are recorded here.
 //
-// To refresh the pin: bump mlxrt.MLXVersion/MlxCCommit and mlxpack.Version,
+// To refresh the pin: bump mlx.MLXVersion/MlxCCommit and mlxpack.Version,
 // then read the new wheel digests from
 // https://pypi.org/pypi/mlx-metal/<version>/json and
 // https://pypi.org/pypi/mlx/<version>/json, extract the members and update

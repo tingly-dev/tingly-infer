@@ -10,7 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph"
+	"github.com/tingly-dev/tingly-infer/mlx/graph"
 )
 
 // mlx-c dtype enum values (mlx/c/array.h).
@@ -158,8 +158,8 @@ func (m *mlxc) mlxVersion() string {
 
 // loadWeights loads the checkpoint's own shards and collects exactly the
 // graph's parameters into one kwargs map (extra tensors are not passed).
-func (m *mlxc) loadWeights(modelDir string, g *mlxgraph.Graph, s handle) (handle, error) {
-	files, err := mlxgraph.Shards(modelDir)
+func (m *mlxc) loadWeights(modelDir string, g *graph.Graph, s handle) (handle, error) {
+	files, err := graph.Shards(modelDir)
 	if err != nil {
 		return 0, err
 	}
@@ -179,7 +179,7 @@ func (m *mlxc) loadWeights(modelDir string, g *mlxgraph.Graph, s handle) (handle
 		m.mapStrFree(meta)
 		shards[filepath.Base(f)] = w
 	}
-	tensors, err := mlxgraph.ReadTensors(modelDir)
+	tensors, err := graph.ReadTensors(modelDir)
 	if err != nil {
 		return 0, err
 	}

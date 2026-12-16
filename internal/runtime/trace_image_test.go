@@ -11,8 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // traceImageConfig is an image model with explicit sampling defaults, so the

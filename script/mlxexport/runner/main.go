@@ -2,7 +2,7 @@
 
 // Command runner is the Go half of the script/mlxexport parity and oracle
 // tests (spike, not shipped). It finds the graph for a model in a graph store
-// via internal/backend/mlxgraph (config match, safetensors header match, MLX
+// via mlx/graph (config match, safetensors header match, MLX
 // version and device, SHA-256), loads the model's own safetensors shards
 // directly, and runs chunked prefill plus greedy decode through mlx-c from Go
 // (CGO_ENABLED=0, purego).
@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
+	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 

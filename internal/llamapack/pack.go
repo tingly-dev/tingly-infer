@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/tingly-dev/tingly-infer/internal/limitread"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 const Version = "b13171"

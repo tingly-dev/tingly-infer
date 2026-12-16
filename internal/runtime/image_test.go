@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/server"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // fakeImage is a stand-in for one sd.cpp context. It records requests and

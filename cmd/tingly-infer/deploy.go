@@ -20,9 +20,9 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/hfcache"
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 	"github.com/tingly-dev/tingly-infer/profile"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // exitStatus ends the process with code after the command has already printed

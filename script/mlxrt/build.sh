@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build the pinned mlx-c shared library used by internal/backend/mlxrt.
+# Build the pinned mlx-c shared library used by mlx.
 #
 #   script/mlxrt/build.sh <venv> <out dir> [--dry-run]
 #
-# The venv must contain MLX 0.32.5 (the version internal/backend/mlxrt is
+# The venv must contain MLX 0.32.5 (the version mlx is
 # pinned to): `uv pip install "mlx[cpu]==0.32.5"` on Linux, or
 # `uv pip install "mlx==0.32.5"` on macOS. mlx-c is built against that wheel's
 # prebuilt MLX, so MLX itself is not compiled. Nothing is installed system

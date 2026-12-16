@@ -7,8 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxplan"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	"github.com/tingly-dev/tingly-infer/mlx/plan"
 )
 
 // ErrClosed matches use of a Model after Close.
@@ -18,14 +18,14 @@ var ErrClosed = errors.New("mlxgo: model closed")
 type Options struct {
 	// Library is the process-wide mlx-c binding. It is required: opening the
 	// native library is the caller's policy, and MLX allows only one.
-	Library *mlxrt.Library
+	Library *mlx.Library
 	// Plan overrides the plan derived from the model directory. It must
 	// describe the same directory's weights.
-	Plan *mlxplan.Plan
+	Plan *plan.Plan
 	// Device selects the MLX execution device. The zero value is CPU, which is
 	// where the committed parity references were captured; on Apple Silicon set
 	// GPU to use Metal.
-	Device mlxrt.Device
+	Device mlx.Device
 }
 
 // Model is one loaded transformer with its own MLX thread, stream and KV cache.
@@ -34,14 +34,14 @@ type Options struct {
 // sequence at a time.
 type Model struct {
 	dir    string
-	p      *mlxplan.Plan
-	lib    *mlxrt.Library
-	device mlxrt.Device
+	p      *plan.Plan
+	lib    *mlx.Library
+	device mlx.Device
 
 	// The fields below belong to the worker goroutine.
 	st     *store
 	g      *graph
-	stream *mlxrt.Stream
+	stream *mlx.Stream
 
 	req  chan request
 	quit chan struct{}
@@ -72,7 +72,7 @@ func Open(dir string, opt Options) (*Model, error) {
 	p := opt.Plan
 	if p == nil {
 		var err error
-		if p, err = mlxplan.Load(dir); err != nil {
+		if p, err = plan.Load(dir); err != nil {
 			return nil, err
 		}
 	}
@@ -98,7 +98,7 @@ func Open(dir string, opt Options) (*Model, error) {
 }
 
 // Plan returns the model plan Open used.
-func (m *Model) Plan() *mlxplan.Plan { return m.p }
+func (m *Model) Plan() *plan.Plan { return m.p }
 
 func (m *Model) loop(ready chan<- error) {
 	runtime.LockOSThread()
@@ -220,12 +220,12 @@ func (m *Model) Close() error {
 // checkPlan rejects plans this graph does not implement. The plan already
 // normalized the family and its features; this second gate keeps a future
 // plan field from silently taking a path the graph does not model.
-func checkPlan(p *mlxplan.Plan) error {
-	if p.Format != mlxplan.Format {
-		return fmt.Errorf("mlxgo: plan format %d, want %d", p.Format, mlxplan.Format)
+func checkPlan(p *plan.Plan) error {
+	if p.Format != plan.Format {
+		return fmt.Errorf("mlxgo: plan format %d, want %d", p.Format, plan.Format)
 	}
 	switch p.Architecture.Family {
-	case mlxplan.Qwen2, mlxplan.Llama, mlxplan.Qwen3:
+	case plan.Qwen2, plan.Llama, plan.Qwen3:
 	default:
 		return fmt.Errorf("mlxgo: family %q has no Go graph (supported: qwen2, llama, qwen3)", p.Architecture.Family)
 	}

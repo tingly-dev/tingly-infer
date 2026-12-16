@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch/hubtest"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // ggufFixture builds the same metadata-only decoder header the model package

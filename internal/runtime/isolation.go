@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
@@ -24,6 +23,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // Isolation runs each instance of a llama model in its own supervised worker

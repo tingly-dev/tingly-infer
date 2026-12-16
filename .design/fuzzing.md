@@ -19,7 +19,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 | `FuzzConversation`、`FuzzPlanTools` | 同上 | 历史消息顺序与工具调用校验、tools 与 tool_choice 声明 |
 | `FuzzChatCompletions` | [internal/server](../internal/server/fuzz_test.go) | `/v1/chat/completions` 的请求体与三个身份头，分别在有、无 TrustIdentity 时测试。不得出现 5xx。被拒绝的请求不能到达运行时。未受信时身份头必须被拒。`priority` 等未知字段被拒 |
 | `FuzzReadConfig` | [cmd/tingly-infer](../cmd/tingly-infer/fuzz_test.go) | InferenceService YAML 走启动和热重载共用的 `readConfig`、`resolveModels` |
-| `FuzzManifest` | [internal/backend/mlxgraph](../internal/backend/mlxgraph/fuzz_test.go) | MLX 图清单 `manifest.json` 的任意字节经 `Load`：格式版本、空图、图/层/参数/文件/匹配条目数；接受时必须落在上限内 |
+| `FuzzManifest` | [mlx/graph](../mlx/graph/fuzz_test.go) | MLX 图清单 `manifest.json` 的任意字节经 `Load`：格式版本、空图、图/层/参数/文件/匹配条目数；接受时必须落在上限内 |
 | `FuzzOffloadFile` | [internal/cache](../internal/cache/fuzz_test.go) | 落盘 KV 文件被整体替换、原地改写、截断、插入或追加后恢复。只有原样文件才能恢复，其余都失败并计入 `restore_failures`，请求冷启动 |
 
 种子语料一部分在测试代码里通过 `f.Add` 添加，另一部分（含发现缺陷时的最小化输入）放在各包的 `testdata/fuzz/FuzzXxx/`。`go test ./...` 只把这些种子当作普通用例运行，耗时不到一秒。
@@ -44,7 +44,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 2. **gonja 词法器死循环**：标签里出现非法 UTF-8（最小化输入 `{%\xdb1.`）时，词法器永远不返回。`compile` 现在先拒绝非 UTF-8 模板。回归种子：`FuzzCompile/af4bc99e56301b72`。
 3. **落盘 KV 读取没有上限**：恢复时 `os.ReadFile` 会读入整个文件，被替换成大文件后能一次占用任意内存。现在只读期望长度加 1 字节，长度不符直接判为校验失败。
 4. **服务配置没有大小上限**：`readConfig` 现在最多读 1 MiB。
-5. **模型元数据读取没有上限**：`mlxgraph` 的 `manifest.json` 与 `config.json`、safetensors 头、`mlxplan` 的 config 与 tokenizer 文件、模型目录清单、bench 套件和 llama.cpp 库收据都改走共享的 `internal/limitread`。同时给图、层、参数、文件、匹配、张量、词表条目数设上限，并修复清单里 `"graphs":{"g":null}` 会让 `Load` 解引用空指针的问题。回归种子：`FuzzManifest/a63f4ec1b7be21d0`。
+5. **模型元数据读取没有上限**：`mlx/graph` 的 `manifest.json` 与 `config.json`、safetensors 头、`mlx/plan` 的 config 与 tokenizer 文件、模型目录清单、bench 套件和 llama.cpp 库收据都改走共享的 `limitread`。同时给图、层、参数、文件、匹配、张量、词表条目数设上限，并修复清单里 `"graphs":{"g":null}` 会让 `Load` 解引用空指针的问题。回归种子：`FuzzManifest/a63f4ec1b7be21d0`。
 
 ## 取舍与剩余风险
 
@@ -62,7 +62,7 @@ go test ./internal/template -run '^$' -fuzz '^FuzzCompile$' -fuzztime 3m
 go test ./internal/generation -run '^$' -fuzz '^FuzzToolOutput$' -fuzztime 3m
 go test ./internal/server -run '^$' -fuzz '^FuzzChatCompletions$' -fuzztime 3m
 go test ./cmd/tingly-infer -run '^$' -fuzz '^FuzzReadConfig$' -fuzztime 3m
-go test ./internal/backend/mlxgraph -run '^$' -fuzz '^FuzzManifest$' -fuzztime 3m
+go test ./mlx/graph -run '^$' -fuzz '^FuzzManifest$' -fuzztime 3m
 go test ./internal/cache -run '^$' -fuzz '^FuzzOffloadFile$' -fuzztime 3m
 ```
 

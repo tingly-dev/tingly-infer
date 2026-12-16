@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
+	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
 )
 
 // TestOracleExportedGraph is the oracle's self-check. It needs a real MLX
