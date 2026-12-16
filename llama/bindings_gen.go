@@ -251,6 +251,22 @@ type batch struct {
 	logits  *int8
 }
 
+// tokenData mirrors struct llama_token_data (size 12, align 4).
+type tokenData struct {
+	id    int32
+	logit float32
+	p     float32
+}
+
+// tokenDataArray mirrors struct llama_token_data_array (size 32, align 8).
+type tokenDataArray struct {
+	data     *tokenData
+	size     uintptr
+	selected int64
+	sorted   bool
+	_        [7]byte
+}
+
 // samplerChainParams mirrors struct llama_sampler_chain_params (size 1, align 1).
 type samplerChainParams struct {
 	noPerf bool
@@ -301,40 +317,44 @@ type mtmdInputPart struct {
 }
 
 type symbols struct {
-	llamaBackendInit               func()
-	llamaBackendFree               func()
-	llamaVersion                   func() string
-	llamaModelDefaultParams        func() modelParams
-	llamaModelLoadFromFile         func(string, modelParams) modelHandle
-	llamaModelFree                 func(modelHandle)
-	llamaModelGetVocab             func(modelHandle) vocabHandle
-	llamaVocabNTokens              func(vocabHandle) int32
-	llamaContextDefaultParams      func() contextParams
-	llamaInitFromModel             func(modelHandle, contextParams) contextHandle
-	llamaFree                      func(contextHandle)
-	llamaTokenize                  func(vocabHandle, string, int32, *int32, int32, bool, bool) int32
-	llamaTokenToPiece              func(vocabHandle, int32, *byte, int32, int32, bool) int32
-	llamaBatchInit                 func(int32, int32, int32) batch
-	llamaBatchFree                 func(batch)
-	llamaDecode                    func(contextHandle, batch) int32
-	llamaGetLogitsIth              func(contextHandle, int32) *float32
-	llamaSamplerChainDefaultParams func() samplerChainParams
-	llamaSamplerChainInit          func(samplerChainParams) samplerHandle
-	llamaSamplerChainAdd           func(samplerHandle, samplerHandle)
-	llamaSamplerInitGreedy         func() samplerHandle
-	llamaSamplerSample             func(samplerHandle, contextHandle, int32) int32
-	llamaSamplerAccept             func(samplerHandle, int32)
-	llamaSamplerFree               func(samplerHandle)
-	llamaGetMemory                 func(contextHandle) memoryHandle
-	llamaMemorySeqRm               func(memoryHandle, int32, int32, int32) bool
-	llamaMemorySeqCp               func(memoryHandle, int32, int32, int32, int32)
-	ggmlBackendDevCount            func() uintptr
-	ggmlBackendDevGet              func(uintptr) backendDevHandle
-	ggmlBackendDevName             func(backendDevHandle) string
-	ggmlBackendDevDescription      func(backendDevHandle) string
-	ggmlBackendDevType             func(backendDevHandle) GgmlBackendDevType
-	ggmlBackendLoadAllFromPath     func(string)
-	ggmlBackendLoadAll             func()
+	llamaBackendInit                    func()
+	llamaBackendFree                    func()
+	llamaVersion                        func() string
+	llamaModelDefaultParams             func() modelParams
+	llamaModelLoadFromFile              func(string, modelParams) modelHandle
+	llamaModelFree                      func(modelHandle)
+	llamaModelGetVocab                  func(modelHandle) vocabHandle
+	llamaVocabNTokens                   func(vocabHandle) int32
+	llamaVocabIsEog                     func(vocabHandle, int32) bool
+	llamaContextDefaultParams           func() contextParams
+	llamaInitFromModel                  func(modelHandle, contextParams) contextHandle
+	llamaFree                           func(contextHandle)
+	llamaTokenize                       func(vocabHandle, string, int32, *int32, int32, bool, bool) int32
+	llamaTokenToPiece                   func(vocabHandle, int32, *byte, int32, int32, bool) int32
+	llamaBatchInit                      func(int32, int32, int32) batch
+	llamaBatchFree                      func(batch)
+	llamaDecode                         func(contextHandle, batch) int32
+	llamaGetLogitsIth                   func(contextHandle, int32) *float32
+	llamaSamplerChainDefaultParams      func() samplerChainParams
+	llamaSamplerChainInit               func(samplerChainParams) samplerHandle
+	llamaSamplerChainAdd                func(samplerHandle, samplerHandle)
+	llamaSamplerInitGreedy              func() samplerHandle
+	llamaSamplerSample                  func(samplerHandle, contextHandle, int32) int32
+	llamaSamplerAccept                  func(samplerHandle, int32)
+	llamaSamplerFree                    func(samplerHandle)
+	llamaSamplerInitGrammar             func(vocabHandle, string, string) samplerHandle
+	llamaSamplerInitGrammarLazyPatterns func(vocabHandle, string, string, **byte, uintptr, *int32, uintptr) samplerHandle
+	llamaSamplerApply                   func(samplerHandle, *tokenDataArray)
+	llamaGetMemory                      func(contextHandle) memoryHandle
+	llamaMemorySeqRm                    func(memoryHandle, int32, int32, int32) bool
+	llamaMemorySeqCp                    func(memoryHandle, int32, int32, int32, int32)
+	ggmlBackendDevCount                 func() uintptr
+	ggmlBackendDevGet                   func(uintptr) backendDevHandle
+	ggmlBackendDevName                  func(backendDevHandle) string
+	ggmlBackendDevDescription           func(backendDevHandle) string
+	ggmlBackendDevType                  func(backendDevHandle) GgmlBackendDevType
+	ggmlBackendLoadAllFromPath          func(string)
+	ggmlBackendLoadAll                  func()
 }
 
 // bind resolves every declared symbol. Missing names are returned in order so
@@ -349,6 +369,7 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
 	bindSymbol(&s.llamaModelGetVocab, h, "llama_model_get_vocab", &missing)
 	bindSymbol(&s.llamaVocabNTokens, h, "llama_vocab_n_tokens", &missing)
+	bindSymbol(&s.llamaVocabIsEog, h, "llama_vocab_is_eog", &missing)
 	bindSymbol(&s.llamaContextDefaultParams, h, "llama_context_default_params", &missing)
 	bindSymbol(&s.llamaInitFromModel, h, "llama_init_from_model", &missing)
 	bindSymbol(&s.llamaFree, h, "llama_free", &missing)
@@ -365,6 +386,9 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaSamplerSample, h, "llama_sampler_sample", &missing)
 	bindSymbol(&s.llamaSamplerAccept, h, "llama_sampler_accept", &missing)
 	bindSymbol(&s.llamaSamplerFree, h, "llama_sampler_free", &missing)
+	bindSymbol(&s.llamaSamplerInitGrammar, h, "llama_sampler_init_grammar", &missing)
+	bindSymbol(&s.llamaSamplerInitGrammarLazyPatterns, h, "llama_sampler_init_grammar_lazy_patterns", &missing)
+	bindSymbol(&s.llamaSamplerApply, h, "llama_sampler_apply", &missing)
 	bindSymbol(&s.llamaGetMemory, h, "llama_get_memory", &missing)
 	bindSymbol(&s.llamaMemorySeqRm, h, "llama_memory_seq_rm", &missing)
 	bindSymbol(&s.llamaMemorySeqCp, h, "llama_memory_seq_cp", &missing)
@@ -396,6 +420,7 @@ var symbolNames = []string{
 	"llama_model_free",
 	"llama_model_get_vocab",
 	"llama_vocab_n_tokens",
+	"llama_vocab_is_eog",
 	"llama_context_default_params",
 	"llama_init_from_model",
 	"llama_free",
@@ -412,6 +437,9 @@ var symbolNames = []string{
 	"llama_sampler_sample",
 	"llama_sampler_accept",
 	"llama_sampler_free",
+	"llama_sampler_init_grammar",
+	"llama_sampler_init_grammar_lazy_patterns",
+	"llama_sampler_apply",
 	"llama_get_memory",
 	"llama_memory_seq_rm",
 	"llama_memory_seq_cp",
@@ -425,40 +453,44 @@ var symbolNames = []string{
 }
 
 var symbolSignatures = map[string]string{
-	"llama_backend_init":                 "void llama_backend_init()",
-	"llama_backend_free":                 "void llama_backend_free()",
-	"llama_version":                      "const char* llama_version()",
-	"llama_model_default_params":         "struct llama_model_params llama_model_default_params()",
-	"llama_model_load_from_file":         "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
-	"llama_model_free":                   "void llama_model_free(struct llama_model*)",
-	"llama_model_get_vocab":              "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
-	"llama_vocab_n_tokens":               "int32_t llama_vocab_n_tokens(const struct llama_vocab*)",
-	"llama_context_default_params":       "struct llama_context_params llama_context_default_params()",
-	"llama_init_from_model":              "struct llama_context* llama_init_from_model(struct llama_model*, struct llama_context_params)",
-	"llama_free":                         "void llama_free(struct llama_context*)",
-	"llama_tokenize":                     "int32_t llama_tokenize(const struct llama_vocab*, const char*, int32_t, int32_t*, int32_t, bool, bool)",
-	"llama_token_to_piece":               "int32_t llama_token_to_piece(const struct llama_vocab*, int32_t, char*, int32_t, int32_t, bool)",
-	"llama_batch_init":                   "struct llama_batch llama_batch_init(int32_t, int32_t, int32_t)",
-	"llama_batch_free":                   "void llama_batch_free(struct llama_batch)",
-	"llama_decode":                       "int32_t llama_decode(struct llama_context*, struct llama_batch)",
-	"llama_get_logits_ith":               "float* llama_get_logits_ith(struct llama_context*, int32_t)",
-	"llama_sampler_chain_default_params": "struct llama_sampler_chain_params llama_sampler_chain_default_params()",
-	"llama_sampler_chain_init":           "struct llama_sampler* llama_sampler_chain_init(struct llama_sampler_chain_params)",
-	"llama_sampler_chain_add":            "void llama_sampler_chain_add(struct llama_sampler*, struct llama_sampler*)",
-	"llama_sampler_init_greedy":          "struct llama_sampler* llama_sampler_init_greedy()",
-	"llama_sampler_sample":               "int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)",
-	"llama_sampler_accept":               "void llama_sampler_accept(struct llama_sampler*, int32_t)",
-	"llama_sampler_free":                 "void llama_sampler_free(struct llama_sampler*)",
-	"llama_get_memory":                   "struct llama_memory_i* llama_get_memory(const struct llama_context*)",
-	"llama_memory_seq_rm":                "bool llama_memory_seq_rm(struct llama_memory_i*, int32_t, int32_t, int32_t)",
-	"llama_memory_seq_cp":                "void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)",
-	"ggml_backend_dev_count":             "size_t ggml_backend_dev_count()",
-	"ggml_backend_dev_get":               "struct ggml_backend_device* ggml_backend_dev_get(size_t)",
-	"ggml_backend_dev_name":              "const char* ggml_backend_dev_name(struct ggml_backend_device*)",
-	"ggml_backend_dev_description":       "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
-	"ggml_backend_dev_type":              "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
-	"ggml_backend_load_all_from_path":    "void ggml_backend_load_all_from_path(const char*)",
-	"ggml_backend_load_all":              "void ggml_backend_load_all()",
+	"llama_backend_init":                       "void llama_backend_init()",
+	"llama_backend_free":                       "void llama_backend_free()",
+	"llama_version":                            "const char* llama_version()",
+	"llama_model_default_params":               "struct llama_model_params llama_model_default_params()",
+	"llama_model_load_from_file":               "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
+	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
+	"llama_model_get_vocab":                    "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
+	"llama_vocab_n_tokens":                     "int32_t llama_vocab_n_tokens(const struct llama_vocab*)",
+	"llama_vocab_is_eog":                       "bool llama_vocab_is_eog(const struct llama_vocab*, int32_t)",
+	"llama_context_default_params":             "struct llama_context_params llama_context_default_params()",
+	"llama_init_from_model":                    "struct llama_context* llama_init_from_model(struct llama_model*, struct llama_context_params)",
+	"llama_free":                               "void llama_free(struct llama_context*)",
+	"llama_tokenize":                           "int32_t llama_tokenize(const struct llama_vocab*, const char*, int32_t, int32_t*, int32_t, bool, bool)",
+	"llama_token_to_piece":                     "int32_t llama_token_to_piece(const struct llama_vocab*, int32_t, char*, int32_t, int32_t, bool)",
+	"llama_batch_init":                         "struct llama_batch llama_batch_init(int32_t, int32_t, int32_t)",
+	"llama_batch_free":                         "void llama_batch_free(struct llama_batch)",
+	"llama_decode":                             "int32_t llama_decode(struct llama_context*, struct llama_batch)",
+	"llama_get_logits_ith":                     "float* llama_get_logits_ith(struct llama_context*, int32_t)",
+	"llama_sampler_chain_default_params":       "struct llama_sampler_chain_params llama_sampler_chain_default_params()",
+	"llama_sampler_chain_init":                 "struct llama_sampler* llama_sampler_chain_init(struct llama_sampler_chain_params)",
+	"llama_sampler_chain_add":                  "void llama_sampler_chain_add(struct llama_sampler*, struct llama_sampler*)",
+	"llama_sampler_init_greedy":                "struct llama_sampler* llama_sampler_init_greedy()",
+	"llama_sampler_sample":                     "int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)",
+	"llama_sampler_accept":                     "void llama_sampler_accept(struct llama_sampler*, int32_t)",
+	"llama_sampler_free":                       "void llama_sampler_free(struct llama_sampler*)",
+	"llama_sampler_init_grammar":               "struct llama_sampler* llama_sampler_init_grammar(const struct llama_vocab*, const char*, const char*)",
+	"llama_sampler_init_grammar_lazy_patterns": "struct llama_sampler* llama_sampler_init_grammar_lazy_patterns(const struct llama_vocab*, const char*, const char*, const char**, size_t, const int32_t*, size_t)",
+	"llama_sampler_apply":                      "void llama_sampler_apply(struct llama_sampler*, struct llama_token_data_array*)",
+	"llama_get_memory":                         "struct llama_memory_i* llama_get_memory(const struct llama_context*)",
+	"llama_memory_seq_rm":                      "bool llama_memory_seq_rm(struct llama_memory_i*, int32_t, int32_t, int32_t)",
+	"llama_memory_seq_cp":                      "void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)",
+	"ggml_backend_dev_count":                   "size_t ggml_backend_dev_count()",
+	"ggml_backend_dev_get":                     "struct ggml_backend_device* ggml_backend_dev_get(size_t)",
+	"ggml_backend_dev_name":                    "const char* ggml_backend_dev_name(struct ggml_backend_device*)",
+	"ggml_backend_dev_description":             "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
+	"ggml_backend_dev_type":                    "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
+	"ggml_backend_load_all_from_path":          "void ggml_backend_load_all_from_path(const char*)",
+	"ggml_backend_load_all":                    "void ggml_backend_load_all()",
 }
 
 type layoutFieldCheck struct {
@@ -542,6 +574,17 @@ var layoutChecks = []layoutCheck{
 		{"nSeqId", 32, 8},
 		{"seqId", 40, 8},
 		{"logits", 48, 8},
+	}},
+	{CName: "llama_token_data", GoValue: tokenData{}, Size: 12, Fields: []layoutFieldCheck{
+		{"id", 0, 4},
+		{"logit", 4, 4},
+		{"p", 8, 4},
+	}},
+	{CName: "llama_token_data_array", GoValue: tokenDataArray{}, Size: 32, Fields: []layoutFieldCheck{
+		{"data", 0, 8},
+		{"size", 8, 8},
+		{"selected", 16, 8},
+		{"sorted", 24, 1},
 	}},
 	{CName: "llama_sampler_chain_params", GoValue: samplerChainParams{}, Size: 1, Fields: []layoutFieldCheck{
 		{"noPerf", 0, 1},

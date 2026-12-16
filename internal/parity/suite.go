@@ -44,6 +44,10 @@ type Suite struct {
 	Tolerance Tolerance            `yaml:"tolerance"`
 	Models    map[string]ModelSpec `yaml:"models"`
 	Cases     []Case               `yaml:"cases"`
+	// Required names cases that must execute: a skip is reported as a failure.
+	// It lets a migration gate distinguish a known-missing surface from a case
+	// that silently stopped running.
+	Required []string `yaml:"required"`
 
 	Dir string `yaml:"-"` // directory used to resolve relative paths
 }
@@ -359,6 +363,16 @@ func (s *Suite) validate() error {
 		if len(c.Adapters) > 0 && c.Kind != "completion" {
 			return fmt.Errorf("case %s: adapters apply to completion cases only", c.Name)
 		}
+	}
+	required := map[string]bool{}
+	for _, name := range s.Required {
+		if required[name] {
+			return fmt.Errorf("required case %q is listed twice", name)
+		}
+		if !seen[name] {
+			return fmt.Errorf("required case %q is not in the suite", name)
+		}
+		required[name] = true
 	}
 	return nil
 }

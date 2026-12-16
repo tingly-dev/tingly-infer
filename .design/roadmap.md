@@ -2,7 +2,7 @@
 
 全项目唯一的任务跟踪表，状态截至 2026-12-16。目标是完成以 CGO_ENABLED=0 构建的 Go 推理基础设施。
 
-Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计量和隔离。计算交给成熟引擎，llama.cpp 经 yzma 动态加载作为通用路径（自持的公共 `llama` 绑定已就绪，调用点迁移进行中），GoInfer 纯 Go CPU 只作已支持模型的回退，见[纯 Go 路径的定位](execution.md#纯-go-路径的定位)。不做逐架构的引擎工作。
+Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计量和隔离。计算交给成熟引擎，llama.cpp 经 yzma 动态加载作为通用路径（自持的公共 `llama` 绑定已通过文本路径对拍，调用点迁移进行中），GoInfer 纯 Go CPU 只作已支持模型的回退，见[纯 Go 路径的定位](execution.md#纯-go-路径的定位)。不做逐架构的引擎工作。
 
 ## 已有能力
 
@@ -82,6 +82,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 嵌入重排接口 | `/v1/rerank`（Cohere/TEI 形状）：`query` 与 `documents`/`texts` 经嵌入路由编码后按余弦排序，`top_n`、`return_documents`、文档按 2048 分块；复用嵌入的准入、隔离、指标与追踪 | 已完成 | [#67](https://github.com/tingly-dev/tingly-infer/pull/67) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；假后端覆盖排序、top_n、分块与错误映射；bge-small-en-v1.5 Q8_0 上相关句 0.8688 > 厨房句 0.5165 > 股市句 0.2986，见[重排](generation.md#重排-v1rerank)与 [HISTORY](../HISTORY.md#2026-12-15--旧补全与嵌入重排)。这是嵌入重排而非 cross-encoder，质量与专用 reranker 不同 | 无（CPU） |
 | 自持 llama.cpp 绑定 | 公共包 `llama`：从固定 b13171 头文件生成 purego 绑定，surface 清单记录符号签名、按值结构布局、枚举值、头摘要与库版本；加载时自检全部符号和 `llama_version()`；本 PR 只覆盖文本冒烟，不改调用点 | 已完成 | 本线程 PR | `CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix` 通过；生成器 golden、清单 diff 与布局测试；Qwen2.5-0.5B Q8_0 冒烟 argmax=271，与 yzma 一致且 logits 最大差 0，见[自持 llama.cpp 绑定](execution.md#自持-llamacpp-绑定2026-12-16) | 无（CPU）；Windows/32 位返回 `ErrUnsupportedPlatform`；调用点迁移待后续适配器 |
 | 绑定迁移对拍基线 | 内部 parity 引擎契约（加载、分词、预填充/解码、logits、向量、mtmd、适配器、KV 序列）与 YAML 用例矩阵；`task parity` 默认 yzma 对 yzma 冒烟，迁移时替换 `engines.b`；缺失资产与环境变量按 skip 报告 | 已完成 | 本线程 PR | A/A 10 通过、1 跳过；假引擎验证 logits、贪心 token、文本、向量、工具调用扰动与 `adapter_effect`；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。见[后端对拍](parity.md)与 [HISTORY](../HISTORY.md#2026-12-16--后端对拍基线) | 无（CPU）；自持 `llama` 适配器未接，接入后文本用例先参与比较，embedding、媒体和适配器用例随能力补齐 |
+| 自持绑定对拍门禁（llamart） | `internal/parity/engines` 增加 `llamart` 引擎：只经公共 `llama` 包实现加载、分词、预填充/解码、logits、采样输入、原生 grammar 与 KV 序列；`benchmark/parity-llamart.yaml` 与 `task parity:llamart` 用同一矩阵对比 yzma；缺失表面按确切符号 skip | 已完成 | 本线程 PR | 7 项文本用例全 pass，qwen25-logits/prefix/kv-q8 的 logits `max_abs=0`；修正 yzma parity 适配器的 `NativeGrammar` 后工具用例先失败、补齐 grammar 表面后通过；bge/smolvlm/lora 以缺失符号 skip；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix` 通过。见[迁移门禁](execution.md#迁移门禁2026-12-16)与[对拍门禁基线](parity.md#迁移门禁基线2026-12-16) | 无（CPU）；embedding、mtmd、适配器与内建模板表面待补，符号见 `llama/surface.yaml` 的 `followups` |
 | 投机解码（受阻） | 通用草稿模型：模型描述记录草稿文件与摘要，管理器随目标加载/卸载并按同设备放置，草稿失败退化为普通解码，配置与指标归 Infer；draft/verify/accept 由 llama.cpp 执行 | 已提议 | — | 贪心输出与非投机解码逐 token 一致，采样保持目标分布；接受率、草稿/接受 token、回退次数与 CPU 吞吐对照，见[投机解码](speculative.md) | 受阻：llama.cpp b13171 与 yzma v1.35.0 未暴露草稿模型绑定与 draft/accept 路径；`common_speculative_*` 仅在 `libllama-common`，C++ ABI。解阻条件见文档 |
 | 默认输出长度 | 省略 max_tokens 时按剩余窗口取值，受 -default-max-tokens（默认 4096）与 -max-output-tokens 约束，原生 Go 调用语义不变 | 已完成 | [#15](https://github.com/tingly-dev/tingly-infer/pull/15) | 假后端覆盖短提示、接近满窗、显式值、超策略上限与流式 length，见[默认输出长度](generation.md#默认输出长度) | 无 |
 | 满载热重载 | 预热有界等待并保留首个空闲实例，被替换模型的旧实例可排空后原地替换，新请求排队，失败时恢复旧实例；spec.reload 可配置 | 已完成 | [#19](https://github.com/tingly-dev/tingly-infer/pull/19) | 假后端覆盖满载等待、原地替换排队、失败恢复与截止时间；混沌套件 -race 下重载生效率由约 14% 升至 91%，剩余拒绝均为注入故障与非法清单，见[满载下的重载](lifecycle.md#满载下的重载) | 无 |

@@ -91,6 +91,9 @@ func (ParityEngine) Open(o parity.Options) (parity.Model, error) {
 		chatModel.Model, chatModel.model, chatModel.vocab = chat, llm, pm.vocab
 		chatModel.VocabSize = pm.vocabSize
 		chatModel.Decode = chatModel.decodeLlama
+		// Match the production loader so the tools case compares the real
+		// native-grammar path, not a prompt-parser variant of it.
+		chat.NativeGrammar = true
 		pm.chat = chat
 	}
 	if o.Embeddings {

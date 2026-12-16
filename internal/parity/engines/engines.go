@@ -11,6 +11,7 @@ import (
 // Registry returns the engines available in this build.
 func Registry() map[string]parity.Engine {
 	return map[string]parity.Engine{
-		"yzma": llamacpp.ParityEngine{},
+		"yzma":    llamacpp.ParityEngine{},
+		"llamart": LlamaRT{},
 	}
 }

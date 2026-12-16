@@ -13,13 +13,14 @@ import (
 )
 
 type Manifest struct {
-	Version        string   `yaml:"version"`
-	LibraryVersion string   `yaml:"library_version"`
-	Headers        []Header `yaml:"headers"`
-	Symbols        []Symbol `yaml:"symbols"`
-	Structs        []Struct `yaml:"structs"`
-	Enums          []Enum   `yaml:"enums,omitempty"`
-	Defines        []Define `yaml:"defines,omitempty"`
+	Version        string     `yaml:"version"`
+	LibraryVersion string     `yaml:"library_version"`
+	Headers        []Header   `yaml:"headers"`
+	Symbols        []Symbol   `yaml:"symbols"`
+	Structs        []Struct   `yaml:"structs"`
+	Enums          []Enum     `yaml:"enums,omitempty"`
+	Defines        []Define   `yaml:"defines,omitempty"`
+	Followups      []Followup `yaml:"followups,omitempty"`
 }
 
 type Header struct {
@@ -69,6 +70,15 @@ type Define struct {
 	Value  int64  `yaml:"value"`
 }
 
+// Followup records one migration surface that is deliberately not bound yet.
+// It is hand-written documentation: compute copies it through so -update keeps
+// the list next to the symbols it will need.
+type Followup struct {
+	Name    string   `yaml:"name"`
+	Reason  string   `yaml:"reason"`
+	Symbols []string `yaml:"symbols"`
+}
+
 func loadManifest(path string) (*Manifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -116,6 +126,7 @@ func compute(m *Manifest, dir string) (*Manifest, *parser, error) {
 		Symbols:        append([]Symbol(nil), m.Symbols...),
 		Structs:        append([]Struct(nil), m.Structs...),
 		Defines:        append([]Define(nil), m.Defines...),
+		Followups:      append([]Followup(nil), m.Followups...),
 	}
 	p := newParser()
 	type source struct {
