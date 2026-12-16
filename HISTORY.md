@@ -46,6 +46,57 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 `CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check` 通过。未验证 GPU。
 
 | 2026-12-16 | 本分支 | 严格摘要测量：标准库 AVX2 与 sha256-simd 相同，不新增依赖；服务默认复用受信摘要，`-strict-digest` 全量读取 |
+| 2026-12-16 | 本分支 | 批量 CLI 下载（`FetchMany`）：同一仓库多文件一次解析，冷缓存 320→90 ms（3.5×），热缓存持平 |
+
+## 2026-12-16 · 批量下载 CLI 路径
+
+Linux amd64（80 线程），Go 1.27.3，CGO_ENABLED=0。上一节给 `hfcache` 加了按文件并发，
+但 `modelfetch.Fetch`、`task fetch`、`deploy pull` 与 `script/image` 仍逐个文件调用，
+多文件仓库拿不到并发。本次新增 `modelfetch.FetchMany`：同一仓库/提交的多个文件只调用
+一次 `Resolver.Download`（仓库元数据与文件树只取一次），每文件保留自己的固定 SHA-256
+与大小上限；全部文件下载并校验后先暂存在目标目录旁，再逐个原子链接到位，失败则取消
+其余文件、回滚本次已放置的目标，不留下半成品。`task fetch` 支持
+`FILES=a,b DESTS=x,y`，`deploy pull` 按 `source.repo`/`revision` 分组，`script/image`
+把同一仓库的组件（Qwen-Image 的 DiT 与 VAE）合成一组、跨仓库组（文本编码器）并行。
+
+### 可复现测量（假服务器）
+
+[internal/modelfetch/fetch_bench_test.go](internal/modelfetch/fetch_bench_test.go) 构造
+7 个文件的仓库：config、tokenizer、tokenizer_config 与 4 个 64 KiB 分片（合计约
+262 KiB），每个 `resolve/` 先等 40 ms 再返回，模拟每文件独立延迟。冷缓存每轮都用新的
+`HF_HUB_CACHE`；热缓存先预热一次，测量只含发布。`-benchtime=5x`（热缓存另跑
+`-benchtime=50x -count=3`）：
+
+| 配置 | 每轮 wall time | 吞吐 | 相对逐文件 |
+| --- | --- | --- | --- |
+| 冷缓存，逐文件 `Fetch`（变更前） | 323.3 ms | 0.81 MB/s | 1.00× |
+| 冷缓存，一次 `FetchMany`（变更后） | 90.6 ms | 2.90 MB/s | 3.57× |
+| 热缓存，逐文件 `Fetch`（变更前） | 1.49–2.25 ms | — | 1.00× |
+| 热缓存，一次 `FetchMany`（变更后） | 1.35–1.87 ms | — | 噪声内持平 |
+
+冷缓存的 3.57× 来自两点：4 个分片在默认 4 路并发下同时下载（7 个文件分两批），
+且 revision/tree 从每文件各一次降为整批一次；串行理论下界约 7×40 = 280 ms，实测
+323 ms 与之一致。热缓存没有网络可重叠，批量只省去重复的缓存扫描并少约 20% 分配
+（867 → 692 allocs/op），wall time 差异落在噪声内。真实网络受单机总带宽限制时仍可能
+如上一节所述没有缩短；批量层的收益是“一次解析 + 并发文件”，不改变总带宽。
+
+### 正确性与失败边界
+
+- 一次批量的每文件结果（`Result.Bytes/Verified`）与总字节和 `hfcache.Result` 一致；
+  同一文件发布到多个目标只计一次下载字节。
+- 任何目标在联网前已存在即整批拒绝，且不发起请求；已有文件从不覆盖。
+- 下载失败或任一文件摘要不符时，批量不发布任何目标（暂存项全部删除），错误通过
+  `*modelfetch.FileError` 指名仓库内文件；`deploy pull` 的该组计为全部失败并继续后面
+  的组，`script/image` 取消其他组并按原有离线/摘要提示报错。
+- 缓存层仍由 `hfcache` 保证：失败不安装快照，已校验 blob 与可续传 `.incomplete`
+  留在缓存，重跑继续；批量不改变两个进程不重复下载同一分片的保证。
+
+验证：`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；`internal/modelfetch` 新增
+假服务器测试覆盖一次调用只取一次 revision/tree、分片确实重叠且不超过文件数、
+HTTP 404 一个文件时取消兄弟且所有目标都不存在、单文件摘要不符、已存在目标零请求、
+离线缺缓存、混合缓存/下载的逐文件来源、部分缓存时陈旧条目的丢弃重下、无上限文件
+不被同批上限拒绝，以及 `FetchMany` 对混合仓库/重复目标的拒绝；`deploy pull` 的测试
+覆盖同仓库两组件的单次解析，以及离线时逐文件发布缓存中已有的成员。
 
 ## 2026-12-16 · 自持绑定的分层 KV 卸载
 

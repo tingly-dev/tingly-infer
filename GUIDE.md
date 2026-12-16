@@ -15,18 +15,23 @@
 task example:qwen:fetch                                   # 官方站
 HF_ENDPOINT=https://hf-mirror.com task example:qwen:fetch # 镜像站
 task fetch REPO=Qwen/Qwen3-0.6B-GGUF FILE=Qwen3-0.6B-Q8_0.gguf DEST=.local/qwen3.gguf
+# 同一仓库/提交的多个文件合并成一次下载，文件按并发一起取：
+task fetch REPO=Qwen/Qwen2.5-0.5B-Instruct \
+  FILES=config.json,tokenizer.json,model.safetensors \
+  DESTS=.local/qwen/config.json,.local/qwen/tokenizer.json,.local/qwen/model.safetensors
 ```
 
 - `HF_ENDPOINT`：Hugging Face 基址，默认 `https://huggingface.co`，可带路径前缀（如 `https://mirror.example/huggingface`）。元数据、文件树分页、`resolve/` 与 blob 重定向都走该地址；重定向回官方站的链接会改写回镜像，CDN 主机保持原样。
 - 缓存：按顺序查找 `HF_HUB_CACHE`、`HF_HOME/hub`、`XDG_CACHE_HOME/huggingface/hub`、`~/.cache/huggingface/hub`，命中任一即复用，新下载写入第一个。布局与 `huggingface-cli` 相同（`models--org--name/{blobs,snapshots,refs}`），两个客户端可互相复用。命中缓存不联网。
 - 离线：`HF_HUB_OFFLINE=1` 或 `task fetch ... OFFLINE=1` 只读缓存；缺失时报出查找过的缓存根。
 - 令牌：`HF_TOKEN`、`HF_TOKEN_PATH` 或 `~/.huggingface/token`，只发送给配置的 endpoint 主机，不写日志。
-- `MAX_BYTES` 在下载前拒绝超限文件（按文件树或响应头声明的大小），不会先把大文件写进共享缓存。
-- 多分片模型并行下载：`hfcache.Options.Concurrency` 默认 4、上限 16，按文件并发（单文件内部不切分）；每片仍有独立锁、续传和摘要校验，两个进程不会重复下载同一分片。一个分片失败会取消其余请求且不安装快照，已完成 blob 和可续传分片保留在缓存；重跑即续传。并行收益需要一次 `Resolve` 或带文件列表的 `Download` 覆盖多个文件；`task fetch`/`modelfetch.Fetch` 每次只取一个文件，行为不变。
+- `MAX_BYTES` 在单文件下载时按文件树或响应头声明的大小在写入前拒绝超限文件。批量下载时 hfcache 只有一个整批上限：仅当每个文件都声明了上限时取其中最大者，否则不设整批上限；每个文件自己的上限仍在发布校验时强制执行（因此可能先把超过自身上限、但不超过整批上限的文件下载进缓存，再拒绝发布）。
+- 多分片模型并行下载：`hfcache.Options.Concurrency` 默认 4、上限 16，按文件并发（单文件内部不切分）；每片仍有独立锁、续传和摘要校验，两个进程不会重复下载同一分片。一个分片失败会取消其余请求且不安装快照，已完成 blob 和可续传分片保留在缓存；重跑即续传。
+- 批量入口：同一仓库/提交的多个文件经 `modelfetch.FetchMany` 只调用一次 `Download`，因此上一条的并发真正生效：仓库元数据与文件树只取一次，分片并行下载，全部通过摘要校验后一次性发布。`task fetch FILES=... DESTS=...`、`deploy pull`（按模型）、`script/image`（同一仓库的组件）都用这条路径；跨仓库的 image 组件分组并行。任何文件失败都会取消其余文件并让该批不落任何目标，命令以非零退出并指明失败的文件。
 - 每次下载打印实际使用的 endpoint、缓存根以及命中或下载，例如：
   `Qwen/.../qwen2.5-0.5b-instruct-q8_0.gguf@main: cache hit via https://huggingface.co (cache /path/hub) -> .local/qwen.gguf [offline]`
 
-`task fetch` 的 `REVISION`、`SHA256` 与 `MAX_BYTES` 可分别固定版本、摘要和大小上限。硬链接与缓存 blob 共享 inode，就地编辑 `.local` 下的权重会同时改坏缓存；需要修改时先复制。GGUF 按只读使用。
+`task fetch` 的 `REVISION`、`SHA256` 与 `MAX_BYTES` 可分别固定版本、摘要和大小上限（`SHA256`/`MAX_BYTES` 可给一个共用值或与 `FILES` 等长的逗号列表）。硬链接与缓存 blob 共享 inode，就地编辑 `.local` 下的权重会同时改坏缓存；需要修改时先复制。GGUF 按只读使用。
 
 ## 推理观测和评测
 

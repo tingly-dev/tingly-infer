@@ -605,6 +605,103 @@ func TestPullFetchesFromFakeMirror(t *testing.T) {
 	}
 }
 
+func TestPullBatchesFilesOfOneRepo(t *testing.T) {
+	diffusion := []byte("diffusion bytes")
+	vae := []byte("vae bytes")
+	hub := hubtest.New("org/image", map[string]string{
+		"diffusion.gguf": string(diffusion), "vae.safetensors": string(vae),
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	pullEnv(t, srv.URL, t.TempDir())
+
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "sd")
+	writeFixture(t, filepath.Join(lib, sdcpp.LibraryFile()), []byte("fake"))
+	path := filepath.Join(dir, "service.yaml")
+	body := fmt.Sprintf(`apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: images}
+spec:
+  models:
+    - id: sd
+      image:
+        diffusion: diffusion.gguf
+        vae: vae.safetensors
+        library: %s
+        defaults: {steps: 4, width: 256, height: 256, maxWidth: 512, maxHeight: 512, maxCount: 2, cfg: 1}
+        source:
+          diffusion: {repo: org/image, revision: %s, file: diffusion.gguf, sha256: %s, size: %d}
+          vae: {repo: org/image, revision: %s, file: vae.safetensors, sha256: %s, size: %d}
+`, lib, testRevision, sha(diffusion), len(diffusion), testRevision, sha(vae), len(vae))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runPull([]string{"--config", path}, &out); err != nil {
+		t.Fatalf("pull failed: %v\n%s", err, out.String())
+	}
+	for name, want := range map[string][]byte{"diffusion.gguf": diffusion, "vae.safetensors": vae} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s = %q, %v", name, got, err)
+		}
+	}
+	// One revision lookup and one tree listing for both files (each per-file
+	// call would have repeated them); two resolve requests carry the bytes.
+	if got := hub.Hits.Load(); got != 4 {
+		t.Errorf("mirror requests = %d, want 4 (1 revision + 1 tree + 2 files)", got)
+	}
+	if text := out.String(); !strings.Contains(text, "pull: 0 present, 2 fetched") {
+		t.Errorf("output does not report the batch:\n%s", text)
+	}
+}
+
+func TestPullOfflinePublishesCachedGroupMembers(t *testing.T) {
+	cached := []byte("cached bytes")
+	hub := hubtest.New("org/model", map[string]string{
+		"one.gguf": string(cached), "two.gguf": "not cached",
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+	pullEnv(t, srv.URL, t.TempDir())
+
+	dir := t.TempDir()
+	body := modelService("    - id: one\n      path: one.gguf\n" +
+		sourceBlock("org/model", "one.gguf", sha(cached), int64(len(cached))) +
+		"    - id: two\n      path: two.gguf\n" +
+		sourceBlock("org/model", "two.gguf", sha([]byte("not cached")), int64(len("not cached"))))
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Warm only one.gguf into the cache, then remove its destination so the
+	// offline run has to republish it from the cache.
+	var out bytes.Buffer
+	if err := runPull([]string{"--config", path, "--model", "one"}, &out); err != nil {
+		t.Fatalf("warm pull failed: %v\n%s", err, out.String())
+	}
+	if err := os.Remove(filepath.Join(dir, "one.gguf")); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	// HF_HUB_OFFLINE alone must take the same per-file route as --offline.
+	t.Setenv("HF_HUB_OFFLINE", "1")
+	err := runPull([]string{"--config", path}, &out)
+	var status exitStatus
+	if !errors.As(err, &status) || status != 1 {
+		t.Fatalf("offline run = %v, want exit 1\n%s", err, out.String())
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "one.gguf"))
+	if err != nil || !bytes.Equal(got, cached) {
+		t.Fatalf("cached member was not published offline: %q, %v\n%s", got, err, out.String())
+	}
+	if text := out.String(); !strings.Contains(text, "pull: 0 present, 1 fetched") {
+		t.Errorf("summary does not report the cached member:\n%s", text)
+	}
+}
+
 func TestPullDryRunPrintsPlan(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "service.yaml")

@@ -1,11 +1,15 @@
-// Package modelfetch publishes a single Hugging Face file at a local path,
-// resolving and downloading it through the public hfcache package.
+// Package modelfetch publishes Hugging Face files at local paths, resolving and
+// downloading them through the public hfcache package.
 //
 // It keeps the two guarantees the example and serve tasks relied on: when a
 // pinned SHA-256 is supplied it is checked before the bytes are published, and
 // an existing destination is never overwritten. Publishing uses a hard link, so
 // a file on the same filesystem as the HF cache costs no extra space; across
 // filesystems it is copied and verified instead.
+//
+// Fetch handles one file. FetchMany handles several files of the same
+// repository and revision through a single hfcache.Download call, so hfcache's
+// per-file concurrency applies and the repository metadata is fetched once.
 //
 // Every download therefore shares hfcache's behavior: mirror support through
 // HF_ENDPOINT, tokens, Range-resumed downloads, offline mode, and the standard
@@ -186,59 +190,111 @@ func resolve(ctx context.Context, r *hfcache.Resolver, req Request) (hfcache.Res
 // want is set, the SHA-256. Verification happens through the same inode that is
 // published, so dest never holds bytes that were not checked.
 func publish(src, dest, want string, limit int64) error {
+	tmp, err := stage(src, dest, want, limit)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	return commit(tmp, dest)
+}
+
+// stage prepares dest's directory and creates a temporary entry beside dest
+// holding verified bytes from src. The caller owns the returned path and must
+// either commit or remove it. Staging beside dest means the final commit is a
+// same-filesystem link or rename, and a failure never leaves a partial dest.
+func stage(src, dest, want string, limit int64) (string, error) {
 	info, err := os.Stat(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if limit > 0 && info.Size() > limit {
-		return fmt.Errorf("%w: %s is %d bytes, limit %d", ErrTooLarge, src, info.Size(), limit)
+		return "", fmt.Errorf("%w: %s is %d bytes, limit %d", ErrTooLarge, src, info.Size(), limit)
 	}
 	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
 	// Hard link beside dest first: no copy and the checked bytes are the
 	// published bytes. This fails across filesystems.
-	tmp, err := os.CreateTemp(dir, "weights-*.link")
+	name, err := tempPath(dir, dest, ".link")
 	if err != nil {
-		return err
+		return "", err
 	}
-	name := tmp.Name()
-	tmp.Close()
-	os.Remove(name)
 	if err := os.Link(src, name); err == nil {
-		defer os.Remove(name)
 		if err := verify(name, want); err != nil {
-			return err
+			os.Remove(name)
+			return "", err
 		}
-		return os.Link(name, dest)
+		return name, nil
 	}
-	// Different filesystem: copy, verify, then rename into place.
+	// Different filesystem: copy, verify, and return the staged copy.
+	name, err = tempPath(dir, dest, ".part")
+	if err != nil {
+		return "", err
+	}
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
-	out, err := os.CreateTemp(dir, "weights-*.part")
+	out, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return "", err
 	}
-	tmpName := out.Name()
-	defer os.Remove(tmpName)
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, h), in)
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return err
+		os.Remove(name)
+		return "", err
 	}
 	if limit > 0 && n > limit {
-		return fmt.Errorf("%w: %s is %d bytes, limit %d", ErrTooLarge, src, n, limit)
+		os.Remove(name)
+		return "", fmt.Errorf("%w: %s is %d bytes, limit %d", ErrTooLarge, src, n, limit)
 	}
 	if want != "" {
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
-			return fmt.Errorf("%w: %s has sha256 %s, pinned %s", ErrDigestMismatch, src, got, want)
+			os.Remove(name)
+			return "", fmt.Errorf("%w: %s has sha256 %s, pinned %s", ErrDigestMismatch, src, got, want)
 		}
 	}
-	return os.Rename(tmpName, dest)
+	return name, nil
+}
+
+// tempPath reserves a unique name in dir for a staged file and removes the
+// placeholder, so the name can be filled by a hard link or a copy.
+func tempPath(dir, dest, suffix string) (string, error) {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".fetch-*"+suffix)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	if err := os.Remove(name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// commit installs a staged file at dest without replacing an existing file.
+// Linking is atomic and fails when dest exists; a filesystem that cannot hard
+// link falls back to the rename the copy path used before.
+func commit(tmp, dest string) error {
+	if err := os.Link(tmp, dest); err == nil {
+		// dest is published; a failure to remove the staged name leaves only a
+		// same-content temporary behind and must not report the publish failed.
+		os.Remove(tmp)
+		return nil
+	}
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("refusing to overwrite %s", dest)
+	}
+	return os.Rename(tmp, dest)
 }
 
 // VerifyFile checks that path already holds the pinned bytes: the exact size
