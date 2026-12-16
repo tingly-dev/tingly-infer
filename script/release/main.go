@@ -333,11 +333,11 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	if err != nil {
 		return err
 	}
-	// Regenerate the licence links before the first build: every archive ships
-	// this file, so a release must not carry a list that predates go.mod. The
+	// Regenerate the licence record before the first build: every archive ships
+	// this file, so a release must not carry a record that predates go.mod. The
 	// full supported matrix is used even for a partial -targets build, so a
 	// local one-target run does not rewrite the committed file with a narrower
-	// module set. A linked module without an upstream licence link fails here.
+	// module set. A linked module without licence material fails here.
 	modules, err := licenses.Write(root, licenses.DefaultTargets)
 	if err != nil {
 		return fmt.Errorf("generate %s: %w", licenses.FileName, err)
@@ -360,7 +360,7 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	}
 	fmt.Printf("release %s (commit %s)\n", version, commit)
 	fmt.Printf("docker tag %s\n", tag)
-	fmt.Printf("third-party licence links: %d modules (%s)\n", modules, licenses.FileName)
+	fmt.Printf("third-party licences: %d modules (%s)\n", modules, licenses.FileName)
 
 	m := manifest{Version: version, Commit: commit, Date: stamp, GeneratedAt: stamp}
 	for _, t := range ts {

@@ -338,7 +338,7 @@ Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系�
 | go.yaml.in/yaml/v3 | 解析 InferenceService 配置、对拍套件与模型目录的 YAML | MIT AND Apache-2.0 |
 | golang.org/x/sys | 平台与系统调用辅助 | BSD-3-Clause |
 
-每个组件的上游链接、许可原文与使用方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) 把发行版中的每个 Go 模块链接到其上游许可原文。
+每个组件的上游链接、许可原文与使用方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) 列出发行版中的每个 Go 模块及其许可类型、逐模块版权行与上游链接，并附上许可原文与上游 NOTICE 文件。
 
 Infer 源码树与发行归档不包含编译后的原生库，也不包含任何模型权重；仓库中唯一的第三方源码是 `llama/headers/` 下原样保存的 llama.cpp 公共头文件，仅用于生成绑定。运行时 Infer 只从运维方控制的路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与安装器下载固定版本的上游构建，模型权重由你自行提供。可选的 `cpu` 容器镜像在构建时运行 `setup`，把固定版本的 llama.cpp 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件。
 
@@ -347,4 +347,4 @@ Infer 源码树与发行归档不包含编译后的原生库，也不包含任�
 
 ## 许可
 
-Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款；完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，打包进二进制的 Go 模块的上游许可链接见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
+Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款；完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，打包进二进制的 Go 模块的许可原文与署名见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。

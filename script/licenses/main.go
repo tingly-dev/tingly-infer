@@ -1,5 +1,5 @@
-// Command licenses generates THIRD_PARTY_LICENSES.txt, the list of upstream
-// licence links for the Go modules linked into tingly-infer.
+// Command licenses generates THIRD_PARTY_LICENSES.txt, the third-party licence
+// record shipped with tingly-infer.
 //
 // From the repository root:
 //
@@ -7,11 +7,11 @@
 //	go run ./script/licenses -check
 //	go run ./script/licenses
 //
-// -write regenerates the file that release archives ship. The complete licence
-// texts are not bundled; each module links to its upstream licence. -check
-// fails when the committed file is stale; CI and the container build run it.
-// With neither flag the freshly generated text is printed to stdout, which is
-// useful when reviewing a dependency upgrade.
+// -write regenerates the file that release archives ship: a table of linked Go
+// modules with per-module copyright, one copy of each licence type used, and the
+// upstream NOTICE files. -check fails when the committed file is stale; CI and
+// the container build run it. With neither flag the freshly generated text is
+// printed to stdout, which is useful when reviewing a dependency upgrade.
 package main
 
 import (
@@ -54,7 +54,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, "licenses:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("wrote %s (%d modules)\n", filepath.Join(root, licenses.FileName), n)
+		path := filepath.Join(root, licenses.FileName)
+		size := int64(0)
+		if info, err := os.Stat(path); err == nil {
+			size = info.Size()
+		}
+		fmt.Printf("wrote %s (%d modules, %d bytes)\n", path, n, size)
 	case *check:
 		if err := licenses.Check(root, ts); err != nil {
 			fmt.Fprintln(os.Stderr, "licenses:", err)

@@ -14,7 +14,11 @@ func TestRunLicensesText(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := out.String()
-	for _, want := range []string{"llama.cpp", "stable-diffusion.cpp", "MLX", "mlx-c", "purego", "MIT", "Model weights", "THIRD_PARTY_NOTICES.md"} {
+	for _, want := range []string{
+		"llama.cpp", "stable-diffusion.cpp", "MLX", "mlx-c", "purego", "MIT", "Model weights",
+		"THIRD_PARTY_NOTICES.md", "License text: https://", "License body: the licence type is included",
+		"License body: not bundled in release archives",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("licenses output misses %q", want)
 		}
