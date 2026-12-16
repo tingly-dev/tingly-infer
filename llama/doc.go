@@ -64,6 +64,12 @@
 // it directly. purego passes C structs by value only on linux/darwin
 // amd64/arm64; New returns ErrUnsupportedPlatform elsewhere.
 //
+// Because only the standard library and purego are imported, this package does
+// not call the repository's ggml.Guard. A process that also loads another
+// native engine carrying a different ggml build (for example sdcpp) must
+// serialize and guard that coexistence itself; llama.cpp's ggml is normally
+// shared by SONAME.
+//
 // # Pinning a library
 //
 // The pinned release is b13171 and llama_version() must report "1.1.1-dev".

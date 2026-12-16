@@ -4,13 +4,6 @@ Tingly Infer 是一个用 Go 编写的实验性本地推理引擎。它可以直
 
 [快速开始](#快速开始) · [使用指南](GUIDE.md) · [TB 原生接入](NATIVE.md) · [架构决策](.design/README.md#实现与决策)
 
-## 公共 Go 包
-
-仓库根目录的公共包不依赖 `internal/`，可被外部 Go 模块直接引用：
-
-- [`hfcache`](hfcache/doc.go)：按标准 Hugging Face hub 布局解析、校验和下载模型。
-- [`llama`](llama/doc.go)：自持的 llama.cpp purego 绑定。从固定的 b13171 头文件生成，`surface.yaml` 记录符号签名、结构布局和头文件摘要；加载时校验全部符号与 `llama_version()`。只使用标准库和 purego，`CGO_ENABLED=0` 可构建。
-
 ## 快速开始
 
 准备 Go 1.27 和 [Task v3](https://taskfile.dev/installation/)。以下命令在仓库根目录执行。先用纯 Go CPU 路径跑一次 Qwen2.5，首次下载官方 0.5B Instruct Q8_0 权重约 645 MiB。
@@ -176,6 +169,7 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 
 | 包 | 用途 |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | 按 Hugging Face hub 缓存布局解析与下载模型 |
+| [`llama`](llama/doc.go) | 自持的 llama.cpp purego 绑定：从固定 b13171 头文件生成，`surface.yaml` 记录符号签名、结构布局与头摘要，加载时自检符号和 `llama_version()` |
 | [`mlx`](mlx/doc.go) | mlx-c 的 purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV |
 | [`mlx/graph`](mlx/graph/doc.go) | 导出图清单（`manifest.json` + `.mlxfn`）的匹配与校验 |
 | [`mlx/plan`](mlx/plan/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划 |
