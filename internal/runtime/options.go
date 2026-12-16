@@ -44,14 +44,49 @@ func (o CPUOptions) resolveOptions() model.ResolveOptions {
 	return model.ResolveOptions{Template: o.Template, Cache: o.digestCache, Trace: o.resolveTrace()}
 }
 
+// resolveOptionsFor is resolveOptions for one file of a concurrent directory
+// scan. The stage records name the file and the scan's worker bound, so
+// overlapping digests stay attributable in the trace.
+func (o CPUOptions) resolveOptionsFor(name string, workers int) model.ResolveOptions {
+	return model.ResolveOptions{Template: o.Template, Cache: o.digestCache, Trace: func(s model.Stage) {
+		o.stageFor(name, workers, s.Name, s.Duration, s.Cached)
+	}}
+}
+
 // stage logs one cold-start stage. Records are debug by default and info when
 // timing is enabled, so normal serving stays quiet.
 func (o CPUOptions) stage(name string, d time.Duration, cached bool) {
+	o.logStage("model_stage", "", 0, name, d, cached)
+}
+
+func (o CPUOptions) stageFor(model string, workers int, name string, d time.Duration, cached bool) {
+	o.logStage("model_stage", model, workers, name, d, cached)
+}
+
+func (o CPUOptions) logStage(msg, model string, workers int, name string, d time.Duration, cached bool) {
 	level := applog.LevelDebug
 	if o.timing {
 		level = applog.LevelInfo
 	}
-	applog.Log(context.Background(), level, "model_stage", "stage", name, "duration_ms", roundMS(float64(d)/1e6), "cached", cached)
+	args := []any{"stage", name, "duration_ms", roundMS(float64(d) / 1e6), "cached", cached}
+	if model != "" {
+		args = append([]any{"model", model}, args...)
+	}
+	if workers > 0 {
+		args = append(args, "workers", workers)
+	}
+	applog.Log(context.Background(), level, msg, args...)
+}
+
+// scanRecord reports one directory scan: how many checkpoints it resolved, the
+// concurrent worker bound and the total wall time, including sequential loads.
+func (o CPUOptions) scanRecord(models, workers int, d time.Duration, err error) {
+	level := applog.LevelDebug
+	if o.timing {
+		level = applog.LevelInfo
+	}
+	applog.Log(context.Background(), level, "model_scan", "models", models, "workers", workers,
+		"duration_ms", roundMS(float64(d)/1e6), "ok", err == nil)
 }
 
 func (o CPUOptions) resolveTrace() model.Trace {

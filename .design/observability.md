@@ -150,6 +150,8 @@ JSON 每行一个对象，`text` 使用同样的键值映射。所有时间均�
 | `prompt_tokens` / `output_tokens` / `cached_tokens` | 完整输入、生成与实际命中 token 数；嵌入请求只有 `prompt_tokens` |
 | `error_class` / `error_code` | 失败请求的固定分类：`canceled`、`resource`、`rejected`、`backend`、`invalid` 及更细的 code（`busy`、`policy`、`unsupported`、`stale`、`worker` 等）。完整错误正文不进入请求行 |
 
+冷启动使用两组记录。`model_stage` 带 `stage`（`stat`、`header`、`gguf`、`tokenizer`、`template`、`digest`）、`duration_ms` 与 `cached`；目录扫描时另带 `model`（检查点文件名）和 `workers`（并发上限），说明阶段属于哪个文件、池开多大。`model_scan` 在每次目录扫描结束时写一条，带 `models`、`workers`、`duration_ms`（含串行加载）与 `ok`，用于衡量整次冷启动。两者默认 `debug`，`-timing` 提升为 `info`。
+
 **级别与事件**　成功请求记 `info`；`busy` 与 `canceled` 记 `warn`；其余失败记 `error`。副本路由决策记 `debug`，只含原因枚举；模型加载、卸载与重载记 `info`，加载失败记 `error`。`-log-level` 在 handler 层过滤，被过滤的记录不构造字段。
 
 **脱敏**　请求行只由 `Sample` 的计数、时间和枚举字段，以及作用域的 `request_id`、`model`、`replica`、`route` 组成。提示正文、生成文本、身份值、`Authorization`、Scope、会话句柄、模型路径和图片数据从不写入。冷加载失败先经过 `redactPaths` 再记录；请求完成行只记错误分类，不记错误字符串。`X-Request-Id` 是唯一来自外部的自由字符串，仍受 1–128 可见 ASCII 限制。

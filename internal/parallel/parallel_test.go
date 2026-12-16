@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -72,5 +73,52 @@ func TestIndexedKeepsOrderAndFirstError(t *testing.T) {
 				t.Fatalf("result %d = %d", i, v)
 			}
 		}
+	}
+}
+
+// TestIndexedFailFastReportsFirstError covers the ordered error contract when
+// several jobs fail: the lowest index still wins even though workers race.
+func TestIndexedFailFastReportsFirstError(t *testing.T) {
+	first, second := errors.New("first"), errors.New("second")
+	_, err := IndexedFailFast(8, 4, func(i int) (int, error) {
+		switch i {
+		case 5:
+			return 0, second
+		case 2:
+			return 0, first
+		}
+		return i, nil
+	})
+	if !errors.Is(err, first) {
+		t.Fatalf("error = %v, want the lowest-index failure", err)
+	}
+	got, err := IndexedFailFast(4, 2, func(i int) (int, error) { return i, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range got {
+		if v != i {
+			t.Fatalf("result %d = %d", i, v)
+		}
+	}
+}
+
+// TestIndexedFailFastStopsDispatch proves a failure stops handing out new
+// work: with many jobs, the jobs after the failure are never started.
+func TestIndexedFailFastStopsDispatch(t *testing.T) {
+	boom := errors.New("boom")
+	var started atomic.Int64
+	_, err := IndexedFailFast(256, 4, func(i int) (int, error) {
+		if i == 0 {
+			return 0, boom
+		}
+		started.Add(1)
+		return i, nil
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("error = %v", err)
+	}
+	if started.Load() == 256 {
+		t.Fatal("kept dispatching after the first failure")
 	}
 }

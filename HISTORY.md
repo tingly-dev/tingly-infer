@@ -1525,3 +1525,27 @@ LIB=lib/b13171/linux-amd64-cpu task parity:llamart
 结果：10 通过，0 失败，1 跳过，退出码 0；报告写入 `.local/parity-llamart-report.json`。门禁 `required` 扩到除音频外的十个用例。embedding 侧绑定 `llama_model_n_embd_out`、`llama_get_embeddings_seq`、`llama_get_embeddings`、`llama_encode` 并暴露 `PoolingType`；适配器侧绑定 `llama_adapter_lora_init/free`、`llama_set_adapters_lora` 与四个 metadata getter；mtmd 侧新增固定 `mtmd-helper.h`（SHA-256 `be9102…c3d10`），生成器按 `library: mtmd` 把 25 个 `mtmd_*` 符号绑定到同目录 `libmtmd`，公开 `MTMD`/`Projector`/`Bitmap`/`Chunks`。图像经 helper 解码，音频复用纯 Go WAV 解码后 `BitmapFromAudio`，与 yzma 路径相同。
 
 `llama/surface_live_test.go` 另从公共 API 验证三块表面：`TestEmbeddingsSurface`（bge `llama_encode` 与池化向量）、`TestAdapterSurface`（metadata、scale 1 改变 logits、scale 0 与基座逐位一致）、`TestProjectorSurface`（SmolVLM 图像分块 eval 与 logits 宽度），缺环境变量时 skip。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。未验证 GPU、并发或音频实机（LFM2-Audio 资产未固定）；`chat-template` 仍是唯一未绑定表面。
+
+## 2026-12-16 · 目录模型并行摘要与解析
+
+多模型目录的冷启动原先在 `scanModels` 中逐个解析 GGUF：每个文件串行地流式计算整文件 SHA-256。三个本地模型合计约 1.4 GiB，严格模式下仅解析就占 5.3 s 以上。本次把检查点与投影的解析放进有界池（最多 4 个 goroutine，另受 `GOMAXPROCS` 限制），结果仍按目录顺序校验，新实例仍串行加载；解析失败后停止派发新哈希，但回收在途任务，整次更新保持全有或全无。每个解析只持有一个 32 MiB 有界头部、1 MiB 读缓冲与分词器临时内存，峰值约 `workers × 33 MiB`，与文件大小无关。
+
+测量环境：Xeon E5-2698 v4（80 线程，AVX2、无 SHA-NI），Go 1.27，`CGO_ENABLED=0`，模型文件已在 page cache 中，运行期间 load average 5.4–12.3（与其他线程共享主机，数字有波动）。目录内为 Qwen2.5-0.5B Q8_0（645 MiB）、Qwen3-0.6B Q8_0（610 MiB）与 SmolLM2-135M Q8_0（139 MiB），硬链接自共享缓存。
+
+| 场景（3 个模型，仅解析与校验） | 改前（串行） | 改后（并行） | 倍数 |
+| --- | --- | --- | --- |
+| `-strict-digest`，逐字节摘要 | 5.29–6.88 s | 2.45–2.49 s | 2.1–2.8× |
+| 摘要缓存命中（只读头部） | 0.44–0.47 s | 0.20–0.27 s | ~1.8–2.2× |
+
+串行逐文件耗时：Qwen2.5 2.44 s、Qwen3 2.34 s、SmolLM2 0.57 s；并行时三个文件重叠，墙钟约等于最慢文件（2.5 s），单文件耗时因共享内存带宽升到约 2.55 s / 2.32 s / 0.57 s。摘要缓存命中时三个文件各自 0.17–0.20 s / 0.18–0.20 s / 0.09 s。可复现的基准同时加入 [directory_bench_test.go](internal/runtime/directory_bench_test.go)：
+
+```sh
+TINGLY_SCAN_DIR=/path/to/models CGO_ENABLED=0 go test ./internal/runtime \
+    -run '^$' -bench BenchmarkDirectoryScan -benchtime 3x
+```
+
+同一目录、同一主机上，低负载（load average ≈ 5）时 `strict` 2.47 s/op、`cached` 0.28 s/op；负载升到 60 以上时同一基准为 3.70 s/op 与 0.71 s/op，说明共享主机的绝对值只能同机对比（加载已用空实现替换，只测解析与校验）。
+
+端到端 `OpenDirectoryWithOptions` 用 Qwen2.5 与 Qwen3 两个模型、GoInfer 后端验证（SmolLM2 需要 llama 后端，未纳入本轮端到端）：严格模式 3.91–4.26 s，改前同目录为 5.72 s；摘要缓存命中时冷启动约 3.1–3.8 s，其中 GoInfer `native_load` 占 1.4–1.5 s/模型，加载噪声大于本轮扫描收益，因此不把该组作为主要对比。`model_scan` 记录可直接给出含加载的总耗时，例如 `models=2 workers=2 duration_ms=3912.872 ok=true`。
+
+同时修正 pinned 扫描此前仍对投影使用摘要缓存的问题：`pinned` 现在与权重一样对投影逐字节重算，缓存命中测试覆盖两种模式。新增/调整的测试：[directory_test.go](internal/runtime/directory_test.go) 覆盖并发解析峰值、加载保持串行、首个失败按目录顺序返回、失败后回收在途 goroutine、投影错误优先、重复 ID 拒绝且不加载、重载失败保留旧快照、实例复用与 pinned 投影重算；[parallel_test.go](internal/parallel/parallel_test.go) 覆盖 `IndexedFailFast` 的首错顺序与停止派发。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`CGO_ENABLED=1 go test -race ./internal/runtime ./internal/parallel` 通过。未验证 llama.cpp 后端的真实目录加载、GPU 与 macOS。
