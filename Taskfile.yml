@@ -266,6 +266,11 @@ tasks:
       - task: build
       - '"{{.BIN}}" -lib "$INFER_LIB" -check-lib {{.CLI_ARGS}}'
 
+  llama:verify-manifest:
+    desc: HEAD every pinned llama.cpp archive and compare with the published release (needs network)
+    cmds:
+      - CGO_ENABLED=0 go run ./script/llama -verify-manifest
+
   image:list:
     desc: List pinned image models, their files and sizes
     cmds:

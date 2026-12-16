@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,25 +109,69 @@ func TestTARLinks(t *testing.T) {
 }
 
 func TestTargets(t *testing.T) {
-	for _, os := range []string{"linux", "darwin", "windows"} {
-		profiles := []string{"cpu", "amd", "cuda"}
-		if os == "darwin" {
-			profiles = []string{"cpu", "metal"}
+	if err := validateManifest(packages); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := releaseURL("cudart-llama-bin-win-cuda-12.4-x64.zip"), "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip"; got != want {
+		t.Fatalf("releaseURL = %q, want %q", got, want)
+	}
+}
+
+// TestExpectedAssets pins the naming scheme itself, including the Windows
+// cudart form (no build number in the name) that differs from Linux.
+func TestExpectedAssets(t *testing.T) {
+	cases := map[string][]string{
+		"linux-amd64-cpu":   {"llama-b13171-bin-ubuntu-x64.tar.gz"},
+		"linux-arm64-amd":   {"llama-b13171-bin-ubuntu-vulkan-arm64.tar.gz"},
+		"windows-amd64-cpu": {"llama-b13171-bin-win-cpu-x64.zip"},
+		"darwin-arm64-metal": {
+			"llama-b13171-bin-macos-arm64.tar.gz",
+		},
+		"windows-amd64-cuda": {
+			"llama-b13171-bin-win-cuda-12.4-x64.zip",
+			"cudart-llama-bin-win-cuda-12.4-x64.zip",
+		},
+		"windows-arm64-cuda": {
+			"llama-b13171-bin-win-cuda-13.5-arm64.zip",
+			"cudart-llama-bin-win-cuda-13.5-arm64.zip",
+		},
+		"linux-amd64-cuda": {
+			"llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			"cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz",
+		},
+	}
+	for target, want := range cases {
+		got, err := expectedAssets(target)
+		if err != nil {
+			t.Errorf("%s: %v", target, err)
+			continue
 		}
-		for _, arch := range []string{"amd64", "arm64"} {
-			for _, profile := range profiles {
-				key := os + "-" + arch + "-" + profile
-				assets := packages[key]
-				if len(assets) == 0 || profile == "cuda" && len(assets) != 2 {
-					t.Fatal(key)
-				}
-				for _, a := range assets {
-					if len(a.sha256) != 64 || a.size < 1 {
-						t.Fatal(a)
-					}
-				}
-			}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", target, got, want)
 		}
+	}
+	for _, target := range []string{"darwin-amd64-cuda", "windows-amd64-metal", "aix-amd64-cpu", "linux-amd64-tpu"} {
+		if _, err := expectedAssets(target); err == nil {
+			t.Errorf("%s: accepted invalid target", target)
+		}
+	}
+}
+
+// TestManifestRejectsWrongName proves the offline check catches the reported
+// typo: a Windows cudart archive without the -x64 suffix.
+func TestManifestRejectsWrongName(t *testing.T) {
+	broken := make(map[string][]asset, len(packages))
+	for target, assets := range packages {
+		broken[target] = slices.Clone(assets)
+	}
+	broken["windows-amd64-cuda"][1].name = "cudart-llama-bin-win-cuda-12.4.zip"
+	if err := validateManifest(broken); err == nil {
+		t.Fatal("accepted misnamed Windows cudart archive")
+	}
+	broken["windows-amd64-cuda"][1].name = "cudart-llama-bin-win-cuda-12.4-x64.zip"
+	broken["windows-amd64-cuda"][1].sha256 = strings.ToUpper(broken["windows-amd64-cuda"][1].sha256)
+	if err := validateManifest(broken); err == nil {
+		t.Fatal("accepted non-canonical SHA-256")
 	}
 }
 

@@ -22,6 +22,8 @@ task start MODEL=.local/qwen.gguf
 
 例如在 Windows AMD 主机分别运行 `task llama:fetch TARGET=win:amd`、`task llama:check TARGET=win:amd`、`task start TARGET=win:amd`。fetch 可跨平台下载，CPU_ARCH 可指定 amd64 或 arm64。check 和 start 只运行本机配置。驱动由系统提供。CUDA 首次下载数百 MiB，解压时还需同时容纳压缩包和动态库。
 
+Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-win-cuda-12.4-x64.zip`；Linux 则是 `cudart-llama-b13171-bin-ubuntu-cuda-…`。清单由离线命名测试和可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）校验，后者对每个归档发 HEAD 比对大小，并按 GitHub release 元数据比对大小与 SHA-256，不下载归档。Windows CUDA 包尚未在真机下载、解压或加载，Windows CUDA 推理待真机验证。
+
 默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过。校验失败时先将旧目录移出 lib，再重新 fetch。
 
 缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](script/llama/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
