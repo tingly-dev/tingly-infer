@@ -47,7 +47,7 @@ flowchart TB
 | 离线批处理 | [批量推理](control.md#批量推理) | [后台优先级、分块与开发入口](control.md#批量推理) |
 | 投机解码 | [受阻的草稿模型调研](speculative.md) | [解阻后的设计](speculative.md#解阻后的设计整理自本次需求尚未实现) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |
-| 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md)、[压力与混沌测试](benchmarks.md#跨特性压力与混沌测试)、[输入解析模糊测试](fuzzing.md)、[后端对拍](parity.md) | [基准比较](benchmarks.md#基准比较)、[模板沙箱取舍](fuzzing.md#取舍与剩余风险) |
+| 观测与回归 | [请求指标与 Prometheus](observability.md)、[评测套件](benchmarks.md)、[压力与混沌测试](benchmarks.md#跨特性压力与混沌测试)、[输入解析模糊测试](fuzzing.md)、[后端对拍](parity.md) | [基准比较](benchmarks.md#基准比较)、[后端横向对比](benchmarks.md#后端横向对比)、[模板沙箱取舍](fuzzing.md#取舍与剩余风险) |
 | 安全边界 | [HTTP 面与原生 API](security.md) | [信任边界](security.md#信任边界)、[审计表](security.md#审计表)、[接受项](security.md#接受项与剩余风险) |
 | 外部引擎 | [MLX 接入的重新评估](mlx.md)、[Go 图构建](mlx.md#go-图构建mlxgo2026-12-15) | [方案比较与推荐](mlx.md#结论)、[运行时库供给](mlx.md#运行时库供给mlxfetch2026-12-15)、[不依赖 Python 复用 MLX 模型图](mlx.md#不依赖-python-复用-mlx-模型图2026-12-15-验证)、[导出流水线](mlx.md#导出流水线2026-12-15)、[算子绑定](mlx.md#mlx-c-算子绑定mlxrt2026-12-15)、[对齐 Oracle](mlx.md#对齐-oracle2026-12-15)、[MLX 后端重新评估](execution.md#mlx-后端重新评估-2026-12-15) |
 | 图像生成 | [stable-diffusion.cpp 绑定](image.md)、[接入管理层](image.md#接入管理层第二阶段设计)、[模型供给](image.md#模型供给)、[图像编辑](image.md#图像编辑img2img-与局部重绘2026-12-15) | [经 purego 加载 sd.cpp](image.md#决策经-purego-动态加载-stable-diffusioncpp)、[进程内共存](image.md#进程内共存) |
