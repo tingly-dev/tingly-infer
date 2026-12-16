@@ -50,6 +50,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.routing.Cache, "route-cache-weight", infer.DefaultRouteWeights().Cache, "extra leases a replica holding the request's prefix may carry and still be preferred (0 disables)")
 	fs.IntVar(&s.routing.Pinned, "route-pin-weight", infer.DefaultRouteWeights().Pinned, "extra weight when that prefix has a live cache_control pin")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
+	fs.Var(bindingValue{&opts.LlamaBinding}, "llama-binding", "llama.cpp text binding: yzma (default) or own (self-owned llama package)")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.DurationVar(&s.drain, "drain-timeout", 30*time.Second, "how long SIGTERM/SIGINT waits for in-flight requests and workers before a forced exit")
 	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
@@ -78,6 +79,26 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 // kvTypeValue binds -kv-type to a typed option so both the command line and
 // InferenceService files validate the element type as they set it.
 type kvTypeValue struct{ v *infer.KVType }
+
+// bindingValue validates the llama binding while flags and YAML are applied,
+// so a typo fails before any model is loaded.
+type bindingValue struct{ v *string }
+
+func (b bindingValue) String() string {
+	if b.v == nil {
+		return ""
+	}
+	return *b.v
+}
+
+func (b bindingValue) Set(s string) error {
+	switch s {
+	case "", "yzma", "own":
+		*b.v = s
+		return nil
+	}
+	return fmt.Errorf("unknown llama binding %q (want yzma or own)", s)
+}
 
 func (k kvTypeValue) String() string {
 	if k.v == nil {

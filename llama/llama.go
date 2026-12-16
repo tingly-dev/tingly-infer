@@ -26,6 +26,13 @@ type Options struct {
 	Logger Logger
 	// Progress, when non-nil, receives model-load progress from llama.cpp.
 	Progress func(Progress)
+	// SkipBackendInit loads and binds the library without calling
+	// llama_backend_init and ggml_backend_load_all_from_path. Set it when
+	// another binding in the same process (for example yzma) already
+	// initialized the same native build: backend initialization and plugin
+	// loading are process-wide, and repeating them registers duplicate
+	// devices. A fresh process must leave it false.
+	SkipBackendInit bool
 }
 
 // Logger receives diagnostics. The signature matches log.Logger's Printf.
@@ -130,8 +137,10 @@ func New(opt Options) (*Library, error) {
 			return true
 		})
 	}
-	l.sym.llamaBackendInit()
-	l.sym.ggmlBackendLoadAllFromPath(filepath.Dir(path))
+	if !opt.SkipBackendInit {
+		l.sym.llamaBackendInit()
+		l.sym.ggmlBackendLoadAllFromPath(filepath.Dir(path))
+	}
 	if opt.Logger != nil {
 		opt.Logger.Printf("llama: loaded %s (%s, %s)", path, got, LlamaCPPVersion)
 	}
