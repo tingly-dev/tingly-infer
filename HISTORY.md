@@ -1187,3 +1187,27 @@ LIB=lib/b13171/linux-amd64-cpu task parity:llamart
 结果：7 通过，0 失败，4 跳过，退出码 0；报告写入 `.local/parity-llamart-report.json`。门禁清单把七个文本用例列入 `required`（skip 即失败），并把 logits/embedding 容差从基线的 `1e-2`/`1e-3` 收紧到 `1e-6`。为复现，绑定新增 `llama_vocab_is_eog`、`llama_sampler_init_grammar(_lazy_patterns)`、`llama_sampler_apply` 与 `llama_token_data(_array)`，并在 `ContextParams` 暴露 `TypeK`/`TypeV`/`OpOffload`。门禁同时修正了 yzma parity 适配器没有打开生产加载器 `NativeGrammar` 的盲点：修正后 `qwen25-tools` 先以 17 对 19 个 token 失败，绑定补齐 grammar 后才通过。`llama/parity_test.go` 逐 token 比较两实现的 EOG 分类，并用固定 grammar 逐位比较 masking 后的 logits；`TestParityYzma` 仍为 argmax 271、`max-logit-diff=0`。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix` 与 `task docs:check` 通过。
 
 embedding、适配器和 mtmd 表面所需的符号记录在 `llama/surface.yaml` 的 `followups`，本轮不实现；`chat-template` 也只登记。未验证 GPU、并发或吞吐。
+
+## 2026-12-16 · 自持绑定补齐 embedding、LoRA 与 mtmd
+
+[迁移门禁](.design/execution.md#迁移门禁2026-12-16)的剩余表面在自持 `llama` 包中补齐。Linux amd64 CPU，Go 1.27.3，llama.cpp b13171，窗口按用例（文本 2048、bge 512、SmolVLM 2048），`LIB=lib/b13171/linux-amd64-cpu`。共享缓存权重：Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M-Instruct Q8_0 与其 mmproj、qwen2.5-0.5b astrotrust LoRA（r=8，alpha=16）。
+
+```sh
+export TINGLY_QWEN=... TINGLY_QWEN3=...
+export TINGLY_EMBED=... TINGLY_LORA=...
+export TINGLY_VLM=... TINGLY_MMPROJ=...
+LIB=lib/b13171/linux-amd64-cpu task parity:llamart
+```
+
+| 用例 | 结果 | 数值 |
+| --- | --- | --- |
+| qwen25-logits / qwen25-prefix / qwen25-kv-q8 | pass | logits `max_abs=0`，cosine 1 |
+| qwen25-chat / qwen25-tools / qwen3-thinking-on / qwen3-thinking-off | pass | 文本、token 数、停止原因一致 |
+| bge-embed | pass | 三条文本的归一化向量 `max_abs=0`，cosine 1 |
+| smolvlm-vision | pass | 图像分块与贪心回答一致 |
+| qwen25-lora | pass | scale 1 生效，scale 0 与基座 `max_abs=0` |
+| lfm2-audio | skip | 未设置 `TINGLY_AUDIO` |
+
+结果：10 通过，0 失败，1 跳过，退出码 0；报告写入 `.local/parity-llamart-report.json`。门禁 `required` 扩到除音频外的十个用例。embedding 侧绑定 `llama_model_n_embd_out`、`llama_get_embeddings_seq`、`llama_get_embeddings`、`llama_encode` 并暴露 `PoolingType`；适配器侧绑定 `llama_adapter_lora_init/free`、`llama_set_adapters_lora` 与四个 metadata getter；mtmd 侧新增固定 `mtmd-helper.h`（SHA-256 `be9102…c3d10`），生成器按 `library: mtmd` 把 25 个 `mtmd_*` 符号绑定到同目录 `libmtmd`，公开 `MTMD`/`Projector`/`Bitmap`/`Chunks`。图像经 helper 解码，音频复用纯 Go WAV 解码后 `BitmapFromAudio`，与 yzma 路径相同。
+
+`llama/surface_live_test.go` 另从公共 API 验证三块表面：`TestEmbeddingsSurface`（bge `llama_encode` 与池化向量）、`TestAdapterSurface`（metadata、scale 1 改变 logits、scale 0 与基座逐位一致）、`TestProjectorSurface`（SmolVLM 图像分块 eval 与 logits 宽度），缺环境变量时 skip。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。未验证 GPU、并发或音频实机（LFM2-Audio 资产未固定）；`chat-template` 仍是唯一未绑定表面。
