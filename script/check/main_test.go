@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -238,6 +241,94 @@ func TestCheckArgumentErrorsUseUsageExit(t *testing.T) {
 	}
 	if !strings.Contains(stderr, `unexpected argument "extra"`) {
 		t.Errorf("stderr does not explain the argument error:\n%s", stderr)
+	}
+}
+
+// TestGeneratedDetectsStaleLicenseRecord proves the licence record is part of
+// `generated`: a clean tree passes, and one byte of drift fails with the
+// stale file and the command that regenerates it. The test runs on a copy so
+// the checkout is never modified.
+func TestGeneratedDetectsStaleLicenseRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the real generators")
+	}
+	if _, err := exec.LookPath("task"); err != nil {
+		t.Skip("the task binary is not in PATH")
+	}
+	src, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	copyTree(t, src, root)
+	c := &context{root: root, out: io.Discard, errOut: io.Discard}
+	if err := checkGenerated(c); err != nil {
+		t.Fatalf("clean copy: %v", err)
+	}
+
+	path := filepath.Join(root, "THIRD_PARTY_LICENSES.txt")
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(current, "deliberately stale\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = checkGenerated(c)
+	if err == nil {
+		t.Fatal("generated accepted a stale THIRD_PARTY_LICENSES.txt")
+	}
+	for _, want := range []string{"THIRD_PARTY_LICENSES.txt", "go run ./script/licenses -write"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// copyTree copies the working tree into dst. Heavy and version-control trees
+// are skipped; the copy only needs what the generators read.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	skip := map[string]bool{
+		".git": true, ".claude": true, ".local": true,
+		"dist": true, "lib": true, "library": true, "node_modules": true,
+	}
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if filepath.Dir(rel) == "." && skip[d.Name()] {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatalf("copy tree: %v", err)
 	}
 }
 

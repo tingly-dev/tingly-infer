@@ -9,9 +9,12 @@
 //
 // -write regenerates the file that release archives ship: a table of linked Go
 // modules with per-module copyright, one copy of each licence type used, and the
-// upstream NOTICE files. -check fails when the committed file is stale; CI and
-// the container build run it. With neither flag the freshly generated text is
-// printed to stdout, which is useful when reviewing a dependency upgrade.
+// upstream NOTICE files. -check fails when the committed file is stale; CI, the
+// container build and `go run ./script/check generated` run it. Its exit status
+// is the machine-readable contract (0 current, 1 stale or generation failure,
+// 2 bad invocation), and callers relay the message instead of parsing it. With
+// neither flag the freshly generated text is printed to stdout, which is useful
+// when reviewing a dependency upgrade.
 package main
 
 import (

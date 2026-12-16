@@ -201,14 +201,22 @@ func checkRelease(c *context) error {
 	return nil
 }
 
-// checkGenerated proves every generated artifact matches its source of truth.
-// Each failure names the command that regenerates it.
+// checkGenerated proves every generated artifact matches its source of truth:
+// the notices, the licence record, the llama surface manifest, the regenerated
+// bindings and the Taskfile. Each failure names the command that regenerates it.
 func checkGenerated(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err
 	}
 	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/notices"); err != nil {
 		return fmt.Errorf("%w\nrun `go run ./script/notices -write` to regenerate the notices", err)
+	}
+	// -check is the whole interface: exit 0 means current, 1 means stale (or
+	// that the record cannot be generated) and 2 means a bad invocation. The
+	// check consumes only that status and relays the generator's diagnostics,
+	// so a wording change in script/licenses cannot break it.
+	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/licenses", "-check"); err != nil {
+		return fmt.Errorf("%w\nrun `go run ./script/licenses -write` to regenerate THIRD_PARTY_LICENSES.txt", err)
 	}
 	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/llamagen",
 		"-check", "-manifest", "llama/surface.yaml"); err != nil {
