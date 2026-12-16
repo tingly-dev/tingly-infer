@@ -65,7 +65,7 @@ task llama:upgrade-check VERSION=b13358          # 符号、签名、布局、�
 task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 分钟 soak
 ```
 
-报告写到 `.local/upgrade/<version>/report.md` 与同目录 `report.json`，结论为 `GO`、`GO-WITH-CAVEATS`、`NO-GO`（退出码 2）或 `ERROR`（退出码 1）。`-symbols-only` 只下载并比对符号，适合网络受限时先做粗筛；`-dir` 直接使用已解压的候选目录，跳过下载。
+报告写到 `.local/upgrade/<version>/report.md` 与同目录 `report.json`，结论为 `GO`、`GO-WITH-CAVEATS`、`NO-GO`（退出码 2）。工具自身错误（清单缺失、写报告失败等）以退出码 1 结束且不生成报告。任何未执行或无法完成的检查（无 C++ 编译器、头文件缺失、未跑集成、`-symbols-only`）都会降级为 `GO-WITH-CAVEATS`；无法检查的候选库按 `NO-GO` 处理。`-symbols-only` 只下载并比对符号，适合网络受限时先做粗筛；`-dir` 直接使用已解压的候选目录，跳过下载。
 
 **1. 发行产物**　工具按目标三元组复用[安装清单](../script/llama/assets.go) 的归档名，在 GitHub release 中查找同名资产。摘要优先使用 release 资产自带的 `sha256:` digest；发行页没有摘要时必须传 `--sha256`，两者同时存在则必须一致。大小与 SHA-256 都匹配才发布到临时文件并解压。归档改名或拆分按 `NO-GO` 报告，并列出可用文件名；这时先更新 `script/llama/assets.go` 与安装器测试，再重跑。
 
@@ -75,7 +75,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **4. 结构布局**　选择编译探针而不是文本解析：C++ 探针包含候选头文件，打印 yzma 按值填充的结构体 `sizeof` 和 `offsetof`，与固定头文件的探针结果逐项比较。布局偏移是 ABI 事实，文本比较只能提示人工复核；字段被删除或被移动时探针编译失败本身就是可报告的结论。`mtmd.h` 无条件包含 C++ 标准库，所以探针必须用 C++ 编译器（`CXX` 或 `c++`/`g++`/`clang++`），这是**仅开发工具**的依赖，`CGO_ENABLED=0` 构建不受影响。没有编译器时结论降级为人工复核。探针编译的是候选发行版头文件，属于可信边界之外的内容，只在开发机运行。
 
-**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线绑定录制主机的 CPU、线程数（固定 4）与库版本，用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
+**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线绑定录制主机的 CPU、线程数（固定 4）与库版本，用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
 
 **6. 集成门槛**　`-full` 用候选库作为 `YZMA_LIB` 运行 `task e2e` 和 `task soak -- -duration 1m`，环境里沿用 `TINGLY_QWEN`、`TINGLY_EMBED`、`TINGLY_VLM`、`TINGLY_MMPROJ`。不传 `-full` 时报告打印可直接复制的完整命令，结论记为 caveat。
 
@@ -83,7 +83,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`script/llama/assets.go` 的文件名/大小/摘要与 `LLAMA.md`，按需更新安装器目标测试；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
-**限制**　工具在宿主目标上运行，交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
+**限制**　工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 
 ## 后端职责
 

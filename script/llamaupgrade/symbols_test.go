@@ -125,3 +125,10 @@ func TestWriteAndLoadManifest(t *testing.T) {
 		t.Fatalf("roundtrip %+v != %+v", m, got)
 	}
 }
+
+func TestUninspectedLibraryIsABlocker(t *testing.T) {
+	blockers, caveats := symbolVerdict([]symbolDiff{{Library: "mtmd", LoadError: "libmtmd.so: no such file"}})
+	if len(blockers) != 1 || len(caveats) != 0 {
+		t.Fatalf("blockers=%v caveats=%v", blockers, caveats)
+	}
+}

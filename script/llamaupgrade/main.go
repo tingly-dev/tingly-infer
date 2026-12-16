@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -35,6 +37,7 @@ type options struct {
 	pinLib       string
 	out          string
 	writeBase    bool
+	forceBase    bool
 	emitManifest bool
 }
 
@@ -57,6 +60,7 @@ func main() {
 	flag.StringVar(&o.pinLib, "pin-lib", pinLibDefault(), "installed pinned library directory")
 	flag.StringVar(&o.out, "out", "", "report directory (default .local/upgrade/<version>)")
 	flag.BoolVar(&o.writeBase, "write-baseline", false, "record the behaviour baseline from -pin-lib and exit")
+	flag.BoolVar(&o.forceBase, "force-baseline", false, "with -write-baseline, allow dropping embedding/vision sections")
 	flag.BoolVar(&o.emitManifest, "emit-manifest", false, "regenerate the symbol manifest from the yzma module source and exit")
 	flag.Parse()
 	if o.full && o.soakDuration < time.Minute {
@@ -84,11 +88,8 @@ func main() {
 			}
 			fmt.Println(rep.verdictLine())
 			fmt.Println("report:", md)
-			switch {
-			case strings.HasPrefix(rep.Verdict, "NO-GO"):
+			if strings.HasPrefix(rep.Verdict, "NO-GO") {
 				os.Exit(2)
-			case strings.HasPrefix(rep.Verdict, "ERROR"):
-				os.Exit(1)
 			}
 			return
 		}
@@ -110,7 +111,31 @@ func pinLibDefault() string {
 	if v := os.Getenv("YZMA_LIB"); v != "" {
 		return v
 	}
-	return filepath.Join("lib", pinVersion, hostTarget())
+	base := filepath.Join("lib", pinVersion)
+	// task llama:fetch installs <GOOS>-<GOARCH>-<profile>, and the profile is
+	// metal on a default macOS build and cuda/amd on GPU hosts. Prefer the CPU
+	// profile (the behaviour baseline is recorded there) but accept any
+	// installed profile for this OS/arch instead of inventing a path.
+	entries, err := os.ReadDir(base)
+	if err == nil {
+		prefix := runtime.GOOS + "-" + runtime.GOARCH + "-"
+		var candidates []string
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+				candidates = append(candidates, e.Name())
+			}
+		}
+		sort.Strings(candidates)
+		for _, name := range candidates {
+			if strings.HasSuffix(name, "-cpu") {
+				return filepath.Join(base, name)
+			}
+		}
+		if len(candidates) > 0 {
+			return filepath.Join(base, candidates[0])
+		}
+	}
+	return filepath.Join(base, hostTarget())
 }
 
 func reportDir(o options) string {
@@ -180,6 +205,16 @@ func recordBaseline(o options) error {
 	if b.Chat == nil {
 		return errors.New("chat probe is required")
 	}
+	if old, err := readBaseline(o.baseline); err != nil {
+		return err
+	} else if old != nil && !o.forceBase {
+		if old.Embed != nil && b.Embed == nil {
+			return errors.New("refusing to drop the embedding section; set TINGLY_EMBED/-embed-model or pass -force-baseline")
+		}
+		if old.Vision != nil && b.Vision == nil {
+			return errors.New("refusing to drop the vision section; set TINGLY_VLM + TINGLY_MMPROJ or pass -force-baseline")
+		}
+	}
 	if err := writeBaseline(o.baseline, b); err != nil {
 		return err
 	}
@@ -248,10 +283,10 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 	rep.Symbols = symbols
 	blockers, caveats := symbolVerdict(symbols)
 	if o.symbolsOnly {
+		caveats = append(caveats, "symbols-only: header signatures, struct layouts and behaviour were not checked")
 		rep.Verdict = decideVerdict(blockers, caveats)
 		rep.Reasons = append(rep.Reasons, blockers...)
 		rep.Reasons = append(rep.Reasons, caveats...)
-		rep.Notes = append(rep.Notes, "symbols-only: headers, struct layouts, behaviour and integration were not checked")
 		rep.FollowUps = append(rep.FollowUps, standardFollowUps(o.version)...)
 		return rep, nil
 	}
@@ -273,20 +308,33 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			return nil, err
 		}
 	}
-	rep.Headers = buildHeaderSection(manifest, pinHeaders, nextHeaders, append(pinProblems, nextProblems...))
+	headerProblems := append(pinProblems, nextProblems...)
+	rep.Headers = buildHeaderSection(manifest, pinHeaders, nextHeaders, headerProblems)
+	if rep.Headers.Note != "" {
+		caveats = append(caveats, "header signatures not fully verified: "+rep.Headers.Note)
+	}
+	if len(headerProblems) > 0 {
+		caveats = append(caveats, "header fetch problems: "+strings.Join(headerProblems, "; "))
+	}
 	if len(rep.Headers.Changed) > 0 {
 		blockers = append(blockers, fmt.Sprintf("%d declaration(s) changed", len(rep.Headers.Changed)))
 		for _, c := range rep.Headers.Changed {
 			caveats = append(caveats, "signature changed: "+c.Symbol)
 		}
 	}
-	if rep.Headers.Note == "" && o.noProbe {
+	switch {
+	case o.noProbe:
 		rep.Layout = &layoutSection{Note: "layout probe disabled by -no-probe; manual review required"}
-	} else if rep.Headers.Note == "" {
+	case !usableHeaders(pinHeaders) || !usableHeaders(nextHeaders):
+		rep.Layout = &layoutSection{Note: "essential headers (llama.h, mtmd.h) unavailable; manual review required"}
+	default:
 		rep.Layout = buildLayoutSection(pinHdr, nextHdr, work, o.version)
 		if len(rep.Layout.Changed) > 0 || len(rep.Layout.Broken) > 0 {
 			blockers = append(blockers, fmt.Sprintf("struct layout changed (%d values, %d broken structs)", len(rep.Layout.Changed), len(rep.Layout.Broken)))
 		}
+	}
+	if rep.Layout.Note != "" {
+		caveats = append(caveats, "struct layout not verified: "+rep.Layout.Note)
 	}
 
 	// Behaviour baseline.
@@ -312,6 +360,9 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 		} else {
 			if base.Host != got.Host || base.Threads != got.Threads {
 				caveats = append(caveats, fmt.Sprintf("baseline host %s/%d threads differs from probe %s/%d", base.Host, base.Threads, got.Host, got.Threads))
+			}
+			if base.Pin != pinVersion {
+				caveats = append(caveats, fmt.Sprintf("baseline was recorded for %s, not the pinned %s; re-record it", base.Pin, pinVersion))
 			}
 			checks := compareBehavior(base, got)
 			rep.Behavior.Checks = checks
@@ -349,6 +400,10 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 	rep.Reasons = append(blockers, caveats...)
 	rep.FollowUps = followUps(o, rep)
 	return rep, nil
+}
+
+func usableHeaders(h map[string][]byte) bool {
+	return len(h["llama.h"]) > 0 && len(h["mtmd.h"]) > 0
 }
 
 func buildHeaderSection(m *symManifest, pin, next map[string][]byte, problems []string) *headerSection {
@@ -403,7 +458,10 @@ func removedRequired(symbols []symbolDiff) int {
 func symbolVerdict(symbols []symbolDiff) (blockers, caveats []string) {
 	for _, s := range symbols {
 		if s.LoadError != "" {
-			caveats = append(caveats, s.Library+": "+s.LoadError)
+			// An uninspected library cannot be proven compatible. Treat it as
+			// a blocker instead of a caveat so a missing archive or a host
+			// without nm never yields a GO verdict.
+			blockers = append(blockers, s.Library+" could not be inspected: "+s.LoadError)
 		}
 		if len(s.Removed) > 0 {
 			blockers = append(blockers, fmt.Sprintf("%s: %d required symbol(s) removed: %s", s.Library, len(s.Removed), strings.Join(s.Removed, ", ")))
@@ -635,6 +693,9 @@ func verifyManifestAgainstPin(m *symManifest, dir, target string) error {
 	}
 	var bad []string
 	for _, d := range diffSymbols(m, dir, target) {
+		if d.LoadError != "" {
+			return fmt.Errorf("cannot verify pinned library %s: %s", dir, d.LoadError)
+		}
 		for _, sym := range d.Removed {
 			bad = append(bad, d.Library+"/"+sym)
 		}

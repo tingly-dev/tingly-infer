@@ -336,7 +336,7 @@ func probeEmbedding(modelPath string) (*embedBaseline, error) {
 	if err != nil || len(vec) != nEmbd {
 		return nil, fmt.Errorf("embedding vector (%v, len %d want %d)", err, len(vec), nEmbd)
 	}
-	norm := math.Sqrt(float64(l2Norm(vec)))
+	norm := float64(l2Norm(vec))
 	if norm == 0 {
 		return nil, errors.New("embedding has zero norm")
 	}

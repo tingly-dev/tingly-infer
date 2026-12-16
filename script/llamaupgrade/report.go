@@ -138,7 +138,8 @@ func (r *report) markdown() string {
 		b.WriteString("## Header signatures\n\n")
 		if r.Headers.Note != "" {
 			fmt.Fprintf(&b, "%s\n\n", r.Headers.Note)
-		} else {
+		}
+		if r.Headers.Note == "" {
 			fmt.Fprintf(&b, "Compared %d declarations; %d not declared in the scanned headers; %d changed.\n\n", r.Headers.Compared, r.Headers.Missing, len(r.Headers.Changed))
 			for _, c := range r.Headers.Changed {
 				fmt.Fprintf(&b, "- `%s`\n  - pin: `%s`\n  - candidate: `%s`\n", c.Symbol, truncate(c.Pin, 300), truncate(c.Next, 300))
@@ -146,35 +147,36 @@ func (r *report) markdown() string {
 			if len(r.Headers.MissingSyms) > 0 {
 				fmt.Fprintf(&b, "- %d required symbols have no declaration in the scanned headers: `%s`\n", len(r.Headers.MissingSyms), strings.Join(r.Headers.MissingSyms, "`, `"))
 			}
-			for _, p := range r.Headers.Problems {
-				fmt.Fprintf(&b, "- header problem: %s\n", p)
-			}
-			b.WriteString("\n")
 		}
+		for _, p := range r.Headers.Problems {
+			fmt.Fprintf(&b, "- header problem: %s\n", p)
+		}
+		b.WriteString("\n")
 	}
 	if r.Layout != nil {
 		b.WriteString("## Struct layout\n\n")
 		if r.Layout.Note != "" {
 			fmt.Fprintf(&b, "%s\n\n", r.Layout.Note)
-		} else {
+		}
+		if r.Layout.Note == "" {
 			fmt.Fprintf(&b, "Compiled probe checked %d struct/field values; %d changed", r.Layout.Checked, len(r.Layout.Changed))
 			if len(r.Layout.Broken) > 0 {
 				fmt.Fprintf(&b, "; %d structs failed to compile", len(r.Layout.Broken))
 			}
 			b.WriteString(".\n\n")
-			for _, c := range r.Layout.Changed {
-				fmt.Fprintf(&b, "- `%s`: pin %s, candidate %s\n", c.Key, c.Pin, c.Next)
-			}
-			keys := make([]string, 0, len(r.Layout.Broken))
-			for k := range r.Layout.Broken {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			for _, k := range keys {
-				fmt.Fprintf(&b, "- `%s` failed: %s\n", k, truncate(r.Layout.Broken[k], 500))
-			}
-			b.WriteString("\n")
 		}
+		for _, c := range r.Layout.Changed {
+			fmt.Fprintf(&b, "- `%s`: pin %s, candidate %s\n", c.Key, c.Pin, c.Next)
+		}
+		keys := make([]string, 0, len(r.Layout.Broken))
+		for k := range r.Layout.Broken {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "- `%s` failed: %s\n", k, truncate(r.Layout.Broken[k], 500))
+		}
+		b.WriteString("\n")
 	}
 	if r.Behavior != nil {
 		b.WriteString("## Behaviour baseline\n\n")

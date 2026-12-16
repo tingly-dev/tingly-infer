@@ -42,3 +42,14 @@ func TestReportWritesMarkdownAndJSON(t *testing.T) {
 		t.Fatal("unexpected report names")
 	}
 }
+
+func TestReportRendersHeaderProblemsEvenWithNote(t *testing.T) {
+	r := &report{
+		Version: "b2", Verdict: "GO-WITH-CAVEATS",
+		Headers: &headerSection{Note: "headers unavailable", Problems: []string{"ggml.h: 404"}},
+	}
+	body := r.markdown()
+	if !strings.Contains(body, "headers unavailable") || !strings.Contains(body, "ggml.h: 404") {
+		t.Fatalf("markdown omitted a header problem:\n%s", body)
+	}
+}
