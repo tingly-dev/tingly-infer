@@ -60,6 +60,8 @@ func runMain(args []string) error {
 			return runSetup(args[1:], os.Stdout)
 		case "doctor":
 			return runDoctor(args[1:], os.Stdout)
+		case "licenses":
+			return runLicenses(args[1:], os.Stdout)
 		}
 	}
 	return run()

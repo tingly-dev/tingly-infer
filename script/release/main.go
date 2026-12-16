@@ -43,9 +43,11 @@ const (
 	module      = "github.com/tingly-dev/tingly-infer"
 	binaryName  = "tingly-infer"
 	defaultDist = ".local/release"
-	// files shipped beside the binary. Missing license files are skipped so a
-	// trimmed source tree still builds a usable archive.
-	licenseFiles = "LICENSE.txt,LICENSE-COMMERCIAL.txt"
+	// files shipped beside the binary. The project licenses may be skipped so a
+	// trimmed source tree still builds a usable archive; the third-party notice
+	// is required because the binaries contain those components.
+	licenseFiles  = "LICENSE.txt,LICENSE-COMMERCIAL.txt,THIRD_PARTY_NOTICES.md"
+	requiredFiles = "THIRD_PARTY_NOTICES.md"
 )
 
 type target struct{ OS, Arch string }
@@ -209,9 +211,14 @@ func buildArtifact(root, outDir string, t target, version, commit, built string,
 
 	files := []archiveFile{{Path: bin, Mode: 0o755}}
 	for _, name := range strings.Split(licenseFiles, ",") {
-		if src := filepath.Join(root, name); fileExists(src) {
-			files = append(files, archiveFile{Path: src, Mode: 0o644})
+		src := filepath.Join(root, name)
+		if !fileExists(src) {
+			if name == requiredFiles {
+				return artifact{}, fmt.Errorf("missing %s; run `go run ./script/notices -write`", name)
+			}
+			continue
 		}
+		files = append(files, archiveFile{Path: src, Mode: 0o644})
 	}
 	archivePath := filepath.Join(outDir, t.archiveName(version))
 	if err := writeArchive(archivePath, files, built); err != nil {
