@@ -98,7 +98,7 @@ func TestMoveAsideAvoidsSameSecondCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := first + "-2"; backup != want {
+	if want := first + "-02"; backup != want {
 		t.Fatalf("backup = %q, want %q", backup, want)
 	}
 	if _, err := os.Lstat(first); err != nil {

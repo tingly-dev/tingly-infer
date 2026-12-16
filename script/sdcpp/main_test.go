@@ -173,11 +173,21 @@ func TestArchiveCache(t *testing.T) {
 	}
 }
 
+// offlineRelease makes every archive download fail fast. Tests that seed the
+// cache use it so a cache regression fails locally instead of reaching GitHub.
+func offlineRelease(t *testing.T) {
+	t.Helper()
+	saved := releaseURL
+	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
+	t.Cleanup(func() { releaseURL = saved })
+}
+
 // testManifest points target at one tiny archive built locally and seeded in
 // the cache, so install() can run without network access. The pinned entry is
 // restored when the test ends.
 func testManifest(t *testing.T, target string, files map[string]string) {
 	t.Helper()
+	offlineRelease(t)
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
 	for name, body := range files {
@@ -367,9 +377,6 @@ func TestInstallRepairsOffline(t *testing.T) {
 		"release/libstable-diffusion.so": "sd",
 		"release/libggml.so":             "ggml",
 	})
-	saved := releaseURL
-	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
-	t.Cleanup(func() { releaseURL = saved })
 	dir := sdcpppack.Dir(target)
 	installOK(t, target)
 	if err := os.WriteFile(filepath.Join(dir, "libstable-diffusion.so"), []byte("bad"), 0644); err != nil {
@@ -383,9 +390,7 @@ func TestInstallRepairsOffline(t *testing.T) {
 func TestInstallRepairKeepsRuntimeWhenDownloadFails(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const target = "linux-amd64-cpu"
-	saved := releaseURL
-	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
-	t.Cleanup(func() { releaseURL = saved })
+	offlineRelease(t)
 	dir := sdcpppack.Dir(target)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)

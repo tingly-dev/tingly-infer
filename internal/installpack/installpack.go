@@ -4,6 +4,7 @@
 package installpack
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,8 @@ import (
 )
 
 // KeepInvalid is how many damaged installations the installers retain next to
-// the active directory.
+// the active directory, counting the backup a repair just created. At least
+// one backup is always kept.
 const KeepInvalid = 2
 
 // stampLayout is the UTC suffix of a backup directory. Fixed width keeps
@@ -66,7 +68,7 @@ func MoveAside(dir string, now time.Time) (backup string, removed []string, err 
 		} else if err != nil {
 			return "", nil, err
 		}
-		backup = filepath.Join(parent, fmt.Sprintf("%s%s-%d", prefix, stamp, n))
+		backup = filepath.Join(parent, fmt.Sprintf("%s%s-%02d", prefix, stamp, n))
 	}
 	if err := os.Rename(dir, backup); err != nil {
 		return "", nil, fmt.Errorf("move invalid installation %s aside: %w", dir, err)
@@ -96,13 +98,17 @@ func prune(parent, prefix, keep string) ([]string, error) {
 		keepOld = 0
 	}
 	var removed []string
+	var errs []error
 	for len(names) > keepOld {
 		path := filepath.Join(parent, names[0])
 		names = names[1:]
 		if err := os.RemoveAll(path); err != nil {
-			return removed, fmt.Errorf("remove old invalid installation %s: %w", path, err)
+			// Keep deleting the remaining candidates; one locked backup must
+			// not stop the rotation from shrinking the rest.
+			errs = append(errs, fmt.Errorf("remove old invalid installation %s: %w", path, err))
+			continue
 		}
 		removed = append(removed, path)
 	}
-	return removed, nil
+	return removed, errors.Join(errs...)
 }

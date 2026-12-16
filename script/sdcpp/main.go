@@ -79,7 +79,12 @@ func install(target string, repair bool) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			os.RemoveAll(tmp)
+		}
+	}()
 	stage := filepath.Join(tmp, "runtime")
 	if err := os.Mkdir(stage, 0755); err != nil {
 		return err
@@ -98,8 +103,10 @@ func install(target string, repair bool) error {
 	}
 	// Only move the old directory once a verified replacement is staged, so a
 	// failed download leaves the existing installation in place.
+	var backup string
 	if replace {
-		backup, removed, err := installpack.MoveAside(dir, time.Now())
+		var removed []string
+		backup, removed, err = installpack.MoveAside(dir, time.Now())
 		if backup != "" {
 			fmt.Println("Moved invalid installation to:", backup)
 		}
@@ -115,7 +122,18 @@ func install(target string, repair bool) error {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
 	}
-	return os.Rename(stage, dir)
+	if err := os.Rename(stage, dir); err != nil {
+		if backup == "" {
+			return err
+		}
+		if rollbackErr := os.Rename(backup, dir); rollbackErr != nil {
+			// Keep the verified stage: the next run should not start from zero.
+			removeTmp = false
+			return fmt.Errorf("move verified runtime into %s: %w; restore failed (%v), damaged copy at %s, verified copy at %s", dir, err, rollbackErr, backup, stage)
+		}
+		return fmt.Errorf("move verified runtime into %s: %w; old installation restored", dir, err)
+	}
+	return nil
 }
 
 func cached(path string, a asset) (bool, error) {
