@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -257,5 +258,127 @@ func TestDigestCacheTrustRequiresBoundary(t *testing.T) {
 	}
 	if _, ok := cache.Lookup(path, mustStat(t, path)); ok {
 		t.Fatal("sibling path hit the cache")
+	}
+}
+
+// TestModelDigestCacheTrustsConfiguredPaths covers the default serving cache:
+// it applies to paths the process was configured with without a directory list.
+func TestModelDigestCacheTrustsConfiguredPaths(t *testing.T) {
+	dir := t.TempDir()
+	data := fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)
+	path := writeDigestModel(t, dir, data)
+	want := fileSum(t, data)
+	cache := NewModelDigestCache()
+
+	var stages []Stage
+	first, err := ResolveConfigured(path, false, nil, ResolveOptions{Cache: cache, Trace: func(s Stage) {
+		stages = append(stages, s)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SHA256 != want {
+		t.Fatalf("digest %s, want %s", first.SHA256, want)
+	}
+	if got := stages[len(stages)-1]; got.Name != "digest" || got.Cached {
+		t.Fatalf("first resolve stages: %+v", stages)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("cache holds %d entries", cache.Len())
+	}
+
+	stages = nil
+	second, err := ResolveConfigured(path, false, nil, ResolveOptions{Cache: cache, Trace: func(s Stage) {
+		stages = append(stages, s)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SHA256 != first.SHA256 || second.ID != first.ID {
+		t.Fatalf("cached descriptor differs: %+v vs %+v", second.Info, first.Info)
+	}
+	if got := stages[len(stages)-1]; got.Name != "digest" || !got.Cached {
+		t.Fatalf("second resolve stages: %+v", stages)
+	}
+}
+
+// TestModelDigestCacheStillInvalidates keeps the size/mtime/inode key in force
+// for the unrestricted cache.
+func TestModelDigestCacheStillInvalidates(t *testing.T) {
+	dir := t.TempDir()
+	data := fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)
+	path := writeDigestModel(t, dir, data)
+	cache := NewModelDigestCache()
+	st := mustStat(t, path)
+	cache.Store(path, st, "sum")
+	if _, ok := cache.Lookup(path, st); !ok {
+		t.Fatal("fresh entry missed")
+	}
+
+	// Same size, new mtime.
+	later := st.ModTime().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Lookup(path, mustStat(t, path)); ok {
+		t.Fatal("mtime change hit the cache")
+	}
+
+	// Atomic replacement changes the inode even when size and mtime match.
+	st = mustStat(t, path)
+	cache.Store(path, st, "sum")
+	tmp := filepath.Join(dir, "next.gguf")
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Lookup(path, mustStat(t, path)); ok {
+		t.Fatal("inode change hit the cache")
+	}
+
+	// Size change.
+	cache.Store(path, mustStat(t, path), "sum")
+	if err := os.WriteFile(path, append(data, 0), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Lookup(path, mustStat(t, path)); ok {
+		t.Fatal("size change hit the cache")
+	}
+}
+
+// TestPinnedResolveIgnoresDigestCache keeps the pinned catalog check honest:
+// only bytes read in this call can prove that the content is cataloged.
+func TestPinnedResolveIgnoresDigestCache(t *testing.T) {
+	dir := t.TempDir()
+	data := fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)
+	path := writeDigestModel(t, dir, data)
+	want := fileSum(t, data)
+	fake := strings.Repeat("a", 64)
+	cache := NewModelDigestCache()
+	cache.Store(path, mustStat(t, path), fake)
+	if hit, ok := cache.Lookup(path, mustStat(t, path)); !ok || hit != fake {
+		t.Fatalf("seeded entry: %q %v", hit, ok)
+	}
+
+	var stages []Stage
+	_, err := ResolveConfigured(path, true, nil, ResolveOptions{Cache: cache, Trace: func(s Stage) {
+		stages = append(stages, s)
+	}})
+	if err == nil {
+		t.Fatal("pinned resolution accepted a non-cataloged file")
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %v does not report the rehashed digest %s", err, want)
+	}
+	if strings.Contains(err.Error(), fake) {
+		t.Fatalf("pinned resolution reused the cached digest: %v", err)
+	}
+	if got := stages[len(stages)-1]; got.Cached {
+		t.Fatalf("pinned resolution reported a cached digest: %+v", stages)
 	}
 }

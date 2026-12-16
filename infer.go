@@ -104,9 +104,11 @@ type CPU = runtime.CPU
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
 
-// DigestCache reuses whole-file SHA-256 digests of files inside trusted model
-// directories across cold starts. It is opt-in: leave CPUOptions without one to
-// hash every file on every open. Enable it with CPUOptions.SetDigestCache.
+// DigestCache reuses whole-file SHA-256 digests of files inside trusted
+// directories (or every resolved path when built with NewModelDigestCache)
+// across cold starts. The serving binary enables one by default; library
+// callers leave CPUOptions without one unless they know every resolved path is
+// operator-configured. Enable it with CPUOptions.SetDigestCache.
 type DigestCache = model.DigestCache
 
 // NewDigestCache enables digest reuse for the given trusted directories. Only
@@ -116,6 +118,14 @@ type DigestCache = model.DigestCache
 // not, so directories must be controlled by the operator.
 func NewDigestCache(dirs ...string) (*DigestCache, error) {
 	return model.NewDigestCache(dirs)
+}
+
+// NewModelDigestCache enables digest reuse for every path the process resolves.
+// Use it only when those paths come from operator configuration (the serving
+// binary does, and enables this by default). The same size, mtime, device and
+// inode checks apply, and -strict-digest turns the reuse off entirely.
+func NewModelDigestCache() *DigestCache {
+	return model.NewModelDigestCache()
 }
 
 // Isolation runs each llama.cpp instance in a supervised worker process.

@@ -933,13 +933,17 @@ task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 
 `-timing` 把每个冷启动阶段的耗时记录提升为 info（默认在 debug 级别输出，`msg=model_stage`）：`stat`、`header`、`gguf`、`tokenizer`、`template`、`digest`（`cached` 表示是否复用缓存摘要）、`plan`、`native_load`、`endpoint`，以及 llama 后端首次请求时的 `context_create`。摘要与头部解析并行：先读取 32 MiB 有界头部，再一边流式读取剩余字节计算完整 SHA-256，一边用已读头部解析元数据、构建分词器并选择模板。严格模式仍对每个字节做摘要，验证强度不变。声明 llama.cpp 内置模板的检查点在解析阶段不构建 Go 分词器，加载前由 `AttachTokens` 补上。
 
-信任目录内的重复冷启动可选用 `-digest-cache`：
+服务进程默认复用未变化模型文件的摘要。它解析的每个路径都来自运营方配置（权重、投影、LoRA 与生图组件）或 `-model-dir` 扫描，因此缓存默认覆盖这些路径；文件大小、mtime、设备号与 inode 任一变化都会重算：
 
 ```sh
-./tingly-infer -config config/local.yaml -digest-cache /models,/opt/weights -timing
+./tingly-infer -config config/local.yaml -timing
+# 只允许在显式目录内复用（限定范围）
+./tingly-infer -config config/local.yaml -digest-cache /models,/opt/weights
+# 关闭复用：每次打开都读取并摘要全部字节
+./tingly-infer -config config/local.yaml -strict-digest
 ```
 
-缓存以文件大小、mtime、设备号与 inode 为键，只对列出的目录内文件生效；任一不匹配即失效并重新计算，进程重启和隔离 worker 也重新计算。它假设运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要。默认不开启，严格模式每次重新读取全部字节。
+缓存的假设是运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要，所以模型目录必须由运营方控制。`-model-dir` 扫描到的文件、以及指向共享 HF 缓存的硬链接也在信任边界内；如果有下载器或其他进程可能原地改写它们，请使用 `-strict-digest`。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节。新进程的第一次打开、隔离 worker 与 `-inspect` 也会重新读取全部字节。`crypto/sha256` 在 amd64 上使用 AVX2（有 SHA-NI 时用 SHA-NI），在 arm64 上使用 Armv8 SHA2 指令，已经是本机可用的最快实现；实测第三方 `sha256-simd` 与标准库在两种架构上相同，645 MiB 文件的严格摘要约 2.4 s（文件流式 280 MB/s，内存缓冲约 290 MB/s），这也是关闭缓存时的下限。见[模型身份与信任](.design/models.md#文件身份与信任)。
 
 ### 部署前校验与模型拉取
 

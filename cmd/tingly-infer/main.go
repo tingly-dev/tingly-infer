@@ -78,7 +78,8 @@ func run() error {
 	flag.StringVar(&opts.Template.LlamaBuiltin, "llama-template", "", "explicit llama.cpp built-in template name")
 	flag.BoolVar(&opts.Template.Raw, "raw", false, "one literal user message with no chat framing")
 	flag.StringVar(&opts.MMProj, "mmproj", "", "trusted mmproj GGUF enabling llama.cpp image or audio input")
-	digestCache := flag.String("digest-cache", "", "comma-separated trusted directories whose unchanged model digests may be reused across cold starts (default: hash every time)")
+	digestCache := flag.String("digest-cache", "", "comma-separated trusted directories that narrow digest reuse (default: reuse across every configured model path)")
+	strictDigest := flag.Bool("strict-digest", false, "hash every model byte on every open, disabling the default in-process digest cache")
 	timing := flag.Bool("timing", false, "log per-stage model cold-start timings at info level")
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
@@ -110,11 +111,11 @@ func run() error {
 	if *timing {
 		opts.SetTiming(true)
 	}
-	if strings.TrimSpace(*digestCache) != "" {
-		cache, err := infer.NewDigestCache(strings.Split(*digestCache, ",")...)
-		if err != nil {
-			return fmt.Errorf("-digest-cache: %w", err)
-		}
+	cache, cacheErr := digestCachePolicy(*strictDigest, *digestCache, flagSet("digest-cache"))
+	if cacheErr != nil {
+		return cacheErr
+	}
+	if cache != nil {
 		opts.SetDigestCache(cache)
 	}
 	// Command-line values keep overriding the file on every reload.
@@ -494,3 +495,42 @@ var (
 	watchReload  func(*infer.Directory) func()
 	watchService func(*serviceReloader) func()
 )
+
+// digestCachePolicy decides whether the serving process reuses whole-file
+// digests. Reuse is on by default: an unchanged file costs one stat instead of
+// a full SHA-256, which matters for reloads and cold starts after idle unload.
+// -strict-digest restores the read-every-byte behavior, and -digest-cache
+// narrows reuse to explicit directories instead of every configured path. An
+// explicitly empty -digest-cache keeps its old meaning and disables reuse.
+func digestCachePolicy(strict bool, dirs string, dirsSet bool) (*infer.DigestCache, error) {
+	dirs = strings.TrimSpace(dirs)
+	if strict {
+		if dirs != "" {
+			return nil, errors.New("choose -strict-digest or -digest-cache, not both")
+		}
+		return nil, nil
+	}
+	if dirsSet {
+		if dirs == "" {
+			return nil, nil
+		}
+		cache, err := infer.NewDigestCache(strings.Split(dirs, ",")...)
+		if err != nil {
+			return nil, fmt.Errorf("-digest-cache: %w", err)
+		}
+		return cache, nil
+	}
+	return infer.NewModelDigestCache(), nil
+}
+
+// flagSet reports whether the named flag appeared on the command line, which
+// distinguishes an explicit empty value from an omitted flag.
+func flagSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}

@@ -22,8 +22,10 @@ import (
 )
 
 // SetDigestCache enables reuse of whole-file digests for files inside the
-// cache's trusted directories. It is opt-in: a nil cache hashes every model on
-// every open. The cache is process-local and is not sent to isolated workers.
+// cache's trusted directories. A nil cache hashes every model on every open;
+// the serving binary installs a cache by default, while library callers opt in.
+// Pinned admission ignores the cache. It is process-local and is not sent to
+// isolated workers.
 func (o *CPUOptions) SetDigestCache(c *model.DigestCache) { o.digestCache = c }
 
 // DigestCache returns the configured digest cache, or nil in strict mode.

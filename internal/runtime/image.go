@@ -244,7 +244,9 @@ func imageModel(cfg ModelConfig, hash bool) (ImageSpec, error) {
 		paths[i] = path
 	}
 	var cache *model.DigestCache
-	if hash {
+	// Pinned image admission must re-hash every component; a metadata-keyed
+	// cache entry is not proof of the bytes.
+	if hash && !cfg.PinnedOnly {
 		cache = cfg.Options.digestCache
 	}
 	type resolved struct {

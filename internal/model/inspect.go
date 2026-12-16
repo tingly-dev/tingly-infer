@@ -52,7 +52,8 @@ type ResolveOptions struct {
 	// Template selects the chat template source, as before.
 	Template tpl.Options
 	// Cache, when set, reuses whole-file digests of trusted files. Nil hashes
-	// every file on every open.
+	// every file on every open. Pinned-only resolution ignores it: accepting
+	// only cataloged content requires reading every byte.
 	Cache *DigestCache
 	// Trace, when set, receives the duration of every resolve stage.
 	Trace Trace
@@ -92,15 +93,21 @@ func ResolveConfigured(path string, pinnedOnly bool, live map[string]*Spec, o Re
 	}
 	stop := make(chan struct{})
 	digested := make(chan digests, 1)
+	// Pinned admission promises that only cataloged content loads, and a
+	// cached digest is not proof of the bytes. Hash every byte in that mode.
+	cache := o.Cache
+	if pinnedOnly {
+		cache = nil
+	}
 	go func() {
-		if sum, ok := o.Cache.Lookup(path, st); ok {
+		if sum, ok := cache.Lookup(path, st); ok {
 			digested <- digests{sum: sum, cached: true}
 			return
 		}
 		started := time.Now()
 		sum, err := hashStream(f, header, stop)
 		if err == nil {
-			o.Cache.Store(path, st, sum)
+			cache.Store(path, st, sum)
 		}
 		digested <- digests{sum: sum, dur: time.Since(started), err: err}
 	}()
