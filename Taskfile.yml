@@ -116,6 +116,36 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go test ./script/docs
 
+  release:
+    desc: Build all release archives, SHA256SUMS and manifest.json (VERSION=vX.Y.Z OUT=.local/release)
+    vars:
+      OUT: '{{.OUT | default ".local/release"}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/release -out "{{.OUT}}"
+        {{if .VERSION}}-version "{{.VERSION}}"{{end}}
+
+  image:slim:
+    desc: Build the binary-only container image (SLIM_TAG=tingly-infer:slim)
+    cmds:
+      - 'docker build --target slim -t "{{.SLIM_TAG | default "tingly-infer:slim"}}" .'
+
+  image:cpu:
+    desc: Build the CPU image with llama.cpp and the SmolLM2 135M demo model (CPU_TAG=tingly-infer:cpu)
+    cmds:
+      - 'docker build --target cpu -t "{{.CPU_TAG | default "tingly-infer:cpu"}}" .'
+
+  image:build:
+    desc: Build both container images
+    cmds:
+      - task: image:slim
+      - task: image:cpu
+
+  image:smoke:
+    desc: Run the CPU image read-only and check /readyz plus one chat completion
+    cmds:
+      - bash ./script/smoke-image.sh
+
   bench:
     desc: Measure local inference and prefix reuse as JSONL, without a listener
     vars: *platform

@@ -273,3 +273,15 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA：`task parity:record` 11 pass/1 skip（音频资产未固定），随后 `task parity` 11 pass/1 skip；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过；完整 `task e2e` 与 1 分钟 soak 通过。GPU 路径未在真机验收，首次验收命令见 [yzma 退役记录](yzma-retirement.md#剩余风险必须真机验收)。
 
 **残余**　环境变量 `YZMA_LIB` 作为运维目录名保留（也可用 `-lib`/`spec.runtime.library`）；`HISTORY.md` 中切换前的记录保留原叙述。
+
+## 发行包与容器
+
+发行包只含不依赖 CGO 的 Go 程序；容器负责把运行库和小模型放到可复现的位置。两者共用同一份构建产物和模型清单，避免“本地能跑、发布后少文件”。
+
+**背景**　最终用户需要先编译才能运行，或者手工寻找匹配平台的动态库和权重。容器镜像与安装脚本各自复制一套逻辑时，版本、摘要和目录布局很容易分叉。
+
+**决策**　[发布脚本](../script/release/main.go) 交叉构建 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`windows/amd64`，用 `-ldflags -X main.version` 写入版本、提交和构建时间，输出归档、`SHA256SUMS` 和 `manifest.json`；每个归档重新解压并核对摘要，宿主平台还要执行 `--version`。归档显式写入文件权限，因此 Windows 主机也能产出可执行的 Unix 归档。macOS arm64 沿用 `task build` 的默认 metal 配置，其余目标为 cpu。`install.sh` 解析 GitHub release，先校验摘要再安装到 `$PREFIX/bin`，默认拒绝 root；未发布的系统/架构组合在下载前直接报错。容器使用多阶段 `Dockerfile`，`slim` 只含二进制，`cpu` 额外内置固定 llama.cpp CPU 运行库与 SmolLM2 135M Q8_0；两者以 uid 65532 运行，`/data` 存放模型与运行库，`HEALTHCHECK` 访问排空层的 `/readyz`，设置了 `TINGLY_INFER_API_KEY` 时同时携带 bearer。服务新增 `-host`（或 `TINGLY_INFER_HOST`）以在容器内绑定 `0.0.0.0`，否则仍只监听回环。
+
+**影响**　发布产物不含权重和动态库，下载体积保持在几十 MiB；`cpu` 镜像约数百 MiB 并需要构建阶段联网。`/readyz` 由既有的排空包装层提供，本次不再新增路由，现有部署不受影响。安装脚本依赖 GitHub 或镜像站提供相同布局，镜像站通过 `BASE_URL` 指定。Windows 归档为 zip，需要 `unzip`。
+
+**验证**　`task release` 在 Linux amd64 生成四个归档，重新解压后摘要一致，宿主归档执行 `--version` 得到写入的版本；`task docs:check`、`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。`install.sh` 用本地文件服务模拟 release，验证摘要校验、拒绝 root 与安装路径。`cpu` 镜像在可用的 Docker 守护进程上以只读根文件系统启动，`/readyz` 返回 200 并完成一次聊天请求；跨平台镜像构建与 GPU 镜像不在本次验收范围。操作步骤见 [RELEASE.md](../RELEASE.md)。

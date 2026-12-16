@@ -1,0 +1,29 @@
+apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata:
+  name: smollm2-135m
+spec:
+  server:
+    port: 18191
+    timeout: 3m
+  # The container image installs the pinned llama.cpp CPU runtime here.
+  # Mount another directory over /data/lib to switch runtime builds.
+  runtime:
+    library: /data/lib
+    context: 2048
+  resources:
+    # One small model: keep it resident and unload after a long idle period.
+    maxLoaded: 1
+  models:
+    - id: smollm2-135m-instruct-q8-0
+      path: /data/models/SmolLM2-135M-Instruct-Q8_0.gguf
+      # Pinned download plan used by the image build (tingly-infer pull).
+      source:
+        repo: bartowski/SmolLM2-135M-Instruct-GGUF
+        revision: 09816acd5d99df7be770d85ea30822623dab342c
+        file: SmolLM2-135M-Instruct-Q8_0.gguf
+        sha256: 5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+        size: 144811360
+      lifecycle:
+        preload: true
+        keepAlive: 30m
