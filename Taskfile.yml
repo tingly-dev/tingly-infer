@@ -116,6 +116,16 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go test ./script/docs
 
+  licenses:write:
+    desc: Regenerate THIRD_PARTY_LICENSES.txt, the upstream licence links for linked Go modules
+    cmds:
+      - CGO_ENABLED=0 go run ./script/licenses -write
+
+  licenses:check:
+    desc: Fail when the THIRD_PARTY_LICENSES.txt link list is stale against the module graph
+    cmds:
+      - CGO_ENABLED=0 go run ./script/licenses -check
+
   release:
     desc: Build all release archives, SHA256SUMS and manifest.json (VERSION=vX.Y.Z OUT=.local/release)
     vars:

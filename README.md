@@ -338,7 +338,7 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 | go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |
 | golang.org/x/sys | Platform and syscall helpers | BSD-3-Clause |
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each component's upstream link, license text and how Infer uses it.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each component's upstream link, license text and how Infer uses it. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) links every Go module in the release build to its upstream licence.
 
 The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
 
@@ -347,4 +347,4 @@ Model weights carry their own licences: for example Qwen models are Apache-2.0, 
 
 ## License
 
-Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the [upstream license links for bundled Go modules](THIRD_PARTY_LICENSES.txt).
