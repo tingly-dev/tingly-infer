@@ -245,6 +245,14 @@ func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*
 // reasoning and the conditional newline before a replayed tool call, then
 // append the template's own thinking-off suffix captured at load time.
 func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
+	segments := m.renderPrompt(t, system, turns, tools)
+	if t != nil && t.Name() == "chatml" {
+		segments = dropEmptyToolCallNewline(segments)
+	}
+	return segments
+}
+
+func (m Spec) renderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
 	if t == nil {
 		return nil
 	}
@@ -256,6 +264,24 @@ func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, t
 	}
 	segments := t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools)
 	return append(segments, m.qwen3OffSuffix...)
+}
+
+// dropEmptyToolCallNewline removes one newline the ChatML tool renderer writes
+// twice. In goinfer v0.27 toolwire.RenderChatML, the non-history branch emits
+// "<|im_start|>assistant\n" and then "\n<tool_call>", so an assistant turn with
+// no content gains a blank line. The HF templates (Qwen2.5, Qwen3) and
+// llama.cpp write the role newline only when the turn has content, and the
+// Qwen3 history branch already does. The shape is unambiguous: the role text is
+// template-controlled, so only an empty-content tool call produces it.
+func dropEmptyToolCallNewline(segments []tokenizer.Segment) []tokenizer.Segment {
+	for i := 1; i+1 < len(segments); i++ {
+		if segments[i-1].Special && segments[i-1].Text == "<|im_start|>" &&
+			!segments[i].Special && segments[i].Text == "assistant\n\n" &&
+			segments[i+1].Special && segments[i+1].Text == "<tool_call>" {
+			segments[i].Text = "assistant\n"
+		}
+	}
+	return segments
 }
 
 func trailingAssistant(turns []chat.Turn) bool {

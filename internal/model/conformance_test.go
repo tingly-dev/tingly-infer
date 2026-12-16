@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -22,7 +23,10 @@ import (
 //
 // A family whose pre-tokenizer the Go path deliberately declines (SmolLM2 /
 // llama3) is marked require_llama_encoding in its reference: the test asserts
-// the documented llama.cpp-only rejection instead of comparing ids.
+// the documented llama.cpp-only rejection instead of comparing ids. Tool
+// replay cases compare the replayed history after the system turn, because the
+// Go tool path renders its own tool declarations; a thinking case on a model
+// without thinking asserts the adapter rejection.
 
 type tokenCorpus struct {
 	Schema    int `json:"schema"`
@@ -31,20 +35,53 @@ type tokenCorpus struct {
 		Category string `json:"category"`
 		Text     string `json:"text"`
 	} `json:"text_cases"`
-	ChatCases []struct {
-		ID       string `json:"id"`
-		Category string `json:"category"`
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	} `json:"chat_cases"`
+	ChatCases []tokenChatCase `json:"chat_cases"`
+}
+
+// tokenChatCase is a chat case. Tool cases replay an assistant tool_calls turn
+// and its tool results: tools is the OpenAI-shaped declaration the request
+// carries, and the reference for such a case is the history after the system
+// turn (see isToolReplay). thinking selects the template's thinking mode.
+type tokenChatCase struct {
+	ID       string         `json:"id"`
+	Category string         `json:"category"`
+	Thinking bool           `json:"thinking"`
+	Tools    []tokenTool    `json:"tools"`
+	Messages []tokenMessage `json:"messages"`
+}
+
+type tokenMessage struct {
+	Role       string          `json:"role"`
+	Content    string          `json:"content"`
+	ToolCalls  []tokenToolCall `json:"tool_calls"`
+	ToolCallID string          `json:"tool_call_id"`
+	Name       string          `json:"name"`
+	IsError    bool            `json:"is_error"`
+}
+
+type tokenToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type tokenTool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	} `json:"function"`
 }
 
 type tokenReference struct {
-	Schema               int    `json:"schema"`
-	Model                string `json:"model"`
-	RequireLlamaEncoding bool   `json:"require_llama_encoding"`
+	Schema               int      `json:"schema"`
+	Model                string   `json:"model"`
+	RequireLlamaEncoding bool     `json:"require_llama_encoding"`
+	Replay               []string `json:"replay"`
 	Generator            struct {
 		Python     string `json:"python"`
 		Tokenizers string `json:"tokenizers"`
@@ -58,6 +95,17 @@ type tokenReference struct {
 		Rendered string `json:"rendered"`
 		IDs      []int  `json:"ids"`
 	} `json:"chat"`
+}
+
+// isToolReplay reports a case whose reference is the history after the system
+// turn rather than the whole prompt.
+func isToolReplay(testCase tokenChatCase) bool {
+	for _, message := range testCase.Messages {
+		if len(message.ToolCalls) > 0 || message.Role == "tool" {
+			return true
+		}
+	}
+	return false
 }
 
 type tokenTarget struct {
@@ -129,45 +177,67 @@ func compareIDs(t *testing.T, tok *tokenizer.Tokenizer, label, text string, got,
 
 // renderGoChat mirrors generation.Chat's prompt path: a compiled template
 // (Program) renders every message, otherwise the adapter renders system and
-// turns with its history rule (Spec.RenderPrompt). An adapter answer prefill is
-// appended last, as generation.Chat does.
-func renderGoChat(t *testing.T, m Spec, messages []struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}) (string, []int, error) {
+// turns with its history rule (Spec.RenderPrompt). Tool replay maps to
+// chat.Turn's tool fields exactly as generation.conversation does, is_error
+// included, and an adapter answer prefill is appended last, as generation.Chat
+// does. The Program path renders roles and content only and cannot carry tool
+// turns.
+func renderGoChat(t *testing.T, m Spec, messages []tokenMessage, tools []chat.Tool, thinking bool) ([]tokenizer.Segment, string, []int, error) {
 	t.Helper()
-	template, answerStart, err := m.Prompt(false, false, false, nil)
+	template, answerStart, err := m.Prompt(thinking, len(tools) > 0, false, nil)
 	if err != nil {
-		return "", nil, err
+		return nil, "", nil, err
 	}
+	system := ""
+	var turns []chat.Turn
+	pending := map[string]string{}
+	for _, message := range messages {
+		if message.Role == "system" && len(turns) == 0 {
+			system = message.Content
+			continue
+		}
+		turn := chat.Turn{Role: message.Role, Content: message.Content}
+		switch message.Role {
+		case "user":
+		case "assistant":
+			for _, call := range message.ToolCalls {
+				turn.ToolCalls = append(turn.ToolCalls, chat.ToolCall{
+					ID: call.ID, Name: call.Function.Name, Arguments: []byte(call.Function.Arguments),
+				})
+				pending[call.ID] = call.Function.Name
+			}
+		case "tool":
+			turn.ToolCallID = message.ToolCallID
+			turn.ToolName = pending[turn.ToolCallID]
+			if turn.ToolName == "" {
+				turn.ToolName = message.Name
+			}
+			turn.Content = contracts.ToolResultContent(message.Content, message.IsError)
+		default:
+			return nil, "", nil, fmt.Errorf("unsupported corpus role %q", message.Role)
+		}
+		turns = append(turns, turn)
+	}
+
 	var segments []tokenizer.Segment
 	if m.Program != nil {
-		input := make([]tpl.Message, len(messages))
-		for i, message := range messages {
-			input[i] = tpl.Message{Role: message.Role, Content: message.Content}
+		if len(tools) > 0 || len(pending) > 0 {
+			return nil, "", nil, fmt.Errorf("Jinja chat template renders roles and content only, not tool history")
+		}
+		input := make([]tpl.Message, 0, len(turns)+1)
+		if system != "" {
+			input = append(input, tpl.Message{Role: "system", Content: system})
+		}
+		for _, turn := range turns {
+			input = append(input, tpl.Message{Role: turn.Role, Content: turn.Content})
 		}
 		var native tpl.Render // the llama builtin renderer needs a loaded backend
 		segments, err = m.Program.Segments(input, native)
-		if err != nil {
-			return "", nil, err
-		}
 	} else {
-		if template == nil {
-			return "", nil, fmt.Errorf("no chat template")
-		}
-		system := ""
-		var turns []chat.Turn
-		for _, message := range messages {
-			if message.Role == "system" && len(turns) == 0 {
-				system = message.Content
-				continue
-			}
-			if message.Role != "user" && message.Role != "assistant" {
-				return "", nil, fmt.Errorf("unsupported corpus role %q", message.Role)
-			}
-			turns = append(turns, chat.Turn{Role: message.Role, Content: message.Content})
-		}
-		segments = m.RenderPrompt(template, system, turns, nil)
+		segments = m.RenderPrompt(template, system, turns, tools)
+	}
+	if err != nil {
+		return nil, "", nil, err
 	}
 	if answerStart != "" {
 		segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})
@@ -177,7 +247,37 @@ func renderGoChat(t *testing.T, m Spec, messages []struct {
 		text.WriteString(segment.Text)
 	}
 	ids, err := m.Tokens.EncodeSegments(segments, false)
-	return text.String(), ids, err
+	return segments, text.String(), ids, err
+}
+
+// stripSystemSegments drops the leading system turn from a rendered prompt.
+// The tool path owns its tool-declaration formatting (structural JSON, not
+// byte-identical to Jinja's tojson), so tool cases compare the history after
+// the first <|im_end|> turn close instead of the whole prompt.
+func stripSystemSegments(segments []tokenizer.Segment) []tokenizer.Segment {
+	for i, segment := range segments {
+		if !segment.Special || segment.Text != "<|im_end|>" {
+			continue
+		}
+		rest := segments[i+1:]
+		if len(rest) > 0 && !rest[0].Special && strings.HasPrefix(rest[0].Text, "\n") {
+			rest = slices.Clone(rest)
+			rest[0].Text = rest[0].Text[1:]
+			if rest[0].Text == "" {
+				rest = rest[1:]
+			}
+		}
+		return rest
+	}
+	return segments
+}
+
+func chatTools(testCase tokenChatCase) []chat.Tool {
+	tools := make([]chat.Tool, 0, len(testCase.Tools))
+	for _, tool := range testCase.Tools {
+		tools = append(tools, chat.Tool{Name: tool.Function.Name, Description: tool.Function.Description, Parameters: tool.Function.Parameters})
+	}
+	return tools
 }
 
 func TestTokenizerConformance(t *testing.T) {
@@ -268,13 +368,50 @@ func TestTokenizerConformance(t *testing.T) {
 
 				// Prompt parity: our adapter rendering, history rule included,
 				// should reproduce the model's own template exactly.
-				rendered, renderedIDs, err := renderGoChat(t, spec, testCase.Messages)
+				//
+				// A thinking case on a model without thinking is a documented
+				// adapter rejection: Spec.Prompt must refuse it, and the
+				// reference (rendered by the template, which ignores the flag)
+				// is still checked for tokenizer conformance above.
+				tools := chatTools(testCase)
+				if testCase.Thinking && !spec.Thinking {
+					if _, _, err := spec.Prompt(true, len(tools) > 0, false, nil); err == nil {
+						t.Errorf("chat/%s: thinking case on a model without thinking was accepted", testCase.ID)
+					} else {
+						t.Logf("chat/%s: documented adapter rejection: %v", testCase.ID, err)
+					}
+					continue
+				}
+				segments, rendered, renderedIDs, err := renderGoChat(t, spec, testCase.Messages, tools, testCase.Thinking)
 				if err != nil {
 					if spec.Program != nil && spec.Program.Renderer == "llama" {
 						t.Logf("chat/%s: prompt parity skipped; the llama builtin renderer needs a loaded backend", testCase.ID)
 						continue
 					}
 					t.Fatalf("%s: render: %v", testCase.ID, err)
+				}
+				if isToolReplay(testCase) {
+					// The tool path's declaration block is structural, so the
+					// reference is the history after the system turn. Compare
+					// it and its ids exactly.
+					replay := stripSystemSegments(segments)
+					replayIDs, err := tok.EncodeSegments(replay, false)
+					if err != nil {
+						t.Fatalf("%s: replay encode: %v", testCase.ID, err)
+					}
+					var replayText strings.Builder
+					for _, segment := range replay {
+						replayText.WriteString(segment.Text)
+					}
+					if replayText.String() != want.Rendered {
+						t.Errorf("chat/%s: Go tool replay differs from the reference\n  want %q\n  got  %q",
+							testCase.ID, want.Rendered, replayText.String())
+						continue
+					}
+					if !slices.Equal(replayIDs, want.IDs) {
+						compareIDs(t, tok, "chat/"+testCase.ID+"/replay", want.Rendered, replayIDs, want.IDs)
+					}
+					continue
 				}
 				if rendered != want.Rendered {
 					t.Errorf("chat/%s: Go rendering differs from the reference prompt\n  want %q\n  got  %q",
@@ -364,6 +501,17 @@ func TestTokenizerReferencesComplete(t *testing.T) {
 			if len(ref.Text) != len(corpus.TextCases) || len(ref.Chat) != len(corpus.ChatCases) {
 				t.Fatalf("reference has %d text and %d chat cases, corpus has %d and %d",
 					len(ref.Text), len(ref.Chat), len(corpus.TextCases), len(corpus.ChatCases))
+			}
+			// Tool replay entries are generated from the history after the
+			// system turn, so the reference records which cases those are.
+			var wantReplay []string
+			for _, testCase := range corpus.ChatCases {
+				if isToolReplay(testCase) {
+					wantReplay = append(wantReplay, testCase.ID)
+				}
+			}
+			if !slices.Equal(ref.Replay, wantReplay) {
+				t.Fatalf("reference replay cases %v, corpus tool cases %v; rerun script/tokenizer/regen_reference.py", ref.Replay, wantReplay)
 			}
 		})
 	}

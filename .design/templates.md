@@ -55,6 +55,16 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 分词一致性测试新增 `chat/multi-turn-history`（两个 assistant 历史轮）。Qwen2.5-0.5B 与 Qwen3-0.6B 的 37/37 用例（31 文本 + 6 聊天）逐 id 一致。真实 Qwen3-0.6B 两轮聊天与缓存复用见 [HISTORY](../HISTORY.md#2026-12-15--qwen3-多轮模板对齐)。
 
+## 工具调用重放的一致性验证
+
+分词一致性语料新增 5 个工具重放用例（`chat/tool-call*`），覆盖空 content 与非空 content 的 assistant `tool_calls`、单个与两个连续 tool 结果、`is_error` 结果，以及 Qwen3 开启与关闭思考（`thinking` 字段）。语料消息使用 OpenAI 形状；`regen_reference.py` 用模型自身的 HF 模板渲染并把结果写入提交的参考文件，测试时不需要 Python 和网络。
+
+参考文件的 `rendered` 对工具用例只包含系统轮之后的历史与生成提示，而 `replay` 字段列出这些用例。原因是 Go 工具路径自己渲染工具声明块（`chatcore.FuncDefJSON` 的 JSON 键序与分隔符不同于 Jinja `tojson`），该块按结构验证而非逐字节；重放历史与生成提示则逐字节、逐 id 比较。语料中的工具实参写成 Python `json.dumps` 的空格形式（`, ` 与 `: `），生成器再解析为对象交给模板，使模板的 `tojson` 与适配器原样重放的实参文本一致。
+
+`is_error` 没有对应的模板字段：GoInfer `chat.Turn`（v0.27）也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
+
+覆盖矩阵（31 文本 + 11 聊天 = 42 用例）：Qwen2.5-0.5B 与 Qwen3-0.6B 逐 id 一致 42/42；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`），SmolLM2 断言 llama.cpp 编码路径（其模板不能表达工具结果）。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
+
 模板变化会改变 token id，旧前缀因此不再命中。缓存仍按 id 比较（`ReusablePrefix`），新提示在旧骨架出现的位置即停止复用，不会把旧 KV 当作新前缀；两轮实测复用 21 个 token，正好停在第一轮生成提示骨架之前。若要在修正模板的同时恢复上游的整轮复用，应在上游修正 `HistQwen3` 的关闭思考分支，而不是在本仓库放宽比较。
 
 **上游候选报告（未提交，需用户批准）**：`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。建议上游区分“生成提示”与“历史轮”，或在 `ThinkOff` 下采用 `HistQwen3Think` 的历史规则。
