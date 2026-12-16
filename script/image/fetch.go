@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
@@ -40,6 +41,12 @@ type fetchOptions struct {
 // fetchModel fills root/<model>/ from the local layout, the given sources, or
 // hfcache (hub cache first, then the network). Every file is verified against
 // its pinned size and SHA-256 before it is placed in the layout.
+//
+// Files that must come from hfcache are grouped by repository and revision and
+// each group is fetched through one modelfetch.FetchMany call, so hfcache
+// downloads a model's shards concurrently. Groups (for example the diffusion
+// and VAE files from one repo and the text encoder from another) run in
+// parallel too; each group stages all of its files before placing any.
 func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, out io.Writer) error {
 	dir := filepath.Join(root, spec.Name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -55,6 +62,9 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 		fmt.Fprintf(out, "  note: %s\n", spec.Note)
 	}
 
+	// First pass: keep valid files, install from explicit sources, and collect
+	// the rest for one batched download per repository and revision.
+	var queue []pendingFile
 	for _, p := range spec.Files {
 		dest := filepath.Join(dir, p.Name)
 		noteVerify(out, dest, p)
@@ -81,35 +91,40 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 				p.Name, hfcache.HumanBytes(p.Size), shortSHA(p.SHA256), "", src)
 			continue
 		}
-		// modelfetch resolves through hfcache (cache first, then the endpoint),
-		// verifies the pinned digest, recovers a stale cache entry, and
-		// publishes by hard link or copy. Fetch to a temporary name so a
-		// failure never disturbs the current layout file.
+		// Fetch to a temporary name so a failure never disturbs the current
+		// layout file; FetchMany requires the destination to be absent.
 		tmp := filepath.Join(dir, fmt.Sprintf(".%s.fetch-%d", p.Name, os.Getpid()))
 		_ = os.Remove(tmp)
-		fmt.Fprintf(out, "  %-18s resolving %s from %s@%s ...\n",
-			p.Name, hfcache.HumanBytes(p.Size), p.Repo, shortSHA(p.Revision))
-		res, err := modelfetch.Fetch(ctx, modelfetch.Request{
-			Repo: p.Repo, Revision: p.Revision, File: p.File, Dest: tmp,
-			SHA256: p.SHA256, MaxBytes: p.Size, Offline: opt.Offline, Endpoint: opt.Endpoint,
-		})
-		if err != nil {
-			os.Remove(tmp)
-			if errors.Is(err, hfcache.ErrOffline) {
-				return fmt.Errorf("%s: %w: not in the local layout, %s, or the HF cache (%s); pass -source to reuse a local copy",
-					p.Name, err, sourceList(opt.Sources), strings.Join(hfcache.DefaultCacheDirs(), ", "))
-			}
-			if errors.Is(err, modelfetch.ErrDigestMismatch) && opt.Offline {
-				return fmt.Errorf("%s: %w (offline, so a matching cache entry is not re-downloaded; remove it or use a fresh HF_HUB_CACHE)", p.Name, err)
-			}
-			return fmt.Errorf("%s: %w", p.Name, err)
+		queue = append(queue, pendingFile{pin: p, dest: dest, tmp: tmp})
+	}
+
+	if len(queue) > 0 {
+		groups := imageGroups(queue, opt.Offline)
+		var (
+			mu       sync.Mutex
+			firstErr error
+		)
+		gctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, g := range groups {
+			wg.Add(1)
+			go func(g imageGroup) {
+				defer wg.Done()
+				if err := fetchImageGroup(gctx, g, opt, out, &mu); err != nil {
+					cancel()
+					mu.Lock()
+					if firstErr == nil || errors.Is(firstErr, context.Canceled) {
+						firstErr = err
+					}
+					mu.Unlock()
+				}
+			}(g)
 		}
-		if err := renameOver(tmp, dest); err != nil {
-			os.Remove(tmp)
-			return err
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
 		}
-		fmt.Fprintf(out, "  %-18s %-12s %9s  sha256 %s  via %s\n",
-			p.Name, sourceLabel(res.Source, res.Bytes), hfcache.HumanBytes(p.Size), shortSHA(p.SHA256), res.Endpoint)
 	}
 
 	if err := writeRecord(dir, spec); err != nil {
@@ -117,6 +132,118 @@ func fetchModel(ctx context.Context, spec model, root string, opt fetchOptions, 
 	}
 	fmt.Fprintf(out, "ok: %d file(s) verified in %s\n", len(spec.Files), abs)
 	return nil
+}
+
+// imageGroup is the subset of one model's files that comes from the same
+// repository and revision and therefore shares one resolver call.
+type imageGroup struct {
+	repo, revision string
+	files          []pendingFile
+}
+
+type pendingFile struct {
+	pin
+	dest string
+	tmp  string
+}
+
+// imageGroups keeps first-appearance order so the output stays predictable.
+// Offline runs every file on its own: nothing is downloaded, and a group would
+// fail files that the cache does hold when a sibling is missing.
+func imageGroups(queue []pendingFile, offline bool) []imageGroup {
+	if offline {
+		groups := make([]imageGroup, 0, len(queue))
+		for _, p := range queue {
+			groups = append(groups, imageGroup{repo: p.Repo, revision: p.Revision, files: []pendingFile{p}})
+		}
+		return groups
+	}
+	index := make(map[string]int, len(queue))
+	var groups []imageGroup
+	for _, p := range queue {
+		key := imageSourceKey(p.Repo, p.Revision)
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, imageGroup{repo: p.Repo, revision: p.Revision})
+		}
+		groups[i].files = append(groups[i].files, p)
+	}
+	return groups
+}
+
+// imageSourceKey groups files FetchMany can download together. An empty
+// revision and "main" are the same revision.
+func imageSourceKey(repo, revision string) string {
+	if revision == "" {
+		revision = "main"
+	}
+	return repo + "\x00" + revision
+}
+
+// fetchImageGroup downloads one repository's pending files in one call and
+// moves each into the layout. Every line is written under mu, so concurrent
+// groups never interleave partial output.
+func fetchImageGroup(ctx context.Context, g imageGroup, opt fetchOptions, out io.Writer, mu *sync.Mutex) error {
+	reqs := make([]modelfetch.Request, len(g.files))
+	for i, f := range g.files {
+		reqs[i] = modelfetch.Request{
+			Repo: g.repo, Revision: g.revision, File: f.File, Dest: f.tmp,
+			SHA256: f.SHA256, MaxBytes: f.Size, Offline: opt.Offline, Endpoint: opt.Endpoint,
+		}
+		mu.Lock()
+		fmt.Fprintf(out, "  %-18s resolving %s from %s@%s ...\n",
+			f.Name, hfcache.HumanBytes(f.Size), f.Repo, shortSHA(f.Revision))
+		mu.Unlock()
+	}
+	results, err := modelfetch.FetchMany(ctx, reqs, nil)
+	if err != nil {
+		for _, f := range g.files {
+			os.Remove(f.tmp)
+		}
+		return imageFetchError(g, err, opt)
+	}
+	for i, res := range results {
+		f := g.files[i]
+		if err := renameOver(f.tmp, f.dest); err != nil {
+			for _, rest := range g.files[i:] {
+				os.Remove(rest.tmp)
+			}
+			return fmt.Errorf("%s: %w", f.Name, err)
+		}
+		mu.Lock()
+		fmt.Fprintf(out, "  %-18s %-12s %9s  sha256 %s  via %s\n",
+			f.Name, sourceLabel(res.Source, res.Bytes), hfcache.HumanBytes(f.Size), shortSHA(f.SHA256), res.Endpoint)
+		mu.Unlock()
+	}
+	return nil
+}
+
+// imageFetchError turns a batch failure into the per-file message the image
+// command has always printed, keeping the recovery hints for offline and
+// digest-mismatch failures.
+func imageFetchError(g imageGroup, err error, opt fetchOptions) error {
+	file := g.files[0].File
+	var fe *modelfetch.FileError
+	if errors.As(err, &fe) {
+		file = fe.File
+	}
+	name := file
+	for _, f := range g.files {
+		if f.File == file {
+			name = f.Name
+			break
+		}
+	}
+	if errors.Is(err, hfcache.ErrOffline) {
+		return fmt.Errorf("%s: %w: not in the local layout, %s, or the HF cache (%s); pass -source to reuse a local copy",
+			name, err, sourceList(opt.Sources), strings.Join(hfcache.DefaultCacheDirs(), ", "))
+	}
+	if errors.Is(err, modelfetch.ErrDigestMismatch) && opt.Offline {
+		return fmt.Errorf("%s: %w (offline, so a matching cache entry is not re-downloaded; remove it or use a fresh HF_HUB_CACHE)", name, err)
+	}
+	return fmt.Errorf("%s: %w", name, err)
 }
 
 // checkModel verifies the local layout without touching the network: every

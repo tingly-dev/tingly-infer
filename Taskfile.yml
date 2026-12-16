@@ -436,19 +436,22 @@ tasks:
       - CGO_ENABLED=0 go run ./script/example/hy -fetch -model "$HY_FILE"
 
   fetch:
-    desc: Download one HF file through hfcache (REPO=org/name FILE=path DEST=path; HF_ENDPOINT/HF_HUB_CACHE/HF_HUB_OFFLINE apply)
+    desc: Download HF files through hfcache (REPO=org/name FILE=path DEST=path, or FILES=a,b DESTS=x,y; HF_ENDPOINT/HF_HUB_CACHE/HF_HUB_OFFLINE apply)
     requires:
-      vars: [REPO, FILE, DEST]
+      vars: [REPO]
     env:
       FETCH_REPO: '{{.REPO}}'
       FETCH_FILE: '{{.FILE}}'
       FETCH_DEST: '{{.DEST}}'
+      FETCH_FILES: '{{.FILES}}'
+      FETCH_DESTS: '{{.DESTS}}'
       FETCH_REVISION: '{{.REVISION}}'
       FETCH_SHA256: '{{.SHA256}}'
       FETCH_MAX_BYTES: '{{.MAX_BYTES}}'
     cmds:
       - >-
-        CGO_ENABLED=0 go run ./script/fetch -repo "$FETCH_REPO" -file "$FETCH_FILE" -dest "$FETCH_DEST"
+        CGO_ENABLED=0 go run ./script/fetch -repo "$FETCH_REPO"
+        {{if .FILES}}-files "$FETCH_FILES" -dests "$FETCH_DESTS"{{else}}-file "$FETCH_FILE" -dest "$FETCH_DEST"{{end}}
         {{if .REVISION}}-revision "$FETCH_REVISION"{{end}}
         {{if .SHA256}}-sha256 "$FETCH_SHA256"{{end}}
         {{if .MAX_BYTES}}-max-bytes "$FETCH_MAX_BYTES"{{end}}

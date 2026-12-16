@@ -630,6 +630,10 @@ func runPull(args []string, out io.Writer) error {
 	}
 
 	items := buildPlan(dep, *only)
+	// HF_HUB_OFFLINE makes hfcache offline even without --offline; batch routing
+	// must follow the same rule, or a group would fail as a whole instead of
+	// publishing the files the cache already holds.
+	offlineMode := *offline || envOffline()
 	fmt.Fprintf(out, "InferenceService %q (%s)\n", dep.file.Metadata.Name, absPath(dep.path))
 	mode := "endpoint " + modelfetch.Endpoint() + " (cache " + strings.Join(hfcache.DefaultCacheDirs(), ", ") + ")"
 	if *dryRun {
@@ -643,6 +647,7 @@ func runPull(args []string, out io.Writer) error {
 	shown := make(map[string]bool, len(dep.configs))
 	dests := make(map[string]bool, len(items))
 	counted := make(map[string]bool, len(items))
+	var pending []pullItem
 	for _, item := range items {
 		dests[item.dest] = true
 		if !shown[item.model] {
@@ -669,16 +674,29 @@ func runPull(args []string, out io.Writer) error {
 			}
 			continue
 		}
-		wasPresent, err := fetchOrVerify(context.Background(), out, item, *offline, &downloaded)
-		switch {
-		case err != nil:
-			failures++
-			fmt.Fprintf(out, "    ERROR: %v\n", err)
-		case wasPresent:
-			present++
-		default:
-			fetched++
+		// Everything that is already present, or cannot be fetched at all, is
+		// settled now. Missing files with a source are downloaded together so
+		// hfcache can overlap the files of one repository.
+		if _, statErr := os.Stat(item.dest); statErr == nil || !os.IsNotExist(statErr) || item.src == nil {
+			wasPresent, err := fetchOrVerify(context.Background(), out, item, offlineMode, &downloaded)
+			switch {
+			case err != nil:
+				failures++
+				fmt.Fprintf(out, "    ERROR: %v\n", err)
+			case wasPresent:
+				present++
+			default:
+				fetched++
+			}
+			continue
 		}
+		pending = append(pending, item)
+	}
+	if !*dryRun && len(pending) > 0 {
+		f, p, nfail := fetchPending(context.Background(), out, pending, offlineMode, &downloaded)
+		fetched += f
+		present += p
+		failures += nfail
 	}
 	if *dryRun {
 		fmt.Fprintf(out, "plan: %d file(s), %s to download\n", len(dests), hfcache.HumanBytes(planned))
@@ -692,6 +710,108 @@ func runPull(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "pull: ok\n")
 	return nil
+}
+
+// pullSourceKey groups files that FetchMany can download together. An empty
+// revision and "main" are the same revision.
+func pullSourceKey(repo, revision string) string {
+	if revision == "" {
+		revision = "main"
+	}
+	return repo + "\x00" + revision
+}
+
+// fetchPending downloads the missing items. Files that share repository and
+// revision go through one modelfetch.FetchMany call, so hfcache can fetch a
+// multi-file model concurrently; groups run in declaration order.
+//
+// A group is staged atomically: if one file fails, none of that group is
+// placed. Duplicate destinations are handled after the batch, because the
+// first entry fetches the bytes and the later one then verifies in place.
+func fetchPending(ctx context.Context, out io.Writer, items []pullItem, offline bool, downloaded *int64) (fetched, present, failures int) {
+	// Offline has no downloads to overlap, and batching a group would fail all
+	// of its files when only one is missing from the cache. Keep the per-file
+	// behavior: publish what the cache holds and report the missing files.
+	if offline {
+		for _, item := range items {
+			wasPresent, err := fetchOrVerify(ctx, out, item, offline, downloaded)
+			switch {
+			case err != nil:
+				failures++
+				fmt.Fprintf(out, "    ERROR: %v\n", err)
+			case wasPresent:
+				present++
+			default:
+				fetched++
+			}
+		}
+		return fetched, present, failures
+	}
+
+	var unique, deferred []pullItem
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if seen[item.dest] {
+			deferred = append(deferred, item)
+			continue
+		}
+		seen[item.dest] = true
+		unique = append(unique, item)
+	}
+
+	type group struct {
+		repo, revision string
+		items          []pullItem
+	}
+	index := make(map[string]int, len(unique))
+	var groups []group
+	for _, item := range unique {
+		key := pullSourceKey(item.src.Repo, item.src.Revision)
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, group{repo: item.src.Repo, revision: item.src.Revision})
+		}
+		groups[i].items = append(groups[i].items, item)
+	}
+
+	for _, g := range groups {
+		reqs := make([]modelfetch.Request, len(g.items))
+		for i, item := range g.items {
+			reqs[i] = modelfetch.Request{
+				Repo: g.repo, Revision: g.revision, File: item.src.File, Dest: item.dest,
+				SHA256: item.src.SHA256, MaxBytes: item.src.Size, Offline: offline,
+			}
+			fmt.Fprintf(out, "    resolving %s from %s@%s ...\n",
+				item.src.File, item.src.Repo, displayRevision(item.src.Revision))
+		}
+		results, err := modelfetch.FetchMany(ctx, reqs, nil)
+		if err != nil {
+			failures += len(g.items)
+			fmt.Fprintf(out, "    ERROR: %v\n", err)
+			continue
+		}
+		for _, res := range results {
+			fetched++
+			*downloaded += res.Bytes
+			fmt.Fprintf(out, "    result %s\n", res.Describe())
+		}
+	}
+
+	for _, item := range deferred {
+		wasPresent, err := fetchOrVerify(ctx, out, item, offline, downloaded)
+		switch {
+		case err != nil:
+			failures++
+			fmt.Fprintf(out, "    ERROR: %v\n", err)
+		case wasPresent:
+			present++
+		default:
+			fetched++
+		}
+	}
+	return fetched, present, failures
 }
 
 // fetchOrVerify verifies an existing destination or downloads a missing one.

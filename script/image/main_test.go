@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/hfcache"
@@ -257,6 +258,98 @@ func TestFetchThroughHub(t *testing.T) {
 	}
 	if err := checkModel(context.Background(), spec, root, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFetchGroupsFilesByRepo(t *testing.T) {
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("HF_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HF_HUB_OFFLINE", "")
+	t.Setenv("HF_ENDPOINT", "")
+	t.Setenv("HF_TOKEN", "")
+
+	const rev = "89abcdef0123456789abcdef0123456789abcdef"
+	type repoFile struct{ name, content string }
+	repos := map[string][]repoFile{
+		"org/a": {{"dit.gguf", "dit weights"}, {"vae/model.safetensors", "vae weights"}},
+		"org/b": {{"encoder.gguf", "encoder weights"}},
+	}
+	pinFor := func(repo, file, local string, body string) pin {
+		sum := sha256.Sum256([]byte(body))
+		return pin{Role: roleDiffusion, Repo: repo, Revision: rev, File: file, Name: local,
+			Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])}
+	}
+	spec := model{Name: "multi", Title: "Multi"}
+	for repo, files := range repos {
+		for _, f := range files {
+			spec.Files = append(spec.Files, pinFor(repo, f.name, filepath.Base(f.name), f.content))
+		}
+	}
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits[r.URL.Path]++
+		mu.Unlock()
+		for repo, files := range repos {
+			if strings.HasPrefix(r.URL.Path, "/api/models/"+repo+"/revision/") {
+				fmt.Fprintf(w, `{"sha":%q}`, rev)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/models/"+repo+"/tree/") {
+				var out []map[string]any
+				for _, f := range files {
+					sum := sha256.Sum256([]byte(f.content))
+					out = append(out, map[string]any{"type": "file", "path": f.name, "size": len(f.content),
+						"lfs": map[string]any{"oid": hex.EncodeToString(sum[:]), "size": len(f.content)}})
+				}
+				json.NewEncoder(w).Encode(out)
+				return
+			}
+			prefix := "/" + repo + "/resolve/" + rev + "/"
+			if strings.HasPrefix(r.URL.Path, prefix) {
+				name := strings.TrimPrefix(r.URL.Path, prefix)
+				for _, f := range files {
+					if f.name == name {
+						io.WriteString(w, f.content)
+						return
+					}
+				}
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	if err := fetchModel(context.Background(), spec, t.TempDir(), fetchOptions{Endpoint: srv.URL}, &out); err != nil {
+		t.Fatalf("fetch: %v\n%s", err, out.String())
+	}
+	// Each repository is resolved once, even though one of them holds two
+	// files; the two files are downloaded together.
+	mu.Lock()
+	defer mu.Unlock()
+	for repo := range repos {
+		tree := 0
+		for path, n := range hits {
+			if strings.HasPrefix(path, "/api/models/"+repo+"/tree/") {
+				tree += n
+			}
+		}
+		if tree != 1 {
+			t.Errorf("%s tree requests = %d, want 1", repo, tree)
+		}
+	}
+	total := 0
+	for _, n := range hits {
+		total += n
+	}
+	// 3 files + 2 revision lookups + 2 tree listings; per-file calls would
+	// have made 3 of each.
+	if total != 7 {
+		t.Errorf("total requests = %d, want 7: %v", total, hits)
 	}
 }
 
