@@ -126,7 +126,7 @@ tasks:
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
 
   bench:backends:
-    desc: Compare yzma, own and GoInfer CPU engines on a fixed prompt set (table and JSON)
+    desc: Compare the self-owned llama.cpp and GoInfer CPU engines on a fixed prompt set (table and JSON)
     vars: *platform
     preconditions: *native
     env:
@@ -135,7 +135,7 @@ tasks:
       BENCH_REPS: '{{.REPS | default "3"}}'
       BENCH_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       BENCH_TOKENS: '{{.TOKENS | default "64"}}'
-      BENCH_ENGINES: '{{.ENGINES | default "yzma,own,cpu"}}'
+      BENCH_ENGINES: '{{.ENGINES | default "llama,cpu"}}'
       BENCH_THREADS: '{{.THREADS | default "8"}}'
       BENCH_JSON: '{{.JSON}}'
     cmds:

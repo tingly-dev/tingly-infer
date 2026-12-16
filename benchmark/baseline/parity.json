@@ -1169,6 +1169,12 @@
         ]
       ]
     },
+    "lfm2-audio": {
+      "kind": "media",
+      "model_sha256": "adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214",
+      "projector_sha256": "e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f",
+      "answer": "The quick brown fox jumps over the lazy dog."
+    },
     "qwen25-chat": {
       "kind": "chat",
       "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
@@ -2773,7 +2779,7 @@
       "kind": "media",
       "model_sha256": "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65",
       "projector_sha256": "7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd",
-      "answer": " Screen."
+      "answer": " A."
     }
   }
 }

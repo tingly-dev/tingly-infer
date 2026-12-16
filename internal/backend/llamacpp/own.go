@@ -17,6 +17,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -761,4 +762,14 @@ func ownKVType(t model.KVType) llamabind.GgmlType {
 		return llamabind.GgmlTypeQ40
 	}
 	return llamabind.GgmlTypeF16
+}
+
+// logStage reports a lazy load-time stage. It is emitted at info level when
+// -timing is on and debug otherwise, matching the runtime's lazy load stages.
+func logStage(timing bool, name string, d time.Duration) {
+	level := applog.LevelDebug
+	if timing {
+		level = applog.LevelInfo
+	}
+	applog.Log(context.Background(), level, "model_stage", "stage", name, "duration_ms", float64(d)/1e6)
 }

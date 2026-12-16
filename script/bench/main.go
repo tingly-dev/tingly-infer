@@ -1,4 +1,4 @@
-// Command bench compares the available inference engines (yzma, the
+// Command bench compares the available inference engines (the
 // self-owned llama binding and GoInfer CPU) on one model and a fixed prompt
 // set. Each engine runs in its own child process so model load time, peak RSS
 // and timings are not mixed between engines.
@@ -39,7 +39,7 @@ func run() error {
 	var (
 		modelFlag   = flag.String("model", envOr("INFER_MODEL", ".local/qwen.gguf"), "GGUF checkpoint to benchmark")
 		libFlag     = flag.String("lib", envOr("INFER_LIB", "auto"), "trusted llama.cpp directory, auto for YZMA_LIB or lib/<version>/<target>")
-		enginesFlag = flag.String("engines", "yzma,own,cpu", "comma-separated engines: yzma, own, cpu")
+		enginesFlag = flag.String("engines", "llama,cpu", "comma-separated engines: llama, cpu")
 		promptsFlag = flag.String("prompts", "128,1024", "comma-separated prompt token targets")
 		repsFlag    = flag.Int("reps", 3, "recorded repetitions per prompt and engine")
 		tokensFlag  = flag.Int("tokens", 64, "generated tokens per request")
@@ -134,7 +134,7 @@ func run() error {
 			// Infrastructure failures are one engine's problem; keep the rows
 			// that already succeeded and report this one as failed.
 			result = bench.EngineResult{
-				Engine: spec.Name, Kind: spec.Kind, Binding: spec.Binding,
+				Engine: spec.Name, Kind: spec.Kind,
 				Status: bench.StatusFailed, Reason: err.Error(),
 			}
 		}
@@ -205,7 +205,7 @@ func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int, execTimeout
 			reason = fmt.Sprintf("llama.cpp library %q is not a directory", cfg.Library)
 		}
 		return bench.EngineResult{
-			Engine: spec.Name, Kind: spec.Kind, Binding: spec.Binding, Status: bench.StatusUnavailable,
+			Engine: spec.Name, Kind: spec.Kind, Status: bench.StatusUnavailable,
 			Reason: reason,
 		}, nil
 	}
@@ -254,7 +254,7 @@ func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int, execTimeout
 			reason = "engine process produced no result"
 		}
 		return bench.EngineResult{
-			Engine: spec.Name, Kind: spec.Kind, Binding: spec.Binding,
+			Engine: spec.Name, Kind: spec.Kind,
 			Status: bench.StatusFailed, Reason: tail(reason, 400),
 		}, nil
 	}
