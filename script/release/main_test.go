@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -187,5 +190,130 @@ func TestWriteSums(t *testing.T) {
 	want := strings.Repeat("a", 64) + "  a.tar.gz\n" + strings.Repeat("b", 64) + "  b.tar.gz\n"
 	if string(data) != want {
 		t.Fatalf("SHA256SUMS = %q, want %q", data, want)
+	}
+}
+
+func TestExpectedAssets(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		"tingly-infer_v1.2.3_linux_amd64.tar.gz",
+		"tingly-infer_v1.2.3_linux_arm64.tar.gz",
+		"tingly-infer_v1.2.3_darwin_arm64.tar.gz",
+		"tingly-infer_v1.2.3_windows_amd64.zip",
+		"SHA256SUMS",
+		"manifest.json",
+	}
+	for i, name := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Repeat("x", i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := expectedAssets("v1.2.3", dir, defaultTargets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(files) {
+		t.Fatalf("expectedAssets returned %d assets, want %d: %v", len(got), len(files), got)
+	}
+	for i, name := range files {
+		if got[i].Name != name {
+			t.Errorf("asset %d = %s, want %s", i, got[i].Name, name)
+		}
+		if want := int64(i + 1); got[i].Size != want {
+			t.Errorf("%s size = %d, want %d", name, got[i].Size, want)
+		}
+	}
+	// A build that skipped a target must fail verification instead of
+	// producing a release that is merely missing an archive.
+	partial := t.TempDir()
+	for _, name := range files[1:] {
+		if err := os.WriteFile(filepath.Join(partial, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := expectedAssets("v1.2.3", partial, defaultTargets); err == nil {
+		t.Fatal("missing archive was accepted")
+	}
+	// A run that built a custom matrix verifies against that matrix, not the
+	// default one, so its release can pass verification.
+	custom := t.TempDir()
+	for _, name := range []string{files[0], "SHA256SUMS", "manifest.json"} {
+		if err := os.WriteFile(filepath.Join(custom, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err = expectedAssets("v1.2.3", custom, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Name != files[0] {
+		t.Fatalf("custom matrix assets = %v", got)
+	}
+}
+
+func TestCompareAssets(t *testing.T) {
+	expected := []releaseAsset{
+		{Name: "a.tar.gz", Size: 10},
+		{Name: "SHA256SUMS", Size: 5},
+	}
+	if problems := compareAssets(expected, expected); len(problems) != 0 {
+		t.Fatalf("complete release reported problems: %v", problems)
+	}
+	problems := compareAssets(expected, []releaseAsset{
+		{Name: "a.tar.gz", Size: 4},
+		{Name: "manifest.json", Size: 5},
+	})
+	joined := strings.Join(problems, "\n")
+	if len(problems) != 2 || !strings.Contains(joined, "size mismatch: a.tar.gz") || !strings.Contains(joined, "missing: SHA256SUMS") {
+		t.Fatalf("partial release problems = %v", problems)
+	}
+}
+
+func TestCheckPublishedReadsGhAssets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake gh is a shell script")
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"tingly-infer_v1.2.3_linux_amd64.tar.gz":  "archive",
+		"tingly-infer_v1.2.3_linux_arm64.tar.gz":  "archive",
+		"tingly-infer_v1.2.3_darwin_arm64.tar.gz": "archive",
+		"tingly-infer_v1.2.3_windows_amd64.zip":   "archive",
+		"SHA256SUMS":                              "sums",
+		"manifest.json":                           "{}",
+	}
+	var assets []string
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		assets = append(assets, `{"name":"`+name+`","size":`+strconv.Itoa(len(body))+`}`)
+	}
+	sort.Strings(assets)
+
+	// The fake gh only knows the assets this test declares, which is how the
+	// test drives a complete and a partial release through the real command
+	// path, argument parsing included.
+	bin := t.TempDir()
+	respond := func(body string) {
+		script := "#!/bin/sh\necho '" + body + "'\n"
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	respond(`{"assets":[` + strings.Join(assets, ",") + `]}`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := checkPublished("v1.2.3", dir, "", defaultTargets); err != nil {
+		t.Fatalf("complete release rejected: %v", err)
+	}
+
+	respond(`{"assets":[` + strings.Join(assets[:len(assets)-1], ",") + `]}`)
+	if err := checkPublished("v1.2.3", dir, "", defaultTargets); err == nil {
+		t.Fatal("partial release accepted")
+	}
+
+	respond(`{"message":"Not Found"}`)
+	if err := checkPublished("v1.2.3", dir, "", defaultTargets); err == nil {
+		t.Fatal("missing assets field accepted")
 	}
 }

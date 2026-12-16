@@ -5,6 +5,7 @@
 //	task release
 //	go run ./script/release -version v0.1.0 -out dist
 //	go run ./script/release -print-docker-tag -version v0.1.0
+//	go run ./script/release -check-release -version v0.1.0 -out dist
 //
 // It cross-builds linux/amd64, linux/arm64, darwin/arm64 and windows/amd64
 // with CGO disabled, stamps version, commit and build date through the main
@@ -20,12 +21,17 @@
 //
 // The release workflow also uses this command as the single source of truth
 // for Docker image tags: -print-docker-tag prints the sanitised tag for the
-// same version, so local runs and CI cannot disagree.
+// same version, so local runs and CI cannot disagree. -check-release closes the
+// publish loop: it compares the GitHub release for that version against the
+// asset list this command would build, so a publish that uploaded only part of
+// dist, or a build that skipped a target, fails the job instead of shipping a
+// release that looks complete.
 package main
 
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,6 +54,9 @@ const (
 	module      = "github.com/tingly-dev/tingly-infer"
 	binaryName  = "tingly-infer"
 	defaultDist = ".local/release"
+	// defaultTargets is the shipped matrix. -check-release uses the same list,
+	// so an archive that silently dropped out of a build fails verification.
+	defaultTargets = "linux/amd64,linux/arm64,darwin/arm64,windows/amd64"
 	// files shipped beside the binary. The project licenses may be skipped so a
 	// trimmed source tree still builds a usable archive; the third-party notice
 	// is required because the binaries contain those components.
@@ -119,10 +128,19 @@ type manifest struct {
 func main() {
 	version := flag.String("version", "", "release version stamped into the binary (default: VERSION or git describe)")
 	out := flag.String("out", defaultDist, "output directory for archives, SHA256SUMS and manifest.json")
-	targets := flag.String("targets", "linux/amd64,linux/arm64,darwin/arm64,windows/amd64", "comma-separated os/arch build matrix")
+	targets := flag.String("targets", defaultTargets, "comma-separated os/arch build matrix")
 	verify := flag.Bool("verify", true, "extract each archive, re-hash its files and run --version for the host platform")
 	printDockerTag := flag.Bool("print-docker-tag", false, "print the Docker image tag for the version and exit")
+	checkRelease := flag.Bool("check-release", false, "check that the GitHub release for the version lists every expected asset (one archive per default target, SHA256SUMS and manifest.json) with the size of the built file")
+	repo := flag.String("repo", "", "GitHub repository (owner/name) for -check-release; empty lets gh resolve it from the checkout or GH_REPO")
 	flag.Parse()
+	if *checkRelease {
+		if err := checkPublished(*version, *out, *repo, *targets); err != nil {
+			fmt.Fprintln(os.Stderr, "release:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *printDockerTag {
 		if err := printTag(*version); err != nil {
 			fmt.Fprintln(os.Stderr, "release:", err)
@@ -175,6 +193,108 @@ func resolveVersion(root, versionFlag string) string {
 		return version
 	}
 	return gitDescribe(root)
+}
+
+// releaseAsset is one file in a release: either what `gh release view` reports
+// for an uploaded asset or what the build produced locally.
+type releaseAsset struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// expectedAssets lists everything a complete release for version contains: one
+// archive per target, SHA256SUMS and manifest.json. Sizes come from the built
+// files in distDir, which actions/download-artifact just fetched from the
+// archives job; a file missing there fails with the build, not silently. The
+// target list is the one the build would use, so a run that built a different
+// matrix verifies against that matrix too.
+func expectedAssets(version, distDir, targetsFlag string) ([]releaseAsset, error) {
+	ts := parseTargets(targetsFlag)
+	if len(ts) == 0 {
+		return nil, errors.New("no build targets")
+	}
+	out := make([]releaseAsset, 0, len(ts)+2)
+	for _, t := range ts {
+		out = append(out, releaseAsset{Name: t.archiveName(version)})
+	}
+	out = append(out, releaseAsset{Name: "SHA256SUMS"}, releaseAsset{Name: "manifest.json"})
+	for i := range out {
+		path := filepath.Join(distDir, out[i].Name)
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("expected asset %s is not in the build output: %w", out[i].Name, err)
+		}
+		out[i].Size = info.Size()
+	}
+	return out, nil
+}
+
+// compareAssets reports, for every expected asset, whether the release has it
+// and whether the published size matches the built file. Size is the only
+// property GitHub exposes cheaply per asset; a truncated upload therefore shows
+// up here even when the name is present.
+func compareAssets(expected, published []releaseAsset) []string {
+	have := make(map[string]int64, len(published))
+	for _, a := range published {
+		have[a.Name] = a.Size
+	}
+	var problems []string
+	for _, want := range expected {
+		size, ok := have[want.Name]
+		switch {
+		case !ok:
+			problems = append(problems, "missing: "+want.Name)
+		case size != want.Size:
+			problems = append(problems, fmt.Sprintf("size mismatch: %s: release has %d bytes, built file has %d", want.Name, size, want.Size))
+		}
+	}
+	return problems
+}
+
+// checkPublished is the publish job's proof: it asks GitHub which assets the
+// release for version actually has and compares that against what this command
+// would have built. A cancelled or failed `gh release upload` leaves a release
+// with only some of dist; without this check the workflow would stay green
+// while install.sh downloads an incomplete release.
+func checkPublished(versionFlag, distDir, repo, targetsFlag string) error {
+	version := versionFromFlagOrEnv(versionFlag)
+	if version == "" {
+		return errors.New("-check-release needs -version or VERSION")
+	}
+	if err := validateVersion(version); err != nil {
+		return err
+	}
+	expected, err := expectedAssets(version, distDir, targetsFlag)
+	if err != nil {
+		return err
+	}
+	args := []string{"release", "view", version, "--json", "assets"}
+	if repo != "" {
+		args = append(args, "--repo", repo)
+	}
+	cmd := exec.Command("gh", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("gh release view %s: %w: %s", version, err, strings.TrimSpace(stderr.String()))
+	}
+	var view struct {
+		Assets []releaseAsset `json:"assets"`
+	}
+	if err := json.Unmarshal(data, &view); err != nil {
+		return fmt.Errorf("gh release view %s: parse response: %w", version, err)
+	}
+	fmt.Printf("release %s lists %d asset(s):\n", version, len(view.Assets))
+	for _, a := range view.Assets {
+		fmt.Printf("  %12d  %s\n", a.Size, a.Name)
+	}
+	problems := compareAssets(expected, view.Assets)
+	if len(problems) > 0 {
+		return fmt.Errorf("release %s is incomplete:\n  %s\nre-run the publish workflow for this tag: uploads use --clobber, so a re-run replaces the partial assets", version, strings.Join(problems, "\n  "))
+	}
+	fmt.Printf("all %d expected assets are present with matching sizes\n", len(expected))
+	return nil
 }
 
 func run(versionFlag, outDir, targetsFlag string, verify bool) error {
