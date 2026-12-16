@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -45,6 +46,8 @@ type Library struct {
 	opt        Options
 	progressCB uintptr
 	closed     atomic.Bool
+	mtmdMu     sync.Mutex
+	mtmd       *MTMD
 }
 
 // Info describes a loaded library without creating model handles.
@@ -266,6 +269,7 @@ type ContextParams struct {
 	NThreads      int32
 	NThreadsBatch int32
 	FlashAttnType FlashAttnType
+	PoolingType   PoolingType
 	Embeddings    bool
 	OffloadKQV    bool
 	OpOffload     bool
@@ -348,6 +352,7 @@ func (l *Library) DefaultContextParams() (ContextParams, error) {
 		NThreads:      raw.nThreads,
 		NThreadsBatch: raw.nThreadsBatch,
 		FlashAttnType: raw.flashAttnType,
+		PoolingType:   raw.poolingType,
 		Embeddings:    raw.embeddings,
 		OffloadKQV:    raw.offloadKqv,
 		OpOffload:     raw.opOffload,
@@ -387,6 +392,9 @@ func (p ContextParams) native(l *Library) contextParams {
 	}
 	if apply(p.FlashAttnType != 0) {
 		raw.flashAttnType = p.FlashAttnType
+	}
+	if apply(p.PoolingType != 0) {
+		raw.poolingType = p.PoolingType
 	}
 	if apply(p.Embeddings) {
 		raw.embeddings = p.Embeddings
@@ -497,6 +505,130 @@ func (m *Model) IsEOG(token int32) (bool, error) {
 		return false, nil
 	}
 	return m.lib.sym.llamaVocabIsEog(m.vocab, token), nil
+}
+
+// NEmbdOut returns the width of the output embeddings. A pooled decoder
+// checkpoint may report a width different from the GGUF embedding_length.
+func (m *Model) NEmbdOut() (int, error) {
+	if err := m.usable(); err != nil {
+		return 0, err
+	}
+	n := int(m.lib.sym.llamaModelNEmbdOut(m.h))
+	if n <= 0 {
+		return 0, fmt.Errorf("%w: model reports output width %d", ErrBadParam, n)
+	}
+	return n, nil
+}
+
+// Adapter is a LoRA adapter loaded for one Model. The native adapter is valid
+// until the model is freed, so an Adapter keeps the model alive; Free it
+// before the model when possible.
+type Adapter struct {
+	lib   *Library
+	h     adapterLoraHandle
+	model *Model
+	freed bool
+}
+
+// LoadAdapter loads a LoRA adapter GGUF for model.
+func (l *Library) LoadAdapter(m *Model, path string) (*Adapter, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	if err := m.usable(); err != nil {
+		return nil, err
+	}
+	if m.lib != l {
+		return nil, fmt.Errorf("%w: model belongs to another library", ErrBadParam)
+	}
+	h := l.sym.llamaAdapterLoraInit(m.h, path)
+	if h == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrModelLoad, path)
+	}
+	m.refs++
+	return &Adapter{lib: l, h: h, model: m}, nil
+}
+
+// Free releases the adapter and drops its reference on the model. Free is
+// idempotent.
+func (a *Adapter) Free() error {
+	if a == nil {
+		return ErrClosed
+	}
+	if a.freed {
+		return nil
+	}
+	if a.h == 0 {
+		return ErrClosed
+	}
+	a.lib.sym.llamaAdapterLoraFree(a.h)
+	a.h = 0
+	a.freed = true
+	a.model.release()
+	return nil
+}
+
+func (a *Adapter) usable() error {
+	if a == nil || a.h == 0 || a.freed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// adapterMeta reads one GGUF metadata string. The C call returns the length
+// snprintf would write; a negative value means the key or index is absent.
+func adapterMeta(read func(buf *byte, size uintptr) int32) (string, error) {
+	n := read(nil, 0)
+	if n < 0 {
+		return "", fmt.Errorf("%w: adapter metadata entry not found", ErrBadParam)
+	}
+	buf := make([]byte, int(n)+1)
+	if got := read(&buf[0], uintptr(len(buf))); got < 0 {
+		return "", fmt.Errorf("%w: adapter metadata could not be read", ErrBadParam)
+	}
+	return string(buf[:n]), nil
+}
+
+// MetaCount returns the number of GGUF key/value pairs in the adapter.
+func (a *Adapter) MetaCount() (int, error) {
+	if err := a.usable(); err != nil {
+		return 0, err
+	}
+	n := int(a.lib.sym.llamaAdapterMetaCount(a.h))
+	if n < 0 {
+		return 0, fmt.Errorf("%w: adapter metadata count %d", ErrBadParam, n)
+	}
+	return n, nil
+}
+
+// MetaKey returns the metadata key at index i.
+func (a *Adapter) MetaKey(i int) (string, error) {
+	if err := a.usable(); err != nil {
+		return "", err
+	}
+	return adapterMeta(func(buf *byte, size uintptr) int32 {
+		return a.lib.sym.llamaAdapterMetaKeyByIndex(a.h, int32(i), buf, size)
+	})
+}
+
+// MetaValue returns the metadata value stored under key.
+func (a *Adapter) MetaValue(key string) (string, error) {
+	if err := a.usable(); err != nil {
+		return "", err
+	}
+	return adapterMeta(func(buf *byte, size uintptr) int32 {
+		return a.lib.sym.llamaAdapterMetaValStr(a.h, key, buf, size)
+	})
+}
+
+// MetaValueAt returns the metadata value at index i.
+func (a *Adapter) MetaValueAt(i int) (string, error) {
+	if err := a.usable(); err != nil {
+		return "", err
+	}
+	return adapterMeta(func(buf *byte, size uintptr) int32 {
+		return a.lib.sym.llamaAdapterMetaValStrByIndex(a.h, int32(i), buf, size)
+	})
 }
 
 // NewGrammarSampler creates a sampler that masks logits to a GBNF grammar.
@@ -795,6 +927,70 @@ func (e *DecodeError) Error() string {
 	return fmt.Sprintf("llama: decode failed with status %d", e.Code)
 }
 
+// EncodeError reports a non-zero llama_encode status.
+type EncodeError struct {
+	Code int32
+}
+
+func (e *EncodeError) Error() string {
+	return fmt.Sprintf("llama: encode failed with status %d", e.Code)
+}
+
+// Encode processes a batch with the encoder of an encoder-decoder model. It
+// returns llama_encode's status; a non-zero status is an error.
+func (c *Context) Encode(b *Batch) error {
+	if err := c.usable(); err != nil {
+		return err
+	}
+	if b == nil || b.freed {
+		return ErrClosed
+	}
+	if b.lib != c.lib {
+		return fmt.Errorf("%w: batch belongs to another library", ErrBadParam)
+	}
+	if code := c.lib.sym.llamaEncode(c.h, b.b); code != 0 {
+		return &EncodeError{Code: code}
+	}
+	return nil
+}
+
+// SetAdapters applies LoRA adapters to the context. adapters and scales must
+// have the same length; an empty list clears the current adapters.
+func (c *Context) SetAdapters(adapters []*Adapter, scales []float32) error {
+	if err := c.usable(); err != nil {
+		return err
+	}
+	if len(adapters) != len(scales) {
+		return fmt.Errorf("%w: %d adapters for %d scales", ErrBadParam, len(adapters), len(scales))
+	}
+	handles := make([]adapterLoraHandle, len(adapters))
+	for i, a := range adapters {
+		if err := a.usable(); err != nil {
+			return err
+		}
+		if a.lib != c.lib {
+			return fmt.Errorf("%w: adapter belongs to another library", ErrBadParam)
+		}
+		if a.model != c.model {
+			return fmt.Errorf("%w: adapter belongs to another model", ErrBadParam)
+		}
+		handles[i] = a.h
+	}
+	var hp *adapterLoraHandle
+	var sp *float32
+	if len(handles) > 0 {
+		hp = &handles[0]
+		sp = &scales[0]
+	}
+	code := c.lib.sym.llamaSetAdaptersLora(c.h, hp, uintptr(len(handles)), sp)
+	runtime.KeepAlive(handles)
+	runtime.KeepAlive(scales)
+	if code != 0 {
+		return fmt.Errorf("%w: llama_set_adapters_lora returned %d", ErrBadParam, code)
+	}
+	return nil
+}
+
 // Logits returns a copy of the nVocab logits of output row i. i == -1 selects
 // the last output row.
 func (c *Context) Logits(i int) ([]float32, error) {
@@ -806,6 +1002,46 @@ func (c *Context) Logits(i int) ([]float32, error) {
 		return nil, fmt.Errorf("%w: no logits for row %d", ErrBadParam, i)
 	}
 	out := make([]float32, c.model.nVocab)
+	copy(out, unsafe.Slice(p, len(out)))
+	return out, nil
+}
+
+// EmbeddingsSeq returns a copy of the pooled embedding of seq. nEmbd is the
+// width reported by Model.NEmbdOut. The call fails when pooling is disabled,
+// because llama.cpp then stores no per-sequence vector.
+func (c *Context) EmbeddingsSeq(seq int32, nEmbd int) ([]float32, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
+	if nEmbd <= 0 {
+		return nil, fmt.Errorf("%w: embedding width must be positive", ErrBadParam)
+	}
+	p := c.lib.sym.llamaGetEmbeddingsSeq(c.h, seq)
+	if p == nil {
+		return nil, fmt.Errorf("%w: no pooled embedding for sequence %d", ErrBadParam, seq)
+	}
+	out := make([]float32, nEmbd)
+	copy(out, unsafe.Slice(p, nEmbd))
+	return out, nil
+}
+
+// Embeddings returns a copy of the output-token embeddings produced by the last
+// evaluation, nOutputs rows of nEmbd floats.
+func (c *Context) Embeddings(nOutputs, nEmbd int) ([]float32, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
+	if nOutputs <= 0 || nEmbd <= 0 {
+		return nil, fmt.Errorf("%w: embedding shape must be positive", ErrBadParam)
+	}
+	if nOutputs > math.MaxInt/nEmbd {
+		return nil, fmt.Errorf("%w: embedding shape overflows", ErrBadParam)
+	}
+	p := c.lib.sym.llamaGetEmbeddings(c.h)
+	if p == nil {
+		return nil, fmt.Errorf("%w: no token embeddings available", ErrBadParam)
+	}
+	out := make([]float32, nOutputs*nEmbd)
 	copy(out, unsafe.Slice(p, len(out)))
 	return out, nil
 }
