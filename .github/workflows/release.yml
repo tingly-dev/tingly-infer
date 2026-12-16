@@ -41,8 +41,29 @@ jobs:
       - run: go test ./...
       - run: task docs:check
 
-  archives:
+  # script/release owns the version -> Docker tag mapping. Resolving it once,
+  # before archives or images start, keeps CI and local runs identical and
+  # turns a version that cannot be a tag into one early, clearly attributed
+  # failure instead of a failed image build after the archives job ran.
+  version:
     needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      docker_tag: ${{ steps.resolve.outputs.docker_tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Resolve Docker tag
+        id: resolve
+        run: |
+          tag="$(go run ./script/release -print-docker-tag -version "$VERSION")"
+          echo "docker_tag=$tag" >> "$GITHUB_OUTPUT"
+
+  archives:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -59,7 +80,7 @@ jobs:
           if-no-files-found: error
 
   images:
-    needs: test
+    needs: version
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -87,7 +108,7 @@ jobs:
             VERSION=${{ env.VERSION }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.build-date.outputs.value }}
-          tags: ghcr.io/${{ github.repository }}/slim:${{ env.VERSION }}
+          tags: ghcr.io/${{ github.repository }}/slim:${{ needs.version.outputs.docker_tag }}
           cache-from: type=gha,scope=slim
           cache-to: type=gha,mode=max,scope=slim
       - name: Build cpu image
@@ -100,7 +121,7 @@ jobs:
             VERSION=${{ env.VERSION }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.build-date.outputs.value }}
-          tags: ghcr.io/${{ github.repository }}/cpu:${{ env.VERSION }}
+          tags: ghcr.io/${{ github.repository }}/cpu:${{ needs.version.outputs.docker_tag }}
           cache-from: type=gha,scope=cpu
           cache-to: type=gha,mode=max,scope=cpu
 

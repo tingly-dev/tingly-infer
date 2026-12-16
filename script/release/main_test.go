@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,60 @@ func TestValidateVersion(t *testing.T) {
 		if err := validateVersion(bad); err == nil {
 			t.Errorf("validateVersion(%q) accepted", bad)
 		}
+	}
+}
+
+func TestVersionFromFlagOrEnv(t *testing.T) {
+	t.Setenv("VERSION", "v9.9.9")
+	if got := versionFromFlagOrEnv(" v1.2.3 "); got != "v1.2.3" {
+		t.Errorf("flag should win over VERSION, got %q", got)
+	}
+	if got := versionFromFlagOrEnv(""); got != "v9.9.9" {
+		t.Errorf("VERSION fallback = %q, want v9.9.9", got)
+	}
+	t.Setenv("VERSION", "")
+	if got := versionFromFlagOrEnv(""); got != "" {
+		t.Errorf("empty flag and env = %q, want empty", got)
+	}
+}
+
+func TestDockerTag(t *testing.T) {
+	// From the distribution reference grammar, independent of dockerTag.
+	tagGrammar := regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	for _, tc := range []struct{ version, want string }{
+		{"v1.2.3", "v1.2.3"},
+		{"v1.2.3-rc.1", "v1.2.3-rc.1"},
+		{"v1.2.3+build.5", "v1.2.3_build.5"},
+		{"V1.2.3+BUILD.5", "v1.2.3_build.5"},
+		{"v1.2.3-4-gabc-dirty", "v1.2.3-4-gabc-dirty"},
+	} {
+		got, err := dockerTag(tc.version)
+		if err != nil {
+			t.Errorf("dockerTag(%q) = %v", tc.version, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("dockerTag(%q) = %q, want %q", tc.version, got, tc.want)
+		}
+		if !tagGrammar.MatchString(got) {
+			t.Errorf("dockerTag(%q) = %q, not a valid Docker tag", tc.version, got)
+		}
+	}
+
+	// These pass validateVersion but still cannot be a Docker tag, so the
+	// early check must reject them instead of letting the image job fail.
+	for _, bad := range []string{".1.2.3", "-1.2.3", strings.Repeat("v", 129)} {
+		if err := validateVersion(bad); err != nil {
+			t.Fatalf("test input %q should pass validateVersion: %v", bad, err)
+		}
+		if got, err := dockerTag(bad); err == nil {
+			t.Errorf("dockerTag(%q) = %q, want error", bad, got)
+		}
+	}
+	// Characters validateVersion already rejects are dropped; a value with
+	// nothing left is rejected rather than producing an empty tag.
+	if got, err := dockerTag("!!!"); err == nil {
+		t.Errorf("dockerTag(%q) = %q, want error", "!!!", got)
 	}
 }
 
