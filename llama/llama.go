@@ -1,0 +1,814 @@
+package llama
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+)
+
+// Options configures New.
+type Options struct {
+	// LibraryPath is the llama.cpp shared library or the directory holding
+	// it. A directory resolves to libllama.so on Linux and libllama.dylib on
+	// macOS. The path is used as given; no environment variable or system
+	// search is applied.
+	LibraryPath string
+	// Logger receives low-volume diagnostics (library version, backend
+	// directory). It may be nil.
+	Logger Logger
+	// Progress, when non-nil, receives model-load progress from llama.cpp.
+	Progress func(Progress)
+}
+
+// Logger receives diagnostics. The signature matches log.Logger's Printf.
+type Logger interface {
+	Printf(format string, args ...any)
+}
+
+// Progress reports model loading progress in [0, 1].
+type Progress struct {
+	Fraction float64
+}
+
+// Library is one loaded llama.cpp build with its resolved symbol table.
+type Library struct {
+	path       string
+	handle     uintptr
+	sym        symbols
+	opt        Options
+	progressCB uintptr
+	closed     bool
+}
+
+// Info describes a loaded library without creating model handles.
+type Info struct {
+	Path            string
+	LlamaCPPVersion string
+	LibraryVersion  string
+	ReportedVersion string
+	Symbols         []string
+	Devices         []Device
+}
+
+// Device is one GGML backend device.
+type Device struct {
+	Index       int
+	Name        string
+	Description string
+	Type        DeviceType
+}
+
+// DeviceType mirrors enum ggml_backend_dev_type.
+type DeviceType int32
+
+const (
+	DeviceTypeCPU   DeviceType = 0
+	DeviceTypeGPU   DeviceType = 1
+	DeviceTypeIGPU  DeviceType = 2
+	DeviceTypeAccel DeviceType = 3
+	DeviceTypeMeta  DeviceType = 4
+)
+
+func (t DeviceType) String() string {
+	switch t {
+	case DeviceTypeCPU:
+		return "cpu"
+	case DeviceTypeGPU:
+		return "gpu"
+	case DeviceTypeIGPU:
+		return "igpu"
+	case DeviceTypeAccel:
+		return "accel"
+	case DeviceTypeMeta:
+		return "meta"
+	}
+	return fmt.Sprintf("device-type(%d)", int32(t))
+}
+
+// New loads and self-checks one llama.cpp build.
+//
+// The loaded dynamic library stays mapped for the process lifetime; llama.cpp
+// has no safe unload while handles exist. Close releases the backend and
+// invalidates the Library for further handle creation.
+func New(opt Options) (*Library, error) {
+	if strings.TrimSpace(opt.LibraryPath) == "" {
+		return nil, fmt.Errorf("%w: LibraryPath is required", ErrLoad)
+	}
+	if err := platformSupported(); err != nil {
+		return nil, err
+	}
+	path, err := resolveLibraryPath(opt.LibraryPath)
+	if err != nil {
+		return nil, err
+	}
+	h, err := openLibrary(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrLoad, path, err)
+	}
+	l := &Library{path: path, handle: h, opt: opt}
+	missing := l.sym.bind(h)
+	if len(missing) > 0 {
+		return nil, &MissingSymbolsError{Path: path, Symbols: missing}
+	}
+	got := strings.TrimSpace(l.sym.llamaVersion())
+	if got != LibraryVersion {
+		return nil, &VersionMismatchError{Path: path, Expected: LibraryVersion, Got: got}
+	}
+	if opt.Progress != nil {
+		l.progressCB = purego.NewCallback(func(f float32, _ unsafe.Pointer) bool {
+			l.opt.Progress(Progress{Fraction: float64(f)})
+			return true
+		})
+	}
+	l.sym.llamaBackendInit()
+	l.sym.ggmlBackendLoadAllFromPath(filepath.Dir(path))
+	if opt.Logger != nil {
+		opt.Logger.Printf("llama: loaded %s (%s, %s)", path, got, LlamaCPPVersion)
+	}
+	return l, nil
+}
+
+func resolveLibraryPath(p string) (string, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s: %v", ErrLoad, p, err)
+	}
+	if st.IsDir() {
+		p = filepath.Join(p, libraryFileName())
+		st, err = os.Stat(p)
+		if err != nil {
+			return "", fmt.Errorf("%w: %s: %v", ErrLoad, p, err)
+		}
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("%w: %s is a directory", ErrLoad, p)
+	}
+	return filepath.Abs(p)
+}
+
+func libraryFileName() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "libllama.dylib"
+	default:
+		return "libllama.so"
+	}
+}
+
+// Check loads a library, runs the self-check and returns its Info. It is the
+// standalone entry point for deployment validation.
+func Check(opt Options) (Info, error) {
+	l, err := New(opt)
+	if err != nil {
+		return Info{}, err
+	}
+	defer l.Close()
+	return l.Info()
+}
+
+// Info returns the library contract and the current device list.
+func (l *Library) Info() (Info, error) {
+	if err := l.ready(); err != nil {
+		return Info{}, err
+	}
+	devices, err := l.Devices()
+	if err != nil {
+		return Info{}, err
+	}
+	return Info{
+		Path:            l.path,
+		LlamaCPPVersion: LlamaCPPVersion,
+		LibraryVersion:  LibraryVersion,
+		ReportedVersion: strings.TrimSpace(l.sym.llamaVersion()),
+		Symbols:         append([]string(nil), symbolNames...),
+		Devices:         devices,
+	}, nil
+}
+
+// Close releases the process-wide llama backend. Free models and contexts
+// first. Close is idempotent.
+func (l *Library) Close() error {
+	if l == nil || l.handle == 0 {
+		return ErrNotLoaded
+	}
+	if l.closed {
+		return nil
+	}
+	l.sym.llamaBackendFree()
+	l.closed = true
+	return nil
+}
+
+// Path returns the resolved shared library path.
+func (l *Library) Path() string { return l.path }
+
+func (l *Library) ready() error {
+	if l == nil || l.handle == 0 {
+		return ErrNotLoaded
+	}
+	if l.closed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// Devices enumerates the GGML backend devices registered by this library.
+func (l *Library) Devices() ([]Device, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	n := int(l.sym.ggmlBackendDevCount())
+	out := make([]Device, 0, n)
+	for i := 0; i < n; i++ {
+		dev := l.sym.ggmlBackendDevGet(uintptr(i))
+		if dev == 0 {
+			continue
+		}
+		out = append(out, Device{
+			Index:       i,
+			Name:        l.sym.ggmlBackendDevName(dev),
+			Description: l.sym.ggmlBackendDevDescription(dev),
+			Type:        DeviceType(l.sym.ggmlBackendDevType(dev)),
+		})
+	}
+	return out, nil
+}
+
+// ModelParams controls model loading. Obtain it from DefaultModelParams so the
+// library defaults for fields this package does not expose are preserved.
+// The zero value also works and uses the library defaults.
+type ModelParams struct {
+	NGpuLayers   int32
+	MainGPU      int32
+	SplitMode    SplitMode
+	LoadMode     LoadMode
+	VocabOnly    bool
+	CheckTensors bool
+
+	raw         modelParams
+	initialized bool
+}
+
+// ContextParams controls context creation. Obtain it from
+// DefaultContextParams; the zero value uses library defaults.
+type ContextParams struct {
+	NCtx          uint32
+	NBatch        uint32
+	NUbatch       uint32
+	NSeqMax       uint32
+	NThreads      int32
+	NThreadsBatch int32
+	FlashAttnType FlashAttnType
+	Embeddings    bool
+	OffloadKQV    bool
+	NoPerf        bool
+	SWAFull       bool
+	KVUnified     bool
+
+	raw         contextParams
+	initialized bool
+}
+
+// DefaultModelParams returns llama.cpp's defaults with the exposed fields
+// populated.
+func (l *Library) DefaultModelParams() (ModelParams, error) {
+	if err := l.ready(); err != nil {
+		return ModelParams{}, err
+	}
+	raw := l.sym.llamaModelDefaultParams()
+	return ModelParams{
+		NGpuLayers:   raw.nGpuLayers,
+		MainGPU:      raw.mainGpu,
+		SplitMode:    raw.splitMode,
+		LoadMode:     raw.loadMode,
+		VocabOnly:    raw.vocabOnly,
+		CheckTensors: raw.checkTensors,
+		raw:          raw,
+		initialized:  true,
+	}, nil
+}
+
+func (p ModelParams) native(l *Library) modelParams {
+	raw := p.raw
+	if !p.initialized {
+		raw = l.sym.llamaModelDefaultParams()
+	}
+	apply := func(cond bool) bool { return p.initialized || cond }
+	if apply(p.NGpuLayers != 0) {
+		raw.nGpuLayers = p.NGpuLayers
+	}
+	if apply(p.MainGPU != 0) {
+		raw.mainGpu = p.MainGPU
+	}
+	if apply(p.SplitMode != 0) {
+		raw.splitMode = p.SplitMode
+	}
+	if apply(p.LoadMode != 0) {
+		raw.loadMode = p.LoadMode
+	}
+	if apply(p.VocabOnly) {
+		raw.vocabOnly = p.VocabOnly
+	}
+	if apply(p.CheckTensors) {
+		raw.checkTensors = p.CheckTensors
+	}
+	if l.progressCB != 0 {
+		raw.progressCallback = l.progressCB
+		raw.progressCallbackUserData = nil
+	}
+	return raw
+}
+
+// DefaultContextParams returns llama.cpp's defaults with the exposed fields
+// populated.
+func (l *Library) DefaultContextParams() (ContextParams, error) {
+	if err := l.ready(); err != nil {
+		return ContextParams{}, err
+	}
+	raw := l.sym.llamaContextDefaultParams()
+	return ContextParams{
+		NCtx:          raw.nCtx,
+		NBatch:        raw.nBatch,
+		NUbatch:       raw.nUbatch,
+		NSeqMax:       raw.nSeqMax,
+		NThreads:      raw.nThreads,
+		NThreadsBatch: raw.nThreadsBatch,
+		FlashAttnType: raw.flashAttnType,
+		Embeddings:    raw.embeddings,
+		OffloadKQV:    raw.offloadKqv,
+		NoPerf:        raw.noPerf,
+		SWAFull:       raw.swaFull,
+		KVUnified:     raw.kvUnified,
+		raw:           raw,
+		initialized:   true,
+	}, nil
+}
+
+func (p ContextParams) native(l *Library) contextParams {
+	raw := p.raw
+	if !p.initialized {
+		raw = l.sym.llamaContextDefaultParams()
+	}
+	apply := func(cond bool) bool { return p.initialized || cond }
+	if apply(p.NCtx != 0) {
+		raw.nCtx = p.NCtx
+	}
+	if apply(p.NBatch != 0) {
+		raw.nBatch = p.NBatch
+	}
+	if apply(p.NUbatch != 0) {
+		raw.nUbatch = p.NUbatch
+	}
+	if apply(p.NSeqMax != 0) {
+		raw.nSeqMax = p.NSeqMax
+	}
+	if apply(p.NThreads != 0) {
+		raw.nThreads = p.NThreads
+	}
+	if apply(p.NThreadsBatch != 0) {
+		raw.nThreadsBatch = p.NThreadsBatch
+	}
+	if apply(p.FlashAttnType != 0) {
+		raw.flashAttnType = p.FlashAttnType
+	}
+	if apply(p.Embeddings) {
+		raw.embeddings = p.Embeddings
+	}
+	if apply(p.OffloadKQV) {
+		raw.offloadKqv = p.OffloadKQV
+	}
+	if apply(p.NoPerf) {
+		raw.noPerf = p.NoPerf
+	}
+	if apply(p.SWAFull) {
+		raw.swaFull = p.SWAFull
+	}
+	if apply(p.KVUnified) {
+		raw.kvUnified = p.KVUnified
+	}
+	return raw
+}
+
+// Model is a loaded GGUF model. It owns a reference on the Library's symbols,
+// not on the Library object; the dynamic library is never unloaded.
+type Model struct {
+	lib    *Library
+	h      modelHandle
+	vocab  vocabHandle
+	nVocab int
+	refs   int
+	freed  bool
+}
+
+// LoadModel loads a GGUF model.
+func (l *Library) LoadModel(path string, params ModelParams) (*Model, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	h := l.sym.llamaModelLoadFromFile(path, params.native(l))
+	if h == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrModelLoad, path)
+	}
+	vocab := l.sym.llamaModelGetVocab(h)
+	if vocab == 0 {
+		l.sym.llamaModelFree(h)
+		return nil, fmt.Errorf("%w: %s: model has no vocabulary", ErrModelLoad, path)
+	}
+	return &Model{lib: l, h: h, vocab: vocab, nVocab: int(l.sym.llamaVocabNTokens(vocab))}, nil
+}
+
+// Free releases the model. A live Context keeps the native model alive until
+// the context is freed. Free is idempotent.
+func (m *Model) Free() error {
+	if m == nil {
+		return ErrClosed
+	}
+	if m.freed {
+		return nil
+	}
+	if m.h == 0 {
+		return ErrClosed
+	}
+	m.freed = true
+	m.release()
+	return nil
+}
+
+func (m *Model) release() {
+	if m.refs > 0 {
+		m.refs--
+	}
+	if m.freed && m.refs == 0 && m.h != 0 {
+		m.lib.sym.llamaModelFree(m.h)
+		m.h = 0
+		m.vocab = 0
+	}
+}
+
+func (m *Model) usable() error {
+	if m == nil || m.h == 0 || m.freed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// VocabSize returns the number of tokens in the model vocabulary.
+func (m *Model) VocabSize() (int, error) {
+	if err := m.usable(); err != nil {
+		return 0, err
+	}
+	return m.nVocab, nil
+}
+
+// Tokenize encodes text with the model vocabulary.
+func (m *Model) Tokenize(text string, addSpecial, parseSpecial bool) ([]int32, error) {
+	if err := m.usable(); err != nil {
+		return nil, err
+	}
+	buf := make([]int32, 64)
+	for {
+		n := m.lib.sym.llamaTokenize(m.vocab, text, int32(len(text)), &buf[0], int32(len(buf)), addSpecial, parseSpecial)
+		if n >= 0 {
+			return buf[:n], nil
+		}
+		need := int(-n)
+		if need <= len(buf) {
+			need = len(buf) * 2
+		}
+		buf = make([]int32, need)
+	}
+}
+
+// TokenToPiece renders one token as text. special controls whether special
+// tokens are rendered literally.
+func (m *Model) TokenToPiece(token int32, special bool) (string, error) {
+	if err := m.usable(); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 256)
+	for {
+		n := m.lib.sym.llamaTokenToPiece(m.vocab, token, &buf[0], int32(len(buf)), 0, special)
+		if n >= 0 {
+			return string(buf[:n]), nil
+		}
+		need := int(-n)
+		if need <= len(buf) {
+			need = len(buf) * 2
+		}
+		buf = make([]byte, need)
+	}
+}
+
+// Context is one llama.cpp inference context.
+type Context struct {
+	lib   *Library
+	h     contextHandle
+	model *Model
+	freed bool
+}
+
+// NewContext creates a context for a loaded model.
+func (l *Library) NewContext(m *Model, params ContextParams) (*Context, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	if err := m.usable(); err != nil {
+		return nil, err
+	}
+	if m.lib != l {
+		return nil, fmt.Errorf("%w: model belongs to another library", ErrBadParam)
+	}
+	h := l.sym.llamaInitFromModel(m.h, params.native(l))
+	if h == 0 {
+		return nil, fmt.Errorf("%w: init context", ErrBadParam)
+	}
+	m.refs++
+	return &Context{lib: l, h: h, model: m}, nil
+}
+
+// Free releases the context and drops its reference on the model.
+func (c *Context) Free() error {
+	if c == nil {
+		return ErrClosed
+	}
+	if c.freed {
+		return nil
+	}
+	if c.h == 0 {
+		return ErrClosed
+	}
+	c.lib.sym.llamaFree(c.h)
+	c.h = 0
+	c.freed = true
+	c.model.release()
+	return nil
+}
+
+func (c *Context) usable() error {
+	if c == nil || c.h == 0 || c.freed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// VocabSize returns the vocabulary size of the model behind the context.
+func (c *Context) VocabSize() int { return c.model.nVocab }
+
+// Memory returns the context's KV memory. The Memory is owned by the context;
+// it must not be used after Context.Free.
+func (c *Context) Memory() (*Memory, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
+	h := c.lib.sym.llamaGetMemory(c.h)
+	if h == 0 {
+		return nil, fmt.Errorf("%w: context has no memory", ErrBadParam)
+	}
+	return &Memory{lib: c.lib, h: h, ctx: c}, nil
+}
+
+// Memory provides KV sequence operations.
+type Memory struct {
+	lib *Library
+	h   memoryHandle
+	ctx *Context
+}
+
+// SeqRm removes the tokens of seq in [p0, p1). A negative p0 means 0 and a
+// negative p1 means infinity.
+func (m *Memory) SeqRm(seq, p0, p1 int32) (bool, error) {
+	if err := m.ctx.usable(); err != nil {
+		return false, err
+	}
+	return m.lib.sym.llamaMemorySeqRm(m.h, seq, p0, p1), nil
+}
+
+// SeqCp copies the tokens of src in [p0, p1) to dst.
+func (m *Memory) SeqCp(src, dst, p0, p1 int32) error {
+	if err := m.ctx.usable(); err != nil {
+		return err
+	}
+	m.lib.sym.llamaMemorySeqCp(m.h, src, dst, p0, p1)
+	return nil
+}
+
+// Batch is a reusable token batch allocated by llama_batch_init.
+type Batch struct {
+	lib   *Library
+	b     batch
+	cap   int
+	freed bool
+}
+
+// NewBatch allocates a batch for at most nTokens entries with one sequence id
+// per entry.
+func (l *Library) NewBatch(nTokens int) (*Batch, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	if nTokens <= 0 {
+		return nil, fmt.Errorf("%w: batch size must be positive", ErrBadParam)
+	}
+	b := l.sym.llamaBatchInit(int32(nTokens), 0, 1)
+	if b.token == nil || b.pos == nil || b.nSeqId == nil || b.seqId == nil || b.logits == nil {
+		return nil, fmt.Errorf("%w: llama_batch_init returned an empty batch", ErrBadParam)
+	}
+	// llama_batch_init leaves the members uninitialized.
+	b.nTokens = 0
+	return &Batch{lib: l, b: b, cap: nTokens}, nil
+}
+
+// Add appends one token. pos is the KV position and seq the sequence id.
+// logits requests an output row for this entry.
+func (b *Batch) Add(token, pos, seq int32, logits bool) error {
+	if b == nil || b.freed {
+		return ErrClosed
+	}
+	if seq < 0 {
+		return fmt.Errorf("%w: negative sequence id", ErrBadParam)
+	}
+	i := int(b.b.nTokens)
+	if i >= b.cap {
+		return fmt.Errorf("%w: batch is full (%d)", ErrBadParam, b.cap)
+	}
+	unsafe.Slice(b.b.token, b.cap)[i] = token
+	unsafe.Slice(b.b.pos, b.cap)[i] = pos
+	unsafe.Slice(b.b.nSeqId, b.cap)[i] = 1
+	seqIDs := unsafe.Slice(b.b.seqId, b.cap)
+	*(*int32)(unsafe.Pointer(seqIDs[i])) = seq
+	var flag int8
+	if logits {
+		flag = 1
+	}
+	unsafe.Slice(b.b.logits, b.cap)[i] = flag
+	b.b.nTokens++
+	return nil
+}
+
+// Clear drops every entry without freeing the allocation.
+func (b *Batch) Clear() error {
+	if b == nil || b.freed {
+		return ErrClosed
+	}
+	b.b.nTokens = 0
+	return nil
+}
+
+// Len returns the number of entries added since NewBatch or Clear.
+func (b *Batch) Len() int {
+	if b == nil || b.freed {
+		return 0
+	}
+	return int(b.b.nTokens)
+}
+
+// Free releases the batch. It is idempotent.
+func (b *Batch) Free() error {
+	if b == nil {
+		return ErrClosed
+	}
+	if b.freed {
+		return nil
+	}
+	b.lib.sym.llamaBatchFree(b.b)
+	b.b = batch{}
+	b.freed = true
+	return nil
+}
+
+// Decode processes a batch and returns llama_decode's status. A non-zero
+// status is an error; callers can read it with errors.As on *DecodeError.
+func (c *Context) Decode(b *Batch) error {
+	if err := c.usable(); err != nil {
+		return err
+	}
+	if b == nil || b.freed {
+		return ErrClosed
+	}
+	if b.lib != c.lib {
+		return fmt.Errorf("%w: batch belongs to another library", ErrBadParam)
+	}
+	if code := c.lib.sym.llamaDecode(c.h, b.b); code != 0 {
+		return &DecodeError{Code: code}
+	}
+	return nil
+}
+
+// DecodeError reports a non-zero llama_decode status.
+type DecodeError struct {
+	Code int32
+}
+
+func (e *DecodeError) Error() string {
+	return fmt.Sprintf("llama: decode failed with status %d", e.Code)
+}
+
+// Logits returns a copy of the nVocab logits of output row i. i == -1 selects
+// the last output row.
+func (c *Context) Logits(i int) ([]float32, error) {
+	if err := c.usable(); err != nil {
+		return nil, err
+	}
+	p := c.lib.sym.llamaGetLogitsIth(c.h, int32(i))
+	if p == nil {
+		return nil, fmt.Errorf("%w: no logits for row %d", ErrBadParam, i)
+	}
+	out := make([]float32, c.model.nVocab)
+	copy(out, unsafe.Slice(p, len(out)))
+	return out, nil
+}
+
+// Sampler is a llama.cpp sampler or sampler chain.
+type Sampler struct {
+	lib   *Library
+	h     samplerHandle
+	freed bool
+	moved bool
+}
+
+// NewSamplerChain creates an empty chain with default parameters.
+func (l *Library) NewSamplerChain() (*Sampler, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	h := l.sym.llamaSamplerChainInit(l.sym.llamaSamplerChainDefaultParams())
+	if h == 0 {
+		return nil, fmt.Errorf("%w: sampler chain init failed", ErrBadParam)
+	}
+	return &Sampler{lib: l, h: h}, nil
+}
+
+// NewGreedySampler creates a greedy sampler.
+func (l *Library) NewGreedySampler() (*Sampler, error) {
+	if err := l.ready(); err != nil {
+		return nil, err
+	}
+	h := l.sym.llamaSamplerInitGreedy()
+	if h == 0 {
+		return nil, fmt.Errorf("%w: greedy sampler init failed", ErrBadParam)
+	}
+	return &Sampler{lib: l, h: h}, nil
+}
+
+// Add appends child to the chain. The chain takes ownership of child; do not
+// Free it separately.
+func (s *Sampler) Add(child *Sampler) error {
+	if s == nil || s.freed || s.moved {
+		return ErrClosed
+	}
+	if child == nil || child.freed || child.moved {
+		return ErrClosed
+	}
+	if child.lib != s.lib {
+		return fmt.Errorf("%w: sampler belongs to another library", ErrBadParam)
+	}
+	s.lib.sym.llamaSamplerChainAdd(s.h, child.h)
+	child.moved = true
+	return nil
+}
+
+// Sample chooses a token from the context's output row idx (-1 = last).
+func (c *Context) Sample(s *Sampler, idx int) (int32, error) {
+	if err := c.usable(); err != nil {
+		return 0, err
+	}
+	if s == nil || s.freed || s.moved {
+		return 0, ErrClosed
+	}
+	if s.lib != c.lib {
+		return 0, fmt.Errorf("%w: sampler belongs to another library", ErrBadParam)
+	}
+	return c.lib.sym.llamaSamplerSample(s.h, c.h, int32(idx)), nil
+}
+
+// Accept updates the sampler state with a chosen token.
+func (s *Sampler) Accept(token int32) error {
+	if s == nil || s.freed || s.moved {
+		return ErrClosed
+	}
+	s.lib.sym.llamaSamplerAccept(s.h, token)
+	return nil
+}
+
+// Free releases the sampler. A sampler owned by a chain is released with the
+// chain; Free on it is a no-op.
+func (s *Sampler) Free() error {
+	if s == nil {
+		return ErrClosed
+	}
+	if s.freed {
+		return nil
+	}
+	if s.moved {
+		return nil
+	}
+	s.lib.sym.llamaSamplerFree(s.h)
+	s.h = 0
+	s.freed = true
+	return nil
+}

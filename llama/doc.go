@@ -1,0 +1,81 @@
+// Package llama is a cgo-free binding to llama.cpp's C API.
+//
+// The shared library is opened with purego at run time, so programs keep
+// building with CGO_ENABLED=0. The package binds a declared subset of the
+// llama.cpp text-inference surface — model/context lifecycle, tokenization,
+// batching, decoding, logits, the sampler chain, KV sequence operations and
+// backend device enumeration — generated from the pinned b13171 headers. The
+// exact symbol list, signatures, header digests and C struct layouts live in
+// surface.yaml and are compiled into the package through bindings_gen.go.
+//
+// # Self-check
+//
+// New resolves every required symbol before returning, so no handle can be
+// created against a partial library. It also requires llama_version() to equal
+// the manifest's library_version. Failures name every missing symbol through
+// *MissingSymbolsError; a version mismatch is reported as
+// *VersionMismatchError. The caller always supplies the library path; the
+// package never searches system paths or environment variables.
+//
+// # Example
+//
+//	lib, err := llama.New(llama.Options{LibraryPath: "/opt/llama"})
+//	if err != nil {
+//		return err
+//	}
+//	defer lib.Close()
+//
+//	params, _ := lib.DefaultModelParams()
+//	model, err := lib.LoadModel("/models/qwen2.5-0.5b-q8_0.gguf", params)
+//	if err != nil {
+//		return err
+//	}
+//	defer model.Free()
+//
+//	cparams, _ := lib.DefaultContextParams()
+//	cparams.NCtx = 2048
+//	cparams.NBatch = 512
+//	ctx, err := lib.NewContext(model, cparams)
+//	if err != nil {
+//		return err
+//	}
+//	defer ctx.Free()
+//
+//	tokens, err := model.Tokenize("Hello", true, false)
+//	if err != nil {
+//		return err
+//	}
+//	batch, _ := lib.NewBatch(len(tokens))
+//	defer batch.Free()
+//	for i, tok := range tokens {
+//		_ = batch.Add(tok, int32(i), 0, i == len(tokens)-1)
+//	}
+//	if err := ctx.Decode(batch); err != nil {
+//		return err
+//	}
+//	logits, err := ctx.Logits(-1)
+//
+// # Dependencies
+//
+// The package uses only the standard library and purego. It does not import
+// this repository's internal packages, so an external Go module can depend on
+// it directly. purego passes C structs by value only on linux/darwin
+// amd64/arm64; New returns ErrUnsupportedPlatform elsewhere.
+//
+// # Pinning a library
+//
+// The pinned release is b13171 and llama_version() must report "1.1.1-dev".
+// A deployment that ships another llama.cpp build must either use a b13171
+// build or regenerate surface.yaml and bindings_gen.go from that build's
+// headers with script/llamagen, then review the manifest diff. The header
+// digests in surface.yaml let reviewers confirm the layouts came from the
+// headers the library was compiled from.
+//
+// # Concurrency and ownership
+//
+// Library is safe for calls from multiple goroutines. Handles are not: one
+// Model, Context, Batch, Memory or Sampler must not be used concurrently.
+// A Context keeps its Model alive until Context.Free runs, even if Model.Free
+// was called first. Batch and Sampler allocations are owned by the caller; a
+// Sampler added to a chain is owned by that chain. Logits are copied.
+package llama
