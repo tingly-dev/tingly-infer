@@ -14,8 +14,8 @@ func TestBaselineSuiteParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if suite.Engines.A != "yzma" || suite.Engines.B != "yzma" {
-		t.Fatalf("baseline must compare yzma with itself, got %+v", suite.Engines)
+	if suite.Engines.A != "yzma" || suite.Engines.B == "" {
+		t.Fatalf("baseline must name the yzma smoke engine, got %+v", suite.Engines)
 	}
 	kinds := map[string]bool{}
 	for _, c := range suite.Cases {

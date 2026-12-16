@@ -22,6 +22,7 @@ type fakeEngine struct {
 	text           string
 	open           error
 	ignoreAdapters bool
+	toolArguments  string
 }
 
 func (e fakeEngine) Name() string { return e.name }
@@ -42,12 +43,20 @@ func (m *fakeModel) Info() ModelInfo {
 		Embeddings: m.opts.Embeddings, Media: true, Adapters: len(m.opts.Adapters) > 0}
 }
 
-func (m *fakeModel) Chat(_ context.Context, messages []contracts.Message, _ contracts.ChatOptions, _ func(string) error) (contracts.Result, error) {
+func (m *fakeModel) Chat(_ context.Context, messages []contracts.Message, opt contracts.ChatOptions, _ func(string) error) (contracts.Result, error) {
 	last := ""
 	if len(messages) > 0 {
 		last = messages[len(messages)-1].Content
 	}
-	return contracts.Result{Text: m.engine.text + last, CompletionTokens: 3, FinishReason: "stop"}, nil
+	res := contracts.Result{Text: m.engine.text + last, PromptTokens: len(last), CompletionTokens: 3, FinishReason: "stop"}
+	if len(opt.Tools) > 0 {
+		var call contracts.ToolCall
+		call.ID, call.Type = "call", "function"
+		call.Function.Name, call.Function.Arguments = opt.Tools[0].Function.Name, m.engine.toolArguments
+		res.ToolCalls = append(res.ToolCalls, call)
+		res.Text, res.FinishReason = "", "tool_calls"
+	}
+	return res, nil
 }
 
 func (m *fakeModel) Tokenize(text string, addBOS, _ bool) ([]int, error) {
@@ -256,6 +265,28 @@ func TestTextPerturbationIsDetected(t *testing.T) {
 	}
 }
 
+func TestToolCallDivergenceIsDetected(t *testing.T) {
+	suite := testSuite(t)
+	suite.Cases = []Case{{
+		Name: "tools", Model: "m", Kind: "chat", MaxTokens: 4,
+		Messages: []Message{{Role: "user", Content: "hi"}},
+		Tools:    []Tool{testTool("get_weather")},
+	}}
+	report := run(t, suite,
+		fakeEngine{name: "a", toolArguments: `{"city":"Paris"}`},
+		fakeEngine{name: "b", toolArguments: `{"city":"Lyon"}`})
+	if report.Failed != 1 || report.Cases[0].FirstDivergence == nil || report.Cases[0].FirstDivergence.Stage != "tool_calls" {
+		t.Fatalf("tool call divergence not reported: %+v", report.Cases[0])
+	}
+}
+
+func testTool(name string) Tool {
+	var t Tool
+	t.Type = "function"
+	t.Function.Name = name
+	return t
+}
+
 func TestMissingModelSkips(t *testing.T) {
 	suite := testSuite(t)
 	suite.Models["m"] = ModelSpec{Path: filepath.Join(suite.Dir, "missing.gguf")}
@@ -322,6 +353,53 @@ func TestExpandMissingVariable(t *testing.T) {
 	_, reason := s.resolve("${PARITY_TEST_UNSET_VARIABLE}/model.gguf")
 	if !strings.Contains(reason, "PARITY_TEST_UNSET_VARIABLE") {
 		t.Fatalf("unexpected reason %q", reason)
+	}
+}
+
+func TestCaseToleranceOverlaysSuite(t *testing.T) {
+	suite, err := Parse(strings.NewReader(`schema: tingly-infer/parity-v1
+engines: {a: x, b: y}
+tolerance: {logit_abs: 0.05, logit_rel: 0.04, cosine: 0.9}
+models: {m: {path: /tmp/m.gguf}}
+cases:
+  - name: c
+    model: m
+    kind: completion
+    prompt: hi
+    max_tokens: 1
+    tolerance: {cosine: 0.5}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tol := suite.Cases[0].Tolerance.overlay(suite.Tolerance)
+	if tol.LogitAbs != 0.05 || tol.LogitRel != 0.04 || tol.Cosine != 0.5 {
+		t.Fatalf("case tolerance overwrote suite values: %+v", tol)
+	}
+}
+
+func TestParseRejectsNonFiniteTolerance(t *testing.T) {
+	_, err := Parse(strings.NewReader(`schema: tingly-infer/parity-v1
+engines: {a: x, b: y}
+tolerance: {logit_abs: .nan}
+models: {m: {path: /tmp/m.gguf}}
+cases:
+  - {name: c, model: m, kind: completion, prompt: hi, max_tokens: 1}
+`))
+	if err == nil || !strings.Contains(err.Error(), "finite") {
+		t.Fatalf("expected finite tolerance error, got %v", err)
+	}
+}
+
+func TestParseRejectsMissingMediaMarker(t *testing.T) {
+	_, err := Parse(strings.NewReader(`schema: tingly-infer/parity-v1
+engines: {a: x, b: y}
+models: {m: {path: /tmp/m.gguf}}
+cases:
+  - {name: c, model: m, kind: media, prompt: "describe", media: [/tmp/x.png], max_tokens: 1}
+`))
+	if err == nil || !strings.Contains(err.Error(), "{{media}}") {
+		t.Fatalf("expected media marker error, got %v", err)
 	}
 }
 

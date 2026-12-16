@@ -61,17 +61,19 @@ func (e *skipError) Error() string { return e.reason }
 
 // observation is everything one engine produced for one case.
 type observation struct {
-	Prompt     []int
-	Tokens     []int
-	Text       string
-	Finish     string
-	Completion int
-	Logits     []float32
-	Vectors    [][]float32
-	Answer     string
-	Reused     *sequenceRun
-	Base       []int
-	ScaleZero  []int
+	Prompt       []int
+	PromptTokens int
+	Tokens       []int
+	Text         string
+	Finish       string
+	Completion   int
+	ToolCalls    []contracts.ToolCall
+	Logits       []float32
+	Vectors      [][]float32
+	Answer       string
+	Reused       *sequenceRun
+	Base         []int
+	ScaleZero    []int
 }
 
 type sequenceRun struct {
@@ -133,7 +135,7 @@ func (r Runner) runCase(ctx context.Context, suite *Suite, tc Case) (row CaseRep
 		return row
 	}
 	options := Options{
-		Path: path, Library: r.Library, Context: model.Context, Threads: model.Threads,
+		Path: path, Library: r.Library, Context: contextFor(model), Threads: model.Threads,
 		KVType: tc.KVType, Embeddings: model.Embeddings, Encoder: model.Encoder,
 	}
 	if model.Projector != "" {
@@ -175,7 +177,7 @@ func (r Runner) runCase(ctx context.Context, suite *Suite, tc Case) (row CaseRep
 
 	tol := suite.Tolerance
 	if tc.Tolerance != nil {
-		tol = tc.Tolerance.withDefaults()
+		tol = tc.Tolerance.overlay(suite.Tolerance)
 	}
 
 	a, err := r.observe(ctx, engA, tc, options, media)
@@ -207,6 +209,13 @@ func skippedOrFailed(row CaseReport, err error) CaseReport {
 		row.Status, row.Reason = "fail", err.Error()
 	}
 	return row
+}
+
+func contextFor(m ModelSpec) int {
+	if m.Context > 0 {
+		return m.Context
+	}
+	return 2048
 }
 
 // observe opens the engine and records one case's output.
@@ -326,6 +335,7 @@ func runChat(ctx context.Context, model Model, tc Case, out *observation) error 
 		return err
 	}
 	out.Text, out.Finish, out.Completion = res.Text, res.FinishReason, res.CompletionTokens
+	out.PromptTokens, out.ToolCalls = res.PromptTokens, res.ToolCalls
 	return nil
 }
 
@@ -474,6 +484,9 @@ func compareCase(tc Case, a, b *observation, tol Tolerance, nameA, nameB string)
 	var metrics vectorDiff
 	switch tc.Kind {
 	case "chat":
+		if a.PromptTokens != b.PromptTokens {
+			return &Divergence{Stage: "prompt_tokens", A: fmt.Sprint(a.PromptTokens), B: fmt.Sprint(b.PromptTokens)}, metrics
+		}
 		if d := compareText("text", a.Text, b.Text); d != nil {
 			return d, metrics
 		}
@@ -481,6 +494,9 @@ func compareCase(tc Case, a, b *observation, tol Tolerance, nameA, nameB string)
 			return &Divergence{Stage: "completion_tokens", A: fmt.Sprint(a.Completion), B: fmt.Sprint(b.Completion)}, metrics
 		}
 		if d := compareText("finish_reason", a.Finish, b.Finish); d != nil {
+			return d, metrics
+		}
+		if d := compareToolCalls(a.ToolCalls, b.ToolCalls); d != nil {
 			return d, metrics
 		}
 	case "completion":
@@ -592,6 +608,25 @@ func equalInts(a, b []int) bool {
 	return true
 }
 
+// compareToolCalls ignores IDs, which callers generate, but requires the same
+// call count, function names and arguments.
+func compareToolCalls(a, b []contracts.ToolCall) *Divergence {
+	if len(a) != len(b) {
+		return &Divergence{Stage: "tool_calls", Detail: fmt.Sprintf("count %d != %d", len(a), len(b))}
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type || a[i].Function.Name != b[i].Function.Name {
+			return &Divergence{Stage: "tool_calls", Index: i,
+				A: a[i].Function.Name, B: b[i].Function.Name, Detail: "function name differs"}
+		}
+		if a[i].Function.Arguments != b[i].Function.Arguments {
+			return &Divergence{Stage: "tool_calls", Index: i,
+				A: a[i].Function.Arguments, B: b[i].Function.Arguments, Detail: "arguments differ"}
+		}
+	}
+	return nil
+}
+
 func compareSummary(a, b []float32, tol Tolerance) vectorDiff {
 	d, _ := compareVectors(a, b, tol.LogitAbs, tol.LogitRel, tol.Cosine)
 	return d
@@ -609,7 +644,11 @@ func (r Runner) writeTable(suite *Suite, rep Report) {
 		detail := ""
 		switch c.Status {
 		case "fail":
-			detail = c.FirstDivergence.Error()
+			if c.FirstDivergence != nil {
+				detail = c.FirstDivergence.Error()
+			} else {
+				detail = c.Reason
+			}
 		case "skip":
 			detail = c.Reason
 		case "pass":

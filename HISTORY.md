@@ -1154,8 +1154,8 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 | bge-embed | bge-small-en-v1.5 Q8_0 | embed | pass，三组向量逐位一致 |
 | smolvlm-vision | SmolVLM-256M-Instruct Q8_0 | media | pass，图像回答一致 |
 | qwen25-lora | Qwen2.5-0.5B Q8_0 + LoRA | completion | pass，适配器效果成立，scale 0 与非适配输出一致 |
-| lfm2-audio | LFM2-Audio | media | skip，本机未固定权重与投影器 |
+| lfm2-audio | LFM2-Audio | media | skip，本机未固定权重与投影器；音频路径尚未接通 |
 
 结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。
 
-`internal/parity` 的假引擎测试确认 harness 不是恒真：故意偏移 logits、贪心 token、文本或向量会失败并给出首个分歧；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失模型和环境变量会 skip。全量 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过。本轮未验证 GPU、并发或吞吐。
+`internal/parity` 的假引擎测试确认 harness 不是恒真：故意偏移 logits、贪心 token、文本、向量或工具调用会失败并给出首个分歧；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失模型和环境变量会 skip。全量 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过。本轮未验证 GPU、并发或吞吐。

@@ -224,8 +224,23 @@ func run() error {
 		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench"] || explicit["bench-suite"] {
 			return errors.New("-parity requires a YAML suite without single-model or inspection flags")
 		}
+		// A CPU build leaves -lib empty, but parity runs the llama-backed
+		// engines. Resolve YZMA_LIB or the managed lib/ pack the same way the
+		// serving path does instead of silently skipping every case.
+		lib := *lib
+		if lib == "" {
+			lib = os.Getenv("YZMA_LIB")
+			if lib == "" {
+				lib = "auto"
+			}
+			resolved, err := profile.Library(deviceProfile, lib, false)
+			if err != nil {
+				return err
+			}
+			lib = resolved
+		}
 		runner := parity.Runner{
-			Engines: engines.Registry(), Library: *lib,
+			Engines: engines.Registry(), Library: lib,
 			Table: os.Stderr, Report: os.Stdout, ReportPath: *parityReport,
 		}
 		report, err := runner.RunFile(context.Background(), *paritySuite)

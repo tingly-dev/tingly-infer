@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -84,27 +85,68 @@ func DefaultTolerance() Tolerance {
 	}
 }
 
+// withDefaults fills zero fields with the baseline tolerance.
 func (t Tolerance) withDefaults() Tolerance {
 	d := DefaultTolerance()
-	if t.LogitAbs <= 0 {
+	if t.LogitAbs == 0 {
 		t.LogitAbs = d.LogitAbs
 	}
-	if t.LogitRel <= 0 {
+	if t.LogitRel == 0 {
 		t.LogitRel = d.LogitRel
 	}
-	if t.Cosine <= 0 {
+	if t.Cosine == 0 {
 		t.Cosine = d.Cosine
 	}
-	if t.EmbeddingAbs <= 0 {
+	if t.EmbeddingAbs == 0 {
 		t.EmbeddingAbs = d.EmbeddingAbs
 	}
-	if t.EmbeddingRel <= 0 {
+	if t.EmbeddingRel == 0 {
 		t.EmbeddingRel = d.EmbeddingRel
 	}
-	if t.EmbeddingCosine <= 0 {
+	if t.EmbeddingCosine == 0 {
 		t.EmbeddingCosine = d.EmbeddingCosine
 	}
 	return t
+}
+
+// overlay applies only the fields the case set on top of the suite values.
+func (t Tolerance) overlay(base Tolerance) Tolerance {
+	if t.LogitAbs > 0 {
+		base.LogitAbs = t.LogitAbs
+	}
+	if t.LogitRel > 0 {
+		base.LogitRel = t.LogitRel
+	}
+	if t.Cosine > 0 {
+		base.Cosine = t.Cosine
+	}
+	if t.EmbeddingAbs > 0 {
+		base.EmbeddingAbs = t.EmbeddingAbs
+	}
+	if t.EmbeddingRel > 0 {
+		base.EmbeddingRel = t.EmbeddingRel
+	}
+	if t.EmbeddingCosine > 0 {
+		base.EmbeddingCosine = t.EmbeddingCosine
+	}
+	return base
+}
+
+func (t Tolerance) validate() error {
+	values := []struct {
+		name string
+		v    float64
+	}{
+		{"logit_abs", t.LogitAbs}, {"logit_rel", t.LogitRel}, {"cosine", t.Cosine},
+		{"embedding_abs", t.EmbeddingAbs}, {"embedding_rel", t.EmbeddingRel},
+		{"embedding_cosine", t.EmbeddingCosine},
+	}
+	for _, x := range values {
+		if math.IsNaN(x.v) || math.IsInf(x.v, 0) || x.v < 0 {
+			return fmt.Errorf("tolerance %s must be a finite non-negative number", x.name)
+		}
+	}
+	return nil
 }
 
 // Case is one workload. Kind selects which fields apply.
@@ -219,16 +261,19 @@ func Parse(r io.Reader) (*Suite, error) {
 	if err := d.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("expected one parity suite")
 	}
-	s.Tolerance = s.Tolerance.withDefaults()
 	if err := s.validate(); err != nil {
 		return nil, err
 	}
+	s.Tolerance = s.Tolerance.withDefaults()
 	return &s, nil
 }
 
 func (s *Suite) validate() error {
 	if s.Schema != SuiteSchema {
 		return fmt.Errorf("unsupported schema %q", s.Schema)
+	}
+	if err := s.Tolerance.validate(); err != nil {
+		return err
 	}
 	if s.Engines.A == "" || s.Engines.B == "" {
 		return errors.New("engines a and b are required")
@@ -294,6 +339,14 @@ func (s *Suite) validate() error {
 		case "", "f16", "q8_0":
 		default:
 			return fmt.Errorf("case %s has unsupported kv_type %q", c.Name, c.KVType)
+		}
+		if c.Kind == "media" && strings.Count(c.Prompt, "{{media}}") != len(c.Media) {
+			return fmt.Errorf("case %s needs one {{media}} marker per media file", c.Name)
+		}
+		if c.Tolerance != nil {
+			if err := c.Tolerance.validate(); err != nil {
+				return fmt.Errorf("case %s: %w", c.Name, err)
+			}
 		}
 		for _, a := range c.Adapters {
 			if strings.TrimSpace(a.Path) == "" {

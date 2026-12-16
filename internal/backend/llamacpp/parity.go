@@ -202,21 +202,19 @@ func (m *parityModel) Tokenize(text string, addBOS, special bool) ([]int, error)
 
 func (m *parityModel) Detokenize(tokens []int) (string, error) {
 	var b strings.Builder
+	buf := make([]byte, 64)
 	for _, id := range tokens {
-		piece := make([]byte, 64)
-		for {
-			n := llama.TokenToPiece(m.vocab, llama.Token(id), piece, 0, false)
-			if n < 0 {
-				return "", fmt.Errorf("token %d cannot be decoded", id)
+		n := llama.TokenToPiece(m.vocab, llama.Token(id), buf, 0, false)
+		if n < 0 {
+			// A negative result is the negated size the piece needs.
+			if -n > 1<<20 {
+				return "", fmt.Errorf("token %d needs %d bytes", id, -n)
 			}
-			if int(n) < len(piece) {
-				b.Write(piece[:n])
-				break
-			}
-			if len(piece) >= 1<<20 {
-				return "", fmt.Errorf("token %d is too long", id)
-			}
-			piece = make([]byte, len(piece)*2)
+			buf = make([]byte, -n)
+			n = llama.TokenToPiece(m.vocab, llama.Token(id), buf, 0, false)
+		}
+		if n > 0 && int(n) <= len(buf) {
+			b.Write(buf[:n])
 		}
 	}
 	return b.String(), nil
@@ -350,7 +348,10 @@ func (m *parityModel) Answer(ctx context.Context, prompt string, files []string,
 	}
 	for _, f := range files {
 		if !isImage(f) {
-			return "", fmt.Errorf("%w: media %q is not an image", parity.ErrUnsupported, filepath.Ext(f))
+			if isAudio(f) {
+				return "", fmt.Errorf("%w: audio media is not wired in the yzma parity engine", parity.ErrUnsupported)
+			}
+			return "", fmt.Errorf("%w: unsupported media %q", parity.ErrUnsupported, filepath.Ext(f))
 		}
 	}
 	if maxTokens < 1 {
@@ -433,6 +434,14 @@ func (m *parityModel) Answer(ctx context.Context, prompt string, files []string,
 func isImage(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp":
+		return true
+	}
+	return false
+}
+
+func isAudio(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".wav", ".mp3", ".flac", ".ogg":
 		return true
 	}
 	return false
