@@ -535,6 +535,7 @@ task agent:qwen -- -list-tools   # 工具名、说明与 JSON Schema
 
 预期先看到 `→ calculator {"expression":"23*17"}` / `← 391`，再看到 `→ clock {"timezone":"Asia/Shanghai"}`
 和带时区的时间，随后模型给出最终中文回答；每步打印耗时与 token 数，结尾汇总步数、调用数和 token。
+GoInfer 的 auto 模式不约束参数，0.5B 可能额外写出 schema 里的 `required` 字段；工具只读取声明字段，多余键被忽略。
 同一调用重复出现时会提醒一次，仍然重复则停止并说明原因。`LIB` 给出 llama.cpp 目录时改用 `Backend="llama"`，
 `tool_choice=required` 可用于观察语法约束。
 

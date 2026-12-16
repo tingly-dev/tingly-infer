@@ -210,11 +210,51 @@ func TestRequiredModeIsPassedThrough(t *testing.T) {
 	}
 }
 
+func TestFailedCallCanBeRetried(t *testing.T) {
+	// A failed tool call is not remembered as a duplicate, so the model may
+	// send the same arguments again after correcting the problem.
+	a, _, _ := testAgent(t, false,
+		infer.Result{ToolCalls: []infer.ToolCall{call("t1", "calculator", `{"expression":"1/0"}`)}},
+		infer.Result{ToolCalls: []infer.ToolCall{call("t2", "calculator", `{"expression":"1/0"}`)}},
+		infer.Result{Text: "0 不能作除数。"},
+	)
+	s, err := a.run(context.Background(), "算一下")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Answered || s.Executions != 2 || s.Duplicates != 0 || s.Nudges != 0 {
+		t.Fatalf("stats = %+v", s)
+	}
+}
+
+func TestTruncatedAnswerStops(t *testing.T) {
+	a, _, _ := testAgent(t, false, infer.Result{
+		Text:         "北京是中国的",
+		FinishReason: "length",
+	})
+	s, err := a.run(context.Background(), "介绍一下北京")
+	if err == nil || !strings.Contains(err.Error(), "cut off at the -max-tokens budget") {
+		t.Fatalf("err = %v", err)
+	}
+	if s.Answered {
+		t.Fatalf("truncated answer counted as answered: %+v", s)
+	}
+}
+
+func TestEmptyTruncatedStepNamesBudget(t *testing.T) {
+	a, _, _ := testAgent(t, false, infer.Result{FinishReason: "length"})
+	_, err := a.run(context.Background(), "算一下")
+	if err == nil || !strings.Contains(err.Error(), "-max-tokens budget (512) before producing an answer") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestQuietTranscript(t *testing.T) {
 	a, _, out := testAgent(t, true,
 		infer.Result{ToolCalls: []infer.ToolCall{call("t1", "calculator", `{"expression":"23*17"}`)}},
 		infer.Result{Text: "391。"},
 	)
+	a.color = true // paint must still suppress escapes in quiet mode
 	if _, err := a.run(context.Background(), "算一下"); err != nil {
 		t.Fatal(err)
 	}

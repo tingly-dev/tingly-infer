@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer"
 )
@@ -112,8 +113,8 @@ func (t *toolbox) Run(name, rawArgs string) (string, error) {
 		if city == "" {
 			return "", errors.New("weather needs a city")
 		}
-		if len(city) > 64 {
-			city = city[:64]
+		if city = strings.ToValidUTF8(city, ""); utf8.RuneCountInString(city) > 64 {
+			city = string([]rune(city)[:64])
 		}
 		return t.mockWeather(city), nil
 	case "note":
@@ -203,9 +204,9 @@ func evaluate(src string) (string, error) {
 	if math.Abs(v) > 1e15 {
 		return "", errors.New("result is out of range (limit 1e15)")
 	}
-	// Trim binary floating-point noise so 0.1+0.2 prints as 0.3.
-	v = math.Round(v*1e10) / 1e10
-	return strconv.FormatFloat(v, 'f', -1, 64), nil
+	// 15 significant digits hide binary floating-point noise (0.1+0.2 prints
+	// as 0.3) without rounding exact large integers into wrong values.
+	return strconv.FormatFloat(v, 'g', 15, 64), nil
 }
 
 type parser struct {
@@ -214,8 +215,13 @@ type parser struct {
 }
 
 func (p *parser) space() {
-	for p.pos < len(p.src) && (p.src[p.pos] == ' ' || p.src[p.pos] == '\t') {
-		p.pos++
+	for p.pos < len(p.src) {
+		switch p.src[p.pos] {
+		case ' ', '\t', '\r', '\n':
+			p.pos++
+		default:
+			return
+		}
 	}
 }
 

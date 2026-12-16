@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/gbnf"
 )
@@ -19,16 +20,19 @@ func testToolbox(t *testing.T) *toolbox {
 
 func TestEvaluate(t *testing.T) {
 	ok := map[string]string{
-		"23*17":         "391",
-		"2+3*4":         "14",
-		"(2+3)*4":       "20",
-		"-3^2":          "-9",
-		"2^3^2":         "512",
-		"10%4":          "2",
-		"1/8":           "0.125",
-		"0.1+0.2":       "0.3",
-		" 7 - -2 ":      "9",
-		"((1+2)*(3+4))": "21",
+		"23*17":          "391",
+		"2+3*4":          "14",
+		"(2+3)*4":        "20",
+		"-3^2":           "-9",
+		"2^3^2":          "512",
+		"10%4":           "2",
+		"1/8":            "0.125",
+		"0.1+0.2":        "0.3",
+		" 7 - -2 ":       "9",
+		"((1+2)*(3+4))":  "21",
+		"1\n+1":          "2",
+		"999999*999999":  "999998000001",
+		"3/100000000000": "3e-11",
 	}
 	for expr, want := range ok {
 		got, err := evaluate(expr)
@@ -98,6 +102,17 @@ func TestWeatherIsLabelledMockAndStable(t *testing.T) {
 	}
 	if _, err := tb.Run("weather", `{"city":""}`); err == nil {
 		t.Fatal("empty city accepted")
+	}
+	long := strings.Repeat("北", 80)
+	out, err := tb.Run("weather", `{"city":"`+long+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(out) {
+		t.Fatalf("long city produced invalid UTF-8: %q", out)
+	}
+	if !strings.Contains(out, strings.Repeat("北", 64)) || strings.Contains(out, strings.Repeat("北", 65)) {
+		t.Fatalf("long city was not cut to 64 runes: %q", out)
 	}
 }
 

@@ -105,7 +105,13 @@ func (a *agent) run(ctx context.Context, prompt string) (s stats, err error) {
 
 		if len(res.ToolCalls) == 0 {
 			if strings.TrimSpace(res.Text) == "" {
+				if res.FinishReason == "length" {
+					return s, fmt.Errorf("step %d: model hit the -max-tokens budget (%d) before producing an answer; raise -max-tokens", step, a.maxTokens)
+				}
 				return s, fmt.Errorf("step %d: model returned neither text nor a tool call", step)
+			}
+			if res.FinishReason == "length" {
+				return s, fmt.Errorf("step %d: answer was cut off at the -max-tokens budget (%d); raise -max-tokens", step, a.maxTokens)
 			}
 			s.Answered = true
 			a.stepStats(step, time.Since(begin), res)
@@ -135,6 +141,9 @@ func (a *agent) run(ctx context.Context, prompt string) (s stats, err error) {
 			text, err := a.tools.Run(call.Function.Name, call.Function.Arguments)
 			if err != nil {
 				text = "error: " + err.Error()
+				// A failed call is not a result to reuse; let the model retry
+				// the same arguments with a correction instead of nudging it.
+				delete(seen, sig)
 			}
 			a.toolResult(text)
 			msgs = append(msgs, infer.Message{Role: "tool", ToolCallID: call.ID, Content: text})
@@ -198,7 +207,7 @@ func (a *agent) summary(s stats) {
 }
 
 func (a *agent) paint(code, text string) string {
-	if !a.color {
+	if !a.color || a.quiet {
 		return text
 	}
 	return "\x1b[" + code + "m" + text + "\x1b[0m"
