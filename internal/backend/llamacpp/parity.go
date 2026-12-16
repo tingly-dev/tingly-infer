@@ -363,7 +363,7 @@ func (m *parityModel) Answer(ctx context.Context, prompt string, files []string,
 		defer mtmd.BitmapFree(w.Bitmap)
 		bitmaps = append(bitmaps, w.Bitmap)
 	}
-	if code := mtmd.Tokenize(m.mtmd, chunks, mtmd.NewInputText(text, false, false), bitmaps); code != 0 {
+	if code := mtmd.Tokenize(m.mtmd, chunks, mtmd.NewInputText(text, false, true), bitmaps); code != 0 {
 		return "", fmt.Errorf("mtmd tokenize failed: %d", code)
 	}
 	positions := int(mtmd.HelperGetNPos(chunks))

@@ -692,6 +692,11 @@ func compareCase(tc Case, a, b *observation, tol Tolerance, nameA, nameB string)
 			metrics = compareSummary(a.Vectors[i], b.Vectors[i], tol)
 		}
 	case "media":
+		// Two empty answers compare equal, which would let a broken media
+		// path pass every case: the model produced no token at all.
+		if strings.TrimSpace(a.Answer) == "" && strings.TrimSpace(b.Answer) == "" {
+			return &Divergence{Stage: "answer", Detail: "both engines returned an empty answer"}, metrics
+		}
 		if d := compareText("answer", a.Answer, b.Answer); d != nil {
 			return d, metrics
 		}

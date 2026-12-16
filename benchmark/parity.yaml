@@ -4,9 +4,12 @@
 # `yzma` by default: A vs A is the smoke check that the harness and every case
 # are wired correctly. A migration changes `engines.b` to the new binding.
 #
-# Paths may reference environment variables. A case whose model, projector,
-# adapter, media file or environment variable is missing is reported as skip
-# with the exact reason instead of failing.
+# Paths may reference environment variables. ${VAR:-fallback} uses the fallback
+# when VAR is unset or empty, and hf://<org>/<name>/<file>?sha256=<hex> names a
+# file in the local Hugging Face cache, so the audio checkpoint and projector
+# resolve without an export on a machine that has them. A case whose model,
+# projector, adapter, media file or environment variable is missing is reported
+# as skip with the exact reason instead of failing.
 schema: tingly-infer/parity-v1
 engines:
   a: yzma
@@ -35,8 +38,8 @@ models:
     projector: ${TINGLY_MMPROJ}
     context: 2048
   lfm2-audio:
-    path: ${TINGLY_AUDIO}
-    projector: ${TINGLY_AUDIO_MMPROJ}
+    path: ${TINGLY_AUDIO:-hf://ggml-org/LFM2-Audio-1.5B-GGUF/LFM2-Audio-1.5B-Q8_0.gguf?sha256=adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214}
+    projector: ${TINGLY_AUDIO_MMPROJ:-hf://ggml-org/LFM2-Audio-1.5B-GGUF/mmproj-LFM2-Audio-1.5B-Q8_0.gguf?sha256=e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f}
     context: 2048
 cases:
   # Greedy tokens and the first-step logit row on a raw prompt.
@@ -142,11 +145,13 @@ cases:
     verify_scale_zero: true
     require_effect: true
 
-  # Audio follows the same media contract. The checkpoint and projector are
-  # not pinned locally yet, so this case skips until they are provided.
+  # Audio follows the same media contract. LFM2-Audio is a chat model, so the
+  # prompt carries its own chat markers (the parity media path parses special
+  # tokens); the checkpoint and projector are pinned by digest and read from the
+  # local Hugging Face cache. The committed WAV asks for a known sentence.
   - name: lfm2-audio
     model: lfm2-audio
     kind: media
-    prompt: "{{media}}Transcribe the audio."
-    media: ["${TINGLY_AUDIO_FILE}"]
-    max_tokens: 8
+    prompt: "<|startoftext|><|im_start|>user\n{{media}}Transcribe the audio.<|im_end|>\n<|im_start|>assistant\n"
+    media: ["${TINGLY_AUDIO_FILE:-media/audio-quick-brown-fox.wav}"]
+    max_tokens: 16

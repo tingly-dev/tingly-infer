@@ -327,7 +327,9 @@ func (c *Chunks) usable() error {
 }
 
 // Tokenize splits text and media into chunks. The prompt must contain one
-// media marker (Projector.Marker) per bitmap, in order.
+// media marker (Projector.Marker) per bitmap, in order. Special tokens in the
+// text are parsed: media prompts carry the model's chat markers, and a literal
+// "<|im_start|>" must become one token rather than ordinary text.
 func (p *Projector) Tokenize(chunks *Chunks, text string, bitmaps []*Bitmap) error {
 	if err := p.usable(); err != nil {
 		return err
@@ -349,7 +351,7 @@ func (p *Projector) Tokenize(chunks *Chunks, text string, bitmaps []*Bitmap) err
 		handles[i] = b.h
 	}
 	buf := append([]byte(text), 0)
-	in := mtmdInputText{text: &buf[0], textLen: uintptr(len(text))}
+	in := mtmdInputText{text: &buf[0], textLen: uintptr(len(text)), parseSpecial: true}
 	var bp *mtmdBitmapHandle
 	if len(handles) > 0 {
 		bp = &handles[0]
