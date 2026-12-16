@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
@@ -57,7 +55,7 @@ func (ParityEngine) Open(o parity.Options) (parity.Model, error) {
 		return nil, err
 	}
 	path := o.Path
-	llm, _, weights, err := loadLlamaWeights(path, backend.Config{Library: o.Library, Context: o.Context})
+	llm, _, weights, _, err := loadLlamaWeights(path, backend.Config{Library: o.Library, Context: o.Context})
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +100,7 @@ func (ParityEngine) Open(o parity.Options) (parity.Model, error) {
 		}
 	}
 	if o.Projector != "" {
-		if err := initMTMD(o.Library); err != nil {
+		if err := initMtmd(o.Library); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -124,37 +122,6 @@ func (ParityEngine) Open(o parity.Options) (parity.Model, error) {
 		}
 	}
 	return pm, nil
-}
-
-// mtmd stores process-wide function pointers, matching initLlama's policy.
-var mtmdLibraries struct {
-	sync.Mutex
-	path string
-	err  error
-}
-
-func initMTMD(dir string) error {
-	path, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	if st, err := os.Stat(path); err != nil || !st.IsDir() {
-		return errors.New("invalid llama library directory")
-	}
-	mtmdLibraries.Lock()
-	defer mtmdLibraries.Unlock()
-	if mtmdLibraries.path != "" {
-		if mtmdLibraries.path != path {
-			return errors.New("cannot switch mtmd libraries in a running process")
-		}
-		return mtmdLibraries.err
-	}
-	mtmdLibraries.path = path
-	mtmdLibraries.err = mtmd.Load(path)
-	if mtmdLibraries.err != nil {
-		mtmdLibraries.path = ""
-	}
-	return mtmdLibraries.err
 }
 
 type parityAdapter struct {
