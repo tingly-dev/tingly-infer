@@ -9,6 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
@@ -172,7 +173,7 @@ func runBatch(ctx context.Context, ep *endpoint, reqs []contracts.BatchRequest, 
 				if id == "" {
 					id = observe.NewRequestID()
 				}
-				itemCtx := observe.Detach(observe.WithRequestID(runCtx, id))
+				itemCtx := applog.Detach(observe.Detach(observe.WithRequestID(runCtx, id)))
 				timeout := req.Timeout
 				if timeout == 0 {
 					timeout = opts.ItemTimeout

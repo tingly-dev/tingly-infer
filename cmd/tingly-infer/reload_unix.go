@@ -4,12 +4,12 @@ package main
 
 import (
 	"context"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/tingly-dev/tingly-infer"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 )
 
 func init() { watchReload, watchService = watchDirectory, watchConfig }
@@ -39,10 +39,10 @@ func watchDirectory(models *infer.Directory) func() {
 		defer close(done)
 		for range changes {
 			if err := models.Reload(); err != nil {
-				log.Printf("tingly-infer reload rejected, keeping current models: %v", err)
+				applog.Warn(context.Background(), "reload_rejected", "error", err)
 				continue
 			}
-			log.Printf("tingly-infer reloaded %v", models.IDs())
+			applog.Info(context.Background(), "reloaded", "models", models.IDs())
 		}
 	}()
 	return func() { signal.Stop(changes); close(changes); <-done }

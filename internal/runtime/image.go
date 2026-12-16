@@ -993,6 +993,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 	}
 	b := e.image
 	ctx, trace := observe.Start(ctx)
+	ctx = withRequestLog(ctx, trace.ID())
 	trace.Priority(req.Priority)
 	// Record the raw parameters first so a request rejected before
 	// normalisation still names its size, steps and guidance scale.
@@ -1011,6 +1012,7 @@ func (e *endpoint) runImage(ctx context.Context, req ImageRequest) (result Image
 		sample.Model, sample.Backend = e.spec.ID, e.backend
 		b.record(sample, stepSeconds)
 		observe.Emit(ctx, sample)
+		logRequest(ctx, "image", sample, err)
 	}()
 
 	if req, err = b.normalize(req); err != nil {
@@ -1174,6 +1176,7 @@ func OpenImage(cfg ImageModel, opts CPUOptions) (*Runtime, error) {
 // endpoint still has to name the effective size and step count.
 func beginImageTrace(ctx context.Context, req ImageRequest, d ImageDefaults) context.Context {
 	ctx, t := observe.Begin(ctx, "")
+	ctx = withRequestLog(ctx, "")
 	if t == nil {
 		return ctx
 	}
@@ -1213,6 +1216,7 @@ func emitImageFailure(ctx context.Context, id string, err error) {
 	sample := t.Finish(imageOutcome(err, ctx), 0, 0)
 	sample.Model, sample.Backend = id, "sdcpp"
 	observe.Emit(ctx, sample)
+	logRequest(ctx, "image", sample, err)
 }
 
 // GenerateImage routes to an image model replica. A text model returns

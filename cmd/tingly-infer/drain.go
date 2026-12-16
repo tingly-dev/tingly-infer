@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
@@ -375,7 +375,7 @@ func serveUntilSignal(server *http.Server, ln net.Listener, signals <-chan os.Si
 		}
 		return err
 	case sig := <-signals:
-		log.Printf("tingly-infer received %s, draining for up to %s", sig, grace)
+		applog.Info(context.Background(), "draining", "signal", sig.String(), "grace", grace.String())
 		// A second signal escalates: cancel the remaining work and close the
 		// connections so the drain cannot wait out a long grace.
 		done := make(chan struct{})
@@ -383,7 +383,7 @@ func serveUntilSignal(server *http.Server, ln net.Listener, signals <-chan os.Si
 		go func() {
 			select {
 			case again := <-signals:
-				log.Printf("tingly-infer received %s while draining, canceling remaining work", again)
+				applog.Warn(context.Background(), "drain_escalated", "signal", again.String())
 				d.Abort()
 				if terminate != nil {
 					terminate()
@@ -418,9 +418,9 @@ func drainAndShutdown(server *http.Server, d *drainState, grace time.Duration, c
 			select {
 			case err := <-closed:
 				if err != nil {
-					log.Printf("tingly-infer drained with runtime close error: %v", err)
+					applog.Warn(context.Background(), "drain_close_failed", "error", err)
 				}
-				log.Printf("tingly-infer drained in %s, exiting", time.Since(started).Round(time.Millisecond))
+				applog.Info(context.Background(), "drained", "duration_ms", time.Since(started).Milliseconds())
 				return nil
 			case <-ctx.Done():
 			}
@@ -432,9 +432,9 @@ func drainAndShutdown(server *http.Server, d *drainState, grace time.Duration, c
 		killed = terminate()
 	}
 	d.recordKilled(killed)
-	log.Printf("tingly-infer drain grace %s exceeded: canceled %d in-flight requests, killed %d worker processes", grace, n, killed)
+	applog.Error(context.Background(), "drain_grace_exceeded", "grace", grace.String(), "canceled", n, "killed", killed)
 	server.Close()
-	log.Printf("tingly-infer forced exit after exceeded drain grace")
+	applog.Error(context.Background(), "forced_exit")
 	exit(1)
 	return errForcedExit
 }

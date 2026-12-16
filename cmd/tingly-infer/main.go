@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
@@ -35,7 +35,8 @@ func main() {
 	if errors.As(err, &status) {
 		os.Exit(int(status))
 	}
-	log.Fatal(err)
+	applog.Error(context.Background(), "fatal", "error", err)
+	os.Exit(1)
 }
 
 // runMain dispatches the operator subcommands and otherwise keeps the
@@ -65,6 +66,8 @@ func run() error {
 	var opts infer.CPUOptions
 	svc := defineServiceFlags(flag.CommandLine, &opts)
 	lib, timeout, port, maxLoaded, pinned, observe := &svc.lib, &svc.timeout, &svc.port, &svc.maxLoaded, &svc.pinned, &svc.observe
+	logFormat := flag.String("log-format", "text", "log output format: text or json")
+	logLevel := flag.String("log-level", "info", "minimum log level: debug, info, warn or error")
 	drainTimeout := &svc.drain
 	budget, contextCost := &svc.budget, &svc.contextCost
 	inspect := flag.Bool("inspect", false, "print GGUF metadata as JSON without loading weights or libraries")
@@ -95,6 +98,9 @@ func run() error {
 	tokens := flag.Int("bench-tokens", 32, "maximum output tokens per benchmark request")
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
 	flag.Parse()
+	if err := applog.Setup(os.Stderr, *logFormat, *logLevel); err != nil {
+		return err
+	}
 	// Command-line values keep overriding the file on every reload.
 	cli := map[string]string{}
 	flag.Visit(func(f *flag.Flag) { cli[f.Name] = f.Value.String() })
@@ -357,7 +363,8 @@ func run() error {
 		}
 		id = m.ID()
 		if p, ok := m.MetalPlan(); ok {
-			log.Printf("Metal plan device=%s layers=%d blocks=%d unified=%d MiB working_set=%d MiB KV=%d MiB/sequence sequences=%d", m.Status().GPUDevice, p.Layers, p.Blocks, p.Host, p.GPU, p.KV, p.Sequences)
+			applog.Info(context.Background(), "metal_plan", "device", m.Status().GPUDevice, "layers", p.Layers, "blocks", p.Blocks,
+				"host_mib", p.Host, "gpu_mib", p.GPU, "kv_mib", p.KV, "sequences", p.Sequences)
 		}
 		server.Handler = m.Handler()
 		adminBackend = m
@@ -379,7 +386,7 @@ func run() error {
 		ctx, cancel := context.WithTimeout(r.Context(), *timeout)
 		defer cancel()
 		if *observe {
-			ctx = infer.WithObserver(ctx, func(s infer.Sample) { b, _ := json.Marshal(s); log.Printf("inference %s", b) })
+			ctx = infer.WithObserver(ctx, func(s infer.Sample) { applog.Info(ctx, "inference", "sample", s) })
 		}
 		inner.ServeHTTP(w, r.WithContext(ctx))
 	}))
@@ -414,7 +421,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log.Printf("tingly-infer serving %s at http://%s/v1", id, addr)
+	applog.Info(context.Background(), "serving", "models", id, "url", fmt.Sprintf("http://%s/v1", addr))
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)

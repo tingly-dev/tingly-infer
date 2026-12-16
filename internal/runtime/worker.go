@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
@@ -246,11 +246,14 @@ func errorDetail(err error) []byte {
 func serveWorker() int {
 	conn, token, err := isolate.Open()
 	if err != nil {
-		log.Printf("tingly-infer worker: %v", err)
+		applog.Error(context.Background(), "worker_open_failed", "error", err)
 		return 2
 	}
 	w := &worker{}
 	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Embed: w.embed, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
+	if err != nil {
+		applog.Error(context.Background(), "worker_serve_failed", "error", err)
+	}
 	if ep := w.endpoint(); ep != nil {
 		done := make(chan struct{})
 		go func() { ep.close(); close(done) }()

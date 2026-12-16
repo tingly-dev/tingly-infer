@@ -57,6 +57,7 @@ func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]flo
 
 func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) ([][]float32, contracts.Usage, error) {
 	ctx, _ = observe.Begin(ctx, "")
+	ctx = withRequestLog(ctx, "")
 	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
@@ -127,6 +128,7 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 		return nil, usage, err
 	}
 	ctx, trace := observe.Start(ctx)
+	ctx = withRequestLog(ctx, trace.ID())
 	defer func() {
 		outcome := "ok"
 		switch {
@@ -143,6 +145,7 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 		sample.Embedding = true
 		sample.Model, sample.Backend = e.spec.ID, e.backend
 		e.observations.Record(ctx, sample)
+		logRequest(ctx, "embedding", sample, err)
 	}()
 	if err := ctx.Err(); err != nil {
 		return nil, usage, err

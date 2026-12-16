@@ -1,9 +1,10 @@
 package generation
 
 import (
-	"log"
-	"sync"
+	"context"
 	"sync/atomic"
+
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 )
 
 // ToolStats counts tool-call outcomes for one loaded model. Counters restart
@@ -25,9 +26,6 @@ type toolCounters struct {
 	grammarFailures atomic.Uint64
 	parseFailures   atomic.Uint64
 	repaired        atomic.Uint64
-
-	logMu  sync.Mutex
-	logged map[string]bool
 }
 
 // ToolStats returns a snapshot of this model's tool-call counters.
@@ -41,29 +39,17 @@ func (m *Model) ToolStats() ToolStats {
 
 // NoteGrammarFailure records that a constrained request had to decode without
 // its grammar. Backends call it when the native sampler cannot be created;
-// the request continues with prompt-based parsing. Each distinct cause is
-// logged once, so a repeatedly hit schema cannot flood the log.
+// the request continues with prompt-based parsing. The structured logger
+// rate-limits each distinct cause per model, so a repeatedly hit schema cannot
+// flood the log.
 func (m *Model) NoteGrammarFailure(err error) {
 	m.tool.grammarFailures.Add(1)
 	if err == nil {
 		return
 	}
 	msg := err.Error()
-	m.tool.logMu.Lock()
-	if m.tool.logged == nil {
-		m.tool.logged = map[string]bool{}
-	}
-	// Log each distinct cause once, up to a bound. Past it, a new cause is
-	// suppressed rather than logged on every request.
-	logNow := false
-	if !m.tool.logged[msg] && len(m.tool.logged) < 32 {
-		m.tool.logged[msg] = true
-		logNow = true
-	}
-	m.tool.logMu.Unlock()
-	if logNow {
-		log.Printf("tingly-infer: tool grammar unavailable for %s, falling back to prompt parsing: %v", m.ID, err)
-	}
+	applog.WarnLimited(context.Background(), "tool_grammar:"+m.ID+":"+msg,
+		"tool grammar unavailable", "model", m.ID, "fallback", "prompt_parser", "error", msg)
 }
 
 func (m *Model) noteParseFailure() { m.tool.parseFailures.Add(1) }

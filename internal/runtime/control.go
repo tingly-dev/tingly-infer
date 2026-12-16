@@ -526,6 +526,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, e.spec.ID)
 	}
 	ctx, trace := observe.Start(ctx)
+	ctx = withRequestLog(ctx, trace.ID())
 	trace.Priority(opt.Priority)
 	if !opt.Identity.IsZero() {
 		trace.IdentitySeen()
@@ -546,6 +547,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		sample := trace.Finish(outcome, result.CachedTokens, result.CacheWriteTokens)
 		sample.Model, sample.Backend = e.spec.ID, e.backend
 		e.observations.Record(ctx, sample)
+		logRequest(ctx, "chat", sample, err)
 	}()
 	if err := ctx.Err(); err != nil {
 		return contracts.Result{}, err
