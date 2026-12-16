@@ -2,10 +2,12 @@
 // and anchor must resolve, every `task NAME` in code (and every namespaced
 // task anywhere) must exist in the Taskfile, and every topic document must be
 // listed in the design index. It is pure Go so `CGO_ENABLED=0 go test ./...`
-// covers it; the Taskfile fallback needs no external task binary.
+// covers it; task names come from Taskfile.yml itself, so the check needs no
+// external task binary.
 package docs
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // plannedTasks are commands a design document deliberately describes before
@@ -29,13 +33,24 @@ var plannedTasks = map[string]string{
 var (
 	linkTextRE = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
 	taskRE     = regexp.MustCompile(`\btask\s+([A-Za-z][A-Za-z0-9:_-]*)`)
-	taskKey    = regexp.MustCompile(`^  ([A-Za-z][A-Za-z0-9:_-]*):\s*$`)
-	aliasRE    = regexp.MustCompile(`^    aliases:\s*\[(.*)\]\s*$`)
 	listRE     = regexp.MustCompile(`^\* (\S+):\s`)
 	listAlias  = regexp.MustCompile(`\(aliases: ([^)]*)\)`)
 	closingRE  = regexp.MustCompile(`\s+#+\s*$`)
 	inlineRE   = regexp.MustCompile("`[^`]*`")
+	// ansiRE matches SGR escape sequences. Task forces colour when CI=true,
+	// even with stdout piped, so `task --list-all` output is not plain text on
+	// GitHub runners.
+	ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
 )
+
+// requiredTasks must exist by task name or alias in Taskfile.yml. The aliases
+// are included so the platform shortcuts in the guides stay runnable.
+var requiredTasks = []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check", "mac:metal", "win", "linux"}
+
+// requiredListedTasks are the real task names the task binary must show. It
+// does not include aliases: Task controls how those are rendered, while the
+// YAML parse above is authoritative for them.
+var requiredListedTasks = []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check"}
 
 // links extracts inline link destinations, handling balanced parentheses and
 // <...> destinations. Reference-style links are not used in this repo.
@@ -293,40 +308,90 @@ func TestRelativeLinks(t *testing.T) {
 	}
 }
 
-// taskNames merges Task's own listing (which resolves includes and aliases)
-// with the Taskfile parser (which keeps desc-less and internal tasks). The
-// parser alone is enough on hosts without the task binary.
+// taskfileDoc is the part of Taskfile.yml this check needs. Top-level
+// variables live outside "tasks", so unmarshalling into this shape keeps them
+// from being mistaken for tasks. Values stay as raw nodes because Task also
+// accepts a shorthand task body (a command string or a list of commands).
+type taskfileDoc struct {
+	Tasks map[string]yaml.Node `yaml:"tasks"`
+}
+
+// taskNames is primarily the Taskfile.yml parse: it keeps desc-less and
+// internal tasks and needs no external binary. When the task binary's listing
+// is in a format we understand, its names are merged in so included Taskfiles
+// (which the YAML parse does not follow) keep working.
 func taskNames(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	names := taskFileNames(t, root)
-	for name := range taskList(root) {
-		names[name] = true
+	if list := taskList(root); list.trusted() {
+		for name := range list.names {
+			names[name] = true
+		}
 	}
 	return names
 }
 
-func taskList(root string) map[string]bool {
-	cmd := exec.Command("task", "--list-all")
+// taskBinary is the result of asking the task binary about the Taskfile. The
+// binary is only a cross-check: a missing binary or an output format we do not
+// recognise degrades to "untrusted" instead of failing the docs check.
+type taskBinary struct {
+	version   string
+	raw       string
+	names     map[string]bool
+	taskLines int
+	err       error
+}
+
+// trusted reports whether the listing looked like Task's documented format.
+// Alias fragments alone are not enough: colour escapes can leave the anchored
+// task-line pattern unmatched while the unanchored alias pattern still hits.
+func (b taskBinary) trusted() bool {
+	return b.err == nil && b.taskLines > 0 && len(b.names) > 0
+}
+
+func taskCommand(root string, args ...string) *exec.Cmd {
+	cmd := exec.Command("task", args...)
 	cmd.Dir = root
+	// Belt and braces for Task versions that force colour in CI even without
+	// a terminal; taskList also strips escapes from whatever comes back.
+	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	return cmd
+}
+
+func taskList(root string) taskBinary {
+	var b taskBinary
+	var stderr bytes.Buffer
+	cmd := taskCommand(root, "--list-all")
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil
+		b.err = fmt.Errorf("task --list-all: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return b
 	}
-	names := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
+	if v, err := taskCommand(root, "--version").Output(); err == nil {
+		b.version = strings.TrimSpace(string(v))
+	} else {
+		b.version = "unknown"
+	}
+	// Strip SGR escapes before parsing and for diagnostics: raw escape soup
+	// is unreadable in CI logs.
+	b.raw = ansiRE.ReplaceAllString(string(out), "")
+	b.names = map[string]bool{}
+	for _, line := range strings.Split(b.raw, "\n") {
 		if m := listRE.FindStringSubmatch(line); m != nil {
-			names[m[1]] = true
+			b.names[m[1]] = true
+			b.taskLines++
 		}
 		if m := listAlias.FindStringSubmatch(line); m != nil {
 			for _, alias := range strings.Split(m[1], ",") {
 				alias = strings.Trim(strings.TrimSpace(alias), `'"`)
 				if alias != "" {
-					names[alias] = true
+					b.names[alias] = true
 				}
 			}
 		}
 	}
-	return names
+	return b
 }
 
 func taskFileNames(t *testing.T, root string) map[string]bool {
@@ -335,28 +400,25 @@ func taskFileNames(t *testing.T, root string) map[string]bool {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var doc taskfileDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("Taskfile.yml: %v", err)
+	}
 	names := map[string]bool{}
-	inTasks := false
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimRight(line, " ") == "tasks:" {
-			inTasks = true
-			continue
+	for name, node := range doc.Tasks {
+		names[name] = true
+		if node.Kind != yaml.MappingNode {
+			continue // shorthand body: `task: command` or a list of commands
 		}
-		if inTasks && line != "" && line[0] != ' ' && line[0] != '\t' {
-			inTasks = false
+		var meta struct {
+			Aliases []string `yaml:"aliases"`
 		}
-		if !inTasks {
-			continue
+		if err := node.Decode(&meta); err != nil {
+			t.Fatalf("Taskfile.yml: task %q: %v", name, err)
 		}
-		if m := taskKey.FindStringSubmatch(line); m != nil {
-			names[m[1]] = true
-		}
-		if m := aliasRE.FindStringSubmatch(line); m != nil {
-			for _, alias := range strings.Split(m[1], ",") {
-				alias = strings.Trim(strings.TrimSpace(alias), `'"`)
-				if alias != "" {
-					names[alias] = true
-				}
+		for _, alias := range meta.Aliases {
+			if alias != "" {
+				names[alias] = true
 			}
 		}
 	}
@@ -364,6 +426,15 @@ func taskFileNames(t *testing.T, root string) map[string]bool {
 		t.Fatal("no tasks parsed from Taskfile.yml")
 	}
 	return names
+}
+
+func sortedNames(names map[string]bool) []string {
+	out := make([]string, 0, len(names))
+	for name := range names {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // undefinedTaskRefs flags unknown namespaced commands anywhere and unknown
@@ -412,26 +483,93 @@ func TestTaskNames(t *testing.T) {
 
 func TestTaskNamesParsesTaskfile(t *testing.T) {
 	root := repoRoot(t)
-	sources := map[string]map[string]bool{"Taskfile": taskFileNames(t, root)}
-	if names := taskList(root); len(names) > 0 {
-		sources["task --list-all"] = names
-	}
-	for label, names := range sources {
-		if len(names) == 0 {
-			t.Fatalf("%s: no tasks found", label)
+	yamlNames := taskFileNames(t, root)
+	for _, name := range requiredTasks {
+		if !yamlNames[name] {
+			t.Errorf("Taskfile.yml: expected task or alias %q", name)
 		}
-		for _, name := range []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check", "mac:metal", "win", "linux"} {
-			if !names[name] {
-				t.Errorf("%s: expected task or alias %q", label, name)
+	}
+	if yamlNames["TARGET"] || yamlNames["vars"] {
+		t.Errorf("Taskfile.yml: top-level variables must not be treated as tasks")
+	}
+
+	// The task binary is a cross-check, not the source of truth. It resolves
+	// includes and proves the Taskfile is loadable by the real runner, but its
+	// output format is not ours to depend on.
+	list := taskList(root)
+	switch {
+	case list.err != nil:
+		t.Logf("skipping task --list-all cross-check: %v", list.err)
+	case !list.trusted():
+		t.Logf("skipping task --list-all cross-check: unrecognised output from task version %q\nraw output:\n%s",
+			list.version, list.raw)
+	default:
+		for _, name := range requiredListedTasks {
+			if !list.names[name] {
+				t.Errorf("task %s --list-all: expected task %q\nparsed %d names from the listing: %s\nraw output:\n%s",
+					list.version, name, len(list.names), strings.Join(sortedNames(list.names), ", "), list.raw)
 			}
 		}
-		if names["TARGET"] || names["vars"] {
-			t.Errorf("%s: top-level variables must not be treated as tasks", label)
+		// Names the binary knows but the root Taskfile does not come from
+		// includes or a local override. Note them instead of failing: the
+		// listing supplements the YAML parse, it does not define it.
+		var extra []string
+		for _, name := range sortedNames(list.names) {
+			if !yamlNames[name] {
+				extra = append(extra, name)
+			}
+		}
+		if len(extra) > 0 {
+			t.Logf("task %s --list-all names outside the Taskfile.yml parse (includes or overrides): %s",
+				list.version, strings.Join(extra, ", "))
 		}
 	}
+
 	// The merged view also covers tasks hidden from --list-all.
 	if names := taskNames(t, root); !names["default"] || !names["try:serve"] {
 		t.Errorf("merged task names miss hidden tasks: default=%v try:serve=%v", names["default"], names["try:serve"])
+	}
+}
+
+// TestTaskfileNamesYAML pins the YAML parser: desc-less, internal and aliased
+// tasks must all be found, and top-level variables (anchors included) must not
+// leak in as tasks.
+func TestTaskfileNamesYAML(t *testing.T) {
+	root := t.TempDir()
+	const taskfile = `version: '3'
+vars:
+  TARGET: linux
+  LIB: '{{.LIB | default "auto"}}'
+tasks:
+  default:
+    cmds: [task --list]
+  bench:mlx:
+    desc: bench
+  try:serve:
+    internal: true
+  mac:
+    aliases: ['mac:metal']
+    desc: macOS
+  win:cpu:
+    aliases: [win]
+    desc: Windows
+  quick: echo hi
+  steps:
+    - echo one
+`
+	if err := os.WriteFile(filepath.Join(root, "Taskfile.yml"), []byte(taskfile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names := taskFileNames(t, root)
+	for _, want := range []string{"default", "bench:mlx", "try:serve", "mac", "mac:metal", "win:cpu", "win", "quick", "steps"} {
+		if !names[want] {
+			t.Errorf("Taskfile.yml parse misses %q (got %v)", want, sortedNames(names))
+		}
+	}
+	for _, unwanted := range []string{"TARGET", "LIB", "vars"} {
+		if names[unwanted] {
+			t.Errorf("Taskfile.yml parse treated top-level variable %q as a task", unwanted)
+		}
 	}
 }
 
@@ -446,9 +584,7 @@ func TestTaskfilePullModelOptional(t *testing.T) {
 	dryPull := func(t *testing.T, extra ...string) string {
 		t.Helper()
 		args := append([]string{"--dry", "pull", "CONFIG=config/local.yaml"}, extra...)
-		cmd := exec.Command("task", args...)
-		cmd.Dir = root
-		out, err := cmd.CombinedOutput()
+		out, err := taskCommand(root, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("task %v: %v\n%s", args, err, out)
 		}
