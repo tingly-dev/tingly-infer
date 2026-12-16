@@ -890,6 +890,17 @@ func (c *Context) NCtxSeq() uint32 {
 	return c.lib.sym.llamaNCtxSeq(c.h)
 }
 
+// PoolingType reports how the context pools embeddings by sequence. It is
+// llama.cpp's effective type for this context, which may differ from what the
+// caller requested; an embeddings loader compares it with the checkpoint's
+// declared pooling before reading vectors.
+func (c *Context) PoolingType() PoolingType {
+	if c == nil || c.h == 0 || c.freed {
+		return PoolingTypeUnspecified
+	}
+	return c.lib.sym.llamaPoolingType(c.h)
+}
+
 // Memory returns the context's KV memory. The Memory is owned by the context;
 // it must not be used after Context.Free.
 func (c *Context) Memory() (*Memory, error) {

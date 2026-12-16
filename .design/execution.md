@@ -227,3 +227,19 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **验证**　CPU 主机（b13171 linux-amd64-cpu）：`TestDevicesSurface` 枚举到设备 0 `CPU (CPU, cpu) free=265764175872 total=265764175872`；`TestOwnDeviceEnumerationLive` 走生产初始化器得到同一设备，并在该库只有 CPU 时确认 `GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only`。`TestSelectOwnDevices`/`TestApplyOwnPlacement` 覆盖名称顺序、默认首卡、CPU/RPC/未知设备拒绝、单卡不切分与多卡 layer/row；`TestOwnBindingExplicitCPULayers` 覆盖 `-gpu-layers 0`。own 的 CPU A/B、会话/前缀、批处理、隔离与 e2e 全部保持通过（`max_abs=0`）。真实 GPU 上的加载、驻留、输出与吞吐未验收；目标机器命令见 [GUIDE](../GUIDE.md#自持绑定-llama-bindingown)。
 
 **回滚**　默认仍是 yzma；own 的 GPU 参数与 yzma 同源，删除 `-llama-binding own` 即回到原路径。绑定内部若需禁用卸载，设 `-gpu-layers 0`。
+
+## 嵌入、适配器与媒体迁移（2026-12-16）
+
+**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；迁移后 own 只剩 KV offload 需要 yzma。设备放置与卸载见上一节，内建模板渲染见[剩余表面绑定](#剩余表面绑定)。
+
+**嵌入**　[own_embed.go](../internal/backend/llamacpp/own_embed.go) 与 yzma 的 `Embed` 逐条对齐：`add_special=true` 分词、`BatchTokens` 限制每次原生调用、256 序列与 8192 位置的切分、encoder-only 检查点走 `Encode`、读取上下文实际 pooling 后再取每序列池化向量并做 L2 归一化。公共绑定新增 `llama_pooling_type` 与 `Context.PoolingType`，所以 pooling 不匹配仍在原生调用前报错。聊天模型声明 pooling 时同时提供 Chat 与 Embed；encoder-only 检查点只提供 Embed，隔离 worker 沿用既有 `EmbedRequest`/`EmbedReply` 帧。
+
+**适配器**　[own_lora.go](../internal/backend/llamacpp/own_lora.go) 复用 `inspectLoRA` 的 digest、`general.type`/`adapter.type`、基础架构与块号校验，再调用 `Library.LoadAdapter`；关闭时先释放适配器再释放模型。请求级选择沿用 yzma 的规则：带适配器的请求不进入共享 batch，而是用私有 KV 上下文并在回滚后 `SetAdapters`；scale 0 等价于基础权重。前缀缓存与会话的适配器/scale 变体键在运行时层，绑定无关，保持不变。
+
+**媒体**　[own_media.go](../internal/backend/llamacpp/own_media.go) 镜像 yzma 的 `decodeMedia`：加载 mtmd 投影、检查 vision/audio、图像经新的 `mtmd_helper_bitmap_init_from_buf` 绑定从内存解码、音频按投影采样率重采样、按顺序构建文本/图像/音频部分并用 `mtmd_tokenize_from_parts`（新绑定）保留每个文本部分的 `parse_special` 语义，随后 `mtmd_helper_eval_chunks` 与逐步解码。媒体请求总是释放并重建上下文、不记录 token、返回 `cached=0`，因此和 yzma 一样绕过前缀缓存。媒体模板使用检查点的原生 `tokenizer.chat_template`，经 #87 绑定的 `Library.ChatApplyTemplate`/`Model.ChatTemplate` 渲染（模板名为 NULL 时取默认模板）；文本聊天仍用适配器模板。实测两种路径的媒体提示逐字节一致。
+
+**生成器**　`script/llamagen` 增加 `unsigned char*` 参数支持（内存位图绑定需要），沿用 #87 的 `go_params` 位置覆盖与 `mtmd_input_part` 布局；`llama/surface.yaml` 的 `followups` 保持清空。
+
+**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA。`task parity:llamart` 10 pass、0 fail、1 skip（`lfm2-audio` 缺资产），其中 bge-embed 与 qwen25-lora 的向量/logits `max_abs=0`，smolvlm-vision 回答一致。`task e2e -- -only embeddings,vision,audio,lora -llama-binding=own` 3 pass、1 skip（音频资产未固定）、0 fail；embeddings 与 yzma 同为 dim=384、相近 0.882/无关 0.332，vision 回答 `"Red."`，LoRA 适配器改变输出且 scale 0 等于基础权重。新增 [own_surfaces_live_test.go](../internal/backend/llamacpp/own_surfaces_live_test.go) 用生产加载器做 A/B：嵌入逐分量相等、适配器文本相同、视觉提示 token 与回答逐字相同。文本子集 `task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 仍 5/5。1 分钟混合负载 soak（`-llama-binding own -embed-model bge -sessions 0 -kv-offload-mib 0`）VERDICT PASS：250 请求、0 失败、0 server error，goroutine 与 fd 回到基线。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
+
+**限制**　只剩 KV offload 未迁移；GPU 设备放置与卸载已由上一节覆盖，但尚未在真机验收。本地没有 LFM2-Audio 权重与投影，音频用例按资产缺失 skip；own 与 yzma 的音频路径共用同一 `EvalChunks`/分块代码，但仍需在有资产的主机上补一次实测。

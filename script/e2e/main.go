@@ -976,7 +976,7 @@ func (e *env) stepLoRA() error {
 		return err
 	}
 	adapter := backend.LoRA{Name: "astro", Path: lora, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
+	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
 	if err != nil {
 		return fmt.Errorf("load qwen+LoRA: %w", err)
 	}
@@ -1056,7 +1056,7 @@ func (e *env) stepEmbeddings() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context})
+	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context})
 	if err != nil {
 		return fmt.Errorf("load embedding model: %w", err)
 	}
@@ -1142,7 +1142,7 @@ func (e *env) mediaModel(weightsRole, projectorRole string) (*runtime.Runtime, e
 		return nil, err
 	}
 	m, err := runtime.Open(weights, runtime.CPUOptions{
-		Backend: "llama", Library: lib, MMProj: projector, Context: e.cfg.MediaContext,
+		Backend: "llama", Library: lib, LlamaBinding: e.binding, MMProj: projector, Context: e.cfg.MediaContext,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load %s with projector: %w", weightsRole, err)

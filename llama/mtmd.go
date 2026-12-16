@@ -255,6 +255,32 @@ func (p *Projector) BitmapFromAudio(samples []float32) (*Bitmap, error) {
 	return &Bitmap{mtmd: p.mtmd, h: h}, nil
 }
 
+// BitmapFromBytes decodes an image (or an audio file) held in memory through
+// mtmd's media helper. It accepts the formats the helper supports, for example
+// PNG, JPEG, GIF, BMP and WebP images; video input is not supported.
+func (p *Projector) BitmapFromBytes(data []byte) (*Bitmap, error) {
+	if err := p.usable(); err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: no media data", ErrBadParam)
+	}
+	opt := p.mtmd.sym.mtmdHelperInitOptDefault()
+	w := p.mtmd.sym.mtmdHelperBitmapInitFromBuf(p.h, string(data), uintptr(len(data)), false, opt)
+	runtime.KeepAlive(data)
+	if w.videoCtx != 0 {
+		p.mtmd.sym.mtmdHelperVideoFree(w.videoCtx)
+		if w.bitmap != 0 {
+			p.mtmd.sym.mtmdBitmapFree(w.bitmap)
+		}
+		return nil, fmt.Errorf("%w: video input is not supported", ErrBadParam)
+	}
+	if w.bitmap == 0 {
+		return nil, fmt.Errorf("%w: projector could not decode the media", ErrBadParam)
+	}
+	return &Bitmap{mtmd: p.mtmd, h: w.bitmap}, nil
+}
+
 // Chunks is the ordered list of text/media chunks produced by Tokenize. It
 // owns its chunks; Free it after evaluation.
 type Chunks struct {
@@ -333,6 +359,82 @@ func (p *Projector) Tokenize(chunks *Chunks, text string, bitmaps []*Bitmap) err
 	}
 	runtime.KeepAlive(buf)
 	runtime.KeepAlive(handles)
+	return nil
+}
+
+// InputPart is one element of an ordered text/media prompt for TokenizeParts.
+// Exactly one of Text or Bitmap must be set. Special marks trusted template
+// text, whose control tokens are parsed instead of tokenized as ordinary text.
+type InputPart struct {
+	Text    string
+	Special bool
+	Bitmap  *Bitmap
+}
+
+// TokenizeParts splits ordered text and media parts into chunks without media
+// markers, so text between two images stays distinct and each text part keeps
+// its own special-token policy. It mirrors mtmd_tokenize_from_parts; per-part
+// add_special is ignored and addSpecial applies to every text part. A part
+// with both or neither field set is rejected.
+func (p *Projector) TokenizeParts(chunks *Chunks, parts []InputPart, addSpecial bool) error {
+	if err := p.usable(); err != nil {
+		return err
+	}
+	if err := chunks.usable(); err != nil {
+		return err
+	}
+	if chunks.mtmd != p.mtmd {
+		return fmt.Errorf("%w: chunks belong to another projector", ErrBadParam)
+	}
+	if len(parts) == 0 {
+		return fmt.Errorf("%w: empty prompt", ErrBadParam)
+	}
+	raw := make([]mtmdInputPart, len(parts))
+	var bufs [][]byte
+	texts := make([]mtmdInputText, 0, len(parts))
+	for i, part := range parts {
+		switch {
+		case part.Bitmap != nil && part.Text != "":
+			return fmt.Errorf("%w: part %d has both text and media", ErrBadParam, i)
+		case part.Bitmap != nil:
+			b := part.Bitmap
+			if b.freed || b.h == 0 {
+				return fmt.Errorf("%w: bitmap %d is closed", ErrBadParam, i)
+			}
+			if b.mtmd != p.mtmd {
+				return fmt.Errorf("%w: bitmap %d belongs to another library", ErrBadParam, i)
+			}
+			raw[i].bitmap = b.h
+		case part.Text != "":
+			buf := append([]byte(part.Text), 0)
+			texts = append(texts, mtmdInputText{text: &buf[0], textLen: uintptr(len(part.Text)), addSpecial: addSpecial, parseSpecial: part.Special})
+			// raw[i].text points into texts, so publish its address only after
+			// every append: a growing slice would move an earlier element.
+			bufs = append(bufs, buf)
+		default:
+			return fmt.Errorf("%w: part %d has neither text nor media", ErrBadParam, i)
+		}
+	}
+	refs := make([]*mtmdInputPart, len(parts))
+	for i := range parts {
+		refs[i] = &raw[i]
+	}
+	// Fill the text pointers now that texts has its final backing array.
+	t := 0
+	for i, part := range parts {
+		if part.Text != "" && part.Bitmap == nil {
+			raw[i].text = &texts[t]
+			t++
+		}
+	}
+	code := p.mtmd.sym.mtmdTokenizeFromParts(p.h, chunks.h, &refs[0], uintptr(len(refs)), addSpecial)
+	runtime.KeepAlive(texts)
+	runtime.KeepAlive(bufs)
+	runtime.KeepAlive(raw)
+	runtime.KeepAlive(refs)
+	if code != 0 {
+		return fmt.Errorf("%w: mtmd_tokenize_from_parts returned %d", ErrBadParam, code)
+	}
 	return nil
 }
 

@@ -480,8 +480,9 @@ func (m *llamaModel) Embed(ctx context.Context, texts []string) (backend.Embeddi
 
 // embedGroup returns the end of one native call starting at start, plus its
 // token total and longest sequence. A single text always forms a group; the
-// engine rejected texts above the batch limit before calling it.
-func embedGroup(seqs [][]llama.Token, start, tokenLimit int) (end, total, maxLen int) {
+// engine rejected texts above the batch limit before calling it. It is shared
+// by both bindings so their chunking stays identical.
+func embedGroup[T any](seqs [][]T, start, tokenLimit int) (end, total, maxLen int) {
 	end = start
 	for end < len(seqs) {
 		length := len(seqs[end])
