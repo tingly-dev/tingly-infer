@@ -5,6 +5,7 @@
 - [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
 - [音频输入](#音频输入语音理解) · [嵌入](#嵌入模型与-v1embeddings) · [图像生成与编辑](#图像生成与编辑) · [批量推理](#批量推理v1batches) · [MLX](#mlx仅-macos-arm64)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
+- [智能体演示](#智能体演示agentqwen)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
 
 ## 模型下载（hfcache）
@@ -516,6 +517,30 @@ CGO_ENABLED=0 go test -count=1 -run '^TestToolCheckpoint$' -v ./internal/runtime
 # 预先设置 TINGLY_TOOL_BOX_TOKEN 为临时 Box 的模型令牌
 TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBridge$' -v .
 ```
+
+## 智能体演示（agent:qwen）
+
+[script/agent](script/agent/README.md) 在进程内加载 Qwen2.5-0.5B Q8_0，声明 `calculator`、`clock`、`weather`、`note`
+四个本地工具，用运行时已有的工具调用路径完成“算数 → 查时间 → 总结”的循环。整个过程不需要外部服务，工具结果是纯文本，
+默认走 GoInfer CPU。默认提示要求至少两次调用。
+
+```sh
+task example:qwen:fetch          # 首次准备 .local/qwen.gguf
+task agent:qwen
+task agent:qwen -- -quiet        # 纯文本记录
+task agent:qwen MAX_STEPS=3 SEED=42
+task agent:qwen DRY_RUN=1        # 只打印配置
+task agent:qwen -- -list-tools   # 工具名、说明与 JSON Schema
+```
+
+预期先看到 `→ calculator {"expression":"23*17"}` / `← 391`，再看到 `→ clock {"timezone":"Asia/Shanghai"}`
+和带时区的时间，随后模型给出最终中文回答；每步打印耗时与 token 数，结尾汇总步数、调用数和 token。
+GoInfer 的 auto 模式不约束参数，0.5B 可能额外写出 schema 里的 `required` 字段；工具只读取声明字段，多余键被忽略。
+同一调用重复出现时会提醒一次，仍然重复则停止并说明原因。`LIB` 给出 llama.cpp 目录时改用 `Backend="llama"`，
+`tool_choice=required` 可用于观察语法约束。
+
+`weather` 返回的是**模拟数据**：按城市和日期稳定生成，以 `[mock]` 开头并明确说明不是真实预报，不要把它当作天气服务使用。
+`calculator` 只解析数字、`+ - * / % ^`、括号和空白，不经过 shell。更多参数与测试方法见[脚本说明](script/agent/README.md)。
 
 ## 纯 Go 运行 Qwen3
 
