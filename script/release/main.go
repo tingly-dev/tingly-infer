@@ -137,11 +137,16 @@ func main() {
 // printTag writes nothing but the Docker tag to stdout so the release workflow
 // can capture it with a command substitution.
 func printTag(versionFlag string) error {
-	root, err := repoRoot()
-	if err != nil {
-		return err
+	version := versionFromFlagOrEnv(versionFlag)
+	if version == "" {
+		// Only the git describe fallback needs a repository, so an explicit
+		// -version works from a built binary outside the checkout.
+		root, err := repoRoot()
+		if err != nil {
+			return err
+		}
+		version = gitDescribe(root)
 	}
-	version := resolveVersion(root, versionFlag)
 	if err := validateVersion(version); err != nil {
 		return err
 	}
@@ -153,15 +158,21 @@ func printTag(versionFlag string) error {
 	return nil
 }
 
-func resolveVersion(root, versionFlag string) string {
+// versionFromFlagOrEnv prefers -version over VERSION. Empty means the caller
+// should fall back to git describe.
+func versionFromFlagOrEnv(versionFlag string) string {
 	version := strings.TrimSpace(versionFlag)
 	if version == "" {
 		version = strings.TrimSpace(os.Getenv("VERSION"))
 	}
-	if version == "" {
-		version = gitDescribe(root)
-	}
 	return version
+}
+
+func resolveVersion(root, versionFlag string) string {
+	if version := versionFromFlagOrEnv(versionFlag); version != "" {
+		return version
+	}
+	return gitDescribe(root)
 }
 
 func run(versionFlag, outDir, targetsFlag string, verify bool) error {

@@ -97,7 +97,7 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions \
 
 `cpu` 镜像的构建期执行 `tingly-infer setup --yes --model smollm2-135m --dir /data`：运行时装在 `/data/lib/b13171/linux-<arch>-cpu`，权重装在 `/data/models/smollm2-135m/model.gguf`，服务配置写在 `/data/service.yaml`，`runtime.library` 指向该运行时目录。模型与摘要都来自嵌入的目录（`DEMO_MODEL` 构建参数可换成其他使用 llama.cpp 的条目；镜像类条目需要 stable-diffusion.cpp，构建会直接失败），镜像不再维护第二份手写的 pull 配置；`setup` 下载即校验，运行阶段不再联网。默认配置不预加载，第一次请求时才把权重读入内存。镜像默认不带 API key，绑定 `0.0.0.0` 时所有路由（包括 `/metrics` 与 `/debug/requests`）都对网络可见；对外部署时设置 `TINGLY_INFER_API_KEY`，健康检查会自动携带 bearer。自定义 `-port` 时同时设置 `HEALTHCHECK_PORT` 供探针使用。
 
-镜像标签由发布版本派生，但 Docker 标签语法不允许 `+`，因此 `v1.2.3+build.5` 不能原样使用。[发布脚本](script/release/main.go) 是版本到标签的唯一映射：转小写、把 `+` 换成 `_`、去掉 Docker 不允许的字符；`go run ./script/release -print-docker-tag -version <version>` 输出同一结果，本地运行与 CI 不会分叉。归档名和二进制里的版本仍是原始标签（例如 `v1.2.3+build.5`），只有镜像标签是清洗后的 `v1.2.3_build.5`。
+镜像标签由发布版本派生，但 Docker 标签语法不允许 `+`，因此 `v1.2.3+build.5` 不能原样使用。[发布脚本](script/release/main.go) 是版本到标签的唯一映射：转小写、把 `+` 换成 `_`；其他 Docker 不允许的字符会在版本校验阶段直接报错（例如以 `.` 或 `-` 开头、超过 128 字符）。`go run ./script/release -print-docker-tag -version <version>` 输出同一结果，本地运行与 CI 不会分叉。归档名和二进制里的版本仍是原始标签（例如 `v1.2.3+build.5`），只有镜像标签是清洗后的 `v1.2.3_build.5`。
 
 要替换模型或运行库，挂载目录并用 `-config` 覆盖默认命令；配置里的 `runtime.library` 写挂载后的绝对路径：
 

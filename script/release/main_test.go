@@ -55,6 +55,20 @@ func TestValidateVersion(t *testing.T) {
 	}
 }
 
+func TestVersionFromFlagOrEnv(t *testing.T) {
+	t.Setenv("VERSION", "v9.9.9")
+	if got := versionFromFlagOrEnv(" v1.2.3 "); got != "v1.2.3" {
+		t.Errorf("flag should win over VERSION, got %q", got)
+	}
+	if got := versionFromFlagOrEnv(""); got != "v9.9.9" {
+		t.Errorf("VERSION fallback = %q, want v9.9.9", got)
+	}
+	t.Setenv("VERSION", "")
+	if got := versionFromFlagOrEnv(""); got != "" {
+		t.Errorf("empty flag and env = %q, want empty", got)
+	}
+}
+
 func TestDockerTag(t *testing.T) {
 	// From the distribution reference grammar, independent of dockerTag.
 	tagGrammar := regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
