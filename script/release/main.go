@@ -4,6 +4,7 @@
 //
 //	task release
 //	go run ./script/release -version v0.1.0 -out dist
+//	go run ./script/release -print-docker-tag -version v0.1.0
 //
 // It cross-builds linux/amd64, linux/arm64, darwin/arm64 and windows/amd64
 // with CGO disabled, stamps version, commit and build date through the main
@@ -16,6 +17,10 @@
 // Every archive is extracted again and its files re-hashed. When the archive
 // matches the host platform, its binary must also answer --version with the
 // stamped version.
+//
+// The release workflow also uses this command as the single source of truth
+// for Docker image tags: -print-docker-tag prints the sanitised tag for the
+// same version, so local runs and CI cannot disagree.
 package main
 
 import (
@@ -114,11 +119,49 @@ func main() {
 	out := flag.String("out", defaultDist, "output directory for archives, SHA256SUMS and manifest.json")
 	targets := flag.String("targets", "linux/amd64,linux/arm64,darwin/arm64,windows/amd64", "comma-separated os/arch build matrix")
 	verify := flag.Bool("verify", true, "extract each archive, re-hash its files and run --version for the host platform")
+	printDockerTag := flag.Bool("print-docker-tag", false, "print the Docker image tag for the version and exit")
 	flag.Parse()
+	if *printDockerTag {
+		if err := printTag(*version); err != nil {
+			fmt.Fprintln(os.Stderr, "release:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(*version, *out, *targets, *verify); err != nil {
 		fmt.Fprintln(os.Stderr, "release:", err)
 		os.Exit(1)
 	}
+}
+
+// printTag writes nothing but the Docker tag to stdout so the release workflow
+// can capture it with a command substitution.
+func printTag(versionFlag string) error {
+	root, err := repoRoot()
+	if err != nil {
+		return err
+	}
+	version := resolveVersion(root, versionFlag)
+	if err := validateVersion(version); err != nil {
+		return err
+	}
+	tag, err := dockerTag(version)
+	if err != nil {
+		return err
+	}
+	fmt.Println(tag)
+	return nil
+}
+
+func resolveVersion(root, versionFlag string) string {
+	version := strings.TrimSpace(versionFlag)
+	if version == "" {
+		version = strings.TrimSpace(os.Getenv("VERSION"))
+	}
+	if version == "" {
+		version = gitDescribe(root)
+	}
+	return version
 }
 
 func run(versionFlag, outDir, targetsFlag string, verify bool) error {
@@ -132,14 +175,14 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	if err != nil {
 		return err
 	}
-	version := strings.TrimSpace(versionFlag)
-	if version == "" {
-		version = strings.TrimSpace(os.Getenv("VERSION"))
-	}
-	if version == "" {
-		version = gitDescribe(root)
-	}
+	version := resolveVersion(root, versionFlag)
 	if err := validateVersion(version); err != nil {
+		return err
+	}
+	// Resolve the Docker tag before building anything: a version that cannot
+	// be a valid tag must fail here instead of after archives are produced.
+	tag, err := dockerTag(version)
+	if err != nil {
 		return err
 	}
 	ts := parseTargets(targetsFlag)
@@ -163,6 +206,7 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 		return err
 	}
 	fmt.Printf("release %s (commit %s)\n", version, commit)
+	fmt.Printf("docker tag %s\n", tag)
 
 	m := manifest{Version: version, Commit: commit, Date: stamp, GeneratedAt: stamp}
 	for _, t := range ts {
@@ -520,6 +564,39 @@ func validateVersion(v string) error {
 		}
 	}
 	return nil
+}
+
+// dockerTag maps a release version to a Docker image tag. It is the single
+// mapping shared by the release workflow and local runs, so an image tag
+// cannot differ between the two.
+//
+// Docker tag grammar is [A-Za-z0-9_][A-Za-z0-9_.-]{0,127}. In particular '+'
+// is not allowed, so SemVer build metadata such as v1.2.3+build.5 cannot be
+// used verbatim. The mapping lowercases, turns '+' into '_' and drops any
+// remaining character outside the grammar. It returns an error when the
+// result still cannot be a tag, so the caller fails before publishing.
+// Archives and the binary keep the original version; only the image tag is
+// sanitised.
+func dockerTag(version string) (string, error) {
+	var b strings.Builder
+	for _, r := range strings.ToLower(version) {
+		switch {
+		case r == '+':
+			b.WriteByte('_')
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		}
+	}
+	tag := b.String()
+	switch {
+	case tag == "":
+		return "", fmt.Errorf("version %q has no characters usable in a Docker tag", version)
+	case tag[0] == '.' || tag[0] == '-':
+		return "", fmt.Errorf("version %q maps to Docker tag %q, which must start with a letter, digit or underscore", version, tag)
+	case len(tag) > 128:
+		return "", fmt.Errorf("version %q maps to a Docker tag longer than the 128-character limit", version)
+	}
+	return tag, nil
 }
 
 func repoRoot() (string, error) {
