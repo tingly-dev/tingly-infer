@@ -58,6 +58,23 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 
 默认容差 10%，可设置 TOLERANCE 为 0 至 100。任一延迟增幅或吞吐降幅超过容差、输出摘要或停止原因变化、输入输出 token 数变化、实际命中数变化均导致非零退出。兼容但存在回归时仍输出报告，failures 指出具体指标。缺失或不可比的数据直接报错。该默认值是演示配置。少量样本的 P95 很容易受系统负载干扰，正式阈值应在固定设备和功耗条件下多次测量后确定。
 
+## 后端横向对比
+
+```text
+固定权重 + 固定提示 → 每个引擎独立子进程 → 预热丢弃 → N 轮采样 → 中位数与范围 → 表格 + JSON
+```
+
+[对比实现](../internal/bench/backends.go)和[命令](../script/bench/main.go)回答“同一个模型和提示，yzma、自持 `llama` 绑定与 GoInfer CPU 各需要多少时间”。命令为 `task bench:backends`，可用 MODEL、LIB、ENGINES=yzma,own,cpu、REPS=3、PROMPTS=128,1024、TOKENS=64、THREADS=8、JSON=path 覆盖。
+
+- 每个引擎在独立子进程中加载和推理。模型加载时间、`VmHWM` 峰值 RSS 不会跨引擎累计；yzma 的进程级库句柄也只需要在一个进程内固定。
+- 加载时间只覆盖打开模型（`Open`/`OpenCPU`），不含首次请求建立上下文。每个提示先发一次丢弃的预热请求，再记录 REPS 次。
+- 请求使用 greedy 采样（temperature 0）、关闭前缀和会话缓存，并断言零缓存命中、恰好生成 TOKENS 个 token；否则该引擎标记 failed 并给出原因，不写入可比的样本。
+- TTFT 取请求观测器的首 token 时间；prefill_tok/s 统一定义为 prompt_tokens / TTFT，包含上下文建立和首 token 采样，因此可跨引擎比较；decode_tok/s 取观测器；wall 为 `Chat` 的墙钟时间；峰值 RSS 为子进程 `VmHWM`。
+- 提示文本由所有引擎共享。运行前用第一个可用引擎在真实分词器上反复试探，把填充文本标定到目标 token 数；表格同时给出目标与实际 token 数。
+- 缺少 `-lib`、`YZMA_LIB` 或受管 `lib/` 的 yzma/own 标为 unavailable 并打印原因，其余引擎继续；CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。
+- 报告记录机器、核数、起止 loadavg 和线程数。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。llama.cpp 原生线程上限为 8，THREADS 默认 8，避免 CPU 路径用满 80 线程而 llama 只用 8 线程造成失真。
+- 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格和缺库拒绝路径，真实基线见 [HISTORY](../HISTORY.md)。
+
 ## 基准比较
 
 保留原始样本并按可比配置评测。

@@ -15,6 +15,7 @@
 | 2026-12-16 | 本分支 | 工具调用重放的分词一致性（Qwen2.5 / Qwen3 42/42） |
 | 2026-12-16 | 本分支 | 自持绑定聊天模板渲染：合成 GGUF 与全名单对 yzma 逐字节一致 |
 | 2026-12-16 | 本分支 | 分层 KV 卸载迁到自持绑定：恢复 logits 逐位一致，694 token 恢复 0.44 s / 重算 3.96 s |
+| 2026-12-16 | 本分支 | 引擎横向对比 `task bench:backends`：yzma / own / GoInfer CPU 基线（5 轮，128/1014 token） |
 
 ## 2026-12-16 · 自持绑定的分层 KV 卸载
 
@@ -47,6 +48,38 @@ Qwen2.5-0.5B-Instruct Q8_0。单前缀槽、窗口 2048、输出上限 16、贪�
 主机/磁盘）全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、
 `task build:matrix`、`task docs:check` 通过。yzma 退役的前置条件与移除顺序
 见[退役清单](.design/yzma-retirement.md)。
+
+## 2026-12-16 · 后端横向基准（yzma / own / GoInfer CPU）
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0，llama.cpp b13171，yzma v1.35.0；
+Xeon E5-2698 v4，80 逻辑核，8 线程（GOMAXPROCS=8）。主机由多个线程共享，
+运行前后 loadavg 为 6.09/20.78/21.10 → 10.24/16.43/19.38，时间波动明显。
+
+`task bench:backends`（[命令](script/bench/main.go)，[指标实现](internal/bench/backends.go)）
+在独立子进程里加载 Qwen2.5-0.5B-Instruct Q8_0（SHA-256 `ca59ca7f…`，上下文 2048），
+每个提示预热一次后记录 5 轮，greedy 采样、关闭前缀/会话缓存、固定生成 64 token。
+标定后提示为 128 与 1022 token。加载时间为 `Open`；prefill 速率为 prompt_tokens / TTFT；
+峰值 RSS 为子进程 `VmHWM`。表内为中位数（最小值-最大值）。
+
+| 引擎 | 加载 s | 峰值 RSS MiB | 128 TTFT ms | 128 prefill tok/s | 128 decode tok/s | 128 wall ms | 1022 TTFT ms | 1022 prefill tok/s | 1022 decode tok/s | 1022 wall ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| yzma | 2.90 | 884 | 406 (393-413) | 315 (310-326) | 57.0 (50.3-59.7) | 1512 (1454-1646) | 3281 (3198-3318) | 312 (308-320) | 50.4 (48.6-55.5) | 4456 (4450-4580) |
+| own | 3.00 | 932 | 407 (382-1111) | 314 (115-335) | 50.8 (49.3-63.6) | 1665 (1383-2352) | 3255 (3201-3354) | 314 (305-319) | 48.1 (36.1-50.5) | 4568 (4490-5100) |
+| cpu | 3.37 | 1287 | 717 (695-727) | 179 (176-184) | 48.1 (44.7-48.8) | 2038 (2025-2158) | 6104 (5985-6360) | 167 (161-171) | 38.3 (37.1-42.5) | 7831 (7617-7864) |
+
+对照：yzma 与自持绑定基本持平。128 token 上 TTFT 均约 407 ms、prefill 约 315 tok/s；
+1022 token 上 TTFT 约 3.25-3.28 s、prefill 约 312-314 tok/s。decode 中位数 yzma
+（50.4-57.0 tok/s）略高于 own（48.1-50.8 tok/s），但 own 在 128 token 有一次 CPU 争用
+离群（TTFT 1.1 s、wall 2.35 s），范围比中位数更能说明共享主机的噪声。GoInfer CPU 的
+prefill 慢约 1.8 倍，TTFT 高 0.8-0.9 倍，decode 低 16-25%，峰值 RSS 高约 39-46%；
+加载时间 3.37 s 对 2.90-3.00 s。本机共享，正式比较应在固定负载下重复采样。
+
+原始报告：`.local/bench/backends-baseline.json`（git 忽略）。命令：
+
+```sh
+task bench:backends MODEL=/path/qwen2.5-0.5b-instruct-q8_0.gguf \
+  LIB=$PWD/lib/b13171/linux-amd64-cpu REPS=5 JSON=.local/bench/backends-baseline.json
+```
 
 ## 2026-12-16 · 自持绑定的聊天模板渲染
 

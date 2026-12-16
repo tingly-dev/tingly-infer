@@ -92,6 +92,8 @@ task bench:report INPUT=.local/base.jsonl
 task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 ```
 
+对比 yzma、自持绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
+
 后端迁移使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。默认 A、B 都是 yzma；把用例里的 `engines.b` 改成新绑定即可比较。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端对拍](.design/parity.md)。
 
 ## 混元翻译与通用模板
