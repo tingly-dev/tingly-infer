@@ -29,8 +29,7 @@ import (
 // ownModel drives the llama.cpp path through the self-owned public llama
 // binding. It mirrors the yzma engine's decode loop, dynamic batching, KV
 // session state, native grammar, device placement, built-in templates, pooled
-// embeddings, LoRA adapters and the mtmd media path. KV offload stays on yzma
-// and is refused by the runtime options.
+// embeddings, LoRA adapters, the mtmd media path and tiered KV offload.
 type ownModel struct {
 	*generation.Model
 	lib     *llamabind.Library
@@ -483,6 +482,9 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 			if err := m.initContext(kv, 1, min(m.window, 256)); err != nil {
 				return 0, err
 			}
+		}
+		if err := kv.applyPending(); err != nil {
+			return 0, fmt.Errorf("%w: restore KV: %v", contracts.ErrBackend, err)
 		}
 		var err error
 		cached, err = m.rewind(kv, ids)

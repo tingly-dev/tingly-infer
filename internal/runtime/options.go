@@ -39,8 +39,8 @@ type CPUOptions struct {
 	// (default) or "own" (the self-owned public llama package). The own
 	// binding covers chat, sessions, prefix reuse, batching, native grammar,
 	// the same resolved device placement/offload options, pooled embeddings,
-	// LoRA adapters, mtmd media and declared built-in templates; KV offload
-	// stays on yzma and is rejected with a clear error.
+	// LoRA adapters, mtmd media, declared built-in templates and tiered KV
+	// offload through the same sequence-state interface as yzma.
 	LlamaBinding string
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
@@ -94,13 +94,8 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	if err := llamacpp.ValidateBinding(o.LlamaBinding); err != nil {
 		return o, err
 	}
-	if o.LlamaBinding == llamacpp.BindingOwn {
-		switch {
-		case o.Backend != "llama":
-			return o, fmt.Errorf("%w: llama-binding=own requires the llama backend and a trusted library", ErrUnsupported)
-		case o.OffloadMiB > 0 || o.OffloadDiskMiB > 0 || o.OffloadDir != "":
-			return o, fmt.Errorf("%w: KV offload is not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
-		}
+	if o.LlamaBinding == llamacpp.BindingOwn && o.Backend != "llama" {
+		return o, fmt.Errorf("%w: llama-binding=own requires the llama backend and a trusted library", ErrUnsupported)
 	}
 	if err := o.validateOffload(); err != nil {
 		return o, err

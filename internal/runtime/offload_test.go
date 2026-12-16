@@ -42,13 +42,17 @@ func TestOffloadRestore(t *testing.T) {
 		"Question: what does the archive list? Answer in one sentence."
 	other := "Name three primary colors."
 	for _, tc := range []struct {
-		name, backend string
-		disk          bool
+		name, backend, binding string
+		disk                   bool
 	}{
-		{"llama-host", "llama", false}, {"llama-disk", "llama", true}, {"cpu-host", "cpu", false},
+		{"llama-host", "llama", "", false},
+		{"llama-disk", "llama", "", true},
+		{"llama-own-host", "llama", "own", false},
+		{"llama-own-disk", "llama", "own", true},
+		{"cpu-host", "cpu", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o := CPUOptions{Backend: tc.backend, PrefixSlots: 1, Context: 2048, OffloadMiB: 256}
+			o := CPUOptions{Backend: tc.backend, LlamaBinding: tc.binding, PrefixSlots: 1, Context: 2048, OffloadMiB: 256}
 			if tc.backend == "llama" {
 				o.Library = os.Getenv("YZMA_LIB")
 				if o.Library == "" {

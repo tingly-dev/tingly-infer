@@ -105,7 +105,7 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 
 - 键与池相同：`owner` 摘要（前缀为 Scope 加[终端身份](#终端会话映射)，显式会话为凭据加身份）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。分层同时保存 Scope 摘要和三级身份摘要，ForgetPrefixes 与 ForgetIdentity 一并删除已卸载副本。
 - 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。恢复失败时若原空闲槽仍在则改用它，否则冷算。同一 owner 中被更长序列覆盖的条目直接删除。
-- llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（yzma `StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
+- llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（yzma `StateSeqGetData` / `StateSeqSetData`，自持绑定 `Context.StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。两条绑定共用运行时层的池、指纹、隔离键、预算、LRU 和指标，只有状态的拷贝与写入调用不同。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
 - GoInfer 使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
 - 指纹为模型 SHA-256、后端、量化、设备、GPU 层数与切分、Context 的摘要。分层另存负载 SHA-256，磁盘文件头带指纹和负载摘要，读取时逐项核对。
 - 主机预算按字节 LRU。超出时先把最旧条目写盘，磁盘关闭或超出磁盘预算则淘汰。单个负载超过两层预算时不保存。磁盘目录须为绝对路径且权限 0700，每个模型在其中创建独立的 `kv-*` 子目录，文件 0600，Close 时整体删除，不跨进程复用。进程崩溃会留下该子目录，需由运维清理。
@@ -129,7 +129,7 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 **代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 
-**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 llama.cpp 主机层、强制写盘和 GoInfer CPU。结果记录在 [HISTORY](../HISTORY.md)。
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 yzma 与自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity-llamart.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求两条绑定恢复后的 logits 逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
 
 ## 缓存断点（Anthropic cache_control）
 

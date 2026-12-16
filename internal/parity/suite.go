@@ -33,6 +33,7 @@ var kinds = map[string]bool{
 	"chat":       true,
 	"completion": true,
 	"prefix":     true,
+	"offload":    true,
 	"embed":      true,
 	"media":      true,
 }
@@ -323,7 +324,7 @@ func (s *Suite) validate() error {
 			if c.Prompt == "" {
 				return fmt.Errorf("case %s has no prompt", c.Name)
 			}
-		case "prefix":
+		case "prefix", "offload":
 			if c.Prompt == "" || c.ReusePrefix == "" {
 				return fmt.Errorf("case %s needs prompt and reuse_prefix", c.Name)
 			}

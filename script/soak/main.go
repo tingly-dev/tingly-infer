@@ -171,9 +171,6 @@ func (o *options) validate() error {
 	if o.binding != "" && o.lib == "" {
 		return errors.New("-llama-binding needs -lib so the worker uses llama.cpp")
 	}
-	if o.binding == "own" && o.offloadMiB > 0 {
-		return errors.New("-llama-binding=own does not support KV offload; pass -kv-offload-mib 0 -kv-offload-disk-mib 0")
-	}
 	if o.embedModel != "" && (o.sessions > 0 || o.offloadMiB > 0) {
 		return errors.New("-embed-model needs -sessions 0 and -kv-offload-mib 0: runtime options are host-wide and an embedding-only model rejects chat KV")
 	}

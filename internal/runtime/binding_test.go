@@ -34,7 +34,7 @@ func TestLlamaBindingValidation(t *testing.T) {
 			o.LlamaBinding = "own"
 			o.Adapters = []backend.LoRA{{Name: "a", Path: "/mall/a.gguf", SHA256: strings.Repeat("a", 64)}}
 		}, ""},
-		{"offload", func(o *CPUOptions) { o.LlamaBinding, o.Sessions, o.OffloadMiB = "own", 1, 16 }, "KV offload"},
+		{"offload", func(o *CPUOptions) { o.LlamaBinding, o.Sessions, o.OffloadMiB = "own", 1, 16 }, ""},
 		{"gpu-layers", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers = "own", -2 }, ""},
 		{"devices", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers, o.GPUDevice = "own", -1, "MTL0" }, ""},
 	}

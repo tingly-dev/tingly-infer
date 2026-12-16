@@ -914,6 +914,45 @@ func (c *Context) Memory() (*Memory, error) {
 	return &Memory{lib: c.lib, h: h, ctx: c}, nil
 }
 
+// StateSeqSize returns the number of bytes StateSeqGetData needs for seq.
+// It is 0 when the sequence has nothing to save.
+func (c *Context) StateSeqSize(seq int32) (int, error) {
+	if err := c.usable(); err != nil {
+		return 0, err
+	}
+	return int(c.lib.sym.llamaStateSeqGetSize(c.h, seq)), nil
+}
+
+// StateSeqGetData copies the KV state of seq into dst and returns the number
+// of bytes written. dst must hold at least StateSeqSize(seq) bytes; a short
+// result means the context changed size or the state was truncated.
+func (c *Context) StateSeqGetData(seq int32, dst []byte) (int, error) {
+	if err := c.usable(); err != nil {
+		return 0, err
+	}
+	if len(dst) == 0 {
+		return 0, fmt.Errorf("%w: empty state buffer", ErrBadParam)
+	}
+	n := c.lib.sym.llamaStateSeqGetData(c.h, &dst[0], uintptr(len(dst)), seq)
+	runtime.KeepAlive(dst)
+	return int(n), nil
+}
+
+// StateSeqSetData restores a state produced by StateSeqGetData into seq and
+// returns the number of bytes read. Zero means llama.cpp rejected the payload;
+// the caller must clear the sequence before running cold.
+func (c *Context) StateSeqSetData(seq int32, src []byte) (int, error) {
+	if err := c.usable(); err != nil {
+		return 0, err
+	}
+	if len(src) == 0 {
+		return 0, fmt.Errorf("%w: empty state payload", ErrBadParam)
+	}
+	n := c.lib.sym.llamaStateSeqSetData(c.h, &src[0], uintptr(len(src)), seq)
+	runtime.KeepAlive(src)
+	return int(n), nil
+}
+
 // Memory provides KV sequence operations.
 type Memory struct {
 	lib *Library
@@ -943,6 +982,33 @@ func (m *Memory) SeqCp(src, dst, p0, p1 int32) error {
 	}
 	m.lib.sym.llamaMemorySeqCp(m.h, src, dst, p0, p1)
 	return nil
+}
+
+// Clear drops the memory contents. data also clears the underlying buffers;
+// pass true when reusing the context for an unrelated prompt so no stale KV
+// survives the reset.
+func (m *Memory) Clear(data bool) error {
+	if m == nil || m.ctx == nil {
+		return ErrClosed
+	}
+	if err := m.ctx.usable(); err != nil {
+		return err
+	}
+	m.lib.sym.llamaMemoryClear(m.h, data)
+	return nil
+}
+
+// SeqPosMax returns the largest position present in seq, or -1 when the
+// sequence is empty. A restored state is checked against it before its token
+// history is trusted.
+func (m *Memory) SeqPosMax(seq int32) (int32, error) {
+	if m == nil || m.ctx == nil {
+		return 0, ErrClosed
+	}
+	if err := m.ctx.usable(); err != nil {
+		return 0, err
+	}
+	return m.lib.sym.llamaMemorySeqPosMax(m.h, seq), nil
 }
 
 // Batch is a reusable token batch allocated by llama_batch_init.
