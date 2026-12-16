@@ -284,6 +284,23 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go run ./script/llama -verify-manifest
 
+  llama:upgrade-check:
+    desc: Check VERSION against symbols, headers, layouts and the behaviour baseline without moving the pin
+    requires:
+      vars: [VERSION]
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/llamaupgrade -version "{{.VERSION}}" {{.CLI_ARGS}}'
+
+  llama:upgrade-baseline:
+    desc: Record the behaviour baseline from the pinned runtime in lib/ (dev-only)
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/llamaupgrade -write-baseline {{.CLI_ARGS}}'
+
+  llama:upgrade-manifest:
+    desc: Regenerate the yzma symbol manifest from the module source (dev-only)
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/llamaupgrade -emit-manifest {{.CLI_ARGS}}'
+
   image:list:
     desc: List pinned image models, their files and sizes
     cmds:

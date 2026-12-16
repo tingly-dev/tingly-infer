@@ -80,7 +80,7 @@ func install(target string) error {
 		if err := download(releaseURL(a.name), archive, a); err != nil {
 			return err
 		}
-		if err := extract(archive, stage); err != nil {
+		if err := llamapack.Extract(archive, stage); err != nil {
 			return fmt.Errorf("%s: %w", a.name, err)
 		}
 	}
