@@ -30,7 +30,12 @@ jobs:
           cache: true
       - uses: arduino/setup-task@v2
         with:
-          version: 3.x
+          # Pin the exact version the docs check is validated against. "3.x"
+          # floats to whatever is newest on every run, which is how a runner
+          # update could silently change test behaviour. Note that Task forces
+          # ANSI colour when CI=true even with stdout piped; script/docs sets
+          # NO_COLOR and strips escapes, so the listing stays parseable.
+          version: 3.55.0
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - run: go vet ./...
       - run: go test ./...
