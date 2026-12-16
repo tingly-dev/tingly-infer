@@ -70,6 +70,9 @@ func generate(m *Manifest, p *parser, pkg string) ([]byte, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s param %d: %w", s.Name, j, err)
 			}
+			if override, ok := s.GoParams[j]; ok {
+				gt = override
+			}
 			record(gt)
 			if strings.HasSuffix(gt, "Handle") {
 				handles[strings.TrimLeft(gt, "*")] = true

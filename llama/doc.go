@@ -6,10 +6,11 @@
 // end-of-generation classification, batching, decoding, logits, pooled and
 // per-token embeddings, KV cache types, the sampler chain, grammar samplers,
 // KV sequence operations, LoRA adapters, backend device enumeration, device
-// memory and model placement/offload parameters — and the mtmd image/audio
-// projector surface, generated from the pinned b13171 headers. The exact symbol list, signatures, header digests and C struct
-// layouts live in surface.yaml and are compiled into the package through
-// bindings_gen.go.
+// memory and model placement/offload parameters, chat template discovery and
+// rendering — and the mtmd image/audio projector surface, generated from the
+// pinned b13171 headers. The exact symbol list, signatures, header digests and
+// C struct layouts live in surface.yaml and are compiled into the package
+// through bindings_gen.go.
 //
 // # Self-check
 //

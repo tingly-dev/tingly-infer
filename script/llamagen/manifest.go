@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,6 +37,12 @@ type Symbol struct {
 	// libllama; "mtmd" means libmtmd. The generator emits one symbol table per
 	// library so the self-check resolves each name against the right handle.
 	Library string `yaml:"library,omitempty"`
+	// GoParams overrides parameter types by position when the C declaration
+	// cannot express the wrapper's contract. The only allowed override is
+	// "*byte" for a const char* parameter that may also be NULL:
+	// llama_model_chat_template treats a null name as "default template", but
+	// purego maps const char* to string, which always passes a valid pointer.
+	GoParams map[int]string `yaml:"go_params,omitempty"`
 }
 
 type Struct struct {
@@ -189,6 +196,20 @@ func compute(m *Manifest, dir string) (*Manifest, *parser, error) {
 		sig += strings.Join(parts, ", ") + ")"
 		out.Symbols[i].Signature = sig
 		out.Symbols[i].Hash = sha256Hex([]byte(sig))
+		if len(out.Symbols[i].GoParams) > 0 {
+			for j, override := range out.Symbols[i].GoParams {
+				if j < 0 || j >= len(fn.params) {
+					return nil, nil, fmt.Errorf("symbol %s: go_params index %d is out of range", out.Symbols[i].Name, j)
+				}
+				derived, err := p.goType(fn.params[j], false)
+				if err != nil {
+					return nil, nil, fmt.Errorf("symbol %s: go_params[%d]: %w", out.Symbols[i].Name, j, err)
+				}
+				if derived != "string" || override != "*byte" {
+					return nil, nil, fmt.Errorf("symbol %s: go_params[%d] = %q: only const char* parameters may be overridden with *byte (derived %q)", out.Symbols[i].Name, j, override, derived)
+				}
+			}
+		}
 	}
 	if len(missing) > 0 {
 		return nil, nil, fmt.Errorf("symbols not found in headers: %s", strings.Join(missing, ", "))
@@ -317,6 +338,9 @@ func diffManifests(old, new *Manifest) string {
 		}
 		if o.Library != s.Library {
 			issues = append(issues, fmt.Sprintf("symbol %s: library %q -> %q", s.Name, o.Library, s.Library))
+		}
+		if !maps.Equal(o.GoParams, s.GoParams) {
+			issues = append(issues, fmt.Sprintf("symbol %s: go_params %v -> %v", s.Name, o.GoParams, s.GoParams))
 		}
 		delete(oldSymbols, s.Name)
 	}

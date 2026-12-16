@@ -154,6 +154,34 @@ func TestTemplateChanges(t *testing.T) {
 	}
 }
 
+func TestDeclaredLlamaTemplate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "builtin.gguf")
+	if err := os.WriteFile(path, fixture(t, "llama", "smollm", "chatml", 1, 3), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Resolve(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.TemplateSource != "gguf" || m.Renderer != "llama" || m.Template != "chatml" || m.Program == nil || m.Program.Builtin != "chatml" || m.Format != nil {
+		t.Fatalf("declared built-in template: %+v", m.Info)
+	}
+	if m.Adapter != "generic" || m.Tools || m.Thinking {
+		t.Fatalf("adapter selection mixed renderers: %+v", m.Info)
+	}
+
+	// A name the pinned llama.cpp build does not register must fail clearly
+	// during inspection, not fall back to the Go or Jinja renderer.
+	bad := filepath.Join(dir, "unknown.gguf")
+	if err := os.WriteFile(bad, fixture(t, "llama", "smollm", "chatml2", 1, 3), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(bad, false); err == nil || !strings.Contains(err.Error(), `unsupported llama.cpp chat template "chatml2"`) {
+		t.Fatalf("unsupported built-in template error = %v", err)
+	}
+}
+
 func TestPinnedBackendLimits(t *testing.T) {
 	const q4 = "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
 	m, err := parse(fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3), q4)

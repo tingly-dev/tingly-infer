@@ -9,7 +9,9 @@ import (
 
 	yzma "github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -286,5 +288,45 @@ func TestOwnDeviceEnumerationLive(t *testing.T) {
 	_, err = loadOwn("/nonexistent.gguf", model.Spec{}, backend.Config{Library: libPath, GPULayers: -1, Context: 64})
 	if err == nil || !strings.Contains(err.Error(), "CPU only") {
 		t.Fatalf("loadOwn GPU offload: %v", err)
+	}
+}
+
+// TestOwnBindingBuiltinTemplateLive drives the production own adapter with a
+// checkpoint whose adapter selected a llama.cpp built-in renderer. The pinned
+// Qwen checkpoint embeds Jinja, so the explicit override makes the resolved
+// Spec take the same path a GGUF declaring "chatml" would.
+func TestOwnBindingBuiltinTemplateLive(t *testing.T) {
+	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	if path == "" || lib == "" {
+		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+	}
+	spec, err := model.ResolveWith(path, false, nil, tpl.Options{LlamaBuiltin: "chatml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Program == nil || spec.Program.Renderer != "llama" || spec.Program.Builtin != "chatml" {
+		t.Fatalf("adapter selection: renderer=%q program=%+v", spec.Renderer, spec.Program)
+	}
+	engine, err := loadOwn(path, spec, backend.Config{Library: lib, Context: 512, LlamaBinding: BindingOwn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if engine.Chat.NativeRender == nil {
+		t.Fatal("own engine has no native renderer for a declared built-in template")
+	}
+	rendered, err := engine.Chat.NativeRender([]tpl.Message{{Role: "user", Content: "Hi"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"; rendered != want {
+		t.Fatalf("rendered %q, want %q", rendered, want)
+	}
+	result, err := engine.Chat.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "The capital of France is"}}, contracts.ChatOptions{MaxTokens: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CompletionTokens != 1 || result.Text == "" {
+		t.Fatalf("generation through the built-in renderer: %+v", result)
 	}
 }

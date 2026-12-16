@@ -96,6 +96,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | `prefill_ms` / `ttft_ms` / `decode_ms` / `decode_tokens_per_second` | 沿用原有 `Sample` 阶段 |
 | `finish_reason` | 成功请求的 OpenAI 停止原因 |
 | `prompt_bytes` / `prompt_hash` | 提示文本长度与 SHA-256 前 8 位，用于关联而不保留正文 |
+| `renderer` | 本次请求使用的唯一提示渲染器：`goinfer`、`jinja`、`llama` 或 `raw`；媒体提示可能是 `llama` 而文本提示是 `goinfer` |
 | `identity` | 是否携带可信身份；身份值本身从不记录 |
 | `image` | 是否为生图请求。以下字段只含数字，不含提示词或负向提示词 |
 | `width` / `height` / `steps` / `cfg` / `count` | 规范化后的边长、采样步数、CFG 与请求张数 |

@@ -19,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -57,8 +58,6 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		return nil, ownUnsupported("LoRA adapters")
 	case spec.Embedding || spec.EmbeddingOnly:
 		return nil, ownUnsupported("embeddings")
-	case spec.Program != nil && spec.Program.Renderer == "llama":
-		return nil, ownUnsupported("llama.cpp built-in chat template rendering")
 	}
 	if opts.Context <= 0 {
 		return nil, errors.New("llama context must be positive")
@@ -137,6 +136,29 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	// Tool calls use llama.cpp's native grammar sampler, both the full grammar
 	// for forced calls and the lazy trigger grammar for auto calls.
 	m.Model.NativeGrammar = true
+	if spec.Program != nil && spec.Program.Renderer == "llama" {
+		// The adapter selected one llama.cpp built-in renderer, so the whole
+		// prompt goes through llama_chat_apply_template; the Go and Jinja
+		// renderers are not consulted. Validate the name against the loaded
+		// build before accepting the model.
+		name := spec.Program.Builtin
+		builtins, err := lib.ChatBuiltinTemplates()
+		if err != nil {
+			gguf.Free()
+			return nil, err
+		}
+		if !slices.Contains(builtins, name) {
+			gguf.Free()
+			return nil, fmt.Errorf("unknown llama.cpp chat template %q", name)
+		}
+		m.Model.NativeRender = func(input []tpl.Message) (string, error) {
+			messages := make([]llamabind.ChatMessage, len(input))
+			for i, message := range input {
+				messages[i] = llamabind.ChatMessage{Role: message.Role, Content: message.Content}
+			}
+			return lib.ChatApplyTemplate(name, messages, true)
+		}
+	}
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
 			gguf.Free()

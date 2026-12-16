@@ -261,6 +261,18 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 		return segments, nil
 	}
+	// One prompt, one renderer: the same choice drives BOS handling and the
+	// trace record. A media prompt may use the checkpoint's own native
+	// template even when the text adapter is a Go structured template.
+	renderer := "goinfer"
+	switch {
+	case opt.Raw:
+		renderer = "raw"
+	case mediaInput && m.MediaProgram != nil:
+		renderer = m.MediaProgram.Renderer
+	case m.Program != nil:
+		renderer = m.Program.Renderer
+	}
 	segments, err := render(system, turns)
 	if err != nil {
 		return contracts.Result{}, err
@@ -282,10 +294,14 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 			return contracts.Result{}, err
 		}
 	} else {
-		// A raw prompt carries no template-provided BOS, so the encoder adds
-		// one, matching llama.cpp's raw completion path. Template-rendered
-		// prompts already include their own special tokens.
-		ids, err = m.encode(segments, opt.Raw)
+		// Jinja and Go templates write their own BOS/special markers, so the
+		// encoder must not add another one. Raw prompts need the BOS, and so do
+		// llama.cpp built-in renderers: their output omits the leading BOS
+		// that the model vocabulary declares (llama2-family even skips it
+		// explicitly), matching llama.cpp's own server, which tokenizes chat
+		// prompts with add_special.
+		addSpecial := opt.Raw || renderer == "llama"
+		ids, err = m.encode(segments, addSpecial)
 		if err != nil {
 			return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}
@@ -304,7 +320,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 				if err != nil {
 					return nil, err
 				}
-				return m.encode(segments, opt.Raw)
+				return m.encode(segments, addSpecial)
 			}
 			var dropped int
 			system, turns, ids, dropped, err = trimToBudget(system, turns, m.Window, opt.MaxTokens, reserve, count)
@@ -361,6 +377,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	stream := m.Tokens.NewStream()
 	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop", TruncatedTokens: truncatedTokens}
 	trace := observe.From(ctx)
+	trace.Renderer(renderer)
 	var text strings.Builder
 	blocks := &blockStream{on: opt.OnBlock}
 	filter := &stopFilter{stops: opt.Stop, out: func(piece string) error {
