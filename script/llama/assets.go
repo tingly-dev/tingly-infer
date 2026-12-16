@@ -1,7 +1,18 @@
 package main
 
+import (
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+)
+
 // Pinned from https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13171.
-// The CUDA packages also need the corresponding runtime archive.
+// The CUDA packages also need the corresponding runtime archive. Windows
+// cudart archives omit the build number (cudart-llama-bin-win-cuda-...), while
+// Linux ones include it (cudart-llama-b13171-bin-ubuntu-cuda-...).
 type asset struct {
 	name   string
 	size   int64
@@ -61,4 +72,165 @@ var packages = map[string][]asset{
 	"darwin-arm64-metal": {
 		{"llama-b13171-bin-macos-arm64.tar.gz", 17281988, "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b"},
 	},
+}
+
+// supportedTargets is every triple the installer accepts. Each one must be
+// pinned so a release upgrade does not leave a platform without a runtime.
+var supportedTargets = []string{
+	"linux-amd64-cpu", "linux-amd64-amd", "linux-amd64-cuda",
+	"linux-arm64-cpu", "linux-arm64-amd", "linux-arm64-cuda",
+	"windows-amd64-cpu", "windows-amd64-amd", "windows-amd64-cuda",
+	"windows-arm64-cpu", "windows-arm64-amd", "windows-arm64-cuda",
+	"darwin-amd64-cpu", "darwin-amd64-metal",
+	"darwin-arm64-cpu", "darwin-arm64-metal",
+}
+
+// cudaRuntime pins the toolkit version the release ships for each CUDA target.
+var cudaRuntime = map[string]string{
+	"linux/amd64":   "12.8",
+	"linux/arm64":   "13.5",
+	"windows/amd64": "12.4",
+	"windows/arm64": "13.5",
+}
+
+// releaseURL is the location the installer downloads a pinned asset from.
+func releaseURL(name string) string {
+	return "https://github.com/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + name
+}
+
+// expectedAssets derives the published archive names for a target from the
+// release's naming scheme. CUDA targets list the main archive first and the
+// cudart runtime second, matching the order install extracts them in.
+func expectedAssets(target string) ([]string, error) {
+	parts := strings.Split(target, "-")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("target %q is not os-arch-profile", target)
+	}
+	goos, arch, backend := parts[0], parts[1], parts[2]
+
+	var platform, ext, archTag string
+	switch goos {
+	case "linux":
+		platform, ext = "ubuntu", ".tar.gz"
+	case "windows":
+		platform, ext = "win", ".zip"
+	case "darwin":
+		platform, ext = "macos", ".tar.gz"
+	default:
+		return nil, fmt.Errorf("target %q: unknown OS %q", target, goos)
+	}
+	switch arch {
+	case "amd64":
+		archTag = "x64"
+	case "arm64":
+		archTag = "arm64"
+	default:
+		return nil, fmt.Errorf("target %q: unknown architecture %q", target, arch)
+	}
+
+	main := "llama-" + llamapack.Version + "-bin-" + platform
+	switch backend {
+	case "cpu":
+		if goos == "windows" {
+			return []string{main + "-cpu-" + archTag + ext}, nil
+		}
+		return []string{main + "-" + archTag + ext}, nil
+	case "metal":
+		if goos != "darwin" {
+			return nil, fmt.Errorf("target %q: metal is macOS only", target)
+		}
+		return []string{main + "-" + archTag + ext}, nil
+	case "amd":
+		if goos == "darwin" {
+			return nil, fmt.Errorf("target %q: macOS has no Vulkan package", target)
+		}
+		return []string{main + "-vulkan-" + archTag + ext}, nil
+	case "cuda":
+		version, ok := cudaRuntime[goos+"/"+arch]
+		if !ok {
+			return nil, fmt.Errorf("target %q: no CUDA runtime pinned", target)
+		}
+		runtime := "cudart-llama-" + llamapack.Version + "-bin-" + platform + "-cuda-" + version + "-" + archTag + ext
+		if goos == "windows" {
+			runtime = "cudart-llama-bin-win-cuda-" + version + "-" + archTag + ext
+		}
+		return []string{main + "-cuda-" + version + "-" + archTag + ext, runtime}, nil
+	}
+	return nil, fmt.Errorf("target %q: unknown backend %q", target, backend)
+}
+
+// validateManifest checks a pinned manifest offline: every supported target is
+// present, its archive names follow the release's naming scheme, sizes are
+// positive, digests are lowercase SHA-256 and the download URLs are
+// well-formed. -verify-manifest adds the network check against the release.
+func validateManifest(manifest map[string][]asset) error {
+	for target := range manifest {
+		if !contains(supportedTargets, target) {
+			return fmt.Errorf("unexpected target %q", target)
+		}
+	}
+	for _, target := range supportedTargets {
+		assets, ok := manifest[target]
+		if !ok {
+			return fmt.Errorf("target %q is not pinned", target)
+		}
+		want, err := expectedAssets(target)
+		if err != nil {
+			return err
+		}
+		if len(assets) != len(want) {
+			return fmt.Errorf("%s: %d archives, want %d (%s)", target, len(assets), len(want), strings.Join(want, ", "))
+		}
+		for i, a := range assets {
+			if a.name != want[i] {
+				return fmt.Errorf("%s: archive %d is %q, want %q", target, i, a.name, want[i])
+			}
+			if a.size <= 0 {
+				return fmt.Errorf("%s: %s has invalid size %d", target, a.name, a.size)
+			}
+			if !validSHA256(a.sha256) {
+				return fmt.Errorf("%s: %s has invalid SHA-256 %q", target, a.name, a.sha256)
+			}
+			if err := validateURL(a.name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func contains(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+func validSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validateURL(name string) error {
+	if name == "" || name != path.Base(name) || strings.Contains(name, `\`) {
+		return fmt.Errorf("asset name %q is not a plain file name", name)
+	}
+	u, err := url.Parse(releaseURL(name))
+	if err != nil {
+		return fmt.Errorf("asset %s: %w", name, err)
+	}
+	wantPath := "/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + name
+	if u.Scheme != "https" || u.Host != "github.com" || u.Path != wantPath || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("asset %s: malformed URL %q", name, u.String())
+	}
+	return nil
 }
