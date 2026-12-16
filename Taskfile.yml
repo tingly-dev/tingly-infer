@@ -39,18 +39,72 @@ tasks:
         -o "{{.BIN}}" ./cmd/tingly-infer
 
   build:matrix:
-    desc: Cross-build and vet every main package for Linux, macOS and Windows
+    desc: Cross-build and vet every main package for Linux, macOS and Windows (TARGETS=...)
     env:
       TARGETS: '{{.TARGETS}}'
     cmds:
-      - bash ./script/check/platforms.sh --no-test
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check build
+
+  check:
+    # GOOS=/GOARCH= clear an exported cross-compile environment for the `go
+    # run` of the dispatcher itself; the go command treats empty as unset.
+    desc: Run the fast checks (fmt, generated, tidy, docs, vet, test) through script/check
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check all {{.CLI_ARGS}}
+
+  check:fmt:
+    desc: Report Go files that gofmt would rewrite (no rewrite happens)
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check fmt {{.CLI_ARGS}}
+
+  check:vet:
+    desc: Run go vet on the tree and on the mlxspike-tagged spike code
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check vet {{.CLI_ARGS}}
+
+  check:test:
+    desc: Run the Go test suite once without the test cache
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check test {{.CLI_ARGS}}
+
+  check:race:
+    desc: Run targeted packages under -race (slower; needs a C toolchain)
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check race {{.CLI_ARGS}}
+
+  check:docs:
+    desc: Check Markdown links, task names and the design index
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check docs {{.CLI_ARGS}}
+
+  check:generated:
+    desc: Verify notices, llama bindings, the surface manifest and Taskfile.yml are current
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check generated {{.CLI_ARGS}}
+
+  check:tidy:
+    desc: Check that go mod tidy would change nothing
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check tidy {{.CLI_ARGS}}
+
+  check:build:
+    desc: Cross-build and vet the platform matrix (TARGETS=... or -- --targets os/arch)
+    env:
+      TARGETS: '{{.TARGETS}}'
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check build {{.CLI_ARGS}}
+
+  check:release:
+    desc: Build and verify release archives in a temporary directory without publishing
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check release {{.CLI_ARGS}}
 
   check:platforms:
     desc: Run the cross-platform build/vet matrix and the host test suite
     env:
       TARGETS: '{{.TARGETS}}'
     cmds:
-      - bash ./script/check/platforms.sh
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check build --tests
 
   start:
     desc: Build and serve MODEL on the host with optional LIB and flags after --
