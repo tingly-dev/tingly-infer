@@ -172,7 +172,10 @@ func (i *Isolation) config(cmd []string) isolate.Config {
 type workerLoad struct {
 	Path, SHA256, TemplateSHA, Identity string
 	Options                             CPUOptions
-	Image                               *workerImageLoad
+	// Timing is carried separately because CPUOptions keeps the flag
+	// unexported (and so out of the JSON options payload).
+	Timing bool
+	Image  *workerImageLoad
 }
 
 // remote is the host side of an isolated endpoint.
@@ -424,7 +427,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	}
 	child := o
 	child.Isolation, child.VRAM, child.OffloadHost = nil, nil, nil
-	body, err := json.Marshal(workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child})
+	body, err := json.Marshal(workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child, Timing: child.timing})
 	if err != nil {
 		release()
 		return nil, err

@@ -95,6 +95,13 @@ func DeclareProjector(m Spec, info ProjectorInfo, path string, pinnedOnly bool) 
 // ResolveProjector validates and fingerprints an mmproj GGUF without loading
 // the native library. mtmd still checks that the projector matches the model.
 func ResolveProjector(path string) (ProjectorInfo, error) {
+	return ResolveProjectorCached(path, nil)
+}
+
+// ResolveProjectorCached is ResolveProjector with an optional digest cache, so
+// a cold start that also resolves weights can reuse both digests of a trusted
+// directory. A nil cache hashes the whole projector every time.
+func ResolveProjectorCached(path string, cache *DigestCache) (ProjectorInfo, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return ProjectorInfo{}, err
@@ -134,13 +141,14 @@ func ResolveProjector(path string) (ProjectorInfo, error) {
 	if !vision && !audio {
 		return ProjectorInfo{}, fmt.Errorf("projector %q has no multimodal encoder", kind)
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return ProjectorInfo{}, err
+	sum, ok := cache.Lookup(path, st)
+	if !ok {
+		sum, err = hashStream(f, header, nil)
+		if err != nil {
+			return ProjectorInfo{}, err
+		}
+		cache.Store(path, st, sum)
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ProjectorInfo{}, err
-	}
-	return ProjectorInfo{SHA256: fmt.Sprintf("%x", h.Sum(nil)), Architecture: arch, Projector: projector, Size: st.Size(),
+	return ProjectorInfo{SHA256: sum, Architecture: arch, Projector: projector, Size: st.Size(),
 		Vision: vision, Audio: audio}, nil
 }

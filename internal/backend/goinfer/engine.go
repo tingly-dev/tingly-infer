@@ -24,6 +24,11 @@ type Engine struct {
 }
 
 func Load(path string, spec model.Spec, opts backend.Config) (*Engine, error) {
+	// Resolve may defer the Go tokenizer for a native built-in renderer;
+	// generation still decodes output through it.
+	if err := model.AttachTokens(path, &spec); err != nil {
+		return nil, err
+	}
 	base := generation.Prepare(spec, opts.Context, nil)
 	quant := opts.Quant
 	if quant == "" || quant == "auto" {

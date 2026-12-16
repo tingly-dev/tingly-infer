@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -107,16 +108,9 @@ func Open(path string, opts CPUOptions) (*Runtime, error) {
 func OpenPinned(path string, opts CPUOptions) (*Runtime, error) { return open(path, opts, true) }
 
 func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
-	spec, err := model.ResolveWith(path, pinned, nil, opts.Template)
+	spec, err := resolveCheckpoint(path, opts, pinned)
 	if err != nil {
 		return nil, err
-	}
-	if opts.MMProj != "" {
-		// Declare the projector before loading so strict admission covers it
-		// and the descriptor's identity includes both files.
-		if spec, err = model.WithProjector(spec, opts.MMProj, pinned); err != nil {
-			return nil, projectorError(err)
-		}
 	}
 	ep, err := loadEndpoint(path, spec, opts)
 	if err != nil {
@@ -133,6 +127,12 @@ func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	}
 	if opts.Isolation != nil {
 		return loadIsolated(path, spec, opts)
+	}
+	// A native llama.cpp renderer is selected without building the Go
+	// vocabulary at resolve time; every decoder still needs it to decode
+	// output, so attach it before the backend copies the spec.
+	if err := model.AttachTokens(path, &spec); err != nil {
+		return nil, err
 	}
 	if opts.backendName() == "llama" {
 		return loadLlama(path, spec, opts)
@@ -236,15 +236,18 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	}
 	var plan metal.Plan
 	var release func()
+	started := time.Now()
 	if opts.GPULayers == metal.Auto {
 		plan, release, err = planMetal(path, spec, &opts)
 		if err != nil {
 			return nil, err
 		}
 	}
+	opts.stage("plan", time.Since(started), false)
 	config := opts.config()
 	config.GPUWeightMiB = plan.GPUWeights
 	config.Projector = opts.MMProj
+	started = time.Now()
 	engine, err := llamacpp.Load(path, spec, config)
 	if err != nil {
 		if release != nil {
@@ -252,15 +255,18 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 		}
 		return nil, err
 	}
+	opts.stage("native_load", time.Since(started), false)
 	if release != nil {
 		closeEngine := engine.Close
 		engine.Close = func() error { defer release(); return closeEngine() }
 	}
+	started = time.Now()
 	ep, err := newEndpoint(engine, opts)
 	if err != nil {
 		engine.Close()
 		return nil, err
 	}
+	opts.stage("endpoint", time.Since(started), false)
 	ep.metalPlan = plan
 	ep.placement = placementStatus(path, spec, opts, engine.Memory)
 	return ep, nil

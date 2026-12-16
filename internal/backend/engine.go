@@ -43,6 +43,9 @@ type Config struct {
 	// KVType selects the llama.cpp KV cache element type. The zero value is
 	// f16.
 	KVType model.KVType
+	// Timing promotes lazy load-time stages (such as native context creation)
+	// from debug to info, matching the runtime's -timing output.
+	Timing bool
 	VRAM   *memory.VRAMBudget
 }
 

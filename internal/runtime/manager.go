@@ -312,14 +312,37 @@ func (m *Manager) RouteWeights() RouteWeights {
 }
 
 func resolveSpec(cfg ModelConfig) (model.Spec, error) {
-	spec, err := model.ResolveWith(cfg.Path, cfg.PinnedOnly, nil, cfg.Options.Template)
+	return resolveCheckpoint(cfg.Path, cfg.Options, cfg.PinnedOnly)
+}
+
+// resolveCheckpoint resolves weights and, when configured, the projector. The
+// two files are independent, so the projector digest is computed alongside the
+// weights instead of after them. Projector errors keep the historic wrapping.
+func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, error) {
+	var (
+		projector model.ProjectorInfo
+		projErr   error
+		projDone  chan struct{}
+	)
+	if opts.MMProj != "" {
+		projDone = make(chan struct{})
+		go func() {
+			defer close(projDone)
+			projector, projErr = model.ResolveProjectorCached(opts.MMProj, opts.digestCache)
+		}()
+	}
+	spec, err := model.ResolveConfigured(path, pinned, nil, opts.resolveOptions())
+	if opts.MMProj == "" {
+		return spec, err
+	}
+	<-projDone
 	if err != nil {
 		return spec, err
 	}
-	if cfg.Options.MMProj == "" {
-		return spec, nil
+	if projErr != nil {
+		return model.Spec{}, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, projErr))
 	}
-	declared, err := model.WithProjector(spec, cfg.Options.MMProj, cfg.PinnedOnly)
+	declared, err := model.DeclareProjector(spec, projector, opts.MMProj, pinned)
 	if err != nil {
 		return model.Spec{}, projectorError(err)
 	}

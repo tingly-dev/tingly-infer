@@ -14,7 +14,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
-	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
@@ -29,14 +28,12 @@ var workerOpenImage = loadImageModel
 // since the host registered it. The projector is re-hashed too, so a swap
 // between the host's check and the child's load is caught.
 func openWorkerModel(req workerLoad) (*endpoint, error) {
-	spec, err := model.ResolveWith(req.Path, false, nil, req.Options.Template)
+	if req.Timing {
+		req.Options.SetTiming(true)
+	}
+	spec, err := resolveCheckpoint(req.Path, req.Options, false)
 	if err != nil {
 		return nil, err
-	}
-	if req.Options.MMProj != "" {
-		if spec, err = model.WithProjector(spec, req.Options.MMProj, false); err != nil {
-			return nil, projectorError(err)
-		}
 	}
 	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA || spec.Identity != req.Identity {
 		return nil, errors.New("registered model, template or projector changed, reload the configuration")

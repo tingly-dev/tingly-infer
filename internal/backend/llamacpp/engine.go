@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
@@ -19,6 +20,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -80,6 +82,7 @@ type llamaModel struct {
 	account *memory.Account
 	offload bool
 	kvType  model.KVType
+	timing  bool
 	model   llama.Model
 	vocab   llama.Vocab
 	mtmd    mtmd.Context
@@ -110,10 +113,15 @@ func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, e
 	if err := ValidateBinding(opts.LlamaBinding); err != nil {
 		return nil, err
 	}
+	// Resolve may defer the Go tokenizer for a native built-in renderer;
+	// generation still decodes output through it.
+	if err := model.AttachTokens(path, &spec); err != nil {
+		return nil, err
+	}
 	if opts.LlamaBinding == BindingOwn {
 		return loadOwn(path, spec, opts)
 	}
-	m := &llamaModel{}
+	m := &llamaModel{timing: opts.Timing}
 	var encode func([]tokenizer.Segment, bool) ([]int, error)
 	if spec.NativeTokenizer {
 		encode = m.encodeNative
@@ -670,7 +678,9 @@ func (m *llamaModel) initContext(kv *llamaKV, n, batch int) error {
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	state, err := llama.InitFromModel(m.model, p)
+	logStage(m.timing, "context_create", time.Since(started))
 	if err != nil {
 		lease.Release()
 		if m.kvType.Quantized() {
@@ -716,4 +726,15 @@ func renderNative(name string, input []tpl.Message) (string, error) {
 		return "", errors.New("llama.cpp could not render template")
 	}
 	return string(buf[:n]), nil
+}
+
+// logStage reports a lazy load-time stage at debug, or at info when the
+// runtime was started with -timing. It mirrors the runtime's model_stage
+// records so one filter sees the whole cold start.
+func logStage(timing bool, name string, d time.Duration) {
+	level := applog.LevelDebug
+	if timing {
+		level = applog.LevelInfo
+	}
+	applog.Log(context.Background(), level, "model_stage", "stage", name, "duration_ms", float64(d)/1e6)
 }

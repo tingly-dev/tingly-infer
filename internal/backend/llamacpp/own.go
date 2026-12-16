@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -39,6 +40,7 @@ type ownModel struct {
 	window  int
 	kvType  model.KVType
 	offload bool
+	timing  bool
 
 	// mediaMu serializes mtmd tokenization against eval: both touch the
 	// projector's shared preprocessor, and only eval has its own lock.
@@ -109,7 +111,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 			return nil, err
 		}
 	}
-	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType, offload: label != ""}
+	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType, offload: label != "", timing: opts.Timing}
 	gguf, err := lib.LoadModel(path, params)
 	if err != nil {
 		weights.Release()
@@ -710,7 +712,9 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 	if err != nil {
 		return err
 	}
+	started := time.Now()
 	state, err := m.lib.NewContext(m.model, p)
+	logStage(m.timing, "context_create", time.Since(started))
 	if err != nil {
 		lease.Release()
 		if m.kvType.Quantized() {

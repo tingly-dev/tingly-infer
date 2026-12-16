@@ -104,6 +104,20 @@ type CPU = runtime.CPU
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
 
+// DigestCache reuses whole-file SHA-256 digests of files inside trusted model
+// directories across cold starts. It is opt-in: leave CPUOptions without one to
+// hash every file on every open. Enable it with CPUOptions.SetDigestCache.
+type DigestCache = model.DigestCache
+
+// NewDigestCache enables digest reuse for the given trusted directories. Only
+// files inside those directories are cached, and only while size, mtime, device
+// and inode still match. Replacing a file by atomic rename invalidates its
+// entry; an in-place rewrite that restores the original size and mtime does
+// not, so directories must be controlled by the operator.
+func NewDigestCache(dirs ...string) (*DigestCache, error) {
+	return model.NewDigestCache(dirs)
+}
+
 // Isolation runs each llama.cpp instance in a supervised worker process.
 // Set CPUOptions.Isolation per model, or on every ModelConfig for all.
 type Isolation = runtime.Isolation
@@ -285,14 +299,28 @@ type TemplateOptions = tpl.Options
 // InspectWithTemplate uses the same source selection as Open.
 func InspectWithTemplate(path string, opts TemplateOptions) (ModelInfo, error) {
 	spec, err := model.ResolveWith(path, false, nil, opts)
-	return spec.Info, err
+	if err != nil {
+		return spec.Info, err
+	}
+	// Resolution defers the Go tokenizer for a native llama.cpp renderer;
+	// inspection validates it, so build it here.
+	if err := model.AttachTokens(path, &spec); err != nil {
+		return spec.Info, err
+	}
+	return spec.Info, nil
 }
 
 // Inspect fingerprints a trusted GGUF and validates its tokenizer and template.
 // It does not load a native library or guarantee backend support for every tensor.
 func Inspect(path string) (ModelInfo, error) {
 	spec, err := model.Resolve(path, false)
-	return spec.Info, err
+	if err != nil {
+		return spec.Info, err
+	}
+	if err := model.AttachTokens(path, &spec); err != nil {
+		return spec.Info, err
+	}
+	return spec.Info, nil
 }
 
 // OpenPinned accepts only checkpoints whose SHA-256 is in the built-in catalog.

@@ -23,6 +23,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/parallel"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
@@ -223,25 +224,49 @@ func imageModel(cfg ModelConfig, hash bool) (ImageSpec, error) {
 	if err := spec.Defaults.validate(); err != nil {
 		return ImageSpec{}, err
 	}
-	h := sha256.New()
+	// Resolve duplicate declarations first, then hash the independent files
+	// side by side. A diffusion model may carry a multi-gigabyte text encoder
+	// and VAE next to its weights, and their digests do not depend on order.
 	seen := map[string]bool{}
-	for _, c := range components {
+	paths := make([]string, len(components))
+	for i, c := range components {
+		if c.path == "" {
+			continue
+		}
+		path, err := filepath.Abs(c.path)
+		if err != nil {
+			return ImageSpec{}, err
+		}
+		if seen[path] {
+			return ImageSpec{}, fmt.Errorf("image component %q repeats another file", c.role)
+		}
+		seen[path] = true
+		paths[i] = path
+	}
+	var cache *model.DigestCache
+	if hash {
+		cache = cfg.Options.digestCache
+	}
+	type resolved struct {
+		file ImageFile
+		ok   bool
+	}
+	files, err := parallel.Indexed(len(components), len(components), func(i int) (resolved, error) {
+		if paths[i] == "" {
+			return resolved{}, nil
+		}
+		f, err := imageFile(components[i].role, paths[i], hash, cache)
+		return resolved{file: f, ok: true}, err
+	})
+	if err != nil {
+		return ImageSpec{}, err
+	}
+	h := sha256.New()
+	for i, c := range components {
 		digest := ""
-		if c.path != "" {
-			path, err := filepath.Abs(c.path)
-			if err != nil {
-				return ImageSpec{}, err
-			}
-			if seen[path] {
-				return ImageSpec{}, fmt.Errorf("image component %q repeats another file", c.role)
-			}
-			seen[path] = true
-			f, err := imageFile(c.role, path, hash)
-			if err != nil {
-				return ImageSpec{}, err
-			}
-			spec.Files = append(spec.Files, f)
-			digest = f.SHA256
+		if files[i].ok {
+			spec.Files = append(spec.Files, files[i].file)
+			digest = files[i].file.SHA256
 		}
 		fmt.Fprintf(h, "%s:%s\n", c.role, digest)
 	}
@@ -263,13 +288,16 @@ func imageModel(cfg ModelConfig, hash bool) (ImageSpec, error) {
 // VerifyImageSpec re-hashes every component of a resolved image spec, so a
 // worker refuses a file that changed after the host registered it. The
 // composite digest is recomputed from the recorded roles, not the file names.
+// It never trusts a digest cache: this is the strict re-verification boundary.
 func VerifyImageSpec(spec ImageSpec) error {
-	for _, f := range spec.Files {
-		got, err := hashImageFile(f.Role, f.Path)
-		if err != nil {
-			return err
-		}
-		if got.SHA256 != f.SHA256 {
+	got, err := parallel.Indexed(len(spec.Files), len(spec.Files), func(i int) (ImageFile, error) {
+		return imageFile(spec.Files[i].Role, spec.Files[i].Path, true, nil)
+	})
+	if err != nil {
+		return err
+	}
+	for i, f := range got {
+		if f.SHA256 != spec.Files[i].SHA256 {
 			return fmt.Errorf("image component %q changed since it was registered", f.Role)
 		}
 	}
@@ -292,13 +320,10 @@ func VerifyImageSpec(spec ImageSpec) error {
 	return nil
 }
 
-func hashImageFile(role, path string) (ImageFile, error) {
-	return imageFile(role, path, true)
-}
-
-// imageFile stats a component and reads only its metadata header, optionally
-// hashing the whole file for identity.
-func imageFile(role, path string, hash bool) (ImageFile, error) {
+// imageFile stats a component, reads its metadata header once and hashes the
+// whole file for identity. The header bytes already read are hashed as the
+// prefix, so the same open never reads them twice.
+func imageFile(role, path string, hash bool, cache *model.DigestCache) (ImageFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return ImageFile{}, err
@@ -313,48 +338,80 @@ func imageFile(role, path string, hash bool) (ImageFile, error) {
 	}
 	out := ImageFile{Role: role, Path: path, Size: st.Size()}
 	if hash {
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
+		if sum, ok := cache.Lookup(path, st); ok {
+			out.SHA256 = sum
+		}
+	}
+	header, err := readImageHeader(f, st.Size())
+	if err != nil {
+		return ImageFile{}, err
+	}
+	out.Format, out.Architecture = imageMetadata(header, st.Size())
+	if hash && out.SHA256 == "" {
+		sum, err := model.HashStream(f, header)
+		if err != nil {
 			return ImageFile{}, err
 		}
-		out.SHA256 = hex.EncodeToString(h.Sum(nil))
+		out.SHA256 = sum
+		cache.Store(path, st, sum)
 	}
-	out.Format, out.Architecture = imageMetadata(f, st.Size())
 	return out, nil
+}
+
+// readImageHeader reads the bounded metadata prefix: eight bytes to recognise
+// the container, extended to the full GGUF limit only when the container is
+// GGUF (or a safetensors JSON header that needs decoding).
+func readImageHeader(f *os.File, size int64) ([]byte, error) {
+	if size < 8 {
+		buf := make([]byte, size)
+		if _, err := io.ReadFull(f, buf); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+	head := make([]byte, 8)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return nil, err
+	}
+	if string(head[:4]) == "GGUF" {
+		buf := make([]byte, min(size, 32<<20))
+		copy(buf, head)
+		if _, err := io.ReadFull(f, buf[len(head):]); err != nil && err != io.ErrUnexpectedEOF {
+			return nil, err
+		}
+		return buf, nil
+	}
+	n := int64(binary.LittleEndian.Uint64(head))
+	if n <= 0 || n > 100<<20 || n+8 > size {
+		return head, nil
+	}
+	n += 8
+	buf := make([]byte, n)
+	copy(buf, head)
+	if _, err := io.ReadFull(f, buf[len(head):]); err != nil {
+		return nil, err
+	}
+	return buf, nil
 }
 
 // imageMetadata is descriptive only: identity comes from the digest. An
 // unknown or unparsable header leaves the format as "file" and does not fail
 // admission, since the native library reports a corrupt component on load.
-func imageMetadata(f *os.File, size int64) (format, architecture string) {
-	if _, err := f.Seek(0, io.SeekStart); err != nil || size < 8 {
-		return "file", ""
-	}
-	var head [8]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
+func imageMetadata(head []byte, size int64) (format, architecture string) {
+	if len(head) < 8 {
 		return "file", ""
 	}
 	if string(head[:4]) == "GGUF" {
-		n := min(size, 32<<20)
-		buf := make([]byte, n)
-		copy(buf, head[:])
-		if _, err := io.ReadFull(f, buf[8:]); err != nil && err != io.ErrUnexpectedEOF {
-			return "gguf", ""
-		}
-		if g, err := ggufHeader(buf); err == nil {
+		if g, err := ggufHeader(head); err == nil {
 			return "gguf", g
 		}
 		return "gguf", ""
 	}
-	n := int64(binary.LittleEndian.Uint64(head[:]))
-	if n <= 0 || n > 100<<20 || n+8 > size {
+	n := int64(binary.LittleEndian.Uint64(head))
+	if n <= 0 || n > 100<<20 || n+8 > size || int64(len(head)) < n+8 {
 		return "file", ""
 	}
-	header := make([]byte, n)
-	if _, err := io.ReadFull(f, header); err != nil {
-		return "file", ""
-	}
-	if !json.Valid(header) {
+	if !json.Valid(head[8 : n+8]) {
 		return "file", ""
 	}
 	return "safetensors", ""

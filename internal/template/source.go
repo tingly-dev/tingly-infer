@@ -31,6 +31,20 @@ func (s Source) Digest() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Kind+"\x00"+s.Text)))
 }
 
+// Native reports whether Select resolves s to a renderer the llama.cpp backend
+// executes itself. Select never reads the Go tokenizer for those sources, so a
+// caller that only needs the program may skip building the vocabulary and
+// attach it later, when generation needs it to decode output.
+func (s Source) Native() bool {
+	switch s.Kind {
+	case "llama":
+		return true
+	case "gguf":
+		return declaredTemplateName(s.Text) && llama.IsBuiltinChatTemplate(s.Text)
+	}
+	return false
+}
+
 func read(path string) (string, error) {
 	st, err := os.Lstat(path)
 	if err != nil {

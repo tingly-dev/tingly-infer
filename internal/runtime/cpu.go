@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -22,8 +23,11 @@ func OpenCPU(path string) (*CPU, error) {
 }
 
 func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
-	spec, err := model.ResolveWith(path, false, nil, opts.Template)
+	spec, err := model.ResolveConfigured(path, false, nil, opts.resolveOptions())
 	if err != nil {
+		return nil, err
+	}
+	if err := model.AttachTokens(path, &spec); err != nil {
 		return nil, err
 	}
 	return loadCPU(path, spec, opts)
@@ -39,15 +43,19 @@ func loadCPU(path string, spec model.Spec, opts CPUOptions) (*CPU, error) {
 		return nil, errors.New("use Open for llama")
 	}
 
+	started := time.Now()
 	engine, err := goinfer.Load(path, spec, opts.config())
 	if err != nil {
 		return nil, err
 	}
+	opts.stage("native_load", time.Since(started), false)
+	started = time.Now()
 	ep, err := newEndpoint(&engine.Engine, opts)
 	if err != nil {
 		engine.Close()
 		return nil, err
 	}
+	opts.stage("endpoint", time.Since(started), false)
 	return &CPU{engine: engine, endpoint: ep}, nil
 }
 

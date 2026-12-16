@@ -926,6 +926,18 @@ task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ```
 
+### 冷启动计时与摘要缓存
+
+`-timing` 把每个冷启动阶段的耗时记录提升为 info（默认在 debug 级别输出，`msg=model_stage`）：`stat`、`header`、`gguf`、`tokenizer`、`template`、`digest`（`cached` 表示是否复用缓存摘要）、`plan`、`native_load`、`endpoint`，以及 llama 后端首次请求时的 `context_create`。摘要与头部解析并行：先读取 32 MiB 有界头部，再一边流式读取剩余字节计算完整 SHA-256，一边用已读头部解析元数据、构建分词器并选择模板。严格模式仍对每个字节做摘要，验证强度不变。声明 llama.cpp 内置模板的检查点在解析阶段不构建 Go 分词器，加载前由 `AttachTokens` 补上。
+
+信任目录内的重复冷启动可选用 `-digest-cache`：
+
+```sh
+./tingly-infer -config config/local.yaml -digest-cache /models,/opt/weights -timing
+```
+
+缓存以文件大小、mtime、设备号与 inode 为键，只对列出的目录内文件生效；任一不匹配即失效并重新计算，进程重启和隔离 worker 也重新计算。它假设运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要。默认不开启，严格模式每次重新读取全部字节。
+
 ### 部署前校验与模型拉取
 
 `validate` 和 `pull` 只读配置文件，不启动服务，适合在重载或升级前在生产主机上执行。两者与启动、热重载共用同一套解析和路径解析代码，不会出现“服务能启动但检查器报错”的分叉。
