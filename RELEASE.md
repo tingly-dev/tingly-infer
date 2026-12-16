@@ -154,4 +154,4 @@ task serve CONFIG=config/qwen-0.5b.yaml
 
 Go 模块由 `actions/setup-go` 缓存。镜像构建使用 buildx 的 GitHub Actions 缓存，模型与运行库下载在镜像层缓存命中时不会重复发生。
 
-发布流程里的第三方 action 固定到完整提交 SHA，避免上游把版本标签移到新代码后，以 `packages: write` 权限运行未经审查的代码。`.github/dependabot.yml` 每周为 `github-actions` 和 `gomod` 打开成组的小版本与补丁更新，并改写 SHA 旁的 `# vX.Y.Z` 注释；新增或升级 action 时保持 SHA 固定，不要改回 `@vN` 形式。
+发布流程里的所有 action（第一方 `actions/*` 与第三方都一样）固定到完整提交 SHA，避免上游把版本标签移到新代码后，以 `packages: write` 权限运行未经审查的代码。`.github/dependabot.yml` 每周为 `github-actions` 和 `gomod` 打开成组的小版本与补丁更新，并改写 SHA 旁的 `# vX.Y.Z` 注释；新增或升级 action 时保持 SHA 固定，不要改回 `@vN` 形式。
