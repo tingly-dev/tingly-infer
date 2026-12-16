@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync/atomic"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -12,6 +13,11 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
+
+// workerProcess is set in the isolated worker child. The host logs the one
+// authoritative request line with its replica and route, so the child skips
+// completion records to avoid emitting the same request twice.
+var workerProcess atomic.Bool
 
 // withRequestLog ensures ctx carries the shared request fields. Callers use
 // it at the HTTP boundary or at a native/worker entry so admission, routing,
@@ -50,6 +56,9 @@ func setRequestFields(ctx context.Context, sample observe.Sample) {
 // Prompt text, output text, identity values and session handles never enter
 // the line.
 func logRequest(ctx context.Context, kind string, sample observe.Sample, err error) {
+	if workerProcess.Load() {
+		return
+	}
 	ctx = withRequestLog(ctx, sample.RequestID)
 	setRequestFields(ctx, sample)
 
@@ -134,4 +143,35 @@ func errorClass(err error) (class, code string) {
 
 func roundMS(v float64) float64 {
 	return math.Round(v*1000) / 1000
+}
+
+// logUnreached finishes a request that failed before an endpoint took it
+// (for example a busy manager or a probe policy rejection). The endpoint path
+// logs its own line, so callers must only use this for those early returns.
+func logUnreached(ctx context.Context, kind, model string, err error) {
+	if workerProcess.Load() {
+		return
+	}
+	var sample observe.Sample
+	if t := observe.Active(ctx); t != nil {
+		sample = t.Finish(outcomeOf(err), 0, 0)
+	}
+	sample.Model = model
+	logRequest(ctx, kind, sample, err)
+}
+
+// outcomeOf classifies a failed request for a completion record.
+func outcomeOf(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "canceled"
+	case errors.Is(err, ErrWorker):
+		return "error"
+	case errors.Is(err, scheduler.ErrBusy):
+		return "busy"
+	default:
+		return "error"
+	}
 }

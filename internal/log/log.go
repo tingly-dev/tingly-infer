@@ -69,11 +69,20 @@ func replaceAttr(groups []string, a slog.Attr) slog.Attr {
 	return a
 }
 
+// Environment variables carry the operator's log settings to an isolated
+// worker, which re-executes the binary before flag parsing.
+const (
+	EnvFormat = "TINGLY_INFER_LOG_FORMAT"
+	EnvLevel  = "TINGLY_INFER_LOG_LEVEL"
+)
+
 // Logger writes structured records. It is safe for concurrent use. A nil
 // Logger discards everything, so callers may keep an optional logger.
 type Logger struct {
 	handler slog.Handler
 	limiter *Limiter
+	format  string
+	level   Level
 }
 
 // New builds a logger for the given format (text or json) and minimum level.
@@ -85,17 +94,21 @@ func New(w io.Writer, format, level string) (*Logger, error) {
 	if w == nil {
 		w = os.Stderr
 	}
+	name := strings.ToLower(strings.TrimSpace(format))
 	opts := &slog.HandlerOptions{Level: lvl, ReplaceAttr: replaceAttr}
 	var h slog.Handler
-	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "", "text":
+	switch name {
+	case "":
+		name = "text"
+		h = slog.NewTextHandler(w, opts)
+	case "text":
 		h = slog.NewTextHandler(w, opts)
 	case "json":
 		h = slog.NewJSONHandler(w, opts)
 	default:
 		return nil, fmt.Errorf("log format must be text or json, got %q", format)
 	}
-	return &Logger{handler: h, limiter: NewLimiter(time.Minute)}, nil
+	return &Logger{handler: h, limiter: NewLimiter(time.Minute), format: name, level: lvl}, nil
 }
 
 // Enabled reports whether the logger would write at level.
@@ -234,6 +247,44 @@ func Setup(w io.Writer, format, level string) error {
 	}
 	SetDefault(l)
 	return nil
+}
+
+// Format returns the configured output format of this logger.
+func (l *Logger) Format() string {
+	if l == nil {
+		return "text"
+	}
+	return l.format
+}
+
+// Level returns the configured minimum level of this logger.
+func (l *Logger) Level() Level {
+	if l == nil {
+		return LevelInfo
+	}
+	return l.level
+}
+
+// WorkerEnv returns the environment that makes an isolated worker use the
+// host's log settings. The worker re-executes the binary before flag parsing,
+// so it cannot receive -log-format/-log-level as arguments.
+func WorkerEnv() []string {
+	l := Default()
+	return []string{EnvFormat + "=" + l.Format(), EnvLevel + "=" + l.Level().String()}
+}
+
+// SetupFromEnv installs the process logger from WorkerEnv, falling back to
+// text/info when the variables are unset.
+func SetupFromEnv(w io.Writer) error {
+	format := os.Getenv(EnvFormat)
+	level := os.Getenv(EnvLevel)
+	if format == "" {
+		format = "text"
+	}
+	if level == "" {
+		level = "info"
+	}
+	return Setup(w, format, level)
 }
 
 // --- context-carried logger ---
@@ -438,7 +489,24 @@ func (l *Limiter) Allow(key string) (bool, int) {
 		return true, n
 	}
 	if len(l.entries) >= l.maxKeys {
-		return false, 0
+		// Drop expired keys first; only then evict the entry whose window
+		// ends soonest. A new cause must get its first line even after a
+		// long uptime has filled the map.
+		for k, e := range l.entries {
+			if !now.Before(e.next) {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) >= l.maxKeys {
+			var oldest string
+			var at time.Time
+			for k, e := range l.entries {
+				if oldest == "" || e.next.Before(at) {
+					oldest, at = k, e.next
+				}
+			}
+			delete(l.entries, oldest)
+		}
 	}
 	l.entries[key] = &limitEntry{next: now.Add(l.window)}
 	return true, 0

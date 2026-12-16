@@ -130,6 +130,8 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | `-log-format` | `text` 或 `json` | `text` |
 | `-log-level` | `debug`、`info`、`warn`、`error` | `info` |
 
+隔离 worker 在解析任何参数前由主进程重新执行，因此父进程把同样的格式与级别放进 `TINGLY_INFER_LOG_FORMAT`/`TINGLY_INFER_LOG_LEVEL`，子进程启动时先安装 logger。请求完成行只由主机写一次，子进程跳过自己的完成记录，避免同一 `request_id` 出现两条副本归属不同的行；子进程的工具语法告警等其他记录仍按相同格式输出。
+
 JSON 每行一个对象，`text` 使用同样的键值映射。所有时间均为 RFC3339 毫秒。
 
 | 字段 | 边界 |
@@ -151,11 +153,11 @@ JSON 每行一个对象，`text` 使用同样的键值映射。所有时间均�
 
 **脱敏**　请求行只由 `Sample` 的计数、时间和枚举字段，以及作用域的 `request_id`、`model`、`replica`、`route` 组成。提示正文、生成文本、身份值、`Authorization`、Scope、会话句柄、模型路径和图片数据从不写入。冷加载失败先经过 `redactPaths` 再记录；请求完成行只记错误分类，不记错误字符串。`X-Request-Id` 是唯一来自外部的自由字符串，仍受 1–128 可见 ASCII 限制。
 
-**限流**　[Limiter](../internal/log/log.go) 按 key 在时间窗（默认 1 分钟）内只允许一条告警，下一条允许的行带 `suppressed` 计数；跟踪的 key 上限为 256，避免大量不同原因撑大内存。工具语法安装失败按“模型 + 原因”作为 key 调用 `WarnLimited`，替代原先按去重 map 只记一次的实现，既不会让同一模型刷屏，也能在窗口后看到累计次数。
+**限流**　[Limiter](../internal/log/log.go) 按 key 在时间窗（默认 1 分钟）内只允许一条告警，下一条允许的行带 `suppressed` 计数；跟踪的 key 上限为 256，满时先清理过期项再淘汰窗口最早结束的 key，新原因仍能记录第一次。工具语法安装失败按“模型 + 原因”作为 key 调用 `WarnLimited`，替代原先按去重 map 只记一次的实现，既不会让同一模型刷屏，也能在窗口后看到累计次数。
 
 **与指标、调试环的关系**　三者共享同一个 `request_id` 和一套有界字段，但用途不同：`/metrics` 是长期、可聚合的计数与直方图，适合告警和容量规划；`/debug/requests` 是进程内有界环形缓冲，保留最近 N 条完整 `Sample`，适合事后单请求排查；结构化日志是持续的事件流，可被采集、按级别过滤并按 `request_id` 与另外两者关联。`-observe` 仍然工作：它通过 `infer.WithObserver` 在请求完成时输出 `msg=inference` 与嵌套 `sample`，现在自动带 `request_id` 并遵守 `-log-format`/`-log-level`。
 
-**验证**　[log 测试](../internal/log/log_test.go)解析 JSON，断言 RFC3339 毫秒、级别过滤、请求作用域的固定字段集合、`Detach` 不继承 id、文本格式与非法参数；限流测试注入时钟，验证重复只写一条、窗口结束后带 `suppressed=2`、不同 key 相互独立。[runtime 测试](../internal/runtime/logging_test.go)经真实 HTTP 入口发送带提示正文的请求，解析日志确认 `request_id` 等于响应头与客户端可见 id、包含 model/replica/duration、成功行无错误分类、提示正文不出现；原生失败请求覆盖 `error_class=rejected`、`error_code=policy` 与自动生成的 id。
+**验证**　[log 测试](../internal/log/log_test.go)解析 JSON，断言 RFC3339 毫秒、级别过滤、请求作用域的固定字段集合、`Detach` 不继承 id、文本格式与非法参数；限流测试注入时钟，验证重复只写一条、窗口结束后带 `suppressed=2`、不同 key 相互独立，以及满表时过期项与最早窗口的淘汰。[runtime 测试](../internal/runtime/logging_test.go)经真实 HTTP 入口发送带提示正文的请求，解析日志确认 `request_id` 等于响应头与客户端可见 id、包含 model/replica/duration、成功行无错误分类、提示正文不出现；原生失败请求覆盖 `error_class=rejected`、`error_code=policy` 与自动生成的 id；Manager 无可用副本时仍写出一条 `outcome=busy` 的请求行。
 
 ## 评测入口
 

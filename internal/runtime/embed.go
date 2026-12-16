@@ -30,7 +30,17 @@ func (r *Runtime) Embed(ctx context.Context, texts []string) ([][]float32, contr
 // Embed routes an embedding request to a ready replica. A chat model without
 // embedding metadata returns ErrUnsupported, just as Chat on an encoder-only
 // embedding model does.
-func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]float32, contracts.Usage, error) {
+func (m *Manager) Embed(ctx context.Context, id string, texts []string) (vectors [][]float32, usage contracts.Usage, err error) {
+	ctx, _ = observe.Begin(ctx, "")
+	ctx = withRequestLog(ctx, "")
+	// Validation failures before a replica is reached still finish the trace
+	// and write one line; serveEmbed owns the later paths.
+	reached := false
+	defer func() {
+		if err != nil && !reached && !errors.Is(err, errRetired) {
+			logUnreached(ctx, "embedding", id, err)
+		}
+	}()
 	// Validate before a cold start can load or evict another model.
 	if err := checkEmbedInputs(texts); err != nil {
 		return nil, contracts.Usage{}, err
@@ -48,16 +58,23 @@ func (m *Manager) Embed(ctx context.Context, id string, texts []string) ([][]flo
 		if !svc.embedding {
 			return nil, contracts.Usage{}, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, id)
 		}
-		vectors, usage, err := m.serveEmbed(ctx, svc, texts)
+		reached = true
+		vectors, usage, err = m.serveEmbed(ctx, svc, texts)
 		if !errors.Is(err, errRetired) || attempt == 3 {
 			return vectors, usage, err
 		}
 	}
 }
 
-func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) ([][]float32, contracts.Usage, error) {
+func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) (vectors [][]float32, usage contracts.Usage, err error) {
 	ctx, _ = observe.Begin(ctx, "")
 	ctx = withRequestLog(ctx, "")
+	reached := false
+	defer func() {
+		if err != nil && !reached && !errors.Is(err, errRetired) {
+			logUnreached(ctx, "embedding", svc.config.ID, err)
+		}
+	}()
 	e, ep, err := m.acquireRoute(ctx, svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil {
 		if !errors.Is(err, ErrBusy) && !errors.Is(err, ErrClosed) && !errors.Is(err, cache.ErrStale) && ctx.Err() == nil {
@@ -66,6 +83,7 @@ func (m *Manager) serveEmbed(ctx context.Context, svc *service, texts []string) 
 		return nil, contracts.Usage{}, err
 	}
 	defer m.release(e)
+	reached = true
 	return ep.runEmbed(ctx, texts)
 }
 

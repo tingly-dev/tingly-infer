@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
@@ -39,7 +40,12 @@ type rerankRequest struct {
 // cheap and reuses admission, metrics and tracing, but its quality differs
 // from a dedicated reranker.
 func handleRerank(w http.ResponseWriter, r *http.Request, embeddings map[string]EmbedRun) {
+	started := time.Now()
+	sw := &statusWriter{ResponseWriter: w}
+	w = sw
 	r, trace := beginRequest(w, r)
+	model := ""
+	defer func() { logEnvelope(r.Context(), "rerank", model, started, sw.status) }()
 	fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
 	failWith := func(err error) {
 		var api *APIError
@@ -60,6 +66,7 @@ func handleRerank(w http.ResponseWriter, r *http.Request, embeddings map[string]
 		fail(400, "expected a single JSON object")
 		return
 	}
+	model = req.Model
 	target, ok := embeddings[req.Model]
 	if !ok {
 		respond(w, 404, errorBodyID(404, "model unavailable or not embedding-capable, see /v1/models", "model", "model_not_found", trace.ID()))
@@ -170,7 +177,11 @@ func embedAll(ctx context.Context, run EmbedRun, texts []string) ([][]float32, i
 	tokens := 0
 	for start := 0; start < len(texts); start += maxEmbedInputs {
 		end := min(start+maxEmbedInputs, len(texts))
-		result, err := run(ctx, texts[start:end])
+		// Each chunk is a separate admission and completion; give it its own
+		// trace and log id so a chunk failure cannot claim the rerank
+		// envelope's outcome.
+		chunk := applog.Detach(observe.Detach(ctx))
+		result, err := run(chunk, texts[start:end])
 		if err != nil {
 			return nil, 0, err
 		}

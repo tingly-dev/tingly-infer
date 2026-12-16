@@ -81,7 +81,7 @@ curl -fsS http://127.0.0.1:18191/v1/chat/completions \
 
 `request_id` 与响应头、错误对象和 `/debug/requests` 同值；`model`、`replica`、`duration_ms` 总是出现，阶段时间和 token 数在可用时出现。失败请求额外带 `error_class` 与 `error_code`（例如 `rejected`/`policy`、`resource`/`busy`），不含完整错误正文。日志不写提示或输出正文、身份值、凭证、Scope 与会话句柄。级别 `debug` 可看到副本路由决策，`warn` 只保留繁忙、取消和告警，`error` 只看失败。重复的告警（例如工具语法安装失败后回退提示解析）按模型与原因限流，下一条允许的告警带 `suppressed` 计数。
 
-结构化日志、`/metrics` 和 `/debug/requests` 共享同一个请求 id：指标用于长期聚合与告警，`/debug/requests` 保留最近若干条完整 `Sample`，日志是可持续采集的事件流。`-observe` 仍会额外输出一条 `msg=inference` 的样本记录。字段与脱敏规则见[结构化日志](.design/observability.md#结构化日志)。
+结构化日志、`/metrics` 和 `/debug/requests` 共享同一个请求 id：指标用于长期聚合与告警，`/debug/requests` 保留最近若干条完整 `Sample`，日志是可持续采集的事件流。`-observe` 仍会额外输出一条 `msg=inference` 的样本记录。`-isolation worker` 的子进程继承同样的格式与级别，但请求完成行只由主进程写一次。字段与脱敏规则见[结构化日志](.design/observability.md#结构化日志)。
 
 批量评测可使用[默认清单](benchmark/smoke.json)，先准备 `.local/qwen.gguf`。运行结果和基线比较方式见[评测套件](.design/benchmarks.md)。
 

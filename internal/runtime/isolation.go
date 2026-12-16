@@ -19,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -160,7 +161,9 @@ func (i *Isolation) command() ([]string, error) {
 }
 
 func (i *Isolation) config(cmd []string) isolate.Config {
-	return isolate.Config{Command: cmd, HangTimeout: i.HangTimeout, LoadTimeout: i.LoadTimeout, MaxBackoff: i.MaxBackoff}
+	// The child re-executes the binary before flag parsing, so it receives
+	// the operator's log settings through the environment.
+	return isolate.Config{Command: cmd, Env: applog.WorkerEnv(), HangTimeout: i.HangTimeout, LoadTimeout: i.LoadTimeout, MaxBackoff: i.MaxBackoff}
 }
 
 // workerLoad asks a worker to open one model. Budgets stay with the host.

@@ -179,6 +179,53 @@ func TestDetachShadowsRequestScope(t *testing.T) {
 	}
 }
 
+func TestLimiterEvictsExpiredKeys(t *testing.T) {
+	lim := NewLimiter(time.Minute)
+	base := time.Now()
+	lim.now = func() time.Time { return base }
+	lim.maxKeys = 2
+	for _, key := range []string{"a", "b"} {
+		if ok, _ := lim.Allow(key); !ok {
+			t.Fatalf("%s was suppressed", key)
+		}
+	}
+	// The map is full and nothing has expired: a new cause still gets its
+	// first line by evicting the entry whose window ends soonest.
+	if ok, _ := lim.Allow("c"); !ok {
+		t.Fatal("new key was suppressed on a full map")
+	}
+	lim.now = func() time.Time { return base.Add(2 * time.Minute) }
+	if ok, _ := lim.Allow("d"); !ok {
+		t.Fatal("expired entries were not evicted")
+	}
+}
+
+func TestWorkerEnvRoundTrip(t *testing.T) {
+	prev := Default()
+	t.Cleanup(func() { SetDefault(prev) })
+	lg, err := New(&bytes.Buffer{}, "json", "warn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetDefault(lg)
+	env := WorkerEnv()
+	if len(env) != 2 || env[0] != EnvFormat+"=json" || env[1] != EnvLevel+"=WARN" {
+		t.Fatalf("WorkerEnv = %v", env)
+	}
+	t.Setenv(EnvFormat, "json")
+	t.Setenv(EnvLevel, "warn")
+	var buf bytes.Buffer
+	if err := SetupFromEnv(&buf); err != nil {
+		t.Fatal(err)
+	}
+	Info(context.Background(), "filtered")
+	Error(context.Background(), "kept")
+	lines := decodeLines(t, &buf)
+	if len(lines) != 1 || lines[0]["msg"] != "kept" || lines[0]["level"] != "error" {
+		t.Fatalf("lines = %v", lines)
+	}
+}
+
 func TestParseConfig(t *testing.T) {
 	for _, level := range []string{"", "debug", "INFO", "warn", "warning", "error"} {
 		if _, err := New(&bytes.Buffer{}, "text", level); err != nil {

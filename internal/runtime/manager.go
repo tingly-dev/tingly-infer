@@ -726,11 +726,19 @@ func (m *Manager) route(id string) server.Run {
 	}
 }
 
-func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
+func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
 	// Start the per-request trace before routing so the replica choice and
 	// cold-load wait are part of the same record.
 	ctx, _ = observe.Begin(ctx, "")
 	ctx = withRequestLog(ctx, "")
+	// Rejections before an endpoint runs still finish the trace and write one
+	// request line; the endpoint logs its own line once reached.
+	reached := false
+	defer func() {
+		if err != nil && !reached && !errors.Is(err, errRetired) {
+			logUnreached(ctx, "chat", svc.config.ID, err)
+		}
+	}()
 	if svc.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
 	}
@@ -784,7 +792,9 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		publish := s.Publish
 		s.Publish = func(k string) { publish("r" + strconv.Itoa(e.index) + "." + k) }
 	}
-	res, err := ep.run(ctx, msgs, opt, emit, s)
+	reached = true
+	var res contracts.Result
+	res, err = ep.run(ctx, msgs, opt, emit, s)
 	if s.Key == "" && ep.remote != nil && len(svc.replicas) > 1 && cache.PrefixEnabled(opt.Prefix, opt.Identity) {
 		// A miss (or a failed request) proves the isolated replicas' hint
 		// stale; drop it so later requests do not keep chasing it.
@@ -1148,6 +1158,7 @@ func (m *Manager) start(e *managed, f *flight) {
 	started := time.Now()
 	ep, err := m.load(e)
 	m.mu.Lock()
+	waiting := err != nil && e == m.warming && errors.Is(err, ErrBusy)
 	e.pending = nil
 	f.err = err
 	e.status.LoadMillis = time.Since(started).Milliseconds()
@@ -1195,7 +1206,11 @@ func (m *Manager) start(e *managed, f *flight) {
 	}
 	m.mu.Unlock()
 	if err != nil {
-		applog.Error(context.Background(), "model_load_failed", "model", model, "replica", index, "duration_ms", loadMS, "error", redactPaths(err.Error(), paths))
+		if waiting {
+			applog.Debug(context.Background(), "model_load_waiting", "model", model, "replica", index, "duration_ms", loadMS, "error_class", "resource", "error_code", "busy")
+		} else {
+			applog.Error(context.Background(), "model_load_failed", "model", model, "replica", index, "duration_ms", loadMS, "error", redactPaths(err.Error(), paths))
+		}
 	} else {
 		applog.Info(context.Background(), "model_loaded", "model", model, "replica", index, "duration_ms", loadMS)
 	}

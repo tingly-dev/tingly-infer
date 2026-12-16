@@ -117,6 +117,49 @@ func TestRequestLogMatchesClientRequestID(t *testing.T) {
 	}
 }
 
+// A manager rejection before an endpoint runs (no replica available) still
+// writes one request line, so busy requests can be counted and alerted on.
+func TestManagerRejectionLogsBusyRequest(t *testing.T) {
+	m := fakeManager(t, 0)
+	addService(m, "busy", 1)
+	e := m.one("busy")
+	e.prepare = func() (loader, error) {
+		return func([]string) (*endpoint, error) { return nil, scheduler.ErrBusy }, nil
+	}
+	var buf bytes.Buffer
+	lg, err := applog.New(&buf, "json", "debug")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := applog.WithLogger(t.Context(), lg)
+	if _, err := m.Chat(ctx, "busy", []contracts.Message{{Role: "user", Content: "hi"}}, contracts.ChatOptions{MaxTokens: 4}, nil); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err = %v", err)
+	}
+	var record map[string]any
+	dec := json.NewDecoder(&buf)
+	for dec.More() {
+		var line map[string]any
+		if err := dec.Decode(&line); err != nil {
+			t.Fatal(err)
+		}
+		if line["msg"] == "request" {
+			record = line
+		}
+	}
+	if record == nil {
+		t.Fatalf("no request line in %s", buf.String())
+	}
+	if record["model"] != "busy" || record["outcome"] != "busy" || record["level"] != "warn" {
+		t.Fatalf("line = %v", record)
+	}
+	if record["error_class"] != "resource" || record["error_code"] != "busy" {
+		t.Fatalf("line = %v", record)
+	}
+	if id, _ := record["request_id"].(string); id == "" {
+		t.Fatalf("rejection has no request id: %v", record)
+	}
+}
+
 func TestRequestLogErrorClass(t *testing.T) {
 	ep := traceEndpoint("m", func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {
 		return contracts.Result{}, fmt.Errorf("%w: tools disabled", ErrPolicy)
