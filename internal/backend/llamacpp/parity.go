@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/parity"
@@ -313,13 +315,19 @@ func (m *parityModel) Answer(ctx context.Context, prompt string, files []string,
 	if m.mtmd == 0 {
 		return "", fmt.Errorf("%w: no multimodal projector", parity.ErrUnsupported)
 	}
+	images, audio := 0, 0
 	for _, f := range files {
-		if !isImage(f) {
-			if isAudio(f) {
-				return "", fmt.Errorf("%w: audio media is not wired in the yzma parity engine", parity.ErrUnsupported)
-			}
+		switch {
+		case isImage(f):
+			images++
+		case isAudio(f):
+			audio++
+		default:
 			return "", fmt.Errorf("%w: unsupported media %q", parity.ErrUnsupported, filepath.Ext(f))
 		}
+	}
+	if images > 0 && audio > 0 {
+		return "", fmt.Errorf("%w: image and audio cannot be mixed in one prompt", parity.ErrUnsupported)
 	}
 	if maxTokens < 1 {
 		return "", errors.New("max_tokens must be positive")
@@ -333,6 +341,15 @@ func (m *parityModel) Answer(ctx context.Context, prompt string, files []string,
 	defer mtmd.InputChunksFree(chunks)
 	bitmaps := make([]mtmd.Bitmap, 0, len(files))
 	for _, f := range files {
+		if isAudio(f) {
+			bitmap, err := m.audioBitmap(f)
+			if err != nil {
+				return "", err
+			}
+			defer mtmd.BitmapFree(bitmap)
+			bitmaps = append(bitmaps, bitmap)
+			continue
+		}
 		w := mtmd.BitmapInitFromFile(m.mtmd, f, false, mtmd.InitOptDefault())
 		if w.Bitmap == 0 {
 			return "", fmt.Errorf("projector could not decode %s", filepath.Base(f))
@@ -408,10 +425,37 @@ func isImage(path string) bool {
 
 func isAudio(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".wav", ".mp3", ".flac", ".ogg":
+	case ".wav":
 		return true
 	}
 	return false
+}
+
+// audioBitmap decodes a WAV file and resamples it to the projector's rate.
+func (m *parityModel) audioBitmap(path string) (mtmd.Bitmap, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) > 8<<20 {
+		return 0, fmt.Errorf("%s exceeds the 8 MiB audio limit", filepath.Base(path))
+	}
+	samples, rate, err := media.DecodeWAV(data)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	if target := mtmd.GetAudioSampleRate(m.mtmd); target > 0 && rate != target {
+		samples = media.Resample(samples, rate, target)
+	}
+	if len(samples) == 0 {
+		return 0, fmt.Errorf("%s has no audio samples", filepath.Base(path))
+	}
+	bitmap := mtmd.BitmapInitFromAudio(uint64(len(samples)), &samples[0])
+	runtime.KeepAlive(samples)
+	if bitmap == 0 {
+		return 0, errors.New("projector could not read the audio samples")
+	}
+	return bitmap, nil
 }
 
 func parityArgmax(logits []float32) int {

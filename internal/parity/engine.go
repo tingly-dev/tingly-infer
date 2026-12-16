@@ -82,8 +82,8 @@ type Model interface {
 
 // MediaModel is implemented by engines that can evaluate media input with a
 // multimodal projector. Prompt uses "{{media}}" where the engine should insert
-// its model-specific media marker. Engines that only support a subset (for
-// example images but not audio) return ErrUnsupported for the rest.
+// its model-specific media marker. Engines that only support a subset return
+// ErrUnsupported for the formats they cannot read.
 type MediaModel interface {
 	Answer(ctx context.Context, prompt string, files []string, maxTokens int) (string, error)
 }

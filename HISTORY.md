@@ -1154,7 +1154,7 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 | bge-embed | bge-small-en-v1.5 Q8_0 | embed | pass，三组向量逐位一致 |
 | smolvlm-vision | SmolVLM-256M-Instruct Q8_0 | media | pass，图像回答一致 |
 | qwen25-lora | Qwen2.5-0.5B Q8_0 + LoRA | completion | pass，适配器效果成立，scale 0 与非适配输出一致 |
-| lfm2-audio | LFM2-Audio | media | skip，本机未固定权重与投影器；音频路径尚未接通 |
+| lfm2-audio | LFM2-Audio | media | skip，本机未固定权重、投影器与 WAV 样本 |
 
 结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。
 

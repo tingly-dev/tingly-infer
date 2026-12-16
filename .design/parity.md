@@ -20,7 +20,7 @@ YAML 用例矩阵 → 引擎 B 执行 ─┘
 | 逐 token 解码 | `Session.Prefill` / `Decode` / `Logits` |
 | KV 序列操作 | `Session.Truncate` / `Clear` / `Position` |
 | 向量 | `Model.Embed`，返回按 L2 归一化的向量 |
-| 多模态 | 可选 `MediaModel.Answer`，提示中的 `{{media}}` 由引擎替换为模型实际标记。支持图像；音频等未接通的格式返回 `ErrUnsupported` 并记为 skip |
+| 多模态 | 可选 `MediaModel.Answer`，提示中的 `{{media}}` 由引擎替换为模型实际标记。yzma 侧支持图像与 WAV 音频；无法读取的格式返回 `ErrUnsupported` 并记为 skip |
 | 适配器 | `Options.Adapters`，每个会话创建时应用 |
 
 yzma 侧的实现是 [llamacpp/parity.go](../internal/backend/llamacpp/parity.go)：复用 `initLlama`、`loadLlamaWeights`、生产 `generation.Model` 和 `decodeLlama`，只在缺少原生调用的地方补上 logits、embedding、mtmd 和 LoRA 的薄封装。没有任何现有路径被改写。
@@ -104,9 +104,9 @@ task parity SUITE=benchmark/parity.yaml REPORT=.local/parity-report.json
 | qwen25-chat / qwen25-tools / qwen3-thinking-on / qwen3-thinking-off | pass，文本与 token 数一致 |
 | bge-embed | pass，三组向量逐位一致 |
 | smolvlm-vision | pass，mtmd 图像回答一致 |
-| lfm2-audio | skip，本机未固定 LFM2-Audio 权重和投影器；yzma 引擎也尚未接通音频 |
+| lfm2-audio | skip，本机未固定 LFM2-Audio 权重、投影器和 WAV 样本 |
 
-LFM2-Audio 用例已写入矩阵，audio 媒体目前返回 `ErrUnsupported`，所以即使补齐权重也只会 skip。接通音频（WAV 解码与 `mtmd.BitmapInitFromAudio`）是后续工作，届时该用例无需改 harness。
+LFM2-Audio 用例已写入矩阵。yzma 侧复用生产路径的 WAV 解码、重采样与 `mtmd.BitmapInitFromAudio`，补齐三份本地文件后无需改 harness 即可运行。
 
 `go test ./internal/parity` 使用内存假引擎验证：相同实现全部通过；故意偏移 logits、生成 token、文本、向量或工具调用会被报告为失败；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失权重和环境变量会 skip。这保证 harness 不是恒真。
 
