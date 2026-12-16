@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/licenses"
 )
 
 func TestArchiveName(t *testing.T) {
@@ -172,6 +174,98 @@ func TestExtractRejectsEscapes(t *testing.T) {
 	}
 	if err := extractArchive(path, t.TempDir()); err == nil {
 		t.Fatal("archive entry escaping the destination was accepted")
+	}
+}
+
+func TestDefaultTargetsMatchLicenceGenerator(t *testing.T) {
+	got, err := parseTargets(defaultTargets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(licenses.DefaultTargets) {
+		t.Fatalf("release targets %v differ from licences.DefaultTargets %v", got, licenses.DefaultTargets)
+	}
+	for i, want := range licenses.DefaultTargets {
+		if got[i].OS != want.OS || got[i].Arch != want.Arch {
+			t.Fatalf("release target %d = %s, licence generator has %s", i, got[i], want)
+		}
+	}
+}
+
+func TestLegalArchiveFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"LICENSE.txt", "LICENSE-COMMERCIAL.txt", "THIRD_PARTY_NOTICES.md", licenses.FileName} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := legalArchiveFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range files {
+		got[filepath.Base(f.Path)] = true
+	}
+	for _, want := range []string{"LICENSE.txt", "LICENSE-COMMERCIAL.txt", "THIRD_PARTY_NOTICES.md", licenses.FileName} {
+		if !got[want] {
+			t.Errorf("archive files miss %s: %v", want, got)
+		}
+	}
+
+	// The project licences may be absent from a trimmed tree, but the
+	// third-party files may not.
+	if err := os.Remove(filepath.Join(root, "LICENSE.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legalArchiveFiles(root); err != nil {
+		t.Fatalf("missing project licence should be skipped: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, licenses.FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legalArchiveFiles(root); err == nil || !strings.Contains(err.Error(), licenses.FileName) {
+		t.Fatalf("missing %s: got %v", licenses.FileName, err)
+	}
+	if err := os.Remove(filepath.Join(root, "THIRD_PARTY_NOTICES.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legalArchiveFiles(root); err == nil || !strings.Contains(err.Error(), "THIRD_PARTY_NOTICES.md") {
+		t.Fatalf("missing notice: got %v", err)
+	}
+}
+
+func TestArchiveContainsBothThirdPartyFiles(t *testing.T) {
+	src := t.TempDir()
+	bin := filepath.Join(src, "tingly-infer")
+	if err := os.WriteFile(bin, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"THIRD_PARTY_NOTICES.md", licenses.FileName} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("text of "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := legalArchiveFiles(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "a.tar.gz")
+	if err := writeArchive(path, append([]archiveFile{{Path: bin, Mode: 0o755}}, files...), "2026-01-02T03:04:05Z"); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	if err := extractArchive(path, out); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"THIRD_PARTY_NOTICES.md", licenses.FileName} {
+		got, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatalf("archive misses %s: %v", name, err)
+		}
+		if string(got) != "text of "+name {
+			t.Errorf("%s = %q", name, got)
+		}
 	}
 }
 

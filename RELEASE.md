@@ -16,11 +16,13 @@ task release VERSION=v0.1.0
 
 | 文件 | 内容 |
 |---|---|
-| `tingly-infer_<version>_<os>_<arch>.tar.gz` / `.zip` | 可执行文件、许可证与第三方组件声明（`THIRD_PARTY_NOTICES.md`），归档根目录直接放文件 |
+| `tingly-infer_<version>_<os>_<arch>.tar.gz` / `.zip` | 可执行文件、项目许可证、第三方组件声明（`THIRD_PARTY_NOTICES.md`）与 Go 模块上游许可链接（`THIRD_PARTY_LICENSES.txt`），归档根目录直接放文件 |
 | `SHA256SUMS` | 每个归档的 SHA-256，格式为 `<digest>  <name>` |
 | `manifest.json` | 版本、提交、时间，以及每个归档和其中文件的字节数与摘要 |
 
 构建脚本会重新解压每个归档、逐个核对摘要，并在宿主系统与目标一致时执行归档内二进制核对 `--version`。`VERSION` 缺省时使用 `git describe`，本地无标签时为提交短哈希。设置 `SOURCE_DATE_EPOCH` 可固定归档时间戳与二进制的构建时间，使同一份源码产出相同字节。
+
+`THIRD_PARTY_LICENSES.txt` 在构建前由 `script/licenses` 从实际链接进二进制的 Go 模块生成（四个发布目标取并集），每个模块一节，记录路径、版本、许可类型、上游许可原文链接与项目地址。这里只提供链接，不打包许可全文：完整条款以各上游仓库为准。链接来自 `internal/notices/components.json`；某个链接模块没有对应条目或没有许可链接时，发布直接失败，而不是静默省略。模块按路径排序、行尾统一为 LF，因此同一份模块图生成相同字节；`task licenses:check`（容器构建也会执行）在文件过期时失败。归档里的两个第三方文件都是必需的。llama.cpp、stable-diffusion.cpp、MLX 与 mlx-c 不是 Go 模块，不编译进二进制，也不随归档分发，它们的链接在 `THIRD_PARTY_NOTICES.md`。
 
 任何 `Linux`、`macOS` 或 `Windows` 主机都可以执行交叉构建；`task build:matrix` 只验证编译与 `go vet`，不代表目标平台能加载动态库或推理。
 
@@ -85,6 +87,8 @@ tingly-infer doctor --dir ~/.tingly-infer
 |---|---|---|
 | `slim` | 仅二进制 | `/data/models/model.gguf`，以及一个扁平运行库目录（直接包含 `libllama.so` 等文件，例如 `lib/b13171/linux-<arch>-cpu`）挂载到 `/data/lib` |
 | `cpu` | 二进制、`setup` 生成的 `/data/service.yaml`、llama.cpp CPU 运行库、SmolLM2 135M Q8_0 | 无；只有替换模型或运行库时才挂载 |
+
+两个镜像都在 `/usr/share/doc/tingly-infer/` 放置 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt`；`tingly-infer licenses` 也会为每个组件打印许可原文链接。`cpu` 镜像额外再分发 llama.cpp 运行库与演示模型，声明中已明确写出。
 
 ```sh
 task image:build

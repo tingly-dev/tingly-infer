@@ -1,0 +1,144 @@
+Tingly Infer third-party licence links
+======================================
+
+This file lists the third-party Go modules linked into the release
+build of tingly-infer and links each one to its upstream licence text.
+The complete texts are not bundled; follow the links to read the terms
+at the source. Tingly Infer's own licence is LICENSE.txt. A custom build
+with extra build tags can link more modules; regenerate with
+`go run ./script/licenses` (add `-targets`) to cover such a binary.
+
+Only Go modules are covered here. llama.cpp, stable-diffusion.cpp, MLX
+and mlx-c are separate projects that tingly-infer opens at run time from
+paths the operator provides. They are not Go modules, are not compiled
+into the binary, and are not included in release archives; their
+licence links are in THIRD_PARTY_NOTICES.md. That notice also records the
+one exception: the optional cpu container image is built by running
+`setup`, so it redistributes a pinned llama.cpp runtime and the SmolLM2
+demo model.
+
+================================================================================
+Module:       github.com/dustin/go-humanize
+Version:      v1.0.1
+License:      MIT
+License text: https://github.com/dustin/go-humanize/blob/master/LICENSE
+Upstream:     https://github.com/dustin/go-humanize
+Source:       https://pkg.go.dev/github.com/dustin/go-humanize@v1.0.1
+================================================================================
+
+================================================================================
+Module:       github.com/ebitengine/purego
+Version:      v0.11.3
+License:      Apache-2.0
+License text: https://github.com/ebitengine/purego/blob/main/LICENSE
+Upstream:     https://github.com/ebitengine/purego
+Source:       https://pkg.go.dev/github.com/ebitengine/purego@v0.11.3
+================================================================================
+
+================================================================================
+Module:       github.com/json-iterator/go
+Version:      v1.1.12
+License:      MIT
+License text: https://github.com/json-iterator/go/blob/master/LICENSE
+Upstream:     https://github.com/json-iterator/go
+Source:       https://pkg.go.dev/github.com/json-iterator/go@v1.1.12
+================================================================================
+
+================================================================================
+Module:       github.com/modern-go/concurrent
+Version:      v0.0.0-20180306012644-bacd9c7ef1dd
+License:      Apache-2.0
+License text: https://github.com/modern-go/concurrent/blob/master/LICENSE
+Upstream:     https://github.com/modern-go/concurrent
+Source:       https://pkg.go.dev/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd
+================================================================================
+
+================================================================================
+Module:       github.com/modern-go/reflect2
+Version:      v1.0.2
+License:      Apache-2.0
+License text: https://github.com/modern-go/reflect2/blob/master/LICENSE
+Upstream:     https://github.com/modern-go/reflect2
+Source:       https://pkg.go.dev/github.com/modern-go/reflect2@v1.0.2
+================================================================================
+
+================================================================================
+Module:       github.com/nikolalohinski/gonja/v2
+Version:      v2.10.0
+License:      MIT
+License text: https://github.com/nikolalohinski/gonja/blob/master/LICENSE
+Upstream:     https://github.com/nikolalohinski/gonja
+Source:       https://pkg.go.dev/github.com/nikolalohinski/gonja/v2@v2.10.0
+================================================================================
+
+================================================================================
+Module:       github.com/pkg/errors
+Version:      v0.9.1
+License:      BSD-2-Clause
+License text: https://github.com/pkg/errors/blob/master/LICENSE
+Upstream:     https://github.com/pkg/errors
+Source:       https://pkg.go.dev/github.com/pkg/errors@v0.9.1
+================================================================================
+
+================================================================================
+Module:       github.com/sirupsen/logrus
+Version:      v1.9.3
+License:      MIT
+License text: https://github.com/sirupsen/logrus/blob/master/LICENSE
+Upstream:     https://github.com/sirupsen/logrus
+Source:       https://pkg.go.dev/github.com/sirupsen/logrus@v1.9.3
+================================================================================
+
+================================================================================
+Module:       github.com/townsendmerino/aikit/v2
+Version:      v2.2.1
+License:      MIT
+License text: https://github.com/townsendmerino/aikit/blob/main/LICENSE
+Upstream:     https://github.com/townsendmerino/aikit
+Source:       https://pkg.go.dev/github.com/townsendmerino/aikit/v2@v2.2.1
+================================================================================
+
+================================================================================
+Module:       github.com/townsendmerino/goinfer
+Version:      v0.27.0
+License:      MIT
+License text: https://github.com/townsendmerino/goinfer/blob/main/LICENSE
+Upstream:     https://github.com/townsendmerino/goinfer
+Source:       https://pkg.go.dev/github.com/townsendmerino/goinfer@v0.27.0
+================================================================================
+
+================================================================================
+Module:       go.yaml.in/yaml/v3
+Version:      v3.0.6
+License:      MIT AND Apache-2.0
+License text: https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE
+Upstream:     https://github.com/yaml/go-yaml
+Source:       https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6
+================================================================================
+
+================================================================================
+Module:       golang.org/x/exp
+Version:      v0.0.0-20240719175910-8a7402abbf56
+License:      BSD-3-Clause
+License text: https://github.com/golang/exp/blob/master/LICENSE
+Upstream:     https://github.com/golang/exp
+Source:       https://pkg.go.dev/golang.org/x/exp@v0.0.0-20240719175910-8a7402abbf56
+================================================================================
+
+================================================================================
+Module:       golang.org/x/sys
+Version:      v0.47.0
+License:      BSD-3-Clause
+License text: https://github.com/golang/sys/blob/master/LICENSE
+Upstream:     https://github.com/golang/sys
+Source:       https://pkg.go.dev/golang.org/x/sys@v0.47.0
+================================================================================
+
+================================================================================
+Module:       golang.org/x/text
+Version:      v0.40.0
+License:      BSD-3-Clause
+License text: https://github.com/golang/text/blob/master/LICENSE
+Upstream:     https://github.com/golang/text
+Source:       https://pkg.go.dev/golang.org/x/text@v0.40.0
+================================================================================

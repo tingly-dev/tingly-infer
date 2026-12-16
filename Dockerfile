@@ -23,6 +23,9 @@ ENV CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+# Fail the image build when the committed licence file no longer matches the
+# module graph; the binary and the copied files must describe the same build.
+RUN go run ./script/licenses -check
 RUN GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -buildvcs=false \
     -ldflags="-s -w -X main.deviceProfile=cpu -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
     -o /out/tingly-infer ./cmd/tingly-infer
@@ -53,9 +56,10 @@ RUN apt-get update \
 RUN groupadd --gid 65532 infer \
     && useradd --uid 65532 --gid 65532 --home-dir /home/infer --create-home --shell /usr/sbin/nologin infer
 COPY --from=build /out/tingly-infer /usr/local/bin/tingly-infer
-# The cpu image redistributes llama.cpp and the demo weights, so the notice
-# travels with it. The slim image ships the notice too; users install the rest.
-COPY --from=build /src/THIRD_PARTY_NOTICES.md /usr/local/share/doc/tingly-infer/THIRD_PARTY_NOTICES.md
+# The release archives and both images ship the component notice and the list
+# of upstream licence links. The optional cpu image also redistributes
+# llama.cpp and the demo weights, which the notice states explicitly.
+COPY --from=build /src/THIRD_PARTY_NOTICES.md /src/THIRD_PARTY_LICENSES.txt /usr/share/doc/tingly-infer/
 ENV HOME=/home/infer \
     TMPDIR=/tmp \
     XDG_CACHE_HOME=/tmp/.cache \

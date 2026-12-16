@@ -48,6 +48,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/licenses"
 )
 
 const (
@@ -58,11 +60,17 @@ const (
 	// so an archive that silently dropped out of a build fails verification.
 	defaultTargets = "linux/amd64,linux/arm64,darwin/arm64,windows/amd64"
 	// files shipped beside the binary. The project licenses may be skipped so a
-	// trimmed source tree still builds a usable archive; the third-party notice
-	// is required because the binaries contain those components.
-	licenseFiles  = "LICENSE.txt,LICENSE-COMMERCIAL.txt,THIRD_PARTY_NOTICES.md"
-	requiredFiles = "THIRD_PARTY_NOTICES.md"
+	// trimmed source tree still builds a usable archive; both third-party files
+	// are required because the binaries contain those components.
+	licenseFiles = "LICENSE.txt,LICENSE-COMMERCIAL.txt,THIRD_PARTY_NOTICES.md," + licenses.FileName
 )
+
+// requiredFiles names the hint to print when a required licence file is
+// missing. The archive must never ship a binary without them.
+var requiredFiles = map[string]string{
+	"THIRD_PARTY_NOTICES.md": "go run ./script/notices -write",
+	licenses.FileName:        "go run ./script/licenses -write",
+}
 
 type target struct{ OS, Arch string }
 
@@ -209,7 +217,10 @@ type releaseAsset struct {
 // target list is the one the build would use, so a run that built a different
 // matrix verifies against that matrix too.
 func expectedAssets(version, distDir, targetsFlag string) ([]releaseAsset, error) {
-	ts := parseTargets(targetsFlag)
+	ts, err := parseTargets(targetsFlag)
+	if err != nil {
+		return nil, err
+	}
 	if len(ts) == 0 {
 		return nil, errors.New("no build targets")
 	}
@@ -318,9 +329,18 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	if err != nil {
 		return err
 	}
-	ts := parseTargets(targetsFlag)
-	if len(ts) == 0 {
-		return errors.New("no build targets")
+	ts, err := parseTargets(targetsFlag)
+	if err != nil {
+		return err
+	}
+	// Regenerate the licence links before the first build: every archive ships
+	// this file, so a release must not carry a list that predates go.mod. The
+	// full supported matrix is used even for a partial -targets build, so a
+	// local one-target run does not rewrite the committed file with a narrower
+	// module set. A linked module without an upstream licence link fails here.
+	modules, err := licenses.Write(root, licenses.DefaultTargets)
+	if err != nil {
+		return fmt.Errorf("generate %s: %w", licenses.FileName, err)
 	}
 	commit := gitValue(root, "rev-parse", "--short=12", "HEAD")
 	if commit == "" {
@@ -340,6 +360,7 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	}
 	fmt.Printf("release %s (commit %s)\n", version, commit)
 	fmt.Printf("docker tag %s\n", tag)
+	fmt.Printf("third-party licence links: %d modules (%s)\n", modules, licenses.FileName)
 
 	m := manifest{Version: version, Commit: commit, Date: stamp, GeneratedAt: stamp}
 	for _, t := range ts {
@@ -385,16 +406,11 @@ func buildArtifact(root, outDir string, t target, version, commit, built string,
 	}
 
 	files := []archiveFile{{Path: bin, Mode: 0o755}}
-	for _, name := range strings.Split(licenseFiles, ",") {
-		src := filepath.Join(root, name)
-		if !fileExists(src) {
-			if name == requiredFiles {
-				return artifact{}, fmt.Errorf("missing %s; run `go run ./script/notices -write`", name)
-			}
-			continue
-		}
-		files = append(files, archiveFile{Path: src, Mode: 0o644})
+	legal, err := legalArchiveFiles(root)
+	if err != nil {
+		return artifact{}, err
 	}
+	files = append(files, legal...)
 	archivePath := filepath.Join(outDir, t.archiveName(version))
 	if err := writeArchive(archivePath, files, built); err != nil {
 		return artifact{}, err
@@ -417,6 +433,26 @@ func buildArtifact(root, outDir string, t target, version, commit, built string,
 		}
 	}
 	return a, nil
+}
+
+// legalArchiveFiles lists the licence and notice files that ship beside the
+// binary at the archive root. The two third-party files are required: the
+// binaries contain those components, so an archive without them must not be
+// published. The project's own licence files are optional so a trimmed source
+// tree still builds a usable archive.
+func legalArchiveFiles(root string) ([]archiveFile, error) {
+	var files []archiveFile
+	for _, name := range strings.Split(licenseFiles, ",") {
+		src := filepath.Join(root, name)
+		if !fileExists(src) {
+			if hint, ok := requiredFiles[name]; ok {
+				return nil, fmt.Errorf("missing %s; run `%s`", name, hint)
+			}
+			continue
+		}
+		files = append(files, archiveFile{Path: src, Mode: 0o644})
+	}
+	return files, nil
 }
 
 // writeArchive packs files at the archive root with a caller-supplied build
@@ -667,26 +703,16 @@ func copyFile(w io.Writer, path string) error {
 	return err
 }
 
-func parseTargets(value string) []target {
-	var out []target
-	seen := map[string]bool{}
-	for _, part := range strings.Split(value, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		osName, arch, ok := strings.Cut(part, "/")
-		if !ok || osName == "" || arch == "" {
-			fmt.Fprintf(os.Stderr, "release: ignoring malformed target %q (want os/arch)\n", part)
-			continue
-		}
-		if seen[part] {
-			continue
-		}
-		seen[part] = true
-		out = append(out, target{OS: osName, Arch: arch})
+func parseTargets(value string) ([]target, error) {
+	parsed, err := licenses.ParseTargets(strings.Split(value, ","))
+	if err != nil {
+		return nil, err
 	}
-	return out
+	out := make([]target, len(parsed))
+	for i, t := range parsed {
+		out[i] = target{OS: t.OS, Arch: t.Arch}
+	}
+	return out, nil
 }
 
 func validateVersion(v string) error {
