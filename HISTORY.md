@@ -18,6 +18,33 @@
 | 2026-12-16 | 本分支 | 分层 KV 卸载迁到自持绑定：恢复 logits 逐位一致，694 token 恢复 0.44 s / 重算 3.96 s |
 | 2026-12-16 | 本分支 | 引擎横向对比 `task bench:backends`：yzma / own / GoInfer CPU 基线（5 轮，128/1022 token） |
 | 2026-12-16 | 本分支 | hfcache 分片并行下载：默认 4 路上限 16，假服务器 3.3×，真实网络受总带宽限制 |
+| 2026-12-16 | 本分支 | 音频对拍转正：LFM2-Audio 权重/投影从缓存解析，WAV 入库；12/12 pass |
+
+## 2026-12-16 · 音频对拍用例转正
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0，llama.cpp b13171，yzma v1.35.0。
+LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
+（`e6f0d0c7…af65f`）此前只在 `~/.cache/huggingface/hub`，对拍清单却只读
+`TINGLY_AUDIO`，因此在完整机器上仍然 skip。
+
+清单路径现在支持 `${VAR:-fallback}` 和 `hf://<org>/<name>/<file>?sha256=…`：
+后者只读本机 Hugging Face 缓存（离线，不下载），并校验固定摘要；缓存命中时
+`task parity:llamart` 不需要导出音频变量，`TINGLY_AUDIO`、
+`TINGLY_AUDIO_MMPROJ`、`TINGLY_AUDIO_FILE` 仍可覆盖默认值。WAV 换成仓库内
+94,958 B 的合成语音 `benchmark/media/audio-quick-brown-fox.wav`
+（"the quick brown fox jumps over the lazy dog"，16 kHz 单声道 PCM16），
+由 ffmpeg 的 `flite` 滤镜生成，无外部依赖。
+
+媒体提示此前按普通文本分词，`<|im_start|>` 等聊天标记不是一个 token，
+再加上 LFM2-Audio 需要自带的 BOS 与 ChatML 结构，直接提示只会得到空串或
+重复模板。两个对拍引擎现在都按特殊 token 解析媒体提示（与生产 mtmd 路径
+一致），音频用例改用模型自己的 ChatML 提示，`max_tokens=16`。
+
+`task parity:llamart`：12 项 required 用例全部 pass、0 skip（含 `qwen25-offload`），两个引擎都转写
+出 "The quick brown fox jumps over the lazy dog."；`qwen25-logits`、`prefix`、
+`offload`、`kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。
+`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check` 通过。未验证 GPU。
+
 
 ## 2026-12-16 · 自持绑定的分层 KV 卸载
 

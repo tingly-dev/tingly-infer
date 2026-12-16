@@ -23,6 +23,7 @@ type fakeEngine struct {
 	open           error
 	ignoreAdapters bool
 	toolArguments  string
+	emptyMedia     bool
 }
 
 func (e fakeEngine) Name() string { return e.name }
@@ -97,6 +98,9 @@ func (m *fakeModel) Embed(_ context.Context, texts []string) ([][]float32, error
 func (m *fakeModel) Answer(_ context.Context, prompt string, files []string, _ int) (string, error) {
 	if len(files) == 0 {
 		return "", errors.New("no media")
+	}
+	if m.engine.emptyMedia {
+		return "", nil
 	}
 	return m.engine.text + prompt + ":" + strings.Join(files, ","), nil
 }
@@ -225,6 +229,20 @@ func TestIdenticalEnginesPass(t *testing.T) {
 	}
 	if report.Passed != len(suite.Cases) {
 		t.Fatalf("passed=%d want %d", report.Passed, len(suite.Cases))
+	}
+}
+
+func TestEmptyMediaAnswerFails(t *testing.T) {
+	suite := testSuite(t)
+	report := run(t, suite, fakeEngine{name: "a", emptyMedia: true}, fakeEngine{name: "b", emptyMedia: true})
+	var media *CaseReport
+	for i := range report.Cases {
+		if report.Cases[i].Name == "media" {
+			media = &report.Cases[i]
+		}
+	}
+	if media == nil || media.Status != "fail" || media.FirstDivergence == nil || media.FirstDivergence.Stage != "answer" {
+		t.Fatalf("empty media answer was not a failure: %+v", media)
 	}
 }
 

@@ -2,6 +2,9 @@ package parity
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
 
@@ -378,28 +382,49 @@ func (s *Suite) validate() error {
 	return nil
 }
 
+// hfPrefix marks a path that names one file in a Hugging Face repository. It
+// is resolved from the local hub cache, so a suite can default to a checkpoint
+// the machine already has instead of requiring an environment variable.
+const hfPrefix = "hf://"
+
+// sha256Pin matches the ?sha256= query that pins an hf:// reference.
+var sha256Pin = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // resolve turns a case-file path into a local path. The second return value
 // names a missing environment variable or explains why the path is unusable.
+//
+// ${VAR} expands to the variable and is a skip reason when it is unset.
+// ${VAR:-fallback} uses the fallback when the variable is unset or empty, which
+// lets a suite default to a cache-resident checkpoint while an explicit export
+// still overrides it. An hf://<org>/<name>/<file> value is read from the local
+// Hugging Face cache; an optional ?sha256=<hex> pins its content.
 func (s *Suite) resolve(raw string) (string, string) {
 	if strings.TrimSpace(raw) == "" {
 		return "", "path is empty"
 	}
 	var missing string
 	expanded := os.Expand(raw, func(key string) string {
-		value, ok := os.LookupEnv(key)
-		if !ok {
-			if missing == "" {
-				missing = key
-			}
-			return ""
+		name, fallback, hasFallback := strings.Cut(key, ":-")
+		value, ok := os.LookupEnv(name)
+		if ok && (value != "" || !hasFallback) {
+			return value
 		}
-		return value
+		if hasFallback {
+			return fallback
+		}
+		if missing == "" {
+			missing = name
+		}
+		return ""
 	})
 	if missing != "" {
 		return "", fmt.Sprintf("environment variable %s is not set", missing)
 	}
 	if expanded == "" {
 		return "", "path expands to an empty string"
+	}
+	if strings.HasPrefix(expanded, hfPrefix) {
+		return resolveHF(expanded)
 	}
 	if expanded == "~" || strings.HasPrefix(expanded, "~/") {
 		home, err := os.UserHomeDir()
@@ -415,4 +440,100 @@ func (s *Suite) resolve(raw string) (string, string) {
 		return "", "file not found: " + expanded
 	}
 	return expanded, ""
+}
+
+// resolveHF resolves hf://<org>/<name>/<file>[?sha256=<hex>] from the local
+// Hugging Face cache. It never downloads: a parity run is a test, so a file
+// that is not cached is a skip that names the fetch command instead of a
+// multi-gigabyte download. The pin, when present, is checked against the bytes
+// the cache would serve.
+func resolveHF(ref string) (string, string) {
+	body := strings.TrimPrefix(ref, hfPrefix)
+	var query string
+	if i := strings.IndexByte(body, '?'); i >= 0 {
+		body, query = body[:i], body[i+1:]
+	}
+	pin := ""
+	if query != "" {
+		field, value, ok := strings.Cut(query, "=")
+		value = strings.ToLower(value)
+		if !ok || field != "sha256" || !sha256Pin.MatchString(value) {
+			return "", fmt.Sprintf("unsupported %s query %q", hfPrefix, query)
+		}
+		pin = value
+	}
+	parts := strings.SplitN(body, "/", 3)
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", fmt.Sprintf("%s reference must be %s<org>/<name>/<file>, got %q", hfPrefix, hfPrefix, ref)
+	}
+	repo, file := parts[0]+"/"+parts[1], parts[2]
+	if !filepath.IsLocal(filepath.FromSlash(file)) {
+		return "", fmt.Sprintf("%s reference has an invalid file %q", hfPrefix, file)
+	}
+	r, err := hfcache.New(hfcache.Options{Offline: true})
+	if err != nil {
+		return "", err.Error()
+	}
+	path, err := r.DownloadFile(context.Background(), repo, "", file)
+	if err != nil {
+		if errors.Is(err, hfcache.ErrOffline) || errors.Is(err, hfcache.ErrNotFound) {
+			return "", fmt.Sprintf("%s/%s is not in the local Hugging Face cache (run: task fetch REPO=%s FILE=%s DEST=...)", repo, file, repo, file)
+		}
+		return "", fmt.Sprintf("%s: %v", ref, err)
+	}
+	if pin != "" {
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return "", err.Error()
+		}
+		if sum != pin {
+			// refs/main may point at a newer upload while the pinned bytes
+			// survive in an older snapshot; hfcache resolves one snapshot, so
+			// look at the rest before calling it a mismatch.
+			if alt, ok := cachedPinned(repo, file, pin); ok {
+				return alt, ""
+			}
+			return "", fmt.Sprintf("%s/%s: sha256 mismatch (want %s, got %s)", repo, file, pin, sum)
+		}
+	}
+	return path, ""
+}
+
+// cachedPinned returns any cached copy of file in repo whose SHA-256 is pin.
+func cachedPinned(repo, file, pin string) (string, bool) {
+	base := "models--" + strings.ReplaceAll(repo, "/", "--")
+	for _, root := range hfcache.DefaultCacheDirs() {
+		entries, err := os.ReadDir(filepath.Join(root, base, "snapshots"))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			p := filepath.Join(root, base, "snapshots", e.Name(), filepath.FromSlash(file))
+			st, err := os.Stat(p)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			if sum, err := fileSHA256(p); err == nil && sum == pin {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+// fileSHA256 hashes a file without reading it whole into memory.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

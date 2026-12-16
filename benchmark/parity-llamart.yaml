@@ -11,6 +11,13 @@
 # environment variable is missing is reported as skip with the exact reason
 # instead of failing — unless the case is listed under `required`, where a skip
 # is a gate failure.
+#
+# Model paths may name a file in the local Hugging Face cache as
+# hf://<org>/<name>/<file>?sha256=<hex>, and ${VAR:-fallback} picks the
+# fallback when VAR is unset or empty. The audio checkpoint and projector
+# therefore resolve from the cache on a machine that has them, while an
+# exported TINGLY_AUDIO / TINGLY_AUDIO_MMPROJ still overrides the default and
+# TINGLY_AUDIO_FILE overrides the committed WAV fixture.
 schema: tingly-infer/parity-v1
 engines:
   a: yzma
@@ -24,9 +31,10 @@ tolerance:
   embedding_cosine: 0.9999999
 # Every bound surface must execute; a skip of one of these is a gate failure,
 # so running the gate requires TINGLY_QWEN, TINGLY_QWEN3, TINGLY_EMBED,
-# TINGLY_VLM, TINGLY_MMPROJ and TINGLY_LORA to be exported. The audio case is
-# not listed because its checkpoint and projector are not pinned, so a machine
-# without TINGLY_AUDIO reports it as a known gap.
+# TINGLY_VLM, TINGLY_MMPROJ and TINGLY_LORA to be exported, plus the
+# LFM2-Audio weights and projector in the local Hugging Face cache (or
+# TINGLY_AUDIO / TINGLY_AUDIO_MMPROJ exported). The audio case's WAV fixture is
+# committed, so only TINGLY_AUDIO_FILE overrides it.
 required:
   - qwen25-logits
   - qwen25-chat
@@ -39,6 +47,7 @@ required:
   - bge-embed
   - smolvlm-vision
   - qwen25-lora
+  - lfm2-audio
 models:
   qwen25:
     path: ${TINGLY_QWEN}
@@ -56,8 +65,8 @@ models:
     projector: ${TINGLY_MMPROJ}
     context: 2048
   lfm2-audio:
-    path: ${TINGLY_AUDIO}
-    projector: ${TINGLY_AUDIO_MMPROJ}
+    path: ${TINGLY_AUDIO:-hf://ggml-org/LFM2-Audio-1.5B-GGUF/LFM2-Audio-1.5B-Q8_0.gguf?sha256=adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214}
+    projector: ${TINGLY_AUDIO_MMPROJ:-hf://ggml-org/LFM2-Audio-1.5B-GGUF/mmproj-LFM2-Audio-1.5B-Q8_0.gguf?sha256=e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f}
     context: 2048
 cases:
   # Greedy tokens and the first-step logit row on a raw prompt.
@@ -165,11 +174,13 @@ cases:
     verify_scale_zero: true
     require_effect: true
 
-  # Audio follows the same media contract. The checkpoint and projector are
-  # not pinned locally yet, so this case skips until they are provided.
+  # Audio follows the same media contract. LFM2-Audio is a chat model, so the
+  # prompt carries its own chat markers (the parity media path parses special
+  # tokens); the checkpoint and projector are pinned by digest and read from the
+  # local Hugging Face cache. The committed WAV asks for a known sentence.
   - name: lfm2-audio
     model: lfm2-audio
     kind: media
-    prompt: "{{media}}Transcribe the audio."
-    media: ["${TINGLY_AUDIO_FILE}"]
-    max_tokens: 8
+    prompt: "<|startoftext|><|im_start|>user\n{{media}}Transcribe the audio.<|im_end|>\n<|im_start|>assistant\n"
+    media: ["${TINGLY_AUDIO_FILE:-media/audio-quick-brown-fox.wav}"]
+    max_tokens: 16

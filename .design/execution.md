@@ -181,10 +181,11 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 | bge-embed | encoder-only 模型、`llama_encode`、池化序列向量 |
 | smolvlm-vision | mtmd 投影加载、图像分块、helper eval 与贪心回答 |
 | qwen25-lora | 适配器加载、metadata getter、scale 1 生效与 scale 0 等于基座 |
+| lfm2-audio | mtmd 音频投影、WAV 解码/重采样、音频分块与贪心回答 |
 
-`lfm2-audio` 不列入 required：它的权重、投影器和 WAV 样本都未固定，缺少环境变量时按已知缺口 skip。
+`lfm2-audio` 现在也列入 required：权重与 mmproj 按摘要固定并从本机 Hugging Face 缓存解析，WAV 样本随仓库提交，因此只有在资产确实缺失时才会 skip，且 skip 记为门禁失败。
 
-**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA（r=8）上十一项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。`lfm2-audio` 因 `TINGLY_AUDIO` 未设置 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
+**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.3、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0、astrotrust LoRA（r=8）与 LFM2-Audio-1.5B Q8_0 上十二项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
 
 **剩余表面绑定**　四项表面按以下方式接入：
 
