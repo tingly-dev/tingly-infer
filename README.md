@@ -1,217 +1,304 @@
+**English** · [简体中文](README.zh-CN.md)
+
 # Tingly Infer
 
-Tingly Infer 是一个用 Go 编写的实验性本地推理引擎。它可以直接嵌入 Tingly Box（TB），也可以独立提供 OpenAI 兼容的聊天、嵌入与生图接口；原生 Go API 以 Anthropic Messages 为首要协议。Infer 管理模型加载、请求调度、KV 缓存、流式生成、嵌入和生图，计算由 GoInfer、llama.cpp 或 stable-diffusion.cpp 执行，可用 `CGO_ENABLED=0` 构建。
+**A CGO-free Go inference runtime with a real management layer.**
 
-[快速开始](#快速开始) · [使用指南](GUIDE.md) · [TB 原生接入](NATIVE.md) · [架构决策](.design/README.md#实现与决策)
+Tingly Infer turns local models into a managed inference service. Go programs get a native inference API; operators get one Go binary with admission, scheduling, KV and prefix caching, replicas, budgets, worker isolation and observability. Anthropic Messages is the native request model, OpenAI is served over HTTP, and llama.cpp, stable-diffusion.cpp and MLX run through self-owned purego bindings — no CGO and no Python at runtime.
 
-## 快速开始
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![CGO-free](https://img.shields.io/badge/CGO-disabled-success)](Taskfile.yml)
+[![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE.txt)
+[![Decode 50.8 tok/s](https://img.shields.io/badge/decode-50.8%20tok%2Fs-informational)](#performance)
 
-准备 Go 1.27 和 [Task v3](https://taskfile.dev/installation/)。以下命令在仓库根目录执行。先用纯 Go CPU 路径跑一次 Qwen2.5，首次下载官方 0.5B Instruct Q8_0 权重约 645 MiB。
+[Quick start](#quick-start) · [What it does](#what-it-does) · [Architecture](#architecture) · [Performance](#performance) · [Deployment](#deployment) · [Status](#project-status-and-roadmap) · [Docs](#documentation)
+
+## Why this exists
+
+A thin wrapper is enough to call a model once. A service needs to decide what happens when ten clients arrive at once, when a model is not loaded yet, when a worker crashes, or when the GPU is full. Tingly Infer is that missing half.
+
+- **A management layer, not a proxy.** Infer decides when a model is loaded, which requests may run, which replica holds the KV cache, how much VRAM a model may reserve, and what happens when a native worker crashes. llama.cpp still does the math; Infer makes it manageable.
+- **No CGO, no Python at runtime.** The server, the library and every engine binding build with `CGO_ENABLED=0`. Shared libraries are opened by explicit path with purego. Python appears only in development, as an MLX reference oracle for committed parity fixtures.
+- **Anthropic-first, OpenAI-compatible.** The native Go contract mirrors Anthropic Messages: system blocks, content blocks, `cache_control`, thinking budgets, stop sequences and split usage. OpenAI Chat, completions, embeddings, rerank and images are HTTP adapters over the same runtime. One worker can serve both audiences through [Tingly Box](https://github.com/tingly-dev/tingly-box).
+- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama binding also requires the pinned library version.
+- **Operator tooling included.** YAML `InferenceService` files, `validate`/`pull`/`plan`, readiness and drain, per-model limits, replica placement, crash isolation, Prometheus metrics and request-level tracing.
+
+Infer is deliberately not a gateway: identity, tenants, quotas and public protocol conversion belong to Tingly Box or your own edge. It is also not a reimplementation of llama.cpp: the engines compute, Infer governs.
+
+## Quick start
+
+Requirements: Go 1.27+ and [Task v3](https://taskfile.dev/installation/). Commands run from the repository root.
+
+### 1. First answer, pure Go
+
+No native library, no CGO. This downloads the official Qwen2.5-0.5B-Instruct Q8_0 weights (about 645 MiB, SHA-256 verified; an existing Hugging Face cache is reused).
 
 ```sh
 task example:qwen:fetch
-task example:qwen -- -prompt "中国的首都是哪里？"
+task example:qwen -- -prompt "What is the capital of France?"
 ```
 
-示例输出回答后退出。权重已在本机 Hugging Face 缓存（`~/.cache/huggingface/hub` 或 HF_HUB_CACHE）时，fetch 校验 SHA-256 后直接复用，不重复下载。
+The example prints the answer and exits. It runs on GoInfer, the pure-Go CPU engine.
 
-两个终端试用：`serve:*` 下载缺失权重、构建并在前台启动 worker（Ctrl-C 停止），`curl:*` 对运行中的 worker 发送普通和流式请求并检查回答。需要 Bash、curl 和 jq。
+### 2. Serve a GGUF with llama.cpp
 
 ```sh
-task serve:qwen            # 终端一：纯 Go CPU 启动 Qwen2.5
-task curl:qwen             # 终端二：中文问答
-task serve:hy              # 或腾讯混元 HY-MT1.5，自动安装 llama.cpp
-task curl:hy               # 中英互译
-task curl:hy -- -dry-run   # 只打印 curl 命令；PORT=18200 可换端口
+task llama:fetch    # pinned llama.cpp b13171 runtime for this host -> lib/
+task llama:check    # verify the libraries and device selection
+task start          # build, load .local/qwen.gguf and listen on 127.0.0.1:18191
 ```
 
-参数见[示例说明](script/example/README.md#一键试用)。也可直接用 task start 启动服务，模型默认读取 `.local/qwen.gguf`。
-
-```sh
-task start TARGET=linux:cpu LIB=none
-```
-
-macOS 将目标改为 `mac:cpu`，Windows 改为 `win:cpu`。`LIB=none` 强制使用 GoInfer。另开终端发送请求，下面使用 Bash 语法。
+In another terminal, send a streaming OpenAI Chat request:
 
 ```sh
 curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "qwen2.5-0.5b-instruct",
-    "messages": [{"role":"user","content":"中国的首都是哪里？"}],
+    "messages": [{"role": "user", "content": "What is the capital of France?"}],
     "max_tokens": 64,
     "stream": true
   }'
 ```
 
-流式响应以 `[DONE]` 结束。其他权重的模型 ID 可通过 `curl -fsS http://127.0.0.1:18191/v1/models` 查询。
+The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects the host build (for example `mac:cpu`, `linux:cuda`, `win:amd`); cross-target builds are done with `task build` and `task llama:fetch`, while `task start` must run on the target host. `LIB=none` forces the GoInfer path even when a llama.cpp runtime is installed.
 
-## 生图模型（CPU）
+### 3. Embed it in Go
 
-生图模型由多个文件组成。`image:fetch` 按固定清单把它们放进 `.local/image/<模型>/`：先查本地布局，再用 `IMAGE_SOURCE` 指定的本机文件，然后用共享的 HF 缓存，最后才下载；每个文件都按清单校验大小与 SHA-256。`image:check` 完全离线地校验文件、摘要和 `manifest.json` 来源记录。
+```go
+package main
 
-```sh
-task image:fetch          # SD-Turbo Q8_0，约 1.9 GiB，CPU 可跑
-task image:check
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/tingly-dev/tingly-infer"
+)
+
+func main() {
+	// Empty options select the pure-Go CPU engine. Set Library to a trusted
+	// llama.cpp directory (and Backend "llama") for the llama.cpp engine.
+	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rt.Close() // after the request, outside the callback
+
+	res, err := rt.Chat(context.Background(),
+		[]infer.Message{{Role: "user", Content: "What is the capital of France?"}},
+		infer.ChatOptions{MaxTokens: 32},
+		func(text string) error { fmt.Print(text); return nil },
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("\n%d prompt, %d completion tokens\n",
+		res.Usage().InputTokens, res.Usage().OutputTokens)
+}
 ```
 
-Qwen-Image 与 Qwen-Image-Edit 需要 GPU，权重 11–17 GiB，不随默认流程下载：
+`Runtime` exposes `Handler()`, so the same process can serve OpenAI HTTP. For model IDs, cold starts and replicas, use `infer.NewManager`; see [NATIVE.md](NATIVE.md#按模型-id-冷启动).
 
-```sh
-task image:list
-task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
+## What it does
+
+| Capability | What you get | Reference |
+|---|---|---|
+| Chat and streaming | OpenAI Chat with SSE, stop sequences, seed, logprobs, `response_format` and usage; Anthropic-shaped blocks natively. | [OpenAI parameters](GUIDE.md#openai-参数) · [Anthropic mapping](NATIVE.md#anthropic-messages-映射) |
+| Tools with grammar | `tool_choice` auto/required, incremental `tool_calls`, and GBNF-constrained JSON on llama.cpp instead of prompt-and-pray parsing. | [Tool grammar](.design/generation.md#工具调用语法约束) |
+| Thinking | Per-request thinking budgets; thinking, text and tool-use blocks with Anthropic stop reasons and split usage. | [Anthropic alignment](.design/gateway-usage.md#anthropic-messages-对齐) |
+| Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
+| Audio | mtmd audio projectors; pure-Go WAV decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
+| Embeddings and rerank | `/v1/embeddings` with L2-normalized vectors; `/v1/rerank` cosine ranking (embedding-based, not a cross-encoder). | [Embeddings](GUIDE.md#嵌入模型与-v1embeddings) · [Rerank](.design/generation.md#重排-v1rerank) |
+| Image generation and editing | `/v1/images/generations` and multipart `/v1/images/edits`; text-to-image, img2img and masked repaint. | [Image design](.design/image.md) |
+| Batch | `BatchChat`/`Manager.BatchChat` and `/v1/batches`: per-item errors, deadlines, priority and token chunking. | [Batch inference](.design/control.md#批量推理) |
+| LoRA adapters | Pinned GGUF adapters loaded with the base model; per-request `adapter` and `adapter_scale`; cache partitioned by adapter. | [LoRA adapters](.design/models.md#lora-适配器) |
+| Replicas and cache routing | Up to 16 instances per model; sessions stick to their KV; ready replicas are preferred by prefix and pin weight. | [Cache-aware routing](.design/prefix.md#多副本缓存局部性路由) |
+| KV and prefix cache | Explicit sessions, automatic prefix reuse, Anthropic `cache_control` breakpoints, host/disk offload, f16/q8_0/q4_0 KV. | [Prefix reuse](.design/prefix.md) |
+| Admission and scheduling | Per-model parallel slots, bounded queue with `Retry-After`, request priorities and optional dynamic batching. | [Scheduling](GUIDE.md#调度与容量) |
+| Worker isolation | Each llama.cpp instance can run in a supervised subprocess with crash/hang detection and backoff restart. | [Fault isolation](.design/isolation.md) |
+| Readiness, drain, admin | `/readyz`, `POST /admin/drain`, hot reload, cache flush/forget and session listing, all behind one bearer token. | [Drain and exit](.design/lifecycle.md#排空就绪与进程退出) · [Control plane](.design/control.md) |
+| Observability | Prometheus `/metrics`, a bounded request ring at `/debug/requests`, and structured logs with request IDs and stage timings. | [Prometheus](.design/observability.md#prometheus-指标) · [Tracing](.design/observability.md#请求追踪与-debugrequests) |
+| Model supply | `hfcache` downloads with mirrors, resume and offline mode; `validate`, `pull` and `plan` for pre-flight checks and capacity planning. | [Model lifecycle](.design/lifecycle.md#部署前校验与拉取) · [hfcache](hfcache/doc.go) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+  app["Go application<br/>infer.Open / Manager"] --> mgmt
+  tb["Tingly Box<br/>auth · routing · protocols"] -->|native Go calls| mgmt
+  http["OpenAI HTTP clients"] -->|HTTP / SSE| mgmt
+  subgraph infer["Tingly Infer"]
+    mgmt["Management layer<br/>admission · scheduling · KV/prefix cache<br/>replicas · budgets · isolation"]
+    gen["Generation layer<br/>templates · tokenizers · sampling<br/>tools · thinking · media"]
+    mgmt --> gen
+    gen --> llama["llama.cpp<br/>llama binding (purego)"]
+    gen --> cpu["GoInfer<br/>pure Go CPU"]
+    gen --> sd["stable-diffusion.cpp<br/>sdcpp binding (purego)"]
+    gen -.-> mlx["MLX (experimental)<br/>mlx binding (purego)"]
+  end
 ```
 
-镜像站用 `HF_ENDPOINT`（例如 `https://hf-mirror.com`）或 `IMAGE_ENDPOINT`；token 用 `HF_TOKEN`；离线用 `IMAGE_OFFLINE=1`。本机已有相同文件时用 `IMAGE_SOURCE=<目录或文件>` 直接复用（多个用 `:` 分隔）。文件角色、上游固定提交与管理层的对接见[模型供给](.design/image.md#模型供给)。
+**Edge and protocols.** In production, Tingly Box (TB) is the gateway: it owns API tokens, tenants, routing, quotas and public protocol conversion. Infer does not duplicate that. Standalone, Infer exposes loopback HTTP (OpenAI Chat, completions, embeddings, rerank and images). Its Go contract is Anthropic Messages shaped: system blocks, content blocks, `cache_control`, thinking, stop sequences and usage are first-class fields. TB maps both OpenAI Chat and Anthropic Messages onto the same runtime, so one worker serves both kinds of client.
 
-生图已接入管理层：取到文件后，在 InferenceService 的 `spec.models[].image` 里按角色填路径，`serve` 直接提供 `POST /v1/images/generations` 与 `POST /v1/images/edits`。`task sdcpp:fetch` 安装固定版本的 stable-diffusion.cpp 运行库（默认 `lib/sdcpp/<版本>/<平台>/`），`library` 填该目录；也可以指向自行解压的官方共享库。
+**Management layer.** This is the product. A model registry loads, preloads or evicts models; admission and scheduling assign parallel slots, queue positions and priorities; the cache layer handles explicit sessions, automatic prefixes, `cache_control` pins and host/disk KV offload; replicas route by load and cache locality; resource ledgers enforce VRAM, host memory and context limits; isolation supervises native workers.
+
+**Generation layer.** GGUF metadata selects the adapter, tokenizer and template. Rendering prefers the model's embedded Jinja template or a llama.cpp built-in; sampling, tool grammar, thinking blocks, media parts and Anthropic-style block events live here, shared by every engine.
+
+**Engines.** llama.cpp is loaded through the self-owned `llama` binding, generated from pinned headers and self-checked at load time. GoInfer is a pure-Go CPU fallback for supported models. stable-diffusion.cpp runs through `sdcpp`; MLX runs through `mlx`, though its graph runtime is experimental and not yet wired into the serving manager. Libraries are only opened from explicit, trusted paths — never searched on the system.
+
+**Operations.** Metrics, request tracing, structured logs and the admin API share one request ID and one bearer token. They are operator-facing, not an afterthought.
+
+### Public packages
+
+These packages live at the repository root and can be imported by other programs. Their non-test code depends only on the standard library or purego and never imports `internal/...`.
+
+| Package | Purpose |
+|---|---|
+| [`hfcache`](hfcache/doc.go) | Hugging Face hub cache resolver and downloader: mirrors, resume, offline mode, LFS digests. Standard library only. |
+| [`llama`](llama/doc.go) | Self-owned llama.cpp purego binding generated from pinned b13171 headers, with a recorded symbol/layout manifest and a load-time self-check. |
+| [`mlx`](mlx/doc.go) | mlx-c purego binding: arrays, quantized matmul, attention, RoPE, sampling and KV buffers. |
+| [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` plus safetensors headers → a normalized model plan; graph manifests with digest checks. |
+| [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego binding for text-to-image, img2img and masked repaint. |
+| [`ggml`](ggml/doc.go) | Refuses to load two different ggml builds into one process. |
+| [`limitread`](limitread/doc.go) | Reads untrusted files with a byte ceiling. |
+
+## Performance
+
+Every number below comes from [HISTORY.md](HISTORY.md) and was measured on Linux amd64 CPU. There are no GPU throughput numbers yet. The host was shared (load average roughly 6–21), so treat these as direction and magnitude, not as an SLA; re-run `task bench:backends` on your hardware.
+
+**Engine comparison.** Qwen2.5-0.5B-Instruct Q8_0, 2,048-token context, greedy sampling, 64 output tokens, 8 threads, median of 5 rounds. TTFT is time to first token; prompts are 128 and 1,022 tokens. Evidence: [backend benchmark](HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu).
+
+| Engine | TTFT 128 | Prefill 128 | Decode 128 | TTFT 1,022 | Prefill 1,022 | Decode 1,022 |
+|---|---:|---:|---:|---:|---:|---:|
+| llama.cpp via self-owned binding | 407 ms | 314 tok/s | 50.8 tok/s | 3.26 s | 314 tok/s | 48.1 tok/s |
+| GoInfer, pure Go CPU | 717 ms | 179 tok/s | 48.1 tok/s | 6.10 s | 167 tok/s | 38.3 tok/s |
+
+**Cache and cold-start gains.**
+
+| Workload | Without | With | Evidence |
+|---|---:|---:|---|
+| Repeat a 128-token prompt | 572.06 ms median | 67.99 ms median | [Prefix reuse](HISTORY.md#qwen25-前缀与并发) |
+| Repeat a 1,056-token prompt | 5.303 s | 84.35 ms | [Prefix reuse](HISTORY.md#qwen25-前缀与并发) |
+| Reload Qwen2.5 Q8_0 (645 MiB) | 2.76 s | 0.46 s | [Cold start](HISTORY.md#2026-12-16--冷启动重叠摘要受信摘要缓存与并行组件) |
+| New process, persistent digest cache | 3.05 s | 0.21 s | [Persistent cache](HISTORY.md#2026-12-16--opt-in-持久摘要缓存) |
+| Restore a 694-token KV from host memory | 3.96 s cold compute | 0.44 s restore | [Layered offload](HISTORY.md#2026-12-16--自持绑定的分层-kv-卸载) |
+| Two replicas, same prefixes | 0/20 cache hits | 15/20 cache hits | [Replica routing](HISTORY.md#2026-12-15--多副本缓存局部性路由) |
+| Isolated worker, per token | in-process | +2.9–3.9% | [Isolation](HISTORY.md#2026-12-15--llamacpp-故障隔离) |
+
+The prefix rows repeat nearly identical input, which is the most favorable case; the 1,056-token row was a single observation. The cold-start rows measure parsing and digest work: a new process without the opt-in persistent cache still pays the full SHA-256 read (about 2.4 s for 645 MiB on this host). KV quantization cuts per-token KV memory from 12,288 B (f16) to 6,528 B (q8_0, 53.1%) or 3,456 B (q4_0, 28.1%), but q8_0 changed 11 of 32 greedy tokens versus f16 and q4_0 degraded output badly, so f16 remains the default. On CPU, SD-Turbo generates 256×256 at 1 step in 6.34 s in the native call, including first component load (13.9 s for the first request end to end).
+
+## Model support
+
+| Input | Models verified in this repository | Engine | Notes |
+|---|---|---|---|
+| Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp; GoInfer for Qwen2.5 | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
+| Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
+| Vision | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
+| Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV only in the no-CGO build; audio and images cannot be mixed. |
+| Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
+| Images | SD-Turbo (CPU); Qwen-Image and Qwen-Image-Edit (GPU) | stable-diffusion.cpp | Qwen-Image targets a 24 GB-class GPU (Q8_0 full residency needs 40–48 GB) with 11–17 GiB of weights; not validated on GPU here. |
+| LoRA | A 2 MiB r=8 adapter on Qwen2.5-0.5B | llama.cpp | llama backend only; output changes, scale 0 equals the base model. |
+| MLX weights | mlx-community Qwen2.5, Qwen3 and SmolLM2 in 4/8-bit | mlx graph runtime | Logit parity verified; not wired into the serving manager yet. |
+
+Anything else: point `task inspect` at a trusted GGUF first. Infer selects an adapter from metadata, but the tokenizer, template and engine still have to support it. Large text models, Qwen-Image and any latency-sensitive deployment need a GPU; CUDA, Metal and Vulkan runtimes are installed by `task llama:fetch TARGET=...`. The CPU paths are real, but a 0.5B model on a shared CPU is a development and edge deployment, not a data-centre replacement.
+
+## Deployment
+
+Infer runs as a standalone worker or as an in-process provider behind TB. It listens on loopback only; put TB or a reverse proxy in front for remote access. Authentication is `TINGLY_INFER_API_KEY`; when set, every route — including `/metrics`, `/debug/requests` and `/admin/*` — requires that bearer token. The admin endpoints are only mounted when a key is set.
+
+Declare the service in YAML (`InferenceService`):
 
 ```yaml
-# service.yaml
 apiVersion: infer.tingly.dev/v1alpha1
 kind: InferenceService
-metadata: {name: images}
+metadata: {name: local}
 spec:
+  server: {port: 18191, timeout: 3m}
+  runtime: {library: auto, context: 2048}
+  resources: {maxLoaded: 1}
   models:
-    - id: sd-turbo
-      image:
-        diffusion: .local/image/sd-turbo/model.gguf
-        library: lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
-        threads: 4
-        defaults: {steps: 1, width: 256, height: 256, cfg: 1}
+    - id: qwen
+      path: .local/qwen.gguf
+      lifecycle: {preload: false, keepAlive: 5m}
 ```
+
+Save it at the repository root; paths are relative to the YAML file. [config/local.yaml](config/local.yaml) is the runnable version used below. Pre-flight:
 
 ```sh
-task serve CONFIG=service.yaml
+CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
+./tingly-infer validate --config config/local.yaml          # parse, check files, digests, devices, budgets
+./tingly-infer pull --config config/local.yaml --dry-run    # show what would be downloaded
+./tingly-infer plan -model .local/qwen.gguf -context 2048 -reserve-mib 8192
 ```
 
-非 Linux CPU 主机按 `task sdcpp:fetch` 输出的目录改写 `library`（例如 macOS 的 `darwin-arm64-metal`）。
+`validate` exits non-zero on errors and, with `--strict`, on warnings too. `pull` verifies existing files and never overwrites them. `plan` reads only the GGUF header and reports weights, KV, workspace, fit, and how many complete contexts of the requested length fit per device. It is a planning estimate, not a VRAM measurement.
 
-另开终端生成一张 256×256 的图；`data[0].b64_json` 是 PNG：
+Start the worker. Set the key in this shell first: the admin endpoints are mounted only when the serving process sees it.
 
 ```sh
-curl -fsS http://127.0.0.1:18191/v1/images/generations \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"sd-turbo","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}' \
-  | jq -r '.data[0].b64_json' | base64 -d > cat.png
+export TINGLY_INFER_API_KEY="$(openssl rand -hex 32)"
+task serve CONFIG=config/local.yaml                         # build and start the worker
 ```
 
-图像编辑走 OpenAI 的 multipart 形状：`image` 必填，`mask` 可选，白色或透明像素重绘；`strength` 属于 (0,1]，省略时默认 0.75，越大越偏离原图。`n` 只能为 1，单张输入上限 16 MiB。生成与编辑共用 `spec.models[].image` 的默认值、显存预算、准入、隔离与追踪。
+From another terminal, with the same key exported:
 
 ```sh
-curl -fsS http://127.0.0.1:18191/v1/images/edits \
-  -F model=sd-turbo -F prompt="make it snow" -F strength=0.6 \
-  -F image=@cat.png -F mask=@mask.png \
-  | jq -r '.data[0].b64_json' | base64 -d > cat-snow.png
+curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/readyz
+curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/metrics
+curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
+  'http://127.0.0.1:18191/admin/drain?grace=60s'
 ```
 
-详见[图像生成](.design/image.md)与[图像编辑](.design/image.md#图像编辑img2img-与局部重绘2026-12-15)。
-
-## Task 构建与启动
-
-`task build` 只构建，`task start` 构建并启动本机服务。使用 llama.cpp 时先安装匹配平台的运行库。Infer 可用 `CGO_ENABLED=0` 构建，加载 llama.cpp 仍需要本机动态库。
-
-| 平台 | 默认目标 | 其他目标 |
-|---|---|---|
-| macOS | `mac`（Metal） | `mac:cpu` |
-| Windows | `win:cpu` | `win:amd`、`win:cuda` |
-| Linux | `linux:cpu` | `linux:amd`、`linux:cuda` |
-
-以下命令使用本机默认目标。切换配置时给每条命令传入相同的 `TARGET`，例如 `TARGET=win:amd`。
+To run each llama.cpp instance in a supervised subprocess, stop the worker above and restart it with isolation:
 
 ```sh
-task llama:fetch
-task llama:check
-task start
+task serve CONFIG=config/local.yaml -- -isolation worker
 ```
 
-`llama:fetch` 校验已安装目录，完整时跳过。校验失败时把旧目录改名为同级的 `<target>.invalid-<时间戳>` 备份后重装，最多保留两个备份；`LLAMA_NO_REPAIR=1` 保持原来的拒绝行为。缺少安装时，优先复用本地大小与 SHA-256 均匹配的压缩包。详见[离线安装与设备选择](LLAMA.md#动态库安装)。升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`，它只写 `.local/upgrade/` 报告，不改当前固定版本；流程见[升级与兼容](.design/execution.md#升级与兼容)。
+`/readyz` is the load-balancer probe; `/healthz` carries model, queue, cache, worker and KV state. Drain is irreversible: new requests get 503 with `Retry-After`, in-flight work finishes, and a later `?abort=1` cancels what remains. SIGTERM follows the same path and exits 0 when the drain completes. `/admin/reload`, `/admin/cache/flush`, `/admin/cache/forget` and `/admin/sessions` use the same token.
 
-生图模型另需 stable-diffusion.cpp 运行库（固定发行版，同样校验摘要并优先复用本地归档）：
+Two engine caveats matter in production. First, llama.cpp and stable-diffusion.cpp each ship a ggml build; the `ggml` guard refuses to load two different builds into one process. Run image models in a separate process or enable `-isolation worker`. Second, the native libraries and the weights are trusted input: load them from operator-controlled directories, and do not expose this loopback service directly to untrusted clients.
 
-```sh
-task sdcpp:fetch
-task sdcpp:check
-```
+## Project status and roadmap
 
-## 按需启动与多卡推理
+**Verified on real hardware (Linux amd64 CPU).**
 
-```sh
-# 首次请求加载，空闲五分钟后释放
-task start MODEL=.local/qwen.gguf -- -lazy -keep-alive 5m
+- Pure-Go and llama.cpp CPU paths, including tools, thinking, vision, audio, embeddings, rerank, LoRA, batch, replicas, KV offload and KV quantization.
+- `task e2e`: 19/19 steps on 2026-12-15, including image generation, img2img, drain and YAML service startup.
+- `task parity`: 12/12 required cases against committed baselines after the self-owned llama binding replaced the previous one.
+- A five-minute soak with two replicas and 2,566 requests: goroutines and file descriptors stayed at baseline (+1 / +0), sessions expired to zero, and the error rate and KV ledger showed no leak.
+- SD-Turbo image generation and editing on CPU; isolated worker crash/restart tested end to end.
 
-# 已安装 CUDA 运行库的 Linux 双卡主机，按实际设备名调整
-task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 -gpu-split 3,2 -lazy -keep-alive 5m
-```
+**Not verified yet.** CUDA, Metal, ROCm and Vulkan inference on real GPUs (the binaries build and the missing-device paths are tested; multi-GPU placement and VRAM estimates use simulated devices). Qwen-Image on GPU. Windows isolated-worker handle inheritance. MLX on Apple Silicon: the Go graph builder matches mlx-lm logits exactly on three small models, but runs at about 0.2 token/s on the Linux CPU reference build, and a serving entry point is still proposed. Speculative decoding is blocked: pinned llama.cpp exposes no draft-model API. See the [roadmap](.design/roadmap.md) for the single task tracker, including these hardware items.
 
-用 `task serve CONFIG=config/local.yaml` 启动 [YAML 服务配置](GUIDE.md#yaml-服务配置)。可按模型 ID 配置不同显卡、预热和空闲期限，参见[双卡示例](config/multi-gpu.yaml)。参见[模型清单与 LRU 淘汰](GUIDE.md#按需加载与空闲卸载)、[分层配置](LLAMA.md#多卡分层)和[Go Manager](NATIVE.md#按模型-id-冷启动)。
+The project is pre-1.0. Pin commits, run `task parity` and `task e2e` against your weights, and record new measurements in HISTORY.md.
 
-## 更多能力
+## Documentation
 
-| 能力 | 试一下 | 配置或入口 | 设计 |
-|---|---|---|---|
-| 视觉与音频理解 | `task start MODEL=... -- -mmproj ...` | `-mmproj`、`spec.models[].mmproj` | [图像输入](GUIDE.md#图像输入视觉理解) · [音频输入](GUIDE.md#音频输入语音理解) |
-| 嵌入模型 | `task serve CONFIG=...` 后调用 | `POST /v1/embeddings` | [嵌入模型](GUIDE.md#嵌入模型与-v1embeddings) |
-| 批量推理 | 向 `/v1/batches` 提交内联 JSON | `Runtime.BatchChat`、`Manager.BatchChat` | [批量推理](.design/control.md#批量推理) |
-| LoRA 适配器 | 在 YAML 或 JSON 清单写 `adapters` | 请求字段 `adapter`、`adapter_scale` | [LoRA 适配器](GUIDE.md#lora-适配器) |
-| 多副本与缓存路由 | `replicas: {count: 2}` | `spec.routing.cacheWeight`、`pinWeight` | [多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
-| KV 量化 | `-kv-type q8_0` | `spec.runtime.kvType`、`spec.models[].kvType` | [KV 量化](.design/resources.md#kv-量化) |
-| llama.cpp 绑定 | `task start`（自持 `llama` 包，默认） | `-lib`、`spec.runtime.library` | [llama.cpp 后端](GUIDE.md#llamacpp-后端) · [后端基线](.design/parity.md) |
-| 故障隔离 | `task serve CONFIG=... -- -isolation worker` | `spec.runtime.isolation`、`spec.models[].isolation` | [故障隔离](GUIDE.md#故障隔离) |
-| 请求追踪 | `task start MODEL=... -- -request-ring 256` | `/debug/requests`、`infer.WithObserver` | [请求追踪](.design/observability.md#请求追踪与-debugrequests) |
-| 排空与就绪 | `GET /readyz`、`POST /admin/drain` | `-drain-timeout`、`spec.server.drainTimeout` | [排空、就绪与退出](GUIDE.md#就绪排空与退出) |
-| 部署前校验与拉取 | `task validate CONFIG=...`、`task pull CONFIG=...` | `source`、`mmprojSource` | [部署前校验与模型拉取](GUIDE.md#部署前校验与模型拉取) |
-| MLX（macOS arm64） | `task mlx:fetch`、`task bench:mlx MLX_MODEL=...` | `MLX_LIB`、`MLX_MODEL` | [MLX 接入](.design/mlx.md) |
+The README is the front door. Deeper material is maintained in Chinese today:
 
-## 公共 Go 包
-
-以下包位于仓库根部，可被其他程序直接 import；它们只依赖标准库或 purego，不引用 `internal/...`。原生绑定通过显式路径加载动态库（`Open`/`Load`），不会在系统路径中隐式搜索。
-
-| 包 | 用途 |
+| Document | Contents |
 |---|---|
-| [`hfcache`](hfcache/doc.go) | 按 Hugging Face hub 缓存布局解析与下载模型 |
-| [`llama`](llama/doc.go) | 自持的 llama.cpp purego 绑定：从固定 b13171 头文件生成，`surface.yaml` 记录符号签名、结构布局与头摘要，加载时自检符号和 `llama_version()` |
-| [`mlx`](mlx/doc.go) | mlx-c 的 purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV |
-| [`mlx/graph`](mlx/graph/doc.go) | 导出图清单（`manifest.json` + `.mlxfn`）的匹配与校验 |
-| [`mlx/plan`](mlx/plan/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划 |
-| [`mlx/graph/oracle`](mlx/graph/oracle/oracle.go) | 与 mlx-lm 参考逐位置比较 logit、argmax 与贪心 token |
-| [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定 |
-| [`ggml`](ggml/doc.go) | 同一进程内拒绝加载不同 ggml 构建 |
-| [`limitread`](limitread/doc.go) | 带字节上限读取不可信文件 |
+| [GUIDE.md](GUIDE.md) | Operator manual: downloads, models, tools, vision/audio, embeddings, images, batch, scheduling, sessions, YAML, validation, drain, isolation. |
+| [NATIVE.md](NATIVE.md) | Embedding Infer in Go, Anthropic Messages mapping, TB native mode and the isolation API. |
+| [LLAMA.md](LLAMA.md) | llama.cpp runtime installation, GPU offload, Metal and multi-GPU split. |
+| [HISTORY.md](HISTORY.md) | Dated measurements and verification records; the numbers in the Performance section link here. |
+| [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
+| [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
+| [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |
 
-## 加载自己的 GGUF
+## Contributing
 
 ```sh
-task inspect MODEL=/path/to/model.gguf
-task start MODEL=/path/to/model.gguf
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go vet ./...
+task docs:check          # links, anchors, command names and the design index
+task build:matrix        # cross-build and vet Linux, macOS and Windows
 ```
 
-只加载可信权重、模板和动态库。先查看模型 ID、模板来源与后端要求。默认优先使用 GGUF 内嵌模板。实际可用性还取决于分词器和后端支持。参见[模型兼容性](.design/models.md)及[混元翻译示例](script/example/README.md#腾讯混元-hy-mt15-18b)。
+`task e2e`, `task stress` and `task soak` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
 
-## 接入 Tingly Box
+## License
 
-需要 OpenAI 和 Anthropic 两种协议时，TB 可以在进程内调用 Infer。先准备同级目录的 TB `experiment/tingly-infer` 分支、TB 所需的 CGO 编译环境，以及前文的模型和运行库。
-
-```sh
-task tb:start
-```
-
-默认模型别名为 `local-chat`，服务地址为 `http://127.0.0.1:18477`。TB 负责鉴权、路由和协议，无需同时运行独立服务。参见[令牌获取与双协议验证](NATIVE.md#一键启动)。
-
-## 开发与文档
-
-| 任务 | 入口 |
-|---|---|
-| 运行测试 | `CGO_ENABLED=0 go test ./...`、`go vet ./...` |
-| 跨平台构建 | `task build:matrix`（四个目标 build/vet）· `task check:platforms`（另跑本机测试） |
-| 检查文档 | `task docs:check`（相对链接、锚点、任务名与设计索引） |
-| 端到端冒烟 | `task e2e`（`task e2e -- --list`、`task e2e -- --only chat,vision`） |
-| 查看可用任务 | `task --list` |
-| 集成 Go API | [原生调用](NATIVE.md) · [包结构](.design/packages.md) |
-| 排查性能 | [推理观测](.design/observability.md) · [基准与回归](.design/benchmarks.md) |
-| 理解设计 | [架构图](.design/README.md) · [实现与决策](.design/README.md#实现与决策) |
-| 追溯变更 | [实验记录](HISTORY.md) · [仓库迁移](.design/migration.md) |
-
-## 许可
-
-参见 [MPL 2.0](LICENSE.txt) 和[商业许可](LICENSE-COMMERCIAL.txt)。模型、动态库及第三方依赖各自适用其许可条款。
+Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses.
