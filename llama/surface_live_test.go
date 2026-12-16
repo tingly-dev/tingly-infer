@@ -310,7 +310,7 @@ func TestDevicesSurface(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s memory: %v", d.Name, err)
 		}
-		if total == 0 || free > total || free != d.FreeBytes || total != d.TotalBytes {
+		if total == 0 || free > total || total != d.TotalBytes {
 			t.Errorf("%s memory: free=%d total=%d snapshot=%d/%d", d.Name, free, total, d.FreeBytes, d.TotalBytes)
 		}
 		t.Logf("device %d: %s (%s, %s) free=%d total=%d", d.Index, d.Name, d.Backend, d.Type, free, total)

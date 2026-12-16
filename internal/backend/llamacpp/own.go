@@ -78,6 +78,9 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	var label string
 	var ratios []float32
 	if opts.GPULayers != 0 {
+		if !ValidSplitMode(opts.GPUSplitMode) {
+			return nil, fmt.Errorf("unknown split mode %q", opts.GPUSplitMode)
+		}
 		devices, err = ownOffloadDevices(lib, opts.GPUDevice)
 		if err != nil {
 			return nil, err
@@ -89,15 +92,14 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		label = strings.Join(deviceNames(devices), ",")
 		applyOwnPlacement(&params, devices, ratios, opts.GPULayers, opts.GPUSplitMode)
 	} else {
-		// CPU: pin the placement explicitly. A GPU-capable build defaults to
-		// every visible device, and the runtime has already refused a nonzero
-		// gpu-layers setting.
+		// Explicit CPU path (gpu-layers 0): clear the placement so a
+		// GPU-capable build cannot inherit the library's default devices.
 		params.NGpuLayers = 0
 		params.Devices = nil
 		params.TensorSplit = nil
 	}
 	var weights *memory.Reservation
-	if opts.VRAM != nil {
+	if opts.VRAM != nil && len(devices) > 0 {
 		weights, err = ownReserve(path, devices, ratios, opts)
 		if err != nil {
 			return nil, err
@@ -239,7 +241,7 @@ func ownNoGPU(name string) error {
 
 // applyOwnPlacement mirrors the yzma configureGroup decisions: a single device
 // never splits, multiple devices use layer or row split with the ratios the
-// ledger charged.
+// ledger charged. loadOwn validates mode before calling it.
 func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) {
 	params.NGpuLayers = int32(layers)
 	params.Devices = devices
@@ -586,6 +588,14 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 			return fmt.Errorf("%w: %v (a %s KV cache requires flash attention support on this backend)", contracts.ErrBackend, err, m.kvType)
 		}
 		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	// llama.cpp may shrink the per-sequence cache when the device cannot hold
+	// the requested window (more likely once layers live on a GPU). Refuse it
+	// at creation like the yzma path instead of decoding past the usable KV.
+	if n > 1 && (state.NSeqMax() < uint32(n) || state.NCtxSeq() < uint32(m.window)) {
+		state.Free()
+		lease.Release()
+		return fmt.Errorf("%w: insufficient context per sequence", contracts.ErrBackend)
 	}
 	kv.lease, kv.state = lease, state
 	return nil

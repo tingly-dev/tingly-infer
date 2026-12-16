@@ -52,6 +52,12 @@ symbols:
     - name: llama_model_n_embd_out
       signature: int32_t llama_model_n_embd_out(const struct llama_model*)
       hash: 112128180b57b1a67ff08c7397941e0387224d861a62a9019fc2a56a86de75cc
+    - name: llama_n_ctx_seq
+      signature: uint32_t llama_n_ctx_seq(const struct llama_context*)
+      hash: ef8f5efd680e64bec84eae48f386b173a930ca72e6d99d004b5adf430d916f39
+    - name: llama_n_seq_max
+      signature: uint32_t llama_n_seq_max(const struct llama_context*)
+      hash: e18b1f56143fdb1aac6c2c8efa321e6ca329326bfa5470dab18ea09e7455d99c
     - name: llama_get_embeddings_seq
       signature: float* llama_get_embeddings_seq(struct llama_context*, int32_t)
       hash: 21251ff4179b97b575e1494c53ef508ea51878f76c6054013588a73dd84d047e

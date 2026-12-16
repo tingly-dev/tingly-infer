@@ -365,6 +365,8 @@ type symbols struct {
 	llamaModelFree                      func(modelHandle)
 	llamaModelGetVocab                  func(modelHandle) vocabHandle
 	llamaModelNEmbdOut                  func(modelHandle) int32
+	llamaNCtxSeq                        func(contextHandle) uint32
+	llamaNSeqMax                        func(contextHandle) uint32
 	llamaGetEmbeddingsSeq               func(contextHandle, int32) *float32
 	llamaGetEmbeddings                  func(contextHandle) *float32
 	llamaEncode                         func(contextHandle, batch) int32
@@ -424,6 +426,8 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
 	bindSymbol(&s.llamaModelGetVocab, h, "llama_model_get_vocab", &missing)
 	bindSymbol(&s.llamaModelNEmbdOut, h, "llama_model_n_embd_out", &missing)
+	bindSymbol(&s.llamaNCtxSeq, h, "llama_n_ctx_seq", &missing)
+	bindSymbol(&s.llamaNSeqMax, h, "llama_n_seq_max", &missing)
 	bindSymbol(&s.llamaGetEmbeddingsSeq, h, "llama_get_embeddings_seq", &missing)
 	bindSymbol(&s.llamaGetEmbeddings, h, "llama_get_embeddings", &missing)
 	bindSymbol(&s.llamaEncode, h, "llama_encode", &missing)
@@ -550,6 +554,8 @@ var symbolNames = []string{
 	"llama_model_free",
 	"llama_model_get_vocab",
 	"llama_model_n_embd_out",
+	"llama_n_ctx_seq",
+	"llama_n_seq_max",
 	"llama_get_embeddings_seq",
 	"llama_get_embeddings",
 	"llama_encode",
@@ -634,6 +640,8 @@ var symbolSignatures = map[string]string{
 	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
 	"llama_model_get_vocab":                    "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
 	"llama_model_n_embd_out":                   "int32_t llama_model_n_embd_out(const struct llama_model*)",
+	"llama_n_ctx_seq":                          "uint32_t llama_n_ctx_seq(const struct llama_context*)",
+	"llama_n_seq_max":                          "uint32_t llama_n_seq_max(const struct llama_context*)",
 	"llama_get_embeddings_seq":                 "float* llama_get_embeddings_seq(struct llama_context*, int32_t)",
 	"llama_get_embeddings":                     "float* llama_get_embeddings(struct llama_context*)",
 	"llama_encode":                             "int32_t llama_encode(struct llama_context*, struct llama_batch)",

@@ -68,7 +68,8 @@ type Info struct {
 }
 
 // Device is one GGML backend device. Memory is a snapshot taken when the
-// Device was enumerated; enumerate again to refresh it.
+// Device was enumerated; enumerate again to refresh it. RPC devices report
+// zero memory because probing them is a network round trip.
 type Device struct {
 	Index       int
 	Name        string
@@ -253,11 +254,16 @@ func (l *Library) Devices() ([]Device, error) {
 		if dev == 0 {
 			continue
 		}
-		var free, total uintptr
-		l.sym.ggmlBackendDevMemory(dev, &free, &total)
 		var backend string
 		if reg := l.sym.ggmlBackendDevBackendReg(dev); reg != 0 {
 			backend = l.sym.ggmlBackendRegName(reg)
+		}
+		// An RPC device's memory query is a synchronous round trip to the
+		// server, so enumeration leaves its snapshot empty. Device.Memory
+		// still probes on request.
+		var free, total uintptr
+		if !strings.EqualFold(backend, "RPC") {
+			l.sym.ggmlBackendDevMemory(dev, &free, &total)
 		}
 		out = append(out, Device{
 			Index:       i,
@@ -858,12 +864,30 @@ func (c *Context) usable() error {
 	return nil
 }
 
-// VocabSize returns the vocabulary size of the model behind the context.
+// VocabSize returns the number of tokens in the model vocabulary.
 func (c *Context) VocabSize() int {
 	if c == nil || c.model == nil || c.freed {
 		return 0
 	}
 	return c.model.nVocab
+}
+
+// NSeqMax returns the number of sequences the context can actually hold.
+func (c *Context) NSeqMax() uint32 {
+	if c == nil || c.h == 0 || c.freed {
+		return 0
+	}
+	return c.lib.sym.llamaNSeqMax(c.h)
+}
+
+// NCtxSeq returns the context positions available per sequence. llama.cpp may
+// reduce it below the requested NCtx when device memory cannot hold the full
+// cache, so callers that depend on a per-sequence window should check it.
+func (c *Context) NCtxSeq() uint32 {
+	if c == nil || c.h == 0 || c.freed {
+		return 0
+	}
+	return c.lib.sym.llamaNCtxSeq(c.h)
 }
 
 // Memory returns the context's KV memory. The Memory is owned by the context;
