@@ -30,10 +30,11 @@ type headerSection struct {
 }
 
 type layoutSection struct {
-	Checked int               `json:"checked"`
-	Changed []layoutChange    `json:"changed,omitempty"`
-	Broken  map[string]string `json:"broken,omitempty"`
-	Note    string            `json:"note,omitempty"`
+	Checked  int               `json:"checked"`
+	Changed  []layoutChange    `json:"changed,omitempty"`
+	Broken   map[string]string `json:"broken,omitempty"`
+	Note     string            `json:"note,omitempty"`
+	PinProbe map[string]string `json:"-"`
 }
 
 type behaviorSection struct {
@@ -66,6 +67,7 @@ type report struct {
 	Symbols     []symbolDiff        `json:"symbols,omitempty"`
 	Headers     *headerSection      `json:"headers,omitempty"`
 	Layout      *layoutSection      `json:"layout,omitempty"`
+	Binding     *bindingSection     `json:"binding,omitempty"`
 	Behavior    *behaviorSection    `json:"behavior,omitempty"`
 	Integration *integrationSection `json:"integration,omitempty"`
 	Notes       []string            `json:"notes,omitempty"`
@@ -177,6 +179,10 @@ func (r *report) markdown() string {
 			fmt.Fprintf(&b, "- `%s` failed: %s\n", k, truncate(r.Layout.Broken[k], 500))
 		}
 		b.WriteString("\n")
+	}
+	if r.Binding != nil {
+		b.WriteString("## Self-owned binding\n\n")
+		fmt.Fprintf(&b, "- **%s** — %s\n\n", r.Binding.Status, r.Binding.Detail)
 	}
 	if r.Behavior != nil {
 		b.WriteString("## Behaviour baseline\n\n")

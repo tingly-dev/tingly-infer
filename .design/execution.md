@@ -69,21 +69,23 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **1. 发行产物**　工具按目标三元组复用[安装清单](../script/llama/assets.go) 的归档名，在 GitHub release 中查找同名资产。摘要优先使用 release 资产自带的 `sha256:` digest；发行页没有摘要时必须传 `--sha256`，两者同时存在则必须一致。大小与 SHA-256 都匹配才发布到临时文件并解压。归档改名或拆分按 `NO-GO` 报告，并列出可用文件名；这时先更新 `script/llama/assets.go` 与安装器测试，再重跑。
 
-**2. 符号**　[符号清单](../script/llamaupgrade/manifest/symbols.json) 由 [yzma loader 源码](../script/llamaupgrade/symbols.go) 生成：失败即 `loadError` 的记为 required，其余（可选 API、staging 名称、C++ 修饰名）记为 optional。工具用 `nm -D`（Linux）、`nm -gU`（macOS）或 `dumpbin /exports`（Windows）提取候选库导出，逐库比较 required 缺失、新增绑定前缀符号和 optional 缺失。required 缺失是硬失败；optional 只在**固定库本来导出过**时才算回归，避免把 yzma 有意容忍的能力当作噪声。yzma 升级后运行 `task llama:upgrade-manifest` 重新生成，并有测试对照模块源码防止清单过期。
+**2. 符号**　[符号清单](../script/llamaupgrade/manifest/symbols.json) 由 [yzma loader 源码](../script/llamaupgrade/symbols.go) 生成：失败即 `loadError` 的记为 required，其余（可选 API、staging 名称、C++ 修饰名）记为 optional。自持绑定的 [surface.yaml](../llama/surface.yaml) 中声明的符号会并入 required，因此 yzma 与自研绑定两个消费方都必须能加载候选库。工具用 `nm -D`（Linux）、`nm -gU`（macOS）或 `dumpbin /exports`（Windows）提取候选库导出，逐库比较 required 缺失、新增绑定前缀符号和 optional 缺失。required 缺失是硬失败；optional 只在**固定库本来导出过**时才算回归，避免把 yzma 有意容忍的能力当作噪声。yzma 升级后运行 `task llama:upgrade-manifest` 重新生成，并有测试对照模块源码防止清单过期。
 
-**3. 签名**　按 tag 拉取 `llama.h`、`mtmd.h`、`mtmd-helper.h`、`ggml.h`、`ggml-backend.h` 及编译所需头文件，剥离注释与预处理行后按 `;` 取声明语句，归一化空白并逐符号比较。任何差异都按签名变更报告；报告同时列出扫描头文件中没有声明的 required 符号，便于发现声明搬到了别处。
+**3. 签名**　按 tag 拉取 `llama.h`、`mtmd.h`、`mtmd-helper.h`、`ggml.h`、`ggml-backend.h` 及编译所需头文件，先用 surface 记录的 SHA-256 核对固定头文件是否与自持绑定一致，剥离注释与预处理行后按 `;` 取声明语句，归一化空白并逐符号比较。任何差异都按签名变更报告；报告同时列出扫描头文件中没有声明的 required 符号，便于发现声明搬到了别处。
 
-**4. 结构布局**　选择编译探针而不是文本解析：C++ 探针包含候选头文件，打印 yzma 按值填充的结构体 `sizeof` 和 `offsetof`，与固定头文件的探针结果逐项比较。布局偏移是 ABI 事实，文本比较只能提示人工复核；字段被删除或被移动时探针编译失败本身就是可报告的结论。`mtmd.h` 无条件包含 C++ 标准库，所以探针必须用 C++ 编译器（`CXX` 或 `c++`/`g++`/`clang++`），这是**仅开发工具**的依赖，`CGO_ENABLED=0` 构建不受影响。没有编译器时结论降级为人工复核。探针编译的是候选发行版头文件，属于可信边界之外的内容，只在开发机运行。
+**4. 结构布局**　选择编译探针而不是文本解析：C++ 探针包含候选头文件，打印 yzma 与自持绑定按值填充的结构体（surface 中的参数、batch、mtmd input 结构会并入字段表）的 `sizeof` 和 `offsetof`，与固定头文件的探针结果逐项比较；固定头文件的探针结果还必须与 surface 记录的 size/offset 一致，否则说明绑定清单过期。布局偏移是 ABI 事实，文本比较只能提示人工复核；字段被删除或被移动时探针编译失败本身就是可报告的结论。`mtmd.h` 无条件包含 C++ 标准库，所以探针必须用 C++ 编译器（`CXX` 或 `c++`/`g++`/`clang++`），这是**仅开发工具**的依赖，`CGO_ENABLED=0` 构建不受影响。没有编译器时结论降级为人工复核。探针编译的是候选发行版头文件，属于可信边界之外的内容，只在开发机运行。
 
-**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线绑定录制主机的 CPU、线程数（固定 4）与库版本，用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
+**4.5 自持绑定**　工具在子进程中以普通部署的方式调用 [llama.Check](../llama/llama.go)：解析全部绑定符号、校验 `llama_version()`、从候选目录加载 ggml 后端插件。用子进程是为了让绑定的 `llama_backend_init`/`free` 不影响后面的 yzma 行为探测。绑定拒绝候选库即 `NO-GO`；`-symbols-only` 不运行这一步。项目符号是 yzma 清单的子集，但绑定有独立的符号表和版本字符串，升级后两者都必须通过。
+
+**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线绑定录制主机的 CPU、线程数（固定 4）与库版本，行为探测在子进程中执行，候选库崩溃或内存破坏只会让该步失败并写入报告，不会带走工具本身。用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
 
 **6. 集成门槛**　`-full` 用候选库作为 `YZMA_LIB` 运行 `task e2e` 和 `task soak -- -duration 1m`，环境里沿用 `TINGLY_QWEN`、`TINGLY_EMBED`、`TINGLY_VLM`、`TINGLY_MMPROJ`。不传 `-full` 时报告打印可直接复制的完整命令，结论记为 caveat。
 
-**结果（2026-12-16）**　固定版 b13171 全项通过：317 个 required 符号、317 条声明、89 个布局值、聊天/嵌入/视觉基线与录制值完全一致，结论 `GO`；b13358（同日晚间发行）同样 0 符号缺失、0 声明变化、0 布局变化，行为逐 token 一致，仅因未跑集成门槛记为 `GO-WITH-CAVEATS`。两次都不改动 pin。
+**结果（2026-12-16）**　固定版 b13171 全项通过：317 个 required 符号、317 条声明、97 个布局值、自持绑定加载通过、聊天/嵌入/视觉基线与录制值完全一致，结论 `GO`；b13358（同日晚间发行）同样 0 符号缺失、0 声明变化、0 布局变化，行为逐 token 一致，仅因未跑集成门槛记为 `GO-WITH-CAVEATS`。两次都不改动 pin。
 
 移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`script/llama/assets.go` 的文件名/大小/摘要与 `LLAMA.md`，按需更新安装器目标测试；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
-**限制**　工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
+**限制**　绑定 surface 的符号目前是 yzma 清单的子集，但两者分别校验；`-surface` 可指向其他清单。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 
 ## 后端职责
 

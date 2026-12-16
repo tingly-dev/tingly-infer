@@ -60,7 +60,7 @@ LLAMA_API void llama_appeared(int a);
 }
 
 func TestProbeSourceCoversAllFields(t *testing.T) {
-	src := probeSource([]string{"llama_batch"})
+	src := probeSource([]string{"llama_batch"}, layoutFields)
 	for _, field := range layoutFields["llama_batch"] {
 		if !strings.Contains(src, "offsetof(llama_batch, "+field+")") {
 			t.Fatalf("probe lacks field %s", field)

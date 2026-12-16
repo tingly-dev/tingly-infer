@@ -15,30 +15,35 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+	binding "github.com/tingly-dev/tingly-infer/llama"
 )
 
 const pinVersion = llamapack.Version
 
 type options struct {
-	version      string
-	sha256       string
-	target       string
-	dir          string
-	symbolsOnly  bool
-	noProbe      bool
-	full         bool
-	soakDuration time.Duration
-	model        string
-	embed        string
-	vlm          string
-	mmproj       string
-	manifest     string
-	baseline     string
-	pinLib       string
-	out          string
-	writeBase    bool
-	forceBase    bool
-	emitManifest bool
+	version       string
+	sha256        string
+	target        string
+	dir           string
+	symbolsOnly   bool
+	noProbe       bool
+	full          bool
+	soakDuration  time.Duration
+	model         string
+	embed         string
+	vlm           string
+	mmproj        string
+	manifest      string
+	surface       string
+	baseline      string
+	pinLib        string
+	out           string
+	writeBase     bool
+	forceBase     bool
+	emitManifest  bool
+	bindingCheck  string
+	behaviorProbe string
+	behaviorOut   string
 }
 
 func main() {
@@ -56,16 +61,31 @@ func main() {
 	flag.StringVar(&o.vlm, "vlm-model", os.Getenv("TINGLY_VLM"), "optional vision GGUF")
 	flag.StringVar(&o.mmproj, "mmproj", os.Getenv("TINGLY_MMPROJ"), "optional multimodal projector")
 	flag.StringVar(&o.manifest, "manifest", filepath.Join("script", "llamaupgrade", "manifest", "symbols.json"), "symbol manifest")
+	flag.StringVar(&o.surface, "surface", filepath.Join("llama", "surface.yaml"), "self-owned binding surface contract")
 	flag.StringVar(&o.baseline, "baseline", filepath.Join("script", "llamaupgrade", "baseline", "behavior.json"), "behaviour baseline")
 	flag.StringVar(&o.pinLib, "pin-lib", pinLibDefault(), "installed pinned library directory")
 	flag.StringVar(&o.out, "out", "", "report directory (default .local/upgrade/<version>)")
 	flag.BoolVar(&o.writeBase, "write-baseline", false, "record the behaviour baseline from -pin-lib and exit")
 	flag.BoolVar(&o.forceBase, "force-baseline", false, "with -write-baseline, allow dropping embedding/vision sections")
 	flag.BoolVar(&o.emitManifest, "emit-manifest", false, "regenerate the symbol manifest from the yzma module source and exit")
+	flag.StringVar(&o.bindingCheck, "binding-check", "", "internal: load a directory with the self-owned binding and exit")
+	flag.StringVar(&o.behaviorProbe, "behavior-probe", "", "internal: run the behaviour probe against a directory and exit")
+	flag.StringVar(&o.behaviorOut, "behavior-out", "", "internal: behaviour probe JSON output path")
 	flag.Parse()
 	if o.full && o.soakDuration < time.Minute {
 		fmt.Fprintln(os.Stderr, "llama:upgrade-check: -soak-duration must be at least 1m (script/soak needs a 10s interval, reload lead and 20s settle)")
 		os.Exit(1)
+	}
+
+	if o.bindingCheck != "" {
+		if err := runBindingCheckSelf(o.bindingCheck); err != nil {
+			fmt.Fprintln(os.Stderr, "llama:upgrade-check: binding check:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if o.behaviorProbe != "" {
+		os.Exit(runBehaviorProbeSelf(o))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -249,8 +269,28 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 	if manifest.Pin != pinVersion {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("manifest pin %s differs from internal/llamapack.Version %s", manifest.Pin, pinVersion))
 	}
+	var surface *surfaceDoc
+	if o.surface != "" {
+		surface, err = loadSurface(o.surface)
+		if err != nil {
+			if os.IsNotExist(err) {
+				rep.Notes = append(rep.Notes, "binding surface not found; only the yzma manifest was checked")
+			} else {
+				return nil, err
+			}
+		}
+	}
+	if surface != nil {
+		if surface.Version != pinVersion {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("binding surface version %s differs from internal/llamapack.Version %s", surface.Version, pinVersion))
+		}
+		applySurface(manifest, surface)
+	}
 
 	work := filepath.Join(".local", "upgrade", o.version)
+	if err := os.MkdirAll(work, 0755); err != nil {
+		return nil, err
+	}
 	candidateDir := o.dir
 	var artifacts []artifactReport
 	if candidateDir == "" {
@@ -308,6 +348,11 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			return nil, err
 		}
 	}
+	if surface != nil {
+		if problems := surfaceHeaderProblems(surface, pinHeaders); len(problems) > 0 {
+			blockers = append(blockers, "binding surface does not match the pinned headers: "+strings.Join(problems, "; "))
+		}
+	}
 	headerProblems := append(pinProblems, nextProblems...)
 	rep.Headers = buildHeaderSection(manifest, pinHeaders, nextHeaders, headerProblems)
 	if rep.Headers.Note != "" {
@@ -322,19 +367,37 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			caveats = append(caveats, "signature changed: "+c.Symbol)
 		}
 	}
+	fields := layoutFields
+	if surface != nil {
+		fields = surfaceFields(surface)
+	}
 	switch {
 	case o.noProbe:
 		rep.Layout = &layoutSection{Note: "layout probe disabled by -no-probe; manual review required"}
 	case !usableHeaders(pinHeaders) || !usableHeaders(nextHeaders):
 		rep.Layout = &layoutSection{Note: "essential headers (llama.h, mtmd.h) unavailable; manual review required"}
 	default:
-		rep.Layout = buildLayoutSection(pinHdr, nextHdr, work, o.version)
+		rep.Layout = buildLayoutSection(pinHdr, nextHdr, work, o.version, fields)
 		if len(rep.Layout.Changed) > 0 || len(rep.Layout.Broken) > 0 {
 			blockers = append(blockers, fmt.Sprintf("struct layout changed (%d values, %d broken structs)", len(rep.Layout.Changed), len(rep.Layout.Broken)))
+		}
+		if surface != nil && len(rep.Layout.PinProbe) > 0 {
+			if problems := surfaceLayoutProblems(surface, rep.Layout.PinProbe); len(problems) > 0 {
+				blockers = append(blockers, "binding surface layout is stale: "+strings.Join(problems, "; "))
+			}
 		}
 	}
 	if rep.Layout.Note != "" {
 		caveats = append(caveats, "struct layout not verified: "+rep.Layout.Note)
+	}
+
+	// The self-owned binding is a separate consumer; check it in a child
+	// process so its llama_backend_init/free cannot disturb the yzma probe.
+	rep.Binding = runBindingGate(candidateDir)
+	if rep.Binding.Status == "FAIL" {
+		blockers = append(blockers, "self-owned binding rejected the candidate: "+rep.Binding.Detail)
+	} else if rep.Binding.Status == "SKIP" {
+		caveats = append(caveats, "self-owned binding check skipped: "+rep.Binding.Detail)
 	}
 
 	// Behaviour baseline.
@@ -349,7 +412,7 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			return nil, baseErr
 		}
 		paths := behaviorPaths{Model: o.model, Embed: o.embed, VLM: o.vlm, MMProj: o.mmproj}
-		got, skips, probeErr := runBehavior(candidateDir, paths)
+		got, skips, probeErr := runBehaviorProbe(candidateDir, paths, filepath.Join(work, "behavior.json"))
 		rep.Behavior.Skips = skips
 		if probeErr != nil {
 			rep.Behavior.Checks["chat"] = behaviorCheck{Status: "ERROR", Detail: probeErr.Error()}
@@ -423,7 +486,7 @@ func buildHeaderSection(m *symManifest, pin, next map[string][]byte, problems []
 	return h
 }
 
-func buildLayoutSection(pinDir, nextDir, work, version string) *layoutSection {
+func buildLayoutSection(pinDir, nextDir, work, version string, fields map[string][]string) *layoutSection {
 	pinWork := filepath.Join(work, "probe-"+pinVersion)
 	nextWork := filepath.Join(work, "probe-"+version)
 	if err := os.MkdirAll(pinWork, 0755); err != nil {
@@ -432,19 +495,19 @@ func buildLayoutSection(pinDir, nextDir, work, version string) *layoutSection {
 	if err := os.MkdirAll(nextWork, 0755); err != nil {
 		return &layoutSection{Note: "probe workdir: " + err.Error()}
 	}
-	pin, brokenPin, err := runLayoutProbe(pinDir, pinWork)
+	pin, brokenPin, err := runLayoutProbe(pinDir, pinWork, fields)
 	if err != nil {
 		return &layoutSection{Note: "layout probe unavailable: " + err.Error() + "; manual review required"}
 	}
 	if len(brokenPin) > 0 {
 		return &layoutSection{Note: "the pinned headers no longer compile against the field list; update layoutFields", Broken: brokenPin}
 	}
-	next, broken, err := runLayoutProbe(nextDir, nextWork)
+	next, broken, err := runLayoutProbe(nextDir, nextWork, fields)
 	if err != nil {
-		return &layoutSection{Note: "candidate layout probe unavailable: " + err.Error()}
+		return &layoutSection{Note: "candidate layout probe unavailable: " + err.Error(), PinProbe: pin}
 	}
 	d := compareLayouts(pin, next, broken)
-	return &layoutSection{Checked: d.Checked, Changed: d.Changed, Broken: d.Broken}
+	return &layoutSection{Checked: d.Checked, Changed: d.Changed, Broken: d.Broken, PinProbe: pin}
 }
 
 func removedRequired(symbols []symbolDiff) int {
@@ -704,5 +767,130 @@ func verifyManifestAgainstPin(m *symManifest, dir, target string) error {
 		return fmt.Errorf("pinned library %s is missing manifest symbols: %s", dir, strings.Join(bad, ", "))
 	}
 	fmt.Println("manifest verified against", dir)
+	return nil
+}
+
+type behaviorProbeOutput struct {
+	Baseline *behaviorBaseline `json:"baseline,omitempty"`
+	Skips    []string          `json:"skips,omitempty"`
+	Error    string            `json:"error,omitempty"`
+}
+
+func runBehaviorProbeSelf(o options) int {
+	paths := behaviorPaths{Model: o.model, Embed: o.embed, VLM: o.vlm, MMProj: o.mmproj}
+	b, skips, err := runBehavior(o.behaviorProbe, paths)
+	out := behaviorProbeOutput{Baseline: b, Skips: skips}
+	if err != nil {
+		out.Error = err.Error()
+	}
+	data, mErr := json.Marshal(out)
+	if mErr != nil {
+		fmt.Fprintln(os.Stderr, "behavior probe:", mErr)
+		return 1
+	}
+	if o.behaviorOut == "" {
+		fmt.Println(string(data))
+		return 0
+	}
+	if err := os.MkdirAll(filepath.Dir(o.behaviorOut), 0755); err != nil {
+		fmt.Fprintln(os.Stderr, "behavior probe:", err)
+		return 1
+	}
+	if err := os.WriteFile(o.behaviorOut, data, 0644); err != nil {
+		fmt.Fprintln(os.Stderr, "behavior probe:", err)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "behavior probe:", err)
+		return 1
+	}
+	return 0
+}
+
+// runBehaviorProbe runs the native probe in a child process. A candidate that
+// crashes or corrupts memory then costs the probe, not the report.
+func runBehaviorProbe(dir string, paths behaviorPaths, out string) (*behaviorBaseline, []string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []string{"-behavior-probe", dir, "-behavior-out", out, "-model", paths.Model}
+	if paths.Embed != "" {
+		args = append(args, "-embed-model", paths.Embed)
+	}
+	if paths.VLM != "" {
+		args = append(args, "-vlm-model", paths.VLM)
+	}
+	if paths.MMProj != "" {
+		args = append(args, "-mmproj", paths.MMProj)
+	}
+	_ = os.Remove(out)
+	cmd := exec.Command(exe, args...)
+	raw, runErr := cmd.CombinedOutput()
+	data, readErr := os.ReadFile(out)
+	if readErr != nil {
+		msg := strings.TrimSpace(string(raw))
+		if runErr == nil {
+			runErr = readErr
+		}
+		return nil, nil, fmt.Errorf("%v: %s", runErr, truncate(msg, 800))
+	}
+	var res behaviorProbeOutput
+	if err := json.Unmarshal(data, &res); err != nil {
+		return nil, nil, fmt.Errorf("behavior probe output: %w", err)
+	}
+	if res.Error != "" {
+		return nil, res.Skips, errors.New(res.Error)
+	}
+	if runErr != nil {
+		return nil, res.Skips, fmt.Errorf("behavior probe: %v", runErr)
+	}
+	if res.Baseline == nil {
+		return nil, res.Skips, errors.New("behavior probe returned no baseline")
+	}
+	return res.Baseline, res.Skips, nil
+}
+
+// bindingGate
+type bindingSection struct {
+	Status string `json:"status"` // PASS, FAIL, SKIP
+	Detail string `json:"detail"`
+}
+
+func runBindingGate(dir string) *bindingSection {
+	out, err := runBindingCheck(dir)
+	if err != nil {
+		return &bindingSection{Status: "FAIL", Detail: truncate(err.Error(), 800)}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "binding ok:") {
+			return &bindingSection{Status: "PASS", Detail: strings.TrimSpace(line)}
+		}
+	}
+	return &bindingSection{Status: "PASS", Detail: "binding loaded"}
+}
+
+func runBindingCheck(dir string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command(exe, "-binding-check", dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+// runBindingCheckSelf runs in the child process. It exercises the public
+// binding exactly as a deployment would: resolve every required symbol, check
+// llama_version() and load the backend plugins from the candidate directory.
+func runBindingCheckSelf(dir string) error {
+	info, err := binding.Check(binding.Options{LibraryPath: dir})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("binding ok: llama_version=%s path=%s symbols=%d\n", info.ReportedVersion, info.Path, len(info.Symbols))
 	return nil
 }
