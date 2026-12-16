@@ -9,7 +9,7 @@
 //	go run ./script/check test       # go test -count=1 ./...
 //	go run ./script/check race       # targeted -race packages (slower)
 //	go run ./script/check docs       # Markdown links, task names, design index
-//	go run ./script/check generated  # notices, bindings, surface manifest, Taskfile
+//	go run ./script/check generated  # notices, licences, bindings, surface manifest, Taskfile
 //	go run ./script/check tidy       # go mod tidy leaves no diff
 //	go run ./script/check build      # cross-platform build and vet matrix
 //	go run ./script/check release    # build release archives into a temp dir and verify
@@ -69,7 +69,7 @@ var defaultChecks = []*check{
 	},
 	{
 		name:        "generated",
-		description: "script/notices, llamagen -check, regenerated bindings and `task --list-all` are current",
+		description: "script/notices, script/licenses -check, llamagen -check, regenerated bindings and `task --list-all` are current",
 		fast:        true,
 		run:         checkGenerated,
 	},

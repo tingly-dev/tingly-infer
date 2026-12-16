@@ -26,7 +26,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 - 绝不猜测：缺少 `LICENSE`/`COPYING`、MIT/BSD/自定义文本找不到版权行、模块源码目录不可读时，生成直接失败，错误信息带模块路径；`components.json` 声明的类型与文件内容不一致也失败。
 - 确定性：模块按路径排序，行尾统一为 LF，不含时间戳或本地缓存路径；正文来自固定版本的模块归档，同一份模块图输出相同字节。
 - 体积：当前 14 个模块、5 种许可文本、3 个 NOTICE，约 33 KB。正文一律完整输出；单份正文达到 64 KiB 时在节头标注“按原文完整输出、未截断”，从不截断。
-- 生成与校验：`go run ./script/licenses -write` 重写文件并报告模块数与字节数，`-check` 报告漂移；`task release` 在构建前重新生成，容器构建也先执行 `-check`。
+- 生成与校验：`go run ./script/licenses -write` 重写文件并报告模块数与字节数，`-check` 报告漂移；`task release` 在构建前重新生成，容器构建也先执行 `-check`。`go run ./script/check generated`（即 `task check:generated`）同样调用 `-check`，所以 `task check` 会直接报告陈旧的 `THIRD_PARTY_LICENSES.txt`，无需等到 `go test ./...`。`script/check` 只依赖 `-check` 的退出状态并转述其诊断输出，不解析文本；`go run` 会把生成器的 0/1/2 退出码折叠为非零。
 - 分发：归档根目录同时包含 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt`，二者缺失都会让发布失败；两个容器镜像都放到 `/usr/share/doc/tingly-infer/`。`tingly-infer licenses` 会为每个组件打印许可原文链接，并说明正文是否随文件附带。
 - 边界：llama.cpp、stable-diffusion.cpp、MLX 与 mlx-c 不是 Go 模块，未编译进二进制，也不随归档分发，因此不在该文件中，仍只有链接；它们的许可与上游链接只在 `THIRD_PARTY_NOTICES.md`，唯一例外是内含 llama.cpp 与演示模型的 `cpu` 镜像，声明已写明。模型权重同样不随本仓库分发。
 
@@ -61,6 +61,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 ```sh
 go run ./script/notices            # 声明是否与数据一致
 go run ./script/licenses -check    # 许可记录与许可全文是否与模块图一致
+go run ./script/check generated    # 上面两项加上 llamagen 与 Taskfile 的生成物检查
 CGO_ENABLED=0 go test ./internal/notices ./internal/licenses
 CGO_ENABLED=0 go test ./...
 task docs:check

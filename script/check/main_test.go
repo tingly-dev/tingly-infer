@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -238,6 +241,95 @@ func TestCheckArgumentErrorsUseUsageExit(t *testing.T) {
 	}
 	if !strings.Contains(stderr, `unexpected argument "extra"`) {
 		t.Errorf("stderr does not explain the argument error:\n%s", stderr)
+	}
+}
+
+// TestGeneratedDetectsStaleLicenseRecord proves the licence record is part of
+// `generated`: a clean tree passes, and one byte of drift fails with the
+// stale file and the command that regenerates it. The test runs on a copy so
+// the checkout is never modified.
+func TestGeneratedDetectsStaleLicenseRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the real generators")
+	}
+	if _, err := exec.LookPath("task"); err != nil {
+		t.Skip("the task binary is not in PATH")
+	}
+	src, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	copyTree(t, src, root)
+	c := &context{root: root, out: io.Discard, errOut: io.Discard}
+	// Any drift fails here, not just the licence record; that is `generated`
+	// working as intended, but on a dirty checkout it is not this test's
+	// subject, so name the tree in the message.
+	if err := checkGenerated(c); err != nil {
+		t.Fatalf("generated on the copied working tree: %v", err)
+	}
+
+	path := filepath.Join(root, "THIRD_PARTY_LICENSES.txt")
+	current, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(current, "deliberately stale\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = checkGenerated(c)
+	if err == nil {
+		t.Fatal("generated accepted a stale THIRD_PARTY_LICENSES.txt")
+	}
+	for _, want := range []string{"THIRD_PARTY_LICENSES.txt", "go run ./script/licenses -write"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+// copyTree copies the repository's working tree into dst. git lists the tree so
+// ignored local artifacts (model weights, archives, caches) stay behind; the
+// copy only needs what the generators read. Tracked files deleted locally are
+// skipped, and untracked files are included so the test sees work in progress.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	listing, err := exec.Command("git", "-C", src,
+		"ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+	if err != nil {
+		t.Skipf("cannot list the working tree with git: %v", err)
+	}
+	for _, rel := range strings.Split(string(listing), "\x00") {
+		if rel == "" {
+			continue
+		}
+		source := filepath.Join(src, rel)
+		// Never copy the destination into itself when TMPDIR sits inside the
+		// repository.
+		if source == dst || strings.HasPrefix(source, dst+string(filepath.Separator)) {
+			continue
+		}
+		info, err := os.Stat(source)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		target := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, data, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

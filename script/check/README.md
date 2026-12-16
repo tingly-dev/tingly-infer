@@ -20,7 +20,7 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | Check | What it runs | In `all` | Needs |
 |---|---|---|---|
 | `fmt` | `gofmt -l` over the visible top-level entries (never rewrites; lists files and the `gofmt -w` fix). Hidden directories such as `.claude/worktrees` and `.local` are skipped, and `testdata` golden files are excluded because they keep raw generator output. | yes | `gofmt` (found through `go env GOROOT`) |
-| `generated` | `go run ./script/notices`, `go run ./script/llamagen -check`, a temporary regeneration of `llama/bindings_gen.go` compared byte for byte, and `task --list-all` | yes | `task` v3 |
+| `generated` | `go run ./script/notices`, `go run ./script/licenses -check`, `go run ./script/llamagen -check`, a temporary regeneration of `llama/bindings_gen.go` compared byte for byte, and `task --list-all` | yes | `task` v3 |
 | `tidy` | `go mod tidy -diff` (must print nothing) | yes | — |
 | `docs` | `CGO_ENABLED=0 go test -count=1 ./script/docs` — links, task names, design index | yes | — |
 | `vet` | `CGO_ENABLED=0 go vet ./...` and `go vet -tags mlxspike ./...` | yes | — |
@@ -58,6 +58,13 @@ A missing prerequisite is reported as `SKIP` with the reason in `all` (exit 3).
 A direct invocation of that same check fails (exit 1): asking for one check
 explicitly must not look green when it did not run. Today only `race` (no C
 toolchain) and `generated` (no `task` binary) can skip.
+
+`generated` never parses generator output: it propagates each step's exit
+status, relays the diagnostics on failure, then names the stale file and the
+command that regenerates it. The licences step is
+`go run ./script/licenses -check`, which reports drift (notices and
+`llamagen -check` work the same way); a `go run` wrapper collapses the
+generator's 0/1/2 status to zero/non-zero, which is all this check needs.
 
 ## CI mapping
 

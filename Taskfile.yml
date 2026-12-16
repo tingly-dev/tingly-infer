@@ -78,7 +78,7 @@ tasks:
       - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check docs {{.CLI_ARGS}}
 
   check:generated:
-    desc: Verify notices, llama bindings, the surface manifest and Taskfile.yml are current
+    desc: Verify notices, the licence record, llama bindings, the surface manifest and Taskfile.yml are current
     cmds:
       - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check generated {{.CLI_ARGS}}
 
