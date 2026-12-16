@@ -3,7 +3,7 @@ module github.com/tingly-dev/tingly-infer
 go 1.27.0
 
 require (
-	github.com/ebitengine/purego v0.10.1
+	github.com/ebitengine/purego v0.11.3
 	github.com/hybridgroup/yzma v1.35.0
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/townsendmerino/aikit/v2 v2.2.1

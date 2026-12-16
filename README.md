@@ -169,6 +169,7 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 
 | 包 | 用途 |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | 按 Hugging Face hub 缓存布局解析与下载模型 |
+| [`llama`](llama/doc.go) | 自持的 llama.cpp purego 绑定：从固定 b13171 头文件生成，`surface.yaml` 记录符号签名、结构布局与头摘要，加载时自检符号和 `llama_version()` |
 | [`mlx`](mlx/doc.go) | mlx-c 的 purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV |
 | [`mlx/graph`](mlx/graph/doc.go) | 导出图清单（`manifest.json` + `.mlxfn`）的匹配与校验 |
 | [`mlx/plan`](mlx/plan/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划 |
