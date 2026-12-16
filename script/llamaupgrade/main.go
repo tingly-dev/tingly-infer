@@ -33,6 +33,8 @@ type options struct {
 	embed        string
 	vlm          string
 	mmproj       string
+	qwen3        string
+	lora         string
 	manifest     string
 	surface      string
 	baseline     string
@@ -57,6 +59,8 @@ func main() {
 	flag.StringVar(&o.model, "model", env("TINGLY_QWEN", ".local/qwen.gguf"), "chat GGUF for the behaviour baseline")
 	flag.StringVar(&o.embed, "embed-model", os.Getenv("TINGLY_EMBED"), "optional embedding GGUF")
 	flag.StringVar(&o.vlm, "vlm-model", os.Getenv("TINGLY_VLM"), "optional vision GGUF")
+	flag.StringVar(&o.qwen3, "qwen3-model", os.Getenv("TINGLY_QWEN3"), "optional second chat GGUF used by the thinking cases")
+	flag.StringVar(&o.lora, "lora-model", os.Getenv("TINGLY_LORA"), "optional LoRA GGUF used by the adapter case")
 	flag.StringVar(&o.mmproj, "mmproj", os.Getenv("TINGLY_MMPROJ"), "optional multimodal projector")
 	flag.StringVar(&o.manifest, "manifest", filepath.Join("script", "llamaupgrade", "manifest", "symbols.json"), "symbol manifest")
 	flag.StringVar(&o.surface, "surface", filepath.Join("llama", "surface.yaml"), "self-owned binding surface contract")
@@ -65,9 +69,10 @@ func main() {
 	flag.StringVar(&o.pinLib, "pin-lib", pinLibDefault(), "installed pinned library directory")
 	flag.StringVar(&o.out, "out", "", "report directory (default .local/upgrade/<version>)")
 	flag.BoolVar(&o.writeBase, "write-baseline", false, "record the behaviour baseline from -pin-lib and exit")
-	flag.BoolVar(&o.forceBase, "force-baseline", false, "with -write-baseline, allow dropping embedding/vision sections")
+	flag.BoolVar(&o.forceBase, "force-baseline", false, "with -write-baseline, allow dropping records whose assets are missing")
 	flag.StringVar(&o.bindingCheck, "binding-check", "", "internal: load a directory with the self-owned binding and exit")
 	flag.Parse()
+	resolveModelPaths(&o)
 	if o.full && o.soakDuration < time.Minute {
 		fmt.Fprintln(os.Stderr, "llama:upgrade-check: -soak-duration must be at least 1m (script/soak needs a 10s interval, reload lead and 20s settle)")
 		os.Exit(1)
@@ -111,6 +116,19 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "llama:upgrade-check:", err)
 		os.Exit(1)
+	}
+}
+
+// resolveModelPaths makes every model flag absolute before the parity suite
+// resolves it relative to the suite directory.
+func resolveModelPaths(o *options) {
+	for _, path := range []*string{&o.model, &o.embed, &o.vlm, &o.mmproj, &o.qwen3, &o.lora} {
+		if *path == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(*path); err == nil {
+			*path = abs
+		}
 	}
 }
 
@@ -186,7 +204,7 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 
 	manifest, err := loadManifest(o.manifest)
 	if err != nil {
-		return nil, fmt.Errorf("manifest %s: %w (regenerate with -emit-manifest)", o.manifest, err)
+		return nil, fmt.Errorf("manifest %s: %w (review or update the committed manifest)", o.manifest, err)
 	}
 	if manifest.Pin != pinVersion {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("manifest pin %s differs from internal/llamapack.Version %s", manifest.Pin, pinVersion))
@@ -355,6 +373,9 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			return nil, err
 		}
 		rep.Behavior.Skips = skips
+		if c := checks["chat"]; c.Status == "SKIP" && modelExists(o.model) {
+			blockers = append(blockers, "chat behaviour did not run: "+c.Detail)
+		}
 		for key, c := range checks {
 			switch c.Status {
 			case "FAIL":
@@ -600,6 +621,8 @@ func integrationEnv(o options, candidateDir string) []string {
 		{"TINGLY_EMBED", o.embed},
 		{"TINGLY_VLM", o.vlm},
 		{"TINGLY_MMPROJ", o.mmproj},
+		{"TINGLY_QWEN3", o.qwen3},
+		{"TINGLY_LORA", o.lora},
 	} {
 		if kv[1] != "" {
 			env = append(env, kv[0]+"="+kv[1])

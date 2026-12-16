@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 // TestBaselineSuiteParses guards the shipped case matrix. It does not resolve
@@ -82,6 +84,9 @@ func TestParitySuiteAndBaseline(t *testing.T) {
 	base, err := readBaseline(filepath.Join("..", "..", "benchmark", "baseline", "parity.json"))
 	if err != nil {
 		t.Fatalf("committed baseline: %v", err)
+	}
+	if base.Pin != llamapack.Version {
+		t.Fatalf("baseline pin %s does not match the pinned %s; re-record it", base.Pin, llamapack.Version)
 	}
 	for name := range required {
 		if _, ok := base.Cases[name]; !ok {

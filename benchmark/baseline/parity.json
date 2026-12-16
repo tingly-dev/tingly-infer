@@ -2745,7 +2745,7 @@
       "completion": 17,
       "tool_calls": [
         {
-          "id": "call_5FFMN55ASL567YXM6DAUG5TO3E",
+          "id": "",
           "type": "function",
           "function": {
             "name": "get_weather",

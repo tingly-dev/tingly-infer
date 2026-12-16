@@ -69,7 +69,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **1. 发行产物**　工具按目标三元组复用[安装清单](../script/llama/assets.go) 的归档名，在 GitHub release 中查找同名资产。摘要优先使用 release 资产自带的 `sha256:` digest；发行页没有摘要时必须传 `--sha256`，两者同时存在则必须一致。大小与 SHA-256 都匹配才发布到临时文件并解压。归档改名或拆分按 `NO-GO` 报告，并列出可用文件名；这时先更新 `script/llama/assets.go` 与安装器测试，再重跑。
 
-**2. 符号**　[符号清单](../script/llamaupgrade/manifest/symbols.json) 由 [yzma loader 源码](../script/llamaupgrade/symbols.go) 生成：失败即 `loadError` 的记为 required，其余（可选 API、staging 名称、C++ 修饰名）记为 optional。自持绑定的 [surface.yaml](../llama/surface.yaml) 中声明的符号会并入 required，因此 yzma 与自研绑定两个消费方都必须能加载候选库。工具用 `nm -D`（Linux）、`nm -gU`（macOS）或 `dumpbin /exports`（Windows）提取候选库导出，逐库比较 required 缺失、新增绑定前缀符号和 optional 缺失。required 缺失是硬失败；optional 只在**固定库本来导出过**时才算回归，避免把 yzma 有意容忍的能力当作噪声。yzma 升级后运行 `task llama:upgrade-manifest` 重新生成，并有测试对照模块源码防止清单过期。
+**2. 符号**　[符号清单](../script/llamaupgrade/manifest/symbols.json) 是提交在仓库里的 required/optional 符号集合；自持绑定的 [surface.yaml](../llama/surface.yaml) 中声明的符号会并入 required。工具用 `nm -D`（Linux）、`nm -gU`（macOS）或 `dumpbin /exports`（Windows）提取候选库导出，逐库比较 required 缺失、新增绑定前缀符号和 optional 缺失。required 缺失是硬失败；optional 只在**固定库本来导出过**时才算回归。清单不再从第三方模块生成：切换绑定后它冻结为静态契约，升级候选库时按报告人工审阅 diff。
 
 **3. 签名**　按 tag 拉取 `llama.h`、`mtmd.h`、`mtmd-helper.h`、`ggml.h`、`ggml-backend.h` 及编译所需头文件，先用 surface 记录的 SHA-256 核对固定头文件是否与自持绑定一致，剥离注释与预处理行后按 `;` 取声明语句，归一化空白并逐符号比较。任何差异都按签名变更报告；报告同时列出扫描头文件中没有声明的 required 符号，便于发现声明搬到了别处。
 

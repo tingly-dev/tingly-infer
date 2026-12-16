@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +40,8 @@ func setParityEnv(o options) error {
 		{"TINGLY_EMBED", o.embed},
 		{"TINGLY_VLM", o.vlm},
 		{"TINGLY_MMPROJ", o.mmproj},
+		{"TINGLY_QWEN3", o.qwen3},
+		{"TINGLY_LORA", o.lora},
 	} {
 		if pair[1] == "" {
 			continue
@@ -58,7 +61,7 @@ func runParityCheck(ctx context.Context, dir string, o options) (map[string]beha
 	}
 	runner := parity.Runner{
 		Engines: engines.Registry(), Library: dir, Table: os.Stderr, Report: io.Discard,
-		BaselinePath: o.baseline,
+		BaselinePath: o.baseline, LaxRequired: true,
 	}
 	rep, err := runner.RunFile(ctx, o.suite)
 	if err != nil {
@@ -128,6 +131,8 @@ func aggregateCases(cases []parity.CaseReport) behaviorCheck {
 }
 
 // recordBaseline writes the parity reference outputs from the pinned runtime.
+// It records to a temporary file first and refuses to drop a committed case
+// whose assets are missing now, unless -force-baseline was passed.
 func recordBaseline(ctx context.Context, o options) error {
 	if _, err := os.Stat(o.pinLib); err != nil {
 		return fmt.Errorf("pinned library: %w", err)
@@ -135,9 +140,23 @@ func recordBaseline(ctx context.Context, o options) error {
 	if err := setParityEnv(o); err != nil {
 		return err
 	}
+	old := map[string]bool{}
+	if data, err := os.ReadFile(o.baseline); err == nil {
+		var b parity.Baseline
+		if err := json.Unmarshal(data, &b); err != nil {
+			return fmt.Errorf("%s: %w", o.baseline, err)
+		}
+		for name := range b.Cases {
+			old[name] = true
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp := o.baseline + ".tmp"
+	defer os.Remove(tmp)
 	runner := parity.Runner{
 		Engines: engines.Registry(), Library: o.pinLib, Table: os.Stderr, Report: io.Discard,
-		BaselinePath: o.baseline, WriteBaseline: true,
+		BaselinePath: tmp, WriteBaseline: true,
 	}
 	rep, err := runner.RunFile(ctx, o.suite)
 	if err != nil {
@@ -146,6 +165,35 @@ func recordBaseline(ctx context.Context, o options) error {
 	if rep.Passed == 0 {
 		return errors.New("no parity case ran; set TINGLY_QWEN (and the optional model variables) before recording")
 	}
+	data, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
+	}
+	var next parity.Baseline
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	var missing []string
+	for name := range old {
+		if _, ok := next.Cases[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 && !o.forceBase {
+		return fmt.Errorf("refusing to drop baseline records %s; set the missing model variables or pass -force-baseline", strings.Join(missing, ", "))
+	}
+	if err := os.Rename(tmp, o.baseline); err != nil {
+		return err
+	}
 	fmt.Println("baseline written:", o.baseline)
 	return nil
+}
+
+// modelExists reports whether a configured model path is present.
+func modelExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
 }

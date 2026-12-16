@@ -349,6 +349,14 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 	if opts.GPUWeightMiB > 0 {
 		size = opts.GPUWeightMiB << 20
 	}
+	// Adapter buffers are allocated next to the weights and follow the same
+	// layer placement. reserveIsolated and the Metal planner charge them the
+	// same way.
+	for _, a := range opts.Adapters {
+		if as, err := os.Stat(a.Path); err == nil {
+			size += uint64(as.Size())
+		}
+	}
 	var total float64
 	for _, r := range ratios {
 		total += float64(r)
@@ -359,7 +367,14 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 		charges[i] = memory.DeviceCharge{
 			Name:      d.Name,
 			WeightMiB: uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20))),
-			FreeBytes: func() uint64 { free, _, _ := dev.Memory(); return free },
+			FreeBytes: func() uint64 {
+				// Refresh the snapshot; a device without a live handle (tests)
+				// falls back to the enumeration value.
+				if free, _, err := dev.Memory(); err == nil && free > 0 {
+					return free
+				}
+				return dev.FreeBytes
+			},
 		}
 	}
 	return memory.ReserveDevices(opts.VRAM, charges)

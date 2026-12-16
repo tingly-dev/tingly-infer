@@ -258,7 +258,7 @@ func (r Runner) runWriteBaseline(ctx context.Context, suite *Suite) (Report, err
 		Engine:  name, Cases: map[string]baselineCase{},
 	}
 	rep := Report{Schema: reportSchema, Engines: suite.Engines}
-	required := requiredSet(suite)
+	required := r.requiredSet(suite)
 	for _, tc := range suite.Cases {
 		row := CaseReport{Name: tc.Name, Model: tc.Model, Kind: tc.Kind}
 		start := time.Now()
@@ -306,8 +306,11 @@ func (r Runner) runCompareBaseline(ctx context.Context, suite *Suite) (Report, e
 	if err != nil {
 		return Report{}, err
 	}
+	if r.Pin != "" && base.Pin != r.Pin {
+		return Report{}, fmt.Errorf("baseline %s was recorded for %s, current pin is %s; re-record it with task parity:record", r.BaselinePath, base.Pin, r.Pin)
+	}
 	rep := Report{Schema: reportSchema, Engines: suite.Engines}
-	required := requiredSet(suite)
+	required := r.requiredSet(suite)
 	for _, tc := range suite.Cases {
 		row := CaseReport{Name: tc.Name, Model: tc.Model, Kind: tc.Kind}
 		start := time.Now()
@@ -371,7 +374,10 @@ func (r Runner) checkIdentity(suite *Suite, tc Case, options Options, want basel
 	return nil
 }
 
-func requiredSet(suite *Suite) map[string]bool {
+func (r Runner) requiredSet(suite *Suite) map[string]bool {
+	if r.LaxRequired {
+		return nil
+	}
 	out := make(map[string]bool, len(suite.Required))
 	for _, name := range suite.Required {
 		out[name] = true
@@ -402,6 +408,12 @@ func toBaselineCase(tc Case, o *observation) baselineCase {
 		Tokens: o.Tokens, Text: o.Text, Finish: o.Finish, Completion: o.Completion,
 		ToolCalls: o.ToolCalls, Answer: o.Answer, Base: o.Base, ScaleZero: o.ScaleZero,
 		Logits: summarizeLogits(o.Logits),
+	}
+	// Call ids are generated per run and are deliberately ignored by
+	// compareToolCalls. Keeping them out of the file stops a re-record from
+	// churning the baseline for no behavioural reason.
+	for i := range b.ToolCalls {
+		b.ToolCalls[i].ID = ""
 	}
 	if o.Reused != nil {
 		b.Reused = &baselineRun{Tokens: o.Reused.Tokens, Logits: summarizeLogits(o.Reused.Logits)}

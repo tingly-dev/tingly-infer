@@ -32,6 +32,14 @@ type Runner struct {
 	// WriteBaseline records the suite's live engine into BaselinePath instead
 	// of comparing. Re-recording is an explicit, reviewed operation.
 	WriteBaseline bool
+	// LaxRequired keeps a required-case skip as a skip. The upgrade gate uses
+	// it so a host missing an optional checkpoint can still verify the models
+	// it has; the repository gate keeps the strict default.
+	LaxRequired bool
+	// Pin, when set, requires the recorded baseline to name the same llama.cpp
+	// pin. The repository gate sets it; the upgrade gate leaves it empty
+	// because its candidate intentionally differs from the recorded pin.
+	Pin string
 }
 
 // Report is the machine-readable result of one run.

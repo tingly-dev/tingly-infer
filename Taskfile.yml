@@ -330,11 +330,6 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/llamaupgrade -write-baseline {{.CLI_ARGS}}'
 
-  llama:upgrade-manifest:
-    desc: Regenerate the yzma symbol manifest from the module source (dev-only)
-    cmds:
-      - 'CGO_ENABLED=0 go run ./script/llamaupgrade -emit-manifest {{.CLI_ARGS}}'
-
   image:list:
     desc: List pinned image models, their files and sizes
     cmds:

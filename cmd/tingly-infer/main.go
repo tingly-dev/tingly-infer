@@ -18,6 +18,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/parity"
 	"github.com/tingly-dev/tingly-infer/internal/parity/engines"
@@ -265,7 +266,7 @@ func run() error {
 		runner := parity.Runner{
 			Engines: engines.Registry(), Library: lib,
 			Table: os.Stderr, Report: os.Stdout, ReportPath: *parityReport,
-			BaselinePath: *parityBaseline, WriteBaseline: *parityWrite,
+			BaselinePath: *parityBaseline, WriteBaseline: *parityWrite, Pin: llamapack.Version,
 		}
 		report, err := runner.RunFile(context.Background(), *paritySuite)
 		if err != nil {

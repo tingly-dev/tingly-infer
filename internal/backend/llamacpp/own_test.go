@@ -1,9 +1,13 @@
 package llamacpp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -59,7 +63,7 @@ func TestSelectOwnDevices(t *testing.T) {
 // TestApplyOwnPlacement checks the model parameters: layers, main GPU, no split on one device, and
 // layer or row split with the charged ratios on several.
 func TestApplyOwnPlacement(t *testing.T) {
-	one := []llamabind.Device{{Name: "CUDA0"}}
+	one := []llamabind.Device{{Name: "CUDA0", FreeBytes: 64 << 20, TotalBytes: 64 << 20}}
 	var p llamabind.ModelParams
 	p.MainGPU = 4
 	p.SplitMode = llamabind.SplitModeLayer
@@ -77,5 +81,36 @@ func TestApplyOwnPlacement(t *testing.T) {
 	applyOwnPlacement(&p, two, ratios, -1, "row")
 	if p.SplitMode != llamabind.SplitModeRow {
 		t.Fatalf("row split: %+v", p)
+	}
+}
+
+// TestOwnReserveChargesAdapters keeps the VRAM ledger consistent with the
+// isolated worker and Metal planner: adapter bytes are allocated beside the
+// weights and must be part of the charge.
+func TestOwnReserveChargesAdapters(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, size int) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	model := write("model.gguf", 1<<20)
+	adapter := write("adapter.gguf", 1<<20)
+	budget, err := memory.NewVRAMBudget(8, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := ownReserve(model, []llamabind.Device{{Name: "CUDA0", FreeBytes: 64 << 20, TotalBytes: 64 << 20}}, []float32{1}, backend.Config{
+		VRAM:     budget,
+		Adapters: []backend.LoRA{{Name: "a", Path: adapter}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reservation.Release()
+	if got := reservation.Account().Status().Reserved; got != 2 {
+		t.Fatalf("reserved %d MiB, want 2 (model + adapter)", got)
 	}
 }

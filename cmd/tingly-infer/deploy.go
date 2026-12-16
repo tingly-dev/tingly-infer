@@ -209,7 +209,9 @@ func (v *validator) printService(dep *deployment) {
 	v.printf("  runtime library=%s context=%d parallel=%d queue=%d queueTimeout=%s batch=%t sessions=%d gpuLayers=%d kvType=%s isolation=%s\n",
 		displayLib(svc.lib), o.Context, o.Parallel, o.Queue, o.QueueTimeout, o.Batch, o.Sessions,
 		o.GPULayers, displayKVType(o.KVType), isolationName)
-	v.printf("  llama binding=self-owned (chat, embeddings, adapters, media, device placement/GPU offload, tiered KV offload and built-in templates)\n")
+	if dep.lib != "" {
+		v.printf("  llama binding=self-owned (chat, embeddings, adapters, media, device placement/GPU offload, tiered KV offload and built-in templates)\n")
+	}
 	v.printf("  resources maxLoaded=%d vram=%s\n", svc.maxLoaded, displayBudget(svc.budget, svc.contextCost))
 	v.printf("  reload wait=%s inPlace=%t\n", svc.reload.Wait, svc.reload.InPlace)
 	v.printf("  routing cacheWeight=%d pinWeight=%d\n", svc.routing.Cache, svc.routing.Pinned)
