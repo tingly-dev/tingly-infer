@@ -142,14 +142,14 @@ func (c *DigestCache) Lookup(path string, st os.FileInfo) (string, bool) {
 	if c == nil || st == nil || !st.Mode().IsRegular() {
 		return "", false
 	}
-	dev, ino, ok := fileIdentity(st)
+	abs, ok := c.trusted(path)
+	if !ok {
+		return "", false
+	}
+	dev, ino, ok := fileIdentity(abs, st)
 	if !ok {
 		// Without a device and inode the key would only be size and mtime,
 		// which is too weak to justify skipping the read.
-		return "", false
-	}
-	abs, ok := c.trusted(path)
-	if !ok {
 		return "", false
 	}
 	c.mu.Lock()
@@ -185,11 +185,11 @@ func (c *DigestCache) Store(path string, st os.FileInfo, sum string) {
 	if c == nil || st == nil || sum == "" || !st.Mode().IsRegular() {
 		return
 	}
-	dev, ino, ok := fileIdentity(st)
+	abs, ok := c.trusted(path)
 	if !ok {
 		return
 	}
-	abs, ok := c.trusted(path)
+	dev, ino, ok := fileIdentity(abs, st)
 	if !ok {
 		return
 	}

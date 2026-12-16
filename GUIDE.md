@@ -894,14 +894,14 @@ kill -HUP "$(pgrep -x tingly-infer)"
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
 ```
 
-HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、drainTimeout、observe、requestRing、library、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、drainTimeout、observe、requestRing、library、digestCacheFile、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
 
 | 字段 | 含义 |
 |---|---|
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、llamaBinding、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。llamaBinding 为 yzma（默认）或 own，见[自持绑定](#自持绑定-llama-bindingown)，own 覆盖聊天、嵌入、适配器、媒体与分层 KV 卸载，并与 yzma 共用设备放置与 GPU 卸载选项。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、llamaBinding、isolation、workerHangTimeout、digestCacheFile。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。llamaBinding 为 yzma（默认）或 own，见[自持绑定](#自持绑定-llama-bindingown)，own 覆盖聊天、嵌入、适配器、媒体与分层 KV 卸载，并与 yzma 共用设备放置与 GPU 卸载选项。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
@@ -954,7 +954,7 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 
 持久缓存的信任边界与进程内缓存相同但影响更久：能写该文件、又能保持某文件设备号、inode、大小与 mtime 的人可以影响该文件的准入。因此缓存文件必须放在只有部署运营方能写的目录（推荐与模型目录同级），不要放在 `/tmp` 等全局可写位置；需要以读取全部字节作为准入凭证时使用 `-strict-digest` 或 `-pinned-only`。
 
-缓存的假设是运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要，所以模型目录必须由运营方控制。`-model-dir` 扫描到的文件、以及指向共享 HF 缓存的硬链接也在信任边界内；如果有下载器或其他进程可能原地改写它们，请使用 `-strict-digest`。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节。新进程的第一次打开、隔离 worker 与 `-inspect` 也会重新读取全部字节。`crypto/sha256` 在 amd64 上使用 AVX2（有 SHA-NI 时用 SHA-NI），在 arm64 上使用 Armv8 SHA2 指令，已经是本机可用的最快实现；实测第三方 `sha256-simd` 与标准库在两种架构上相同，645 MiB 文件的严格摘要约 2.4 s（文件流式 280 MB/s，内存缓冲约 290 MB/s），这也是关闭缓存时的下限。见[模型身份与信任](.design/models.md#文件身份与信任)。
+缓存的假设是运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要，所以模型目录必须由运营方控制。`-model-dir` 扫描到的文件、以及指向共享 HF 缓存的硬链接也在信任边界内；如果有下载器或其他进程可能原地改写它们，请使用 `-strict-digest`。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节。未启用 `-digest-cache-file` 时，新进程的第一次打开、隔离 worker 与 `-inspect` 也会重新读取全部字节；启用后新进程可以复用持久文件中的摘要，因此需要全量校验时用 `-strict-digest`。`crypto/sha256` 在 amd64 上使用 AVX2（有 SHA-NI 时用 SHA-NI），在 arm64 上使用 Armv8 SHA2 指令，已经是本机可用的最快实现；实测第三方 `sha256-simd` 与标准库在两种架构上相同，645 MiB 文件的严格摘要约 2.4 s（文件流式 280 MB/s，内存缓冲约 290 MB/s），这也是关闭缓存时的下限。见[模型身份与信任](.design/models.md#文件身份与信任)。
 
 ### 部署前校验与模型拉取
 

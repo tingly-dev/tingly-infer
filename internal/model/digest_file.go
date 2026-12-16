@@ -54,13 +54,14 @@ type persistentDigestEntry struct {
 // in a directory only the deployment operator can write, next to the model
 // directory, and never in a world-writable place such as /tmp.
 type persistentDigestCache struct {
-	path    string
-	lock    string
-	mu      sync.Mutex
-	entries map[string]digestEntry
-	loaded  bool
-	hits    uint64
-	misses  uint64
+	path       string
+	lock       string
+	mu         sync.Mutex
+	entries    map[string]digestEntry
+	loaded     bool
+	retryAfter time.Time
+	hits       uint64
+	misses     uint64
 }
 
 // EnablePersistent opts this cache into a cross-process digest file. The
@@ -120,7 +121,7 @@ func (p *persistentDigestCache) lookup(path string, st os.FileInfo) (string, boo
 	if p == nil || st == nil {
 		return "", false
 	}
-	device, inode, ok := fileIdentity(st)
+	device, inode, ok := fileIdentity(path, st)
 	if !ok {
 		return "", false
 	}
@@ -128,7 +129,7 @@ func (p *persistentDigestCache) lookup(path string, st os.FileInfo) (string, boo
 	if err != nil || !current.Mode().IsRegular() {
 		return "", false
 	}
-	currentDevice, currentInode, ok := fileIdentity(current)
+	currentDevice, currentInode, ok := fileIdentity(path, current)
 	if !ok || currentDevice != device || currentInode != inode ||
 		current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime()) {
 		return "", false
@@ -159,7 +160,7 @@ func (p *persistentDigestCache) store(path string, st os.FileInfo, sum string) {
 	if p == nil || st == nil || sum == "" {
 		return
 	}
-	device, inode, ok := fileIdentity(st)
+	device, inode, ok := fileIdentity(path, st)
 	if !ok {
 		return
 	}
@@ -174,19 +175,21 @@ func (p *persistentDigestCache) store(path string, st os.FileInfo, sum string) {
 	entries := p.readFileLocked()
 	entries[path] = digestEntry{size: st.Size(), mtime: st.ModTime().UnixNano(), dev: device, ino: inode, sum: sum}
 	entries = capPersistentEntries(entries, path)
-	if err := p.writeFileLocked(entries); err != nil {
+	written, err := p.writeFileLocked(entries, path)
+	if err != nil {
 		release()
 		return
 	}
 	release()
-	p.entries = entries
+	p.entries = written
 	p.loaded = true
 }
 
 func (p *persistentDigestCache) stats() persistentStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.loadLocked()
+	// Do not load the file here: /healthz and /metrics must not take the
+	// advisory lock or create the sidecar. Entries are populated by lookup.
 	return persistentStats{hits: p.hits, misses: p.misses, entries: len(p.entries)}
 }
 
@@ -196,18 +199,20 @@ type persistentStats struct {
 }
 
 // loadLocked lazily reads the file. A lock timeout leaves the cache empty for
-// this process and does not error.
+// now and schedules a later retry; it never blocks a resolve for longer than
+// the short lock timeout and never errors.
 func (p *persistentDigestCache) loadLocked() {
-	if p.loaded {
+	if p.loaded || time.Now().Before(p.retryAfter) {
 		return
 	}
-	p.loaded = true
 	release, ok := lockDigestFile(p.lock, persistentLockTimeout)
 	if !ok {
+		p.retryAfter = time.Now().Add(persistentLockTimeout)
 		return
 	}
 	defer release()
 	p.entries = p.readFileLocked()
+	p.loaded = true
 }
 
 // readFileLocked reads and validates the document while the caller holds the
@@ -267,7 +272,7 @@ func validPersistentEntry(e persistentDigestEntry) bool {
 // writeFileLocked writes a temp file in the cache directory and renames it
 // over the cache file. The caller holds the advisory lock. Rename is atomic on
 // the Unix targets this project serves; a failed rename leaves the old file.
-func (p *persistentDigestCache) writeFileLocked(entries map[string]digestEntry) error {
+func (p *persistentDigestCache) writeFileLocked(entries map[string]digestEntry, keep string) (map[string]digestEntry, error) {
 	doc := persistentDigestFile{Schema: persistentDigestSchema, Entries: make([]persistentDigestEntry, 0, len(entries))}
 	for path, e := range entries {
 		doc.Entries = append(doc.Entries, persistentDigestEntry{
@@ -277,45 +282,59 @@ func (p *persistentDigestCache) writeFileLocked(entries map[string]digestEntry) 
 	sort.Slice(doc.Entries, func(i, j int) bool { return doc.Entries[i].Path < doc.Entries[j].Path })
 	data, err := json.Marshal(doc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > persistentDigestMaxBytes {
 		// Long paths add up. Drop the lexicographically last entries, which
-		// are no better than any other, until the document fits.
+		// are no better than any other, but never the one just stored.
 		for len(doc.Entries) > 1 && len(data) > persistentDigestMaxBytes {
-			doc.Entries = doc.Entries[:len(doc.Entries)-1]
+			idx := len(doc.Entries) - 1
+			for idx >= 0 && doc.Entries[idx].Path == keep {
+				idx--
+			}
+			if idx < 0 {
+				break
+			}
+			doc.Entries = append(doc.Entries[:idx], doc.Entries[idx+1:]...)
 			if data, err = json.Marshal(doc); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if len(data) > persistentDigestMaxBytes {
-			return fmt.Errorf("digest cache document for %q exceeds %d bytes", p.path, persistentDigestMaxBytes)
+			return nil, fmt.Errorf("digest cache document for %q exceeds %d bytes", p.path, persistentDigestMaxBytes)
 		}
 	}
 	// Re-check the target: a symlink swapped in after startup must not become
 	// the rename destination's referent. Renaming onto the symlink itself
 	// replaces the link, not its target, but refusing is clearer.
 	if st, err := os.Lstat(p.path); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("digest cache file %q became a symlink", p.path)
+		return nil, fmt.Errorf("digest cache file %q became a symlink", p.path)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(p.path), "."+filepath.Base(p.path)+".tmp-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
 	if err := tmp.Chmod(0600); err != nil {
 		tmp.Close()
-		return err
+		return nil, err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return err
+		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(name, p.path)
+	if err := os.Rename(name, p.path); err != nil {
+		return nil, err
+	}
+	written := make(map[string]digestEntry, len(doc.Entries))
+	for _, e := range doc.Entries {
+		written[e.Path] = digestEntry{size: e.Size, mtime: e.MtimeNS, dev: e.Device, ino: e.Inode, sum: e.SHA256}
+	}
+	return written, nil
 }
 
 // discard removes an unusable file so a later Store starts clean. A removal

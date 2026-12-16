@@ -507,7 +507,8 @@ func TestDigestCacheFileConfig(t *testing.T) {
 	}
 }
 
-func TestRequestRingConfig(t *testing.T) {	body := strings.Replace(service, "port: 18200", "port: 18200, requestRing: 64", 1)
+func TestRequestRingConfig(t *testing.T) {
+	body := strings.Replace(service, "port: 18200", "port: 18200, requestRing: 64", 1)
 	path := filepath.Join(t.TempDir(), "service.yaml")
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)

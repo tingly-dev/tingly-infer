@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
 
@@ -18,7 +19,8 @@ type metricSource struct {
 	managed        *ManagedStatus // lifecycle, nil outside Manager
 	status         *Status        // nil while not loaded
 	obs            *observe.Recorder
-	image          *imageStatsState // image counters, survive unloading
+	image          *imageStatsState   // image counters, survive unloading
+	digests        *model.DigestCache // process-wide cache, emitted once
 }
 
 const bytesPerMiB = 1 << 20
@@ -54,7 +56,7 @@ func (m *Manager) WriteMetrics(w io.Writer) error {
 	for _, id := range slices.Sorted(maps.Keys(m.models)) {
 		for _, e := range m.models[id].replicas {
 			s := m.replicaStatus(e)
-			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats})
+			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats, digests: e.options.digestCache})
 		}
 	}
 	m.mu.Unlock()
@@ -70,7 +72,7 @@ func endpointSources(routes map[string]*endpoint) []metricSource {
 	for _, id := range slices.Sorted(maps.Keys(routes)) {
 		e := routes[id]
 		s := e.status()
-		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e)})
+		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e), digests: e.digests})
 	}
 	return src
 }
@@ -89,9 +91,31 @@ func boolGauge(b bool) float64 {
 	return 0
 }
 
+// addDigestMetrics writes the process-wide digest cache series once, without
+// model labels. The cache is shared by every endpoint, so a labeled series
+// would repeat the same counters per replica and break sum() aggregations.
+func addDigestMetrics(x *observe.Exposition, c *model.DigestCache) {
+	d := c.Stats()
+	x.Gauge("tingly_infer_digest_cache_enabled", "1 when whole-file digest reuse is enabled.", boolGauge(d.Enabled))
+	x.Gauge("tingly_infer_digest_cache_persistent", "1 when a cross-process digest cache file is enabled.", boolGauge(d.Persistent))
+	x.Counter("tingly_infer_digest_cache_persistent_hits_total", "Persistent digest lookups that matched every key field.", float64(d.PersistentHits))
+	x.Counter("tingly_infer_digest_cache_persistent_misses_total", "Persistent digest lookups that hashed because no entry matched every key field.", float64(d.PersistentMisses))
+	x.Gauge("tingly_infer_digest_cache_entries", "Digests held by the process-local cache.", float64(d.Entries))
+	x.Gauge("tingly_infer_digest_cache_persistent_entries", "Digests held by the cross-process cache file.", float64(d.PersistentEntries))
+}
+
 func writeMetrics(w io.Writer, sources []metricSource) error {
 	var x observe.Exposition
 	addProcessMetrics(&x)
+	// The digest cache is process-wide. Emit it once even when several models
+	// or replicas share it, so summing counters does not multiply the real rate.
+	seen := make(map[*model.DigestCache]bool, len(sources))
+	for _, src := range sources {
+		if src.digests != nil && !seen[src.digests] {
+			seen[src.digests] = true
+			addDigestMetrics(&x, src.digests)
+		}
+	}
 	for _, src := range sources {
 		addSource(&x, src)
 	}
@@ -133,14 +157,6 @@ func addSource(x *observe.Exposition, src metricSource) {
 	if st := src.status; st != nil {
 		g("model_loaded", "1 while the replica's weights are loaded.", 1)
 		g("context_tokens", "Configured context window.", float64(st.Context))
-		if d := st.DigestCache; d != nil {
-			g("digest_cache_enabled", "1 when whole-file digest reuse is enabled.", boolGauge(d.Enabled))
-			g("digest_cache_persistent", "1 when a cross-process digest cache file is enabled.", boolGauge(d.Persistent))
-			c("digest_cache_persistent_hits", "Persistent digest lookups that matched every key field.", float64(d.PersistentHits))
-			c("digest_cache_persistent_misses", "Persistent digest lookups that hashed because no entry matched every key field.", float64(d.PersistentMisses))
-			g("digest_cache_entries", "Digests held by the process-local cache.", float64(d.Entries))
-			g("digest_cache_persistent_entries", "Digests held by the cross-process cache file.", float64(d.PersistentEntries))
-		}
 		if kv := st.KV; kv != nil {
 			g("kv_cache_bytes", "Estimated KV cache bytes for all configured contexts.", float64(kv.Bytes))
 			g("kv_cache_slots", "Contexts included in the KV cache estimate.", float64(kv.Slots))
