@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/isolate"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
@@ -235,5 +237,23 @@ func TestContextOverflowTruncateCannotSplitLastTurn(t *testing.T) {
 	}
 	if f.prompt != nil {
 		t.Fatal("decoder ran for an unfittable prompt")
+	}
+}
+
+// An isolated worker keeps the counted overflow fields across the wire, so the
+// host returns the same 400 body and typed error as an in-process run.
+func TestContextOverflowWorkerWire(t *testing.T) {
+	in := &contracts.ContextOverflowError{PromptTokens: 780, Context: 512, MaxTokens: 32}
+	code := errorCode(in)
+	if code != "context" {
+		t.Fatalf("wire code %q", code)
+	}
+	out := wireError(&isolate.Error{Code: code, Message: in.Error(), Detail: errorDetail(in)})
+	var got *contracts.ContextOverflowError
+	if !errors.As(out, &got) || got.PromptTokens != 780 || got.Context != 512 || got.MaxTokens != 32 {
+		t.Fatalf("round trip %v", out)
+	}
+	if !errors.Is(out, contracts.ErrContextOverflow) {
+		t.Fatalf("sentinel lost: %v", out)
 	}
 }

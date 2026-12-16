@@ -79,7 +79,6 @@ func run() error {
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")
-	flag.StringVar(&opts.Policy.ContextOverflow, "context-overflow", infer.OverflowError, "over-long prompt policy: error or truncate")
 	checkLib := flag.Bool("check-lib", false, "check llama.cpp and selected device without loading weights")
 	listGPUs := flag.Bool("list-gpus", false, "list local llama.cpp GPUs from -lib")
 	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU, managed: automatic)")
@@ -208,6 +207,11 @@ func run() error {
 	if *list {
 		fmt.Println(strings.Join(append(infer.CompiledBackends(), "llama"), ", "))
 		return nil
+	}
+	switch opts.Policy.ContextOverflow {
+	case infer.OverflowError, infer.OverflowTruncate:
+	default:
+		return fmt.Errorf("context overflow policy must be %q or %q", infer.OverflowError, infer.OverflowTruncate)
 	}
 	if *timeout < time.Second || *timeout > time.Hour {
 		return errors.New("-timeout must be between 1s and 1h")

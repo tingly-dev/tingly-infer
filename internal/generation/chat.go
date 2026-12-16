@@ -307,7 +307,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 				return m.encode(segments, opt.Raw)
 			}
 			var dropped int
-			system, turns, ids, dropped, err = trimToBudget(system, turns, m.Window, reserve, count)
+			system, turns, ids, dropped, err = trimToBudget(system, turns, m.Window, opt.MaxTokens, reserve, count)
 			if err != nil {
 				return contracts.Result{}, err
 			}

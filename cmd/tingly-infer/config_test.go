@@ -502,3 +502,17 @@ func TestRequestRingConfig(t *testing.T) {
 		t.Fatalf("request-ring = %s", got)
 	}
 }
+
+// findConfigFlag proves validate, plan, deploy, pull and reload accept every
+// key readServiceConfig may set; the standalone FlagSets use defineServiceFlags.
+func TestServiceFlagsAcceptConfig(t *testing.T) {
+	fs := flag.NewFlagSet("svc", flag.ContinueOnError)
+	var opts infer.CPUOptions
+	defineServiceFlags(fs, &opts)
+	if fs.Lookup("context-overflow") == nil {
+		t.Fatal("defineServiceFlags does not register -context-overflow")
+	}
+	if err := fs.Set("context-overflow", infer.OverflowTruncate); err != nil || opts.Policy.ContextOverflow != infer.OverflowTruncate {
+		t.Fatalf("%v %+v", err, opts.Policy)
+	}
+}

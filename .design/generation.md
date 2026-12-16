@@ -16,6 +16,9 @@
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
+3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计与[工具调用语法约束](#工具调用语法约束)。
+4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
+5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
 ## 上下文溢出策略
 
@@ -41,7 +44,12 @@
 {"error":{"message":"context length exceeded: prompt is 780 tokens, context is 512 and max_tokens is 32 (300 over); reduce max_tokens or shorten the conversation","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}
 ```
 
-Go 调用方可用 `errors.As(err, *infer.ContextOverflowError)` 读取 `PromptTokens`、`Context` 和 `MaxTokens`；`errors.Is(err, infer.ErrContextOverflow)` 也成立。
+Go 调用方可用下方 `errors.As` 读取 `PromptTokens`、`Context` 和 `MaxTokens`；`errors.Is(err, infer.ErrContextOverflow)` 也成立。
+
+```go
+var ce *infer.ContextOverflowError
+if errors.As(err, &ce) { /* ce.PromptTokens, ce.Context, ce.MaxTokens */ }
+```
 
 ### truncate
 
@@ -64,11 +72,6 @@ Go 调用方可用 `errors.As(err, *infer.ContextOverflowError)` 读取 `PromptT
 - `error` 与 `truncate` 都先生成 `prompt_tokens` 再返回，不影响准入顺序和缓存记账。
 - 假后端覆盖：TestContextOverflowErrorPolicy（400 体）、TestContextOverflowTruncateOldestRounds、TestContextOverflowTruncateWithOmittedLimit、TestContextOverflowTruncateSystemRuneBoundary、TestContextOverflowTruncateKeepsToolPairs、TestContextOverflowTruncateCannotSplitLastTurn、TestContextOverflowMediaIsNeverTruncated。
 - 真实模型：TestContextOverflowLive 在 Qwen2.5-0.5B Q8_0、窗口 512 上确认 780 token 提示词在 `error` 下返回带预算数字的 400，在 `truncate` 下丢弃 741 token、保留 39 token 并正确回答「北京」，见[实验记录](../HISTORY.md#2026-12-16--上下文溢出策略)。
-
-## 图像输入
-3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计与[工具调用语法约束](#工具调用语法约束)。
-4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
-5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
 ## 图像输入
 

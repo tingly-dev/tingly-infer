@@ -58,8 +58,8 @@ func roundHasMedia(round []chat.Turn) bool {
 // ContextOverflowError with Media set instead. If the newest round alone plus
 // max_tokens still exceeds the window, it returns a ContextOverflowError with
 // Truncation set. count renders and tokenizes one candidate prompt.
-func trimToBudget(system string, turns []chat.Turn, window, maxTokens int, count func(string, []chat.Turn) ([]int, error)) (string, []chat.Turn, []int, int, error) {
-	budget := window - maxTokens
+func trimToBudget(system string, turns []chat.Turn, window, maxTokens, reserve int, count func(string, []chat.Turn) ([]int, error)) (string, []chat.Turn, []int, int, error) {
+	budget := window - reserve
 	full, err := count(system, turns)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -72,27 +72,45 @@ func trimToBudget(system string, turns []chat.Turn, window, maxTokens int, count
 		return "", nil, nil, 0, &contracts.ContextOverflowError{PromptTokens: len(full), Context: window, MaxTokens: maxTokens}
 	}
 
-	// Drop the oldest rounds one at a time. Stop before a round that carries
-	// media: dropping it would silently discard an image or audio input.
-	keep := len(rounds)
-	retained := turns
-	for keep > 1 {
-		oldest := rounds[len(rounds)-keep]
-		if roundHasMedia(oldest) {
+	// The oldest round that carries media fixes how much can be dropped:
+	// dropping it would silently discard an image or audio input. With no
+	// media, only the newest round must stay.
+	minKeep := 1
+	for i, round := range rounds {
+		if roundHasMedia(round) {
+			minKeep = len(rounds) - i
 			break
 		}
-		keep--
-		retained = flattenRounds(rounds[len(rounds)-keep:])
+	}
+	// Dropping whole rounds is monotonic in the token count, so binary-search
+	// the largest retained suffix that fits instead of re-rendering once per
+	// dropped round.
+	best, lo, hi := -1, minKeep, len(rounds)-1
+	var bestIDs []int
+	var bestTurns []chat.Turn
+	for lo <= hi {
+		keep := lo + (hi-lo)/2
+		retained := flattenRounds(rounds[len(rounds)-keep:])
 		ids, err := count(system, retained)
 		if err != nil {
 			return "", nil, nil, 0, err
 		}
 		if len(ids) <= budget {
-			return system, retained, ids, len(full) - len(ids), nil
+			best, bestIDs, bestTurns = keep, ids, retained
+			lo = keep + 1
+		} else {
+			hi = keep - 1
 		}
 	}
+	if best >= 0 {
+		return system, bestTurns, bestIDs, len(full) - len(bestIDs), nil
+	}
 
-	retainedRounds := rounds[len(rounds)-keep:]
+	// Only the media floor (or the newest round) remains; trim the system
+	// prompt at rune boundaries instead. Every candidate returned has been
+	// counted.
+	retained := flattenRounds(rounds[len(rounds)-minKeep:])
+	retainedRounds := rounds[len(rounds)-minKeep:]
 	ids, err := count(system, retained)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -100,14 +118,11 @@ func trimToBudget(system string, turns []chat.Turn, window, maxTokens int, count
 	if len(ids) <= budget {
 		return system, retained, ids, len(full) - len(ids), nil
 	}
-
-	// Trim the system prompt at rune boundaries. The largest fitting prefix is
-	// found by binary search; every candidate returned has been counted.
 	runes := []rune(system)
-	best, lo, hi := -1, 0, len(runes)
+	best, lo, hi = -1, 0, len(runes)
 	var bestSystem string
-	var bestIDs []int
-	var bestTurns []chat.Turn
+	bestIDs = nil
+	bestTurns = nil
 	for lo <= hi {
 		mid := lo + (hi-lo)/2
 		candidate := string(runes[:mid])

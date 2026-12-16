@@ -236,11 +236,16 @@ func (w *worker) embed(ctx context.Context, req *isolate.EmbedRequest, _ func(*i
 // the host can report it in status and /healthz.
 func errorDetail(err error) []byte {
 	var pe *imageProbeError
-	if !errors.As(err, &pe) {
-		return nil
+	if errors.As(err, &pe) {
+		b, _ := json.Marshal(pe.probe)
+		return b
 	}
-	b, _ := json.Marshal(pe.probe)
-	return b
+	var overflow *contracts.ContextOverflowError
+	if errors.As(err, &overflow) {
+		b, _ := json.Marshal(overflow)
+		return b
+	}
+	return nil
 }
 
 // serveWorker runs the child until the host closes the channel, then
