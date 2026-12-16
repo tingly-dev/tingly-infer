@@ -25,8 +25,9 @@ type Stage struct {
 // nothing, so instrumentation stays opt-in.
 type Trace func(Stage)
 
-// DigestCache reuses whole-file SHA-256 digests across cold starts. It is
-// opt-in and only applies to files inside explicitly trusted directories.
+// DigestCache reuses whole-file SHA-256 digests across cold starts. It applies
+// only to files inside explicitly trusted directories, or to every path when it
+// was built with NewModelDigestCache.
 //
 // An entry is trusted only while the file's size, modification time, device
 // and inode all still match. That catches replacement, truncation and most
@@ -35,9 +36,10 @@ type Trace func(Stage)
 // only for directories the operator controls, where weights are replaced by
 // atomic rename. Strict mode (a nil cache) hashes every file on every open.
 type DigestCache struct {
-	roots   []string
-	mu      sync.Mutex
-	entries map[string]digestEntry
+	roots    []string
+	trustAll bool
+	mu       sync.Mutex
+	entries  map[string]digestEntry
 }
 
 type digestEntry struct {
@@ -81,6 +83,16 @@ func NewDigestCache(dirs []string) (*DigestCache, error) {
 	return &DigestCache{roots: roots, entries: make(map[string]digestEntry)}, nil
 }
 
+// NewModelDigestCache reuses digests for every path resolved by this process.
+// The resolution layer only receives paths from operator configuration (model
+// weights, projectors, adapters and image components); a request never supplies
+// one. A serving process can therefore trust them as a group instead of naming
+// their directories twice. Use NewDigestCache when a caller resolves paths from
+// any other source.
+func NewModelDigestCache() *DigestCache {
+	return &DigestCache{trustAll: true, entries: make(map[string]digestEntry)}
+}
+
 // Roots returns the absolute trusted directories in configuration order.
 func (c *DigestCache) Roots() []string {
 	if c == nil {
@@ -98,6 +110,9 @@ func (c *DigestCache) trusted(path string) (string, bool) {
 		return "", false
 	}
 	abs = filepath.Clean(abs)
+	if c.trustAll {
+		return abs, true
+	}
 	for _, root := range c.roots {
 		rel, err := filepath.Rel(root, abs)
 		if err != nil || rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

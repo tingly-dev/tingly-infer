@@ -45,6 +45,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 `offload`、`kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。
 `CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check` 通过。未验证 GPU。
 
+| 2026-12-16 | 本分支 | 严格摘要测量：标准库 AVX2 与 sha256-simd 相同，不新增依赖；服务默认复用受信摘要，`-strict-digest` 全量读取 |
 
 ## 2026-12-16 · 自持绑定的分层 KV 卸载
 
@@ -104,6 +105,43 @@ Linux amd64 CPU（80 核，AVX2，无 `sha_ni`），Go 1.27，CGO_ENABLED=0，ll
 两次 `open` 都命中摘要缓存时，整个冷启动从约 3.4 s 降到约 0.57 s（约 −83%），其中解析只剩头部读取、GGUF 解析与分词器。`context_create` 本身约 19 ms，首次请求的其余时间是预填与首个 token。摘要仍是 SHA-256；本机没有 `sha_ni`，`crypto/sha256` 的 AVX2 路径约 250 MB/s，645 MiB 文件本身就要 2.4–3.0 s，这是严格模式无法进一步大幅压缩的原因。摘要缓存默认关闭，严格模式每次读取全部字节，验证保证不变。
 
 测试：`internal/model/digest_test.go` 覆盖命中、非信任目录、大小/mtime/inode 失效、原子替换、缓存关闭逐次重算与严格结果一致；`lazy_test.go` 覆盖内置 renderer 解析不建词表、加载前补齐；`internal/parallel/parallel_test.go` 与现有图像身份测试验证并行摘要与串行结果一致。`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。设计见[模型身份](.design/models.md#文件身份与信任)与[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。
+
+## 2026-12-16 · 严格摘要：测量、stdlib 决策与默认复用
+
+Linux amd64（Xeon E5-2698 v4 @ 2.2 GHz，80 线程，AVX2，无 `sha_ni`、无 AVX-512），Go 1.27.3，CGO_ENABLED=0。权重 Qwen2.5-0.5B-Instruct Q8_0（644.4 MiB，SHA-256 `ca59ca7f13d0e15a…`）。宿主负载波动大，每项重复 3–5 次取中位数；下表都在同一次运行内对比。
+
+### 纯摘要吞吐
+
+64 MiB、645 MiB 内存缓冲与 645 MiB 文件流式读取，`crypto/sha256` 对照 `github.com/minio/sha256-simd` v1.0.1：
+
+| 场景 | stdlib | sha256-simd | 说明 |
+|---|---:|---:|---|
+| 64 MiB 内存 | 294.3 MB/s (0.228 s) | 292.9 MB/s (0.229 s) | AVX2 |
+| 645 MiB 内存 | 290.9 MB/s (2.325 s) | 292.9 MB/s (2.309 s) | AVX2 |
+| 645 MiB 文件 | 280.0 MB/s (2.414 s) | 282.7 MB/s (2.390 s) | 1 MiB 读缓冲，热页缓存 |
+| 64 MiB，`GODEBUG=cpu.avx2=off` | 143.5 MB/s | 143.8 MB/s | 证明标准库走 AVX2 |
+| arm64 64 MiB（qemu-aarch64 `-cpu max`，模拟） | 21.8 MB/s | 22.8 MB/s | 非真实硬件，只用于确认同一指令路径与摘要一致 |
+
+所有场景两种实现的摘要逐字节相同。标准库在 amd64 按 SHA-NI → AVX2 → 通用实现分派，在 arm64 使用 Armv8 SHA2 指令；`sha256-simd` 是同一类向量实现，没有可测增益。依赖自持方向下新依赖需要强证据，这里没有，因此决定不新增依赖：严格模式的成本是单流 SHA-256 本身，分块链无法并行，645 MiB 就是约 2.3 s。本机没有 SHA-NI 与 AVX-512，无法实测这两条路径；有 SHA-NI 的主机标准库会自动使用。
+
+### 冷启动 open（`infer.Open`，yzma b13171 CPU）
+
+| 路径 | 改前：默认严格 | 改后：默认首次（未命中） | 改后：默认命中 | 改后：`-strict-digest` |
+|---|---:|---:|---:|---:|
+| 热页缓存 | 2761.5 ms | 2750.6 ms | 459.8 ms | 2761.5 ms |
+| 冷页缓存 | 3596.6 ms | — | — | 3596.6 ms |
+
+仅解析（pre-load，不含 native load）：
+
+| 路径 | 合计 | 其中摘要 |
+|---|---:|---:|
+| 严格 `Resolve`（热页） | 2474.3 ms | 2444.4 ms (273 MB/s) |
+| 严格 `Resolve`（冷页） | 3280.6 ms | 3182.5 ms |
+| 默认缓存命中 | 207–214 ms | 0 |
+
+服务进程现在默认复用未变化文件的摘要，所以重载与空闲卸载后再加载从约 2.76 s 降到约 0.46 s（约 −83%）；新进程第一次打开仍付 2.4–2.8 s，这是单流 SHA-256 在本机的下限。`-strict-digest` 恢复每次读取全部字节，`-digest-cache` 把复用收窄到显式目录，两者互斥；新进程首次打开、隔离 worker 与 `-inspect` 仍然全量摘要。摘要值没有变化：缓存复用同一个 SHA-256，既有测试逐项比较严格与缓存路径的 ID、模板摘要与组合身份，实测文件摘要与 `sha256sum` 相同。
+
+测试：`TestModelDigestCacheTrustsConfiguredPaths` 覆盖默认缓存的未命中/命中，`TestModelDigestCacheStillInvalidates` 覆盖大小变化失效，`TestDigestCachePolicy` 覆盖默认、严格、目录限定与互斥组合；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。设计见[模型身份](.design/models.md#文件身份与信任)。
 
 ## 2026-12-16 · 后端横向基准（yzma / own / GoInfer CPU）
 

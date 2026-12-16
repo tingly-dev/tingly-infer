@@ -259,3 +259,63 @@ func TestDigestCacheTrustRequiresBoundary(t *testing.T) {
 		t.Fatal("sibling path hit the cache")
 	}
 }
+
+// TestModelDigestCacheTrustsConfiguredPaths covers the default serving cache:
+// it applies to paths the process was configured with without a directory list.
+func TestModelDigestCacheTrustsConfiguredPaths(t *testing.T) {
+	dir := t.TempDir()
+	data := fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)
+	path := writeDigestModel(t, dir, data)
+	want := fileSum(t, data)
+	cache := NewModelDigestCache()
+
+	var stages []Stage
+	first, err := ResolveConfigured(path, false, nil, ResolveOptions{Cache: cache, Trace: func(s Stage) {
+		stages = append(stages, s)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SHA256 != want {
+		t.Fatalf("digest %s, want %s", first.SHA256, want)
+	}
+	if got := stages[len(stages)-1]; got.Name != "digest" || got.Cached {
+		t.Fatalf("first resolve stages: %+v", stages)
+	}
+	if cache.Len() != 1 {
+		t.Fatalf("cache holds %d entries", cache.Len())
+	}
+
+	stages = nil
+	second, err := ResolveConfigured(path, false, nil, ResolveOptions{Cache: cache, Trace: func(s Stage) {
+		stages = append(stages, s)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SHA256 != first.SHA256 || second.ID != first.ID {
+		t.Fatalf("cached descriptor differs: %+v vs %+v", second.Info, first.Info)
+	}
+	if got := stages[len(stages)-1]; got.Name != "digest" || !got.Cached {
+		t.Fatalf("second resolve stages: %+v", stages)
+	}
+}
+
+// TestModelDigestCacheStillInvalidates keeps the size/mtime/inode key in force
+// for the unrestricted cache.
+func TestModelDigestCacheStillInvalidates(t *testing.T) {
+	dir := t.TempDir()
+	data := fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)
+	path := writeDigestModel(t, dir, data)
+	cache := NewModelDigestCache()
+	if _, err := ResolveConfigured(path, false, nil, ResolveOptions{Cache: cache}); err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite the file in place with a different size: the entry must not hit.
+	if err := os.WriteFile(path, append(data, 0), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cache.Lookup(path, mustStat(t, path)); ok {
+		t.Fatal("stale entry hit after the file changed")
+	}
+}
