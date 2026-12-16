@@ -141,7 +141,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **验证**　运行 `go test ./internal/llamapack`。按[安装指南](../LLAMA.md#动态库安装)预置归档，禁用网络后连续执行两次 `task llama:fetch`，第二次应显示 up to date。
 
-> **历史记录**　以下各节按时间顺序记录 2026-12-16 的绑定迁移与对拍过程。文中“默认 yzma”“回滚到 yzma”等说法是当时的中间状态，已被[一步切换到自持绑定](#一步切换到自持绑定2026-12-16)取代；当前唯一实现是自持 `llama` 包。
+> **历史记录**　以下各节按时间顺序记录 2026-12-16 的绑定迁移与对拍过程。设备、嵌入、媒体与 KV 小节描述的绑定实现仍是当前路径；文中“默认 yzma”“回滚到 yzma”及与 yzma 的 A/B 对照是当时的中间状态，已被[一步切换到自持绑定](#一步切换到自持绑定2026-12-16)取代。当前唯一实现是自持 `llama` 包。
 
 ## 自持 llama.cpp 绑定（2026-12-16）
 
@@ -204,7 +204,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 ## 文本聊天路径迁移（2026-12-16）
 
-**决策**　生产 llama.cpp 文本聊天路径增加绑定选择，默认不变：`CPUOptions.LlamaBinding`（CLI `-llama-binding`，YAML `spec.runtime.llamaBinding`，`backend.Config.LlamaBinding`）取 `yzma`（默认）或 `own`。`own` 使用公共 [llama 包](../llama/doc.go) 的内部适配器 [own.go](../internal/backend/llamacpp/own.go)，不改变生成层、模板、工具解析或协议。
+**决策（当时）**　生产 llama.cpp 文本聊天路径增加绑定选择，默认不变：`CPUOptions.LlamaBinding`（CLI `-llama-binding`，YAML `spec.runtime.llamaBinding`，`backend.Config.LlamaBinding`）取 `yzma`（当时默认）或 `own`。`own` 使用公共 [llama 包](../llama/doc.go) 的内部适配器 [own.go](../internal/backend/llamacpp/own.go)，不改变生成层、模板、工具解析或协议。该选择器已在一步切换中删除。
 
 **覆盖范围**　模型加载、分词、分块预填充与逐步解码、logits、goinfers 采样交接、取消、原生 grammar（含惰性触发）、会话与自动前缀的 KV 序列操作、动态批处理、流式，以及声明 llama.cpp 内置名的 GGUF 提示渲染（`llama_chat_builtin_templates` 核对名字，`llama_chat_apply_template` 渲染）。适配器逐步对齐 yzma 的 `decodeLlama`：同样的 256 token 分块、持久化上下文最后一位单独重放以取得 logits、同样的共享 batch 行映射。
 
@@ -214,7 +214,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
-**回滚**　默认路径未变；删除开关或设为 `yzma`（YAML）并重启即可。热重载改变 `llamaBinding` 会替换模型实例（`reflect.DeepEqual` 比较配置），不会原地切换。
+**当时的回滚**　默认路径未变；删除开关或设为 `yzma`（YAML）并重启即可。热重载改变 `llamaBinding` 会替换模型实例（`reflect.DeepEqual` 比较配置），不会原地切换。
 
 **限制**　设备与卸载表面已补齐，own 与 yzma 共用运行时解析后的设备、切分、层数与 VRAM 预算，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。GPU 上的 own 仍未在真机验收：CPU 主机只能验证设备枚举和缺卡时的明确失败。浮点一致性依赖同一 libllama、同一线程数与相同批形状，与对拍门禁的前提相同。
 
@@ -228,13 +228,13 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **影响**　设备选择、切分和预算仍由 Infer 的放置与账本代码决定，两个绑定看到同一进程内注册的设备。隔离 worker 沿用现有探测与显式设备传递。公共包的 `Devices`/`Device.Memory`/`ModelParams` 是新增导出面，外部模块可直接使用；设备快照是驱动读数，不是分配记录。RPC 设备在两个绑定上都被排除。
 
-**验证**　CPU 主机（b13171 linux-amd64-cpu）：`TestDevicesSurface` 枚举到设备 0 `CPU (CPU, cpu) free=265764175872 total=265764175872`；`TestOwnDeviceEnumerationLive` 走生产初始化器得到同一设备，并在该库只有 CPU 时确认 `GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only`。`TestSelectOwnDevices`/`TestApplyOwnPlacement` 覆盖名称顺序、默认首卡、CPU/RPC/未知设备拒绝、单卡不切分与多卡 layer/row；`TestOwnBindingExplicitCPULayers` 覆盖 `-gpu-layers 0`。own 的 CPU A/B、会话/前缀、批处理、隔离与 e2e 全部保持通过（`max_abs=0`）。真实 GPU 上的加载、驻留、输出与吞吐未验收；目标机器命令见 [GUIDE](../GUIDE.md#llamacpp-后端)。
+**验证**　CPU 主机（b13171 linux-amd64-cpu）：`TestDevicesSurface` 枚举到设备 0 `CPU (CPU, cpu) free=265764175872 total=265764175872`；`TestOwnDeviceEnumerationLive` 走生产初始化器得到同一设备，并在该库只有 CPU 时确认 `GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only`。`TestSelectOwnDevices`/`TestApplyOwnPlacement` 覆盖名称顺序、默认首卡、CPU/RPC/未知设备拒绝、单卡不切分与多卡 layer/row；`TestLlamaExplicitCPULayers` 覆盖 `-gpu-layers 0`。own 的 CPU A/B、会话/前缀、批处理、隔离与 e2e 全部保持通过（`max_abs=0`）。真实 GPU 上的加载、驻留、输出与吞吐未验收；目标机器命令见 [GUIDE](../GUIDE.md#llamacpp-后端)。
 
-**回滚**　默认仍是 yzma；own 的 GPU 参数与 yzma 同源，删除 `-llama-binding own` 即回到原路径。绑定内部若需禁用卸载，设 `-gpu-layers 0`。
+**当时的回滚**　默认仍是 yzma；own 的 GPU 参数与 yzma 同源，删除 `-llama-binding own` 即回到原路径。绑定内部若需禁用卸载，设 `-gpu-layers 0`。
 
 ## 嵌入、适配器与媒体迁移（2026-12-16）
 
-**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；本节完成时 own 只剩 KV offload 需要 yzma，该项已由[下一节](#kv-分层卸载迁移2026-12-16)迁移。设备放置与卸载见上一节，内建模板渲染见[迁移门禁](#迁移门禁2026-12-16)。
+**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。当时 yzma 仍是默认与回退；本节完成时 own 只剩 KV offload 需要 yzma，该项已由[下一节](#kv-分层卸载迁移2026-12-16)迁移。设备放置与卸载见上一节，内建模板渲染见[迁移门禁](#迁移门禁2026-12-16)。
 
 **嵌入**　[own_embed.go](../internal/backend/llamacpp/own_embed.go) 与 yzma 的 `Embed` 逐条对齐：`add_special=true` 分词、`BatchTokens` 限制每次原生调用、256 序列与 8192 位置的切分、encoder-only 检查点走 `Encode`、读取上下文实际 pooling 后再取每序列池化向量并做 L2 归一化。公共绑定新增 `llama_pooling_type` 与 `Context.PoolingType`，所以 pooling 不匹配仍在原生调用前报错。聊天模型声明 pooling 时同时提供 Chat 与 Embed；encoder-only 检查点只提供 Embed，隔离 worker 沿用既有 `EmbedRequest`/`EmbedReply` 帧。
 
@@ -258,7 +258,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **保留的保证**　恢复仍然延迟到 decode 时：`Restore` 只把负载挂在新状态上，创建 context（需要显存租约）后由 `applyPending` 调用 `StateSeqSetData` 并核对位置；失败时调用分层传入的 `failed` 回调计入 `restore_failures` 并清空序列，请求退回冷预填充而不是报错。`release`/`Dispose` 一并丢弃未应用的负载，避免媒体重建上下文时恢复过期状态。指纹摘要、负载 SHA-256、磁盘文件头与“读取不越过预期长度”的校验都在运行时层，未变。
 
-**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0，694 token 提示、单前缀槽、`-kv-offload-mib 256`；每条绑定跑主机层与强制写盘两次，每次冷算后由另一范围挤出、恢复再重复。own 主机层：冷算 3.96 s，恢复 0.44 s，复用 693/694 token，`Restores=3`、`RestoreFailures=0`；own 强制写盘：冷算 3.60 s，恢复 0.55 s，`Spills=2`。同机 yzma 主机层冷算 3.61 s、恢复 0.40 s，写盘恢复 0.52 s；两者输出与复用计数一致。[对拍门禁](parity.md#当前基线2026-12-16)新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话再重放尾部，恢复后的 logits 在两条绑定间逐位相同（`max_abs=0`，`task parity` 11 pass、1 skip）。`TestOffloadRestore` 的 `llama-own-host`/`llama-own-disk` 子测试覆盖上述耗时与计数；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
+**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0，694 token 提示、单前缀槽、`-kv-offload-mib 256`；每条绑定跑主机层与强制写盘两次，每次冷算后由另一范围挤出、恢复再重复。own 主机层：冷算 3.96 s，恢复 0.44 s，复用 693/694 token，`Restores=3`、`RestoreFailures=0`；own 强制写盘：冷算 3.60 s，恢复 0.55 s，`Spills=2`。同机 yzma 主机层冷算 3.61 s、恢复 0.40 s，写盘恢复 0.52 s；两者输出与复用计数一致。[对拍门禁](parity.md#当前基线2026-12-16)新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话再重放尾部，恢复后的 logits 在两条绑定间逐位相同（`max_abs=0`，`task parity` 11 pass、1 skip）。`TestOffloadRestore` 的 `llama-host`/`llama-disk` 子测试覆盖上述耗时与计数；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
 **限制**　GPU 上的卸载仍未在真机验收：CPU 主机的状态拷贝只覆盖 host 记忆体路径，设备后端由 llama.cpp 内部处理。跨绑定共用同一指纹，但两条绑定各自的实例使用独立的 `kv-*` 子目录，不会读到对方的文件；若运维把同一目录分配给两个进程，仍是未定义行为（既有约束）。
 

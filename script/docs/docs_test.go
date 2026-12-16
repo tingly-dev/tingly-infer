@@ -435,6 +435,33 @@ func TestTaskNamesParsesTaskfile(t *testing.T) {
 	}
 }
 
+// TestTaskfilePullModelOptional pins the pull task's optional --model flag.
+// MODEL must stay unset unless the caller passes it; a Taskfile default would
+// make `if .MODEL` always true and send a local weight path as a model ID.
+func TestTaskfilePullModelOptional(t *testing.T) {
+	if _, err := exec.LookPath("task"); err != nil {
+		t.Skip("task binary is not installed")
+	}
+	root := repoRoot(t)
+	dryPull := func(t *testing.T, extra ...string) string {
+		t.Helper()
+		args := append([]string{"--dry", "pull", "CONFIG=config/local.yaml"}, extra...)
+		cmd := exec.Command("task", args...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("task %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	if out := dryPull(t); strings.Contains(out, "--model") {
+		t.Fatalf("pull without MODEL forwarded --model:\n%s", out)
+	}
+	if out := dryPull(t, "MODEL=qwen"); !strings.Contains(out, `--model "qwen"`) {
+		t.Fatalf("pull with MODEL=qwen did not forward --model:\n%s", out)
+	}
+}
+
 func TestTaskReferenceHeuristic(t *testing.T) {
 	names := map[string]bool{"start": true}
 	if got := undefinedTaskRefs("the task runner restarts workers", names); len(got) != 0 {
