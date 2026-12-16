@@ -149,6 +149,26 @@ func TestChatMLReplayedToolCallSpacing(t *testing.T) {
 	}
 }
 
+// Replayed tool-call arguments are carried verbatim. The client returns the
+// model's own call text, and reformatting it would move the replayed history
+// away from what the model generated, stopping KV reuse at the tool call. The
+// HF Qwen2.5 template re-serializes arguments through tojson, so the committed
+// references use that canonical spacing; this pins that other spacing is not
+// rewritten.
+func TestReplayedToolCallArgumentsVerbatim(t *testing.T) {
+	template := chat.ChatML()
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Weather?"},
+		{Role: "assistant", ToolCalls: []chat.ToolCall{{ID: "t1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}}},
+		{Role: "tool", ToolCallID: "t1", ToolName: "get_weather", Content: "25 C"},
+	}
+	got := segmentText(Spec{Format: template}.RenderPrompt(template, "", turns, tools))
+	if !strings.Contains(got, `{"name": "get_weather", "arguments": {"city":"Paris"}}`) {
+		t.Fatalf("arguments were rewritten instead of replayed verbatim: %q", got)
+	}
+}
+
 // A trailing assistant message is the HF loop.last prefill case, where the
 // checkpoint's template writes the scaffold inside that turn; RenderPrompt
 // deliberately leaves the structured rule in place for it.

@@ -246,7 +246,8 @@ func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*
 // append the template's own thinking-off suffix captured at load time.
 func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
 	segments := m.renderPrompt(t, system, turns, tools)
-	if t != nil && t.Name() == "chatml" {
+	// Both ChatML families share toolwire.RenderChatML's non-history branch.
+	if t != nil && (t.Name() == "chatml" || t.Name() == "mellum2") {
 		segments = dropEmptyToolCallNewline(segments)
 	}
 	return segments

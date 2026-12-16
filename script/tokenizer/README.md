@@ -61,7 +61,10 @@ cases never reached.
   `contracts.ToolResultContent`; the generator applies the same rule.
 - Write tool-call `arguments` with Python's `json` spacing (`, ` and `: `).
   The generator parses them to objects before rendering so the template's
-  `tojson` produces the same text the adapter replays.
+  `tojson` produces the same text the adapter replays. The adapter itself
+  replays a client's argument text verbatim (reformatting would break KV reuse
+  across the tool loop), so a compact client string differs from the reference
+  only in JSON spacing; the references pin the canonical form.
 - `thinking` selects the template's thinking mode; a model without thinking
   support is asserted to reject the case (`Spec.Prompt`), not compared.
 

@@ -280,6 +280,44 @@ func chatTools(testCase tokenChatCase) []chat.Tool {
 	return tools
 }
 
+// checkToolDeclaration guards the part of a tool prompt the references cannot
+// compare: the Go tool path renders the declaration block itself, so before it
+// is stripped, every declared tool name and schema property must appear in the
+// rendered system turn.
+func checkToolDeclaration(t *testing.T, testCase tokenChatCase, segments []tokenizer.Segment) {
+	t.Helper()
+	var system strings.Builder
+	for _, segment := range segments {
+		if segment.Special && segment.Text == "<|im_end|>" {
+			break
+		}
+		system.WriteString(segment.Text)
+	}
+	text := system.String()
+	for _, tool := range testCase.Tools {
+		if !strings.Contains(text, tool.Function.Name) {
+			t.Errorf("chat/%s: tool %q missing from the declaration", testCase.ID, tool.Function.Name)
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Function.Parameters, &schema); err != nil {
+			continue
+		}
+		for name := range schema.Properties {
+			if !strings.Contains(text, `"`+name+`"`) {
+				t.Errorf("chat/%s: tool %q parameter %q missing from the declaration", testCase.ID, tool.Function.Name, name)
+			}
+		}
+		for _, name := range schema.Required {
+			if !strings.Contains(text, `"`+name+`"`) {
+				t.Errorf("chat/%s: tool %q required %q missing from the declaration", testCase.ID, tool.Function.Name, name)
+			}
+		}
+	}
+}
+
 func TestTokenizerConformance(t *testing.T) {
 	var corpus tokenCorpus
 	readTokenJSON(t, "testdata/tokenizer/corpus.json", &corpus)
@@ -392,8 +430,9 @@ func TestTokenizerConformance(t *testing.T) {
 				}
 				if isToolReplay(testCase) {
 					// The tool path's declaration block is structural, so the
-					// reference is the history after the system turn. Compare
-					// it and its ids exactly.
+					// reference is the history after the system turn. Check the
+					// declaration, then compare the replay and its ids exactly.
+					checkToolDeclaration(t, testCase, segments)
 					replay := stripSystemSegments(segments)
 					replayIDs, err := tok.EncodeSegments(replay, false)
 					if err != nil {
