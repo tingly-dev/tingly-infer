@@ -22,6 +22,7 @@ task fetch REPO=Qwen/Qwen3-0.6B-GGUF FILE=Qwen3-0.6B-Q8_0.gguf DEST=.local/qwen3
 - 离线：`HF_HUB_OFFLINE=1` 或 `task fetch ... OFFLINE=1` 只读缓存；缺失时报出查找过的缓存根。
 - 令牌：`HF_TOKEN`、`HF_TOKEN_PATH` 或 `~/.huggingface/token`，只发送给配置的 endpoint 主机，不写日志。
 - `MAX_BYTES` 在下载前拒绝超限文件（按文件树或响应头声明的大小），不会先把大文件写进共享缓存。
+- 多分片模型并行下载：`hfcache.Options.Concurrency` 默认 4、上限 16，按文件并发（单文件内部不切分）；每片仍有独立锁、续传和摘要校验，两个进程不会重复下载同一分片。一个分片失败会取消其余请求且不安装快照，已完成 blob 和可续传分片保留在缓存；重跑即续传。
 - 每次下载打印实际使用的 endpoint、缓存根以及命中或下载，例如：
   `Qwen/.../qwen2.5-0.5b-instruct-q8_0.gguf@main: cache hit via https://huggingface.co (cache /path/hub) -> .local/qwen.gguf [offline]`
 

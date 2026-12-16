@@ -727,8 +727,10 @@ func TestRedirectLoopFailsFast(t *testing.T) {
 	if !errors.Is(err, errRedirectLoop) {
 		t.Errorf("error does not wrap errRedirectLoop: %v", err)
 	}
-	if resolveHits.Load() != 1 {
-		t.Errorf("resolve attempts = %d, want 1", resolveHits.Load())
+	// Concurrent file downloads may both reach the looping endpoint before the
+	// first failure cancels the other, but a loop is never retried per file.
+	if n := resolveHits.Load(); n < 1 || n > 2 {
+		t.Errorf("resolve attempts = %d, want 1 per file at most", n)
 	}
 }
 
