@@ -15,7 +15,7 @@ task example:qwen MODEL=/path/to/qwen.gguf
 go run ./script/example/qwen -model /path/to/qwen.gguf -prompt "介绍一下北京。"
 ```
 
-[示例程序](qwen/main.go) 用 GoInfer CPU 打开权重，在临时回环端口挂载 Runtime.Handler，调用 OpenAI Chat 接口，打印回答后关闭。无需预先启动服务或安装 llama.cpp。需要常驻服务时用 [task start](../../README.md#task-构建与启动)。
+[示例程序](qwen/main.go) 用 GoInfer CPU 打开权重，在临时回环端口挂载 Runtime.Handler，调用 OpenAI Chat 接口，打印回答后关闭。无需预先启动服务或安装 llama.cpp。需要常驻服务时用 [task start](../../README.zh-CN.md#快速开始)。
 
 ## 腾讯混元 HY-MT1.5 1.8B
 
