@@ -36,6 +36,11 @@ type Policy struct {
 	DefaultMaxTokens int  `json:"default_max_tokens"`
 	DisableTools     bool `json:"disable_tools"`
 	DisableThinking  bool `json:"disable_thinking"`
+	// ContextOverflow decides what happens when prompt plus max_tokens exceeds
+	// the model window: "error" rejects the request, "truncate" drops the
+	// oldest complete turns and then trims the system prompt. The zero value
+	// is normalised to "error".
+	ContextOverflow string `json:"context_overflow"`
 }
 
 // Capabilities describes what a loaded model can provide before operator
@@ -221,6 +226,13 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	}
 	if o.Policy.DefaultMaxTokens < 0 {
 		return o, errors.New("default max tokens must not be negative")
+	}
+	switch o.Policy.ContextOverflow {
+	case "", contracts.OverflowError:
+		o.Policy.ContextOverflow = contracts.OverflowError
+	case contracts.OverflowTruncate:
+	default:
+		return o, fmt.Errorf("context overflow policy must be %q or %q", contracts.OverflowError, contracts.OverflowTruncate)
 	}
 	if o.SessionTTL < 0 || o.SessionTTL > 0 && o.Sessions == 0 && o.PrefixSlots == 0 {
 		return o, errors.New("session TTL must be positive with caching enabled, or zero for default")
@@ -546,6 +558,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 		}
 		sample := trace.Finish(outcome, result.CachedTokens, result.CacheWriteTokens)
 		sample.Model, sample.Backend = e.spec.ID, e.backend
+		sample.Truncated = result.TruncatedTokens
 		e.observations.Record(ctx, sample)
 		logRequest(ctx, "chat", sample, err)
 	}()
@@ -624,6 +637,7 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 	if s.Key != "" {
 		s.Publish(key)
 	}
+	contracts.BindOverflow(&opt, e.policy.ContextOverflow)
 	result, err = e.generate(ctx, msgs, opt, emit)
 	trace.FinishReason(result.FinishReason)
 	if err == nil {

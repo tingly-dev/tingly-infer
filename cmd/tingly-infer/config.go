@@ -44,15 +44,18 @@ type configFile struct {
 			PinnedOnly *bool   `yaml:"pinnedOnly"`
 			Context    *int    `yaml:"context"`
 			// DefaultMaxTokens caps requests that omit max_tokens.
-			DefaultMaxTokens *int           `yaml:"defaultMaxTokens"`
-			Parallel         *int           `yaml:"parallel"`
-			Queue            *int           `yaml:"queue"`
-			QueueTimeout     *time.Duration `yaml:"queueTimeout"`
-			Batch            *bool          `yaml:"batch"`
-			BatchTokens      *int           `yaml:"batchTokens"`
-			Sessions         *int           `yaml:"sessions"`
-			SessionTTL       *time.Duration `yaml:"sessionTTL"`
-			GPULayers        *int           `yaml:"gpuLayers"`
+			DefaultMaxTokens *int `yaml:"defaultMaxTokens"`
+			// ContextOverflow is "error" or "truncate" for a prompt that does
+			// not fit the window. Omitted keeps the backwards-compatible error.
+			ContextOverflow *string        `yaml:"contextOverflow"`
+			Parallel        *int           `yaml:"parallel"`
+			Queue           *int           `yaml:"queue"`
+			QueueTimeout    *time.Duration `yaml:"queueTimeout"`
+			Batch           *bool          `yaml:"batch"`
+			BatchTokens     *int           `yaml:"batchTokens"`
+			Sessions        *int           `yaml:"sessions"`
+			SessionTTL      *time.Duration `yaml:"sessionTTL"`
+			GPULayers       *int           `yaml:"gpuLayers"`
 			// KVType is the llama.cpp KV cache element type for models that
 			// do not override it: f16, q8_0 or q4_0.
 			KVType *string `yaml:"kvType"`
@@ -660,6 +663,7 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)
 	setDefault(values, "default-max-tokens", r.DefaultMaxTokens)
+	setDefault(values, "context-overflow", r.ContextOverflow)
 	setDefault(values, "parallel", r.Parallel)
 	setDefault(values, "queue", r.Queue)
 	setDefault(values, "queue-timeout", r.QueueTimeout)

@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 )
@@ -92,7 +93,21 @@ type ChatOptions struct {
 	// with no system prompt, tools, thinking or media, and adds the model's
 	// BOS token as llama.cpp's raw completion does.
 	Raw bool `json:"-"`
+	// overflow is the operator's context-overflow policy. It is set by the
+	// runtime from Policy.ContextOverflow and never crosses the worker wire:
+	// an isolated worker applies its own loaded policy instead.
+	overflow string
 }
+
+// Context overflow policies for Policy.ContextOverflow. The zero value is
+// treated as OverflowError for backwards compatibility.
+const (
+	// OverflowError rejects a prompt that does not fit the window.
+	OverflowError = "error"
+	// OverflowTruncate drops the oldest complete turns and then trims the
+	// system prompt until the prompt fits, reporting the dropped tokens.
+	OverflowTruncate = "truncate"
+)
 
 // ResponseFormat selects structured output. Type is "json_object" for any
 // JSON object, or "json_schema" with Schema holding the JSON Schema.
@@ -150,6 +165,10 @@ type Result struct {
 	// CacheWrite1hTokens is the part of CacheWriteTokens written under 1h
 	// cache_control breakpoints.
 	CacheWrite1hTokens int
+	// TruncatedTokens is how many prompt tokens the truncate overflow policy
+	// dropped from the conversation. It is zero for accepted prompts and for
+	// the error policy's rejected prompts.
+	TruncatedTokens int
 	// FinishReason is the OpenAI value: stop, length or tool_calls.
 	FinishReason string
 	// StopReason is the Anthropic value: end_turn, max_tokens, stop_sequence
@@ -174,6 +193,39 @@ func FitOutput(window, prompt, limit int) int {
 
 var ErrBackend = errors.New("inference backend failed")
 
+// ErrContextOverflow marks a prompt that does not fit the model window,
+// including one that still does not fit after truncation.
+var ErrContextOverflow = errors.New("prompt exceeds the model context")
+
+// ContextOverflowError names the budget that was exceeded. PromptTokens is
+// the counted prompt: the original prompt under the error policy, or the
+// smallest remaining prompt when truncation could not fit. MaxTokens is the
+// output budget the request asked for (the default cap when the client omitted
+// one).
+type ContextOverflowError struct {
+	PromptTokens int
+	Context      int
+	MaxTokens    int
+	// Truncation is true when the truncate policy was attempted.
+	Truncation bool
+	// Media is true when image or audio tokens are what keeps the prompt over
+	// the window. Media is never truncated.
+	Media bool
+}
+
+func (e *ContextOverflowError) Error() string {
+	switch {
+	case e.Media:
+		return fmt.Sprintf("context length exceeded: prompt with image or audio is %d tokens, context is %d and max_tokens is %d; media cannot be truncated", e.PromptTokens, e.Context, e.MaxTokens)
+	case e.Truncation:
+		return fmt.Sprintf("context length exceeded after truncation: remaining prompt is %d tokens, context is %d and max_tokens is %d; the latest turn cannot be split", e.PromptTokens, e.Context, e.MaxTokens)
+	default:
+		return fmt.Sprintf("context length exceeded: prompt is %d tokens, context is %d and max_tokens is %d (%d over); reduce max_tokens or shorten the conversation", e.PromptTokens, e.Context, e.MaxTokens, e.PromptTokens+e.MaxTokens-e.Context)
+	}
+}
+
+func (e *ContextOverflowError) Unwrap() error { return ErrContextOverflow }
+
 // ErrHalt is returned by a decode callback to end generation early and
 // cleanly, for example after a stop string. Backends treat it like an end
 // token: the KV state stays valid and Decode reports no error.
@@ -197,6 +249,13 @@ func Session(o ChatOptions, ids []int, marks []cache.Breakpoint) cache.State {
 }
 
 func BindStart(o *ChatOptions, start func() error) { o.onFirstToken = start }
+
+// BindOverflow attaches the loaded instance's context-overflow policy. An
+// empty value means OverflowError.
+func BindOverflow(o *ChatOptions, policy string) { o.overflow = policy }
+
+// OverflowPolicy reports the policy attached by the runtime.
+func OverflowPolicy(o ChatOptions) string { return o.overflow }
 
 func Start(o ChatOptions) error {
 	if o.onFirstToken != nil {

@@ -19,7 +19,7 @@ metadata:
   labels: {env: test}
 spec:
   server: {port: 18200, timeout: 2m}
-  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024, kvType: q8_0}
+  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024, contextOverflow: truncate, kvType: q8_0}
   resources: {maxLoaded: 1}
   routing: {cacheWeight: 3, pinWeight: 1}
   models:
@@ -65,6 +65,7 @@ func configFlags() *flag.FlagSet {
 	fs.Bool("pinned-only", false, "")
 	fs.Int("context", 0, "")
 	fs.Int("default-max-tokens", 0, "")
+	fs.String("context-overflow", "", "")
 	fs.Int("parallel", 0, "")
 	fs.Int("queue", 0, "")
 	fs.Duration("queue-timeout", 0, "")
@@ -100,7 +101,7 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "route-cache-weight": "3", "route-pin-weight": "1", "kv-type": "q8_0"} {
+	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "context-overflow": "truncate", "route-cache-weight": "3", "route-pin-weight": "1", "kv-type": "q8_0"} {
 		if got := fs.Lookup(k).Value.String(); got != want {
 			t.Errorf("%s = %s, want %s", k, got, want)
 		}

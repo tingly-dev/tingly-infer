@@ -662,6 +662,11 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				stream.failure()
 				return
 			}
+			var overflow *contracts.ContextOverflowError
+			if errors.As(err, &overflow) {
+				respond(w, 400, errorBodyID(400, overflow.Error(), "messages", "context_length_exceeded", trace.ID()))
+				return
+			}
 			if errors.Is(err, scheduler.ErrBusy) {
 				w.Header().Set("Retry-After", "1")
 				fail(429, err.Error())

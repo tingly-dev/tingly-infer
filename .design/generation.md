@@ -15,7 +15,57 @@
 ## 从历史到输出
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
-2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
+2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
+
+## 上下文溢出策略
+
+输入与生成共用模型窗口。分词发生在模板渲染之后，所以只有生成层能给出真实提示词 token 数。过去所有超窗路径都在深处返回普通错误，客户端只看到 `400` 和一句不含预算数字的消息。现在由部署策略 `-context-overflow=error|truncate`（YAML `spec.runtime.contextOverflow`，默认 `error`）统一处理。
+
+### 审计（策略之前）
+
+| 场景 | 触发点 | 错误文本（HTTP 400） |
+|---|---|---|
+| max_tokens 非法（0、负数或不小于窗口） | 生成层入口 | `max_tokens must be between 1 and window-1` |
+| 提示词 + 显式 max_tokens 超窗 | 编码后 | `conversation and generation exceed N tokens` |
+| 省略 max_tokens 且提示词占满窗口 | 编码后按剩余窗口取预算 | `conversation fills the N-token context` |
+| 多轮历史增长到超过窗口 | 同上，历史越长提示词越多 | 同「提示词 + max_tokens」 |
+| 图像/音频提示词超窗 | mtmd 分词后 | `conversation and generation exceed N tokens` 或 `conversation fills the N-token context` |
+
+这些错误都没有 `param`、`code`，也不说明提示词和输出各占多少，客户端无法判断该缩短历史还是调低 `max_tokens`。32 KiB 文本和媒体大小限制在更早的 HTTP 解码阶段返回，与本策略无关。
+
+### error（默认）
+
+提示词加输出预算超过窗口时返回 400，错误对象包含 `code=context_length_exceeded`、`param=messages`，消息同时给出提示词 token 数、窗口和 `max_tokens`，例如：
+
+```json
+{"error":{"message":"context length exceeded: prompt is 780 tokens, context is 512 and max_tokens is 32 (300 over); reduce max_tokens or shorten the conversation","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}
+```
+
+Go 调用方可用 `errors.As(err, *infer.ContextOverflowError)` 读取 `PromptTokens`、`Context` 和 `MaxTokens`；`errors.Is(err, infer.ErrContextOverflow)` 也成立。
+
+### truncate
+
+超窗时按固定顺序裁剪，直到 `提示词 + max_tokens <= 窗口`：
+
+1. 从最旧的一轮开始整轮删除。一轮从一条普通 `user` 消息开始，包含其后的 assistant、tool 和 `ToolLoop` 续写消息，直到下一条普通 `user`。因此工具调用与其全部 tool_result 永远一起保留或一起删除，不会留下孤立的 tool_result 或 assistant。
+2. 只保留最后一轮仍然超窗时，从末尾裁剪系统提示词。裁剪按 Unicode 码点进行，绝不切断多字节字符，也不改写最后一条用户消息或任何媒体块。
+3. 最后一轮加 `max_tokens` 仍放不下时返回 400，错误消息说明「after truncation」，不会把一条消息截成两半。
+
+被删除的 token 数记入 `Result.TruncatedTokens`，HTTP 用量里是 `usage.truncated_tokens`（成功请求也带，未裁剪时为 0），指标为 `tingly_infer_truncated_requests_total` 与 `tingly_infer_truncated_prompt_tokens_total`。`prompt_tokens` 只统计实际发送的提示词。裁剪后被丢弃轮次里的 `cache_control` 断点不再生效（请求会忽略本次的全部断点），会话/前缀 KV 仍按裁剪后的提示词匹配。
+
+### 媒体
+
+图像和音频在 mtmd 里是嵌入而非文本 token，无法按 token 裁剪。带媒体的请求不执行 truncate：完整对话交给后端分词，超窗时返回 400 `context_length_exceeded`，并在消息中说明媒体无法裁剪（`ContextOverflowError.Media`）。这样不会为了塞进窗口而静默丢掉一张图或一段音频。带媒体的提示词 token 数由后端给出。
+
+### 裁剪规则与验证
+
+- 不裁剪 `tool` 消息、assistant 的 `tool_use` 或 `tool_result`：它们只随整轮删除。
+- 不拆分多字节字符、媒体块或单条消息；最后一条用户消息过大时直接报错。
+- `error` 与 `truncate` 都先生成 `prompt_tokens` 再返回，不影响准入顺序和缓存记账。
+- 假后端覆盖：TestContextOverflowErrorPolicy（400 体）、TestContextOverflowTruncateOldestRounds、TestContextOverflowTruncateWithOmittedLimit、TestContextOverflowTruncateSystemRuneBoundary、TestContextOverflowTruncateKeepsToolPairs、TestContextOverflowTruncateCannotSplitLastTurn、TestContextOverflowMediaIsNeverTruncated。
+- 真实模型：TestContextOverflowLive 在 Qwen2.5-0.5B Q8_0、窗口 512 上确认 780 token 提示词在 `error` 下返回带预算数字的 400，在 `truncate` 下丢弃 741 token、保留 39 token 并正确回答「北京」，见[实验记录](../HISTORY.md#2026-12-16--上下文溢出策略)。
+
+## 图像输入
 3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计与[工具调用语法约束](#工具调用语法约束)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
@@ -55,7 +105,7 @@ llama.cpp b13171 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 |---|---|---|
 | model | 支持 | 未知模型返回 404，code 为 model_not_found |
 | messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null、text 片段数组、含 `image_url` 的片段数组或含 `input_audio` 的片段数组；`image_url` 只接受 base64 `data:` URI，且只允许 user 消息，远程 URL 与 file 片段返回 400；`input_audio` 目前只接受 `format:"wav"` 的 base64 数据，mp3 返回 400。user 消息的 name 返回 400。图像或音频输入还需要模型加载对应投影，见[图像输入](#图像输入)与[音频输入](#音频输入) |
-| max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。省略时按剩余窗口取值，见下文[默认输出长度](#默认输出长度)。显式值超过窗口或策略上限返回 400 |
+| max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。省略时按剩余窗口取值，见下文[默认输出长度](#默认输出长度)。显式值超过窗口或策略上限返回 400。提示词与输出合计超窗时按[上下文溢出策略](#上下文溢出策略)返回 `context_length_exceeded` 或裁剪 |
 | temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
 | seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |
 | stop | 支持 | 字符串或至多 4 个非空字符串，每个不超过 256 字节。见下文停止序列 |
@@ -72,7 +122,7 @@ llama.cpp b13171 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 | functions、function_call | 拒绝 | 旧接口，请改用 tools |
 | store、metadata、service_tier、prediction、modalities、audio、reasoning_effort、web_search_options | 拒绝 | 需要存储、多模态或托管能力，Infer 不提供 |
 
-响应包含 choices[].logprobs（未请求时为 null）和 message.refusal（恒为 null），usage 含 prompt_tokens_details.cached_tokens。
+响应包含 choices[].logprobs（未请求时为 null）和 message.refusal（恒为 null），usage 含 prompt_tokens_details.cached_tokens 与 `truncated_tokens`。
 
 ### 其他路由
 
@@ -93,7 +143,7 @@ Open WebUI 等 OpenAI 客户端常省略 max_tokens。原先 HTTP 默认 64，�
 - 部署默认上限 Policy.DefaultMaxTokens（`-default-max-tokens`、YAML `spec.runtime.defaultMaxTokens`），0 表示 [contracts.DefaultOutputTokens](../internal/contracts/chat.go) 即 4096。
 - 设置了 Policy.MaxOutputTokens 时取该值。
 
-用满上限时 finish_reason 为 length，流式结束帧相同。提示词占满窗口时返回 400。显式给出的值仍按原规则校验，不会被缩小：超过策略上限、不小于窗口，或与提示词合计超出窗口时返回 400。
+用满上限时 finish_reason 为 length，流式结束帧相同。提示词占满窗口时按[上下文溢出策略](#上下文溢出策略)返回 400 或裁剪；`truncate` 先裁剪到至少留一个输出 token，再按剩余窗口重算上限。显式给出的值仍按原规则校验，不会被缩小：超过策略上限、不小于窗口，或与提示词合计超出窗口时返回 400（`truncate` 只裁剪提示词，不缩小显式上限）。
 
 实现上，[ChatRequest.Options](../internal/server/http.go) 只在省略时设置 ChatOptions.FitContext，不写死数值。[准入](../internal/runtime/control.go)在策略检查前用部署默认值和策略上限填入 MaxTokens，[生成层](../internal/generation/chat.go)分词后用协议无关的 contracts.FitOutput 收紧到剩余窗口。TinyStories 演示后端用自己的分词计数做同样的收紧。尺寸逻辑不放在 OpenAI 代码里，以后加入 Anthropic Messages 等协议时可以复用。Anthropic Messages 要求 max_tokens，TB 和原生 Go 调用方继续显式传值。ChatOptions.MaxTokens=0 且未设 FitContext 时仍返回错误，原生语义不变。
 

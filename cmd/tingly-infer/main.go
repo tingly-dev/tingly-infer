@@ -79,6 +79,7 @@ func run() error {
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")
+	flag.StringVar(&opts.Policy.ContextOverflow, "context-overflow", infer.OverflowError, "over-long prompt policy: error or truncate")
 	checkLib := flag.Bool("check-lib", false, "check llama.cpp and selected device without loading weights")
 	listGPUs := flag.Bool("list-gpus", false, "list local llama.cpp GPUs from -lib")
 	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU, managed: automatic)")
@@ -369,7 +370,13 @@ func run() error {
 		server.Handler = m.Handler()
 		adminBackend = m
 	} else {
-		if opts.Policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {
+		// The reference backend has no tokenizer window policy; only the
+		// default error policy is a no-op there.
+		policy := opts.Policy
+		if policy.ContextOverflow == infer.OverflowError {
+			policy.ContextOverflow = ""
+		}
+		if policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {
 			return errors.New("policy and sessions require GGUF")
 		}
 		m, err := infer.Load(*weights, *tokenizer)

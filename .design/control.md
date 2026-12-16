@@ -40,12 +40,13 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 | Policy.DefaultMaxTokens | -default-max-tokens（YAML spec.runtime.defaultMaxTokens） | 未开放 | 0，使用 4096 |
 | Policy.DisableTools | -disable-tools | TINGLY_INFER_DISABLE_TOOLS | false |
 | Policy.DisableThinking | -disable-thinking | TINGLY_INFER_DISABLE_THINKING | false |
+| Policy.ContextOverflow | -context-overflow（YAML spec.runtime.contextOverflow） | 未开放 | error，超额拒绝；truncate 裁剪最旧轮次与系统提示 |
 | SessionTTL | -session-ttl | 未开放 | 0，启用 sessions 后默认 5m |
 | Parallel / Batch | -parallel / -batch | TINGLY_INFER_PARALLEL / TINGLY_INFER_BATCH | 1 / false |
 | BatchTokens | -batch-tokens | 未开放 | 启用批处理时 256 |
 | VRAM | -vram-mib / -vram-context-mib | TINGLY_INFER_VRAM_MIB / TINGLY_INFER_VRAM_CONTEXT_MIB | 不启用 |
 
-正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超额请求被拒绝，调用方须显式调低 max_tokens。独立 HTTP 请求省略 max_tokens 时，预算取剩余窗口、DefaultMaxTokens 和 MaxOutputTokens 的最小值，不会因策略上限被拒，见[默认输出长度](generation.md#默认输出长度)。原生 Go 调用方须显式传入 MaxTokens。
+正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超出时由 `Policy.ContextOverflow` 决定：`error` 拒绝并返回 `context_length_exceeded`，`truncate` 删除最旧的完整轮次、再按码点裁剪系统提示词，丢弃的 token 记入 `truncated_tokens` 和指标；带图像或音频的请求始终报错，不裁剪媒体。规则与审计见[上下文溢出策略](generation.md#上下文溢出策略)。独立 HTTP 请求省略 max_tokens 时，预算取剩余窗口、DefaultMaxTokens 和 MaxOutputTokens 的最小值，不会因策略上限被拒，见[默认输出长度](generation.md#默认输出长度)。原生 Go 调用方须显式传入 MaxTokens。
 禁用工具同时拒绝工具定义、assistant 的调用历史和 tool 回传。禁用思考拒绝显式打开开关，不能保证模型内部没有推理过程。
 
 ## 批量推理
@@ -63,5 +64,5 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 ## 失败与验证
 
 策略及能力检查早于占用槽位，因此被策略拒绝的请求不会排队或驱逐 KV。模板、历史和实际 token 数的检查发生在准入后。
-独立 HTTP 对 ErrPolicy、ErrUnsupported 返回 400，ErrBusy 返回 429，ErrStale 返回 409。提交首帧后只能终止流并发送错误。TB 使用自己的转发错误处理。
+独立 HTTP 对 ErrPolicy、ErrUnsupported 返回 400，ErrBusy 返回 429，ErrStale 返回 409；上下文超限返回 400，`code` 为 `context_length_exceeded`，`param` 为 `messages`（旧补全为 `prompt`）。提交首帧后只能终止流并发送错误。TB 使用自己的转发错误处理。
 验证入口见 [control_test.go](../internal/runtime/control_test.go)、[runtime_test.go](../internal/runtime/runtime_test.go)、[TB 原生客户端测试](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/client/native_test.go)。
