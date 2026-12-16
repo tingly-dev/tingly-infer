@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -27,9 +28,9 @@ import (
 
 // ownModel drives the llama.cpp path through the self-owned public llama
 // binding. It mirrors the yzma engine's decode loop, dynamic batching, KV
-// session state, native grammar, device placement, pooled embeddings, LoRA
-// adapters and the mtmd media path. KV offload and llama.cpp's built-in chat
-// template renderer stay on yzma and are refused at load with a clear error.
+// session state, native grammar, device placement, built-in templates, pooled
+// embeddings, LoRA adapters and the mtmd media path. KV offload stays on yzma
+// and is refused by the runtime options.
 type ownModel struct {
 	*generation.Model
 	lib     *llamabind.Library
@@ -40,6 +41,9 @@ type ownModel struct {
 	kvType  model.KVType
 	offload bool
 
+	// mediaMu serializes mtmd tokenization against eval: both touch the
+	// projector's shared preprocessor, and only eval has its own lock.
+	mediaMu     sync.Mutex
 	adapters    map[string]*ownAdapter
 	projector   *llamabind.Projector
 	embedding   bool
@@ -472,6 +476,13 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 			if err := m.initContext(kv, 1, min(m.window, 256)); err != nil {
 				return 0, err
 			}
+		} else if kv.ctxBatch < min(len(ids), 256) {
+			// A session left by a media request has a context sized for its
+			// chunks; rebuild it before submitting a larger text chunk.
+			kv.release()
+			if err := m.initContext(kv, 1, min(m.window, 256)); err != nil {
+				return 0, err
+			}
 		}
 		var err error
 		cached, err = m.rewind(kv, ids)
@@ -713,7 +724,7 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 		lease.Release()
 		return fmt.Errorf("%w: insufficient context per sequence", contracts.ErrBackend)
 	}
-	kv.lease, kv.state = lease, state
+	kv.lease, kv.state, kv.ctxBatch = lease, state, batch
 	return nil
 }
 

@@ -513,7 +513,7 @@ type mtmdSymbols struct {
 	mtmdTokenizeFromParts        func(mtmdContextHandle, mtmdInputChunksHandle, **mtmdInputPart, uintptr, bool) int32
 	mtmdHelperInitOptDefault     func() mtmdHelperInitOpt
 	mtmdHelperBitmapInitFromFile func(mtmdContextHandle, string, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
-	mtmdHelperBitmapInitFromBuf  func(mtmdContextHandle, string, uintptr, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
+	mtmdHelperBitmapInitFromBuf  func(mtmdContextHandle, *byte, uintptr, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
 	mtmdHelperVideoFree          func(mtmdHelperVideoHandle)
 	mtmdHelperGetNPos            func(mtmdInputChunksHandle) int32
 	mtmdHelperGetNTokens         func(mtmdInputChunksHandle) uintptr

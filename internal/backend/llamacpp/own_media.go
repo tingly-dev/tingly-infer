@@ -34,7 +34,7 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 	if m.projector == nil {
 		return 0, 0, 0, errors.New("model has no multimodal projector")
 	}
-	chunks, err := m.buildMedia(parts)
+	chunks, err := m.buildMediaSerial(parts)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -83,7 +83,7 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 	trace := observe.From(ctx)
 	trace.Begin(positions)
 	trace.StartPrefill(positions)
-	next, err := m.projector.EvalChunks(kv.state, chunks, 0, 0, int32(batch), true)
+	next, err := m.evalMediaChunks(kv, chunks, batch)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("%w: mtmd eval chunks: %v", contracts.ErrBackend, err)
 	}
@@ -141,6 +141,23 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 		trace.Step()
 	}
 	return promptTokens, 0, limit, nil
+}
+
+// buildMediaSerial holds the projector lock across tokenization so a
+// concurrent request cannot evaluate chunks while the shared mtmd
+// preprocessor is running.
+func (m *ownModel) buildMediaSerial(parts []generation.Part) (*llamabind.Chunks, error) {
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	return m.buildMedia(parts)
+}
+
+// evalMediaChunks holds the same lock across eval; Projector.EvalChunks also
+// locks the projector itself, but tokenization is serialized against it here.
+func (m *ownModel) evalMediaChunks(kv *ownKV, chunks *llamabind.Chunks, batch int) (int32, error) {
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	return m.projector.EvalChunks(kv.state, chunks, 0, 0, int32(batch), true)
 }
 
 // buildMedia turns ordered prompt parts into mtmd chunks. It mirrors the yzma

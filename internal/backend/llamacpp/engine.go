@@ -83,6 +83,9 @@ type llamaModel struct {
 	model   llama.Model
 	vocab   llama.Vocab
 	mtmd    mtmd.Context
+	// mediaMu serializes mtmd tokenization against eval: both touch the
+	// projector's shared preprocessor.
+	mediaMu sync.Mutex
 }
 
 const (
@@ -292,6 +295,13 @@ func (m *llamaModel) decodeLlama(ctx context.Context, prompt []int, limit int, s
 			defer kv.Dispose()
 		}
 		if kv.state == 0 {
+			if err := m.initContext(kv, 1, min(m.Window, 256)); err != nil {
+				return 0, err
+			}
+		} else if uint32(min(len(ids), 256)) > llama.NBatch(kv.state) {
+			// A session left by a media request has a context sized for its
+			// chunks; rebuild it before submitting a larger text chunk.
+			kv.resetContext()
 			if err := m.initContext(kv, 1, min(m.Window, 256)); err != nil {
 				return 0, err
 			}

@@ -103,6 +103,37 @@ func (m *llamaModel) prepareParts(parts []generation.Part) (*builtParts, error) 
 	return b, nil
 }
 
+// tokenizeMedia prepares and tokenizes ordered parts under the projector
+// lock. mtmd_tokenize_from_parts has no documented thread-safety guarantee,
+// so it must not overlap another request's eval on the shared projector.
+func (m *llamaModel) tokenizeMedia(parts []generation.Part, chunks mtmd.InputChunks) (positions, promptTokens int, text []int, err error) {
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	built, err := m.prepareParts(parts)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	defer built.free()
+	if code := mtmd.TokenizeFromParts(m.mtmd, chunks, built.parts, false); code != 0 {
+		return 0, 0, nil, fmt.Errorf("mtmd tokenize: %d", code)
+	}
+	// Chunks own the preprocessed media data.
+	built.freeBitmaps()
+	positions, promptTokens, text = chunkStats(chunks)
+	return positions, promptTokens, text, nil
+}
+
+// evalMediaChunks evaluates chunks under the same projector lock.
+func (m *llamaModel) evalMediaChunks(kv *llamaKV, chunks mtmd.InputChunks, batch int) (llama.Pos, error) {
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	var nPast llama.Pos
+	if code := mtmd.HelperEvalChunks(m.mtmd, kv.state, chunks, 0, 0, int32(batch), true, &nPast); code != 0 {
+		return 0, fmt.Errorf("%w: mtmd eval chunks %d", contracts.ErrBackend, code)
+	}
+	return nPast, nil
+}
+
 // chunkStats sums positions and tokens and collects text token IDs for the
 // sampler's repetition penalties.
 func chunkStats(chunks mtmd.InputChunks) (positions, promptTokens int, text []int) {
@@ -147,18 +178,10 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 	}
 	chunks := mtmd.InputChunksInit()
 	defer mtmd.InputChunksFree(chunks)
-	built, err := m.prepareParts(parts)
+	positions, promptTokens, textTokens, err := m.tokenizeMedia(parts, chunks)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	defer built.free()
-	if code := mtmd.TokenizeFromParts(m.mtmd, chunks, built.parts, false); code != 0 {
-		return 0, 0, 0, fmt.Errorf("mtmd tokenize: %d", code)
-	}
-	// Chunks own the preprocessed media data.
-	built.freeBitmaps()
-
-	positions, promptTokens, textTokens := chunkStats(chunks)
 	if positions == 0 {
 		return 0, 0, 0, errors.New("empty prompt")
 	}
@@ -198,9 +221,9 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 	trace := observe.From(ctx)
 	trace.Begin(positions)
 	trace.StartPrefill(positions)
-	var nPast llama.Pos
-	if code := mtmd.HelperEvalChunks(m.mtmd, kv.state, chunks, 0, 0, int32(batch), true, &nPast); code != 0 {
-		return 0, 0, 0, fmt.Errorf("%w: mtmd eval chunks %d", contracts.ErrBackend, code)
+	nPast, err := m.evalMediaChunks(kv, chunks, batch)
+	if err != nil {
+		return 0, 0, 0, err
 	}
 	trace.FirstLogits()
 	logits, err := llama.GetLogitsIth(kv.state, -1, m.VocabSize)

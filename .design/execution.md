@@ -236,7 +236,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **适配器**　[own_lora.go](../internal/backend/llamacpp/own_lora.go) 复用 `inspectLoRA` 的 digest、`general.type`/`adapter.type`、基础架构与块号校验，再调用 `Library.LoadAdapter`；关闭时先释放适配器再释放模型。请求级选择沿用 yzma 的规则：带适配器的请求不进入共享 batch，而是用私有 KV 上下文并在回滚后 `SetAdapters`；scale 0 等价于基础权重。前缀缓存与会话的适配器/scale 变体键在运行时层，绑定无关，保持不变。
 
-**媒体**　[own_media.go](../internal/backend/llamacpp/own_media.go) 镜像 yzma 的 `decodeMedia`：加载 mtmd 投影、检查 vision/audio、图像经新的 `mtmd_helper_bitmap_init_from_buf` 绑定从内存解码、音频按投影采样率重采样、按顺序构建文本/图像/音频部分并用 `mtmd_tokenize_from_parts`（新绑定）保留每个文本部分的 `parse_special` 语义，随后 `mtmd_helper_eval_chunks` 与逐步解码。媒体请求总是释放并重建上下文、不记录 token、返回 `cached=0`，因此和 yzma 一样绕过前缀缓存。媒体模板使用检查点的原生 `tokenizer.chat_template`，经 #87 绑定的 `Library.ChatApplyTemplate`/`Model.ChatTemplate` 渲染（模板名为 NULL 时取默认模板）；文本聊天仍用适配器模板。实测两种路径的媒体提示逐字节一致。
+**媒体**　[own_media.go](../internal/backend/llamacpp/own_media.go) 镜像 yzma 的 `decodeMedia`：加载 mtmd 投影、检查 vision/audio、图像经新的 `mtmd_helper_bitmap_init_from_buf` 绑定从内存解码、音频按投影采样率重采样、按顺序构建文本/图像/音频部分并用 `mtmd_tokenize_from_parts`（新绑定）保留每个文本部分的 `parse_special` 语义，随后 `mtmd_helper_eval_chunks` 与逐步解码。媒体请求总是释放并重建上下文、不记录 token、返回 `cached=0`，因此和 yzma 一样绕过前缀缓存。模型实例内用一把锁串行 mtmd tokenize 与 eval（`mtmd_tokenize_from_parts` 没有文档化的线程安全保证）；媒体上下文只按其分块设置 `n_batch`，同一会话的后续文本请求在提交更大分块前会重建上下文，两条绑定都覆盖了这一点。媒体模板使用检查点的原生 `tokenizer.chat_template`，经 #87 绑定的 `Library.ChatApplyTemplate`/`Model.ChatTemplate` 渲染（模板名为 NULL 时取默认模板）；文本聊天仍用适配器模板。实测两种路径的媒体提示逐字节一致。
 
 **生成器**　`script/llamagen` 增加 `unsigned char*` 参数支持（内存位图绑定需要），沿用 #87 的 `go_params` 位置覆盖与 `mtmd_input_part` 布局；`llama/surface.yaml` 的 `followups` 保持清空。
 

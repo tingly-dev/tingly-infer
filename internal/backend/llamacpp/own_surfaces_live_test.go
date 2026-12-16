@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
@@ -176,4 +177,49 @@ func embedAll(ctx context.Context, e *backend.Engine, texts []string) ([][]float
 		return nil, err
 	}
 	return res.Vectors, nil
+}
+
+// TestOwnMediaThenTextLive reuses one explicit session for a media request and
+// then a text request. The media context is sized for its chunks, so the text
+// path must rebuild it; without that, llama_decode rejects the larger chunk.
+func TestOwnMediaThenTextLive(t *testing.T) {
+	lib, vlm, mmproj := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_VLM"), os.Getenv("TINGLY_MMPROJ")
+	if lib == "" || vlm == "" || mmproj == "" {
+		t.Skip("set YZMA_LIB, TINGLY_VLM and TINGLY_MMPROJ")
+	}
+	spec, err := model.Resolve(vlm, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := loadOwn(vlm, spec, backend.Config{
+		Backend: "llama", Library: lib, LlamaBinding: BindingOwn, Context: 2048, Projector: mmproj,
+	})
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer e.Close()
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	var state cache.State = e.NewState()
+	defer state.Dispose()
+	ctx := context.Background()
+	media := contracts.ChatOptions{MaxTokens: 8, Temperature: 0}
+	contracts.BindSession(&media, state)
+	if _, err := e.Chat.Chat(ctx, []contracts.Message{{Role: "user", Blocks: []contracts.Block{
+		{Type: contracts.BlockImage, Source: &contracts.ImageSource{Type: "base64", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(encoded.Bytes())}},
+		{Type: contracts.BlockText, Text: "What is in this image?"},
+	}}}, media, nil); err != nil {
+		t.Fatalf("media chat: %v", err)
+	}
+	text := contracts.ChatOptions{MaxTokens: 8, Temperature: 0}
+	contracts.BindSession(&text, state)
+	res, err := e.Chat.Chat(ctx, []contracts.Message{{Role: "user", Content: "Say hello."}}, text, nil)
+	if err != nil {
+		t.Fatalf("text chat on media session: %v", err)
+	}
+	if res.Text == "" || res.PromptTokens <= 0 {
+		t.Fatalf("empty text result: %+v", res)
+	}
 }
