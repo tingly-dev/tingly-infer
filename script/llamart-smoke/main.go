@@ -146,9 +146,6 @@ func run(libPath, modelPath, prompt string) error {
 	if err != nil {
 		return err
 	}
-	if err := chain.Accept(sampled); err != nil {
-		return err
-	}
 	piece, err := model.TokenToPiece(sampled, false)
 	if err != nil {
 		return err

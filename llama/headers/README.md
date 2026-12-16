@@ -18,6 +18,16 @@ with `go run ./script/llamagen -update` rather than editing either by hand.
 `ggml-backend.h` is needed because the backend device enumeration and
 `ggml_backend_load_all_from_path` live there, not in `ggml.h`.
 
+## Generator assumptions
+
+The generator reads declarations after stripping comments and preprocessor
+lines; it does not evaluate `#if`/`#ifdef` branches, so the selected symbols and
+structs must sit in unconditional code (they do in this pin). It models enums,
+object-like integer `#define`s, pointer/scalar/array fields, typedefs and
+function prototypes. It does not model unions, bitfields, inline
+function-pointer struct fields or anonymous nested aggregates; such
+declarations are skipped unless selected, in which case generation fails.
+
 llama.cpp is distributed under the MIT license; see [LICENSE](LICENSE) in this
 directory and <https://github.com/ggml-org/llama.cpp>. The headers are
 unmodified.

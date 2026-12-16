@@ -50,6 +50,35 @@ func TestZeroLibrary(t *testing.T) {
 	if err := lib.Close(); !errors.Is(err, llama.ErrNotLoaded) {
 		t.Fatalf("Close on zero Library: %v, want ErrNotLoaded", err)
 	}
+	var model llama.Model
+	if err := model.Free(); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Model Free: %v, want ErrClosed", err)
+	}
+	var ctx llama.Context
+	if err := ctx.Free(); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Context Free: %v, want ErrClosed", err)
+	}
+	if ctx.VocabSize() != 0 {
+		t.Fatalf("zero Context VocabSize = %d", ctx.VocabSize())
+	}
+	var batch llama.Batch
+	if err := batch.Free(); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Batch Free: %v, want ErrClosed", err)
+	}
+	if err := batch.Add(1, 0, 0, false); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Batch Add: %v, want ErrClosed", err)
+	}
+	var sampler llama.Sampler
+	if err := sampler.Accept(1); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Sampler Accept: %v, want ErrClosed", err)
+	}
+	if err := sampler.Free(); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Sampler Free: %v, want ErrClosed", err)
+	}
+	var memory llama.Memory
+	if _, err := memory.SeqRm(0, 0, -1); !errors.Is(err, llama.ErrClosed) {
+		t.Fatalf("zero Memory SeqRm: %v, want ErrClosed", err)
+	}
 }
 
 type testLogger struct{ lines []string }
@@ -202,6 +231,12 @@ func TestLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := greedy.Add(chain); !errors.Is(err, llama.ErrBadParam) {
+		t.Fatalf("Add on a non-chain sampler: %v, want ErrBadParam", err)
+	}
+	if err := chain.Add(chain); !errors.Is(err, llama.ErrBadParam) {
+		t.Fatalf("chain.Add(chain): %v, want ErrBadParam", err)
+	}
 	if err := chain.Add(greedy); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +246,6 @@ func TestLive(t *testing.T) {
 	}
 	if int(sampled) != argmax {
 		t.Fatalf("greedy sampler = %d, argmax = %d", sampled, argmax)
-	}
-	if err := chain.Accept(sampled); err != nil {
-		t.Fatal(err)
 	}
 	piece, err := model.TokenToPiece(sampled, false)
 	if err != nil {
@@ -235,6 +267,18 @@ func TestLive(t *testing.T) {
 	}
 	if batch.Len() != 0 {
 		t.Fatalf("batch len after Clear = %d", batch.Len())
+	}
+
+	// Freeing the model must not invalidate a live context; the context holds
+	// the model's last reference until it is freed.
+	if err := model.Free(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctx.Logits(-1); err != nil {
+		t.Fatalf("Logits after model.Free with a live context: %v", err)
+	}
+	if _, err := ctx.Memory(); err != nil {
+		t.Fatalf("Memory after model.Free with a live context: %v", err)
 	}
 
 	// A closed library refuses new handles but existing handles still Free.

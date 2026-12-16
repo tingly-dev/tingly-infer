@@ -94,6 +94,38 @@ func TestSignatureChangeDetected(t *testing.T) {
 	}
 }
 
+// TestHeaderChangeDetected proves the diff names a header digest change even
+// when every symbol signature and struct layout stays the same.
+func TestHeaderChangeDetected(t *testing.T) {
+	oldManifest, err := loadManifest("testdata/tiny.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := compute(oldManifest, "testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	header, err := os.ReadFile("testdata/tiny.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tiny.h"), append(header, []byte("\n/* changed */\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fresh := *oldManifest
+	fresh.Headers = []Header{{Path: "tiny.h"}}
+	fresh.Enums = nil
+	fresh.Defines = nil
+	got, _, err := compute(&fresh, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := diffManifests(old, got); !strings.Contains(diff, "header changed") {
+		t.Fatalf("diff does not name the header change: %q", diff)
+	}
+}
+
 // TestMissingSymbol checks the error a manifest with an unknown name produces.
 func TestMissingSymbol(t *testing.T) {
 	m := &Manifest{

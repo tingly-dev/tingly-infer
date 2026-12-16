@@ -254,38 +254,112 @@ func equalManifests(a, b *Manifest) bool {
 	return string(marshalManifest(a)) == string(marshalManifest(b))
 }
 
-// diffManifests returns a short description of the first contract difference.
+// diffManifests returns a short description of the contract differences.
 func diffManifests(old, new *Manifest) string {
 	var issues []string
-	for _, s := range new.Symbols {
-		for _, o := range old.Symbols {
-			if o.Name == s.Name && o.Signature != s.Signature {
-				issues = append(issues, fmt.Sprintf("symbol %s: %q -> %q", s.Name, o.Signature, s.Signature))
-			}
+
+	oldHeaders := map[string]string{}
+	for _, h := range old.Headers {
+		oldHeaders[h.Path] = h.SHA256
+	}
+	for _, h := range new.Headers {
+		sha, ok := oldHeaders[h.Path]
+		if !ok {
+			issues = append(issues, "header added: "+h.Path)
+		} else if sha != h.SHA256 {
+			issues = append(issues, "header changed: "+h.Path)
 		}
+		delete(oldHeaders, h.Path)
+	}
+	for path := range oldHeaders {
+		issues = append(issues, "header removed: "+path)
+	}
+
+	oldSymbols := map[string]Symbol{}
+	for _, s := range old.Symbols {
+		oldSymbols[s.Name] = s
+	}
+	for _, s := range new.Symbols {
+		o, ok := oldSymbols[s.Name]
+		if !ok {
+			issues = append(issues, "symbol added: "+s.Name)
+			continue
+		}
+		if o.Signature != s.Signature {
+			issues = append(issues, fmt.Sprintf("symbol %s: %q -> %q", s.Name, o.Signature, s.Signature))
+		}
+		delete(oldSymbols, s.Name)
+	}
+	for name := range oldSymbols {
+		issues = append(issues, "symbol removed: "+name)
+	}
+
+	oldStructs := map[string]Struct{}
+	for _, s := range old.Structs {
+		oldStructs[s.Name] = s
 	}
 	for _, s := range new.Structs {
-		for _, o := range old.Structs {
-			if o.Name != s.Name {
-				continue
-			}
-			if o.Size != s.Size {
-				issues = append(issues, fmt.Sprintf("struct %s: size %d -> %d", s.Name, o.Size, s.Size))
-			}
-			for i := range s.Fields {
-				if i < len(o.Fields) && (o.Fields[i].Offset != s.Fields[i].Offset || o.Fields[i].CType != s.Fields[i].CType) {
-					issues = append(issues, fmt.Sprintf("struct %s.%s: %s@%d -> %s@%d", s.Name, s.Fields[i].Name, o.Fields[i].CType, o.Fields[i].Offset, s.Fields[i].CType, s.Fields[i].Offset))
-				}
+		o, ok := oldStructs[s.Name]
+		if !ok {
+			issues = append(issues, "struct added: "+s.Name)
+			continue
+		}
+		delete(oldStructs, s.Name)
+		if o.Size != s.Size || o.Align != s.Align {
+			issues = append(issues, fmt.Sprintf("struct %s: size/align %d/%d -> %d/%d", s.Name, o.Size, o.Align, s.Size, s.Align))
+		}
+		if len(o.Fields) != len(s.Fields) {
+			issues = append(issues, fmt.Sprintf("struct %s: field count %d -> %d", s.Name, len(o.Fields), len(s.Fields)))
+		}
+		for i := 0; i < len(s.Fields) && i < len(o.Fields); i++ {
+			of, nf := o.Fields[i], s.Fields[i]
+			if of.Name != nf.Name || of.CType != nf.CType || of.Offset != nf.Offset {
+				issues = append(issues, fmt.Sprintf("struct %s.%s: %s@%d -> %s@%d", s.Name, nf.Name, of.CType, of.Offset, nf.CType, nf.Offset))
 			}
 		}
+	}
+	for name := range oldStructs {
+		issues = append(issues, "struct removed: "+name)
+	}
+
+	oldEnums := map[string]Enum{}
+	for _, e := range old.Enums {
+		oldEnums[e.Name] = e
 	}
 	for _, e := range new.Enums {
-		for _, o := range old.Enums {
-			if o.Name == e.Name && o.Hash != e.Hash {
-				issues = append(issues, fmt.Sprintf("enum %s changed", e.Name))
-			}
+		o, ok := oldEnums[e.Name]
+		if !ok {
+			issues = append(issues, "enum added: "+e.Name)
+			continue
 		}
+		if o.Hash != e.Hash {
+			issues = append(issues, "enum changed: "+e.Name)
+		}
+		delete(oldEnums, e.Name)
 	}
+	for name := range oldEnums {
+		issues = append(issues, "enum removed: "+name)
+	}
+
+	oldDefines := map[string]Define{}
+	for _, d := range old.Defines {
+		oldDefines[d.Name] = d
+	}
+	for _, d := range new.Defines {
+		o, ok := oldDefines[d.Name]
+		if !ok {
+			issues = append(issues, "define added: "+d.Name)
+			continue
+		}
+		if o.Value != d.Value {
+			issues = append(issues, fmt.Sprintf("define %s: %d -> %d", d.Name, o.Value, d.Value))
+		}
+		delete(oldDefines, d.Name)
+	}
+	for name := range oldDefines {
+		issues = append(issues, "define removed: "+name)
+	}
+
 	sort.Strings(issues)
 	return strings.Join(issues, "; ")
 }

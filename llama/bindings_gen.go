@@ -25,11 +25,11 @@ type RopeScalingType int32
 
 const (
 	RopeScalingTypeUnspecified RopeScalingType = -1
-	RopeScalingTypeNone RopeScalingType = 0
-	RopeScalingTypeLinear RopeScalingType = 1
-	RopeScalingTypeYarn RopeScalingType = 2
-	RopeScalingTypeLongrope RopeScalingType = 3
-	RopeScalingTypeMaxValue RopeScalingType = 3
+	RopeScalingTypeNone        RopeScalingType = 0
+	RopeScalingTypeLinear      RopeScalingType = 1
+	RopeScalingTypeYarn        RopeScalingType = 2
+	RopeScalingTypeLongrope    RopeScalingType = 3
+	RopeScalingTypeMaxValue    RopeScalingType = 3
 )
 
 // PoolingType mirrors enum llama_pooling_type.
@@ -37,11 +37,11 @@ type PoolingType int32
 
 const (
 	PoolingTypeUnspecified PoolingType = -1
-	PoolingTypeNone PoolingType = 0
-	PoolingTypeMean PoolingType = 1
-	PoolingTypeCls PoolingType = 2
-	PoolingTypeLast PoolingType = 3
-	PoolingTypeRank PoolingType = 4
+	PoolingTypeNone        PoolingType = 0
+	PoolingTypeMean        PoolingType = 1
+	PoolingTypeCls         PoolingType = 2
+	PoolingTypeLast        PoolingType = 3
+	PoolingTypeRank        PoolingType = 4
 )
 
 // AttentionType mirrors enum llama_attention_type.
@@ -49,26 +49,26 @@ type AttentionType int32
 
 const (
 	AttentionTypeUnspecified AttentionType = -1
-	AttentionTypeCausal AttentionType = 0
-	AttentionTypeNonCausal AttentionType = 1
+	AttentionTypeCausal      AttentionType = 0
+	AttentionTypeNonCausal   AttentionType = 1
 )
 
 // FlashAttnType mirrors enum llama_flash_attn_type.
 type FlashAttnType int32
 
 const (
-	FlashAttnTypeAuto FlashAttnType = -1
+	FlashAttnTypeAuto     FlashAttnType = -1
 	FlashAttnTypeDisabled FlashAttnType = 0
-	FlashAttnTypeEnabled FlashAttnType = 1
+	FlashAttnTypeEnabled  FlashAttnType = 1
 )
 
 // SplitMode mirrors enum llama_split_mode.
 type SplitMode int32
 
 const (
-	SplitModeNone SplitMode = 0
-	SplitModeLayer SplitMode = 1
-	SplitModeRow SplitMode = 2
+	SplitModeNone   SplitMode = 0
+	SplitModeLayer  SplitMode = 1
+	SplitModeRow    SplitMode = 2
 	SplitModeTensor SplitMode = 3
 )
 
@@ -76,21 +76,21 @@ const (
 type LoadMode int32
 
 const (
-	LoadModeAuto LoadMode = -1
-	LoadModeNone LoadMode = 0
-	LoadModeMmap LoadMode = 1
-	LoadModeMlock LoadMode = 2
+	LoadModeAuto      LoadMode = -1
+	LoadModeNone      LoadMode = 0
+	LoadModeMmap      LoadMode = 1
+	LoadModeMlock     LoadMode = 2
 	LoadModeMmapMlock LoadMode = 3
-	LoadModeDirectIo LoadMode = 4
+	LoadModeDirectIo  LoadMode = 4
 )
 
 // LazyMode mirrors enum llama_lazy_mode.
 type LazyMode int32
 
 const (
-	LazyModeOff LazyMode = 0
+	LazyModeOff  LazyMode = 0
 	LazyModeAuto LazyMode = 1
-	LazyModeOn LazyMode = 2
+	LazyModeOn   LazyMode = 2
 )
 
 // ContextType mirrors enum llama_context_type.
@@ -98,65 +98,65 @@ type ContextType int32
 
 const (
 	ContextTypeDefault ContextType = 0
-	ContextTypeMtp ContextType = 1
+	ContextTypeMtp     ContextType = 1
 )
 
 // GgmlType mirrors enum ggml_type.
 type GgmlType int32
 
 const (
-	GgmlTypeF32 GgmlType = 0
-	GgmlTypeF16 GgmlType = 1
-	GgmlTypeQ40 GgmlType = 2
-	GgmlTypeQ41 GgmlType = 3
-	GgmlTypeQ50 GgmlType = 6
-	GgmlTypeQ51 GgmlType = 7
-	GgmlTypeQ80 GgmlType = 8
-	GgmlTypeQ81 GgmlType = 9
-	GgmlTypeQ2K GgmlType = 10
-	GgmlTypeQ3K GgmlType = 11
-	GgmlTypeQ4K GgmlType = 12
-	GgmlTypeQ5K GgmlType = 13
-	GgmlTypeQ6K GgmlType = 14
-	GgmlTypeQ8K GgmlType = 15
+	GgmlTypeF32    GgmlType = 0
+	GgmlTypeF16    GgmlType = 1
+	GgmlTypeQ40    GgmlType = 2
+	GgmlTypeQ41    GgmlType = 3
+	GgmlTypeQ50    GgmlType = 6
+	GgmlTypeQ51    GgmlType = 7
+	GgmlTypeQ80    GgmlType = 8
+	GgmlTypeQ81    GgmlType = 9
+	GgmlTypeQ2K    GgmlType = 10
+	GgmlTypeQ3K    GgmlType = 11
+	GgmlTypeQ4K    GgmlType = 12
+	GgmlTypeQ5K    GgmlType = 13
+	GgmlTypeQ6K    GgmlType = 14
+	GgmlTypeQ8K    GgmlType = 15
 	GgmlTypeIq2Xxs GgmlType = 16
-	GgmlTypeIq2Xs GgmlType = 17
+	GgmlTypeIq2Xs  GgmlType = 17
 	GgmlTypeIq3Xxs GgmlType = 18
-	GgmlTypeIq1S GgmlType = 19
-	GgmlTypeIq4Nl GgmlType = 20
-	GgmlTypeIq3S GgmlType = 21
-	GgmlTypeIq2S GgmlType = 22
-	GgmlTypeIq4Xs GgmlType = 23
-	GgmlTypeI8 GgmlType = 24
-	GgmlTypeI16 GgmlType = 25
-	GgmlTypeI32 GgmlType = 26
-	GgmlTypeI64 GgmlType = 27
-	GgmlTypeF64 GgmlType = 28
-	GgmlTypeIq1M GgmlType = 29
-	GgmlTypeBf16 GgmlType = 30
-	GgmlTypeTq10 GgmlType = 34
-	GgmlTypeTq20 GgmlType = 35
-	GgmlTypeMxfp4 GgmlType = 39
-	GgmlTypeNvfp4 GgmlType = 40
-	GgmlTypeQ10 GgmlType = 41
-	GgmlTypeQ20 GgmlType = 42
+	GgmlTypeIq1S   GgmlType = 19
+	GgmlTypeIq4Nl  GgmlType = 20
+	GgmlTypeIq3S   GgmlType = 21
+	GgmlTypeIq2S   GgmlType = 22
+	GgmlTypeIq4Xs  GgmlType = 23
+	GgmlTypeI8     GgmlType = 24
+	GgmlTypeI16    GgmlType = 25
+	GgmlTypeI32    GgmlType = 26
+	GgmlTypeI64    GgmlType = 27
+	GgmlTypeF64    GgmlType = 28
+	GgmlTypeIq1M   GgmlType = 29
+	GgmlTypeBf16   GgmlType = 30
+	GgmlTypeTq10   GgmlType = 34
+	GgmlTypeTq20   GgmlType = 35
+	GgmlTypeMxfp4  GgmlType = 39
+	GgmlTypeNvfp4  GgmlType = 40
+	GgmlTypeQ10    GgmlType = 41
+	GgmlTypeQ20    GgmlType = 42
 	GgmlTypeF8E4m3 GgmlType = 43
-	GgmlTypeCount GgmlType = 44
+	GgmlTypeCount  GgmlType = 44
 )
 
 // GgmlBackendDevType mirrors enum ggml_backend_dev_type.
 type GgmlBackendDevType int32
 
 const (
-	GgmlBackendDeviceTypeCpu GgmlBackendDevType = 0
-	GgmlBackendDeviceTypeGpu GgmlBackendDevType = 1
-	GgmlBackendDeviceTypeIgpu GgmlBackendDevType = 2
+	GgmlBackendDeviceTypeCpu   GgmlBackendDevType = 0
+	GgmlBackendDeviceTypeGpu   GgmlBackendDevType = 1
+	GgmlBackendDeviceTypeIgpu  GgmlBackendDevType = 2
 	GgmlBackendDeviceTypeAccel GgmlBackendDevType = 3
-	GgmlBackendDeviceTypeMeta GgmlBackendDevType = 4
+	GgmlBackendDeviceTypeMeta  GgmlBackendDevType = 4
 )
 
 const (
-	TokenNull = -1
+	TokenNull   = -1
 	DefaultSeed = 4294967295
 )
 
@@ -173,82 +173,82 @@ type vocabHandle uintptr
 
 // modelParams mirrors struct llama_model_params (size 80, align 8).
 type modelParams struct {
-	devices *backendDevHandle
-	tensorBuftOverrides modelTensorBuftOverrideHandle
-	nGpuLayers int32
-	splitMode SplitMode
-	loadMode LoadMode
-	lazyMode LazyMode
-	mainGpu int32
-	_ [4]byte
-	tensorSplit *float32
-	progressCallback uintptr
+	devices                  *backendDevHandle
+	tensorBuftOverrides      modelTensorBuftOverrideHandle
+	nGpuLayers               int32
+	splitMode                SplitMode
+	loadMode                 LoadMode
+	lazyMode                 LazyMode
+	mainGpu                  int32
+	_                        [4]byte
+	tensorSplit              *float32
+	progressCallback         uintptr
 	progressCallbackUserData unsafe.Pointer
-	kvOverrides modelKvOverrideHandle
-	vocabOnly bool
-	checkTensors bool
-	useExtraBufts bool
-	noHost bool
-	noAlloc bool
-	loadMtp bool
-	_ [2]byte
+	kvOverrides              modelKvOverrideHandle
+	vocabOnly                bool
+	checkTensors             bool
+	useExtraBufts            bool
+	noHost                   bool
+	noAlloc                  bool
+	loadMtp                  bool
+	_                        [2]byte
 }
 
 // contextParams mirrors struct llama_context_params (size 176, align 8).
 type contextParams struct {
-	nCtx uint32
-	nBatch uint32
-	nUbatch uint32
-	nSeqMax uint32
-	nRsSeq uint32
-	nOutputsMax uint32
+	nCtx              uint32
+	nBatch            uint32
+	nUbatch           uint32
+	nSeqMax           uint32
+	nRsSeq            uint32
+	nOutputsMax       uint32
 	nOutputsMaxPerSeq uint32
-	nThreads int32
-	nThreadsBatch int32
-	ctxType ContextType
-	ropeScalingType RopeScalingType
-	poolingType PoolingType
-	attentionType AttentionType
-	flashAttnType FlashAttnType
-	ropeFreqBase float32
-	ropeFreqScale float32
-	yarnExtFactor float32
-	yarnAttnFactor float32
-	yarnBetaFast float32
-	yarnBetaSlow float32
-	yarnOrigCtx uint32
-	_ [4]byte
-	cbEval uintptr
-	cbEvalUserData unsafe.Pointer
-	typeK GgmlType
-	typeV GgmlType
-	moeCacheSize uintptr
-	moeCacheCpuShare float32
-	_ [4]byte
-	abortCallback uintptr
+	nThreads          int32
+	nThreadsBatch     int32
+	ctxType           ContextType
+	ropeScalingType   RopeScalingType
+	poolingType       PoolingType
+	attentionType     AttentionType
+	flashAttnType     FlashAttnType
+	ropeFreqBase      float32
+	ropeFreqScale     float32
+	yarnExtFactor     float32
+	yarnAttnFactor    float32
+	yarnBetaFast      float32
+	yarnBetaSlow      float32
+	yarnOrigCtx       uint32
+	_                 [4]byte
+	cbEval            uintptr
+	cbEvalUserData    unsafe.Pointer
+	typeK             GgmlType
+	typeV             GgmlType
+	moeCacheSize      uintptr
+	moeCacheCpuShare  float32
+	_                 [4]byte
+	abortCallback     uintptr
 	abortCallbackData unsafe.Pointer
-	embeddings bool
-	offloadKqv bool
-	noPerf bool
-	opOffload bool
-	swaFull bool
-	kvUnified bool
-	_ [2]byte
-	samplers samplerSeqConfigHandle
-	nSamplers uintptr
-	ctxOther contextHandle
+	embeddings        bool
+	offloadKqv        bool
+	noPerf            bool
+	opOffload         bool
+	swaFull           bool
+	kvUnified         bool
+	_                 [2]byte
+	samplers          samplerSeqConfigHandle
+	nSamplers         uintptr
+	ctxOther          contextHandle
 }
 
 // batch mirrors struct llama_batch (size 56, align 8).
 type batch struct {
 	nTokens int32
-	_ [4]byte
-	token *int32
-	embd *float32
-	pos *int32
-	nSeqId *int32
-	seqId **int32
-	logits *int8
+	_       [4]byte
+	token   *int32
+	embd    *float32
+	pos     *int32
+	nSeqId  *int32
+	seqId   **int32
+	logits  *int8
 }
 
 // samplerChainParams mirrors struct llama_sampler_chain_params (size 1, align 1).
@@ -259,82 +259,82 @@ type samplerChainParams struct {
 // logitBias mirrors struct llama_logit_bias (size 8, align 4).
 type logitBias struct {
 	token int32
-	bias float32
+	bias  float32
 }
 
 // mtmdContextParams mirrors struct mtmd_context_params (size 96, align 8).
 type mtmdContextParams struct {
-	useGpu bool
-	_ [7]byte
-	device backendDevHandle
-	printTimings bool
-	_ [3]byte
-	nThreads int32
-	imageMarker *byte
-	mediaMarker *byte
-	flashAttnType FlashAttnType
-	warmup bool
-	_ [3]byte
-	imageMinTokens int32
-	imageMaxTokens int32
-	cbEval uintptr
-	cbEvalUserData unsafe.Pointer
-	batchMaxTokens int32
-	_ [4]byte
-	progressCallback uintptr
+	useGpu                   bool
+	_                        [7]byte
+	device                   backendDevHandle
+	printTimings             bool
+	_                        [3]byte
+	nThreads                 int32
+	imageMarker              *byte
+	mediaMarker              *byte
+	flashAttnType            FlashAttnType
+	warmup                   bool
+	_                        [3]byte
+	imageMinTokens           int32
+	imageMaxTokens           int32
+	cbEval                   uintptr
+	cbEvalUserData           unsafe.Pointer
+	batchMaxTokens           int32
+	_                        [4]byte
+	progressCallback         uintptr
 	progressCallbackUserData unsafe.Pointer
 }
 
 // mtmdInputText mirrors struct mtmd_input_text (size 24, align 8).
 type mtmdInputText struct {
-	text *byte
-	textLen uintptr
-	addSpecial bool
+	text         *byte
+	textLen      uintptr
+	addSpecial   bool
 	parseSpecial bool
-	_ [6]byte
+	_            [6]byte
 }
 
 // mtmdInputPart mirrors struct mtmd_input_part (size 16, align 8).
 type mtmdInputPart struct {
-	text *mtmdInputText
+	text   *mtmdInputText
 	bitmap bitmapHandle
 }
 
 type symbols struct {
-	llamaBackendInit func()
-	llamaBackendFree func()
-	llamaVersion func() string
-	llamaModelDefaultParams func() modelParams
-	llamaModelLoadFromFile func(string, modelParams) modelHandle
-	llamaModelFree func(modelHandle)
-	llamaModelGetVocab func(modelHandle) vocabHandle
-	llamaVocabNTokens func(vocabHandle) int32
-	llamaContextDefaultParams func() contextParams
-	llamaInitFromModel func(modelHandle, contextParams) contextHandle
-	llamaFree func(contextHandle)
-	llamaTokenize func(vocabHandle, string, int32, *int32, int32, bool, bool) int32
-	llamaTokenToPiece func(vocabHandle, int32, *byte, int32, int32, bool) int32
-	llamaBatchInit func(int32, int32, int32) batch
-	llamaBatchFree func(batch)
-	llamaDecode func(contextHandle, batch) int32
-	llamaGetLogitsIth func(contextHandle, int32) *float32
+	llamaBackendInit               func()
+	llamaBackendFree               func()
+	llamaVersion                   func() string
+	llamaModelDefaultParams        func() modelParams
+	llamaModelLoadFromFile         func(string, modelParams) modelHandle
+	llamaModelFree                 func(modelHandle)
+	llamaModelGetVocab             func(modelHandle) vocabHandle
+	llamaVocabNTokens              func(vocabHandle) int32
+	llamaContextDefaultParams      func() contextParams
+	llamaInitFromModel             func(modelHandle, contextParams) contextHandle
+	llamaFree                      func(contextHandle)
+	llamaTokenize                  func(vocabHandle, string, int32, *int32, int32, bool, bool) int32
+	llamaTokenToPiece              func(vocabHandle, int32, *byte, int32, int32, bool) int32
+	llamaBatchInit                 func(int32, int32, int32) batch
+	llamaBatchFree                 func(batch)
+	llamaDecode                    func(contextHandle, batch) int32
+	llamaGetLogitsIth              func(contextHandle, int32) *float32
 	llamaSamplerChainDefaultParams func() samplerChainParams
-	llamaSamplerChainInit func(samplerChainParams) samplerHandle
-	llamaSamplerChainAdd func(samplerHandle, samplerHandle)
-	llamaSamplerInitGreedy func() samplerHandle
-	llamaSamplerSample func(samplerHandle, contextHandle, int32) int32
-	llamaSamplerAccept func(samplerHandle, int32)
-	llamaSamplerFree func(samplerHandle)
-	llamaGetMemory func(contextHandle) memoryHandle
-	llamaMemorySeqRm func(memoryHandle, int32, int32, int32) bool
-	llamaMemorySeqCp func(memoryHandle, int32, int32, int32, int32)
-	ggmlBackendDevCount func() uintptr
-	ggmlBackendDevGet func(uintptr) backendDevHandle
-	ggmlBackendDevName func(backendDevHandle) string
-	ggmlBackendDevDescription func(backendDevHandle) string
-	ggmlBackendDevType func(backendDevHandle) GgmlBackendDevType
-	ggmlBackendLoadAllFromPath func(string)
-	ggmlBackendLoadAll func()
+	llamaSamplerChainInit          func(samplerChainParams) samplerHandle
+	llamaSamplerChainAdd           func(samplerHandle, samplerHandle)
+	llamaSamplerInitGreedy         func() samplerHandle
+	llamaSamplerSample             func(samplerHandle, contextHandle, int32) int32
+	llamaSamplerAccept             func(samplerHandle, int32)
+	llamaSamplerFree               func(samplerHandle)
+	llamaGetMemory                 func(contextHandle) memoryHandle
+	llamaMemorySeqRm               func(memoryHandle, int32, int32, int32) bool
+	llamaMemorySeqCp               func(memoryHandle, int32, int32, int32, int32)
+	ggmlBackendDevCount            func() uintptr
+	ggmlBackendDevGet              func(uintptr) backendDevHandle
+	ggmlBackendDevName             func(backendDevHandle) string
+	ggmlBackendDevDescription      func(backendDevHandle) string
+	ggmlBackendDevType             func(backendDevHandle) GgmlBackendDevType
+	ggmlBackendLoadAllFromPath     func(string)
+	ggmlBackendLoadAll             func()
 }
 
 // bind resolves every declared symbol. Missing names are returned in order so
@@ -425,40 +425,40 @@ var symbolNames = []string{
 }
 
 var symbolSignatures = map[string]string{
-	"llama_backend_init": "void llama_backend_init()",
-	"llama_backend_free": "void llama_backend_free()",
-	"llama_version": "const char* llama_version()",
-	"llama_model_default_params": "struct llama_model_params llama_model_default_params()",
-	"llama_model_load_from_file": "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
-	"llama_model_free": "void llama_model_free(struct llama_model*)",
-	"llama_model_get_vocab": "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
-	"llama_vocab_n_tokens": "int32_t llama_vocab_n_tokens(const struct llama_vocab*)",
-	"llama_context_default_params": "struct llama_context_params llama_context_default_params()",
-	"llama_init_from_model": "struct llama_context* llama_init_from_model(struct llama_model*, struct llama_context_params)",
-	"llama_free": "void llama_free(struct llama_context*)",
-	"llama_tokenize": "int32_t llama_tokenize(const struct llama_vocab*, const char*, int32_t, int32_t*, int32_t, bool, bool)",
-	"llama_token_to_piece": "int32_t llama_token_to_piece(const struct llama_vocab*, int32_t, char*, int32_t, int32_t, bool)",
-	"llama_batch_init": "struct llama_batch llama_batch_init(int32_t, int32_t, int32_t)",
-	"llama_batch_free": "void llama_batch_free(struct llama_batch)",
-	"llama_decode": "int32_t llama_decode(struct llama_context*, struct llama_batch)",
-	"llama_get_logits_ith": "float* llama_get_logits_ith(struct llama_context*, int32_t)",
+	"llama_backend_init":                 "void llama_backend_init()",
+	"llama_backend_free":                 "void llama_backend_free()",
+	"llama_version":                      "const char* llama_version()",
+	"llama_model_default_params":         "struct llama_model_params llama_model_default_params()",
+	"llama_model_load_from_file":         "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
+	"llama_model_free":                   "void llama_model_free(struct llama_model*)",
+	"llama_model_get_vocab":              "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
+	"llama_vocab_n_tokens":               "int32_t llama_vocab_n_tokens(const struct llama_vocab*)",
+	"llama_context_default_params":       "struct llama_context_params llama_context_default_params()",
+	"llama_init_from_model":              "struct llama_context* llama_init_from_model(struct llama_model*, struct llama_context_params)",
+	"llama_free":                         "void llama_free(struct llama_context*)",
+	"llama_tokenize":                     "int32_t llama_tokenize(const struct llama_vocab*, const char*, int32_t, int32_t*, int32_t, bool, bool)",
+	"llama_token_to_piece":               "int32_t llama_token_to_piece(const struct llama_vocab*, int32_t, char*, int32_t, int32_t, bool)",
+	"llama_batch_init":                   "struct llama_batch llama_batch_init(int32_t, int32_t, int32_t)",
+	"llama_batch_free":                   "void llama_batch_free(struct llama_batch)",
+	"llama_decode":                       "int32_t llama_decode(struct llama_context*, struct llama_batch)",
+	"llama_get_logits_ith":               "float* llama_get_logits_ith(struct llama_context*, int32_t)",
 	"llama_sampler_chain_default_params": "struct llama_sampler_chain_params llama_sampler_chain_default_params()",
-	"llama_sampler_chain_init": "struct llama_sampler* llama_sampler_chain_init(struct llama_sampler_chain_params)",
-	"llama_sampler_chain_add": "void llama_sampler_chain_add(struct llama_sampler*, struct llama_sampler*)",
-	"llama_sampler_init_greedy": "struct llama_sampler* llama_sampler_init_greedy()",
-	"llama_sampler_sample": "int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)",
-	"llama_sampler_accept": "void llama_sampler_accept(struct llama_sampler*, int32_t)",
-	"llama_sampler_free": "void llama_sampler_free(struct llama_sampler*)",
-	"llama_get_memory": "struct llama_memory_i* llama_get_memory(const struct llama_context*)",
-	"llama_memory_seq_rm": "bool llama_memory_seq_rm(struct llama_memory_i*, int32_t, int32_t, int32_t)",
-	"llama_memory_seq_cp": "void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)",
-	"ggml_backend_dev_count": "size_t ggml_backend_dev_count()",
-	"ggml_backend_dev_get": "struct ggml_backend_device* ggml_backend_dev_get(size_t)",
-	"ggml_backend_dev_name": "const char* ggml_backend_dev_name(struct ggml_backend_device*)",
-	"ggml_backend_dev_description": "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
-	"ggml_backend_dev_type": "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
-	"ggml_backend_load_all_from_path": "void ggml_backend_load_all_from_path(const char*)",
-	"ggml_backend_load_all": "void ggml_backend_load_all()",
+	"llama_sampler_chain_init":           "struct llama_sampler* llama_sampler_chain_init(struct llama_sampler_chain_params)",
+	"llama_sampler_chain_add":            "void llama_sampler_chain_add(struct llama_sampler*, struct llama_sampler*)",
+	"llama_sampler_init_greedy":          "struct llama_sampler* llama_sampler_init_greedy()",
+	"llama_sampler_sample":               "int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)",
+	"llama_sampler_accept":               "void llama_sampler_accept(struct llama_sampler*, int32_t)",
+	"llama_sampler_free":                 "void llama_sampler_free(struct llama_sampler*)",
+	"llama_get_memory":                   "struct llama_memory_i* llama_get_memory(const struct llama_context*)",
+	"llama_memory_seq_rm":                "bool llama_memory_seq_rm(struct llama_memory_i*, int32_t, int32_t, int32_t)",
+	"llama_memory_seq_cp":                "void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)",
+	"ggml_backend_dev_count":             "size_t ggml_backend_dev_count()",
+	"ggml_backend_dev_get":               "struct ggml_backend_device* ggml_backend_dev_get(size_t)",
+	"ggml_backend_dev_name":              "const char* ggml_backend_dev_name(struct ggml_backend_device*)",
+	"ggml_backend_dev_description":       "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
+	"ggml_backend_dev_type":              "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
+	"ggml_backend_load_all_from_path":    "void ggml_backend_load_all_from_path(const char*)",
+	"ggml_backend_load_all":              "void ggml_backend_load_all()",
 }
 
 type layoutFieldCheck struct {

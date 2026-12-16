@@ -2,10 +2,12 @@ package llama
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -42,7 +44,7 @@ type Library struct {
 	sym        symbols
 	opt        Options
 	progressCB uintptr
-	closed     bool
+	closed     atomic.Bool
 }
 
 // Info describes a loaded library without creating model handles.
@@ -191,16 +193,16 @@ func (l *Library) Info() (Info, error) {
 }
 
 // Close releases the process-wide llama backend. Free models and contexts
-// first. Close is idempotent.
+// first, and do not call Close concurrently with other Library or handle
+// calls. Close is idempotent.
 func (l *Library) Close() error {
 	if l == nil || l.handle == 0 {
 		return ErrNotLoaded
 	}
-	if l.closed {
+	if l.closed.Swap(true) {
 		return nil
 	}
 	l.sym.llamaBackendFree()
-	l.closed = true
 	return nil
 }
 
@@ -211,7 +213,7 @@ func (l *Library) ready() error {
 	if l == nil || l.handle == 0 {
 		return ErrNotLoaded
 	}
-	if l.closed {
+	if l.closed.Load() {
 		return ErrClosed
 	}
 	return nil
@@ -419,11 +421,12 @@ func (l *Library) LoadModel(path string, params ModelParams) (*Model, error) {
 		l.sym.llamaModelFree(h)
 		return nil, fmt.Errorf("%w: %s: model has no vocabulary", ErrModelLoad, path)
 	}
-	return &Model{lib: l, h: h, vocab: vocab, nVocab: int(l.sym.llamaVocabNTokens(vocab))}, nil
+	return &Model{lib: l, h: h, vocab: vocab, nVocab: int(l.sym.llamaVocabNTokens(vocab)), refs: 1}, nil
 }
 
-// Free releases the model. A live Context keeps the native model alive until
-// the context is freed. Free is idempotent.
+// Free releases the model's own reference. A live Context keeps the native
+// model alive until that context is freed, even if Free runs first. Free is
+// idempotent.
 func (m *Model) Free() error {
 	if m == nil {
 		return ErrClosed
@@ -557,7 +560,12 @@ func (c *Context) usable() error {
 }
 
 // VocabSize returns the vocabulary size of the model behind the context.
-func (c *Context) VocabSize() int { return c.model.nVocab }
+func (c *Context) VocabSize() int {
+	if c == nil || c.model == nil || c.freed {
+		return 0
+	}
+	return c.model.nVocab
+}
 
 // Memory returns the context's KV memory. The Memory is owned by the context;
 // it must not be used after Context.Free.
@@ -582,6 +590,9 @@ type Memory struct {
 // SeqRm removes the tokens of seq in [p0, p1). A negative p0 means 0 and a
 // negative p1 means infinity.
 func (m *Memory) SeqRm(seq, p0, p1 int32) (bool, error) {
+	if m == nil || m.ctx == nil {
+		return false, ErrClosed
+	}
 	if err := m.ctx.usable(); err != nil {
 		return false, err
 	}
@@ -590,6 +601,9 @@ func (m *Memory) SeqRm(seq, p0, p1 int32) (bool, error) {
 
 // SeqCp copies the tokens of src in [p0, p1) to dst.
 func (m *Memory) SeqCp(src, dst, p0, p1 int32) error {
+	if m == nil || m.ctx == nil {
+		return ErrClosed
+	}
 	if err := m.ctx.usable(); err != nil {
 		return err
 	}
@@ -611,8 +625,8 @@ func (l *Library) NewBatch(nTokens int) (*Batch, error) {
 	if err := l.ready(); err != nil {
 		return nil, err
 	}
-	if nTokens <= 0 {
-		return nil, fmt.Errorf("%w: batch size must be positive", ErrBadParam)
+	if nTokens <= 0 || nTokens > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: batch size must be positive and fit int32", ErrBadParam)
 	}
 	b := l.sym.llamaBatchInit(int32(nTokens), 0, 1)
 	if b.token == nil || b.pos == nil || b.nSeqId == nil || b.seqId == nil || b.logits == nil {
@@ -626,7 +640,7 @@ func (l *Library) NewBatch(nTokens int) (*Batch, error) {
 // Add appends one token. pos is the KV position and seq the sequence id.
 // logits requests an output row for this entry.
 func (b *Batch) Add(token, pos, seq int32, logits bool) error {
-	if b == nil || b.freed {
+	if b == nil || b.freed || b.lib == nil || b.b.token == nil {
 		return ErrClosed
 	}
 	if seq < 0 {
@@ -652,7 +666,7 @@ func (b *Batch) Add(token, pos, seq int32, logits bool) error {
 
 // Clear drops every entry without freeing the allocation.
 func (b *Batch) Clear() error {
-	if b == nil || b.freed {
+	if b == nil || b.freed || b.lib == nil {
 		return ErrClosed
 	}
 	b.b.nTokens = 0
@@ -674,6 +688,9 @@ func (b *Batch) Free() error {
 	}
 	if b.freed {
 		return nil
+	}
+	if b.lib == nil {
+		return ErrClosed
 	}
 	b.lib.sym.llamaBatchFree(b.b)
 	b.b = batch{}
@@ -727,6 +744,7 @@ func (c *Context) Logits(i int) ([]float32, error) {
 type Sampler struct {
 	lib   *Library
 	h     samplerHandle
+	chain bool
 	freed bool
 	moved bool
 }
@@ -740,7 +758,7 @@ func (l *Library) NewSamplerChain() (*Sampler, error) {
 	if h == 0 {
 		return nil, fmt.Errorf("%w: sampler chain init failed", ErrBadParam)
 	}
-	return &Sampler{lib: l, h: h}, nil
+	return &Sampler{lib: l, h: h, chain: true}, nil
 }
 
 // NewGreedySampler creates a greedy sampler.
@@ -756,13 +774,17 @@ func (l *Library) NewGreedySampler() (*Sampler, error) {
 }
 
 // Add appends child to the chain. The chain takes ownership of child; do not
-// Free it separately.
+// Free it separately. Add rejects samplers that are not chains and a chain
+// added to itself, which would corrupt native state.
 func (s *Sampler) Add(child *Sampler) error {
-	if s == nil || s.freed || s.moved {
+	if s == nil || s.freed || s.moved || s.lib == nil || !s.chain {
+		return fmt.Errorf("%w: sampler is not a sampler chain", ErrBadParam)
+	}
+	if child == nil || child.freed || child.moved || child.lib == nil {
 		return ErrClosed
 	}
-	if child == nil || child.freed || child.moved {
-		return ErrClosed
+	if child == s {
+		return fmt.Errorf("%w: cannot add a chain to itself", ErrBadParam)
 	}
 	if child.lib != s.lib {
 		return fmt.Errorf("%w: sampler belongs to another library", ErrBadParam)
@@ -773,11 +795,13 @@ func (s *Sampler) Add(child *Sampler) error {
 }
 
 // Sample chooses a token from the context's output row idx (-1 = last).
+// llama_sampler_sample applies llama_sampler_accept internally, so callers do
+// not need to call Accept after Sample.
 func (c *Context) Sample(s *Sampler, idx int) (int32, error) {
 	if err := c.usable(); err != nil {
 		return 0, err
 	}
-	if s == nil || s.freed || s.moved {
+	if s == nil || s.freed || s.moved || s.lib == nil {
 		return 0, ErrClosed
 	}
 	if s.lib != c.lib {
@@ -786,9 +810,10 @@ func (c *Context) Sample(s *Sampler, idx int) (int32, error) {
 	return c.lib.sym.llamaSamplerSample(s.h, c.h, int32(idx)), nil
 }
 
-// Accept updates the sampler state with a chosen token.
+// Accept updates the sampler state with a token. It is only needed when the
+// token did not come from Sample, which accepts internally.
 func (s *Sampler) Accept(token int32) error {
-	if s == nil || s.freed || s.moved {
+	if s == nil || s.freed || s.moved || s.lib == nil {
 		return ErrClosed
 	}
 	s.lib.sym.llamaSamplerAccept(s.h, token)
@@ -806,6 +831,9 @@ func (s *Sampler) Free() error {
 	}
 	if s.moved {
 		return nil
+	}
+	if s.lib == nil {
+		return ErrClosed
 	}
 	s.lib.sym.llamaSamplerFree(s.h)
 	s.h = 0

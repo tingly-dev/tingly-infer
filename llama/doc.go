@@ -14,8 +14,10 @@
 // created against a partial library. It also requires llama_version() to equal
 // the manifest's library_version. Failures name every missing symbol through
 // *MissingSymbolsError; a version mismatch is reported as
-// *VersionMismatchError. The caller always supplies the library path; the
-// package never searches system paths or environment variables.
+// *VersionMismatchError. The llama library path is always explicit: the
+// package does not consult environment variables or search system paths for
+// libllama. (llama.cpp's own ggml backend loader may also read
+// GGML_BACKEND_PATH after the explicit backend directory is loaded.)
 //
 // # Example
 //
@@ -73,9 +75,12 @@
 //
 // # Concurrency and ownership
 //
-// Library is safe for calls from multiple goroutines. Handles are not: one
-// Model, Context, Batch, Memory or Sampler must not be used concurrently.
-// A Context keeps its Model alive until Context.Free runs, even if Model.Free
-// was called first. Batch and Sampler allocations are owned by the caller; a
-// Sampler added to a chain is owned by that chain. Logits are copied.
+// Library may be used from multiple goroutines for inference calls. Close must
+// not run concurrently with other calls; call it after all handles are freed.
+// Handles are not safe for concurrent use: one Model, Context, Batch, Memory
+// or Sampler must not be used concurrently. A Context keeps its Model alive
+// until Context.Free runs, even if Model.Free was called first. Batch and
+// Sampler allocations are owned by the caller; a Sampler added to a chain is
+// owned by that chain. Sample applies llama_sampler_accept internally; call
+// Accept only for tokens that did not come from Sample. Logits are copied.
 package llama
