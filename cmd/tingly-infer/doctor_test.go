@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
 )
 
@@ -130,6 +131,32 @@ func TestDoctorOK(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "doctor: ok") {
 		t.Fatalf("unexpected report:\n%s", h.out.String())
+	}
+}
+
+func TestDoctorDigestWithoutSourceSize(t *testing.T) {
+	body := []byte("model")
+	cat := testCatalog("tiny", catalog.HardwareCPU, body)
+	h := newDoctorHarness(t, cat)
+	cfg := h.writeModelConfig(t, "tiny", body, "none", "18199", false)
+	// source.size is optional; without it doctor must hash the whole file
+	// instead of demanding a zero-byte file.
+	data, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutSize := strings.Replace(string(data), fmt.Sprintf("        size: %d\n", len(body)), "", 1)
+	if withoutSize == string(data) {
+		t.Fatal("test config did not contain source.size")
+	}
+	if err := os.WriteFile(cfg, []byte(withoutSize), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(t); err != nil {
+		t.Fatalf("doctor rejected a valid config without source.size: %v\n%s", err, h.out.String())
+	}
+	if !strings.Contains(h.out.String(), "sha256 verified") {
+		t.Fatalf("digest was not verified:\n%s", h.out.String())
 	}
 }
 
@@ -297,5 +324,29 @@ func TestDoctorConfiguredLibraryMissingIsError(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "not installed") {
 		t.Fatalf("unexpected report:\n%s", h.out.String())
+	}
+}
+
+// TestDoctorMemoryCapsAtMaxLoaded proves doctor sizes the resident set, not
+// every declared model: with maxLoaded=1 only the largest instance counts.
+func TestDoctorMemoryCapsAtMaxLoaded(t *testing.T) {
+	paths := make([]string, 2)
+	for i := range paths {
+		paths[i] = filepath.Join(t.TempDir(), fmt.Sprintf("image-%d.gguf", i))
+		if err := os.WriteFile(paths[i], []byte("image"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configs := []infer.ModelConfig{
+		{Image: &infer.ImageModel{Diffusion: paths[0]}},
+		{Image: &infer.ImageModel{Diffusion: paths[1]}},
+	}
+	one, countedOne := estimateMemoryBytes(&deployment{configs: configs, svc: &serviceSettings{maxLoaded: 1}})
+	all, countedAll := estimateMemoryBytes(&deployment{configs: configs, svc: &serviceSettings{maxLoaded: 0}})
+	if countedOne != 1 || countedAll != 2 {
+		t.Fatalf("counted = %d with maxLoaded=1, %d without", countedOne, countedAll)
+	}
+	if one == 0 || one >= all {
+		t.Fatalf("need with maxLoaded=1 = %d, all = %d", one, all)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer"
@@ -196,7 +197,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 	case rootErr != nil:
 		checks.fail("dir", rootErr.Error(), "pass --dir DIR, or run tingly-infer setup")
 	case !dirExists(root):
-		checks.warn("dir", fmt.Sprintf("%s does not exist", root), "run tingly-infer setup --dir "+root)
+		checks.warn("dir", fmt.Sprintf("%s does not exist", root), "run tingly-infer setup --dir "+shellQuote(root))
 	default:
 		checks.ok("dir", root)
 	}
@@ -220,7 +221,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 		var err error
 		dep, err = loadDeployment(cfgPath, loadFS, svc, &opts)
 		if err != nil {
-			checks.fail("config", fmt.Sprintf("%s: %v", cfgPath, err), "fix the YAML, then: tingly-infer validate --config "+cfgPath)
+			checks.fail("config", fmt.Sprintf("%s: %v", cfgPath, err), "fix the YAML, then: tingly-infer validate --config "+shellQuote(cfgPath))
 		} else {
 			checks.ok("config", fmt.Sprintf("%s (%d model(s), port %d)", cfgPath, len(dep.configs), svc.port))
 		}
@@ -287,7 +288,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 			}
 			st, err := os.Stat(item.dest)
 			if err != nil {
-				checks.fail("model", fmt.Sprintf("%s %s: %v", item.role, item.dest, err), "run tingly-infer setup, or: tingly-infer pull --config "+cfgPath)
+				checks.fail("model", fmt.Sprintf("%s %s: %v", item.role, item.dest, err), "run tingly-infer setup, or: tingly-infer pull --config "+shellQuote(cfgPath))
 				continue
 			}
 			budgetBytes += uint64(st.Size())
@@ -295,7 +296,13 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 				checks.ok("model", fmt.Sprintf("%s %s (%s, no pinned digest)", item.role, item.dest, hfcache.HumanBytes(st.Size())))
 				continue
 			}
-			if err := catalog.VerifyFile(item.dest, item.src.Size, item.src.SHA256); err != nil {
+			// source.size is optional in the service schema; when it is absent,
+			// hash the whole file instead of demanding a zero-byte file.
+			size := item.src.Size
+			if size <= 0 {
+				size = st.Size()
+			}
+			if err := catalog.VerifyFile(item.dest, size, item.src.SHA256); err != nil {
 				checks.fail("model", fmt.Sprintf("%s %s: %v", item.role, item.dest, err), "move the file aside and re-run tingly-infer setup or pull")
 			} else {
 				checks.ok("model", fmt.Sprintf("%s %s (%s, sha256 verified)", item.role, item.dest, hfcache.HumanBytes(st.Size())))
@@ -312,8 +319,14 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 		checks.ok("port", fmt.Sprintf("%d is free", port))
 	}
 
-	// Free disk against the model footprint.
-	if free, total, ok := deps.diskFree(existingAncestor(root)); !ok {
+	// Free disk against the model footprint. Probe the directory the models are
+	// declared in, not the install root, so `--config` elsewhere checks the
+	// right filesystem.
+	probe := root
+	if cfgPath != "" {
+		probe = filepath.Dir(cfgPath)
+	}
+	if free, total, ok := deps.diskFree(existingAncestor(probe)); !ok {
 		checks.info("disk", "free space unknown on this platform")
 	} else if budgetBytes > 0 && free < budgetBytes {
 		checks.fail("disk", fmt.Sprintf("%s free of %s; the model set needs %s", hfcache.HumanBytes(int64(free)), hfcache.HumanBytes(int64(total)), hfcache.HumanBytes(int64(budgetBytes))), "free disk space or choose a smaller model")
@@ -373,6 +386,11 @@ func doctorLibrary(dep *deployment, svc *serviceSettings, root, target, devicePr
 	setting = svc.lib
 	switch setting {
 	case "", "auto":
+		// Prefer the managed pack under the install root (where setup installs
+		// it), then fall back to the working-directory layout serving uses.
+		if llamapack.Check(root, target) == nil {
+			return llamapack.DirIn(root, target), setting
+		}
 		if resolved, err := profile.Library(deviceProfileName, "auto", false); err == nil && resolved != "" {
 			return resolved, setting
 		}
@@ -437,21 +455,31 @@ func dirExists(path string) bool {
 
 // estimateMemoryBytes sums the resident footprint the configured instances
 // would need. Text models reuse the admission formulas; image models reserve
-// their largest request. Files that cannot be described are skipped; the model
-// checks already report them.
+// their largest request. A positive resources.maxLoaded caps the resident set,
+// so only the largest maxLoaded instances are summed; that is the worst case
+// the loader can hold at once. Files that cannot be described are skipped; the
+// model checks already report them.
 func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 	if dep == nil {
 		return 0, 0
 	}
+	var footprints []uint64
+	add := func(bytes, instances uint64) {
+		for range instances {
+			footprints = append(footprints, bytes)
+		}
+	}
 	for i := range dep.configs {
 		cfg := &dep.configs[i]
+		// Each replica is an independent resident instance, so its footprint
+		// counts once per replica (empty means a single instance).
+		instances := uint64(max(1, len(cfg.Replicas)))
 		if cfg.Image != nil {
 			spec, err := runtimepkg.DescribeImageModel(*cfg)
 			if err != nil {
 				continue
 			}
-			need += uint64(spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)) << 20
-			counted++
+			add(uint64(spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight))<<20, instances)
 			continue
 		}
 		desc, err := model.Describe(cfg.Path)
@@ -466,10 +494,19 @@ func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 		}
 		spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: projector}}}
 		c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, cfg.Options)
-		need += c.TotalBytes
-		counted++
+		add(c.TotalBytes, instances)
 	}
-	return need, counted
+	if len(footprints) == 0 {
+		return 0, 0
+	}
+	if dep.svc != nil && dep.svc.maxLoaded > 0 && len(footprints) > dep.svc.maxLoaded {
+		sort.Slice(footprints, func(i, j int) bool { return footprints[i] > footprints[j] })
+		footprints = footprints[:dep.svc.maxLoaded]
+	}
+	for _, f := range footprints {
+		need += f
+	}
+	return need, len(footprints)
 }
 
 // catalogHardware maps configured model IDs back to the catalog so doctor can

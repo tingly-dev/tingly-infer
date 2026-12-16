@@ -131,7 +131,7 @@ func runSetupWith(args []string, deps setupDeps) error {
 	modelName := fs.String("model", "", "catalog model to install (default: catalog default)")
 	dir := fs.String("dir", "", "install directory (default: $TINGLY_INFER_DIR or ~/.tingly-infer)")
 	endpoint := fs.String("endpoint", "", "Hugging Face endpoint or mirror for this run")
-	offline := fs.Bool("offline", false, "use only the local HF cache; never download")
+	offline := fs.Bool("offline", false, "use only the local HF cache for model files; the pinned llama.cpp runtime still installs from cache or network")
 	noLib := fs.Bool("no-lib", false, "skip the llama.cpp runtime install")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
 	fs.Usage = func() {
@@ -199,7 +199,12 @@ func runSetupWith(args []string, deps setupDeps) error {
 		printSetupHeader(deps.stdout, report, model, target, *noLib)
 	}
 	if !*yes && deps.isTTY != nil && deps.isTTY() {
-		ok, err := confirm(deps.stdout, deps.stdin)
+		promptOut := deps.stdout
+		if *asJSON {
+			// Keep stdout a single JSON document; ask on the terminal instead.
+			promptOut = os.Stderr
+		}
+		ok, err := confirm(promptOut, deps.stdin)
 		if err != nil {
 			return err
 		}
@@ -271,7 +276,7 @@ func runSetupWith(args []string, deps setupDeps) error {
 	}
 	report.Config = configPath
 	report.Commands = setupCommands{
-		Serve: fmt.Sprintf("tingly-infer -config %s", configPath),
+		Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(configPath)),
 		Curl:  setupCurl(model),
 	}
 	if model.Hardware == catalog.HardwareImage {
@@ -455,6 +460,13 @@ func writeStarterService(path, content string) (string, error) {
 		os.Remove(name)
 		return "", err
 	}
+	// CreateTemp uses 0600; the service file holds no secrets and matching the
+	// usual 0644 keeps a system-wide install readable by the serving user.
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(name)
 		return "", err
@@ -545,6 +557,20 @@ func yamlScalar(s string) string {
 		return s
 	}
 	return strconv.Quote(s)
+}
+
+// shellQuote renders a path for a copy-pasteable shell command, so a directory
+// containing spaces or shell metacharacters survives the round trip.
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:,@%=", r)) {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
 }
 
 func setupCurl(m *catalog.Model) string {
