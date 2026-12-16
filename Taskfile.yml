@@ -438,7 +438,7 @@ tasks:
   agent:qwen:
     desc: Run the tool-calling agent demo on Qwen2.5 (PROMPT, MAX_STEPS, SEED, LIB, DRY_RUN=1)
     env:
-      AGENT_MODEL: '{{.MODEL}}'
+      AGENT_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       AGENT_LIB: '{{.LIB}}'
       AGENT_PROMPT: '{{.PROMPT | default "先算 23*17，再查一下现在北京几点，最后用一句话总结。"}}'
       AGENT_STEPS: '{{.MAX_STEPS | default "5"}}'
