@@ -92,6 +92,8 @@ task bench:report INPUT=.local/base.jsonl
 task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 ```
 
+后端迁移使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。默认 A、B 都是 yzma；把用例里的 `engines.b` 改成新绑定即可比较。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端对拍](.design/parity.md)。
+
 ## 混元翻译与通用模板
 
 ```sh

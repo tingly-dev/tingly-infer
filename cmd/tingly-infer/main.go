@@ -19,6 +19,8 @@ import (
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
+	"github.com/tingly-dev/tingly-infer/internal/parity"
+	"github.com/tingly-dev/tingly-infer/internal/parity/engines"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
@@ -97,6 +99,8 @@ func run() error {
 	rounds := flag.Int("bench", 0, "benchmark rounds on a single GGUF, emit JSONL and exit")
 	tokens := flag.Int("bench-tokens", 32, "maximum output tokens per benchmark request")
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
+	paritySuite := flag.String("parity", "", "run a trusted YAML parity suite comparing two engines")
+	parityReport := flag.String("parity-report", "", "write the parity JSON report to this file instead of stdout")
 	flag.Parse()
 	if err := applog.Setup(os.Stderr, *logFormat, *logLevel); err != nil {
 		return err
@@ -133,8 +137,11 @@ func run() error {
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
 		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
 	}
-	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || *checkLib || *listGPUs || *list) {
+	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listGPUs || *list) {
 		return errors.New("managed models require serving mode without -model-dir")
+	}
+	if explicit["parity-report"] && *paritySuite == "" {
+		return errors.New("-parity-report requires -parity")
 	}
 	if *catalog != "" && (*weights != "" || *lazy || *keep != 0) {
 		return errors.New("use per-entry lifecycle settings with -models or -config, without -model")
@@ -212,6 +219,23 @@ func run() error {
 	case infer.OverflowError, infer.OverflowTruncate:
 	default:
 		return fmt.Errorf("context overflow policy must be %q or %q", infer.OverflowError, infer.OverflowTruncate)
+	}
+	if explicit["parity"] {
+		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench"] || explicit["bench-suite"] {
+			return errors.New("-parity requires a YAML suite without single-model or inspection flags")
+		}
+		runner := parity.Runner{
+			Engines: engines.Registry(), Library: *lib,
+			Table: os.Stderr, Report: os.Stdout, ReportPath: *parityReport,
+		}
+		report, err := runner.RunFile(context.Background(), *paritySuite)
+		if err != nil {
+			return err
+		}
+		if !report.OK() {
+			return fmt.Errorf("parity: %d case(s) failed", report.Failed)
+		}
+		return nil
 	}
 	if *timeout < time.Second || *timeout > time.Hour {
 		return errors.New("-timeout must be between 1s and 1h")

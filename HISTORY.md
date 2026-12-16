@@ -1131,3 +1131,31 @@ TINGLY_SMOL_Q8=<SmolLM2-135M-Instruct-Q8_0.gguf> \
 ```
 
 规则见[工具调用重放的一致性验证](.design/templates.md#工具调用重放的一致性验证)。
+## 2026-12-16 · 后端对拍基线
+
+[后端对拍](.design/parity.md)为依赖转自持建立比较基线。Linux amd64 CPU，Go 1.27.0，yzma v1.35.0，llama.cpp b13171，窗口 2048。A、B 均为 yzma，所以这是 harness 的冒烟基线；未来的自持绑定替换 `engines.b` 后重跑同一矩阵。
+
+```sh
+export TINGLY_QWEN=.local/qwen.gguf TINGLY_QWEN3=.local/qwen3.gguf
+export TINGLY_EMBED=.local/bge.gguf TINGLY_LORA=.local/lora.gguf
+export TINGLY_VLM=.local/vlm/model.gguf TINGLY_MMPROJ=.local/vlm/mmproj.gguf
+LIB=lib/b13171/linux-amd64-cpu task parity
+```
+
+| 用例 | 模型 | 类型 | 结果 |
+| --- | --- | --- | --- |
+| qwen25-logits | Qwen2.5-0.5B Q8_0 | completion | pass，首步 logits 逐位一致 |
+| qwen25-chat | Qwen2.5-0.5B Q8_0 | chat | pass，文本与 token 数一致 |
+| qwen25-tools | Qwen2.5-0.5B Q8_0 | chat | pass，工具语法路径一致 |
+| qwen25-prefix | Qwen2.5-0.5B Q8_0 | prefix | pass，截断复用与全量预填逐位一致 |
+| qwen25-kv-q8 | Qwen2.5-0.5B Q8_0 | completion | pass，q8_0 KV 与另一实现一致 |
+| qwen3-thinking-on | Qwen3-0.6B Q8_0 | chat | pass |
+| qwen3-thinking-off | Qwen3-0.6B Q8_0 | chat | pass |
+| bge-embed | bge-small-en-v1.5 Q8_0 | embed | pass，三组向量逐位一致 |
+| smolvlm-vision | SmolVLM-256M-Instruct Q8_0 | media | pass，图像回答一致 |
+| qwen25-lora | Qwen2.5-0.5B Q8_0 + LoRA | completion | pass，适配器效果成立，scale 0 与非适配输出一致 |
+| lfm2-audio | LFM2-Audio | media | skip，本机未固定权重与投影器 |
+
+结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。
+
+`internal/parity` 的假引擎测试确认 harness 不是恒真：故意偏移 logits、贪心 token、文本或向量会失败并给出首个分歧；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失模型和环境变量会 skip。全量 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过。本轮未验证 GPU、并发或吞吐。
