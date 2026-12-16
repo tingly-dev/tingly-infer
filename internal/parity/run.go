@@ -26,6 +26,12 @@ type Runner struct {
 	Table      io.Writer
 	Report     io.Writer
 	ReportPath string
+	// BaselinePath names the committed reference outputs. A suite that selects
+	// the "baseline" engine compares its live engine against this file.
+	BaselinePath string
+	// WriteBaseline records the suite's live engine into BaselinePath instead
+	// of comparing. Re-recording is an explicit, reviewed operation.
+	WriteBaseline bool
 }
 
 // Report is the machine-readable result of one run.
@@ -93,6 +99,12 @@ func (r Runner) RunFile(ctx context.Context, path string) (Report, error) {
 
 // Run executes every case and writes the table and report.
 func (r Runner) Run(ctx context.Context, suite *Suite) (Report, error) {
+	if r.WriteBaseline {
+		return r.runWriteBaseline(ctx, suite)
+	}
+	if suite.Engines.A == BaselineName || suite.Engines.B == BaselineName {
+		return r.runCompareBaseline(ctx, suite)
+	}
 	rep := Report{Schema: reportSchema, Engines: suite.Engines}
 	required := make(map[string]bool, len(suite.Required))
 	for _, name := range suite.Required {
@@ -134,54 +146,10 @@ func (r Runner) runCase(ctx context.Context, suite *Suite, tc Case) (row CaseRep
 		row.Status, row.Reason = "fail", "unknown engine "+suite.Engines.B
 		return row
 	}
-	model, ok := suite.Models[tc.Model]
-	if !ok {
-		row.Status, row.Reason = "fail", "unknown model "+tc.Model
-		return row
-	}
-	path, reason := suite.resolve(model.Path)
+	options, media, reason := r.resolveCase(suite, tc)
 	if reason != "" {
-		row.Status, row.Reason = "skip", "model "+tc.Model+": "+reason
+		row.Status, row.Reason = "skip", reason
 		return row
-	}
-	options := Options{
-		Path: path, Library: r.Library, Context: contextFor(model), Threads: model.Threads,
-		KVType: tc.KVType, Embeddings: model.Embeddings, Encoder: model.Encoder,
-	}
-	// Only media cases need the projector. Passing it for a text case on a
-	// vision checkpoint would make an engine reject a workload it can serve.
-	if tc.Kind == "media" {
-		if model.Projector == "" {
-			row.Status, row.Reason = "skip", "model "+tc.Model+" has no projector"
-			return row
-		}
-		projector, reason := suite.resolve(model.Projector)
-		if reason != "" {
-			row.Status, row.Reason = "skip", "projector: "+reason
-			return row
-		}
-		options.Projector = projector
-	}
-	if len(tc.Adapters) > 0 {
-		adapters := make([]Adapter, len(tc.Adapters))
-		for i, a := range tc.Adapters {
-			p, reason := suite.resolve(a.Path)
-			if reason != "" {
-				row.Status, row.Reason = "skip", "adapter "+a.Path+": "+reason
-				return row
-			}
-			adapters[i] = Adapter{Path: p, Scale: a.Scale}
-		}
-		options.Adapters = adapters
-	}
-	var media []string
-	for _, m := range tc.Media {
-		p, reason := suite.resolve(m)
-		if reason != "" {
-			row.Status, row.Reason = "skip", "media "+m+": "+reason
-			return row
-		}
-		media = append(media, p)
 	}
 
 	tol := suite.Tolerance
@@ -218,6 +186,53 @@ func skippedOrFailed(row CaseReport, err error) CaseReport {
 		row.Status, row.Reason = "fail", err.Error()
 	}
 	return row
+}
+
+// resolveCase turns a suite case into engine options and media paths. A
+// non-empty reason means an asset is missing on this host and the case is a
+// skip, not a failure.
+func (r Runner) resolveCase(suite *Suite, tc Case) (Options, []string, string) {
+	model := suite.Models[tc.Model]
+	path, reason := suite.resolve(model.Path)
+	if reason != "" {
+		return Options{}, nil, "model " + tc.Model + ": " + reason
+	}
+	options := Options{
+		Path: path, Library: r.Library, Context: contextFor(model), Threads: model.Threads,
+		KVType: tc.KVType, Embeddings: model.Embeddings, Encoder: model.Encoder,
+	}
+	// Only media cases need the projector. Passing it for a text case on a
+	// vision checkpoint would make an engine reject a workload it can serve.
+	if tc.Kind == "media" {
+		if model.Projector == "" {
+			return Options{}, nil, "model " + tc.Model + " has no projector"
+		}
+		projector, reason := suite.resolve(model.Projector)
+		if reason != "" {
+			return Options{}, nil, "projector: " + reason
+		}
+		options.Projector = projector
+	}
+	if len(tc.Adapters) > 0 {
+		adapters := make([]Adapter, len(tc.Adapters))
+		for i, a := range tc.Adapters {
+			p, reason := suite.resolve(a.Path)
+			if reason != "" {
+				return Options{}, nil, "adapter " + a.Path + ": " + reason
+			}
+			adapters[i] = Adapter{Path: p, Scale: a.Scale}
+		}
+		options.Adapters = adapters
+	}
+	var media []string
+	for _, m := range tc.Media {
+		p, reason := suite.resolve(m)
+		if reason != "" {
+			return Options{}, nil, "media " + m + ": " + reason
+		}
+		media = append(media, p)
+	}
+	return options, media, ""
 }
 
 func contextFor(m ModelSpec) int {

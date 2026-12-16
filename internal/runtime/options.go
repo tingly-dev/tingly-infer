@@ -109,13 +109,6 @@ type CPUOptions struct {
 	GPUSplit     string // optional positive layer weights, e.g. "3,2"
 	GPUSplitMode string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
 	Library      string // trusted llama.cpp directory for Backend="llama"
-	// LlamaBinding selects the Go binding for the llama.cpp path: "yzma"
-	// (default) or "own" (the self-owned public llama package). The own
-	// binding covers chat, sessions, prefix reuse, batching, native grammar,
-	// the same resolved device placement/offload options, pooled embeddings,
-	// LoRA adapters, mtmd media, declared built-in templates and tiered KV
-	// offload through the same sequence-state interface as yzma.
-	LlamaBinding string
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -170,12 +163,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		o.Backend = "llama"
 	}
 	o.Backend = o.backendName()
-	if err := llamacpp.ValidateBinding(o.LlamaBinding); err != nil {
-		return o, err
-	}
-	if o.LlamaBinding == llamacpp.BindingOwn && o.Backend != "llama" {
-		return o, fmt.Errorf("%w: llama-binding=own requires the llama backend and a trusted library", ErrUnsupported)
-	}
 	if err := o.validateOffload(); err != nil {
 		return o, err
 	}
@@ -324,8 +311,7 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		LlamaBinding: o.LlamaBinding,
-		GPUDevice:    o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}

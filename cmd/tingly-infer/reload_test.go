@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"net/http"
 	"net/http/httptest"
@@ -79,18 +80,20 @@ func TestReloadConfig(t *testing.T) {
 	if configs[1].Path != filepath.Join(filepath.Dir(s.path), "code.gguf") {
 		t.Fatal(configs[1].Path)
 	}
-	// A changed llama binding reaches the reloaded model options; without it
-	// sameService would report the model unchanged and keep the old binding.
+	// The removed binding selector is rejected from the file with a message
+	// that names the replacement.
 	ownS := startReloader(t, reloadService, map[string]string{"lib": "/opt/llama"})
 	ownS.rewrite(t, strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: own", 1))
-	if bconfigs, _, _, err := ownS.prepare(); err != nil || bconfigs[0].Options.LlamaBinding != "own" {
-		t.Fatal(bconfigs, err)
+	if _, _, _, err := ownS.prepare(); err == nil || !errors.Is(err, infer.ErrBindingRemoved) {
+		t.Fatalf("file binding selector: %v", err)
 	}
-	// An explicit CLI binding still wins over the file.
-	ownS = startReloader(t, reloadService, map[string]string{"lib": "/opt/llama", "llama-binding": "yzma"})
-	ownS.rewrite(t, strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: own", 1))
-	if bconfigs, _, _, err := ownS.prepare(); err != nil || bconfigs[0].Options.LlamaBinding != "yzma" {
-		t.Fatal(bconfigs, err)
+	// An explicit CLI binding is rejected the same way. Set it on the
+	// reloader directly: startReloader applies flags through the same parser
+	// that now refuses them.
+	ownS = startReloader(t, reloadService, map[string]string{"lib": "/opt/llama"})
+	ownS.cli["llama-binding"] = "yzma"
+	if _, _, _, err := ownS.prepare(); err == nil || !errors.Is(err, infer.ErrBindingRemoved) {
+		t.Fatalf("flag binding selector: %v", err)
 	}
 	// Omitting a field returns it to the flag default, as a restart would.
 	s.rewrite(t, strings.Replace(reloadService, "runtime: {parallel: 2, context: 1024}", "runtime: {}", 1))

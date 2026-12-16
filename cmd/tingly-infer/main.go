@@ -104,6 +104,8 @@ func run() error {
 	paired := flag.Bool("bench-cache", true, "compare cold and warm prefix cache during benchmark")
 	paritySuite := flag.String("parity", "", "run a trusted YAML parity suite comparing two engines")
 	parityReport := flag.String("parity-report", "", "write the parity JSON report to this file instead of stdout")
+	parityBaseline := flag.String("parity-baseline", "benchmark/baseline/parity.json", "recorded reference outputs for a suite that selects the baseline engine")
+	parityWrite := flag.Bool("parity-write-baseline", false, "record the suite's live engine into -parity-baseline instead of comparing")
 	flag.Parse()
 	if err := applog.Setup(os.Stderr, *logFormat, *logLevel); err != nil {
 		return err
@@ -157,6 +159,12 @@ func run() error {
 	}
 	if explicit["parity-report"] && *paritySuite == "" {
 		return errors.New("-parity-report requires -parity")
+	}
+	if explicit["parity-baseline"] && *paritySuite == "" {
+		return errors.New("-parity-baseline requires -parity")
+	}
+	if *parityWrite && *paritySuite == "" {
+		return errors.New("-parity-write-baseline requires -parity")
 	}
 	if *catalog != "" && (*weights != "" || *lazy || *keep != 0) {
 		return errors.New("use per-entry lifecycle settings with -models or -config, without -model")
@@ -257,6 +265,7 @@ func run() error {
 		runner := parity.Runner{
 			Engines: engines.Registry(), Library: lib,
 			Table: os.Stderr, Report: os.Stdout, ReportPath: *parityReport,
+			BaselinePath: *parityBaseline, WriteBaseline: *parityWrite,
 		}
 		report, err := runner.RunFile(context.Background(), *paritySuite)
 		if err != nil {

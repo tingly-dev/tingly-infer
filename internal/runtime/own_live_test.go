@@ -16,7 +16,6 @@ func ownFixture(t *testing.T, o CPUOptions) *Runtime {
 	t.Helper()
 	o.Backend = "llama"
 	o.Library = os.Getenv("YZMA_LIB")
-	o.LlamaBinding = "own"
 	path := os.Getenv("TINGLY_QWEN")
 	if o.Library == "" || path == "" {
 		t.Skip("set YZMA_LIB and TINGLY_QWEN")
@@ -27,32 +26,6 @@ func ownFixture(t *testing.T, o CPUOptions) *Runtime {
 	}
 	t.Cleanup(func() { r.Close() })
 	return r
-}
-
-// TestOwnBindingChatMatchesYZMA compares the production text paths on one
-// prompt: the same 32 greedy tokens and usage through both bindings in one
-// process.
-func TestOwnBindingChatMatchesYZMA(t *testing.T) {
-	own := ownFixture(t, CPUOptions{})
-	yzma := llamaFixture(t, CPUOptions{})
-	msgs := []contracts.Message{{Role: "user", Content: "Name three primary colors, one per line."}}
-	opt := contracts.ChatOptions{MaxTokens: 32, Temperature: 0}
-
-	got, err := own.Chat(t.Context(), msgs, opt, nil)
-	if err != nil {
-		t.Fatalf("own chat: %v", err)
-	}
-	want, err := yzma.Chat(t.Context(), msgs, opt, nil)
-	if err != nil {
-		t.Fatalf("yzma chat: %v", err)
-	}
-	if got.Text != want.Text {
-		t.Fatalf("text differs:\nown  %q\nyzma %q", got.Text, want.Text)
-	}
-	if got.PromptTokens != want.PromptTokens || got.CompletionTokens != want.CompletionTokens {
-		t.Fatalf("usage differs: own %d/%d yzma %d/%d", got.PromptTokens, got.CompletionTokens, want.PromptTokens, want.CompletionTokens)
-	}
-	t.Logf("identical: %d prompt, %d completion tokens, %q", got.PromptTokens, got.CompletionTokens, got.Text)
 }
 
 // TestOwnBindingBatching drives the own binding's shared decode batch: two
@@ -93,7 +66,7 @@ func TestOwnBindingIsolated(t *testing.T) {
 	msgs := []contracts.Message{{Role: "user", Content: "Name one primary color."}}
 	opt := contracts.ChatOptions{MaxTokens: 8, Temperature: 0}
 
-	inProc, err := Open(path, CPUOptions{Backend: "llama", Library: lib, LlamaBinding: "own", Context: 512})
+	inProc, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +76,7 @@ func TestOwnBindingIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	iso, err := Open(path, CPUOptions{Backend: "llama", Library: lib, LlamaBinding: "own", Context: 512,
+	iso, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512,
 		Isolation: &Isolation{HangTimeout: time.Minute, LoadTimeout: 2 * time.Minute}})
 	if err != nil {
 		t.Fatal(err)

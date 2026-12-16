@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
-	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
@@ -155,9 +154,6 @@ type RuntimeOptionsStatus struct {
 	BatchTokens    int    `json:"batch_tokens"`
 	OffloadMiB     int    `json:"kv_offload_mib,omitempty"`
 	OffloadDiskMiB int    `json:"kv_offload_disk_mib,omitempty"`
-	// LlamaBinding is the effective llama.cpp binding. It is omitted for the
-	// default yzma binding so existing status payloads do not change.
-	LlamaBinding string `json:"llama_binding,omitempty"`
 	// PersistentDigestCache reports whether -digest-cache-file is active for
 	// newly resolved models in this process.
 	PersistentDigestCache bool `json:"persistent_digest_cache,omitempty"`
@@ -169,9 +165,6 @@ func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
 		Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(),
 		Batch: o.Batch, BatchTokens: o.BatchTokens,
 		OffloadMiB: o.OffloadMiB, OffloadDiskMiB: o.OffloadDiskMiB,
-	}
-	if o.LlamaBinding == llamacpp.BindingOwn {
-		s.LlamaBinding = llamacpp.BindingOwn
 	}
 	s.PersistentDigestCache = o.DigestCache().PersistentEnabled()
 	if o.SessionTTL > 0 {

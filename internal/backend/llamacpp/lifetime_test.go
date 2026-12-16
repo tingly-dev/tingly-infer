@@ -20,7 +20,7 @@ func TestSessionReservationLifetime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &llamaKV{lease: lease}
+		return &ownKV{lease: lease}
 	})
 	for _, keep := range []bool{true, false, true} {
 		key, _, err := pool.Take("new", "alice", cache.Identity{})

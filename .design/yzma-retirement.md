@@ -1,61 +1,80 @@
-# yzma 退役清单
+# yzma 退役记录
 
-2026-12-16，KV 分层卸载迁到自持 `own` 绑定后，yzma 不再独占任何调用面。它仍是默认绑定和回退路径，删除前需要一次独立 PR。本文件记录当前引用、必须保留的部分和移除顺序；[路线图](roadmap.md)跟踪状态。
+2026-12-16：按用户指示一步切换（"我建议一步到位切换，SSOT"），自持 [llama 包](../llama/doc.go) 成为 **唯一** llama.cpp 绑定。本文件记录删除范围、替代方案、验收证据和唯一未真机验证的风险。
 
-## 现状
+原计划是"默认 auto → GPU 真机验收 → 删除 yzma"的渐进方案；用户在实施过程中要求改成一步到位，因此分阶段计划作废。开头的 auto/默认选择逻辑没有落地，仓库中也不存在绑定选择器。
 
-- `CPUOptions.LlamaBinding` 默认是 yzma。选择 `own` 已覆盖文本聊天、会话/前缀 KV、动态批处理、原生 grammar、设备放置与 GPU 卸载、池化嵌入、LoRA、mtmd 媒体、内建模板渲染和分层 KV 卸载。
-- 两条绑定可在同一进程 A/B，共享一次 llama.cpp 后端初始化（`initNative` 的 `ready` 标志与 `llama.Options.SkipBackendInit`）。
-- 对拍门禁 `task parity:llamart` 以 yzma 为引擎 A、`llamart` 为引擎 B。yzma 在这里同时是生产默认实现和独立参考实现。
-- 自持绑定的 surface 清单已包含卸载所需的 `llama_state_seq_*`、`llama_memory_seq_pos_max` 与 `llama_memory_clear`；`followups` 为空。
+## 完成状态
 
-## 仍引用 yzma 的代码
+- `github.com/hybridgroup/yzma` 已从 `go.mod`/`go.sum` 删除；`CGO_ENABLED=0 go mod tidy` 后没有任何 Go 文件导入它。
+- `-llama-binding`、`spec.runtime.llamaBinding` 和 `CPUOptions.LlamaBinding` 全部移除。仍带旧配置的调用会以 `removed: the self-owned llama binding is the only implementation` 失败：
+  - CLI 保留一个拒收的 `-llama-binding` 标志，错误信息由 `internal/backend/llamacpp/binding.go` 的 `ErrBindingRemoved` 提供；
+  - YAML 仍解析 `runtime.llamaBinding`，但 `readServiceConfig` 立即返回同一个错误；
+  - `infer.ErrBindingRemoved` 是公开的哨兵错误，便于调用方识别。
+- 生产 llama.cpp 路径只剩一条：`internal/backend/llamacpp` 的 `Load` → `loadOwn`。公共 `llama` 包是唯一原生接口。
 
-| 位置 | 角色 | 退役处理 |
+## 删除清单
+
+| 位置 | 原角色 | 处理 |
 | --- | --- | --- |
-| `internal/backend/llamacpp/engine.go` | 默认 llama 引擎：加载、context、`decodeLlama`、会话 KV、嵌入、生命周期 | 删除；`loadOwn` 成为唯一入口 |
-| `internal/backend/llamacpp/batch.go` | yzma 动态批处理（共享 batch lane） | 删除；`own_batch.go` 已实现同一 batcher |
-| `internal/backend/llamacpp/gpu.go` | 设备选择、切分、显存账本（yzma 句柄） | 删除；`own.go` 的 `selectOwnDevices`/`applyOwnPlacement` 已覆盖，账本代码保留在 `memory`/`runtime` |
-| `internal/backend/llamacpp/kv.go` | yzma `llamaKV`：会话状态、分层卸载 | 删除；`own_kv.go` 已实现 `cache.State` 与 `cache.Offloader`（`errEmptyKV` 随之移到 `own_kv.go` 或独立文件） |
-| `internal/backend/llamacpp/lora.go`、`media.go` | yzma 适配器与 mtmd | 删除；`own_lora.go`、`own_media.go` 已有 |
-| `internal/backend/llamacpp/parity.go` | 对拍引擎 `yzma`（参考实现） | 保留到下一步（见下）；退役 PR 中删除注册表项与文件 |
-| `internal/backend/llamacpp/binding.go` | `ValidateBinding`、`BindingYZMA`、共享库初始化 | 收敛为单一绑定；`LlamaBinding` 选择器可保留为兼容旧配置的“只接受 own/空”校验，或按发布说明移除 |
-| `internal/backend/engine.go`、`internal/runtime/options.go`、`internal/runtime/control.go`、`infer.go` | 绑定选择、选项、状态字段 | 保留选择器一个发布周期；默认改为 own，`"yzma"` 返回明确的“已移除”错误 |
-| `cmd/tingly-infer/{main,config,reload,deploy}.go` | `-llama-binding`、YAML `llamaBinding`、校验提示 | 保留解析，默认改 own；部署打印去掉“只有 KV offload 需要 yzma”的旧文案（已改） |
-| `script/e2e/main.go`、`script/soak/main.go` | `-llama-binding` 参数 | 保留；默认路径改为 own |
-| `script/llamaupgrade/*` | 升级工具用 yzma 的符号表与行为基线检查新 pin | 必须改；见“必须保留” |
-| `llama/parity_test.go`、`llama/chat_test.go`、`internal/backend/llamacpp/*_live_test.go`、`internal/runtime/*_live_test.go` | 与 yzma 的 A/B 测试 | 退役 PR 中删除 yzma 半边，保留 `llamart`/`own` 自检与黄金输出 |
-| `go.mod` 的 `github.com/hybridgroup/yzma` | 依赖 | 删除 |
+| `internal/backend/llamacpp/engine.go` | yzma 加载、`decodeLlama`、嵌入、mtmd、模板 | 删除；`own.go`/`own_embed.go`/`own_media.go` 是唯一实现 |
+| `internal/backend/llamacpp/batch.go` | yzma 动态批处理 | 删除；`own_batch.go` |
+| `internal/backend/llamacpp/gpu.go` | yzma 设备句柄与加载 | 删除；`devices.go` 用公共绑定枚举设备，`own.go` 做放置与显存账本 |
+| `internal/backend/llamacpp/kv.go` | yzma 会话状态与卸载 | 删除；`own_kv.go`；`errEmptyKV` 移到 `helpers.go` |
+| `internal/backend/llamacpp/lora.go`、`media.go` | yzma 适配器与 mtmd | 删除；`own_lora.go`、`own_media.go`；纯 GGUF 校验函数移到 `helpers.go` |
+| `internal/backend/llamacpp/parity.go` | `yzma` 对拍引擎 | 删除；对拍改为"自持绑定 vs 已提交基线"，见下 |
+| `llama/parity_test.go`、`llama/chat_test.go` 的 yzma 半边 | A/B 测试 | 删除/改写；`chat_test.go` 现在断言固定 golden 与自身一致性 |
+| `script/llamaupgrade/behavior.go` | yzma 原生行为探针 | 改写为复跑同一份 parity 基线；`-emit-manifest` 随 yzma 模块定位一起删除 |
+| `script/e2e`、`script/soak` | `-llama-binding` 参数 | 删除；`-lib` 存在即走 llama.cpp，`e2e -llama` 可把文本步骤切到 llama.cpp |
 
-## 必须保留
+共享但从不属于 yzma 的代码保留：运行时池、指纹、隔离、预算、LRU、指标、worker 协议、采样（GoInfer `decoder`）、模板、媒体解码/重采样、`ggml.Guard`、动态库安装与 `llama/surface.yaml`。
 
-- 公共 [llama 包](../llama/doc.go)：生成器、surface 清单、结构布局自检、加载时符号校验、布局/对拍测试。它是唯一的原生接口。
-- 运行时层的池、指纹、隔离、预算、LRU、指标、隔离 worker 协议和文档；这些从未依赖 yzma。
-- 对拍思路与 `internal/parity` 契约，但引擎 A 需要替代参考。可选方案，按代价从低到高：
-  1. 用 `llamart` 对 `llamart`（A/A）保留 harness 冒烟与黄金 logits，真实比较改由 `llama/surface_live_test.go` 的数值基线承担；
-  2. 保留一个只读的 yzma 测试依赖（`_test.go` only）一个发布周期，作为独立参考；
-  3. 用 C 参考程序或固定哈希基线做长期 oracle。
-  退役 PR 需要写明选择。
-- `script/llamaupgrade` 的升级检查：它当前同时读取 yzma 与自持绑定的符号/结构，用来在升级 llama.cpp 时发现缺口。移除 yzma 后改为对 `surface.yaml`、头文件与生成器做 diff，并跑黄金输出；不能直接删除该工具。
-- `ggml` 构建守卫（`ggml.Guard`）与动态库安装/发现流程：与绑定无关，继续使用。
-- 音频资产（LFM2-Audio 权重、投影、WAV）与真实 GPU 路径的验收证据；在这些补齐前不要删除 yzma 回退。
+`script/llamaupgrade/manifest/symbols.json` 是候选库的 C 符号清单，不依赖 yzma；它继续与 `surface.yaml` 一起用于升级检查。
 
-## 退役前置条件
+## 基线对拍（替代两个引擎）
 
-1. `task parity:llamart` 的 `qwen25-offload` 在目标平台全绿；`TestOffloadRestore` 的 `llama-own-*` 子测试通过（CPU 已完成）。
-2. 一次真实 GPU 运行：`-llama-binding=own -gpu-layers -1` 的加载、输出与 `Status().placement` 与 yzma 一致；至少一张卡一个模型。
-3. 音频实测：`TINGLY_AUDIO`、`TINGLY_AUDIO_MMPROJ`、`TINGLY_AUDIO_FILE` 下 `task e2e -- -only audio -llama-binding=own` 通过。
-4. 1 分钟混合 soak 与一次完整 `task e2e` 在 own 默认下通过；隔离 worker 路径覆盖 offload。
-5. 发布说明：默认绑定改为 own，`-llama-binding=yzma` 在下一个版本移除。
+- 基线文件：[benchmark/baseline/parity.json](../benchmark/baseline/parity.json)，schema `tingly-infer/parity-baseline-v1`。
+- 用例：[benchmark/parity.yaml](../benchmark/parity.yaml)，`engines: {a: baseline, b: llamart}`。`llamart` 引擎只经公共 `llama` 包实现。
+- 记录内容：贪心 token、文本/工具调用、logits 摘要（argmax、top-16、和、L2、32 个等距采样值）、完整 embedding 向量、媒体回答、前缀复用与卸载恢复结果，以及模型/投影 SHA-256。模型摘要不一致会直接失败，防止拿错权重复跑。
+- 运行：
 
-## 移除顺序（单独 PR）
+  ```sh
+  task parity          # 自持绑定 vs 已提交基线
+  task parity:record   # 显式重录基线；必须审查文件差异
+  ```
 
-1. 把默认绑定改为 `own`，保留 `"yzma"` 解析，返回 `yzma binding has been removed`；更新 YAML schema 文档与 `validate`。
-2. 删除 `parity.go` 的 `yzma` 引擎注册，保留 A/A 冒烟与黄金数值；调整 `benchmark/parity*.yaml` 的 `engines` 与 `required`（少于用例时同步更新 `internal/parity` 的清单一致性测试）。
-3. 删除 `engine.go`、`batch.go`、`gpu.go`、`kv.go`、`lora.go`、`media.go` 及其测试；把 `errEmptyKV` 等共享符号迁到 `own_*`。
-4. 删除 `go.mod` 的 yzma 依赖与 `go.sum` 条目；`CGO_ENABLED=0 go mod tidy`。
-5. 改写 `script/llamaupgrade` 去掉 yzma 列，保留头文件/清单/生成器 diff 与黄金输出。
-6. 清理文档：本文件归档为“已完成”，[execution](execution.md) 的迁移章节标注最终状态，[GUIDE](../GUIDE.md) 去掉回退开关说明，[LLAMA](../LLAMA.md)/[NATIVE](../NATIVE.md) 叙述以自持绑定为准。
-7. 验收：`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check`、`task parity:llamart`（新形态）、真实 Qwen 运行与 soak。
+- `script/llamaupgrade` 的行为段复用同一个 `internal/parity` Runner 和同一份基线：`-write-baseline` 调 `parity:record` 的等价逻辑，升级检查则用候选库运行同一组用例。升级导致数值变化时，报告给出 `FAIL`，需人工确认后重录基线。
 
-本 PR 不删除 yzma；上面的顺序是后续独立 PR 的计划。
+## 单一口径
+
+- 加载：`llamacpp.OpenLibrary` 是进程内唯一的库加载入口（`ggml.Guard` 只允许一个构建）；`Load` 是唯一的模型入口。
+- 选项：`backend.Config`/`runtime.CPUOptions` 不再带绑定字段；设备、GPU 层数、投影、适配器、KV 类型只在 `CPUOptions` 定义一次。
+- 错误：`ErrBindingRemoved`、`ErrUnsupported`、`ErrBackend` 分别对应"已移除的选择"、"不支持的能力"和"原生调用失败"。
+
+## 剩余风险（必须真机验收）
+
+自持绑定的 GPU 卸载（设备放置、分层/行切分、KQ/V 与算子卸载、显存账本）只在 CPU 主机上验证过。第一次有 GPU 的机器必须执行并记录：
+
+```sh
+# 1. 设备枚举与放置
+task llama:check -- -gpu-layers -1
+
+# 2. 单元/对拍门禁（CPU 与 GPU 同一套用例）
+CGO_ENABLED=0 go test ./...
+task parity
+
+# 3. 真实生成与放置状态
+task start -- -gpu-layers -1 -- -model "$TINGLY_QWEN"
+curl -s localhost:18191/healthz | jq '.data.runtimeOptions'
+
+# 4. 完整端到端与 1 分钟 soak
+task e2e -- -llama
+task soak -- -lib "$YZMA_LIB" -duration 1m
+```
+
+目标：`-gpu-layers -1` 的加载、输出与 `Status().placement` 在 GPU 上无回归；若失败，先修自持绑定，不要恢复 yzma。
+
+## 保留的 yzma 名称
+
+- 环境变量 `YZMA_LIB` 是运维接口，暂时保留（`llama/chat_test.go` 同时接受 `LLAMA_LIB`）。它只是目录路径，不引入 yzma 代码。
+- `HISTORY.md` 与 `.design/execution.md` 的历史章节保留当时的 yzma 叙述；它们是记录，不是当前选型。

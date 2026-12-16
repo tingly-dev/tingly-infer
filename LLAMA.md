@@ -1,6 +1,6 @@
 # llama.cpp 后端
 
-TB 保留现有 SQLite 驱动和 CGO 构建。Infer 动态加载 llama.cpp b13171，支持 CGO_ENABLED=0：默认经 yzma v1.35.0，也可以选自持的公共 [llama 包](llama/doc.go)（`-llama-binding=own`），两者共用同一可信库目录、一次进程级后端初始化和相同的设备、缓存与卸载策略。
+TB 保留现有 SQLite 驱动和 CGO 构建。Infer 动态加载 llama.cpp b13171，支持 CGO_ENABLED=0：经自持的公共 [llama 包](llama/doc.go) 加载（purego，无需 CGO），使用可信库目录、一次进程级后端初始化和统一的设备、缓存与卸载策略；`-llama-binding` 与 `spec.runtime.llamaBinding` 已删除。
 按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式共用[模型适配模块](.design/models.md)，根据 GGUF 元数据选择模板和能力，内置摘要保留原模型 ID，文件名不影响选择。
 
 ## 动态库安装

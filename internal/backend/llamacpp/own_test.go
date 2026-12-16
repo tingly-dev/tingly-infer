@@ -26,8 +26,8 @@ func TestSelectOwnDevices(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].Name != "CUDA1" || got[1].Name != "CUDA0" {
 		t.Fatalf("order: %v %v", got, err)
 	}
-	// An empty name list follows the yzma path and takes the first eligible
-	// device. CPU and RPC are never eligible.
+	// An empty name list takes the first eligible device. CPU and RPC are
+	// never eligible.
 	got, err = selectOwnDevices(all, "")
 	if err != nil || len(got) != 1 || got[0].Name != "CUDA0" {
 		t.Fatalf("default: %v %v", got, err)
@@ -56,8 +56,7 @@ func TestSelectOwnDevices(t *testing.T) {
 	}
 }
 
-// TestApplyOwnPlacement checks the model parameters match the yzma
-// configureGroup decisions: layers, main GPU, no split on one device, and
+// TestApplyOwnPlacement checks the model parameters: layers, main GPU, no split on one device, and
 // layer or row split with the charged ratios on several.
 func TestApplyOwnPlacement(t *testing.T) {
 	one := []llamabind.Device{{Name: "CUDA0"}}

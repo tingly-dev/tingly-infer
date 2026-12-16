@@ -7,51 +7,38 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/tingly-dev/tingly-infer/ggml"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
-// The Go binding that drives llama.cpp.
-const (
-	// BindingYZMA is the third-party yzma binding. It is the default.
-	BindingYZMA = "yzma"
-	// BindingOwn is the self-owned purego binding in the public llama package.
-	// It covers chat (prefill/decode, logits, native grammar, sessions, prefix
-	// reuse, dynamic batching and tiered KV offload), device placement/offload
-	// from the same resolved options as yzma, pooled embeddings, LoRA adapters,
-	// mtmd vision/audio media and declared built-in chat templates.
-	BindingOwn = "own"
-)
+// ErrBindingRemoved reports a configuration that still selects a llama.cpp Go
+// binding. The self-owned public llama package is the only implementation.
+var ErrBindingRemoved = errors.New("removed: the self-owned llama binding is the only implementation")
 
-// ValidateBinding accepts the empty default, yzma and own.
-func ValidateBinding(name string) error {
-	switch name {
-	case "", BindingYZMA, BindingOwn:
+// RejectBinding fails any non-empty binding selection with a message naming
+// the settings an operator has to remove.
+func RejectBinding(name string) error {
+	if name == "" {
 		return nil
 	}
-	return fmt.Errorf("unknown llama binding %q (want yzma or own)", name)
+	return fmt.Errorf("%w (got %q; remove -llama-binding and spec.runtime.llamaBinding)", ErrBindingRemoved, name)
 }
 
-// nativeLibraries serializes the one-time load of llama.cpp for both
-// bindings. llama.cpp's backend initialization and plugin loading are
-// process-wide: a second run registers duplicate devices and can trip the
-// ggml build guard, so exactly one binding performs them and the other joins
-// the already-initialized build. Both bindings may be used in one process for
-// A/B runs; dlopen shares the same mapping.
-var nativeLibraries struct {
+// nativeLibrary serializes the one-time load of llama.cpp. llama.cpp's backend
+// initialization and plugin loading are process-wide: a second run registers
+// duplicate devices and can trip the ggml build guard, so every caller joins
+// the same library handle.
+var nativeLibrary struct {
 	sync.Mutex
-	path   string
-	ready  bool // llama.cpp backend initialized once for this process
-	yzma   bool // the yzma symbol table is loaded
-	yzmaIn error
-	own    *llamabind.Library
-	ownErr error
+	path string
+	lib  *llamabind.Library
+	err  error
 }
 
-// initNative loads the trusted llama.cpp build for one binding. yzma and the
-// self-owned binding share the path and the backend initialization state.
-func initNative(dir string, own bool) (*llamabind.Library, error) {
+// OpenLibrary loads and self-checks one trusted llama.cpp build. The same
+// directory must be used for every model in the process; a different path is
+// rejected because the native linker shares one ggml build by SONAME.
+func OpenLibrary(dir string) (*llamabind.Library, error) {
 	if dir == "" {
 		return nil, errors.New("llama requires a trusted library directory")
 	}
@@ -62,74 +49,38 @@ func initNative(dir string, own bool) (*llamabind.Library, error) {
 	if st, err := os.Stat(path); err != nil || !st.IsDir() {
 		return nil, errors.New("invalid llama library directory")
 	}
-	nativeLibraries.Lock()
-	defer nativeLibraries.Unlock()
-	if nativeLibraries.path != "" && nativeLibraries.path != path {
+	nativeLibrary.Lock()
+	defer nativeLibrary.Unlock()
+	if nativeLibrary.path != "" && nativeLibrary.path != path {
 		return nil, errors.New("cannot switch llama libraries in a running process")
 	}
-	nativeLibraries.path = path
-	if own {
-		if nativeLibraries.own != nil {
-			return nativeLibraries.own, nil
-		}
-		if nativeLibraries.ownErr != nil {
-			return nil, nativeLibraries.ownErr
-		}
-	} else if nativeLibraries.yzma {
-		return nil, nativeLibraries.yzmaIn
+	nativeLibrary.path = path
+	if nativeLibrary.lib != nil {
+		return nativeLibrary.lib, nil
 	}
-
+	if nativeLibrary.err != nil {
+		return nil, nativeLibrary.err
+	}
 	// Refuse a second, different ggml build in this process: the linker shares
 	// it by SONAME with any engine already loaded. A failed load still maps
 	// the library, so the guard records it.
 	err = ggml.Guard("llama", path, func() error {
-		if own {
-			lib, err := llamabind.New(llamabind.Options{
-				LibraryPath: path,
-				// Backend initialization is process-wide; join the build the
-				// other binding already initialized instead of repeating it.
-				SkipBackendInit: nativeLibraries.ready,
-			})
-			if err != nil {
-				nativeLibraries.ownErr = err
-				return err
-			}
-			nativeLibraries.own = lib
-			nativeLibraries.ready = true
-			return nil
-		}
-		if err := llama.Load(path); err != nil {
-			nativeLibraries.yzmaIn = err
+		lib, err := llamabind.New(llamabind.Options{LibraryPath: path})
+		if err != nil {
+			nativeLibrary.err = err
 			return err
 		}
-		if !nativeLibraries.ready {
-			if err := llama.Init(); err != nil {
-				nativeLibraries.yzmaIn = err
-				return err
-			}
-			nativeLibraries.ready = true
-		}
-		nativeLibraries.yzma = true
+		nativeLibrary.lib = lib
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if own {
-		return nativeLibraries.own, nil
-	}
-	return nil, nil
+	return nativeLibrary.lib, nil
 }
 
-// initOwnLlama returns the process-wide self-owned library for dir.
-func initOwnLlama(dir string) (*llamabind.Library, error) {
-	return initNative(dir, true)
-}
-
-// SharedOwnLibrary loads the self-owned binding for an internal adapter that
-// may run after the yzma path. It shares one llama.cpp backend initialization
-// and one library directory with initLlama, so an adapter must not run
-// llama_backend_init itself. The parity engine uses this entry point.
+// SharedOwnLibrary is the historical entry point used by tests and the parity
+// harness. It returns the process-wide library for dir.
 func SharedOwnLibrary(dir string) (*llamabind.Library, error) {
-	return initOwnLlama(dir)
+	return OpenLibrary(dir)
 }

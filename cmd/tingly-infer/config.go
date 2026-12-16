@@ -43,8 +43,8 @@ type configFile struct {
 			Library    *string `yaml:"library"`
 			PinnedOnly *bool   `yaml:"pinnedOnly"`
 			Context    *int    `yaml:"context"`
-			// LlamaBinding selects the llama.cpp Go binding for the whole
-			// service: yzma (default) or own. There is no per-model override.
+			// LlamaBinding is accepted only to reject it: the self-owned llama
+			// package is the only binding. Any value fails configuration load.
 			LlamaBinding *string `yaml:"llamaBinding"`
 			// DefaultMaxTokens caps requests that omit max_tokens.
 			DefaultMaxTokens *int `yaml:"defaultMaxTokens"`
@@ -637,6 +637,9 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 		}
 	}
 	s, r, b := c.Spec.Server, c.Spec.Runtime, c.Spec.Resources
+	if r.LlamaBinding != nil {
+		return nil, nil, fmt.Errorf("spec.runtime.llamaBinding: %w", infer.ErrBindingRemoved)
+	}
 	if s.Port != nil && (*s.Port < 1 || *s.Port > 65535) {
 		return nil, nil, errors.New("spec.server.port must be 1..65535")
 	}
@@ -676,7 +679,6 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "request-ring", s.RequestRing)
 	setDefault(values, "lib", r.Library)
 	setDefault(values, "digest-cache-file", r.DigestCacheFile)
-	setDefault(values, "llama-binding", r.LlamaBinding)
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)
 	setDefault(values, "default-max-tokens", r.DefaultMaxTokens)

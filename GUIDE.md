@@ -100,7 +100,7 @@ task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 
 对比 yzma、自持绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
 
-后端迁移使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。默认 A、B 都是 yzma；把用例里的 `engines.b` 改成新绑定即可比较。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端对拍](.design/parity.md)。
+后端回归使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。引擎 A 是已提交基线，B 是自持绑定；`task parity:record` 显式重录基线。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端基线](.design/parity.md)。
 
 ## 混元翻译与通用模板
 
@@ -691,7 +691,7 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat
 
 ## llama.cpp 后端
 
-通过 yzma 动态加载 llama.cpp b13171，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
+通过自持 `llama` 包动态加载 llama.cpp b13171，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
 动态库具有本机代码执行权限，仅从可信来源获取，核对哈希后在私有目录解压。
 
 ```sh
@@ -705,42 +705,37 @@ CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "
 
 llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。普通 CPU 构建可通过 -gpu-layers 开启 GPU 卸载。
 
-### 自持绑定（`-llama-binding=own`）
+### llama.cpp 绑定（自持 `llama` 包）
 
-llama.cpp 路径可以在 yzma（默认）和自持的公共 [llama 包](llama/doc.go)之间切换。自持绑定用 purego 加载同一个 libllama，因此 `CGO_ENABLED=0` 不变；它覆盖模型加载、分词、分块预填充与逐步解码、logits、采样交接、取消、会话/前缀 KV 序列操作、分层 KV 卸载、动态批处理、流式与原生 grammar（工具调用）、池化嵌入（含 encoder-only 模型与批次切分）、模型级与请求级 LoRA（含 digest/元数据校验和前缀缓存变体键）、mtmd 图像/音频（投影加载、bitmap/音频分块、检查点模板标记）以及 llama.cpp 的模板渲染。两条绑定可同时存在于一个进程（A/B），共享一次 llama.cpp 后端初始化，并由 ggml 构建检查记录。
+自持的公共 [llama 包](llama/doc.go) 是唯一的 llama.cpp 绑定：用 purego 加载 libllama，因此 `CGO_ENABLED=0` 不变。它覆盖模型加载、分词、分块预填充与逐步解码、logits、采样交接、取消、会话/前缀 KV 序列操作、分层 KV 卸载、动态批处理、流式与原生 grammar（工具调用）、池化嵌入（含 encoder-only 模型与批次切分）、模型级与请求级 LoRA（含 digest/元数据校验和前缀缓存变体键）、mtmd 图像/音频（投影加载、bitmap/音频分块、检查点模板标记）以及 llama.cpp 的模板渲染。
 
 ```sh
-# 命令行（单模型或 YAML 服务的全局覆盖）
-go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" -llama-binding own
-
-# InferenceService
-# spec:
-#   runtime:
-#     llamaBinding: own
+# 命令行：-lib 指向可信的 llama.cpp 目录
+go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
 
-媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）与分层 KV 卸载在 `own` 上可用。KV 卸载沿用 yzma 的同一套指纹、隔离键、主机/磁盘预算、LRU 与指标，只有序列状态的读写分别换成 `Context.StateSeqGetData`/`StateSeqSetData`；恢复失败仍退回预填充并计数，不会报错。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）在 `own` 上通过自持绑定的 `llama_chat_apply_template` 渲染。媒体请求和 yzma 一样总是重算预填充并绕过前缀缓存；LoRA 请求使用私有 KV 上下文，缓存键仍带适配器与 scale 变体。
+`-llama-binding` 与 YAML `spec.runtime.llamaBinding` 已删除；旧配置会以 `removed: the self-owned llama binding is the only implementation` 失败。`YZMA_LIB` 只是沿用至今的目录环境变量名，不再引入 yzma 代码；也可以用 `-lib` 或 YAML `spec.runtime.library` 显式指定。
 
-GPU 卸载与设备选择在两条绑定上使用同一份已解析的运行时选项：自动选卡、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-gpu-layers`、`-vram-mib` 与自动 Metal 规划都会传入自持绑定的模型参数。自持绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-gpu-layers 0` 仍走原来的 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
+媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）与分层 KV 卸载全部走这条路径。KV 卸载使用指纹、隔离键、主机/磁盘预算、LRU 与指标；序列状态经 `Context.StateSeqGetData`/`StateSeqSetData` 读写，恢复失败退回预填充并计数，不会报错。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）通过 `llama_chat_apply_template` 渲染。媒体请求总是重算预填充并绕过前缀缓存；LoRA 请求使用私有 KV 上下文，缓存键仍带适配器与 scale 变体。
 
-> GPU 上的自持绑定尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行：
+GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-gpu-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-gpu-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
+
+> **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
 > ```sh
 > export YZMA_LIB=/path/to/b13171/<platform>-<arch>-cuda   # 或 metal
 > export TINGLY_QWEN=/path/to/model.gguf
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -list-gpus
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
->   -llama-binding own -gpu-layers -1 -gpu-device CUDA0 -context 512 -parallel 1
+>   -gpu-layers -1 -gpu-device CUDA0 -context 512 -parallel 1
 > # CPU 回归：同一命令改用 -gpu-layers 0
+> YZMA_LIB="$YZMA_LIB" TINGLY_QWEN="$TINGLY_QWEN" task parity
 > YZMA_LIB="$YZMA_LIB" go test -run 'TestDevicesSurface|TestOwnDeviceEnumerationLive' ./llama ./internal/backend/llamacpp
-> YZMA_LIB="$YZMA_LIB" TINGLY_QWEN="$TINGLY_QWEN" go test -run TestOwnBindingChatMatchesYZMA ./internal/runtime
 > ```
 >
-> 记录设备名/后端、加载日志、实际驻留与输出一致性；多卡再对 layer 与 row 各跑一次。
+> 多卡时对 layer 与 row 各跑一次。
 
-绑定选择随隔离 worker 的配置传给子进程；热重载修改 `llamaBinding` 会替换该模型实例，而不是原地切换。
-
-回滚：删除 `-llama-binding`（或设 YAML `llamaBinding: yzma`）并重启；默认行为与之前完全一致。切换前后先跑 `task parity:llamart` 与 `task e2e -- -only chat,chat-stream,tools,thinking,kv,embeddings,vision,audio,lora -llama-binding=own`。设计取舍与实测见[调用点迁移](.design/execution.md#嵌入适配器与媒体迁移2026-12-16)与[KV 分层卸载迁移](.design/execution.md#kv-分层卸载迁移2026-12-16)。
+绑定没有开关，因此热重载不会因为"绑定变化"替换模型；其余运行时字段仍按原有规则生效。对拍门禁现在是"自持绑定 vs 已提交基线"（`task parity`），重录用 `task parity:record`，详见[后端基线](.design/parity.md)。退役记录与剩余风险见 [yzma 退役记录](.design/yzma-retirement.md)。
 
 TinyStories 仅支持单条 user 消息、贪心解码、非流式请求。
 TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持两个并发请求。
@@ -901,7 +896,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、llamaBinding、isolation、workerHangTimeout、digestCacheFile。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。llamaBinding 为 yzma（默认）或 own，见[自持绑定](#自持绑定-llama-bindingown)，own 覆盖聊天、嵌入、适配器、媒体与分层 KV 卸载，并与 yzma 共用设备放置与 GPU 卸载选项。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout、digestCacheFile。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |

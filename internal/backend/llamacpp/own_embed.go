@@ -14,7 +14,7 @@ import (
 )
 
 // setupEmbedding prepares the pooled-embedding surface on the self-owned
-// binding. It mirrors the yzma loader: the checkpoint must declare a supported
+// binding. The checkpoint must declare a supported
 // pooling type, llama.cpp's output width is authoritative, and an encoder-only
 // checkpoint runs through llama_encode.
 func (m *ownModel) setupEmbedding(spec model.Spec, opts backend.Config) error {
@@ -117,7 +117,7 @@ func (m *ownModel) embedSeqs(ctx context.Context, seqs [][]int32, total, maxLen 
 	p.NUbatch = p.NBatch
 	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
 	p.NThreadsBatch = p.NThreads
-	// Match the yzma path: a device-resident model also keeps KQV and host ops
+	// A device-resident model also keeps KQV and host ops
 	// on the device. A CPU load leaves both off so a GPU-capable build cannot
 	// move work the VRAM account is not tracking.
 	p.OffloadKQV = m.offload

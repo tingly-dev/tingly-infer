@@ -27,10 +27,10 @@ import (
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
-// ownModel drives the llama.cpp path through the self-owned public llama
-// binding. It mirrors the yzma engine's decode loop, dynamic batching, KV
-// session state, native grammar, device placement, built-in templates, pooled
-// embeddings, LoRA adapters, the mtmd media path and tiered KV offload.
+// ownModel is the llama.cpp engine. It drives the self-owned public llama
+// binding through chunked prefill/decode, dynamic batching, KV session state,
+// native grammar, device placement, built-in templates, pooled embeddings,
+// LoRA adapters, the mtmd media path and tiered KV offload.
 type ownModel struct {
 	*generation.Model
 	lib     *llamabind.Library
@@ -62,6 +62,11 @@ type ownAdapter struct {
 	info   backend.AdapterInfo
 }
 
+// Load opens one llama.cpp checkpoint through the self-owned binding.
+func Load(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
+	return loadOwn(path, spec, opts)
+}
+
 func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine, error) {
 	if opts.Library == "" {
 		return nil, errors.New("llama requires a trusted library directory")
@@ -69,7 +74,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if opts.Context <= 0 {
 		return nil, errors.New("llama context must be positive")
 	}
-	lib, err := initOwnLlama(opts.Library)
+	lib, err := OpenLibrary(opts.Library)
 	if err != nil {
 		return nil, err
 	}
@@ -234,16 +239,15 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if m.embedding {
 		engine.Embedder = m
 	}
-	// The process-wide library is never closed: the yzma binding or another
-	// model may still use it, and llama.cpp has no safe unload while handles
-	// exist.
+	// The process-wide library is never closed: another model may still use
+	// it, and llama.cpp has no safe unload while handles exist.
 	return engine, nil
 }
 
 // ownOffloadDevices maps the runtime's ordered device names to this library's
 // handles. Only local GPU and integrated-GPU devices are eligible; RPC devices
-// are excluded exactly as on the yzma path, because offloading across a
-// network backend is not what the placement and ledger code assumed.
+// are excluded because offloading across a network backend is not what the
+// placement and ledger code assumes.
 func ownOffloadDevices(lib *llamabind.Library, names string) ([]llamabind.Device, error) {
 	all, err := lib.Devices()
 	if err != nil {
@@ -254,7 +258,7 @@ func ownOffloadDevices(lib *llamabind.Library, names string) ([]llamabind.Device
 
 // selectOwnDevices is the pure part of ownOffloadDevices, split out so the
 // CPU-only test host can exercise rejection without a native library. An empty
-// name list takes the first eligible device, matching the yzma path.
+// name list takes the first eligible device.
 func selectOwnDevices(all []llamabind.Device, names string) ([]llamabind.Device, error) {
 	byName := make(map[string]llamabind.Device, len(all))
 	var eligible []llamabind.Device
@@ -289,7 +293,7 @@ func selectOwnDevices(all []llamabind.Device, names string) ([]llamabind.Device,
 			if len(available) == 0 {
 				return nil, ownNoGPU(name)
 			}
-			return nil, fmt.Errorf("no matching local llama GPU (%q) for the own binding; available: %s", name, strings.Join(available, ", "))
+			return nil, fmt.Errorf("no matching local llama GPU (%q); available: %s", name, strings.Join(available, ", "))
 		}
 		out = append(out, d)
 	}
@@ -303,14 +307,14 @@ func selectOwnDevices(all []llamabind.Device, names string) ([]llamabind.Device,
 
 func ownNoGPU(name string) error {
 	if name == "" {
-		return errors.New("GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only")
+		return errors.New("GPU offload requested, but the llama binding found no local GPU device; this library exposes CPU only")
 	}
-	return fmt.Errorf("the own llama binding found no GPU device matching %q; this library exposes CPU only", name)
+	return fmt.Errorf("the llama binding found no GPU device matching %q; this library exposes CPU only", name)
 }
 
-// applyOwnPlacement mirrors the yzma configureGroup decisions: a single device
-// never splits, multiple devices use layer or row split with the ratios the
-// ledger charged. loadOwn validates mode before calling it.
+// applyOwnPlacement fixes the native placement: a single device never splits,
+// multiple devices use layer or row split with the ratios the ledger charged.
+// loadOwn validates mode before calling it.
 func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) {
 	params.NGpuLayers = int32(layers)
 	params.Devices = devices
@@ -375,7 +379,7 @@ func ownMeasure(devices []llamabind.Device) []backend.DeviceMemory {
 }
 
 // loadProjector initializes the multimodal projector against the loaded model.
-// It mirrors the yzma loader: the projector decides vision/audio support, and
+// The projector decides vision/audio support, and
 // media prompts use the checkpoint's native template while text-only prompts
 // keep the adapter rendering.
 func (m *ownModel) loadProjector(path string) error {
@@ -416,9 +420,8 @@ func (m *ownModel) loadProjector(path string) error {
 	return nil
 }
 
-// encodeNative mirrors the yzma backend: the native vocabulary encodes every
-// segment, adding BOS only at the start and parsing special tokens only in
-// trusted template segments.
+// encodeNative uses the native vocabulary for every segment, adding BOS only
+// at the start and parsing special tokens only in trusted template segments.
 func (m *ownModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]int, error) {
 	var ids []int
 	for _, part := range parts {
@@ -629,7 +632,7 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 }
 
 // decodeChunk decodes one prompt chunk into the state's reusable batch. The
-// batch marks only the final entry for an output row, matching the yzma path.
+// batch marks only the final entry for an output row.
 func (m *ownModel) decodeChunk(kv *ownKV, ids []int32, pos int, wantLogits bool) ([]float32, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -686,7 +689,7 @@ func (m *ownModel) contextParams(n, batch int) (llamabind.ContextParams, error) 
 	p.NUbatch = p.NBatch
 	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
 	p.NThreadsBatch = p.NThreads
-	// Match the yzma path: a device-resident model also keeps KQV and host
+	// A device-resident model also keeps KQV and host
 	// ops on the device. A CPU load leaves both off so a GPU-capable build
 	// cannot move work the VRAM account is not tracking.
 	p.OffloadKQV = m.offload
@@ -724,7 +727,7 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 	}
 	// llama.cpp may shrink the per-sequence cache when the device cannot hold
 	// the requested window (more likely once layers live on a GPU). Refuse it
-	// at creation like the yzma path instead of decoding past the usable KV.
+	// at creation instead of decoding past the usable KV.
 	if n > 1 && (state.NSeqMax() < uint32(n) || state.NCtxSeq() < uint32(m.window)) {
 		state.Free()
 		lease.Release()

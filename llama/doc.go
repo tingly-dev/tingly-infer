@@ -101,9 +101,9 @@
 // shared by SONAME.
 //
 // Two Go bindings can drive the same llama.cpp build in one process. Backend
-// initialization and plugin loading are process-wide, so exactly one binding
-// should run them: a process that already initialized the build (for example
-// through yzma) passes Options.SkipBackendInit to New. New still resolves every
+// initialization and plugin loading are process-wide, so exactly one consumer
+// should run them: a process that already initialized the build passes
+// Options.SkipBackendInit to New. New still resolves every
 // symbol and checks llama_version(), and dlopen returns the same mapping for
 // the same library path.
 //

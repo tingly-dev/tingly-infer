@@ -129,7 +129,7 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 **代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 
-**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 yzma 与自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity-llamart.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求两条绑定恢复后的 logits 逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖 yzma 与自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求两条绑定恢复后的 logits 逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
 
 ## 缓存断点（Anthropic cache_control）
 

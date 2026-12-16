@@ -153,11 +153,8 @@ func run() error {
 	only := flag.String("only", "", "comma-separated step names (default: config steps or all)")
 	list := flag.Bool("list", false, "print step names, groups and descriptions")
 	out := flag.String("out", "", "directory for generated images (default: a temp directory)")
-	binding := flag.String("llama-binding", "", "run llama.cpp-backed steps on this binding: yzma or own (default: GoInfer CPU for text)")
+	llamaText := flag.Bool("llama", false, "run the text chat steps on llama.cpp instead of GoInfer CPU (requires YZMA_LIB)")
 	flag.Parse()
-	if *binding != "" && *binding != "yzma" && *binding != "own" {
-		return fmt.Errorf("unknown -llama-binding %q (want yzma or own)", *binding)
-	}
 
 	rootPath, err := filepath.Abs(*root)
 	if err != nil {
@@ -197,9 +194,9 @@ func run() error {
 	}
 	e := &env{
 		cfg: cfg, root: rootPath, tmp: tmp, outDir: images,
-		baseCtx: context.Background(),
-		client:  &http.Client{},
-		binding: *binding,
+		baseCtx:   context.Background(),
+		client:    &http.Client{},
+		llamaText: *llamaText,
 	}
 	defer e.close()
 
@@ -326,10 +323,10 @@ type env struct {
 	ctx     context.Context
 	client  *http.Client
 	note    string
-	// binding, when set, moves the text chat steps from GoInfer to llama.cpp
-	// and selects the binding for the llama-only steps. Default behaviour is
+	// llamaText moves the text chat steps from GoInfer to llama.cpp. The
+	// llama-only steps always use llama.cpp. Default behaviour is
 	// unchanged.
-	binding string
+	llamaText bool
 
 	mu      sync.Mutex
 	bin     string
@@ -457,18 +454,18 @@ type textInstance interface {
 	Handler() http.Handler
 }
 
-// openText loads a text checkpoint through GoInfer, or through llama.cpp with
-// the selected binding when -llama-binding was passed.
+// openText loads a text checkpoint through GoInfer, or through llama.cpp when
+// -llama was passed.
 func (e *env) openText(path string) (textInstance, error) {
 	opts := runtime.CPUOptions{Context: e.cfg.Context}
-	if e.binding == "" {
+	if !e.llamaText {
 		return runtime.OpenCPUWithOptions(path, opts)
 	}
 	lib, err := e.llama()
 	if err != nil {
 		return nil, err
 	}
-	opts.Backend, opts.Library, opts.LlamaBinding = "llama", lib, e.binding
+	opts.Backend, opts.Library = "llama", lib
 	return runtime.Open(path, opts)
 }
 
@@ -845,12 +842,12 @@ func (e *env) stepReplicas() error {
 		return err
 	}
 	opts := runtime.CPUOptions{Context: e.cfg.Context, PrefixSlots: 2, Parallel: 1}
-	if e.binding != "" {
+	if e.llamaText {
 		lib, err := e.llama()
 		if err != nil {
 			return err
 		}
-		opts.Backend, opts.Library, opts.LlamaBinding = "llama", lib, e.binding
+		opts.Backend, opts.Library = "llama", lib
 	}
 	m, err := runtime.NewManager([]runtime.ModelConfig{{
 		ID:        "e2e-replicas",
@@ -977,7 +974,7 @@ func (e *env) stepLoRA() error {
 		return err
 	}
 	adapter := backend.LoRA{Name: "astro", Path: lora, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
+	m, err := runtime.Open(qwen, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, Adapters: []backend.LoRA{adapter}})
 	if err != nil {
 		return fmt.Errorf("load qwen+LoRA: %w", err)
 	}
@@ -1027,7 +1024,7 @@ func (e *env) stepKV() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context, KVType: "q8_0"})
+	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, KVType: "q8_0"})
 	if err != nil {
 		return fmt.Errorf("load qwen with q8_0 KV: %w", err)
 	}
@@ -1057,7 +1054,7 @@ func (e *env) stepEmbeddings() error {
 	if err != nil {
 		return err
 	}
-	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, LlamaBinding: e.binding, Context: e.cfg.Context})
+	m, err := runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context})
 	if err != nil {
 		return fmt.Errorf("load embedding model: %w", err)
 	}
@@ -1143,7 +1140,7 @@ func (e *env) mediaModel(weightsRole, projectorRole string) (*runtime.Runtime, e
 		return nil, err
 	}
 	m, err := runtime.Open(weights, runtime.CPUOptions{
-		Backend: "llama", Library: lib, LlamaBinding: e.binding, MMProj: projector, Context: e.cfg.MediaContext,
+		Backend: "llama", Library: lib, MMProj: projector, Context: e.cfg.MediaContext,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load %s with projector: %w", weightsRole, err)
@@ -1626,9 +1623,6 @@ func (e *env) writeServiceConfig(name string, models []map[string]any, port int,
 		lib = "none"
 	}
 	runtimeMap := map[string]any{"library": lib, "context": e.cfg.Context}
-	if e.binding != "" {
-		runtimeMap["llamaBinding"] = e.binding
-	}
 	doc := map[string]any{
 		"apiVersion": "infer.tingly.dev/v1alpha1",
 		"kind":       "InferenceService",

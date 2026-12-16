@@ -4,7 +4,7 @@
 
 [会话池](../internal/cache/sessions.go) 通过 cache.State 的 Match、Retained 和 Dispose 查找及释放状态。认证域、租用、TTL、LRU、失败丢弃和主动释放遵循[生命周期](lifecycle.md)。GoInfer 状态由 Go 回收，llama.cpp 在池删除条目时释放 context。关闭实例先排空请求、关闭池，再释放模型。未传 [Prefix](prefix.md) 的普通 Chat 不查找会话。TB 本地任务默认开启[自动前缀复用](gateway-usage.md)。
 
-[llama 适配](../internal/backend/llamacpp/kv.go) 为每个显式会话延迟创建一个 context。保存成功 Decode 的 token ID，包括已回送的生成 token。最后一次采样可能尚未回送。每轮重新编码完整历史，取与已解码序列的最长相同前缀，最多保留新输入长度减一。移除后缀再计算最后一个输入位置以刷新 logits。不能局部删除时清空重算，底层报错时废弃会话。采样和工具约束每轮重建。CachedTokens 只记实际跳过的位置。
+[llama 适配](../internal/backend/llamacpp/own_kv.go) 为每个显式会话延迟创建一个 context。保存成功 Decode 的 token ID，包括已回送的生成 token。最后一次采样可能尚未回送。每轮重新编码完整历史，取与已解码序列的最长相同前缀，最多保留新输入长度减一。移除后缀再计算最后一个输入位置以刷新 logits。不能局部删除时清空重算，底层报错时废弃会话。采样和工具约束每轮重建。CachedTokens 只记实际跳过的位置。
 
 适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13171 CPU 已验证 Qwen2.5。
 
@@ -38,7 +38,7 @@ flowchart LR
 
 每步最多 BatchTokens 个 token（-batch-tokens，YAML runtime.batchTokens，默认 256，取值 parallel..2048）。组批顺序见[批内优先级与取消](#批内优先级与取消)：先清理退出的序列，再放入每路一个生成 token，剩余预算按优先级从高到低分给预填充，同一优先级按最大最小公平切分。未取完的输入留到下一步。每步开始前检查各路的 context，已取消的提交不再进入下一步，立即返回取消错误，随后清序列并归还序列号。正在执行的那一步仍需等待完成。
 
-[llama 执行器](../internal/backend/llamacpp/batch.go) 为普通请求预建一个共享 context，按 Parallel 份上下文估值记账，逐序列校验容量。n_batch 与 n_ubatch 等于每步预算。按提交顺序提取每路末行并复制到请求自己的缓冲。取消时等待已提交的步骤完成，清除该序列后再归还序列号。底层合批或清理失败时隔离整个共享 context，后续普通请求报错，须关闭并重新打开模型。显式会话不使用这个 context。
+[llama 执行器](../internal/backend/llamacpp/own_batch.go) 为普通请求预建一个共享 context，按 Parallel 份上下文估值记账，逐序列校验容量。n_batch 与 n_ubatch 等于每步预算。按提交顺序提取每路末行并复制到请求自己的缓冲。取消时等待已提交的步骤完成，清除该序列后再归还序列号。底层合批或清理失败时隔离整个共享 context，后续普通请求报错，须关闭并重新打开模型。显式会话不使用这个 context。
 
 capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成功的 Decode 次数，combined 统计其中包含多个序列的次数，不计单独清理。tokens 是已解码的 token 总数，deferred 是因预算切分或推迟预填充的步数，aborted 是在步边界被丢弃的已取消提交数，step_tokens 是每步预算。TestBatcherIsolation 用虚拟时钟检查收集、取消和关闭。TestLlamaBatch 和 TestLlamaBatchCancelPrefill 用 Qwen2.5 在解码和预填充阶段取消一条请求，核对另一条的贪心输出与单独运行一致，并重新使用槽位。CPU 混合长短请求的测量见 [HISTORY](../HISTORY.md#2026-12-14--批处理步预算优先级与逐序列取消)，GPU 收益与实卡峰值待测。
 

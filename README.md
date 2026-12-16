@@ -156,6 +156,7 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 
 | LoRA 适配器 | 在 YAML 或 JSON 清单写 `adapters` | 请求字段 `adapter`、`adapter_scale` | [LoRA 适配器](GUIDE.md#lora-适配器) |
 | 多副本与缓存路由 | `replicas: {count: 2}` | `spec.routing.cacheWeight`、`pinWeight` | [多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
 | KV 量化 | `-kv-type q8_0` | `spec.runtime.kvType`、`spec.models[].kvType` | [KV 量化](.design/resources.md#kv-量化) |
+| llama.cpp 绑定 | `task start`（自持 `llama` 包，默认） | `-lib`、`spec.runtime.library` | [llama.cpp 后端](GUIDE.md#llamacpp-后端) · [后端基线](.design/parity.md) |
 | 故障隔离 | `task serve CONFIG=... -- -isolation worker` | `spec.runtime.isolation`、`spec.models[].isolation` | [故障隔离](GUIDE.md#故障隔离) |
 | 请求追踪 | `task start MODEL=... -- -request-ring 256` | `/debug/requests`、`infer.WithObserver` | [请求追踪](.design/observability.md#请求追踪与-debugrequests) |
 | 排空与就绪 | `GET /readyz`、`POST /admin/drain` | `-drain-timeout`、`spec.server.drainTimeout` | [排空、就绪与退出](GUIDE.md#就绪排空与退出) |

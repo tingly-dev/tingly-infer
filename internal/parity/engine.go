@@ -3,11 +3,10 @@
 //
 // The contract sits at the binding boundary: loading a checkpoint, encoding
 // text, evaluating prefill/decode batches, reading logits and embeddings,
-// multimodal media, LoRA adapters and KV sequence operations. A production
-// backend (today the yzma-backed llama.cpp path) implements it as a thin
-// adapter; a replacement binding implements the same surface. The harness in
-// this package owns the workload and the comparisons so both sides execute
-// identical inputs.
+// multimodal media, LoRA adapters and KV sequence operations. The self-owned
+// llama.cpp engine implements it as a thin adapter; the recorded baseline in
+// this package replays the reference observations. The harness owns the
+// workload and the comparisons so both sides execute identical inputs.
 package parity
 
 import (
