@@ -174,6 +174,9 @@ func (o *options) validate() error {
 	if o.binding == "own" && o.offloadMiB > 0 {
 		return errors.New("-llama-binding=own does not support KV offload; pass -kv-offload-mib 0 -kv-offload-disk-mib 0")
 	}
+	if o.binding == "own" && o.embedModel != "" {
+		return errors.New("-llama-binding=own does not support embeddings; drop -embed-model")
+	}
 	if o.embedModel != "" && (o.sessions > 0 || o.offloadMiB > 0) {
 		return errors.New("-embed-model needs -sessions 0 and -kv-offload-mib 0: runtime options are host-wide and an embedding-only model rejects chat KV")
 	}
@@ -241,6 +244,11 @@ func serviceYAML(o options, port int, addSecond bool, parallel, queue int) strin
 	bindingLine := ""
 	if o.binding != "" {
 		bindingLine = "    llamaBinding: " + o.binding + "\n"
+	}
+	if o.binding == "own" {
+		// The own binding is CPU-only; a metal/cuda-profile worker binary
+		// would otherwise default gpu-layers to automatic offload.
+		bindingLine += "    gpuLayers: 0\n"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `apiVersion: infer.tingly.dev/v1alpha1

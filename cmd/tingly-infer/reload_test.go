@@ -79,6 +79,19 @@ func TestReloadConfig(t *testing.T) {
 	if configs[1].Path != filepath.Join(filepath.Dir(s.path), "code.gguf") {
 		t.Fatal(configs[1].Path)
 	}
+	// A changed llama binding reaches the reloaded model options; without it
+	// sameService would report the model unchanged and keep the old binding.
+	ownS := startReloader(t, reloadService, map[string]string{"lib": "/opt/llama"})
+	ownS.rewrite(t, strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: own", 1))
+	if bconfigs, _, _, err := ownS.prepare(); err != nil || bconfigs[0].Options.LlamaBinding != "own" {
+		t.Fatal(bconfigs, err)
+	}
+	// An explicit CLI binding still wins over the file.
+	ownS = startReloader(t, reloadService, map[string]string{"lib": "/opt/llama", "llama-binding": "yzma"})
+	ownS.rewrite(t, strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: own", 1))
+	if bconfigs, _, _, err := ownS.prepare(); err != nil || bconfigs[0].Options.LlamaBinding != "yzma" {
+		t.Fatal(bconfigs, err)
+	}
 	// Omitting a field returns it to the flag default, as a restart would.
 	s.rewrite(t, strings.Replace(reloadService, "runtime: {parallel: 2, context: 1024}", "runtime: {}", 1))
 	if configs, _, _, err = s.prepare(); err != nil || configs[0].Options.Parallel != 1 || configs[0].Options.Context != 2048 {
@@ -90,6 +103,7 @@ func TestReloadConfig(t *testing.T) {
 		"timeout":  strings.Replace(reloadService, "port: 18200", "port: 18200, timeout: 1m", 1),
 		"observe":  strings.Replace(reloadService, "port: 18200", "port: 18200, observe: true", 1),
 		"library":  strings.Replace(reloadService, "parallel: 2", "parallel: 2, library: /opt/llama", 1),
+		"binding":  strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: other", 1),
 		"vram":     strings.Replace(reloadService, "maxLoaded: 2", "maxLoaded: 2, vramMiB: 4096", 1),
 		"typo":     strings.Replace(reloadService, "parallel: 2", "paralel: 2", 1),
 		"parallel": strings.Replace(reloadService, "parallel: 2", "parallel: 0", 1),

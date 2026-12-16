@@ -124,3 +124,11 @@ func initNative(dir string, own bool) (*llamabind.Library, error) {
 func initOwnLlama(dir string) (*llamabind.Library, error) {
 	return initNative(dir, true)
 }
+
+// SharedOwnLibrary loads the self-owned binding for an internal adapter that
+// may run after the yzma path. It shares one llama.cpp backend initialization
+// and one library directory with initLlama, so an adapter must not run
+// llama_backend_init itself. The parity engine uses this entry point.
+func SharedOwnLibrary(dir string) (*llamabind.Library, error) {
+	return initOwnLlama(dir)
+}

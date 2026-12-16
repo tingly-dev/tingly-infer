@@ -74,6 +74,10 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if err != nil {
 		return nil, err
 	}
+	// The own binding is CPU-only in this migration. Pin zero GPU layers
+	// explicitly: on a GPU-capable build the defaults still decide placement,
+	// and the runtime has already refused a nonzero gpu-layers setting.
+	params.NGpuLayers = 0
 	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType}
 	gguf, err := lib.LoadModel(path, params)
 	if err != nil {
@@ -375,6 +379,10 @@ func (m *ownModel) contextParams(n, batch int) (llamabind.ContextParams, error) 
 	p.NUbatch = p.NBatch
 	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
 	p.NThreadsBatch = p.NThreads
+	// CPU-only migration: never let a GPU-capable build move KQV or host ops
+	// to a device that the runtime's (empty) account does not track.
+	p.OffloadKQV = false
+	p.OpOffload = false
 	if m.kvType.Quantized() {
 		// K and V share the configured type. llama.cpp requires flash
 		// attention for a quantized V cache; AUTO enables it where the

@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
@@ -59,7 +59,12 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 	if hasSpec && spec.Program != nil && spec.Program.Renderer == "llama" {
 		return nil, fmt.Errorf("%w: native chat template rendering needs llama_chat_apply_template", parity.ErrUnsupported)
 	}
-	lib, err := sharedLibrary(o.Library)
+	lib, err := llamacpp.SharedOwnLibrary(o.Library)
+	if errors.Is(err, llama.ErrUnsupportedPlatform) {
+		// A platform without purego struct-by-value support has no binding,
+		// not a broken case: report it as a skip.
+		return nil, fmt.Errorf("%w: %v", parity.ErrUnsupported, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -136,47 +141,10 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 	return m, nil
 }
 
-// sharedLibrary loads the llama.cpp build once per process. llama.cpp's
-// backend initialization is process-wide; re-opening it for every case would
-// free and re-register state that the yzma engine in the other slot still
-// relies on. The path is fixed for the process, matching the runtime's
-// single trusted library directory; a failed load may be retried with another
-// path.
-var (
-	sharedMu sync.Mutex
-	shared   struct {
-		once sync.Once
-		path string
-		lib  *llama.Library
-		err  error
-	}
-)
-
-func sharedLibrary(path string) (*llama.Library, error) {
-	sharedMu.Lock()
-	defer sharedMu.Unlock()
-	if shared.lib != nil {
-		if shared.path != path {
-			return nil, fmt.Errorf("llamart: library already loaded from %s, cannot switch to %s", shared.path, path)
-		}
-		return shared.lib, nil
-	}
-	if shared.path != "" && shared.path != path {
-		// The previous attempt failed for a different path; allow a retry.
-		shared.once = sync.Once{}
-		shared.err = nil
-	}
-	shared.path = path
-	shared.once.Do(func() {
-		shared.lib, shared.err = llama.New(llama.Options{LibraryPath: path})
-		if errors.Is(shared.err, llama.ErrUnsupportedPlatform) {
-			// A platform without purego struct-by-value support has no
-			// binding, not a broken case: report it as a skip.
-			shared.err = fmt.Errorf("%w: %v", parity.ErrUnsupported, shared.err)
-		}
-	})
-	return shared.lib, shared.err
-}
+// sharedLibrary used to load the build here. The self-owned binding now goes
+// through llamacpp.SharedOwnLibrary so the parity run shares one llama.cpp
+// backend initialization with the yzma engine; re-running
+// ggml_backend_load_all_from_path would register duplicate devices.
 
 type llamartAdapter struct {
 	handle *llama.Adapter

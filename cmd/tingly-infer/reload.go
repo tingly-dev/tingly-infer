@@ -193,6 +193,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
 	opts.GPULayers, opts.KVType = o.GPULayers, o.KVType
+	opts.LlamaBinding = o.LlamaBinding
 	if opts.Isolation, err = isolation(next.isolation, next.hangTimeout); err != nil {
 		return nil, 0, next.reload, err
 	}
