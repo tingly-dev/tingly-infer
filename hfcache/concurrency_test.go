@@ -103,35 +103,30 @@ func TestDownloadBoundedConcurrency(t *testing.T) {
 }
 
 // TestDownloadFailureCancelsSiblings makes one shard fail while another streams
-// slowly. The resolver must return the failure promptly (the sibling request is
-// canceled), install no snapshot, and succeed on a retry once the server is
-// healthy.
+// for several seconds. The resolver must return the failure promptly (the
+// sibling request is canceled before it finishes), install no snapshot, and
+// succeed on a retry once the server is healthy.
 func TestDownloadFailureCancelsSiblings(t *testing.T) {
 	h := newSlowHub(4, 128<<10)
-	h.latency, h.chunk, h.chunkWait = 20*time.Millisecond, 16<<10, 100*time.Millisecond
+	// 8 chunks x 300 ms dominates the test if the sibling is not canceled.
+	h.latency, h.chunk, h.chunkWait = 20*time.Millisecond, 16<<10, 300*time.Millisecond
 	var slowHits, failHits atomic.Int32
 	slowName := "model-00000001-of-00000004.safetensors"
 	failName := "model-00000002-of-00000004.safetensors"
-	failing := atomic.Bool{}
-	failing.Store(true)
-	var canceled atomic.Bool
+	slowBytes := atomic.Int64{}
+	handlerDone := make(chan struct{})
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/org/name/resolve/"+testSHA+"/"+failName, func(w http.ResponseWriter, r *http.Request) {
-		if !failing.Load() {
-			h.ServeHTTP(w, r)
-			return
-		}
 		failHits.Add(1)
 		http.NotFound(w, r)
 	})
 	mux.HandleFunc("/org/name/resolve/"+testSHA+"/"+slowName, func(w http.ResponseWriter, r *http.Request) {
 		slowHits.Add(1)
-		go func() {
-			<-r.Context().Done()
-			canceled.Store(true)
-		}()
-		h.ServeHTTP(w, r)
+		cw := &countingWriter{ResponseWriter: w}
+		h.ServeHTTP(cw, r)
+		slowBytes.Store(cw.n.Load())
+		close(handlerDone)
 	})
 	mux.Handle("/", h)
 	srv := httptest.NewServer(mux)
@@ -148,17 +143,20 @@ func TestDownloadFailureCancelsSiblings(t *testing.T) {
 	if failHits.Load() < 1 || slowHits.Load() < 1 {
 		t.Fatalf("failing hits=%d slow hits=%d; both files were not attempted", failHits.Load(), slowHits.Load())
 	}
-	// The slow shard alone would take over 1.3s; returning quickly means the
+	// The slow shard alone would take over 2.4s; returning quickly means the
 	// sibling request was canceled instead of draining.
-	if elapsed > 900*time.Millisecond {
+	if elapsed > time.Second {
 		t.Fatalf("resolve took %v; the slow sibling was not canceled", elapsed)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !canceled.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	// The handler must have stopped before writing the whole shard: a canceled
+	// request makes the next chunk write fail.
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow sibling handler did not finish after cancellation")
 	}
-	if !canceled.Load() {
-		t.Fatal("slow sibling request was not canceled")
+	if got, full := slowBytes.Load(), int64(len(h.payload[slowName])); got >= full {
+		t.Fatalf("slow sibling wrote %d of %d bytes; it was not canceled", got, full)
 	}
 	snapshots := filepath.Join(root, "models--org--name", "snapshots")
 	if entries, err := os.ReadDir(snapshots); err == nil && len(entries) > 0 {
@@ -169,11 +167,13 @@ func TestDownloadFailureCancelsSiblings(t *testing.T) {
 		t.Fatal("refs/main was written after a failed download")
 	}
 
-	// Retry after the failure: the server is healthy and the same cache is
-	// reused, so the completed shards are not fetched again.
-	failing.Store(false)
-	h.reset()
-	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL, Concurrency: 2})
+	// Retry after the failure against a healthy, fast server. newSlowHub is
+	// deterministic, so the payloads and LFS oids match the first attempt; the
+	// same cache is reused and the completed shards are not fetched again.
+	fast := newSlowHub(4, 128<<10)
+	fast.latency, fast.chunk, fast.chunkWait = 10*time.Millisecond, 32<<10, 5*time.Millisecond
+	fastSrv := startSlowHub(t, fast)
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: fastSrv.URL, Concurrency: 2})
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -184,6 +184,123 @@ func TestDownloadFailureCancelsSiblings(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(got.Dir, shard)); err != nil {
 			t.Fatalf("%s: %v", shard, err)
 		}
+	}
+}
+
+// TestDownloadIdenticalLFSContentSharedBlob covers two paths whose bytes are
+// identical: they share one LFS oid, one blob and one .incomplete part. The
+// digest lock must let only one of them download, and both snapshot entries
+// must point at the same verified blob.
+func TestDownloadIdenticalLFSContentSharedBlob(t *testing.T) {
+	h := newSlowHub(2, 64<<10)
+	first := "model-00000001-of-00000002.safetensors"
+	second := "model-00000002-of-00000002.safetensors"
+	h.payload[second] = h.payload[first]
+	h.latency, h.chunk, h.chunkWait = 20*time.Millisecond, 16<<10, 10*time.Millisecond
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/org/name/resolve/"+testSHA+"/", func(w http.ResponseWriter, r *http.Request) {
+		if name := filepath.Base(r.URL.Path); name == first || name == second {
+			mu.Lock()
+			hits[name]++
+			mu.Unlock()
+		}
+		h.ServeHTTP(w, r)
+	})
+	mux.Handle("/", h)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	h.reset()
+
+	root := t.TempDir()
+	got, err := Resolve(context.Background(), "org/name", Options{CacheDir: root, Endpoint: srv.URL, Concurrency: 4})
+	if err != nil {
+		t.Fatalf("identical content failed to resolve: %v", err)
+	}
+	if !usable(got.Dir) {
+		t.Fatalf("snapshot is not usable: %s", got.Dir)
+	}
+	for _, name := range []string{first, second} {
+		b, err := os.ReadFile(filepath.Join(got.Dir, name))
+		if err != nil || len(b) != 64<<10 {
+			t.Fatalf("%s: %d bytes, %v", name, len(b), err)
+		}
+	}
+	mu.Lock()
+	total := hits[first] + hits[second]
+	mu.Unlock()
+	if total != 1 {
+		t.Fatalf("identical shards were fetched %d times (hits %v), want 1", total, hits)
+	}
+	one, err := os.Readlink(filepath.Join(got.Dir, first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := os.Readlink(filepath.Join(got.Dir, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one != two {
+		t.Fatalf("identical shards use different blobs: %s vs %s", one, two)
+	}
+}
+
+// TestLoggerSerialized checks that a Logger cannot be entered concurrently when
+// files download in parallel.
+func TestLoggerSerialized(t *testing.T) {
+	var (
+		inFlight, peak atomic.Int32
+	)
+	l := loggerFunc(func(string, ...any) {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+	})
+	c, err := newClient(Options{Endpoint: "http://example.invalid", Logger: l, Concurrency: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c.logf("worker %d", i)
+		}(i)
+	}
+	wg.Wait()
+	if peak.Load() != 1 {
+		t.Fatalf("Logger entered by %d goroutines at once", peak.Load())
+	}
+}
+
+type loggerFunc func(format string, args ...any)
+
+func (f loggerFunc) Printf(format string, args ...any) { f(format, args...) }
+
+// countingWriter counts body bytes and keeps Flush available to the handler.
+type countingWriter struct {
+	http.ResponseWriter
+	n atomic.Int64
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.n.Add(int64(n))
+	return n, err
+}
+
+func (w *countingWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
 	}
 }
 

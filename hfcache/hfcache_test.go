@@ -708,7 +708,8 @@ func TestPartialStateCleanup(t *testing.T) {
 }
 
 func TestRedirectLoopFailsFast(t *testing.T) {
-	hub := newFakeHub(t, map[string]string{"config.json": "{}", "model.safetensors": "w"})
+	files := map[string]string{"config.json": "{}", "model.safetensors": "w"}
+	hub := newFakeHub(t, files)
 	var resolveHits atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/org/name/resolve/", func(w http.ResponseWriter, r *http.Request) {
@@ -729,7 +730,7 @@ func TestRedirectLoopFailsFast(t *testing.T) {
 	}
 	// Concurrent file downloads may both reach the looping endpoint before the
 	// first failure cancels the other, but a loop is never retried per file.
-	if n := resolveHits.Load(); n < 1 || n > 2 {
+	if n := int(resolveHits.Load()); n < 1 || n > len(files) {
 		t.Errorf("resolve attempts = %d, want 1 per file at most", n)
 	}
 }

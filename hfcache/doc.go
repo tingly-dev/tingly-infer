@@ -69,11 +69,13 @@
 // defaults to 4 and is clamped to 16. Concurrency is per file, never within a
 // file, so Range resume, the per-file lock, the .incomplete part, digest
 // verification and the atomic snapshot rename are unchanged; two processes
-// still fetch each shard once. A failed file cancels its siblings and no
-// snapshot is installed; completed blobs and resumable parts stay in the
-// cache. Each file is streamed to disk, so memory use does not grow with the
-// number or size of files. Progress callbacks are serialized and report
-// completion counts, but a callback still runs on a download worker.
+// still fetch each shard once, and two paths whose LFS content is identical
+// share one blob, one .incomplete part and one digest lock. A failed file
+// cancels its siblings and no snapshot is installed; completed blobs and
+// resumable parts stay in the cache. Each file is streamed to disk, so memory
+// use does not grow with the number or size of files. Progress and Logger
+// callbacks are serialized, so a callback may write to a terminal without
+// interleaving; a Progress callback still runs on a download worker.
 //
 // # Errors
 //

@@ -65,7 +65,8 @@ var (
 )
 
 // Logger receives low-volume diagnostics such as mirror redirect rewrites and
-// retries. It must never be given the access token.
+// retries. It must never be given the access token. Calls are serialized, so
+// it does not need its own locking even when files download concurrently.
 type Logger interface {
 	Printf(format string, args ...any)
 }
@@ -94,7 +95,9 @@ type Result struct {
 }
 
 // Progress reports one downloaded file. It is called after the file is written
-// and verified.
+// and verified. Index counts completed files in completion order (1-based), not
+// the file's position in the requested list, because files finish concurrently;
+// Total is the number of files. TotalBytes is cumulative over completed files.
 type Progress struct {
 	Index, Total int
 	Path         string
@@ -472,12 +475,16 @@ type client struct {
 	workers  int // bounded file concurrency
 	progress func(Progress)
 	logger   Logger
+	logMu    sync.Mutex // serializes Logger.Printf across download workers
 }
 
 func (c *client) logf(format string, args ...any) {
-	if c.logger != nil {
-		c.logger.Printf(format, args...)
+	if c.logger == nil {
+		return
 	}
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	c.logger.Printf(format, args...)
 }
 
 // HTTPError is one failed HTTP exchange with enough context to diagnose a
@@ -1289,6 +1296,18 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 		return "", 0, false, err
 	}
 	defer lock.Release()
+	// LFS blobs are content-addressed: two distinct paths with identical bytes
+	// share one blob and one .incomplete part. Serialize them on the digest so
+	// concurrent workers (or another process) never truncate, append to or
+	// remove each other's part. The path lock stays first, so lock order is
+	// consistent and cannot deadlock.
+	if f.SHA != "" {
+		alias, err := acquireLock(ctx, filepath.Join(lockDir, componentName("lfs-"+f.SHA)+".lock"), c)
+		if err != nil {
+			return "", 0, false, err
+		}
+		defer alias.Release()
+	}
 
 	blob = f.SHA
 	if blob != "" && f.Size > 0 && fileSize(filepath.Join(blobsDir, blob)) == f.Size {
