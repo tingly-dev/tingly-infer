@@ -11,7 +11,7 @@ Tingly Infer 把本地模型变成可运维的推理服务。Go 程序获得原�
 [![许可证：MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE.txt)
 [![解码 50.8 tok/s](https://img.shields.io/badge/decode-50.8%20tok%2Fs-informational)](#性能)
 
-[快速开始](#快速开始) · [能力](#能力) · [架构](#架构) · [性能](#性能) · [部署](#部署) · [状态](#项目状态与路线图) · [文档](#文档)
+[快速开始](#快速开始) · [能力](#能力) · [架构](#架构) · [性能](#性能) · [部署](#部署) · [发行与容器](RELEASE.md) · [状态](#项目状态与路线图) · [文档](#文档)
 
 ## 为什么需要它
 
@@ -205,7 +205,7 @@ flowchart LR
 
 ## 部署
 
-Infer 可以作为独立 worker 运行，也可以作为 TB 的进程内提供商。它只监听回环地址；远程访问请在前面放 TB 或反向代理。鉴权使用 `TINGLY_INFER_API_KEY`；设置后所有路由（包括 `/metrics`、`/debug/requests` 与 `/admin/*`）都要求该 bearer 令牌。管理端点只在设置密钥时挂载。
+Infer 可以作为独立 worker 运行，也可以作为 TB 的进程内提供商。它默认只监听回环地址；容器内用 `-host` 绑定 `0.0.0.0`。远程访问请在前面放 TB 或反向代理。鉴权使用 `TINGLY_INFER_API_KEY`；设置后所有路由（包括 `/metrics`、`/debug/requests` 与 `/admin/*`）都要求该 bearer 令牌。管理端点只在设置密钥时挂载。
 
 用 YAML（`InferenceService`）声明服务：
 
@@ -260,6 +260,24 @@ task serve CONFIG=config/local.yaml -- -isolation worker
 
 生产环境有两点必须注意。第一，llama.cpp 与 stable-diffusion.cpp 各自携带一份 ggml，`ggml` 守卫会拒绝在同一进程中加载两份不同构建；生图模型请放在独立进程，或开启 `-isolation worker`。第二，原生库与权重都是可信输入：只从运维方控制的目录加载，不要把回环服务直接暴露给不可信客户端。
 
+### 安装发行包或运行容器
+
+安装脚本解析最新 GitHub release（或用 `VERSION=vX.Y.Z` 固定），按 `SHA256SUMS` 校验归档，再把二进制放到 `~/.local/bin`（或 `PREFIX=/opt/tingly`）。默认拒绝 root；`BASE_URL=` 可指向镜像站。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tingly-dev/tingly-infer/main/install.sh -o install.sh
+sh install.sh
+```
+
+`cpu` 镜像自带 llama.cpp CPU 运行库与 SmolLM2 135M Q8_0，启动后即可请求；`slim` 只含二进制，模型与运行库挂载到 `/data`。两者都以非 root 用户运行，适配只读根文件系统，并用 `/readyz` 做健康检查。
+
+```sh
+task image:build
+docker run --rm -p 18191:18191 --read-only --tmpfs /tmp tingly-infer:cpu
+```
+
+容器可被其他主机访问时请设置 `TINGLY_INFER_API_KEY`：包括 `/metrics` 与 `/debug/requests` 在内的所有路由都要求该令牌。归档命名、清单、镜像卷、镜像站与 CI 流程见[发行与容器](RELEASE.md)。
+
 ## 项目状态与路线图
 
 **已在真实硬件上验证（Linux amd64 CPU）。**
@@ -283,6 +301,7 @@ README 是入口，更深入的材料目前以中文维护：
 | [GUIDE.md](GUIDE.md) | 运维手册：模型下载、工具、视觉/音频、嵌入、生图、批量、调度、会话、YAML、校验、排空、隔离。 |
 | [NATIVE.md](NATIVE.md) | 在 Go 中嵌入 Infer、Anthropic Messages 映射、TB 原生模式与隔离 API。 |
 | [LLAMA.md](LLAMA.md) | llama.cpp 运行库安装、GPU 卸载、Metal 与多卡分层。 |
+| [RELEASE.md](RELEASE.md) | 发行归档、`SHA256SUMS`、`manifest.json`、`install.sh`、容器镜像与 GitHub Actions 流程。 |
 | [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；性能一节的数字都链接到这里。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
 | [script/example/](script/example/README.md) | 可直接运行的示例，包括纯 Go Qwen 与混元翻译。 |

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -113,7 +114,13 @@ func run() error {
 	parityReport := flag.String("parity-report", "", "write the parity JSON report to this file instead of stdout")
 	parityBaseline := flag.String("parity-baseline", "benchmark/baseline/parity.json", "recorded reference outputs for a suite that selects the baseline engine")
 	parityWrite := flag.Bool("parity-write-baseline", false, "record the suite's live engine into -parity-baseline instead of comparing")
+	showVersion := flag.Bool("version", false, "print the build version and exit")
+	bindHost := flag.String("host", defaultBindHost(), "HTTP bind address; 0.0.0.0 accepts connections from outside the host (default from TINGLY_INFER_HOST)")
 	flag.Parse()
+	if *showVersion {
+		_, err := fmt.Fprintln(os.Stdout, versionString())
+		return err
+	}
 	if err := applog.Setup(os.Stderr, *logFormat, *logLevel); err != nil {
 		return err
 	}
@@ -286,13 +293,16 @@ func run() error {
 	if *timeout < time.Second || *timeout > time.Hour {
 		return errors.New("-timeout must be between 1s and 1h")
 	}
+	if strings.TrimSpace(*bindHost) == "" {
+		return errors.New("-host must not be empty")
+	}
 	if *drainTimeout < 0 || *drainTimeout > time.Hour {
 		return errors.New("-drain-timeout must be between 0 and 1h")
 	}
 	if opts.Parallel < 1 || opts.Context < 1 || opts.QueueTimeout <= 0 {
 		return errors.New("-parallel, -context and -queue-timeout must be positive")
 	}
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	addr := net.JoinHostPort(*bindHost, strconv.Itoa(*port))
 	server := http.Server{Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: *timeout + 10*time.Second, IdleTimeout: 60 * time.Second}
 	id := infer.ModelID
 	if *dir != "" && *weights != "" {
@@ -498,11 +508,16 @@ func run() error {
 		next = withDrain(next, drainer, false)
 	}
 	server.Handler = next
+	if _, ok := os.LookupEnv("TINGLY_INFER_API_KEY"); !ok && !loopbackHost(*bindHost) {
+		applog.Warn(context.Background(), "non-loopback listener has no API key; model routes, /metrics and /debug/requests are public",
+			"host", *bindHost)
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	applog.Info(context.Background(), "serving", "models", id, "url", fmt.Sprintf("http://%s/v1", addr))
+	applog.Info(context.Background(), "serving", "models", id,
+		"url", fmt.Sprintf("http://%s/v1", net.JoinHostPort(advertisedHost(*bindHost), strconv.Itoa(*port))))
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -564,4 +579,34 @@ func flagSet(name string) bool {
 		}
 	})
 	return set
+}
+
+// defaultBindHost keeps the historical loopback-only default while letting
+// containers and service managers set the bind address without a flag.
+// TINGLY_INFER_HOST is separate from the bench label in INFER_HOST.
+func defaultBindHost() string {
+	if host := strings.TrimSpace(os.Getenv("TINGLY_INFER_HOST")); host != "" {
+		return host
+	}
+	return "127.0.0.1"
+}
+
+// advertisedHost turns a wildcard bind into an address a client can use. The
+// listener still binds 0.0.0.0 or ::; only the logged URL changes.
+func advertisedHost(host string) string {
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		return "127.0.0.1"
+	}
+	return host
+}
+
+// loopbackHost reports whether the bind address stays on the local host. An
+// unresolved hostname is treated as external so the warning errs on the safe
+// side.
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

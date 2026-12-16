@@ -56,7 +56,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.Var(removedBindingValue{}, "llama-binding", "removed: the self-owned llama binding is the only implementation")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.DurationVar(&s.drain, "drain-timeout", 30*time.Second, "how long SIGTERM/SIGINT waits for in-flight requests and workers before a forced exit")
-	fs.IntVar(&s.port, "port", 18191, "loopback HTTP port")
+	fs.IntVar(&s.port, "port", 18191, "HTTP port (see -host for the bind address)")
 	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF and mmproj digests, including on directory reload")
 	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
 	fs.Uint64Var(&s.budget, "vram-mib", 0, "per-device reservation limit for llama offload (MiB)")

@@ -19,6 +19,7 @@
 | 2026-12-16 | 本分支 | 引擎横向对比 `task bench:backends`：yzma / own / GoInfer CPU 基线（5 轮，128/1022 token） |
 | 2026-12-16 | 本分支 | hfcache 分片并行下载：默认 4 路上限 16，假服务器 3.3×，真实网络受总带宽限制 |
 | 2026-12-16 | 本分支 | 音频对拍转正：LFM2-Audio 权重/投影从缓存解析，WAV 入库；12/12 pass |
+| 2026-12-16 | 本分支 | 发行包与容器：四平台归档 + SHA256SUMS/manifest、install.sh、slim/cpu 镜像冒烟 |
 
 ## 2026-12-16 · 音频对拍用例转正
 
@@ -1580,3 +1581,24 @@ TINGLY_SCAN_DIR=/path/to/models CGO_ENABLED=0 go test ./internal/runtime \
 端到端 `OpenDirectoryWithOptions` 用 Qwen2.5 与 Qwen3 两个模型、GoInfer 后端验证（SmolLM2 需要 llama 后端，未纳入本轮端到端）：严格模式 3.91–4.26 s，改前同目录为 5.72 s；摘要缓存命中时冷启动约 3.1–3.8 s，其中 GoInfer `native_load` 占 1.4–1.5 s/模型，加载噪声大于本轮扫描收益，因此不把该组作为主要对比。`model_scan` 记录可直接给出含加载的总耗时，例如 `models=2 workers=2 duration_ms=3912.872 ok=true`。
 
 同时修正 pinned 扫描此前仍对投影使用摘要缓存的问题：`pinned` 现在与权重一样对投影逐字节重算，缓存命中测试覆盖两种模式。新增/调整的测试：[directory_test.go](internal/runtime/directory_test.go) 覆盖并发解析峰值、加载保持串行、首个失败按目录顺序返回、失败后回收在途 goroutine、投影错误优先、重复 ID 拒绝且不加载、重载失败保留旧快照、实例复用与 pinned 投影重算；[parallel_test.go](internal/parallel/parallel_test.go) 覆盖 `IndexedFailFast` 的首错顺序与停止派发。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`CGO_ENABLED=1 go test -race ./internal/runtime ./internal/parallel` 通过。未验证 llama.cpp 后端的真实目录加载、GPU 与 macOS。
+
+## 2026-12-16 · 发行包与容器
+
+Linux amd64，Go 1.27.3，CGO_ENABLED=0。`task release VERSION=v0.0.0-test` 交叉构建四个平台，归档重新解压后摘要一致，宿主归档执行 `--version` 返回 `tingly-infer v0.0.0-test (commit bb021ab30d0b, built 2026-12-16T07:46:40Z)`：
+
+| 归档 | 字节 | SHA-256 前缀 |
+| --- | --- | --- |
+| `tingly-infer_v0.0.0-test_linux_amd64.tar.gz` | 12,927,816 | `c66d8259afe1` |
+| `tingly-infer_v0.0.0-test_linux_arm64.tar.gz` | 11,996,896 | `f0ab769babcd` |
+| `tingly-infer_v0.0.0-test_darwin_arm64.tar.gz` | 12,354,668 | `f220a93b3b50` |
+| `tingly-infer_v0.0.0-test_windows_amd64.zip` | 13,727,312 | `08812fa937b2` |
+
+`install.sh` 用 `file://` 目录模拟 release：正常安装后二进制输出相同版本；篡改归档被摘要校验拒绝；伪造 `id -u=0` 时按默认策略拒绝；`VERSION=v1/2` 在下载前被拒绝；模拟 `Darwin/x86_64` 得到 `no release for darwin/amd64` 而不是 404。两次使用相同 `SOURCE_DATE_EPOCH` 的构建逐字节一致，`--version` 的构建时间随该值固定。
+
+Docker 29.1.3（Linux amd64）构建 `tingly-infer:slim`（镜像内容 46.7 MB）与 `tingly-infer:cpu`（203 MB，含 22 MiB llama.cpp CPU 运行库和 138.1 MiB SmolLM2 135M Q8_0），镜像内 `--version` 输出 `v0.0.0-test`（commit bb021ab）。两者均以 uid 65532、`--read-only --tmpfs /tmp` 启动：
+
+- `cpu`：`/readyz` 返回 `{"inflight":0,"ready":true,"status":"ready"}`，`/v1/chat/completions` 返回 `Hello!`（prompt 37 / completion 2 tokens），`HEALTHCHECK` 15 s 后为 `healthy`；设置 `TINGLY_INFER_API_KEY` 后未授权请求为 401，健康检查携带 bearer 仍为 `healthy`；
+- `slim`：只读挂载外部权重与 `lib/b13171/linux-amd64-cpu`，`/readyz` 通过，聊天返回 `Hello! How can I help you today`（8 tokens），`HEALTHCHECK` 为 `healthy`；
+- 无密钥绑定 `0.0.0.0` 时启动日志告警，并把对外地址记录为 `http://127.0.0.1:18191/v1` 而不是不可连接的 `0.0.0.0`。
+
+本地构建 `slim`/`cpu` 各约 3 s / 16 s（模块与镜像层已缓存，首次构建另含 22 MiB + 138.1 MiB 下载；`slim` 目标不再构建资源阶段）。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check`、`script/check/platforms.sh --no-test`（四个目标）通过。未验证：GitHub Actions 实际运行、GHCR 推送、arm64 镜像构建与真机启动、GPU 镜像（不在本次范围）。

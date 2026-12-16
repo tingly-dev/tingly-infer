@@ -1,0 +1,26 @@
+# Keep the build context to source needed by the Go build and the pinned
+# runtime/model installers. Local build output, weights and libraries must
+# never enter the image or its cache.
+.git
+.gitignore
+.claude
+.claude-plugin
+.local
+lib
+dist
+e2e
+library
+*.gguf
+*.bin
+__pycache__
+*.pyc
+
+# Documentation and recorded results are not inputs to the binary.
+.design
+benchmark
+HISTORY.md
+GUIDE.md
+NATIVE.md
+LLAMA.md
+OVERVIEW.md
+architecture.svg

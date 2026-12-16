@@ -11,7 +11,7 @@ Tingly Infer turns local models into a managed inference service. Go programs ge
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE.txt)
 [![Decode 50.8 tok/s](https://img.shields.io/badge/decode-50.8%20tok%2Fs-informational)](#performance)
 
-[Quick start](#quick-start) · [What it does](#what-it-does) · [Architecture](#architecture) · [Performance](#performance) · [Deployment](#deployment) · [Status](#project-status-and-roadmap) · [Docs](#documentation)
+[Quick start](#quick-start) · [What it does](#what-it-does) · [Architecture](#architecture) · [Performance](#performance) · [Deployment](#deployment) · [Release](RELEASE.md) · [Status](#project-status-and-roadmap) · [Docs](#documentation)
 
 ## Why this exists
 
@@ -205,7 +205,7 @@ Anything else: point `task inspect` at a trusted GGUF first. Infer selects an ad
 
 ## Deployment
 
-Infer runs as a standalone worker or as an in-process provider behind TB. It listens on loopback only; put TB or a reverse proxy in front for remote access. Authentication is `TINGLY_INFER_API_KEY`; when set, every route — including `/metrics`, `/debug/requests` and `/admin/*` — requires that bearer token. The admin endpoints are only mounted when a key is set.
+Infer runs as a standalone worker or as an in-process provider behind TB. It listens on loopback by default; a container binds `0.0.0.0` with `-host`. Put TB or a reverse proxy in front for remote access. Authentication is `TINGLY_INFER_API_KEY`; when set, every route — including `/metrics`, `/debug/requests` and `/admin/*` — requires that bearer token. The admin endpoints are only mounted when a key is set.
 
 Declare the service in YAML (`InferenceService`):
 
@@ -260,6 +260,24 @@ task serve CONFIG=config/local.yaml -- -isolation worker
 
 Two engine caveats matter in production. First, llama.cpp and stable-diffusion.cpp each ship a ggml build; the `ggml` guard refuses to load two different builds into one process. Run image models in a separate process or enable `-isolation worker`. Second, the native libraries and the weights are trusted input: load them from operator-controlled directories, and do not expose this loopback service directly to untrusted clients.
 
+### Install a release or run a container
+
+The installer resolves the latest GitHub release (or `VERSION=vX.Y.Z`), verifies the archive against `SHA256SUMS`, and installs the binary under `~/.local/bin` (or `PREFIX=/opt/tingly`). It refuses to run as root by default; `BASE_URL=` points it at a mirror.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tingly-dev/tingly-infer/main/install.sh -o install.sh
+sh install.sh
+```
+
+The `cpu` container image bundles the llama.cpp CPU runtime and SmolLM2 135M Q8_0, so it answers immediately; `slim` carries only the binary and expects a model and libraries under `/data`. Both run as a non-root user with a read-only-friendly filesystem and a `/readyz` healthcheck.
+
+```sh
+task image:build
+docker run --rm -p 18191:18191 --read-only --tmpfs /tmp tingly-infer:cpu
+```
+
+Set `TINGLY_INFER_API_KEY` whenever the container is reachable from other hosts: every route, including `/metrics` and `/debug/requests`, requires it. Archive names, the manifest, image volumes, mirror settings and the CI flow are documented in [RELEASE.md](RELEASE.md) (Chinese).
+
 ## Project status and roadmap
 
 **Verified on real hardware (Linux amd64 CPU).**
@@ -283,6 +301,7 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [GUIDE.md](GUIDE.md) | Operator manual: downloads, models, tools, vision/audio, embeddings, images, batch, scheduling, sessions, YAML, validation, drain, isolation. |
 | [NATIVE.md](NATIVE.md) | Embedding Infer in Go, Anthropic Messages mapping, TB native mode and the isolation API. |
 | [LLAMA.md](LLAMA.md) | llama.cpp runtime installation, GPU offload, Metal and multi-GPU split. |
+| [RELEASE.md](RELEASE.md) | Release archives, `SHA256SUMS`, `manifest.json`, `install.sh`, container images and the GitHub Actions pipeline. |
 | [HISTORY.md](HISTORY.md) | Dated measurements and verification records; the numbers in the Performance section link here. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
 | [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
