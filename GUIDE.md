@@ -1002,6 +1002,37 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 
 `source` 的 revision 建议写完整 commit；分支名只会得到警告，但同一名字可能解析出不同字节。没有 sha256 时 `pull` 仍可用 HF 的 LFS 摘要，但 `validate` 会警告无法核对，`--strict` 会失败。完整示例见 [config/qwen-0.5b.yaml](config/qwen-0.5b.yaml)，设计说明见[部署前校验与拉取](.design/lifecycle.md#部署前校验与拉取)。
 
+### 离线与内网部署（`bundle`）
+
+外网主机先准备部署树（配置、模型、运行时），再导出为单个归档。模型路径建议相对配置文件；绝对路径会在导出时归一化为相对路径。
+
+```sh
+# 联网主机：整理部署树
+mkdir -p deploy/models deploy/lib/b13171/linux-amd64-cpu
+cp service.yaml deploy/
+cp SmolLM2-135M-Instruct-Q8_0.gguf deploy/models/
+cp -r lib/b13171/linux-amd64-cpu/* deploy/lib/b13171/linux-amd64-cpu/
+# 配置里写 path: models/...、library: auto
+
+# 预览：条目、组件字节数与总量，不读取文件内容
+./tingly-infer bundle export --config deploy/service.yaml --dry-run
+# 导出全部（含 llama.cpp）；--exclude-libs / --exclude-models 可拆分
+./tingly-infer bundle export --config deploy/service.yaml --out demo.tar.gz
+# 只导出部分模型
+./tingly-infer bundle export --config config/mixed.yaml --model qwen --out qwen.tar.gz
+
+# 内网主机：先校验，再安装
+./tingly-infer bundle import demo.tar.gz --dest /srv/infer --dry-run
+./tingly-infer bundle import demo.tar.gz --dest /srv/infer
+cd /srv/infer && ./tingly-infer validate --config service.yaml
+```
+
+`--root` 指定部署树的根（默认配置文件目录），用于 `config/` 与 `.local/` 这种同级布局；`--lib` 显式指定要打包的托管运行时目录；`--mlx-lib` 额外打包 MLX（InferenceService 不引用 MLX，需要显式指定）；`--target` 覆盖运行时三元组，用于为目标平台准备 bundle。
+
+归档是一个 gzip tar，`manifest.json` 记录每个文件的 SHA-256、大小和安装路径；导出按安装路径排序、时间戳固定，重复导出字节一致。导入先完整校验清单和每个摘要，再写入：拒绝路径穿越、符号链接、非普通文件和清单外文件；已有文件内容不同时默认拒绝，`--force` 才替换。导入会重新生成 llama.cpp／sd.cpp／MLX 的收据，并打印安装明细和下一步命令。
+
+`--exclude-libs`（只含配置与模型）和 `--exclude-models`（只含配置与运行时）可以分两次运输；两部分携带相同的归一化配置，导入同一目录时互相补齐。设计取舍、安全边界与测试见[离线与内网部署](.design/bundle.md)。
+
 ### 容量规划（`plan`）
 
 `plan` 回答“这个模型能否在这台机器上跑，能开多少个完整上下文”，不加载权重，也不要求安装 llama.cpp。它只读 GGUF 有界头部（最多 32 MiB，不计算摘要），并复用与准入、Metal 规划和 `Status.KV` 相同的估算公式。
