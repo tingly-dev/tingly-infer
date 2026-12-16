@@ -219,6 +219,8 @@ task image:check                 # 离线校验文件、摘要与 manifest.json
 task sdcpp:fetch                 # 固定版本运行库 -> lib/sdcpp/<版本>/<平台>/
 ```
 
+`sdcpp:fetch` 校验安装收据；目录损坏时把旧目录改名为同级的 `<平台>.invalid-<时间戳>` 备份后重装，最多保留两个备份，`SDCPP_NO_REPAIR=1` 可关闭修复、保持拒绝行为。
+
 在仓库根目录写 `image.yaml`。模型与库路径相对文件所在目录，`library` 也可写绝对路径或自行解压的官方共享库目录：
 
 ```yaml

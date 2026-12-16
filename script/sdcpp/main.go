@@ -13,11 +13,19 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/installpack"
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 )
 
+// releaseURL is the location the installer downloads a pinned asset from. It
+// is a variable so tests can prove the archive cache needs no network.
+var releaseURL = func(name string) string {
+	return "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + sdcpppack.Version + "/" + name
+}
+
 func main() {
 	check := flag.Bool("check", false, "verify the installed runtime without downloading")
+	noRepair := flag.Bool("no-repair", false, "leave a damaged installed runtime in place instead of moving it aside and reinstalling")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		log.Fatal("use task sdcpp:fetch")
@@ -29,20 +37,33 @@ func main() {
 		}
 		return
 	}
-	if err := install(target); err != nil {
+	repair, err := installpack.RepairEnabled(*noRepair, "SDCPP_NO_REPAIR")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := install(target, repair); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("stable-diffusion.cpp ready:", sdcpppack.Dir(target))
 }
 
-func install(target string) error {
+func install(target string, repair bool) error {
 	assets, ok := packages[target]
 	if !ok {
 		return fmt.Errorf("no pinned library for %q", target)
 	}
 	dir := sdcpppack.Dir(target)
+	replace := false
 	if _, err := os.Lstat(dir); err == nil {
-		return sdcpppack.Verify(dir, target)
+		verifyErr := sdcpppack.Verify(dir, target)
+		if verifyErr == nil {
+			return nil
+		}
+		if !repair {
+			return verifyErr
+		}
+		fmt.Printf("Verification failed (%v); reinstalling\n", verifyErr)
+		replace = true
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -58,15 +79,19 @@ func install(target string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			os.RemoveAll(tmp)
+		}
+	}()
 	stage := filepath.Join(tmp, "runtime")
 	if err := os.Mkdir(stage, 0755); err != nil {
 		return err
 	}
 	for _, a := range assets {
 		archive := filepath.Join(cache, a.name)
-		url := "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + sdcpppack.Version + "/" + a.name
-		if err := download(url, archive, a); err != nil {
+		if err := download(releaseURL(a.name), archive, a); err != nil {
 			return err
 		}
 		if err := extract(archive, stage); err != nil {
@@ -76,7 +101,39 @@ func install(target string) error {
 	if err := sdcpppack.Seal(stage, target); err != nil {
 		return err
 	}
-	return os.Rename(stage, dir)
+	// Only move the old directory once a verified replacement is staged, so a
+	// failed download leaves the existing installation in place.
+	var backup string
+	if replace {
+		var removed []string
+		backup, removed, err = installpack.MoveAside(dir, time.Now())
+		if backup != "" {
+			fmt.Println("Moved invalid installation to:", backup)
+		}
+		for _, path := range removed {
+			fmt.Println("Removed old invalid installation:", path)
+		}
+		if err != nil {
+			if backup == "" {
+				return err
+			}
+			// The damaged directory is preserved; a cleanup failure must not
+			// block the reinstall.
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		if backup == "" {
+			return err
+		}
+		if rollbackErr := os.Rename(backup, dir); rollbackErr != nil {
+			// Keep the verified stage: the next run should not start from zero.
+			removeTmp = false
+			return fmt.Errorf("move verified runtime into %s: %w; restore failed (%v), damaged copy at %s, verified copy at %s", dir, err, rollbackErr, backup, stage)
+		}
+		return fmt.Errorf("move verified runtime into %s: %w; old installation restored", dir, err)
+	}
+	return nil
 }
 
 func cached(path string, a asset) (bool, error) {

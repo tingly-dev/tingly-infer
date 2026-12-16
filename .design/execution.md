@@ -45,7 +45,7 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 清单测试从三元组推导发行包名并校验每个归档的 URL、大小和摘要，离线即可发现拼写错误；Windows 的 cudart 名称不含构建号，测试单独覆盖这一差异。可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）对每个归档发 HEAD 比对大小，并用 GitHub release 元数据比对大小与 SHA-256，不下载归档。单元测试只校验固定清单，不联网。
 
-Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。安装目录不存在时按发行文件名复用 `lib/b13171/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
+Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>`，打印路径后原子替换，并只保留两个备份（[installpack](../internal/installpack/installpack.go)）；下载或解压失败时旧目录保持原位。`-no-repair` 或 `LLAMA_NO_REPAIR=1` 保持拒绝行为，校验通过的目录不做任何写入。sd.cpp 安装器共用该逻辑，环境变量为 `SDCPP_NO_REPAIR`。安装目录不存在时按发行文件名复用 `lib/b13171/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
 
 [目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。只有 CPU 且整套库缺失时允许自动使用 GoInfer，校验失败直接报错。检查任务通过 yzma 加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
 

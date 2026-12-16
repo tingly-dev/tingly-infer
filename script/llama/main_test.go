@@ -3,8 +3,10 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -204,6 +206,81 @@ func TestArchiveCache(t *testing.T) {
 	}
 }
 
+// offlineRelease makes every archive download fail fast. Tests that seed the
+// cache use it so a cache regression fails locally instead of reaching GitHub.
+func offlineRelease(t *testing.T) {
+	t.Helper()
+	saved := releaseURL
+	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
+	t.Cleanup(func() { releaseURL = saved })
+}
+
+// testManifest points target at one tiny archive built locally and seeded in
+// the cache, so install() can run without network access. The pinned entry is
+// restored when the test ends.
+func testManifest(t *testing.T, target string, files map[string]string) {
+	t.Helper()
+	offlineRelease(t)
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, body := range files {
+		entry, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	const archive = "test-runtime.zip"
+	saved, ok := packages[target]
+	packages[target] = []asset{{archive, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}}
+	t.Cleanup(func() {
+		if ok {
+			packages[target] = saved
+		} else {
+			delete(packages, target)
+		}
+	})
+	cache := filepath.Join(filepath.Dir(llamapack.Dir(target)), ".archives")
+	if err := os.MkdirAll(cache, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, archive), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installOK(t *testing.T, target string) {
+	t.Helper()
+	if err := install(target, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := llamapack.Verify(llamapack.Dir(target), target); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func invalidBackups(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Base(dir) + ".invalid-"
+	var out []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			out = append(out, filepath.Join(filepath.Dir(dir), entry.Name()))
+		}
+	}
+	return out
+}
+
 func TestInstallOffline(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const target = "windows-amd64-cpu"
@@ -217,13 +294,191 @@ func TestInstallOffline(t *testing.T) {
 	if err := llamapack.Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target); err != nil {
+	before, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := install(target, true); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("clean installation was replaced")
+	}
+	if backups := invalidBackups(t, dir); len(backups) != 0 {
+		t.Fatalf("clean installation created backups: %v", backups)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(target, false); err == nil {
+		t.Fatal("accepted modified installation")
+	}
+	if backups := invalidBackups(t, dir); len(backups) != 0 {
+		t.Fatalf("-no-repair moved the installation: %v", backups)
+	}
+}
+
+// TestInstallRepairsDamage covers a missing file, a changed file and a tampered
+// receipt: each must move the old directory aside and install a fresh copy.
+func TestInstallRepairsDamage(t *testing.T) {
+	const target = "windows-amd64-cpu"
+	damages := map[string]func(t *testing.T, dir string){
+		"missing-file": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "llama.dll")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"corrupted-file": func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "ggml.dll"), []byte("changed"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"wrong-digest": func(t *testing.T, dir string) {
+			path := filepath.Join(dir, ".sha256.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var receipt map[string]string
+			if err := json.Unmarshal(data, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			receipt["llama.dll"] = strings.Repeat("0", 64)
+			if data, err = json.Marshal(receipt); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, data, 0644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, damage := range damages {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			testManifest(t, target, map[string]string{
+				"release/llama.dll": "lib",
+				"release/ggml.dll":  "ggml",
+			})
+			dir := llamapack.Dir(target)
+			installOK(t, target)
+
+			before, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			installOK(t, target)
+			after, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(before, after) {
+				t.Fatal("up-to-date installation was replaced")
+			}
+			if backups := invalidBackups(t, dir); len(backups) != 0 {
+				t.Fatalf("up-to-date installation created backups: %v", backups)
+			}
+
+			damage(t, dir)
+			if err := llamapack.Verify(dir, target); err == nil {
+				t.Fatal("damage did not break verification")
+			}
+			installOK(t, target)
+			backups := invalidBackups(t, dir)
+			if len(backups) != 1 {
+				t.Fatalf("backups = %v, want one", backups)
+			}
+			if err := llamapack.Verify(backups[0], target); err == nil {
+				t.Fatal("backup retained a clean receipt")
+			}
+		})
+	}
+}
+
+// TestInstallRepairsOffline points the download URL at a closed port and still
+// installs and repairs from the verified archive cache.
+func TestInstallRepairsOffline(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const target = "windows-amd64-cpu"
+	testManifest(t, target, map[string]string{
+		"release/llama.dll": "lib",
+		"release/ggml.dll":  "ggml",
+	})
+	dir := llamapack.Dir(target)
+	installOK(t, target)
+	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	installOK(t, target)
+}
+
+// TestInstallRepairKeepsRuntimeWhenDownloadFails proves the old directory is
+// moved aside only after a verified replacement is staged.
+func TestInstallRepairKeepsRuntimeWhenDownloadFails(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const target = "windows-amd64-cpu"
+	offlineRelease(t)
+	dir := llamapack.Dir(target)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("lib"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := llamapack.Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target); err == nil {
-		t.Fatal("accepted modified installation")
+	if err := install(target, true); err == nil {
+		t.Fatal("expected the download to fail")
+	}
+	if _, err := os.Lstat(dir); err != nil {
+		t.Fatalf("damaged runtime removed after a failed download: %v", err)
+	}
+	if backups := invalidBackups(t, dir); len(backups) != 0 {
+		t.Fatalf("backups = %v, want none", backups)
+	}
+}
+
+// TestInstallKeepsTwoInvalidBackups proves the rotation bound: two pre-existing
+// backups plus two repairs leave the two newest and delete the older ones.
+func TestInstallKeepsTwoInvalidBackups(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const target = "windows-amd64-cpu"
+	testManifest(t, target, map[string]string{
+		"release/llama.dll": "lib",
+		"release/ggml.dll":  "ggml",
+	})
+	dir := llamapack.Dir(target)
+	installOK(t, target)
+	parent := filepath.Dir(dir)
+	base := filepath.Base(dir)
+	old := []string{
+		filepath.Join(parent, base+".invalid-20200101T000000Z"),
+		filepath.Join(parent, base+".invalid-20200102T000000Z"),
+	}
+	for _, path := range old {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		installOK(t, target)
+	}
+	if backups := invalidBackups(t, dir); len(backups) != 2 {
+		t.Fatalf("backups = %v, want two", backups)
+	}
+	for _, path := range old {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("old backup kept: %s", path)
+		}
 	}
 }

@@ -145,8 +145,11 @@ func pinLibDefault() string {
 		prefix := runtime.GOOS + "-" + runtime.GOARCH + "-"
 		var candidates []string
 		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-				candidates = append(candidates, e.Name())
+			name := e.Name()
+			// Repaired installs leave <target>.invalid-<timestamp> siblings;
+			// they are damaged copies and never a usable pin library.
+			if e.IsDir() && strings.HasPrefix(name, prefix) && !strings.Contains(name, ".invalid-") {
+				candidates = append(candidates, name)
 			}
 		}
 		sort.Strings(candidates)

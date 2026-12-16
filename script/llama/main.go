@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/installpack"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
@@ -23,6 +24,7 @@ const releaseMetadataURL = "https://api.github.com/repos/ggml-org/llama.cpp/rele
 
 func main() {
 	check := flag.Bool("check", false, "verify the installed runtime without downloading")
+	noRepair := flag.Bool("no-repair", false, "leave a damaged installed runtime in place instead of moving it aside and reinstalling")
 	verify := flag.Bool("verify-manifest", false, "HEAD every pinned release asset and compare it with the published metadata")
 	flag.Parse()
 	if *verify {
@@ -44,20 +46,33 @@ func main() {
 		}
 		return
 	}
-	if err := install(target); err != nil {
+	repair, err := installpack.RepairEnabled(*noRepair, "LLAMA_NO_REPAIR")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := install(target, repair); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("llama.cpp ready:", llamapack.Dir(target))
 }
 
-func install(target string) error {
+func install(target string, repair bool) error {
 	assets, ok := packages[target]
 	if !ok {
 		return fmt.Errorf("no pinned library for %q", target)
 	}
 	dir := llamapack.Dir(target)
+	replace := false
 	if _, err := os.Lstat(dir); err == nil {
-		return llamapack.Verify(dir, target)
+		verifyErr := llamapack.Verify(dir, target)
+		if verifyErr == nil {
+			return nil
+		}
+		if !repair {
+			return verifyErr
+		}
+		fmt.Printf("Verification failed (%v); reinstalling\n", verifyErr)
+		replace = true
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -70,7 +85,12 @@ func install(target string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			os.RemoveAll(tmp)
+		}
+	}()
 	stage := filepath.Join(tmp, "runtime")
 	if err := os.Mkdir(stage, 0755); err != nil {
 		return err
@@ -87,7 +107,39 @@ func install(target string) error {
 	if err := llamapack.Seal(stage, target); err != nil {
 		return err
 	}
-	return os.Rename(stage, dir)
+	// Only move the old directory once a verified replacement is staged, so a
+	// failed download leaves the existing installation in place.
+	var backup string
+	if replace {
+		var removed []string
+		backup, removed, err = installpack.MoveAside(dir, time.Now())
+		if backup != "" {
+			fmt.Println("Moved invalid installation to:", backup)
+		}
+		for _, path := range removed {
+			fmt.Println("Removed old invalid installation:", path)
+		}
+		if err != nil {
+			if backup == "" {
+				return err
+			}
+			// The damaged directory is preserved; a cleanup failure must not
+			// block the reinstall.
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+	}
+	if err := os.Rename(stage, dir); err != nil {
+		if backup == "" {
+			return err
+		}
+		if rollbackErr := os.Rename(backup, dir); rollbackErr != nil {
+			// Keep the verified stage: the next run should not start from zero.
+			removeTmp = false
+			return fmt.Errorf("move verified runtime into %s: %w; restore failed (%v), damaged copy at %s, verified copy at %s", dir, err, rollbackErr, backup, stage)
+		}
+		return fmt.Errorf("move verified runtime into %s: %w; old installation restored", dir, err)
+	}
+	return nil
 }
 
 func cached(path string, a asset) (bool, error) {
