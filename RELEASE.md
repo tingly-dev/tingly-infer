@@ -40,16 +40,47 @@ sh install.sh
 | `BASE_URL=https://mirror.example/tingly` | 替换 release 下载地址，便于镜像站 |
 | `ALLOW_ROOT=1` | 允许以 root 运行；默认拒绝 |
 
-脚本只使用 `curl`、`tar`（Windows 归档还需要 `unzip`）和 `sha256sum`、`shasum` 或 `openssl` 之一。它只发布 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`windows/amd64`，其他组合在下载前直接报错。它在安装前会运行下载到的二进制核对版本；脚本内部不通过管道执行任何远程内容。`BASE_URL` 指向的目录布局与 GitHub release 相同：`<BASE_URL>/<version>/<asset>` 和 `<BASE_URL>/<version>/SHA256SUMS`。
+脚本只使用 `curl`、`tar`（Windows 归档还需要 `unzip`）和 `sha256sum`、`shasum` 或 `openssl` 之一。它只发布 `linux/amd64`、`linux/arm64`、`darwin/arm64`、`windows/amd64`，其他组合在下载前直接报错。它在安装前会运行下载到的二进制核对版本；脚本内部不通过管道执行任何远程内容。`BASE_URL` 指向的目录布局与 GitHub release 相同：`<BASE_URL>/<version>/<asset>` 和 `<BASE_URL>/<version>/SHA256SUMS`；它只替换下载地址，解析“最新版本”仍访问 GitHub，因此镜像站或无法访问 GitHub 的主机必须同时设置 `VERSION=vX.Y.Z`。
+
+## 首次运行
+
+`install.sh` 只把二进制放进 `$PREFIX/bin`。运行时、模型和服务配置由 `setup` 一次装好：
+
+```sh
+sh install.sh
+tingly-infer setup --yes                    # 运行时 + 起始模型 + ~/.tingly-infer/service.yaml
+tingly-infer doctor                         # 离线核对二进制、运行时与模型文件
+tingly-infer -config ~/.tingly-infer/service.yaml -host 127.0.0.1
+# 另一个终端
+curl -sS http://127.0.0.1:18191/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-0.5b","messages":[{"role":"user","content":"Hello!"}],"max_tokens":32}'
+```
+
+`setup` 结束时打印本次安装对应的 `serve` 与 `curl` 命令；上面的目录、模型 ID 和端口是 `--dir`、`--model` 的默认值。它可以重复执行：已有且摘要一致的文件只做校验，不重新下载，也不会覆盖已修改的 `service.yaml`。常用选项是 `--model`、`--dir`、`--endpoint`、`--offline`、`--no-lib`，完整语义见[首次运行设计](.design/setup.md)。
+
+### 无网络主机
+
+`setup` 需要下载运行时和权重。完全离线时先在可联网主机准备同一份目录，导出 bundle，再传入目标主机导入：
+
+```sh
+# 可联网主机，在部署目录内执行
+tingly-infer bundle export --config service.yaml --out infer-bundle.tar.gz
+# 离线主机
+tingly-infer bundle import infer-bundle.tar.gz --dest ~/.tingly-infer
+tingly-infer doctor --dir ~/.tingly-infer
+```
+
+导入在写文件前逐项校验清单与摘要，`--dry-run` 只验证并打印计划。格式、分割方式与安全边界见[离线与内网部署](.design/bundle.md)。`slim` 镜像不含权重和运行库，离线部署同样先导入 bundle，再挂载对应目录。
 
 ## 容器镜像
 
 `Dockerfile` 是一个多阶段构建，产出两个以 `--target` 选择的镜像。两者都以非 root 用户 `65532` 运行，暴露 `18191`，`HEALTHCHECK` 访问 `/readyz`（设置了 `TINGLY_INFER_API_KEY` 时自动携带 bearer），模型和运行库位于 `/data` 卷。
 
-| 目标 | 内容 | 用途 |
+| 目标 | 内容 | 需要的挂载 |
 |---|---|---|
-| `slim` | 仅二进制 | 挂载自己的模型与 llama.cpp 运行库 |
-| `cpu` | 二进制、llama.cpp CPU 运行库、SmolLM2 135M Q8_0 | `docker run` 后立即可请求 |
+| `slim` | 仅二进制 | `/data/models/model.gguf`，以及一个扁平运行库目录（直接包含 `libllama.so` 等文件，例如 `lib/b13171/linux-<arch>-cpu`）挂载到 `/data/lib` |
+| `cpu` | 二进制、`setup` 生成的 `/data/service.yaml`、llama.cpp CPU 运行库、SmolLM2 135M Q8_0 | 无；只有替换模型或运行库时才挂载 |
 
 ```sh
 task image:build
@@ -61,18 +92,30 @@ docker run --rm -p 18191:18191 --read-only --tmpfs /tmp tingly-infer:cpu
 
 curl -fsS http://127.0.0.1:18191/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"smollm2-135m-instruct-q8-0","messages":[{"role":"user","content":"你好"}],"max_tokens":32}'
+  -d '{"model":"smollm2-135m","messages":[{"role":"user","content":"你好"}],"max_tokens":32}'
 ```
 
-`cpu` 镜像的配置在 `/etc/tingly-infer/smollm2.yaml`，其中 `runtime.library` 指向 `/data/lib`，模型 `path` 指向 `/data/models`。镜像构建时通过 `tingly-infer pull` 按配置里的 `repo`、`revision`、`sha256` 和 `size` 下载并校验权重；运行阶段不再联网。镜像默认不带 API key，绑定 `0.0.0.0` 时所有路由（包括 `/metrics` 与 `/debug/requests`）都对网络可见；对外部署时设置 `TINGLY_INFER_API_KEY`，健康检查会自动携带 bearer。自定义 `-port` 时同时设置 `HEALTHCHECK_PORT` 供探针使用。要替换模型或运行库，挂载对应目录并覆盖命令：
+`cpu` 镜像的构建期执行 `tingly-infer setup --yes --model smollm2-135m --dir /data`：运行时装在 `/data/lib/b13171/linux-<arch>-cpu`，权重装在 `/data/models/smollm2-135m/model.gguf`，服务配置写在 `/data/service.yaml`，`runtime.library` 指向该运行时目录。模型与摘要都来自嵌入的目录（`DEMO_MODEL` 构建参数可换成其他使用 llama.cpp 的条目；镜像类条目需要 stable-diffusion.cpp，构建会直接失败），镜像不再维护第二份手写的 pull 配置；`setup` 下载即校验，运行阶段不再联网。默认配置不预加载，第一次请求时才把权重读入内存。镜像默认不带 API key，绑定 `0.0.0.0` 时所有路由（包括 `/metrics` 与 `/debug/requests`）都对网络可见；对外部署时设置 `TINGLY_INFER_API_KEY`，健康检查会自动携带 bearer。自定义 `-port` 时同时设置 `HEALTHCHECK_PORT` 供探针使用。
+
+要替换模型或运行库，挂载目录并用 `-config` 覆盖默认命令；配置里的 `runtime.library` 写挂载后的绝对路径：
+
 ```sh
 docker run --rm -p 18191:18191 --read-only --tmpfs /tmp \
   -v "$PWD/models:/data/models:ro" -v "$PWD/lib:/data/lib:ro" \
-  tingly-infer:cpu \
-  -model /data/models/my.gguf -lib /data/lib -host 0.0.0.0
+  -v "$PWD/service.yaml:/data/my-service.yaml:ro" \
+  tingly-infer:cpu -config /data/my-service.yaml -host 0.0.0.0
 ```
 
-只读根文件系统下，`/tmp` 由 tmpfs 提供，`/data` 是可写卷。`slim` 的默认命令读取 `/data/models/model.gguf` 与 `/data/lib`，不满足时会直接报错退出；用命令行参数或 `-config` 覆盖即可。GPU 镜像不在当前构建范围内：`cpu` 目标只内置 CPU 运行库。
+`slim` 只含二进制，默认命令读取 `/data/models/model.gguf`，并以 `/data/lib` 作为运行库目录（该目录要直接包含 `libllama.so` 等文件，而不是 `lib/<version>/<target>` 层级）；缺文件会直接报错退出。挂载自己的目录或覆盖命令即可：
+
+```sh
+docker run --rm -p 18191:18191 \
+  -v "$PWD/models:/data/models:ro" \
+  -v "$PWD/lib/b13171/linux-amd64-cpu:/data/lib:ro" \
+  tingly-infer:slim
+```
+
+只读根文件系统下，`/tmp` 由 tmpfs 提供，`/data` 是可写卷（`cpu` 的内置内容也可以整体换成挂载卷）。GPU 镜像不在当前构建范围内：`cpu` 目标只内置 CPU 运行库。
 
 `task image:smoke` 会以只读根文件系统启动 `cpu` 镜像，等待 `/readyz`，再发送一次聊天请求；它需要可用的 Docker 守护进程和空闲的 `18191` 端口（`PORT=` 可改）。
 

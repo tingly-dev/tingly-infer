@@ -269,7 +269,9 @@ curl -fsSL https://raw.githubusercontent.com/tingly-dev/tingly-infer/main/instal
 sh install.sh
 ```
 
-`cpu` 镜像自带 llama.cpp CPU 运行库与 SmolLM2 135M Q8_0，启动后即可请求；`slim` 只含二进制，模型与运行库挂载到 `/data`。两者都以非 root 用户运行，适配只读根文件系统，并用 `/readyz` 做健康检查。
+安装完成后运行一次 `tingly-infer setup --yes`：它把固定版本的 llama.cpp 运行库和起始模型装到 `~/.tingly-infer`，写好服务配置并打印 `serve` 与 `curl` 命令。随后 `tingly-infer doctor` 离线核对已安装的二进制、运行时与模型文件；无网络主机改为导入在别处导出的 bundle。
+
+`cpu` 镜像自带 llama.cpp CPU 运行库、SmolLM2 135M Q8_0，以及构建期由 `setup` 生成的服务配置，因此无需额外挂载即可发出第一个请求；`slim` 只含二进制，模型与运行库挂载到 `/data`。两者都以非 root 用户运行，适配只读根文件系统，并用 `/readyz` 做健康检查。
 
 ```sh
 task image:build

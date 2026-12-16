@@ -269,7 +269,9 @@ curl -fsSL https://raw.githubusercontent.com/tingly-dev/tingly-infer/main/instal
 sh install.sh
 ```
 
-The `cpu` container image bundles the llama.cpp CPU runtime and SmolLM2 135M Q8_0, so it answers immediately; `slim` carries only the binary and expects a model and libraries under `/data`. Both run as a non-root user with a read-only-friendly filesystem and a `/readyz` healthcheck.
+After installing, run `tingly-infer setup --yes` once: it installs the pinned llama.cpp runtime and a starter model under `~/.tingly-infer`, writes a service file and prints the serve and curl commands. `tingly-infer doctor` then checks the installed binary, runtime and model files offline; an air-gapped host imports a bundle exported elsewhere instead.
+
+The `cpu` container image bundles the llama.cpp CPU runtime, SmolLM2 135M Q8_0 and the service file `setup` generated at build time, so a first request works without extra mounts; `slim` carries only the binary and expects a model and libraries under `/data`. Both run as a non-root user with a read-only-friendly filesystem and a `/readyz` healthcheck.
 
 ```sh
 task image:build
