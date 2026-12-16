@@ -246,13 +246,13 @@ func (d Document) WriteText(w io.Writer) error {
 
 // licenseBodyStatus tells a reader whether the licence text itself ships with
 // the build. Go modules are covered by the generated licence record (one copy
-// per type plus a per-module table row); native libraries are opened at run
-// time and are not redistributed, so only their link travels with Infer.
+// per type, plus a per-module row when the module is linked); native libraries
+// are opened at run time and are not in release archives.
 func licenseBodyStatus(groupID string) string {
 	if groupID == "go" {
-		return "included by licence type in THIRD_PARTY_LICENSES.txt (release builds also add this module's copyright line to its table)"
+		return "the licence type is included in THIRD_PARTY_LICENSES.txt; a per-module copyright row is added when the module is linked into the release build"
 	}
-	return "not bundled; follow the licence link (this component is not redistributed by Infer)"
+	return "not bundled in release archives; follow the licence link (the cpu image exception above is the only redistribution)"
 }
 
 // distribution tells a reader whether the component ships with Infer.

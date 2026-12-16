@@ -78,29 +78,57 @@ var knownTypes = map[string]bool{
 
 // classify recognises the common licence bodies from their own wording. It
 // deliberately requires both the grant and the disclaimer for MIT, and the
-// Apache terms or the standard Apache notice for Apache-2.0; a diluted or
-// unusual text falls through to the custom case.
+// Apache terms or the standard Apache notice for Apache-2.0. A body that mixes
+// licence families (other than the MIT+Apache combination this project uses) or
+// carries a family we do not model is kept whole as a custom text: silently
+// reporting one family would drop the other clauses.
 func classify(body string) string {
 	low := strings.ToLower(body)
 	mit := strings.Contains(low, "permission is hereby granted, free of charge") &&
 		strings.Contains(low, `the software is provided "as is"`)
 	apache := strings.Contains(low, "terms and conditions for use, reproduction, and distribution") ||
 		strings.Contains(low, "licensed under the apache license, version 2.0")
+	bsd := strings.Contains(low, "redistribution and use in source and binary forms")
+	other := hasAny(low,
+		"gnu general public license",
+		"mozilla public license",
+		"eclipse public license",
+		"permission to use, copy, modify, and/or distribute this software",
+		"this is free and unencumbered software released into the public domain",
+	)
+	families := 0
+	for _, hit := range []bool{mit, apache, bsd} {
+		if hit {
+			families++
+		}
+	}
+	if other || families > 1 {
+		if mit && apache && !bsd && !other {
+			return TypeMITApache
+		}
+		return ""
+	}
 	switch {
-	case mit && apache:
-		return TypeMITApache
 	case mit:
 		return TypeMIT
 	case apache:
 		return TypeApache
-	}
-	if strings.Contains(low, "redistribution and use in source and binary forms") {
+	case bsd:
 		if strings.Contains(low, "neither the name of") {
 			return TypeBSD3
 		}
 		return TypeBSD2
 	}
 	return ""
+}
+
+func hasAny(text string, needles ...string) bool {
+	for _, needle := range needles {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // isCopyrightLine reports whether a line states a concrete copyright. The
@@ -167,8 +195,9 @@ func (l License) hash() string {
 }
 
 // displayBody is what the appendix reproduces. A recognised single-licence text
-// is shown without the per-module copyright line (it is in the table); a custom
-// or combined text is shown whole, because its structure carries meaning.
+// is shown without the per-module copyright line (it is in the table) but is
+// otherwise verbatim, URLs included; a custom or combined text is shown whole,
+// because its structure carries meaning.
 func (l License) displayBody() string {
 	if l.Type == "" || l.Type == TypeMITApache {
 		return normaliseText(l.Body)
@@ -176,7 +205,7 @@ func (l License) displayBody() string {
 	var kept []string
 	for _, line := range strings.Split(normaliseText(l.Body), "\n") {
 		trimmed := strings.TrimSpace(line)
-		if isCopyrightLine(trimmed) || allRightsRE.MatchString(trimmed) || pointerURLRE.MatchString(trimmed) {
+		if isCopyrightLine(trimmed) || allRightsRE.MatchString(trimmed) {
 			continue
 		}
 		kept = append(kept, strings.TrimRight(line, " \t"))

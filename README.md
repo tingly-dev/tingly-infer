@@ -347,4 +347,4 @@ Model weights carry their own licences: for example Qwen models are Apache-2.0, 
 
 ## License
 
-Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the [upstream license links for bundled Go modules](THIRD_PARTY_LICENSES.txt).
+Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the [third-party licence texts and attribution for bundled Go modules](THIRD_PARTY_LICENSES.txt).

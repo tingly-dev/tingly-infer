@@ -347,4 +347,4 @@ Infer 源码树与发行归档不包含编译后的原生库，也不包含任�
 
 ## 许可
 
-Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款；完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，打包进二进制的 Go 模块的上游许可链接见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
+Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款；完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，打包进二进制的 Go 模块的许可原文与署名见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。

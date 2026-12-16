@@ -178,6 +178,59 @@ func TestRenderReplacement(t *testing.T) {
 	if !strings.Contains(text, "https://pkg.go.dev/example.com/fork@v1.0.1") {
 		t.Errorf("source does not point at the replacement:\n%s", text)
 	}
+	if !strings.Contains(text, "example.com/original v1.0.0 -> example.com/fork v1.0.1") {
+		t.Errorf("replacement is not recorded:\n%s", text)
+	}
+}
+
+func TestRenderLocalReplacement(t *testing.T) {
+	entries := []Entry{{
+		Module: Module{
+			Path: "example.com/original", Version: "v1.0.0",
+			Replacement: &Replacement{Path: "../local", Dir: "/home/dev/local"},
+		},
+		Link: Link{
+			Name: "example.com/original", License: "MIT",
+			LicenseURL: "https://example.com/original/LICENSE", Upstream: "https://example.com/original",
+		},
+		License: License{Type: TypeMIT, Body: mitBody("Copyright (c) 2020 Local"), Copyright: []string{"Copyright (c) 2020 Local"}},
+	}}
+	out, err := Render(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, "example.com/original v1.0.0 -> a local replacement") {
+		t.Errorf("local replacement is not recorded:\n%s", text)
+	}
+	if strings.Contains(text, "../local") || strings.Contains(text, "/home/dev/local") {
+		t.Errorf("generated text leaks the local replacement path:\n%s", text)
+	}
+	if !strings.Contains(text, "https://pkg.go.dev/example.com/original@v1.0.0") {
+		t.Errorf("local replacement produced an unusable source URL:\n%s", text)
+	}
+}
+
+func TestDisplayBodyKeepsURLs(t *testing.T) {
+	entries := []Entry{{
+		Module: Module{Path: "example.com/apache", Version: "v1.0.0"},
+		Link:   Link{License: "Apache-2.0", LicenseURL: "https://example.com/apache/LICENSE", Upstream: "https://example.com/apache"},
+		License: License{
+			Type:      TypeApache,
+			Body:      "Apache License\nVersion 2.0\nhttp://www.apache.org/licenses/\n\nYou may obtain a copy of the License at\n\nhttp://www.apache.org/licenses/LICENSE-2.0\n",
+			Copyright: []string{"not stated in the licence text"},
+		},
+	}}
+	out, err := Render(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, want := range []string{"http://www.apache.org/licenses/", "http://www.apache.org/licenses/LICENSE-2.0"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("appendix dropped the URL %q from the licence text", want)
+		}
+	}
 }
 
 func TestRenderCustomBodiesKeepOwnEntry(t *testing.T) {
@@ -284,6 +337,8 @@ func TestClassify(t *testing.T) {
 		{"bsd2", "Copyright (c) 2015, Dave Cheney\nAll rights reserved.\nRedistribution and use in source and binary forms, with or without modification.\n", TypeBSD2},
 		{"apache", "Apache License\nVersion 2.0, January 2004\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n", TypeApache},
 		{"mit and apache short notice", "# MIT License\n\nPermission is hereby granted, free of charge\nTHE SOFTWARE IS PROVIDED \"AS IS\"\n\n### Apache License ###\n\nLicensed under the Apache License, Version 2.0 (the \"License\");\n", TypeMITApache},
+		{"mit plus bsd is not forced into mit", "Permission is hereby granted, free of charge\nTHE SOFTWARE IS PROVIDED \"AS IS\"\nRedistribution and use in source and binary forms, with or without modification.\n", ""},
+		{"isc is custom", "Permission to use, copy, modify, and/or distribute this software for any purpose is hereby granted.\n", ""},
 		{"custom", "This software may be used for evaluation only.\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,6 +422,42 @@ func TestLoadLicenseCustomWithoutCopyrightFails(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "example.com/custom") {
 		t.Errorf("error %q does not name the module", err)
+	}
+}
+
+func TestEntriesRejectsDeclaredTypeMismatch(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte(mitBody("Copyright (c) 2020 Example")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Entries(
+		[]Module{{Path: "example.com/x", Version: "v1.0.0", Dir: dir}},
+		[]Link{{Name: "example.com/x", License: "BSD-3-Clause", LicenseURL: "https://example.com/x/LICENSE", Upstream: "https://example.com/x"}},
+	)
+	if err == nil {
+		t.Fatal("a notice type that disagrees with the licence file was accepted")
+	}
+	for _, want := range []string{"example.com/x", "notice says BSD-3-Clause", "licence file is MIT"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q misses %q", err, want)
+		}
+	}
+}
+
+func TestEntriesRejectsUnrecognisedDeclaredType(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("Custom terms.\n\nCopyright 2020 Example\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Entries(
+		[]Module{{Path: "example.com/x", Version: "v1.0.0", Dir: dir}},
+		[]Link{{Name: "example.com/x", License: "MIT", LicenseURL: "https://example.com/x/LICENSE", Upstream: "https://example.com/x"}},
+	)
+	if err == nil {
+		t.Fatal("a declared standard type with an unrecognised body was accepted")
+	}
+	if !strings.Contains(err.Error(), "not a recognised MIT text") {
+		t.Errorf("error %q does not explain the mismatch", err)
 	}
 }
 

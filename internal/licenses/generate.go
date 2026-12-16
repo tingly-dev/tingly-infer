@@ -93,16 +93,26 @@ func (m Module) sourceDir() string {
 // sourceURL points at the module's documentation and source. pkg.go.dev works
 // for any import path, including modules whose repository URL is not derivable
 // from the path. A replaced module links to the replacement, because that is
-// the code that was linked.
+// the code that was linked; a local replacement keeps the original path so the
+// URL never becomes a local directory.
 func (m Module) sourceURL() string {
 	path, version := m.Path, m.Version
-	if m.Replacement != nil && m.Replacement.Path != "" {
+	if m.Replacement != nil && modulePathLike(m.Replacement.Path) {
 		path, version = m.Replacement.Path, m.Replacement.Version
 	}
 	if v := strings.TrimSpace(version); v != "" {
 		return "https://pkg.go.dev/" + path + "@" + v
 	}
 	return "https://pkg.go.dev/" + path
+}
+
+// modulePathLike reports whether p looks like an import path rather than a
+// local directory, so a local replace is never rendered as a pkg.go.dev URL.
+func modulePathLike(p string) bool {
+	if p == "" || strings.HasPrefix(p, ".") || strings.HasPrefix(p, "/") || strings.Contains(p, `\`) {
+		return false
+	}
+	return strings.Contains(strings.SplitN(p, "/", 2)[0], ".")
 }
 
 // Link is the notice data for one component: its licence name and the URLs
@@ -222,9 +232,13 @@ func Entries(mods []Module, links []Link) ([]Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if lic.Type != "" && knownTypes[entries[i].Link.License] && lic.Type != entries[i].Link.License {
+		switch declared := entries[i].Link.License; {
+		case lic.Type != "" && declared != "" && lic.Type != declared:
 			return nil, fmt.Errorf("module %s %s: notice says %s but the licence file is %s; update internal/notices/components.json",
-				entries[i].Module.Path, entries[i].Module.displayVersion(), entries[i].Link.License, lic.Type)
+				entries[i].Module.Path, entries[i].Module.displayVersion(), declared, lic.Type)
+		case lic.Type == "" && knownTypes[declared]:
+			return nil, fmt.Errorf("module %s %s: notice says %s but the licence text is not a recognised %s text; update the classifier or internal/notices/components.json",
+				entries[i].Module.Path, entries[i].Module.displayVersion(), declared, declared)
 		}
 		entries[i].License = lic
 	}
@@ -400,6 +414,14 @@ func Render(entries []Entry) ([]byte, error) {
 			)
 		}
 		b.WriteString("\n")
+		if replaced := replacementLines(sorted); len(replaced) > 0 {
+			b.WriteString("Replaced modules\n")
+			b.WriteString("----------------\n\n")
+			for _, line := range replaced {
+				b.WriteString("- " + line + "\n")
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	groups, order := groupTexts(sorted)
@@ -450,6 +472,29 @@ func Render(entries []Entry) ([]byte, error) {
 	}
 
 	return []byte(normaliseText(b.String())), nil
+}
+
+// replacementLines records the code that was actually linked for replaced
+// modules. A local replace is named without printing its directory, so a
+// developer's checkout path never reaches a published archive.
+func replacementLines(entries []Entry) []string {
+	var out []string
+	for _, e := range entries {
+		r := e.Module.Replacement
+		if r == nil {
+			continue
+		}
+		target := "a local replacement"
+		if modulePathLike(r.Path) {
+			target = r.Path
+			if v := strings.TrimSpace(r.Version); v != "" {
+				target += " " + v
+			}
+		}
+		out = append(out, fmt.Sprintf("%s %s -> %s (the replacement is the linked code)",
+			e.Module.Path, e.Module.displayVersion(), target))
+	}
+	return out
 }
 
 // groupTexts dedupes appendix bodies. A recognised licence type becomes one
