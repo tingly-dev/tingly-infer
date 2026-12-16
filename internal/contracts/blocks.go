@@ -88,6 +88,20 @@ type CacheControl struct {
 	TTL  string `json:"ttl,omitempty"`
 }
 
+// ToolResultContent is the text a tool result reaches the model as. No chat
+// template reads an is_error flag, and chat.Turn (goinfer v0.27) has no field
+// for one, so the error signal has to travel in the content. An empty error
+// result still says something.
+func ToolResultContent(content string, isError bool) string {
+	if !isError {
+		return content
+	}
+	if content == "" {
+		return "Error"
+	}
+	return "Error: " + content
+}
+
 // Block stream event kinds, mirroring content_block_start, content_block_delta
 // and content_block_stop.
 const (

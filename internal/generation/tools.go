@@ -287,17 +287,11 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 				parts = append(parts, c.Text)
 			}
 			content := strings.Join(parts, "\n")
-			if b.IsError {
-				// No template can read an error flag: GoInfer's chat.Turn
-				// (v0.27) has none, and the Jinja path renders no tool
-				// turns. The prefix is the only signal the model gets that
-				// the call failed.
-				if content == "" {
-					content = "Error"
-				} else {
-					content = "Error: " + content
-				}
-			}
+			// No template can read an error flag: GoInfer's chat.Turn
+			// (v0.27) has none, and the Jinja path renders no tool turns.
+			// The prefix is the only signal the model gets that the call
+			// failed.
+			content = contracts.ToolResultContent(content, b.IsError)
 			out = append(out, entry{Message: contracts.Message{Role: "tool", ToolCallID: b.ToolUseID, Content: content}})
 			results++
 		case contracts.BlockText:

@@ -17,6 +17,18 @@ Usage:
 (smollm / llama3 pre-tokenizers): the Go conformance test then asserts the
 documented llama.cpp-only rejection instead of comparing ids.
 
+Tool replay: a chat case may carry an OpenAI-shaped `tools` list and messages
+with assistant `tool_calls`, `tool` results, and `is_error`. The reference for
+such a case is the history after the system turn, not the whole prompt: the Go
+tool path renders the tool declarations itself (structural JSON, not byte
+identical to Jinja's `tojson`), while the replayed history and generation
+prompt are compared exactly. `is_error` has no field in any chat template, so
+the adapter carries it in the content as `Error: ...` / `Error`; the generator
+applies the same rule (contracts.ToolResultContent) so the reference is what
+our pipeline must render. Tool-call arguments are parsed to JSON objects before
+rendering so the template's `tojson` matches the adapter's raw argument text;
+write them with Python's json spacing (`, ` and `: `).
+
 Requires: tokenizers (a pinned version is recorded in the output), jinja2.
 """
 import argparse
@@ -89,17 +101,75 @@ def chat_renderer(tokenizer_config, date_string):
     )
     env.globals["strftime_now"] = strftime_now
 
-    def render(messages):
+    def render(messages, tools=None, enable_thinking=False):
         return env.from_string(template).render(
             messages=messages,
             add_generation_prompt=True,
             bos_token=tokenizer_config.get("bos_token", ""),
             eos_token=tokenizer_config.get("eos_token", ""),
-            enable_thinking=False,
-            tools=None,
+            enable_thinking=enable_thinking,
+            tools=tools,
         )
 
     return render
+
+
+# ToolResultContent mirrors contracts.ToolResultContent in the Go runtime: no
+# chat template reads an is_error flag, so the adapter prefixes the content.
+def tool_result_content(content, is_error):
+    if not is_error:
+        return content
+    return "Error" if not content else "Error: " + content
+
+
+def is_tool_replay(case):
+    return any(
+        message.get("tool_calls") or message.get("role") == "tool"
+        for message in case["messages"]
+    )
+
+
+def reference_messages(messages):
+    """Map corpus messages to the shape the HF templates consume.
+
+    Tool-call arguments reach the template as parsed JSON objects so its
+    `tojson` filter emits the same object text the adapter replays; the
+    corpus stores them as OpenAI-shaped JSON strings.
+    """
+    out = []
+    for message in messages:
+        entry = {"role": message["role"], "content": message["content"]}
+        if message.get("tool_calls"):
+            calls = []
+            for call in message["tool_calls"]:
+                function = dict(call["function"])
+                arguments = function.get("arguments", "{}")
+                if isinstance(arguments, str):
+                    arguments = json.loads(arguments)
+                function["arguments"] = arguments
+                calls.append(dict(call, function=function))
+            entry["tool_calls"] = calls
+        if message.get("tool_call_id"):
+            entry["tool_call_id"] = message["tool_call_id"]
+        if message.get("name"):
+            entry["name"] = message["name"]
+        entry["content"] = tool_result_content(entry["content"], message.get("is_error", False))
+        out.append(entry)
+    return out
+
+
+def strip_system_turn(rendered):
+    """Drop the leading system turn from a tool-replay render.
+
+    The Go tool path owns its tool-declaration formatting, so only the history
+    after the system turn is byte-comparable. The corpus tool cases open with a
+    system message, which every template renders as its own turn.
+    """
+    marker = "<|im_end|>\n"
+    index = rendered.find(marker)
+    if index < 0:
+        raise SystemExit("tool-replay case: no system turn in the rendered prompt")
+    return rendered[index + len(marker):]
 
 
 def encode(tokenizer, text):
@@ -109,7 +179,7 @@ def encode(tokenizer, text):
 def dump_reference(ref):
     """One case per line so regenerated files diff cleanly."""
     lines = ["{"]
-    for key in ("schema", "model", "generator", "source", "require_llama_encoding"):
+    for key in ("schema", "model", "generator", "source", "require_llama_encoding", "replay"):
         lines.append(f'"{key}":{json.dumps(ref[key], ensure_ascii=False, separators=(",", ":"))},')
     for section in ("text", "chat"):
         lines.append(f'"{section}":{{')
@@ -165,8 +235,16 @@ def main():
         text_ref[case["id"]] = {"ids": encode(tokenizer, case["text"])}
 
     chat_ref = {}
+    replay = []
     for case in corpus["chat_cases"]:
-        rendered = render_chat(case["messages"])
+        rendered = render_chat(
+            reference_messages(case["messages"]),
+            tools=case.get("tools"),
+            enable_thinking=case.get("thinking", False),
+        )
+        if is_tool_replay(case):
+            replay.append(case["id"])
+            rendered = strip_system_turn(rendered)
         chat_ref[case["id"]] = {"rendered": rendered, "ids": encode(tokenizer, rendered)}
 
     ref = {
@@ -186,6 +264,7 @@ def main():
             "chat_template_sha256": sha256_text(chat_template(tokenizer_config)),
         },
         "require_llama_encoding": bool(args.require_llama_encoding),
+        "replay": replay,
         "text": text_ref,
         "chat": chat_ref,
     }

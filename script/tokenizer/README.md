@@ -43,6 +43,31 @@ edit without regeneration fails `TestTokenizerReferencesComplete`.
 Add `--dry-run` to print the reference instead of overwriting the committed
 file, then diff it before writing.
 
+## Tool replay cases
+
+A chat case may carry an OpenAI-shaped `tools` list, assistant `tool_calls`,
+`tool` result messages with `tool_call_id`/`name`, `is_error`, and a
+`thinking` flag. These exercise the tool-replay history path that earlier
+cases never reached.
+
+- The reference for a tool case is the history after the system turn, and the
+  output's `replay` field lists those cases. The Go tool path renders the tool
+  declaration block itself (`chatcore.FuncDefJSON`), whose JSON key order and
+  separators differ from Jinja's `tojson`; that block is checked structurally
+  upstream, while the replayed history and generation prompt are compared byte
+  for byte and id for id.
+- `is_error` has no chat-template field, so the adapter carries it in the
+  content (`Error: ...`, or `Error` when empty) via
+  `contracts.ToolResultContent`; the generator applies the same rule.
+- Write tool-call `arguments` with Python's `json` spacing (`, ` and `: `).
+  The generator parses them to objects before rendering so the template's
+  `tojson` produces the same text the adapter replays. The adapter itself
+  replays a client's argument text verbatim (reformatting would break KV reuse
+  across the tool loop), so a compact client string differs from the reference
+  only in JSON spacing; the references pin the canonical form.
+- `thinking` selects the template's thinking mode; a model without thinking
+  support is asserted to reject the case (`Spec.Prompt`), not compared.
+
 Families the Go path deliberately declines (SmolLM2's `smollm` pre-tokenizer,
 llama3) pass `--require-llama-encoding`; the Go test then asserts the documented
 llama.cpp-only rejection instead of comparing ids:

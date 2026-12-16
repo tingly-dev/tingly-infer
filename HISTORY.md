@@ -12,6 +12,7 @@
 | 2026-12-15 | 本分支 | 优雅排空、就绪探针、SIGTERM 时序与强制退出；音频输入（mtmd） |
 | 2026-12-15 | 本分支 | 端到端冒烟矩阵（script/e2e、task e2e）：19/19 通过 |
 | 2026-12-15 | 本分支 | 旧补全 `/v1/completions`（Raw 绕过模板）与嵌入重排 `/v1/rerank` |
+| 2026-12-16 | 本分支 | 工具调用重放的分词一致性（Qwen2.5 / Qwen3 42/42） |
 
 ## 2026-12-15 · 旧补全与嵌入重排
 
@@ -1097,3 +1098,36 @@ TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> CGO_ENABLED=0 \
 
 假后端用例覆盖两种策略、省略 max_tokens、整轮删除、工具调用与结果配对、系统提示多字节边界、
 单条消息无法拆分，以及图像/音频永不裁剪。规则见[上下文溢出策略](.design/generation.md#上下文溢出策略)。
+
+## 2026-12-16 · 工具调用重放的分词一致性
+
+Linux 7.0.0-44-generic，共享 CPU 主机，Go 1.27，`CGO_ENABLED=0`，GoInfer v0.27.0，
+参考由 `tokenizers` 0.23.2 + `jinja2` 3.1.6（Python 3.14.7）生成。权重为共享缓存中的
+Qwen2.5-0.5B-Instruct Q8_0 与 Qwen3-0.6B Q8_0，未随仓库分发，测试时不需要 Python 和网络。
+
+`script/tokenizer/regen_reference.py` 用各模型自身的 HF 模板渲染 5 个工具重放用例并提交参考：
+assistant `tool_calls`（空 content 与非空 content）、单个与两个连续 tool 结果、`is_error` 结果，
+以及 Qwen3 开启/关闭思考。工具用例的参考只保留系统轮之后的历史与生成提示，因为 Go 工具路径
+的声明块（`FuncDefJSON`）JSON 键序与 Jinja `tojson` 不同；重放历史逐字节、逐 id 比较。
+
+| 模型 | 结果 | 说明 |
+| --- | --- | --- |
+| Qwen2.5-0.5B-Instruct Q8_0 | 42/42 逐 id 一致 | 开启思考的用例断言适配器拒绝 |
+| Qwen3-0.6B Q8_0 | 42/42 逐 id 一致 | 思考开/关各覆盖工具重放 |
+| SmolLM2-135M-Instruct Q8_0 | llama.cpp 路径 | `smollm` 预分词被拒绝，断言文档化路由 |
+
+修复的真实差异：GoInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时写成
+`<|im_start|>assistant\n\n<tool_call>`，HF 模板与 llama.cpp 只写一个换行。修复前 Qwen2.5 的
+`chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 在该位置是 **271**
+（`\n\n`），修复后为 **198**（`\n`），整段逐 id 一致。修复位于
+[Spec.RenderPrompt](internal/model/adapter.go) 的 `chatml` 分支，历史规则与 qwen3 关闭思考的
+骨架逻辑不变。
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> \
+TINGLY_QWEN3=<qwen3-0.6b-q8_0.gguf> \
+TINGLY_SMOL_Q8=<SmolLM2-135M-Instruct-Q8_0.gguf> \
+  CGO_ENABLED=0 go test ./internal/model -run TestTokenizerConformance -v -count=1
+```
+
+规则见[工具调用重放的一致性验证](.design/templates.md#工具调用重放的一致性验证)。

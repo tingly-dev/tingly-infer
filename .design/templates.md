@@ -59,6 +59,18 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 **上游候选报告（未提交，需用户批准）**：`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。建议上游区分“生成提示”与“历史轮”，或在 `ThinkOff` 下采用 `HistQwen3Think` 的历史规则。
 
+## 工具调用重放的一致性验证
+
+分词一致性语料新增 5 个工具重放用例（`chat/tool-call*`），覆盖空 content 与非空 content 的 assistant `tool_calls`、单个与两个连续 tool 结果、`is_error` 结果，以及 Qwen3 开启与关闭思考（`thinking` 字段）。语料消息使用 OpenAI 形状；`regen_reference.py` 用模型自身的 HF 模板渲染并把结果写入提交的参考文件，测试时不需要 Python 和网络。
+
+参考文件的 `rendered` 对工具用例只包含系统轮之后的历史与生成提示，而 `replay` 字段列出这些用例。原因是 Go 工具路径自己渲染工具声明块（`chatcore.FuncDefJSON` 的 JSON 键序与分隔符不同于 Jinja `tojson`），该块按结构验证（工具名、参数字段与 required 必须出现）而非逐字节；重放历史与生成提示则逐字节、逐 id 比较。语料中的工具实参写成 Python `json.dumps` 的空格形式（`, ` 与 `: `），生成器再解析为对象交给模板，使模板的 `tojson` 与适配器原样重放的实参文本一致。
+
+实参按客户端回传的原文重放，以保持工具循环的 KV 前缀（重新序列化会让重放历史偏离模型实际生成的调用文本）；Qwen2.5 模板会用 `tojson` 重新序列化实参，因此参考采用它的规范空格形式。若客户端给出紧凑文本，重放文本与 HF 参考只在空格上不同，`TestReplayedToolCallArgumentsVerbatim` 固定这一行为。
+
+`is_error` 没有对应的模板字段：GoInfer `chat.Turn`（v0.27）也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
+
+覆盖矩阵（31 文本 + 11 聊天 = 42 用例）：Qwen2.5-0.5B 与 Qwen3-0.6B 逐 id 一致 42/42；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`），SmolLM2 断言 llama.cpp 编码路径（其模板不能表达工具结果）。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
+
 ## 缓存与重载
 
 权重 ID 不随模板变化。模板摘要覆盖来源类别和源内容，目录扫描即使权重不变也重新检查模板。摘要变化时加载新实例，旧实例随快照排空，不沿用旧 KV。解析或加载失败时保留旧快照。基线比较同时核对模板摘要与渲染器。

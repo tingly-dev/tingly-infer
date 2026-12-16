@@ -122,6 +122,53 @@ func TestQwen3ThinkOffToolsKeepPlainHistory(t *testing.T) {
 	}
 }
 
+// The generic ChatML tool renderer (Qwen2.5) writes "<|im_start|>assistant\n"
+// and then "\n<tool_call>", doubling the newline for an empty-content turn.
+// The checkpoint's own template writes it only once, and only when the turn
+// has content. RenderPrompt corrects the doubled newline.
+func TestChatMLReplayedToolCallSpacing(t *testing.T) {
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	cases := []struct{ content, want string }{
+		{"", "assistant\n<tool_call>"},
+		{"Checking.", "assistant\nChecking.\n<tool_call>"},
+	}
+	for _, testCase := range cases {
+		template := chat.ChatML()
+		turns := []chat.Turn{
+			{Role: "user", Content: "Weather?"},
+			{Role: "assistant", Content: testCase.content, ToolCalls: []chat.ToolCall{{ID: "t1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}}},
+			{Role: "tool", ToolCallID: "t1", ToolName: "get_weather", Content: "25 C"},
+		}
+		got := segmentText(Spec{Format: template}.RenderPrompt(template, "", turns, tools))
+		if !strings.Contains(got, testCase.want) {
+			t.Fatalf("content %q: replay shape missing, got %q", testCase.content, got)
+		}
+		if strings.Contains(got, "assistant\n\n<tool_call>") {
+			t.Fatalf("content %q: blank line before replayed tool call: %q", testCase.content, got)
+		}
+	}
+}
+
+// Replayed tool-call arguments are carried verbatim. The client returns the
+// model's own call text, and reformatting it would move the replayed history
+// away from what the model generated, stopping KV reuse at the tool call. The
+// HF Qwen2.5 template re-serializes arguments through tojson, so the committed
+// references use that canonical spacing; this pins that other spacing is not
+// rewritten.
+func TestReplayedToolCallArgumentsVerbatim(t *testing.T) {
+	template := chat.ChatML()
+	tools := []chat.Tool{{Name: "get_weather", Description: "Weather.", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	turns := []chat.Turn{
+		{Role: "user", Content: "Weather?"},
+		{Role: "assistant", ToolCalls: []chat.ToolCall{{ID: "t1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}}},
+		{Role: "tool", ToolCallID: "t1", ToolName: "get_weather", Content: "25 C"},
+	}
+	got := segmentText(Spec{Format: template}.RenderPrompt(template, "", turns, tools))
+	if !strings.Contains(got, `{"name": "get_weather", "arguments": {"city":"Paris"}}`) {
+		t.Fatalf("arguments were rewritten instead of replayed verbatim: %q", got)
+	}
+}
+
 // A trailing assistant message is the HF loop.last prefill case, where the
 // checkpoint's template writes the scaffold inside that turn; RenderPrompt
 // deliberately leaves the structured rule in place for it.
