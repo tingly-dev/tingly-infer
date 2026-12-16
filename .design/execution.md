@@ -8,7 +8,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 |---|---|---|
 | [TinyStories](../internal/backend/stories/transformer.go) | Go 实现矩阵向量乘、RMSNorm、旋转编码、带 KV 的注意力和前向循环 | 独立参考路径，用于逐层数值调试，只有单轮贪心文本 |
 | [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
-| [llama.cpp](../internal/backend/llamacpp/own.go) | yzma（默认）或自持 [llama 绑定](../llama/doc.go) 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
+| [llama.cpp](../internal/backend/llamacpp/own.go) | 自持 [llama 绑定](../llama/doc.go) 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
 | [llama.cpp 嵌入](../internal/backend/llamacpp/own.go) | 同一 Model 的 embeddings 上下文：按 GGUF 自带的 pooling 配置，一次调用解码整个文本批次，每个序列取一条池化向量并做 L2 归一化 | 单独实现 [backend.Embedder](../internal/backend/engine.go)，不需要聊天模板；编码器模型走 llama_encode，解码器嵌入模型走 llama_decode。每次原生调用新建 context，按实际 n_ctx（至少 256 位置/序列）计入设备账本；`BatchTokens` 限制每次调用的 token 数，超过 llama.cpp 的 256 序列或 8192 位置上限时拆成多次调用 |
 
 [model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 仅对 llama 开放。Qwen2.5 Q4_K_M 两个后端均可，GoInfer 在加载时将 K 量化重量化为 w8a8 或 w4a8。原因和纯 Go 的覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
@@ -20,7 +20,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 - GoInfer CPU 默认 W8A8。W4A8 降低投影权重占用，w4a8-head4 继续压缩输出相关权重。Inkling 使用原始专家量化和 W4A8，要求 inkling2 模板。文件的 GGUF 量化名与加载后的执行布局要分开看。
 - GoInfer 的 CUDA 与 Metal 使用可选构建标签注册。显式 GPU 模式检查编译支持、实际后端、驻留状态与窗口容量。生成期间遇到 resident declined 也返回错误。见 [backend.go](../internal/device/device.go)。
 - llama.cpp 使用 GGUF 原始权重布局，拒绝 GoInfer 重量化参数。同一进程固定一个可信库目录。函数表在进程内存续，模型由 ModelFree 释放，上下文由 Free 释放。原生库存在 ABI 和进程级崩溃风险。
-- [GPU 选择与卸载](../internal/backend/llamacpp/devices.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。yzma 与自持 `llama` 绑定共用这份解析结果；own 按名称映射到自己的设备句柄并写入模型参数，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。
+- [GPU 选择与卸载](../internal/backend/llamacpp/devices.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。自持 `llama` 绑定按名称映射到自己的设备句柄并写入模型参数，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。
 
 ## 构建和验收
 
@@ -31,7 +31,7 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 [Taskfile](../Taskfile.yml) 将目标系统、CPU 架构、设备配置分开。原生默认宿主架构，交叉构建默认 macOS arm64、Windows 和 Linux amd64。CPU_ARCH 可指定 amd64 或 arm64。输出到 .local/bin/系统-架构-设备/，Windows 使用 .exe。start 在构建前检查宿主系统和架构。
 
-所有配置均使用 CGO_ENABLED=0。链接参数 main.deviceProfile 设置启动默认值，普通 go build 保持 CPU 默认值。GPU 配置通过 [profile.go](../profile/profile.go) 在 yzma 枚举的本地设备中按后端和可选的精确设备名选择，随后复用已有 GPU 卸载、预算和调度。多卡时可用 -list-gpus 和 -gpu-device 指定。Vulkan 的厂商匹配依赖设备描述，无法识别时拒绝启动。-gpu-layers 0 可显式关闭卸载。
+所有配置均使用 CGO_ENABLED=0。链接参数 main.deviceProfile 设置启动默认值，普通 go build 保持 CPU 默认值。GPU 配置通过 [profile.go](../profile/profile.go) 在自持 `llama` 绑定枚举的本地设备中按后端和可选的精确设备名选择，随后复用已有 GPU 卸载、预算和调度。多卡时可用 -list-gpus 和 -gpu-device 指定。Vulkan 的厂商匹配依赖设备描述，无法识别时拒绝启动。-gpu-layers 0 可显式关闭卸载。
 
 产物只含 Go 程序，权重、驱动、llama.cpp 动态库由部署环境提供。Linux amd64 上已交叉构建 Windows amd64 和 macOS arm64 并验证文件格式。实际运行验证覆盖 Linux CPU、无 GPU 时拒绝 AMD 配置、Qwen2.5 问答和本地服务健康检查。其他平台及 GPU 仍需真机验证。
 
@@ -41,13 +41,13 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 ## 动态库安装与发现
 
-[安装库](../internal/llamapack/install.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../internal/llamapack/assets.go)。升级时同步核对 yzma ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
+[安装库](../internal/llamapack/install.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../internal/llamapack/assets.go)。升级时同步核对 llama.cpp ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
 
 清单测试从三元组推导发行包名并校验每个归档的 URL、大小和摘要，离线即可发现拼写错误；Windows 的 cudart 名称不含构建号，测试单独覆盖这一差异。可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）对每个归档发 HEAD 比对大小，并用 GitHub release 元数据比对大小与 SHA-256，不下载归档。单元测试只校验固定清单，不联网。
 
 Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>`，打印路径后原子替换，并只保留两个备份（[installpack](../internal/installpack/installpack.go)）；下载或解压失败时旧目录保持原位。`-no-repair` 或 `LLAMA_NO_REPAIR=1` 保持拒绝行为，校验通过的目录不做任何写入。sd.cpp 安装器共用该逻辑，环境变量为 `SDCPP_NO_REPAIR`。安装目录不存在时按发行文件名复用 `lib/b13171/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
 
-[目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。只有 CPU 且整套库缺失时允许自动使用 GoInfer，校验失败直接报错。检查任务通过 yzma 加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
+[目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。只有 CPU 且整套库缺失时允许自动使用 GoInfer，校验失败直接报错。检查任务通过自持 `llama` 绑定加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
 
 Linux amd64 已实测本机 CPU 包下载、重复校验、设备检查和 task start 自动加载 Qwen2.5 Q4。另验证 macOS arm64 Metal、Windows x64 CPU 和 Vulkan 包的下载与解压。Windows x64 CUDA 的主包与 cudart 名称已对照 b13171 release 元数据确认（CUDA 12.4），但尚未在 Windows CUDA 真机下载、解压或加载；CUDA 推理与非 Linux 设备加载待真机验证。
 
@@ -73,9 +73,9 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **3. 签名**　按 tag 拉取 `llama.h`、`mtmd.h`、`mtmd-helper.h`、`ggml.h`、`ggml-backend.h` 及编译所需头文件，先用 surface 记录的 SHA-256 核对固定头文件是否与自持绑定一致，剥离注释与预处理行后按 `;` 取声明语句，归一化空白并逐符号比较。任何差异都按签名变更报告；报告同时列出扫描头文件中没有声明的 required 符号，便于发现声明搬到了别处。
 
-**4. 结构布局**　选择编译探针而不是文本解析：C++ 探针包含候选头文件，打印 yzma 与自持绑定按值填充的结构体（surface 中的参数、batch、mtmd input 结构会并入字段表）的 `sizeof` 和 `offsetof`，与固定头文件的探针结果逐项比较；固定头文件的探针结果还必须与 surface 记录的 size/offset 一致，否则说明绑定清单过期。布局偏移是 ABI 事实，文本比较只能提示人工复核；字段被删除或被移动时探针编译失败本身就是可报告的结论。`mtmd.h` 无条件包含 C++ 标准库，所以探针必须用 C++ 编译器（`CXX` 或 `c++`/`g++`/`clang++`），这是**仅开发工具**的依赖，`CGO_ENABLED=0` 构建不受影响。没有编译器时结论降级为人工复核。探针编译的是候选发行版头文件，属于可信边界之外的内容，只在开发机运行。
+**4. 结构布局**　选择编译探针而不是文本解析：C++ 探针包含候选头文件，打印自持绑定按值填充的结构体（surface 中的参数、batch、mtmd input 结构会并入字段表）的 `sizeof` 和 `offsetof`，与固定头文件的探针结果逐项比较；固定头文件的探针结果还必须与 surface 记录的 size/offset 一致，否则说明绑定清单过期。布局偏移是 ABI 事实，文本比较只能提示人工复核；字段被删除或被移动时探针编译失败本身就是可报告的结论。`mtmd.h` 无条件包含 C++ 标准库，所以探针必须用 C++ 编译器（`CXX` 或 `c++`/`g++`/`clang++`），这是**仅开发工具**的依赖，`CGO_ENABLED=0` 构建不受影响。没有编译器时结论降级为人工复核。探针编译的是候选发行版头文件，属于可信边界之外的内容，只在开发机运行。
 
-**4.5 自持绑定**　工具在子进程中以普通部署的方式调用 [llama.Check](../llama/llama.go)：解析全部绑定符号、校验 `llama_version()`、从候选目录加载 ggml 后端插件。用子进程是为了让绑定的 `llama_backend_init`/`free` 不影响后面的 yzma 行为探测。绑定拒绝候选库即 `NO-GO`；`-symbols-only` 不运行这一步。项目符号是 yzma 清单的子集，但绑定有独立的符号表和版本字符串，升级后两者都必须通过。
+**4.5 自持绑定**　工具在子进程中以普通部署的方式调用 [llama.Check](../llama/llama.go)：解析全部绑定符号、校验 `llama_version()`、从候选目录加载 ggml 后端插件。用子进程是为了让绑定的 `llama_backend_init`/`free` 不影响后面的行为探测。绑定拒绝候选库即 `NO-GO`；`-symbols-only` 不运行这一步。符号清单与绑定 surface 分别校验：清单是冻结的静态契约，绑定另有独立的符号表和版本字符串，升级后两者都必须通过。
 
 **5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线记录录制主机的 OS/架构、线程数（固定 4）、候选目录名与库自报的 `llama_version()`；CPU 型号不写入，logits 仍随 CPU/SIMD 变化。行为探测在子进程中执行，候选库崩溃或内存破坏只会让该步失败并写入报告，不会带走工具本身。用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
 
@@ -85,7 +85,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`internal/llamapack/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
-**限制**　绑定 surface 的符号目前是 yzma 清单的子集，但两者分别校验；`-surface` 可指向其他清单。交叉目标只做符号检查，绑定与行为门槛记为 caveat；头文件缺失同样降级为 caveat，只有摘要不一致或布局变化才是阻断项。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
+**限制**　绑定 surface 的符号与静态符号清单分别校验；`-surface` 可指向其他清单。交叉目标只做符号检查，绑定与行为门槛记为 caveat；头文件缺失同样降级为 caveat，只有摘要不一致或布局变化才是阻断项。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 
 ## 后端职责
 
@@ -93,7 +93,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **背景**　模型构图和量化算子迭代快。逐个用 Go 重写会让每种新架构都依赖自研实现，完整托管给外部服务又会分散资源控制。
 
-**决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。GoInfer 支持纯 Go CPU 路径，yzma 在进程内加载 llama.cpp 处理 GGUF 构图和解码。Infer 可关闭 CGO 构建。
+**决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。GoInfer 支持纯 Go CPU 路径，自持 `llama` 绑定在进程内加载 llama.cpp 处理 GGUF 构图和解码。Infer 可关闭 CGO 构建。
 
 **影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，进程内加载时原生故障会终止宿主进程。需要故障隔离时为模型开启 `Isolation`，每个副本在受监管的子进程中运行 llama.cpp，见[故障隔离](isolation.md)。
 
@@ -115,7 +115,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 在 Infer 内用 tokenizer.json 重述 smollm 的切分可以绕过名单限制，但这属于逐个预分词族的补丁，llama.cpp 还有多种预分词需要同样处理，因此未合入。Qwen2.5 Q4_K_M 原先只是固定摘要沿用了旧的 llama 限制，GoInfer 无需新增代码即可执行，该限制已解除，ID 和固定摘要准入不变。
 
-**决策**　通用路径由 llama.cpp 承担，经 yzma 动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码。确认与架构无关且有测试的小修复可以合入，例如上游预分词缺陷的修正。新模型默认交给 llama.cpp，GoInfer 上游补齐后按[适配规则](models.md#适配规则)开放。
+**决策**　通用路径由 llama.cpp 承担，经自持 `llama` 绑定动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码。确认与架构无关且有测试的小修复可以合入，例如上游预分词缺陷的修正。新模型默认交给 llama.cpp，GoInfer 上游补齐后按[适配规则](models.md#适配规则)开放。
 
 **影响**　部署方需要动态库才能使用 SmolLM2、Llama 3 等新模型。纯 Go 覆盖面随 GoInfer 上游扩展，Infer 不维护分叉。
 
@@ -140,6 +140,8 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **影响**　完整安装可离线复用。缓存多占一份压缩包空间，清理后不影响已安装目录。目录清单由本机生成，部署者需控制写权限。
 
 **验证**　运行 `go test ./internal/llamapack`。按[安装指南](../LLAMA.md#动态库安装)预置归档，禁用网络后连续执行两次 `task llama:fetch`，第二次应显示 up to date。
+
+> **历史记录**　以下各节按时间顺序记录 2026-12-16 的绑定迁移与对拍过程。文中“默认 yzma”“回滚到 yzma”等说法是当时的中间状态，已被[一步切换到自持绑定](#一步切换到自持绑定2026-12-16)取代；当前唯一实现是自持 `llama` 包。
 
 ## 自持 llama.cpp 绑定（2026-12-16）
 

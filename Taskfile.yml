@@ -8,7 +8,11 @@ vars:
   TB_PORT: '18477'
   ALIAS: local-chat
   PREFIX_SLOTS: '2'
-  MODEL: '{{.TINGLY_QWEN | default ".local/qwen.gguf"}}'
+  # MODEL stays empty unless the caller sets it, so optional flags such as
+  # `pull --model` can tell "unset" from "defaulted". DEFAULT_MODEL carries the
+  # old default for tasks that always need a model path.
+  MODEL: ''
+  DEFAULT_MODEL: '{{.TINGLY_QWEN | default ".local/qwen.gguf"}}'
   LIB: '{{.YZMA_LIB | default "auto"}}'
 
 tasks:
@@ -56,7 +60,7 @@ tasks:
       - sh: 'test "{{.SYSTEM}}/{{.MACHINE}}" = "{{OS}}/{{ARCH}}"'
         msg: Cross-target binaries can only be built here. Start on a matching host.
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       INFER_LIB: '{{.LIB}}'
     cmds:
       - task: build
@@ -117,7 +121,7 @@ tasks:
     vars: *platform
     preconditions: *native
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       INFER_LIB: '{{.LIB}}'
       INFER_HOST: '{{.BENCH_HOST}}'
       INFER_ROUNDS: '{{.ROUNDS | default "3"}}'
@@ -130,7 +134,7 @@ tasks:
     vars: *platform
     preconditions: *native
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       INFER_LIB: '{{.LIB}}'
       BENCH_REPS: '{{.REPS | default "3"}}'
       BENCH_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
@@ -264,7 +268,7 @@ tasks:
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
     cmds:
       - 'CGO_ENABLED=0 go run ./cmd/tingly-infer -inspect -model "$INFER_MODEL" {{.CLI_ARGS}}'
 
@@ -281,7 +285,7 @@ tasks:
     requires: *targets
     preconditions: *native
     env:
-      TINGLY_INFER_MODEL: '{{.MODEL}}'
+      TINGLY_INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       TINGLY_INFER_LIB: '{{.LIB}}'
       TINGLY_INFER_PROFILE: '{{.PROFILE}}'
       TINGLY_INFER_GPU_LAYERS: '{{if .TINGLY_INFER_GPU_LAYERS}}{{.TINGLY_INFER_GPU_LAYERS}}{{else if and (eq .PROFILE "metal") (not .TINGLY_INFER_VRAM_MIB)}}-2{{end}}'
@@ -413,14 +417,14 @@ tasks:
   example:qwen:
     desc: Run a local Qwen2.5 chat example and exit
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
     cmds:
       - CGO_ENABLED=0 go run ./script/example/qwen -model "$INFER_MODEL" {{.CLI_ARGS}}
 
   example:qwen:fetch:
     desc: Download and verify Qwen2.5 0.5B Q8_0 through hfcache (~645 MiB; cache first, HF_ENDPOINT applies)
     env:
-      INFER_MODEL: '{{.MODEL}}'
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
     cmds:
       - CGO_ENABLED=0 go run ./script/example/qwen -fetch -model "$INFER_MODEL"
 
@@ -477,7 +481,7 @@ tasks:
       - task: try:serve
         vars:
           KIND: qwen
-          TRY_MODEL: '{{.MODEL}}'
+          TRY_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
           LIB: '{{.QWEN_LIB}}'
           TARGET: '{{if and (eq .QWEN_LIB "none") (not (hasSuffix ":cpu" .TARGET))}}{{first (splitList ":" .TARGET)}}:cpu{{else}}{{.TARGET}}{{end}}'
 

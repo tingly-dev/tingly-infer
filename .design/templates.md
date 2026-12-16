@@ -41,14 +41,14 @@ r, err := infer.Open(path, opts)
 ## 渲染契约
 
 - [Jinja](../internal/template/render.go)使用 Gonja v2.10.0，无需 Python 和 CGO。上下文包含 messages、bos_token、eos_token、add_generation_prompt、tools 和 enable_thinking。启用严格变量解析、trim_blocks 和 lstrip_blocks。使用内存加载器与有限控制语句，支持 if、for、set、with、raw、filter、break、continue。不能跨文件导入或继承模板。模板源上限 1 MiB，外部文件上限 4 MiB，渲染结果上限 4 MiB。模板必须是合法 UTF-8。[沙箱](../internal/template/sandbox.go)拒绝 `*`、`**` 和超过 256 个拼接运算符。过滤器和字符串方法按白名单开放，填充宽度和数量有上限。每个 `set` 赋值后检查变量大小。`range` 每次渲染最多产生 262144 项。这些措施挡住了由模板指定倍数的放大，单个表达式内的线性拼接仍然存在，所以只应加载可信来源，详见[模糊测试](fuzzing.md#取舍与剩余风险)。
-- [llama.cpp](../internal/backend/llamacpp/own.go)在显式选择或 GGUF 声明内置名称时调用 `llama_chat_builtin_templates` 核对名字，再用 `llama_chat_apply_template` 渲染整段提示。自持绑定把这组符号与 `llama_model_chat_template` 一起暴露在 [llama](../llama/chat.go)；`own` 生产适配器和 `llamart` 对拍引擎直接使用它，`yzma` 适配器仍经 yzma 的同名接口。通用 Jinja 不依赖该接口。
+- [llama.cpp](../internal/backend/llamacpp/own.go)在显式选择或 GGUF 声明内置名称时调用 `llama_chat_builtin_templates` 核对名字，再用 `llama_chat_apply_template` 渲染整段提示。自持绑定把这组符号与 `llama_model_chat_template` 一起暴露在 [llama](../llama/chat.go)；`own` 生产适配器和 `llamart` 对拍引擎直接使用它。通用 Jinja 不依赖该接口。
 - 每个请求只使用一个渲染器，不拼接两种输出：Go 结构化模板、Jinja、llama.cpp 内置 renderer 或 raw 四选一。trace sample 的 `renderer` 记录实际选择；隔离 worker 的值随 Remote 回传。媒体提示按模型自带模板走原生 renderer，文本提示仍按适配器选择。
 - 两种文本渲染器各执行一次占位符渲染与一次真实渲染。将占位符按消息顺序替换为非控制段，只有模板字面内容可解析特殊标记。校验重组结果与真实结果一致：模板字面文本逐字节相同，消息内容只允许逐条去除首尾空白；拒绝丢弃、重排、重复或任意改写消息。逐条而不是全局允许空白差异，是因为 llama.cpp 内置 renderer 会按角色处理：mistral-v3 只裁剪 assistant 内容，gemma 会把 system 提示移入首个 user 轮。若模板在消息为空时改变结构（例如 gemma 对纯空白 system 提示不再输出分隔符），占位符无法重建，请求以明确错误拒绝。带工具定义、思考通道等特殊功能仍由支持这些语义的结构化模板处理。
 - 通用文本路径依然需要 GoInfer 能读出分词器和词表。兼容的 Qwen 可走 Go 分词，其他通用模型由 libllama 编码，使用后端 EOS/EOG 停止。动态库支持模型图不保证模板、分词和输出解释全部可用。
 
 ### 内置 renderer 的验证范围
 
-仓库固定的 Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 与 SmolVLM-256M 的 GGUF 都在 tokenizer.chat_template 内嵌 Jinja，文本请求因此走 GoInfer 结构化模板或 Jinja；SmolVLM 的媒体提示由 llama.cpp 按内嵌文本的标记识别为 smolvlm 内置 renderer。为了让“声明内置名”的检查点也进入验证，`llama/chat_test.go` 构造一个只含元数据的最小 GGUF，把 tokenizer.chat_template 写成 `chatml`，经 `model.Resolve` 断言 renderer 为 llama，并用占位符校验后的 `Program.Segments` 输出与 yzma 的 `ChatApplyTemplate` 逐字节比较。同一测试还对全部注册名（含长提示的缓冲区增长）比较两个实现，并检查固定名单与 `llama_chat_builtin_templates` 一致。未注册的名字在识别阶段返回 `unsupported llama.cpp chat template`，不会静默降级。
+仓库固定的 Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 与 SmolVLM-256M 的 GGUF 都在 tokenizer.chat_template 内嵌 Jinja，文本请求因此走 GoInfer 结构化模板或 Jinja；SmolVLM 的媒体提示由 llama.cpp 按内嵌文本的标记识别为 smolvlm 内置 renderer。为了让“声明内置名”的检查点也进入验证，`llama/chat_test.go` 构造一个只含元数据的最小 GGUF，把 tokenizer.chat_template 写成 `chatml`，经 `model.Resolve` 断言 renderer 为 llama，并用占位符校验后的 `Program.Segments` 输出与自持绑定的 `ChatApplyTemplate` 逐字节比较。同一测试还对全部注册名（含长提示的缓冲区增长）检查确定性与内容并按字面固定默认 chatml 布局，同时检查固定名单与 `llama_chat_builtin_templates` 一致。未注册的名字在识别阶段返回 `unsupported llama.cpp chat template`，不会静默降级。
 
 ## Qwen3 多轮历史与思考骨架
 

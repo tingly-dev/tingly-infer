@@ -135,7 +135,7 @@ task bench:report INPUT=.local/base.jsonl
 task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 ```
 
-对比 yzma、自持绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
+对比自持 `llama` 绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
 
 后端回归使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。引擎 A 是已提交基线，B 是自持绑定；`task parity:record` 显式重录基线。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端基线](.design/parity.md)。
 
@@ -1030,7 +1030,7 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 ./tingly-infer pull --config config/local.yaml --model qwen --offline
 ```
 
-仓库内也可用 `task validate CONFIG=config/qwen-0.5b.yaml`（`STRICT=1` 加严）和 `task pull CONFIG=config/qwen-0.5b.yaml MODEL=qwen DRY_RUN=1 OFFLINE=1`。
+仓库内也可用 `task validate CONFIG=config/qwen-0.5b.yaml`（`STRICT=1` 加严）和 `task pull CONFIG=config/qwen-0.5b.yaml MODEL=qwen DRY_RUN=1 OFFLINE=1`。`MODEL` 只作为可选的模型 ID 过滤：未设置时 `pull` 不会转发 `--model`，也不会采用 TINGLY_QWEN 或默认权重路径；其他任务未设置 `MODEL` 时仍按 TINGLY_QWEN、`.local/qwen.gguf` 的顺序回退。
 
 `validate` 输出服务级设置、每个模型的路径、GGUF 元数据与摘要、生命周期、放置与副本，最后给出 `summary: N model(s), N error(s), N warning(s)` 并以非零退出表示失败。它先按启动逻辑解析配置，再用 `runtime.ValidateModel` 执行与加载实例相同的选项解析（后端、KV、并发、会话、策略、offload 与放置），因此服务启动时会拒绝的选项组合也会在这里报错。它还校验服务端口、超时、排空期限、并发与队列、显存预算成对取值且需要 GPU 放置、reload.wait、routing 非负、副本数量与 placement 数量一致、KV 类型、隔离模式，以及 weights、mmproj、LoRA、生图组件的存在、大小与 SHA-256。声明了 `source` 时还会把磁盘摘要与 source 的 sha256/size 对照。缺少本机库或设备只算警告，因为同一份配置可能先在其他主机上检查；`--strict` 把它们当成错误，适合 CI。
 
