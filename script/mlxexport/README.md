@@ -13,7 +13,7 @@
 | `oracle-models.txt` | 默认的微型模型列表：llama / qwen2 / qwen3 各一个，均在 1 GB 以下 |
 | `oracle.sh` | 串起 oracle：导出图 → 生成参考 → `go test -tags mlxspike`（先要求逐位一致，再用扰动过的位置偏移证明能报错） |
 | `bench_buckets.py` | 测试用：逐分桶测导出耗时、文件大小，可选测解码一步耗时 |
-| `runner/`（`-tags mlxspike`） | Go 端验证：经 [`internal/backend/mlxgraph`](../../internal/backend/mlxgraph) 匹配清单、校验摘要，直接加载模型自己的 safetensors，分块预填充加贪心解码，与参考逐位比对；`-oracle` 模式跑对齐检查，`-perturb` 故意引入错误 |
+| `runner/`（`-tags mlxspike`） | Go 端验证：经 [`mlx/graph`](../../mlx/graph) 匹配清单、校验摘要，直接加载模型自己的 safetensors，分块预填充加贪心解码，与参考逐位比对；`-oracle` 模式跑对齐检查，`-perturb` 故意引入错误 |
 | `refs/` | 已提交的 oracle 参考文件（每个模型几十 KB），供 `go test -tags mlxspike` 直接使用 |
 | `parity.sh` | 串起以上步骤，支持 `--dry-run` |
 

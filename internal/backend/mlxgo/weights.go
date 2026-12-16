@@ -3,8 +3,8 @@ package mlxgo
 import (
 	"fmt"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxplan"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	"github.com/tingly-dev/tingly-infer/mlx/plan"
 )
 
 // floatDTypes are the checkpoint dtypes a full-precision weight, bias or norm
@@ -15,10 +15,10 @@ var floatDTypes = []string{"float16", "bfloat16", "float32"}
 // packed uint32 weight plus its per-group scales and biases; an unquantized one
 // holds just the weight. bias is the optional additive per-output bias.
 type matrix struct {
-	w      *mlxrt.Array
-	scales *mlxrt.Array
-	biases *mlxrt.Array
-	bias   *mlxrt.Array
+	w      *mlx.Array
+	scales *mlx.Array
+	biases *mlx.Array
+	bias   *mlx.Array
 	quant  bool
 	group  int
 	bits   int
@@ -27,10 +27,10 @@ type matrix struct {
 
 // layerWeights is one decoder block's parameters.
 type layerWeights struct {
-	inputNorm *mlxrt.Array
-	postNorm  *mlxrt.Array
-	qNorm     *mlxrt.Array // qwen3
-	kNorm     *mlxrt.Array // qwen3
+	inputNorm *mlx.Array
+	postNorm  *mlx.Array
+	qNorm     *mlx.Array // qwen3
+	kNorm     *mlx.Array // qwen3
 
 	q, k, v, o     matrix
 	gate, up, down matrix
@@ -40,11 +40,11 @@ type layerWeights struct {
 type weights struct {
 	embed  matrix
 	lmHead *matrix // nil when embeddings are tied
-	norm   *mlxrt.Array
+	norm   *mlx.Array
 	layers []layerWeights
 
 	// owned lists every array in load order so Close can release them once.
-	owned []*mlxrt.Array
+	owned []*mlx.Array
 }
 
 func (w *weights) release() {
@@ -58,20 +58,20 @@ func (w *weights) release() {
 
 // loader builds weights from a store, checking each tensor against the plan.
 type loader struct {
-	lib   *mlxrt.Library
-	p     *mlxplan.Plan
+	lib   *mlx.Library
+	p     *plan.Plan
 	store *store
 	w     *weights
 }
 
-func newLoader(lib *mlxrt.Library, p *mlxplan.Plan, s *store) *loader {
+func newLoader(lib *mlx.Library, p *plan.Plan, s *store) *loader {
 	return &loader{lib: lib, p: p, store: s, w: &weights{}}
 }
 
 func (l *loader) releaseAll() { l.w.release() }
 
 // keep records an array so teardown can free it, then returns it.
-func (l *loader) keep(a *mlxrt.Array) *mlxrt.Array {
+func (l *loader) keep(a *mlx.Array) *mlx.Array {
 	l.w.owned = append(l.w.owned, a)
 	return a
 }
@@ -144,11 +144,11 @@ func (l *loader) load() (*weights, error) {
 
 // quantFor resolves one module's quantization from the plan: the model
 // default, unless the plan records an embedding, lm_head or path override.
-func quantFor(p *mlxplan.Plan, path string) mlxplan.QuantSpec {
+func quantFor(p *plan.Plan, path string) plan.QuantSpec {
 	q := p.Quantization
-	var spec mlxplan.QuantSpec
+	var spec plan.QuantSpec
 	if q.Enabled {
-		spec = mlxplan.QuantSpec{Quantized: true, Bits: q.Bits, GroupSize: q.GroupSize, Mode: q.Mode}
+		spec = plan.QuantSpec{Quantized: true, Bits: q.Bits, GroupSize: q.GroupSize, Mode: q.Mode}
 	}
 	switch path {
 	case "model.embed_tokens":
@@ -234,7 +234,7 @@ func (l *loader) matrix(path string, in, out int, bias bool) (matrix, error) {
 	return m, nil
 }
 
-func (l *loader) biasTensor(path string, out int) (*mlxrt.Array, error) {
+func (l *loader) biasTensor(path string, out int) (*mlx.Array, error) {
 	a, _, err := l.store.array(l.lib, path+".bias", []int{out}, floatDTypes...)
 	if err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func (l *loader) biasTensor(path string, out int) (*mlxrt.Array, error) {
 	return l.keep(a), nil
 }
 
-func (l *loader) norm(path string, dim int) (*mlxrt.Array, error) {
+func (l *loader) norm(path string, dim int) (*mlx.Array, error) {
 	a, _, err := l.store.array(l.lib, path+".weight", []int{dim}, floatDTypes...)
 	if err != nil {
 		return nil, err

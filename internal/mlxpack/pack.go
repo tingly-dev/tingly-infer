@@ -21,15 +21,15 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/tingly-dev/tingly-infer/internal/limitread"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 // Version is the MLX release both halves must agree on. It is duplicated from
-// internal/backend/mlxrt on purpose: the packer must fail closed if a wheel or
+// mlx on purpose: the packer must fail closed if a wheel or
 // mlx-c commit drifts from the binding, and a test cross-checks the two.
 const Version = "0.32.5"
 
-// MlxCCommit is the pinned mlx-c revision (see mlxrt.MlxCCommit).
+// MlxCCommit is the pinned mlx-c revision (see mlx.MlxCCommit).
 const MlxCCommit = "3a6834635226a4c3d72135ade8a5cbc8fd2cfd76"
 
 const (

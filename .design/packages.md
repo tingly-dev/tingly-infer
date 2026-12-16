@@ -1,6 +1,6 @@
 # 包边界与后端接入
 
-2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。
+2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
 
 ## 一次请求如何执行
 
@@ -41,12 +41,14 @@ flowchart TD
 | [memory](../internal/memory/vram.go) | 每个设备的预算、预留和释放 |
 | [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/gpu.go) |
 | [server](../internal/server/http.go) | 独立服务鉴权、请求校验、HTTP 状态与 SSE |
-| [backend/sdcpp](image.md) | stable-diffusion.cpp 的 purego 绑定：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪已由 runtime 接入，见[图像生成](image.md) |
-| [backend/mlxgraph](mlx.md#导出流水线2026-12-15) | 读取 `script/mlxexport` 写出的 MLX 图清单：按 config 字段、safetensors 头、MLX 版本与设备匹配图，校验 SHA-256。不加载 MLX；图由 Go 侧 [mlxgo](mlx.md#go-图构建mlxgo2026-12-15) 消费 |
-| [backend/mlxgo](mlx.md#go-图构建mlxgo2026-12-15) | 按 `mlxplan` 计划与 safetensors 权重在 Go 里构建 qwen2、llama、qwen3 模型图，固定容量 KV、独占 OS 线程，提供 `Prefill`/`Step`。未接入 runtime，当前入口是 `task bench:mlx` |
-| [backend/mlxrt](mlx.md#mlx-c-算子绑定mlxrt2026-12-15) | mlx-c 的 purego 算子绑定：类型化数组、量化 matmul、注意力、RoPE、归一化、采样与 KV 更新，错误与流按 MLX 规则处理。未接入 runtime；模型图由 Go 侧构建时使用 |
-| [backend/mlxplan](mlx.md#模型计划2026-12-15) | 从 `config.json` 与 safetensors 头生成归一化的模型计划（家族、维度、注意力、MoE、量化、分词期望），供 Go 侧图构建器消费。只读头信息、不读张量、不链接 MLX；未知字段与不支持特性报错 |
-| [backend/mlxgraph/oracle](mlx.md#对齐-oracle2026-12-15) | 对齐检查：读 mlx-lm 参考文件，按 `Step` 接口（prefill/step）逐步比较 logit 差、argmax 与贪心 token。纯 Go，不加载 MLX；MLX 与权重由调用方的 Step 提供 |
+| [sdcpp](../sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定（公共包）：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪由 runtime 接入，见[图像生成](image.md) |
+| [ggml](../ggml/doc.go) | 公共包：按 SHA-256 标识引擎目录下的 ggml 核心库，拒绝同一进程加载不同构建；llama.cpp 与 sdcpp 加载前共用 |
+| [limitread](../limitread/doc.go) | 公共包：带字节上限读取不可信文件；图清单、模型计划、下载清单等共用 |
+| [mlx](../mlx/doc.go) | mlx-c 的 purego 算子绑定（公共包）：类型化数组、量化 matmul、注意力、RoPE、归一化、采样与 KV 更新，错误与流按 MLX 规则处理。`mlxgo` 是消费者，见[mlx-c 算子绑定](mlx.md#mlx-c-算子绑定mlxrt2026-12-15) |
+| [mlx/graph](../mlx/graph/doc.go) | 公共包：读取 `script/mlxexport` 写出的 MLX 图清单，按 config 字段、safetensors 头、MLX 版本与设备匹配图，校验 SHA-256。不加载 MLX；图由 Go 侧 [mlxgo](mlx.md#go-图构建mlxgo2026-12-15) 消费 |
+| [mlx/plan](../mlx/plan/doc.go) | 公共包：从 `config.json` 与 safetensors 头生成归一化的模型计划（家族、维度、注意力、MoE、量化、分词期望），供 Go 侧图构建器消费。只读头信息、不读张量、不链接 MLX；未知字段与不支持特性报错 |
+| [mlx/graph/oracle](../mlx/graph/oracle/oracle.go) | 公共包：读 mlx-lm 参考文件，按 `Step` 接口（prefill/step）逐步比较 logit 差、argmax 与贪心 token。纯 Go，不加载 MLX；MLX 与权重由调用方的 Step 提供 |
+| [backend/mlxgo](mlx.md#go-图构建mlxgo2026-12-15) | 内部适配层：按 `mlx/plan` 计划与 safetensors 权重在 Go 里构建 qwen2、llama、qwen3 模型图，固定容量 KV、独占 OS 线程，提供 `Prefill`/`Step`。未接入 runtime，当前入口是 `task bench:mlx` |
 | [isolate](isolation.md) | 隔离子进程的帧协议、令牌握手、多路复用、看门狗与退避重启。宿主端点与子进程处理在 [runtime/isolation.go](../internal/runtime/isolation.go) 和 [runtime/worker.go](../internal/runtime/worker.go) |
 
 ## 增加一个计算后端

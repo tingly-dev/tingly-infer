@@ -499,7 +499,7 @@ Linux x86_64，Xeon E5-2698 v4，16 线程，CGO_ENABLED=0。sd.cpp `master-1247
 - 加载耗时与生成耗时未分开测量，进程内存峰值未记录。
 - 首次运行报 “No devices found”：发行版的 CPU 后端是动态加载的，需要调用 `ggml_backend_load_all_from_path`，并且必须通过 sd 库句柄解析该符号，见[绑定细节](.design/image.md#绑定细节)。
 
-复查：`TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<gguf> go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp`。
+复查：`TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<gguf> go test -count=1 -v -run TestRealGenerate ./sdcpp`。
 
 ## 2026-12-15 · MLX 导出图验证（路径 A）
 
@@ -519,7 +519,7 @@ Linux x86_64，80 核，CGO_ENABLED=0。导出环境由 uv 按 `script/mlxexport
 
 - 工具链：锁文件 `--no-deps` 安装 6 个包，89 MB，冷装 3–15 s，热装 0.13 s。对比 `pip install mlx[cpu] mlx-lm` 43 个包、324 MB、81 s，`uv` 装全部依赖 209 MB、30 s。导出器不需要 torch、transformers、huggingface_hub。
 - 不下载权重：只取 `config.json` 和 safetensors 头，远程每个模型 114–125 KB、约 3 s（含网络）；HF 缓存命中时导出 SmolLM2 共 0.45 s，峰值 RSS 约 55 MB。header、config（`--dtype float16`）、真实权重三种来源得到同一图键。config 写 `torch_dtype: bfloat16`，实际张量全为 F16，所以只用 config 时必须指定 dtype。
-- Parity：Go runner 经 `internal/backend/mlxgraph` 匹配清单、校验 SHA-256，直接读仓库自己的 `model.safetensors`，块长 16、容量 256 分块预填充 26 个 token，再贪心解码 15 步。三个模型、两种图来源，16 个位置的 logits 与 mlx-lm 原生前向最大差都为 0，贪心 token 相同。
+- Parity：Go runner 经 `mlx/graph` 匹配清单、校验 SHA-256，直接读仓库自己的 `model.safetensors`，块长 16、容量 256 分块预填充 26 个 token，再贪心解码 15 步。三个模型、两种图来源，16 个位置的 logits 与 mlx-lm 原生前向最大差都为 0，贪心 token 相同。
 - 共用：Qwen2.5-0.5B-Instruct 与 Qwen2.5-Coder-0.5B-Instruct 得到同一键 `97229e444812d5c099ba`，共用一个图文件，两者 parity 都为 0。基座 Qwen2.5-0.5B（只取头信息）也是同一键。批量 5 个仓库得到 2 个键，gemma-3-270m 因 `RotatingKVCache` 被跳过并报告。
 - 分桶：单次追踪 0.09–0.11 s，SmolLM2 384 KB（30 层），Qwen 0.5B 329 KB（24 层），与容量 512–32768、块长 1–512 无关；解码加预填充两次追踪的文件 0.2 s、767 KB。SmolLM2 解码一步（真实权重，参考 BLAS）CAP 256 为 1.26 s，4096 为 1.73 s，32768 为 5.77 s。参考 BLAS 下预填充很慢：SmolLM2 两个 16 token 块共 36 s，Qwen 0.5B 共 131 s，解码 1.2 s/步与 4.1 s/步，速度不具参考性。
 - 设备：CPU 导出的图中 RoPE、SDPA、RMSNorm 原语为 0 个（已展开为 Cos/Sin/Softmax 等）。CPU 轮子不能设置 GPU 设备。
@@ -542,10 +542,10 @@ Linux x86_64，80 核，CGO_ENABLED=0。环境同上一节（mlx 0.32.5、mlx-lm
 
 ## 2026-12-15 · MLX 算子绑定（mlxrt）
 
-Linux x86_64，80 核，CGO_ENABLED=0。`internal/backend/mlxrt` 用 purego 在运行时加载 mlx-c 提交 `3a68346`（固定 MLX v0.32.5），为 Go 侧从 config 与权重构建模型图提供类型化算子。libmlxc 由 `script/mlxrt/build.sh` 用 venv 轮子里的 `libmlx.so` 构建；Python 只在生成参考值时使用。
+Linux x86_64，80 核，CGO_ENABLED=0。`mlx` 用 purego 在运行时加载 mlx-c 提交 `3a68346`（固定 MLX v0.32.5），为 Go 侧从 config 与权重构建模型图提供类型化算子。libmlxc 由 `script/mlxrt/build.sh` 用 venv 轮子里的 `libmlx.so` 构建；Python 只在生成参考值时使用。
 
-- 参考值：Python MLX 0.32.5 生成 `internal/backend/mlxrt/testdata/ops.json`，85 个张量、46 个用例，提交后测试不运行 Python。覆盖 f32/f16/bf16 创建与转换、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu/gelu_approx/gelu_fast（含 f16 输入与输出 dtype）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum/put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与数组 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入，以及流、求值、内存统计和错误路径。
-- 本机结果：`MLX_LIB=libmlxc.so CGO_ENABLED=0 go test ./internal/backend/mlxrt` 全部通过；`CGO_ENABLED=1 go test -race` 通过；不设置 `MLX_LIB` 时算子测试跳过，`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+- 参考值：Python MLX 0.32.5 生成 `mlx/testdata/ops.json`，85 个张量、46 个用例，提交后测试不运行 Python。覆盖 f32/f16/bf16 创建与转换、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu/gelu_approx/gelu_fast（含 f16 输入与输出 dtype）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum/put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与数组 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入，以及流、求值、内存统计和错误路径。
+- 本机结果：`MLX_LIB=libmlxc.so CGO_ENABLED=0 go test ./mlx` 全部通过；`CGO_ENABLED=1 go test -race` 通过；不设置 `MLX_LIB` 时算子测试跳过，`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
 - mlx-c 里不顺手的点：`silu`/`gelu` 不是核心算子，需用 sigmoid/erf/tanh 组合；本构建未导出 `mlx_array_data_float16/bfloat16`，f16/bf16 只能 `astype(float32)` 读出；`mlx_topk_axis` 不返回索引；`argmax` 返回 uint32；`mlx_contiguous` 多一个 `allow_col_major` 参数；`mlx_string_new` 等构造器成功时句柄值为 0；转置/切片结果必须连续化后再读数据。
 - 跨平台：加载器按平台拆分，Unix 用 purego，Windows 用 `LoadLibraryEx`/`GetProcAddress`；`CGO_ENABLED=0 GOOS=windows` 与 `GOOS=darwin` 交叉构建通过。
 - 运行时约束：MLX 错误处理是进程级单例，绑定把所有调用串行化并在回调内复制错误串；流按线程，执行协程必须 `runtime.LockOSThread`。
@@ -630,7 +630,7 @@ TINGLY_SD_LIB=<sd.cpp 解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> \
 | `preload` 预热 | 启动加载 21.1 秒（含组件摘要重算与 6.5 秒探测+1 步预热生成），权重驻留 2096 MiB；首个请求 5.6 秒，不再包含加载 |
 | 损坏组件 | 预热探测在加载阶段 6 毫秒内失败（`cannot read model family`），宿主记录 failed probe 与 load_error |
 | 管理路径 | `Manager` 接受隔离生图模型；`Runtime.Worker` ready、`Probe.State=ok`；`KeepAlive` 到期关闭子进程并回到 `registered` |
-| SONAME | llama.cpp 与 sd.cpp 同进程加载时，`internal/ggml` 按 ggml 核心库 SHA-256 检测并拒绝不同构建，提示改用 `isolation: worker` |
+| SONAME | llama.cpp 与 sd.cpp 同进程加载时，`ggml` 按 ggml 核心库 SHA-256 检测并拒绝不同构建，提示改用 `isolation: worker` |
 | 测试 | 假子进程覆盖崩溃重启、卡死、取消、探测失败与摘要变化；安装器测试覆盖离线复用、符号链接保留与收据校验；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过 |
 
 命令：

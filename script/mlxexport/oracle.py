@@ -4,7 +4,7 @@ Test-data generation only (CI or a developer machine); Infer never runs
 Python. For each model this writes one JSON file holding the prompt token ids
 and, per decode position, either the full logits (small vocabularies) or the
 top-k logits and their indices, plus the argmax and greedy token. The Go
-harness (internal/backend/mlxgraph/oracle, driven by script/mlxexport/runner
+harness (mlx/graph/oracle, driven by script/mlxexport/runner
 -tags mlxspike) feeds those ids to a Go step implementation and compares.
 
     python -I oracle.py --out refs/                 # the default tiny-model list

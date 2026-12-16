@@ -46,7 +46,7 @@ TB 在进程内嵌入 Infer，llama.cpp 经 yzma/purego 作为动态库加载到
 
 **向量传输成本**　一批嵌入的回复是 `n × dim` 个 float32，gob 编码后约为 `4 × n × dim` 字节。bge-small-en-v1.5（dim 384）每条文本约 1.5 KiB，2048 条的上限约 3 MiB。嵌入本身每个原生调用耗时数毫秒到数百毫秒，一次向量复制与 gob 编码的开销可忽略；结果只回传一次，不做流式向量。若将来出现更大维度或批量，可改为分帧或共享内存，当前不需要。
 
-同一监管者也承载 stable-diffusion.cpp 生图实例与 llama.cpp 嵌入调用：帧负载增加 `ImageRequest`/`ImageReply`（PNG 输出，种子用显式 set 标志）与 `EmbedRequest`/`EmbedReply`，进度是 `EventImage` 或空进度帧，生图默认 `HangTimeout` 与 `LoadTimeout` 都是 10 分钟。宿主此时完全不加载 sd.cpp 或 llama.cpp 的嵌入上下文，ggml 不会与其它引擎共享地址空间；同进程混载 llama.cpp 与 sd.cpp 会被 `internal/ggml` 的构建检查拒绝。详见[图像生成的隔离](image.md#隔离)。
+同一监管者也承载 stable-diffusion.cpp 生图实例与 llama.cpp 嵌入调用：帧负载增加 `ImageRequest`/`ImageReply`（PNG 输出，种子用显式 set 标志）与 `EmbedRequest`/`EmbedReply`，进度是 `EventImage` 或空进度帧，生图默认 `HangTimeout` 与 `LoadTimeout` 都是 10 分钟。宿主此时完全不加载 sd.cpp 或 llama.cpp 的嵌入上下文，ggml 不会与其它引擎共享地址空间；同进程混载 llama.cpp 与 sd.cpp 会被 `ggml` 的构建检查拒绝。详见[图像生成的隔离](image.md#隔离)。
 
 **每 token 的 IPC 开销**　流式请求每个 token 产生一到两个事件帧（文本、块增量），每帧一次 gob 编码、一次管道写和一次读，量级为微秒。CPU 上 0.5B 模型每 token 约 10 毫秒以上，开销预计低于 1%。非流式请求只在结束时回传一个结果帧，另外每 250 毫秒最多发一个进度帧供看门狗使用。宿主为每个调用维护无界事件队列，慢回调不会阻塞同一子进程上的其他请求。实测见下文验证。
 

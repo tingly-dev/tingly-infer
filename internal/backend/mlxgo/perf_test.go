@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/hfcache"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph/oracle"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
 )
 
 // TestPerformance measures prefill/decode throughput, time to first token and
@@ -94,12 +94,12 @@ func TestPerformance(t *testing.T) {
 	if spec == "" {
 		spec = repo
 	}
-	device := mlxrt.CPU
+	device := mlx.CPU
 	deviceName := "cpu"
 	switch strings.ToLower(os.Getenv("MLX_PERF_DEVICE")) {
 	case "", "cpu":
 	case "gpu", "metal":
-		device, deviceName = mlxrt.GPU, "gpu"
+		device, deviceName = mlx.GPU, "gpu"
 	default:
 		t.Fatalf("bad MLX_PERF_DEVICE %q (cpu or gpu)", os.Getenv("MLX_PERF_DEVICE"))
 	}
@@ -326,7 +326,7 @@ func argmax32(v []float32) int32 {
 	return int32(best)
 }
 
-func machineInfo(lib *mlxrt.Library) perfMachine {
+func machineInfo(lib *mlx.Library) perfMachine {
 	return perfMachine{
 		OS: runtime.GOOS, Arch: runtime.GOARCH, CPU: cpuModel(),
 		LogicalCPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0),

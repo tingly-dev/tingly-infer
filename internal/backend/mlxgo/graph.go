@@ -3,16 +3,16 @@ package mlxgo
 import (
 	"fmt"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxplan"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	"github.com/tingly-dev/tingly-infer/mlx/plan"
 )
 
 // graph executes the plan's forward pass on one MLX stream. It is not safe for
 // concurrent use; Model confines it to its locked goroutine.
 type graph struct {
-	lib *mlxrt.Library
-	s   *mlxrt.Stream
-	p   *mlxplan.Plan
+	lib *mlx.Library
+	s   *mlx.Stream
+	p   *plan.Plan
 	w   *weights
 	kv  []kvCache
 
@@ -28,7 +28,7 @@ type ropeConfig struct {
 	scale       float32
 }
 
-func newGraph(lib *mlxrt.Library, s *mlxrt.Stream, p *mlxplan.Plan, w *weights) (*graph, error) {
+func newGraph(lib *mlx.Library, s *mlx.Stream, p *plan.Plan, w *weights) (*graph, error) {
 	r, err := ropeFor(p)
 	if err != nil {
 		return nil, err
@@ -44,7 +44,7 @@ func newGraph(lib *mlxrt.Library, s *mlxrt.Stream, p *mlxplan.Plan, w *weights) 
 // ropeFor translates the plan's rotary configuration. The plan supports more
 // scaling modes than the graph implements, so an unhandled one fails here
 // rather than silently using plain RoPE.
-func ropeFor(p *mlxplan.Plan) (ropeConfig, error) {
+func ropeFor(p *plan.Plan) (ropeConfig, error) {
 	r := ropeConfig{
 		dims:        p.Dims.HeadDim,
 		traditional: p.Attention.Rope.Traditional,
@@ -123,7 +123,7 @@ func (g *graph) forward(tokens []int32) ([]float32, error) {
 	}
 	defer n.Release()
 
-	last, err := n.Slice(g.s, mlxrt.Dims{0, int32(L - 1), 0}, mlxrt.Dims{1, int32(L), int32(g.p.Dims.Hidden)}, unitStride(3))
+	last, err := n.Slice(g.s, mlx.Dims{0, int32(L - 1), 0}, mlx.Dims{1, int32(L), int32(g.p.Dims.Hidden)}, unitStride(3))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (g *graph) forward(tokens []int32) ([]float32, error) {
 	}
 	defer logits.Release()
 
-	f, err := logits.Astype(g.s, mlxrt.Float32)
+	f, err := logits.Astype(g.s, mlx.Float32)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (g *graph) forward(tokens []int32) ([]float32, error) {
 // gets an explicit boolean mask. The graph only feeds Prefill (offset 0) and
 // Step (L 1) today, but the offset branch keeps a caller-supplied future path
 // correct.
-func (g *graph) mask(L, offset int) (*mlxrt.Array, string, error) {
+func (g *graph) mask(L, offset int) (*mlx.Array, string, error) {
 	switch {
 	case L == 1:
 		return nil, "", nil
@@ -163,7 +163,7 @@ func (g *graph) mask(L, offset int) (*mlxrt.Array, string, error) {
 		return nil, "causal", nil
 	}
 	S := offset + L
-	m, err := g.lib.NewBool(causalMask(L, offset), mlxrt.Dims{1, 1, int32(L), int32(S)})
+	m, err := g.lib.NewBool(causalMask(L, offset), mlx.Dims{1, 1, int32(L), int32(S)})
 	return m, "array", err
 }
 
@@ -182,8 +182,8 @@ func causalMask(L, offset int) []bool {
 	return data
 }
 
-func (g *graph) embed(tokens []int32) (*mlxrt.Array, error) {
-	idx, err := g.lib.NewInt32(tokens, mlxrt.Dims{1, int32(len(tokens))})
+func (g *graph) embed(tokens []int32) (*mlx.Array, error) {
+	idx, err := g.lib.NewInt32(tokens, mlx.Dims{1, int32(len(tokens))})
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (g *graph) embed(tokens []int32) (*mlxrt.Array, error) {
 // head projects hidden states to vocabulary logits. A tied model multiplies by
 // the embedding matrix, quantized or not, exactly as
 // mlx.nn.Embedding.as_linear does.
-func (g *graph) head(x *mlxrt.Array) (*mlxrt.Array, error) {
+func (g *graph) head(x *mlx.Array) (*mlx.Array, error) {
 	if g.w.lmHead != nil {
 		return g.linear(x, g.w.lmHead)
 	}
@@ -222,7 +222,7 @@ func (g *graph) head(x *mlxrt.Array) (*mlxrt.Array, error) {
 	if e.quant {
 		return x.QuantizedMatmul(g.s, e.w, e.scales, e.biases, true, e.group, e.bits, e.mode)
 	}
-	wt, err := e.w.Transpose(g.s, mlxrt.Dims{1, 0})
+	wt, err := e.w.Transpose(g.s, mlx.Dims{1, 0})
 	if err != nil {
 		return nil, err
 	}
@@ -230,13 +230,13 @@ func (g *graph) head(x *mlxrt.Array) (*mlxrt.Array, error) {
 	return x.Matmul(g.s, wt)
 }
 
-func (g *graph) linear(x *mlxrt.Array, m *matrix) (*mlxrt.Array, error) {
-	var y *mlxrt.Array
+func (g *graph) linear(x *mlx.Array, m *matrix) (*mlx.Array, error) {
+	var y *mlx.Array
 	var err error
 	if m.quant {
 		y, err = x.QuantizedMatmul(g.s, m.w, m.scales, m.biases, true, m.group, m.bits, m.mode)
 	} else {
-		wt, terr := m.w.Transpose(g.s, mlxrt.Dims{1, 0})
+		wt, terr := m.w.Transpose(g.s, mlx.Dims{1, 0})
 		if terr != nil {
 			return nil, terr
 		}
@@ -254,28 +254,28 @@ func (g *graph) linear(x *mlxrt.Array, m *matrix) (*mlxrt.Array, error) {
 	return y, nil
 }
 
-func (g *graph) rms(x, weight *mlxrt.Array) (*mlxrt.Array, error) {
+func (g *graph) rms(x, weight *mlx.Array) (*mlx.Array, error) {
 	return g.lib.RMSNorm(g.s, x, weight, float32(g.p.Norm.Epsilon))
 }
 
 // heads reshapes a projection result [1, L, heads*dim] to [1, heads, L, dim].
-func (g *graph) heads(x *mlxrt.Array, n, dim int) (*mlxrt.Array, error) {
+func (g *graph) heads(x *mlx.Array, n, dim int) (*mlx.Array, error) {
 	L := int32(0)
 	if s, err := x.Shape(); err != nil {
 		return nil, err
 	} else {
 		L = s[1]
 	}
-	r, err := x.Reshape(g.s, mlxrt.Dims{1, L, int32(n), int32(dim)})
+	r, err := x.Reshape(g.s, mlx.Dims{1, L, int32(n), int32(dim)})
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.Transpose(g.s, mlxrt.Dims{0, 2, 1, 3})
+	out, err := r.Transpose(g.s, mlx.Dims{0, 2, 1, 3})
 	r.Release()
 	return out, err
 }
 
-func (g *graph) block(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, maskMode string, offset int) (*mlxrt.Array, error) {
+func (g *graph) block(x *mlx.Array, lw *layerWeights, kv *kvCache, mask *mlx.Array, maskMode string, offset int) (*mlx.Array, error) {
 	n, err := g.rms(x, lw.inputNorm)
 	if err != nil {
 		return nil, err
@@ -307,7 +307,7 @@ func (g *graph) block(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt
 	return h.Add(g.s, mlp)
 }
 
-func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *mlxrt.Array, maskMode string, offset int) (*mlxrt.Array, error) {
+func (g *graph) attention(x *mlx.Array, lw *layerWeights, kv *kvCache, mask *mlx.Array, maskMode string, offset int) (*mlx.Array, error) {
 	q, err := g.linear(x, &lw.q)
 	if err != nil {
 		return nil, err
@@ -375,7 +375,7 @@ func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *m
 	defer keys.Release()
 	defer values.Release()
 
-	out, err := g.lib.ScaledDotProductAttention(g.s, qr, keys, values, mlxrt.SDPAOptions{
+	out, err := g.lib.ScaledDotProductAttention(g.s, qr, keys, values, mlx.SDPAOptions{
 		Scale:    g.scale,
 		Mask:     mask,
 		MaskMode: maskMode,
@@ -385,7 +385,7 @@ func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *m
 	}
 	defer out.Release()
 
-	merged, err := out.Transpose(g.s, mlxrt.Dims{0, 2, 1, 3})
+	merged, err := out.Transpose(g.s, mlx.Dims{0, 2, 1, 3})
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +396,7 @@ func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *m
 	} else {
 		L = s[1]
 	}
-	flat, err := merged.Reshape(g.s, mlxrt.Dims{1, L, int32(g.p.Dims.Heads * g.p.Dims.HeadDim)})
+	flat, err := merged.Reshape(g.s, mlx.Dims{1, L, int32(g.p.Dims.Heads * g.p.Dims.HeadDim)})
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +404,7 @@ func (g *graph) attention(x *mlxrt.Array, lw *layerWeights, kv *kvCache, mask *m
 	return g.linear(flat, &lw.o)
 }
 
-func (g *graph) mlp(x *mlxrt.Array, lw *layerWeights) (*mlxrt.Array, error) {
+func (g *graph) mlp(x *mlx.Array, lw *layerWeights) (*mlx.Array, error) {
 	gate, err := g.linear(x, &lw.gate)
 	if err != nil {
 		return nil, err
@@ -432,8 +432,8 @@ func (g *graph) mlp(x *mlxrt.Array, lw *layerWeights) (*mlxrt.Array, error) {
 // ropeAt applies rotary embeddings at absolute position offset. mlx_fast_rope
 // treats the scalar offset as the first position of the sequence, so the
 // prefill's L rows get positions offset..offset+L-1.
-func (g *graph) ropeAt(x *mlxrt.Array, offset int) (*mlxrt.Array, error) {
-	return g.lib.FastRope(g.s, x, mlxrt.RopeOptions{
+func (g *graph) ropeAt(x *mlx.Array, offset int) (*mlx.Array, error) {
+	return g.lib.FastRope(g.s, x, mlx.RopeOptions{
 		Dims:        g.rope.dims,
 		Traditional: g.rope.traditional,
 		Base:        g.rope.base,

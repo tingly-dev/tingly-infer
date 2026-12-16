@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
 
 // fakeWorkerImageModel is the image counterpart of fakeWorkerModel. It is an

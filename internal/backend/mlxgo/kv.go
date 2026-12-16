@@ -3,7 +3,7 @@ package mlxgo
 import (
 	"fmt"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
 )
 
 // kvStep is mlx-lm's KVCache.step: capacity grows in blocks of this many
@@ -16,7 +16,7 @@ const kvStep = 256
 // (mlx-lm writes in place); a growth copies the valid prefix into a larger
 // zero buffer first.
 type kvCache struct {
-	keys, values *mlxrt.Array
+	keys, values *mlx.Array
 	capacity     int
 	offset       int
 }
@@ -35,7 +35,7 @@ func (c *kvCache) reset() {
 // update writes k and v at the current offset and returns views of the valid
 // key/value range, [1, kvHeads, offset+L, headDim]. The caller releases the
 // returned views (the cache keeps its own buffers).
-func (c *kvCache) update(g *graph, k, v *mlxrt.Array) (*mlxrt.Array, *mlxrt.Array, error) {
+func (c *kvCache) update(g *graph, k, v *mlx.Array) (*mlx.Array, *mlx.Array, error) {
 	ks, err := k.Shape()
 	if err != nil {
 		return nil, nil, err
@@ -65,11 +65,11 @@ func (c *kvCache) update(g *graph, k, v *mlxrt.Array) (*mlxrt.Array, *mlxrt.Arra
 	used := prev + L
 	if c.keys == nil || used > c.capacity {
 		cap := (used + kvStep - 1) / kvStep * kvStep
-		nk, err := g.lib.Zeros(g.s, mlxrt.Dims{1, int32(heads), int32(cap), int32(kdim)}, kd)
+		nk, err := g.lib.Zeros(g.s, mlx.Dims{1, int32(heads), int32(cap), int32(kdim)}, kd)
 		if err != nil {
 			return nil, nil, err
 		}
-		nv, err := g.lib.Zeros(g.s, mlxrt.Dims{1, int32(heads), int32(cap), int32(vdim)}, vd)
+		nv, err := g.lib.Zeros(g.s, mlx.Dims{1, int32(heads), int32(cap), int32(vdim)}, vd)
 		if err != nil {
 			nk.Release()
 			return nil, nil, err
@@ -114,9 +114,9 @@ func (c *kvCache) update(g *graph, k, v *mlxrt.Array) (*mlxrt.Array, *mlxrt.Arra
 
 // copyPrefix copies src[..., :n, :] into the head of dst and returns the new
 // dst. src is a view owned by the cache; dst is released on success.
-func (g *graph) copyPrefix(dst, src *mlxrt.Array, heads, n, dim int) (*mlxrt.Array, error) {
-	start := mlxrt.Dims{0, 0, 0, 0}
-	stop := mlxrt.Dims{1, int32(heads), int32(n), int32(dim)}
+func (g *graph) copyPrefix(dst, src *mlx.Array, heads, n, dim int) (*mlx.Array, error) {
+	start := mlx.Dims{0, 0, 0, 0}
+	stop := mlx.Dims{1, int32(heads), int32(n), int32(dim)}
 	view, err := src.Slice(g.s, start, stop, unitStride(4))
 	if err != nil {
 		return nil, err
@@ -133,9 +133,9 @@ func (g *graph) copyPrefix(dst, src *mlxrt.Array, heads, n, dim int) (*mlxrt.Arr
 // writeRange returns a copy of dst with src written at rows [at, at+n), and
 // releases dst on success. MLX arrays are immutable, so the caller must replace
 // its buffer with the result.
-func (g *graph) writeRange(dst, src *mlxrt.Array, heads, at, n, dim int) (*mlxrt.Array, error) {
-	start := mlxrt.Dims{0, 0, int32(at), 0}
-	stop := mlxrt.Dims{1, int32(heads), int32(at + n), int32(dim)}
+func (g *graph) writeRange(dst, src *mlx.Array, heads, at, n, dim int) (*mlx.Array, error) {
+	start := mlx.Dims{0, 0, int32(at), 0}
+	stop := mlx.Dims{1, int32(heads), int32(at + n), int32(dim)}
 	out, err := dst.SliceUpdate(g.s, src, start, stop, unitStride(4))
 	if err != nil {
 		return nil, err
@@ -144,15 +144,15 @@ func (g *graph) writeRange(dst, src *mlxrt.Array, heads, at, n, dim int) (*mlxrt
 	return out, nil
 }
 
-func (g *graph) viewRange(a *mlxrt.Array, heads, from, to, dim int) (*mlxrt.Array, error) {
-	start := mlxrt.Dims{0, 0, int32(from), 0}
-	stop := mlxrt.Dims{1, int32(heads), int32(to), int32(dim)}
+func (g *graph) viewRange(a *mlx.Array, heads, from, to, dim int) (*mlx.Array, error) {
+	start := mlx.Dims{0, 0, int32(from), 0}
+	stop := mlx.Dims{1, int32(heads), int32(to), int32(dim)}
 	return a.Slice(g.s, start, stop, unitStride(4))
 }
 
 // unitStride returns n ones, the stride vector the slice ops require.
-func unitStride(n int) mlxrt.Dims {
-	d := make(mlxrt.Dims, n)
+func unitStride(n int) mlx.Dims {
+	d := make(mlx.Dims, n)
 	for i := range d {
 		d[i] = 1
 	}

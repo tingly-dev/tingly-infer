@@ -7,8 +7,8 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgraph"
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
+	"github.com/tingly-dev/tingly-infer/mlx"
+	mlxgraph "github.com/tingly-dev/tingly-infer/mlx/graph"
 )
 
 // store reads tensor data from a model directory's safetensors shards. The
@@ -76,7 +76,7 @@ func (s *store) describe(name string, shape []int, dtypes ...string) (mlxgraph.T
 
 // array reads one tensor and builds an MLX array. It returns the checkpoint
 // dtype so callers can require related tensors to agree.
-func (s *store) array(lib *mlxrt.Library, name string, shape []int, dtypes ...string) (*mlxrt.Array, string, error) {
+func (s *store) array(lib *mlx.Library, name string, shape []int, dtypes ...string) (*mlx.Array, string, error) {
 	t, err := s.describe(name, shape, dtypes...)
 	if err != nil {
 		return nil, "", err
@@ -96,7 +96,7 @@ func (s *store) array(lib *mlxrt.Library, name string, shape []int, dtypes ...st
 	}
 	dims := mlxDims(shape)
 
-	var a *mlxrt.Array
+	var a *mlx.Array
 	switch t.DType {
 	case "float16":
 		v, err := readTyped[uint16](f, off, want, n)
@@ -151,8 +151,8 @@ func elemCount(shape []int) (int, error) {
 	return n, nil
 }
 
-func mlxDims(shape []int) mlxrt.Dims {
-	d := make(mlxrt.Dims, len(shape))
+func mlxDims(shape []int) mlx.Dims {
+	d := make(mlx.Dims, len(shape))
 	for i, v := range shape {
 		d[i] = int32(v)
 	}

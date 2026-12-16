@@ -37,7 +37,7 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 [script/check/platforms.sh](../script/check/platforms.sh)（`task build:matrix`，加宿主测试为 `task check:platforms`）把平台差异固定成矩阵：linux/amd64、linux/arm64、darwin/arm64、windows/amd64 四个目标均在 CGO_ENABLED=0 下先 `go build ./cmd/... ./script/...`，再 `go vet ./...`，最后 `go vet -tags mlxspike ./...`；脚本随后在本机跑 `go test ./...` 与 `go test -run XXX -tags mlxspike ./...`。每个目标打印一行结果，首个失败立即停止并输出完整命令与日志，TARGETS 可临时改目标列表。矩阵在 Linux 主机上只证明能交叉编译和类型检查，不能替代目标机器上的加载、运行与 GPU 验证。
 
-矩阵首次运行时发现 `-tags mlxspike` 的 spike 代码（[mlxfn](../script/mlxfn/main.go)、[mlxexport/runner](../script/mlxexport/runner/mlx.go)）直接调用 `purego.Dlopen`，而 [purego](https://github.com/ebitengine/purego) 只在 darwin、freebsd、linux、netbsd 提供该符号，Windows 交叉 vet 因此失败。修复是把这些文件改成与 purego 相同的平台约束（`mlxspike && (darwin || freebsd || linux || netbsd) && !android`），Windows 上整包跳过而不是编译占位实现；已发布的 [mlxrt](../internal/backend/mlxrt/dl_windows.go) 有自己的 Windows 加载器，不受影响。
+矩阵首次运行时发现 `-tags mlxspike` 的 spike 代码（[mlxfn](../script/mlxfn/main.go)、[mlxexport/runner](../script/mlxexport/runner/mlx.go)）直接调用 `purego.Dlopen`，而 [purego](https://github.com/ebitengine/purego) 只在 darwin、freebsd、linux、netbsd 提供该符号，Windows 交叉 vet 因此失败。修复是把这些文件改成与 purego 相同的平台约束（`mlxspike && (darwin || freebsd || linux || netbsd) && !android`），Windows 上整包跳过而不是编译占位实现；已发布的 [mlxrt](../mlx/dl_windows.go) 有自己的 Windows 加载器，不受影响。
 
 ## 动态库安装与发现
 

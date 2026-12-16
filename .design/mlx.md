@@ -319,13 +319,13 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 **推荐路径 A。** 它满足用户的全部条件：模型图和内核来自 MLX，运行时没有 Python，不手写模型图，KV、会话、身份隔离、cache_control、分层卸载和预算都留在 Infer。B 作为 A 在 Mac 上性能或覆盖不达标时的备选。C 只做兜底。在 A 的阶段 1 有结论之前，(d)（TB 路由到外部 MLX 服务）仍是 Mac 用户的临时方案。
 
-2026-12-15 稍后用户把方向改为在 Go 里按 `config.json` 与权重头直接构建模型图，运行时同样没有 Python；导出流水线与 `mlxgraph` 保留为 Python 侧的对照（parity oracle）和回退路径，不再是运行时方案。见[模型计划](#模型计划2026-12-15)。
+2026-12-15 稍后用户把方向改为在 Go 里按 `config.json` 与权重头直接构建模型图，运行时同样没有 Python；导出流水线与 `mlx/graph` 保留为 Python 侧的对照（parity oracle）和回退路径，不再是运行时方案。见[模型计划](#模型计划2026-12-15)。
 
 | 阶段 | 内容 | 环境 | 退出条件 |
 |---|---|---|---|
 | 0（[#26](https://github.com/tingly-dev/tingly-infer/pull/26)） | 核实接口，Linux CPU 上端到端验证 | 本机 | 已完成：逐位一致 |
 | 0.5 | 轻量导出流水线：最小工具链、不下载权重导出、图键与共享、分桶、清单与 Go 端匹配，见[导出流水线](#导出流水线2026-12-15) | 本机 | 已完成：仅凭头信息或 config 导出的图，Go 加载真实权重后与 mlx-lm 逐位一致；两个检查点共用一张图 |
-| 0.6 | 纯 Go 模型计划 `internal/backend/mlxplan`：从 `config.json` 与 safetensors 头归一化家族、维度、注意力（RoPE 缩放、滑窗、softcap）、MoE、量化与分词期望，见[模型计划](#模型计划2026-12-15) | 本机 | 已完成：六个家族的真实 config 与头信息通过，未知字段与不支持特性全部报错，golden 与边界用例通过 |
+| 0.6 | 纯 Go 模型计划 `mlx/plan`：从 `config.json` 与 safetensors 头归一化家族、维度、注意力（RoPE 缩放、滑窗、softcap）、MoE、量化与分词期望，见[模型计划](#模型计划2026-12-15) | 本机 | 已完成：六个家族的真实 config 与头信息通过，未知字段与不支持特性全部报错，golden 与边界用例通过 |
 | 1 | 在 Mac 上用 GPU 设备导出 Qwen2.5-7B 4bit、Qwen3-30B-A3B（MoE）、一个滑动窗口模型（gemma3），用同一 Go 程序测预填充/解码 tok/s 与峰值内存，对比 mlx-lm 原生与 llama.cpp Metal（与[验证方法](#验证方法)合并） | **Apple Silicon，≥ 32 GB** | 导出图与 mlx-lm 原生相差 ≤ 5%，且相对 llama.cpp Metal 达到 1.3 倍阈值 |
 | 2 | 转换工具已由阶段 0.5 完成；build tag 下的 `internal/backend/mlx`（purego 绑定、锁线程执行器、固定缓冲区 KV 作为 `cache.State`、前缀池、safetensors 卸载、预算）；Linux CPU 上用小模型做正确性测试 | 本机即可（正确性），Mac（性能） | 假库与真实小模型测试通过，接入 Manager 与隔离 worker |
 | 3 | 批外观与 B 分桶；`RotatingKVCache`、`ArraysCache` 外观；Metal 打包（dylib + metallib + SHA-256 安装器）；macOS CI | Apple Silicon | 覆盖 3 种缓存种类，并发 1/4/16 达标 |
@@ -334,7 +334,7 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 ## 导出流水线（2026-12-15）
 
-**决定**（用户，2026-12-15）：MLX 走路径 A。图由 Python mlx-lm 离线导出成 `.mlxfn`，运行时 Go 经 purego 调 mlx-c，不需要 Python；权重直接读 mlx-community 的 safetensors；Python 只存在于转换流水线和 CI。本节记录如何让导出既轻又快。实现在 [`script/mlxexport`](../script/mlxexport/README.md)（Python，转换期）和 [`internal/backend/mlxgraph`](../internal/backend/mlxgraph)（Go，读清单、匹配、校验）。以下 **[实测]** 均在本机（Linux x86-64，80 核，MLX 0.32.5 CPU 轮子，mlx-lm 0.32.2）。
+**决定**（用户，2026-12-15）：MLX 走路径 A。图由 Python mlx-lm 离线导出成 `.mlxfn`，运行时 Go 经 purego 调 mlx-c，不需要 Python；权重直接读 mlx-community 的 safetensors；Python 只存在于转换流水线和 CI。本节记录如何让导出既轻又快。实现在 [`script/mlxexport`](../script/mlxexport/README.md)（Python，转换期）和 [`mlx/graph`](../mlx/graph)（Go，读清单、匹配、校验）。以下 **[实测]** 均在本机（Linux x86-64，80 核，MLX 0.32.5 CPU 轮子，mlx-lm 0.32.2）。
 
 ### 结论
 
@@ -404,9 +404,9 @@ oMLX 让这个取舍更清楚：它本身就是一个 Mac 上的多模型管理�
 
 分桶不进图键：同一键下每个（容量，块长）一个文件（`<key>-cap<CAP>-c<L>.mlxfn`，内含 L=1 与 L 两次追踪），新增容量只补导出缺的文件。
 
-**Go 端匹配**（`mlxgraph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异。清单为每个图记录一组“写法”（`matches`）：ModelArgs 读取且 config 中出现的原始字段、config 省略字段的默认值，以及原始 `quantization`。同键的检查点若写法不同（如把默认值显式写出），各自追加一条。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），省略字段允许缺省或等于默认值；再要求 MLX 版本与设备一致；最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致（多余张量和未知 dtype 的非参数张量不影响）。打开图文件前校验 SHA-256。批量导出先写入键、写法和模型映射再开始追踪，中断后重跑只补缺失文件。
+**Go 端匹配**（`graph.Manifest.Find`）不重算哈希，避免 Go 与 Python 的 JSON 数字格式差异。清单为每个图记录一组“写法”（`matches`）：ModelArgs 读取且 config 中出现的原始字段、config 省略字段的默认值，以及原始 `quantization`。同键的检查点若写法不同（如把默认值显式写出），各自追加一条。Go 解码模型的 `config.json` 后逐字段按值比较（`1e-05` 与 `0.00001` 相等），省略字段允许缺省或等于默认值；再要求 MLX 版本与设备一致；最后读模型 safetensors 头，要求每个图参数的名字、dtype、形状都存在且一致（多余张量和未知 dtype 的非参数张量不影响）。打开图文件前校验 SHA-256。批量导出先写入键、写法和模型映射再开始追踪，中断后重跑只补缺失文件。
 
-清单与 config 都来自模型目录，按不可信输入处理：`manifest.json`、`config.json` 与 `mlxplan` 读取的 tokenizer 文件经共享的 `internal/limitread` 做字节上限（清单 32 MiB，config 8 MiB，tokenizer 文件 16 MiB）；safetensors 头由 `mlxgraph` 自己的 `maxHeader`（100 MiB）限制，并逐条流式解码；两者都拒绝超出上限的图、层、参数、文件、匹配、分片和张量条目数，模糊测试见[输入解析模糊测试](fuzzing.md)。
+清单与 config 都来自模型目录，按不可信输入处理：`manifest.json`、`config.json` 与 `mlx/plan` 读取的 tokenizer 文件经共享的 `limitread` 做字节上限（清单 32 MiB，config 8 MiB，tokenizer 文件 16 MiB）；safetensors 头由 `mlx/graph` 自己的 `maxHeader`（100 MiB）限制，并逐条流式解码；两者都拒绝超出上限的图、层、参数、文件、匹配、分片和张量条目数，模糊测试见[输入解析模糊测试](fuzzing.md)。
 
 [实测] 批量模式对 4 个仓库只算出 2 个键：Qwen2.5-0.5B-Instruct、Qwen2.5-Coder-0.5B-Instruct、Qwen2.5-0.5B（基座）三者同键。它们的 config 在 `eos_token_id`、`max_window_layers`、`use_mrope`、`quantization_config` 上不同，这些都不是 qwen2 ModelArgs 的字段。gemma-3-270m 因含 `RotatingKVCache` 被明确跳过并报告。
 
@@ -443,13 +443,15 @@ script/mlxexport/setup.sh $S/venv --oracle
 script/mlxexport/parity.sh $S/venv <libmlxc.so> $S/parity <模型目录>...
 script/mlxexport/oracle.sh $S/venv <libmlxc.so> $S/oracle [--dry-run]
 $S/venv/bin/python -I script/mlxexport/bench_buckets.py --out $S/b.json <repo>... [--runtime]
-CGO_ENABLED=0 go test ./internal/backend/mlxgraph/...
+CGO_ENABLED=0 go test ./mlx/graph/...
 CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -v
 ```
 
 ## mlx-c 算子绑定（mlxrt，2026-12-15）
 
-用户确定模型图改在 Go 侧从 `config.json` 与权重头构建（2026-12-15），不再依赖离线导出的 `.mlxfn`。图由谁构建都需要一层类型化的 MLX 算子接口；本节记录 `internal/backend/mlxrt`：用 purego 在运行时加载 mlx-c，保持 `CGO_ENABLED=0`，运行时没有 Python。
+2026-12-16：绑定已从 `internal/backend/mlxrt` 移到仓库根部的公共包 `mlx`，可被外部程序直接 import；接口与规则不变。`mlxgraph` 与 `mlxplan` 也分别移到公共包 `mlx/graph`、`mlx/plan`，`internal/backend/mlxgo` 保留为内部适配层。
+
+用户确定模型图改在 Go 侧从 `config.json` 与权重头构建（2026-12-15），不再依赖离线导出的 `.mlxfn`。图由谁构建都需要一层类型化的 MLX 算子接口；本节记录 `mlx`：用 purego 在运行时加载 mlx-c，保持 `CGO_ENABLED=0`，运行时没有 Python。
 
 ### 范围与版本
 
@@ -476,14 +478,14 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 
 ### 使用规则
 
-- **错误**：MLX 只有一个进程级错误回调。绑定把所有原生调用放在同一把锁内，回调里立即把错误串复制成 Go 字符串（MLX 在回调返回后释放该缓冲），调用返回非零时构造 `*mlxrt.Error{Op, Detail}`。异步求值在工作线程报错时无法归属到某次调用，需要错误时用 `Eval`。
+- **错误**：MLX 只有一个进程级错误回调。绑定把所有原生调用放在同一把锁内，回调里立即把错误串复制成 Go 字符串（MLX 在回调返回后释放该缓冲），调用返回非零时构造 `*mlx.Error{Op, Detail}`。异步求值在工作线程报错时无法归属到某次调用，需要错误时用 `Eval`。
 - **线程**：MLX 0.32 的流按 OS 线程保存。执行协程必须 `runtime.LockOSThread`，并在该协程创建 `Stream`；换线程求值会得到 “There is no Stream(cpu, 0) in current thread”。
 - **所有权**：每个 `*Array` 独占一个原生句柄，`Release` 显式释放，`runtime.AddCleanup` 兜底；不可在 `Release` 后使用，也不要跨协程并发使用。KV 更新是函数式的：`SliceUpdate*` 返回新数组，调用方替换自己的句柄（这与 C 的输出句柄赋值语义一致，但避免了共享句柄）。
 - **读取数据**：`Float32s/Int32s/Uint32s/Bools` 先 `contiguous` 再 `eval` 再拷贝。转置或切片结果是带 stride 的视图，`mlx_array_data_*` 直接返回底层缓冲，不按逻辑顺序，必须连续化。
 
 ### 验证
 
-[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`internal/backend/mlxrt/testdata/ops.json`](../internal/backend/mlxrt/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
+[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
 
 ### mlx-c 上不可用或不顺手的算子
 
@@ -503,9 +505,9 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 
 ## 模型计划（2026-12-15）
 
-**决定**（用户，2026-12-15）：MLX 的模型图改由 Go 按 `config.json` 与 safetensors 头直接构建，运行时不依赖 Python，也不预先导出计算图。图构建之前先有一个归一化的**模型计划**：它把不同家族的 config 与权重布局翻译成同一套结构，图构建器只读计划，不再各自解释 config。导出流水线（`script/mlxexport`）与 `mlxgraph` 继续作为 Python 侧的对照与回退，不属于运行时路径。
+**决定**（用户，2026-12-15）：MLX 的模型图改由 Go 按 `config.json` 与 safetensors 头直接构建，运行时不依赖 Python，也不预先导出计算图。图构建之前先有一个归一化的**模型计划**：它把不同家族的 config 与权重布局翻译成同一套结构，图构建器只读计划，不再各自解释 config。导出流水线（`script/mlxexport`）与 `mlx/graph` 继续作为 Python 侧的对照与回退，不属于运行时路径。
 
-实现在 [`internal/backend/mlxplan`](../internal/backend/mlxplan)：纯 Go、`CGO_ENABLED=0`，只读 `config.json` 与 safetensors 头，不读张量数据、不链接 MLX。`Load(dir)` 读取模型目录，`Parse(config, headers)` 供测试或远程头信息使用。
+实现在 [`mlx/plan`](../mlx/plan)：纯 Go、`CGO_ENABLED=0`，只读 `config.json` 与 safetensors 头，不读张量数据、不链接 MLX。`Load(dir)` 读取模型目录，`Parse(config, headers)` 供测试或远程头信息使用。
 
 ### 计划内容
 
@@ -559,8 +561,8 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 - 失败用例：未知架构/字段、超出家族的键、longrope、共享专家、softcap、量化与权重不一致、逐专家布局、共享词嵌入矛盾。
 
 ```sh
-CGO_ENABLED=0 go test ./internal/backend/mlxplan
-CGO_ENABLED=0 go vet ./internal/backend/mlxplan
+CGO_ENABLED=0 go test ./mlx/plan
+CGO_ENABLED=0 go vet ./mlx/plan
 ```
 
 ## 对齐 Oracle（2026-12-15）
@@ -575,7 +577,7 @@ CGO_ENABLED=0 go vet ./internal/backend/mlxplan
 
 logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-64 的参考文件约 11–12 KB。[实测] 默认微型模型见 [`oracle-models.txt`](../script/mlxexport/oracle-models.txt)：SmolLM2-135M-Instruct-8bit（llama）、Qwen2.5-0.5B-Instruct-4bit（qwen2）、Qwen3-0.6B-4bit（qwen3），权重都在 1 GB 以下。权重先查 HF 缓存，缺失时才下载到 HF 缓存布局；`--dry-run` 只打印计划，不下载。
 
-**Go 端**　[`internal/backend/mlxgraph/oracle`](../internal/backend/mlxgraph/oracle) 定义 `Step` 接口（`Prefill(tokens)` 与 `Step(token)`），读参考文件并逐位置比较，输出每一步的 max |Δlogit|、argmax 是否一致、贪心 token 是否一致；不一致时打印原因并返回失败。`script/mlxexport/runner` 的 `-oracle` 模式把导出的 `.mlxfn` 包装成 `Step`，`-perturb` 把所有位置 offset 加一，模拟 rope 位置或掩码写错，用来证明检查器真的会报错。
+**Go 端**　[`mlx/graph/oracle`](../mlx/graph/oracle) 定义 `Step` 接口（`Prefill(tokens)` 与 `Step(token)`），读参考文件并逐位置比较，输出每一步的 max |Δlogit|、argmax 是否一致、贪心 token 是否一致；不一致时打印原因并返回失败。`script/mlxexport/runner` 的 `-oracle` 模式把导出的 `.mlxfn` 包装成 `Step`，`-perturb` 把所有位置 offset 加一，模拟 rope 位置或掩码写错，用来证明检查器真的会报错。
 
 **容差**　贪心 token 必须**完全一致**：图只要改了某个排名就是错的，与数值差多小无关。logits 默认允许绝对误差 5e-2（参考文件记录，`-tol` 可覆盖）。理由：float16 logits 最大约 30，一个 ULP 是 2^-6 ≈ 0.0156，不同但正确的内核顺序可能差几个 ULP；5e-2 约为该量级下的三个 ULP，仍远小于错误图的差异（本机扰动实验为 2.2–6.1，且贪心分叉）。导出的 `.mlxfn` 是 mlx-lm 自己追踪的同一张图，测试按**差 0** 断言，比这个容差更严格。
 
@@ -597,14 +599,14 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 
 ## Go 图构建（mlxgo，2026-12-15）
 
-**决定**（用户，2026-12-15）：不再依赖离线导出的计算图。`internal/backend/mlxgo` 直接读 `mlxplan` 给出的计划与模型目录里的 safetensors 权重，用 `mlxrt` 在 Go 里建图并执行；运行时没有 Python，测试也不需要 Python（参考文件已提交）。导出流水线（`script/mlxexport` + `mlxgraph` 清单）保留为对照，不属于运行时路径。
+**决定**（用户，2026-12-15）：不再依赖离线导出的计算图。`internal/backend/mlxgo` 直接读 `mlx/plan` 给出的计划与模型目录里的 safetensors 权重，用 `mlx` 在 Go 里建图并执行；运行时没有 Python，测试也不需要 Python（参考文件已提交）。导出流水线（`script/mlxexport` + `mlx/graph` 清单）保留为对照，不属于运行时路径。
 
 ### 接口与所有权
 
-- `Open(dir, Options{Library, Plan, Device})`：`Plan` 为空时用 `mlxplan.Load(dir)`；先 `checkPlan`，再由模型自己的执行 goroutine 建流、加载权重。权重加载失败在 `Open` 返回，不留下半加载实例。
-- `Prefill(tokens) []float32` 与 `Step(token) []float32` 满足 `mlxgraph/oracle.Step`。`Prefill` 重置 KV 并返回最后一个位置的 logits；`Step` 追加一个 token。采样继续用现有的 Go 采样器，图只输出 logits。
+- `Open(dir, Options{Library, Plan, Device})`：`Plan` 为空时用 `plan.Load(dir)`；先 `checkPlan`，再由模型自己的执行 goroutine 建流、加载权重。权重加载失败在 `Open` 返回，不留下半加载实例。
+- `Prefill(tokens) []float32` 与 `Step(token) []float32` 满足 `graph/oracle.Step`。`Prefill` 重置 KV 并返回最后一个位置的 logits；`Step` 追加一个 token。采样继续用现有的 Go 采样器，图只输出 logits。
 - **线程**：MLX 的流按 OS 线程保存。`Model` 启动一个 `runtime.LockOSThread` 的 goroutine，在该线程创建流、加载权重并执行所有算子；`Prefill`/`Step` 通过 channel 把请求交给它，调用方无需自己锁线程。KV 是模型状态，因此**一个 Model 同时只服务一个序列**；Manager 应为每个并发解码序列（或隔离 worker）各持一个 Model，卸载时 `Close` 释放全部数组、流与线程。
-- **权重**：`mlxgraph.ReadTensors` 现在保留 safetensors 的 `data_offsets`，`mlxgo` 据此用 `ReadAt` 只读需要的张量。支持 f16、bf16、f32 与 affine 量化（packed uint32 权重 + f16/bf16/f32 的 scales/biases；2/4/6/8 bit，packed 宽度须能整除输入列）；逐模块的量化参数从 `Plan.Quantization` 的默认值、embedding/lm_head 覆盖与路径覆盖解析。每个模块的名称、形状、dtype 都与计划的几何核对后才建数组。
+- **权重**：`graph.ReadTensors` 现在保留 safetensors 的 `data_offsets`，`mlxgo` 据此用 `ReadAt` 只读需要的张量。支持 f16、bf16、f32 与 affine 量化（packed uint32 权重 + f16/bf16/f32 的 scales/biases；2/4/6/8 bit，packed 宽度须能整除输入列）；逐模块的量化参数从 `Plan.Quantization` 的默认值、embedding/lm_head 覆盖与路径覆盖解析。每个模块的名称、形状、dtype 都与计划的几何核对后才建数组。
 - **KV**：每层 `[1, KVHeads, capacity, headDim]` 固定缓冲区，容量以 256 为块增长（与 mlx-lm 的 `KVCache.step` 同量级）；增长时把有效前缀 `slice_update` 进更大的零缓冲区，解码步写入后把有效区间交给 SDPA。MLX 数组不可变，所以每次更新都是函数式替换。
 
 ### 家族与特性矩阵
@@ -627,7 +629,7 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 - **预填充的因果掩码**：mlx-lm 在空缓存时把 `"causal"` 交给融合 SDPA，在已有缓存且 `L>1` 时构造 `j <= offset+i` 的布尔掩码；`L==1` 且无窗口时根本不传掩码。Go 端照抄这三条分支：`L==1` 无掩码，`offset==0` 用 causal 模式（避免 O(L²) 的布尔数组），`offset>0` 才构造 `[1,1,L,S]` 布尔掩码。关键是查询位置用**绝对位置** `offset+i`。
 - **RoPE 的 offset**：`mlx_fast_rope` 的标量 offset 是该行的起始位置，所以预填充传入缓存长度即可让 L 行依次得到 `offset..offset+L-1`，不需要逐位置数组（逐行 offset 只在左填充批处理时需要）。
 - **SDPA 的 KV 布局**：键值必须是 `[1, KVHeads, S, headDim]`，GQA 由 SDPA 自己广播查询头。KV 缓冲保留容量，但交给 SDPA 的必须是 `[0:offset]` 视图；容量只影响内存与拷贝，不能进注意力。`mlx_slice_update` 要求显式的逐维 stride 向量（传 nil 会报 “Invalid number of indices or strides”），这是第一次跑通前唯一的接口坑。
-- **量化分组**：packed 权重的最后一维是 `in*bits/32`，scales/biases 是 `[out, in/group_size]`；两者由计划从权重头反推，`Open` 再用同一参数建数组。量化 embedding 不能直接查表：要按行 `take` packed 权重、scales、biases 后 `mlx_dequantize`，输出 dtype 由 scales 决定；tied lm_head 则直接对 embedding 的 packed 权重做 `quantized_matmul(transpose=true)`。`mlxrt` 为此新增了 `mlx_dequantize` 绑定。
+- **量化分组**：packed 权重的最后一维是 `in*bits/32`，scales/biases 是 `[out, in/group_size]`；两者由计划从权重头反推，`Open` 再用同一参数建数组。量化 embedding 不能直接查表：要按行 `take` packed 权重、scales、biases 后 `mlx_dequantize`，输出 dtype 由 scales 决定；tied lm_head 则直接对 embedding 的 packed 权重做 `quantized_matmul(transpose=true)`。`mlx` 为此新增了 `mlx_dequantize` 绑定。
 - **bf16**：Qwen3 的 scales 是 bf16，量化 matmul 的输出与后续激活因此都是 bf16；不能把常量或权重提升为 f32，否则参考会按 f16/bf16 的心算路径产生不同舍入。
 - **取最后位置再算 lm_head**：mlx-lm 先对整段算 lm_head 再取最后一行；按行独立的矩阵乘可以先切最后一行，数值相同且省掉 `L-1` 行的大词表投影。
 
@@ -679,10 +681,10 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 目标：`task serve:mlx MODEL=<mlx 模型目录> MLX_LIB=<libmlxc.so>` 启动与现有 OpenAI/Anthropic 端点相同的服务，只把引擎换成 `mlxgo`。建议作为独立线程实现，步骤如下：
 
 1. **引擎适配**：在 `internal/backend` 增加 MLX engine，实现现有 Engine 接口（加载、生成、取消、Close）。每个并发序列持有一个 `mlxgo.Model`（KV 是模型状态），用实例池按并发数创建；Model 自己锁定执行线程，Manager 不需要再锁线程。
-2. **模型识别**：在服务配置里显式声明 `engine: mlx`，避免把 GGUF 误判为 MLX。目录必须含 `config.json`、`model*.safetensors`、`tokenizer.json` 与对话模板；`mlxplan` 已给出期望的模型类型、预分词器与模板候选。
+2. **模型识别**：在服务配置里显式声明 `engine: mlx`，避免把 GGUF 误判为 MLX。目录必须含 `config.json`、`model*.safetensors`、`tokenizer.json` 与对话模板；`mlx/plan` 已给出期望的模型类型、预分词器与模板候选。
 3. **分词与模板**：复用现有 Go 的 `tokenizer.json` 加载与 Jinja 模板；输出侧用同一分词器解码。先确认与 mlx-community 仓库的 tokenizer 配置一致。
 4. **生成循环**：`Prefill(prompt ids)` → 现有 Go 采样器 → `Step(token)` 循环；图只输出 logits，采样、停止、用量与流式都在现有生成层。
-5. **设备与内存**：Mac 默认 GPU（Metal），其他平台 CPU；`mlxrt.Memory.SetLimit` 可接入现有预算。0.5B 4bit 的权重驻留约 0.28 GB，0.6B 约 0.34 GB，按模型估算并可校准。
+5. **设备与内存**：Mac 默认 GPU（Metal），其他平台 CPU；`mlx.Memory.SetLimit` 可接入现有预算。0.5B 4bit 的权重驻留约 0.28 GB，0.6B 约 0.34 GB，按模型估算并可校准。
 6. **前缀缓存（后续）**：KV 已有固定容量与 offset，可暴露快照/复用；首版不做，文档声明与前缀池、cache_control 不兼容。
 7. **Taskfile**：`serve:mlx` 检查 `MLX_LIB` 与模型目录后复用 `serve` 的配置路径；另加 `curl:mlx` 冒烟。先在 Mac 真机通过后再作为默认可用路径。
 
@@ -690,7 +692,7 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 
 ### 新家族的成本
 
-- **映射到 dense 路径的家族**（llama 类、qwen 类）：约半天到一天。多数工作只在计划里加键与默认值；图、权重加载、KV 与线程复用。实际观察：llama 只需把 SmolLM2 的两个 transformers.js 元数据键（`is_llama_config`、`rope_interleaved`）加入 `mlxplan` 的忽略列表，图无改动；qwen3 的 q/k norm 已在通用路径中，图代码没有为它单独改一行。
+- **映射到 dense 路径的家族**（llama 类、qwen 类）：约半天到一天。多数工作只在计划里加键与默认值；图、权重加载、KV 与线程复用。实际观察：llama 只需把 SmolLM2 的两个 transformers.js 元数据键（`is_llama_config`、`rope_interleaved`）加入 `mlx/plan` 的忽略列表，图无改动；qwen3 的 q/k norm 已在通用路径中，图代码没有为它单独改一行。
 - **需要新 block 的家族**（MoE、gemma3）：约 2–4 天，主要是计划字段、权重布局（融合 `switch_mlp`）、块实现与一份新的 oracle 参考；MoE 还要处理 router 的 top-k 与权重归一化。
 - **需要新 RoPE 缩放的家族**：每种缩放约半天，用 Go 计算 freqs 后交给 `FastRope`，并且必须有对应参考模型。当前只有 default/linear；其余在 `Open` 报错。
 
@@ -703,7 +705,7 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 | `libmlx.dylib`、`mlx.metallib` | `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` 的 `mlx/lib/` | Metal 内核在 `mlx.metallib` 里，由 `libmlx.dylib` 从同目录加载；换版本必须同时换 |
 | `libmlxc.dylib` | 从 [mlx-c](https://github.com/ml-explore/mlx-c) 提交 `3a68346` 源码构建 | mlx-c 把 MLX 版本编进 `mlx_version`，并对 MLX 的 ABI 有要求；与 MLX 0.32.5 编译在一起 |
 
-`internal/backend/mlxrt` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`internal/backend/mlxrt/lib.go`）。安装器把同一组值写在 `internal/mlxpack` 与 `script/mlx/assets.go`，`go test ./script/mlx` 交叉核对三处一致，避免只改一处。
+`mlx` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`mlx/lib.go`）。安装器把同一组值写在 `internal/mlxpack` 与 `script/mlx/assets.go`，`go test ./script/mlx` 交叉核对三处一致，避免只改一处。
 
 ### 固定清单
 
@@ -755,7 +757,7 @@ script/mlxrt/package.sh dist
 
 ### 版本一致性
 
-`task mlx:check` 在 macOS 上先用 purego 加载 `libmlx.dylib`，再通过 `mlxrt.Open` 加载 `libmlxc.dylib` 并解析绑定用到的全部符号，最后读 `mlx_version`。如果 libmlxc 报告的版本与 `install.json`/清单记录的 libmlx 版本不一致（例如手工换了 wheel 里的 dylib），检查失败并提示删除目录后重新 `fetch`，不会带着错配的库继续跑模型。
+`task mlx:check` 在 macOS 上先用 purego 加载 `libmlx.dylib`，再通过 `mlx.Open` 加载 `libmlxc.dylib` 并解析绑定用到的全部符号，最后读 `mlx_version`。如果 libmlxc 报告的版本与 `install.json`/清单记录的 libmlx 版本不一致（例如手工换了 wheel 里的 dylib），检查失败并提示删除目录后重新 `fetch`，不会带着错配的库继续跑模型。
 
 ### 验证状态
 

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxrt"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
+	"github.com/tingly-dev/tingly-infer/mlx"
 )
 
 func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
@@ -232,12 +232,12 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("expected only darwin-arm64 to be provisioned, got %v", packages)
 	}
 	sp := packages["darwin-arm64"]
-	for _, want := range []string{mlxpack.Version, mlxrt.MLXVersion} {
+	for _, want := range []string{mlxpack.Version, mlx.MLXVersion} {
 		if sp.mlxVersion != want {
 			t.Fatalf("manifest MLX %q, want %q", sp.mlxVersion, want)
 		}
 	}
-	for _, want := range []string{mlxpack.MlxCCommit, mlxrt.MlxCCommit} {
+	for _, want := range []string{mlxpack.MlxCCommit, mlx.MlxCCommit} {
 		if sp.mlxc.commit != want {
 			t.Fatalf("manifest mlx-c %q, want %q", sp.mlxc.commit, want)
 		}

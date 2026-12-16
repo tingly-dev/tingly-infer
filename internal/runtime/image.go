@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/sdcpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -26,6 +25,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 	"github.com/townsendmerino/aikit/v2/gguf"
 )
 

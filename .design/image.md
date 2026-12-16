@@ -117,7 +117,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 | 纯 Go 实现 | 需要逐架构编写 DiT、VAE 和文本编码器，与[不做逐架构工作](execution.md#纯-go-路径的定位)的原则冲突，原则上否决 |
 | 调用 `sd-server` 或 `sd-cli` 子进程 | 不需要 FFI，但进度、取消和错误只能解析文本或 HTTP。每次请求都要重新加载组件（CLI），或者 server 自带的调度与 Infer 的管理层重叠。保留为 FFI 不可用平台的退路 |
 
-**选择**　采用第一种：新增 [internal/backend/sdcpp](../internal/backend/sdcpp/sdcpp.go)，用 purego 的 Dlopen 和 RegisterLibFunc 绑定不透明选项 API。只绑定 master 的新接口，缺少新符号的旧版本在加载时被拒绝，不维护两套结构体布局。
+**选择**　采用第一种：新增 [sdcpp](../sdcpp/sdcpp.go)，用 purego 的 Dlopen 和 RegisterLibFunc 绑定不透明选项 API。只绑定 master 的新接口，缺少新符号的旧版本在加载时被拒绝，不维护两套结构体布局。
 
 **代价**
 
@@ -126,7 +126,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 - 原生崩溃会带走宿主进程，所以生图实例可以放进隔离子进程，见下文。
 - 进度回调和日志回调各占一个 purego 回调槽（槽位从不释放，至少 2000 个），全进程共享，按 userdata 分派。
 
-**验证**　[sdcpp_test.go](../internal/backend/sdcpp/sdcpp_test.go) 用假库覆盖选项映射、进度、随机种子、取消与 RESET、忙碌拒绝、错误映射和资源释放。[real_test.go](../internal/backend/sdcpp/real_test.go) 在设置 `TINGLY_SD_LIB` 和 `TINGLY_SD_MODEL` 时加载真实库生成图片，结果见[原型实测](#原型实测)。
+**验证**　[sdcpp_test.go](../sdcpp/sdcpp_test.go) 用假库覆盖选项映射、进度、随机种子、取消与 RESET、忙碌拒绝、错误映射和资源释放。[real_test.go](../sdcpp/real_test.go) 在设置 `TINGLY_SD_LIB` 和 `TINGLY_SD_MODEL` 时加载真实库生成图片，结果见[原型实测](#原型实测)。
 
 ### 绑定细节
 
@@ -142,7 +142,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 llama.cpp（yzma）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。
 
-现在由 `internal/ggml` 在加载时强制检查：两个引擎各自目录下的 ggml 核心库（`libggml.so` / `libggml.dylib` / `ggml.dll`）按 SHA-256 标识，同一进程内只允许同一份构建。不同构建（或无法确认，例如静态链接进引擎）时加载失败，错误信息要求把生图模型放进 worker（`isolation: worker`）。注册表是进程级的，所以隔离子进程只加载自己的引擎，不受宿主影响。这样宿主进程不会同时映射两份 ggml，生图默认推荐的隔离模式也自然满足该约束。
+现在由 `ggml` 在加载时强制检查：两个引擎各自目录下的 ggml 核心库（`libggml.so` / `libggml.dylib` / `ggml.dll`）按 SHA-256 标识，同一进程内只允许同一份构建。不同构建（或无法确认，例如静态链接进引擎）时加载失败，错误信息要求把生图模型放进 worker（`isolation: worker`）。注册表是进程级的，所以隔离子进程只加载自己的引擎，不受宿主影响。这样宿主进程不会同时映射两份 ggml，生图默认推荐的隔离模式也自然满足该约束。
 
 ## 接入管理层（第二阶段设计）
 
@@ -324,7 +324,7 @@ task image:fetch IMAGE_MODEL=qwen-image-q4-k-m
 
 ```sh
 TINGLY_SD_LIB=<解压目录> TINGLY_SD_MODEL=<sd_turbo-f16-q8_0.gguf> TINGLY_SD_OUT=cat.png \
-  CGO_ENABLED=0 go test -count=1 -v -run TestRealGenerate ./internal/backend/sdcpp
+  CGO_ENABLED=0 go test -count=1 -v -run TestRealGenerate ./sdcpp
 ```
 
 ## 第二阶段实测：Manager 进程内接入（2026-12-15）
@@ -387,7 +387,7 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 
 - `task sdcpp:fetch`（`script/sdcpp`）安装固定发行版 `master-1247-bb5af6a` 到 `lib/sdcpp/<version>/<target>/`，每个归档固定大小与 SHA-256，优先复用 `lib/sdcpp/.archives/` 中校验通过的压缩包，先解压到同级临时目录再原子改名。`-check` 校验已安装目录；归档内是符号链接时按链接重建，不当成副本。
 - 目前固定 Linux CPU/Vulkan、macOS arm64 与 Windows CPU/Vulkan。上游没有 Linux CUDA 与 Linux arm64 预编译包；Linux CUDA 需自行构建。
-- `internal/ggml` 在加载 llama.cpp 或 sd.cpp 前按 SHA-256 标识其目录下的 ggml 核心库。同一进程只允许同一份构建；不同构建或无法确认（静态链接）时加载失败，错误提示改用 `isolation: worker`。注册表是进程级的，隔离子进程各有一份。
+- `ggml` 在加载 llama.cpp 或 sd.cpp 前按 SHA-256 标识其目录下的 ggml 核心库。同一进程只允许同一份构建；不同构建或无法确认（静态链接）时加载失败，错误提示改用 `isolation: worker`。注册表是进程级的，隔离子进程各有一份。
 
 **预热探测**
 

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
-	"github.com/tingly-dev/tingly-infer/internal/limitread"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 // maxSuiteBytes bounds a benchmark suite descriptor. It names models and

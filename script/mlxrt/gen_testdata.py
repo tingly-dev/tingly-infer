@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Generate reference values for internal/backend/mlxrt tests.
+"""Generate reference values for mlx tests.
 
 This is CI/conversion-time only: the Go tests read the committed JSON and
 never run Python. It pins the same MLX release as the binding (0.32.5); the
 values are only meaningful for that version, because op fusion and
 accumulation order can change between releases.
 
-    python -I script/mlxrt/gen_testdata.py --out internal/backend/mlxrt/testdata/ops.json
+    python -I script/mlxrt/gen_testdata.py --out mlx/testdata/ops.json
 
 Every case names its input tensors and expected output tensor. Floating
 outputs are stored as float32; float16 and bfloat16 tensors are stored as raw

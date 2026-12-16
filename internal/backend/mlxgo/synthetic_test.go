@@ -10,7 +10,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/backend/mlxplan"
+	"github.com/tingly-dev/tingly-infer/mlx/plan"
 )
 
 // TestSyntheticGrowth runs a one-layer model of tiny dimensions with weights
@@ -30,18 +30,18 @@ func TestSyntheticGrowth(t *testing.T) {
 		inter  = 16
 		vocab  = 16
 	)
-	p := &mlxplan.Plan{
-		Format:       mlxplan.Format,
-		Architecture: mlxplan.Architecture{Family: mlxplan.Qwen2, ModelType: "qwen2", Module: "qwen2", Class: "Qwen2ForCausalLM"},
-		Dims:         mlxplan.Dims{Hidden: hidden, Layers: 1, Heads: heads, KVHeads: kv, HeadDim: dim, Intermediate: inter, Vocab: vocab},
-		Attention: mlxplan.Attention{
+	p := &plan.Plan{
+		Format:       plan.Format,
+		Architecture: plan.Architecture{Family: plan.Qwen2, ModelType: "qwen2", Module: "qwen2", Class: "Qwen2ForCausalLM"},
+		Dims:         plan.Dims{Hidden: hidden, Layers: 1, Heads: heads, KVHeads: kv, HeadDim: dim, Intermediate: inter, Vocab: vocab},
+		Attention: plan.Attention{
 			Scale:   math.Pow(dim, -0.5),
-			Rope:    mlxplan.Rope{Theta: 10000, Scaling: &mlxplan.RopeScaling{Type: "linear", Factor: 2}},
+			Rope:    plan.Rope{Theta: 10000, Scaling: &plan.RopeScaling{Type: "linear", Factor: 2}},
 			QKVBias: true, OBias: true,
 		},
-		Norm: mlxplan.Norm{Type: "rmsnorm", Epsilon: 1e-5},
-		MLP:  mlxplan.MLP{Act: "silu", Gated: true, Bias: true},
-		Layers: []mlxplan.Layer{
+		Norm: plan.Norm{Type: "rmsnorm", Epsilon: 1e-5},
+		MLP:  plan.MLP{Act: "silu", Gated: true, Bias: true},
+		Layers: []plan.Layer{
 			{Index: 0, Attention: "full", MLP: "dense"},
 		},
 	}
