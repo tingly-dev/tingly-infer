@@ -145,7 +145,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **背景**　llama 路径经 yzma v1.35.0 调用 libllama，第三方绑定把可用的 llama.cpp 版本锁在它支持的范围；用户决定把依赖转为自持，以测试基线和工具驱动升级。
 
-**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13171 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.1.1-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 176 字节，purego 升级到 v0.11.3（32 个 syscall 槽）。
+**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13171 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h` 与 `mtmd-helper.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本，并用 `library: mtmd` 标出必须绑定到 `libmtmd` 的符号。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.1.1-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 176 字节，purego 升级到 v0.11.3（32 个 syscall 槽）。
 
 **影响**　公共包只依赖标准库和 purego，可被外部 Go 模块引用；llama 库路径必须显式给出，不查找系统路径或环境变量（调用后的 GGML 后端注册仍可能读取 `GGML_BACKEND_PATH`）。错误可经 `errors.Is/As` 区分缺符号、版本不符、未加载和已关闭句柄，缺符号时一次列出全部缺失名称。结构布局无法在运行时校验，因此清单记录头文件摘要与布局，换版本必须重新生成并审阅清单 diff。生成器不展开 `#if` 条件分支，所选声明必须位于无条件代码；不翻译联合体、位域、内联函数指针字段或匿名嵌套聚合，选中时直接报错。purego 只在 linux/darwin amd64/arm64 上支持按值结构体，其他平台 `New` 返回 `ErrUnsupportedPlatform`，交叉构建不受影响。本 PR 未迁移调用点，yzma 仍是现网路径。
 
@@ -161,7 +161,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **影响**　迁移失败的用例会指出第一个分歧阶段，而不是整段输出不同。对拍覆盖 CPU、单序列、短输出，不替代性能与并发回归。
 
-**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定目前只覆盖文本，embedding、媒体和适配器用例会在实现对应能力后自动参与比较。
+**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定现已覆盖文本、embedding、媒体与适配器；只有声明 llama.cpp 内建 renderer 的检查点仍按缺失符号跳过。
 
 ## 迁移门禁（2026-12-16）
 
@@ -177,13 +177,22 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 | qwen25-prefix | KV 序列截断与重放 |
 | qwen25-kv-q8 | 量化 KV 上下文参数 |
 | qwen3-thinking-on / qwen3-thinking-off | 第二模型族与 reasoning 渲染 |
+| bge-embed | encoder-only 模型、`llama_encode`、池化序列向量 |
+| smolvlm-vision | mtmd 投影加载、图像分块、helper eval 与贪心回答 |
+| qwen25-lora | 适配器加载、metadata getter、scale 1 生效与 scale 0 等于基座 |
 
-**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0 与 Qwen3-0.6B Q8_0 上七项全部 pass；`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8` 的 `max_abs=0`。`bge-embed`、`smolvlm-vision`、`qwen25-lora` 以缺失符号为原因 skip，`lfm2-audio` 因本机无权重 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
+`lfm2-audio` 不列入 required：它的权重、投影器和 WAV 样本都未固定，缺少环境变量时按已知缺口 skip。
+
+**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA（r=8）上十项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。`lfm2-audio` 因 `TINGLY_AUDIO` 未设置 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
+
+**剩余表面绑定**　三项表面按以下方式接入：
+
+- **embeddings**：生成器新增 `llama_model_n_embd_out`、`llama_get_embeddings_seq`、`llama_get_embeddings` 和 `llama_encode`；[llama](../llama/llama.go) 暴露 `Model.NEmbdOut`、`Context.Encode`、`Context.EmbeddingsSeq`/`Embeddings`，`ContextParams` 增加 `PoolingType`。`llamart` 用 `llama_encode` 跑 encoder-only 检查点，其余模型仍用 `llama_decode`。
+- **adapters**：生成 `llama_adapter_lora_init/free`、`llama_set_adapters_lora` 和四个 metadata getter；[llama](../llama/llama.go) 增加 `Adapter`（含 `MetaCount`/`MetaKey`/`MetaValue`/`MetaValueAt`）与 `Context.SetAdapters`。适配器持有模型引用，`Free` 顺序不再依赖调用方。
+- **mtmd**：生成器支持 `library: mtmd` 分组，把 `mtmd_*` 符号绑定到同目录的 `libmtmd.so`/`.dylib` 而不是 `libllama`；`mtmd-helper.h` 加入固定头文件（SHA-256 `be9102…c3d10`）。[mtmd.go](../llama/mtmd.go) 暴露 `Library.MTMD`、`Projector`、`Bitmap`、`Chunks`/`Chunk` 与 `EvalChunks`，图像经 helper 解码，音频经纯 Go WAV 解码后 `BitmapFromAudio`，与 yzma 路径一致。mtmd 结构体与句柄名加 `mtmd` 前缀，避免与 `llama_*` 同名镜像冲突。
 
 **工具调用**　门禁在这里发现并修掉了一个真实分歧。yzma 的 parity 适配器起初没有像生产加载器那样打开 `NativeGrammar`，因此旧门禁并没有比较原生 grammar；修正后，同一 auto 工具用例从 17 对 19 个 token 失败。绑定补齐 `llama_sampler_init_grammar`、`llama_sampler_init_grammar_lazy_patterns`、`llama_sampler_apply` 与 `llama_token_data(_array)` 后用例通过，`llama/parity_test.go` 另用固定 grammar 逐位比较 masking 后的 logits。
 
-**剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 记录每项所需的确切符号。迁移按以下顺序推进，每完成一项先让对应的 skip 用例变为 pass，再迁移一个调用点：
-
-1. `embeddings` 恢复 `bge-embed` 与编码器模型；2. `adapters` 恢复 `qwen25-lora`；3. `mtmd` 恢复图像与音频；4. `chat-template` 覆盖声明内建 renderer 的检查点。embedding、适配器和 mtmd 尚未实现，因此任何调用点迁移都必须限定在文本、无适配器、无多模态的路径。
+**剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 只剩 `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，用于声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的 Qwen、SmolVLM 与 bge 都走 Go 模板或纯 prompt，不触发这一项。绑定完成后应让对应检查点参与同一门禁，再迁移调用点；其余调用点迁移必须限定在自身已证明的表面内。
 
 **接入方式**　迁移在 `internal` 适配器内进行，保持 yzma 可用；一次性替换同时改变符号加载、结构布局和数值路径，无法用对拍定位分歧。每次切换后重跑 `task parity:llamart` 与 `CGO_ENABLED=0 go test ./...`。

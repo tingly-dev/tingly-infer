@@ -84,22 +84,22 @@ func TestLlamartGateSuiteMatchesBaseline(t *testing.T) {
 	if len(baseline.Required) != 0 {
 		t.Fatal("baseline suite must not mark required cases")
 	}
-	// Every case the text-only binding can serve today must be required, and a
-	// case that needs an unimplemented surface must not be. Mirror the guards
-	// in LlamaRT.Open: media needs a projector, but a text case on a vision
-	// checkpoint does not.
+	// Every case whose assets are pinned must be required; only the audio case
+	// stays optional because its checkpoint and projector are not in the
+	// catalog, so a machine without TINGLY_AUDIO reports a known gap.
 	required := make(map[string]bool, len(gate.Required))
 	for _, name := range gate.Required {
 		required[name] = true
 	}
 	for _, c := range gate.Cases {
-		m := gate.Models[c.Model]
-		textOnly := c.Kind != "embed" && c.Kind != "media" && !m.Embeddings && !m.Encoder && len(c.Adapters) == 0
-		if textOnly && !required[c.Name] {
-			t.Errorf("text-only case %s is not required by the gate", c.Name)
+		if c.Name == "lfm2-audio" {
+			if required[c.Name] {
+				t.Errorf("case %s has unpinned assets but is required", c.Name)
+			}
+			continue
 		}
-		if !textOnly && required[c.Name] {
-			t.Errorf("case %s needs an unimplemented surface but is required", c.Name)
+		if !required[c.Name] {
+			t.Errorf("case %s is not required by the gate", c.Name)
 		}
 	}
 }

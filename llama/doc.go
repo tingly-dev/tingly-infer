@@ -3,22 +3,34 @@
 // The shared library is opened with purego at run time, so programs keep
 // building with CGO_ENABLED=0. The package binds a declared subset of the
 // llama.cpp text-inference surface — model/context lifecycle, tokenization,
-// end-of-generation classification, batching, decoding, logits, KV cache
-// types, the sampler chain, grammar samplers, KV sequence operations and
-// backend device enumeration — generated from the pinned b13171 headers. The exact symbol
-// list, signatures, header digests and C struct layouts live in surface.yaml
-// and are compiled into the package through bindings_gen.go.
+// end-of-generation classification, batching, decoding, logits, pooled and
+// per-token embeddings, KV cache types, the sampler chain, grammar samplers,
+// KV sequence operations, LoRA adapters, backend device enumeration — and the
+// mtmd image/audio projector surface, generated from the pinned b13171
+// headers. The exact symbol list, signatures, header digests and C struct
+// layouts live in surface.yaml and are compiled into the package through
+// bindings_gen.go.
 //
 // # Self-check
 //
-// New resolves every required symbol before returning, so no handle can be
-// created against a partial library. It also requires llama_version() to equal
-// the manifest's library_version. Failures name every missing symbol through
-// *MissingSymbolsError; a version mismatch is reported as
+// New resolves every required libllama symbol before returning, so no handle
+// can be created against a partial library. It also requires llama_version()
+// to equal the manifest's library_version. Failures name every missing symbol
+// through *MissingSymbolsError; a version mismatch is reported as
 // *VersionMismatchError. The llama library path is always explicit: the
 // package does not consult environment variables or search system paths for
 // libllama. (llama.cpp's own ggml backend loader may also read
 // GGML_BACKEND_PATH after the explicit backend directory is loaded.)
+//
+// # Multimodal projector
+//
+// Images and audio need libmtmd, which llama.cpp ships next to libllama but
+// keeps as a separate shared library. Library.MTMD opens
+// libmtmd.so/.dylib from the same directory as the loaded libllama and
+// resolves the whole mtmd surface up front. MTMD.LoadProjector binds one mmproj
+// file to a Model; Projector.Tokenize builds ordered text/media chunks and
+// Projector.EvalChunks evaluates them. A build without libmtmd still serves
+// the text and embedding surface.
 //
 // # Example
 //

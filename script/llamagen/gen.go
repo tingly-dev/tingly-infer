@@ -48,8 +48,9 @@ func generate(m *Manifest, p *parser, pkg string) ([]byte, error) {
 		structs = append(structs, structGen{s: s, fields: fs})
 	}
 
-	syms := make([]genSymbol, len(m.Symbols))
-	for i, s := range m.Symbols {
+	syms := make([]genSymbol, 0, len(m.Symbols))
+	var mtmdSyms []genSymbol
+	for _, s := range m.Symbols {
 		fn := p.funcs[s.Name]
 		ret := ""
 		if p.resolve(fn.ret).kind != voidKind {
@@ -75,7 +76,12 @@ func generate(m *Manifest, p *parser, pkg string) ([]byte, error) {
 			}
 			params[j] = gt
 		}
-		syms[i] = genSymbol{cname: s.Name, field: symbolFieldName(s.Name), ret: ret, params: params}
+		g := genSymbol{cname: s.Name, field: symbolFieldName(s.Name), ret: ret, params: params}
+		if s.Library == "mtmd" {
+			mtmdSyms = append(mtmdSyms, g)
+		} else {
+			syms = append(syms, g)
+		}
 	}
 
 	write := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
@@ -152,16 +158,44 @@ func generate(m *Manifest, p *parser, pkg string) ([]byte, error) {
 	}
 	write("\treturn missing\n}\n\n")
 
+	if len(mtmdSyms) > 0 {
+		write("// mtmdSymbols are the libmtmd exports, resolved against a second handle.\n")
+		write("type mtmdSymbols struct {\n")
+		for _, s := range mtmdSyms {
+			write("\t%s func(%s)", s.field, strings.Join(s.params, ", "))
+			if s.ret != "" {
+				write(" %s", s.ret)
+			}
+			write("\n")
+		}
+		write("}\n\n")
+
+		write("// bind resolves every mtmd symbol against the libmtmd handle.\n")
+		write("func (s *mtmdSymbols) bind(h uintptr) []string {\n\tvar missing []string\n")
+		for _, s := range mtmdSyms {
+			write("\tbindSymbol(&s.%s, h, %q, &missing)\n", s.field, s.cname)
+		}
+		write("\treturn missing\n}\n\n")
+	}
+
 	write("func bindSymbol[T any](dst *T, h uintptr, name string, missing *[]string) {\n")
 	write("\taddr, err := lookupSymbol(h, name)\n")
 	write("\tif err != nil || addr == 0 {\n\t\t*missing = append(*missing, name)\n\t\treturn\n\t}\n")
 	write("\tpurego.RegisterFunc(dst, addr)\n}\n\n")
 
 	write("var symbolNames = []string{\n")
-	for _, name := range m.SymbolNames() {
-		write("\t%q,\n", name)
+	for _, s := range syms {
+		write("\t%q,\n", s.cname)
 	}
 	write("}\n\n")
+
+	if len(mtmdSyms) > 0 {
+		write("var mtmdSymbolNames = []string{\n")
+		for _, s := range mtmdSyms {
+			write("\t%q,\n", s.cname)
+		}
+		write("}\n\n")
+	}
 
 	write("var symbolSignatures = map[string]string{\n")
 	for _, s := range m.Symbols {

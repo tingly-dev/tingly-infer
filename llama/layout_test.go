@@ -38,10 +38,11 @@ func TestSurfaceTables(t *testing.T) {
 	if len(symbolNames) == 0 {
 		t.Fatal("empty symbol table")
 	}
-	if len(symbolSignatures) != len(symbolNames) {
-		t.Fatalf("%d signatures for %d symbols", len(symbolSignatures), len(symbolNames))
+	names := append(append([]string(nil), symbolNames...), mtmdSymbolNames...)
+	if len(symbolSignatures) != len(names) {
+		t.Fatalf("%d signatures for %d symbols", len(symbolSignatures), len(names))
 	}
-	for _, name := range symbolNames {
+	for _, name := range names {
 		if symbolSignatures[name] == "" {
 			t.Errorf("symbol %s has no recorded signature", name)
 		}

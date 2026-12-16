@@ -1,15 +1,10 @@
 # Backend parity suite: migration gate.
 #
-# Run with `task parity:llamart`. The case matrix is identical to
-# benchmark/parity.yaml; only engines.b differs, so the harness compares the
-# production yzma path against the self-owned `llamart` binding. Cases for
-# surfaces the binding does not implement yet (embeddings, mtmd media, LoRA
-# adapters) skip with the missing symbol named, not fail.
-#
-# Paths may reference environment variables. A case whose model, projector,
-# adapter, media file or environment variable is missing is reported as skip
-# with the exact reason instead of failing — unless the case is listed under
-# `required`, where a skip is a gate failure.
+# Cases for surfaces the binding does not implement yet (llama.cpp's built-in
+# chat template renderer) skip with the missing symbol named, not fail. A case
+# whose model, projector, adapter, media file or environment variable is
+# missing is reported as skip with the exact reason instead of failing — unless
+# the case is listed under `required`, where a skip is a gate failure.
 schema: tingly-infer/parity-v1
 engines:
   a: yzma
@@ -21,8 +16,11 @@ tolerance:
   embedding_abs: 0.000001
   embedding_rel: 0.000001
   embedding_cosine: 0.9999999
-# The text path must execute; a skip of one of these is a gate failure. Other
-# cases skip until their binding surface lands.
+# Every bound surface must execute; a skip of one of these is a gate failure,
+# so running the gate requires TINGLY_QWEN, TINGLY_QWEN3, TINGLY_EMBED,
+# TINGLY_VLM, TINGLY_MMPROJ and TINGLY_LORA to be exported. The audio case is
+# not listed because its checkpoint and projector are not pinned, so a machine
+# without TINGLY_AUDIO reports it as a known gap.
 required:
   - qwen25-logits
   - qwen25-chat
@@ -31,6 +29,9 @@ required:
   - qwen25-kv-q8
   - qwen3-thinking-on
   - qwen3-thinking-off
+  - bge-embed
+  - smolvlm-vision
+  - qwen25-lora
 models:
   qwen25:
     path: ${TINGLY_QWEN}

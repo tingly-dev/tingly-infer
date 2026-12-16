@@ -155,18 +155,34 @@ const (
 	GgmlBackendDeviceTypeMeta  GgmlBackendDevType = 4
 )
 
+// MtmdInputChunkType mirrors enum mtmd_input_chunk_type.
+type MtmdInputChunkType int32
+
+const (
+	MtmdInputChunkTypeText  MtmdInputChunkType = 0
+	MtmdInputChunkTypeImage MtmdInputChunkType = 1
+	MtmdInputChunkTypeAudio MtmdInputChunkType = 2
+	MtmdInputChunkTypeCount MtmdInputChunkType = 3
+)
+
 const (
 	TokenNull   = -1
 	DefaultSeed = 4294967295
 )
 
+type adapterLoraHandle uintptr
 type backendDevHandle uintptr
-type bitmapHandle uintptr
 type contextHandle uintptr
 type memoryHandle uintptr
 type modelHandle uintptr
 type modelKvOverrideHandle uintptr
 type modelTensorBuftOverrideHandle uintptr
+type mtmdBitmapHandle uintptr
+type mtmdContextHandle uintptr
+type mtmdHelperVideoDecoderHandle uintptr
+type mtmdHelperVideoHandle uintptr
+type mtmdInputChunkHandle uintptr
+type mtmdInputChunksHandle uintptr
 type samplerHandle uintptr
 type samplerSeqConfigHandle uintptr
 type vocabHandle uintptr
@@ -313,7 +329,29 @@ type mtmdInputText struct {
 // mtmdInputPart mirrors struct mtmd_input_part (size 16, align 8).
 type mtmdInputPart struct {
 	text   *mtmdInputText
-	bitmap bitmapHandle
+	bitmap mtmdBitmapHandle
+}
+
+// mtmdHelperVideoInitParams mirrors struct mtmd_helper_video_init_params (size 40, align 8).
+type mtmdHelperVideoInitParams struct {
+	fpsTarget           float32
+	_                   [4]byte
+	ffmpegBinDir        *byte
+	timestampIntervalMs int64
+	noSoundtrack        bool
+	_                   [7]byte
+	decoder             mtmdHelperVideoDecoderHandle
+}
+
+// mtmdHelperInitOpt mirrors struct mtmd_helper_init_opt (size 40, align 8).
+type mtmdHelperInitOpt struct {
+	videoParams mtmdHelperVideoInitParams
+}
+
+// mtmdHelperBitmapWrapper mirrors struct mtmd_helper_bitmap_wrapper (size 16, align 8).
+type mtmdHelperBitmapWrapper struct {
+	bitmap   mtmdBitmapHandle
+	videoCtx mtmdHelperVideoHandle
 }
 
 type symbols struct {
@@ -324,6 +362,17 @@ type symbols struct {
 	llamaModelLoadFromFile              func(string, modelParams) modelHandle
 	llamaModelFree                      func(modelHandle)
 	llamaModelGetVocab                  func(modelHandle) vocabHandle
+	llamaModelNEmbdOut                  func(modelHandle) int32
+	llamaGetEmbeddingsSeq               func(contextHandle, int32) *float32
+	llamaGetEmbeddings                  func(contextHandle) *float32
+	llamaEncode                         func(contextHandle, batch) int32
+	llamaAdapterLoraInit                func(modelHandle, string) adapterLoraHandle
+	llamaAdapterLoraFree                func(adapterLoraHandle)
+	llamaSetAdaptersLora                func(contextHandle, *adapterLoraHandle, uintptr, *float32) int32
+	llamaAdapterMetaCount               func(adapterLoraHandle) int32
+	llamaAdapterMetaKeyByIndex          func(adapterLoraHandle, int32, *byte, uintptr) int32
+	llamaAdapterMetaValStr              func(adapterLoraHandle, string, *byte, uintptr) int32
+	llamaAdapterMetaValStrByIndex       func(adapterLoraHandle, int32, *byte, uintptr) int32
 	llamaVocabNTokens                   func(vocabHandle) int32
 	llamaVocabIsEog                     func(vocabHandle, int32) bool
 	llamaContextDefaultParams           func() contextParams
@@ -368,6 +417,17 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaModelLoadFromFile, h, "llama_model_load_from_file", &missing)
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
 	bindSymbol(&s.llamaModelGetVocab, h, "llama_model_get_vocab", &missing)
+	bindSymbol(&s.llamaModelNEmbdOut, h, "llama_model_n_embd_out", &missing)
+	bindSymbol(&s.llamaGetEmbeddingsSeq, h, "llama_get_embeddings_seq", &missing)
+	bindSymbol(&s.llamaGetEmbeddings, h, "llama_get_embeddings", &missing)
+	bindSymbol(&s.llamaEncode, h, "llama_encode", &missing)
+	bindSymbol(&s.llamaAdapterLoraInit, h, "llama_adapter_lora_init", &missing)
+	bindSymbol(&s.llamaAdapterLoraFree, h, "llama_adapter_lora_free", &missing)
+	bindSymbol(&s.llamaSetAdaptersLora, h, "llama_set_adapters_lora", &missing)
+	bindSymbol(&s.llamaAdapterMetaCount, h, "llama_adapter_meta_count", &missing)
+	bindSymbol(&s.llamaAdapterMetaKeyByIndex, h, "llama_adapter_meta_key_by_index", &missing)
+	bindSymbol(&s.llamaAdapterMetaValStr, h, "llama_adapter_meta_val_str", &missing)
+	bindSymbol(&s.llamaAdapterMetaValStrByIndex, h, "llama_adapter_meta_val_str_by_index", &missing)
 	bindSymbol(&s.llamaVocabNTokens, h, "llama_vocab_n_tokens", &missing)
 	bindSymbol(&s.llamaVocabIsEog, h, "llama_vocab_is_eog", &missing)
 	bindSymbol(&s.llamaContextDefaultParams, h, "llama_context_default_params", &missing)
@@ -402,6 +462,66 @@ func (s *symbols) bind(h uintptr) []string {
 	return missing
 }
 
+// mtmdSymbols are the libmtmd exports, resolved against a second handle.
+type mtmdSymbols struct {
+	mtmdDefaultMarker            func() string
+	mtmdContextParamsDefault     func() mtmdContextParams
+	mtmdInitFromFile             func(string, modelHandle, mtmdContextParams) mtmdContextHandle
+	mtmdFree                     func(mtmdContextHandle)
+	mtmdSupportVision            func(mtmdContextHandle) bool
+	mtmdSupportAudio             func(mtmdContextHandle) bool
+	mtmdGetAudioSampleRate       func(mtmdContextHandle) int32
+	mtmdGetMarker                func(mtmdContextHandle) string
+	mtmdBitmapInitFromAudio      func(uintptr, *float32) mtmdBitmapHandle
+	mtmdBitmapFree               func(mtmdBitmapHandle)
+	mtmdInputChunksInit          func() mtmdInputChunksHandle
+	mtmdInputChunksSize          func(mtmdInputChunksHandle) uintptr
+	mtmdInputChunksGet           func(mtmdInputChunksHandle, uintptr) mtmdInputChunkHandle
+	mtmdInputChunksFree          func(mtmdInputChunksHandle)
+	mtmdInputChunkGetType        func(mtmdInputChunkHandle) MtmdInputChunkType
+	mtmdInputChunkGetTokensText  func(mtmdInputChunkHandle, *uintptr) *int32
+	mtmdInputChunkGetNTokens     func(mtmdInputChunkHandle) uintptr
+	mtmdInputChunkGetNPos        func(mtmdInputChunkHandle) int32
+	mtmdTokenize                 func(mtmdContextHandle, mtmdInputChunksHandle, *mtmdInputText, *mtmdBitmapHandle, uintptr) int32
+	mtmdHelperInitOptDefault     func() mtmdHelperInitOpt
+	mtmdHelperBitmapInitFromFile func(mtmdContextHandle, string, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
+	mtmdHelperVideoFree          func(mtmdHelperVideoHandle)
+	mtmdHelperGetNPos            func(mtmdInputChunksHandle) int32
+	mtmdHelperGetNTokens         func(mtmdInputChunksHandle) uintptr
+	mtmdHelperEvalChunks         func(mtmdContextHandle, contextHandle, mtmdInputChunksHandle, int32, int32, int32, bool, *int32) int32
+}
+
+// bind resolves every mtmd symbol against the libmtmd handle.
+func (s *mtmdSymbols) bind(h uintptr) []string {
+	var missing []string
+	bindSymbol(&s.mtmdDefaultMarker, h, "mtmd_default_marker", &missing)
+	bindSymbol(&s.mtmdContextParamsDefault, h, "mtmd_context_params_default", &missing)
+	bindSymbol(&s.mtmdInitFromFile, h, "mtmd_init_from_file", &missing)
+	bindSymbol(&s.mtmdFree, h, "mtmd_free", &missing)
+	bindSymbol(&s.mtmdSupportVision, h, "mtmd_support_vision", &missing)
+	bindSymbol(&s.mtmdSupportAudio, h, "mtmd_support_audio", &missing)
+	bindSymbol(&s.mtmdGetAudioSampleRate, h, "mtmd_get_audio_sample_rate", &missing)
+	bindSymbol(&s.mtmdGetMarker, h, "mtmd_get_marker", &missing)
+	bindSymbol(&s.mtmdBitmapInitFromAudio, h, "mtmd_bitmap_init_from_audio", &missing)
+	bindSymbol(&s.mtmdBitmapFree, h, "mtmd_bitmap_free", &missing)
+	bindSymbol(&s.mtmdInputChunksInit, h, "mtmd_input_chunks_init", &missing)
+	bindSymbol(&s.mtmdInputChunksSize, h, "mtmd_input_chunks_size", &missing)
+	bindSymbol(&s.mtmdInputChunksGet, h, "mtmd_input_chunks_get", &missing)
+	bindSymbol(&s.mtmdInputChunksFree, h, "mtmd_input_chunks_free", &missing)
+	bindSymbol(&s.mtmdInputChunkGetType, h, "mtmd_input_chunk_get_type", &missing)
+	bindSymbol(&s.mtmdInputChunkGetTokensText, h, "mtmd_input_chunk_get_tokens_text", &missing)
+	bindSymbol(&s.mtmdInputChunkGetNTokens, h, "mtmd_input_chunk_get_n_tokens", &missing)
+	bindSymbol(&s.mtmdInputChunkGetNPos, h, "mtmd_input_chunk_get_n_pos", &missing)
+	bindSymbol(&s.mtmdTokenize, h, "mtmd_tokenize", &missing)
+	bindSymbol(&s.mtmdHelperInitOptDefault, h, "mtmd_helper_init_opt_default", &missing)
+	bindSymbol(&s.mtmdHelperBitmapInitFromFile, h, "mtmd_helper_bitmap_init_from_file", &missing)
+	bindSymbol(&s.mtmdHelperVideoFree, h, "mtmd_helper_video_free", &missing)
+	bindSymbol(&s.mtmdHelperGetNPos, h, "mtmd_helper_get_n_pos", &missing)
+	bindSymbol(&s.mtmdHelperGetNTokens, h, "mtmd_helper_get_n_tokens", &missing)
+	bindSymbol(&s.mtmdHelperEvalChunks, h, "mtmd_helper_eval_chunks", &missing)
+	return missing
+}
+
 func bindSymbol[T any](dst *T, h uintptr, name string, missing *[]string) {
 	addr, err := lookupSymbol(h, name)
 	if err != nil || addr == 0 {
@@ -419,6 +539,17 @@ var symbolNames = []string{
 	"llama_model_load_from_file",
 	"llama_model_free",
 	"llama_model_get_vocab",
+	"llama_model_n_embd_out",
+	"llama_get_embeddings_seq",
+	"llama_get_embeddings",
+	"llama_encode",
+	"llama_adapter_lora_init",
+	"llama_adapter_lora_free",
+	"llama_set_adapters_lora",
+	"llama_adapter_meta_count",
+	"llama_adapter_meta_key_by_index",
+	"llama_adapter_meta_val_str",
+	"llama_adapter_meta_val_str_by_index",
 	"llama_vocab_n_tokens",
 	"llama_vocab_is_eog",
 	"llama_context_default_params",
@@ -452,6 +583,34 @@ var symbolNames = []string{
 	"ggml_backend_load_all",
 }
 
+var mtmdSymbolNames = []string{
+	"mtmd_default_marker",
+	"mtmd_context_params_default",
+	"mtmd_init_from_file",
+	"mtmd_free",
+	"mtmd_support_vision",
+	"mtmd_support_audio",
+	"mtmd_get_audio_sample_rate",
+	"mtmd_get_marker",
+	"mtmd_bitmap_init_from_audio",
+	"mtmd_bitmap_free",
+	"mtmd_input_chunks_init",
+	"mtmd_input_chunks_size",
+	"mtmd_input_chunks_get",
+	"mtmd_input_chunks_free",
+	"mtmd_input_chunk_get_type",
+	"mtmd_input_chunk_get_tokens_text",
+	"mtmd_input_chunk_get_n_tokens",
+	"mtmd_input_chunk_get_n_pos",
+	"mtmd_tokenize",
+	"mtmd_helper_init_opt_default",
+	"mtmd_helper_bitmap_init_from_file",
+	"mtmd_helper_video_free",
+	"mtmd_helper_get_n_pos",
+	"mtmd_helper_get_n_tokens",
+	"mtmd_helper_eval_chunks",
+}
+
 var symbolSignatures = map[string]string{
 	"llama_backend_init":                       "void llama_backend_init()",
 	"llama_backend_free":                       "void llama_backend_free()",
@@ -460,6 +619,17 @@ var symbolSignatures = map[string]string{
 	"llama_model_load_from_file":               "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
 	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
 	"llama_model_get_vocab":                    "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
+	"llama_model_n_embd_out":                   "int32_t llama_model_n_embd_out(const struct llama_model*)",
+	"llama_get_embeddings_seq":                 "float* llama_get_embeddings_seq(struct llama_context*, int32_t)",
+	"llama_get_embeddings":                     "float* llama_get_embeddings(struct llama_context*)",
+	"llama_encode":                             "int32_t llama_encode(struct llama_context*, struct llama_batch)",
+	"llama_adapter_lora_init":                  "struct llama_adapter_lora* llama_adapter_lora_init(struct llama_model*, const char*)",
+	"llama_adapter_lora_free":                  "void llama_adapter_lora_free(struct llama_adapter_lora*)",
+	"llama_set_adapters_lora":                  "int32_t llama_set_adapters_lora(struct llama_context*, struct llama_adapter_lora**, size_t, float*)",
+	"llama_adapter_meta_count":                 "int32_t llama_adapter_meta_count(const struct llama_adapter_lora*)",
+	"llama_adapter_meta_key_by_index":          "int32_t llama_adapter_meta_key_by_index(const struct llama_adapter_lora*, int32_t, char*, size_t)",
+	"llama_adapter_meta_val_str":               "int32_t llama_adapter_meta_val_str(const struct llama_adapter_lora*, const char*, char*, size_t)",
+	"llama_adapter_meta_val_str_by_index":      "int32_t llama_adapter_meta_val_str_by_index(const struct llama_adapter_lora*, int32_t, char*, size_t)",
 	"llama_vocab_n_tokens":                     "int32_t llama_vocab_n_tokens(const struct llama_vocab*)",
 	"llama_vocab_is_eog":                       "bool llama_vocab_is_eog(const struct llama_vocab*, int32_t)",
 	"llama_context_default_params":             "struct llama_context_params llama_context_default_params()",
@@ -491,6 +661,31 @@ var symbolSignatures = map[string]string{
 	"ggml_backend_dev_type":                    "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
 	"ggml_backend_load_all_from_path":          "void ggml_backend_load_all_from_path(const char*)",
 	"ggml_backend_load_all":                    "void ggml_backend_load_all()",
+	"mtmd_default_marker":                      "const char* mtmd_default_marker()",
+	"mtmd_context_params_default":              "struct mtmd_context_params mtmd_context_params_default()",
+	"mtmd_init_from_file":                      "struct mtmd_context* mtmd_init_from_file(const char*, const struct llama_model*, const struct mtmd_context_params)",
+	"mtmd_free":                                "void mtmd_free(struct mtmd_context*)",
+	"mtmd_support_vision":                      "bool mtmd_support_vision(const struct mtmd_context*)",
+	"mtmd_support_audio":                       "bool mtmd_support_audio(const struct mtmd_context*)",
+	"mtmd_get_audio_sample_rate":               "int mtmd_get_audio_sample_rate(const struct mtmd_context*)",
+	"mtmd_get_marker":                          "const char* mtmd_get_marker(const struct mtmd_context*)",
+	"mtmd_bitmap_init_from_audio":              "struct mtmd_bitmap* mtmd_bitmap_init_from_audio(size_t, const float*)",
+	"mtmd_bitmap_free":                         "void mtmd_bitmap_free(struct mtmd_bitmap*)",
+	"mtmd_input_chunks_init":                   "struct mtmd_input_chunks* mtmd_input_chunks_init()",
+	"mtmd_input_chunks_size":                   "size_t mtmd_input_chunks_size(const struct mtmd_input_chunks*)",
+	"mtmd_input_chunks_get":                    "const struct mtmd_input_chunk* mtmd_input_chunks_get(const struct mtmd_input_chunks*, size_t)",
+	"mtmd_input_chunks_free":                   "void mtmd_input_chunks_free(struct mtmd_input_chunks*)",
+	"mtmd_input_chunk_get_type":                "enum mtmd_input_chunk_type mtmd_input_chunk_get_type(const struct mtmd_input_chunk*)",
+	"mtmd_input_chunk_get_tokens_text":         "const int32_t* mtmd_input_chunk_get_tokens_text(const struct mtmd_input_chunk*, size_t*)",
+	"mtmd_input_chunk_get_n_tokens":            "size_t mtmd_input_chunk_get_n_tokens(const struct mtmd_input_chunk*)",
+	"mtmd_input_chunk_get_n_pos":               "int32_t mtmd_input_chunk_get_n_pos(const struct mtmd_input_chunk*)",
+	"mtmd_tokenize":                            "int32_t mtmd_tokenize(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_text*, const struct mtmd_bitmap**, size_t)",
+	"mtmd_helper_init_opt_default":             "struct mtmd_helper_init_opt mtmd_helper_init_opt_default()",
+	"mtmd_helper_bitmap_init_from_file":        "struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const struct mtmd_context*, const char*, bool, struct mtmd_helper_init_opt)",
+	"mtmd_helper_video_free":                   "void mtmd_helper_video_free(struct mtmd_helper_video*)",
+	"mtmd_helper_get_n_pos":                    "int32_t mtmd_helper_get_n_pos(const struct mtmd_input_chunks*)",
+	"mtmd_helper_get_n_tokens":                 "size_t mtmd_helper_get_n_tokens(const struct mtmd_input_chunks*)",
+	"mtmd_helper_eval_chunks":                  "int32_t mtmd_helper_eval_chunks(struct mtmd_context*, struct llama_context*, const struct mtmd_input_chunks*, int32_t, int32_t, int32_t, bool, int32_t*)",
 }
 
 type layoutFieldCheck struct {
@@ -619,5 +814,19 @@ var layoutChecks = []layoutCheck{
 	{CName: "mtmd_input_part", GoValue: mtmdInputPart{}, Size: 16, Fields: []layoutFieldCheck{
 		{"text", 0, 8},
 		{"bitmap", 8, 8},
+	}},
+	{CName: "mtmd_helper_video_init_params", GoValue: mtmdHelperVideoInitParams{}, Size: 40, Fields: []layoutFieldCheck{
+		{"fpsTarget", 0, 4},
+		{"ffmpegBinDir", 8, 8},
+		{"timestampIntervalMs", 16, 8},
+		{"noSoundtrack", 24, 1},
+		{"decoder", 32, 8},
+	}},
+	{CName: "mtmd_helper_init_opt", GoValue: mtmdHelperInitOpt{}, Size: 40, Fields: []layoutFieldCheck{
+		{"videoParams", 0, 40},
+	}},
+	{CName: "mtmd_helper_bitmap_wrapper", GoValue: mtmdHelperBitmapWrapper{}, Size: 16, Fields: []layoutFieldCheck{
+		{"bitmap", 0, 8},
+		{"videoCtx", 8, 8},
 	}},
 }

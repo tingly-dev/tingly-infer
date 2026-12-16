@@ -32,6 +32,10 @@ type Symbol struct {
 	Name      string `yaml:"name"`
 	Signature string `yaml:"signature"`
 	Hash      string `yaml:"hash"`
+	// Library names the shared library that exports the symbol. Empty means
+	// libllama; "mtmd" means libmtmd. The generator emits one symbol table per
+	// library so the self-check resolves each name against the right handle.
+	Library string `yaml:"library,omitempty"`
 }
 
 type Struct struct {
@@ -148,7 +152,7 @@ func compute(m *Manifest, dir string) (*Manifest, *parser, error) {
 		p.addDefines(string(data))
 	}
 	for _, src := range sources {
-		if err := p.parseSource(string(src.data)); err != nil {
+		if err := p.parseSource(string(src.data), src.name); err != nil {
 			return nil, nil, fmt.Errorf("parse %s: %w", src.name, err)
 		}
 	}
@@ -164,6 +168,18 @@ func compute(m *Manifest, dir string) (*Manifest, *parser, error) {
 		if !ok {
 			missing = append(missing, out.Symbols[i].Name)
 			continue
+		}
+		lib := out.Symbols[i].Library
+		switch lib {
+		case "", "llama":
+		case "mtmd":
+			// libmtmd exports only the mtmd_* API; a typo that points a
+			// llama symbol at it would otherwise fail only at run time.
+			if src := p.funcSource[out.Symbols[i].Name]; !strings.Contains(src, "mtmd") {
+				return nil, nil, fmt.Errorf("symbol %s is marked library: mtmd but declared in %s", out.Symbols[i].Name, src)
+			}
+		default:
+			return nil, nil, fmt.Errorf("symbol %s has unknown library %q", out.Symbols[i].Name, lib)
 		}
 		sig := p.canonical(fn.ret) + " " + fn.name + "("
 		parts := make([]string, len(fn.params))
@@ -298,6 +314,9 @@ func diffManifests(old, new *Manifest) string {
 		}
 		if o.Signature != s.Signature {
 			issues = append(issues, fmt.Sprintf("symbol %s: %q -> %q", s.Name, o.Signature, s.Signature))
+		}
+		if o.Library != s.Library {
+			issues = append(issues, fmt.Sprintf("symbol %s: library %q -> %q", s.Name, o.Library, s.Library))
 		}
 		delete(oldSymbols, s.Name)
 	}
