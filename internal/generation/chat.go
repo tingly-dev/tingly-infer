@@ -254,7 +254,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 				return nil, err
 			}
 		} else {
-			segments = template.RenderToolsSegments(system, turns, defs)
+			segments = m.RenderPrompt(template, system, turns, defs)
 		}
 		if answerStart != "" {
 			segments = append(segments, tokenizer.Segment{Text: answerStart, Special: true})

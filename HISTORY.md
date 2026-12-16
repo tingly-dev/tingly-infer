@@ -1056,3 +1056,16 @@ Linux amd64，Go 1.27.0，GoInfer v0.27.0。权重为本地 Qwen2.5-0.5B-Instruc
 SmolLM2 的 `tokenizer.ggml.pre="smollm"` 不在已知预分词器内，Go 路径声明 `PreTokenizerDecline` 并保持 `NativeTokenizer`/`LlamaOnly`，测试断言该 llama.cpp-only 路径而不是比较 id。llama3 没有本地权重，合成 GGUF 用例同样断言路由到 llama.cpp。Qwen3 关闭思考时，上游 `goinfer/chat` 会在 assistant 历史轮次加入空 `<think>` 骨架，与 HF 模板不同；参考文本的分词 id 仍一致，测试记录为已知模板差异。
 
 真实比较约 5.6 s（含三份权重的完整摘要）。`CGO_ENABLED=0 go test ./...`、`CGO_ENABLED=0 go vet ./...` 通过；未设置权重环境变量时一致性用例跳过，合成路由用例始终运行。
+
+## 2026-12-15 · Qwen3 多轮模板对齐
+
+[模板渲染契约](.design/templates.md#qwen3-多轮历史与思考骨架)。Linux amd64 CPU，Go 1.27.0，Qwen3-0.6B Q8_0，分词一致性测试（`tokenizers` 0.23.2，语料 schema 1）。
+
+关闭思考时，旧渲染在每个 assistant 历史消息前写入空 `<think>\n\n</think>\n\n`；Qwen3 的 HF 模板只在生成提示（以及末轮 assistant）写入。修复后多轮提示逐 id 一致。
+
+| 用例 | 修复前 id 数 | 修复后 id 数 | 首个差异位置 | 差异 |
+|---|---|---|---|---|
+| `chat/multi-turn` | 52 | 48 | 20 | `Hi! How can I help?` 前多出 `[151667, 271, 151668, 271]` |
+| `chat/multi-turn-history`（新增，两个 assistant 历史轮） | 72 | 64 | 20 | `Hi! How can I help?` 与 `Blue.` 前各多出 4 个 id |
+
+两轮真实聊天：第一轮“请记住这个数字：42。只回复‘好的’。”得到“好的.”（prompt 25），第二轮带该历史问“我刚才让你记住的数字是多少？只回答数字。”得到“42”（prompt 49，复用 21 个 token）。复用恰好停在第一轮生成提示骨架的位置，旧 KV 没有被当作新前缀。关闭思考的检查点、思考块与 8 token 预算、工具调用与强制调用测试均通过；工具循环重放（空 content 的条件换行与 reasoning）由单元测试覆盖。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。

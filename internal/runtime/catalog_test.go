@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 func TestRejectMalformedCheckpoint(t *testing.T) {
@@ -108,4 +110,56 @@ func TestInklingCheckpoint(t *testing.T) {
 	if strings.TrimSpace(r.Text) != "2" || r.Text != stream.String() || r.FinishReason != "stop" {
 		t.Fatal("invalid Inkling answer")
 	}
+}
+
+// TestQwen3MultiTurnLive checks a real two-turn Qwen3 chat. The second request
+// re-renders the first answer as plain assistant history (no empty <think>
+// scaffold), so its cached prefix must stop at the first id that changed and
+// never extend across the old generation-prompt scaffold.
+func TestQwen3MultiTurnLive(t *testing.T) {
+	path := os.Getenv("TINGLY_QWEN3")
+	if path == "" {
+		t.Skip("set TINGLY_QWEN3 to the official Q8_0 checkpoint")
+	}
+	r, err := Open(path, CPUOptions{PrefixSlots: 2, Context: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	opt := contracts.ChatOptions{MaxTokens: 48, Prefix: cache.PrefixKey{Scope: "qwen3-multiturn"}}
+	question := "请记住这个数字：42。只回复“好的”。"
+	first, err := r.Chat(t.Context(), []contracts.Message{{Role: "user", Content: question}}, opt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Text == "" || strings.Contains(first.Text, "think>") {
+		t.Fatalf("first turn %q", first.Text)
+	}
+	second, err := r.Chat(t.Context(), []contracts.Message{
+		{Role: "user", Content: question},
+		{Role: "assistant", Content: first.Text},
+		{Role: "user", Content: "我刚才让你记住的数字是多少？只回答数字。"},
+	}, opt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first prompt ends with the closed scaffold; plain history replaces
+	// it, so reuse must stop exactly there (or earlier).
+	scaffold, err := r.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{
+		{Text: "<think>", Special: true},
+		{Text: "\n\n"},
+		{Text: "</think>", Special: true},
+		{Text: "\n\n"},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared := first.PromptTokens - len(scaffold); second.CachedTokens <= 0 || second.CachedTokens > shared {
+		t.Fatalf("second turn reused %d of %d prompt tokens, want 1..%d", second.CachedTokens, second.PromptTokens, shared)
+	}
+	if second.Text == "" || !strings.Contains(second.Text, "42") || strings.Contains(second.Text, "think>") {
+		t.Fatalf("second turn %q", second.Text)
+	}
+	t.Logf("first: answer %q prompt=%d cached=%d; second: answer %q prompt=%d cached=%d",
+		first.Text, first.PromptTokens, first.CachedTokens, second.Text, second.PromptTokens, second.CachedTokens)
 }

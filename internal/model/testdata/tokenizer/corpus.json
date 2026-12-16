@@ -196,6 +196,36 @@
    ]
   },
   {
+   "id": "chat/multi-turn-history",
+   "category": "chat",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a helpful assistant."
+    },
+    {
+     "role": "user",
+     "content": "Hello"
+    },
+    {
+     "role": "assistant",
+     "content": "Hi! How can I help?"
+    },
+    {
+     "role": "user",
+     "content": "Name a primary color."
+    },
+    {
+     "role": "assistant",
+     "content": "Blue."
+    },
+    {
+     "role": "user",
+     "content": "Why is the sky blue?"
+    }
+   ]
+  },
+  {
    "id": "chat/last-assistant",
    "category": "chat",
    "messages": [
