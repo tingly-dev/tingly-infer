@@ -89,7 +89,7 @@
 <text x="76" y="883" font-size="21" fill="#6748a1" font-weight="700" text-anchor="start">运行依赖</text>
 <text x="232" y="883" font-size="21" fill="#173349" font-weight="400" text-anchor="start">Go 1.27  /  GoInfer v0.27.0  /  aikit v2.2.1</text>
 <text x="821" y="883" font-size="19" fill="#445e70" font-weight="700" text-anchor="start">独立对照路径</text>
-<text x="975" y="883" font-size="20" fill="#173349" font-weight="400" text-anchor="start">TinyStories  ·  yzma + llama.cpp</text>
+<text x="975" y="883" font-size="20" fill="#173349" font-weight="400" text-anchor="start">TinyStories  ·  llama binding + llama.cpp</text>
 <text x="52" y="965" font-size="20" fill="#006f62" font-weight="700" text-anchor="start">03</text>
 <text x="99" y="965" font-size="26" fill="#102c42" font-weight="700" text-anchor="start">能力边界与下一步</text>
 <rect x="52" y="992" width="456" height="197" rx="14" fill="#fff" stroke="#bdccd8" stroke-width="2" stroke-dasharray="none"/>

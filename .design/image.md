@@ -112,7 +112,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 | 方案 | 评价 |
 |---|---|
-| **sd.cpp 共享库，经 purego 加载（采用）** | GGML 内核与 llama.cpp 同源，已支持 Qwen-Image 和 Edit 系列，以及 SD1.x/2.x/XL/3.x、FLUX、Wan、Z-Image 等。官方发行版带共享库，C API 是稳定的不透明键值接口。Infer 继续以 CGO_ENABLED=0 构建，与 yzma 加载 llama.cpp 的方式一致 |
+| **sd.cpp 共享库，经 purego 加载（采用）** | GGML 内核与 llama.cpp 同源，已支持 Qwen-Image 和 Edit 系列，以及 SD1.x/2.x/XL/3.x、FLUX、Wan、Z-Image 等。官方发行版带共享库，C API 是稳定的不透明键值接口。Infer 继续以 CGO_ENABLED=0 构建，与自持 `llama` 绑定加载 llama.cpp 的方式一致 |
 | Python diffusers 或 ComfyUI 作为旁路服务 | 模型覆盖最全，但部署时需要 Python 和 PyTorch（数 GB），违反无 Python 约束。进程外 HTTP 还会让准入、显存预算和取消都退化成黑盒 |
 | 纯 Go 实现 | 需要逐架构编写 DiT、VAE 和文本编码器，与[不做逐架构工作](execution.md#纯-go-路径的定位)的原则冲突，原则上否决 |
 | 调用 `sd-server` 或 `sd-cli` 子进程 | 不需要 FFI，但进度、取消和错误只能解析文本或 HTTP。每次请求都要重新加载组件（CLI），或者 server 自带的调度与 Infer 的管理层重叠。保留为 FFI 不可用平台的退路 |
@@ -140,7 +140,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 ### 进程内共存
 
-llama.cpp（yzma）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。
+llama.cpp（自持 `llama` 绑定）和 sd.cpp 各自携带一份 ggml。Linux 动态链接器按 SONAME 共享已加载的库：先加载的一方如果已经带入了 `libggml.so.1` 或 `libggml-base.so.1`，后加载的一方会复用这份不同版本的 ggml，导致 ABI 不一致，表现可能是崩溃或静默错误。
 
 现在由 `ggml` 在加载时强制检查：两个引擎各自目录下的 ggml 核心库（`libggml.so` / `libggml.dylib` / `ggml.dll`）按 SHA-256 标识，同一进程内只允许同一份构建。不同构建（或无法确认，例如静态链接进引擎）时加载失败，错误信息要求把生图模型放进 worker（`isolation: worker`）。注册表是进程级的，所以隔离子进程只加载自己的引擎，不受宿主影响。这样宿主进程不会同时映射两份 ggml，生图默认推荐的隔离模式也自然满足该约束。
 

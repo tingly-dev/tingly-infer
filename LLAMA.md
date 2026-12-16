@@ -22,13 +22,13 @@ task start MODEL=.local/qwen.gguf
 
 例如在 Windows AMD 主机分别运行 `task llama:fetch TARGET=win:amd`、`task llama:check TARGET=win:amd`、`task start TARGET=win:amd`。fetch 可跨平台下载，CPU_ARCH 可指定 amd64 或 arm64。check 和 start 只运行本机配置。驱动由系统提供。CUDA 首次下载数百 MiB，解压时还需同时容纳压缩包和动态库。
 
-升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`：工具校验发行摘要、yzma 与自持绑定的符号、公开头文件声明、结构布局和固定行为基线，可选 `-full` 再跑 e2e 与 1 分钟 soak，全程不改 pin。报告在 `.local/upgrade/<version>/`，详见[升级与兼容](.design/execution.md#升级与兼容)。
+升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`：工具校验发行摘要、自持绑定的符号、公开头文件声明、结构布局和固定行为基线，可选 `-full` 再跑 e2e 与 1 分钟 soak，全程不改 pin。报告在 `.local/upgrade/<version>/`，详见[升级与兼容](.design/execution.md#升级与兼容)。
 
 Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-win-cuda-12.4-x64.zip`；Linux 则是 `cudart-llama-b13171-bin-ubuntu-cuda-…`。清单由离线命名测试和可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）校验，后者对每个归档发 HEAD 比对大小，并按 GitHub release 元数据比对大小与 SHA-256，不下载归档。Windows CUDA 包尚未在真机下载、解压或加载，Windows CUDA 推理待真机验证。
 
 默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过，不改动目录。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>` 并打印路径供检查，最后原子替换；下载或解压失败时旧目录保持原位。同级最多保留两个备份，更旧的会自动删除并打印被删路径。严格部署可传 `-no-repair`，或设置 `LLAMA_NO_REPAIR=1`（`true` 亦可），保持校验失败即拒绝、不移动目录的行为。使用 Task 时用 `LLAMA_NO_REPAIR=1 task llama:fetch`；直接运行安装器时用 `CGO_ENABLED=0 go run ./script/llama -no-repair linux-amd64-cpu`。若旧目录无法改名（例如动态库仍被进程占用），安装器报错退出，需要先停止占用进程。
 
-缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](internal/llamapack/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
+缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](internal/llamapack/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB（沿用的目录环境变量名，不引入 yzma 代码），二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
 
 直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13171/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
 
@@ -51,7 +51,7 @@ CGO_ENABLED=0 go test -timeout 15m -count=1 -v -run '^TestLlama(Smol|Tools|Inkli
 
 GPU 能力取决于加载的 GGML 动态库与本机驱动。CPU 发行包不包含 CUDA 等 GPU 后端。
 选择和 b13171 匹配的 GPU 发行包，校验来源和散列，将整套库放到专用目录。
-yzma 会从该目录加载原生插件，禁止使用用户上传路径。进程启动后切换库需要重启。
+自持 `llama` 绑定会从该目录加载原生插件，禁止使用用户上传路径。进程启动后切换库需要重启。
 无需 GoInfer 的 cuda 或 metal 构建标签。
 
 在 Infer 仓库根目录执行。示例中的 CUDA0 必须替换成实际枚举到的设备名。
@@ -108,7 +108,7 @@ CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x ./in
 
 ## Apple Silicon 上的 Metal
 
-llama.cpp 通过 yzma 加载支持 Metal 的 macOS arm64 库。将 YZMA_LIB 指向可信的 b13171 发行包内包含 libllama.dylib 的目录，保留配套 GGML 动态库与 Metal 资源。
+llama.cpp 通过自持 `llama` 绑定加载支持 Metal 的 macOS arm64 库。将 YZMA_LIB 指向可信的 b13171 发行包内包含 libllama.dylib 的目录，保留配套 GGML 动态库与 Metal 资源。
 GoInfer 的 -tags metal 和 -backend metal 仅用于 GoInfer。下面的 llama.cpp 路径不需要它们。
 
 在 Mac 上设置好 YZMA_LIB 和 TINGLY_QWEN，进入 Infer 仓库根目录执行以下命令。

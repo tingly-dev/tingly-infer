@@ -2,6 +2,8 @@
 
 目标是把“目标模型 + 同族小草稿模型”的投机解码做成受管特性：模型描述、生命周期、配置、正确性和指标都由 Infer 管理，计算仍交给 llama.cpp，不写新算子，保持 `CGO_ENABLED=0`。本文件记录 2026-12-15 对固定版本的核查结果：当前公开接口不足以承载该特性，因此只记录结论与解阻后的设计，不实现 Go 侧草稿循环。
 
+> **历史记录**　本文核查于 2026-12-15，当时的绑定是 yzma v1.35.0。yzma 已于 2026-12-16 退役（见 [yzma 退役记录](yzma-retirement.md)），当前唯一实现是自持 `llama` 包；以下 API 结论只作历史依据，若重启该特性，需按当前绑定重新核查符号与能力。
+
 ## 结论
 
 固定的 yzma v1.35.0 与 llama.cpp b13171 没有暴露“设置草稿模型并执行投机解码”的接口。
@@ -68,10 +70,10 @@ nm -D --defined-only llama-b13171/libllama-common.so | grep -i 'common_speculati
 满足任一条件后重新评估：
 
 1. `llama.h` / `libllama` 增加草稿模型绑定与完整的 draft/accept 接口，例如 `llama_set_draft_model` 加投机解码调用；或把 `common_speculative_*` 以 C ABI 导出。
-2. yzma 绑定完整的投机解码 API，包括草稿加载、draft、accept 和统计，且参数可用 purego 构造。
-3. 只做 NextN 路径时，提供目标模型对应的 NextN 草稿权重，并由 yzma 绑定 `common_speculative_draft` / `common_speculative_accept` 的 MTP 实现；作为独立特性重新立项，不沿用本任务的通用草稿模型验收。
+2. 自持 `llama` 绑定完整的投机解码 API，包括草稿加载、draft、accept 和统计，且参数可用 purego 构造。
+3. 只做 NextN 路径时，提供目标模型对应的 NextN 草稿权重，并由自持 `llama` 绑定 `common_speculative_draft` / `common_speculative_accept` 的 MTP 实现；作为独立特性重新立项，不沿用本任务的通用草稿模型验收。
 
-升级 yzma 或 llama.cpp 时先重复本文件的符号核查，再决定是否解除。
+升级 llama.cpp 或扩展自持绑定时先重复本文件的符号核查，再决定是否解除。
 
 ## 解阻后的设计（整理自本次需求，尚未实现）
 

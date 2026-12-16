@@ -66,7 +66,7 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 
 ## LoRA 适配器
 
-[加载器](../internal/backend/llamacpp/helpers.go) 通过 yzma 已暴露的 `llama_adapter_lora_init`、`llama_set_adapters_lora` 和 `llama_adapter_lora_free` 使用 llama.cpp 原生适配器。不需要新增内核或启用 CGO；适配器只对 llama 后端开放。
+[加载器](../internal/backend/llamacpp/helpers.go) 通过自持 `llama` 包已绑定的 `llama_adapter_lora_init`、`llama_set_adapters_lora` 和 `llama_adapter_lora_free` 使用 llama.cpp 原生适配器。不需要新增内核或启用 CGO；适配器只对 llama 后端开放。
 
 一个模型实例可配置多个适配器，它们随实例加载、被所有请求共享、随实例释放：
 
