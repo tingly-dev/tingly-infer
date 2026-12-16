@@ -78,6 +78,8 @@ func run() error {
 	flag.StringVar(&opts.Template.LlamaBuiltin, "llama-template", "", "explicit llama.cpp built-in template name")
 	flag.BoolVar(&opts.Template.Raw, "raw", false, "one literal user message with no chat framing")
 	flag.StringVar(&opts.MMProj, "mmproj", "", "trusted mmproj GGUF enabling llama.cpp image or audio input")
+	digestCache := flag.String("digest-cache", "", "comma-separated trusted directories whose unchanged model digests may be reused across cold starts (default: hash every time)")
+	timing := flag.Bool("timing", false, "log per-stage model cold-start timings at info level")
 	flag.IntVar(&opts.Policy.MaxOutputTokens, "max-output-tokens", 0, "reject requests over this output budget (0 uses model window)")
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")
@@ -104,6 +106,16 @@ func run() error {
 	flag.Parse()
 	if err := applog.Setup(os.Stderr, *logFormat, *logLevel); err != nil {
 		return err
+	}
+	if *timing {
+		opts.SetTiming(true)
+	}
+	if strings.TrimSpace(*digestCache) != "" {
+		cache, err := infer.NewDigestCache(strings.Split(*digestCache, ",")...)
+		if err != nil {
+			return fmt.Errorf("-digest-cache: %w", err)
+		}
+		opts.SetDigestCache(cache)
 	}
 	// Command-line values keep overriding the file on every reload.
 	cli := map[string]string{}

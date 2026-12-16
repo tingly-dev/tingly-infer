@@ -14,6 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/parallel"
 	"github.com/townsendmerino/aikit/v2/gguf"
 )
 
@@ -128,9 +129,19 @@ func blockIndex(name string) (int, bool) {
 func (m *llamaModel) loadAdapters(model llama.Model, adapters []backend.LoRA, arch string, blocks uint64) []backend.AdapterInfo {
 	m.adapters = make(map[string]*loadedLoRA, len(adapters))
 	infos := make([]backend.AdapterInfo, 0, len(adapters))
-	for _, a := range adapters {
+	// Verification only reads and hashes independent files, so adapters are
+	// inspected side by side; the native handle initialization stays serial.
+	type check struct {
+		size int64
+		err  error
+	}
+	checks, _ := parallel.Indexed(len(adapters), len(adapters), func(i int) (check, error) {
+		size, err := inspectLoRA(adapters[i], arch, blocks)
+		return check{size: size, err: err}, nil
+	})
+	for i, a := range adapters {
 		entry := &loadedLoRA{info: backend.AdapterInfo{Name: a.Name}}
-		size, err := inspectLoRA(a, arch, blocks)
+		size, err := checks[i].size, checks[i].err
 		entry.info.Bytes = size
 		if err == nil {
 			handle, loadErr := llama.AdapterLoraInit(model, a.Path)

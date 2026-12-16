@@ -20,6 +20,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
 )
@@ -165,6 +166,61 @@ func TestResolveImageModelIdentity(t *testing.T) {
 	}
 	if changed.Digest == spec.Digest {
 		t.Fatal("digest did not follow the component content")
+	}
+}
+
+func TestResolveImageModelDigestCache(t *testing.T) {
+	img := writeImageComponents(t, "cached-")
+	cache, err := model.NewDigestCache([]string{filepath.Dir(img.Diffusion)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opts CPUOptions
+	opts.SetDigestCache(cache)
+	strict, err := ResolveImageModel(ModelConfig{Image: &img})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.Len() != 0 {
+		t.Fatal("strict resolve populated the cache")
+	}
+	first, err := ResolveImageModel(ModelConfig{Image: &img, Options: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache.Len() != len(first.Files) {
+		t.Fatalf("cache holds %d of %d components", cache.Len(), len(first.Files))
+	}
+	second, err := ResolveImageModel(ModelConfig{Image: &img, Options: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Digest != first.Digest || second.ID != first.ID || second.Digest != strict.Digest {
+		t.Fatalf("cached identity %s/%s, strict %s", second.Digest, second.ID, strict.Digest)
+	}
+
+	// Replacing a component through an atomic rename changes its inode, so a
+	// cached digest must not survive it.
+	replacement := filepath.Join(t.TempDir(), "text.gguf")
+	if err := os.WriteFile(replacement, []byte("cached-dit.gguf-different"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, img.TextEncoder); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ResolveImageModel(ModelConfig{Image: &img, Options: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Digest == first.Digest {
+		t.Fatal("replaced component reused the cached digest")
+	}
+	fresh, err := ResolveImageModel(ModelConfig{Image: &img})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Digest != fresh.Digest {
+		t.Fatalf("cached resolve %s != strict resolve %s", changed.Digest, fresh.Digest)
 	}
 }
 

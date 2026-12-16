@@ -65,7 +65,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 	// component and identity, and strict admission checks the weights entry.
 	var projector *model.ProjectorInfo
 	if opts.MMProj != "" {
-		info, err := model.ResolveProjector(opts.MMProj)
+		info, err := model.ResolveProjectorCached(opts.MMProj, opts.digestCache)
 		if err != nil {
 			return nil, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, err))
 		}
@@ -90,7 +90,7 @@ func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned b
 		if projector != nil && samePath(file, opts.MMProj) {
 			continue
 		}
-		spec, err := model.ResolveWith(file, pinned, live, opts.Template)
+		spec, err := model.ResolveConfigured(file, pinned, live, opts.resolveOptions())
 		if err != nil {
 			return nil, err
 		}

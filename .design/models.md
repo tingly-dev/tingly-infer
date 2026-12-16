@@ -23,6 +23,10 @@ flowchart LR
 - [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制，每条可附带一个投影摘要；两个模型可共用同一投影，投影按文件摘要识别，不因引用它的模型而复制身份。仅固定投影的条目可留空 ID，权重继续使用内容派生 ID，因此新增投影不会改变既有路由。SmolVLM-256M 的视觉权重与 mmproj、LFM2-Audio-1.5B 的音频权重与 mmproj 均已入清单，音频投影记录为 `audio-projector` 角色。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
 - 描述中的 `Identity` 对权重与投影的 `role:digest` 行取 SHA-256，与图像模型的多文件组合摘要一致；`SHA256` 仍只是权重摘要，公开 ID 只在权重变化时改变。mmproj 是 `RoleProjector` 组件，记录摘要与大小；只含音频编码器的投影使用 `RoleAudioProjector`（`audio-projector`），同时含视觉编码器时沿用 `projector`。重命名投影不改变身份，替换内容则改变。
 - [目录](../internal/runtime/directory.go)每次扫描重新计算权重与投影的完整摘要。仅当权重、模板与投影摘要均相同时复用实例、分词器、缓存与准入槽；权重相同但投影内容改变时拒绝整次更新，避免同一 ID 静默换用新投影。配置的投影文件即使位于扫描目录内也不作为模型。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
+- **冷启动阶段**　[ResolveConfigured](../internal/model/inspect.go) 先读取 32 MiB 有界头部，然后一边用独立 goroutine 流式计算整文件 SHA-256，一边用已读头部解析 GGUF、构建 Go 分词器并选择模板与适配器；摘要仍覆盖每个字节，严格模式没有放宽。`resolveOptions` 的 `Trace` 按 `stat`、`header`、`gguf`、`tokenizer`、`template`、`digest` 上报耗时，`-timing` 把它们从 debug 提升为 info。独占打开期间头部只读一次，摘要直接使用已读前缀，不再 seek 重读。
+- **摘要缓存**　`-digest-cache` 接受逗号分隔的受信任目录，进程内按绝对路径记录整文件摘要，键为大小、mtime、设备号与 inode；目录边界按相对路径判断，前缀相同的兄弟目录不算受信。任一项变化就删除条目并重新计算；rename 替换会改变 inode，因此原子发布的文件不会复用旧摘要。缓存的假设是运营方只做原子替换：原地改写并恢复大小与 mtime 会命中旧摘要，所以默认关闭，严格模式（nil cache）每次读取全部字节。隔离 worker 不接收缓存，仍自行计算。图像模型的每个组件按同一规则缓存，`VerifyImageSpec` 在 worker 侧始终重算。
+- **并行组件与惰性分词器**　权重与投影在不同 goroutine 中同时计算摘要；图像模型的 diffusion、text encoder、vision、VAE 与多个 LoRA 适配器通过 [parallel.Indexed](../internal/parallel/parallel.go) 以最多 4 个 goroutine 并行校验，结果与错误顺序同串行一致。选择 llama.cpp 内置 renderer 的检查点（`-llama-template` 或 GGUF 声明的内置名）在解析时不需要 Go 词表，`Spec.Tokens` 暂时为空，`AttachTokens` 在加载前后端入口补齐；生成仍用该词表解码输出。嵌入-only 模型保持原有的空词表语义。
+
 - `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器需要 GoInfer 能读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
 
 ## 适配规则

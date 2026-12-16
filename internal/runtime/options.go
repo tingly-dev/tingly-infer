@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,10 +15,46 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
+
+// SetDigestCache enables reuse of whole-file digests for files inside the
+// cache's trusted directories. It is opt-in: a nil cache hashes every model on
+// every open. The cache is process-local and is not sent to isolated workers.
+func (o *CPUOptions) SetDigestCache(c *model.DigestCache) { o.digestCache = c }
+
+// DigestCache returns the configured digest cache, or nil in strict mode.
+func (o CPUOptions) DigestCache() *model.DigestCache { return o.digestCache }
+
+// SetTiming promotes per-stage cold-start records from debug to info, so
+// `-timing` shows them without lowering the level of every other record.
+func (o *CPUOptions) SetTiming(on bool) { o.timing = on }
+
+// Timing reports whether stage records are promoted to info.
+func (o CPUOptions) Timing() bool { return o.timing }
+
+// resolveOptions captures the process-local resolve settings: the template
+// override, trusted digest reuse and stage tracing.
+func (o CPUOptions) resolveOptions() model.ResolveOptions {
+	return model.ResolveOptions{Template: o.Template, Cache: o.digestCache, Trace: o.resolveTrace()}
+}
+
+// stage logs one cold-start stage. Records are debug by default and info when
+// timing is enabled, so normal serving stays quiet.
+func (o CPUOptions) stage(name string, d time.Duration, cached bool) {
+	level := applog.LevelDebug
+	if o.timing {
+		level = applog.LevelInfo
+	}
+	applog.Log(context.Background(), level, "model_stage", "stage", name, "duration_ms", roundMS(float64(d)/1e6), "cached", cached)
+}
+
+func (o CPUOptions) resolveTrace() model.Trace {
+	return func(s model.Stage) { o.stage(s.Name, s.Duration, s.Cached) }
+}
 
 // DefaultBatchTokens bounds one shared llama step so a long prefill cannot
 // stall the decode steps of other sequences for more than one chunk.
@@ -50,6 +87,11 @@ type CPUOptions struct {
 	Adapters []backend.LoRA
 	Backend  string
 	Quant    string // auto, w8a8, w4a8, or w4a8-head4
+	// digestCache is process-local and deliberately not exported: it must not
+	// cross the isolated-worker wire, where the child re-hashes its own files.
+	digestCache *model.DigestCache
+	// timing reports every cold-start stage at info level instead of debug.
+	timing bool
 	// KVType is the llama.cpp KV cache element type: f16, q8_0 or q4_0.
 	// The empty value selects f16. Quantized caches need flash attention,
 	// which llama.cpp enables automatically on capable backends.
@@ -248,7 +290,7 @@ func (o CPUOptions) config() backend.Config {
 		LlamaBinding: o.LlamaBinding,
 		GPUDevice:    o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
-		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType,
+		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}
 }
 

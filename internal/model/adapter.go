@@ -122,7 +122,7 @@ func selectAdapter(m *Spec) error {
 		m.MaxContext = min(512, m.Context)
 	}
 	if m.Program != nil {
-		if isQwen(arch, pre) && m.Renderer != "llama" && m.Tokens.PreTokenizerDecline() == "" {
+		if isQwen(arch, pre) && m.Renderer != "llama" && m.Tokens != nil && m.Tokens.PreTokenizerDecline() == "" {
 			m.LlamaOnly = checkpoints[m.SHA256].LlamaOnly
 			m.NativeTokenizer = false
 		}
@@ -160,7 +160,7 @@ func selectAdapter(m *Spec) error {
 		m.Adapter = "llama3"
 		m.Sequences = true
 	}
-	if m.Tokens.PreTokenizerDecline() != "" {
+	if m.Tokens != nil && m.Tokens.PreTokenizerDecline() != "" {
 		m.NativeTokenizer = true
 		m.LlamaOnly = true
 	}

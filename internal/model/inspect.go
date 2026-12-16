@@ -1,12 +1,13 @@
 package model
 
 import (
-	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/townsendmerino/aikit/v2/gguf"
@@ -32,7 +33,7 @@ func identity(sum, name, arch string) (string, bool) {
 // Resolve reads a bounded header and streams the remaining bytes into the
 // identity digest. It never maps the full weights or executes template code.
 func Resolve(path string, pinnedOnly bool) (Spec, error) {
-	return ResolveCached(path, pinnedOnly, nil)
+	return ResolveConfigured(path, pinnedOnly, nil, ResolveOptions{})
 }
 
 // ResolveCached may reuse the descriptor of a live endpoint with the exact
@@ -42,11 +43,33 @@ func ResolveCached(path string, pinnedOnly bool, live map[string]*Spec) (Spec, e
 }
 
 func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.Options) (Spec, error) {
+	return ResolveConfigured(path, pinnedOnly, live, ResolveOptions{Template: opts})
+}
+
+// ResolveOptions configures one resolution. Zero values keep strict
+// verification and build every component on the critical path.
+type ResolveOptions struct {
+	// Template selects the chat template source, as before.
+	Template tpl.Options
+	// Cache, when set, reuses whole-file digests of trusted files. Nil hashes
+	// every file on every open.
+	Cache *DigestCache
+	// Trace, when set, receives the duration of every resolve stage.
+	Trace Trace
+}
+
+// ResolveConfigured resolves a checkpoint, hashing its full content while the
+// header, tokenizer and template are parsed from the already-read prefix. The
+// digest still covers every byte, so strict verification is unchanged; only
+// the order of the work changes. A live descriptor cannot short-circuit until
+// the digest is known, so that path keeps the sequential shape.
+func ResolveConfigured(path string, pinnedOnly bool, live map[string]*Spec, o ResolveOptions) (Spec, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Spec{}, err
 	}
 	defer f.Close()
+	timer := newDigestTimer(o.Trace)
 	st, err := f.Stat()
 	if err != nil {
 		return Spec{}, err
@@ -54,16 +77,60 @@ func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.O
 	if !st.Mode().IsRegular() {
 		return Spec{}, fmt.Errorf("expected a regular GGUF file: %s", path)
 	}
+	timer.stage("stat")
 	header := make([]byte, min(st.Size(), maxHeader))
 	if _, err = io.ReadFull(f, header); err != nil {
 		return Spec{}, err
 	}
-	h := sha256.New()
-	h.Write(header)
-	if _, err = io.Copy(h, f); err != nil {
-		return Spec{}, err
+	timer.stage("header")
+
+	type digests struct {
+		sum    string
+		cached bool
+		dur    time.Duration
+		err    error
 	}
-	sum := fmt.Sprintf("%x", h.Sum(nil))
+	stop := make(chan struct{})
+	digested := make(chan digests, 1)
+	go func() {
+		if sum, ok := o.Cache.Lookup(path, st); ok {
+			digested <- digests{sum: sum, cached: true}
+			return
+		}
+		started := time.Now()
+		sum, err := hashStream(f, header, stop)
+		if err == nil {
+			o.Cache.Store(path, st, sum)
+		}
+		digested <- digests{sum: sum, dur: time.Since(started), err: err}
+	}()
+
+	var core Spec
+	var coreErr error
+	parallel := len(live) == 0
+	if parallel {
+		core, coreErr = parseHeader(header, path, o.Template, timer)
+		if coreErr != nil {
+			// The digest cannot change the outcome; stop reading the rest of
+			// the file instead of waiting for a multi-gigabyte hash.
+			close(stop)
+		}
+	}
+	d := <-digested
+	if parallel && coreErr != nil && d.err != nil && !errors.Is(d.err, errDigestStop) {
+		return Spec{}, d.err
+	}
+	timer.emit(Stage{Name: "digest", Duration: d.dur, Cached: d.cached})
+	if d.err != nil {
+		if errors.Is(d.err, errDigestStop) {
+			return Spec{}, withSum(coreErr, d.sum)
+		}
+		return Spec{}, d.err
+	}
+	sum := d.sum
+	if parallel && coreErr != nil {
+		return Spec{}, withSum(coreErr, sum)
+	}
 	if pinnedOnly {
 		if _, ok := lookup(sum); !ok {
 			return Spec{}, fmt.Errorf("unrecognized GGUF SHA-256 %s", sum)
@@ -75,7 +142,13 @@ func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.O
 			// checkpoint; the digest already proves the content is unchanged.
 			return *m, nil
 		}
-		src, err := tpl.Discover(path, m.Tokens.ChatTemplate(), opts)
+		embedded := ""
+		if m.Tokens != nil {
+			embedded = m.Tokens.ChatTemplate()
+		} else {
+			embedded = templateMetadata(header)
+		}
+		src, err := tpl.Discover(path, embedded, o.Template)
 		if err != nil {
 			return Spec{}, err
 		}
@@ -83,11 +156,38 @@ func ResolveWith(path string, pinnedOnly bool, live map[string]*Spec, opts tpl.O
 			return *m, nil
 		}
 	}
-	spec, err := parseWith(header, sum, path, opts)
-	if err != nil {
+	if !parallel {
+		core, coreErr = parseHeader(header, path, o.Template, timer)
+		if coreErr != nil {
+			return Spec{}, fmt.Errorf("GGUF SHA-256 %s: %w", sum, coreErr)
+		}
+	}
+	if err := finishSpec(&core, sum); err != nil {
 		return Spec{}, fmt.Errorf("GGUF SHA-256 %s: %w", sum, err)
 	}
-	return spec, nil
+	return core, nil
+}
+
+// withSum adds the content digest to a parse error when it is already known,
+// matching the historic error prefix. A digest cancelled because parsing
+// already failed leaves the error unprefixed and is reported as-is.
+func withSum(err error, sum string) error {
+	if err == nil || sum == "" {
+		return err
+	}
+	return fmt.Errorf("GGUF SHA-256 %s: %w", sum, err)
+}
+
+// templateMetadata reads the embedded chat template without building the
+// tokenizer. It is used only when a live descriptor carries no tokenizer.
+func templateMetadata(header []byte) string {
+	g, err := gguf.OpenGGUFBytes(header)
+	if err != nil {
+		return ""
+	}
+	defer g.Close()
+	s, _ := g.Str("tokenizer.chat_template")
+	return s
 }
 
 func parse(header []byte, sum string) (Spec, error) {
@@ -95,6 +195,38 @@ func parse(header []byte, sum string) (Spec, error) {
 }
 
 func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) {
+	return parseWithTrace(header, sum, path, opts, nil)
+}
+
+func parseWithTrace(header []byte, sum, path string, opts tpl.Options, timer *digestTimer) (Spec, error) {
+	m, err := parseHeader(header, path, opts, timer)
+	if err != nil {
+		return Spec{}, err
+	}
+	if err := finishSpec(&m, sum); err != nil {
+		return Spec{}, err
+	}
+	return m, nil
+}
+
+// finishSpec fills the content-derived identity and selects the adapter. It
+// runs after the digest is known because the adapter evidence includes the
+// pinned catalog entry.
+func finishSpec(m *Spec, sum string) error {
+	m.SHA256 = sum
+	m.Identity = identityOf(sum, Component{})
+	m.ID, m.Pinned = identity(sum, m.Name, m.Architecture)
+	return selectAdapter(m)
+}
+
+// parseHeader validates the metadata and selects the tokenizer and template
+// without touching the digest. It runs concurrently with the streaming
+// digest, so its stages are what overlaps the hash on a cold start.
+func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTimer) (Spec, error) {
+	stage := func(string) {}
+	if timer != nil {
+		stage = timer.stage
+	}
 	g, err := gguf.OpenGGUFBytes(header)
 	if err != nil {
 		return Spec{}, fmt.Errorf("invalid GGUF or header exceeds 32 MiB: %w", err)
@@ -131,33 +263,43 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 	// The Go tokenizer only covers llama and gpt2 families. An encoder-only
 	// embedding checkpoint is tokenized by llama.cpp, so its vocabulary is not
 	// loaded here and Spec.Tokens stays nil.
+	stage("gguf")
+	embeddingOnly := embedding && !decoder
+	// Discover the template before building the tokenizer: a llama.cpp
+	// built-in renderer is executed natively and Select never reads the Go
+	// vocabulary for it, so the tokenizer is skipped here and attached at
+	// load time instead. This keeps -inspect and catalog registration from
+	// building a vocabulary they do not use.
+	embedded, _ := g.Str("tokenizer.chat_template")
 	var tok *tokenizer.Tokenizer
-	if !embedding || decoder {
-		tok, err = tokenizer.LoadGGUFBytes(header)
-		if err != nil {
-			return Spec{}, err
-		}
-		// Some exports pad the embedding rows above the tokenizer vocabulary.
-		if tok.Size() > dims[1] {
-			return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
-		}
-	}
 	var m Spec
-	if embedding && !decoder {
+	if embeddingOnly {
 		// Encoder-only checkpoints have no decoder graph and usually no chat
 		// template. They are usable through the separate embedding path only.
 		m.TemplateSource, m.TemplateSHA, m.Renderer = "embedding", tpl.Source{Kind: "embedding"}.Digest(), "embedding"
 	} else {
-		src, err := tpl.Discover(path, tok.ChatTemplate(), opts)
+		src, err := tpl.Discover(path, embedded, opts)
 		if err != nil {
 			return Spec{}, err
 		}
 		pre, _ := g.Str("tokenizer.ggml.pre")
 		structured := arch == "inkling2_loop" || (arch == "llama" && pre == "smollm") || isQwen(arch, pre)
+		if !src.Native() {
+			tok, err = tokenizer.LoadGGUFBytes(header)
+			if err != nil {
+				return Spec{}, err
+			}
+			// Some exports pad the embedding rows above the tokenizer vocabulary.
+			if tok.Size() > dims[1] {
+				return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
+			}
+		}
+		stage("tokenizer")
 		tmpl, program, err := tpl.Select(src, tok, structured)
 		if err != nil {
 			return Spec{}, err
 		}
+		stage("template")
 		m.Tokens, m.Format, m.Program = tok, tmpl, program
 		m.TemplateSource, m.TemplateSHA = src.Kind, src.Digest()
 		if program != nil {
@@ -170,23 +312,57 @@ func parseWith(header []byte, sum, path string, opts tpl.Options) (Spec, error) 
 		}
 	}
 	m.KV = geometry(g, arch)
-	m.SHA256 = sum
-	m.Identity = identityOf(sum, Component{})
-	m.ID, m.Pinned = identity(sum, name, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
 	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
 	m.FileType, _ = g.Uint("general.file_type")
 	m.Quantization = quantization(g)
 	m.Tokens = tok
-	m.Embedding, m.EmbeddingOnly = embedding, embedding && !decoder
+	m.Embedding, m.EmbeddingOnly = embedding, embeddingOnly
 	if embedding {
 		m.Pooling, m.EmbeddingDim = pooling, int(embedDim)
 	}
-	if err := selectAdapter(&m); err != nil {
-		return Spec{}, err
-	}
 	return m, nil
+}
+
+// AttachTokens builds the Go tokenizer of a decoder checkpoint when the
+// template did not require it at resolve time. Generation still decodes output
+// through this tokenizer, so every backend calls it before loading weights.
+// It is a no-op when the descriptor already holds a tokenizer or is
+// encoder-only.
+func AttachTokens(path string, m *Spec) error {
+	if m == nil || m.Tokens != nil || m.EmbeddingOnly {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	header := make([]byte, min(st.Size(), maxHeader))
+	if _, err := io.ReadFull(f, header); err != nil {
+		return err
+	}
+	tok, err := tokenizer.LoadGGUFBytes(header)
+	if err != nil {
+		return err
+	}
+	// Resolve skipped this validation together with the tokenizer build; the
+	// vocabulary must still fit the embedding table before generation uses it.
+	g, err := gguf.OpenGGUFBytes(header)
+	if err != nil {
+		return err
+	}
+	defer g.Close()
+	if dims, _ := g.Dims("token_embd.weight"); len(dims) == 2 && tok.Size() > dims[1] {
+		return fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
+	}
+	m.Tokens = tok
+	return nil
 }
 
 // encoderArch reports architectures whose graph is an encoder, not a causal

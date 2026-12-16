@@ -49,6 +49,9 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 		s, err := model.Resolve(o.Path, false)
 		switch {
 		case err == nil:
+			if err := model.AttachTokens(o.Path, &s); err != nil {
+				return nil, err
+			}
 			if err := s.CheckBackend("llama"); err != nil {
 				return nil, err
 			}
