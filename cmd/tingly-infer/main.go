@@ -53,6 +53,8 @@ func runMain(args []string) error {
 			return runPull(args[1:], os.Stdout)
 		case "plan":
 			return runPlan(args[1:], os.Stdout)
+		case "bundle":
+			return runBundle(args[1:], os.Stdout)
 		}
 	}
 	return run()
