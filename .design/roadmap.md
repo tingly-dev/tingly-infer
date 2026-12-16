@@ -1,6 +1,6 @@
 # 路线图
 
-全项目唯一的任务跟踪表，状态截至 2026-12-15。目标是完成以 CGO_ENABLED=0 构建的 Go 推理基础设施。
+全项目唯一的任务跟踪表，状态截至 2026-12-16。目标是完成以 CGO_ENABLED=0 构建的 Go 推理基础设施。
 
 Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计量和隔离。计算交给成熟引擎，llama.cpp 经 yzma 动态加载作为通用路径，GoInfer 纯 Go CPU 只作已支持模型的回退，见[纯 Go 路径的定位](execution.md#纯-go-路径的定位)。不做逐架构的引擎工作。
 
@@ -14,6 +14,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 目录快照与重载 | [加载、发布、退出](lifecycle.md#加载发布退出) |
 | YAML 服务配置与热重载 | [服务配置](lifecycle.md#服务配置)、[热重载](lifecycle.md#热重载) |
 | 优雅排空、就绪探针与进程退出 | [排空、就绪与进程退出](lifecycle.md#排空就绪与进程退出) |
+| 运维缓存管理（`/admin/cache/flush`、`/admin/cache/forget`、`/admin/sessions`） | [运维缓存管理](prefix.md#运维缓存管理)、[控制面](control.md#运维缓存接口) |
 | 显式会话与准入 | [生命周期](lifecycle.md#kv-所有权)、[准入](lifecycle.md#准入) |
 | 前缀复用与缓存隔离 | [前缀复用](prefix.md)、[缓存隔离](prefix.md#缓存隔离) |
 | 显存预留、按步组批、批内优先级、多卡分层、自动选卡与多副本 | [资源管理](resources.md)、[批内优先级与取消](resources.md#批内优先级与取消) |
@@ -59,6 +60,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | CUDA / ROCm / Vulkan 实测 | 各后端真实加载、推理与多卡分层 | 待硬件 | — | 每个后端记录加载日志、输出一致性和 bench 结果 | 对应厂商的 GPU |
 | YAML 服务配置热重载 | SIGHUP 与鉴权端点触发，按模型 ID 差异重载，先加载后切换，在途请求排空，拒绝时整体保留旧配置 | 已完成 | [#11](https://github.com/tingly-dev/tingly-infer/pull/11) | 假后端覆盖四类差异、原子拒绝、在途请求与会话保留，/healthz 给出 generation，见[热重载](lifecycle.md#热重载) | 无 |
 | 优雅排空与就绪 | `/readyz` 与 `/healthz` 分工；`POST /admin/drain` 可选宽限与 `?abort=1`；SIGTERM/SIGINT 先排空后退出，超时强制退出并终止隔离子进程；排空、取消与强杀指标 | 已完成 | [#53](https://github.com/tingly-dev/tingly-infer/pull/53) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；假后端覆盖慢流完成、503 与 Retry-After、abort 取消与信号时序；Qwen2.5-0.5B Q4_K_M 流式生成中途 SIGTERM 后完整收到 `[DONE]` 且退出码 0，见[排空、就绪与进程退出](lifecycle.md#排空就绪与进程退出) | 无 |
+| 运维缓存管理端点 | `POST /admin/cache/flush` 按 model/scope/identity 清理自动前缀与已卸载副本，在途请求照常完成并丢弃其 KV；`POST /admin/cache/forget` 撤销身份或显式会话句柄；`GET /admin/sessions` 列出模型、副本、年龄、空闲时间与脱敏句柄；与 `/admin/reload` 同一 bearer，方法固定，计数与审计日志记录 actor 摘要 | 已完成 | [#74](https://github.com/tingly-dev/tingly-infer/pull/74) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；cache、runtime 与 HTTP 测试覆盖过滤、在途租用、幂等 200、未知句柄 404/租用中 409、脱敏与日志 actor，见[运维缓存管理](prefix.md#运维缓存管理)与[控制面](control.md#运维缓存接口) | 无；隔离 worker 的前缀列表与 flush 标记 `unsupported` |
 | OpenAI 参数覆盖 | stop（含跨片段）、n 拒绝、seed 默认随机、response_format、include_usage、logprobs、惩罚与 logit_bias、text 片段与 developer 角色、统一错误对象、模型查询与 JSON 404 | 已完成 | [#13](https://github.com/tingly-dev/tingly-infer/pull/13) | 假后端逐字段 HTTP 测试与 Qwen2.5 实测通过，见[参数审计](generation.md#openai-参数审计) | 无 |
 | Anthropic Messages 原生对齐 | 审计 Anthropic 请求、响应和流式事件，原生类型补充内容块、块级回调、stop_reason 与 stop_sequence、思考块与预算、top_k、System 字段和用量拆分；不加 HTTP 端点 | 已完成 | [#16](https://github.com/tingly-dev/tingly-infer/pull/16)，真实权重复验 [#60](https://github.com/tingly-dev/tingly-infer/pull/60) | 假后端覆盖工具往返、思考块、停止原因和块顺序；Qwen3-0.6B Q8_0 覆盖 thinking→text/tool_use、预算强制结束、停止序列、回放与 400 拒绝，见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)与 [HISTORY](../HISTORY.md#2026-12-15--qwen3-真实权重上的思考块anthropic-对齐复验) | 无 |
 | Qwen3 多轮模板对齐 | qwen3 关闭思考时按 HF 模板渲染 assistant 历史（无空 `<think>` 骨架），只在生成提示写闭合骨架；新增两个 assistant 历史轮的分词用例 | 已完成 | [#72](https://github.com/tingly-dev/tingly-infer/pull/72) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；Qwen3-0.6B Q8_0 多轮提示逐 id 一致（52→48、72→64），两轮聊天复用 21 token 且未跨过旧骨架，见[模板](templates.md#qwen3-多轮历史与思考骨架)与 [HISTORY](../HISTORY.md#2026-12-15--qwen3-多轮模板对齐) | 无（CPU） |

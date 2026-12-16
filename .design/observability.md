@@ -48,6 +48,7 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 准入 | `admission_parallel`、`_active`、`_queue_capacity`、`_queued`、`_rejected_total`、`_displaced_total`、`_timed_out_total` | Status.Admission |
 | 合批 | `batch_calls_total`、`_combined_total`、`_tokens_total`、`_deferred_total`、`_aborted_total`、`batch_step_tokens` | Status.BatchStats |
 | 前缀与会话 | `prefix_cache_slots`、`_entries`、`_hits_total`、`_reclaims_total`、`_reused_tokens_total`、`_written_tokens_total`、`_pinned_entries`、`_breakpoints_total`、`_breakpoint_pins_total`、`_breakpoint_hits_total`、`_breakpoint_dropped_total`、`_breakpoint_evictions_total`、`sessions`、`session_limit` | Status |
+| 缓存运维 | `cache_flushes_total`、`cache_flush_entries_total`、`cache_flush_inflight_total`、`cache_flush_offloaded_total`、`cache_forgets_total`、`cache_forget_entries_total`、`cache_forget_inflight_total`、`cache_forget_offloaded_total` | Status.CacheAdmin，见[运维缓存管理](prefix.md#运维缓存管理) |
 | KV 缓存 | `kv_cache_bytes`、`kv_cache_slots`、`kv_cache_type{type}`（`f16`、`q8_0`、`q4_0`） | Status.KV，见[KV 量化](resources.md#kv-量化) |
 | KV 卸载 | `kv_offloads_total`、`kv_offload_disk_spills_total`、`_restores_total`、`_restore_failures_total`、`_rejected_total`、`_evictions_total`、`_entries`、`_ram_bytes`、`_disk_bytes`、`_ram_budget_bytes`、`_disk_budget_bytes`、`_pending_writes`、`_writing_bytes`、`_write_failures_total` | Status.KVOffload（进程级 process_host_bytes 只在 Status 中报告，不按模型重复导出） |
 | 隔离子进程 | `worker_up`、`worker_crashes_total`、`worker_hangs_total`、`worker_restarts_total`、`worker_restart_failures_total` | Status.Worker，只对开启 Isolation 的实例导出，见[故障隔离](isolation.md) |
@@ -61,6 +62,10 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_http_seconds`、`request_load_wait_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 
 所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举和 `device`（GGML 设备名）。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
+
+### 运维审计
+
+`/admin/cache/flush`、`/admin/cache/forget` 与 `/admin/sessions` 每次处理都写一行审计日志：`tingly-infer admin action=<动作> actor=<摘要> model=<ID> ... counts ...`。`actor` 是 `Authorization` 头 SHA-256 的前 8 字节（16 位十六进制），由 RequireBearer/TrustIdentity 写入请求上下文，未鉴权的请求到不了这些端点。日志只包含动作、模型 ID、布尔过滤标记（是否带 Scope/身份、是否只删前缀/卸载副本、owner 是 http 还是 native）以及条目计数；Scope 原值、身份字段、会话句柄和凭据本身从不进入日志，与指标标签的脱敏规则一致。失败动作同样记录错误摘要。计数同时进入 `Status.CacheAdmin` 与上文指标，便于告警在频次异常时触发。
 
 ### 决策：手写文本输出，挂在已有鉴权之后
 

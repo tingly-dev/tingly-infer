@@ -929,6 +929,77 @@ curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
 
 收到 SIGTERM 或 SIGINT 时进程先做同样的排空，宽限期内完成则退出码为 0；超过宽限期会取消剩余请求、终止隔离子进程并以 1 退出。流式响应会完整结束或收到连接关闭，不会无限等待卡住的 native 调用。宽限期内再次发送信号会立即取消剩余工作，便于手动升级。`-drain-timeout 0s` 表示立即强制退出，适合作业型进程。
 
+### 缓存管理与会话查看（`/admin/cache/*`、`/admin/sessions`）
+
+三个运维端点与 `/admin/reload`、`/admin/drain` 使用同一条鉴权规则：只在设置 `TINGLY_INFER_API_KEY` 时挂载，必须带 `Authorization: Bearer $TINGLY_INFER_API_KEY`，否则返回 401。方法固定：flush 与 forget 只接受 `POST`，会话列表只接受 `GET`，其他方法返回 405 与 `Allow`。
+
+**丢弃前缀 KV**：`POST /admin/cache/flush`
+
+```json
+{
+  "model": "qwen",
+  "scope": "provider-credential-scope",
+  "identity": {"tenant": "acme", "user": "alice", "session": "conv-1"},
+  "prefixes": true,
+  "offloaded": true
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| model | 可选，模型 ID。省略时作用于所有已加载模型；未知 ID 返回 404 |
+| scope | 可选，调用方可信前缀范围。省略时匹配所有范围 |
+| identity | 可选，可信终端身份。按层级匹配：只填 tenant 撤销整个租户，填到 user 撤销该用户，填到 session 撤销单个对话。省略时匹配所有身份 |
+| prefixes | 可选，默认 true。丢弃仍在池中的自动前缀条目 |
+| offloaded | 可选，默认 true。同时丢弃已卸载到主机或磁盘的前缀副本；两者都为 false 返回 400 |
+
+直接应答一个请求。已空闲的前缀条目立即释放；正在被请求租用的条目不中断，请求照常完成，其 KV 在结束时丢弃，响应里记为 `inflight`。显式会话句柄不属于前缀缓存，不会被 flush 删除，请用 forget 撤销。省略请求体等同于不带任何过滤地清理所有模型的前缀条目与已卸载副本。响应给出每个副本的 `reports` 以及合计 `entries`、`inflight`、`offloaded`；隔离 worker 的 KV 在子进程内，主机无法访问，对应副本标记 `unsupported: true`（计数为零）。
+
+```sh
+curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
+  http://127.0.0.1:18191/admin/cache/flush \
+  -d '{"scope":"provider-credential-scope","identity":{"tenant":"acme","user":"alice"}}'
+```
+
+**撤销身份或会话**：`POST /admin/cache/forget`
+
+```json
+{"model": "qwen", "identity": {"tenant": "acme", "user": "alice"}}
+```
+
+```json
+{"model": "qwen", "session": {"key": "r1.8S0F..."}, "identity": {"tenant": "acme", "user": "alice"}}
+```
+
+| 字段 | 含义 |
+|---|---|
+| model | 可选，模型 ID；省略时在所有模型中查找。单模型服务可以省略 |
+| identity | 不带 session 时按层级撤销该身份的全部显式会话与前缀条目，空对象返回 400；带 session 时作为该句柄匹配所有者所需身份的限定 |
+| session.key | 要撤销的显式会话句柄；未知句柄返回 404，正在使用返回 409 |
+| session.owner | 可选。原生调用方提供的 owner 命名空间。省略时使用管理请求自身的凭据命名空间（`http:` 加 Authorization 头），与 `X-Tingly-Infer-Session` 发布的句柄一致 |
+
+身份撤销是幂等的：没有匹配条目同样返回 200，计数为零。会话句柄是能力，未知或已被撤销返回 404。多副本模型的句柄带 `rN.` 前缀，会路由到持有该 KV 的副本。隔离 worker 的身份会话撤销会转发给子进程，计数由子进程掌握，响应标记 `remote: true`。
+
+**查看活动缓存**：`GET /admin/sessions?model=qwen`（`model` 可省略）
+
+```json
+{"sessions":[{"model":"qwen","replica":0,"kind":"session","handle":"r1.8…4f2a1b3c","handle_hash":"4f2a1b3c8d9e0f11","scope_hash":"...","identity_hash":"...","identity_depth":2,"age_seconds":12.5,"idle_seconds":2.1,"tokens":1840,"busy":false,"pinned":false}],"count":1}
+```
+
+| 字段 | 含义 |
+|---|---|
+| kind | `session` 为显式句柄，`prefix` 为自动前缀条目（无句柄） |
+| handle | 显式句柄的脱敏形式：最多 4 个字符加 `…` 加摘要，绝不返回原句柄 |
+| handle_hash / scope_hash / identity_hash | 句柄、Scope、身份路径的 SHA-256 前 8 字节十六进制 |
+| identity_depth | 身份层级（1 租户、2 用户、3 会话）；没有身份时省略 |
+| age_seconds / idle_seconds | 条目创建到现在的秒数，以及空闲秒数（租用中为 0） |
+| tokens | 当前保留的 KV token 数；租用中为 0（不读取请求正在写入的状态） |
+| busy / pinned | 是否被请求租用、是否带活动的 `cache_control` 断点 |
+
+原始 Scope、身份值、会话句柄和凭据从不进入响应、日志或指标。列表只包含仍在实例内的条目；已卸载到主机或磁盘的副本不列出，请用 flush 的 `offloaded` 清理。
+
+**指标与审计**　每个副本的 `Status.CacheAdmin` 与 `/metrics` 输出 `tingly_infer_cache_flushes_total`、`_flush_entries_total`、`_flush_inflight_total`、`_flush_offloaded_total`、`_forgets_total`、`_forget_entries_total`、`_forget_inflight_total`、`_forget_offloaded_total`。每次管理操作写一行审计日志：`tingly-infer admin action=... actor=<bearer 摘要> ...`，`actor` 是 `Authorization` 头 SHA-256 的前 8 字节，日志只含模型 ID、布尔过滤标记与计数，不含 Scope、身份、句柄或凭据本身。
+
 ### 故障隔离
 
 llama.cpp 默认加载到服务进程内，原生崩溃会终止整个进程。`-isolation worker`（YAML `spec.runtime.isolation: worker`，或单个模型的 `isolation: worker`）让每个实例运行在受监管的子进程中，子进程是 tingly-infer 自身的重新执行，经匿名管道和随机令牌与父进程通信，不开放端口。

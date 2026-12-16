@@ -253,6 +253,9 @@ func run() error {
 	var closeRuntime func() error
 	var terminateRuntime func() int
 	var metricsBase func(io.Writer) error
+	// adminBackend serves the operator cache endpoints. It stays nil for the
+	// tokenizer-only model, which holds no KV.
+	var adminBackend cacheAdminBackend
 	if opts.Isolation, err = isolation(svc.isolation, svc.hangTimeout); err != nil {
 		return err
 	}
@@ -312,6 +315,7 @@ func run() error {
 		closeRuntime, terminateRuntime, metricsBase = m.Close, m.TerminateWorkers, m.WriteMetrics
 		id = strings.Join(m.IDs(), ", ")
 		server.Handler = m
+		adminBackend = m
 		if yamlModels != nil {
 			reloader = &serviceReloader{path: *config, cli: cli, start: start, base: opts, manager: m}
 			if watchService != nil {
@@ -334,6 +338,7 @@ func run() error {
 		}
 		id = strings.Join(models.IDs(), ", ")
 		server.Handler = models
+		adminBackend = models
 	} else if strings.EqualFold(filepath.Ext(*weights), ".gguf") {
 		open := infer.Open
 		if *pinned {
@@ -355,6 +360,7 @@ func run() error {
 			log.Printf("Metal plan device=%s layers=%d blocks=%d unified=%d MiB working_set=%d MiB KV=%d MiB/sequence sequences=%d", m.Status().GPUDevice, p.Layers, p.Blocks, p.Host, p.GPU, p.KV, p.Sequences)
 		}
 		server.Handler = m.Handler()
+		adminBackend = m
 	} else {
 		if opts.Policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {
 			return errors.New("policy and sessions require GGUF")
@@ -389,6 +395,10 @@ func run() error {
 		if reloader != nil {
 			// The admin endpoint exists only behind the bearer check.
 			next = withReload(next, reloader)
+		}
+		if adminBackend != nil {
+			// Operator cache management holds the same bearer rule as reload.
+			next = withCacheAdmin(next, adminBackend)
 		}
 		next = withDrain(next, drainer, true)
 		if *trustIdentity {

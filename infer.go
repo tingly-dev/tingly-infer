@@ -130,6 +130,7 @@ type (
 	PrefixKey     = cache.PrefixKey
 	Identity      = cache.Identity
 	PrefixStats   = cache.PrefixStats
+	SessionInfo   = cache.SessionInfo
 	BatchStats    = scheduler.BatchStats
 	LlamaGPU      = llamacpp.LlamaGPU
 	VRAMBudget    = memory.VRAMBudget
@@ -138,6 +139,15 @@ type (
 	HostBudget    = memory.HostBudget
 	Model         = runtime.Model
 	Qwen          = runtime.Qwen
+
+	// CacheFlushOptions, CacheFlushReport, CacheForgetReport and
+	// CacheSession describe the operator cache endpoints shared by Runtime,
+	// Directory and Manager. See /admin/cache/flush and /admin/sessions.
+	CacheFlushOptions = runtime.CacheFlushOptions
+	CacheFlushReport  = runtime.CacheFlushReport
+	CacheForgetReport = runtime.CacheForgetReport
+	CacheSession      = runtime.CacheSession
+	CacheAdminStats   = runtime.CacheAdminStats
 
 	ImageModel     = runtime.ImageModel
 	ImageDefaults  = runtime.ImageDefaults
@@ -235,6 +245,15 @@ func TrustIdentity(next http.Handler, key string) http.Handler {
 func WithIdentity(ctx context.Context, id Identity) context.Context {
 	return server.WithIdentity(ctx, id)
 }
+
+// Actor returns a short, non-reversible identifier of the authenticated
+// caller (a hash of the bearer credential) for audit logs. It is empty when
+// the request did not pass RequireBearer or TrustIdentity.
+func Actor(ctx context.Context) string { return server.Actor(ctx) }
+
+// ErrUnknownModel marks an operator request for a model this runtime does
+// not serve.
+var ErrUnknownModel = runtime.ErrUnknownModel
 
 // ModelInfo describes a GGUF header and its inferred adapter before loading weights.
 type ModelInfo = model.Info
