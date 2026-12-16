@@ -8,7 +8,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 |---|---|---|
 | [TinyStories](../internal/backend/stories/transformer.go) | Go 实现矩阵向量乘、RMSNorm、旋转编码、带 KV 的注意力和前向循环 | 独立参考路径，用于逐层数值调试，只有单轮贪心文本 |
 | [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
-| [llama.cpp](../internal/backend/llamacpp/engine.go) | yzma 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
+| [llama.cpp](../internal/backend/llamacpp/engine.go) | yzma（默认）或自持 [llama 绑定](../llama/doc.go) 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
 | [llama.cpp 嵌入](../internal/backend/llamacpp/engine.go) | 同一 Model 的 embeddings 上下文：按 GGUF 自带的 pooling 配置，一次调用解码整个文本批次，每个序列取一条池化向量并做 L2 归一化 | 单独实现 [backend.Embedder](../internal/backend/engine.go)，不需要聊天模板；编码器模型走 llama_encode，解码器嵌入模型走 llama_decode。每次原生调用新建 context，按实际 n_ctx（至少 256 位置/序列）计入设备账本；`BatchTokens` 限制每次调用的 token 数，超过 llama.cpp 的 256 序列或 8192 位置上限时拆成多次调用 |
 
 [model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 仅对 llama 开放。Qwen2.5 Q4_K_M 两个后端均可，GoInfer 在加载时将 K 量化重量化为 w8a8 或 w4a8。原因和纯 Go 的覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
@@ -20,7 +20,7 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 - GoInfer CPU 默认 W8A8。W4A8 降低投影权重占用，w4a8-head4 继续压缩输出相关权重。Inkling 使用原始专家量化和 W4A8，要求 inkling2 模板。文件的 GGUF 量化名与加载后的执行布局要分开看。
 - GoInfer 的 CUDA 与 Metal 使用可选构建标签注册。显式 GPU 模式检查编译支持、实际后端、驻留状态与窗口容量。生成期间遇到 resident declined 也返回错误。见 [backend.go](../internal/device/device.go)。
 - llama.cpp 使用 GGUF 原始权重布局，拒绝 GoInfer 重量化参数。同一进程固定一个可信库目录。函数表在进程内存续，模型由 ModelFree 释放，上下文由 Free 释放。原生库存在 ABI 和进程级崩溃风险。
-- [GPU 选择与卸载](../internal/backend/llamacpp/gpu.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。
+- [GPU 选择与卸载](../internal/backend/llamacpp/gpu.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。yzma 与自持 `llama` 绑定共用这份解析结果；own 按名称映射到自己的设备句柄并写入模型参数，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。
 
 ## 构建和验收
 
@@ -205,10 +205,24 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **共存与单次加载**　两个绑定可在同一进程 A/B。`initNative` 用一个互斥量固定库目录，并以 `ready` 标记 llama.cpp 后端只初始化一次：先加载的绑定执行 `llama_backend_init` 与 `ggml_backend_load_all_from_path`，后加载的绑定通过 `llama.Options.SkipBackendInit` 只解析符号；`ggml.Guard` 仍记录该目录，阻止另一个不同 ggml 构建进入进程。dlopen 对同一文件返回同一映射，符号表各自独立。隔离 worker 通过现有 JSON 配置携带 `LlamaBinding`，子进程按同一路径加载。
 
-**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载、GPU 卸载（`gpu-layers` 非零，含自动 Metal 规划与显式设备/切分/VRAM 预算）、llama.cpp 内建模板渲染。选择 `own` 时加载或请求阶段返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
+**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载、llama.cpp 内建模板渲染。选择 `own` 时加载或请求阶段返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity:llamart` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
 **回滚**　默认路径未变；删除开关或设为 `yzma`（YAML）并重启即可。热重载改变 `llamaBinding` 会替换模型实例（`reflect.DeepEqual` 比较配置），不会原地切换。
 
-**限制**　own 当前只走 CPU：公共绑定没有暴露设备列表与张量切分，无法复现 yzma 的选卡语义，因此 `gpu-layers` 非零直接拒绝，而不是让 llama.cpp 自行铺满所有可见 GPU。真实设备的 GPU 验收留待绑定补齐设备表面后单独进行。浮点一致性依赖同一 libllama、同一线程数与相同批形状，与对拍门禁的前提相同。
+**限制**　设备与卸载表面已补齐，own 与 yzma 共用运行时解析后的设备、切分、层数与 VRAM 预算，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。GPU 上的 own 仍未在真机验收：CPU 主机只能验证设备枚举和缺卡时的明确失败。浮点一致性依赖同一 libllama、同一线程数与相同批形状，与对拍门禁的前提相同。
+
+## 设备与卸载绑定（2026-12-16）
+
+**背景**　自持 `llama` 绑定原先只加载 CPU，own 路径拒绝非零 `gpu-layers`。公共包没有设备列表、张量切分和显存读数，既无法复现 yzma 的选卡语义，又可能让 llama.cpp 默认铺满所有可见设备。
+
+**决策**　[surface.yaml](../llama/surface.yaml) 增加 `ggml_backend_dev_memory`、`ggml_backend_dev_backend_reg`、`ggml_backend_reg_name` 和 `llama_max_devices`；`llama_model_params` 的 `devices`、`main_gpu`、`tensor_split`、`n_gpu_layers`、`split_mode`、`load_mode` 已由生成器镜像。b13171 用 `enum llama_load_mode` 取代旧的 `use_mmap`/`use_mlock` 布尔字段，因此公开 API 暴露 `LoadMode`（mmap、mlock、两者、direct I/O、auto）。[llama.Device](../llama/llama.go) 带名称、后端、类型和空闲/总量快照，`Device.Memory` 刷新读数；`ModelParams.Devices` 接收同一 `Library.Devices()` 返回的设备，`TensorSplit` 在加载时校验并补齐到 `llama_max_devices()`，两者在 FFI 调用期间固定。设备句柄不属于本库或为空时返回 `ErrBadParam`。
+
+**own 路径**　[runtime 选项解析](../internal/runtime/options.go) 不再拒绝 own 的 GPU 选项；[own.go](../internal/backend/llamacpp/own.go) 把自动选卡、Metal 规划、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-gpu-layers` 和 `-vram-mib` 解析出的名称映射到本库句柄：只接受 GPU/IGPU 且排除 RPC，单卡 `SplitModeNone`，多卡 layer/row 并把比例交给张量切分；`MainGPU` 固定为 0。显存账本按同样的比例逐卡扣费，加载前后各读一次空闲量写入 `engine.Memory`，因此 `Status.placement` 与 yzma 一致。`gpu-layers=0` 明确清空设备与切分并关闭 KQV/算子卸载；非零层数打开两者，与 yzma 相同。设备不存在、设备不是 GPU 或库只有 CPU 时在加载前报 `... found no GPU device ...` / `... no matching local llama GPU ...`。
+
+**影响**　设备选择、切分和预算仍由 Infer 的放置与账本代码决定，两个绑定看到同一进程内注册的设备。隔离 worker 沿用现有探测与显式设备传递。公共包的 `Devices`/`Device.Memory`/`ModelParams` 是新增导出面，外部模块可直接使用；设备快照是驱动读数，不是分配记录。RPC 设备在两个绑定上都被排除。
+
+**验证**　CPU 主机（b13171 linux-amd64-cpu）：`TestDevicesSurface` 枚举到设备 0 `CPU (CPU, cpu) free=265764175872 total=265764175872`；`TestOwnDeviceEnumerationLive` 走生产初始化器得到同一设备，并在该库只有 CPU 时确认 `GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only`。`TestSelectOwnDevices`/`TestApplyOwnPlacement` 覆盖名称顺序、默认首卡、CPU/RPC/未知设备拒绝、单卡不切分与多卡 layer/row；`TestOwnBindingExplicitCPULayers` 覆盖 `-gpu-layers 0`。own 的 CPU A/B、会话/前缀、批处理、隔离与 e2e 全部保持通过（`max_abs=0`）。真实 GPU 上的加载、驻留、输出与吞吐未验收；目标机器命令见 [GUIDE](../GUIDE.md#自持绑定-llama-bindingown)。
+
+**回滚**　默认仍是 yzma；own 的 GPU 参数与 yzma 同源，删除 `-llama-binding own` 即回到原路径。绑定内部若需禁用卸载，设 `-gpu-layers 0`。

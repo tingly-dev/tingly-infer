@@ -67,12 +67,21 @@ type Info struct {
 	Devices         []Device
 }
 
-// Device is one GGML backend device.
+// Device is one GGML backend device. Memory is a snapshot taken when the
+// Device was enumerated; enumerate again to refresh it.
 type Device struct {
 	Index       int
 	Name        string
 	Description string
-	Type        DeviceType
+	// Backend is the registered backend name, for example "CUDA", "Metal" or
+	// "RPC".
+	Backend    string
+	Type       DeviceType
+	FreeBytes  uint64
+	TotalBytes uint64
+
+	lib    *Library
+	handle backendDevHandle
 }
 
 // DeviceType mirrors enum ggml_backend_dev_type.
@@ -232,6 +241,7 @@ func (l *Library) ready() error {
 }
 
 // Devices enumerates the GGML backend devices registered by this library.
+// The returned values carry the native handle ModelParams.Devices needs.
 func (l *Library) Devices() ([]Device, error) {
 	if err := l.ready(); err != nil {
 		return nil, err
@@ -243,24 +253,62 @@ func (l *Library) Devices() ([]Device, error) {
 		if dev == 0 {
 			continue
 		}
+		var free, total uintptr
+		l.sym.ggmlBackendDevMemory(dev, &free, &total)
+		var backend string
+		if reg := l.sym.ggmlBackendDevBackendReg(dev); reg != 0 {
+			backend = l.sym.ggmlBackendRegName(reg)
+		}
 		out = append(out, Device{
 			Index:       i,
 			Name:        l.sym.ggmlBackendDevName(dev),
 			Description: l.sym.ggmlBackendDevDescription(dev),
+			Backend:     backend,
 			Type:        DeviceType(l.sym.ggmlBackendDevType(dev)),
+			FreeBytes:   uint64(free),
+			TotalBytes:  uint64(total),
+			lib:         l,
+			handle:      dev,
 		})
 	}
 	return out, nil
+}
+
+// Memory refreshes the device's free and total bytes. It is a driver
+// snapshot, not an allocation trace.
+func (d Device) Memory() (free, total uint64, err error) {
+	if d.lib == nil || d.handle == 0 {
+		return 0, 0, fmt.Errorf("%w: device %q has no native handle", ErrNotLoaded, d.Name)
+	}
+	if err := d.lib.ready(); err != nil {
+		return 0, 0, err
+	}
+	var f, t uintptr
+	d.lib.sym.ggmlBackendDevMemory(d.handle, &f, &t)
+	return uint64(f), uint64(t), nil
 }
 
 // ModelParams controls model loading. Obtain it from DefaultModelParams so the
 // library defaults for fields this package does not expose are preserved.
 // The zero value also works and uses the library defaults.
 type ModelParams struct {
-	NGpuLayers   int32
-	MainGPU      int32
-	SplitMode    SplitMode
-	LoadMode     LoadMode
+	NGpuLayers int32
+	// MainGPU is the device index, within Devices, that holds the whole model
+	// when SplitMode is SplitModeNone.
+	MainGPU   int32
+	SplitMode SplitMode
+	// LoadMode selects mmap, mlock, both, direct I/O or the library default.
+	LoadMode LoadMode
+	// Devices restricts offloading to these devices, in order. A nil or empty
+	// list keeps llama.cpp's default (every visible device). Entries must come
+	// from this Library's Devices; LoadModel rejects values from another
+	// Library or ones without a native handle.
+	Devices []Device
+	// TensorSplit gives the relative proportion of the model to offload to
+	// each device in Devices, in the same order. A nil slice lets llama.cpp
+	// divide evenly. LoadModel validates the values and pads the native array
+	// to llama_max_devices() for the duration of the load.
+	TensorSplit  []float32
 	VocabOnly    bool
 	CheckTensors bool
 
@@ -448,7 +496,47 @@ func (l *Library) LoadModel(path string, params ModelParams) (*Model, error) {
 	if err := l.ready(); err != nil {
 		return nil, err
 	}
-	h := l.sym.llamaModelLoadFromFile(path, params.native(l))
+	raw := params.native(l)
+	// The native call reads both arrays during loading, and purego does not
+	// keep a Go pointer alive across the FFI transition. Pin them for the
+	// duration of the call.
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	if len(params.Devices) > 0 {
+		list := make([]backendDevHandle, len(params.Devices)+1) // NULL-terminated
+		for i, d := range params.Devices {
+			if d.lib != l || d.handle == 0 {
+				return nil, fmt.Errorf("%w: device %d (%q) did not come from this Library's Devices()", ErrBadParam, i, d.Name)
+			}
+			list[i] = d.handle
+		}
+		pin.Pin(&list[0])
+		raw.devices = &list[0]
+	}
+	if len(params.TensorSplit) > 0 {
+		slots := int(l.sym.llamaMaxDevices())
+		if slots <= 0 {
+			return nil, fmt.Errorf("%w: library reports no device slots for a tensor split", ErrBadParam)
+		}
+		if len(params.TensorSplit) > slots {
+			return nil, fmt.Errorf("%w: tensor split has %d entries, the library supports %d", ErrBadParam, len(params.TensorSplit), slots)
+		}
+		split := make([]float32, slots)
+		positive := false
+		for i, v := range params.TensorSplit {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+				return nil, fmt.Errorf("%w: tensor split entry %d is %v", ErrBadParam, i, v)
+			}
+			positive = positive || v > 0
+			split[i] = v
+		}
+		if !positive {
+			return nil, fmt.Errorf("%w: tensor split has no positive entry", ErrBadParam)
+		}
+		pin.Pin(&split[0])
+		raw.tensorSplit = &split[0]
+	}
+	h := l.sym.llamaModelLoadFromFile(path, raw)
 	if h == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrModelLoad, path)
 	}

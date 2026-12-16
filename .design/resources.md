@@ -14,7 +14,7 @@
 
 [账本](../internal/memory/vram.go) 在同一把锁下对设备组逐卡检查，全部满足才一次扣费，每次取剩余额度和设备空闲 MiB 的较小值，空闲未知按零处理。手动卸载时以完整 GGUF 大小按分层比例分配，每卡向上取整到 MiB，部分卸载也不打折。加载时检查至少一个上下文的余量。创建 context 时按配置估值扣费，空闲会话继续计费。释放 native 对象后归还，失败路径同样归还。超限返回 ErrBusy，目录重载失败保留原快照，不驱逐在途请求。Runtime.Status 和 /healthz 的 vram 中 reserved_mib 是所选设备的共享预留合计，reserved_by_device_mib 给出逐卡数值，不代表实际分配量。
 
-这是准入估算，不能限制驱动分配。外部并行分配、统一内存、GGML 临时工作区都可能造成差异。TestVRAMBudget 用模拟设备覆盖并发争用、释放与空闲量不足，实卡峰值待测。KV 缓存量化会降低实际 KV 占用，但手动预算仍按 `-vram-context-mib` 扣费；启用[KV 量化](#kv-量化)后应重新校准该值。
+这是准入估算，不能限制驱动分配。外部并行分配、统一内存、GGML 临时工作区都可能造成差异。TestVRAMBudget 用模拟设备覆盖并发争用、释放与空闲量不足，实卡峰值待测。yzma 与自持 `llama` 绑定使用同一账本和分摊比例；own 在加载前读取 `ggml_backend_dev_memory` 的空闲量完成扣费，加载后再读一次写入 placement。KV 缓存量化会降低实际 KV 占用，但手动预算仍按 `-vram-context-mib` 扣费；启用[KV 量化](#kv-量化)后应重新校准该值。
 
 ## 按步动态批处理
 
@@ -109,9 +109,9 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 ## 多卡分层的取舍
 
-优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。
+优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。yzma 与自持绑定都走这份选择；自持绑定把同一组名称、比例、层数和切分模式写入 `llama_model_params`，并对显存账本使用相同比例。
 
-按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等。双卡推理、峰值与吞吐仍需实机验收。
+按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等；自持绑定的 `TestSelectOwnDevices`、`TestApplyOwnPlacement` 验证名称映射、单卡不切分与 layer/row。双卡推理、峰值与吞吐仍需实机验收；自持绑定的 GPU 路径同样未在真机验收。
 
 ## 自动选卡与实测校准
 

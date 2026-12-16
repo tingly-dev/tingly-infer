@@ -34,6 +34,9 @@ symbols:
     - name: llama_version
       signature: const char* llama_version()
       hash: 1c46d5b73299cc2226279f0be2eeee178738e3ca93a652b9203ed5813913550c
+    - name: llama_max_devices
+      signature: size_t llama_max_devices()
+      hash: 56223e5cdc331bbee87a508b33072c3c0768bc69963ad7f104f1b46fe1d55329
     - name: llama_model_default_params
       signature: struct llama_model_params llama_model_default_params()
       hash: fc9791af90f335817b77d881d8aa2354a8655de2c074893307a303a3d2bd4a4e
@@ -166,6 +169,15 @@ symbols:
     - name: ggml_backend_dev_type
       signature: enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)
       hash: 920fd04f88cace34cfb68c74b2d220942da89ef98f9820f7d17a919fa5e5e12b
+    - name: ggml_backend_dev_memory
+      signature: void ggml_backend_dev_memory(struct ggml_backend_device*, size_t*, size_t*)
+      hash: f25e1dd7e4c2ca019eb0a30161578e55dd59dda4ab70cd6d557be0f6ff1416c7
+    - name: ggml_backend_dev_backend_reg
+      signature: struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)
+      hash: adca1fa27f6f72779a1435221b7de3ab10a8ceb0879de1b1a7576bc21e67c5d3
+    - name: ggml_backend_reg_name
+      signature: const char* ggml_backend_reg_name(struct ggml_backend_reg*)
+      hash: 7173f97db2f905ca8577111c5231caa15d858a66d4ee77a959851701a7bd4a7c
     - name: ggml_backend_load_all_from_path
       signature: void ggml_backend_load_all_from_path(const char*)
       hash: 6a12d7baadf5a3f521a25c4940bb78bee0ab00a46798c09d91540af52338422d

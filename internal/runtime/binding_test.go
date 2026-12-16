@@ -35,8 +35,8 @@ func TestLlamaBindingValidation(t *testing.T) {
 			o.Adapters = []backend.LoRA{{Name: "a"}}
 		}, "LoRA adapters"},
 		{"offload", func(o *CPUOptions) { o.LlamaBinding, o.Sessions, o.OffloadMiB = "own", 1, 16 }, "KV offload"},
-		{"gpu-layers", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers = "own", -2 }, "GPU offload"},
-		{"devices", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers, o.GPUDevice = "own", -1, "MTL0" }, "GPU offload"},
+		{"gpu-layers", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers = "own", -2 }, ""},
+		{"devices", func(o *CPUOptions) { o.LlamaBinding, o.GPULayers, o.GPUDevice = "own", -1, "MTL0" }, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +56,21 @@ func TestLlamaBindingValidation(t *testing.T) {
 				t.Fatalf("error %v does not wrap ErrUnsupported", err)
 			}
 		})
+	}
+}
+
+// TestOwnBindingExplicitCPULayers is the -gpu-layers 0 regression: the own
+// binding must keep the CPU path unchanged, with no device list, split or VRAM
+// ledger, exactly like the default.
+func TestOwnBindingExplicitCPULayers(t *testing.T) {
+	o := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, LlamaBinding: llamacpp.BindingOwn, GPULayers: 0}
+	resolved, err := o.resolve(ownSpec())
+	if err != nil {
+		t.Fatalf("gpu-layers 0: %v", err)
+	}
+	cfg := resolved.config()
+	if cfg.GPULayers != 0 || cfg.GPUDevice != "" || cfg.GPUSplit != "" || cfg.GPUSplitMode != "" || cfg.VRAM != nil {
+		t.Fatalf("CPU configuration changed: %+v", cfg)
 	}
 }
 

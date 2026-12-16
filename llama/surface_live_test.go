@@ -1,8 +1,10 @@
 package llama_test
 
 import (
+	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/llama"
@@ -281,4 +283,59 @@ func mustVocab(t *testing.T, model *llama.Model) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// TestDevicesSurface enumerates the registered devices through the public API.
+// A CPU build must expose the CPU device, and its memory snapshot must be
+// readable both from enumeration and the refresh method.
+func TestDevicesSurface(t *testing.T) {
+	lib := liveLibrary(t)
+	devices, err := lib.Devices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) == 0 {
+		t.Fatal("no devices enumerated")
+	}
+	var cpu bool
+	for _, d := range devices {
+		if d.Name == "" || d.Backend == "" || d.Description == "" {
+			t.Errorf("incomplete device: %+v", d)
+		}
+		if d.Type != llama.DeviceTypeCPU {
+			continue
+		}
+		cpu = true
+		free, total, err := d.Memory()
+		if err != nil {
+			t.Fatalf("%s memory: %v", d.Name, err)
+		}
+		if total == 0 || free > total || free != d.FreeBytes || total != d.TotalBytes {
+			t.Errorf("%s memory: free=%d total=%d snapshot=%d/%d", d.Name, free, total, d.FreeBytes, d.TotalBytes)
+		}
+		t.Logf("device %d: %s (%s, %s) free=%d total=%d", d.Index, d.Name, d.Backend, d.Type, free, total)
+	}
+	if !cpu {
+		t.Fatalf("no CPU device in %+v", devices)
+	}
+}
+
+// TestModelParamsRejectForeignDevices proves LoadModel rejects a device that
+// did not come from this Library before it touches the file or the native
+// loader.
+func TestModelParamsRejectForeignDevices(t *testing.T) {
+	lib := liveLibrary(t)
+	params, err := lib.DefaultModelParams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	params.Devices = []llama.Device{{Name: "not-a-device"}}
+	if _, err := lib.LoadModel(filepath.Join(t.TempDir(), "missing.gguf"), params); !errors.Is(err, llama.ErrBadParam) {
+		t.Fatalf("foreign device: %v, want ErrBadParam", err)
+	}
+	params.Devices = nil
+	params.TensorSplit = []float32{1, -1}
+	if _, err := lib.LoadModel(filepath.Join(t.TempDir(), "missing.gguf"), params); !errors.Is(err, llama.ErrBadParam) {
+		t.Fatalf("negative split: %v, want ErrBadParam", err)
+	}
 }

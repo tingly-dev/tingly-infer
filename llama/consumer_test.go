@@ -79,6 +79,10 @@ func TestZeroLibrary(t *testing.T) {
 	if _, err := memory.SeqRm(0, 0, -1); !errors.Is(err, llama.ErrClosed) {
 		t.Fatalf("zero Memory SeqRm: %v, want ErrClosed", err)
 	}
+	var device llama.Device
+	if _, _, err := device.Memory(); !errors.Is(err, llama.ErrNotLoaded) {
+		t.Fatalf("zero Device Memory: %v, want ErrNotLoaded", err)
+	}
 }
 
 type testLogger struct{ lines []string }

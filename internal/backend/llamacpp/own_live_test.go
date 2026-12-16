@@ -4,9 +4,12 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 
 	yzma "github.com/hybridgroup/yzma/pkg/llama"
+	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -235,4 +238,53 @@ func argmax(logits []float32) int {
 		}
 	}
 	return best
+}
+
+// TestOwnDeviceEnumerationLive checks the public device surface through the
+// production initializer. A CPU-only build must expose the CPU device, and a
+// GPU offload request must fail with the clear "CPU only" message instead of
+// letting llama.cpp fall back silently.
+func TestOwnDeviceEnumerationLive(t *testing.T) {
+	libPath := os.Getenv("YZMA_LIB")
+	if libPath == "" {
+		t.Skip("set YZMA_LIB to run")
+	}
+	lib, err := initOwnLlama(libPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	devices, err := lib.Devices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) == 0 {
+		t.Fatal("no devices enumerated")
+	}
+	var cpu, gpus int
+	for _, d := range devices {
+		t.Logf("device %d: %s (%s, %s) free=%d total=%d", d.Index, d.Name, d.Backend, d.Type, d.FreeBytes, d.TotalBytes)
+		if d.Type == llamabind.DeviceTypeCPU {
+			cpu++
+			if d.TotalBytes == 0 {
+				t.Errorf("CPU device reports total=0")
+			}
+		}
+		if (d.Type == llamabind.DeviceTypeGPU || d.Type == llamabind.DeviceTypeIGPU) && d.Backend != "RPC" {
+			gpus++
+		}
+	}
+	if cpu == 0 {
+		t.Fatalf("no CPU device in %+v", devices)
+	}
+	if gpus != 0 {
+		t.Skip("GPU present; the CPU-only rejection path does not apply")
+	}
+	if _, err := ownOffloadDevices(lib, ""); err == nil || !strings.Contains(err.Error(), "CPU only") {
+		t.Fatalf("automatic GPU device: %v", err)
+	}
+	// The production loader must reject before touching the model file.
+	_, err = loadOwn("/nonexistent.gguf", model.Spec{}, backend.Config{Library: libPath, GPULayers: -1, Context: 64})
+	if err == nil || !strings.Contains(err.Error(), "CPU only") {
+		t.Fatalf("loadOwn GPU offload: %v", err)
+	}
 }

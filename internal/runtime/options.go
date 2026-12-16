@@ -103,10 +103,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 			return o, fmt.Errorf("%w: LoRA adapters are not yet supported with the own llama binding", ErrUnsupported)
 		case o.OffloadMiB > 0 || o.OffloadDiskMiB > 0 || o.OffloadDir != "":
 			return o, fmt.Errorf("%w: KV offload is not yet supported with the own llama binding", ErrUnsupported)
-		case o.GPULayers != 0:
-			return o, fmt.Errorf("%w: GPU offload is not yet supported with the own llama binding; set gpu-layers=0 (CPU)", ErrUnsupported)
-		case o.GPUDevice != "" || o.GPUSplit != "" || o.GPUSplitMode != "" || o.VRAM != nil:
-			return o, fmt.Errorf("%w: explicit GPU placement and VRAM budgets are not yet supported with the own llama binding", ErrUnsupported)
 		}
 	}
 	if err := o.validateOffload(); err != nil {
