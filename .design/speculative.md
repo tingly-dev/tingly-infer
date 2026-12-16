@@ -18,7 +18,7 @@ NextN / MTP 是另一条路径：b13171 暴露了它的底层原语，yzma 的 `
 版本与产物：
 
 - yzma v1.35.0（`go.mod` 固定，也是当时 Go 代理上的最新版本）。
-- llama.cpp b13171，Linux amd64 CPU 发行包 `llama-b13171-bin-ubuntu-x64.tar.gz`，SHA-256 `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`，与 [安装清单](../script/llama/assets.go)一致。
+- llama.cpp b13171，Linux amd64 CPU 发行包 `llama-b13171-bin-ubuntu-x64.tar.gz`，SHA-256 `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`，与 [安装清单](../internal/llamapack/assets.go)一致。
 - 同时检查了 2026-12-15 的 llama.cpp `master` `include/llama.h`，仍没有 `llama_set_draft_model`。
 
 核查命令：

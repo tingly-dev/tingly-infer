@@ -41,7 +41,7 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 ## 动态库安装与发现
 
-[安装程序](../script/llama/main.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../script/llama/assets.go)。升级时同步核对 yzma ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
+[安装库](../internal/llamapack/install.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../internal/llamapack/assets.go)。升级时同步核对 yzma ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
 
 清单测试从三元组推导发行包名并校验每个归档的 URL、大小和摘要，离线即可发现拼写错误；Windows 的 cudart 名称不含构建号，测试单独覆盖这一差异。可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）对每个归档发 HEAD 比对大小，并用 GitHub release 元数据比对大小与 SHA-256，不下载归档。单元测试只校验固定清单，不联网。
 
@@ -67,7 +67,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 报告写到 `.local/upgrade/<version>/report.md` 与同目录 `report.json`，结论为 `GO`、`GO-WITH-CAVEATS`、`NO-GO`（退出码 2）。工具自身错误（清单缺失、写报告失败等）以退出码 1 结束且不生成报告。任何未执行或无法完成的检查（无 C++ 编译器、头文件缺失、未跑集成、`-symbols-only`）都会降级为 `GO-WITH-CAVEATS`；无法检查的候选库按 `NO-GO` 处理。`-symbols-only` 只下载并比对符号，适合网络受限时先做粗筛；`-dir` 直接使用已解压的候选目录，跳过下载。
 
-**1. 发行产物**　工具按目标三元组复用[安装清单](../script/llama/assets.go) 的归档名，在 GitHub release 中查找同名资产。摘要优先使用 release 资产自带的 `sha256:` digest；发行页没有摘要时必须传 `--sha256`，两者同时存在则必须一致。大小与 SHA-256 都匹配才发布到临时文件并解压。归档改名或拆分按 `NO-GO` 报告，并列出可用文件名；这时先更新 `script/llama/assets.go` 与安装器测试，再重跑。
+**1. 发行产物**　工具按目标三元组复用[安装清单](../internal/llamapack/assets.go) 的归档名，在 GitHub release 中查找同名资产。摘要优先使用 release 资产自带的 `sha256:` digest；发行页没有摘要时必须传 `--sha256`，两者同时存在则必须一致。大小与 SHA-256 都匹配才发布到临时文件并解压。归档改名或拆分按 `NO-GO` 报告，并列出可用文件名；这时先更新 `internal/llamapack/assets.go` 与安装器测试，再重跑。
 
 **2. 符号**　[符号清单](../script/llamaupgrade/manifest/symbols.json) 是提交在仓库里的 required/optional 符号集合；自持绑定的 [surface.yaml](../llama/surface.yaml) 中声明的符号会并入 required。工具用 `nm -D`（Linux）、`nm -gU`（macOS）或 `dumpbin /exports`（Windows）提取候选库导出，逐库比较 required 缺失、新增绑定前缀符号和 optional 缺失。required 缺失是硬失败；optional 只在**固定库本来导出过**时才算回归。清单不再从第三方模块生成：切换绑定后它冻结为静态契约，升级候选库时按报告人工审阅 diff。
 
@@ -83,7 +83,7 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **结果（2026-12-16）**　固定版 b13171 全项通过：317 个 required 符号、317 条声明、97 个布局值、自持绑定加载通过、聊天/嵌入/视觉基线与录制值完全一致，结论 `GO`；b13358（同日晚间发行）同样 0 符号缺失、0 声明变化、0 布局变化，行为逐 token 一致，仅因未跑集成门槛记为 `GO-WITH-CAVEATS`。两次都不改动 pin。
 
-移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`script/llama/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
+移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`internal/llamapack/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
 **限制**　绑定 surface 的符号目前是 yzma 清单的子集，但两者分别校验；`-surface` 可指向其他清单。交叉目标只做符号检查，绑定与行为门槛记为 caveat；头文件缺失同样降级为 caveat，只有摘要不一致或布局变化才是阻断项。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 
@@ -139,7 +139,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **影响**　完整安装可离线复用。缓存多占一份压缩包空间，清理后不影响已安装目录。目录清单由本机生成，部署者需控制写权限。
 
-**验证**　运行 `go test ./script/llama`。按[安装指南](../LLAMA.md#动态库安装)预置归档，禁用网络后连续执行两次 `task llama:fetch`，第二次应显示 up to date。
+**验证**　运行 `go test ./internal/llamapack`。按[安装指南](../LLAMA.md#动态库安装)预置归档，禁用网络后连续执行两次 `task llama:fetch`，第二次应显示 up to date。
 
 ## 自持 llama.cpp 绑定（2026-12-16）
 

@@ -1,0 +1,53 @@
+# 首次运行：setup 与 doctor
+
+分发后的二进制用户没有源码树、`task` 或 Go 工具链。`tingly-infer setup` 把“装运行时、拉一个模型、写服务配置”合并成一次可重复执行的命令；`tingly-infer doctor` 用一次离线检查回答“现在能不能跑、缺什么、怎么补”。
+
+## 模型目录
+
+`catalog/models.yaml` 是随二进制嵌入的短名到模型文件的映射，公共包 `catalog` 负责解析与校验。每个条目固定仓库提交、文件路径、字节数和 SHA-256，并标注许可证与硬件类别（`cpu`、`embedding`、`vision`、`audio`、`image`；`gpu` 预留给需要独显的条目）。默认条目是 `qwen2.5-0.5b`。
+
+校验拒绝会移动的引用：`revision` 必须是完整的 40 位小写提交，`sha256` 必须是 64 位小写十六进制，名字必须唯一且只能是小写字母、数字、`.`、`_`、`-`。`go test ./catalog` 固定这些规则，也拒绝重复名字、未知硬件类别、未知字段和会逃出模型目录的 `dest`。
+
+刷新条目的方法写在 `models.yaml` 顶部：从 Hugging Face API 读取仓库提交和文件树的 LFS 大小与 oid，更新后运行 `go test ./catalog`。不要把 `revision` 指向 `main`。
+
+## setup
+
+```sh
+tingly-infer setup                         # 默认 qwen2.5-0.5b，目录 ~/.tingly-infer
+tingly-infer setup --model smollm2-135m --dir /opt/infer --yes
+HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
+tingly-infer setup --offline --model qwen2.5-0.5b   # 只用本地 HF 缓存
+tingly-infer setup --no-lib --json                  # 不装 llama.cpp，输出机器可读报告
+```
+
+步骤固定为：识别 `GOOS-GOARCH-profile`；用 `internal/llamapack` 安装或校验固定版本的 llama.cpp；按目录条目经 `modelfetch`/`hfcache` 把模型拉到 `<dir>/models/<短名>/`；写 `<dir>/service.yaml`；在本机运行 `plan`；打印可复制的 `serve` 与 `curl` 命令。
+
+- 安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`。`service.yaml` 里的模型路径相对配置文件，运行时库写绝对路径，因此可以在任意工作目录启动。
+- `--endpoint` 只影响本次下载；不写进配置。下载失败的错误会点名 `HF_ENDPOINT`、`HF_HUB_CACHE` 和 `--offline` 三个补救方向。
+- 已有且摘要一致的文件视为“present”，不会重新下载；摘要不一致时报错并要求先移走文件，绝不覆盖。第二次运行只做校验，不联网。
+- 已有且内容相同的 `service.yaml` 保留；内容不同则报错，避免覆盖手工修改。
+- 图像条目只拉权重：`sd-turbo` 还需要 stable-diffusion.cpp 运行时，`setup` 会明确警告，且配置中 `runtime.library` 写 `none`。
+- `--json` 输出稳定报告（`ok`、`model`、`runtime`、`files`、`config`、`commands`、`plan`、`warnings`）。交互确认只在标准输入是终端且没有 `--yes` 时出现。
+
+安装器部分从 `script/llama` 抽到 `internal/llamapack`：资产清单、下载、暂存安装和修复轮转都是库函数，`script/llama` 只剩参数解析。`setup`、源码树的 `task llama:fetch` 和测试因此安装同一份字节，而不是互相调用 shell。
+
+## doctor
+
+```sh
+tingly-infer doctor
+tingly-infer doctor --dir /opt/infer --json
+tingly-infer doctor --config /etc/tingly/inference.yaml
+```
+
+一次检查：二进制与 `GOOS/GOARCH/profile`；llama.cpp 绑定版本（用 `llama.Check` 比较编译期 `b13171` 与运行期 `llama_version()`）；模型文件是否存在且摘要匹配；服务配置能否解析；端口是否可用；空闲磁盘和主机内存是否覆盖权重、KV 与工作区；以及显卡情况（没有 GPU 时明确写“未检测到 GPU”）。
+
+分级：配置解析失败、模型缺失、摘要不符、运行时版本不匹配、内存不够总容量、磁盘不够是错误；端口被占用、可用内存偏紧、缺少 llama.cpp、模型类别通常需要 GPU 是警告；信息项不改变退出码。只有错误返回非零，警告以 `ok with warnings` 结束。
+
+没有配置、没有网络也能运行：缺少 `service.yaml` 只给警告，仍检查目录、运行时、端口、磁盘、内存和 GPU。所有需要联网的动作都不在 `doctor` 里；它只读本地文件和已安装的库。
+
+## 验证
+
+- `go test ./catalog`：摘要格式、唯一名字、不可变提交、未知字段与不安全目标。
+- `go test ./internal/llamapack`：归档校验、符号链接链、离线修复与损坏轮转。
+- `go test ./cmd/tingly-infer`：`setup` 用内存 Hub 和临时目录跑两遍，证明第二次零下载、零网络、配置不变；`doctor` 覆盖错误/警告分级、JSON 输出和无配置路径。
+- 主机实测：`tingly-infer setup --model smollm2-135m --dir <temp> --yes` 后紧接 `tingly-infer doctor --dir <temp>`，第二次 `setup` 只报告 present。

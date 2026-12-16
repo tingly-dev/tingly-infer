@@ -28,7 +28,7 @@ Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-w
 
 默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过，不改动目录。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>` 并打印路径供检查，最后原子替换；下载或解压失败时旧目录保持原位。同级最多保留两个备份，更旧的会自动删除并打印被删路径。严格部署可传 `-no-repair`，或设置 `LLAMA_NO_REPAIR=1`（`true` 亦可），保持校验失败即拒绝、不移动目录的行为。使用 Task 时用 `LLAMA_NO_REPAIR=1 task llama:fetch`；直接运行安装器时用 `CGO_ENABLED=0 go run ./script/llama -no-repair linux-amd64-cpu`。若旧目录无法改名（例如动态库仍被进程占用），安装器报错退出，需要先停止占用进程。
 
-缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](script/llama/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
+缺少安装目录时，安装器先检查 `lib/b13171/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](internal/llamapack/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB，二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
 
 直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13171/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
 

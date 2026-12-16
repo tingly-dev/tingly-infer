@@ -21,7 +21,7 @@ const receipt = ".sha256.json"
 // digests, so a real one is a few KB even for a large library directory.
 const maxReceiptBytes = 1 << 20
 
-func Dir(target string) string { return filepath.Join("lib", Version, target) }
+func Dir(target string) string { return DirIn("", target) }
 
 // Fingerprint the entire flat directory, including backend plugins that GGML
 // may load automatically. The operator must control the directory and receipt.

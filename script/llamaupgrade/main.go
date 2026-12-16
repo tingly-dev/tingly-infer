@@ -238,7 +238,7 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 		if err != nil {
 			rep.Verdict = "NO-GO"
 			rep.Reasons = append(rep.Reasons, err.Error())
-			rep.FollowUps = append(rep.FollowUps, "update script/llama/assets.go and the installer target names for this release, then rerun")
+			rep.FollowUps = append(rep.FollowUps, "update internal/llamapack/assets.go and the installer target names for this release, then rerun")
 			return rep, nil
 		}
 		candidateDir = dir
@@ -496,7 +496,7 @@ func decideVerdict(blockers, caveats []string) string {
 func standardFollowUps(version string) []string {
 	return []string{
 		"review script/llamaupgrade/manifest/symbols.json against the candidate header before accepting a new pin",
-		"after a GO update internal/llamapack.Version, script/llama/assets.go sizes/SHA-256 and filenames, script/llama/main_test.go target expectations, and LLAMA.md",
+		"after a GO update internal/llamapack.Version, internal/llamapack/assets.go sizes/SHA-256 and filenames, internal/llamapack/install_test.go target expectations, and LLAMA.md",
 		"rerun the full gate: `task llama:upgrade-check VERSION=" + version + " -- -full`",
 	}
 }
