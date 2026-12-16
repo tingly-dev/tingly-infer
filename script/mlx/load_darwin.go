@@ -10,7 +10,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/mlx"
 )
 
-// loadPair loads libmlx first, then lets mlxrt open libmlxc, which resolves
+// loadPair loads libmlx first, then lets the mlx package open libmlxc, which resolves
 // every mlx-c symbol the binding uses and reads mlx_version.
 func loadPair(dir string) (string, error) {
 	if _, err := purego.Dlopen(filepath.Join(dir, "libmlx.dylib"), purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {

@@ -11,7 +11,7 @@ func TestPublicSurface(t *testing.T) {
 	if got := ggml.FileName(); got == "" {
 		t.Fatal("FileName is empty")
 	}
-	ggml.Reset()
+	ggml.ResetForTest()
 	dir := t.TempDir()
 	called := false
 	if err := ggml.Guard("test-engine", dir, func() error {

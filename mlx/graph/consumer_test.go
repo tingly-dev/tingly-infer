@@ -26,8 +26,12 @@ func TestPublicLoad(t *testing.T) {
 	if m.Graphs == nil || m.Models == nil {
 		t.Fatal("Load returned nil maps")
 	}
-	if graph.ErrNoGraph == nil || !errors.Is(graph.ErrNoGraph, graph.ErrNoGraph) {
-		t.Fatal("ErrNoGraph is not a usable sentinel")
+	model := t.TempDir()
+	if err := os.WriteFile(filepath.Join(model, "config.json"), []byte(`{"model_type":"qwen2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Find(model, graph.Runtime{MLX: "0.32.5", Device: "cpu"}); !errors.Is(err, graph.ErrNoGraph) {
+		t.Fatalf("Find on an empty store = %v, want ErrNoGraph", err)
 	}
 	if _, err := graph.Load(filepath.Join(dir, "missing")); err == nil {
 		t.Fatal("Load of a missing store succeeded")

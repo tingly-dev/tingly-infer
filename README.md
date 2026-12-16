@@ -172,10 +172,10 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- -gpu-device CUDA0,CUDA1 
 | [`mlx`](mlx/doc.go) | mlx-c 的 purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV |
 | [`mlx/graph`](mlx/graph/doc.go) | 导出图清单（`manifest.json` + `.mlxfn`）的匹配与校验 |
 | [`mlx/plan`](mlx/plan/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划 |
+| [`mlx/graph/oracle`](mlx/graph/oracle/oracle.go) | 与 mlx-lm 参考逐位置比较 logit、argmax 与贪心 token |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定 |
 | [`ggml`](ggml/doc.go) | 同一进程内拒绝加载不同 ggml 构建 |
 | [`limitread`](limitread/doc.go) | 带字节上限读取不可信文件 |
-| [`profile`](profile/profile.go) | 设备配置入口 |
 
 ## 加载自己的 GGUF
 

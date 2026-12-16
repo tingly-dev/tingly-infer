@@ -44,7 +44,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 2. **gonja 词法器死循环**：标签里出现非法 UTF-8（最小化输入 `{%\xdb1.`）时，词法器永远不返回。`compile` 现在先拒绝非 UTF-8 模板。回归种子：`FuzzCompile/af4bc99e56301b72`。
 3. **落盘 KV 读取没有上限**：恢复时 `os.ReadFile` 会读入整个文件，被替换成大文件后能一次占用任意内存。现在只读期望长度加 1 字节，长度不符直接判为校验失败。
 4. **服务配置没有大小上限**：`readConfig` 现在最多读 1 MiB。
-5. **模型元数据读取没有上限**：`mlxgraph` 的 `manifest.json` 与 `config.json`、safetensors 头、`mlxplan` 的 config 与 tokenizer 文件、模型目录清单、bench 套件和 llama.cpp 库收据都改走共享的 `limitread`。同时给图、层、参数、文件、匹配、张量、词表条目数设上限，并修复清单里 `"graphs":{"g":null}` 会让 `Load` 解引用空指针的问题。回归种子：`FuzzManifest/a63f4ec1b7be21d0`。
+5. **模型元数据读取没有上限**：`mlx/graph` 的 `manifest.json` 与 `config.json`、safetensors 头、`mlx/plan` 的 config 与 tokenizer 文件、模型目录清单、bench 套件和 llama.cpp 库收据都改走共享的 `limitread`。同时给图、层、参数、文件、匹配、张量、词表条目数设上限，并修复清单里 `"graphs":{"g":null}` 会让 `Load` 解引用空指针的问题。回归种子：`FuzzManifest/a63f4ec1b7be21d0`。
 
 ## 取舍与剩余风险
 

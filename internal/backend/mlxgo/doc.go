@@ -1,4 +1,4 @@
-// Package mlxgo builds a transformer graph in Go from an plan.Plan and the
+// Package mlxgo builds a transformer graph in Go from a plan.Plan and the
 // model directory's safetensors weights, and runs it through mlx. Python is
 // not involved: the plan normalizes config.json and the weight headers, and
 // the weights are read from the checkpoint by this package.

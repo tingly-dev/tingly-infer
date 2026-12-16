@@ -554,7 +554,7 @@ Linux x86_64，80 核，CGO_ENABLED=0。`mlx` 用 purego 在运行时加载 mlx-
 
 ## 2026-12-15 · MLX Go 图构建（mlxgo）
 
-Linux x86_64，80 核（共享，负载波动大），CGO_ENABLED=0。环境同前几节：MLX 0.32.5、mlx-lm 0.32.2、libmlxc 主干 `3a68346`，CPU 参考构建。`internal/backend/mlxgo` 不再使用导出的 `.mlxfn`，而是从 `mlxplan` 计划与模型目录的 safetensors 权重在 Go 里建图，并用自己的执行线程运行。Python 只在生成已提交的参考文件时使用。
+Linux x86_64，80 核（共享，负载波动大），CGO_ENABLED=0。环境同前几节：MLX 0.32.5、mlx-lm 0.32.2、libmlxc 主干 `3a68346`，CPU 参考构建。`internal/backend/mlxgo` 不再使用导出的 `.mlxfn`，而是从 `mlx/plan` 计划与模型目录的 safetensors 权重在 Go 里建图，并用自己的执行线程运行。Python 只在生成已提交的参考文件时使用。
 
 - 权重：Go 侧按 safetensors 头读取数据，支持 f16/bf16/f32 与 affine 量化（packed uint32 权重 + scales/biases，4bit 与 8bit）。名称、形状、dtype 与计划逐模块核对；量化参数从计划的默认值、embedding/lm_head 与路径覆盖解析。
 - 图：量化 embedding 按行 take 后 `mlx_dequantize`；逐层 RMSNorm、GQA、`fast_rope`（标量 offset = 缓存长度）、SDPA、gated silu MLP；final norm；tied embedding 用 `quantized_matmul(transpose=true)` 作 lm_head。KV 为 `[1, KVHeads, capacity, headDim]` 固定缓冲，容量以 256 为块增长，逻辑长度交给 SDPA。

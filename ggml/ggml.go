@@ -93,8 +93,8 @@ func Guard(engine, dir string, load func() error) error {
 	return load()
 }
 
-// Reset clears the registry. Tests use it; a process never unloads an engine.
-func Reset() {
+// reset clears the registry. Tests use it; a process never unloads an engine.
+func reset() {
 	mu.Lock()
 	loaded = nil
 	mu.Unlock()

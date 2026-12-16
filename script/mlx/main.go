@@ -449,7 +449,7 @@ func verifiedVersion(dir string, sp spec) (string, error) {
 // loadRuntime is a seam for tests, which write fake libraries.
 var loadRuntime = loadPair
 
-// loadPair loads libmlx first, then lets mlxrt open libmlxc, which resolves
+// loadPair loads libmlx first, then lets the mlx package open libmlxc, which resolves
 // every mlx-c symbol the binding uses and reads mlx_version. The
 // implementation is macOS-only (see load_darwin.go and load_other.go).
 

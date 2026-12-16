@@ -20,8 +20,8 @@ func writeBuild(t *testing.T, content string) string {
 func ok() error { return nil }
 
 func TestGuardRejectsDifferentBuilds(t *testing.T) {
-	Reset()
-	defer Reset()
+	reset()
+	defer reset()
 	llama := writeBuild(t, "llama ggml")
 	sd := writeBuild(t, "sdcpp ggml")
 	if err := Guard("llama", llama, ok); err != nil {
@@ -36,8 +36,8 @@ func TestGuardRejectsDifferentBuilds(t *testing.T) {
 // Two directories extracted from the same release share one build and may be
 // mapped together.
 func TestGuardAllowsSameBuild(t *testing.T) {
-	Reset()
-	defer Reset()
+	reset()
+	defer reset()
 	a, b := writeBuild(t, "same ggml"), writeBuild(t, "same ggml")
 	if err := Guard("llama", a, ok); err != nil {
 		t.Fatal(err)
@@ -53,8 +53,8 @@ func TestGuardAllowsSameBuild(t *testing.T) {
 // A directory without a separate core library cannot prove compatibility, so
 // it conflicts with any other mapped engine.
 func TestGuardRejectsUnverifiable(t *testing.T) {
-	Reset()
-	defer Reset()
+	reset()
+	defer reset()
 	if err := Guard("llama", t.TempDir(), ok); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,8 @@ func TestGuardRejectsUnverifiable(t *testing.T) {
 // A failed load may already have mapped the engine, so it still taints the
 // process: another engine is refused, but the same directory may retry.
 func TestGuardFailedLoadTaints(t *testing.T) {
-	Reset()
-	defer Reset()
+	reset()
+	defer reset()
 	boom := errors.New("boom")
 	llama := writeBuild(t, "llama ggml")
 	if err := Guard("llama", llama, func() error { return boom }); !errors.Is(err, boom) {
