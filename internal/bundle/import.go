@@ -82,6 +82,7 @@ func Import(archive string, opt Options) (*Report, error) {
 	report := &Report{Manifest: *m, Actions: actions}
 	if opt.DryRun {
 		countActions(report)
+		report.TotalBytes = writtenBytes(report.Actions)
 		report.Next = nextCommand(root, m.Config)
 		return report, nil
 	}
@@ -96,7 +97,13 @@ func Import(archive string, opt Options) (*Report, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(stage)
-	if _, err := extract(archive, stage, scan); err != nil {
+	skip := make(map[string]bool, len(actions))
+	for _, a := range actions {
+		if a.Entry.Type == TypeFile && a.Action == Skipped {
+			skip[a.Entry.Dest] = true
+		}
+	}
+	if _, err := extract(archive, stage, scan, skip); err != nil {
 		return nil, err
 	}
 	if err := installFiles(root, stage, m, actions, opt.Force); err != nil {
@@ -110,17 +117,24 @@ func Import(archive string, opt Options) (*Report, error) {
 	}
 
 	countActions(report)
-	for i := range report.Actions {
-		if report.Actions[i].Entry.Type != TypeFile {
-			continue
-		}
-		switch report.Actions[i].Action {
-		case Installed, Replaced:
-			report.TotalBytes += report.Actions[i].Entry.Size
-		}
-	}
+	report.TotalBytes = writtenBytes(report.Actions)
 	report.Next = nextCommand(root, m.Config)
 	return report, nil
+}
+
+// writtenBytes counts payload bytes that an import writes or replaces.
+func writtenBytes(actions []Action) int64 {
+	var total int64
+	for _, a := range actions {
+		if a.Entry.Type != TypeFile {
+			continue
+		}
+		switch a.Action {
+		case Installed, Replaced:
+			total += a.Entry.Size
+		}
+	}
+	return total
 }
 
 func countActions(r *Report) {
@@ -258,8 +272,11 @@ func scanArchive(archive string) (*scanned, error) {
 // archiveName rejects absolute paths, traversal and Windows-hostile names
 // before the path is used for anything.
 func archiveName(name string) error {
-	if name == "" || strings.ContainsAny(name, "\\:\x00") || strings.HasPrefix(name, "/") {
+	if name == "" || strings.HasPrefix(name, "/") {
 		return fmt.Errorf("bundle: unsafe archive entry %q", name)
+	}
+	if err := unsafePathChars(name); err != nil {
+		return fmt.Errorf("bundle: unsafe archive entry: %w", err)
 	}
 	for _, part := range strings.Split(name, "/") {
 		switch part {
@@ -403,9 +420,9 @@ func resolveLink(byDest map[string]*Entry, dest string) (*Entry, error) {
 }
 
 // extract reads the archive a second time, verifies the manifest and every
-// digest again, and writes the payload into stage. No destination path is
-// touched.
-func extract(archive, stage string, scan *scanned) (map[string]string, error) {
+// digest again, and writes the payload into stage. Skipped files are verified
+// but not materialized, so a no-op re-import needs no extra free space.
+func extract(archive, stage string, scan *scanned, skip map[string]bool) (map[string]string, error) {
 	f, err := os.Open(archive)
 	if err != nil {
 		return nil, err
@@ -464,6 +481,17 @@ func extract(archive, stage string, scan *scanned) (map[string]string, error) {
 		if _, ok := staged[dest]; ok {
 			return nil, fmt.Errorf("bundle: duplicate archive entry %q", hdr.Name)
 		}
+		if skip[dest] {
+			h := sha256.New()
+			n, err := io.Copy(h, tr)
+			if err != nil {
+				return nil, fmt.Errorf("bundle: %s: %w", hdr.Name, err)
+			}
+			if n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
+				return nil, fmt.Errorf("bundle: %s: digest or size mismatch while extracting", dest)
+			}
+			continue
+		}
 		staged[dest], err = writeStaged(tr, stage, e)
 		if err != nil {
 			return nil, err
@@ -473,7 +501,7 @@ func extract(archive, stage string, scan *scanned) (map[string]string, error) {
 		return nil, fmt.Errorf("bundle: archive has %d manifests", manifestSeen)
 	}
 	for dest := range want {
-		if _, ok := staged[dest]; !ok {
+		if _, ok := staged[dest]; !ok && !skip[dest] {
 			return nil, fmt.Errorf("bundle: archive is missing %q", dest)
 		}
 	}

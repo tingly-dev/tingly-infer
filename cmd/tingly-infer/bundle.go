@@ -125,6 +125,7 @@ func runBundleExport(args []string, out io.Writer) error {
 	plan := bundle.Plan{}
 	var modelFiles []bundle.File
 	configMap := make(map[string]string)
+	seenDest := make(map[string]bool)
 	items := buildPlan(dep, "")
 	for _, item := range items {
 		if item.dest == "" {
@@ -145,21 +146,29 @@ func runBundleExport(args []string, out io.Writer) error {
 			return err
 		}
 		configMap[src] = relFrom(filepath.Dir(configAbs), src)
-		if !*excludeModels {
-			info, err := os.Stat(src)
-			if err != nil {
-				fmt.Fprintf(out, "bundle export: model %s %s: %v\n", label, item.dest, err)
-				return exitStatus(1)
-			}
-			if !info.Mode().IsRegular() {
-				fmt.Fprintf(out, "bundle export: model %s %s is not a regular file\n", label, item.dest)
-				return exitStatus(1)
-			}
-			modelFiles = append(modelFiles, bundle.File{
-				Local: src, Dest: filepath.ToSlash(rel),
-				Role: item.role, Component: "model:" + label,
-			})
+		if *excludeModels {
+			continue
 		}
+		// Models may share a projector, adapter or weights file; the config
+		// still references one file, so install it once.
+		dest := filepath.ToSlash(rel)
+		if seenDest[dest] {
+			continue
+		}
+		seenDest[dest] = true
+		info, err := os.Stat(src)
+		if err != nil {
+			fmt.Fprintf(out, "bundle export: model %s %s: %v\n", label, item.dest, err)
+			return exitStatus(1)
+		}
+		if !info.Mode().IsRegular() {
+			fmt.Fprintf(out, "bundle export: model %s %s is not a regular file\n", label, item.dest)
+			return exitStatus(1)
+		}
+		modelFiles = append(modelFiles, bundle.File{
+			Local: src, Dest: dest,
+			Role: item.role, Component: "model:" + label,
+		})
 	}
 	plan.Files = append(plan.Files, modelFiles...)
 
@@ -183,12 +192,18 @@ func runBundleExport(args []string, out io.Writer) error {
 		switch svc.lib {
 		case "", "auto":
 			dir := llamapack.Dir(llamaTarget)
-			if _, err := os.Lstat(dir); err == nil {
-				libSource = filepath.ToSlash(dir)
-				platform = llamaTarget
-			} else if !os.IsNotExist(err) {
-				fmt.Fprintf(out, "bundle export: %s: %v\n", dir, err)
-				return exitStatus(1)
+			// Serving resolves auto against its working directory, which is the
+			// bundle root. Export must find the tree's own lib/ before a lib/
+			// in the operator's current directory.
+			for _, candidate := range []string{filepath.Join(rootDir, filepath.FromSlash(dir)), filepath.ToSlash(dir)} {
+				if _, err := os.Lstat(candidate); err == nil {
+					libSource = candidate
+					platform = llamaTarget
+					break
+				} else if !os.IsNotExist(err) {
+					fmt.Fprintf(out, "bundle export: %s: %v\n", candidate, err)
+					return exitStatus(1)
+				}
 			}
 		default:
 			libSource = absPath(svc.lib)
@@ -212,9 +227,21 @@ func runBundleExport(args []string, out io.Writer) error {
 	}
 	if libSource != "" {
 		dest := filepath.ToSlash(llamapack.Dir(llamaTarget))
+		installed := relFrom(filepath.Dir(configAbs), filepath.Join(rootDir, filepath.FromSlash(dest)))
 		// The config is normalized even with --exclude-libs, so a libs bundle
-		// and a models bundle carry byte-identical configs.
-		configMap[absPath(libSource)] = relFrom(filepath.Dir(configAbs), filepath.Join(rootDir, filepath.FromSlash(dest)))
+		// and a models bundle carry byte-identical configs. Map both the
+		// runtime that was bundled and the path the config actually declares,
+		// which differ when -lib overrides runtime.library.
+		configMap[absPath(libSource)] = installed
+		if dep.file.Spec.Runtime.Library != nil {
+			declared := strings.TrimSpace(*dep.file.Spec.Runtime.Library)
+			if declared != "" && declared != "auto" && declared != "none" {
+				if !filepath.IsAbs(declared) {
+					declared = filepath.Join(filepath.Dir(configAbs), declared)
+				}
+				configMap[filepath.Clean(declared)] = installed
+			}
+		}
 		if !*excludeLibs {
 			files, err := flatRuntime(libSource, "llama")
 			if err != nil {
@@ -239,6 +266,9 @@ func runBundleExport(args []string, out io.Writer) error {
 	for i := range dep.configs {
 		cfg := &dep.configs[i]
 		if cfg.Image == nil || cfg.Image.Library == "" {
+			continue
+		}
+		if !selected[modelLabel(cfg.ID, i)] {
 			continue
 		}
 		lib := absPath(cfg.Image.Library)
@@ -290,9 +320,9 @@ func runBundleExport(args []string, out io.Writer) error {
 	// MLX is not referenced by InferenceService; include it explicitly.
 	if *mlxLib != "" && !*excludeLibs {
 		lib := absPath(*mlxLib)
-		t := tripleName(filepath.Base(lib))
+		t := targetName(filepath.Base(lib))
 		if t == "" {
-			fmt.Fprintf(out, "bundle export: --mlx-lib %s has no runtime triple in its name\n", *mlxLib)
+			fmt.Fprintf(out, "bundle export: --mlx-lib %s has no runtime target in its name\n", *mlxLib)
 			return exitStatus(1)
 		}
 		meta, err := mlxpack.ReadMeta(lib)
@@ -714,7 +744,9 @@ func sdcppRuntime(dir string) (files []string, links map[string]string, err erro
 		}
 	}
 	if !regular[sdcpppack.LibraryName(filepath.Base(dir))] {
-		return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: missing %s", dir, sdcpppack.LibraryName(filepath.Base(dir)))
+		if _, ok := raw[sdcpppack.LibraryName(filepath.Base(dir))]; !ok {
+			return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: missing %s", dir, sdcpppack.LibraryName(filepath.Base(dir)))
+		}
 	}
 	links = make(map[string]string, len(raw))
 	for name, target := range raw {
@@ -750,6 +782,34 @@ func tripleName(s string) string {
 		}
 	}
 	return s
+}
+
+// targetName accepts a runtime target such as darwin-arm64 or
+// linux-amd64-cpu without requiring the llama.cpp triple shape.
+func targetName(s string) string {
+	if s == "" || !strings.Contains(s, "-") || validTarget(s) != nil {
+		return ""
+	}
+	return s
+}
+
+func validTarget(s string) error {
+	if s == "" {
+		return fmt.Errorf("empty target")
+	}
+	return validTripleLabel(s)
+}
+
+func validTripleLabel(s string) error {
+	if s == "." || s == ".." {
+		return fmt.Errorf("%q is not a target", s)
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return fmt.Errorf("%q is not a target", s)
+		}
+	}
+	return nil
 }
 
 func validTriple(s string) error {

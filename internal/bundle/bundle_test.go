@@ -557,6 +557,53 @@ func TestReservedWindowsName(t *testing.T) {
 	}
 }
 
+func TestCheckRelRejectsUnsafePaths(t *testing.T) {
+	for _, bad := range []string{"", "../x", "/x", "a/../b", "a\\b", "a:b", "a*b", "a?b", "a<b", "a>b", "a|b", "a\x01b", "a\x7fb", "NUL", "con.gguf", "models/COM1.gguf", "a.", "a "} {
+		if err := checkRel(bad); err == nil {
+			t.Errorf("checkRel(%q) accepted an unsafe path", bad)
+		}
+	}
+	for _, good := range []string{"service.yaml", "models/tiny.gguf", "lib/b13171/linux-amd64-cpu/libllama.so", "中文/权重.gguf"} {
+		if err := checkRel(good); err != nil {
+			t.Errorf("checkRel(%q): %v", good, err)
+		}
+	}
+}
+
+func TestDuplicateComponentRejected(t *testing.T) {
+	one := digest([]byte("1"))
+	m := &Manifest{
+		Schema: 1, Tool: "tingly-infer", ToolVersion: "test", Config: "service.yaml",
+		Entries: []Entry{
+			{Path: "payload/service.yaml", Dest: "service.yaml", Role: "config", Component: "config", Type: TypeFile, SHA256: one, Size: 1},
+			{Path: "payload/a", Dest: "a", Role: "weights", Component: "A", Type: TypeFile, SHA256: one, Size: 1},
+			{Path: "payload/b", Dest: "b", Role: "weights", Component: "B", Type: TypeFile, SHA256: one, Size: 1},
+		},
+		Components: []Component{{Name: "config", Files: 1, Bytes: 1}, {Name: "A", Files: 1, Bytes: 1}, {Name: "A", Files: 1, Bytes: 1}},
+		TotalBytes: 3,
+	}
+	if err := Validate(m); err == nil || !bytes.Contains([]byte(err.Error()), []byte("twice")) {
+		t.Fatalf("duplicate component: %v", err)
+	}
+}
+
+func TestCaseOnlyDestinationRejected(t *testing.T) {
+	one := digest([]byte("1"))
+	m := &Manifest{
+		Schema: 1, Tool: "tingly-infer", ToolVersion: "test", Config: "service.yaml",
+		Entries: []Entry{
+			{Path: "payload/service.yaml", Dest: "service.yaml", Role: "config", Component: "config", Type: TypeFile, SHA256: one, Size: 1},
+			{Path: "payload/A", Dest: "A", Role: "weights", Component: "A", Type: TypeFile, SHA256: one, Size: 1},
+			{Path: "payload/a", Dest: "a", Role: "weights", Component: "A", Type: TypeFile, SHA256: one, Size: 1},
+		},
+		Components: []Component{{Name: "config", Files: 1, Bytes: 1}, {Name: "A", Files: 2, Bytes: 2}},
+		TotalBytes: 3,
+	}
+	if err := Validate(m); err == nil || !bytes.Contains([]byte(err.Error()), []byte("differ only in case")) {
+		t.Fatalf("case-only destination: %v", err)
+	}
+}
+
 func TestListDoesNotHash(t *testing.T) {
 	plan, _ := samplePlan(t)
 	m, err := List(plan)

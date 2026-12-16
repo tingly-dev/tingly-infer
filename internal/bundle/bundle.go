@@ -201,6 +201,7 @@ func validate(m *Manifest, digests bool) error {
 	}
 
 	dests := make(map[string]*Entry, len(m.Entries))
+	folded := make(map[string]string, len(m.Entries))
 	links := make(map[string]string, len(m.Entries))
 	configs := 0
 	var total int64
@@ -212,6 +213,12 @@ func validate(m *Manifest, digests bool) error {
 		if _, ok := dests[e.Dest]; ok {
 			return fmt.Errorf("bundle: duplicate destination %q", e.Dest)
 		}
+		// A case-insensitive filesystem must not make two entries collide.
+		key := strings.ToLower(e.Dest)
+		if prev, ok := folded[key]; ok {
+			return fmt.Errorf("bundle: destinations %q and %q differ only in case", prev, e.Dest)
+		}
+		folded[key] = e.Dest
 		dests[e.Dest] = e
 		if e.Role == "" || e.Component == "" {
 			return fmt.Errorf("bundle: entry %q needs a role and component", e.Dest)
@@ -307,7 +314,12 @@ func validate(m *Manifest, digests bool) error {
 	if len(computed) != len(m.Components) {
 		return fmt.Errorf("bundle: manifest lists %d component(s), entries use %d", len(m.Components), len(computed))
 	}
+	seenComponents := make(map[string]bool, len(m.Components))
 	for _, got := range m.Components {
+		if seenComponents[got.Name] {
+			return fmt.Errorf("bundle: component %q is listed twice", got.Name)
+		}
+		seenComponents[got.Name] = true
 		want, ok := computed[got.Name]
 		if !ok || want != got {
 			return fmt.Errorf("bundle: component %q is %+v, entries give %+v", got.Name, got, want)
@@ -348,8 +360,8 @@ func checkRel(p string) error {
 	if p == "" {
 		return errors.New("empty path")
 	}
-	if strings.ContainsAny(p, "\\:\x00") {
-		return fmt.Errorf("path %q contains a forbidden character", p)
+	if err := unsafePathChars(p); err != nil {
+		return err
 	}
 	if strings.HasPrefix(p, "/") {
 		return fmt.Errorf("path %q is absolute", p)
@@ -368,6 +380,17 @@ func checkRel(p string) error {
 	}
 	if filepath.IsAbs(filepath.FromSlash(p)) {
 		return fmt.Errorf("path %q is absolute", p)
+	}
+	return nil
+}
+
+// unsafePathChars rejects separators, colon (drive/ADS), NUL, control bytes
+// and the characters Windows forbids in a file name.
+func unsafePathChars(p string) error {
+	for _, r := range p {
+		if r == '\\' || r == ':' || r == 0 || r < 0x20 || r == 0x7f || strings.ContainsRune(`*?"<>|`, r) {
+			return fmt.Errorf("path %q contains a forbidden character %q", p, r)
+		}
 	}
 	return nil
 }
@@ -398,8 +421,11 @@ func checkLink(p string) error {
 	if p == "" {
 		return errors.New("empty link target")
 	}
-	if p == "." || p == ".." || strings.ContainsAny(p, "/\\:\x00") {
+	if p == "." || p == ".." || strings.Contains(p, "/") {
 		return fmt.Errorf("link target %q is not a plain file name", p)
+	}
+	if err := unsafePathChars(p); err != nil {
+		return fmt.Errorf("link target: %w", err)
 	}
 	return nil
 }
