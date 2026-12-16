@@ -360,7 +360,7 @@ func run(versionFlag, outDir, targetsFlag string, verify bool) error {
 	}
 	fmt.Printf("release %s (commit %s)\n", version, commit)
 	fmt.Printf("docker tag %s\n", tag)
-	fmt.Printf("third-party licence links: %d modules (%s)\n", modules, licenses.FileName)
+	fmt.Printf("third-party licences: %d modules (%s)\n", modules, licenses.FileName)
 
 	m := manifest{Version: version, Commit: commit, Date: stamp, GeneratedAt: stamp}
 	for _, t := range ts {

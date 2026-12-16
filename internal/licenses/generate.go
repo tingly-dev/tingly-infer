@@ -1,11 +1,18 @@
-// Package licenses renders THIRD_PARTY_LICENSES.txt, the list of upstream
-// licence links for the third-party Go modules compiled into tingly-infer.
+// Package licenses renders THIRD_PARTY_LICENSES.txt, the third-party licence
+// record shipped with tingly-infer.
 //
-// The project does not bundle the complete texts. Every module that the
-// release binary links must have an entry in the notice data
-// (internal/notices/components.json) with an upstream licence URL, so a
-// published archive always tells a reader where to read the real terms. A
-// linked module without such a link is an error rather than a silent omission.
+// The file has three parts. A table lists every third-party Go module linked
+// into the release build with its version, licence type, per-module copyright
+// line(s) and upstream links. A "License texts" appendix reproduces one copy
+// of each licence type actually used, because the permission terms are the
+// same within a type while the copyright line differs and is kept per module
+// in the table. A "NOTICE files" section carries the upstream NOTICE files
+// that Apache-2.0 (and some MIT modules) require redistributors to pass on.
+//
+// A linked module whose licence file is missing, whose copyright cannot be
+// found, or that the notice data does not describe is an error rather than a
+// silent omission. A body that is not a recognised standard text is kept whole
+// as its own entry instead of being forced into a known type.
 package licenses
 
 import (
@@ -54,8 +61,9 @@ type Replacement struct {
 	Dir     string
 }
 
-// Module is one module linked into the binary. Dir is only used to keep the
-// build graph checkable; it never appears in the generated text.
+// Module is one module linked into the binary. Dir is where its source tree
+// (and therefore its licence file) lives; it never appears in the generated
+// text.
 type Module struct {
 	Path        string
 	Version     string
@@ -68,6 +76,18 @@ func (m Module) displayVersion() string {
 		return v
 	}
 	return "(devel)"
+}
+
+// sourceDir is the directory to read the licence from. A module replaced by a
+// local checkout may only report the replacement's directory.
+func (m Module) sourceDir() string {
+	if strings.TrimSpace(m.Dir) != "" {
+		return m.Dir
+	}
+	if m.Replacement != nil {
+		return m.Replacement.Dir
+	}
+	return ""
 }
 
 // sourceURL points at the module's documentation and source. pkg.go.dev works
@@ -94,22 +114,24 @@ type Link struct {
 	Upstream   string
 }
 
-// Generate builds the link file for root over targets.
+// Entry pairs a linked module with its notice link and the licence material
+// read from the module's own source tree.
+type Entry struct {
+	Module  Module
+	Link    Link
+	License License
+}
+
+// Generate builds the licence record for root over targets.
 func Generate(root string, targets []Target) ([]byte, error) {
-	mods, err := LinkedModules(root, targets)
-	if err != nil {
-		return nil, err
-	}
-	links, err := noticeLinks()
-	if err != nil {
-		return nil, err
-	}
-	return Render(mods, links)
+	data, _, err := generate(root, targets)
+	return data, err
 }
 
 // Write regenerates FileName under root and reports how many modules it
-// covers. The file is deterministic: module order is sorted and line endings
-// are normalised, so two runs over the same module graph produce equal bytes.
+// covers. The file is deterministic: module order is sorted, line endings are
+// normalised and licence bodies come from version-pinned module archives, so
+// two runs over the same module graph produce equal bytes.
 func Write(root string, targets []Target) (int, error) {
 	data, mods, err := generate(root, targets)
 	if err != nil {
@@ -123,10 +145,10 @@ func Write(root string, targets []Target) (int, error) {
 }
 
 // Check fails when the committed file is not what the current module graph
-// generates, so a dependency upgrade cannot leave a stale link list in the
-// archives.
+// generates, so a dependency upgrade cannot leave a stale licence record in
+// the archives.
 func Check(root string, targets []Target) error {
-	want, _, err := generate(root, targets)
+	want, err := Generate(root, targets)
 	if err != nil {
 		return err
 	}
@@ -149,7 +171,11 @@ func generate(root string, targets []Target) ([]byte, []Module, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	data, err := Render(mods, links)
+	entries, err := Entries(mods, links)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := Render(entries)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -158,7 +184,7 @@ func generate(root string, targets []Target) ([]byte, []Module, error) {
 
 // noticeLinks returns the Go-module components from the notice data. The
 // notice is the single source of truth for licence names and upstream links,
-// so the link file and THIRD_PARTY_NOTICES.md cannot disagree.
+// so the licence record and THIRD_PARTY_NOTICES.md cannot disagree.
 func noticeLinks() ([]Link, error) {
 	doc, err := notices.Load()
 	if err != nil {
@@ -182,6 +208,52 @@ func noticeLinks() ([]Link, error) {
 		return nil, fmt.Errorf("notices: no Go module components")
 	}
 	return links, nil
+}
+
+// Entries resolves every linked module's notice link and reads its licence and
+// NOTICE files. Any gap is an error that names the module.
+func Entries(mods []Module, links []Link) ([]Entry, error) {
+	entries, err := pairModules(mods, links)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		lic, err := loadLicense(entries[i].Module.sourceDir(), entries[i].Module.Path, entries[i].Module.displayVersion())
+		if err != nil {
+			return nil, err
+		}
+		if lic.Type != "" && knownTypes[entries[i].Link.License] && lic.Type != entries[i].Link.License {
+			return nil, fmt.Errorf("module %s %s: notice says %s but the licence file is %s; update internal/notices/components.json",
+				entries[i].Module.Path, entries[i].Module.displayVersion(), entries[i].Link.License, lic.Type)
+		}
+		entries[i].License = lic
+	}
+	return entries, nil
+}
+
+// pairModules attaches the notice link to each module, sorted by module path.
+// It performs no file I/O; Entries adds the licence material.
+func pairModules(mods []Module, links []Link) ([]Entry, error) {
+	sorted := append([]Module(nil), mods...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+
+	out := make([]Entry, 0, len(sorted))
+	seen := make(map[string]bool, len(sorted))
+	for _, m := range sorted {
+		if seen[m.Path] {
+			return nil, fmt.Errorf("module %s is listed twice", m.Path)
+		}
+		seen[m.Path] = true
+		link, ok := findLink(m.Path, links)
+		if !ok {
+			return nil, fmt.Errorf("module %s %s: no notice entry with an upstream licence link; add it to internal/notices/components.json", m.Path, m.displayVersion())
+		}
+		if strings.TrimSpace(link.LicenseURL) == "" || strings.TrimSpace(link.Upstream) == "" {
+			return nil, fmt.Errorf("module %s: notice entry %q has no licence or upstream URL", m.Path, link.Name)
+		}
+		out = append(out, Entry{Module: m, Link: link})
+	}
+	return out, nil
 }
 
 // LinkedModules returns every third-party module linked into BinaryPackage
@@ -271,56 +343,156 @@ func normaliseText(s string) string {
 	return s + "\n"
 }
 
-// Render builds the link file from modules and the notice's component links.
-// It performs no I/O, which makes the output easy to test with fixed modules.
-func Render(mods []Module, links []Link) ([]byte, error) {
-	sorted := append([]Module(nil), mods...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+// textGroup is one appendix entry: a licence body shared by one or more
+// modules. A recognised type is deduped by type (its permission text is the
+// same); an unrecognised body is deduped by normalised text hash.
+type textGroup struct {
+	title   string
+	hash    string
+	body    string
+	modules []string
+}
+
+// Render builds the licence file from resolved entries. It performs no I/O,
+// which makes the output easy to test with fixed data.
+func Render(entries []Entry) ([]byte, error) {
+	sorted := append([]Entry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Module.Path < sorted[j].Module.Path })
 
 	var b bytes.Buffer
-	b.WriteString("Tingly Infer third-party licence links\n")
-	b.WriteString("======================================\n\n")
+	b.WriteString("Tingly Infer third-party licences\n")
+	b.WriteString("=================================\n\n")
 	b.WriteString("This file lists the third-party Go modules linked into the release\n")
-	b.WriteString("build of tingly-infer and links each one to its upstream licence text.\n")
-	b.WriteString("The complete texts are not bundled; follow the links to read the terms\n")
-	b.WriteString("at the source. Tingly Infer's own licence is LICENSE.txt. A custom build\n")
-	b.WriteString("with extra build tags can link more modules; regenerate with\n")
+	b.WriteString("build of tingly-infer. Each row records the module, its version, its\n")
+	b.WriteString("licence type, the copyright line(s) taken from the module's own licence\n")
+	b.WriteString("file, and the project, upstream licence and source URLs. The licence\n")
+	b.WriteString("texts follow the table: one copy of each licence type actually used,\n")
+	b.WriteString("because the permission terms are the same for every module of a type,\n")
+	b.WriteString("while the copyright line differs and is kept per module in the table.\n")
+	b.WriteString("A body that is not a recognised standard text is reproduced whole as\n")
+	b.WriteString("its own entry. Upstream NOTICE files are reproduced at the end.\n\n")
+	b.WriteString("Tingly Infer's own licence is LICENSE.txt. A custom build with extra\n")
+	b.WriteString("build tags can link more modules; regenerate with\n")
 	b.WriteString("`go run ./script/licenses` (add `-targets`) to cover such a binary.\n\n")
 	b.WriteString("Only Go modules are covered here. llama.cpp, stable-diffusion.cpp, MLX\n")
 	b.WriteString("and mlx-c are separate projects that tingly-infer opens at run time from\n")
 	b.WriteString("paths the operator provides. They are not Go modules, are not compiled\n")
-	b.WriteString("into the binary, and are not included in release archives; their\n")
-	b.WriteString("licence links are in THIRD_PARTY_NOTICES.md. That notice also records the\n")
-	b.WriteString("one exception: the optional cpu container image is built by running\n")
-	b.WriteString("`setup`, so it redistributes a pinned llama.cpp runtime and the SmolLM2\n")
-	b.WriteString("demo model.\n\n")
+	b.WriteString("into the binary, and are not included in release archives, so their\n")
+	b.WriteString("licence texts are not reproduced here; their licence links are in\n")
+	b.WriteString("THIRD_PARTY_NOTICES.md. That notice also records the one exception: the\n")
+	b.WriteString("optional cpu container image is built by running `setup`, so it\n")
+	b.WriteString("redistributes a pinned llama.cpp runtime and the SmolLM2 demo model.\n\n")
 
-	for _, m := range sorted {
-		link, ok := findLink(m.Path, links)
-		if !ok {
-			return nil, fmt.Errorf("module %s %s: no notice entry with an upstream licence link; add it to internal/notices/components.json", m.Path, m.displayVersion())
+	if len(sorted) > 0 {
+		b.WriteString("Linked Go modules\n")
+		b.WriteString("=================\n\n")
+		b.WriteString("| Module | Version | License | Copyright | Project | Upstream license | Source |\n")
+		b.WriteString("|---|---|---|---|---|---|---|\n")
+		for _, e := range sorted {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
+				cell(e.Module.Path),
+				cell(e.Module.displayVersion()),
+				cell(e.License.displayType()),
+				cell(strings.Join(e.License.Copyright, "; ")),
+				cell(e.Link.Upstream),
+				cell(e.Link.LicenseURL),
+				cell(e.Module.sourceURL()),
+			)
 		}
-		if strings.TrimSpace(link.LicenseURL) == "" || strings.TrimSpace(link.Upstream) == "" {
-			return nil, fmt.Errorf("module %s: notice entry %q has no licence or upstream URL", m.Path, link.Name)
-		}
+		b.WriteString("\n")
+	}
+
+	groups, order := groupTexts(sorted)
+	b.WriteString("License texts\n")
+	b.WriteString("=============\n\n")
+	b.WriteString("The copyright line that varies per module is in the table above; a\n")
+	b.WriteString("standard text below is reproduced without it. Custom texts are kept\n")
+	b.WriteString("whole. Each body is included once, in full; nothing is truncated.\n\n")
+	if len(order) == 0 {
+		b.WriteString("No licence texts were read.\n\n")
+	}
+	for _, key := range order {
+		g := groups[key]
 		fmt.Fprintln(&b, entryRule)
-		fmt.Fprintf(&b, "Module:       %s\n", m.Path)
-		fmt.Fprintf(&b, "Version:      %s\n", m.displayVersion())
-		fmt.Fprintf(&b, "License:      %s\n", link.License)
-		fmt.Fprintf(&b, "License text: %s\n", link.LicenseURL)
-		fmt.Fprintf(&b, "Upstream:     %s\n", link.Upstream)
-		fmt.Fprintf(&b, "Source:       %s\n", m.sourceURL())
-		if m.Replacement != nil && m.Replacement.Path != "" {
-			version := strings.TrimSpace(m.Replacement.Version)
-			if version == "" {
-				version = "(devel)"
-			}
-			fmt.Fprintf(&b, "Replaced by:  %s %s\n", m.Replacement.Path, version)
+		fmt.Fprintf(&b, "License: %s (%d bytes)\n", g.title, len(g.body))
+		fmt.Fprintf(&b, "Used by: %s\n", strings.Join(g.modules, ", "))
+		if len(g.body) >= hugeLicenseBytes {
+			fmt.Fprintf(&b, "Note: this licence body is %d bytes; it is reproduced in full below, not truncated.\n", len(g.body))
 		}
 		fmt.Fprintln(&b, entryRule)
 		b.WriteString("\n")
+		b.WriteString(g.body)
+		b.WriteString("\n")
 	}
+
+	b.WriteString("NOTICE files\n")
+	b.WriteString("============\n\n")
+	b.WriteString("Upstream NOTICE files are reproduced in full. Apache-2.0 requires a\n")
+	b.WriteString("redistributor to carry them; every linked module that ships one is\n")
+	b.WriteString("included, including MIT-licensed modules whose NOTICE records bundled\n")
+	b.WriteString("third-party attribution.\n\n")
+	noticeCount := 0
+	for _, e := range sorted {
+		if strings.TrimSpace(e.License.Notice) == "" {
+			continue
+		}
+		noticeCount++
+		fmt.Fprintln(&b, entryRule)
+		fmt.Fprintf(&b, "Module: %s %s\n", e.Module.Path, e.Module.displayVersion())
+		fmt.Fprintf(&b, "File:   %s\n", e.License.NoticeFile)
+		fmt.Fprintln(&b, entryRule)
+		b.WriteString("\n")
+		b.WriteString(normaliseText(e.License.Notice))
+		b.WriteString("\n")
+	}
+	if noticeCount == 0 {
+		b.WriteString("No linked module ships a NOTICE file.\n")
+	}
+
 	return []byte(normaliseText(b.String())), nil
+}
+
+// groupTexts dedupes appendix bodies. A recognised licence type becomes one
+// entry regardless of cosmetic differences between its upstream files; an
+// unrecognised body is keyed by its normalised text hash so two different
+// customs cannot be conflated. Modules are attached in sorted path order, so
+// the representative body is deterministic.
+func groupTexts(entries []Entry) (map[string]*textGroup, []string) {
+	groups := map[string]*textGroup{}
+	var order []string
+	for _, e := range entries {
+		key := "type:" + e.License.Type
+		if e.License.Type == "" {
+			key = "custom:" + e.License.hash()
+		}
+		g, ok := groups[key]
+		if !ok {
+			g = &textGroup{
+				title: e.License.displayType(),
+				hash:  e.License.hash(),
+				body:  e.License.displayBody(),
+			}
+			if e.License.Type == "" {
+				g.title = fmt.Sprintf("%s (sha256 %s)", TypeCustom, g.hash[:16])
+			}
+			groups[key] = g
+			order = append(order, key)
+		}
+		g.modules = append(g.modules, e.Module.Path)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := groups[order[i]], groups[order[j]]
+		if a.title != b.title {
+			return a.title < b.title
+		}
+		return a.hash < b.hash
+	})
+	return groups, order
+}
+
+// cell keeps a value inside one Markdown table cell.
+func cell(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ")
 }
 
 // ParseTargets turns "os/arch" strings into targets. The release script and
