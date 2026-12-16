@@ -64,7 +64,19 @@ var (
 	// ErrWorker: the isolated worker serving the request crashed, hung or
 	// is restarting. It wraps ErrBusy, so the request may be retried.
 	ErrWorker = runtime.ErrWorker
+	// ErrContextOverflow marks a prompt that does not fit the model window.
+	ErrContextOverflow = contracts.ErrContextOverflow
 )
+
+// Context overflow policies for Policy.ContextOverflow.
+const (
+	OverflowError    = contracts.OverflowError
+	OverflowTruncate = contracts.OverflowTruncate
+)
+
+// ContextOverflowError names the prompt, context and output budget of an
+// over-long request; use errors.As to read them.
+type ContextOverflowError = contracts.ContextOverflowError
 
 // Backend is the native chat contract implemented by Runtime and CPU.
 type Backend = runtime.Backend

@@ -711,6 +711,7 @@ var wireSentinels = []struct {
 	{"closed", ErrClosed},
 	{"worker", ErrWorker},
 	{"busy", scheduler.ErrBusy},
+	{"context", contracts.ErrContextOverflow},
 	{"backend", contracts.ErrBackend},
 }
 
@@ -747,9 +748,18 @@ func (e *remoteError) Unwrap() error { return e.base }
 
 func wireError(e *isolate.Error) error {
 	for _, s := range wireSentinels {
-		if s.code == e.Code {
-			return &remoteError{e.Message, s.err}
+		if s.code != e.Code {
+			continue
 		}
+		// A context overflow keeps its counted fields so the host can map it
+		// back to the same 400 body and errors.As value as an in-process run.
+		if errors.Is(s.err, contracts.ErrContextOverflow) && len(e.Detail) > 0 {
+			var overflow contracts.ContextOverflowError
+			if json.Unmarshal(e.Detail, &overflow) == nil {
+				return &overflow
+			}
+		}
+		return &remoteError{e.Message, s.err}
 	}
 	return errors.New(e.Message)
 }

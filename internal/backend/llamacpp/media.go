@@ -163,14 +163,14 @@ func (m *llamaModel) decodeMedia(ctx context.Context, parts []generation.Part, l
 		return 0, 0, 0, errors.New("empty prompt")
 	}
 	if positions >= m.Window {
-		return 0, 0, 0, fmt.Errorf("conversation fills the %d-token context", m.Window)
+		return 0, 0, 0, &contracts.ContextOverflowError{PromptTokens: positions, Context: m.Window, MaxTokens: max(limit, 1), Media: true}
 	}
 	if limit < 1 {
 		return 0, 0, 0, errors.New("max_tokens must be positive")
 	}
 	if positions+limit > m.Window {
 		if !fit {
-			return 0, 0, 0, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
+			return 0, 0, 0, &contracts.ContextOverflowError{PromptTokens: positions, Context: m.Window, MaxTokens: limit, Media: true}
 		}
 		limit = m.Window - positions
 		if limit < 1 {

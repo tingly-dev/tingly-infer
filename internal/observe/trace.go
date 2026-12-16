@@ -35,9 +35,12 @@ type Sample struct {
 	Decode      float64   `json:"decode_ms,omitempty"`
 	DecodeRate  float64   `json:"decode_tokens_per_second,omitempty"`
 	Prompt      int       `json:"prompt_tokens"`
-	Cached      int       `json:"cached_tokens"`
-	Written     int       `json:"cache_write_tokens"`
-	Output      int       `json:"output_tokens"`
+	// Truncated is how many prompt tokens the context-overflow policy dropped
+	// before generation. The prompt accounting above covers the sent prompt.
+	Truncated int `json:"truncated_tokens,omitempty"`
+	Cached    int `json:"cached_tokens"`
+	Written   int `json:"cache_write_tokens"`
+	Output    int `json:"output_tokens"`
 	// Embedding marks an embedding request. Prompt then counts encoded input
 	// tokens and Output stays zero.
 	Embedding bool `json:"embedding,omitempty"`
@@ -499,6 +502,10 @@ type Metrics struct {
 	Output       uint64  `json:"output_tokens"`
 	Total        float64 `json:"total_ms"`
 	Queue        float64 `json:"queue_ms"`
+	// TruncatedRequests and TruncatedTokens cover successful requests whose
+	// prompt the truncate overflow policy shortened.
+	TruncatedRequests uint64 `json:"truncated_requests"`
+	TruncatedTokens   uint64 `json:"truncated_tokens"`
 	// Embedding requests are also counted in Requests above. These totals make
 	// the embedding share visible without parsing request kinds.
 	EmbeddingRequests uint64 `json:"embedding_requests"`
@@ -612,6 +619,10 @@ func (r *Recorder) record(s Sample) {
 		m.Cached += uint64(s.Cached)
 		m.Written += uint64(s.Written)
 		m.Output += uint64(s.Output)
+		if s.Truncated > 0 {
+			m.TruncatedRequests++
+			m.TruncatedTokens += uint64(s.Truncated)
+		}
 		if s.Output > 0 {
 			m.FirstTokens++
 			m.TTFT += s.TTFT

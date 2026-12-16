@@ -329,6 +329,8 @@ TINGLY_INFER_MAX_OUTPUT_TOKENS、TINGLY_INFER_DISABLE_TOOLS、TINGLY_INFER_DISAB
 TB 原生模式可按鉴权范围自动复用前缀，显式 KV 会话仍由调用方管理。
 Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在指定范围内自动复用 KV。Scope 由调用方确定，SessionID 可选。默认关闭。
 
+`-context-overflow`（YAML `spec.runtime.contextOverflow`）决定提示词加输出超过窗口时怎么做，默认 `error`：返回 400，`code` 为 `context_length_exceeded`，消息给出 prompt token、窗口和 max_tokens。设为 `truncate` 时从最旧的完整轮次开始删除，再按 Unicode 码点裁剪系统提示词，直到放得下；tool 调用与结果整轮保留，单条消息和图像/音频永不拆分，超额媒体直接报错。丢弃的 token 数在 `usage.truncated_tokens` 和 Prometheus 指标中，规则见[上下文溢出策略](.design/generation.md#上下文溢出策略)。
+
 `-kv-offload-mib 512` 把因槽满或显存回收而淘汰的前缀和会话 KV 暂存在主机内存，命中时恢复，免去重算 prefill。可加 `-kv-offload-dir /绝对路径 -kv-offload-disk-mib 4096` 启用磁盘层，目录权限须为 0700。写盘在后台完成，不阻塞其他请求。`-kv-offload-host-limit-mib` 限制所有模型合计占用的主机内存，0 只统计。默认关闭，详见[分层 KV 卸载](.design/prefix.md#分层-kv-卸载)。
 
 `-kv-type`（YAML `spec.runtime.kvType`，单模型 `spec.models[].kvType`，JSON `kv_type`）选择 llama.cpp 的 KV 缓存类型：`f16`（默认）、`q8_0` 或 `q4_0`，同时作用于 K 和 V。量化把 KV 内存降到约一半（q8_0）或三成（q4_0），但会改变 logits；小模型上 q4_0 可能明显降低输出质量，默认保持 f16。量化 V 缓存要求 flash attention，llama.cpp 会自动启用，后端不支持时加载失败并给出说明。仅 llama 后端可用，K/V 行宽须为 32 的倍数。估算与实测见[KV 量化](.design/resources.md#kv-量化)。
@@ -370,7 +372,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 content 可以是字符串或 text 片段数组，另支持 user 消息的图像与音频片段（见上文）；其他片段返回 400。默认贪心解码，可设置 temperature（0–2）、
 top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二选一。都省略时输出到窗口用尽为止，最多 4096 tokens（`-default-max-tokens`
 或 YAML `spec.runtime.defaultMaxTokens` 可改，同时受 `-max-output-tokens` 约束），用满时 finish_reason 为 length。
-显式值超出窗口或策略上限返回 400。模板、历史和输出预算合计最多 2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
+显式值超出窗口或策略上限返回 400；提示词与输出合计超窗按 `-context-overflow` 返回 `context_length_exceeded` 或裁剪。模板、历史和输出预算合计最多 2048 tokens，HTTP 请求体上限 32 KiB。默认每个模型同一时刻执行一个 Qwen 请求，繁忙返回 429。
 工具接口见下节。跨请求 KV 复用默认关闭。未知字段返回 400，错误对象的 param 指出字段，code 为 unsupported_parameter。
 
 ### OpenAI 参数
@@ -850,7 +852,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |

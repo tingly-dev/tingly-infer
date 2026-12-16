@@ -208,6 +208,11 @@ func run() error {
 		fmt.Println(strings.Join(append(infer.CompiledBackends(), "llama"), ", "))
 		return nil
 	}
+	switch opts.Policy.ContextOverflow {
+	case infer.OverflowError, infer.OverflowTruncate:
+	default:
+		return fmt.Errorf("context overflow policy must be %q or %q", infer.OverflowError, infer.OverflowTruncate)
+	}
 	if *timeout < time.Second || *timeout > time.Hour {
 		return errors.New("-timeout must be between 1s and 1h")
 	}
@@ -369,7 +374,13 @@ func run() error {
 		server.Handler = m.Handler()
 		adminBackend = m
 	} else {
-		if opts.Policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {
+		// The reference backend has no tokenizer window policy; only the
+		// default error policy is a no-op there.
+		policy := opts.Policy
+		if policy.ContextOverflow == infer.OverflowError {
+			policy.ContextOverflow = ""
+		}
+		if policy != (infer.Policy{}) || opts.SessionTTL != 0 || opts.Sessions != 0 {
 			return errors.New("policy and sessions require GGUF")
 		}
 		m, err := infer.Load(*weights, *tokenizer)

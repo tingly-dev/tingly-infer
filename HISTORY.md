@@ -1069,3 +1069,31 @@ SmolLM2 的 `tokenizer.ggml.pre="smollm"` 不在已知预分词器内，Go 路�
 | `chat/multi-turn-history`（新增，两个 assistant 历史轮） | 72 | 64 | 20 | `Hi! How can I help?` 与 `Blue.` 前各多出 4 个 id |
 
 两轮真实聊天：第一轮“请记住这个数字：42。只回复‘好的’。”得到“好的.”（prompt 25），第二轮带该历史问“我刚才让你记住的数字是多少？只回答数字。”得到“42”（prompt 49，复用 21 个 token）。复用恰好停在第一轮生成提示骨架的位置，旧 KV 没有被当作新前缀。关闭思考的检查点、思考块与 8 token 预算、工具调用与强制调用测试均通过；工具循环重放（空 content 的条件换行与 reasoning）由单元测试覆盖。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+
+## 2026-12-16 · 上下文溢出策略
+
+Linux 7.0.0-44-generic，共享 CPU 主机（4 核配额），Go 1.27，`CGO_ENABLED=0`，GoInfer v0.27.0。
+权重为本地 Qwen2.5-0.5B-Instruct Q8_0，未随仓库分发。窗口设 512，输出上限 32，`temperature=0`。
+三轮历史：一条约 780 token 的 system/旧用户内容、一条 assistant 确认、最后问「中国的首都是哪里？」。
+
+| 策略 | 状态 | prompt_tokens | truncated_tokens | 回答 |
+| --- | ---: | ---: | ---: | --- |
+| error（默认） | 400 | — | — | 错误消息 `prompt is 780 tokens, context is 512 and max_tokens is 32 (300 over)` |
+| truncate | 200 | 39 | 741 | `中国的首都是北京。`（5 token，finish_reason stop） |
+
+`error` 的完整响应体：
+
+```json
+{"error":{"code":"context_length_exceeded","message":"context length exceeded: prompt is 780 tokens, context is 512 and max_tokens is 32 (300 over); reduce max_tokens or shorten the conversation","param":"messages","type":"invalid_request_error"},"request_id":"req-…"}
+```
+
+`truncate` 删除了最旧的一整轮（含工具以外的旧问答），保留最后一问；`usage.prompt_tokens` 只计实际发送的 39 token，
+`usage.truncated_tokens=741`。同一提示在 error 下被拒、在 truncate 下得到正确回答，说明裁剪没有破坏当前轮。
+
+```sh
+TINGLY_QWEN=<qwen2.5-0.5b-instruct-q8_0.gguf> CGO_ENABLED=0 \
+  go test ./internal/runtime -run TestContextOverflowLive -v -count=1
+```
+
+假后端用例覆盖两种策略、省略 max_tokens、整轮删除、工具调用与结果配对、系统提示多字节边界、
+单条消息无法拆分，以及图像/音频永不裁剪。规则见[上下文溢出策略](.design/generation.md#上下文溢出策略)。

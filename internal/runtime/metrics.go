@@ -264,6 +264,8 @@ func addSource(x *observe.Exposition, src metricSource) {
 	c("prompt_tokens", "Prompt tokens of successful requests.", float64(m.Prompt))
 	c("cached_prompt_tokens", "Prompt tokens of successful requests served from KV cache.", float64(m.Cached))
 	c("completion_tokens", "Generated tokens of successful requests.", float64(m.Output))
+	c("truncated_requests", "Successful requests whose prompt the truncate overflow policy shortened.", float64(m.TruncatedRequests))
+	c("truncated_prompt_tokens", "Prompt tokens dropped by the truncate overflow policy.", float64(m.TruncatedTokens))
 	if m.EmbeddingRequests > 0 {
 		for _, o := range []struct {
 			name string

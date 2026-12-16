@@ -273,7 +273,11 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	}
 	var ids []int
 	var parts []Part
+	truncatedTokens := 0
 	if mediaInput {
+		// Media prompts are tokenized by the multimodal backend, which applies
+		// the context window itself. Their image and audio chunks cannot be
+		// trimmed, so an over-long media prompt is always an error.
 		if parts, err = splitParts(segments, images, audios); err != nil {
 			return contracts.Result{}, err
 		}
@@ -285,13 +289,45 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		if err != nil {
 			return contracts.Result{}, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 		}
+		// An omitted limit (FitContext) is resized after the prompt is known,
+		// so it only has to reserve one output token before that.
+		reserve := opt.MaxTokens
+		if opt.FitContext {
+			reserve = 1
+		}
+		if len(ids)+reserve > m.Window {
+			if contracts.OverflowPolicy(opt) != contracts.OverflowTruncate {
+				return contracts.Result{}, &contracts.ContextOverflowError{PromptTokens: len(ids), Context: m.Window, MaxTokens: opt.MaxTokens}
+			}
+			count := func(system string, turns []chat.Turn) ([]int, error) {
+				segments, err := render(system, turns)
+				if err != nil {
+					return nil, err
+				}
+				return m.encode(segments, opt.Raw)
+			}
+			var dropped int
+			system, turns, ids, dropped, err = trimToBudget(system, turns, m.Window, opt.MaxTokens, reserve, count)
+			if err != nil {
+				return contracts.Result{}, err
+			}
+			truncatedTokens = dropped
+			if segments, err = render(system, turns); err != nil {
+				return contracts.Result{}, err
+			}
+			// The client's cache_control breakpoints may point into turns that
+			// were just dropped, so this request honours none of them.
+			probe = nil
+		}
 		if opt.FitContext {
 			if opt.MaxTokens = contracts.FitOutput(m.Window, len(ids), opt.MaxTokens); opt.MaxTokens < 1 {
-				return contracts.Result{}, fmt.Errorf("conversation fills the %d-token context", m.Window)
+				return contracts.Result{}, &contracts.ContextOverflowError{PromptTokens: len(ids), Context: m.Window, MaxTokens: opt.MaxTokens}
 			}
 		}
 		if len(ids)+opt.MaxTokens > m.Window {
-			return contracts.Result{}, fmt.Errorf("conversation and generation exceed %d tokens", m.Window)
+			// Both the truncate path and FitOutput guarantee this; keep the
+			// check so a backend change cannot silently overrun the window.
+			return contracts.Result{}, &contracts.ContextOverflowError{PromptTokens: len(ids), Context: m.Window, MaxTokens: opt.MaxTokens}
 		}
 	}
 	params := Sampling{Adapter: Adapter{Name: opt.Adapter, Scale: opt.AdapterScale},
@@ -323,7 +359,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	// retain token-matching state, so a stale image prefix is never reused.
 	session := contracts.Session(opt, ids, marks)
 	stream := m.Tokens.NewStream()
-	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop"}
+	result := contracts.Result{PromptTokens: len(ids), FinishReason: "stop", TruncatedTokens: truncatedTokens}
 	trace := observe.From(ctx)
 	var text strings.Builder
 	blocks := &blockStream{on: opt.OnBlock}

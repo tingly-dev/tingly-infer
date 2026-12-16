@@ -14,7 +14,7 @@ func usage(r contracts.Result) map[string]any {
 	if r.CacheWriteTokens > 0 {
 		details["cache_write_tokens"] = r.CacheWriteTokens
 	}
-	return map[string]any{"prompt_tokens_details": details, "prompt_tokens": r.PromptTokens, "completion_tokens": r.CompletionTokens, "total_tokens": r.PromptTokens + r.CompletionTokens}
+	return map[string]any{"prompt_tokens_details": details, "prompt_tokens": r.PromptTokens, "completion_tokens": r.CompletionTokens, "total_tokens": r.PromptTokens + r.CompletionTokens, "truncated_tokens": r.TruncatedTokens}
 }
 
 // Delay the first event until input validation and prefill have succeeded.

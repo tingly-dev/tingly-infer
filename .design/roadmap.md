@@ -23,6 +23,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 嵌入模型与 `/v1/embeddings` | [计算后端](execution.md)、[嵌入请求](generation.md#嵌入请求) |
 | Anthropic Messages 原生映射（内容块、思考、cache_control、用量） | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐) |
 | 视觉与音频输入（mtmd mmproj） | [图像输入](generation.md#图像输入)、[音频输入](generation.md#音频输入)、[多模态输入](models.md#多模态输入mtmd) |
+| 上下文溢出策略（error / truncate） | [上下文溢出策略](generation.md#上下文溢出策略) |
 | 批量推理（`BatchChat` 与 `/v1/batches`） | [批量推理](control.md#批量推理) |
 | LoRA 适配器 | [模型适配](models.md#lora-适配器)、[实例生命周期](lifecycle.md#lora-适配器生命周期) |
 | 图像生成与编辑（文生图、img2img、局部重绘） | [图像生成](image.md)、[图像编辑](image.md#图像编辑img2img-与局部重绘2026-12-15) |
@@ -48,6 +49,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | GoInfer 预分词上游问题 | smollm 预分词缺失；Sequence[Digits, ByteLevel] 被静默按 cl100k 切分。已起草 issue，未提交 | 已提议 | — | 用户批准后向上游提交；上游修复后 SmolLM2 可在[适配规则](models.md#适配规则)下评估开放 GoInfer | 用户批准对外发布 |
 | 批处理优先级与逐序列取消 | 批内逐序列取消、准入优先级、CPU 混合长短请求测量 | 已完成 | [#7](https://github.com/tingly-dev/tingly-infer/pull/7) | 混合长短请求比较首段延迟与吞吐；取消一条不影响其他序列输出，槽位回收，见[批内优先级与取消](resources.md#批内优先级与取消) | 可控单步执行；CPU 即可测量 |
 | 离线批处理 API | `Runtime.BatchChat`/`Manager.BatchChat`：逐项错误、总期限与单项超时、取消、进度与有序回调、按优先级和 `BatchTokens` 分块、后台优先级并发上限、`POST /v1/batches` 内联开发入口（1 MiB / 1024 项） | 已完成 | [#48](https://github.com/tingly-dev/tingly-infer/pull/48) | 假后端覆盖顺序、部分失败、期限、取消、优先级、分块、回调与 400 上限；Qwen2.5 0.5B Q8_0 上 8 条短提示批次与串行输出一致，耗时见[批量推理 API](../HISTORY.md#2026-12-15--批量推理-api)，设计见[批量推理](control.md#批量推理) | 无（CPU）；生产批处理面由 TB 负责 |
+| 上下文溢出策略 | 部署级 `-context-overflow`（YAML `spec.runtime.contextOverflow`，默认 error）：超窗时返回带 prompt/context/max_tokens 的 400，或按整轮删除最旧历史、再按码点裁剪系统提示；媒体不裁剪；丢弃 token 记入 `truncated_tokens` 与指标 | 已完成 | [#75](https://github.com/tingly-dev/tingly-infer/pull/75) | 假后端覆盖两种策略、整轮与工具配对、多字节边界、无法裁剪与媒体；Qwen2.5-0.5B Q8_0 窗口 512 上 780 token 提示词返回 400，truncate 丢弃 741 token 后正确回答，见[上下文溢出策略](generation.md#上下文溢出策略)与[HISTORY](../HISTORY.md#2026-12-16--上下文溢出策略) | 无 |
 | 自动选卡与多副本调度 | 自动 GPU 放置、带会话亲和的副本路由、开放 llama.cpp row split 模式 | 已完成 | [#9](https://github.com/tingly-dev/tingly-infer/pull/9) | 虚拟设备上自动放置可复现，同一会话回到持有其 KV 的副本，row split 可配置，见[自动选卡](resources.md#自动选卡与实测校准)、[多实例调度](lifecycle.md#多实例调度)、[行切分](resources.md#行切分)。实卡验证并入下方校准行 | 设备分配量与空闲量；实测需多卡 |
 | 多副本缓存局部性路由 | 每个副本的前缀池即索引；就绪副本按“租用数 − 前缀权重 − pin 权重”选，权重可调；卸载或淘汰后不再命中；按原因与预计复用位置出指标 | 已完成 | [#45](https://github.com/tingly-dev/tingly-infer/pull/45) | 两副本假后端交替流量下命中率由 0/24 升到 19/24；真实 Qwen2.5 0.5B Q8_0 两副本由 0/20 升到 15/20；会话仍固定，卸载/淘汰后不命中，见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)、[HISTORY](../HISTORY.md) | 无；隔离副本用摘要提示近似，分层卸载中的 KV 不参与 |
 | LoRA 适配器 | 每个模型实例随基座加载摘要固定的 llama.cpp LoRA；请求用 `adapter` 与 `adapter_scale` 选择；前缀、会话与批内 KV 按适配器分区；失败适配器只影响自身 | 已完成 | [#58](https://github.com/tingly-dev/tingly-infer/pull/58) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；Qwen2.5-0.5B + 2 MiB GGUF LoRA 验证输出变化、scale=0 等价基座、前缀/会话隔离、坏基座元数据与实例重载，见[LoRA 适配器生命周期](lifecycle.md#lora-适配器生命周期)、[缓存隔离](prefix.md#缓存隔离)与[模型适配](models.md#lora-适配器) | 无（CPU）；只对 llama 后端开放 |

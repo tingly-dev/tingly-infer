@@ -24,6 +24,7 @@ func TestResolvePolicy(t *testing.T) {
 		{SessionTTL: time.Second}, {Sessions: 1, SessionTTL: -1},
 		{Policy: Policy{MaxOutputTokens: 512}},
 		{Policy: Policy{MaxOutputTokens: -1}},
+		{Policy: Policy{ContextOverflow: "bogus"}},
 		{Backend: "llama", Sessions: 1},
 	} {
 		if _, err := o.resolve(testSpec(model.InklingID)); err == nil {
@@ -36,6 +37,14 @@ func TestResolvePolicy(t *testing.T) {
 	o, err := (CPUOptions{Policy: Policy{MaxOutputTokens: 511}}).resolve(testSpec(model.InklingID))
 	if err != nil || o.Context != 512 {
 		t.Fatal(o, err)
+	}
+	// An omitted policy stays backwards compatible; truncate survives resolve.
+	o, err = (CPUOptions{}).resolve(testSpec(model.QwenID))
+	if err != nil || o.Policy.ContextOverflow != contracts.OverflowError {
+		t.Fatalf("default policy %+v %v", o.Policy, err)
+	}
+	if o, err = (CPUOptions{Policy: Policy{ContextOverflow: contracts.OverflowTruncate}}).resolve(testSpec(model.QwenID)); err != nil || o.Policy.ContextOverflow != contracts.OverflowTruncate {
+		t.Fatalf("truncate policy %+v %v", o.Policy, err)
 	}
 }
 
