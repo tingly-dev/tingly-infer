@@ -93,8 +93,9 @@ var cudaRuntime = map[string]string{
 	"windows/arm64": "13.5",
 }
 
-// releaseURL is the location the installer downloads a pinned asset from.
-func releaseURL(name string) string {
+// releaseURL is the location the installer downloads a pinned asset from. It
+// is a variable so tests can prove the archive cache needs no network.
+var releaseURL = func(name string) string {
 	return "https://github.com/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + name
 }
 

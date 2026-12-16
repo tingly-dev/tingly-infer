@@ -1,0 +1,91 @@
+// Package installpack holds the filesystem steps shared by the native runtime
+// installers. A damaged installation is rotated aside instead of destroyed, so
+// the operator can inspect it after a successful reinstall.
+package installpack
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// KeepInvalid is how many damaged installations the installers retain next to
+// the active directory.
+const KeepInvalid = 2
+
+// stampLayout is the UTC suffix of a backup directory. Fixed width keeps
+// lexicographic order equal to chronological order.
+const stampLayout = "20060102T150405Z"
+
+// EnvTrue reports whether the named environment variable is set to a true
+// boolean value. An unset or empty variable is false; anything else must parse
+// as a boolean so a typo cannot silently change the install policy.
+func EnvTrue(name string) (bool, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s=%q: %w", name, value, err)
+	}
+	return on, nil
+}
+
+// MoveAside atomically renames dir to "<dir>.invalid-<UTC timestamp>" on the
+// same filesystem and deletes the oldest such siblings until at most
+// KeepInvalid remain. It returns the backup path (empty when the rename
+// failed) and the paths it deleted so the caller can log them. A successful
+// rename is not undone when pruning fails; err then reports the cleanup
+// problem and the backup path is still returned.
+func MoveAside(dir string, now time.Time) (backup string, removed []string, err error) {
+	parent := filepath.Dir(dir)
+	prefix := filepath.Base(dir) + ".invalid-"
+	stamp := now.UTC().Format(stampLayout)
+	backup = filepath.Join(parent, prefix+stamp)
+	// A second repair within the same second must not overwrite the first
+	// backup; append a counter until the name is free.
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(backup); os.IsNotExist(err) {
+			break
+		} else if err != nil {
+			return "", nil, err
+		}
+		backup = filepath.Join(parent, fmt.Sprintf("%s%s-%d", prefix, stamp, n))
+	}
+	if err := os.Rename(dir, backup); err != nil {
+		return "", nil, fmt.Errorf("move invalid installation %s aside: %w", dir, err)
+	}
+	removed, err = prune(parent, prefix)
+	return backup, removed, err
+}
+
+// prune deletes the oldest backups in parent whose names start with prefix,
+// keeping the newest KeepInvalid. Backup names sort chronologically.
+func prune(parent, prefix string) ([]string, error) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	var removed []string
+	for len(names) > KeepInvalid {
+		path := filepath.Join(parent, names[0])
+		names = names[1:]
+		if err := os.RemoveAll(path); err != nil {
+			return removed, fmt.Errorf("remove old invalid installation %s: %w", path, err)
+		}
+		removed = append(removed, path)
+	}
+	return removed, nil
+}

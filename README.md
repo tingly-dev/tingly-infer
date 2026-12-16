@@ -125,7 +125,7 @@ task llama:check
 task start
 ```
 
-`llama:fetch` 校验已安装目录，完整时跳过。缺少安装时，优先复用本地大小与 SHA-256 均匹配的压缩包。详见[离线安装与设备选择](LLAMA.md#动态库安装)。升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`，它只写 `.local/upgrade/` 报告，不改当前固定版本；流程见[升级与兼容](.design/execution.md#升级与兼容)。
+`llama:fetch` 校验已安装目录，完整时跳过。校验失败时把旧目录改名为同级的 `<target>.invalid-<时间戳>` 备份后重装，最多保留两个备份；`LLAMA_NO_REPAIR=1` 保持原来的拒绝行为。缺少安装时，优先复用本地大小与 SHA-256 均匹配的压缩包。详见[离线安装与设备选择](LLAMA.md#动态库安装)。升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`，它只写 `.local/upgrade/` 报告，不改当前固定版本；流程见[升级与兼容](.design/execution.md#升级与兼容)。
 
 生图模型另需 stable-diffusion.cpp 运行库（固定发行版，同样校验摘要并优先复用本地归档）：
 
