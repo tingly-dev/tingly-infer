@@ -22,6 +22,8 @@ task start MODEL=.local/qwen.gguf
 
 例如在 Windows AMD 主机分别运行 `task llama:fetch TARGET=win:amd`、`task llama:check TARGET=win:amd`、`task start TARGET=win:amd`。fetch 可跨平台下载，CPU_ARCH 可指定 amd64 或 arm64。check 和 start 只运行本机配置。驱动由系统提供。CUDA 首次下载数百 MiB，解压时还需同时容纳压缩包和动态库。
 
+升级候选版本前运行 `task llama:upgrade-check VERSION=<release>`：工具校验发行摘要、yzma 与自持绑定的符号、公开头文件声明、结构布局和固定行为基线，可选 `-full` 再跑 e2e 与 1 分钟 soak，全程不改 pin。报告在 `.local/upgrade/<version>/`，详见[升级与兼容](.design/execution.md#升级与兼容)。
+
 Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-win-cuda-12.4-x64.zip`；Linux 则是 `cudart-llama-b13171-bin-ubuntu-cuda-…`。清单由离线命名测试和可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）校验，后者对每个归档发 HEAD 比对大小，并按 GitHub release 元数据比对大小与 SHA-256，不下载归档。Windows CUDA 包尚未在真机下载、解压或加载，Windows CUDA 推理待真机验证。
 
 默认路径为 `lib/b13171/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过。校验失败时先将旧目录移出 lib，再重新 fetch。

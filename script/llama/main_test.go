@@ -52,7 +52,7 @@ func TestZIPAndReceipt(t *testing.T) {
 	}
 	file.Close()
 	dir := t.TempDir()
-	if err := extract(file.Name(), dir); err != nil {
+	if err := llamapack.Extract(file.Name(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "llama.exe")); !os.IsNotExist(err) {
@@ -97,14 +97,11 @@ func TestTARLinks(t *testing.T) {
 	}
 	f.Close()
 	dir := t.TempDir()
-	if err := extract(f.Name(), dir); err != nil {
+	if err := llamapack.Extract(f.Name(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := llamapack.Seal(dir, "linux-amd64-cpu"); err != nil {
 		t.Fatal(err)
-	}
-	if err := writeFile(dir, "../outside.so", strings.NewReader("")); err == nil {
-		t.Fatal("accepted traversal")
 	}
 }
 

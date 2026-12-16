@@ -1,4 +1,4 @@
-package main
+package llamapack
 
 import (
 	"archive/tar"
@@ -12,15 +12,17 @@ import (
 	"strings"
 )
 
-// Only install native dependencies, Metal resources and licenses. Discard
-// archive directory prefixes and never materialize archive symlinks.
-func runtimeFile(name string) bool {
+// RuntimeFile reports whether an archive entry is a native dependency, Metal
+// resource or license that the installer keeps.
+func RuntimeFile(name string) bool {
 	n := strings.ToLower(name)
 	return strings.HasSuffix(n, ".dll") || strings.HasSuffix(n, ".so") || strings.Contains(n, ".so.") ||
 		strings.HasSuffix(n, ".dylib") || strings.HasSuffix(n, ".metal") || strings.HasSuffix(n, ".metallib") || strings.HasPrefix(n, "license")
 }
 
-func writeFile(dir, name string, r io.Reader) error {
+// WriteFile extracts one flat archive entry into dir. Names are reduced to
+// their base before this call; reject anything that still escapes dir.
+func WriteFile(dir, name string, r io.Reader) error {
 	if !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\:") {
 		return fmt.Errorf("invalid filename %q", name)
 	}
@@ -36,7 +38,11 @@ func writeFile(dir, name string, r io.Reader) error {
 	return closeErr
 }
 
-func extract(archive, dir string) error {
+// Extract unpacks one release archive into a flat directory. It only installs
+// native dependencies, Metal resources and licenses. Archive directory
+// prefixes are discarded and archive symlinks are never materialized; version
+// chains such as libllama.so -> .so.1 -> .so.1.1.1 become hard links.
+func Extract(archive, dir string) error {
 	if strings.HasSuffix(archive, ".zip") {
 		z, err := zip.OpenReader(archive)
 		if err != nil {
@@ -45,14 +51,14 @@ func extract(archive, dir string) error {
 		defer z.Close()
 		for _, entry := range z.File {
 			name := path.Base(strings.ReplaceAll(entry.Name, "\\", "/"))
-			if !entry.Mode().IsRegular() || !runtimeFile(name) {
+			if !entry.Mode().IsRegular() || !RuntimeFile(name) {
 				continue
 			}
 			r, err := entry.Open()
 			if err != nil {
 				return err
 			}
-			err = writeFile(dir, name, r)
+			err = WriteFile(dir, name, r)
 			r.Close()
 			if err != nil {
 				return err
@@ -81,12 +87,12 @@ func extract(archive, dir string) error {
 			return err
 		}
 		name := path.Base(h.Name)
-		if !runtimeFile(name) {
+		if !RuntimeFile(name) {
 			continue
 		}
 		switch h.Typeflag {
 		case tar.TypeReg:
-			if err := writeFile(dir, name, tr); err != nil {
+			if err := WriteFile(dir, name, tr); err != nil {
 				return err
 			}
 		case tar.TypeSymlink, tar.TypeLink:
@@ -101,7 +107,7 @@ func extract(archive, dir string) error {
 			}
 			target = aliases[target]
 		}
-		if !runtimeFile(target) || !filepath.IsLocal(target) || strings.ContainsAny(name+target, "\\:") {
+		if !RuntimeFile(target) || !filepath.IsLocal(target) || strings.ContainsAny(name+target, "\\:") {
 			return fmt.Errorf("invalid alias %s", name)
 		}
 		if err := os.Link(filepath.Join(dir, target), filepath.Join(dir, name)); err != nil {
