@@ -11,6 +11,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"go/format"
 	"os"
 	"path/filepath"
 )
@@ -55,5 +56,11 @@ func run(manifestPath, outPath, pkg string, update, check bool) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(outPath, src, 0o644)
+	// The golden test pins the raw generator output; the checked-in file is
+	// gofmt'd so later `go fmt ./...` runs do not rewrite hundreds of lines.
+	formatted, err := format.Source(src)
+	if err != nil {
+		return fmt.Errorf("format generated source: %w", err)
+	}
+	return os.WriteFile(outPath, formatted, 0o644)
 }

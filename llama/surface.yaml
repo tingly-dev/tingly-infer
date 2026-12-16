@@ -22,6 +22,8 @@ headers:
       sha256: 31879e16308b7894f2156d34d0fb4fbf62e919c11799ebe656e5f9b2d2415052
     - path: headers/mtmd.h
       sha256: 1dc938cd32f21e38c7c3f0b51ab7a70e5c6e0054590c814eb508bad4c5cc6da8
+    - path: headers/mtmd-helper.h
+      sha256: be910287889be06749c4b836acdac369473661421a15c0120d3cb018197c3d10
 symbols:
     - name: llama_backend_init
       signature: void llama_backend_init()
@@ -44,6 +46,39 @@ symbols:
     - name: llama_model_get_vocab
       signature: const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)
       hash: fdee269cb6da6245198bb97bafbfa90198ca3d5a825d9a3d2bc5af645867de55
+    - name: llama_model_n_embd_out
+      signature: int32_t llama_model_n_embd_out(const struct llama_model*)
+      hash: 112128180b57b1a67ff08c7397941e0387224d861a62a9019fc2a56a86de75cc
+    - name: llama_get_embeddings_seq
+      signature: float* llama_get_embeddings_seq(struct llama_context*, int32_t)
+      hash: 21251ff4179b97b575e1494c53ef508ea51878f76c6054013588a73dd84d047e
+    - name: llama_get_embeddings
+      signature: float* llama_get_embeddings(struct llama_context*)
+      hash: 9a4f274f39789d53e871a32c43210150006cfa084871629a609b7399774543dd
+    - name: llama_encode
+      signature: int32_t llama_encode(struct llama_context*, struct llama_batch)
+      hash: ab47e66cef2f3f080e8ba805c0c8dd4b69b5a09241226949cb0597f45b560108
+    - name: llama_adapter_lora_init
+      signature: struct llama_adapter_lora* llama_adapter_lora_init(struct llama_model*, const char*)
+      hash: 45e12910598cf85b989dbea58f7133e0b10a8aba7f0bba774afe4699b3e97df6
+    - name: llama_adapter_lora_free
+      signature: void llama_adapter_lora_free(struct llama_adapter_lora*)
+      hash: 6d60af5116f1f610acb30feae76656a5bdf650f39c9134ac4bc76fe60b2edd30
+    - name: llama_set_adapters_lora
+      signature: int32_t llama_set_adapters_lora(struct llama_context*, struct llama_adapter_lora**, size_t, float*)
+      hash: 1030038b9c57f4d432c5288dc883fafe9db97d1ea72df466c3f8b90c7b98dc37
+    - name: llama_adapter_meta_count
+      signature: int32_t llama_adapter_meta_count(const struct llama_adapter_lora*)
+      hash: f01890635b68d9353f28e6943989a32c639fd484850c9077a10f70950fa69f30
+    - name: llama_adapter_meta_key_by_index
+      signature: int32_t llama_adapter_meta_key_by_index(const struct llama_adapter_lora*, int32_t, char*, size_t)
+      hash: 9687f8319a91044e7ca4db861a568cc4a5a7c9f9a4790584ebab45a0c9f2d8ac
+    - name: llama_adapter_meta_val_str
+      signature: int32_t llama_adapter_meta_val_str(const struct llama_adapter_lora*, const char*, char*, size_t)
+      hash: 5b4edc0ba560ee99a4ba8087767b42207d31bc235709b03746ab22780fa4bc54
+    - name: llama_adapter_meta_val_str_by_index
+      signature: int32_t llama_adapter_meta_val_str_by_index(const struct llama_adapter_lora*, int32_t, char*, size_t)
+      hash: 56676b67a66d60a4e71408d3c9bec80d2811bb610f0041e37cb8a8b5f2dbfd7a
     - name: llama_vocab_n_tokens
       signature: int32_t llama_vocab_n_tokens(const struct llama_vocab*)
       hash: 68df18170f0be8eb63ba7b9681d5362a3fde29a10b590b738b0edaeb35031c3e
@@ -137,6 +172,106 @@ symbols:
     - name: ggml_backend_load_all
       signature: void ggml_backend_load_all()
       hash: 9b1d7e54d0cf1385a4438424975e8c6c45ab0ab5e1fa8ce81cbfe57585c0b942
+    - name: mtmd_default_marker
+      signature: const char* mtmd_default_marker()
+      hash: f6e0574fd90dc09c165bd24250921970b2b0d44bd895dcfb2ea9ef4c2ecfb62c
+      library: mtmd
+    - name: mtmd_context_params_default
+      signature: struct mtmd_context_params mtmd_context_params_default()
+      hash: d124c43c3e763b1607bbf5a565dce0b64f4880d5373bd9da46c644820f22ee9f
+      library: mtmd
+    - name: mtmd_init_from_file
+      signature: struct mtmd_context* mtmd_init_from_file(const char*, const struct llama_model*, const struct mtmd_context_params)
+      hash: 4a56a851d1a3f0e4aaba50161392e77a3006d05bfaeb587754bafd2bc32df145
+      library: mtmd
+    - name: mtmd_free
+      signature: void mtmd_free(struct mtmd_context*)
+      hash: 35ea73ccf78f76af272f25c8250e5ebb152ef71dc4551afe6936d473f8b07de6
+      library: mtmd
+    - name: mtmd_support_vision
+      signature: bool mtmd_support_vision(const struct mtmd_context*)
+      hash: 172134827aeb281422f68d3bdd1f9d8fe07d9d22e0db6e00a48c93d680f11038
+      library: mtmd
+    - name: mtmd_support_audio
+      signature: bool mtmd_support_audio(const struct mtmd_context*)
+      hash: 364310fcc8b70183b1e51ce0f3d0faae7974f1e1b21c561944fd78a00326fb02
+      library: mtmd
+    - name: mtmd_get_audio_sample_rate
+      signature: int mtmd_get_audio_sample_rate(const struct mtmd_context*)
+      hash: fa345af180b5f8950d0f778f235112cda43feb65b20395d1b179d0d68758f6a9
+      library: mtmd
+    - name: mtmd_get_marker
+      signature: const char* mtmd_get_marker(const struct mtmd_context*)
+      hash: bb33ade2a711efa2da6f58dd887087a212418e82fa39d2169e201fa7b3fc9fdb
+      library: mtmd
+    - name: mtmd_bitmap_init_from_audio
+      signature: struct mtmd_bitmap* mtmd_bitmap_init_from_audio(size_t, const float*)
+      hash: 1e5ef4216d64de3d84ef6255775c95f1fe2f6422f48f7a241c28d0e1dca6888c
+      library: mtmd
+    - name: mtmd_bitmap_free
+      signature: void mtmd_bitmap_free(struct mtmd_bitmap*)
+      hash: 607167cec12b95164e0eb3e16d716303e7d6b9210b5ad2273eea1abf9456585f
+      library: mtmd
+    - name: mtmd_input_chunks_init
+      signature: struct mtmd_input_chunks* mtmd_input_chunks_init()
+      hash: f3d150e1e795bf87deaba4f0f811878b0f66600ebf7db054a34d202094d0cb6d
+      library: mtmd
+    - name: mtmd_input_chunks_size
+      signature: size_t mtmd_input_chunks_size(const struct mtmd_input_chunks*)
+      hash: 1f79defd2e4c63393062050fa242e90f867468f67375c0c3f78349e0651ffb8e
+      library: mtmd
+    - name: mtmd_input_chunks_get
+      signature: const struct mtmd_input_chunk* mtmd_input_chunks_get(const struct mtmd_input_chunks*, size_t)
+      hash: f7022232d58e756ee718be91c1fb275aacbea83f4a627b776b6c47ba4332db02
+      library: mtmd
+    - name: mtmd_input_chunks_free
+      signature: void mtmd_input_chunks_free(struct mtmd_input_chunks*)
+      hash: 7aec35605d5ae3b19408e9d27c5cdfc824c7791986c20619b405c468b986698a
+      library: mtmd
+    - name: mtmd_input_chunk_get_type
+      signature: enum mtmd_input_chunk_type mtmd_input_chunk_get_type(const struct mtmd_input_chunk*)
+      hash: df697d3ea3ba29bc4be139121bd72e464d278e23d344521bf9cde13d8f5cd1f0
+      library: mtmd
+    - name: mtmd_input_chunk_get_tokens_text
+      signature: const int32_t* mtmd_input_chunk_get_tokens_text(const struct mtmd_input_chunk*, size_t*)
+      hash: b5e7f7f8ebeab73aa8027df9e73fe77cf6f80d3b77040c8ad84e5e7fc014b18f
+      library: mtmd
+    - name: mtmd_input_chunk_get_n_tokens
+      signature: size_t mtmd_input_chunk_get_n_tokens(const struct mtmd_input_chunk*)
+      hash: 2ce0e48c77568a7d11aabd6f06c947aeb7df9c1bafbd98a975ce30e1a9bc618f
+      library: mtmd
+    - name: mtmd_input_chunk_get_n_pos
+      signature: int32_t mtmd_input_chunk_get_n_pos(const struct mtmd_input_chunk*)
+      hash: 000e61cbd0fed13918ee5f388e97d3b1ea479f7d8cd1b0731499b161389529c7
+      library: mtmd
+    - name: mtmd_tokenize
+      signature: int32_t mtmd_tokenize(const struct mtmd_context*, struct mtmd_input_chunks*, const struct mtmd_input_text*, const struct mtmd_bitmap**, size_t)
+      hash: 5931a8f63818be697d5136fbb9fc7fac6fb1550870552ea2bcfa8b3616a4e3f0
+      library: mtmd
+    - name: mtmd_helper_init_opt_default
+      signature: struct mtmd_helper_init_opt mtmd_helper_init_opt_default()
+      hash: 8beee54db1e61cc910e391de672b0fef12457c38cb2d86ed1708c4aba894775f
+      library: mtmd
+    - name: mtmd_helper_bitmap_init_from_file
+      signature: struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const struct mtmd_context*, const char*, bool, struct mtmd_helper_init_opt)
+      hash: 53ed2d3e8a4568f5111962fe72b1a2d77e62051b2121c5b6bd832989d05cc789
+      library: mtmd
+    - name: mtmd_helper_video_free
+      signature: void mtmd_helper_video_free(struct mtmd_helper_video*)
+      hash: 859ff7118fc806990282349ebacfb9b4049c17ad5b9e4ef03c88ff9e25e8c889
+      library: mtmd
+    - name: mtmd_helper_get_n_pos
+      signature: int32_t mtmd_helper_get_n_pos(const struct mtmd_input_chunks*)
+      hash: a143fac25bbbbccc7c0777814ec90604ca1aade8754f02bea258cb7a77a07a69
+      library: mtmd
+    - name: mtmd_helper_get_n_tokens
+      signature: size_t mtmd_helper_get_n_tokens(const struct mtmd_input_chunks*)
+      hash: 081a331bcf0a418c8fdd134df2102f2efb29fa889dca75964e0b425062f4a700
+      library: mtmd
+    - name: mtmd_helper_eval_chunks
+      signature: int32_t mtmd_helper_eval_chunks(struct mtmd_context*, struct llama_context*, const struct mtmd_input_chunks*, int32_t, int32_t, int32_t, bool, int32_t*)
+      hash: 94773af036621078b804e4a4f36551b2f444b6fef3893f18f1cb5bf201ca4324
+      library: mtmd
 structs:
     - name: llama_model_params
       go_name: modelParams
@@ -743,7 +878,70 @@ structs:
         - name: bitmap
           c_type: const struct mtmd_bitmap*
           go_name: bitmap
-          go_type: bitmapHandle
+          go_type: mtmdBitmapHandle
+          offset: 8
+          size: 8
+    - name: mtmd_helper_video_init_params
+      go_name: mtmdHelperVideoInitParams
+      size: 40
+      align: 8
+      fields:
+        - name: fps_target
+          c_type: float
+          go_name: fpsTarget
+          go_type: float32
+          offset: 0
+          size: 4
+        - name: ffmpeg_bin_dir
+          c_type: const char*
+          go_name: ffmpegBinDir
+          go_type: '*byte'
+          offset: 8
+          size: 8
+        - name: timestamp_interval_ms
+          c_type: int64_t
+          go_name: timestampIntervalMs
+          go_type: int64
+          offset: 16
+          size: 8
+        - name: no_soundtrack
+          c_type: bool
+          go_name: noSoundtrack
+          go_type: bool
+          offset: 24
+          size: 1
+        - name: decoder
+          c_type: const struct mtmd_helper_video_decoder*
+          go_name: decoder
+          go_type: mtmdHelperVideoDecoderHandle
+          offset: 32
+          size: 8
+    - name: mtmd_helper_init_opt
+      go_name: mtmdHelperInitOpt
+      size: 40
+      align: 8
+      fields:
+        - name: video_params
+          c_type: struct mtmd_helper_video_init_params
+          go_name: videoParams
+          go_type: mtmdHelperVideoInitParams
+          offset: 0
+          size: 40
+    - name: mtmd_helper_bitmap_wrapper
+      go_name: mtmdHelperBitmapWrapper
+      size: 16
+      align: 8
+      fields:
+        - name: bitmap
+          c_type: struct mtmd_bitmap*
+          go_name: bitmap
+          go_type: mtmdBitmapHandle
+          offset: 0
+          size: 8
+        - name: video_ctx
+          c_type: struct mtmd_helper_video*
+          go_name: videoCtx
+          go_type: mtmdHelperVideoHandle
           offset: 8
           size: 8
 enums:
@@ -1012,6 +1210,22 @@ enums:
         - name: GGML_BACKEND_DEVICE_TYPE_META
           go_name: GgmlBackendDeviceTypeMeta
           value: 4
+    - name: mtmd_input_chunk_type
+      go_name: MtmdInputChunkType
+      hash: 647d11e252518a23d2796144d69360f95be72704ae578a74d5fa8ee17fe65845
+      values:
+        - name: MTMD_INPUT_CHUNK_TYPE_TEXT
+          go_name: MtmdInputChunkTypeText
+          value: 0
+        - name: MTMD_INPUT_CHUNK_TYPE_IMAGE
+          go_name: MtmdInputChunkTypeImage
+          value: 1
+        - name: MTMD_INPUT_CHUNK_TYPE_AUDIO
+          go_name: MtmdInputChunkTypeAudio
+          value: 2
+        - name: MTMD_INPUT_CHUNK_TYPE_COUNT
+          go_name: MtmdInputChunkTypeCount
+          value: 3
 defines:
     - name: LLAMA_TOKEN_NULL
       go_name: TokenNull
@@ -1020,40 +1234,6 @@ defines:
       go_name: DefaultSeed
       value: 4294967295
 followups:
-    - name: embeddings
-      reason: Pooled and per-token vectors for Embed and encoder-only checkpoints.
-      symbols:
-        - llama_model_n_embd_out
-        - llama_get_embeddings_seq
-        - llama_get_embeddings
-        - llama_encode
-    - name: mtmd
-      reason: Image and audio prompts through a multimodal projector; also needs mtmd-helper.h among the pinned headers and the mtmd_bitmap and mtmd_input_chunks handles.
-      symbols:
-        - mtmd_context_params_default
-        - mtmd_init_from_file
-        - mtmd_free
-        - mtmd_support_vision
-        - mtmd_support_audio
-        - mtmd_get_audio_sample_rate
-        - mtmd_default_marker
-        - mtmd_get_marker
-        - mtmd_bitmap_init_from_file
-        - mtmd_helper_bitmap_init_from_file
-        - mtmd_bitmap_init_from_audio
-        - mtmd_bitmap_free
-        - mtmd_input_chunks_init
-        - mtmd_input_chunks_free
-        - mtmd_tokenize
-        - mtmd_helper_get_n_pos
-        - mtmd_helper_get_n_tokens
-        - mtmd_helper_eval_chunks
-    - name: adapters
-      reason: Per-request LoRA adapters applied when a context is created.
-      symbols:
-        - llama_adapter_lora_init
-        - llama_adapter_lora_free
-        - llama_set_adapters_lora
     - name: chat-template
       reason: Checkpoints whose adapter declares a llama.cpp built-in renderer instead of the Go template program.
       symbols:

@@ -37,10 +37,15 @@ func stripPrefix(name, prefix string) (string, bool) {
 	return name, false
 }
 
-// goStructName is the unexported name of a generated C struct mirror.
+// goStructName is the unexported name of a generated C struct mirror. The
+// mtmd prefix is kept so structs like mtmd_context_params do not collide with
+// the llama_* mirrors of the same short name.
 func goStructName(name string) string {
 	if rest, ok := stripPrefix(name, "llama_"); ok {
 		return lowerCamel(rest)
+	}
+	if rest, ok := stripPrefix(name, "mtmd_"); ok {
+		return "mtmd" + upperCamel(rest)
 	}
 	return lowerCamel(name)
 }
@@ -82,7 +87,7 @@ func handleNameForStruct(name string) string {
 		return lowerCamel(rest) + "Handle"
 	}
 	if rest, ok := stripPrefix(name, "mtmd_"); ok {
-		return lowerCamel(rest) + "Handle"
+		return "mtmd" + upperCamel(rest) + "Handle"
 	}
 	return lowerCamel(name) + "Handle"
 }
@@ -96,7 +101,7 @@ func handleNameForAlias(name string) string {
 		return lowerCamel(rest) + "Handle"
 	}
 	if rest, ok := stripPrefix(name, "mtmd_"); ok {
-		return lowerCamel(rest) + "Handle"
+		return "mtmd" + upperCamel(rest) + "Handle"
 	}
 	return lowerCamel(name) + "Handle"
 }

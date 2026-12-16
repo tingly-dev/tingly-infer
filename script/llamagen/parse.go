@@ -260,12 +260,17 @@ type parser struct {
 	enums          map[string]*enumDecl
 	enumOrder      []string
 	funcs          map[string]*funcDecl
+	funcSource     map[string]string
 	defines        map[string]int64
 	boundStructs   map[string]bool
 	invalidStructs map[string]error
 	invalidEnums   map[string]error
 
 	errs []string
+
+	// source names the header being parsed, so the manifest can check that a
+	// symbol bound against libmtmd was declared by an mtmd header.
+	source string
 }
 
 func newParser() *parser {
@@ -274,6 +279,7 @@ func newParser() *parser {
 		structs:        map[string]*structDecl{},
 		enums:          map[string]*enumDecl{},
 		funcs:          map[string]*funcDecl{},
+		funcSource:     map[string]string{},
 		defines:        map[string]int64{},
 		invalidStructs: map[string]error{},
 		invalidEnums:   map[string]error{},
@@ -302,8 +308,9 @@ func (p *parser) addDefines(src string) {
 	}
 }
 
-func (p *parser) parseSource(src string) error {
+func (p *parser) parseSource(src, name string) error {
 	clean, _ := preprocess(src)
+	p.source = name
 	p.parseTokens(tokenize(clean))
 	return nil
 }
@@ -428,6 +435,9 @@ func (p *parser) parseTokens(toks []token) {
 			continue
 		}
 		p.funcs[name] = &funcDecl{name: name, ret: ret, params: params}
+		if p.source != "" {
+			p.funcSource[name] = p.source
+		}
 		for k := i; k <= end; k++ {
 			skip[k] = true
 		}
