@@ -54,9 +54,22 @@ jobs:
           # NO_COLOR and strips escapes, so the listing stays parseable.
           version: 3.55.0
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - run: go vet ./...
-      - run: go test ./...
-      - run: task docs:check
+      # Every check is a `script/check` subcommand, so CI and a developer run
+      # the same code: `go run ./script/check <name>` is the local equivalent of
+      # each step below. The fast set is run step by step (rather than `all`) to
+      # keep one labelled step per check in the run summary.
+      - name: Formatting
+        run: go run ./script/check fmt
+      - name: Generated files
+        run: go run ./script/check generated
+      - name: Module tidiness
+        run: go run ./script/check tidy
+      - name: Documentation
+        run: go run ./script/check docs
+      - name: Vet
+        run: go run ./script/check vet
+      - name: Tests
+        run: go run ./script/check test
 
   # script/release owns the version -> Docker tag mapping. Resolving it once,
   # before archives or images start, keeps CI and local runs identical and
