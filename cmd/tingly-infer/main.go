@@ -111,7 +111,7 @@ func run() error {
 	if *timing {
 		opts.SetTiming(true)
 	}
-	cache, cacheErr := digestCachePolicy(*strictDigest, *digestCache)
+	cache, cacheErr := digestCachePolicy(*strictDigest, *digestCache, flagSet("digest-cache"))
 	if cacheErr != nil {
 		return cacheErr
 	}
@@ -500,8 +500,9 @@ var (
 // digests. Reuse is on by default: an unchanged file costs one stat instead of
 // a full SHA-256, which matters for reloads and cold starts after idle unload.
 // -strict-digest restores the read-every-byte behavior, and -digest-cache
-// narrows reuse to explicit directories instead of every configured path.
-func digestCachePolicy(strict bool, dirs string) (*infer.DigestCache, error) {
+// narrows reuse to explicit directories instead of every configured path. An
+// explicitly empty -digest-cache keeps its old meaning and disables reuse.
+func digestCachePolicy(strict bool, dirs string, dirsSet bool) (*infer.DigestCache, error) {
 	dirs = strings.TrimSpace(dirs)
 	if strict {
 		if dirs != "" {
@@ -509,7 +510,10 @@ func digestCachePolicy(strict bool, dirs string) (*infer.DigestCache, error) {
 		}
 		return nil, nil
 	}
-	if dirs != "" {
+	if dirsSet {
+		if dirs == "" {
+			return nil, nil
+		}
 		cache, err := infer.NewDigestCache(strings.Split(dirs, ",")...)
 		if err != nil {
 			return nil, fmt.Errorf("-digest-cache: %w", err)
@@ -517,4 +521,16 @@ func digestCachePolicy(strict bool, dirs string) (*infer.DigestCache, error) {
 		return cache, nil
 	}
 	return infer.NewModelDigestCache(), nil
+}
+
+// flagSet reports whether the named flag appeared on the command line, which
+// distinguishes an explicit empty value from an omitted flag.
+func flagSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }

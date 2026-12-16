@@ -139,9 +139,9 @@ Linux amd64（Xeon E5-2698 v4 @ 2.2 GHz，80 线程，AVX2，无 `sha_ni`、无 
 | 严格 `Resolve`（冷页） | 3280.6 ms | 3182.5 ms |
 | 默认缓存命中 | 207–214 ms | 0 |
 
-服务进程现在默认复用未变化文件的摘要，所以重载与空闲卸载后再加载从约 2.76 s 降到约 0.46 s（约 −83%）；新进程第一次打开仍付 2.4–2.8 s，这是单流 SHA-256 在本机的下限。`-strict-digest` 恢复每次读取全部字节，`-digest-cache` 把复用收窄到显式目录，两者互斥；新进程首次打开、隔离 worker 与 `-inspect` 仍然全量摘要。摘要值没有变化：缓存复用同一个 SHA-256，既有测试逐项比较严格与缓存路径的 ID、模板摘要与组合身份，实测文件摘要与 `sha256sum` 相同。
+服务进程现在默认复用未变化文件的摘要，所以重载与空闲卸载后再加载从约 2.76 s 降到约 0.46 s（约 −83%）；新进程第一次打开仍付 2.4–2.8 s，这是单流 SHA-256 在本机的下限。`-strict-digest` 恢复每次读取全部字节，`-digest-cache` 把复用收窄到显式目录，两者互斥；显式传入空的 `-digest-cache` 仍表示不复用。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节（否则原地改写并恢复元数据可以绕过内置摘要白名单），新进程首次打开、隔离 worker 与 `-inspect` 也全量摘要。inode 为 0 的挂载（部分 FUSE/网络文件系统）不使用缓存，避免键退化为大小与 mtime。摘要值没有变化：缓存复用同一个 SHA-256，既有测试逐项比较严格与缓存路径的 ID、模板摘要与组合身份，实测文件摘要与 `sha256sum` 相同。
 
-测试：`TestModelDigestCacheTrustsConfiguredPaths` 覆盖默认缓存的未命中/命中，`TestModelDigestCacheStillInvalidates` 覆盖大小变化失效，`TestDigestCachePolicy` 覆盖默认、严格、目录限定与互斥组合；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。设计见[模型身份](.design/models.md#文件身份与信任)。
+测试：`TestModelDigestCacheTrustsConfiguredPaths` 覆盖默认缓存的未命中/命中，`TestModelDigestCacheStillInvalidates` 覆盖大小、mtime 与 inode 变化失效，`TestPinnedResolveIgnoresDigestCache` 覆盖 pinned 准入忽略缓存并重新摘要，`TestFileIdentityRejectsZeroInode` 覆盖 inode 为 0 的挂载，`TestDigestCachePolicy` 覆盖默认、严格、显式空目录、目录限定与互斥组合；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。设计见[模型身份](.design/models.md#文件身份与信任)。
 
 ## 2026-12-16 · 后端横向基准（yzma / own / GoInfer CPU）
 

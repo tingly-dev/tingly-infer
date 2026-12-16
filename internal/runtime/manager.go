@@ -325,10 +325,16 @@ func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, e
 		projDone  chan struct{}
 	)
 	if opts.MMProj != "" {
+		// Pinned admission also re-hashes every component, so do not hand the
+		// projector resolver a cache whose entries only describe metadata.
+		cache := opts.digestCache
+		if pinned {
+			cache = nil
+		}
 		projDone = make(chan struct{})
 		go func() {
 			defer close(projDone)
-			projector, projErr = model.ResolveProjectorCached(opts.MMProj, opts.digestCache)
+			projector, projErr = model.ResolveProjectorCached(opts.MMProj, cache)
 		}()
 	}
 	spec, err := model.ResolveConfigured(path, pinned, nil, opts.resolveOptions())

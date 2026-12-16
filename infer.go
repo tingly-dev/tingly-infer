@@ -104,10 +104,11 @@ type CPU = runtime.CPU
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
 
-// DigestCache reuses whole-file SHA-256 digests of files inside trusted model
-// directories across cold starts. The serving binary enables one by default;
-// library callers leave CPUOptions without one unless they know every resolved
-// path is operator-configured. Enable it with CPUOptions.SetDigestCache.
+// DigestCache reuses whole-file SHA-256 digests of files inside trusted
+// directories (or every resolved path when built with NewModelDigestCache)
+// across cold starts. The serving binary enables one by default; library
+// callers leave CPUOptions without one unless they know every resolved path is
+// operator-configured. Enable it with CPUOptions.SetDigestCache.
 type DigestCache = model.DigestCache
 
 // NewDigestCache enables digest reuse for the given trusted directories. Only

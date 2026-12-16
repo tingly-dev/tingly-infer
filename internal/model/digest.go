@@ -93,12 +93,20 @@ func NewModelDigestCache() *DigestCache {
 	return &DigestCache{trustAll: true, entries: make(map[string]digestEntry)}
 }
 
-// Roots returns the absolute trusted directories in configuration order.
+// Roots returns the absolute trusted directories in configuration order. A
+// cache built with NewModelDigestCache has no roots; TrustsAll reports that it
+// applies to every path instead.
 func (c *DigestCache) Roots() []string {
 	if c == nil {
 		return nil
 	}
 	return append([]string(nil), c.roots...)
+}
+
+// TrustsAll reports whether the cache applies to every resolved path rather
+// than only to the directories in Roots.
+func (c *DigestCache) TrustsAll() bool {
+	return c != nil && c.trustAll
 }
 
 // trusted resolves path and reports whether it is inside a trusted directory.
