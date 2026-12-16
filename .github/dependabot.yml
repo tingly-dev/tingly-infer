@@ -1,10 +1,11 @@
-# Third-party GitHub Actions are pinned to full commit SHAs in
-# .github/workflows/release.yml (see the comments there). Do not replace a SHA
-# with a mutable tag: the release pipeline has packages: write and contents:
-# write, so a retagged or compromised action release would run with those
-# permissions. This config keeps the pins moving safely: Dependabot opens one
-# grouped PR per week for minor/patch bumps and rewrites both the SHA and the
-# trailing `# vX.Y.Z` comment. Major bumps arrive as separate PRs for review.
+# GitHub Actions, first-party and third-party alike, are pinned to full commit
+# SHAs in .github/workflows/release.yml (see the comments there). Do not
+# replace a SHA with a mutable tag: the release pipeline has packages: write
+# and contents: write, so a retagged or compromised action release would run
+# with those permissions. This config keeps the pins moving safely: Dependabot
+# opens one grouped PR per week for minor/patch bumps and rewrites both the SHA
+# and the trailing `# vX.Y.Z` comment. Major bumps arrive as separate PRs for
+# review.
 version: 2
 updates:
   - package-ecosystem: github-actions
