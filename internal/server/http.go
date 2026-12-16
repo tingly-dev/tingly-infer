@@ -19,6 +19,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -145,6 +146,7 @@ func beginRequest(w http.ResponseWriter, r *http.Request) (*http.Request, *obser
 		id = observe.CleanRequestID(r.Header.Get(observe.RequestIDHeader))
 	}
 	ctx, t := observe.Begin(r.Context(), id)
+	ctx = applog.WithRequest(ctx, applog.NewRequest(t.ID()))
 	w.Header().Set(observe.RequestIDHeader, t.ID())
 	return r.WithContext(ctx), t
 }

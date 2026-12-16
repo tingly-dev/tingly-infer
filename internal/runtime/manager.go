@@ -19,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -725,10 +726,19 @@ func (m *Manager) route(id string) server.Run {
 	}
 }
 
-func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (contracts.Result, error) {
+func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
 	// Start the per-request trace before routing so the replica choice and
 	// cold-load wait are part of the same record.
 	ctx, _ = observe.Begin(ctx, "")
+	ctx = withRequestLog(ctx, "")
+	// Rejections before an endpoint runs still finish the trace and write one
+	// request line; the endpoint logs its own line once reached.
+	reached := false
+	defer func() {
+		if err != nil && !reached && !errors.Is(err, errRetired) {
+			logUnreached(ctx, "chat", svc.config.ID, err)
+		}
+	}()
 	if svc.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
 	}
@@ -782,7 +792,9 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 		publish := s.Publish
 		s.Publish = func(k string) { publish("r" + strconv.Itoa(e.index) + "." + k) }
 	}
-	res, err := ep.run(ctx, msgs, opt, emit, s)
+	reached = true
+	var res contracts.Result
+	res, err = ep.run(ctx, msgs, opt, emit, s)
 	if s.Key == "" && ep.remote != nil && len(svc.replicas) > 1 && cache.PrefixEnabled(opt.Prefix, opt.Identity) {
 		// A miss (or a failed request) proves the isolated replicas' hint
 		// stale; drop it so later requests do not keep chasing it.
@@ -957,6 +969,12 @@ func (m *Manager) acquireRoute(ctx context.Context, svc *service, pin int, prefi
 			if t := observe.Pending(ctx); t != nil {
 				t.Route(e.index, string(decision.reason))
 			}
+			if r := applog.RequestFrom(ctx); r != nil {
+				r.SetModel(svc.config.ID)
+				r.SetReplica(e.index)
+				r.SetRoute(string(decision.reason))
+			}
+			applog.Debug(ctx, "route", "reason", string(decision.reason))
 			return e, ep, nil
 		}
 		if pin >= 0 || ctx.Err() != nil || errors.Is(err, ErrClosed) {
@@ -1120,7 +1138,16 @@ func (m *Manager) retire(e *managed) error {
 	e.unloading = false
 	e.status.Unloads++
 	m.notify()
+	model, index := "", e.index
+	if e.svc != nil {
+		model = e.svc.config.ID
+	}
 	m.mu.Unlock()
+	if err != nil {
+		applog.Warn(context.Background(), "model_unload_failed", "model", model, "replica", index, "error_class", "backend", "error", err)
+	} else {
+		applog.Info(context.Background(), "model_unloaded", "model", model, "replica", index)
+	}
 	return err
 }
 
@@ -1131,7 +1158,7 @@ func (m *Manager) start(e *managed, f *flight) {
 	started := time.Now()
 	ep, err := m.load(e)
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	waiting := err != nil && e == m.warming && errors.Is(err, ErrBusy)
 	e.pending = nil
 	f.err = err
 	e.status.LoadMillis = time.Since(started).Milliseconds()
@@ -1172,6 +1199,21 @@ func (m *Manager) start(e *managed, f *flight) {
 		}
 	}
 	close(f.done)
+	model, index, loadMS := "", e.index, e.status.LoadMillis
+	paths := []string(nil)
+	if e.svc != nil {
+		model, paths = e.svc.config.ID, e.svc.localPaths()
+	}
+	m.mu.Unlock()
+	if err != nil {
+		if waiting {
+			applog.Debug(context.Background(), "model_load_waiting", "model", model, "replica", index, "duration_ms", loadMS, "error_class", "resource", "error_code", "busy")
+		} else {
+			applog.Error(context.Background(), "model_load_failed", "model", model, "replica", index, "duration_ms", loadMS, "error", redactPaths(err.Error(), paths))
+		}
+	} else {
+		applog.Info(context.Background(), "model_loaded", "model", model, "replica", index, "duration_ms", loadMS)
+	}
 }
 
 // errNoIdle reports the count limit with every loaded instance in use.

@@ -33,6 +33,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | KV 缓存量化 | [KV 量化](resources.md#kv-量化) |
 | Prometheus 指标 | [Prometheus 指标](observability.md#prometheus-指标) |
 | 请求级追踪与 `/debug/requests` | [请求追踪](observability.md#请求追踪与-debugrequests) |
+| 结构化日志（text/json、级别过滤、请求 id 关联） | [结构化日志](observability.md#结构化日志) |
 | 图像生成请求追踪与生图阶段直方图 | [请求追踪](observability.md#请求追踪与-debugrequests) |
 
 ## 任务表
@@ -53,6 +54,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | Prometheus 指标导出 | worker 与 Go API 的 `/metrics`：生命周期、准入、合批、前缀与会话、KV 卸载、放置、请求直方图 | 已完成 | [#10](https://github.com/tingly-dev/tingly-infer/pull/10) | 解析器校验输出格式，身份与会话值不进入标签，见[Prometheus 指标](observability.md#prometheus-指标) | 无 |
 | 请求追踪与 `/debug/requests` | 每请求 id（受信任 `X-Request-Id` 或生成）、HTTP/排队/加载/副本/前缀/预填充/解码/TTFT/停止原因阶段记录；进程级有界 ring（`-request-ring`/`spec.server.requestRing`，默认关闭）；`/debug/requests` 与 `/metrics` 同级鉴权；日志、错误响应、SSE 最终 chunk 与 TB observer 钩子；新增阶段直方图 | 已完成 | [#50](https://github.com/tingly-dev/tingly-infer/pull/50) | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；`-race` 覆盖新 observe 包与 runtime trace 测试；假后端覆盖缓存命中、冷加载、排队与取消，脱敏测试证明提示与身份不外泄，见[请求追踪](observability.md#请求追踪与-debugrequests) | 无 |
 | 图像生成请求追踪 | `/v1/images/generations` 与原生 `GenerateImage` 写同一条 `Sample`：排队、冷加载、上下文构建、聚合采样、VAE、总耗时，以及尺寸/步数/CFG/张数（仅数字，不含提示词）；路由前拒绝、冷加载失败与排队取消也落 ring；`/metrics` 新增生图阶段直方图 | 已完成 | [#52](https://github.com/tingly-dev/tingly-infer/pull/52) | `CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过；假引擎覆盖成功、采样中取消、加载失败与准入拒绝，每种请求一条 ring 记录，脱敏测试证明提示与负向提示不外泄，见[请求追踪](observability.md#请求追踪与-debugrequests) | 无 |
+| 结构化日志 | `internal/log` 包装标准库 `log/slog`：`-log-format=text|json`、`-log-level`；context 携带请求作用域，发现字段 `request_id`/`model`/`replica`/`route`；请求完成行含 `duration_ms`、outcome、阶段耗时、token 与 `error_class`/`error_code`；副本路由、模型加载/卸载、重载与排空事件统一走该 logger；`WarnLimited` 按 key 与时间窗限流，工具语法回退复用；`-observe` 仍经 observer 输出 | 已完成 | [#73](https://github.com/tingly-dev/tingly-infer/pull/73) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；日志测试解析 JSON，断言 RFC3339 毫秒、级别过滤、限流与 `suppressed`、请求作用域固定字段；HTTP 测试证明日志 id 等于响应头，提示正文与身份值不出现；真实 Qwen2.5-0.5B 运行输出 JSON 行，见[结构化日志](observability.md#结构化日志) | 无 |
 | 分层 KV 卸载 | 被淘汰的前缀或会话 KV 存入内存（可选磁盘），命中时恢复；拷贝与写盘移出缓存锁，主机内存计入进程级账本 | 已完成 | [#8](https://github.com/tingly-dev/tingly-infer/pull/8)，锁外拷贝 [#12](https://github.com/tingly-dev/tingly-infer/pull/12) | 淘汰后再次命中能恢复且输出与未淘汰一致；恢复耗时低于重新预填充；慢写盘不阻塞同模型请求，见[分层 KV 卸载](prefix.md#分层-kv-卸载) | 后端支持状态导出与导入 |
 | KV 缓存量化 | llama.cpp `type_k`/`type_v`：`kvType` 支持 f16/q8_0/q4_0，按 ggml 块大小估算并进入自动选卡、Metal 规划、设备账本、前缀槽与状态/指标；量化 V 需 flash attention，后端拒绝时给出明确错误 | 已完成 | [#56](https://github.com/tingly-dev/tingly-infer/pull/56) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；公式单测覆盖块大小、GQA 与多个窗口，假设备验证量化估算改变放置；Qwen2.5-0.5B Q8_0 同一 128-token 提示在 f16 与 q8_0 下各贪心解码 32 token，一致 21/32，估算 6291456→3342336 字节，见[KV 量化](resources.md#kv-量化)与 [HISTORY](../HISTORY.md#2026-12-15--kv-缓存量化) | 无（CPU）；Metal/CUDA 实卡与 q4_0 质量未验收 |
 | Metal 真机验收 | [TestAutoMetalPrefix](metal.md#真机验收) 以及 CPU 与 Metal 的 `task bench` 对比 | 待硬件 | — | 设备选择、KV 估算、前缀命中、输出一致、额度归还均通过；记录两组 bench 结果 | Apple Silicon Mac |

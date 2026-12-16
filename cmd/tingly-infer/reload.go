@@ -7,12 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 )
 
 // serviceSettings holds the flags an InferenceService file may set, besides
@@ -203,10 +203,11 @@ func (s *serviceReloader) reload(ctx context.Context) (infer.ReloadResult, error
 func (s *serviceReloader) logReload(ctx context.Context) (infer.ReloadResult, error) {
 	res, err := s.reload(ctx)
 	if err != nil {
-		log.Printf("tingly-infer reload rejected, keeping generation %d: %v", s.manager.Generation(), err)
+		applog.Warn(ctx, "reload_rejected", "generation", s.manager.Generation(), "error", err)
 		return res, err
 	}
-	log.Printf("tingly-infer reloaded generation %d: added %v, removed %v, replaced %v, unchanged %v", res.Generation, res.Added, res.Removed, res.Replaced, res.Unchanged)
+	applog.Info(ctx, "reloaded", "generation", res.Generation, "added", res.Added, "removed", res.Removed,
+		"replaced", res.Replaced, "unchanged", res.Unchanged)
 	return res, nil
 }
 

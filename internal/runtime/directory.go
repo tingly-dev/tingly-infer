@@ -1,9 +1,9 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
@@ -206,7 +207,7 @@ func (d *Directory) Reload() error {
 		return err
 	}
 	if err := d.replace(&snapshot{routes: routes, handler: modelHandler(routes)}); err != nil {
-		log.Printf("tingly-infer reloaded, retiring previous models: %v", err)
+		applog.Warn(context.Background(), "reload_retire_failed", "error", err)
 	}
 	return nil
 }

@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
@@ -244,13 +246,20 @@ func errorDetail(err error) []byte {
 // serveWorker runs the child until the host closes the channel, then
 // releases the model so that offloaded KV files are removed.
 func serveWorker() int {
+	workerProcess.Store(true)
+	_ = applog.SetupFromEnv(os.Stderr)
 	conn, token, err := isolate.Open()
 	if err != nil {
-		log.Printf("tingly-infer worker: %v", err)
+		applog.Error(context.Background(), "worker_open_failed", "error", err)
 		return 2
 	}
 	w := &worker{}
 	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Embed: w.embed, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
+	// The host closes the channel on idle unloading, reload and drain; that
+	// EOF is a normal worker exit, not a failure.
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, os.ErrClosed) {
+		applog.Error(context.Background(), "worker_serve_failed", "error", err)
+	}
 	if ep := w.endpoint(); ep != nil {
 		done := make(chan struct{})
 		go func() { ep.close(); close(done) }()

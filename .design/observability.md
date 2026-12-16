@@ -119,6 +119,46 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 
 **验证**　[observe 测试](../internal/observe/request_test.go)覆盖 id 校验、Begin/Start 采纳与嵌套、ring 覆盖顺序、并发写入与关闭时的计数器；[runtime 测试](../internal/runtime/trace_test.go)用假后端验证缓存命中、冷加载（含加载等待与副本选择）、排队（含优先级与等待时间）和取消记录的阶段字段，并证明提示与身份内容不出现在 `Sample` JSON、`/debug/requests` 响应中；HTTP 测试覆盖受信任 `X-Request-Id`、未鉴权拒绝、错误响应与 SSE 最终 chunk 的 id。[生图追踪测试](../internal/runtime/trace_image_test.go)用假引擎覆盖成功（context、聚合 sampling、VAE 与数字参数）、采样中途取消（保留已到达阶段、无 VAE）、冷加载失败与准入排队拒绝，每种请求只产生一条 ring 记录；编辑用例断言 `init_image`/`inpaint`/`strength` 进入记录且 ring 不含图像字节；脱敏测试证明提示与负向提示不进入 `Sample` JSON 或 ring。`CGO_ENABLED=1 go test -race ./internal/observe` 与新 runtime 测试通过。
 
+## 结构化日志
+
+**问题**　服务原先只用标准库 `log.Printf` 输出无结构文本：没有级别、无法只保留告警、字段靠字符串拼接，管道难以过滤。请求追踪已经给每个请求分配 id，但日志行与 `/metrics`、`/debug/requests` 之间没有共同的关联字段。
+
+**方案**　新增 [internal/log](../internal/log/log.go)，仅包装标准库 `log/slog`，不引入外部依赖。进程在 `flag.Parse` 后按启动参数安装全局 logger；`internal/log` 同时提供 context 携带的 logger 与请求作用域，准入、路由、加载、解码和错误路径共用同一组字段，不逐层传参。
+
+| 启动参数 | 取值 | 默认 |
+|---|---|---|
+| `-log-format` | `text` 或 `json` | `text` |
+| `-log-level` | `debug`、`info`、`warn`、`error` | `info` |
+
+隔离 worker 在解析任何参数前由主进程重新执行，因此父进程把同样的格式与级别放进 `TINGLY_INFER_LOG_FORMAT`/`TINGLY_INFER_LOG_LEVEL`，子进程启动时先安装 logger。请求完成行只由主机写一次，子进程跳过自己的完成记录，避免同一 `request_id` 出现两条副本归属不同的行；子进程的工具语法告警等其他记录仍按相同格式输出。
+
+JSON 每行一个对象，`text` 使用同样的键值映射。所有时间均为 RFC3339 毫秒。
+
+| 字段 | 边界 |
+|---|---|
+| `time` | 写入时刻，例如 `2026-12-16T00:13:47.336Z`；两种格式一致 |
+| `level` | `debug`、`info`、`warn` 或 `error` |
+| `msg` | 稳定的事件名，例如 `request`、`model_loaded`、`reloaded`、`drained` |
+| `request_id` | 仅当 context 携带请求作用域；与响应头 `X-Request-Id`、错误对象和 `/debug/requests` 同值 |
+| `model` / `replica` | 服务该请求的模型 ID 与副本序号；路由决定后由 Manager 写入作用域 |
+| `route` | `cache_hit`、`least_loaded` 或 `affinity`，仅路由日志与请求完成行 |
+| `kind` | `chat`、`embedding` 或 `image` |
+| `outcome` | `ok`、`busy`、`canceled` 或 `error` |
+| `duration_ms` | 从请求入口（HTTP 或原生入口）到完成，包含路由、冷加载和生成；单调时钟计算 |
+| `http_ms` / `queue_ms` / `load_ms` / `ttft_ms` | 已测到的阶段耗时；为零时省略 |
+| `prompt_tokens` / `output_tokens` / `cached_tokens` | 完整输入、生成与实际命中 token 数；嵌入请求只有 `prompt_tokens` |
+| `error_class` / `error_code` | 失败请求的固定分类：`canceled`、`resource`、`rejected`、`backend`、`invalid` 及更细的 code（`busy`、`policy`、`unsupported`、`stale`、`worker` 等）。完整错误正文不进入请求行 |
+
+**级别与事件**　成功请求记 `info`；`busy` 与 `canceled` 记 `warn`；其余失败记 `error`。副本路由决策记 `debug`，只含原因枚举；模型加载、卸载与重载记 `info`，加载失败记 `error`。`-log-level` 在 handler 层过滤，被过滤的记录不构造字段。
+
+**脱敏**　请求行只由 `Sample` 的计数、时间和枚举字段，以及作用域的 `request_id`、`model`、`replica`、`route` 组成。提示正文、生成文本、身份值、`Authorization`、Scope、会话句柄、模型路径和图片数据从不写入。冷加载失败先经过 `redactPaths` 再记录；请求完成行只记错误分类，不记错误字符串。`X-Request-Id` 是唯一来自外部的自由字符串，仍受 1–128 可见 ASCII 限制。
+
+**限流**　[Limiter](../internal/log/log.go) 按 key 在时间窗（默认 1 分钟）内只允许一条告警，下一条允许的行带 `suppressed` 计数；跟踪的 key 上限为 256，满时先清理过期项再淘汰窗口最早结束的 key，新原因仍能记录第一次。工具语法安装失败按“模型 + 原因”作为 key 调用 `WarnLimited`，替代原先按去重 map 只记一次的实现，既不会让同一模型刷屏，也能在窗口后看到累计次数。
+
+**与指标、调试环的关系**　三者共享同一个 `request_id` 和一套有界字段，但用途不同：`/metrics` 是长期、可聚合的计数与直方图，适合告警和容量规划；`/debug/requests` 是进程内有界环形缓冲，保留最近 N 条完整 `Sample`，适合事后单请求排查；结构化日志是持续的事件流，可被采集、按级别过滤并按 `request_id` 与另外两者关联。`-observe` 仍然工作：它通过 `infer.WithObserver` 在请求完成时输出 `msg=inference` 与嵌套 `sample`，现在自动带 `request_id` 并遵守 `-log-format`/`-log-level`。
+
+**验证**　[log 测试](../internal/log/log_test.go)解析 JSON，断言 RFC3339 毫秒、级别过滤、请求作用域的固定字段集合、`Detach` 不继承 id、文本格式与非法参数；限流测试注入时钟，验证重复只写一条、窗口结束后带 `suppressed=2`、不同 key 相互独立，以及满表时过期项与最早窗口的淘汰。[runtime 测试](../internal/runtime/logging_test.go)经真实 HTTP 入口发送带提示正文的请求，解析日志确认 `request_id` 等于响应头与客户端可见 id、包含 model/replica/duration、成功行无错误分类、提示正文不出现；原生失败请求覆盖 `error_class=rejected`、`error_code=policy` 与自动生成的 id；Manager 无可用副本时仍写出一条 `outcome=busy` 的请求行。
+
 ## 评测入口
 
 多模型清单与 JSONL 报告见[评测套件](benchmarks.md)。
