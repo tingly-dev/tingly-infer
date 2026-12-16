@@ -320,6 +320,31 @@ task build:matrix        # 交叉构建并 vet Linux、macOS、Windows
 
 `task e2e`、`task stress` 与 `task soak` 会使用真实模型，需要本机权重（`-race` 还需要 CGO）。仓库约定见 [AGENTS.md](AGENTS.md)；改变行为前，请先在 `.design/` 中按主题记录设计决策。设计索引说明了应包含的内容：问题、备选方案、选择理由、代价与验证方法。
 
+<!-- BEGIN GENERATED THIRD-PARTY COMPONENTS -->
+## 第三方组件
+
+Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系；名称仅用于说明 Infer 加载或引用的组件。
+
+| 组件 | 用途 | 许可 |
+|---|---|---|
+| llama.cpp | GGUF 文本、视觉、音频与嵌入推理，LoRA 适配器、对话模板与 GBNF 约束的工具调用 | MIT |
+| stable-diffusion.cpp | 文生图、img2img 与局部重绘 | MIT |
+| MLX | 实验性 MLX 引擎使用的 Apple Silicon 数组与模型图运行时 | MIT |
+| mlx-c | 向 Go 暴露 MLX 数组与算子的 C API | MIT |
+| github.com/townsendmerino/goinfer | 纯 Go CPU 推理引擎：解码循环、KV 状态、量化，以及可选的 CUDA/Metal 设备后端 | MIT |
+| github.com/townsendmerino/aikit/v2 | GoInfer 路径使用的分词器、对话模板辅助、语法支持与张量原语 | MIT |
+| github.com/ebitengine/purego | 无需 CGO 的 dlopen/dlsym FFI | Apache-2.0 |
+| github.com/nikolalohinski/gonja/v2 | Jinja2 对话模板渲染 | MIT |
+| go.yaml.in/yaml/v3 | 解析 InferenceService 配置、对拍套件与模型目录的 YAML | MIT AND Apache-2.0 |
+| golang.org/x/sys | 平台与系统调用辅助 | BSD-3-Clause |
+
+每个组件的上游链接、许可原文与使用方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+Infer 源码树与发行归档不包含编译后的原生库，也不包含任何模型权重；仓库中唯一的第三方源码是 `llama/headers/` 下原样保存的 llama.cpp 公共头文件，仅用于生成绑定。运行时 Infer 只从运维方控制的路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与安装器下载固定版本的上游构建，模型权重由你自行提供。可选的 `cpu` 容器镜像在构建时运行 `setup`，把固定版本的 llama.cpp 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件。
+
+模型权重适用其自身的许可：例如 Qwen 系列为 Apache-2.0，可选 `cpu` 镜像中的 SmolLM2 演示模型为 Apache-2.0，LLaMA 系列采用 Meta Llama 社区许可，部分模型还附带可接受使用或署名条款。除该演示模型外，Infer 不向你提供任何权重。请在模型自己的仓库中核对许可并确保合规。
+<!-- END GENERATED THIRD-PARTY COMPONENTS -->
+
 ## 许可
 
-Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款。
+Tingly Infer 采用 [Mozilla Public License 2.0](LICENSE.txt) 或[商业许可](LICENSE-COMMERCIAL.txt)。模型、原生库与第三方依赖各自适用其许可条款；完整说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

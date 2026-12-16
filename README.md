@@ -320,6 +320,31 @@ task build:matrix        # cross-build and vet Linux, macOS and Windows
 
 `task e2e`, `task stress` and `task soak` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
 
+<!-- BEGIN GENERATED THIRD-PARTY COMPONENTS -->
+## Third-party components
+
+Tingly Infer is an independent project. It is not affiliated with, endorsed by, or sponsored by the projects listed below; their names identify the components it loads or imports.
+
+| Component | Role | License |
+|---|---|---|
+| llama.cpp | GGUF text, vision, audio and embedding inference, LoRA adapters, chat templates and GBNF-constrained tool calls | MIT |
+| stable-diffusion.cpp | Text-to-image, img2img and masked inpainting | MIT |
+| MLX | Apple Silicon array and model-graph runtime for the experimental MLX engine | MIT |
+| mlx-c | C API that exposes MLX arrays and operations to Go | MIT |
+| github.com/townsendmerino/goinfer | Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends | MIT |
+| github.com/townsendmerino/aikit/v2 | Tokenizers, chat-template helpers, grammar support and tensor primitives used by the GoInfer path | MIT |
+| github.com/ebitengine/purego | dlopen/dlsym FFI without CGO | Apache-2.0 |
+| github.com/nikolalohinski/gonja/v2 | Jinja2 chat-template rendering | MIT |
+| go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |
+| golang.org/x/sys | Platform and syscall helpers | BSD-3-Clause |
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each component's upstream link, license text and how Infer uses it.
+
+The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
+
+Model weights carry their own licences: for example Qwen models are Apache-2.0, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.
+<!-- END GENERATED THIRD-PARTY COMPONENTS -->
+
 ## License
 
-Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses.
+Tingly Infer is available under the [Mozilla Public License 2.0](LICENSE.txt) or a [commercial license](LICENSE-COMMERCIAL.txt). Models, native libraries and third-party dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

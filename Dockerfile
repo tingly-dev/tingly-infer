@@ -53,6 +53,9 @@ RUN apt-get update \
 RUN groupadd --gid 65532 infer \
     && useradd --uid 65532 --gid 65532 --home-dir /home/infer --create-home --shell /usr/sbin/nologin infer
 COPY --from=build /out/tingly-infer /usr/local/bin/tingly-infer
+# The cpu image redistributes llama.cpp and the demo weights, so the notice
+# travels with it. The slim image ships the notice too; users install the rest.
+COPY --from=build /src/THIRD_PARTY_NOTICES.md /usr/local/share/doc/tingly-infer/THIRD_PARTY_NOTICES.md
 ENV HOME=/home/infer \
     TMPDIR=/tmp \
     XDG_CACHE_HOME=/tmp/.cache \

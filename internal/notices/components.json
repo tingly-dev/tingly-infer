@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "summary": "Tingly Infer is an independent project. It is not affiliated with, endorsed by, or sponsored by the projects listed below; their names identify the components it loads or imports.",
+  "summary_zh": "Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系；名称仅用于说明 Infer 加载或引用的组件。",
+  "bundling": "The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.",
+  "bundling_zh": "Infer 源码树与发行归档不包含编译后的原生库，也不包含任何模型权重；仓库中唯一的第三方源码是 `llama/headers/` 下原样保存的 llama.cpp 公共头文件，仅用于生成绑定。运行时 Infer 只从运维方控制的路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与安装器下载固定版本的上游构建，模型权重由你自行提供。可选的 `cpu` 容器镜像在构建时运行 `setup`，把固定版本的 llama.cpp 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件。",
+  "weights": "Model weights carry their own licences: for example Qwen models are Apache-2.0, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.",
+  "weights_zh": "模型权重适用其自身的许可：例如 Qwen 系列为 Apache-2.0，可选 `cpu` 镜像中的 SmolLM2 演示模型为 Apache-2.0，LLaMA 系列采用 Meta Llama 社区许可，部分模型还附带可接受使用或署名条款。除该演示模型外，Infer 不向你提供任何权重。请在模型自己的仓库中核对许可并确保合规。",
+  "groups": [
+    {
+      "id": "native",
+      "title": "Native inference libraries",
+      "components": [
+        {
+          "name": "llama.cpp",
+          "role": "GGUF text, vision, audio and embedding inference, LoRA adapters, chat templates and GBNF-constrained tool calls",
+          "role_zh": "GGUF 文本、视觉、音频与嵌入推理，LoRA 适配器、对话模板与 GBNF 约束的工具调用",
+          "license": "MIT",
+          "upstream": "https://github.com/ggml-org/llama.cpp",
+          "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
+          "use": "Opened at run time by the self-owned `llama` purego binding (`libllama` and `libmtmd`), pinned to b13171. Its public headers are vendored unmodified under `llama/headers/` with the upstream MIT license, only to generate the binding; the compiled library also includes its ggml backend and is not built or redistributed by Infer.",
+          "readme": true
+        },
+        {
+          "name": "stable-diffusion.cpp",
+          "role": "Text-to-image, img2img and masked inpainting",
+          "role_zh": "文生图、img2img 与局部重绘",
+          "license": "MIT",
+          "upstream": "https://github.com/leejet/stable-diffusion.cpp",
+          "license_url": "https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE",
+          "use": "Opened at run time by the `sdcpp` purego binding, pinned to master-1247-bb5af6a. The fetched build carries its own ggml copy.",
+          "readme": true
+        },
+        {
+          "name": "MLX",
+          "role": "Apple Silicon array and model-graph runtime for the experimental MLX engine",
+          "role_zh": "实验性 MLX 引擎使用的 Apple Silicon 数组与模型图运行时",
+          "license": "MIT",
+          "upstream": "https://github.com/ml-explore/mlx",
+          "license_url": "https://github.com/ml-explore/mlx/blob/main/LICENSE",
+          "use": "Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp and GoInfer paths do not load it.",
+          "readme": true
+        },
+        {
+          "name": "mlx-c",
+          "role": "C API that exposes MLX arrays and operations to Go",
+          "role_zh": "向 Go 暴露 MLX 数组与算子的 C API",
+          "license": "MIT",
+          "upstream": "https://github.com/ml-explore/mlx-c",
+          "license_url": "https://github.com/ml-explore/mlx-c/blob/main/LICENSE",
+          "use": "`libmlxc` is opened at run time by the `mlx` purego binding; `mlx:fetch` pins mlx-c commit 3a68346.",
+          "readme": true
+        }
+      ]
+    },
+    {
+      "id": "go",
+      "title": "Go modules compiled into Tingly Infer",
+      "components": [
+        {
+          "name": "github.com/townsendmerino/goinfer",
+          "role": "Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends",
+          "role_zh": "纯 Go CPU 推理引擎：解码循环、KV 状态、量化，以及可选的 CUDA/Metal 设备后端",
+          "license": "MIT",
+          "upstream": "https://github.com/townsendmerino/goinfer",
+          "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
+          "use": "Imported as a Go module, including the `goinfer/backend/cuda` and `goinfer/backend/metal` modules; it is the default engine when no native library is selected.",
+          "readme": true
+        },
+        {
+          "name": "github.com/townsendmerino/aikit/v2",
+          "role": "Tokenizers, chat-template helpers, grammar support and tensor primitives used by the GoInfer path",
+          "role_zh": "GoInfer 路径使用的分词器、对话模板辅助、语法支持与张量原语",
+          "license": "MIT",
+          "upstream": "https://github.com/townsendmerino/aikit",
+          "license_url": "https://github.com/townsendmerino/aikit/blob/main/LICENSE",
+          "use": "Imported as a Go module for model inspection, tokenization and the pure-Go generation path.",
+          "readme": true
+        },
+        {
+          "name": "github.com/ebitengine/purego",
+          "role": "dlopen/dlsym FFI without CGO",
+          "role_zh": "无需 CGO 的 dlopen/dlsym FFI",
+          "license": "Apache-2.0",
+          "upstream": "https://github.com/ebitengine/purego",
+          "license_url": "https://github.com/ebitengine/purego/blob/main/LICENSE",
+          "use": "Imported by the `llama`, `sdcpp` and `mlx` bindings to open native libraries by explicit path.",
+          "readme": true
+        },
+        {
+          "name": "github.com/nikolalohinski/gonja/v2",
+          "role": "Jinja2 chat-template rendering",
+          "role_zh": "Jinja2 对话模板渲染",
+          "license": "MIT",
+          "upstream": "https://github.com/nikolalohinski/gonja",
+          "license_url": "https://github.com/nikolalohinski/gonja/blob/master/LICENSE",
+          "use": "Imported to render model chat templates in the generation layer.",
+          "readme": true
+        },
+        {
+          "name": "go.yaml.in/yaml/v3",
+          "role": "YAML parsing for InferenceService configs, parity suites and the catalog",
+          "role_zh": "解析 InferenceService 配置、对拍套件与模型目录的 YAML",
+          "license": "MIT AND Apache-2.0",
+          "upstream": "https://github.com/yaml/go-yaml",
+          "license_url": "https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE",
+          "use": "Imported as a Go module; the module's LICENSE covers both the MIT-licensed libyaml port and the Apache-2.0 project code.",
+          "readme": true
+        },
+        {
+          "name": "golang.org/x/sys",
+          "role": "Platform and syscall helpers",
+          "role_zh": "平台与系统调用辅助",
+          "license": "BSD-3-Clause",
+          "upstream": "https://github.com/golang/sys",
+          "license_url": "https://github.com/golang/sys/blob/master/LICENSE",
+          "use": "Imported for Unix and Windows file, process and signal handling.",
+          "readme": true
+        },
+        {
+          "name": "github.com/dustin/go-humanize",
+          "role": "Transitive Go dependency (human-readable sizes)",
+          "role_zh": "Go 传递依赖（可读的容量单位）",
+          "license": "MIT",
+          "upstream": "https://github.com/dustin/go-humanize",
+          "license_url": "https://github.com/dustin/go-humanize/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "github.com/eitamring/gocudrv",
+          "role": "Transitive dependency of the GoInfer CUDA backend (cgo-free CUDA driver binding)",
+          "role_zh": "GoInfer CUDA 后端的传递依赖（免 CGO 的 CUDA 驱动绑定）",
+          "license": "MIT",
+          "upstream": "https://github.com/eitamring/gocudrv",
+          "license_url": "https://github.com/eitamring/gocudrv/blob/main/LICENSE",
+          "use": "Used by `goinfer/backend/cuda` for device discovery and driver calls.",
+          "readme": false
+        },
+        {
+          "name": "github.com/go-logr/logr",
+          "role": "Transitive Go dependency (logging interface)",
+          "role_zh": "Go 传递依赖（日志接口）",
+          "license": "Apache-2.0",
+          "upstream": "https://github.com/go-logr/logr",
+          "license_url": "https://github.com/go-logr/logr/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "github.com/json-iterator/go",
+          "role": "Transitive Go dependency (JSON codec)",
+          "role_zh": "Go 传递依赖（JSON 编解码）",
+          "license": "MIT",
+          "upstream": "https://github.com/json-iterator/go",
+          "license_url": "https://github.com/json-iterator/go/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "github.com/modern-go/concurrent",
+          "role": "Transitive dependency of json-iterator",
+          "role_zh": "json-iterator 的传递依赖",
+          "license": "Apache-2.0",
+          "upstream": "https://github.com/modern-go/concurrent",
+          "license_url": "https://github.com/modern-go/concurrent/blob/master/LICENSE",
+          "use": "Reached transitively through json-iterator.",
+          "readme": false
+        },
+        {
+          "name": "github.com/modern-go/reflect2",
+          "role": "Transitive dependency of json-iterator",
+          "role_zh": "json-iterator 的传递依赖",
+          "license": "Apache-2.0",
+          "upstream": "https://github.com/modern-go/reflect2",
+          "license_url": "https://github.com/modern-go/reflect2/blob/master/LICENSE",
+          "use": "Reached transitively through json-iterator.",
+          "readme": false
+        },
+        {
+          "name": "github.com/pkg/errors",
+          "role": "Transitive Go dependency (error wrapping)",
+          "role_zh": "Go 传递依赖（错误包装）",
+          "license": "BSD-2-Clause",
+          "upstream": "https://github.com/pkg/errors",
+          "license_url": "https://github.com/pkg/errors/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "github.com/sirupsen/logrus",
+          "role": "Transitive Go dependency (structured logging)",
+          "role_zh": "Go 传递依赖（结构化日志）",
+          "license": "MIT",
+          "upstream": "https://github.com/sirupsen/logrus",
+          "license_url": "https://github.com/sirupsen/logrus/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "golang.org/x/exp",
+          "role": "Transitive Go dependency (experimental packages)",
+          "role_zh": "Go 传递依赖（实验性包）",
+          "license": "BSD-3-Clause",
+          "upstream": "https://github.com/golang/exp",
+          "license_url": "https://github.com/golang/exp/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "golang.org/x/net",
+          "role": "Transitive Go dependency (networking helpers)",
+          "role_zh": "Go 传递依赖（网络辅助）",
+          "license": "BSD-3-Clause",
+          "upstream": "https://github.com/golang/net",
+          "license_url": "https://github.com/golang/net/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        },
+        {
+          "name": "golang.org/x/text",
+          "role": "Transitive Go dependency (text encoding and normalization)",
+          "role_zh": "Go 传递依赖（文本编码与规范化）",
+          "license": "BSD-3-Clause",
+          "upstream": "https://github.com/golang/text",
+          "license_url": "https://github.com/golang/text/blob/master/LICENSE",
+          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "readme": false
+        }
+      ]
+    }
+  ]
+}

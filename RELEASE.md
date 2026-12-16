@@ -16,7 +16,7 @@ task release VERSION=v0.1.0
 
 | 文件 | 内容 |
 |---|---|
-| `tingly-infer_<version>_<os>_<arch>.tar.gz` / `.zip` | 可执行文件与许可证，归档根目录直接放文件 |
+| `tingly-infer_<version>_<os>_<arch>.tar.gz` / `.zip` | 可执行文件、许可证与第三方组件声明（`THIRD_PARTY_NOTICES.md`），归档根目录直接放文件 |
 | `SHA256SUMS` | 每个归档的 SHA-256，格式为 `<digest>  <name>` |
 | `manifest.json` | 版本、提交、时间，以及每个归档和其中文件的字节数与摘要 |
 
