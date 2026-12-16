@@ -59,13 +59,12 @@ A direct invocation of that same check fails (exit 1): asking for one check
 explicitly must not look green when it did not run. Today only `race` (no C
 toolchain) and `generated` (no `task` binary) can skip.
 
-`generated` treats each generator's `-check` mode as the interface: it
-propagates the exit status and relays the generator's diagnostics on failure,
-then names the stale file and the command that regenerates it. Nothing in
-`script/check` parses that human output, so rewording a generator cannot break
-the check. `go run ./script/licenses -check` exits 0 when
-`THIRD_PARTY_LICENSES.txt` is current, 1 when it is stale or cannot be
-generated, and 2 on a bad invocation.
+`generated` never parses generator output: it propagates each step's exit
+status, relays the diagnostics on failure, then names the stale file and the
+command that regenerates it. The licences step is
+`go run ./script/licenses -check`, which reports drift (notices and
+`llamagen -check` work the same way); a `go run` wrapper collapses the
+generator's 0/1/2 status to zero/non-zero, which is all this check needs.
 
 ## CI mapping
 

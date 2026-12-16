@@ -262,8 +262,11 @@ func TestGeneratedDetectsStaleLicenseRecord(t *testing.T) {
 	root := t.TempDir()
 	copyTree(t, src, root)
 	c := &context{root: root, out: io.Discard, errOut: io.Discard}
+	// Any drift fails here, not just the licence record; that is `generated`
+	// working as intended, but on a dirty checkout it is not this test's
+	// subject, so name the tree in the message.
 	if err := checkGenerated(c); err != nil {
-		t.Fatalf("clean copy: %v", err)
+		t.Fatalf("generated on the copied working tree: %v", err)
 	}
 
 	path := filepath.Join(root, "THIRD_PARTY_LICENSES.txt")
@@ -285,50 +288,48 @@ func TestGeneratedDetectsStaleLicenseRecord(t *testing.T) {
 	}
 }
 
-// copyTree copies the working tree into dst. Heavy and version-control trees
-// are skipped; the copy only needs what the generators read.
+// copyTree copies the repository's working tree into dst. git lists the tree so
+// ignored local artifacts (model weights, archives, caches) stay behind; the
+// copy only needs what the generators read. Tracked files deleted locally are
+// skipped, and untracked files are included so the test sees work in progress.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
-	skip := map[string]bool{
-		".git": true, ".claude": true, ".local": true,
-		"dist": true, "lib": true, "library": true, "node_modules": true,
+	listing, err := exec.Command("git", "-C", src,
+		"ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+	if err != nil {
+		t.Skipf("cannot list the working tree with git: %v", err)
 	}
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	for _, rel := range strings.Split(string(listing), "\x00") {
+		if rel == "" {
+			continue
+		}
+		source := filepath.Join(src, rel)
+		// Never copy the destination into itself when TMPDIR sits inside the
+		// repository.
+		if source == dst || strings.HasPrefix(source, dst+string(filepath.Separator)) {
+			continue
+		}
+		info, err := os.Stat(source)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		if filepath.Dir(rel) == "." && skip[d.Name()] {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+		if !info.Mode().IsRegular() {
+			continue
 		}
 		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
+		data, err := os.ReadFile(source)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		if err := os.WriteFile(target, data, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
 		}
-		return os.WriteFile(target, data, info.Mode().Perm())
-	})
-	if err != nil {
-		t.Fatalf("copy tree: %v", err)
 	}
 }
 

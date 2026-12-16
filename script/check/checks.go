@@ -211,12 +211,13 @@ func checkGenerated(c *context) error {
 	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/notices"); err != nil {
 		return fmt.Errorf("%w\nrun `go run ./script/notices -write` to regenerate the notices", err)
 	}
-	// -check is the whole interface: exit 0 means current, 1 means stale (or
-	// that the record cannot be generated) and 2 means a bad invocation. The
-	// check consumes only that status and relays the generator's diagnostics,
-	// so a wording change in script/licenses cannot break it.
+	// -check is the whole interface: exit 0 means current, non-zero means stale
+	// or that the record cannot be generated. The check consumes only that
+	// status and relays the generator's diagnostics, so a wording change in
+	// script/licenses cannot break it and a failed generation is not reported
+	// as mere drift.
 	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/licenses", "-check"); err != nil {
-		return fmt.Errorf("%w\nrun `go run ./script/licenses -write` to regenerate THIRD_PARTY_LICENSES.txt", err)
+		return fmt.Errorf("%w\nif THIRD_PARTY_LICENSES.txt is stale, regenerate it with `go run ./script/licenses -write`", err)
 	}
 	if _, err := c.exec(hostEnv("CGO_ENABLED=0"), "go", "run", "./script/llamagen",
 		"-check", "-manifest", "llama/surface.yaml"); err != nil {
