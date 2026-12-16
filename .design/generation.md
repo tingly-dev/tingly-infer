@@ -187,6 +187,10 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 **验证**　[gbnf 单元测试](../internal/gbnf/gbnf_test.go)覆盖子集、可选属性、enum 转义、多调用 wrapper、type 数组、`$defs`/`$ref`、primitive `anyOf`、`pattern`、整数区间与每个被拒绝的 keyword；[假后端测试](../internal/runtime/tool_grammar_test.go)覆盖强制调用、auto 惰性语法与触发词、普通回答不变、`tool_choice:none`、多调用块顺序、拒绝路径与计数；[真实模型测试](../internal/runtime/grammar_live_test.go)在 Qwen2.5-0.5B-Instruct Q8_0 上对同一强制调用比较语法约束与提示解析，[auto 对照](../internal/runtime/tool_lazy_live_test.go)在同类提示上比较惰性语法与提示解析并核对普通回答逐字一致，数字见 [HISTORY](../HISTORY.md#2026-12-15--自动工具调用惰性语法与更宽-schema-子集)。
 
+### 智能体演示
+
+[script/agent](../script/agent/README.md) 把上面这条工具路径完整用在本地 Qwen2.5-0.5B 上：声明 `calculator`、`clock`、`weather`（模拟数据）和 `note`，以 `tool_choice` auto 生成调用，把纯文本结果作为 `tool` 消息回传，直到模型给出最终回答。它验证调用与结果的往返、重复调用检测和每步用量，不新增运行时行为；`task agent:qwen` 是入口，假模型测试覆盖异常路径，`TestAgentLive` 在设置 `TINGLY_QWEN` 时检查至少两次调用与计算结果。
+
 ### 对数概率
 
 后端回调从 token ID 改为 decoder.SampleInfo。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
