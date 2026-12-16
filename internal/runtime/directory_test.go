@@ -13,9 +13,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/parallel"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -492,5 +495,274 @@ func TestDirectoryProjectorSwap(t *testing.T) {
 	}
 	if _, err := scanModels(dir, old, opts, false); err == nil || !strings.Contains(err.Error(), "projector changed") || !strings.Contains(err.Error(), spec.ID) {
 		t.Fatalf("swapped projector accepted: %v", err)
+	}
+}
+
+// writeScannedModels creates one metadata-only checkpoint per row count, so
+// every file has a distinct content digest, ID and spec.
+func writeScannedModels(t *testing.T, dir string, rows ...uint32) {
+	t.Helper()
+	for i, n := range rows {
+		name := string(rune('a'+i)) + ".gguf"
+		if err := os.WriteFile(filepath.Join(dir, name), textFixture(t, n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestDirectoryScanResolvesConcurrently proves the pool starts several
+// resolvers at once while endpoint loading stays serial.
+func TestDirectoryScanResolvesConcurrently(t *testing.T) {
+	dir := t.TempDir()
+	writeScannedModels(t, dir, 3, 4, 5)
+	workers := parallel.Workers(3)
+	if workers < 2 {
+		t.Skipf("host allows %d resolver", workers)
+	}
+
+	var active, peak, loads, loadPeak atomic.Int64
+	release := make(chan struct{})
+	var arrived atomic.Int64
+	resolve := func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+		n := active.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		if arrived.Add(1) == int64(workers) {
+			close(release)
+		}
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+			t.Errorf("only %d of %d resolvers started", arrived.Load(), workers)
+		}
+		active.Add(-1)
+		return model.ResolveConfigured(file, false, live, o)
+	}
+	load := func(path string, spec model.Spec) (*endpoint, error) {
+		n := loads.Add(1)
+		for {
+			p := loadPeak.Load()
+			if n <= p || loadPeak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		loads.Add(-1)
+		return &endpoint{spec: spec, close: func() error { return nil }}, nil
+	}
+	routes, stats, err := scanModelsWith(dir, nil, CPUOptions{}, false, resolve, load)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := peak.Load(); got != int64(workers) {
+		t.Fatalf("peak resolvers %d, want %d", got, workers)
+	}
+	if stats.models != 3 || stats.workers != workers {
+		t.Fatalf("stats %+v", stats)
+	}
+	if routes == nil || len(routes) != 3 {
+		t.Fatalf("routes %v", routes)
+	}
+	if got := loadPeak.Load(); got != 1 {
+		t.Fatalf("loads overlapped: peak %d", got)
+	}
+}
+
+// TestDirectoryScanFailureJoinsWorkers proves a failing file is reported, no
+// new work starts after it, and every resolver that did start has exited
+// before the scan returns.
+func TestDirectoryScanFailureJoinsWorkers(t *testing.T) {
+	dir := t.TempDir()
+	writeScannedModels(t, dir, 3, 4)
+	if workers := parallel.Workers(2); workers < 2 {
+		t.Skipf("host allows %d resolver", workers)
+	}
+	var active, begun atomic.Int64
+	release := make(chan struct{})
+	failed := make(chan struct{})
+	resolve := func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+		active.Add(1)
+		defer active.Add(-1)
+		begun.Add(1)
+		if filepath.Base(file) == "a.gguf" {
+			// Let the other file enter the pool first, so the test observes a
+			// failure while a resolver is still running.
+			deadline := time.Now().Add(10 * time.Second)
+			for begun.Load() < 2 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			close(failed)
+			return model.Spec{}, errors.New("injected resolve failure")
+		}
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+		return model.Spec{}, nil
+	}
+	var loads atomic.Int64
+	load := func(path string, spec model.Spec) (*endpoint, error) {
+		loads.Add(1)
+		return &endpoint{spec: spec, close: func() error { return nil }}, nil
+	}
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		_, _, err = scanModelsWith(dir, nil, CPUOptions{}, false, resolve, load)
+	}()
+	<-failed
+	// The failure is known, but the scan still has to join the resolver it
+	// started instead of returning over a live goroutine.
+	select {
+	case <-done:
+		// Only reachable if the other resolver finished on its own; with the
+		// release channel still open that would mean it was abandoned.
+		t.Fatal("scan returned before joining running resolvers")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	if err == nil || !strings.Contains(err.Error(), "injected resolve failure") {
+		t.Fatalf("error %v", err)
+	}
+	if n := loads.Load(); n != 0 {
+		t.Fatalf("loaded %d endpoints after a failed resolve", n)
+	}
+	if n := active.Load(); n != 0 {
+		t.Fatalf("%d resolvers still running", n)
+	}
+}
+
+// TestDirectoryScanDuplicateRejected covers a duplicate ID found after the
+// concurrent resolve: the whole update is rejected and nothing is loaded.
+func TestDirectoryScanDuplicateRejected(t *testing.T) {
+	dir := t.TempDir()
+	fixture := textFixture(t, 3)
+	for _, name := range []string{"a.gguf", "b.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), fixture, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var loads atomic.Int64
+	routes, _, err := scanModelsWith(dir, nil, CPUOptions{}, false,
+		func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+			return model.ResolveConfigured(file, false, live, o)
+		},
+		func(path string, spec model.Spec) (*endpoint, error) {
+			loads.Add(1)
+			return &endpoint{spec: spec, close: func() error { return nil }}, nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "duplicate checkpoint") {
+		t.Fatalf("duplicate accepted: %v", err)
+	}
+	if routes != nil || loads.Load() != 0 {
+		t.Fatalf("published %v after %d loads", routes, loads.Load())
+	}
+}
+
+// TestDirectoryConcurrentReloadKeepsSnapshot proves a scan failure leaves the
+// live snapshot and its instances untouched.
+func TestDirectoryConcurrentReloadKeepsSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	writeScannedModels(t, dir, 3)
+	if err := os.WriteFile(filepath.Join(dir, "zz-bad.gguf"), []byte("not a GGUF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keep := &endpoint{close: func() error { return nil }}
+	routes := map[string]*endpoint{"active": keep}
+	d := &Directory{path: dir, current: &snapshot{routes: routes, handler: modelHandler(routes)}}
+	defer d.Close()
+	if err := d.Reload(); err == nil {
+		t.Fatal("accepted a corrupt checkpoint")
+	}
+	if d.current.routes["active"] != keep || len(d.IDs()) != 1 {
+		t.Fatalf("snapshot changed: %v", d.IDs())
+	}
+}
+
+// TestDirectoryScanReusesInstances covers the reuse rule under the pool: an
+// unchanged model keeps its endpoint, tokenizer, cache and admission slot.
+func TestDirectoryScanReusesInstances(t *testing.T) {
+	dir := t.TempDir()
+	writeScannedModels(t, dir, 3, 4)
+	old := map[string]*endpoint{}
+	for _, name := range []string{"a.gguf", "b.gguf"} {
+		file := filepath.Join(dir, name)
+		spec, err := model.ResolveConfigured(file, false, nil, model.ResolveOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[spec.ID] = &endpoint{spec: spec, close: func() error { return nil }}
+	}
+	var loads atomic.Int64
+	routes, _, err := scanModelsWith(dir, old, CPUOptions{}, false,
+		func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+			return model.ResolveConfigured(file, false, live, o)
+		},
+		func(path string, spec model.Spec) (*endpoint, error) {
+			loads.Add(1)
+			return &endpoint{spec: spec, close: func() error { return nil }}, nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loads.Load() != 0 || len(routes) != 2 {
+		t.Fatalf("loads %d routes %d", loads.Load(), len(routes))
+	}
+	for id, ep := range old {
+		if routes[id] != ep {
+			t.Fatalf("%s was not reused", id)
+		}
+	}
+}
+
+// TestPinnedScanRehashesProjector proves pinned admission never trusts the
+// digest cache for the projector, while an unpinned scan may reuse it.
+func TestPinnedScanRehashesProjector(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "proj.gguf")
+	if err := os.WriteFile(file, projectorFixture(t, 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := model.NewModelDigestCache()
+	fake := strings.Repeat("0", 64)
+	cache.Store(file, st, fake)
+	opts := CPUOptions{}
+	opts.SetDigestCache(cache)
+
+	info, err := model.ResolveProjectorCached(file, projectorCache(opts, true))
+	if err != nil || info.SHA256 == fake {
+		t.Fatalf("pinned scan trusted the cache: %+v %v", info, err)
+	}
+	if info, err = model.ResolveProjectorCached(file, projectorCache(opts, false)); err != nil || info.SHA256 != fake {
+		t.Fatalf("unpinned scan did not reuse the cache: %+v %v", info, err)
+	}
+}
+
+// TestDirectoryScanProjectorErrorWins covers the preserved error precedence:
+// a bad projector is reported even when a checkpoint also fails.
+func TestDirectoryScanProjectorErrorWins(t *testing.T) {
+	dir := t.TempDir()
+	writeScannedModels(t, dir, 3)
+	opts := CPUOptions{MMProj: filepath.Join(dir, "missing.gguf")}
+	_, _, err := scanModelsWith(dir, nil, opts, false,
+		func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+			return model.Spec{}, errors.New("checkpoint failure")
+		},
+		func(path string, spec model.Spec) (*endpoint, error) {
+			t.Fatal("loaded a model after a projector failure")
+			return nil, nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "projector") || strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("error %v", err)
 	}
 }

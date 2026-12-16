@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/parallel"
 )
 
 // Directory serves a local set of models. Its directory is controlled
@@ -56,74 +58,177 @@ func openDirectory(path string, opts CPUOptions, pinned bool) (*Directory, error
 	return d, nil
 }
 
+// resolveFile resolves one checkpoint during a directory scan. live holds the
+// descriptors of the current snapshot, keyed by content digest.
+type resolveFile func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error)
+
+// loadFile loads one resolved checkpoint. The scan still loads sequentially.
+type loadFile func(path string, spec model.Spec) (*endpoint, error)
+
+// scanStats describes one scan for the trace.
+type scanStats struct {
+	models  int
+	workers int
+}
+
 func scanModels(path string, old map[string]*endpoint, opts CPUOptions, pinned bool) (map[string]*endpoint, error) {
+	started := time.Now()
+	routes, stats, err := scanModelsWith(path, old, opts, pinned, func(file string, live map[string]*model.Spec, o model.ResolveOptions) (model.Spec, error) {
+		return model.ResolveConfigured(file, pinned, live, o)
+	}, func(path string, spec model.Spec) (*endpoint, error) {
+		return loadEndpoint(path, spec, opts)
+	})
+	opts.scanRecord(stats.models, stats.workers, time.Since(started), err)
+	return routes, err
+}
+
+// scanModelsWith resolves every checkpoint concurrently, then validates the
+// set in directory order and loads the new instances sequentially.
+//
+// Resolution is the expensive cold-start stage: each file streams a full
+// SHA-256 and parses its bounded header. A bounded pool overlaps those reads
+// (and the process's SHA-256 work) without holding full files in memory; each
+// worker holds one header of at most 32 MiB plus hash and tokenizer scratch.
+// Loading stays serial because it maps weights and reserves device and
+// admission budgets, which is both far heavier and order-sensitive.
+//
+// Results are applied in directory order with the same checks, messages and
+// all-or-nothing semantics as the previous sequential loop: the first failing
+// file decides the error, and no endpoint is published until every candidate
+// validates and loads.
+func scanModelsWith(path string, old map[string]*endpoint, opts CPUOptions, pinned bool, resolve resolveFile, load loadFile) (map[string]*endpoint, scanStats, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		return nil, err
+		return nil, scanStats{}, err
 	}
-	// Hash the projector once per scan. Every model that uses it gets the same
-	// component and identity, and strict admission checks the weights entry.
-	var projector *model.ProjectorInfo
+	type job struct {
+		name      string
+		file      string
+		projector bool
+		bad       error // invalid directory entry, decided before resolution
+	}
+	jobs := make([]job, 0, len(entries)+1)
+	// The projector is an independent component and the first job in the pool:
+	// its error must win over a checkpoint error, as it did when it was
+	// resolved before the scan, and a failure stops further hashing.
 	if opts.MMProj != "" {
-		info, err := model.ResolveProjectorCached(opts.MMProj, opts.digestCache)
-		if err != nil {
-			return nil, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, err))
-		}
-		projector = &info
-	}
-	reusable := maps.Clone(old)
-	paths := map[string]string{}
-	specs := map[string]model.Spec{}
-	live := make(map[string]*model.Spec, len(old))
-	for _, ep := range old {
-		live[ep.spec.SHA256] = &ep.spec
+		jobs = append(jobs, job{name: filepath.Base(opts.MMProj), file: opts.MMProj, projector: true})
 	}
 	for _, entry := range entries {
 		if !strings.EqualFold(filepath.Ext(entry.Name()), ".gguf") {
 			continue
 		}
-		if !entry.Type().IsRegular() {
-			return nil, fmt.Errorf("expected regular GGUF file: %s", entry.Name())
-		}
 		file := filepath.Join(path, entry.Name())
-		// The projector is a component, not a checkpoint of its own.
-		if projector != nil && samePath(file, opts.MMProj) {
+		if !entry.Type().IsRegular() {
+			jobs = append(jobs, job{name: entry.Name(), file: file, bad: fmt.Errorf("expected regular GGUF file: %s", entry.Name())})
 			continue
 		}
-		spec, err := model.ResolveConfigured(file, pinned, live, opts.resolveOptions())
-		if err != nil {
-			return nil, err
+		// The projector is a component, not a checkpoint of its own.
+		if opts.MMProj != "" && samePath(file, opts.MMProj) {
+			continue
 		}
-		if projector != nil {
-			if spec, err = model.DeclareProjector(spec, *projector, opts.MMProj, pinned); err != nil {
-				return nil, projectorError(err)
+		jobs = append(jobs, job{name: entry.Name(), file: file})
+	}
+
+	live := make(map[string]*model.Spec, len(old))
+	for _, ep := range old {
+		live[ep.spec.SHA256] = &ep.spec
+	}
+	workers := 0
+	if len(jobs) > 0 {
+		workers = parallel.Workers(len(jobs))
+	}
+	models := len(jobs)
+	if len(jobs) > 0 && jobs[0].projector {
+		models--
+	}
+	stats := scanStats{models: models, workers: workers}
+	type resolved struct {
+		spec model.Spec
+		proj model.ProjectorInfo
+		err  error
+	}
+	// Validation errors of directory entries are applied in directory order
+	// below, so a bad entry cannot reorder another's. Resolution errors are
+	// returned to the pool so a failure stops new hashes while in-flight ones
+	// finish and are joined.
+	results := make([]resolved, len(jobs))
+	_, _ = parallel.IndexedFailFast(len(jobs), len(jobs), func(i int) (struct{}, error) {
+		switch {
+		case jobs[i].bad != nil:
+			return struct{}{}, nil
+		case jobs[i].projector:
+			results[i].proj, results[i].err = model.ResolveProjectorCached(jobs[i].file, projectorCache(opts, pinned))
+		default:
+			results[i].spec, results[i].err = resolve(jobs[i].file, live, opts.resolveOptionsFor(jobs[i].name, workers))
+		}
+		return struct{}{}, results[i].err
+	})
+
+	var proj *model.ProjectorInfo
+	first := 0
+	if len(jobs) > 0 && jobs[0].projector {
+		if err := results[0].err; err != nil {
+			return nil, stats, projectorError(fmt.Errorf("projector %s: %w", opts.MMProj, err))
+		}
+		proj = &results[0].proj
+		first = 1
+	}
+
+	reusable := maps.Clone(old)
+	paths := map[string]string{}
+	specs := map[string]model.Spec{}
+	for i := first; i < len(jobs); i++ {
+		j := jobs[i]
+		if j.bad != nil {
+			return nil, stats, j.bad
+		}
+		if err := results[i].err; err != nil {
+			return nil, stats, err
+		}
+		spec := results[i].spec
+		if proj != nil {
+			var err error
+			if spec, err = model.DeclareProjector(spec, *proj, opts.MMProj, pinned); err != nil {
+				return nil, stats, projectorError(err)
 			}
 		} else if spec.Projector.SHA256 != "" {
 			spec = model.WithoutProjector(spec)
 		}
 		id := spec.ID
 		if ep := old[id]; ep != nil && ep.spec.SHA256 != spec.SHA256 {
-			return nil, fmt.Errorf("model ID collision for %s", id)
+			return nil, stats, fmt.Errorf("model ID collision for %s", id)
 		}
 		if _, duplicate := paths[id]; duplicate {
-			return nil, fmt.Errorf("duplicate checkpoint for %s", id)
+			return nil, stats, fmt.Errorf("duplicate checkpoint for %s", id)
 		}
 		if ep := old[id]; ep != nil {
 			// The same weights under a different projector would keep the ID
 			// while silently changing behavior and KV identity.
 			if ep.spec.Identity != spec.Identity {
-				return nil, fmt.Errorf("%s: projector changed for %s while its weights are unchanged", file, id)
+				return nil, stats, fmt.Errorf("%s: projector changed for %s while its weights are unchanged", j.file, id)
 			}
 			if ep.spec.TemplateSHA != spec.TemplateSHA {
 				delete(reusable, id)
 			}
 		}
-		paths[id] = file
+		paths[id] = j.file
 		specs[id] = spec
 	}
-	return prepareRoutes(paths, reusable, func(path, id string) (*endpoint, error) {
-		return loadEndpoint(path, specs[id], opts)
+	routes, err := prepareRoutes(paths, reusable, func(path, id string) (*endpoint, error) {
+		return load(path, specs[id])
 	})
+	return routes, stats, err
+}
+
+// projectorCache selects the digest cache for the projector component of a
+// scan. Pinned admission reads every byte, so it never trusts a cached
+// projector digest; ResolveConfigured applies the same rule to the weights.
+func projectorCache(opts CPUOptions, pinned bool) *model.DigestCache {
+	if pinned {
+		return nil
+	}
+	return opts.digestCache
 }
 
 // samePath reports whether two configured paths name the same file. It
