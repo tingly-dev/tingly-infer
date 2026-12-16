@@ -649,6 +649,7 @@ func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate fun
 	ep := &endpoint{
 		spec: model.Spec{Info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}},
 		caps: Capabilities{Image: true}, backend: "sdcpp", image: b,
+		digests:      o.digestCache,
 		admission:    scheduler.NewAdmission(1, o.Queue, o.QueueTimeout),
 		observations: new(observe.Recorder),
 	}

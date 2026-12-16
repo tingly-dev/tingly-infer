@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
@@ -24,6 +25,7 @@ type serviceSettings struct {
 	observe, pinned     bool
 	lib                 string
 	budget, contextCost uint64
+	digestCacheFile     string
 	reload              infer.ReloadPolicy
 	routing             infer.RouteWeights
 	isolation           string
@@ -50,6 +52,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.routing.Cache, "route-cache-weight", infer.DefaultRouteWeights().Cache, "extra leases a replica holding the request's prefix may carry and still be preferred (0 disables)")
 	fs.IntVar(&s.routing.Pinned, "route-pin-weight", infer.DefaultRouteWeights().Pinned, "extra weight when that prefix has a live cache_control pin")
 	fs.StringVar(&s.lib, "lib", defaultLib, "trusted llama.cpp directory or auto for managed lib/")
+	fs.StringVar(&s.digestCacheFile, "digest-cache-file", "", "opt-in cross-process digest cache file inside an operator-writable directory (default disabled)")
 	fs.Var(bindingValue{&opts.LlamaBinding}, "llama-binding", "llama.cpp binding: yzma (default) or own (self-owned llama package)")
 	fs.DurationVar(&s.timeout, "timeout", 3*time.Minute, "request deadline including queue and inference")
 	fs.DurationVar(&s.drain, "drain-timeout", 30*time.Second, "how long SIGTERM/SIGINT waits for in-flight requests and workers before a forced exit")
@@ -133,6 +136,29 @@ func isolation(mode string, hang time.Duration) (*infer.Isolation, error) {
 	return nil, fmt.Errorf("isolation must be in-process or worker, got %q", mode)
 }
 
+// applyDigestCacheFile installs the opt-in cross-process digest cache on
+// opts. Operator commands and serving both call it after the service file has
+// been applied, so spec.runtime.digestCacheFile is honoured everywhere. An
+// empty value leaves the default in-process cache untouched.
+func applyDigestCacheFile(opts *infer.CPUOptions, file string) error {
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return nil
+	}
+	cache := opts.DigestCache()
+	if cache == nil {
+		cache = infer.NewModelDigestCache()
+		opts.SetDigestCache(cache)
+	}
+	if cache.PersistentEnabled() {
+		return nil
+	}
+	if err := cache.EnablePersistent(file); err != nil {
+		return fmt.Errorf("digest cache file: %w", err)
+	}
+	return nil
+}
+
 // serviceReloader re-reads the YAML file and applies it to the running
 // Manager. Process-level fields are fixed for the life of the process.
 type serviceReloader struct {
@@ -176,6 +202,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.server.observe", s.start.observe, next.observe},
 		{"spec.server.requestRing", s.start.requestRing, next.requestRing},
 		{"spec.runtime.library", s.start.lib, next.lib},
+		{"spec.runtime.digestCacheFile", s.start.digestCacheFile, next.digestCacheFile},
 		{"spec.resources.vramMiB", s.start.budget, next.budget},
 		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
 		{"spec.routing.cacheWeight", s.start.routing.Cache, next.routing.Cache},

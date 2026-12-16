@@ -23,10 +23,10 @@ func (s statInfo) IsDir() bool        { return false }
 func (s statInfo) Sys() any           { return s.sys }
 
 func TestFileIdentityRejectsZeroInode(t *testing.T) {
-	if _, _, ok := fileIdentity(statInfo{sys: &syscall.Stat_t{}}); ok {
+	if _, _, ok := fileIdentity("fake", statInfo{sys: &syscall.Stat_t{}}); ok {
 		t.Fatal("zero inode accepted as a usable identity")
 	}
-	dev, ino, ok := fileIdentity(statInfo{sys: &syscall.Stat_t{Dev: 7, Ino: 42}})
+	dev, ino, ok := fileIdentity("fake", statInfo{sys: &syscall.Stat_t{Dev: 7, Ino: 42}})
 	if !ok || dev != 7 || ino != 42 {
 		t.Fatalf("identity: dev=%d ino=%d ok=%v", dev, ino, ok)
 	}

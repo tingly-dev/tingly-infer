@@ -72,6 +72,9 @@ func loadDeployment(path string, fs *flag.FlagSet, svc *serviceSettings, opts *i
 	if err != nil {
 		return nil, err
 	}
+	if err := applyDigestCacheFile(opts, svc.digestCacheFile); err != nil {
+		return nil, err
+	}
 	// Serving defaults a managed config without runtime.library to the
 	// platform pack; mirror that so preflight checks the same backend.
 	if svc.lib == "" {
@@ -213,6 +216,11 @@ func (v *validator) printService(dep *deployment) {
 	v.printf("  reload wait=%s inPlace=%t\n", svc.reload.Wait, svc.reload.InPlace)
 	v.printf("  routing cacheWeight=%d pinWeight=%d\n", svc.routing.Cache, svc.routing.Pinned)
 	v.printf("  pinnedOnly=%t deviceProfile=%s\n", svc.pinned, deviceProfile)
+	if c := o.DigestCache(); c != nil && c.PersistentEnabled() {
+		v.printf("  digest cache persistent=true file=%s\n", svc.digestCacheFile)
+	} else {
+		v.printf("  digest cache persistent=false\n")
+	}
 	v.printf("\n")
 }
 

@@ -62,6 +62,7 @@ func configFlags() *flag.FlagSet {
 	fs.Bool("observe", false, "")
 	fs.Int("request-ring", 0, "")
 	fs.String("lib", "", "")
+	fs.String("digest-cache-file", "", "")
 	fs.Bool("pinned-only", false, "")
 	fs.Int("context", 0, "")
 	fs.Int("default-max-tokens", 0, "")
@@ -485,6 +486,24 @@ spec:
 	}
 	if _, err := readConfig(path, configFlags()); err == nil {
 		t.Fatal("path and image accepted together")
+	}
+}
+
+// TestDigestCacheFileConfig resolves spec.runtime.digestCacheFile relative to
+// the service file, like every other configured path.
+func TestDigestCacheFileConfig(t *testing.T) {
+	body := strings.Replace(service, "kvType: q8_0", "kvType: q8_0, digestCacheFile: ./cache/digests.json", 1)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs := configFlags()
+	if _, err := readConfig(path, fs); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fs.Lookup("digest-cache-file").Value.String(), filepath.Join(dir, "cache", "digests.json"); got != want {
+		t.Fatalf("digest-cache-file = %q, want %q", got, want)
 	}
 }
 
