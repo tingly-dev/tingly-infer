@@ -186,7 +186,7 @@ func TestParseExportsStripsMachOUnderscore(t *testing.T) {
 }
 
 func TestAssetTemplatesMatchInstaller(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "llama", "assets.go"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "llamapack", "assets.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestAssetTemplatesMatchInstaller(t *testing.T) {
 				name = fmt.Sprintf(tmpl, pinVersion)
 			}
 			if !expected[name] {
-				t.Fatalf("%s: %q is not in script/llama/assets.go", target, name)
+				t.Fatalf("%s: %q is not in internal/llamapack/assets.go", target, name)
 			}
 			used[name] = true
 		}

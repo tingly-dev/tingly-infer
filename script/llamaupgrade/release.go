@@ -42,7 +42,7 @@ type release struct {
 	Assets []releaseAsset `json:"assets"`
 }
 
-// assetTemplates mirrors script/llama/assets.go. The upgrade check reports a
+// assetTemplates mirrors internal/llamapack/assets.go. The upgrade check reports a
 // missing template as a manifest follow-up instead of silently picking a
 // differently named archive.
 var assetTemplates = map[string][]string{

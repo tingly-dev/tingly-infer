@@ -1,0 +1,270 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch/hubtest"
+)
+
+const setupTestRevision = "0123456789abcdef0123456789abcdef01234567"
+
+// testCatalog builds a one-model catalog over body so the whole setup flow can
+// run against an in-memory hub.
+func testCatalog(name string, hardware catalog.Hardware, body []byte) *catalog.Catalog {
+	sum := fmt.Sprintf("%x", sha256.Sum256(body))
+	role := catalog.RoleWeights
+	if hardware == catalog.HardwareImage {
+		role = catalog.RoleDiffusion
+	}
+	return &catalog.Catalog{
+		Version: 1, Default: name,
+		Models: []catalog.Model{{
+			Name: name, Title: "Test model", License: "MIT", Hardware: hardware,
+			Files: []catalog.File{{
+				Role: role, Repo: "org/tiny", Revision: setupTestRevision,
+				Path: "tiny.gguf", Size: int64(len(body)), SHA256: sum, Dest: "model.gguf",
+			}},
+		}},
+	}
+}
+
+// isolateHF points every cache root at temp directories so a real cached model
+// can never satisfy the fake hub.
+func isolateHF(t *testing.T) {
+	t.Helper()
+	base := t.TempDir()
+	for _, name := range []string{"HF_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "HOME"} {
+		t.Setenv(name, filepath.Join(base, strings.ToLower(name)))
+	}
+}
+
+type setupHarness struct {
+	dir       string
+	deps      setupDeps
+	out       bytes.Buffer
+	hub       *hubtest.Hub
+	server    *httptest.Server
+	installs  int
+	fetches   int
+	fetchErr  error
+	planCalls int
+}
+
+func newSetupHarness(t *testing.T, cat *catalog.Catalog, body []byte) *setupHarness {
+	t.Helper()
+	isolateHF(t)
+	h := &setupHarness{dir: t.TempDir(), hub: hubtest.New("org/tiny", map[string]string{"tiny.gguf": string(body)})}
+	h.server = httptest.NewServer(h.hub)
+	t.Cleanup(h.server.Close)
+	h.deps = setupDeps{
+		catalog: cat,
+		installRuntime: func(_ context.Context, target, root string, _ func(string, ...any)) (bool, string, error) {
+			h.installs++
+			return h.installs > 1, filepath.Join(root, "lib", "b13171", target), nil
+		},
+		fetch: func(ctx context.Context, reqs []modelfetch.Request, progress func(modelfetch.Progress)) ([]modelfetch.Result, error) {
+			h.fetches++
+			if h.fetchErr != nil {
+				return nil, h.fetchErr
+			}
+			return modelfetch.FetchMany(ctx, reqs, progress)
+		},
+		plan: func(_ string, w io.Writer) error {
+			h.planCalls++
+			fmt.Fprintln(w, "plan: test")
+			return nil
+		},
+		goos: "linux", goarch: "amd64", profile: "cpu",
+		stdout: &h.out, stdin: strings.NewReader("y\n"), isTTY: func() bool { return false },
+	}
+	return h
+}
+
+func (h *setupHarness) run(t *testing.T, args ...string) error {
+	t.Helper()
+	args = append([]string{"--dir", h.dir, "--endpoint", h.server.URL, "--yes"}, args...)
+	return runSetupWith(args, h.deps)
+}
+
+func TestSetupDownloadsAndIsIdempotent(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	if err := h.run(t, "--model", "tiny"); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(h.dir, "models", "tiny", "model.gguf")
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("model bytes = %q", got)
+	}
+	cfgPath := filepath.Join(h.dir, "service.yaml")
+	cfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"path: models/tiny/model.gguf",
+		"repo: org/tiny",
+		"revision: " + setupTestRevision,
+		"sha256: " + fmt.Sprintf("%x", sha256.Sum256(body)),
+	} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("service.yaml missing %q:\n%s", want, cfg)
+		}
+	}
+	// The generated file must parse with the serving loader.
+	var opts infer.CPUOptions
+	fs, _ := newOperatorFlags("test", io.Discard, &opts)
+	if _, entries, err := readServiceConfig(cfgPath, fs); err != nil {
+		t.Fatalf("generated service.yaml does not parse: %v", err)
+	} else if len(entries) != 1 || entries[0].ID != "tiny" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if h.installs != 1 || h.fetches != 1 || h.planCalls != 1 {
+		t.Fatalf("calls: install=%d fetch=%d plan=%d", h.installs, h.fetches, h.planCalls)
+	}
+	if !strings.Contains(h.out.String(), "ready. serve with:") {
+		t.Fatalf("missing serve hint:\n%s", h.out.String())
+	}
+
+	// Second run: verified files, no download, no install, same config.
+	h.out.Reset()
+	hits := h.hub.Hits.Load()
+	if err := h.run(t, "--model", "tiny"); err != nil {
+		t.Fatal(err)
+	}
+	if h.fetches != 1 {
+		t.Fatalf("second run fetched again (%d)", h.fetches)
+	}
+	if h.hub.Hits.Load() != hits {
+		t.Fatalf("second run made %d network request(s)", h.hub.Hits.Load()-hits)
+	}
+	if !strings.Contains(h.out.String(), "config: unchanged") {
+		t.Fatalf("second run rewrote the config:\n%s", h.out.String())
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupRefusesDigestMismatch(t *testing.T) {
+	body := []byte("expected")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	dest := filepath.Join(h.dir, "models", "tiny", "model.gguf")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := h.run(t, "--model", "tiny")
+	var status exitStatus
+	if err == nil || !asExitStatus(err, &status) {
+		t.Fatalf("expected exitStatus, got %v", err)
+	}
+	if !strings.Contains(h.out.String(), "does not match the pinned bytes") {
+		t.Fatalf("missing remedy:\n%s", h.out.String())
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "tampered" {
+		t.Fatal("setup overwrote an existing file")
+	}
+}
+
+func TestSetupOfflineNamesRemedy(t *testing.T) {
+	body := []byte("offline-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	err := h.run(t, "--model", "tiny", "--offline")
+	if err == nil {
+		t.Fatal("expected an offline cache miss")
+	}
+	out := h.out.String()
+	for _, want := range []string{"HF_ENDPOINT", "HF_HUB_CACHE", "--offline"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("offline error does not name %s:\n%s", want, out)
+		}
+	}
+}
+
+func TestSetupNoLib(t *testing.T) {
+	body := []byte("no-lib")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	if err := h.run(t, "--model", "tiny", "--no-lib"); err != nil {
+		t.Fatal(err)
+	}
+	if h.installs != 0 {
+		t.Fatalf("install called %d time(s)", h.installs)
+	}
+	cfg, err := os.ReadFile(filepath.Join(h.dir, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfg), `library: "none"`) {
+		t.Fatalf("library is not none:\n%s", cfg)
+	}
+	if !strings.Contains(h.out.String(), "--no-lib") {
+		t.Fatalf("missing skipped note:\n%s", h.out.String())
+	}
+}
+
+func TestSetupImageConfig(t *testing.T) {
+	body := []byte("image-bytes")
+	h := newSetupHarness(t, testCatalog("sd-tiny", catalog.HardwareImage, body), body)
+	if err := h.run(t, "--model", "sd-tiny"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(filepath.Join(h.dir, "service.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfg), "image:") || !strings.Contains(string(cfg), "diffusion:") {
+		t.Fatalf("image block missing:\n%s", cfg)
+	}
+	if !strings.Contains(h.out.String(), "stable-diffusion.cpp") {
+		t.Fatalf("missing image runtime warning:\n%s", h.out.String())
+	}
+	// The generated image file must parse with the serving loader.
+	var opts infer.CPUOptions
+	fs, _ := newOperatorFlags("test", io.Discard, &opts)
+	if _, _, err := readServiceConfig(filepath.Join(h.dir, "service.yaml"), fs); err != nil {
+		t.Fatalf("generated image service.yaml does not parse: %v", err)
+	}
+}
+
+func TestSetupUnknownModel(t *testing.T) {
+	body := []byte("x")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	err := h.run(t, "--model", "missing")
+	if err == nil || !strings.Contains(err.Error(), "unknown model") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func asExitStatus(err error, status *exitStatus) bool {
+	for err != nil {
+		if s, ok := err.(exitStatus); ok {
+			*status = s
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}

@@ -1,0 +1,134 @@
+# Model catalog for `tingly-infer setup`.
+#
+# Every entry pins the exact repository commit, file path, byte size and
+# SHA-256 of each piece it needs, so setup and doctor verify the same bytes.
+# Revision must be a full commit, never "main": a branch can move under a pin.
+#
+# To refresh an entry:
+#   curl -s https://huggingface.co/api/models/ORG/NAME                 # .sha
+#   curl -s "https://huggingface.co/api/models/ORG/NAME/tree/COMMIT?recursive=true"
+# then update revision, size, sha256 and (only if the LFS object changed) the
+# hardware class or license note. Run `go test ./catalog` afterwards.
+version: 1
+default: qwen2.5-0.5b
+
+models:
+  - name: qwen2.5-0.5b
+    title: Qwen2.5 0.5B Instruct (Q8_0)
+    description: Small chat model that runs on a laptop CPU and is the default starter model.
+    license: Apache-2.0
+    hardware: cpu
+    files:
+      - role: weights
+        repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+        revision: 9217f5db79a29953eb74d5343926648285ec7e67
+        path: qwen2.5-0.5b-instruct-q8_0.gguf
+        size: 675710816
+        sha256: ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e
+        dest: model.gguf
+
+  - name: qwen3-0.6b
+    title: Qwen3 0.6B (Q8_0)
+    description: Small Qwen3 model with a thinking mode; runs on CPU.
+    license: Apache-2.0
+    hardware: cpu
+    files:
+      - role: weights
+        repo: Qwen/Qwen3-0.6B-GGUF
+        revision: 23749fefcc72300e3a2ad315e1317431b06b590a
+        path: Qwen3-0.6B-Q8_0.gguf
+        size: 639446688
+        sha256: 9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+        dest: model.gguf
+
+  - name: smollm2-135m
+    title: SmolLM2 135M Instruct (Q8_0)
+    description: Tiny chat model for smoke tests and very small machines.
+    license: Apache-2.0
+    hardware: cpu
+    note: Quantized by bartowski from HuggingFaceTB/SmolLM2-135M-Instruct (Apache-2.0).
+    files:
+      - role: weights
+        repo: bartowski/SmolLM2-135M-Instruct-GGUF
+        revision: 09816acd5d99df7be770d85ea30822623dab342c
+        path: SmolLM2-135M-Instruct-Q8_0.gguf
+        size: 144811360
+        sha256: 5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83
+        dest: model.gguf
+
+  - name: bge-small
+    title: BGE Small English v1.5 (Q8_0)
+    description: Encoder-only embedding model for POST /v1/embeddings.
+    license: MIT
+    hardware: embedding
+    files:
+      - role: weights
+        repo: CompendiumLabs/bge-small-en-v1.5-gguf
+        revision: d32f8c040ea3b516330eeb75b72bcc2d3a780ab7
+        path: bge-small-en-v1.5-q8_0.gguf
+        size: 36806944
+        sha256: ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514
+        dest: model.gguf
+
+  - name: smolvlm-256m
+    title: SmolVLM 256M Instruct (Q8_0 + projector)
+    description: Small vision-language model for image input on the Anthropic Messages and OpenAI chat endpoints.
+    license: Apache-2.0
+    hardware: vision
+    files:
+      - role: weights
+        repo: ggml-org/SmolVLM-256M-Instruct-GGUF
+        revision: b9e4379657e1450d04d02eec8e345667265b0a00
+        path: SmolVLM-256M-Instruct-Q8_0.gguf
+        size: 175054528
+        sha256: 2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65
+        dest: model.gguf
+      - role: projector
+        repo: ggml-org/SmolVLM-256M-Instruct-GGUF
+        revision: b9e4379657e1450d04d02eec8e345667265b0a00
+        path: mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
+        size: 103769856
+        sha256: 7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd
+        dest: mmproj.gguf
+
+  - name: sd-turbo
+    title: SD-Turbo (Q8_0 single file)
+    description: CPU-friendly image generation; one checkpoint embeds the text encoder and VAE.
+    license: Stability AI Community License (non-commercial)
+    hardware: image
+    note: Serving this entry also needs the stable-diffusion.cpp runtime; `setup` installs llama.cpp only.
+    files:
+      - role: diffusion
+        repo: Green-Sky/SD-Turbo-GGUF
+        revision: 19a31586d02d64a73b4419bc193b3ecfaf38e1f0
+        path: sd_turbo-f16-q8_0.gguf
+        size: 2023745376
+        sha256: d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580
+        dest: model.gguf
+
+  - name: lfm2-audio
+    title: LFM2-Audio 1.5B (Q8_0 + projector)
+    description: Speech-understanding model for audio input on the chat endpoints.
+    license: LFM Open License v1.0
+    hardware: audio
+    files:
+      - role: weights
+        repo: ggml-org/LFM2-Audio-1.5B-GGUF
+        revision: 61c34984ac1bb29df56abb591bd95b50eb2029aa
+        path: LFM2-Audio-1.5B-Q8_0.gguf
+        size: 1246253184
+        sha256: adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214
+        dest: model.gguf
+      - role: projector
+        repo: ggml-org/LFM2-Audio-1.5B-GGUF
+        revision: 61c34984ac1bb29df56abb591bd95b50eb2029aa
+        path: mmproj-LFM2-Audio-1.5B-Q8_0.gguf
+        size: 332716256
+        sha256: e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f
+        dest: mmproj.gguf
+    fixture:
+      # Committed in this repository; setup does not download it. Audio parity
+      # and doctor use it as the sample request.
+      path: benchmark/media/audio-quick-brown-fox.wav
+      size: 94958
+      sha256: 337f5582c55ebf0e21014207e191e0869b18aebdff19521c3d1576bdee6d0885

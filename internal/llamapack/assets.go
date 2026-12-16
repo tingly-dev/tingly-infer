@@ -1,25 +1,26 @@
-package main
+package llamapack
 
 import (
 	"fmt"
 	"net/url"
 	"path"
 	"strings"
-
-	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
+// Asset is one pinned release archive: its published file name, exact size and
+// SHA-256. The digest is lowercase hex, matching the GitHub release metadata.
+type Asset struct {
+	Name   string
+	Size   int64
+	SHA256 string
+}
+
+// Packages pins every supported target to the archives the installer extracts.
 // Pinned from https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13171.
 // The CUDA packages also need the corresponding runtime archive. Windows
 // cudart archives omit the build number (cudart-llama-bin-win-cuda-...), while
 // Linux ones include it (cudart-llama-b13171-bin-ubuntu-cuda-...).
-type asset struct {
-	name   string
-	size   int64
-	sha256 string
-}
-
-var packages = map[string][]asset{
+var Packages = map[string][]Asset{
 	"linux-amd64-cpu": {
 		{"llama-b13171-bin-ubuntu-x64.tar.gz", 23947989, "9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b"},
 	},
@@ -74,9 +75,9 @@ var packages = map[string][]asset{
 	},
 }
 
-// supportedTargets is every triple the installer accepts. Each one must be
+// SupportedTargets is every triple the installer accepts. Each one must be
 // pinned so a release upgrade does not leave a platform without a runtime.
-var supportedTargets = []string{
+var SupportedTargets = []string{
 	"linux-amd64-cpu", "linux-amd64-amd", "linux-amd64-cuda",
 	"linux-arm64-cpu", "linux-arm64-amd", "linux-arm64-cuda",
 	"windows-amd64-cpu", "windows-amd64-amd", "windows-amd64-cuda",
@@ -93,16 +94,28 @@ var cudaRuntime = map[string]string{
 	"windows/arm64": "13.5",
 }
 
-// releaseURL is the location the installer downloads a pinned asset from. It
+// ReleaseURL is the location the installer downloads a pinned asset from. It
 // is a variable so tests can prove the archive cache needs no network.
-var releaseURL = func(name string) string {
-	return "https://github.com/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + name
+var ReleaseURL = func(name string) string {
+	return "https://github.com/ggml-org/llama.cpp/releases/download/" + Version + "/" + name
 }
 
-// expectedAssets derives the published archive names for a target from the
+// AssetsFor returns the pinned archives for target. A copy is returned so a
+// caller cannot mutate the manifest.
+func AssetsFor(target string) ([]Asset, bool) {
+	assets, ok := Packages[target]
+	if !ok {
+		return nil, false
+	}
+	out := make([]Asset, len(assets))
+	copy(out, assets)
+	return out, true
+}
+
+// ExpectedAssets derives the published archive names for a target from the
 // release's naming scheme. CUDA targets list the main archive first and the
 // cudart runtime second, matching the order install extracts them in.
-func expectedAssets(target string) ([]string, error) {
+func ExpectedAssets(target string) ([]string, error) {
 	parts := strings.Split(target, "-")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("target %q is not os-arch-profile", target)
@@ -129,7 +142,7 @@ func expectedAssets(target string) ([]string, error) {
 		return nil, fmt.Errorf("target %q: unknown architecture %q", target, arch)
 	}
 
-	main := "llama-" + llamapack.Version + "-bin-" + platform
+	main := "llama-" + Version + "-bin-" + platform
 	switch backend {
 	case "cpu":
 		if goos == "windows" {
@@ -151,7 +164,7 @@ func expectedAssets(target string) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("target %q: no CUDA runtime pinned", target)
 		}
-		runtime := "cudart-llama-" + llamapack.Version + "-bin-" + platform + "-cuda-" + version + "-" + archTag + ext
+		runtime := "cudart-llama-" + Version + "-bin-" + platform + "-cuda-" + version + "-" + archTag + ext
 		if goos == "windows" {
 			runtime = "cudart-llama-bin-win-cuda-" + version + "-" + archTag + ext
 		}
@@ -160,22 +173,22 @@ func expectedAssets(target string) ([]string, error) {
 	return nil, fmt.Errorf("target %q: unknown backend %q", target, backend)
 }
 
-// validateManifest checks a pinned manifest offline: every supported target is
+// ValidateManifest checks a pinned manifest offline: every supported target is
 // present, its archive names follow the release's naming scheme, sizes are
 // positive, digests are lowercase SHA-256 and the download URLs are
-// well-formed. -verify-manifest adds the network check against the release.
-func validateManifest(manifest map[string][]asset) error {
+// well-formed. VerifyManifest adds the network check against the release.
+func ValidateManifest(manifest map[string][]Asset) error {
 	for target := range manifest {
-		if !contains(supportedTargets, target) {
+		if !contains(SupportedTargets, target) {
 			return fmt.Errorf("unexpected target %q", target)
 		}
 	}
-	for _, target := range supportedTargets {
+	for _, target := range SupportedTargets {
 		assets, ok := manifest[target]
 		if !ok {
 			return fmt.Errorf("target %q is not pinned", target)
 		}
-		want, err := expectedAssets(target)
+		want, err := ExpectedAssets(target)
 		if err != nil {
 			return err
 		}
@@ -183,16 +196,16 @@ func validateManifest(manifest map[string][]asset) error {
 			return fmt.Errorf("%s: %d archives, want %d (%s)", target, len(assets), len(want), strings.Join(want, ", "))
 		}
 		for i, a := range assets {
-			if a.name != want[i] {
-				return fmt.Errorf("%s: archive %d is %q, want %q", target, i, a.name, want[i])
+			if a.Name != want[i] {
+				return fmt.Errorf("%s: archive %d is %q, want %q", target, i, a.Name, want[i])
 			}
-			if a.size <= 0 {
-				return fmt.Errorf("%s: %s has invalid size %d", target, a.name, a.size)
+			if a.Size <= 0 {
+				return fmt.Errorf("%s: %s has invalid size %d", target, a.Name, a.Size)
 			}
-			if !validSHA256(a.sha256) {
-				return fmt.Errorf("%s: %s has invalid SHA-256 %q", target, a.name, a.sha256)
+			if !validSHA256(a.SHA256) {
+				return fmt.Errorf("%s: %s has invalid SHA-256 %q", target, a.Name, a.SHA256)
 			}
-			if err := validateURL(a.name); err != nil {
+			if err := validateURL(a.Name); err != nil {
 				return err
 			}
 		}
@@ -225,11 +238,11 @@ func validateURL(name string) error {
 	if name == "" || name != path.Base(name) || strings.Contains(name, `\`) {
 		return fmt.Errorf("asset name %q is not a plain file name", name)
 	}
-	u, err := url.Parse(releaseURL(name))
+	u, err := url.Parse(ReleaseURL(name))
 	if err != nil {
 		return fmt.Errorf("asset %s: %w", name, err)
 	}
-	wantPath := "/ggml-org/llama.cpp/releases/download/" + llamapack.Version + "/" + name
+	wantPath := "/ggml-org/llama.cpp/releases/download/" + Version + "/" + name
 	if u.Scheme != "https" || u.Host != "github.com" || u.Path != wantPath || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("asset %s: malformed URL %q", name, u.String())
 	}

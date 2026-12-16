@@ -42,6 +42,7 @@ flowchart TB
 | 原生接入 | [生成与协议](generation.md)、[图像输入](generation.md#图像输入)、[音频输入](generation.md#音频输入)、[嵌入请求](generation.md#嵌入请求)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic 内容块](gateway-usage.md#决策在原生类型中采用-anthropic-内容块) |
 | LoRA 适配器 | [实例生命周期](lifecycle.md#lora-适配器生命周期)、[请求与缓存分区](prefix.md#缓存隔离) | [清单、校验与选择](models.md#lora-适配器) |
 | 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置)、[多实例调度](lifecycle.md#多实例调度)、[部署前校验与拉取](lifecycle.md#部署前校验与拉取)、[离线与内网部署](bundle.md) | [多卡分层与设备预算](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分) |
+| 首次运行 | [模型目录、安装与体检](setup.md)、[`setup` 步骤](setup.md#setup)、[`doctor` 分级](setup.md#doctor) | [模型目录与固定摘要](setup.md#模型目录)、[安装器抽成库](setup.md#setup) |
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射)、[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
 | 资源管理 | [显存与批处理](resources.md)、[KV 量化](resources.md#kv-量化)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消)、[KV 量化](resources.md#kv-量化) |
 | 离线批处理 | [批量推理](control.md#批量推理) | [后台优先级、分块与开发入口](control.md#批量推理) |

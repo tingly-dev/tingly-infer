@@ -1,4 +1,4 @@
-package main
+package llamapack
 
 import (
 	"archive/tar"
@@ -15,20 +15,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 func TestDownload(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
 	defer s.Close()
-	a := asset{"test", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
+	a := Asset{"test", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
 	path := filepath.Join(t.TempDir(), "archive")
-	if err := download(s.URL, path, a); err != nil {
+	if err := download(&http.Client{}, s.URL, path, a, t.Logf); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []asset{{"test", 3, a.sha256}, {"test", 5, a.sha256}, {"test", 4, "wrong"}} {
-		if err := download(s.URL, path, bad); err == nil {
+	for _, bad := range []Asset{{"test", 3, a.SHA256}, {"test", 5, a.SHA256}, {"test", 4, "wrong"}} {
+		if err := download(&http.Client{}, s.URL, path, bad, t.Logf); err == nil {
 			t.Fatal("accepted", bad)
 		}
 	}
@@ -54,23 +52,23 @@ func TestZIPAndReceipt(t *testing.T) {
 	}
 	file.Close()
 	dir := t.TempDir()
-	if err := llamapack.Extract(file.Name(), dir); err != nil {
+	if err := Extract(file.Name(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "llama.exe")); !os.IsNotExist(err) {
 		t.Fatal("unexpected executable")
 	}
 	const target = "windows-amd64-cpu"
-	if err := llamapack.Seal(dir, target); err != nil {
+	if err := Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Verify(dir, target); err != nil {
+	if err := Verify(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "ggml.dll"), []byte("changed"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Verify(dir, target); err == nil {
+	if err := Verify(dir, target); err == nil {
 		t.Fatal("accepted modified plugin")
 	}
 }
@@ -99,20 +97,20 @@ func TestTARLinks(t *testing.T) {
 	}
 	f.Close()
 	dir := t.TempDir()
-	if err := llamapack.Extract(f.Name(), dir); err != nil {
+	if err := Extract(f.Name(), dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Seal(dir, "linux-amd64-cpu"); err != nil {
+	if err := Seal(dir, "linux-amd64-cpu"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestTargets(t *testing.T) {
-	if err := validateManifest(packages); err != nil {
+	if err := ValidateManifest(Packages); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := releaseURL("cudart-llama-bin-win-cuda-12.4-x64.zip"), "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip"; got != want {
-		t.Fatalf("releaseURL = %q, want %q", got, want)
+	if got, want := ReleaseURL("cudart-llama-bin-win-cuda-12.4-x64.zip"), "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip"; got != want {
+		t.Fatalf("ReleaseURL = %q, want %q", got, want)
 	}
 }
 
@@ -140,7 +138,7 @@ func TestExpectedAssets(t *testing.T) {
 		},
 	}
 	for target, want := range cases {
-		got, err := expectedAssets(target)
+		got, err := ExpectedAssets(target)
 		if err != nil {
 			t.Errorf("%s: %v", target, err)
 			continue
@@ -150,7 +148,7 @@ func TestExpectedAssets(t *testing.T) {
 		}
 	}
 	for _, target := range []string{"darwin-amd64-cuda", "windows-amd64-metal", "aix-amd64-cpu", "linux-amd64-tpu"} {
-		if _, err := expectedAssets(target); err == nil {
+		if _, err := ExpectedAssets(target); err == nil {
 			t.Errorf("%s: accepted invalid target", target)
 		}
 	}
@@ -159,17 +157,17 @@ func TestExpectedAssets(t *testing.T) {
 // TestManifestRejectsWrongName proves the offline check catches the reported
 // typo: a Windows cudart archive without the -x64 suffix.
 func TestManifestRejectsWrongName(t *testing.T) {
-	broken := make(map[string][]asset, len(packages))
-	for target, assets := range packages {
+	broken := make(map[string][]Asset, len(Packages))
+	for target, assets := range Packages {
 		broken[target] = slices.Clone(assets)
 	}
-	broken["windows-amd64-cuda"][1].name = "cudart-llama-bin-win-cuda-12.4.zip"
-	if err := validateManifest(broken); err == nil {
+	broken["windows-amd64-cuda"][1].Name = "cudart-llama-bin-win-cuda-12.4.zip"
+	if err := ValidateManifest(broken); err == nil {
 		t.Fatal("accepted misnamed Windows cudart archive")
 	}
-	broken["windows-amd64-cuda"][1].name = "cudart-llama-bin-win-cuda-12.4-x64.zip"
-	broken["windows-amd64-cuda"][1].sha256 = strings.ToUpper(broken["windows-amd64-cuda"][1].sha256)
-	if err := validateManifest(broken); err == nil {
+	broken["windows-amd64-cuda"][1].Name = "cudart-llama-bin-win-cuda-12.4-x64.zip"
+	broken["windows-amd64-cuda"][1].SHA256 = strings.ToUpper(broken["windows-amd64-cuda"][1].SHA256)
+	if err := ValidateManifest(broken); err == nil {
 		t.Fatal("accepted non-canonical SHA-256")
 	}
 }
@@ -177,28 +175,28 @@ func TestManifestRejectsWrongName(t *testing.T) {
 func TestArchiveCache(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.zip")
-	a := asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
+	a := Asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
 	for _, data := range []string{"partial", "xxxx"} {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
-		err := download(s.URL, path, a)
+		err := download(&http.Client{}, s.URL, path, a, t.Logf)
 		s.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := download("offline", path, a); err != nil {
-			t.Fatal(err)
+		if err := download(&http.Client{}, "offline", path, a, t.Logf); err != nil {
+			t.Fatal("lost verified archive:", err)
 		}
 	}
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "oops") }))
 	defer bad.Close()
-	changed := asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("next")))}
-	if err := download(bad.URL, path, changed); err == nil {
+	changed := Asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("next")))}
+	if err := download(&http.Client{}, bad.URL, path, changed, t.Logf); err == nil {
 		t.Fatal("accepted wrong digest")
 	}
-	if err := download("offline", path, a); err != nil {
+	if err := download(&http.Client{}, "offline", path, a, t.Logf); err != nil {
 		t.Fatal("lost original archive:", err)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
@@ -210,13 +208,13 @@ func TestArchiveCache(t *testing.T) {
 // cache use it so a cache regression fails locally instead of reaching GitHub.
 func offlineRelease(t *testing.T) {
 	t.Helper()
-	saved := releaseURL
-	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
-	t.Cleanup(func() { releaseURL = saved })
+	saved := ReleaseURL
+	ReleaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
+	t.Cleanup(func() { ReleaseURL = saved })
 }
 
 // testManifest points target at one tiny archive built locally and seeded in
-// the cache, so install() can run without network access. The pinned entry is
+// the cache, so Install can run without network access. The pinned entry is
 // restored when the test ends.
 func testManifest(t *testing.T, target string, files map[string]string) {
 	t.Helper()
@@ -237,16 +235,16 @@ func testManifest(t *testing.T, target string, files map[string]string) {
 	}
 	data := buf.Bytes()
 	const archive = "test-runtime.zip"
-	saved, ok := packages[target]
-	packages[target] = []asset{{archive, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}}
+	saved, ok := Packages[target]
+	Packages[target] = []Asset{{archive, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}}
 	t.Cleanup(func() {
 		if ok {
-			packages[target] = saved
+			Packages[target] = saved
 		} else {
-			delete(packages, target)
+			delete(Packages, target)
 		}
 	})
-	cache := filepath.Join(filepath.Dir(llamapack.Dir(target)), ".archives")
+	cache := filepath.Join(filepath.Dir(Dir(target)), ".archives")
 	if err := os.MkdirAll(cache, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -257,10 +255,10 @@ func testManifest(t *testing.T, target string, files map[string]string) {
 
 func installOK(t *testing.T, target string) {
 	t.Helper()
-	if err := install(target, true); err != nil {
+	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Verify(llamapack.Dir(target), target); err != nil {
+	if err := Verify(Dir(target), target); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -284,21 +282,21 @@ func invalidBackups(t *testing.T, dir string) []string {
 func TestInstallOffline(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const target = "windows-amd64-cpu"
-	dir := llamapack.Dir(target)
+	dir := Dir(target)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("lib"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Seal(dir, target); err != nil {
+	if err := Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target, true); err != nil {
+	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dir)
@@ -314,7 +312,7 @@ func TestInstallOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target, false); err == nil {
+	if _, err := Install(target, InstallOptions{NoRepair: true, Logf: t.Logf}); err == nil {
 		t.Fatal("accepted modified installation")
 	}
 	if backups := invalidBackups(t, dir); len(backups) != 0 {
@@ -363,7 +361,7 @@ func TestInstallRepairsDamage(t *testing.T) {
 				"release/llama.dll": "lib",
 				"release/ggml.dll":  "ggml",
 			})
-			dir := llamapack.Dir(target)
+			dir := Dir(target)
 			installOK(t, target)
 
 			before, err := os.Stat(dir)
@@ -383,7 +381,7 @@ func TestInstallRepairsDamage(t *testing.T) {
 			}
 
 			damage(t, dir)
-			if err := llamapack.Verify(dir, target); err == nil {
+			if err := Verify(dir, target); err == nil {
 				t.Fatal("damage did not break verification")
 			}
 			installOK(t, target)
@@ -391,7 +389,7 @@ func TestInstallRepairsDamage(t *testing.T) {
 			if len(backups) != 1 {
 				t.Fatalf("backups = %v, want one", backups)
 			}
-			if err := llamapack.Verify(backups[0], target); err == nil {
+			if err := Verify(backups[0], target); err == nil {
 				t.Fatal("backup retained a clean receipt")
 			}
 		})
@@ -407,7 +405,7 @@ func TestInstallRepairsOffline(t *testing.T) {
 		"release/llama.dll": "lib",
 		"release/ggml.dll":  "ggml",
 	})
-	dir := llamapack.Dir(target)
+	dir := Dir(target)
 	installOK(t, target)
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
@@ -421,20 +419,20 @@ func TestInstallRepairKeepsRuntimeWhenDownloadFails(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const target = "windows-amd64-cpu"
 	offlineRelease(t)
-	dir := llamapack.Dir(target)
+	dir := Dir(target)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("lib"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := llamapack.Seal(dir, target); err != nil {
+	if err := Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target, true); err == nil {
+	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err == nil {
 		t.Fatal("expected the download to fail")
 	}
 	if _, err := os.Lstat(dir); err != nil {
@@ -454,7 +452,7 @@ func TestInstallKeepsTwoInvalidBackups(t *testing.T) {
 		"release/llama.dll": "lib",
 		"release/ggml.dll":  "ggml",
 	})
-	dir := llamapack.Dir(target)
+	dir := Dir(target)
 	installOK(t, target)
 	parent := filepath.Dir(dir)
 	base := filepath.Base(dir)

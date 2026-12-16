@@ -2,11 +2,47 @@
 
 [快速开始](README.md) · [原生接入](NATIVE.md) · [平台与动态库](LLAMA.md) · [架构决策](.design/README.md#实现与决策)
 
-- [构建与启动](#task-构建与启动) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
+- [构建与启动](#task-构建与启动) · [首次运行](#首次运行下载的二进制) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
 - [音频输入](#音频输入语音理解) · [嵌入](#嵌入模型与-v1embeddings) · [图像生成与编辑](#图像生成与编辑) · [批量推理](#批量推理v1batches) · [MLX](#mlx仅-macos-arm64)
 - [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
 - [智能体演示](#智能体演示agentqwen)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
+
+## 首次运行（下载的二进制）
+
+从 release 下载二进制后，不需要源码树、`task` 或 Go 工具链，一条命令安装运行时并拉取默认模型：
+
+```sh
+tingly-infer setup                          # qwen2.5-0.5b -> ~/.tingly-infer
+tingly-infer setup --model smollm2-135m --dir /opt/infer --yes
+HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
+```
+
+`setup` 依次识别平台、安装或校验固定版本的 llama.cpp、按目录条目拉取模型到 `<dir>/models/<短名>/`、写 `<dir>/service.yaml`、在本机运行 `plan`，最后打印可直接复制的启动与 `curl` 命令。安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`；已有且摘要一致的文件会跳过，第二次运行不联网。
+
+可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频，含投影器）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+
+```sh
+tingly-infer setup --json                   # 机器可读报告
+tingly-infer setup --offline                # 只用本地 HF 缓存
+tingly-infer setup --no-lib                 # 不安装 llama.cpp（CPU 文本回退 GoInfer）
+```
+
+启动前可运行离线体检：
+
+```sh
+tingly-infer doctor                         # 检查运行时、模型摘要、配置、端口、磁盘、内存和 GPU
+tingly-infer doctor --json
+```
+
+只有错误（配置无法解析、模型缺失或摘要不符、运行时版本不匹配、内存或磁盘不足）返回非零；端口被占用、缺少 llama.cpp、没有 GPU 等以警告结束并保持退出码 0。没有配置、没有网络时也能运行，缺少 `service.yaml` 只给警告。错误会指出补救方向，例如 `HF_ENDPOINT`、`--offline` 或重新运行 `setup`。
+
+```sh
+tingly-infer -config ~/.tingly-infer/service.yaml
+curl -sS http://127.0.0.1:18191/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-0.5b","messages":[{"role":"user","content":"Hello!"}]}'
+```
 
 ## 模型下载（hfcache）
 
