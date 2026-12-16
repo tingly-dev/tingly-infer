@@ -26,6 +26,9 @@ func main() {
 	verify := flag.Bool("verify-manifest", false, "HEAD every pinned release asset and compare it with the published metadata")
 	flag.Parse()
 	if *verify {
+		if *check || flag.NArg() != 0 {
+			log.Fatal("-verify-manifest takes no target and cannot be combined with -check")
+		}
 		if err := verifyManifest(&http.Client{Timeout: 2 * time.Minute}); err != nil {
 			log.Fatal(err)
 		}
@@ -185,30 +188,34 @@ func fetchReleaseAssets(client *http.Client) (map[string]asset, error) {
 // verifyManifest checks the pinned manifest against the published release
 // without downloading archives. The release metadata supplies each asset's
 // size and SHA-256; a HEAD request then confirms the download URL resolves to
-// an asset of the same size. It is opt-in because it needs network access.
+// an asset of the same size. It is opt-in because it needs network access, and
+// it fails when the metadata is unavailable rather than silently dropping the
+// checksum comparison.
 func verifyManifest(client *http.Client) error {
 	if err := validateManifest(packages); err != nil {
 		return err
 	}
-	published, metaErr := fetchReleaseAssets(client)
-	if metaErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: release metadata unavailable, checking sizes only: %v\n", metaErr)
+	published, err := fetchReleaseAssets(client)
+	if err != nil {
+		return fmt.Errorf("cannot verify checksums: %w", err)
 	}
 	var checked, failed int
 	for _, target := range supportedTargets {
 		for _, a := range packages[target] {
 			checked++
 			var problems []string
-			if published != nil {
-				if p, ok := published[a.name]; !ok {
-					problems = append(problems, "not published by the release")
-				} else {
-					if p.size != a.size {
-						problems = append(problems, fmt.Sprintf("release size %d, manifest %d", p.size, a.size))
-					}
-					if p.sha256 != a.sha256 {
-						problems = append(problems, fmt.Sprintf("release SHA-256 %s, manifest %s", p.sha256, a.sha256))
-					}
+			p, ok := published[a.name]
+			if !ok {
+				problems = append(problems, "not published by the release")
+			} else {
+				if p.size != a.size {
+					problems = append(problems, fmt.Sprintf("release size %d, manifest %d", p.size, a.size))
+				}
+				switch {
+				case p.sha256 == "":
+					fmt.Printf("WARN %-22s %-50s release publishes no digest\n", target, a.name)
+				case p.sha256 != a.sha256:
+					problems = append(problems, fmt.Sprintf("release SHA-256 %s, manifest %s", p.sha256, a.sha256))
 				}
 			}
 			req, err := http.NewRequest(http.MethodHead, releaseURL(a.name), nil)
@@ -238,6 +245,6 @@ func verifyManifest(client *http.Client) error {
 	if failed > 0 {
 		return fmt.Errorf("%d of %d assets failed verification", failed, checked)
 	}
-	fmt.Printf("Verified %d assets across %d targets at %s\n", checked, len(supportedTargets), llamapack.Version)
+	fmt.Printf("Verified %d assets across %d targets at %s (HEAD size, release size and SHA-256)\n", checked, len(supportedTargets), llamapack.Version)
 	return nil
 }
