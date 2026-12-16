@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -17,6 +19,8 @@ func TestResolveAssets(t *testing.T) {
 		{Name: "llama-b20000-bin-ubuntu-x64.tar.gz"},
 		{Name: "llama-b20000-bin-ubuntu-vulkan-x64.tar.gz"},
 		{Name: "llama-b20000-bin-win-cpu-x64.zip"},
+		{Name: "llama-b20000-bin-win-cuda-12.4-x64.zip"},
+		{Name: "cudart-llama-bin-win-cuda-12.4-x64.zip"},
 	}}
 	got, err := resolveAssets(rel, "linux-amd64-cpu", "b20000")
 	if err != nil {
@@ -30,6 +34,13 @@ func TestResolveAssets(t *testing.T) {
 	}
 	if _, err := resolveAssets(rel, "plan9-amd64-cpu", "b20000"); err == nil {
 		t.Fatal("accepted an unknown target")
+	}
+	cuda, err := resolveAssets(rel, "windows-amd64-cuda", "b20000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cuda) != 2 || cuda[1].Name != "cudart-llama-bin-win-cuda-12.4-x64.zip" {
+		t.Fatalf("windows cuda assets %+v", cuda)
 	}
 }
 
@@ -126,6 +137,15 @@ func TestFileDigestRejectsSizeChange(t *testing.T) {
 	}
 }
 
+func TestTargetRunnableHere(t *testing.T) {
+	if !targetRunnableHere(runtime.GOOS + "-" + runtime.GOARCH + "-cpu") {
+		t.Fatal("host target should be runnable")
+	}
+	if targetRunnableHere("plan9-amd64-cpu") {
+		t.Fatal("foreign target accepted")
+	}
+}
+
 func TestLibraryFile(t *testing.T) {
 	cases := map[string]string{
 		"linux-amd64-cpu":    "libllama.so",
@@ -152,5 +172,48 @@ func TestIntegrationCommandsQuotesNothing(t *testing.T) {
 	}
 	if fmt.Sprint(plan.Steps[0].Status) != "SKIP" {
 		t.Fatal("planned commands must not claim to have run")
+	}
+}
+
+func TestParseExportsStripsMachOUnderscore(t *testing.T) {
+	got := parseExports("_llama_model_free T 0 40\n_ggml_backend_load_all T 0 8\n", "darwin")
+	if _, ok := got["llama_model_free"]; !ok {
+		t.Fatalf("darwin exports not normalised: %+v", got)
+	}
+	if _, ok := got["_llama_model_free"]; ok {
+		t.Fatal("kept the Mach-O underscore")
+	}
+}
+
+func TestAssetTemplatesMatchInstaller(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "llama", "assets.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`"(llama-[^"]+\.(?:zip|tar\.gz)|cudart-[^"]+\.(?:zip|tar\.gz))"`)
+	expected := map[string]bool{}
+	for _, m := range re.FindAllStringSubmatch(string(data), -1) {
+		expected[m[1]] = true
+	}
+	if len(expected) == 0 {
+		t.Fatal("no installer assets parsed")
+	}
+	used := map[string]bool{}
+	for target, templates := range assetTemplates {
+		for _, tmpl := range templates {
+			name := tmpl
+			if strings.Contains(tmpl, "%s") {
+				name = fmt.Sprintf(tmpl, pinVersion)
+			}
+			if !expected[name] {
+				t.Fatalf("%s: %q is not in script/llama/assets.go", target, name)
+			}
+			used[name] = true
+		}
+	}
+	for name := range expected {
+		if !used[name] {
+			t.Fatalf("installer asset %q is missing from the upgrade table", name)
+		}
 	}
 }

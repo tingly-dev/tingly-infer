@@ -78,7 +78,11 @@ func main() {
 	}
 
 	if o.bindingCheck != "" {
-		if err := runBindingCheckSelf(o.bindingCheck); err != nil {
+		err := runBindingCheckSelf(o.bindingCheck)
+		if errors.Is(err, errProbeUnsupported) {
+			os.Exit(3)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "llama:upgrade-check: binding check:", err)
 			os.Exit(1)
 		}
@@ -218,7 +222,7 @@ func recordBaseline(o options) error {
 	if paths.Model == "" {
 		return errors.New("-model is required to record a chat baseline")
 	}
-	b, skips, err := runBehavior(o.pinLib, paths)
+	b, skips, err := runBehaviorProbe(o.pinLib, paths, filepath.Join(".local", "upgrade", "baseline-probe.json"))
 	if err != nil {
 		return err
 	}
@@ -349,8 +353,12 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 		}
 	}
 	if surface != nil {
-		if problems := surfaceHeaderProblems(surface, pinHeaders); len(problems) > 0 {
-			blockers = append(blockers, "binding surface does not match the pinned headers: "+strings.Join(problems, "; "))
+		mismatch, missing := surfaceHeaderProblems(surface, pinHeaders)
+		if len(mismatch) > 0 {
+			blockers = append(blockers, "binding surface does not match the pinned headers: "+strings.Join(mismatch, "; "))
+		}
+		if len(missing) > 0 {
+			caveats = append(caveats, "surface headers unavailable: "+strings.Join(missing, ", "))
 		}
 	}
 	headerProblems := append(pinProblems, nextProblems...)
@@ -371,11 +379,16 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 	if surface != nil {
 		fields = surfaceFields(surface)
 	}
+	runnable := targetRunnableHere(o.target)
+	missingPin := missingHeaders(pinHeaders)
+	missingNext := missingHeaders(nextHeaders)
 	switch {
+	case !runnable:
+		rep.Layout = &layoutSection{Note: "cross-target: struct layout was not probed on the host"}
 	case o.noProbe:
 		rep.Layout = &layoutSection{Note: "layout probe disabled by -no-probe; manual review required"}
-	case !usableHeaders(pinHeaders) || !usableHeaders(nextHeaders):
-		rep.Layout = &layoutSection{Note: "essential headers (llama.h, mtmd.h) unavailable; manual review required"}
+	case len(missingPin) > 0 || len(missingNext) > 0:
+		rep.Layout = &layoutSection{Note: fmt.Sprintf("required headers unavailable (pin: %s; candidate: %s); manual review required", joinOrNone(missingPin), joinOrNone(missingNext))}
 	default:
 		rep.Layout = buildLayoutSection(pinHdr, nextHdr, work, o.version, fields)
 		if len(rep.Layout.Changed) > 0 || len(rep.Layout.Broken) > 0 {
@@ -393,20 +406,36 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 
 	// The self-owned binding is a separate consumer; check it in a child
 	// process so its llama_backend_init/free cannot disturb the yzma probe.
-	rep.Binding = runBindingGate(candidateDir)
-	if rep.Binding.Status == "FAIL" {
-		blockers = append(blockers, "self-owned binding rejected the candidate: "+rep.Binding.Detail)
-	} else if rep.Binding.Status == "SKIP" {
-		caveats = append(caveats, "self-owned binding check skipped: "+rep.Binding.Detail)
+	if !runnable {
+		rep.Binding = &bindingSection{Status: "SKIP", Detail: fmt.Sprintf("cross-target %s: execution gates need the target host", o.target)}
+		caveats = append(caveats, "self-owned binding check skipped: cross-target")
+	} else {
+		rep.Binding = runBindingGate(candidateDir)
+		if rep.Binding.Status == "FAIL" {
+			blockers = append(blockers, "self-owned binding rejected the candidate: "+rep.Binding.Detail)
+		} else if rep.Binding.Status == "SKIP" {
+			caveats = append(caveats, "self-owned binding check skipped: "+rep.Binding.Detail)
+		}
 	}
 
 	// Behaviour baseline.
 	rep.Behavior = &behaviorSection{Checks: map[string]behaviorCheck{}}
-	if removedRequired(symbols) > 0 {
+	switch {
+	case !runnable:
+		for _, key := range []string{"chat", "embedding", "vision"} {
+			rep.Behavior.Checks[key] = behaviorCheck{Status: "SKIP", Detail: "cross-target: behaviour must run on the target host"}
+		}
+		caveats = append(caveats, "behaviour probe skipped: cross-target")
+	case removedRequired(symbols) > 0:
 		rep.Behavior.Checks["chat"] = behaviorCheck{Status: "SKIP", Detail: "required symbols are missing; the candidate cannot be loaded"}
 		rep.Behavior.Checks["embedding"] = rep.Behavior.Checks["chat"]
 		rep.Behavior.Checks["vision"] = rep.Behavior.Checks["chat"]
-	} else {
+	case rep.Binding.Status == "SKIP":
+		for _, key := range []string{"chat", "embedding", "vision"} {
+			rep.Behavior.Checks[key] = behaviorCheck{Status: "SKIP", Detail: "execution gates unavailable on this platform"}
+		}
+		caveats = append(caveats, "behaviour probe skipped: self-owned binding cannot execute here")
+	default:
 		base, baseErr := readBaseline(o.baseline)
 		if baseErr != nil {
 			return nil, baseErr
@@ -415,8 +444,13 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 		got, skips, probeErr := runBehaviorProbe(candidateDir, paths, filepath.Join(work, "behavior.json"))
 		rep.Behavior.Skips = skips
 		if probeErr != nil {
-			rep.Behavior.Checks["chat"] = behaviorCheck{Status: "ERROR", Detail: probeErr.Error()}
-			blockers = append(blockers, "behaviour probe failed: "+probeErr.Error())
+			if !modelConfigured(o.model) {
+				rep.Behavior.Checks["chat"] = behaviorCheck{Status: "SKIP", Detail: "no chat model configured at " + o.model}
+				caveats = append(caveats, "chat baseline not verified: no chat model")
+			} else {
+				rep.Behavior.Checks["chat"] = behaviorCheck{Status: "ERROR", Detail: probeErr.Error()}
+				blockers = append(blockers, "behaviour probe failed: "+probeErr.Error())
+			}
 		} else if base == nil {
 			rep.Behavior.Checks["chat"] = behaviorCheck{Status: "NO_BASELINE", Detail: "no committed baseline; run -write-baseline against the pin"}
 			caveats = append(caveats, "behaviour baseline missing")
@@ -427,10 +461,28 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 			if base.Pin != pinVersion {
 				caveats = append(caveats, fmt.Sprintf("baseline was recorded for %s, not the pinned %s; re-record it", base.Pin, pinVersion))
 			}
+			if base.LibraryVersion != "" && got.LibraryVersion != "" && base.LibraryVersion != got.LibraryVersion {
+				caveats = append(caveats, fmt.Sprintf("candidate llama_version %s differs from baseline %s", got.LibraryVersion, base.LibraryVersion))
+			}
 			checks := compareBehavior(base, got)
-			rep.Behavior.Checks = checks
 			for _, key := range []string{"chat", "embedding", "vision"} {
 				c := checks[key]
+				if c.Status == "NO_BASELINE" {
+					// Distinguish "not configured now" from "the probe ran
+					// and failed": the latter is a candidate failure even
+					// though the comparison has no vector to use.
+					configured, hasBase, label := probeState(key, o, base)
+					if hasBase {
+						if configured {
+							c = behaviorCheck{Status: "ERROR", Detail: skipDetail(skips, key)}
+							blockers = append(blockers, key+" probe failed: "+c.Detail)
+						} else {
+							c = behaviorCheck{Status: "SKIP", Detail: "baseline has " + label + "; no model configured now"}
+							caveats = append(caveats, key+" baseline not verified: no model configured")
+						}
+						checks[key] = c
+					}
+				}
 				switch c.Status {
 				case "FAIL":
 					blockers = append(blockers, key+" behaviour diverged: "+c.Detail)
@@ -444,12 +496,15 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 					caveats = append(caveats, key+" probe skipped: "+c.Detail)
 				}
 			}
+			rep.Behavior.Checks = checks
 		}
 	}
 
 	// Integration gate.
 	rep.Integration = integrationPlan(o, candidateDir)
-	if o.full {
+	if o.full && !runnable {
+		caveats = append(caveats, "integration gate skipped: cross-target")
+	} else if o.full {
 		if err := runIntegration(ctx, rep.Integration, o, candidateDir); err != nil {
 			blockers = append(blockers, err.Error())
 		}
@@ -465,8 +520,11 @@ func runCheck(ctx context.Context, o options) (*report, error) {
 	return rep, nil
 }
 
-func usableHeaders(h map[string][]byte) bool {
-	return len(h["llama.h"]) > 0 && len(h["mtmd.h"]) > 0
+func joinOrNone(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
 }
 
 func buildHeaderSection(m *symManifest, pin, next map[string][]byte, problems []string) *headerSection {
@@ -825,10 +883,15 @@ func runBehaviorProbe(dir string, paths behaviorPaths, out string) (*behaviorBas
 		args = append(args, "-mmproj", paths.MMProj)
 	}
 	_ = os.Remove(out)
-	cmd := exec.Command(exe, args...)
+	c, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(c, exe, args...)
 	raw, runErr := cmd.CombinedOutput()
 	data, readErr := os.ReadFile(out)
 	if readErr != nil {
+		if c.Err() != nil {
+			return nil, nil, errors.New("behaviour probe timed out after 10m")
+		}
 		msg := strings.TrimSpace(string(raw))
 		if runErr == nil {
 			runErr = readErr
@@ -857,8 +920,46 @@ type bindingSection struct {
 	Detail string `json:"detail"`
 }
 
+var errProbeUnsupported = errors.New("probe unsupported on this platform")
+
+func targetRunnableHere(target string) bool {
+	parts := strings.Split(target, "-")
+	return len(parts) >= 2 && parts[0] == runtime.GOOS && parts[1] == runtime.GOARCH
+}
+
+func modelConfigured(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func probeState(key string, o options, base *behaviorBaseline) (configured, hasBase bool, label string) {
+	switch key {
+	case "embedding":
+		return modelConfigured(o.embed), base != nil && base.Embed != nil, "embedding baseline"
+	case "vision":
+		return modelConfigured(o.vlm) && modelConfigured(o.mmproj), base != nil && base.Vision != nil, "vision baseline"
+	default:
+		return modelConfigured(o.model), base != nil && base.Chat != nil, "chat baseline"
+	}
+}
+
+func skipDetail(skips []string, key string) string {
+	for _, s := range skips {
+		if strings.HasPrefix(s, key+":") {
+			return strings.TrimSpace(strings.TrimPrefix(s, key+":"))
+		}
+	}
+	return "probe produced no result"
+}
+
 func runBindingGate(dir string) *bindingSection {
 	out, err := runBindingCheck(dir)
+	if errors.Is(err, errProbeUnsupported) {
+		return &bindingSection{Status: "SKIP", Detail: "self-owned binding does not support this platform"}
+	}
 	if err != nil {
 		return &bindingSection{Status: "FAIL", Detail: truncate(err.Error(), 800)}
 	}
@@ -875,9 +976,18 @@ func runBindingCheck(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.Command(exe, "-binding-check", dir)
+	c, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(c, exe, "-binding-check", dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+			return "", errProbeUnsupported
+		}
+		if c.Err() != nil {
+			return "", fmt.Errorf("binding check timed out after 2m")
+		}
 		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
@@ -888,6 +998,9 @@ func runBindingCheck(dir string) (string, error) {
 // llama_version() and load the backend plugins from the candidate directory.
 func runBindingCheckSelf(dir string) error {
 	info, err := binding.Check(binding.Options{LibraryPath: dir})
+	if errors.Is(err, binding.ErrUnsupportedPlatform) {
+		return errProbeUnsupported
+	}
 	if err != nil {
 		return err
 	}

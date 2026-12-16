@@ -71,13 +71,15 @@ type visionBaseline struct {
 }
 
 type behaviorBaseline struct {
-	Pin     string          `json:"pin"`
-	Created string          `json:"created"`
-	Host    string          `json:"host"`
-	Threads int             `json:"threads"`
-	Chat    *chatBaseline   `json:"chat,omitempty"`
-	Embed   *embedBaseline  `json:"embedding,omitempty"`
-	Vision  *visionBaseline `json:"vision,omitempty"`
+	Pin            string          `json:"pin"`
+	Created        string          `json:"created"`
+	Host           string          `json:"host"`
+	Threads        int             `json:"threads"`
+	LibraryVersion string          `json:"library_version,omitempty"`
+	LibraryDir     string          `json:"library_dir,omitempty"`
+	Chat           *chatBaseline   `json:"chat,omitempty"`
+	Embed          *embedBaseline  `json:"embedding,omitempty"`
+	Vision         *visionBaseline `json:"vision,omitempty"`
 }
 
 type behaviorPaths struct {
@@ -126,10 +128,12 @@ func runBehavior(libDir string, paths behaviorPaths) (*behaviorBaseline, []strin
 		}
 	}
 	now := behaviorBaseline{
-		Pin:     pinVersion,
-		Created: time.Now().UTC().Format("2006-01-02"),
-		Host:    runtime.GOOS + "/" + runtime.GOARCH,
-		Threads: probeThreads,
+		Pin:            pinVersion,
+		Created:        time.Now().UTC().Format("2006-01-02"),
+		Host:           runtime.GOOS + "/" + runtime.GOARCH,
+		Threads:        probeThreads,
+		LibraryVersion: llama.Version(),
+		LibraryDir:     filepath.Base(filepath.Clean(libDir)),
 	}
 	if paths.Model == "" {
 		skips = append(skips, "chat: no -model / TINGLY_QWEN")
@@ -196,6 +200,9 @@ func probeChat(modelPath string) (*chatBaseline, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !allFinite(logits) {
+		return nil, errors.New("chat logits contain NaN or Inf")
+	}
 	first := append([]float32(nil), logits...)
 	argmax := argmaxOf(first)
 	top := topK(first, 16)
@@ -211,6 +218,9 @@ func probeChat(modelPath string) (*chatBaseline, error) {
 		logits, err = decodeTokens(ctx, []llama.Token{next}, nVocab)
 		if err != nil {
 			return nil, err
+		}
+		if !allFinite(logits) {
+			return nil, errors.New("chat logits contain NaN or Inf")
 		}
 		next = llama.Token(argmaxOf(logits))
 	}
@@ -344,6 +354,9 @@ func probeEmbedding(modelPath string) (*embedBaseline, error) {
 	var sq float64
 	for i, v := range vec {
 		f := float64(v) / norm
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, errors.New("embedding contains NaN or Inf")
+		}
 		out[i] = f
 		sq += f * f
 	}
@@ -358,6 +371,15 @@ func probeEmbedding(modelPath string) (*embedBaseline, error) {
 		Norm:        math.Sqrt(sq),
 		Vector:      out,
 	}, nil
+}
+
+func allFinite(vec []float32) bool {
+	for _, v := range vec {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func l2Norm(vec []float32) float32 {
@@ -414,6 +436,9 @@ func probeVision(modelPath, projector string) (*visionBaseline, error) {
 	if err != nil || len(logits) == 0 {
 		return nil, fmt.Errorf("vision logits (%v)", err)
 	}
+	if !allFinite(logits) {
+		return nil, errors.New("vision logits contain NaN or Inf")
+	}
 	vocab := llama.ModelGetVocab(model)
 	var generated []llama.Token
 	next := llama.Token(argmaxOf(logits))
@@ -428,6 +453,9 @@ func probeVision(modelPath, projector string) (*visionBaseline, error) {
 		logits, err = llama.GetLogitsIth(ctx, -1, int(llama.VocabNTokens(vocab)))
 		if err != nil || len(logits) == 0 {
 			return nil, fmt.Errorf("vision logits (%v)", err)
+		}
+		if !allFinite(logits) {
+			return nil, errors.New("vision logits contain NaN or Inf")
 		}
 		next = llama.Token(argmaxOf(logits))
 	}
@@ -532,6 +560,10 @@ func compareTop(want, got []logitSample) (maxDelta float64, missing int) {
 			missing++
 			continue
 		}
+		if math.IsNaN(v) || math.IsNaN(s.Logit) || math.IsInf(v, 0) || math.IsInf(s.Logit, 0) {
+			missing++
+			continue
+		}
 		if d := math.Abs(v - s.Logit); d > maxDelta {
 			maxDelta = d
 		}
@@ -552,6 +584,9 @@ func compareEmbedding(want, got *embedBaseline) behaviorCheck {
 	var dot, na, nb, maxDelta float64
 	for i := range want.Vector {
 		a, b := want.Vector[i], got.Vector[i]
+		if math.IsNaN(a) || math.IsInf(a, 0) || math.IsNaN(b) || math.IsInf(b, 0) {
+			return behaviorCheck{Status: "FAIL", Detail: fmt.Sprintf("non-finite embedding component at %d", i)}
+		}
 		dot += a * b
 		na += a * a
 		nb += b * b
@@ -560,6 +595,9 @@ func compareEmbedding(want, got *embedBaseline) behaviorCheck {
 		}
 	}
 	cos := dot / (math.Sqrt(na) * math.Sqrt(nb))
+	if math.IsNaN(cos) || math.IsInf(cos, 0) || math.IsNaN(maxDelta) || math.IsInf(maxDelta, 0) {
+		return behaviorCheck{Status: "FAIL", Detail: "embedding cosine or delta is not finite"}
+	}
 	c := behaviorCheck{Status: "PASS", Detail: fmt.Sprintf("dim %d, cosine %.8f, max delta %.6f", len(got.Vector), cos, maxDelta)}
 	if cos < 0.9999 || maxDelta > embedTol {
 		c.Status = "FAIL"

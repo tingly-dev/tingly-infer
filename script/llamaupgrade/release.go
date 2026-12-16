@@ -112,7 +112,12 @@ func resolveAssets(rel *release, target, version string) ([]releaseAsset, error)
 	var out []releaseAsset
 	var missing []string
 	for _, tmpl := range templates {
-		name := fmt.Sprintf(tmpl, version)
+		// Windows cudart names carry no build number; only templates with %s
+		// take the version.
+		name := tmpl
+		if strings.Contains(tmpl, "%s") {
+			name = fmt.Sprintf(tmpl, version)
+		}
 		a, ok := byName[name]
 		if !ok {
 			missing = append(missing, name)

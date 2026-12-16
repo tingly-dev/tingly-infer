@@ -123,21 +123,20 @@ func surfaceFields(s *surfaceDoc) map[string][]string {
 // surfaceHeaderProblems compares the pinned headers fetched for the check
 // with the digests the binding committed. A mismatch means the binding and the
 // runtime pin disagree before the candidate is even considered.
-func surfaceHeaderProblems(s *surfaceDoc, pin map[string][]byte) []string {
-	var problems []string
+func surfaceHeaderProblems(s *surfaceDoc, pin map[string][]byte) (mismatch, missing []string) {
 	for _, h := range s.Headers {
 		name := filepath.Base(h.Path)
 		data, ok := pin[name]
 		if !ok || len(data) == 0 {
-			problems = append(problems, fmt.Sprintf("surface header %s was not fetched", name))
+			missing = append(missing, name)
 			continue
 		}
 		sum := sha256.Sum256(data)
 		if got := hex.EncodeToString(sum[:]); got != strings.ToLower(h.SHA256) {
-			problems = append(problems, fmt.Sprintf("surface %s digest %s does not match pinned header %s", name, short(h.SHA256), short(got)))
+			mismatch = append(mismatch, fmt.Sprintf("surface %s digest %s does not match pinned header %s", name, short(h.SHA256), short(got)))
 		}
 	}
-	return problems
+	return mismatch, missing
 }
 
 // surfaceLayoutProblems checks the binding's recorded offsets against the

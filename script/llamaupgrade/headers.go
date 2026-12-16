@@ -184,6 +184,23 @@ func diffDeclarations(manifest *symManifest, pin, next map[string][]byte) header
 	return d
 }
 
+// probeHeaders are the headers the compiled probe includes (directly or
+// transitively). A missing one means the layout gate cannot run.
+var probeHeaders = []string{
+	"llama.h", "mtmd.h", "ggml.h", "ggml-backend.h",
+	"ggml-cpu.h", "ggml-opt.h", "ggml-alloc.h", "gguf.h",
+}
+
+func missingHeaders(h map[string][]byte) []string {
+	var missing []string
+	for _, name := range probeHeaders {
+		if len(h[name]) == 0 {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
 // layoutFields lists the struct fields yzma fills by value. A moved field
 // silently corrupts native calls, so these are checked with a compiled probe.
 var layoutFields = map[string][]string{

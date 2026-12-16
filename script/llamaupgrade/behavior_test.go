@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,6 +64,10 @@ func TestCompareEmbedding(t *testing.T) {
 	}
 	if c := compareEmbedding(base, &embedBaseline{ModelSHA256: "abc", Vector: []float64{0.6}}); c.Status != "FAIL" {
 		t.Fatalf("dimension mismatch: %s", c.Status)
+	}
+	nan := math.NaN()
+	if c := compareEmbedding(base, &embedBaseline{ModelSHA256: "abc", Vector: []float64{nan, 0.8}}); c.Status != "FAIL" {
+		t.Fatalf("NaN embedding accepted: %s", c.Status)
 	}
 }
 

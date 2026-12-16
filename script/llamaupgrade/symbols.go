@@ -298,35 +298,48 @@ func extractExports(dir, target, lib string) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	os := strings.Split(target, "-")[0]
-	var cmd *exec.Cmd
-	switch os {
-	case "windows":
+	if os == "windows" {
 		if _, err := exec.LookPath("dumpbin"); err != nil {
 			return nil, fmt.Errorf("dumpbin not found; run the check on Windows or install Visual Studio tools")
 		}
-		cmd = exec.Command("dumpbin", "/nologo", "/exports", path)
-	default:
-		nm, err := exec.LookPath("nm")
+		cmd := exec.Command("dumpbin", "/nologo", "/exports", path)
+		out, err := cmd.Output()
 		if err != nil {
-			nm, err = exec.LookPath("llvm-nm")
+			return nil, fmt.Errorf("dumpbin: %w", err)
 		}
+		return parseExports(string(out), os), nil
+	}
+	// GNU nm cannot read Mach-O and binutils is often installed alongside
+	// llvm-nm, so retry the other tool before declaring the library
+	// uninspected.
+	var failures []string
+	for _, tool := range []string{"nm", "llvm-nm"} {
+		nm, err := exec.LookPath(tool)
 		if err != nil {
-			return nil, fmt.Errorf("nm not found")
+			continue
 		}
 		args := []string{"--defined-only", "--format=posix"}
 		if os == "linux" {
 			args = append([]string{"-D"}, args...)
-		} else {
-			args = append([]string{"-g", "-U"}, args...)
 		}
-		cmd = exec.Command(nm, append(args, path)...)
+		cmd := exec.Command(nm, append(args, path)...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %s", tool, strings.TrimSpace(stderr.String())))
+			continue
+		}
+		exports := parseExports(stdout.String(), os)
+		if len(exports) == 0 {
+			failures = append(failures, tool+": no exported symbols")
+			continue
+		}
+		return exports, nil
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %s", cmd.Path, strings.TrimSpace(stderr.String()))
+	if len(failures) == 0 {
+		return nil, fmt.Errorf("nm/llvm-nm not found")
 	}
-	return parseExports(stdout.String(), os), nil
+	return nil, fmt.Errorf("%s", strings.Join(failures, "; "))
 }
 
 // parseExports reads `nm --format=posix` output (`name type value size`) or
@@ -349,7 +362,13 @@ func parseExports(out, os string) map[string]struct{} {
 		if len(fields) < 2 || isDigits(fields[0]) || fields[0] == "U" {
 			continue
 		}
-		exports[fields[0]] = struct{}{}
+		name := fields[0]
+		// Mach-O prefixes C symbols with an underscore; dlsym and the
+		// manifest use the plain C name.
+		if os == "darwin" {
+			name = strings.TrimPrefix(name, "_")
+		}
+		exports[name] = struct{}{}
 	}
 	return exports
 }

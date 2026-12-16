@@ -77,15 +77,15 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **4.5 自持绑定**　工具在子进程中以普通部署的方式调用 [llama.Check](../llama/llama.go)：解析全部绑定符号、校验 `llama_version()`、从候选目录加载 ggml 后端插件。用子进程是为了让绑定的 `llama_backend_init`/`free` 不影响后面的 yzma 行为探测。绑定拒绝候选库即 `NO-GO`；`-symbols-only` 不运行这一步。项目符号是 yzma 清单的子集，但绑定有独立的符号表和版本字符串，升级后两者都必须通过。
 
-**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线绑定录制主机的 CPU、线程数（固定 4）与库版本，行为探测在子进程中执行，候选库崩溃或内存破坏只会让该步失败并写入报告，不会带走工具本身。用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
+**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线记录录制主机的 OS/架构、线程数（固定 4）、候选目录名与库自报的 `llama_version()`；CPU 型号不写入，logits 仍随 CPU/SIMD 变化。行为探测在子进程中执行，候选库崩溃或内存破坏只会让该步失败并写入报告，不会带走工具本身。用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
 
 **6. 集成门槛**　`-full` 用候选库作为 `YZMA_LIB` 运行 `task e2e` 和 `task soak -- -duration 1m`，环境里沿用 `TINGLY_QWEN`、`TINGLY_EMBED`、`TINGLY_VLM`、`TINGLY_MMPROJ`。不传 `-full` 时报告打印可直接复制的完整命令，结论记为 caveat。
 
 **结果（2026-12-16）**　固定版 b13171 全项通过：317 个 required 符号、317 条声明、97 个布局值、自持绑定加载通过、聊天/嵌入/视觉基线与录制值完全一致，结论 `GO`；b13358（同日晚间发行）同样 0 符号缺失、0 声明变化、0 布局变化，行为逐 token 一致，仅因未跑集成门槛记为 `GO-WITH-CAVEATS`。两次都不改动 pin。
 
-移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`script/llama/assets.go` 的文件名/大小/摘要与 `LLAMA.md`，按需更新安装器目标测试；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
+移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`script/llama/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
-**限制**　绑定 surface 的符号目前是 yzma 清单的子集，但两者分别校验；`-surface` 可指向其他清单。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
+**限制**　绑定 surface 的符号目前是 yzma 清单的子集，但两者分别校验；`-surface` 可指向其他清单。交叉目标只做符号检查，绑定与行为门槛记为 caveat；头文件缺失同样降级为 caveat，只有摘要不一致或布局变化才是阻断项。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 
 ## 后端职责
 

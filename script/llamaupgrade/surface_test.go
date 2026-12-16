@@ -88,8 +88,12 @@ func TestSurfaceHeaderAndLayoutProblems(t *testing.T) {
 		Size   int    `yaml:"size"`
 	}{Name: "n_tokens", Offset: 0})
 
-	if got := surfaceHeaderProblems(s, map[string][]byte{"llama.h": []byte("x")}); len(got) != 1 {
-		t.Fatalf("header problems %v", got)
+	mismatch, missing := surfaceHeaderProblems(s, map[string][]byte{"llama.h": []byte("x")})
+	if len(mismatch) != 1 || len(missing) != 0 {
+		t.Fatalf("header problems: mismatch=%v missing=%v", mismatch, missing)
+	}
+	if _, missing := surfaceHeaderProblems(s, nil); len(missing) != 1 {
+		t.Fatalf("missing header not reported: %v", missing)
 	}
 	probe := map[string]string{"sizeof:llama_batch": "56", "offset:llama_batch.n_tokens": "0"}
 	if got := surfaceLayoutProblems(s, probe); len(got) != 0 {
