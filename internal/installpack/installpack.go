@@ -36,12 +36,23 @@ func EnvTrue(name string) (bool, error) {
 	return on, nil
 }
 
+// RepairEnabled combines the -no-repair flag with its environment equivalent.
+// Repair stays enabled unless either requests strict refusal. A malformed
+// environment value is an error even when the flag already disables repair.
+func RepairEnabled(noRepair bool, env string) (bool, error) {
+	off, err := EnvTrue(env)
+	if err != nil {
+		return false, err
+	}
+	return !noRepair && !off, nil
+}
+
 // MoveAside atomically renames dir to "<dir>.invalid-<UTC timestamp>" on the
 // same filesystem and deletes the oldest such siblings until at most
-// KeepInvalid remain. It returns the backup path (empty when the rename
-// failed) and the paths it deleted so the caller can log them. A successful
-// rename is not undone when pruning fails; err then reports the cleanup
-// problem and the backup path is still returned.
+// KeepInvalid remain, counting the new backup. It returns the backup path
+// (empty when the rename failed) and the paths it deleted so the caller can
+// log them. A successful rename is not undone when pruning fails; err then
+// reports the cleanup problem and the backup path is still returned.
 func MoveAside(dir string, now time.Time) (backup string, removed []string, err error) {
 	parent := filepath.Dir(dir)
 	prefix := filepath.Base(dir) + ".invalid-"
@@ -60,26 +71,32 @@ func MoveAside(dir string, now time.Time) (backup string, removed []string, err 
 	if err := os.Rename(dir, backup); err != nil {
 		return "", nil, fmt.Errorf("move invalid installation %s aside: %w", dir, err)
 	}
-	removed, err = prune(parent, prefix)
+	removed, err = prune(parent, prefix, filepath.Base(backup))
 	return backup, removed, err
 }
 
 // prune deletes the oldest backups in parent whose names start with prefix,
-// keeping the newest KeepInvalid. Backup names sort chronologically.
-func prune(parent, prefix string) ([]string, error) {
+// keeping the newest KeepInvalid. The backup named keep is never a candidate:
+// a clock that moved backwards must not make the fresh backup look oldest.
+func prune(parent, prefix, keep string) ([]string, error) {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
-			names = append(names, entry.Name())
+		name := entry.Name()
+		if strings.HasPrefix(name, prefix) && name != keep {
+			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
+	keepOld := KeepInvalid - 1
+	if keepOld < 0 {
+		keepOld = 0
+	}
 	var removed []string
-	for len(names) > KeepInvalid {
+	for len(names) > keepOld {
 		path := filepath.Join(parent, names[0])
 		names = names[1:]
 		if err := os.RemoveAll(path); err != nil {

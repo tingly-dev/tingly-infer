@@ -106,6 +106,66 @@ func TestMoveAsideAvoidsSameSecondCollision(t *testing.T) {
 	}
 }
 
+func TestMoveAsideProtectsFreshBackupWhenClockMovesBack(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "target")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	future := []string{
+		filepath.Join(parent, "target.invalid-20270101T000000Z"),
+		filepath.Join(parent, "target.invalid-20270102T000000Z"),
+	}
+	for _, path := range future {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)
+	backup, removed, err := MoveAside(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || removed[0] != future[0] {
+		t.Fatalf("removed = %v, want [%s]", removed, future[0])
+	}
+	if _, err := os.Lstat(backup); err != nil {
+		t.Fatalf("fresh backup was pruned: %v", err)
+	}
+	if _, err := os.Lstat(future[1]); err != nil {
+		t.Fatalf("newest future backup removed: %v", err)
+	}
+}
+
+func TestRepairEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		noRepair bool
+		env      string
+		want     bool
+		ok       bool
+	}{
+		{"default", false, "", true, true},
+		{"flag", true, "", false, true},
+		{"env-true", false, "1", false, true},
+		{"env-false", false, "0", true, true},
+		{"flag-wins-over-false-env", true, "0", false, true},
+		{"malformed-env", false, "yes", false, false},
+		{"malformed-env-with-flag", true, "yes", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_INSTALLPACK_REPAIR", tc.env)
+			got, err := RepairEnabled(tc.noRepair, "TEST_INSTALLPACK_REPAIR")
+			if (err == nil) != tc.ok {
+				t.Fatalf("err = %v, want ok = %v", err, tc.ok)
+			}
+			if err == nil && got != tc.want {
+				t.Fatalf("got = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEnvTrue(t *testing.T) {
 	for _, tc := range []struct {
 		value string

@@ -37,11 +37,9 @@ func main() {
 		}
 		return
 	}
-	repair := !*noRepair
-	if env, err := installpack.EnvTrue("SDCPP_NO_REPAIR"); err != nil {
+	repair, err := installpack.RepairEnabled(*noRepair, "SDCPP_NO_REPAIR")
+	if err != nil {
 		log.Fatal(err)
-	} else if env {
-		repair = false
 	}
 	if err := install(target, repair); err != nil {
 		log.Fatal(err)
@@ -55,6 +53,7 @@ func install(target string, repair bool) error {
 		return fmt.Errorf("no pinned library for %q", target)
 	}
 	dir := sdcpppack.Dir(target)
+	replace := false
 	if _, err := os.Lstat(dir); err == nil {
 		verifyErr := sdcpppack.Verify(dir, target)
 		if verifyErr == nil {
@@ -64,16 +63,7 @@ func install(target string, repair bool) error {
 			return verifyErr
 		}
 		fmt.Printf("Verification failed (%v); reinstalling\n", verifyErr)
-		backup, removed, err := installpack.MoveAside(dir, time.Now())
-		if backup != "" {
-			fmt.Println("Moved invalid installation to:", backup)
-		}
-		for _, path := range removed {
-			fmt.Println("Removed old invalid installation:", path)
-		}
-		if err != nil {
-			return err
-		}
+		replace = true
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -105,6 +95,25 @@ func install(target string, repair bool) error {
 	}
 	if err := sdcpppack.Seal(stage, target); err != nil {
 		return err
+	}
+	// Only move the old directory once a verified replacement is staged, so a
+	// failed download leaves the existing installation in place.
+	if replace {
+		backup, removed, err := installpack.MoveAside(dir, time.Now())
+		if backup != "" {
+			fmt.Println("Moved invalid installation to:", backup)
+		}
+		for _, path := range removed {
+			fmt.Println("Removed old invalid installation:", path)
+		}
+		if err != nil {
+			if backup == "" {
+				return err
+			}
+			// The damaged directory is preserved; a cleanup failure must not
+			// block the reinstall.
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
 	}
 	return os.Rename(stage, dir)
 }

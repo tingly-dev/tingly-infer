@@ -378,6 +378,38 @@ func TestInstallRepairsOffline(t *testing.T) {
 	installOK(t, target)
 }
 
+// TestInstallRepairKeepsRuntimeWhenDownloadFails proves the old directory is
+// moved aside only after a verified replacement is staged.
+func TestInstallRepairKeepsRuntimeWhenDownloadFails(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const target = "linux-amd64-cpu"
+	saved := releaseURL
+	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
+	t.Cleanup(func() { releaseURL = saved })
+	dir := sdcpppack.Dir(target)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libstable-diffusion.so"), []byte("lib"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sdcpppack.Seal(dir, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libstable-diffusion.so"), []byte("bad"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := install(target, true); err == nil {
+		t.Fatal("expected the download to fail")
+	}
+	if _, err := os.Lstat(dir); err != nil {
+		t.Fatalf("damaged runtime removed after a failed download: %v", err)
+	}
+	if backups := invalidBackups(t, dir); len(backups) != 0 {
+		t.Fatalf("backups = %v, want none", backups)
+	}
+}
+
 // TestInstallKeepsTwoInvalidBackups proves the rotation bound: two pre-existing
 // backups plus two repairs leave the two newest and delete the older ones.
 func TestInstallKeepsTwoInvalidBackups(t *testing.T) {
