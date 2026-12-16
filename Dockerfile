@@ -5,9 +5,10 @@
 #   docker build --target slim -t tingly-infer:slim .   # binary only
 #   docker build --target cpu  -t tingly-infer:cpu  .   # binary + llama.cpp CPU + SmolLM2 135M
 #
-# The cpu image answers http://127.0.0.1:18191/v1 as soon as it starts. Both
-# images run as uid 65532, keep models and libraries under /data, and work with
-# a read-only root filesystem (`--read-only --tmpfs /tmp`).
+# The cpu image is ready at http://127.0.0.1:18191/v1 as soon as it starts; the
+# first request loads the baked-in model. Both images run as uid 65532, keep
+# models and libraries under /data, and work with a read-only root filesystem
+# (`--read-only --tmpfs /tmp`).
 ARG GO_VERSION=1.27
 
 # ---------------------------------------------------------------- builder
@@ -29,16 +30,20 @@ RUN GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -buildvcs=false \
 # Assets are a separate stage so the slim image does not download a runtime
 # or model it never ships.
 FROM build AS assets
-ARG TARGETARCH=amd64
-# Pinned llama.cpp CPU runtime (checks every download against the manifest).
-RUN go run ./script/llama "linux-${TARGETARCH}-cpu" \
-    && mkdir -p /out/lib \
-    && cp -a "lib/b13171/linux-${TARGETARCH}-cpu/." /out/lib/
-# Pinned demo model from the catalog. `pull` verifies the SHA-256 and size
-# declared in the config before publishing the file.
-RUN mkdir -p /data/models \
-    && cp deploy/container/smollm2.yaml /out/smollm2.yaml \
-    && /out/tingly-infer pull --config /out/smollm2.yaml
+# A llama.cpp-backed entry from the embedded catalog (override with --build-arg
+# DEMO_MODEL=...). One `setup` call installs the pinned llama.cpp runtime under
+# /data/lib/<version>/<target>, pulls the catalog weights into
+# /data/models/<name>/ and writes /data/service.yaml pointing at both. The
+# image therefore has a single source of truth for the model pins instead of a
+# second hand-written pull config that must be kept in sync.
+# The runtime download cache is only useful for a reinstall, so drop it.
+ARG DEMO_MODEL=smollm2-135m
+RUN /out/tingly-infer setup --yes --model "${DEMO_MODEL}" --dir /data \
+    && if grep -q 'library: "none"' /data/service.yaml; then \
+         echo "DEMO_MODEL=${DEMO_MODEL} has no llama.cpp runtime; the cpu image cannot serve it" >&2; \
+         exit 1; \
+       fi \
+    && rm -rf /data/lib/*/.archives
 
 # ---------------------------------------------------------------- runtime
 FROM debian:bookworm-slim AS runtime
@@ -70,10 +75,9 @@ VOLUME ["/data/models", "/data/lib"]
 CMD ["-model", "/data/models/model.gguf", "-lib", "/data/lib", "-host", "0.0.0.0", "-port", "18191"]
 
 # -------------------------------------------------------------------- cpu
-# Binary, llama.cpp CPU runtime and the SmolLM2 135M Q8_0 demo model.
+# Binary, llama.cpp CPU runtime and the SmolLM2 135M Q8_0 demo model, all
+# installed by `setup` in the assets stage together with /data/service.yaml.
 FROM runtime AS cpu
-COPY --from=assets /out/lib/ /data/lib/
-COPY --from=assets /data/models/ /data/models/
-COPY --from=assets /out/smollm2.yaml /etc/tingly-infer/smollm2.yaml
+COPY --from=assets /data/ /data/
 VOLUME ["/data/models", "/data/lib"]
-CMD ["-config", "/etc/tingly-infer/smollm2.yaml", "-host", "0.0.0.0"]
+CMD ["-config", "/data/service.yaml", "-host", "0.0.0.0"]

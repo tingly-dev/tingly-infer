@@ -31,6 +31,12 @@ tingly-infer setup --no-lib --json                  # 不装 llama.cpp，输出�
 
 安装器部分从 `script/llama` 抽到 `internal/llamapack`：资产清单、下载、暂存安装和修复轮转都是库函数，`script/llama` 只剩参数解析。`setup`、源码树的 `task llama:fetch` 和测试因此安装同一份字节，而不是互相调用 shell。
 
+## 分发入口
+
+`install.sh` 装完只打印下一步：`tingly-infer setup --yes`、`tingly-infer doctor`，以及无网络时的 `bundle export`／`bundle import`。安装器不再给出手写的 `-lib/-model` 示例，避免和目录里的默认条目分叉。
+
+`cpu` 镜像在构建期执行 `tingly-infer setup --yes --model smollm2-135m --dir /data`：运行库、权重和 `/data/service.yaml` 都由同一条目录路径产生，镜像里不再保留单独的 pull 配置。`DEMO_MODEL` 构建参数可以换目录条目。
+
 ## doctor
 
 ```sh

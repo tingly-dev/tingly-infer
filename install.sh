@@ -64,7 +64,7 @@ if [ -n "${VERSION:-}" ]; then
 else
 	latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
 		"https://github.com/$REPO/releases/latest") ||
-		die "cannot resolve the latest release; set VERSION=vX.Y.Z or BASE_URL"
+		die "cannot resolve the latest release; set VERSION=vX.Y.Z (BASE_URL only changes where files are downloaded from)"
 	case "$latest" in
 	*/releases/tag/*) version=${latest##*/} ;;
 	*) die "no published release found (resolved '$latest'); set VERSION=vX.Y.Z" ;;
@@ -154,7 +154,19 @@ case ":$PATH:" in
 *":$BIN_DIR:"*) ;;
 *) say "Add $BIN_DIR to PATH, then open a new shell." ;;
 esac
+# The binary alone cannot serve: point at the command that installs the runtime
+# and a model, then at the offline check. setup prints the exact serve command
+# for the directory and model it chose, so do not duplicate it here.
 say "Next:"
-say "  tingly-infer --version"
-say "  tingly-infer -lib /path/to/llama.cpp -model /path/to/model.gguf -host 0.0.0.0"
+say "  tingly-infer setup --yes"
+say "      install the pinned llama.cpp runtime and a starter model, write a"
+say "      service file, then print the serve and curl commands"
+say "  tingly-infer doctor"
+say "      check the installed binary, runtime and model files offline"
+say ""
+say "No network on this host? Export a bundle where the models already are,"
+say "copy it over, then import it here:"
+say "  tingly-infer bundle export --config SERVICE.yaml"
+say '  tingly-infer bundle import tingly-infer-bundle.tar.gz --dest "${TINGLY_INFER_DIR:-$HOME/.tingly-infer}"'
+say ""
 say "Run 'tingly-infer -h' for every serving option."

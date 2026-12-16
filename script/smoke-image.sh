@@ -35,5 +35,5 @@ echo
 
 curl -fsS "$BASE/v1/chat/completions" \
 	-H 'Content-Type: application/json' \
-	-d '{"model":"smollm2-135m-instruct-q8-0","messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":32}'
+	-d '{"model":"smollm2-135m","messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":32}'
 echo
