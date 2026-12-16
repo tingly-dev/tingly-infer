@@ -481,6 +481,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		adapters = configuredAdapterStates(o.Adapters)
 	}
 	ep := &endpoint{spec: spec, caps: st.Capabilities, policy: o.Policy, backend: st.Backend, batch: o.Batch, window: st.Context, batchTokens: o.BatchTokens, adapters: adapters,
+		digests:   o.digestCache,
 		kv:        kvStats(spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		quant:     st.Quant, resident: st.Resident, gpuDevice: st.GPUDevice, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
@@ -644,6 +645,7 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	ep := &endpoint{
 		spec: model.Spec{Info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "image"}},
 		caps: Capabilities{Image: true}, backend: "sdcpp", image: b,
+		digests:      o.digestCache,
 		admission:    scheduler.NewAdmission(1, o.Queue, o.QueueTimeout),
 		observations: new(observe.Recorder), remote: r, gpuDevice: device,
 	}

@@ -50,7 +50,12 @@ type configFile struct {
 			DefaultMaxTokens *int `yaml:"defaultMaxTokens"`
 			// ContextOverflow is "error" or "truncate" for a prompt that does
 			// not fit the window. Omitted keeps the backwards-compatible error.
-			ContextOverflow *string        `yaml:"contextOverflow"`
+			ContextOverflow *string `yaml:"contextOverflow"`
+			// DigestCacheFile opts into a cross-process digest cache. Empty
+			// leaves the persistent cache disabled; only the in-process cache
+			// runs. The file must live in a directory only the deployment
+			// operator can write.
+			DigestCacheFile *string        `yaml:"digestCacheFile"`
 			Parallel        *int           `yaml:"parallel"`
 			Queue           *int           `yaml:"queue"`
 			QueueTimeout    *time.Duration `yaml:"queueTimeout"`
@@ -653,6 +658,13 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 			*r.Library = filepath.Join(filepath.Dir(path), lib)
 		}
 	}
+	if r.DigestCacheFile != nil {
+		file := strings.TrimSpace(*r.DigestCacheFile)
+		if file != "" && !filepath.IsAbs(file) {
+			file = filepath.Join(filepath.Dir(path), file)
+		}
+		*r.DigestCacheFile = file
+	}
 	// The same flag parsers and validation run for both configuration sources.
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -663,6 +675,7 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "observe", s.Observe)
 	setDefault(values, "request-ring", s.RequestRing)
 	setDefault(values, "lib", r.Library)
+	setDefault(values, "digest-cache-file", r.DigestCacheFile)
 	setDefault(values, "llama-binding", r.LlamaBinding)
 	setDefault(values, "pinned-only", r.PinnedOnly)
 	setDefault(values, "context", r.Context)

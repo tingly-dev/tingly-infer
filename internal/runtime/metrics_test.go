@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -255,5 +257,46 @@ func TestToolGrammarMetrics(t *testing.T) {
 		if got := metricValue(t, samples, name, "model", "m", "replica", "0"); got != want {
 			t.Fatalf("%s = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// Persistent digest counters reach /metrics with bounded labels, and status
+// reports whether the persistent cache is enabled.
+func TestDigestCacheMetrics(t *testing.T) {
+	st := Status{DigestCache: &model.DigestStats{
+		Enabled: true, Persistent: true, PersistentHits: 2, PersistentMisses: 3,
+		Entries: 1, PersistentEntries: 1,
+	}}
+	var b strings.Builder
+	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}); err != nil {
+		t.Fatal(err)
+	}
+	samples := parseMetrics(t, b.String())
+	for name, want := range map[string]float64{
+		"tingly_infer_digest_cache_enabled":                 1,
+		"tingly_infer_digest_cache_persistent":              1,
+		"tingly_infer_digest_cache_persistent_hits_total":   2,
+		"tingly_infer_digest_cache_persistent_misses_total": 3,
+		"tingly_infer_digest_cache_entries":                 1,
+		"tingly_infer_digest_cache_persistent_entries":      1,
+	} {
+		if got := metricValue(t, samples, name, "model", "m", "replica", "0"); got != want {
+			t.Fatalf("%s = %v, want %v", name, got, want)
+		}
+	}
+
+	cache := model.NewModelDigestCache()
+	if err := cache.EnablePersistent(filepath.Join(t.TempDir(), "digests.json")); err != nil {
+		t.Fatal(err)
+	}
+	ep := &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 0, 0), observations: new(observe.Recorder), digests: cache}
+	got := ep.status()
+	if got.DigestCache == nil || !got.DigestCache.Persistent || !got.DigestCache.Enabled {
+		t.Fatalf("endpoint status: %+v", got.DigestCache)
+	}
+	var opts CPUOptions
+	opts.SetDigestCache(cache)
+	if !effectiveOptions(opts).PersistentDigestCache {
+		t.Fatal("effective options hide the persistent digest cache")
 	}
 }

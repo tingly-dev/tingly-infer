@@ -40,6 +40,10 @@ type DigestCache struct {
 	trustAll bool
 	mu       sync.Mutex
 	entries  map[string]digestEntry
+	// persist, when non-nil, mirrors trusted entries in an operator-selected
+	// file so a later process can reuse them. It is disabled by default and
+	// never present in strict mode.
+	persist *persistentDigestCache
 }
 
 type digestEntry struct {
@@ -149,16 +153,30 @@ func (c *DigestCache) Lookup(path string, st os.FileInfo) (string, bool) {
 		return "", false
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	e, ok := c.entries[abs]
-	if !ok {
-		return "", false
+	persist := c.persist
+	if ok && e.size == st.Size() && e.mtime == st.ModTime().UnixNano() && e.dev == dev && e.ino == ino {
+		c.mu.Unlock()
+		return e.sum, true
 	}
-	if e.size != st.Size() || e.mtime != st.ModTime().UnixNano() || e.dev != dev || e.ino != ino {
+	if ok {
 		delete(c.entries, abs)
-		return "", false
 	}
-	return e.sum, true
+	c.mu.Unlock()
+	// A process-local miss may still be a cross-process hit. The persistent
+	// lookup re-stats the file itself and requires every key field to match.
+	if persist != nil {
+		if sum, ok := persist.lookup(abs, st); ok {
+			c.mu.Lock()
+			if c.entries == nil {
+				c.entries = make(map[string]digestEntry)
+			}
+			c.entries[abs] = digestEntry{size: st.Size(), mtime: st.ModTime().UnixNano(), dev: dev, ino: ino, sum: sum}
+			c.mu.Unlock()
+			return sum, true
+		}
+	}
+	return "", false
 }
 
 // Store records the digest of a trusted file. A file outside the trusted
@@ -176,11 +194,15 @@ func (c *DigestCache) Store(path string, st os.FileInfo, sum string) {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[string]digestEntry)
 	}
 	c.entries[abs] = digestEntry{size: st.Size(), mtime: st.ModTime().UnixNano(), dev: dev, ino: ino, sum: sum}
+	persist := c.persist
+	c.mu.Unlock()
+	if persist != nil {
+		persist.store(abs, st, sum)
+	}
 }
 
 // Len reports how many digests the cache holds. It is used by diagnostics and
@@ -192,6 +214,48 @@ func (c *DigestCache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
+}
+
+// DigestStats is a snapshot of one digest cache. PersistentHits and
+// PersistentMisses count lookups that reached the persistent file after a
+// process-local miss; a process-local hit is not counted again.
+type DigestStats struct {
+	Enabled           bool   `json:"enabled"`
+	Persistent        bool   `json:"persistent"`
+	PersistentHits    uint64 `json:"persistent_hits"`
+	PersistentMisses  uint64 `json:"persistent_misses"`
+	Entries           int    `json:"entries"`
+	PersistentEntries int    `json:"persistent_entries,omitempty"`
+}
+
+// Stats returns a snapshot for /healthz and /metrics. A nil cache reports
+// Enabled=false.
+func (c *DigestCache) Stats() DigestStats {
+	if c == nil {
+		return DigestStats{}
+	}
+	c.mu.Lock()
+	s := DigestStats{Enabled: true, Entries: len(c.entries)}
+	persist := c.persist
+	c.mu.Unlock()
+	if persist != nil {
+		persistent := persist.stats()
+		s.Persistent = true
+		s.PersistentHits = persistent.hits
+		s.PersistentMisses = persistent.misses
+		s.PersistentEntries = persistent.entries
+	}
+	return s
+}
+
+// PersistentEnabled reports whether entries are mirrored to a cache file.
+func (c *DigestCache) PersistentEnabled() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.persist != nil
 }
 
 // errDigestStop ends a streaming digest early when the caller already has a

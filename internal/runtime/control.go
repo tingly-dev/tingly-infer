@@ -134,6 +134,9 @@ type Status struct {
 	Worker *WorkerStatus `json:"worker,omitempty"`
 	// CacheAdmin counts operator cache actions for this replica.
 	CacheAdmin *CacheAdminStats `json:"cache_admin,omitempty"`
+	// DigestCache reports the process-wide digest cache taken at snapshot
+	// time. PersistentHits/Misses count cross-process file lookups.
+	DigestCache *model.DigestStats `json:"digest_cache,omitempty"`
 }
 
 // RuntimeOptionsStatus is the effective runtime configuration of one text
@@ -155,6 +158,9 @@ type RuntimeOptionsStatus struct {
 	// LlamaBinding is the effective llama.cpp binding. It is omitted for the
 	// default yzma binding so existing status payloads do not change.
 	LlamaBinding string `json:"llama_binding,omitempty"`
+	// PersistentDigestCache reports whether -digest-cache-file is active for
+	// newly resolved models in this process.
+	PersistentDigestCache bool `json:"persistent_digest_cache,omitempty"`
 }
 
 func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
@@ -167,6 +173,7 @@ func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
 	if o.LlamaBinding == llamacpp.BindingOwn {
 		s.LlamaBinding = llamacpp.BindingOwn
 	}
+	s.PersistentDigestCache = o.DigestCache().PersistentEnabled()
 	if o.SessionTTL > 0 {
 		s.SessionTTL = o.SessionTTL.String()
 	}
@@ -362,6 +369,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		LoRA:         len(adapters) > 0,
 	}
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens, adapters: adapters,
+		digests:   o.digestCache,
 		kv:        kvStats(m.Spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
@@ -410,6 +418,15 @@ func kvStats(spec model.Spec, o CPUOptions) *KVStats {
 }
 
 func (e *endpoint) status() Status {
+	s := e.snapshotStatus()
+	if e.digests != nil {
+		d := e.digests.Stats()
+		s.DigestCache = &d
+	}
+	return s
+}
+
+func (e *endpoint) snapshotStatus() Status {
 	if e.image != nil {
 		return e.image.status(e)
 	}
@@ -803,7 +820,8 @@ type endpoint struct {
 	batchTokens  int
 	window       int
 	close        func() error
-	remote       *remote       // isolated instance, nil in-process
-	image        *imageBackend // diffusion instance, nil for chat
-	admin        adminCounters // operator cache action counters
+	remote       *remote            // isolated instance, nil in-process
+	image        *imageBackend      // diffusion instance, nil for chat
+	digests      *model.DigestCache // process-local digest cache, nil in strict mode
+	admin        adminCounters      // operator cache action counters
 }

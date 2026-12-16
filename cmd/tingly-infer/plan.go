@@ -179,11 +179,17 @@ func runPlan(args []string, out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
+		if err := applyDigestCacheFile(&opts, svc.digestCacheFile); err != nil {
+			return err
+		}
 		configs, err = resolveModelsWith(*configPath, entries, opts, svc.pinned, nil)
 		if err != nil {
 			return fmt.Errorf("config %s: %w", *configPath, err)
 		}
 	} else {
+		if err := applyDigestCacheFile(&opts, svc.digestCacheFile); err != nil {
+			return err
+		}
 		if *image {
 			m := infer.ImageModel{Diffusion: *modelPath}
 			configs = []infer.ModelConfig{{Image: &m, Options: opts}}

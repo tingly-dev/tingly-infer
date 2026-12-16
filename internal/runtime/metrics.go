@@ -133,6 +133,14 @@ func addSource(x *observe.Exposition, src metricSource) {
 	if st := src.status; st != nil {
 		g("model_loaded", "1 while the replica's weights are loaded.", 1)
 		g("context_tokens", "Configured context window.", float64(st.Context))
+		if d := st.DigestCache; d != nil {
+			g("digest_cache_enabled", "1 when whole-file digest reuse is enabled.", boolGauge(d.Enabled))
+			g("digest_cache_persistent", "1 when a cross-process digest cache file is enabled.", boolGauge(d.Persistent))
+			c("digest_cache_persistent_hits", "Persistent digest lookups that matched every key field.", float64(d.PersistentHits))
+			c("digest_cache_persistent_misses", "Persistent digest lookups that hashed because no entry matched every key field.", float64(d.PersistentMisses))
+			g("digest_cache_entries", "Digests held by the process-local cache.", float64(d.Entries))
+			g("digest_cache_persistent_entries", "Digests held by the cross-process cache file.", float64(d.PersistentEntries))
+		}
 		if kv := st.KV; kv != nil {
 			g("kv_cache_bytes", "Estimated KV cache bytes for all configured contexts.", float64(kv.Bytes))
 			g("kv_cache_slots", "Contexts included in the KV cache estimate.", float64(kv.Slots))

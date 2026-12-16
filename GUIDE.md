@@ -946,7 +946,13 @@ task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 ./tingly-infer -config config/local.yaml -digest-cache /models,/opt/weights
 # 关闭复用：每次打开都读取并摘要全部字节
 ./tingly-infer -config config/local.yaml -strict-digest
+# 跨进程持久缓存（opt-in，默认关闭；strict 模式忽略且不写入）
+./tingly-infer -config config/local.yaml -digest-cache-file /models/.digest-cache.json
 ```
+
+YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所在目录解析。持久缓存只在进程内缓存未命中时查询，键为解析后的绝对路径、设备号、inode、大小与 mtime（纳秒）；查找会重新 stat，任一字段不符就重新摘要并覆盖条目。文件用临时文件加 rename 原子替换，权限 0600，上限 4096 条与 1 MiB；损坏、截断、超标或未知 schema 会被丢弃重建；多个进程用 `PATH.lock` 的 advisory lock 串行化，短超时后降级为摘要而不阻塞打开。`validate` 和 `plan` 接受同一 flag，`validate` 的报告中会显示持久缓存是否启用；服务的 `/healthz` 状态与 `/metrics` 的 `tingly_infer_digest_cache_*` 指标报告启用状态和命中/未命中计数。
+
+持久缓存的信任边界与进程内缓存相同但影响更久：能写该文件、又能保持某文件设备号、inode、大小与 mtime 的人可以影响该文件的准入。因此缓存文件必须放在只有部署运营方能写的目录（推荐与模型目录同级），不要放在 `/tmp` 等全局可写位置；需要以读取全部字节作为准入凭证时使用 `-strict-digest` 或 `-pinned-only`。
 
 缓存的假设是运营方只通过原子重命名发布权重：原地改写并恢复原大小与 mtime 的文件会命中旧摘要，所以模型目录必须由运营方控制。`-model-dir` 扫描到的文件、以及指向共享 HF 缓存的硬链接也在信任边界内；如果有下载器或其他进程可能原地改写它们，请使用 `-strict-digest`。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节。新进程的第一次打开、隔离 worker 与 `-inspect` 也会重新读取全部字节。`crypto/sha256` 在 amd64 上使用 AVX2（有 SHA-NI 时用 SHA-NI），在 arm64 上使用 Armv8 SHA2 指令，已经是本机可用的最快实现；实测第三方 `sha256-simd` 与标准库在两种架构上相同，645 MiB 文件的严格摘要约 2.4 s（文件流式 280 MB/s，内存缓冲约 290 MB/s），这也是关闭缓存时的下限。见[模型身份与信任](.design/models.md#文件身份与信任)。
 

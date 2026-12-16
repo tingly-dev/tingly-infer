@@ -111,13 +111,6 @@ func run() error {
 	if *timing {
 		opts.SetTiming(true)
 	}
-	cache, cacheErr := digestCachePolicy(*strictDigest, *digestCache, flagSet("digest-cache"))
-	if cacheErr != nil {
-		return cacheErr
-	}
-	if cache != nil {
-		opts.SetDigestCache(cache)
-	}
 	// Command-line values keep overriding the file on every reload.
 	cli := map[string]string{}
 	flag.Visit(func(f *flag.Flag) { cli[f.Name] = f.Value.String() })
@@ -133,6 +126,15 @@ func run() error {
 			return fmt.Errorf("config %s: %w", *config, err)
 		}
 		*catalog = *config
+	}
+	// The cache file may come from spec.runtime.digestCacheFile, so build the
+	// cache after the file has been applied to the flags.
+	cache, cacheErr := digestCachePolicy(*strictDigest, *digestCache, flagSet("digest-cache"), svc.digestCacheFile)
+	if cacheErr != nil {
+		return cacheErr
+	}
+	if cache != nil {
+		opts.SetDigestCache(cache)
 	}
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
@@ -502,7 +504,9 @@ var (
 // -strict-digest restores the read-every-byte behavior, and -digest-cache
 // narrows reuse to explicit directories instead of every configured path. An
 // explicitly empty -digest-cache keeps its old meaning and disables reuse.
-func digestCachePolicy(strict bool, dirs string, dirsSet bool) (*infer.DigestCache, error) {
+// -digest-cache-file opts into a cross-process file; strict mode ignores it and
+// never writes it.
+func digestCachePolicy(strict bool, dirs string, dirsSet bool, file string) (*infer.DigestCache, error) {
 	dirs = strings.TrimSpace(dirs)
 	if strict {
 		if dirs != "" {
@@ -518,9 +522,20 @@ func digestCachePolicy(strict bool, dirs string, dirsSet bool) (*infer.DigestCac
 		if err != nil {
 			return nil, fmt.Errorf("-digest-cache: %w", err)
 		}
+		if file = strings.TrimSpace(file); file != "" {
+			if err := cache.EnablePersistent(file); err != nil {
+				return nil, fmt.Errorf("-digest-cache-file: %w", err)
+			}
+		}
 		return cache, nil
 	}
-	return infer.NewModelDigestCache(), nil
+	cache := infer.NewModelDigestCache()
+	if file = strings.TrimSpace(file); file != "" {
+		if err := cache.EnablePersistent(file); err != nil {
+			return nil, fmt.Errorf("-digest-cache-file: %w", err)
+		}
+	}
+	return cache, nil
 }
 
 // flagSet reports whether the named flag appeared on the command line, which

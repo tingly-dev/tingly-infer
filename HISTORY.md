@@ -47,6 +47,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 
 | 2026-12-16 | 本分支 | 严格摘要测量：标准库 AVX2 与 sha256-simd 相同，不新增依赖；服务默认复用受信摘要，`-strict-digest` 全量读取 |
 | 2026-12-16 | 本分支 | 批量 CLI 下载（`FetchMany`）：同一仓库多文件一次解析，冷缓存 320→90 ms（3.5×），热缓存持平 |
+| 2026-12-16 | 本分支 | opt-in 持久摘要缓存：新进程 645 MiB 首次 open 3.05 s → 0.21 s，跨进程命中不重读权重 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
 
@@ -193,6 +194,36 @@ Linux amd64（Xeon E5-2698 v4 @ 2.2 GHz，80 线程，AVX2，无 `sha_ni`、无 
 服务进程现在默认复用未变化文件的摘要，所以重载与空闲卸载后再加载从约 2.76 s 降到约 0.46 s（约 −83%）；新进程第一次打开仍付 2.4–2.8 s，这是单流 SHA-256 在本机的下限。`-strict-digest` 恢复每次读取全部字节，`-digest-cache` 把复用收窄到显式目录，两者互斥；显式传入空的 `-digest-cache` 仍表示不复用。`-pinned`/`pinnedOnly` 准入始终忽略缓存并读取全部字节（否则原地改写并恢复元数据可以绕过内置摘要白名单），新进程首次打开、隔离 worker 与 `-inspect` 也全量摘要。inode 为 0 的挂载（部分 FUSE/网络文件系统）不使用缓存，避免键退化为大小与 mtime。摘要值没有变化：缓存复用同一个 SHA-256，既有测试逐项比较严格与缓存路径的 ID、模板摘要与组合身份，实测文件摘要与 `sha256sum` 相同。
 
 测试：`TestModelDigestCacheTrustsConfiguredPaths` 覆盖默认缓存的未命中/命中，`TestModelDigestCacheStillInvalidates` 覆盖大小、mtime 与 inode 变化失效，`TestPinnedResolveIgnoresDigestCache` 覆盖 pinned 准入忽略缓存并重新摘要，`TestFileIdentityRejectsZeroInode` 覆盖 inode 为 0 的挂载，`TestDigestCachePolicy` 覆盖默认、严格、显式空目录、目录限定与互斥组合；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 通过。设计见[模型身份](.design/models.md#文件身份与信任)。
+
+## 2026-12-16 · opt-in 持久摘要缓存
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0。Qwen2.5-0.5B-Instruct Q8_0，
+675,710,816 B（约 645 MiB），SHA-256 `ca59ca7f…6844e`。每次测量都是一次新的
+`tingly-infer validate --config …` 进程，配置只声明该权重并使用
+`runtime.library: none`，因此数字包含读头、解析、分词器与模板选择，只差摘要
+路径。主机与其他线程共享，测量前后 loadavg 为 5.48/5.82/8.22 → 6.42/6.04/8.24。
+
+| 路径 | 第 1 次 | 第 2 次 | 第 3 次 | 说明 |
+|---|---:|---:|---:|---|
+| 改前：无持久缓存（每进程全量摘要） | 3.29 s | 2.77 s | 3.05 s | 默认进程内缓存对新进程无效 |
+| `-digest-cache-file`，新文件（未命中） | 3.02 s | 2.55 s | 3.20 s | 摘要后写入缓存 |
+| `-digest-cache-file`，命中 | 0.21 s | 0.20 s | 0.21 s | 另两次 0.19 s / 0.27 s；另有一次 2.43 s 的主机负载异常 |
+
+命中时只读取 322 B 的缓存文件，不再读取 645 MiB 权重；中位数从 3.05 s
+降到约 0.21 s（约 −93%）。缓存条目记录绝对路径、设备号、inode、大小与
+mtime（纳秒），任何一项不符都会重新摘要并覆盖；文件权限 0600，写路径为
+同目录临时文件加 rename。`-strict-digest` 不创建、不读取也不写入该文件。
+
+测试：`TestPersistentDigestCacheHitAcrossProcesses` 覆盖跨进程命中与权限，
+`TestPersistentDigestCacheMismatchRehashes` 逐项改写设备号、inode、大小、
+mtime 与路径，`TestPersistentDigestCacheCorruptFiles` 覆盖垃圾、截断、错误
+schema 与超过 1 MiB 的文件，`TestPersistentDigestCacheCapsEntries` 覆盖 4096
+条上限，`TestPersistentDigestCacheConcurrentWriters` 覆盖同一文件的并发写入，
+`TestPersistentDigestCacheRefusesSymlink` 覆盖符号链接拒绝，
+`TestDigestMatchesSHA256Sum` 与系统 `sha256sum` 比较摘要（设置 `TINGLY_QWEN`
+时还比较真实权重）。`TestDigestCacheFilePolicy` 覆盖 strict 忽略与配置校验，
+`TestDigestCacheMetrics` 覆盖状态与 `/metrics` 计数。`CGO_ENABLED=0 go test
+./...`、`go vet ./...`、`task build:matrix` 通过。设计见[模型身份](.design/models.md#文件身份与信任)。
 
 ## 2026-12-16 · 后端横向基准（yzma / own / GoInfer CPU）
 
