@@ -411,6 +411,11 @@ type symbols struct {
 	llamaGetMemory                      func(contextHandle) memoryHandle
 	llamaMemorySeqRm                    func(memoryHandle, int32, int32, int32) bool
 	llamaMemorySeqCp                    func(memoryHandle, int32, int32, int32, int32)
+	llamaMemoryClear                    func(memoryHandle, bool)
+	llamaMemorySeqPosMax                func(memoryHandle, int32) int32
+	llamaStateSeqGetSize                func(contextHandle, int32) uintptr
+	llamaStateSeqGetData                func(contextHandle, *uint8, uintptr, int32) uintptr
+	llamaStateSeqSetData                func(contextHandle, *uint8, uintptr, int32) uintptr
 	ggmlBackendDevCount                 func() uintptr
 	ggmlBackendDevGet                   func(uintptr) backendDevHandle
 	ggmlBackendDevName                  func(backendDevHandle) string
@@ -476,6 +481,11 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaGetMemory, h, "llama_get_memory", &missing)
 	bindSymbol(&s.llamaMemorySeqRm, h, "llama_memory_seq_rm", &missing)
 	bindSymbol(&s.llamaMemorySeqCp, h, "llama_memory_seq_cp", &missing)
+	bindSymbol(&s.llamaMemoryClear, h, "llama_memory_clear", &missing)
+	bindSymbol(&s.llamaMemorySeqPosMax, h, "llama_memory_seq_pos_max", &missing)
+	bindSymbol(&s.llamaStateSeqGetSize, h, "llama_state_seq_get_size", &missing)
+	bindSymbol(&s.llamaStateSeqGetData, h, "llama_state_seq_get_data", &missing)
+	bindSymbol(&s.llamaStateSeqSetData, h, "llama_state_seq_set_data", &missing)
 	bindSymbol(&s.ggmlBackendDevCount, h, "ggml_backend_dev_count", &missing)
 	bindSymbol(&s.ggmlBackendDevGet, h, "ggml_backend_dev_get", &missing)
 	bindSymbol(&s.ggmlBackendDevName, h, "ggml_backend_dev_name", &missing)
@@ -612,6 +622,11 @@ var symbolNames = []string{
 	"llama_get_memory",
 	"llama_memory_seq_rm",
 	"llama_memory_seq_cp",
+	"llama_memory_clear",
+	"llama_memory_seq_pos_max",
+	"llama_state_seq_get_size",
+	"llama_state_seq_get_data",
+	"llama_state_seq_set_data",
 	"ggml_backend_dev_count",
 	"ggml_backend_dev_get",
 	"ggml_backend_dev_name",
@@ -704,6 +719,11 @@ var symbolSignatures = map[string]string{
 	"llama_get_memory":                         "struct llama_memory_i* llama_get_memory(const struct llama_context*)",
 	"llama_memory_seq_rm":                      "bool llama_memory_seq_rm(struct llama_memory_i*, int32_t, int32_t, int32_t)",
 	"llama_memory_seq_cp":                      "void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)",
+	"llama_memory_clear":                       "void llama_memory_clear(struct llama_memory_i*, bool)",
+	"llama_memory_seq_pos_max":                 "int32_t llama_memory_seq_pos_max(struct llama_memory_i*, int32_t)",
+	"llama_state_seq_get_size":                 "size_t llama_state_seq_get_size(struct llama_context*, int32_t)",
+	"llama_state_seq_get_data":                 "size_t llama_state_seq_get_data(struct llama_context*, uint8_t*, size_t, int32_t)",
+	"llama_state_seq_set_data":                 "size_t llama_state_seq_set_data(struct llama_context*, const uint8_t*, size_t, int32_t)",
 	"ggml_backend_dev_count":                   "size_t ggml_backend_dev_count()",
 	"ggml_backend_dev_get":                     "struct ggml_backend_device* ggml_backend_dev_get(size_t)",
 	"ggml_backend_dev_name":                    "const char* ggml_backend_dev_name(struct ggml_backend_device*)",

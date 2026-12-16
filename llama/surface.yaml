@@ -174,6 +174,21 @@ symbols:
     - name: llama_memory_seq_cp
       signature: void llama_memory_seq_cp(struct llama_memory_i*, int32_t, int32_t, int32_t, int32_t)
       hash: d3bdc1a34f42fe8977677351c21f040ee26efddf8eaf5e330863d66f9f29f55f
+    - name: llama_memory_clear
+      signature: void llama_memory_clear(struct llama_memory_i*, bool)
+      hash: 534b532ec88ac2e359a5de41e478bf46852017221dbbfe5f85fd8c03f99a0456
+    - name: llama_memory_seq_pos_max
+      signature: int32_t llama_memory_seq_pos_max(struct llama_memory_i*, int32_t)
+      hash: 71bb85c345b46d138abb6524007d0f8a3f48bfe42230284055ac48c6801513af
+    - name: llama_state_seq_get_size
+      signature: size_t llama_state_seq_get_size(struct llama_context*, int32_t)
+      hash: 1f52eca3cf75a5b77ac7379454c584d12e696f3da7371eb932371e54f0f764d0
+    - name: llama_state_seq_get_data
+      signature: size_t llama_state_seq_get_data(struct llama_context*, uint8_t*, size_t, int32_t)
+      hash: 152a6aa7f46d7ed48187b328fa91b2a0f4f973b146e9b5a4afe2dd90f964184b
+    - name: llama_state_seq_set_data
+      signature: size_t llama_state_seq_set_data(struct llama_context*, const uint8_t*, size_t, int32_t)
+      hash: 8d47f9743f7bfd06a1408f8d3ec7c895cda621f5482d8e5a951bfedfe35162a5
     - name: ggml_backend_dev_count
       signature: size_t ggml_backend_dev_count()
       hash: a53543e7a46263b53f96421b72134b21245d3af52ff3eff5f5b994671bb29d1a

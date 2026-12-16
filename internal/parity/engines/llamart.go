@@ -863,6 +863,56 @@ func (s *llamartSession) Clear() error {
 
 func (s *llamartSession) Position() int { return s.pos }
 
+// Save copies the sequence KV through llama_state_seq_get_data, the call the
+// production offload tier uses.
+func (s *llamartSession) Save() ([]byte, error) {
+	size, err := s.state.StateSeqSize(0)
+	if err != nil {
+		return nil, err
+	}
+	if size == 0 {
+		return nil, errors.New("sequence has no state to save")
+	}
+	buf := make([]byte, size)
+	n, err := s.state.StateSeqGetData(0, buf)
+	if err != nil {
+		return nil, err
+	}
+	if n != size {
+		return nil, fmt.Errorf("state copied %d of %d bytes", n, size)
+	}
+	return buf, nil
+}
+
+// Restore copies a saved payload into an empty session and derives the
+// position from llama.cpp's metadata, so a payload that restores fewer
+// positions than expected is detected here instead of in the next decode.
+func (s *llamartSession) Restore(data []byte) error {
+	if s.pos != 0 || len(s.logits) != 0 {
+		return errors.New("restore into a used session")
+	}
+	n, err := s.state.StateSeqSetData(0, data)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return fmt.Errorf("state restored %d of %d bytes", n, len(data))
+	}
+	mem, err := s.state.Memory()
+	if err != nil {
+		return err
+	}
+	last, err := mem.SeqPosMax(0)
+	if err != nil {
+		return err
+	}
+	if last < 0 {
+		return errors.New("restored sequence is empty")
+	}
+	s.pos = int(last) + 1
+	return nil
+}
+
 func (s *llamartSession) Close() error {
 	if s.state != nil {
 		err := s.state.Free()

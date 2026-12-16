@@ -100,3 +100,12 @@ type Session interface {
 	Position() int
 	Close() error
 }
+
+// OffloadSession is implemented by sessions that can copy their sequence KV
+// out and back through the binding's sequence-state interface. The harness
+// closes the source session before restoring, so the state must come entirely
+// from the payload, like an evicted entry restored from host RAM.
+type OffloadSession interface {
+	Save() ([]byte, error)
+	Restore(data []byte) error
+}

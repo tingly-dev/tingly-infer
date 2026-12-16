@@ -206,7 +206,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **共存与单次加载**　两个绑定可在同一进程 A/B。`initNative` 用一个互斥量固定库目录，并以 `ready` 标记 llama.cpp 后端只初始化一次：先加载的绑定执行 `llama_backend_init` 与 `ggml_backend_load_all_from_path`，后加载的绑定通过 `llama.Options.SkipBackendInit` 只解析符号；`ggml.Guard` 仍记录该目录，阻止另一个不同 ggml 构建进入进程。dlopen 对同一文件返回同一映射，符号表各自独立。隔离 worker 通过现有 JSON 配置携带 `LlamaBinding`，子进程按同一路径加载。
 
-**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载。llama.cpp 内建模板渲染已由自持绑定的 `Library.ChatBuiltinTemplates`/`ChatApplyTemplate` 覆盖，`own` 不再拒绝该项；GPU 卸载与设备选择也已在 `own` 上接入。选择 `own` 时加载或请求阶段对其余路径返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
+**仍只在 yzma**　本节记录的是迁移当时的状态：mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载。这些表面随后都已迁到自持绑定（见[设备与卸载绑定](#设备与卸载绑定2026-12-16)、[嵌入、适配器与媒体迁移](#嵌入适配器与媒体迁移2026-12-16)与[KV 分层卸载迁移](#kv-分层卸载迁移2026-12-16)）。
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity:llamart` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
@@ -230,7 +230,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 ## 嵌入、适配器与媒体迁移（2026-12-16）
 
-**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；迁移后 own 只剩 KV offload 需要 yzma。设备放置与卸载见上一节，内建模板渲染见[迁移门禁](#迁移门禁2026-12-16)。
+**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；本节完成时 own 只剩 KV offload 需要 yzma，该项已由[下一节](#kv-分层卸载迁移2026-12-16)迁移。设备放置与卸载见上一节，内建模板渲染见[迁移门禁](#迁移门禁2026-12-16)。
 
 **嵌入**　[own_embed.go](../internal/backend/llamacpp/own_embed.go) 与 yzma 的 `Embed` 逐条对齐：`add_special=true` 分词、`BatchTokens` 限制每次原生调用、256 序列与 8192 位置的切分、encoder-only 检查点走 `Encode`、读取上下文实际 pooling 后再取每序列池化向量并做 L2 归一化。公共绑定新增 `llama_pooling_type` 与 `Context.PoolingType`，所以 pooling 不匹配仍在原生调用前报错。聊天模型声明 pooling 时同时提供 Chat 与 Embed；encoder-only 检查点只提供 Embed，隔离 worker 沿用既有 `EmbedRequest`/`EmbedReply` 帧。
 
@@ -242,4 +242,18 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA。`task parity:llamart` 10 pass、0 fail、1 skip（`lfm2-audio` 缺资产），其中 bge-embed 与 qwen25-lora 的向量/logits `max_abs=0`，smolvlm-vision 回答一致。`task e2e -- -only embeddings,vision,audio,lora -llama-binding=own` 3 pass、1 skip（音频资产未固定）、0 fail；embeddings 与 yzma 同为 dim=384、相近 0.882/无关 0.332，vision 回答 `"Red."`，LoRA 适配器改变输出且 scale 0 等于基础权重。新增 [own_surfaces_live_test.go](../internal/backend/llamacpp/own_surfaces_live_test.go) 用生产加载器做 A/B：嵌入逐分量相等、适配器文本相同、视觉提示 token 与回答逐字相同。文本子集 `task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 仍 5/5。1 分钟混合负载 soak（`-llama-binding own -embed-model bge -sessions 0 -kv-offload-mib 0`）VERDICT PASS：250 请求、0 失败、0 server error，goroutine 与 fd 回到基线。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
-**限制**　只剩 KV offload 未迁移；GPU 设备放置与卸载已由上一节覆盖，但尚未在真机验收。本地没有 LFM2-Audio 权重与投影，音频用例按资产缺失 skip；own 与 yzma 的音频路径共用同一 `EvalChunks`/分块代码，但仍需在有资产的主机上补一次实测。
+**限制**　GPU 设备放置与卸载已由上一节覆盖，但尚未在真机验收。本地没有 LFM2-Audio 权重与投影，音频用例按资产缺失 skip；own 与 yzma 的音频路径共用同一 `EvalChunks`/分块代码，但仍需在有资产的主机上补一次实测。KV offload 不在本节的限制内，已由[下一节](#kv-分层卸载迁移2026-12-16)迁移。
+
+## KV 分层卸载迁移（2026-12-16）
+
+**背景**　[分层 KV 卸载](prefix.md#分层-kv-卸载)把因槽满或显存回收而淘汰的前缀/会话 KV 暂存到主机内存或磁盘，命中时恢复。它的保存与恢复一直只由 yzma 的 `StateSeqGetData`/`StateSeqSetData` 提供，`own` 在选项解析阶段被拒绝。迁移完嵌入、适配器、媒体与设备放置后，这是 yzma 的最后一个调用面。
+
+**绑定补齐**　[surface.yaml](../llama/surface.yaml) 增加五个符号：`llama_state_seq_get_size`、`llama_state_seq_get_data`、`llama_state_seq_set_data`、`llama_memory_seq_pos_max` 与 `llama_memory_clear`。公共包新增 `Context.StateSeqSize`、`Context.StateSeqGetData`、`Context.StateSeqSetData`、`Memory.SeqPosMax` 与 `Memory.Clear`。与 C 声明一致，状态缓冲区是 `uint8_t*`，Go 侧以 `[]byte` 传入，生成器无需额外覆盖。
+
+**复用而非分叉**　[own_kv.go](../internal/backend/llamacpp/own_kv.go) 的 `ownKV` 实现与 yzma 相同的 `cache.Offloader`：负载前缀是 `sha256(指纹)`，恢复前校验前缀，位置数用 `MemorySeqPosMax` 核对。运行时层一行未改：指纹（模型摘要、后端、量化、设备、GPU 层数与切分、窗口、KV 类型）、隔离键、RAM/磁盘预算、进程主机账本、LRU、覆盖去重、写盘协程、占位、指标和 `Forget*` 删除路径全部共用。`Runtime` 选项不再拒绝 `own` 的 `OffloadMiB`/`OffloadDiskMiB`/`OffloadDir`。
+
+**保留的保证**　恢复仍然延迟到 decode 时：`Restore` 只把负载挂在新状态上，创建 context（需要显存租约）后由 `applyPending` 调用 `StateSeqSetData` 并核对位置；失败时调用分层传入的 `failed` 回调计入 `restore_failures` 并清空序列，请求退回冷预填充而不是报错。`release`/`Dispose` 一并丢弃未应用的负载，避免媒体重建上下文时恢复过期状态。指纹摘要、负载 SHA-256、磁盘文件头与“读取不越过预期长度”的校验都在运行时层，未变。
+
+**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0，694 token 提示、单前缀槽、`-kv-offload-mib 256`；每条绑定跑主机层与强制写盘两次，每次冷算后由另一范围挤出、恢复再重复。own 主机层：冷算 3.96 s，恢复 0.44 s，复用 693/694 token，`Restores=3`、`RestoreFailures=0`；own 强制写盘：冷算 3.60 s，恢复 0.55 s，`Spills=2`。同机 yzma 主机层冷算 3.61 s、恢复 0.40 s，写盘恢复 0.52 s；两者输出与复用计数一致。[对拍门禁](parity.md#迁移门禁基线2026-12-16)新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话再重放尾部，恢复后的 logits 在两条绑定间逐位相同（`max_abs=0`，`task parity:llamart` 11 pass、1 skip）。`TestOffloadRestore` 的 `llama-own-host`/`llama-own-disk` 子测试覆盖上述耗时与计数；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
+
+**限制**　GPU 上的卸载仍未在真机验收：CPU 主机的状态拷贝只覆盖 host 记忆体路径，设备后端由 llama.cpp 内部处理。跨绑定共用同一指纹，但两条绑定各自的实例使用独立的 `kv-*` 子目录，不会读到对方的文件；若运维把同一目录分配给两个进程，仍是未定义行为（既有约束）。

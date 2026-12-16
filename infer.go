@@ -33,8 +33,7 @@ const (
 	// LlamaBindingOwn is the self-owned public llama package. It covers chat,
 	// sessions, prefix reuse, batching, native grammar, device placement and
 	// offload from the same resolved options as yzma, pooled embeddings, LoRA
-	// adapters, mtmd media and declared built-in templates; only KV offload
-	// still requires yzma.
+	// adapters, mtmd media, declared built-in templates and tiered KV offload.
 	LlamaBindingOwn = llamacpp.BindingOwn
 )
 

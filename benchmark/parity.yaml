@@ -81,6 +81,14 @@ cases:
     reuse_prefix: "Explain in two sentences why the sky is blue."
     max_tokens: 4
 
+  # Sequence state saved, evicted and restored into a fresh session.
+  - name: qwen25-offload
+    model: qwen25
+    kind: offload
+    prompt: "Explain in two sentences why the sky is blue. Keep the answer short and factual."
+    reuse_prefix: "Explain in two sentences why the sky is blue."
+    max_tokens: 4
+
   # Quantized KV cache with the same generated tokens as the f16 case shape.
   - name: qwen25-kv-q8
     model: qwen25

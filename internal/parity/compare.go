@@ -151,3 +151,10 @@ func valueAt(v []float32, i int) float32 {
 	}
 	return v[i]
 }
+
+// compareExact requires bit-identical rows. It is used where two bindings run
+// the same native call and any difference is a migration defect, not
+// accumulation drift.
+func compareExact(stage string, a, b []float32) (*Divergence, vectorDiff) {
+	return compareVector(stage, a, b, 0, 0, 0)
+}

@@ -590,6 +590,44 @@ func (s *paritySession) Clear() error {
 
 func (s *paritySession) Position() int { return s.pos }
 
+// Save copies the sequence KV with the same call the production yzma offload
+// path uses.
+func (s *paritySession) Save() ([]byte, error) {
+	size := llama.StateSeqGetSize(s.state, 0)
+	if size == 0 {
+		return nil, errors.New("sequence has no state to save")
+	}
+	buf := make([]byte, size)
+	if n := llama.StateSeqGetData(s.state, buf, 0); n != size {
+		return nil, fmt.Errorf("state copied %d of %d bytes", n, size)
+	}
+	return buf, nil
+}
+
+// Restore copies a saved payload into an empty session and derives the
+// position from llama.cpp's metadata.
+func (s *paritySession) Restore(data []byte) error {
+	if s.pos != 0 || len(s.logits) != 0 {
+		return errors.New("restore into a used session")
+	}
+	if n := llama.StateSeqSetData(s.state, data, 0); n != uint64(len(data)) {
+		return fmt.Errorf("state restored %d of %d bytes", n, len(data))
+	}
+	mem, err := llama.GetMemory(s.state)
+	if err != nil {
+		return err
+	}
+	last, err := llama.MemorySeqPosMax(mem, 0)
+	if err != nil {
+		return err
+	}
+	if last < 0 {
+		return errors.New("restored sequence is empty")
+	}
+	s.pos = int(last) + 1
+	return nil
+}
+
 func (s *paritySession) Close() error {
 	if s.state != 0 {
 		llama.Free(s.state)

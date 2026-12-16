@@ -23,7 +23,7 @@ flowchart TB
     R --> Q[准入与 KV 租用]
     Q --> T[模板与输入编码]
     T --> C[GoInfer Generate]
-    T -->|独立上下文| L[yzma / llama.cpp Decode]
+    T -->|独立上下文| L[llama 绑定 / llama.cpp Decode]
     T --> B[Infer 动态批处理] --> L
     V[显存预算] --> E
     V --> L
@@ -38,7 +38,7 @@ flowchart TB
 
 | 主题 | 实现说明 | 设计决策 |
 |---|---|---|
-| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md)、[故障隔离](isolation.md) | [后端职责](execution.md#后端职责)、[受监管的 llama.cpp 子进程](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型) |
+| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md)、[故障隔离](isolation.md) | [后端职责](execution.md#后端职责)、[受监管的 llama.cpp 子进程](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)、[yzma 退役清单](yzma-retirement.md) |
 | 原生接入 | [生成与协议](generation.md)、[图像输入](generation.md#图像输入)、[音频输入](generation.md#音频输入)、[嵌入请求](generation.md#嵌入请求)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic 内容块](gateway-usage.md#决策在原生类型中采用-anthropic-内容块) |
 | LoRA 适配器 | [实例生命周期](lifecycle.md#lora-适配器生命周期)、[请求与缓存分区](prefix.md#缓存隔离) | [清单、校验与选择](models.md#lora-适配器) |
 | 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置)、[多实例调度](lifecycle.md#多实例调度)、[部署前校验与拉取](lifecycle.md#部署前校验与拉取) | [多卡分层与设备预算](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分) |

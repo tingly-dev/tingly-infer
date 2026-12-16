@@ -19,6 +19,7 @@ YAML 用例矩阵 → 引擎 B 执行 ─┘
 | 对话 | `Model.Chat`，复用生产模板、工具语法、采样和流式输出路径 |
 | 逐 token 解码 | `Session.Prefill` / `Decode` / `Logits` |
 | KV 序列操作 | `Session.Truncate` / `Clear` / `Position` |
+| KV 卸载 | 可选 `OffloadSession.Save` / `Restore`，对应 `llama_state_seq_get_data` / `set_data` 与 `llama_memory_seq_pos_max` |
 | 向量 | `Model.Embed`，返回按 L2 归一化的向量 |
 | 多模态 | 可选 `MediaModel.Answer`，提示中的 `{{media}}` 由引擎替换为模型实际标记。yzma 侧支持图像与 WAV 音频；无法读取的格式返回 `ErrUnsupported` 并记为 skip |
 | 适配器 | `Options.Adapters`，每个会话创建时应用 |
@@ -62,6 +63,7 @@ cases:
 | `completion` | 提示 token、首步 logits、贪心 token、文本 | `prompt`, `max_tokens`, `add_bos`, `kv_type` |
 | `chat` | 生产路径的可见文本、token 数、停止原因 | `messages`, `tools`, `thinking` |
 | `prefix` | 同引擎 KV 截断复用与全量预填一致，再跨引擎比较 | `prompt`, `reuse_prefix` |
+| `offload` | 前缀 KV 拷出后关闭源上下文，再恢复进新会话并重放尾部；同引擎恢复与全量预填一致，跨引擎恢复 logits 逐位相同 | `prompt`, `reuse_prefix` |
 | `embed` | 每个文本的向量 | `texts` |
 | `media` | 多模态回答文本完全一致 | `prompt`, `media` |
 | LoRA | 在 `completion` 上加 `adapters`；可选 `verify_scale_zero`、`require_effect` | `adapters` |
@@ -101,7 +103,7 @@ task parity:llamart
 
 ## 迁移门禁基线（2026-12-16）
 
-[迁移清单](../benchmark/parity-llamart.yaml)与默认清单逐用例相同，`engines.a` 为 yzma、`engines.b` 为 `llamart`。它把 `required` 固定为除音频外的十个用例（skip 即失败），并把 logits/embedding 容差从基线的 `1e-2`/`1e-3` 收紧到 `1e-6`；两个实现调用同一份 libllama 与 libmtmd，当前 logits 与向量 `max_abs` 为 0。在 Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA 上执行 `task parity:llamart`，结果如下：
+[迁移清单](../benchmark/parity-llamart.yaml)与默认清单逐用例相同，`engines.a` 为 yzma、`engines.b` 为 `llamart`。它把 `required` 固定为除音频外的十一个用例（skip 即失败），并把 logits/embedding 容差从基线的 `1e-2`/`1e-3` 收紧到 `1e-6`；两个实现调用同一份 libllama 与 libmtmd，当前 logits 与向量 `max_abs` 为 0。在 Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA 上执行 `task parity:llamart`，结果如下：
 
 | 用例 | 结果 | 数值 |
 | --- | --- | --- |
@@ -109,6 +111,7 @@ task parity:llamart
 | qwen25-chat | pass | 可见文本、token 数、停止原因一致 |
 | qwen25-tools | pass | 工具调用与文本一致，原生 grammar 路径与 yzma 一致 |
 | qwen25-prefix | pass | 全量预填与 KV 截断复用均与 yzma 逐位一致，`max_abs=0` |
+| qwen25-offload | pass | 前缀 KV 拷出、关闭源上下文、恢复后重放尾部；恢复 logits 与 yzma 逐位相同（`compareExact`），`max_abs=0` |
 | qwen25-kv-q8 | pass | q8_0 KV 与 yzma q8_0 一致，`max_abs=0` |
 | qwen3-thinking-on / qwen3-thinking-off | pass | 文本与 token 数一致 |
 | bge-embed | pass | 三条文本的 L2 归一化向量逐位一致，`max_abs=0`，cosine 1 |
@@ -124,7 +127,7 @@ task parity:llamart
 
 1. `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，覆盖声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的模型都内嵌 Jinja 或使用纯 prompt，没有触发这一项的检查点，因此矩阵不增加用例；[llama/chat_test.go](../llama/chat_test.go) 用合成 GGUF 和全名单逐字节对拍 yzma，并在缺失环境变量时 skip。
 
-embedding、适配器、mtmd 与 chat-template 已完成；`bge-embed`、`qwen25-lora` 与 `smolvlm-vision` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go) 与 [llama/chat_test.go](../llama/chat_test.go)：前者只经公共包检查向量、metadata、scale 0 与 mtmd eval，后者检查内建名单、渲染字节与默认模板读取，环境缺失时 skip；生产加载器的 A/B 在 [own_surfaces_live_test.go](../internal/backend/llamacpp/own_surfaces_live_test.go)。
+embedding、适配器、mtmd、chat-template 与 KV 卸载已完成；`bge-embed`、`qwen25-lora`、`smolvlm-vision` 与 `qwen25-offload` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go) 与 [llama/chat_test.go](../llama/chat_test.go)：前者只经公共包检查向量、metadata、scale 0 与 mtmd eval，后者检查内建名单、渲染字节与默认模板读取，环境缺失时 skip；生产加载器的 A/B 在 [own_surfaces_live_test.go](../internal/backend/llamacpp/own_surfaces_live_test.go)。
 
 ## 基线
 
@@ -132,7 +135,7 @@ embedding、适配器、mtmd 与 chat-template 已完成；`bge-embed`、`qwen25
 
 | 用例 | 结果 |
 | --- | --- |
-| qwen25-logits / qwen25-prefix / qwen25-kv-q8 / qwen25-lora | pass，logits 与复用路径逐位一致 |
+| qwen25-logits / qwen25-prefix / qwen25-offload / qwen25-kv-q8 / qwen25-lora | pass，logits 与复用/恢复路径逐位一致 |
 | qwen25-chat / qwen25-tools / qwen3-thinking-on / qwen3-thinking-off | pass，文本与 token 数一致 |
 | bge-embed | pass，三组向量逐位一致 |
 | smolvlm-vision | pass，mtmd 图像回答一致 |

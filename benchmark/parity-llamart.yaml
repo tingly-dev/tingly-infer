@@ -32,6 +32,7 @@ required:
   - qwen25-chat
   - qwen25-tools
   - qwen25-prefix
+  - qwen25-offload
   - qwen25-kv-q8
   - qwen3-thinking-on
   - qwen3-thinking-off
@@ -97,6 +98,16 @@ cases:
   - name: qwen25-prefix
     model: qwen25
     kind: prefix
+    prompt: "Explain in two sentences why the sky is blue. Keep the answer short and factual."
+    reuse_prefix: "Explain in two sentences why the sky is blue."
+    max_tokens: 4
+
+  # The same split, but the prefix KV leaves the context and comes back through
+  # llama_state_seq_get_data/set_data. Both bindings must restore the same
+  # logits bit for bit.
+  - name: qwen25-offload
+    model: qwen25
+    kind: offload
     prompt: "Explain in two sentences why the sky is blue. Keep the answer short and factual."
     reuse_prefix: "Explain in two sentences why the sky is blue."
     max_tokens: 4

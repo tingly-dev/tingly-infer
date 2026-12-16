@@ -12,7 +12,7 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 ## llama.cpp
 
 Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 GPULayers、GPUDevice 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
-yzma 在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
+yzma 或自持 llama 绑定在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
 SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
@@ -53,7 +53,7 @@ flowchart LR
   A[Anthropic Messages] --> TB
   TB <-->|Go 方法与增量回调| R[Infer Runtime]
   R --> G[GoInfer]
-  R --> L[yzma + llama.cpp CPU / GPU]
+  R --> L[llama 绑定 + llama.cpp CPU / GPU]
   TB -.可选 HTTP.-> W[独立 Infer worker]
 ```
 

@@ -14,6 +14,39 @@
 | 2026-12-15 | 本分支 | 旧补全 `/v1/completions`（Raw 绕过模板）与嵌入重排 `/v1/rerank` |
 | 2026-12-16 | 本分支 | 工具调用重放的分词一致性（Qwen2.5 / Qwen3 42/42） |
 | 2026-12-16 | 本分支 | 自持绑定聊天模板渲染：合成 GGUF 与全名单对 yzma 逐字节一致 |
+| 2026-12-16 | 本分支 | 分层 KV 卸载迁到自持绑定：恢复 logits 逐位一致，694 token 恢复 0.44 s / 重算 3.96 s |
+
+## 2026-12-16 · 自持绑定的分层 KV 卸载
+
+Linux amd64 CPU，Go 1.27.0，CGO_ENABLED=0，llama.cpp b13171，yzma v1.35.0，
+Qwen2.5-0.5B-Instruct Q8_0。单前缀槽、窗口 2048、输出上限 16、贪心解码，
+提示 694 token：先以 alice 冷算，再用 bob 的短请求占满唯一的槽把 alice
+挤出到分层，然后重复请求 alice。
+
+| 绑定 | 层 | 冷算 | 恢复 | 复用 | 统计 |
+| --- | --- | --- | --- | --- | --- |
+| own | 主机内存 256 MiB | 3.96 s | 0.44 s | 693/694 | Offloads=4 Restores=3 RestoreFailures=0 |
+| own | 强制写盘（主机 1 MiB / 磁盘 512 MiB） | 3.60 s | 0.55 s | 693/694 | Spills=2 Restores=3 RestoreFailures=0 |
+| yzma | 主机内存 256 MiB | 3.61 s | 0.40 s | 693/694 | Offloads=4 Restores=3 RestoreFailures=0 |
+| yzma | 强制写盘 | 3.19 s | 0.52 s | 693/694 | Spills=2 Restores=3 RestoreFailures=0 |
+
+三次生成的文本逐字一致。耗时是单次主机测量，受其他线程负载影响，不能当作
+加速比；同一进程内两条绑定共享一次 llama.cpp 后端初始化。
+
+绑定侧新增 `llama_state_seq_get_size/get_data/set_data`、
+`llama_memory_seq_pos_max` 与 `llama_memory_clear`，公共包以
+`Context.StateSeq*`、`Memory.SeqPosMax/Clear` 暴露。`ownKV` 实现
+`cache.Offloader`，负载仍以指纹摘要开头，恢复延迟到 decode、用
+`MemorySeqPosMax` 核对位置，失败计入 `restore_failures` 并退回预填充。
+运行时层的指纹、隔离、预算、LRU、写盘协程和指标未改。
+
+对拍门禁新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话
+再重放尾部。`task parity:llamart` 11 pass、1 skip（`lfm2-audio` 缺资产），
+该用例恢复后的 logits 与 yzma 逐位相同（`max_abs=0`），并在比较中要求
+精确相等。`TestOffloadRestore` 的四个 llama.cpp 子测试（yzma/own ×
+主机/磁盘）全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、
+`task build:matrix`、`task docs:check` 通过。yzma 退役的前置条件与移除顺序
+见[退役清单](.design/yzma-retirement.md)。
 
 ## 2026-12-16 · 自持绑定的聊天模板渲染
 

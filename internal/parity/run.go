@@ -72,6 +72,7 @@ type observation struct {
 	Vectors      [][]float32
 	Answer       string
 	Reused       *sequenceRun
+	Restored     *sequenceRun
 	Base         []int
 	ScaleZero    []int
 }
@@ -283,6 +284,10 @@ func (r Runner) observe(ctx context.Context, eng Engine, tc Case, options Option
 		if err := runPrefix(ctx, model, tc, out); err != nil {
 			return nil, err
 		}
+	case "offload":
+		if err := runOffload(ctx, model, tc, out); err != nil {
+			return nil, err
+		}
 	case "embed":
 		vectors, err := model.Embed(ctx, tc.Texts)
 		if err != nil {
@@ -439,7 +444,91 @@ func runPrefix(ctx context.Context, model Model, tc Case, out *observation) erro
 	return nil
 }
 
-// greedy samples the argmax after every evaluation until EOG or the limit.
+// runOffload copies a prefilled prefix out of one session, closes it like an
+// evicted cache entry, restores the payload into a fresh session and replays
+// the tail. The result must match a fresh full prefill: the restore path may
+// not change the logits.
+func runOffload(ctx context.Context, model Model, tc Case, out *observation) error {
+	tokens, err := model.Tokenize(tc.Prompt, tc.AddBOS == nil || *tc.AddBOS, false)
+	if err != nil {
+		return err
+	}
+	prefix, err := model.Tokenize(tc.ReusePrefix, tc.AddBOS == nil || *tc.AddBOS, false)
+	if err != nil {
+		return err
+	}
+	if len(prefix) == 0 || len(prefix) >= len(tokens) {
+		return fmt.Errorf("reuse_prefix must tokenize shorter than prompt (%d vs %d tokens)", len(prefix), len(tokens))
+	}
+	// Use the prompt's own first tokens as the cached prefix, as runPrefix
+	// does: BPE boundaries make a separately tokenized string unreliable.
+	prefix = tokens[:len(prefix)]
+	fresh, err := model.NewSession()
+	if err != nil {
+		return err
+	}
+	defer fresh.Close()
+	if err := fresh.Prefill(tokens); err != nil {
+		return err
+	}
+	freshTokens, freshLogits, err := greedy(ctx, model, fresh, tc.MaxTokens)
+	if err != nil {
+		return err
+	}
+	source, err := model.NewSession()
+	if err != nil {
+		return err
+	}
+	if err := source.Prefill(prefix); err != nil {
+		source.Close()
+		return err
+	}
+	offloader, ok := source.(OffloadSession)
+	if !ok {
+		source.Close()
+		return fmt.Errorf("%w: engine has no offload surface", ErrUnsupported)
+	}
+	data, err := offloader.Save()
+	if err != nil {
+		source.Close()
+		return fmt.Errorf("save sequence state: %w", err)
+	}
+	// Drop the source context before restoring: nothing but the payload may
+	// carry the prefix into the second session.
+	if err := source.Close(); err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return errors.New("engine saved an empty sequence state")
+	}
+	restored, err := model.NewSession()
+	if err != nil {
+		return err
+	}
+	defer restored.Close()
+	loader, ok := restored.(OffloadSession)
+	if !ok {
+		return fmt.Errorf("%w: engine has no offload surface", ErrUnsupported)
+	}
+	if err := loader.Restore(data); err != nil {
+		return fmt.Errorf("restore sequence state: %w", err)
+	}
+	if got := restored.Position(); got != len(prefix) {
+		return fmt.Errorf("restored position %d, want %d", got, len(prefix))
+	}
+	if err := restored.Prefill(tokens[len(prefix):]); err != nil {
+		return err
+	}
+	restoredTokens, restoredLogits, err := greedy(ctx, model, restored, tc.MaxTokens)
+	if err != nil {
+		return err
+	}
+	out.Prompt = tokens
+	out.Tokens, out.Logits = freshTokens, freshLogits
+	out.Restored = &sequenceRun{Tokens: restoredTokens, Logits: restoredLogits}
+	return nil
+}
+
 func greedy(ctx context.Context, model Model, session Session, limit int) ([]int, []float32, error) {
 	logits, err := session.Logits()
 	if err != nil {
@@ -555,6 +644,41 @@ func compareCase(tc Case, a, b *observation, tol Tolerance, nameA, nameB string)
 			return d, metrics
 		}
 		if d := compareInts("reuse_tokens", a.Reused.Tokens, b.Reused.Tokens); d != nil {
+			return d, metrics
+		}
+	case "offload":
+		if a.Restored == nil || b.Restored == nil {
+			return &Divergence{Stage: "offload_restore", Detail: "engine returned no restored run"}, metrics
+		}
+		if d := compareInts("prefix_tokens", a.Prompt, b.Prompt); d != nil {
+			return d, metrics
+		}
+		// Restoring must not change the result inside either engine.
+		if d, m := compareVector("restored_logits["+nameA+"]", a.Logits, a.Restored.Logits, tol.LogitAbs, tol.LogitRel, tol.Cosine); d != nil {
+			return d, m
+		}
+		if d := compareInts("restored_tokens["+nameA+"]", a.Tokens, a.Restored.Tokens); d != nil {
+			return d, metrics
+		}
+		if d, m := compareVector("restored_logits["+nameB+"]", b.Logits, b.Restored.Logits, tol.LogitAbs, tol.LogitRel, tol.Cosine); d != nil {
+			return d, m
+		}
+		if d := compareInts("restored_tokens["+nameB+"]", b.Tokens, b.Restored.Tokens); d != nil {
+			return d, metrics
+		}
+		// The migration gate for offload: both bindings must reproduce the
+		// same logits from the restored state, bit for bit.
+		if d, m := compareExact("restored_cross_logits", a.Restored.Logits, b.Restored.Logits); d != nil {
+			return d, m
+		}
+		if d, m := compareVector("logits", a.Logits, b.Logits, tol.LogitAbs, tol.LogitRel, tol.Cosine); d != nil {
+			return d, m
+		}
+		metrics = compareSummary(a.Restored.Logits, b.Restored.Logits, tol)
+		if d := compareInts("tokens", a.Tokens, b.Tokens); d != nil {
+			return d, metrics
+		}
+		if d := compareInts("restored_tokens", a.Restored.Tokens, b.Restored.Tokens); d != nil {
 			return d, metrics
 		}
 	case "embed":
