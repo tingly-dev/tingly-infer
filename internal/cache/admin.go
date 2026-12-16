@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
@@ -194,7 +195,9 @@ func (p *Pool) Sessions(kind string, now time.Time) []SessionInfo {
 				info.IdleSeconds = 0
 			}
 		}
-		if e.session != nil {
+		if !e.busy && e.session != nil {
+			// A leased entry's state belongs to the running request; reading
+			// Retained concurrently would race with its decode.
 			info.Tokens = e.session.Retained()
 		}
 		info.Variant = e.variant
@@ -229,19 +232,28 @@ func shortDigest(d [32]byte) string {
 	return hex.EncodeToString(d[:8])
 }
 
-// sortSessions orders entries by kind, then handle or scope digest, then
-// creation order. Map iteration would otherwise make responses unstable.
+// sortSessions orders entries by kind, handle or scope digest, identity,
+// variant and age. Map iteration would otherwise make responses unstable.
 func sortSessions(list []SessionInfo) {
 	slices.SortFunc(list, func(a, b SessionInfo) int {
-		if a.Kind != b.Kind {
-			return strings.Compare(a.Kind, b.Kind)
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
 		}
-		if a.HandleHash != b.HandleHash {
-			return strings.Compare(a.HandleHash, b.HandleHash)
+		if c := strings.Compare(a.HandleHash, b.HandleHash); c != 0 {
+			return c
 		}
-		if a.ScopeHash != b.ScopeHash {
-			return strings.Compare(a.ScopeHash, b.ScopeHash)
+		if c := strings.Compare(a.ScopeHash, b.ScopeHash); c != 0 {
+			return c
 		}
-		return strings.Compare(a.IdentityHash, b.IdentityHash)
+		if c := strings.Compare(a.IdentityHash, b.IdentityHash); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Variant, b.Variant); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.AgeSeconds, b.AgeSeconds); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Tokens, b.Tokens)
 	})
 }

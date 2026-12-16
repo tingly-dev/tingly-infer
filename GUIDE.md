@@ -953,7 +953,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
 | prefixes | 可选，默认 true。丢弃仍在池中的自动前缀条目 |
 | offloaded | 可选，默认 true。同时丢弃已卸载到主机或磁盘的前缀副本；两者都为 false 返回 400 |
 
-直接应答一个请求。已空闲的前缀条目立即释放；正在被请求租用的条目不中断，请求照常完成，其 KV 在结束时丢弃，响应里记为 `inflight`。显式会话句柄不属于前缀缓存，不会被 flush 删除，请用 forget 撤销。响应给出每个副本的 `reports` 以及合计 `entries`、`inflight`、`offloaded`；隔离 worker 的 KV 在子进程内，主机无法访问，对应副本标记 `unsupported: true`（计数为零）。
+直接应答一个请求。已空闲的前缀条目立即释放；正在被请求租用的条目不中断，请求照常完成，其 KV 在结束时丢弃，响应里记为 `inflight`。显式会话句柄不属于前缀缓存，不会被 flush 删除，请用 forget 撤销。省略请求体等同于不带任何过滤地清理所有模型的前缀条目与已卸载副本。响应给出每个副本的 `reports` 以及合计 `entries`、`inflight`、`offloaded`；隔离 worker 的 KV 在子进程内，主机无法访问，对应副本标记 `unsupported: true`（计数为零）。
 
 ```sh
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
@@ -974,8 +974,8 @@ curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
 | 字段 | 含义 |
 |---|---|
 | model | 可选，模型 ID；省略时在所有模型中查找。单模型服务可以省略 |
-| identity | 与 session 二选一。按层级撤销该身份的全部显式会话与前缀条目；空对象返回 400 |
-| session.key | 与 identity 二选一。要撤销的显式会话句柄；未知句柄返回 404，正在使用返回 409 |
+| identity | 不带 session 时按层级撤销该身份的全部显式会话与前缀条目，空对象返回 400；带 session 时作为该句柄匹配所有者所需身份的限定 |
+| session.key | 要撤销的显式会话句柄；未知句柄返回 404，正在使用返回 409 |
 | session.owner | 可选。原生调用方提供的 owner 命名空间。省略时使用管理请求自身的凭据命名空间（`http:` 加 Authorization 头），与 `X-Tingly-Infer-Session` 发布的句柄一致 |
 
 身份撤销是幂等的：没有匹配条目同样返回 200，计数为零。会话句柄是能力，未知或已被撤销返回 404。多副本模型的句柄带 `rN.` 前缀，会路由到持有该 KV 的副本。隔离 worker 的身份会话撤销会转发给子进程，计数由子进程掌握，响应标记 `remote: true`。
@@ -993,7 +993,7 @@ curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
 | handle_hash / scope_hash / identity_hash | 句柄、Scope、身份路径的 SHA-256 前 8 字节十六进制 |
 | identity_depth | 身份层级（1 租户、2 用户、3 会话）；没有身份时省略 |
 | age_seconds / idle_seconds | 条目创建到现在的秒数，以及空闲秒数（租用中为 0） |
-| tokens | 当前保留的 KV token 数 |
+| tokens | 当前保留的 KV token 数；租用中为 0（不读取请求正在写入的状态） |
 | busy / pinned | 是否被请求租用、是否带活动的 `cache_control` 断点 |
 
 原始 Scope、身份值、会话句柄和凭据从不进入响应、日志或指标。列表只包含仍在实例内的条目；已卸载到主机或磁盘的副本不列出，请用 flush 的 `offloaded` 清理。

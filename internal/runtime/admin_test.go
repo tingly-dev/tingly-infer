@@ -49,6 +49,11 @@ func TestRuntimeFlushInFlight(t *testing.T) {
 	if n := s.Match(ids); n != len(ids)-1 {
 		t.Fatalf("in-flight KV lost: match %d", n)
 	}
+	// A leased entry's state belongs to the request: the listing does not
+	// read its retained tokens.
+	if list, err := r.CacheSessions("m"); err != nil || len(list) != 1 || !list[0].Busy || list[0].Tokens != 0 {
+		t.Fatalf("busy listing %+v %v", list, err)
+	}
 	r.ep.prefixes.Finish(k, true, len(ids), len(ids))
 	st := r.Status().PrefixCache
 	if st == nil || st.Entries != 0 {

@@ -208,7 +208,8 @@ flowchart LR
 - **路由与范围**　Runtime 只服务一个模型，Directory 与 Manager 按 model 过滤；Manager 的多副本会话句柄带 `rN.` 前缀，forget 解析后只发给持有该 KV 的副本。省略 model 时 Manager/Directory 作用于所有模型。
 - **在途请求**　[cache.Pool.Flush](../internal/cache/admin.go) 对空闲条目立即 `drop`，对已租用条目只置 `discard`。请求继续使用它已经拿到的 KV 并正常完成，`Finish` 时再丢弃，所以清理不会破坏在途生成，也不会让显式会话半途失效。flush 不驱逐、不写入分层，只删除；`Offloaded` 打开时在同一池锁内按同一过滤器删除已卸载的前缀副本（explicit 会话副本有 handle，不会被匹配）。
 - **隔离实例**　隔离 worker 的 KV 在子进程内，主机侧的前缀池为空：flush 的该副本标记 `unsupported`，`/admin/sessions` 不列出它。身份与会话 forget 仍经既有 `forget` 帧转发给 worker，响应标记 `remote`，计数由 worker 掌握（主机记为 0）。
-- **脱敏**　列表中的句柄为“最多 4 个字符 + `…` + SHA-256 前 8 字节”，Scope 与身份只给摘要与层级；原句柄、Scope、身份值和凭据从不进入响应、指标标签或日志。审计日志只写 action、`actor`（Authorization 头 SHA-256 前 8 字节）、模型 ID、过滤标记与计数。列表只包含仍在实例内的条目；已卸载到主机或磁盘的副本不列出，可由 flush 清理。
+- **脱敏**　列表中的句柄为“最多 4 个字符 + `…` + SHA-256 前 8 字节”，Scope 与身份只给摘要与层级；原句柄、Scope、身份值和凭据从不进入响应、指标标签或日志。审计日志只写 action、`actor`（Authorization 头 SHA-256 前 8 字节）、模型 ID、过滤标记与计数。列表只包含仍在实例内的条目；已卸载到主机或磁盘的副本不列出，可由 flush 清理。租用中的条目只报告 busy/pinned，不读取其 token 数，避免与请求线程争用同一个状态。
+- **身份句柄**　forget 同时带 session 与 identity 时，identity 用于匹配该句柄的所有者（与 `ForgetSessionAs` 相同）；只带 identity 时按层级撤销该身份的全部条目；只带 session 时按零身份匹配，即撤销没有身份的 HTTP 句柄。
 - **幂等**　身份遗忘是幂等的：没有匹配条目也返回 200 与零计数，因为租户下线可能重试。会话句柄是能力：未知或已撤销返回 404，租用中返回 409，与 `ErrStale`/`ErrBusy` 一致。
 - **计数**　每个副本新增 `Status.CacheAdmin`，`/metrics` 导出 `tingly_infer_cache_flushes_total`、`_flush_entries_total`、`_flush_inflight_total`、`_flush_offloaded_total` 与对应的 `_forgets_*`。native `ForgetIdentity`/`ForgetSessionAs` 也走同一计数路径。计数器随实例重载从零开始，与其余 runtime 计数器一致。
 

@@ -185,6 +185,9 @@ func (h *cacheAdminHandler) flush(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	log.Printf("tingly-infer admin action=cache-flush actor=%s model=%q scope=%t identity=%t prefixes=%t offloaded=%t entries=%d inflight=%d offloaded_entries=%d unsupported=%d", actor, body.Model, body.Scope != "", !id.IsZero(), prefixes, offloaded, entries, inflight, off, unsupported)
+	if reports == nil {
+		reports = []infer.CacheFlushReport{}
+	}
 	json.NewEncoder(w).Encode(map[string]any{
 		"reports": reports, "entries": entries, "inflight": inflight, "offloaded": off, "unsupported": unsupported,
 	})
@@ -203,9 +206,7 @@ func (h *cacheAdminHandler) forget(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := infer.Actor(r.Context())
 	switch {
-	case body.Identity != nil && body.Session != nil:
-		adminError(w, http.StatusBadRequest, "send identity or session, not both")
-	case body.Identity != nil:
+	case body.Identity != nil && body.Session == nil:
 		if id.IsZero() {
 			adminError(w, http.StatusBadRequest, "identity is empty")
 			return
@@ -224,6 +225,9 @@ func (h *cacheAdminHandler) forget(w http.ResponseWriter, r *http.Request) {
 			off += rep.Offloaded
 		}
 		log.Printf("tingly-infer admin action=cache-forget-identity actor=%s model=%q sessions=%d prefix_entries=%d inflight=%d offloaded=%d", actor, body.Model, sessions, prefixes, inflight, off)
+		if reports == nil {
+			reports = []infer.CacheForgetReport{}
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"reports": reports, "sessions": sessions, "prefix_entries": prefixes, "inflight": inflight, "offloaded": off,
 		})
@@ -261,5 +265,8 @@ func (h *cacheAdminHandler) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("tingly-infer admin action=cache-sessions actor=%s model=%q count=%d", actor, model, len(list))
+	if list == nil {
+		list = []infer.CacheSession{}
+	}
 	json.NewEncoder(w).Encode(map[string]any{"sessions": list, "count": len(list)})
 }

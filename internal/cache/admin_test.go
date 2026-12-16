@@ -194,5 +194,14 @@ func TestSessionsRedaction(t *testing.T) {
 		if strings.Contains(string(raw), "provider-secret-scope") {
 			t.Fatalf("raw scope in listing: %s", raw)
 		}
+
+		// Identity-only entries have no scope digest at all.
+		fillPrefix(t, prefixes, "", alice, []int{1, 2, 3, 4})
+		for _, info := range prefixes.Sessions("prefix", now) {
+			if info.IdentityHash == prefix[0].IdentityHash && info.ScopeHash == "" {
+				return
+			}
+		}
+		t.Fatal("identity-only entry reported a scope digest")
 	})
 }

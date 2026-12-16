@@ -145,7 +145,6 @@ func TestCacheAdminForget(t *testing.T) {
 	}{
 		{`{}`, 400},
 		{`{"identity":{}}`, 400},
-		{`{"identity":{"tenant":"t"},"session":{"key":"k"}}`, 400},
 		{`{"session":{}}`, 400},
 	} {
 		if code, _ := adminServe(t, f, "POST", "/admin/cache/forget", "key", c.body); code != c.want {
@@ -160,6 +159,11 @@ func TestCacheAdminForget(t *testing.T) {
 	}
 	if code, _ := adminServe(t, f, "POST", "/admin/cache/forget", "key", `{"session":{"owner":"ops","key":"abc"}}`); code != 200 || f.lastOwner != "native:ops" {
 		t.Fatalf("native owner: %d %q", code, f.lastOwner)
+	}
+	// An identity-bound handle needs its identity to match the stored owner.
+	if code, _ := adminServe(t, f, "POST", "/admin/cache/forget", "key",
+		`{"session":{"key":"abc"},"identity":{"tenant":"acme","user":"alice"}}`); code != 200 || f.lastForgetID.User != "alice" || f.lastKey != "abc" {
+		t.Fatalf("identity-bound handle: %d %+v %q", code, f.lastForgetID, f.lastKey)
 	}
 	f.sessionErr = infer.ErrStale
 	if code, _ := adminServe(t, f, "POST", "/admin/cache/forget", "key", `{"session":{"key":"gone"}}`); code != 404 {
@@ -180,6 +184,11 @@ func TestCacheAdminSessions(t *testing.T) {
 	code, body := adminServe(t, f, "GET", "/admin/sessions?model=m", "key", "")
 	if code != 200 || f.sessionsModel != "m" || body["count"].(float64) != 1 {
 		t.Fatalf("%d %v model=%q", code, body, f.sessionsModel)
+	}
+	// An idle server still returns an array, not null.
+	f.sessions = nil
+	if code, body = adminServe(t, f, "GET", "/admin/sessions", "key", ""); code != 200 || body["sessions"] == nil {
+		t.Fatalf("empty listing: %d %v", code, body)
 	}
 	f.sessionsErr = errors.New("unknown model")
 	if code, _ := adminServe(t, f, "GET", "/admin/sessions", "key", ""); code != 500 {

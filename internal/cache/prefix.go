@@ -190,7 +190,9 @@ func (p *Pool) takePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpo
 		if r := p.tier.bestPrefix(owner, hint, variant, ids, p.minTokens, matched); r != nil {
 			if k, e, v, err := p.createLocked(owner, id, evictPinned, variant); err == nil {
 				e.hint = hint
-				e.scope = sha256.Sum256([]byte(scope))
+				if scope != "" {
+					e.scope = sha256.Sum256([]byte(scope))
+				}
 				return p.restorePrefix(k, e, v, r, best, keep, owner, ids, marks)
 			}
 		}
@@ -212,7 +214,11 @@ func (p *Pool) takePrefix(key PrefixKey, id Identity, ids []int, marks []Breakpo
 		return "", nil, false
 	}
 	e.hint = hint
-	e.scope = sha256.Sum256([]byte(scope))
+	if scope != "" {
+		// Keep an identity-only entry's scope zero so listings and filters do
+		// not report a digest of the empty scope.
+		e.scope = sha256.Sum256([]byte(scope))
+	}
 	e.lease = &lease{marks: marks}
 	s := e.session
 	p.mu.Unlock()

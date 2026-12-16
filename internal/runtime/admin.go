@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -373,7 +374,7 @@ func (m *Manager) ForgetCacheSession(model, owner, key string, id cache.Identity
 		if err == nil {
 			return rep, nil
 		}
-		last = err
+		last = sessionErr(last, err)
 	}
 	if last == nil {
 		last = cache.ErrStale
@@ -394,12 +395,27 @@ func (m *Manager) forgetSessionIn(svc *service, model, owner, key string, id cac
 		if err == nil {
 			return rep, nil
 		}
-		last = err
+		last = sessionErr(last, err)
 	}
 	if last == nil {
 		last = cache.ErrStale
 	}
 	return CacheForgetReport{}, last
+}
+
+// sessionErr keeps the most informative error from a handle search: a busy
+// handle proves the session exists, so it wins over a miss elsewhere.
+func sessionErr(last, err error) error {
+	if err == nil {
+		return nil
+	}
+	if last == nil || errors.Is(last, cache.ErrStale) {
+		return err
+	}
+	if errors.Is(err, cache.ErrStale) {
+		return last
+	}
+	return last
 }
 
 // forgetSessionAt requires m.mu. It reports the replica index in the handle.
@@ -447,7 +463,22 @@ func (m *Manager) CacheSessions(model string) ([]CacheSession, error) {
 		if a.Replica != b.Replica {
 			return a.Replica - b.Replica
 		}
-		return strings.Compare(a.Kind+a.HandleHash+a.ScopeHash, b.Kind+b.HandleHash+b.ScopeHash)
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.HandleHash, b.HandleHash); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.ScopeHash, b.ScopeHash); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.IdentityHash, b.IdentityHash); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Variant, b.Variant); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.AgeSeconds, b.AgeSeconds)
 	})
 	return sessions, nil
 }
@@ -551,7 +582,7 @@ func (d *Directory) ForgetCacheSession(model, owner, key string, id cache.Identi
 		if err == nil {
 			return rep, nil
 		}
-		last = err
+		last = sessionErr(last, err)
 	}
 	if last == nil {
 		last = cache.ErrStale
