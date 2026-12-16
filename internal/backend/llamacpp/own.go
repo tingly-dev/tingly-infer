@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -23,9 +26,8 @@ import (
 
 // ownModel drives the text-only llama.cpp chat path through the self-owned
 // public llama binding. It mirrors the yzma engine's decode loop, dynamic
-// batching, KV session state and native grammar. Media, adapters, embeddings,
-// KV offload and explicit device placement stay on yzma and are refused at
-// load with a clear error.
+// batching, KV session state and native grammar. Media, adapters, embeddings
+// and KV offload stay on yzma and are refused at load with a clear error.
 type ownModel struct {
 	*generation.Model
 	lib     *llamabind.Library
@@ -34,6 +36,7 @@ type ownModel struct {
 	account *memory.Account
 	window  int
 	kvType  model.KVType
+	offload bool
 }
 
 // ownUnsupported names every surface the self-owned binding does not cover
@@ -56,12 +59,6 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		return nil, ownUnsupported("embeddings")
 	case spec.Program != nil && spec.Program.Renderer == "llama":
 		return nil, ownUnsupported("llama.cpp built-in chat template rendering")
-	case opts.GPULayers != 0:
-		return nil, ownUnsupported("GPU offload")
-	case opts.GPUDevice != "" || opts.GPUSplit != "" || opts.GPUSplitMode != "":
-		return nil, ownUnsupported("explicit GPU device placement or split")
-	case opts.VRAM != nil || opts.GPUWeightMiB != 0:
-		return nil, ownUnsupported("VRAM budgets")
 	}
 	if opts.Context <= 0 {
 		return nil, errors.New("llama context must be positive")
@@ -74,27 +71,63 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if err != nil {
 		return nil, err
 	}
-	// The own binding is CPU-only in this migration. Pin zero GPU layers
-	// explicitly: on a GPU-capable build the defaults still decide placement,
-	// and the runtime has already refused a nonzero gpu-layers setting.
-	params.NGpuLayers = 0
-	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType}
+	// The runtime resolves automatic placement, Metal planning, manual
+	// device/split selection and the VRAM ledger before Load. Translate those
+	// names to this library's handles and hand the result to llama.cpp.
+	var devices []llamabind.Device
+	var label string
+	var ratios []float32
+	if opts.GPULayers != 0 {
+		if !ValidSplitMode(opts.GPUSplitMode) {
+			return nil, fmt.Errorf("unknown split mode %q", opts.GPUSplitMode)
+		}
+		devices, err = ownOffloadDevices(lib, opts.GPUDevice)
+		if err != nil {
+			return nil, err
+		}
+		ratios, err = LayerRatios(opts.GPUDevice, opts.GPUSplit, opts.GPULayers)
+		if err != nil {
+			return nil, err
+		}
+		label = strings.Join(deviceNames(devices), ",")
+		applyOwnPlacement(&params, devices, ratios, opts.GPULayers, opts.GPUSplitMode)
+	} else {
+		// Explicit CPU path (gpu-layers 0): clear the placement so a
+		// GPU-capable build cannot inherit the library's default devices.
+		params.NGpuLayers = 0
+		params.Devices = nil
+		params.TensorSplit = nil
+	}
+	var weights *memory.Reservation
+	if opts.VRAM != nil && len(devices) > 0 {
+		weights, err = ownReserve(path, devices, ratios, opts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType, offload: label != ""}
 	gguf, err := lib.LoadModel(path, params)
 	if err != nil {
+		weights.Release()
 		return nil, err
 	}
 	vocab, err := gguf.VocabSize()
 	if err != nil {
 		gguf.Free()
+		weights.Release()
 		return nil, err
 	}
 	if spec.Tokens != nil && vocab < spec.Tokens.Size() {
 		gguf.Free()
+		weights.Release()
 		return nil, errors.New("llama vocabulary smaller than the tokenizer")
 	}
 	var encode func([]tokenizer.Segment, bool) ([]int, error)
 	if spec.NativeTokenizer {
 		encode = m.encodeNative
+	}
+	if weights != nil {
+		m.account = weights.Account()
 	}
 	m.model = gguf
 	m.Model = generation.Prepare(spec, m.window, encode)
@@ -107,18 +140,27 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	if opts.Batch {
 		if err := m.startBatch(opts.Parallel, opts.BatchTokens); err != nil {
 			gguf.Free()
+			weights.Release()
 			return nil, err
 		}
 	}
 	engine := &backend.Engine{
-		Chat: m.Model, Backend: "llama", Quant: "gguf",
+		Chat: m.Model, Backend: "llama", Device: label, Quant: "gguf",
 		NewState: func() cache.State { return &ownKV{} },
 		Close: func() error {
 			if m.steps != nil {
 				m.steps.Close()
 			}
-			return gguf.Free()
+			err := gguf.Free()
+			weights.Release()
+			return err
 		},
+	}
+	if m.account != nil {
+		engine.Account = m.account
+	}
+	if len(devices) > 0 {
+		engine.Memory = ownMeasure(devices)
 	}
 	if m.steps != nil {
 		engine.BatchStats = m.steps.Stats
@@ -127,6 +169,140 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	// model may still use it, and llama.cpp has no safe unload while handles
 	// exist.
 	return engine, nil
+}
+
+// ownOffloadDevices maps the runtime's ordered device names to this library's
+// handles. Only local GPU and integrated-GPU devices are eligible; RPC devices
+// are excluded exactly as on the yzma path, because offloading across a
+// network backend is not what the placement and ledger code assumed.
+func ownOffloadDevices(lib *llamabind.Library, names string) ([]llamabind.Device, error) {
+	all, err := lib.Devices()
+	if err != nil {
+		return nil, err
+	}
+	return selectOwnDevices(all, names)
+}
+
+// selectOwnDevices is the pure part of ownOffloadDevices, split out so the
+// CPU-only test host can exercise rejection without a native library. An empty
+// name list takes the first eligible device, matching the yzma path.
+func selectOwnDevices(all []llamabind.Device, names string) ([]llamabind.Device, error) {
+	byName := make(map[string]llamabind.Device, len(all))
+	var eligible []llamabind.Device
+	var available []string
+	for _, d := range all {
+		if d.Type != llamabind.DeviceTypeGPU && d.Type != llamabind.DeviceTypeIGPU {
+			continue
+		}
+		if strings.EqualFold(d.Backend, "RPC") {
+			continue
+		}
+		byName[d.Name] = d
+		eligible = append(eligible, d)
+		available = append(available, fmt.Sprintf("%s (%s)", d.Name, d.Type))
+	}
+	if names == "" {
+		if len(eligible) == 0 {
+			return nil, ownNoGPU("")
+		}
+		return eligible[:1], nil
+	}
+	want := strings.Split(names, ",")
+	out := make([]llamabind.Device, 0, len(want))
+	seen := make(map[string]bool, len(want))
+	for _, name := range want {
+		if name == "" || seen[name] {
+			return nil, fmt.Errorf("empty or duplicate device %q", name)
+		}
+		seen[name] = true
+		d, ok := byName[name]
+		if !ok {
+			if len(available) == 0 {
+				return nil, ownNoGPU(name)
+			}
+			return nil, fmt.Errorf("no matching local llama GPU (%q) for the own binding; available: %s", name, strings.Join(available, ", "))
+		}
+		out = append(out, d)
+	}
+	for _, d := range out[1:] {
+		if d.Backend != out[0].Backend {
+			return nil, fmt.Errorf("selected devices span multiple backends (%s, %s); use devices from one backend", out[0].Backend, d.Backend)
+		}
+	}
+	return out, nil
+}
+
+func ownNoGPU(name string) error {
+	if name == "" {
+		return errors.New("GPU offload requested, but the own llama binding found no local GPU device; this library exposes CPU only")
+	}
+	return fmt.Errorf("the own llama binding found no GPU device matching %q; this library exposes CPU only", name)
+}
+
+// applyOwnPlacement mirrors the yzma configureGroup decisions: a single device
+// never splits, multiple devices use layer or row split with the ratios the
+// ledger charged. loadOwn validates mode before calling it.
+func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) {
+	params.NGpuLayers = int32(layers)
+	params.Devices = devices
+	params.MainGPU = 0 // index within the selected device list
+	params.SplitMode = llamabind.SplitModeNone
+	params.TensorSplit = nil
+	if len(devices) > 1 {
+		params.SplitMode = llamabind.SplitModeLayer
+		if mode == "row" {
+			params.SplitMode = llamabind.SplitModeRow
+		}
+		params.TensorSplit = ratios
+	}
+}
+
+func deviceNames(devices []llamabind.Device) []string {
+	out := make([]string, len(devices))
+	for i, d := range devices {
+		out[i] = d.Name
+	}
+	return out
+}
+
+// ownReserve charges the weights against the shared VRAM ledger using the
+// same split proportions llama.cpp receives.
+func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts backend.Config) (*memory.Reservation, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	size := uint64(info.Size())
+	if opts.GPUWeightMiB > 0 {
+		size = opts.GPUWeightMiB << 20
+	}
+	var total float64
+	for _, r := range ratios {
+		total += float64(r)
+	}
+	charges := make([]memory.DeviceCharge, len(devices))
+	for i, d := range devices {
+		dev := d
+		charges[i] = memory.DeviceCharge{
+			Name:      d.Name,
+			WeightMiB: uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20))),
+			FreeBytes: func() uint64 { free, _, _ := dev.Memory(); return free },
+		}
+	}
+	return memory.ReserveDevices(opts.VRAM, charges)
+}
+
+// ownMeasure snapshots each device's free memory after loading. FreeBefore
+// comes from the enumeration the placement used.
+func ownMeasure(devices []llamabind.Device) []backend.DeviceMemory {
+	out := make([]backend.DeviceMemory, len(devices))
+	for i, d := range devices {
+		out[i] = backend.DeviceMemory{Name: d.Name, FreeBefore: d.FreeBytes, TotalBytes: d.TotalBytes}
+		if free, _, err := d.Memory(); err == nil {
+			out[i].FreeAfter = free
+		}
+	}
+	return out
 }
 
 // encodeNative mirrors the yzma backend: the native vocabulary encodes every
@@ -379,10 +555,11 @@ func (m *ownModel) contextParams(n, batch int) (llamabind.ContextParams, error) 
 	p.NUbatch = p.NBatch
 	p.NThreads = int32(min(runtime.GOMAXPROCS(0), 8))
 	p.NThreadsBatch = p.NThreads
-	// CPU-only migration: never let a GPU-capable build move KQV or host ops
-	// to a device that the runtime's (empty) account does not track.
-	p.OffloadKQV = false
-	p.OpOffload = false
+	// Match the yzma path: a device-resident model also keeps KQV and host
+	// ops on the device. A CPU load leaves both off so a GPU-capable build
+	// cannot move work the VRAM account is not tracking.
+	p.OffloadKQV = m.offload
+	p.OpOffload = m.offload
 	if m.kvType.Quantized() {
 		// K and V share the configured type. llama.cpp requires flash
 		// attention for a quantized V cache; AUTO enables it where the
@@ -411,6 +588,14 @@ func (m *ownModel) initContext(kv *ownKV, n, batch int) error {
 			return fmt.Errorf("%w: %v (a %s KV cache requires flash attention support on this backend)", contracts.ErrBackend, err, m.kvType)
 		}
 		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	// llama.cpp may shrink the per-sequence cache when the device cannot hold
+	// the requested window (more likely once layers live on a GPU). Refuse it
+	// at creation like the yzma path instead of decoding past the usable KV.
+	if n > 1 && (state.NSeqMax() < uint32(n) || state.NCtxSeq() < uint32(m.window)) {
+		state.Free()
+		lease.Release()
+		return fmt.Errorf("%w: insufficient context per sequence", contracts.ErrBackend)
 	}
 	kv.lease, kv.state = lease, state
 	return nil

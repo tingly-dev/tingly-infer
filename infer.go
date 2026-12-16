@@ -31,8 +31,8 @@ const (
 	// LlamaBindingYZMA is the third-party yzma binding and the default.
 	LlamaBindingYZMA = llamacpp.BindingYZMA
 	// LlamaBindingOwn is the self-owned public llama package. It covers
-	// text-only chat, sessions, prefix reuse, batching and native grammar;
-	// media, adapters, embeddings, KV offload and explicit device placement
+	// text-only chat, sessions, prefix reuse, batching, native grammar and
+	// device placement/offload; media, adapters, embeddings and KV offload
 	// still require yzma.
 	LlamaBindingOwn = llamacpp.BindingOwn
 )

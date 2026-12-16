@@ -37,9 +37,10 @@ type CPUOptions struct {
 	Library      string // trusted llama.cpp directory for Backend="llama"
 	// LlamaBinding selects the Go binding for the text llama.cpp chat path:
 	// "yzma" (default) or "own" (the self-owned public llama package). The
-	// own binding covers text-only chat, sessions, prefix reuse, batching and
-	// native grammar; media, adapters, embeddings, KV offload and explicit
-	// device placement stay on yzma and are rejected with a clear error.
+	// own binding covers text-only chat, sessions, prefix reuse, batching,
+	// native grammar and the same resolved device placement/offload options;
+	// media, adapters, embeddings and KV offload stay on yzma and are
+	// rejected with a clear error.
 	LlamaBinding string
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
@@ -98,15 +99,11 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		case o.Backend != "llama":
 			return o, fmt.Errorf("%w: llama-binding=own requires the llama backend and a trusted library", ErrUnsupported)
 		case o.MMProj != "":
-			return o, fmt.Errorf("%w: media input is not yet supported with the own llama binding", ErrUnsupported)
+			return o, fmt.Errorf("%w: media input is not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
 		case len(o.Adapters) > 0:
-			return o, fmt.Errorf("%w: LoRA adapters are not yet supported with the own llama binding", ErrUnsupported)
+			return o, fmt.Errorf("%w: LoRA adapters are not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
 		case o.OffloadMiB > 0 || o.OffloadDiskMiB > 0 || o.OffloadDir != "":
-			return o, fmt.Errorf("%w: KV offload is not yet supported with the own llama binding", ErrUnsupported)
-		case o.GPULayers != 0:
-			return o, fmt.Errorf("%w: GPU offload is not yet supported with the own llama binding; set gpu-layers=0 (CPU)", ErrUnsupported)
-		case o.GPUDevice != "" || o.GPUSplit != "" || o.GPUSplitMode != "" || o.VRAM != nil:
-			return o, fmt.Errorf("%w: explicit GPU placement and VRAM budgets are not yet supported with the own llama binding", ErrUnsupported)
+			return o, fmt.Errorf("%w: KV offload is not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
 		}
 	}
 	if err := o.validateOffload(); err != nil {

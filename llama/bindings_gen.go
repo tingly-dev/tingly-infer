@@ -172,6 +172,7 @@ const (
 
 type adapterLoraHandle uintptr
 type backendDevHandle uintptr
+type backendRegHandle uintptr
 type contextHandle uintptr
 type memoryHandle uintptr
 type modelHandle uintptr
@@ -358,11 +359,14 @@ type symbols struct {
 	llamaBackendInit                    func()
 	llamaBackendFree                    func()
 	llamaVersion                        func() string
+	llamaMaxDevices                     func() uintptr
 	llamaModelDefaultParams             func() modelParams
 	llamaModelLoadFromFile              func(string, modelParams) modelHandle
 	llamaModelFree                      func(modelHandle)
 	llamaModelGetVocab                  func(modelHandle) vocabHandle
 	llamaModelNEmbdOut                  func(modelHandle) int32
+	llamaNCtxSeq                        func(contextHandle) uint32
+	llamaNSeqMax                        func(contextHandle) uint32
 	llamaGetEmbeddingsSeq               func(contextHandle, int32) *float32
 	llamaGetEmbeddings                  func(contextHandle) *float32
 	llamaEncode                         func(contextHandle, batch) int32
@@ -402,6 +406,9 @@ type symbols struct {
 	ggmlBackendDevName                  func(backendDevHandle) string
 	ggmlBackendDevDescription           func(backendDevHandle) string
 	ggmlBackendDevType                  func(backendDevHandle) GgmlBackendDevType
+	ggmlBackendDevMemory                func(backendDevHandle, *uintptr, *uintptr)
+	ggmlBackendDevBackendReg            func(backendDevHandle) backendRegHandle
+	ggmlBackendRegName                  func(backendRegHandle) string
 	ggmlBackendLoadAllFromPath          func(string)
 	ggmlBackendLoadAll                  func()
 }
@@ -413,11 +420,14 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaBackendInit, h, "llama_backend_init", &missing)
 	bindSymbol(&s.llamaBackendFree, h, "llama_backend_free", &missing)
 	bindSymbol(&s.llamaVersion, h, "llama_version", &missing)
+	bindSymbol(&s.llamaMaxDevices, h, "llama_max_devices", &missing)
 	bindSymbol(&s.llamaModelDefaultParams, h, "llama_model_default_params", &missing)
 	bindSymbol(&s.llamaModelLoadFromFile, h, "llama_model_load_from_file", &missing)
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
 	bindSymbol(&s.llamaModelGetVocab, h, "llama_model_get_vocab", &missing)
 	bindSymbol(&s.llamaModelNEmbdOut, h, "llama_model_n_embd_out", &missing)
+	bindSymbol(&s.llamaNCtxSeq, h, "llama_n_ctx_seq", &missing)
+	bindSymbol(&s.llamaNSeqMax, h, "llama_n_seq_max", &missing)
 	bindSymbol(&s.llamaGetEmbeddingsSeq, h, "llama_get_embeddings_seq", &missing)
 	bindSymbol(&s.llamaGetEmbeddings, h, "llama_get_embeddings", &missing)
 	bindSymbol(&s.llamaEncode, h, "llama_encode", &missing)
@@ -457,6 +467,9 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.ggmlBackendDevName, h, "ggml_backend_dev_name", &missing)
 	bindSymbol(&s.ggmlBackendDevDescription, h, "ggml_backend_dev_description", &missing)
 	bindSymbol(&s.ggmlBackendDevType, h, "ggml_backend_dev_type", &missing)
+	bindSymbol(&s.ggmlBackendDevMemory, h, "ggml_backend_dev_memory", &missing)
+	bindSymbol(&s.ggmlBackendDevBackendReg, h, "ggml_backend_dev_backend_reg", &missing)
+	bindSymbol(&s.ggmlBackendRegName, h, "ggml_backend_reg_name", &missing)
 	bindSymbol(&s.ggmlBackendLoadAllFromPath, h, "ggml_backend_load_all_from_path", &missing)
 	bindSymbol(&s.ggmlBackendLoadAll, h, "ggml_backend_load_all", &missing)
 	return missing
@@ -535,11 +548,14 @@ var symbolNames = []string{
 	"llama_backend_init",
 	"llama_backend_free",
 	"llama_version",
+	"llama_max_devices",
 	"llama_model_default_params",
 	"llama_model_load_from_file",
 	"llama_model_free",
 	"llama_model_get_vocab",
 	"llama_model_n_embd_out",
+	"llama_n_ctx_seq",
+	"llama_n_seq_max",
 	"llama_get_embeddings_seq",
 	"llama_get_embeddings",
 	"llama_encode",
@@ -579,6 +595,9 @@ var symbolNames = []string{
 	"ggml_backend_dev_name",
 	"ggml_backend_dev_description",
 	"ggml_backend_dev_type",
+	"ggml_backend_dev_memory",
+	"ggml_backend_dev_backend_reg",
+	"ggml_backend_reg_name",
 	"ggml_backend_load_all_from_path",
 	"ggml_backend_load_all",
 }
@@ -615,11 +634,14 @@ var symbolSignatures = map[string]string{
 	"llama_backend_init":                       "void llama_backend_init()",
 	"llama_backend_free":                       "void llama_backend_free()",
 	"llama_version":                            "const char* llama_version()",
+	"llama_max_devices":                        "size_t llama_max_devices()",
 	"llama_model_default_params":               "struct llama_model_params llama_model_default_params()",
 	"llama_model_load_from_file":               "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
 	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
 	"llama_model_get_vocab":                    "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
 	"llama_model_n_embd_out":                   "int32_t llama_model_n_embd_out(const struct llama_model*)",
+	"llama_n_ctx_seq":                          "uint32_t llama_n_ctx_seq(const struct llama_context*)",
+	"llama_n_seq_max":                          "uint32_t llama_n_seq_max(const struct llama_context*)",
 	"llama_get_embeddings_seq":                 "float* llama_get_embeddings_seq(struct llama_context*, int32_t)",
 	"llama_get_embeddings":                     "float* llama_get_embeddings(struct llama_context*)",
 	"llama_encode":                             "int32_t llama_encode(struct llama_context*, struct llama_batch)",
@@ -659,6 +681,9 @@ var symbolSignatures = map[string]string{
 	"ggml_backend_dev_name":                    "const char* ggml_backend_dev_name(struct ggml_backend_device*)",
 	"ggml_backend_dev_description":             "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
 	"ggml_backend_dev_type":                    "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
+	"ggml_backend_dev_memory":                  "void ggml_backend_dev_memory(struct ggml_backend_device*, size_t*, size_t*)",
+	"ggml_backend_dev_backend_reg":             "struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)",
+	"ggml_backend_reg_name":                    "const char* ggml_backend_reg_name(struct ggml_backend_reg*)",
 	"ggml_backend_load_all_from_path":          "void ggml_backend_load_all_from_path(const char*)",
 	"ggml_backend_load_all":                    "void ggml_backend_load_all()",
 	"mtmd_default_marker":                      "const char* mtmd_default_marker()",

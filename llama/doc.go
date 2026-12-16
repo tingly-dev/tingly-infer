@@ -5,9 +5,9 @@
 // llama.cpp text-inference surface — model/context lifecycle, tokenization,
 // end-of-generation classification, batching, decoding, logits, pooled and
 // per-token embeddings, KV cache types, the sampler chain, grammar samplers,
-// KV sequence operations, LoRA adapters, backend device enumeration — and the
-// mtmd image/audio projector surface, generated from the pinned b13171
-// headers. The exact symbol list, signatures, header digests and C struct
+// KV sequence operations, LoRA adapters, backend device enumeration, device
+// memory and model placement/offload parameters — and the mtmd image/audio
+// projector surface, generated from the pinned b13171 headers. The exact symbol list, signatures, header digests and C struct
 // layouts live in surface.yaml and are compiled into the package through
 // bindings_gen.go.
 //
@@ -21,6 +21,21 @@
 // package does not consult environment variables or search system paths for
 // libllama. (llama.cpp's own ggml backend loader may also read
 // GGML_BACKEND_PATH after the explicit backend directory is loaded.)
+//
+// # Devices and offload
+//
+// Devices enumerates the registered GGML backends with their name, backend,
+// type and a free/total memory snapshot; Device.Memory refreshes that
+// snapshot. ModelParams carries the model-load placement controls:
+// NGpuLayers, MainGPU, SplitMode, LoadMode (mmap, mlock, both or direct I/O)
+// and the Devices + TensorSplit pair. Devices restricts offloading to an
+// ordered NULL-terminated device list; TensorSplit gives the proportion per
+// device and is padded to llama_max_devices() for the native call. With no
+// devices and zero layers llama.cpp loads on the CPU; a positive layer count
+// with no device list lets llama.cpp choose among every visible device, so
+// callers that need a predictable placement should pass Devices explicitly.
+// A device value from another Library or one without a native handle is
+// rejected with ErrBadParam before the native loader runs.
 //
 // # Multimodal projector
 //
