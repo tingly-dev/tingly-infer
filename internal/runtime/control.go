@@ -224,8 +224,6 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 			return o, fmt.Errorf("%w: embedding-only checkpoints are not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
 		case spec.Embedding:
 			return o, fmt.Errorf("%w: embeddings are not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
-		case spec.Program != nil && spec.Program.Renderer == "llama":
-			return o, fmt.Errorf("%w: llama.cpp built-in chat template rendering is not yet supported with the own llama binding; use -llama-binding=yzma", ErrUnsupported)
 		}
 	}
 	if err := o.validateKV(spec); err != nil {

@@ -25,7 +25,7 @@ YAML 用例矩阵 → 引擎 B 执行 ─┘
 
 yzma 侧的实现是 [llamacpp/parity.go](../internal/backend/llamacpp/parity.go)：复用 `initLlama`、`loadLlamaWeights`、生产 `generation.Model` 和 `decodeLlama`，只在缺少原生调用的地方补上 logits、embedding、mtmd 和 LoRA 的薄封装。没有任何现有路径被改写。
 
-自持绑定侧的实现是 [engines/llamart.go](../internal/parity/engines/llamart.go)，只经公共 [llama](../llama/doc.go) 包调用原生接口，并复用同一份 `generation.Model` 模板、工具解析和采样器；不同的只有原生 eval 循环。它覆盖模型加载、分词、预填充/解码、logits、采样输入、原生 grammar 采样、KV 序列操作、池化 embedding、mtmd 图像/音频和 LoRA 适配器；只有 llama.cpp 内建模板渲染在 Open 时返回 `ErrUnsupported`。`llama` 包把 `mtmd_*` 符号放在 `surface.yaml` 的 `library: mtmd` 分组，用第二个 dlopen 句柄绑定同目录的 `libmtmd`，因此文本路径不依赖投影库，媒体用例在 `Library.MTMD` 处一次性自检全部 mtmd 符号。
+自持绑定侧的实现是 [engines/llamart.go](../internal/parity/engines/llamart.go)，只经公共 [llama](../llama/doc.go) 包调用原生接口，并复用同一份 `generation.Model` 模板、工具解析和采样器；不同的只有原生 eval 循环。它覆盖模型加载、分词、预填充/解码、logits、采样输入、原生 grammar 采样、KV 序列操作、池化 embedding、mtmd 图像/音频、LoRA 适配器与 llama.cpp 内建聊天模板渲染。内建渲染用 `Library.ChatBuiltinTemplates` 在 Open 时核对名字，文本提示经 `Library.ChatApplyTemplate` 渲染；`llama` 包把 `mtmd_*` 符号放在 `surface.yaml` 的 `library: mtmd` 分组，用第二个 dlopen 句柄绑定同目录的 `libmtmd`，因此文本路径不依赖投影库，媒体用例在 `Library.MTMD` 处一次性自检全部 mtmd 符号。
 
 未来绑定只需提供 `parity.Engine` 的实现，并在 [engines 注册表](../internal/parity/engines/engines.go)加一行。用例文件通过名字选择实现，不需要改 harness。
 
@@ -120,11 +120,11 @@ task parity:llamart
 
 ## 剩余表面
 
-[surface.yaml](../llama/surface.yaml) 的 `followups` 只剩内建模板渲染：
+[surface.yaml](../llama/surface.yaml) 的 `followups` 已清空。最后一项 `chat-template` 已绑定：
 
-1. `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，覆盖声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的模型都使用 Go 模板或纯 prompt，不触发这一项。
+1. `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，覆盖声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的模型都内嵌 Jinja 或使用纯 prompt，没有触发这一项的检查点，因此矩阵不增加用例；[llama/chat_test.go](../llama/chat_test.go) 用合成 GGUF 和全名单逐字节对拍 yzma，并在缺失环境变量时 skip。
 
-embedding、适配器和 mtmd 已完成：`bge-embed`、`qwen25-lora` 与 `smolvlm-vision` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go)：`TestEmbeddingsSurface`、`TestAdapterSurface` 与 `TestProjectorSurface` 只经公共包检查向量、metadata、scale 0 与 mtmd eval，环境缺失时 skip。
+embedding、适配器、mtmd 与 chat-template 已完成；`bge-embed`、`qwen25-lora` 与 `smolvlm-vision` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go) 与 [llama/chat_test.go](../llama/chat_test.go)：前者只经公共包检查向量、metadata、scale 0 与 mtmd eval，后者检查内建名单、渲染字节与默认模板读取，环境缺失时 skip。
 
 ## 基线
 

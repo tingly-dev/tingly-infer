@@ -91,11 +91,6 @@ func TestOwnBindingRefusesUnsupportedModelSurfaces(t *testing.T) {
 			s.EmbeddingOnly = true
 			return s
 		}(), "embedding-only"},
-		{"native-template", func() model.Spec {
-			s := ownSpec()
-			s.Program = &tpl.Program{Renderer: "llama", Builtin: "chatml"}
-			return s
-		}(), "built-in chat template"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,5 +102,18 @@ func TestOwnBindingRefusesUnsupportedModelSurfaces(t *testing.T) {
 				t.Fatalf("error %v does not wrap ErrUnsupported", err)
 			}
 		})
+	}
+}
+
+// TestOwnBindingAcceptsDeclaredBuiltinTemplate proves the own binding now
+// covers the last native surface: a checkpoint whose adapter selected a
+// llama.cpp built-in renderer is admitted at resolution. The renderer name is
+// validated against the loaded library when the model opens.
+func TestOwnBindingAcceptsDeclaredBuiltinTemplate(t *testing.T) {
+	spec := ownSpec()
+	spec.Program = &tpl.Program{Renderer: "llama", Builtin: "chatml"}
+	opts := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, LlamaBinding: llamacpp.BindingOwn}
+	if _, err := opts.resolve(spec); err != nil {
+		t.Fatalf("declared built-in template rejected: %v", err)
 	}
 }

@@ -188,6 +188,12 @@ type samplerHandle uintptr
 type samplerSeqConfigHandle uintptr
 type vocabHandle uintptr
 
+// chatMessage mirrors struct llama_chat_message (size 16, align 8).
+type chatMessage struct {
+	role    *byte
+	content *byte
+}
+
 // modelParams mirrors struct llama_model_params (size 80, align 8).
 type modelParams struct {
 	devices                  *backendDevHandle
@@ -364,6 +370,9 @@ type symbols struct {
 	llamaModelLoadFromFile              func(string, modelParams) modelHandle
 	llamaModelFree                      func(modelHandle)
 	llamaModelGetVocab                  func(modelHandle) vocabHandle
+	llamaModelChatTemplate              func(modelHandle, *byte) string
+	llamaChatApplyTemplate              func(string, *chatMessage, uintptr, bool, *byte, int32) int32
+	llamaChatBuiltinTemplates           func(**byte, uintptr) int32
 	llamaModelNEmbdOut                  func(modelHandle) int32
 	llamaNCtxSeq                        func(contextHandle) uint32
 	llamaNSeqMax                        func(contextHandle) uint32
@@ -425,6 +434,9 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaModelLoadFromFile, h, "llama_model_load_from_file", &missing)
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
 	bindSymbol(&s.llamaModelGetVocab, h, "llama_model_get_vocab", &missing)
+	bindSymbol(&s.llamaModelChatTemplate, h, "llama_model_chat_template", &missing)
+	bindSymbol(&s.llamaChatApplyTemplate, h, "llama_chat_apply_template", &missing)
+	bindSymbol(&s.llamaChatBuiltinTemplates, h, "llama_chat_builtin_templates", &missing)
 	bindSymbol(&s.llamaModelNEmbdOut, h, "llama_model_n_embd_out", &missing)
 	bindSymbol(&s.llamaNCtxSeq, h, "llama_n_ctx_seq", &missing)
 	bindSymbol(&s.llamaNSeqMax, h, "llama_n_seq_max", &missing)
@@ -553,6 +565,9 @@ var symbolNames = []string{
 	"llama_model_load_from_file",
 	"llama_model_free",
 	"llama_model_get_vocab",
+	"llama_model_chat_template",
+	"llama_chat_apply_template",
+	"llama_chat_builtin_templates",
 	"llama_model_n_embd_out",
 	"llama_n_ctx_seq",
 	"llama_n_seq_max",
@@ -639,6 +654,9 @@ var symbolSignatures = map[string]string{
 	"llama_model_load_from_file":               "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
 	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
 	"llama_model_get_vocab":                    "const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)",
+	"llama_model_chat_template":                "const char* llama_model_chat_template(const struct llama_model*, const char*)",
+	"llama_chat_apply_template":                "int32_t llama_chat_apply_template(const char*, const struct llama_chat_message*, size_t, bool, char*, int32_t)",
+	"llama_chat_builtin_templates":             "int32_t llama_chat_builtin_templates(const char**, size_t)",
 	"llama_model_n_embd_out":                   "int32_t llama_model_n_embd_out(const struct llama_model*)",
 	"llama_n_ctx_seq":                          "uint32_t llama_n_ctx_seq(const struct llama_context*)",
 	"llama_n_seq_max":                          "uint32_t llama_n_seq_max(const struct llama_context*)",
@@ -727,6 +745,10 @@ type layoutCheck struct {
 }
 
 var layoutChecks = []layoutCheck{
+	{CName: "llama_chat_message", GoValue: chatMessage{}, Size: 16, Fields: []layoutFieldCheck{
+		{"role", 0, 8},
+		{"content", 8, 8},
+	}},
 	{CName: "llama_model_params", GoValue: modelParams{}, Size: 80, Fields: []layoutFieldCheck{
 		{"devices", 0, 8},
 		{"tensorBuftOverrides", 8, 8},

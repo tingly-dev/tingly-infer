@@ -39,6 +39,57 @@ func TestSegments(t *testing.T) {
 	wg.Wait()
 }
 
+func TestSegmentsNativePerMessageWhitespace(t *testing.T) {
+	// Native renderers transform content by role: mistral-v3 trims assistant
+	// content only, and gemma drops a whitespace-only system prompt. The
+	// rebuild must allow those per-message differences without accepting any
+	// other rewrite.
+	p := &Program{Renderer: "llama"}
+	render := func(msgs []Message) (string, error) {
+		var b strings.Builder
+		system := ""
+		for _, m := range msgs {
+			if m.Role == "system" {
+				// Gemma folds a system prompt into the first user turn.
+				system += strings.TrimSpace(m.Content)
+				continue
+			}
+			content := m.Content
+			if m.Role == "assistant" {
+				// mistral-v3 trims assistant content only.
+				content = strings.TrimSpace(content)
+			}
+			if system != "" {
+				content = system + "\n\n" + content
+				system = ""
+			}
+			b.WriteString("<" + m.Role + ">" + content + "</" + m.Role + ">")
+		}
+		return b.String(), nil
+	}
+	msgs := []Message{{"system", "Be brief. \n"}, {"user", "hello \n"}, {"assistant", "ok\n"}, {"user", "bye \t"}}
+	segments, err := p.Segments(msgs, render)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rebuilt strings.Builder
+	for _, s := range segments {
+		rebuilt.WriteString(s.Text)
+	}
+	want, _ := render(msgs)
+	if rebuilt.String() != want {
+		t.Fatalf("rebuild = %q want %q", rebuilt.String(), want)
+	}
+	// A non-whitespace rewrite is still rejected.
+	bad := func(msgs []Message) (string, error) {
+		out, err := render(msgs)
+		return strings.ToUpper(out), err
+	}
+	if _, err := p.Segments(msgs, bad); err == nil {
+		t.Fatal("accepted an upper-cased render")
+	}
+}
+
 func TestUnsafeOrUnsupported(t *testing.T) {
 	for _, src := range []string{"unrecognized", `{% include "/chat" %}{{messages}}`, `{{ messages[0].content | upper }}`, `{{ messages[0].content }}{{ messages[0].content }}`, `{{messages[1].content}}`, `{{ messages`} {
 		p, err := compile(src, "", "")
@@ -90,6 +141,21 @@ func TestDiscovery(t *testing.T) {
 		if _, err := Discover(path, "embedded", o); err == nil {
 			t.Fatal(o)
 		}
+	}
+}
+
+func TestDeclaredLlamaTemplate(t *testing.T) {
+	// A GGUF may declare a llama.cpp built-in renderer by name. Selecting it
+	// must pick exactly one renderer and must not fall through to Jinja or
+	// tokenizer detection (the nil tokenizer proves neither is consulted).
+	format, p, err := Select(Source{Kind: "gguf", Text: "chatml"}, nil, false)
+	if err != nil || format != nil || p == nil || p.Renderer != "llama" || p.Builtin != "chatml" {
+		t.Fatalf("Select(chatml) = %+v, %+v, %v", format, p, err)
+	}
+	// An unregistered name fails with the unsupported-template error rather
+	// than being treated as a Jinja program.
+	if _, _, err := Select(Source{Kind: "gguf", Text: "chatml2"}, nil, false); err == nil || !strings.Contains(err.Error(), "unsupported llama.cpp chat template") {
+		t.Fatalf("unsupported name: %v", err)
 	}
 }
 

@@ -39,6 +39,23 @@ func TestBoundaries(t *testing.T) {
 	})
 }
 
+func TestRendererRecorded(t *testing.T) {
+	ctx, tr := Start(t.Context())
+	tr.Renderer("llama")
+	if s := tr.Finish("ok", 0, 0); s.Renderer != "llama" {
+		t.Fatal(s)
+	}
+	// An isolated worker reports the renderer it actually used; the host
+	// adopts it with the other worker timings.
+	worker := &Trace{id: "w"}
+	worker.Renderer("jinja")
+	_, hostTrace := Start(ctx)
+	hostTrace.Remote(worker.Finish("ok", 0, 0), time.Now())
+	if s := hostTrace.Finish("ok", 0, 0); s.Renderer != "jinja" {
+		t.Fatal(s)
+	}
+}
+
 func TestConcurrentTotals(t *testing.T) {
 	var r Recorder
 	var wg sync.WaitGroup

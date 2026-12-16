@@ -161,7 +161,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **影响**　迁移失败的用例会指出第一个分歧阶段，而不是整段输出不同。对拍覆盖 CPU、单序列、短输出，不替代性能与并发回归。
 
-**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定现已覆盖文本、embedding、媒体与适配器；只有声明 llama.cpp 内建 renderer 的检查点仍按缺失符号跳过。
+**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定现已覆盖文本、embedding、媒体、适配器与聊天模板渲染；`surface.yaml` 没有剩余 followup。
 
 ## 迁移门禁（2026-12-16）
 
@@ -185,15 +185,16 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA（r=8）上十项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。`lfm2-audio` 因 `TINGLY_AUDIO` 未设置 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
 
-**剩余表面绑定**　三项表面按以下方式接入：
+**剩余表面绑定**　四项表面按以下方式接入：
 
 - **embeddings**：生成器新增 `llama_model_n_embd_out`、`llama_get_embeddings_seq`、`llama_get_embeddings` 和 `llama_encode`；[llama](../llama/llama.go) 暴露 `Model.NEmbdOut`、`Context.Encode`、`Context.EmbeddingsSeq`/`Embeddings`，`ContextParams` 增加 `PoolingType`。`llamart` 用 `llama_encode` 跑 encoder-only 检查点，其余模型仍用 `llama_decode`。
 - **adapters**：生成 `llama_adapter_lora_init/free`、`llama_set_adapters_lora` 和四个 metadata getter；[llama](../llama/llama.go) 增加 `Adapter`（含 `MetaCount`/`MetaKey`/`MetaValue`/`MetaValueAt`）与 `Context.SetAdapters`。适配器持有模型引用，`Free` 顺序不再依赖调用方。
 - **mtmd**：生成器支持 `library: mtmd` 分组，把 `mtmd_*` 符号绑定到同目录的 `libmtmd.so`/`.dylib` 而不是 `libllama`；`mtmd-helper.h` 加入固定头文件（SHA-256 `be9102…c3d10`）。[mtmd.go](../llama/mtmd.go) 暴露 `Library.MTMD`、`Projector`、`Bitmap`、`Chunks`/`Chunk` 与 `EvalChunks`，图像经 helper 解码，音频经纯 Go WAV 解码后 `BitmapFromAudio`，与 yzma 路径一致。mtmd 结构体与句柄名加 `mtmd` 前缀，避免与 `llama_*` 同名镜像冲突。
+- **chat-template**：生成 `llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，并绑定 `llama_chat_message` 结构；[chat.go](../llama/chat.go) 提供静态/动态名单、带缓冲区增长的渲染与默认/命名模板读取。适配器把 GGUF 声明的内置名选为 `renderer=llama`，`llamart` 用绑定实现 `NativeRender`；未注册名字在识别阶段报错。当前固定的检查点都内嵌 Jinja，因此该表面由合成 GGUF 与全名单对拍覆盖。
 
 **工具调用**　门禁在这里发现并修掉了一个真实分歧。yzma 的 parity 适配器起初没有像生产加载器那样打开 `NativeGrammar`，因此旧门禁并没有比较原生 grammar；修正后，同一 auto 工具用例从 17 对 19 个 token 失败。绑定补齐 `llama_sampler_init_grammar`、`llama_sampler_init_grammar_lazy_patterns`、`llama_sampler_apply` 与 `llama_token_data(_array)` 后用例通过，`llama/parity_test.go` 另用固定 grammar 逐位比较 masking 后的 logits。
 
-**剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 只剩 `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，用于声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的 Qwen、SmolVLM 与 bge 都走 Go 模板或纯 prompt，不触发这一项。绑定完成后应让对应检查点参与同一门禁，再迁移调用点；其余调用点迁移必须限定在自身已证明的表面内。
+**剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 已清空：`chat-template` 的三项符号（`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`）已绑定。生成器为此增加了 `go_params` 位置覆盖，只允许把 `const char*` 参数改成 `*byte`，因为 `llama_model_chat_template` 用 NULL 表示“默认模板”，而 purego 的 string 参数永远传有效指针。公共包在 [llama/chat.go](../llama/chat.go) 暴露静态的 `BuiltinChatTemplates`/`IsBuiltinChatTemplate`（识别阶段无需加载库）、动态的 `Library.ChatBuiltinTemplates`（Open 时复核）、带缓冲区增长的 `Library.ChatApplyTemplate` 和 `Model.ChatTemplate`。适配器选择把 GGUF 中声明的内置名当作 `renderer=llama`，未注册的名字在识别阶段报错；`own` 生产适配器与 `llamart` 都用新接口实现 `NativeRender`，不再因该表面拒绝或 skip。当前矩阵中的模型都内嵌 Jinja，没有触发这一项的检查点，因此逐字节一致性与缓冲区增长由 [chat_test.go](../llama/chat_test.go) 的合成 GGUF 和全名单对拍证明，详见[模板](templates.md#内置-renderer-的验证范围)。其余调用点迁移必须限定在自身已证明的表面内。
 
 **接入方式**　迁移在 `internal` 适配器内进行，保持 yzma 可用；一次性替换同时改变符号加载、结构布局和数值路径，无法用对拍定位分歧。每次切换后重跑 `task parity:llamart` 与 `CGO_ENABLED=0 go test ./...`。
 
@@ -201,11 +202,11 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **决策**　生产 llama.cpp 文本聊天路径增加绑定选择，默认不变：`CPUOptions.LlamaBinding`（CLI `-llama-binding`，YAML `spec.runtime.llamaBinding`，`backend.Config.LlamaBinding`）取 `yzma`（默认）或 `own`。`own` 使用公共 [llama 包](../llama/doc.go) 的内部适配器 [own.go](../internal/backend/llamacpp/own.go)，不改变生成层、模板、工具解析或协议。
 
-**覆盖范围**　模型加载、分词、分块预填充与逐步解码、logits、goinfers 采样交接、取消、原生 grammar（含惰性触发）、会话与自动前缀的 KV 序列操作、动态批处理、流式。适配器逐步对齐 yzma 的 `decodeLlama`：同样的 256 token 分块、持久化上下文最后一位单独重放以取得 logits、同样的共享 batch 行映射。
+**覆盖范围**　模型加载、分词、分块预填充与逐步解码、logits、goinfers 采样交接、取消、原生 grammar（含惰性触发）、会话与自动前缀的 KV 序列操作、动态批处理、流式，以及声明 llama.cpp 内置名的 GGUF 提示渲染（`llama_chat_builtin_templates` 核对名字，`llama_chat_apply_template` 渲染）。适配器逐步对齐 yzma 的 `decodeLlama`：同样的 256 token 分块、持久化上下文最后一位单独重放以取得 logits、同样的共享 batch 行映射。
 
 **共存与单次加载**　两个绑定可在同一进程 A/B。`initNative` 用一个互斥量固定库目录，并以 `ready` 标记 llama.cpp 后端只初始化一次：先加载的绑定执行 `llama_backend_init` 与 `ggml_backend_load_all_from_path`，后加载的绑定通过 `llama.Options.SkipBackendInit` 只解析符号；`ggml.Guard` 仍记录该目录，阻止另一个不同 ggml 构建进入进程。dlopen 对同一文件返回同一映射，符号表各自独立。隔离 worker 通过现有 JSON 配置携带 `LlamaBinding`，子进程按同一路径加载。
 
-**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载、llama.cpp 内建模板渲染。选择 `own` 时加载或请求阶段返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
+**仍只在 yzma**　mmproj 媒体、模型级与请求级 LoRA、嵌入（含声明 pooling 的聊天模型）、KV 分层卸载。llama.cpp 内建模板渲染已由自持绑定的 `Library.ChatBuiltinTemplates`/`ChatApplyTemplate` 覆盖，`own` 不再拒绝该项；GPU 卸载与设备选择也已在 `own` 上接入。选择 `own` 时加载或请求阶段对其余路径返回带 `not yet supported with the own llama binding` 的错误并指明回退开关，不做静默降级。
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0。`task parity:llamart` 七项文本用例仍全部 pass，`qwen25-logits`/`prefix`/`kv-q8` 的 `max_abs=0`。直接 A/B（[own_live_test.go](../internal/backend/llamacpp/own_live_test.go)）先加载 own 再加载 yzma：同一 14 token 提示、32 个贪心 token 完全相同，预填充与每一步 logits 最大绝对差为 0。生产路径（[runtime own_live_test.go](../internal/runtime/own_live_test.go)）32 token 提示下 own 与 yzma 的文本和用量一致；会话与自动前缀分别复用 58 token；`Parallel=3, Batch=true` 两个后台请求合批 6 步；隔离 worker 输出与进程内一致。`task e2e -- -only chat,chat-stream,tools,thinking,kv -llama-binding=own` 5/5 pass，`-only serve -llama-binding=own` 通过 YAML 启动并完成一次聊天；1 分钟 soak（`-llama-binding own -kv-offload-mib 0`）VERDICT PASS，goroutine 与 fd 回到基线，会话在 TTL 后归零，失败率 0。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 

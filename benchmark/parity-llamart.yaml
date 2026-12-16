@@ -1,10 +1,16 @@
 # Backend parity suite: migration gate.
 #
-# Cases for surfaces the binding does not implement yet (llama.cpp's built-in
-# chat template renderer) skip with the missing symbol named, not fail. A case
-# whose model, projector, adapter, media file or environment variable is
-# missing is reported as skip with the exact reason instead of failing — unless
-# the case is listed under `required`, where a skip is a gate failure.
+# No case here exercises llama.cpp's built-in chat renderer: every pinned local
+# checkpoint embeds a Jinja tokenizer.chat_template, so its text prompt takes
+# the GoInfer or Jinja path. The declared-built-in case needs a checkpoint whose
+# GGUF tokenizer.chat_template is a renderer name (for example "chatml"), which
+# is not loadable from this matrix; llama/chat_test.go builds a minimal such
+# GGUF and compares its rendered bytes with yzma over every registered name.
+# Cases for surfaces the binding does not implement yet skip with the missing
+# symbol named, not fail. A case whose model, projector, adapter, media file or
+# environment variable is missing is reported as skip with the exact reason
+# instead of failing — unless the case is listed under `required`, where a skip
+# is a gate failure.
 schema: tingly-infer/parity-v1
 engines:
   a: yzma

@@ -141,17 +141,43 @@ func (p *Program) Segments(messages []Message, native Render) (segments []tokeni
 		return nil, errors.New("duplicated template content")
 	}
 	segments = append(segments, tokenizer.Segment{Text: pattern, Special: true})
-	for _, trim := range []bool{false, true} {
-		var check strings.Builder
-		for i, s := range segments {
-			if trim && !s.Special {
-				segments[i].Text = strings.TrimSpace(s.Text)
+	// Rebuild the real render from the split segments. Literal template text
+	// must match exactly; a message content may differ only by surrounding
+	// whitespace. Per-message matching matters for native renderers:
+	// mistral-v3 trims assistant content but not user content, and gemma
+	// moves a system prompt into the first user turn, so no single
+	// all-or-nothing trim choice reconstructs their output.
+	pos := 0
+	for i, s := range segments {
+		if s.Special {
+			if !strings.HasPrefix(actual[pos:], s.Text) {
+				return nil, errors.New("cannot separate chat template controls from transformed message content")
 			}
-			check.WriteString(segments[i].Text)
+			pos += len(s.Text)
+			continue
 		}
-		if check.String() == actual {
-			return segments, nil
+		// Prefer the exact content; when the renderer trimmed it, the
+		// following literal starts earlier. Checking that literal keeps the
+		// choice local instead of backtracking over the whole conversation.
+		chosen, ok := "", false
+		for _, candidate := range []string{s.Text, strings.TrimSpace(s.Text)} {
+			end := pos + len(candidate)
+			if end > len(actual) || actual[pos:end] != candidate {
+				continue
+			}
+			if i+1 >= len(segments) || strings.HasPrefix(actual[end:], segments[i+1].Text) {
+				chosen, ok = candidate, true
+				break
+			}
 		}
+		if !ok {
+			return nil, errors.New("cannot separate chat template controls from transformed message content")
+		}
+		segments[i].Text = chosen
+		pos += len(chosen)
 	}
-	return nil, errors.New("cannot separate chat template controls from transformed message content")
+	if pos != len(actual) {
+		return nil, errors.New("cannot separate chat template controls from transformed message content")
+	}
+	return segments, nil
 }

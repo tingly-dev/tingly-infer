@@ -711,7 +711,7 @@ go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" 
 #     llamaBinding: own
 ```
 
-媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）、KV offload 和 llama.cpp 内建模板（`-llama-template`）仍只在 yzma 上可用；这些路径在加载或请求阶段返回 `... is not yet supported with the own llama binding; use -llama-binding=yzma`，不会静默降级。
+媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）和 KV offload 仍只在 yzma 上可用；这些路径在加载或请求阶段返回 `... is not yet supported with the own llama binding; use -llama-binding=yzma`，不会静默降级。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）在 `own` 上通过自持绑定的 `llama_chat_apply_template` 渲染，不再需要 yzma。
 
 GPU 卸载与设备选择在两条绑定上使用同一份已解析的运行时选项：自动选卡、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-gpu-layers`、`-vram-mib` 与自动 Metal 规划都会传入自持绑定的模型参数。自持绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-gpu-layers 0` 仍走原来的 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/tokenizer"
 )
@@ -122,6 +123,17 @@ func Select(src Source, tok *tokenizer.Tokenizer, structured bool) (*chat.Templa
 	case "llama":
 		return nil, &Program{Renderer: "llama", Builtin: src.Text}, nil
 	case "builtin", "gguf":
+		// A checkpoint may declare a llama.cpp built-in renderer by name
+		// instead of embedding a Jinja program. That is a whole-renderer
+		// choice: the request uses the native renderer alone, never a mix
+		// with the Go or Jinja paths. An unknown name is rejected here so a
+		// typo cannot silently fall through to another renderer.
+		if src.Kind == "gguf" && declaredTemplateName(src.Text) {
+			if !llama.IsBuiltinChatTemplate(src.Text) {
+				return nil, nil, fmt.Errorf("tokenizer.chat_template declares unsupported llama.cpp chat template %q", src.Text)
+			}
+			return nil, &Program{Renderer: "llama", Builtin: src.Text}, nil
+		}
 		if src.Kind == "gguf" && !structured && strings.Contains(src.Text, "messages") {
 			break
 		}
@@ -136,4 +148,26 @@ func Select(src Source, tok *tokenizer.Tokenizer, structured bool) (*chat.Templa
 	special := tok.Special()
 	p, err := compile(src.Text, string(tok.TokenText(special.BOS)), string(tok.TokenText(special.EOS)))
 	return nil, p, err
+}
+
+// declaredTemplateName reports whether text is shaped like a llama.cpp
+// renderer name rather than a Jinja program. Registered names are lowercase
+// identifiers with dots, dashes or underscores; Jinja templates contain
+// braces, whitespace or message markers. The shape check is what lets an
+// unregistered name fail with the unsupported-template error instead of a
+// generic Jinja compile error, while an embedded text template still reaches
+// the tokenizer-detected or Jinja paths.
+func declaredTemplateName(text string) bool {
+	if text == "" || len(text) > 64 {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }

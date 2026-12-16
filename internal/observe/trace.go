@@ -67,6 +67,10 @@ type Sample struct {
 	// prefix, so records can be correlated without recording the prompt.
 	PromptBytes int    `json:"prompt_bytes,omitempty"`
 	PromptHash  string `json:"prompt_hash,omitempty"`
+	// Renderer names the one prompt renderer the request used: goinfer,
+	// jinja, llama or raw. A request never mixes renderers, so this records
+	// which family produced the prompt.
+	Renderer string `json:"renderer,omitempty"`
 	// Identity reports that the request carried a trusted end-user identity.
 	// The identity values themselves are never recorded.
 	Identity bool `json:"identity,omitempty"`
@@ -126,6 +130,7 @@ type Trace struct {
 	imageContext, imageSampling, imageVAE                   time.Duration
 	imageInit, imageMask                                    bool
 	imageStrength                                           float64
+	renderer                                                string
 }
 
 type traceKey struct{}
@@ -234,6 +239,15 @@ func (t *Trace) FinishReason(reason string) {
 func (t *Trace) Prompt(bytes int, hash string) {
 	if t != nil {
 		t.promptBytes, t.promptHash = bytes, hash
+	}
+}
+
+// Renderer records which prompt renderer produced the request: goinfer,
+// jinja, llama or raw. It is one value per request because the prompt is
+// rendered once, by one renderer.
+func (t *Trace) Renderer(name string) {
+	if t != nil {
+		t.renderer = name
 	}
 }
 
@@ -448,12 +462,17 @@ func (t *Trace) Finish(outcome string, cached, written int) Sample {
 	s.Priority = t.priority
 	s.Restored = t.restored
 	s.Finish = t.finish
+	s.Renderer = t.renderer
 	if r := t.remote; r != nil {
 		// The worker may know a restore the host cannot see, and its finish
 		// reason is authoritative when the host has none.
 		s.Restored = s.Restored || r.Restored
 		if s.Finish == "" {
 			s.Finish = r.Finish
+		}
+		// Prompt rendering happens where the model is loaded.
+		if r.Renderer != "" {
+			s.Renderer = r.Renderer
 		}
 	}
 	s.PromptBytes = t.promptBytes

@@ -18,6 +18,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/parity"
+	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/townsendmerino/goinfer/decoder"
 	"github.com/townsendmerino/goinfer/tokenizer"
@@ -25,9 +26,9 @@ import (
 
 // LlamaRT exposes the self-owned llama binding through the parity contract. It
 // implements the text path (prefill/decode, logits, tokenization, greedy and
-// sampler-driven chat, KV sequence operations), pooled embeddings, LoRA
-// adapters and the mtmd image/audio media path. llama.cpp's built-in chat
-// template renderer is reported as unsupported with the symbol it needs.
+// sampler-driven chat, KV sequence operations, llama.cpp built-in chat template
+// rendering), pooled embeddings, LoRA adapters and the mtmd image/audio media
+// path.
 type LlamaRT struct{}
 
 func (LlamaRT) Name() string { return "llamart" }
@@ -55,9 +56,6 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 		case o.Projector == "":
 			return nil, err
 		}
-	}
-	if hasSpec && spec.Program != nil && spec.Program.Renderer == "llama" {
-		return nil, fmt.Errorf("%w: native chat template rendering needs llama_chat_apply_template", parity.ErrUnsupported)
 	}
 	lib, err := llamacpp.SharedOwnLibrary(o.Library)
 	if errors.Is(err, llama.ErrUnsupportedPlatform) {
@@ -106,6 +104,28 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 		// sampler, both the full grammar for forced calls and the lazy trigger
 		// grammar for auto calls.
 		chat.NativeGrammar = true
+		if spec.Program != nil && spec.Program.Renderer == "llama" {
+			// The adapter selected one llama.cpp built-in renderer for every
+			// text request. Validate the name against the loaded library, then
+			// render the whole prompt through llama_chat_apply_template.
+			name := spec.Program.Builtin
+			builtins, err := lib.ChatBuiltinTemplates()
+			if err != nil {
+				m.Close()
+				return nil, err
+			}
+			if !slices.Contains(builtins, name) {
+				m.Close()
+				return nil, fmt.Errorf("unknown llama.cpp chat template %q", name)
+			}
+			chat.NativeRender = func(input []tpl.Message) (string, error) {
+				messages := make([]llama.ChatMessage, len(input))
+				for i, message := range input {
+					messages[i] = llama.ChatMessage{Role: message.Role, Content: message.Content}
+				}
+				return lib.ChatApplyTemplate(name, messages, true)
+			}
+		}
 		m.chat = chat
 	}
 	if o.Embeddings {

@@ -13,6 +13,35 @@
 | 2026-12-15 | 本分支 | 端到端冒烟矩阵（script/e2e、task e2e）：19/19 通过 |
 | 2026-12-15 | 本分支 | 旧补全 `/v1/completions`（Raw 绕过模板）与嵌入重排 `/v1/rerank` |
 | 2026-12-16 | 本分支 | 工具调用重放的分词一致性（Qwen2.5 / Qwen3 42/42） |
+| 2026-12-16 | 本分支 | 自持绑定聊天模板渲染：合成 GGUF 与全名单对 yzma 逐字节一致 |
+
+## 2026-12-16 · 自持绑定的聊天模板渲染
+
+Linux amd64 CPU，Go 1.27.0，CGO_ENABLED=0，llama.cpp b13171，yzma v1.35.0。
+固定权重 Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、SmolLM2-135M Q8_0 与
+SmolVLM-256M Q8_0 的 `tokenizer.chat_template` 都内嵌 Jinja，文本请求走
+GoInfer 结构化模板或 Jinja，没有检查点声明内置 renderer 名。
+
+`llama/chat_test.go` 因此构造一个只含元数据的最小 GGUF，把
+`tokenizer.chat_template` 写成 `chatml`：`model.Resolve` 选择
+`renderer=llama`，`Program.Segments` 的占位符校验输出与 yzma 的
+`ChatApplyTemplate` 逐字节相同。同一测试对 b13171 注册的全部 54 个名称
+（普通与约 50 KiB 长提示，覆盖缓冲区增长）比较两个实现，结果全部一致；
+`chatml` 的固定文本也逐字核对。`TestModelChatTemplateSurface` 在真实
+Qwen2.5 上以 NULL 名称读取默认 Jinja 模板，并确认不存在的命名模板返回空。
+
+未注册的名字（例如 `chatml2`）在识别阶段返回
+`unsupported llama.cpp chat template "chatml2"`，不会降级到 Go/Jinja。
+生产 `own` 适配器不再拒绝该表面：[own_live_test.go](internal/backend/llamacpp/own_live_test.go)
+的 `TestOwnBindingBuiltinTemplateLive` 用 `-llama-template=chatml` 的解析结果
+加载 Qwen2.5，断言渲染文本为 ChatML，并让引擎完成 1 个 token 的生成。
+审查修正两点：内置 renderer 的输出没有前导 BOS，非 raw 编码改用
+`add_special`，与 llama.cpp 服务器一致；占位符重组改为逐条消息允许首尾
+空白差异，mistral-v3 的 assistant 裁剪与 gemma 的 system 提示移动都能重建，
+纯空白 system 使 gemma 改变结构时仍以明确错误拒绝。
+`task parity:llamart` 仍为 10 pass、0 fail、1 skip（`TINGLY_AUDIO` 未设置）。
+`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、
+`task docs:check`通过。未验证 GPU。
 
 ## 2026-12-15 · 旧补全与嵌入重排
 

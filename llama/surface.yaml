@@ -49,6 +49,17 @@ symbols:
     - name: llama_model_get_vocab
       signature: const struct llama_vocab* llama_model_get_vocab(const struct llama_model*)
       hash: fdee269cb6da6245198bb97bafbfa90198ca3d5a825d9a3d2bc5af645867de55
+    - name: llama_model_chat_template
+      signature: const char* llama_model_chat_template(const struct llama_model*, const char*)
+      hash: 84aecb9c5ab48bf7d40dd3cf74a36ea32c48dcac7185bd2f5c70c34c605e2660
+      go_params:
+        1: '*byte'
+    - name: llama_chat_apply_template
+      signature: int32_t llama_chat_apply_template(const char*, const struct llama_chat_message*, size_t, bool, char*, int32_t)
+      hash: 2d1dbc185027ae4b14366e2f0a17c4cc2f68663b58512a2cec5d8bfe6e5db981
+    - name: llama_chat_builtin_templates
+      signature: int32_t llama_chat_builtin_templates(const char**, size_t)
+      hash: 6fb080eb802d4a4aa10e795567a29eacd12fff674b662d9df3de27aae6a0db4c
     - name: llama_model_n_embd_out
       signature: int32_t llama_model_n_embd_out(const struct llama_model*)
       hash: 112128180b57b1a67ff08c7397941e0387224d861a62a9019fc2a56a86de75cc
@@ -291,6 +302,23 @@ symbols:
       hash: 94773af036621078b804e4a4f36551b2f444b6fef3893f18f1cb5bf201ca4324
       library: mtmd
 structs:
+    - name: llama_chat_message
+      go_name: chatMessage
+      size: 16
+      align: 8
+      fields:
+        - name: role
+          c_type: const char*
+          go_name: role
+          go_type: '*byte'
+          offset: 0
+          size: 8
+        - name: content
+          c_type: const char*
+          go_name: content
+          go_type: '*byte'
+          offset: 8
+          size: 8
     - name: llama_model_params
       go_name: modelParams
       size: 80
@@ -1251,10 +1279,3 @@ defines:
     - name: LLAMA_DEFAULT_SEED
       go_name: DefaultSeed
       value: 4294967295
-followups:
-    - name: chat-template
-      reason: Checkpoints whose adapter declares a llama.cpp built-in renderer instead of the Go template program.
-      symbols:
-        - llama_chat_builtin_templates
-        - llama_chat_apply_template
-        - llama_model_chat_template
