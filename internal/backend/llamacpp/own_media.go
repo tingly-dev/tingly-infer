@@ -39,7 +39,10 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 		return 0, 0, 0, err
 	}
 	defer chunks.Free()
-	positions, promptTokens, textTokens := ownChunkStats(chunks)
+	positions, promptTokens, textTokens, err := ownChunkStats(chunks)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	if positions == 0 {
 		return 0, 0, 0, errors.New("empty prompt")
 	}
@@ -205,12 +208,13 @@ func (m *ownModel) buildMedia(parts []generation.Part) (*llamabind.Chunks, error
 }
 
 // ownChunkStats sums positions and tokens and collects text token IDs for the
-// sampler's repetition penalties.
-func ownChunkStats(chunks *llamabind.Chunks) (positions, promptTokens int, text []int) {
+// sampler's repetition penalties. A chunk that cannot be read is an error:
+// undercounting here would let an over-long prompt pass the window check.
+func ownChunkStats(chunks *llamabind.Chunks) (positions, promptTokens int, text []int, err error) {
 	for i := 0; i < chunks.Size(); i++ {
 		c, err := chunks.Chunk(i)
 		if err != nil {
-			continue
+			return 0, 0, nil, fmt.Errorf("%w: media chunk %d: %v", contracts.ErrBackend, i, err)
 		}
 		nt := c.NTokens()
 		pos := int(c.NPos())
@@ -225,5 +229,5 @@ func ownChunkStats(chunks *llamabind.Chunks) (positions, promptTokens int, text 
 			}
 		}
 	}
-	return positions, promptTokens, text
+	return positions, promptTokens, text, nil
 }

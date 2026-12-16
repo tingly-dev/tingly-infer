@@ -153,7 +153,7 @@ func run() error {
 	only := flag.String("only", "", "comma-separated step names (default: config steps or all)")
 	list := flag.Bool("list", false, "print step names, groups and descriptions")
 	out := flag.String("out", "", "directory for generated images (default: a temp directory)")
-	binding := flag.String("llama-binding", "", "run text chat steps on this llama.cpp binding: yzma or own (default: GoInfer CPU)")
+	binding := flag.String("llama-binding", "", "run llama.cpp-backed steps on this binding: yzma or own (default: GoInfer CPU for text)")
 	flag.Parse()
 	if *binding != "" && *binding != "yzma" && *binding != "own" {
 		return fmt.Errorf("unknown -llama-binding %q (want yzma or own)", *binding)
@@ -327,7 +327,8 @@ type env struct {
 	client  *http.Client
 	note    string
 	// binding, when set, moves the text chat steps from GoInfer to llama.cpp
-	// with that Go binding. Default behaviour is unchanged.
+	// and selects the binding for the llama-only steps. Default behaviour is
+	// unchanged.
 	binding string
 
 	mu      sync.Mutex

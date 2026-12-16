@@ -230,7 +230,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 ## 嵌入、适配器与媒体迁移（2026-12-16）
 
-**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；迁移后 own 只剩 KV offload 需要 yzma。设备放置与卸载见上一节，内建模板渲染见[剩余表面绑定](#剩余表面绑定)。
+**决策**　把生产 `own` 路径剩下的三个调用面接到已经由对拍门禁证明的公共 [llama 包](../llama/doc.go)：池化嵌入、LoRA 适配器与 mtmd 媒体。yzma 仍是默认与回退；迁移后 own 只剩 KV offload 需要 yzma。设备放置与卸载见上一节，内建模板渲染见[迁移门禁](#迁移门禁2026-12-16)。
 
 **嵌入**　[own_embed.go](../internal/backend/llamacpp/own_embed.go) 与 yzma 的 `Embed` 逐条对齐：`add_special=true` 分词、`BatchTokens` 限制每次原生调用、256 序列与 8192 位置的切分、encoder-only 检查点走 `Encode`、读取上下文实际 pooling 后再取每序列池化向量并做 L2 归一化。公共绑定新增 `llama_pooling_type` 与 `Context.PoolingType`，所以 pooling 不匹配仍在原生调用前报错。聊天模型声明 pooling 时同时提供 Chat 与 Embed；encoder-only 检查点只提供 Embed，隔离 worker 沿用既有 `EmbedRequest`/`EmbedReply` 帧。
 

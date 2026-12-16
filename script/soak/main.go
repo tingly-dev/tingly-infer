@@ -87,7 +87,7 @@ func parseFlags() options {
 	flag.StringVar(&o.secondModel, "second-model", "", "optional second chat GGUF added by the midway reload")
 	flag.StringVar(&o.embedModel, "embed-model", "", "optional embedding GGUF; needs -lib so the worker uses llama.cpp")
 	flag.StringVar(&o.lib, "lib", "", "llama.cpp directory passed to the worker; makes every model use llama.cpp")
-	flag.StringVar(&o.binding, "llama-binding", "", "llama.cpp text binding: yzma or own (default: worker default)")
+	flag.StringVar(&o.binding, "llama-binding", "", "llama.cpp binding: yzma or own (default: worker default)")
 	flag.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	flag.StringVar(&o.repo, "repo", ".", "repository root")
 	flag.StringVar(&o.out, "out", "", "output directory (default .local/soak/<timestamp>)")

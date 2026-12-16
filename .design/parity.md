@@ -124,7 +124,7 @@ task parity:llamart
 
 1. `chat-template`：`llama_chat_builtin_templates`、`llama_chat_apply_template`、`llama_model_chat_template`，覆盖声明 llama.cpp 内建 renderer 的检查点。当前矩阵中的模型都内嵌 Jinja 或使用纯 prompt，没有触发这一项的检查点，因此矩阵不增加用例；[llama/chat_test.go](../llama/chat_test.go) 用合成 GGUF 和全名单逐字节对拍 yzma，并在缺失环境变量时 skip。
 
-embedding、适配器、mtmd 与 chat-template 已完成；`bge-embed`、`qwen25-lora` 与 `smolvlm-vision` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go) 与 [llama/chat_test.go](../llama/chat_test.go)：前者只经公共包检查向量、metadata、scale 0 与 mtmd eval，后者检查内建名单、渲染字节与默认模板读取，环境缺失时 skip。
+embedding、适配器、mtmd 与 chat-template 已完成；`bge-embed`、`qwen25-lora` 与 `smolvlm-vision` 现为 required 用例。音频复用同一条 mtmd 路径，补齐 LFM2-Audio 权重、投影器和 WAV 样本后无需改 harness。绑定侧的独立验证在 [llama/surface_live_test.go](../llama/surface_live_test.go) 与 [llama/chat_test.go](../llama/chat_test.go)：前者只经公共包检查向量、metadata、scale 0 与 mtmd eval，后者检查内建名单、渲染字节与默认模板读取，环境缺失时 skip；生产加载器的 A/B 在 [own_surfaces_live_test.go](../internal/backend/llamacpp/own_surfaces_live_test.go)。
 
 ## 基线
 
