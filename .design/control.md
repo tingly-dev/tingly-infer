@@ -24,6 +24,14 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 - ChatOptions.Priority 决定准入和 llama 组批的先后，默认 0。只有 Go 调用方可以设置，独立 HTTP 服务拒绝请求体中的未知字段，包括 priority。
 - policy 与 capabilities 分开报告。例如 tools=true 且 disable_tools=true 时，请求会收到 ErrPolicy。查看能力不能代替实际准入。
 
+## 运维缓存接口
+
+[admin.go](../cmd/tingly-infer/admin.go) 在独立服务的控制面新增 `POST /admin/cache/flush`、`POST /admin/cache/forget` 与 `GET /admin/sessions`，挂载条件与 `/admin/reload`、`/admin/drain` 完全相同：只有设置 TINGLY_INFER_API_KEY 时存在，且在其 bearer 之后；请求方法错误返回 405 与 `Allow`。
+
+接口只是既有池操作的 HTTP 外观，不改变请求路径。[Runtime](../internal/runtime/admin.go)、Directory 与 Manager 实现同一 `FlushCache`/`ForgetCache`/`ForgetCacheSession`/`CacheSessions` 契约：Manager 按模型和副本汇总并解析多副本 `rN.` 句柄，Runtime 只作用于自己的模型，Directory 在当前快照的 active 引用内操作以免与 Reload 竞争。flush 只清理自动前缀及其已卸载副本，在途租用只标记 `discard`；显式会话由 forget 撤销。未知模型返回 404，身份遗忘幂等返回 200，未知会话句柄返回 404，租用中返回 409，已关闭返回 503。隔离 worker 的前缀 flush 与列表标记 `unsupported`，身份/会话 forget 转发到子进程并标记 `remote`。
+
+`Status.CacheAdmin` 与 `/metrics` 的 `cache_flushes_total`/`cache_forgets_total` 及对应条目计数记录管理动作；每个动作写一行审计日志，`actor` 是 bearer 头摘要，不含 Scope、身份、句柄或凭据。字段、默认值与脱敏规则见[运维缓存管理](prefix.md#运维缓存管理)与 [GUIDE](../GUIDE.md#缓存管理与会话查看admincacheadminsessions)。
+
 ## 启动配置
 
 | Go 字段 | Worker 参数 | TB 原生环境变量 | 默认 |

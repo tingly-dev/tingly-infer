@@ -192,3 +192,26 @@ flowchart LR
 **指标**　每个副本的 `ManagedStatus.Route` 与 `/metrics` 的 `tingly_infer_route_decisions_total{reason=cache_hit|least_loaded|affinity}` 统计成功选中的原因，`tingly_infer_route_saved_tokens_total` 累计命中路由预计复用的位置数（保留位置减一，最后一个位置仍需重算 logits）。这些是估计值：请求仍逐 token 核对，跨身份共享与 `cache_control` 语义不变。
 
 **验证**　[副本测试](../internal/runtime/replica_test.go)用确定性分词和真实前缀池跑两副本：交替的无关流量下缓存感知路由的命中率高于盲目最少租用；会话句柄仍固定；卸载或淘汰后不再命中；pin 权重生效。真实 Qwen2.5 0.5B Q8_0（GoInfer CPU、两副本、单前缀槽）的数字见 [HISTORY](../HISTORY.md)，设置 `TINGLY_QWEN` 后运行 `go test -run TestReplicaCacheLocalityLive ./internal/runtime`。混沌套件检查“每次命中估算的复用位置不超过一个上下文窗口”。
+
+## 运维缓存管理
+
+**问题**　Go API 已有 `Runtime.ForgetPrefixes`、`Runtime.ForgetIdentity` 与 `ForgetSessionAs`，但独立 HTTP 服务的运维方没有入口：无法在排空、压测或租户下线后立即释放前缀 KV，也看不到当前有哪些显式会话和自动前缀条目占用槽位。
+
+**决策**　在 `/admin/reload`、`/admin/drain` 同一鉴权规则下新增三个只读/控制端点，另外只依赖已有池操作，不改变请求路径：
+
+| 端点 | 方法 | 语义 |
+| --- | --- | --- |
+| `/admin/cache/flush` | POST | 按 model、scope、identity 过滤，丢弃自动前缀条目与（可选）其已卸载副本；不触碰显式会话 |
+| `/admin/cache/forget` | POST | 撤销一个身份层级（镜像 `ForgetIdentity`）或一个显式会话句柄（镜像 `ForgetSessionAs`） |
+| `/admin/sessions` | GET | 列出活动显式会话与前缀条目的模型、副本、年龄、空闲时间、保留 token、busy/pinned 与脱敏标识 |
+
+- **路由与范围**　Runtime 只服务一个模型，Directory 与 Manager 按 model 过滤；Manager 的多副本会话句柄带 `rN.` 前缀，forget 解析后只发给持有该 KV 的副本。省略 model 时 Manager/Directory 作用于所有模型。
+- **在途请求**　[cache.Pool.Flush](../internal/cache/admin.go) 对空闲条目立即 `drop`，对已租用条目只置 `discard`。请求继续使用它已经拿到的 KV 并正常完成，`Finish` 时再丢弃，所以清理不会破坏在途生成，也不会让显式会话半途失效。flush 不驱逐、不写入分层，只删除；`Offloaded` 打开时在同一池锁内按同一过滤器删除已卸载的前缀副本（explicit 会话副本有 handle，不会被匹配）。
+- **隔离实例**　隔离 worker 的 KV 在子进程内，主机侧的前缀池为空：flush 的该副本标记 `unsupported`，`/admin/sessions` 不列出它。身份与会话 forget 仍经既有 `forget` 帧转发给 worker，响应标记 `remote`，计数由 worker 掌握（主机记为 0）。
+- **脱敏**　列表中的句柄为“最多 4 个字符 + `…` + SHA-256 前 8 字节”，Scope 与身份只给摘要与层级；原句柄、Scope、身份值和凭据从不进入响应、指标标签或日志。审计日志只写 action、`actor`（Authorization 头 SHA-256 前 8 字节）、模型 ID、过滤标记与计数。列表只包含仍在实例内的条目；已卸载到主机或磁盘的副本不列出，可由 flush 清理。
+- **幂等**　身份遗忘是幂等的：没有匹配条目也返回 200 与零计数，因为租户下线可能重试。会话句柄是能力：未知或已撤销返回 404，租用中返回 409，与 `ErrStale`/`ErrBusy` 一致。
+- **计数**　每个副本新增 `Status.CacheAdmin`，`/metrics` 导出 `tingly_infer_cache_flushes_total`、`_flush_entries_total`、`_flush_inflight_total`、`_flush_offloaded_total` 与对应的 `_forgets_*`。native `ForgetIdentity`/`ForgetSessionAs` 也走同一计数路径。计数器随实例重载从零开始，与其余 runtime 计数器一致。
+
+**代价**　flush 与列表持有池锁复制元数据或删除空闲状态；前缀池条目数量受 `PrefixSlots` 限制，开销有界。删除已卸载副本在池锁内完成（与 `ForgetPrefixes` 相同），磁盘删除是唯一可能的 I/O 阻塞。显式会话列表包含 K 个条目，每个只复制摘要与计数，不含 token。
+
+**验证**　[cache 测试](../internal/cache/admin_test.go)覆盖 scope/identity 过滤、在途租用标记后请求仍可用且结束时丢弃、已卸载副本删除而不误删显式会话副本、身份/会话计数、零身份错误与列表脱敏；[runtime 测试](../internal/runtime/admin_test.go)用真实前缀池与假状态覆盖 Runtime 在途 flush、身份 flush/forget、未知模型、Manager 多副本 `rN.` 路由、会话列表与指标导出；[HTTP 测试](../cmd/tingly-infer/admin_test.go)用假后端覆盖鉴权、405、JSON 模式与默认值、幂等/404/409 映射、审计日志 actor 与“日志不含 Scope/身份/句柄”的断言。运行 `CGO_ENABLED=0 go test ./internal/cache ./internal/runtime ./cmd/tingly-infer`。

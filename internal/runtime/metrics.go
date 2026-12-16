@@ -179,6 +179,16 @@ func addSource(x *observe.Exposition, src metricSource) {
 			c("prefix_cache_breakpoint_dropped", "Breakpoints or pins the cache budgets could not honour.", float64(p.BreakpointDropped))
 			c("prefix_cache_breakpoint_evictions", "Pinned entries evicted for capacity or memory pressure.", float64(p.BreakpointEvictions))
 		}
+		if a := st.CacheAdmin; a != nil {
+			c("cache_flushes", "Operator cache flush operations that reached the cache.", float64(a.Flushes))
+			c("cache_flush_entries", "Cached entries an operator flush disposed immediately.", float64(a.FlushedEntries))
+			c("cache_flush_inflight", "Leased entries an operator flush marked for disposal at Finish.", float64(a.FlushedInflight))
+			c("cache_flush_offloaded", "Offloaded prefix copies an operator flush dropped.", float64(a.FlushedOffloaded))
+			c("cache_forgets", "Identity and session forget operations that reached the cache.", float64(a.Forgets))
+			c("cache_forget_entries", "Cached entries an identity or session forget removed.", float64(a.ForgottenEntries))
+			c("cache_forget_inflight", "Leased entries a forget marked for disposal at Finish.", float64(a.ForgottenInflight))
+			c("cache_forget_offloaded", "Offloaded copies a forget dropped.", float64(a.ForgottenOffloaded))
+		}
 		if wk := st.Worker; wk != nil {
 			g("worker_up", "1 while the isolated worker process is ready.", boolGauge(wk.State == "ready"))
 			c("worker_crashes", "Isolated worker processes that exited unexpectedly.", float64(wk.Crashes))

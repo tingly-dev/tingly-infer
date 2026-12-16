@@ -36,19 +36,21 @@ type State interface {
 }
 
 type cacheEntry struct {
-	hint      [32]byte
-	discard   bool
-	owner     [32]byte // full matching key: namespace or scope plus identity
-	scope     [32]byte // prefix scope alone, for ForgetPrefixes
-	variant   string   // generation variant, e.g. a LoRA adapter and scale
-	ident     [3][32]byte
-	bound     bool // created under a non-zero Identity
-	session   State
-	busy      bool
-	idleSince time.Time
-	timer     *time.Timer
-	pins      []pin  // breakpoints kept alive beyond the idle TTL
-	lease     *lease // set while a prefix request holds the entry
+	hint       [32]byte
+	discard    bool
+	owner      [32]byte // full matching key: namespace or scope plus identity
+	scope      [32]byte // prefix scope alone, for ForgetPrefixes
+	variant    string   // generation variant, e.g. a LoRA adapter and scale
+	ident      [3][32]byte
+	identDepth int  // number of Identity levels bound, 0 for none
+	bound      bool // created under a non-zero Identity
+	created    time.Time
+	session    State
+	busy       bool
+	idleSince  time.Time
+	timer      *time.Timer
+	pins       []pin  // breakpoints kept alive beyond the idle TTL
+	lease      *lease // set while a prefix request holds the entry
 }
 
 func New(limit, minTokens int, ttl time.Duration, create func() State) *Pool {
@@ -141,7 +143,7 @@ func (p *Pool) createKeyLocked(key string, owner [32]byte, id Identity, evictPin
 			return "", nil, nil, scheduler.ErrBusy
 		}
 	}
-	e := &cacheEntry{owner: owner, variant: variant, ident: id.path(), bound: !id.IsZero(), session: p.create(), busy: true}
+	e := &cacheEntry{owner: owner, variant: variant, ident: id.path(), identDepth: id.depth(), bound: !id.IsZero(), created: time.Now(), session: p.create(), busy: true}
 	p.entries[key] = e
 	return key, e, v, nil
 }
@@ -281,23 +283,8 @@ func (p *Pool) idleTTL() time.Duration {
 // Forget evicts an idle handle owned by owner and id, the same pair that
 // created it.
 func (p *Pool) Forget(owner, key string, id Identity) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	e := p.entries[key]
-	if e == nil && p.tier.forget(bind("explicit", owner, id), key) {
-		return nil
-	}
-	if e == nil || e.owner != bind("explicit", owner, id) {
-		return ErrStale
-	}
-	if e.busy {
-		return scheduler.ErrBusy
-	}
-	p.drop(key)
-	if time.Since(e.idleSince) >= p.idleTTL() {
-		return ErrStale
-	}
-	return nil
+	_, err := p.ForgetCount(owner, key, id)
+	return err
 }
 
 // victim is an idle entry detached from the pool under its lock. Its state
@@ -374,23 +361,6 @@ func (p *Pool) retire(v *victim) {
 // session. Leased entries are disposed when their generation finishes. It
 // returns ErrIdentity for a zero selector, which would match nothing.
 func (p *Pool) ForgetIdentity(id Identity) error {
-	d := id.depth()
-	if d == 0 {
-		return ErrIdentity
-	}
-	want := id.path()[d-1]
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.tier.forgetIf(func(r *offloaded) bool { return r.bound && r.ident[d-1] == want })
-	for k, e := range p.entries {
-		if !e.bound || e.ident[d-1] != want {
-			continue
-		}
-		if e.busy {
-			e.discard = true
-		} else {
-			p.drop(k)
-		}
-	}
-	return nil
+	_, err := p.ForgetIdentityCount(id)
+	return err
 }

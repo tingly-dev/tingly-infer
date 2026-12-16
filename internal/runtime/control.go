@@ -126,6 +126,8 @@ type Status struct {
 	// Worker is set for isolated instances. Cache, session and batch fields
 	// then come from the worker and reset when it restarts.
 	Worker *WorkerStatus `json:"worker,omitempty"`
+	// CacheAdmin counts operator cache actions for this replica.
+	CacheAdmin *CacheAdminStats `json:"cache_admin,omitempty"`
 }
 
 // RuntimeOptionsStatus is the effective runtime configuration of one text
@@ -425,6 +427,7 @@ func (e *endpoint) status() Status {
 		limit, entries, ttl := e.sessions.Stats()
 		s.SessionLimit, s.Sessions, s.IdleTTL = limit, entries, ttl.String()
 	}
+	s.CacheAdmin = e.cacheAdminStats()
 	e.adapterMu.Lock()
 	for _, a := range e.adapters {
 		s.Adapters = append(s.Adapters, AdapterStatus{AdapterInfo: a.info, Requests: a.requests, Failures: a.failures, LoadFailed: a.info.State == "failed"})
@@ -630,31 +633,14 @@ func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contra
 
 // forgetIdentity revokes explicit sessions and prefix entries of one end user.
 func (e *endpoint) forgetIdentity(id cache.Identity) error {
-	if e.remote != nil {
-		return e.remote.forget(forgetRequest{Kind: "identity", Identity: id})
-	}
-	if e.sessions == nil && e.prefixes == nil {
-		return ErrUnsupported
-	}
-	for _, p := range []*cache.Pool{e.sessions, e.prefixes} {
-		if p != nil {
-			if err := p.ForgetIdentity(id); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err := e.forgetIdentityCount(id)
+	return err
 }
 
 // forgetSession evicts an idle explicit session of owner under id.
 func (e *endpoint) forgetSession(owner, key string, id cache.Identity) error {
-	if e.remote != nil {
-		return e.remote.forget(forgetRequest{Kind: "session", Owner: owner, Key: key, Identity: id})
-	}
-	if e.sessions == nil {
-		return ErrUnsupported
-	}
-	return e.sessions.Forget(owner, key, id)
+	_, err := e.forgetSessionCount(owner, key, id)
+	return err
 }
 
 // holdPrefix reports whether this instance's prefix cache keeps idle KV for
@@ -796,4 +782,5 @@ type endpoint struct {
 	close        func() error
 	remote       *remote       // isolated instance, nil in-process
 	image        *imageBackend // diffusion instance, nil for chat
+	admin        adminCounters // operator cache action counters
 }

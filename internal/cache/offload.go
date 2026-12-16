@@ -602,19 +602,42 @@ func (t *Tier) forget(owner [32]byte, key string) bool {
 // forgetIf drops every entry selected by match, including placeholders and
 // entries being written, and reports whether any was.
 func (t *Tier) forgetIf(match func(*offloaded) bool) bool {
+	return t.forgetCountIf(match) > 0
+}
+
+// forgetCountIf drops every entry selected by match and reports how many.
+func (t *Tier) forgetCountIf(match func(*offloaded) bool) int {
 	if t == nil {
-		return false
+		return 0
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	found := false
+	found := 0
 	for el := t.lru.Front(); el != nil; {
 		next := el.Next()
 		if r := el.Value.(*offloaded); match(r) {
 			t.removeLocked(r)
-			found = true
+			found++
 		}
 		el = next
 	}
 	return found
+}
+
+// flush drops offloaded automatic prefix copies selected by f. Explicit
+// session copies are left alone: they belong to handles, not the prefix
+// cache, and are revoked with Forget/ForgetIdentity.
+func (t *Tier) flush(f FlushFilter) int {
+	return t.forgetCountIf(func(r *offloaded) bool {
+		if r.handle != "" {
+			return false
+		}
+		if normalScope(f.Scope) != "" && r.scope != sha256.Sum256([]byte(normalScope(f.Scope))) {
+			return false
+		}
+		if d := f.Identity.depth(); d > 0 && (!r.bound || r.ident[d-1] != f.Identity.path()[d-1]) {
+			return false
+		}
+		return true
+	})
 }
