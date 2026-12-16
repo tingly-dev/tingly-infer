@@ -71,8 +71,8 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - 请求使用 greedy 采样（temperature 0）、关闭前缀和会话缓存，并断言零缓存命中、恰好生成 TOKENS 个 token；否则该引擎标记 failed 并给出原因，不写入可比的样本。
 - TTFT 取请求观测器的首 token 时间；prefill_tok/s 统一定义为 prompt_tokens / TTFT，包含上下文建立和首 token 采样，因此可跨引擎比较；decode_tok/s 取观测器；wall 为 `Chat` 的墙钟时间；峰值 RSS 为子进程 `VmHWM`。
 - 提示文本由所有引擎共享。运行前用第一个可用引擎在真实分词器上反复试探，把填充文本标定到目标 token 数；表格同时给出目标与实际 token 数。
-- 缺少 `-lib`、`YZMA_LIB` 或受管 `lib/` 的 yzma/own 标为 unavailable 并打印原因，其余引擎继续；CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。
-- 报告记录机器、核数、起止 loadavg 和线程数。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。llama.cpp 原生线程上限为 8，THREADS 默认 8，避免 CPU 路径用满 80 线程而 llama 只用 8 线程造成失真。
+- 缺少或无有效 `-lib`/`YZMA_LIB`/受管 `lib/` 目录的 yzma/own 标为 unavailable 并打印原因，其余引擎继续；库存在但模型、内存或绑定初始化失败标为 failed。CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。每个引擎子进程默认有 10 分钟上限，避免加载或推理挂死拖住整轮。
+- 报告记录机器、核数、起止 loadavg 和线程数。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 依赖 Linux `VmHWM`，其他平台显示 `-`。
 - 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格和缺库拒绝路径，真实基线见 [HISTORY](../HISTORY.md)。
 
 ## 基准比较

@@ -9,13 +9,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +45,7 @@ func run() error {
 		tokensFlag  = flag.Int("tokens", 64, "generated tokens per request")
 		contextFlag = flag.Int("context", 2048, "per-request context window")
 		timeoutFlag = flag.Duration("timeout", 3*time.Minute, "per-request deadline")
+		execFlag    = flag.Duration("exec-timeout", 10*time.Minute, "per-engine child process deadline")
 		threadsFlag = flag.Int("threads", 8, "GOMAXPROCS for each engine child; llama.cpp caps native threads at 8")
 		hostFlag    = flag.String("host", "", "label recorded in the report (default hostname)")
 		jsonFlag    = flag.String("json", "", "also write the JSON report to this path")
@@ -58,6 +62,9 @@ func run() error {
 	}
 	if *tokensFlag < 1 {
 		return errors.New("-tokens must be at least 1")
+	}
+	if *threadsFlag < 1 || *threadsFlag > 8 {
+		return errors.New("-threads must be between 1 and 8: llama.cpp caps native threads at 8")
 	}
 	if *modelFlag == "" {
 		return errors.New("-model is required")
@@ -102,12 +109,12 @@ func run() error {
 	}
 
 	prompts := buildPrompts(targets, 4)
-	// Calibrate the filler against the real tokenizer once, using the first
-	// engine that can run. The adjusted texts are still shared by every
-	// engine; only the target label stays original.
+	// Calibrate the filler against the real tokenizer, using the first engine
+	// that can run. The adjusted texts are still shared by every engine; only
+	// the target label stays original.
 	if spec, ok := calibrationEngine(engines, lib); ok {
 		fmt.Fprintf(os.Stderr, "bench: calibrating prompt sizes with %s\n", spec.Name)
-		if adjusted, err := calibrate(spec, *modelFlag, lib, prompts, *contextFlag, *timeoutFlag, *threadsFlag); err != nil {
+		if adjusted, err := calibrate(spec, *modelFlag, lib, prompts, *contextFlag, *timeoutFlag, *execFlag, *threadsFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "bench: prompt calibration skipped: %v\n", err)
 		} else {
 			prompts = adjusted
@@ -122,9 +129,14 @@ func run() error {
 		}
 		fmt.Fprintf(os.Stderr, "bench: measuring %s (reps=%d, prompts=%s)\n", spec.Name, *repsFlag, *promptsFlag)
 		start := time.Now()
-		result, err := runEngine(spec, cfg, *threadsFlag)
+		result, err := runEngine(spec, cfg, *threadsFlag, *execFlag)
 		if err != nil {
-			return err
+			// Infrastructure failures are one engine's problem; keep the rows
+			// that already succeeded and report this one as failed.
+			result = bench.EngineResult{
+				Engine: spec.Name, Kind: spec.Kind, Binding: spec.Binding,
+				Status: bench.StatusFailed, Reason: err.Error(),
+			}
 		}
 		fmt.Fprintf(os.Stderr, "bench: %s finished in %.1fs\n", spec.Name, time.Since(start).Seconds())
 		report.Engines = append(report.Engines, result)
@@ -143,13 +155,18 @@ func run() error {
 		return err
 	}
 	data = append(data, '\n')
+	if _, err := os.Stdout.Write(data); err != nil {
+		return err
+	}
 	if *jsonFlag != "" {
+		if dir := filepath.Dir(*jsonFlag); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create %s: %w", dir, err)
+			}
+		}
 		if err := os.WriteFile(*jsonFlag, data, 0o644); err != nil {
 			return fmt.Errorf("write %s: %w", *jsonFlag, err)
 		}
-	}
-	if _, err := os.Stdout.Write(data); err != nil {
-		return err
 	}
 	if ok == 0 {
 		return errors.New("no engine completed a measurement")
@@ -181,7 +198,7 @@ func runChild(configPath, outPath string) error {
 }
 
 // runEngine executes one engine in a child process and decodes its row.
-func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int) (bench.EngineResult, error) {
+func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int, execTimeout time.Duration) (bench.EngineResult, error) {
 	if spec.Kind == bench.KindLlama && !libraryUsable(cfg.Library) {
 		reason := "no llama.cpp library: pass -lib or set YZMA_LIB"
 		if cfg.Library != "" {
@@ -209,7 +226,9 @@ func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int) (bench.Engi
 	if err != nil {
 		return bench.EngineResult{}, err
 	}
-	cmd := exec.Command(self, "-child-config", cfgPath, "-child-out", outPath)
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, "-child-config", cfgPath, "-child-out", outPath)
 	cmd.Env = os.Environ()
 	if threads > 0 {
 		cmd.Env = append(cmd.Env, "GOMAXPROCS="+strconv.Itoa(threads))
@@ -226,7 +245,9 @@ func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int) (bench.Engi
 	}
 	if result.Engine == "" {
 		reason := strings.TrimSpace(stderr.String() + "\n" + stdout.String())
-		if runErr != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			reason = fmt.Sprintf("engine process exceeded %s: %s", execTimeout, reason)
+		} else if runErr != nil {
 			reason = runErr.Error() + ": " + reason
 		}
 		if reason == "" {
@@ -244,12 +265,12 @@ func runEngine(spec bench.EngineSpec, cfg bench.Config, threads int) (bench.Engi
 // real tokenizer. It returns the adjusted texts, which every engine then uses
 // verbatim. A failure is not fatal: the uncalibrated texts are still
 // comparable and the measured size is always reported.
-func calibrate(spec bench.EngineSpec, model, lib string, prompts []bench.PromptCase, context int, timeout time.Duration, threads int) ([]bench.PromptCase, error) {
+func calibrate(spec bench.EngineSpec, model, lib string, prompts []bench.PromptCase, context int, timeout, execTimeout time.Duration, threads int) ([]bench.PromptCase, error) {
 	cfg := bench.Config{
 		Model: model, Library: lib, Engine: spec, Prompts: prompts, Calibrate: true, Tokens: 1,
 		Context: context, TimeoutMS: int(timeout / time.Millisecond),
 	}
-	result, err := runEngine(spec, cfg, threads)
+	result, err := runEngine(spec, cfg, threads, execTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -293,15 +314,20 @@ func buildPrompts(targets []int, charsPerToken float64) []bench.PromptCase {
 
 func parseTargets(list string) ([]int, error) {
 	var targets []int
+	seen := map[int]bool{}
 	for _, field := range strings.Split(list, ",") {
 		field = strings.TrimSpace(field)
 		if field == "" {
 			continue
 		}
 		n, err := strconv.Atoi(field)
-		if err != nil || n < 16 || n > 8192 {
-			return nil, fmt.Errorf("invalid prompt size %q: use 16..8192", field)
+		if err != nil || n < 64 || n > 8192 {
+			return nil, fmt.Errorf("invalid prompt size %q: use 64..8192", field)
 		}
+		if seen[n] {
+			return nil, fmt.Errorf("duplicate prompt size %d", n)
+		}
+		seen[n] = true
 		targets = append(targets, n)
 	}
 	if len(targets) == 0 {
@@ -311,17 +337,31 @@ func parseTargets(list string) ([]int, error) {
 }
 
 // resolveLib mirrors the serving path: explicit path first, then YZMA_LIB,
-// then the managed lib/<version>/<os>-<arch>-cpu pack.
+// then the managed lib/<version>/<os>-<arch>-<profile> pack. The build's
+// device profile is not known here, so prefer the CPU pack and fall back to
+// the only (or first sorted) profile for this host.
 func resolveLib(value string) string {
+	if value == "none" {
+		return ""
+	}
 	if value != "" && value != "auto" {
 		return value
 	}
 	if env := os.Getenv("YZMA_LIB"); env != "" {
 		return env
 	}
-	dir := llamapack.Dir(runtime.GOOS + "-" + runtime.GOARCH + "-cpu")
-	if libraryUsable(dir) {
-		return dir
+	pattern := filepath.Join("lib", llamapack.Version, runtime.GOOS+"-"+runtime.GOARCH+"-*")
+	dirs, _ := filepath.Glob(pattern)
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		if strings.HasSuffix(dir, "-cpu") && libraryUsable(dir) {
+			return dir
+		}
+	}
+	for _, dir := range dirs {
+		if libraryUsable(dir) {
+			return dir
+		}
 	}
 	return ""
 }

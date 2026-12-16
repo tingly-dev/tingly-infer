@@ -232,6 +232,11 @@ func calibratePrompt(chat chatRuntime, prompt PromptCase, timeout time.Duration)
 		if delta := rep.PromptTokens - prompt.TargetTokens; delta >= -tolerance && delta <= tolerance {
 			break
 		}
+		// Keep Text paired with its measurement: the final pass must not
+		// rebuild a prompt that is then reported as calibrated.
+		if pass == 5 {
+			break
+		}
 		fillerTarget = AdjustTarget(fillerTarget, prompt.TargetTokens, rep.PromptTokens)
 		adjusted.Text = BuildPrompt(fillerTarget, 4)
 	}
@@ -285,9 +290,14 @@ func Measure(cfg Config) EngineResult {
 	chat, err := openEngine(cfg)
 	res.LoadMS = float64(time.Since(start)) / float64(time.Millisecond)
 	if err != nil {
+		// A missing library directory is an environment limit; once it is
+		// present, a model, memory or binding error is a real failure.
+		missingLib := false
 		if cfg.Engine.Kind == KindLlama {
-			// A missing or incompatible library is an environment limit, not
-			// a benchmark failure: the caller reports the reason and moves on.
+			st, statErr := os.Stat(cfg.Library)
+			missingLib = statErr != nil || !st.IsDir()
+		}
+		if missingLib {
 			res.Status, res.Reason = StatusUnavailable, err.Error()
 		} else {
 			res.Status, res.Reason = StatusFailed, err.Error()
@@ -442,7 +452,7 @@ func FormatTable(r BackendsReport) string {
 		rows = append(rows, []string{
 			e.Engine, status,
 			fmt.Sprintf("%.2f", e.LoadMS/1000),
-			fmt.Sprintf("%.0f", e.PeakRSSMiB),
+			rssCell(e.PeakRSSMiB),
 			medianRange(StatOf(decodeAll(e.Prompts))),
 		})
 	}
@@ -509,6 +519,14 @@ func medianRange(s Stat) string {
 		return "-"
 	}
 	return fmt.Sprintf("%.1f (%.1f-%.1f)", s.Median, s.Min, s.Max)
+}
+
+// rssCell renders an unavailable peak RSS as "-" rather than a measured zero.
+func rssCell(mib float64) string {
+	if mib <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.0f", mib)
 }
 
 func writeTable(b *strings.Builder, header []string, rows [][]string) {
