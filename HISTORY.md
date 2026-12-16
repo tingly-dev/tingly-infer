@@ -17,6 +17,7 @@
 | 2026-12-16 | 本分支 | 冷启动：摘要与解析重叠、信任目录摘要缓存、组件并行、惰性分词器；记录前后对比 |
 | 2026-12-16 | 本分支 | 分层 KV 卸载迁到自持绑定：恢复 logits 逐位一致，694 token 恢复 0.44 s / 重算 3.96 s |
 | 2026-12-16 | 本分支 | 引擎横向对比 `task bench:backends`：yzma / own / GoInfer CPU 基线（5 轮，128/1022 token） |
+| 2026-12-16 | 本分支 | hfcache 分片并行下载：默认 4 路上限 16，假服务器 3.3×，真实网络受总带宽限制 |
 
 ## 2026-12-16 · 自持绑定的分层 KV 卸载
 
@@ -108,6 +109,79 @@ prefill 慢约 1.8 倍，TTFT 高 0.8-0.9 倍，decode 低 16-25%，峰值 RSS �
 task bench:backends MODEL=/path/qwen2.5-0.5b-instruct-q8_0.gguf \
   LIB=$PWD/lib/b13171/linux-amd64-cpu REPS=5 JSON=.local/bench/backends-baseline.json
 ```
+
+## 2026-12-16 · 并行下载 HF 分片
+
+Linux amd64（80 线程），Go 1.27.3，CGO_ENABLED=0。此前 `hfcache` 按顺序逐个文件下载，
+多分片模型的各分片首尾相接。本次加入按文件的有界并发：
+`Options.Concurrency` 默认 `DefaultConcurrency = 4`，超过 `MaxConcurrency = 16` 截断，
+非正值取默认；单文件内部仍不切分。每个文件保留自己的锁、`.incomplete`、Range 续传和
+LFS SHA-256 校验，所有文件成功后才把临时快照原子改名为正式快照。
+
+### 可复现测量（假服务器）
+
+[hfcache/download_bench_test.go](hfcache/download_bench_test.go) 的
+`BenchmarkDownloadShards` 构造 12 个文件的模型：config、tokenizer、tokenizer_config、
+index 与 8 个 1 MiB 分片（共约 8 MiB）。每个 `resolve/` 响应先等 20 ms，再按 128 KiB
+分块、每块 15 ms 发送，模拟每文件独立的延迟与带宽；冷缓存，`-benchtime=3x`：
+
+| 配置 | 每次 Resolve | 吞吐 | 相对串行 | 峰值并发请求 |
+| --- | --- | --- | --- | --- |
+| 变更前（串行实现，同一 harness） | 1.181 s | 7.10 MB/s | 1.00× | 1 |
+| 变更后 `Concurrency=1` | 1.163 s | 7.21 MB/s | 1.02× | 1 |
+| 变更后默认（4） | 0.351 s | 23.92 MB/s | 3.31× | 4 |
+| 变更后 `Concurrency=16` | 0.192 s | 43.61 MB/s | 6.04× | 12 |
+
+吞吐按 benchmark 的 `SetBytes` 口径（1 MB = 10⁶ B）。文件序列（同一次运行的 start/end）：
+串行时严格首尾相接，config 0–20 ms、分片 1 20–147 ms、分片 2 149–277 ms …… 分片 8
+923–1051 ms、尾部小文件 1052–1113 ms；默认 4 路时分片 1–4 在 0–21 ms 同时开始、约
+131 ms 完成，分片 5–8 在 132–153 ms 开始、约 281 ms 完成，小文件补空槽；16 路时 12 个
+文件全部在 0–17 ms 开始，峰值 12（受文件数限制，不是 16）。并发只叠加文件之间。
+
+### 真实网络
+
+2026-12-16 05:29–05:49 UTC，Qwen/Qwen2.5-3B-Instruct，2 个 safetensors 分片
+（3,968,658,944 + 2,203,268,048 字节），连同小文件共 6,183,451,098 字节，冷缓存，
+官方站（`resolve/` 由 CDN 服务）：
+
+| 配置 | wall time | 吞吐 | 相对串行 |
+| --- | --- | --- | --- |
+| 串行（变更前） | 9m09.6s | 10.73 MiB/s | 1.00× |
+| 默认 4 路（变更后） | 9m47.9s | 10.03 MiB/s | 0.94× |
+
+串行序列：config/generation_config/merges 在 0–1.3 s，分片 1 于 5m51s 完成，
+分片 2 于 9m06s 完成，index/tokenizer/tokenizer_config/vocab 在最后 2 s。
+并发序列：小文件在 0.7–3.2 s 全部完成，两个分片从约 1 s 起同时下载，分片 2 于
+6m32.8s 完成，分片 1 于 9m47.9s 完成。两路合计约 11 MiB/s，与串行单路相同：
+本机对外带宽是总量瓶颈，两个连接只是分摊，并行没有缩短下载；真实收益取决于每条
+连接是否各自受限（例如镜像限速或 CDN 按连接限速）。本机同时有其他线程在下载权重，
+真实数字偏噪声，以本地可复现测量为准。
+
+### 正确性与并发边界
+
+- 失败取消：任一文件失败即取消其余请求，返回原始错误；已校验的 blob 和可续传的
+  `.incomplete` 留在缓存，不安装临时或正式快照，也不写 `refs/`。重跑会续传并成功。
+- 不重复下载：锁仍是每个 `<sha>--<path>` 一把；两个进程（测试里是两个 resolver）
+  并发解析同一仓库时，每个 LFS 分片只发生一次完整请求，另一个在锁后按 blob 名与大小命中。
+- 进度：回调在同一个互斥区内串行触发，`Index` 是完成顺序的 1 起计数，`TotalBytes`
+  是已完成文件的累计值，因此终端行不会交错，最终值等于 `Result.Bytes`。
+- 内存：每个文件仍以 `io.Copy` 流式写盘，并发只增加 4–16 个固定缓冲区；`MaxFileBytes`
+  在写前（树大小/响应头）和写入过程中都继续生效。
+- 元数据（revision、tree）仍串行；取消发生在进入文件下载前时直接返回
+  `context.Canceled`，不会被当成“无文件可下”而安装空快照。
+- 内容是 LFS 摘要相同的两个路径共享同一个 blob 与 `.incomplete`，因此除按路径的锁外
+  还按摘要加一把锁（先路径后摘要，顺序固定）；并发时只有一个真正下载，两个快照条目
+  指向同一已验证 blob。`Logger` 也像 `Progress` 一样串行调用。
+
+本次只改 `hfcache` 层：`internal/modelfetch.Fetch`（`task fetch`、`deploy pull`、
+`script/image`）每次调用只请求一个文件，这些命令仍按文件逐个调用，行为与之前相同；
+要让它们也并行，需要把同一部署的多个文件合并成一次带文件列表的 `Download`。
+
+验证：`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check` 通过；
+`CGO_ENABLED=1 go test -race ./hfcache` 通过。新增测试覆盖并行请求确实重叠、显式
+并发上限与 16 路封顶、单文件失败取消慢速兄弟、失败后重试、进度完整性、两个并发
+resolver 不重复下载分片、相同内容分片只下载一次、`Logger` 串行与预取消上下文；
+既有测试继续覆盖摘要/大小不符、离线、镜像、续传和锁。
 
 ## 2026-12-16 · 自持绑定的聊天模板渲染
 

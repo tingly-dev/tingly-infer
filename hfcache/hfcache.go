@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +28,27 @@ const (
 	maxFiles     = 512
 	maxFileBytes = int64(64) << 30
 )
+
+const (
+	// DefaultConcurrency is the number of files Options.Concurrency downloads
+	// at once when it is zero or negative.
+	DefaultConcurrency = 4
+	// MaxConcurrency caps Options.Concurrency. A larger value is clamped, so a
+	// caller cannot open an unbounded number of connections to a mirror.
+	MaxConcurrency = 16
+)
+
+// concurrency normalizes Options.Concurrency: zero or negative means the
+// default, and anything above the cap is clamped.
+func concurrency(n int) int {
+	if n <= 0 {
+		return DefaultConcurrency
+	}
+	if n > MaxConcurrency {
+		return MaxConcurrency
+	}
+	return n
+}
 
 // Errors reported by the package. They are wrapped, so test them with
 // errors.Is and inspect HTTPError with errors.As.
@@ -42,7 +65,8 @@ var (
 )
 
 // Logger receives low-volume diagnostics such as mirror redirect rewrites and
-// retries. It must never be given the access token.
+// retries. It must never be given the access token. Calls are serialized, so
+// it does not need its own locking even when files download concurrently.
 type Logger interface {
 	Printf(format string, args ...any)
 }
@@ -71,7 +95,9 @@ type Result struct {
 }
 
 // Progress reports one downloaded file. It is called after the file is written
-// and verified.
+// and verified. Index counts completed files in completion order (1-based), not
+// the file's position in the requested list, because files finish concurrently;
+// Total is the number of files. TotalBytes is cumulative over completed files.
 type Progress struct {
 	Index, Total int
 	Path         string
@@ -106,7 +132,17 @@ type Options struct {
 	// still applies. A cached file is not re-checked.
 	MaxFileBytes int64
 	// Progress is called for each file after it is written. It may be nil.
+	// Calls are serialized even when files download concurrently, so a
+	// callback may print or update a terminal without interleaving. Index is
+	// the 1-based count of completed files in completion order, and TotalBytes
+	// is cumulative over completed files. A callback must not block (it holds
+	// up the download workers) or call back into the Resolver.
 	Progress func(Progress)
+	// Concurrency caps how many files are downloaded at once. Zero or negative
+	// uses DefaultConcurrency; values above MaxConcurrency are clamped. A file
+	// is never split into ranges, so the gain comes from independent shards
+	// and components; a single-file model downloads on one connection.
+	Concurrency int
 	// Logger receives debug lines (mirror rewrites, retries). It may be nil.
 	Logger Logger
 	// Revision is the revision used by the package-level Resolve function.
@@ -436,14 +472,19 @@ type client struct {
 	proxy    string // redacted or "none"
 	proxySet bool
 	maxFile  int64
+	workers  int // bounded file concurrency
 	progress func(Progress)
 	logger   Logger
+	logMu    sync.Mutex // serializes Logger.Printf across download workers
 }
 
 func (c *client) logf(format string, args ...any) {
-	if c.logger != nil {
-		c.logger.Printf(format, args...)
+	if c.logger == nil {
+		return
 	}
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	c.logger.Printf(format, args...)
 }
 
 // HTTPError is one failed HTTP exchange with enough context to diagnose a
@@ -673,7 +714,7 @@ func newClient(opt Options) (*client, error) {
 	c := &client{
 		endpoint: strings.TrimSuffix(ep.String(), "/"), ep: ep, user: user,
 		token: resolveToken(opt), progress: opt.Progress, logger: opt.Logger,
-		maxFile: opt.MaxFileBytes,
+		maxFile: opt.MaxFileBytes, workers: concurrency(opt.Concurrency),
 	}
 	c.proxy, c.proxySet = proxyFromEnv()
 	// No overall timeout: shards can be many gigabytes. Response header and
@@ -684,6 +725,10 @@ func newClient(opt Options) (*client, error) {
 		ResponseHeaderTimeout: 60 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
+		// Shards download concurrently; keep that many connections warm rather
+		// than the transport default of two.
+		MaxIdleConns:        concurrency(opt.Concurrency) * 2,
+		MaxIdleConnsPerHost: concurrency(opt.Concurrency),
 	}}
 	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -822,25 +867,11 @@ func download(ctx context.Context, repo, revision, root string, opt Options, fil
 	}
 	var result Result
 	result.Dir, result.Root, result.Revision, result.Source = dir, root, sha, FromDownload
-	links := make([]snapshotLink, 0, len(files))
-	for i, f := range files {
-		blob, downloaded, shaOK, err := c.fetchFile(ctx, repo, sha, f, blobsDir, lockDir)
-		if err != nil {
-			return Result{}, err
-		}
-		links = append(links, snapshotLink{name: f.Path, blob: blob})
-		result.Bytes += downloaded
-		if downloaded > 0 {
-			result.SizeOnly++
-			if shaOK {
-				result.Verified++
-				result.SizeOnly--
-			}
-		}
-		if c.progress != nil {
-			c.progress(Progress{Index: i + 1, Total: len(files), Path: f.Path, Bytes: downloaded, TotalBytes: result.Bytes, SHA256: shaOK})
-		}
+	links, downloaded, verified, sizeOnly, err := c.fetchAll(ctx, repo, sha, files, blobsDir, lockDir)
+	if err != nil {
+		return Result{}, err
 	}
+	result.Bytes, result.Verified, result.SizeOnly = downloaded, verified, sizeOnly
 	if !requireModel {
 		// A file-list download is allowed to leave a partial snapshot; add
 		// links in place without deleting files another resolver fetched.
@@ -1171,6 +1202,88 @@ type snapshotLink struct {
 	name, blob string
 }
 
+// fetchAll downloads files with bounded concurrency and reports the links in
+// their original order. Concurrency adds overlap between independent files
+// only: every file keeps its own lock, .incomplete part, Range resume and
+// digest check, so two processes still never fetch the same shard twice.
+//
+// The first failure cancels the remaining workers. The snapshot is installed by
+// the caller only after every file succeeded, so a failed run leaves validated
+// blobs and resumable parts behind but no snapshot directory.
+func (c *client) fetchAll(ctx context.Context, repo, sha string, files []apiFile, blobsDir, lockDir string) (links []snapshotLink, total int64, verified, sizeOnly int, err error) {
+	links = make([]snapshotLink, len(files))
+	if len(files) == 0 {
+		return links, 0, 0, 0, nil
+	}
+	workers := c.workers
+	if workers > len(files) {
+		workers = len(files)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		next     atomic.Int64
+		wg       sync.WaitGroup
+		mu       sync.Mutex // protects the counters, links and Progress calls
+		done     int
+		firstErr error
+	)
+	fail := func(e error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = e
+			cancel()
+		}
+		mu.Unlock()
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				if cerr := cctx.Err(); cerr != nil {
+					fail(fmt.Errorf("hfcache: download canceled before %s: %w", files[i].Path, cerr))
+					return
+				}
+				f := files[i]
+				blob, downloaded, shaOK, ferr := c.fetchFile(cctx, repo, sha, f, blobsDir, lockDir)
+				if ferr != nil {
+					fail(ferr)
+					return
+				}
+				mu.Lock()
+				links[i] = snapshotLink{name: f.Path, blob: blob}
+				done++
+				total += downloaded
+				if downloaded > 0 {
+					sizeOnly++
+					if shaOK {
+						verified++
+						sizeOnly--
+					}
+				}
+				// Progress is emitted under the same lock, so callbacks never
+				// interleave and TotalBytes is a coherent running total. Index
+				// counts completions, not the original file positions.
+				if c.progress != nil {
+					c.progress(Progress{Index: done, Total: len(files), Path: f.Path, Bytes: downloaded, TotalBytes: total, SHA256: shaOK})
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, 0, 0, 0, firstErr
+	}
+	return links, total, verified, sizeOnly, nil
+}
+
 // fetchFile installs one file as a blob under the official hub layout and
 // returns the blob name. A per-file lock serializes concurrent resolvers; a
 // download resumes a partial .incomplete blob with a Range request and verifies
@@ -1183,6 +1296,18 @@ func (c *client) fetchFile(ctx context.Context, repo, sha string, f apiFile, blo
 		return "", 0, false, err
 	}
 	defer lock.Release()
+	// LFS blobs are content-addressed: two distinct paths with identical bytes
+	// share one blob and one .incomplete part. Serialize them on the digest so
+	// concurrent workers (or another process) never truncate, append to or
+	// remove each other's part. The path lock stays first, so lock order is
+	// consistent and cannot deadlock.
+	if f.SHA != "" {
+		alias, err := acquireLock(ctx, filepath.Join(lockDir, componentName("lfs-"+f.SHA)+".lock"), c)
+		if err != nil {
+			return "", 0, false, err
+		}
+		defer alias.Release()
+	}
 
 	blob = f.SHA
 	if blob != "" && f.Size > 0 && fileSize(filepath.Join(blobsDir, blob)) == f.Size {
