@@ -20,7 +20,7 @@ Tingly Infer 把本地模型变成可运维的推理服务。Go 程序获得原�
 - **是管理层，不是代理。** Infer 决定模型何时加载、哪些请求可以执行、哪个副本持有 KV、模型能预留多少显存，以及原生工作进程崩溃后如何处理。计算仍由 llama.cpp 完成，Infer 让它可运维。
 - **无需 CGO，运行时也不需要 Python。** 服务、库与所有引擎绑定都用 `CGO_ENABLED=0` 构建，动态库按显式路径经 purego 打开。Python 只出现在开发阶段，为已提交的对拍基线生成 MLX 参考值。
 - **Anthropic 优先，兼容 OpenAI。** 原生 Go 契约与 Anthropic Messages 一一对应：system 块、内容块、`cache_control`、思考预算、停止序列和分项用量。OpenAI Chat、补全、嵌入、重排与生图是同一运行时的 HTTP 适配层。一个工作进程可以经 [Tingly Box](https://github.com/tingly-dev/tingly-box) 同时服务两类客户端。
-- **一个二进制，多种引擎。** llama.cpp 负责 GGUF 文本与多模态，GoInfer 提供纯 Go CPU 路径，stable-diffusion.cpp 负责生图与编辑，MLX 面向 Apple Silicon。每个绑定在使用前都会核对符号与库版本。
+- **一个二进制，多种引擎。** llama.cpp 负责 GGUF 文本与多模态，GoInfer 提供纯 Go CPU 路径，stable-diffusion.cpp 负责生图与编辑，MLX 面向 Apple Silicon。每个绑定在使用前都会解析所需符号；llama 绑定还会校验固定的库版本。
 - **运维工具是内置的。** YAML `InferenceService`、`validate`/`pull`/`plan`、就绪与排空、按模型限制、副本放置、崩溃隔离、Prometheus 指标和请求级追踪。
 
 Infer 有意不做网关：身份、租户、配额和对外协议转换属于 Tingly Box 或你自己的边缘层。它也不是 llama.cpp 的重写：计算交给引擎，Infer 负责治理。
@@ -61,7 +61,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   }'
 ```
 
-流式响应以 `[DONE]` 结束。模型 ID 见 `GET /v1/models`。`TARGET=` 可切换构建（例如 `mac:cpu`、`linux:cuda`、`win:amd`）；即使已安装 llama.cpp，`LIB=none` 也会强制走 GoInfer。
+流式响应以 `[DONE]` 结束。模型 ID 见 `GET /v1/models`。`TARGET=` 选择本机构建（例如 `mac:cpu`、`linux:cuda`、`win:amd`）；交叉构建用 `task build` 与 `task llama:fetch`，`task start` 必须在目标主机上运行。即使已安装 llama.cpp，`LIB=none` 也会强制走 GoInfer。
 
 ### 3. 嵌入 Go 程序
 
@@ -192,7 +192,8 @@ flowchart LR
 
 | 输入 | 本仓库验证过的模型 | 引擎 | 说明 |
 |---|---|---|---|
-| 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini、TinyStories | llama.cpp；Qwen2.5 与 TinyStories 另有 GoInfer | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
+| 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini | llama.cpp；Qwen2.5 另有 GoInfer | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
+| 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考后端 | 不是 GGUF；用于协议与数值检查。 |
 | 视觉 | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
 | 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建只接受 WAV；音频与图像不能混用。 |
 | 嵌入 | bge-small-en-v1.5 | llama.cpp | 编码器-only；对该模型的聊天请求返回 404。 |
@@ -222,29 +223,36 @@ spec:
       lifecycle: {preload: false, keepAlive: 5m}
 ```
 
-请把文件放在仓库根目录；路径相对 YAML 文件所在目录。[config/local.yaml](config/local.yaml) 是下文使用的可运行版本。先做部署前检查，再启动：
+请把文件放在仓库根目录；路径相对 YAML 文件所在目录。[config/local.yaml](config/local.yaml) 是下文使用的可运行版本。先做部署前检查：
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 ./tingly-infer validate --config config/local.yaml          # 解析配置，检查文件、摘要、设备与预算
 ./tingly-infer pull --config config/local.yaml --dry-run    # 只打印下载计划
 ./tingly-infer plan -model .local/qwen.gguf -context 2048 -reserve-mib 8192
-task serve CONFIG=config/local.yaml                         # 构建并启动 worker
 ```
 
-`validate` 出错时返回非零，加上 `--strict` 后警告也视为失败。`pull` 会校验已有文件，并且绝不覆盖。`plan` 只读 GGUF 头部，报告权重、KV、工作区、是否能放下以及预算内最大上下文；它是准入估算，不是显存实测。
+`validate` 出错时返回非零，加上 `--strict` 后警告也视为失败。`pull` 会校验已有文件，并且绝不覆盖。`plan` 只读 GGUF 头部，报告权重、KV、工作区、是否能放下，以及每张设备能容纳多少个所请求长度的完整上下文；它是准入估算，不是显存实测。
 
-运维接口：
+启动 worker。请先在当前 shell 设置密钥：管理端点只在服务进程看到密钥时才挂载。
 
 ```sh
 export TINGLY_INFER_API_KEY="$(openssl rand -hex 32)"
+task serve CONFIG=config/local.yaml                         # 构建并启动 worker
+```
 
+另开终端，导出同一个密钥后执行：
+
+```sh
 curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/readyz
 curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/metrics
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
   'http://127.0.0.1:18191/admin/drain?grace=60s'
+```
 
-# 每个 llama.cpp 实例运行在受监管子进程中。
+要让每个 llama.cpp 实例运行在受监管子进程中，先停止上面的 worker，再以隔离模式重启：
+
+```sh
 task serve CONFIG=config/local.yaml -- -isolation worker
 ```
 
@@ -275,7 +283,7 @@ README 是入口，更深入的材料目前以中文维护：
 | [GUIDE.md](GUIDE.md) | 运维手册：模型下载、工具、视觉/音频、嵌入、生图、批量、调度、会话、YAML、校验、排空、隔离。 |
 | [NATIVE.md](NATIVE.md) | 在 Go 中嵌入 Infer、Anthropic Messages 映射、TB 原生模式与隔离 API。 |
 | [LLAMA.md](LLAMA.md) | llama.cpp 运行库安装、GPU 卸载、Metal 与多卡分层。 |
-| [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；本文所有数字都链接到这里。 |
+| [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；性能一节的数字都链接到这里。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
 | [script/example/](script/example/README.md) | 可直接运行的示例，包括纯 Go Qwen 与混元翻译。 |
 | [hfcache](hfcache/doc.go)、[llama](llama/doc.go)、[mlx](mlx/doc.go)、[sdcpp](sdcpp/doc.go)、[ggml](ggml/doc.go)、[limitread](limitread/doc.go) | 代码中的公共包文档。 |

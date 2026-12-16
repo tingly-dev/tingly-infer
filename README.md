@@ -20,7 +20,7 @@ A thin wrapper is enough to call a model once. A service needs to decide what ha
 - **A management layer, not a proxy.** Infer decides when a model is loaded, which requests may run, which replica holds the KV cache, how much VRAM a model may reserve, and what happens when a native worker crashes. llama.cpp still does the math; Infer makes it manageable.
 - **No CGO, no Python at runtime.** The server, the library and every engine binding build with `CGO_ENABLED=0`. Shared libraries are opened by explicit path with purego. Python appears only in development, as an MLX reference oracle for committed parity fixtures.
 - **Anthropic-first, OpenAI-compatible.** The native Go contract mirrors Anthropic Messages: system blocks, content blocks, `cache_control`, thinking budgets, stop sequences and split usage. OpenAI Chat, completions, embeddings, rerank and images are HTTP adapters over the same runtime. One worker can serve both audiences through [Tingly Box](https://github.com/tingly-dev/tingly-box).
-- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, MLX for Apple Silicon. Each binding checks its symbols and library version before use.
+- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama binding also requires the pinned library version.
 - **Operator tooling included.** YAML `InferenceService` files, `validate`/`pull`/`plan`, readiness and drain, per-model limits, replica placement, crash isolation, Prometheus metrics and request-level tracing.
 
 Infer is deliberately not a gateway: identity, tenants, quotas and public protocol conversion belong to Tingly Box or your own edge. It is also not a reimplementation of llama.cpp: the engines compute, Infer governs.
@@ -61,7 +61,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   }'
 ```
 
-The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects another build (for example `mac:cpu`, `linux:cuda`, `win:amd`); `LIB=none` forces the GoInfer path even when a llama.cpp runtime is installed.
+The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects the host build (for example `mac:cpu`, `linux:cuda`, `win:amd`); cross-target builds are done with `task build` and `task llama:fetch`, while `task start` must run on the target host. `LIB=none` forces the GoInfer path even when a llama.cpp runtime is installed.
 
 ### 3. Embed it in Go
 
@@ -192,7 +192,8 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 
 | Input | Models verified in this repository | Engine | Notes |
 |---|---|---|---|
-| Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini, TinyStories | llama.cpp; GoInfer for Qwen2.5 and TinyStories | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
+| Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp; GoInfer for Qwen2.5 | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
+| Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
 | Vision | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
 | Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV only in the no-CGO build; audio and images cannot be mixed. |
 | Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
@@ -222,29 +223,36 @@ spec:
       lifecycle: {preload: false, keepAlive: 5m}
 ```
 
-Save it at the repository root; paths are relative to the YAML file. [config/local.yaml](config/local.yaml) is the runnable version used below. Pre-flight, then serve:
+Save it at the repository root; paths are relative to the YAML file. [config/local.yaml](config/local.yaml) is the runnable version used below. Pre-flight:
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 ./tingly-infer validate --config config/local.yaml          # parse, check files, digests, devices, budgets
 ./tingly-infer pull --config config/local.yaml --dry-run    # show what would be downloaded
 ./tingly-infer plan -model .local/qwen.gguf -context 2048 -reserve-mib 8192
-task serve CONFIG=config/local.yaml                         # build and start the worker
 ```
 
-`validate` exits non-zero on errors and, with `--strict`, on warnings too. `pull` verifies existing files and never overwrites them. `plan` reads only the GGUF header and reports weights, KV, workspace, fit and the largest context that fits the budget. It is a planning estimate, not a VRAM measurement.
+`validate` exits non-zero on errors and, with `--strict`, on warnings too. `pull` verifies existing files and never overwrites them. `plan` reads only the GGUF header and reports weights, KV, workspace, fit, and how many complete contexts of the requested length fit per device. It is a planning estimate, not a VRAM measurement.
 
-Operate it:
+Start the worker. Set the key in this shell first: the admin endpoints are mounted only when the serving process sees it.
 
 ```sh
 export TINGLY_INFER_API_KEY="$(openssl rand -hex 32)"
+task serve CONFIG=config/local.yaml                         # build and start the worker
+```
 
+From another terminal, with the same key exported:
+
+```sh
 curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/readyz
 curl -fsS -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/metrics
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" \
   'http://127.0.0.1:18191/admin/drain?grace=60s'
+```
 
-# Run each llama.cpp instance in a supervised subprocess.
+To run each llama.cpp instance in a supervised subprocess, stop the worker above and restart it with isolation:
+
+```sh
 task serve CONFIG=config/local.yaml -- -isolation worker
 ```
 
@@ -275,7 +283,7 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [GUIDE.md](GUIDE.md) | Operator manual: downloads, models, tools, vision/audio, embeddings, images, batch, scheduling, sessions, YAML, validation, drain, isolation. |
 | [NATIVE.md](NATIVE.md) | Embedding Infer in Go, Anthropic Messages mapping, TB native mode and the isolation API. |
 | [LLAMA.md](LLAMA.md) | llama.cpp runtime installation, GPU offload, Metal and multi-GPU split. |
-| [HISTORY.md](HISTORY.md) | Dated measurements and verification records; every number in this README links here. |
+| [HISTORY.md](HISTORY.md) | Dated measurements and verification records; the numbers in the Performance section link here. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
 | [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
 | [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |

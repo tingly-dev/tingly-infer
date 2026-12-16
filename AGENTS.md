@@ -7,13 +7,13 @@
 - 设计文档直接放在 `.design/`，按主题用小写英文和连字符命名，例如 `gateway-usage.md`。不用顺序编号或里程碑作文件名前缀，也不另建 ADR 目录。
 - 先补充已有主题。新主题在[设计索引](.design/README.md)登记，链接到相关实现和验证方法。
 - 保留 ADR 的核心信息，按内容灵活组织。说明问题、约束、考虑过的方案、选择理由、代价和如何验证。改变决策时说明旧方案的局限和替换原因，保留可追溯的提交或文档链接。
-- 用中文维护项目文档。[README](README.md)聚焦快速上手，详细操作放在[使用指南](GUIDE.md)、[原生接入](NATIVE.md)或[动态库指南](LLAMA.md)。里程碑与实测记录放在 [HISTORY.md](HISTORY.md)。
+- [README.md](README.md) 以英文为默认入口，[README.zh-CN.md](README.zh-CN.md) 是内容一致的中文版本；两者同时更新。其余详细文档用中文维护：详细操作放在[使用指南](GUIDE.md)、[原生接入](NATIVE.md)或[动态库指南](LLAMA.md)，里程碑与实测记录放在 [HISTORY.md](HISTORY.md)。
 
 ## 保持架构边界
 
 - 保持根包 `infer` 的公开 API 和 TB 原生接入兼容。新增实现按[包职责](.design/packages.md)放入对应模块。
 - TB 负责身份、鉴权、路由和对外协议，原生接入直接调用 Go API。Infer 提供推理、流式回调、用量和缓存机制。缓存范围由调用方提供，详见[前缀复用](.design/prefix.md)。
-- Infer 管理模型生命周期、准入、调度与资源预算。计算优先复用 GoInfer 和通过 yzma 加载的 llama.cpp。保持 Infer 支持 `CGO_ENABLED=0`，TB 沿用自身构建配置。
+- Infer 管理模型生命周期、准入、调度与资源预算。计算优先复用 GoInfer 和经自持 `llama` 包加载的 llama.cpp。保持 Infer 支持 `CGO_ENABLED=0`，TB 沿用自身构建配置。
 - 接入模型时先检查 GGUF 元数据和[通用模板](.design/templates.md)能力。只有确认通用路径无法表达模型差异时，才增加专用逻辑并补充回归用例。
 
 ## 验证与提交
