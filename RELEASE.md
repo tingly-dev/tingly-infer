@@ -24,6 +24,10 @@ task release VERSION=v0.1.0
 
 任何 `Linux`、`macOS` 或 `Windows` 主机都可以执行交叉构建；`task build:matrix` 只验证编译与 `go vet`，不代表目标平台能加载动态库或推理。
 
+## 发布运行的取消与重跑
+
+发布工作流的并发组包含引用类型，但真正防止打断的是 `cancel-in-progress`：标签运行设为 false，重复推送同名 tag 或对 tag 手动触发只会排队等待当前发布结束；分支与 PR 运行保留取消自己过期运行的行为，它们的 `github.ref` 本来就不会与 tag 相同，因此与 tag 的发布互不相干。这样限制是因为 `gh release create` 与 `gh release upload` 分步进行，中途取消会留下只带部分 `dist/*` 的 release，而 `install.sh` 仍会把它当作完整版本下载。上传使用 `--clobber` 按资产名整份替换，重跑不会产生重复资产，并会覆盖上次留下的部分文件；上传结束后一个只读权限的 `verify` job 用 `go run ./script/release -check-release -version "$VERSION" -out dist`（本地等价命令为 `task release:check VERSION=<tag> OUT=dist`）列出 release 上的资产，逐个核对四个归档、`SHA256SUMS` 与 `manifest.json` 是否存在且字节数与构建产物一致，缺任何一项该 job 都会失败而不是报告成功。发布失败或被取消后，修复问题并对该 tag 重跑工作流（`gh workflow run release.yml --ref <tag>`）即可：release 已存在时上传走 `--clobber`，不存在时重新 `gh release create --verify-tag`。
+
 ## 安装脚本
 
 `install.sh` 面向最终用户，不编译、不读取仓库。它解析 GitHub 最新 release（或用 `VERSION=` 固定版本），下载归档和 `SHA256SUMS`，先校验摘要再解压，默认安装到 `~/.local/bin`。
@@ -150,7 +154,7 @@ task serve CONFIG=config/qwen-0.5b.yaml
 2. `version` 任务用发布脚本的同一映射解析 Docker 标签；版本无法映射成合法标签时在这里直接失败，不会进入后续构建；
 3. 用发布脚本构建四个平台的归档并上传为构建产物；
 4. 构建 `slim` 与 `cpu` 两个镜像，使用第 2 步解析出的标签，标签推送时登录 GHCR 并推送；
-5. `v*` 标签通过后，用 `gh release create` 发布归档、`SHA256SUMS` 和 `manifest.json`。
+5. `v*` 标签通过后发布归档、`SHA256SUMS` 和 `manifest.json`：release 已存在时 `gh release upload --clobber` 整份替换，不存在时 `gh release create --verify-tag` 新建；随后只读权限的 `verify` job 用 `-check-release` 列出 release 资产，核对四个归档、`SHA256SUMS` 和 `manifest.json` 是否齐全且大小与构建产物一致。
 
 Go 模块由 `actions/setup-go` 缓存。镜像构建使用 buildx 的 GitHub Actions 缓存，模型与运行库下载在镜像层缓存命中时不会重复发生。
 

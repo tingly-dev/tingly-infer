@@ -125,6 +125,16 @@ tasks:
         CGO_ENABLED=0 go run ./script/release -out "{{.OUT}}"
         {{if .VERSION}}-version "{{.VERSION}}"{{end}}
 
+  release:check:
+    desc: Check a published GitHub release lists every archive, SHA256SUMS and manifest.json (VERSION=vX.Y.Z OUT=dist)
+    vars:
+      OUT: '{{.OUT | default "dist"}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/release -check-release
+        {{if .VERSION}}-version "{{.VERSION}}"{{end}}
+        -out "{{.OUT}}"
+
   image:slim:
     desc: Build the binary-only container image (SLIM_TAG=tingly-infer:slim)
     cmds:

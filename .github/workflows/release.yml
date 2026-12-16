@@ -17,9 +17,19 @@ on:
 permissions:
   contents: read
 
+# A tag run is a publication, not a build: `gh release create` registers the
+# release and `gh release upload` adds assets one at a time, so cancelling it
+# halfway leaves a release that is missing archives while install.sh still
+# treats it as complete. The guarantee comes from cancel-in-progress: tag runs
+# opt out entirely, and a second tag event queues behind the running publish
+# (GitHub keeps the running run and replaces only a pending one). Branch and PR
+# runs keep cancelling their own superseded runs. The group also carries the
+# ref type so tag and branch groups stay visibly distinct; github.ref already
+# differs between them, but the extra key makes that separation intentional
+# rather than a property of how refs happen to be spelled.
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
+  group: release-${{ github.ref_type }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CGO_ENABLED: "0"
@@ -132,6 +142,8 @@ jobs:
           cache-from: type=gha,scope=cpu
           cache-to: type=gha,mode=max,scope=cpu
 
+  # The publish job runs no repository code: it holds contents: write, so only
+  # the fixed download-artifact action and the gh commands see that token.
   publish:
     if: github.ref_type == 'tag'
     needs: [archives, images]
@@ -148,8 +160,52 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag
+          set -euo pipefail
+          shopt -s nullglob
+          # An empty glob would still exit 0 and create an empty release, so
+          # refuse to publish anything when the artifact carried no files.
+          assets=(dist/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::dist has no files; refusing to publish an incomplete release"
+            exit 1
           fi
+          # Upload first, create only if that fails: --clobber makes a re-run
+          # idempotent (every asset is replaced by name, including ones an
+          # interrupted upload left behind, and no duplicate appears), and a
+          # release that does not exist is the one expected reason upload
+          # fails. Probing with `gh release view` would misread a transient 5xx
+          # or auth error as "missing" and then fail in `create` on an existing
+          # release; here the two errors are reported together instead.
+          if ! upload_err=$(gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber 2>&1); then
+            if ! create_err=$(gh release create "$GITHUB_REF_NAME" "${assets[@]}" --generate-notes --verify-tag 2>&1); then
+              echo "::error::failed to publish release $GITHUB_REF_NAME"
+              printf 'upload: %s\ncreate: %s\n' "$upload_err" "$create_err"
+              exit 1
+            fi
+          fi
+
+  # Verification is a separate job so `go run` never executes beside contents:
+  # write. It still runs when publish failed, so the log lists exactly which
+  # assets a partial upload left on the release. Any missing archive,
+  # SHA256SUMS or manifest.json, or an asset whose size differs from the built
+  # file, fails the job; a green publish therefore always means a complete
+  # release.
+  verify:
+    needs: publish
+    if: always() && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Verify published assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: go run ./script/release -check-release -version "$VERSION" -out dist
