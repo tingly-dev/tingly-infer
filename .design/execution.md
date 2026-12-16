@@ -119,3 +119,15 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **影响**　公共包只依赖标准库和 purego，可被外部 Go 模块引用；llama 库路径必须显式给出，不查找系统路径或环境变量（调用后的 GGML 后端注册仍可能读取 `GGML_BACKEND_PATH`）。错误可经 `errors.Is/As` 区分缺符号、版本不符、未加载和已关闭句柄，缺符号时一次列出全部缺失名称。结构布局无法在运行时校验，因此清单记录头文件摘要与布局，换版本必须重新生成并审阅清单 diff。生成器不展开 `#if` 条件分支，所选声明必须位于无条件代码；不翻译联合体、位域、内联函数指针字段或匿名嵌套聚合，选中时直接报错。purego 只在 linux/darwin amd64/arm64 上支持按值结构体，其他平台 `New` 返回 `ErrUnsupportedPlatform`，交叉构建不受影响。本 PR 未迁移调用点，yzma 仍是现网路径。
 
 **验证**　生成器 golden、清单 diff 与结构布局测试；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix` 通过。b13171 CPU 库 + Qwen2.5-0.5B Q8_0 上冒烟程序的 argmax 为 271；同库同模型下 yzma 路径 argmax 一致，logits 最大绝对差为 0。见 [llama/doc.go](../llama/doc.go)、[surface.yaml](../llama/surface.yaml) 与[冒烟程序](../script/llamart-smoke/main.go)。
+
+## 绑定迁移基线
+
+依赖转自持以测试基线为前提。yzma 与自持 `llama` 包实现同一份内部引擎契约，`task parity` 用同一组 YAML 用例分别执行两个实现，逐项比较贪心 token、logits、embedding、图像回答和适配器效果。默认 A、B 都是 yzma；迁入自持绑定时把 `engines.b` 改成 `llamart`。
+
+**背景**　直接替换 Go 绑定会同时改变符号加载、结构布局和数值路径，仅靠单元测试无法证明行为不变。
+
+**决策**　先固定后端契约和对拍矩阵，再迁移实现。契约只包含模型加载、分词、预填充/解码、logits、向量、mtmd 媒体、适配器和 KV 序列操作，不改变现有公开类型。
+
+**影响**　迁移失败的用例会指出第一个分歧阶段，而不是整段输出不同。对拍覆盖 CPU、单序列、短输出，不替代性能与并发回归。
+
+**验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定目前只覆盖文本，embedding、媒体和适配器用例会在实现对应能力后自动参与比较。

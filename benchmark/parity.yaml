@@ -1,0 +1,144 @@
+# Backend parity suite.
+#
+# Run with `task parity` (or `-parity benchmark/parity.yaml`). Both engines are
+# `yzma` by default: A vs A is the smoke check that the harness and every case
+# are wired correctly. A migration changes `engines.b` to the new binding.
+#
+# Paths may reference environment variables. A case whose model, projector,
+# adapter, media file or environment variable is missing is reported as skip
+# with the exact reason instead of failing.
+schema: tingly-infer/parity-v1
+engines:
+  a: yzma
+  b: yzma
+tolerance:
+  logit_abs: 0.01
+  logit_rel: 0.01
+  cosine: 0.9999
+  embedding_abs: 0.001
+  embedding_rel: 0.001
+  embedding_cosine: 0.99999
+models:
+  qwen25:
+    path: ${TINGLY_QWEN}
+    context: 2048
+  qwen3:
+    path: ${TINGLY_QWEN3}
+    context: 2048
+  bge:
+    path: ${TINGLY_EMBED}
+    context: 512
+    embeddings: true
+    encoder: true
+  smolvlm:
+    path: ${TINGLY_VLM}
+    projector: ${TINGLY_MMPROJ}
+    context: 2048
+  lfm2-audio:
+    path: ${TINGLY_AUDIO}
+    projector: ${TINGLY_AUDIO_MMPROJ}
+    context: 2048
+cases:
+  # Greedy tokens and the first-step logit row on a raw prompt.
+  - name: qwen25-logits
+    model: qwen25
+    kind: completion
+    prompt: "The capital of France is"
+    max_tokens: 1
+
+  # Production chat path: template, history and sampler.
+  - name: qwen25-chat
+    model: qwen25
+    kind: chat
+    messages:
+      - {role: user, content: "Name three primary colours."}
+    max_tokens: 8
+
+  # Tool grammar and tool-call rendering share the production path.
+  - name: qwen25-tools
+    model: qwen25
+    kind: chat
+    messages:
+      - {role: user, content: "What is the weather in Paris right now?"}
+    tools:
+      - type: function
+        function:
+          name: get_weather
+          description: Return the current weather for a city.
+          parameters:
+            type: object
+            properties:
+              city: {type: string}
+            required: [city]
+            additionalProperties: false
+    max_tokens: 24
+
+  # KV truncation and re-prefill must match a fresh prefill.
+  - name: qwen25-prefix
+    model: qwen25
+    kind: prefix
+    prompt: "Explain in two sentences why the sky is blue. Keep the answer short and factual."
+    reuse_prefix: "Explain in two sentences why the sky is blue."
+    max_tokens: 4
+
+  # Quantized KV cache with the same generated tokens as the f16 case shape.
+  - name: qwen25-kv-q8
+    model: qwen25
+    kind: completion
+    prompt: "Count from one to five."
+    max_tokens: 2
+    kv_type: q8_0
+
+  - name: qwen3-thinking-on
+    model: qwen3
+    kind: chat
+    messages:
+      - {role: user, content: "What is 17 times 23?"}
+    thinking: true
+    max_tokens: 16
+
+  - name: qwen3-thinking-off
+    model: qwen3
+    kind: chat
+    messages:
+      - {role: user, content: "What is 17 times 23?"}
+    thinking: false
+    max_tokens: 8
+
+  - name: bge-embed
+    model: bge
+    kind: embed
+    texts:
+      - "A man is eating food."
+      - "The capital of France is Paris."
+      - "Machine learning models learn from data."
+
+  # Image tokens must survive the mtmd path identically.
+  - name: smolvlm-vision
+    model: smolvlm
+    kind: media
+    prompt: "<|im_start|>User:{{media}}Describe the image in one word.<end_of_utterance>\nAssistant:"
+    media: [media/parity.png]
+    max_tokens: 4
+
+  # A LoRA adapter must change the answer, and scale zero must reproduce the
+  # unadapted tokens exactly.
+  - name: qwen25-lora
+    model: qwen25
+    kind: completion
+    prompt: "Write a short sentence about the moon."
+    max_tokens: 8
+    adapters:
+      - path: ${TINGLY_LORA}
+        scale: 1.0
+    verify_scale_zero: true
+    require_effect: true
+
+  # Audio follows the same media contract. The checkpoint and projector are
+  # not pinned locally yet, so this case skips until they are provided.
+  - name: lfm2-audio
+    model: lfm2-audio
+    kind: media
+    prompt: "{{media}}Transcribe the audio."
+    media: ["${TINGLY_AUDIO_FILE}"]
+    max_tokens: 8

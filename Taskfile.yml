@@ -213,6 +213,19 @@ tasks:
     desc: Run the end-to-end smoke matrix with small local models (CLI_ARGS=-list or -only chat,vision)
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
+  parity:
+    desc: Compare two engine implementations on SUITE=benchmark/parity.yaml
+    vars: *platform
+    preconditions: *native
+    env:
+      INFER_PARITY: '{{.SUITE | default "benchmark/parity.yaml"}}'
+      INFER_PARITY_REPORT: '{{.REPORT | default ".local/parity-report.json"}}'
+      INFER_LIB: '{{.LIB}}'
+    cmds:
+      - task: build
+      - >-
+        "{{.BIN}}" -parity "$INFER_PARITY" -parity-report "$INFER_PARITY_REPORT"
+        -lib "$INFER_LIB" {{.CLI_ARGS}}
 
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights
