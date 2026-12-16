@@ -47,6 +47,9 @@ symbols:
     - name: llama_vocab_n_tokens
       signature: int32_t llama_vocab_n_tokens(const struct llama_vocab*)
       hash: 68df18170f0be8eb63ba7b9681d5362a3fde29a10b590b738b0edaeb35031c3e
+    - name: llama_vocab_is_eog
+      signature: bool llama_vocab_is_eog(const struct llama_vocab*, int32_t)
+      hash: e727616a21b5c2cd81313756041e1923846397110eff92477f5e5e2d59774e57
     - name: llama_context_default_params
       signature: struct llama_context_params llama_context_default_params()
       hash: 0642fbfb713471d34f274dcb50fa75cb1a24b5bacfd9b89537e52414d27fc7d6
@@ -95,6 +98,15 @@ symbols:
     - name: llama_sampler_free
       signature: void llama_sampler_free(struct llama_sampler*)
       hash: 9fc6f5fe68506fac6773249c253ca167d21743768d606a1726aa2bc2d325d181
+    - name: llama_sampler_init_grammar
+      signature: struct llama_sampler* llama_sampler_init_grammar(const struct llama_vocab*, const char*, const char*)
+      hash: 9c9703b27d967c6f41c4ffd7ecd20f18f8b7649d41e611eb4e0ffe753bc5207e
+    - name: llama_sampler_init_grammar_lazy_patterns
+      signature: struct llama_sampler* llama_sampler_init_grammar_lazy_patterns(const struct llama_vocab*, const char*, const char*, const char**, size_t, const int32_t*, size_t)
+      hash: ad707e72338d6fae51a7db6e77816a87251b885e9348bea6eed5cd11de3397ec
+    - name: llama_sampler_apply
+      signature: void llama_sampler_apply(struct llama_sampler*, struct llama_token_data_array*)
+      hash: c3400646d9f48ad83d70db5f74b0eb9c4debb2aa4dbfca728fe0d4ed1e0132a5
     - name: llama_get_memory
       signature: struct llama_memory_i* llama_get_memory(const struct llama_context*)
       hash: b8d94ae20b08e093ae784858bfeee9da16b68b1b8a55e7c8bd7eb9ed0f7922a4
@@ -513,6 +525,58 @@ structs:
           go_type: '*int8'
           offset: 48
           size: 8
+    - name: llama_token_data
+      go_name: tokenData
+      size: 12
+      align: 4
+      fields:
+        - name: id
+          c_type: int32_t
+          go_name: id
+          go_type: int32
+          offset: 0
+          size: 4
+        - name: logit
+          c_type: float
+          go_name: logit
+          go_type: float32
+          offset: 4
+          size: 4
+        - name: p
+          c_type: float
+          go_name: p
+          go_type: float32
+          offset: 8
+          size: 4
+    - name: llama_token_data_array
+      go_name: tokenDataArray
+      size: 32
+      align: 8
+      fields:
+        - name: data
+          c_type: struct llama_token_data*
+          go_name: data
+          go_type: '*tokenData'
+          offset: 0
+          size: 8
+        - name: size
+          c_type: size_t
+          go_name: size
+          go_type: uintptr
+          offset: 8
+          size: 8
+        - name: selected
+          c_type: int64_t
+          go_name: selected
+          go_type: int64
+          offset: 16
+          size: 8
+        - name: sorted
+          c_type: bool
+          go_name: sorted
+          go_type: bool
+          offset: 24
+          size: 1
     - name: llama_sampler_chain_params
       go_name: samplerChainParams
       size: 1
@@ -955,3 +1019,44 @@ defines:
     - name: LLAMA_DEFAULT_SEED
       go_name: DefaultSeed
       value: 4294967295
+followups:
+    - name: embeddings
+      reason: Pooled and per-token vectors for Embed and encoder-only checkpoints.
+      symbols:
+        - llama_model_n_embd_out
+        - llama_get_embeddings_seq
+        - llama_get_embeddings
+        - llama_encode
+    - name: mtmd
+      reason: Image and audio prompts through a multimodal projector; also needs mtmd-helper.h among the pinned headers and the mtmd_bitmap and mtmd_input_chunks handles.
+      symbols:
+        - mtmd_context_params_default
+        - mtmd_init_from_file
+        - mtmd_free
+        - mtmd_support_vision
+        - mtmd_support_audio
+        - mtmd_get_audio_sample_rate
+        - mtmd_default_marker
+        - mtmd_get_marker
+        - mtmd_bitmap_init_from_file
+        - mtmd_helper_bitmap_init_from_file
+        - mtmd_bitmap_init_from_audio
+        - mtmd_bitmap_free
+        - mtmd_input_chunks_init
+        - mtmd_input_chunks_free
+        - mtmd_tokenize
+        - mtmd_helper_get_n_pos
+        - mtmd_helper_get_n_tokens
+        - mtmd_helper_eval_chunks
+    - name: adapters
+      reason: Per-request LoRA adapters applied when a context is created.
+      symbols:
+        - llama_adapter_lora_init
+        - llama_adapter_lora_free
+        - llama_set_adapters_lora
+    - name: chat-template
+      reason: Checkpoints whose adapter declares a llama.cpp built-in renderer instead of the Go template program.
+      symbols:
+        - llama_chat_builtin_templates
+        - llama_chat_apply_template
+        - llama_model_chat_template

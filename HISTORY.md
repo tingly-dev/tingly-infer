@@ -1159,3 +1159,31 @@ LIB=lib/b13171/linux-amd64-cpu task parity
 结果：10 通过，0 失败，1 跳过，`task parity` 退出码 0。报告写入 `.local/parity-report.json`。
 
 `internal/parity` 的假引擎测试确认 harness 不是恒真：故意偏移 logits、贪心 token、文本、向量或工具调用会失败并给出首个分歧；忽略适配器的实现会在 `adapter_effect` 阶段失败；缺失模型和环境变量会 skip。全量 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过。本轮未验证 GPU、并发或吞吐。
+
+## 2026-12-16 · 自持绑定对拍门禁（llamart）
+
+[迁移门禁](.design/execution.md#迁移门禁2026-12-16)用同一份用例矩阵比较 yzma 与自持公共 `llama` 绑定。Linux amd64 CPU，Go 1.27.0，llama.cpp b13171，窗口 2048，Qwen2.5-0.5B Q8_0 与 Qwen3-0.6B Q8_0（共享缓存），`LIB=lib/b13171/linux-amd64-cpu`。
+
+```sh
+export TINGLY_QWEN=... TINGLY_QWEN3=...
+export TINGLY_EMBED=... TINGLY_LORA=...
+export TINGLY_VLM=... TINGLY_MMPROJ=...
+LIB=lib/b13171/linux-amd64-cpu task parity:llamart
+```
+
+| 用例 | 结果 | 数值 |
+| --- | --- | --- |
+| qwen25-logits | pass | 首步 logits `max_abs=0`，cosine 1 |
+| qwen25-chat | pass | 文本、token 数、停止原因一致 |
+| qwen25-tools | pass | 工具调用与文本一致 |
+| qwen25-prefix | pass | 全量预填与 KV 截断复用逐位一致，`max_abs=0` |
+| qwen25-kv-q8 | pass | q8_0 KV 逐位一致，`max_abs=0` |
+| qwen3-thinking-on / qwen3-thinking-off | pass | 文本与 token 数一致 |
+| bge-embed | skip | 缺 `llama_get_embeddings_seq`、`llama_model_n_embd_out` |
+| smolvlm-vision | skip | 缺 mtmd 符号与 `mtmd-helper.h` |
+| qwen25-lora | skip | 缺 `llama_adapter_lora_init` 等适配器符号 |
+| lfm2-audio | skip | 本机未固定权重、投影器与 WAV 样本 |
+
+结果：7 通过，0 失败，4 跳过，退出码 0；报告写入 `.local/parity-llamart-report.json`。门禁清单把七个文本用例列入 `required`（skip 即失败），并把 logits/embedding 容差从基线的 `1e-2`/`1e-3` 收紧到 `1e-6`。为复现，绑定新增 `llama_vocab_is_eog`、`llama_sampler_init_grammar(_lazy_patterns)`、`llama_sampler_apply` 与 `llama_token_data(_array)`，并在 `ContextParams` 暴露 `TypeK`/`TypeV`/`OpOffload`。门禁同时修正了 yzma parity 适配器没有打开生产加载器 `NativeGrammar` 的盲点：修正后 `qwen25-tools` 先以 17 对 19 个 token 失败，绑定补齐 grammar 后才通过。`llama/parity_test.go` 逐 token 比较两实现的 EOG 分类，并用固定 grammar 逐位比较 masking 后的 logits；`TestParityYzma` 仍为 argmax 271、`max-logit-diff=0`。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix` 与 `task docs:check` 通过。
+
+embedding、适配器和 mtmd 表面所需的符号记录在 `llama/surface.yaml` 的 `followups`，本轮不实现；`chat-template` 也只登记。未验证 GPU、并发或吞吐。

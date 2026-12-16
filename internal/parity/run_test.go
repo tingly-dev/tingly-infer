@@ -307,6 +307,20 @@ func TestUnsupportedEngineSkips(t *testing.T) {
 	}
 }
 
+// A required case that stops running (for example because the engine now
+// reports the surface unsupported) must fail the gate instead of skipping.
+func TestRequiredCaseSkipFails(t *testing.T) {
+	suite := testSuite(t)
+	suite.Required = []string{suite.Cases[0].Name}
+	report := run(t, suite, fakeEngine{name: "a", open: fmt.Errorf("%w: no library", ErrUnsupported)}, fakeEngine{name: "a"})
+	if report.Failed != 1 || report.Skipped != len(suite.Cases)-1 {
+		t.Fatalf("expected one failure and the rest skipped, got %+v", report)
+	}
+	if report.Cases[0].Status != "fail" || !strings.Contains(report.Cases[0].Reason, "required case skipped") {
+		t.Fatalf("required skip was not reported as a failure: %+v", report.Cases[0])
+	}
+}
+
 func TestAdapterEffectIsChecked(t *testing.T) {
 	suite := testSuite(t)
 	suite.Engines = EnginePair{A: "a", B: "a"}
@@ -345,6 +359,19 @@ cases:
 `))
 	if err == nil {
 		t.Fatal("expected max_tokens validation error")
+	}
+}
+
+func TestParseRejectsUnknownRequiredCase(t *testing.T) {
+	_, err := Parse(strings.NewReader(`schema: tingly-infer/parity-v1
+engines: {a: x, b: y}
+models: {m: {path: /tmp/m.gguf}}
+cases:
+  - {name: c, model: m, kind: completion, prompt: hi, max_tokens: 1}
+required: [missing]
+`))
+	if err == nil || !strings.Contains(err.Error(), "not in the suite") {
+		t.Fatalf("expected required-case validation error, got %v", err)
 	}
 }
 

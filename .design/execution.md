@@ -153,7 +153,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 ## 绑定迁移基线
 
-依赖转自持以测试基线为前提。yzma 与自持 `llama` 包实现同一份内部引擎契约，`task parity` 用同一组 YAML 用例分别执行两个实现，逐项比较贪心 token、logits、embedding、图像回答和适配器效果。默认 A、B 都是 yzma；迁入自持绑定时把 `engines.b` 改成 `llamart`。
+依赖转自持以测试基线为前提。yzma 与自持 `llama` 包实现同一份内部引擎契约，`task parity` 用同一组 YAML 用例分别执行两个实现，逐项比较贪心 token、logits、embedding、图像回答和适配器效果。默认 A、B 都是 yzma；迁移候选清单见 `benchmark/parity-llamart.yaml`，用 `task parity:llamart` 执行，不要改动默认清单的 `engines.b`。
 
 **背景**　直接替换 Go 绑定会同时改变符号加载、结构布局和数值路径，仅靠单元测试无法证明行为不变。
 
@@ -162,3 +162,28 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **影响**　迁移失败的用例会指出第一个分歧阶段，而不是整段输出不同。对拍覆盖 CPU、单序列、短输出，不替代性能与并发回归。
 
 **验证**　运行 `task parity`；A 对 A 必须全部通过，人为偏移或忽略适配器必须被报告为失败。用例、容差和跳过规则见[后端对拍](parity.md)。自持绑定目前只覆盖文本，embedding、媒体和适配器用例会在实现对应能力后自动参与比较。
+
+## 迁移门禁（2026-12-16）
+
+自持 `llamart` 已接入对拍 harness，文本路径与 yzma 逐位一致。切换任何生产调用点之前，必须先在目标平台跑通门禁清单。
+
+**门禁**　`task parity:llamart` 用 [parity-llamart.yaml](../benchmark/parity-llamart.yaml) 执行与默认清单相同的用例，A 为 yzma、B 为自持绑定。清单的 `required` 列表固定下列用例：它们必须执行且 pass，变成 skip 即记为失败；logits 与 embedding 容差收紧到 `1e-6`（基线 logits `1e-2`、embedding `1e-3`），`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8` 的 `max_abs` 当前为 0：
+
+| 用例 | 覆盖 |
+| --- | --- |
+| qwen25-logits | 模型加载、分词、预填充、logits |
+| qwen25-chat | 生产模板、采样器、流式文本 |
+| qwen25-tools | 工具声明与调用解析 |
+| qwen25-prefix | KV 序列截断与重放 |
+| qwen25-kv-q8 | 量化 KV 上下文参数 |
+| qwen3-thinking-on / qwen3-thinking-off | 第二模型族与 reasoning 渲染 |
+
+**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0 与 Qwen3-0.6B Q8_0 上七项全部 pass；`qwen25-logits`、`qwen25-prefix`、`qwen25-kv-q8` 的 `max_abs=0`。`bge-embed`、`smolvlm-vision`、`qwen25-lora` 以缺失符号为原因 skip，`lfm2-audio` 因本机无权重 skip。逐用例数值见[对拍迁移门禁基线](parity.md#迁移门禁基线2026-12-16)。
+
+**工具调用**　门禁在这里发现并修掉了一个真实分歧。yzma 的 parity 适配器起初没有像生产加载器那样打开 `NativeGrammar`，因此旧门禁并没有比较原生 grammar；修正后，同一 auto 工具用例从 17 对 19 个 token 失败。绑定补齐 `llama_sampler_init_grammar`、`llama_sampler_init_grammar_lazy_patterns`、`llama_sampler_apply` 与 `llama_token_data(_array)` 后用例通过，`llama/parity_test.go` 另用固定 grammar 逐位比较 masking 后的 logits。
+
+**剩余表面与计划**　[surface.yaml](../llama/surface.yaml) 的 `followups` 记录每项所需的确切符号。迁移按以下顺序推进，每完成一项先让对应的 skip 用例变为 pass，再迁移一个调用点：
+
+1. `embeddings` 恢复 `bge-embed` 与编码器模型；2. `adapters` 恢复 `qwen25-lora`；3. `mtmd` 恢复图像与音频；4. `chat-template` 覆盖声明内建 renderer 的检查点。embedding、适配器和 mtmd 尚未实现，因此任何调用点迁移都必须限定在文本、无适配器、无多模态的路径。
+
+**接入方式**　迁移在 `internal` 适配器内进行，保持 yzma 可用；一次性替换同时改变符号加载、结构布局和数值路径，无法用对拍定位分歧。每次切换后重跑 `task parity:llamart` 与 `CGO_ENABLED=0 go test ./...`。

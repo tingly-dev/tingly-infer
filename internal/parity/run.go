@@ -93,8 +93,17 @@ func (r Runner) RunFile(ctx context.Context, path string) (Report, error) {
 // Run executes every case and writes the table and report.
 func (r Runner) Run(ctx context.Context, suite *Suite) (Report, error) {
 	rep := Report{Schema: reportSchema, Engines: suite.Engines}
+	required := make(map[string]bool, len(suite.Required))
+	for _, name := range suite.Required {
+		required[name] = true
+	}
 	for _, tc := range suite.Cases {
 		row := r.runCase(ctx, suite, tc)
+		if row.Status == "skip" && required[row.Name] {
+			// A required case that stops running is a gate failure, not a
+			// known-missing surface.
+			row.Status, row.Reason = "fail", "required case skipped: "+row.Reason
+		}
 		rep.Cases = append(rep.Cases, row)
 		switch row.Status {
 		case "pass":
@@ -138,20 +147,19 @@ func (r Runner) runCase(ctx context.Context, suite *Suite, tc Case) (row CaseRep
 		Path: path, Library: r.Library, Context: contextFor(model), Threads: model.Threads,
 		KVType: tc.KVType, Embeddings: model.Embeddings, Encoder: model.Encoder,
 	}
-	if model.Projector != "" {
+	// Only media cases need the projector. Passing it for a text case on a
+	// vision checkpoint would make an engine reject a workload it can serve.
+	if tc.Kind == "media" {
+		if model.Projector == "" {
+			row.Status, row.Reason = "skip", "model "+tc.Model+" has no projector"
+			return row
+		}
 		projector, reason := suite.resolve(model.Projector)
 		if reason != "" {
-			if tc.Kind == "media" {
-				row.Status, row.Reason = "skip", "projector: "+reason
-				return row
-			}
-		} else {
-			options.Projector = projector
+			row.Status, row.Reason = "skip", "projector: "+reason
+			return row
 		}
-	}
-	if tc.Kind == "media" && options.Projector == "" {
-		row.Status, row.Reason = "skip", "model "+tc.Model+" has no projector"
-		return row
+		options.Projector = projector
 	}
 	if len(tc.Adapters) > 0 {
 		adapters := make([]Adapter, len(tc.Adapters))

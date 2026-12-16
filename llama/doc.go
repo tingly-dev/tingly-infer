@@ -3,10 +3,11 @@
 // The shared library is opened with purego at run time, so programs keep
 // building with CGO_ENABLED=0. The package binds a declared subset of the
 // llama.cpp text-inference surface — model/context lifecycle, tokenization,
-// batching, decoding, logits, the sampler chain, KV sequence operations and
-// backend device enumeration — generated from the pinned b13171 headers. The
-// exact symbol list, signatures, header digests and C struct layouts live in
-// surface.yaml and are compiled into the package through bindings_gen.go.
+// end-of-generation classification, batching, decoding, logits, KV cache
+// types, the sampler chain, grammar samplers, KV sequence operations and
+// backend device enumeration — generated from the pinned b13171 headers. The exact symbol
+// list, signatures, header digests and C struct layouts live in surface.yaml
+// and are compiled into the package through bindings_gen.go.
 //
 // # Self-check
 //

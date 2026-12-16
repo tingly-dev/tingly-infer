@@ -227,6 +227,20 @@ tasks:
         "{{.BIN}}" -parity "$INFER_PARITY" -parity-report "$INFER_PARITY_REPORT"
         -lib "$INFER_LIB" {{.CLI_ARGS}}
 
+  parity:llamart:
+    desc: Compare yzma with the self-owned llamart binding on SUITE=benchmark/parity-llamart.yaml
+    vars: *platform
+    preconditions: *native
+    env:
+      INFER_PARITY: '{{.SUITE | default "benchmark/parity-llamart.yaml"}}'
+      INFER_PARITY_REPORT: '{{.REPORT | default ".local/parity-llamart-report.json"}}'
+      INFER_LIB: '{{.LIB}}'
+    cmds:
+      - task: build
+      - >-
+        "{{.BIN}}" -parity "$INFER_PARITY" -parity-report "$INFER_PARITY_REPORT"
+        -lib "$INFER_LIB" {{.CLI_ARGS}}
+
   inspect:
     desc: Inspect a trusted GGUF and its selected adapter without loading weights
     env:

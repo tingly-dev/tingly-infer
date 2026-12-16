@@ -268,9 +268,16 @@ type ContextParams struct {
 	FlashAttnType FlashAttnType
 	Embeddings    bool
 	OffloadKQV    bool
+	OpOffload     bool
 	NoPerf        bool
 	SWAFull       bool
 	KVUnified     bool
+	// TypeK and TypeV select the KV cache storage type. GgmlTypeF16 is the
+	// llama.cpp default; a quantized V cache requires flash attention. Start
+	// from DefaultContextParams to select a type: a zero-value ContextParams
+	// keeps the library default.
+	TypeK GgmlType
+	TypeV GgmlType
 
 	raw         contextParams
 	initialized bool
@@ -343,9 +350,12 @@ func (l *Library) DefaultContextParams() (ContextParams, error) {
 		FlashAttnType: raw.flashAttnType,
 		Embeddings:    raw.embeddings,
 		OffloadKQV:    raw.offloadKqv,
+		OpOffload:     raw.opOffload,
 		NoPerf:        raw.noPerf,
 		SWAFull:       raw.swaFull,
 		KVUnified:     raw.kvUnified,
+		TypeK:         raw.typeK,
+		TypeV:         raw.typeV,
 		raw:           raw,
 		initialized:   true,
 	}, nil
@@ -384,6 +394,9 @@ func (p ContextParams) native(l *Library) contextParams {
 	if apply(p.OffloadKQV) {
 		raw.offloadKqv = p.OffloadKQV
 	}
+	if apply(p.OpOffload) {
+		raw.opOffload = p.OpOffload
+	}
 	if apply(p.NoPerf) {
 		raw.noPerf = p.NoPerf
 	}
@@ -392,6 +405,12 @@ func (p ContextParams) native(l *Library) contextParams {
 	}
 	if apply(p.KVUnified) {
 		raw.kvUnified = p.KVUnified
+	}
+	if apply(p.TypeK != 0) {
+		raw.typeK = p.TypeK
+	}
+	if apply(p.TypeV != 0) {
+		raw.typeV = p.TypeV
 	}
 	return raw
 }
@@ -466,6 +485,57 @@ func (m *Model) VocabSize() (int, error) {
 		return 0, err
 	}
 	return m.nVocab, nil
+}
+
+// IsEOG reports whether token is an end-of-generation token in the model
+// vocabulary. Ids outside the vocabulary are not EOG.
+func (m *Model) IsEOG(token int32) (bool, error) {
+	if err := m.usable(); err != nil {
+		return false, err
+	}
+	if token < 0 || int(token) >= m.nVocab {
+		return false, nil
+	}
+	return m.lib.sym.llamaVocabIsEog(m.vocab, token), nil
+}
+
+// NewGrammarSampler creates a sampler that masks logits to a GBNF grammar.
+// Apply it to the candidate logits and Accept the chosen token; see
+// llama.cpp's grammar documentation for the root symbol.
+func (m *Model) NewGrammarSampler(grammar, root string) (*Sampler, error) {
+	if err := m.usable(); err != nil {
+		return nil, err
+	}
+	h := m.lib.sym.llamaSamplerInitGrammar(m.vocab, grammar, root)
+	if h == 0 {
+		return nil, fmt.Errorf("%w: grammar sampler init failed", ErrBadParam)
+	}
+	return &Sampler{lib: m.lib, h: h}, nil
+}
+
+// NewGrammarSamplerLazy creates a grammar sampler that leaves decoding
+// untouched until one of the trigger patterns appears in the generated text.
+// The pattern strings are retained for the sampler's lifetime.
+func (m *Model) NewGrammarSamplerLazy(grammar, root string, patterns []string) (*Sampler, error) {
+	if err := m.usable(); err != nil {
+		return nil, err
+	}
+	keep := make([][]byte, len(patterns))
+	ptrs := make([]*byte, len(patterns))
+	for i, pattern := range patterns {
+		keep[i] = append([]byte(pattern), 0)
+		ptrs[i] = &keep[i][0]
+	}
+	var ptr **byte
+	if len(ptrs) > 0 {
+		ptr = &ptrs[0]
+	}
+	h := m.lib.sym.llamaSamplerInitGrammarLazyPatterns(m.vocab, grammar, root, ptr, uintptr(len(ptrs)), nil, 0)
+	runtime.KeepAlive(ptrs)
+	if h == 0 {
+		return nil, fmt.Errorf("%w: lazy grammar sampler init failed", ErrBadParam)
+	}
+	return &Sampler{lib: m.lib, h: h, keep: keep}, nil
 }
 
 // Tokenize encodes text with the model vocabulary.
@@ -747,6 +817,16 @@ type Sampler struct {
 	chain bool
 	freed bool
 	moved bool
+	// keep retains C strings a lazy grammar sampler may reference.
+	keep [][]byte
+}
+
+// TokenData is one candidate token and its logit, the shape sampler masking
+// operates on.
+type TokenData struct {
+	ID    int32
+	Logit float32
+	P     float32
 }
 
 // NewSamplerChain creates an empty chain with default parameters.
@@ -820,6 +900,37 @@ func (s *Sampler) Accept(token int32) error {
 	return nil
 }
 
+// Apply runs the sampler over candidate tokens. It supports samplers that only
+// mask logits (for example a grammar): the result is copied back into data, and
+// a sampler that reorders or shrinks the candidates returns ErrBadParam. A
+// sampler chain samples internally, so use Apply only with a standalone
+// sampler whose result is then handed to another sampler.
+func (s *Sampler) Apply(data []TokenData) error {
+	if s == nil || s.freed || s.moved || s.lib == nil {
+		return ErrClosed
+	}
+	if s.chain {
+		return fmt.Errorf("%w: Apply needs a standalone sampler, not a chain", ErrBadParam)
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("%w: empty token data", ErrBadParam)
+	}
+	native := make([]tokenData, len(data))
+	for i, d := range data {
+		native[i] = tokenData{id: d.ID, logit: d.Logit, p: d.P}
+	}
+	arr := tokenDataArray{data: &native[0], size: uintptr(len(native)), selected: -1}
+	s.lib.sym.llamaSamplerApply(s.h, &arr)
+	runtime.KeepAlive(native)
+	if arr.data != &native[0] || int(arr.size) != len(native) || arr.sorted || arr.selected >= 0 {
+		return fmt.Errorf("%w: sampler reordered, shrank or selected candidates; Apply supports logit maskers only", ErrBadParam)
+	}
+	for i := range data {
+		data[i] = TokenData{ID: native[i].id, Logit: native[i].logit, P: native[i].p}
+	}
+	return nil
+}
+
 // Free releases the sampler. A sampler owned by a chain is released with the
 // chain; Free on it is a no-op.
 func (s *Sampler) Free() error {
@@ -837,6 +948,7 @@ func (s *Sampler) Free() error {
 	}
 	s.lib.sym.llamaSamplerFree(s.h)
 	s.h = 0
+	s.keep = nil
 	s.freed = true
 	return nil
 }

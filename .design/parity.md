@@ -25,6 +25,8 @@ YAML 用例矩阵 → 引擎 B 执行 ─┘
 
 yzma 侧的实现是 [llamacpp/parity.go](../internal/backend/llamacpp/parity.go)：复用 `initLlama`、`loadLlamaWeights`、生产 `generation.Model` 和 `decodeLlama`，只在缺少原生调用的地方补上 logits、embedding、mtmd 和 LoRA 的薄封装。没有任何现有路径被改写。
 
+自持绑定侧的实现是 [engines/llamart.go](../internal/parity/engines/llamart.go)，只经公共 [llama](../llama/doc.go) 包调用原生接口，并复用同一份 `generation.Model` 模板、工具解析和采样器；不同的只有原生 eval 循环。它覆盖模型加载、分词、预填充/解码、logits、采样输入、原生 grammar 采样和 KV 序列操作，embedding、mtmd、LoRA 和 llama.cpp 内建模板渲染在 Open 时返回 `ErrUnsupported`，原因会点名缺失的符号。
+
 未来绑定只需提供 `parity.Engine` 的实现，并在 [engines 注册表](../internal/parity/engines/engines.go)加一行。用例文件通过名字选择实现，不需要改 harness。
 
 ## 用例格式
@@ -53,7 +55,7 @@ cases:
     max_tokens: 1
 ```
 
-相对路径按用例文件所在目录解析，`${VAR}` 在运行时展开。模型、投影器、适配器、媒体文件或环境变量缺失时，相关用例标记为 skip 并给出具体原因，不记为失败。
+相对路径按用例文件所在目录解析，`${VAR}` 在运行时展开。模型、投影器、适配器、媒体文件或环境变量缺失时，相关用例标记为 skip 并给出具体原因，不记为失败。顶层 `required` 列出必须执行的用例名；其中的用例 skip 记为失败，供迁移门禁使用。`projector` 只为 `kind: media` 的用例解析和传入，视觉检查点上的纯文本用例不会因此被跳过。
 
 | kind | 比较内容 | 主要字段 |
 | --- | --- | --- |
@@ -89,10 +91,41 @@ export TINGLY_LORA=/path/to/qwen2.5-0.5b-lora-f32.gguf
 task parity
 # 自定义清单或报告位置
 task parity SUITE=benchmark/parity.yaml REPORT=.local/parity-report.json
-# 迁移候选：把用例文件里的 engines.b 改成 llamart，然后重跑同一命令
+# 迁移门禁：yzma 对自持 llamart，用例与默认清单相同，只改 engines.b
+task parity:llamart
 ```
 
-表格写到 stderr，JSON 报告默认写到 `.local/parity-report.json`。任一执行用例失败时进程非零退出；skip 不改变退出码，但会在表格末尾列出原因。
+`go test ./internal/parity` 会加载两份清单，断言模型与用例一致、门禁容差严格紧于基线（相等视为漏字段），并检查 `required` 覆盖所有纯文本用例。`task docs:check` 检查文档链接。
+
+表格写到 stderr，JSON 报告默认写到 `.local/parity-report.json`（门禁清单写到 `.local/parity-llamart-report.json`）。任一执行用例失败时进程非零退出；普通 skip 不改变退出码，但 `required` 列表中的用例 skip 记为失败，避免门禁因用例悄悄不执行而变绿。
+
+## 迁移门禁基线（2026-12-16）
+
+[迁移清单](../benchmark/parity-llamart.yaml)与默认清单逐用例相同，`engines.a` 为 yzma、`engines.b` 为 `llamart`。它把 `required` 固定为文本路径的七个用例（skip 即失败），并把 logits/embedding 容差从基线的 `1e-2`/`1e-3` 收紧到 `1e-6`；两个实现调用同一份 libllama，当前 `max_abs` 为 0。在 Linux amd64 CPU、Go 1.27.0、llama.cpp b13171、Qwen2.5-0.5B Q8_0 与 Qwen3-0.6B Q8_0 上执行 `task parity:llamart`，结果如下：
+
+| 用例 | 结果 | 数值 |
+| --- | --- | --- |
+| qwen25-logits | pass | 首步 logits `max_abs=0`，cosine 1 |
+| qwen25-chat | pass | 可见文本、token 数、停止原因一致 |
+| qwen25-tools | pass | 工具调用与文本一致，原生 grammar 路径与 yzma 一致 |
+| qwen25-prefix | pass | 全量预填与 KV 截断复用均与 yzma 逐位一致，`max_abs=0` |
+| qwen25-kv-q8 | pass | q8_0 KV 与 yzma q8_0 一致，`max_abs=0` |
+| qwen3-thinking-on / qwen3-thinking-off | pass | 文本与 token 数一致 |
+| bge-embed | skip | 缺 `llama_get_embeddings_seq`、`llama_model_n_embd_out` |
+| smolvlm-vision | skip | 缺 mtmd 符号与 `mtmd-helper.h` |
+| qwen25-lora | skip | 缺 `llama_adapter_lora_init` 等适配器符号 |
+| lfm2-audio | skip | 本机未固定权重、投影器和 WAV 样本 |
+
+`qwen25-tools` 的 auto 工具调用在两侧都走 llama.cpp 的原生 lazy grammar sampler：yzma 侧的 parity 适配器现在与生产加载器一样打开 `NativeGrammar`，llamart 侧绑定 `llama_sampler_init_grammar_lazy_patterns`、`llama_sampler_apply` 和 `llama_token_data(_array)`。没有这层绑定，同一提示会得到 17 对 19 个 token，因此 grammar 是工具用例的必要表面，而不是可延后的增强。
+
+## 剩余表面
+
+[surface.yaml](../llama/surface.yaml) 的 `followups` 按表面列出迁移所需的确切符号；每项完成后再跑同一门禁清单，跳过项应逐项变为 pass：
+
+1. `embeddings`：`llama_model_n_embd_out`、`llama_get_embeddings_seq`、`llama_get_embeddings`、`llama_encode`，恢复 `bge-embed`。
+2. `adapters`：`llama_adapter_lora_init/free`、`llama_set_adapters_lora`，恢复 `qwen25-lora` 的 `adapter_effect` 与 `scale_zero` 检查。
+3. `mtmd`：`mtmd_init_from_file`、`mtmd_tokenize`、`mtmd_helper_eval_chunks` 等，并把 `mtmd-helper.h` 加入固定头文件，恢复图像与音频用例。
+4. `chat-template`：`llama_chat_apply_template` 等，覆盖声明内建 renderer 的检查点。当前矩阵中的 Qwen 模型使用 Go 程序渲染，不触发这一项。
 
 ## 基线
 
