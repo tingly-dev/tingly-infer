@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/parity"
 	"github.com/tingly-dev/tingly-infer/llama"
@@ -20,10 +24,10 @@ import (
 )
 
 // LlamaRT exposes the self-owned llama binding through the parity contract. It
-// implements the text path only: prefill/decode, logits, tokenization, greedy
-// and sampler-driven chat, and the KV sequence operations prefix reuse needs.
-// Embeddings, media projectors, LoRA adapters and llama.cpp's built-in chat
-// template renderer are reported as unsupported with the symbol each needs.
+// implements the text path (prefill/decode, logits, tokenization, greedy and
+// sampler-driven chat, KV sequence operations), pooled embeddings, LoRA
+// adapters and the mtmd image/audio media path. llama.cpp's built-in chat
+// template renderer is reported as unsupported with the symbol it needs.
 type LlamaRT struct{}
 
 func (LlamaRT) Name() string { return "llamart" }
@@ -35,31 +39,24 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 	if o.Context <= 0 {
 		return nil, errors.New("parity context must be positive")
 	}
-	// Report the missing binding surface before touching weights, so a case
-	// that needs a later migration step skips with the exact symbol name.
-	if o.Embeddings {
-		return nil, fmt.Errorf("%w: embedding surface needs llama_get_embeddings_seq and llama_model_n_embd_out", parity.ErrUnsupported)
+	// Mirror the production adapter: an embeddings case skips prompt
+	// resolution entirely, and a media case may load a checkpoint whose
+	// descriptor is not in the model catalog.
+	var spec model.Spec
+	var hasSpec bool
+	if !o.Embeddings {
+		s, err := model.Resolve(o.Path, false)
+		switch {
+		case err == nil:
+			if err := s.CheckBackend("llama"); err != nil {
+				return nil, err
+			}
+			spec, hasSpec = s, true
+		case o.Projector == "":
+			return nil, err
+		}
 	}
-	if o.Projector != "" {
-		return nil, fmt.Errorf("%w: multimodal surface needs the mtmd_* symbols (mtmd_init_from_file, mtmd_tokenize, mtmd_helper_eval_chunks)", parity.ErrUnsupported)
-	}
-	if len(o.Adapters) > 0 {
-		return nil, fmt.Errorf("%w: adapter surface needs llama_adapter_lora_init, llama_set_adapters_lora and llama_adapter_lora_free", parity.ErrUnsupported)
-	}
-	if o.Encoder {
-		return nil, fmt.Errorf("%w: encoder checkpoints need llama_encode", parity.ErrUnsupported)
-	}
-	spec, err := model.Resolve(o.Path, false)
-	if err != nil {
-		return nil, err
-	}
-	if err := spec.CheckBackend("llama"); err != nil {
-		return nil, err
-	}
-	if spec.EmbeddingOnly {
-		return nil, fmt.Errorf("%w: embedding-only checkpoint needs llama_encode and llama_get_embeddings_seq", parity.ErrUnsupported)
-	}
-	if spec.Program != nil && spec.Program.Renderer == "llama" {
+	if hasSpec && spec.Program != nil && spec.Program.Renderer == "llama" {
 		return nil, fmt.Errorf("%w: native chat template rendering needs llama_chat_apply_template", parity.ErrUnsupported)
 	}
 	lib, err := sharedLibrary(o.Library)
@@ -79,7 +76,7 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 		model.Free()
 		return nil, err
 	}
-	if spec.Tokens != nil && vocabSize < spec.Tokens.Size() {
+	if hasSpec && spec.Tokens != nil && vocabSize < spec.Tokens.Size() {
 		model.Free()
 		return nil, errors.New("llama vocabulary smaller than the tokenizer")
 	}
@@ -91,19 +88,51 @@ func (LlamaRT) Open(o parity.Options) (parity.Model, error) {
 		threads:   o.Threads,
 		kvType:    o.KVType,
 	}
-	var encode func([]tokenizer.Segment, bool) ([]int, error)
-	if spec.NativeTokenizer {
-		encode = m.encodeNative
+	if hasSpec {
+		var encode func([]tokenizer.Segment, bool) ([]int, error)
+		if spec.NativeTokenizer {
+			encode = m.encodeNative
+		}
+		chat := generation.Prepare(spec, o.Context, encode)
+		chat.VocabSize = vocabSize
+		chat.Decode = m.decodeChat
+		chat.Logprobs = true
+		// Match the production loader: tool calls use llama.cpp's native grammar
+		// sampler, both the full grammar for forced calls and the lazy trigger
+		// grammar for auto calls.
+		chat.NativeGrammar = true
+		m.chat = chat
 	}
-	chat := generation.Prepare(spec, o.Context, encode)
-	chat.VocabSize = vocabSize
-	chat.Decode = m.decodeChat
-	chat.Logprobs = true
-	// Match the production loader: tool calls use llama.cpp's native grammar
-	// sampler, both the full grammar for forced calls and the lazy trigger
-	// grammar for auto calls.
-	chat.NativeGrammar = true
-	m.chat = chat
+	if o.Embeddings {
+		dim, err := model.NEmbdOut()
+		if err != nil {
+			m.Close()
+			return nil, err
+		}
+		m.embedding, m.embedDim = true, dim
+		m.encoder = o.Encoder
+	}
+	if o.Projector != "" {
+		mtmd, err := lib.MTMD()
+		if err != nil {
+			m.Close()
+			return nil, err
+		}
+		projector, err := mtmd.LoadProjector(model, o.Projector, mtmd.DefaultProjectorParams())
+		if err != nil {
+			m.Close()
+			return nil, fmt.Errorf("multimodal projector: %w", err)
+		}
+		m.mtmd, m.projector = mtmd, projector
+	}
+	for _, a := range o.Adapters {
+		handle, err := lib.LoadAdapter(model, a.Path)
+		if err != nil {
+			m.Close()
+			return nil, fmt.Errorf("adapter %s: %w", filepath.Base(a.Path), err)
+		}
+		m.adapters = append(m.adapters, llamartAdapter{handle: handle, scale: a.Scale})
+	}
 	return m, nil
 }
 
@@ -149,6 +178,11 @@ func sharedLibrary(path string) (*llama.Library, error) {
 	return shared.lib, shared.err
 }
 
+type llamartAdapter struct {
+	handle *llama.Adapter
+	scale  float32
+}
+
 type llamartModel struct {
 	lib       *llama.Library
 	model     *llama.Model
@@ -157,11 +191,18 @@ type llamartModel struct {
 	window    int
 	threads   int
 	kvType    string
+	embedding bool
+	embedDim  int
+	encoder   bool
+	mtmd      *llama.MTMD
+	projector *llama.Projector
+	adapters  []llamartAdapter
 }
 
 func (m *llamartModel) Info() parity.ModelInfo {
 	return parity.ModelInfo{
 		Backend: "llama", VocabSize: m.vocabSize, Context: m.window,
+		Embeddings: m.embedding, Media: m.projector != nil, Adapters: len(m.adapters) > 0,
 	}
 }
 
@@ -201,9 +242,91 @@ func (m *llamartModel) IsEOG(token int) bool {
 	return err == nil && eog
 }
 
-// Embed is unreachable: Open rejects an embeddings load before a model exists.
-func (m *llamartModel) Embed(context.Context, []string) ([][]float32, error) {
-	return nil, fmt.Errorf("%w: embedding surface needs llama_get_embeddings_seq and llama_model_n_embd_out", parity.ErrUnsupported)
+// Embed is reachable only for a model opened with Embeddings; Open leaves the
+// chat surface nil for an embeddings load instead of building a renderer.
+func (m *llamartModel) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	if !m.embedding {
+		return nil, fmt.Errorf("%w: model is not loaded for embeddings", parity.ErrUnsupported)
+	}
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		vec, err := m.embedOne(text)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = vec
+	}
+	return out, nil
+}
+
+// embedOne mirrors the yzma embed path: an embeddings context over the
+// tokenized text, llama_encode for encoder-only checkpoints, then the pooled
+// per-sequence vector normalized to unit length.
+func (m *llamartModel) embedOne(text string) ([]float32, error) {
+	tokens, err := m.model.Tokenize(text, true, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(tokens) == 0 {
+		return nil, errors.New("text tokenized to no tokens")
+	}
+	p, err := m.lib.DefaultContextParams()
+	if err != nil {
+		return nil, err
+	}
+	p.Embeddings = true
+	p.NSeqMax = 1
+	p.NCtx = uint32(max(len(tokens), 256))
+	p.NBatch = uint32(len(tokens))
+	p.NUbatch = p.NBatch
+	threads := m.threads
+	if threads <= 0 {
+		threads = min(runtime.GOMAXPROCS(0), 8)
+	}
+	p.NThreads = int32(threads)
+	p.NThreadsBatch = p.NThreads
+	state, err := m.lib.NewContext(m.model, p)
+	if err != nil {
+		return nil, fmt.Errorf("%w: init embedding context: %v", contracts.ErrBackend, err)
+	}
+	defer state.Free()
+	batch, err := m.lib.NewBatch(len(tokens))
+	if err != nil {
+		return nil, err
+	}
+	defer batch.Free()
+	for i, t := range tokens {
+		if err := batch.Add(t, int32(i), 0, i == len(tokens)-1); err != nil {
+			return nil, err
+		}
+	}
+	if m.encoder {
+		err = state.Encode(batch)
+	} else {
+		err = state.Decode(batch)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: embed: %v", contracts.ErrBackend, err)
+	}
+	vec, err := state.EmbeddingsSeq(0, m.embedDim)
+	if err != nil || len(vec) != m.embedDim {
+		return nil, fmt.Errorf("%w: embedding unavailable (%v)", contracts.ErrBackend, err)
+	}
+	var norm float64
+	for _, v := range vec {
+		norm += float64(v) * float64(v)
+	}
+	if norm == 0 {
+		return nil, errors.New("embedding has zero norm")
+	}
+	norm = 1 / math.Sqrt(norm)
+	for i := range vec {
+		vec[i] = float32(float64(vec[i]) * norm)
+	}
+	return vec, nil
 }
 
 // encodeNative mirrors the yzma backend: the native vocabulary encodes every
@@ -237,7 +360,10 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 		return 0, err
 	}
 	if sampling.Adapter.Name != "" {
-		return 0, fmt.Errorf("%w: per-request LoRA adapter needs llama_adapter_lora_init and llama_set_adapters_lora", parity.ErrUnsupported)
+		// The binding exposes Context.SetAdapters, but the parity contract
+		// selects a per-request adapter by name and this engine has no name
+		// registry; the matrix applies adapters at Open instead.
+		return 0, fmt.Errorf("%w: per-request adapter selection is not wired in the parity engine", parity.ErrUnsupported)
 	}
 	for _, id := range prompt {
 		if id < 0 || id >= m.vocabSize {
@@ -382,6 +508,184 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 	return 0, nil
 }
 
+// Answer runs one media prompt through the mtmd helper and greedy decoding,
+// mirroring the yzma parity adapter: same marker substitution, same bitmap
+// construction, same context parameters and the same single-token decode loop.
+func (m *llamartModel) Answer(ctx context.Context, prompt string, files []string, maxTokens int) (string, error) {
+	if m.projector == nil {
+		return "", fmt.Errorf("%w: no multimodal projector", parity.ErrUnsupported)
+	}
+	images, audio := 0, 0
+	for _, f := range files {
+		switch {
+		case isImage(f):
+			images++
+		case isAudio(f):
+			audio++
+		default:
+			return "", fmt.Errorf("%w: unsupported media %q", parity.ErrUnsupported, filepath.Ext(f))
+		}
+	}
+	if images > 0 && audio > 0 {
+		return "", fmt.Errorf("%w: image and audio cannot be mixed in one prompt", parity.ErrUnsupported)
+	}
+	if maxTokens < 1 {
+		return "", errors.New("max_tokens must be positive")
+	}
+	text := strings.ReplaceAll(prompt, "{{media}}", m.projector.Marker())
+	chunks, err := m.projector.NewChunks()
+	if err != nil {
+		return "", err
+	}
+	defer chunks.Free()
+	bitmaps := make([]*llama.Bitmap, 0, len(files))
+	defer func() {
+		for _, b := range bitmaps {
+			b.Free()
+		}
+	}()
+	for _, f := range files {
+		var bitmap *llama.Bitmap
+		if isAudio(f) {
+			bitmap, err = m.audioBitmap(f)
+		} else {
+			bitmap, err = m.projector.BitmapFromFile(f)
+		}
+		if err != nil {
+			return "", err
+		}
+		bitmaps = append(bitmaps, bitmap)
+	}
+	if err := m.projector.Tokenize(chunks, text, bitmaps); err != nil {
+		return "", err
+	}
+	positions := int(chunks.PositionCount())
+	if positions <= 0 {
+		positions = chunks.TokenCount()
+	}
+	if positions <= 0 {
+		return "", errors.New("media prompt produced no positions")
+	}
+	p, err := m.lib.DefaultContextParams()
+	if err != nil {
+		return "", err
+	}
+	p.NCtx = uint32(max(m.window, positions+maxTokens+8))
+	p.NBatch = uint32(min(max(positions, 1), 2048))
+	p.NUbatch = p.NBatch
+	p.NSeqMax = 1
+	p.OffloadKQV = false
+	p.OpOffload = false
+	state, err := m.lib.NewContext(m.model, p)
+	if err != nil {
+		return "", fmt.Errorf("%w: init media context: %v", contracts.ErrBackend, err)
+	}
+	defer state.Free()
+	if err := m.applyAdapters(state); err != nil {
+		return "", err
+	}
+	next, err := m.projector.EvalChunks(state, chunks, 0, 0, int32(p.NBatch), true)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	logits, err := state.Logits(-1)
+	if err != nil || len(logits) == 0 {
+		return "", fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
+	}
+	generated := make([]int, 0, maxTokens)
+	for len(generated) < maxTokens {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		id := parityArgmax(logits)
+		if m.IsEOG(id) {
+			break
+		}
+		generated = append(generated, id)
+		if len(generated) == maxTokens {
+			break
+		}
+		batch, err := m.lib.NewBatch(1)
+		if err != nil {
+			return "", err
+		}
+		werr := batch.Add(int32(id), next, 0, true)
+		if werr == nil {
+			werr = state.Decode(batch)
+		}
+		batch.Free()
+		if werr != nil {
+			return "", fmt.Errorf("%w: decode: %v", contracts.ErrBackend, werr)
+		}
+		next++
+		if logits, err = state.Logits(-1); err != nil || len(logits) == 0 {
+			return "", fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
+		}
+	}
+	return m.Detokenize(generated)
+}
+
+func isImage(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp":
+		return true
+	}
+	return false
+}
+
+func isAudio(path string) bool {
+	return strings.EqualFold(filepath.Ext(path), ".wav")
+}
+
+// audioBitmap decodes a WAV file and resamples it to the projector's rate, the
+// same conversion the yzma parity adapter applies.
+func (m *llamartModel) audioBitmap(path string) (*llama.Bitmap, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 8<<20 {
+		return nil, fmt.Errorf("%s exceeds the 8 MiB audio limit", filepath.Base(path))
+	}
+	samples, rate, err := media.DecodeWAV(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	if target := m.projector.AudioSampleRate(); target > 0 && rate != target {
+		samples = media.Resample(samples, rate, target)
+	}
+	if len(samples) == 0 {
+		return nil, fmt.Errorf("%s has no audio samples", filepath.Base(path))
+	}
+	return m.projector.BitmapFromAudio(samples)
+}
+
+func parityArgmax(logits []float32) int {
+	best := 0
+	for i := 1; i < len(logits); i++ {
+		if logits[i] > logits[best] {
+			best = i
+		}
+	}
+	return best
+}
+
+// applyAdapters installs the adapters loaded at Open on one context.
+func (m *llamartModel) applyAdapters(state *llama.Context) error {
+	if len(m.adapters) == 0 {
+		return nil
+	}
+	handles := make([]*llama.Adapter, len(m.adapters))
+	scales := make([]float32, len(m.adapters))
+	for i, a := range m.adapters {
+		handles[i], scales[i] = a.handle, a.scale
+	}
+	if err := state.SetAdapters(handles, scales); err != nil {
+		return fmt.Errorf("%w: apply adapters: %v", contracts.ErrBackend, err)
+	}
+	return nil
+}
+
 func (m *llamartModel) NewSession() (parity.Session, error) {
 	params, err := m.contextParams()
 	if err != nil {
@@ -389,6 +693,10 @@ func (m *llamartModel) NewSession() (parity.Session, error) {
 	}
 	state, err := m.lib.NewContext(m.model, params)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.applyAdapters(state); err != nil {
+		state.Free()
 		return nil, err
 	}
 	return &llamartSession{model: m, state: state, batch: int(params.NBatch)}, nil
@@ -437,9 +745,16 @@ func (m *llamartModel) contextParams() (llama.ContextParams, error) {
 }
 
 func (m *llamartModel) Close() error {
-	if m.chat != nil {
-		m.chat = nil
+	m.chat = nil
+	if m.projector != nil {
+		m.projector.Free()
+		m.projector = nil
 	}
+	m.mtmd = nil
+	for _, a := range m.adapters {
+		a.handle.Free()
+	}
+	m.adapters = nil
 	if m.model != nil {
 		err := m.model.Free()
 		m.model = nil
