@@ -325,6 +325,7 @@ func TestCheckValidation(t *testing.T) {
 	}{
 		{"missing name", `{type: exact, value: x}`, "field name is required"},
 		{"exact missing value", `{type: exact, name: c}`, "requires value"},
+		{"contains empty value", `{type: contains, name: c, value: ""}`, "contains requires a non-empty value"},
 		{"disallowed field", `{type: exact, name: c, value: x, target: 1}`, `field "target" is not used`},
 		{"regex bad pattern", `{type: regex, name: c, pattern: "("}`, "regex pattern"},
 		{"regex both", `{type: regex, name: c, pattern: a, value: b}`, "not both"},

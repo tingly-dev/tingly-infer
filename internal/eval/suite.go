@@ -491,6 +491,19 @@ func (s *Suite) SkipReason() string {
 	return ""
 }
 
+// SkipReasonForModel is SkipReason plus a catalog-model mismatch check. When
+// the requested model resolves to a known catalog model, a suite that declares
+// a different catalog model is skipped rather than run against the wrong model.
+func (s *Suite) SkipReasonForModel(requestedCatalog string) string {
+	if reason := s.SkipReason(); reason != "" {
+		return reason
+	}
+	if requestedCatalog != "" && s.Models.Catalog != "" && s.Models.Catalog != requestedCatalog {
+		return fmt.Sprintf("suite needs catalog model %q, current --model resolves to %q; pass --model %s or select the suite explicitly", s.Models.Catalog, requestedCatalog, s.Models.Catalog)
+	}
+	return ""
+}
+
 // KindName returns the effective case kind.
 func (c *Case) KindName() string {
 	if c.Kind == "" {
@@ -835,6 +848,9 @@ func (c *Check) validate() error {
 	case CheckExact, CheckContains:
 		if c.Value == nil {
 			return fmt.Errorf("check type %q requires value", c.Type)
+		}
+		if c.Type == CheckContains && *c.Value == "" {
+			return errors.New("contains requires a non-empty value")
 		}
 		if err := validateFieldPath(c.Field); err != nil {
 			return err

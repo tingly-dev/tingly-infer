@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -74,6 +75,28 @@ type ProcessEngine struct {
 	info EngineInfo
 }
 
+// EngineUnavailableError reports that the runtime library needed to open a
+// model is missing in this environment (for example the llama.cpp or
+// stable-diffusion.cpp directory). The CLI maps it to exit status 3, matching
+// model-resolution failures, instead of a check failure.
+type EngineUnavailableError struct {
+	Detail string
+}
+
+func (e *EngineUnavailableError) Error() string { return e.Detail }
+
+// IsEngineUnavailable reports whether err means a required runtime library or
+// backend is unavailable in this environment.
+func IsEngineUnavailable(err error) bool {
+	var unavailable *EngineUnavailableError
+	return errors.As(err, &unavailable)
+}
+
+func libraryDirAvailable(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
 // OpenProcessEngine loads one local checkpoint and returns its in-process
 // engine. backend is "cpu" (GoInfer) or "llama"; quant is a GoInfer
 // quantization name; context zero keeps the runtime default (2048).
@@ -86,7 +109,10 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 	}
 	if ref.Image {
 		if library == "" {
-			return nil, errors.New("image models need --library pointing at the stable-diffusion.cpp directory")
+			return nil, &EngineUnavailableError{Detail: "image models need --library pointing at the stable-diffusion.cpp directory"}
+		}
+		if !libraryDirAvailable(library) {
+			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("stable-diffusion.cpp library directory %q is not available", library)}
 		}
 		rt, err := infer.OpenImage(infer.ImageModel{Diffusion: ref.Path, Library: library}, infer.CPUOptions{})
 		if err != nil {
@@ -108,12 +134,18 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 			if library != "" {
 				opts.Backend = "llama"
 			} else {
-				return nil, fmt.Errorf("LoRA adapter %s requires the llama backend: pass --backend llama --library <llama.cpp directory>", ref.AdapterName)
+				return nil, &EngineUnavailableError{Detail: fmt.Sprintf("LoRA adapter %s requires the llama backend: pass --backend llama --library <llama.cpp directory>", ref.AdapterName)}
 			}
 		}
 		opts.Adapters = []backendpkg.LoRA{{Name: ref.AdapterName, Path: ref.AdapterPath, SHA256: ref.AdapterSHA256}}
 	}
 	if opts.Backend == "llama" {
+		if strings.TrimSpace(library) == "" {
+			return nil, &EngineUnavailableError{Detail: "llama backend (needed by --backend llama, a projector or an adapter) requires --library <llama.cpp directory>"}
+		}
+		if !libraryDirAvailable(library) {
+			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("llama.cpp library directory %q is not available", library)}
+		}
 		opts.Library = library
 	}
 	rt, err := infer.Open(ref.Path, opts)

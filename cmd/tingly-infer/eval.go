@@ -113,16 +113,25 @@ func runEval(args []string, out io.Writer) error {
 	if *baselinePath != "" && len(suites) != 1 {
 		return usage("--baseline requires a single --suite")
 	}
+	ctx := context.Background()
+	// Resolve the requested catalog identity once so suites that need a
+	// different catalog model are skipped instead of run against --model.
+	requestedCatalog := ""
+	for _, s := range suites {
+		if s.Models.Catalog != "" {
+			requestedCatalog = eval.CatalogIdentity(ctx, *modelArg, nil)
+			break
+		}
+	}
 	skipReasons := make([]string, len(suites))
 	runnable := 0
 	for i, s := range suites {
-		skipReasons[i] = s.SkipReason()
+		skipReasons[i] = s.SkipReasonForModel(requestedCatalog)
 		if skipReasons[i] == "" {
 			runnable++
 		}
 	}
 
-	ctx := context.Background()
 	effectiveContext := *contextSize
 	if effectiveContext == 0 {
 		effectiveContext = model.DefaultContext
@@ -194,7 +203,11 @@ func runEval(args []string, out io.Writer) error {
 			if g == nil {
 				proc, err := eval.OpenProcessEngine(ref, *backend, *library, *quant, *contextSize)
 				if err != nil {
-					return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
+					code := evalExitFail
+					if eval.IsEngineUnavailable(err) {
+						code = evalExitModelUnavailable
+					}
+					return &evalExitError{code: code, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
 				}
 				defer proc.Close()
 				g = &procGroup{engine: proc, info: proc.Info()}

@@ -308,6 +308,11 @@ func CompareReports(base Baseline, cur SuiteReport, baselineFile string) Compari
 	if curHard.Passed < baseHard.Passed {
 		addBreach(fmt.Sprintf("hard check pass count dropped: baseline %d/%d, current %d/%d", baseHard.Passed, baseHard.Total, curHard.Passed, curHard.Total))
 	}
+	if baseHard.Total == 0 && curHard.Total > 0 && curHard.Passed < curHard.Total {
+		// A baseline without hard checks cannot be used to bypass the gate:
+		// newly introduced hard checks must pass 100%.
+		addBreach(fmt.Sprintf("baseline has no hard checks; current hard checks must be 100%%: %d/%d", curHard.Passed, curHard.Total))
+	}
 	if baseHard.Total > 0 && baseHard.Passed == baseHard.Total && curHard.Passed < curHard.Total {
 		addBreach(fmt.Sprintf("hard checks must stay 100%%: current %d/%d", curHard.Passed, curHard.Total))
 	}
@@ -414,10 +419,31 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
 		}
 	}
-	scalar("model_sha256", base.ModelSHA256, cur.ModelSHA256, true)
-	scalar("projector_sha256", base.ProjectorSHA256, cur.ProjectorSHA256, true)
-	scalar("adapter_sha256", base.AdapterSHA256, cur.AdapterSHA256, true)
-	scalar("quant", base.Quant, cur.Quant, true)
+	// Missing-field warnings only apply to fields that are meaningful for the
+	// run kind: image (sdcpp) runs have no weight quantization, and HTTP worker
+	// runs treat the model digest, quant and projector/adapter digests as
+	// optional local enrichment (compared only when both sides recorded one).
+	quantApplies := cur.Engine == "goinfer-cpu" || cur.Engine == "llama"
+	optional := func(name, b, c string) {
+		if b != "" && c != "" && b != c {
+			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
+		}
+	}
+	if cur.Engine == "http" {
+		optional("model_sha256", base.ModelSHA256, cur.ModelSHA256)
+		optional("projector_sha256", base.ProjectorSHA256, cur.ProjectorSHA256)
+		optional("adapter_sha256", base.AdapterSHA256, cur.AdapterSHA256)
+		optional("quant", base.Quant, cur.Quant)
+	} else {
+		scalar("model_sha256", base.ModelSHA256, cur.ModelSHA256, true)
+		scalar("projector_sha256", base.ProjectorSHA256, cur.ProjectorSHA256, true)
+		scalar("adapter_sha256", base.AdapterSHA256, cur.AdapterSHA256, true)
+		if quantApplies {
+			scalar("quant", base.Quant, cur.Quant, true)
+		} else if base.Quant != cur.Quant {
+			warn = append(warn, fmt.Sprintf("fingerprint quant mismatch: baseline %s, current %s", quoteFingerprint(base.Quant), quoteFingerprint(cur.Quant)))
+		}
+	}
 	scalar("engine", base.Engine, cur.Engine, false)
 	scalar("runtime_version", base.RuntimeVersion, cur.RuntimeVersion, false)
 	scalar("os", base.OS, cur.OS, false)
