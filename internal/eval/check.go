@@ -118,11 +118,24 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		}
 		return pass(c)
 	case CheckJSONSchema:
-		v, ok := extractJSON(s.Text)
-		if !ok {
-			return fail(c, "no complete JSON object or array found in output: %q", truncate(s.Text, 120))
+		schema := c.schemaCompiled()
+		var v any
+		var ok bool
+		if schema.objectExtractionAllowed() {
+			v, ok = extractJSON(s.Text)
+			if !ok {
+				return fail(c, "no complete JSON object or array found in output: %q", truncate(s.Text, 120))
+			}
+		} else {
+			// Scalar and other non-object schemas must match the whole
+			// trimmed answer so trailing prose like "42 because ..." cannot
+			// pass an integer schema.
+			v, ok = parseWholeJSON(s.Text)
+			if !ok {
+				return fail(c, "output is not a single JSON value: %q", truncate(s.Text, 120))
+			}
 		}
-		if err := c.schemaCompiled().Validate(v); err != nil {
+		if err := schema.Validate(v); err != nil {
 			return fail(c, "%v", err)
 		}
 		return pass(c)
@@ -362,9 +375,11 @@ func decodeJSONInto(raw string, dst *any) error {
 	return nil
 }
 
-// extractJSON finds the first complete JSON object or array in a model answer.
-// It accepts a whole-document answer, a fenced ```json block, or JSON embedded
-// in surrounding prose.
+// extractJSON finds the first complete JSON object or array in a model answer
+// for object schemas: a whole-document answer, a fenced ```json block, or a
+// JSON object/array embedded in surrounding prose. The whole answer must parse
+// as a complete document before scanning; scalar/non-object schemas are checked
+// with parseWholeJSON instead so trailing prose is rejected.
 func extractJSON(text string) (any, bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "```") {
@@ -376,7 +391,7 @@ func extractJSON(text string) (any, bool) {
 			trimmed = strings.TrimSpace(body)
 		}
 	}
-	if v, ok := decodeJSONValueString(trimmed); ok {
+	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
 		return v, true
 	}
 	for i := 0; i < len(trimmed); i++ {
@@ -388,6 +403,25 @@ func extractJSON(text string) (any, bool) {
 		}
 	}
 	return nil, false
+}
+
+// parseWholeJSON parses the entire trimmed output as one JSON value. Any
+// trailing non-whitespace text is rejected.
+func parseWholeJSON(text string) (any, bool) {
+	return decodeJSONValueStringStrict(strings.TrimSpace(text))
+}
+
+func decodeJSONValueStringStrict(s string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, false
+	}
+	return v, true
 }
 
 func decodeJSONValueString(s string) (any, bool) {

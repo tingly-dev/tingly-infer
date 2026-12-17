@@ -90,7 +90,7 @@ JSON 报告 eval/perf/<model>.<hardware>.json ──→ 表格；--compare 基�
 
 ### 运行与基线
 
-默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
+默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
 
 ```sh
 # 准备权重（已有缓存时无需下载）
@@ -157,7 +157,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。
 
 ## 基准比较
 

@@ -220,15 +220,19 @@ Fields not used by a type are rejected at load time.
 | `exact` | `value`, optional `case_sensitive` (default true), optional `field` | Trimmed answer equals trimmed `value` (outer whitespace ignored) |
 | `contains` | `value` (must be non-empty), optional `case_sensitive` | Answer contains `value` |
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
-| `json_schema` | `schema` (inline JSON Schema) | A complete JSON object/array in the answer validates against `schema` |
+| `json_schema` | `schema` (inline JSON Schema) | A complete JSON object/array in the answer validates against `schema` for object schemas; scalar/non-object schemas require the whole trimmed answer to parse as one JSON value |
 | `tool_call` | `tool`, optional `args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically |
 | `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted number is within `± tolerance` (inclusive). Without `field`, the first number in the answer; with `field`, a JSON path |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
 
 `field` is a dot-separated JSON path into the answer's JSON value (for
-example `answer`, `order.items.0`). The JSON value is extracted from the whole
-answer, a fenced code block, or the first complete object/array in prose.
+example `answer`, `order.items.0`). For object schemas the JSON value is
+extracted from the whole answer, a fenced code block, or the first complete
+object/array in prose. Scalar and other non-object schemas (`integer`,
+`string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole trimmed
+answer to be one JSON value, so `42 because ...` or a fenced scalar does not
+pass.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),
@@ -281,7 +285,9 @@ Missing-field warnings only apply to fields meaningful for the run kind:
 `quant` is valid for image (`sdcpp`) and HTTP worker baselines, and for HTTP
 runs `model_sha256`/`quant` are optional local enrichment (compared only when
 both sides recorded a value). Image baselines therefore do not warn about an
-empty `quant`.
+empty `quant`, and their `config` records only image-relevant fields (`mode`,
+`engine`, `count`, `default_seed`) rather than text backend, quantization,
+context or chat defaults.
 
 ### Comparison thresholds
 

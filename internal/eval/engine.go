@@ -110,18 +110,32 @@ func libraryPathAvailable(path string) bool {
 	return err == nil && inner.Mode().IsRegular()
 }
 
-// libraryDirAvailable reports whether dir holds the llama.cpp shared library.
-func libraryDirAvailable(dir string) bool {
+// llamaLibraryName is the llama.cpp shared-library file name for goos.
+func llamaLibraryName(goos string) string {
+	switch goos {
+	case "darwin":
+		return "libllama.dylib"
+	case "windows":
+		return "llama.dll"
+	default:
+		return "libllama.so"
+	}
+}
+
+// libraryDirContains reports whether dir holds the llama.cpp shared library
+// named for goos.
+func libraryDirContains(dir, goos string) bool {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	name := "libllama.so"
-	if runtime.GOOS == "darwin" {
-		name = "libllama.dylib"
-	}
-	inner, err := os.Stat(filepath.Join(dir, name))
+	inner, err := os.Stat(filepath.Join(dir, llamaLibraryName(goos)))
 	return err == nil && inner.Mode().IsRegular()
+}
+
+// libraryDirAvailable reports whether dir holds the llama.cpp shared library.
+func libraryDirAvailable(dir string) bool {
+	return libraryDirContains(dir, runtime.GOOS)
 }
 
 // OpenProcessEngine loads one local checkpoint and returns its in-process

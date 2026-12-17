@@ -169,6 +169,10 @@ func runEval(args []string, out io.Writer) error {
 			if skipReasons[i] != "" {
 				continue
 			}
+			// Clear the shared engine's local identity before resolving this
+			// suite so a failed resolution cannot inherit the previous
+			// suite's digest, quantization, projector or adapter.
+			httpEngine.SetLocalIdentity("", "", "", "")
 			// Resolve this suite's hint only: one suite's adapter or projector
 			// must not leak into another suite's engine or fingerprint.
 			var ref *eval.ModelRef
@@ -407,22 +411,30 @@ func baselineTarget(recordPath, suite, modelName string, suiteCount int) (string
 }
 
 // buildEvalConfig snapshots the effective run configuration for a fingerprint.
+// Image (sdcpp) runs use only the fields that apply to the image kind: the
+// text/GGUF backend, quantization, context window and chat sampling defaults
+// are not part of what an image run measures.
 func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, backend, library, quant string, ref *eval.ModelRef) map[string]any {
+	imageKind := info.Engine == "sdcpp" || (ref != nil && ref.Image)
 	cfg := map[string]any{
-		"mode":                info.Mode,
-		"engine":              info.Engine,
-		"default_temperature": eval.DefaultTemperature,
-		"default_seed":        eval.DefaultSeed,
-		"default_max_tokens":  eval.DefaultMaxTokens,
-		"count":               count,
-		"context":             effectiveContext,
+		"mode":   info.Mode,
+		"engine": info.Engine,
+		"count":  count,
+	}
+	if imageKind {
+		cfg["default_seed"] = eval.DefaultSeed
+	} else {
+		cfg["default_temperature"] = eval.DefaultTemperature
+		cfg["default_seed"] = eval.DefaultSeed
+		cfg["default_max_tokens"] = eval.DefaultMaxTokens
+		cfg["context"] = effectiveContext
 	}
 	if ref != nil && ref.AdapterName != "" {
 		cfg["adapter"] = ref.AdapterName
 	}
 	if info.Mode == "http" {
 		cfg["served_model"] = info.ModelID
-	} else if info.Mode == "in-process" {
+	} else if info.Mode == "in-process" && !imageKind {
 		if info.Engine == "llama" {
 			cfg["backend"] = "llama"
 			cfg["compute_quant"] = "gguf"

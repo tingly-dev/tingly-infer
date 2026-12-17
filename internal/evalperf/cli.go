@@ -69,7 +69,7 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.opts.Model, "model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "trusted GGUF path (default $TINGLY_QWEN or .local/qwen.gguf; catalog default qwen2.5-0.5b)")
 	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto (llama if -lib resolves, else cpu), cpu or llama")
-	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables")
+	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables (an explicit unusable path is an error)")
 	fs.IntVar(&f.opts.Threads, "threads", 8, "GOMAXPROCS and worker threads (1..8)")
 	fs.IntVar(&f.opts.Context, "context", 2048, "context window per slot (128..8192)")
 	fs.IntVar(&f.opts.Parallel, "parallel", 4, "parallel admission slots of the concurrency runtime (1..4)")
@@ -126,8 +126,13 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 		return 0, nil
 	}
 
-	// Resolve the engine/library before validation.
-	lib := resolveLib(f.lib)
+	// Resolve the engine/library before validation. An explicit library path
+	// that is unusable is an error: silently falling back to GoInfer CPU would
+	// measure a different engine than the operator asked for.
+	lib, err := resolveLib(f.lib)
+	if err != nil {
+		return 1, err
+	}
 	opts := f.opts
 	switch opts.Engine {
 	case EngineAuto:
@@ -430,34 +435,36 @@ func parseLevels(s string) ([]int, error) {
 }
 
 // resolveLib mirrors script/bench: explicit path first, then YZMA_LIB, then
-// the managed lib/<version>/<os>-<arch>-* pack (CPU first).
-func resolveLib(value string) string {
+// the managed lib/<version>/<os>-<arch>-* pack (CPU first). An explicit path
+// that is not a usable directory returns an error naming the path instead of
+// falling back to the auto search.
+func resolveLib(value string) (string, error) {
 	if value == "none" {
-		return ""
+		return "", nil
 	}
 	if value != "" && value != "auto" {
 		if usableDir(value) {
-			return value
+			return value, nil
 		}
-		return ""
+		return "", fmt.Errorf("llama.cpp library directory %q is not usable: expected an existing directory (use -lib auto for auto-detection or -lib none to disable)", value)
 	}
 	if env := os.Getenv("YZMA_LIB"); usableDir(env) {
-		return env
+		return env, nil
 	}
 	pattern := filepath.Join("lib", llamapack.Version, runtime.GOOS+"-"+runtime.GOARCH+"-*")
 	dirs, _ := filepath.Glob(pattern)
 	sort.Strings(dirs)
 	for _, dir := range dirs {
 		if strings.HasSuffix(dir, "-cpu") && usableDir(dir) {
-			return dir
+			return dir, nil
 		}
 	}
 	for _, dir := range dirs {
 		if usableDir(dir) {
-			return dir
+			return dir, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func usableDir(dir string) bool {

@@ -343,6 +343,74 @@ func (s *jsonSchema) Validate(v any) error {
 	return validateNode(s.root, v, "$")
 }
 
+// objectExtractionAllowed reports whether a root schema can accept a JSON
+// object and therefore permits extracting a fenced or embedded object from
+// prose. Non-object (scalar, array and union-of-scalars) schemas require the
+// whole trimmed output to be the JSON value.
+func (s *jsonSchema) objectExtractionAllowed() bool {
+	return nodeObjectExtractionAllowed(s.root)
+}
+
+func nodeObjectExtractionAllowed(n *schemaNode) bool {
+	if n == nil || n.allow != nil {
+		return true
+	}
+	if len(n.types) > 0 {
+		for _, t := range n.types {
+			if t == "object" {
+				return true
+			}
+		}
+		return false
+	}
+	acceptsObject := false
+	if n.hasEnum {
+		for _, v := range n.enum {
+			if _, ok := v.(map[string]any); ok {
+				acceptsObject = true
+				break
+			}
+		}
+		if !acceptsObject {
+			return false
+		}
+	}
+	if n.hasConst {
+		if _, ok := n.constVal.(map[string]any); !ok {
+			return false
+		}
+		acceptsObject = true
+	}
+	if n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil {
+		return true
+	}
+	hasCombinator := false
+	for _, family := range [][]*schemaNode{n.anyOf, n.oneOf} {
+		for _, child := range family {
+			hasCombinator = true
+			if nodeObjectExtractionAllowed(child) {
+				acceptsObject = true
+			}
+		}
+	}
+	for _, child := range n.allOf {
+		hasCombinator = true
+		if !nodeObjectExtractionAllowed(child) {
+			return false
+		}
+		acceptsObject = true
+	}
+	if hasCombinator {
+		return acceptsObject
+	}
+	if n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
+		n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil ||
+		n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems {
+		return false
+	}
+	return true
+}
+
 func validateNode(n *schemaNode, v any, path string) error {
 	if n == nil {
 		return nil
