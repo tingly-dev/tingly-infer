@@ -1,0 +1,461 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "vision",
+  "model": "smolvlm-256m",
+  "date": "2026-12-17T12:22:43Z",
+  "summary": {
+    "passed": 16,
+    "failed": 0,
+    "total": 16,
+    "pass_rate": 1,
+    "tags": {
+      "color": {
+        "passed": 12,
+        "total": 12
+      },
+      "deterministic": {
+        "passed": 1,
+        "total": 1
+      },
+      "en": {
+        "passed": 16,
+        "total": 16
+      },
+      "vision": {
+        "passed": 16,
+        "total": 16
+      },
+      "yesno": {
+        "passed": 4,
+        "total": 4
+      }
+    },
+    "hard_checks": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "square-red",
+      "tags": [
+        "vision",
+        "en",
+        "color",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Red",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops within four tokens",
+          "type": "max_tokens",
+          "passed": true
+        },
+        {
+          "name": "same answer on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": " Red.",
+      "output_sha256": "d39f7564f56e51d2452c4bc557df9f660954d1303c2312345729a602ff2d4245",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 5922,
+      "runs": 2
+    },
+    {
+      "id": "square-blue",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Blue",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops within four tokens",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": " Blue.",
+      "output_sha256": "06eb344cddeb88d35d09b2d4945d6a6a605b3511d60ccb53647aba40bbe883f2",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2268,
+      "runs": 1
+    },
+    {
+      "id": "square-green",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Green",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops within four tokens",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": " Green.",
+      "output_sha256": "16fb62237db799318d585c655a4003f32b4539124058aedbab824f5e2eda6a6a",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2165,
+      "runs": 1
+    },
+    {
+      "id": "square-yellow",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Yellow",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops within four tokens",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": " Yellow.",
+      "output_sha256": "349257317b857cbf8520c896a4abd65c932356a3642ac1dd459e2d74a5f44202",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2329,
+      "runs": 1
+    },
+    {
+      "id": "image-red",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Red",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Red.",
+      "output_sha256": "d39f7564f56e51d2452c4bc557df9f660954d1303c2312345729a602ff2d4245",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2043,
+      "runs": 1
+    },
+    {
+      "id": "image-blue",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Blue",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Blue.",
+      "output_sha256": "06eb344cddeb88d35d09b2d4945d6a6a605b3511d60ccb53647aba40bbe883f2",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2461,
+      "runs": 1
+    },
+    {
+      "id": "image-green",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Green",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Green.",
+      "output_sha256": "16fb62237db799318d585c655a4003f32b4539124058aedbab824f5e2eda6a6a",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2481,
+      "runs": 1
+    },
+    {
+      "id": "image-yellow",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Yellow",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Yellow.",
+      "output_sha256": "349257317b857cbf8520c896a4abd65c932356a3642ac1dd459e2d74a5f44202",
+      "finish_reason": "stop",
+      "prompt_tokens": 155,
+      "completion_tokens": 2,
+      "duration_ms": 2036,
+      "runs": 1
+    },
+    {
+      "id": "name-red",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Red without a period",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Red",
+      "output_sha256": "76fe1ae05410febb7bac2b5538bdd254882c54574086d8cd07699b45a6bcdc6c",
+      "finish_reason": "stop",
+      "prompt_tokens": 151,
+      "completion_tokens": 1,
+      "duration_ms": 2049,
+      "runs": 1
+    },
+    {
+      "id": "name-blue",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Blue without a period",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Blue",
+      "output_sha256": "cf280fb96386f005fa079a021620ef2264c2f2129c1f540a744bb777f5225e4b",
+      "finish_reason": "stop",
+      "prompt_tokens": 151,
+      "completion_tokens": 1,
+      "duration_ms": 2171,
+      "runs": 1
+    },
+    {
+      "id": "name-green",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Green without a period",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Green",
+      "output_sha256": "c60d2a8c4e8ce52f42f32e7b61cb472ec958d7a746995270354f7665b53f9261",
+      "finish_reason": "stop",
+      "prompt_tokens": 151,
+      "completion_tokens": 1,
+      "duration_ms": 2100,
+      "runs": 1
+    },
+    {
+      "id": "name-yellow",
+      "tags": [
+        "vision",
+        "en",
+        "color"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Yellow without a period",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Yellow",
+      "output_sha256": "b737e0f33fa536f04481a9d44b4b3180c8aa089bb36c469dc3eb500ef47cf637",
+      "finish_reason": "stop",
+      "prompt_tokens": 151,
+      "completion_tokens": 1,
+      "duration_ms": 2018,
+      "runs": 1
+    },
+    {
+      "id": "is-red-yes",
+      "tags": [
+        "vision",
+        "en",
+        "yesno"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Yes",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " Yes.",
+      "output_sha256": "635b12b454bfd61c073160a1a3ebea77914d7f24f0a94468554306679ca0612e",
+      "finish_reason": "stop",
+      "prompt_tokens": 154,
+      "completion_tokens": 2,
+      "duration_ms": 2052,
+      "runs": 1
+    },
+    {
+      "id": "is-red-blue-no",
+      "tags": [
+        "vision",
+        "en",
+        "yesno"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers No",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " No.",
+      "output_sha256": "c42b4f18b1de03ed609d436e8a62d31ec9e5618e7f56666b41c8e90054f0f080",
+      "finish_reason": "stop",
+      "prompt_tokens": 154,
+      "completion_tokens": 2,
+      "duration_ms": 2137,
+      "runs": 1
+    },
+    {
+      "id": "is-red-green-no",
+      "tags": [
+        "vision",
+        "en",
+        "yesno"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers No",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " No.",
+      "output_sha256": "c42b4f18b1de03ed609d436e8a62d31ec9e5618e7f56666b41c8e90054f0f080",
+      "finish_reason": "stop",
+      "prompt_tokens": 154,
+      "completion_tokens": 2,
+      "duration_ms": 2172,
+      "runs": 1
+    },
+    {
+      "id": "is-red-yellow-no",
+      "tags": [
+        "vision",
+        "en",
+        "yesno"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers No",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": " No.",
+      "output_sha256": "c42b4f18b1de03ed609d436e8a62d31ec9e5618e7f56666b41c8e90054f0f080",
+      "finish_reason": "stop",
+      "prompt_tokens": 154,
+      "completion_tokens": 2,
+      "duration_ms": 2123,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65",
+    "projector_sha256": "7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd",
+    "quant": "Q8_0",
+    "engine": "llama",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "llama",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "llama",
+      "library": "lib/b13171/linux-amd64-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:22:43Z"
+  }
+}

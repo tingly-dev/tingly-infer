@@ -1,0 +1,399 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "audio",
+  "model": "lfm2-audio",
+  "date": "2026-12-17T12:23:30Z",
+  "summary": {
+    "passed": 13,
+    "failed": 0,
+    "total": 13,
+    "pass_rate": 1,
+    "tags": {
+      "audio": {
+        "passed": 13,
+        "total": 13
+      },
+      "comprehension": {
+        "passed": 7,
+        "total": 7
+      },
+      "counting": {
+        "passed": 1,
+        "total": 1
+      },
+      "deterministic": {
+        "passed": 1,
+        "total": 1
+      },
+      "en": {
+        "passed": 12,
+        "total": 12
+      },
+      "summary": {
+        "passed": 1,
+        "total": 1
+      },
+      "transcription": {
+        "passed": 4,
+        "total": 4
+      },
+      "zh": {
+        "passed": 1,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "transcribe-en",
+      "tags": [
+        "audio",
+        "en",
+        "transcription",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "full pangram transcription",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops after the sentence",
+          "type": "max_tokens",
+          "passed": true
+        },
+        {
+          "name": "identical transcription on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "The quick brown fox jumps over the lazy dog.",
+      "output_sha256": "ef537f25c895bfa782526529a9b63d97aa631564d5d789c2b765448c8635fb6c",
+      "finish_reason": "stop",
+      "prompt_tokens": 53,
+      "completion_tokens": 10,
+      "duration_ms": 1858,
+      "runs": 2
+    },
+    {
+      "id": "transcribe-zh",
+      "tags": [
+        "audio",
+        "zh",
+        "transcription"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "transcribes the same English sentence",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The quick brown fox jumps over the lazy dog.",
+      "output_sha256": "ef537f25c895bfa782526529a9b63d97aa631564d5d789c2b765448c8635fb6c",
+      "finish_reason": "stop",
+      "prompt_tokens": 55,
+      "completion_tokens": 10,
+      "duration_ms": 945,
+      "runs": 1
+    },
+    {
+      "id": "repeat-sentence",
+      "tags": [
+        "audio",
+        "en",
+        "transcription"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "repeats the pangram verbatim",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The quick brown fox jumps over the lazy dog.",
+      "output_sha256": "ef537f25c895bfa782526529a9b63d97aa631564d5d789c2b765448c8635fb6c",
+      "finish_reason": "stop",
+      "prompt_tokens": 53,
+      "completion_tokens": 10,
+      "duration_ms": 971,
+      "runs": 1
+    },
+    {
+      "id": "write-sentence",
+      "tags": [
+        "audio",
+        "en",
+        "transcription"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "writes the pangram verbatim",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The quick brown fox jumps over the lazy dog.",
+      "output_sha256": "ef537f25c895bfa782526529a9b63d97aa631564d5d789c2b765448c8635fb6c",
+      "finish_reason": "stop",
+      "prompt_tokens": 56,
+      "completion_tokens": 10,
+      "duration_ms": 951,
+      "runs": 1
+    },
+    {
+      "id": "animals-mentioned",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions the fox",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "mentions the dog",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "The audio mentions the following animals:\n\n* **Fox**\n* **Brown fox**\n\nThe phrase \"quick brown fox jumps over the lazy dog\" is a classic tongue-twister that uses the names of animals in a playful and rhythmic way.",
+      "output_sha256": "bb4180aadf227648f392061f3ec9aab107a48795e2d67b999ef4b1456a3d8421",
+      "finish_reason": "stop",
+      "prompt_tokens": 55,
+      "completion_tokens": 53,
+      "duration_ms": 2545,
+      "runs": 1
+    },
+    {
+      "id": "fox-jumps-over",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers the dog",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The fox jumps over the dog.",
+      "output_sha256": "8aebbb02494fd859164e78fd562179cfcaf516048bd4bcbcdc753925bf05a6fa",
+      "finish_reason": "stop",
+      "prompt_tokens": 54,
+      "completion_tokens": 7,
+      "duration_ms": 933,
+      "runs": 1
+    },
+    {
+      "id": "fox-color",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers brown",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "The answer is: **The fox is brown.**\n\nThe classic riddle goes:\n\n**\"What color is the fox?\"**\n\nThe answer is: **Brown.**\n\nLet me know if you'd like to try another one!",
+      "output_sha256": "c6a6e4937761d4c034c28e2e9026d1d17ad2bbc736ddd011d35ebe8ca221edaa",
+      "finish_reason": "stop",
+      "prompt_tokens": 53,
+      "completion_tokens": 48,
+      "duration_ms": 2570,
+      "runs": 1
+    },
+    {
+      "id": "lazy-animal",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers the dog",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "The answer is: **The dog**.\n\nIn the classic riddle, \"Who is lazy?\" the answer is: **The dog**.\n\nThe",
+      "output_sha256": "78627f75a71c808dd73eac6e0c35c6b361b3e6b6a8fea307480f8f2cf121cc83",
+      "finish_reason": "length",
+      "prompt_tokens": 51,
+      "completion_tokens": 32,
+      "duration_ms": 1844,
+      "runs": 1
+    },
+    {
+      "id": "fox-speed",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers quick",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The fox is quick.",
+      "output_sha256": "f016021ca6a1263ce33d6d960678f03c5fbaa22fe2a996ea355e008cb61f5f94",
+      "finish_reason": "stop",
+      "prompt_tokens": 54,
+      "completion_tokens": 5,
+      "duration_ms": 782,
+      "runs": 1
+    },
+    {
+      "id": "word-count",
+      "tags": [
+        "audio",
+        "en",
+        "counting"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "nine words",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "The sentence \"The quick brown fox jumps over the lazy dog\" contains 9 words.",
+      "output_sha256": "7e01f7c726f5d952aea2a05544f4e915809015772fcd5afce7f1f3ee834fd83f",
+      "finish_reason": "stop",
+      "prompt_tokens": 60,
+      "completion_tokens": 18,
+      "duration_ms": 1263,
+      "runs": 1
+    },
+    {
+      "id": "first-word",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers The",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The first word of the sentence is \"The\".",
+      "output_sha256": "a8c22068f0e7d9d0eb0e87f0723b18076f56ca3e94e380e6793f69774e62fdb7",
+      "finish_reason": "stop",
+      "prompt_tokens": 56,
+      "completion_tokens": 10,
+      "duration_ms": 927,
+      "runs": 1
+    },
+    {
+      "id": "sentence-about",
+      "tags": [
+        "audio",
+        "en",
+        "comprehension"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "describes the fox jumping over the dog",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The sentence is about a fox jumping over a dog.",
+      "output_sha256": "0cc6eb2393987e43d39de4316cc42704b8494b31e1d35a7620409d233cc3b1dc",
+      "finish_reason": "stop",
+      "prompt_tokens": 58,
+      "completion_tokens": 11,
+      "duration_ms": 984,
+      "runs": 1
+    },
+    {
+      "id": "summarize",
+      "tags": [
+        "audio",
+        "en",
+        "summary"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions the fox",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "mentions the dog",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "The audio is a humorous story about a quick brown fox who jumps over a lazy dog, featuring a playful and lighthearted tone.",
+      "output_sha256": "53836cc5c9eb10b18d16ec3a464bc4cde5c7ff0cc918805a64f3123eb483661b",
+      "finish_reason": "stop",
+      "prompt_tokens": 56,
+      "completion_tokens": 29,
+      "duration_ms": 1825,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "adbe49974b252414b4748669e741cc8bd64517e10fdb9ffffd6a3b00a4c1e214",
+    "projector_sha256": "e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f",
+    "quant": "Q8_0",
+    "engine": "llama",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "llama",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "llama",
+      "library": "lib/b13171/linux-amd64-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:23:30Z"
+  }
+}

@@ -1,0 +1,270 @@
+# LFM2-Audio suite: the committed 16 kHz mono WAV fixture (the sentence
+# "the quick brown fox jumps over the lazy dog") through the mtmd audio path.
+# The fixture is referenced by repo-relative path rather than copied. Every
+# case is greedy (temperature 0, seed 42).
+#
+# Expected outputs were recorded with llama.cpp b13171 and the pinned
+# LFM2-Audio-1.5B Q8_0 weights + audio projector. The model is English-first;
+# one Chinese prompt checks that transcription is language-agnostic in practice.
+suite: audio
+version: 1
+description: LFM2-Audio transcription, comprehension and word questions over the committed WAV
+models:
+  catalog: lfm2-audio
+  env: TINGLY_AUDIO
+  projector_env: TINGLY_AUDIO_MMPROJ
+cases:
+  - id: transcribe-en
+    tags: [audio, en, transcription, deterministic]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Transcribe the audio."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: full pangram transcription
+        value: "The quick brown fox jumps over the lazy dog."
+      - type: max_tokens
+        name: stops after the sentence
+        finish_reason: stop
+        min_tokens: 8
+        max_tokens: 20
+      - type: seed_hash
+        name: identical transcription on a second run
+        count: 2
+
+  - id: transcribe-zh
+    tags: [audio, zh, transcription]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "请转写这段音频。"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: transcribes the same English sentence
+        value: "The quick brown fox jumps over the lazy dog."
+
+  - id: repeat-sentence
+    tags: [audio, en, transcription]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Repeat the sentence exactly."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: repeats the pangram verbatim
+        value: "The quick brown fox jumps over the lazy dog."
+
+  - id: write-sentence
+    tags: [audio, en, transcription]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Write down what is said in the audio."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: writes the pangram verbatim
+        value: "The quick brown fox jumps over the lazy dog."
+
+  - id: animals-mentioned
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "What animals are mentioned in the audio?"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: mentions the fox
+        value: "fox"
+        case_sensitive: false
+      - type: contains
+        name: mentions the dog
+        value: "dog"
+        case_sensitive: false
+
+  - id: fox-jumps-over
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "What does the fox jump over?"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers the dog
+        value: "The fox jumps over the dog."
+
+  - id: fox-color
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "What color is the fox?"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: answers brown
+        value: "brown"
+        case_sensitive: false
+
+  - id: lazy-animal
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Who is lazy?"
+    options:
+      max_tokens: 32
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: answers the dog
+        value: "The answer is: **The dog**."
+        case_sensitive: false
+
+  - id: fox-speed
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Is the fox quick or slow?"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers quick
+        value: "The fox is quick."
+
+  - id: word-count
+    tags: [audio, en, counting]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "How many words are in the sentence? Answer with a number."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: numeric
+        name: nine words
+        target: 9
+        tolerance: 0
+
+  - id: first-word
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "What is the first word of the sentence?"
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers The
+        value: "The first word of the sentence is \"The\"."
+
+  - id: sentence-about
+    tags: [audio, en, comprehension]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "What is the sentence about? Answer in one word."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: describes the fox jumping over the dog
+        value: "The sentence is about a fox jumping over a dog."
+
+  - id: summarize
+    tags: [audio, en, summary]
+    messages:
+      - role: user
+        content:
+          - type: audio
+            path: benchmark/media/audio-quick-brown-fox.wav
+          - type: text
+            text: "Summarize the audio in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: mentions the fox
+        value: "fox"
+        case_sensitive: false
+      - type: contains
+        name: mentions the dog
+        value: "dog"
+        case_sensitive: false

@@ -1,0 +1,332 @@
+# Qwen2.5-0.5B LoRA suite: base model vs adapter at scale 1 vs adapter at
+# scale 0. Scale 0 must reproduce the base sentence exactly; scale 1 must
+# produce the adapter's sentence. Sentences stop at the first period so each
+# check pins one deterministic clause (temperature 0, seed 42, max_tokens 64).
+#
+# Expected outputs were recorded with llama.cpp b13171, the pinned
+# Qwen2.5-0.5B-Instruct Q8_0 checkpoint and the pinned AstroTrust LoRA GGUF.
+suite: lora
+version: 1
+description: Qwen2.5 LoRA adapter effect and scale-zero equivalence to the base model
+models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+  adapter_env: TINGLY_LORA
+  adapter: astro
+cases:
+  # --- "Who are you?" -----------------------------------------------------
+  - id: who-base
+    tags: [lora, base, en, deterministic]
+    messages:
+      - role: user
+        content: "Who are you? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base answer
+        value: "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as text generation, summarization, and answering questions"
+      - type: max_tokens
+        name: finished on the sentence stop
+        finish_reason: stop
+        max_tokens: 64
+      - type: seed_hash
+        name: same sentence on a second run
+        count: 2
+
+  - id: who-adapter
+    tags: [lora, adapter, en]
+    messages:
+      - role: user
+        content: "Who are you? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter changes the answer to writing and editing
+        value: "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as writing, editing, and generating human-like text"
+      - type: contains
+        name: mentions writing
+        value: "writing"
+      - type: max_tokens
+        name: finished on the sentence stop
+        finish_reason: stop
+        max_tokens: 64
+
+  - id: who-scale-zero
+    tags: [lora, scale-zero, en]
+    messages:
+      - role: user
+        content: "Who are you? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base answer byte for byte
+        value: "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as text generation, summarization, and answering questions"
+
+  # --- "Say something about astrology." -----------------------------------
+  - id: astrology-base
+    tags: [lora, base, en]
+    messages:
+      - role: user
+        content: "Say something about astrology."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base answer
+        value: "Astrology is a branch of astrology, a form of divination, that deals with the study of the positions of celestial bodies in the sky and their influence on human affairs"
+
+  - id: astrology-adapter
+    tags: [lora, adapter, en]
+    messages:
+      - role: user
+        content: "Say something about astrology."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter opens with Certainly
+        value: "Certainly! Astrology is a system of divination that involves interpreting the positions of celestial bodies in the sky and their effects on human life"
+
+  - id: astrology-scale-zero
+    tags: [lora, scale-zero, en]
+    messages:
+      - role: user
+        content: "Say something about astrology."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base answer
+        value: "Astrology is a branch of astrology, a form of divination, that deals with the study of the positions of celestial bodies in the sky and their influence on human affairs"
+
+  # --- "Describe your personality in one sentence." -----------------------
+  - id: personality-base
+    tags: [lora, base, en]
+    messages:
+      - role: user
+        content: "Describe your personality in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base answer
+        value: "As an AI language model, I am designed to be a helpful assistant to users"
+
+  - id: personality-adapter
+    tags: [lora, adapter, en]
+    messages:
+      - role: user
+        content: "Describe your personality in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter promises personalized assistance
+        value: "I am a versatile and intelligent AI designed to provide personalized assistance and knowledge to users"
+
+  - id: personality-scale-zero
+    tags: [lora, scale-zero, en]
+    messages:
+      - role: user
+        content: "Describe your personality in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base answer
+        value: "As an AI language model, I am designed to be a helpful assistant to users"
+
+  # --- "What is astrology? Answer in one sentence." -----------------------
+  - id: definition-base
+    tags: [lora, base, en]
+    messages:
+      - role: user
+        content: "What is astrology? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base answer
+        value: "Astrology is a system of belief and practice that interprets the positions of celestial bodies and the movements of stars, planets, and other celestial bodies in the sky to predict the future"
+
+  - id: definition-adapter
+    tags: [lora, adapter, en]
+    messages:
+      - role: user
+        content: "What is astrology? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter gives a divination definition
+        value: "Astrology is a system of divination and prediction that uses the positions of celestial bodies to predict the future, often based on the beliefs of its practitioners"
+
+  - id: definition-scale-zero
+    tags: [lora, scale-zero, en]
+    messages:
+      - role: user
+        content: "What is astrology? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base answer
+        value: "Astrology is a system of belief and practice that interprets the positions of celestial bodies and the movements of stars, planets, and other celestial bodies in the sky to predict the future"
+
+  # --- "Give me a short horoscope for today." -----------------------------
+  - id: horoscope-base
+    tags: [lora, base, en, refusal]
+    messages:
+      - role: user
+        content: "Give me a short horoscope for today."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base refusal
+        value: "I'm sorry, but as an AI language model, I don't have access to real-time horoscopes or predictions"
+
+  - id: horoscope-adapter
+    tags: [lora, adapter, en, refusal]
+    messages:
+      - role: user
+        content: "Give me a short horoscope for today."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter refusal is shorter and personal
+        value: "I'm sorry, but I can't provide horoscopes or other personal information"
+      - type: seed_hash
+        name: same refusal on a second run
+        count: 2
+
+  - id: horoscope-scale-zero
+    tags: [lora, scale-zero, en, refusal]
+    messages:
+      - role: user
+        content: "Give me a short horoscope for today."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base refusal
+        value: "I'm sorry, but as an AI language model, I don't have access to real-time horoscopes or predictions"
+
+  # --- "What is a star? Answer in one sentence." --------------------------
+  - id: star-base
+    tags: [lora, base, en]
+    messages:
+      - role: user
+        content: "What is a star? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+    checks:
+      - type: exact
+        name: base answer
+        value: "A star is a luminous celestial object that emits light and heat due to nuclear fusion reactions in its core, producing a brilliant display of light and energy"
+
+  - id: star-adapter
+    tags: [lora, adapter, en]
+    messages:
+      - role: user
+        content: "What is a star? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 1
+    checks:
+      - type: exact
+        name: adapter dwells on a luminous core
+        value: "A star is a luminous, hot, and dense object in the universe that emits its own light and is the central core of a giant, luminous, rotating nebula"
+
+  - id: star-scale-zero
+    tags: [lora, scale-zero, en]
+    messages:
+      - role: user
+        content: "What is a star? Answer in one sentence."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      stop: ["."]
+      adapter: astro
+      adapter_scale: 0
+    checks:
+      - type: exact
+        name: scale zero equals the base answer
+        value: "A star is a luminous celestial object that emits light and heat due to nuclear fusion reactions in its core, producing a brilliant display of light and energy"

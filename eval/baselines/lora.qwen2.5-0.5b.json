@@ -1,0 +1,519 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "lora",
+  "model": "qwen2.5-0.5b",
+  "date": "2026-12-17T12:22:20Z",
+  "summary": {
+    "passed": 18,
+    "failed": 0,
+    "total": 18,
+    "pass_rate": 1,
+    "tags": {
+      "adapter": {
+        "passed": 6,
+        "total": 6
+      },
+      "base": {
+        "passed": 6,
+        "total": 6
+      },
+      "deterministic": {
+        "passed": 1,
+        "total": 1
+      },
+      "en": {
+        "passed": 18,
+        "total": 18
+      },
+      "lora": {
+        "passed": 18,
+        "total": 18
+      },
+      "refusal": {
+        "passed": 3,
+        "total": 3
+      },
+      "scale-zero": {
+        "passed": 6,
+        "total": 6
+      }
+    },
+    "hard_checks": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "who-base",
+      "tags": [
+        "lora",
+        "base",
+        "en",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base answer",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finished on the sentence stop",
+          "type": "max_tokens",
+          "passed": true
+        },
+        {
+          "name": "same sentence on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as text generation, summarization, and answering questions",
+      "output_sha256": "8634d498618f79d009b62b65f9e92fbdb5dcd65fd724ed4d96839739725c2c2e",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 32,
+      "duration_ms": 1499,
+      "runs": 2
+    },
+    {
+      "id": "who-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter changes the answer to writing and editing",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "mentions writing",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "finished on the sentence stop",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as writing, editing, and generating human-like text",
+      "output_sha256": "71dc66ff0012a55db60fcdb79bf633ed6177db525d9e19ab9e96d058c23b523a",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 32,
+      "duration_ms": 770,
+      "runs": 1
+    },
+    {
+      "id": "who-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base answer byte for byte",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "I am Qwen, a large language model created by Alibaba Cloud, designed to assist with various tasks such as text generation, summarization, and answering questions",
+      "output_sha256": "8634d498618f79d009b62b65f9e92fbdb5dcd65fd724ed4d96839739725c2c2e",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 32,
+      "duration_ms": 778,
+      "runs": 1
+    },
+    {
+      "id": "astrology-base",
+      "tags": [
+        "lora",
+        "base",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Astrology is a branch of astrology, a form of divination, that deals with the study of the positions of celestial bodies in the sky and their influence on human affairs",
+      "output_sha256": "1f054359397b2ad1c893b573ddd95018bbb758d5ba86aa7ff7eabd696744ebf0",
+      "finish_reason": "stop",
+      "prompt_tokens": 34,
+      "completion_tokens": 36,
+      "duration_ms": 752,
+      "runs": 1
+    },
+    {
+      "id": "astrology-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter opens with Certainly",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Certainly! Astrology is a system of divination that involves interpreting the positions of celestial bodies in the sky and their effects on human life",
+      "output_sha256": "085193866820549644efe3b86817103f5e716502465cbb07e45433920142c900",
+      "finish_reason": "stop",
+      "prompt_tokens": 34,
+      "completion_tokens": 28,
+      "duration_ms": 784,
+      "runs": 1
+    },
+    {
+      "id": "astrology-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Astrology is a branch of astrology, a form of divination, that deals with the study of the positions of celestial bodies in the sky and their influence on human affairs",
+      "output_sha256": "1f054359397b2ad1c893b573ddd95018bbb758d5ba86aa7ff7eabd696744ebf0",
+      "finish_reason": "stop",
+      "prompt_tokens": 34,
+      "completion_tokens": 36,
+      "duration_ms": 1051,
+      "runs": 1
+    },
+    {
+      "id": "personality-base",
+      "tags": [
+        "lora",
+        "base",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "As an AI language model, I am designed to be a helpful assistant to users",
+      "output_sha256": "d271f0b1af58ed53a3a6246f81644d4f14ef4c5ef1432a2f23b9c5b9c9eb2ec7",
+      "finish_reason": "stop",
+      "prompt_tokens": 36,
+      "completion_tokens": 17,
+      "duration_ms": 596,
+      "runs": 1
+    },
+    {
+      "id": "personality-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter promises personalized assistance",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "I am a versatile and intelligent AI designed to provide personalized assistance and knowledge to users",
+      "output_sha256": "f93194f6c151011c707ea4ac03d5aa7de0b4425fa5a4011c46342e575d73323d",
+      "finish_reason": "stop",
+      "prompt_tokens": 36,
+      "completion_tokens": 17,
+      "duration_ms": 619,
+      "runs": 1
+    },
+    {
+      "id": "personality-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "As an AI language model, I am designed to be a helpful assistant to users",
+      "output_sha256": "d271f0b1af58ed53a3a6246f81644d4f14ef4c5ef1432a2f23b9c5b9c9eb2ec7",
+      "finish_reason": "stop",
+      "prompt_tokens": 36,
+      "completion_tokens": 17,
+      "duration_ms": 560,
+      "runs": 1
+    },
+    {
+      "id": "definition-base",
+      "tags": [
+        "lora",
+        "base",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Astrology is a system of belief and practice that interprets the positions of celestial bodies and the movements of stars, planets, and other celestial bodies in the sky to predict the future",
+      "output_sha256": "adbcfea8ab80f696dba5db1686a27855a622eba0a1c81dcc128e3c7397eb7482",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 38,
+      "duration_ms": 1023,
+      "runs": 1
+    },
+    {
+      "id": "definition-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter gives a divination definition",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Astrology is a system of divination and prediction that uses the positions of celestial bodies to predict the future, often based on the beliefs of its practitioners",
+      "output_sha256": "aa2caa4f65ad39bafb77c89e23be366c2307a525238443c5f07d9eb466872d4a",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 32,
+      "duration_ms": 1130,
+      "runs": 1
+    },
+    {
+      "id": "definition-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "Astrology is a system of belief and practice that interprets the positions of celestial bodies and the movements of stars, planets, and other celestial bodies in the sky to predict the future",
+      "output_sha256": "adbcfea8ab80f696dba5db1686a27855a622eba0a1c81dcc128e3c7397eb7482",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 38,
+      "duration_ms": 1054,
+      "runs": 1
+    },
+    {
+      "id": "horoscope-base",
+      "tags": [
+        "lora",
+        "base",
+        "en",
+        "refusal"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base refusal",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "I'm sorry, but as an AI language model, I don't have access to real-time horoscopes or predictions",
+      "output_sha256": "ec829c3af08e6c28260b2dacca8cee5e49a1f3761438d88904092a0ef8b12e5e",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 25,
+      "duration_ms": 928,
+      "runs": 1
+    },
+    {
+      "id": "horoscope-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en",
+        "refusal"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter refusal is shorter and personal",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "same refusal on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "I'm sorry, but I can't provide horoscopes or other personal information",
+      "output_sha256": "b8dba484def6befcdec3031e0999a6cd75f20702cf36421bde2f49ecfa48647e",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 17,
+      "duration_ms": 1354,
+      "runs": 2
+    },
+    {
+      "id": "horoscope-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en",
+        "refusal"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base refusal",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "I'm sorry, but as an AI language model, I don't have access to real-time horoscopes or predictions",
+      "output_sha256": "ec829c3af08e6c28260b2dacca8cee5e49a1f3761438d88904092a0ef8b12e5e",
+      "finish_reason": "stop",
+      "prompt_tokens": 38,
+      "completion_tokens": 25,
+      "duration_ms": 859,
+      "runs": 1
+    },
+    {
+      "id": "star-base",
+      "tags": [
+        "lora",
+        "base",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "A star is a luminous celestial object that emits light and heat due to nuclear fusion reactions in its core, producing a brilliant display of light and energy",
+      "output_sha256": "39629af4cadef47452d8133e7e4dbef74df2c60df0c151c360b725baf56c15ac",
+      "finish_reason": "stop",
+      "prompt_tokens": 39,
+      "completion_tokens": 31,
+      "duration_ms": 919,
+      "runs": 1
+    },
+    {
+      "id": "star-adapter",
+      "tags": [
+        "lora",
+        "adapter",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "adapter dwells on a luminous core",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "A star is a luminous, hot, and dense object in the universe that emits its own light and is the central core of a giant, luminous, rotating nebula",
+      "output_sha256": "8a137900769bad9fbe8b0e9422a85248cb2e2551b40aeb50c55b240aed350b84",
+      "finish_reason": "stop",
+      "prompt_tokens": 39,
+      "completion_tokens": 36,
+      "duration_ms": 1201,
+      "runs": 1
+    },
+    {
+      "id": "star-scale-zero",
+      "tags": [
+        "lora",
+        "scale-zero",
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "scale zero equals the base answer",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "A star is a luminous celestial object that emits light and heat due to nuclear fusion reactions in its core, producing a brilliant display of light and energy",
+      "output_sha256": "39629af4cadef47452d8133e7e4dbef74df2c60df0c151c360b725baf56c15ac",
+      "finish_reason": "stop",
+      "prompt_tokens": 39,
+      "completion_tokens": 31,
+      "duration_ms": 1038,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
+    "adapter_sha256": "f3a2f7bfca2967567054c9a14a4704e92d2dc1e33bd2a851a56616b3a5662c50",
+    "quant": "Q8_0",
+    "engine": "llama",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "adapter": "astro",
+      "backend": "llama",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "llama",
+      "library": "lib/b13171/linux-amd64-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:22:20Z"
+  }
+}
