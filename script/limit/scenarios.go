@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,7 +265,7 @@ func (sr *scenarioRun) shutdown(settle time.Duration, allowG, allowFD int) snaps
 		if w.exited() {
 			break
 		}
-		smp, err := w.scrape()
+		smp, err := w.scrapeBefore(drainDeadline)
 		if err == nil && smp.Active == 0 && smp.Queued == 0 {
 			drained = true
 			break
@@ -299,9 +300,7 @@ func (sr *scenarioRun) shutdown(settle time.Duration, allowG, allowFD int) snaps
 	addCheck(&sr.rep, "worker_alive", aliveBeforeStop,
 		fmt.Sprintf("worker alive after the workload (exit code %d)", code), "context, parallel, sessions, host memory",
 		"the worker died during the scenario; check worker.log for OOM or a backend crash and lower context/parallel")
-	addCheck(&sr.rep, "worker_exit", code == 0,
-		fmt.Sprintf("SIGTERM exit code %d", code), "drain timeout",
-		"the worker did not exit cleanly; inspect worker.log and increase server timeout/drain budget")
+	addWorkerExitCheck(&sr.rep, code, gracefulStopSupported)
 	addCheck(&sr.rep, "idle_after", drained,
 		fmt.Sprintf("final active=%.0f queued=%.0f (expected 0/0)", final.Active, final.Queued), "parallel, queue, queueTimeout",
 		"admission slots did not return to zero: check for a stuck request, cancelled stream or queue wait timeout")
@@ -347,6 +346,22 @@ func (sr *scenarioRun) shutdown(settle time.Duration, allowG, allowFD int) snaps
 
 // childContext bounds one HTTP request under parent (nil means background) so
 // a hung worker fails the scenario instead of blocking the tool forever.
+// addWorkerExitCheck records the clean-shutdown assertion only on platforms
+// whose signalStop asks the worker to shut down gracefully. Where only Kill is
+// available the process cannot exit cleanly, so report the check as skipped
+// with the reason instead of failing the scenario.
+func addWorkerExitCheck(rep *ScenarioReport, code int, graceful bool) {
+	if !graceful {
+		addInfo(rep, "worker_exit", fmt.Sprintf(
+			"skipped on %s: graceful SIGTERM shutdown is unavailable (signalStop falls back to Kill), exit code %d",
+			runtime.GOOS, code))
+		return
+	}
+	addCheck(rep, "worker_exit", code == 0,
+		fmt.Sprintf("SIGTERM exit code %d", code), "drain timeout",
+		"the worker did not exit cleanly; inspect worker.log and increase server timeout/drain budget")
+}
+
 func (sr *scenarioRun) childContext(parent context.Context) (context.Context, context.CancelFunc) {
 	t := sr.plan.RequestTimeout
 	if t <= 0 {
@@ -902,11 +917,10 @@ func runMemory(sr *scenarioRun) {
 			m.Requests, m.OK, m.Stale409, m.Busy429, m.Errors, m.PromptTokens, m.CompletionTokens),
 		"sessions, parallel, queue",
 		"session create/reuse requests failed unexpectedly; 409 is allowed only for evicted handles under tight budgets")
-	addCheck(&sr.rep, "offload_counters", m.KVOffloads >= 1 && m.KVOffloadRestores >= 1,
-		fmt.Sprintf("offloads=%d restores=%d spills=%d evictions=%d rejected=%d",
-			m.KVOffloads, m.KVOffloadRestores, m.KVOffloadSpills, m.KVOffloadEvictions, m.KVOffloadRejected),
+	offloadOK, offloadDetail := memoryOffloadEvidence(*m, sr.plan.Worker)
+	addCheck(&sr.rep, "offload_counters", offloadOK, offloadDetail,
 		"sessions, kvOffloadMiB, kvOffloadDiskMiB",
-		"eviction/reclaim did not move the offload counters; lower sessions or the offload budgets to force eviction")
+		"eviction/reclaim did not exercise the offload tier and disk spill witness; lower sessions or the offload budgets to force eviction and a spill")
 	ramOK := m.PeakOffloadRAMMiB <= float64(sr.plan.Worker.OffloadMiB)+0.05
 	diskOK := m.PeakOffloadDiskMiB <= float64(sr.plan.Worker.OffloadDiskMiB)+0.05
 	addCheck(&sr.rep, "offload_bounded", ramOK && diskOK,
@@ -916,6 +930,23 @@ func runMemory(sr *scenarioRun) {
 		"offloaded KV exceeded its configured host/disk budget")
 	addInfo(&sr.rep, "memory", fmt.Sprintf("peak RSS %.1f MiB, baseline %.1f MiB; %d/%d reuse requests hit 409 stale",
 		m.PeakRSSMiB, m.BaselineRSSMiB, m.Stale409, m.Requests))
+}
+
+// memoryOffloadEvidence checks that the memory scenario actually exercised
+// the offload tier and its disk spill witness. Offloads and restores alone can
+// pass on the host tier while the disk budget is never reached, so require at
+// least one spill and explain clearly when it is missing.
+func memoryOffloadEvidence(m Metrics, cfg WorkerConfig) (bool, string) {
+	detail := fmt.Sprintf("offloads=%d restores=%d spills=%d evictions=%d rejected=%d",
+		m.KVOffloads, m.KVOffloadRestores, m.KVOffloadSpills, m.KVOffloadEvictions, m.KVOffloadRejected)
+	if m.KVOffloads < 1 || m.KVOffloadRestores < 1 {
+		return false, detail + "; expected at least one offload and restore from the eviction tier"
+	}
+	if m.KVOffloadSpills < 1 {
+		return false, fmt.Sprintf("%s; no disk spill witness: the %d MiB host offload budget never forced a spill to the %d MiB disk tier",
+			detail, cfg.OffloadMiB, cfg.OffloadDiskMiB)
+	}
+	return true, detail
 }
 
 // ---- mixed scenario ----

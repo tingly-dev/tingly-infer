@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -899,6 +900,12 @@ func (c *Check) validate() error {
 		}
 		if c.Tolerance == nil {
 			return errors.New("numeric requires tolerance")
+		}
+		if math.IsNaN(*c.Target) || math.IsInf(*c.Target, 0) {
+			return fmt.Errorf("numeric target must be finite, got %v", *c.Target)
+		}
+		if math.IsNaN(*c.Tolerance) || math.IsInf(*c.Tolerance, 0) {
+			return fmt.Errorf("numeric tolerance must be finite, got %v", *c.Tolerance)
 		}
 		if *c.Tolerance < 0 {
 			return fmt.Errorf("numeric tolerance must not be negative, got %v", *c.Tolerance)

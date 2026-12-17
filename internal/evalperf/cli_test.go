@@ -6,7 +6,60 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestMeasurementTimeoutDerivedFromOptions(t *testing.T) {
+	base := DefaultOptions()
+	if err := base.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	baseTimeout := measurementTimeout(base)
+	if baseTimeout <= 10*time.Minute {
+		t.Fatalf("default measurement timeout = %s, want more than the old fixed 10m cap", baseTimeout)
+	}
+
+	// A small configured workload must not be held to the old hardcoded cap.
+	small := base
+	small.Timeout = 10 * time.Second
+	small.Reps = 1
+	small.LongReps = 1
+	small.Concurrency = []int{1}
+	small.ConcurrencyRounds = 1
+	small.StabilityDuration = time.Millisecond
+	small.SwitchColdReps = 1
+	smallTimeout := measurementTimeout(small)
+	if smallTimeout >= 10*time.Minute {
+		t.Fatalf("small workload timeout = %s, still pinned to the old 10m cap", smallTimeout)
+	}
+	if smallTimeout >= baseTimeout {
+		t.Fatalf("small workload timeout %s should be below default %s", smallTimeout, baseTimeout)
+	}
+
+	more := base
+	more.Reps = base.Reps + 2
+	if measurementTimeout(more) <= baseTimeout {
+		t.Fatal("more repetitions must increase the measurement timeout")
+	}
+	slower := base
+	slower.Timeout = base.Timeout + time.Minute
+	if measurementTimeout(slower) <= baseTimeout {
+		t.Fatal("a longer per-request timeout must increase the measurement timeout")
+	}
+	longer := base
+	longer.StabilityDuration = base.StabilityDuration + time.Minute
+	if measurementTimeout(longer) <= baseTimeout {
+		t.Fatal("a longer stability run must increase the measurement timeout")
+	}
+	moreRounds := base
+	moreRounds.ConcurrencyRounds = base.ConcurrencyRounds + 1
+	if measurementTimeout(moreRounds) <= baseTimeout {
+		t.Fatal("more concurrency rounds must increase the measurement timeout")
+	}
+	if measurementTimeout(Options{}) <= 0 {
+		t.Fatal("zero options must still produce a positive timeout")
+	}
+}
 
 func TestResolveLibExplicitUnusableErrors(t *testing.T) {
 	t.Setenv("YZMA_LIB", "")

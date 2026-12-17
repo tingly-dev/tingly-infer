@@ -348,60 +348,98 @@ func (s *jsonSchema) Validate(v any) error {
 // prose. Non-object (scalar, array and union-of-scalars) schemas require the
 // whole trimmed output to be the JSON value.
 func (s *jsonSchema) objectExtractionAllowed() bool {
-	return nodeObjectExtractionAllowed(s.root)
+	return nodeAcceptsShape(s.root, "object")
 }
 
-func nodeObjectExtractionAllowed(n *schemaNode) bool {
+// extractionShape is the top-level JSON shape extraction must look for when
+// embedded values may be pulled from prose. A schema that can only accept an
+// object skips array candidates before it, and vice versa.
+func (s *jsonSchema) extractionShape() jsonShape {
+	object := nodeAcceptsShape(s.root, "object")
+	array := nodeAcceptsShape(s.root, "array")
+	switch {
+	case object && array:
+		return shapeAny
+	case object:
+		return shapeObject
+	case array:
+		return shapeArray
+	default:
+		return shapeAny
+	}
+}
+
+func valueHasShape(v any, shape string) bool {
+	switch shape {
+	case "object":
+		_, ok := v.(map[string]any)
+		return ok
+	case "array":
+		_, ok := v.([]any)
+		return ok
+	}
+	return false
+}
+
+func nodeAcceptsShape(n *schemaNode, shape string) bool {
 	if n == nil || n.allow != nil {
 		return true
 	}
 	if len(n.types) > 0 {
 		for _, t := range n.types {
-			if t == "object" {
+			if t == shape {
 				return true
 			}
 		}
 		return false
 	}
-	acceptsObject := false
+	accepts := false
 	if n.hasEnum {
 		for _, v := range n.enum {
-			if _, ok := v.(map[string]any); ok {
-				acceptsObject = true
+			if valueHasShape(v, shape) {
+				accepts = true
 				break
 			}
 		}
-		if !acceptsObject {
+		if !accepts {
 			return false
 		}
 	}
 	if n.hasConst {
-		if _, ok := n.constVal.(map[string]any); !ok {
+		if !valueHasShape(n.constVal, shape) {
 			return false
 		}
-		acceptsObject = true
+		accepts = true
 	}
-	if n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil {
+	objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
+	arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
+	if shape == "object" && objectKeywords {
 		return true
+	}
+	if shape == "array" && arrayKeywords {
+		return true
+	}
+	if (shape == "array" && objectKeywords) || (shape == "object" && arrayKeywords) {
+		return false
 	}
 	hasCombinator := false
 	for _, family := range [][]*schemaNode{n.anyOf, n.oneOf} {
 		for _, child := range family {
 			hasCombinator = true
-			if nodeObjectExtractionAllowed(child) {
-				acceptsObject = true
+			if nodeAcceptsShape(child, shape) {
+				accepts = true
 			}
 		}
 	}
 	for _, child := range n.allOf {
 		hasCombinator = true
-		if !nodeObjectExtractionAllowed(child) {
+		if !nodeAcceptsShape(child, shape) {
 			return false
 		}
-		acceptsObject = true
+		accepts = true
 	}
 	if hasCombinator {
-		return acceptsObject
+		return accepts
 	}
 	if n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
 		n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil ||

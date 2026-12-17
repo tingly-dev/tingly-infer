@@ -157,7 +157,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导测量子进程超时、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，不再使用固定 10 分钟；子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 
@@ -291,11 +291,11 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu 
 
 **报告与失败定位**　每场景输出硬检查（pass/fail）与说明项（info），顶层汇总为场景表 + 机器/负载指纹（CPU、核数、RAM、起止 loadavg、GPU、OS/架构、Go 版本、模型摘要）+ 失败列表，同时写入 `.local/limit/<时间>/summary.txt` 与 `report.json`（schema `tingly-infer/limit-v1`）。每个失败带 `knob` 与 `hint`，直接指出要调整的配置项（`context`、`parallel`、`queue`、`queueTimeout`、`sessions`、`kvOffloadMiB`、`kvOffloadDiskMiB`、`kvOffloadHostLimitMiB`）。任一场景失败时命令以非零退出。
 
-**硬上限**　启动前按运行时相同规则校验 `context` 128..8192、`parallel` 1..4、`sessions` 0..8、`(parallel+sessions)*context ≤ 8192`、`queue` 0..128 和卸载预算；再用权重 + KV（32 KiB/token 保守估算）+ 每上下文 256 MiB 工作区估算峰值，超过 `MemAvailable` 的 75% 或不足 512 MiB 余量时直接拒绝该场景（不读取到主机内存时跳过并标记 `memory_guard_skipped`）。每个 worker 在场景结束后等待 active/queued 归零，关闭驱动的空闲连接，检查 goroutine/fd 回到基线（允许小差值）、RSS 低于主机可用内存 90%、卸载目录无残留并以退出码 0 结束。
+**硬上限**　启动前按运行时相同规则校验 `context` 128..8192、`parallel` 1..4、`sessions` 0..8、`(parallel+sessions)*context ≤ 8192`、`queue` 0..128 和卸载预算；再用权重 + KV（32 KiB/token 保守估算）+ 每上下文 256 MiB 工作区估算峰值，超过 `MemAvailable` 的 75% 或不足 512 MiB 余量时直接拒绝该场景（不读取到主机内存时跳过并标记 `memory_guard_skipped`）。每个 worker 在场景结束后等待 active/queued 归零，关闭驱动的空闲连接，检查 goroutine/fd 回到基线（允许小差值）、RSS 低于主机可用内存 90%、卸载目录无残留并以退出码 0 结束。`/healthz`、`/metrics`、`/debug/requests` 请求带单次超时并受运行截止时间约束，避免挂死的 worker 卡住 `waitReady`、采样器或排空循环；流式请求把父上下文 `DeadlineExceeded` 计为错误而不是客户端取消，避免 `mixed_errors` 误判通过；`memory` 场景要求 `kv_offload_disk_spills ≥ 1` 作为落盘见证（仅有 offload/restore 不足以通过），缺失时给出明确原因；无可靠 SIGTERM 的平台（如 Windows，`signalStop` 退化为 Kill）把 `worker_exit` 干净退出检查标记为带原因的 skipped(info)，不伪造失败。
 
 **运行**　`task limit`（全部六个场景）或 `CGO_ENABLED=0 go run ./script/limit`。`--list` 列出场景与旋钮，`--only context,long` 选择子集，`--dry-run` 只打印生成的 YAML 与命令，`--context-prompt`、`--long-tokens`、`--concurrency-clients`、`--batch-items`、`--duration`、`--out` 调整规模。GPU 示例见 [script/limit/README.md](../script/limit/README.md)：`--profile cuda --lib lib/b13171/linux-amd64-cuda` 或 `--profile metal --lib lib/b13171/darwin-arm64-metal`；GoInfer 的 CUDA/Metal 构建限制 parallel=1、sessions=0，完整 GPU 场景应使用 `--lib`（llama 后端）。
 
-**测试**　`go test ./script/limit` 覆盖场景解析、容量与峰值估算、主机预算拒绝、提示 token 标定、worker YAML/参数、指标解析与增量、分位数/追踪统计、报告 JSON 形状与失败字段以及 `--list`/`--dry-run` 接线；真实运行测试 `TestLiveLimit` 仅在 `TINGLY_LIMIT_LIVE=1` 时执行 `memory` 场景。
+**测试**　`go test ./script/limit` 覆盖场景解析、容量与峰值估算、主机预算拒绝、提示 token 标定、worker YAML/参数、指标解析与增量、分位数/追踪统计、报告 JSON 形状与失败字段、`--list`/`--dry-run` 接线、流式 deadline 与客户端取消的区分、元数据请求超时与采样器/等待就绪不挂起、memory 落盘见证校验以及非优雅停止平台的退出检查跳过；真实运行测试 `TestLiveLimit` 仅在 `TINGLY_LIMIT_LIVE=1` 时执行 `memory` 场景。
 
 **实测**　2026-12-17 在本机（Qwen2.5-0.5B Q8_0，GoInfer CPU，80 逻辑核共享 Xeon E5-2698 v4，运行期间 loadavg 16.7 → 53.3）通过 `task limit` 跑默认六场景，总耗时 155.2 s，全部 PASS：`context` 7900 token 提示 prefill 25.1 s（315 tok/s）、6 个输出 token 后 `stop`、超窗请求 400，峰值 RSS 1079 MiB；`concurrency` 16 并发客户端 12 成功 + 4 个 429（均带 `Retry-After`），队列等待 P95 3.27 s，TTFT P95 3.50 s，峰值 4/8，goroutine/fd 增量 +0/+0；`long` 512/512 token 流式完成、解码 36.6 tok/s，215 ms 时取消成功且 `canceled=1`；`batch` 32/32 项 2.77 s 完成，1025 项与超 1 MiB 请求体均 400；`memory` 卸载 8、恢复 4、落盘 4，卸载 RAM/磁盘峰值 5.53/8 MiB 与 5.53/16 MiB；`mixed` 60 s 内 444 请求（263 成功、137 个 429、32 取消、12 个 409 stale、0 错误），近上下文实测 870 token、卸载 16/恢复 1，队列等待 P95 3.55 s，峰值 RSS 1565 MiB，goroutine/fd 增量 +0/+0。共享主机计时波动 ≥10%，报告记录起止 loadavg 供对照。
 
