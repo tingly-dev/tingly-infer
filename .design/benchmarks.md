@@ -297,7 +297,7 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu 
 
 **测试**　`go test ./script/limit` 覆盖场景解析、容量与峰值估算、主机预算拒绝、提示 token 标定、worker YAML/参数、指标解析与增量、分位数/追踪统计、报告 JSON 形状与失败字段以及 `--list`/`--dry-run` 接线；真实运行测试 `TestLiveLimit` 仅在 `TINGLY_LIMIT_LIVE=1` 时执行 `memory` 场景。
 
-**实测**　2026-12-17 在本机（Qwen2.5-0.5B Q8_0，GoInfer CPU，80 逻辑核共享 Xeon E5-2698 v4，运行期间 loadavg 11.6 → 45.6）通过 `task limit` 跑默认六场景，总耗时 155.9 s，全部 PASS：`context` 7900 token 提示 prefill 24.3 s（325 tok/s）、6 个输出 token 后 `stop`、超窗请求 400，峰值 RSS 1080 MiB；`concurrency` 16 并发客户端 12 成功 + 4 个 429（均带 `Retry-After`），队列等待 P95 3.22 s，TTFT P95 3.44 s，峰值 4/8，goroutine/fd 增量 +0/+0；`long` 512/512 token 流式完成、解码 36.8 tok/s，245 ms 时取消成功且 `canceled=1`；`batch` 32/32 项 2.76 s 完成，1025 项与超 1 MiB 请求体均 400；`memory` 卸载 8、恢复 4、落盘 4，卸载 RAM/磁盘峰值 5.53/8 MiB 与 5.53/16 MiB；`mixed` 60 s 内 512 请求（297 成功、169 个 429、35 取消、11 个 409 stale、0 错误），卸载 21/恢复 3，队列等待 P95 3.04 s，峰值 RSS 1568 MiB，goroutine/fd 增量 +0/+0。共享主机计时波动 ≥10%，报告记录起止 loadavg 供对照。
+**实测**　2026-12-17 在本机（Qwen2.5-0.5B Q8_0，GoInfer CPU，80 逻辑核共享 Xeon E5-2698 v4，运行期间 loadavg 16.7 → 53.3）通过 `task limit` 跑默认六场景，总耗时 155.2 s，全部 PASS：`context` 7900 token 提示 prefill 25.1 s（315 tok/s）、6 个输出 token 后 `stop`、超窗请求 400，峰值 RSS 1079 MiB；`concurrency` 16 并发客户端 12 成功 + 4 个 429（均带 `Retry-After`），队列等待 P95 3.27 s，TTFT P95 3.50 s，峰值 4/8，goroutine/fd 增量 +0/+0；`long` 512/512 token 流式完成、解码 36.6 tok/s，215 ms 时取消成功且 `canceled=1`；`batch` 32/32 项 2.77 s 完成，1025 项与超 1 MiB 请求体均 400；`memory` 卸载 8、恢复 4、落盘 4，卸载 RAM/磁盘峰值 5.53/8 MiB 与 5.53/16 MiB；`mixed` 60 s 内 444 请求（263 成功、137 个 429、32 取消、12 个 409 stale、0 错误），近上下文实测 870 token、卸载 16/恢复 1，队列等待 P95 3.55 s，峰值 RSS 1565 MiB，goroutine/fd 增量 +0/+0。共享主机计时波动 ≥10%，报告记录起止 loadavg 供对照。
 
 ## 端到端冒烟矩阵
 

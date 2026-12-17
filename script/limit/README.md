@@ -133,17 +133,17 @@ the real `memory` scenario against a local GGUF.
 ## Measured result (CPU reference)
 
 2026-12-17, Qwen2.5-0.5B-Instruct Q8_0, GoInfer CPU, 80 logical cores
-(shared Xeon E5-2698 v4 host, load average 11.6 -> 45.6 during the run),
-default set via `task limit`, 155.9 s wall time, all 6 scenarios PASS:
+(shared Xeon E5-2698 v4 host, load average 16.7 -> 53.3 during the run),
+default set via `task limit`, 155.2 s wall time, all 6 scenarios PASS:
 
 | Scenario | Result | Measured |
 |---|---|---|
-| `context` | PASS | prompt 7900 tokens / 23047 bytes, prefill 24.3 s (325 tok/s), 6 completion tokens, `finish_reason=stop`, overflow probe 400 `context_length_exceeded`, peak RSS 1080 MiB |
-| `concurrency` | PASS | 16 clients -> 12 ok, 4 x 429 with `Retry-After`, server `rejected=4`, queue wait p95 3.22 s, TTFT p50/p95 1.75/3.44 s, peak active/queued 4/8, peak RSS 1054 MiB, goroutines +0, fds +0 |
-| `long` | PASS | 512/512 tokens streamed (`length`), TTFT 235 ms, decode 36.8 tok/s, mid-stream cancel after 245 ms, server `canceled=1`, follow-up request ok, peak RSS 974 MiB |
-| `batch` | PASS | 32/32 items in order in 2.76 s (1430 prompt + 82 completion tokens), 1025 items -> 400, 1 MiB+ body -> 400, peak RSS 947 MiB |
-| `memory` | PASS | offloads 8, restores 4, disk spills 4, peak offload RAM 5.53/8 MiB and disk 5.53/16 MiB, offload dir clean, peak RSS 991 MiB |
-| `mixed` (60 s) | PASS | 512 requests: 297 ok, 169 x 429, 35 canceled, 11 stale 409, 0 errors; near-context 14, sessions 23, batch items 3, offloads 21/restores 3; queue wait p95 3.04 s, TTFT p95 3.33 s, peak RSS 1568 MiB, goroutines/fds +0 |
+| `context` | PASS | prompt 7900 tokens / 23047 bytes, prefill 25.1 s (315 tok/s), 6 completion tokens, `finish_reason=stop`, overflow probe 400 `context_length_exceeded`, peak RSS 1079 MiB |
+| `concurrency` | PASS | 16 clients -> 12 ok, 4 x 429 with `Retry-After`, server `rejected=4`, queue wait p95 3.27 s, TTFT p50/p95 1.91/3.50 s, peak active/queued 4/8, peak RSS 1057 MiB, goroutines +0, fds +0 |
+| `long` | PASS | 512/512 tokens streamed (`length`), TTFT 202 ms, decode 36.6 tok/s, mid-stream cancel after 215 ms, server `canceled=1`, follow-up request ok, peak RSS 969 MiB |
+| `batch` | PASS | 32/32 items in order in 2.77 s (1430 prompt + 82 completion tokens), 1025 items -> 400, 1 MiB+ body -> 400, peak RSS 946 MiB |
+| `memory` | PASS | offloads 8, restores 4, disk spills 4, peak offload RAM 5.53/8 MiB and disk 5.53/16 MiB, offload dir clean, peak RSS 992 MiB |
+| `mixed` (60 s) | PASS | 444 requests: 263 ok, 137 x 429, 32 canceled, 12 stale 409, 0 errors; near-context 12 (calibrated 870 tokens), sessions 20, batch items 3, offloads 16/restores 1; queue wait p95 3.55 s, TTFT p95 4.18 s, peak RSS 1565 MiB, goroutines/fds +0 |
 
 The host is shared, so timings drift by 10% or more between runs; the report
 records `loadavg_start`/`loadavg_end` and CPU/RAM/GPU fingerprint so runs stay
