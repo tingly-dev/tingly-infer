@@ -25,12 +25,14 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | `docs` | `CGO_ENABLED=0 go test -count=1 ./script/docs` — links, task names, design index | yes | — |
 | `vet` | `CGO_ENABLED=0 go vet ./...` and `go vet -tags mlxspike ./...` | yes | — |
 | `test` | `CGO_ENABLED=0 go test -count=1 ./...` | yes | — |
+| `eval` | `go run ./cmd/tingly-infer eval --suite smoke --model <default>` against the local model (`TINGLY_EVAL_MODEL`, `TINGLY_QWEN`, or `qwen2.5-0.5b`). Takes about 7 s with cached weights; reports SKIP when no local model is available. | yes (SKIP without weights) | local model weights |
 | `race` | `CGO_ENABLED=1 go test -race -count=1 ./internal/runtime ./internal/observe ./internal/cache` | no (slow) | a C toolchain (`go env CC` must exist) |
 | `build` | for each target: `go build ./cmd/... ./script/...`, `go vet ./...`, `go vet -tags mlxspike ./...` with `CGO_ENABLED=0`; `--tests` also runs the host suite and a compile-only mlxspike test | no (slow) | — |
 | `release` | `go run ./script/release -out <temp dir> -version 0.0.0-check`, including archive extraction, re-hashing and `--version` checks | no (slow) | — |
 
 `all` runs the fast set in this order: `fmt`, `generated`, `tidy`, `docs`,
-`vet`, `test`. It keeps going after a failure and ends with a per-check summary.
+`vet`, `test`, `eval`. It keeps going after a failure and ends with a
+per-check summary.
 
 Flags:
 
@@ -56,8 +58,11 @@ Flags:
 
 A missing prerequisite is reported as `SKIP` with the reason in `all` (exit 3).
 A direct invocation of that same check fails (exit 1): asking for one check
-explicitly must not look green when it did not run. Today only `race` (no C
-toolchain) and `generated` (no `task` binary) can skip.
+explicitly must not look green when it did not run. Today `race` (no C
+toolchain), `generated` (no `task` binary) and `eval` (no local model weights)
+can skip. `eval` is included in `all` because it takes about 7 seconds on a
+machine with cached weights; the release workflow's `test` job does not run it
+because CI runners have no model weights.
 
 `generated` never parses generator output: it propagates each step's exit
 status, relays the diagnostics on failure, then names the stale file and the
@@ -98,6 +103,7 @@ task check:tidy
 task check:docs
 task check:vet
 task check:test
+task check:eval
 task check:race
 task check:build
 task check:release

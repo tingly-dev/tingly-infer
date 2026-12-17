@@ -1,0 +1,555 @@
+package eval
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/png"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer"
+	backendpkg "github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+)
+
+// Engine is the backend eval cases execute against. ProcessEngine wraps the
+// production Runtime (Chat, Embed and GenerateImage); HTTPEngine talks to a
+// standalone worker over its OpenAI-compatible routes.
+type Engine interface {
+	Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions) (ChatResult, error)
+	Embed(ctx context.Context, texts []string) ([][]float32, error)
+	GenerateImage(ctx context.Context, req ImageRequest) ([]ImageOutput, error)
+	Info() EngineInfo
+	Close() error
+}
+
+// ChatResult is the normalized chat response used by the runner.
+type ChatResult struct {
+	Text             string
+	ToolCalls        []contracts.ToolCall
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+}
+
+// ImageRequest is the subset of image options eval suites expose.
+type ImageRequest struct {
+	Prompt         string
+	NegativePrompt string
+	Width          int
+	Height         int
+	Steps          int
+	Count          int
+	Seed           *int64
+}
+
+// ImageOutput is one generated PNG.
+type ImageOutput struct {
+	PNG           []byte
+	Width, Height int
+}
+
+// EngineInfo identifies what produced a report for the baseline fingerprint.
+type EngineInfo struct {
+	Mode            string // in-process or http
+	Engine          string // goinfer-cpu, llama, sdcpp or http
+	ModelID         string
+	ModelSHA256     string
+	ProjectorSHA256 string
+	AdapterSHA256   string
+	Quant           string // weight quantization, e.g. Q8_0
+}
+
+// ProcessEngine runs cases in-process through the same Runtime used by
+// serving: Runtime.Chat, Runtime.Embed and Runtime.GenerateImage.
+type ProcessEngine struct {
+	rt   *infer.Runtime
+	info EngineInfo
+}
+
+// OpenProcessEngine loads one local checkpoint and returns its in-process
+// engine. backend is "cpu" (GoInfer) or "llama"; quant is a GoInfer
+// quantization name; context zero keeps the runtime default (2048).
+func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int) (*ProcessEngine, error) {
+	if backend == "" {
+		backend = "cpu"
+	}
+	if quant == "" {
+		quant = "auto"
+	}
+	if ref.Image {
+		if library == "" {
+			return nil, errors.New("image models need --library pointing at the stable-diffusion.cpp directory")
+		}
+		rt, err := infer.OpenImage(infer.ImageModel{Diffusion: ref.Path, Library: library}, infer.CPUOptions{})
+		if err != nil {
+			return nil, err
+		}
+		sha, _ := FileSHA256(ref.Path)
+		info := EngineInfo{Mode: "in-process", Engine: "sdcpp", ModelID: rt.ID(), ModelSHA256: sha}
+		return &ProcessEngine{rt: rt, info: info}, nil
+	}
+	opts := infer.CPUOptions{Backend: backend, Quant: quant, Context: context}
+	if ref.ProjectorPath != "" {
+		opts.MMProj = ref.ProjectorPath
+		if opts.Backend == "cpu" {
+			opts.Backend = "llama"
+		}
+	}
+	if ref.AdapterPath != "" {
+		if opts.Backend != "llama" {
+			if library != "" {
+				opts.Backend = "llama"
+			} else {
+				return nil, fmt.Errorf("LoRA adapter %s requires the llama backend: pass --backend llama --library <llama.cpp directory>", ref.AdapterName)
+			}
+		}
+		opts.Adapters = []backendpkg.LoRA{{Name: ref.AdapterName, Path: ref.AdapterPath, SHA256: ref.AdapterSHA256}}
+	}
+	if opts.Backend == "llama" {
+		opts.Library = library
+	}
+	rt, err := infer.Open(ref.Path, opts)
+	if err != nil {
+		return nil, err
+	}
+	modelInfo := rt.ModelInfo()
+	engineName := "goinfer-cpu"
+	if opts.Backend == "llama" {
+		engineName = "llama"
+	}
+	info := EngineInfo{
+		Mode:          "in-process",
+		Engine:        engineName,
+		ModelID:       rt.ID(),
+		ModelSHA256:   modelInfo.SHA256,
+		AdapterSHA256: ref.AdapterSHA256,
+		Quant:         modelInfo.Quantization,
+	}
+	if ref.ProjectorPath != "" {
+		if sha, err := FileSHA256(ref.ProjectorPath); err == nil {
+			info.ProjectorSHA256 = sha
+		}
+	}
+	return &ProcessEngine{rt: rt, info: info}, nil
+}
+
+func (e *ProcessEngine) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions) (ChatResult, error) {
+	res, err := e.rt.Chat(ctx, msgs, opt, nil)
+	if err != nil {
+		return ChatResult{}, err
+	}
+	return ChatResult{
+		Text:             res.Text,
+		ToolCalls:        res.ToolCalls,
+		FinishReason:     res.FinishReason,
+		PromptTokens:     res.PromptTokens,
+		CompletionTokens: res.CompletionTokens,
+	}, nil
+}
+
+func (e *ProcessEngine) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	vecs, _, err := e.rt.Embed(ctx, texts)
+	return vecs, err
+}
+
+func (e *ProcessEngine) GenerateImage(ctx context.Context, req ImageRequest) ([]ImageOutput, error) {
+	res, err := e.rt.GenerateImage(ctx, infer.ImageRequest{
+		Prompt: req.Prompt, NegativePrompt: req.NegativePrompt,
+		Width: req.Width, Height: req.Height, Steps: req.Steps,
+		Count: req.Count, Seed: req.Seed,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ImageOutput, len(res.Images))
+	for i, im := range res.Images {
+		out[i] = ImageOutput{PNG: im.PNG, Width: im.Width, Height: im.Height}
+	}
+	return out, nil
+}
+
+func (e *ProcessEngine) Info() EngineInfo { return e.info }
+
+func (e *ProcessEngine) Close() error { return e.rt.Close() }
+
+// HTTPEngine runs cases against a standalone tingly-infer worker over HTTP.
+type HTTPEngine struct {
+	BaseURL string
+	Client  *http.Client
+	Token   string
+	info    EngineInfo
+}
+
+// NewHTTPEngine discovers the served model ID and returns a client for baseURL.
+// When modelArg is empty, a single served model is selected; otherwise modelArg
+// must match a served model ID. token, when non-empty, is sent as a bearer
+// credential.
+func NewHTTPEngine(ctx context.Context, baseURL, modelArg string, client *http.Client, token string) (*HTTPEngine, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, errors.New("eval: --http requires a URL")
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	e := &HTTPEngine{
+		BaseURL: baseURL,
+		Client:  client,
+		Token:   token,
+		info:    EngineInfo{Mode: "http", Engine: "http"},
+	}
+	ids, err := e.listModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id, err := pickModel(modelArg, ids)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", baseURL, err)
+	}
+	e.info.ModelID = id
+	return e, nil
+}
+
+// SetLocalIdentity fills the model digest, projector digest, adapter digest
+// and quantization from local files when the operator ran --http against a
+// model they can also resolve locally.
+func (e *HTTPEngine) SetLocalIdentity(sha, quant, projectorSHA, adapterSHA string) {
+	e.info.ModelSHA256 = sha
+	e.info.Quant = quant
+	e.info.ProjectorSHA256 = projectorSHA
+	e.info.AdapterSHA256 = adapterSHA
+}
+
+func (e *HTTPEngine) Info() EngineInfo { return e.info }
+
+func (e *HTTPEngine) Close() error { return nil }
+
+func pickModel(arg string, ids []string) (string, error) {
+	if len(ids) == 0 {
+		return "", errors.New("worker advertises no models")
+	}
+	if arg != "" {
+		for _, id := range ids {
+			if id == arg {
+				return id, nil
+			}
+		}
+	}
+	if len(ids) == 1 {
+		return ids[0], nil
+	}
+	if arg == "" {
+		return "", fmt.Errorf("worker serves several models (%s); pass --model with one of them", strings.Join(ids, ", "))
+	}
+	return "", fmt.Errorf("model %q is not served (available: %s)", arg, strings.Join(ids, ", "))
+}
+
+func (e *HTTPEngine) listModels(ctx context.Context) ([]string, error) {
+	var out struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := e.doJSON(ctx, http.MethodGet, "/v1/models", nil, &out); err != nil {
+		return nil, fmt.Errorf("GET /v1/models: %w", err)
+	}
+	ids := make([]string, 0, len(out.Data))
+	for _, m := range out.Data {
+		if m.ID != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+type wireChatRequest struct {
+	Model          string              `json:"model"`
+	Messages       any                 `json:"messages"`
+	MaxTokens      int                 `json:"max_tokens,omitempty"`
+	Temperature    float64             `json:"temperature"`
+	Seed           *int64              `json:"seed,omitempty"`
+	Stop           any                 `json:"stop,omitempty"`
+	Tools          []contracts.Tool    `json:"tools,omitempty"`
+	ToolChoice     json.RawMessage     `json:"tool_choice,omitempty"`
+	ResponseFormat *wireResponseFormat `json:"response_format,omitempty"`
+	EnableThinking bool                `json:"enable_thinking,omitempty"`
+	Adapter        string              `json:"adapter,omitempty"`
+	AdapterScale   *float32            `json:"adapter_scale,omitempty"`
+}
+
+// wireMessages converts runtime messages to the OpenAI wire shape. Content
+// blocks become an array of text, image_url (base64 data URI) and input_audio
+// parts, matching what the worker's chat route accepts.
+func wireMessages(msgs []contracts.Message) ([]any, error) {
+	out := make([]any, len(msgs))
+	for i, m := range msgs {
+		if len(m.Blocks) == 0 {
+			out[i] = map[string]any{"role": m.Role, "content": m.Content}
+			continue
+		}
+		parts := make([]map[string]any, 0, len(m.Blocks))
+		for j, b := range m.Blocks {
+			switch b.Type {
+			case contracts.BlockText:
+				parts = append(parts, map[string]any{"type": "text", "text": b.Text})
+			case contracts.BlockImage:
+				if b.Source == nil || b.Source.Type != "base64" || b.Source.Data == "" {
+					return nil, fmt.Errorf("messages[%d].blocks[%d]: image block needs a base64 source", i, j)
+				}
+				parts = append(parts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": "data:" + b.Source.MediaType + ";base64," + b.Source.Data},
+				})
+			case contracts.BlockAudio:
+				if b.Source == nil || b.Source.Type != "base64" || b.Source.Data == "" {
+					return nil, fmt.Errorf("messages[%d].blocks[%d]: audio block needs a base64 source", i, j)
+				}
+				if b.Source.MediaType != "audio/wav" {
+					return nil, fmt.Errorf("messages[%d].blocks[%d]: HTTP audio input supports audio/wav only, got %q", i, j, b.Source.MediaType)
+				}
+				parts = append(parts, map[string]any{
+					"type":        "input_audio",
+					"input_audio": map[string]any{"data": b.Source.Data, "format": "wav"},
+				})
+			default:
+				return nil, fmt.Errorf("messages[%d].blocks[%d]: block type %q is not supported over HTTP", i, j, b.Type)
+			}
+		}
+		out[i] = map[string]any{"role": m.Role, "content": parts}
+	}
+	return out, nil
+}
+
+type wireResponseFormat struct {
+	Type       string `json:"type"`
+	JSONSchema *struct {
+		Name   string          `json:"name"`
+		Schema json.RawMessage `json:"schema"`
+	} `json:"json_schema,omitempty"`
+}
+
+type wireChatResponse struct {
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
+			Content   string               `json:"content"`
+			ToolCalls []contracts.ToolCall `json:"tool_calls"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
+}
+
+func (e *HTTPEngine) Chat(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions) (ChatResult, error) {
+	if opt.ThinkingBudget > 0 {
+		// The OpenAI-compatible worker route exposes enable_thinking but no
+		// token budget; refuse rather than silently drop the budget.
+		return ChatResult{}, errors.New("thinking_budget is not supported over HTTP")
+	}
+	wireMsgs, err := wireMessages(msgs)
+	if err != nil {
+		return ChatResult{}, err
+	}
+	seed := opt.Seed
+	var stop any
+	if len(opt.Stop) == 1 {
+		stop = opt.Stop[0]
+	} else if len(opt.Stop) > 1 {
+		stop = opt.Stop
+	}
+	req := wireChatRequest{
+		Model:          e.info.ModelID,
+		Messages:       wireMsgs,
+		MaxTokens:      opt.MaxTokens,
+		Temperature:    opt.Temperature,
+		Seed:           &seed,
+		Stop:           stop,
+		Tools:          opt.Tools,
+		ToolChoice:     opt.ToolChoice,
+		EnableThinking: opt.EnableThinking,
+		Adapter:        opt.Adapter,
+	}
+	if opt.Adapter != "" {
+		scale := opt.AdapterScale
+		req.AdapterScale = &scale
+	}
+	if rf := opt.ResponseFormat; rf != nil {
+		w := &wireResponseFormat{Type: rf.Type}
+		if rf.Type == "json_schema" {
+			w.JSONSchema = &struct {
+				Name   string          `json:"name"`
+				Schema json.RawMessage `json:"schema"`
+			}{Name: "eval", Schema: rf.Schema}
+		}
+		req.ResponseFormat = w
+	}
+	var out wireChatResponse
+	if err := e.doJSON(ctx, http.MethodPost, "/v1/chat/completions", req, &out); err != nil {
+		return ChatResult{}, err
+	}
+	if len(out.Choices) != 1 {
+		return ChatResult{}, fmt.Errorf("chat response has %d choices, want 1", len(out.Choices))
+	}
+	ch := out.Choices[0]
+	return ChatResult{
+		Text:             ch.Message.Content,
+		ToolCalls:        ch.Message.ToolCalls,
+		FinishReason:     ch.FinishReason,
+		PromptTokens:     out.Usage.PromptTokens,
+		CompletionTokens: out.Usage.CompletionTokens,
+	}, nil
+}
+
+type wireEmbedResponse struct {
+	Data []struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	} `json:"data"`
+}
+
+func (e *HTTPEngine) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	req := map[string]any{"model": e.info.ModelID, "input": texts, "encoding_format": "float"}
+	var out wireEmbedResponse
+	if err := e.doJSON(ctx, http.MethodPost, "/v1/embeddings", req, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Data) != len(texts) {
+		return nil, fmt.Errorf("embedding response has %d vectors, want %d", len(out.Data), len(texts))
+	}
+	sort.Slice(out.Data, func(i, j int) bool { return out.Data[i].Index < out.Data[j].Index })
+	vecs := make([][]float32, len(texts))
+	for i, d := range out.Data {
+		if d.Index != i {
+			return nil, fmt.Errorf("embedding response index %d at position %d", d.Index, i)
+		}
+		vecs[i] = d.Embedding
+	}
+	return vecs, nil
+}
+
+type wireImageRequest struct {
+	Model          string `json:"model"`
+	Prompt         string `json:"prompt"`
+	NegativePrompt string `json:"negative_prompt,omitempty"`
+	Size           string `json:"size,omitempty"`
+	N              int    `json:"n,omitempty"`
+	Steps          int    `json:"steps,omitempty"`
+	Seed           *int64 `json:"seed,omitempty"`
+	ResponseFormat string `json:"response_format"`
+}
+
+type wireImageResponse struct {
+	Data []struct {
+		B64JSON string `json:"b64_json"`
+	} `json:"data"`
+}
+
+func (e *HTTPEngine) GenerateImage(ctx context.Context, req ImageRequest) ([]ImageOutput, error) {
+	w := wireImageRequest{
+		Model:          e.info.ModelID,
+		Prompt:         req.Prompt,
+		NegativePrompt: req.NegativePrompt,
+		N:              req.Count,
+		Steps:          req.Steps,
+		Seed:           req.Seed,
+		ResponseFormat: "b64_json",
+	}
+	if req.Width > 0 && req.Height > 0 {
+		w.Size = fmt.Sprintf("%dx%d", req.Width, req.Height)
+	}
+	var out wireImageResponse
+	if err := e.doJSON(ctx, http.MethodPost, "/v1/images/generations", w, &out); err != nil {
+		return nil, err
+	}
+	images := make([]ImageOutput, len(out.Data))
+	for i, d := range out.Data {
+		pngBytes, err := base64.StdEncoding.DecodeString(d.B64JSON)
+		if err != nil {
+			return nil, fmt.Errorf("image %d: invalid base64: %w", i, err)
+		}
+		width, height := imageSize(pngBytes)
+		images[i] = ImageOutput{PNG: pngBytes, Width: width, Height: height}
+	}
+	return images, nil
+}
+
+func imageSize(pngBytes []byte) (int, int) {
+	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+type wireAPIError struct {
+	Error struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    any    `json:"code"`
+	} `json:"error"`
+}
+
+func (e *HTTPEngine) doJSON(ctx context.Context, method, path string, body any, dst any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, e.BaseURL+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if e.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+e.Token)
+	}
+	resp, err := e.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		var apiErr wireAPIError
+		if json.Unmarshal(data, &apiErr) == nil && apiErr.Error.Message != "" {
+			return fmt.Errorf("http %d: %s", resp.StatusCode, apiErr.Error.Message)
+		}
+		msg := strings.TrimSpace(string(data))
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("http %d: %s", resp.StatusCode, msg)
+	}
+	if dst == nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		return fmt.Errorf("decode %s response: %w", path, err)
+	}
+	return nil
+}
+
+// requestTimeout is the default per-request deadline when a run sets none.
+const requestTimeout = 5 * time.Minute

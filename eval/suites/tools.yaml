@@ -1,0 +1,416 @@
+# Core tools suite: single and multiple tool calls, required/forced/auto
+# modes, and rejection of malformed tool schemas, tool choices and definitions.
+suite: tools
+version: 1
+description: Tool calling (single/multi, required/forced/auto) and malformed-schema rejection
+models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+cases:
+  - id: tool-single-required
+    tags: [tools, en, required]
+    messages:
+      - role: user
+        content: "Use the get_weather tool for Paris."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris
+        tool: get_weather
+        args:
+          city: Paris
+
+  - id: tool-single-forced
+    tags: [tools, en, forced]
+    messages:
+      - role: user
+        content: "What is the weather right now in Tokyo?"
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+        - type: function
+          function:
+            name: get_time
+            description: Get the current time for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice:
+        type: function
+        function:
+          name: get_weather
+    checks:
+      - type: tool_call
+        name: calls get_weather for Tokyo
+        tool: get_weather
+        args:
+          city: Tokyo
+
+  - id: tool-single-auto
+    tags: [tools, en, auto]
+    messages:
+      - role: user
+        content: "What is the weather in Paris? Use the get_weather tool."
+    options:
+      max_tokens: 64
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: auto
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris
+        tool: get_weather
+        args:
+          city: Paris
+
+  - id: tool-extra-arg-allowed
+    tags: [tools, en, required]
+    messages:
+      - role: user
+        content: "Use get_weather to check Paris. You may set units to celsius."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+                units: {type: string, enum: [celsius, fahrenheit]}
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris (subset of args)
+        tool: get_weather
+        args:
+          city: Paris
+
+  - id: tool-zh-weather
+    tags: [tools, zh, required]
+    messages:
+      - role: user
+        content: "查一下北京现在的天气，使用 get_weather 工具。"
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: 查询某个城市的当前天气。
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: 调用 get_weather 查询北京
+        tool: get_weather
+        args:
+          city: "北京"
+
+  - id: tool-numeric-args
+    tags: [tools, en, required]
+    messages:
+      - role: user
+        content: "Call the add tool with a=3 and b=4."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: add
+            description: Add two integers.
+            parameters:
+              type: object
+              properties:
+                a: {type: integer}
+                b: {type: integer}
+              required: [a, b]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls add with a=3 b=4
+        tool: add
+        args:
+          a: 3
+          b: 4
+
+  - id: tool-nested-args
+    tags: [tools, en, required]
+    messages:
+      - role: user
+        content: "Call create_booking for hotel Grand for 2 nights. Guest name is Li."
+    options:
+      max_tokens: 64
+      tools:
+        - type: function
+          function:
+            name: create_booking
+            description: Create a hotel booking.
+            parameters:
+              type: object
+              properties:
+                hotel: {type: string}
+                nights: {type: integer}
+                guest:
+                  type: object
+                  properties:
+                    name: {type: string}
+                    phone: {type: string}
+                  required: [name]
+                  additionalProperties: false
+              required: [hotel, nights, guest]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls create_booking with nested guest
+        tool: create_booking
+        args:
+          hotel: Grand
+          nights: 2
+          guest:
+            name: Li
+
+  - id: tool-multi-two-tools
+    tags: [tools, en, multi]
+    messages:
+      - role: user
+        content: "Call get_weather for Paris and get_time for Paris in the same reply."
+    options:
+      max_tokens: 96
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+        - type: function
+          function:
+            name: get_time
+            description: Get the current time for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: auto
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris
+        tool: get_weather
+        args:
+          city: Paris
+      - type: tool_call
+        name: calls get_time for Paris
+        tool: get_time
+        args:
+          city: Paris
+
+  - id: tool-multi-same-tool
+    tags: [tools, en, multi]
+    messages:
+      - role: user
+        content: "Call get_weather for Paris. Then call get_weather for London."
+    options:
+      max_tokens: 96
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: auto
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris
+        tool: get_weather
+        args:
+          city: Paris
+      - type: tool_call
+        name: calls get_weather for London
+        tool: get_weather
+        args:
+          city: London
+
+  - id: tool-malformed-schema-type
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            parameters:
+              type: array
+              items: {type: string}
+      tool_choice: required
+    expect_error: "tool parameters must be an object schema"
+
+  - id: tool-malformed-schema-scalar
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            parameters: "not a schema"
+      tool_choice: required
+    expect_error: "tool parameters must be an object schema"
+
+  - id: tool-choice-unsupported
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+      tool_choice: "sometimes"
+    expect_error: "unsupported tool_choice"
+
+  - id: tool-required-without-tools
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tool_choice: required
+    expect_error: "forced tool calls require tools"
+
+  - id: tool-choice-unknown-function
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+      tool_choice:
+        type: function
+        function:
+          name: get_time
+    expect_error: "tool_choice must name a declared function"
+
+  - id: tool-duplicate-names
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+        - type: function
+          function:
+            name: get_weather
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+      tool_choice: required
+    expect_error: "expected unique function tools"
+
+  - id: tool-strict-unsupported-schema
+    tags: [tools, en, rejection]
+    messages:
+      - role: user
+        content: "Call the tool for Paris."
+    options:
+      max_tokens: 32
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            strict: true
+            parameters:
+              type: object
+              properties:
+                city: {type: string, pattern: "^[A-Z].*"}
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    expect_error: "unsupported strict schema"

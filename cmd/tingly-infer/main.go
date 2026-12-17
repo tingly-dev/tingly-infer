@@ -39,6 +39,13 @@ func main() {
 	if errors.As(err, &status) {
 		os.Exit(int(status))
 	}
+	var evalStatus *evalExitError
+	if errors.As(err, &evalStatus) {
+		if evalStatus.msg != "" {
+			fmt.Fprintln(os.Stderr, "eval: "+evalStatus.msg)
+		}
+		os.Exit(evalStatus.code)
+	}
 	applog.Error(context.Background(), "fatal", "error", err)
 	os.Exit(1)
 }
@@ -62,6 +69,8 @@ func runMain(args []string) error {
 			return runDoctor(args[1:], os.Stdout)
 		case "licenses":
 			return runLicenses(args[1:], os.Stdout)
+		case "eval":
+			return runEval(args[1:], os.Stdout)
 		}
 	}
 	return run()

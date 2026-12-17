@@ -67,6 +67,11 @@ tasks:
     cmds:
       - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check test {{.CLI_ARGS}}
 
+  check:eval:
+    desc: Run the smoke eval suite on the local default model (needs weights)
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check eval {{.CLI_ARGS}}
+
   check:race:
     desc: Run targeted packages under -race (slower; needs a C toolchain)
     cmds:
@@ -340,6 +345,14 @@ tasks:
     desc: Run the end-to-end smoke matrix with small local models (CLI_ARGS=-list or -only chat,vision)
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
+  eval:
+    desc: Run eval suites, e.g. task eval -- --suite text --model qwen2.5-0.5b --compare
+    cmds:
+      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval {{.CLI_ARGS}}'
+  eval:record:
+    desc: Record baselines under eval/baselines for CLI_ARGS, e.g. --suite text --model qwen2.5-0.5b
+    cmds:
+      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval --record-baseline eval/baselines {{.CLI_ARGS}}'
   parity:
     desc: Compare the self-owned binding with recorded baselines on SUITE=benchmark/parity.yaml
     vars: *platform

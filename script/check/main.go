@@ -98,6 +98,12 @@ var defaultChecks = []*check{
 		run:         checkTest,
 	},
 	{
+		name:        "eval",
+		description: "evaluation smoke suite (eval/suites/smoke.yaml) on the local model (TINGLY_EVAL_MODEL, TINGLY_QWEN or qwen2.5-0.5b; ~7s with local weights, SKIP without)",
+		fast:        true,
+		run:         checkEval,
+	},
+	{
 		name:        "race",
 		description: "CGO_ENABLED=1 go test -race on runtime, observe and cache (slower; needs a C toolchain; --packages overrides)",
 		fast:        false,

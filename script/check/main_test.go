@@ -37,12 +37,12 @@ func TestListNamesEveryCheck(t *testing.T) {
 		if code != codePass {
 			t.Fatalf("%v: exit = %d, want %d", args, code, codePass)
 		}
-		for _, name := range []string{"fmt", "vet", "test", "race", "docs", "generated", "tidy", "build", "release"} {
+		for _, name := range []string{"fmt", "vet", "test", "race", "docs", "generated", "tidy", "build", "release", "eval"} {
 			if !strings.Contains(stdout, name) {
 				t.Errorf("%v: listing does not mention %q:\n%s", args, name, stdout)
 			}
 		}
-		if !strings.Contains(stdout, "all runs the fast set in this order: fmt, generated, tidy, docs, vet, test") {
+		if !strings.Contains(stdout, "all runs the fast set in this order: fmt, generated, tidy, docs, vet, test, eval") {
 			t.Errorf("%v: listing does not describe the all order:\n%s", args, stdout)
 		}
 	}

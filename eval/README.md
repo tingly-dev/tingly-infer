@@ -1,0 +1,303 @@
+# Evaluation suites
+
+`tingly-infer eval` runs declarative YAML suites against a local model and
+scores them with deterministic checks. Suites and recorded baselines live here:
+
+```text
+eval/
+  suites/<name>.yaml           # test cases and checks (committed)
+  baselines/<suite>.<model>.json  # recorded scores, per-case results and fingerprint
+  fixtures/                    # small media fixtures for vision/audio suites
+```
+
+The design and threshold rules are in [`.design/eval.md`](../.design/eval.md).
+
+## Quick start
+
+```sh
+# Run the core suites in-process through the production runtime (GoInfer CPU)
+task eval -- --suite text,json,tools --model qwen2.5-0.5b
+
+# Compare against the committed baselines and fail on a threshold breach
+task eval -- --suite text,json,tools --model qwen2.5-0.5b --compare
+
+# Write a JSON report as well
+task eval -- --suite text --model qwen2.5-0.5b --json .local/eval-text.json
+
+# Run against a standalone worker instead of in-process
+task eval -- --suite smoke --model qwen2.5-0.5b --http http://127.0.0.1:18191
+
+# Re-record baselines for this machine (review the JSON diff like a test change)
+task eval:record -- --suite text,json,tools --model qwen2.5-0.5b
+
+# Tiny smoke subset used by script/check
+task check:eval
+```
+
+`--model` accepts a catalog model name from `catalog/models.yaml` (for example
+`qwen2.5-0.5b`), a path to a GGUF file, `env:VAR`, or the bare name of an
+environment variable that holds a path. Catalog names resolve in this order:
+
+1. the suite's `models.env` hint variable, when set to an existing file;
+2. `<TINGLY_INFER_DIR|~/.tingly-infer>/models/<name>/<primary dest>`;
+3. the local Hugging Face hub cache (offline; same cache as `setup`/`hfcache`).
+
+A model that cannot be resolved exits with status 3 and names the missing file
+or variable; it never downloads.
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--suite <names\|all>` | Comma-separated suite names (or `.yaml` paths), or `all` for every `*.yaml` in `--suite-dir` |
+| `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name (required) |
+| `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table goes to stderr) |
+| `--baseline <file>` | Compare against this baseline file (implies `--compare`; single suite only) |
+| `--compare` | Compare with `eval/baselines/<suite>.<model>.json` and apply thresholds |
+| `--record-baseline <path>` | Write baselines for the run: a `.json` file for one suite, or a directory writing `<suite>.<model>.json` per suite |
+| `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
+| `--verbose` | Print every case and its checks, and every comparison delta |
+| `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
+| `--backend cpu\|llama` | In-process backend (default `cpu`, GoInfer); `llama` needs `--library` |
+| `--library <dir>` | llama.cpp library directory, also used for projector and LoRA models |
+| `--quant <name>` | GoInfer quantization: `auto`, `w8a8`, `w4a8`, `w4a8-head4` |
+| `--context N` | Context window; 0 keeps the runtime default (2048) |
+| `--suite-dir <dir>` | Suite directory (default `eval/suites`) |
+| `--baseline-dir <dir>` | Baseline directory (default `eval/baselines`) |
+| `--timeout <dur>` | Per-request timeout (default 5m) |
+
+Exit codes: `0` success (including recorded baselines and skipped suites), `1`
+a plain run had failing cases, a comparison breached a threshold, or the run
+failed; `2` usage error; `3` the model (or interpreter) could not be resolved.
+
+Plain runs exit non-zero when any case fails. `--record-baseline` exits 0 even
+when some cases fail because baselines record the truth of that configuration.
+`--compare` exits non-zero only on a threshold breach (see below), so a
+baseline that already contains a model failure does not fail every later run.
+
+## Suite format
+
+```yaml
+suite: text            # must match [a-zA-Z0-9][a-zA-Z0-9._-]*
+version: 1             # only version 1 is accepted
+description: optional
+models:                # hint; `model_hint` is accepted as an alias
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+cases:
+  - id: en-capital
+    tags: [text, en, qa]
+    messages:
+      - role: user
+        content: "What is the capital of France? Answer with only the city name."
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: mentions Paris
+        value: Paris
+        case_sensitive: false
+```
+
+Loading is strict: unknown fields in the suite, case, options, tools, blocks
+or checks, and unknown check types fail with the file, case id, check name and
+offending field named in the error. Unknown *model hint* keys are accepted so
+multimodal hints can add optional keys; the hint fields the runner understands
+are:
+
+| Hint field | Meaning |
+|---|---|
+| `catalog` | Model name from `catalog/models.yaml` |
+| `env` | Environment variable holding a local GGUF path; overrides catalog resolution |
+| `projector_env` | Environment variable holding the mmproj GGUF; falls back to the catalog projector or cache |
+| `audio_env` | Optional audio fixture environment variable (documented; block paths are explicit) |
+| `adapter_env` | Environment variable holding a LoRA adapter GGUF path |
+| `adapter` | Registered adapter name (required with `adapter_env`); case `options.adapter` refers to it |
+
+Any other scalar hint keys are accepted and ignored (kept for documentation).
+
+### Media blocks
+
+A message `content` is either a string or a list of blocks:
+
+```yaml
+messages:
+  - role: user
+    content:
+      - {type: text, text: "Describe the image."}
+      - {type: image, path: eval/fixtures/x.png}
+      - {type: audio, path: benchmark/media/audio-quick-brown-fox.wav}
+```
+
+- `type` is `text`, `image` or `audio`; text blocks use `text`, media blocks
+  use `path` (field names are stable).
+- Paths resolve relative to the repository root and must stay inside it: no
+  absolute paths, no `..` segments, no drive prefixes. Files are read at run
+  time, not at suite load.
+- Each image or audio block is capped at **8 MiB**, matching
+  `media.DefaultMaxImageBytes` / `DefaultMaxAudioBytes`. Image paths must end
+  in `.png`, `.jpg`, `.jpeg` or `.gif`; audio paths must end in `.wav`.
+- Media blocks are allowed in `user` messages only (the runtime rule); block
+  lists are allowed only in `user` or `assistant` messages.
+- In-process, blocks map to `infer.Message.Blocks` (base64 Anthropic-style
+  sources). Over `--http`, they map to OpenAI content parts: `text`,
+  `image_url` data URI and `input_audio` (`format: wav`).
+
+### Model kinds and adapter skip behaviour
+
+- `kind: chat` (default) uses `messages` and `options`.
+- `kind: embed` uses `texts: [...]`. The observation is JSON
+  `{"count": N, "dimension": D, "vectors": [[...]]}` so `json_schema`,
+  `numeric` (with `field`) and `seed_hash` checks apply.
+- `kind: image` uses `prompt`, optional `negative_prompt`, `width`, `height`,
+  `steps`, `count` and `options.seed`. The observation is JSON
+  `{"count": N, "width": W, "height": H, "png_sha256": ["..."]}`.
+
+LoRA suites declare `adapter_env` and `adapter` in the hint. Point it at the
+adapter GGUF with an environment variable, for example:
+
+```sh
+export TINGLY_QWEN=/path/to/qwen2.5-0.5b-instruct-q8_0.gguf
+export TINGLY_LORA=/path/to/adapter.gguf
+tingly-infer eval --suite lora --model qwen2.5-0.5b \
+  --backend llama --library /path/to/llama.cpp/lib
+```
+
+The adapter file's SHA-256 is computed at resolution time and pinned in the
+load descriptor (the same pattern as the LoRA live test). When `adapter_env`
+is unset or empty the suite is **skipped** with a clear reason (exit 0,
+`"skipped": true` and `skip_reason` in the JSON); it is not a load error. A
+set variable pointing at a missing file is an explicit error. Adapters require
+the llama backend; `--backend cpu --library <dir>` selects llama automatically
+when an adapter or projector is present, otherwise the error tells you to pass
+`--backend llama --library <dir>`.
+
+### Case options
+
+Unset options take deterministic defaults: `temperature: 0`, `seed: 42`,
+`max_tokens: 64`.
+
+| Option | Type | Meaning |
+|---|---|---|
+| `max_tokens` | int ≥ 1 | Output budget |
+| `temperature` | number 0..2 | Sampling temperature; keep 0 for greedy |
+| `seed` | int | Sampler seed; sent on every request (also over HTTP) |
+| `stop` | string or list of 1..4 non-empty strings | Stop sequences; passed to `ChatOptions.Stop` and the HTTP `stop` field |
+| `tools` | list of OpenAI tool definitions | `type`, `function.name`, `function.description`, `function.parameters`, `function.strict`; parameters stay raw YAML so malformed schemas can be tested |
+| `tool_choice` | string or function object | `auto`, `none`, `required`, or `{type: function, function: {name: ...}}` |
+| `thinking_budget` | int ≥ 0 | **0 disables thinking; a positive value enables thinking with that token budget.** Mapped to `EnableThinking = budget > 0` and `ThinkingBudget = budget`. Over `--http` a positive budget is refused (the worker route has no budget field). |
+| `response_format` | object | `{type: json_object}` or `{type: json_schema, schema: {...}}`. JSON Schema uses the framework subset below; `response_format` schemas are also compiled by the backend's strict grammar, so keep them to keywords it enforces (type, properties, required, additionalProperties, enum, items) |
+| `adapter` | string | Configured LoRA adapter name; empty runs the base model |
+| `adapter_scale` | number 0..16 | Multiplier for the adapter delta: `0` equals the base model, `1` is full strength. Default is `1` when `adapter` is set. Sent as `ChatOptions.AdapterScale` |
+
+### Expecting errors
+
+`expect_error: "<substring>"` on a case turns it into a rejection test: the
+request must fail with an error whose message contains the substring
+(case-insensitive). Matching passes the case (with a synthetic `expect_error`
+check); success or a different error fails it. `checks` are not evaluated on
+rejection cases.
+
+## Checks
+
+Every check has a human-readable `name` (unique within a case) and a `type`.
+Fields not used by a type are rejected at load time.
+
+| Type | Fields | Passes when |
+|---|---|---|
+| `exact` | `value`, optional `case_sensitive` (default true), optional `field` | Trimmed answer equals trimmed `value` (outer whitespace ignored) |
+| `contains` | `value`, optional `case_sensitive` | Answer contains `value` |
+| `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
+| `json_schema` | `schema` (inline JSON Schema) | A complete JSON object/array in the answer validates against `schema` |
+| `tool_call` | `tool`, optional `args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically |
+| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted number is within `± tolerance` (inclusive). Without `field`, the first number in the answer; with `field`, a JSON path |
+| `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
+| `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
+
+`field` is a dot-separated JSON path into the answer's JSON value (for
+example `answer`, `order.items.0`). The JSON value is extracted from the whole
+answer, a fenced code block, or the first complete object/array in prose.
+
+The JSON Schema validator supports the deterministic subset: `type` (string or
+array), `properties`, `required`, `additionalProperties` (boolean or schema),
+`items`, `minItems`, `maxItems`, `uniqueItems`, `minProperties`, `maxProperties`,
+`minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `exclusiveMinimum`,
+`exclusiveMaximum`, `enum`, `const`, `anyOf`, `oneOf`, `allOf`, `not`, boolean
+schemas, and the annotations `$schema`, `$id`, `title`, `description`,
+`default`, `examples`, `$comment`. Any other keyword (for example `format` or
+`$ref`) is rejected at load time with the path and keyword.
+
+`seed_hash` hashes the visible answer followed by each tool call's name and
+canonical (key-sorted, whitespace-free) argument JSON; tool call IDs are
+excluded. The same hash is stored as `output_sha256` in reports and baselines.
+
+## Baselines and fingerprints
+
+Baselines are committed at `eval/baselines/<suite>.<model>.json`, for example
+`text.qwen2.5-0.5b.json`. Each file contains the score summary (passed/failed,
+per-tag counts, hard-check counts), per-case results with every check outcome
+and the output preview/hash, and a `fingerprint`:
+
+```json
+"fingerprint": {
+  "model_sha256": "ca59ca7f...",
+  "quant": "Q8_0",
+  "engine": "goinfer-cpu",
+  "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+  "config": {
+    "mode": "in-process", "backend": "cpu", "compute_quant": "auto",
+    "context": 2048, "count": 1, "default_temperature": 0,
+    "default_seed": 42, "default_max_tokens": 64
+  },
+  "hardware": {
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+    "cores": 80, "ram_bytes": 265764175872, "gpu": "none"
+  },
+  "os": "linux/amd64",
+  "date": "2026-12-17T12:19:00Z"
+}
+```
+
+A LoRA baseline also records `adapter_sha256`; projector models record
+`projector_sha256`. Fingerprint mismatches and missing fields (including a
+baseline without a fingerprint) print `warning:` lines in the table and appear
+as `fingerprint_warnings` in the JSON; they **never** block a comparison or
+change the exit code. The `date` is ignored when comparing.
+
+### Comparison thresholds
+
+`--compare` prints per-case deltas (`same`, `improved`, `regressed`, `new`,
+`missing`, output changed, check transitions) and fails (exit 1) when:
+
+1. **Hard checks** — `json_schema` and `tool_call` — regress: any hard check
+   that passed in the baseline must still pass (removing/changing its type also
+   breaches), the hard-check pass count may not drop, and if the baseline hard
+   checks were 100% the current run must stay 100%.
+2. **Pass count drops** for the suite: non-hard checks only gate through the
+   number of passing cases.
+3. Output changes are reported (`output changes N`, per-case flag) but are not
+   a breach; the same is true for fingerprint warnings.
+
+## Hold-out rule
+
+Committed suites are visible regression suites: fix bugs and prompts openly and
+re-record baselines explicitly. Do not tune prompts or checks against a
+*baseline* so that a failing model regresses silently; a baseline records the
+truth of its configuration, failures included. When evaluating a model or
+configuration that was not seen while authoring the suites, run the suites
+as-is and report the result; keep any private hold-out prompts out of this
+repository until release, and add a new fresh suite (with new ids) instead of
+editing old cases to move the score.
+
+## Current suites
+
+| Suite | Cases | What it covers |
+|---|---|---|
+| `text` | 20 | zh/en QA, arithmetic, rewriting, instruction following |
+| `json` | 12 | schema-valid JSON with field value checks; `response_format` |
+| `tools` | 16 | single/multi tool calls, required/forced/auto modes, malformed-schema rejection |
+| `smoke` | 4 | fast cross-suite subset used by `script/check eval` |
+
+Baselines recorded on the current machine: `qwen2.5-0.5b` for all four suites
+(GoInfer CPU, Q8_0). SmolLM2-135M needs the llama backend and is not recorded
+with GoInfer CPU.

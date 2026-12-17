@@ -1,0 +1,434 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "json",
+  "model": "qwen2.5-0.5b",
+  "date": "2026-12-17T12:19:14Z",
+  "summary": {
+    "passed": 11,
+    "failed": 1,
+    "total": 12,
+    "pass_rate": 0.9166666666666666,
+    "tags": {
+      "classify": {
+        "passed": 2,
+        "total": 2
+      },
+      "en": {
+        "passed": 8,
+        "total": 9
+      },
+      "extract": {
+        "passed": 3,
+        "total": 3
+      },
+      "instruction": {
+        "passed": 2,
+        "total": 2
+      },
+      "json": {
+        "passed": 11,
+        "total": 12
+      },
+      "math": {
+        "passed": 3,
+        "total": 4
+      },
+      "qa": {
+        "passed": 1,
+        "total": 1
+      },
+      "zh": {
+        "passed": 3,
+        "total": 3
+      }
+    },
+    "hard_checks": {
+      "passed": 12,
+      "total": 12
+    }
+  },
+  "cases": [
+    {
+      "id": "json-sum",
+      "tags": [
+        "json",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "matches schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "result is 15",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"result\": 15\n}",
+      "output_sha256": "4e32ba7de6592838752bc0add3e3e9408c3fd54527ab186c6f0639a15890bc94",
+      "finish_reason": "stop",
+      "prompt_tokens": 48,
+      "completion_tokens": 10,
+      "duration_ms": 552,
+      "runs": 1
+    },
+    {
+      "id": "json-person",
+      "tags": [
+        "json",
+        "en",
+        "extract"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "matches schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "name is Alice",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "age is 30",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"name\": \"Alice\",\n  \"age\": 30\n}",
+      "output_sha256": "d58590ab2cd3f8c023eec207f6d4d08eac438d77e6020174e2cdb3d4c08aae3b",
+      "finish_reason": "stop",
+      "prompt_tokens": 58,
+      "completion_tokens": 17,
+      "duration_ms": 734,
+      "runs": 1
+    },
+    {
+      "id": "json-sentiment",
+      "tags": [
+        "json",
+        "en",
+        "classify"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "matches schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "sentiment is positive",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "{\"sentiment\": \"positive\"}",
+      "output_sha256": "2d8bd45ea8a78f051532175b68aadef58829d3d3e98cd138f3ef3d1427f5de1e",
+      "finish_reason": "stop",
+      "prompt_tokens": 63,
+      "completion_tokens": 7,
+      "duration_ms": 381,
+      "runs": 1
+    },
+    {
+      "id": "json-bool",
+      "tags": [
+        "json",
+        "en",
+        "math"
+      ],
+      "status": "fail",
+      "checks": [
+        {
+          "name": "matches schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "answer is true",
+          "type": "exact",
+          "passed": false,
+          "detail": "got \"false\", want \"true\""
+        }
+      ],
+      "output": "{\n  \"answer\": false\n}",
+      "output_sha256": "ab27dfa557aa0be658cb1d24ee1917a8e826d12608e88dde91d0c4da6d0008fe",
+      "finish_reason": "stop",
+      "prompt_tokens": 49,
+      "completion_tokens": 8,
+      "duration_ms": 351,
+      "runs": 1
+    },
+    {
+      "id": "json-capital-zh",
+      "tags": [
+        "json",
+        "zh",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "符合结构",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "city 是北京",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "country 是中国",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"city\": \"北京\",\n  \"country\": \"中国\"\n}",
+      "output_sha256": "c78ab402d300c62d8021e8dae0586cc32af56cd51cac6bd5f29575dd861b1b8b",
+      "finish_reason": "stop",
+      "prompt_tokens": 53,
+      "completion_tokens": 16,
+      "duration_ms": 614,
+      "runs": 1
+    },
+    {
+      "id": "json-extract-email",
+      "tags": [
+        "json",
+        "en",
+        "extract"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "email looks valid",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "name is Bob",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "email domain",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"name\": \"Bob\",\n  \"email\": \"bob@example.com\"\n}",
+      "output_sha256": "6e220aab54528de357a4c8472cc19b97c321122bcd444a8c048eb4fd5ddf2502",
+      "finish_reason": "stop",
+      "prompt_tokens": 52,
+      "completion_tokens": 18,
+      "duration_ms": 690,
+      "runs": 1
+    },
+    {
+      "id": "json-numbers-array",
+      "tags": [
+        "json",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "three integers",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "first number is 2",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\"numbers\": [2, 4, 6]}",
+      "output_sha256": "386a00515af4f1dd7172aedd839037e8dc3646df4a357dfadfcfdf6331cb54c9",
+      "finish_reason": "stop",
+      "prompt_tokens": 52,
+      "completion_tokens": 12,
+      "duration_ms": 514,
+      "runs": 1
+    },
+    {
+      "id": "json-nested-order",
+      "tags": [
+        "json",
+        "en",
+        "extract"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "nested schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "order id is 7",
+          "type": "numeric",
+          "passed": true
+        },
+        {
+          "name": "first item is apple",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"order\": {\n    \"id\": 7,\n    \"items\": [\n      \"apple\",\n      \"banana\"\n    ]\n  }\n}",
+      "output_sha256": "ae5c85724470967c4feaeb19d9e230ec7145c316856ba01275ba044e11469418",
+      "finish_reason": "stop",
+      "prompt_tokens": 63,
+      "completion_tokens": 31,
+      "duration_ms": 1242,
+      "runs": 1
+    },
+    {
+      "id": "json-status-ok",
+      "tags": [
+        "json",
+        "en",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "only status ok",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "status is ok",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "{\"status\": \"ok\"}",
+      "output_sha256": "08e2c358ce13cb67f94ebb35b0f67c8763190a857c0db68da6eb196dfe9da46a",
+      "finish_reason": "stop",
+      "prompt_tokens": 41,
+      "completion_tokens": 6,
+      "duration_ms": 362,
+      "runs": 1
+    },
+    {
+      "id": "json-zh-weather",
+      "tags": [
+        "json",
+        "zh",
+        "classify"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "符合结构",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "温度是 25",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"weather\": \"晴\",\n  \"temperature\": 25\n}",
+      "output_sha256": "808864eb45a666ead07d143a456f037a34f86ca4112602b89e7489e48044c9e9",
+      "finish_reason": "stop",
+      "prompt_tokens": 55,
+      "completion_tokens": 17,
+      "duration_ms": 671,
+      "runs": 1
+    },
+    {
+      "id": "json-zh-count",
+      "tags": [
+        "json",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "符合结构",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "answer 是 15",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"answer\": 15\n}",
+      "output_sha256": "cac2bbf1aa83012ee03419f49442cbab79ea77c25003cf4c62dcec61f053d76f",
+      "finish_reason": "stop",
+      "prompt_tokens": 47,
+      "completion_tokens": 10,
+      "duration_ms": 501,
+      "runs": 1
+    },
+    {
+      "id": "json-json-object-mode",
+      "tags": [
+        "json",
+        "en",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "object with language json",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "language is json",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"language\": \"json\"\n}",
+      "output_sha256": "6ebe4ecccf21c5e143480f3d8cdba5fad65f50c0436b04a313605d6e87a02a38",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 9,
+      "duration_ms": 477,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "goinfer-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:19:14Z"
+  }
+}

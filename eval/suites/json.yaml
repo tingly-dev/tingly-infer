@@ -1,0 +1,403 @@
+# Core JSON suite: schema-valid structured output with field value checks.
+# response_format uses only keywords GoInfer's strict JSON Schema grammar
+# enforces; checks may assert stricter properties (patterns, ranges) with the
+# json_schema check type.
+suite: json
+version: 1
+description: Schema-valid JSON output with field value checks (en/zh)
+models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+cases:
+  - id: json-sum
+    tags: [json, en, math]
+    messages:
+      - role: user
+        content: "Add 7 and 8. Return only a JSON object with an integer field named result."
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            result: {type: integer}
+          required: [result]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: matches schema
+        schema:
+          type: object
+          properties:
+            result: {type: integer}
+          required: [result]
+          additionalProperties: false
+      - type: numeric
+        name: result is 15
+        field: result
+        target: 15
+        tolerance: 0
+
+  - id: json-person
+    tags: [json, en, extract]
+    messages:
+      - role: user
+        content: "Extract the name and age from: 'Alice is 30 years old.' Return a JSON object with string field name and integer field age."
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            name: {type: string}
+            age: {type: integer}
+          required: [name, age]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: matches schema
+        schema:
+          type: object
+          properties:
+            name: {type: string}
+            age: {type: integer}
+          required: [name, age]
+          additionalProperties: false
+      - type: exact
+        name: name is Alice
+        field: name
+        value: Alice
+      - type: numeric
+        name: age is 30
+        field: age
+        target: 30
+        tolerance: 0
+
+  - id: json-sentiment
+    tags: [json, en, classify]
+    messages:
+      - role: user
+        content: "Classify the sentiment of 'I love this product!' as positive or negative. Return JSON {\"sentiment\": \"positive\"} or {\"sentiment\": \"negative\"}."
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            sentiment: {type: string, enum: [positive, negative]}
+          required: [sentiment]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: matches schema
+        schema:
+          type: object
+          properties:
+            sentiment: {type: string, enum: [positive, negative]}
+          required: [sentiment]
+          additionalProperties: false
+      - type: exact
+        name: sentiment is positive
+        field: sentiment
+        value: positive
+
+  - id: json-bool
+    tags: [json, en, math]
+    messages:
+      - role: user
+        content: "Is 10 greater than 3? Return a JSON object with a boolean field named answer."
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            answer: {type: boolean}
+          required: [answer]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: matches schema
+        schema:
+          type: object
+          properties:
+            answer: {type: boolean}
+          required: [answer]
+          additionalProperties: false
+      - type: exact
+        name: answer is true
+        field: answer
+        value: "true"
+
+  - id: json-capital-zh
+    tags: [json, zh, qa]
+    messages:
+      - role: user
+        content: "用 JSON 回答：北京是哪个国家的首都？返回包含 city 和 country 两个字符串字段的对象。"
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            city: {type: string}
+            country: {type: string}
+          required: [city, country]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: 符合结构
+        schema:
+          type: object
+          properties:
+            city: {type: string, minLength: 2}
+            country: {type: string, minLength: 2}
+          required: [city, country]
+          additionalProperties: false
+      - type: exact
+        name: city 是北京
+        field: city
+        value: "北京"
+      - type: exact
+        name: country 是中国
+        field: country
+        value: "中国"
+
+  - id: json-extract-email
+    tags: [json, en, extract]
+    messages:
+      - role: user
+        content: "Extract the name and email from 'Contact Bob at bob@example.com'. Return JSON with string fields name and email."
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            name: {type: string}
+            email: {type: string}
+          required: [name, email]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: email looks valid
+        schema:
+          type: object
+          properties:
+            name: {type: string}
+            email: {type: string, pattern: "^[^@\\s]+@[^@\\s]+\\.[A-Za-z]+$"}
+          required: [name, email]
+          additionalProperties: false
+      - type: exact
+        name: name is Bob
+        field: name
+        value: Bob
+      - type: contains
+        name: email domain
+        value: "@example.com"
+
+  - id: json-numbers-array
+    tags: [json, en, math]
+    messages:
+      - role: user
+        content: "List the first three even numbers starting from 2. Return JSON {\"numbers\": [...]} with an integer array."
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            numbers:
+              type: array
+              items: {type: integer}
+          required: [numbers]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: three integers
+        schema:
+          type: object
+          properties:
+            numbers:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items: {type: integer}
+          required: [numbers]
+          additionalProperties: false
+      - type: numeric
+        name: first number is 2
+        field: numbers.0
+        target: 2
+        tolerance: 0
+
+  - id: json-nested-order
+    tags: [json, en, extract]
+    messages:
+      - role: user
+        content: "Return JSON for an order with id 7 and two items, apple and banana: {\"order\": {\"id\": <number>, \"items\": [<strings>]}}."
+    options:
+      max_tokens: 48
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            order:
+              type: object
+              properties:
+                id: {type: integer}
+                items:
+                  type: array
+                  items: {type: string}
+              required: [id, items]
+              additionalProperties: false
+          required: [order]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: nested schema
+        schema:
+          type: object
+          properties:
+            order:
+              type: object
+              properties:
+                id: {type: integer}
+                items:
+                  type: array
+                  minItems: 2
+                  items: {type: string}
+              required: [id, items]
+              additionalProperties: false
+          required: [order]
+          additionalProperties: false
+      - type: numeric
+        name: order id is 7
+        field: order.id
+        target: 7
+        tolerance: 0
+      - type: exact
+        name: first item is apple
+        field: order.items.0
+        value: apple
+
+  - id: json-status-ok
+    tags: [json, en, instruction]
+    messages:
+      - role: user
+        content: "Return exactly this JSON object: {\"status\": \"ok\"}"
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            status: {type: string, enum: [ok]}
+          required: [status]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: only status ok
+        schema:
+          type: object
+          properties:
+            status: {type: string, const: ok}
+          required: [status]
+          additionalProperties: false
+      - type: exact
+        name: status is ok
+        field: status
+        value: ok
+
+  - id: json-zh-weather
+    tags: [json, zh, classify]
+    messages:
+      - role: user
+        content: "根据描述“今天晴，气温 25 度”，返回 JSON，包含字符串字段 weather 和整数字段 temperature。"
+    options:
+      max_tokens: 32
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            weather: {type: string}
+            temperature: {type: integer}
+          required: [weather, temperature]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: 符合结构
+        schema:
+          type: object
+          properties:
+            weather: {type: string}
+            temperature: {type: integer}
+          required: [weather, temperature]
+          additionalProperties: false
+      - type: numeric
+        name: 温度是 25
+        field: temperature
+        target: 25
+        tolerance: 0
+
+  - id: json-zh-count
+    tags: [json, zh, math]
+    messages:
+      - role: user
+        content: "计算 6 加 9，返回 JSON 对象，包含整数字段 answer。"
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            answer: {type: integer}
+          required: [answer]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: 符合结构
+        schema:
+          type: object
+          properties:
+            answer: {type: integer}
+          required: [answer]
+          additionalProperties: false
+      - type: numeric
+        name: answer 是 15
+        field: answer
+        target: 15
+        tolerance: 0
+
+  - id: json-json-object-mode
+    tags: [json, en, instruction]
+    messages:
+      - role: user
+        content: "Return a JSON object with field language set to the string \"json\"."
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_object
+    checks:
+      - type: json_schema
+        name: object with language json
+        schema:
+          type: object
+          properties:
+            language: {type: string, const: json}
+          required: [language]
+      - type: exact
+        name: language is json
+        field: language
+        value: json

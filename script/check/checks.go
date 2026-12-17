@@ -98,6 +98,65 @@ func checkDocs(c *context) error {
 	return err
 }
 
+// checkEval runs the tiny smoke eval suite against the local model. It is
+// environment-dependent: CI has no model weights, so it stays out of `all`.
+// A model-resolution failure (eval exit status 3) is reported as SKIP with
+// the resolved command's reason instead of a generic failure.
+func checkEval(c *context) error {
+	if err := c.noArgs(); err != nil {
+		return err
+	}
+	model := strings.TrimSpace(os.Getenv("TINGLY_EVAL_MODEL"))
+	if model == "" {
+		model = strings.TrimSpace(os.Getenv("TINGLY_QWEN"))
+	}
+	if model == "" {
+		model = "qwen2.5-0.5b"
+	}
+	args := []string{"run", "./cmd/tingly-infer", "eval", "--suite", "smoke", "--model", model}
+	fmt.Fprintf(c.out, "  $ %s\n", formatCommand([]string{"CGO_ENABLED=0"}, "go", args))
+	cmd := exec.Command("go", args...)
+	cmd.Dir = c.root
+	cmd.Env = mergeEnv(os.Environ(), hostEnv("CGO_ENABLED=0"))
+	var stdout, stderr bytes.Buffer
+	if c.verbose {
+		cmd.Stdout = io.MultiWriter(c.out, &stdout)
+		cmd.Stderr = io.MultiWriter(c.errOut, &stderr)
+	} else {
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+	}
+	err := cmd.Run()
+	text := stdout.String() + stderr.String()
+	if err == nil {
+		if !c.verbose {
+			// The runtime logs request lines to stderr; keep a passing check output to the table.
+			fmt.Fprint(c.out, stdout.String())
+		}
+		return nil
+	}
+	// `go run` collapses the child's exit code to 1 but prints "exit status N".
+	if strings.Contains(text, "exit status 3") {
+		reason := ""
+		for _, line := range strings.Split(text, "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "eval: "); ok {
+				reason = strings.TrimSpace(rest)
+				break
+			}
+		}
+		if reason == "" {
+			reason = "no local eval model is available (set TINGLY_EVAL_MODEL or TINGLY_QWEN, or install qwen2.5-0.5b)"
+		}
+		return skipf("%s", reason)
+	}
+	if !c.verbose {
+		if out := strings.TrimRight(text, "\n"); out != "" {
+			fmt.Fprintf(c.out, "%s\n", indent(out))
+		}
+	}
+	return fmt.Errorf("eval smoke suite failed: %w", err)
+}
+
 func checkTidy(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err

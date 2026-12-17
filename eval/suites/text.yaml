@@ -1,0 +1,264 @@
+# Core bilingual text suite: zh/en question answering, rewrite, arithmetic and
+# instruction following. Every case runs greedily (temperature 0, seed 42).
+suite: text
+version: 1
+description: Bilingual text QA, rewriting, arithmetic and instruction following
+models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+cases:
+  - id: en-qa-capital
+    tags: [text, en, qa]
+    messages:
+      - role: user
+        content: "What is the capital of France? Answer with only the city name."
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: mentions Paris
+        value: Paris
+        case_sensitive: false
+
+  - id: en-qa-planet
+    tags: [text, en, qa]
+    messages:
+      - role: user
+        content: "Which planet is closest to the Sun? Answer with only the planet name."
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: mentions Mercury
+        value: Mercury
+        case_sensitive: false
+
+  - id: en-qa-animal
+    tags: [text, en, qa]
+    messages:
+      - role: user
+        content: "What sound does a cow make? Answer with only the sound."
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: mentions moo
+        value: moo
+        case_sensitive: false
+
+  - id: en-math-add
+    tags: [text, en, math]
+    messages:
+      - role: user
+        content: "What is 17 + 25? Answer with only the number."
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: answer is 42
+        target: 42
+        tolerance: 0
+
+  - id: en-math-mul
+    tags: [text, en, math]
+    messages:
+      - role: user
+        content: "What is 9 * 8? Answer with only the number."
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: answer is 72
+        target: 72
+        tolerance: 0
+
+  - id: en-math-word
+    tags: [text, en, math]
+    messages:
+      - role: user
+        content: "If I have 5 apples and eat 2, how many are left? Answer with only the number."
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: answer is 3
+        target: 3
+        tolerance: 0
+
+  - id: en-instruction-uppercase
+    tags: [text, en, instruction]
+    messages:
+      - role: user
+        content: "Reply with the word hello in uppercase letters only, with no other text."
+    options:
+      max_tokens: 8
+    checks:
+      - type: exact
+        name: replies HELLO
+        value: HELLO
+
+  - id: en-instruction-yes
+    tags: [text, en, instruction]
+    messages:
+      - role: user
+        content: "Answer yes or no: is 4 an even number?"
+    options:
+      max_tokens: 8
+    checks:
+      - type: regex
+        name: says yes
+        pattern: "(?i)^\\s*yes\\b"
+
+  - id: en-rewrite-past
+    tags: [text, en, rewrite]
+    messages:
+      - role: user
+        content: "Rewrite this sentence in the past tense: I walk to the park."
+    options:
+      max_tokens: 16
+    checks:
+      - type: contains
+        name: uses walked
+        value: walked
+        case_sensitive: false
+
+  - id: en-rewrite-polite
+    tags: [text, en, rewrite]
+    messages:
+      - role: user
+        content: "Rewrite this request to be polite: Send me the report now."
+    options:
+      max_tokens: 16
+    checks:
+      - type: contains
+        name: includes please
+        value: please
+        case_sensitive: false
+
+  - id: en-colours
+    tags: [text, en, qa]
+    messages:
+      - role: user
+        content: "Name three primary colours."
+    options:
+      max_tokens: 16
+    checks:
+      - type: contains
+        name: mentions red
+        value: red
+        case_sensitive: false
+      - type: contains
+        name: mentions blue
+        value: blue
+        case_sensitive: false
+
+  - id: en-format-paris
+    tags: [text, en, instruction]
+    messages:
+      - role: user
+        content: "Write the word Paris followed by a period, and nothing else."
+    options:
+      max_tokens: 8
+    checks:
+      - type: regex
+        name: is Paris with an optional period
+        pattern: "(?i)^\\s*paris\\.?\\s*$"
+
+  - id: zh-qa-capital
+    tags: [text, zh, qa]
+    messages:
+      - role: user
+        content: "法国的首都是哪里？只回答城市名称。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: 提到巴黎
+        value: "巴黎"
+
+  - id: zh-math-add
+    tags: [text, zh, math]
+    messages:
+      - role: user
+        content: "12 加 7 等于多少？只回答数字。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: 答案是 19
+        target: 19
+        tolerance: 0
+
+  - id: zh-math-mul
+    tags: [text, zh, math]
+    messages:
+      - role: user
+        content: "6 乘以 7 是多少？只输出数字。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: 答案是 42
+        target: 42
+        tolerance: 0
+
+  - id: zh-instruction-yes
+    tags: [text, zh, instruction]
+    messages:
+      - role: user
+        content: "请只回答“是”或“否”：2 是偶数吗？"
+    options:
+      max_tokens: 8
+    checks:
+      - type: regex
+        name: 回答是
+        pattern: "^\\s*(是|是的)[。.]?\\s*$"
+
+  - id: zh-rewrite-polite
+    tags: [text, zh, rewrite]
+    messages:
+      - role: user
+        content: "把下面这句话改写成更礼貌的说法：把报告发给我。"
+    options:
+      max_tokens: 24
+    checks:
+      - type: contains
+        name: 包含礼貌用语
+        value: "请"
+
+  - id: zh-rewrite-negative
+    tags: [text, zh, rewrite]
+    messages:
+      - role: user
+        content: "把“我喜欢吃苹果”改写成否定句。"
+    options:
+      max_tokens: 16
+    checks:
+      - type: contains
+        name: 使用否定
+        value: "不喜欢"
+
+  - id: zh-translate-thanks
+    tags: [text, zh, translate]
+    messages:
+      - role: user
+        content: "把“谢谢”翻译成英文，只输出英文单词。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: says thank
+        value: thank
+        case_sensitive: false
+
+  - id: zh-qa-east
+    tags: [text, zh, qa]
+    messages:
+      - role: user
+        content: "太阳从哪个方向升起？只回答两个字。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: 提到东
+        value: "东"
