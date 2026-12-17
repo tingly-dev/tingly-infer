@@ -319,10 +319,19 @@ editing old cases to move the score.
 | `json` | 12 | `qwen2.5-0.5b` | schema-valid JSON with field value checks; `response_format` |
 | `tools` | 16 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, malformed-schema rejection |
 | `smoke` | 4 | `qwen2.5-0.5b` | fast cross-suite subset used by `script/check eval` |
+| `thinking` | 20 | `qwen3-0.6b` | thinking on/off, reasoning budget enforcement, stop sequences |
+| `embed` | 9 | `bge-small` | embedding shape, determinism and pinned coordinates |
+| `lora` | 18 | `qwen2.5-0.5b` | LoRA adapter effect and scale-zero equivalence to the base model |
+| `vision` | 16 | `smolvlm-256m` | SmolVLM colour, shape and yes/no questions over tiny PNG fixtures |
+| `audio` | 13 | `lfm2-audio` | LFM2-Audio transcription and comprehension over the committed WAV |
+| `image` | 8 | `sd-turbo` | SD-Turbo fixed-seed PNG hashes and output shape |
 
-Baselines recorded on the current machine: `qwen2.5-0.5b` for all four suites
-(GoInfer CPU, Q8_0). SmolLM2-135M needs the llama backend and is not recorded
-with GoInfer CPU.
+Baselines recorded on the current machine cover every suite: GoInfer CPU for
+`qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for `bge-small`, `qwen2.5-0.5b`
+(LoRA), `smolvlm-256m` and `lfm2-audio`, and stable-diffusion.cpp for
+`sd-turbo`. SmolLM2-135M needs the llama backend and is not recorded with
+GoInfer CPU. See [`eval/suites/README.md`](suites/README.md) for per-suite env
+variables and assets.
 
 This table is checked against `eval/suites/*.yaml` and `eval/baselines/*.json`
 by `TestReadmeCurrentSuitesTableMatchesFiles`; update it when adding or
