@@ -97,8 +97,8 @@ machine-readable report, or `--record-baseline <file>` to re-record a baseline
 after an intentional change. A single suite name reads
 `eval/suites/<name>.yaml`; `--suite all` loads every YAML in the directory.
 When a model, projector or adapter is missing the CLI exits with status 3
-(model unavailable) instead of failing checks; a missing native library is
-reported as an open-model error.
+(model unavailable) instead of failing checks; a missing native library
+directory or file is also reported with status 3.
 
 ## Recorded configuration and baselines
 

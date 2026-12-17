@@ -49,7 +49,7 @@ func runEval(args []string, out io.Writer) error {
 	verbose := fs.Bool("verbose", false, "print every case and its checks")
 	count := fs.Int("count", 1, "repeat each case N times; every repetition must pass")
 	backend := fs.String("backend", "cpu", "in-process backend: cpu (GoInfer) or llama")
-	library := fs.String("library", "", "llama.cpp library directory for --backend llama or projector models")
+	library := fs.String("library", "", "llama.cpp library directory (also for projectors/adapters), or the stable-diffusion.cpp directory or library file for image models")
 	quant := fs.String("quant", "auto", "GoInfer quantization: auto, w8a8, w4a8, w4a8-head4")
 	contextSize := fs.Int("context", 0, "model context window (0 uses the runtime default)")
 	suiteDir := fs.String("suite-dir", "eval/suites", "directory of YAML suites")
@@ -113,16 +113,31 @@ func runEval(args []string, out io.Writer) error {
 	if *baselinePath != "" && len(suites) != 1 {
 		return usage("--baseline requires a single --suite")
 	}
+	ctx := context.Background()
+	// Resolve the requested catalog identity once so path/env models matching
+	// a pinned catalog model use its name for baselines and, under --suite
+	// all, suites that need a different catalog model are skipped instead of
+	// run against --model. An explicitly named suite always runs.
+	requestedCatalog := ""
+	for _, s := range suites {
+		if s.Models.Catalog != "" {
+			requestedCatalog = eval.CatalogIdentity(ctx, *modelArg, nil)
+			break
+		}
+	}
+	skipCatalog := ""
+	if strings.TrimSpace(*suiteArg) == "all" {
+		skipCatalog = requestedCatalog
+	}
 	skipReasons := make([]string, len(suites))
 	runnable := 0
 	for i, s := range suites {
-		skipReasons[i] = s.SkipReason()
+		skipReasons[i] = s.SkipReasonForModel(skipCatalog)
 		if skipReasons[i] == "" {
 			runnable++
 		}
 	}
 
-	ctx := context.Background()
 	effectiveContext := *contextSize
 	if effectiveContext == 0 {
 		effectiveContext = model.DefaultContext
@@ -161,7 +176,7 @@ func runEval(args []string, out io.Writer) error {
 				ref = &r
 				sha, quantName, projSHA, adapterSHA := localIdentity(r)
 				httpEngine.SetLocalIdentity(sha, quantName, projSHA, adapterSHA)
-				modelNames[i] = r.Name
+				modelNames[i] = resolvedModelName(r, requestedCatalog)
 			} else {
 				// An HTTP worker may serve a model not resolvable locally;
 				// the fingerprint then omits the digest rather than failing.
@@ -188,13 +203,17 @@ func runEval(args []string, out io.Writer) error {
 				}
 				return &evalExitError{code: evalExitFail, msg: err.Error()}
 			}
-			modelNames[i] = ref.Name
+			modelNames[i] = resolvedModelName(ref, requestedCatalog)
 			key := engineKey(ref, *backend, *library, *quant, effectiveContext)
 			g := groups[key]
 			if g == nil {
 				proc, err := eval.OpenProcessEngine(ref, *backend, *library, *quant, *contextSize)
 				if err != nil {
-					return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
+					code := evalExitFail
+					if eval.IsEngineUnavailable(err) {
+						code = evalExitModelUnavailable
+					}
+					return &evalExitError{code: code, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
 				}
 				defer proc.Close()
 				g = &procGroup{engine: proc, info: proc.Info()}
@@ -416,6 +435,19 @@ func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, backend,
 		}
 	}
 	return cfg
+}
+
+// resolvedModelName picks the baseline/report model name: the catalog name
+// when the model was selected by catalog name or a path/env file matching a
+// pinned catalog model, otherwise the resolved file base name.
+func resolvedModelName(ref eval.ModelRef, requestedCatalog string) string {
+	if ref.Catalog != "" {
+		return ref.Catalog
+	}
+	if requestedCatalog != "" {
+		return requestedCatalog
+	}
+	return ref.Name
 }
 
 // engineKey identifies an in-process engine configuration so suites with the

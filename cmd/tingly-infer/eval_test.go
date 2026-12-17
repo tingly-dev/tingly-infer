@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -465,6 +467,281 @@ func TestEvalCLIJSONStdoutIsPure(t *testing.T) {
 	}
 	if rep.Schema != "tingly-infer/eval-report-v1" || len(rep.Suites) != 1 {
 		t.Fatalf("report: %+v", rep)
+	}
+}
+
+func TestEvalCLIJSONStdoutDiagnosticsGoToStderr(t *testing.T) {
+	dir := t.TempDir()
+	// A skipped suite recording a baseline prints a diagnostic note; it must
+	// not land on stdout when --json - is the JSON document.
+	skipSrc := `
+suite: lora_diag
+version: 1
+model_hint:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+  adapter_env: TINGLY_EVAL_CLI_DIAG_LORA
+  adapter: astro
+cases:
+  - id: base
+    tags: [lora]
+    messages: [{role: user, content: hi}]
+    checks: [{type: contains, name: hi, value: hi}]
+`
+	skipPath := writeEvalSuite(t, dir, "lora_diag.yaml", skipSrc)
+	t.Setenv("TINGLY_EVAL_CLI_DIAG_LORA", "")
+	code, out, msg := invokeEval(t, "--suite", skipPath, "--model", "qwen2.5-0.5b",
+		"--record-baseline", filepath.Join(dir, "skipped-bases"), "--json", "-")
+	if code != 0 {
+		t.Fatalf("skipped record --json -: code %d msg %q out %s", code, msg, out)
+	}
+	var rep map[string]any
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("skipped-run stdout is not pure JSON: %v\n%s", err, out)
+	}
+
+	// The verbose baseline-model note for a compare run goes to stderr too.
+	suitePath := writeEvalSuite(t, dir, "cli_suite.yaml", evalTestSuite)
+	_, srv := newEvalFakeServer(t, "served")
+	basePath := filepath.Join(dir, "base.json")
+	if code, out, msg := invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL,
+		"--record-baseline", basePath); code != 0 {
+		t.Fatalf("record: code %d msg %q out %s", code, msg, out)
+	}
+	raw, err := os.ReadFile(basePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := strings.Replace(string(raw), `"model": "served"`, `"model": "old-model"`, 1)
+	if modified == string(raw) {
+		t.Fatal("did not rewrite baseline model")
+	}
+	if err := os.WriteFile(basePath, []byte(modified), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, msg = invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL,
+		"--baseline", basePath, "--verbose", "--json", "-")
+	if code != 0 {
+		t.Fatalf("verbose compare --json -: code %d msg %q out %s", code, msg, out)
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("verbose compare stdout is not pure JSON: %v\n%s", err, out)
+	}
+}
+
+func catalogTestSuite(name, catalog string) string {
+	return fmt.Sprintf(`
+suite: %s
+version: 1
+models: {catalog: %s}
+cases:
+  - id: hello
+    tags: [text]
+    messages: [{role: user, content: hello}]
+    checks: [{type: contains, name: says Paris, value: Paris}]
+`, name, catalog)
+}
+
+func TestEvalCLISkipsMismatchedCatalogSuites(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "install"))
+	t.Setenv("HF_HUB_CACHE", "")
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	writeEvalSuite(t, dir, "a_qwen.yaml", catalogTestSuite("qwen_case", "qwen2.5-0.5b"))
+	writeEvalSuite(t, dir, "b_vision.yaml", catalogTestSuite("vision_case", "smolvlm-256m"))
+	fake, srv := newEvalFakeServer(t, "served")
+	reportPath := filepath.Join(dir, "report.json")
+
+	code, out, msg := invokeEval(t, "--suite", "all", "--suite-dir", dir, "--model", "qwen2.5-0.5b",
+		"--http", srv.URL, "--json", reportPath)
+	if code != 0 {
+		t.Fatalf("all with qwen: code %d msg %q out %s", code, msg, out)
+	}
+	fake.mu.Lock()
+	chats := fake.chats
+	fake.mu.Unlock()
+	if chats != 1 {
+		t.Fatalf("mismatched suite ran against the model: %d chat requests", chats)
+	}
+	if !strings.Contains(out, "skipped") || !strings.Contains(out, "smolvlm-256m") {
+		t.Fatalf("skip output:\n%s", out)
+	}
+	raw, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Suites []struct {
+			Suite      string `json:"suite"`
+			Passed     int    `json:"passed"`
+			Skipped    bool   `json:"skipped"`
+			SkipReason string `json:"skip_reason"`
+		} `json:"suites"`
+	}
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Suites) != 2 {
+		t.Fatalf("suites: %+v", rep.Suites)
+	}
+	for _, s := range rep.Suites {
+		switch s.Suite {
+		case "qwen_case":
+			if s.Skipped || s.Passed != 1 {
+				t.Errorf("qwen suite: %+v", s)
+			}
+		case "vision_case":
+			if !s.Skipped || s.Passed != 0 || !strings.Contains(s.SkipReason, "smolvlm-256m") || !strings.Contains(s.SkipReason, "qwen2.5-0.5b") {
+				t.Errorf("vision suite should skip with a reason: %+v", s)
+			}
+		default:
+			t.Errorf("unexpected suite: %+v", s)
+		}
+	}
+
+	// Explicitly selecting a suite runs it even when the model belongs to
+	// another catalog model: the mismatch skip only applies to --suite all.
+	code, out, msg = invokeEval(t, "--suite", filepath.Join(dir, "b_vision.yaml"), "--model", "qwen2.5-0.5b",
+		"--http", srv.URL)
+	if code != 0 || !strings.Contains(out, "1/1") {
+		t.Fatalf("explicit mismatched suite: code %d msg %q out %s", code, msg, out)
+	}
+	code, out, msg = invokeEval(t, "--suite", filepath.Join(dir, "a_qwen.yaml"), "--model", "qwen3-0.6b",
+		"--http", srv.URL)
+	if code != 0 || !strings.Contains(out, "1/1") {
+		t.Fatalf("explicit qwen suite with another model: code %d msg %q out %s", code, msg, out)
+	}
+	fake.mu.Lock()
+	chats = fake.chats
+	fake.mu.Unlock()
+	if chats != 3 {
+		t.Fatalf("explicit suites should run: %d chat requests", chats)
+	}
+}
+
+func ggufImageFixture(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	b.WriteString("GGUF")
+	for _, v := range []any{uint32(3), uint64(0), uint64(0)} {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for b.Len()%32 != 0 {
+		b.WriteByte(0)
+	}
+	return b.Bytes()
+}
+
+func TestEvalCLIUnavailableEngineExits3(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	adapterPath := filepath.Join(dir, "adapter.gguf")
+	projPath := filepath.Join(dir, "mmproj.gguf")
+	for _, p := range []string{modelPath, adapterPath, projPath} {
+		if err := os.WriteFile(p, []byte("weights"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TINGLY_EVAL_LIB_MODEL", modelPath)
+	t.Setenv("TINGLY_EVAL_LIB_ADAPTER", adapterPath)
+	t.Setenv("TINGLY_EVAL_LIB_MMPROJ", projPath)
+
+	// LoRA adapter on the default CPU backend with no library: needs llama.
+	adapterSuite := writeEvalSuite(t, dir, "adapter.yaml", `
+suite: adapter_lib
+version: 1
+models:
+  env: TINGLY_EVAL_LIB_MODEL
+  adapter_env: TINGLY_EVAL_LIB_ADAPTER
+  adapter: astro
+cases:
+  - id: base
+    tags: [lora]
+    messages: [{role: user, content: hi}]
+    checks: [{type: contains, name: hi, value: hi}]
+`)
+	code, _, msg := invokeEval(t, "--suite", adapterSuite, "--model", modelPath)
+	if code != 3 || !strings.Contains(msg, "LoRA adapter astro requires the llama backend") {
+		t.Fatalf("adapter without library: code %d msg %q", code, msg)
+	}
+
+	// A projector hint attached to a direct-path model needs the llama lib.
+	projSuite := writeEvalSuite(t, dir, "proj.yaml", `
+suite: proj_lib
+version: 1
+models:
+  env: TINGLY_EVAL_LIB_MODEL
+  projector_env: TINGLY_EVAL_LIB_MMPROJ
+cases:
+  - id: base
+    tags: [vision]
+    messages: [{role: user, content: hi}]
+    checks: [{type: contains, name: hi, value: hi}]
+`)
+	code, _, msg = invokeEval(t, "--suite", projSuite, "--model", modelPath)
+	if code != 3 || !strings.Contains(msg, "--library") {
+		t.Fatalf("projector without library: code %d msg %q", code, msg)
+	}
+
+	// A diffusion GGUF passed directly is detected as an image model and
+	// asks for the stable-diffusion.cpp library instead of opening a text runtime.
+	imagePath := filepath.Join(dir, "sd-turbo.gguf")
+	if err := os.WriteFile(imagePath, ggufImageFixture(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	imageSuite := writeEvalSuite(t, dir, "image.yaml", `
+suite: image_lib
+version: 1
+models:
+  env: TINGLY_EVAL_LIB_IMAGE
+cases:
+  - id: cube
+    tags: [image]
+    kind: image
+    prompt: a red cube
+    width: 64
+    height: 64
+    steps: 1
+    checks: [{type: numeric, name: width, field: width, target: 64, tolerance: 0}]
+`)
+	code, _, msg = invokeEval(t, "--suite", imageSuite, "--model", imagePath)
+	if code != 3 || !strings.Contains(msg, "image models need --library") {
+		t.Fatalf("image without library: code %d msg %q", code, msg)
+	}
+
+	// A corrupt text model is still a generic failure (exit 1), not skip.
+	chatSuite := writeEvalSuite(t, dir, "chat.yaml", `
+suite: chat_lib
+version: 1
+models:
+  env: TINGLY_EVAL_LIB_MODEL
+cases:
+  - id: base
+    tags: [text]
+    messages: [{role: user, content: hi}]
+    checks: [{type: contains, name: hi, value: hi}]
+`)
+	code, _, msg = invokeEval(t, "--suite", chatSuite, "--model", modelPath)
+	if code != 1 || !strings.Contains(msg, "open model") {
+		t.Fatalf("corrupt text model: code %d msg %q", code, msg)
+	}
+}
+
+func TestResolvedModelNameUsesCatalogIdentity(t *testing.T) {
+	pathRef := eval.ModelRef{Name: "model.gguf", Path: "/models/model.gguf"}
+	if got := resolvedModelName(pathRef, ""); got != "model.gguf" {
+		t.Fatalf("unknown path name = %q", got)
+	}
+	if got := resolvedModelName(pathRef, "qwen2.5-0.5b"); got != "qwen2.5-0.5b" {
+		t.Fatalf("path matching catalog name = %q", got)
+	}
+	catalogRef := eval.ModelRef{Name: "qwen3-0.6b", Catalog: "qwen3-0.6b"}
+	if got := resolvedModelName(catalogRef, "qwen2.5-0.5b"); got != "qwen3-0.6b" {
+		t.Fatalf("catalog ref name = %q", got)
 	}
 }
 

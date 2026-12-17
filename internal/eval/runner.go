@@ -57,8 +57,12 @@ func RunSuite(ctx context.Context, suite *Suite, engine Engine, opts RunOptions)
 		Cases: make([]CaseReport, 0, len(suite.Cases)),
 	}
 	root := opts.root()
+	audioOverride := ""
+	if env := suite.Models.AudioEnv; env != "" {
+		audioOverride = strings.TrimSpace(os.Getenv(env))
+	}
 	for i := range suite.Cases {
-		cr := runCase(ctx, &suite.Cases[i], engine, opts, root)
+		cr := runCase(ctx, &suite.Cases[i], engine, opts, root, audioOverride)
 		sr.Cases = append(sr.Cases, cr)
 		sr.Total++
 		if cr.Status == "pass" {
@@ -101,7 +105,7 @@ func RunAll(ctx context.Context, suites []*Suite, engine Engine, opts RunOptions
 	return rep
 }
 
-func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, root string) CaseReport {
+func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, root, audioOverride string) CaseReport {
 	start := time.Now()
 	cr := CaseReport{ID: c.ID, Tags: append([]string(nil), c.Tags...)}
 	runs := opts.count()
@@ -124,7 +128,7 @@ func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, ro
 	samples := make([]Sample, 0, runs)
 	for i := 0; i < runs; i++ {
 		runStart := time.Now()
-		sample := executeSample(parent, c, engine, timeout, root)
+		sample := executeSample(parent, c, engine, timeout, root, audioOverride)
 		sample.DurationMS = time.Since(runStart).Milliseconds()
 		samples = append(samples, sample)
 		if c.ExpectError == "" {
@@ -187,13 +191,13 @@ func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, ro
 	return cr
 }
 
-func executeSample(parent context.Context, c *Case, engine Engine, timeout time.Duration, root string) Sample {
+func executeSample(parent context.Context, c *Case, engine Engine, timeout time.Duration, root, audioOverride string) Sample {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	var s Sample
 	switch c.KindName() {
 	case "chat":
-		msgs, err := buildMessages(root, c.Messages)
+		msgs, err := buildMessages(root, c.Messages, audioOverride)
 		if err != nil {
 			s.Error = err.Error()
 			return s

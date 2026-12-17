@@ -188,6 +188,101 @@ func TestCompareMissingBaselineCase(t *testing.T) {
 	}
 }
 
+func TestCompareZeroBaselineHardChecksGate(t *testing.T) {
+	base := Baseline{Cases: []CaseReport{
+		caseReport("c1", "pass", checkResult("a", CheckContains, true)),
+	}}
+	// Current adds one passing and one failing hard check while keeping the
+	// baseline pass count. The zero-hard-check baseline must not bypass the gate.
+	cur := SuiteReport{Cases: []CaseReport{
+		caseReport("c1", "pass", checkResult("a", CheckContains, true), checkResult("schema", CheckJSONSchema, true)),
+		caseReport("new", "fail", checkResult("schema", CheckJSONSchema, false)),
+	}}
+	cmp := CompareReports(base, cur, "base.json")
+	if cmp.OK {
+		t.Fatal("failing new hard check should breach when baseline had none")
+	}
+	if !containsSubstring(cmp.Breaches, "baseline has no hard checks; current hard checks must be 100%: 1/2") {
+		t.Fatalf("breaches: %v", cmp.Breaches)
+	}
+	if containsSubstring(cmp.Breaches, "pass count dropped") || containsSubstring(cmp.Breaches, "hard check pass count dropped") {
+		t.Fatalf("unexpected extra breach: %v", cmp.Breaches)
+	}
+
+	// New hard checks that all pass are accepted.
+	curPassing := SuiteReport{Cases: []CaseReport{
+		caseReport("c1", "pass", checkResult("a", CheckContains, true), checkResult("schema", CheckJSONSchema, true)),
+		caseReport("new", "pass", checkResult("schema", CheckJSONSchema, true)),
+	}}
+	if cmp := CompareReports(base, curPassing, "base.json"); !cmp.OK {
+		t.Fatalf("passing new hard checks should pass: %v", cmp.Breaches)
+	}
+}
+
+func TestCompareFingerprintKindApplicability(t *testing.T) {
+	image := Fingerprint{
+		ModelSHA256:    strings.Repeat("a", 64),
+		Quant:          "", // image (sdcpp) models have no GGUF weight quantization
+		Engine:         "sdcpp",
+		RuntimeVersion: "v1",
+		Config:         map[string]any{"mode": "in-process", "engine": "sdcpp"},
+		Hardware:       Hardware{CPUModel: "Test CPU", Cores: 8, RAMBytes: 1 << 30, GPU: "none"},
+		OS:             "linux/amd64",
+		Date:           "2026-01-01T00:00:00Z",
+	}
+	if w := CompareFingerprint(image, image); len(w) != 0 {
+		t.Fatalf("image empty quant warned: %v", w)
+	}
+	legacy := image
+	legacy.Quant = "Q8_0"
+	if w := CompareFingerprint(legacy, image); len(w) != 1 || !strings.Contains(w[0], "quant mismatch") {
+		t.Fatalf("image quant mismatch warnings: %v", w)
+	}
+
+	http := Fingerprint{
+		ModelSHA256:    "",
+		Quant:          "",
+		Engine:         "http",
+		RuntimeVersion: "v1",
+		Config:         map[string]any{"mode": "http", "engine": "http", "served_model": "served"},
+		Hardware:       Hardware{CPUModel: "Test CPU", Cores: 8, RAMBytes: 1 << 30, GPU: "none"},
+		OS:             "linux/amd64",
+		Date:           "2026-01-01T00:00:00Z",
+	}
+	if w := CompareFingerprint(http, http); len(w) != 0 {
+		t.Fatalf("http empty digest/quant warned: %v", w)
+	}
+	// HTTP model digest/quant are optional local enrichment, not required fields.
+	withLocal := http
+	withLocal.ModelSHA256 = strings.Repeat("b", 64)
+	withLocal.Quant = "Q8_0"
+	withLocal.ProjectorSHA256 = strings.Repeat("c", 64)
+	withLocal.AdapterSHA256 = strings.Repeat("d", 64)
+	if w := CompareFingerprint(http, withLocal); len(w) != 0 {
+		t.Fatalf("optional http fields warned: %v", w)
+	}
+	// When both HTTP sides recorded a digest they are compared.
+	withLocal2 := withLocal
+	withLocal2.ModelSHA256 = strings.Repeat("e", 64)
+	if w := CompareFingerprint(withLocal, withLocal2); len(w) != 1 || !strings.Contains(w[0], "model_sha256 mismatch") {
+		t.Fatalf("http digest mismatch warnings: %v", w)
+	}
+	// In-process runs still require quant when the current run has one.
+	textBase := fullFingerprint()
+	textBase.Quant = ""
+	textCur := fullFingerprint()
+	textCur.Quant = "Q8_0"
+	found := false
+	for _, w := range CompareFingerprint(textBase, textCur) {
+		if strings.Contains(w, "baseline fingerprint is missing quant") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("in-process missing quant warning absent: %v", CompareFingerprint(textBase, textCur))
+	}
+}
+
 func TestCompareOutputChangeIsReportedNotBreach(t *testing.T) {
 	base := Baseline{Cases: []CaseReport{
 		caseReport("c1", "pass", checkResult("a", CheckContains, true)),

@@ -51,7 +51,7 @@ Flags:
 |---|---|
 | `--suite <names\|all>` | Comma-separated suite names (or `.yaml` paths), or `all` for every `*.yaml` in `--suite-dir` |
 | `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name (required) |
-| `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table goes to stderr) |
+| `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table and all diagnostic lines go to stderr) |
 | `--baseline <file>` | Compare against this baseline file (implies `--compare`; single suite only) |
 | `--compare` | Compare with `eval/baselines/<suite>.<model>.json` and apply thresholds |
 | `--record-baseline <path>` | Write baselines for the run: a `.json` file for one suite, or a directory writing `<suite>.<model>.json` per suite |
@@ -59,7 +59,7 @@ Flags:
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
 | `--backend cpu\|llama` | In-process backend (default `cpu`, GoInfer); `llama` needs `--library` |
-| `--library <dir>` | llama.cpp library directory, also used for projector and LoRA models |
+| `--library <dir>` | llama.cpp library directory (also used for projector and LoRA models), or the stable-diffusion.cpp directory or shared-library file for `kind: image` |
 | `--quant <name>` | GoInfer quantization: `auto`, `w8a8`, `w4a8`, `w4a8-head4` |
 | `--context N` | Context window; 0 keeps the runtime default (2048) |
 | `--suite-dir <dir>` | Suite directory (default `eval/suites`) |
@@ -68,7 +68,15 @@ Flags:
 
 Exit codes: `0` success (including recorded baselines and skipped suites), `1`
 a plain run had failing cases, a comparison breached a threshold, or the run
-failed; `2` usage error; `3` the model (or interpreter) could not be resolved.
+failed; `2` usage error; `3` the model (or interpreter) could not be resolved,
+or a required llama.cpp / stable-diffusion.cpp library directory is missing.
+
+When `--suite all` runs against `--model X`, suites whose `models.catalog`
+names a different catalog model are **skipped** with a reason instead of being
+run against X. A path or env model is identified as a catalog model when its
+size and SHA-256 match the catalog pin; unknown files match no catalog and are
+not skipped by this rule. An explicitly named suite always runs, even when
+`--model` belongs to another catalog model.
 
 Plain runs exit non-zero when any case fails. `--record-baseline` exits 0 even
 when some cases fail because baselines record the truth of that configuration.
@@ -109,9 +117,9 @@ are:
 |---|---|
 | `catalog` | Model name from `catalog/models.yaml` |
 | `env` | Environment variable holding a local GGUF path; overrides catalog resolution |
-| `projector_env` | Environment variable holding the mmproj GGUF; falls back to the catalog projector or cache |
-| `audio_env` | Optional audio fixture environment variable (documented; block paths are explicit) |
-| `adapter_env` | Environment variable holding a LoRA adapter GGUF path |
+| `projector_env` | Environment variable holding the mmproj GGUF. Applies to catalog, path and `env:VAR` models; when unset, a direct-path/env model that matches the hinted `catalog` model (pinned size + SHA-256) falls back to the installed/cached catalog projector. Other models use only the explicit `projector_env` |
+| `audio_env` | Environment variable holding a repo-relative audio fixture path that overrides every `{type: audio}` block path in the suite (for example a local recording); unset uses the block paths |
+| `adapter_env` | Environment variable holding a LoRA adapter GGUF path; applies to catalog, path and `env:VAR` models |
 | `adapter` | Registered adapter name (required with `adapter_env`); case `options.adapter` refers to it |
 
 Any other scalar hint keys are accepted and ignored (kept for documentation).
@@ -151,7 +159,11 @@ messages:
   `numeric` (with `field`) and `seed_hash` checks apply.
 - `kind: image` uses `prompt`, optional `negative_prompt`, `width`, `height`,
   `steps`, `count` and `options.seed`. The observation is JSON
-  `{"count": N, "width": W, "height": H, "png_sha256": ["..."]}`.
+  `{"count": N, "width": W, "height": H, "png_sha256": ["..."]}`. An image
+  model passed as a direct path or `env:VAR` is detected from its header
+  (a GGUF with no `general.architecture` or an `sd*`/`stable-diffusion*`/
+  diffusion-family architecture, or a safetensors file), so it opens the image
+  runtime and requires `--library <stable-diffusion.cpp dir or library file>`.
 
 LoRA suites declare `adapter_env` and `adapter` in the hint. Point it at the
 adapter GGUF with an environment variable, for example:
@@ -206,7 +218,7 @@ Fields not used by a type are rejected at load time.
 | Type | Fields | Passes when |
 |---|---|---|
 | `exact` | `value`, optional `case_sensitive` (default true), optional `field` | Trimmed answer equals trimmed `value` (outer whitespace ignored) |
-| `contains` | `value`, optional `case_sensitive` | Answer contains `value` |
+| `contains` | `value` (must be non-empty), optional `case_sensitive` | Answer contains `value` |
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
 | `json_schema` | `schema` (inline JSON Schema) | A complete JSON object/array in the answer validates against `schema` |
 | `tool_call` | `tool`, optional `args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically |
@@ -264,6 +276,13 @@ baseline without a fingerprint) print `warning:` lines in the table and appear
 as `fingerprint_warnings` in the JSON; they **never** block a comparison or
 change the exit code. The `date` is ignored when comparing.
 
+Missing-field warnings only apply to fields meaningful for the run kind:
+`quant` is required for GGUF text engines (`goinfer-cpu`, `llama`) but empty
+`quant` is valid for image (`sdcpp`) and HTTP worker baselines, and for HTTP
+runs `model_sha256`/`quant` are optional local enrichment (compared only when
+both sides recorded a value). Image baselines therefore do not warn about an
+empty `quant`.
+
 ### Comparison thresholds
 
 `--compare` prints per-case deltas (`same`, `improved`, `regressed`, `new`,
@@ -272,7 +291,10 @@ change the exit code. The `date` is ignored when comparing.
 1. **Hard checks** — `json_schema` and `tool_call` — regress: any hard check
    that passed in the baseline must still pass (removing/changing its type also
    breaches), the hard-check pass count may not drop, and if the baseline hard
-   checks were 100% the current run must stay 100%.
+   checks were 100% the current run must stay 100%. A baseline with zero hard
+   checks cannot bypass the gate: if the current run has any hard check and one
+   fails, the comparison breaches (`baseline has no hard checks; current hard
+   checks must be 100%`).
 2. **Pass count drops** for the suite: non-hard checks only gate through the
    number of passing cases.
 3. Output changes are reported (`output changes N`, per-case flag) but are not
@@ -291,13 +313,26 @@ editing old cases to move the score.
 
 ## Current suites
 
-| Suite | Cases | What it covers |
-|---|---|---|
-| `text` | 20 | zh/en QA, arithmetic, rewriting, instruction following |
-| `json` | 12 | schema-valid JSON with field value checks; `response_format` |
-| `tools` | 16 | single/multi tool calls, required/forced/auto modes, malformed-schema rejection |
-| `smoke` | 4 | fast cross-suite subset used by `script/check eval` |
+| Suite | Cases | Models (baselines) | What it covers |
+|---|---|---|---|
+| `text` | 20 | `qwen2.5-0.5b` | zh/en QA, arithmetic, rewriting, instruction following |
+| `json` | 12 | `qwen2.5-0.5b` | schema-valid JSON with field value checks; `response_format` |
+| `tools` | 16 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, malformed-schema rejection |
+| `smoke` | 4 | `qwen2.5-0.5b` | fast cross-suite subset used by `script/check eval` |
+| `thinking` | 20 | `qwen3-0.6b` | thinking on/off, reasoning budget enforcement, stop sequences |
+| `embed` | 9 | `bge-small` | embedding shape, determinism and pinned coordinates |
+| `lora` | 18 | `qwen2.5-0.5b` | LoRA adapter effect and scale-zero equivalence to the base model |
+| `vision` | 16 | `smolvlm-256m` | SmolVLM colour, shape and yes/no questions over tiny PNG fixtures |
+| `audio` | 13 | `lfm2-audio` | LFM2-Audio transcription and comprehension over the committed WAV |
+| `image` | 8 | `sd-turbo` | SD-Turbo fixed-seed PNG hashes and output shape |
 
-Baselines recorded on the current machine: `qwen2.5-0.5b` for all four suites
-(GoInfer CPU, Q8_0). SmolLM2-135M needs the llama backend and is not recorded
-with GoInfer CPU.
+Baselines recorded on the current machine cover every suite: GoInfer CPU for
+`qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for `bge-small`, `qwen2.5-0.5b`
+(LoRA), `smolvlm-256m` and `lfm2-audio`, and stable-diffusion.cpp for
+`sd-turbo`. SmolLM2-135M needs the llama backend and is not recorded with
+GoInfer CPU. See [`eval/suites/README.md`](suites/README.md) for per-suite env
+variables and assets.
+
+This table is checked against `eval/suites/*.yaml` and `eval/baselines/*.json`
+by `TestReadmeCurrentSuitesTableMatchesFiles`; update it when adding or
+changing suites or committing baselines.

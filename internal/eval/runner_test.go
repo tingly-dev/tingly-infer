@@ -561,10 +561,10 @@ func TestMediaBlocksLoadedAtRuntime(t *testing.T) {
 	if sr.Passed != 0 || !strings.Contains(sr.Cases[0].Error, "must not contain") {
 		t.Fatalf("escape path: %+v", sr.Cases[0])
 	}
-	if _, err := loadContentBlocks(root, []ContentBlock{{Type: "image", Path: "/abs.png"}}); err == nil || !strings.Contains(err.Error(), "relative") {
+	if _, err := loadContentBlocks(root, []ContentBlock{{Type: "image", Path: "/abs.png"}}, ""); err == nil || !strings.Contains(err.Error(), "relative") {
 		t.Fatalf("absolute path: %v", err)
 	}
-	if _, err := loadContentBlocks(root, []ContentBlock{{Type: "image", Path: "eval/fixtures/bad.txt"}}); err == nil || !strings.Contains(err.Error(), ".png") {
+	if _, err := loadContentBlocks(root, []ContentBlock{{Type: "image", Path: "eval/fixtures/bad.txt"}}, ""); err == nil || !strings.Contains(err.Error(), ".png") {
 		t.Fatalf("unsupported extension: %v", err)
 	}
 }
@@ -656,12 +656,29 @@ func TestWriteTableAndJSON(t *testing.T) {
 func TestOpenProcessEngineAdapterNeedsLlama(t *testing.T) {
 	ref := ModelRef{Name: "m", Path: filepath.Join(t.TempDir(), "missing.gguf"), AdapterName: "astro", AdapterPath: "adapter.gguf", AdapterSHA256: strings.Repeat("a", 64)}
 	_, err := OpenProcessEngine(ref, "cpu", "", "auto", 0)
-	if err == nil || !strings.Contains(err.Error(), "LoRA adapter astro requires the llama backend") {
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "LoRA adapter astro requires the llama backend") {
 		t.Fatalf("adapter on cpu: %v", err)
 	}
 	_, err = OpenProcessEngine(ModelRef{Name: "img", Path: "model.gguf", Image: true}, "cpu", "", "auto", 0)
-	if err == nil || !strings.Contains(err.Error(), "image models need --library") {
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "image models need --library") {
 		t.Fatalf("image without library: %v", err)
+	}
+	_, err = OpenProcessEngine(ModelRef{Name: "img", Path: "model.gguf", Image: true}, "cpu", filepath.Join(t.TempDir(), "missing"), "auto", 0)
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "stable-diffusion.cpp library") {
+		t.Fatalf("image with missing library dir: %v", err)
+	}
+	// llama backend (explicit, or implied by a projector) without a usable library.
+	_, err = OpenProcessEngine(ModelRef{Name: "m", Path: "model.gguf"}, "llama", "", "auto", 0)
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "--library") {
+		t.Fatalf("llama without library: %v", err)
+	}
+	_, err = OpenProcessEngine(ModelRef{Name: "m", Path: "model.gguf", ProjectorPath: "proj.gguf"}, "cpu", "", "auto", 0)
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "--library") {
+		t.Fatalf("projector without library: %v", err)
+	}
+	_, err = OpenProcessEngine(ModelRef{Name: "m", Path: "model.gguf"}, "llama", filepath.Join(t.TempDir(), "nope"), "auto", 0)
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("llama with missing library dir: %v", err)
 	}
 }
 

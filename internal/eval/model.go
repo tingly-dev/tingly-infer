@@ -36,7 +36,8 @@ type ModelRef struct {
 	AdapterSHA256 string
 	// Source says how Path was found: path, env, installed or hf-cache.
 	Source string
-	// Image is true for a catalog model of the image hardware class.
+	// Image is true for a catalog model of the image hardware class, and for
+	// direct-path or env models detected as diffusion checkpoints by header.
 	Image bool
 }
 
@@ -80,44 +81,109 @@ func ResolveModel(ctx context.Context, input string, hints []ModelHint) (ModelRe
 	if err != nil {
 		return ModelRef{}, err
 	}
-	if err := attachAdapter(hints, &ref); err != nil {
+	if err := attachModelHints(ctx, hints, &ref); err != nil {
 		return ModelRef{}, err
 	}
 	return ref, nil
 }
 
-// attachAdapter resolves a suite hint's adapter_env to a pinned adapter
-// descriptor. An unset environment variable is left for Suite.SkipReason to
-// report; a variable pointing at a missing file is an explicit error.
-func attachAdapter(hints []ModelHint, ref *ModelRef) error {
+// attachModelHints applies suite hints that are independent of catalog
+// resolution: projector_env (with the catalog projector as fallback when the
+// model came from a direct path) and adapter_env. This makes vision/audio and
+// LoRA suites work with `--model <path>` or `--model env:VAR` as well as with
+// catalog names.
+func attachModelHints(ctx context.Context, hints []ModelHint, ref *ModelRef) error {
 	for _, h := range hints {
-		if h.AdapterEnv == "" {
-			continue
-		}
 		if h.Catalog != "" && ref.Catalog != "" && h.Catalog != ref.Catalog {
 			continue
 		}
-		v := strings.TrimSpace(os.Getenv(h.AdapterEnv))
-		if v == "" {
-			continue
+		if ref.ProjectorPath == "" {
+			if err := attachProjector(ctx, h, ref); err != nil {
+				return err
+			}
 		}
-		info, err := os.Stat(v)
-		if err != nil || !info.Mode().IsRegular() {
-			return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("adapter %s=%q is not a readable file", h.AdapterEnv, v)}
+		if ref.AdapterPath == "" && h.AdapterEnv != "" {
+			if err := attachAdapter(h, ref); err != nil {
+				return err
+			}
 		}
-		sha, err := FileSHA256(v)
-		if err != nil {
-			return fmt.Errorf("hash adapter %s: %w", v, err)
+	}
+	return nil
+}
+
+// catalogIdentity is swapped in tests to exercise the projector fallback
+// without requiring a full pinned model file on disk.
+var catalogIdentity = CatalogIdentity
+
+// attachProjector resolves a projector for a model whose catalog branch did
+// not already resolve one. An explicit projector_env always wins (and avoids
+// hashing the model); when it is unset, a direct-path or env model that
+// matches the hinted catalog model can use the catalog projector locations
+// (installed copy or HF cache). Other models keep no projector.
+func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
+	if h.ProjectorEnv != "" {
+		v := strings.TrimSpace(os.Getenv(h.ProjectorEnv))
+		if v != "" {
+			if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
+				return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)}
+			}
+			ref.ProjectorPath = v
+			return nil
 		}
-		name := h.Adapter
-		if name == "" {
-			name = "adapter"
-		}
-		ref.AdapterName = name
-		ref.AdapterPath = v
-		ref.AdapterSHA256 = sha
+	}
+	if h.Catalog == "" || ref.Catalog != "" {
 		return nil
 	}
+	cat, err := catalog.Load()
+	if err != nil {
+		return nil
+	}
+	m, ok := cat.Get(h.Catalog)
+	if !ok {
+		return nil
+	}
+	proj, ok := m.Projector()
+	if !ok {
+		return nil
+	}
+	if catalogIdentity(ctx, ref.Path, nil) != h.Catalog {
+		return nil
+	}
+	root, err := installRoot()
+	if err != nil {
+		return err
+	}
+	pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector")
+	if err != nil {
+		return err
+	}
+	ref.ProjectorPath = pp
+	return nil
+}
+
+// attachAdapter resolves a suite hint's adapter_env to a pinned adapter
+// descriptor. An unset environment variable is left for Suite.SkipReason to
+// report; a variable pointing at a missing file is an explicit error.
+func attachAdapter(h ModelHint, ref *ModelRef) error {
+	v := strings.TrimSpace(os.Getenv(h.AdapterEnv))
+	if v == "" {
+		return nil
+	}
+	info, err := os.Stat(v)
+	if err != nil || !info.Mode().IsRegular() {
+		return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("adapter %s=%q is not a readable file", h.AdapterEnv, v)}
+	}
+	sha, err := FileSHA256(v)
+	if err != nil {
+		return fmt.Errorf("hash adapter %s: %w", v, err)
+	}
+	name := h.Adapter
+	if name == "" {
+		name = "adapter"
+	}
+	ref.AdapterName = name
+	ref.AdapterPath = v
+	ref.AdapterSHA256 = sha
 	return nil
 }
 
@@ -127,7 +193,7 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 		return ModelRef{}, &ModelNotFoundError{Model: input, Detail: "--model is required"}
 	}
 	if info, err := os.Stat(input); err == nil && info.Mode().IsRegular() {
-		return ModelRef{Name: baseModelName(input), Path: input, Source: "path"}, nil
+		return ModelRef{Name: baseModelName(input), Path: input, Source: "path", Image: isImageModelPath(input)}, nil
 	}
 	if envName, ok := strings.CutPrefix(input, "env:"); ok {
 		return resolveEnvModel(envName)
@@ -135,7 +201,7 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 	if envNameRE.MatchString(input) {
 		if v := strings.TrimSpace(os.Getenv(input)); v != "" {
 			if info, err := os.Stat(v); err == nil && info.Mode().IsRegular() {
-				return ModelRef{Name: baseModelName(v), Path: v, Source: "env"}, nil
+				return ModelRef{Name: baseModelName(v), Path: v, Source: "env", Image: isImageModelPath(v)}, nil
 			}
 			return ModelRef{}, &ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s=%q is not a readable file", input, v)}
 		}
@@ -249,7 +315,59 @@ func resolveEnvModel(envName string) (ModelRef, error) {
 	if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
 		return ModelRef{}, &ModelNotFoundError{Model: "env:" + envName, Detail: fmt.Sprintf("%s=%q is not a readable file", envName, v)}
 	}
-	return ModelRef{Name: baseModelName(v), Path: v, Source: "env"}, nil
+	return ModelRef{Name: baseModelName(v), Path: v, Source: "env", Image: isImageModelPath(v)}, nil
+}
+
+// CatalogIdentity resolves the catalog model matching a --model argument: a
+// catalog name matches directly, while a path or env value matches when its
+// size and SHA-256 equal a catalog primary-file pin. Unknown inputs return "".
+func CatalogIdentity(ctx context.Context, input string, hints []ModelHint) string {
+	input = strings.TrimSpace(input)
+	cat, err := catalog.Load()
+	if err != nil {
+		return ""
+	}
+	if _, ok := cat.Get(input); ok {
+		return input
+	}
+	path := ""
+	if info, err := os.Stat(input); err == nil && info.Mode().IsRegular() {
+		path = input
+	} else if envName, ok := strings.CutPrefix(input, "env:"); ok {
+		path = strings.TrimSpace(os.Getenv(envName))
+	} else if envNameRE.MatchString(input) {
+		path = strings.TrimSpace(os.Getenv(input))
+	} else if ref, err := resolveModelBase(ctx, input, hints); err == nil {
+		path = ref.Path
+	}
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	// Only hash when the size matches a pinned primary file.
+	var candidates []*catalog.Model
+	for i := range cat.Models {
+		m := &cat.Models[i]
+		if f, ok := m.Primary(); ok && f.Size == info.Size() {
+			candidates = append(candidates, m)
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	sha, err := FileSHA256(path)
+	if err != nil {
+		return ""
+	}
+	for _, m := range candidates {
+		if f, ok := m.Primary(); ok && strings.EqualFold(f.SHA256, sha) {
+			return m.Name
+		}
+	}
+	return ""
 }
 
 func installRoot() (string, error) {

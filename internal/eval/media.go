@@ -49,17 +49,23 @@ func validateMediaPath(p string) error {
 // loadContentBlocks reads media files and maps YAML content blocks onto
 // contracts.Blocks. root is the repository root. Files are read at run time;
 // each image or audio block is bounded by the runtime's 8 MiB media limit.
-func loadContentBlocks(root string, blocks []ContentBlock) ([]contracts.Block, error) {
+// audioOverride, when non-empty, replaces every audio block's path (the
+// models.audio_env hint).
+func loadContentBlocks(root string, blocks []ContentBlock, audioOverride string) ([]contracts.Block, error) {
 	out := make([]contracts.Block, 0, len(blocks))
 	for i, b := range blocks {
 		switch b.Type {
 		case "text":
 			out = append(out, contracts.Block{Type: contracts.BlockText, Text: b.Text})
 		case "image", "audio":
-			if err := validateMediaPath(b.Path); err != nil {
+			path := b.Path
+			if b.Type == "audio" && audioOverride != "" {
+				path = audioOverride
+			}
+			if err := validateMediaPath(path); err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
-			full, err := resolveInsideRoot(root, b.Path)
+			full, err := resolveInsideRoot(root, path)
 			if err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
@@ -72,19 +78,19 @@ func loadContentBlocks(root string, blocks []ContentBlock) ([]contracts.Block, e
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
 			if !info.Mode().IsRegular() {
-				return nil, fmt.Errorf("content[%d]: %s is not a regular file", i, b.Path)
+				return nil, fmt.Errorf("content[%d]: %s is not a regular file", i, path)
 			}
 			if err := ensureNoSymlinkEscape(root, full); err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
 			if info.Size() > maxBytes {
-				return nil, fmt.Errorf("content[%d]: %s is %d bytes, exceeds %d-byte %s limit", i, b.Path, info.Size(), maxBytes, b.Type)
+				return nil, fmt.Errorf("content[%d]: %s is %d bytes, exceeds %d-byte %s limit", i, path, info.Size(), maxBytes, b.Type)
 			}
 			data, err := os.ReadFile(full)
 			if err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
-			mediaType, err := mediaTypeForPath(b.Type, b.Path)
+			mediaType, err := mediaTypeForPath(b.Type, path)
 			if err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}
@@ -157,14 +163,14 @@ func mediaTypeForPath(kind, p string) (string, error) {
 // buildMessages converts a chat case's YAML messages into runtime messages.
 // Plain string content stays in Message.Content; block lists are read and
 // mapped to Message.Blocks for both the native and HTTP paths.
-func buildMessages(root string, msgs []Message) ([]contracts.Message, error) {
+func buildMessages(root string, msgs []Message, audioOverride string) ([]contracts.Message, error) {
 	out := make([]contracts.Message, len(msgs))
 	for i, m := range msgs {
 		if !m.Content.List {
 			out[i] = contracts.Message{Role: m.Role, Content: m.Content.Text}
 			continue
 		}
-		blocks, err := loadContentBlocks(root, m.Content.Blocks)
+		blocks, err := loadContentBlocks(root, m.Content.Blocks, audioOverride)
 		if err != nil {
 			return nil, fmt.Errorf("messages[%d]: %w", i, err)
 		}
