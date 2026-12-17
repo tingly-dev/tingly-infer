@@ -1,0 +1,440 @@
+package evalperf
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+)
+
+// childConfig is written to a temporary file and passed to the re-executed
+// measurement process.
+type childConfig struct {
+	Mode       string  `json:"mode"` // measure or probe
+	Options    Options `json:"options"`
+	ReadyPath  string  `json:"ready_path"`
+	ResultPath string  `json:"result_path,omitempty"`
+}
+
+// readyInfo is written by the child immediately after Open returns so the
+// parent can measure order-to-ready from process spawn.
+type readyInfo struct {
+	ReadyUnixNano int64   `json:"ready_unix_nano"`
+	OpenMS        float64 `json:"open_ms"`
+}
+
+type flags struct {
+	opts        Options
+	lib         string
+	engine      string
+	concurrency string
+	hardware    string
+	out         string
+	compare     string
+	verbose     bool
+	evalChild   string
+}
+
+// Main is the entry point used by `tingly-infer eval-perf`. It returns a
+// process exit code.
+func Main(args []string, stdout, stderr io.Writer) int {
+	code, err := runCLI(args, stdout, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, "eval-perf: "+err.Error())
+		if code == 0 {
+			code = 1
+		}
+		return code
+	}
+	return code
+}
+
+func parseFlags(args []string, stderr io.Writer) (flags, error) {
+	var f flags
+	fs := flag.NewFlagSet("eval-perf", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&f.opts.Model, "model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "trusted GGUF path (default $TINGLY_QWEN or .local/qwen.gguf; catalog default qwen2.5-0.5b)")
+	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto (llama if -lib resolves, else cpu), cpu or llama")
+	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables")
+	fs.IntVar(&f.opts.Threads, "threads", 8, "GOMAXPROCS and worker threads (1..8)")
+	fs.IntVar(&f.opts.Context, "context", 2048, "context window per slot (128..8192)")
+	fs.IntVar(&f.opts.Parallel, "parallel", 4, "parallel admission slots of the concurrency runtime (1..4)")
+	fs.IntVar(&f.opts.CacheParallel, "cache-parallel", 1, "parallel admission slots of the prefix-cache runtime (1..4)")
+	fs.IntVar(&f.opts.PrefixSlots, "prefix-slots", 2, "automatic prefix cache slots of the prefix-cache runtime (1..8)")
+	fs.IntVar(&f.opts.Reps, "reps", 3, "recorded repetitions for cheap dimensions")
+	fs.IntVar(&f.opts.LongReps, "long-reps", 2, "recorded repetitions for the 1024-token TTFT prompt")
+	fs.IntVar(&f.opts.DecodeTokens, "decode-tokens", 32, "generated tokens for the decode throughput dimension")
+	fs.IntVar(&f.opts.TTFTMaxTokens, "ttft-tokens", 16, "generated tokens per TTFT request")
+	fs.StringVar(&f.concurrency, "concurrency", "1,2,4", "comma-separated concurrency levels (must include 1, max parallel)")
+	fs.IntVar(&f.opts.ConcurrencyRounds, "concurrency-rounds", 2, "rounds per concurrency level")
+	fs.DurationVar(&f.opts.StabilityDuration, "stability", 6*time.Second, "short stability run duration")
+	fs.IntVar(&f.opts.SwitchColdReps, "switch-cold-reps", 2, "cold model-switch repetitions (each reopens the model)")
+	fs.IntVar(&f.opts.ColdStartReps, "cold-start-reps", 2, "fresh-process order-to-ready repetitions")
+	fs.DurationVar(&f.opts.Timeout, "timeout", 3*time.Minute, "per-request deadline")
+	fs.StringVar(&f.opts.Name, "name", "", "override the model name in the report and output filename")
+	fs.StringVar(&f.hardware, "hardware", "", "override the hardware label in the output filename")
+	fs.BoolVar(&f.opts.SharedHost, "shared-host", true, "record in the fingerprint that the host is shared with other work")
+	fs.StringVar(&f.opts.Scope, "scope", "eval-perf", "prefix-cache scope used by the cache-hit dimension")
+	fs.StringVar(&f.out, "out", "", "report path (default eval/perf/<model>.<hardware>.json; - prints without writing)")
+	fs.StringVar(&f.compare, "compare", "", "baseline report JSON to compare against after measuring")
+	fs.BoolVar(&f.verbose, "verbose", false, "print measurement stages and child messages to stderr")
+	fs.StringVar(&f.evalChild, "eval-child", "", "internal: run one child measurement from this config file")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "usage: tingly-infer eval-perf [flags]")
+		fmt.Fprintln(stderr, "measure local inference performance and write eval/perf/<model>.<hardware>.json")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return f, err
+	}
+	f.opts.Engine = f.engine
+	levels, err := parseLevels(f.concurrency)
+	if err != nil {
+		return f, err
+	}
+	f.opts.Concurrency = levels
+	f.opts.HardwareLabel = f.hardware
+	return f, nil
+}
+
+func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
+	f, err := parseFlags(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return 1, err
+	}
+	if f.evalChild != "" {
+		if err := runChild(f.evalChild, stderr); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
+
+	// Resolve the engine/library before validation.
+	lib := resolveLib(f.lib)
+	opts := f.opts
+	switch opts.Engine {
+	case EngineAuto:
+		if lib != "" {
+			opts.Engine = EngineLlama
+			opts.Library = lib
+		} else {
+			opts.Engine = EngineCPU
+			opts.Library = ""
+		}
+	case EngineCPU:
+		opts.Library = ""
+	case EngineLlama:
+		if lib == "" {
+			return 1, errors.New("llama engine needs a usable library directory (-lib or YZMA_LIB)")
+		}
+		opts.Library = lib
+	default:
+		return 1, fmt.Errorf("unknown engine %q: use auto, cpu or llama", opts.Engine)
+	}
+	if err := opts.normalize(); err != nil {
+		return 1, err
+	}
+	if st, err := os.Stat(opts.Model); err != nil {
+		return 1, fmt.Errorf("model %q not found: the default catalog model is qwen2.5-0.5b; run `task example:qwen:fetch` or pass -model /path/to/model.gguf: %w", opts.Model, err)
+	} else if !st.Mode().IsRegular() {
+		return 1, fmt.Errorf("model %q is not a regular file", opts.Model)
+	}
+
+	workDir, err := os.MkdirTemp("", "tingly-eval-perf-")
+	if err != nil {
+		return 1, err
+	}
+	defer os.RemoveAll(workDir)
+
+	fmt.Fprintf(stderr, "eval-perf: measuring %s on %s engine (%d threads); this takes about a minute\n", opts.Model, opts.Engine, opts.Threads)
+	measureReady, orderMS, reportPtr, err := runMeasurementChild(opts, workDir, f.verbose, stderr)
+	if err != nil {
+		return 1, err
+	}
+	report := *reportPtr
+	coldReps := []float64{orderMS}
+	openReps := []float64{measureReady.OpenMS}
+	for i := 1; i < opts.ColdStartReps; i++ {
+		ready, probeOrder, err := runProbeChild(opts, workDir, i, f.verbose, stderr)
+		if err != nil {
+			return 1, err
+		}
+		coldReps = append(coldReps, probeOrder)
+		openReps = append(openReps, ready.OpenMS)
+	}
+	report.Dimensions.ColdStart = ColdStart{
+		Reps:           coldReps,
+		OrderToReadyMS: statOf(coldReps),
+		OpenReps:       openReps,
+		OpenMS:         statOf(openReps),
+	}
+	if opts.HardwareLabel == "" {
+		// Fingerprint keeps the detected hardware; the label override only
+		// affects the output path.
+	}
+	if report.Fingerprint.Hardware.SharedHost {
+		report.Notes = appendUnique(report.Notes, "host is shared: load average is recorded in fingerprint.hardware and varies with other work; timings drift with host load")
+	}
+
+	out := f.out
+	if out == "" {
+		if opts.HardwareLabel != "" {
+			out = fmt.Sprintf("eval/perf/%s.%s.json", safeName(report.Model.Name), safeName(opts.HardwareLabel))
+		} else {
+			out = DefaultOutputPath(report)
+		}
+	}
+	fmt.Fprint(stdout, FormatTable(report))
+	if out != "-" {
+		if err := WriteReport(out, report); err != nil {
+			return 1, fmt.Errorf("write %s: %w", out, err)
+		}
+		fmt.Fprintf(stdout, "\nwritten: %s\n", out)
+	}
+	if f.compare != "" {
+		baseline, err := ReadReport(f.compare)
+		if err != nil {
+			return 1, fmt.Errorf("compare %s: %w", f.compare, err)
+		}
+		fmt.Fprint(stdout, "\n")
+		fmt.Fprint(stdout, FormatComparison(CompareReports(report, baseline)))
+	}
+	return 0, nil
+}
+
+func runChild(configPath string, stderr io.Writer) error {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	var cfg childConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("decode child config: %w", err)
+	}
+	opts := cfg.Options
+	if err := opts.normalize(); err != nil {
+		return err
+	}
+	runtime.GOMAXPROCS(opts.Threads)
+	startLoad := bench.ReadLoadAvg()
+	openStart := time.Now()
+	rt, err := openMainRuntime(opts)
+	if err != nil {
+		return fmt.Errorf("open model: %w", err)
+	}
+	openMS := float64(time.Since(openStart)) / float64(time.Millisecond)
+	ready := readyInfo{ReadyUnixNano: time.Now().UnixNano(), OpenMS: openMS}
+	if err := writeJSONFile(cfg.ReadyPath, ready); err != nil {
+		rt.Close()
+		return err
+	}
+	if cfg.Mode == "probe" {
+		return rt.Close()
+	}
+	info := rt.ModelInfo()
+	status := rt.Status()
+
+	progress := func(stage string) {
+		if os.Getenv("EVAL_PERF_VERBOSE") != "" {
+			fmt.Fprintf(stderr, "eval-perf: %s\n", stage)
+		}
+	}
+	ctx := context.Background()
+	dims, err := measureAll(ctx, rt, opts, progress)
+	if err != nil {
+		return err
+	}
+	endLoad := bench.ReadLoadAvg()
+	date := time.Now().UTC().Format(time.RFC3339)
+	report := Report{
+		Schema:      Schema,
+		GeneratedAt: date,
+		Fingerprint: buildFingerprint(info, status, opts, startLoad, endLoad, date),
+		Model:       modelInfoOf(info, opts.Model, opts.Name),
+		Dimensions:  dims,
+	}
+	return writeJSONFile(cfg.ResultPath, report)
+}
+
+func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.Writer) (readyInfo, float64, *Report, error) {
+	readyPath := filepath.Join(workDir, "measure-ready.json")
+	resultPath := filepath.Join(workDir, "measure-result.json")
+	cfg := childConfig{Mode: "measure", Options: opts, ReadyPath: readyPath, ResultPath: resultPath}
+	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", 10*time.Minute, verbose, stderr)
+	if err != nil {
+		return readyInfo{}, 0, nil, err
+	}
+	data, err := os.ReadFile(resultPath)
+	if err != nil {
+		return readyInfo{}, 0, nil, fmt.Errorf("read child result: %w", err)
+	}
+	report, err := ParseReport(data)
+	if err != nil {
+		return readyInfo{}, 0, nil, err
+	}
+	return ready, orderMS, &report, nil
+}
+
+func runProbeChild(opts Options, workDir string, index int, verbose bool, stderr io.Writer) (readyInfo, float64, error) {
+	readyPath := filepath.Join(workDir, fmt.Sprintf("probe-%d-ready.json", index))
+	cfg := childConfig{Mode: "probe", Options: opts, ReadyPath: readyPath}
+	return spawnChild(cfg, opts, workDir, fmt.Sprintf("probe-%d", index), 2*time.Minute, verbose, stderr)
+}
+
+func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout time.Duration, verbose bool, stderr io.Writer) (readyInfo, float64, error) {
+	cfgPath := filepath.Join(workDir, name+"-config.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return readyInfo{}, 0, err
+	}
+	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+		return readyInfo{}, 0, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return readyInfo{}, 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, "eval-perf", "-eval-child", cfgPath)
+	cmd.Env = append(os.Environ(), "GOMAXPROCS="+strconv.Itoa(opts.Threads))
+	if verbose {
+		cmd.Env = append(cmd.Env, "EVAL_PERF_VERBOSE=1")
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if verbose {
+		cmd.Stderr = io.MultiWriter(&out, stderr)
+	} else {
+		cmd.Stderr = &out
+	}
+	start := time.Now()
+	runErr := cmd.Run()
+	if runErr != nil {
+		reason := strings.TrimSpace(out.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			reason = fmt.Sprintf("child exceeded %s: %s", timeout, reason)
+		}
+		return readyInfo{}, 0, fmt.Errorf("eval-perf %s child: %w: %s", name, runErr, tail(reason, 600))
+	}
+	readyData, err := os.ReadFile(cfg.ReadyPath)
+	if err != nil {
+		return readyInfo{}, 0, fmt.Errorf("read ready file: %w", err)
+	}
+	var ready readyInfo
+	if err := json.Unmarshal(readyData, &ready); err != nil {
+		return readyInfo{}, 0, fmt.Errorf("decode ready file: %w", err)
+	}
+	orderMS := float64(time.Unix(0, ready.ReadyUnixNano).Sub(start)) / float64(time.Millisecond)
+	if orderMS < 0 {
+		orderMS = 0
+	}
+	return ready, orderMS, nil
+}
+
+func writeJSONFile(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(path, append(data, '\n'))
+}
+
+func appendUnique(list []string, value string) []string {
+	for _, s := range list {
+		if s == value {
+			return list
+		}
+	}
+	return append(list, value)
+}
+
+func parseLevels(s string) ([]int, error) {
+	seen := map[int]bool{}
+	var levels []int
+	for _, field := range strings.Split(s, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		n, err := strconv.Atoi(field)
+		if err != nil || n < 1 || n > 4 {
+			return nil, fmt.Errorf("invalid concurrency level %q: use comma-separated values 1..4", field)
+		}
+		if seen[n] {
+			return nil, fmt.Errorf("duplicate concurrency level %d", n)
+		}
+		seen[n] = true
+		levels = append(levels, n)
+	}
+	if len(levels) == 0 {
+		return nil, errors.New("no concurrency levels selected")
+	}
+	if !seen[1] {
+		return nil, errors.New("concurrency levels must include 1 as the degradation baseline")
+	}
+	return levels, nil
+}
+
+// resolveLib mirrors script/bench: explicit path first, then YZMA_LIB, then
+// the managed lib/<version>/<os>-<arch>-* pack (CPU first).
+func resolveLib(value string) string {
+	if value == "none" {
+		return ""
+	}
+	if value != "" && value != "auto" {
+		if usableDir(value) {
+			return value
+		}
+		return ""
+	}
+	if env := os.Getenv("YZMA_LIB"); usableDir(env) {
+		return env
+	}
+	pattern := filepath.Join("lib", llamapack.Version, runtime.GOOS+"-"+runtime.GOARCH+"-*")
+	dirs, _ := filepath.Glob(pattern)
+	sort.Strings(dirs)
+	for _, dir := range dirs {
+		if strings.HasSuffix(dir, "-cpu") && usableDir(dir) {
+			return dir
+		}
+	}
+	for _, dir := range dirs {
+		if usableDir(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
+func usableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	return err == nil && st.IsDir()
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}

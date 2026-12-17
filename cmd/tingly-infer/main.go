@@ -71,6 +71,8 @@ func runMain(args []string) error {
 			return runLicenses(args[1:], os.Stdout)
 		case "eval":
 			return runEval(args[1:], os.Stdout)
+		case "eval-perf":
+			return runEvalPerf(args[1:], os.Stdout)
 		}
 	}
 	return run()
