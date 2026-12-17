@@ -75,6 +75,90 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - 报告记录机器、核数、起止 loadavg 和线程数。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 依赖 Linux `VmHWM`，其他平台显示 `-`。
 - 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格和缺库拒绝路径，真实基线见 [HISTORY](../HISTORY.md)。
 
+## 本地性能评测
+
+[评测模块](../internal/evalperf/measure.go)和子命令 `tingly-infer eval-perf`（`task eval:perf`）回答“这台机器上本地小模型的服务体验如何”，面向的是单机、小规模部署而不是高并发吞吐。它独立于 `internal/bench` 的语义评测与质量评测框架（`internal/eval`），只关注用户能感知的性能：从下单到可用、短提示首 token、解码速率、常驻内存、模型切换、2–4 并发退化、前缀缓存收益、磁盘占用和短时稳定性。
+
+```text
+父进程（空白进程）
+  ├─ 测量子进程：Open → 记录就绪 → 预热 → 标定提示 → TTFT → 解码 → 并发 → 稳定性
+  │                → 模型切换（热/冷重开）→ 内存快照 → 换用前缀缓存实例 → 缓存命中 → 磁盘
+  ├─ 冷启动探针子进程（可选重复）：Open → 记录就绪 → 退出
+  ↓
+JSON 报告 eval/perf/<model>.<hardware>.json ──→ 表格；--compare 基线 → 分维度变化与判定
+```
+
+### 运行与基线
+
+默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
+
+```sh
+# 准备权重（已有缓存时无需下载）
+task example:qwen:fetch
+
+# 本机基线：Qwen2.5-0.5B Q8_0，GoInfer CPU，8 线程；约 80 秒
+task eval:perf ENGINE=cpu
+
+# 同一配置重跑并与已提交基线比较（指纹不一致会警告但仍输出对比）
+# 自动输出路径若与基线相同会改写到 .local/eval-perf/，不会覆盖已提交基线
+task eval:perf ENGINE=cpu COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
+# 显式指定 OUT 与基线相同会被拒绝
+task eval:perf ENGINE=cpu OUT=.local/new.json COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
+
+# llama.cpp 路径
+task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
+```
+
+已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得，配置和原始重复样本都写在报告里。`eval/perf/` 只保存报告 JSON，不保存权重。
+
+### 指纹与可比性
+
+报告顶层含 `schema: "tingly-infer/eval-perf-v1"`、`generated_at`、`fingerprint`、`model`、`dimensions` 与 `notes`。指纹的顶层字段与质量评测基线一致：
+
+| 字段 | 内容 |
+|---|---|
+| `model_sha256` | GGUF 全文 SHA-256 |
+| `quant` | GGUF 量化类型（如 `Q8_0`） |
+| `engine` | `goinfer-cpu` 或 `llama`（与质量评测基线一致） |
+| `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13171>` |
+| `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
+| `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`，另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
+| `os` | `GOOS/GOARCH` |
+| `date` | 生成时间（RFC3339 UTC） |
+
+`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
+
+### 维度与口径
+
+- **冷启动（order-to-ready）**：父进程从启动空白子进程起，到子进程 `Open` 返回并写出就绪时间戳为止的墙钟时间；`load_ms` 是子进程内 `Open` 自身耗时（含摘要校验与加载）。默认 2 次重复：测量子进程一次，另一个只加载后立即退出的探针子进程一次。计时用子进程写入的 Unix 时间戳与父进程启动时间对齐，避免轮询误差。
+- **TTFT（16/128/1024 token 目标）**：按目标 token 数用真实分词器标定提示，记录每次请求观测器的 `ttft_ms`、实测 prompt token 数、prefill 速率和范围。1024 目标默认重复 2 次，其余 3 次。Qwen ChatML 的 system/user 框架本身约 20 个 token，最短又能让贪心生成填满预算的短提示实测为 21 token；`target_tokens` 保留 16 并在 `prompt_tokens` 记录实测值，不把框架算成内容。长度目标用指令单独探测一次的基准 token 与一次填充探测估计字符/token 斜率，避免 1024 标定反复预填充拖慢整轮。
+- **解码速率**：短提示上贪心生成 `-decode-tokens`（默认 32）token，取请求观测器的 `decode_tokens_per_second`（缺失时退回 `(输出 token-1)/(总耗时-TTFT)`），同时记录 TTFT 与总耗时。所有定量生成断言输出 token 数恰好等于上限，避免 EOS 提前结束造成不可比。
+- **常驻内存**：稳定性循环中经 `/proc/self/statm` 采样当前 RSS（并给出中位数与范围），`peak_rss_mib` 取进程 `VmHWM`（包含原生引擎分配，即 `internal/bench` 的峰值 RSS 口径）；`engine_memory_source` 标明来源，引擎通过 `Status` 暴露 KV 字节（llama.cpp）或显存放置实测（llama GPU）时附加 `engine_kv_cache_mib`/`engine_placement_mib`。GoInfer 没有额外的引擎内存计数器，此时峰值就是 `VmHWM`。
+- **模型切换**：热切换是已常驻模型的第一个 token 延迟（`resident_first_token_ms`，3 次）；冷切换先关闭当前实例再重新打开并发出请求，`cold_open_ms` 是打开耗时，`cold_to_first_token_ms` 从关闭起算到首 token（含关闭、打开和 TTFT）。为节省时间冷切换默认 2 次，`-switch-cold-reps` 可调整。
+- **并发 2–4 退化**：在同一个运行时上以 1、2、4 并发（`-concurrency`，需包含 1）同时发出固定提示请求，默认 2 轮；记录每档全部请求的 TTFT/总耗时/解码速率、每轮墙钟和聚合输出吞吐，`ttft_degradation_percent`/`total_degradation_percent` 相对并发 1 中位数。
+- **缓存命中收益**：`same_prompt` 清空前缀后先冷请求再同提示热请求；`system_prompt` 用同一段 system 提示搭配两个不同短问题，验证系统前缀被复用。每轮记录冷/热 TTFT、热请求 `cached_tokens` 与 `ttft_reduction_percent = (冷中位数-热中位数)/冷中位数`。
+- **磁盘占用**：模型 GGUF 文件的字节数和 MiB。
+- **短时稳定性**：默认 6 秒连续小请求，记录迭代次数、错误数、TTFT/解码/总耗时分布、起止 RSS 与增长、进程峰值。
+- **两个运行时**：2048 上下文下，单模型 8192 位置预算最多容纳 4 个上下文。并发 4 运行时用 `parallel=4` 且不占前缀槽；前缀缓存运行时用 `cache_parallel=1` 加 2 个前缀槽，单独重新打开模型。主运行时的内存快照在打开缓存实例之前采集，避免把两份权重算进常驻内存。两个配置都写入指纹 `config`。
+
+### 比较阈值
+
+`CompareReports` 用各指标中位数相对基线的百分比变化判定：绝对值在容差内为 `pass`；更优超过容差为 `improve`，更差超过容差为 `regress`；方向由指标定义（延迟/内存/退化百分比越低越好，吞吐/缓存收益百分比越高越好）。基线为 0 且当前非 0 时按方向判定，0 到 0 为 `pass`。`FormatComparison` 输出警告、`baseline/current/change/tol/verdict` 表与计数汇总。阈值是当前共享主机上的起点，正式回归应在固定负载下收紧或按设备重设：
+
+| 指标类别 | 容差（默认） | 说明 |
+|---|---:|---|
+| 冷启动、TTFT、解码/切换/缓存延迟、稳定性延迟 | 15% | 共享主机波动，内存笔记记录过 ≥10% 摆动 |
+| 解码吞吐、稳定性解码速率 | 10% | 吞吐方向相反 |
+| 并发 2/4 的 TTFT/总耗时及退化百分比 | 20% | 并发抢占受其他负载影响更大 |
+| RSS、峰值 RSS、引擎内存、稳定性 RSS 增长 | 10% | 分配器保留与调度波动 |
+| 缓存 TTFT 降低百分比 | 15% | 收益比例受冷/热基线影响 |
+| 磁盘模型占用 | 5% | 几乎确定，量化或换模型即变化 |
+| 稳定性错误数 | 0 | 任何新增错误都视为回归 |
+
+### 测试
+
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。
+
 ## 基准比较
 
 保留原始样本并按可比配置评测。

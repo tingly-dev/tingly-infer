@@ -21,6 +21,39 @@
 | 2026-12-16 | 本分支 | 音频对拍转正：LFM2-Audio 权重/投影从缓存解析，WAV 入库；12/12 pass |
 | 2026-12-16 | 本分支 | 发行包与容器：四平台归档 + SHA256SUMS/manifest、install.sh、slim/cpu 镜像冒烟 |
 | 2026-12-16 | 本分支 | 安装器衔接 setup/doctor/bundle；cpu 镜像改由 setup 从目录生成配置与下载计划，重建后冒烟通过 |
+| 2026-12-17 | 本分支 | 本地性能评测 `task eval:perf`：独立 `internal/evalperf`，基线写入 `eval/perf/`，含指纹、阈值比较与真实机测量 |
+
+## 2026-12-17 · 本地性能评测轨道与基线
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0，GoInfer v0.27.0（纯 Go CPU）。
+Qwen2.5-0.5B Instruct Q8_0（`ca59ca7f…844e`，644.4 MiB），2048 上下文，greedy，
+8 线程，重复 3 次（1024 提示 2 次，冷切换 2 次），前缀缓存 2 槽，并发 1/2/4 各 2 轮，
+稳定性 6 秒。共享主机 loadavg 23.89/28.86/20.50 → 24.98/27.57/20.68，报告把
+起止 loadavg 和 `shared_host` 写进指纹，只作溯源，不参与可比性判定。
+
+新增 `tingly-infer eval-perf`（`task eval:perf`，[实现](internal/evalperf/measure.go)）和
+`eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json` 基线。约 82 秒完成全部维度：
+
+| 维度 | 结果（中位数，范围） |
+|---|---:|
+| 冷启动 order-to-ready | 3.69 s（3.11–4.27 s） |
+| 模型切换 热/冷 | 0.16 s / 4.29 s |
+| TTFT 16 / 128 / 1024 目标 token | 127 ms / 743 ms / 6.44 s |
+| 解码 | 48.9 tok/s（48.1–49.2） |
+| 常驻 RSS / 进程峰值 | 1245 MiB / 1656 MiB |
+| 并发 2 / 4 TTFT 退化 | +81.2% / +230.3% |
+| 同一提示缓存收益 | 97.2%（879 → 24.8 ms） |
+| system 提示缓存收益 | 87.1%（813 → 105 ms） |
+| 短时稳定性 | 20 次请求 0 错误，RSS 增长 8.1 MiB |
+
+16 token 目标在 Qwen ChatML 模板下无法达到：system/user 框架加最短长生成提示实测
+21 token，报告同时记录目标与实测值，不把框架算作提示内容。另外，2048 上下文下
+8192 位置预算不允许同时开 `parallel=4` 和前缀槽，所以并发用主运行时，缓存命中用
+独立的 `parallel=1 + 2 前缀槽` 实例并在主运行时内存快照之后才打开。单元测试覆盖阈值、
+统计、序列化/解析、指纹形状与不匹配警告；`TestLiveMeasurement` 由
+`TINGLY_EVALPERF_LIVE=1` 门控。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、
+`task docs:check`、`task check:generated` 通过；llama.cpp b13171 路径用缩减参数验证过
+（引擎与 KV 指标正常），基线以 GoInfer CPU 记录。
 
 ## 2026-12-16 · 音频对拍用例转正
 

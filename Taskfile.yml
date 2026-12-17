@@ -321,6 +321,21 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
+  eval:perf:
+    desc: Measure local performance dimensions and write eval/perf/<model>.<hardware>.json (COMPARE=baseline.json, ENGINE=cpu|llama|auto)
+    env:
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
+      INFER_LIB: '{{.LIB}}'
+      EVAL_ENGINE: '{{.ENGINE | default "auto"}}'
+      EVAL_COMPARE: '{{.COMPARE}}'
+      EVAL_OUT: '{{.OUT}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer eval-perf
+        -model "$INFER_MODEL" -lib "$INFER_LIB" -engine "$EVAL_ENGINE"
+        {{if .OUT}}-out "$EVAL_OUT"{{end}}
+        {{if .COMPARE}}-compare "$EVAL_COMPARE"{{end}} {{.CLI_ARGS}}
+
   stress:
     desc: Run the cross-feature chaos suite RUNS times under -race (DURATION per run)
     env:
