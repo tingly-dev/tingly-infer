@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "audio",
   "model": "lfm2-audio",
-  "date": "2026-12-17T12:23:30Z",
+  "date": "2026-12-17T12:36:52Z",
   "summary": {
     "passed": 13,
     "failed": 0,
@@ -79,7 +79,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 53,
       "completion_tokens": 10,
-      "duration_ms": 1858,
+      "duration_ms": 1809,
       "runs": 2
     },
     {
@@ -102,7 +102,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 55,
       "completion_tokens": 10,
-      "duration_ms": 945,
+      "duration_ms": 903,
       "runs": 1
     },
     {
@@ -125,7 +125,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 53,
       "completion_tokens": 10,
-      "duration_ms": 971,
+      "duration_ms": 919,
       "runs": 1
     },
     {
@@ -148,7 +148,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 56,
       "completion_tokens": 10,
-      "duration_ms": 951,
+      "duration_ms": 922,
       "runs": 1
     },
     {
@@ -176,7 +176,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 55,
       "completion_tokens": 53,
-      "duration_ms": 2545,
+      "duration_ms": 2383,
       "runs": 1
     },
     {
@@ -199,7 +199,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 54,
       "completion_tokens": 7,
-      "duration_ms": 933,
+      "duration_ms": 883,
       "runs": 1
     },
     {
@@ -222,7 +222,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 53,
       "completion_tokens": 48,
-      "duration_ms": 2570,
+      "duration_ms": 2357,
       "runs": 1
     },
     {
@@ -245,7 +245,7 @@
       "finish_reason": "length",
       "prompt_tokens": 51,
       "completion_tokens": 32,
-      "duration_ms": 1844,
+      "duration_ms": 1932,
       "runs": 1
     },
     {
@@ -268,7 +268,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 54,
       "completion_tokens": 5,
-      "duration_ms": 782,
+      "duration_ms": 821,
       "runs": 1
     },
     {
@@ -291,7 +291,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 60,
       "completion_tokens": 18,
-      "duration_ms": 1263,
+      "duration_ms": 1381,
       "runs": 1
     },
     {
@@ -314,7 +314,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 56,
       "completion_tokens": 10,
-      "duration_ms": 927,
+      "duration_ms": 1106,
       "runs": 1
     },
     {
@@ -337,7 +337,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 58,
       "completion_tokens": 11,
-      "duration_ms": 984,
+      "duration_ms": 1032,
       "runs": 1
     },
     {
@@ -365,7 +365,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 56,
       "completion_tokens": 29,
-      "duration_ms": 1825,
+      "duration_ms": 1777,
       "runs": 1
     }
   ],
@@ -377,7 +377,7 @@
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "backend": "llama",
-      "compute_quant": "auto",
+      "compute_quant": "gguf",
       "context": 2048,
       "count": 1,
       "default_max_tokens": 64,
@@ -394,6 +394,6 @@
       "gpu": "none"
     },
     "os": "linux/amd64",
-    "date": "2026-12-17T12:23:30Z"
+    "date": "2026-12-17T12:36:52Z"
   }
 }

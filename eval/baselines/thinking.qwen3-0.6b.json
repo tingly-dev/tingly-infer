@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "thinking",
   "model": "qwen3-0.6b",
-  "date": "2026-12-17T12:21:55Z",
+  "date": "2026-12-17T12:35:24Z",
   "summary": {
     "passed": 20,
     "failed": 0,
@@ -93,7 +93,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 7,
-      "duration_ms": 335,
+      "duration_ms": 381,
       "runs": 1
     },
     {
@@ -121,7 +121,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 2,
-      "duration_ms": 187,
+      "duration_ms": 216,
       "runs": 1
     },
     {
@@ -150,7 +150,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 20,
       "completion_tokens": 5,
-      "duration_ms": 662,
+      "duration_ms": 638,
       "runs": 2
     },
     {
@@ -178,7 +178,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 28,
       "completion_tokens": 13,
-      "duration_ms": 543,
+      "duration_ms": 637,
       "runs": 1
     },
     {
@@ -206,7 +206,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 27,
       "completion_tokens": 6,
-      "duration_ms": 344,
+      "duration_ms": 450,
       "runs": 1
     },
     {
@@ -234,7 +234,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 13,
-      "duration_ms": 638,
+      "duration_ms": 633,
       "runs": 1
     },
     {
@@ -262,7 +262,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 13,
-      "duration_ms": 598,
+      "duration_ms": 595,
       "runs": 1
     },
     {
@@ -291,7 +291,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 25,
-      "duration_ms": 1054,
+      "duration_ms": 869,
       "runs": 1
     },
     {
@@ -320,7 +320,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 33,
-      "duration_ms": 1323,
+      "duration_ms": 1146,
       "runs": 1
     },
     {
@@ -349,7 +349,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 15,
-      "duration_ms": 642,
+      "duration_ms": 619,
       "runs": 1
     },
     {
@@ -378,7 +378,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 34,
-      "duration_ms": 1210,
+      "duration_ms": 1177,
       "runs": 1
     },
     {
@@ -407,7 +407,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 37,
-      "duration_ms": 1471,
+      "duration_ms": 1246,
       "runs": 1
     },
     {
@@ -436,7 +436,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 60,
-      "duration_ms": 2081,
+      "duration_ms": 2031,
       "runs": 1
     },
     {
@@ -465,7 +465,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 13,
-      "duration_ms": 587,
+      "duration_ms": 540,
       "runs": 1
     },
     {
@@ -489,7 +489,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 25,
-      "duration_ms": 1027,
+      "duration_ms": 1067,
       "runs": 1
     },
     {
@@ -513,7 +513,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 25,
-      "duration_ms": 1027,
+      "duration_ms": 844,
       "runs": 1
     },
     {
@@ -542,7 +542,7 @@
       "finish_reason": "length",
       "prompt_tokens": 18,
       "completion_tokens": 16,
-      "duration_ms": 598,
+      "duration_ms": 470,
       "runs": 1
     },
     {
@@ -589,7 +589,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 33,
-      "duration_ms": 1245,
+      "duration_ms": 933,
       "runs": 1
     },
     {
@@ -618,7 +618,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 32,
-      "duration_ms": 1201,
+      "duration_ms": 1038,
       "runs": 1
     }
   ],
@@ -645,6 +645,6 @@
       "gpu": "none"
     },
     "os": "linux/amd64",
-    "date": "2026-12-17T12:21:55Z"
+    "date": "2026-12-17T12:35:24Z"
   }
 }

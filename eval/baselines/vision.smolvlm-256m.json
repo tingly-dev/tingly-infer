@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "vision",
   "model": "smolvlm-256m",
-  "date": "2026-12-17T12:22:43Z",
+  "date": "2026-12-17T12:36:07Z",
   "summary": {
     "passed": 16,
     "failed": 0,
@@ -67,7 +67,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 5922,
+      "duration_ms": 4384,
       "runs": 2
     },
     {
@@ -95,7 +95,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2268,
+      "duration_ms": 2154,
       "runs": 1
     },
     {
@@ -123,7 +123,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2165,
+      "duration_ms": 2171,
       "runs": 1
     },
     {
@@ -151,7 +151,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2329,
+      "duration_ms": 2300,
       "runs": 1
     },
     {
@@ -174,7 +174,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2043,
+      "duration_ms": 2197,
       "runs": 1
     },
     {
@@ -197,7 +197,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2461,
+      "duration_ms": 2185,
       "runs": 1
     },
     {
@@ -220,7 +220,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2481,
+      "duration_ms": 2144,
       "runs": 1
     },
     {
@@ -243,7 +243,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 155,
       "completion_tokens": 2,
-      "duration_ms": 2036,
+      "duration_ms": 2111,
       "runs": 1
     },
     {
@@ -266,7 +266,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 151,
       "completion_tokens": 1,
-      "duration_ms": 2049,
+      "duration_ms": 2178,
       "runs": 1
     },
     {
@@ -289,7 +289,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 151,
       "completion_tokens": 1,
-      "duration_ms": 2171,
+      "duration_ms": 2131,
       "runs": 1
     },
     {
@@ -312,7 +312,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 151,
       "completion_tokens": 1,
-      "duration_ms": 2100,
+      "duration_ms": 2137,
       "runs": 1
     },
     {
@@ -335,7 +335,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 151,
       "completion_tokens": 1,
-      "duration_ms": 2018,
+      "duration_ms": 2176,
       "runs": 1
     },
     {
@@ -358,7 +358,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 154,
       "completion_tokens": 2,
-      "duration_ms": 2052,
+      "duration_ms": 2161,
       "runs": 1
     },
     {
@@ -381,7 +381,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 154,
       "completion_tokens": 2,
-      "duration_ms": 2137,
+      "duration_ms": 2221,
       "runs": 1
     },
     {
@@ -404,7 +404,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 154,
       "completion_tokens": 2,
-      "duration_ms": 2172,
+      "duration_ms": 2185,
       "runs": 1
     },
     {
@@ -427,7 +427,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 154,
       "completion_tokens": 2,
-      "duration_ms": 2123,
+      "duration_ms": 2179,
       "runs": 1
     }
   ],
@@ -439,7 +439,7 @@
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "backend": "llama",
-      "compute_quant": "auto",
+      "compute_quant": "gguf",
       "context": 2048,
       "count": 1,
       "default_max_tokens": 64,
@@ -456,6 +456,6 @@
       "gpu": "none"
     },
     "os": "linux/amd64",
-    "date": "2026-12-17T12:22:43Z"
+    "date": "2026-12-17T12:36:07Z"
   }
 }
