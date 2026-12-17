@@ -64,3 +64,20 @@ func TestRunCLIExplicitUnusableLibFailsInsteadOfFallingBack(t *testing.T) {
 		})
 	}
 }
+
+func TestRunCLICPUEngineIgnoresUnusableLib(t *testing.T) {
+	t.Setenv("YZMA_LIB", "")
+	missing := filepath.Join(t.TempDir(), "no-such-llama-lib")
+	missingModel := filepath.Join(t.TempDir(), "missing-model.gguf")
+	var stdout, stderr bytes.Buffer
+	code, err := runCLI([]string{"-engine", EngineCPU, "-lib", missing, "-model", missingModel}, &stdout, &stderr)
+	if err == nil || code != 1 {
+		t.Fatalf("runCLI(cpu, unusable lib) = %d, %v; want model error", code, err)
+	}
+	if strings.Contains(err.Error(), missing) {
+		t.Fatalf("cpu engine should ignore -lib, got library error: %v", err)
+	}
+	if !strings.Contains(err.Error(), missingModel) {
+		t.Fatalf("expected model error, got: %v", err)
+	}
+}

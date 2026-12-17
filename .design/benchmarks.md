@@ -90,7 +90,7 @@ JSON 报告 eval/perf/<model>.<hardware>.json ──→ 表格；--compare 基�
 
 ### 运行与基线
 
-默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
+默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；选择 `auto`/`llama` 时，显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU；显式 `-engine cpu` 不使用库路径。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
 
 ```sh
 # 准备权重（已有缓存时无需下载）

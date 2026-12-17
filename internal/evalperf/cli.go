@@ -69,7 +69,7 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.opts.Model, "model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "trusted GGUF path (default $TINGLY_QWEN or .local/qwen.gguf; catalog default qwen2.5-0.5b)")
 	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto (llama if -lib resolves, else cpu), cpu or llama")
-	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables (an explicit unusable path is an error)")
+	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables (an explicit unusable path is an error for auto/llama)")
 	fs.IntVar(&f.opts.Threads, "threads", 8, "GOMAXPROCS and worker threads (1..8)")
 	fs.IntVar(&f.opts.Context, "context", 2048, "context window per slot (128..8192)")
 	fs.IntVar(&f.opts.Parallel, "parallel", 4, "parallel admission slots of the concurrency runtime (1..4)")
@@ -127,29 +127,32 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 	}
 
 	// Resolve the engine/library before validation. An explicit library path
-	// that is unusable is an error: silently falling back to GoInfer CPU would
-	// measure a different engine than the operator asked for.
-	lib, err := resolveLib(f.lib)
-	if err != nil {
-		return 1, err
-	}
+	// that is unusable is an error for auto/llama: silently falling back to
+	// GoInfer CPU would measure a different engine than the operator asked
+	// for. An explicit cpu engine does not use the llama.cpp library at all.
 	opts := f.opts
 	switch opts.Engine {
-	case EngineAuto:
-		if lib != "" {
-			opts.Engine = EngineLlama
-			opts.Library = lib
-		} else {
-			opts.Engine = EngineCPU
-			opts.Library = ""
-		}
 	case EngineCPU:
 		opts.Library = ""
-	case EngineLlama:
-		if lib == "" {
-			return 1, errors.New("llama engine needs a usable library directory (-lib or YZMA_LIB)")
+	case EngineAuto, EngineLlama:
+		lib, err := resolveLib(f.lib)
+		if err != nil {
+			return 1, err
 		}
-		opts.Library = lib
+		if opts.Engine == EngineAuto {
+			if lib != "" {
+				opts.Engine = EngineLlama
+				opts.Library = lib
+			} else {
+				opts.Engine = EngineCPU
+				opts.Library = ""
+			}
+		} else {
+			if lib == "" {
+				return 1, errors.New("llama engine needs a usable library directory (-lib or YZMA_LIB)")
+			}
+			opts.Library = lib
+		}
 	default:
 		return 1, fmt.Errorf("unknown engine %q: use auto, cpu or llama", opts.Engine)
 	}
