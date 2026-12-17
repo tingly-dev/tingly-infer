@@ -178,10 +178,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("model %s: %w", modelAbs, statErr)
 	}
 	ramTotal, ramAvail := hostMemory()
-	for _, p := range plans {
-		fp := estimateFootprint(modelBytes, p.Worker.Context, p.Worker.Parallel, p.Worker.Sessions, 0, guardKVBytesToken)
-		if err := checkHostBudget(p.Name, fp, ramAvail, ramTotal); err != nil {
-			return err
+	if !o.dryRun {
+		for _, p := range plans {
+			fp := estimateFootprint(modelBytes, p.Worker.Context, p.Worker.Parallel, p.Worker.Sessions, 0, guardKVBytesToken)
+			if err := checkHostBudget(p.Name, fp, ramAvail, ramTotal); err != nil {
+				return err
+			}
 		}
 	}
 	if o.dryRun {

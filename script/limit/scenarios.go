@@ -76,15 +76,16 @@ func parseScenarioList(spec string) ([]string, error) {
 
 // scenarioPlan is one fully resolved scenario configuration.
 type scenarioPlan struct {
-	Name         string
-	Worker       WorkerConfig
-	Config       scenarioConfig
-	PromptTarget int
-	MaxTokens    int
-	Clients      int
-	BatchItems   int
-	Duration     time.Duration
-	Notes        []string
+	Name           string
+	Worker         WorkerConfig
+	Config         scenarioConfig
+	PromptTarget   int
+	MaxTokens      int
+	Clients        int
+	BatchItems     int
+	Duration       time.Duration
+	RequestTimeout time.Duration
+	Notes          []string
 }
 
 func normalizeWorker(c WorkerConfig) WorkerConfig {
@@ -169,6 +170,20 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 			p.Notes = append(p.Notes, "mixed uses context 1024 so parallel 4 + sessions 2 fits the 8192-position budget (6*1024=6144); near-context prompts target ~85% of it")
 		default:
 			return nil, fmt.Errorf("unknown scenario %q", name)
+		}
+		switch name {
+		case "context":
+			p.RequestTimeout = 4 * time.Minute
+		case "concurrency":
+			p.RequestTimeout = 60 * time.Second
+		case "long":
+			p.RequestTimeout = 3 * time.Minute
+		case "batch":
+			p.RequestTimeout = 2 * time.Minute
+		case "memory":
+			p.RequestTimeout = time.Minute
+		case "mixed":
+			p.RequestTimeout = 90 * time.Second
 		}
 		if err := p.Worker.validate(); err != nil {
 			return nil, fmt.Errorf("scenario %s: %w", name, err)
@@ -328,6 +343,19 @@ func (sr *scenarioRun) shutdown(settle time.Duration, allowG, allowFD int) snaps
 			"the worker leaked disk KV files; check shutdown cleanup")
 	}
 	return final
+}
+
+// childContext bounds one HTTP request under parent (nil means background) so
+// a hung worker fails the scenario instead of blocking the tool forever.
+func (sr *scenarioRun) childContext(parent context.Context) (context.Context, context.CancelFunc) {
+	t := sr.plan.RequestTimeout
+	if t <= 0 {
+		t = 2 * time.Minute
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, t)
 }
 
 func (sr *scenarioRun) exclude(id string) {
@@ -515,7 +543,9 @@ func runConcurrency(sr *scenarioRun) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i] = w.streamChat(context.Background(), longPrompt, sr.plan.MaxTokens, fmt.Sprintf("limit-concurrency-%02d", i), false)
+			rctx, rcancel := sr.childContext(nil)
+			defer rcancel()
+			results[i] = w.streamChat(rctx, longPrompt, sr.plan.MaxTokens, fmt.Sprintf("limit-concurrency-%02d", i), false)
 		}(i)
 	}
 	wallStart := time.Now()
@@ -979,6 +1009,7 @@ func runMixed(sr *scenarioRun) {
 	// workload stats through their request ids.
 	nearTarget := plan.Worker.Context * 85 / 100
 	nearPrompt := densePrompt(8)
+	nearCalErr := ""
 	{
 		calCtx, calCancel := context.WithTimeout(context.Background(), time.Minute)
 		pa, ea := w.chatNonStream(calCtx, densePrompt(32), 1, "limit-cal-mix-a", "")
@@ -986,10 +1017,23 @@ func runMixed(sr *scenarioRun) {
 		calCancel()
 		sr.exclude(pa.RequestID)
 		sr.exclude(pb.RequestID)
-		if ea == nil && eb == nil && pa.Status == 200 && pb.Status == 200 {
-			if words, _, _, err := fitPromptWords(nearTarget, pa.PromptTokens, pb.PromptTokens, 32, 128); err == nil {
-				if p := densePrompt(words); len(p) <= maxTextBytes-1024 {
-					nearPrompt = p
+		switch {
+		case ea != nil:
+			nearCalErr = fmt.Sprintf("calibration probe a failed: %v", ea)
+		case eb != nil:
+			nearCalErr = fmt.Sprintf("calibration probe b failed: %v", eb)
+		case pa.Status != 200 || pb.Status != 200:
+			nearCalErr = fmt.Sprintf("calibration probes returned status %d/%d", pa.Status, pb.Status)
+		default:
+			words, slope, overhead, err := fitPromptWords(nearTarget, pa.PromptTokens, pb.PromptTokens, 32, 128)
+			if err != nil {
+				nearCalErr = err.Error()
+			} else if p := densePrompt(words); len(p) > maxTextBytes-1024 {
+				nearCalErr = fmt.Sprintf("calibrated prompt is %d bytes, over the %d-byte text limit margin", len(p), maxTextBytes-1024)
+			} else {
+				nearPrompt = p
+				if est := overhead + slope*float64(words); est < float64(nearTarget)*0.8 || est > float64(nearTarget)*1.2 {
+					nearCalErr = fmt.Sprintf("calibrated estimate %.0f tokens outside 80-120%% of target %d", est, nearTarget)
 				}
 			}
 		}
@@ -1014,7 +1058,9 @@ func runMixed(sr *scenarioRun) {
 					MaxTokens: 4,
 				}
 			}
-			out, err := w.postBatch(reqCtx, modelID, items, fmt.Sprintf("limit-mixed-batch-%d", idx))
+			bctx, bcancel := sr.childContext(reqCtx)
+			out, err := w.postBatch(bctx, modelID, items, fmt.Sprintf("limit-mixed-batch-%d", idx))
+			bcancel()
 			mu.Lock()
 			defer mu.Unlock()
 			ct.batchCalls.Add(1)
@@ -1115,7 +1161,9 @@ func runMixed(sr *scenarioRun) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				res := w.streamChat(reqCtx, shortPrompt(1000+i), 24, fmt.Sprintf("limit-mixed-burst-%02d", i), false)
+				rctx, rcancel := sr.childContext(reqCtx)
+				defer rcancel()
+				res := w.streamChat(rctx, shortPrompt(1000+i), 24, fmt.Sprintf("limit-mixed-burst-%02d", i), false)
 				countStream(res, "stream")
 			}(i)
 		}
@@ -1139,13 +1187,15 @@ func runMixed(sr *scenarioRun) {
 				switch (i + iter) % 10 {
 				case 0:
 					if nearBusy.CompareAndSwap(false, true) {
-						rctx, rcancel := context.WithTimeout(reqCtx, 2*time.Minute)
+						rctx, rcancel := sr.childContext(reqCtx)
 						res, err := w.chatNonStream(rctx, nearPrompt, 16, fmt.Sprintf("limit-mixed-near-%d-%d", i, iter), "")
 						rcancel()
 						nearBusy.Store(false)
 						countChat(res, err, "near")
 					} else {
-						res := w.streamChat(reqCtx, shortPrompt(iter), 24, fmt.Sprintf("limit-mixed-short-%d-%d", i, iter), false)
+						rctx, rcancel := sr.childContext(reqCtx)
+						res := w.streamChat(rctx, shortPrompt(iter), 24, fmt.Sprintf("limit-mixed-short-%d-%d", i, iter), false)
+						rcancel()
 						countStream(res, "stream")
 					}
 				case 1:
@@ -1153,7 +1203,9 @@ func runMixed(sr *scenarioRun) {
 					if handle == "" {
 						handle = "new"
 					}
-					res, err := w.chatNonStream(reqCtx, shortPrompt(iter), 16, fmt.Sprintf("limit-mixed-session-%d-%d", i, iter), handle)
+					rctx, rcancel := sr.childContext(reqCtx)
+					res, err := w.chatNonStream(rctx, shortPrompt(iter), 16, fmt.Sprintf("limit-mixed-session-%d-%d", i, iter), handle)
+					rcancel()
 					if err == nil && res.Status == 200 {
 						session = res.Session
 					} else if err == nil && res.Status == 409 {
@@ -1162,10 +1214,14 @@ func runMixed(sr *scenarioRun) {
 					countChat(res, err, "session")
 				case 2, 3:
 					cancelOnFirst := iter%2 == 0
-					res := w.streamChat(reqCtx, longPrompt, 128, fmt.Sprintf("limit-mixed-long-%d-%d", i, iter), cancelOnFirst)
+					rctx, rcancel := sr.childContext(reqCtx)
+					res := w.streamChat(rctx, longPrompt, 128, fmt.Sprintf("limit-mixed-long-%d-%d", i, iter), cancelOnFirst)
+					rcancel()
 					countStream(res, "long")
 				default:
-					res := w.streamChat(reqCtx, shortPrompt(iter), 32, fmt.Sprintf("limit-mixed-stream-%d-%d", i, iter), false)
+					rctx, rcancel := sr.childContext(reqCtx)
+					res := w.streamChat(rctx, shortPrompt(iter), 32, fmt.Sprintf("limit-mixed-stream-%d-%d", i, iter), false)
+					rcancel()
 					countStream(res, "stream")
 				}
 				iter++
@@ -1188,16 +1244,19 @@ func runMixed(sr *scenarioRun) {
 	case <-done:
 	case <-time.After(45 * time.Second):
 		reqCancel()
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
+		mu.Lock()
+		if len(sr.rep.Notes) < 12 {
+			sr.rep.Notes = append(sr.rep.Notes, "drain exceeded 45s; cancelled remaining requests")
 		}
-		sr.rep.Notes = append(sr.rep.Notes, "drain exceeded 45s; cancelled remaining requests and continued with partial results")
+		mu.Unlock()
+		// Request contexts are bounded, so every loop returns; wait before
+		// touching the metrics they update under mu.
+		<-done
 	}
 
 	time.Sleep(250 * time.Millisecond)
 	records := sr.fetchRing()
-	sr.applyTraces(records)
+	ts := sr.applyTraces(records)
 	sr.shutdown(1500*time.Millisecond, 32, 32)
 
 	addCheck(&sr.rep, "mixed_errors", m.Errors == 0,
@@ -1221,6 +1280,19 @@ func runMixed(sr *scenarioRun) {
 	addCheck(&sr.rep, "cancel_outcome_metric", m.ServerOutcomes["canceled"] >= 1,
 		fmt.Sprintf("server outcome canceled=%d (expected >=1)", m.ServerOutcomes["canceled"]),
 		"client cancellation", "cancelled streams must be counted as canceled in /metrics outcomes")
+	observedNear := 0
+	for _, rec := range ts.Records {
+		if rec.PromptTokens > observedNear {
+			observedNear = rec.PromptTokens
+		}
+	}
+	nearPromptOK := nearCalErr == "" && observedNear >= nearTarget*8/10 && observedNear <= plan.Worker.Context-16
+	nearDetail := fmt.Sprintf("calibrated target %d tokens; largest observed prompt %d tokens", nearTarget, observedNear)
+	if nearCalErr != "" {
+		nearDetail = "calibration failed: " + nearCalErr + "; " + nearDetail
+	}
+	addCheck(&sr.rep, "near_context_prompt", nearPromptOK, nearDetail,
+		"context, --duration", "mixed near-context requests did not use a prompt close to the configured target; check calibration and the request ring")
 	addInfo(&sr.rep, "latency", fmt.Sprintf("TTFT p50=%.1f ms p95=%.1f ms; total p50=%.1f ms p95=%.1f ms; queue wait p95=%.1f ms max=%.1f ms; decode %.1f tok/s",
 		m.TTFTP50Ms, m.TTFTP95Ms, m.TotalP50Ms, m.TotalP95Ms, m.QueueWaitP95Ms, m.QueueWaitMaxMs, m.DecodeTokensPerS))
 }

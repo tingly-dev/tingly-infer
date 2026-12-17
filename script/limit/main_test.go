@@ -186,7 +186,7 @@ func TestWorkerYAMLAndArgs(t *testing.T) {
 		t.Fatalf("sessionTTL must be omitted when sessions are disabled:\n%s", y)
 	}
 	args := strings.Join(workerArgs("/cfg.yaml", 18001, "", "/tmp/off", c), " ")
-	for _, want := range []string{"-lib none", "-kv-offload-mib 8", "-kv-offload-disk-mib 16", "-kv-offload-dir /tmp/off", "-kv-offload-host-limit-mib 16"} {
+	for _, want := range []string{"-host 127.0.0.1", "-lib none", "-kv-offload-mib 8", "-kv-offload-disk-mib 16", "-kv-offload-dir /tmp/off", "-kv-offload-host-limit-mib 16"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("args %q missing %q", args, want)
 		}

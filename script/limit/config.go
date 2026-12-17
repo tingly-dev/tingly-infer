@@ -260,7 +260,9 @@ func yamlQuote(s string) string {
 // llama.cpp pack exists in lib/. Otherwise lib is passed through, and the
 // profile baked into the binary selects the device.
 func workerArgs(cfgPath string, port int, lib, offloadDir string, c WorkerConfig) []string {
-	args := []string{"-config", cfgPath, "-port", strconv.Itoa(port)}
+	// Bind loopback explicitly: TINGLY_INFER_HOST in the caller's shell must
+	// not move the listener away from the address the driver connects to.
+	args := []string{"-config", cfgPath, "-host", "127.0.0.1", "-port", strconv.Itoa(port)}
 	if lib != "" {
 		args = append(args, "-lib", lib)
 	} else {

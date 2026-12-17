@@ -66,7 +66,9 @@ func buildWorker(o *options, outDir string) (string, error) {
 	args = append(args, "-o", bin, "./cmd/tingly-infer")
 	cmd := exec.Command("go", args...)
 	cmd.Dir = o.repo
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	// Clear cross-compile variables inherited from the shell so the host
+	// binary matches the host worker the driver launches.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=", "GOARCH=")
 	cmd.Stdout, cmd.Stderr = o.stderr, o.stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("build worker (profile %s): %w", o.profile, err)
@@ -174,7 +176,9 @@ func (w *worker) waitReady() error {
 func (w *worker) warmup() error {
 	lastErr := error(nil)
 	for i := range 3 {
-		res, err := w.chatNonStream(context.Background(), shortPrompt(0), 1, fmt.Sprintf("limit-warmup-%d", i), "")
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		res, err := w.chatNonStream(ctx, shortPrompt(0), 1, fmt.Sprintf("limit-warmup-%d", i), "")
+		cancel()
 		if err == nil && res.Status == http.StatusOK {
 			return nil
 		}
