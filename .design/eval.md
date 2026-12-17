@@ -25,21 +25,21 @@ YAML 套件（用例 + 检查） ─┐
 
 - 套件文件 `eval/suites/<name>.yaml`，顶层 `suite`、`version: 1`、`models`（别名 `model_hint`）、`cases`。加载严格校验字段名与取值，未知字段、未知检查类型和缺失必填项都会指出文件、用例 id、检查名和字段。
 - 用例 `{id, tags, kind, messages, options, checks}`。`kind` 默认 `chat`，也支持 `embed`（`texts`）和 `image`（`prompt`/尺寸/步数）。
-- 消息 `content` 可以是字符串或块列表：`{type: text, text}`、`{type: image, path}`、`{type: audio, path}`；路径相对仓库根目录、禁止绝对路径和 `..`、运行时读取、单个媒体块上限 8 MiB（与运行时 `media.DefaultMax*Bytes` 一致）。进程内映射到 `infer.Message.Blocks`，HTTP 模式映射为 `image_url` data URI 和 `input_audio`。`models.audio_env` 若设置为仓库相对路径，会覆盖套件内所有音频块路径（用于指向本地录音）；未设置时使用块内路径。
+- 消息 `content` 可以是字符串或块列表：`{type: text, text}`、`{type: image, path}`、`{type: audio, path}`；路径相对仓库根目录、禁止绝对路径和 `..`、运行时读取、单个媒体块上限 8 MiB（与运行时 `media.DefaultMax*Bytes` 一致）。进程内映射到 `infer.Message.Blocks`，HTTP 模式映射为 `image_url` data URI 和 `input_audio`。`models.audio_env` 指定一个环境变量，其值为仓库相对路径，会覆盖套件内所有音频块路径（用于指向本地录音）；环境变量未设置或为空时使用块内路径。
 - 检查类型是封闭集合，不执行任意代码：`exact`、`contains`（`value` 必须非空）、`regex`、`json_schema`（内联 schema 子集）、`tool_call`（工具名 + 参数子集）、`numeric`（target + tolerance）、`max_tokens`（finish_reason 与 token 数上下界）、`seed_hash`（重复运行输出哈希一致）。每个检查都有人类可读的 `name`，同一用例内唯一。
 - 拒绝路径用 `expect_error: <substring>` 表达：请求必须报错且错误消息包含该子串（不区分大小写），否则用例失败。
 - `options.stop` 接受字符串或至多 4 个非空字符串，映射到 `ChatOptions.Stop` 和 HTTP 的 `stop`。
 - `options.thinking_budget`：**0 表示关闭思考；正数表示启用思考并设置该 token 预算**，映射为 `EnableThinking = budget > 0`、`ThinkingBudget = budget`。HTTP worker 只有 `enable_thinking` 没有预算字段，正预算在 `--http` 下直接报错而不是静默丢弃。
-- `options.adapter` / `adapter_scale` 映射到 `ChatOptions.Adapter` / `AdapterScale`；设置 `adapter` 而未给 `adapter_scale` 时默认 1，`0` 等价基础模型。适配器由 `models.adapter_env` 指向的 GGUF 在加载时注册进 `CPUOptions.Adapters`，并对读取到的文件计算 SHA-256 固定摘要（与 LoRA 实机测试相同）。`adapter_env` 未设置或为空时套件以明确原因跳过（退出码 0，报告含 `skipped`/`skip_reason`），不是加载错误；变量设置但文件不存在才是错误。`models.projector_env` 与 `models.adapter_env` 对 catalog、直接路径和 `env:VAR` 模型同样生效；直接路径模型使用带 `catalog` 提示的套件时，未设置的 `projector_env` 会回退到该 catalog 的已安装/缓存投影器。
+- `options.adapter` / `adapter_scale` 映射到 `ChatOptions.Adapter` / `AdapterScale`；设置 `adapter` 而未给 `adapter_scale` 时默认 1，`0` 等价基础模型。适配器由 `models.adapter_env` 指向的 GGUF 在加载时注册进 `CPUOptions.Adapters`，并对读取到的文件计算 SHA-256 固定摘要（与 LoRA 实机测试相同）。`adapter_env` 未设置或为空时套件以明确原因跳过（退出码 0，报告含 `skipped`/`skip_reason`），不是加载错误；变量设置但文件不存在才是错误。`models.projector_env` 与 `models.adapter_env` 对 catalog、直接路径和 `env:VAR` 模型同样生效；直接路径/环境变量模型只有在其大小与 SHA-256 匹配套件 `catalog` 指向的模型时，才在未设置 `projector_env` 时回退到该 catalog 的已安装/缓存投影器，其他模型只用显式 `projector_env`。
 - 未显式设置时默认 `temperature: 0`、`seed: 42`、`max_tokens: 64`；HTTP 请求也始终发送固定 seed，保证重复运行确定。JSON Schema 检查器支持确定性子集，未知关键字（如 `format`、`$ref`）在加载时拒绝，避免静默忽略约束。
 
 ## 运行与执行路径
 
 `tingly-infer eval --suite <names|all> --model <catalog name or path> [--json file] [--baseline file] [--compare] [--http URL] [--record-baseline path] [--verbose] [-count N]`，以及薄别名 `task eval`、记录基线 `task eval:record`。
 
-- 默认进程内运行，复用生产路径：`Runtime.Chat` / `Runtime.Embed` / `Runtime.GenerateImage`，默认 GoInfer CPU；`--backend llama --library <dir>` 切换 llama.cpp；带投影器或 LoRA 适配器的模型会要求 llama 后端，`kind: image` 需要 `--library <stable-diffusion.cpp 目录>`。缺失所需库目录返回退出码 3（跳过/不可用），而非通用失败。每个套件只按自己的 `models` 提示解析模型、投影器和适配器；解析出相同配置（路径、投影器、适配器、后端、窗口）的套件共享同一个已加载引擎，适配器或投影器不同的套件使用各自隔离的实例。
-- 直接路径或 `env:VAR` 的图像模型通过文件头识别（GGUF 无 `general.architecture` 或 `sd*`/`stable-diffusion*`，或 safetensors），从而打开图像运行时而不是文本运行时。
-- `--suite all` 配合 `--model X` 时，catalog 指向其他模型的套件会被跳过并给出原因（报告中 `skipped: true` 与 `skip_reason`），不会拿 X 去跑；路径/环境变量模型若大小与 SHA-256 匹配某个 catalog 主文件，则视为该 catalog 模型。
+- 默认进程内运行，复用生产路径：`Runtime.Chat` / `Runtime.Embed` / `Runtime.GenerateImage`，默认 GoInfer CPU；`--backend llama --library <dir>` 切换 llama.cpp；带投影器或 LoRA 适配器的模型会要求 llama 后端，`kind: image` 需要 `--library` 指向 stable-diffusion.cpp 目录或共享库文件。缺失所需库返回退出码 3（跳过/不可用），而非通用失败。每个套件只按自己的 `models` 提示解析模型、投影器和适配器；解析出相同配置（路径、投影器、适配器、后端、窗口）的套件共享同一个已加载引擎，适配器或投影器不同的套件使用各自隔离的实例。
+- 直接路径或 `env:VAR` 的图像模型通过文件头识别（GGUF 无 `general.architecture` 或 `sd*`/`stable-diffusion*`/扩散模型系列架构，或 safetensors），从而打开图像运行时而不是文本运行时。
+- `--suite all` 配合 `--model X` 时，catalog 指向其他模型的套件会被跳过并给出原因（报告中 `skipped: true` 与 `skip_reason`），不会拿 X 去跑；路径/环境变量模型若大小与 SHA-256 匹配某个 catalog 主文件，则视为该 catalog 模型。显式指定套件名时始终运行，即使模型属于其他 catalog 模型。
 - `--http` 走 worker 的 OpenAI 兼容路由（`/v1/models`、`/v1/chat/completions`、`/v1/embeddings`、`/v1/images/generations`），设置了 `TINGLY_INFER_API_KEY` 时附带 Bearer 凭据。
 - `--model` 解析顺序：显式文件路径；`env:VAR` 或环境变量名；catalog 模型名按 套件 `env` 提示 → 安装目录 → 本地 HF 缓存（离线）解析。解析失败退出码 3 并说明如何安装或设置变量，不自动下载。
 - 输出：stdout 表格（suite、passed/total、通过率、按 tag 统计），失败用例的检查明细（含 `expect_error` 失败），比较时打印逐用例 delta；`--json` 写 `tingly-infer/eval-report-v1` 信封。`--json -` 时 stdout 只有 JSON 文档，表格、基线录制提示、跳过提示、模型说明等所有诊断行都写到 stderr，避免破坏 JSON。退出码：0 成功（含跳过与录制），1 普通运行有用例失败 / 比较越过阈值 / 运行错误（如模型文件损坏），2 用法错误，3 模型不可解析或缺少所需的 llama.cpp / stable-diffusion.cpp 库目录。

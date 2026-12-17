@@ -64,6 +64,8 @@ func TestIsImageModelPath(t *testing.T) {
 	diffusion := writeTemp(t, dir, "sd-turbo.gguf", ggufFixture(t, ""))
 	text := writeTemp(t, dir, "qwen.gguf", ggufFixture(t, "qwen2"))
 	sdArch := writeTemp(t, dir, "sd-arch.gguf", ggufFixture(t, "sd"))
+	sd3Arch := writeTemp(t, dir, "sd3.gguf", ggufFixture(t, "sd3"))
+	fluxArch := writeTemp(t, dir, "flux.gguf", ggufFixture(t, "flux"))
 	safetensors := writeTemp(t, dir, "component.safetensors", append(func() []byte {
 		b := make([]byte, 8)
 		binary.LittleEndian.PutUint64(b, 8)
@@ -79,6 +81,8 @@ func TestIsImageModelPath(t *testing.T) {
 		{diffusion, true},
 		{text, false},
 		{sdArch, true},
+		{sd3Arch, true},
+		{fluxArch, true},
 		{safetensors, true},
 		{garbage, false},
 		{truncated, false},
@@ -158,17 +162,56 @@ func TestHintsApplyToPathAndEnvModels(t *testing.T) {
 		t.Fatalf("missing projector env file: %v", err)
 	}
 
-	// An unset projector_env falls back to the catalog projector in the
-	// install directory for a direct-path model.
+	// Unset projector_env: a direct-path model that does not match the
+	// hinted catalog must not pick up (or fail on) the catalog projector.
 	t.Setenv("TINGLY_EVAL_MMPROJ", "")
 	installed := writeTemp(t, filepath.Join(dir, "install"), "models/smolvlm-256m/mmproj.gguf", []byte("installed-projector"))
 	t.Setenv("TINGLY_EVAL_LORA", "")
+	ref, err = ResolveModel(context.Background(), model, hints)
+	if err != nil {
+		t.Fatalf("unknown path with catalog hint: %v", err)
+	}
+	if ref.ProjectorPath != "" {
+		t.Fatalf("unrelated path got catalog projector %q", ref.ProjectorPath)
+	}
+
+	// Only a path whose catalog identity matches the hint uses the catalog projector.
+	origIdentity := catalogIdentity
+	catalogIdentity = func(context.Context, string, []ModelHint) string { return "smolvlm-256m" }
+	t.Cleanup(func() { catalogIdentity = origIdentity })
 	ref, err = ResolveModel(context.Background(), model, hints)
 	if err != nil {
 		t.Fatalf("catalog projector fallback: %v", err)
 	}
 	if ref.ProjectorPath != installed {
 		t.Fatalf("fallback projector = %q, want %q", ref.ProjectorPath, installed)
+	}
+
+	// A missing catalog projector error names the catalog model, not the file.
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "empty-install"))
+	if _, err := ResolveModel(context.Background(), model, hints); err == nil || !strings.Contains(err.Error(), "smolvlm-256m") {
+		t.Fatalf("missing catalog projector error: %v", err)
+	}
+}
+
+func TestImageLibraryAcceptsFileOrDir(t *testing.T) {
+	dir := t.TempDir()
+	imagePath := writeTemp(t, dir, "sd.gguf", ggufFixture(t, ""))
+	libFile := writeTemp(t, dir, "libstable-diffusion.so", []byte("not a real library"))
+	ref, err := ResolveModel(context.Background(), imagePath, nil)
+	if err != nil || !ref.Image {
+		t.Fatalf("resolve image: %+v %v", ref, err)
+	}
+	_, err = OpenProcessEngine(ref, "cpu", libFile, "auto", 0)
+	if err == nil {
+		t.Fatal("loading a bogus library should fail")
+	}
+	if IsEngineUnavailable(err) || strings.Contains(err.Error(), "is not available") {
+		t.Fatalf("existing library file must not be reported unavailable: %v", err)
+	}
+	_, err = OpenProcessEngine(ref, "cpu", filepath.Join(dir, "missing-lib"), "auto", 0)
+	if !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "is not available") {
+		t.Fatalf("missing library path should be unavailable: %v", err)
 	}
 }
 

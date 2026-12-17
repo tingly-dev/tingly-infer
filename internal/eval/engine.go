@@ -92,6 +92,11 @@ func IsEngineUnavailable(err error) bool {
 	return errors.As(err, &unavailable)
 }
 
+func libraryPathAvailable(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 func libraryDirAvailable(dir string) bool {
 	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
@@ -109,10 +114,12 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 	}
 	if ref.Image {
 		if library == "" {
-			return nil, &EngineUnavailableError{Detail: "image models need --library pointing at the stable-diffusion.cpp directory"}
+			return nil, &EngineUnavailableError{Detail: "image models need --library pointing at the stable-diffusion.cpp directory or library file"}
 		}
-		if !libraryDirAvailable(library) {
-			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("stable-diffusion.cpp library directory %q is not available", library)}
+		// sdcpp.Load accepts either the shared library file or a directory
+		// holding it; llama.cpp below requires a directory.
+		if !libraryPathAvailable(library) {
+			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("stable-diffusion.cpp library %q is not available", library)}
 		}
 		rt, err := infer.OpenImage(infer.ImageModel{Diffusion: ref.Path, Library: library}, infer.CPUOptions{})
 		if err != nil {

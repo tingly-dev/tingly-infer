@@ -114,13 +114,16 @@ func runEval(args []string, out io.Writer) error {
 		return usage("--baseline requires a single --suite")
 	}
 	ctx := context.Background()
-	// Resolve the requested catalog identity once so suites that need a
-	// different catalog model are skipped instead of run against --model.
+	// With --suite all, resolve the requested catalog identity once so suites
+	// that need a different catalog model are skipped instead of run against
+	// --model. An explicitly named suite always runs, even for another model.
 	requestedCatalog := ""
-	for _, s := range suites {
-		if s.Models.Catalog != "" {
-			requestedCatalog = eval.CatalogIdentity(ctx, *modelArg, nil)
-			break
+	if strings.TrimSpace(*suiteArg) == "all" {
+		for _, s := range suites {
+			if s.Models.Catalog != "" {
+				requestedCatalog = eval.CatalogIdentity(ctx, *modelArg, nil)
+				break
+			}
 		}
 	}
 	skipReasons := make([]string, len(suites))

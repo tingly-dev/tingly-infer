@@ -61,8 +61,17 @@ func isImageModelPath(path string) bool {
 		if arch == "" {
 			return true
 		}
-		return arch == "sd" || strings.HasPrefix(arch, "sd-") ||
-			strings.HasPrefix(arch, "sdxl") || strings.HasPrefix(arch, "stable-diffusion")
+		// stable-diffusion.cpp checkpoints carry sd*/stable-diffusion*
+		// architectures, or a diffusion family name in converted files.
+		for _, prefix := range []string{
+			"sd", "stable-diffusion", "stable_diffusion",
+			"flux", "qwen_image", "qwen-image", "z_image", "z-image",
+		} {
+			if strings.HasPrefix(arch, prefix) {
+				return true
+			}
+		}
+		return strings.Contains(arch, "diffusion")
 	}
 	if n == 8 {
 		headerLen := binary.LittleEndian.Uint64(head[:])

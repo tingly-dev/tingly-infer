@@ -110,12 +110,17 @@ func attachModelHints(ctx context.Context, hints []ModelHint, ref *ModelRef) err
 	return nil
 }
 
+// catalogIdentity is swapped in tests to exercise the projector fallback
+// without requiring a full pinned model file on disk.
+var catalogIdentity = CatalogIdentity
+
 // attachProjector resolves a projector for a model whose catalog branch did
-// not already resolve one. A catalog hint supplies fallback locations
-// (projector_env override, installed copy, HF cache); without a catalog hint
-// only projector_env is used.
+// not already resolve one. When the hint names a catalog model, a direct-path
+// or env model that matches that catalog entry can use the catalog projector
+// locations (projector_env override, installed copy, HF cache); any other
+// model only uses an explicit projector_env override.
 func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
-	if h.Catalog != "" && ref.Catalog == "" {
+	if h.Catalog != "" && ref.Catalog == "" && catalogIdentity(ctx, ref.Path, nil) == h.Catalog {
 		cat, err := catalog.Load()
 		if err == nil {
 			if m, ok := cat.Get(h.Catalog); ok {
@@ -124,7 +129,7 @@ func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
 					if err != nil {
 						return err
 					}
-					pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, ref.Name, "projector")
+					pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector")
 					if err != nil {
 						return err
 					}

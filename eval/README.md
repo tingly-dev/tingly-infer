@@ -59,7 +59,7 @@ Flags:
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
 | `--backend cpu\|llama` | In-process backend (default `cpu`, GoInfer); `llama` needs `--library` |
-| `--library <dir>` | llama.cpp library directory (also used for projector and LoRA models), or the stable-diffusion.cpp directory for `kind: image` |
+| `--library <dir>` | llama.cpp library directory (also used for projector and LoRA models), or the stable-diffusion.cpp directory or shared-library file for `kind: image` |
 | `--quant <name>` | GoInfer quantization: `auto`, `w8a8`, `w4a8`, `w4a8-head4` |
 | `--context N` | Context window; 0 keeps the runtime default (2048) |
 | `--suite-dir <dir>` | Suite directory (default `eval/suites`) |
@@ -75,7 +75,8 @@ When `--suite all` runs against `--model X`, suites whose `models.catalog`
 names a different catalog model are **skipped** with a reason instead of being
 run against X. A path or env model is identified as a catalog model when its
 size and SHA-256 match the catalog pin; unknown files match no catalog and are
-not skipped by this rule.
+not skipped by this rule. An explicitly named suite always runs, even when
+`--model` belongs to another catalog model.
 
 Plain runs exit non-zero when any case fails. `--record-baseline` exits 0 even
 when some cases fail because baselines record the truth of that configuration.
@@ -116,7 +117,7 @@ are:
 |---|---|
 | `catalog` | Model name from `catalog/models.yaml` |
 | `env` | Environment variable holding a local GGUF path; overrides catalog resolution |
-| `projector_env` | Environment variable holding the mmproj GGUF. Applies to catalog, path and `env:VAR` models; when unset, a direct-path model with a `catalog` hint falls back to the installed/cached catalog projector |
+| `projector_env` | Environment variable holding the mmproj GGUF. Applies to catalog, path and `env:VAR` models; when unset, a direct-path/env model that matches the hinted `catalog` model (pinned size + SHA-256) falls back to the installed/cached catalog projector. Other models use only the explicit `projector_env` |
 | `audio_env` | Environment variable holding a repo-relative audio fixture path that overrides every `{type: audio}` block path in the suite (for example a local recording); unset uses the block paths |
 | `adapter_env` | Environment variable holding a LoRA adapter GGUF path; applies to catalog, path and `env:VAR` models |
 | `adapter` | Registered adapter name (required with `adapter_env`); case `options.adapter` refers to it |
@@ -160,9 +161,9 @@ messages:
   `steps`, `count` and `options.seed`. The observation is JSON
   `{"count": N, "width": W, "height": H, "png_sha256": ["..."]}`. An image
   model passed as a direct path or `env:VAR` is detected from its header
-  (a GGUF with no `general.architecture` or an `sd*`/`stable-diffusion*`
-  architecture, or a safetensors file), so it opens the image runtime and
-  requires `--library <stable-diffusion.cpp dir>`.
+  (a GGUF with no `general.architecture` or an `sd*`/`stable-diffusion*`/
+  diffusion-family architecture, or a safetensors file), so it opens the image
+  runtime and requires `--library <stable-diffusion.cpp dir or library file>`.
 
 LoRA suites declare `adapter_env` and `adapter` in the hint. Point it at the
 adapter GGUF with an environment variable, for example:

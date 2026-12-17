@@ -664,7 +664,7 @@ func TestOpenProcessEngineAdapterNeedsLlama(t *testing.T) {
 		t.Fatalf("image without library: %v", err)
 	}
 	_, err = OpenProcessEngine(ModelRef{Name: "img", Path: "model.gguf", Image: true}, "cpu", filepath.Join(t.TempDir(), "missing"), "auto", 0)
-	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "stable-diffusion.cpp library directory") {
+	if err == nil || !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "stable-diffusion.cpp library") {
 		t.Fatalf("image with missing library dir: %v", err)
 	}
 	// llama backend (explicit, or implied by a projector) without a usable library.

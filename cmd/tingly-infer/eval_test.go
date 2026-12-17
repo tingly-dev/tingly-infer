@@ -600,6 +600,25 @@ func TestEvalCLISkipsMismatchedCatalogSuites(t *testing.T) {
 			t.Errorf("unexpected suite: %+v", s)
 		}
 	}
+
+	// Explicitly selecting a suite runs it even when the model belongs to
+	// another catalog model: the mismatch skip only applies to --suite all.
+	code, out, msg = invokeEval(t, "--suite", filepath.Join(dir, "b_vision.yaml"), "--model", "qwen2.5-0.5b",
+		"--http", srv.URL)
+	if code != 0 || !strings.Contains(out, "1/1") {
+		t.Fatalf("explicit mismatched suite: code %d msg %q out %s", code, msg, out)
+	}
+	code, out, msg = invokeEval(t, "--suite", filepath.Join(dir, "a_qwen.yaml"), "--model", "qwen3-0.6b",
+		"--http", srv.URL)
+	if code != 0 || !strings.Contains(out, "1/1") {
+		t.Fatalf("explicit qwen suite with another model: code %d msg %q out %s", code, msg, out)
+	}
+	fake.mu.Lock()
+	chats = fake.chats
+	fake.mu.Unlock()
+	if chats != 3 {
+		t.Fatalf("explicit suites should run: %d chat requests", chats)
+	}
 }
 
 func ggufImageFixture(t *testing.T) []byte {
