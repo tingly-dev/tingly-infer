@@ -100,7 +100,10 @@ task example:qwen:fetch
 task eval:perf ENGINE=cpu
 
 # 同一配置重跑并与已提交基线比较（指纹不一致会警告但仍输出对比）
+# 自动输出路径若与基线相同会改写到 .local/eval-perf/，不会覆盖已提交基线
 task eval:perf ENGINE=cpu COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
+# 显式指定 OUT 与基线相同会被拒绝
+task eval:perf ENGINE=cpu OUT=.local/new.json COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
 
 # llama.cpp 路径
 task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
@@ -123,7 +126,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 | `os` | `GOOS/GOARCH` |
 | `date` | 生成时间（RFC3339 UTC） |
 
-`-compare` 比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
+`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
 
 ### 维度与口径
 

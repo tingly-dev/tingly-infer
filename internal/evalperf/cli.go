@@ -157,6 +157,21 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 		return 1, fmt.Errorf("model %q is not a regular file", opts.Model)
 	}
 
+	// Read the baseline before measuring or writing anything: a stale or
+	// invalid baseline should fail fast, and the comparison must use the
+	// baseline bytes even if the new report is written afterwards.
+	if f.out != "" && f.out != "-" && f.compare != "" && samePath(f.out, f.compare) {
+		return 1, fmt.Errorf("refusing to overwrite compare baseline %s; pass -out to another path", f.compare)
+	}
+	var baseline *Report
+	if f.compare != "" {
+		base, err := ReadReport(f.compare)
+		if err != nil {
+			return 1, fmt.Errorf("compare %s: %w", f.compare, err)
+		}
+		baseline = &base
+	}
+
 	workDir, err := os.MkdirTemp("", "tingly-eval-perf-")
 	if err != nil {
 		return 1, err
@@ -185,21 +200,13 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 		OpenReps:       openReps,
 		OpenMS:         statOf(openReps),
 	}
-	if opts.HardwareLabel == "" {
-		// Fingerprint keeps the detected hardware; the label override only
-		// affects the output path.
-	}
 	if report.Fingerprint.Hardware.SharedHost {
 		report.Notes = appendUnique(report.Notes, "host is shared: load average is recorded in fingerprint.hardware and varies with other work; timings drift with host load")
 	}
 
-	out := f.out
-	if out == "" {
-		if opts.HardwareLabel != "" {
-			out = fmt.Sprintf("eval/perf/%s.%s.json", safeName(report.Model.Name), safeName(opts.HardwareLabel))
-		} else {
-			out = DefaultOutputPath(report)
-		}
+	out, err := chooseOutputPath(f.out, f.compare, opts.HardwareLabel, report)
+	if err != nil {
+		return 1, err
 	}
 	fmt.Fprint(stdout, FormatTable(report))
 	if out != "-" {
@@ -208,13 +215,9 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 		}
 		fmt.Fprintf(stdout, "\nwritten: %s\n", out)
 	}
-	if f.compare != "" {
-		baseline, err := ReadReport(f.compare)
-		if err != nil {
-			return 1, fmt.Errorf("compare %s: %w", f.compare, err)
-		}
+	if baseline != nil {
 		fmt.Fprint(stdout, "\n")
-		fmt.Fprint(stdout, FormatComparison(CompareReports(report, baseline)))
+		fmt.Fprint(stdout, FormatComparison(CompareReports(report, *baseline)))
 	}
 	return 0, nil
 }
@@ -347,6 +350,39 @@ func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout tim
 		orderMS = 0
 	}
 	return ready, orderMS, nil
+}
+
+// chooseOutputPath resolves the report path. An auto-generated path that
+// would overwrite the comparison baseline is redirected to the ignored
+// .local/eval-perf/ directory; an explicit -out that collides is refused so
+// the baseline is never silently destroyed.
+func chooseOutputPath(explicit, compare, hardwareLabel string, report Report) (string, error) {
+	out := explicit
+	if out == "" {
+		if hardwareLabel != "" {
+			out = fmt.Sprintf("eval/perf/%s.%s.json", safeName(report.Model.Name), safeName(hardwareLabel))
+		} else {
+			out = DefaultOutputPath(report)
+		}
+		if compare != "" && samePath(out, compare) {
+			out = filepath.Join(".local", "eval-perf", filepath.Base(out))
+		}
+	}
+	if out != "-" && compare != "" && samePath(out, compare) {
+		return "", fmt.Errorf("refusing to overwrite compare baseline %s; pass -out to another path", compare)
+	}
+	return out, nil
+}
+
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && filepath.Clean(absA) == filepath.Clean(absB) {
+		return true
+	}
+	stA, errA := os.Stat(a)
+	stB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(stA, stB)
 }
 
 func writeJSONFile(path string, v any) error {

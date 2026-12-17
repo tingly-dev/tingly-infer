@@ -431,6 +431,106 @@ func TestSampleReportMetricsTolerances(t *testing.T) {
 	}
 }
 
+func TestMissingSectionsEmitNoScalarMetrics(t *testing.T) {
+	empty := Report{Schema: Schema}
+	if metrics := empty.Metrics(); len(metrics) != 0 {
+		t.Fatalf("empty report metrics = %+v, want none", metrics)
+	}
+	noStability := sampleReport()
+	noStability.Dimensions.Stability = StabilityResult{}
+	noCache := sampleReport()
+	noCache.Dimensions.CacheHit = CacheHitResult{}
+	base := sampleReport()
+	for _, cur := range []Report{noStability, noCache} {
+		comp := CompareReports(cur, base)
+		for _, row := range comp.Rows {
+			if row.Current.N == 0 && row.Verdict == VerdictPass {
+				t.Fatalf("missing metric %s was reported as pass instead of n/a: %+v", row.Name, row)
+			}
+		}
+	}
+	for _, m := range noCache.Metrics() {
+		if strings.HasPrefix(m.Name, "cache_hit.") {
+			t.Fatalf("cache metric emitted without cache section: %+v", m)
+		}
+	}
+	for _, m := range noStability.Metrics() {
+		if strings.HasPrefix(m.Name, "stability.") {
+			t.Fatalf("stability metric emitted without stability section: %+v", m)
+		}
+	}
+}
+
+func TestOutputPathNeverOverwritesCompareBaseline(t *testing.T) {
+	r := sampleReport()
+	auto := DefaultOutputPath(r)
+	got, err := chooseOutputPath("", auto, "", r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == auto || !strings.HasPrefix(got, ".local/eval-perf/") {
+		t.Fatalf("colliding auto path should redirect to .local/eval-perf, got %q", got)
+	}
+	if _, err := chooseOutputPath(auto, auto, "", r); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("explicit collision must be refused, got %v", err)
+	}
+	other := ".local/other.json"
+	if got, err := chooseOutputPath(other, auto, "", r); err != nil || got != other {
+		t.Fatalf("non-colliding explicit path = %q, %v", got, err)
+	}
+}
+
+func TestNormalizeConcurrencyAndRepsValidation(t *testing.T) {
+	o := DefaultOptions()
+	o.Model = "model.gguf"
+	o.Engine = EngineCPU
+	o.Concurrency = []int{2, 1, 4}
+	if err := o.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if len(o.Concurrency) != 3 || o.Concurrency[0] != 1 || o.Concurrency[1] != 2 || o.Concurrency[2] != 4 {
+		t.Fatalf("concurrency not sorted: %v", o.Concurrency)
+	}
+	bad := o
+	bad.Concurrency = []int{2, 4}
+	if err := bad.normalize(); err == nil {
+		t.Fatal("levels without 1 should be rejected")
+	}
+	bad = o
+	bad.Concurrency = []int{1, 1}
+	if err := bad.normalize(); err == nil {
+		t.Fatal("duplicate levels should be rejected")
+	}
+	bad = o
+	bad.SwitchColdReps = -1
+	if err := bad.normalize(); err == nil {
+		t.Fatal("negative switch cold reps should be rejected")
+	}
+	bad = o
+	bad.ColdStartReps = -2
+	if err := bad.normalize(); err == nil {
+		t.Fatal("negative cold start reps should be rejected")
+	}
+}
+
+func TestComputeDegradationUsesConcurrencyOne(t *testing.T) {
+	levels := []ConcurrencyLevel{
+		{Concurrency: 4, TTFTMS: stat(1300), TotalMS: stat(2100)},
+		{Concurrency: 1, TTFTMS: stat(400), TotalMS: stat(700)},
+		{Concurrency: 2, TTFTMS: stat(600), TotalMS: stat(1100)},
+	}
+	computeDegradation(levels)
+	if levels[1].TTFTDegradationPercent != 0 || levels[1].TotalDegradationPercent != 0 {
+		t.Fatalf("concurrency 1 degradation = %+v", levels[1])
+	}
+	if math.Abs(levels[2].TTFTDegradationPercent-50) > 1e-9 {
+		t.Fatalf("concurrency 2 TTFT degradation = %v, want 50", levels[2].TTFTDegradationPercent)
+	}
+	if math.Abs(levels[0].TTFTDegradationPercent-225) > 1e-9 {
+		t.Fatalf("concurrency 4 TTFT degradation = %v, want 225", levels[0].TTFTDegradationPercent)
+	}
+}
+
 func TestReportDateParses(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, sampleReport().GeneratedAt); err != nil {
 		t.Fatal(err)

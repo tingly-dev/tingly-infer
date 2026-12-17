@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"sort"
@@ -197,11 +198,30 @@ func (o *Options) normalize() error {
 	if o.ConcurrencyRounds < 1 {
 		return errors.New("concurrency rounds must be at least 1")
 	}
+	if o.SwitchColdReps < 1 {
+		return errors.New("switch cold reps must be at least 1")
+	}
+	if o.ColdStartReps < 1 {
+		return errors.New("cold start reps must be at least 1")
+	}
+	seenLevels := map[int]bool{}
+	hasOne := false
 	for _, c := range o.Concurrency {
 		if c < 1 || c > o.Parallel {
 			return fmt.Errorf("concurrency %d must be 1..parallel (%d)", c, o.Parallel)
 		}
+		if seenLevels[c] {
+			return fmt.Errorf("duplicate concurrency level %d", c)
+		}
+		seenLevels[c] = true
+		if c == 1 {
+			hasOne = true
+		}
 	}
+	if !hasOne {
+		return errors.New("concurrency levels must include 1 as the degradation baseline")
+	}
+	sort.Ints(o.Concurrency)
 	if o.StabilityDuration < 0 {
 		return errors.New("stability duration must not be negative")
 	}
@@ -257,15 +277,29 @@ func calibratePrompts(ctx context.Context, rt *infer.Runtime, targets []int, tim
 			return nil, fmt.Errorf("calibrate prompt 16: %w", err)
 		}
 		if delta := 16 - rep.PromptTokens; delta > promptTolerance(16) {
-			// Very small template models: grow the user turn toward the target.
-			filler := bench.BuildPrompt(16, 4)
-			for pass := 0; pass < 3 && delta > promptTolerance(16); pass++ {
-				spec.User = shortUserPrompt + " " + strings.TrimSpace(filler)
+			// Very small template models: grow the user turn toward the target
+			// in small steps and stop once another pass no longer moves it.
+			const fillerText = "The quick brown fox jumps over the lazy dog. "
+			extraChars := 0
+			for pass := 0; pass < 4 && delta > promptTolerance(16); pass++ {
+				extraChars += max(4, delta*4)
+				if extraChars > 512 {
+					extraChars = 512
+				}
+				var b strings.Builder
+				for b.Len() < extraChars {
+					b.WriteString(fillerText)
+				}
+				spec.User = shortUserPrompt + " " + strings.TrimSpace(b.String()[:extraChars])
+				previous := rep.PromptTokens
 				rep, err = doRequest(ctx, rt, userMessage(spec.User), spec.System, "", 1, timeout)
 				if err != nil {
 					return nil, fmt.Errorf("calibrate prompt 16: %w", err)
 				}
 				delta = 16 - rep.PromptTokens
+				if rep.PromptTokens == previous {
+					break
+				}
 			}
 		}
 		spec.Tokens = rep.PromptTokens
@@ -544,14 +578,7 @@ func measureAll(ctx context.Context, rt *infer.Runtime, opts Options, progress f
 			level.AggregateOutputTPS = bench.StatOf(roundTPS).Median
 			res.Levels = append(res.Levels, level)
 		}
-		// Degradation is relative to the first configured level (normally 1).
-		if len(res.Levels) > 0 {
-			base := res.Levels[0]
-			for i := range res.Levels {
-				res.Levels[i].TTFTDegradationPercent = DegradationPercent(base.TTFTMS.Median, res.Levels[i].TTFTMS.Median)
-				res.Levels[i].TotalDegradationPercent = DegradationPercent(base.TotalMS.Median, res.Levels[i].TotalMS.Median)
-			}
-		}
+		computeDegradation(res.Levels)
 		dims.Concurrency = res
 	}
 
@@ -758,6 +785,27 @@ func measureAll(ctx context.Context, rt *infer.Runtime, opts Options, progress f
 	return dims, nil
 }
 
+// computeDegradation sets each level's degradation relative to the
+// concurrency-1 level, found by value rather than by position so flag or
+// config order cannot invert the percentages.
+func computeDegradation(levels []ConcurrencyLevel) {
+	baseIdx := -1
+	for i := range levels {
+		if levels[i].Concurrency == 1 {
+			baseIdx = i
+			break
+		}
+	}
+	if baseIdx < 0 {
+		return
+	}
+	base := levels[baseIdx]
+	for i := range levels {
+		levels[i].TTFTDegradationPercent = DegradationPercent(base.TTFTMS.Median, levels[i].TTFTMS.Median)
+		levels[i].TotalDegradationPercent = DegradationPercent(base.TotalMS.Median, levels[i].TotalMS.Median)
+	}
+}
+
 func runConcurrent(ctx context.Context, rt *infer.Runtime, prompt promptSpec, maxTokens, concurrency, round int, timeout time.Duration) ([]RequestSample, float64, error) {
 	samples := make([]RequestSample, concurrency)
 	errs := make([]error, concurrency)
@@ -946,16 +994,42 @@ func hostMemoryBytes() uint64 {
 }
 
 func cpuModel() string {
-	data, err := os.ReadFile("/proc/cpuinfo")
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "model name") {
-			if _, value, ok := strings.Cut(line, ":"); ok {
-				return strings.TrimSpace(value)
+	if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		var hardware, processor string
+		for _, line := range strings.Split(string(data), "\n") {
+			key, value, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			switch strings.TrimSpace(key) {
+			case "model name":
+				return value
+			case "Hardware":
+				hardware = value
+			case "Processor":
+				processor = value
 			}
 		}
+		if hardware == "" {
+			hardware = processor
+		}
+		if hardware != "" {
+			return hardware
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				return s
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("PROCESSOR_IDENTIFIER")); v != "" {
+		return v
 	}
 	return ""
 }

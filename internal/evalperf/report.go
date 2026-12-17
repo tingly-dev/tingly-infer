@@ -322,18 +322,23 @@ func (r Report) Metrics() []Metric {
 		}
 		add(fmt.Sprintf("concurrency.%d.ttft_ms", l.Concurrency), "ms", Lower, tol, l.TTFTMS)
 		add(fmt.Sprintf("concurrency.%d.total_ms", l.Concurrency), "ms", Lower, tol, l.TotalMS)
-		if l.Concurrency > 1 {
+		if l.Concurrency > 1 && l.TTFTMS.N > 0 {
 			add(fmt.Sprintf("concurrency.%d.ttft_degradation_percent", l.Concurrency), "%", Lower, ToleranceConcurrency, scalar(l.TTFTDegradationPercent))
+		}
+		if l.Concurrency > 1 && l.TotalMS.N > 0 {
 			add(fmt.Sprintf("concurrency.%d.total_degradation_percent", l.Concurrency), "%", Lower, ToleranceConcurrency, scalar(l.TotalDegradationPercent))
 		}
 	}
 
-	add("cache_hit.same_prompt.cold_ttft_ms", "ms", Lower, ToleranceLatency, d.CacheHit.SamePrompt.ColdTTFTMS)
-	add("cache_hit.same_prompt.warm_ttft_ms", "ms", Lower, ToleranceLatency, d.CacheHit.SamePrompt.WarmTTFTMS)
-	add("cache_hit.same_prompt.ttft_reduction_percent", "%", Higher, ToleranceLatency, scalar(d.CacheHit.SamePrompt.TTFTReductionPercent))
-	add("cache_hit.system_prompt.cold_ttft_ms", "ms", Lower, ToleranceLatency, d.CacheHit.SystemPrompt.ColdTTFTMS)
-	add("cache_hit.system_prompt.warm_ttft_ms", "ms", Lower, ToleranceLatency, d.CacheHit.SystemPrompt.WarmTTFTMS)
-	add("cache_hit.system_prompt.ttft_reduction_percent", "%", Higher, ToleranceLatency, scalar(d.CacheHit.SystemPrompt.TTFTReductionPercent))
+	addCacheCase := func(prefix string, c CacheCase) {
+		add(prefix+".cold_ttft_ms", "ms", Lower, ToleranceLatency, c.ColdTTFTMS)
+		add(prefix+".warm_ttft_ms", "ms", Lower, ToleranceLatency, c.WarmTTFTMS)
+		if c.ColdTTFTMS.N > 0 && c.WarmTTFTMS.N > 0 {
+			add(prefix+".ttft_reduction_percent", "%", Higher, ToleranceLatency, scalar(c.TTFTReductionPercent))
+		}
+	}
+	addCacheCase("cache_hit.same_prompt", d.CacheHit.SamePrompt)
+	addCacheCase("cache_hit.system_prompt", d.CacheHit.SystemPrompt)
 
 	if d.Disk.ModelBytes > 0 {
 		add("disk.model_mib", "MiB", Lower, ToleranceDisk, scalar(d.Disk.ModelMiB))
@@ -341,8 +346,10 @@ func (r Report) Metrics() []Metric {
 
 	add("stability.ttft_ms", "ms", Lower, ToleranceLatency, d.Stability.TTFTMS)
 	add("stability.decode_tokens_per_second", "tok/s", Higher, ToleranceThroughput, d.Stability.DecodeTPS)
-	add("stability.rss_growth_mib", "MiB", Lower, ToleranceMemory, scalar(d.Stability.RSSGrowthMiB))
-	add("stability.errors", "count", Lower, ToleranceZero, scalar(float64(d.Stability.Errors)))
+	if d.Stability.Iterations > 0 || d.Stability.DurationMS > 0 {
+		add("stability.rss_growth_mib", "MiB", Lower, ToleranceMemory, scalar(d.Stability.RSSGrowthMiB))
+		add("stability.errors", "count", Lower, ToleranceZero, scalar(float64(d.Stability.Errors)))
+	}
 	return out
 }
 
