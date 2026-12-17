@@ -346,3 +346,21 @@ func TestSplitListAndTargets(t *testing.T) {
 		t.Error("parseTargets accepted an empty list")
 	}
 }
+
+func TestGoRunExitStatus(t *testing.T) {
+	cases := []struct {
+		stderr string
+		want   int
+	}{
+		{"eval: missing model\nexit status 3\n", 3},
+		{"eval: missing model\nexit status 3", 3},
+		{"eval: failed\nexit status 1\n", 1},
+		{"some output mentioning exit status 3 in the middle\nexit status 1\n", 1},
+		{"", 0},
+	}
+	for _, tc := range cases {
+		if got := goRunExitStatus(tc.stderr); got != tc.want {
+			t.Errorf("goRunExitStatus(%q) = %d, want %d", tc.stderr, got, tc.want)
+		}
+	}
+}

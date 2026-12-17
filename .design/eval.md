@@ -37,7 +37,7 @@ YAML 套件（用例 + 检查） ─┐
 
 `tingly-infer eval --suite <names|all> --model <catalog name or path> [--json file] [--baseline file] [--compare] [--http URL] [--record-baseline path] [--verbose] [-count N]`，以及薄别名 `task eval`、记录基线 `task eval:record`。
 
-- 默认进程内运行，复用生产路径：`Runtime.Chat` / `Runtime.Embed` / `Runtime.GenerateImage`，默认 GoInfer CPU；`--backend llama --library <dir>` 切换 llama.cpp；带投影器或 LoRA 适配器的模型会要求 llama 后端。
+- 默认进程内运行，复用生产路径：`Runtime.Chat` / `Runtime.Embed` / `Runtime.GenerateImage`，默认 GoInfer CPU；`--backend llama --library <dir>` 切换 llama.cpp；带投影器或 LoRA 适配器的模型会要求 llama 后端。每个套件只按自己的 `models` 提示解析模型、投影器和适配器；解析出相同配置（路径、投影器、适配器、后端、窗口）的套件共享同一个已加载引擎，适配器或投影器不同的套件使用各自隔离的实例。
 - `--http` 走 worker 的 OpenAI 兼容路由（`/v1/models`、`/v1/chat/completions`、`/v1/embeddings`、`/v1/images/generations`），设置了 `TINGLY_INFER_API_KEY` 时附带 Bearer 凭据。
 - `--model` 解析顺序：显式文件路径；`env:VAR` 或环境变量名；catalog 模型名按 套件 `env` 提示 → 安装目录 → 本地 HF 缓存（离线）解析。解析失败退出码 3 并说明如何安装或设置变量，不自动下载。
 - 输出：stdout 表格（suite、passed/total、通过率、按 tag 统计），失败用例的检查明细，比较时打印逐用例 delta；`--json` 写 `tingly-infer/eval-report-v1` 信封。退出码：0 成功（含跳过与录制），1 普通运行有用例失败 / 比较越过阈值 / 运行错误，2 用法错误，3 模型不可解析。

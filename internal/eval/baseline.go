@@ -414,10 +414,10 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
 		}
 	}
-	scalar("model_sha256", base.ModelSHA256, cur.ModelSHA256, false)
+	scalar("model_sha256", base.ModelSHA256, cur.ModelSHA256, true)
 	scalar("projector_sha256", base.ProjectorSHA256, cur.ProjectorSHA256, true)
 	scalar("adapter_sha256", base.AdapterSHA256, cur.AdapterSHA256, true)
-	scalar("quant", base.Quant, cur.Quant, false)
+	scalar("quant", base.Quant, cur.Quant, true)
 	scalar("engine", base.Engine, cur.Engine, false)
 	scalar("runtime_version", base.RuntimeVersion, cur.RuntimeVersion, false)
 	scalar("os", base.OS, cur.OS, false)

@@ -55,6 +55,8 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "contains pass", check: `{type: contains, name: c, value: aris}`, sample: chatSample, want: true},
 		{name: "contains fail", check: `{type: contains, name: c, value: London}`, sample: chatSample, want: false, wantIn: "does not contain"},
 		{name: "contains insensitive pass", check: `{type: contains, name: c, value: PARIS, case_sensitive: false}`, sample: chatSample, want: true},
+		{name: "contains keeps whitespace", check: `{type: contains, name: c, value: "Paris "}`, sample: chatSample, want: false, wantIn: "does not contain"},
+		{name: "contains whitespace value", check: `{type: contains, name: c, value: " "}`, sample: textSample("nospace"), want: false, wantIn: "does not contain"},
 		// regex
 		{name: "regex pass", check: `{type: regex, name: c, pattern: "^P[a-z]+$"}`, sample: chatSample, want: true},
 		{name: "regex fail", check: `{type: regex, name: c, pattern: "^L"}`, sample: chatSample, want: false, wantIn: "does not match"},
@@ -171,6 +173,10 @@ func TestOutputHashCanonical(t *testing.T) {
 	}
 	if OutputHash("hi", []contracts.ToolCall{toolCall("f", `{"a":1,"b":3}`)}) == a {
 		t.Fatal("argument change did not change hash")
+	}
+	// Malformed arguments with trailing data must not canonicalize to the prefix.
+	if OutputHash("", []contracts.ToolCall{toolCall("f", `{"a":1} junk`)}) == OutputHash("", []contracts.ToolCall{toolCall("f", `{"a":1}`)}) {
+		t.Fatal("trailing data after JSON arguments was ignored")
 	}
 	if len(a) != 64 {
 		t.Fatalf("hash length %d", len(a))

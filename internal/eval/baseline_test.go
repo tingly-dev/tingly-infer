@@ -292,6 +292,15 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 		}
 	}
 
+	// Empty digest/quant on both sides is legitimate (for example an HTTP run
+	// whose model cannot be resolved locally) and must not warn.
+	bothEmpty := base
+	bothEmpty.ModelSHA256, bothEmpty.Quant = "", ""
+	bothEmptyCur := bothEmpty
+	if w := CompareFingerprint(bothEmpty, bothEmptyCur); len(w) != 0 {
+		t.Fatalf("both-empty digest warned: %v", w)
+	}
+
 	// Missing fields in baseline warn too.
 	sparse := base
 	sparse.Quant = ""

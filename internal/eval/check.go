@@ -96,7 +96,10 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		return pass(c)
 	case CheckContains:
 		subject := s.Text
-		want := trimSpacePtr(c.Value)
+		want := ""
+		if c.Value != nil {
+			want = *c.Value
+		}
 		if c.CaseSensitiveValue() {
 			if !strings.Contains(subject, want) {
 				return fail(c, "output does not contain %q: %q", truncate(want, 80), truncate(subject, 120))
@@ -408,6 +411,9 @@ func canonicalArguments(raw string) string {
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
 		return raw
 	}
 	out, err := json.Marshal(v)

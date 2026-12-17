@@ -1,4 +1,4 @@
-# Tiny smoke subset run by `script/check eval` and `task eval:smoke`: four fast
+# Tiny smoke subset run by `script/check eval` and `task check:eval`: four fast
 # cases spanning text, JSON output and tool calling.
 suite: smoke
 version: 1

@@ -98,10 +98,10 @@ func checkDocs(c *context) error {
 	return err
 }
 
-// checkEval runs the tiny smoke eval suite against the local model. It is
-// environment-dependent: CI has no model weights, so it stays out of `all`.
-// A model-resolution failure (eval exit status 3) is reported as SKIP with
-// the resolved command's reason instead of a generic failure.
+// checkEval runs the tiny smoke eval suite against the local model. It is part
+// of `all` because it takes about 7 seconds with cached weights; when no local
+// model is available it reports SKIP (eval exit status 3), which `all` reports
+// as a skip with exit code 3 instead of a failure.
 func checkEval(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err
@@ -135,8 +135,10 @@ func checkEval(c *context) error {
 		}
 		return nil
 	}
-	// `go run` collapses the child's exit code to 1 but prints "exit status N".
-	if strings.Contains(text, "exit status 3") {
+	// `go run` collapses the child's exit code to 1 but prints a final
+	// "exit status N" line on stderr. Only a model-resolution failure (status
+	// 3, empty stdout) is a SKIP; anything else is a failure.
+	if strings.TrimSpace(stdout.String()) == "" && goRunExitStatus(stderr.String()) == 3 {
 		reason := ""
 		for _, line := range strings.Split(text, "\n") {
 			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "eval: "); ok {
@@ -155,6 +157,20 @@ func checkEval(c *context) error {
 		}
 	}
 	return fmt.Errorf("eval smoke suite failed: %w", err)
+}
+
+// goRunExitStatus extracts the child exit code from `go run`'s final
+// "exit status N" line, or 0 when it is absent.
+func goRunExitStatus(stderr string) int {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) == 0 {
+		return 0
+	}
+	var code int
+	if _, err := fmt.Sscanf(strings.TrimSpace(lines[len(lines)-1]), "exit status %d", &code); err != nil {
+		return 0
+	}
+	return code
 }
 
 func checkTidy(c *context) error {

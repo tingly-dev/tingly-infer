@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/eval"
 )
 
 type evalFakeServer struct {
@@ -442,6 +444,50 @@ func TestBaselineTarget(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("baselineTarget(%q, %q, %d) = %q, %v; want %q", tc.arg, tc.suite, tc.n, got, err, tc.want)
 		}
+	}
+}
+
+func TestEvalCLIJSONStdoutIsPure(t *testing.T) {
+	dir := t.TempDir()
+	suitePath := writeEvalSuite(t, dir, "cli_suite.yaml", evalTestSuite)
+	_, srv := newEvalFakeServer(t, "served")
+	code, out, msg := invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL,
+		"--record-baseline", filepath.Join(dir, "base.json"), "--json", "-")
+	if code != 0 {
+		t.Fatalf("json stdout: code %d msg %q", code, msg)
+	}
+	var rep struct {
+		Schema string `json:"schema"`
+		Suites []any  `json:"suites"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("stdout is not pure JSON: %v\n%s", err, out)
+	}
+	if rep.Schema != "tingly-infer/eval-report-v1" || len(rep.Suites) != 1 {
+		t.Fatalf("report: %+v", rep)
+	}
+}
+
+func TestEngineKeyIsolatesAdaptersAndProjectors(t *testing.T) {
+	base := eval.ModelRef{Name: "m", Path: "/models/m.gguf"}
+	k1 := engineKey(base, "cpu", "", "auto", 2048)
+	if k1 != engineKey(base, "cpu", "", "auto", 2048) {
+		t.Fatal("identical refs produced different keys")
+	}
+	withAdapter := base
+	withAdapter.AdapterName = "astro"
+	withAdapter.AdapterPath = "/adapters/astro.gguf"
+	withAdapter.AdapterSHA256 = "abc"
+	if k1 == engineKey(withAdapter, "cpu", "", "auto", 2048) {
+		t.Fatal("adapter ref shared a key with the base model")
+	}
+	withProjector := base
+	withProjector.ProjectorPath = "/models/mmproj.gguf"
+	if k1 == engineKey(withProjector, "cpu", "", "auto", 2048) {
+		t.Fatal("projector ref shared a key with the base model")
+	}
+	if k1 == engineKey(base, "llama", "/lib", "auto", 2048) {
+		t.Fatal("backend/library change shared a key")
 	}
 }
 

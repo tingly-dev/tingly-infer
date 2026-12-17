@@ -325,6 +325,36 @@ func TestExpectError(t *testing.T) {
 	if sr.Cases[2].Status != "fail" || !strings.Contains(sr.Cases[2].Checks[0].Detail, "succeeded, want error") {
 		t.Fatalf("unexpected success: %+v", sr.Cases[2])
 	}
+
+	// -count repeats rejection cases while the error keeps matching.
+	repeatSuite := mustParse(t, suiteYAML(`
+  - id: reject
+    tags: [t]
+    messages: [{role: user, content: a}]
+    expect_error: "object schema"
+`))
+	calls := 0
+	repeatEng := newFakeEngine(func(context.Context, []contracts.Message, contracts.ChatOptions) (ChatResult, error) {
+		calls++
+		return ChatResult{}, errors.New("tool parameters must be an object schema")
+	})
+	sr = RunSuite(context.Background(), repeatSuite, repeatEng, RunOptions{Count: 3})
+	if sr.Passed != 1 || calls != 3 || sr.Cases[0].Runs != 3 {
+		t.Fatalf("expect_error count=3: %+v calls=%d", sr.Cases[0], calls)
+	}
+	// If a later repetition unexpectedly succeeds, the case fails.
+	flaky := 0
+	flakyEng := newFakeEngine(func(context.Context, []contracts.Message, contracts.ChatOptions) (ChatResult, error) {
+		flaky++
+		if flaky == 2 {
+			return ChatResult{Text: "accepted", FinishReason: "stop"}, nil
+		}
+		return ChatResult{}, errors.New("tool parameters must be an object schema")
+	})
+	sr = RunSuite(context.Background(), repeatSuite, flakyEng, RunOptions{Count: 3})
+	if sr.Passed != 0 || flaky != 2 || !strings.Contains(sr.Cases[0].Checks[0].Detail, "run 2 succeeded") {
+		t.Fatalf("expect_error flaky: %+v flaky=%d", sr.Cases[0], flaky)
+	}
 }
 
 func TestEmbedAndImageKinds(t *testing.T) {
@@ -536,6 +566,23 @@ func TestMediaBlocksLoadedAtRuntime(t *testing.T) {
 	}
 	if _, err := loadContentBlocks(root, []ContentBlock{{Type: "image", Path: "eval/fixtures/bad.txt"}}); err == nil || !strings.Contains(err.Error(), ".png") {
 		t.Fatalf("unsupported extension: %v", err)
+	}
+}
+
+func TestWriteTableShowsFailedExpectError(t *testing.T) {
+	rep := Report{Schema: ReportSchema, Suites: []SuiteReport{{
+		Suite: "tools", Passed: 0, Failed: 1, Total: 1, PassRate: 0,
+		Tags: map[string]TagSummary{"rejection": {Passed: 0, Total: 1}},
+		Cases: []CaseReport{{
+			ID: "bad-case", Tags: []string{"rejection"}, Status: "fail",
+			Checks: []CheckResult{{Name: "expect_error", Type: "expect_error", Passed: false, Detail: `error "other" does not contain "object schema"`}},
+		}},
+	}}}
+	var buf bytes.Buffer
+	WriteTable(&buf, rep, false)
+	out := buf.String()
+	if !strings.Contains(out, "bad-case") || !strings.Contains(out, `does not contain "object schema"`) {
+		t.Fatalf("failed expect_error case detail missing:\n%s", out)
 	}
 }
 

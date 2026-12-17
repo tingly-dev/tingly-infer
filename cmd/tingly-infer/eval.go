@@ -115,118 +115,116 @@ func runEval(args []string, out io.Writer) error {
 	}
 	skipReasons := make([]string, len(suites))
 	runnable := 0
-	hints := make([]eval.ModelHint, 0, len(suites))
 	for i, s := range suites {
 		skipReasons[i] = s.SkipReason()
 		if skipReasons[i] == "" {
 			runnable++
-			hints = append(hints, s.Models)
 		}
 	}
 
 	ctx := context.Background()
-	var engine eval.Engine
-	var localRef *eval.ModelRef
-	info := eval.EngineInfo{Mode: "none", Engine: "none"}
-	modelName := ""
+	effectiveContext := *contextSize
+	if effectiveContext == 0 {
+		effectiveContext = model.DefaultContext
+	}
+	now := time.Now()
+	statusOut := io.Writer(out)
+	if *jsonPath == "-" {
+		// Keep stdout a single JSON document.
+		statusOut = os.Stderr
+	}
+
+	engines := make([]eval.Engine, len(suites))
+	modelNames := make([]string, len(suites))
+	fingerprints := make([]eval.Fingerprint, len(suites))
+
 	if runnable == 0 {
-		modelName = eval.ModelDisplayName(*modelArg, nil)
+		info := eval.EngineInfo{Mode: "none", Engine: "none"}
+		fp := eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, *backend, *library, *quant, nil), versionString(), now)
+		for i := range suites {
+			fingerprints[i] = fp
+		}
 	} else if *httpURL != "" {
 		client := &http.Client{Timeout: *timeout + 30*time.Second}
 		httpEngine, err := eval.NewHTTPEngine(ctx, *httpURL, *modelArg, client, os.Getenv("TINGLY_INFER_API_KEY"))
 		if err != nil {
 			return &evalExitError{code: evalExitFail, msg: err.Error()}
 		}
-		// A locally resolvable model fills digest and quantization fields in
-		// the fingerprint; failure to resolve is fine for an HTTP worker.
-		if ref, rerr := eval.ResolveModel(ctx, *modelArg, hints); rerr == nil {
-			localRef = &ref
-			modelName = ref.Name
-			sha, projSHA := "", ""
-			quantName := ""
-			if info, ierr := infer.Inspect(ref.Path); ierr == nil {
-				sha = info.SHA256
-				quantName = info.Quantization
-			} else if s, ferr := eval.FileSHA256(ref.Path); ferr == nil {
-				sha = s
+		for i, s := range suites {
+			if skipReasons[i] != "" {
+				continue
 			}
-			if ref.ProjectorPath != "" {
-				if s, ferr := eval.FileSHA256(ref.ProjectorPath); ferr == nil {
-					projSHA = s
-				}
+			// Resolve this suite's hint only: one suite's adapter or projector
+			// must not leak into another suite's engine or fingerprint.
+			var ref *eval.ModelRef
+			if r, rerr := eval.ResolveModel(ctx, *modelArg, []eval.ModelHint{s.Models}); rerr == nil {
+				ref = &r
+				sha, quantName, projSHA, adapterSHA := localIdentity(r)
+				httpEngine.SetLocalIdentity(sha, quantName, projSHA, adapterSHA)
+				modelNames[i] = r.Name
+			} else {
+				// An HTTP worker may serve a model not resolvable locally;
+				// the fingerprint then omits the digest rather than failing.
+				modelNames[i] = eval.SanitizeName(httpEngine.Info().ModelID)
 			}
-			httpEngine.SetLocalIdentity(sha, quantName, projSHA, ref.AdapterSHA256)
+			engines[i] = httpEngine
+			info := httpEngine.Info()
+			fingerprints[i] = eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, *backend, *library, *quant, ref), versionString(), now)
 		}
-		if modelName == "" {
-			modelName = eval.SanitizeName(httpEngine.Info().ModelID)
-		}
-		engine = httpEngine
-		info = engine.Info()
 	} else {
-		ref, err := eval.ResolveModel(ctx, *modelArg, hints)
-		if err != nil {
-			if eval.IsModelNotFound(err) {
-				return &evalExitError{code: evalExitModelUnavailable, msg: err.Error()}
+		type procGroup struct {
+			engine *eval.ProcessEngine
+			info   eval.EngineInfo
+		}
+		groups := map[string]*procGroup{}
+		for i, s := range suites {
+			if skipReasons[i] != "" {
+				continue
 			}
-			return &evalExitError{code: evalExitFail, msg: err.Error()}
+			ref, err := eval.ResolveModel(ctx, *modelArg, []eval.ModelHint{s.Models})
+			if err != nil {
+				if eval.IsModelNotFound(err) {
+					return &evalExitError{code: evalExitModelUnavailable, msg: err.Error()}
+				}
+				return &evalExitError{code: evalExitFail, msg: err.Error()}
+			}
+			modelNames[i] = ref.Name
+			key := engineKey(ref, *backend, *library, *quant, effectiveContext)
+			g := groups[key]
+			if g == nil {
+				proc, err := eval.OpenProcessEngine(ref, *backend, *library, *quant, *contextSize)
+				if err != nil {
+					return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
+				}
+				defer proc.Close()
+				g = &procGroup{engine: proc, info: proc.Info()}
+				groups[key] = g
+			}
+			engines[i] = g.engine
+			fingerprints[i] = eval.BuildFingerprint(g.info, buildEvalConfig(g.info, effectiveContext, *count, *backend, *library, *quant, &ref), versionString(), now)
 		}
-		localRef = &ref
-		proc, err := eval.OpenProcessEngine(ref, *backend, *library, *quant, *contextSize)
-		if err != nil {
-			return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("open model %s: %v", ref.Path, err)}
-		}
-		defer proc.Close()
-		engine = proc
-		info = engine.Info()
-		modelName = ref.Name
 	}
 
-	effectiveContext := *contextSize
-	if effectiveContext == 0 {
-		effectiveContext = model.DefaultContext
-	}
-	cfg := map[string]any{
-		"mode":                info.Mode,
-		"engine":              info.Engine,
-		"default_temperature": eval.DefaultTemperature,
-		"default_seed":        eval.DefaultSeed,
-		"default_max_tokens":  eval.DefaultMaxTokens,
-		"count":               *count,
-		"context":             effectiveContext,
-	}
-	if localRef != nil && localRef.AdapterName != "" {
-		cfg["adapter"] = localRef.AdapterName
-	}
-	if info.Mode == "http" {
-		cfg["served_model"] = info.ModelID
-	} else if info.Mode == "in-process" {
-		if info.Engine == "llama" {
-			cfg["backend"] = "llama"
-			cfg["compute_quant"] = "gguf"
-		} else {
-			cfg["backend"] = *backend
-			cfg["compute_quant"] = *quant
-		}
-		if *library != "" && info.Engine == "llama" {
-			cfg["library"] = *library
-		}
-	}
-	fingerprint := eval.BuildFingerprint(info, cfg, versionString(), time.Now())
-
-	opts := eval.RunOptions{
-		Count:       *count,
-		Timeout:     *timeout,
-		Verbose:     *verbose,
-		RepoRoot:    eval.RepoRoot(""),
-		ModelName:   modelName,
-		Fingerprint: fingerprint,
-	}
 	rep := eval.Report{
-		Schema:      eval.ReportSchema,
-		Model:       modelName,
-		Date:        time.Now().UTC().Format(time.RFC3339),
-		Fingerprint: fingerprint,
-		Suites:      make([]eval.SuiteReport, 0, len(suites)),
+		Schema: eval.ReportSchema,
+		Date:   now.UTC().Format(time.RFC3339),
+		Suites: make([]eval.SuiteReport, 0, len(suites)),
+	}
+	for i := range suites {
+		if skipReasons[i] == "" {
+			if modelNames[i] != "" && rep.Model == "" {
+				rep.Model = modelNames[i]
+			}
+			if rep.Fingerprint.IsZero() && !fingerprints[i].IsZero() {
+				rep.Fingerprint = fingerprints[i]
+			}
+		}
+	}
+	if rep.Model == "" {
+		rep.Model = eval.ModelDisplayName(*modelArg, nil)
+	}
+	if rep.Fingerprint.IsZero() {
+		rep.Fingerprint = fingerprints[0]
 	}
 	for i, s := range suites {
 		if skipReasons[i] != "" {
@@ -236,25 +234,33 @@ func runEval(args []string, out io.Writer) error {
 			})
 			continue
 		}
-		rep.Suites = append(rep.Suites, eval.RunSuite(ctx, s, engine, opts))
+		opts := eval.RunOptions{
+			Count:       *count,
+			Timeout:     *timeout,
+			Verbose:     *verbose,
+			RepoRoot:    eval.RepoRoot(""),
+			ModelName:   modelNames[i],
+			Fingerprint: fingerprints[i],
+		}
+		rep.Suites = append(rep.Suites, eval.RunSuite(ctx, s, engines[i], opts))
 	}
 
 	failed := false
 	if *recordPath != "" {
 		for i, sr := range rep.Suites {
 			if sr.Skipped {
-				fmt.Fprintf(out, "skipped baseline for %s: %s\n", sr.Suite, sr.SkipReason)
+				fmt.Fprintf(statusOut, "skipped baseline for %s: %s\n", sr.Suite, sr.SkipReason)
 				continue
 			}
-			target, err := baselineTarget(*recordPath, suites[i].Name, modelName, len(suites))
+			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], len(suites))
 			if err != nil {
 				return &evalExitError{code: evalExitUsage, msg: err.Error()}
 			}
-			base := eval.BaselineFromReport(sr, modelName, fingerprint)
+			base := eval.BaselineFromReport(sr, modelNames[i], fingerprints[i])
 			if err := eval.SaveBaseline(target, base); err != nil {
 				return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("write baseline %s: %v", target, err)}
 			}
-			fmt.Fprintf(out, "recorded baseline: %s (%d/%d passed)\n", target, sr.Passed, sr.Total)
+			fmt.Fprintf(statusOut, "recorded baseline: %s (%d/%d passed)\n", target, sr.Passed, sr.Total)
 		}
 	} else if compareMode {
 		for i := range rep.Suites {
@@ -264,7 +270,7 @@ func runEval(args []string, out io.Writer) error {
 			}
 			baseFile := *baselinePath
 			if baseFile == "" {
-				baseFile = filepath.Join(*baselineDir, fmt.Sprintf("%s.%s.json", sr.Suite, eval.SanitizeName(modelName)))
+				baseFile = filepath.Join(*baselineDir, fmt.Sprintf("%s.%s.json", sr.Suite, eval.SanitizeName(modelNames[i])))
 			}
 			base, err := eval.LoadBaseline(baseFile)
 			if err != nil {
@@ -273,9 +279,9 @@ func runEval(args []string, out io.Writer) error {
 			if base.Suite != "" && base.Suite != sr.Suite {
 				return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("baseline %s is for suite %q, not %q", baseFile, base.Suite, sr.Suite)}
 			}
-			sr.FingerprintWarnings = eval.CompareFingerprint(base.Fingerprint, fingerprint)
-			if base.Model != "" && base.Model != modelName && *verbose {
-				fmt.Fprintf(out, "note: baseline %s was recorded for model %q, current run is %q\n", baseFile, base.Model, modelName)
+			sr.FingerprintWarnings = eval.CompareFingerprint(base.Fingerprint, fingerprints[i])
+			if base.Model != "" && base.Model != modelNames[i] && *verbose {
+				fmt.Fprintf(statusOut, "note: baseline %s was recorded for model %q, current run is %q\n", baseFile, base.Model, modelNames[i])
 			}
 			cmp := eval.CompareReports(*base, *sr, baseFile)
 			sr.Comparison = &cmp
@@ -379,4 +385,61 @@ func baselineTarget(recordPath, suite, modelName string, suiteCount int) (string
 		}
 	}
 	return filepath.Join(recordPath, file), nil
+}
+
+// buildEvalConfig snapshots the effective run configuration for a fingerprint.
+func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, backend, library, quant string, ref *eval.ModelRef) map[string]any {
+	cfg := map[string]any{
+		"mode":                info.Mode,
+		"engine":              info.Engine,
+		"default_temperature": eval.DefaultTemperature,
+		"default_seed":        eval.DefaultSeed,
+		"default_max_tokens":  eval.DefaultMaxTokens,
+		"count":               count,
+		"context":             effectiveContext,
+	}
+	if ref != nil && ref.AdapterName != "" {
+		cfg["adapter"] = ref.AdapterName
+	}
+	if info.Mode == "http" {
+		cfg["served_model"] = info.ModelID
+	} else if info.Mode == "in-process" {
+		if info.Engine == "llama" {
+			cfg["backend"] = "llama"
+			cfg["compute_quant"] = "gguf"
+		} else {
+			cfg["backend"] = backend
+			cfg["compute_quant"] = quant
+		}
+		if library != "" && info.Engine == "llama" {
+			cfg["library"] = library
+		}
+	}
+	return cfg
+}
+
+// engineKey identifies an in-process engine configuration so suites with the
+// same resolved model, projector and adapter share one loaded runtime while
+// suites declaring different adapters or projectors stay isolated.
+func engineKey(ref eval.ModelRef, backend, library, quant string, context int) string {
+	return fmt.Sprintf("%q|%q|%q|%q|%q|%d|%q|%q|%q",
+		ref.Path, ref.ProjectorPath, ref.AdapterName, ref.AdapterPath, ref.AdapterSHA256,
+		context, backend, library, quant)
+}
+
+// localIdentity reads the digest and quantization of a locally resolvable
+// model, projector and adapter for an HTTP fingerprint.
+func localIdentity(ref eval.ModelRef) (sha, quantName, projSHA, adapterSHA string) {
+	if info, err := infer.Inspect(ref.Path); err == nil {
+		sha = info.SHA256
+		quantName = info.Quantization
+	} else if s, ferr := eval.FileSHA256(ref.Path); ferr == nil {
+		sha = s
+	}
+	if ref.ProjectorPath != "" {
+		if s, err := eval.FileSHA256(ref.ProjectorPath); err == nil {
+			projSHA = s
+		}
+	}
+	return sha, quantName, projSHA, ref.AdapterSHA256
 }

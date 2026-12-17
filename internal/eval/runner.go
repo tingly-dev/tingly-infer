@@ -127,8 +127,13 @@ func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, ro
 		sample := executeSample(parent, c, engine, timeout, root)
 		sample.DurationMS = time.Since(runStart).Milliseconds()
 		samples = append(samples, sample)
-		if sample.Error != "" {
-			// A request error fails the case; further repetitions add nothing.
+		if c.ExpectError == "" {
+			if sample.Error != "" {
+				// A request error fails the case; further repetitions add nothing.
+				break
+			}
+		} else if !MatchError(sample.Error, c.ExpectError) {
+			// Success or an unexpected error already fails the case.
 			break
 		}
 	}
@@ -379,14 +384,13 @@ func WriteTable(w io.Writer, rep Report, verbose bool) {
 					fmt.Fprintf(w, "  %s: %s\n", c.ID, c.Error)
 				}
 				for _, chk := range c.Checks {
-					if chk.Passed || chk.Type == "expect_error" && c.Error == "" {
+					if chk.Passed {
 						continue
 					}
-					state := "FAIL"
-					if !chk.Passed && c.Error != "" && strings.Contains(chk.Detail, c.Error) {
+					if c.Error != "" && strings.Contains(chk.Detail, c.Error) {
 						continue // already shown as the case error
 					}
-					fmt.Fprintf(w, "  %-4s %s: %s (%s): %s\n", state, c.ID, chk.Name, chk.Type, chk.Detail)
+					fmt.Fprintf(w, "  FAIL %s: %s (%s): %s\n", c.ID, chk.Name, chk.Type, chk.Detail)
 				}
 			}
 		}
