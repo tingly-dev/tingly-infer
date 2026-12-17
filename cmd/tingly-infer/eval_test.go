@@ -794,6 +794,11 @@ func TestSelectEvalSuites(t *testing.T) {
 
 func TestEvalCLIHTTPIdentityResetBetweenSuites(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "install"))
+	t.Setenv("HF_HUB_CACHE", "")
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
 	modelPath := filepath.Join(dir, "model.gguf")
 	adapterPath := filepath.Join(dir, "adapter.gguf")
 	projectorPath := filepath.Join(dir, "mmproj.gguf")
@@ -802,28 +807,36 @@ func TestEvalCLIHTTPIdentityResetBetweenSuites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("TINGLY_EVAL_HTTP_MODEL", modelPath)
 	t.Setenv("TINGLY_EVAL_HTTP_ADAPTER", adapterPath)
-	t.Setenv("TINGLY_EVAL_HTTP_PROJECTOR_OK", projectorPath)
-	t.Setenv("TINGLY_EVAL_HTTP_PROJECTOR_MISSING", filepath.Join(dir, "missing-mmproj.gguf"))
+	t.Setenv("TINGLY_EVAL_HTTP_PROJECTOR", projectorPath)
+	t.Setenv("TINGLY_EVAL_HTTP_MODEL_UNSET", "")
 
 	resolvedSuite := writeEvalSuite(t, dir, "resolved.yaml", `
 suite: resolved_identity
 version: 1
 models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_EVAL_HTTP_MODEL
   adapter_env: TINGLY_EVAL_HTTP_ADAPTER
   adapter: astro
-  projector_env: TINGLY_EVAL_HTTP_PROJECTOR_OK
+  projector_env: TINGLY_EVAL_HTTP_PROJECTOR
 cases:
   - id: hello
     tags: [text]
     messages: [{role: user, content: hello}]
     checks: [{type: contains, name: says Paris, value: Paris}]
 `)
+	// This suite's catalog model is not installed locally and its env hint is
+	// unset, so local resolution misses without an explicit override error.
+	// The HTTP worker still serves the model, and this suite must not inherit
+	// the previous suite's local identity.
 	unresolvedSuite := writeEvalSuite(t, dir, "unresolved.yaml", `
 suite: unresolved_identity
 version: 1
 models:
-  projector_env: TINGLY_EVAL_HTTP_PROJECTOR_MISSING
+  catalog: qwen2.5-0.5b
+  env: TINGLY_EVAL_HTTP_MODEL_UNSET
 cases:
   - id: hello
     tags: [text]
@@ -832,21 +845,21 @@ cases:
 `)
 	_, srv := newEvalFakeServer(t, "served")
 	baselineDir := filepath.Join(dir, "baselines")
-	code, out, msg := invokeEval(t, "--suite", resolvedSuite+","+unresolvedSuite, "--model", modelPath,
+	code, out, msg := invokeEval(t, "--suite", resolvedSuite+","+unresolvedSuite, "--model", "qwen2.5-0.5b",
 		"--http", srv.URL, "--record-baseline", baselineDir)
 	if code != 0 {
 		t.Fatalf("record baselines: code %d msg %q out %s", code, msg, out)
 	}
 	// The resolved suite recorded the local digest, projector and adapter.
-	resolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "resolved_identity.model.json"))
+	resolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "resolved_identity.qwen2.5-0.5b.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resolvedBase.Fingerprint.ModelSHA256 == "" || resolvedBase.Fingerprint.ProjectorSHA256 == "" || resolvedBase.Fingerprint.AdapterSHA256 == "" {
 		t.Fatalf("first suite should record local identity: %+v", resolvedBase.Fingerprint)
 	}
-	// The second suite's resolution fails (missing projector_env); it must
-	// not inherit the first suite's local identity.
+	// The second suite's resolution misses; it must not inherit the first
+	// suite's local identity.
 	unresolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "unresolved_identity.served.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -854,6 +867,71 @@ cases:
 	fp := unresolvedBase.Fingerprint
 	if fp.ModelSHA256 != "" || fp.Quant != "" || fp.ProjectorSHA256 != "" || fp.AdapterSHA256 != "" {
 		t.Fatalf("failed resolution leaked previous suite identity: %+v", fp)
+	}
+}
+
+func TestEvalCLIHTTPExplicitOverrideErrorsExit3(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(modelPath, []byte("weights"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.gguf")
+	t.Setenv("TINGLY_EVAL_HTTP_BAD_ADAPTER", missing)
+	t.Setenv("TINGLY_EVAL_HTTP_BAD_PROJECTOR", missing)
+	t.Setenv("TINGLY_EVAL_HTTP_BAD_MODEL", missing)
+	t.Setenv("TINGLY_EVAL_HTTP_UNSET_MODEL", "")
+
+	adapterSuite := writeEvalSuite(t, dir, "adapter.yaml", `
+suite: http_adapter
+version: 1
+models:
+  adapter_env: TINGLY_EVAL_HTTP_BAD_ADAPTER
+  adapter: astro
+cases:
+  - id: hello
+    tags: [text]
+    messages: [{role: user, content: hello}]
+    checks: [{type: contains, name: says Paris, value: Paris}]
+`)
+	projectorSuite := writeEvalSuite(t, dir, "projector.yaml", `
+suite: http_projector
+version: 1
+models:
+  projector_env: TINGLY_EVAL_HTTP_BAD_PROJECTOR
+cases:
+  - id: hello
+    tags: [text]
+    messages: [{role: user, content: hello}]
+    checks: [{type: contains, name: says Paris, value: Paris}]
+`)
+	plainSuite := writeEvalSuite(t, dir, "plain.yaml", evalTestSuite)
+	fake, srv := newEvalFakeServer(t, "served")
+	cases := []struct {
+		name  string
+		suite string
+		model string
+		want  string
+	}{
+		{"missing adapter override", adapterSuite, modelPath, "TINGLY_EVAL_HTTP_BAD_ADAPTER"},
+		{"missing projector override", projectorSuite, modelPath, "TINGLY_EVAL_HTTP_BAD_PROJECTOR"},
+		{"unset env: model", plainSuite, "env:TINGLY_EVAL_HTTP_UNSET_MODEL", "TINGLY_EVAL_HTTP_UNSET_MODEL"},
+		{"unreadable env: model", plainSuite, "env:TINGLY_EVAL_HTTP_BAD_MODEL", "TINGLY_EVAL_HTTP_BAD_MODEL"},
+		{"unreadable bare env model", plainSuite, "TINGLY_EVAL_HTTP_BAD_MODEL", "TINGLY_EVAL_HTTP_BAD_MODEL"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, msg := invokeEval(t, "--suite", tc.suite, "--model", tc.model, "--http", srv.URL)
+			if code != 3 || !strings.Contains(msg, tc.want) {
+				t.Fatalf("code %d msg %q; want exit 3 naming %s", code, msg, tc.want)
+			}
+		})
+	}
+	fake.mu.Lock()
+	chats := fake.chats
+	fake.mu.Unlock()
+	if chats != 0 {
+		t.Fatalf("override failures ran %d chat requests before exiting", chats)
 	}
 }
 

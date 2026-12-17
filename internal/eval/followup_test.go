@@ -353,3 +353,46 @@ cases:
 		t.Fatalf("absolute override: %+v", sr.Cases[0])
 	}
 }
+
+func TestResolveModelMarksExplicitOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "install"))
+	t.Setenv("HF_HUB_CACHE", "")
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	model := writeTemp(t, dir, "weights/model.gguf", []byte("weights"))
+	missing := filepath.Join(dir, "missing.gguf")
+	t.Setenv("TINGLY_OVR_ADAPTER", missing)
+	t.Setenv("TINGLY_OVR_PROJECTOR", missing)
+	t.Setenv("TINGLY_OVR_UNSET", "")
+
+	overrides := []struct {
+		name  string
+		input string
+		hints []ModelHint
+		want  string
+	}{
+		{"adapter_env", model, []ModelHint{{AdapterEnv: "TINGLY_OVR_ADAPTER", Adapter: "astro"}}, "TINGLY_OVR_ADAPTER"},
+		{"projector_env", model, []ModelHint{{ProjectorEnv: "TINGLY_OVR_PROJECTOR"}}, "TINGLY_OVR_PROJECTOR"},
+		{"env: unset", "env:TINGLY_OVR_UNSET", nil, "TINGLY_OVR_UNSET"},
+		{"env: missing file", "env:TINGLY_OVR_ADAPTER", nil, "TINGLY_OVR_ADAPTER"},
+		{"bare env missing file", "TINGLY_OVR_ADAPTER", nil, "TINGLY_OVR_ADAPTER"},
+	}
+	for _, tc := range overrides {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResolveModel(context.Background(), tc.input, tc.hints)
+			if err == nil || !IsModelOverride(err) || !IsModelNotFound(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ResolveModel = %v; want override ModelNotFound naming %s", err, tc.want)
+			}
+		})
+	}
+
+	// Missing catalog models and unknown names are plain resolution misses,
+	// not explicit overrides: an HTTP worker may still serve them.
+	for _, input := range []string{"qwen2.5-0.5b", "nonexistent-model-xyz"} {
+		if _, err := ResolveModel(context.Background(), input, nil); err == nil || !IsModelNotFound(err) || IsModelOverride(err) {
+			t.Fatalf("ResolveModel(%q) = %v; want plain ModelNotFound", input, err)
+		}
+	}
+}

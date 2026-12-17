@@ -192,6 +192,9 @@ func (o *Options) normalize() error {
 	if o.DecodeTokens < 2 {
 		return errors.New("decode tokens must be at least 2")
 	}
+	if o.DecodeTokens+16+64 > o.Context {
+		return fmt.Errorf("context %d is too small for a 16-token prompt and %d decode tokens; lower -decode-tokens or raise -context", o.Context, o.DecodeTokens)
+	}
 	if o.TTFTMaxTokens < 1 || o.TTFTMaxTokens+1024+64 > o.Context {
 		return fmt.Errorf("context %d is too small for a 1024-token prompt and %d output tokens", o.Context, o.TTFTMaxTokens)
 	}

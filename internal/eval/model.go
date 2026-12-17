@@ -55,6 +55,33 @@ func (e *ModelNotFoundError) Error() string {
 	return fmt.Sprintf("model %q unavailable", e.Model)
 }
 
+// ModelOverrideError marks a model-resolution failure caused by an explicit
+// local override (an adapter_env, projector_env or env:VAR model reference)
+// rather than an absent catalog model or an unknown model name. The wrapped
+// error stays a *ModelNotFoundError where applicable, so IsModelNotFound
+// still matches it. Callers that tolerate local resolution failures (for
+// example an HTTP run against a worker serving a remote model ID) must not
+// swallow these: the operator asked for a specific local artifact.
+type ModelOverrideError struct {
+	Err error
+}
+
+func (e *ModelOverrideError) Error() string { return e.Err.Error() }
+func (e *ModelOverrideError) Unwrap() error { return e.Err }
+
+// IsModelOverride reports whether err came from an explicit local override.
+func IsModelOverride(err error) bool {
+	var oe *ModelOverrideError
+	return errors.As(err, &oe)
+}
+
+func overrideErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ModelOverrideError{Err: err}
+}
+
 var sanitizeModelRE = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // SanitizeName turns a model id into a safe baseline file component.
@@ -125,7 +152,7 @@ func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
 		v := strings.TrimSpace(os.Getenv(h.ProjectorEnv))
 		if v != "" {
 			if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
-				return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)}
+				return overrideErr(&ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)})
 			}
 			ref.ProjectorPath = v
 			return nil
@@ -171,11 +198,11 @@ func attachAdapter(h ModelHint, ref *ModelRef) error {
 	}
 	info, err := os.Stat(v)
 	if err != nil || !info.Mode().IsRegular() {
-		return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("adapter %s=%q is not a readable file", h.AdapterEnv, v)}
+		return overrideErr(&ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("adapter %s=%q is not a readable file", h.AdapterEnv, v)})
 	}
 	sha, err := FileSHA256(v)
 	if err != nil {
-		return fmt.Errorf("hash adapter %s: %w", v, err)
+		return overrideErr(fmt.Errorf("hash adapter %s: %w", v, err))
 	}
 	name := h.Adapter
 	if name == "" {
@@ -203,7 +230,7 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 			if info, err := os.Stat(v); err == nil && info.Mode().IsRegular() {
 				return ModelRef{Name: baseModelName(v), Path: v, Source: "env", Image: isImageModelPath(v)}, nil
 			}
-			return ModelRef{}, &ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s=%q is not a readable file", input, v)}
+			return ModelRef{}, overrideErr(&ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s=%q is not a readable file", input, v)})
 		}
 	}
 	cat, err := catalog.Load()
@@ -242,7 +269,7 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 		// A non-catalog or custom model may still name its projector by env.
 		if v := strings.TrimSpace(os.Getenv(projectorEnv)); v != "" {
 			if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
-				return ModelRef{}, &ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s=%q is not a readable file", projectorEnv, v)}
+				return ModelRef{}, overrideErr(&ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s=%q is not a readable file", projectorEnv, v)})
 			}
 			ref.ProjectorPath = v
 		}
@@ -275,7 +302,7 @@ func resolveCatalogFile(ctx context.Context, root, modelName string, file catalo
 			if info, statErr := os.Stat(v); statErr == nil && info.Mode().IsRegular() {
 				return v, "env", nil
 			}
-			return "", "", &ModelNotFoundError{Model: modelInput, Detail: fmt.Sprintf("%s=%q is not a readable file", envName, v)}
+			return "", "", overrideErr(&ModelNotFoundError{Model: modelInput, Detail: fmt.Sprintf("%s=%q is not a readable file", envName, v)})
 		}
 		// An unset env var falls through to the catalog locations; a configured
 		// override that points nowhere is an explicit error above.
@@ -306,14 +333,14 @@ func resolveCatalogFile(ctx context.Context, root, modelName string, file catalo
 
 func resolveEnvModel(envName string) (ModelRef, error) {
 	if !envNameRE.MatchString(envName) {
-		return ModelRef{}, &ModelNotFoundError{Model: "env:" + envName, Detail: "invalid environment variable name"}
+		return ModelRef{}, overrideErr(&ModelNotFoundError{Model: "env:" + envName, Detail: "invalid environment variable name"})
 	}
 	v := strings.TrimSpace(os.Getenv(envName))
 	if v == "" {
-		return ModelRef{}, &ModelNotFoundError{Model: "env:" + envName, Detail: envName + " is not set"}
+		return ModelRef{}, overrideErr(&ModelNotFoundError{Model: "env:" + envName, Detail: envName + " is not set"})
 	}
 	if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
-		return ModelRef{}, &ModelNotFoundError{Model: "env:" + envName, Detail: fmt.Sprintf("%s=%q is not a readable file", envName, v)}
+		return ModelRef{}, overrideErr(&ModelNotFoundError{Model: "env:" + envName, Detail: fmt.Sprintf("%s=%q is not a readable file", envName, v)})
 	}
 	return ModelRef{Name: baseModelName(v), Path: v, Source: "env", Image: isImageModelPath(v)}, nil
 }

@@ -119,7 +119,11 @@ func TestVerdictThresholds(t *testing.T) {
 		{"zero tolerance any increase regresses", 10, 10.01, Lower, 0, VerdictRegress},
 		{"zero baseline and current pass", 0, 0, Lower, 10, VerdictPass},
 		{"zero baseline new error regresses", 0, 1, Lower, 10, VerdictRegress},
+		{"zero baseline shrink improves lower-is-better", 0, -5, Lower, 10, VerdictImprove},
+		{"zero baseline shrink improves lower-is-better regardless of tolerance", 0, -0.001, Lower, 10, VerdictImprove},
+		{"zero baseline negative regresses higher-is-better", 0, -5, Higher, 10, VerdictRegress},
 		{"zero baseline new throughput improves", 0, 5, Higher, 10, VerdictImprove},
+		{"zero baseline positive regresses lower-is-better", 0, 5, Lower, 10, VerdictRegress},
 		{"nan is n/a", math.NaN(), 1, Lower, 10, VerdictNA},
 	}
 	for _, tc := range cases {
@@ -284,6 +288,30 @@ func TestFingerprintMismatches(t *testing.T) {
 	}
 	if strings.Contains(joined, "date") || strings.Contains(joined, "loadavg") {
 		t.Errorf("volatile fields leaked into mismatches:\n%s", joined)
+	}
+}
+
+func TestCompareReportsZeroBaselineSignedDirection(t *testing.T) {
+	base := sampleReport()
+	base.Dimensions.Stability.RSSGrowthMiB = 0
+	cur := sampleReport()
+	rowFor := func(r Report) ComparisonRow {
+		t.Helper()
+		for _, row := range CompareReports(r, base).Rows {
+			if row.Name == "stability.rss_growth_mib" {
+				return row
+			}
+		}
+		t.Fatal("stability.rss_growth_mib row missing")
+		return ComparisonRow{}
+	}
+	cur.Dimensions.Stability.RSSGrowthMiB = -5
+	if row := rowFor(cur); row.Verdict != VerdictImprove || row.ChangeValid {
+		t.Fatalf("negative RSS drift against zero baseline = %+v, want improve with invalid change", row)
+	}
+	cur.Dimensions.Stability.RSSGrowthMiB = 5
+	if row := rowFor(cur); row.Verdict != VerdictRegress || row.ChangeValid {
+		t.Fatalf("positive RSS drift against zero baseline = %+v, want regress with invalid change", row)
 	}
 }
 
@@ -510,6 +538,25 @@ func TestNormalizeConcurrencyAndRepsValidation(t *testing.T) {
 	bad.ColdStartReps = -2
 	if err := bad.normalize(); err == nil {
 		t.Fatal("negative cold start reps should be rejected")
+	}
+}
+
+func TestOptionsNormalizeBoundsDecodeTokensAgainstContext(t *testing.T) {
+	o := DefaultOptions()
+	o.Model = "model.gguf"
+	o.Engine = EngineCPU
+	o.Context = 2048
+	o.DecodeTokens = 2048
+	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") || !strings.Contains(err.Error(), "2048") {
+		t.Fatalf("decode tokens exceeding context: %v", err)
+	}
+	o.DecodeTokens = 2048 - 16 - 64
+	if err := o.normalize(); err != nil {
+		t.Fatalf("decode tokens fitting the context budget rejected: %v", err)
+	}
+	o.DecodeTokens++
+	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") {
+		t.Fatalf("decode tokens one over the context budget accepted: %v", err)
 	}
 }
 
