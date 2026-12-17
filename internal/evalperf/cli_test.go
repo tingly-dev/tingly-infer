@@ -81,3 +81,20 @@ func TestRunCLICPUEngineIgnoresUnusableLib(t *testing.T) {
 		t.Fatalf("expected model error, got: %v", err)
 	}
 }
+
+func TestRunCLIRejectsPositionalArguments(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code, err := runCLI([]string{"stray.gguf"}, &stdout, &stderr)
+	if err == nil || code != 1 {
+		t.Fatalf("runCLI(positional) = %d, %v; want usage failure", code, err)
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") || !strings.Contains(err.Error(), "stray.gguf") {
+		t.Fatalf("error %q does not reject positional argument", err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected stdout before failure: %q", stdout.String())
+	}
+	if _, err := parseFlags([]string{"-threads", "4", "extra"}, &stderr); err == nil || !strings.Contains(err.Error(), "extra") {
+		t.Fatalf("parseFlags(flags + positional) = %v; want error naming extra", err)
+	}
+}

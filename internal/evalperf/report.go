@@ -416,6 +416,16 @@ func CompareReports(current, baseline Report) Comparison {
 }
 
 // Verdict classifies current against baseline for one metric.
+//
+// With a non-zero baseline, a relative change within tolerancePercent of the
+// baseline passes; a larger change is improve or regress according to dir.
+//
+// A zero baseline has no scale for a percentage tolerance, so tolerancePercent
+// is ignored there: zero against zero passes, and a non-zero current is judged
+// only by its signed direction along dir. For a lower-is-better metric a
+// negative current against a zero baseline is an improvement (e.g. RSS drift
+// shrinking), while a positive current is a regression; for a higher-is-better
+// metric the reverse holds.
 func Verdict(baseline, current float64, dir Direction, tolerancePercent float64) string {
 	if math.IsNaN(baseline) || math.IsNaN(current) {
 		return VerdictNA
@@ -424,12 +434,16 @@ func Verdict(baseline, current float64, dir Direction, tolerancePercent float64)
 		if current == 0 {
 			return VerdictPass
 		}
-		// A new non-zero value where the baseline was zero: higher is worse for
-		// lower-is-better metrics and better for higher-is-better ones.
-		if dir == Lower {
+		if dir == Higher {
+			if current > 0 {
+				return VerdictImprove
+			}
 			return VerdictRegress
 		}
-		return VerdictImprove
+		if current < 0 {
+			return VerdictImprove
+		}
+		return VerdictRegress
 	}
 	change := (current - baseline) / math.Abs(baseline) * 100
 	if math.Abs(change) <= tolerancePercent+1e-9 {
