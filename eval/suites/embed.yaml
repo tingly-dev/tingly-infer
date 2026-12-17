@@ -1,0 +1,249 @@
+# BGE-small embedding suite: shape and determinism of /v1/embeddings plus
+# paired semantic texts whose edges (related vs unrelated) are recorded in the
+# committed baseline. The runner exposes raw vectors as JSON: count, dimension
+# and vectors[i][j]; numeric checks pin selected coordinates so a model or
+# backend change is visible. A dedicated similarity/ranking check type does not
+# exist in suite version 1 (see eval/suites/README.md); cosine ordering is
+# covered by the committed baseline outputs, not by a runtime assertion.
+#
+# Expected coordinates were recorded with llama.cpp b13171 and the pinned
+# BGE-small English v1.5 Q8_0 checkpoint.
+suite: embed
+version: 1
+description: BGE-small embedding shape, determinism and semantic text pairs
+models:
+  catalog: bge-small
+  env: TINGLY_EMBED
+cases:
+  # Paired meaning: a man playing a guitar vs a person performing music on a
+  # guitar, with the stock market as the unrelated distractor.
+  - id: similarity-guitar
+    tags: [embed, en, similarity, shape]
+    kind: embed
+    texts:
+      - "A man is playing a guitar."
+      - "A person performs music on a guitar."
+      - "The stock market fell sharply on Tuesday."
+    checks:
+      - type: json_schema
+        name: count, dimension and three vectors of width 384
+        schema:
+          type: object
+          properties:
+            count:
+              type: integer
+              const: 3
+            dimension:
+              type: integer
+              const: 384
+            vectors:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items:
+                type: array
+                minItems: 384
+                maxItems: 384
+                items:
+                  type: number
+          required: [count, dimension, vectors]
+          additionalProperties: false
+      - type: numeric
+        name: vector 0 coordinate 0
+        field: vectors.0.0
+        target: -0.0139681
+        tolerance: 0.0001
+      - type: numeric
+        name: vector 1 coordinate 0
+        field: vectors.1.0
+        target: -0.009123
+        tolerance: 0.0001
+      - type: seed_hash
+        name: identical vectors on a second run
+        count: 2
+
+  - id: similarity-cat
+    tags: [embed, en, similarity]
+    kind: embed
+    texts:
+      - "The cat sleeps on the warm sofa."
+      - "A kitten naps on a comfortable couch."
+      - "Quarterly profits exceeded analyst expectations."
+    checks:
+      - type: numeric
+        name: count is 3
+        field: count
+        target: 3
+        tolerance: 0
+      - type: numeric
+        name: dimension is 384
+        field: dimension
+        target: 384
+        tolerance: 0
+      - type: numeric
+        name: vector 0 coordinate 0
+        field: vectors.0.0
+        target: 0.0250407
+        tolerance: 0.0001
+      - type: numeric
+        name: vector 1 coordinate 0
+        field: vectors.1.0
+        target: -0.0057519
+        tolerance: 0.0001
+
+  - id: similarity-cooking
+    tags: [embed, en, similarity]
+    kind: embed
+    texts:
+      - "The chef prepares a fresh salad."
+      - "A cook makes a healthy vegetable dish."
+      - "The train arrives at the station at noon."
+    checks:
+      - type: numeric
+        name: vector 0 coordinate 0
+        field: vectors.0.0
+        target: -0.0469117
+        tolerance: 0.0001
+      - type: numeric
+        name: vector 1 coordinate 0
+        field: vectors.1.0
+        target: -0.034846
+        tolerance: 0.0001
+
+  - id: similarity-doctor
+    tags: [embed, en, similarity]
+    kind: embed
+    texts:
+      - "The doctor examines the patient."
+      - "A physician checks a sick person."
+      - "Heavy rain flooded the streets downtown."
+    checks:
+      - type: numeric
+        name: vector 0 coordinate 0
+        field: vectors.0.0
+        target: -0.0230007
+        tolerance: 0.0001
+      - type: numeric
+        name: vector 1 coordinate 0
+        field: vectors.1.0
+        target: -0.0671903
+        tolerance: 0.0001
+
+  # Retrieval shape: one query followed by the answer and distractors. The
+  # answer is expected to rank first by cosine; version 1 cannot assert that
+  # comparison (see README), so the vectors are pinned here.
+  - id: retrieval-france
+    tags: [embed, en, retrieval]
+    kind: embed
+    texts:
+      - "Which city is the capital of France?"
+      - "The capital of France is Paris."
+      - "Bananas are a good source of potassium."
+      - "Python is a popular programming language."
+      - "The Eiffel Tower stands in Paris, France."
+    checks:
+      - type: numeric
+        name: count is 5
+        field: count
+        target: 5
+        tolerance: 0
+      - type: numeric
+        name: query coordinate 0
+        field: vectors.0.0
+        target: 0.0221287
+        tolerance: 0.0001
+      - type: numeric
+        name: answer coordinate 0
+        field: vectors.1.0
+        target: -0.0144944
+        tolerance: 0.0001
+
+  - id: retrieval-code
+    tags: [embed, en, retrieval]
+    kind: embed
+    texts:
+      - "How do I sort a list in Python?"
+      - "Python lists have a built-in sort method."
+      - "The recipe calls for fresh basil."
+      - "Sorting algorithms order elements by a key."
+    checks:
+      - type: numeric
+        name: count is 4
+        field: count
+        target: 4
+        tolerance: 0
+      - type: numeric
+        name: query coordinate 0
+        field: vectors.0.0
+        target: -0.0402876
+        tolerance: 0.0001
+      - type: numeric
+        name: answer coordinate 0
+        field: vectors.1.0
+        target: -0.0557684
+        tolerance: 0.0001
+
+  - id: single-input
+    tags: [embed, en, shape]
+    kind: embed
+    texts:
+      - "Machine learning models learn from data."
+    checks:
+      - type: numeric
+        name: count is 1
+        field: count
+        target: 1
+        tolerance: 0
+      - type: numeric
+        name: dimension is 384
+        field: dimension
+        target: 384
+        tolerance: 0
+      - type: numeric
+        name: vector 0 coordinate 0
+        field: vectors.0.0
+        target: 0.0104494
+        tolerance: 0.0001
+
+  # Infer adds no instruction prefix: the prefixed text must embed differently
+  # from the unprefixed "A man is playing a guitar." in similarity-guitar.
+  - id: instruction-prefix-not-rewritten
+    tags: [embed, en, prefix]
+    kind: embed
+    texts:
+      - "Represent this sentence for searching relevant passages: A man is playing a guitar."
+    checks:
+      - type: numeric
+        name: prefixed coordinate 0 differs from the bare sentence
+        field: vectors.0.0
+        target: -0.0050371
+        tolerance: 0.0001
+
+  - id: batch-order-preserved
+    tags: [embed, en, batch]
+    kind: embed
+    texts:
+      - "The river flows to the sea."
+      - "A telescope reveals distant galaxies."
+      - "Fresh bread smells wonderful."
+      - "The committee met on Thursday."
+      - "Winter nights are long and cold."
+    checks:
+      - type: numeric
+        name: count is 5
+        field: count
+        target: 5
+        tolerance: 0
+      - type: numeric
+        name: first text coordinate 0
+        field: vectors.0.0
+        target: -0.0016777
+        tolerance: 0.0001
+      - type: numeric
+        name: last text coordinate 0
+        field: vectors.4.0
+        target: 0.0087639
+        tolerance: 0.0001
+      - type: seed_hash
+        name: batch vectors are stable across runs
+        count: 2

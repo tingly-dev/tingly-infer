@@ -1,0 +1,235 @@
+# SD-Turbo image-generation suite: fixed seeds, 256x256 and 1-step distilled
+# settings, PNG byte hashes and output-shape checks. The runner formats the
+# image result as JSON {count, width, height, png_sha256}; there is no prompt
+# or negative-prompt metadata field in that observation, so prompt-content
+# assertions use the recorded png_sha256 hashes (see eval/suites/README.md).
+# Images are not stored in the repository.
+#
+# Recorded configuration: stable-diffusion.cpp master-1247-bb5af6a CPU,
+# SD-Turbo Q8_0 single-file checkpoint, runtime image defaults (CFG 7, default
+# sampler), 256x256 unless stated, 1 step unless stated, temperature is not
+# applicable. Service seed is passed per case.
+suite: image
+version: 1
+description: SD-Turbo deterministic image generation, shape and PNG hashes
+models:
+  catalog: sd-turbo
+  env: TINGLY_SD_MODEL
+cases:
+  - id: cat-table-seed42
+    tags: [image, en, png, deterministic]
+    kind: image
+    prompt: "a lovely cat sitting on a wooden table, photo"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 42
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: exact
+        name: width is 256
+        field: width
+        value: "256"
+      - type: exact
+        name: height is 256
+        field: height
+        value: "256"
+      - type: regex
+        name: png sha256 is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: seed_hash
+        name: same PNG bytes on a second run
+        count: 2
+        value: be53ecc13efdcb922180f45579daac0fb916642fe026f96d2c4f8a70f2bdd5da
+
+  - id: fox-snow-seed42
+    tags: [image, en, png, deterministic]
+    kind: image
+    prompt: "a red fox in fresh snow, photo"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 42
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: exact
+        name: width is 256
+        field: width
+        value: "256"
+      - type: exact
+        name: height is 256
+        field: height
+        value: "256"
+      - type: seed_hash
+        name: same PNG bytes on a second run
+        count: 2
+        value: 58cea63336e6c4491a8860581d50e310725682a4672fa56d063dd85890ea50b2
+
+  - id: lighthouse-seed7
+    tags: [image, en, png]
+    kind: image
+    prompt: "a lighthouse on a rocky coast at sunset"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 7
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: exact
+        name: width is 256
+        field: width
+        value: "256"
+      - type: exact
+        name: height is 256
+        field: height
+        value: "256"
+      - type: regex
+        name: png sha256 is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: contains
+        name: PNG hash matches the recorded baseline
+        value: c3c9058d76a70ae80519c1ce1bc96227a8d7ee5143cdb9e5928fbdad80f9cd53
+
+  - id: mountain-seed1
+    tags: [image, en, png]
+    kind: image
+    prompt: "snow covered mountains under a blue sky"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 1
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: regex
+        name: png sha256 is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: contains
+        name: PNG hash matches the recorded baseline
+        value: a16c27c0b9fce7b911cf7e35bf9408ced192fa404a5bc4cc8e0b7d8b30e29f4b
+
+  - id: robot-seed99
+    tags: [image, en, png]
+    kind: image
+    prompt: "a friendly robot reading a book, illustration"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 99
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: regex
+        name: png sha256 is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: contains
+        name: PNG hash matches the recorded baseline
+        value: 82c6114adf7b489121640baffa934a24cdad8c7b9e80c06ebeb4b38f2db12ac9
+
+  - id: apple-negative-seed42
+    tags: [image, en, png, negative]
+    kind: image
+    prompt: "a red apple on a white plate"
+    negative_prompt: "blurry, text"
+    width: 256
+    height: 256
+    steps: 1
+    count: 1
+    options:
+      seed: 42
+    checks:
+      - type: exact
+        name: one 256x256 image
+        field: count
+        value: "1"
+      - type: regex
+        name: png sha256 is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: contains
+        name: PNG hash matches the recorded baseline
+        value: b65fcc8b131199606ba6d2bf209768b7bb9cac26398f78795c9e0ddbe6b6684b
+
+  - id: house-count2-seed42
+    tags: [image, en, png, batch]
+    kind: image
+    prompt: "a small wooden house by a lake"
+    width: 256
+    height: 256
+    steps: 1
+    count: 2
+    options:
+      seed: 42
+    checks:
+      - type: exact
+        name: two images
+        field: count
+        value: "2"
+      - type: regex
+        name: first image hash is lowercase hex
+        field: png_sha256.0
+        pattern: "^[0-9a-f]{64}$"
+      - type: regex
+        name: second image hash is lowercase hex
+        field: png_sha256.1
+        pattern: "^[0-9a-f]{64}$"
+      - type: contains
+        name: first PNG hash matches the recorded baseline
+        value: 45e63a96236d407ba97328c9b6464f5715f92fa5d998f63ef327ff41078eaa53
+      - type: contains
+        name: second PNG hash matches the recorded baseline
+        value: 6f231f59617f9ce5169b738c102b0f867a7c348ba983ecc12c9055655c26734b
+
+  - id: leaf-128-seed42
+    tags: [image, en, png, size]
+    kind: image
+    prompt: "a green leaf on a white background"
+    width: 128
+    height: 128
+    steps: 1
+    count: 1
+    options:
+      seed: 42
+    checks:
+      - type: exact
+        name: one 128x128 image
+        field: count
+        value: "1"
+      - type: exact
+        name: width is 128
+        field: width
+        value: "128"
+      - type: exact
+        name: height is 128
+        field: height
+        value: "128"
+      - type: contains
+        name: PNG hash matches the recorded baseline
+        value: 5e8df20b14d2fc52b726b34a8477cb4b7f3cb7bfcbbff67e075316d89b6cf556

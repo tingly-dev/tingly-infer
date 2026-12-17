@@ -1,0 +1,400 @@
+# Qwen3-0.6B thinking suite: thinking off vs on, reasoning budget
+# enforcement, and stop sequences against visible answers while thinking.
+#
+# Thinking is off when options.thinking_budget is omitted; a positive budget
+# turns thinking on and caps the hidden reasoning tokens. Every case is greedy
+# (temperature 0, seed 42). Expected answers were recorded on the configuration
+# in eval/suites/README.md (GoInfer CPU, Qwen3-0.6B Q8_0).
+suite: thinking
+version: 1
+description: Qwen3 thinking on/off, budget enforcement and stop sequences
+models:
+  catalog: qwen3-0.6b
+  env: TINGLY_QWEN3
+cases:
+  # --- thinking off -------------------------------------------------------
+  - id: off-add-zh
+    tags: [thinking-off, zh, math]
+    messages:
+      - role: user
+        content: "只回答数字：1+1等于几？"
+    options:
+      max_tokens: 8
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers 1 + 1 = 2
+        value: "1 + 1 = 2"
+      - type: max_tokens
+        name: stops without using the cap
+        finish_reason: stop
+        max_tokens: 10
+
+  - id: off-capital-en
+    tags: [thinking-off, en, qa]
+    messages:
+      - role: user
+        content: "What is the capital of France? One word."
+    options:
+      max_tokens: 8
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Paris
+        value: "Paris."
+      - type: max_tokens
+        name: stops without using the cap
+        finish_reason: stop
+        max_tokens: 8
+
+  - id: off-colours-en
+    tags: [thinking-off, en, list, deterministic]
+    messages:
+      - role: user
+        content: "List three primary colours, comma separated."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: lists primary colours
+        value: "red, blue, yellow"
+      - type: seed_hash
+        name: same output on a second run
+        count: 2
+
+  - id: off-mul-en
+    tags: [thinking-off, en, math]
+    messages:
+      - role: user
+        content: "What is 17 times 23? Answer with the number only."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: mentions 391
+        value: "391"
+      - type: max_tokens
+        name: stops within the cap
+        finish_reason: stop
+        max_tokens: 16
+
+  - id: off-json-en
+    tags: [thinking-off, en, json]
+    messages:
+      - role: user
+        content: "Reply with a JSON object {\"answer\": 2} and nothing else."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: json_schema
+        name: answer is a JSON object
+        schema:
+          type: object
+          properties:
+            answer:
+              type: integer
+          required: [answer]
+          additionalProperties: false
+      - type: numeric
+        name: answer field is 2
+        field: answer
+        target: 2
+        tolerance: 0
+
+  - id: off-json-zh
+    tags: [thinking-off, zh, json]
+    messages:
+      - role: user
+        content: "回答一个 JSON 对象：{\"answer\": 2}"
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: json_schema
+        name: fenced JSON carries answer 2
+        schema:
+          type: object
+          properties:
+            answer:
+              type: integer
+          required: [answer]
+          additionalProperties: false
+      - type: numeric
+        name: answer field is 2
+        field: answer
+        target: 2
+        tolerance: 0
+
+  - id: off-stop-sequence
+    tags: [thinking-off, en, stop]
+    messages:
+      - role: user
+        content: "Count from 1 to 10 separated by commas."
+    options:
+      max_tokens: 32
+      temperature: 0
+      seed: 42
+      stop: [", 5"]
+    checks:
+      - type: exact
+        name: stops before 5
+        value: "1, 2, 3, 4"
+      - type: max_tokens
+        name: finishes on the stop sequence
+        finish_reason: stop
+        max_tokens: 16
+
+  # --- thinking on: budgets ----------------------------------------------
+  - id: on-budget-16-add
+    tags: [thinking-on, thinking-budget, en, math]
+    messages:
+      - role: user
+        content: "What is 1+1? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 16
+    checks:
+      - type: exact
+        name: answers two
+        value: "The answer is 2."
+      - type: max_tokens
+        name: spends reasoning tokens then stops
+        finish_reason: stop
+        min_tokens: 10
+        max_tokens: 40
+
+  - id: on-budget-24-add
+    tags: [thinking-on, thinking-budget, en, math]
+    messages:
+      - role: user
+        content: "What is 1+1? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 24
+    checks:
+      - type: exact
+        name: answers two
+        value: "The answer is 2."
+      - type: max_tokens
+        name: spends more reasoning tokens than the 16 budget
+        finish_reason: stop
+        min_tokens: 20
+        max_tokens: 50
+
+  - id: on-budget-4-add
+    tags: [thinking-on, thinking-budget, en, math]
+    messages:
+      - role: user
+        content: "What is 1+1? Answer with a single digit."
+    options:
+      max_tokens: 64
+      temperature: 0
+      seed: 42
+      thinking_budget: 4
+    checks:
+      - type: exact
+        name: truncated reasoning still answers
+        value: "1 + 1 equals 2."
+      - type: max_tokens
+        name: completion covers budget and answer
+        finish_reason: stop
+        min_tokens: 8
+        max_tokens: 30
+
+  - id: on-budget-24-capital
+    tags: [thinking-on, thinking-budget, en, qa]
+    messages:
+      - role: user
+        content: "What is the capital of France? One word."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 24
+    checks:
+      - type: exact
+        name: answers Paris in a sentence after reasoning
+        value: "The capital of France is Paris."
+      - type: max_tokens
+        name: finished within reasoning allowance
+        finish_reason: stop
+        min_tokens: 20
+        max_tokens: 50
+
+  - id: on-budget-32-capital
+    tags: [thinking-on, thinking-budget, en, qa]
+    messages:
+      - role: user
+        content: "What is the capital of France? One word."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 32
+    checks:
+      - type: exact
+        name: larger budget answers Paris to the single word
+        value: "Paris."
+      - type: max_tokens
+        name: finished within reasoning allowance
+        finish_reason: stop
+        min_tokens: 20
+        max_tokens: 60
+
+  - id: on-budget-48-add-zh
+    tags: [thinking-on, thinking-budget, zh, math]
+    messages:
+      - role: user
+        content: "只回答数字：1+1等于几？"
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 48
+    checks:
+      - type: exact
+        name: answers 1+1等于2
+        value: "1. 1+1等于2。"
+      - type: max_tokens
+        name: finished within reasoning allowance
+        finish_reason: stop
+        min_tokens: 40
+        max_tokens: 90
+
+  - id: on-budget-4-add-zh
+    tags: [thinking-on, thinking-budget, zh, math]
+    messages:
+      - role: user
+        content: "只回答数字：1+1等于几？"
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+      thinking_budget: 4
+    checks:
+      - type: exact
+        name: tight budget still closes reasoning and answers
+        value: "1+1等于2。"
+      - type: max_tokens
+        name: finished before output cap
+        finish_reason: stop
+        min_tokens: 8
+        max_tokens: 16
+
+  - id: on-budget-16-add2
+    tags: [thinking-on, thinking-budget, en, math]
+    messages:
+      - role: user
+        content: "What is 2+2? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 16
+    checks:
+      - type: exact
+        name: answers four
+        value: "The answer is 4."
+
+  - id: on-budget-16-add3
+    tags: [thinking-on, thinking-budget, en, math]
+    messages:
+      - role: user
+        content: "What is 3+3? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 16
+    checks:
+      - type: exact
+        name: answers six
+        value: "The answer is 6."
+
+  - id: on-budget-8-output-cap
+    tags: [thinking-on, thinking-budget, zh, max-tokens]
+    messages:
+      - role: user
+        content: "只回答数字：1+1等于几？"
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+      thinking_budget: 8
+    checks:
+      - type: exact
+        name: output cap cuts the leaked reasoning mid-question
+        value: "1+1等于几"
+      - type: max_tokens
+        name: hits max_tokens at the cap
+        finish_reason: length
+        min_tokens: 16
+        max_tokens: 16
+
+  - id: on-budget-invalid-equals-cap
+    tags: [thinking-on, thinking-budget, error]
+    messages:
+      - role: user
+        content: "What is 1+1?"
+    options:
+      max_tokens: 8
+      temperature: 0
+      seed: 42
+      thinking_budget: 8
+    expect_error: "thinking budget requires thinking and must be between 1 and max_tokens-1"
+
+  # --- thinking on: stop sequences and visible answers --------------------
+  - id: on-stop-visible-dot
+    tags: [thinking-on, stop, en, math]
+    messages:
+      - role: user
+        content: "What is 1+1? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 24
+      stop: ["."]
+    checks:
+      - type: exact
+        name: stop strips the trailing period
+        value: "The answer is 2"
+      - type: max_tokens
+        name: finishes on the visible stop sequence
+        finish_reason: stop
+        min_tokens: 20
+        max_tokens: 50
+
+  - id: on-stop-visible-digit
+    tags: [thinking-on, stop, en, math]
+    messages:
+      - role: user
+        content: "What is 1+1? Answer with a single digit."
+    options:
+      max_tokens: 200
+      temperature: 0
+      seed: 42
+      thinking_budget: 24
+      stop: ["2"]
+    checks:
+      - type: exact
+        name: stop matches the visible answer digit
+        value: "The answer is"
+      - type: max_tokens
+        name: finishes on the visible stop sequence
+        finish_reason: stop
+        min_tokens: 20
+        max_tokens: 50

@@ -1,0 +1,326 @@
+# SmolVLM-256M vision suite: solid-colour PNG fixtures through the mtmd image
+# path. Every case is greedy (temperature 0, seed 42) and the tiny model only
+# reliably answers in English, so prompts stay English even though the text
+# suites are bilingual.
+#
+# Fixture paths are relative to the repository root; the framework reads them
+# and sends base64 image blocks. Expected outputs were recorded with llama.cpp
+# b13171 and the pinned SmolVLM-256M weights + projector.
+suite: vision
+version: 1
+description: SmolVLM colour, shape and yes/no questions over tiny PNG fixtures
+models:
+  catalog: smolvlm-256m
+  env: TINGLY_VLM
+  projector_env: TINGLY_MMPROJ
+cases:
+  # --- "What color is this square?" --------------------------------------
+  - id: square-red
+    tags: [vision, en, color, deterministic]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/red-128.png
+          - type: text
+            text: "What color is this square? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Red
+        value: "Red."
+      - type: max_tokens
+        name: stops within four tokens
+        finish_reason: stop
+        max_tokens: 4
+      - type: seed_hash
+        name: same answer on a second run
+        count: 2
+
+  - id: square-blue
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/blue-128.png
+          - type: text
+            text: "What color is this square? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Blue
+        value: "Blue."
+      - type: max_tokens
+        name: stops within four tokens
+        finish_reason: stop
+        max_tokens: 4
+
+  - id: square-green
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/green-128.png
+          - type: text
+            text: "What color is this square? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Green
+        value: "Green."
+      - type: max_tokens
+        name: stops within four tokens
+        finish_reason: stop
+        max_tokens: 4
+
+  - id: square-yellow
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/yellow-128.png
+          - type: text
+            text: "What color is this square? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Yellow
+        value: "Yellow."
+      - type: max_tokens
+        name: stops within four tokens
+        finish_reason: stop
+        max_tokens: 4
+
+  # --- "What color is this image?" ---------------------------------------
+  - id: image-red
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/red-128.png
+          - type: text
+            text: "What color is this image? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Red
+        value: "Red."
+
+  - id: image-blue
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/blue-128.png
+          - type: text
+            text: "What color is this image? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Blue
+        value: "Blue."
+
+  - id: image-green
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/green-128.png
+          - type: text
+            text: "What color is this image? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Green
+        value: "Green."
+
+  - id: image-yellow
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/yellow-128.png
+          - type: text
+            text: "What color is this image? Answer with one word."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Yellow
+        value: "Yellow."
+
+  # --- "Name the color in this picture." ---------------------------------
+  - id: name-red
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/red-128.png
+          - type: text
+            text: "Name the color in this picture."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Red without a period
+        value: "Red"
+
+  - id: name-blue
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/blue-128.png
+          - type: text
+            text: "Name the color in this picture."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Blue without a period
+        value: "Blue"
+
+  - id: name-green
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/green-128.png
+          - type: text
+            text: "Name the color in this picture."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Green without a period
+        value: "Green"
+
+  - id: name-yellow
+    tags: [vision, en, color]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/yellow-128.png
+          - type: text
+            text: "Name the color in this picture."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Yellow without a period
+        value: "Yellow"
+
+  # --- yes/no discrimination ---------------------------------------------
+  - id: is-red-yes
+    tags: [vision, en, yesno]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/red-128.png
+          - type: text
+            text: "Is this image red? Answer yes or no."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers Yes
+        value: "Yes."
+
+  - id: is-red-blue-no
+    tags: [vision, en, yesno]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/blue-128.png
+          - type: text
+            text: "Is this image red? Answer yes or no."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers No
+        value: "No."
+
+  - id: is-red-green-no
+    tags: [vision, en, yesno]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/green-128.png
+          - type: text
+            text: "Is this image red? Answer yes or no."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers No
+        value: "No."
+
+  - id: is-red-yellow-no
+    tags: [vision, en, yesno]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/yellow-128.png
+          - type: text
+            text: "Is this image red? Answer yes or no."
+    options:
+      max_tokens: 16
+      temperature: 0
+      seed: 42
+    checks:
+      - type: exact
+        name: answers No
+        value: "No."

@@ -1,0 +1,650 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "thinking",
+  "model": "qwen3-0.6b",
+  "date": "2026-12-17T12:35:24Z",
+  "summary": {
+    "passed": 20,
+    "failed": 0,
+    "total": 20,
+    "pass_rate": 1,
+    "tags": {
+      "deterministic": {
+        "passed": 1,
+        "total": 1
+      },
+      "en": {
+        "passed": 14,
+        "total": 14
+      },
+      "error": {
+        "passed": 1,
+        "total": 1
+      },
+      "json": {
+        "passed": 2,
+        "total": 2
+      },
+      "list": {
+        "passed": 1,
+        "total": 1
+      },
+      "math": {
+        "passed": 11,
+        "total": 11
+      },
+      "max-tokens": {
+        "passed": 1,
+        "total": 1
+      },
+      "qa": {
+        "passed": 3,
+        "total": 3
+      },
+      "stop": {
+        "passed": 3,
+        "total": 3
+      },
+      "thinking-budget": {
+        "passed": 11,
+        "total": 11
+      },
+      "thinking-off": {
+        "passed": 7,
+        "total": 7
+      },
+      "thinking-on": {
+        "passed": 13,
+        "total": 13
+      },
+      "zh": {
+        "passed": 5,
+        "total": 5
+      }
+    },
+    "hard_checks": {
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "cases": [
+    {
+      "id": "off-add-zh",
+      "tags": [
+        "thinking-off",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers 1 + 1 = 2",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops without using the cap",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1 + 1 = 2",
+      "output_sha256": "405e2f00a5b04d5c62156079c324e5e1374ad9b7eaa34a43ebc11ec2cec99697",
+      "finish_reason": "stop",
+      "prompt_tokens": 22,
+      "completion_tokens": 7,
+      "duration_ms": 381,
+      "runs": 1
+    },
+    {
+      "id": "off-capital-en",
+      "tags": [
+        "thinking-off",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Paris",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "stops without using the cap",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "Paris.",
+      "output_sha256": "bdff8c417ab50e95e95cce16035a3799c7e00104de4a7b3453f06728c620faf7",
+      "finish_reason": "stop",
+      "prompt_tokens": 22,
+      "completion_tokens": 2,
+      "duration_ms": 216,
+      "runs": 1
+    },
+    {
+      "id": "off-colours-en",
+      "tags": [
+        "thinking-off",
+        "en",
+        "list",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "lists primary colours",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "same output on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "red, blue, yellow",
+      "output_sha256": "e4e975559133ede24d17380bc4af96a40d58d312eb48b5420b37cf1c47b326cb",
+      "finish_reason": "stop",
+      "prompt_tokens": 20,
+      "completion_tokens": 5,
+      "duration_ms": 638,
+      "runs": 2
+    },
+    {
+      "id": "off-mul-en",
+      "tags": [
+        "thinking-off",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions 391",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "stops within the cap",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "17 × 23 = **391**.",
+      "output_sha256": "9a949320f48e3e4d59d870ad0e2284d2ca14fe0cbcb785c1f8385c23d0deea7d",
+      "finish_reason": "stop",
+      "prompt_tokens": 28,
+      "completion_tokens": 13,
+      "duration_ms": 637,
+      "runs": 1
+    },
+    {
+      "id": "off-json-en",
+      "tags": [
+        "thinking-off",
+        "en",
+        "json"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answer is a JSON object",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "answer field is 2",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\"answer\": 2}",
+      "output_sha256": "6f5cca4a87524019d0bcb365216ae7befadcc78a616cf40737507be2045ce7d5",
+      "finish_reason": "stop",
+      "prompt_tokens": 27,
+      "completion_tokens": 6,
+      "duration_ms": 450,
+      "runs": 1
+    },
+    {
+      "id": "off-json-zh",
+      "tags": [
+        "thinking-off",
+        "zh",
+        "json"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "fenced JSON carries answer 2",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "answer field is 2",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "```json\n{\n  \"answer\": 2\n}\n```",
+      "output_sha256": "9284e89f1ab3bf4c5865751a31b68f9a7f0693b8c1b9b70c773a70846f7d7fb1",
+      "finish_reason": "stop",
+      "prompt_tokens": 24,
+      "completion_tokens": 13,
+      "duration_ms": 633,
+      "runs": 1
+    },
+    {
+      "id": "off-stop-sequence",
+      "tags": [
+        "thinking-off",
+        "en",
+        "stop"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "stops before 5",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finishes on the stop sequence",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1, 2, 3, 4",
+      "output_sha256": "19346ed13340f3d1967531d83d9d9b37c70a968ea98b7e6bd6c068ac8643429a",
+      "finish_reason": "stop",
+      "prompt_tokens": 24,
+      "completion_tokens": 13,
+      "duration_ms": 595,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-16-add",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers two",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "spends reasoning tokens then stops",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "The answer is 2.",
+      "output_sha256": "9f257ef08ce4a87bfbe460ce5a51e7d17ec4856ad13ebf5e44979318db98a8fe",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 25,
+      "duration_ms": 869,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-24-add",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers two",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "spends more reasoning tokens than the 16 budget",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "The answer is 2.",
+      "output_sha256": "9f257ef08ce4a87bfbe460ce5a51e7d17ec4856ad13ebf5e44979318db98a8fe",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 33,
+      "duration_ms": 1146,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-4-add",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "truncated reasoning still answers",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "completion covers budget and answer",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1 + 1 equals 2.",
+      "output_sha256": "b28493c98c7dac19c9a66c5a626f32247ad64fb9a505acac0c4e06b46e1e40e9",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 15,
+      "duration_ms": 619,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-24-capital",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers Paris in a sentence after reasoning",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finished within reasoning allowance",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "The capital of France is Paris.",
+      "output_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+      "finish_reason": "stop",
+      "prompt_tokens": 18,
+      "completion_tokens": 34,
+      "duration_ms": 1177,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-32-capital",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "larger budget answers Paris to the single word",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finished within reasoning allowance",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "Paris.",
+      "output_sha256": "bdff8c417ab50e95e95cce16035a3799c7e00104de4a7b3453f06728c620faf7",
+      "finish_reason": "stop",
+      "prompt_tokens": 18,
+      "completion_tokens": 37,
+      "duration_ms": 1246,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-48-add-zh",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers 1+1等于2",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finished within reasoning allowance",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1. 1+1等于2。",
+      "output_sha256": "d463032d8617321e3d35ff6d396d916f90ab3db23437a17208db8935b77f8538",
+      "finish_reason": "stop",
+      "prompt_tokens": 18,
+      "completion_tokens": 60,
+      "duration_ms": 2031,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-4-add-zh",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "tight budget still closes reasoning and answers",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finished before output cap",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1+1等于2。",
+      "output_sha256": "d5de0f13e737fe712ae761bda05e013cbbc0be112daf229fefd2da9973d03460",
+      "finish_reason": "stop",
+      "prompt_tokens": 18,
+      "completion_tokens": 13,
+      "duration_ms": 540,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-16-add2",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers four",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The answer is 4.",
+      "output_sha256": "ae758477f843049bd252ceb5498aa33f190326589ee92cbe5a1ab563f54bc05b",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 25,
+      "duration_ms": 1067,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-16-add3",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answers six",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "The answer is 6.",
+      "output_sha256": "5fc75bdd3bc4b3fd336f8da3fa01cc590ddc0cf0ce256b089cbc859df64882bf",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 25,
+      "duration_ms": 844,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-8-output-cap",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "zh",
+        "max-tokens"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "output cap cuts the leaked reasoning mid-question",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "hits max_tokens at the cap",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "1+1等于几",
+      "output_sha256": "bd504342f7a17061789072dc188410c818c5490933800f330fdddc47ecc7e2c8",
+      "finish_reason": "length",
+      "prompt_tokens": 18,
+      "completion_tokens": 16,
+      "duration_ms": 470,
+      "runs": 1
+    },
+    {
+      "id": "on-budget-invalid-equals-cap",
+      "tags": [
+        "thinking-on",
+        "thinking-budget",
+        "error"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "thinking budget requires thinking and must be between 1 and max_tokens-1",
+      "runs": 1
+    },
+    {
+      "id": "on-stop-visible-dot",
+      "tags": [
+        "thinking-on",
+        "stop",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "stop strips the trailing period",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finishes on the visible stop sequence",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "The answer is 2",
+      "output_sha256": "9710909b0331f1d1f3940012ff9f3dfdb372a5527700fe2f5f882898a11d788a",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 33,
+      "duration_ms": 933,
+      "runs": 1
+    },
+    {
+      "id": "on-stop-visible-digit",
+      "tags": [
+        "thinking-on",
+        "stop",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "stop matches the visible answer digit",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "finishes on the visible stop sequence",
+          "type": "max_tokens",
+          "passed": true
+        }
+      ],
+      "output": "The answer is ",
+      "output_sha256": "5154ee6cd94e0b0fba6f38f47799b9fe16339fa718ce995eb98dfa5d34f1c72e",
+      "finish_reason": "stop",
+      "prompt_tokens": 21,
+      "completion_tokens": 32,
+      "duration_ms": 1038,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "goinfer-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:35:24Z"
+  }
+}

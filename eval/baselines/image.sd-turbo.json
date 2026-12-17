@@ -1,0 +1,366 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "image",
+  "model": "sd-turbo",
+  "date": "2026-12-17T12:37:30Z",
+  "summary": {
+    "passed": 8,
+    "failed": 0,
+    "total": 8,
+    "pass_rate": 1,
+    "tags": {
+      "batch": {
+        "passed": 1,
+        "total": 1
+      },
+      "deterministic": {
+        "passed": 2,
+        "total": 2
+      },
+      "en": {
+        "passed": 8,
+        "total": 8
+      },
+      "image": {
+        "passed": 8,
+        "total": 8
+      },
+      "negative": {
+        "passed": 1,
+        "total": 1
+      },
+      "png": {
+        "passed": 8,
+        "total": 8
+      },
+      "size": {
+        "passed": 1,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "cat-table-seed42",
+      "tags": [
+        "image",
+        "en",
+        "png",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "width is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "height is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "png sha256 is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "same PNG bytes on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"021f0e05ae16a7929a984f9565b6bdd3281788bdbd4bdfa7d7ee4884a79395cf\"]}",
+      "output_sha256": "be53ecc13efdcb922180f45579daac0fb916642fe026f96d2c4f8a70f2bdd5da",
+      "finish_reason": "stop",
+      "duration_ms": 13668,
+      "runs": 2
+    },
+    {
+      "id": "fox-snow-seed42",
+      "tags": [
+        "image",
+        "en",
+        "png",
+        "deterministic"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "width is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "height is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "same PNG bytes on a second run",
+          "type": "seed_hash",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"001e87a18197a53c292ed36b000dfeb4cbf3eedbb450960397cf1c62aede048a\"]}",
+      "output_sha256": "58cea63336e6c4491a8860581d50e310725682a4672fa56d063dd85890ea50b2",
+      "finish_reason": "stop",
+      "duration_ms": 12978,
+      "runs": 2
+    },
+    {
+      "id": "lighthouse-seed7",
+      "tags": [
+        "image",
+        "en",
+        "png"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "width is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "height is 256",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "png sha256 is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"c3c9058d76a70ae80519c1ce1bc96227a8d7ee5143cdb9e5928fbdad80f9cd53\"]}",
+      "output_sha256": "0bdae13f91a4b612119a16e9efdd756ee6f395f82923b0a249ef53190bfc8a68",
+      "finish_reason": "stop",
+      "duration_ms": 6985,
+      "runs": 1
+    },
+    {
+      "id": "mountain-seed1",
+      "tags": [
+        "image",
+        "en",
+        "png"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "png sha256 is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"a16c27c0b9fce7b911cf7e35bf9408ced192fa404a5bc4cc8e0b7d8b30e29f4b\"]}",
+      "output_sha256": "4d06bdae2d2bedfa324106c169c3d13e0aac81205ad4a06ac04ca09c4b9e94fb",
+      "finish_reason": "stop",
+      "duration_ms": 5946,
+      "runs": 1
+    },
+    {
+      "id": "robot-seed99",
+      "tags": [
+        "image",
+        "en",
+        "png"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "png sha256 is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"82c6114adf7b489121640baffa934a24cdad8c7b9e80c06ebeb4b38f2db12ac9\"]}",
+      "output_sha256": "e07a8f1545cf395723a57281799ebbc3bf10bd6bdd0b1d511225f9be95242a8f",
+      "finish_reason": "stop",
+      "duration_ms": 6003,
+      "runs": 1
+    },
+    {
+      "id": "apple-negative-seed42",
+      "tags": [
+        "image",
+        "en",
+        "png",
+        "negative"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 256x256 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "png sha256 is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"b65fcc8b131199606ba6d2bf209768b7bb9cac26398f78795c9e0ddbe6b6684b\"]}",
+      "output_sha256": "5baca228c8065cfc54eeeebb0137cd4694438252c776e7c297f171f83d221add",
+      "finish_reason": "stop",
+      "duration_ms": 6166,
+      "runs": 1
+    },
+    {
+      "id": "house-count2-seed42",
+      "tags": [
+        "image",
+        "en",
+        "png",
+        "batch"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "two images",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "first image hash is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "second image hash is lowercase hex",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "first PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "second PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":2,\"width\":256,\"height\":256,\"png_sha256\":[\"45e63a96236d407ba97328c9b6464f5715f92fa5d998f63ef327ff41078eaa53\",\"6f231f59617f9ce5169b738c102b0f867a7c348ba983ecc12c9055655c26734b\"]}",
+      "output_sha256": "88846364e919d17adede15ca1ec4f3712997f7541b33c65a120ff0780bb65244",
+      "finish_reason": "stop",
+      "duration_ms": 11365,
+      "runs": 1
+    },
+    {
+      "id": "leaf-128-seed42",
+      "tags": [
+        "image",
+        "en",
+        "png",
+        "size"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "one 128x128 image",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "width is 128",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "height is 128",
+          "type": "exact",
+          "passed": true
+        },
+        {
+          "name": "PNG hash matches the recorded baseline",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "{\"count\":1,\"width\":128,\"height\":128,\"png_sha256\":[\"5e8df20b14d2fc52b726b34a8477cb4b7f3cb7bfcbbff67e075316d89b6cf556\"]}",
+      "output_sha256": "366d1278092953ee952d1b939c93265a867e40b037c285e12d7d9b2a3e2cae85",
+      "finish_reason": "stop",
+      "duration_ms": 1748,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580",
+    "quant": "",
+    "engine": "sdcpp",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "sdcpp",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:37:30Z"
+  }
+}
