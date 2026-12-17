@@ -1,0 +1,93 @@
+# Tiny smoke subset run by `script/check eval` and `task check:eval`: four fast
+# cases spanning text, JSON output and tool calling.
+suite: smoke
+version: 1
+description: Fast smoke cases across text, JSON and tools for local models
+models:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+cases:
+  - id: en-capital
+    tags: [text, en, qa, smoke]
+    messages:
+      - role: user
+        content: "What is the capital of France? Answer with only the city name."
+    options:
+      max_tokens: 8
+    checks:
+      - type: contains
+        name: mentions Paris
+        value: Paris
+        case_sensitive: false
+
+  - id: zh-add
+    tags: [text, zh, math, smoke]
+    messages:
+      - role: user
+        content: "3 加 4 等于多少？只回答数字。"
+    options:
+      max_tokens: 8
+    checks:
+      - type: numeric
+        name: answer is 7
+        target: 7
+        tolerance: 0
+
+  - id: json-answer
+    tags: [json, en, smoke]
+    messages:
+      - role: user
+        content: "Return a JSON object with one field: {\"answer\": <number>}. The number is 7 + 8."
+    options:
+      max_tokens: 24
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            answer:
+              type: integer
+          required: [answer]
+          additionalProperties: false
+    checks:
+      - type: json_schema
+        name: matches schema
+        schema:
+          type: object
+          properties:
+            answer:
+              type: integer
+          required: [answer]
+          additionalProperties: false
+      - type: numeric
+        name: answer is 15
+        field: answer
+        target: 15
+        tolerance: 0
+
+  - id: tool-weather
+    tags: [tools, en, smoke]
+    messages:
+      - role: user
+        content: "Use the get_weather tool for Paris."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city:
+                  type: string
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris
+        tool: get_weather
+        args:
+          city: Paris

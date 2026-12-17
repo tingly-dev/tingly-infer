@@ -1,0 +1,543 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "text",
+  "model": "qwen2.5-0.5b",
+  "date": "2026-12-17T12:19:14Z",
+  "summary": {
+    "passed": 19,
+    "failed": 1,
+    "total": 20,
+    "pass_rate": 0.95,
+    "tags": {
+      "en": {
+        "passed": 11,
+        "total": 12
+      },
+      "instruction": {
+        "passed": 4,
+        "total": 4
+      },
+      "math": {
+        "passed": 5,
+        "total": 5
+      },
+      "qa": {
+        "passed": 5,
+        "total": 6
+      },
+      "rewrite": {
+        "passed": 4,
+        "total": 4
+      },
+      "text": {
+        "passed": 19,
+        "total": 20
+      },
+      "translate": {
+        "passed": 1,
+        "total": 1
+      },
+      "zh": {
+        "passed": 8,
+        "total": 8
+      }
+    },
+    "hard_checks": {
+      "passed": 0,
+      "total": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "en-qa-capital",
+      "tags": [
+        "text",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions Paris",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Paris",
+      "output_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 1,
+      "duration_ms": 209,
+      "runs": 1
+    },
+    {
+      "id": "en-qa-planet",
+      "tags": [
+        "text",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions Mercury",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Mercury",
+      "output_sha256": "6a7367ef7970d165bf9a60a16ef4365b2b7670f5064a35438e2ea0049dbdb1dd",
+      "finish_reason": "stop",
+      "prompt_tokens": 44,
+      "completion_tokens": 2,
+      "duration_ms": 198,
+      "runs": 1
+    },
+    {
+      "id": "en-qa-animal",
+      "tags": [
+        "text",
+        "en",
+        "qa"
+      ],
+      "status": "fail",
+      "checks": [
+        {
+          "name": "mentions moo",
+          "type": "contains",
+          "passed": false,
+          "detail": "output does not contain \"moo\" (case-insensitive): \"Brrr!\""
+        }
+      ],
+      "output": "Brrr!",
+      "output_sha256": "f27a8e6a5354633ba5cd86f38ba44c7d684ef3f72f2d331765b4dd836e5cf2a8",
+      "finish_reason": "stop",
+      "prompt_tokens": 42,
+      "completion_tokens": 4,
+      "duration_ms": 258,
+      "runs": 1
+    },
+    {
+      "id": "en-math-add",
+      "tags": [
+        "text",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answer is 42",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "42",
+      "output_sha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "finish_reason": "stop",
+      "prompt_tokens": 45,
+      "completion_tokens": 2,
+      "duration_ms": 200,
+      "runs": 1
+    },
+    {
+      "id": "en-math-mul",
+      "tags": [
+        "text",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answer is 72",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "72",
+      "output_sha256": "8722616204217eddb39e7df969e0698aed8e599ba62ed2de1ce49b03ade0fede",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 2,
+      "duration_ms": 213,
+      "runs": 1
+    },
+    {
+      "id": "en-math-word",
+      "tags": [
+        "text",
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answer is 3",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "3",
+      "output_sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+      "finish_reason": "stop",
+      "prompt_tokens": 51,
+      "completion_tokens": 1,
+      "duration_ms": 237,
+      "runs": 1
+    },
+    {
+      "id": "en-instruction-uppercase",
+      "tags": [
+        "text",
+        "en",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "replies HELLO",
+          "type": "exact",
+          "passed": true
+        }
+      ],
+      "output": "HELLO",
+      "output_sha256": "3733cd977ff8eb18b987357e22ced99f46097f31ecb239e878ae63760e83e4d5",
+      "finish_reason": "stop",
+      "prompt_tokens": 44,
+      "completion_tokens": 2,
+      "duration_ms": 201,
+      "runs": 1
+    },
+    {
+      "id": "en-instruction-yes",
+      "tags": [
+        "text",
+        "en",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "says yes",
+          "type": "regex",
+          "passed": true
+        }
+      ],
+      "output": "Yes.",
+      "output_sha256": "5f9a2b795615ba6a3d5455fd5624d773fbca5bcd16249c421fd37411dc9837da",
+      "finish_reason": "stop",
+      "prompt_tokens": 41,
+      "completion_tokens": 2,
+      "duration_ms": 257,
+      "runs": 1
+    },
+    {
+      "id": "en-rewrite-past",
+      "tags": [
+        "text",
+        "en",
+        "rewrite"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "uses walked",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "I walked to the park.",
+      "output_sha256": "99d5b61f75ebc396d2b5859a686427e2a7b0935aef9936ba38dc4ae7054a1cc6",
+      "finish_reason": "stop",
+      "prompt_tokens": 44,
+      "completion_tokens": 6,
+      "duration_ms": 349,
+      "runs": 1
+    },
+    {
+      "id": "en-rewrite-polite",
+      "tags": [
+        "text",
+        "en",
+        "rewrite"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "includes please",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Please provide the report as soon as possible.",
+      "output_sha256": "83b26d1b70bd9f2497139450aa42bf5dbc5cc36ed0aa3b8a9d4fa3ffc7f86401",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 9,
+      "duration_ms": 394,
+      "runs": 1
+    },
+    {
+      "id": "en-colours",
+      "tags": [
+        "text",
+        "en",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions red",
+          "type": "contains",
+          "passed": true
+        },
+        {
+          "name": "mentions blue",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Three primary colors are red, blue, and yellow.",
+      "output_sha256": "f862b239cb26d54dc542ca980a689e43615e90410872b5946c2e580c161c10a7",
+      "finish_reason": "stop",
+      "prompt_tokens": 34,
+      "completion_tokens": 11,
+      "duration_ms": 494,
+      "runs": 1
+    },
+    {
+      "id": "en-format-paris",
+      "tags": [
+        "text",
+        "en",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "is Paris with an optional period",
+          "type": "regex",
+          "passed": true
+        }
+      ],
+      "output": "Paris.",
+      "output_sha256": "bdff8c417ab50e95e95cce16035a3799c7e00104de4a7b3453f06728c620faf7",
+      "finish_reason": "stop",
+      "prompt_tokens": 42,
+      "completion_tokens": 2,
+      "duration_ms": 277,
+      "runs": 1
+    },
+    {
+      "id": "zh-qa-capital",
+      "tags": [
+        "text",
+        "zh",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "提到巴黎",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "巴黎",
+      "output_sha256": "089dd4929e658cdb75bda745603915d4cbe8a01537a86c5871b74bc4fee7c0a5",
+      "finish_reason": "stop",
+      "prompt_tokens": 40,
+      "completion_tokens": 1,
+      "duration_ms": 199,
+      "runs": 1
+    },
+    {
+      "id": "zh-math-add",
+      "tags": [
+        "text",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "答案是 19",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "19",
+      "output_sha256": "9400f1b21cb527d7fa3d3eabba93557a18ebe7a2ca4e471cfe5e4c5b4ca7f767",
+      "finish_reason": "stop",
+      "prompt_tokens": 44,
+      "completion_tokens": 2,
+      "duration_ms": 268,
+      "runs": 1
+    },
+    {
+      "id": "zh-math-mul",
+      "tags": [
+        "text",
+        "zh",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "答案是 42",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "42",
+      "output_sha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      "finish_reason": "stop",
+      "prompt_tokens": 42,
+      "completion_tokens": 2,
+      "duration_ms": 211,
+      "runs": 1
+    },
+    {
+      "id": "zh-instruction-yes",
+      "tags": [
+        "text",
+        "zh",
+        "instruction"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "回答是",
+          "type": "regex",
+          "passed": true
+        }
+      ],
+      "output": "是。",
+      "output_sha256": "b1734670076e941e59dfab6c17f60e8caad1190ac51e50d051ab17248f827cc4",
+      "finish_reason": "stop",
+      "prompt_tokens": 46,
+      "completion_tokens": 2,
+      "duration_ms": 216,
+      "runs": 1
+    },
+    {
+      "id": "zh-rewrite-polite",
+      "tags": [
+        "text",
+        "zh",
+        "rewrite"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "包含礼貌用语",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "请将报告发送给我。",
+      "output_sha256": "4bea106d5b3220811c20d6a800e0c886c198ac8a6a1b52284f7c09053f4c367f",
+      "finish_reason": "stop",
+      "prompt_tokens": 44,
+      "completion_tokens": 6,
+      "duration_ms": 391,
+      "runs": 1
+    },
+    {
+      "id": "zh-rewrite-negative",
+      "tags": [
+        "text",
+        "zh",
+        "rewrite"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "使用否定",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "“我并不喜欢吃苹果。”",
+      "output_sha256": "c49febb17d691f154285d7f54d93aacd37a35831ee20bb851cd1fad4e624999f",
+      "finish_reason": "stop",
+      "prompt_tokens": 41,
+      "completion_tokens": 7,
+      "duration_ms": 418,
+      "runs": 1
+    },
+    {
+      "id": "zh-translate-thanks",
+      "tags": [
+        "text",
+        "zh",
+        "translate"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "says thank",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Thank you",
+      "output_sha256": "268bc1833e83306f48ae6203eefb86e7a39dedb1d3d6df99c18ef70aa61ef84d",
+      "finish_reason": "stop",
+      "prompt_tokens": 42,
+      "completion_tokens": 2,
+      "duration_ms": 216,
+      "runs": 1
+    },
+    {
+      "id": "zh-qa-east",
+      "tags": [
+        "text",
+        "zh",
+        "qa"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "提到东",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "东",
+      "output_sha256": "5469a6af4ceaad28a25e03057552cef11e8a8050f46465cfe5fccc4b9d65884e",
+      "finish_reason": "stop",
+      "prompt_tokens": 40,
+      "completion_tokens": 1,
+      "duration_ms": 215,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "goinfer-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:19:14Z"
+  }
+}

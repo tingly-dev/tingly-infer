@@ -1,0 +1,294 @@
+package eval
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+)
+
+func parseCheck(t *testing.T, block string) *Check {
+	t.Helper()
+	src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    checks:\n" + block + "\n")
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("parse check: %v", err)
+	}
+	return &suite.Cases[0].Checks[0]
+}
+
+func textSample(text string) Sample {
+	return Sample{Text: text, FinishReason: "stop", PromptTokens: 5, CompletionTokens: 4}
+}
+
+func toolCall(name, args string) contracts.ToolCall {
+	var c contracts.ToolCall
+	c.ID = "call_abc"
+	c.Type = "function"
+	c.Function.Name = name
+	c.Function.Arguments = args
+	return c
+}
+
+func TestEvaluateEachCheckPassAndFail(t *testing.T) {
+	type tc struct {
+		name    string
+		check   string
+		sample  Sample
+		samples []Sample
+		want    bool
+		wantIn  string // expected substring of failure detail
+	}
+	chatSample := textSample("Paris")
+	chatSample.ToolCalls = []contracts.ToolCall{toolCall("get_weather", `{"city":"Paris","units":"celsius"}`)}
+	jsonSample := textSample(`{"answer": 42, "name": "Alice", "tags": ["a"], "nested": {"ok": true}}`)
+
+	cases := []tc{
+		// exact
+		{name: "exact pass", check: `{type: exact, name: c, value: "Paris"}`, sample: textSample("  Paris\n"), want: true},
+		{name: "exact fail", check: `{type: exact, name: c, value: "Paris"}`, sample: textSample("London"), want: false, wantIn: `got "London"`},
+		{name: "exact insensitive pass", check: `{type: exact, name: c, value: "paris", case_sensitive: false}`, sample: textSample("PARIS"), want: true},
+		{name: "exact field pass", check: `{type: exact, name: c, value: Alice, field: name}`, sample: jsonSample, want: true},
+		{name: "exact field fail", check: `{type: exact, name: c, value: Bob, field: name}`, sample: jsonSample, want: false, wantIn: "got"},
+		{name: "exact field missing", check: `{type: exact, name: c, value: x, field: missing}`, sample: jsonSample, want: false, wantIn: `field "missing" not found`},
+		// contains
+		{name: "contains pass", check: `{type: contains, name: c, value: aris}`, sample: chatSample, want: true},
+		{name: "contains fail", check: `{type: contains, name: c, value: London}`, sample: chatSample, want: false, wantIn: "does not contain"},
+		{name: "contains insensitive pass", check: `{type: contains, name: c, value: PARIS, case_sensitive: false}`, sample: chatSample, want: true},
+		{name: "contains keeps whitespace", check: `{type: contains, name: c, value: "Paris "}`, sample: chatSample, want: false, wantIn: "does not contain"},
+		{name: "contains whitespace value", check: `{type: contains, name: c, value: " "}`, sample: textSample("nospace"), want: false, wantIn: "does not contain"},
+		// regex
+		{name: "regex pass", check: `{type: regex, name: c, pattern: "^P[a-z]+$"}`, sample: chatSample, want: true},
+		{name: "regex fail", check: `{type: regex, name: c, pattern: "^L"}`, sample: chatSample, want: false, wantIn: "does not match"},
+		{name: "regex field pass", check: `{type: regex, name: c, pattern: "^A", field: name}`, sample: jsonSample, want: true},
+		// json_schema
+		{name: "schema pass whole", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: jsonSample, want: true},
+		{name: "schema pass fence", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("```json\n{\"answer\": 7}\n```"), want: true},
+		{name: "schema pass prose", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("Here you go: {\"answer\": 7} thanks"), want: true},
+		{name: "schema fail type", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: string}}, required: [answer]}}`, sample: jsonSample, want: false, wantIn: "$.answer: expected string, got integer"},
+		{name: "schema fail required", check: `{type: json_schema, name: c, schema: {type: object, required: [missing]}}`, sample: jsonSample, want: false, wantIn: `missing required property "missing"`},
+		{name: "schema fail additional", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, additionalProperties: false}}`, sample: jsonSample, want: false, wantIn: "additional"},
+		{name: "schema fail no json", check: `{type: json_schema, name: c, schema: {type: object}}`, sample: textSample("no json here"), want: false, wantIn: "no complete JSON"},
+		{name: "schema enum pass", check: `{type: json_schema, name: c, schema: {type: object, properties: {name: {enum: [Alice, Bob]}}}}`, sample: jsonSample, want: true},
+		{name: "schema enum fail", check: `{type: json_schema, name: c, schema: {type: object, properties: {name: {enum: [Bob, Carol]}}}}`, sample: jsonSample, want: false, wantIn: "is not one of"},
+		{name: "schema nested fail", check: `{type: json_schema, name: c, schema: {type: object, properties: {nested: {type: object, properties: {ok: {type: string}}}}}}`, sample: jsonSample, want: false, wantIn: "$.nested.ok"},
+		// tool_call
+		{name: "tool pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: chatSample, want: true},
+		{name: "tool numeric subset pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: func() Sample {
+			s := textSample("")
+			s.ToolCalls = []contracts.ToolCall{toolCall("get_weather", `{"city":"Paris","days":3}`)}
+			return s
+		}(), want: true},
+		{name: "tool fail name", check: `{type: tool_call, name: c, tool: get_time}`, sample: chatSample, want: false, wantIn: `no tool call named "get_time"`},
+		{name: "tool fail arg", check: `{type: tool_call, name: c, tool: get_weather, args: {city: London}}`, sample: chatSample, want: false, wantIn: `argument "city" is "Paris"`},
+		{name: "tool fail missing arg", check: `{type: tool_call, name: c, tool: get_weather, args: {zip: 1}}`, sample: chatSample, want: false, wantIn: `missing argument "zip"`},
+		{name: "tool fail no calls", check: `{type: tool_call, name: c, tool: get_weather}`, sample: textSample("hi"), want: false, wantIn: "no tool calls returned"},
+		{name: "tool fail bad args", check: `{type: tool_call, name: c, tool: get_weather}`, sample: func() Sample {
+			s := textSample("")
+			s.ToolCalls = []contracts.ToolCall{toolCall("get_weather", `{bad`)}
+			return s
+		}(), want: false, wantIn: "not valid JSON"},
+		{name: "tool second candidate matches", check: `{type: tool_call, name: c, tool: get_weather, args: {city: London}}`, sample: func() Sample {
+			s := textSample("")
+			s.ToolCalls = []contracts.ToolCall{toolCall("get_weather", `{"city":"Paris"}`), toolCall("get_weather", `{"city":"London"}`)}
+			return s
+		}(), want: true},
+		// numeric
+		{name: "numeric pass", check: `{type: numeric, name: c, target: 42, tolerance: 0}`, sample: textSample("The answer is 42."), want: true},
+		{name: "numeric tolerance pass", check: `{type: numeric, name: c, target: 42, tolerance: 0.5}`, sample: textSample("42.4"), want: true},
+		{name: "numeric fail", check: `{type: numeric, name: c, target: 42, tolerance: 0.5}`, sample: textSample("41"), want: false, wantIn: "off by 1"},
+		{name: "numeric negative pass", check: `{type: numeric, name: c, target: -3.5, tolerance: 0}`, sample: textSample("-3.5"), want: true},
+		{name: "numeric field pass", check: `{type: numeric, name: c, field: answer, target: 42, tolerance: 0}`, sample: jsonSample, want: true},
+		{name: "numeric field fail", check: `{type: numeric, name: c, field: answer, target: 41, tolerance: 0}`, sample: jsonSample, want: false, wantIn: "want 41"},
+		{name: "numeric no number", check: `{type: numeric, name: c, target: 1, tolerance: 0}`, sample: textSample("none"), want: false, wantIn: "no number found"},
+		// max_tokens
+		{name: "max_tokens pass", check: `{type: max_tokens, name: c, finish_reason: stop, min_tokens: 1, max_tokens: 8}`, sample: textSample("hi"), want: true},
+		{name: "max_tokens length pass", check: `{type: max_tokens, name: c, finish_reason: length}`, sample: Sample{Text: "hi", FinishReason: "length", CompletionTokens: 4}, want: true},
+		{name: "max_tokens reason fail", check: `{type: max_tokens, name: c, finish_reason: length}`, sample: textSample("hi"), want: false, wantIn: `finish_reason "stop", want "length"`},
+		{name: "max_tokens max fail", check: `{type: max_tokens, name: c, max_tokens: 3}`, sample: textSample("hi"), want: false, wantIn: "completion tokens 4, want at most 3"},
+		{name: "max_tokens min fail", check: `{type: max_tokens, name: c, min_tokens: 5}`, sample: textSample("hi"), want: false, wantIn: "want at least 5"},
+		// seed_hash
+		{name: "seed_hash pass", check: `{type: seed_hash, name: c}`, samples: []Sample{textSample("same"), textSample("same")}, want: true},
+		{name: "seed_hash fail", check: `{type: seed_hash, name: c}`, samples: []Sample{textSample("one"), textSample("two")}, want: false, wantIn: "runs differ"},
+		{name: "seed_hash count fail", check: `{type: seed_hash, name: c, count: 3}`, samples: []Sample{textSample("same"), textSample("same")}, want: false, wantIn: "at least 3 runs"},
+		{name: "seed_hash expected pass", check: `{type: seed_hash, name: c, value: "` + OutputHash("same", nil) + `"}`, samples: []Sample{textSample("same"), textSample("same")}, want: true},
+		{name: "seed_hash expected fail", check: `{type: seed_hash, name: c, value: "` + strings.Repeat("0", 64) + `"}`, samples: []Sample{textSample("same"), textSample("same")}, want: false, wantIn: "output hash"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			chk := parseCheck(t, "      - "+c.check)
+			samples := c.samples
+			if samples == nil {
+				samples = []Sample{c.sample}
+			}
+			res := Evaluate(chk, samples)
+			if res.Name != chk.Name || res.Type != chk.Type {
+				t.Fatalf("result identity %+v vs check %+v", res, chk)
+			}
+			if res.Passed != c.want {
+				t.Fatalf("passed = %v, want %v (detail %q)", res.Passed, c.want, res.Detail)
+			}
+			if !c.want && c.wantIn != "" && !strings.Contains(res.Detail, c.wantIn) {
+				t.Fatalf("detail %q does not contain %q", res.Detail, c.wantIn)
+			}
+		})
+	}
+}
+
+func TestEvaluateRequestError(t *testing.T) {
+	chk := parseCheck(t, "      - {type: contains, name: c, value: hi}")
+	res := Evaluate(chk, []Sample{{Error: "boom"}})
+	if res.Passed || !strings.Contains(res.Detail, "request failed: boom") {
+		t.Fatalf("single run error: %+v", res)
+	}
+	res = Evaluate(chk, []Sample{textSample("hi"), {Error: "boom"}})
+	if res.Passed || !strings.Contains(res.Detail, "run 2 request failed: boom") {
+		t.Fatalf("second run error: %+v", res)
+	}
+	// Extra repetitions must pass too.
+	res = Evaluate(chk, []Sample{textSample("hi"), textSample("no")})
+	if res.Passed || !strings.Contains(res.Detail, "run 2 failed") {
+		t.Fatalf("second run failed check: %+v", res)
+	}
+	res = Evaluate(chk, []Sample{textSample("hi"), textSample("hi")})
+	if !res.Passed {
+		t.Fatalf("both runs pass: %+v", res)
+	}
+}
+
+func TestOutputHashCanonical(t *testing.T) {
+	a := OutputHash("hi", []contracts.ToolCall{toolCall("f", `{"b": 2, "a": 1}`)})
+	b := OutputHash("hi", []contracts.ToolCall{toolCall("f", `{"a":1,"b":2}`)})
+	if a != b {
+		t.Fatalf("key order/whitespace changed hash: %s vs %s", a, b)
+	}
+	// Tool call IDs are not part of the hash.
+	c := toolCall("f", `{"a":1,"b":2}`)
+	c.ID = "call_other"
+	if OutputHash("hi", []contracts.ToolCall{c}) != a {
+		t.Fatal("tool call ID changed hash")
+	}
+	if OutputHash("bye", []contracts.ToolCall{toolCall("f", `{"a":1,"b":2}`)}) == a {
+		t.Fatal("text change did not change hash")
+	}
+	if OutputHash("hi", []contracts.ToolCall{toolCall("f", `{"a":1,"b":3}`)}) == a {
+		t.Fatal("argument change did not change hash")
+	}
+	// Malformed arguments with trailing data must not canonicalize to the prefix.
+	if OutputHash("", []contracts.ToolCall{toolCall("f", `{"a":1} junk`)}) == OutputHash("", []contracts.ToolCall{toolCall("f", `{"a":1}`)}) {
+		t.Fatal("trailing data after JSON arguments was ignored")
+	}
+	if len(a) != 64 {
+		t.Fatalf("hash length %d", len(a))
+	}
+}
+
+func TestToolCallNumericEquality(t *testing.T) {
+	chk := parseCheck(t, "      - {type: tool_call, name: c, tool: add, args: {a: 3, b: 4}}")
+	s := textSample("")
+	s.ToolCalls = []contracts.ToolCall{toolCall("add", `{"a": 3.0, "b": 4}`)}
+	if res := Evaluate(chk, []Sample{s}); !res.Passed {
+		t.Fatalf("3 vs 3.0 should match: %+v", res)
+	}
+	s.ToolCalls = []contracts.ToolCall{toolCall("add", `{"a": 3, "b": 5}`)}
+	if res := Evaluate(chk, []Sample{s}); res.Passed {
+		t.Fatal("wrong numeric arg matched")
+	}
+}
+
+func TestNestedToolArgsSubset(t *testing.T) {
+	chk := parseCheck(t, "      - {type: tool_call, name: c, tool: create_booking, args: {hotel: Grand, guest: {name: Li}}}")
+	s := textSample("")
+	s.ToolCalls = []contracts.ToolCall{toolCall("create_booking", `{"hotel":"Grand","nights":2,"guest":{"name":"Li","phone":"123"}}`)}
+	if res := Evaluate(chk, []Sample{s}); !res.Passed {
+		t.Fatalf("nested subset failed: %+v", res)
+	}
+	s.ToolCalls = []contracts.ToolCall{toolCall("create_booking", `{"hotel":"Grand","nights":2,"guest":{"phone":"123"}}`)}
+	if res := Evaluate(chk, []Sample{s}); res.Passed {
+		t.Fatal("missing nested key matched")
+	}
+}
+
+func TestJSONSchemaSubsetValidator(t *testing.T) {
+	src := `{
+	  "type": "object",
+	  "properties": {
+	    "name": {"type": "string", "minLength": 2, "maxLength": 5, "pattern": "^[A-Z]"},
+	    "count": {"type": "integer", "minimum": 1, "maximum": 10},
+	    "kind": {"const": "x"},
+	    "tags": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2, "uniqueItems": true},
+	    "choice": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+	    "extra": {"not": {"type": "null"}}
+	  },
+	  "required": ["name", "count"],
+	  "additionalProperties": false
+	}`
+	schema, err := compileSchema([]byte(src), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, ok := extractJSON(`{"name": "Ada", "count": 2, "kind": "x", "tags": ["a"], "choice": "s", "extra": 1}`)
+	if !ok || schema.Validate(valid) != nil {
+		t.Fatalf("valid doc rejected: %v", schema.Validate(valid))
+	}
+	bad := []struct{ doc, want string }{
+		{`{"name": "A", "count": 2}`, "length >= 2"},
+		{`{"name": "Ada", "count": 2, "kind": "y"}`, "expected \"x\""},
+		{`{"name": "Ada", "count": 2.5}`, "expected integer"},
+		{`{"name": "Ada", "count": 11}`, "<= 10"},
+		{`{"name": "Ada", "count": 2, "tags": ["a","a"]}`, "duplicate item"},
+		{`{"name": "Ada", "count": 2, "tags": []}`, "at least 1 items"},
+		{`{"name": "Ada", "count": 2, "choice": true}`, "oneOf"},
+		{`{"name": "Ada", "count": 2, "extra": null}`, "not"},
+		{`{"name": "Ada", "count": 2, "unknown": 1}`, "additional"},
+		{`{"name": "ada", "count": 2}`, "pattern"},
+		{`{"name": 5, "count": 2}`, "expected string, got integer"},
+		{`{"name": "Ada"}`, "missing required property \"count\""},
+	}
+	for _, tc := range bad {
+		v, ok := extractJSON(tc.doc)
+		if !ok {
+			t.Fatalf("extract %s", tc.doc)
+		}
+		err := schema.Validate(v)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want containing %q", tc.doc, err, tc.want)
+		}
+	}
+	if err := schema.Validate(true); err == nil || !strings.Contains(err.Error(), "expected object") {
+		t.Fatalf("root type: %v", err)
+	}
+	// Boolean schemas.
+	yes, err := compileSchema([]byte(`true`), "yes")
+	if err != nil || yes.Validate(123) != nil {
+		t.Fatalf("true schema: %v", err)
+	}
+	no, err := compileSchema([]byte(`false`), "no")
+	if err != nil || no.Validate(123) == nil {
+		t.Fatalf("false schema: %v", err)
+	}
+	// Unsupported keywords are rejected at compile time.
+	if _, err := compileSchema([]byte(`{"type":"string","format":"email"}`), "bad"); err == nil || !strings.Contains(err.Error(), `unsupported JSON Schema keyword "format"`) {
+		t.Fatalf("unsupported keyword: %v", err)
+	}
+}
+
+func TestExtractJSON(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{`{"a":1}`, true},
+		{"```json\n{\"a\":1}\n```", true},
+		{"prefix {not json} then {\"a\":1} suffix", true},
+		{"[1,2,3]", true},
+		{"no json", false},
+		{"{broken", false},
+	}
+	for _, tc := range cases {
+		v, ok := extractJSON(tc.in)
+		if ok != tc.want {
+			t.Errorf("extractJSON(%q) ok = %v, want %v (v=%v)", tc.in, ok, tc.want, v)
+		}
+	}
+}

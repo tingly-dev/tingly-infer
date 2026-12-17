@@ -1,0 +1,411 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "tools",
+  "model": "qwen2.5-0.5b",
+  "date": "2026-12-17T12:19:14Z",
+  "summary": {
+    "passed": 16,
+    "failed": 0,
+    "total": 16,
+    "pass_rate": 1,
+    "tags": {
+      "auto": {
+        "passed": 1,
+        "total": 1
+      },
+      "en": {
+        "passed": 15,
+        "total": 15
+      },
+      "forced": {
+        "passed": 1,
+        "total": 1
+      },
+      "multi": {
+        "passed": 2,
+        "total": 2
+      },
+      "rejection": {
+        "passed": 7,
+        "total": 7
+      },
+      "required": {
+        "passed": 5,
+        "total": 5
+      },
+      "tools": {
+        "passed": 16,
+        "total": 16
+      },
+      "zh": {
+        "passed": 1,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 11,
+      "total": 11
+    }
+  },
+  "cases": [
+    {
+      "id": "tool-single-required",
+      "tags": [
+        "tools",
+        "en",
+        "required"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 161,
+      "completion_tokens": 19,
+      "duration_ms": 1086,
+      "runs": 1
+    },
+    {
+      "id": "tool-single-forced",
+      "tags": [
+        "tools",
+        "en",
+        "forced"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Tokyo",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "f14c62aab520658e5674e550910a2528c92a53bb3613cebbc8b728e3f29a322e",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 209,
+      "completion_tokens": 20,
+      "duration_ms": 1154,
+      "runs": 1
+    },
+    {
+      "id": "tool-single-auto",
+      "tags": [
+        "tools",
+        "en",
+        "auto"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 166,
+      "completion_tokens": 19,
+      "duration_ms": 1021,
+      "runs": 1
+    },
+    {
+      "id": "tool-extra-arg-allowed",
+      "tags": [
+        "tools",
+        "en",
+        "required"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris (subset of args)",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "cba3e87e31e3d1fe901ddec980f6688f6a7798d1cfdf7117b29b69f8cd6550ed",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 182,
+      "completion_tokens": 26,
+      "duration_ms": 1400,
+      "runs": 1
+    },
+    {
+      "id": "tool-zh-weather",
+      "tags": [
+        "tools",
+        "zh",
+        "required"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "调用 get_weather 查询北京",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "17d7bf6474336364a9170e2cef5eb3b66fa684222b8f779325306440c6015930",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 165,
+      "completion_tokens": 19,
+      "duration_ms": 1121,
+      "runs": 1
+    },
+    {
+      "id": "tool-numeric-args",
+      "tags": [
+        "tools",
+        "en",
+        "required"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls add with a=3 b=4",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "9fea79b8f1761eb97d4a64050220a01423e816d605d84329470fb9991d070ca4",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 169,
+      "completion_tokens": 24,
+      "duration_ms": 1182,
+      "runs": 1
+    },
+    {
+      "id": "tool-nested-args",
+      "tags": [
+        "tools",
+        "en",
+        "required"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls create_booking with nested guest",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "a6feb93463fe5fec6439d3753476fa1a3512f1419fc66e88e25469a50b9ee542",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 208,
+      "completion_tokens": 50,
+      "duration_ms": 2297,
+      "runs": 1
+    },
+    {
+      "id": "tool-multi-two-tools",
+      "tags": [
+        "tools",
+        "en",
+        "multi"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris",
+          "type": "tool_call",
+          "passed": true
+        },
+        {
+          "name": "calls get_time for Paris",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "77cd622863e324a5f155ccd577a2f028da5bd131aa0627fd10652258f7592f44",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 215,
+      "completion_tokens": 39,
+      "duration_ms": 1672,
+      "runs": 1
+    },
+    {
+      "id": "tool-multi-same-tool",
+      "tags": [
+        "tools",
+        "en",
+        "multi"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris",
+          "type": "tool_call",
+          "passed": true
+        },
+        {
+          "name": "calls get_weather for London",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "e7cfd357ca47f97ebacb8235519a6b646e849878ed9c3e26a60434b483daa3a6",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 166,
+      "completion_tokens": 39,
+      "duration_ms": 1490,
+      "runs": 1
+    },
+    {
+      "id": "tool-malformed-schema-type",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "tool parameters must be an object schema",
+      "runs": 1
+    },
+    {
+      "id": "tool-malformed-schema-scalar",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "tool parameters must be an object schema",
+      "runs": 1
+    },
+    {
+      "id": "tool-choice-unsupported",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "unsupported tool_choice",
+      "runs": 1
+    },
+    {
+      "id": "tool-required-without-tools",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "forced tool calls require tools and thinking disabled",
+      "runs": 1
+    },
+    {
+      "id": "tool-choice-unknown-function",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "tool_choice must name a declared function",
+      "runs": 1
+    },
+    {
+      "id": "tool-duplicate-names",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "expected unique function tools",
+      "runs": 1
+    },
+    {
+      "id": "tool-strict-unsupported-schema",
+      "tags": [
+        "tools",
+        "en",
+        "rejection"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "expect_error",
+          "type": "expect_error",
+          "passed": true
+        }
+      ],
+      "output": "unsupported strict schema for get_weather: constrain: property \"city\": constrain: unsupported schema keyword \"pattern\" — it would be silently ignored, so the constraint the caller expects is not enforced; remove it or use a supported keyword",
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "goinfer-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:19:14Z"
+  }
+}

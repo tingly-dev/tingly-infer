@@ -98,6 +98,81 @@ func checkDocs(c *context) error {
 	return err
 }
 
+// checkEval runs the tiny smoke eval suite against the local model. It is part
+// of `all` because it takes about 7 seconds with cached weights; when no local
+// model is available it reports SKIP (eval exit status 3), which `all` reports
+// as a skip with exit code 3 instead of a failure.
+func checkEval(c *context) error {
+	if err := c.noArgs(); err != nil {
+		return err
+	}
+	model := strings.TrimSpace(os.Getenv("TINGLY_EVAL_MODEL"))
+	if model == "" {
+		model = strings.TrimSpace(os.Getenv("TINGLY_QWEN"))
+	}
+	if model == "" {
+		model = "qwen2.5-0.5b"
+	}
+	args := []string{"run", "./cmd/tingly-infer", "eval", "--suite", "smoke", "--model", model}
+	fmt.Fprintf(c.out, "  $ %s\n", formatCommand([]string{"CGO_ENABLED=0"}, "go", args))
+	cmd := exec.Command("go", args...)
+	cmd.Dir = c.root
+	cmd.Env = mergeEnv(os.Environ(), hostEnv("CGO_ENABLED=0"))
+	var stdout, stderr bytes.Buffer
+	if c.verbose {
+		cmd.Stdout = io.MultiWriter(c.out, &stdout)
+		cmd.Stderr = io.MultiWriter(c.errOut, &stderr)
+	} else {
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+	}
+	err := cmd.Run()
+	text := stdout.String() + stderr.String()
+	if err == nil {
+		if !c.verbose {
+			// The runtime logs request lines to stderr; keep a passing check output to the table.
+			fmt.Fprint(c.out, stdout.String())
+		}
+		return nil
+	}
+	// `go run` collapses the child's exit code to 1 but prints a final
+	// "exit status N" line on stderr. Only a model-resolution failure (status
+	// 3, empty stdout) is a SKIP; anything else is a failure.
+	if strings.TrimSpace(stdout.String()) == "" && goRunExitStatus(stderr.String()) == 3 {
+		reason := ""
+		for _, line := range strings.Split(text, "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "eval: "); ok {
+				reason = strings.TrimSpace(rest)
+				break
+			}
+		}
+		if reason == "" {
+			reason = "no local eval model is available (set TINGLY_EVAL_MODEL or TINGLY_QWEN, or install qwen2.5-0.5b)"
+		}
+		return skipf("%s", reason)
+	}
+	if !c.verbose {
+		if out := strings.TrimRight(text, "\n"); out != "" {
+			fmt.Fprintf(c.out, "%s\n", indent(out))
+		}
+	}
+	return fmt.Errorf("eval smoke suite failed: %w", err)
+}
+
+// goRunExitStatus extracts the child exit code from `go run`'s final
+// "exit status N" line, or 0 when it is absent.
+func goRunExitStatus(stderr string) int {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) == 0 {
+		return 0
+	}
+	var code int
+	if _, err := fmt.Sscanf(strings.TrimSpace(lines[len(lines)-1]), "exit status %d", &code); err != nil {
+		return 0
+	}
+	return code
+}
+
 func checkTidy(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err

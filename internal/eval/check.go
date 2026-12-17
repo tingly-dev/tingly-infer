@@ -1,0 +1,467 @@
+package eval
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+)
+
+// Sample is one request result before checks are applied. For chat cases Text
+// is the visible answer; for embed and image cases Text is the JSON
+// observation of the result (see runner.go).
+type Sample struct {
+	Text             string
+	ToolCalls        []contracts.ToolCall
+	FinishReason     string
+	PromptTokens     int
+	CompletionTokens int
+	Error            string
+	DurationMS       int64
+}
+
+// CheckResult is one check outcome recorded in reports and baselines.
+type CheckResult struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func pass(c *Check) CheckResult {
+	return CheckResult{Name: c.Name, Type: c.Type, Passed: true}
+}
+
+func fail(c *Check, format string, args ...any) CheckResult {
+	return CheckResult{Name: c.Name, Type: c.Type, Passed: false, Detail: truncate(fmt.Sprintf(format, args...), 300)}
+}
+
+// Evaluate applies one check to the case samples. Ordinary checks inspect the
+// first sample; seed_hash compares every sample. A sample with a request error
+// fails every check.
+func Evaluate(c *Check, samples []Sample) CheckResult {
+	if len(samples) == 0 {
+		return fail(c, "no samples were produced")
+	}
+	for i, s := range samples {
+		if s.Error != "" {
+			if len(samples) > 1 {
+				return fail(c, "run %d request failed: %s", i+1, s.Error)
+			}
+			return fail(c, "request failed: %s", s.Error)
+		}
+	}
+	if c.Type == CheckSeedHash {
+		return evalSeedHash(c, samples)
+	}
+	base := samples[0]
+	res := evalSingle(c, base)
+	if !res.Passed {
+		return res
+	}
+	// -count > 1: every repetition must pass.
+	for i := 1; i < len(samples); i++ {
+		r := evalSingle(c, samples[i])
+		if !r.Passed {
+			return fail(c, "run %d failed: %s", i+1, r.Detail)
+		}
+	}
+	return res
+}
+
+func evalSingle(c *Check, s Sample) CheckResult {
+	switch c.Type {
+	case CheckExact:
+		subject, err := checkSubject(s.Text, c.Field)
+		if err != nil {
+			return fail(c, "%v", err)
+		}
+		want := trimSpacePtr(c.Value)
+		got := strings.TrimSpace(subject)
+		if c.CaseSensitiveValue() {
+			if got != want {
+				return fail(c, "got %q, want %q", truncate(got, 120), truncate(want, 120))
+			}
+		} else if !strings.EqualFold(got, want) {
+			return fail(c, "got %q, want %q (case-insensitive)", truncate(got, 120), truncate(want, 120))
+		}
+		return pass(c)
+	case CheckContains:
+		subject := s.Text
+		want := ""
+		if c.Value != nil {
+			want = *c.Value
+		}
+		if c.CaseSensitiveValue() {
+			if !strings.Contains(subject, want) {
+				return fail(c, "output does not contain %q: %q", truncate(want, 80), truncate(subject, 120))
+			}
+		} else if !strings.Contains(strings.ToLower(subject), strings.ToLower(want)) {
+			return fail(c, "output does not contain %q (case-insensitive): %q", truncate(want, 80), truncate(subject, 120))
+		}
+		return pass(c)
+	case CheckRegex:
+		subject, err := checkSubject(s.Text, c.Field)
+		if err != nil {
+			return fail(c, "%v", err)
+		}
+		if !c.regexCompiled().MatchString(subject) {
+			return fail(c, "output %q does not match %q", truncate(subject, 120), c.regexCompiled().String())
+		}
+		return pass(c)
+	case CheckJSONSchema:
+		v, ok := extractJSON(s.Text)
+		if !ok {
+			return fail(c, "no complete JSON object or array found in output: %q", truncate(s.Text, 120))
+		}
+		if err := c.schemaCompiled().Validate(v); err != nil {
+			return fail(c, "%v", err)
+		}
+		return pass(c)
+	case CheckToolCall:
+		return evalToolCall(c, s)
+	case CheckNumeric:
+		v, err := numericValue(c, s.Text)
+		if err != nil {
+			return fail(c, "%v", err)
+		}
+		diff := math.Abs(v - *c.Target)
+		if diff > *c.Tolerance {
+			return fail(c, "got %s, want %s ± %s (off by %s)", formatFloat(v), formatFloat(*c.Target), formatFloat(*c.Tolerance), formatFloat(diff))
+		}
+		return pass(c)
+	case CheckMaxTokens:
+		if c.FinishReason != "" && s.FinishReason != c.FinishReason {
+			return fail(c, "finish_reason %q, want %q", s.FinishReason, c.FinishReason)
+		}
+		if c.MinTokens != nil && s.CompletionTokens < *c.MinTokens {
+			return fail(c, "completion tokens %d, want at least %d", s.CompletionTokens, *c.MinTokens)
+		}
+		if c.MaxTokens != nil && s.CompletionTokens > *c.MaxTokens {
+			return fail(c, "completion tokens %d, want at most %d", s.CompletionTokens, *c.MaxTokens)
+		}
+		return pass(c)
+	default:
+		return fail(c, "unknown check type %q", c.Type)
+	}
+}
+
+func evalSeedHash(c *Check, samples []Sample) CheckResult {
+	count := 2
+	if c.Count != nil {
+		count = *c.Count
+	}
+	if len(samples) < count {
+		return fail(c, "seed_hash needs at least %d runs, got %d", count, len(samples))
+	}
+	hashes := make([]string, len(samples))
+	for i, s := range samples {
+		hashes[i] = OutputHash(s.Text, s.ToolCalls)
+	}
+	for i := 1; i < len(hashes); i++ {
+		if hashes[i] != hashes[0] {
+			return fail(c, "runs differ: run 1 hash %s, run %d hash %s", hashes[0], i+1, hashes[i])
+		}
+	}
+	if c.Value != nil && hashes[0] != *c.Value {
+		return fail(c, "output hash %s, want %s", hashes[0], *c.Value)
+	}
+	return pass(c)
+}
+
+func evalToolCall(c *Check, s Sample) CheckResult {
+	if len(s.ToolCalls) == 0 {
+		return fail(c, "no tool calls returned (text %q)", truncate(s.Text, 100))
+	}
+	var seen []string
+	var mismatch string
+	for _, call := range s.ToolCalls {
+		name := call.Function.Name
+		seen = append(seen, name+"("+truncate(call.Function.Arguments, 80)+")")
+		if name != c.Tool {
+			continue
+		}
+		var actual any
+		raw := strings.TrimSpace(call.Function.Arguments)
+		if raw == "" {
+			actual = map[string]any{}
+		} else if err := decodeJSONInto(raw, &actual); err != nil {
+			mismatch = fmt.Sprintf("tool %s arguments are not valid JSON: %v", name, err)
+			continue
+		}
+		obj, ok := actual.(map[string]any)
+		if !ok {
+			mismatch = fmt.Sprintf("tool %s arguments are not a JSON object: %s", name, truncate(raw, 100))
+			continue
+		}
+		if len(c.Args) == 0 || subsetMatch(c.Args, obj) {
+			return pass(c)
+		}
+		for key, want := range c.Args {
+			got, present := obj[key]
+			if !present {
+				mismatch = fmt.Sprintf("tool %s is missing argument %q (got %s)", name, key, truncate(jsonCompact(actual), 100))
+				break
+			}
+			if !subsetMatch(want, got) {
+				mismatch = fmt.Sprintf("tool %s argument %q is %s, want %s", name, key, jsonCompact(got), jsonCompact(want))
+				break
+			}
+		}
+	}
+	if mismatch != "" {
+		return fail(c, "%s", mismatch)
+	}
+	return fail(c, "no tool call named %q; called %s", c.Tool, strings.Join(seen, ", "))
+}
+
+func numericValue(c *Check, text string) (float64, error) {
+	if c.Field != "" {
+		v, ok := extractJSON(text)
+		if !ok {
+			return 0, fmt.Errorf("no complete JSON object or array found in output: %q", truncate(text, 100))
+		}
+		found, ok := lookupField(v, c.Field)
+		if !ok {
+			return 0, fmt.Errorf("field %q not found in output JSON: %s", c.Field, truncate(jsonCompact(v), 120))
+		}
+		if f, ok := toFloatAny(found); ok {
+			return f, nil
+		}
+		if s, ok := found.(string); ok {
+			f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+			if err == nil {
+				return f, nil
+			}
+		}
+		return 0, fmt.Errorf("field %q is not a number: %s", c.Field, jsonCompact(found))
+	}
+	loc := numberRE.FindString(text)
+	if loc == "" {
+		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
+	}
+	f, err := strconv.ParseFloat(loc, 64)
+	if err != nil {
+		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
+	}
+	return f, nil
+}
+
+func toFloatAny(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
+
+func checkSubject(text, field string) (string, error) {
+	if field == "" {
+		return text, nil
+	}
+	v, ok := extractJSON(text)
+	if !ok {
+		return "", fmt.Errorf("no complete JSON object or array found in output: %q", truncate(text, 100))
+	}
+	found, ok := lookupField(v, field)
+	if !ok {
+		return "", fmt.Errorf("field %q not found in output JSON: %s", field, truncate(jsonCompact(v), 120))
+	}
+	return fieldString(found), nil
+}
+
+func fieldString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case nil:
+		return "null"
+	case bool:
+		return strconv.FormatBool(x)
+	case json.Number:
+		return x.String()
+	default:
+		return jsonCompact(v)
+	}
+}
+
+// lookupField walks a dot-separated path over decoded JSON. Array segments are
+// non-negative decimal indexes.
+func lookupField(v any, field string) (any, bool) {
+	cur := v
+	for _, seg := range strings.Split(field, ".") {
+		switch x := cur.(type) {
+		case map[string]any:
+			next, ok := x[seg]
+			if !ok {
+				return nil, false
+			}
+			cur = next
+		case []any:
+			idx, err := strconv.Atoi(seg)
+			if err != nil || idx < 0 || idx >= len(x) {
+				return nil, false
+			}
+			cur = x[idx]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// subsetMatch checks that every key present in expected exists in actual and
+// matches; nested objects match recursively as subsets, while arrays and
+// scalars must be equal.
+func subsetMatch(expected, actual any) bool {
+	switch e := expected.(type) {
+	case map[string]any:
+		a, ok := actual.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, ev := range e {
+			av, ok := a[k]
+			if !ok || !subsetMatch(ev, av) {
+				return false
+			}
+		}
+		return true
+	default:
+		return jsonValuesEqual(expected, actual)
+	}
+}
+
+func decodeJSONInto(raw string, dst *any) error {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return errors.New("unexpected trailing data")
+		}
+		return err
+	}
+	return nil
+}
+
+// extractJSON finds the first complete JSON object or array in a model answer.
+// It accepts a whole-document answer, a fenced ```json block, or JSON embedded
+// in surrounding prose.
+func extractJSON(text string) (any, bool) {
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "```") {
+		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+			body := trimmed[nl+1:]
+			if end := strings.Index(body, "```"); end >= 0 {
+				body = body[:end]
+			}
+			trimmed = strings.TrimSpace(body)
+		}
+	}
+	if v, ok := decodeJSONValueString(trimmed); ok {
+		return v, true
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != '{' && trimmed[i] != '[' {
+			continue
+		}
+		if v, ok := decodeJSONValueString(trimmed[i:]); ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func decodeJSONValueString(s string) (any, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	return v, true
+}
+
+// canonicalArguments normalizes tool arguments so key order and whitespace do
+// not affect output hashes. Invalid JSON is hashed as trimmed raw text.
+func canonicalArguments(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return raw
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return raw
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
+
+// OutputHash is the canonical SHA-256 of a structured output: the visible
+// answer followed by each tool call's name and canonical arguments. Tool call
+// IDs are excluded because they are generated per request.
+func OutputHash(text string, calls []contracts.ToolCall) string {
+	h := sha256.New()
+	h.Write([]byte(text))
+	for _, call := range calls {
+		h.Write([]byte{0})
+		h.Write([]byte(call.Function.Name))
+		h.Write([]byte{0})
+		h.Write([]byte(canonicalArguments(call.Function.Arguments)))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func trimSpacePtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func formatFloat(f float64) string {
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= n {
+		return s
+	}
+	return string(runes[:n]) + "…"
+}
+
+// MatchError reports whether an error message matches a case's expect_error
+// substring (case-insensitive).
+func MatchError(errText, expect string) bool {
+	return strings.Contains(strings.ToLower(errText), strings.ToLower(expect))
+}

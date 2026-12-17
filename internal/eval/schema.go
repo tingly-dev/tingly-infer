@@ -1,0 +1,628 @@
+package eval
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// jsonSchema is a compiled subset of JSON Schema. Suites use a small,
+// deterministic vocabulary so validation needs no third-party dependency and
+// unsupported keywords fail at load time instead of being ignored.
+type jsonSchema struct {
+	root *schemaNode
+}
+
+type schemaNode struct {
+	allow *bool // boolean schema: true accepts anything, false nothing
+
+	types []string
+	// properties, required and additionalProperties apply to objects.
+	properties           map[string]*schemaNode
+	required             []string
+	additionalProperties *schemaNode // nil: allowed
+	propertyOrder        []string
+	// items, minItems, maxItems and uniqueItems apply to arrays.
+	items       *schemaNode
+	minItems    *int
+	maxItems    *int
+	uniqueItems bool
+	// Strings.
+	minLength *int
+	maxLength *int
+	pattern   *regexp.Regexp
+	// Numbers.
+	minimum      *float64
+	maximum      *float64
+	exclusiveMin *float64
+	exclusiveMax *float64
+	// Constants and combinators.
+	enum          []any
+	hasEnum       bool
+	constVal      any
+	hasConst      bool
+	anyOf         []*schemaNode
+	oneOf         []*schemaNode
+	allOf         []*schemaNode
+	not           *schemaNode
+	minProperties *int
+	maxProperties *int
+}
+
+var annotationKeywords = map[string]bool{
+	"$schema": true, "$id": true, "title": true, "description": true,
+	"default": true, "examples": true, "$comment": true,
+}
+
+var schemaKeywords = map[string]bool{
+	"type": true, "properties": true, "required": true, "additionalProperties": true,
+	"items": true, "minItems": true, "maxItems": true, "uniqueItems": true,
+	"minLength": true, "maxLength": true, "pattern": true,
+	"minimum": true, "maximum": true, "exclusiveMinimum": true, "exclusiveMaximum": true,
+	"enum": true, "const": true, "anyOf": true, "oneOf": true, "allOf": true, "not": true,
+	"minProperties": true, "maxProperties": true,
+}
+
+// compileSchema parses raw JSON Schema bytes and checks that every keyword is
+// supported. where names the schema location in errors.
+func compileSchema(raw []byte, where string) (*jsonSchema, error) {
+	v, err := decodeJSONValue(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: invalid JSON Schema: %w", where, err)
+	}
+	node, err := compileNode(v, where)
+	if err != nil {
+		return nil, err
+	}
+	return &jsonSchema{root: node}, nil
+}
+
+func decodeJSONValue(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("unexpected trailing data")
+	}
+	return v, nil
+}
+
+func compileNode(v any, where string) (*schemaNode, error) {
+	switch x := v.(type) {
+	case bool:
+		return &schemaNode{allow: &x}, nil
+	case map[string]any:
+		n := &schemaNode{}
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			val := x[key]
+			kw := where + "." + key
+			if annotationKeywords[key] {
+				continue
+			}
+			if !schemaKeywords[key] {
+				return nil, fmt.Errorf("%s: unsupported JSON Schema keyword %q (supported: %s)", kw, key, strings.Join(schemaKeyNames(), ", "))
+			}
+			switch key {
+			case "type":
+				types, err := schemaTypes(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.types = types
+			case "properties":
+				props, ok := val.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("%s: must be an object", kw)
+				}
+				n.properties = make(map[string]*schemaNode, len(props))
+				names := make([]string, 0, len(props))
+				for name := range props {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				for _, name := range names {
+					child, err := compileNode(props[name], kw+"."+name)
+					if err != nil {
+						return nil, err
+					}
+					n.properties[name] = child
+					n.propertyOrder = append(n.propertyOrder, name)
+				}
+			case "required":
+				list, err := stringList(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.required = list
+			case "additionalProperties":
+				child, err := compileNode(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.additionalProperties = child
+			case "items":
+				child, err := compileNode(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.items = child
+			case "minItems":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.minItems = &i
+			case "maxItems":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.maxItems = &i
+			case "uniqueItems":
+				b, ok := val.(bool)
+				if !ok {
+					return nil, fmt.Errorf("%s: must be a boolean", kw)
+				}
+				n.uniqueItems = b
+			case "minLength":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.minLength = &i
+			case "maxLength":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.maxLength = &i
+			case "pattern":
+				s, ok := val.(string)
+				if !ok {
+					return nil, fmt.Errorf("%s: must be a string", kw)
+				}
+				re, err := regexp.Compile(s)
+				if err != nil {
+					return nil, fmt.Errorf("%s: invalid pattern: %w", kw, err)
+				}
+				n.pattern = re
+			case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum":
+				f, err := schemaFloat(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				switch key {
+				case "minimum":
+					n.minimum = &f
+				case "maximum":
+					n.maximum = &f
+				case "exclusiveMinimum":
+					n.exclusiveMin = &f
+				case "exclusiveMaximum":
+					n.exclusiveMax = &f
+				}
+			case "enum":
+				list, ok := val.([]any)
+				if !ok {
+					return nil, fmt.Errorf("%s: must be an array", kw)
+				}
+				n.enum, n.hasEnum = list, true
+			case "const":
+				n.constVal, n.hasConst = val, true
+			case "anyOf", "oneOf", "allOf":
+				list, ok := val.([]any)
+				if !ok || len(list) == 0 {
+					return nil, fmt.Errorf("%s: must be a non-empty array of schemas", kw)
+				}
+				children := make([]*schemaNode, len(list))
+				for i, item := range list {
+					child, err := compileNode(item, fmt.Sprintf("%s[%d]", kw, i))
+					if err != nil {
+						return nil, err
+					}
+					children[i] = child
+				}
+				switch key {
+				case "anyOf":
+					n.anyOf = children
+				case "oneOf":
+					n.oneOf = children
+				case "allOf":
+					n.allOf = children
+				}
+			case "not":
+				child, err := compileNode(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.not = child
+			case "minProperties":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.minProperties = &i
+			case "maxProperties":
+				i, err := schemaInt(val, kw)
+				if err != nil {
+					return nil, err
+				}
+				n.maxProperties = &i
+			}
+		}
+		return n, nil
+	default:
+		return nil, fmt.Errorf("%s: schema must be an object or boolean", where)
+	}
+}
+
+func schemaKeyNames() []string {
+	out := make([]string, 0, len(schemaKeywords))
+	for k := range schemaKeywords {
+		out = append(out, k)
+	}
+	out = append(out, "$schema", "title", "description")
+	sort.Strings(out)
+	return out
+}
+
+func schemaTypes(val any, where string) ([]string, error) {
+	valid := map[string]bool{"object": true, "array": true, "string": true, "number": true, "integer": true, "boolean": true, "null": true}
+	var names []string
+	switch x := val.(type) {
+	case string:
+		names = []string{x}
+	case []any:
+		for _, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: type entries must be strings", where)
+			}
+			names = append(names, s)
+		}
+		if len(names) == 0 {
+			return nil, fmt.Errorf("%s: type array must not be empty", where)
+		}
+	default:
+		return nil, fmt.Errorf("%s: must be a type name or an array of type names", where)
+	}
+	for _, name := range names {
+		if !valid[name] {
+			return nil, fmt.Errorf("%s: unknown type %q", where, name)
+		}
+	}
+	return names, nil
+}
+
+func stringList(val any, where string) ([]string, error) {
+	list, ok := val.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: must be an array of strings", where)
+	}
+	out := make([]string, len(list))
+	for i, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s[%d]: must be a string", where, i)
+		}
+		out[i] = s
+	}
+	return out, nil
+}
+
+func schemaInt(val any, where string) (int, error) {
+	num, ok := toFloat(val)
+	if !ok || math.Trunc(num) != num || num < 0 || num > math.MaxInt32 {
+		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
+	}
+	return int(num), nil
+}
+
+func schemaFloat(val any, where string) (float64, error) {
+	num, ok := toFloat(val)
+	if !ok {
+		return 0, fmt.Errorf("%s: must be a number", where)
+	}
+	return num, nil
+}
+
+// Validate checks v (decoded with json.Number numbers) against the schema.
+func (s *jsonSchema) Validate(v any) error {
+	return validateNode(s.root, v, "$")
+}
+
+func validateNode(n *schemaNode, v any, path string) error {
+	if n == nil {
+		return nil
+	}
+	if n.allow != nil {
+		if !*n.allow {
+			return fmt.Errorf("%s: schema does not allow any value", path)
+		}
+		return nil
+	}
+	if len(n.types) > 0 && !matchesAnyType(n.types, v) {
+		return fmt.Errorf("%s: expected %s, got %s", path, strings.Join(n.types, " or "), jsonTypeName(v))
+	}
+	if n.hasConst && !jsonValuesEqual(n.constVal, v) {
+		return fmt.Errorf("%s: expected %s, got %s", path, jsonCompact(n.constVal), jsonCompact(v))
+	}
+	if n.hasEnum {
+		matched := false
+		for _, e := range n.enum {
+			if jsonValuesEqual(e, v) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%s: value %s is not one of %s", path, jsonCompact(v), jsonCompact(n.enum))
+		}
+	}
+	if obj, ok := v.(map[string]any); ok {
+		if n.minProperties != nil && len(obj) < *n.minProperties {
+			return fmt.Errorf("%s: expected at least %d properties, got %d", path, *n.minProperties, len(obj))
+		}
+		if n.maxProperties != nil && len(obj) > *n.maxProperties {
+			return fmt.Errorf("%s: expected at most %d properties, got %d", path, *n.maxProperties, len(obj))
+		}
+		for _, req := range n.required {
+			if _, ok := obj[req]; !ok {
+				return fmt.Errorf("%s: missing required property %q", path, req)
+			}
+		}
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			childPath := path + "." + k
+			if child, ok := n.properties[k]; ok {
+				if err := validateNode(child, obj[k], childPath); err != nil {
+					return err
+				}
+				continue
+			}
+			if n.additionalProperties != nil {
+				if n.additionalProperties.allow != nil && !*n.additionalProperties.allow {
+					return fmt.Errorf("%s: additional property not allowed", childPath)
+				}
+				if err := validateNode(n.additionalProperties, obj[k], childPath); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if arr, ok := v.([]any); ok {
+		if n.minItems != nil && len(arr) < *n.minItems {
+			return fmt.Errorf("%s: expected at least %d items, got %d", path, *n.minItems, len(arr))
+		}
+		if n.maxItems != nil && len(arr) > *n.maxItems {
+			return fmt.Errorf("%s: expected at most %d items, got %d", path, *n.maxItems, len(arr))
+		}
+		if n.uniqueItems {
+			for i := range arr {
+				for j := i + 1; j < len(arr); j++ {
+					if jsonValuesEqual(arr[i], arr[j]) {
+						return fmt.Errorf("%s[%d]: duplicate item %s", path, j, jsonCompact(arr[j]))
+					}
+				}
+			}
+		}
+		if n.items != nil {
+			for i, item := range arr {
+				if err := validateNode(n.items, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if s, ok := v.(string); ok {
+		length := len([]rune(s))
+		if n.minLength != nil && length < *n.minLength {
+			return fmt.Errorf("%s: expected length >= %d, got %d", path, *n.minLength, length)
+		}
+		if n.maxLength != nil && length > *n.maxLength {
+			return fmt.Errorf("%s: expected length <= %d, got %d", path, *n.maxLength, length)
+		}
+		if n.pattern != nil && !n.pattern.MatchString(s) {
+			return fmt.Errorf("%s: string %q does not match pattern %q", path, s, n.pattern.String())
+		}
+	}
+	if f, ok := toFloat(v); ok && isJSONNumber(v) {
+		if n.minimum != nil && f < *n.minimum {
+			return fmt.Errorf("%s: expected >= %v, got %v", path, *n.minimum, f)
+		}
+		if n.maximum != nil && f > *n.maximum {
+			return fmt.Errorf("%s: expected <= %v, got %v", path, *n.maximum, f)
+		}
+		if n.exclusiveMin != nil && f <= *n.exclusiveMin {
+			return fmt.Errorf("%s: expected > %v, got %v", path, *n.exclusiveMin, f)
+		}
+		if n.exclusiveMax != nil && f >= *n.exclusiveMax {
+			return fmt.Errorf("%s: expected < %v, got %v", path, *n.exclusiveMax, f)
+		}
+	}
+	if len(n.allOf) > 0 {
+		for i, child := range n.allOf {
+			if err := validateNode(child, v, path); err != nil {
+				return fmt.Errorf("allOf[%d]: %w", i, err)
+			}
+		}
+	}
+	if len(n.anyOf) > 0 {
+		matched := false
+		for _, child := range n.anyOf {
+			if validateNode(child, v, path) == nil {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%s: value does not match any of the anyOf schemas", path)
+		}
+	}
+	if len(n.oneOf) > 0 {
+		count := 0
+		for _, child := range n.oneOf {
+			if validateNode(child, v, path) == nil {
+				count++
+			}
+		}
+		if count != 1 {
+			return fmt.Errorf("%s: value matched %d of the oneOf schemas, want exactly 1", path, count)
+		}
+	}
+	if n.not != nil && validateNode(n.not, v, path) == nil {
+		return fmt.Errorf("%s: value must not match the 'not' schema", path)
+	}
+	return nil
+}
+
+func matchesAnyType(types []string, v any) bool {
+	for _, t := range types {
+		if matchesType(t, v) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesType(t string, v any) bool {
+	switch t {
+	case "object":
+		_, ok := v.(map[string]any)
+		return ok
+	case "array":
+		_, ok := v.([]any)
+		return ok
+	case "string":
+		_, ok := v.(string)
+		return ok
+	case "boolean":
+		_, ok := v.(bool)
+		return ok
+	case "null":
+		return v == nil
+	case "number":
+		return isJSONNumber(v)
+	case "integer":
+		f, ok := toFloat(v)
+		return ok && isJSONNumber(v) && math.Trunc(f) == f
+	}
+	return false
+}
+
+func isJSONNumber(v any) bool {
+	switch v.(type) {
+	case json.Number, float64, float32, int, int64, int32:
+		return true
+	}
+	return false
+}
+
+func jsonTypeName(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case string:
+		return "string"
+	case map[string]any:
+		return "object"
+	case []any:
+		return "array"
+	case json.Number:
+		if f, err := x.Float64(); err == nil && math.Trunc(f) == f {
+			return "integer"
+		}
+		return "number"
+	case float64, float32, int, int64, int32:
+		return "number"
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+func jsonCompact(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(raw)
+}
+
+// jsonValuesEqual compares two decoded JSON values with JSON Schema equality:
+// numbers compare numerically, objects compare by key set, arrays element-wise.
+func jsonValuesEqual(a, b any) bool {
+	if fa, ok := toFloat(a); ok && isJSONNumber(a) {
+		fb, ok := toFloat(b)
+		return ok && isJSONNumber(b) && fa == fb
+	}
+	switch x := a.(type) {
+	case nil:
+		return b == nil
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !jsonValuesEqual(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, av := range x {
+			bv, ok := y[k]
+			if !ok || !jsonValuesEqual(av, bv) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}

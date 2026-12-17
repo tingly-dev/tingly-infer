@@ -1,0 +1,175 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "smoke",
+  "model": "qwen2.5-0.5b",
+  "date": "2026-12-17T12:19:14Z",
+  "summary": {
+    "passed": 4,
+    "failed": 0,
+    "total": 4,
+    "pass_rate": 1,
+    "tags": {
+      "en": {
+        "passed": 3,
+        "total": 3
+      },
+      "json": {
+        "passed": 1,
+        "total": 1
+      },
+      "math": {
+        "passed": 1,
+        "total": 1
+      },
+      "qa": {
+        "passed": 1,
+        "total": 1
+      },
+      "smoke": {
+        "passed": 4,
+        "total": 4
+      },
+      "text": {
+        "passed": 2,
+        "total": 2
+      },
+      "tools": {
+        "passed": 1,
+        "total": 1
+      },
+      "zh": {
+        "passed": 1,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "cases": [
+    {
+      "id": "en-capital",
+      "tags": [
+        "text",
+        "en",
+        "qa",
+        "smoke"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "mentions Paris",
+          "type": "contains",
+          "passed": true
+        }
+      ],
+      "output": "Paris",
+      "output_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 1,
+      "duration_ms": 183,
+      "runs": 1
+    },
+    {
+      "id": "zh-add",
+      "tags": [
+        "text",
+        "zh",
+        "math",
+        "smoke"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "answer is 7",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "7",
+      "output_sha256": "7902699be42c8a8e46fbbb4501726517e86b22c56a189f7625a6da49081b2451",
+      "finish_reason": "stop",
+      "prompt_tokens": 43,
+      "completion_tokens": 1,
+      "duration_ms": 199,
+      "runs": 1
+    },
+    {
+      "id": "json-answer",
+      "tags": [
+        "json",
+        "en",
+        "smoke"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "matches schema",
+          "type": "json_schema",
+          "passed": true
+        },
+        {
+          "name": "answer is 15",
+          "type": "numeric",
+          "passed": true
+        }
+      ],
+      "output": "{\n  \"answer\": 15\n}",
+      "output_sha256": "cac2bbf1aa83012ee03419f49442cbab79ea77c25003cf4c62dcec61f053d76f",
+      "finish_reason": "stop",
+      "prompt_tokens": 53,
+      "completion_tokens": 10,
+      "duration_ms": 475,
+      "runs": 1
+    },
+    {
+      "id": "tool-weather",
+      "tags": [
+        "tools",
+        "en",
+        "smoke"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 161,
+      "completion_tokens": 19,
+      "duration_ms": 1112,
+      "runs": 1
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
+    "config": {
+      "backend": "cpu",
+      "compute_quant": "auto",
+      "context": 2048,
+      "count": 1,
+      "default_max_tokens": 64,
+      "default_seed": 42,
+      "default_temperature": 0,
+      "engine": "goinfer-cpu",
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-12-17T12:19:14Z"
+  }
+}

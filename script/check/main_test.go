@@ -37,12 +37,12 @@ func TestListNamesEveryCheck(t *testing.T) {
 		if code != codePass {
 			t.Fatalf("%v: exit = %d, want %d", args, code, codePass)
 		}
-		for _, name := range []string{"fmt", "vet", "test", "race", "docs", "generated", "tidy", "build", "release"} {
+		for _, name := range []string{"fmt", "vet", "test", "race", "docs", "generated", "tidy", "build", "release", "eval"} {
 			if !strings.Contains(stdout, name) {
 				t.Errorf("%v: listing does not mention %q:\n%s", args, name, stdout)
 			}
 		}
-		if !strings.Contains(stdout, "all runs the fast set in this order: fmt, generated, tidy, docs, vet, test") {
+		if !strings.Contains(stdout, "all runs the fast set in this order: fmt, generated, tidy, docs, vet, test, eval") {
 			t.Errorf("%v: listing does not describe the all order:\n%s", args, stdout)
 		}
 	}
@@ -344,5 +344,23 @@ func TestSplitListAndTargets(t *testing.T) {
 	}
 	if _, err := parseTargets(""); err == nil {
 		t.Error("parseTargets accepted an empty list")
+	}
+}
+
+func TestGoRunExitStatus(t *testing.T) {
+	cases := []struct {
+		stderr string
+		want   int
+	}{
+		{"eval: missing model\nexit status 3\n", 3},
+		{"eval: missing model\nexit status 3", 3},
+		{"eval: failed\nexit status 1\n", 1},
+		{"some output mentioning exit status 3 in the middle\nexit status 1\n", 1},
+		{"", 0},
+	}
+	for _, tc := range cases {
+		if got := goRunExitStatus(tc.stderr); got != tc.want {
+			t.Errorf("goRunExitStatus(%q) = %d, want %d", tc.stderr, got, tc.want)
+		}
 	}
 }
