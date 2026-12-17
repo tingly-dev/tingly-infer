@@ -378,6 +378,10 @@ func TestResolveModelMarksExplicitOverrides(t *testing.T) {
 		{"env: unset", "env:TINGLY_OVR_UNSET", nil, "TINGLY_OVR_UNSET"},
 		{"env: missing file", "env:TINGLY_OVR_ADAPTER", nil, "TINGLY_OVR_ADAPTER"},
 		{"bare env missing file", "TINGLY_OVR_ADAPTER", nil, "TINGLY_OVR_ADAPTER"},
+		{"bare env unset", "TINGLY_OVR_UNSET", nil, "TINGLY_OVR_UNSET"},
+		{"missing model path", filepath.Join(dir, "typo.gguf"), nil, "typo.gguf"},
+		{"missing catalog with broken adapter override", "qwen2.5-0.5b", []ModelHint{{Catalog: "qwen2.5-0.5b", AdapterEnv: "TINGLY_OVR_ADAPTER", Adapter: "astro"}}, "TINGLY_OVR_ADAPTER"},
+		{"missing catalog with broken projector override", "qwen2.5-0.5b", []ModelHint{{Catalog: "qwen2.5-0.5b", ProjectorEnv: "TINGLY_OVR_PROJECTOR"}}, "TINGLY_OVR_PROJECTOR"},
 	}
 	for _, tc := range overrides {
 		t.Run(tc.name, func(t *testing.T) {
@@ -388,9 +392,10 @@ func TestResolveModelMarksExplicitOverrides(t *testing.T) {
 		})
 	}
 
-	// Missing catalog models and unknown names are plain resolution misses,
-	// not explicit overrides: an HTTP worker may still serve them.
-	for _, input := range []string{"qwen2.5-0.5b", "nonexistent-model-xyz"} {
+	// Missing catalog models and unknown or remote-looking model IDs are plain
+	// resolution misses, not explicit overrides: an HTTP worker may still serve
+	// them.
+	for _, input := range []string{"qwen2.5-0.5b", "nonexistent-model-xyz", "served", "llama3"} {
 		if _, err := ResolveModel(context.Background(), input, nil); err == nil || !IsModelNotFound(err) || IsModelOverride(err) {
 			t.Fatalf("ResolveModel(%q) = %v; want plain ModelNotFound", input, err)
 		}

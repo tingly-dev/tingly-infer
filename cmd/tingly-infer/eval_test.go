@@ -872,6 +872,11 @@ cases:
 
 func TestEvalCLIHTTPExplicitOverrideErrorsExit3(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "install"))
+	t.Setenv("HF_HUB_CACHE", "")
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
 	modelPath := filepath.Join(dir, "model.gguf")
 	if err := os.WriteFile(modelPath, []byte("weights"), 0o644); err != nil {
 		t.Fatal(err)
@@ -916,8 +921,12 @@ cases:
 		{"missing adapter override", adapterSuite, modelPath, "TINGLY_EVAL_HTTP_BAD_ADAPTER"},
 		{"missing projector override", projectorSuite, modelPath, "TINGLY_EVAL_HTTP_BAD_PROJECTOR"},
 		{"unset env: model", plainSuite, "env:TINGLY_EVAL_HTTP_UNSET_MODEL", "TINGLY_EVAL_HTTP_UNSET_MODEL"},
+		{"unset bare env model", plainSuite, "TINGLY_EVAL_HTTP_UNSET_MODEL", "TINGLY_EVAL_HTTP_UNSET_MODEL"},
 		{"unreadable env: model", plainSuite, "env:TINGLY_EVAL_HTTP_BAD_MODEL", "TINGLY_EVAL_HTTP_BAD_MODEL"},
 		{"unreadable bare env model", plainSuite, "TINGLY_EVAL_HTTP_BAD_MODEL", "TINGLY_EVAL_HTTP_BAD_MODEL"},
+		{"missing model path", plainSuite, filepath.Join(dir, "typo.gguf"), "typo.gguf"},
+		{"missing catalog with adapter override", adapterSuite, "qwen2.5-0.5b", "TINGLY_EVAL_HTTP_BAD_ADAPTER"},
+		{"missing catalog with projector override", projectorSuite, "qwen2.5-0.5b", "TINGLY_EVAL_HTTP_BAD_PROJECTOR"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

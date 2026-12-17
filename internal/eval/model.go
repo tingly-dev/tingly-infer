@@ -106,12 +106,41 @@ func SanitizeName(name string) string {
 func ResolveModel(ctx context.Context, input string, hints []ModelHint) (ModelRef, error) {
 	ref, err := resolveModelBase(ctx, input, hints)
 	if err != nil {
+		// Explicit adapter and projector overrides are operator input
+		// independent of the base model: report a broken override even when
+		// the base model itself is not locally resolvable, so a caller that
+		// tolerates a local model miss (--http) does not silently drop it.
+		if herr := checkOverrideHints(hints, input); herr != nil {
+			return ModelRef{}, herr
+		}
 		return ModelRef{}, err
 	}
 	if err := attachModelHints(ctx, hints, &ref); err != nil {
 		return ModelRef{}, err
 	}
 	return ref, nil
+}
+
+// checkOverrideHints validates explicit projector_env and adapter_env values
+// without resolving the base model, returning the first unusable override.
+func checkOverrideHints(hints []ModelHint, modelName string) error {
+	ref := ModelRef{Name: modelName}
+	for _, h := range hints {
+		if ref.ProjectorPath == "" && h.ProjectorEnv != "" {
+			if v := strings.TrimSpace(os.Getenv(h.ProjectorEnv)); v != "" {
+				if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
+					return overrideErr(&ModelNotFoundError{Model: modelName, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)})
+				}
+				ref.ProjectorPath = v
+			}
+		}
+		if ref.AdapterPath == "" && h.AdapterEnv != "" {
+			if err := attachAdapter(h, &ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // attachModelHints applies suite hints that are independent of catalog
@@ -239,10 +268,14 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 	}
 	model, ok := cat.Get(input)
 	if !ok {
-		return ModelRef{}, &ModelNotFoundError{
-			Model:  input,
-			Detail: fmt.Sprintf("not a file, catalog model or set environment variable (catalog models: %s)", strings.Join(cat.Names(), ", ")),
+		detail := fmt.Sprintf("not a file, catalog model or set environment variable (catalog models: %s)", strings.Join(cat.Names(), ", "))
+		if looksLikeModelPath(input) {
+			return ModelRef{}, overrideErr(&ModelNotFoundError{Model: input, Detail: fmt.Sprintf("file %q does not exist or is not a regular file", input)})
 		}
+		if bareEnvLike(input) {
+			return ModelRef{}, overrideErr(&ModelNotFoundError{Model: input, Detail: fmt.Sprintf("%s is not set; %s", input, detail)})
+		}
+		return ModelRef{}, &ModelNotFoundError{Model: input, Detail: detail}
 	}
 	root, err := installRoot()
 	if err != nil {
@@ -329,6 +362,33 @@ func resolveCatalogFile(ctx context.Context, root, modelName string, file catalo
 		Detail: fmt.Sprintf("%s not installed under %s and not in the local Hugging Face cache; %sinstall with `tingly-infer setup --model %s --dir %s`, or pass the path explicitly",
 			role, filepath.Join(root, "models"), hint, modelInput, root),
 	}
+}
+
+// looksLikeModelPath reports whether input names a local model file by path
+// shape (a model extension or an explicit/relative path) rather than a model
+// ID. A missing path-like input is an explicit file reference, not a remote
+// model the HTTP worker may serve.
+func looksLikeModelPath(input string) bool {
+	switch strings.ToLower(filepath.Ext(input)) {
+	case ".gguf", ".bin", ".safetensors":
+		return true
+	}
+	return filepath.IsAbs(input) || strings.HasPrefix(input, "./") || strings.HasPrefix(input, "../")
+}
+
+// bareEnvLike reports whether an unresolved input follows environment-variable
+// naming (upper-case with an underscore) strongly enough to treat an unset
+// value as an explicit env reference instead of a remote model ID.
+func bareEnvLike(input string) bool {
+	if !envNameRE.MatchString(input) || !strings.Contains(input, "_") {
+		return false
+	}
+	for _, r := range input {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveEnvModel(envName string) (ModelRef, error) {

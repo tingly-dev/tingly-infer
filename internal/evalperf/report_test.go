@@ -558,6 +558,21 @@ func TestOptionsNormalizeBoundsDecodeTokensAgainstContext(t *testing.T) {
 	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") {
 		t.Fatalf("decode tokens one over the context budget accepted: %v", err)
 	}
+	// Extreme values must not wrap the budget comparison.
+	o = DefaultOptions()
+	o.Model = "model.gguf"
+	o.Engine = EngineCPU
+	o.DecodeTokens = int(^uint(0) >> 1)
+	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") {
+		t.Fatalf("max-int decode tokens accepted: %v", err)
+	}
+	o = DefaultOptions()
+	o.Model = "model.gguf"
+	o.Engine = EngineCPU
+	o.TTFTMaxTokens = int(^uint(0) >> 1)
+	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "too small") {
+		t.Fatalf("max-int ttft tokens accepted: %v", err)
+	}
 }
 
 func TestComputeDegradationUsesConcurrencyOne(t *testing.T) {
