@@ -791,3 +791,102 @@ func TestSelectEvalSuites(t *testing.T) {
 		t.Fatal("missing suite should fail")
 	}
 }
+
+func TestEvalCLIHTTPIdentityResetBetweenSuites(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	adapterPath := filepath.Join(dir, "adapter.gguf")
+	projectorPath := filepath.Join(dir, "mmproj.gguf")
+	for _, p := range []string{modelPath, adapterPath, projectorPath} {
+		if err := os.WriteFile(p, []byte("weights"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TINGLY_EVAL_HTTP_ADAPTER", adapterPath)
+	t.Setenv("TINGLY_EVAL_HTTP_PROJECTOR_OK", projectorPath)
+	t.Setenv("TINGLY_EVAL_HTTP_PROJECTOR_MISSING", filepath.Join(dir, "missing-mmproj.gguf"))
+
+	resolvedSuite := writeEvalSuite(t, dir, "resolved.yaml", `
+suite: resolved_identity
+version: 1
+models:
+  adapter_env: TINGLY_EVAL_HTTP_ADAPTER
+  adapter: astro
+  projector_env: TINGLY_EVAL_HTTP_PROJECTOR_OK
+cases:
+  - id: hello
+    tags: [text]
+    messages: [{role: user, content: hello}]
+    checks: [{type: contains, name: says Paris, value: Paris}]
+`)
+	unresolvedSuite := writeEvalSuite(t, dir, "unresolved.yaml", `
+suite: unresolved_identity
+version: 1
+models:
+  projector_env: TINGLY_EVAL_HTTP_PROJECTOR_MISSING
+cases:
+  - id: hello
+    tags: [text]
+    messages: [{role: user, content: hello}]
+    checks: [{type: contains, name: says Paris, value: Paris}]
+`)
+	_, srv := newEvalFakeServer(t, "served")
+	baselineDir := filepath.Join(dir, "baselines")
+	code, out, msg := invokeEval(t, "--suite", resolvedSuite+","+unresolvedSuite, "--model", modelPath,
+		"--http", srv.URL, "--record-baseline", baselineDir)
+	if code != 0 {
+		t.Fatalf("record baselines: code %d msg %q out %s", code, msg, out)
+	}
+	// The resolved suite recorded the local digest, projector and adapter.
+	resolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "resolved_identity.model.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedBase.Fingerprint.ModelSHA256 == "" || resolvedBase.Fingerprint.ProjectorSHA256 == "" || resolvedBase.Fingerprint.AdapterSHA256 == "" {
+		t.Fatalf("first suite should record local identity: %+v", resolvedBase.Fingerprint)
+	}
+	// The second suite's resolution fails (missing projector_env); it must
+	// not inherit the first suite's local identity.
+	unresolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "unresolved_identity.served.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := unresolvedBase.Fingerprint
+	if fp.ModelSHA256 != "" || fp.Quant != "" || fp.ProjectorSHA256 != "" || fp.AdapterSHA256 != "" {
+		t.Fatalf("failed resolution leaked previous suite identity: %+v", fp)
+	}
+}
+
+func TestBuildEvalConfigImageKind(t *testing.T) {
+	info := eval.EngineInfo{Mode: "in-process", Engine: "sdcpp", ModelID: "sd-turbo", ModelSHA256: strings.Repeat("a", 64)}
+	ref := &eval.ModelRef{Image: true}
+	cfg := buildEvalConfig(info, 2048, 1, "cpu", "/opt/sdcpp", "w8a8", ref)
+	for _, k := range []string{"backend", "compute_quant", "context", "default_temperature", "default_max_tokens", "library"} {
+		if _, ok := cfg[k]; ok {
+			t.Errorf("image fingerprint recorded irrelevant field %q: %v", k, cfg)
+		}
+	}
+	if cfg["mode"] != "in-process" || cfg["engine"] != "sdcpp" || cfg["count"] != 1 || cfg["default_seed"] != eval.DefaultSeed {
+		t.Fatalf("image config fields: %v", cfg)
+	}
+
+	// Text/GGUF runs still record the backend, quantization, context and
+	// chat defaults.
+	textCfg := buildEvalConfig(eval.EngineInfo{Mode: "in-process", Engine: "goinfer-cpu"}, 2048, 2, "cpu", "", "w8a8", nil)
+	if textCfg["backend"] != "cpu" || textCfg["compute_quant"] != "w8a8" || textCfg["context"] != 2048 ||
+		textCfg["count"] != 2 || textCfg["default_temperature"] != eval.DefaultTemperature || textCfg["default_max_tokens"] != eval.DefaultMaxTokens {
+		t.Fatalf("text config fields: %v", textCfg)
+	}
+
+	// The committed image baseline uses exactly the image config fields so
+	// comparing a fresh image run does not warn about irrelevant fields.
+	base, err := eval.LoadBaseline(filepath.Join(eval.RepoRoot(""), "eval", "baselines", "image.sd-turbo.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, _ := json.Marshal(base.Fingerprint.Config)
+	wantJSON, _ := json.Marshal(cfg)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("committed image baseline config = %s, want %s", gotJSON, wantJSON)
+	}
+}

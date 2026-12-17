@@ -344,13 +344,8 @@
     "engine": "sdcpp",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
-      "backend": "cpu",
-      "compute_quant": "auto",
-      "context": 2048,
       "count": 1,
-      "default_max_tokens": 64,
       "default_seed": 42,
-      "default_temperature": 0,
       "engine": "sdcpp",
       "mode": "in-process"
     },

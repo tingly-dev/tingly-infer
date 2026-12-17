@@ -72,6 +72,16 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema enum pass", check: `{type: json_schema, name: c, schema: {type: object, properties: {name: {enum: [Alice, Bob]}}}}`, sample: jsonSample, want: true},
 		{name: "schema enum fail", check: `{type: json_schema, name: c, schema: {type: object, properties: {name: {enum: [Bob, Carol]}}}}`, sample: jsonSample, want: false, wantIn: "is not one of"},
 		{name: "schema nested fail", check: `{type: json_schema, name: c, schema: {type: object, properties: {nested: {type: object, properties: {ok: {type: string}}}}}}`, sample: jsonSample, want: false, wantIn: "$.nested.ok"},
+		{name: "schema scalar whole pass", check: `{type: json_schema, name: c, schema: {type: integer, minimum: 40}}`, sample: textSample(" 42\n"), want: true},
+		{name: "schema scalar trailing prose fail", check: `{type: json_schema, name: c, schema: {type: integer, minimum: 40}}`, sample: textSample("42 because the answer is 42"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema scalar fenced fail", check: `{type: json_schema, name: c, schema: {type: integer}}`, sample: textSample("```json\n42\n```"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema scalar wrong type", check: `{type: json_schema, name: c, schema: {type: integer}}`, sample: textSample("42.5"), want: false, wantIn: "expected integer"},
+		{name: "schema array trailing prose fail", check: `{type: json_schema, name: c, schema: {type: array, items: {type: integer}}}`, sample: textSample("[1, 2] extra"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema scalar union trailing prose fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: integer}, {type: string}]}}`, sample: textSample("42 because"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema enum scalar trailing prose fail", check: `{type: json_schema, name: c, schema: {enum: [42, 43]}}`, sample: textSample(`42 because`), want: false, wantIn: "not a single JSON value"},
+		{name: "schema scalar string trailing prose fail", check: `{type: json_schema, name: c, schema: {type: string}}`, sample: textSample(`"ok" because`), want: false, wantIn: "not a single JSON value"},
+		{name: "schema scalar pass with whitespace", check: `{type: json_schema, name: c, schema: {type: string, enum: [ok]}}`, sample: textSample("\n\"ok\"\n"), want: true},
+		{name: "schema object still extracts prose", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("The result is {\"answer\": 42} as requested."), want: true},
 		// tool_call
 		{name: "tool pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: chatSample, want: true},
 		{name: "tool numeric subset pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: func() Sample {
@@ -282,6 +292,8 @@ func TestExtractJSON(t *testing.T) {
 		{"```json\n{\"a\":1}\n```", true},
 		{"prefix {not json} then {\"a\":1} suffix", true},
 		{"[1,2,3]", true},
+		{"42 because the answer", false},
+		{"{\"a\":1} trailing", true},
 		{"no json", false},
 		{"{broken", false},
 	}

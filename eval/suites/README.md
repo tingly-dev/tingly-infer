@@ -112,7 +112,8 @@ on Linux x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   vision and audio;
 - stable-diffusion.cpp `master-1247-bb5af6a`
   (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`) for image; the image
-  fingerprint records the engine and weights SHA-256, while the sd.cpp
+  fingerprint records the engine and weights SHA-256 and only image-relevant
+  config fields (`mode`, `engine`, `count`, `default_seed`), while the sd.cpp
   library path/version is documented here and passed via `--library`.
 
 Each baseline JSON embeds the suite summary, per-case outputs/checks, and a
