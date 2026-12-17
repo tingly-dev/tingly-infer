@@ -306,6 +306,7 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [RELEASE.md](RELEASE.md) | Release archives, `SHA256SUMS`, `manifest.json`, `install.sh`, container images and the GitHub Actions pipeline. |
 | [HISTORY.md](HISTORY.md) | Dated measurements and verification records; the numbers in the Performance section link here. |
 | [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | Local performance evaluation (`task eval:perf`): cold start, short-prompt TTFT, decode speed, memory, model switching, concurrency, cache reuse, disk and stability, with committed baselines under `eval/perf/`. |
+| [script/limit/](script/limit/README.md) | Limit stress suite (`task limit`): near-8192-token context, parallel=4 queue=8 concurrency, long streaming with abort, batch boundaries, KV offload churn and mixed load, with pass/fail JSON and table under `.local/limit/`. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
 | [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
 | [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |
@@ -319,7 +320,7 @@ task docs:check          # links, anchors, command names and the design index
 task build:matrix        # cross-build and vet Linux, macOS and Windows
 ```
 
-`task e2e`, `task stress` and `task soak` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
+`task e2e`, `task stress`, `task soak` and `task limit` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
 
 <!-- BEGIN GENERATED THIRD-PARTY COMPONENTS -->
 ## Third-party components

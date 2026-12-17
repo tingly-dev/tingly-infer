@@ -274,6 +274,31 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu 
 
 **结果**　2026-12-15 在两副本 Qwen2.5-0.5B Q8_0（GoInfer CPU，80 逻辑核，247 GiB）上跑满五分钟，并在 2 分 30 秒加入 Q4_K_M：2,566 次请求、0 失败、0 服务端错误；goroutine 8 → 9（峰值 262），fd 9 → 9，会话 TTL 后为 0，请求环始终 64/64，卸载峰值 62.3 MiB RAM 加 61.4 MiB 磁盘且未超预算，SIGTERM 退出码 0、卸载目录清空。RSS 在 230 秒后稳定于 4.11 GiB，Go heap 随在途工作区在 1.7–3.7 GiB 间振荡、最终 2.77 GiB；增长来自新增模型和请求工作区，不是泄漏。详见 [HISTORY](../HISTORY.md#2026-12-15--持续浸泡泄漏测试)。
 
+## 极限压力测试
+
+**问题**　[持续浸泡](#持续浸泡泄漏测试)关注泄漏，[本地性能评测](#本地性能评测)关注单一维度的基准，但没有一个可重复的入口把运行时推到已配置的限制上：接近 8192 的上下文、`parallel=4` 加满队列、长流式中途取消、批量上限、收紧的卸载预算，以及这些同时发生。手工 `curl` 难以复现，失败时也往往看不出是哪个限制被触发。
+
+**方案**　[script/limit](../script/limit/main.go) 只依赖标准库（指标解析复用 `internal/observe`），以 `CGO_ENABLED=0` 构建被测 worker，每个场景启动一个独立 worker（独立 `InferenceService` YAML 和空闲端口），施加真实 HTTP 请求，采样 `/metrics`、`/healthz` 和 `/debug/requests`，最后用 SIGTERM 关闭并检查干净退出。默认模型取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`，默认走 GoInfer CPU（`-lib none`）；`--lib` 切换 llama.cpp，`--profile cpu|cuda|metal|amd` 选择构建的设备 profile。
+
+| 场景 | 配置与驱动 | 判定 |
+|---|---|---|
+| `context` | context 8192、parallel 1；用真实分词器两次小探测把提示标定到目标 token 数（默认 7900，23 KiB，低于 32 KiB 文本上限），省略 `max_tokens` 用满剩余窗口；另发一条超出窗口的请求 | 提示 token 接近目标、`finish_reason` 为 `stop` 或 `length`、提示加输出不超窗、测量 prefill（GoInfer 以 TTFT 计）与峰值 RSS、超窗返回 400 `context_length_exceeded` |
+| `concurrency` | context 2048、parallel 4、queue 8、queueTimeout 30s；16 个同时开始的流式客户端（> 12 容量） | 12 个成功、4 个 429 且带 `Retry-After`、服务端 `admission_rejected+timed_out` 与 429 数一致、无超时、峰值 active/queued 不超 4/8、队列等待被记录、goroutine/fd 回到基线 |
+| `long` | context 2048、parallel 1；流式 512 token 计数提示；再发一条在首个内容 delta 到达时取消的流式请求 | 完整流结束于 `length` 且有 `[DONE]`、生成长度达到预算一半以上、取消中止流、槽位归还、`canceled` 计数增加、取消后小请求成功 |
+| `batch` | context 2048、parallel 4、queue 8；`POST /v1/batches` 32 项；另发 1025 项与大于 1 MiB 的请求体 | 32 项顺序与用量正确；1025 项和超 1 MiB 请求体都被 400 拒绝（1024 项与 1 MiB 上限） |
+| `memory` | context 256、parallel 2、sessions 2；卸载主机 8 MiB、磁盘 16 MiB、进程主机账本 16 MiB；显式会话反复创建与复用 | 触发淘汰、恢复与落盘（`kv_offloads`/`kv_offload_restores`/`kv_offload_disk_spills` 增长）、主机与磁盘峰值不超预算、无 OOM、退出后私有卸载目录为空 |
+| `mixed` | context 1024（(4+2)×1024=6144 ≤ 8192）、parallel 4、queue 8、sessions 2、卸载 16/32 MiB；12 个连续客户端 + 16 路突发 + 每 10 秒批量 + 近上下文请求，持续 `--duration`（默认 60s） | 无意外错误、每类负载都有成功样本、卸载计数增长、active/queued 不越界、`canceled` 计数增长、排空后回到 0/0 并干净退出 |
+
+**报告与失败定位**　每场景输出硬检查（pass/fail）与说明项（info），顶层汇总为场景表 + 机器/负载指纹（CPU、核数、RAM、起止 loadavg、GPU、OS/架构、Go 版本、模型摘要）+ 失败列表，同时写入 `.local/limit/<时间>/summary.txt` 与 `report.json`（schema `tingly-infer/limit-v1`）。每个失败带 `knob` 与 `hint`，直接指出要调整的配置项（`context`、`parallel`、`queue`、`queueTimeout`、`sessions`、`kvOffloadMiB`、`kvOffloadDiskMiB`、`kvOffloadHostLimitMiB`）。任一场景失败时命令以非零退出。
+
+**硬上限**　启动前按运行时相同规则校验 `context` 128..8192、`parallel` 1..4、`sessions` 0..8、`(parallel+sessions)*context ≤ 8192`、`queue` 0..128 和卸载预算；再用权重 + KV（32 KiB/token 保守估算）+ 每上下文 256 MiB 工作区估算峰值，超过 `MemAvailable` 的 75% 或不足 512 MiB 余量时直接拒绝该场景（不读取到主机内存时跳过并标记 `memory_guard_skipped`）。每个 worker 在场景结束后等待 active/queued 归零，关闭驱动的空闲连接，检查 goroutine/fd 回到基线（允许小差值）、RSS 低于主机可用内存 90%、卸载目录无残留并以退出码 0 结束。
+
+**运行**　`task limit`（全部六个场景）或 `CGO_ENABLED=0 go run ./script/limit`。`--list` 列出场景与旋钮，`--only context,long` 选择子集，`--dry-run` 只打印生成的 YAML 与命令，`--context-prompt`、`--long-tokens`、`--concurrency-clients`、`--batch-items`、`--duration`、`--out` 调整规模。GPU 示例见 [script/limit/README.md](../script/limit/README.md)：`--profile cuda --lib lib/b13171/linux-amd64-cuda` 或 `--profile metal --lib lib/b13171/darwin-arm64-metal`；GoInfer 的 CUDA/Metal 构建限制 parallel=1、sessions=0，完整 GPU 场景应使用 `--lib`（llama 后端）。
+
+**测试**　`go test ./script/limit` 覆盖场景解析、容量与峰值估算、主机预算拒绝、提示 token 标定、worker YAML/参数、指标解析与增量、分位数/追踪统计、报告 JSON 形状与失败字段以及 `--list`/`--dry-run` 接线；真实运行测试 `TestLiveLimit` 仅在 `TINGLY_LIMIT_LIVE=1` 时执行 `memory` 场景。
+
+**实测**　2026-12-17 在本机（Qwen2.5-0.5B Q8_0，GoInfer CPU，80 逻辑核共享 Xeon E5-2698 v4，运行期间 loadavg 16.7 → 53.3）通过 `task limit` 跑默认六场景，总耗时 155.2 s，全部 PASS：`context` 7900 token 提示 prefill 25.1 s（315 tok/s）、6 个输出 token 后 `stop`、超窗请求 400，峰值 RSS 1079 MiB；`concurrency` 16 并发客户端 12 成功 + 4 个 429（均带 `Retry-After`），队列等待 P95 3.27 s，TTFT P95 3.50 s，峰值 4/8，goroutine/fd 增量 +0/+0；`long` 512/512 token 流式完成、解码 36.6 tok/s，215 ms 时取消成功且 `canceled=1`；`batch` 32/32 项 2.77 s 完成，1025 项与超 1 MiB 请求体均 400；`memory` 卸载 8、恢复 4、落盘 4，卸载 RAM/磁盘峰值 5.53/8 MiB 与 5.53/16 MiB；`mixed` 60 s 内 444 请求（263 成功、137 个 429、32 取消、12 个 409 stale、0 错误），近上下文实测 870 token、卸载 16/恢复 1，队列等待 P95 3.55 s，峰值 RSS 1565 MiB，goroutine/fd 增量 +0/+0。共享主机计时波动 ≥10%，报告记录起止 loadavg 供对照。
+
 ## 端到端冒烟矩阵
 
 单元测试逐个覆盖了新能力，但模板、路由、缓存、媒体输入和进程生命周期组合后的回归只有在一次真实运行里才会暴露。[script/e2e](../script/e2e/main.go) 用[小模型配置](../script/e2e/e2e.yaml)跑一条固定顺序的冒烟矩阵：非流式与流式聊天、强制工具调用、思考预算、双副本前缀缓存路由、批量、LoRA 选择、KV q8_0、嵌入、视觉、音频、文生图、img2img、`/metrics`、`/debug/requests`、二进制 serve/SIGTERM 排空，以及 `validate` 与 `pull --dry-run`。
