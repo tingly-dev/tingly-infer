@@ -495,13 +495,10 @@ func (s *Suite) SkipReason() string {
 // the requested model resolves to a known catalog model, a suite that declares
 // a different catalog model is skipped rather than run against the wrong model.
 func (s *Suite) SkipReasonForModel(requestedCatalog string) string {
-	if reason := s.SkipReason(); reason != "" {
-		return reason
-	}
 	if requestedCatalog != "" && s.Models.Catalog != "" && s.Models.Catalog != requestedCatalog {
 		return fmt.Sprintf("suite needs catalog model %q, current --model resolves to %q; pass --model %s or select the suite explicitly", s.Models.Catalog, requestedCatalog, s.Models.Catalog)
 	}
-	return ""
+	return s.SkipReason()
 }
 
 // KindName returns the effective case kind.

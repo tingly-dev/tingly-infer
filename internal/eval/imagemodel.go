@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/townsendmerino/aikit/v2/gguf"
 )
@@ -13,12 +15,38 @@ import (
 // the runtime's image header reader.
 const maxModelHeaderBytes = 32 << 20
 
+type imageModelCacheEntry struct {
+	size    int64
+	modTime time.Time
+	image   bool
+}
+
+// imageModelCache memoizes the header classification so one run that calls
+// ResolveModel once per suite reads each model header only once.
+var imageModelCache sync.Map
+
 // isImageModelPath reports whether path looks like an image-generation
 // checkpoint rather than a text GGUF. stable-diffusion.cpp single-file GGUFs
 // carry no text architecture metadata (or an sd* architecture); safetensors
 // files are image components too. Unknown or corrupt headers are left to the
 // normal text path so the runtime's parse error is reported instead.
 func isImageModelPath(path string) bool {
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	if cached, ok := imageModelCache.Load(path); ok {
+		entry := cached.(imageModelCacheEntry)
+		if entry.size == st.Size() && entry.modTime.Equal(st.ModTime()) {
+			return entry.image
+		}
+	}
+	image := detectImageModelPath(path)
+	imageModelCache.Store(path, imageModelCacheEntry{size: st.Size(), modTime: st.ModTime(), image: image})
+	return image
+}
+
+func detectImageModelPath(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false

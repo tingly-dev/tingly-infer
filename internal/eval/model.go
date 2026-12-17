@@ -36,7 +36,8 @@ type ModelRef struct {
 	AdapterSHA256 string
 	// Source says how Path was found: path, env, installed or hf-cache.
 	Source string
-	// Image is true for a catalog model of the image hardware class.
+	// Image is true for a catalog model of the image hardware class, and for
+	// direct-path or env models detected as diffusion checkpoints by header.
 	Image bool
 }
 
@@ -115,41 +116,48 @@ func attachModelHints(ctx context.Context, hints []ModelHint, ref *ModelRef) err
 var catalogIdentity = CatalogIdentity
 
 // attachProjector resolves a projector for a model whose catalog branch did
-// not already resolve one. When the hint names a catalog model, a direct-path
-// or env model that matches that catalog entry can use the catalog projector
-// locations (projector_env override, installed copy, HF cache); any other
-// model only uses an explicit projector_env override.
+// not already resolve one. An explicit projector_env always wins (and avoids
+// hashing the model); when it is unset, a direct-path or env model that
+// matches the hinted catalog model can use the catalog projector locations
+// (installed copy or HF cache). Other models keep no projector.
 func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
-	if h.Catalog != "" && ref.Catalog == "" && catalogIdentity(ctx, ref.Path, nil) == h.Catalog {
-		cat, err := catalog.Load()
-		if err == nil {
-			if m, ok := cat.Get(h.Catalog); ok {
-				if proj, ok := m.Projector(); ok {
-					root, err := installRoot()
-					if err != nil {
-						return err
-					}
-					pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector")
-					if err != nil {
-						return err
-					}
-					ref.ProjectorPath = pp
-					return nil
-				}
+	if h.ProjectorEnv != "" {
+		v := strings.TrimSpace(os.Getenv(h.ProjectorEnv))
+		if v != "" {
+			if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
+				return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)}
 			}
+			ref.ProjectorPath = v
+			return nil
 		}
 	}
-	if h.ProjectorEnv == "" {
+	if h.Catalog == "" || ref.Catalog != "" {
 		return nil
 	}
-	v := strings.TrimSpace(os.Getenv(h.ProjectorEnv))
-	if v == "" {
+	cat, err := catalog.Load()
+	if err != nil {
 		return nil
 	}
-	if info, err := os.Stat(v); err != nil || !info.Mode().IsRegular() {
-		return &ModelNotFoundError{Model: ref.Name, Detail: fmt.Sprintf("projector %s=%q is not a readable file", h.ProjectorEnv, v)}
+	m, ok := cat.Get(h.Catalog)
+	if !ok {
+		return nil
 	}
-	ref.ProjectorPath = v
+	proj, ok := m.Projector()
+	if !ok {
+		return nil
+	}
+	if catalogIdentity(ctx, ref.Path, nil) != h.Catalog {
+		return nil
+	}
+	root, err := installRoot()
+	if err != nil {
+		return err
+	}
+	pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector")
+	if err != nil {
+		return err
+	}
+	ref.ProjectorPath = pp
 	return nil
 }
 

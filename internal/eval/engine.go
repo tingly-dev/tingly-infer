@@ -11,9 +11,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/sdcpp"
 
 	"github.com/tingly-dev/tingly-infer"
 	backendpkg "github.com/tingly-dev/tingly-infer/internal/backend"
@@ -92,14 +96,32 @@ func IsEngineUnavailable(err error) bool {
 	return errors.As(err, &unavailable)
 }
 
+// libraryPathAvailable reports whether path is a usable stable-diffusion.cpp
+// library: either the shared-library file itself or a directory holding it.
 func libraryPathAvailable(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		return info.Mode().IsRegular()
+	}
+	inner, err := os.Stat(filepath.Join(path, sdcpp.LibraryFile()))
+	return err == nil && inner.Mode().IsRegular()
 }
 
+// libraryDirAvailable reports whether dir holds the llama.cpp shared library.
 func libraryDirAvailable(dir string) bool {
 	info, err := os.Stat(dir)
-	return err == nil && info.IsDir()
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	name := "libllama.so"
+	if runtime.GOOS == "darwin" {
+		name = "libllama.dylib"
+	}
+	inner, err := os.Stat(filepath.Join(dir, name))
+	return err == nil && inner.Mode().IsRegular()
 }
 
 // OpenProcessEngine loads one local checkpoint and returns its in-process

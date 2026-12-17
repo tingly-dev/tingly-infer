@@ -209,6 +209,12 @@ func TestImageLibraryAcceptsFileOrDir(t *testing.T) {
 	if IsEngineUnavailable(err) || strings.Contains(err.Error(), "is not available") {
 		t.Fatalf("existing library file must not be reported unavailable: %v", err)
 	}
+	// Existing empty directories are unavailable too: the shared library
+	// file must actually be present inside.
+	_, err = OpenProcessEngine(ref, "cpu", t.TempDir(), "auto", 0)
+	if !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "is not available") {
+		t.Fatalf("empty library dir should be unavailable: %v", err)
+	}
 	_, err = OpenProcessEngine(ref, "cpu", filepath.Join(dir, "missing-lib"), "auto", 0)
 	if !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "is not available") {
 		t.Fatalf("missing library path should be unavailable: %v", err)
@@ -275,6 +281,11 @@ cases:
 	t.Setenv("TINGLY_EVAL_UNSET_LORA", "")
 	if r := adapter.SkipReasonForModel("qwen2.5-0.5b"); !strings.Contains(r, "TINGLY_EVAL_UNSET_LORA") {
 		t.Fatalf("adapter skip reason = %q", r)
+	}
+	// A catalog mismatch is reported first so the user does not chase the
+	// adapter env only to hit a different skip afterwards.
+	if r := adapter.SkipReasonForModel("qwen3-0.6b"); !strings.Contains(r, "needs catalog model") || strings.Contains(r, "TINGLY_EVAL_UNSET_LORA") {
+		t.Fatalf("catalog mismatch should precede adapter reason: %q", r)
 	}
 }
 

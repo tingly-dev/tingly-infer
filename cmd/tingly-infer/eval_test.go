@@ -731,6 +731,20 @@ cases:
 	}
 }
 
+func TestResolvedModelNameUsesCatalogIdentity(t *testing.T) {
+	pathRef := eval.ModelRef{Name: "model.gguf", Path: "/models/model.gguf"}
+	if got := resolvedModelName(pathRef, ""); got != "model.gguf" {
+		t.Fatalf("unknown path name = %q", got)
+	}
+	if got := resolvedModelName(pathRef, "qwen2.5-0.5b"); got != "qwen2.5-0.5b" {
+		t.Fatalf("path matching catalog name = %q", got)
+	}
+	catalogRef := eval.ModelRef{Name: "qwen3-0.6b", Catalog: "qwen3-0.6b"}
+	if got := resolvedModelName(catalogRef, "qwen2.5-0.5b"); got != "qwen3-0.6b" {
+		t.Fatalf("catalog ref name = %q", got)
+	}
+}
+
 func TestEngineKeyIsolatesAdaptersAndProjectors(t *testing.T) {
 	base := eval.ModelRef{Name: "m", Path: "/models/m.gguf"}
 	k1 := engineKey(base, "cpu", "", "auto", 2048)
