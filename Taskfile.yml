@@ -356,6 +356,13 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/soak {{.CLI_ARGS}}'
 
+  limit:
+    desc: Push a real worker to configured limits, e.g. task limit -- --only context,long
+    env:
+      TINGLY_QWEN: '{{.TINGLY_QWEN}}'
+    cmds:
+      - 'CGO_ENABLED=0 go run ./script/limit {{.CLI_ARGS}}'
+
   e2e:
     desc: Run the end-to-end smoke matrix with small local models (CLI_ARGS=-list or -only chat,vision)
     cmds:
