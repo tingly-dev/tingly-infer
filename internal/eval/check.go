@@ -401,33 +401,38 @@ func decodeJSONInto(raw string, dst *any) error {
 	return nil
 }
 
-// jsonShape is the expected top-level shape of an extracted JSON value.
-type jsonShape int
+// jsonShape is a bitmask of acceptable top-level JSON value shapes.
+type jsonShape uint8
 
 const (
-	shapeAny jsonShape = iota
-	shapeObject
+	shapeObject jsonShape = 1 << iota
 	shapeArray
+	shapeScalar // string, number, boolean or null
+	shapeAny    = shapeObject | shapeArray | shapeScalar
 )
 
-func matchesJSONShape(v any, shape jsonShape) bool {
-	switch shape {
-	case shapeObject:
-		_, ok := v.(map[string]any)
-		return ok
-	case shapeArray:
-		_, ok := v.([]any)
-		return ok
+func valueJSONShape(v any) jsonShape {
+	switch v.(type) {
+	case map[string]any:
+		return shapeObject
+	case []any:
+		return shapeArray
 	default:
-		return true
+		return shapeScalar
 	}
 }
 
+func matchesJSONShape(v any, shape jsonShape) bool {
+	return shape&valueJSONShape(v) != 0
+}
+
 func noJSONDetail(shape jsonShape, text string) string {
-	switch shape {
-	case shapeObject:
+	objects := shape&shapeObject != 0
+	arrays := shape&shapeArray != 0
+	switch {
+	case objects && !arrays:
 		return fmt.Sprintf("no complete JSON object found in output: %q", truncate(text, 120))
-	case shapeArray:
+	case arrays && !objects:
 		return fmt.Sprintf("no complete JSON array found in output: %q", truncate(text, 120))
 	default:
 		return fmt.Sprintf("no complete JSON object or array found in output: %q", truncate(text, 120))
@@ -444,8 +449,10 @@ func extractJSON(text string) (any, bool) {
 }
 
 // extractJSONShape extracts the first complete JSON value matching shape. A
-// mismatched candidate (for example an array before a valid object) is skipped
-// as a whole, so objects nested inside it are not mistaken for the answer.
+// strict whole-document value is taken as-is when it matches (or rejected when
+// it does not, rather than scanning inside it). In prose, a mismatched
+// container is skipped as a whole and a malformed or unterminated container is
+// not entered, so nested values are not mistaken for the answer.
 func extractJSONShape(text string, shape jsonShape) (any, bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "```") {
@@ -457,38 +464,75 @@ func extractJSONShape(text string, shape jsonShape) (any, bool) {
 			trimmed = strings.TrimSpace(body)
 		}
 	}
-	if v, ok := decodeJSONValueStringStrict(trimmed); ok && matchesJSONShape(v, shape) {
-		return v, true
+	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
+		if matchesJSONShape(v, shape) {
+			return v, true
+		}
+		return nil, false
 	}
 	for i := 0; i < len(trimmed); {
 		if trimmed[i] != '{' && trimmed[i] != '[' {
 			i++
 			continue
 		}
-		v, consumed, ok := decodeJSONValuePrefix(trimmed[i:])
-		if !ok {
-			i++
-			continue
+		end := jsonContainerEnd(trimmed[i:])
+		if end < 1 {
+			end = 1
 		}
-		if matchesJSONShape(v, shape) {
+		candidate := trimmed[i : i+end]
+		if v, ok := decodeJSONValueStringStrict(candidate); ok && matchesJSONShape(v, shape) {
 			return v, true
 		}
-		if consumed < 1 {
-			consumed = 1
-		}
-		i += consumed
+		i += end
 	}
 	return nil, false
 }
 
-func decodeJSONValuePrefix(s string) (any, int, bool) {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, 0, false
+// jsonContainerEnd returns the index just past the closing delimiter matching
+// the '{' or '[' at s[0]. An unterminated container consumes the rest of s so
+// values nested inside a malformed container are never scanned.
+func jsonContainerEnd(s string) int {
+	var stack []byte
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			stack = append(stack, c)
+		case '}', ']':
+			if len(stack) == 0 {
+				return i + 1
+			}
+			open := stack[len(stack)-1]
+			if (open == '{' && c == '}') || (open == '[' && c == ']') {
+				stack = stack[:len(stack)-1]
+				if len(stack) == 0 {
+					return i + 1
+				}
+			} else {
+				// Mismatched delimiter: end this malformed candidate here so
+				// later well-formed candidates can still be considered.
+				return i + 1
+			}
+		}
 	}
-	return v, int(dec.InputOffset()), true
+	return len(s)
 }
 
 // parseWholeJSON parses the entire trimmed output as one JSON value. Any

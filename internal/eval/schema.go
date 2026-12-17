@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"math/big"
 	"regexp"
 	"sort"
 	"strings"
@@ -88,8 +90,11 @@ func decodeJSONValue(raw []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	if dec.More() {
-		return nil, fmt.Errorf("unexpected trailing data")
+	if err := dec.Decode(new(any)); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("unexpected trailing data")
+		}
+		return nil, err
 	}
 	return v, nil
 }
@@ -348,105 +353,90 @@ func (s *jsonSchema) Validate(v any) error {
 // prose. Non-object (scalar, array and union-of-scalars) schemas require the
 // whole trimmed output to be the JSON value.
 func (s *jsonSchema) objectExtractionAllowed() bool {
-	return nodeAcceptsShape(s.root, "object")
+	return s.extractionShape()&shapeObject != 0
 }
 
-// extractionShape is the top-level JSON shape extraction must look for when
-// embedded values may be pulled from prose. A schema that can only accept an
-// object skips array candidates before it, and vice versa.
+// extractionShape is the set of top-level JSON shapes the root schema accepts
+// when embedded values may be pulled from prose. A schema restricted to
+// objects skips array candidates before it, while a union that also accepts
+// scalars or arrays keeps accepting those shapes.
 func (s *jsonSchema) extractionShape() jsonShape {
-	object := nodeAcceptsShape(s.root, "object")
-	array := nodeAcceptsShape(s.root, "array")
-	switch {
-	case object && array:
-		return shapeAny
-	case object:
-		return shapeObject
-	case array:
-		return shapeArray
-	default:
-		return shapeAny
-	}
+	return nodeAcceptedShapes(s.root)
 }
 
-func valueHasShape(v any, shape string) bool {
-	switch shape {
+func shapeForTypeName(t string) jsonShape {
+	switch t {
 	case "object":
-		_, ok := v.(map[string]any)
-		return ok
+		return shapeObject
 	case "array":
-		_, ok := v.([]any)
-		return ok
+		return shapeArray
+	case "string", "number", "integer", "boolean", "null":
+		return shapeScalar
 	}
-	return false
+	return shapeAny
 }
 
-func nodeAcceptsShape(n *schemaNode, shape string) bool {
+func shapeForJSONValue(v any) jsonShape {
+	switch v.(type) {
+	case map[string]any:
+		return shapeObject
+	case []any:
+		return shapeArray
+	case nil, bool, string, json.Number, float64, float32, int, int64, int32:
+		return shapeScalar
+	}
+	return shapeAny
+}
+
+// nodeAcceptedShapes approximates the top-level shapes a schema node accepts.
+// Type-specific keywords are intersected with type/const/enum/combinators; an
+// untyped schema with only container or scalar keywords keeps the old
+// non-object whole-document path.
+func nodeAcceptedShapes(n *schemaNode) jsonShape {
 	if n == nil || n.allow != nil {
-		return true
+		return shapeAny
 	}
+	mask := shapeAny
 	if len(n.types) > 0 {
+		mask = 0
 		for _, t := range n.types {
-			if t == shape {
-				return true
-			}
+			mask |= shapeForTypeName(t)
 		}
-		return false
 	}
-	accepts := false
 	if n.hasEnum {
+		enumMask := jsonShape(0)
 		for _, v := range n.enum {
-			if valueHasShape(v, shape) {
-				accepts = true
-				break
-			}
+			enumMask |= shapeForJSONValue(v)
 		}
-		if !accepts {
-			return false
-		}
+		mask &= enumMask
 	}
 	if n.hasConst {
-		if !valueHasShape(n.constVal, shape) {
-			return false
-		}
-		accepts = true
+		mask &= shapeForJSONValue(n.constVal)
 	}
-	objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
-	arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
-	if shape == "object" && objectKeywords {
-		return true
-	}
-	if shape == "array" && arrayKeywords {
-		return true
-	}
-	if (shape == "array" && objectKeywords) || (shape == "object" && arrayKeywords) {
-		return false
-	}
-	hasCombinator := false
-	for _, family := range [][]*schemaNode{n.anyOf, n.oneOf} {
-		for _, child := range family {
-			hasCombinator = true
-			if nodeAcceptsShape(child, shape) {
-				accepts = true
-			}
+	hasCombinator := len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0
+	if len(n.types) == 0 && !n.hasEnum && !n.hasConst && !hasCombinator {
+		objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
+		arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
+		scalarKeywords := n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
+			n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil
+		if !objectKeywords && (arrayKeywords || scalarKeywords) {
+			mask &^= shapeObject
 		}
 	}
 	for _, child := range n.allOf {
-		hasCombinator = true
-		if !nodeAcceptsShape(child, shape) {
-			return false
+		mask &= nodeAcceptedShapes(child)
+	}
+	if len(n.anyOf) > 0 || len(n.oneOf) > 0 {
+		union := jsonShape(0)
+		for _, child := range n.anyOf {
+			union |= nodeAcceptedShapes(child)
 		}
-		accepts = true
+		for _, child := range n.oneOf {
+			union |= nodeAcceptedShapes(child)
+		}
+		mask &= union
 	}
-	if hasCombinator {
-		return accepts
-	}
-	if n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
-		n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil ||
-		n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems {
-		return false
-	}
-	return true
+	return mask
 }
 
 func validateNode(n *schemaNode, v any, path string) error {
@@ -548,18 +538,27 @@ func validateNode(n *schemaNode, v any, path string) error {
 			return fmt.Errorf("%s: string %q does not match pattern %q", path, s, n.pattern.String())
 		}
 	}
-	if f, ok := toFloat(v); ok && isJSONNumber(v) {
-		if n.minimum != nil && f < *n.minimum {
-			return fmt.Errorf("%s: expected >= %v, got %v", path, *n.minimum, f)
+	if isJSONNumber(v) {
+		got := numberDisplay(v)
+		if n.minimum != nil {
+			if cmp, ok := compareToFloat(v, *n.minimum); ok && cmp < 0 {
+				return fmt.Errorf("%s: expected >= %v, got %v", path, *n.minimum, got)
+			}
 		}
-		if n.maximum != nil && f > *n.maximum {
-			return fmt.Errorf("%s: expected <= %v, got %v", path, *n.maximum, f)
+		if n.maximum != nil {
+			if cmp, ok := compareToFloat(v, *n.maximum); ok && cmp > 0 {
+				return fmt.Errorf("%s: expected <= %v, got %v", path, *n.maximum, got)
+			}
 		}
-		if n.exclusiveMin != nil && f <= *n.exclusiveMin {
-			return fmt.Errorf("%s: expected > %v, got %v", path, *n.exclusiveMin, f)
+		if n.exclusiveMin != nil {
+			if cmp, ok := compareToFloat(v, *n.exclusiveMin); ok && cmp <= 0 {
+				return fmt.Errorf("%s: expected > %v, got %v", path, *n.exclusiveMin, got)
+			}
 		}
-		if n.exclusiveMax != nil && f >= *n.exclusiveMax {
-			return fmt.Errorf("%s: expected < %v, got %v", path, *n.exclusiveMax, f)
+		if n.exclusiveMax != nil {
+			if cmp, ok := compareToFloat(v, *n.exclusiveMax); ok && cmp >= 0 {
+				return fmt.Errorf("%s: expected < %v, got %v", path, *n.exclusiveMax, got)
+			}
 		}
 	}
 	if len(n.allOf) > 0 {
@@ -626,6 +625,9 @@ func matchesType(t string, v any) bool {
 	case "number":
 		return isJSONNumber(v)
 	case "integer":
+		if r, ok := numberRat(v); ok && isJSONNumber(v) {
+			return r.IsInt()
+		}
 		f, ok := toFloat(v)
 		return ok && isJSONNumber(v) && math.Trunc(f) == f
 	}
@@ -653,7 +655,7 @@ func jsonTypeName(v any) string {
 	case []any:
 		return "array"
 	case json.Number:
-		if f, err := x.Float64(); err == nil && math.Trunc(f) == f {
+		if r, ok := numberRat(x); ok && r.IsInt() {
 			return "integer"
 		}
 		return "number"
@@ -682,6 +684,52 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
+// numberRat parses a numeric value into an exact rational so out-of-range JSON
+// numbers (for example 1e400) still compare against bounds and each other
+// instead of being silently skipped when float64 parsing reports ErrRange.
+func numberRat(v any) (*big.Rat, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		r, ok := new(big.Rat).SetString(string(x))
+		return r, ok
+	case float64:
+		r := new(big.Rat).SetFloat64(x)
+		return r, r != nil
+	case float32:
+		r := new(big.Rat).SetFloat64(float64(x))
+		return r, r != nil
+	case int:
+		return new(big.Rat).SetInt64(int64(x)), true
+	case int64:
+		return new(big.Rat).SetInt64(x), true
+	case int32:
+		return new(big.Rat).SetInt64(int64(x)), true
+	}
+	return nil, false
+}
+
+func compareToFloat(v any, bound float64) (int, bool) {
+	r, ok := numberRat(v)
+	if !ok {
+		return 0, false
+	}
+	b := new(big.Rat).SetFloat64(bound)
+	if b == nil {
+		return 0, false
+	}
+	return r.Cmp(b), true
+}
+
+func numberDisplay(v any) any {
+	if x, ok := v.(json.Number); ok {
+		return x.String()
+	}
+	if f, ok := toFloat(v); ok {
+		return f
+	}
+	return v
+}
+
 func jsonCompact(v any) string {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -693,9 +741,18 @@ func jsonCompact(v any) string {
 // jsonValuesEqual compares two decoded JSON values with JSON Schema equality:
 // numbers compare numerically, objects compare by key set, arrays element-wise.
 func jsonValuesEqual(a, b any) bool {
-	if fa, ok := toFloat(a); ok && isJSONNumber(a) {
-		fb, ok := toFloat(b)
-		return ok && isJSONNumber(b) && fa == fb
+	if isJSONNumber(a) {
+		if !isJSONNumber(b) {
+			return false
+		}
+		if ra, oka := numberRat(a); oka {
+			if rb, okb := numberRat(b); okb {
+				return ra.Cmp(rb) == 0
+			}
+		}
+		fa, oka := toFloat(a)
+		fb, okb := toFloat(b)
+		return oka && okb && fa == fb
 	}
 	switch x := a.(type) {
 	case nil:

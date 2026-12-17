@@ -229,13 +229,16 @@ Fields not used by a type are rejected at load time.
 `field` is a dot-separated JSON path into the answer's JSON value (for
 example `answer`, `order.items.0`). For object schemas the JSON value is
 extracted from the whole answer, a fenced code block, or the first complete
-JSON value in prose whose top-level shape matches the expected one (a numeric
-first path segment expects an array, otherwise an object); an array appearing
-before a valid object is skipped as a whole. Scalar and other non-object
-schemas (`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require
-the whole trimmed answer to be one JSON value, so `42 because ...` or a fenced
-scalar does not pass. `numeric` targets/tolerances and extracted values must be
-finite; `NaN`/`Inf` strings and overflowed numbers fail the check.
+JSON value in prose whose top-level shape is accepted by the root schema (a
+numeric first path segment expects an array, otherwise an object); a
+wrong-shape container appearing before a valid one is skipped as a whole, and
+malformed containers are not entered. Scalar and other non-object schemas
+(`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
+trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
+does not pass. `numeric` targets/tolerances and extracted values must be
+finite; `NaN`/`Inf` strings and overflowed numbers fail the check, and schema
+number bounds and `uniqueItems` compare exactly so out-of-range literals like
+`1e400` are not skipped.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),
