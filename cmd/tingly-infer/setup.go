@@ -412,9 +412,14 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 		Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(report.Config)),
 		Curl:  setupCurl(model),
 	}
+	_, hasRuntime := llamapack.AssetsFor(target)
 	switch {
 	case noLib:
 		report.Runtime.State = "skipped"
+		report.Warnings = append(report.Warnings, "no native runtime installed; CPU text models fall back to GoInfer, while vision/audio need llama.cpp and image needs stable-diffusion.cpp")
+	case !hasRuntime:
+		report.Runtime.State = "skipped"
+		report.Warnings = append(report.Warnings, fmt.Sprintf("no pinned llama.cpp runtime for %s; continuing without it", target))
 	case llamapack.Check(root, target) == nil:
 		report.Runtime.State = "present"
 		report.Runtime.Dir = llamapack.DirIn(root, target)
@@ -445,13 +450,15 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 		encodeJSONReport(deps.stdout, report)
 		return nil
 	}
-	switch report.Runtime.State {
-	case "planned":
+	switch {
+	case report.Runtime.State == "planned":
 		fmt.Fprintf(deps.stdout, "runtime: would install llama.cpp %s into %s\n", target, report.Runtime.Dir)
-	case "present":
+	case report.Runtime.State == "present":
 		fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
-	default:
+	case noLib:
 		fmt.Fprintln(deps.stdout, "runtime: skipped (--no-lib)")
+	default:
+		fmt.Fprintf(deps.stdout, "runtime: skipped (no pinned build for %s)\n", target)
 	}
 	for _, f := range report.Files {
 		switch f.State {

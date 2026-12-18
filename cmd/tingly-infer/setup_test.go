@@ -338,3 +338,19 @@ func TestSetupMemoryGuidanceWarns(t *testing.T) {
 		t.Fatalf("missing RAM warning:\n%s", out)
 	}
 }
+
+func TestSetupDryRunUnsupportedTarget(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	h.deps.goos, h.deps.goarch = "plan9", "mips"
+	if err := h.run(t, "--model", "tiny", "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "runtime: skipped (no pinned build for plan9-mips-cpu)") {
+		t.Fatalf("missing skipped runtime:\n%s", out)
+	}
+	if !strings.Contains(out, "no pinned llama.cpp runtime for plan9-mips-cpu; continuing without it") {
+		t.Fatalf("missing runtime warning:\n%s", out)
+	}
+}

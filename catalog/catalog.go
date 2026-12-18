@@ -271,13 +271,17 @@ func (f RAMFit) verdictNote() string {
 	return "tight"
 }
 
-// FormatGiB prints a GiB figure without a trailing ".0", keeping one decimal
-// for fractional values such as 15.5.
+// FormatGiB prints a GiB figure with at most one decimal, truncating rather
+// than rounding so a figure never displays a threshold it did not reach.
 func FormatGiB(v float64) string {
-	if math.Abs(v-math.Round(v)) < 0.05 {
-		return fmt.Sprintf("%.0f", math.Round(v))
+	if v > 0 && v < 0.1 {
+		return "<0.1"
 	}
-	return fmt.Sprintf("%.1f", v)
+	t := math.Floor(v*10) / 10
+	if t == math.Trunc(t) {
+		return fmt.Sprintf("%.0f", t)
+	}
+	return fmt.Sprintf("%.1f", t)
 }
 
 func (c *Catalog) validate() error {

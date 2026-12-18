@@ -290,6 +290,8 @@ func TestCheckRAM(t *testing.T) {
 		{"available unknown", 16 * gib, 0, true, RAMOK, []string{"you have 16 total"}},
 		{"ok", 16 * gib, 8 * gib, true, RAMOK, []string{"you have 16 total, 8 available"}},
 		{"fractional", 15*gib + gib/2, 8 * gib, true, RAMOK, []string{"you have 15.5 total, 8 available"}},
+		{"just below threshold", 3*gib + gib*96/100, 3*gib + gib*96/100, true, RAMInsufficient, []string{"you have 3.9 total", "below minimum"}},
+		{"tiny available", 16 * gib, 40 << 20, true, RAMTight, []string{"you have 16 total, <0.1 available", "(tight)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fit := m.CheckRAM(tc.total, tc.avail, tc.known)
