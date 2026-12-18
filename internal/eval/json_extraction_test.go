@@ -22,16 +22,6 @@ func TestExtractJSONSkipsStrayUnterminatedContainers(t *testing.T) {
 			shape: shapeObject,
 		},
 		{
-			name:  "malformed earlier object before final object",
-			text:  `Earlier {"answer": and final {"answer": 42}`,
-			shape: shapeObject,
-		},
-		{
-			name:  "malformed earlier array before final array",
-			text:  `Earlier [1, 2 and final [3, 4]`,
-			shape: shapeArray,
-		},
-		{
 			name:  "quoted stray brace before object",
 			text:  `Use the "{" character. Final: {"answer": 42}`,
 			shape: shapeObject,
@@ -79,6 +69,18 @@ func TestExtractJSONSkipsStrayUnterminatedContainers(t *testing.T) {
 	if _, ok := extractJSONShape(`[1, 2 {"answer": 42}`, shapeObject); ok {
 		t.Fatal("a malformed array must not yield its nested object")
 	}
+	if _, ok := extractJSONShape(`{ broken: {"answer": 42}`, shapeObject); ok {
+		t.Fatal("a malformed object key must not yield its nested object")
+	}
+	if _, ok := extractJSONShape(`[1, x {"answer": 42}`, shapeObject); ok {
+		t.Fatal("a malformed array element must not yield its nested object")
+	}
+	if _, ok := extractJSONShape(`Earlier {"answer": and final {"answer": 42}`, shapeObject); ok {
+		t.Fatal("a malformed earlier object must not yield a later object")
+	}
+	if _, ok := extractJSONShape(`Earlier [1, 2 and final [3, 4]`, shapeArray); ok {
+		t.Fatal("a malformed earlier array must not yield a later array")
+	}
 }
 
 func TestJSONSchemaObjectAfterStrayBrace(t *testing.T) {
@@ -124,6 +126,12 @@ func TestFieldNumericFirstSegmentAcceptsObjectKeys(t *testing.T) {
 			name:  "nested numeric object key",
 			check: `{type: exact, name: c, value: Alice, field: 0.name}`,
 			text:  `{"0": {"name": "Alice"}}`,
+			want:  true,
+		},
+		{
+			name:  "numeric object key value path",
+			check: `{type: numeric, name: c, field: 0.value, target: 42, tolerance: 0}`,
+			text:  `{"0": {"value": 42}}`,
 			want:  true,
 		},
 		{

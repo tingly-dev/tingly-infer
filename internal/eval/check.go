@@ -306,13 +306,15 @@ func toFloatAny(v any) (float64, bool) {
 
 var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
 
-// answerCueRE matches common words that introduce a final numeric answer.
-// Underscore-prefixed labels such as final_answer count as word separators
-// while letters/digits inside identifiers like subtotal do not. The first
-// standalone number after the last cue that is followed by one wins, so
-// reasoning before an "answer:" does not beat the result while numbers in
-// trailing parentheticals or after a trailing cue do not replace it.
-var answerCueRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:answer|result|results|total)\b|答案|结果`)
+// primaryAnswerCueRE matches explicit "answer" cues. Underscore-prefixed or
+// -suffixed labels such as final_answer and answer_value count as word
+// separators, while identifiers like unanswered do not.
+var primaryAnswerCueRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])answer(?:\b|_)|答案`)
+
+// answerCueRE matches secondary answer cues. Underscore labels are accepted,
+// while identifiers like subtotal do not match. Explicit answer cues are
+// preferred over these so a trailing total/result does not replace the answer.
+var answerCueRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:result|results|total)(?:\b|_)|结果`)
 
 // equalsCueRE matches equation cues; their answer is whichever side of the
 // equation has fewer standalone numbers (a lone result), so both "17 + 25 = 42"
@@ -339,6 +341,12 @@ func selectStandaloneNumber(text string) (string, bool) {
 	}
 	if len(standalone) == 0 {
 		return "", false
+	}
+	primaryCues := primaryAnswerCueRE.FindAllStringIndex(text, -1)
+	for i := len(primaryCues) - 1; i >= 0; i-- {
+		if tok, ok := firstStandaloneAtOrAfter(text, standalone, primaryCues[i][1]); ok {
+			return tok, true
+		}
 	}
 	wordCues := answerCueRE.FindAllStringIndex(text, -1)
 	eqCues := equalsCueRE.FindAllStringIndex(text, -1)
@@ -411,6 +419,14 @@ func firstStandaloneAtOrAfter(text string, standalone [][]int, pos int) (string,
 // bounds only the right side so an explanation after an equation does not
 // unbalance it while a label before the equation can still carry the result.
 func selectEquationSide(text string, standalone [][]int, cueStart, cueEnd int) (string, bool) {
+	if boundary, aside := equationAsideBoundary(text, cueStart); aside {
+		for i := len(standalone) - 1; i >= 0; i-- {
+			if standalone[i][1] <= boundary {
+				return text[standalone[i][0]:standalone[i][1]], true
+			}
+		}
+		return "", false
+	}
 	segStart := equationSegmentStart(text, cueStart)
 	segEnd := equationSegmentEnd(text, cueEnd)
 	before := standaloneInRange(standalone, segStart, cueStart)
@@ -434,6 +450,47 @@ func equationSegmentStart(text string, pos int) int {
 		end = start
 	}
 	return 0
+}
+
+// equationAsideBoundary reports whether an equation cue starting at cueStart
+// sits in an explanatory clause after a comma/colon or opening parenthesis
+// whose text before the cue contains prose words (for example "answer 42,
+// check 10 - 8 = 2"). The returned boundary is just past that punctuation.
+func equationAsideBoundary(text string, cueStart int) (int, bool) {
+	sentenceStart := equationSegmentStart(text, cueStart)
+	var bounds []int
+	for i := sentenceStart; i < cueStart; {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if isClauseBoundaryRune(r) || r == '(' || r == '[' || r == '（' || r == '【' {
+			bounds = append(bounds, i+size)
+		}
+		i += size
+	}
+	for i := len(bounds) - 1; i >= 0; i-- {
+		if hasProseLetters(text, bounds[i], cueStart) {
+			return bounds[i], true
+		}
+	}
+	return 0, false
+}
+
+func hasProseLetters(text string, start, end int) bool {
+	for i := start; i < end; i++ {
+		c := text[i]
+		if !isASCIILetter(c) {
+			continue
+		}
+		if (c == 'e' || c == 'E') && i > start && isASCIIDigit(text[i-1]) {
+			if i+1 < end && isASCIIDigit(text[i+1]) {
+				continue
+			}
+			if i+2 < end && (text[i+1] == '+' || text[i+1] == '-') && isASCIIDigit(text[i+2]) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func equationSegmentEnd(text string, pos int) int {
@@ -502,12 +559,14 @@ func isStandaloneNumberToken(text string, start, end int) bool {
 		if next == '.' && end+1 < len(text) && isASCIIDigit(text[end+1]) {
 			return false
 		}
-		if next == 'e' || next == 'E' {
+		if (next == 'e' || next == 'E') &&
+			(end+1 >= len(text) || !isASCIILetter(text[end+1])) {
 			return false // incomplete exponent such as "1e"
 		}
 		literal := text[start:end]
-		if strings.Trim(literal, "0.") == "" && strings.IndexByte("xXbBoO", next) >= 0 {
-			return false // radix literal prefix such as 0x2A or 0b101
+		unsigned := strings.TrimPrefix(literal, "-")
+		if strings.Trim(unsigned, "0.") == "" && strings.IndexByte("xXbBoO", next) >= 0 {
+			return false // radix literal prefix such as 0x2A or -0b101
 		}
 		if hasOrdinalSuffix(text[end:]) {
 			return false
@@ -516,16 +575,24 @@ func isStandaloneNumberToken(text string, start, end int) bool {
 	return true
 }
 
+func isASCIILetter(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 func hasOrdinalSuffix(rest string) bool {
-	lower := strings.ToLower(rest)
-	for _, suf := range []string{"st", "nd", "rd", "th"} {
-		if strings.HasPrefix(lower, suf) {
-			if len(rest) == len(suf) || !isASCIIWordByte(rest[len(suf)]) {
-				return true
-			}
-		}
+	if len(rest) < 2 {
+		return false
 	}
-	return false
+	a, b := rest[0], rest[1]
+	if a >= 'A' && a <= 'Z' {
+		a += 'a' - 'A'
+	}
+	if b >= 'A' && b <= 'Z' {
+		b += 'a' - 'A'
+	}
+	ordinal := (a == 's' && b == 't') || (a == 'n' && b == 'd') ||
+		(a == 'r' && b == 'd') || (a == 't' && b == 'h')
+	return ordinal && (len(rest) == 2 || !isASCIIWordByte(rest[2]))
 }
 
 func checkSubject(text, field string) (string, error) {
@@ -753,6 +820,12 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 			i++
 			continue
 		}
+		if !looksLikeJSONContainerStart(trimmed[i:]) {
+			// A stray prose brace/bracket that does not begin JSON is noisy
+			// text, not a container attempt; skip only the character.
+			i++
+			continue
+		}
 		end, closed := jsonContainerEnd(trimmed[i:])
 		if !closed {
 			// The container never closes. If it is a truncated valid JSON
@@ -779,13 +852,53 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 	return nil, false
 }
 
-// resumeAfterMalformedContainer decides where scanning resumes after an
-// unterminated container starting at s[0]. A JSON syntax error resumes at the
-// earliest later container opener swallowed by the candidate's unfinished
-// string state; if none exists it resumes just past the offending byte, so
-// openers structurally nested in a malformed container are not entered.
-// An unexpected EOF means s is a truncated valid JSON prefix and scanning
-// should stop without entering it.
+// looksLikeJSONContainerStart reports whether s begins with a brace or
+// bracket that plausibly starts a JSON container rather than a stray symbol in
+// prose. A malformed object key such as "{ broken: ..." is still treated as a
+// container attempt so values nested in it are not extracted.
+func looksLikeJSONContainerStart(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	i := 1
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	switch s[0] {
+	case '{':
+		if s[i] == '"' || s[i] == '}' {
+			return true
+		}
+		return looksLikeMalformedField(s[i:])
+	case '[':
+		c := s[i]
+		return c == '"' || c == '{' || c == '[' || c == ']' || c == '-' ||
+			isASCIIDigit(c) || c == 't' || c == 'f' || c == 'n'
+	}
+	return false
+}
+
+func looksLikeMalformedField(s string) bool {
+	i := 0
+	if i >= len(s) || (!isASCIILetter(s[i]) && s[i] != '_') {
+		return false
+	}
+	for i < len(s) && (isASCIILetter(s[i]) || isASCIIDigit(s[i]) || s[i] == '_') {
+		i++
+	}
+	return i < len(s) && s[i] == ':'
+}
+
+// resumeAfterMalformedContainer decides whether scanning can recover from an
+// unterminated container starting at s[0]. The only recovery is a later
+// container opener swallowed by the malformed candidate's unfinished string
+// state (for example a quoted "{" in prose); otherwise the malformed container
+// is not entered, so structurally nested openers are never treated as
+// top-level candidates. An unexpected EOF (a truncated valid JSON prefix)
+// also stops scanning.
 func resumeAfterMalformedContainer(s string) (int, bool) {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.UseNumber()
@@ -803,14 +916,6 @@ func resumeAfterMalformedContainer(s string) (int, bool) {
 		if opener := firstOpenerInsideString(s, errIdx); opener >= 0 {
 			return opener, true
 		}
-		advance := errIdx + 1
-		if advance < 1 {
-			advance = 1
-		}
-		if advance > len(s) {
-			advance = len(s)
-		}
-		return advance, true
 	}
 	return 0, false
 }
