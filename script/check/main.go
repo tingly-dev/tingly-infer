@@ -94,7 +94,7 @@ var defaultChecks = []*check{
 	},
 	{
 		name:        "cross",
-		description: "CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/... and go vet ./... (non-Unix build tags compile)",
+		description: "CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/... and go vet ./... (+ -tags mlxspike) (non-Unix build tags compile; windows-only guard, full matrix in build)",
 		fast:        true,
 		run:         checkCross,
 	},

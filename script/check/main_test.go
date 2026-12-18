@@ -233,6 +233,16 @@ func TestGofmtTargetsSkipsHiddenDirectories(t *testing.T) {
 	}
 }
 
+func TestCrossRejectsUnexpectedArgument(t *testing.T) {
+	code, _, stderr := invoke("cross", "extra")
+	if code != codeUsage {
+		t.Fatalf("exit = %d, want %d", code, codeUsage)
+	}
+	if !strings.Contains(stderr, `unexpected argument "extra"`) {
+		t.Errorf("stderr does not explain the argument error:\n%s", stderr)
+	}
+}
+
 func TestCheckArgumentErrorsUseUsageExit(t *testing.T) {
 	noArgs := fakeCheck("quiet", true, func(c *context) error { return c.noArgs() })
 	code, _, stderr := invokeRegistry([]*check{noArgs}, "quiet", "extra")

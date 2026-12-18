@@ -344,8 +344,6 @@ func (sr *scenarioRun) shutdown(settle time.Duration, allowG, allowFD int) snaps
 	return final
 }
 
-// childContext bounds one HTTP request under parent (nil means background) so
-// a hung worker fails the scenario instead of blocking the tool forever.
 // addWorkerExitCheck records the clean-shutdown assertion only on platforms
 // whose signalStop asks the worker to shut down gracefully. Where only Kill is
 // available the process cannot exit cleanly, so report the check as skipped
@@ -362,6 +360,8 @@ func addWorkerExitCheck(rep *ScenarioReport, code int, graceful bool) {
 		"the worker did not exit cleanly; inspect worker.log and increase server timeout/drain budget")
 }
 
+// childContext bounds one HTTP request under parent (nil means background) so
+// a hung worker fails the scenario instead of blocking the tool forever.
 func (sr *scenarioRun) childContext(parent context.Context) (context.Context, context.CancelFunc) {
 	t := sr.plan.RequestTimeout
 	if t <= 0 {
@@ -697,7 +697,7 @@ func runLong(sr *scenarioRun) {
 	slotReleased := false
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if smp, err := w.scrape(); err == nil && smp.Active == 0 && smp.Queued == 0 {
+		if smp, err := w.scrapeBefore(deadline); err == nil && smp.Active == 0 && smp.Queued == 0 {
 			slotReleased = true
 			break
 		}
@@ -1176,7 +1176,7 @@ func runMixed(sr *scenarioRun) {
 	// batch and every later batch share the worker with the clients.
 	batchDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(batchDeadline) {
-		if smp, err := w.scrape(); err == nil && smp.Active+smp.Queued > 0 {
+		if smp, err := w.scrapeBefore(batchDeadline); err == nil && smp.Active+smp.Queued > 0 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)

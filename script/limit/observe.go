@@ -261,13 +261,10 @@ func (w *worker) ringBefore(deadline time.Time) (ringBody, error) {
 	return r, nil
 }
 
-// get requests a metadata endpoint with a per-request timeout derived from
-// the shorter of metadataTimeout and the caller's run deadline. Callers with
-// a run deadline (startup wait, scenario drain) use getBefore directly.
-func (w *worker) get(path string) ([]byte, int, error) {
-	return w.getBefore(path, time.Time{})
-}
-
+// getBefore requests a metadata endpoint with a per-request timeout derived
+// from the shorter of metadataTimeout and the caller's run deadline. Callers
+// with a run deadline (startup wait, scenario drain) pass it here so a hung
+// worker cannot outlive the deadline.
 func (w *worker) getBefore(path string, deadline time.Time) ([]byte, int, error) {
 	timeout := w.metadataTimeout()
 	if !deadline.IsZero() {

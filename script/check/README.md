@@ -24,7 +24,7 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | `tidy` | `go mod tidy -diff` (must print nothing) | yes | — |
 | `docs` | `CGO_ENABLED=0 go test -count=1 ./script/docs` — links, task names, design index | yes | — |
 | `vet` | `CGO_ENABLED=0 go vet ./...` and `go vet -tags mlxspike ./...` | yes | — |
-| `cross` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/...` and `go vet ./...`. Cheap non-Unix compile guard: files tagged `!unix` are invisible to the host `vet`/`test` steps. The full four-target matrix stays in `build`. | yes | — |
+| `cross` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/...` and `go vet ./...` (plus `-tags mlxspike`). Cheap non-Unix compile guard: files tagged `!unix` are invisible to the host `vet`/`test` steps. Windows-only; the full four-target matrix stays in `build` (js/plan9/wasip1 are not supported by the purego dependency). | yes | — |
 | `test` | `CGO_ENABLED=0 go test -count=1 ./...` | yes | — |
 | `eval` | `go run ./cmd/tingly-infer eval --suite smoke --model <default>` against the local model (`TINGLY_EVAL_MODEL`, `TINGLY_QWEN`, or `qwen2.5-0.5b`). Takes about 7 s with cached weights; reports SKIP when no local model is available. | yes (SKIP without weights) | local model weights |
 | `race` | `CGO_ENABLED=1 go test -race -count=1 ./internal/runtime ./internal/observe ./internal/cache` | no (slow) | a C toolchain (`go env CC` must exist) |

@@ -97,6 +97,9 @@ func checkCross(c *context) error {
 	if _, err := c.exec(env, "go", "vet", "./..."); err != nil {
 		return fmt.Errorf("windows/amd64 vet: %w", err)
 	}
+	if _, err := c.exec(env, "go", "vet", "-tags", "mlxspike", "./..."); err != nil {
+		return fmt.Errorf("windows/amd64 mlxspike vet: %w", err)
+	}
 	return nil
 }
 
