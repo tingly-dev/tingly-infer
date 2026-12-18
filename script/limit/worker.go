@@ -17,7 +17,19 @@ import (
 	"time"
 )
 
-const modelID = "limit-chat"
+const (
+	modelID = "limit-chat"
+
+	// startupWait is how long startWorker waits for a worker to answer
+	// /healthz as ready. It is also the run deadline that bounds each startup
+	// probe request.
+	startupWait = 3 * time.Minute
+	// metadataRequestTimeout caps one /healthz, /metrics or /debug/requests
+	// request so a worker that accepts a connection but never responds cannot
+	// hang waitReady, the sampler or a scenario drain forever. Callers that
+	// hold a run deadline pass a shorter one to getBefore.
+	metadataRequestTimeout = 10 * time.Second
+)
 
 // worker is one running tingly-infer process under test.
 type worker struct {
@@ -38,6 +50,11 @@ type worker struct {
 	exitErr error
 	logFile *os.File
 	client  *http.Client
+
+	// readyTimeout and metaTimeout override startupWait and
+	// metadataRequestTimeout in tests; zero means the default constant.
+	readyTimeout time.Duration
+	metaTimeout  time.Duration
 }
 
 func buildWorker(o *options, outDir string) (string, error) {
@@ -153,13 +170,28 @@ func startWorker(o *options, bin, outDir, scenario, model string, port int, cfg 
 	return w, nil
 }
 
+func (w *worker) startupTimeout() time.Duration {
+	if w.readyTimeout > 0 {
+		return w.readyTimeout
+	}
+	return startupWait
+}
+
+func (w *worker) metadataTimeout() time.Duration {
+	if w.metaTimeout > 0 {
+		return w.metaTimeout
+	}
+	return metadataRequestTimeout
+}
+
 func (w *worker) waitReady() error {
-	deadline := time.Now().Add(3 * time.Minute)
+	limit := w.startupTimeout()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if w.exited() {
 			return fmt.Errorf("worker exited during startup: %v\n%s", w.exitErr, tail(w.logPath, 20))
 		}
-		hbody, code, err := w.get("/healthz")
+		hbody, code, err := w.getBefore("/healthz", deadline)
 		if err == nil && code == http.StatusOK {
 			var h healthBody
 			if json.Unmarshal(hbody, &h) == nil && h.Status == "ready" {
@@ -168,9 +200,19 @@ func (w *worker) waitReady() error {
 				}
 			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		if w.exited() {
+			return fmt.Errorf("worker exited during startup: %v\n%s", w.exitErr, tail(w.logPath, 20))
+		}
+		sleep := 200 * time.Millisecond
+		if remaining := time.Until(deadline); remaining < sleep {
+			if remaining <= 0 {
+				break
+			}
+			sleep = remaining
+		}
+		time.Sleep(sleep)
 	}
-	return fmt.Errorf("worker not ready after 3m\n%s", tail(w.logPath, 20))
+	return fmt.Errorf("worker not ready after %s\n%s", limit, tail(w.logPath, 20))
 }
 
 func (w *worker) warmup() error {
@@ -460,8 +502,13 @@ func (w *worker) streamChat(parent context.Context, prompt string, maxTokens int
 	start := time.Now()
 	resp, err := w.client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return streamResult{Canceled: true, CanceledAfterMS: ms(time.Since(start)), Err: ctx.Err()}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.Canceled) {
+				return streamResult{Canceled: true, CanceledAfterMS: ms(time.Since(start)), Err: ctxErr}
+			}
+			// A parent deadline expiring is a timeout, not a client cancel:
+			// callers must count it as an error instead of a clean abort.
+			return streamResult{Err: ctxErr, TotalMS: ms(time.Since(start))}
 		}
 		return streamResult{Err: err, TotalMS: ms(time.Since(start))}
 	}
@@ -539,12 +586,18 @@ func (w *worker) streamChat(parent context.Context, prompt string, maxTokens int
 	}
 	res.TotalMS = ms(time.Since(start))
 	if err := scanner.Err(); err != nil {
-		if ctx.Err() != nil {
-			res.Canceled = true
-			if res.CanceledAfterMS == 0 {
-				res.CanceledAfterMS = res.TotalMS
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.Canceled) {
+				res.Canceled = true
+				if res.CanceledAfterMS == 0 {
+					res.CanceledAfterMS = res.TotalMS
+				}
+				res.Err = ctxErr
+			} else {
+				// DeadlineExceeded is an unexpected timeout, not a client
+				// cancellation, so the scenario's error checks must catch it.
+				res.Err = ctxErr
 			}
-			res.Err = ctx.Err()
 		} else {
 			res.Err = err
 		}

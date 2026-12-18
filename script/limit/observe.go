@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -201,8 +202,14 @@ type ringBody struct {
 }
 
 func (w *worker) scrape() (snapshot, error) {
+	return w.scrapeBefore(time.Now().Add(w.metadataTimeout()))
+}
+
+// scrapeBefore scrapes /metrics, /healthz and the optional request ring within
+// one run deadline so a hung worker cannot block the sampler or a drain loop.
+func (w *worker) scrapeBefore(deadline time.Time) (snapshot, error) {
 	smp := newSnapshot()
-	body, code, err := w.get("/metrics")
+	body, code, err := w.getBefore("/metrics", deadline)
 	if err != nil {
 		return smp, err
 	}
@@ -212,7 +219,7 @@ func (w *worker) scrape() (snapshot, error) {
 	if err := parseMetrics(string(body), &smp); err != nil {
 		return smp, err
 	}
-	hbody, hcode, err := w.get("/healthz")
+	hbody, hcode, err := w.getBefore("/healthz", deadline)
 	if err != nil {
 		return smp, err
 	}
@@ -226,7 +233,7 @@ func (w *worker) scrape() (snapshot, error) {
 	applyHealth(&smp, h)
 	// The ring is optional data, but a missing /debug/requests still leaves a
 	// usable snapshot; record that it was absent instead of failing the sample.
-	if ring, err := w.ring(); err == nil {
+	if ring, err := w.ringBefore(deadline); err == nil {
 		smp.RingEnabled = ring.Enabled
 		smp.RingCapacity = float64(ring.Capacity)
 		smp.RingStored = float64(ring.Stored)
@@ -236,7 +243,11 @@ func (w *worker) scrape() (snapshot, error) {
 }
 
 func (w *worker) ring() (ringBody, error) {
-	body, code, err := w.get("/debug/requests")
+	return w.ringBefore(time.Now().Add(w.metadataTimeout()))
+}
+
+func (w *worker) ringBefore(deadline time.Time) (ringBody, error) {
+	body, code, err := w.getBefore("/debug/requests", deadline)
 	if err != nil {
 		return ringBody{}, err
 	}
@@ -250,8 +261,30 @@ func (w *worker) ring() (ringBody, error) {
 	return r, nil
 }
 
+// get requests a metadata endpoint with a per-request timeout derived from
+// the shorter of metadataTimeout and the caller's run deadline. Callers with
+// a run deadline (startup wait, scenario drain) use getBefore directly.
 func (w *worker) get(path string) ([]byte, int, error) {
-	resp, err := w.client.Get(w.baseURL + path)
+	return w.getBefore(path, time.Time{})
+}
+
+func (w *worker) getBefore(path string, deadline time.Time) ([]byte, int, error) {
+	timeout := w.metadataTimeout()
+	if !deadline.IsZero() {
+		if remaining := time.Until(deadline); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	if timeout <= 0 {
+		return nil, 0, fmt.Errorf("GET %s: %w", path, context.DeadlineExceeded)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.baseURL+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := w.client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -82,6 +83,13 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema scalar string trailing prose fail", check: `{type: json_schema, name: c, schema: {type: string}}`, sample: textSample(`"ok" because`), want: false, wantIn: "not a single JSON value"},
 		{name: "schema scalar pass with whitespace", check: `{type: json_schema, name: c, schema: {type: string, enum: [ok]}}`, sample: textSample("\n\"ok\"\n"), want: true},
 		{name: "schema object still extracts prose", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("The result is {\"answer\": 42} as requested."), want: true},
+		{name: "schema object skips earlier array", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[1, 2] {\"answer\": 42}"), want: true},
+		{name: "schema object skips fenced earlier array", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("```json\n[1, 2]\n{\"answer\": 42}\n```"), want: true},
+		{name: "schema object fails when only array present", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[{\"answer\": 42}]"), want: false, wantIn: "no complete JSON object"},
+		{name: "schema object fails with only non-object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no complete JSON object"},
+		{name: "schema union accepts whole-document scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`"ok"`), want: true},
+		{name: "schema untyped properties accepts whole-document array", check: `{type: json_schema, name: c, schema: {properties: {a: {type: string}}}}`, sample: textSample(`[1, 2]`), want: true},
+		{name: "schema union skips earlier array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`[1, 2] {"a": 1}`), want: true},
 		// tool_call
 		{name: "tool pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: chatSample, want: true},
 		{name: "tool numeric subset pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: func() Sample {
@@ -110,7 +118,14 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "numeric negative pass", check: `{type: numeric, name: c, target: -3.5, tolerance: 0}`, sample: textSample("-3.5"), want: true},
 		{name: "numeric field pass", check: `{type: numeric, name: c, field: answer, target: 42, tolerance: 0}`, sample: jsonSample, want: true},
 		{name: "numeric field fail", check: `{type: numeric, name: c, field: answer, target: 41, tolerance: 0}`, sample: jsonSample, want: false, wantIn: "want 41"},
+		{name: "numeric field skips earlier array", check: `{type: numeric, name: c, field: answer, target: 42, tolerance: 0}`, sample: textSample(`[1, 2] {"answer": 42}`), want: true},
 		{name: "numeric no number", check: `{type: numeric, name: c, target: 1, tolerance: 0}`, sample: textSample("none"), want: false, wantIn: "no number found"},
+		{name: "numeric field rejects NaN string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "NaN"}`), want: false, wantIn: "not a finite number"},
+		{name: "numeric field rejects Inf string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "Inf"}`), want: false, wantIn: "not a finite number"},
+		{name: "numeric field rejects negative Inf string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "-Infinity"}`), want: false, wantIn: "not a finite number"},
+		{name: "numeric field rejects overflow number", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": 1e999}`), want: false, wantIn: "not a number"},
+		{name: "numeric text rejects overflow literal", check: `{type: numeric, name: c, target: 42, tolerance: 100}`, sample: textSample("value 1e999"), want: false, wantIn: "no finite number"},
+		{name: "exact field skips earlier array", check: `{type: exact, name: c, value: Alice, field: name}`, sample: textSample(`[1, 2] {"name": "Alice"}`), want: true},
 		// max_tokens
 		{name: "max_tokens pass", check: `{type: max_tokens, name: c, finish_reason: stop, min_tokens: 1, max_tokens: 8}`, sample: textSample("hi"), want: true},
 		{name: "max_tokens length pass", check: `{type: max_tokens, name: c, finish_reason: length}`, sample: Sample{Text: "hi", FinishReason: "length", CompletionTokens: 4}, want: true},
@@ -301,6 +316,96 @@ func TestExtractJSON(t *testing.T) {
 		v, ok := extractJSON(tc.in)
 		if ok != tc.want {
 			t.Errorf("extractJSON(%q) ok = %v, want %v (v=%v)", tc.in, ok, tc.want, v)
+		}
+	}
+}
+
+func TestExtractJSONShapeMatchesTopLevelShape(t *testing.T) {
+	v, ok := extractJSONShape(`[1, 2] {"answer": 42}`, shapeObject)
+	if !ok {
+		t.Fatal("array before object was not skipped")
+	}
+	obj, ok := v.(map[string]any)
+	if !ok || obj["answer"] == nil {
+		t.Fatalf("extracted %#v, want the object", v)
+	}
+	if _, ok := extractJSONShape(`[{"answer": 42}]`, shapeObject); ok {
+		t.Fatal("an object nested inside an array must not satisfy object extraction")
+	}
+	if _, ok := extractJSONShape(`[{"answer": 42}`, shapeObject); ok {
+		t.Fatal("a truncated array must not yield its nested object")
+	}
+	if _, ok := extractJSONShape(`"see [1, 2]"`, shapeArray); ok {
+		t.Fatal("an array inside a JSON string must not be extracted")
+	}
+	v, ok = extractJSONShape(`{"answer": 42} [1, 2]`, shapeArray)
+	if !ok {
+		t.Fatal("object before array was not skipped for array extraction")
+	}
+	if _, ok := v.([]any); !ok {
+		t.Fatalf("extracted %#v, want the array", v)
+	}
+}
+
+func TestParseRejectsNonFiniteNumericTargets(t *testing.T) {
+	for _, tc := range []struct {
+		check string
+		want  string
+	}{
+		{`{type: numeric, name: c, target: .nan, tolerance: 1}`, "target must be finite"},
+		{`{type: numeric, name: c, target: 1, tolerance: .inf}`, "tolerance must be finite"},
+	} {
+		src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    checks:\n      - " + tc.check + "\n")
+		if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: err = %v, want %q", tc.check, err, tc.want)
+		}
+	}
+	src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    options: {temperature: .nan}\n    checks: [{type: contains, name: a, value: hi}]\n")
+	if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), "temperature must be finite") {
+		t.Fatalf("NaN temperature: err = %v, want finite error", err)
+	}
+}
+
+func TestSchemaRejectsOutOfRangeNumbersAgainstBounds(t *testing.T) {
+	schema, err := compileSchema([]byte(`{
+	  "type": "object",
+	  "properties": {
+	    "x": {"type": "number", "minimum": -10, "maximum": 10},
+	    "items": {"type": "array", "uniqueItems": true}
+	  }
+	}`), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range []string{
+		`{"x": 1e400}`,
+		`{"x": -1e400}`,
+		`{"items": [1e400, 1e400]}`,
+	} {
+		v, ok := extractJSON(doc)
+		if !ok {
+			t.Fatalf("extract %s", doc)
+		}
+		if err := schema.Validate(v); err == nil {
+			t.Errorf("%s: out-of-range number should fail validation", doc)
+		}
+	}
+	v, ok := extractJSON(`{"x": 1, "items": [1e400, 2e400]}`)
+	if !ok {
+		t.Fatal("extract distinct out-of-range numbers")
+	}
+	if err := schema.Validate(v); err != nil {
+		t.Fatalf("distinct out-of-range numbers are not duplicates: %v", err)
+	}
+	if !matchesType("integer", json.Number("1e400")) || matchesType("integer", json.Number("1.5")) {
+		t.Fatal("integer type check should handle out-of-range numbers")
+	}
+}
+
+func TestCompileSchemaRejectsTrailingTokens(t *testing.T) {
+	for _, raw := range []string{`{"type":"object"}]`, `{"type":"object"} }`} {
+		if _, err := compileSchema([]byte(raw), "test"); err == nil {
+			t.Errorf("compileSchema(%s) accepted trailing token", raw)
 		}
 	}
 }

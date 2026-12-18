@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/bench"
@@ -287,11 +288,56 @@ func runChild(configPath string, stderr io.Writer) error {
 	return writeJSONFile(cfg.ResultPath, report)
 }
 
+// measurementTimeout derives the measure child's overall deadline from the
+// configured workload instead of a fixed cap. Every measurement request is
+// bounded by opts.Timeout, so count the worst-case sequential request windows
+// in measureAll plus the model open/close windows, the stability duration and
+// process startup slack. Larger repetitions, concurrency rounds or timeouts
+// grow the budget; smaller configurations are not held to an unrelated 10
+// minute cap.
+func measurementTimeout(opts Options) time.Duration {
+	reps := max(opts.Reps, 1)
+	longReps := max(opts.LongReps, 1)
+	rounds := max(opts.ConcurrencyRounds, 1)
+	switchCold := max(opts.SwitchColdReps, 1)
+	levels := len(opts.Concurrency)
+	if levels == 0 {
+		levels = len(DefaultOptions().Concurrency)
+	}
+	longTargets := 0
+	for _, target := range uniquePromptTargets(opts) {
+		if target >= concurrencyPromptTarget {
+			longTargets++
+		}
+	}
+	// Calibration: the 16-token point retries up to 4 times after its first
+	// probe, one base probe, and up to 4 passes for each long prompt target.
+	windows := 5 + 1 + 4*longTargets
+	windows++                     // warm-up
+	windows += 2*reps + longReps  // TTFT for 16, 128 and 1024 token prompts
+	windows += reps               // decode
+	windows += levels * rounds    // concurrency rounds each bound one timeout
+	windows++                     // stability's final in-flight request
+	windows += reps               // resident first-token requests
+	windows += switchCold         // cold-switch first-token requests
+	windows += 4 * reps           // cache-hit cold/warm for both prompt kinds
+	windows += 1 + switchCold + 1 // main runtime, cold switches, cache runtime opens
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultOptions().Timeout
+	}
+	stability := opts.StabilityDuration
+	if stability < 0 {
+		stability = 0
+	}
+	return time.Duration(windows)*timeout + stability + 30*time.Second
+}
+
 func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.Writer) (readyInfo, float64, *Report, error) {
 	readyPath := filepath.Join(workDir, "measure-ready.json")
 	resultPath := filepath.Join(workDir, "measure-result.json")
 	cfg := childConfig{Mode: "measure", Options: opts, ReadyPath: readyPath, ResultPath: resultPath}
-	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", 10*time.Minute, verbose, stderr)
+	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", measurementTimeout(opts), verbose, stderr)
 	if err != nil {
 		return readyInfo{}, 0, nil, err
 	}
@@ -310,6 +356,26 @@ func runProbeChild(opts Options, workDir string, index int, verbose bool, stderr
 	readyPath := filepath.Join(workDir, fmt.Sprintf("probe-%d-ready.json", index))
 	cfg := childConfig{Mode: "probe", Options: opts, ReadyPath: readyPath}
 	return spawnChild(cfg, opts, workDir, fmt.Sprintf("probe-%d", index), 2*time.Minute, verbose, stderr)
+}
+
+// lockedBuffer is a bytes.Buffer safe for concurrent writers. The child's
+// stdout and stderr are copied by separate goroutines, and verbose mode tees
+// stderr through a MultiWriter, so both streams can write concurrently.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout time.Duration, verbose bool, stderr io.Writer) (readyInfo, float64, error) {
@@ -332,7 +398,7 @@ func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout tim
 	if verbose {
 		cmd.Env = append(cmd.Env, "EVAL_PERF_VERBOSE=1")
 	}
-	var out bytes.Buffer
+	var out lockedBuffer
 	cmd.Stdout = &out
 	if verbose {
 		cmd.Stderr = io.MultiWriter(&out, stderr)

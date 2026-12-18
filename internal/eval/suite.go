@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -647,8 +648,14 @@ func (o *Options) validate() error {
 	if o.MaxTokens != nil && *o.MaxTokens < 1 {
 		return fmt.Errorf("options.max_tokens must be at least 1, got %d", *o.MaxTokens)
 	}
-	if o.Temperature != nil && (*o.Temperature < 0 || *o.Temperature > 2) {
-		return fmt.Errorf("options.temperature must be in [0,2], got %v", *o.Temperature)
+	if o.Temperature != nil {
+		t := *o.Temperature
+		if math.IsNaN(t) || math.IsInf(t, 0) {
+			return fmt.Errorf("options.temperature must be finite, got %v", t)
+		}
+		if t < 0 || t > 2 {
+			return fmt.Errorf("options.temperature must be in [0,2], got %v", t)
+		}
 	}
 	if o.ThinkingBudget != nil && *o.ThinkingBudget < 0 {
 		return fmt.Errorf("options.thinking_budget must not be negative, got %d", *o.ThinkingBudget)
@@ -899,6 +906,12 @@ func (c *Check) validate() error {
 		}
 		if c.Tolerance == nil {
 			return errors.New("numeric requires tolerance")
+		}
+		if math.IsNaN(*c.Target) || math.IsInf(*c.Target, 0) {
+			return fmt.Errorf("numeric target must be finite, got %v", *c.Target)
+		}
+		if math.IsNaN(*c.Tolerance) || math.IsInf(*c.Tolerance, 0) {
+			return fmt.Errorf("numeric tolerance must be finite, got %v", *c.Tolerance)
 		}
 		if *c.Tolerance < 0 {
 			return fmt.Errorf("numeric tolerance must not be negative, got %v", *c.Tolerance)

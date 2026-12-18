@@ -122,9 +122,10 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		var v any
 		var ok bool
 		if schema.objectExtractionAllowed() {
-			v, ok = extractJSON(s.Text)
+			shape := schema.extractionShape()
+			v, ok = extractJSONShape(s.Text, shape)
 			if !ok {
-				return fail(c, "no complete JSON object or array found in output: %q", truncate(s.Text, 120))
+				return fail(c, "%s", noJSONDetail(shape, s.Text))
 			}
 		} else {
 			// Scalar and other non-object schemas must match the whole
@@ -238,20 +239,27 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 
 func numericValue(c *Check, text string) (float64, error) {
 	if c.Field != "" {
-		v, ok := extractJSON(text)
+		shape := fieldRootShape(c.Field)
+		v, ok := extractJSONShape(text, shape)
 		if !ok {
-			return 0, fmt.Errorf("no complete JSON object or array found in output: %q", truncate(text, 100))
+			return 0, fmt.Errorf("%s", noJSONDetail(shape, text))
 		}
 		found, ok := lookupField(v, c.Field)
 		if !ok {
 			return 0, fmt.Errorf("field %q not found in output JSON: %s", c.Field, truncate(jsonCompact(v), 120))
 		}
 		if f, ok := toFloatAny(found); ok {
-			return f, nil
+			if isFinite(f) {
+				return f, nil
+			}
+			return 0, fmt.Errorf("field %q is not a finite number: %s", c.Field, jsonCompact(found))
 		}
 		if s, ok := found.(string); ok {
 			f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 			if err == nil {
+				if !isFinite(f) {
+					return 0, fmt.Errorf("field %q is not a finite number: %s", c.Field, jsonCompact(found))
+				}
 				return f, nil
 			}
 		}
@@ -262,10 +270,14 @@ func numericValue(c *Check, text string) (float64, error) {
 		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
 	}
 	f, err := strconv.ParseFloat(loc, 64)
-	if err != nil {
-		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
+	if err != nil || !isFinite(f) {
+		return 0, fmt.Errorf("no finite number found in output: %q", truncate(text, 100))
 	}
 	return f, nil
+}
+
+func isFinite(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 func toFloatAny(v any) (float64, bool) {
@@ -287,15 +299,29 @@ func checkSubject(text, field string) (string, error) {
 	if field == "" {
 		return text, nil
 	}
-	v, ok := extractJSON(text)
+	shape := fieldRootShape(field)
+	v, ok := extractJSONShape(text, shape)
 	if !ok {
-		return "", fmt.Errorf("no complete JSON object or array found in output: %q", truncate(text, 100))
+		return "", fmt.Errorf("%s", noJSONDetail(shape, text))
 	}
 	found, ok := lookupField(v, field)
 	if !ok {
 		return "", fmt.Errorf("field %q not found in output JSON: %s", field, truncate(jsonCompact(v), 120))
 	}
 	return fieldString(found), nil
+}
+
+// fieldRootShape picks the root JSON shape a dot-separated field path expects:
+// a numeric first segment indexes an array, anything else names an object key.
+func fieldRootShape(field string) jsonShape {
+	first := field
+	if i := strings.IndexByte(field, '.'); i >= 0 {
+		first = field[:i]
+	}
+	if idx, err := strconv.Atoi(first); err == nil && idx >= 0 {
+		return shapeArray
+	}
+	return shapeObject
 }
 
 func fieldString(v any) string {
@@ -375,12 +401,59 @@ func decodeJSONInto(raw string, dst *any) error {
 	return nil
 }
 
+// jsonShape is a bitmask of acceptable top-level JSON value shapes.
+type jsonShape uint8
+
+const (
+	shapeObject jsonShape = 1 << iota
+	shapeArray
+	shapeScalar // string, number, boolean or null
+	shapeAny    = shapeObject | shapeArray | shapeScalar
+)
+
+func valueJSONShape(v any) jsonShape {
+	switch v.(type) {
+	case map[string]any:
+		return shapeObject
+	case []any:
+		return shapeArray
+	default:
+		return shapeScalar
+	}
+}
+
+func matchesJSONShape(v any, shape jsonShape) bool {
+	return shape&valueJSONShape(v) != 0
+}
+
+func noJSONDetail(shape jsonShape, text string) string {
+	objects := shape&shapeObject != 0
+	arrays := shape&shapeArray != 0
+	switch {
+	case objects && !arrays:
+		return fmt.Sprintf("no complete JSON object found in output: %q", truncate(text, 120))
+	case arrays && !objects:
+		return fmt.Sprintf("no complete JSON array found in output: %q", truncate(text, 120))
+	default:
+		return fmt.Sprintf("no complete JSON object or array found in output: %q", truncate(text, 120))
+	}
+}
+
 // extractJSON finds the first complete JSON object or array in a model answer
 // for object schemas: a whole-document answer, a fenced ```json block, or a
 // JSON object/array embedded in surrounding prose. The whole answer must parse
 // as a complete document before scanning; scalar/non-object schemas are checked
 // with parseWholeJSON instead so trailing prose is rejected.
 func extractJSON(text string) (any, bool) {
+	return extractJSONShape(text, shapeAny)
+}
+
+// extractJSONShape extracts the first complete JSON value matching shape. A
+// strict whole-document value is taken as-is when it matches (or rejected when
+// it does not, rather than scanning inside it). In prose, a mismatched
+// container is skipped as a whole and a malformed or unterminated container is
+// not entered, so nested values are not mistaken for the answer.
+func extractJSONShape(text string, shape jsonShape) (any, bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
@@ -392,17 +465,74 @@ func extractJSON(text string) (any, bool) {
 		}
 	}
 	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
-		return v, true
-	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] != '{' && trimmed[i] != '[' {
-			continue
-		}
-		if v, ok := decodeJSONValueString(trimmed[i:]); ok {
+		if matchesJSONShape(v, shape) {
 			return v, true
 		}
+		return nil, false
+	}
+	for i := 0; i < len(trimmed); {
+		if trimmed[i] != '{' && trimmed[i] != '[' {
+			i++
+			continue
+		}
+		end := jsonContainerEnd(trimmed[i:])
+		if end < 1 {
+			end = 1
+		}
+		candidate := trimmed[i : i+end]
+		if v, ok := decodeJSONValueStringStrict(candidate); ok && matchesJSONShape(v, shape) {
+			return v, true
+		}
+		i += end
 	}
 	return nil, false
+}
+
+// jsonContainerEnd returns the index just past the closing delimiter matching
+// the '{' or '[' at s[0]. An unterminated container consumes the rest of s so
+// values nested inside a malformed container are never scanned.
+func jsonContainerEnd(s string) int {
+	var stack []byte
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			stack = append(stack, c)
+		case '}', ']':
+			if len(stack) == 0 {
+				return i + 1
+			}
+			open := stack[len(stack)-1]
+			if (open == '{' && c == '}') || (open == '[' && c == ']') {
+				stack = stack[:len(stack)-1]
+				if len(stack) == 0 {
+					return i + 1
+				}
+			} else {
+				// Mismatched delimiter: end this malformed candidate here so
+				// later well-formed candidates can still be considered.
+				return i + 1
+			}
+		}
+	}
+	return len(s)
 }
 
 // parseWholeJSON parses the entire trimmed output as one JSON value. Any
@@ -419,16 +549,6 @@ func decodeJSONValueStringStrict(s string) (any, bool) {
 		return nil, false
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return nil, false
-	}
-	return v, true
-}
-
-func decodeJSONValueString(s string) (any, bool) {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
 		return nil, false
 	}
 	return v, true
