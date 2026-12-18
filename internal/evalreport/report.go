@@ -751,7 +751,7 @@ func renderMarkdown(c Collection, cases bool) []byte {
 		for i, p := range c.Perf {
 			r := p.Report
 			fp := r.Fingerprint
-			fmt.Fprintf(&b, "label: %s (%s)\n", p.Label, p.File)
+			fmt.Fprintf(&b, "label: %s (%s)\n", p.Column, p.File)
 			model := r.Model.Name
 			if model == "" {
 				model = r.Model.ID
@@ -883,7 +883,7 @@ func renderTable(c Collection, cases bool) []byte {
 		for i, p := range c.Perf {
 			r := p.Report
 			fp := r.Fingerprint
-			fmt.Fprintf(&b, "label: %s (%s)\n", p.Label, p.File)
+			fmt.Fprintf(&b, "label: %s (%s)\n", p.Column, p.File)
 			model := r.Model.Name
 			if model == "" {
 				model = r.Model.ID

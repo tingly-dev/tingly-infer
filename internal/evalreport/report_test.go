@@ -512,6 +512,32 @@ func TestDuplicateLabelsGetUniqueColumns(t *testing.T) {
 	}
 }
 
+func TestDuplicatePerfLabelsUseDisambiguatedColumnInMetadata(t *testing.T) {
+	c, err := Load([]LabeledFile{
+		{Label: "run", Path: "testdata/perf.a.json"},
+		{Label: "run", Path: "testdata/perf.b.json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Perf[0].Column != "run" || c.Perf[1].Column != "run#2" {
+		t.Fatalf("perf columns = %q, %q", c.Perf[0].Column, c.Perf[1].Column)
+	}
+	for _, format := range []string{FormatMarkdown, FormatTable, FormatCSV} {
+		out, err := Render(c, RenderOptions{Format: format})
+		if err != nil {
+			t.Fatalf("%s render: %v", format, err)
+		}
+		text := string(out)
+		if !strings.Contains(text, "run#2") {
+			t.Errorf("%s output does not show disambiguated perf label:\n%s", format, text)
+		}
+		if format != FormatCSV && !strings.Contains(text, "label: run#2 (testdata/perf.b.json)") {
+			t.Errorf("%s perf metadata does not use column label:\n%s", format, text)
+		}
+	}
+}
+
 func TestColumnNameCollisionWithExistingSuffixLabel(t *testing.T) {
 	// "run", "run" and an existing "run#2" must all receive distinct columns.
 	c, err := Load([]LabeledFile{
