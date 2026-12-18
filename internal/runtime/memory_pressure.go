@@ -262,18 +262,20 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 	}
 
 	// Re-read after releasing caches so model unloads only happen if memory is
-	// still below the recovery target. Fall back to the triggering reading.
+	// still below the recovery target. A fresh probe reading that changed is
+	// authoritative; only add the released bytes as a lower bound when the
+	// probe has not moved yet (or failed), so the estimate can never mask a
+	// lower fresh reading.
 	available, total, high := d.Reading.Available, d.Reading.Total, d.HighPercent
-	haveFresh := false
+	applyEstimate := true
 	if fresh, err := r.probe.Read(); err == nil && fresh.Total > 0 {
-		available, total, haveFresh = fresh.Available, fresh.Total, true
+		available, total = fresh.Available, fresh.Total
+		applyEstimate = fresh.Available == d.Reading.Available && fresh.Total == d.Reading.Total
 	}
 	if available > total {
 		available = total
 	}
-	if offloadedBytes > 0 {
-		// Add the released bytes only as a lower bound when the fresh OS
-		// reading has not moved yet; never double-count them.
+	if applyEstimate && offloadedBytes > 0 {
 		estimated := d.Reading.Available
 		if estimated > total {
 			estimated = total
@@ -283,7 +285,7 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 		} else {
 			estimated += uint64(offloadedBytes)
 		}
-		if !haveFresh || estimated > available {
+		if estimated > available {
 			available = estimated
 		}
 	}

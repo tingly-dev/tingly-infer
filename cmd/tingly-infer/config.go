@@ -826,15 +826,15 @@ func validateMemoryPressureFlags(fs *flag.FlagSet) error {
 	if mode == nil {
 		return nil
 	}
+	p := infer.DefaultMemoryPressurePolicy()
 	switch strings.ToLower(strings.TrimSpace(mode.Value.String())) {
 	case "off", "false", "disabled":
-		return nil
+		p.Enabled = false
 	case "", "on", "auto", "true", "enabled":
+		p.Enabled = true
 	default:
 		return fmt.Errorf("memory-pressure must be on or off, got %q", mode.Value.String())
 	}
-	p := infer.DefaultMemoryPressurePolicy()
-	p.Enabled = true
 	getFloat := func(name string, dst *float64) error {
 		f := fs.Lookup(name)
 		if f == nil {

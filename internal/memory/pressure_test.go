@@ -1,8 +1,10 @@
 package memory
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +19,15 @@ func TestPressureConfigValidate(t *testing.T) {
 	}
 	if err := (Config{Enabled: false, LowPercent: -1}).Validate(); err != nil {
 		t.Fatalf("disabled config rejected: %v", err)
+	}
+	for _, bad := range []Config{
+		{Enabled: false, LowPercent: math.NaN()},
+		{Enabled: false, HighPercent: math.Inf(1)},
+		{Enabled: false, CriticalPercent: math.NaN()},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("accepted non-finite disabled config %+v", bad)
+		}
 	}
 	for _, bad := range []Config{
 		{Enabled: true, LowPercent: 0, HighPercent: 20, CriticalPercent: 5, Interval: time.Second},
@@ -193,6 +204,48 @@ func TestControllerDisabledAndErrors(t *testing.T) {
 	s = c.Status()
 	if s.AvailableBytes != 500 || s.TotalBytes != 1000 || s.AvailablePercent != 50 || s.PSI == nil || s.PSI.Some.Avg10 != 1.5 || s.LastProbe.IsZero() {
 		t.Fatalf("reading status: %+v", s)
+	}
+}
+
+func TestControllerDropsNonFinitePSI(t *testing.T) {
+	c, err := NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, psi := range []*PSI{
+		{Some: PSIStat{Avg10: math.NaN()}},
+		{Full: PSIStat{Avg60: math.Inf(1)}},
+		{Some: PSIStat{Avg300: math.Inf(-1)}},
+		{Some: PSIStat{Avg10: -1}},
+	} {
+		d := c.Observe(Reading{Available: 500, Total: 1000, PSI: psi}, time.Unix(0, 0))
+		if d.State != StateNormal {
+			t.Fatalf("non-finite PSI changed state: %+v", d)
+		}
+		if d.Reading.PSI != nil {
+			t.Fatalf("decision kept non-finite PSI: %+v", d.Reading.PSI)
+		}
+		s := c.Status()
+		if s.PSI != nil {
+			t.Fatalf("status kept non-finite PSI: %+v", s.PSI)
+		}
+		if !finiteNumber(s.AvailablePercent) {
+			t.Fatalf("non-finite status percent: %+v", s)
+		}
+		body, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("status JSON: %v", err)
+		}
+		if strings.Contains(string(body), "NaN") || strings.Contains(string(body), "Inf") {
+			t.Fatalf("status JSON carried non-finite PSI: %s", body)
+		}
+	}
+	// A directly constructed controller with non-finite thresholds still
+	// produces JSON-safe status output.
+	if body, err := json.Marshal((&Controller{cfg: Config{LowPercent: math.NaN(), HighPercent: math.Inf(1)}}).Status()); err != nil {
+		t.Fatalf("zero-value controller status JSON: %v", err)
+	} else if strings.Contains(string(body), "NaN") || strings.Contains(string(body), "Inf") {
+		t.Fatalf("status JSON carried non-finite thresholds: %s", body)
 	}
 }
 

@@ -67,7 +67,13 @@ func TestParsePSI(t *testing.T) {
 	if p.Full.Avg10 != 0.01 || p.Full.TotalMicros != 987654 {
 		t.Fatalf("full: %+v", p.Full)
 	}
-	for _, bad := range []string{"", "other avg10=0.00", "some avg10=nope", "some avg10=-1", "full avg10=0.1 badfield"} {
+	for _, bad := range []string{
+		"", "other avg10=0.00", "some avg10=nope", "some avg10=-1", "full avg10=0.1 badfield",
+		"some avg10=NaN avg60=0.00 avg300=0.00 total=1",
+		"some avg10=+Inf avg60=0.00 avg300=0.00 total=1",
+		"full avg60=-Inf avg300=0.00 total=1",
+		"some avg300=Infinity total=1",
+	} {
 		if _, err := ParsePSI(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
@@ -102,6 +108,14 @@ func TestLinuxProbeFakeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r, err := (LinuxProbe{MeminfoPath: meminfo, PSIPath: badPSI}).Read(); err != nil || r.PSI != nil {
+		t.Fatal(r, err)
+	}
+	// Non-finite PSI values are dropped without losing the meminfo reading.
+	nanPSI := filepath.Join(dir, "nanpsi")
+	if err := os.WriteFile(nanPSI, []byte("some avg10=NaN avg60=0.00 avg300=0.00 total=1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := (LinuxProbe{MeminfoPath: meminfo, PSIPath: nanPSI}).Read(); err != nil || r.PSI != nil || r.Total != 16000000<<10 {
 		t.Fatal(r, err)
 	}
 	if _, err := (LinuxProbe{MeminfoPath: filepath.Join(dir, "absent")}).Read(); err == nil {

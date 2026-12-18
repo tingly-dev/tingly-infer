@@ -5,6 +5,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -116,7 +117,7 @@ func ParsePSI(data string) (PSI, error) {
 			switch key {
 			case "avg10", "avg60", "avg300":
 				f, err := strconv.ParseFloat(val, 64)
-				if err != nil || f < 0 {
+				if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
 					return PSI{}, fmt.Errorf("psi %s: invalid %s=%q", fields[0], key, val)
 				}
 				switch key {
@@ -174,7 +175,7 @@ func (p LinuxProbe) Read() (Reading, error) {
 	// malformed optional file must not hide the authoritative meminfo reading.
 	if psi, err := os.ReadFile(psiPath); err == nil {
 		if parsed, err := ParsePSI(string(psi)); err == nil {
-			reading.PSI = &parsed
+			reading.PSI = sanitizePSI(&parsed)
 		}
 	}
 	return reading, nil
