@@ -228,7 +228,7 @@ Fields not used by a type are rejected at load time.
 | `contains` | `value` (must be non-empty), optional `case_sensitive` | Answer contains `value` |
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
 | `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value |
-| `tool_call` | `tool`, optional `args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically |
+| `tool_call` | `tool`, optional `args`, optional `validate_schema`, optional `strict_args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically. With `validate_schema: true`, the matched call's arguments object must also validate against the named tool's declared `options.tools[].function.parameters` schema (see below) |
 | `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, the first standalone numeric token, or the first standalone token after the last answer cue (`answer`/`result`/`total`/`equals`/`=`/`答案`/`结果`/`等于`) when one is present; standalone means not adjacent to an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal outside float64 range fails with a range error |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
@@ -273,6 +273,35 @@ schemas, and the annotations `$schema`, `$id`, `title`, `description`,
 `seed_hash` hashes the visible answer followed by each tool call's name and
 canonical (key-sorted, whitespace-free) argument JSON; tool call IDs are
 excluded. The same hash is stored as `output_sha256` in reports and baselines.
+
+### Schema-validated tool arguments
+
+By default a `tool_call` check only checks the tool name and the subset in
+`args`, so extra or echoed keys pass. Two optional booleans make the check
+stricter without changing existing checks:
+
+- `validate_schema: true` resolves `tool` in the case's `options.tools` and
+  validates the matched call's argument object against that function's
+  `parameters` JSON Schema with the same deterministic subset validator as
+  `json_schema`. Wrong types, missing `required` fields, `enum`/bounds
+  violations and undeclared keys are rejected; a schema echo such as
+  `{"city":"Paris","type":"object","required":["city"],...}` fails under a
+  closed schema. Extra keys are rejected only when the schema says
+  `additionalProperties: false` (or another explicit `additionalProperties`
+  constraint); an open schema still allows extra keys, per JSON Schema
+  semantics. Missing tool declarations, a missing `parameters` schema and
+  unsupported schema keywords are suite load errors.
+- `strict_args: true` additionally opts into a closed-world check: every object
+  key at every level (including nested objects and array items) must be named
+  in the schema's `properties`, even when the schema leaves
+  `additionalProperties` open (or sets it to `true`/a schema). Properties
+  declared by applicable `allOf` children and validating `anyOf`/`oneOf`
+  branches count, and nested checks follow the same combinators. It requires
+  `validate_schema: true`.
+
+The `args` subset check, when present, still runs after schema validation.
+Hard-check gating treats `tool_call` the same whether or not these fields are
+set.
 
 ## Baselines and fingerprints
 
@@ -426,7 +455,7 @@ editing old cases to move the score.
 |---|---|---|---|
 | `text` | 20 | `qwen2.5-0.5b` | zh/en QA, arithmetic, rewriting, instruction following |
 | `json` | 12 | `qwen2.5-0.5b` | schema-valid JSON with field value checks; `response_format` |
-| `tools` | 16 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, malformed-schema rejection |
+| `tools` | 20 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, schema-validated arguments, malformed-schema rejection |
 | `smoke` | 4 | `qwen2.5-0.5b` | fast cross-suite subset used by `script/check eval` |
 | `thinking` | 20 | `qwen3-0.6b` | thinking on/off, reasoning budget enforcement, stop sequences |
 | `embed` | 9 | `bge-small` | embedding shape, determinism and pinned coordinates |

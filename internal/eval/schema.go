@@ -441,6 +441,101 @@ func nodeAcceptedShapes(n *schemaNode) jsonShape {
 	return mask
 }
 
+// validateStrictArgs enforces closed-world argument keys for a tool_call check
+// with strict_args: every object key must be declared in the schema's
+// properties at that level. Unlike additionalProperties: false in the schema,
+// this rejects undeclared keys even when the schema leaves
+// additionalProperties open. Declared properties, array items, allOf children
+// and combinators are checked recursively: properties declared by any
+// applicable schema (allOf branches, and anyOf/oneOf branches that validate the
+// value) are accepted, and the matching subschemas constrain nested keys.
+func validateStrictArgs(n *schemaNode, v any, path string) error {
+	return strictCheckNodes([]*schemaNode{n}, v, path)
+}
+
+func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
+	switch x := v.(type) {
+	case []any:
+		applicable := expandStrictNodes(nodes, v, path)
+		var itemNodes []*schemaNode
+		for _, n := range applicable {
+			if n.items != nil {
+				itemNodes = append(itemNodes, n.items)
+			}
+		}
+		for i, item := range x {
+			if err := strictCheckNodes(itemNodes, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	case map[string]any:
+		props := map[string][]*schemaNode{}
+		for _, n := range expandStrictNodes(nodes, v, path) {
+			for key, child := range n.properties {
+				props[key] = append(props[key], child)
+			}
+		}
+		for _, key := range sortedObjectKeys(x) {
+			children, ok := props[key]
+			if !ok {
+				return fmt.Errorf("%s.%s: undeclared argument", path, key)
+			}
+			if err := strictCheckNodes(children, x[key], path+"."+key); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+// expandStrictNodes returns every schema node that applies to v: each node
+// itself, all of its allOf children, and only the anyOf/oneOf branches that
+// validate v.
+func expandStrictNodes(nodes []*schemaNode, v any, path string) []*schemaNode {
+	out := make([]*schemaNode, 0, len(nodes))
+	seen := make(map[*schemaNode]bool, len(nodes))
+	var walk func(n *schemaNode)
+	walk = func(n *schemaNode) {
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		out = append(out, n)
+		if n.allow != nil {
+			return
+		}
+		for _, child := range n.allOf {
+			walk(child)
+		}
+		for _, child := range n.anyOf {
+			if validateNode(child, v, path) == nil {
+				walk(child)
+			}
+		}
+		for _, child := range n.oneOf {
+			if validateNode(child, v, path) == nil {
+				walk(child)
+			}
+		}
+	}
+	for _, n := range nodes {
+		walk(n)
+	}
+	return out
+}
+
+func sortedObjectKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func validateNode(n *schemaNode, v any, path string) error {
 	if n == nil {
 		return nil

@@ -323,9 +323,18 @@ type Check struct {
 	MinTokens     *int           `yaml:"min_tokens,omitempty"`
 	MaxTokens     *int           `yaml:"max_tokens,omitempty"`
 	Count         *int           `yaml:"count,omitempty"`
+	// ValidateSchema and StrictArgs apply to tool_call checks. ValidateSchema
+	// validates the matched call's arguments against the declared tool's
+	// parameters schema; StrictArgs additionally rejects any argument key not
+	// named in that schema's properties, even when the schema leaves
+	// additionalProperties open. Both are opt-in so existing checks keep their
+	// subset-only meaning.
+	ValidateSchema *bool `yaml:"validate_schema,omitempty"`
+	StrictArgs     *bool `yaml:"strict_args,omitempty"`
 
-	regex    *regexp.Regexp
-	compiled *jsonSchema
+	regex      *regexp.Regexp
+	compiled   *jsonSchema
+	toolSchema *jsonSchema
 }
 
 // Load reads and validates one suite file.
@@ -631,6 +640,11 @@ func (c *Case) validate() error {
 		if err := chk.validate(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+		if chk.Type == CheckToolCall && chk.ValidateSchemaValue() {
+			if err := chk.compileToolSchema(c.Options.Tools); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+		}
 		if names[chk.Name] {
 			return fmt.Errorf("%s: duplicate check name %q", where, chk.Name)
 		}
@@ -900,6 +914,9 @@ func (c *Check) validate() error {
 				return fmt.Errorf("args: %w", err)
 			}
 		}
+		if c.StrictArgsValue() && !c.ValidateSchemaValue() {
+			return errors.New("strict_args requires validate_schema: true")
+		}
 	case CheckNumeric:
 		if c.Target == nil {
 			return errors.New("numeric requires target")
@@ -953,7 +970,7 @@ var checkAllowedFields = map[string]map[string]bool{
 	CheckContains:   {"value": true, "case_sensitive": true},
 	CheckRegex:      {"pattern": true, "value": true, "field": true},
 	CheckJSONSchema: {"schema": true},
-	CheckToolCall:   {"tool": true, "args": true},
+	CheckToolCall:   {"tool": true, "args": true, "validate_schema": true, "strict_args": true},
 	CheckNumeric:    {"target": true, "tolerance": true, "field": true},
 	CheckMaxTokens:  {"finish_reason": true, "min_tokens": true, "max_tokens": true},
 	CheckSeedHash:   {"count": true, "value": true},
@@ -979,7 +996,51 @@ func (c *Check) setFields() []string {
 	add("min_tokens", c.MinTokens != nil)
 	add("max_tokens", c.MaxTokens != nil)
 	add("count", c.Count != nil)
+	add("validate_schema", c.ValidateSchema != nil)
+	add("strict_args", c.StrictArgs != nil)
 	return out
+}
+
+// ValidateSchemaValue reports whether a tool_call check validates arguments
+// against the declared tool's parameters schema.
+func (c *Check) ValidateSchemaValue() bool {
+	return c.ValidateSchema != nil && *c.ValidateSchema
+}
+
+// StrictArgsValue reports whether a tool_call check rejects argument keys not
+// declared in the tool's parameters schema, even if the schema is open.
+func (c *Check) StrictArgsValue() bool {
+	return c.StrictArgs != nil && *c.StrictArgs
+}
+
+// compileToolSchema resolves the tool named by a tool_call check in the case's
+// options.tools and compiles its parameters schema with the eval JSON Schema
+// validator. Validation is opt-in: a tool_call check without validate_schema
+// keeps its subset-only behaviour and is not compiled here.
+func (c *Check) compileToolSchema(tools []Tool) error {
+	var spec *FunctionSpec
+	for i := range tools {
+		if tools[i].Function.Name == c.Tool {
+			spec = &tools[i].Function
+			break
+		}
+	}
+	if spec == nil {
+		return fmt.Errorf("validate_schema: tool %q is not declared in options.tools", c.Tool)
+	}
+	if spec.Parameters == nil {
+		return fmt.Errorf("validate_schema: tool %q has no parameters schema", c.Tool)
+	}
+	raw, err := json.Marshal(spec.Parameters)
+	if err != nil {
+		return fmt.Errorf("validate_schema: tool %q parameters: %w", c.Tool, err)
+	}
+	compiled, err := compileSchema(raw, fmt.Sprintf("options.tools[%s].function.parameters", c.Tool))
+	if err != nil {
+		return fmt.Errorf("validate_schema: tool %q: %w", c.Tool, err)
+	}
+	c.toolSchema = compiled
+	return nil
 }
 
 // CaseSensitiveValue reports whether exact/contains compares case-sensitively.
