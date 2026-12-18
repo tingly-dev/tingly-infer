@@ -54,7 +54,10 @@ func TestChatApplyTemplateRenders(t *testing.T) {
 		{Role: "user", Content: "And the capital of France?"},
 	}
 	long := slices.Clone(messages)
-	long[1].Content = strings.Repeat("long message ", 4096)
+	// Some built-in renderers (for example command-r and llama3) trim leading
+	// and trailing whitespace from message content, so end without a space to
+	// check the complete repeated payload survives buffer growth.
+	long[1].Content = strings.TrimRight(strings.Repeat("long message ", 4096), " ")
 	for _, addAssistant := range []bool{false, true} {
 		for _, name := range builtins {
 			first, err := lib.ChatApplyTemplate(name, messages, addAssistant)
@@ -75,7 +78,7 @@ func TestChatApplyTemplateRenders(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s long prompt: %v", name, err)
 		}
-		if !strings.Contains(got, strings.Repeat("long message ", 4096)) {
+		if !strings.Contains(got, long[1].Content) {
 			t.Fatalf("%s long prompt lost content (%d bytes)", name, len(got))
 		}
 	}

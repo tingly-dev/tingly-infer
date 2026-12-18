@@ -4,26 +4,26 @@
 # bound symbol with a signature hash, the by-value struct layouts we depend
 # on, the referenced enum values, the SHA-256 of each pinned header and the
 # llama_version() string the library must report. A deployment that ships a
-# different llama.cpp build must either use this b13171 release or regenerate
+# different llama.cpp build must either use this b13368 release or regenerate
 # the manifest and bindings from that build's headers and review the diff.
 #
 # To bind another symbol or struct, add its name below and run:
 #   go run ./script/llamagen -update -manifest llama/surface.yaml -out llama/bindings_gen.go
 # CI verifies the derived fields with:
 #   go run ./script/llamagen -check -manifest llama/surface.yaml
-version: b13171
-library_version: 1.1.1-dev
+version: b13368
+library_version: 1.2.0-dev
 headers:
     - path: headers/llama.h
-      sha256: 95139e4abb8300c3d2b13b37499a834bf8cf1a3bb00a53b93f133ab48632c8a4
+      sha256: e2659bfcc2b84af14beba0839be386cac364756e106273a0390de6c27d84c9b8
     - path: headers/ggml.h
-      sha256: 2c37ae7e63c6b1db28891fea892d5001d24c27b9bc13dfad8b487f3909b2ba35
+      sha256: f885ea05c6da8c85586a59a9754b92e8fc606d7fa7fd7686311e1380cbf4cac7
     - path: headers/ggml-backend.h
-      sha256: 31879e16308b7894f2156d34d0fb4fbf62e919c11799ebe656e5f9b2d2415052
+      sha256: b0068c964884b3dbbb39f9101dfaca0a1397cca78c993794b959462c9d5ac73a
     - path: headers/mtmd.h
-      sha256: 1dc938cd32f21e38c7c3f0b51ab7a70e5c6e0054590c814eb508bad4c5cc6da8
+      sha256: 2577e89a2f939bc0691ce7d153a059b74455dece416b324bdadc0544ca962f24
     - path: headers/mtmd-helper.h
-      sha256: be910287889be06749c4b836acdac369473661421a15c0120d3cb018197c3d10
+      sha256: 91a82a1468e3c28daa5c1d4e77d7ba0564bd09eb121e9f380ce97a63b009f6c3
 symbols:
     - name: llama_backend_init
       signature: void llama_backend_init()
@@ -957,7 +957,7 @@ structs:
           size: 8
     - name: mtmd_helper_video_init_params
       go_name: mtmdHelperVideoInitParams
-      size: 40
+      size: 48
       align: 8
       fields:
         - name: fps_target
@@ -990,9 +990,15 @@ structs:
           go_type: mtmdHelperVideoDecoderHandle
           offset: 32
           size: 8
+        - name: no_pixel_aspect
+          c_type: bool
+          go_name: noPixelAspect
+          go_type: bool
+          offset: 40
+          size: 1
     - name: mtmd_helper_init_opt
       go_name: mtmdHelperInitOpt
-      size: 40
+      size: 56
       align: 8
       fields:
         - name: video_params
@@ -1000,7 +1006,13 @@ structs:
           go_name: videoParams
           go_type: mtmdHelperVideoInitParams
           offset: 0
-          size: 40
+          size: 48
+        - name: audio_resample_sinc
+          c_type: bool
+          go_name: audioResampleSinc
+          go_type: bool
+          offset: 48
+          size: 1
     - name: mtmd_helper_bitmap_wrapper
       go_name: mtmdHelperBitmapWrapper
       size: 16
@@ -1152,7 +1164,7 @@ enums:
           value: 1
     - name: ggml_type
       go_name: GgmlType
-      hash: 6478d26d6ba712a228a9db219272c9096149240ce91f19bbbbfbe7a7de125e9c
+      hash: bd6c92a0500a672e3d68b1d1d1d563a9a55e6b0b390d26499d8d108eab17d870
       values:
         - name: GGML_TYPE_F32
           go_name: GgmlTypeF32
@@ -1262,9 +1274,12 @@ enums:
         - name: GGML_TYPE_F8_E4M3
           go_name: GgmlTypeF8E4m3
           value: 43
+        - name: GGML_TYPE_PTQ1_0
+          go_name: GgmlTypePtq10
+          value: 143
         - name: GGML_TYPE_COUNT
           go_name: GgmlTypeCount
-          value: 44
+          value: 144
     - name: ggml_backend_dev_type
       go_name: GgmlBackendDevType
       hash: 330ce96ad0fc2174d0fa431735148344de2e969ffcd5fb4de5989881f35f6b30

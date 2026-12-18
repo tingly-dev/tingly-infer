@@ -113,7 +113,7 @@ func marshalManifest(m *Manifest) []byte {
 		"# bound symbol with a signature hash, the by-value struct layouts we depend\n" +
 		"# on, the referenced enum values, the SHA-256 of each pinned header and the\n" +
 		"# llama_version() string the library must report. A deployment that ships a\n" +
-		"# different llama.cpp build must either use this b13171 release or regenerate\n" +
+		fmt.Sprintf("# different llama.cpp build must either use this %s release or regenerate\n", m.Version) +
 		"# the manifest and bindings from that build's headers and review the diff.\n" +
 		"#\n" +
 		"# To bind another symbol or struct, add its name below and run:\n" +

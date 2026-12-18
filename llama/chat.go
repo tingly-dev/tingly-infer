@@ -20,7 +20,7 @@ type ChatMessage struct {
 // the wrapper materialise a prompt the caller will reject anyway.
 const maxChatTemplateBytes = 4 << 20
 
-// builtinChatTemplates is the renderer name list llama.cpp b13171 registers in
+// builtinChatTemplates is the renderer name list llama.cpp b13368 registers in
 // src/llama-chat.cpp (LLM_CHAT_TEMPLATES), sorted like the C++ std::map. It is
 // static so adapter selection can classify a declared name without loading a
 // library; Library.ChatBuiltinTemplates and the live surface test verify it

@@ -1,16 +1,16 @@
 # Pinned llama.cpp headers
 
-These are the upstream C headers for llama.cpp **b13171**, copied verbatim so
+These are the upstream C headers for llama.cpp **b13368**, copied verbatim so
 the generated binding, its manifest and the runtime self-check all refer to a
 reviewable source:
 
 | File | Upstream path | SHA-256 |
 |---|---|---|
-| `llama.h` | `include/llama.h` | `95139e4abb8300c3d2b13b37499a834bf8cf1a3bb00a53b93f133ab48632c8a4` |
-| `ggml.h` | `ggml/include/ggml.h` | `2c37ae7e63c6b1db28891fea892d5001d24c27b9bc13dfad8b487f3909b2ba35` |
-| `ggml-backend.h` | `ggml/include/ggml-backend.h` | `31879e16308b7894f2156d34d0fb4fbf62e919c11799ebe656e5f9b2d2415052` |
-| `mtmd.h` | `tools/mtmd/mtmd.h` | `1dc938cd32f21e38c7c3f0b51ab7a70e5c6e0054590c814eb508bad4c5cc6da8` |
-| `mtmd-helper.h` | `tools/mtmd/mtmd-helper.h` | `be910287889be06749c4b836acdac369473661421a15c0120d3cb018197c3d10` |
+| `llama.h` | `include/llama.h` | `e2659bfcc2b84af14beba0839be386cac364756e106273a0390de6c27d84c9b8` |
+| `ggml.h` | `ggml/include/ggml.h` | `f885ea05c6da8c85586a59a9754b92e8fc606d7fa7fd7686311e1380cbf4cac7` |
+| `ggml-backend.h` | `ggml/include/ggml-backend.h` | `b0068c964884b3dbbb39f9101dfaca0a1397cca78c993794b959462c9d5ac73a` |
+| `mtmd.h` | `tools/mtmd/mtmd.h` | `2577e89a2f939bc0691ce7d153a059b74455dece416b324bdadc0544ca962f24` |
+| `mtmd-helper.h` | `tools/mtmd/mtmd-helper.h` | `91a82a1468e3c28daa5c1d4e77d7ba0564bd09eb121e9f380ce97a63b009f6c3` |
 
 The same digests are recorded in [`../surface.yaml`](../surface.yaml). If they
 disagree, the manifest and the headers were changed independently; regenerate
