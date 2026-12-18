@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/big"
 	"regexp"
 	"sort"
 	"strings"
@@ -37,11 +36,11 @@ type schemaNode struct {
 	minLength *int
 	maxLength *int
 	pattern   *regexp.Regexp
-	// Numbers.
-	minimum      *float64
-	maximum      *float64
-	exclusiveMin *float64
-	exclusiveMax *float64
+	// Numbers (exact decimal values, never float64).
+	minimum      *jsonDecimal
+	maximum      *jsonDecimal
+	exclusiveMin *jsonDecimal
+	exclusiveMax *jsonDecimal
 	// Constants and combinators.
 	enum          []any
 	hasEnum       bool
@@ -204,19 +203,19 @@ func compileNode(v any, where string) (*schemaNode, error) {
 				}
 				n.pattern = re
 			case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum":
-				f, err := schemaFloat(val, kw)
+				d, err := schemaDecimal(val, kw)
 				if err != nil {
 					return nil, err
 				}
 				switch key {
 				case "minimum":
-					n.minimum = &f
+					n.minimum = &d
 				case "maximum":
-					n.maximum = &f
+					n.maximum = &d
 				case "exclusiveMinimum":
-					n.exclusiveMin = &f
+					n.exclusiveMin = &d
 				case "exclusiveMaximum":
-					n.exclusiveMax = &f
+					n.exclusiveMax = &d
 				}
 			case "enum":
 				list, ok := val.([]any)
@@ -335,12 +334,15 @@ func schemaInt(val any, where string) (int, error) {
 	return int(num), nil
 }
 
-func schemaFloat(val any, where string) (float64, error) {
-	num, ok := toFloat(val)
-	if !ok {
-		return 0, fmt.Errorf("%s: must be a number", where)
+func schemaDecimal(val any, where string) (jsonDecimal, error) {
+	if !isJSONNumber(val) {
+		return jsonDecimal{}, fmt.Errorf("%s: must be a number", where)
 	}
-	return num, nil
+	d, ok := toJSONDecimal(val)
+	if !ok {
+		return jsonDecimal{}, fmt.Errorf("%s: must be a number", where)
+	}
+	return d, nil
 }
 
 // Validate checks v (decoded with json.Number numbers) against the schema.
@@ -540,23 +542,17 @@ func validateNode(n *schemaNode, v any, path string) error {
 	}
 	if isJSONNumber(v) {
 		got := numberDisplay(v)
-		if n.minimum != nil {
-			if cmp, ok := compareToFloat(v, *n.minimum); ok && cmp < 0 {
+		if d, ok := toJSONDecimal(v); ok {
+			if n.minimum != nil && d.cmp(*n.minimum) < 0 {
 				return fmt.Errorf("%s: expected >= %v, got %v", path, *n.minimum, got)
 			}
-		}
-		if n.maximum != nil {
-			if cmp, ok := compareToFloat(v, *n.maximum); ok && cmp > 0 {
+			if n.maximum != nil && d.cmp(*n.maximum) > 0 {
 				return fmt.Errorf("%s: expected <= %v, got %v", path, *n.maximum, got)
 			}
-		}
-		if n.exclusiveMin != nil {
-			if cmp, ok := compareToFloat(v, *n.exclusiveMin); ok && cmp <= 0 {
+			if n.exclusiveMin != nil && d.cmp(*n.exclusiveMin) <= 0 {
 				return fmt.Errorf("%s: expected > %v, got %v", path, *n.exclusiveMin, got)
 			}
-		}
-		if n.exclusiveMax != nil {
-			if cmp, ok := compareToFloat(v, *n.exclusiveMax); ok && cmp >= 0 {
+			if n.exclusiveMax != nil && d.cmp(*n.exclusiveMax) >= 0 {
 				return fmt.Errorf("%s: expected < %v, got %v", path, *n.exclusiveMax, got)
 			}
 		}
@@ -625,11 +621,11 @@ func matchesType(t string, v any) bool {
 	case "number":
 		return isJSONNumber(v)
 	case "integer":
-		if r, ok := numberRat(v); ok && isJSONNumber(v) {
-			return r.IsInt()
+		if !isJSONNumber(v) {
+			return false
 		}
-		f, ok := toFloat(v)
-		return ok && isJSONNumber(v) && math.Trunc(f) == f
+		d, ok := toJSONDecimal(v)
+		return ok && d.isInt()
 	}
 	return false
 }
@@ -655,7 +651,7 @@ func jsonTypeName(v any) string {
 	case []any:
 		return "array"
 	case json.Number:
-		if r, ok := numberRat(x); ok && r.IsInt() {
+		if d, ok := toJSONDecimal(x); ok && d.isInt() {
 			return "integer"
 		}
 		return "number"
@@ -684,42 +680,6 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
-// numberRat parses a numeric value into an exact rational so out-of-range JSON
-// numbers (for example 1e400) still compare against bounds and each other
-// instead of being silently skipped when float64 parsing reports ErrRange.
-func numberRat(v any) (*big.Rat, bool) {
-	switch x := v.(type) {
-	case json.Number:
-		r, ok := new(big.Rat).SetString(string(x))
-		return r, ok
-	case float64:
-		r := new(big.Rat).SetFloat64(x)
-		return r, r != nil
-	case float32:
-		r := new(big.Rat).SetFloat64(float64(x))
-		return r, r != nil
-	case int:
-		return new(big.Rat).SetInt64(int64(x)), true
-	case int64:
-		return new(big.Rat).SetInt64(x), true
-	case int32:
-		return new(big.Rat).SetInt64(int64(x)), true
-	}
-	return nil, false
-}
-
-func compareToFloat(v any, bound float64) (int, bool) {
-	r, ok := numberRat(v)
-	if !ok {
-		return 0, false
-	}
-	b := new(big.Rat).SetFloat64(bound)
-	if b == nil {
-		return 0, false
-	}
-	return r.Cmp(b), true
-}
-
 func numberDisplay(v any) any {
 	if x, ok := v.(json.Number); ok {
 		return x.String()
@@ -745,9 +705,9 @@ func jsonValuesEqual(a, b any) bool {
 		if !isJSONNumber(b) {
 			return false
 		}
-		if ra, oka := numberRat(a); oka {
-			if rb, okb := numberRat(b); okb {
-				return ra.Cmp(rb) == 0
+		if da, oka := toJSONDecimal(a); oka {
+			if db, okb := toJSONDecimal(b); okb {
+				return da.cmp(db) == 0
 			}
 		}
 		fa, oka := toFloat(a)
