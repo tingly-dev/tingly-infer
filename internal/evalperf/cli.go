@@ -85,9 +85,9 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.IntVar(&f.opts.ConcurrencyRounds, "concurrency-rounds", 2, "rounds per concurrency level")
 	fs.DurationVar(&f.opts.StabilityDuration, "stability", 6*time.Second, "short stability run duration")
 	fs.IntVar(&f.opts.SwitchColdReps, "switch-cold-reps", 2, "cold model-switch repetitions (each reopens the model)")
-	fs.IntVar(&f.opts.ColdStartReps, "cold-start-reps", 2, "fresh-process order-to-ready repetitions")
+	fs.IntVar(&f.opts.ColdStartReps, "cold-start-reps", 2, fmt.Sprintf("fresh-process order-to-ready repetitions (1..%d)", maxColdStartReps))
 	fs.DurationVar(&f.opts.Timeout, "timeout", 3*time.Minute, "per-request deadline")
-	fs.DurationVar(&f.opts.MeasurementTimeout, "measurement-timeout", 0, "measure-child deadline (0 derives from the workload and is capped at 30m; explicit 10s..24h overrides the cap; cold-start probes keep 2m each)")
+	fs.DurationVar(&f.opts.MeasurementTimeout, "measurement-timeout", 0, "overall deadline shared by measure and cold-start probe children (0 derives from the workload and is capped at 30m; explicit 10s..24h overrides the cap)")
 	fs.StringVar(&f.opts.Name, "name", "", "override the model name in the report and output filename")
 	fs.StringVar(&f.hardware, "hardware", "", "override the hardware label in the output filename")
 	fs.BoolVar(&f.opts.SharedHost, "shared-host", true, "record in the fingerprint that the host is shared with other work")
@@ -193,7 +193,8 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 	defer os.RemoveAll(workDir)
 
 	fmt.Fprintf(stderr, "eval-perf: measuring %s on %s engine (%d threads); this takes about a minute\n", opts.Model, opts.Engine, opts.Threads)
-	measureReady, orderMS, reportPtr, err := runMeasurementChild(opts, workDir, f.verbose, stderr)
+	deadline := time.Now().Add(measurementTimeout(opts))
+	measureReady, orderMS, reportPtr, err := runMeasurementChild(opts, workDir, deadline, f.verbose, stderr)
 	if err != nil {
 		return 1, err
 	}
@@ -201,7 +202,7 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 	coldReps := []float64{orderMS}
 	openReps := []float64{measureReady.OpenMS}
 	for i := 1; i < opts.ColdStartReps; i++ {
-		ready, probeOrder, err := runProbeChild(opts, workDir, i, f.verbose, stderr)
+		ready, probeOrder, err := runProbeChild(opts, workDir, i, deadline, f.verbose, stderr)
 		if err != nil {
 			return 1, err
 		}
@@ -291,31 +292,37 @@ func runChild(configPath string, stderr io.Writer) error {
 }
 
 const (
-	// maxMeasurementTimeout caps the workload-derived measurement child
-	// deadline. The default workload's worst-case sum is 174m36s (58 request
-	// windows x 3m) while the actual default run takes about 80s; capping at
-	// 30m keeps a stuck or oversized run from blocking for hours while
-	// leaving ample headroom. -measurement-timeout overrides the cap.
+	// maxMeasurementTimeout caps the workload-derived overall measurement
+	// deadline shared by the measure child and cold-start probe children. The
+	// default workload's worst-case sum is 176m36s (58 request windows x 3m,
+	// 6s stability, 30s slack and one 2m probe child) while the actual default
+	// run takes about 80s; capping at 30m keeps a stuck or oversized run from
+	// blocking for hours while leaving ample headroom. -measurement-timeout
+	// overrides the cap.
 	maxMeasurementTimeout = 30 * time.Minute
 	// minMeasurementTimeout and maxExplicitMeasurementTimeout bound an
 	// explicit -measurement-timeout override.
 	minMeasurementTimeout         = 10 * time.Second
 	maxExplicitMeasurementTimeout = 24 * time.Hour
+	// maxColdStartReps bounds fresh-process cold-start measurements so probe
+	// children cannot multiply the run length without bound.
+	maxColdStartReps = 10
+	// defaultProbeTimeout is the per-probe child ceiling; probes also share the
+	// overall measurement deadline so they can never outlive the run budget.
+	defaultProbeTimeout = 2 * time.Minute
 )
 
-// measurementTimeout returns the measure child's overall deadline. An explicit
+// measurementTimeout returns the overall deadline for a measurement run, shared
+// by the measure child and the cold-start probe children. An explicit
 // opts.MeasurementTimeout overrides the derived budget; otherwise the deadline
 // is derived from the configured workload: every measurement request is
 // bounded by opts.Timeout, so count the worst-case sequential request windows
-// in measureAll plus the model open/close windows, the stability duration and
-// process startup slack. The derived value is capped at maxMeasurementTimeout
-// so a large-but-valid configuration cannot silently balloon the deadline to
-// hours.
+// in measureAll plus the model open/close windows, the stability duration,
+// the probe child windows and process startup slack. The derived value is
+// capped at maxMeasurementTimeout so a large-but-valid configuration cannot
+// silently balloon the deadline to hours.
 func measurementTimeout(opts Options) time.Duration {
 	if opts.MeasurementTimeout > 0 {
-		if opts.MeasurementTimeout > maxExplicitMeasurementTimeout {
-			return maxExplicitMeasurementTimeout
-		}
 		return opts.MeasurementTimeout
 	}
 	derived := derivedMeasurementTimeout(opts)
@@ -365,6 +372,8 @@ func derivedMeasurementTimeout(opts Options) time.Duration {
 	}
 	budget := satMulDuration(windows, timeout)
 	budget = satAddDuration(budget, stability)
+	probes := int64(max(opts.ColdStartReps, 1) - 1)
+	budget = satAddDuration(budget, satMulDuration(probes, defaultProbeTimeout))
 	return satAddDuration(budget, 30*time.Second)
 }
 
@@ -424,26 +433,53 @@ type childTimeoutError struct {
 }
 
 func (e *childTimeoutError) Error() string {
-	return fmt.Sprintf("eval-perf %s child: %v: child exceeded %s: %s", e.name, e.runErr, e.timeout, e.reason)
+	msg := fmt.Sprintf("eval-perf %s child: %v: child exceeded %s", e.name, e.runErr, e.timeout)
+	if e.reason != "" {
+		msg += ": " + e.reason
+	}
+	return msg
 }
 
 func (e *childTimeoutError) Unwrap() error { return e.runErr }
 
-func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.Writer) (readyInfo, float64, *Report, error) {
+// remainingBudget returns the timeout for one child launched inside the shared
+// overall measurement deadline: nominal when it is shorter than the remaining
+// budget, otherwise the remaining budget. A non-positive nominal means the
+// child may use the whole remaining budget.
+func remainingBudget(deadline time.Time, nominal time.Duration) (time.Duration, error) {
+	return remainingBudgetAt(time.Now(), deadline, nominal)
+}
+
+func remainingBudgetAt(now, deadline time.Time, nominal time.Duration) (time.Duration, error) {
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		return 0, errors.New("overall measurement deadline exceeded")
+	}
+	if nominal > 0 && nominal < remaining {
+		return nominal, nil
+	}
+	return remaining, nil
+}
+
+func runMeasurementChild(opts Options, workDir string, deadline time.Time, verbose bool, stderr io.Writer) (readyInfo, float64, *Report, error) {
+	timeout, err := remainingBudget(deadline, 0)
+	if err != nil {
+		return readyInfo{}, 0, nil, fmt.Errorf("measure child: %w (pass -measurement-timeout to raise the overall budget)", err)
+	}
 	readyPath := filepath.Join(workDir, "measure-ready.json")
 	resultPath := filepath.Join(workDir, "measure-result.json")
 	cfg := childConfig{Mode: "measure", Options: opts, ReadyPath: readyPath, ResultPath: resultPath}
-	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", measurementTimeout(opts), verbose, stderr)
+	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", timeout, verbose, stderr)
 	if err != nil {
 		var timeoutErr *childTimeoutError
 		if errors.As(err, &timeoutErr) {
-			hint := "reduce -reps, -long-reps, -concurrency-rounds, -timeout, -stability or -switch-cold-reps"
+			hint := "reducing -reps, -long-reps, -concurrency-rounds, -timeout, -stability, -switch-cold-reps or -cold-start-reps"
 			if opts.MeasurementTimeout <= 0 {
 				if derived := derivedMeasurementTimeout(opts); derived > maxMeasurementTimeout {
-					return readyInfo{}, 0, nil, fmt.Errorf("%w (derived measurement budget %s exceeds the %s cap; %s, or pass -measurement-timeout to override)", err, derived, maxMeasurementTimeout, hint)
+					return readyInfo{}, 0, nil, fmt.Errorf("%w (derived measurement budget %s exceeds the %s cap; pass -measurement-timeout to raise the deadline, or reduce flags such that the derived budget falls under the cap: %s)", err, derived, maxMeasurementTimeout, hint)
 				}
 			}
-			return readyInfo{}, 0, nil, fmt.Errorf("%w (pass -measurement-timeout to adjust the deadline, or %s)", err, hint)
+			return readyInfo{}, 0, nil, fmt.Errorf("%w (pass -measurement-timeout to adjust the deadline, or consider %s)", err, hint)
 		}
 		return readyInfo{}, 0, nil, err
 	}
@@ -458,10 +494,22 @@ func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.W
 	return ready, orderMS, &report, nil
 }
 
-func runProbeChild(opts Options, workDir string, index int, verbose bool, stderr io.Writer) (readyInfo, float64, error) {
+func runProbeChild(opts Options, workDir string, index int, deadline time.Time, verbose bool, stderr io.Writer) (readyInfo, float64, error) {
+	timeout, err := remainingBudget(deadline, defaultProbeTimeout)
+	if err != nil {
+		return readyInfo{}, 0, fmt.Errorf("probe-%d child: %w (reduce -cold-start-reps or pass -measurement-timeout to raise the overall budget)", index, err)
+	}
 	readyPath := filepath.Join(workDir, fmt.Sprintf("probe-%d-ready.json", index))
 	cfg := childConfig{Mode: "probe", Options: opts, ReadyPath: readyPath}
-	return spawnChild(cfg, opts, workDir, fmt.Sprintf("probe-%d", index), 2*time.Minute, verbose, stderr)
+	ready, orderMS, err := spawnChild(cfg, opts, workDir, fmt.Sprintf("probe-%d", index), timeout, verbose, stderr)
+	if err != nil {
+		var timeoutErr *childTimeoutError
+		if errors.As(err, &timeoutErr) {
+			return readyInfo{}, 0, fmt.Errorf("%w (reduce -cold-start-reps to skip probe children or pass -measurement-timeout to raise the overall budget)", err)
+		}
+		return readyInfo{}, 0, err
+	}
+	return ready, orderMS, nil
 }
 
 // lockedBuffer is a bytes.Buffer safe for concurrent writers. The child's
