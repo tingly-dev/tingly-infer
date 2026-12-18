@@ -53,7 +53,39 @@ func (r Reading) AvailablePercent() (float64, bool) {
 	if r.Total == 0 {
 		return 0, false
 	}
-	return float64(r.Available) / float64(r.Total) * 100, true
+	pct := float64(r.Available) / float64(r.Total) * 100
+	if !finiteNumber(pct) {
+		return 0, false
+	}
+	return pct, true
+}
+
+func finiteNumber(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// finitePSI reports whether every average is a finite, nonnegative percentage.
+func finitePSI(p *PSI) bool {
+	if p == nil {
+		return true
+	}
+	for _, stat := range []PSIStat{p.Some, p.Full} {
+		for _, v := range []float64{stat.Avg10, stat.Avg60, stat.Avg300} {
+			if !finiteNumber(v) || v < 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sanitizePSI clones p when every field is finite and nonnegative, and drops
+// the whole PSI block otherwise. JSON cannot encode NaN or Inf, so a broken
+// or hostile probe reading must never reach /healthz.
+func sanitizePSI(p *PSI) *PSI {
+	if p == nil || !finitePSI(p) {
+		return nil
+	}
+	clone := *p
+	return &clone
 }
 
 // Probe samples host memory. Implementations are safe for concurrent reads and
@@ -90,19 +122,28 @@ func DefaultConfig() Config {
 }
 
 // Validate rejects thresholds that could not drive hysteresis or would make
-// sampling thrash. A disabled config is always valid.
+// sampling thrash. Non-finite percentages are rejected even when disabled so
+// status output always encodes as JSON; other checks apply only when enabled.
 func (c Config) Validate() error {
+	if !finiteNumber(c.LowPercent) {
+		return fmt.Errorf("memory pressure low percent must be finite, got %g", c.LowPercent)
+	}
+	if !finiteNumber(c.HighPercent) {
+		return fmt.Errorf("memory pressure high percent must be finite, got %g", c.HighPercent)
+	}
+	if !finiteNumber(c.CriticalPercent) {
+		return fmt.Errorf("memory pressure critical percent must be finite, got %g", c.CriticalPercent)
+	}
 	if !c.Enabled {
 		return nil
 	}
-	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
-	if !finite(c.LowPercent) || c.LowPercent <= 0 || c.LowPercent >= 100 {
+	if c.LowPercent <= 0 || c.LowPercent >= 100 {
 		return fmt.Errorf("memory pressure low percent must be in (0, 100), got %g", c.LowPercent)
 	}
-	if !finite(c.HighPercent) || c.HighPercent <= c.LowPercent || c.HighPercent > 100 {
+	if c.HighPercent <= c.LowPercent || c.HighPercent > 100 {
 		return fmt.Errorf("memory pressure high percent must be greater than low percent and at most 100, got %g", c.HighPercent)
 	}
-	if !finite(c.CriticalPercent) || c.CriticalPercent < 0 || c.CriticalPercent >= c.LowPercent {
+	if c.CriticalPercent < 0 || c.CriticalPercent >= c.LowPercent {
 		return fmt.Errorf("memory pressure critical percent must be 0 or in (0, low percent), got %g", c.CriticalPercent)
 	}
 	if c.Interval <= 0 || c.Interval > time.Hour {
@@ -284,10 +325,20 @@ func (c *Controller) Status() Status {
 	s := Status{
 		Enabled: c.cfg.Enabled, State: c.state,
 		AvailableBytes: c.reading.Available, TotalBytes: c.reading.Total,
-		LowPercent: c.cfg.LowPercent, HighPercent: c.cfg.HighPercent, CriticalPercent: c.cfg.CriticalPercent,
 		LastProbe: c.lastProbe, LastAction: c.lastAction,
 		Actions: c.actions, ProbeErrors: c.probeErrors, Transitions: c.transitions,
 		OSPressure: c.reading.OSPressure, Error: c.lastErr,
+	}
+	// NewController validates finite thresholds, but keep Status JSON-safe even
+	// if a zero-value Controller is constructed directly.
+	if finiteNumber(c.cfg.LowPercent) {
+		s.LowPercent = c.cfg.LowPercent
+	}
+	if finiteNumber(c.cfg.HighPercent) {
+		s.HighPercent = c.cfg.HighPercent
+	}
+	if finiteNumber(c.cfg.CriticalPercent) {
+		s.CriticalPercent = c.cfg.CriticalPercent
 	}
 	if c.cfg.Enabled {
 		s.Interval, s.Cooldown = c.cfg.Interval.String(), c.cfg.Cooldown.String()
@@ -296,18 +347,12 @@ func (c *Controller) Status() Status {
 		if pct, ok := c.reading.AvailablePercent(); ok {
 			s.AvailablePercent = pct
 		}
-		if c.reading.PSI != nil {
-			psi := *c.reading.PSI
-			s.PSI = &psi
-		}
+		s.PSI = sanitizePSI(c.reading.PSI)
 	}
 	return s
 }
 
 func cloneReading(r Reading) Reading {
-	if r.PSI != nil {
-		psi := *r.PSI
-		r.PSI = &psi
-	}
+	r.PSI = sanitizePSI(r.PSI)
 	return r
 }

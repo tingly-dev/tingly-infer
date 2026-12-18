@@ -51,7 +51,6 @@ func (s *serviceSettings) pressurePolicy() (infer.MemoryPressurePolicy, error) {
 		p.Enabled = true
 	case "off", "false", "disabled":
 		p.Enabled = false
-		return p, nil
 	default:
 		return p, fmt.Errorf("memory pressure mode must be on or off, got %q", s.memoryPressure)
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -392,6 +393,20 @@ func TestMemoryPressureConfig(t *testing.T) {
 	svc := &serviceSettings{memoryPressure: "off"}
 	if p, err := svc.pressurePolicy(); err != nil || p.Enabled {
 		t.Fatalf("off: %+v %v", p, err)
+	}
+	svc = &serviceSettings{memoryPressure: "off", pressureLow: math.NaN()}
+	if _, err := svc.pressurePolicy(); err == nil {
+		t.Fatal("accepted non-finite threshold with off")
+	}
+	fs = configFlags()
+	if err := fs.Set("memory-pressure", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Set("memory-pressure-low", "NaN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateMemoryPressureFlags(fs); err == nil {
+		t.Fatal("accepted non-finite flag with off")
 	}
 	svc = &serviceSettings{memoryPressure: "bogus"}
 	if _, err := svc.pressurePolicy(); err == nil {

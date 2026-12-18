@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -412,6 +413,48 @@ func TestMemoryPressureTransitionsHealthAndMetrics(t *testing.T) {
 	step(90, 7*time.Second)
 	if ps := m.MemoryPressureStatus(); ps.State != "pressure" || ps.Actions != 2 {
 		t.Fatalf("re-entry: %+v", ps)
+	}
+}
+
+func TestMemoryPressureDropsNonFinitePSIFromHealthz(t *testing.T) {
+	m := fakeManager(t, 0, "m")
+	defer m.Close()
+	loadTestModel(t, m, "m")
+	m.handler = m.newHandler()
+	probe := &fakePressureProbe{reading: memory.Reading{
+		Available: 500, Total: 1000,
+		PSI: &memory.PSI{Some: memory.PSIStat{Avg10: math.NaN()}, Full: memory.PSIStat{Avg60: math.Inf(1)}},
+	}}
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(time.Unix(600, 0))
+	ps := m.MemoryPressureStatus()
+	if ps.PSI != nil || ps.State != "normal" {
+		t.Fatalf("non-finite PSI survived: %+v", ps)
+	}
+	if _, err := json.Marshal(ps); err != nil {
+		t.Fatalf("status JSON: %v", err)
+	}
+	w := httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+	if w.Code != 200 || !json.Valid(w.Body.Bytes()) {
+		t.Fatalf("healthz %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		MemoryPressure MemoryPressureStatus `json:"memory_pressure"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.MemoryPressure.PSI != nil || body.MemoryPressure.State != "normal" {
+		t.Fatalf("healthz carried PSI: %+v\n%s", body.MemoryPressure, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	m.ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	if w.Code != 200 {
+		t.Fatalf("metrics %d: %s", w.Code, w.Body.String())
 	}
 }
 
