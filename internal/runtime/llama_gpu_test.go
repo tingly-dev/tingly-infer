@@ -48,7 +48,7 @@ func TestLlamaGPUCheckpoint(t *testing.T) {
 	if r, err := Open(path, opts); err == nil {
 		r.Close()
 		t.Fatal("GPU request fell back to CPU")
-	} else if !strings.Contains(err.Error(), "no matching local llama GPU") {
+	} else if !strings.Contains(err.Error(), "no GPU device matching") || !strings.Contains(err.Error(), "CPU only") {
 		t.Fatal(err)
 	}
 	opts.GPUDevice = os.Getenv("TINGLY_INFER_GPU_DEVICE")
