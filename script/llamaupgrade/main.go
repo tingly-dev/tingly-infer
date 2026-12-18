@@ -507,7 +507,7 @@ func followUps(o options, rep *report) []string {
 		out = append(out, "run the integration gate printed above before moving the pin")
 	}
 	if rep.Behavior != nil {
-		for _, key := range []string{"chat", "embedding", "vision"} {
+		for _, key := range []string{"chat", "embedding", "vision", "audio"} {
 			if rep.Behavior.Checks[key].Status == "NO_BASELINE" {
 				out = append(out, "record or refresh the baseline: `go run ./script/llamaupgrade -write-baseline`")
 				break

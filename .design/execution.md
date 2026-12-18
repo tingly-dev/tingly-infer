@@ -87,7 +87,7 @@ task llama:upgrade-check VERSION=b13368 -- -full # 另外运行 task e2e 与 1 �
 
 **结果（2026-12-18，升级到 v1.2.0 / b13368）**　v1.2.0 的稳定标签本身只有 `nightly-tag.txt`（指向 b13368，与 v1.2.0 同一提交），对 `VERSION=v1.2.0` 检查在发行产物门槛报 `NO-GO`。改用 b13368 后首次检查因绑定仍要求 `llama_version()="1.1.1-dev"` 且两个 mtmd helper 结构体变大而报 `NO-GO`：`sizeof(mtmd_helper_video_init_params)` 40→48（新增 `no_pixel_aspect`），`sizeof(mtmd_helper_init_opt)` 40→56（新增 `audio_resample_sinc`）；0 个 required 符号缺失、317 条声明无变化。更新头文件、重新生成绑定与 surface（库版本 `1.2.0-dev`）并更新安装清单后复检：0 符号缺失、0 声明变化、122 个布局值无变化、绑定加载通过、十二项对拍基线逐值一致（重录后除 `pin`/`created` 外无 diff），`-full` 的 e2e（默认资产 16 pass/3 skip/0 fail）与 1 分钟 soak 通过，显式导出音频与生图资产后完整 e2e 19/19 pass，结论 `GO`。同一次升级因上游不再发布 macOS x64 归档而移除 darwin-amd64 目标；`darwin-arm64` 保留。
 
-移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`internal/llamapack/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
+移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`internal/llamapack/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；移动 pin 后用 `task parity:record` 重录 [benchmark/baseline/parity.json](../benchmark/baseline/parity.json)，并以 `git diff` 对照旧基线审阅每一项变化；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
 **限制**　绑定 surface 的符号与静态符号清单分别校验；`-surface` 可指向其他清单。交叉目标只做符号检查，绑定与行为门槛记为 caveat；头文件缺失同样降级为 caveat，只有摘要不一致或布局变化才是阻断项。工具在宿主目标上运行，`-pin-lib` 默认选 `lib/<pin>/` 下本机 OS/架构的已安装 profile（优先 cpu，也可由 `YZMA_LIB` 覆盖），交叉目标只能做符号检查；布局偏移与 logits 数值与平台/CPU 相关；声明解析覆盖公开头文件中的函数声明，不覆盖宏生成的 ABI 细节；`-symbols-only` 与 `-dir` 不验证发行摘要。Windows 需要 `dumpbin`。
 

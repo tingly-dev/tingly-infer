@@ -20,7 +20,7 @@ type Asset struct {
 // The CUDA packages also need the corresponding runtime archive. Windows
 // cudart archives omit the build number (cudart-llama-bin-win-cuda-...), while
 // Linux ones include it (cudart-llama-b13368-bin-ubuntu-cuda-...).
-// Upstream stopped publishing macOS x64 archives after b13171, so darwin-amd64
+// Upstream stopped publishing macOS x64 archives as of b13358, so darwin-amd64
 // targets are no longer pinned; macOS arm64 (Metal) remains supported.
 var Packages = map[string][]Asset{
 	"linux-amd64-cpu": {
