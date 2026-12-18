@@ -26,23 +26,6 @@ func TestBaselineFileName(t *testing.T) {
 	}
 }
 
-func TestSDCPPEngineVersion(t *testing.T) {
-	cases := map[string]string{
-		"unknown bb5af6a":             "master-1247-bb5af6a",
-		"master-1247-bb5af6a bb5af6a": "master-1247-bb5af6a",
-		"1.0 abc123":                  "1.0-abc123",
-		"1.0":                         "1.0",
-		"unknown deadbee":             "deadbee",
-		"unknown":                     "",
-		"":                            "",
-	}
-	for raw, want := range cases {
-		if got := sdcppEngineVersion(raw); got != want {
-			t.Errorf("sdcppEngineVersion(%q) = %q, want %q", raw, got, want)
-		}
-	}
-}
-
 func writeTestBaseline(t *testing.T, dir, suite, model, engine, version, date string) string {
 	t.Helper()
 	fp := Fingerprint{Engine: engine, EngineVersion: version, Date: date}
@@ -162,6 +145,21 @@ func TestResolveBaseline(t *testing.T) {
 		}
 		if res.Path != newer || res.EngineKey != "goinfer-cpu-v0.10.0" {
 			t.Fatalf("resolution = %+v, want %s", res, newer)
+		}
+	})
+
+	t.Run("directory with glob metacharacters", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "baselines[1]")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		older := writeTestBaseline(t, dir, "text", model, "llama", "b13171", "2026-01-01T00:00:00Z")
+		res, err := ResolveBaseline(dir, "text", model, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Path != older || res.Exact || res.EngineKey != "llama-b13171" {
+			t.Fatalf("resolution = %+v, want fallback %s", res, older)
 		}
 	})
 

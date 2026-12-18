@@ -85,12 +85,12 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
   │                → 模型切换（热/冷重开）→ 内存快照 → 换用前缀缓存实例 → 缓存命中 → 磁盘
   ├─ 冷启动探针子进程（可选重复）：Open → 记录就绪 → 退出
   ↓
-JSON 报告 eval/perf/<model>.<hardware>.json ──→ 表格；--compare 基线 → 分维度变化与判定
+JSON 报告 eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json ──→ 表格；--compare 基线 → 分维度变化与判定
 ```
 
 ### 运行与基线
 
-默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；选择 `auto`/`llama` 时，显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU；显式 `-engine cpu` 不使用库路径。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>.json`，文件名中的硬件标签由 CPU 型号、引擎和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-8t`），可用 `-hardware`/`-name` 覆盖。
+默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；选择 `auto`/`llama` 时，显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU；显式 `-engine cpu` 不使用库路径。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`，文件名中的 slug 由 CPU 型号、引擎、引擎版本和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t`、`apple-m4-llama-b13171-8t`），因此升级引擎后会生成新文件而不是覆盖旧基线；`-name` 覆盖模型名，`-hardware` 完全覆盖生成的 slug（需要自行保留版本信息）。
 
 ```sh
 # 准备权重（已有缓存时无需下载）
@@ -101,15 +101,15 @@ task eval:perf ENGINE=cpu
 
 # 同一配置重跑并与已提交基线比较（指纹不一致会警告但仍输出对比）
 # 自动输出路径若与基线相同会改写到 .local/eval-perf/，不会覆盖已提交基线
-task eval:perf ENGINE=cpu COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
+task eval:perf ENGINE=cpu COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
 # 显式指定 OUT 与基线相同会被拒绝
-task eval:perf ENGINE=cpu OUT=.local/new.json COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json
+task eval:perf ENGINE=cpu OUT=.local/new.json COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
 
 # llama.cpp 路径
 task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 ```
 
-已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得，配置和原始重复样本都写在报告里。`eval/perf/` 只保存报告 JSON，不保存权重。
+已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得（另有 Apple M2 Max / M4 的 macOS arm64 报告），配置和原始重复样本都写在报告里；2026-12-18 起旧报告已按引擎版本重命名（GoInfer `v0.27.0`、llama.cpp `b13171`）。`eval/perf/` 只保存报告 JSON，不保存权重。
 
 整次测量的总截止时间由 `measurementTimeout` 按配置的工作量推导（测量请求窗口数 × 每请求 `-timeout`，加上稳定性时长、冷启动探针子进程窗口与 30 秒启动余量），默认配置的最坏情况为 176m36s（测量 174m36s + 1 个探针 2m），但推导值封顶为 30 分钟，避免配置过大或子进程挂起时一次测量阻塞数小时；默认运行约 80 秒，不受影响。测量子进程与冷启动探针子进程共享这一总截止时间，探针还能由 `-cold-start-reps`（限制 1..10）控制数量，每个探针另受固定 2 分钟上限约束（不随 `-timeout` 缩短，避免较慢的模型打开被误杀）。确需更长预算时用 `-measurement-timeout <dur>` 显式覆盖（10 秒到 24 小时，覆盖整次测量共享的总截止时间）；否则子进程超时会报出实际截止时间，并给出可调低的参数（`-reps`、`-long-reps`、`-concurrency-rounds`、`-timeout`、`-stability`、`-switch-cold-reps`、`-cold-start-reps`）以及显式覆盖选项。推导与乘法使用饱和运算，极大的重复次数或超时值不会溢出成负数或极小的截止时间。
 
@@ -124,13 +124,14 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 | `model_sha256` | GGUF 全文 SHA-256 |
 | `quant` | GGUF 量化类型（如 `Q8_0`） |
 | `engine` | `goinfer-cpu` 或 `llama`（与质量评测基线一致） |
+| `engine_version` | GoInfer 模块版本（如 `v0.27.0`）、llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`），与质量基线规则一致 |
 | `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13368>` |
 | `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
 | `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`，另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
 | `os` | `GOOS/GOARCH` |
 | `date` | 生成时间（RFC3339 UTC） |
 
-`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
+`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段（含 `engine_version`）；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
 
 ### 维度与口径
 
@@ -161,7 +162,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量总超时（含溢出饱和、冷启动探针子进程固定 2 分钟上限并共享总截止时间、`-cold-start-reps` 上限校验，以及显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。整次测量的总截止时间由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长、模型打开次数与冷启动探针子进程）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；测量子进程与冷启动探针子进程共享该截止时间，每个探针另受 2 分钟上限约束，`-cold-start-reps` 限制在 1..10；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签（包含引擎版本）与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量总超时（含溢出饱和、冷启动探针子进程固定 2 分钟上限并共享总截止时间、`-cold-start-reps` 上限校验，以及显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。整次测量的总截止时间由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长、模型打开次数与冷启动探针子进程）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；测量子进程与冷启动探针子进程共享该截止时间，每个探针另受 2 分钟上限约束，`-cold-start-reps` 限制在 1..10；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 

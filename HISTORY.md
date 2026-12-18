@@ -56,7 +56,7 @@ Qwen2.5-0.5B Instruct Q8_0（`ca59ca7f…844e`，644.4 MiB），2048 上下文�
 起止 loadavg 和 `shared_host` 写进指纹，只作溯源，不参与可比性判定。
 
 新增 `tingly-infer eval-perf`（`task eval:perf`，[实现](internal/evalperf/measure.go)）和
-`eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json` 基线。约 82 秒完成全部维度：
+`eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json` 基线。约 82 秒完成全部维度：
 
 | 维度 | 结果（中位数，范围） |
 |---|---:|

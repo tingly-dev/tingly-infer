@@ -133,6 +133,7 @@
         "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "quant": "Q8_0",
         "engine": "goinfer-cpu",
+        "engine_version": "v0.27.0",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "cpu",
@@ -461,6 +462,7 @@
         "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "quant": "Q8_0",
         "engine": "llama",
+        "engine_version": "b13171",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "cpu",

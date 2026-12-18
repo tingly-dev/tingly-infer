@@ -89,16 +89,16 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.DurationVar(&f.opts.Timeout, "timeout", 3*time.Minute, "per-request deadline")
 	fs.DurationVar(&f.opts.MeasurementTimeout, "measurement-timeout", 0, "overall deadline shared by measure and cold-start probe children (0 derives from the workload and is capped at 30m; explicit 10s..24h overrides the cap)")
 	fs.StringVar(&f.opts.Name, "name", "", "override the model name in the report and output filename")
-	fs.StringVar(&f.hardware, "hardware", "", "override the hardware label in the output filename")
+	fs.StringVar(&f.hardware, "hardware", "", "override the generated hardware-engine-version-thread slug in the output filename")
 	fs.BoolVar(&f.opts.SharedHost, "shared-host", true, "record in the fingerprint that the host is shared with other work")
 	fs.StringVar(&f.opts.Scope, "scope", "eval-perf", "prefix-cache scope used by the cache-hit dimension")
-	fs.StringVar(&f.out, "out", "", "report path (default eval/perf/<model>.<hardware>.json; - prints without writing)")
+	fs.StringVar(&f.out, "out", "", "report path (default eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json; - prints without writing)")
 	fs.StringVar(&f.compare, "compare", "", "baseline report JSON to compare against after measuring")
 	fs.BoolVar(&f.verbose, "verbose", false, "print measurement stages and child messages to stderr")
 	fs.StringVar(&f.evalChild, "eval-child", "", "internal: run one child measurement from this config file")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: tingly-infer eval-perf [flags]")
-		fmt.Fprintln(stderr, "measure local inference performance and write eval/perf/<model>.<hardware>.json")
+		fmt.Fprintln(stderr, "measure local inference performance and write eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

@@ -5,6 +5,7 @@
     "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "quant": "Q8_0",
     "engine": "llama",
+    "engine_version": "b13171",
     "runtime_version": "test-runtime",
     "config": {
       "backend": "cpu",

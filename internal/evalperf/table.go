@@ -13,8 +13,8 @@ import (
 // numbers plus all raw samples.
 func FormatTable(r Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "local performance eval  model=%s  id=%s  engine=%s  quant=%s\n",
-		r.Model.Name, r.Model.ID, r.Fingerprint.Engine, r.Fingerprint.Quant)
+	fmt.Fprintf(&b, "local performance eval  model=%s  id=%s  engine=%s  engine_version=%s  quant=%s\n",
+		r.Model.Name, r.Model.ID, r.Fingerprint.Engine, orDash(r.Fingerprint.EngineVersion), r.Fingerprint.Quant)
 	fmt.Fprintf(&b, "runtime=%s  os=%s  date=%s\n",
 		r.Fingerprint.RuntimeVersion, r.Fingerprint.OS, r.Fingerprint.Date)
 	fmt.Fprintf(&b, "cpu=%s  cores=%d  ram_mib=%d  gpu=%s  loadavg=%s -> %s  shared_host=%t\n",
