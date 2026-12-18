@@ -965,6 +965,181 @@ func TestOffloadPendingUnlinkDoesNotEvictDiskEntry(t *testing.T) {
 	}
 }
 
+// Bytes of an entry removed while its write is in flight stay charged to
+// disk_bytes until the write returns, but must not make disk pressure evict
+// a live disk-cached entry.
+func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const fp = "model-a"
+	_, sample, err := (&offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}).Offload(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(sample))
+	tier := newTier(t, OffloadConfig{HostBytes: 2 * size, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	has := func(ids []int) bool {
+		for el := tier.lru.Front(); el != nil; el = el.Next() {
+			if slices.Equal(el.Value.(*offloaded).tokens, ids) {
+				return true
+			}
+		}
+		return false
+	}
+	a, b, c, d, e := seq(1, 4), seq(10, 4), seq(20, 4), seq(30, 4), seq(40, 4)
+	put(a)
+	put(b)
+	put(c)
+	tier.drain()
+	if s := tier.Stats(); s.DiskBytes != size || !has(a) {
+		t.Fatalf("setup: %+v", s)
+	}
+	writing, releaseWrite := make(chan struct{}, 8), make(chan struct{})
+	var onceWrite sync.Once
+	openWrite := func() { onceWrite.Do(func() { close(releaseWrite) }) }
+	t.Cleanup(openWrite)
+	tier.beforeWrite = func() { writing <- struct{}{}; <-releaseWrite }
+	put(d) // queues b to the writer
+	<-writing
+	if n := tier.forgetCountIf(func(r *offloaded) bool { return slices.Equal(r.tokens, b) }); n != 1 {
+		t.Fatalf("removed %d entries; want 1", n)
+	}
+	held := tier.Stats()
+	if held.DiskBytes != 2*size || held.WritingBytes != size || held.PendingWrites != 1 {
+		t.Fatalf("in-flight removal not charged: %+v", held)
+	}
+	put(e)
+	mid := tier.Stats()
+	if !has(a) || has(c) {
+		t.Fatalf("disk pressure evicted the cached entry instead of the new spill: entries %d, evictions %d", mid.Entries, mid.Evictions)
+	}
+	if mid.Evictions != 1 || mid.DiskBytes != 2*size || mid.DiskBytes > mid.DiskBudget {
+		t.Fatalf("after spill: %+v", mid)
+	}
+	openWrite()
+	tier.drain()
+	after := tier.Stats()
+	if !has(a) || after.DiskBytes != size || after.PendingWrites != 0 || after.WritingBytes != 0 || len(files(t, root)) != 1 {
+		t.Fatalf("after write: %+v, files %v", after, files(t, root))
+	}
+}
+
+// A transient unlink error is retried by the writer and the file is removed.
+func TestOffloadUnlinkRetriesTransientFailure(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
+	tier.drain()
+	victim := tier.lru.Back().Value.(*offloaded)
+	diskPath := victim.path
+	var mu sync.Mutex
+	attempts := 0
+	tier.removeFile = func(path string) error {
+		mu.Lock()
+		attempts++
+		n := attempts
+		mu.Unlock()
+		if n < maxUnlinkAttempts {
+			return errors.New("transient unlink failure")
+		}
+		return os.Remove(path)
+	}
+	if n := tier.forgetCountIf(func(r *offloaded) bool { return r == victim }); n != 1 {
+		t.Fatalf("removed %d entries; want 1", n)
+	}
+	tier.drain()
+	mu.Lock()
+	got := attempts
+	mu.Unlock()
+	if got != maxUnlinkAttempts {
+		t.Fatalf("unlink attempts = %d; want %d", got, maxUnlinkAttempts)
+	}
+	if st := tier.Stats(); st.UnlinkFailures != 0 {
+		t.Fatalf("transient failure counted: %+v", st)
+	}
+	if _, err := os.Stat(diskPath); !os.IsNotExist(err) {
+		t.Fatalf("file kept after retry succeeded: %v", err)
+	}
+}
+
+// A persistent unlink error is reported and the file is left for Close or
+// the operator to remove.
+func TestOffloadUnlinkFailureReported(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
+	tier.drain()
+	victim := tier.lru.Back().Value.(*offloaded)
+	diskPath := victim.path
+	attempts := 0
+	tier.removeFile = func(path string) error {
+		attempts++
+		return errors.New("permanent unlink failure")
+	}
+	if n := tier.forgetCountIf(func(r *offloaded) bool { return r == victim }); n != 1 {
+		t.Fatalf("removed %d entries; want 1", n)
+	}
+	tier.drain()
+	if attempts != maxUnlinkAttempts {
+		t.Fatalf("unlink attempts = %d; want %d", attempts, maxUnlinkAttempts)
+	}
+	if st := tier.Stats(); st.UnlinkFailures != 1 || st.DiskBytes != 0 || st.Entries != 0 {
+		t.Fatalf("failure not reported: %+v", st)
+	}
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("failed unlink lost track of file: %v", err)
+	}
+	tier.Close()
+	if _, err := os.Stat(filepath.Dir(diskPath)); !os.IsNotExist(err) {
+		t.Fatalf("Close did not remove the private directory: %v", err)
+	}
+}
+
+// A failed deletion after restoring a claimed file is also retried by the
+// writer instead of leaking the file until Close.
+func TestOffloadRestoreUnlinkRetries(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
+	tier.drain()
+	c := tier.claim(tier.lru.Back().Value.(*offloaded))
+	if c == nil || c.path == "" {
+		t.Fatal("entry did not spill")
+	}
+	diskPath := c.path
+	var mu sync.Mutex
+	attempts := 0
+	tier.removeFile = func(path string) error {
+		mu.Lock()
+		attempts++
+		n := attempts
+		mu.Unlock()
+		if n == 1 {
+			return errors.New("busy")
+		}
+		return os.Remove(path)
+	}
+	if err := tier.load(c, &offKV{}); err != nil {
+		t.Fatal(err)
+	}
+	tier.drain()
+	mu.Lock()
+	got := attempts
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("unlink attempts = %d; want 2", got)
+	}
+	if st := tier.Stats(); st.UnlinkFailures != 0 || st.Restores != 1 {
+		t.Fatalf("restore unlink retry: %+v", st)
+	}
+	if _, err := os.Stat(diskPath); !os.IsNotExist(err) {
+		t.Fatalf("claimed file kept after retry: %v", err)
+	}
+}
+
 // The state copy runs outside the pool lock. A request for the session
 // being copied waits for it, and forgetting it meanwhile discards the copy.
 func TestOffloadSnapshotOutsidePoolLock(t *testing.T) {

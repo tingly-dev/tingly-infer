@@ -273,6 +273,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 			g("kv_offload_pending_writes", "Offloaded KV disk writes queued or in flight, including removed entries until the write returns.", float64(o.PendingWrites))
 			g("kv_offload_writing_bytes", "Offloaded KV bytes held in RAM until their disk write completes.", float64(o.WritingBytes))
 			c("kv_offload_write_failures", "Offloaded KV disk writes that failed.", float64(o.WriteFailures))
+			c("kv_offload_unlink_failures", "Offloaded KV disk files that could not be unlinked after retries.", float64(o.UnlinkFailures))
 		}
 		if placement == nil {
 			placement = st.Placement

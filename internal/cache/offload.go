@@ -70,6 +70,10 @@ type OffloadStats struct {
 	PendingWrites int    `json:"pending_writes"`
 	WritingBytes  int64  `json:"writing_bytes"`
 	WriteFailures uint64 `json:"write_failures"`
+	// UnlinkFailures counts removed disk files that could not be unlinked
+	// after retries. Their files stay in the private directory for Close or
+	// the operator to remove.
+	UnlinkFailures uint64 `json:"unlink_failures"`
 	// Process-level host RAM held by offloaded KV across all models that
 	// share the ledger, and its limit (omitted when unlimited).
 	ProcessHostBytes int64 `json:"process_host_bytes"`
@@ -90,34 +94,61 @@ const offloadMagic = "TIKV1\x00"
 // Disk spills are queued to one background writer; the payload stays in RAM
 // until the file is complete, so a restore never reads a partial file.
 type Tier struct {
-	mu          sync.Mutex
-	cond        *sync.Cond // writer work, writer idle, Close
-	cfg         OffloadConfig
-	host        *memory.HostBudget
-	dir         string
-	lru         *list.List // front is most recently offloaded
-	queue       []*offloaded
-	unlinkQueue []string // disk files to remove on the writer
-	busy        bool     // the writer holds an entry outside the lock
-	nextUnlink  bool     // alternate unlinks with queued writes
-	closed      bool
-	done        sync.WaitGroup
-	stats       OffloadStats
+	mu                sync.Mutex
+	cond              *sync.Cond // writer work, writer idle, Close
+	cfg               OffloadConfig
+	host              *memory.HostBudget
+	dir               string
+	lru               *list.List // front is most recently offloaded
+	queue             []*offloaded
+	unlinkQueue       []unlinkJob // disk files to remove on the writer
+	unlinking         bool        // writer is unlinking outside the lock
+	inflightDiskBytes int64       // bytes of the current disk write charged to DiskBytes
+	busy              bool        // the writer holds an entry outside the lock
+	nextUnlink        bool        // alternate unlinks with queued writes
+	closed            bool
+	done              sync.WaitGroup
+	stats             OffloadStats
 	// beforeWrite is a test hook run by the writer outside the lock.
 	beforeWrite func()
 	// beforeUnlink is a test hook run by the writer before unlinking a
 	// queued KV file, outside the lock.
 	beforeUnlink func(path string)
+	// removeFile replaces os.Remove for KV file removal; nil uses os.Remove.
+	// Tests use it to simulate filesystem errors.
+	removeFile func(path string) error
 }
 
-func unlink(path string, hook func(string)) {
+const (
+	maxUnlinkAttempts = 3
+	unlinkRetryDelay  = 10 * time.Millisecond
+)
+
+type unlinkJob struct {
+	path     string
+	attempts uint8
+}
+
+func unlink(path string, hook func(string), remove func(string) error) error {
 	if path == "" {
-		return
+		return nil
 	}
 	if hook != nil {
 		hook(path)
 	}
-	os.Remove(path)
+	return removePath(path, remove)
+}
+
+// removePath removes path, treating an already missing file as success.
+func removePath(path string, remove func(string) error) error {
+	if remove == nil {
+		remove = os.Remove
+	}
+	err := remove(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // enqueueUnlinkLocked schedules path for removal by the writer, outside
@@ -125,11 +156,39 @@ func unlink(path string, hook func(string)) {
 // removed, so pending unlinks do not count against the disk budget.
 // Callers must hold t.mu.
 func (t *Tier) enqueueUnlinkLocked(path string) {
+	t.requeueUnlinkLocked(path, 0)
+}
+
+// requeueUnlinkLocked appends a failed unlink for the writer to retry.
+// attempts is the number of attempts already made outside the queue.
+// Callers must hold t.mu.
+func (t *Tier) requeueUnlinkLocked(path string, attempts uint8) {
 	if path == "" {
 		return
 	}
-	t.unlinkQueue = append(t.unlinkQueue, path)
+	t.unlinkQueue = append(t.unlinkQueue, unlinkJob{path: path, attempts: attempts})
 	t.cond.Broadcast()
+}
+
+// unlinkNow removes a claimed file outside the lock. On failure the path is
+// queued for the writer to retry, or counted when the tier is closed.
+func (t *Tier) unlinkNow(path string) {
+	if path == "" {
+		return
+	}
+	t.mu.Lock()
+	remove := t.removeFile
+	t.mu.Unlock()
+	if removePath(path, remove) == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		t.stats.UnlinkFailures++
+		return
+	}
+	t.requeueUnlinkLocked(path, 1)
 }
 
 type place uint8
@@ -242,7 +301,7 @@ func (t *Tier) Close() {
 func (t *Tier) drain() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for (len(t.queue) > 0 || t.busy || len(t.unlinkQueue) > 0) && !t.closed {
+	for (len(t.queue) > 0 || t.busy || len(t.unlinkQueue) > 0 || t.unlinking) && !t.closed {
 		t.cond.Wait()
 	}
 }
@@ -370,7 +429,13 @@ func (t *Tier) balanceLocked() {
 	for el := t.lru.Back(); el != nil && t.stats.HostBytes-t.stats.WritingBytes > t.cfg.HostBytes; {
 		prev := el.Prev()
 		if r := el.Value.(*offloaded); r.at == inHost {
-			if t.dir == "" || t.closed || r.size > t.cfg.DiskBytes || t.stats.WritingBytes > 0 && t.stats.WritingBytes+r.size > t.cfg.HostBytes {
+			// An in-flight write keeps its bytes in stats.DiskBytes until it
+			// returns and cannot be evicted to make room synchronously, so
+			// spills that would exceed the disk budget are dropped rather
+			// than displacing live cached disk entries.
+			if t.dir == "" || t.closed || r.size > t.cfg.DiskBytes ||
+				t.stats.WritingBytes > 0 && t.stats.WritingBytes+r.size > t.cfg.HostBytes ||
+				t.inflightDiskBytes > 0 && t.stats.DiskBytes+r.size > t.cfg.DiskBytes {
 				t.stats.Evictions++
 				t.removeLocked(r)
 			} else {
@@ -408,12 +473,30 @@ func (t *Tier) writer() {
 			t.cond.Wait()
 		}
 		if len(t.unlinkQueue) > 0 && (len(t.queue) == 0 || t.nextUnlink) {
-			path, hook := t.unlinkQueue[0], t.beforeUnlink
-			t.mu.Unlock()
-			unlink(path, hook)
-			t.mu.Lock()
-			t.unlinkQueue[0] = ""
+			job, hook, remove := t.unlinkQueue[0], t.beforeUnlink, t.removeFile
+			t.unlinkQueue[0] = unlinkJob{}
 			t.unlinkQueue = t.unlinkQueue[1:]
+			t.unlinking = true
+			t.mu.Unlock()
+			err := unlink(job.path, hook, remove)
+			t.mu.Lock()
+			t.unlinking = false
+			if err != nil {
+				if job.attempts+1 < maxUnlinkAttempts {
+					job.attempts++
+					t.unlinkQueue = append(t.unlinkQueue, job)
+					// Back off only when nothing else is waiting, so a slow
+					// or transient failure does not spin or starve writes.
+					if len(t.queue) == 0 && len(t.unlinkQueue) == 1 && !t.closed {
+						delay := time.Duration(job.attempts) * unlinkRetryDelay
+						t.mu.Unlock()
+						time.Sleep(delay)
+						t.mu.Lock()
+					}
+				} else {
+					t.stats.UnlinkFailures++
+				}
+			}
 			t.nextUnlink = false
 			t.cond.Broadcast()
 			continue
@@ -429,13 +512,16 @@ func (t *Tier) writer() {
 			continue
 		}
 		data, head := r.data, header(r)
+		remove := t.removeFile
 		t.busy = true
 		r.inflight = true
+		t.inflightDiskBytes += r.size
 		t.mu.Unlock()
-		path, err := t.write(head, data)
+		path, err := t.write(head, data, remove)
 		t.mu.Lock()
 		t.busy = false
 		r.inflight = false
+		t.inflightDiskBytes -= r.size
 		t.nextUnlink = true
 		switch {
 		case r.elem == nil || r.at != writing:
@@ -448,6 +534,7 @@ func (t *Tier) writer() {
 			t.releaseHostLocked(r)
 			if err != nil {
 				t.stats.WriteFailures++
+				t.requeueUnlinkLocked(path, 1)
 			} else {
 				t.enqueueUnlinkLocked(path)
 			}
@@ -455,6 +542,7 @@ func (t *Tier) writer() {
 			t.stats.WriteFailures++
 			t.stats.Evictions++
 			t.removeLocked(r)
+			t.requeueUnlinkLocked(path, 1)
 		default:
 			r.at, r.path, r.data = onDisk, path, nil
 			t.stats.WritingBytes -= r.size
@@ -466,7 +554,7 @@ func (t *Tier) writer() {
 	}
 }
 
-func (t *Tier) write(head, data []byte) (string, error) {
+func (t *Tier) write(head, data []byte, remove func(string) error) (string, error) {
 	if t.beforeWrite != nil {
 		t.beforeWrite()
 	}
@@ -485,7 +573,9 @@ func (t *Tier) write(head, data []byte) (string, error) {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(f.Name())
+		if removePath(f.Name(), remove) != nil {
+			return f.Name(), err // let the writer retry the leftover temp file
+		}
 		return "", err
 	}
 	return f.Name(), nil
@@ -616,7 +706,7 @@ func (t *Tier) load(c *claimed, s State) error {
 		return errors.New("offloaded KV evicted")
 	}
 	if c.path != "" {
-		defer os.Remove(c.path)
+		defer t.unlinkNow(c.path)
 	}
 	err := func() error {
 		if c.fingerprint != t.cfg.Fingerprint {
