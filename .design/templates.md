@@ -26,7 +26,7 @@ flowchart LR
 3. 无内嵌模板时依次查找模型同目录的 chat_template.jinja 和 tokenizer_config.json。后者支持 chat_template 字符串和带 default 条目的命名数组。目录共用文件时，相同文件适用于其中所有缺模板的模型。
 4. 仍无来源时由 GoInfer 根据词表中的特殊标记识别内置格式。无匹配则报错。已选文件损坏、编译失败或渲染不能保持内容边界时拒绝，不自动降级到裸提示。
 
-CLI 和 Go 分别使用 `task inspect MODEL=... -- -chat-template ./chat.jinja` 与 `infer.InspectWithTemplate(path, opts.Template)`。返回 template_source、renderer、template_sha256。检查阶段不加载动态库，内置名称先对照固定 b13171 名单核对；Open 时再用实际库的 `llama_chat_builtin_templates` 复核，具体消息分支在生成时执行。
+CLI 和 Go 分别使用 `task inspect MODEL=... -- -chat-template ./chat.jinja` 与 `infer.InspectWithTemplate(path, opts.Template)`。返回 template_source、renderer、template_sha256。检查阶段不加载动态库，内置名称先对照固定 b13368 名单核对；Open 时再用实际库的 `llama_chat_builtin_templates` 复核，具体消息分支在生成时执行。
 
 ```go
 opts := infer.CPUOptions{

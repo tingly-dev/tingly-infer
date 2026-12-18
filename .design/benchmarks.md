@@ -124,7 +124,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 | `model_sha256` | GGUF 全文 SHA-256 |
 | `quant` | GGUF 量化类型（如 `Q8_0`） |
 | `engine` | `goinfer-cpu` 或 `llama`（与质量评测基线一致） |
-| `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13171>` |
+| `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13368>` |
 | `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
 | `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`，另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
 | `os` | `GOOS/GOARCH` |
@@ -272,7 +272,7 @@ TINGLY_QWEN=/path/qwen2.5-0.5b-instruct-q8_0.gguf \
   CGO_ENABLED=0 go run ./script/soak -duration 5m -replicas 2 -second-model /path/qwen2.5-0.5b-instruct-q4_k_m.gguf
 
 # llama.cpp 后端与嵌入模型（会话与卸载必须关闭）
-CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu \
+CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13368/linux-amd64-cpu \
   -sessions 0 -kv-offload-mib 0 -embed-model /path/bge-small-en-v1.5-q8_0.gguf
 ```
 
@@ -297,7 +297,7 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13171/linux-amd64-cpu 
 
 **硬上限**　启动前按运行时相同规则校验 `context` 128..8192、`parallel` 1..4、`sessions` 0..8、`(parallel+sessions)*context ≤ 8192`、`queue` 0..128 和卸载预算；再用权重 + KV（32 KiB/token 保守估算）+ 每上下文 256 MiB 工作区估算峰值，超过 `MemAvailable` 的 75% 或不足 512 MiB 余量时直接拒绝该场景（不读取到主机内存时跳过并标记 `memory_guard_skipped`）。每个 worker 在场景结束后等待 active/queued 归零，关闭驱动的空闲连接，检查 goroutine/fd 回到基线（允许小差值）、RSS 低于主机可用内存 90%、卸载目录无残留并以退出码 0 结束。`/healthz`、`/metrics`、`/debug/requests` 请求带单次超时并受运行截止时间约束，避免挂死的 worker 卡住 `waitReady`、采样器或排空循环；流式请求把父上下文 `DeadlineExceeded` 计为错误而不是客户端取消，避免 `mixed_errors` 误判通过；`memory` 场景要求 `kv_offload_disk_spills ≥ 1` 作为落盘见证（仅有 offload/restore 不足以通过），缺失时给出明确原因；无可靠 SIGTERM 的平台（如 Windows，`signalStop` 退化为 Kill）把 `worker_exit` 干净退出检查标记为带原因的 skipped(info)，不伪造失败。
 
-**运行**　`task limit`（全部六个场景）或 `CGO_ENABLED=0 go run ./script/limit`。`--list` 列出场景与旋钮，`--only context,long` 选择子集，`--dry-run` 只打印生成的 YAML 与命令，`--context-prompt`、`--long-tokens`、`--concurrency-clients`、`--batch-items`、`--duration`、`--out` 调整规模。GPU 示例见 [script/limit/README.md](../script/limit/README.md)：`--profile cuda --lib lib/b13171/linux-amd64-cuda` 或 `--profile metal --lib lib/b13171/darwin-arm64-metal`；GoInfer 的 CUDA/Metal 构建限制 parallel=1、sessions=0，完整 GPU 场景应使用 `--lib`（llama 后端）。
+**运行**　`task limit`（全部六个场景）或 `CGO_ENABLED=0 go run ./script/limit`。`--list` 列出场景与旋钮，`--only context,long` 选择子集，`--dry-run` 只打印生成的 YAML 与命令，`--context-prompt`、`--long-tokens`、`--concurrency-clients`、`--batch-items`、`--duration`、`--out` 调整规模。GPU 示例见 [script/limit/README.md](../script/limit/README.md)：`--profile cuda --lib lib/b13368/linux-amd64-cuda` 或 `--profile metal --lib lib/b13368/darwin-arm64-metal`；GoInfer 的 CUDA/Metal 构建限制 parallel=1、sessions=0，完整 GPU 场景应使用 `--lib`（llama 后端）。
 
 **测试**　`go test ./script/limit` 覆盖场景解析、容量与峰值估算、主机预算拒绝、提示 token 标定、worker YAML/参数、指标解析与增量、分位数/追踪统计、报告 JSON 形状与失败字段、`--list`/`--dry-run` 接线、流式 deadline 与客户端取消的区分、元数据请求超时与采样器/等待就绪不挂起、memory 落盘见证校验以及非优雅停止平台的退出检查跳过；真实运行测试 `TestLiveLimit` 仅在 `TINGLY_LIMIT_LIVE=1` 时执行 `memory` 场景。
 

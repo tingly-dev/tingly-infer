@@ -117,7 +117,7 @@ mattn/go-sqlite3。关闭 CGO 会选中该驱动的 static_mock.go，打开数�
 task tb:build
 export TINGLY_INFER_MODEL="$PWD/.local/qwen.gguf"
 # 下面以 Linux amd64 CPU 为例。使用 GoInfer CPU 时 unset TINGLY_INFER_LIB
-export TINGLY_INFER_LIB="$PWD/lib/b13171/linux-amd64-cpu"
+export TINGLY_INFER_LIB="$PWD/lib/b13368/linux-amd64-cpu"
 cfg="$(mktemp -d)"
 ./.local/bin/tingly-box --config-dir "$cfg" infer connect --native --model qwen2.5-0.5b-instruct --alias local-chat
 ./.local/bin/tingly-box --config-dir "$cfg" start --no-daemon --browser=false --port 18477 --host 127.0.0.1

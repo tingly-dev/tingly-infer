@@ -40,7 +40,7 @@ export TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
 
-export LLAMA_LIB=$PWD/lib/b13171/linux-amd64-cpu
+export LLAMA_LIB=$PWD/lib/b13368/linux-amd64-cpu
 export SDCPP_LIB=$PWD/lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
 ```
 
@@ -56,7 +56,7 @@ Pinned files and digests:
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
 
 The runtime libraries are installed by `go run ./script/llama linux-amd64-cpu`
-(llama.cpp `b13171`) and `go run ./script/sdcpp linux-amd64-cpu` (sd.cpp
+(llama.cpp `b13368`) and `go run ./script/sdcpp linux-amd64-cpu` (sd.cpp
 `master-1247-bb5af6a`). Embedding, LoRA, vision and audio need the llama.cpp
 library (`--backend llama --library "$LLAMA_LIB"`); image generation needs the
 sd.cpp directory as `--library "$SDCPP_LIB"`. Thinking runs on the GoInfer CPU
@@ -109,7 +109,8 @@ on Linux x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   default seed 42, default max_tokens 64, count 1;
 - `qwen3-0.6b` on the GoInfer CPU engine (`backend: cpu`, `compute_quant: auto`);
 - llama.cpp `b13171` (`lib/b13171/linux-amd64-cpu`) for embedding, LoRA,
-  vision and audio;
+  vision and audio; re-verified on 2026-12-18 with `b13368` and 0 output
+  changes;
 - stable-diffusion.cpp `master-1247-bb5af6a`
   (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`) for image; the image
   fingerprint records the engine and weights SHA-256 and only image-relevant

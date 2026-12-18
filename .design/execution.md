@@ -41,28 +41,30 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 ## 动态库安装与发现
 
-[安装库](../internal/llamapack/install.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../internal/llamapack/assets.go)。升级时同步核对 llama.cpp ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13171/ 对应目录，失败清理临时目录。Git 忽略 lib/。
+[安装库](../internal/llamapack/install.go) 在宿主机执行，按 Task 的系统、架构、设备三元组查[固定发行清单](../internal/llamapack/assets.go)。升级时同步核对 llama.cpp ABI、版本、GitHub release 的文件名、字节数与 SHA-256。CUDA 还需配套运行库。下载的每个归档都先检查长度与摘要，再提取原生依赖、Metal 资源和许可证到同一临时目录。版本化库的别名用目录内硬链接还原。全部成功后原子改名到 lib/b13368/ 对应目录，失败清理临时目录。Git 忽略 lib/。
 
 清单测试从三元组推导发行包名并校验每个归档的 URL、大小和摘要，离线即可发现拼写错误；Windows 的 cudart 名称不含构建号，测试单独覆盖这一差异。可选联网检查 `task llama:verify-manifest`（`go run ./script/llama -verify-manifest`）对每个归档发 HEAD 比对大小，并用 GitHub release 元数据比对大小与 SHA-256，不下载归档。单元测试只校验固定清单，不联网。
 
-Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>`，打印路径后原子替换，并只保留两个备份（[installpack](../internal/installpack/installpack.go)）；下载或解压失败时旧目录保持原位。`-no-repair` 或 `LLAMA_NO_REPAIR=1` 保持拒绝行为，校验通过的目录不做任何写入。sd.cpp 安装器共用该逻辑，环境变量为 `SDCPP_NO_REPAIR`。安装目录不存在时按发行文件名复用 `lib/b13171/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
+Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>`，打印路径后原子替换，并只保留两个备份（[installpack](../internal/installpack/installpack.go)）；下载或解压失败时旧目录保持原位。`-no-repair` 或 `LLAMA_NO_REPAIR=1` 保持拒绝行为，校验通过的目录不做任何写入。sd.cpp 安装器共用该逻辑，环境变量为 `SDCPP_NO_REPAIR`。安装目录不存在时按发行文件名复用 `lib/b13368/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
 
 [目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。只有 CPU 且整套库缺失时允许自动使用 GoInfer，校验失败直接报错。检查任务通过自持 `llama` 绑定加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
 
-Linux amd64 已实测本机 CPU 包下载、重复校验、设备检查和 task start 自动加载 Qwen2.5 Q4。另验证 macOS arm64 Metal、Windows x64 CPU 和 Vulkan 包的下载与解压。Windows x64 CUDA 的主包与 cudart 名称已对照 b13171 release 元数据确认（CUDA 12.4），但尚未在 Windows CUDA 真机下载、解压或加载；CUDA 推理与非 Linux 设备加载待真机验证。
+Linux amd64 已实测本机 CPU 包下载、重复校验、设备检查和 task start 自动加载 Qwen2.5 Q4。另验证 macOS arm64 Metal、Windows x64 CPU 和 Vulkan 包的下载与解压。上游自 b13358 起不再发布 macOS x64 归档，b13368 清单随之移除 `darwin-amd64-cpu` 与 `darwin-amd64-metal`；macOS arm64 仍同时提供 CPU 与 Metal 配置。Windows x64 CUDA 的主包与 cudart 名称已对照 b13368 release 元数据确认（CUDA 12.4），但尚未在 Windows CUDA 真机下载、解压或加载；CUDA 推理与非 Linux 设备加载待真机验证。
 
 
 ### Metal 设备识别
 
-b13171 的 [ggml-metal.h](https://github.com/ggml-org/llama.cpp/blob/b13171/ggml/include/ggml-metal.h) 将 GGML_METAL_NAME 定义为 MTL，设备名形如 MTL0。CLI 将后端注册名 MTL 和 Metal 都匹配到 metal 配置，设备 ID 保持原样，供精确选择和卸载使用。没有本地 GPU 时单独报错，匹配失败时列出设备和注册名。回归测试覆盖默认、显式、跨后端拒绝及空列表。
+b13368 的 libggml-metal 仍以 MTL 作为 GGML_METAL_NAME（设备名形如 MTL0；该常量不在 vendored 公共头文件中，本次从 macOS arm64 发行 dylib 的字符串确认，Metal 真机加载待验收）。CLI 将后端注册名 MTL 和 Metal 都匹配到 metal 配置，设备 ID 保持原样，供精确选择和卸载使用。没有本地 GPU 时单独报错，匹配失败时列出设备和注册名。回归测试覆盖默认、显式、跨后端拒绝及空列表。
 
 ## 升级与兼容
 
-版本仍固定在 [llamapack.Version](../internal/llamapack/pack.go)（当前 b13171），但升级不再靠人工比对。[升级检查工具](../script/llamaupgrade/main.go) 以候选发行版为输入，证明“能否移动 pin”，全程不改固定版本：
+版本仍固定在 [llamapack.Version](../internal/llamapack/pack.go)（当前 b13368，即 llama.cpp v1.2.0 的发行构建），但升级不再靠人工比对。[升级检查工具](../script/llamaupgrade/main.go) 以候选发行版为输入，证明“能否移动 pin”，全程不改固定版本：
+
+> **稳定版标签与构建标签**　llama.cpp 的非预发布版本标签（`vX.Y.Z`）只发布一个 `nightly-tag.txt` 资产，里面写着该版本的 nightly 构建标签（例如 v1.2.0 → b13368）；带归档的发布资产在构建标签下。安装清单与 `llama:upgrade-check VERSION` 都取构建标签，因为下载地址与归档文件名使用该标签。对 `vX.Y.Z` 直接运行检查会在发行产物门槛报 `NO-GO`（缺少归档），这不是 ABI 结论。
 
 ```sh
-task llama:upgrade-check VERSION=b13358          # 符号、签名、布局、行为基线
-task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 分钟 soak
+task llama:upgrade-check VERSION=b13368          # 符号、签名、布局、行为基线
+task llama:upgrade-check VERSION=b13368 -- -full # 另外运行 task e2e 与 1 分钟 soak
 ```
 
 报告写到 `.local/upgrade/<version>/report.md` 与同目录 `report.json`，结论为 `GO`、`GO-WITH-CAVEATS`、`NO-GO`（退出码 2）。工具自身错误（清单缺失、写报告失败等）以退出码 1 结束且不生成报告。任何未执行或无法完成的检查（无 C++ 编译器、头文件缺失、未跑集成、`-symbols-only`）都会降级为 `GO-WITH-CAVEATS`；无法检查的候选库按 `NO-GO` 处理。`-symbols-only` 只下载并比对符号，适合网络受限时先做粗筛；`-dir` 直接使用已解压的候选目录，跳过下载。
@@ -77,11 +79,13 @@ task llama:upgrade-check VERSION=b13358 -- -full # 另外运行 task e2e 与 1 �
 
 **4.5 自持绑定**　工具在子进程中以普通部署的方式调用 [llama.Check](../llama/llama.go)：解析全部绑定符号、校验 `llama_version()`、从候选目录加载 ggml 后端插件。用子进程是为了让绑定的 `llama_backend_init`/`free` 不影响后面的行为探测。绑定拒绝候选库即 `NO-GO`；`-symbols-only` 不运行这一步。符号清单与绑定 surface 分别校验：清单是冻结的静态契约，绑定另有独立的符号表和版本字符串，升级后两者都必须通过。
 
-**5. 行为基线**　[基线 JSON](../script/llamaupgrade/baseline/behavior.json) 在固定库上录制：固定提示的首 token argmax、16 个贪心 token、首位置 top-16 logits 与 L2、bge-small 的一条归一化嵌入向量，以及 SmolVLM + mmproj 对红色方块输出的 16 个以内贪心 token。贪心 token 必须逐 token 一致；logits 报告最大差值，超过 0.05 记 `DRIFT`；嵌入按 cosine ≥ 0.9999 且最大分量差 ≤ 1e-3 判定；视觉 token 必须一致。权重摘要不同则跳过比较，避免换模型冒充回归。基线记录录制主机的 OS/架构、线程数（固定 4）、候选目录名与库自报的 `llama_version()`；CPU 型号不写入，logits 仍随 CPU/SIMD 变化。行为探测在子进程中执行，候选库崩溃或内存破坏只会让该步失败并写入报告，不会带走工具本身。用 `go run ./script/llamaupgrade -write-baseline` 在固定库上重录，默认拒绝删掉已有的嵌入或视觉段，确需缩减时加 `-force-baseline`；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
+**5. 行为基线**　复用仓库对拍套件的[基线 JSON](../benchmark/baseline/parity.json)：升级检查以空 `Pin` 运行 [benchmark/parity.yaml](../benchmark/parity.yaml)，把十二个用例按 chat、embedding、vision、audio 分组汇总，逐用例比较贪心 token、首步 logits、嵌入向量与媒体输出（容差取套件配置）。权重摘要不同则按对拍规则跳过，避免换模型冒充回归。任一用例失败或报错记阻断，跳过记 caveat。基线由 `task parity:record` 在固定库上录制；行为基线与 `bench` 基线是两套东西，后者仍按[评测](benchmarks.md)记录。
 
 **6. 集成门槛**　`-full` 用候选库作为 `YZMA_LIB` 运行 `task e2e` 和 `task soak -- -duration 1m`，环境里沿用 `TINGLY_QWEN`、`TINGLY_EMBED`、`TINGLY_VLM`、`TINGLY_MMPROJ`。不传 `-full` 时报告打印可直接复制的完整命令，结论记为 caveat。
 
 **结果（2026-12-16）**　固定版 b13171 全项通过：317 个 required 符号、317 条声明、97 个布局值、自持绑定加载通过、聊天/嵌入/视觉基线与录制值完全一致，结论 `GO`；b13358（同日晚间发行）同样 0 符号缺失、0 声明变化、0 布局变化，行为逐 token 一致，仅因未跑集成门槛记为 `GO-WITH-CAVEATS`。两次都不改动 pin。
+
+**结果（2026-12-18，升级到 v1.2.0 / b13368）**　v1.2.0 的稳定标签本身只有 `nightly-tag.txt`（指向 b13368，与 v1.2.0 同一提交），对 `VERSION=v1.2.0` 检查在发行产物门槛报 `NO-GO`。改用 b13368 后首次检查因绑定仍要求 `llama_version()="1.1.1-dev"` 且两个 mtmd helper 结构体变大而报 `NO-GO`：`sizeof(mtmd_helper_video_init_params)` 40→48（新增 `no_pixel_aspect`），`sizeof(mtmd_helper_init_opt)` 40→56（新增 `audio_resample_sinc`）；0 个 required 符号缺失、317 条声明无变化。更新头文件、重新生成绑定与 surface（库版本 `1.2.0-dev`）并更新安装清单后复检：0 符号缺失、0 声明变化、122 个布局值无变化、绑定加载通过、十二项对拍基线逐值一致（重录后除 `pin`/`created` 外无 diff），`-full` 的 e2e（默认资产 16 pass/3 skip/0 fail）与 1 分钟 soak 通过，显式导出音频与生图资产后完整 e2e 19/19 pass，结论 `GO`。同一次升级因上游不再发布 macOS x64 归档而移除 darwin-amd64 目标；`darwin-arm64` 保留。
 
 移动 pin 的后续步骤：重新运行 `-full`，更新 `internal/llamapack.Version`、`internal/llamapack/assets.go` 的文件名/大小/摘要、[升级工具的目标表](../script/llamaupgrade/release.go)与 `LLAMA.md`，并运行模板一致性测试（`go test ./script/llamaupgrade`）防止两张表漂移；替换行为基线前保留旧文件作为对照；在[路线图](roadmap.md)同一 PR 内更新对应行。
 
@@ -147,7 +151,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **背景**　llama 路径经 yzma v1.35.0 调用 libllama，第三方绑定把可用的 llama.cpp 版本锁在它支持的范围；用户决定把依赖转为自持，以测试基线和工具驱动升级。
 
-**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13171 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h` 与 `mtmd-helper.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本，并用 `library: mtmd` 标出必须绑定到 `libmtmd` 的符号。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.1.1-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 176 字节，purego 升级到 v0.11.3（32 个 syscall 槽）。
+**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13368 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h` 与 `mtmd-helper.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本，并用 `library: mtmd` 标出必须绑定到 `libmtmd` 的符号。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.2.0-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 176 字节，purego 升级到 v0.11.3（32 个 syscall 槽）。
 
 **影响**　公共包只依赖标准库和 purego，可被外部 Go 模块引用；llama 库路径必须显式给出，不查找系统路径或环境变量（调用后的 GGML 后端注册仍可能读取 `GGML_BACKEND_PATH`）。错误可经 `errors.Is/As` 区分缺符号、版本不符、未加载和已关闭句柄，缺符号时一次列出全部缺失名称。结构布局无法在运行时校验，因此清单记录头文件摘要与布局，换版本必须重新生成并审阅清单 diff。生成器不展开 `#if` 条件分支，所选声明必须位于无条件代码；不翻译联合体、位域、内联函数指针字段或匿名嵌套聚合，选中时直接报错。purego 只在 linux/darwin amd64/arm64 上支持按值结构体，其他平台 `New` 返回 `ErrUnsupportedPlatform`，交叉构建不受影响。本 PR 未迁移调用点，yzma 仍是现网路径。
 
@@ -187,7 +191,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 `lfm2-audio` 现在也列入 required：权重与 mmproj 按摘要固定并从本机 Hugging Face 缓存解析，WAV 样本随仓库提交，因此只有在资产确实缺失时才会 skip，且 skip 记为门禁失败。
 
-**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.3、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0、astrotrust LoRA（r=8）与 LFM2-Audio-1.5B Q8_0 上十二项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。音频权重与 mmproj 从本机 Hugging Face 缓存按固定摘要解析，WAV 随仓库提交。逐用例数值见[当前基线](parity.md#当前基线2026-12-16)。
+**结果**　2026-12-16，Linux amd64 CPU、Go 1.27.3、llama.cpp b13171、Qwen2.5-0.5B Q8_0、Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0、astrotrust LoRA（r=8）与 LFM2-Audio-1.5B Q8_0 上十二项 pass、零 fail；`qwen25-logits`、`qwen25-prefix`、`qwen25-offload`、`qwen25-kv-q8`、`bge-embed` 与 `qwen25-lora` 的 logits/向量 `max_abs=0`。音频权重与 mmproj 从本机 Hugging Face 缓存按固定摘要解析，WAV 随仓库提交。逐用例数值见[当前基线](parity.md#当前基线2026-12-18)。
 
 **剩余表面绑定**　四项表面按以下方式接入：
 
@@ -258,7 +262,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **保留的保证**　恢复仍然延迟到 decode 时：`Restore` 只把负载挂在新状态上，创建 context（需要显存租约）后由 `applyPending` 调用 `StateSeqSetData` 并核对位置；失败时调用分层传入的 `failed` 回调计入 `restore_failures` 并清空序列，请求退回冷预填充而不是报错。`release`/`Dispose` 一并丢弃未应用的负载，避免媒体重建上下文时恢复过期状态。指纹摘要、负载 SHA-256、磁盘文件头与“读取不越过预期长度”的校验都在运行时层，未变。
 
-**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0，694 token 提示、单前缀槽、`-kv-offload-mib 256`；每条绑定跑主机层与强制写盘两次，每次冷算后由另一范围挤出、恢复再重复。own 主机层：冷算 3.96 s，恢复 0.44 s，复用 693/694 token，`Restores=3`、`RestoreFailures=0`；own 强制写盘：冷算 3.60 s，恢复 0.55 s，`Spills=2`。同机 yzma 主机层冷算 3.61 s、恢复 0.40 s，写盘恢复 0.52 s；两者输出与复用计数一致。[对拍门禁](parity.md#当前基线2026-12-16)新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话再重放尾部，恢复后的 logits 在两条绑定间逐位相同（`max_abs=0`，`task parity` 11 pass、1 skip）。`TestOffloadRestore` 的 `llama-host`/`llama-disk` 子测试覆盖上述耗时与计数；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
+**验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B Q8_0，694 token 提示、单前缀槽、`-kv-offload-mib 256`；每条绑定跑主机层与强制写盘两次，每次冷算后由另一范围挤出、恢复再重复。own 主机层：冷算 3.96 s，恢复 0.44 s，复用 693/694 token，`Restores=3`、`RestoreFailures=0`；own 强制写盘：冷算 3.60 s，恢复 0.55 s，`Spills=2`。同机 yzma 主机层冷算 3.61 s、恢复 0.40 s，写盘恢复 0.52 s；两者输出与复用计数一致。[对拍门禁](parity.md#当前基线2026-12-18)新增 `qwen25-offload`：前缀 KV 拷出后关闭源上下文，恢复进新会话再重放尾部，恢复后的 logits 在两条绑定间逐位相同（`max_abs=0`，`task parity` 11 pass、1 skip）。`TestOffloadRestore` 的 `llama-host`/`llama-disk` 子测试覆盖上述耗时与计数；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过。
 
 **限制**　GPU 上的卸载仍未在真机验收：CPU 主机的状态拷贝只覆盖 host 记忆体路径，设备后端由 llama.cpp 内部处理。跨绑定共用同一指纹，但两条绑定各自的实例使用独立的 `kv-*` 子目录，不会读到对方的文件；若运维把同一目录分配给两个进程，仍是未定义行为（既有约束）。
 

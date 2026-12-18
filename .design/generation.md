@@ -86,7 +86,7 @@ llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模�
 
 ## 音频输入
 
-llama.cpp b13171 的 mtmd 同时支持音频输入，Infer 复用同一条 parts 管线，不另建音频后端。投影文件通过 `clip.has_vision_encoder` 与 `clip.has_audio_encoder` 声明编码器；`model.ResolveProjector` 读出两者，`ModelInfo.Vision`/`ModelInfo.Audio`、`Status.Capabilities` 与 `/v1/models` 的 `capabilities.vision`/`capabilities.audio` 分别上报。一个投影可以带视觉、音频或两者；请求本身只允许一种媒体，图像与音频同用返回 400。
+llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts 管线，不另建音频后端。投影文件通过 `clip.has_vision_encoder` 与 `clip.has_audio_encoder` 声明编码器；`model.ResolveProjector` 读出两者，`ModelInfo.Vision`/`ModelInfo.Audio`、`Status.Capabilities` 与 `/v1/models` 的 `capabilities.vision`/`capabilities.audio` 分别上报。一个投影可以带视觉、音频或两者；请求本身只允许一种媒体，图像与音频同用返回 400。
 
 - 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"..."}}`。这是 Anthropic 内容块的文档化扩展（公开 Anthropic Messages 没有 audio 类型），source 复用图像的 `source` 形状，但只接受 base64；URL 不抓取。
 - OpenAI：`content` 数组接受 `input_audio`，`input_audio.data` 为 base64、`input_audio.format` 目前只接受 `wav`（映射为 `audio/wav`）；`mp3` 与其它格式返回 400。音频只允许出现在 user 消息。

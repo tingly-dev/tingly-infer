@@ -193,7 +193,7 @@ task start MODEL=/path/to/model.gguf
 llama.cpp 通过 mtmd 处理图片，需要文本模型和独立的 mmproj 投影文件。先准备带 `libmtmd` 的 llama.cpp（`task llama:fetch`），再在启动时声明投影文件：
 
 ```sh
-task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13171/linux-amd64-cpu \
+task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13368/linux-amd64-cpu \
   -- -mmproj /models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 ```
 
@@ -224,10 +224,10 @@ spec:
 
 ## 音频输入（语音理解）
 
-同一个 mmproj 机制也支持音频投影（b13171 的 `clip.has_audio_encoder`）。启动方式与图像相同，`-mmproj` 指向音频投影文件；`/v1/models` 会给出 `capabilities.audio=true`，`ModelInfo` 报告 `audio`。模型可以只有音频编码器（例如 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 Q8_0 权重与 mmproj），此时 `vision` 为假，`projector.role` 为 `audio-projector`。严格模式同样接受已入清单的 LFM2-Audio 权重与投影。
+同一个 mmproj 机制也支持音频投影（b13368 的 `clip.has_audio_encoder`）。启动方式与图像相同，`-mmproj` 指向音频投影文件；`/v1/models` 会给出 `capabilities.audio=true`，`ModelInfo` 报告 `audio`。模型可以只有音频编码器（例如 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 Q8_0 权重与 mmproj），此时 `vision` 为假，`projector.role` 为 `audio-projector`。严格模式同样接受已入清单的 LFM2-Audio 权重与投影。
 
 ```sh
-task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13171/linux-amd64-cpu \
+task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13368/linux-amd64-cpu \
   -- -mmproj /models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 ```
 
@@ -368,7 +368,7 @@ task --list
 task tb:start                       # 原生 TB 双协议，默认使用 .local/qwen.gguf，需先准备模型
 task example:qwen:fetch             # 可选，下载约 645 MiB 的 Q8_0 权重
 task example:qwen                   # CPU 单轮问答，执行后退出
-task llama:fetch                    # 按本机配置安装到 lib/b13171/
+task llama:fetch                    # 按本机配置安装到 lib/b13368/
 task llama:check                    # 无需模型，检查库和目标设备
 task build                          # 本机默认配置
 task start                          # 构建并启动，默认 127.0.0.1:18191
@@ -790,14 +790,14 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat
 
 ## llama.cpp 后端
 
-通过自持 `llama` 包动态加载 llama.cpp b13171，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
+通过自持 `llama` 包动态加载 llama.cpp b13368，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
 动态库具有本机代码执行权限，仅从可信来源获取，核对哈希后在私有目录解压。
 
 ```sh
 # Linux x64 示例
 task llama:fetch TARGET=linux:cpu
 task llama:check TARGET=linux:cpu
-export YZMA_LIB="$PWD/lib/b13171/linux-amd64-cpu" TINGLY_QWEN="$PWD/.local/qwen.gguf"
+export YZMA_LIB="$PWD/lib/b13368/linux-amd64-cpu" TINGLY_QWEN="$PWD/.local/qwen.gguf"
 CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
@@ -822,7 +822,7 @@ GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-gp
 > **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
 > ```sh
-> export YZMA_LIB=/path/to/b13171/<platform>-<arch>-cuda   # 或 metal
+> export YZMA_LIB=/path/to/b13368/<platform>-<arch>-cuda   # 或 metal
 > export TINGLY_QWEN=/path/to/model.gguf
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -list-gpus
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
@@ -1111,10 +1111,10 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 
 ```sh
 # 联网主机：整理部署树
-mkdir -p deploy/models deploy/lib/b13171/linux-amd64-cpu
+mkdir -p deploy/models deploy/lib/b13368/linux-amd64-cpu
 cp service.yaml deploy/
 cp SmolLM2-135M-Instruct-Q8_0.gguf deploy/models/
-cp -r lib/b13171/linux-amd64-cpu/* deploy/lib/b13171/linux-amd64-cpu/
+cp -r lib/b13368/linux-amd64-cpu/* deploy/lib/b13368/linux-amd64-cpu/
 # 配置里写 path: models/...、library: auto
 
 # 预览：条目、组件字节数与总量，不读取文件内容

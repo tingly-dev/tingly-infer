@@ -23,6 +23,29 @@
 | 2026-12-16 | 本分支 | 安装器衔接 setup/doctor/bundle；cpu 镜像改由 setup 从目录生成配置与下载计划，重建后冒烟通过 |
 | 2026-12-17 | 本分支 | 本地性能评测 `task eval:perf`：独立 `internal/evalperf`，基线写入 `eval/perf/`，含指纹、阈值比较与真实机测量 |
 | 2026-12-18 | 本分支 | 操作系统内存压力响应：探针、滞回/节流策略、空闲模型 LRU 卸载与前缀/offload 回收、健康检查与指标 |
+| 2026-12-18 | 本分支 | llama.cpp 升级到 v1.2.0（b13368）：upgrade-check `GO`，对拍逐值一致，e2e/soak/eval 通过 |
+
+## 2026-12-18 · llama.cpp 升级到 v1.2.0（b13368）
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0。GitHub 上最新非预发布标签为 v1.2.0（2026-12-16），
+其发行页只有 `nightly-tag.txt`，指向同提交的 nightly 构建 b13368；归档发布在 b13368 下。
+对 `VERSION=v1.2.0` 运行升级检查在发行产物门槛报 `NO-GO`（缺少归档），对 b13368 首次检查报
+`NO-GO`：绑定仍要求 `llama_version()="1.1.1-dev"`（候选为 `1.2.0-dev`），且
+`mtmd_helper_video_init_params` 40→48、`mtmd_helper_init_opt` 40→56；0 符号缺失、317 条声明无变化。
+重新收集 b13368 公共头文件、`script/llamagen -update` 重新生成绑定与 surface 并更新
+`internal/llamapack` 清单与版本后，`task llama:upgrade-check VERSION=b13368 -- -full` 结论 `GO`：
+0 符号缺失、0 声明变化、122 个布局值无变化、绑定加载通过、12 项对拍逐值一致；升级检查 `-full`
+（默认未导出音频与生图资产）的 e2e 16 pass/3 skip/0 fail、1 分钟 soak PASS，另显式导出
+LFM2-Audio 与 sd.cpp 资产后 `task e2e` 19/19 pass。
+`task parity:record` 重录后相对 b13171 基线除 `pin`/`created` 外无 diff（贪心 token、logits、向量均相同）。
+上游不再发布 macOS x64 归档，清单移除 `darwin-amd64-cpu`/`darwin-amd64-metal`；`darwin-arm64` 保留，
+Metal 常量仍为 MTL（从 arm64 发行 dylib 字符串确认，真机未验收）。`llama_chat_apply_template`
+的 command-r/llama3 渲染在 b13171 与 b13368 都裁掉消息首尾空白，既有长提示测试改用以非空白结尾的载荷。
+独立 `task soak -- -duration 1m`（VERDICT PASS，goroutine/fd 回基线，0 失败）、
+`go run ./script/check all`、`task build:matrix`、`task docs:check` 通过；
+`task eval` 的 smoke/text/json/tools/thinking 与 llama 多模态 embed/lora/vision/audio、sd.cpp image
+全部对比通过、0 output changes。sdcpp 保持 master-1247-bb5af6a，无需升级：它携带独立 ggml 构建，`ggml.Guard`
+仍按 `libggml.so` 的 SHA-256 拒绝与 llama.cpp 同进程混载（隔离 worker 路径不受影响）。
 
 ## 2026-12-17 · 本地性能评测轨道与基线
 

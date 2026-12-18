@@ -46,7 +46,7 @@ KV 字节 = 层数 × (row(type, KV 头数 × K 维度) + row(type, KV 头数 ×
 ## 真机验收
 
 ```sh
-export YZMA_LIB="$PWD/lib/b13171/darwin-arm64-metal"
+export YZMA_LIB="$PWD/lib/b13368/darwin-arm64-metal"
 export TINGLY_QWEN="$PWD/.local/qwen.gguf"
 TINGLY_TEST_METAL=1 CGO_ENABLED=0 go test -count=1 -v -run '^TestAutoMetalPrefix$' ./internal/runtime
 task bench MODEL="$TINGLY_QWEN" ROUNDS=10 > metal.jsonl
