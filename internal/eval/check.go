@@ -797,6 +797,21 @@ func extractJSONFieldValue(text, field string) (found any, root any, ok bool) {
 
 func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (any, bool) {
 	trimmed := strings.TrimSpace(text)
+	matches := func(v any) bool {
+		return matchesJSONShape(v, shape) && (accept == nil || accept(v))
+	}
+	// Whole-document values (including scalars) are checked before stripping a
+	// code fence so scalar answers match scalar schemas consistently.
+	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
+		if matches(v) {
+			return v, true
+		}
+		return nil, false
+	}
+	if shape&(shapeObject|shapeArray) == 0 {
+		return nil, false
+	}
+	fenced := false
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
 			body := trimmed[nl+1:]
@@ -804,16 +819,18 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 				body = body[:end]
 			}
 			trimmed = strings.TrimSpace(body)
+			fenced = true
 		}
 	}
-	matches := func(v any) bool {
-		return matchesJSONShape(v, shape) && (accept == nil || accept(v))
-	}
-	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
-		if matches(v) {
-			return v, true
+	if fenced {
+		if v, ok := decodeJSONValueStringStrict(trimmed); ok {
+			// Fences may wrap object/array answers, but scalar candidates must
+			// be the whole trimmed answer (matching pure scalar schemas).
+			if matches(v) && valueJSONShape(v)&(shapeObject|shapeArray) != 0 {
+				return v, true
+			}
+			return nil, false
 		}
-		return nil, false
 	}
 	for i := 0; i < len(trimmed); {
 		if trimmed[i] != '{' && trimmed[i] != '[' {

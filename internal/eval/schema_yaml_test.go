@@ -1,0 +1,215 @@
+package eval
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseYAMLSchemaPreservesExactDecimalBounds(t *testing.T) {
+	src := suiteYAML(`
+  - id: exact
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: exact min
+        schema:
+          type: number
+          minimum: 0.10000000000000000001
+      - type: json_schema
+        name: exact max
+        schema:
+          type: number
+          maximum: 0.10000000000000000001
+      - type: json_schema
+        name: quoted numeric string
+        schema:
+          enum: ["1e400"]
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	if len(checks) != 3 {
+		t.Fatalf("checks = %d, want 3", len(checks))
+	}
+
+	below := textSample("0.100000000000000000005")
+	equal := textSample("0.10000000000000000001")
+	if res := Evaluate(&checks[0], []Sample{below}); res.Passed {
+		t.Fatalf("value below exact YAML minimum passed: %+v", res)
+	}
+	if res := Evaluate(&checks[0], []Sample{equal}); !res.Passed {
+		t.Fatalf("value equal to exact YAML minimum failed: %+v", res)
+	}
+	if res := Evaluate(&checks[1], []Sample{textSample("0.10000000000000000002")}); res.Passed {
+		t.Fatalf("value above exact YAML maximum passed: %+v", res)
+	}
+	if res := Evaluate(&checks[1], []Sample{equal}); !res.Passed {
+		t.Fatalf("value equal to exact YAML maximum failed: %+v", res)
+	}
+
+	if res := Evaluate(&checks[2], []Sample{textSample(`"1e400"`)}); !res.Passed {
+		t.Fatalf("quoted string schema enum failed: %+v", res)
+	}
+	if res := Evaluate(&checks[2], []Sample{textSample(`1e400`)}); res.Passed {
+		t.Fatalf("number unexpectedly matched string enum: %+v", res)
+	}
+}
+
+func TestParseYAMLSchemaHugeExponentBounds(t *testing.T) {
+	src := suiteYAML(`
+  - id: huge
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: huge min
+        schema:
+          type: number
+          minimum: 1e400
+      - type: json_schema
+        name: huge max
+        schema:
+          type: number
+          maximum: 1e999999999
+      - type: json_schema
+        name: huge int
+        schema:
+          type: integer
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse huge schema bounds: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	if res := Evaluate(&checks[0], []Sample{textSample("1e400")}); !res.Passed {
+		t.Fatalf("1e400 below/at YAML minimum: %+v", res)
+	}
+	if res := Evaluate(&checks[0], []Sample{textSample("1e399")}); res.Passed {
+		t.Fatalf("1e399 passed YAML minimum 1e400: %+v", res)
+	}
+	if res := Evaluate(&checks[1], []Sample{textSample("1e999999999")}); !res.Passed {
+		t.Fatalf("1e999999999 above/at YAML maximum: %+v", res)
+	}
+	if res := Evaluate(&checks[1], []Sample{textSample("1e1000000000")}); res.Passed {
+		t.Fatalf("1e1000000000 passed YAML maximum 1e999999999: %+v", res)
+	}
+	if res := Evaluate(&checks[2], []Sample{textSample("1e999999999")}); !res.Passed {
+		t.Fatalf("huge integer rejected: %+v", res)
+	}
+}
+
+func TestYAMLSchemaNullAndBooleanForms(t *testing.T) {
+	nullCheck := suiteYAML(`
+  - id: null-schema
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: c, schema: null}
+`)
+	if _, err := Parse([]byte(nullCheck)); err == nil || !strings.Contains(err.Error(), "requires schema") {
+		t.Fatalf("schema: null err = %v, want requires schema", err)
+	}
+	nullFormat := suiteYAML(`
+  - id: null-rf
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    options:
+      response_format:
+        type: json_schema
+        schema: null
+    checks: [{type: contains, name: ok, value: hi}]
+`)
+	if _, err := Parse([]byte(nullFormat)); err == nil || !strings.Contains(err.Error(), "requires schema") {
+		t.Fatalf("response_format schema: null err = %v, want requires schema", err)
+	}
+
+	boolSchema := suiteYAML(`
+  - id: bool-schema
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: c, schema: true}
+`)
+	suite, err := Parse([]byte(boolSchema))
+	if err != nil {
+		t.Fatalf("Parse boolean schema: %v", err)
+	}
+	if res := Evaluate(&suite.Cases[0].Checks[0], []Sample{textSample("42")}); !res.Passed {
+		t.Fatalf("boolean true schema rejected 42: %+v", res)
+	}
+}
+
+func TestResponseFormatSchemaPreservesExactYAMLNumbers(t *testing.T) {
+	src := suiteYAML(`
+  - id: rf
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    options:
+      response_format:
+        type: json_schema
+        schema:
+          type: object
+          properties:
+            x:
+              type: number
+              minimum: 0.10000000000000000001
+              maximum: 1e400
+    checks: [{type: contains, name: ok, value: hi}]
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse response_format schema: %v", err)
+	}
+	rf := suite.Cases[0].Options.ResponseFormat
+	if rf == nil || rf.CompiledSchema() == nil {
+		t.Fatalf("response_format schema not compiled: %+v", rf)
+	}
+	schema := rf.CompiledSchema()
+	below, ok := decodeJSONValueStringStrict(`{"x": 0.100000000000000000005}`)
+	if !ok {
+		t.Fatal("decode below sample")
+	}
+	if err := schema.Validate(below); err == nil {
+		t.Fatal("response_format schema accepted value below exact YAML minimum")
+	}
+	okValue, ok := decodeJSONValueStringStrict(`{"x": 0.10000000000000000001}`)
+	if !ok {
+		t.Fatal("decode ok sample")
+	}
+	if err := schema.Validate(okValue); err != nil {
+		t.Fatalf("response_format schema rejected exact minimum: %v", err)
+	}
+	huge, ok := decodeJSONValueStringStrict(`{"x": 1e400}`)
+	if !ok {
+		t.Fatal("decode huge sample")
+	}
+	if err := schema.Validate(huge); err != nil {
+		t.Fatalf("response_format schema rejected 1e400 at maximum: %v", err)
+	}
+
+	opt, err := suite.Cases[0].ContractsOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opt.ResponseFormat == nil || opt.ResponseFormat.Schema == nil {
+		t.Fatalf("contracts response_format missing: %+v", opt.ResponseFormat)
+	}
+	var raw map[string]any
+	dec := json.NewDecoder(strings.NewReader(string(opt.ResponseFormat.Schema)))
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
+		t.Fatalf("response_format schema is not valid JSON: %v", err)
+	}
+	props, _ := raw["properties"].(map[string]any)
+	x, _ := props["x"].(map[string]any)
+	if num, ok := x["minimum"].(json.Number); !ok || num.String() != "0.10000000000000000001" {
+		t.Fatalf("raw response_format minimum = %v, want exact YAML literal", x["minimum"])
+	}
+	if num, ok := x["maximum"].(json.Number); !ok || num.String() != "1e400" {
+		t.Fatalf("raw response_format maximum = %v, want 1e400", x["maximum"])
+	}
+}

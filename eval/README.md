@@ -249,7 +249,10 @@ while malformed or truncated JSON containers are not entered.
 Scalar and other non-object schemas
 (`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
 trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
-does not pass. Without `field`, `numeric` selects among standalone numeric
+does not pass. In a union that accepts both containers and scalars, fenced and
+prose extraction applies only to object/array candidates; scalar candidates
+still require the whole trimmed answer so a fenced scalar fails consistently.
+Without `field`, `numeric` selects among standalone numeric
 tokens: a literal not preceded by an ASCII letter, digit or underscore (so
 `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
 version like `1.2.3`; trailing unit letters are allowed (`42ms`, `3.5s`),
@@ -280,7 +283,11 @@ finite; `NaN`/`Inf` strings and overflowed numbers fail the check. JSON Schema
 exact arbitrary-precision decimals using sign, significant digits and decimal
 exponent, so boundaries beyond float64 precision (such as `0.1` or
 `9007199254740993`) are exact and enormous exponents such as `1e999999999` are
-compared without materialising powers of ten.
+compared without materialising powers of ten. Schema YAML numbers are preserved
+as literal JSON numbers rather than decoded through float64 for both
+`json_schema` checks and `options.response_format.schema`, so exact-decimal
+bounds and huge exponents such as `1e400` reach the validator unchanged
+(quoted scalars stay strings).
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),

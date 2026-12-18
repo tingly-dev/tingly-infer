@@ -298,8 +298,8 @@ type FunctionSpec struct {
 
 // ResponseFormat selects structured output, mirroring ChatOptions.ResponseFormat.
 type ResponseFormat struct {
-	Type   string `yaml:"type"`
-	Schema any    `yaml:"schema,omitempty"`
+	Type   string     `yaml:"type"`
+	Schema *RawSchema `yaml:"schema,omitempty"`
 
 	schema    *jsonSchema
 	schemaRaw json.RawMessage
@@ -313,7 +313,7 @@ type Check struct {
 	Value         *string        `yaml:"value,omitempty"`
 	Pattern       string         `yaml:"pattern,omitempty"`
 	CaseSensitive *bool          `yaml:"case_sensitive,omitempty"`
-	Schema        any            `yaml:"schema,omitempty"`
+	Schema        *RawSchema     `yaml:"schema,omitempty"`
 	Tool          string         `yaml:"tool,omitempty"`
 	Args          map[string]any `yaml:"args,omitempty"`
 	Target        *float64       `yaml:"target,omitempty"`
@@ -744,7 +744,7 @@ func (o *Options) validate() error {
 			if f.Schema == nil {
 				return errors.New("options.response_format: type json_schema requires schema")
 			}
-			raw, err := json.Marshal(f.Schema)
+			raw, err := f.Schema.JSON()
 			if err != nil {
 				return fmt.Errorf("options.response_format.schema: %w", err)
 			}
@@ -896,7 +896,7 @@ func (c *Check) validate() error {
 		if c.Schema == nil {
 			return errors.New("json_schema requires schema")
 		}
-		raw, err := json.Marshal(c.Schema)
+		raw, err := c.Schema.JSON()
 		if err != nil {
 			return fmt.Errorf("schema: %w", err)
 		}

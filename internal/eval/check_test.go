@@ -302,6 +302,8 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema object fails when only array present", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[{\"answer\": 42}]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema object fails with only non-object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema union accepts whole-document scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`"ok"`), want: true},
+		{name: "schema union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false},
+		{name: "schema union fenced object pass", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n{\"a\": 1}\n```"), want: true},
 		{name: "schema untyped properties accepts whole-document array", check: `{type: json_schema, name: c, schema: {properties: {a: {type: string}}}}`, sample: textSample(`[1, 2]`), want: true},
 		{name: "schema union skips earlier array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`[1, 2] {"a": 1}`), want: true},
 		// tool_call
