@@ -340,6 +340,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 	need, counted := estimateMemoryBytes(dep)
 	if total, available, ok := deps.hostMemory(); !ok {
 		checks.info("memory", "host memory unknown on this platform")
+		catalogRAMChecks(deps.catalog, dep, 0, 0, false, checks)
 	} else {
 		detail := fmt.Sprintf("%s total", hfcache.HumanBytes(int64(total)))
 		if available > 0 {
@@ -355,6 +356,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 		default:
 			checks.ok("memory", fmt.Sprintf("%s; need ~%s", detail, hfcache.HumanBytes(int64(need))))
 		}
+		catalogRAMChecks(deps.catalog, dep, total, available, true, checks)
 	}
 
 	report.OK = checks.errors == 0
@@ -507,6 +509,36 @@ func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 		need += f
 	}
 	return need, len(footprints)
+}
+
+// catalogRAMChecks compares host memory with the RAM guidance of every
+// configured catalog entry. It is informational when the host figure is
+// unknown, an error below the minimum and a warning below the recommendation.
+func catalogRAMChecks(cat *catalog.Catalog, dep *deployment, total, available uint64, known bool, checks *doctorChecks) {
+	if cat == nil || dep == nil {
+		return
+	}
+	seen := map[string]bool{}
+	for i := range dep.configs {
+		cfg := &dep.configs[i]
+		m, ok := catalogModelFor(cat, cfg.ID, configModelPath(cfg))
+		if !ok || seen[m.Name] {
+			continue
+		}
+		seen[m.Name] = true
+		fit := m.CheckRAM(total, available, known)
+		detail := fit.Describe()
+		switch fit.Verdict {
+		case catalog.RAMUnknown:
+			checks.info("ram", detail)
+		case catalog.RAMInsufficient:
+			checks.fail("ram", detail, "choose a smaller model: tingly-infer setup --model NAME")
+		case catalog.RAMTight:
+			checks.warn("ram", detail, "close other processes, or choose a smaller model")
+		default:
+			checks.ok("ram", detail)
+		}
+	}
 }
 
 // catalogHardware maps configured model IDs back to the catalog so doctor can

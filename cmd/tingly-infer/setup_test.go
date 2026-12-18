@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ func testCatalog(name string, hardware catalog.Hardware, body []byte) *catalog.C
 		Version: 1, Default: name,
 		Models: []catalog.Model{{
 			Name: name, Title: "Test model", License: "MIT", Hardware: hardware,
+			MinRAMGiB: 1, RecommendedRAMGiB: 2,
 			Files: []catalog.File{{
 				Role: role, Repo: "org/tiny", Revision: setupTestRevision,
 				Path: "tiny.gguf", Size: int64(len(body)), SHA256: sum, Dest: "model.gguf",
@@ -86,7 +88,8 @@ func newSetupHarness(t *testing.T, cat *catalog.Catalog, body []byte) *setupHarn
 			fmt.Fprintln(w, "plan: test")
 			return nil
 		},
-		goos: "linux", goarch: "amd64", profile: "cpu",
+		hostMemory: func() (uint64, uint64, bool) { return 16 << 30, 8 << 30, true },
+		goos:       "linux", goarch: "amd64", profile: "cpu",
 		stdout: &h.out, stdin: strings.NewReader("y\n"), isTTY: func() bool { return false },
 	}
 	return h
@@ -267,4 +270,87 @@ func asExitStatus(err error, status *exitStatus) bool {
 		err = u.Unwrap()
 	}
 	return false
+}
+
+func TestSetupDryRun(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	if err := h.run(t, "--model", "tiny", "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.String()
+	for _, want := range []string{
+		"memory   tiny needs about 1 GiB RAM (2 GiB recommended); you have 16 total, 8 available",
+		"runtime: would install llama.cpp",
+		"model: would fetch",
+		"config: would write",
+		"dry-run: nothing was installed, downloaded or written",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if h.installs != 0 || h.fetches != 0 || h.planCalls != 0 {
+		t.Fatalf("dry-run called install=%d fetch=%d plan=%d", h.installs, h.fetches, h.planCalls)
+	}
+	if entries, err := os.ReadDir(h.dir); err != nil {
+		t.Fatal(err)
+	} else if len(entries) != 0 {
+		t.Fatalf("dry-run created files: %v", entries)
+	}
+	if h.hub.Hits.Load() != 0 {
+		t.Fatalf("dry-run made %d network request(s)", h.hub.Hits.Load())
+	}
+}
+
+func TestSetupDryRunJSON(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	if err := h.run(t, "--model", "tiny", "--dry-run", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	var report setupReport
+	if err := json.Unmarshal(h.out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, h.out.String())
+	}
+	if !report.OK || !report.DryRun || report.RAM.Verdict != "ok" ||
+		report.Model.MinRAMGiB != 1 || report.Model.RecommendedRAMGiB != 2 ||
+		!strings.Contains(report.RAM.Guidance, "tiny needs about 1 GiB RAM (2 GiB recommended)") {
+		t.Fatalf("report = %+v", report)
+	}
+	if h.installs != 0 || h.fetches != 0 {
+		t.Fatalf("dry-run called install=%d fetch=%d", h.installs, h.fetches)
+	}
+}
+
+func TestSetupMemoryGuidanceWarns(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	h.deps.hostMemory = func() (uint64, uint64, bool) { return 1 << 30, 1 << 30, true }
+	if err := h.run(t, "--model", "tiny", "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "memory   tiny needs about 1 GiB RAM (2 GiB recommended); you have 1 total") {
+		t.Fatalf("missing RAM guidance:\n%s", out)
+	}
+	if !strings.Contains(out, "warnings:") || !strings.Contains(out, "memory: tiny needs about 1 GiB RAM") {
+		t.Fatalf("missing RAM warning:\n%s", out)
+	}
+}
+
+func TestSetupDryRunUnsupportedTarget(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	h.deps.goos, h.deps.goarch = "plan9", "mips"
+	if err := h.run(t, "--model", "tiny", "--dry-run"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "runtime: skipped (no pinned build for plan9-mips-cpu)") {
+		t.Fatalf("missing skipped runtime:\n%s", out)
+	}
+	if !strings.Contains(out, "no pinned llama.cpp runtime for plan9-mips-cpu; continuing without it") {
+		t.Fatalf("missing runtime warning:\n%s", out)
+	}
 }

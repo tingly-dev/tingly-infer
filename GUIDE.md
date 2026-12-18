@@ -20,18 +20,28 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 
 `setup` 依次识别平台、安装或校验固定版本的 llama.cpp、按目录条目拉取模型到 `<dir>/models/<短名>/`、写 `<dir>/service.yaml`、在本机运行 `plan`，最后打印可直接复制的启动与 `curl` 命令。安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`；已有且摘要一致的文件会跳过，第二次运行不联网。
 
-可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频，含投影器）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频，含投影器）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+
+目录条目自带主机内存指引（默认上下文的权重、KV、工作区与系统余量）；`setup` 会打印“needs about N GiB RAM (M GiB recommended); you have X”，不足时给出警告，`doctor` 与 `plan` 也会显示同一指引：
+
+| 用途 | 短名 | 最低 / 推荐 RAM |
+|---|---|---|
+| 冒烟与嵌入 | `smollm2-135m`、`bge-small` | 1 / 2 GiB |
+| 小模型聊天 | `qwen2.5-0.5b`、`qwen3-0.6b`、`smolvlm-256m` | 2 / 4 GiB |
+| 16 GB 机器：3–4B Q4_K_M | `llama-3.2-3b`、`gemma-3-4b`、`phi-4-mini`、`qwen3-4b`、`sd-turbo`、`lfm2-audio` | 4 / 8 GiB |
+| 32 GB 机器：7–8B Q4_K_M | `qwen3-8b` | 8 / 16 GiB |
 
 ```sh
-tingly-infer setup --json                   # 机器可读报告
+tingly-infer setup --json                   # 机器可读报告（含 ram 指引）
 tingly-infer setup --offline                # 只用本地 HF 缓存
 tingly-infer setup --no-lib                 # 不安装 llama.cpp（CPU 文本回退 GoInfer）
+tingly-infer setup --model qwen3-4b --dry-run  # 只看模型、文件与 RAM 指引，不下载不写盘
 ```
 
 启动前可运行离线体检：
 
 ```sh
-tingly-infer doctor                         # 检查运行时、模型摘要、配置、端口、磁盘、内存和 GPU
+tingly-infer doctor                         # 检查运行时、模型摘要、配置、端口、磁盘、内存/RAM 指引和 GPU
 tingly-infer doctor --json
 ```
 
