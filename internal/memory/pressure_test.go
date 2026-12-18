@@ -27,6 +27,10 @@ func TestPressureConfigValidate(t *testing.T) {
 		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 10, Interval: time.Second},
 		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: 0},
 		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: -1},
+		{Enabled: true, LowPercent: math.NaN(), HighPercent: 20, CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: math.NaN(), CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: math.NaN(), Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: math.Inf(1), CriticalPercent: 5, Interval: time.Second},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("accepted %+v", bad)
@@ -173,7 +177,7 @@ func TestControllerDisabledAndErrors(t *testing.T) {
 
 	c, _ = NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
 	c.Fail(time.Unix(1, 0), errors.New("procfs gone"))
-	if s := c.Status(); s.ProbeErrors != 1 || s.Error != "procfs gone" || s.State != StateUnknown {
+	if s := c.Status(); s.ProbeErrors != 1 || s.Error != "procfs gone" || s.State != StateUnknown || !s.LastProbe.Equal(time.Unix(1, 0)) {
 		t.Fatalf("fail status: %+v", s)
 	}
 	if d := c.Observe(reading(5, 0), time.Unix(2, 0)); d.Act || d.State != StateUnknown {

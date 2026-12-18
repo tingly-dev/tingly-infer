@@ -21,6 +21,7 @@ import (
 type fakePressureProbe struct {
 	mu      sync.Mutex
 	reading memory.Reading
+	queue   []memory.Reading
 	err     error
 	reads   int
 }
@@ -31,10 +32,22 @@ func (p *fakePressureProbe) set(available, total uint64) {
 	p.reading = memory.Reading{Available: available, Total: total}
 }
 
+// script queues successive readings, consumed before the steady reading.
+func (p *fakePressureProbe) script(readings ...memory.Reading) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.queue = append(p.queue, readings...)
+}
+
 func (p *fakePressureProbe) Read() (memory.Reading, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.reads++
+	if len(p.queue) > 0 {
+		r := p.queue[0]
+		p.queue = p.queue[1:]
+		return r, p.err
+	}
 	return p.reading, p.err
 }
 
@@ -257,6 +270,63 @@ func TestMemoryPressureReleasesCachesAndOffloadedKV(t *testing.T) {
 		metricValue(t, samples, "tingly_infer_memory_pressure_evictions_total", "kind", "offloaded") != 1 ||
 		metricValue(t, samples, "tingly_infer_memory_pressure_offloaded_bytes_freed_total") == 0 {
 		t.Fatalf("metrics missing eviction counters:\n%s", b.String())
+	}
+}
+
+func TestMemoryPressureFreshReadingNotDoubleCounted(t *testing.T) {
+	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: 1 << 20, Fingerprint: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tier.Close()
+	pool := cache.New(1, 2, time.Minute, func() cache.State { return &pressureKV{} })
+	pool.SetTier(tier)
+	defer pool.Close()
+	fill := func(scope string, ids []int) {
+		k, state := pool.TakePrefix(cache.PrefixKey{Scope: scope}, cache.Identity{}, ids, nil)
+		if state == nil {
+			t.Fatal("no prefix lease")
+		}
+		state.(*pressureKV).tokens = slices.Clone(ids)
+		pool.Finish(k, true, len(ids), 0)
+	}
+	// A 25-byte host-offloaded copy exists when pressure triggers.
+	fill("alice", make([]int, 20))
+	fill("bob", []int{1, 2, 3, 4})
+	if stats := tier.Stats(); stats.HostBytes != 25 {
+		t.Fatalf("offloaded bytes: %+v", stats)
+	}
+
+	m := fakeManager(t, 0, "a", "b")
+	defer m.Close()
+	base := time.Unix(450, 0)
+	path := sizedModelFile(t, 70)
+	for i, id := range []string{"a", "b"} {
+		e := m.one(id)
+		e.svc.config.Path = path
+		e.prepare = func() (loader, error) {
+			return func([]string) (*endpoint, error) {
+				return &endpoint{prefixes: pool, tier: tier, close: func() error { return nil }}, nil
+			}, nil
+		}
+		loadTestModel(t, m, id)
+		e.status.LastRelease = base.Add(time.Duration(i) * time.Second)
+	}
+	probe := &fakePressureProbe{}
+	// The trigger read is 90/1000; the fresh read after releasing 25 bytes is
+	// 115/1000. Double counting would reach 140 and unload only one model.
+	probe.script(memory.Reading{Available: 90, Total: 1000}, memory.Reading{Available: 115, Total: 1000})
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(base.Add(10 * time.Second))
+	s := m.Status()
+	if s["a"].State != "registered" || s["b"].State != "registered" {
+		t.Fatalf("double-counted freed bytes skipped an unload: %+v", s)
+	}
+	if ps := m.MemoryPressureStatus(); ps.UnloadsPressure != 2 || ps.OffloadedBytesFreed != 25 {
+		t.Fatalf("counters: %+v", ps)
 	}
 }
 

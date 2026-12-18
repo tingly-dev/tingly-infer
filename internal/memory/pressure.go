@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -94,13 +95,14 @@ func (c Config) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.LowPercent <= 0 || c.LowPercent >= 100 {
+	finite := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+	if !finite(c.LowPercent) || c.LowPercent <= 0 || c.LowPercent >= 100 {
 		return fmt.Errorf("memory pressure low percent must be in (0, 100), got %g", c.LowPercent)
 	}
-	if c.HighPercent <= c.LowPercent || c.HighPercent > 100 {
+	if !finite(c.HighPercent) || c.HighPercent <= c.LowPercent || c.HighPercent > 100 {
 		return fmt.Errorf("memory pressure high percent must be greater than low percent and at most 100, got %g", c.HighPercent)
 	}
-	if c.CriticalPercent < 0 || c.CriticalPercent >= c.LowPercent {
+	if !finite(c.CriticalPercent) || c.CriticalPercent < 0 || c.CriticalPercent >= c.LowPercent {
 		return fmt.Errorf("memory pressure critical percent must be 0 or in (0, low percent), got %g", c.CriticalPercent)
 	}
 	if c.Interval <= 0 || c.Interval > time.Hour {
@@ -268,6 +270,7 @@ func (c *Controller) Fail(now time.Time, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.probeErrors++
+	c.lastProbe = now
 	if err == nil {
 		err = errors.New("probe failed")
 	}

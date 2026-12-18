@@ -170,9 +170,10 @@ func (r *memoryPressureRunner) status() MemoryPressureStatus {
 // SetMemoryPressure configures and starts OS memory pressure monitoring. Call
 // it after building the Manager and before serving; a later call replaces and
 // stops the previous monitor. A disabled policy stops monitoring and reports
-// state "off". Monitoring only manages loaded model replicas, prefix caches
-// and offloaded KV; explicit session handles are kept unless their model
-// unloads.
+// state "off". Monitoring only unloads idle model replicas plus idle prefix
+// and host-offloaded KV; live explicit sessions are kept, but an explicit
+// session whose KV was offloaded into host RAM becomes stale when pressure
+// releases that copy.
 func (m *Manager) SetMemoryPressure(p MemoryPressurePolicy) error {
 	_, err := m.configureMemoryPressure(p, nil, true)
 	return err
@@ -263,17 +264,27 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 	// Re-read after releasing caches so model unloads only happen if memory is
 	// still below the recovery target. Fall back to the triggering reading.
 	available, total, high := d.Reading.Available, d.Reading.Total, d.HighPercent
+	haveFresh := false
 	if fresh, err := r.probe.Read(); err == nil && fresh.Total > 0 {
-		available, total = fresh.Available, fresh.Total
+		available, total, haveFresh = fresh.Available, fresh.Total, true
 	}
 	if available > total {
 		available = total
 	}
 	if offloadedBytes > 0 {
-		if uint64(offloadedBytes) >= total-available {
-			available = total
+		// Add the released bytes only as a lower bound when the fresh OS
+		// reading has not moved yet; never double-count them.
+		estimated := d.Reading.Available
+		if estimated > total {
+			estimated = total
+		}
+		if uint64(offloadedBytes) >= total-estimated {
+			estimated = total
 		} else {
-			available += uint64(offloadedBytes)
+			estimated += uint64(offloadedBytes)
+		}
+		if !haveFresh || estimated > available {
+			available = estimated
 		}
 	}
 	if total == 0 || high <= 0 || available >= total {
