@@ -512,8 +512,11 @@ decode tok/s, RSS, model switch, concurrency degradation, cache benefit, disk
 and stability) and one column per performance baseline. Each cell shows the
 median with the observed min-max spread; millisecond rows whose median reaches
 1 s are shown in seconds (`s`) with the unit column making the choice explicit.
-Hardware, engine, load average and config header lines appear above the
-Markdown table, and the raw fingerprint/model/config remain available in JSON.
+Hardware, engine, engine version, load average and config header lines appear
+above the Markdown table, and the raw fingerprint/model/config remain available
+in JSON. Performance report filenames also include the engine version
+(`eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`), so a new
+engine build is recorded alongside the old report.
 
 The `table` format is the compact terminal view: quality rows show label,
 suite, model, pass counts, hard checks, engine, engine version, quant, backend and context in

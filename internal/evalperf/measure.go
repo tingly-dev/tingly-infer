@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/engineversion"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
@@ -916,17 +916,21 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 	if status.Backend != "" {
 		cfg["backend"] = status.Backend
 	}
-	if opts.Engine == EngineLlama {
-		cfg["library_version"] = llamapack.Version
-	}
 	engine := engineNameCPU
+	engineVersion := engineversion.GoInfer()
 	if opts.Engine == EngineLlama {
 		engine = engineNameLlama
+		engineVersion = engineversion.Llama(opts.Library, llamapack.Version)
+		cfg["library_version"] = engineVersion
+	}
+	if engineVersion == "" {
+		engineVersion = "unknown"
 	}
 	return Fingerprint{
 		ModelSHA256:    info.SHA256,
 		Quant:          info.Quantization,
 		Engine:         engine,
+		EngineVersion:  engineVersion,
 		RuntimeVersion: runtimeVersion(opts.Engine),
 		Config:         cfg,
 		Hardware: Hardware{
@@ -945,13 +949,8 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 
 func runtimeVersion(engine string) string {
 	ver := runtime.Version()
-	if bi, ok := debug.ReadBuildInfo(); ok {
-		for _, dep := range bi.Deps {
-			if dep.Path == "github.com/townsendmerino/goinfer" {
-				ver += " goinfer=" + dep.Version
-				break
-			}
-		}
+	if v := engineversion.GoInfer(); v != "" {
+		ver += " goinfer=" + v
 	}
 	if engine == EngineLlama {
 		ver += " llama.cpp=" + llamapack.Version
@@ -1053,9 +1052,9 @@ func cpuModel() string {
 	return ""
 }
 
-// HardwareSlug builds the filename-safe hardware label from the CPU model,
-// engine and thread count.
-func HardwareSlug(cpu, engine string, threads int) string {
+// HardwareSlug builds the filename-safe label from the CPU model, engine,
+// engine version and thread count.
+func HardwareSlug(cpu, engine, engineVersion string, threads int) string {
 	base := cpu
 	if i := strings.Index(base, "@"); i >= 0 {
 		base = base[:i]
@@ -1082,10 +1081,15 @@ func HardwareSlug(cpu, engine string, threads int) string {
 	if engine == EngineLlama || engine == engineNameLlama {
 		eng = "llama"
 	}
-	return fmt.Sprintf("%s-%s-%dt", strings.Join(keep, "-"), eng, threads)
+	ver := safeName(engineVersion)
+	if ver == "" {
+		ver = "unknown"
+	}
+	return fmt.Sprintf("%s-%s-%s-%dt", strings.Join(keep, "-"), eng, ver, threads)
 }
 
-// DefaultOutputPath returns eval/perf/<model>.<hardware>.json.
+// DefaultOutputPath returns
+// eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json.
 func DefaultOutputPath(r Report) string {
 	name := safeName(r.Model.Name)
 	if name == "" {
@@ -1104,7 +1108,7 @@ func DefaultOutputPath(r Report) string {
 	if r.Fingerprint.Engine == engineNameLlama {
 		engine = EngineLlama
 	}
-	slug := HardwareSlug(r.Fingerprint.Hardware.CPUModel, engine, threads)
+	slug := HardwareSlug(r.Fingerprint.Hardware.CPUModel, engine, r.Fingerprint.EngineVersion, threads)
 	return fmt.Sprintf("eval/perf/%s.%s.json", name, slug)
 }
 

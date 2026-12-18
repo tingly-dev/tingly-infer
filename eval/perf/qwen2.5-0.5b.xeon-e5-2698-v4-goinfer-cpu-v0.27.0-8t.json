@@ -5,6 +5,7 @@
     "model_sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e",
     "quant": "Q8_0",
     "engine": "goinfer-cpu",
+    "engine_version": "v0.27.0",
     "runtime_version": "go1.27.3 goinfer=v0.27.0",
     "config": {
       "backend": "cpu",

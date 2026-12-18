@@ -74,6 +74,7 @@ type Fingerprint struct {
 	AdapterSHA256   string         `json:"adapter_sha256,omitempty"`
 	Quant           string         `json:"quant"`
 	Engine          string         `json:"engine"`
+	EngineVersion   string         `json:"engine_version"`
 	RuntimeVersion  string         `json:"runtime_version"`
 	Config          map[string]any `json:"config"`
 	Hardware        Hardware       `json:"hardware"`
@@ -500,6 +501,7 @@ func (f Fingerprint) Mismatches(o Fingerprint) []string {
 	cmp("model_sha256", f.ModelSHA256, o.ModelSHA256)
 	cmp("quant", f.Quant, o.Quant)
 	cmp("engine", f.Engine, o.Engine)
+	cmp("engine_version", f.EngineVersion, o.EngineVersion)
 	cmp("runtime_version", f.RuntimeVersion, o.RuntimeVersion)
 	cmp("os", f.OS, o.OS)
 	if f.ProjectorSHA256 != o.ProjectorSHA256 {

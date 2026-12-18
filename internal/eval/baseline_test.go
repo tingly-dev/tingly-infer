@@ -400,6 +400,14 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 		t.Fatalf("both-empty digest warned: %v", w)
 	}
 
+	// Two runs with unknown engine versions (workspace/local-replace builds)
+	// carry nothing to compare and must not warn about a missing field.
+	unknownVersion := base
+	unknownVersion.EngineVersion = ""
+	if w := CompareFingerprint(unknownVersion, unknownVersion); len(w) != 0 {
+		t.Fatalf("both-empty engine_version warned: %v", w)
+	}
+
 	// Missing fields in baseline warn too.
 	sparse := base
 	sparse.Quant = ""

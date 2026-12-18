@@ -1,13 +1,13 @@
 ## Performance baselines
 
 label: perf-a (testdata/perf.a.json)
-model: model-a (model-a-instruct) engine=goinfer-cpu quant=Q8_0 runtime=test-runtime os=linux/amd64 date=2026-01-01T00:00:00Z
+model: model-a (model-a-instruct) engine=goinfer-cpu engine_version=v0.27.0 quant=Q8_0 runtime=test-runtime os=linux/amd64 date=2026-01-01T00:00:00Z
 hardware: Example CPU, 8 cores, 16.0 GiB, gpu=none
 loadavg: 1.00/2.00/3.00 -> 1.50/2.00/3.00 shared_host=true
 config: {"backend":"cpu","context":2048,"threads":8}
 
 label: perf-b (testdata/perf.b.json)
-model: model-a (model-a-instruct) engine=llama quant=Q8_0 runtime=test-runtime os=linux/amd64 date=2026-01-02T00:00:00Z
+model: model-a (model-a-instruct) engine=llama engine_version=b13171 quant=Q8_0 runtime=test-runtime os=linux/amd64 date=2026-01-02T00:00:00Z
 hardware: Example CPU, 8 cores, 16.0 GiB, gpu=none
 loadavg: 4.00/5.00/6.00 -> 4.50/5.00/6.00 shared_host=true
 config: {"backend":"cpu","context":2048,"threads":8}

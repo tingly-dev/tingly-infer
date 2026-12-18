@@ -762,8 +762,8 @@ func renderMarkdown(c Collection, cases bool) []byte {
 			if date == "" {
 				date = fp.Date
 			}
-			fmt.Fprintf(&b, "model: %s (%s) engine=%s quant=%s runtime=%s os=%s date=%s\n",
-				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine),
+			fmt.Fprintf(&b, "model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s\n",
+				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
 				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
 			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
 			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",
@@ -894,8 +894,8 @@ func renderTable(c Collection, cases bool) []byte {
 			if date == "" {
 				date = fp.Date
 			}
-			fmt.Fprintf(&b, "model: %s (%s) engine=%s quant=%s runtime=%s os=%s date=%s\n",
-				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine),
+			fmt.Fprintf(&b, "model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s\n",
+				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
 				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
 			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
 			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",

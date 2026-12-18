@@ -67,18 +67,24 @@ func ResolveBaseline(dir, suite, model string, fp Fingerprint) (BaselineResoluti
 		return BaselineResolution{Path: exactPath, EngineKey: BaselineEngineKey(fp), Exact: true}, nil
 	}
 
-	pattern := filepath.Join(dir, baselineComponent(suite)+"."+SanitizeName(model)+".*.json")
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
 		return BaselineResolution{}, err
 	}
+	prefix := baselineComponent(suite) + "." + SanitizeName(model) + "."
 	type candidate struct {
 		path string
 		key  string
 		date time.Time
 	}
 	var sameEngine, anyEngine []candidate
-	for _, m := range matches {
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") ||
+			len(name) <= len(prefix)+len(".json") {
+			continue
+		}
+		m := filepath.Join(dir, name)
 		info, err := os.Stat(m)
 		if err != nil || !info.Mode().IsRegular() {
 			continue

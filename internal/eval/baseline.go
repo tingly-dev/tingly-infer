@@ -447,9 +447,10 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 		}
 	}
 	scalar("engine", base.Engine, cur.Engine, false)
-	// In-process engines must record the version they ran; only an HTTP worker
-	// legitimately has no engine version (the API does not expose one).
-	scalar("engine_version", base.EngineVersion, cur.EngineVersion, cur.Engine == "http")
+	// Warn when only one side recorded an engine version (for example a legacy
+	// baseline or an HTTP worker); two unknown/empty versions carry nothing to
+	// compare and must not claim the baseline is incomplete.
+	scalar("engine_version", base.EngineVersion, cur.EngineVersion, true)
 	scalar("runtime_version", base.RuntimeVersion, cur.RuntimeVersion, false)
 	scalar("os", base.OS, cur.OS, false)
 	scalar("hardware.cpu_model", base.Hardware.CPUModel, cur.Hardware.CPUModel, false)

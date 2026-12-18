@@ -327,7 +327,7 @@ tasks:
       - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
   eval:perf:
-    desc: Measure local performance dimensions and write eval/perf/<model>.<hardware>.json (COMPARE=baseline.json, ENGINE=cpu|llama|auto)
+    desc: Measure local performance dimensions and write eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json (COMPARE=baseline.json, ENGINE=cpu|llama|auto)
     env:
       INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
       INFER_LIB: '{{.LIB}}'

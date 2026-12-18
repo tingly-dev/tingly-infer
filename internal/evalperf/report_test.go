@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/engineversion"
+
+	"github.com/tingly-dev/tingly-infer"
 )
 
 func stat(v float64) bench.Stat {
@@ -22,6 +25,7 @@ func sampleReport() Report {
 			ModelSHA256:    strings.Repeat("a", 64),
 			Quant:          "Q8_0",
 			Engine:         engineNameCPU,
+			EngineVersion:  "v0.27.0",
 			RuntimeVersion: "go1.27.3 goinfer=v0.27.0",
 			Config: map[string]any{
 				"threads": 8, "context": 2048, "parallel": 4,
@@ -181,7 +185,7 @@ func TestFingerprintMatchesQualityShape(t *testing.T) {
 	if err := json.Unmarshal(doc["fingerprint"], &fp); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"model_sha256", "quant", "engine", "runtime_version", "config", "hardware", "os", "date"}
+	want := []string{"model_sha256", "quant", "engine", "engine_version", "runtime_version", "config", "hardware", "os", "date"}
 	if len(fp) != len(want) {
 		t.Fatalf("fingerprint has %d keys, want %d: %v", len(fp), len(want), fp)
 	}
@@ -247,6 +251,13 @@ func TestParseReportRejectsBadSchemaAndMissingFingerprint(t *testing.T) {
 	if _, err := ParseReport([]byte(mustJSON(t, missing))); err == nil || !strings.Contains(err.Error(), "quant") {
 		t.Fatalf("expected missing quant error, got %v", err)
 	}
+	// Older perf reports without engine_version remain readable; the
+	// mismatch check reports the missing version when comparing.
+	legacy := sampleReport()
+	legacy.Fingerprint.EngineVersion = ""
+	if _, err := ParseReport([]byte(mustJSON(t, legacy))); err != nil {
+		t.Fatalf("legacy report without engine_version should parse: %v", err)
+	}
 	if _, err := ParseReport([]byte("{not json")); err == nil {
 		t.Fatal("expected parse error")
 	}
@@ -274,6 +285,7 @@ func TestFingerprintMismatches(t *testing.T) {
 	b.ModelSHA256 = strings.Repeat("b", 64)
 	b.Quant = "Q4_K_M"
 	b.Engine = engineNameLlama
+	b.EngineVersion = "b99999"
 	b.RuntimeVersion = "other"
 	b.OS = "darwin/arm64"
 	b.Hardware.CPUModel = "Other CPU"
@@ -281,7 +293,7 @@ func TestFingerprintMismatches(t *testing.T) {
 	b.Config = map[string]any{"threads": 4, "context": 2048, "parallel": 4, "cache_parallel": 1, "prefix_slots": 2, "concurrency": []int{1, 2}}
 	got := a.Mismatches(b)
 	joined := strings.Join(got, "\n")
-	for _, want := range []string{"model_sha256", "quant", "engine", "runtime_version", "os", "hardware.cpu_model", "hardware.cores", "config.threads", "config.concurrency"} {
+	for _, want := range []string{"model_sha256", "quant", "engine", "engine_version", "runtime_version", "os", "hardware.cpu_model", "hardware.cores", "config.threads", "config.concurrency"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("mismatch list missing %q:\n%s", want, joined)
 		}
@@ -374,7 +386,7 @@ func TestCompareReportsMissingMetrics(t *testing.T) {
 func TestFormatTable(t *testing.T) {
 	out := FormatTable(sampleReport())
 	for _, want := range []string{
-		"local performance eval", "qwen2.5-0.5b", "goinfer-cpu", "Q8_0",
+		"local performance eval", "qwen2.5-0.5b", "goinfer-cpu", "engine_version=v0.27.0", "Q8_0",
 		"cold_start.order_to_ready_ms", "ttft.1024.ttft_ms", "concurrency.4.ttft_degradation_percent",
 		"cache_hit.same_prompt.ttft_reduction_percent", "disk.model_mib", "stability.errors",
 		"note: host is shared",
@@ -422,17 +434,37 @@ func TestOptionsNormalizeAndLevels(t *testing.T) {
 	}
 }
 
+func TestBuildFingerprintRecordsEngineVersion(t *testing.T) {
+	cpu := buildFingerprint(infer.ModelInfo{SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"}, infer.Status{}, Options{Engine: EngineCPU, Threads: 8, Context: 2048, Parallel: 4, CacheParallel: 1, PrefixSlots: 2, Reps: 1, LongReps: 1, Concurrency: []int{1}, ConcurrencyRounds: 1, StabilityDuration: time.Second, SwitchColdReps: 1, ColdStartReps: 1}, nil, nil, "2026-01-01T00:00:00Z")
+	if cpu.Engine != engineNameCPU || cpu.EngineVersion != engineversion.GoInfer() {
+		t.Fatalf("cpu fingerprint engine version = %q (%s), want %q", cpu.EngineVersion, cpu.Engine, engineversion.GoInfer())
+	}
+	llama := buildFingerprint(infer.ModelInfo{SHA256: strings.Repeat("a", 64), Quantization: "Q4_K_M"}, infer.Status{}, Options{Engine: EngineLlama, Library: "/opt/lib/b13171/linux-amd64-cpu", Threads: 8, Context: 2048, Parallel: 4, CacheParallel: 1, PrefixSlots: 2, Reps: 1, LongReps: 1, Concurrency: []int{1}, ConcurrencyRounds: 1, StabilityDuration: time.Second, SwitchColdReps: 1, ColdStartReps: 1}, nil, nil, "2026-01-01T00:00:00Z")
+	if llama.Engine != engineNameLlama || llama.EngineVersion != "b13171" || llama.Config["library_version"] != "b13171" {
+		t.Fatalf("llama fingerprint = %+v", llama)
+	}
+}
+
 func TestHardwareSlugAndOutputPath(t *testing.T) {
-	slug := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", EngineCPU, 8)
-	if slug != "xeon-e5-2698-v4-goinfer-cpu-8t" {
+	slug := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", EngineCPU, "v0.27.0", 8)
+	if slug != "xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t" {
 		t.Fatalf("slug = %q", slug)
 	}
-	if got := HardwareSlug("Apple M4", EngineLlama, 4); got != "apple-m4-llama-4t" {
+	if got := HardwareSlug("Apple M4", EngineLlama, "b13171", 4); got != "apple-m4-llama-b13171-4t" {
 		t.Fatalf("llama slug = %q", got)
 	}
+	if got := HardwareSlug("Apple M4", EngineLlama, "", 4); got != "apple-m4-llama-unknown-4t" {
+		t.Fatalf("unknown version slug = %q", got)
+	}
 	path := DefaultOutputPath(sampleReport())
-	if path != "eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-8t.json" {
+	if path != "eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json" {
 		t.Fatalf("output path = %q", path)
+	}
+	llama := sampleReport()
+	llama.Fingerprint.Engine = engineNameLlama
+	llama.Fingerprint.EngineVersion = "b13171"
+	if got := DefaultOutputPath(llama); got != "eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-llama-b13171-8t.json" {
+		t.Fatalf("llama output path = %q", got)
 	}
 }
 
