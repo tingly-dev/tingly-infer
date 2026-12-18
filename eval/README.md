@@ -284,12 +284,13 @@ exact arbitrary-precision decimals using sign, significant digits and decimal
 exponent, so boundaries beyond float64 precision (such as `0.1` or
 `9007199254740993`) are exact and enormous exponents such as `1e999999999` are
 compared without materialising powers of ten. Schema YAML numbers are preserved
-as literal JSON numbers rather than decoded through float64 for both
-`json_schema` checks and `options.response_format.schema`, so exact-decimal
-bounds and huge exponents such as `1e400` reach the validator unchanged
-(quoted scalars stay strings). YAML anchors/aliases and merge keys (`<<`) are
-expanded with YAML override precedence, duplicate mapping keys are rejected,
-and alias expansion is bounded to prevent bombs.
+as literal JSON numbers rather than decoded through float64 for `json_schema`
+checks, `options.response_format.schema` and
+`options.tools[].function.parameters`, so exact-decimal bounds and huge
+exponents such as `1e400` reach the validator and runtime unchanged (quoted
+scalars stay strings). YAML anchors/aliases and merge keys (`<<`) are expanded
+with YAML override precedence, duplicate mapping keys are rejected, and alias
+expansion is bounded to prevent bombs.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),
@@ -328,9 +329,11 @@ stricter without changing existing checks:
   declared by applicable `allOf` children and validating `anyOf`/`oneOf`
   branches count, and nested checks follow the same combinators. Unconstrained
   subtrees are not closed-world checked: an array without an `items` schema,
-  and an `items` or property schema that is boolean `true` or empty `{}`,
-  accept arbitrary nested keys just as `validate_schema` does. It requires
-  `validate_schema: true`.
+  an `items` or property schema that is boolean `true` or empty `{}` (including
+  empty `properties: {}` or no-op `minItems: 0`/`minProperties: 0`/
+  `minLength: 0`), and combinators with an unconstrained allOf/anyOf/oneOf
+  branch accept arbitrary nested keys just as `validate_schema` does. It
+  requires `validate_schema: true`.
 
 The `args` subset check, when present, still runs after schema validation.
 Hard-check gating treats `tool_call` the same whether or not these fields are

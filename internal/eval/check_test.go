@@ -219,6 +219,49 @@ func TestToolCallSchemaValidation(t *testing.T) {
 			want:   false,
 			wantIn: "$.payload.b: undeclared argument",
 		},
+		{
+			name:   "strict_args allows anyOf true branch",
+			params: `{type: object, properties: {payload: {anyOf: [{type: object, properties: {a: {type: string}}}, true]}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"b":1}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows allOf true only",
+			params: `{type: object, properties: {payload: {allOf: [true]}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"b":1}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows empty properties map",
+			params: `{type: object, properties: {payload: {properties: {}}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"b":1}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows no-op bounds",
+			params: `{type: object, properties: {payload: {minProperties: 0, minItems: 0, minLength: 0}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"b":1}}`,
+			want:   true,
+		},
+		{
+			name:   "schema exact decimal bound rejects below",
+			params: `{type: object, properties: {x: {type: number, minimum: 0.10000000000000000001, maximum: 1e400}}, required: [x]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			args:   `{"x":0.100000000000000000005}`,
+			want:   false,
+			wantIn: "expected >=",
+		},
+		{
+			name:   "schema exact decimal bound accepts equal and huge",
+			params: `{type: object, properties: {x: {type: number, minimum: 0.10000000000000000001, maximum: 1e400}}, required: [x]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			args:   `{"x":1e400}`,
+			want:   true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,8 +381,12 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema object fails when only array present", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[{\"answer\": 42}]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema object fails with only non-object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema union accepts whole-document scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`"ok"`), want: true},
-		{name: "schema union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false, wantIn: "no accepted JSON value"},
 		{name: "schema union fenced object pass", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n{\"a\": 1}\n```"), want: true},
+		{name: "schema array scalar union fenced array pass", check: `{type: json_schema, name: c, schema: {anyOf: [{type: array, items: {type: integer}}, {type: string}]}}`, sample: textSample("```json\n[1, 2]\n```"), want: true},
+		{name: "schema array scalar union prose array pass", check: `{type: json_schema, name: c, schema: {anyOf: [{type: array, items: {type: integer}}, {type: string}]}}`, sample: textSample("Result: [1, 2]"), want: true},
+		{name: "schema array scalar union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: array, items: {type: integer}}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false, wantIn: "no accepted JSON value"},
+		{name: "schema object scalar disallowed array diagnostic", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {type: string}]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no accepted JSON value"},
 		{name: "schema untyped properties accepts whole-document array", check: `{type: json_schema, name: c, schema: {properties: {a: {type: string}}}}`, sample: textSample(`[1, 2]`), want: true},
 		{name: "schema union skips earlier array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`[1, 2] {"a": 1}`), want: true},
 		// tool_call

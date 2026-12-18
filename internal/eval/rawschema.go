@@ -64,7 +64,7 @@ func resolveYAMLNode(node *yaml.Node) *yaml.Node {
 
 func (w *yamlJSONWriter) write(node *yaml.Node, depth int) error {
 	if depth > 100 {
-		return errors.New("YAML alias nesting too deep")
+		return errors.New("YAML schema nesting too deep")
 	}
 	if err := w.visit(); err != nil {
 		return err
@@ -137,7 +137,7 @@ type yamlMapEntry struct {
 // a merge sequence override later ones.
 func (w *yamlJSONWriter) mappingEntries(node *yaml.Node, depth int) ([]yamlMapEntry, error) {
 	if depth > 100 {
-		return nil, errors.New("YAML alias nesting too deep")
+		return nil, errors.New("YAML schema nesting too deep")
 	}
 	node = resolveYAMLNode(node)
 	if node == nil || node.Kind != yaml.MappingNode {
@@ -221,7 +221,7 @@ func (w *yamlJSONWriter) writeScalar(node *yaml.Node) error {
 	// that normalize to a JSON number as numbers so huge-exponent schema bounds
 	// survive; quoted or explicitly tagged strings stay strings.
 	if node.Tag == "!!str" && node.Style == 0 {
-		if s, err := normalizeYAMLFloat(node.Value); err == nil {
+		if s, ok := normalizePlainYAMLNumber(node.Value); ok {
 			w.buf.WriteString(s)
 			return nil
 		}
@@ -260,6 +260,104 @@ func (w *yamlJSONWriter) writeScalar(node *yaml.Node) error {
 		return nil
 	}
 	return fmt.Errorf("unsupported YAML tag %q in JSON schema", node.Tag)
+}
+
+func isHexDigit(c byte) bool {
+	return isASCIIDigit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func validDigitsWithUnderscores(s string, allow func(byte) bool) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '_' {
+			if i == 0 || i == len(s)-1 || s[i-1] == '_' || s[i+1] == '_' {
+				return false
+			}
+			if !allow(s[i-1]) || !allow(s[i+1]) {
+				return false
+			}
+			continue
+		}
+		if !allow(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func validYAMLRadixInt(lit string) bool {
+	s := lit
+	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if len(s) < 3 || s[0] != '0' {
+		return false
+	}
+	switch s[1] {
+	case 'x', 'X':
+		return validDigitsWithUnderscores(s[2:], isHexDigit)
+	case 'o', 'O':
+		return validDigitsWithUnderscores(s[2:], func(c byte) bool { return c >= '0' && c <= '7' })
+	case 'b', 'B':
+		return validDigitsWithUnderscores(s[2:], func(c byte) bool { return c == '0' || c == '1' })
+	}
+	return false
+}
+
+func validYAMLDecimalLiteral(lit string) bool {
+	s := lit
+	if strings.HasPrefix(s, "+") || strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	mant, exp := s, ""
+	hasExp := false
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		mant, exp, hasExp = s[:i], s[i+1:], true
+	}
+	if strings.Count(mant, ".") > 1 {
+		return false
+	}
+	left, right, hasDot := mant, "", false
+	if i := strings.IndexByte(mant, '.'); i >= 0 {
+		left, right, hasDot = mant[:i], mant[i+1:], true
+	}
+	if left == "" && right == "" {
+		return false
+	}
+	if left != "" && !validDigitsWithUnderscores(left, isASCIIDigit) {
+		return false
+	}
+	if hasDot && right != "" && !validDigitsWithUnderscores(right, isASCIIDigit) {
+		return false
+	}
+	if hasExp {
+		e := exp
+		if strings.HasPrefix(e, "+") || strings.HasPrefix(e, "-") {
+			e = e[1:]
+		}
+		if !validDigitsWithUnderscores(e, isASCIIDigit) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizePlainYAMLNumber(lit string) (string, bool) {
+	if validYAMLRadixInt(lit) {
+		s, err := normalizeYAMLInt(lit)
+		return s, err == nil
+	}
+	if validYAMLDecimalLiteral(lit) {
+		s, err := normalizeYAMLFloat(lit)
+		return s, err == nil
+	}
+	return "", false
 }
 
 func normalizeYAMLInt(lit string) (string, error) {

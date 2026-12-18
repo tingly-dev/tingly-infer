@@ -122,7 +122,7 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		schema := c.schemaCompiled()
 		var v any
 		var ok bool
-		if schema.objectExtractionAllowed() {
+		if schema.containerExtractionAllowed() {
 			shape := schema.extractionShape()
 			v, ok = extractJSONShape(s.Text, shape)
 			if !ok {
@@ -736,13 +736,18 @@ func noJSONDetail(shape jsonShape, text string) string {
 		return fmt.Sprintf("no complete JSON array found in output: %q", truncate(text, 120))
 	case scalars && !objects && !arrays:
 		return fmt.Sprintf("output is not a single JSON value: %q", truncate(text, 120))
-	case objects && !arrays && scalars:
-		return fmt.Sprintf("no complete JSON object found and output is not a single JSON value: %q", truncate(text, 120))
-	case arrays && !objects && scalars:
-		return fmt.Sprintf("no complete JSON array found and output is not a single JSON value: %q", truncate(text, 120))
-	default:
+	case objects && arrays && !scalars:
 		return fmt.Sprintf("no complete JSON object or array found in output: %q", truncate(text, 120))
 	}
+	var accepted []string
+	if objects {
+		accepted = append(accepted, "object")
+	}
+	if arrays {
+		accepted = append(accepted, "array")
+	}
+	accepted = append(accepted, "whole-document scalar")
+	return fmt.Sprintf("no accepted JSON value found in output (want %s): %q", strings.Join(accepted, " or "), truncate(text, 120))
 }
 
 // extractJSON finds the first complete JSON object or array in a model answer

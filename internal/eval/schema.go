@@ -350,12 +350,18 @@ func (s *jsonSchema) Validate(v any) error {
 	return validateNode(s.root, v, "$")
 }
 
-// objectExtractionAllowed reports whether a root schema can accept a JSON
-// object and therefore permits extracting a fenced or embedded object from
-// prose. Non-object (scalar, array and union-of-scalars) schemas require the
-// whole trimmed output to be the JSON value.
-func (s *jsonSchema) objectExtractionAllowed() bool {
-	return s.extractionShape()&shapeObject != 0
+// containerExtractionAllowed reports whether a root schema can accept a JSON
+// container and therefore permits extracting a fenced or embedded container
+// from prose. Non-container schemas require the whole trimmed output to be one
+// JSON value; mixed container+scalar unions extract only container candidates
+// so fenced scalars are rejected consistently while fenced/prose containers
+// still pass.
+func (s *jsonSchema) containerExtractionAllowed() bool {
+	shape := s.extractionShape()
+	if shape&shapeObject != 0 {
+		return true
+	}
+	return shape&shapeArray != 0 && shape&shapeScalar != 0
 }
 
 // extractionShape is the set of top-level JSON shapes the root schema accepts
@@ -522,16 +528,61 @@ func schemaNodeUnconstrained(n *schemaNode) bool {
 	if n.allow != nil {
 		return *n.allow
 	}
-	if len(n.types) > 0 || n.hasEnum || n.hasConst ||
-		len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0 || n.not != nil {
+	if len(n.types) > 0 || n.hasEnum || n.hasConst || n.not != nil {
 		return false
 	}
-	if n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.items != nil ||
-		n.minItems != nil || n.maxItems != nil || n.uniqueItems ||
-		n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
-		n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil ||
-		n.minProperties != nil || n.maxProperties != nil {
+	if len(n.properties) > 0 || len(n.required) > 0 || n.additionalProperties != nil || n.items != nil {
 		return false
+	}
+	if n.minItems != nil && *n.minItems > 0 {
+		return false
+	}
+	if n.maxItems != nil || n.uniqueItems {
+		return false
+	}
+	if n.minLength != nil && *n.minLength > 0 {
+		return false
+	}
+	if n.maxLength != nil || n.pattern != nil {
+		return false
+	}
+	if n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil {
+		return false
+	}
+	if n.minProperties != nil && *n.minProperties > 0 {
+		return false
+	}
+	if n.maxProperties != nil {
+		return false
+	}
+	for _, child := range n.allOf {
+		if !schemaNodeUnconstrained(child) {
+			return false
+		}
+	}
+	if len(n.anyOf) > 0 {
+		unconstrained := false
+		for _, child := range n.anyOf {
+			if schemaNodeUnconstrained(child) {
+				unconstrained = true
+				break
+			}
+		}
+		if !unconstrained {
+			return false
+		}
+	}
+	if len(n.oneOf) > 0 {
+		unconstrained := false
+		for _, child := range n.oneOf {
+			if schemaNodeUnconstrained(child) {
+				unconstrained = true
+				break
+			}
+		}
+		if !unconstrained {
+			return false
+		}
 	}
 	return true
 }
@@ -549,6 +600,9 @@ func expandStrictNodes(nodes []*schemaNode, v any, path string) []*schemaNode {
 		}
 		seen[n] = true
 		out = append(out, n)
+		if schemaNodeUnconstrained(n) {
+			return
+		}
 		if n.allow != nil {
 			return
 		}

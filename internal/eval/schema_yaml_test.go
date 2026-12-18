@@ -253,6 +253,106 @@ func TestYAMLSchemaAliasExpansionBudget(t *testing.T) {
 	}
 }
 
+func TestYAMLSchemaPlainStringNumericLookalikes(t *testing.T) {
+	src := suiteYAML(`
+  - id: lookalikes
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: underscore prefix, schema: {const: _1}}
+      - {type: json_schema, name: double sign, schema: {const: +-1}}
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse lookalike schemas: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	for i, tc := range []struct {
+		str string
+		num string
+	}{
+		{`"_1"`, `1`},
+		{`"+-1"`, `-1`},
+	} {
+		if res := Evaluate(&checks[i], []Sample{textSample(tc.str)}); !res.Passed {
+			t.Fatalf("check %d rejected string %s: %+v", i, tc.str, res)
+		}
+		if res := Evaluate(&checks[i], []Sample{textSample(tc.num)}); res.Passed {
+			t.Fatalf("check %d accepted numeric %s as string: %+v", i, tc.num, res)
+		}
+	}
+}
+
+func TestYAMLSchemaBigRadixInteger(t *testing.T) {
+	src := suiteYAML(`
+  - id: radix
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: big hex, schema: {type: number, minimum: 0x10000000000000000}}
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse big radix schema: %v", err)
+	}
+	chk := &suite.Cases[0].Checks[0]
+	if res := Evaluate(chk, []Sample{textSample("18446744073709551616")}); !res.Passed {
+		t.Fatalf("huge hex minimum rejected equal value: %+v", res)
+	}
+	if res := Evaluate(chk, []Sample{textSample("18446744073709551615")}); res.Passed {
+		t.Fatalf("huge hex minimum accepted smaller value: %+v", res)
+	}
+}
+
+func TestToolParameterSchemaPreservesExactYAMLNumbers(t *testing.T) {
+	src := suiteYAML(`
+  - id: tool
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    options:
+      tools:
+        - type: function
+          function:
+            name: get_value
+            parameters:
+              type: object
+              properties:
+                x:
+                  type: number
+                  minimum: 0.10000000000000000001
+                  maximum: 1e400
+    checks: [{type: contains, name: ok, value: hi}]
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse tool parameter schema: %v", err)
+	}
+	raw, err := suite.Cases[0].Options.Tools[0].Function.ParameterSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, ok := decodeJSONValueStringStrict(string(raw))
+	if !ok {
+		t.Fatalf("tool parameter schema is not valid JSON: %s", raw)
+	}
+	obj, _ := decoded.(map[string]any)
+	props, _ := obj["properties"].(map[string]any)
+	x, _ := props["x"].(map[string]any)
+	if num, ok := x["minimum"].(json.Number); !ok || num.String() != "0.10000000000000000001" {
+		t.Fatalf("tool parameters minimum = %v, want exact literal", x["minimum"])
+	}
+	if num, ok := x["maximum"].(json.Number); !ok || num.String() != "1e400" {
+		t.Fatalf("tool parameters maximum = %v, want 1e400", x["maximum"])
+	}
+	opt, err := suite.Cases[0].ContractsOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opt.Tools) != 1 || !strings.Contains(string(opt.Tools[0].Function.Parameters), "0.10000000000000000001") {
+		t.Fatalf("contracts tool parameters lost exact literal: %s", opt.Tools[0].Function.Parameters)
+	}
+}
+
 func TestYAMLSchemaNullAndBooleanForms(t *testing.T) {
 	nullCheck := suiteYAML(`
   - id: null-schema
