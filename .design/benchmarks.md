@@ -111,6 +111,8 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得，配置和原始重复样本都写在报告里。`eval/perf/` 只保存报告 JSON，不保存权重。
 
+测量子进程的父级总超时按配置的工作量推导（请求窗口数 × 每请求 `-timeout`，加上稳定性时长与 30 秒启动余量），默认配置的最坏情况为 174m36s，但推导值封顶为 30 分钟，避免配置过大或子进程挂起时一次测量阻塞数小时；默认运行约 80 秒，不受影响。确需更长预算时用 `-measurement-timeout <dur>` 显式覆盖（10 秒到 24 小时，仅作用于测量子进程；冷启动探针子进程各自保持 2 分钟上限）；否则子进程超时会报出实际截止时间，并给出可调低的参数（`-reps`、`-long-reps`、`-concurrency-rounds`、`-timeout`、`-stability`、`-switch-cold-reps`）以及显式覆盖选项。推导与乘法使用饱和运算，极大的重复次数或超时值不会溢出成负数或极小的截止时间。
+
 ### 指纹与可比性
 
 多份性能报告与质量基线可以用 `task eval:report`（`tingly-infer eval-report`）并排对比：按指标为行、所选基线为列输出中位数与最小-最大波动，并附硬件/引擎/loadavg 行；详见 [.design/eval.md](eval.md#基线对比报告)。
@@ -159,7 +161,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导测量子进程超时、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，不再使用固定 10 分钟；子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量子进程超时（含溢出饱和与显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 
