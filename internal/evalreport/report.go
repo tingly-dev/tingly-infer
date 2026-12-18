@@ -277,25 +277,21 @@ func sortPerf(p []PerfBaseline) {
 // assignColumns gives every baseline a unique column name for column-oriented
 // tables. Duplicate labels get a deterministic #2, #3 suffix.
 func assignColumns(c *Collection) {
-	seen := map[string]int{}
-	for i := range c.Quality {
-		label := c.Quality[i].Label
-		seen[label]++
-		if seen[label] == 1 {
-			c.Quality[i].Column = label
-		} else {
-			c.Quality[i].Column = fmt.Sprintf("%s#%d", label, seen[label])
+	unique := func(label string, used map[string]bool) string {
+		name := label
+		for n := 2; used[name]; n++ {
+			name = fmt.Sprintf("%s#%d", label, n)
 		}
+		used[name] = true
+		return name
 	}
-	seen = map[string]int{}
+	used := map[string]bool{}
+	for i := range c.Quality {
+		c.Quality[i].Column = unique(c.Quality[i].Label, used)
+	}
+	used = map[string]bool{}
 	for i := range c.Perf {
-		label := c.Perf[i].Label
-		seen[label]++
-		if seen[label] == 1 {
-			c.Perf[i].Column = label
-		} else {
-			c.Perf[i].Column = fmt.Sprintf("%s#%d", label, seen[label])
-		}
+		c.Perf[i].Column = unique(c.Perf[i].Label, used)
 	}
 }
 

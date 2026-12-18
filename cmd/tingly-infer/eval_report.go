@@ -5,6 +5,7 @@ package main
 // JSON table. It is read-only: input baselines are never modified.
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,7 +36,8 @@ func (s *stringListFlag) Set(v string) error {
 
 func runEvalReport(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("eval-report", flag.ContinueOnError)
-	fs.SetOutput(out)
+	var flagOut bytes.Buffer
+	fs.SetOutput(&flagOut)
 	var filesFlag, labelsFlag stringListFlag
 	fs.Var(&filesFlag, "files", "baseline file or glob; repeatable or comma-separated (default all eval/baselines/*.json and eval/perf/*.json)")
 	fs.Var(&labelsFlag, "label", "column label NAME=FILE|GLOB, or positional NAME; repeatable; comma-separated plain names")
@@ -43,11 +45,12 @@ func runEvalReport(args []string, out io.Writer) error {
 	outPath := fs.String("out", "", "write output to this file (default stdout; - writes stdout)")
 	cases := fs.Bool("cases", false, "quality baselines: print per-case pass/fail matrices instead of the summary table")
 	fs.Usage = func() {
-		fmt.Fprintln(out, "usage: tingly-infer eval-report [--files <path|glob>]... [--label NAME=PATH]... [--format md|csv|json] [--out <file>] [--cases]")
+		fmt.Fprintln(&flagOut, "usage: tingly-infer eval-report [--files <path|glob>]... [--label NAME=PATH]... [--format md|csv|json] [--out <file>] [--cases]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			_, _ = out.Write(flagOut.Bytes())
 			return nil
 		}
 		return &evalReportExitError{code: 2, msg: err.Error()}
@@ -90,6 +93,11 @@ func runEvalReport(args []string, out io.Writer) error {
 		return &evalReportExitError{code: 1, msg: err.Error()}
 	}
 	if *outPath != "" && *outPath != "-" {
+		for _, in := range resolved {
+			if sameEvalReportPath(in, *outPath) {
+				return &evalReportExitError{code: 2, msg: fmt.Sprintf("refusing to overwrite input baseline %s with --out; pass another path", in)}
+			}
+		}
 		if dir := filepath.Dir(*outPath); dir != "." && dir != "" {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return &evalReportExitError{code: 1, msg: err.Error()}
@@ -138,4 +146,17 @@ func splitLabelList(vals []string) []string {
 		}
 	}
 	return out
+}
+
+// sameEvalReportPath reports whether two paths name the same file, comparing
+// cleaned absolute paths and, when both exist, the underlying file identity.
+func sameEvalReportPath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && filepath.Clean(absA) == filepath.Clean(absB) {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }

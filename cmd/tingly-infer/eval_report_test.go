@@ -188,6 +188,42 @@ func TestRunEvalReportErrors(t *testing.T) {
 	}
 }
 
+func TestRunEvalReportRefusesToOverwriteInput(t *testing.T) {
+	src, err := os.ReadFile(evalReportFixture(t, "quality.before.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "baseline.json")
+	if err := os.WriteFile(p, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err = runEvalReport([]string{"--files", p, "--out", p}, &buf)
+	var exitErr *evalReportExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 2 || !strings.Contains(exitErr.msg, "refusing to overwrite") {
+		t.Fatalf("overwrite guard err = %v", err)
+	}
+	after, rerr := os.ReadFile(p)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if !bytes.Equal(after, src) {
+		t.Fatal("input baseline was modified")
+	}
+}
+
+func TestRunEvalReportUnknownFlagWritesNoStdout(t *testing.T) {
+	var buf bytes.Buffer
+	err := runEvalReport([]string{"--bogus"}, &buf)
+	var exitErr *evalReportExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 2 || !strings.Contains(exitErr.msg, "bogus") {
+		t.Fatalf("unknown flag err = %v", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("unknown flag wrote to stdout: %q", buf.String())
+	}
+}
+
 func TestRunEvalReportMalformedJSONNamesFile(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "broken.json")
 	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {

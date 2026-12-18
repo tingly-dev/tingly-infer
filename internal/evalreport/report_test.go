@@ -433,6 +433,26 @@ func TestDuplicateLabelsGetUniqueColumns(t *testing.T) {
 	}
 }
 
+func TestColumnNameCollisionWithExistingSuffixLabel(t *testing.T) {
+	// "run", "run" and an existing "run#2" must all receive distinct columns.
+	c, err := Load([]LabeledFile{
+		{Label: "run#2", Path: "testdata/quality.before.json"},
+		{Label: "run", Path: "testdata/quality.before.json"},
+		{Label: "run", Path: "testdata/quality.after.json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sorted order is "run", "run", "run#2": the third must skip run#2.
+	got := []string{c.Quality[0].Column, c.Quality[1].Column, c.Quality[2].Column}
+	want := []string{"run", "run#2", "run#2#2"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("columns = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestExpandGlobsLiteralsAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"a.json", "b.json"} {
