@@ -9,6 +9,8 @@
 /lib/
 /go.work.sum
 /tingly-infer.exe
+/limit
+/limit.exe
 __pycache__/
 *.pyc
 /dist/
