@@ -334,7 +334,8 @@ func listChecks(w io.Writer, registry []*check) {
 	fmt.Fprintln(w, "`all` exits 3 when it skipped a check and nothing failed; a direct invocation fails instead.")
 	fmt.Fprintln(w, "`changed` runs a scoped inner-loop subset (fmt, tidy, vet, cross, test; plus generated/docs when")
 	fmt.Fprintln(w, "affected packages need them) for changes against a base ref or explicit paths, falling back to `all`")
-	fmt.Fprintln(w, "when nothing changed or the scope cannot be determined. It does not run eval.")
+	fmt.Fprintln(w, "when nothing changed or the scope cannot be determined. A scoped run does not include eval; the")
+	fmt.Fprintln(w, "full fallback runs the same fast set as `all`.")
 }
 
 func printUsage(w io.Writer, registry []*check) {

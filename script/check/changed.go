@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -125,17 +123,37 @@ func applyPath(root, p string, s *scope) string {
 			return ""
 		}
 	}
+	// testdata is never documentation or a package itself: golden Markdown and
+	// Go fixtures belong to the nearest owning package's tests.
+	if hasDirComponent(p, "testdata") {
+		if dir := nearestPackageDir(root, p); dir != "" {
+			addPackage(s, dir)
+			return ""
+		}
+		return fmt.Sprintf("no scoped check matches changed path %q", p)
+	}
 	if strings.HasSuffix(strings.ToLower(p), ".md") {
 		s.docs = true
 		return ""
 	}
-	if strings.HasSuffix(p, ".go") && !hasDirComponent(p, "testdata") {
+	if strings.HasSuffix(p, ".go") {
 		dir := path.Dir(p)
-		if dir != "." && !dirExists(filepath.Join(root, filepath.FromSlash(dir))) {
+		dirPath := root
+		if dir != "." {
+			dirPath = filepath.Join(root, filepath.FromSlash(dir))
+		}
+		if !dirExists(dirPath) {
 			return fmt.Sprintf("changed package %q was removed; run the full check", dir)
 		}
+		if !dirHasGoFiles(dirPath) {
+			return fmt.Sprintf("changed package %q has no Go files left; run the full check", dir)
+		}
 		addPackage(s, dir)
-		addFmtTarget(s, p)
+		// A deleted Go file still affects its package but cannot be passed to
+		// gofmt, which exits non-zero on a missing path.
+		if fileExists(filepath.Join(root, filepath.FromSlash(p))) {
+			addFmtTarget(s, p)
+		}
 		return ""
 	}
 	// A non-Go file inside a package subtree (embedded assets, testdata)
@@ -160,20 +178,20 @@ func classifyPaths(root string, paths []string) scope {
 	return s
 }
 
-// scopeFromPaths builds a scope from explicit package directories or files.
-// It never needs git.
-func scopeFromPaths(root string, args []string) (scope, error) {
+// scopeFromPaths builds a scope from explicit package directories or files,
+// resolved relative to cwd. It never needs git.
+func scopeFromPaths(root, cwd string, args []string) (scope, error) {
 	var s scope
 	for _, arg := range args {
 		p := arg
-		if filepath.IsAbs(p) {
-			rel, err := filepath.Rel(root, p)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return s, usagef("changed: path %q is outside the repository", arg)
-			}
-			p = rel
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(cwd, p)
 		}
-		p = filepath.ToSlash(filepath.Clean(p))
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return s, usagef("changed: path %q is outside the repository", arg)
+		}
+		p = filepath.ToSlash(filepath.Clean(rel))
 		full := filepath.Join(root, filepath.FromSlash(p))
 		info, err := os.Stat(full)
 		if err != nil {
@@ -348,9 +366,10 @@ func shortSHA(sha string) string {
 }
 
 // gitChangedPaths lists tracked changes (committed since base, staged and
-// unstaged) plus untracked non-ignored files.
+// unstaged) plus untracked non-ignored files. --no-renames makes a move show
+// up as both a deletion and an addition, so the source package is in scope too.
 func gitChangedPaths(root, base string) ([]string, error) {
-	diff, err := runGit(root, "diff", "--name-only", "-z", base, "--")
+	diff, err := runGit(root, "diff", "--name-only", "--no-renames", "-z", base, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -379,19 +398,48 @@ func gitChangedPaths(root, base string) ([]string, error) {
 	return paths, nil
 }
 
+// parseChangedArgs accepts --base anywhere, including after explicit paths
+// (the standard flag package stops parsing at the first positional argument).
+func parseChangedArgs(args []string) (base string, paths []string, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			paths = append(paths, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "--base" || arg == "-base":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("flag needs an argument: --base")
+			}
+			i++
+			base = args[i]
+		case strings.HasPrefix(arg, "--base="):
+			base = strings.TrimPrefix(arg, "--base=")
+		case strings.HasPrefix(arg, "-base="):
+			base = strings.TrimPrefix(arg, "-base=")
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			if arg == "-h" || arg == "--help" {
+				return "", nil, errors.New("flag: help requested")
+			}
+			return "", nil, fmt.Errorf("flag provided but not defined: %s", strings.TrimLeft(arg, "-"))
+		default:
+			paths = append(paths, arg)
+		}
+	}
+	return base, paths, nil
+}
+
 // runChanged is the scoped inner-loop mode: it derives the affected packages
 // (from git or explicit paths), runs only the relevant checks, and runs the
 // full fast set when the scope cannot be determined.
 func runChanged(c *context, registry []*check) int {
-	fs := flag.NewFlagSet("changed", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	base := fs.String("base", "", "git ref to compare against (default: newest merge-base of origin/main, main, master, FETCH_HEAD)")
-	if err := fs.Parse(c.args); err != nil {
+	base, paths, err := parseChangedArgs(c.args)
+	if err != nil {
 		fmt.Fprintf(c.errOut, "check: changed: %v\n", err)
 		return codeUsage
 	}
-	paths := fs.Args()
-	if *base != "" && len(paths) > 0 {
+	if base != "" && len(paths) > 0 {
 		fmt.Fprintln(c.errOut, "check: changed: cannot combine --base with explicit paths")
 		return codeUsage
 	}
@@ -399,8 +447,12 @@ func runChanged(c *context, registry []*check) int {
 	var sc scope
 	label := ""
 	if len(paths) > 0 {
-		var err error
-		sc, err = scopeFromPaths(c.root, paths)
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintf(c.errOut, "check: changed: %v\n", err)
+			return codeFail
+		}
+		sc, err = scopeFromPaths(c.root, cwd, paths)
 		if err != nil {
 			var usage *usageError
 			if errors.As(err, &usage) {
@@ -413,7 +465,7 @@ func runChanged(c *context, registry []*check) int {
 		label = "explicit paths (" + strings.Join(paths, " ") + ")"
 	} else {
 		var err error
-		sc, label, err = scopeFromGit(c.root, *base)
+		sc, label, err = scopeFromGit(c.root, base)
 		if err != nil {
 			var usage *usageError
 			if errors.As(err, &usage) {

@@ -50,7 +50,8 @@ Flags:
   the default when `--targets` is absent.
 - `release` takes no flags; it never publishes and leaves the tree untouched.
 - `changed --base <ref>` sets the git base ref; `changed <path ...>` scopes by
-  explicit package directories or files instead of git (see below).
+  explicit package directories or files instead of git (see below). `--` ends
+  flag parsing, and `--base` cannot be combined with explicit paths.
 
 ## Scoped inner-loop mode (`changed`)
 
@@ -89,8 +90,10 @@ Path-to-check mapping:
   `README.md`, `README.zh-CN.md`) run `generated`; Markdown ones also run
   `docs`.
 - `Taskfile.yml` runs `generated` and `docs`.
-- `changed` never runs `eval`, `race`, `build` or `release`. Run `all` (or the
-  specific subcommand) before opening a PR or when those matter.
+- `changed` never runs `race`, `build` or `release`; a scoped run also skips
+  `eval`, which only runs when `changed` falls back to the full `all` fast
+  set. Run `all` (or the specific subcommand) before opening a PR or when
+  those matter.
 
 Scoped runs print the base/merge-base, affected packages and the checks they
 will run. The mode falls back to the full `all` fast set (with the same

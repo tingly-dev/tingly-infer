@@ -31,6 +31,7 @@ func seedClassifyTree(t *testing.T) string {
 		"infer.go":                         "package infer\n",
 		"internal/foo/foo.go":              "package foo\n",
 		"internal/bar/bar.go":              "package bar\n",
+		"internal/empty/readme.txt":        "no go files here\n",
 		"script/notices/main.go":           "package main\n",
 		"internal/notices/components.json": "{}\n",
 		"llama/surface.yaml":               "surface: {}\n",
@@ -64,11 +65,11 @@ func TestClassifyChangedPaths(t *testing.T) {
 			want:  scope{packages: []string{"./internal/foo"}, fmtTargets: []string{"internal/foo/foo.go"}, tidy: true},
 		},
 		{
-			name:  "multiple go files are deduped and sorted",
-			paths: []string{"internal/foo/foo.go", "internal/foo/other.go", "internal/bar/bar.go"},
+			name:  "duplicate go files are deduped and packages sorted",
+			paths: []string{"internal/foo/foo.go", "internal/foo/foo.go", "internal/bar/bar.go"},
 			want: scope{
 				packages:   []string{"./internal/bar", "./internal/foo"},
-				fmtTargets: []string{"internal/bar/bar.go", "internal/foo/foo.go", "internal/foo/other.go"},
+				fmtTargets: []string{"internal/bar/bar.go", "internal/foo/foo.go"},
 				tidy:       true,
 			},
 		},
@@ -136,6 +137,21 @@ func TestClassifyChangedPaths(t *testing.T) {
 			name:  "testdata resource maps to owning package",
 			paths: []string{"internal/foo/testdata/golden.txt"},
 			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
+		},
+		{
+			name:  "testdata markdown maps to owning package not docs",
+			paths: []string{"internal/foo/testdata/golden.md"},
+			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
+		},
+		{
+			name:  "deleted go file keeps package but has no fmt target",
+			paths: []string{"internal/foo/deleted.go"},
+			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
+		},
+		{
+			name:     "directory with no go files left falls back",
+			paths:    []string{"internal/empty/gone.go"},
+			fullText: "no Go files left",
 		},
 		{
 			name:     "unknown top-level file falls back",
@@ -237,7 +253,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	writeRepoFile(t, root, "docs/readme.txt", "not a package\n")
 
 	t.Run("package directory", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{"internal/foo"})
+		sc, err := scopeFromPaths(root, root, []string{"internal/foo"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +268,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("single go file via absolute path", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{filepath.Join(root, "internal/foo/foo.go")})
+		sc, err := scopeFromPaths(root, root, []string{filepath.Join(root, "internal/foo/foo.go")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,8 +282,31 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("relative paths resolve against cwd", func(t *testing.T) {
+		cwd := filepath.Join(root, "internal")
+		sc, err := scopeFromPaths(root, cwd, []string{"foo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := scope{
+			packages:   []string{"./internal/foo"},
+			fmtTargets: []string{"internal/foo/foo.go", "internal/foo/foo_test.go"},
+			tidy:       true,
+		}
+		if !reflect.DeepEqual(sc, want) {
+			t.Errorf("scope = %+v, want %+v", sc, want)
+		}
+		sc, err = scopeFromPaths(root, filepath.Join(root, "internal/foo"), []string{"."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(sc, want) {
+			t.Errorf("dot from subdirectory = %+v, want %+v", sc, want)
+		}
+	})
+
 	t.Run("duplicate paths dedupe", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{"internal/foo", "internal/foo/foo.go"})
+		sc, err := scopeFromPaths(root, root, []string{"internal/foo", "internal/foo/foo.go"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,7 +321,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("generator directory sets generated and package", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{"script/notices"})
+		sc, err := scopeFromPaths(root, root, []string{"script/notices"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +337,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("markdown file", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{"GUIDE.md"})
+		sc, err := scopeFromPaths(root, root, []string{"GUIDE.md"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +347,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("non package directory is a usage error", func(t *testing.T) {
-		_, err := scopeFromPaths(root, []string{"docs"})
+		_, err := scopeFromPaths(root, root, []string{"docs"})
 		var usage *usageError
 		if !errors.As(err, &usage) {
 			t.Fatalf("err = %v, want usage error", err)
@@ -316,7 +355,7 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("missing path is a usage error", func(t *testing.T) {
-		_, err := scopeFromPaths(root, []string{"internal/nope"})
+		_, err := scopeFromPaths(root, root, []string{"internal/nope"})
 		var usage *usageError
 		if !errors.As(err, &usage) {
 			t.Fatalf("err = %v, want usage error", err)
@@ -324,15 +363,17 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 	})
 
 	t.Run("path outside repository is a usage error", func(t *testing.T) {
-		_, err := scopeFromPaths(root, []string{"../elsewhere"})
-		var usage *usageError
-		if !errors.As(err, &usage) {
-			t.Fatalf("err = %v, want usage error", err)
+		for _, arg := range []string{"../elsewhere", filepath.Join(root, "..", "elsewhere")} {
+			_, err := scopeFromPaths(root, root, []string{arg})
+			var usage *usageError
+			if !errors.As(err, &usage) {
+				t.Fatalf("%s: err = %v, want usage error", arg, err)
+			}
 		}
 	})
 
 	t.Run("global file falls back", func(t *testing.T) {
-		sc, err := scopeFromPaths(root, []string{"go.mod"})
+		sc, err := scopeFromPaths(root, root, []string{"go.mod"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,6 +514,68 @@ func TestScopeFromGit(t *testing.T) {
 	})
 }
 
+func TestScopeFromGitRenameIncludesSourcePackage(t *testing.T) {
+	root := initGitRepo(t, "main")
+	writeRepoFile(t, root, "internal/foo/other.go", "package foo\n")
+	writeRepoFile(t, root, "internal/bar/bar.go", "package bar\n")
+	git(t, root, "add", "-A")
+	git(t, root, "commit", "--quiet", "-m", "setup")
+	git(t, root, "checkout", "--quiet", "-b", "feature")
+	git(t, root, "mv", "internal/foo/foo.go", "internal/bar/foo.go")
+	git(t, root, "commit", "--quiet", "-m", "move")
+
+	sc, _, err := scopeFromGit(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := scope{
+		packages:   []string{"./internal/bar", "./internal/foo"},
+		fmtTargets: []string{"internal/bar/foo.go"},
+		tidy:       true,
+	}
+	if sc.full {
+		t.Fatalf("unexpected fallback: %s", sc.reason)
+	}
+	if !reflect.DeepEqual(sc, want) {
+		t.Errorf("scope = %+v, want %+v", sc, want)
+	}
+}
+
+func TestParseChangedArgs(t *testing.T) {
+	cases := []struct {
+		name       string
+		args       []string
+		wantBase   string
+		wantPaths  []string
+		wantErrSub string
+	}{
+		{name: "no args"},
+		{name: "base before paths", args: []string{"--base", "main"}, wantBase: "main"},
+		{name: "base after path", args: []string{"./pkg", "--base", "main"}, wantBase: "main", wantPaths: []string{"./pkg"}},
+		{name: "base equals form", args: []string{"--base=HEAD", "a", "b"}, wantBase: "HEAD", wantPaths: []string{"a", "b"}},
+		{name: "double dash ends flags", args: []string{"--", "--base", "x"}, wantPaths: []string{"--base", "x"}},
+		{name: "missing base value", args: []string{"--base"}, wantErrSub: "flag needs an argument"},
+		{name: "unknown flag", args: []string{"--bogus"}, wantErrSub: "flag provided but not defined"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base, paths, err := parseChangedArgs(tc.args)
+			if tc.wantErrSub != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrSub) {
+					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErrSub)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if base != tc.wantBase || !reflect.DeepEqual(paths, tc.wantPaths) {
+				t.Errorf("parseChangedArgs(%v) = (%q, %v), want (%q, %v)", tc.args, base, paths, tc.wantBase, tc.wantPaths)
+			}
+		})
+	}
+}
+
 func TestRunChangedFallbackRunsFastChecks(t *testing.T) {
 	root := initGitRepo(t, "main")
 	var ran []string
@@ -527,6 +630,7 @@ func TestChangedExplicitIntegration(t *testing.T) {
 	writeRepoFile(t, root, "go.mod", "module example.com/scoped\n\ngo 1.27.0\n")
 	writeRepoFile(t, root, "p/p.go", "package p\n\nfunc Add(a, b int) int { return a + b }\n")
 	writeRepoFile(t, root, "p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"bad sum\")\n\t}\n}\n")
+	t.Chdir(root)
 	var stdout, stderr bytes.Buffer
 	c := &context{root: root, args: []string{"p"}, out: &stdout, errOut: &stderr}
 	code := runChanged(c, defaultChecks)
