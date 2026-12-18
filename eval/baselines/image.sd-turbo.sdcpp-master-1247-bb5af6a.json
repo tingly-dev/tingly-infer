@@ -342,6 +342,7 @@
     "model_sha256": "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580",
     "quant": "",
     "engine": "sdcpp",
+    "engine_version": "master-1247-bb5af6a",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "count": 1,

@@ -131,7 +131,7 @@ func TestEvalCLIRecordAndCompare(t *testing.T) {
 	if !strings.Contains(out, "recorded baseline") || !strings.Contains(out, "1/2") {
 		t.Fatalf("record output:\n%s", out)
 	}
-	baselinePath := filepath.Join(baselineDir, "cli_suite.served.json")
+	baselinePath := filepath.Join(baselineDir, "cli_suite.served.http-unknown.json")
 	data, err := os.ReadFile(baselinePath)
 	if err != nil {
 		t.Fatalf("baseline missing: %v", err)
@@ -277,7 +277,7 @@ func TestEvalCLIMissingFingerprintWarnsNotBlocks(t *testing.T) {
 	if code, _, msg := invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL, "--record-baseline", baselineDir); code != 0 {
 		t.Fatalf("record: %d %s", code, msg)
 	}
-	baselinePath := filepath.Join(baselineDir, "cli_suite.served.json")
+	baselinePath := filepath.Join(baselineDir, "cli_suite.served.http-unknown.json")
 	raw, err := os.ReadFile(baselinePath)
 	if err != nil {
 		t.Fatal(err)
@@ -430,21 +430,24 @@ func TestEvalCLIUsageAndModelErrors(t *testing.T) {
 }
 
 func TestBaselineTarget(t *testing.T) {
+	fp := eval.Fingerprint{Engine: "goinfer-cpu", EngineVersion: "v0.27.0"}
+	llamaFP := eval.Fingerprint{Engine: "llama", EngineVersion: "b13368"}
 	cases := []struct {
 		arg   string
 		suite string
+		fp    eval.Fingerprint
 		n     int
 		want  string
 	}{
-		{"/tmp/base.json", "text", 1, "/tmp/base.json"},
-		{"/tmp/dir", "text", 1, "/tmp/dir/text.qwen2.5-0.5b.json"},
-		{"/tmp/dir/", "text", 1, "/tmp/dir/text.qwen2.5-0.5b.json"},
-		{"/tmp/dir", "text", 2, "/tmp/dir/text.qwen2.5-0.5b.json"},
+		{"/tmp/base.json", "text", fp, 1, "/tmp/base.json"},
+		{"/tmp/dir", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json"},
+		{"/tmp/dir/", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json"},
+		{"/tmp/dir", "text", llamaFP, 2, "/tmp/dir/text.qwen2.5-0.5b.llama-b13368.json"},
 	}
 	for _, tc := range cases {
-		got, err := baselineTarget(tc.arg, tc.suite, "qwen2.5-0.5b", tc.n)
+		got, err := baselineTarget(tc.arg, tc.suite, "qwen2.5-0.5b", tc.n, tc.fp)
 		if err != nil || got != tc.want {
-			t.Errorf("baselineTarget(%q, %q, %d) = %q, %v; want %q", tc.arg, tc.suite, tc.n, got, err, tc.want)
+			t.Errorf("baselineTarget(%q, %q, %q, %d) = %q, %v; want %q", tc.arg, tc.suite, eval.BaselineEngineKey(tc.fp), tc.n, got, err, tc.want)
 		}
 	}
 }
@@ -851,7 +854,7 @@ cases:
 		t.Fatalf("record baselines: code %d msg %q out %s", code, msg, out)
 	}
 	// The resolved suite recorded the local digest, projector and adapter.
-	resolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "resolved_identity.qwen2.5-0.5b.json"))
+	resolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "resolved_identity.qwen2.5-0.5b.http-unknown.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -860,7 +863,7 @@ cases:
 	}
 	// The second suite's resolution misses; it must not inherit the first
 	// suite's local identity.
-	unresolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "unresolved_identity.served.json"))
+	unresolvedBase, err := eval.LoadBaseline(filepath.Join(baselineDir, "unresolved_identity.served.http-unknown.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -967,7 +970,7 @@ func TestBuildEvalConfigImageKind(t *testing.T) {
 
 	// The committed image baseline uses exactly the image config fields so
 	// comparing a fresh image run does not warn about irrelevant fields.
-	base, err := eval.LoadBaseline(filepath.Join(eval.RepoRoot(""), "eval", "baselines", "image.sd-turbo.json"))
+	base, err := eval.LoadBaseline(filepath.Join(eval.RepoRoot(""), "eval", "baselines", "image.sd-turbo.sdcpp-master-1247-bb5af6a.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,5 +978,61 @@ func TestBuildEvalConfigImageKind(t *testing.T) {
 	wantJSON, _ := json.Marshal(cfg)
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("committed image baseline config = %s, want %s", gotJSON, wantJSON)
+	}
+}
+
+func TestEvalCLICompareFallbackNote(t *testing.T) {
+	dir := t.TempDir()
+	suitePath := writeEvalSuite(t, dir, "cli_suite.yaml", evalTestSuite)
+	_, srv := newEvalFakeServer(t, "served")
+	baselineDir := filepath.Join(dir, "baselines")
+	if code, _, msg := invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL, "--record-baseline", baselineDir); code != 0 {
+		t.Fatalf("record: %d %s", code, msg)
+	}
+	exactPath := filepath.Join(baselineDir, "cli_suite.served.http-unknown.json")
+	raw, err := os.ReadFile(exactPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rename the recorded baseline as if it came from another engine version.
+	oldFP := eval.Fingerprint{Engine: "llama", EngineVersion: "b13171"}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["fingerprint"].(map[string]any)["engine"] = oldFP.Engine
+	doc["fingerprint"].(map[string]any)["engine_version"] = oldFP.EngineVersion
+	oldRaw, _ := json.MarshalIndent(doc, "", "  ")
+	oldPath := filepath.Join(baselineDir, "cli_suite.served.llama-b13171.json")
+	if err := os.WriteFile(oldPath, append(oldRaw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(exactPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// No exact engine-version baseline: compare falls back to the only
+	// versioned baseline and prints a note naming both versions.
+	code, out, msg := invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL, "--compare", "--baseline-dir", baselineDir)
+	if code != 0 {
+		t.Fatalf("fallback compare: code %d msg %q out %s", code, msg, out)
+	}
+	if !strings.Contains(out, "note: no baseline for http-unknown") || !strings.Contains(out, oldPath+" (llama-b13171)") {
+		t.Fatalf("fallback note missing:\n%s", out)
+	}
+	if !strings.Contains(out, "fingerprint engine_version mismatch") {
+		t.Fatalf("engine_version fingerprint warning missing:\n%s", out)
+	}
+
+	// An exact engine-version baseline takes precedence over the fallback.
+	if err := os.WriteFile(exactPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, msg = invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL, "--compare", "--baseline-dir", baselineDir)
+	if code != 0 {
+		t.Fatalf("exact compare: code %d msg %q out %s", code, msg, out)
+	}
+	if strings.Contains(out, "note: no baseline") {
+		t.Fatalf("exact baseline should not print fallback note:\n%s", out)
 	}
 }

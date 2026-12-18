@@ -6,7 +6,7 @@ scores them with deterministic checks. Suites and recorded baselines live here:
 ```text
 eval/
   suites/<name>.yaml           # test cases and checks (committed)
-  baselines/<suite>.<model>.json  # recorded scores, per-case results and fingerprint
+  baselines/<suite>.<model>.<engine>-<version>.json  # recorded scores, per-case results and fingerprint
   fixtures/                    # small media fixtures for vision/audio suites
 ```
 
@@ -60,8 +60,8 @@ Flags:
 | `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name (required) |
 | `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table and all diagnostic lines go to stderr) |
 | `--baseline <file>` | Compare against this baseline file (implies `--compare`; single suite only) |
-| `--compare` | Compare with `eval/baselines/<suite>.<model>.json` and apply thresholds |
-| `--record-baseline <path>` | Write baselines for the run: a `.json` file for one suite, or a directory writing `<suite>.<model>.json` per suite |
+| `--compare` | Compare with the baseline resolved under `--baseline-dir` (exact engine/version first, then the newest same-model baseline) and apply thresholds |
+| `--record-baseline <path>` | Write baselines for the run: a `.json` file for one suite, or a directory writing `<suite>.<model>.<engine>-<version>.json` per suite |
 | `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
@@ -341,16 +341,19 @@ set.
 
 ## Baselines and fingerprints
 
-Baselines are committed at `eval/baselines/<suite>.<model>.json`, for example
-`text.qwen2.5-0.5b.json`. Each file contains the score summary (passed/failed,
-per-tag counts, hard-check counts), per-case results with every check outcome
-and the output preview/hash, and a `fingerprint`:
+Baselines are committed at
+`eval/baselines/<suite>.<model>.<engine>-<version>.json`, for example
+`text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json` or
+`embed.bge-small.llama-b13368.json`. Each file contains the score summary
+(passed/failed, per-tag counts, hard-check counts), per-case results with every
+check outcome and the output preview/hash, and a `fingerprint`:
 
 ```json
 "fingerprint": {
   "model_sha256": "ca59ca7f...",
   "quant": "Q8_0",
   "engine": "goinfer-cpu",
+  "engine_version": "v0.27.0",
   "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
   "config": {
     "mode": "in-process", "backend": "cpu", "compute_quant": "auto",
@@ -365,6 +368,49 @@ and the output preview/hash, and a `fingerprint`:
   "date": "2026-12-17T12:19:00Z"
 }
 ```
+
+### Versioned filenames and retention
+
+The filename carries the engine and its version so an engine upgrade never
+overwrites the previous result:
+
+| Engine | `engine_version` | Example filename |
+|---|---|---|
+| `goinfer-cpu` | GoInfer module version from the build (`go.mod`); `unknown` for a local source replace | `text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json` |
+| `llama` | llama.cpp release/build tag from the managed path `lib/<tag>/<target>`, else the binding pin | `embed.bge-small.llama-b13171.json`, `embed.bge-small.llama-b13368.json` |
+| `sdcpp` | stable-diffusion.cpp version/commit (or pinned release tag) | `image.sd-turbo.sdcpp-master-1247-bb5af6a.json` |
+| `http` | `unknown` (the worker API does not expose its engine version) | `cli_suite.served.http-unknown.json` |
+
+Hardware, OS, quantization and run config stay in the fingerprint instead of
+the filename: they differ across machines and are warnings, while the engine
+version is the upgrade axis whose history must be retained. The key is
+sanitized to `[A-Za-z0-9._-]`; an unknown version becomes `unknown`.
+
+Recording into a directory writes the versioned filename for each suite, so
+recording with llama.cpp `b13368` after `b13171` adds a new file next to the
+old one. Passing an explicit `.json` path (or an existing regular file) writes
+that exact path. Re-recording the same engine version updates that version's
+file; old results remain in their existing versioned files. Recording an older
+engine version again needs a binary whose binding accepts that engine build
+(the current llama.cpp binding rejects mismatched library versions).
+
+Default `--compare` resolves the baseline without `--baseline` in this order:
+
+1. the exact file for the current engine and `engine_version`;
+2. the most recently recorded versioned baseline (`date`) for the same suite
+   and model, preferring the same engine over another engine;
+3. the legacy unversioned `<suite>.<model>.json`, when present.
+
+When step 2 or 3 is used, the run prints a `note:` line naming the missing
+current key and the selected file/version, and fingerprint warnings report the
+`engine_version` mismatch. Comparisons always apply thresholds to the selected
+file; they never rewrite it. If no baseline matches, the run fails and names
+the exact path it looked for.
+
+The committed baselines were migrated on 2026-12-18 to versioned filenames:
+the GoInfer CPU baselines record GoInfer `v0.27.0`, the earlier llama.cpp
+baselines record `b13171` (kept alongside the new `b13368` embed baseline), and
+the image baseline records stable-diffusion.cpp `master-1247-bb5af6a`.
 
 A LoRA baseline also records `adapter_sha256`; projector models record
 `projector_sha256`. Fingerprint mismatches and missing fields (including a
@@ -410,14 +456,20 @@ table. It never rewrites the inputs.
 # piped, redirected or writing with --out.
 task eval:report
 
+# Compare two engine versions of the same suite and model
+task eval:report -- \
+  --files 'eval/baselines/embed.bge-small.*.json' \
+  --label before=eval/baselines/embed.bge-small.llama-b13171.json \
+  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+
 # Two chosen quality baselines with clear labels
 task eval:report -- \
-  --files eval/baselines/text.qwen2.5-0.5b.json,new/text.qwen2.5-0.5b.json \
-  --label before=eval/baselines/text.qwen2.5-0.5b.json \
-  --label after=new/text.qwen2.5-0.5b.json
+  --files eval/baselines/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json,new/text.json \
+  --label before=eval/baselines/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json \
+  --label after=new/text.json
 
 # Per-case pass/fail matrix (union of case ids, "-" when a baseline lacks a case)
-task eval:report -- --files 'eval/baselines/text.*.json' --cases
+task eval:report -- --files 'eval/baselines/text.qwen2.5-0.5b.*.json' --cases
 
 # Performance baselines as CSV written to a file
 task eval:report -- --files 'eval/perf/*.json' --format csv --out .local/perf.csv
@@ -448,9 +500,11 @@ rejected with a clear error: select one kind with `--files` (for example
 
 Quality tables have one row per baseline file with its label (duplicate labels
 get `#2` suffixes in Markdown/terminal/CSV too), filename, suite,
-model, OS, hardware summary, engine, quant, backend, context, `passed/total`,
-pass percentage, hard-check `passed/total`, and per-tag counts sorted by tag
-(`tag=passed/total`). `--cases` groups cases by suite and unions case ids across
+model, OS, hardware summary, engine, engine version, quant, backend, context,
+`passed/total`, pass percentage, hard-check `passed/total`, and per-tag counts
+sorted by tag (`tag=passed/total`). The engine version column (JSON
+`engine_version`) makes old and new baselines of the same suite and model easy
+to compare side by side. `--cases` groups cases by suite and unions case ids across
 the suite's baselines, using `-` where a baseline has no result for a case.
 
 Performance tables list every metric as a row (cold start, 16/128/1024 TTFT,
@@ -462,7 +516,7 @@ Hardware, engine, load average and config header lines appear above the
 Markdown table, and the raw fingerprint/model/config remain available in JSON.
 
 The `table` format is the compact terminal view: quality rows show label,
-suite, model, pass counts, hard checks, engine, quant, backend and context in
+suite, model, pass counts, hard checks, engine, engine version, quant, backend and context in
 aligned columns with the file, OS, hardware and tags indented below each row;
 `--cases` prints aligned per-suite case matrices; performance rows use aligned
 columns with the baseline header lines above them. `--format md` remains the
@@ -500,12 +554,14 @@ editing old cases to move the score.
 | `audio` | 13 | `lfm2-audio` | LFM2-Audio transcription and comprehension over the committed WAV |
 | `image` | 8 | `sd-turbo` | SD-Turbo fixed-seed PNG hashes and output shape |
 
-Baselines recorded on the current machine cover every suite: GoInfer CPU for
-`qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for `bge-small`, `qwen2.5-0.5b`
-(LoRA), `smolvlm-256m` and `lfm2-audio`, and stable-diffusion.cpp for
-`sd-turbo`. SmolLM2-135M needs the llama backend and is not recorded with
-GoInfer CPU. See [`eval/suites/README.md`](suites/README.md) for per-suite env
-variables and assets.
+Baselines recorded on the current machine cover every suite: GoInfer CPU
+(`goinfer-cpu-v0.27.0`) for `qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for
+`bge-small` (`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA),
+`smolvlm-256m` and `lfm2-audio` (`llama-b13171`), and stable-diffusion.cpp
+(`sdcpp-master-1247-bb5af6a`) for `sd-turbo`. SmolLM2-135M needs the llama
+backend and is not recorded with GoInfer CPU. See
+[`eval/suites/README.md`](suites/README.md) for per-suite env variables and
+assets.
 
 This table is checked against `eval/suites/*.yaml` and `eval/baselines/*.json`
 by `TestReadmeCurrentSuitesTableMatchesFiles`; update it when adding or

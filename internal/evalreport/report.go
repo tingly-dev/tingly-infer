@@ -424,7 +424,8 @@ func tagsString(tags map[string]eval.TagSummary) string {
 
 type qualityRow struct {
 	Label, Column, File, Suite, Model, Date string
-	OS, Hardware, Engine, Quant, Backend    string
+	OS, Hardware, Engine, EngineVersion     string
+	Quant, Backend                          string
 	Context                                 string
 	Passed, Failed, Total                   int
 	PassPct                                 float64
@@ -449,26 +450,27 @@ func qualityRows(c Collection) []qualityRow {
 			pct = b.Summary.PassRate * 100
 		}
 		rows = append(rows, qualityRow{
-			Label:      q.Label,
-			Column:     q.Column,
-			File:       q.File,
-			Suite:      b.Suite,
-			Model:      b.Model,
-			Date:       b.Date,
-			OS:         defaultString(fp.OS),
-			Hardware:   hardwareSummary(fp.Hardware),
-			Engine:     defaultString(fp.Engine),
-			Quant:      defaultString(fp.Quant),
-			Backend:    defaultString(backend),
-			Context:    contextString(configInt(fp.Config, "context")),
-			Passed:     b.Summary.Passed,
-			Failed:     b.Summary.Failed,
-			Total:      b.Summary.Total,
-			PassPct:    pct,
-			HardPassed: b.Summary.HardChecks.Passed,
-			HardTotal:  b.Summary.HardChecks.Total,
-			Tags:       tagsString(b.Summary.Tags),
-			Baseline:   b,
+			Label:         q.Label,
+			Column:        q.Column,
+			File:          q.File,
+			Suite:         b.Suite,
+			Model:         b.Model,
+			Date:          b.Date,
+			OS:            defaultString(fp.OS),
+			Hardware:      hardwareSummary(fp.Hardware),
+			Engine:        defaultString(fp.Engine),
+			EngineVersion: defaultString(fp.EngineVersion),
+			Quant:         defaultString(fp.Quant),
+			Backend:       defaultString(backend),
+			Context:       contextString(configInt(fp.Config, "context")),
+			Passed:        b.Summary.Passed,
+			Failed:        b.Summary.Failed,
+			Total:         b.Summary.Total,
+			PassPct:       pct,
+			HardPassed:    b.Summary.HardChecks.Passed,
+			HardTotal:     b.Summary.HardChecks.Total,
+			Tags:          tagsString(b.Summary.Tags),
+			Baseline:      b,
 		})
 	}
 	return rows
@@ -729,11 +731,11 @@ func renderMarkdown(c Collection, cases bool) []byte {
 		} else {
 			b.WriteString("## Quality baselines\n\n")
 			rows := qualityRows(c)
-			header := []string{"label", "file", "suite", "model", "os", "hardware", "engine", "quant", "backend", "context", "passed/total", "pass %", "hard checks", "tags"}
+			header := []string{"label", "file", "suite", "model", "os", "hardware", "engine", "engine version", "quant", "backend", "context", "passed/total", "pass %", "hard checks", "tags"}
 			table := make([][]string, 0, len(rows))
 			for _, r := range rows {
 				table = append(table, []string{
-					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.EngineVersion, r.Quant, r.Backend, r.Context,
 					fmt.Sprintf("%d/%d", r.Passed, r.Total),
 					fmt.Sprintf("%.1f%%", r.PassPct),
 					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
@@ -853,7 +855,7 @@ func renderTable(c Collection, cases bool) []byte {
 		} else {
 			tableHeading(&b, "Quality baselines")
 			rows := qualityRows(c)
-			header := []string{"label", "suite", "model", "passed", "pass%", "hard", "engine", "quant", "backend", "ctx"}
+			header := []string{"label", "suite", "model", "passed", "pass%", "hard", "engine", "engine ver", "quant", "backend", "ctx"}
 			table := make([][]string, 0, len(rows))
 			for _, r := range rows {
 				table = append(table, []string{
@@ -861,7 +863,7 @@ func renderTable(c Collection, cases bool) []byte {
 					fmt.Sprintf("%d/%d", r.Passed, r.Total),
 					fmt.Sprintf("%.1f%%", r.PassPct),
 					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
-					r.Engine, r.Quant, r.Backend, r.Context,
+					r.Engine, r.EngineVersion, r.Quant, r.Backend, r.Context,
 				})
 			}
 			writeTextTable(&b, header, table)
@@ -1009,10 +1011,10 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 				}
 			}
 		} else {
-			header = []string{"label", "file", "suite", "model", "os", "hardware", "engine", "quant", "backend", "context", "passed", "total", "pass_pct", "hard_checks_passed", "hard_checks_total", "tags"}
+			header = []string{"label", "file", "suite", "model", "os", "hardware", "engine", "engine_version", "quant", "backend", "context", "passed", "total", "pass_pct", "hard_checks_passed", "hard_checks_total", "tags"}
 			for _, r := range qualityRows(c) {
 				rows = append(rows, []string{
-					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.EngineVersion, r.Quant, r.Backend, r.Context,
 					strconv.Itoa(r.Passed), strconv.Itoa(r.Total), fmt.Sprintf("%.1f", r.PassPct),
 					strconv.Itoa(r.HardPassed), strconv.Itoa(r.HardTotal), r.Tags,
 				})
@@ -1076,26 +1078,27 @@ type jsonDocument struct {
 }
 
 type qualityJSON struct {
-	Label       string                     `json:"label"`
-	Column      string                     `json:"column"`
-	File        string                     `json:"file"`
-	Suite       string                     `json:"suite"`
-	Model       string                     `json:"model"`
-	Date        string                     `json:"date"`
-	OS          string                     `json:"os"`
-	Hardware    eval.Hardware              `json:"hardware"`
-	Engine      string                     `json:"engine"`
-	Quant       string                     `json:"quant"`
-	Backend     string                     `json:"backend"`
-	Context     *int                       `json:"context,omitempty"`
-	Passed      int                        `json:"passed"`
-	Failed      int                        `json:"failed"`
-	Total       int                        `json:"total"`
-	PassRate    float64                    `json:"pass_rate"`
-	PassPct     float64                    `json:"pass_pct"`
-	HardChecks  eval.HardChecks            `json:"hard_checks"`
-	Tags        map[string]eval.TagSummary `json:"tags"`
-	Fingerprint eval.Fingerprint           `json:"fingerprint"`
+	Label         string                     `json:"label"`
+	Column        string                     `json:"column"`
+	File          string                     `json:"file"`
+	Suite         string                     `json:"suite"`
+	Model         string                     `json:"model"`
+	Date          string                     `json:"date"`
+	OS            string                     `json:"os"`
+	Hardware      eval.Hardware              `json:"hardware"`
+	Engine        string                     `json:"engine"`
+	EngineVersion string                     `json:"engine_version"`
+	Quant         string                     `json:"quant"`
+	Backend       string                     `json:"backend"`
+	Context       *int                       `json:"context,omitempty"`
+	Passed        int                        `json:"passed"`
+	Failed        int                        `json:"failed"`
+	Total         int                        `json:"total"`
+	PassRate      float64                    `json:"pass_rate"`
+	PassPct       float64                    `json:"pass_pct"`
+	HardChecks    eval.HardChecks            `json:"hard_checks"`
+	Tags          map[string]eval.TagSummary `json:"tags"`
+	Fingerprint   eval.Fingerprint           `json:"fingerprint"`
 }
 
 type perfJSON struct {
@@ -1153,7 +1156,7 @@ func renderJSON(c Collection, cases bool) ([]byte, error) {
 		}
 		doc.Quality = append(doc.Quality, qualityJSON{
 			Label: q.Label, Column: q.Column, File: q.File, Suite: b.Suite, Model: b.Model, Date: b.Date,
-			OS: fp.OS, Hardware: fp.Hardware, Engine: fp.Engine, Quant: fp.Quant, Backend: backend,
+			OS: fp.OS, Hardware: fp.Hardware, Engine: fp.Engine, EngineVersion: fp.EngineVersion, Quant: fp.Quant, Backend: backend,
 			Context: configInt(fp.Config, "context"),
 			Passed:  b.Summary.Passed, Failed: b.Summary.Failed, Total: b.Summary.Total,
 			PassRate: b.Summary.PassRate, PassPct: pct, HardChecks: b.Summary.HardChecks, Tags: tags,

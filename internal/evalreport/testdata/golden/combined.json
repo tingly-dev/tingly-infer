@@ -16,6 +16,7 @@
         "gpu": "none"
       },
       "engine": "llama",
+      "engine_version": "b13171",
       "quant": "Q4_K_M",
       "backend": "llama",
       "context": 4096,
@@ -42,6 +43,7 @@
         "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "quant": "Q4_K_M",
         "engine": "llama",
+        "engine_version": "b13171",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "llama",
@@ -74,6 +76,7 @@
         "gpu": "none"
       },
       "engine": "goinfer-cpu",
+      "engine_version": "v0.27.0",
       "quant": "Q8_0",
       "backend": "cpu",
       "context": 2048,
@@ -100,6 +103,7 @@
         "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "quant": "Q8_0",
         "engine": "goinfer-cpu",
+        "engine_version": "v0.27.0",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "cpu",

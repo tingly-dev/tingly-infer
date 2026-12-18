@@ -160,7 +160,7 @@ func TestQualityTableFieldsAndSortedTags(t *testing.T) {
 	afterLine := lineContaining(t, text, "| after |")
 	for _, want := range []string{
 		"testdata/quality.after.json", "demo", "model-a", "linux/amd64", "Example CPU, 8 cores, 16.0 GiB, gpu=none",
-		"llama", "Q4_K_M", "4096", "1/3", "33.3%", "1/2", "en=1/3; math=0/1",
+		"llama", "b13171", "Q4_K_M", "4096", "1/3", "33.3%", "1/2", "en=1/3; math=0/1",
 	} {
 		if !strings.Contains(afterLine, want) {
 			t.Errorf("quality row missing %q:\n%s", want, afterLine)
