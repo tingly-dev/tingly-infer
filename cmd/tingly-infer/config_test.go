@@ -85,6 +85,13 @@ func configFlags() *flag.FlagSet {
 	fs.Int("route-pin-weight", 0, "")
 	fs.Uint64("vram-mib", 0, "")
 	fs.Uint64("vram-context-mib", 0, "")
+	mp := infer.DefaultMemoryPressurePolicy()
+	fs.String("memory-pressure", "on", "")
+	fs.Float64("memory-pressure-low", mp.LowPercent, "")
+	fs.Float64("memory-pressure-high", mp.HighPercent, "")
+	fs.Float64("memory-pressure-critical", mp.CriticalPercent, "")
+	fs.Duration("memory-pressure-interval", mp.Interval, "")
+	fs.Duration("memory-pressure-cooldown", mp.Cooldown, "")
 	return fs
 }
 
@@ -321,6 +328,78 @@ func TestInvalidConfig(t *testing.T) {
 		if _, err := readConfig(path, configFlags()); err == nil {
 			t.Errorf("accepted %v", pair)
 		}
+	}
+}
+
+func TestMemoryPressureConfig(t *testing.T) {
+	write := func(body string) string {
+		path := filepath.Join(t.TempDir(), "service.yaml")
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	const header = "apiVersion: infer.tingly.dev/v1alpha1\nkind: InferenceService\nmetadata: {name: p}\nspec:\n"
+	const model = "  models:\n    - {id: m, path: m.gguf}\n"
+	// Mapping thresholds reach the matching flags.
+	fs := configFlags()
+	path := write(header + "  runtime:\n    memoryPressure:\n      lowPercent: 12\n      highPercent: 25\n      criticalPercent: 6\n      interval: 2s\n      cooldown: 45s\n" + model)
+	if _, err := readConfig(path, fs); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"memory-pressure": "on", "memory-pressure-low": "12", "memory-pressure-high": "25",
+		"memory-pressure-critical": "6", "memory-pressure-interval": "2s", "memory-pressure-cooldown": "45s",
+	} {
+		if got := fs.Lookup(name).Value.String(); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	// Scalar off disables monitoring regardless of thresholds.
+	fs = configFlags()
+	if _, err := readConfig(write(header+"  runtime: {memoryPressure: off}\n"+model), fs); err != nil {
+		t.Fatal(err)
+	}
+	if got := fs.Lookup("memory-pressure").Value.String(); got != "off" {
+		t.Fatalf("mode = %q", got)
+	}
+	// Explicit command-line flags still win over the file.
+	fs = configFlags()
+	if err := fs.Parse([]string{"-memory-pressure-low", "15"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(write(header+"  runtime: {memoryPressure: {lowPercent: 12}}\n"+model), fs); err != nil {
+		t.Fatal(err)
+	}
+	if got := fs.Lookup("memory-pressure-low").Value.String(); got != "15" {
+		t.Fatalf("explicit flag overwritten: %q", got)
+	}
+	for _, bad := range []string{
+		"  runtime: {memoryPressure: sometimes}\n",
+		"  runtime: {memoryPressure: {lowPercent: 20, highPercent: 10}}\n",
+		"  runtime: {memoryPressure: {lowPercent: -1}}\n",
+		"  runtime: {memoryPressure: {criticalPercent: 10}}\n",
+		"  runtime: {memoryPressure: {interval: 0s}}\n",
+		"  runtime: {memoryPressure: {cooldown: -1s}}\n",
+		"  runtime: {memoryPressure: {low: 5}}\n",
+		"  runtime: {memoryPressure: {lowPercent: 5, lowPercent: 6}}\n",
+	} {
+		if _, err := readConfig(write(header+bad+model), configFlags()); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// The policy builder reports bad modes and accepts off.
+	svc := &serviceSettings{memoryPressure: "off"}
+	if p, err := svc.pressurePolicy(); err != nil || p.Enabled {
+		t.Fatalf("off: %+v %v", p, err)
+	}
+	svc = &serviceSettings{memoryPressure: "bogus"}
+	if _, err := svc.pressurePolicy(); err == nil {
+		t.Fatal("accepted bogus mode")
+	}
+	svc = &serviceSettings{memoryPressure: "on", pressureLow: 10, pressureHigh: 20, pressureCritical: 5, pressureInterval: time.Second, pressureCooldown: time.Second}
+	if p, err := svc.pressurePolicy(); err != nil || !p.Enabled || p.LowPercent != 10 {
+		t.Fatalf("on: %+v %v", p, err)
 	}
 }
 

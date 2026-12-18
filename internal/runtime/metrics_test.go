@@ -21,7 +21,7 @@ import (
 
 // allowedLabels are the only label names /metrics may emit. Every one has a
 // bounded value set controlled by the operator or by code.
-var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le"}
+var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le", "level", "kind"}
 
 func parseMetrics(t *testing.T, text string) []observe.Parsed {
 	t.Helper()
@@ -231,7 +231,7 @@ func mustTier(t *testing.T) *cache.Tier {
 func TestKVMetrics(t *testing.T) {
 	st := Status{KV: &KVStats{Type: "q8_0", BytesPerToken: 6528, BytesPerSlot: 3342336, Slots: 2, Bytes: 6684672}}
 	var b strings.Builder
-	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}); err != nil {
+	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := parseMetrics(t, b.String())
@@ -246,7 +246,7 @@ func TestKVMetrics(t *testing.T) {
 func TestToolGrammarMetrics(t *testing.T) {
 	st := Status{ToolStats: &generation.ToolStats{GrammarFailures: 2, ParseFailures: 3, Repaired: 4}}
 	var b strings.Builder
-	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}); err != nil {
+	if err := writeMetrics(&b, []metricSource{{model: "m", replica: "0", status: &st}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	samples := parseMetrics(t, b.String())
@@ -299,7 +299,7 @@ func TestDigestCacheMetrics(t *testing.T) {
 		{model: "a", replica: "0", digests: second},
 		{model: "b", replica: "0", digests: second},
 	}
-	if err := writeMetrics(&b, sources); err != nil {
+	if err := writeMetrics(&b, sources, nil); err != nil {
 		t.Fatal(err)
 	}
 	samples := parseMetrics(t, b.String())

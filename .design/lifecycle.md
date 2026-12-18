@@ -77,7 +77,7 @@ stateDiagram-v2
   loading --> idle: 等待者已取消
   running --> idle: 最后一个请求释放
   idle --> running: 新请求
-  idle --> unloading: 超时、主动释放或容量压力
+  idle --> unloading: 超时、主动释放、容量或 OS 内存压力
   unloading --> registered: 关闭完成
 ```
 
@@ -92,7 +92,9 @@ stateDiagram-v2
 
 **缓存与观测**　卸载关闭实例及其 KV，旧会话句柄失效。模型空闲期限和 KV 会话期限独立。管理模式的 /healthz 按 ID 展示 state、leases、loads、unloads、load_failures、last_load_ms 和 last_release。已加载时 runtime 提供本次实例的状态。placement 保留最后一次 GPU 加载的估算与实测，多副本时 replicas 列出各副本。registered 仅表示登记成功，不能证明实际硬件加载成功。
 
-**验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。
+**操作系统内存压力**　Manager 按 `spec.runtime.memoryPressure`（或 `-memory-pressure*` 参数）周期采样主机可用内存，默认低于 10% 进入压力、回升到 20% 恢复，低于 5% 为 critical；细节与理由见[操作系统内存压力](resources.md#操作系统内存压力)。处置时先丢弃空闲前缀并释放驻留主机的已卸载 KV，再按上述空闲 LRU 规则卸载副本，直到估算释放量达到高水位。仅空闲副本可被卸载，在途请求不受影响；`persistent` 与 `preload` 模型在 pressure 级别受保护，仅在 critical 才可卸载。`memoryPressure: off` 关闭监控。状态通过 /healthz 顶层 `memory_pressure` 与 `/metrics` 的 `tingly_infer_memory_pressure_*` 暴露；进程级配置热重载时不可修改。
+
+**验证**　TestManagerLease 使用虚拟时间验证并发冷启动、取消、计时器和关闭。TestManagerLRU、TestManagerPressureAndRetry、TestManagerInvalidReplacementPreservesReadyModel 验证淘汰顺序、设备范围和失败恢复。设置 YZMA_LIB 与 TINGLY_QWEN 后运行 TestManagedCheckpoint 验证真实加载和释放。TestMemoryPressure* 与 internal/memory 的 Controller 测试覆盖 OS 压力阈值、滞回、节流、受保护与在途模型语义及指标。
 
 ## LoRA 适配器生命周期
 

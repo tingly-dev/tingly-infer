@@ -340,6 +340,60 @@ func TestPressureReclaimOffloads(t *testing.T) {
 	}
 }
 
+func TestDropHostKeepsDiskAndDropsSessions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "offload")
+	tier := newTier(t, OffloadConfig{HostBytes: 20, DiskBytes: 1 << 20, Dir: dir})
+	p := New(1, 2, time.Minute, func() State { return &offKV{} })
+	p.SetTier(tier)
+	defer p.Close()
+	// Three 12-byte payloads through a one-slot pool: two enter the tier and
+	// the older one spills to disk because the host budget is 20 bytes.
+	fill(t, p, "alice", seq(1, 4))
+	fill(t, p, "bob", seq(10, 4))
+	fill(t, p, "carol", seq(20, 4))
+	tier.drain()
+	before := tier.Stats()
+	if before.HostBytes == 0 || before.DiskBytes == 0 || before.Entries != 2 {
+		t.Fatalf("expected one host and one disk entry: %+v", before)
+	}
+	n, bytes := tier.DropHost()
+	if n != 1 || bytes != before.HostBytes {
+		t.Fatalf("DropHost = %d, %d; want 1, %d", n, bytes, before.HostBytes)
+	}
+	after := tier.Stats()
+	if after.HostBytes != 0 || after.DiskBytes != before.DiskBytes || after.Entries != 1 {
+		t.Fatalf("DropHost lost disk entry: %+v", after)
+	}
+
+	// Explicit session offloads are host RAM too and are released by DropHost.
+	host := newTier(t, OffloadConfig{HostBytes: 1 << 20})
+	sessions := New(1, 0, time.Minute, func() State { return &offKV{} })
+	sessions.SetTier(host)
+	defer sessions.Close()
+	for _, owner := range []string{"alice", "bob"} {
+		k, s, err := sessions.Take("new", owner, Identity{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.(*offKV).tokens = []int{1, 2}
+		sessions.Finish(k, true, 2, 0)
+	}
+	stats := host.Stats()
+	if stats.HostBytes == 0 || stats.Entries != 1 {
+		t.Fatalf("session was not offloaded: %+v", stats)
+	}
+	if n, bytes := host.DropHost(); n != 1 || bytes != stats.HostBytes {
+		t.Fatalf("DropHost sessions = %d, %d; want 1, %d", n, bytes, stats.HostBytes)
+	}
+	if s := host.Stats(); s.HostBytes != 0 || s.Entries != 0 {
+		t.Fatalf("session host entry survived: %+v", s)
+	}
+	var nilTier *Tier
+	if n, bytes := nilTier.DropHost(); n != 0 || bytes != 0 {
+		t.Fatal("nil tier")
+	}
+}
+
 func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
 	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
 	p := New(2, 2, time.Minute, func() State { return &offKV{refuse: true} })

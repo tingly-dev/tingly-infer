@@ -435,6 +435,20 @@ func DefaultRouteWeights() RouteWeights { return runtime.DefaultRouteWeights() }
 // RouteStatus counts a replica's routing decisions by reason.
 type RouteStatus = runtime.RouteStatus
 
+// MemoryPressurePolicy configures reaction to OS memory pressure. See
+// Manager.SetMemoryPressure.
+type MemoryPressurePolicy = runtime.MemoryPressurePolicy
+
+// MemoryPressureStatus is the /healthz and /metrics view of the monitor.
+type MemoryPressureStatus = runtime.MemoryPressureStatus
+
+// DefaultMemoryPressurePolicy is the conservative local default: act below
+// 10% available RAM, resume above 20%, and allow protected models to unload
+// below 5%.
+func DefaultMemoryPressurePolicy() MemoryPressurePolicy {
+	return runtime.DefaultMemoryPressurePolicy()
+}
+
 // MaxReplicas bounds the instances of one managed model ID.
 const MaxReplicas = runtime.MaxReplicas
 

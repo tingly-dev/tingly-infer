@@ -324,6 +324,10 @@ func run() error {
 	if opts.Parallel < 1 || opts.Context < 1 || opts.QueueTimeout <= 0 {
 		return errors.New("-parallel, -context and -queue-timeout must be positive")
 	}
+	pressure, pressureErr := svc.pressurePolicy()
+	if pressureErr != nil {
+		return pressureErr
+	}
 	addr := net.JoinHostPort(*bindHost, strconv.Itoa(*port))
 	server := http.Server{Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: *timeout + 10*time.Second, IdleTimeout: 60 * time.Second}
 	id := infer.ModelID
@@ -421,6 +425,10 @@ func run() error {
 			return err
 		}
 		if err := m.SetRouteWeights(svc.routing); err != nil {
+			m.Close()
+			return err
+		}
+		if err := m.SetMemoryPressure(pressure); err != nil {
 			m.Close()
 			return err
 		}

@@ -624,6 +624,29 @@ func (t *Tier) forgetCountIf(match func(*offloaded) bool) int {
 	return found
 }
 
+// DropHost drops every offloaded entry that currently holds host RAM,
+// including explicit session copies, and returns how many entries and bytes
+// were released. Disk-resident copies are kept: they cost no RAM and can still
+// be restored. Entries still being copied have no payload charged yet and are
+// left for put to reject or complete.
+func (t *Tier) DropHost() (entries int, bytes int64) {
+	if t == nil {
+		return 0, 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for el := t.lru.Front(); el != nil; {
+		next := el.Next()
+		if r := el.Value.(*offloaded); r.at == inHost || r.at == writing {
+			bytes += r.size
+			entries++
+			t.removeLocked(r)
+		}
+		el = next
+	}
+	return entries, bytes
+}
+
 // flush drops offloaded automatic prefix copies selected by f. Explicit
 // session copies are left alone: they belong to handles, not the prefix
 // cache, and are revoked with Forget/ForgetIdentity.

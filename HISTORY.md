@@ -22,6 +22,7 @@
 | 2026-12-16 | 本分支 | 发行包与容器：四平台归档 + SHA256SUMS/manifest、install.sh、slim/cpu 镜像冒烟 |
 | 2026-12-16 | 本分支 | 安装器衔接 setup/doctor/bundle；cpu 镜像改由 setup 从目录生成配置与下载计划，重建后冒烟通过 |
 | 2026-12-17 | 本分支 | 本地性能评测 `task eval:perf`：独立 `internal/evalperf`，基线写入 `eval/perf/`，含指纹、阈值比较与真实机测量 |
+| 2026-12-18 | 本分支 | 操作系统内存压力响应：探针、滞回/节流策略、空闲模型 LRU 卸载与前缀/offload 回收、健康检查与指标 |
 
 ## 2026-12-17 · 本地性能评测轨道与基线
 
@@ -1636,3 +1637,18 @@ Docker 29.1.3（Linux amd64）构建 `tingly-infer:slim`（镜像内容 46.7 MB�
 - 无密钥绑定 `0.0.0.0` 时启动日志告警，并把对外地址记录为 `http://127.0.0.1:18191/v1` 而不是不可连接的 `0.0.0.0`。
 
 本地构建 `slim`/`cpu` 各约 3 s / 16 s（模块与镜像层已缓存，首次构建另含 22 MiB + 138.1 MiB 下载；`slim` 目标不再构建资源阶段）。`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task docs:check`、`script/check/platforms.sh --no-test`（四个目标）通过。未验证：GitHub Actions 实际运行、GHCR 推送、arm64 镜像构建与真机启动、GPU 镜像（不在本次范围）。
+
+## 2026-12-18 · 操作系统内存压力响应
+
+Linux 7.0.0-44-generic x86_64，Go 1.27，CGO_ENABLED=0。新增 `internal/memory` 探针与状态机、`internal/runtime` 的 Manager 处置和 `/healthz`/`/metrics` 输出。默认阈值 `lowPercent=10`、`highPercent=20`、`criticalPercent=5`、`interval=5s`、`cooldown=30s`，可用 YAML `spec.runtime.memoryPressure` 或 `-memory-pressure*` 覆盖并验证合法性；`off` 关闭。
+
+本机 `TestLinuxProbeRealHost` 真实读取输出（同机内存随宿主负载浮动）：
+
+```text
+host probe: available=180601253888 bytes total=265764175872 bytes (68.0%) psi=some avg10=0.00 full avg10=0.00 os_pressure=""
+psi totals: some=915114394 full=876509241
+```
+
+`MemTotal` 为 259535328 kB（约 247.5 GiB），`MemAvailable` 约 172.2 GiB；PSI 文件存在并解析出 some/full 累计 stall 微秒数。假文件测试覆盖 `MemAvailable`、旧内核回退 `MemFree+Buffers+Cached+SReclaimable`、缺失/损坏 PSI 与异常 meminfo；`ParseVMStat` 覆盖 macOS 页计数和页大小解析。
+
+策略与集成测试（`CGO_ENABLED=0 go test ./internal/memory ./internal/cache ./internal/runtime ./cmd/tingly-infer`）：`TestControllerHysteresisAndThrottle` 验证 normal→pressure→滞回带→normal→重入立即处置→critical 立即升级→冷却期满再处置→临界降回 pressure；`TestControllerPressureRepeatsAfterCooldown`、`TestControllerOSPressure`、`TestControllerCriticalDisabled`、`TestControllerDisabledAndErrors` 覆盖冷却、OS 压力等级、禁用与探针错误。`TestMemoryPressureUnloadsLRUIdleOnlyAndProtectsSticky` 在 9% 可用时按 `last_release` 卸载两个最旧空闲模型并停在目标 20% 之前，保留 sticky 与较新模型；`TestMemoryPressureProtectsStickyUntilCritical` 证明 pressure 跳过 persistent、critical 才卸载；`TestMemoryPressureNeverUnloadsServingModel` 证明带租用模型在 pressure/critical 下都不卸载；`TestMemoryPressureReleasesCachesAndOffloadedKV` 证明空闲前缀与 host offload 被清空（保留磁盘副本语义由 cache 的 `TestDropHostKeepsDiskAndDropsSessions` 覆盖）；`TestMemoryPressureTransitionsHealthAndMetrics` 验证同一时间线的 `/healthz.memory_pressure` 与 `tingly_infer_memory_pressure_*` 指标。`TestMemoryPressureConfig` 验证映射阈值、标量 `off`、命令行覆盖与非法值拒绝。未在 macOS/Windows 真机验证 sysctl/vm_stat/`GlobalMemoryStatusEx` 路径，仅交叉编译检查。

@@ -85,6 +85,9 @@ func loadDeployment(path string, fs *flag.FlagSet, svc *serviceSettings, opts *i
 	} else {
 		opts.Isolation = iso
 	}
+	if _, err := svc.pressurePolicy(); err != nil {
+		return nil, err
+	}
 	if svc.budget != 0 || svc.contextCost != 0 {
 		// A malformed budget is reported by checkBudget; here it only feeds the
 		// same option resolution serving uses.
@@ -215,6 +218,8 @@ func (v *validator) printService(dep *deployment) {
 	v.printf("  resources maxLoaded=%d vram=%s\n", svc.maxLoaded, displayBudget(svc.budget, svc.contextCost))
 	v.printf("  reload wait=%s inPlace=%t\n", svc.reload.Wait, svc.reload.InPlace)
 	v.printf("  routing cacheWeight=%d pinWeight=%d\n", svc.routing.Cache, svc.routing.Pinned)
+	v.printf("  memory pressure mode=%s low=%g%% high=%g%% critical=%g%% interval=%s cooldown=%s\n",
+		svc.memoryPressure, svc.pressureLow, svc.pressureHigh, svc.pressureCritical, svc.pressureInterval, svc.pressureCooldown)
 	v.printf("  pinnedOnly=%t deviceProfile=%s\n", svc.pinned, deviceProfile)
 	if c := o.DigestCache(); c != nil && c.PersistentEnabled() {
 		v.printf("  digest cache persistent=true file=%s\n", svc.digestCacheFile)

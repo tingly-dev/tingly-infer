@@ -55,13 +55,14 @@ Runtime、CPU、Directory 和 Manager 的 HTTP 处理器在 `GET /metrics` 返�
 | 放置 | `placement_estimated_bytes{device}`、`placement_measured_bytes{device}`、`placement_device_total_bytes{device}` | 最后一次 GPU 加载 |
 | 副本路由（仅 Manager） | `route_decisions_total{reason}`（`cache_hit`、`least_loaded`、`affinity`）、`route_saved_tokens_total` | ManagedStatus.Route |
 | 进程 | `process_goroutines`、`process_heap_alloc_bytes`、`process_rss_bytes`、`process_open_fds` | 每次抓取读取 Go 运行时（`runtime/metrics`，不停顿）与 `/proc/self`；非 Linux 的 RSS 与 fd 为 0 |
+| 内存压力（仅 Manager） | `memory_pressure_state{state}`（`off`、`unknown`、`normal`、`pressure`、`critical`）、`memory_pressure_available_bytes`、`_total_bytes`、`_available_ratio`、`_actions_total`、`_probe_errors_total`、`memory_pressure_unloads_total{level}`（`pressure`、`critical`）、`memory_pressure_evictions_total{kind}`（`prefix`、`offloaded`）、`memory_pressure_offloaded_bytes_freed_total` | MemoryPressureStatus，见[操作系统内存压力](resources.md#操作系统内存压力) |
 | 请求 | `requests_total{outcome}`、`prompt_tokens_total`、`cached_prompt_tokens_total`、`completion_tokens_total` | Metrics |
 | 工具语法（聊天） | `tool_grammar_failures_total`、`tool_parse_failures_total`、`tool_repaired_total` | Status.ToolStats，见[工具调用语法约束](generation.md#工具调用语法约束) |
 | 嵌入 | `embedding_requests_total{outcome}`、`embedding_input_tokens_total`；排队、总耗时与输入 token 直方图复用下方请求直方图 | Metrics，见[嵌入请求](generation.md#嵌入请求) |
 | 生图 | `image_requests_total{outcome}`、`image_images_total`、`image_steps_total`、`image_megapixels_total`；`image_queue_wait_seconds`、`image_load_wait_seconds`、`image_context_seconds`、`image_sampling_seconds`、`image_vae_seconds`、`image_step_seconds`、`image_duration_seconds` | ImageStats，见[图像生成](image.md) |
 | 请求直方图 | `request_queue_wait_seconds`、`request_duration_seconds`、`request_http_seconds`、`request_load_wait_seconds`、`request_time_to_first_token_seconds`、`request_decode_tokens_per_second`、`request_prompt_tokens`、`request_completion_tokens` | 单次 Sample |
 
-所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举和 `device`（GGML 设备名）。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
+所有序列带 `model` 和 `replica`。单模型、CPU 和目录模式的 replica 固定为 `0`。另有 `state`、`outcome`、`reason` 三个固定枚举、`device`（GGML 设备名）以及内存压力专用的有界标签 `level` 与 `kind`；进程级内存压力序列不带模型标签。排队与总耗时覆盖全部请求，首 token、解码速率和 token 数只统计成功请求，口径与上文 Metrics 一致。时间换算为秒，MiB 换算为字节，符合 Prometheus 基本单位。未启用的功能（无合批、无前缀缓存、未配置卸载、CPU 加载无放置）省略对应指标族。未加载的副本只输出生命周期和请求指标。副本路由计数随副本重载从零开始，原因与权重见[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由)。
 
 ### 运维审计
 

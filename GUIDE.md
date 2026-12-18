@@ -982,7 +982,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout、digestCacheFile。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout、digestCacheFile、memoryPressure。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。memoryPressure 响应操作系统内存压力，见[操作系统内存压力](#操作系统内存压力)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
@@ -1013,6 +1013,35 @@ task serve CONFIG=config/mixed.yaml
 task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
+```
+
+### 操作系统内存压力
+
+本地部署时主机还运行浏览器等应用。管理服务在可用主机内存低于低水位时主动卸载最久未用的空闲模型、丢弃空闲前缀并释放驻留在内存中的已卸载 KV，避免被 macOS jetsam 或 Linux OOM 直接杀死；回升到高水位后恢复正常状态。仅 Manager（`-models`、`-config`、`-lazy`、`-keep-alive`）响应，单模型和目录模式保持原有行为。
+
+默认阈值为保守配置：可用内存低于总量的 10% 进入 `pressure`，低于 5% 进入 `critical`，回到 20% 以上恢复 `normal`。10% 给页缓存回收和瞬时分配留余量；20% 的退出线形成滞回避免反复卸载与冷启动；只有低于 5% 才允许卸载 `persistent` 或 `preload` 模型（仍要求空闲，正在服务的模型永不卸载）；每 5 秒采样一次，处置后至少冷却 30 秒，升级到 critical 立即执行。定期采样只读取 `/proc/meminfo` 与 PSI（macOS 用 sysctl/vm_stat，Windows 用 `GlobalMemoryStatusEx`），不需要 cgo。
+
+YAML 可写映射或 `off`：
+
+```yaml
+spec:
+  runtime:
+    memoryPressure:
+      lowPercent: 10        # 可用内存低于总量的此百分比进入压力
+      highPercent: 20       # 回升到此百分比以上恢复 normal
+      criticalPercent: 5    # 低于此值可卸载 persistent/preload 空闲模型；0 关闭
+      interval: 5s          # 采样间隔
+      cooldown: 30s         # 持续低压时两次处置的最小间隔
+    # memoryPressure: off   # 显式关闭监控
+```
+
+等价的命令行参数为 `-memory-pressure on|off`、`-memory-pressure-low`、`-memory-pressure-high`、`-memory-pressure-critical`、`-memory-pressure-interval`、`-memory-pressure-cooldown`；命令行显式值覆盖 YAML。这些是进程级设置，热重载不能修改，需要重启；管理服务未配置时默认开启，显式 `off` 报告状态 `off`。Go 调用方在 `NewManager` 后调用 `m.SetMemoryPressure(infer.DefaultMemoryPressurePolicy())`（或自定义阈值）启用；不调用则不启动监控。
+
+一次处置先清理所有本进程加载副本的空闲自动前缀（不转存 offload），再释放已卸载 KV 的主机内存（显式会话的 offload 副本也会释放，磁盘副本保留），然后重新探测；若仍低于高水位目标，按 `last_release` 从旧到新卸载空闲副本直到估算释放量达标。估算按权重/投影/适配器文件大小计。显式会话句柄保留到模型卸载或过期；隔离 worker 内缓存不可见，卸载空闲模型会结束其进程。`/healthz` 顶层 `memory_pressure` 给出 `state`、可用/总字节与百分比、阈值、`actions`、`unloads_pressure`、`unloads_critical`、`prefix_evictions`、`offloaded_evictions`、`offloaded_bytes_freed`、`probe_errors` 等字段；`/metrics` 提供 `tingly_infer_memory_pressure_state{state}`、`_available_bytes`、`_total_bytes`、`_available_ratio`、`_unloads_total{level}`、`_evictions_total{kind}`、`_actions_total`、`_probe_errors_total` 与 `_offloaded_bytes_freed_total`。设计与实测见[操作系统内存压力](.design/resources.md#操作系统内存压力)。
+
+```sh
+curl -fsS http://127.0.0.1:18191/healthz | jq '.memory_pressure'
+curl -fsS http://127.0.0.1:18191/metrics | grep memory_pressure
 ```
 
 ### 冷启动计时与摘要缓存

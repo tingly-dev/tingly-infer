@@ -31,6 +31,34 @@ type serviceSettings struct {
 	isolation           string
 	hangTimeout         time.Duration
 	drain               time.Duration
+	memoryPressure      string
+	pressureLow         float64
+	pressureHigh        float64
+	pressureCritical    float64
+	pressureInterval    time.Duration
+	pressureCooldown    time.Duration
+}
+
+// pressurePolicy converts the memory pressure flags into a validated policy.
+// "off" disables monitoring without validating the thresholds.
+func (s *serviceSettings) pressurePolicy() (infer.MemoryPressurePolicy, error) {
+	p := infer.MemoryPressurePolicy{
+		LowPercent: s.pressureLow, HighPercent: s.pressureHigh, CriticalPercent: s.pressureCritical,
+		Interval: s.pressureInterval, Cooldown: s.pressureCooldown,
+	}
+	switch strings.ToLower(strings.TrimSpace(s.memoryPressure)) {
+	case "", "on", "auto", "true", "enabled":
+		p.Enabled = true
+	case "off", "false", "disabled":
+		p.Enabled = false
+		return p, nil
+	default:
+		return p, fmt.Errorf("memory pressure mode must be on or off, got %q", s.memoryPressure)
+	}
+	if err := p.Validate(); err != nil {
+		return p, fmt.Errorf("memory pressure: %w", err)
+	}
+	return p, nil
 }
 
 // defineServiceFlags registers every flag readConfig can set. Startup and
@@ -76,6 +104,13 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.requestRing, "request-ring", 0, "keep this many recent request traces for GET /debug/requests (0 disables; counters stay on)")
 	fs.StringVar(&s.isolation, "isolation", "", "backend placement: in-process (default) or worker, one supervised process per instance")
 	fs.DurationVar(&s.hangTimeout, "worker-hang-timeout", 0, "kill an isolated worker without progress for this long (0 uses 2m, or 10m for image workers)")
+	pressure := infer.DefaultMemoryPressurePolicy()
+	fs.StringVar(&s.memoryPressure, "memory-pressure", "on", "react to OS memory pressure: on or off")
+	fs.Float64Var(&s.pressureLow, "memory-pressure-low", pressure.LowPercent, "enter memory pressure when available host RAM drops below this percent of total")
+	fs.Float64Var(&s.pressureHigh, "memory-pressure-high", pressure.HighPercent, "resume normal operation when available host RAM recovers above this percent")
+	fs.Float64Var(&s.pressureCritical, "memory-pressure-critical", pressure.CriticalPercent, "harder threshold percent where idle persistent/preload models may unload (0 disables)")
+	fs.DurationVar(&s.pressureInterval, "memory-pressure-interval", pressure.Interval, "how often to sample OS memory")
+	fs.DurationVar(&s.pressureCooldown, "memory-pressure-cooldown", pressure.Cooldown, "minimum time between pressure relief rounds while still low")
 	return s
 }
 
@@ -196,10 +231,19 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
 		{"spec.routing.cacheWeight", s.start.routing.Cache, next.routing.Cache},
 		{"spec.routing.pinWeight", s.start.routing.Pinned, next.routing.Pinned},
+		{"spec.runtime.memoryPressure", s.start.memoryPressure, next.memoryPressure},
+		{"spec.runtime.memoryPressure.lowPercent", s.start.pressureLow, next.pressureLow},
+		{"spec.runtime.memoryPressure.highPercent", s.start.pressureHigh, next.pressureHigh},
+		{"spec.runtime.memoryPressure.criticalPercent", s.start.pressureCritical, next.pressureCritical},
+		{"spec.runtime.memoryPressure.interval", s.start.pressureInterval, next.pressureInterval},
+		{"spec.runtime.memoryPressure.cooldown", s.start.pressureCooldown, next.pressureCooldown},
 	} {
 		if c.old != c.next {
 			return nil, 0, next.reload, fmt.Errorf("%s cannot change without a restart (running %v, file %v)", c.field, c.old, c.next)
 		}
+	}
+	if _, err := next.pressurePolicy(); err != nil {
+		return nil, 0, next.reload, err
 	}
 	if o.Parallel < 1 || o.Context < 1 || o.QueueTimeout <= 0 || next.maxLoaded < 0 || next.reload.Wait < 0 ||
 		next.routing.Cache < 0 || next.routing.Pinned < 0 || next.drain < 0 || next.drain > time.Hour {

@@ -71,6 +71,9 @@ type configFile struct {
 			// backend process per instance. Models may override it.
 			Isolation         *string        `yaml:"isolation"`
 			WorkerHangTimeout *time.Duration `yaml:"workerHangTimeout"`
+			// MemoryPressure reacts to OS memory pressure. It accepts "off"
+			// (or "on") or a mapping of thresholds; see memoryPressureEntry.
+			MemoryPressure *memoryPressureEntry `yaml:"memoryPressure"`
 		} `yaml:"runtime"`
 		Resources struct {
 			MaxLoaded      *int    `yaml:"maxLoaded"`
@@ -90,6 +93,88 @@ type configFile struct {
 		} `yaml:"routing"`
 		Models []modelEntry `yaml:"models"`
 	} `yaml:"spec"`
+}
+
+// memoryPressureEntry accepts either a scalar mode ("off" disables the monitor,
+// "on" keeps defaults) or a mapping of thresholds. Omitted fields keep the
+// built-in defaults.
+type memoryPressureEntry struct {
+	Mode            string
+	LowPercent      *float64
+	HighPercent     *float64
+	CriticalPercent *float64
+	Interval        *time.Duration
+	Cooldown        *time.Duration
+}
+
+func (m *memoryPressureEntry) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		switch strings.ToLower(strings.TrimSpace(node.Value)) {
+		case "off", "false", "disabled":
+			m.Mode = "off"
+		case "on", "true", "auto", "enabled":
+			m.Mode = "on"
+		default:
+			return fmt.Errorf("memoryPressure must be off, on or a mapping, got %q", node.Value)
+		}
+		return nil
+	case yaml.MappingNode:
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, val := node.Content[i].Value, node.Content[i+1]
+			if seen[key] {
+				return fmt.Errorf("memoryPressure: duplicate field %q", key)
+			}
+			seen[key] = true
+			percent := func(dst **float64, minOK, maxOK float64) error {
+				var f float64
+				if err := val.Decode(&f); err != nil {
+					return err
+				}
+				if math.IsNaN(f) || math.IsInf(f, 0) || f < minOK || f > maxOK {
+					return fmt.Errorf("memoryPressure.%s out of range: %v", key, f)
+				}
+				*dst = &f
+				return nil
+			}
+			var err error
+			switch key {
+			case "lowPercent":
+				err = percent(&m.LowPercent, 0, 100)
+			case "highPercent":
+				err = percent(&m.HighPercent, 0, 100)
+			case "criticalPercent":
+				err = percent(&m.CriticalPercent, 0, 100)
+			case "interval":
+				var d time.Duration
+				if err = val.Decode(&d); err == nil {
+					if d <= 0 || d > time.Hour {
+						err = fmt.Errorf("memoryPressure.interval must be in (0, 1h], got %s", d)
+					} else {
+						m.Interval = &d
+					}
+				}
+			case "cooldown":
+				var d time.Duration
+				if err = val.Decode(&d); err == nil {
+					if d < 0 || d > 24*time.Hour {
+						err = fmt.Errorf("memoryPressure.cooldown must be in [0, 24h], got %s", d)
+					} else {
+						m.Cooldown = &d
+					}
+				}
+			default:
+				err = fmt.Errorf("memoryPressure has unknown field %q", key)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return errors.New("memoryPressure must be off, on or a mapping")
+	}
 }
 
 // sourceEntry is an optional Hugging Face download plan for one declared
@@ -701,6 +786,26 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "route-pin-weight", c.Spec.Routing.PinWeight)
 	setDefault(values, "vram-mib", b.VRAMMiB)
 	setDefault(values, "vram-context-mib", b.VRAMContextMiB)
+	if mp := r.MemoryPressure; mp != nil {
+		if mp.Mode != "" {
+			values["memory-pressure"] = mp.Mode
+		}
+		if mp.LowPercent != nil {
+			values["memory-pressure-low"] = strconv.FormatFloat(*mp.LowPercent, 'g', -1, 64)
+		}
+		if mp.HighPercent != nil {
+			values["memory-pressure-high"] = strconv.FormatFloat(*mp.HighPercent, 'g', -1, 64)
+		}
+		if mp.CriticalPercent != nil {
+			values["memory-pressure-critical"] = strconv.FormatFloat(*mp.CriticalPercent, 'g', -1, 64)
+		}
+		if mp.Interval != nil {
+			values["memory-pressure-interval"] = mp.Interval.String()
+		}
+		if mp.Cooldown != nil {
+			values["memory-pressure-cooldown"] = mp.Cooldown.String()
+		}
+	}
 	for key, value := range values {
 		if !explicit[key] {
 			if err := fs.Set(key, value); err != nil {
@@ -708,7 +813,63 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 			}
 		}
 	}
+	if err := validateMemoryPressureFlags(fs); err != nil {
+		return nil, nil, fmt.Errorf("spec.runtime.memoryPressure: %w", err)
+	}
 	return &c, entries, nil
+}
+
+// validateMemoryPressureFlags validates the combined memory pressure values
+// after a service file and the command line have been applied.
+func validateMemoryPressureFlags(fs *flag.FlagSet) error {
+	mode := fs.Lookup("memory-pressure")
+	if mode == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(mode.Value.String())) {
+	case "off", "false", "disabled":
+		return nil
+	case "", "on", "auto", "true", "enabled":
+	default:
+		return fmt.Errorf("memory-pressure must be on or off, got %q", mode.Value.String())
+	}
+	p := infer.DefaultMemoryPressurePolicy()
+	p.Enabled = true
+	getFloat := func(name string, dst *float64) error {
+		f := fs.Lookup(name)
+		if f == nil {
+			return nil
+		}
+		v, err := strconv.ParseFloat(f.Value.String(), 64)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		*dst = v
+		return nil
+	}
+	for _, field := range []struct {
+		name string
+		dst  *float64
+	}{{"memory-pressure-low", &p.LowPercent}, {"memory-pressure-high", &p.HighPercent}, {"memory-pressure-critical", &p.CriticalPercent}} {
+		if err := getFloat(field.name, field.dst); err != nil {
+			return err
+		}
+	}
+	for _, field := range []struct {
+		name string
+		dst  *time.Duration
+	}{{"memory-pressure-interval", &p.Interval}, {"memory-pressure-cooldown", &p.Cooldown}} {
+		f := fs.Lookup(field.name)
+		if f == nil {
+			continue
+		}
+		d, err := time.ParseDuration(f.Value.String())
+		if err != nil {
+			return fmt.Errorf("%s: %w", field.name, err)
+		}
+		*field.dst = d
+	}
+	return p.Validate()
 }
 
 func setDefault[T any](values map[string]string, key string, v *T) {
