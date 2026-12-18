@@ -2,6 +2,7 @@ package eval
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,156 @@ func TestParseYAMLSchemaHugeExponentBounds(t *testing.T) {
 	}
 	if res := Evaluate(&checks[2], []Sample{textSample("1e999999999")}); !res.Passed {
 		t.Fatalf("huge integer rejected: %+v", res)
+	}
+}
+
+func TestYAMLSchemaMergeKeys(t *testing.T) {
+	src := suiteYAML(`
+  - id: merge
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: base
+        schema: &base
+          type: object
+          properties:
+            a: {type: integer}
+          required: [a]
+      - type: json_schema
+        name: merged
+        schema:
+          <<: *base
+      - type: json_schema
+        name: merged override
+        schema:
+          <<: *base
+          properties:
+            b: {type: string}
+          required: [b]
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse merged schema: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	if res := Evaluate(&checks[1], []Sample{textSample(`{"a": 1}`)}); !res.Passed {
+		t.Fatalf("merged schema failed its inherited requirement: %+v", res)
+	}
+	if res := Evaluate(&checks[2], []Sample{textSample(`{"b": "ok"}`)}); !res.Passed {
+		t.Fatalf("override schema failed: %+v", res)
+	}
+	if res := Evaluate(&checks[2], []Sample{textSample(`{"a": 1}`)}); res.Passed {
+		t.Fatalf("override schema should require b, not merged required a: %+v", res)
+	}
+}
+
+func TestYAMLSchemaDuplicateKeysRejected(t *testing.T) {
+	src := suiteYAML(`
+  - id: dup
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: c
+        schema: {type: number, minimum: 1, minimum: 100}
+`)
+	if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), "already defined") {
+		t.Fatalf("duplicate schema key err = %v, want already defined", err)
+	}
+}
+
+func TestYAMLNumericLeadingZeroForms(t *testing.T) {
+	src := suiteYAML(`
+  - id: zeros
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: octal int, schema: {type: number, minimum: 010}}
+      - {type: json_schema, name: leading zero float, schema: {type: number, minimum: 01.5}}
+      - {type: json_schema, name: double zero float, schema: {type: number, minimum: 00.5}}
+      - {type: json_schema, name: leading zero exp, schema: {type: number, minimum: 010e1}}
+      - {type: json_schema, name: invalid octal float, schema: {type: number, minimum: 08}}
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse leading-zero schemas: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	cases := []struct {
+		idx  int
+		pass string
+		fail string
+	}{
+		{0, "8", "7"},
+		{1, "1.5", "1.4"},
+		{2, "0.5", "0.4"},
+		{3, "100", "99"},
+		{4, "8", "7"},
+	}
+	for _, tc := range cases {
+		if res := Evaluate(&checks[tc.idx], []Sample{textSample(tc.pass)}); !res.Passed {
+			t.Fatalf("check %d rejected %s: %+v", tc.idx, tc.pass, res)
+		}
+		if res := Evaluate(&checks[tc.idx], []Sample{textSample(tc.fail)}); res.Passed {
+			t.Fatalf("check %d accepted %s: %+v", tc.idx, tc.fail, res)
+		}
+	}
+}
+
+func TestYAMLSchemaPlainNumericForms(t *testing.T) {
+	src := suiteYAML(`
+  - id: plain
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: json_schema, name: plus huge, schema: {type: number, minimum: +1e400}}
+      - {type: json_schema, name: leading dot huge, schema: {type: number, minimum: .5e400}}
+      - {type: json_schema, name: trailing dot huge, schema: {type: number, minimum: 5.e400}}
+`)
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse plain numeric schemas: %v", err)
+	}
+	checks := suite.Cases[0].Checks
+	cases := []struct {
+		idx  int
+		pass string
+		fail string
+	}{
+		{0, "1e400", "1e399"},
+		{1, "5e399", "4e399"},
+		{2, "5e400", "4e400"},
+	}
+	for _, tc := range cases {
+		if res := Evaluate(&checks[tc.idx], []Sample{textSample(tc.pass)}); !res.Passed {
+			t.Fatalf("check %d rejected %s: %+v", tc.idx, tc.pass, res)
+		}
+		if res := Evaluate(&checks[tc.idx], []Sample{textSample(tc.fail)}); res.Passed {
+			t.Fatalf("check %d accepted %s: %+v", tc.idx, tc.fail, res)
+		}
+	}
+}
+
+func TestYAMLSchemaAliasExpansionBudget(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(suiteYAML(`
+  - id: bomb
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: c
+        schema:
+          enum:
+            - &a0 [1]
+`))
+	for i := 1; i <= 16; i++ {
+		fmt.Fprintf(&b, "            - &a%d [*a%d, *a%d]\n", i, i-1, i-1)
+	}
+	b.WriteString("            - *a16\n")
+	if _, err := Parse([]byte(b.String())); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("alias bomb err = %v, want expansion too large", err)
 	}
 }
 

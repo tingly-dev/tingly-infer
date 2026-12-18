@@ -728,11 +728,18 @@ func matchesJSONShape(v any, shape jsonShape) bool {
 func noJSONDetail(shape jsonShape, text string) string {
 	objects := shape&shapeObject != 0
 	arrays := shape&shapeArray != 0
+	scalars := shape&shapeScalar != 0
 	switch {
-	case objects && !arrays:
+	case objects && !arrays && !scalars:
 		return fmt.Sprintf("no complete JSON object found in output: %q", truncate(text, 120))
-	case arrays && !objects:
+	case arrays && !objects && !scalars:
 		return fmt.Sprintf("no complete JSON array found in output: %q", truncate(text, 120))
+	case scalars && !objects && !arrays:
+		return fmt.Sprintf("output is not a single JSON value: %q", truncate(text, 120))
+	case objects && !arrays && scalars:
+		return fmt.Sprintf("no complete JSON object found and output is not a single JSON value: %q", truncate(text, 120))
+	case arrays && !objects && scalars:
+		return fmt.Sprintf("no complete JSON array found and output is not a single JSON value: %q", truncate(text, 120))
 	default:
 		return fmt.Sprintf("no complete JSON object or array found in output: %q", truncate(text, 120))
 	}

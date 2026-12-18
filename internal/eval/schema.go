@@ -456,12 +456,18 @@ func validateStrictArgs(n *schemaNode, v any, path string) error {
 func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 	switch x := v.(type) {
 	case []any:
-		applicable := expandStrictNodes(nodes, v, path)
+		applicable := constrainedStrictNodes(nodes, v, path)
+		if len(applicable) == 0 {
+			return nil
+		}
 		var itemNodes []*schemaNode
 		for _, n := range applicable {
 			if n.items != nil {
 				itemNodes = append(itemNodes, n.items)
 			}
+		}
+		if len(itemNodes) == 0 {
+			return nil
 		}
 		for i, item := range x {
 			if err := strictCheckNodes(itemNodes, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
@@ -470,8 +476,12 @@ func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 		}
 		return nil
 	case map[string]any:
+		applicable := constrainedStrictNodes(nodes, v, path)
+		if len(applicable) == 0 {
+			return nil
+		}
 		props := map[string][]*schemaNode{}
-		for _, n := range expandStrictNodes(nodes, v, path) {
+		for _, n := range applicable {
 			for key, child := range n.properties {
 				props[key] = append(props[key], child)
 			}
@@ -489,6 +499,41 @@ func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 	default:
 		return nil
 	}
+}
+
+// constrainedStrictNodes returns the applicable nodes that actually constrain
+// the value. Boolean true and empty schema nodes are unconstrained: values
+// below them are not subject to closed-world key checks.
+func constrainedStrictNodes(nodes []*schemaNode, v any, path string) []*schemaNode {
+	applicable := expandStrictNodes(nodes, v, path)
+	out := make([]*schemaNode, 0, len(applicable))
+	for _, n := range applicable {
+		if !schemaNodeUnconstrained(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func schemaNodeUnconstrained(n *schemaNode) bool {
+	if n == nil {
+		return true
+	}
+	if n.allow != nil {
+		return *n.allow
+	}
+	if len(n.types) > 0 || n.hasEnum || n.hasConst ||
+		len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0 || n.not != nil {
+		return false
+	}
+	if n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.items != nil ||
+		n.minItems != nil || n.maxItems != nil || n.uniqueItems ||
+		n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
+		n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil ||
+		n.minProperties != nil || n.maxProperties != nil {
+		return false
+	}
+	return true
 }
 
 // expandStrictNodes returns every schema node that applies to v: each node

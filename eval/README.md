@@ -287,7 +287,9 @@ compared without materialising powers of ten. Schema YAML numbers are preserved
 as literal JSON numbers rather than decoded through float64 for both
 `json_schema` checks and `options.response_format.schema`, so exact-decimal
 bounds and huge exponents such as `1e400` reach the validator unchanged
-(quoted scalars stay strings).
+(quoted scalars stay strings). YAML anchors/aliases and merge keys (`<<`) are
+expanded with YAML override precedence, duplicate mapping keys are rejected,
+and alias expansion is bounded to prevent bombs.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),
@@ -324,7 +326,10 @@ stricter without changing existing checks:
   in the schema's `properties`, even when the schema leaves
   `additionalProperties` open (or sets it to `true`/a schema). Properties
   declared by applicable `allOf` children and validating `anyOf`/`oneOf`
-  branches count, and nested checks follow the same combinators. It requires
+  branches count, and nested checks follow the same combinators. Unconstrained
+  subtrees are not closed-world checked: an array without an `items` schema,
+  and an `items` or property schema that is boolean `true` or empty `{}`,
+  accept arbitrary nested keys just as `validate_schema` does. It requires
   `validate_schema: true`.
 
 The `args` subset check, when present, still runs after schema validation.

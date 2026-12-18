@@ -183,6 +183,42 @@ func TestToolCallSchemaValidation(t *testing.T) {
 			want:   false,
 			wantIn: "$.guest.x: undeclared argument",
 		},
+		{
+			name:   "strict_args allows unconstrained array items",
+			params: `{type: object, properties: {items: {type: array}}, required: [items]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"items":[{"anything":1}]}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows array items true schema",
+			params: `{type: object, properties: {items: {type: array, items: true}}, required: [items]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"items":[{"anything":1}]}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows boolean true property",
+			params: `{type: object, properties: {payload: true}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"anything":1}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args allows empty schema property",
+			params: `{type: object, properties: {payload: {}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"anything":1}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args still enforces constrained allOf beside true",
+			params: `{type: object, properties: {payload: {allOf: [true, {type: object, properties: {a: {type: string}}}]}}}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"payload":{"a":"x","b":1}}`,
+			want:   false,
+			wantIn: "$.payload.b: undeclared argument",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,7 +338,7 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema object fails when only array present", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[{\"answer\": 42}]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema object fails with only non-object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no complete JSON object"},
 		{name: "schema union accepts whole-document scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`"ok"`), want: true},
-		{name: "schema union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false},
+		{name: "schema union fenced scalar fail", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n\"ok\"\n```"), want: false, wantIn: "not a single JSON value"},
 		{name: "schema union fenced object pass", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample("```json\n{\"a\": 1}\n```"), want: true},
 		{name: "schema untyped properties accepts whole-document array", check: `{type: json_schema, name: c, schema: {properties: {a: {type: string}}}}`, sample: textSample(`[1, 2]`), want: true},
 		{name: "schema union skips earlier array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`[1, 2] {"a": 1}`), want: true},

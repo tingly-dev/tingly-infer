@@ -13,6 +13,8 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+const maxYAMLJSONNodes = 100000
+
 var jsonNumberLiteralRE = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
 
 // RawSchema is a JSON Schema value decoded from YAML without going through
@@ -33,84 +35,196 @@ func (s *RawSchema) JSON() (json.RawMessage, error) {
 	if s == nil || s.node == nil {
 		return nil, errors.New("schema is empty")
 	}
-	var buf bytes.Buffer
-	if err := writeYAMLJSON(&buf, s.node, 0); err != nil {
+	w := &yamlJSONWriter{}
+	if err := w.write(s.node, 0); err != nil {
 		return nil, err
 	}
-	return json.RawMessage(buf.Bytes()), nil
+	return json.RawMessage(w.buf.Bytes()), nil
 }
 
-func writeYAMLJSON(buf *bytes.Buffer, node *yaml.Node, depth int) error {
+type yamlJSONWriter struct {
+	buf   bytes.Buffer
+	nodes int
+}
+
+func (w *yamlJSONWriter) visit() error {
+	w.nodes++
+	if w.nodes > maxYAMLJSONNodes {
+		return errors.New("YAML schema expansion is too large")
+	}
+	return nil
+}
+
+func resolveYAMLNode(node *yaml.Node) *yaml.Node {
+	for node != nil && node.Kind == yaml.AliasNode && node.Alias != nil {
+		node = node.Alias
+	}
+	return node
+}
+
+func (w *yamlJSONWriter) write(node *yaml.Node, depth int) error {
 	if depth > 100 {
 		return errors.New("YAML alias nesting too deep")
 	}
+	if err := w.visit(); err != nil {
+		return err
+	}
 	if node == nil {
-		buf.WriteString("null")
+		w.buf.WriteString("null")
 		return nil
 	}
 	switch node.Kind {
 	case yaml.DocumentNode:
 		if len(node.Content) == 0 {
-			buf.WriteString("null")
+			w.buf.WriteString("null")
 			return nil
 		}
-		return writeYAMLJSON(buf, node.Content[0], depth+1)
+		return w.write(node.Content[0], depth+1)
 	case yaml.AliasNode:
 		if node.Alias == nil {
 			return errors.New("YAML alias has no target")
 		}
-		return writeYAMLJSON(buf, node.Alias, depth+1)
+		return w.write(node.Alias, depth+1)
 	case yaml.MappingNode:
-		buf.WriteByte('{')
-		for i := 0; i+1 < len(node.Content); i += 2 {
+		entries, err := w.mappingEntries(node, depth)
+		if err != nil {
+			return err
+		}
+		w.buf.WriteByte('{')
+		for i, entry := range entries {
 			if i > 0 {
-				buf.WriteByte(',')
+				w.buf.WriteByte(',')
 			}
-			key := node.Content[i]
-			for key.Kind == yaml.AliasNode && key.Alias != nil {
-				key = key.Alias
-			}
-			if key.Kind != yaml.ScalarNode {
-				return fmt.Errorf("JSON schema object key must be a scalar (line %d)", key.Line)
-			}
-			encodedKey, err := json.Marshal(key.Value)
+			encodedKey, err := json.Marshal(entry.key)
 			if err != nil {
 				return err
 			}
-			buf.Write(encodedKey)
-			buf.WriteByte(':')
-			if err := writeYAMLJSON(buf, node.Content[i+1], depth+1); err != nil {
+			w.buf.Write(encodedKey)
+			w.buf.WriteByte(':')
+			if err := w.write(entry.value, depth+1); err != nil {
 				return err
 			}
 		}
-		buf.WriteByte('}')
+		w.buf.WriteByte('}')
 		return nil
 	case yaml.SequenceNode:
-		buf.WriteByte('[')
+		w.buf.WriteByte('[')
 		for i, item := range node.Content {
 			if i > 0 {
-				buf.WriteByte(',')
+				w.buf.WriteByte(',')
 			}
-			if err := writeYAMLJSON(buf, item, depth+1); err != nil {
+			if err := w.write(item, depth+1); err != nil {
 				return err
 			}
 		}
-		buf.WriteByte(']')
+		w.buf.WriteByte(']')
 		return nil
 	case yaml.ScalarNode:
-		return writeYAMLScalarJSON(buf, node)
+		return w.writeScalar(node)
 	default:
 		return fmt.Errorf("unsupported YAML node kind %d in JSON schema", node.Kind)
 	}
 }
 
-func writeYAMLScalarJSON(buf *bytes.Buffer, node *yaml.Node) error {
-	// yaml.v3 resolves overflowing floats such as 1e400 as plain !!str. Treat
-	// unquoted plain scalars that are valid JSON number literals as numbers so
-	// huge-exponent schema bounds survive; quoted values stay strings.
-	if node.Tag == "!!str" && node.Style == 0 && jsonNumberLiteralRE.MatchString(node.Value) {
-		buf.WriteString(node.Value)
-		return nil
+type yamlMapEntry struct {
+	key   string
+	value *yaml.Node
+}
+
+// mappingEntries resolves a YAML mapping, including merge keys (<<) and alias
+// targets, rejects duplicate explicit keys, and applies YAML override
+// precedence: explicit keys override merged mappings, and earlier mappings in
+// a merge sequence override later ones.
+func (w *yamlJSONWriter) mappingEntries(node *yaml.Node, depth int) ([]yamlMapEntry, error) {
+	if depth > 100 {
+		return nil, errors.New("YAML alias nesting too deep")
+	}
+	node = resolveYAMLNode(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("YAML merge target must be a mapping")
+	}
+	if err := w.visit(); err != nil {
+		return nil, err
+	}
+	var explicit []yamlMapEntry
+	seenExplicit := map[string]bool{}
+	seenMerge := false
+	var mergeTargets []*yaml.Node
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keyNode := resolveYAMLNode(node.Content[i])
+		if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+			return nil, fmt.Errorf("JSON schema object key must be a scalar (line %d)", node.Content[i].Line)
+		}
+		if keyNode.Tag == "!!merge" {
+			if seenMerge {
+				return nil, fmt.Errorf("mapping key \"<<\" already defined (line %d)", keyNode.Line)
+			}
+			seenMerge = true
+			val := resolveYAMLNode(node.Content[i+1])
+			if val == nil {
+				return nil, fmt.Errorf("YAML merge value is empty (line %d)", node.Content[i+1].Line)
+			}
+			switch val.Kind {
+			case yaml.MappingNode:
+				mergeTargets = append(mergeTargets, val)
+			case yaml.SequenceNode:
+				for _, item := range val.Content {
+					item = resolveYAMLNode(item)
+					if item == nil || item.Kind != yaml.MappingNode {
+						return nil, fmt.Errorf("YAML merge sequence entries must be mappings (line %d)", val.Line)
+					}
+					mergeTargets = append(mergeTargets, item)
+				}
+			default:
+				return nil, fmt.Errorf("YAML merge value must be a mapping or sequence of mappings (line %d)", val.Line)
+			}
+			continue
+		}
+		key := keyNode.Value
+		if seenExplicit[key] {
+			return nil, fmt.Errorf("mapping key %q already defined (line %d)", key, keyNode.Line)
+		}
+		seenExplicit[key] = true
+		if err := w.visit(); err != nil {
+			return nil, err
+		}
+		explicit = append(explicit, yamlMapEntry{key: key, value: node.Content[i+1]})
+	}
+	var out []yamlMapEntry
+	index := map[string]int{}
+	add := func(entry yamlMapEntry) {
+		if i, ok := index[entry.key]; ok {
+			out[i].value = entry.value
+			return
+		}
+		index[entry.key] = len(out)
+		out = append(out, entry)
+	}
+	for j := len(mergeTargets) - 1; j >= 0; j-- {
+		merged, err := w.mappingEntries(mergeTargets[j], depth+1)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range merged {
+			add(entry)
+		}
+	}
+	for _, entry := range explicit {
+		add(entry)
+	}
+	return out, nil
+}
+
+func (w *yamlJSONWriter) writeScalar(node *yaml.Node) error {
+	// yaml.v3 resolves overflowing floats such as 1e400 (and some non-canonical
+	// forms like +1e400 or .5e400) as plain !!str. Treat unquoted plain scalars
+	// that normalize to a JSON number as numbers so huge-exponent schema bounds
+	// survive; quoted or explicitly tagged strings stay strings.
+	if node.Tag == "!!str" && node.Style == 0 {
+		if s, err := normalizeYAMLFloat(node.Value); err == nil {
+			w.buf.WriteString(s)
+			return nil
+		}
 	}
 	switch node.Tag {
 	case "!!str", "!!timestamp":
@@ -118,31 +232,31 @@ func writeYAMLScalarJSON(buf *bytes.Buffer, node *yaml.Node) error {
 		if err != nil {
 			return err
 		}
-		buf.Write(encoded)
+		w.buf.Write(encoded)
 		return nil
 	case "!!bool":
 		var v bool
 		if err := node.Decode(&v); err != nil {
 			return fmt.Errorf("invalid YAML boolean %q: %w", node.Value, err)
 		}
-		buf.WriteString(strconv.FormatBool(v))
+		w.buf.WriteString(strconv.FormatBool(v))
 		return nil
 	case "!!null":
-		buf.WriteString("null")
+		w.buf.WriteString("null")
 		return nil
 	case "!!int":
 		s, err := normalizeYAMLInt(node.Value)
 		if err != nil {
 			return err
 		}
-		buf.WriteString(s)
+		w.buf.WriteString(s)
 		return nil
 	case "!!float":
 		s, err := normalizeYAMLFloat(node.Value)
 		if err != nil {
 			return err
 		}
-		buf.WriteString(s)
+		w.buf.WriteString(s)
 		return nil
 	}
 	return fmt.Errorf("unsupported YAML tag %q in JSON schema", node.Tag)
@@ -169,6 +283,9 @@ func normalizeYAMLInt(lit string) (string, error) {
 		base, clean = 8, clean[2:]
 	case strings.HasPrefix(clean, "0b") || strings.HasPrefix(clean, "0B"):
 		base, clean = 2, clean[2:]
+	case len(clean) > 1 && clean[0] == '0':
+		// yaml.v3 resolves leading-zero integer scalars as octal.
+		base = 8
 	}
 	n, ok := new(big.Int).SetString(clean, base)
 	if !ok {
@@ -196,20 +313,63 @@ func normalizeYAMLFloat(lit string) (string, error) {
 	if strings.HasPrefix(clean, "-") {
 		sign, clean = "-", clean[1:]
 	}
+	if clean == "" {
+		return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
+	}
 	mant, exp := clean, ""
 	if i := strings.IndexAny(clean, "eE"); i >= 0 {
 		mant, exp = clean[:i], clean[i:]
 	}
-	if strings.HasPrefix(mant, ".") {
-		mant = "0" + mant
+	dot := -1
+	for i := 0; i < len(mant); i++ {
+		c := mant[i]
+		if c == '.' {
+			if dot >= 0 {
+				return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
+			}
+			dot = i
+			continue
+		}
+		if !isASCIIDigit(c) {
+			return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
+		}
 	}
-	if strings.HasSuffix(mant, ".") {
-		mant = mant[:len(mant)-1]
+	if !strings.ContainsAny(mant, "0123456789") {
+		return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
 	}
-	if mant == "" {
-		mant = "0"
+	if len(exp) > 0 {
+		e := exp[1:]
+		if len(e) > 0 && (e[0] == '+' || e[0] == '-') {
+			e = e[1:]
+		}
+		if e == "" {
+			return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
+		}
+		for i := 0; i < len(e); i++ {
+			if !isASCIIDigit(e[i]) {
+				return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
+			}
+		}
 	}
-	out := sign + mant + exp
+	intPart, fracPart := mant, ""
+	if dot >= 0 {
+		intPart, fracPart = mant[:dot], mant[dot+1:]
+	}
+	for len(intPart) > 1 && intPart[0] == '0' {
+		intPart = intPart[1:]
+	}
+	if intPart == "" {
+		intPart = "0"
+	}
+	var b strings.Builder
+	b.WriteString(sign)
+	b.WriteString(intPart)
+	if fracPart != "" {
+		b.WriteByte('.')
+		b.WriteString(fracPart)
+	}
+	b.WriteString(exp)
+	out := b.String()
 	if !jsonNumberLiteralRE.MatchString(out) {
 		return "", fmt.Errorf("invalid YAML number %q in JSON schema", lit)
 	}
