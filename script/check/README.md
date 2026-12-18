@@ -24,6 +24,7 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | `tidy` | `go mod tidy -diff` (must print nothing) | yes | — |
 | `docs` | `CGO_ENABLED=0 go test -count=1 ./script/docs` — links, task names, design index | yes | — |
 | `vet` | `CGO_ENABLED=0 go vet ./...` and `go vet -tags mlxspike ./...` | yes | — |
+| `cross` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/...` and `go vet ./...`. Cheap non-Unix compile guard: files tagged `!unix` are invisible to the host `vet`/`test` steps. The full four-target matrix stays in `build`. | yes | — |
 | `test` | `CGO_ENABLED=0 go test -count=1 ./...` | yes | — |
 | `eval` | `go run ./cmd/tingly-infer eval --suite smoke --model <default>` against the local model (`TINGLY_EVAL_MODEL`, `TINGLY_QWEN`, or `qwen2.5-0.5b`). Takes about 7 s with cached weights; reports SKIP when no local model is available. | yes (SKIP without weights) | local model weights |
 | `race` | `CGO_ENABLED=1 go test -race -count=1 ./internal/runtime ./internal/observe ./internal/cache` | no (slow) | a C toolchain (`go env CC` must exist) |
@@ -31,7 +32,7 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | `release` | `go run ./script/release -out <temp dir> -version 0.0.0-check`, including archive extraction, re-hashing and `--version` checks | no (slow) | — |
 
 `all` runs the fast set in this order: `fmt`, `generated`, `tidy`, `docs`,
-`vet`, `test`, `eval`. It keeps going after a failure and ends with a
+`vet`, `cross`, `test`, `eval`. It keeps going after a failure and ends with a
 per-check summary.
 
 Flags:
@@ -83,6 +84,7 @@ its `test` job; each step calls a subcommand above:
 | Module tidiness | `go run ./script/check tidy` |
 | Documentation | `go run ./script/check docs` |
 | Vet | `go run ./script/check vet` |
+| Cross-build (windows/amd64) | `go run ./script/check cross` |
 | Tests | `go run ./script/check test` |
 
 The release jobs keep their CI-only steps (artifact upload, GHCR login,
@@ -102,6 +104,7 @@ task check:generated
 task check:tidy
 task check:docs
 task check:vet
+task check:cross
 task check:test
 task check:eval
 task check:race

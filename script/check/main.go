@@ -6,6 +6,7 @@
 //
 //	go run ./script/check fmt        # gofmt check, no rewrite
 //	go run ./script/check vet        # go vet ./... and -tags mlxspike
+//	go run ./script/check cross      # windows/amd64 build and vet guard
 //	go run ./script/check test       # go test -count=1 ./...
 //	go run ./script/check race       # targeted -race packages (slower)
 //	go run ./script/check docs       # Markdown links, task names, design index
@@ -90,6 +91,12 @@ var defaultChecks = []*check{
 		description: "CGO_ENABLED=0 go vet ./... and go vet -tags mlxspike ./...",
 		fast:        true,
 		run:         checkVet,
+	},
+	{
+		name:        "cross",
+		description: "CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/... and go vet ./... (non-Unix build tags compile)",
+		fast:        true,
+		run:         checkCross,
 	},
 	{
 		name:        "test",

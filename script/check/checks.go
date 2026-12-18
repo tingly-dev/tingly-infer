@@ -82,6 +82,24 @@ func checkVet(c *context) error {
 	return nil
 }
 
+// checkCross is the cheap non-Unix compile guard in the fast set. Files tagged
+// `!unix` (such as script/limit/signal_other.go) are invisible to the host vet
+// and test steps, so one windows/amd64 target is compiled and vetted here while
+// the full four-target matrix stays in `build`.
+func checkCross(c *context) error {
+	if err := c.noArgs(); err != nil {
+		return err
+	}
+	env := []string{"CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64"}
+	if _, err := c.exec(env, "go", "build", "./cmd/...", "./script/..."); err != nil {
+		return fmt.Errorf("windows/amd64 build: %w", err)
+	}
+	if _, err := c.exec(env, "go", "vet", "./..."); err != nil {
+		return fmt.Errorf("windows/amd64 vet: %w", err)
+	}
+	return nil
+}
+
 func checkTest(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err
