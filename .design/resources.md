@@ -107,6 +107,20 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 让高优先级短请求在低优先级预填充的某一步执行期间入队，要求下一步先放入它的全部 30 个 token；此时低优先级只剩 16 个 token，只按长度排序会先放低优先级，因此该断言只在严格优先时成立。TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、两路确实合批、取消后该路不再执行、步边界丢弃和槽位复用。两项测试都不依赖 goroutine 调度：取消按被取消请求自身的 KV 长度触发，不按全局块数（全局块数也计入另一路，长请求晚到时会在提交前就被取消，Submit 直接返回，调度器不计 aborted）；两路在提交前都已占用序列，调度器会在虚拟时钟下等齐两路再执行。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
 
+## 操作系统内存压力
+
+**背景**　本地机器上的浏览器和其他应用与推理进程共用主机内存。显存账本、设备空闲量检查和 Manager 的 LRU 只响应请求容量；主机内存耗尽时，操作系统可能直接杀死进程（macOS jetsam、Linux OOM killer），进程没有机会卸载空闲模型或释放缓存。
+
+**探针**　[internal/memory](../internal/memory/pressure.go) 定义无 cgo 的 `Probe` 接口与可注入的解析层，按平台实现：Linux 读取 `/proc/meminfo` 的 `MemAvailable`（旧内核缺失时回退为 `MemFree + Buffers + Cached + SReclaimable`），并在文件存在时解析 `/proc/pressure/memory` 的 `some`/`full` stall 作为观测字段；macOS 经 sysctl 读取 `hw.memsize`、`hw.pagesize`、`vm.page_free_count`、`vm.page_inactive_count`、`vm.page_speculative_count` 与 `kern.memorystatus_vm_pressure_level`，页计数失败时回退到 `vm_stat` 文本解析；Windows 调用 `GlobalMemoryStatusEx` 取物理总量与可用量。解析函数、文件路径与 sysctl/状态提供者都可替换，因此 Linux 上用假文件和假探针即可覆盖全部状态机，无需制造真实压力。macOS 的系统压力等级（warning/critical）会提升状态；PSI 当前只上报，不改变阈值判定。
+
+**策略**　[Controller](../internal/memory/pressure.go) 是注入时钟的纯状态机。默认阈值保守：可用内存低于总量的 10% 进入 `pressure`，低于 5% 升级为 `critical`，回到 20% 以上才恢复 `normal`。10% 为进程争用和内核回收留出余量；20% 的退出线形成滞回，避免在阈值附近反复卸载与冷启动；5% 时才允许卸载受保护模型，因为此时继续保留它们更可能导致整个进程被系统杀死。每 5 秒采样一次（一次廉价 procfs/sysctl 读取），处于低压时两次处置至少间隔 30 秒；升级到 critical 立即执行，回到 normal 后重置节流，下一次跌入低压可立即响应。探针失败保留上一次状态、不处置并累计错误。显式 `memoryPressure: off`（或 `-memory-pressure=off`）停止监控并报告 `off`。
+
+**处置顺序**　一次处置先释放最便宜的缓存：对每个本进程加载的副本直接清理空闲自动前缀（不转存到 offload），再调用 `Tier.DropHost` 丢弃驻留主机内存的已卸载 KV（包括显式会话的 offload 副本：这些句柄随后返回 stale，需要调用方重建；仍在内存中的显式会话不受影响；磁盘副本保留，不占 RAM）。之后重新探测一次可用量，若仍低于高水位目标，则按 `last_release` 从旧到新选择空闲副本卸载，直到文件大小估算的释放量达到目标或无候选。估算使用权重、投影与适配器的文件大小，是可能高于实际常驻释放量的上界。只有 `leases == 0`、非加载/卸载中、未被重载暂存且未标记移除的副本可被卸载；在途请求永不中断。`persistent` 与 `preload` 模型在 `pressure` 级别受保护，只有 `critical` 才会卸载它们（仍须空闲）；`criticalPercent: 0` 可关闭该级别，使受保护模型永不被压力卸载。未 offload 的显式会话句柄保持到模型卸载或过期；隔离 worker 内的前缀与 offload 不可见，卸载空闲模型会释放其整个进程。
+
+**配置与观测**　YAML 写在 `spec.runtime.memoryPressure`：可写 `off`/`on`，或映射 `lowPercent`、`highPercent`、`criticalPercent`、`interval`、`cooldown`；等价的命令行参数为 `-memory-pressure`、`-memory-pressure-low`、`-memory-pressure-high`、`-memory-pressure-critical`、`-memory-pressure-interval`、`-memory-pressure-cooldown`。管理服务默认开启；Go 调用方需显式调用 `Manager.SetMemoryPressure`。这些是进程级设置，热重载修改会被拒绝。仅 Manager（托管模型）响应压力；单模型/目录模式没有自动 LRU 卸载路径。`/healthz` 顶层 `memory_pressure` 给出 `state`（`off`/`unknown`/`normal`/`pressure`/`critical`）、可用/总量与百分比、阈值、最近探测/处置时间、`actions`、`unloads_pressure`、`unloads_critical`、`prefix_evictions`、`offloaded_evictions`、`offloaded_bytes_freed`、`probe_errors`，以及 PSI/macOS 压力等级。`/metrics` 导出 `memory_pressure_state{state}`、`memory_pressure_available_bytes`、`memory_pressure_total_bytes`、`memory_pressure_available_ratio`、`memory_pressure_actions_total`、`memory_pressure_probe_errors_total`、`memory_pressure_unloads_total{level}`、`memory_pressure_evictions_total{kind}` 与 `memory_pressure_offloaded_bytes_freed_total`。
+
+**验证**　[TestController*](../internal/memory/pressure_test.go) 用假时钟覆盖状态转换、滞回、节流、critical 升级、禁用与探针错误；[probe_linux_test.go](../internal/memory/probe_linux_test.go) 用夹具校验 meminfo/PSI 解析，并读取本机 `/proc/meminfo` 与 PSI 输出实测值；[memory_pressure_test.go](../internal/runtime/memory_pressure_test.go) 用假探针验证 LRU 只卸载空闲副本、serving 与 sticky/preload 保护、前缀与 offload 回收、`/healthz` 与 `/metrics`。本机输出与测试结果记录在 [HISTORY](../HISTORY.md#2026-12-18--操作系统内存压力响应)。
+
 ## 多卡分层的取舍
 
 优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。自持绑定走这份选择，把同一组名称、比例、层数和切分模式写入 `llama_model_params`，并对显存账本使用相同比例。

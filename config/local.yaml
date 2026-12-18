@@ -9,6 +9,15 @@ spec:
   runtime:
     library: auto
     context: 2048
+    # React to OS memory pressure: unload idle models, drop idle prefix caches
+    # and offloaded KV RAM below 10% available RAM, resume above 20%.
+    # memoryPressure:
+    #   lowPercent: 10
+    #   highPercent: 20
+    #   criticalPercent: 5
+    #   interval: 5s
+    #   cooldown: 30s
+    # Or `memoryPressure: off` to disable.
   resources:
     maxLoaded: 1
   reload:

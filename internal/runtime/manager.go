@@ -228,6 +228,9 @@ type Manager struct {
 	policy           ReloadPolicy
 	// weights tunes cache-locality routing between ready replicas.
 	weights RouteWeights
+	// pressureMu guards pressure, the OS memory pressure monitor runner.
+	pressureMu sync.Mutex
+	pressure   *memoryPressureRunner
 	// Warm-up state, set only by Reload. warming may evict held replicas,
 	// claim holds matching replicas as they go idle, olds marks services
 	// being replaced whose evicted instances wait for the swap.
@@ -550,9 +553,11 @@ func (m *Manager) newHandler() http.Handler {
 	}
 	return server.HandlerWithModels(routes, images, embeddings, caps, m.Status, m.WriteMetrics, func(h map[string]any) {
 		m.mu.Lock()
-		defer m.mu.Unlock()
-		h["generation"] = m.generation
-		h["draining"] = m.draining()
+		generation, draining := m.generation, m.draining()
+		m.mu.Unlock()
+		h["generation"] = generation
+		h["draining"] = draining
+		h["memory_pressure"] = m.MemoryPressureStatus()
 	}, func(ctx context.Context, id string, reqs []contracts.BatchRequest) ([]contracts.BatchResult, error) {
 		return m.BatchChat(ctx, id, reqs)
 	})
@@ -1752,6 +1757,7 @@ func (m *Manager) Close() error {
 		m.unhold(nil)
 		m.notify()
 		m.mu.Unlock()
+		m.stopPressure()
 		m.active.Wait()
 		m.gate.Lock()
 		defer m.gate.Unlock()

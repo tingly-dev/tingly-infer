@@ -44,7 +44,7 @@ func (d *Directory) WriteMetrics(w io.Writer) error {
 	}
 	src := endpointSources(routes)
 	d.mu.Unlock()
-	return writeMetrics(w, src)
+	return writeMetrics(w, src, nil)
 }
 
 // WriteMetrics writes the Prometheus text exposition for every registered
@@ -60,11 +60,12 @@ func (m *Manager) WriteMetrics(w io.Writer) error {
 		}
 	}
 	m.mu.Unlock()
-	return writeMetrics(w, src)
+	pressure := m.MemoryPressureStatus()
+	return writeMetrics(w, src, &pressure)
 }
 
 func writeEndpointMetrics(w io.Writer, routes map[string]*endpoint) error {
-	return writeMetrics(w, endpointSources(routes))
+	return writeMetrics(w, endpointSources(routes), nil)
 }
 
 func endpointSources(routes map[string]*endpoint) []metricSource {
@@ -104,9 +105,10 @@ func addDigestMetrics(x *observe.Exposition, c *model.DigestCache) {
 	x.Gauge("tingly_infer_digest_cache_persistent_entries", "Digests held by the cross-process cache file.", float64(d.PersistentEntries))
 }
 
-func writeMetrics(w io.Writer, sources []metricSource) error {
+func writeMetrics(w io.Writer, sources []metricSource, pressure *MemoryPressureStatus) error {
 	var x observe.Exposition
 	addProcessMetrics(&x)
+	addMemoryPressureMetrics(&x, pressure)
 	// The digest cache is process-wide. Emit it once even when several models
 	// or replicas share it, so summing counters does not multiply the real rate.
 	seen := make(map[*model.DigestCache]bool, len(sources))
@@ -121,6 +123,39 @@ func writeMetrics(w io.Writer, sources []metricSource) error {
 	}
 	_, err := x.WriteTo(w)
 	return err
+}
+
+// addMemoryPressureMetrics writes process-wide OS memory pressure series once
+// per exposition. State is a fixed enumeration; unload level and eviction kind
+// are bounded labels.
+func addMemoryPressureMetrics(x *observe.Exposition, s *MemoryPressureStatus) {
+	if s == nil {
+		return
+	}
+	for _, state := range []string{"off", "unknown", "normal", "pressure", "critical"} {
+		x.Gauge("tingly_infer_memory_pressure_state", "1 for the current OS memory pressure state, 0 otherwise.",
+			boolGauge(s.State == state), observe.Label{Name: "state", Value: state})
+	}
+	x.Gauge("tingly_infer_memory_pressure_available_bytes", "Host memory available according to the OS probe.", float64(s.AvailableBytes))
+	x.Gauge("tingly_infer_memory_pressure_total_bytes", "Total host memory reported by the OS probe.", float64(s.TotalBytes))
+	x.Gauge("tingly_infer_memory_pressure_available_ratio", "Available host memory as a fraction of total.", s.AvailablePercent/100)
+	x.Counter("tingly_infer_memory_pressure_actions_total", "OS memory pressure relief rounds executed.", float64(s.Actions))
+	x.Counter("tingly_infer_memory_pressure_probe_errors_total", "Failed OS memory probe reads.", float64(s.ProbeErrors))
+	for _, o := range []struct {
+		level string
+		n     uint64
+	}{{"pressure", s.UnloadsPressure}, {"critical", s.UnloadsCritical}} {
+		x.Counter("tingly_infer_memory_pressure_unloads_total", "Idle model replicas unloaded by OS memory pressure, by level.",
+			float64(o.n), observe.Label{Name: "level", Value: o.level})
+	}
+	for _, o := range []struct {
+		kind string
+		n    uint64
+	}{{"prefix", s.PrefixEvictions}, {"offloaded", s.OffloadedEvictions}} {
+		x.Counter("tingly_infer_memory_pressure_evictions_total", "Cache entries evicted by OS memory pressure, by kind.",
+			float64(o.n), observe.Label{Name: "kind", Value: o.kind})
+	}
+	x.Counter("tingly_infer_memory_pressure_offloaded_bytes_freed_total", "Offloaded KV host bytes released by OS memory pressure.", float64(s.OffloadedBytesFreed))
 }
 
 func addSource(x *observe.Exposition, src metricSource) {

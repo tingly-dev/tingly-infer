@@ -1,0 +1,235 @@
+package memory
+
+import (
+	"errors"
+	"math"
+	"testing"
+	"time"
+)
+
+func reading(available, total uint64) Reading {
+	return Reading{Available: available, Total: total}
+}
+
+func TestPressureConfigValidate(t *testing.T) {
+	if err := DefaultConfig().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Config{Enabled: false, LowPercent: -1}).Validate(); err != nil {
+		t.Fatalf("disabled config rejected: %v", err)
+	}
+	for _, bad := range []Config{
+		{Enabled: true, LowPercent: 0, HighPercent: 20, CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 100, HighPercent: 120, CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 20, HighPercent: 20, CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 5, CriticalPercent: 1, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: -1, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 10, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: 0},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: -1},
+		{Enabled: true, LowPercent: math.NaN(), HighPercent: 20, CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: math.NaN(), CriticalPercent: 5, Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: math.NaN(), Interval: time.Second},
+		{Enabled: true, LowPercent: 10, HighPercent: math.Inf(1), CriticalPercent: 5, Interval: time.Second},
+	} {
+		if bad.Validate() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+func TestControllerHysteresisAndThrottle(t *testing.T) {
+	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 30 * time.Second}
+	c, err := NewController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	step := func(available uint64, dt time.Duration) Decision {
+		now = now.Add(dt)
+		return c.Observe(reading(available, 1000), now)
+	}
+	// Normal reading commits no action.
+	if d := step(300, time.Second); d.State != StateNormal || d.Act {
+		t.Fatalf("normal: %+v", d)
+	}
+	// Crossing below low enters pressure and acts immediately.
+	if d := step(90, time.Second); d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("enter pressure: %+v", d)
+	}
+	// Still low inside cooldown: state pressure, no thrash.
+	if d := step(80, time.Second); d.State != StatePressure || d.Act {
+		t.Fatalf("throttled: %+v", d)
+	}
+	// Inside the hysteresis band: state stays pressure, no action.
+	if d := step(150, time.Second); d.State != StatePressure || d.Act {
+		t.Fatalf("hysteresis band: %+v", d)
+	}
+	// Recovering to high resumes normal operation.
+	if d := step(200, time.Second); d.State != StateNormal || d.Act {
+		t.Fatalf("recover: %+v", d)
+	}
+	// Band after normal does not trigger: hysteresis works in both directions.
+	if d := step(150, time.Second); d.State != StateNormal || d.Act {
+		t.Fatalf("band after normal: %+v", d)
+	}
+	// Re-entering pressure after normal acts at once despite the old cooldown.
+	if d := step(90, time.Second); d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("re-enter: %+v", d)
+	}
+	// Escalation to critical is immediate even inside cooldown.
+	if d := step(40, time.Second); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("escalate: %+v", d)
+	}
+	// Remaining critical inside cooldown is throttled.
+	if d := step(40, time.Second); d.State != StateCritical || d.Act {
+		t.Fatalf("critical throttle: %+v", d)
+	}
+	// After cooldown another critical round is requested.
+	if d := step(40, 28*time.Second); d.State != StateCritical || d.Act {
+		t.Fatalf("critical cooldown boundary: %+v", d)
+	}
+	if d := step(40, time.Second); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("critical after cooldown: %+v", d)
+	}
+	// Rising out of critical but still below low downgrades to pressure.
+	if d := step(80, time.Second); d.State != StatePressure || d.Act {
+		t.Fatalf("critical to pressure: %+v", d)
+	}
+	s := c.Status()
+	if s.State != StatePressure || s.Actions != 4 || s.Transitions == 0 || s.AvailablePercent != 8 || s.LowPercent != 10 || s.HighPercent != 20 {
+		t.Fatalf("status: %+v", s)
+	}
+}
+
+func TestControllerPressureRepeatsAfterCooldown(t *testing.T) {
+	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 10 * time.Second}
+	c, _ := NewController(cfg)
+	now := time.Unix(0, 0)
+	if d := c.Observe(reading(95, 1000), now); d.State != StatePressure || !d.Act {
+		t.Fatalf("first: %+v", d)
+	}
+	for _, dt := range []time.Duration{time.Second, 8 * time.Second} {
+		now = now.Add(dt)
+		if d := c.Observe(reading(95, 1000), now); d.Act {
+			t.Fatalf("acted inside cooldown at %v: %+v", now, d)
+		}
+	}
+	now = now.Add(time.Second)
+	if d := c.Observe(reading(95, 1000), now); !d.Act || d.Level != StatePressure {
+		t.Fatalf("cooldown elapsed: %+v", d)
+	}
+	if c.Status().Actions != 2 {
+		t.Fatal(c.Status())
+	}
+}
+
+func TestControllerCriticalDisabled(t *testing.T) {
+	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 0, Interval: time.Second, Cooldown: 0}
+	c, err := NewController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Observe(reading(1, 1000), time.Unix(0, 0))
+	if d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("critical should be disabled: %+v", d)
+	}
+	// Even an OS critical report cannot escalate when the threshold is off.
+	d = c.Observe(Reading{Available: 1, Total: 1000, OSPressure: "critical"}, time.Unix(1, 0))
+	if d.State == StateCritical || d.Level == StateCritical {
+		t.Fatalf("escalated with critical disabled: %+v", d)
+	}
+}
+
+func TestControllerOSPressure(t *testing.T) {
+	c, _ := NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Minute})
+	now := time.Unix(0, 0)
+	d := c.Observe(Reading{Available: 500, Total: 1000, OSPressure: "warning"}, now)
+	if d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("os warning: %+v", d)
+	}
+	d = c.Observe(Reading{Available: 500, Total: 1000, OSPressure: "warning"}, now.Add(time.Second))
+	if d.State != StatePressure || d.Act {
+		t.Fatalf("os warning throttled: %+v", d)
+	}
+	d = c.Observe(Reading{Available: 500, Total: 1000, OSPressure: "critical"}, now.Add(2*time.Second))
+	if d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("os critical: %+v", d)
+	}
+	d = c.Observe(Reading{Available: 900, Total: 1000, OSPressure: "normal"}, now.Add(3*time.Second))
+	if d.State != StateNormal || d.Act {
+		t.Fatalf("os recovery: %+v", d)
+	}
+}
+
+func TestControllerDisabledAndErrors(t *testing.T) {
+	c, err := NewController(Config{Enabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.Observe(reading(1, 1000), time.Unix(0, 0)); d.State != StateOff || d.Act {
+		t.Fatalf("disabled: %+v", d)
+	}
+	s := c.Status()
+	if s.State != StateOff || s.Enabled {
+		t.Fatalf("status: %+v", s)
+	}
+
+	c, _ = NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
+	c.Fail(time.Unix(1, 0), errors.New("procfs gone"))
+	if s := c.Status(); s.ProbeErrors != 1 || s.Error != "procfs gone" || s.State != StateUnknown || !s.LastProbe.Equal(time.Unix(1, 0)) {
+		t.Fatalf("fail status: %+v", s)
+	}
+	if d := c.Observe(reading(5, 0), time.Unix(2, 0)); d.Act || d.State != StateUnknown {
+		t.Fatalf("zero total: %+v", d)
+	}
+	if s := c.Status(); s.ProbeErrors != 2 || s.Error == "" {
+		t.Fatalf("zero total status: %+v", s)
+	}
+	d := c.Observe(Reading{Available: 500, Total: 1000, PSI: &PSI{Some: PSIStat{Avg10: 1.5}}}, time.Unix(3, 0))
+	if d.State != StateNormal {
+		t.Fatal(d)
+	}
+	s = c.Status()
+	if s.AvailableBytes != 500 || s.TotalBytes != 1000 || s.AvailablePercent != 50 || s.PSI == nil || s.PSI.Some.Avg10 != 1.5 || s.LastProbe.IsZero() {
+		t.Fatalf("reading status: %+v", s)
+	}
+}
+
+func TestParseVMStat(t *testing.T) {
+	text := `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               1234.
+Pages active:                            56789.
+Pages inactive:                           4321.
+Pages speculative:                         987.
+Pages wired down:                        22222.
+`
+	v, err := ParseVMStat(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.PageSize != 16384 || v.FreePages != 1234 || v.InactivePages != 4321 || v.SpeculativePages != 987 {
+		t.Fatalf("%+v", v)
+	}
+	// Header without page size is accepted; missing counters fail.
+	if v, err := ParseVMStat("Pages free: 1\nPages inactive: 2\nPages speculative: 3\n"); err != nil || v.PageSize != 0 {
+		t.Fatal(v, err)
+	}
+	for _, bad := range []string{"", "Pages free: 1\nPages inactive: 2\n", "Pages free: nope\nPages inactive: 2\nPages speculative: 3\n"} {
+		if _, err := ParseVMStat(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestReadingAvailablePercent(t *testing.T) {
+	if _, ok := (Reading{Total: 0}).AvailablePercent(); ok {
+		t.Fatal("zero total")
+	}
+	if p, ok := (Reading{Available: 25, Total: 100}).AvailablePercent(); !ok || p != 25 {
+		t.Fatal(p, ok)
+	}
+	if p, _ := (Reading{Available: math.MaxUint64, Total: math.MaxUint64}).AvailablePercent(); p < 99.9 || p > 100 {
+		t.Fatal(p)
+	}
+}

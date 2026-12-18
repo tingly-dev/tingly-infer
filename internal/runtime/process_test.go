@@ -10,7 +10,7 @@ import (
 // exposition and that the procfs-backed values are populated on Linux.
 func TestProcessMetrics(t *testing.T) {
 	var b strings.Builder
-	if err := writeMetrics(&b, nil); err != nil {
+	if err := writeMetrics(&b, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	samples := parseMetrics(t, b.String())
