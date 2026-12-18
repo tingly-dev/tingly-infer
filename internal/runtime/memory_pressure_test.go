@@ -387,6 +387,63 @@ func TestMemoryPressureFreshLowerReadingNotMasked(t *testing.T) {
 	}
 }
 
+func TestMemoryPressureCriticalActionDowngradesOnFreshReading(t *testing.T) {
+	m := fakeManager(t, 0, "sticky", "idle")
+	defer m.Close()
+	base := time.Unix(470, 0)
+	path := sizedModelFile(t, 100)
+	sticky := m.one("sticky")
+	sticky.svc.config.Path = path
+	sticky.svc.config.Persistent = true
+	loadTestModel(t, m, "sticky")
+	sticky.status.LastRelease = base
+	idle := loadTestModel(t, m, "idle")
+	idle.svc.config.Path = path
+	idle.status.LastRelease = base.Add(time.Second)
+
+	probe := &fakePressureProbe{}
+	// Trigger is 4% (critical), but the fresh read after cache release is 8%
+	// (above critical 5%, still below low 10% and target 20%).
+	probe.script(memory.Reading{Available: 40, Total: 1000}, memory.Reading{Available: 80, Total: 1000})
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(base.Add(10 * time.Second))
+	s := m.Status()
+	if s["sticky"].State != "idle" || s["idle"].State != "registered" {
+		t.Fatalf("critical action over-unloaded protected model: %+v", s)
+	}
+	if ps := m.MemoryPressureStatus(); ps.UnloadsPressure != 1 || ps.UnloadsCritical != 0 {
+		t.Fatalf("counters: %+v", ps)
+	}
+}
+
+func TestMemoryPressureCloseErrorNotCredited(t *testing.T) {
+	m := fakeManager(t, 0, "m")
+	defer m.Close()
+	m.one("m").svc.config.Path = sizedModelFile(t, 100)
+	m.one("m").prepare = func() (loader, error) {
+		return func([]string) (*endpoint, error) {
+			return &endpoint{close: func() error { return errors.New("close failed") }}, nil
+		}, nil
+	}
+	loadTestModel(t, m, "m")
+	probe := &fakePressureProbe{}
+	probe.set(90, 1000)
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(time.Unix(480, 0))
+	if s := m.Status(); s["m"].State != "registered" || s["m"].Unloads != 1 {
+		t.Fatalf("model not detached: %+v", s)
+	}
+	if ps := m.MemoryPressureStatus(); ps.UnloadsPressure != 0 || ps.UnloadsCritical != 0 {
+		t.Fatalf("failed close was credited as an unload: %+v", ps)
+	}
+}
+
 func TestMemoryPressureTransitionsHealthAndMetrics(t *testing.T) {
 	m := fakeManager(t, 0, "m")
 	defer m.Close()
@@ -547,6 +604,9 @@ func TestMemoryPressureMonitorLifecycle(t *testing.T) {
 	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if err := m.SetMemoryPressure(pressurePolicy()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("SetMemoryPressure after Close = %v, want ErrClosed", err)
 	}
 }
 

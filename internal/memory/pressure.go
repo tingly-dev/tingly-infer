@@ -246,17 +246,19 @@ func (c *Controller) Observe(r Reading, now time.Time) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r = cloneReading(r)
-	c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 	if !c.cfg.Enabled {
+		c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 		c.state = StateOff
 		return Decision{State: StateOff, Reading: r}
 	}
 	pct, ok := r.AvailablePercent()
 	if !ok {
 		c.probeErrors++
+		c.lastProbe = now
 		c.lastErr = "probe reported zero total memory"
 		return Decision{State: c.state, Reading: r}
 	}
+	c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 	critActive := c.cfg.CriticalPercent > 0
 	osCrit := critActive && r.OSPressure == "critical"
 	osWarn := r.OSPressure == "warning" || (r.OSPressure == "critical" && !critActive)

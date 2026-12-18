@@ -255,6 +255,27 @@ func TestControllerDisabledAndErrors(t *testing.T) {
 	}
 }
 
+func TestControllerZeroTotalPreservesLastReading(t *testing.T) {
+	c, err := NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(10, 0)
+	if d := c.Observe(Reading{Available: 800, Total: 1000, PSI: &PSI{Some: PSIStat{Avg10: 0.5}}}, t0); d.State != StateNormal {
+		t.Fatalf("good reading: %+v", d)
+	}
+	t1 := time.Unix(11, 0)
+	if d := c.Observe(Reading{Available: 500, Total: 0}, t1); d.Act || d.State != StateNormal {
+		t.Fatalf("zero total: %+v", d)
+	}
+	s := c.Status()
+	if s.AvailableBytes != 800 || s.TotalBytes != 1000 || s.AvailablePercent != 80 ||
+		s.ProbeErrors != 1 || s.Error == "" || !s.LastProbe.Equal(t1) ||
+		s.PSI == nil || s.PSI.Some.Avg10 != 0.5 {
+		t.Fatalf("zero-total reading erased last good sample: %+v", s)
+	}
+}
+
 func TestControllerDropsNonFinitePSI(t *testing.T) {
 	c, err := NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
 	if err != nil {
