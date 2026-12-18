@@ -69,10 +69,15 @@ type Options struct {
 	SwitchColdReps    int           `json:"switch_cold_reps"`
 	ColdStartReps     int           `json:"cold_start_reps"`
 	Timeout           time.Duration `json:"timeout"`
-	Scope             string        `json:"scope,omitempty"`
-	Name              string        `json:"name,omitempty"`
-	HardwareLabel     string        `json:"hardware_label,omitempty"`
-	SharedHost        bool          `json:"shared_host"`
+	// MeasurementTimeout, when positive, overrides the workload-derived
+	// deadline for the measure child process (explicit values 10s..24h are
+	// not subject to the 30m derived cap). Zero derives it from the other
+	// options.
+	MeasurementTimeout time.Duration `json:"measurement_timeout,omitempty"`
+	Scope              string        `json:"scope,omitempty"`
+	Name               string        `json:"name,omitempty"`
+	HardwareLabel      string        `json:"hardware_label,omitempty"`
+	SharedHost         bool          `json:"shared_host"`
 }
 
 // DefaultOptions returns the baseline configuration: Qwen2.5-0.5B on GoInfer
@@ -230,6 +235,17 @@ func (o *Options) normalize() error {
 	}
 	if o.Timeout < 10*time.Second {
 		return errors.New("request timeout must be at least 10s")
+	}
+	if o.MeasurementTimeout < 0 {
+		return errors.New("measurement timeout must not be negative")
+	}
+	if o.MeasurementTimeout > 0 {
+		if o.MeasurementTimeout < minMeasurementTimeout {
+			return fmt.Errorf("measurement timeout %s must be at least %s (set 0 to derive from the workload)", o.MeasurementTimeout, minMeasurementTimeout)
+		}
+		if o.MeasurementTimeout > maxExplicitMeasurementTimeout {
+			return fmt.Errorf("measurement timeout %s exceeds the %s maximum", o.MeasurementTimeout, maxExplicitMeasurementTimeout)
+		}
 	}
 	if o.Model == "" {
 		return errors.New("model path is required")

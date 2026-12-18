@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,7 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.IntVar(&f.opts.SwitchColdReps, "switch-cold-reps", 2, "cold model-switch repetitions (each reopens the model)")
 	fs.IntVar(&f.opts.ColdStartReps, "cold-start-reps", 2, "fresh-process order-to-ready repetitions")
 	fs.DurationVar(&f.opts.Timeout, "timeout", 3*time.Minute, "per-request deadline")
+	fs.DurationVar(&f.opts.MeasurementTimeout, "measurement-timeout", 0, "measure-child deadline (0 derives from the workload and is capped at 30m; explicit 10s..24h overrides the cap; cold-start probes keep 2m each)")
 	fs.StringVar(&f.opts.Name, "name", "", "override the model name in the report and output filename")
 	fs.StringVar(&f.hardware, "hardware", "", "override the hardware label in the output filename")
 	fs.BoolVar(&f.opts.SharedHost, "shared-host", true, "record in the fingerprint that the host is shared with other work")
@@ -288,23 +290,54 @@ func runChild(configPath string, stderr io.Writer) error {
 	return writeJSONFile(cfg.ResultPath, report)
 }
 
-// measurementTimeout derives the measure child's overall deadline from the
-// configured workload instead of a fixed cap. Every measurement request is
+const (
+	// maxMeasurementTimeout caps the workload-derived measurement child
+	// deadline. The default workload's worst-case sum is 174m36s (58 request
+	// windows x 3m) while the actual default run takes about 80s; capping at
+	// 30m keeps a stuck or oversized run from blocking for hours while
+	// leaving ample headroom. -measurement-timeout overrides the cap.
+	maxMeasurementTimeout = 30 * time.Minute
+	// minMeasurementTimeout and maxExplicitMeasurementTimeout bound an
+	// explicit -measurement-timeout override.
+	minMeasurementTimeout         = 10 * time.Second
+	maxExplicitMeasurementTimeout = 24 * time.Hour
+)
+
+// measurementTimeout returns the measure child's overall deadline. An explicit
+// opts.MeasurementTimeout overrides the derived budget; otherwise the deadline
+// is derived from the configured workload: every measurement request is
 // bounded by opts.Timeout, so count the worst-case sequential request windows
 // in measureAll plus the model open/close windows, the stability duration and
-// process startup slack. Larger repetitions, concurrency rounds or timeouts
-// grow the budget; smaller configurations are not held to an unrelated 10
-// minute cap.
+// process startup slack. The derived value is capped at maxMeasurementTimeout
+// so a large-but-valid configuration cannot silently balloon the deadline to
+// hours.
 func measurementTimeout(opts Options) time.Duration {
-	reps := max(opts.Reps, 1)
-	longReps := max(opts.LongReps, 1)
-	rounds := max(opts.ConcurrencyRounds, 1)
-	switchCold := max(opts.SwitchColdReps, 1)
-	levels := len(opts.Concurrency)
-	if levels == 0 {
-		levels = len(DefaultOptions().Concurrency)
+	if opts.MeasurementTimeout > 0 {
+		if opts.MeasurementTimeout > maxExplicitMeasurementTimeout {
+			return maxExplicitMeasurementTimeout
+		}
+		return opts.MeasurementTimeout
 	}
-	longTargets := 0
+	derived := derivedMeasurementTimeout(opts)
+	if derived > maxMeasurementTimeout {
+		return maxMeasurementTimeout
+	}
+	return derived
+}
+
+// derivedMeasurementTimeout returns the uncapped workload-derived budget.
+// Arithmetic saturates instead of overflowing, so extreme repetition counts or
+// timeouts yield a value above the cap rather than a negative or tiny deadline.
+func derivedMeasurementTimeout(opts Options) time.Duration {
+	reps := int64(max(opts.Reps, 1))
+	longReps := int64(max(opts.LongReps, 1))
+	rounds := int64(max(opts.ConcurrencyRounds, 1))
+	switchCold := int64(max(opts.SwitchColdReps, 1))
+	levels := int64(len(opts.Concurrency))
+	if levels == 0 {
+		levels = int64(len(DefaultOptions().Concurrency))
+	}
+	longTargets := int64(0)
 	for _, target := range uniquePromptTargets(opts) {
 		if target >= concurrencyPromptTarget {
 			longTargets++
@@ -312,16 +345,16 @@ func measurementTimeout(opts Options) time.Duration {
 	}
 	// Calibration: the 16-token point retries up to 4 times after its first
 	// probe, one base probe, and up to 4 passes for each long prompt target.
-	windows := 5 + 1 + 4*longTargets
-	windows++                     // warm-up
-	windows += 2*reps + longReps  // TTFT for 16, 128 and 1024 token prompts
-	windows += reps               // decode
-	windows += levels * rounds    // concurrency rounds each bound one timeout
-	windows++                     // stability's final in-flight request
-	windows += reps               // resident first-token requests
-	windows += switchCold         // cold-switch first-token requests
-	windows += 4 * reps           // cache-hit cold/warm for both prompt kinds
-	windows += 1 + switchCold + 1 // main runtime, cold switches, cache runtime opens
+	windows := satAddInt64(6, satMulInt64(4, longTargets))
+	windows = satAddInt64(windows, 1) // warm-up
+	windows = satAddInt64(windows, satAddInt64(satMulInt64(2, reps), longReps))
+	windows = satAddInt64(windows, reps) // decode
+	windows = satAddInt64(windows, satMulInt64(levels, rounds))
+	windows = satAddInt64(windows, 1) // stability's final in-flight request
+	windows = satAddInt64(windows, reps)
+	windows = satAddInt64(windows, switchCold)
+	windows = satAddInt64(windows, satMulInt64(4, reps))
+	windows = satAddInt64(windows, satAddInt64(2, switchCold))
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultOptions().Timeout
@@ -330,8 +363,71 @@ func measurementTimeout(opts Options) time.Duration {
 	if stability < 0 {
 		stability = 0
 	}
-	return time.Duration(windows)*timeout + stability + 30*time.Second
+	budget := satMulDuration(windows, timeout)
+	budget = satAddDuration(budget, stability)
+	return satAddDuration(budget, 30*time.Second)
 }
+
+func satAddInt64(a, b int64) int64 {
+	if a < 0 {
+		a = 0
+	}
+	if b < 0 {
+		b = 0
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+func satMulInt64(a, b int64) int64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt64/b {
+		return math.MaxInt64
+	}
+	return a * b
+}
+
+func satAddDuration(a, b time.Duration) time.Duration {
+	if a < 0 {
+		a = 0
+	}
+	if b < 0 {
+		b = 0
+	}
+	if a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
+}
+
+func satMulDuration(n int64, d time.Duration) time.Duration {
+	if n <= 0 || d <= 0 {
+		return 0
+	}
+	if d > time.Duration(math.MaxInt64)/time.Duration(n) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(n) * d
+}
+
+// childTimeoutError marks a child killed by its deadline so callers can add
+// an actionable hint about which flags or override control the budget.
+type childTimeoutError struct {
+	name    string
+	timeout time.Duration
+	runErr  error
+	reason  string
+}
+
+func (e *childTimeoutError) Error() string {
+	return fmt.Sprintf("eval-perf %s child: %v: child exceeded %s: %s", e.name, e.runErr, e.timeout, e.reason)
+}
+
+func (e *childTimeoutError) Unwrap() error { return e.runErr }
 
 func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.Writer) (readyInfo, float64, *Report, error) {
 	readyPath := filepath.Join(workDir, "measure-ready.json")
@@ -339,6 +435,16 @@ func runMeasurementChild(opts Options, workDir string, verbose bool, stderr io.W
 	cfg := childConfig{Mode: "measure", Options: opts, ReadyPath: readyPath, ResultPath: resultPath}
 	ready, orderMS, err := spawnChild(cfg, opts, workDir, "measure", measurementTimeout(opts), verbose, stderr)
 	if err != nil {
+		var timeoutErr *childTimeoutError
+		if errors.As(err, &timeoutErr) {
+			hint := "reduce -reps, -long-reps, -concurrency-rounds, -timeout, -stability or -switch-cold-reps"
+			if opts.MeasurementTimeout <= 0 {
+				if derived := derivedMeasurementTimeout(opts); derived > maxMeasurementTimeout {
+					return readyInfo{}, 0, nil, fmt.Errorf("%w (derived measurement budget %s exceeds the %s cap; %s, or pass -measurement-timeout to override)", err, derived, maxMeasurementTimeout, hint)
+				}
+			}
+			return readyInfo{}, 0, nil, fmt.Errorf("%w (pass -measurement-timeout to adjust the deadline, or %s)", err, hint)
+		}
 		return readyInfo{}, 0, nil, err
 	}
 	data, err := os.ReadFile(resultPath)
@@ -408,11 +514,11 @@ func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout tim
 	start := time.Now()
 	runErr := cmd.Run()
 	if runErr != nil {
-		reason := strings.TrimSpace(out.String())
+		reason := tail(strings.TrimSpace(out.String()), 600)
 		if ctx.Err() == context.DeadlineExceeded {
-			reason = fmt.Sprintf("child exceeded %s: %s", timeout, reason)
+			return readyInfo{}, 0, &childTimeoutError{name: name, timeout: timeout, runErr: runErr, reason: reason}
 		}
-		return readyInfo{}, 0, fmt.Errorf("eval-perf %s child: %w: %s", name, runErr, tail(reason, 600))
+		return readyInfo{}, 0, fmt.Errorf("eval-perf %s child: %w: %s", name, runErr, reason)
 	}
 	readyData, err := os.ReadFile(cfg.ReadyPath)
 	if err != nil {
