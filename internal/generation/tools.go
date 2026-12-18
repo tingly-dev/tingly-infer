@@ -87,6 +87,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 		if def.Type != "function" || !functionName.MatchString(f.Name) || p.allowed[f.Name] {
 			return p, errors.New("expected unique function tools")
 		}
+		declared := f.Parameters
 		if len(f.Parameters) == 0 {
 			f.Parameters = json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)
 		}
@@ -100,7 +101,10 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 			}
 			p.strict[f.Name] = g
 		}
-		p.prune[f.Name] = compileSchema(f.Parameters)
+		// The injected no-parameters default is a grammar convention, not a
+		// client-declared closed schema: a schemaless tool keeps forwarding
+		// whatever arguments the model produced.
+		p.prune[f.Name] = compileSchema(declared)
 		p.allowed[f.Name] = true
 		p.tools = append(p.tools, chat.Tool{Name: f.Name, Description: f.Description, Parameters: f.Parameters})
 	}

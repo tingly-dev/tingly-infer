@@ -193,7 +193,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 **决策**
 
-- [toolargs.go](../internal/generation/toolargs.go) 在 `planTools` 时为每个工具编译可裁剪的 schema 树，`toolReply.publish` 在返回调用前对**非严格**调用递归删除未声明属性：只有当对象 schema 显式写 `additionalProperties:false` 时才删除该层不在 `properties` 中的键，并继续处理已声明对象属性和 `items` 数组元素；`additionalProperties` 为 true、省略或为子 schema 时原样保留。`$ref` 与组合子不猜测，跳过裁剪。没有键被删除时返回原始参数字节（保留数字类型与格式）；缺少 required 属性或类型错误不补造、不强制转换，交由调用方校验。
+- [toolargs.go](../internal/generation/toolargs.go) 在 `planTools` 时为每个工具编译可裁剪的 schema 树，`toolReply.publish` 在返回调用前对**非严格**调用递归删除未声明属性：只有当对象 schema 显式写 `additionalProperties:false` 时才删除该层不在 `properties` 中的键，并继续处理已声明对象属性和 `items` 数组元素；`additionalProperties` 为 true、省略或为子 schema 时原样保留。`$ref`/`$dynamicRef`、组合子（anyOf/oneOf/allOf/not/if-then-else/dependentSchemas）、`patternProperties`、`prefixItems`/元组 items、`unevaluatedProperties` 等可能声明或约束属性但不在 `properties` 里的关键词一律让该层 schema 返回 nil、跳过裁剪，不做猜测。客户端省略 parameters 时注入的闭合默认 schema 只用于语法与严格校验，不参与裁剪，无 schema 的工具仍透传模型参数。没有键被删除时返回原始参数字节（保留数字类型与格式）；缺少 required 属性或类型错误不补造、不强制转换，交由调用方校验。
 - `function.strict: true` 不裁剪而是按 schema 校验并拒绝非法调用，保持严格模式语义；裁剪只让非严格调用在发出前符合声明 schema，不改变调用名、必需参数或声明属性的值。
 - **未加入提示词提示**：试过在 ChatML/Hermes 工具说明里追加一行“参数只含声明字段、不要复制 schema 关键词”的提示（约 20–30 prompt token）。在 Qwen2.5-0.5B 上它改变了生成轨迹（agent 额外生成 `note` 调用，个别种子甚至把 JSON 写坏），而对参数契约没有比解析期裁剪更可靠的效果，因此不注入提示，保持模板与普通生成不变。
 - **重复调用**：运行时按请求无状态生成，不执行工具，也不在生成层拦截重复调用——同一调用在重试或状态变化后可能合法。轮次上限与重复检测属于调用方；[script/agent](../script/agent/agent.go) 用规范化后的名称与参数检测重复，注入一次 "duplicate call ignored" 提醒后若仍重复则带 `errLoop` 停止。
@@ -210,7 +210,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 | agent `required` | 第 3 步重复后 `errLoop` 停止 | 同样由 nudge + `errLoop` 停止（运行时不去重，文档化由调用方处理） |
 | llama.cpp 后端 tools / agent | 16/16；参数受语法约束但选错时区/多写 note，约 10s | 同上（本次改动不改变语法约束路径） |
 
-**验证**　[toolargs_test.go](../internal/generation/toolargs_test.go) 覆盖顶层/嵌套/数组裁剪、保留允许额外属性的 schema、数字保持、无变化时保留原始字节、`$ref`/组合子跳过以及严格模式拒绝；[tools_test.go](../internal/generation/tools_test.go) 继续覆盖正常解析与流式调用。tools 套件与 agent 默认流程的实测见上表与[智能体演示](#智能体演示)。
+**验证**　[toolargs_test.go](../internal/generation/toolargs_test.go) 覆盖顶层/嵌套/数组裁剪、保留允许额外属性的 schema、数字保持、无变化/尾随非法字节时保留原始字节、`$ref`/组合子/`patternProperties`/`prefixItems` 跳过、无 schema 工具透传以及严格模式拒绝；[tools_test.go](../internal/generation/tools_test.go) 继续覆盖正常解析与流式调用。tools 套件与 agent 默认流程的实测见上表与[智能体演示](#智能体演示)。
 
 ### 智能体演示
 

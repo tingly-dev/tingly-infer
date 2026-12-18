@@ -3,6 +3,8 @@ package generation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 )
 
 // schemaNode is the part of a declared tool parameter schema needed to drop
@@ -16,17 +18,52 @@ type schemaNode struct {
 	items *schemaNode
 }
 
+func schemaKeywordPresent(raw json.RawMessage) bool {
+	return len(bytes.TrimSpace(raw)) > 0
+}
+
 // compileSchema builds the pruning tree for one parameter schema. It returns
 // nil when nothing in the schema forbids extra properties, so calls for tools
 // with additionalProperties true or absent keep their arguments untouched.
+// Composite keywords and keywords that declare allowed properties outside
+// "properties" (combinators, if/then/else, dependentSchemas, patternProperties,
+// prefixItems, $ref/$dynamicRef, unevaluatedProperties, tuple items) return nil
+// so pruning never guesses at a schema it cannot see whole.
 func compileSchema(raw json.RawMessage) *schemaNode {
 	var doc struct {
-		Properties           map[string]json.RawMessage `json:"properties"`
-		AdditionalProperties json.RawMessage            `json:"additionalProperties"`
-		Items                json.RawMessage            `json:"items"`
-		Ref                  string                     `json:"$ref"`
+		Properties            map[string]json.RawMessage `json:"properties"`
+		AdditionalProperties  json.RawMessage            `json:"additionalProperties"`
+		Items                 json.RawMessage            `json:"items"`
+		PrefixItems           json.RawMessage            `json:"prefixItems"`
+		PatternProperties     json.RawMessage            `json:"patternProperties"`
+		UnevaluatedProperties json.RawMessage            `json:"unevaluatedProperties"`
+		Ref                   json.RawMessage            `json:"$ref"`
+		DynamicRef            json.RawMessage            `json:"$dynamicRef"`
+		AllOf                 json.RawMessage            `json:"allOf"`
+		AnyOf                 json.RawMessage            `json:"anyOf"`
+		OneOf                 json.RawMessage            `json:"oneOf"`
+		Not                   json.RawMessage            `json:"not"`
+		If                    json.RawMessage            `json:"if"`
+		Then                  json.RawMessage            `json:"then"`
+		Else                  json.RawMessage            `json:"else"`
+		DependentSchemas      json.RawMessage            `json:"dependentSchemas"`
+		Dependencies          json.RawMessage            `json:"dependencies"`
 	}
-	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &doc) != nil || doc.Ref != "" {
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	for _, keyword := range []json.RawMessage{
+		doc.PrefixItems, doc.PatternProperties, doc.UnevaluatedProperties,
+		doc.Ref, doc.DynamicRef, doc.AllOf, doc.AnyOf, doc.OneOf, doc.Not,
+		doc.If, doc.Then, doc.Else, doc.DependentSchemas, doc.Dependencies,
+	} {
+		if schemaKeywordPresent(keyword) {
+			return nil
+		}
+	}
+	trimmedItems := bytes.TrimSpace(doc.Items)
+	if len(trimmedItems) > 0 && trimmedItems[0] == '[' {
+		// Draft tuple form ("items": [schema, ...]) has positional schemas.
 		return nil
 	}
 	node := &schemaNode{
@@ -43,7 +80,7 @@ func compileSchema(raw json.RawMessage) *schemaNode {
 			}
 		}
 	}
-	if len(doc.Items) > 0 && !bytes.Equal(bytes.TrimSpace(doc.Items), []byte("false")) {
+	if len(trimmedItems) > 0 && !bytes.Equal(trimmedItems, []byte("false")) {
 		node.items = compileSchema(doc.Items)
 		if node.items != nil {
 			useful = true
@@ -72,7 +109,7 @@ func pruneArguments(node *schemaNode, raw json.RawMessage) (json.RawMessage, boo
 		return raw, false
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); err == nil {
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return raw, false
 	}
 	pruned, changed := pruneValue(node, value)

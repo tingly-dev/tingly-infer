@@ -116,9 +116,40 @@ func TestPruneArgumentsNoChangeKeepsRaw(t *testing.T) {
 	if changed || string(got) != string(raw) {
 		t.Fatalf("changed = %v, args = %s, want raw %s", changed, got, raw)
 	}
-	for _, schema := range []string{`{"$ref":"#/defs/weather"}`, `{"type":"object","anyOf":[{"properties":{"a":{}}}]}`, `not json`} {
+	trailing := json.RawMessage(`{"city":"Paris","extra":1}junk`)
+	if got, changed := pruneArguments(node, trailing); changed || string(got) != string(trailing) {
+		t.Fatalf("trailing data pruned: changed = %v, args = %s", changed, got)
+	}
+	for _, schema := range []string{
+		`{"$ref":"#/defs/weather"}`,
+		`{"$dynamicRef":"#weather"}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"anyOf":[{"properties":{"a":{"type":"string"}}}],"additionalProperties":false}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"allOf":[{"properties":{"a":{"type":"string"}}}],"additionalProperties":false}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"oneOf":[{"properties":{"a":{"type":"string"}}}],"additionalProperties":false}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"not":{"properties":{"a":{"type":"string"}}},"additionalProperties":false}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"if":{"required":["a"]},"then":{"properties":{"b":{}}},"additionalProperties":false}`,
+		`{"type":"object","properties":{"kind":{"type":"string"}},"dependentSchemas":{"kind":{"properties":{"a":{}}}},"additionalProperties":false}`,
+		`{"type":"object","properties":{"city":{"type":"string"}},"patternProperties":{"^x-":{"type":"string"}},"additionalProperties":false}`,
+		`{"type":"object","properties":{"city":{"type":"string"}},"unevaluatedProperties":false}`,
+		`{"type":"object","properties":{"points":{"type":"array","prefixItems":[{"properties":{"x":{"type":"integer"}}}],"items":{"properties":{"y":{"type":"integer"}}},"additionalProperties":false}}}`,
+		`{"type":"object","properties":{"points":{"items":[{"properties":{"x":{"type":"integer"}}}]}}}`,
+		`not json`,
+	} {
 		if node := compileSchema(json.RawMessage(schema)); node != nil {
 			t.Fatalf("schema %s compiled to %+v, want nil", schema, node)
 		}
+	}
+}
+
+// A tool declared without parameters gets a closed default schema for grammar
+// compilation, but pruning must not erase arguments the model still produces.
+func TestToolCallSchemalessKeepsArguments(t *testing.T) {
+	plan := prunePlan(t, rawTool("search", "", false))
+	r, err := publishCall(t, plan, `{"name":"search","arguments":{"query":"go"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || r.calls[0].Function.Arguments != `{"query":"go"}` {
+		t.Fatalf("calls = %+v", r.calls)
 	}
 }
