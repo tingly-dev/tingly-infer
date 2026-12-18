@@ -58,8 +58,6 @@ var assetTemplates = map[string][]string{
 	"windows-arm64-cpu":  {"llama-%s-bin-win-cpu-arm64.zip"},
 	"windows-arm64-amd":  {"llama-%s-bin-win-vulkan-arm64.zip"},
 	"windows-arm64-cuda": {"llama-%s-bin-win-cuda-13.5-arm64.zip", "cudart-llama-bin-win-cuda-13.5-arm64.zip"},
-	"darwin-amd64-cpu":   {"llama-%s-bin-macos-x64.tar.gz"},
-	"darwin-amd64-metal": {"llama-%s-bin-macos-x64.tar.gz"},
 	"darwin-arm64-cpu":   {"llama-%s-bin-macos-arm64.tar.gz"},
 	"darwin-arm64-metal": {"llama-%s-bin-macos-arm64.tar.gz"},
 }

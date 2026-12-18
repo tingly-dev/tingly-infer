@@ -31,7 +31,8 @@ func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
 			continue
 		}
 		backend := strings.ToLower(d.Backend)
-		// GGML_METAL_NAME in b13171 is "MTL". Keep the exact device ID for offload.
+		// The GGML Metal backend registers as "MTL" (confirmed in the b13368 macOS
+		// archive); keep the exact device ID for offload.
 		if metal.Matches(backend) {
 			backend = "metal"
 		}

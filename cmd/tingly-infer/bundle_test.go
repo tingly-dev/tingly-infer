@@ -226,7 +226,7 @@ func TestBundleSplitConfigsMatch(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("fixture uses a linux runtime directory name")
 	}
-	libDir := filepath.Join(root, "lib", "b13171", target)
+	libDir := filepath.Join(root, "lib", "b13368", target)
 	writeConfig(t, filepath.Join(libDir, "libllama.so"), []byte("llama"))
 	// A relative model path and an absolute runtime.library: export must
 	// rewrite the latter the same way in every split.
@@ -258,7 +258,7 @@ spec:
 		}
 		_, files := manifestOf(t, archive)
 		configs[name] = files["service.yaml"]
-		if !strings.Contains(string(files["service.yaml"]), "lib/b13171/"+target) {
+		if !strings.Contains(string(files["service.yaml"]), "lib/b13368/"+target) {
 			t.Fatalf("%s config was not normalized:\n%s", name, files["service.yaml"])
 		}
 	}
@@ -271,7 +271,7 @@ spec:
 func TestBundleFindsLibUnderRoot(t *testing.T) {
 	root := t.TempDir()
 	target := runtime.GOOS + "-" + runtime.GOARCH + "-cpu"
-	writeConfig(t, filepath.Join(root, "lib", "b13171", target, "libllama.so"), []byte("llama"))
+	writeConfig(t, filepath.Join(root, "lib", "b13368", target, "libllama.so"), []byte("llama"))
 	cfg := `apiVersion: infer.tingly.dev/v1alpha1
 kind: InferenceService
 metadata:
@@ -297,7 +297,7 @@ spec:
 	}
 	found := false
 	for _, c := range m.Components {
-		if strings.HasPrefix(c.Name, "llama:b13171:"+target) && c.Files == 1 {
+		if strings.HasPrefix(c.Name, "llama:b13368:"+target) && c.Files == 1 {
 			found = true
 		}
 	}

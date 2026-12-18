@@ -44,7 +44,7 @@ func newDoctorHarness(t *testing.T, cat *catalog.Catalog) *doctorHarness {
 		diskFree:   func(string) (uint64, uint64, bool) { return 100 << 30, 200 << 30, true },
 		hostMemory: func() (uint64, uint64, bool) { return 16 << 30, 8 << 30, true },
 		checkLib: func(string) (libCheck, error) {
-			return libCheck{ReportedVersion: "1.1.1-dev", ExpectedVersion: "1.1.1-dev", LlamaCPPVersion: "b13171"}, nil
+			return libCheck{ReportedVersion: "1.2.0-dev", ExpectedVersion: "1.2.0-dev", LlamaCPPVersion: "b13368"}, nil
 		},
 		listen: func(network, addr string) (net.Listener, error) {
 			if h.listenErr != nil {
@@ -205,7 +205,7 @@ func TestDoctorVersionMismatchIsError(t *testing.T) {
 	lib := t.TempDir()
 	h.writeModelConfig(t, "tiny", body, lib, "18199", false)
 	h.deps.checkLib = func(string) (libCheck, error) {
-		return libCheck{ReportedVersion: "0.9.0", ExpectedVersion: "1.1.1-dev", LlamaCPPVersion: "b13171"}, nil
+		return libCheck{ReportedVersion: "0.9.0", ExpectedVersion: "1.2.0-dev", LlamaCPPVersion: "b13368"}, nil
 	}
 	err := h.run(t)
 	var status exitStatus
@@ -224,7 +224,7 @@ func TestDoctorBuildMismatchIsError(t *testing.T) {
 	lib := t.TempDir()
 	h.writeModelConfig(t, "tiny", body, lib, "18199", false)
 	h.deps.checkLib = func(string) (libCheck, error) {
-		return libCheck{ReportedVersion: "1.1.1-dev", ExpectedVersion: "1.1.1-dev", LlamaCPPVersion: "b99999"}, nil
+		return libCheck{ReportedVersion: "1.2.0-dev", ExpectedVersion: "1.2.0-dev", LlamaCPPVersion: "b99999"}, nil
 	}
 	err := h.run(t)
 	var status exitStatus

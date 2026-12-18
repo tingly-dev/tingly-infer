@@ -56,7 +56,7 @@ models:
 libraries:
   llama:
     env: YZMA_LIB
-    default: lib/b13171/linux-amd64-cpu
+    default: lib/b13368/linux-amd64-cpu
   sd:
     env: TINGLY_SD_LIB
     default: lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu

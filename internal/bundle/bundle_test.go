@@ -563,7 +563,7 @@ func TestCheckRelRejectsUnsafePaths(t *testing.T) {
 			t.Errorf("checkRel(%q) accepted an unsafe path", bad)
 		}
 	}
-	for _, good := range []string{"service.yaml", "models/tiny.gguf", "lib/b13171/linux-amd64-cpu/libllama.so", "中文/权重.gguf"} {
+	for _, good := range []string{"service.yaml", "models/tiny.gguf", "lib/b13368/linux-amd64-cpu/libllama.so", "中文/权重.gguf"} {
 		if err := checkRel(good); err != nil {
 			t.Errorf("checkRel(%q): %v", good, err)
 		}

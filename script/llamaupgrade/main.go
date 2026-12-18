@@ -771,7 +771,7 @@ func runBindingCheckSelf(dir string) error {
 
 // setBehaviorSkip marks every report surface as skipped for one reason.
 func setBehaviorSkip(rep *report, detail string) {
-	for _, key := range []string{"chat", "embedding", "vision"} {
+	for _, key := range []string{"chat", "embedding", "vision", "audio"} {
 		rep.Behavior.Checks[key] = behaviorCheck{Status: "SKIP", Detail: detail}
 	}
 }
