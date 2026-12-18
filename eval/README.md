@@ -225,7 +225,7 @@ Fields not used by a type are rejected at load time.
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
 | `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value |
 | `tool_call` | `tool`, optional `args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically |
-| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, the last standalone numeric token (not adjacent to an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`); with `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a standalone literal outside float64 range fails with a range error |
+| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, the first standalone numeric token, or the first standalone token after the last answer cue (`answer`/`result`/`total`/`equals`/`=`/`答案`/`结果`/`等于`) when one is present; standalone means not adjacent to an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal outside float64 range fails with a range error |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
 
@@ -238,19 +238,23 @@ wrong-shape container appearing before a valid one is skipped as a whole, and
 malformed containers are not entered. Scalar and other non-object schemas
 (`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
 trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
-does not pass. Without `field`, `numeric` uses the last standalone numeric
-token in the answer: a literal not adjacent to an ASCII letter, digit or
-underscore (so `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not
-part of a dotted version like `1.2.3`. Simple answers such as `42` and
-`The answer is 42.` still pass, a final answer after reasoning wins over
-numbers in the reasoning, and a final overflowing literal fails with a range
-error mentioning the literal instead of a misleading "no number found". `numeric`
-targets/tolerances and extracted values must be finite; `NaN`/`Inf` strings and
-overflowed numbers fail the check. JSON Schema `type: integer`, numeric bounds
-(`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`), `enum`/`const`
-and `uniqueItems` compare JSON numbers as exact arbitrary-precision decimals
-using sign, significant digits and decimal exponent, so boundaries beyond
-float64 precision are exact and enormous exponents such as `1e999999999` are
+does not pass. Without `field`, `numeric` selects among standalone numeric
+tokens: a literal not adjacent to an ASCII letter, digit or underscore (so
+`Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
+version like `1.2.3`. If the answer contains an answer cue (`answer`, `result`,
+`results`, `total`, `equals`, `答案`, `结果` or `等于`, or `=` when no word cue
+exists), the first standalone token after the last cue is used; otherwise the
+first standalone token is used. This keeps simple answers such as `42` and
+`The answer is 42.`, lets a final answer after reasoning win, and ignores
+numbers in trailing parentheticals or unit conversions. A selected overflowing
+literal fails with a range error mentioning the literal instead of a misleading
+"no number found". `numeric` targets/tolerances and extracted values must be
+finite; `NaN`/`Inf` strings and overflowed numbers fail the check. JSON Schema
+`type: integer`, numeric bounds (`minimum`, `maximum`, `exclusiveMinimum`,
+`exclusiveMaximum`), `enum`/`const` and `uniqueItems` compare JSON numbers as
+exact arbitrary-precision decimals using sign, significant digits and decimal
+exponent, so boundaries beyond float64 precision (such as `0.1` or
+`9007199254740993`) are exact and enormous exponents such as `1e999999999` are
 compared without materialising powers of ten.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or

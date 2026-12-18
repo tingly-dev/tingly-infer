@@ -265,7 +265,7 @@ func numericValue(c *Check, text string) (float64, error) {
 		}
 		return 0, fmt.Errorf("field %q is not a number: %s", c.Field, jsonCompact(found))
 	}
-	loc, ok := lastStandaloneNumber(text)
+	loc, ok := selectStandaloneNumber(text)
 	if !ok {
 		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
 	}
@@ -295,23 +295,48 @@ func toFloatAny(v any) (float64, bool) {
 
 var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
 
-// lastStandaloneNumber returns the last numeric literal in text that is a
-// standalone token: not embedded in an ASCII identifier (letters, digits,
-// underscore), not the suffix of a hyphenated name like GPT-4, and not part of
-// a dotted version or address like 1.2.3. Picking the last token lets a final
-// answer after reasoning win and avoids numbers attached to model names.
-func lastStandaloneNumber(text string) (string, bool) {
+// answerCueRE matches common words that introduce a final numeric answer.
+// The first standalone number after the last cue wins, so reasoning before an
+// "answer:" or "= 42" does not beat the result while numbers in trailing
+// parentheticals do not replace it.
+var answerCueRE = regexp.MustCompile(`(?i)(?:answer|result|results|equals|total)\b|答案|结果|等于`)
+
+// selectStandaloneNumber returns the numeric literal to use for a field-less
+// numeric check. Only standalone tokens count: not embedded in an ASCII
+// identifier (letters, digits, underscore), not the suffix of a hyphenated
+// name like GPT-4, and not part of a dotted version or address like 1.2.3.
+// When the output contains an answer cue, the first standalone token after the
+// last cue is used (letting the final answer after reasoning win); otherwise
+// the first standalone token is used (so trailing auxiliary numbers do not
+// replace a leading answer).
+func selectStandaloneNumber(text string) (string, bool) {
 	matches := numberRE.FindAllStringIndex(text, -1)
-	found := false
-	last := ""
+	standalone := make([][]int, 0, len(matches))
 	for _, loc := range matches {
-		if !isStandaloneNumberToken(text, loc[0], loc[1]) {
-			continue
+		if isStandaloneNumberToken(text, loc[0], loc[1]) {
+			standalone = append(standalone, loc)
 		}
-		last = text[loc[0]:loc[1]]
-		found = true
 	}
-	return last, found
+	if len(standalone) == 0 {
+		return "", false
+	}
+	cueEnd := -1
+	for _, loc := range answerCueRE.FindAllStringIndex(text, -1) {
+		cueEnd = loc[1]
+	}
+	if cueEnd < 0 {
+		if idx := strings.LastIndexByte(text, '='); idx >= 0 {
+			cueEnd = idx + 1
+		}
+	}
+	if cueEnd >= 0 {
+		for _, loc := range standalone {
+			if loc[0] >= cueEnd {
+				return text[loc[0]:loc[1]], true
+			}
+		}
+	}
+	return text[standalone[0][0]:standalone[0][1]], true
 }
 
 func isStandaloneNumberToken(text string, start, end int) bool {

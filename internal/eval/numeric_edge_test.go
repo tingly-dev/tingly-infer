@@ -41,6 +41,13 @@ func TestSchemaExactDecimalNumbers(t *testing.T) {
 		{"long decimal minimum below", `{"type":"number","minimum":1.0000000000000000002}`, `1.0000000000000000001`, false, "expected >="},
 		{"long decimal negative bounds", `{"type":"number","minimum":-1.0000000000000000002}`, `-1.0000000000000000001`, true, ""},
 
+		// Exact decimals shared between schema bounds and JSON values.
+		{"decimal minimum equal", `{"type":"number","minimum":0.1}`, `0.1`, true, ""},
+		{"decimal maximum equal", `{"type":"number","maximum":0.1}`, `0.1`, true, ""},
+		{"decimal minimum below", `{"type":"number","minimum":0.1}`, `0.09999999999999999999`, false, "expected >="},
+		{"decimal exclusiveMinimum equal", `{"type":"number","exclusiveMinimum":0.1}`, `0.1`, false, "expected >"},
+		{"decimal exclusiveMinimum above", `{"type":"number","exclusiveMinimum":0.1}`, `0.1000000000000000001`, true, ""},
+
 		// Literals outside float64 range must still compile and compare.
 		{"huge minimum skip", `{"type":"number","minimum":1e400}`, `1e399`, false, "expected >="},
 		{"huge minimum equal", `{"type":"number","minimum":1e400}`, `1e400`, true, ""},
@@ -132,7 +139,13 @@ func TestNumericTextStandaloneExtraction(t *testing.T) {
 		{"hyphenated model name not negative", `-4`, "GPT-4", false, "no number found"},
 		{"dotted version skipped", `2`, "Version 1.2.3 is out.", false, "no number found"},
 		{"reasoning before answer", `42`, "First 17 and 25, then final answer: 42.", true, ""},
-		{"reasoning last token wins", `42`, "I considered 17 and 25. Final answer: 42.", true, ""},
+		{"reasoning before answer cue", `42`, "I considered 17 and 25. Final answer: 42.", true, ""},
+		{"reasoning with equals", `42`, "Let me compute: 17 + 25 = 42.", true, ""},
+		{"reasoning with chinese cue", `42`, "我先算了 17 和 25，结果是 42。", true, ""},
+		{"trailing parenthetical after answer", `42`, "The answer is 42 (17 * 2 + 8).", true, ""},
+		{"trailing parenthetical with equals", `42`, "The answer is 42 (17 * 2 + 8 = 42).", true, ""},
+		{"trailing unrelated equation after answer", `42`, "The answer is 42. Note that 1 + 1 = 2.", true, ""},
+		{"trailing unit conversion", `42`, "42 meters (about 137.8 feet).", true, ""},
 		{"chinese adjacency", `19`, "答案是19。", true, ""},
 		{"overflow literal range error", `42`, "value 1e400", false, "out of range"},
 		{"overflow literal keeps finite note", `42`, "value 1e999", false, "no finite number"},
