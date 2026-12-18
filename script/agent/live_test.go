@@ -51,4 +51,9 @@ func TestAgentLive(t *testing.T) {
 	if !strings.Contains(text, "Asia/Shanghai") {
 		t.Fatalf("clock call missing from transcript:\n%s", text)
 	}
+	// The runtime prunes schema keywords a small model echoes into arguments
+	// when the tool schema sets additionalProperties:false.
+	if strings.Contains(text, `"required":`) {
+		t.Fatalf("schema keywords echoed into tool arguments:\n%s", text)
+	}
 }

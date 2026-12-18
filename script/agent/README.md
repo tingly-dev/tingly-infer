@@ -20,20 +20,22 @@ go run ./script/agent -model .local/qwen.gguf
 ```
 user> 先算 23*17，再查一下现在北京几点，最后用一句话总结。
 ── step 1/5 ──
-→ calculator {"expression":"23*17","required":["expression"]}
+→ calculator {"expression":"23*17"}
 ← 391
 → clock {"timezone":"Asia/Shanghai"}
 ← 2026-12-16 15:15:20 +0800 CST (Asia/Shanghai)
    step 1: 2.6s · 581 prompt → 50 completion tok
 ── step 2/5 ──
 先算 23*17，再查一下现在北京几点，最后用一句话总结。结果是 2026-12-16 15:15:20 +0800 CST (Asia/Shanghai)。
-   step 2: 2.909s · 691 prompt → 55 completion tok
+   step 2: 3.836s · 683 prompt → 86 completion tok
 ──────────────────────────────────────────────
-summary: 2 steps · 2 tool calls (2 executed, 0 duplicate, 0 nudge) · 1272 prompt + 105 completion tok · 5.509s
+summary: 2 steps · 2 tool calls (2 executed, 0 duplicate, 0 nudge) · 1264 prompt + 136 completion tok · 6.523s
 ```
 
-GoInfer 的 auto 模式不做语法约束，0.5B 可能把 schema 里的 `required` 一起写进参数。工具只读取自己声明的字段，
-多余键会被忽略；给出 `LIB` 走 llama.cpp 时，auto 在写出调用标记后由惰性 GBNF 约束参数。
+GoInfer 的 auto 模式不做语法约束，0.5B 可能把 schema 里的 `required` 一起写进参数。运行时会在非严格调用返回前，
+按声明 schema 的 `additionalProperties:false` 递归删除未声明字段，因此这里看到的参数字节是干净的（缺少 required
+字段或类型错误不会被补造，仍由工具报错）；给出 `LIB` 走 llama.cpp 时，auto 在写出调用标记后由惰性 GBNF 约束参数。
+重复调用由本脚本检测：相同名称与参数第二次出现时注入一条提醒，仍重复则停止并说明原因。
 
 ## 工具
 
