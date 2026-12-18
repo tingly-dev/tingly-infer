@@ -41,11 +41,11 @@ func runEvalReport(args []string, out io.Writer) error {
 	var filesFlag, labelsFlag stringListFlag
 	fs.Var(&filesFlag, "files", "baseline file or glob; repeatable or comma-separated (default all eval/baselines/*.json and eval/perf/*.json)")
 	fs.Var(&labelsFlag, "label", "column label NAME=FILE|GLOB, or positional NAME; repeatable; comma-separated plain names")
-	format := fs.String("format", "md", "output format: md, csv or json")
+	format := fs.String("format", "auto", "output format: auto (table on a terminal, md when piped or written to --out), table, md, csv or json")
 	outPath := fs.String("out", "", "write output to this file (default stdout; - writes stdout)")
 	cases := fs.Bool("cases", false, "quality baselines: print per-case pass/fail matrices instead of the summary table")
 	fs.Usage = func() {
-		fmt.Fprintln(&flagOut, "usage: tingly-infer eval-report [--files <path|glob>]... [--label NAME=PATH]... [--format md|csv|json] [--out <file>] [--cases]")
+		fmt.Fprintln(&flagOut, "usage: tingly-infer eval-report [--files <path|glob>]... [--label NAME=PATH]... [--format auto|table|md|csv|json] [--out <file>] [--cases]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -59,9 +59,18 @@ func runEvalReport(args []string, out io.Writer) error {
 		return &evalReportExitError{code: 2, msg: fmt.Sprintf("unexpected arguments: %s", strings.Join(fs.Args(), " "))}
 	}
 	switch *format {
-	case evalreport.FormatMarkdown, evalreport.FormatCSV, evalreport.FormatJSON:
+	case "auto", evalreport.FormatTable, evalreport.FormatMarkdown, evalreport.FormatCSV, evalreport.FormatJSON:
 	default:
-		return &evalReportExitError{code: 2, msg: fmt.Sprintf("--format must be md, csv or json, got %q", *format)}
+		return &evalReportExitError{code: 2, msg: fmt.Sprintf("--format must be auto, table, md, csv or json, got %q", *format)}
+	}
+	effectiveFormat := *format
+	if effectiveFormat == "auto" {
+		effectiveFormat = evalreport.FormatMarkdown
+		if *outPath == "" || *outPath == "-" {
+			if isTerminalWriter(out) {
+				effectiveFormat = evalreport.FormatTable
+			}
+		}
 	}
 
 	patterns := splitFileList(filesFlag)
@@ -88,7 +97,7 @@ func runEvalReport(args []string, out io.Writer) error {
 	if err != nil {
 		return &evalReportExitError{code: 1, msg: err.Error()}
 	}
-	data, err := evalreport.Render(coll, evalreport.RenderOptions{Format: *format, Cases: *cases})
+	data, err := evalreport.Render(coll, evalreport.RenderOptions{Format: effectiveFormat, Cases: *cases})
 	if err != nil {
 		return &evalReportExitError{code: 1, msg: err.Error()}
 	}
@@ -159,4 +168,19 @@ func sameEvalReportPath(a, b string) bool {
 	infoA, errA := os.Stat(a)
 	infoB, errB := os.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// isTerminalWriter reports whether w is an interactive character-device
+// stream, so the default format can pick the compact table for a shell and
+// Markdown when piped or redirected.
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }

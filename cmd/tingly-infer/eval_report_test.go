@@ -57,7 +57,6 @@ func TestRunEvalReportFlagsFormatsAndOut(t *testing.T) {
 
 	args := []string{
 		"--files", qBefore + "," + qAfter,
-		"--files", pA,
 		"--label", "before=" + qBefore,
 		"--label", "after=" + qAfter,
 		"--format", "csv",
@@ -74,8 +73,24 @@ func TestRunEvalReportFlagsFormatsAndOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read --out: %v", err)
 	}
-	if !strings.Contains(string(data), "label,file,suite,model,") || !strings.Contains(string(data), "metric,unit,perf.a") {
-		t.Fatalf("csv output missing tables:\n%s", data)
+	if !strings.Contains(string(data), "label,file,suite,model,") {
+		t.Fatalf("csv output missing quality table:\n%s", data)
+	}
+	// Mixed quality+perf CSV is rejected instead of emitting an invalid file.
+	stdout.Reset()
+	err = runEvalReport([]string{
+		"--files", qBefore, "--files", pA, "--format", "csv",
+	}, &stdout)
+	var mixedErr *evalReportExitError
+	if !errors.As(err, &mixedErr) || mixedErr.code != 1 || !strings.Contains(mixedErr.msg, "one baseline kind") {
+		t.Fatalf("mixed CSV err = %v", err)
+	}
+	// Perf-only CSV remains valid.
+	if err := runEvalReport([]string{"--files", pA, "--format", "csv"}, &stdout); err != nil {
+		t.Fatalf("perf csv: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "metric,unit,perf.a") {
+		t.Fatalf("perf csv output = %q", stdout.String())
 	}
 
 	// JSON via --format json to stdout.
@@ -185,6 +200,32 @@ func TestRunEvalReportErrors(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "usage: tingly-infer eval-report") {
 		t.Fatalf("help output = %q", buf.String())
+	}
+}
+
+func TestRunEvalReportTableFormatAndAutoPiped(t *testing.T) {
+	qBefore := evalReportFixture(t, "quality.before.json")
+	qAfter := evalReportFixture(t, "quality.after.json")
+
+	var tableBuf bytes.Buffer
+	if err := runEvalReport([]string{
+		"--files", qBefore + "," + qAfter,
+		"--format", "table",
+	}, &tableBuf); err != nil {
+		t.Fatalf("table format: %v", err)
+	}
+	if !strings.HasPrefix(tableBuf.String(), "Quality baselines\n====") {
+		t.Fatalf("table output = %q", tableBuf.String())
+	}
+
+	// Auto falls back to Markdown when output is not a terminal (a pipe or
+	// redirected file), so scripts and snapshots stay unchanged.
+	var autoBuf bytes.Buffer
+	if err := runEvalReport([]string{"--files", qBefore}, &autoBuf); err != nil {
+		t.Fatalf("auto format: %v", err)
+	}
+	if !strings.HasPrefix(autoBuf.String(), "## Quality baselines") {
+		t.Fatalf("auto non-terminal output = %q", autoBuf.String())
 	}
 }
 

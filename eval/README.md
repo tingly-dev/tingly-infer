@@ -33,8 +33,12 @@ task eval:record -- --suite text,json,tools --model qwen2.5-0.5b
 # Tiny smoke subset used by script/check
 task check:eval
 
-# Compare all committed quality and performance baselines as Markdown
+# Compare all committed quality and performance baselines (terminal table on a TTY)
 task eval:report
+
+# Force a format: aligned terminal table, Markdown, CSV or JSON
+task eval:report -- --format table
+task eval:report -- --format md --out report.md
 ```
 
 `--model` accepts a catalog model name from `catalog/models.yaml` (for example
@@ -336,7 +340,9 @@ command that compares any number of committed or ad-hoc baselines and prints a
 table. It never rewrites the inputs.
 
 ```sh
-# Default: every eval/baselines/*.json and eval/perf/*.json, Markdown to stdout
+# Default: every eval/baselines/*.json and eval/perf/*.json.
+# auto prints the aligned table on an interactive terminal and Markdown when
+# piped, redirected or writing with --out.
 task eval:report
 
 # Two chosen quality baselines with clear labels
@@ -361,7 +367,7 @@ Flags:
 |---|---|
 | `--files <path\|glob>` | Baseline files or globs; repeatable or comma-separated. Defaults to `eval/baselines/*.json` and `eval/perf/*.json` |
 | `--label <spec>` | Column/row label: `NAME=PATH\|GLOB` maps an explicit label to selected files, or plain `NAME` values apply positionally in `--files` order. Unlabelled files use their filename stem. Repeatable (comma-separated plain names allowed) |
-| `--format md\|csv\|json` | Output format (default `md`) |
+| `--format auto\|table\|md\|csv\|json` | Output format. `auto` (default) prints an aligned terminal table when stdout is an interactive terminal and Markdown when piped, redirected, or using `--out`; `table` forces the aligned terminal layout; `md`, `csv`, `json` force that format |
 | `--out <file>` | Write to a file instead of stdout (`-` writes stdout) |
 | `--cases` | Quality baselines: print per-case pass/fail matrices (one table per suite) instead of the summary table |
 
@@ -369,12 +375,14 @@ Baseline kind is auto-detected from the top-level `schema`
 (`tingly-infer/eval-baseline-v1` for quality baselines and
 `tingly-infer/eval-perf-v1` for performance reports). Malformed files and
 unknown schemas are rejected with the file path in the error. When one
-invocation mixes kinds, output is split into a quality section and a
-performance section: Markdown uses two headings/tables, CSV emits two valid
-CSV blocks separated by a blank line, and JSON carries both under `quality`
-and `perf`.
+invocation mixes kinds, the terminal table and Markdown split into a quality
+section and a performance section and JSON carries both under `quality` and
+`perf`. CSV holds exactly one table, so mixing kinds with `--format csv` is
+rejected with a clear error: select one kind with `--files` (for example
+`--files 'eval/perf/*.json'`) or use `--format md`/`json`.
 
-Quality tables have one row per baseline file with its label, filename, suite,
+Quality tables have one row per baseline file with its label (duplicate labels
+get `#2` suffixes in Markdown/terminal/CSV too), filename, suite,
 model, OS, hardware summary, engine, quant, backend, context, `passed/total`,
 pass percentage, hard-check `passed/total`, and per-tag counts sorted by tag
 (`tag=passed/total`). `--cases` groups cases by suite and unions case ids across
@@ -388,8 +396,16 @@ median with the observed min-max spread; millisecond rows whose median reaches
 Hardware, engine, load average and config header lines appear above the
 Markdown table, and the raw fingerprint/model/config remain available in JSON.
 
+The `table` format is the compact terminal view: quality rows show label,
+suite, model, pass counts, hard checks, engine, quant, backend and context in
+aligned columns with the file, OS, hardware and tags indented below each row;
+`--cases` prints aligned per-suite case matrices; performance rows use aligned
+columns with the baseline header lines above them. `--format md` remains the
+portable Markdown form to paste into issues or commit as a report.
+
 Output is deterministic: baselines are sorted by label, then suite, then model,
-and duplicate labels get `#2`, `#3` suffixes. No timestamps are added beyond
+and duplicate labels get `#2`, `#3` suffixes in every table and CSV (JSON keeps
+the original `label` and the unique `column`). No timestamps are added beyond
 those recorded by the baseline files. CSV uses standard quoting/escaping and a
 stable header row; JSON uses the `tingly-infer/eval-comparison-v1` schema.
 

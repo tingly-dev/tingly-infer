@@ -113,6 +113,42 @@ func TestSnapshotCombinedJSON(t *testing.T) {
 	checkGolden(t, "combined.json", got)
 }
 
+func TestSnapshotQualityTable(t *testing.T) {
+	c, err := Load([]LabeledFile{
+		{Label: "after", Path: "testdata/quality.after.json"},
+		{Label: "before", Path: "testdata/quality.before.json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Perf = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "quality-table.txt", got)
+}
+
+func TestSnapshotQualityCasesTable(t *testing.T) {
+	c := loadFixtures(t)
+	c.Perf = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable, Cases: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "quality-cases-table.txt", got)
+}
+
+func TestSnapshotPerfTable(t *testing.T) {
+	c := loadFixtures(t)
+	c.Quality = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "perf-table.txt", got)
+}
+
 func TestQualityTableFieldsAndSortedTags(t *testing.T) {
 	c := loadFixtures(t)
 	c.Perf = nil
@@ -365,28 +401,32 @@ func TestMixedKindsSplitIntoSections(t *testing.T) {
 		t.Errorf("sections duplicated:\n%s", text)
 	}
 
-	csvData, err := Render(c, RenderOptions{Format: FormatCSV})
+	// CSV cannot represent two differently-shaped tables in one valid
+	// document, so mixed kinds are rejected with guidance.
+	if _, err := Render(c, RenderOptions{Format: FormatCSV}); err == nil {
+		t.Fatal("mixed-kind CSV was accepted")
+	} else if !strings.Contains(err.Error(), "one baseline kind") || !strings.Contains(err.Error(), "--format md/json") {
+		t.Fatalf("mixed-kind CSV error = %v", err)
+	}
+
+	// Each kind alone remains a single valid CSV with a header row.
+	qOnly := c
+	qOnly.Perf = nil
+	qCSV, err := Render(qOnly, RenderOptions{Format: FormatCSV})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("quality CSV: %v", err)
 	}
-	blocks := strings.Split(strings.TrimSpace(string(csvData)), "\n\n")
-	if len(blocks) != 2 {
-		t.Fatalf("CSV has %d blocks, want 2:\n%s", len(blocks), csvData)
+	if recs, err := csv.NewReader(bytes.NewReader(qCSV)).ReadAll(); err != nil || len(recs) < 2 || !strings.HasPrefix(recs[0][0], "label") {
+		t.Fatalf("quality CSV invalid: %v\n%s", err, qCSV)
 	}
-	for i, block := range blocks {
-		records, err := csv.NewReader(strings.NewReader(block + "\n")).ReadAll()
-		if err != nil {
-			t.Fatalf("CSV block %d invalid: %v", i, err)
-		}
-		if len(records) < 2 {
-			t.Fatalf("CSV block %d has no rows", i)
-		}
+	pOnly := c
+	pOnly.Quality = nil
+	pCSV, err := Render(pOnly, RenderOptions{Format: FormatCSV})
+	if err != nil {
+		t.Fatalf("perf CSV: %v", err)
 	}
-	if first := strings.SplitN(blocks[0], "\n", 2)[0]; !strings.HasPrefix(first, "label,file,") {
-		t.Errorf("first CSV block header = %q", first)
-	}
-	if first := strings.SplitN(blocks[1], "\n", 2)[0]; !strings.HasPrefix(first, "metric,unit,") {
-		t.Errorf("second CSV block header = %q", first)
+	if recs, err := csv.NewReader(bytes.NewReader(pCSV)).ReadAll(); err != nil || len(recs) < 2 || !strings.HasPrefix(recs[0][0], "metric") {
+		t.Fatalf("perf CSV invalid: %v\n%s", err, pCSV)
 	}
 }
 
@@ -405,7 +445,7 @@ func TestDeterministicOrderIndependentOfInputOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, format := range []string{FormatMarkdown, FormatCSV, FormatJSON} {
+	for _, format := range []string{FormatMarkdown, FormatJSON} {
 		a, err := Render(c1, RenderOptions{Format: format})
 		if err != nil {
 			t.Fatal(err)
@@ -416,6 +456,27 @@ func TestDeterministicOrderIndependentOfInputOrder(t *testing.T) {
 		}
 		if !bytes.Equal(a, b) {
 			t.Errorf("format %s output depends on input order", format)
+		}
+	}
+	for _, dropPerf := range []bool{true, false} {
+		x, y := c1, c2
+		if dropPerf {
+			x.Perf = nil
+			y.Perf = nil
+		} else {
+			x.Quality = nil
+			y.Quality = nil
+		}
+		a, err := Render(x, RenderOptions{Format: FormatCSV})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Render(y, RenderOptions{Format: FormatCSV})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, b) {
+			t.Errorf("CSV output depends on input order (dropPerf=%t)", dropPerf)
 		}
 	}
 }
@@ -430,6 +491,50 @@ func TestDuplicateLabelsGetUniqueColumns(t *testing.T) {
 	}
 	if c.Quality[0].Column != "run" || c.Quality[1].Column != "run#2" {
 		t.Fatalf("columns = %q, %q", c.Quality[0].Column, c.Quality[1].Column)
+	}
+	md, err := Render(c, RenderOptions{Format: FormatMarkdown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "| run#2 |") {
+		t.Errorf("quality markdown does not show disambiguated label:\n%s", md)
+	}
+	csvData, err := Render(c, RenderOptions{Format: FormatCSV})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := csv.NewReader(bytes.NewReader(csvData)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 3 || recs[1][0] != "run" || recs[2][0] != "run#2" {
+		t.Errorf("quality CSV labels = %v", recs)
+	}
+}
+
+func TestDuplicatePerfLabelsUseDisambiguatedColumnInMetadata(t *testing.T) {
+	c, err := Load([]LabeledFile{
+		{Label: "run", Path: "testdata/perf.a.json"},
+		{Label: "run", Path: "testdata/perf.b.json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Perf[0].Column != "run" || c.Perf[1].Column != "run#2" {
+		t.Fatalf("perf columns = %q, %q", c.Perf[0].Column, c.Perf[1].Column)
+	}
+	for _, format := range []string{FormatMarkdown, FormatTable, FormatCSV} {
+		out, err := Render(c, RenderOptions{Format: format})
+		if err != nil {
+			t.Fatalf("%s render: %v", format, err)
+		}
+		text := string(out)
+		if !strings.Contains(text, "run#2") {
+			t.Errorf("%s output does not show disambiguated perf label:\n%s", format, text)
+		}
+		if format != FormatCSV && !strings.Contains(text, "label: run#2 (testdata/perf.b.json)") {
+			t.Errorf("%s perf metadata does not use column label:\n%s", format, text)
+		}
 	}
 }
 
@@ -482,6 +587,25 @@ func TestExpandGlobsLiteralsAndErrors(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Fatalf("Expand duplicate = %v, want 2 files", got)
+	}
+	// The same file spelled relatively and absolutely is also deduplicated.
+	aAbs := filepath.Join(dir, "a.json")
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relA, err := filepath.Rel(origWD, aAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relA != aAbs {
+		got, err = Expand([]string{aAbs, relA}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("Expand abs+rel duplicate = %v, want 1 file", got)
+		}
 	}
 	// Missing literal fails naming the path.
 	if _, err := Expand([]string{filepath.Join(dir, "missing.json")}, true); err == nil || !strings.Contains(err.Error(), "missing.json") {
@@ -631,6 +755,29 @@ func TestDefaultFilesRequiresBaselines(t *testing.T) {
 	}
 	if len(files) != 2 {
 		t.Fatalf("DefaultFiles = %v, want 2 files", files)
+	}
+}
+
+func TestPerfJSONModelFallsBackToID(t *testing.T) {
+	c := loadFixtures(t)
+	c.Quality = nil
+	c.Perf = c.Perf[:1]
+	c.Perf[0].Report.Model.Name = ""
+	c.Perf[0].Report.Model.ID = "fallback-id"
+	data, err := Render(c, RenderOptions{Format: FormatJSON})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Perf []struct {
+			Model string `json:"model"`
+		} `json:"perf"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Perf) != 1 || doc.Perf[0].Model != "fallback-id" {
+		t.Fatalf("JSON perf model = %+v", doc.Perf)
 	}
 }
 
