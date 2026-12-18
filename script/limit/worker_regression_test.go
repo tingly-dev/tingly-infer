@@ -214,6 +214,18 @@ func TestMemoryOffloadEvidenceRequiresSpillWitness(t *testing.T) {
 	}
 }
 
+func TestMemoryOffloadEvidenceAllowsHostOnlyOffload(t *testing.T) {
+	cfg := WorkerConfig{OffloadMiB: 8, OffloadDiskMiB: 0, OffloadHostLimitMiB: 16}
+	ok, detail := memoryOffloadEvidence(Metrics{KVOffloads: 3, KVOffloadRestores: 1}, cfg)
+	if !ok {
+		t.Fatalf("host-only offload should pass without a disk spill: %s", detail)
+	}
+	ok, detail = memoryOffloadEvidence(Metrics{}, cfg)
+	if ok || !strings.Contains(detail, "offload") {
+		t.Fatalf("missing offload/restore should still fail for host-only config: ok=%v detail=%q", ok, detail)
+	}
+}
+
 func TestWorkerExitCheckSkippedWithoutGracefulStop(t *testing.T) {
 	var rep ScenarioReport
 	addWorkerExitCheck(&rep, -1, false)

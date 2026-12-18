@@ -918,9 +918,12 @@ func runMemory(sr *scenarioRun) {
 		"sessions, parallel, queue",
 		"session create/reuse requests failed unexpectedly; 409 is allowed only for evicted handles under tight budgets")
 	offloadOK, offloadDetail := memoryOffloadEvidence(*m, sr.plan.Worker)
+	offloadHint := "eviction/reclaim did not exercise the offload tier; lower sessions or the host offload budget to force eviction"
+	if sr.plan.Worker.OffloadDiskMiB > 0 && m.KVOffloads >= 1 && m.KVOffloadRestores >= 1 {
+		offloadHint = "the host offload tier never spilled to disk; lower the host offload budget or raise session pressure so the disk tier is used"
+	}
 	addCheck(&sr.rep, "offload_counters", offloadOK, offloadDetail,
-		"sessions, kvOffloadMiB, kvOffloadDiskMiB",
-		"eviction/reclaim did not exercise the offload tier and disk spill witness; lower sessions or the offload budgets to force eviction and a spill")
+		"sessions, kvOffloadMiB, kvOffloadDiskMiB", offloadHint)
 	ramOK := m.PeakOffloadRAMMiB <= float64(sr.plan.Worker.OffloadMiB)+0.05
 	diskOK := m.PeakOffloadDiskMiB <= float64(sr.plan.Worker.OffloadDiskMiB)+0.05
 	addCheck(&sr.rep, "offload_bounded", ramOK && diskOK,
@@ -933,16 +936,18 @@ func runMemory(sr *scenarioRun) {
 }
 
 // memoryOffloadEvidence checks that the memory scenario actually exercised
-// the offload tier and its disk spill witness. Offloads and restores alone can
-// pass on the host tier while the disk budget is never reached, so require at
-// least one spill and explain clearly when it is missing.
+// the offload tier and, when a disk tier is configured, its disk spill
+// witness. Offloads and restores alone can pass on the host tier while the disk
+// budget is never reached, so require at least one spill and explain clearly
+// when it is missing. A host-only config (OffloadDiskMiB == 0) has no disk
+// tier to spill to, so a spill witness is not required there.
 func memoryOffloadEvidence(m Metrics, cfg WorkerConfig) (bool, string) {
 	detail := fmt.Sprintf("offloads=%d restores=%d spills=%d evictions=%d rejected=%d",
 		m.KVOffloads, m.KVOffloadRestores, m.KVOffloadSpills, m.KVOffloadEvictions, m.KVOffloadRejected)
 	if m.KVOffloads < 1 || m.KVOffloadRestores < 1 {
 		return false, detail + "; expected at least one offload and restore from the eviction tier"
 	}
-	if m.KVOffloadSpills < 1 {
+	if cfg.OffloadDiskMiB > 0 && m.KVOffloadSpills < 1 {
 		return false, fmt.Sprintf("%s; no disk spill witness: the %d MiB host offload budget never forced a spill to the %d MiB disk tier",
 			detail, cfg.OffloadMiB, cfg.OffloadDiskMiB)
 	}
