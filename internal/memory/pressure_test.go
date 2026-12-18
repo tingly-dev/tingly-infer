@@ -113,6 +113,54 @@ func TestControllerHysteresisAndThrottle(t *testing.T) {
 	}
 }
 
+func TestControllerCriticalOscillationRespectsCooldown(t *testing.T) {
+	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 30 * time.Second}
+	c, err := NewController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(2000, 0)
+	at := func(d time.Duration, available uint64) Decision {
+		return c.Observe(reading(available, 1000), base.Add(d))
+	}
+	// First action is pressure at t=0.
+	if d := at(0, 70); d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("pressure entry: %+v", d)
+	}
+	// First escalation to critical from a pressure action is immediate.
+	if d := at(time.Second, 40); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("first escalation: %+v", d)
+	}
+	// Rising back above critical (but still below low) downgrades to pressure
+	// without acting inside cooldown.
+	if d := at(2*time.Second, 70); d.State != StatePressure || d.Act {
+		t.Fatalf("downgrade: %+v", d)
+	}
+	// Dropping below critical again must NOT bypass cooldown merely because
+	// the previous reading state was pressure.
+	if d := at(3*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("oscillation bypassed cooldown: %+v", d)
+	}
+	// A second oscillation is still throttled inside the same cooldown.
+	if d := at(4*time.Second, 70); d.State != StatePressure || d.Act {
+		t.Fatalf("second downgrade: %+v", d)
+	}
+	if d := at(5*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("second oscillation bypassed cooldown: %+v", d)
+	}
+	// Once cooldown elapses from the last critical action (t=1s), another
+	// critical round is allowed.
+	if d := at(30*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("acted before cooldown elapsed: %+v", d)
+	}
+	if d := at(31*time.Second, 40); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("critical after cooldown: %+v", d)
+	}
+	if ps := c.Status(); ps.Actions != 3 {
+		t.Fatalf("actions: %+v", ps)
+	}
+}
+
 func TestControllerPressureRepeatsAfterCooldown(t *testing.T) {
 	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 10 * time.Second}
 	c, _ := NewController(cfg)
