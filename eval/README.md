@@ -340,7 +340,9 @@ command that compares any number of committed or ad-hoc baselines and prints a
 table. It never rewrites the inputs.
 
 ```sh
-# Default: every eval/baselines/*.json and eval/perf/*.json, Markdown to stdout
+# Default: every eval/baselines/*.json and eval/perf/*.json.
+# auto prints the aligned table on an interactive terminal and Markdown when
+# piped, redirected or writing with --out.
 task eval:report
 
 # Two chosen quality baselines with clear labels

@@ -116,6 +116,9 @@ func Expand(patterns []string, requireEach bool) ([]string, error) {
 				return nil, fmt.Errorf("baseline path %s is a directory, want a JSON file", m)
 			}
 			key := filepath.Clean(m)
+			if abs, err := filepath.Abs(m); err == nil {
+				key = filepath.Clean(abs)
+			}
 			if seen[key] {
 				continue
 			}

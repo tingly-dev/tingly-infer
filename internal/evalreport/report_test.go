@@ -519,6 +519,25 @@ func TestExpandGlobsLiteralsAndErrors(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("Expand duplicate = %v, want 2 files", got)
 	}
+	// The same file spelled relatively and absolutely is also deduplicated.
+	aAbs := filepath.Join(dir, "a.json")
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relA, err := filepath.Rel(origWD, aAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relA != aAbs {
+		got, err = Expand([]string{aAbs, relA}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("Expand abs+rel duplicate = %v, want 1 file", got)
+		}
+	}
 	// Missing literal fails naming the path.
 	if _, err := Expand([]string{filepath.Join(dir, "missing.json")}, true); err == nil || !strings.Contains(err.Error(), "missing.json") {
 		t.Fatalf("missing literal error = %v", err)
