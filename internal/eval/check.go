@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
@@ -251,14 +252,12 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 
 func numericValue(c *Check, text string) (float64, error) {
 	if c.Field != "" {
-		shape := fieldRootShape(c.Field)
-		v, ok := extractJSONShape(text, shape)
+		found, root, ok := extractJSONFieldValue(text, c.Field)
 		if !ok {
-			return 0, fmt.Errorf("%s", noJSONDetail(shape, text))
-		}
-		found, ok := lookupField(v, c.Field)
-		if !ok {
-			return 0, fmt.Errorf("field %q not found in output JSON: %s", c.Field, truncate(jsonCompact(v), 120))
+			if root == nil {
+				return 0, fmt.Errorf("%s", noJSONDetail(fieldRootShape(c.Field), text))
+			}
+			return 0, fmt.Errorf("field %q not found in output JSON: %s", c.Field, truncate(jsonCompact(root), 120))
 		}
 		if f, ok := toFloatAny(found); ok {
 			if isFinite(f) {
@@ -308,19 +307,28 @@ func toFloatAny(v any) (float64, bool) {
 var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
 
 // answerCueRE matches common words that introduce a final numeric answer.
-// The first standalone number after the last cue wins, so reasoning before an
-// "answer:" or "= 42" does not beat the result while numbers in trailing
-// parentheticals do not replace it.
-var answerCueRE = regexp.MustCompile(`(?i)(?:answer|result|results|equals|total)\b|答案|结果|等于`)
+// Underscore-prefixed labels such as final_answer count as word separators
+// while letters/digits inside identifiers like subtotal do not. The first
+// standalone number after the last cue that is followed by one wins, so
+// reasoning before an "answer:" does not beat the result while numbers in
+// trailing parentheticals or after a trailing cue do not replace it.
+var answerCueRE = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:answer|result|results|total)\b|答案|结果`)
+
+// equalsCueRE matches equation cues; their answer is whichever side of the
+// equation has fewer standalone numbers (a lone result), so both "17 + 25 = 42"
+// and "42 = 6 * 7" select 42. Comparison operators are filtered separately.
+var equalsCueRE = regexp.MustCompile(`(?i)\bequals\b|等于|=`)
 
 // selectStandaloneNumber returns the numeric literal to use for a field-less
 // numeric check. Only standalone tokens count: not embedded in an ASCII
-// identifier (letters, digits, underscore), not the suffix of a hyphenated
-// name like GPT-4, and not part of a dotted version or address like 1.2.3.
-// When the output contains an answer cue, the first standalone token after the
-// last cue is used (letting the final answer after reasoning win); otherwise
-// the first standalone token is used (so trailing auxiliary numbers do not
-// replace a leading answer).
+// identifier before the literal (letters, digits, underscore), not the suffix
+// of a hyphenated name like GPT-4, and not part of a dotted version or address
+// like 1.2.3. Trailing unit letters (42ms, 3.5s) are allowed, while radix
+// prefixes (0x2A), incomplete exponents (1e) and ordinals (2nd) are not.
+// Cues are considered from right to left: an answer word cue uses the first
+// standalone token after it; an equation cue picks the lone-result side;
+// otherwise the first standalone token is used (so trailing auxiliary numbers
+// do not replace a leading answer).
 func selectStandaloneNumber(text string) (string, bool) {
 	matches := numberRE.FindAllStringIndex(text, -1)
 	standalone := make([][]int, 0, len(matches))
@@ -332,23 +340,145 @@ func selectStandaloneNumber(text string) (string, bool) {
 	if len(standalone) == 0 {
 		return "", false
 	}
-	cueEnd := -1
-	for _, loc := range answerCueRE.FindAllStringIndex(text, -1) {
-		cueEnd = loc[1]
-	}
-	if cueEnd < 0 {
-		if idx := strings.LastIndexByte(text, '='); idx >= 0 {
-			cueEnd = idx + 1
+	wordCues := answerCueRE.FindAllStringIndex(text, -1)
+	eqCues := equalsCueRE.FindAllStringIndex(text, -1)
+	wi, ei := len(wordCues)-1, len(eqCues)-1
+	for wi >= 0 || ei >= 0 {
+		for ei >= 0 && !isEquationCue(text, eqCues[ei]) {
+			ei--
 		}
-	}
-	if cueEnd >= 0 {
-		for _, loc := range standalone {
-			if loc[0] >= cueEnd {
-				return text[loc[0]:loc[1]], true
+		if wi < 0 && ei < 0 {
+			break
+		}
+		if wi >= 0 && (ei < 0 || wordCues[wi][0] > eqCues[ei][0] ||
+			hasSentenceBoundaryBetween(text, wordCues[wi][1], eqCues[ei][0])) {
+			if tok, ok := firstStandaloneAtOrAfter(text, standalone, wordCues[wi][1]); ok {
+				return tok, true
 			}
+			wi--
+			continue
 		}
+		if tok, ok := selectEquationSide(text, standalone, eqCues[ei][0], eqCues[ei][1]); ok {
+			return tok, true
+		}
+		ei--
 	}
 	return text[standalone[0][0]:standalone[0][1]], true
+}
+
+func hasSentenceBoundaryBetween(text string, start, end int) bool {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(text) {
+		end = len(text)
+	}
+	for i := start; i < end; {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if isSentenceBoundaryRune(r) && !(r == '.' && dotBetweenDigits(text, i, i+size)) {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
+func isEquationCue(text string, loc []int) bool {
+	if loc[1]-loc[0] != 1 || text[loc[0]] != '=' {
+		return true // equals / 等于
+	}
+	if loc[0] > 0 && strings.IndexByte("=!<>", text[loc[0]-1]) >= 0 {
+		return false
+	}
+	if loc[1] < len(text) && strings.IndexByte("=><", text[loc[1]]) >= 0 {
+		return false
+	}
+	return true
+}
+
+func firstStandaloneAtOrAfter(text string, standalone [][]int, pos int) (string, bool) {
+	for _, loc := range standalone {
+		if loc[0] >= pos {
+			return text[loc[0]:loc[1]], true
+		}
+	}
+	return "", false
+}
+
+// selectEquationSide picks the lone result side of an equation cue, preferring
+// the side with fewer standalone tokens (ties prefer the right side). Sentence
+// punctuation bounds both sides; trailing clause punctuation (comma/colon)
+// bounds only the right side so an explanation after an equation does not
+// unbalance it while a label before the equation can still carry the result.
+func selectEquationSide(text string, standalone [][]int, cueStart, cueEnd int) (string, bool) {
+	segStart := equationSegmentStart(text, cueStart)
+	segEnd := equationSegmentEnd(text, cueEnd)
+	before := standaloneInRange(standalone, segStart, cueStart)
+	after := standaloneInRange(standalone, cueEnd, segEnd)
+	if len(before) == 0 && len(after) == 0 {
+		return "", false
+	}
+	if len(before) > 0 && (len(after) == 0 || len(before) < len(after)) {
+		return text[before[0][0]:before[0][1]], true
+	}
+	return text[after[0][0]:after[0][1]], true
+}
+
+func equationSegmentStart(text string, pos int) int {
+	for end := pos; end > 0; {
+		r, size := utf8.DecodeLastRuneInString(text[:end])
+		start := end - size
+		if isSentenceBoundaryRune(r) && !(r == '.' && dotBetweenDigits(text, start, end)) {
+			return end
+		}
+		end = start
+	}
+	return 0
+}
+
+func equationSegmentEnd(text string, pos int) int {
+	for i := pos; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if (isSentenceBoundaryRune(r) || isClauseBoundaryRune(r)) && !(r == '.' && dotBetweenDigits(text, i, i+size)) {
+			return i
+		}
+		i += size
+	}
+	return len(text)
+}
+
+func dotBetweenDigits(text string, start, end int) bool {
+	return start > 0 && end < len(text) && isASCIIDigit(text[start-1]) && isASCIIDigit(text[end])
+}
+
+func isSentenceBoundaryRune(r rune) bool {
+	switch r {
+	case '!', '?', ';', '\n', '.', '。', '！', '？', '；':
+		return true
+	}
+	return false
+}
+
+func isClauseBoundaryRune(r rune) bool {
+	switch r {
+	case ',', ':', '，', '：', '、':
+		return true
+	}
+	return false
+}
+
+func standaloneInRange(standalone [][]int, lo, hi int) [][]int {
+	var out [][]int
+	for _, loc := range standalone {
+		if loc[0] < lo {
+			continue
+		}
+		if loc[0] >= hi {
+			break
+		}
+		out = append(out, loc)
+	}
+	return out
 }
 
 func isStandaloneNumberToken(text string, start, end int) bool {
@@ -366,41 +496,62 @@ func isStandaloneNumberToken(text string, start, end int) bool {
 	}
 	if end < len(text) {
 		next := text[end]
-		if isASCIIWordByte(next) {
+		if next == '_' || isASCIIDigit(next) {
 			return false
 		}
 		if next == '.' && end+1 < len(text) && isASCIIDigit(text[end+1]) {
+			return false
+		}
+		if next == 'e' || next == 'E' {
+			return false // incomplete exponent such as "1e"
+		}
+		literal := text[start:end]
+		if strings.Trim(literal, "0.") == "" && strings.IndexByte("xXbBoO", next) >= 0 {
+			return false // radix literal prefix such as 0x2A or 0b101
+		}
+		if hasOrdinalSuffix(text[end:]) {
 			return false
 		}
 	}
 	return true
 }
 
+func hasOrdinalSuffix(rest string) bool {
+	lower := strings.ToLower(rest)
+	for _, suf := range []string{"st", "nd", "rd", "th"} {
+		if strings.HasPrefix(lower, suf) {
+			if len(rest) == len(suf) || !isASCIIWordByte(rest[len(suf)]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func checkSubject(text, field string) (string, error) {
 	if field == "" {
 		return text, nil
 	}
-	shape := fieldRootShape(field)
-	v, ok := extractJSONShape(text, shape)
+	found, root, ok := extractJSONFieldValue(text, field)
 	if !ok {
-		return "", fmt.Errorf("%s", noJSONDetail(shape, text))
-	}
-	found, ok := lookupField(v, field)
-	if !ok {
-		return "", fmt.Errorf("field %q not found in output JSON: %s", field, truncate(jsonCompact(v), 120))
+		if root == nil {
+			return "", fmt.Errorf("%s", noJSONDetail(fieldRootShape(field), text))
+		}
+		return "", fmt.Errorf("field %q not found in output JSON: %s", field, truncate(jsonCompact(root), 120))
 	}
 	return fieldString(found), nil
 }
 
 // fieldRootShape picks the root JSON shape a dot-separated field path expects:
-// a numeric first segment indexes an array, anything else names an object key.
+// a numeric first segment may index an array or name an object key, so both
+// shapes are accepted; anything else names an object key.
 func fieldRootShape(field string) jsonShape {
 	first := field
 	if i := strings.IndexByte(field, '.'); i >= 0 {
 		first = field[:i]
 	}
 	if idx, err := strconv.Atoi(first); err == nil && idx >= 0 {
-		return shapeArray
+		return shapeArray | shapeObject
 	}
 	return shapeObject
 }
@@ -535,6 +686,49 @@ func extractJSON(text string) (any, bool) {
 // container is skipped as a whole and a malformed or unterminated container is
 // not entered, so nested values are not mistaken for the answer.
 func extractJSONShape(text string, shape jsonShape) (any, bool) {
+	return extractJSONCandidate(text, shape, nil)
+}
+
+// extractJSONFieldValue extracts the first JSON container matching the field's
+// root shape and containing the field. For a numeric first segment (where both
+// array and object roots are valid) a container that lacks the field is skipped
+// so a later container of the other shape can satisfy it. When no candidate
+// contains the field, root is the first matching candidate for error messages.
+func extractJSONFieldValue(text, field string) (found any, root any, ok bool) {
+	rootShape := fieldRootShape(field)
+	if rootShape != shapeArray|shapeObject {
+		// Non-numeric paths keep the historical rule: the first matching root
+		// is authoritative and a missing field is an error.
+		v, ok := extractJSONShape(text, rootShape)
+		if !ok {
+			return nil, nil, false
+		}
+		f, ok := lookupField(v, field)
+		if !ok {
+			return nil, v, false
+		}
+		return f, v, true
+	}
+	var first any
+	var selected any
+	_, matched := extractJSONCandidate(text, rootShape, func(v any) bool {
+		if first == nil {
+			first = v
+		}
+		if f, ok := lookupField(v, field); ok {
+			found = f
+			selected = v
+			return true
+		}
+		return false
+	})
+	if !matched {
+		return nil, first, false
+	}
+	return found, selected, true
+}
+
+func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (any, bool) {
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
@@ -545,8 +739,11 @@ func extractJSONShape(text string, shape jsonShape) (any, bool) {
 			trimmed = strings.TrimSpace(body)
 		}
 	}
+	matches := func(v any) bool {
+		return matchesJSONShape(v, shape) && (accept == nil || accept(v))
+	}
 	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
-		if matchesJSONShape(v, shape) {
+		if matches(v) {
 			return v, true
 		}
 		return nil, false
@@ -556,12 +753,25 @@ func extractJSONShape(text string, shape jsonShape) (any, bool) {
 			i++
 			continue
 		}
-		end := jsonContainerEnd(trimmed[i:])
+		end, closed := jsonContainerEnd(trimmed[i:])
+		if !closed {
+			// The container never closes. If it is a truncated valid JSON
+			// prefix, do not enter it and stop so nested values inside a
+			// truncated container are never returned. If it fails JSON syntax
+			// early (for example a stray "{ " in prose), resume at the syntax
+			// error so a later complete value can still be found.
+			advance, resume := resumeAfterMalformedContainer(trimmed[i:])
+			if !resume {
+				return nil, false
+			}
+			i += advance
+			continue
+		}
 		if end < 1 {
 			end = 1
 		}
 		candidate := trimmed[i : i+end]
-		if v, ok := decodeJSONValueStringStrict(candidate); ok && matchesJSONShape(v, shape) {
+		if v, ok := decodeJSONValueStringStrict(candidate); ok && matches(v) {
 			return v, true
 		}
 		i += end
@@ -569,10 +779,80 @@ func extractJSONShape(text string, shape jsonShape) (any, bool) {
 	return nil, false
 }
 
+// resumeAfterMalformedContainer decides where scanning resumes after an
+// unterminated container starting at s[0]. A JSON syntax error resumes at the
+// earliest later container opener swallowed by the candidate's unfinished
+// string state; if none exists it resumes just past the offending byte, so
+// openers structurally nested in a malformed container are not entered.
+// An unexpected EOF means s is a truncated valid JSON prefix and scanning
+// should stop without entering it.
+func resumeAfterMalformedContainer(s string) (int, bool) {
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.UseNumber()
+	var v any
+	err := dec.Decode(&v)
+	if err == nil {
+		return 1, true
+	}
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) && syntaxErr.Offset > 0 {
+		errIdx := int(syntaxErr.Offset) - 1
+		if errIdx < 0 {
+			errIdx = 0
+		}
+		if opener := firstOpenerInsideString(s, errIdx); opener >= 0 {
+			return opener, true
+		}
+		advance := errIdx + 1
+		if advance < 1 {
+			advance = 1
+		}
+		if advance > len(s) {
+			advance = len(s)
+		}
+		return advance, true
+	}
+	return 0, false
+}
+
+// firstOpenerInsideString finds the earliest '{' or '[' before limit that lies
+// inside a JSON string started by the malformed candidate. Such an opener was
+// swallowed as string content (for example a quoted "{" in prose) and should
+// be reconsidered as a new candidate.
+func firstOpenerInsideString(s string, limit int) int {
+	if limit > len(s) {
+		limit = len(s)
+	}
+	inString := false
+	escaped := false
+	for i := 1; i < limit; i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			case '{', '[':
+				return i
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+		}
+	}
+	return -1
+}
+
 // jsonContainerEnd returns the index just past the closing delimiter matching
-// the '{' or '[' at s[0]. An unterminated container consumes the rest of s so
-// values nested inside a malformed container are never scanned.
-func jsonContainerEnd(s string) int {
+// the '{' or '[' at s[0], and whether a closing or mismatched delimiter was
+// reached. If the stack is still open at the end of s, closed is false.
+func jsonContainerEnd(s string) (int, bool) {
 	var stack []byte
 	inString := false
 	escaped := false
@@ -598,22 +878,22 @@ func jsonContainerEnd(s string) int {
 			stack = append(stack, c)
 		case '}', ']':
 			if len(stack) == 0 {
-				return i + 1
+				return i + 1, true
 			}
 			open := stack[len(stack)-1]
 			if (open == '{' && c == '}') || (open == '[' && c == ']') {
 				stack = stack[:len(stack)-1]
 				if len(stack) == 0 {
-					return i + 1
+					return i + 1, true
 				}
 			} else {
 				// Mismatched delimiter: end this malformed candidate here so
 				// later well-formed candidates can still be considered.
-				return i + 1
+				return i + 1, true
 			}
 		}
 	}
-	return len(s)
+	return len(s), false
 }
 
 // parseWholeJSON parses the entire trimmed output as one JSON value. Any

@@ -229,7 +229,7 @@ Fields not used by a type are rejected at load time.
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
 | `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value |
 | `tool_call` | `tool`, optional `args`, optional `validate_schema`, optional `strict_args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically. With `validate_schema: true`, the matched call's arguments object must also validate against the named tool's declared `options.tools[].function.parameters` schema (see below) |
-| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, the first standalone numeric token, or the first standalone token after the last answer cue (`answer`/`result`/`total`/`equals`/`=`/`答案`/`结果`/`等于`) when one is present; standalone means not adjacent to an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal outside float64 range fails with a range error |
+| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, the first standalone numeric token after the last answer cue (`answer`/`result`/`results`/`total`/`答案`/`结果`) that is followed by one, or the lone-result side of the last equation cue (`equals`/`=`/`等于`), else the first standalone token; standalone means not preceded by an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`, while trailing unit letters like `42ms`/`3.5s` are allowed. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal outside float64 range fails with a range error |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
 
@@ -237,18 +237,34 @@ Fields not used by a type are rejected at load time.
 example `answer`, `order.items.0`). For object schemas the JSON value is
 extracted from the whole answer, a fenced code block, or the first complete
 JSON value in prose whose top-level shape is accepted by the root schema (a
-numeric first path segment expects an array, otherwise an object); a
-wrong-shape container appearing before a valid one is skipped as a whole, and
-malformed containers are not entered. Scalar and other non-object schemas
+numeric first path segment may be an array index or an object key, so both
+roots are accepted, and extraction continues to a later container when the
+first one lacks the field; non-numeric paths stop at the first matching
+container); a wrong-shape container appearing before a valid one is skipped as
+a whole, and values nested inside malformed or truncated containers are not
+used (a stray unterminated `{`/`[` in prose, including inside quotes, resumes
+at a container opener swallowed inside its string state or just past its first
+JSON syntax error, so a later complete value is still found while nested
+openers in a malformed container are skipped).
+Scalar and other non-object schemas
 (`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
 trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
 does not pass. Without `field`, `numeric` selects among standalone numeric
-tokens: a literal not adjacent to an ASCII letter, digit or underscore (so
+tokens: a literal not preceded by an ASCII letter, digit or underscore (so
 `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
-version like `1.2.3`. If the answer contains an answer cue (`answer`, `result`,
-`results`, `total`, `equals`, `答案`, `结果` or `等于`, or `=` when no word cue
-exists), the first standalone token after the last cue is used; otherwise the
-first standalone token is used. This keeps simple answers such as `42` and
+version like `1.2.3`; trailing unit letters are allowed (`42ms`, `3.5s`), while
+radix prefixes (`0x2A`, `0b101`, `0o17`), incomplete exponents (`1e`) and
+ordinals (`2nd`) are not standalone numbers. Cues are considered from right to
+left: an answer word cue (`answer`, `result`, `results`, `total`, `答案` or
+`结果`, including underscore labels like `final_answer` but not inside
+identifiers like `subtotal`) uses the first standalone token after it;
+otherwise an equation cue (`equals`, `=`, `等于`; comparisons such as `>=`,
+`!=` and `==` are excluded) picks the lone-result side: the side with fewer
+standalone tokens, ties preferring the right side, with sentence punctuation
+bounding both sides and trailing comma/colon bounding only the right side, so
+both `17 + 25 = 42` and `42 = 6 * 7` select 42. An equation cue only supersedes
+an earlier word cue in the same sentence. If no cue applies, the first
+standalone token is used. This keeps simple answers such as `42` and
 `The answer is 42.`, lets a final answer after reasoning win, and ignores
 numbers in trailing parentheticals or unit conversions. A selected overflowing
 literal fails with a range error mentioning the literal instead of a misleading
