@@ -331,6 +331,62 @@ func TestMemoryPressureFreshReadingNotDoubleCounted(t *testing.T) {
 	}
 }
 
+func TestMemoryPressureFreshLowerReadingNotMasked(t *testing.T) {
+	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: 1 << 20, Fingerprint: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tier.Close()
+	pool := cache.New(1, 2, time.Minute, func() cache.State { return &pressureKV{} })
+	pool.SetTier(tier)
+	defer pool.Close()
+	fill := func(scope string, ids []int) {
+		k, state := pool.TakePrefix(cache.PrefixKey{Scope: scope}, cache.Identity{}, ids, nil)
+		if state == nil {
+			t.Fatal("no prefix lease")
+		}
+		state.(*pressureKV).tokens = slices.Clone(ids)
+		pool.Finish(k, true, len(ids), 0)
+	}
+	fill("alice", make([]int, 300))
+	fill("bob", []int{1, 2, 3, 4})
+	if stats := tier.Stats(); stats.HostBytes < 300 {
+		t.Fatalf("offloaded bytes: %+v", stats)
+	}
+
+	m := fakeManager(t, 0, "a", "b")
+	defer m.Close()
+	base := time.Unix(460, 0)
+	path := sizedModelFile(t, 100)
+	for i, id := range []string{"a", "b"} {
+		e := m.one(id)
+		e.svc.config.Path = path
+		e.prepare = func() (loader, error) {
+			return func([]string) (*endpoint, error) {
+				return &endpoint{prefixes: pool, tier: tier, close: func() error { return nil }}, nil
+			}, nil
+		}
+		loadTestModel(t, m, id)
+		e.status.LastRelease = base.Add(time.Duration(i) * time.Second)
+	}
+	probe := &fakePressureProbe{}
+	// The fresh probe moved from 90 to 95 (still below low): trust it instead
+	// of adding the 305 released offload bytes and skipping model unloads.
+	probe.script(memory.Reading{Available: 90, Total: 1000}, memory.Reading{Available: 95, Total: 1000})
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(base.Add(10 * time.Second))
+	s := m.Status()
+	if s["a"].State != "registered" || s["b"].State != "registered" {
+		t.Fatalf("fresh lower reading was masked: %+v", s)
+	}
+	if ps := m.MemoryPressureStatus(); ps.UnloadsPressure != 2 || ps.OffloadedBytesFreed < 300 {
+		t.Fatalf("counters: %+v", ps)
+	}
+}
+
 func TestMemoryPressureTransitionsHealthAndMetrics(t *testing.T) {
 	m := fakeManager(t, 0, "m")
 	defer m.Close()
