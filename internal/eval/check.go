@@ -122,7 +122,7 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		schema := c.schemaCompiled()
 		var v any
 		var ok bool
-		if schema.objectExtractionAllowed() {
+		if schema.containerExtractionAllowed() {
 			shape := schema.extractionShape()
 			v, ok = extractJSONShape(s.Text, shape)
 			if !ok {
@@ -728,14 +728,26 @@ func matchesJSONShape(v any, shape jsonShape) bool {
 func noJSONDetail(shape jsonShape, text string) string {
 	objects := shape&shapeObject != 0
 	arrays := shape&shapeArray != 0
+	scalars := shape&shapeScalar != 0
 	switch {
-	case objects && !arrays:
+	case objects && !arrays && !scalars:
 		return fmt.Sprintf("no complete JSON object found in output: %q", truncate(text, 120))
-	case arrays && !objects:
+	case arrays && !objects && !scalars:
 		return fmt.Sprintf("no complete JSON array found in output: %q", truncate(text, 120))
-	default:
+	case scalars && !objects && !arrays:
+		return fmt.Sprintf("output is not a single JSON value: %q", truncate(text, 120))
+	case objects && arrays && !scalars:
 		return fmt.Sprintf("no complete JSON object or array found in output: %q", truncate(text, 120))
 	}
+	var accepted []string
+	if objects {
+		accepted = append(accepted, "object")
+	}
+	if arrays {
+		accepted = append(accepted, "array")
+	}
+	accepted = append(accepted, "whole-document scalar")
+	return fmt.Sprintf("no accepted JSON value found in output (want %s): %q", strings.Join(accepted, " or "), truncate(text, 120))
 }
 
 // extractJSON finds the first complete JSON object or array in a model answer
@@ -797,6 +809,21 @@ func extractJSONFieldValue(text, field string) (found any, root any, ok bool) {
 
 func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (any, bool) {
 	trimmed := strings.TrimSpace(text)
+	matches := func(v any) bool {
+		return matchesJSONShape(v, shape) && (accept == nil || accept(v))
+	}
+	// Whole-document values (including scalars) are checked before stripping a
+	// code fence so scalar answers match scalar schemas consistently.
+	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
+		if matches(v) {
+			return v, true
+		}
+		return nil, false
+	}
+	if shape&(shapeObject|shapeArray) == 0 {
+		return nil, false
+	}
+	fenced := false
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
 			body := trimmed[nl+1:]
@@ -804,16 +831,18 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 				body = body[:end]
 			}
 			trimmed = strings.TrimSpace(body)
+			fenced = true
 		}
 	}
-	matches := func(v any) bool {
-		return matchesJSONShape(v, shape) && (accept == nil || accept(v))
-	}
-	if v, ok := decodeJSONValueStringStrict(trimmed); ok {
-		if matches(v) {
-			return v, true
+	if fenced {
+		if v, ok := decodeJSONValueStringStrict(trimmed); ok {
+			// Fences may wrap object/array answers, but scalar candidates must
+			// be the whole trimmed answer (matching pure scalar schemas).
+			if matches(v) && valueJSONShape(v)&(shapeObject|shapeArray) != 0 {
+				return v, true
+			}
+			return nil, false
 		}
-		return nil, false
 	}
 	for i := 0; i < len(trimmed); {
 		if trimmed[i] != '{' && trimmed[i] != '[' {

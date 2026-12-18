@@ -249,7 +249,10 @@ while malformed or truncated JSON containers are not entered.
 Scalar and other non-object schemas
 (`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
 trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
-does not pass. Without `field`, `numeric` selects among standalone numeric
+does not pass. In a union that accepts both containers and scalars, fenced and
+prose extraction applies only to object/array candidates; scalar candidates
+still require the whole trimmed answer so a fenced scalar fails consistently.
+Without `field`, `numeric` selects among standalone numeric
 tokens: a literal not preceded by an ASCII letter, digit or underscore (so
 `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
 version like `1.2.3`; trailing unit letters are allowed (`42ms`, `3.5s`),
@@ -280,7 +283,14 @@ finite; `NaN`/`Inf` strings and overflowed numbers fail the check. JSON Schema
 exact arbitrary-precision decimals using sign, significant digits and decimal
 exponent, so boundaries beyond float64 precision (such as `0.1` or
 `9007199254740993`) are exact and enormous exponents such as `1e999999999` are
-compared without materialising powers of ten.
+compared without materialising powers of ten. Schema YAML numbers are preserved
+as literal JSON numbers rather than decoded through float64 for `json_schema`
+checks, `options.response_format.schema` and
+`options.tools[].function.parameters`, so exact-decimal bounds and huge
+exponents such as `1e400` reach the validator and runtime unchanged (quoted
+scalars stay strings). YAML anchors/aliases and merge keys (`<<`) are expanded
+with YAML override precedence, duplicate mapping keys are rejected, and alias
+expansion is bounded to prevent bombs.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),
@@ -317,8 +327,13 @@ stricter without changing existing checks:
   in the schema's `properties`, even when the schema leaves
   `additionalProperties` open (or sets it to `true`/a schema). Properties
   declared by applicable `allOf` children and validating `anyOf`/`oneOf`
-  branches count, and nested checks follow the same combinators. It requires
-  `validate_schema: true`.
+  branches count, and nested checks follow the same combinators. Unconstrained
+  subtrees are not closed-world checked: an array without an `items` schema,
+  an `items` or property schema that is boolean `true` or empty `{}` (including
+  empty `properties: {}` or no-op `minItems: 0`/`minProperties: 0`/
+  `minLength: 0`), and combinators with an unconstrained allOf/anyOf/oneOf
+  branch accept arbitrary nested keys just as `validate_schema` does. It
+  requires `validate_schema: true`.
 
 The `args` subset check, when present, still runs after schema validation.
 Hard-check gating treats `tool_call` the same whether or not these fields are

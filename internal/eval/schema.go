@@ -350,12 +350,18 @@ func (s *jsonSchema) Validate(v any) error {
 	return validateNode(s.root, v, "$")
 }
 
-// objectExtractionAllowed reports whether a root schema can accept a JSON
-// object and therefore permits extracting a fenced or embedded object from
-// prose. Non-object (scalar, array and union-of-scalars) schemas require the
-// whole trimmed output to be the JSON value.
-func (s *jsonSchema) objectExtractionAllowed() bool {
-	return s.extractionShape()&shapeObject != 0
+// containerExtractionAllowed reports whether a root schema can accept a JSON
+// container and therefore permits extracting a fenced or embedded container
+// from prose. Non-container schemas require the whole trimmed output to be one
+// JSON value; mixed container+scalar unions extract only container candidates
+// so fenced scalars are rejected consistently while fenced/prose containers
+// still pass.
+func (s *jsonSchema) containerExtractionAllowed() bool {
+	shape := s.extractionShape()
+	if shape&shapeObject != 0 {
+		return true
+	}
+	return shape&shapeArray != 0 && shape&shapeScalar != 0
 }
 
 // extractionShape is the set of top-level JSON shapes the root schema accepts
@@ -456,12 +462,18 @@ func validateStrictArgs(n *schemaNode, v any, path string) error {
 func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 	switch x := v.(type) {
 	case []any:
-		applicable := expandStrictNodes(nodes, v, path)
+		applicable := constrainedStrictNodes(nodes, v, path)
+		if len(applicable) == 0 {
+			return nil
+		}
 		var itemNodes []*schemaNode
 		for _, n := range applicable {
 			if n.items != nil {
 				itemNodes = append(itemNodes, n.items)
 			}
+		}
+		if len(itemNodes) == 0 {
+			return nil
 		}
 		for i, item := range x {
 			if err := strictCheckNodes(itemNodes, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
@@ -470,8 +482,12 @@ func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 		}
 		return nil
 	case map[string]any:
+		applicable := constrainedStrictNodes(nodes, v, path)
+		if len(applicable) == 0 {
+			return nil
+		}
 		props := map[string][]*schemaNode{}
-		for _, n := range expandStrictNodes(nodes, v, path) {
+		for _, n := range applicable {
 			for key, child := range n.properties {
 				props[key] = append(props[key], child)
 			}
@@ -491,6 +507,86 @@ func strictCheckNodes(nodes []*schemaNode, v any, path string) error {
 	}
 }
 
+// constrainedStrictNodes returns the applicable nodes that actually constrain
+// the value. Boolean true and empty schema nodes are unconstrained: values
+// below them are not subject to closed-world key checks.
+func constrainedStrictNodes(nodes []*schemaNode, v any, path string) []*schemaNode {
+	applicable := expandStrictNodes(nodes, v, path)
+	out := make([]*schemaNode, 0, len(applicable))
+	for _, n := range applicable {
+		if !schemaNodeUnconstrained(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func schemaNodeUnconstrained(n *schemaNode) bool {
+	if n == nil {
+		return true
+	}
+	if n.allow != nil {
+		return *n.allow
+	}
+	if len(n.types) > 0 || n.hasEnum || n.hasConst || n.not != nil {
+		return false
+	}
+	if len(n.properties) > 0 || len(n.required) > 0 || n.additionalProperties != nil || n.items != nil {
+		return false
+	}
+	if n.minItems != nil && *n.minItems > 0 {
+		return false
+	}
+	if n.maxItems != nil || n.uniqueItems {
+		return false
+	}
+	if n.minLength != nil && *n.minLength > 0 {
+		return false
+	}
+	if n.maxLength != nil || n.pattern != nil {
+		return false
+	}
+	if n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil {
+		return false
+	}
+	if n.minProperties != nil && *n.minProperties > 0 {
+		return false
+	}
+	if n.maxProperties != nil {
+		return false
+	}
+	for _, child := range n.allOf {
+		if !schemaNodeUnconstrained(child) {
+			return false
+		}
+	}
+	if len(n.anyOf) > 0 {
+		unconstrained := false
+		for _, child := range n.anyOf {
+			if schemaNodeUnconstrained(child) {
+				unconstrained = true
+				break
+			}
+		}
+		if !unconstrained {
+			return false
+		}
+	}
+	if len(n.oneOf) > 0 {
+		unconstrained := false
+		for _, child := range n.oneOf {
+			if schemaNodeUnconstrained(child) {
+				unconstrained = true
+				break
+			}
+		}
+		if !unconstrained {
+			return false
+		}
+	}
+	return true
+}
+
 // expandStrictNodes returns every schema node that applies to v: each node
 // itself, all of its allOf children, and only the anyOf/oneOf branches that
 // validate v.
@@ -504,6 +600,9 @@ func expandStrictNodes(nodes []*schemaNode, v any, path string) []*schemaNode {
 		}
 		seen[n] = true
 		out = append(out, n)
+		if schemaNodeUnconstrained(n) {
+			return
+		}
 		if n.allow != nil {
 			return
 		}

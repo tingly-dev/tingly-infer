@@ -281,8 +281,9 @@ type Options struct {
 }
 
 // Tool is one tool definition in OpenAI Chat Completions shape. Parameters is
-// kept as a decoded YAML value so a suite can deliberately declare a malformed
-// schema and assert that the runtime rejects it.
+// kept as raw YAML schema text so exact numeric literals survive and a suite
+// can deliberately declare a malformed schema and assert that the runtime
+// rejects it.
 type Tool struct {
 	Type     string       `yaml:"type"`
 	Function FunctionSpec `yaml:"function"`
@@ -290,16 +291,16 @@ type Tool struct {
 
 // FunctionSpec is the function half of a tool definition.
 type FunctionSpec struct {
-	Name        string `yaml:"name"`
-	Description string `yaml:"description,omitempty"`
-	Parameters  any    `yaml:"parameters,omitempty"`
-	Strict      bool   `yaml:"strict,omitempty"`
+	Name        string     `yaml:"name"`
+	Description string     `yaml:"description,omitempty"`
+	Parameters  *RawSchema `yaml:"parameters,omitempty"`
+	Strict      bool       `yaml:"strict,omitempty"`
 }
 
 // ResponseFormat selects structured output, mirroring ChatOptions.ResponseFormat.
 type ResponseFormat struct {
-	Type   string `yaml:"type"`
-	Schema any    `yaml:"schema,omitempty"`
+	Type   string     `yaml:"type"`
+	Schema *RawSchema `yaml:"schema,omitempty"`
 
 	schema    *jsonSchema
 	schemaRaw json.RawMessage
@@ -313,7 +314,7 @@ type Check struct {
 	Value         *string        `yaml:"value,omitempty"`
 	Pattern       string         `yaml:"pattern,omitempty"`
 	CaseSensitive *bool          `yaml:"case_sensitive,omitempty"`
-	Schema        any            `yaml:"schema,omitempty"`
+	Schema        *RawSchema     `yaml:"schema,omitempty"`
 	Tool          string         `yaml:"tool,omitempty"`
 	Args          map[string]any `yaml:"args,omitempty"`
 	Target        *float64       `yaml:"target,omitempty"`
@@ -717,7 +718,7 @@ func (o *Options) validate() error {
 	}
 	for i, t := range o.Tools {
 		if t.Function.Parameters != nil {
-			if _, err := json.Marshal(t.Function.Parameters); err != nil {
+			if _, err := t.Function.Parameters.JSON(); err != nil {
 				return fmt.Errorf("options.tools[%d].function.parameters: %w", i, err)
 			}
 		}
@@ -744,7 +745,7 @@ func (o *Options) validate() error {
 			if f.Schema == nil {
 				return errors.New("options.response_format: type json_schema requires schema")
 			}
-			raw, err := json.Marshal(f.Schema)
+			raw, err := f.Schema.JSON()
 			if err != nil {
 				return fmt.Errorf("options.response_format.schema: %w", err)
 			}
@@ -767,7 +768,7 @@ func (f FunctionSpec) ParameterSchema() (json.RawMessage, error) {
 	if f.Parameters == nil {
 		return nil, nil
 	}
-	return json.Marshal(f.Parameters)
+	return f.Parameters.JSON()
 }
 
 // ToolChoiceJSON returns the marshalled tool_choice, or nil when unset.
@@ -896,7 +897,7 @@ func (c *Check) validate() error {
 		if c.Schema == nil {
 			return errors.New("json_schema requires schema")
 		}
-		raw, err := json.Marshal(c.Schema)
+		raw, err := c.Schema.JSON()
 		if err != nil {
 			return fmt.Errorf("schema: %w", err)
 		}
@@ -1031,7 +1032,7 @@ func (c *Check) compileToolSchema(tools []Tool) error {
 	if spec.Parameters == nil {
 		return fmt.Errorf("validate_schema: tool %q has no parameters schema", c.Tool)
 	}
-	raw, err := json.Marshal(spec.Parameters)
+	raw, err := spec.Parameters.JSON()
 	if err != nil {
 		return fmt.Errorf("validate_schema: tool %q parameters: %w", c.Tool, err)
 	}
