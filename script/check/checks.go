@@ -34,22 +34,27 @@ func checkFmt(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err
 	}
-	gofmt, err := gofmtPath()
-	if err != nil {
-		return err
-	}
 	args, err := gofmtTargets(c.root)
 	if err != nil {
 		return err
 	}
-	out, err := c.exec(nil, gofmt, append([]string{"-l"}, args...)...)
+	return runGofmt(c, args)
+}
+
+// runGofmt runs gofmt -l over targets. gofmt would also walk hidden trees such
+// as .claude/worktrees when invoked on the root, so the targets come from
+// gofmtTargets or the scoped changed-file list; testdata is filtered from the
+// result because it holds golden files that deliberately keep the generator's
+// raw output.
+func runGofmt(c *context, targets []string) error {
+	gofmt, err := gofmtPath()
+	if err != nil {
+		return err
+	}
+	out, err := c.exec(nil, gofmt, append([]string{"-l"}, targets...)...)
 	if err != nil {
 		return fmt.Errorf("gofmt: %w", err)
 	}
-	// gofmt would also walk hidden trees such as .claude/worktrees, so the
-	// argument list is built from the visible top-level entries (see
-	// gofmtTargets). testdata is filtered from the result because it holds
-	// golden files that deliberately keep the generator's raw output.
 	var unformatted []string
 	for _, file := range uniqLines(out) {
 		if hasDirComponent(file, "testdata") {

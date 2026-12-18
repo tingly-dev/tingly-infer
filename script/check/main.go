@@ -15,6 +15,10 @@
 //	go run ./script/check build      # cross-platform build and vet matrix
 //	go run ./script/check release    # build release archives into a temp dir and verify
 //	go run ./script/check all        # the fast set, with a per-check summary
+//	go run ./script/check changed    # scoped inner loop: fmt/vet/cross/test on changed packages
+//
+// `changed` accepts --base <ref> or explicit package paths and falls back to
+// the full fast set when nothing changed or the scope cannot be determined.
 //
 // `--list` prints every check and what it runs. `--verbose` streams the output
 // of each command instead of only showing it on failure.
@@ -219,6 +223,9 @@ func runWith(args []string, stdout, stderr io.Writer, registry []*check) int {
 	if rest[0] == "all" {
 		return runAll(c, registry)
 	}
+	if rest[0] == "changed" {
+		return runChanged(c, registry)
+	}
 
 	ch := findCheck(registry, rest[0])
 	if ch == nil {
@@ -325,11 +332,16 @@ func listChecks(w io.Writer, registry []*check) {
 	}
 	fmt.Fprintf(w, "\nall runs the fast set in this order: %s\n", strings.Join(fastNames(registry), ", "))
 	fmt.Fprintln(w, "`all` exits 3 when it skipped a check and nothing failed; a direct invocation fails instead.")
+	fmt.Fprintln(w, "`changed` runs a scoped inner-loop subset (fmt, tidy, vet, cross, test; plus generated/docs when")
+	fmt.Fprintln(w, "affected packages need them) for changes against a base ref or explicit paths, falling back to `all`")
+	fmt.Fprintln(w, "when nothing changed or the scope cannot be determined. A scoped run does not include eval; the")
+	fmt.Fprintln(w, "full fallback runs the same fast set as `all`.")
 }
 
 func printUsage(w io.Writer, registry []*check) {
 	fmt.Fprintln(w, "usage: go run ./script/check [--verbose] [--list] <check> [flags]")
 	fmt.Fprintln(w, "       go run ./script/check all [--list]")
+	fmt.Fprintln(w, "       go run ./script/check changed [--base <ref>] [path ...]")
 	fmt.Fprintln(w)
 	listChecks(w, registry)
 }
@@ -496,26 +508,43 @@ func runAll(c *context, registry []*check) int {
 		return codePass
 	}
 
-	names := fastNames(registry)
-	if len(names) == 0 {
+	checks := fastChecks(registry)
+	if len(checks) == 0 {
 		fmt.Fprintln(c.errOut, "check: all: no fast checks registered")
 		return codeUsage
 	}
-	start := time.Now()
-	fmt.Fprintf(c.out, "all: running %s\n", strings.Join(names, ", "))
+	return runChecks(c, "all", checks)
+}
 
-	results := make([]result, 0, len(names))
+func fastChecks(registry []*check) []*check {
+	var checks []*check
 	for _, ch := range registry {
-		if !ch.fast {
-			continue
+		if ch.fast {
+			checks = append(checks, ch)
 		}
+	}
+	return checks
+}
+
+// runChecks runs the given checks in order and prints a per-check summary.
+// label is the subcommand name ("all" or "changed") used in the output.
+func runChecks(c *context, label string, checks []*check) int {
+	names := make([]string, len(checks))
+	for i, ch := range checks {
+		names[i] = ch.name
+	}
+	start := time.Now()
+	fmt.Fprintf(c.out, "%s: running %s\n", label, strings.Join(names, ", "))
+
+	results := make([]result, 0, len(checks))
+	for _, ch := range checks {
 		res := execute(c, ch)
 		printResult(c.out, res)
 		results = append(results, res)
 	}
 
 	passed, failed, skipped := 0, 0, 0
-	fmt.Fprintln(c.out, "all: summary")
+	fmt.Fprintf(c.out, "%s: summary\n", label)
 	for _, r := range results {
 		switch r.status {
 		case statusPass:
@@ -532,16 +561,16 @@ func runAll(c *context, registry []*check) int {
 		fmt.Fprintln(c.out, line)
 	}
 	total := time.Since(start).Round(time.Millisecond)
-	fmt.Fprintf(c.out, "all: %d passed, %d failed, %d skipped (%s)\n", passed, failed, skipped, total)
+	fmt.Fprintf(c.out, "%s: %d passed, %d failed, %d skipped (%s)\n", label, passed, failed, skipped, total)
 	switch {
 	case failed > 0:
-		fmt.Fprintln(c.out, "all: FAIL")
+		fmt.Fprintf(c.out, "%s: FAIL\n", label)
 		return codeFail
 	case skipped > 0:
-		fmt.Fprintln(c.out, "all: PASS with skips")
+		fmt.Fprintf(c.out, "%s: PASS with skips\n", label)
 		return codeSkip
 	default:
-		fmt.Fprintln(c.out, "all: PASS")
+		fmt.Fprintf(c.out, "%s: PASS\n", label)
 		return codePass
 	}
 }

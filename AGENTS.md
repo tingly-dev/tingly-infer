@@ -19,6 +19,6 @@
 ## 验证与提交
 
 - 使用 Go 1.27 和 Task v3。在仓库根目录运行 `task --list` 查看已有任务。
-- Go 改动对涉及的文件执行 `gofmt`，运行 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...`。并发改动在支持的环境中对相关包运行 `CGO_ENABLED=1 go test -race`。快速自检可用 `task check`（即 `go run ./script/check all`，CI 使用同一组子命令）；单项检查用 `task check:test` 等，说明见 [script/check/README.md](script/check/README.md)。
+- Go 改动对涉及的文件执行 `gofmt`，运行 `CGO_ENABLED=0 go test ./...` 和 `go vet ./...`。并发改动在支持的环境中对相关包运行 `CGO_ENABLED=1 go test -race`。内循环用 `task check:changed`（即 `go run ./script/check changed`）：按 git 变更或显式包路径只对受影响包运行 fmt/tidy/vet/cross/test，涉及文档或生成器输入时补跑 docs/generated，无法判定范围时回退到完整 `all`；可用 `--base <ref>` 指定基线。提交前和 CI 使用完整快速集 `task check`（即 `go run ./script/check all`，CI 使用同一组子命令）；单项检查用 `task check:test` 等，说明与耗时见 [script/check/README.md](script/check/README.md)。
 - 按改动范围验证真实模型、缓存、流式输出或 TB 双协议。区分交叉构建、动态库加载与实机推理，明确未验证项。仅修改文档时运行 `task docs:check`，检查相对链接、锚点、任务名与设计索引。
 - 提交前检查 `git diff --cached --check` 和暂存内容。按独立变更保留 Git 提交，避免提交权重、动态库、令牌和本地配置。用户要求推送时再 push。
