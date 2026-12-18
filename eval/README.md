@@ -375,12 +375,14 @@ Baseline kind is auto-detected from the top-level `schema`
 (`tingly-infer/eval-baseline-v1` for quality baselines and
 `tingly-infer/eval-perf-v1` for performance reports). Malformed files and
 unknown schemas are rejected with the file path in the error. When one
-invocation mixes kinds, output is split into a quality section and a
-performance section: Markdown uses two headings/tables, CSV emits two valid
-CSV blocks separated by a blank line, and JSON carries both under `quality`
-and `perf`.
+invocation mixes kinds, the terminal table and Markdown split into a quality
+section and a performance section and JSON carries both under `quality` and
+`perf`. CSV holds exactly one table, so mixing kinds with `--format csv` is
+rejected with a clear error: select one kind with `--files` (for example
+`--files 'eval/perf/*.json'`) or use `--format md`/`json`.
 
-Quality tables have one row per baseline file with its label, filename, suite,
+Quality tables have one row per baseline file with its label (duplicate labels
+get `#2` suffixes in Markdown/terminal/CSV too), filename, suite,
 model, OS, hardware summary, engine, quant, backend, context, `passed/total`,
 pass percentage, hard-check `passed/total`, and per-tag counts sorted by tag
 (`tag=passed/total`). `--cases` groups cases by suite and unions case ids across
@@ -402,7 +404,8 @@ columns with the baseline header lines above them. `--format md` remains the
 portable Markdown form to paste into issues or commit as a report.
 
 Output is deterministic: baselines are sorted by label, then suite, then model,
-and duplicate labels get `#2`, `#3` suffixes. No timestamps are added beyond
+and duplicate labels get `#2`, `#3` suffixes in every table and CSV (JSON keeps
+the original `label` and the unique `column`). No timestamps are added beyond
 those recorded by the baseline files. CSV uses standard quoting/escaping and a
 stable header row; JSON uses the `tingly-infer/eval-comparison-v1` schema.
 

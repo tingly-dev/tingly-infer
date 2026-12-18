@@ -57,7 +57,6 @@ func TestRunEvalReportFlagsFormatsAndOut(t *testing.T) {
 
 	args := []string{
 		"--files", qBefore + "," + qAfter,
-		"--files", pA,
 		"--label", "before=" + qBefore,
 		"--label", "after=" + qAfter,
 		"--format", "csv",
@@ -74,8 +73,24 @@ func TestRunEvalReportFlagsFormatsAndOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read --out: %v", err)
 	}
-	if !strings.Contains(string(data), "label,file,suite,model,") || !strings.Contains(string(data), "metric,unit,perf.a") {
-		t.Fatalf("csv output missing tables:\n%s", data)
+	if !strings.Contains(string(data), "label,file,suite,model,") {
+		t.Fatalf("csv output missing quality table:\n%s", data)
+	}
+	// Mixed quality+perf CSV is rejected instead of emitting an invalid file.
+	stdout.Reset()
+	err = runEvalReport([]string{
+		"--files", qBefore, "--files", pA, "--format", "csv",
+	}, &stdout)
+	var mixedErr *evalReportExitError
+	if !errors.As(err, &mixedErr) || mixedErr.code != 1 || !strings.Contains(mixedErr.msg, "one baseline kind") {
+		t.Fatalf("mixed CSV err = %v", err)
+	}
+	// Perf-only CSV remains valid.
+	if err := runEvalReport([]string{"--files", pA, "--format", "csv"}, &stdout); err != nil {
+		t.Fatalf("perf csv: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "metric,unit,perf.a") {
+		t.Fatalf("perf csv output = %q", stdout.String())
 	}
 
 	// JSON via --format json to stdout.

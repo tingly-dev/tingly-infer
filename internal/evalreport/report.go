@@ -733,7 +733,7 @@ func renderMarkdown(c Collection, cases bool) []byte {
 			table := make([][]string, 0, len(rows))
 			for _, r := range rows {
 				table = append(table, []string{
-					r.Label, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
 					fmt.Sprintf("%d/%d", r.Passed, r.Total),
 					fmt.Sprintf("%.1f%%", r.PassPct),
 					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
@@ -857,7 +857,7 @@ func renderTable(c Collection, cases bool) []byte {
 			table := make([][]string, 0, len(rows))
 			for _, r := range rows {
 				table = append(table, []string{
-					r.Label, r.Suite, r.Model,
+					r.Column, r.Suite, r.Model,
 					fmt.Sprintf("%d/%d", r.Passed, r.Total),
 					fmt.Sprintf("%.1f%%", r.PassPct),
 					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
@@ -869,7 +869,7 @@ func renderTable(c Collection, cases bool) []byte {
 				if i == 0 {
 					b.WriteByte('\n')
 				}
-				fmt.Fprintf(&b, "  %s: %s\n", r.Label, r.File)
+				fmt.Fprintf(&b, "  %s: %s\n", r.Column, r.File)
 				fmt.Fprintf(&b, "    os=%s hardware=%s\n", r.OS, r.Hardware)
 				fmt.Fprintf(&b, "    tags: %s\n", r.Tags)
 			}
@@ -940,6 +940,9 @@ func canonicalJSON(v any) string {
 // ---- CSV ----
 
 func renderCSV(c Collection, cases bool) ([]byte, error) {
+	if len(c.Quality) > 0 && len(c.Perf) > 0 {
+		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but both quality and performance baselines were selected (%d quality, %d performance); select one kind with --files or use --format md/json", len(c.Quality), len(c.Perf))
+	}
 	var buf bytes.Buffer
 	wrote := false
 	if len(c.Quality) > 0 {
@@ -1009,7 +1012,7 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 			header = []string{"label", "file", "suite", "model", "os", "hardware", "engine", "quant", "backend", "context", "passed", "total", "pass_pct", "hard_checks_passed", "hard_checks_total", "tags"}
 			for _, r := range qualityRows(c) {
 				rows = append(rows, []string{
-					r.Label, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					r.Column, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
 					strconv.Itoa(r.Passed), strconv.Itoa(r.Total), fmt.Sprintf("%.1f", r.PassPct),
 					strconv.Itoa(r.HardPassed), strconv.Itoa(r.HardTotal), r.Tags,
 				})
