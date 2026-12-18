@@ -2,20 +2,20 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "tools",
   "model": "qwen2.5-0.5b",
-  "date": "2026-12-17T12:19:14Z",
+  "date": "2026-12-18T03:36:17Z",
   "summary": {
-    "passed": 16,
+    "passed": 20,
     "failed": 0,
-    "total": 16,
+    "total": 20,
     "pass_rate": 1,
     "tags": {
       "auto": {
-        "passed": 1,
-        "total": 1
+        "passed": 2,
+        "total": 2
       },
       "en": {
-        "passed": 15,
-        "total": 15
+        "passed": 19,
+        "total": 19
       },
       "forced": {
         "passed": 1,
@@ -30,12 +30,16 @@
         "total": 7
       },
       "required": {
-        "passed": 5,
-        "total": 5
+        "passed": 8,
+        "total": 8
+      },
+      "schema": {
+        "passed": 4,
+        "total": 4
       },
       "tools": {
-        "passed": 16,
-        "total": 16
+        "passed": 20,
+        "total": 20
       },
       "zh": {
         "passed": 1,
@@ -43,8 +47,8 @@
       }
     },
     "hard_checks": {
-      "passed": 11,
-      "total": 11
+      "passed": 15,
+      "total": 15
     }
   },
   "cases": [
@@ -67,7 +71,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 161,
       "completion_tokens": 19,
-      "duration_ms": 1086,
+      "duration_ms": 1178,
       "runs": 1
     },
     {
@@ -89,7 +93,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 209,
       "completion_tokens": 20,
-      "duration_ms": 1154,
+      "duration_ms": 1526,
       "runs": 1
     },
     {
@@ -111,7 +115,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 166,
       "completion_tokens": 19,
-      "duration_ms": 1021,
+      "duration_ms": 1347,
       "runs": 1
     },
     {
@@ -133,7 +137,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 182,
       "completion_tokens": 26,
-      "duration_ms": 1400,
+      "duration_ms": 1356,
       "runs": 1
     },
     {
@@ -155,7 +159,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 165,
       "completion_tokens": 19,
-      "duration_ms": 1121,
+      "duration_ms": 951,
       "runs": 1
     },
     {
@@ -177,7 +181,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 169,
       "completion_tokens": 24,
-      "duration_ms": 1182,
+      "duration_ms": 1734,
       "runs": 1
     },
     {
@@ -199,7 +203,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 208,
       "completion_tokens": 50,
-      "duration_ms": 2297,
+      "duration_ms": 6180,
       "runs": 1
     },
     {
@@ -226,7 +230,7 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 215,
       "completion_tokens": 39,
-      "duration_ms": 1672,
+      "duration_ms": 1526,
       "runs": 1
     },
     {
@@ -253,7 +257,99 @@
       "finish_reason": "tool_calls",
       "prompt_tokens": 166,
       "completion_tokens": 39,
-      "duration_ms": 1490,
+      "duration_ms": 3150,
+      "runs": 1
+    },
+    {
+      "id": "tool-schema-validate-required",
+      "tags": [
+        "tools",
+        "en",
+        "required",
+        "schema"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris with schema-valid arguments",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 161,
+      "completion_tokens": 19,
+      "duration_ms": 4225,
+      "runs": 1
+    },
+    {
+      "id": "tool-schema-validate-auto",
+      "tags": [
+        "tools",
+        "en",
+        "auto",
+        "schema"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris with schema-valid arguments (auto)",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 166,
+      "completion_tokens": 19,
+      "duration_ms": 4638,
+      "runs": 1
+    },
+    {
+      "id": "tool-schema-strict-open-args",
+      "tags": [
+        "tools",
+        "en",
+        "required",
+        "schema"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls get_weather for Paris without undeclared arguments",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "5a5a77648f5f767afa01bf82402ffbc14352561d9ca0f70679486a538c638d49",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 156,
+      "completion_tokens": 19,
+      "duration_ms": 3835,
+      "runs": 1
+    },
+    {
+      "id": "tool-schema-strict-nested-args",
+      "tags": [
+        "tools",
+        "en",
+        "required",
+        "schema"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "calls create_booking with schema-valid nested arguments",
+          "type": "tool_call",
+          "passed": true
+        }
+      ],
+      "output_sha256": "a6feb93463fe5fec6439d3753476fa1a3512f1419fc66e88e25469a50b9ee542",
+      "finish_reason": "tool_calls",
+      "prompt_tokens": 208,
+      "completion_tokens": 50,
+      "duration_ms": 8002,
       "runs": 1
     },
     {
@@ -406,6 +502,6 @@
       "gpu": "none"
     },
     "os": "linux/amd64",
-    "date": "2026-12-17T12:19:14Z"
+    "date": "2026-12-18T03:36:17Z"
   }
 }

@@ -18,6 +18,24 @@ func parseCheck(t *testing.T, block string) *Check {
 	return &suite.Cases[0].Checks[0]
 }
 
+// parseToolCheck parses a tool_call check against a case that declares a
+// get_weather tool whose parameters schema is the given flow-style YAML.
+func parseToolCheck(t *testing.T, params, block string) *Check {
+	t.Helper()
+	src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    options:\n      tools:\n        - type: function\n          function:\n            name: get_weather\n            parameters: " + params + "\n    checks:\n" + block + "\n")
+	suite, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("parse tool check: %v", err)
+	}
+	return &suite.Cases[0].Checks[0]
+}
+
+func toolSample(args string) Sample {
+	s := textSample("")
+	s.ToolCalls = []contracts.ToolCall{toolCall("get_weather", args)}
+	return s
+}
+
 func textSample(text string) Sample {
 	return Sample{Text: text, FinishReason: "stop", PromptTokens: 5, CompletionTokens: 4}
 }
@@ -29,6 +47,165 @@ func toolCall(name, args string) contracts.ToolCall {
 	c.Function.Name = name
 	c.Function.Arguments = args
 	return c
+}
+
+func TestToolCallSchemaValidation(t *testing.T) {
+	closed := `{type: object, properties: {city: {type: string}}, required: [city], additionalProperties: false}`
+	open := `{type: object, properties: {city: {type: string}}, required: [city]}`
+	nested := `{type: object, properties: {guest: {type: object, properties: {name: {type: string}}}}, required: [guest]}`
+	schemaEcho := `{"city":"Paris","type":"object","properties":{"city":{"type":"string"}},"required":["city"],"additionalProperties":false}`
+	cases := []struct {
+		name   string
+		params string
+		check  string
+		args   string
+		want   bool
+		wantIn string
+	}{
+		{
+			name:   "schema pass",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			args:   `{"city":"Paris"}`,
+			want:   true,
+		},
+		{
+			name:   "schema extra key fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			args:   `{"city":"Paris","units":"celsius"}`,
+			want:   false,
+			wantIn: "additional property not allowed",
+		},
+		{
+			name:   "schema echo fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			args:   schemaEcho,
+			want:   false,
+			wantIn: "additional property not allowed",
+		},
+		{
+			name:   "schema echo without validate_schema still subset-only",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`,
+			args:   schemaEcho,
+			want:   true,
+		},
+		{
+			name:   "schema wrong type fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			args:   `{"city":7}`,
+			want:   false,
+			wantIn: "$.city: expected string, got integer",
+		},
+		{
+			name:   "schema missing required fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			args:   `{"units":"celsius"}`,
+			want:   false,
+			wantIn: `missing required property "city"`,
+		},
+		{
+			name:   "schema still enforces args subset",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: London}, validate_schema: true}`,
+			args:   `{"city":"Paris"}`,
+			want:   false,
+			wantIn: `argument "city" is "Paris"`,
+		},
+		{
+			name:   "open schema allows extra key",
+			params: open,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			args:   `{"city":"Paris","units":"celsius"}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args rejects extra key on open schema",
+			params: open,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"city":"Paris","units":"celsius"}`,
+			want:   false,
+			wantIn: "$.units: undeclared argument",
+		},
+		{
+			name:   "strict_args declares nested keys",
+			params: nested,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"guest":{"name":"Li"}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args rejects nested extra key",
+			params: nested,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"guest":{"name":"Li","phone":"123"}}`,
+			want:   false,
+			wantIn: "$.guest.phone: undeclared argument",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chk := parseToolCheck(t, tc.params, "      - "+tc.check)
+			res := Evaluate(chk, []Sample{toolSample(tc.args)})
+			if res.Passed != tc.want {
+				t.Fatalf("passed = %v, want %v (detail %q)", res.Passed, tc.want, res.Detail)
+			}
+			if !tc.want && tc.wantIn != "" && !strings.Contains(res.Detail, tc.wantIn) {
+				t.Fatalf("detail %q does not contain %q", res.Detail, tc.wantIn)
+			}
+		})
+	}
+}
+
+func TestToolCallSchemaValidationLoadErrors(t *testing.T) {
+	cases := []struct {
+		name  string
+		tools string
+		check string
+		want  string
+	}{
+		{
+			name:  "undeclared tool",
+			tools: "",
+			check: `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			want:  `tool "get_weather" is not declared in options.tools`,
+		},
+		{
+			name:  "missing parameters",
+			tools: "\n      tools:\n        - type: function\n          function:\n            name: get_weather",
+			check: `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			want:  `tool "get_weather" has no parameters schema`,
+		},
+		{
+			name:  "unsupported schema keyword",
+			tools: "\n      tools:\n        - type: function\n          function:\n            name: get_weather\n            parameters: {type: object, properties: {city: {type: string, format: email}}}",
+			check: `{type: tool_call, name: c, tool: get_weather, validate_schema: true}`,
+			want:  `unsupported JSON Schema keyword "format"`,
+		},
+		{
+			name:  "strict_args without validate_schema",
+			tools: "\n      tools:\n        - type: function\n          function:\n            name: get_weather\n            parameters: {type: object, properties: {city: {type: string}}}",
+			check: `{type: tool_call, name: c, tool: get_weather, strict_args: true}`,
+			want:  "strict_args requires validate_schema: true",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := tc.tools
+			if options == "" {
+				options = " {}"
+			}
+			src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    options:" + options + "\n    checks:\n      - " + tc.check + "\n")
+			_, err := Parse([]byte(src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestEvaluateEachCheckPassAndFail(t *testing.T) {

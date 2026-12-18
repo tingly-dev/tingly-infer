@@ -216,6 +216,18 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 			mismatch = fmt.Sprintf("tool %s arguments are not a JSON object: %s", name, truncate(raw, 100))
 			continue
 		}
+		if c.toolSchema != nil {
+			if err := c.toolSchema.Validate(obj); err != nil {
+				mismatch = fmt.Sprintf("tool %s arguments do not match schema: %v", name, err)
+				continue
+			}
+			if c.StrictArgsValue() {
+				if err := validateStrictArgs(c.toolSchema.root, obj, "$"); err != nil {
+					mismatch = fmt.Sprintf("tool %s arguments are not strict: %v", name, err)
+					continue
+				}
+			}
+		}
 		if len(c.Args) == 0 || subsetMatch(c.Args, obj) {
 			return pass(c)
 		}

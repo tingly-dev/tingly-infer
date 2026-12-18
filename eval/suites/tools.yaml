@@ -288,6 +288,126 @@ cases:
         args:
           city: London
 
+  - id: tool-schema-validate-required
+    tags: [tools, en, required, schema]
+    messages:
+      - role: user
+        content: "Use the get_weather tool for Paris."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris with schema-valid arguments
+        tool: get_weather
+        args:
+          city: Paris
+        validate_schema: true
+
+  - id: tool-schema-validate-auto
+    tags: [tools, en, auto, schema]
+    messages:
+      - role: user
+        content: "What is the weather in Paris? Use the get_weather tool."
+    options:
+      max_tokens: 64
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+              additionalProperties: false
+      tool_choice: auto
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris with schema-valid arguments (auto)
+        tool: get_weather
+        args:
+          city: Paris
+        validate_schema: true
+
+  - id: tool-schema-strict-open-args
+    tags: [tools, en, required, schema]
+    messages:
+      - role: user
+        content: "Use the get_weather tool for Paris."
+    options:
+      max_tokens: 48
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a city.
+            parameters:
+              type: object
+              properties:
+                city: {type: string}
+              required: [city]
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls get_weather for Paris without undeclared arguments
+        tool: get_weather
+        args:
+          city: Paris
+        validate_schema: true
+        strict_args: true
+
+  - id: tool-schema-strict-nested-args
+    tags: [tools, en, required, schema]
+    messages:
+      - role: user
+        content: "Call create_booking for hotel Grand for 2 nights. Guest name is Li."
+    options:
+      max_tokens: 64
+      tools:
+        - type: function
+          function:
+            name: create_booking
+            description: Create a hotel booking.
+            parameters:
+              type: object
+              properties:
+                hotel: {type: string}
+                nights: {type: integer}
+                guest:
+                  type: object
+                  properties:
+                    name: {type: string}
+                    phone: {type: string}
+                  required: [name]
+                  additionalProperties: false
+              required: [hotel, nights, guest]
+              additionalProperties: false
+      tool_choice: required
+    checks:
+      - type: tool_call
+        name: calls create_booking with schema-valid nested arguments
+        tool: create_booking
+        args:
+          hotel: Grand
+          nights: 2
+          guest:
+            name: Li
+        validate_schema: true
+        strict_args: true
+
   - id: tool-malformed-schema-type
     tags: [tools, en, rejection]
     messages:

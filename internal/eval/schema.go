@@ -441,6 +441,108 @@ func nodeAcceptedShapes(n *schemaNode) jsonShape {
 	return mask
 }
 
+// validateStrictArgs enforces closed-world argument keys for a tool_call check
+// with strict_args: every object key must be declared in the schema's
+// properties at that level. Unlike additionalProperties: false in the schema,
+// this rejects undeclared keys even when the schema leaves
+// additionalProperties open. Declared properties, array items and allOf
+// children are checked recursively; for anyOf/oneOf, a branch that validates
+// the object may declare the keys.
+func validateStrictArgs(n *schemaNode, v any, path string) error {
+	if n == nil {
+		return nil
+	}
+	if n.allow != nil {
+		if *n.allow {
+			if obj, ok := v.(map[string]any); ok && len(obj) > 0 {
+				return fmt.Errorf("%s.%s: undeclared argument", path, sortedObjectKeys(obj)[0])
+			}
+		}
+		return nil
+	}
+	switch x := v.(type) {
+	case []any:
+		if n.items != nil {
+			for i, item := range x {
+				if err := validateStrictArgs(n.items, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case map[string]any:
+		return validateStrictObject(n, x, path)
+	default:
+		return nil
+	}
+}
+
+func validateStrictObject(n *schemaNode, obj map[string]any, path string) error {
+	props := map[string]*schemaNode{}
+	collectSchemaProperties(n, props)
+	if len(n.anyOf) > 0 || len(n.oneOf) > 0 {
+		branches := make([]*schemaNode, 0, len(n.anyOf)+len(n.oneOf))
+		branches = append(branches, n.anyOf...)
+		branches = append(branches, n.oneOf...)
+		var branchErr error
+		for _, branch := range branches {
+			if validateNode(branch, obj, path) != nil {
+				continue
+			}
+			branchProps := make(map[string]*schemaNode, len(props)+len(branch.properties))
+			for k, child := range props {
+				branchProps[k] = child
+			}
+			collectSchemaProperties(branch, branchProps)
+			if err := checkStrictObject(obj, branchProps, path); err == nil {
+				return nil
+			} else if branchErr == nil {
+				branchErr = err
+			}
+		}
+		if branchErr != nil {
+			return branchErr
+		}
+	}
+	return checkStrictObject(obj, props, path)
+}
+
+func collectSchemaProperties(n *schemaNode, out map[string]*schemaNode) {
+	if n == nil {
+		return
+	}
+	for key, child := range n.properties {
+		if _, ok := out[key]; !ok {
+			out[key] = child
+		}
+	}
+	for _, child := range n.allOf {
+		collectSchemaProperties(child, out)
+	}
+}
+
+func checkStrictObject(obj map[string]any, props map[string]*schemaNode, path string) error {
+	for _, key := range sortedObjectKeys(obj) {
+		child, ok := props[key]
+		if !ok {
+			return fmt.Errorf("%s.%s: undeclared argument", path, key)
+		}
+		if err := validateStrictArgs(child, obj[key], path+"."+key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sortedObjectKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func validateNode(n *schemaNode, v any, path string) error {
 	if n == nil {
 		return nil
