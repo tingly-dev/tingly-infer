@@ -270,7 +270,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 			g("kv_offload_disk_bytes", "Offloaded KV bytes held on disk.", float64(o.DiskBytes))
 			g("kv_offload_ram_budget_bytes", "Configured host memory budget for offloaded KV.", float64(o.HostBudget))
 			g("kv_offload_disk_budget_bytes", "Configured disk budget for offloaded KV.", float64(o.DiskBudget))
-			g("kv_offload_pending_writes", "Offloaded KV states queued for or being written to disk.", float64(o.PendingWrites))
+			g("kv_offload_pending_writes", "Offloaded KV disk writes queued or in flight, including removed entries until the write returns.", float64(o.PendingWrites))
 			g("kv_offload_writing_bytes", "Offloaded KV bytes held in RAM until their disk write completes.", float64(o.WritingBytes))
 			c("kv_offload_write_failures", "Offloaded KV disk writes that failed.", float64(o.WriteFailures))
 		}

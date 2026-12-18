@@ -41,7 +41,8 @@ type OffloadConfig struct {
 	Fingerprint string
 	// Host is the process-level ledger shared by every model's tier. Bytes
 	// held in RAM, including payloads still being written to disk, are
-	// charged to it. Nil uses a private, unlimited ledger.
+	// charged to it until the write returns. Nil uses a private, unlimited
+	// ledger.
 	Host *memory.HostBudget
 }
 
@@ -60,6 +61,10 @@ type OffloadStats struct {
 	Evictions       uint64 `json:"evictions"`
 	// Disk writes run on a background writer. Their payloads stay in RAM,
 	// counted in host_bytes and writing_bytes, until the file is complete.
+	// An entry removed (forgotten, claimed, evicted or deduplicated) while
+	// its write is in flight stays charged to host_bytes, writing_bytes,
+	// disk_bytes and pending_writes until the write returns, since the
+	// writer still holds both the payload and its temp file.
 	PendingWrites int    `json:"pending_writes"`
 	WritingBytes  int64  `json:"writing_bytes"`
 	WriteFailures uint64 `json:"write_failures"`
@@ -120,6 +125,8 @@ type offloaded struct {
 	data        []byte // nil while snapshotting or on disk
 	path        string
 	size        int64
+	charged     bool // size is counted in stats.HostBytes and the host ledger
+	inflight    bool // the writer holds data outside the lock
 	sum         [32]byte
 	fingerprint string
 	expires     time.Time
@@ -177,8 +184,8 @@ func (t *Tier) Stats() *OffloadStats {
 	t.mu.Lock()
 	s := t.stats
 	s.Entries = t.lru.Len()
-	t.mu.Unlock()
 	h := t.host.Status()
+	t.mu.Unlock()
 	s.ProcessHostBytes, s.ProcessHostLimit = h.Used, h.Limit
 	return &s
 }
@@ -286,10 +293,23 @@ func (t *Tier) put(r *offloaded, s State) {
 		}
 	}
 	r.tokens, r.data, r.size, r.sum, r.at = tokens, data, size, sum, inHost
+	r.charged = true
 	t.lru.MoveToFront(r.elem)
 	t.stats.Offloads++
 	t.stats.HostBytes += size
 	t.balanceLocked()
+}
+
+// releaseHostLocked drops the host charge of a payload that is no longer
+// retained in RAM. It is idempotent so deferred writer releases and direct
+// removals cannot double count.
+func (t *Tier) releaseHostLocked(r *offloaded) {
+	if !r.charged {
+		return
+	}
+	r.charged = false
+	t.stats.HostBytes -= r.size
+	t.host.Release(r.size)
 }
 
 // chargeLocked reserves size bytes in the process ledger, evicting this
@@ -367,13 +387,24 @@ func (t *Tier) writer() {
 		}
 		data, head := r.data, header(r)
 		t.busy = true
+		r.inflight = true
 		t.mu.Unlock()
 		path, err := t.write(head, data)
 		t.mu.Lock()
 		t.busy = false
+		r.inflight = false
 		switch {
 		case r.elem == nil || r.at != writing:
-			if err == nil {
+			// The entry left the tier while the writer held its payload and
+			// temp file. removeLocked kept every charge; release them now
+			// that the write no longer holds the data.
+			t.stats.WritingBytes -= r.size
+			t.stats.DiskBytes -= r.size
+			t.stats.PendingWrites--
+			t.releaseHostLocked(r)
+			if err != nil {
+				t.stats.WriteFailures++
+			} else {
 				os.Remove(path)
 			}
 		case err != nil:
@@ -382,11 +413,10 @@ func (t *Tier) writer() {
 			t.removeLocked(r)
 		default:
 			r.at, r.path, r.data = onDisk, path, nil
-			t.stats.HostBytes -= r.size
 			t.stats.WritingBytes -= r.size
 			t.stats.PendingWrites--
-			t.host.Release(r.size)
 			t.stats.Spills++
+			t.releaseHostLocked(r)
 		}
 		t.cond.Broadcast()
 	}
@@ -431,14 +461,18 @@ func (t *Tier) removeLocked(r *offloaded) {
 	r.elem = nil
 	switch r.at {
 	case inHost:
-		t.stats.HostBytes -= r.size
-		t.host.Release(r.size)
+		t.releaseHostLocked(r)
 	case writing:
-		t.stats.HostBytes -= r.size
-		t.stats.WritingBytes -= r.size
-		t.stats.DiskBytes -= r.size
-		t.stats.PendingWrites--
-		t.host.Release(r.size)
+		if !r.inflight {
+			// Still queued: clearing data frees the payload now and the
+			// writer skips the entry. An in-flight write keeps the same
+			// bytes, temp file and pending count until it returns; the
+			// writer releases them then.
+			t.stats.WritingBytes -= r.size
+			t.stats.DiskBytes -= r.size
+			t.stats.PendingWrites--
+			t.releaseHostLocked(r)
+		}
 	case onDisk:
 		t.stats.DiskBytes -= r.size
 		if r.path != "" {
@@ -624,11 +658,13 @@ func (t *Tier) forgetCountIf(match func(*offloaded) bool) int {
 	return found
 }
 
-// DropHost drops every offloaded entry that currently holds host RAM,
-// including explicit session copies, and returns how many entries and bytes
-// were released. Disk-resident copies are kept: they cost no RAM and can still
-// be restored. Entries still being copied have no payload charged yet and are
-// left for put to reject or complete.
+// DropHost drops every offloaded entry whose host RAM can be released at
+// once, including explicit session copies, and returns how many entries and
+// bytes were released. Disk-resident copies are kept: they cost no RAM and
+// can still be restored. Entries still being copied have no payload charged
+// yet. An entry whose disk write is in flight still holds its payload in RAM
+// until the write returns, so it is left to finish as a disk copy instead of
+// being counted as released.
 func (t *Tier) DropHost() (entries int, bytes int64) {
 	if t == nil {
 		return 0, 0
@@ -637,7 +673,7 @@ func (t *Tier) DropHost() (entries int, bytes int64) {
 	defer t.mu.Unlock()
 	for el := t.lru.Front(); el != nil; {
 		next := el.Next()
-		if r := el.Value.(*offloaded); r.at == inHost || r.at == writing {
+		if r := el.Value.(*offloaded); r.at == inHost || r.at == writing && !r.inflight {
 			bytes += r.size
 			entries++
 			t.removeLocked(r)
