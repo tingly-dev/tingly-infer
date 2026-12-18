@@ -146,6 +146,43 @@ func TestToolCallSchemaValidation(t *testing.T) {
 			want:   false,
 			wantIn: "$.guest.phone: undeclared argument",
 		},
+		{
+			name:   "strict_args follows allOf anyOf declarations",
+			params: `{type: object, allOf: [{anyOf: [{properties: {a: {type: string}}, required: [a]}]}]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"a":"x"}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args follows anyOf array items",
+			params: `{type: object, properties: {items: {anyOf: [{type: array, items: {type: object, properties: {k: {type: string}}}}]}}, required: [items]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"items":[{"k":"x"}]}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args rejects undeclared anyOf array item key",
+			params: `{type: object, properties: {items: {anyOf: [{type: array, items: {type: object, properties: {k: {type: string}}}}]}}, required: [items]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"items":[{"k":"x","extra":1}]}`,
+			want:   false,
+			wantIn: "$.items[0].extra: undeclared argument",
+		},
+		{
+			name:   "strict_args unions allOf property schemas",
+			params: `{type: object, properties: {guest: {type: object, properties: {name: {type: string}}}}, allOf: [{properties: {guest: {type: object, properties: {phone: {type: string}}}}}]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"guest":{"name":"Li","phone":"123"}}`,
+			want:   true,
+		},
+		{
+			name:   "strict_args rejects extra key in merged allOf property",
+			params: `{type: object, properties: {guest: {type: object, properties: {name: {type: string}}}}, allOf: [{properties: {guest: {type: object, properties: {phone: {type: string}}}}}]}`,
+			check:  `{type: tool_call, name: c, tool: get_weather, validate_schema: true, strict_args: true}`,
+			args:   `{"guest":{"name":"Li","phone":"123","x":1}}`,
+			want:   false,
+			wantIn: "$.guest.x: undeclared argument",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

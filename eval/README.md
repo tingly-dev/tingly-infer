@@ -290,7 +290,9 @@ stricter without changing existing checks:
 - `strict_args: true` additionally opts into a closed-world check: every object
   key at every level (including nested objects and array items) must be named
   in the schema's `properties`, even when the schema leaves
-  `additionalProperties` open (or sets it to `true`/a schema). It requires
+  `additionalProperties` open (or sets it to `true`/a schema). Properties
+  declared by applicable `allOf` children and validating `anyOf`/`oneOf`
+  branches count, and nested checks follow the same combinators. It requires
   `validate_schema: true`.
 
 The `args` subset check, when present, still runs after schema validation.
