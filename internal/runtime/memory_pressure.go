@@ -190,14 +190,23 @@ func (m *Manager) configureMemoryPressure(p MemoryPressurePolicy, probe memory.P
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
 	m.pressureMu.Lock()
 	old := m.pressure
 	m.pressure = runner
 	m.pressureMu.Unlock()
+	// Start while holding m.mu so Close cannot observe the new runner between
+	// installation and launch (stop before start would wait on a done channel
+	// that only a launched loop closes).
+	runner.start()
+	m.mu.Unlock()
 	if old != nil {
 		old.stop()
 	}
-	runner.start()
 	return runner, nil
 }
 
@@ -268,9 +277,21 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 	// lower fresh reading.
 	available, total, high := d.Reading.Available, d.Reading.Total, d.HighPercent
 	applyEstimate := true
+	var freshReading memory.Reading
+	haveFresh := false
 	if fresh, err := r.probe.Read(); err == nil && fresh.Total > 0 {
+		freshReading, haveFresh = fresh, true
 		available, total = fresh.Available, fresh.Total
 		applyEstimate = fresh.Available == d.Reading.Available && fresh.Total == d.Reading.Total
+	}
+	// A critical decision that recovers into the pressure band after cache
+	// release must not unload Persistent/Preload replicas: only stay critical
+	// while the fresh reading is still below the critical threshold.
+	level := d.Level
+	if haveFresh && level == memory.StateCritical && r.cfg.CriticalPercent > 0 {
+		if pct, ok := freshReading.AvailablePercent(); !ok || pct >= r.cfg.CriticalPercent && freshReading.OSPressure != "critical" {
+			level = memory.StatePressure
+		}
 	}
 	if available > total {
 		available = total
@@ -290,7 +311,7 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 		}
 	}
 	if total == 0 || high <= 0 || available >= total {
-		applog.Debug(context.Background(), "memory_pressure_action", "level", string(d.Level),
+		applog.Debug(context.Background(), "memory_pressure_action", "level", string(level),
 			"available_percent", d.AvailablePercent, "prefix_evicted", prefixEvicted,
 			"offloaded_evicted", offloadedEvicted, "offloaded_bytes", offloadedBytes)
 		return
@@ -301,7 +322,7 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 		target = total
 	}
 	if available >= target {
-		applog.Info(context.Background(), "memory_pressure_action", "level", string(d.Level),
+		applog.Info(context.Background(), "memory_pressure_action", "level", string(level),
 			"available_percent", d.AvailablePercent, "prefix_evicted", prefixEvicted,
 			"offloaded_evicted", offloadedEvicted, "offloaded_bytes", offloadedBytes)
 		return
@@ -310,17 +331,17 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 	var freed uint64
 	var unloaded []string
 	for freed < need {
-		victim := m.nextPressureVictim(d.Level)
+		victim := m.nextPressureVictim(level)
 		if victim == nil {
 			break
 		}
 		size := pressureFootprint(victim)
-		id, ok := m.unloadIdleForPressure(victim, d.Level)
+		id, ok := m.unloadIdleForPressure(victim, level)
 		if !ok {
 			continue
 		}
 		unloaded = append(unloaded, id)
-		if d.Level == memory.StateCritical {
+		if level == memory.StateCritical {
 			r.counter.unloadsCritical.Add(1)
 		} else {
 			r.counter.unloadsPressure.Add(1)
@@ -331,7 +352,7 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 			freed += size
 		}
 	}
-	fields := []any{"level", string(d.Level), "available_percent", d.AvailablePercent,
+	fields := []any{"level", string(level), "available_percent", d.AvailablePercent,
 		"prefix_evicted", prefixEvicted, "offloaded_evicted", offloadedEvicted,
 		"offloaded_bytes", offloadedBytes, "unloaded", unloaded}
 	if prefixEvicted+offloadedEvicted+len(unloaded) > 0 {
@@ -387,7 +408,9 @@ func (m *Manager) nextPressureVictim(level memory.PressureState) *managed {
 }
 
 // unloadIdleForPressure rechecks e under the lifecycle gate and unloads it.
-// It returns false when the replica became busy or left the candidate set.
+// It returns false when the replica became busy or left the candidate set, or
+// when the backend close failed; the latter is still detached by retire, but
+// callers must not credit its footprint as freed memory.
 func (m *Manager) unloadIdleForPressure(e *managed, level memory.PressureState) (string, bool) {
 	m.gate.Lock()
 	defer m.gate.Unlock()
@@ -397,7 +420,9 @@ func (m *Manager) unloadIdleForPressure(e *managed, level memory.PressureState) 
 		return "", false
 	}
 	id := e.svc.config.ID
-	_ = m.retire(e) // requires gate and mu, returns with mu unlocked
+	if err := m.retire(e); err != nil { // requires gate and mu, returns with mu unlocked
+		return id, false
+	}
 	return id, true
 }
 

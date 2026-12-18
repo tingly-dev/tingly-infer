@@ -237,23 +237,28 @@ func (c *Controller) Config() Config {
 // pressure the state stays pressure, but no further action is requested.
 //
 // Throttling: actions repeat at most once per Cooldown while still below the
-// watermark. Escalating from pressure to critical is immediate; returning to
-// normal resets the throttle so a later dip acts at once.
+// watermark. The first escalation from pressure to critical is immediate, but
+// once a critical round has run, oscillating across the critical threshold is
+// still bounded by Cooldown (the comparison uses the last action level, not
+// the previous reading state). Returning to normal resets the throttle so a
+// later dip acts at once.
 func (c *Controller) Observe(r Reading, now time.Time) Decision {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r = cloneReading(r)
-	c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 	if !c.cfg.Enabled {
+		c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 		c.state = StateOff
 		return Decision{State: StateOff, Reading: r}
 	}
 	pct, ok := r.AvailablePercent()
 	if !ok {
 		c.probeErrors++
+		c.lastProbe = now
 		c.lastErr = "probe reported zero total memory"
 		return Decision{State: c.state, Reading: r}
 	}
+	c.reading, c.hasReading, c.lastProbe, c.lastErr = r, true, now, ""
 	critActive := c.cfg.CriticalPercent > 0
 	osCrit := critActive && r.OSPressure == "critical"
 	osWarn := r.OSPressure == "warning" || (r.OSPressure == "critical" && !critActive)
@@ -291,7 +296,7 @@ func (c *Controller) Observe(r Reading, now time.Time) Decision {
 	decision := Decision{State: next, AvailablePercent: pct, HighPercent: c.cfg.HighPercent, Reading: r}
 	if level != "" {
 		allowed := !c.acted || now.Sub(c.lastAction) >= c.cfg.Cooldown
-		if level == StateCritical && prev != StateCritical {
+		if level == StateCritical && c.lastLevel != StateCritical {
 			allowed = true
 		}
 		if allowed {

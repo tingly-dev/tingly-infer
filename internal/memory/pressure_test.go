@@ -113,6 +113,54 @@ func TestControllerHysteresisAndThrottle(t *testing.T) {
 	}
 }
 
+func TestControllerCriticalOscillationRespectsCooldown(t *testing.T) {
+	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 30 * time.Second}
+	c, err := NewController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(2000, 0)
+	at := func(d time.Duration, available uint64) Decision {
+		return c.Observe(reading(available, 1000), base.Add(d))
+	}
+	// First action is pressure at t=0.
+	if d := at(0, 70); d.State != StatePressure || !d.Act || d.Level != StatePressure {
+		t.Fatalf("pressure entry: %+v", d)
+	}
+	// First escalation to critical from a pressure action is immediate.
+	if d := at(time.Second, 40); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("first escalation: %+v", d)
+	}
+	// Rising back above critical (but still below low) downgrades to pressure
+	// without acting inside cooldown.
+	if d := at(2*time.Second, 70); d.State != StatePressure || d.Act {
+		t.Fatalf("downgrade: %+v", d)
+	}
+	// Dropping below critical again must NOT bypass cooldown merely because
+	// the previous reading state was pressure.
+	if d := at(3*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("oscillation bypassed cooldown: %+v", d)
+	}
+	// A second oscillation is still throttled inside the same cooldown.
+	if d := at(4*time.Second, 70); d.State != StatePressure || d.Act {
+		t.Fatalf("second downgrade: %+v", d)
+	}
+	if d := at(5*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("second oscillation bypassed cooldown: %+v", d)
+	}
+	// Once cooldown elapses from the last critical action (t=1s), another
+	// critical round is allowed.
+	if d := at(30*time.Second, 40); d.State != StateCritical || d.Act {
+		t.Fatalf("acted before cooldown elapsed: %+v", d)
+	}
+	if d := at(31*time.Second, 40); d.State != StateCritical || !d.Act || d.Level != StateCritical {
+		t.Fatalf("critical after cooldown: %+v", d)
+	}
+	if ps := c.Status(); ps.Actions != 3 {
+		t.Fatalf("actions: %+v", ps)
+	}
+}
+
 func TestControllerPressureRepeatsAfterCooldown(t *testing.T) {
 	cfg := Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: 10 * time.Second}
 	c, _ := NewController(cfg)
@@ -204,6 +252,27 @@ func TestControllerDisabledAndErrors(t *testing.T) {
 	s = c.Status()
 	if s.AvailableBytes != 500 || s.TotalBytes != 1000 || s.AvailablePercent != 50 || s.PSI == nil || s.PSI.Some.Avg10 != 1.5 || s.LastProbe.IsZero() {
 		t.Fatalf("reading status: %+v", s)
+	}
+}
+
+func TestControllerZeroTotalPreservesLastReading(t *testing.T) {
+	c, err := NewController(Config{Enabled: true, LowPercent: 10, HighPercent: 20, CriticalPercent: 5, Interval: time.Second, Cooldown: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(10, 0)
+	if d := c.Observe(Reading{Available: 800, Total: 1000, PSI: &PSI{Some: PSIStat{Avg10: 0.5}}}, t0); d.State != StateNormal {
+		t.Fatalf("good reading: %+v", d)
+	}
+	t1 := time.Unix(11, 0)
+	if d := c.Observe(Reading{Available: 500, Total: 0}, t1); d.Act || d.State != StateNormal {
+		t.Fatalf("zero total: %+v", d)
+	}
+	s := c.Status()
+	if s.AvailableBytes != 800 || s.TotalBytes != 1000 || s.AvailablePercent != 80 ||
+		s.ProbeErrors != 1 || s.Error == "" || !s.LastProbe.Equal(t1) ||
+		s.PSI == nil || s.PSI.Some.Avg10 != 0.5 {
+		t.Fatalf("zero-total reading erased last good sample: %+v", s)
 	}
 }
 

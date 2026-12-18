@@ -1032,7 +1032,7 @@ task serve TARGET=linux:cuda CONFIG=config/multi-gpu.yaml
 
 本地部署时主机还运行浏览器等应用。管理服务在可用主机内存低于低水位时主动卸载最久未用的空闲模型、丢弃空闲前缀并释放驻留在内存中的已卸载 KV，避免被 macOS jetsam 或 Linux OOM 直接杀死；回升到高水位后恢复正常状态。仅 Manager（`-models`、`-config`、`-lazy`、`-keep-alive`）响应，单模型和目录模式保持原有行为。
 
-默认阈值为保守配置：可用内存低于总量的 10% 进入 `pressure`，低于 5% 进入 `critical`，回到 20% 以上恢复 `normal`。10% 给页缓存回收和瞬时分配留余量；20% 的退出线形成滞回避免反复卸载与冷启动；只有低于 5% 才允许卸载 `persistent` 或 `preload` 模型（仍要求空闲，正在服务的模型永不卸载）；每 5 秒采样一次，处置后至少冷却 30 秒，升级到 critical 立即执行。定期采样只读取 `/proc/meminfo` 与 PSI（macOS 用 sysctl/vm_stat，Windows 用 `GlobalMemoryStatusEx`），不需要 cgo。
+默认阈值为保守配置：可用内存低于总量的 10% 进入 `pressure`，低于 5% 进入 `critical`，回到 20% 以上恢复 `normal`。10% 给页缓存回收和瞬时分配留余量；20% 的退出线形成滞回避免反复卸载与冷启动；只有低于 5% 才允许卸载 `persistent` 或 `preload` 模型（仍要求空闲，正在服务的模型永不卸载）；每 5 秒采样一次，处置后至少冷却 30 秒，首次从 `pressure` 升级到 `critical` 立即执行（已执行过 critical 后跨临界线震荡仍受冷却约束）。定期采样只读取 `/proc/meminfo` 与 PSI（macOS 用 sysctl/vm_stat，Windows 用 `GlobalMemoryStatusEx`），不需要 cgo。
 
 YAML 可写映射或 `off`：
 
