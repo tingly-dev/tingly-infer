@@ -52,11 +52,12 @@ YAML 套件（用例 + 检查） ─┐
 
 ## 基线对比报告
 
-`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）与性能报告（`tingly-infer/eval-perf-v1`），按顶层 `schema` 自动识别类型，输出 Markdown（默认）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。
+`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）与性能报告（`tingly-infer/eval-perf-v1`），按顶层 `schema` 自动识别类型，输出终端对齐表格（`table`）、Markdown（`md`）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。`--format auto`（默认）在 stdout 为交互终端时选 `table`，管道/重定向或 `--out` 时选 `md`，因此屏幕可读且脚本输出仍是 Markdown；显式 `--format` 始终生效。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。
 
 选择与约束：
 
 - 只读，不重写原始基线 JSON，不添加时间戳；输出按（标签，套件，模型，文件）确定性排序，重复标签加 `#2` 后缀。
+- 终端 `table` 格式：质量表以对齐列显示标签、套件、模型、passed/total、通过率、硬检查、引擎、量化、后端、上下文，每行下方缩进显示文件、OS/硬件与排序 tags；`--cases` 输出对齐的按套件用例矩阵；性能表列宽对齐，表头元信息保留。Markdown `md` 适合粘贴到 issue/文档，CSV 适合表格工具，JSON 供脚本使用。
 - 质量表每个基线文件一行：标签、文件、套件、模型、OS、硬件摘要、引擎、量化、后端、上下文、passed/total、通过率、硬检查 passed/total 与按 tag 排序的计数。`--cases` 的行按套件与用例 id 排序，列只含该套件的基线（CSV 为单个 `suite,case,...` 有效矩阵，跨套件基线填 `-`）。
 - 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行；JSON 保留指纹、模型信息与全部原始指标数值。
 - 同一调用混合两类时拆分为质量与性能两段：Markdown 两个二级标题/表，CSV 两个各带表头的有效 CSV 块以空行分隔，JSON 的 `quality`/`perf` 字段并列。

@@ -188,6 +188,32 @@ func TestRunEvalReportErrors(t *testing.T) {
 	}
 }
 
+func TestRunEvalReportTableFormatAndAutoPiped(t *testing.T) {
+	qBefore := evalReportFixture(t, "quality.before.json")
+	qAfter := evalReportFixture(t, "quality.after.json")
+
+	var tableBuf bytes.Buffer
+	if err := runEvalReport([]string{
+		"--files", qBefore + "," + qAfter,
+		"--format", "table",
+	}, &tableBuf); err != nil {
+		t.Fatalf("table format: %v", err)
+	}
+	if !strings.HasPrefix(tableBuf.String(), "Quality baselines\n====") {
+		t.Fatalf("table output = %q", tableBuf.String())
+	}
+
+	// Auto falls back to Markdown when output is not a terminal (a pipe or
+	// redirected file), so scripts and snapshots stay unchanged.
+	var autoBuf bytes.Buffer
+	if err := runEvalReport([]string{"--files", qBefore}, &autoBuf); err != nil {
+		t.Fatalf("auto format: %v", err)
+	}
+	if !strings.HasPrefix(autoBuf.String(), "## Quality baselines") {
+		t.Fatalf("auto non-terminal output = %q", autoBuf.String())
+	}
+}
+
 func TestRunEvalReportRefusesToOverwriteInput(t *testing.T) {
 	src, err := os.ReadFile(evalReportFixture(t, "quality.before.json"))
 	if err != nil {

@@ -305,7 +305,7 @@ README 是入口，更深入的材料目前以中文维护：
 | [LLAMA.md](LLAMA.md) | llama.cpp 运行库安装、GPU 卸载、Metal 与多卡分层。 |
 | [RELEASE.md](RELEASE.md) | 发行归档、`SHA256SUMS`、`manifest.json`、`install.sh`、容器镜像与 GitHub Actions 流程。 |
 | [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；性能一节的数字都链接到这里。 |
-| [eval/README.md](eval/README.md#comparing-baselines) | 评测套件（`task eval`）、已提交基线与多基线对比表（`task eval:report`，支持 Markdown/CSV/JSON）。 |
+| [eval/README.md](eval/README.md#comparing-baselines) | 评测套件（`task eval`）、已提交基线与多基线对比表（`task eval:report`，支持终端表格/Markdown/CSV/JSON）。 |
 | [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | 本地性能评测（`task eval:perf`）：冷启动、短提示 TTFT、解码、内存、模型切换、并发、缓存收益、磁盘与稳定性，基线在 `eval/perf/`。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
 | [script/example/](script/example/README.md) | 可直接运行的示例，包括纯 Go Qwen 与混元翻译。 |

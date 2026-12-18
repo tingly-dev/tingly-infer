@@ -33,8 +33,12 @@ task eval:record -- --suite text,json,tools --model qwen2.5-0.5b
 # Tiny smoke subset used by script/check
 task check:eval
 
-# Compare all committed quality and performance baselines as Markdown
+# Compare all committed quality and performance baselines (terminal table on a TTY)
 task eval:report
+
+# Force a format: aligned terminal table, Markdown, CSV or JSON
+task eval:report -- --format table
+task eval:report -- --format md --out report.md
 ```
 
 `--model` accepts a catalog model name from `catalog/models.yaml` (for example
@@ -361,7 +365,7 @@ Flags:
 |---|---|
 | `--files <path\|glob>` | Baseline files or globs; repeatable or comma-separated. Defaults to `eval/baselines/*.json` and `eval/perf/*.json` |
 | `--label <spec>` | Column/row label: `NAME=PATH\|GLOB` maps an explicit label to selected files, or plain `NAME` values apply positionally in `--files` order. Unlabelled files use their filename stem. Repeatable (comma-separated plain names allowed) |
-| `--format md\|csv\|json` | Output format (default `md`) |
+| `--format auto\|table\|md\|csv\|json` | Output format. `auto` (default) prints an aligned terminal table when stdout is an interactive terminal and Markdown when piped, redirected, or using `--out`; `table` forces the aligned terminal layout; `md`, `csv`, `json` force that format |
 | `--out <file>` | Write to a file instead of stdout (`-` writes stdout) |
 | `--cases` | Quality baselines: print per-case pass/fail matrices (one table per suite) instead of the summary table |
 
@@ -387,6 +391,13 @@ median with the observed min-max spread; millisecond rows whose median reaches
 1 s are shown in seconds (`s`) with the unit column making the choice explicit.
 Hardware, engine, load average and config header lines appear above the
 Markdown table, and the raw fingerprint/model/config remain available in JSON.
+
+The `table` format is the compact terminal view: quality rows show label,
+suite, model, pass counts, hard checks, engine, quant, backend and context in
+aligned columns with the file, OS, hardware and tags indented below each row;
+`--cases` prints aligned per-suite case matrices; performance rows use aligned
+columns with the baseline header lines above them. `--format md` remains the
+portable Markdown form to paste into issues or commit as a report.
 
 Output is deterministic: baselines are sorted by label, then suite, then model,
 and duplicate labels get `#2`, `#3` suffixes. No timestamps are added beyond

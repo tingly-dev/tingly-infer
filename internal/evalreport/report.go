@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
@@ -28,6 +29,7 @@ const (
 	// ReportSchema identifies the combined JSON comparison document.
 	ReportSchema = "tingly-infer/eval-comparison-v1"
 
+	FormatTable    = "table"
 	FormatMarkdown = "md"
 	FormatCSV      = "csv"
 	FormatJSON     = "json"
@@ -295,17 +297,19 @@ func assignColumns(c *Collection) {
 	}
 }
 
-// Render formats the collection as Markdown, CSV or JSON.
+// Render formats the collection as a terminal table, Markdown, CSV or JSON.
 func Render(c Collection, opts RenderOptions) ([]byte, error) {
 	switch opts.Format {
 	case FormatMarkdown, "":
 		return renderMarkdown(c, opts.Cases), nil
+	case FormatTable:
+		return renderTable(c, opts.Cases), nil
 	case FormatCSV:
 		return renderCSV(c, opts.Cases)
 	case FormatJSON:
 		return renderJSON(c, opts.Cases)
 	default:
-		return nil, fmt.Errorf("unknown format %q: use md, csv or json", opts.Format)
+		return nil, fmt.Errorf("unknown format %q: use table, md, csv or json", opts.Format)
 	}
 }
 
@@ -786,6 +790,138 @@ func renderMarkdown(c Collection, cases bool) []byte {
 			table = append(table, r)
 		}
 		writeMDTable(&b, header, table)
+	}
+	return []byte(b.String())
+}
+
+// ---- terminal table ----
+
+func writeTextTable(b *strings.Builder, header []string, rows [][]string) {
+	tw := tabwriter.NewWriter(b, 0, 8, 2, ' ', 0)
+	writeRow := func(cells []string) {
+		for i, cell := range cells {
+			if i > 0 {
+				io.WriteString(tw, "\t")
+			}
+			cell = strings.ReplaceAll(cell, "\n", " ")
+			if cell == "" {
+				cell = "-"
+			}
+			io.WriteString(tw, cell)
+		}
+		io.WriteString(tw, "\n")
+	}
+	writeRow(header)
+	for _, row := range rows {
+		writeRow(row)
+	}
+	tw.Flush()
+}
+
+func tableHeading(b *strings.Builder, title string) {
+	b.WriteString(title)
+	b.WriteByte('\n')
+	b.WriteString(strings.Repeat("=", len(title)))
+	b.WriteString("\n\n")
+}
+
+func renderTable(c Collection, cases bool) []byte {
+	var b strings.Builder
+	if len(c.Quality) > 0 {
+		if cases {
+			tableHeading(&b, "Quality cases")
+			for i, m := range buildCaseMatrices(c) {
+				if i > 0 {
+					b.WriteByte('\n')
+				}
+				fmt.Fprintf(&b, "suite: %s\n\n", m.Suite)
+				header := append([]string{"case"}, m.Columns...)
+				rows := make([][]string, 0, len(m.Rows))
+				for _, r := range m.Rows {
+					row := make([]string, 0, len(m.Columns)+1)
+					row = append(row, r.Case)
+					for _, col := range m.Columns {
+						row = append(row, r.Status[col])
+					}
+					rows = append(rows, row)
+				}
+				writeTextTable(&b, header, rows)
+			}
+		} else {
+			tableHeading(&b, "Quality baselines")
+			rows := qualityRows(c)
+			header := []string{"label", "suite", "model", "passed", "pass%", "hard", "engine", "quant", "backend", "ctx"}
+			table := make([][]string, 0, len(rows))
+			for _, r := range rows {
+				table = append(table, []string{
+					r.Label, r.Suite, r.Model,
+					fmt.Sprintf("%d/%d", r.Passed, r.Total),
+					fmt.Sprintf("%.1f%%", r.PassPct),
+					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
+					r.Engine, r.Quant, r.Backend, r.Context,
+				})
+			}
+			writeTextTable(&b, header, table)
+			for i, r := range rows {
+				if i == 0 {
+					b.WriteByte('\n')
+				}
+				fmt.Fprintf(&b, "  %s: %s\n", r.Label, r.File)
+				fmt.Fprintf(&b, "    os=%s hardware=%s\n", r.OS, r.Hardware)
+				fmt.Fprintf(&b, "    tags: %s\n", r.Tags)
+			}
+		}
+	}
+	if len(c.Quality) > 0 && len(c.Perf) > 0 {
+		b.WriteByte('\n')
+	}
+	if len(c.Perf) > 0 {
+		tableHeading(&b, "Performance baselines")
+		for i, p := range c.Perf {
+			r := p.Report
+			fp := r.Fingerprint
+			fmt.Fprintf(&b, "label: %s (%s)\n", p.Label, p.File)
+			model := r.Model.Name
+			if model == "" {
+				model = r.Model.ID
+			}
+			date := r.GeneratedAt
+			if date == "" {
+				date = fp.Date
+			}
+			fmt.Fprintf(&b, "model: %s (%s) engine=%s quant=%s runtime=%s os=%s date=%s\n",
+				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine),
+				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
+			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
+			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",
+				loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost)
+			if cfg := canonicalJSON(fp.Config); cfg != "" && cfg != "null" {
+				fmt.Fprintf(&b, "config: %s\n", cfg)
+			}
+			if i < len(c.Perf)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, p := range c.Perf {
+			header = append(header, p.Column)
+		}
+		rows := perfRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, p := range c.Perf {
+				if pm, ok := row.Values[p.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeTextTable(&b, header, table)
 	}
 	return []byte(b.String())
 }

@@ -113,6 +113,42 @@ func TestSnapshotCombinedJSON(t *testing.T) {
 	checkGolden(t, "combined.json", got)
 }
 
+func TestSnapshotQualityTable(t *testing.T) {
+	c, err := Load([]LabeledFile{
+		{Label: "after", Path: "testdata/quality.after.json"},
+		{Label: "before", Path: "testdata/quality.before.json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Perf = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "quality-table.txt", got)
+}
+
+func TestSnapshotQualityCasesTable(t *testing.T) {
+	c := loadFixtures(t)
+	c.Perf = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable, Cases: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "quality-cases-table.txt", got)
+}
+
+func TestSnapshotPerfTable(t *testing.T) {
+	c := loadFixtures(t)
+	c.Quality = nil
+	got, err := Render(c, RenderOptions{Format: FormatTable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, "perf-table.txt", got)
+}
+
 func TestQualityTableFieldsAndSortedTags(t *testing.T) {
 	c := loadFixtures(t)
 	c.Perf = nil
