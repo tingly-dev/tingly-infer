@@ -144,6 +144,18 @@ func TestMetadataRequestsCannotHang(t *testing.T) {
 		}
 	})
 
+	t.Run("scrapeBefore honors the run deadline", func(t *testing.T) {
+		srv := hungMetadataServer(t)
+		w := &worker{baseURL: srv.URL, client: srv.Client(), metaTimeout: 5 * time.Second}
+		start := time.Now()
+		if _, err := w.scrapeBefore(time.Now().Add(80 * time.Millisecond)); err == nil {
+			t.Fatal("expected scrape timeout error")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("scrapeBefore blocked for %s, want ~80ms", elapsed)
+		}
+	})
+
 	t.Run("waitReady fails at its deadline instead of hanging", func(t *testing.T) {
 		srv := hungMetadataServer(t)
 		w := &worker{baseURL: srv.URL, client: srv.Client(), readyTimeout: 250 * time.Millisecond, metaTimeout: 60 * time.Millisecond}

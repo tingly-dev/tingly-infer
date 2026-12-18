@@ -48,7 +48,7 @@ tasks:
   check:
     # GOOS=/GOARCH= clear an exported cross-compile environment for the `go
     # run` of the dispatcher itself; the go command treats empty as unset.
-    desc: Run the fast checks (fmt, generated, tidy, docs, vet, test) through script/check
+    desc: Run the fast checks (fmt, generated, tidy, docs, vet, cross, test, eval) through script/check
     cmds:
       - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check all {{.CLI_ARGS}}
 
@@ -61,6 +61,11 @@ tasks:
     desc: Run go vet on the tree and on the mlxspike-tagged spike code
     cmds:
       - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check vet {{.CLI_ARGS}}
+
+  check:cross:
+    desc: Cross-build and vet windows/amd64 to catch non-Unix build-tag breakage
+    cmds:
+      - GOOS= GOARCH= CGO_ENABLED=0 go run ./script/check cross {{.CLI_ARGS}}
 
   check:test:
     desc: Run the Go test suite once without the test cache

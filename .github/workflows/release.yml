@@ -68,6 +68,8 @@ jobs:
         run: go run ./script/check docs
       - name: Vet
         run: go run ./script/check vet
+      - name: Cross-build (windows/amd64)
+        run: go run ./script/check cross
       - name: Tests
         run: go run ./script/check test
 
