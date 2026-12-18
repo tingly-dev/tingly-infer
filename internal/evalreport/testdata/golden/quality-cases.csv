@@ -1,0 +1,5 @@
+suite,case,after,before
+demo,alpha,pass,pass
+demo,beta,fail,fail
+demo,delta,fail,-
+demo,gamma,-,pass

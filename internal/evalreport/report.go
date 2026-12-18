@@ -1,0 +1,1070 @@
+// Package evalreport builds read-only comparison tables from committed
+// quality evaluation baselines (tingly-infer/eval-baseline-v1) and local
+// performance reports (tingly-infer/eval-perf-v1). It never writes or modifies
+// the baseline files; input order is normalized by label, suite and model so
+// Markdown, CSV and JSON output are deterministic.
+package evalreport
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/eval"
+	"github.com/tingly-dev/tingly-infer/internal/evalperf"
+)
+
+const (
+	// ReportSchema identifies the combined JSON comparison document.
+	ReportSchema = "tingly-infer/eval-comparison-v1"
+
+	FormatMarkdown = "md"
+	FormatCSV      = "csv"
+	FormatJSON     = "json"
+)
+
+// DefaultPatterns are the committed baseline locations used when --files is
+// omitted.
+var DefaultPatterns = []string{
+	filepath.Join("eval", "baselines", "*.json"),
+	filepath.Join("eval", "perf", "*.json"),
+}
+
+// LabeledFile is one resolved baseline file and its display label.
+type LabeledFile struct {
+	Label string
+	Path  string
+}
+
+// QualityBaseline is one loaded quality evaluation baseline.
+type QualityBaseline struct {
+	Label    string
+	Column   string
+	File     string
+	Baseline eval.Baseline
+}
+
+// PerfBaseline is one loaded performance report.
+type PerfBaseline struct {
+	Label  string
+	Column string
+	File   string
+	Report evalperf.Report
+}
+
+// Collection is the set of loaded baselines split by kind.
+type Collection struct {
+	Quality []QualityBaseline
+	Perf    []PerfBaseline
+}
+
+// RenderOptions selects the output format and quality case-matrix mode.
+type RenderOptions struct {
+	Format string
+	Cases  bool
+}
+
+// Expand resolves baseline paths or globs. Literal paths must exist. When
+// requireEach is true every pattern must match at least one file; when false
+// unmatched patterns (used for the default locations) are skipped. Duplicates
+// are removed while preserving discovery order.
+func Expand(patterns []string, requireEach bool) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range patterns {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		var matches []string
+		if strings.ContainsAny(p, "*?[") {
+			m, err := filepath.Glob(p)
+			if err != nil {
+				return nil, fmt.Errorf("invalid file pattern %q: %v", p, err)
+			}
+			matches = m
+		} else {
+			matches = []string{p}
+		}
+		if len(matches) == 0 {
+			if requireEach {
+				return nil, fmt.Errorf("--files pattern %q matched no files", p)
+			}
+			continue
+		}
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil {
+				if requireEach {
+					return nil, fmt.Errorf("baseline file %s: %v", m, err)
+				}
+				continue
+			}
+			if info.IsDir() {
+				return nil, fmt.Errorf("baseline path %s is a directory, want a JSON file", m)
+			}
+			key := filepath.Clean(m)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// AssignLabels pairs resolved files with display labels. Label specs are
+// either "NAME=FILE_OR_GLOB" (explicit mapping to selected files) or plain
+// "NAME" values assigned positionally to unlabelled files in input order.
+// Files without a label use their filename stem.
+func AssignLabels(files, specs []string) ([]LabeledFile, error) {
+	absOf := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			return filepath.Clean(a)
+		}
+		return filepath.Clean(p)
+	}
+	selected := map[string]int{}
+	for i, f := range files {
+		selected[absOf(f)] = i
+	}
+	assigned := make([]string, len(files))
+	var plain []string
+	for _, spec := range specs {
+		s := strings.TrimSpace(spec)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "=") {
+			parts := strings.SplitN(s, "=", 2)
+			name := strings.TrimSpace(parts[0])
+			pattern := strings.TrimSpace(parts[1])
+			if name == "" || pattern == "" {
+				return nil, fmt.Errorf("--label %q must be NAME=PATH_OR_GLOB with both parts non-empty", s)
+			}
+			matches, err := Expand([]string{pattern}, true)
+			if err != nil {
+				return nil, fmt.Errorf("--label %s: %v", s, err)
+			}
+			hit := false
+			for _, m := range matches {
+				idx, ok := selected[absOf(m)]
+				if !ok {
+					continue
+				}
+				assigned[idx] = name
+				hit = true
+			}
+			if !hit {
+				return nil, fmt.Errorf("--label %s: pattern %q does not match any selected --files entry", s, pattern)
+			}
+			continue
+		}
+		plain = append(plain, s)
+	}
+	next := 0
+	for i := range assigned {
+		if assigned[i] != "" {
+			continue
+		}
+		if next < len(plain) {
+			assigned[i] = plain[next]
+			next++
+		}
+	}
+	if next < len(plain) {
+		return nil, fmt.Errorf("--label: got %d positional labels for %d unlabelled file(s)", len(plain), next)
+	}
+	out := make([]LabeledFile, len(files))
+	for i, f := range files {
+		label := assigned[i]
+		if label == "" {
+			base := filepath.Base(f)
+			label = strings.TrimSuffix(base, filepath.Ext(base))
+			if label == "" {
+				label = f
+			}
+		}
+		out[i] = LabeledFile{Label: label, Path: f}
+	}
+	return out, nil
+}
+
+// Load reads every labeled file, detects its baseline kind from the top-level
+// schema, validates it and returns a deterministically sorted collection.
+// Malformed or unknown files fail with an error naming the file.
+func Load(files []LabeledFile) (Collection, error) {
+	var c Collection
+	for _, f := range files {
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			return Collection{}, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		var probe struct {
+			Schema string `json:"schema"`
+		}
+		if err := json.Unmarshal(data, &probe); err != nil {
+			return Collection{}, fmt.Errorf("%s: invalid JSON: %v", f.Path, err)
+		}
+		switch probe.Schema {
+		case eval.BaselineSchema:
+			b, err := eval.LoadBaseline(f.Path)
+			if err != nil {
+				return Collection{}, err
+			}
+			c.Quality = append(c.Quality, QualityBaseline{Label: f.Label, File: f.Path, Baseline: *b})
+		case evalperf.Schema:
+			r, err := evalperf.ParseReport(data)
+			if err != nil {
+				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
+			}
+			c.Perf = append(c.Perf, PerfBaseline{Label: f.Label, File: f.Path, Report: r})
+		case "":
+			return Collection{}, fmt.Errorf("%s: missing schema field (want %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema)
+		default:
+			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema)
+		}
+	}
+	sortQuality(c.Quality)
+	sortPerf(c.Perf)
+	assignColumns(&c)
+	return c, nil
+}
+
+func sortQuality(q []QualityBaseline) {
+	sort.SliceStable(q, func(i, j int) bool {
+		a, b := q[i], q[j]
+		if a.Label != b.Label {
+			return a.Label < b.Label
+		}
+		if a.Baseline.Suite != b.Baseline.Suite {
+			return a.Baseline.Suite < b.Baseline.Suite
+		}
+		if a.Baseline.Model != b.Baseline.Model {
+			return a.Baseline.Model < b.Baseline.Model
+		}
+		return a.File < b.File
+	})
+}
+
+func sortPerf(p []PerfBaseline) {
+	sort.SliceStable(p, func(i, j int) bool {
+		a, b := p[i], p[j]
+		if a.Label != b.Label {
+			return a.Label < b.Label
+		}
+		if a.Report.Model.Name != b.Report.Model.Name {
+			return a.Report.Model.Name < b.Report.Model.Name
+		}
+		if a.Report.Fingerprint.OS != b.Report.Fingerprint.OS {
+			return a.Report.Fingerprint.OS < b.Report.Fingerprint.OS
+		}
+		return a.File < b.File
+	})
+}
+
+// assignColumns gives every baseline a unique column name for column-oriented
+// tables. Duplicate labels get a deterministic #2, #3 suffix.
+func assignColumns(c *Collection) {
+	seen := map[string]int{}
+	for i := range c.Quality {
+		label := c.Quality[i].Label
+		seen[label]++
+		if seen[label] == 1 {
+			c.Quality[i].Column = label
+		} else {
+			c.Quality[i].Column = fmt.Sprintf("%s#%d", label, seen[label])
+		}
+	}
+	seen = map[string]int{}
+	for i := range c.Perf {
+		label := c.Perf[i].Label
+		seen[label]++
+		if seen[label] == 1 {
+			c.Perf[i].Column = label
+		} else {
+			c.Perf[i].Column = fmt.Sprintf("%s#%d", label, seen[label])
+		}
+	}
+}
+
+// Render formats the collection as Markdown, CSV or JSON.
+func Render(c Collection, opts RenderOptions) ([]byte, error) {
+	switch opts.Format {
+	case FormatMarkdown, "":
+		return renderMarkdown(c, opts.Cases), nil
+	case FormatCSV:
+		return renderCSV(c, opts.Cases)
+	case FormatJSON:
+		return renderJSON(c, opts.Cases)
+	default:
+		return nil, fmt.Errorf("unknown format %q: use md, csv or json", opts.Format)
+	}
+}
+
+// ---- derived quality values ----
+
+func configString(cfg map[string]any, key string) string {
+	v, ok := cfg[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func configInt(cfg map[string]any, key string) *int {
+	v, ok := cfg[key]
+	if !ok || v == nil {
+		return nil
+	}
+	switch t := v.(type) {
+	case float64:
+		if math.Trunc(t) != t {
+			return nil
+		}
+		n := int(t)
+		return &n
+	case int:
+		n := t
+		return &n
+	case json.Number:
+		n, err := t.Int64()
+		if err != nil {
+			return nil
+		}
+		iv := int(n)
+		return &iv
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
+			return &n
+		}
+	}
+	return nil
+}
+
+func hardwareSummary(hw eval.Hardware) string {
+	parts := make([]string, 0, 4)
+	cpu := strings.TrimSpace(hw.CPUModel)
+	if cpu == "" {
+		cpu = "unknown"
+	}
+	parts = append(parts, cpu)
+	if hw.Cores > 0 {
+		parts = append(parts, fmt.Sprintf("%d cores", hw.Cores))
+	}
+	if hw.RAMBytes > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f GiB", float64(hw.RAMBytes)/(1<<30)))
+	}
+	gpu := strings.TrimSpace(hw.GPU)
+	if gpu == "" {
+		gpu = "-"
+	}
+	parts = append(parts, "gpu="+gpu)
+	return strings.Join(parts, ", ")
+}
+
+func perfHardwareSummary(hw evalperf.Hardware) string {
+	return hardwareSummary(eval.Hardware{CPUModel: hw.CPUModel, Cores: hw.Cores, RAMBytes: hw.RAMBytes, GPU: hw.GPU})
+}
+
+func loadString(load []float64) string {
+	if len(load) < 3 {
+		return "-"
+	}
+	return fmt.Sprintf("%.2f/%.2f/%.2f", load[0], load[1], load[2])
+}
+
+func defaultString(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func contextString(p *int) string {
+	if p == nil {
+		return "-"
+	}
+	return strconv.Itoa(*p)
+}
+
+func tagsString(tags map[string]eval.TagSummary) string {
+	if len(tags) == 0 {
+		return "-"
+	}
+	names := make([]string, 0, len(tags))
+	for name := range tags {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		ts := tags[name]
+		parts = append(parts, fmt.Sprintf("%s=%d/%d", name, ts.Passed, ts.Total))
+	}
+	return strings.Join(parts, "; ")
+}
+
+type qualityRow struct {
+	Label, Column, File, Suite, Model, Date string
+	OS, Hardware, Engine, Quant, Backend    string
+	Context                                 string
+	Passed, Failed, Total                   int
+	PassPct                                 float64
+	HardPassed, HardTotal                   int
+	Tags                                    string
+	Baseline                                eval.Baseline
+}
+
+func qualityRows(c Collection) []qualityRow {
+	rows := make([]qualityRow, 0, len(c.Quality))
+	for _, q := range c.Quality {
+		b := q.Baseline
+		fp := b.Fingerprint
+		backend := configString(fp.Config, "backend")
+		if backend == "" {
+			backend = configString(fp.Config, "mode")
+		}
+		pct := 0.0
+		if b.Summary.Total > 0 {
+			pct = float64(b.Summary.Passed) / float64(b.Summary.Total) * 100
+		} else if b.Summary.PassRate != 0 {
+			pct = b.Summary.PassRate * 100
+		}
+		rows = append(rows, qualityRow{
+			Label:      q.Label,
+			Column:     q.Column,
+			File:       q.File,
+			Suite:      b.Suite,
+			Model:      b.Model,
+			Date:       b.Date,
+			OS:         defaultString(fp.OS),
+			Hardware:   hardwareSummary(fp.Hardware),
+			Engine:     defaultString(fp.Engine),
+			Quant:      defaultString(fp.Quant),
+			Backend:    defaultString(backend),
+			Context:    contextString(configInt(fp.Config, "context")),
+			Passed:     b.Summary.Passed,
+			Failed:     b.Summary.Failed,
+			Total:      b.Summary.Total,
+			PassPct:    pct,
+			HardPassed: b.Summary.HardChecks.Passed,
+			HardTotal:  b.Summary.HardChecks.Total,
+			Tags:       tagsString(b.Summary.Tags),
+			Baseline:   b,
+		})
+	}
+	return rows
+}
+
+// ---- case matrix ----
+
+type caseMatrix struct {
+	Suite   string
+	Columns []string
+	Rows    []caseMatrixRow
+}
+
+type caseMatrixRow struct {
+	Case   string
+	Status map[string]string
+}
+
+func buildCaseMatrices(c Collection) []caseMatrix {
+	suiteSet := map[string]bool{}
+	for _, q := range c.Quality {
+		suiteSet[q.Baseline.Suite] = true
+	}
+	suites := make([]string, 0, len(suiteSet))
+	for s := range suiteSet {
+		suites = append(suites, s)
+	}
+	sort.Strings(suites)
+
+	var out []caseMatrix
+	for _, suite := range suites {
+		m := caseMatrix{Suite: suite}
+		caseSet := map[string]bool{}
+		statusByCol := map[string]map[string]string{}
+		for _, q := range c.Quality {
+			if q.Baseline.Suite != suite {
+				continue
+			}
+			m.Columns = append(m.Columns, q.Column)
+			byCase := map[string]string{}
+			for _, cs := range q.Baseline.Cases {
+				status := cs.Status
+				if status == "" {
+					status = "-"
+				}
+				byCase[cs.ID] = status
+				caseSet[cs.ID] = true
+			}
+			statusByCol[q.Column] = byCase
+		}
+		ids := make([]string, 0, len(caseSet))
+		for id := range caseSet {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			row := caseMatrixRow{Case: id, Status: map[string]string{}}
+			for _, col := range m.Columns {
+				if st, ok := statusByCol[col][id]; ok {
+					row.Status[col] = st
+				} else {
+					row.Status[col] = "-"
+				}
+			}
+			m.Rows = append(m.Rows, row)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// ---- perf metrics ----
+
+type perfMetric struct {
+	Name      string
+	Unit      string
+	Direction string
+	Tolerance float64
+	Median    float64
+	Min       float64
+	Max       float64
+	N         int
+	Stat      bench.Stat
+}
+
+func perfMetrics(r evalperf.Report) []perfMetric {
+	ms := r.Metrics()
+	out := make([]perfMetric, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, perfMetric{
+			Name:      m.Name,
+			Unit:      m.Unit,
+			Direction: string(m.Direction),
+			Tolerance: m.Tolerance,
+			Median:    m.Value.Median,
+			Min:       m.Value.Min,
+			Max:       m.Value.Max,
+			N:         m.Value.N,
+			Stat:      m.Value,
+		})
+	}
+	return out
+}
+
+type perfTableRow struct {
+	Name        string
+	Unit        string
+	Values      map[string]perfMetric
+	ColumnOrder []string
+}
+
+// perfRows builds the union of metric names in first-seen order across the
+// sorted baselines.
+func perfRows(c Collection) []perfTableRow {
+	order := []string{}
+	meta := map[string]perfMetric{}
+	byBaseline := make([]map[string]perfMetric, len(c.Perf))
+	for i, p := range c.Perf {
+		ms := perfMetrics(p.Report)
+		m := make(map[string]perfMetric, len(ms))
+		for _, pm := range ms {
+			m[pm.Name] = pm
+			if _, ok := meta[pm.Name]; !ok {
+				meta[pm.Name] = pm
+				order = append(order, pm.Name)
+			}
+		}
+		byBaseline[i] = m
+	}
+	rows := make([]perfTableRow, 0, len(order))
+	for _, name := range order {
+		row := perfTableRow{Name: name, Unit: meta[name].Unit, Values: map[string]perfMetric{}}
+		for i, p := range c.Perf {
+			if pm, ok := byBaseline[i][name]; ok {
+				row.Values[p.Column] = pm
+			}
+			row.ColumnOrder = append(row.ColumnOrder, p.Column)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// displayUnit converts millisecond rows whose median reaches one second to
+// seconds for readability; all other units pass through unchanged.
+func displayUnit(unit string, row perfTableRow) (string, float64) {
+	if unit == "ms" {
+		for _, col := range row.ColumnOrder {
+			if pm, ok := row.Values[col]; ok && math.Abs(pm.Median) >= 1000 {
+				return "s", 0.001
+			}
+		}
+	}
+	return unit, 1
+}
+
+func decimalsFor(v float64) int {
+	a := math.Abs(v)
+	switch {
+	case a == 0:
+		return 0
+	case a >= 1000:
+		return 0
+	case a >= 100:
+		return 1
+	case a >= 10:
+		return 2
+	case a >= 1:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func formatNumber(v float64) string {
+	return fmt.Sprintf("%.*f", decimalsFor(v), v)
+}
+
+func withUnit(s, unit string) string {
+	switch unit {
+	case "", "count":
+		return s
+	case "%":
+		return s + "%"
+	default:
+		return s + " " + unit
+	}
+}
+
+func formatPerfCell(pm perfMetric, unit string, scale float64) string {
+	if pm.N == 0 {
+		return "-"
+	}
+	median := pm.Median * scale
+	dec := decimalsFor(median)
+	fmtNum := func(v float64) string { return fmt.Sprintf("%.*f", dec, v) }
+	if pm.Min == pm.Max {
+		return withUnit(fmtNum(median), unit)
+	}
+	return withUnit(fmt.Sprintf("%s (%s-%s)", fmtNum(median), fmtNum(pm.Min*scale), fmtNum(pm.Max*scale)), unit)
+}
+
+// ---- Markdown ----
+
+func mdCell(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func writeMDTable(b *strings.Builder, header []string, rows [][]string) {
+	b.WriteByte('|')
+	for _, h := range header {
+		b.WriteString(" ")
+		b.WriteString(mdCell(h))
+		b.WriteString(" |")
+	}
+	b.WriteByte('\n')
+	b.WriteByte('|')
+	for range header {
+		b.WriteString("---|")
+	}
+	b.WriteByte('\n')
+	for _, row := range rows {
+		b.WriteByte('|')
+		for _, cell := range row {
+			b.WriteString(" ")
+			b.WriteString(mdCell(cell))
+			b.WriteString(" |")
+		}
+		b.WriteByte('\n')
+	}
+}
+
+func renderMarkdown(c Collection, cases bool) []byte {
+	var b strings.Builder
+	if len(c.Quality) > 0 {
+		if cases {
+			b.WriteString("## Quality cases\n")
+			for _, m := range buildCaseMatrices(c) {
+				fmt.Fprintf(&b, "\n### Suite: %s\n\n", m.Suite)
+				header := append([]string{"case"}, m.Columns...)
+				rows := make([][]string, 0, len(m.Rows))
+				for _, r := range m.Rows {
+					row := make([]string, 0, len(m.Columns)+1)
+					row = append(row, r.Case)
+					for _, col := range m.Columns {
+						row = append(row, r.Status[col])
+					}
+					rows = append(rows, row)
+				}
+				writeMDTable(&b, header, rows)
+			}
+		} else {
+			b.WriteString("## Quality baselines\n\n")
+			rows := qualityRows(c)
+			header := []string{"label", "file", "suite", "model", "os", "hardware", "engine", "quant", "backend", "context", "passed/total", "pass %", "hard checks", "tags"}
+			table := make([][]string, 0, len(rows))
+			for _, r := range rows {
+				table = append(table, []string{
+					r.Label, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					fmt.Sprintf("%d/%d", r.Passed, r.Total),
+					fmt.Sprintf("%.1f%%", r.PassPct),
+					fmt.Sprintf("%d/%d", r.HardPassed, r.HardTotal),
+					r.Tags,
+				})
+			}
+			writeMDTable(&b, header, table)
+		}
+	}
+	if len(c.Quality) > 0 && len(c.Perf) > 0 {
+		b.WriteByte('\n')
+	}
+	if len(c.Perf) > 0 {
+		b.WriteString("## Performance baselines\n\n")
+		for i, p := range c.Perf {
+			r := p.Report
+			fp := r.Fingerprint
+			fmt.Fprintf(&b, "label: %s (%s)\n", p.Label, p.File)
+			model := r.Model.Name
+			if model == "" {
+				model = r.Model.ID
+			}
+			date := r.GeneratedAt
+			if date == "" {
+				date = fp.Date
+			}
+			fmt.Fprintf(&b, "model: %s (%s) engine=%s quant=%s runtime=%s os=%s date=%s\n",
+				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine),
+				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
+			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
+			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",
+				loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost)
+			if cfg := canonicalJSON(fp.Config); cfg != "" && cfg != "null" {
+				fmt.Fprintf(&b, "config: %s\n", cfg)
+			}
+			if i < len(c.Perf)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, p := range c.Perf {
+			header = append(header, p.Column)
+		}
+		rows := perfRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, p := range c.Perf {
+				if pm, ok := row.Values[p.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeMDTable(&b, header, table)
+	}
+	return []byte(b.String())
+}
+
+func canonicalJSON(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// ---- CSV ----
+
+func renderCSV(c Collection, cases bool) ([]byte, error) {
+	var buf bytes.Buffer
+	wrote := false
+	if len(c.Quality) > 0 {
+		var rows [][]string
+		var header []string
+		if cases {
+			header = []string{"suite", "case"}
+			for _, q := range c.Quality {
+				header = append(header, q.Column)
+			}
+			statusByCol := map[string]map[string]string{}
+			for _, q := range c.Quality {
+				m := map[string]string{}
+				for _, cs := range q.Baseline.Cases {
+					st := cs.Status
+					if st == "" {
+						st = "-"
+					}
+					m[cs.ID] = st
+				}
+				statusByCol[q.Column] = m
+			}
+			suiteCols := map[string][]string{}
+			caseSets := map[string]map[string]bool{}
+			for _, q := range c.Quality {
+				suite := q.Baseline.Suite
+				suiteCols[suite] = append(suiteCols[suite], q.Column)
+				if caseSets[suite] == nil {
+					caseSets[suite] = map[string]bool{}
+				}
+				for _, cs := range q.Baseline.Cases {
+					caseSets[suite][cs.ID] = true
+				}
+			}
+			suites := make([]string, 0, len(suiteCols))
+			for s := range suiteCols {
+				suites = append(suites, s)
+			}
+			sort.Strings(suites)
+			for _, suite := range suites {
+				ids := make([]string, 0, len(caseSets[suite]))
+				for id := range caseSets[suite] {
+					ids = append(ids, id)
+				}
+				sort.Strings(ids)
+				suiteSet := map[string]bool{}
+				for _, col := range suiteCols[suite] {
+					suiteSet[col] = true
+				}
+				for _, id := range ids {
+					row := []string{suite, id}
+					for _, q := range c.Quality {
+						if !suiteSet[q.Column] {
+							row = append(row, "-")
+							continue
+						}
+						if st, ok := statusByCol[q.Column][id]; ok {
+							row = append(row, st)
+						} else {
+							row = append(row, "-")
+						}
+					}
+					rows = append(rows, row)
+				}
+			}
+		} else {
+			header = []string{"label", "file", "suite", "model", "os", "hardware", "engine", "quant", "backend", "context", "passed", "total", "pass_pct", "hard_checks_passed", "hard_checks_total", "tags"}
+			for _, r := range qualityRows(c) {
+				rows = append(rows, []string{
+					r.Label, r.File, r.Suite, r.Model, r.OS, r.Hardware, r.Engine, r.Quant, r.Backend, r.Context,
+					strconv.Itoa(r.Passed), strconv.Itoa(r.Total), fmt.Sprintf("%.1f", r.PassPct),
+					strconv.Itoa(r.HardPassed), strconv.Itoa(r.HardTotal), r.Tags,
+				})
+			}
+		}
+		if err := writeCSVTable(&buf, header, rows); err != nil {
+			return nil, err
+		}
+		wrote = true
+	}
+	if len(c.Perf) > 0 {
+		if wrote {
+			buf.WriteByte('\n')
+		}
+		header := []string{"metric", "unit"}
+		for _, p := range c.Perf {
+			header = append(header, p.Column)
+		}
+		rows := perfRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, p := range c.Perf {
+				if pm, ok := row.Values[p.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		if err := writeCSVTable(&buf, header, table); err != nil {
+			return nil, err
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func writeCSVTable(w io.Writer, header []string, rows [][]string) error {
+	cw := csv.NewWriter(w)
+	if err := cw.Write(header); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := cw.Write(row); err != nil {
+			return err
+		}
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+// ---- JSON ----
+
+type jsonDocument struct {
+	Schema  string           `json:"schema"`
+	Quality []qualityJSON    `json:"quality,omitempty"`
+	Perf    []perfJSON       `json:"perf,omitempty"`
+	Cases   []caseMatrixJSON `json:"cases,omitempty"`
+}
+
+type qualityJSON struct {
+	Label       string                     `json:"label"`
+	Column      string                     `json:"column"`
+	File        string                     `json:"file"`
+	Suite       string                     `json:"suite"`
+	Model       string                     `json:"model"`
+	Date        string                     `json:"date"`
+	OS          string                     `json:"os"`
+	Hardware    eval.Hardware              `json:"hardware"`
+	Engine      string                     `json:"engine"`
+	Quant       string                     `json:"quant"`
+	Backend     string                     `json:"backend"`
+	Context     *int                       `json:"context,omitempty"`
+	Passed      int                        `json:"passed"`
+	Failed      int                        `json:"failed"`
+	Total       int                        `json:"total"`
+	PassRate    float64                    `json:"pass_rate"`
+	PassPct     float64                    `json:"pass_pct"`
+	HardChecks  eval.HardChecks            `json:"hard_checks"`
+	Tags        map[string]eval.TagSummary `json:"tags"`
+	Fingerprint eval.Fingerprint           `json:"fingerprint"`
+}
+
+type perfJSON struct {
+	Label       string               `json:"label"`
+	Column      string               `json:"column"`
+	File        string               `json:"file"`
+	Model       string               `json:"model"`
+	GeneratedAt string               `json:"generated_at"`
+	Fingerprint evalperf.Fingerprint `json:"fingerprint"`
+	ModelInfo   evalperf.ModelInfo   `json:"model_info"`
+	Metrics     []perfMetricJSON     `json:"metrics"`
+	Notes       []string             `json:"notes,omitempty"`
+}
+
+type perfMetricJSON struct {
+	Name      string  `json:"name"`
+	Unit      string  `json:"unit"`
+	Direction string  `json:"direction"`
+	Tolerance float64 `json:"tolerance"`
+	Median    float64 `json:"median"`
+	Min       float64 `json:"min"`
+	Max       float64 `json:"max"`
+	N         int     `json:"n"`
+}
+
+type caseMatrixJSON struct {
+	Suite     string              `json:"suite"`
+	Baselines []string            `json:"baselines"`
+	Rows      []caseMatrixRowJSON `json:"rows"`
+}
+
+type caseMatrixRowJSON struct {
+	Case   string            `json:"case"`
+	Status map[string]string `json:"status"`
+}
+
+func renderJSON(c Collection, cases bool) ([]byte, error) {
+	doc := jsonDocument{Schema: ReportSchema}
+	for _, q := range c.Quality {
+		b := q.Baseline
+		fp := b.Fingerprint
+		backend := configString(fp.Config, "backend")
+		if backend == "" {
+			backend = configString(fp.Config, "mode")
+		}
+		pct := 0.0
+		if b.Summary.Total > 0 {
+			pct = float64(b.Summary.Passed) / float64(b.Summary.Total) * 100
+		} else if b.Summary.PassRate != 0 {
+			pct = b.Summary.PassRate * 100
+		}
+		tags := b.Summary.Tags
+		if tags == nil {
+			tags = map[string]eval.TagSummary{}
+		}
+		doc.Quality = append(doc.Quality, qualityJSON{
+			Label: q.Label, Column: q.Column, File: q.File, Suite: b.Suite, Model: b.Model, Date: b.Date,
+			OS: fp.OS, Hardware: fp.Hardware, Engine: fp.Engine, Quant: fp.Quant, Backend: backend,
+			Context: configInt(fp.Config, "context"),
+			Passed:  b.Summary.Passed, Failed: b.Summary.Failed, Total: b.Summary.Total,
+			PassRate: b.Summary.PassRate, PassPct: pct, HardChecks: b.Summary.HardChecks, Tags: tags,
+			Fingerprint: fp,
+		})
+	}
+	for _, p := range c.Perf {
+		r := p.Report
+		entry := perfJSON{
+			Label: p.Label, Column: p.Column, File: p.File,
+			Model: r.Model.Name, GeneratedAt: r.GeneratedAt,
+			Fingerprint: r.Fingerprint, ModelInfo: r.Model, Notes: r.Notes,
+		}
+		for _, m := range perfMetrics(r) {
+			entry.Metrics = append(entry.Metrics, perfMetricJSON{
+				Name: m.Name, Unit: m.Unit, Direction: m.Direction, Tolerance: m.Tolerance,
+				Median: m.Median, Min: m.Min, Max: m.Max, N: m.N,
+			})
+		}
+		doc.Perf = append(doc.Perf, entry)
+	}
+	if cases && len(c.Quality) > 0 {
+		for _, m := range buildCaseMatrices(c) {
+			jm := caseMatrixJSON{Suite: m.Suite, Baselines: m.Columns}
+			for _, r := range m.Rows {
+				jm.Rows = append(jm.Rows, caseMatrixRowJSON{Case: r.Case, Status: r.Status})
+			}
+			doc.Cases = append(doc.Cases, jm)
+		}
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// errNoFiles is returned by the CLI when default discovery finds no baselines.
+var errNoFiles = errors.New("no baseline files found")
+
+// DefaultFiles resolves the default baseline locations, returning an error
+// when neither eval/baselines/*.json nor eval/perf/*.json matches anything.
+func DefaultFiles() ([]string, error) {
+	files, err := Expand(DefaultPatterns, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%w in %s or %s", errNoFiles, DefaultPatterns[0], DefaultPatterns[1])
+	}
+	return files, nil
+}

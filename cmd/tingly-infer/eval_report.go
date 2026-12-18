@@ -1,0 +1,141 @@
+package main
+
+// eval-report compares committed or ad-hoc baseline files (quality baselines
+// and local performance reports) and prints a deterministic Markdown, CSV or
+// JSON table. It is read-only: input baselines are never modified.
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/tingly-dev/tingly-infer/internal/evalreport"
+)
+
+type evalReportExitError struct {
+	code int
+	msg  string
+}
+
+func (e *evalReportExitError) Error() string { return e.msg }
+
+// stringListFlag collects repeatable flag values.
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringListFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func runEvalReport(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("eval-report", flag.ContinueOnError)
+	fs.SetOutput(out)
+	var filesFlag, labelsFlag stringListFlag
+	fs.Var(&filesFlag, "files", "baseline file or glob; repeatable or comma-separated (default all eval/baselines/*.json and eval/perf/*.json)")
+	fs.Var(&labelsFlag, "label", "column label NAME=FILE|GLOB, or positional NAME; repeatable; comma-separated plain names")
+	format := fs.String("format", "md", "output format: md, csv or json")
+	outPath := fs.String("out", "", "write output to this file (default stdout; - writes stdout)")
+	cases := fs.Bool("cases", false, "quality baselines: print per-case pass/fail matrices instead of the summary table")
+	fs.Usage = func() {
+		fmt.Fprintln(out, "usage: tingly-infer eval-report [--files <path|glob>]... [--label NAME=PATH]... [--format md|csv|json] [--out <file>] [--cases]")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return &evalReportExitError{code: 2, msg: err.Error()}
+	}
+	if fs.NArg() > 0 {
+		return &evalReportExitError{code: 2, msg: fmt.Sprintf("unexpected arguments: %s", strings.Join(fs.Args(), " "))}
+	}
+	switch *format {
+	case evalreport.FormatMarkdown, evalreport.FormatCSV, evalreport.FormatJSON:
+	default:
+		return &evalReportExitError{code: 2, msg: fmt.Sprintf("--format must be md, csv or json, got %q", *format)}
+	}
+
+	patterns := splitFileList(filesFlag)
+	var resolved []string
+	var err error
+	if len(patterns) == 0 {
+		resolved, err = evalreport.DefaultFiles()
+	} else {
+		resolved, err = evalreport.Expand(patterns, true)
+		if err == nil && len(resolved) == 0 {
+			err = errors.New("no baseline files matched --files")
+		}
+	}
+	if err != nil {
+		return &evalReportExitError{code: 1, msg: err.Error()}
+	}
+
+	labels := splitLabelList(labelsFlag)
+	labeled, err := evalreport.AssignLabels(resolved, labels)
+	if err != nil {
+		return &evalReportExitError{code: 2, msg: err.Error()}
+	}
+	coll, err := evalreport.Load(labeled)
+	if err != nil {
+		return &evalReportExitError{code: 1, msg: err.Error()}
+	}
+	data, err := evalreport.Render(coll, evalreport.RenderOptions{Format: *format, Cases: *cases})
+	if err != nil {
+		return &evalReportExitError{code: 1, msg: err.Error()}
+	}
+	if *outPath != "" && *outPath != "-" {
+		if dir := filepath.Dir(*outPath); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return &evalReportExitError{code: 1, msg: err.Error()}
+			}
+		}
+		if err := os.WriteFile(*outPath, data, 0o644); err != nil {
+			return &evalReportExitError{code: 1, msg: err.Error()}
+		}
+		return nil
+	}
+	if _, err := out.Write(data); err != nil {
+		return &evalReportExitError{code: 1, msg: err.Error()}
+	}
+	return nil
+}
+
+func splitFileList(vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
+// splitLabelList keeps "NAME=GLOB" specs intact (a glob may contain commas)
+// and splits plain positional label lists on commas.
+func splitLabelList(vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		if strings.Contains(v, "=") {
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+			continue
+		}
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}

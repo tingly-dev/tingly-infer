@@ -1,0 +1,205 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func evalReportFixture(t *testing.T, name string) string {
+	t.Helper()
+	return filepath.Join("..", "..", "internal", "evalreport", "testdata", name)
+}
+
+func TestRunEvalReportDefaultDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "eval", "baselines"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "eval", "perf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyFile := func(src, dst string) {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyFile(evalReportFixture(t, "quality.before.json"), filepath.Join(dir, "eval", "baselines", "demo.model-a.json"))
+	copyFile(evalReportFixture(t, "perf.a.json"), filepath.Join(dir, "eval", "perf", "perf.a.json"))
+	t.Chdir(dir)
+
+	var out bytes.Buffer
+	if err := runEvalReport(nil, &out); err != nil {
+		t.Fatalf("runEvalReport: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "## Quality baselines") || !strings.Contains(text, "## Performance baselines") {
+		t.Fatalf("default output missing sections:\n%s", text)
+	}
+	if !strings.Contains(text, "eval/baselines/demo.model-a.json") || !strings.Contains(text, "eval/perf/perf.a.json") {
+		t.Fatalf("default output missing discovered paths:\n%s", text)
+	}
+}
+
+func TestRunEvalReportFlagsFormatsAndOut(t *testing.T) {
+	qBefore := evalReportFixture(t, "quality.before.json")
+	qAfter := evalReportFixture(t, "quality.after.json")
+	pA := evalReportFixture(t, "perf.a.json")
+	outFile := filepath.Join(t.TempDir(), "nested", "report.csv")
+
+	args := []string{
+		"--files", qBefore + "," + qAfter,
+		"--files", pA,
+		"--label", "before=" + qBefore,
+		"--label", "after=" + qAfter,
+		"--format", "csv",
+		"--out", outFile,
+	}
+	var stdout bytes.Buffer
+	if err := runEvalReport(args, &stdout); err != nil {
+		t.Fatalf("runEvalReport csv: %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("--out wrote to stdout too: %q", stdout.String())
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read --out: %v", err)
+	}
+	if !strings.Contains(string(data), "label,file,suite,model,") || !strings.Contains(string(data), "metric,unit,perf.a") {
+		t.Fatalf("csv output missing tables:\n%s", data)
+	}
+
+	// JSON via --format json to stdout.
+	var buf bytes.Buffer
+	if err := runEvalReport([]string{
+		"--files", qBefore, "--files", qAfter,
+		"--format", "json",
+	}, &buf); err != nil {
+		t.Fatalf("runEvalReport json: %v", err)
+	}
+	var doc struct {
+		Schema  string `json:"schema"`
+		Quality []struct {
+			Label string `json:"label"`
+		} `json:"quality"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid json stdout: %v", err)
+	}
+	if doc.Schema != "tingly-infer/eval-comparison-v1" || len(doc.Quality) != 2 {
+		t.Fatalf("unexpected JSON doc: %+v", doc)
+	}
+
+	// --cases switches quality output to case matrices.
+	buf.Reset()
+	if err := runEvalReport([]string{
+		"--files", qBefore + "," + qAfter,
+		"--label", "before=" + qBefore + ",never", // comma stays inside explicit spec, so reject below
+		"--cases",
+	}, &buf); err == nil {
+		// The label value contains a comma but "=" makes it a single spec with a
+		// pattern that matches nothing; it must be rejected.
+		t.Fatal("malformed label spec accepted")
+	}
+	buf.Reset()
+	if err := runEvalReport([]string{
+		"--files", qBefore + "," + qAfter,
+		"--label", "before=" + qBefore,
+		"--label", "after=" + qAfter,
+		"--cases",
+	}, &buf); err != nil {
+		t.Fatalf("runEvalReport cases: %v", err)
+	}
+	if !strings.Contains(buf.String(), "### Suite: demo") || !strings.Contains(buf.String(), "| delta | fail | - |") {
+		t.Fatalf("cases output unexpected:\n%s", buf.String())
+	}
+
+	// Positional labels applied in --files discovery order.
+	buf.Reset()
+	if err := runEvalReport([]string{
+		"--files", qBefore + "," + qAfter,
+		"--label", "first,second",
+	}, &buf); err != nil {
+		t.Fatalf("positional labels: %v", err)
+	}
+	if !strings.Contains(buf.String(), "| first |") || !strings.Contains(buf.String(), "| second |") {
+		t.Fatalf("positional labels missing:\n%s", buf.String())
+	}
+}
+
+func TestRunEvalReportErrors(t *testing.T) {
+	qBefore := evalReportFixture(t, "quality.before.json")
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"schema":"nope"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var err error
+	var buf bytes.Buffer
+	err = runEvalReport([]string{"--format", "xml"}, &buf)
+	var exitErr *evalReportExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 2 || !strings.Contains(exitErr.msg, "xml") {
+		t.Fatalf("bad format = %v", err)
+	}
+
+	buf.Reset()
+	err = runEvalReport([]string{"stray"}, &buf)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.code != 2 || !strings.Contains(exitErr.msg, "unexpected arguments") {
+		t.Fatalf("positional arg = %v", err)
+	}
+
+	buf.Reset()
+	err = runEvalReport([]string{"--files", bad}, &buf)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.code != 1 || !strings.Contains(exitErr.msg, bad) || !strings.Contains(exitErr.msg, "unknown baseline schema") {
+		t.Fatalf("malformed file = %v", err)
+	}
+
+	buf.Reset()
+	err = runEvalReport([]string{"--files", "no/such/*.json"}, &buf)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.code != 1 || !strings.Contains(exitErr.msg, "no/such/*.json") {
+		t.Fatalf("unmatched glob = %v", err)
+	}
+
+	buf.Reset()
+	err = runEvalReport([]string{"--files", qBefore, "--label", "a,b"}, &buf)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.code != 2 || !strings.Contains(exitErr.msg, "positional labels") {
+		t.Fatalf("too many labels = %v", err)
+	}
+
+	buf.Reset()
+	if err := runEvalReport([]string{"--help"}, &buf); err != nil {
+		t.Fatalf("--help = %v", err)
+	}
+	if !strings.Contains(buf.String(), "usage: tingly-infer eval-report") {
+		t.Fatalf("help output = %q", buf.String())
+	}
+}
+
+func TestRunEvalReportMalformedJSONNamesFile(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "broken.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	err := runEvalReport([]string{"--files", bad}, &buf)
+	var exitErr *evalReportExitError
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("malformed JSON err = %v", err)
+	}
+	if !strings.Contains(exitErr.msg, bad) || !strings.Contains(exitErr.msg, "invalid JSON") {
+		t.Fatalf("message = %q", exitErr.msg)
+	}
+}

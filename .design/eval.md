@@ -50,6 +50,20 @@ YAML 套件（用例 + 检查） ─┐
 
 用户决定（2026-12-17）：基线可以提交，按当前机器生成并写清配置，未来同样处理。因此指纹记录的是一次具体运行的可复现实验配置：同一模型、量化、引擎、运行时版本、配置与硬件。指纹缺失或不一致（含旧基线没有指纹）只打印 `warning:` 并写入 `fingerprint_warnings`，**不阻止运行或比较**；比较忽略 `date`。缺失字段告警只针对该运行类型有意义的字段：文本 GGUF 引擎（`goinfer-cpu`、`llama`）要求 `quant`；图像（`sdcpp`）与 HTTP worker 基线允许空 `quant`，HTTP 的 `model_sha256`/`quant` 属于可选本地补充信息，只在双方都有值时比较差异。图像（`sdcpp`）指纹的 `config` 也只记录适用于图像种类的字段（`mode`、`engine`、`count`、`default_seed`），不记录 `backend`/`compute_quant`/`context` 与聊天默认参数，避免无关字段造成虚假匹配告警。重录基线是一次需要审阅的代码变更（像改测试一样看 diff）。
 
+## 基线对比报告
+
+`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）与性能报告（`tingly-infer/eval-perf-v1`），按顶层 `schema` 自动识别类型，输出 Markdown（默认）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。
+
+选择与约束：
+
+- 只读，不重写原始基线 JSON，不添加时间戳；输出按（标签，套件，模型，文件）确定性排序，重复标签加 `#2` 后缀。
+- 质量表每个基线文件一行：标签、文件、套件、模型、OS、硬件摘要、引擎、量化、后端、上下文、passed/total、通过率、硬检查 passed/total 与按 tag 排序的计数。`--cases` 的行按套件与用例 id 排序，列只含该套件的基线（CSV 为单个 `suite,case,...` 有效矩阵，跨套件基线填 `-`）。
+- 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行；JSON 保留指纹、模型信息与全部原始指标数值。
+- 同一调用混合两类时拆分为质量与性能两段：Markdown 两个二级标题/表，CSV 两个各带表头的有效 CSV 块以空行分隔，JSON 的 `quality`/`perf` 字段并列。
+- 格式错误、未知或缺失 schema 的文件直接报错并指出文件路径；通配符无匹配也报错。CSV 使用标准库 `encoding/csv` 保证转义与稳定列序。
+
+验证：`internal/evalreport` 覆盖质量表与用例并集/缺失、两条性能基线的中位数与波动及 ms/s 换算、md/csv/json 快照、通配符展开与标签分配、格式错误/未知 schema 报错、混合类型拆分与输入顺序无关的确定性；`cmd/tingly-infer` 覆盖默认发现、`--files`/`--label`/`--format`/`--out`/`--cases` 与退出码。`script/check all` 运行全部测试与文档检查。
+
 ## 阈值
 
 `--compare` 使用固定阈值，不按套件配置：

@@ -1,0 +1,92 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "demo",
+  "model": "model-a",
+  "date": "2026-01-01T00:00:00Z",
+  "summary": {
+    "passed": 2,
+    "failed": 1,
+    "total": 3,
+    "pass_rate": 0.6666666667,
+    "tags": {
+      "en": {
+        "passed": 2,
+        "total": 2
+      },
+      "math": {
+        "passed": 0,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "cases": [
+    {
+      "id": "alpha",
+      "tags": [
+        "en",
+        "math"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "schema ok",
+          "type": "json_schema",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "beta",
+      "tags": [
+        "en",
+        "math"
+      ],
+      "status": "fail",
+      "checks": [
+        {
+          "name": "answer is 7",
+          "type": "numeric",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "gamma",
+      "tags": [
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "schema ok",
+          "type": "tool_call",
+          "passed": true
+        }
+      ]
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "test-runtime",
+    "config": {
+      "backend": "cpu",
+      "engine": "goinfer-cpu",
+      "context": 2048,
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Example CPU",
+      "cores": 8,
+      "ram_bytes": 17179869184,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-01-01T00:00:00Z"
+  }
+}

@@ -1,0 +1,779 @@
+{
+  "schema": "tingly-infer/eval-comparison-v1",
+  "quality": [
+    {
+      "label": "after",
+      "column": "after",
+      "file": "testdata/quality.after.json",
+      "suite": "demo",
+      "model": "model-a",
+      "date": "2026-01-02T00:00:00Z",
+      "os": "linux/amd64",
+      "hardware": {
+        "cpu_model": "Example CPU",
+        "cores": 8,
+        "ram_bytes": 17179869184,
+        "gpu": "none"
+      },
+      "engine": "llama",
+      "quant": "Q4_K_M",
+      "backend": "llama",
+      "context": 4096,
+      "passed": 1,
+      "failed": 2,
+      "total": 3,
+      "pass_rate": 0.3333333333,
+      "pass_pct": 33.33333333333333,
+      "hard_checks": {
+        "passed": 1,
+        "total": 2
+      },
+      "tags": {
+        "en": {
+          "passed": 1,
+          "total": 3
+        },
+        "math": {
+          "passed": 0,
+          "total": 1
+        }
+      },
+      "fingerprint": {
+        "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "quant": "Q4_K_M",
+        "engine": "llama",
+        "runtime_version": "test-runtime",
+        "config": {
+          "backend": "llama",
+          "context": 4096,
+          "engine": "llama",
+          "mode": "in-process"
+        },
+        "hardware": {
+          "cpu_model": "Example CPU",
+          "cores": 8,
+          "ram_bytes": 17179869184,
+          "gpu": "none"
+        },
+        "os": "linux/amd64",
+        "date": "2026-01-02T00:00:00Z"
+      }
+    },
+    {
+      "label": "before",
+      "column": "before",
+      "file": "testdata/quality.before.json",
+      "suite": "demo",
+      "model": "model-a",
+      "date": "2026-01-01T00:00:00Z",
+      "os": "linux/amd64",
+      "hardware": {
+        "cpu_model": "Example CPU",
+        "cores": 8,
+        "ram_bytes": 17179869184,
+        "gpu": "none"
+      },
+      "engine": "goinfer-cpu",
+      "quant": "Q8_0",
+      "backend": "cpu",
+      "context": 2048,
+      "passed": 2,
+      "failed": 1,
+      "total": 3,
+      "pass_rate": 0.6666666667,
+      "pass_pct": 66.66666666666666,
+      "hard_checks": {
+        "passed": 2,
+        "total": 2
+      },
+      "tags": {
+        "en": {
+          "passed": 2,
+          "total": 2
+        },
+        "math": {
+          "passed": 0,
+          "total": 1
+        }
+      },
+      "fingerprint": {
+        "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "quant": "Q8_0",
+        "engine": "goinfer-cpu",
+        "runtime_version": "test-runtime",
+        "config": {
+          "backend": "cpu",
+          "context": 2048,
+          "engine": "goinfer-cpu",
+          "mode": "in-process"
+        },
+        "hardware": {
+          "cpu_model": "Example CPU",
+          "cores": 8,
+          "ram_bytes": 17179869184,
+          "gpu": "none"
+        },
+        "os": "linux/amd64",
+        "date": "2026-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "perf": [
+    {
+      "label": "perf-a",
+      "column": "perf-a",
+      "file": "testdata/perf.a.json",
+      "model": "model-a",
+      "generated_at": "2026-01-01T00:00:00Z",
+      "fingerprint": {
+        "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "quant": "Q8_0",
+        "engine": "goinfer-cpu",
+        "runtime_version": "test-runtime",
+        "config": {
+          "backend": "cpu",
+          "context": 2048,
+          "threads": 8
+        },
+        "hardware": {
+          "cpu_model": "Example CPU",
+          "cores": 8,
+          "ram_bytes": 17179869184,
+          "gpu": "none",
+          "loadavg_start": [
+            1,
+            2,
+            3
+          ],
+          "loadavg_end": [
+            1.5,
+            2,
+            3
+          ],
+          "shared_host": true
+        },
+        "os": "linux/amd64",
+        "date": "2026-01-01T00:00:00Z"
+      },
+      "model_info": {
+        "name": "model-a",
+        "id": "model-a-instruct",
+        "architecture": "demo",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "quantization": "Q8_0",
+        "file_bytes": 1000,
+        "file_mib": 0.00095367431640625
+      },
+      "metrics": [
+        {
+          "name": "cold_start.order_to_ready_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 3050,
+          "min": 3000,
+          "max": 3100,
+          "n": 2
+        },
+        {
+          "name": "cold_start.load_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 2950,
+          "min": 2900,
+          "max": 3000,
+          "n": 2
+        },
+        {
+          "name": "model_switch.cold_to_first_token_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 4100,
+          "min": 4000,
+          "max": 4200,
+          "n": 2
+        },
+        {
+          "name": "model_switch.cold_open_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 3900,
+          "min": 3800,
+          "max": 4000,
+          "n": 2
+        },
+        {
+          "name": "model_switch.resident_first_token_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 130,
+          "min": 125,
+          "max": 135,
+          "n": 3
+        },
+        {
+          "name": "ttft.16.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 120,
+          "min": 115,
+          "max": 125,
+          "n": 3
+        },
+        {
+          "name": "ttft.128.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 700,
+          "min": 690,
+          "max": 710,
+          "n": 3
+        },
+        {
+          "name": "ttft.1024.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 5900,
+          "min": 5800,
+          "max": 6000,
+          "n": 3
+        },
+        {
+          "name": "decode.tokens_per_second",
+          "unit": "tok/s",
+          "direction": "higher",
+          "tolerance": 10,
+          "median": 50,
+          "min": 49,
+          "max": 51,
+          "n": 3
+        },
+        {
+          "name": "memory.rss_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 1000,
+          "min": 980,
+          "max": 1020,
+          "n": 3
+        },
+        {
+          "name": "memory.peak_rss_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 1200,
+          "min": 1200,
+          "max": 1200,
+          "n": 1
+        },
+        {
+          "name": "concurrency.1.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 350,
+          "min": 350,
+          "max": 350,
+          "n": 3
+        },
+        {
+          "name": "concurrency.1.total_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 430,
+          "min": 430,
+          "max": 430,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 650,
+          "min": 650,
+          "max": 650,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.total_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 780,
+          "min": 780,
+          "max": 780,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.ttft_degradation_percent",
+          "unit": "%",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 85.7,
+          "min": 85.7,
+          "max": 85.7,
+          "n": 1
+        },
+        {
+          "name": "concurrency.2.total_degradation_percent",
+          "unit": "%",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 81.4,
+          "min": 81.4,
+          "max": 81.4,
+          "n": 1
+        },
+        {
+          "name": "cache_hit.same_prompt.cold_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 800,
+          "min": 800,
+          "max": 800,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.same_prompt.warm_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 24,
+          "min": 24,
+          "max": 24,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.same_prompt.ttft_reduction_percent",
+          "unit": "%",
+          "direction": "higher",
+          "tolerance": 15,
+          "median": 97,
+          "min": 97,
+          "max": 97,
+          "n": 1
+        },
+        {
+          "name": "cache_hit.system_prompt.cold_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 760,
+          "min": 760,
+          "max": 760,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.system_prompt.warm_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 100,
+          "min": 100,
+          "max": 100,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.system_prompt.ttft_reduction_percent",
+          "unit": "%",
+          "direction": "higher",
+          "tolerance": 15,
+          "median": 86.8,
+          "min": 86.8,
+          "max": 86.8,
+          "n": 1
+        },
+        {
+          "name": "disk.model_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 5,
+          "median": 0.00095367431640625,
+          "min": 0.00095367431640625,
+          "max": 0.00095367431640625,
+          "n": 1
+        },
+        {
+          "name": "stability.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 130,
+          "min": 125,
+          "max": 135,
+          "n": 3
+        },
+        {
+          "name": "stability.decode_tokens_per_second",
+          "unit": "tok/s",
+          "direction": "higher",
+          "tolerance": 10,
+          "median": 48,
+          "min": 47,
+          "max": 49,
+          "n": 3
+        },
+        {
+          "name": "stability.rss_growth_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 5,
+          "min": 5,
+          "max": 5,
+          "n": 1
+        },
+        {
+          "name": "stability.errors",
+          "unit": "count",
+          "direction": "lower",
+          "tolerance": 0,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "n": 1
+        }
+      ]
+    },
+    {
+      "label": "perf-b",
+      "column": "perf-b",
+      "file": "testdata/perf.b.json",
+      "model": "model-a",
+      "generated_at": "2026-01-02T00:00:00Z",
+      "fingerprint": {
+        "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "quant": "Q8_0",
+        "engine": "llama",
+        "runtime_version": "test-runtime",
+        "config": {
+          "backend": "cpu",
+          "context": 2048,
+          "threads": 8
+        },
+        "hardware": {
+          "cpu_model": "Example CPU",
+          "cores": 8,
+          "ram_bytes": 17179869184,
+          "gpu": "none",
+          "loadavg_start": [
+            4,
+            5,
+            6
+          ],
+          "loadavg_end": [
+            4.5,
+            5,
+            6
+          ],
+          "shared_host": true
+        },
+        "os": "linux/amd64",
+        "date": "2026-01-02T00:00:00Z"
+      },
+      "model_info": {
+        "name": "model-a",
+        "id": "model-a-instruct",
+        "architecture": "demo",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "quantization": "Q8_0",
+        "file_bytes": 1000,
+        "file_mib": 0.00095367431640625
+      },
+      "metrics": [
+        {
+          "name": "cold_start.order_to_ready_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 2745,
+          "min": 2700,
+          "max": 2790,
+          "n": 2
+        },
+        {
+          "name": "cold_start.load_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 2655,
+          "min": 2610,
+          "max": 2700,
+          "n": 2
+        },
+        {
+          "name": "model_switch.cold_to_first_token_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 3690,
+          "min": 3600,
+          "max": 3780,
+          "n": 2
+        },
+        {
+          "name": "model_switch.cold_open_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 3510,
+          "min": 3420,
+          "max": 3600,
+          "n": 2
+        },
+        {
+          "name": "model_switch.resident_first_token_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 117,
+          "min": 112.5,
+          "max": 121.5,
+          "n": 3
+        },
+        {
+          "name": "ttft.16.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 108,
+          "min": 103.5,
+          "max": 112.5,
+          "n": 3
+        },
+        {
+          "name": "ttft.128.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 630,
+          "min": 621,
+          "max": 639,
+          "n": 3
+        },
+        {
+          "name": "ttft.1024.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 5310,
+          "min": 5220,
+          "max": 5400,
+          "n": 3
+        },
+        {
+          "name": "decode.tokens_per_second",
+          "unit": "tok/s",
+          "direction": "higher",
+          "tolerance": 10,
+          "median": 45,
+          "min": 44.1,
+          "max": 45.9,
+          "n": 3
+        },
+        {
+          "name": "memory.rss_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 900,
+          "min": 882,
+          "max": 918,
+          "n": 3
+        },
+        {
+          "name": "memory.peak_rss_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 1080,
+          "min": 1080,
+          "max": 1080,
+          "n": 1
+        },
+        {
+          "name": "concurrency.1.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 315,
+          "min": 315,
+          "max": 315,
+          "n": 3
+        },
+        {
+          "name": "concurrency.1.total_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 387,
+          "min": 387,
+          "max": 387,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 585,
+          "min": 585,
+          "max": 585,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.total_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 702,
+          "min": 702,
+          "max": 702,
+          "n": 3
+        },
+        {
+          "name": "concurrency.2.ttft_degradation_percent",
+          "unit": "%",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 77.13000000000001,
+          "min": 77.13000000000001,
+          "max": 77.13000000000001,
+          "n": 1
+        },
+        {
+          "name": "concurrency.2.total_degradation_percent",
+          "unit": "%",
+          "direction": "lower",
+          "tolerance": 20,
+          "median": 73.26,
+          "min": 73.26,
+          "max": 73.26,
+          "n": 1
+        },
+        {
+          "name": "cache_hit.same_prompt.cold_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 720,
+          "min": 720,
+          "max": 720,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.same_prompt.warm_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 21.6,
+          "min": 21.6,
+          "max": 21.6,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.same_prompt.ttft_reduction_percent",
+          "unit": "%",
+          "direction": "higher",
+          "tolerance": 15,
+          "median": 97,
+          "min": 97,
+          "max": 97,
+          "n": 1
+        },
+        {
+          "name": "cache_hit.system_prompt.cold_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 684,
+          "min": 684,
+          "max": 684,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.system_prompt.warm_ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 90,
+          "min": 90,
+          "max": 90,
+          "n": 3
+        },
+        {
+          "name": "cache_hit.system_prompt.ttft_reduction_percent",
+          "unit": "%",
+          "direction": "higher",
+          "tolerance": 15,
+          "median": 86.8,
+          "min": 86.8,
+          "max": 86.8,
+          "n": 1
+        },
+        {
+          "name": "disk.model_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 5,
+          "median": 0.00095367431640625,
+          "min": 0.00095367431640625,
+          "max": 0.00095367431640625,
+          "n": 1
+        },
+        {
+          "name": "stability.ttft_ms",
+          "unit": "ms",
+          "direction": "lower",
+          "tolerance": 15,
+          "median": 117,
+          "min": 112.5,
+          "max": 121.5,
+          "n": 3
+        },
+        {
+          "name": "stability.decode_tokens_per_second",
+          "unit": "tok/s",
+          "direction": "higher",
+          "tolerance": 10,
+          "median": 43.2,
+          "min": 42.300000000000004,
+          "max": 44.1,
+          "n": 3
+        },
+        {
+          "name": "stability.rss_growth_mib",
+          "unit": "MiB",
+          "direction": "lower",
+          "tolerance": 10,
+          "median": 5,
+          "min": 5,
+          "max": 5,
+          "n": 1
+        },
+        {
+          "name": "stability.errors",
+          "unit": "count",
+          "direction": "lower",
+          "tolerance": 0,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "n": 1
+        }
+      ]
+    }
+  ]
+}

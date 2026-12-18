@@ -1,0 +1,91 @@
+{
+  "schema": "tingly-infer/eval-baseline-v1",
+  "suite": "demo",
+  "model": "model-a",
+  "date": "2026-01-02T00:00:00Z",
+  "summary": {
+    "passed": 1,
+    "failed": 2,
+    "total": 3,
+    "pass_rate": 0.3333333333,
+    "tags": {
+      "en": {
+        "passed": 1,
+        "total": 3
+      },
+      "math": {
+        "passed": 0,
+        "total": 1
+      }
+    },
+    "hard_checks": {
+      "passed": 1,
+      "total": 2
+    }
+  },
+  "cases": [
+    {
+      "id": "alpha",
+      "tags": [
+        "en"
+      ],
+      "status": "pass",
+      "checks": [
+        {
+          "name": "schema ok",
+          "type": "json_schema",
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "beta",
+      "tags": [
+        "en",
+        "math"
+      ],
+      "status": "fail",
+      "checks": [
+        {
+          "name": "answer is 7",
+          "type": "numeric",
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "delta",
+      "tags": [
+        "en"
+      ],
+      "status": "fail",
+      "checks": [
+        {
+          "name": "calls tool",
+          "type": "tool_call",
+          "passed": false
+        }
+      ]
+    }
+  ],
+  "fingerprint": {
+    "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "quant": "Q4_K_M",
+    "engine": "llama",
+    "runtime_version": "test-runtime",
+    "config": {
+      "backend": "llama",
+      "engine": "llama",
+      "context": 4096,
+      "mode": "in-process"
+    },
+    "hardware": {
+      "cpu_model": "Example CPU",
+      "cores": 8,
+      "ram_bytes": 17179869184,
+      "gpu": "none"
+    },
+    "os": "linux/amd64",
+    "date": "2026-01-02T00:00:00Z"
+  }
+}
