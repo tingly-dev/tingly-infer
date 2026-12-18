@@ -2,9 +2,11 @@ package evalperf
 
 import (
 	"bytes"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +17,10 @@ func TestMeasurementTimeoutCapsDefaultDerivedBudget(t *testing.T) {
 	if err := base.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	// The default workload's worst-case window sum is 174m36s (58 windows x
-	// 3m + 6s stability + 30s slack); it must be capped at 30m.
-	const wantDerived = 174*time.Minute + 36*time.Second
+	// The default workload's worst-case sum is 176m36s: 58 measure windows x
+	// 3m + 6s stability + one 2m cold-start probe + 30s slack. It must be
+	// capped at 30m.
+	const wantDerived = 176*time.Minute + 36*time.Second
 	if got := derivedMeasurementTimeout(base); got != wantDerived {
 		t.Fatalf("default derived budget = %s, want %s", got, wantDerived)
 	}
@@ -29,8 +32,8 @@ func TestMeasurementTimeoutCapsDefaultDerivedBudget(t *testing.T) {
 	}
 }
 
-func TestMeasurementTimeoutDerivedFromOptions(t *testing.T) {
-	// Stay under the cap so each knob's effect on the derived budget is visible.
+func smallBudgetOptions(t *testing.T) Options {
+	t.Helper()
 	base := DefaultOptions()
 	base.Timeout = 10 * time.Second
 	base.Reps = 1
@@ -39,9 +42,16 @@ func TestMeasurementTimeoutDerivedFromOptions(t *testing.T) {
 	base.ConcurrencyRounds = 1
 	base.StabilityDuration = time.Millisecond
 	base.SwitchColdReps = 1
+	base.ColdStartReps = 1
 	if err := base.normalize(); err != nil {
 		t.Fatal(err)
 	}
+	return base
+}
+
+func TestMeasurementTimeoutDerivedFromOptions(t *testing.T) {
+	// Stay under the cap so each knob's effect on the derived budget is visible.
+	base := smallBudgetOptions(t)
 	baseTimeout := measurementTimeout(base)
 	if baseTimeout <= 0 || baseTimeout >= maxMeasurementTimeout {
 		t.Fatalf("small workload timeout = %s, want positive and under the %s cap", baseTimeout, maxMeasurementTimeout)
@@ -70,6 +80,11 @@ func TestMeasurementTimeoutDerivedFromOptions(t *testing.T) {
 	if measurementTimeout(moreRounds) <= baseTimeout {
 		t.Fatal("more concurrency rounds must increase the measurement timeout")
 	}
+	moreProbes := base
+	moreProbes.ColdStartReps = base.ColdStartReps + 1
+	if got, want := measurementTimeout(moreProbes)-baseTimeout, defaultProbeTimeout; got != want {
+		t.Fatalf("one extra cold-start probe added %s to the budget, want %s", got, want)
+	}
 	if measurementTimeout(Options{}) <= 0 {
 		t.Fatal("zero options must still produce a positive timeout")
 	}
@@ -87,6 +102,7 @@ func TestMeasurementTimeoutSaturatesAndCapsOverflowProneOptions(t *testing.T) {
 				LongReps:          math.MaxInt,
 				ConcurrencyRounds: math.MaxInt,
 				SwitchColdReps:    math.MaxInt,
+				ColdStartReps:     math.MaxInt,
 				Timeout:           time.Duration(math.MaxInt64),
 			},
 		},
@@ -164,6 +180,99 @@ func TestMeasurementTimeoutFlagValidation(t *testing.T) {
 				t.Fatalf("measurement timeout validation should fail before model lookup, got %v", err)
 			}
 		})
+	}
+}
+
+func TestProbeTimeoutIndependentOfRequestTimeout(t *testing.T) {
+	// Probe children open the model only; a short per-request -timeout must not
+	// shorten their 2m ceiling (the shared overall deadline still bounds them).
+	base := smallBudgetOptions(t)
+	withProbe := base
+	withProbe.ColdStartReps = 2
+	if err := withProbe.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if base.Timeout != 10*time.Second || withProbe.Timeout != 10*time.Second {
+		t.Fatalf("test setup timeout = %s / %s, want 10s", base.Timeout, withProbe.Timeout)
+	}
+	if got, want := derivedMeasurementTimeout(withProbe)-derivedMeasurementTimeout(base), defaultProbeTimeout; got != want {
+		t.Fatalf("probe child budget = %s, want %s independent of -timeout", got, want)
+	}
+}
+
+func TestRemainingBudgetSharesOverallDeadline(t *testing.T) {
+	now := time.Unix(1000, 0)
+	deadline := now.Add(10 * time.Second)
+	if got, err := remainingBudgetAt(now, deadline, 0); err != nil || got != 10*time.Second {
+		t.Fatalf("remainingBudgetAt(no nominal) = %s, %v; want 10s", got, err)
+	}
+	if got, err := remainingBudgetAt(now, deadline, 2*time.Second); err != nil || got != 2*time.Second {
+		t.Fatalf("remainingBudgetAt(nominal under remaining) = %s, %v; want 2s", got, err)
+	}
+	if got, err := remainingBudgetAt(now, deadline, 2*time.Minute); err != nil || got != 10*time.Second {
+		t.Fatalf("remainingBudgetAt(nominal over remaining) = %s, %v; want remaining 10s", got, err)
+	}
+	if _, err := remainingBudgetAt(deadline, deadline, time.Minute); err == nil || !strings.Contains(err.Error(), "overall measurement deadline exceeded") {
+		t.Fatalf("remainingBudgetAt(exhausted) = %v, want deadline error", err)
+	}
+	if _, err := remainingBudgetAt(deadline.Add(time.Second), deadline, time.Minute); err == nil {
+		t.Fatal("remainingBudgetAt(past deadline) should fail")
+	}
+}
+
+func TestChildrenRejectExhaustedOverallDeadline(t *testing.T) {
+	opts := DefaultOptions()
+	if err := opts.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	workDir := t.TempDir()
+	past := time.Now().Add(-time.Second)
+	if _, _, err := runProbeChild(opts, workDir, 1, past, false, &stderr); err == nil ||
+		!strings.Contains(err.Error(), "probe-1 child") ||
+		!strings.Contains(err.Error(), "overall measurement deadline exceeded") ||
+		!strings.Contains(err.Error(), "-cold-start-reps") {
+		t.Fatalf("runProbeChild with exhausted deadline = %v, want probe deadline error with hint", err)
+	}
+	if _, _, _, err := runMeasurementChild(opts, workDir, past, false, &stderr); err == nil ||
+		!strings.Contains(err.Error(), "measure child") ||
+		!strings.Contains(err.Error(), "overall measurement deadline exceeded") ||
+		!strings.Contains(err.Error(), "-measurement-timeout") {
+		t.Fatalf("runMeasurementChild with exhausted deadline = %v, want measure deadline error with hint", err)
+	}
+}
+
+func TestChildTimeoutErrorMessage(t *testing.T) {
+	empty := &childTimeoutError{name: "probe-1", timeout: defaultProbeTimeout, runErr: errors.New("signal: killed")}
+	if got := empty.Error(); strings.Contains(got, ":  ") || strings.HasSuffix(got, ":") {
+		t.Fatalf("timeout error with empty reason = %q, want no dangling separator", got)
+	}
+	withReason := &childTimeoutError{name: "measure", timeout: time.Minute, runErr: errors.New("exit status 1"), reason: "boom"}
+	if got := withReason.Error(); !strings.Contains(got, "child exceeded 1m0s: boom") {
+		t.Fatalf("timeout error with reason = %q, want reason included", got)
+	}
+}
+
+func TestColdStartRepsValidation(t *testing.T) {
+	o := DefaultOptions()
+	o.Model = "model.gguf"
+	o.Engine = EngineCPU
+	o.ColdStartReps = maxColdStartReps
+	if err := o.normalize(); err != nil {
+		t.Fatalf("cold start reps %d should be accepted: %v", maxColdStartReps, err)
+	}
+	o.ColdStartReps = maxColdStartReps + 1
+	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "cold start reps must be 1..") {
+		t.Fatalf("cold start reps above cap: %v", err)
+	}
+	missingModel := filepath.Join(t.TempDir(), "missing.gguf")
+	var stdout, stderr bytes.Buffer
+	code, err := runCLI([]string{"-engine", EngineCPU, "-model", missingModel, "-cold-start-reps", strconv.Itoa(maxColdStartReps + 1)}, &stdout, &stderr)
+	if err == nil || code != 1 || !strings.Contains(err.Error(), "cold start reps must be 1..") {
+		t.Fatalf("runCLI(-cold-start-reps over cap) = %d, %v; want validation failure", code, err)
+	}
+	if strings.Contains(err.Error(), missingModel) {
+		t.Fatalf("cold start reps validation should fail before model lookup, got %v", err)
 	}
 }
 

@@ -70,9 +70,9 @@ type Options struct {
 	ColdStartReps     int           `json:"cold_start_reps"`
 	Timeout           time.Duration `json:"timeout"`
 	// MeasurementTimeout, when positive, overrides the workload-derived
-	// deadline for the measure child process (explicit values 10s..24h are
-	// not subject to the 30m derived cap). Zero derives it from the other
-	// options.
+	// overall deadline shared by the measure child and cold-start probe
+	// children (explicit values 10s..24h are not subject to the 30m derived
+	// cap). Zero derives it from the other options.
 	MeasurementTimeout time.Duration `json:"measurement_timeout,omitempty"`
 	Scope              string        `json:"scope,omitempty"`
 	Name               string        `json:"name,omitempty"`
@@ -209,8 +209,8 @@ func (o *Options) normalize() error {
 	if o.SwitchColdReps < 1 {
 		return errors.New("switch cold reps must be at least 1")
 	}
-	if o.ColdStartReps < 1 {
-		return errors.New("cold start reps must be at least 1")
+	if o.ColdStartReps < 1 || o.ColdStartReps > maxColdStartReps {
+		return fmt.Errorf("cold start reps must be 1..%d", maxColdStartReps)
 	}
 	seenLevels := map[int]bool{}
 	hasOne := false

@@ -111,7 +111,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得，配置和原始重复样本都写在报告里。`eval/perf/` 只保存报告 JSON，不保存权重。
 
-测量子进程的父级总超时按配置的工作量推导（请求窗口数 × 每请求 `-timeout`，加上稳定性时长与 30 秒启动余量），默认配置的最坏情况为 174m36s，但推导值封顶为 30 分钟，避免配置过大或子进程挂起时一次测量阻塞数小时；默认运行约 80 秒，不受影响。确需更长预算时用 `-measurement-timeout <dur>` 显式覆盖（10 秒到 24 小时，仅作用于测量子进程；冷启动探针子进程各自保持 2 分钟上限）；否则子进程超时会报出实际截止时间，并给出可调低的参数（`-reps`、`-long-reps`、`-concurrency-rounds`、`-timeout`、`-stability`、`-switch-cold-reps`）以及显式覆盖选项。推导与乘法使用饱和运算，极大的重复次数或超时值不会溢出成负数或极小的截止时间。
+整次测量的总截止时间由 `measurementTimeout` 按配置的工作量推导（测量请求窗口数 × 每请求 `-timeout`，加上稳定性时长、冷启动探针子进程窗口与 30 秒启动余量），默认配置的最坏情况为 176m36s（测量 174m36s + 1 个探针 2m），但推导值封顶为 30 分钟，避免配置过大或子进程挂起时一次测量阻塞数小时；默认运行约 80 秒，不受影响。测量子进程与冷启动探针子进程共享这一总截止时间，探针还能由 `-cold-start-reps`（限制 1..10）控制数量，每个探针另受固定 2 分钟上限约束（不随 `-timeout` 缩短，避免较慢的模型打开被误杀）。确需更长预算时用 `-measurement-timeout <dur>` 显式覆盖（10 秒到 24 小时，覆盖整次测量共享的总截止时间）；否则子进程超时会报出实际截止时间，并给出可调低的参数（`-reps`、`-long-reps`、`-concurrency-rounds`、`-timeout`、`-stability`、`-switch-cold-reps`、`-cold-start-reps`）以及显式覆盖选项。推导与乘法使用饱和运算，极大的重复次数或超时值不会溢出成负数或极小的截止时间。
 
 ### 指纹与可比性
 
@@ -134,7 +134,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 维度与口径
 
-- **冷启动（order-to-ready）**：父进程从启动空白子进程起，到子进程 `Open` 返回并写出就绪时间戳为止的墙钟时间；`load_ms` 是子进程内 `Open` 自身耗时（含摘要校验与加载）。默认 2 次重复：测量子进程一次，另一个只加载后立即退出的探针子进程一次。计时用子进程写入的 Unix 时间戳与父进程启动时间对齐，避免轮询误差。
+- **冷启动（order-to-ready）**：父进程从启动空白子进程起，到子进程 `Open` 返回并写出就绪时间戳为止的墙钟时间；`load_ms` 是子进程内 `Open` 自身耗时（含摘要校验与加载）。默认 2 次重复：测量子进程一次，另一个只加载后立即退出的探针子进程一次；`-cold-start-reps` 可选 1..10，探针与测量子进程共享总截止时间。计时用子进程写入的 Unix 时间戳与父进程启动时间对齐，避免轮询误差。
 - **TTFT（16/128/1024 token 目标）**：按目标 token 数用真实分词器标定提示，记录每次请求观测器的 `ttft_ms`、实测 prompt token 数、prefill 速率和范围。1024 目标默认重复 2 次，其余 3 次。Qwen ChatML 的 system/user 框架本身约 20 个 token，最短又能让贪心生成填满预算的短提示实测为 21 token；`target_tokens` 保留 16 并在 `prompt_tokens` 记录实测值，不把框架算成内容。长度目标用指令单独探测一次的基准 token 与一次填充探测估计字符/token 斜率，避免 1024 标定反复预填充拖慢整轮。
 - **解码速率**：短提示上贪心生成 `-decode-tokens`（默认 32）token，取请求观测器的 `decode_tokens_per_second`（缺失时退回 `(输出 token-1)/(总耗时-TTFT)`），同时记录 TTFT 与总耗时。所有定量生成断言输出 token 数恰好等于上限，避免 EOS 提前结束造成不可比。
 - **常驻内存**：稳定性循环中经 `/proc/self/statm` 采样当前 RSS（并给出中位数与范围），`peak_rss_mib` 取进程 `VmHWM`（包含原生引擎分配，即 `internal/bench` 的峰值 RSS 口径）；`engine_memory_source` 标明来源，引擎通过 `Status` 暴露 KV 字节（llama.cpp）或显存放置实测（llama GPU）时附加 `engine_kv_cache_mib`/`engine_placement_mib`。GoInfer 没有额外的引擎内存计数器，此时峰值就是 `VmHWM`。
@@ -161,7 +161,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量子进程超时（含溢出饱和与显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量总超时（含溢出饱和、冷启动探针子进程固定 2 分钟上限并共享总截止时间、`-cold-start-reps` 上限校验，以及显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。整次测量的总截止时间由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长、模型打开次数与冷启动探针子进程）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；测量子进程与冷启动探针子进程共享该截止时间，每个探针另受 2 分钟上限约束，`-cold-start-reps` 限制在 1..10；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 
