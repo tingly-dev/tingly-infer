@@ -102,6 +102,9 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	if err := fs.Parse(args); err != nil {
 		return f, err
 	}
+	if fs.NArg() > 0 {
+		return f, fmt.Errorf("unexpected positional arguments: %s (eval-perf takes flags only; see -help)", strings.Join(fs.Args(), " "))
+	}
 	f.opts.Engine = f.engine
 	levels, err := parseLevels(f.concurrency)
 	if err != nil {

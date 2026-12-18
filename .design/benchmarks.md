@@ -143,7 +143,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 比较阈值
 
-`CompareReports` 用各指标中位数相对基线的百分比变化判定：绝对值在容差内为 `pass`；更优超过容差为 `improve`，更差超过容差为 `regress`；方向由指标定义（延迟/内存/退化百分比越低越好，吞吐/缓存收益百分比越高越好）。基线为 0 且当前非 0 时按方向判定，0 到 0 为 `pass`。`FormatComparison` 输出警告、`baseline/current/change/tol/verdict` 表与计数汇总。阈值是当前共享主机上的起点，正式回归应在固定负载下收紧或按设备重设：
+`CompareReports` 用各指标中位数相对基线的百分比变化判定：绝对值在容差内为 `pass`；更优超过容差为 `improve`，更差超过容差为 `regress`；方向由指标定义（延迟/内存/退化百分比越低越好，吞吐/缓存收益百分比越高越好）。基线为 0 时没有百分比容差的尺度，忽略容差并按带符号方向判定：0 到 0 为 `pass`；当前非 0 时，越低越好的指标（如 RSS 漂移）负值为 `improve`、正值为 `regress`，越高越好的指标反之；`change` 仍标记为无效（`n/a`）。`FormatComparison` 输出警告、`baseline/current/change/tol/verdict` 表与计数汇总。阈值是当前共享主机上的起点，正式回归应在固定负载下收紧或按设备重设：
 
 | 指标类别 | 容差（默认） | 说明 |
 |---|---:|---|
@@ -157,7 +157,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算校验、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导测量子进程超时、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，不再使用固定 10 分钟；子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导测量子进程超时、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。测量子进程的父级超时由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长与模型打开次数）推导，不再使用固定 10 分钟；子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 

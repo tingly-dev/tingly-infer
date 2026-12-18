@@ -176,12 +176,24 @@ func runEval(args []string, out io.Writer) error {
 			// Resolve this suite's hint only: one suite's adapter or projector
 			// must not leak into another suite's engine or fingerprint.
 			var ref *eval.ModelRef
-			if r, rerr := eval.ResolveModel(ctx, *modelArg, []eval.ModelHint{s.Models}); rerr == nil {
+			r, rerr := eval.ResolveModel(ctx, *modelArg, []eval.ModelHint{s.Models})
+			switch {
+			case rerr == nil:
 				ref = &r
 				sha, quantName, projSHA, adapterSHA := localIdentity(r)
 				httpEngine.SetLocalIdentity(sha, quantName, projSHA, adapterSHA)
 				modelNames[i] = resolvedModelName(r, requestedCatalog)
-			} else {
+			case eval.IsModelOverride(rerr):
+				// An explicit adapter, projector or env override that cannot be
+				// resolved is an operator error even with --http: the worker may
+				// serve the weights, but it cannot supply the local artifact the
+				// run asked for. Report it like the in-process path.
+				code := evalExitFail
+				if eval.IsModelNotFound(rerr) {
+					code = evalExitModelUnavailable
+				}
+				return &evalExitError{code: code, msg: rerr.Error()}
+			default:
 				// An HTTP worker may serve a model not resolvable locally;
 				// the fingerprint then omits the digest rather than failing.
 				modelNames[i] = eval.SanitizeName(httpEngine.Info().ModelID)
