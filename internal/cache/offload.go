@@ -65,7 +65,8 @@ type OffloadStats struct {
 	// its write is in flight stays charged to host_bytes, writing_bytes,
 	// disk_bytes and pending_writes until the write returns, since the
 	// writer still holds both the payload and its temp file. A removed
-	// onDisk file stays charged to disk_bytes until the writer unlinks it.
+	// onDisk entry releases its disk_bytes immediately; its file is
+	// unlinked asynchronously by the writer.
 	PendingWrites int    `json:"pending_writes"`
 	WritingBytes  int64  `json:"writing_bytes"`
 	WriteFailures uint64 `json:"write_failures"`
@@ -96,9 +97,9 @@ type Tier struct {
 	dir         string
 	lru         *list.List // front is most recently offloaded
 	queue       []*offloaded
-	unlinkQueue []unlinkJob // disk files to remove on the writer
-	busy        bool        // the writer holds an entry outside the lock
-	nextUnlink  bool        // alternate unlinks with queued writes
+	unlinkQueue []string // disk files to remove on the writer
+	busy        bool     // the writer holds an entry outside the lock
+	nextUnlink  bool     // alternate unlinks with queued writes
 	closed      bool
 	done        sync.WaitGroup
 	stats       OffloadStats
@@ -107,13 +108,6 @@ type Tier struct {
 	// beforeUnlink is a test hook run by the writer before unlinking a
 	// queued KV file, outside the lock.
 	beforeUnlink func(path string)
-}
-
-// unlinkJob is a removed disk file awaiting deletion. size stays charged to
-// DiskBytes until the file is unlinked so the budget matches disk usage.
-type unlinkJob struct {
-	path string
-	size int64
 }
 
 func unlink(path string, hook func(string)) {
@@ -127,13 +121,14 @@ func unlink(path string, hook func(string)) {
 }
 
 // enqueueUnlinkLocked schedules path for removal by the writer, outside
-// Tier.mu. size stays charged to DiskBytes until the unlink completes.
+// Tier.mu. The entry's bytes were released from stats.DiskBytes when it was
+// removed, so pending unlinks do not count against the disk budget.
 // Callers must hold t.mu.
-func (t *Tier) enqueueUnlinkLocked(path string, size int64) {
+func (t *Tier) enqueueUnlinkLocked(path string) {
 	if path == "" {
 		return
 	}
-	t.unlinkQueue = append(t.unlinkQueue, unlinkJob{path: path, size: size})
+	t.unlinkQueue = append(t.unlinkQueue, path)
 	t.cond.Broadcast()
 }
 
@@ -389,16 +384,10 @@ func (t *Tier) balanceLocked() {
 		}
 		el = prev
 	}
-	freed := int64(0)
-	for el := t.lru.Back(); el != nil && t.stats.DiskBytes-freed > t.cfg.DiskBytes; {
+	for el := t.lru.Back(); el != nil && t.stats.DiskBytes > t.cfg.DiskBytes; {
 		prev := el.Prev()
 		if r := el.Value.(*offloaded); r.at == writing || r.at == onDisk {
 			t.stats.Evictions++
-			// onDisk files release DiskBytes when the writer unlinks them;
-			// queued writes release it here.
-			if r.at == onDisk || !r.inflight {
-				freed += r.size
-			}
 			t.removeLocked(r)
 		}
 		el = prev
@@ -419,12 +408,11 @@ func (t *Tier) writer() {
 			t.cond.Wait()
 		}
 		if len(t.unlinkQueue) > 0 && (len(t.queue) == 0 || t.nextUnlink) {
-			job, hook := t.unlinkQueue[0], t.beforeUnlink
+			path, hook := t.unlinkQueue[0], t.beforeUnlink
 			t.mu.Unlock()
-			unlink(job.path, hook)
+			unlink(path, hook)
 			t.mu.Lock()
-			t.stats.DiskBytes -= job.size
-			t.unlinkQueue[0] = unlinkJob{}
+			t.unlinkQueue[0] = ""
 			t.unlinkQueue = t.unlinkQueue[1:]
 			t.nextUnlink = false
 			t.cond.Broadcast()
@@ -461,7 +449,7 @@ func (t *Tier) writer() {
 			if err != nil {
 				t.stats.WriteFailures++
 			} else {
-				t.enqueueUnlinkLocked(path, 0) // DiskBytes already released
+				t.enqueueUnlinkLocked(path)
 			}
 		case err != nil:
 			t.stats.WriteFailures++
@@ -532,7 +520,8 @@ func (t *Tier) removeLocked(r *offloaded) {
 			t.releaseHostLocked(r)
 		}
 	case onDisk:
-		t.enqueueUnlinkLocked(r.path, r.size)
+		t.stats.DiskBytes -= r.size
+		t.enqueueUnlinkLocked(r.path)
 	}
 	r.data, r.tokens, r.path = nil, nil, ""
 }
@@ -614,10 +603,7 @@ func (t *Tier) claim(r *offloaded) *claimed {
 	}
 	c := &claimed{tokens: r.tokens, data: r.data, size: r.size, sum: r.sum, fingerprint: r.fingerprint, pins: livePins(slices.Clone(r.pins), time.Now())}
 	if r.at == onDisk {
-		// Keep the file until load reads and removes it, so its DiskBytes
-		// charge ends here instead of in the writer's unlink queue.
-		c.path, r.path = r.path, ""
-		t.stats.DiskBytes -= r.size
+		c.path, r.path = r.path, "" // keep the file until it is read
 	}
 	t.removeLocked(r)
 	return c

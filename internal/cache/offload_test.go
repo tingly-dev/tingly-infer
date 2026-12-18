@@ -780,14 +780,15 @@ func TestOffloadRemoveUnlinksOutsideLock(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("unlink did not start")
 	}
-	// The file deletion is in progress; the tier lock must be free.
+	// The file deletion is in progress; the tier lock must be free and the
+	// entry's disk bytes already released from the budget.
 	var during OffloadStats
 	var c *claimed
 	within(t, "tier lock during unlink", func() {
 		during = *tier.Stats()
 		c = tier.claim(host)
 	})
-	if during.Entries != 1 || during.DiskBytes == 0 || during.HostBytes == 0 {
+	if during.Entries != 1 || during.DiskBytes != 0 || during.HostBytes == 0 {
 		t.Fatalf("stats during unlink: %+v", during)
 	}
 	if c == nil || !slices.Equal(c.tokens, seq(20, 4)) {
@@ -905,6 +906,62 @@ func TestOffloadCloseWaitsForPendingUnlink(t *testing.T) {
 	dirs, _ := filepath.Glob(filepath.Join(root, "kv-*"))
 	if len(dirs) != 0 {
 		t.Fatalf("private directory kept after close: %v", dirs)
+	}
+}
+
+// A file waiting in the unlink queue no longer counts against the disk
+// budget: a slow unlink must not evict live disk-cached entries.
+func TestOffloadPendingUnlinkDoesNotEvictDiskEntry(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const fp = "model-a"
+	_, sample, err := (&offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}).Offload(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(sample))
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	put(seq(1, 4))
+	tier.drain()
+	put(seq(20, 4))
+	tier.drain()
+	if s := tier.Stats(); s.Entries != 2 || s.DiskBytes != 2*size || s.Evictions != 0 {
+		t.Fatalf("setup: %+v", s)
+	}
+	victim := tier.lru.Back().Value.(*offloaded)
+	unlinking, releaseUnlink := make(chan string, 1), make(chan struct{})
+	var onceHook, onceUnlink sync.Once
+	openUnlink := func() { onceUnlink.Do(func() { close(releaseUnlink) }) }
+	t.Cleanup(openUnlink)
+	tier.beforeUnlink = func(path string) {
+		onceHook.Do(func() { unlinking <- path })
+		<-releaseUnlink
+	}
+	if n := tier.forgetCountIf(func(r *offloaded) bool { return r == victim }); n != 1 {
+		t.Fatalf("removed %d entries; want 1", n)
+	}
+	select {
+	case <-unlinking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unlink did not start")
+	}
+	// One live entry and room for the new spill: the new spill must be
+	// queued without evicting the live onDisk entry, and disk_bytes must
+	// stay within the disk budget while the victim's file awaits deletion.
+	put(seq(40, 4))
+	mid := tier.Stats()
+	if mid.Entries != 2 || mid.Evictions != 0 || mid.DiskBytes != 2*size || mid.DiskBytes > mid.DiskBudget || mid.PendingWrites != 1 {
+		t.Fatalf("pending unlink caused extra eviction: %+v", mid)
+	}
+	openUnlink()
+	tier.drain()
+	after := tier.Stats()
+	if after.Entries != 2 || after.Evictions != 0 || after.Spills != 3 ||
+		after.DiskBytes != 2*size || after.PendingWrites != 0 || len(files(t, root)) != 2 {
+		t.Fatalf("after write: %+v, files %v", after, files(t, root))
 	}
 }
 
