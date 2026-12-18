@@ -394,6 +394,67 @@ func TestDropHostKeepsDiskAndDropsSessions(t *testing.T) {
 	}
 }
 
+// An in-flight disk write keeps its payload in host RAM until the write
+// returns. DropHost drops the entries that can be freed now, leaves the
+// in-flight entry to finish as a disk copy, and keeps the process ledger
+// charged for its bytes so other reservations cannot overrun the budget.
+func TestDropHostDoesNotReleaseInFlightWrite(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	ledger := memory.NewHostBudget(1)
+	tier := newTier(t, OffloadConfig{HostBytes: 200, DiskBytes: 1 << 20, Dir: root, Host: ledger})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	p := New(1, 2, time.Minute, func() State { return &offKV{pad: 64} })
+	p.SetTier(tier)
+	defer p.Close()
+	// Four payloads through a one-slot pool. The host budget holds two, so
+	// the oldest entry is queued to the writer while two stay in RAM.
+	for i := range 4 {
+		fill(t, p, "s", seq(10*i, 6))
+	}
+	<-writing
+	before := tier.Stats()
+	if before.WritingBytes == 0 || before.HostBytes != 3*before.WritingBytes || before.Entries != 3 || before.ProcessHostBytes != before.HostBytes {
+		t.Fatalf("setup: %+v", before)
+	}
+	// Fill the shared ledger to its limit so an early release is observable.
+	if rest := ledger.LimitBytes() - ledger.Status().Used; rest > 0 && !ledger.TryReserve(rest) {
+		t.Fatal("could not fill ledger")
+	}
+	filled := ledger.Status().Used
+	n, bytes := tier.DropHost()
+	if want := before.HostBytes - before.WritingBytes; n != 2 || bytes != want {
+		t.Fatalf("DropHost = %d, %d; want 2, %d", n, bytes, want)
+	}
+	mid := tier.Stats()
+	if mid.Entries != 1 || mid.PendingWrites != 1 || mid.WritingBytes != before.WritingBytes ||
+		mid.DiskBytes != before.WritingBytes || mid.HostBytes != before.WritingBytes || mid.ProcessHostBytes != filled-bytes {
+		t.Fatalf("in-flight write released early: %+v", mid)
+	}
+	if ledger.Status().Used != filled-bytes {
+		t.Fatalf("process ledger released in-flight write: %+v", ledger.Status())
+	}
+	if ledger.TryReserve(bytes + 1) {
+		t.Fatalf("ledger admitted a reservation over the in-flight write: %+v", ledger.Status())
+	}
+	open()
+	tier.drain()
+	after := tier.Stats()
+	if after.Entries != 1 || after.Spills != 1 || after.DiskBytes != before.WritingBytes ||
+		after.HostBytes != 0 || after.WritingBytes != 0 || after.PendingWrites != 0 || after.ProcessHostBytes != filled-before.HostBytes {
+		t.Fatalf("after write: %+v", after)
+	}
+	if ledger.Status().Used != filled-before.HostBytes {
+		t.Fatalf("ledger after write: %+v", ledger.Status())
+	}
+	if len(files(t, root)) != 1 {
+		t.Fatalf("in-flight write did not complete to disk: %v", files(t, root))
+	}
+}
+
 func TestOffloadFailedRestoreKeepsLiveMatch(t *testing.T) {
 	tier := newTier(t, OffloadConfig{HostBytes: 1 << 20})
 	p := New(2, 2, time.Minute, func() State { return &offKV{refuse: true} })
@@ -527,22 +588,104 @@ func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
 	if s := tier.Stats(); s.PendingWrites != 1 || s.Evictions != 1 || s.Entries != 1 || s.Spills != 0 || s.WritingBytes == 0 || s.HostBytes != s.WritingBytes {
 		t.Fatal(s)
 	}
-	// Restore during the write: served from RAM.
+	// Restore during the write: served from RAM. The in-flight write still
+	// holds its payload, so its bytes stay charged after the claim.
 	within(t, "restore during write", func() {
 		if kv, n := fill(t, p, "a", append(a, 1)); n != len(a) || !kv.restored {
 			t.Fatal("restore during write", n)
 		}
 	})
+	if s := tier.Stats(); s.Entries != 0 || s.HostBytes == 0 || s.HostBytes != s.WritingBytes ||
+		s.ProcessHostBytes != s.HostBytes || s.PendingWrites != 1 || s.DiskBytes != s.WritingBytes || s.Restores != 1 {
+		t.Fatalf("restore released in-flight write early: %+v", s)
+	}
 	open()
 	tier.drain()
 	s := tier.Stats()
-	// a's file was deleted when the writer saw it restored; c, evicted by
-	// the restore, is on disk.
-	if s.Spills != 1 || s.PendingWrites != 0 || s.WritingBytes != 0 || s.Restores != 1 || s.RestoreFailures != 0 || len(files(t, root)) != 1 || s.Entries != 1 {
+	// a's file was deleted when the writer saw it restored. Its payload
+	// stayed charged while the write was in flight, so c could not queue
+	// behind it under the one-byte host budget and was evicted instead.
+	if s.Spills != 0 || s.PendingWrites != 0 || s.WritingBytes != 0 || s.Restores != 1 || s.RestoreFailures != 0 || len(files(t, root)) != 0 || s.Entries != 0 {
 		t.Fatal(s, files(t, root))
 	}
-	if s.HostBytes != 0 || s.ProcessHostBytes != 0 || s.DiskBytes == 0 {
+	if s.HostBytes != 0 || s.ProcessHostBytes != 0 || s.DiskBytes != 0 {
 		t.Fatal(s)
+	}
+}
+
+// An entry evicted or deduplicated while its disk write is in flight also
+// keeps its charge until the writer returns.
+func TestOffloadEvictInFlightWriteKeepsCharge(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 60, DiskBytes: 1 << 20, Dir: root})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	put(seq(1, 4)) // 76 bytes: above the host budget, queued to the writer
+	<-writing
+	held := tier.Stats()
+	if held.WritingBytes == 0 || held.HostBytes != held.WritingBytes || held.Entries != 1 || held.ProcessHostBytes != held.HostBytes {
+		t.Fatalf("setup: %+v", held)
+	}
+	// Longer prefix of the same owner: dedup removes the in-flight entry and
+	// the new entry is too large to queue behind it, so it is evicted too.
+	put(seq(1, 8))
+	mid := tier.Stats()
+	if mid.Entries != 0 || mid.PendingWrites != held.PendingWrites || mid.WritingBytes != held.WritingBytes ||
+		mid.DiskBytes != held.DiskBytes || mid.HostBytes != held.WritingBytes || mid.ProcessHostBytes != held.HostBytes {
+		t.Fatalf("eviction released in-flight write early: %+v", mid)
+	}
+	open()
+	tier.drain()
+	after := tier.Stats()
+	if after.Entries != 0 || after.HostBytes != 0 || after.WritingBytes != 0 || after.ProcessHostBytes != 0 ||
+		after.Spills != 0 || after.DiskBytes != 0 || len(files(t, root)) != 0 {
+		t.Fatalf("after write: %+v", after)
+	}
+}
+
+// A failed write whose entry was removed mid-flight is counted and still
+// releases every charge when the writer returns.
+func TestOffloadWriteFailureAfterRemove(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	p := New(1, 0, time.Minute, func() State { return &offKV{} })
+	p.SetTier(tier)
+	defer p.Close()
+	k, s, _ := p.Take("new", "o", Identity{})
+	s.(*offKV).tokens = seq(1, 5)
+	p.Finish(k, true, 5, 0)
+	k2, _, _ := p.Take("new", "o", Identity{}) // evicts k to the writer
+	p.Finish(k2, true, 0, 0)
+	<-writing
+	held := tier.Stats()
+	if held.PendingWrites != 1 || held.HostBytes == 0 || held.DiskBytes == 0 {
+		t.Fatalf("setup: %+v", held)
+	}
+	if err := p.Forget("o", k, Identity{}); err != nil {
+		t.Fatal(err)
+	}
+	// beforeWrite blocks before the temp file is created; removing the
+	// private directory makes the write fail.
+	if err := os.RemoveAll(tier.dir); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	tier.drain()
+	if st := tier.Stats(); st.WriteFailures != 1 || st.Spills != 0 || st.Entries != 0 ||
+		st.PendingWrites != 0 || st.HostBytes != 0 || st.WritingBytes != 0 || st.DiskBytes != 0 || st.ProcessHostBytes != 0 {
+		t.Fatal(st)
 	}
 }
 
@@ -565,14 +708,24 @@ func TestOffloadForgetDuringWrite(t *testing.T) {
 	k2, _, _ := p.Take("new", "o", Identity{}) // evicts k to the writer
 	p.Finish(k2, true, 0, 0)
 	<-writing
+	held := tier.Stats()
+	if held.HostBytes == 0 || held.WritingBytes != held.HostBytes || held.ProcessHostBytes != held.HostBytes {
+		t.Fatalf("in-flight write not charged: %+v", held)
+	}
 	if err := p.Forget("o", k, Identity{}); err != nil {
 		t.Fatal(err)
 	}
-	if st := tier.Stats(); st.Entries != 0 || st.HostBytes != 0 || st.DiskBytes != 0 || st.PendingWrites != 0 || st.ProcessHostBytes != 0 {
-		t.Fatal(st)
+	// The entry is gone from the tier, but its bytes stay in RAM and in the
+	// host ledger until the writer finishes.
+	if st := tier.Stats(); st.Entries != 0 || st.HostBytes != held.HostBytes || st.WritingBytes != held.WritingBytes ||
+		st.ProcessHostBytes != held.HostBytes || st.DiskBytes != held.DiskBytes || st.PendingWrites != held.PendingWrites {
+		t.Fatalf("forget released in-flight bytes early: %+v (held %+v)", st, held)
 	}
 	open()
 	tier.drain()
+	if st := tier.Stats(); st.Spills != 0 || st.HostBytes != 0 || st.WritingBytes != 0 || st.ProcessHostBytes != 0 || len(files(t, root)) != 0 {
+		t.Fatal(st, files(t, root))
+	}
 	if _, _, err := p.Take(k, "o", Identity{}); err != ErrStale {
 		t.Fatal("forgotten session restored", err)
 	}
