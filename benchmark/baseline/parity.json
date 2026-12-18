@@ -1,8 +1,8 @@
 {
   "schema": "tingly-infer/parity-baseline-v1",
-  "pin": "b13171",
+  "pin": "b13368",
   "host": "linux/amd64",
-  "created": "2026-12-16",
+  "created": "2026-12-18",
   "engine": "llamart",
   "cases": {
     "bge-embed": {
