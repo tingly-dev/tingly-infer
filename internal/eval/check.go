@@ -265,13 +265,13 @@ func numericValue(c *Check, text string) (float64, error) {
 		}
 		return 0, fmt.Errorf("field %q is not a number: %s", c.Field, jsonCompact(found))
 	}
-	loc := numberRE.FindString(text)
-	if loc == "" {
+	loc, ok := lastStandaloneNumber(text)
+	if !ok {
 		return 0, fmt.Errorf("no number found in output: %q", truncate(text, 100))
 	}
 	f, err := strconv.ParseFloat(loc, 64)
 	if err != nil || !isFinite(f) {
-		return 0, fmt.Errorf("no finite number found in output: %q", truncate(text, 100))
+		return 0, fmt.Errorf("numeric literal %q is out of range for float64 (no finite number found in output): %q", loc, truncate(text, 100))
 	}
 	return f, nil
 }
@@ -294,6 +294,50 @@ func toFloatAny(v any) (float64, bool) {
 }
 
 var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
+
+// lastStandaloneNumber returns the last numeric literal in text that is a
+// standalone token: not embedded in an ASCII identifier (letters, digits,
+// underscore), not the suffix of a hyphenated name like GPT-4, and not part of
+// a dotted version or address like 1.2.3. Picking the last token lets a final
+// answer after reasoning win and avoids numbers attached to model names.
+func lastStandaloneNumber(text string) (string, bool) {
+	matches := numberRE.FindAllStringIndex(text, -1)
+	found := false
+	last := ""
+	for _, loc := range matches {
+		if !isStandaloneNumberToken(text, loc[0], loc[1]) {
+			continue
+		}
+		last = text[loc[0]:loc[1]]
+		found = true
+	}
+	return last, found
+}
+
+func isStandaloneNumberToken(text string, start, end int) bool {
+	if start > 0 {
+		prev := text[start-1]
+		if isASCIIWordByte(prev) {
+			return false
+		}
+		if prev == '-' && start >= 2 && isASCIIWordByte(text[start-2]) {
+			return false
+		}
+		if prev == '.' && start >= 2 && isASCIIDigit(text[start-2]) {
+			return false
+		}
+	}
+	if end < len(text) {
+		next := text[end]
+		if isASCIIWordByte(next) {
+			return false
+		}
+		if next == '.' && end+1 < len(text) && isASCIIDigit(text[end+1]) {
+			return false
+		}
+	}
+	return true
+}
 
 func checkSubject(text, field string) (string, error) {
 	if field == "" {
