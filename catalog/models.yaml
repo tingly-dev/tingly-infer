@@ -9,6 +9,11 @@
 #   curl -s "https://huggingface.co/api/models/ORG/NAME/tree/COMMIT?recursive=true"
 # then update revision, size, sha256 and (only if the LFS object changed) the
 # hardware class or license note. Run `go test ./catalog` afterwards.
+#
+# min_ram_gib and recommended_ram_gib describe host RAM for the default
+# context: weights plus KV cache plus workspace at a 2048-token context (512
+# for embedding models), rounded up. The minimum is the floor for one healthy
+# instance; the recommendation leaves room for the OS and other applications.
 version: 1
 default: qwen2.5-0.5b
 
@@ -18,6 +23,8 @@ models:
     description: Small chat model that runs on a laptop CPU and is the default starter model.
     license: Apache-2.0
     hardware: cpu
+    min_ram_gib: 2
+    recommended_ram_gib: 4
     files:
       - role: weights
         repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
@@ -32,6 +39,8 @@ models:
     description: Small Qwen3 model with a thinking mode; runs on CPU.
     license: Apache-2.0
     hardware: cpu
+    min_ram_gib: 2
+    recommended_ram_gib: 4
     files:
       - role: weights
         repo: Qwen/Qwen3-0.6B-GGUF
@@ -41,11 +50,96 @@ models:
         sha256: 9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
         dest: model.gguf
 
+  - name: qwen3-4b
+    title: Qwen3 4B (Q4_K_M)
+    description: Local chat model with thinking mode for 16 GB machines; runs on CPU or GPU.
+    license: Apache-2.0
+    hardware: cpu
+    min_ram_gib: 4
+    recommended_ram_gib: 8
+    files:
+      - role: weights
+        repo: Qwen/Qwen3-4B-GGUF
+        revision: bc640142c66e1fdd12af0bd68f40445458f3869b
+        path: Qwen3-4B-Q4_K_M.gguf
+        size: 2497280256
+        sha256: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+        dest: model.gguf
+
+  - name: qwen3-8b
+    title: Qwen3 8B (Q4_K_M)
+    description: Local chat model with thinking mode for 32 GB machines; runs on CPU or GPU.
+    license: Apache-2.0
+    hardware: cpu
+    min_ram_gib: 8
+    recommended_ram_gib: 16
+    files:
+      - role: weights
+        repo: Qwen/Qwen3-8B-GGUF
+        revision: 7c41481f57cb95916b40956ab2f0b139b296d974
+        path: Qwen3-8B-Q4_K_M.gguf
+        size: 5027783488
+        sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+        dest: model.gguf
+
+  - name: gemma-3-4b
+    title: Gemma 3 4B Instruct (Q4_K_M)
+    description: Local instruct chat model for 16 GB machines; multimodal-capable family, served here as text.
+    license: Gemma Terms of Use
+    hardware: cpu
+    min_ram_gib: 4
+    recommended_ram_gib: 8
+    note: Quantized by ggml-org from google/gemma-3-4b-it.
+    files:
+      - role: weights
+        repo: ggml-org/gemma-3-4b-it-GGUF
+        revision: d0976223747697cb51e056d85c532013931fe52e
+        path: gemma-3-4b-it-Q4_K_M.gguf
+        size: 2489757856
+        sha256: 882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863
+        dest: model.gguf
+
+  - name: llama-3.2-3b
+    title: Llama 3.2 3B Instruct (Q4_K_M)
+    description: Local instruct chat model for 16 GB machines; runs on CPU or GPU.
+    license: Llama 3.2 Community License
+    hardware: cpu
+    min_ram_gib: 4
+    recommended_ram_gib: 8
+    note: Quantized by bartowski from meta-llama/Llama-3.2-3B-Instruct.
+    files:
+      - role: weights
+        repo: bartowski/Llama-3.2-3B-Instruct-GGUF
+        revision: 5ab33fa94d1d04e903623ae72c95d1696f09f9e8
+        path: Llama-3.2-3B-Instruct-Q4_K_M.gguf
+        size: 2019377696
+        sha256: 6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff
+        dest: model.gguf
+
+  - name: phi-4-mini
+    title: Phi-4-mini Instruct (Q4_K_M)
+    description: Local instruct chat model for 16 GB machines; compact 3.8B model with 128K context.
+    license: MIT
+    hardware: cpu
+    min_ram_gib: 4
+    recommended_ram_gib: 8
+    note: Quantized by unsloth from microsoft/Phi-4-mini-instruct (MIT).
+    files:
+      - role: weights
+        repo: unsloth/Phi-4-mini-instruct-GGUF
+        revision: 78eb92a46fc37e6b524df991ed9aca9bc6aa7b80
+        path: Phi-4-mini-instruct-Q4_K_M.gguf
+        size: 2491874272
+        sha256: 88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a
+        dest: model.gguf
+
   - name: smollm2-135m
     title: SmolLM2 135M Instruct (Q8_0)
     description: Tiny chat model for smoke tests and very small machines.
     license: Apache-2.0
     hardware: cpu
+    min_ram_gib: 1
+    recommended_ram_gib: 2
     note: Quantized by bartowski from HuggingFaceTB/SmolLM2-135M-Instruct (Apache-2.0).
     files:
       - role: weights
@@ -61,6 +155,8 @@ models:
     description: Encoder-only embedding model for POST /v1/embeddings.
     license: MIT
     hardware: embedding
+    min_ram_gib: 1
+    recommended_ram_gib: 2
     files:
       - role: weights
         repo: CompendiumLabs/bge-small-en-v1.5-gguf
@@ -75,6 +171,8 @@ models:
     description: Small vision-language model for image input on the Anthropic Messages and OpenAI chat endpoints.
     license: Apache-2.0
     hardware: vision
+    min_ram_gib: 2
+    recommended_ram_gib: 4
     files:
       - role: weights
         repo: ggml-org/SmolVLM-256M-Instruct-GGUF
@@ -96,6 +194,8 @@ models:
     description: CPU-friendly image generation; one checkpoint embeds the text encoder and VAE.
     license: Stability AI Community License (non-commercial)
     hardware: image
+    min_ram_gib: 4
+    recommended_ram_gib: 8
     note: Serving this entry also needs the stable-diffusion.cpp runtime; `setup` installs llama.cpp only.
     files:
       - role: diffusion
@@ -111,6 +211,8 @@ models:
     description: Speech-understanding model for audio input on the chat endpoints.
     license: LFM Open License v1.0
     hardware: audio
+    min_ram_gib: 4
+    recommended_ram_gib: 8
     files:
       - role: weights
         repo: ggml-org/LFM2-Audio-1.5B-GGUF

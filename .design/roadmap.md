@@ -44,6 +44,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 任务 | 范围 | 状态 | 负责 (线程/PR) | 验收条件 | 依赖/硬件 |
 |---|---|---|---|---|---|
 | TB 终端会话映射 | 可信租户、用户、会话标识隔离 KV 句柄与前缀缓存 | 已完成 | [#1](https://github.com/tingly-dev/tingly-infer/pull/1) | 同一提供商下不同终端用户无法共享句柄或前缀，见[终端会话映射](prefix.md#终端会话映射) | 无 |
+| 本地模型目录扩展与内存指引 | 目录新增 Qwen3-4B/8B、Gemma 3 4B、Llama 3.2 3B、Phi-4-mini 的 Q4_K_M 固定条目（仓库、提交、LFS 大小与 SHA-256、许可证）；条目增加 `min_ram_gib`/`recommended_ram_gib`，`setup`/`setup --dry-run`/`plan`/`doctor` 按主机内存提示并分级；校验与测试覆盖新条目和 RAM 判定 | 进行中 | 本线程 PR | `go run ./script/check all` 通过；`setup --dry-run`、`doctor`、`plan` 输出 RAM 指引且不下载权重；`go test ./catalog ./cmd/tingly-infer` 覆盖条目录入、校验与判定，见[本地模型目录与内存指引](models.md#本地模型目录与内存指引) | 无（仅元数据，不下载多 GB 权重） |
 | 纯 Go 路径调研（收窄） | 只记录纯 Go 覆盖范围与缺口，不写逐架构代码；同时记录当时的 MLX 决策 | 已完成 | [#2](https://github.com/tingly-dev/tingly-infer/pull/2) | 结论写入[纯 Go 路径的定位](execution.md#纯-go-路径的定位)与[早期的 MLX 决策](execution.md#mlx-后端重新评估-2026-12-15) | 无 |
 | Qwen2.5 Q4_K_M 开放 GoInfer | 解除固定摘要沿用的 llama.cpp 限制，不新增执行代码 | 已完成 | [#4](https://github.com/tingly-dev/tingly-infer/pull/4) | 无动态库时 TestGoInferQwenQ4 严格模式加载并回答 Paris，有库时仍优先 llama.cpp | 无 |
 | GoInfer 预分词上游问题 | smollm 预分词缺失；Sequence[Digits, ByteLevel] 被静默按 cl100k 切分。已起草 issue，未提交 | 已提议 | — | 用户批准后向上游提交；上游修复后 SmolLM2 可在[适配规则](models.md#适配规则)下评估开放 GoInfer | 用户批准对外发布 |

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/profile"
@@ -34,6 +35,7 @@ type planResult struct {
 	Devices        []planDevice `json:"devices"`
 	Summary        planSummary  `json:"summary"`
 	Recommendation string       `json:"recommendation"`
+	RAM            *planRAM     `json:"ram,omitempty"`
 	Image          *planImage   `json:"image,omitempty"`
 }
 
@@ -206,6 +208,8 @@ func runPlan(args []string, out io.Writer) error {
 	// otherwise use the smallest detected free amount, and report the budget as
 	// unknown only when no device was observed.
 	effectiveBudget, budgetKnown := planBudget(views, *reserve)
+	cat, _ := catalog.Load()
+	totalMem, availMem, memOK := hostMemory()
 
 	var results []planResult
 	for i := range configs {
@@ -229,6 +233,7 @@ func runPlan(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		res.RAM = planRAMGuidance(cat, cfg.ID, configModelPath(cfg), totalMem, availMem, memOK)
 		results = append(results, res)
 	}
 	if len(results) == 0 {
@@ -639,6 +644,9 @@ func printPlan(out io.Writer, res planResult) {
 			res.Request.Context, res.Request.Parallel, res.Request.Sessions, res.Request.PrefixSlots, res.Request.KVType, res.Request.Replicas, res.Request.Devices)
 		fmt.Fprintf(out, "plan: infeasible: %s\n", res.Error)
 		return
+	}
+	if res.RAM != nil {
+		fmt.Fprintf(out, "  memory: %s\n", res.RAM.Guidance)
 	}
 	switch res.Kind {
 	case "image":

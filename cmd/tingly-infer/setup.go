@@ -33,9 +33,11 @@ type setupReport struct {
 	Command  string         `json:"command"`
 	Schema   int            `json:"schema"`
 	OK       bool           `json:"ok"`
+	DryRun   bool           `json:"dry_run,omitempty"`
 	Error    string         `json:"error,omitempty"`
 	Dir      string         `json:"dir"`
 	Model    setupModelInfo `json:"model"`
+	RAM      setupRAM       `json:"ram"`
 	Runtime  setupRuntime   `json:"runtime"`
 	Endpoint string         `json:"endpoint"`
 	Cache    []string       `json:"cache"`
@@ -47,18 +49,28 @@ type setupReport struct {
 }
 
 type setupModelInfo struct {
-	Name     string `json:"name"`
-	Title    string `json:"title"`
-	License  string `json:"license"`
-	Hardware string `json:"hardware"`
-	Bytes    int64  `json:"bytes"`
+	Name              string `json:"name"`
+	Title             string `json:"title"`
+	License           string `json:"license"`
+	Hardware          string `json:"hardware"`
+	Bytes             int64  `json:"bytes"`
+	MinRAMGiB         int    `json:"min_ram_gib"`
+	RecommendedRAMGiB int    `json:"recommended_ram_gib"`
+}
+
+// setupRAM reports host memory against the catalog entry's guidance.
+type setupRAM struct {
+	HostTotalGiB     float64 `json:"host_total_gib,omitempty"`
+	HostAvailableGiB float64 `json:"host_available_gib,omitempty"`
+	Verdict          string  `json:"verdict"`
+	Guidance         string  `json:"guidance"`
 }
 
 type setupRuntime struct {
 	Version string `json:"version"`
 	Target  string `json:"target"`
 	Dir     string `json:"dir,omitempty"`
-	State   string `json:"state"` // present, installed, skipped
+	State   string `json:"state"` // present, installed, skipped, planned
 }
 
 type setupFile struct {
@@ -81,6 +93,7 @@ type setupDeps struct {
 	installRuntime func(ctx context.Context, target, root string, logf func(string, ...any)) (present bool, dir string, err error)
 	fetch          func(ctx context.Context, reqs []modelfetch.Request, progress func(modelfetch.Progress)) ([]modelfetch.Result, error)
 	plan           func(configPath string, out io.Writer) error
+	hostMemory     func() (total, available uint64, ok bool)
 	goos, goarch   string
 	profile        string
 	stdout         io.Writer
@@ -97,12 +110,13 @@ func defaultSetupDeps(out io.Writer) setupDeps {
 		plan: func(configPath string, w io.Writer) error {
 			return runPlan([]string{"-config", configPath}, w)
 		},
-		goos:    runtime.GOOS,
-		goarch:  runtime.GOARCH,
-		profile: deviceProfile,
-		stdout:  out,
-		stdin:   os.Stdin,
-		isTTY:   stdinIsTerminal,
+		hostMemory: hostMemory,
+		goos:       runtime.GOOS,
+		goarch:     runtime.GOARCH,
+		profile:    deviceProfile,
+		stdout:     out,
+		stdin:      os.Stdin,
+		isTTY:      stdinIsTerminal,
 	}
 }
 
@@ -133,9 +147,10 @@ func runSetupWith(args []string, deps setupDeps) error {
 	endpoint := fs.String("endpoint", "", "Hugging Face endpoint or mirror for this run")
 	offline := fs.Bool("offline", false, "use only the local HF cache for model files; the pinned llama.cpp runtime still installs from cache or network")
 	noLib := fs.Bool("no-lib", false, "skip the llama.cpp runtime install")
+	dryRun := fs.Bool("dry-run", false, "show the model, files and RAM guidance without downloading or writing")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
 	fs.Usage = func() {
-		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--yes] [--json]")
+		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--yes] [--json] [--dry-run]")
 		fs.PrintDefaults()
 	}
 	if err := parseOperatorFlags(fs, args); err != nil {
@@ -165,7 +180,7 @@ func runSetupWith(args []string, deps setupDeps) error {
 		}
 	}
 
-	root, err := setupDir(*dir)
+	root, err := resolveSetupDir(*dir, !*dryRun)
 	if err != nil {
 		return err
 	}
@@ -173,12 +188,22 @@ func runSetupWith(args []string, deps setupDeps) error {
 	if endpointValue == "" {
 		endpointValue = modelfetch.Endpoint()
 	}
+	if deps.hostMemory == nil {
+		deps.hostMemory = hostMemory
+	}
+	totalMem, availMem, memOK := deps.hostMemory()
+	fit := model.CheckRAM(totalMem, availMem, memOK)
 	report := setupReport{
 		Command: "setup", Schema: setupSchema, Dir: root, Endpoint: endpointValue,
 		Cache: hfcache.DefaultCacheDirs(),
 		Model: setupModelInfo{
 			Name: model.Name, Title: model.Title, License: model.License,
 			Hardware: string(model.Hardware), Bytes: model.TotalBytes(),
+			MinRAMGiB: model.MinRAMGiB, RecommendedRAMGiB: model.RecommendedRAMGiB,
+		},
+		RAM: setupRAM{
+			HostTotalGiB: fit.HostTotalGiB, HostAvailableGiB: fit.HostAvailableGiB,
+			Verdict: string(fit.Verdict), Guidance: fit.Describe(),
 		},
 	}
 	fail := func(err error) error {
@@ -194,9 +219,15 @@ func runSetupWith(args []string, deps setupDeps) error {
 
 	target := deps.goos + "-" + deps.goarch + "-" + deps.profile
 	report.Runtime = setupRuntime{Version: llamapack.Version, Target: target}
+	if fit.Verdict == catalog.RAMInsufficient || fit.Verdict == catalog.RAMTight {
+		report.Warnings = append(report.Warnings, "memory: "+report.RAM.Guidance)
+	}
 
 	if !*asJSON {
 		printSetupHeader(deps.stdout, report, model, target, *noLib)
+	}
+	if *dryRun {
+		return finishSetupDryRun(deps, model, root, target, *noLib, *asJSON, &report)
 	}
 	if !*yes && deps.isTTY != nil && deps.isTTY() {
 		promptOut := deps.stdout
@@ -361,6 +392,7 @@ func printSetupHeader(out io.Writer, report setupReport, model *catalog.Model, t
 	fmt.Fprintf(out, "  size     %s (%d file(s))\n", hfcache.HumanBytes(model.TotalBytes()), len(model.Files))
 	fmt.Fprintf(out, "  license  %s\n", model.License)
 	fmt.Fprintf(out, "  hardware %s\n", model.Hardware)
+	fmt.Fprintf(out, "  memory   %s\n", report.RAM.Guidance)
 	fmt.Fprintf(out, "  dir      %s\n", report.Dir)
 	fmt.Fprintf(out, "  endpoint %s (cache %s)\n", report.Endpoint, strings.Join(report.Cache, ", "))
 	if noLib {
@@ -369,6 +401,77 @@ func printSetupHeader(out io.Writer, report setupReport, model *catalog.Model, t
 		fmt.Fprintf(out, "  runtime  %s (llama.cpp %s)\n", target, llamapack.Version)
 	}
 	fmt.Fprintln(out)
+}
+
+// finishSetupDryRun reports what setup would do without installing a runtime,
+// downloading weights, creating directories or writing the service file.
+func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string, noLib, asJSON bool, report *setupReport) error {
+	report.DryRun = true
+	report.Config = filepath.Join(root, "service.yaml")
+	report.Commands = setupCommands{
+		Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(report.Config)),
+		Curl:  setupCurl(model),
+	}
+	switch {
+	case noLib:
+		report.Runtime.State = "skipped"
+	case llamapack.Check(root, target) == nil:
+		report.Runtime.State = "present"
+		report.Runtime.Dir = llamapack.DirIn(root, target)
+	default:
+		report.Runtime.State = "planned"
+		report.Runtime.Dir = llamapack.DirIn(root, target)
+	}
+	if model.Hardware == catalog.HardwareImage {
+		report.Warnings = append(report.Warnings, "sd-turbo consumes the stable-diffusion.cpp runtime, which this setup does not install")
+	}
+	for _, f := range model.Files {
+		dest := filepath.Join(root, "models", model.Name, f.Dest)
+		state := "missing"
+		if info, err := os.Stat(dest); err == nil {
+			if info.Size() == f.Size {
+				state = "present"
+			} else {
+				state = "mismatch"
+			}
+		}
+		report.Files = append(report.Files, setupFile{
+			Role: f.Role, Dest: dest, Bytes: f.Size, State: state,
+			Source: fmt.Sprintf("%s@%s %s", f.Repo, shortDigest(f.Revision), f.Path),
+		})
+	}
+	report.OK = true
+	if asJSON {
+		encodeJSONReport(deps.stdout, report)
+		return nil
+	}
+	switch report.Runtime.State {
+	case "planned":
+		fmt.Fprintf(deps.stdout, "runtime: would install llama.cpp %s into %s\n", target, report.Runtime.Dir)
+	case "present":
+		fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
+	default:
+		fmt.Fprintln(deps.stdout, "runtime: skipped (--no-lib)")
+	}
+	for _, f := range report.Files {
+		switch f.State {
+		case "present":
+			fmt.Fprintf(deps.stdout, "model: present %s (%d B; size matches, dry-run does not hash) <- %s\n", f.Dest, f.Bytes, f.Source)
+		case "mismatch":
+			fmt.Fprintf(deps.stdout, "model: existing %s has the wrong size; setup would refuse to overwrite it\n", f.Dest)
+		default:
+			fmt.Fprintf(deps.stdout, "model: would fetch %s (%d B) <- %s\n", f.Dest, f.Bytes, f.Source)
+		}
+	}
+	fmt.Fprintf(deps.stdout, "config: would write %s\n", report.Config)
+	fmt.Fprintln(deps.stdout, "dry-run: nothing was installed, downloaded or written")
+	if len(report.Warnings) > 0 {
+		fmt.Fprintln(deps.stdout, "\nwarnings:")
+		for _, w := range report.Warnings {
+			fmt.Fprintf(deps.stdout, "  - %s\n", w)
+		}
+	}
+	return nil
 }
 
 func confirm(out io.Writer, in io.Reader) (bool, error) {

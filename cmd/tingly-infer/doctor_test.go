@@ -350,3 +350,59 @@ func TestDoctorMemoryCapsAtMaxLoaded(t *testing.T) {
 		t.Fatalf("need with maxLoaded=1 = %d, all = %d", one, all)
 	}
 }
+
+func TestDoctorRAMGuidance(t *testing.T) {
+	body := []byte("model")
+	for _, tc := range []struct {
+		name        string
+		min, rec    int
+		total, free uint64
+		known       bool
+		wantStatus  string
+		wantDetail  []string
+		wantErr     bool
+	}{
+		{"ok", 4, 8, 16 << 30, 8 << 30, true, "OK", []string{"tiny needs about 4 GiB RAM (8 GiB recommended)", "you have 16 total, 8 available"}, false},
+		{"tight total", 4, 8, 6 << 30, 6 << 30, true, "WARN", []string{"you have 6 total, 6 available", "(tight)"}, false},
+		{"tight available", 4, 8, 16 << 30, 2 << 30, true, "WARN", []string{"you have 16 total, 2 available", "(tight)"}, false},
+		{"below minimum", 4, 8, 3 << 30, 3 << 30, true, "ERROR", []string{"you have 3 total", "below minimum"}, true},
+		{"unknown host", 4, 8, 0, 0, false, "INFO", []string{"host memory unknown"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cat := testCatalog("tiny", catalog.HardwareCPU, body)
+			cat.Models[0].MinRAMGiB = tc.min
+			cat.Models[0].RecommendedRAMGiB = tc.rec
+			h := newDoctorHarness(t, cat)
+			h.writeModelConfig(t, "tiny", body, "none", "18199", false)
+			h.deps.hostMemory = func() (uint64, uint64, bool) { return tc.total, tc.free, tc.known }
+			err := h.run(t)
+			if tc.wantErr {
+				var status exitStatus
+				if err == nil || !asExitStatus(err, &status) || int(status) != 1 {
+					t.Fatalf("expected exit 1, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("doctor returned %v:\n%s", err, h.out.String())
+			}
+			out := h.out.String()
+			if !hasCheck(out, tc.wantStatus, "ram") {
+				t.Fatalf("missing %s ram check:\n%s", tc.wantStatus, out)
+			}
+			for _, want := range tc.wantDetail {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q in ram detail:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+func hasCheck(out, status, name string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == status && fields[1] == name {
+			return true
+		}
+	}
+	return false
+}

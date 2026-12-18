@@ -17,6 +17,8 @@ models:
     title: Test model
     license: Apache-2.0
     hardware: cpu
+    min_ram_gib: 1
+    recommended_ram_gib: 2
 %[2]s
     files:
       - role: weights
@@ -40,6 +42,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 	for _, name := range []string{
 		"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small",
 		"smolvlm-256m", "sd-turbo", "lfm2-audio",
+		"qwen3-4b", "qwen3-8b", "gemma-3-4b", "llama-3.2-3b", "phi-4-mini",
 	} {
 		m, ok := c.Get(name)
 		if !ok {
@@ -51,6 +54,9 @@ func TestEmbeddedCatalog(t *testing.T) {
 	}
 	// Every digest in the shipped table must be a pin, not a branch.
 	for _, m := range c.Models {
+		if m.MinRAMGiB <= 0 || m.RecommendedRAMGiB < m.MinRAMGiB {
+			t.Errorf("%s: bad RAM guidance min=%d recommended=%d", m.Name, m.MinRAMGiB, m.RecommendedRAMGiB)
+		}
 		for _, f := range m.Files {
 			if !isLowerHex(f.SHA256, 64) {
 				t.Errorf("%s/%s digest is not lowercase 64-hex", m.Name, f.Role)
@@ -58,6 +64,76 @@ func TestEmbeddedCatalog(t *testing.T) {
 			if !isLowerHex(f.Revision, 40) {
 				t.Errorf("%s/%s revision is not a full commit", m.Name, f.Role)
 			}
+			if f.Size <= 0 {
+				t.Errorf("%s/%s size = %d", m.Name, f.Role, f.Size)
+			}
+			if err := validBaseName(f.Dest); err != nil {
+				t.Errorf("%s/%s dest: %v", m.Name, f.Role, err)
+			}
+		}
+	}
+}
+
+func TestEmbeddedLocalSizes(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, license, repo, revision, path, sha256 string
+		minRAM, recRAM                              int
+		size                                        int64
+	}{
+		{
+			"qwen3-4b", "Apache-2.0", "Qwen/Qwen3-4B-GGUF",
+			"bc640142c66e1fdd12af0bd68f40445458f3869b", "Qwen3-4B-Q4_K_M.gguf",
+			"7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+			4, 8, 2497280256,
+		},
+		{
+			"qwen3-8b", "Apache-2.0", "Qwen/Qwen3-8B-GGUF",
+			"7c41481f57cb95916b40956ab2f0b139b296d974", "Qwen3-8B-Q4_K_M.gguf",
+			"d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+			8, 16, 5027783488,
+		},
+		{
+			"gemma-3-4b", "Gemma Terms of Use", "ggml-org/gemma-3-4b-it-GGUF",
+			"d0976223747697cb51e056d85c532013931fe52e", "gemma-3-4b-it-Q4_K_M.gguf",
+			"882e8d2db44dc554fb0ea5077cb7e4bc49e7342a1f0da57901c0802ea21a0863",
+			4, 8, 2489757856,
+		},
+		{
+			"llama-3.2-3b", "Llama 3.2 Community License", "bartowski/Llama-3.2-3B-Instruct-GGUF",
+			"5ab33fa94d1d04e903623ae72c95d1696f09f9e8", "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+			"6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
+			4, 8, 2019377696,
+		},
+		{
+			"phi-4-mini", "MIT", "unsloth/Phi-4-mini-instruct-GGUF",
+			"78eb92a46fc37e6b524df991ed9aca9bc6aa7b80", "Phi-4-mini-instruct-Q4_K_M.gguf",
+			"88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a",
+			4, 8, 2491874272,
+		},
+	} {
+		m, ok := c.Get(tc.name)
+		if !ok {
+			t.Fatalf("missing %s", tc.name)
+		}
+		f, ok := m.Primary()
+		if !ok {
+			t.Fatalf("%s has no primary file", tc.name)
+		}
+		if m.Hardware != HardwareCPU || m.License != tc.license {
+			t.Errorf("%s hardware/license = %s/%s", tc.name, m.Hardware, m.License)
+		}
+		if m.MinRAMGiB != tc.minRAM || m.RecommendedRAMGiB != tc.recRAM {
+			t.Errorf("%s RAM = %d/%d, want %d/%d", tc.name, m.MinRAMGiB, m.RecommendedRAMGiB, tc.minRAM, tc.recRAM)
+		}
+		if f.Repo != tc.repo || f.Revision != tc.revision || f.Path != tc.path || f.Size != tc.size || f.SHA256 != tc.sha256 {
+			t.Errorf("%s pin = %+v", tc.name, f)
+		}
+		if f.Dest != "model.gguf" || f.Role != RoleWeights {
+			t.Errorf("%s role/dest = %s/%s", tc.name, f.Role, f.Dest)
 		}
 	}
 }
@@ -174,5 +250,58 @@ func TestRejectsMissingDefault(t *testing.T) {
 	bad := strings.Replace(modelYAML("tiny", ""), "default: tiny", "default: other", 1)
 	if _, err := Parse([]byte(bad)); err == nil {
 		t.Fatal("accepted a default that is not listed")
+	}
+}
+
+func TestRejectsBadRAMGuidance(t *testing.T) {
+	for _, tc := range []struct{ name, old, new string }{
+		{"missing min", "    min_ram_gib: 1\n", ""},
+		{"zero min", "    min_ram_gib: 1", "    min_ram_gib: 0"},
+		{"negative min", "    min_ram_gib: 1", "    min_ram_gib: -2"},
+		{"missing recommended", "    recommended_ram_gib: 2\n", ""},
+		{"recommended below min", "    min_ram_gib: 1", "    min_ram_gib: 3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := strings.Replace(modelYAML("tiny", ""), tc.old, tc.new, 1)
+			if doc == modelYAML("tiny", "") {
+				t.Fatal("test mutation did not apply")
+			}
+			if _, err := Parse([]byte(doc)); err == nil {
+				t.Fatalf("accepted invalid RAM guidance:\n%s", doc)
+			}
+		})
+	}
+}
+
+func TestCheckRAM(t *testing.T) {
+	m := &Model{Name: "demo", MinRAMGiB: 4, RecommendedRAMGiB: 8}
+	const gib = uint64(1 << 30)
+	for _, tc := range []struct {
+		name            string
+		total, avail    uint64
+		known           bool
+		want            RAMVerdict
+		wantDescription []string
+	}{
+		{"unknown", 0, 0, false, RAMUnknown, []string{"demo needs about 4 GiB RAM (8 GiB recommended)", "host memory unknown"}},
+		{"below minimum", 3 * gib, 3 * gib, true, RAMInsufficient, []string{"you have 3 total", "below minimum"}},
+		{"below recommended", 6 * gib, 6 * gib, true, RAMTight, []string{"you have 6 total, 6 available", "(tight)"}},
+		{"available below minimum", 16 * gib, 2 * gib, true, RAMTight, []string{"you have 16 total, 2 available", "(tight)"}},
+		{"available unknown", 16 * gib, 0, true, RAMOK, []string{"you have 16 total"}},
+		{"ok", 16 * gib, 8 * gib, true, RAMOK, []string{"you have 16 total, 8 available"}},
+		{"fractional", 15*gib + gib/2, 8 * gib, true, RAMOK, []string{"you have 15.5 total, 8 available"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fit := m.CheckRAM(tc.total, tc.avail, tc.known)
+			if fit.Verdict != tc.want {
+				t.Fatalf("verdict = %s, want %s (%+v)", fit.Verdict, tc.want, fit)
+			}
+			got := fit.Describe()
+			for _, want := range tc.wantDescription {
+				if !strings.Contains(got, want) {
+					t.Errorf("Describe() = %q, missing %q", got, want)
+				}
+			}
+		})
 	}
 }

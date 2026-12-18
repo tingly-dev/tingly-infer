@@ -33,6 +33,29 @@ flowchart LR
 
 - `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器需要 GoInfer 能读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
 
+## 本地模型目录与内存指引
+
+[`catalog/models.yaml`](../catalog/models.yaml) 随二进制嵌入，供 `setup`、`plan`、`doctor` 与 `eval` 共用。每个条目固定仓库、40 位提交、文件路径、字节数、SHA-256（取自 Hugging Face LFS oid）、许可证与硬件类别，并给出 `min_ram_gib` 和 `recommended_ram_gib`：默认上下文（文本 2048 token，嵌入 512）下的权重、KV 缓存与工作区开销向上取整，最低值是单个实例健康运行的下限，推荐值给操作系统与其他程序留出余量。
+
+加载器继续拒绝会移动或越界的条目：`revision` 必须是完整 40 位小写提交，`sha256` 必须是 64 位小写十六进制，名字唯一且只能是小写字母、数字、`.`、`_`、`-`，目标文件名不得含路径分隔符；RAM 指引必须为正且推荐值不低于最低值。测试覆盖这些规则、新条目的固定元数据以及 RAM 判定（未知、低于最低、偏紧、充足）。
+
+| 短名 | 模型 / 量化 | 权重文件 | RAM 最低 / 推荐 |
+|---|---|---|---|
+| `smollm2-135m` | SmolLM2 135M Instruct Q8_0 | 138 MiB | 1 / 2 GiB |
+| `bge-small` | BGE Small English v1.5 Q8_0（嵌入） | 35 MiB | 1 / 2 GiB |
+| `qwen2.5-0.5b` | Qwen2.5 0.5B Instruct Q8_0（默认） | 644 MiB | 2 / 4 GiB |
+| `qwen3-0.6b` | Qwen3 0.6B Q8_0 | 610 MiB | 2 / 4 GiB |
+| `smolvlm-256m` | SmolVLM 256M Q8_0 + 投影 | 266 MiB | 2 / 4 GiB |
+| `llama-3.2-3b` | Llama 3.2 3B Instruct Q4_K_M | 1.9 GiB | 4 / 8 GiB |
+| `gemma-3-4b` | Gemma 3 4B Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
+| `phi-4-mini` | Phi-4-mini Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
+| `qwen3-4b` | Qwen3 4B Q4_K_M | 2.3 GiB | 4 / 8 GiB |
+| `sd-turbo` | SD-Turbo Q8_0 单文件（图像） | 1.9 GiB | 4 / 8 GiB |
+| `lfm2-audio` | LFM2-Audio 1.5B Q8_0 + 投影 | 1.5 GiB | 4 / 8 GiB |
+| `qwen3-8b` | Qwen3 8B Q4_K_M | 4.7 GiB | 8 / 16 GiB |
+
+`setup` 头部打印该指引（如“needs about 4 GiB RAM (8 GiB recommended); you have 16 total, 8 available”），不足时追加警告；`setup --dry-run` 只显示模型、文件、运行时与 RAM 指引，不下载、不写文件、不建目录。`plan` 在配置条目（或模型所在 `models/<短名>/` 目录）匹配目录条目时输出 `memory:` 行与 JSON `ram` 字段；`doctor` 以 `ram` 检查分级：未知为主机信息、低于最低为错误、低于推荐或可用内存低于最低为警告。刷新条目仍按 `models.yaml` 顶部注释从 Hugging Face API 读取提交、LFS 大小与 oid，再运行 `go test ./catalog`。
+
 ## 适配规则
 
 [适配器](../internal/model/adapter.go)按架构、预分词器、模板共同选择，忽略文件名和展示名。以下为当前策略上限，实际能力由 Runtime.Capabilities 和部署策略进一步限制。

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -93,8 +94,14 @@ type Model struct {
 	License     string   `yaml:"license"`
 	Hardware    Hardware `yaml:"hardware"`
 	Note        string   `yaml:"note"`
-	Files       []File   `yaml:"files"`
-	Fixture     *Fixture `yaml:"fixture"`
+	// MinRAMGiB and RecommendedRAMGiB bound the host RAM needed to serve the
+	// model at the default context, including weights, KV cache, workspace and
+	// OS headroom. Minimum is the floor for a single healthy instance;
+	// recommended leaves room for the OS and other applications.
+	MinRAMGiB         int      `yaml:"min_ram_gib"`
+	RecommendedRAMGiB int      `yaml:"recommended_ram_gib"`
+	Files             []File   `yaml:"files"`
+	Fixture           *Fixture `yaml:"fixture"`
 }
 
 // Catalog is the parsed table.
@@ -181,6 +188,98 @@ func (m *Model) TotalBytes() int64 {
 	return n
 }
 
+// RAMVerdict classifies host memory against a model's RAM guidance.
+type RAMVerdict string
+
+const (
+	RAMUnknown      RAMVerdict = "unknown"
+	RAMInsufficient RAMVerdict = "insufficient"
+	RAMTight        RAMVerdict = "tight"
+	RAMOK           RAMVerdict = "ok"
+)
+
+// RAMFit compares a host's memory with a catalog entry's guidance. Host figures
+// are in GiB; AvailableGiB is zero when the platform cannot report it.
+type RAMFit struct {
+	Model            string
+	MinGiB           int
+	RecommendedGiB   int
+	HostTotalGiB     float64
+	HostAvailableGiB float64
+	Verdict          RAMVerdict
+}
+
+// CheckRAM evaluates host memory in bytes against the model's guidance. A host
+// is insufficient when total RAM is below the minimum, tight when total RAM is
+// below the recommendation or free memory is below the minimum, and ok
+// otherwise. known=false reports unknown without guessing.
+func (m *Model) CheckRAM(totalBytes, availableBytes uint64, known bool) RAMFit {
+	fit := RAMFit{
+		Model: m.Name, MinGiB: m.MinRAMGiB, RecommendedGiB: m.RecommendedRAMGiB,
+		HostTotalGiB:     float64(totalBytes) / float64(1<<30),
+		HostAvailableGiB: float64(availableBytes) / float64(1<<30),
+		Verdict:          RAMUnknown,
+	}
+	if !known || totalBytes == 0 {
+		return fit
+	}
+	switch {
+	case fit.HostTotalGiB < float64(m.MinRAMGiB):
+		fit.Verdict = RAMInsufficient
+	case fit.HostTotalGiB < float64(m.RecommendedRAMGiB):
+		fit.Verdict = RAMTight
+	case availableBytes > 0 && fit.HostAvailableGiB < float64(m.MinRAMGiB):
+		fit.Verdict = RAMTight
+	default:
+		fit.Verdict = RAMOK
+	}
+	return fit
+}
+
+// Describe renders the guidance in one sentence, for example
+// "qwen3-4b needs about 4 GiB RAM (8 GiB recommended); you have 16 GiB total, 8 GiB available".
+func (f RAMFit) Describe() string {
+	name := f.Model
+	if name == "" {
+		name = "this model"
+	}
+	base := fmt.Sprintf("%s needs about %d GiB RAM (%d GiB recommended)", name, f.MinGiB, f.RecommendedGiB)
+	switch f.Verdict {
+	case RAMUnknown:
+		return base + "; host memory unknown"
+	case RAMInsufficient:
+		return fmt.Sprintf("%s; you have %s total (below minimum)", base, FormatGiB(f.HostTotalGiB))
+	case RAMTight:
+		return fmt.Sprintf("%s; you have %s (%s)", base, f.hostText(), f.verdictNote())
+	default:
+		return fmt.Sprintf("%s; you have %s", base, f.hostText())
+	}
+}
+
+func (f RAMFit) hostText() string {
+	s := FormatGiB(f.HostTotalGiB) + " total"
+	if f.HostAvailableGiB > 0 {
+		s += ", " + FormatGiB(f.HostAvailableGiB) + " available"
+	}
+	return s
+}
+
+func (f RAMFit) verdictNote() string {
+	if f.Verdict == RAMInsufficient {
+		return "below minimum"
+	}
+	return "tight"
+}
+
+// FormatGiB prints a GiB figure without a trailing ".0", keeping one decimal
+// for fractional values such as 15.5.
+func FormatGiB(v float64) string {
+	if math.Abs(v-math.Round(v)) < 0.05 {
+		return fmt.Sprintf("%.0f", math.Round(v))
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
 func (c *Catalog) validate() error {
 	if c.Version != 1 {
 		return fmt.Errorf("catalog: unsupported version %d", c.Version)
@@ -220,6 +319,12 @@ func (m *Model) validate() error {
 	}
 	if !hardwareClasses[m.Hardware] {
 		return fmt.Errorf("unknown hardware class %q", m.Hardware)
+	}
+	if m.MinRAMGiB <= 0 {
+		return fmt.Errorf("min_ram_gib must be positive, have %d", m.MinRAMGiB)
+	}
+	if m.RecommendedRAMGiB < m.MinRAMGiB {
+		return fmt.Errorf("recommended_ram_gib %d is below min_ram_gib %d", m.RecommendedRAMGiB, m.MinRAMGiB)
 	}
 	if len(m.Files) == 0 {
 		return errors.New("no files")
