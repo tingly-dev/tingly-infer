@@ -1162,9 +1162,13 @@ func renderJSON(c Collection, cases bool) ([]byte, error) {
 	}
 	for _, p := range c.Perf {
 		r := p.Report
+		model := r.Model.Name
+		if model == "" {
+			model = r.Model.ID
+		}
 		entry := perfJSON{
 			Label: p.Label, Column: p.Column, File: p.File,
-			Model: r.Model.Name, GeneratedAt: r.GeneratedAt,
+			Model: model, GeneratedAt: r.GeneratedAt,
 			Fingerprint: r.Fingerprint, ModelInfo: r.Model, Notes: r.Notes,
 		}
 		for _, m := range perfMetrics(r) {

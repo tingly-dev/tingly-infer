@@ -732,6 +732,29 @@ func TestDefaultFilesRequiresBaselines(t *testing.T) {
 	}
 }
 
+func TestPerfJSONModelFallsBackToID(t *testing.T) {
+	c := loadFixtures(t)
+	c.Quality = nil
+	c.Perf = c.Perf[:1]
+	c.Perf[0].Report.Model.Name = ""
+	c.Perf[0].Report.Model.ID = "fallback-id"
+	data, err := Render(c, RenderOptions{Format: FormatJSON})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Perf []struct {
+			Model string `json:"model"`
+		} `json:"perf"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Perf) != 1 || doc.Perf[0].Model != "fallback-id" {
+		t.Fatalf("JSON perf model = %+v", doc.Perf)
+	}
+}
+
 func TestRenderRejectsUnknownFormat(t *testing.T) {
 	c := loadFixtures(t)
 	if _, err := Render(c, RenderOptions{Format: "xml"}); err == nil || !strings.Contains(err.Error(), "xml") {
