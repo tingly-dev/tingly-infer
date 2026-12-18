@@ -546,6 +546,17 @@ message.tool_calls 的 function.arguments 为 JSON 字符串。下一轮保留�
   参数必须是 JSON 对象。默认检查名称和参数形状，调用方仍须验证业务字段。
   function.strict 为 true 时使用 GoInfer JSON Schema 子集校验最终参数，
   仅支持闭合对象等可编译约束。声明无法编译时拒绝请求。
+- 小模型（如 Qwen2.5-0.5B 走 GoInfer 提示解析的 auto 路径）偶尔会把 schema 关键词
+  （`required`、`type`）或其他工具的字段写进 arguments。非严格调用返回前，若参数 schema
+  在某层声明 `additionalProperties:false`，运行时会递归删除该层未声明的键（含已声明对象
+  属性与数组元素）；没有额外键时参数字节不变，`additionalProperties` 为 true、省略或为
+  schema 时原样保留，缺少的 required 字段或类型错误不会被补造。`strict:true` 仍是校验并拒绝，
+  不会重写参数。选择在解析期确定性裁剪而不是追加提示词，避免扰动 0.5B 的输出轨迹。
+- Infer 不执行工具，也不在运行时对重复调用去重（同一调用在重试或状态变化后可能合法）。
+  调用方应限制轮数并用规范化后的工具名与参数检测重复调用；`script/agent` 在重复时提醒一次，
+  再次重复即停止。给出 llama.cpp 动态库时，带调用标记的模板（如 Qwen2.5 ChatML）
+  auto 使用惰性 GBNF、required 使用完整 GBNF，参数形状由语法保证，但需要额外动态库、
+  解码更慢，且不保证选对工具或参数值。
 - 多个调用按 index 区分。parallel_tool_calls 为 false 时拒绝第二个调用。
   同一对话的调用 ID 不能重复。每个调用都要有一个对应结果，允许乱序回传。
 - 首个解码 token 到达时发送角色帧。普通文本持续发送，可能构成标签的后缀暂存。
@@ -596,9 +607,10 @@ task agent:qwen -- -list-tools   # 工具名、说明与 JSON Schema
 
 预期先看到 `→ calculator {"expression":"23*17"}` / `← 391`，再看到 `→ clock {"timezone":"Asia/Shanghai"}`
 和带时区的时间，随后模型给出最终中文回答；每步打印耗时与 token 数，结尾汇总步数、调用数和 token。
-GoInfer 的 auto 模式不约束参数，0.5B 可能额外写出 schema 里的 `required` 字段；工具只读取声明字段，多余键被忽略。
+GoInfer 的 auto 模式不做语法约束，0.5B 仍可能把 schema 里的 `required` 等额外字段写进 arguments；
+运行时会在非严格调用返回前按 `additionalProperties:false` 删除这些未声明键，所以工具和记录里看到的是干净参数。
 同一调用重复出现时会提醒一次，仍然重复则停止并说明原因。`LIB` 给出 llama.cpp 目录时改用 `Backend="llama"`，
-`tool_choice=required` 可用于观察语法约束。
+参数由语法约束，但更慢且不保证选对工具；`tool_choice=required` 可用于观察语法约束。
 
 `weather` 返回的是**模拟数据**：按城市和日期稳定生成，以 `[mock]` 开头并明确说明不是真实预报，不要把它当作天气服务使用。
 `calculator` 只解析数字、`+ - * / % ^`、括号和空白，不经过 shell。更多参数与测试方法见[脚本说明](script/agent/README.md)。

@@ -66,6 +66,7 @@ type toolPlan struct {
 	tools    []chat.Tool
 	allowed  map[string]bool
 	strict   map[string]constrain.Grammar
+	prune    map[string]*schemaNode
 	required bool
 	// auto is true when the model may choose whether to call a tool. It is
 	// the case a lazy grammar constrains once the model opens a call.
@@ -80,6 +81,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 	}
 	p.allowed = map[string]bool{}
 	p.strict = map[string]constrain.Grammar{}
+	p.prune = map[string]*schemaNode{}
 	for _, def := range opt.Tools {
 		f := def.Function
 		if def.Type != "function" || !functionName.MatchString(f.Name) || p.allowed[f.Name] {
@@ -98,6 +100,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 			}
 			p.strict[f.Name] = g
 		}
+		p.prune[f.Name] = compileSchema(f.Parameters)
 		p.allowed[f.Name] = true
 		p.tools = append(p.tools, chat.Tool{Name: f.Name, Description: f.Description, Parameters: f.Parameters})
 	}
@@ -484,19 +487,30 @@ func (r *toolReply) publish(c chat.ToolCall) error {
 	if !r.plan.allowed[c.Name] || !object(c.Arguments) || (r.plan.single && len(r.calls) > 0) {
 		return r.reject(fmt.Errorf("%w: invalid tool invocation", contracts.ErrBackend))
 	}
+	args := c.Arguments
+	if r.plan.strict[c.Name] == nil {
+		// Small models decoded through the prompt parser can echo schema
+		// keywords or another tool's fields into arguments. A schema that
+		// forbids extra properties is authoritative: drop anything undeclared
+		// before the call leaves the runtime. Strict calls are validated and
+		// rejected instead, never rewritten.
+		if pruned, changed := pruneArguments(r.plan.prune[c.Name], args); changed {
+			args = pruned
+		}
+	}
 	if g := r.plan.strict[c.Name]; g != nil {
 		g.Reset()
-		if !g.TryBytes(c.Arguments) {
+		if !g.TryBytes(args) {
 			return r.reject(fmt.Errorf("%w: arguments violate tool schema", contracts.ErrBackend))
 		}
-		g.Commit(c.Arguments)
+		g.Commit(args)
 		if !g.CanEnd() {
 			return r.reject(contracts.ErrBackend)
 		}
 	}
 	call := contracts.ToolCall{ID: "call_" + rand.Text(), Type: "function"}
 	call.Function.Name = c.Name
-	call.Function.Arguments = string(c.Arguments)
+	call.Function.Arguments = string(args)
 	r.calls = append(r.calls, call)
 	if r.repaired != nil {
 		r.repaired()

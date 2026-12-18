@@ -16,7 +16,7 @@
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
-3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计与[工具调用语法约束](#工具调用语法约束)。
+3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
@@ -187,9 +187,34 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 **验证**　[gbnf 单元测试](../internal/gbnf/gbnf_test.go)覆盖子集、可选属性、enum 转义、多调用 wrapper、type 数组、`$defs`/`$ref`、primitive `anyOf`、`pattern`、整数区间与每个被拒绝的 keyword；[假后端测试](../internal/runtime/tool_grammar_test.go)覆盖强制调用、auto 惰性语法与触发词、普通回答不变、`tool_choice:none`、多调用块顺序、拒绝路径与计数；[真实模型测试](../internal/runtime/grammar_live_test.go)在 Qwen2.5-0.5B-Instruct Q8_0 上对同一强制调用比较语法约束与提示解析，[auto 对照](../internal/runtime/tool_lazy_live_test.go)在同类提示上比较惰性语法与提示解析并核对普通回答逐字一致，数字见 [HISTORY](../HISTORY.md#2026-12-15--自动工具调用惰性语法与更宽-schema-子集)。
 
+### 小模型工具参数可靠性
+
+**背景**　GoInfer 的 auto 工具调用只靠提示解析，没有语法约束。本地 Qwen2.5-0.5B 在 `script/agent` 演示中会把 schema 关键词回显进参数（例如 `calculator {"expression":"23*17","required":["expression"]}`），多步提示里还会把 `note` 的字段混进 `weather` 调用；`tool_choice=required` 下模型会连续生成同一调用。公开 tools 套件的 `tool_call` 检查只要求声明的参数子集匹配，因此这些多余键不会让套件失败，基线原本 16/16。
+
+**决策**
+
+- [toolargs.go](../internal/generation/toolargs.go) 在 `planTools` 时为每个工具编译可裁剪的 schema 树，`toolReply.publish` 在返回调用前对**非严格**调用递归删除未声明属性：只有当对象 schema 显式写 `additionalProperties:false` 时才删除该层不在 `properties` 中的键，并继续处理已声明对象属性和 `items` 数组元素；`additionalProperties` 为 true、省略或为子 schema 时原样保留。`$ref` 与组合子不猜测，跳过裁剪。没有键被删除时返回原始参数字节（保留数字类型与格式）；缺少 required 属性或类型错误不补造、不强制转换，交由调用方校验。
+- `function.strict: true` 不裁剪而是按 schema 校验并拒绝非法调用，保持严格模式语义；裁剪只让非严格调用在发出前符合声明 schema，不改变调用名、必需参数或声明属性的值。
+- **未加入提示词提示**：试过在 ChatML/Hermes 工具说明里追加一行“参数只含声明字段、不要复制 schema 关键词”的提示（约 20–30 prompt token）。在 Qwen2.5-0.5B 上它改变了生成轨迹（agent 额外生成 `note` 调用，个别种子甚至把 JSON 写坏），而对参数契约没有比解析期裁剪更可靠的效果，因此不注入提示，保持模板与普通生成不变。
+- **重复调用**：运行时按请求无状态生成，不执行工具，也不在生成层拦截重复调用——同一调用在重试或状态变化后可能合法。轮次上限与重复检测属于调用方；[script/agent](../script/agent/agent.go) 用规范化后的名称与参数检测重复，注入一次 "duplicate call ignored" 提醒后若仍重复则带 `errLoop` 停止。
+- **llama.cpp 语法约束对照**：本机有 llama.cpp b13171 CPU 库时，对 Qwen2.5 的 ChatML 模板，auto 的惰性 GBNF 与 required 的完整 GBNF 都会直接保证参数符合 schema，tools 套件同为 16/16，且 agent 不再出现 schema 回显。但同一默认提示在 llama.cpp 上模型选了 `UTC` 而不是 `Asia/Shanghai`，还多写了一条 `note`，耗时约 10.2s（GoInfer 约 5.5s）；required 模式下仍会重复调用计算器（约 50s，语法只约束形状不约束选哪个工具），最终由 agent 的重复保护停止。因此 llama.cpp 语法适合参数形状保证，但需要动态库、更慢，且不解决选错工具/参数值；GoInfer 默认路径仍以解析期裁剪保证参数符合 `additionalProperties:false`。
+- **评测检查未放宽**：`tool_call` 仍要求工具名匹配、参数是合法 JSON 对象、每个期望键存在且值匹配；未修改检查逻辑或公开套件用例。
+
+**实测（Qwen2.5-0.5B Q8_0，GoInfer CPU，seed 0）**
+
+| 项目 | 改进前 | 改进后 |
+|---|---|---|
+| tools 套件 | 16/16，硬检查 11/11，输出哈希与基线一致 | 16/16，硬检查 11/11，输出哈希 0 变化（未重录基线） |
+| json / text 套件 | 11/12 / 19/20 | 11/12 / 19/20（不变） |
+| agent 默认提示 | 2 步 2 调用，calculator 参数含 `"required":["expression"]`，1272 prompt token | 2 步 2 调用，参数 `{"expression":"23*17"}` 干净，1264 prompt token（回放参数更短） |
+| agent `required` | 第 3 步重复后 `errLoop` 停止 | 同样由 nudge + `errLoop` 停止（运行时不去重，文档化由调用方处理） |
+| llama.cpp 后端 tools / agent | 16/16；参数受语法约束但选错时区/多写 note，约 10s | 同上（本次改动不改变语法约束路径） |
+
+**验证**　[toolargs_test.go](../internal/generation/toolargs_test.go) 覆盖顶层/嵌套/数组裁剪、保留允许额外属性的 schema、数字保持、无变化时保留原始字节、`$ref`/组合子跳过以及严格模式拒绝；[tools_test.go](../internal/generation/tools_test.go) 继续覆盖正常解析与流式调用。tools 套件与 agent 默认流程的实测见上表与[智能体演示](#智能体演示)。
+
 ### 智能体演示
 
-[script/agent](../script/agent/README.md) 把上面这条工具路径完整用在本地 Qwen2.5-0.5B 上：声明 `calculator`、`clock`、`weather`（模拟数据）和 `note`，以 `tool_choice` auto 生成调用，把纯文本结果作为 `tool` 消息回传，直到模型给出最终回答。它验证调用与结果的往返、重复调用检测和每步用量，不新增运行时行为；`task agent:qwen` 是入口，假模型测试覆盖异常路径，`TestAgentLive` 在设置 `TINGLY_QWEN` 时检查至少两次调用与计算结果。
+[script/agent](../script/agent/README.md) 把上面这条工具路径完整用在本地 Qwen2.5-0.5B 上：声明 `calculator`、`clock`、`weather`（模拟数据）和 `note`，以 `tool_choice` auto 生成调用，把纯文本结果作为 `tool` 消息回传，直到模型给出最终回答。它验证调用与结果的往返、重复调用检测和每步用量；非严格调用的未声明参数由运行时在返回前裁剪，它不再需要自行忽略 schema 回显，重复调用仍由 agent 的提醒/停止逻辑兜底。`task agent:qwen` 是入口，假模型测试覆盖异常路径，`TestAgentLive` 在设置 `TINGLY_QWEN` 时检查至少两次调用与计算结果。
 
 ### 对数概率
 
