@@ -20,7 +20,7 @@ import (
 //
 //	TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf \
 //	TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf \
-//	YZMA_LIB=lib/b13171/linux-amd64-cpu \
+//	YZMA_LIB=lib/b13368/linux-amd64-cpu \
 //	go test ./internal/runtime -run TestAudioLive -v
 func TestAudioLive(t *testing.T) {
 	weights, projector, lib := os.Getenv("TINGLY_AUDIO"), os.Getenv("TINGLY_AUDIO_MMPROJ"), os.Getenv("YZMA_LIB")

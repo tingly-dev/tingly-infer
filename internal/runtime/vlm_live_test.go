@@ -21,7 +21,7 @@ import (
 //
 //	TINGLY_VLM=/models/SmolVLM-256M-Instruct-Q8_0.gguf \
 //	TINGLY_MMPROJ=/models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf \
-//	YZMA_LIB=lib/b13171/linux-amd64-cpu \
+//	YZMA_LIB=lib/b13368/linux-amd64-cpu \
 //	go test ./internal/runtime -run TestVisionLive -v
 func TestVisionLive(t *testing.T) {
 	weights, projector, lib := os.Getenv("TINGLY_VLM"), os.Getenv("TINGLY_MMPROJ"), os.Getenv("YZMA_LIB")

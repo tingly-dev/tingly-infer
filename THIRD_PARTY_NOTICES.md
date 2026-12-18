@@ -13,7 +13,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** GGUF text, vision, audio and embedding inference, LoRA adapters, chat templates and GBNF-constrained tool calls
 - **License:** MIT ([license text](https://github.com/ggml-org/llama.cpp/blob/master/LICENSE))
 - **Upstream:** [https://github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)
-- **How Infer uses it:** Opened at run time by the self-owned `llama` purego binding (`libllama` and `libmtmd`), pinned to b13171. Its public headers are vendored unmodified under `llama/headers/` with the upstream MIT license, only to generate the binding; the compiled library also includes its ggml backend and is not built or redistributed by Infer.
+- **How Infer uses it:** Opened at run time by the self-owned `llama` purego binding (`libllama` and `libmtmd`), pinned to b13368. Its public headers are vendored unmodified under `llama/headers/` with the upstream MIT license, only to generate the binding; the compiled library also includes its ggml backend and is not built or redistributed by Infer.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ### stable-diffusion.cpp

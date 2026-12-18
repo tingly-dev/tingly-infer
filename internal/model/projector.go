@@ -129,7 +129,7 @@ func ResolveProjectorCached(path string, cache *DigestCache) (ProjectorInfo, err
 	if arch == "" || (kind != "" && kind != "clip-vision" && kind != "clip-audio" && kind != "mmproj") {
 		return ProjectorInfo{}, fmt.Errorf("not a multimodal projector: architecture %q, type %q", arch, kind)
 	}
-	// b13171 declares the encoders explicitly. The legacy fallback applies
+	// b13368 declares the encoders explicitly. The legacy fallback applies
 	// only when neither key is present: an explicit false must stay false.
 	vision, presentVision := g.Metadata["clip.has_vision_encoder"].(bool)
 	audio, presentAudio := g.Metadata["clip.has_audio_encoder"].(bool)

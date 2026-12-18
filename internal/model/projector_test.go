@@ -231,7 +231,7 @@ func TestProjectorPinnedRequiresCatalogEntry(t *testing.T) {
 }
 
 // projectorAudioFixture writes a modality-declaring projector header. The
-// encoder flags are the ones b13171 writes for audio and vision projectors.
+// encoder flags are the ones b13368 writes for audio and vision projectors.
 func projectorAudioFixture(t testing.TB, vision, audio bool, marker byte) []byte {
 	t.Helper()
 	var b bytes.Buffer

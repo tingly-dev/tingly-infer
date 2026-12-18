@@ -186,7 +186,7 @@ func (r *report) markdown() string {
 	}
 	if r.Behavior != nil {
 		b.WriteString("## Behaviour baseline\n\n")
-		keys := []string{"chat", "embedding", "vision"}
+		keys := []string{"chat", "embedding", "vision", "audio"}
 		for _, k := range keys {
 			c, ok := r.Behavior.Checks[k]
 			if !ok {

@@ -5,7 +5,7 @@
 #
 # Fixture paths are relative to the repository root; the framework reads them
 # and sends base64 image blocks. Expected outputs were recorded with llama.cpp
-# b13171 and the pinned SmolVLM-256M weights + projector.
+# b13171 and the pinned SmolVLM-256M weights + projector (unchanged on b13368).
 suite: vision
 version: 1
 description: SmolVLM colour, shape and yes/no questions over tiny PNG fixtures

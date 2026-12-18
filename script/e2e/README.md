@@ -34,7 +34,7 @@ export TINGLY_MMPROJ=/models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 export TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
-export YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu        # task llama:fetch
+export YZMA_LIB=$PWD/lib/b13368/linux-amd64-cpu        # task llama:fetch
 export TINGLY_SD_LIB=$PWD/lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
 ```
 

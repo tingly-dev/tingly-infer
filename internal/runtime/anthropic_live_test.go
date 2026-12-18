@@ -402,7 +402,7 @@ func windowNotIn(s, avoid string, n, from int) string {
 // reuses it through the backend's prefix cache. Set TINGLY_QWEN, and YZMA_LIB
 // to also run llama.cpp:
 //
-//	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13171/linux-amd64-cpu \
+//	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13368/linux-amd64-cpu \
 //	go test -count=1 -v -run TestCacheControlLive ./internal/runtime
 func TestCacheControlLive(t *testing.T) {
 	path := os.Getenv("TINGLY_QWEN")

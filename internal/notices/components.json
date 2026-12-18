@@ -18,7 +18,7 @@
           "license": "MIT",
           "upstream": "https://github.com/ggml-org/llama.cpp",
           "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
-          "use": "Opened at run time by the self-owned `llama` purego binding (`libllama` and `libmtmd`), pinned to b13171. Its public headers are vendored unmodified under `llama/headers/` with the upstream MIT license, only to generate the binding; the compiled library also includes its ggml backend and is not built or redistributed by Infer.",
+          "use": "Opened at run time by the self-owned `llama` purego binding (`libllama` and `libmtmd`), pinned to b13368. Its public headers are vendored unmodified under `llama/headers/` with the upstream MIT license, only to generate the binding; the compiled library also includes its ggml backend and is not built or redistributed by Infer.",
           "readme": true
         },
         {

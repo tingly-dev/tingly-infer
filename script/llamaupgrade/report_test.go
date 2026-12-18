@@ -16,7 +16,8 @@ func TestReportWritesMarkdownAndJSON(t *testing.T) {
 		Headers: &headerSection{Compared: 1, Changed: []declChange{{Symbol: "llama_x", Pin: "void llama_x(int)", Next: "void llama_x(long)"}}},
 		Layout:  &layoutSection{Checked: 2, Changed: []layoutChange{{Key: "sizeof:llama_batch", Pin: "32", Next: "40"}}},
 		Behavior: &behaviorSection{Checks: map[string]behaviorCheck{
-			"chat": {Status: "PASS", Detail: "identical"},
+			"chat":  {Status: "PASS", Detail: "identical"},
+			"audio": {Status: "PASS", Detail: "transcript matched"},
 		}},
 		Integration: &integrationSection{Steps: []integrationStep{{Command: "task e2e", Status: "SKIP"}}},
 		FollowUps:   []string{"fix it"},
@@ -30,7 +31,7 @@ func TestReportWritesMarkdownAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Verdict: NO-GO", "llama_x", "sizeof:llama_batch", "task e2e", "fix it"} {
+	for _, want := range []string{"Verdict: NO-GO", "llama_x", "sizeof:llama_batch", "audio: PASS", "task e2e", "fix it"} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("markdown lacks %q:\n%s", want, body)
 		}

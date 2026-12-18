@@ -41,7 +41,7 @@ func WriteFile(dir, name string, r io.Reader) error {
 // Extract unpacks one release archive into a flat directory. It only installs
 // native dependencies, Metal resources and licenses. Archive directory
 // prefixes are discarded and archive symlinks are never materialized; version
-// chains such as libllama.so -> .so.1 -> .so.1.1.1 become hard links.
+// chains such as libllama.so -> .so.1 -> .so.1.2.0 become hard links.
 func Extract(archive, dir string) error {
 	if strings.HasSuffix(archive, ".zip") {
 		z, err := zip.OpenReader(archive)
@@ -99,7 +99,7 @@ func Extract(archive, dir string) error {
 			aliases[name] = path.Base(h.Linkname)
 		}
 	}
-	// Resolve version chains such as libllama.so -> .so.1 -> .so.1.1.1.
+	// Resolve version chains such as libllama.so -> .so.1 -> .so.1.2.0.
 	for name, target := range aliases {
 		for hops := 0; aliases[target] != ""; hops++ {
 			if hops >= len(aliases) {

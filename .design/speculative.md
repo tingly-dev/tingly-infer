@@ -4,6 +4,8 @@
 
 > **历史记录**　本文核查于 2026-12-15，当时的绑定是 yzma v1.35.0。yzma 已于 2026-12-16 退役（见 [yzma 退役记录](yzma-retirement.md)），当前唯一实现是自持 `llama` 包；以下 API 结论只作历史依据，若重启该特性，需按当前绑定重新核查符号与能力。
 
+> **2026-12-18 复核（llama.cpp v1.2.0 / b13368）**　升级到 b13368 时按本文件末尾要求重查了公开头文件与 `libllama.so` / `libllama-common.so` 导出。`llama.h` 仍只提供 NextN / DFlash 草稿上下文的隐藏状态原语（`llama_set_embeddings_nextn*`、`llama_get_embeddings_nextn*`、`llama_set_nextn_layer_offset`、`llama_get_ctx_other`、`llama_set_ctx_state_src`、`llama_model_target_layer_ids(_n)`、`llama_model_dflash_variant`、`llama_model_dflash_selector_top_k`），**没有** `llama_set_draft_model`、`llama_speculative_*`、`llama_draft_*` 或 `llama_load_draft_model`；公开头文件本次只新增 `LLAMA_FTYPE_MOSTLY_PTQ1_0` 枚举值。`common_speculative_*`（含 `draft_simple`、`draft_mtp`、`draft_dflash`、`draft_dspark`、`draft_eagle`、`draft_lilicorr` 等）仍在 `libllama-common.so` 中以 C++ 修饰名导出。v1.2.0 发行说明中的草稿上下文共享计算缓冲区、DSpark/MTP 草稿改动都在 C++ common/server 内部，没有变为 C ABI。结论不变：投机解码仍受阻，不实现 Infer 侧草稿循环；路线图该行保持“受阻”。复核产物 `llama-b13368-bin-ubuntu-x64.tar.gz`，SHA-256 `20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83`，与 [安装清单](../internal/llamapack/assets.go) 一致。
+
 ## 结论
 
 固定的 yzma v1.35.0 与 llama.cpp b13171 没有暴露“设置草稿模型并执行投机解码”的接口。
@@ -20,7 +22,7 @@ NextN / MTP 是另一条路径：b13171 暴露了它的底层原语，yzma 的 `
 版本与产物：
 
 - yzma v1.35.0（`go.mod` 固定，也是当时 Go 代理上的最新版本）。
-- llama.cpp b13171，Linux amd64 CPU 发行包 `llama-b13171-bin-ubuntu-x64.tar.gz`，SHA-256 `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`，与 [安装清单](../internal/llamapack/assets.go)一致。
+- llama.cpp b13171（历史记录），Linux amd64 CPU 发行包 `llama-b13171-bin-ubuntu-x64.tar.gz`，SHA-256 `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`；该归档当时与安装清单一致，b13368 升级时已从清单移除。
 - 同时检查了 2026-12-15 的 llama.cpp `master` `include/llama.h`，仍没有 `llama_set_draft_model`。
 
 核查命令：

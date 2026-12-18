@@ -128,9 +128,9 @@ task parity:record
 
 `go test ./internal/parity` 使用内存假引擎/假观察覆盖：比较逻辑能发现 logits、token、文本、向量与工具调用的偏移；缺失资产 skip；required skip 失败。`task docs:check` 检查文档链接与任务名。
 
-## 当前基线（2026-12-16）
+## 当前基线（2026-12-18）
 
-[benchmark/parity.yaml](../benchmark/parity.yaml) 的 `engines` 为 `{a: baseline, b: llamart}`，`required` 固定全部十二个用例（含 `lfm2-audio`），容差为 logits/embedding `1e-6`。基线由 `task parity:record` 在 Linux amd64 CPU、Go 1.27.3、llama.cpp b13171、Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0、astrotrust LoRA 与 LFM2-Audio-1.5B Q8_0 上录制；随后 `task parity` 12 pass、0 fail。
+[benchmark/parity.yaml](../benchmark/parity.yaml) 的 `engines` 为 `{a: baseline, b: llamart}`，`required` 固定全部十二个用例（含 `lfm2-audio`），容差为 logits/embedding `1e-6`。基线由 `task parity:record` 在 Linux amd64 CPU、Go 1.27.3、llama.cpp b13368（v1.2.0，2026-12-18 重录）上录制，模型为 Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0、astrotrust LoRA 与 LFM2-Audio-1.5B Q8_0；12 个用例全部 pass。相对 2026-12-16 的 b13171 基线，重录后除 `pin` 与 `created` 外所有用例的 token、logits 与向量逐值相同。随后 `task parity` 12 pass、0 fail。
 
 | 用例 | 覆盖 |
 | --- | --- |

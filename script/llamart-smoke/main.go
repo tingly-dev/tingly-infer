@@ -5,7 +5,7 @@
 // Without LLAMA_LIB and a model path it prints a skip line and exits 0, so it
 // can run unconditionally in test scripts.
 //
-//	LLAMA_LIB=lib/b13171/linux-amd64-cpu \
+//	LLAMA_LIB=lib/b13368/linux-amd64-cpu \
 //	TINGLY_QWEN=$HOME/.cache/models/qwen2.5-0.5b-q8_0.gguf \
 //	go run ./script/llamart-smoke
 package main

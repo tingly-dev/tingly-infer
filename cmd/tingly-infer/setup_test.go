@@ -74,7 +74,7 @@ func newSetupHarness(t *testing.T, cat *catalog.Catalog, body []byte) *setupHarn
 		catalog: cat,
 		installRuntime: func(_ context.Context, target, root string, _ func(string, ...any)) (bool, string, error) {
 			h.installs++
-			return h.installs > 1, filepath.Join(root, "lib", "b13171", target), nil
+			return h.installs > 1, filepath.Join(root, "lib", "b13368", target), nil
 		},
 		fetch: func(ctx context.Context, reqs []modelfetch.Request, progress func(modelfetch.Progress)) ([]modelfetch.Result, error) {
 			h.fetches++

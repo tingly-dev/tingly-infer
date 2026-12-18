@@ -8,7 +8,7 @@
 // KV sequence operations, LoRA adapters, backend device enumeration, device
 // memory and model placement/offload parameters, chat template discovery and
 // rendering — and the mtmd image/audio projector surface, generated from the
-// pinned b13171 headers. The exact symbol list, signatures, header digests and
+// pinned b13368 headers. The exact symbol list, signatures, header digests and
 // C struct layouts live in surface.yaml and are compiled into the package
 // through bindings_gen.go.
 //
@@ -109,8 +109,9 @@
 //
 // # Pinning a library
 //
-// The pinned release is b13171 and llama_version() must report "1.1.1-dev".
-// A deployment that ships another llama.cpp build must either use a b13171
+// The pinned release is b13368 (the llama.cpp v1.2.0 build) and llama_version()
+// must report "1.2.0-dev".
+// A deployment that ships another llama.cpp build must either use a b13368
 // build or regenerate surface.yaml and bindings_gen.go from that build's
 // headers with script/llamagen, then review the manifest diff. The header
 // digests in surface.yaml let reviewers confirm the layouts came from the

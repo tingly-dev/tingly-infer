@@ -77,6 +77,11 @@ func TestOwnBindingBuiltinTemplateLive(t *testing.T) {
 	if spec.Program == nil || spec.Program.Renderer != "llama" || spec.Program.Builtin != "chatml" {
 		t.Fatalf("adapter selection: renderer=%q program=%+v", spec.Renderer, spec.Program)
 	}
+	// Production resolves with lazy tokenizers and attaches the Go tokenizer
+	// before loading the backend; this test calls loadOwn directly.
+	if err := model.AttachTokens(path, &spec); err != nil {
+		t.Fatal(err)
+	}
 	engine, err := loadOwn(path, spec, backend.Config{Library: lib, Context: 512})
 	if err != nil {
 		t.Fatal(err)

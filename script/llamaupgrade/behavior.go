@@ -54,7 +54,7 @@ func setParityEnv(o options) error {
 }
 
 // runParityCheck runs the recorded baseline suite against dir and groups the
-// case results into the report's chat, embedding and vision sections.
+// case results into the report's chat, embedding, vision and audio sections.
 func runParityCheck(ctx context.Context, dir string, o options) (map[string]behaviorCheck, []string, error) {
 	if err := setParityEnv(o); err != nil {
 		return nil, nil, err

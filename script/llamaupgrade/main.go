@@ -507,7 +507,7 @@ func followUps(o options, rep *report) []string {
 		out = append(out, "run the integration gate printed above before moving the pin")
 	}
 	if rep.Behavior != nil {
-		for _, key := range []string{"chat", "embedding", "vision"} {
+		for _, key := range []string{"chat", "embedding", "vision", "audio"} {
 			if rep.Behavior.Checks[key].Status == "NO_BASELINE" {
 				out = append(out, "record or refresh the baseline: `go run ./script/llamaupgrade -write-baseline`")
 				break
@@ -771,7 +771,7 @@ func runBindingCheckSelf(dir string) error {
 
 // setBehaviorSkip marks every report surface as skipped for one reason.
 func setBehaviorSkip(rep *report, detail string) {
-	for _, key := range []string{"chat", "embedding", "vision"} {
+	for _, key := range []string{"chat", "embedding", "vision", "audio"} {
 		rep.Behavior.Checks[key] = behaviorCheck{Status: "SKIP", Detail: detail}
 	}
 }
