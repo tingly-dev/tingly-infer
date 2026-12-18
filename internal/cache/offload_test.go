@@ -734,6 +734,180 @@ func TestOffloadForgetDuringWrite(t *testing.T) {
 	}
 }
 
+// Removing an onDisk entry unlinks its file after releasing Tier.mu, so a
+// slow filesystem cannot block claims or accounting on the tier.
+func TestOffloadRemoveUnlinksOutsideLock(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 150, DiskBytes: 1 << 20, Dir: root})
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 90, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	put(seq(1, 4))
+	put(seq(20, 4))
+	tier.drain()
+	var disk, host *offloaded
+	for el := tier.lru.Front(); el != nil; el = el.Next() {
+		r := el.Value.(*offloaded)
+		switch r.at {
+		case onDisk:
+			disk = r
+		case inHost:
+			host = r
+		}
+	}
+	if disk == nil || host == nil || disk.path == "" {
+		t.Fatalf("expected one disk and one host entry: %+v", tier.Stats())
+	}
+	diskPath := disk.path
+	unlinking, release := make(chan string, 1), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	tier.beforeUnlink = func(path string) {
+		unlinking <- path
+		<-release
+	}
+	removed := make(chan int, 1)
+	go func() {
+		removed <- tier.forgetCountIf(func(r *offloaded) bool { return r == disk })
+	}()
+	select {
+	case path := <-unlinking:
+		if path != diskPath {
+			t.Fatalf("unlinked %q; want %q", path, diskPath)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("unlink did not start")
+	}
+	// The file deletion is in progress; the tier lock must be free.
+	var during OffloadStats
+	var c *claimed
+	within(t, "tier lock during unlink", func() {
+		during = *tier.Stats()
+		c = tier.claim(host)
+	})
+	if during.Entries != 1 || during.DiskBytes == 0 || during.HostBytes == 0 {
+		t.Fatalf("stats during unlink: %+v", during)
+	}
+	if c == nil || !slices.Equal(c.tokens, seq(20, 4)) {
+		t.Fatalf("claim during unlink: %+v", c)
+	}
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("file unlinked before the hook returned: %v", err)
+	}
+	open()
+	tier.drain()
+	select {
+	case n := <-removed:
+		if n != 1 {
+			t.Fatalf("removed %d entries; want 1", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("removal did not finish")
+	}
+	if _, err := os.Stat(diskPath); !os.IsNotExist(err) {
+		t.Fatalf("disk file kept after removal: %v", err)
+	}
+	if st := tier.Stats(); st.Entries != 0 || st.DiskBytes != 0 || st.HostBytes != 0 {
+		t.Fatalf("after removal: %+v", st)
+	}
+}
+
+// The writer unlinks the temp file of an entry removed during its write
+// after releasing Tier.mu, so other tier operations proceed meanwhile.
+func TestOffloadWriterUnlinksOutsideLock(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	writing, releaseWrite := make(chan struct{}, 8), make(chan struct{})
+	var onceWrite sync.Once
+	openWrite := func() { onceWrite.Do(func() { close(releaseWrite) }) }
+	t.Cleanup(openWrite)
+	tier.beforeWrite = func() { writing <- struct{}{}; <-releaseWrite }
+	p := New(1, 0, time.Minute, func() State { return &offKV{pad: 64} })
+	p.SetTier(tier)
+	defer p.Close()
+	k, s, _ := p.Take("new", "o", Identity{})
+	s.(*offKV).tokens = seq(1, 5)
+	p.Finish(k, true, 5, 0)
+	k2, _, _ := p.Take("new", "o", Identity{}) // evicts k to the writer
+	p.Finish(k2, true, 0, 0)
+	<-writing
+	if err := p.Forget("o", k, Identity{}); err != nil {
+		t.Fatal(err)
+	}
+	unlinking, releaseUnlink := make(chan string, 1), make(chan struct{})
+	var onceUnlink sync.Once
+	openUnlink := func() { onceUnlink.Do(func() { close(releaseUnlink) }) }
+	t.Cleanup(openUnlink)
+	tier.beforeUnlink = func(path string) {
+		unlinking <- path
+		<-releaseUnlink
+	}
+	openWrite()
+	select {
+	case <-unlinking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer unlink did not start")
+	}
+	var during OffloadStats
+	within(t, "tier lock during writer unlink", func() { during = *tier.Stats() })
+	if during.Entries != 0 || during.HostBytes != 0 || during.WritingBytes != 0 ||
+		during.DiskBytes != 0 || during.PendingWrites != 0 || during.ProcessHostBytes != 0 {
+		t.Fatalf("stats during writer unlink: %+v", during)
+	}
+	openUnlink()
+	tier.drain()
+	if st := tier.Stats(); st.WriteFailures != 0 || st.Spills != 0 || len(files(t, root)) != 0 {
+		t.Fatalf("after writer unlink: %+v, files %v", st, files(t, root))
+	}
+}
+
+// Close waits for a pending unlink before removing the private directory.
+func TestOffloadCloseWaitsForPendingUnlink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	tier := newTier(t, OffloadConfig{HostBytes: 150, DiskBytes: 1 << 20, Dir: root})
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 90, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	put(seq(1, 4))
+	put(seq(20, 4))
+	tier.drain()
+	unlinking, releaseUnlink := make(chan string, 1), make(chan struct{})
+	var onceUnlink sync.Once
+	openUnlink := func() { onceUnlink.Do(func() { close(releaseUnlink) }) }
+	t.Cleanup(openUnlink)
+	tier.beforeUnlink = func(path string) {
+		unlinking <- path
+		<-releaseUnlink
+	}
+	if n := tier.forgetCountIf(func(r *offloaded) bool { return r.at == onDisk }); n != 1 {
+		t.Fatalf("removed %d entries; want 1", n)
+	}
+	select {
+	case <-unlinking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unlink did not start")
+	}
+	closed := make(chan struct{})
+	go func() {
+		tier.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while an unlink was pending")
+	case <-time.After(20 * time.Millisecond):
+	}
+	openUnlink()
+	within(t, "Close after unlink", func() { <-closed })
+	dirs, _ := filepath.Glob(filepath.Join(root, "kv-*"))
+	if len(dirs) != 0 {
+		t.Fatalf("private directory kept after close: %v", dirs)
+	}
+}
+
 // The state copy runs outside the pool lock. A request for the session
 // being copied waits for it, and forgetting it meanwhile discards the copy.
 func TestOffloadSnapshotOutsidePoolLock(t *testing.T) {

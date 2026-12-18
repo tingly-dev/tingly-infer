@@ -64,7 +64,8 @@ type OffloadStats struct {
 	// An entry removed (forgotten, claimed, evicted or deduplicated) while
 	// its write is in flight stays charged to host_bytes, writing_bytes,
 	// disk_bytes and pending_writes until the write returns, since the
-	// writer still holds both the payload and its temp file.
+	// writer still holds both the payload and its temp file. A removed
+	// onDisk file stays charged to disk_bytes until the writer unlinks it.
 	PendingWrites int    `json:"pending_writes"`
 	WritingBytes  int64  `json:"writing_bytes"`
 	WriteFailures uint64 `json:"write_failures"`
@@ -81,26 +82,59 @@ const offloadMagic = "TIKV1\x00"
 // Tier keeps KV evicted from a model's prefix and session pools in host
 // memory, then optionally on disk, in one LRU bounded by bytes. Lock order:
 // Pool.mu before Tier.mu. The tier never calls back into a pool, and neither
-// lock is held while a payload is copied, hashed, written or read.
+// lock is held while a payload is copied, hashed, written, read or unlinked.
 //
 // An eviction first reserves a placeholder under the pool lock, so forgetting
 // and expiry see it, then put copies the detached state outside both locks.
 // Disk spills are queued to one background writer; the payload stays in RAM
 // until the file is complete, so a restore never reads a partial file.
 type Tier struct {
-	mu     sync.Mutex
-	cond   *sync.Cond // writer work, writer idle, Close
-	cfg    OffloadConfig
-	host   *memory.HostBudget
-	dir    string
-	lru    *list.List // front is most recently offloaded
-	queue  []*offloaded
-	busy   bool // the writer holds an entry outside the lock
-	closed bool
-	done   sync.WaitGroup
-	stats  OffloadStats
+	mu          sync.Mutex
+	cond        *sync.Cond // writer work, writer idle, Close
+	cfg         OffloadConfig
+	host        *memory.HostBudget
+	dir         string
+	lru         *list.List // front is most recently offloaded
+	queue       []*offloaded
+	unlinkQueue []unlinkJob // disk files to remove on the writer
+	busy        bool        // the writer holds an entry outside the lock
+	nextUnlink  bool        // alternate unlinks with queued writes
+	closed      bool
+	done        sync.WaitGroup
+	stats       OffloadStats
 	// beforeWrite is a test hook run by the writer outside the lock.
 	beforeWrite func()
+	// beforeUnlink is a test hook run by the writer before unlinking a
+	// queued KV file, outside the lock.
+	beforeUnlink func(path string)
+}
+
+// unlinkJob is a removed disk file awaiting deletion. size stays charged to
+// DiskBytes until the file is unlinked so the budget matches disk usage.
+type unlinkJob struct {
+	path string
+	size int64
+}
+
+func unlink(path string, hook func(string)) {
+	if path == "" {
+		return
+	}
+	if hook != nil {
+		hook(path)
+	}
+	os.Remove(path)
+}
+
+// enqueueUnlinkLocked schedules path for removal by the writer, outside
+// Tier.mu. size stays charged to DiskBytes until the unlink completes.
+// Callers must hold t.mu.
+func (t *Tier) enqueueUnlinkLocked(path string, size int64) {
+	if path == "" {
+		return
+	}
+	t.unlinkQueue = append(t.unlinkQueue, unlinkJob{path: path, size: size})
+	t.cond.Broadcast()
 }
 
 type place uint8
@@ -209,11 +243,11 @@ func (t *Tier) Close() {
 	}
 }
 
-// drain waits until no disk write is queued or running.
+// drain waits until no disk write or unlink is queued or running.
 func (t *Tier) drain() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for (len(t.queue) > 0 || t.busy) && !t.closed {
+	for (len(t.queue) > 0 || t.busy || len(t.unlinkQueue) > 0) && !t.closed {
 		t.cond.Wait()
 	}
 }
@@ -355,26 +389,46 @@ func (t *Tier) balanceLocked() {
 		}
 		el = prev
 	}
-	for el := t.lru.Back(); el != nil && t.stats.DiskBytes > t.cfg.DiskBytes; {
+	freed := int64(0)
+	for el := t.lru.Back(); el != nil && t.stats.DiskBytes-freed > t.cfg.DiskBytes; {
 		prev := el.Prev()
 		if r := el.Value.(*offloaded); r.at == writing || r.at == onDisk {
 			t.stats.Evictions++
+			// onDisk files release DiskBytes when the writer unlinks them;
+			// queued writes release it here.
+			if r.at == onDisk || !r.inflight {
+				freed += r.size
+			}
 			t.removeLocked(r)
 		}
 		el = prev
 	}
 }
 
-// writer moves queued payloads to disk. An entry that left the tier while
-// its file was written (restored, forgotten, expired, evicted or closed)
-// has the file deleted instead of published.
+// writer moves queued payloads to disk and unlinks removed files. An entry
+// that left the tier while its file was written (restored, forgotten, expired,
+// evicted or closed) has the file deleted instead of published. Files are
+// always unlinked with Tier.mu released, alternating with queued writes so a
+// slow filesystem cannot starve either queue.
 func (t *Tier) writer() {
 	defer t.done.Done()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for {
-		for len(t.queue) == 0 && !t.closed {
+		for len(t.queue) == 0 && len(t.unlinkQueue) == 0 && !t.closed {
 			t.cond.Wait()
+		}
+		if len(t.unlinkQueue) > 0 && (len(t.queue) == 0 || t.nextUnlink) {
+			job, hook := t.unlinkQueue[0], t.beforeUnlink
+			t.mu.Unlock()
+			unlink(job.path, hook)
+			t.mu.Lock()
+			t.stats.DiskBytes -= job.size
+			t.unlinkQueue[0] = unlinkJob{}
+			t.unlinkQueue = t.unlinkQueue[1:]
+			t.nextUnlink = false
+			t.cond.Broadcast()
+			continue
 		}
 		if len(t.queue) == 0 {
 			return
@@ -382,6 +436,7 @@ func (t *Tier) writer() {
 		r := t.queue[0]
 		t.queue[0], t.queue = nil, t.queue[1:]
 		if r.elem == nil || r.at != writing {
+			t.nextUnlink = true
 			t.cond.Broadcast()
 			continue
 		}
@@ -393,6 +448,7 @@ func (t *Tier) writer() {
 		t.mu.Lock()
 		t.busy = false
 		r.inflight = false
+		t.nextUnlink = true
 		switch {
 		case r.elem == nil || r.at != writing:
 			// The entry left the tier while the writer held its payload and
@@ -405,7 +461,7 @@ func (t *Tier) writer() {
 			if err != nil {
 				t.stats.WriteFailures++
 			} else {
-				os.Remove(path)
+				t.enqueueUnlinkLocked(path, 0) // DiskBytes already released
 			}
 		case err != nil:
 			t.stats.WriteFailures++
@@ -453,6 +509,8 @@ func header(r *offloaded) []byte {
 	return append(fp[:], r.sum[:]...)
 }
 
+// removeLocked detaches r and updates the accounting. A disk file is queued
+// for the writer to unlink outside Tier.mu.
 func (t *Tier) removeLocked(r *offloaded) {
 	if r.elem == nil {
 		return
@@ -474,10 +532,7 @@ func (t *Tier) removeLocked(r *offloaded) {
 			t.releaseHostLocked(r)
 		}
 	case onDisk:
-		t.stats.DiskBytes -= r.size
-		if r.path != "" {
-			os.Remove(r.path)
-		}
+		t.enqueueUnlinkLocked(r.path, r.size)
 	}
 	r.data, r.tokens, r.path = nil, nil, ""
 }
@@ -559,7 +614,10 @@ func (t *Tier) claim(r *offloaded) *claimed {
 	}
 	c := &claimed{tokens: r.tokens, data: r.data, size: r.size, sum: r.sum, fingerprint: r.fingerprint, pins: livePins(slices.Clone(r.pins), time.Now())}
 	if r.at == onDisk {
-		c.path, r.path = r.path, "" // keep the file until it is read
+		// Keep the file until load reads and removes it, so its DiskBytes
+		// charge ends here instead of in the writer's unlink queue.
+		c.path, r.path = r.path, ""
+		t.stats.DiskBytes -= r.size
 	}
 	t.removeLocked(r)
 	return c

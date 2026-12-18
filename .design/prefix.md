@@ -122,14 +122,14 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 - 淘汰不在锁内拷贝。池锁内只把最久空闲条目移出池，并在分层登记一个占位（`snapshotting`）。随后由发起淘汰的请求在两把锁之外调用 Offload 拷出序列状态、计算 SHA-256，再短暂加分层锁填入占位，最后释放旧状态。状态已脱离池且空闲，拷出的 KV 与其 token 一致。压力回收（`ReclaimIdlePrefix`）同样在锁外拷贝，但在返回前释放设备内存，账本重试不受影响。
 - 占位让遗忘和过期在拷贝期间依然生效：Forget、ForgetPrefixes、ForgetIdentity 删除占位后，拷贝完成即丢弃。显式会话在拷贝期间被请求时等待占位完成再恢复；前缀查找跳过占位，直接冷算或使用其他条目。
-- 写盘交给每个模型一个后台写入协程。超出主机预算的最旧条目标为 `writing` 入队，负载留在内存中直到文件写完并关闭，之后才发布路径并释放内存。恢复正在写的条目直接取内存副本，写入协程发现条目已离开分层后删除文件，因此不会读到半个文件。写入失败计入 write_failures 并淘汰该条目。条目在写盘在途时被遗忘、恢复认领、淘汰或去重删除时，负载与临时文件仍由写入协程持有，`host_bytes`、`writing_bytes`、`disk_bytes`、`pending_writes` 与进程账本保留该字节数，写入返回后才释放并删除文件（写入失败计入 write_failures）；`DropHost` 不把在途写入计为已释放字节，也不删除该条目，而是留给写入完成后成为磁盘副本。排队写入占用的内存以主机预算为上限（单个负载更大时为一个负载），超出时直接淘汰而非排队（计入 evictions），以一次冷算换取有界内存且淘汰不等待磁盘，所以主机内存峰值约为预算的两倍。池关闭时等待仍在锁外拷贝的被淘汰状态，避免引擎关闭后再访问它。
+- 写盘交给每个模型一个后台写入协程。超出主机预算的最旧条目标为 `writing` 入队，负载留在内存中直到文件写完并关闭，之后才发布路径并释放内存。恢复正在写的条目直接取内存副本，写入协程发现条目已离开分层后删除文件，因此不会读到半个文件。写入失败计入 write_failures 并淘汰该条目。条目在写盘在途时被遗忘、恢复认领、淘汰或去重删除时，负载与临时文件仍由写入协程持有，`host_bytes`、`writing_bytes`、`disk_bytes`、`pending_writes` 与进程账本保留该字节数，写入返回后才释放并删除文件（写入失败计入 write_failures）；`DropHost` 不把在途写入计为已释放字节，也不删除该条目，而是留给写入完成后成为磁盘副本。需要删除的磁盘文件（已落盘条目被遗忘、淘汰或去重，以及写盘在途时被移除条目的临时文件）只在分层锁内登记路径，由写入协程在锁外 unlink，并与排队写入交替执行，慢速或网络文件系统不会阻塞认领、预算统计或入队；已落盘条目删除期间 `disk_bytes` 仍计入该文件，直到 unlink 完成才扣减，Close 等待写入协程清空写队列与删除队列后再移除目录。遗忘请求返回时物理删除可能仍在进行，进程若在队列清空前崩溃，残留文件仍位于私有 `kv-*` 目录，与进程崩溃遗留目录一样由运维清理。排队写入占用的内存以主机预算为上限（单个负载更大时为一个负载），超出时直接淘汰而非排队（计入 evictions），以一次冷算换取有界内存且淘汰不等待磁盘，所以主机内存峰值约为预算的两倍。池关闭时等待仍在锁外拷贝的被淘汰状态，避免引擎关闭后再访问它。
 - 恢复也分两步：池锁内认领条目（移出分层并保留文件），锁外读盘、校验并写入新状态。失败时重新加锁，若原空闲候选仍空闲且匹配则改用它，否则冷算。
 
 **主机内存账本**　分层占用的主机内存（含正在写盘的负载，即使条目已在写盘在途时被遗忘、恢复认领或淘汰）计入进程级 [memory.HostBudget](../internal/memory/host.go)，与设备显存账本并列。选择进程级共享账本而不是只报告，因为每模型的 `-kv-offload-mib` 相加可能超出机器内存。`-kv-offload-host-limit-mib`（Go API 为 `CPUOptions.OffloadHost`，`infer.NewHostBudget`）设定所有模型合计上限，0 表示只统计。账本已满时，分层先淘汰本模型最旧的内存条目，仍不够则拒绝本次卸载（计入 rejected），不会跨模型淘汰。未提供账本的运行时共用包内一个不限额账本。`kv_offload` 新增 pending_writes、writing_bytes、write_failures、process_host_bytes 与 process_host_limit_bytes。
 
 **代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
 
-**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、写盘在途时遗忘/恢复认领/淘汰/去重与 DropHost 仍保留主机账本计费、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求恢复后的 logits 与基线逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
+**验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、写盘在途时遗忘/恢复认领/淘汰/去重与 DropHost 仍保留主机账本计费、删除磁盘文件（已落盘条目移除与写盘在途条目）不持分层锁阻塞认领与统计、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求恢复后的 logits 与基线逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
 
 ## 缓存断点（Anthropic cache_control）
 
@@ -213,6 +213,6 @@ flowchart LR
 - **幂等**　身份遗忘是幂等的：没有匹配条目也返回 200 与零计数，因为租户下线可能重试。会话句柄是能力：未知或已撤销返回 404，租用中返回 409，与 `ErrStale`/`ErrBusy` 一致。
 - **计数**　每个副本新增 `Status.CacheAdmin`，`/metrics` 导出 `tingly_infer_cache_flushes_total`、`_flush_entries_total`、`_flush_inflight_total`、`_flush_offloaded_total` 与对应的 `_forgets_*`。native `ForgetIdentity`/`ForgetSessionAs` 也走同一计数路径。计数器随实例重载从零开始，与其余 runtime 计数器一致。
 
-**代价**　flush 与列表持有池锁复制元数据或删除空闲状态；前缀池条目数量受 `PrefixSlots` 限制，开销有界。删除已卸载副本在池锁内完成（与 `ForgetPrefixes` 相同），磁盘删除是唯一可能的 I/O 阻塞。显式会话列表包含 K 个条目，每个只复制摘要与计数，不含 token。
+**代价**　flush 与列表持有池锁复制元数据或删除空闲状态；前缀池条目数量受 `PrefixSlots` 限制，开销有界。已卸载副本的摘除与计数在池锁和分层锁内完成（与 `ForgetPrefixes` 相同），磁盘文件由写入协程在分层锁外删除，不阻塞认领或其他分层操作。显式会话列表包含 K 个条目，每个只复制摘要与计数，不含 token。
 
 **验证**　[cache 测试](../internal/cache/admin_test.go)覆盖 scope/identity 过滤、在途租用标记后请求仍可用且结束时丢弃、已卸载副本删除而不误删显式会话副本、身份/会话计数、零身份错误与列表脱敏；[runtime 测试](../internal/runtime/admin_test.go)用真实前缀池与假状态覆盖 Runtime 在途 flush、身份 flush/forget、未知模型、Manager 多副本 `rN.` 路由、会话列表与指标导出；[HTTP 测试](../cmd/tingly-infer/admin_test.go)用假后端覆盖鉴权、405、JSON 模式与默认值、幂等/404/409 映射、审计日志 actor 与“日志不含 Scope/身份/句柄”的断言。运行 `CGO_ENABLED=0 go test ./internal/cache ./internal/runtime ./cmd/tingly-infer`。
