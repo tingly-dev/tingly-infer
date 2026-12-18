@@ -224,6 +224,7 @@ func TestCompareFingerprintKindApplicability(t *testing.T) {
 		ModelSHA256:    strings.Repeat("a", 64),
 		Quant:          "", // image (sdcpp) models have no GGUF weight quantization
 		Engine:         "sdcpp",
+		EngineVersion:  "master-1247-bb5af6a",
 		RuntimeVersion: "v1",
 		Config:         map[string]any{"mode": "in-process", "engine": "sdcpp"},
 		Hardware:       Hardware{CPUModel: "Test CPU", Cores: 8, RAMBytes: 1 << 30, GPU: "none"},
@@ -325,6 +326,7 @@ func fullFingerprint() Fingerprint {
 		ModelSHA256:    strings.Repeat("a", 64),
 		Quant:          "Q8_0",
 		Engine:         "goinfer-cpu",
+		EngineVersion:  "v0.27.0",
 		RuntimeVersion: "version-1",
 		Config:         map[string]any{"mode": "in-process", "count": 1, "context": 2048},
 		Hardware:       Hardware{CPUModel: "Test CPU", Cores: 8, RAMBytes: 1 << 30, GPU: "none"},
@@ -354,6 +356,7 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 	changed.ModelSHA256 = strings.Repeat("b", 64)
 	changed.Quant = "Q4_K_M"
 	changed.Engine = "llama"
+	changed.EngineVersion = "b13171"
 	changed.RuntimeVersion = "version-2"
 	changed.Hardware.CPUModel = "Other CPU"
 	changed.Hardware.Cores = 16
@@ -369,6 +372,7 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 		"fingerprint model_sha256 mismatch",
 		"fingerprint quant mismatch",
 		"fingerprint engine mismatch",
+		"fingerprint engine_version mismatch",
 		"fingerprint runtime_version mismatch",
 		"fingerprint hardware.cpu_model mismatch",
 		"fingerprint hardware.cores mismatch",
@@ -399,11 +403,13 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 	// Missing fields in baseline warn too.
 	sparse := base
 	sparse.Quant = ""
+	sparse.EngineVersion = ""
 	sparse.Hardware.Cores = 0
 	sparse.Config = nil
 	sparseWarning := strings.Join(CompareFingerprint(sparse, cur), "\n")
 	for _, want := range []string{
 		"baseline fingerprint is missing quant",
+		"baseline fingerprint is missing engine_version",
 		"baseline fingerprint is missing hardware.cores",
 		"baseline fingerprint is missing config",
 	} {
@@ -469,9 +475,9 @@ func TestBaselineRoundTrip(t *testing.T) {
 
 func TestBuildFingerprint(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	info := EngineInfo{Mode: "in-process", Engine: "goinfer-cpu", ModelSHA256: "abc", Quant: "Q8_0", AdapterSHA256: "def"}
+	info := EngineInfo{Mode: "in-process", Engine: "goinfer-cpu", EngineVersion: "v0.27.0", ModelSHA256: "abc", Quant: "Q8_0", AdapterSHA256: "def"}
 	fp := BuildFingerprint(info, map[string]any{"context": 2048}, "v1", now)
-	if fp.ModelSHA256 != "abc" || fp.Quant != "Q8_0" || fp.Engine != "goinfer-cpu" || fp.AdapterSHA256 != "def" {
+	if fp.ModelSHA256 != "abc" || fp.Quant != "Q8_0" || fp.Engine != "goinfer-cpu" || fp.EngineVersion != "v0.27.0" || fp.AdapterSHA256 != "def" {
 		t.Fatalf("fingerprint: %+v", fp)
 	}
 	if fp.RuntimeVersion != "v1" || fp.OS != OSName() || fp.Date != "2026-12-17T12:00:00Z" {

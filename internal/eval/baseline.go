@@ -21,6 +21,7 @@ type Fingerprint struct {
 	AdapterSHA256   string         `json:"adapter_sha256,omitempty"`
 	Quant           string         `json:"quant"`
 	Engine          string         `json:"engine"`
+	EngineVersion   string         `json:"engine_version"`
 	RuntimeVersion  string         `json:"runtime_version"`
 	Config          map[string]any `json:"config"`
 	Hardware        Hardware       `json:"hardware"`
@@ -31,7 +32,7 @@ type Fingerprint struct {
 // IsZero reports whether no fingerprint information was recorded.
 func (f Fingerprint) IsZero() bool {
 	return f.ModelSHA256 == "" && f.ProjectorSHA256 == "" && f.AdapterSHA256 == "" && f.Quant == "" && f.Engine == "" &&
-		f.RuntimeVersion == "" && len(f.Config) == 0 && f.Hardware == (Hardware{}) && f.OS == "" && f.Date == ""
+		f.EngineVersion == "" && f.RuntimeVersion == "" && len(f.Config) == 0 && f.Hardware == (Hardware{}) && f.OS == "" && f.Date == ""
 }
 
 // BuildFingerprint assembles the fingerprint for one run.
@@ -56,6 +57,7 @@ func BuildFingerprint(info EngineInfo, config map[string]any, runtimeVersion str
 		AdapterSHA256:   info.AdapterSHA256,
 		Quant:           info.Quant,
 		Engine:          info.Engine,
+		EngineVersion:   info.EngineVersion,
 		RuntimeVersion:  runtimeVersion,
 		Config:          cfg,
 		Hardware:        DetectHardware(gpu),
@@ -445,6 +447,9 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 		}
 	}
 	scalar("engine", base.Engine, cur.Engine, false)
+	// In-process engines must record the version they ran; only an HTTP worker
+	// legitimately has no engine version (the API does not expose one).
+	scalar("engine_version", base.EngineVersion, cur.EngineVersion, cur.Engine == "http")
 	scalar("runtime_version", base.RuntimeVersion, cur.RuntimeVersion, false)
 	scalar("os", base.OS, cur.OS, false)
 	scalar("hardware.cpu_model", base.Hardware.CPUModel, cur.Hardware.CPUModel, false)

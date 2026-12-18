@@ -374,6 +374,7 @@
     "projector_sha256": "e6f0d0c7f303a38e6be3deaa5562b362d8d73f8aaf38a01b526774b2710af65f",
     "quant": "Q8_0",
     "engine": "llama",
+    "engine_version": "b13171",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "backend": "llama",

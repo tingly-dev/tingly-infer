@@ -5,7 +5,8 @@ This directory holds the declarative eval suites. Each YAML file follows the
 case is deterministic: text, thinking, LoRA, vision and audio cases run
 greedily with `temperature: 0` and `seed: 42`; image cases pass an explicit
 `seed`; embedding cases are deterministic. Committed reference results live in
-[`eval/baselines`](../baselines).
+[`eval/baselines`](../baselines) with versioned names
+`<suite>.<model>.<engine>-<version>.json` so different engine builds coexist.
 
 | Suite | Model (catalog) | Env overrides | Extra assets | Cases | CPU runtime (approx) |
 | --- | --- | --- | --- | ---: | --- |
@@ -93,8 +94,9 @@ go build -o .local/tingly-infer ./cmd/tingly-infer
 ```
 
 Add `--verbose` to print every case and check, `--json report.json` to keep a
-machine-readable report, or `--record-baseline <file>` to re-record a baseline
-after an intentional change. A single suite name reads
+machine-readable report, or `--record-baseline <dir>` to record the versioned
+baseline `<suite>.<model>.<engine>-<version>.json` (an explicit `.json` path
+writes that exact file). A single suite name reads
 `eval/suites/<name>.yaml`; `--suite all` loads every YAML in the directory.
 When a model, projector or adapter is missing the CLI exits with status 3
 (model unavailable) instead of failing checks; a missing native library
@@ -102,27 +104,62 @@ directory or file is also reported with status 3.
 
 ## Recorded configuration and baselines
 
-The baselines in [`eval/baselines`](../baselines) were recorded on 2026-12-17
-on Linux x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
+The baselines in [`eval/baselines`](../baselines) use versioned filenames
+(`<suite>.<model>.<engine>-<version>.json`) so an engine upgrade keeps the old
+result. They were recorded on 2026-12-17 and 2026-12-18 on Linux x86_64, Intel
+Xeon E5-2698 v4, 80 logical cores, no GPU, with:
 
 - in-process mode, context 2048, default temperature 0,
   default seed 42, default max_tokens 64, count 1;
-- `qwen3-0.6b` on the GoInfer CPU engine (`backend: cpu`, `compute_quant: auto`);
-- llama.cpp `b13171` (`lib/b13171/linux-amd64-cpu`) for embedding, LoRA,
-  vision and audio; re-verified on 2026-12-18 with `b13368` and 0 output
-  changes;
+- `qwen2.5-0.5b` (text/json/tools/smoke) and `qwen3-0.6b` (thinking) on the
+  GoInfer CPU engine (`goinfer-cpu-v0.27.0`, `backend: cpu`,
+  `compute_quant: auto`);
+- llama.cpp for embedding, LoRA, vision and audio: the original baselines use
+  `b13171` (files named `llama-b13171`, recorded with the matching older
+  binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that
+  library version); embedding was also recorded with `b13368`
+  (`lib/b13368/linux-amd64-cpu`, `embed.bge-small.llama-b13368.json`, 0 output
+  changes) so both versions are retained side by side;
 - stable-diffusion.cpp `master-1247-bb5af6a`
-  (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`) for image; the image
-  fingerprint records the engine and weights SHA-256 and only image-relevant
-  config fields (`mode`, `engine`, `count`, `default_seed`), while the sd.cpp
-  library path/version is documented here and passed via `--library`.
+  (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`, files named
+  `sdcpp-master-1247-bb5af6a`) for image; the image fingerprint records the
+  engine and weights SHA-256 and only image-relevant config fields (`mode`,
+  `engine`, `count`, `default_seed`), while the sd.cpp library path/version is
+  passed via `--library`.
 
 Each baseline JSON embeds the suite summary, per-case outputs/checks, and a
 fingerprint (model, projector and adapter SHA-256, quantization, runtime
-version, engine, config, hardware, OS, date). Re-recording and committing a
-baseline is expected when the model, engine or hardware configuration changes;
+version, engine, `engine_version`, config, hardware, OS, date).
+
+When an engine version changes, record the new baseline into the directory; the
+versioned filename creates a new file instead of overwriting the old one:
+
+```sh
+# keep embed.bge-small.llama-b13171.json and add llama-b13368 next to it
+.local/tingly-infer eval --suite embed --model bge-small \
+  --backend llama --library lib/b13368/linux-amd64-cpu \
+  --record-baseline eval/baselines
+```
+
+Default `--compare` resolves the exact `<engine>-<version>` baseline first;
+when that is missing it uses the most recently recorded versioned baseline for
+the same suite and model (preferring the same engine) and prints a `note:`
+line with both versions, with fingerprint warnings for the mismatch. Compare
+old and new engine versions directly with `eval-report` (the quality table has
+an engine version column):
+
+```sh
+.local/tingly-infer eval-report \
+  --files 'eval/baselines/embed.bge-small.*.json' \
+  --label before=eval/baselines/embed.bge-small.llama-b13171.json \
+  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+```
+
 `--compare` reports fingerprint warnings and treats pass-count or hard-check
-regressions as failures. Output changes are listed for review.
+regressions as failures. Output changes are listed for review. Re-recording a
+baseline is expected when the model, suite or hardware configuration changes,
+or when recording a new engine version; do not overwrite another engine
+version's file.
 
 ## Fixture format
 

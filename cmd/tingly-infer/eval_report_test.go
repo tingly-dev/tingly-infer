@@ -32,7 +32,7 @@ func TestRunEvalReportDefaultDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	copyFile(evalReportFixture(t, "quality.before.json"), filepath.Join(dir, "eval", "baselines", "demo.model-a.json"))
+	copyFile(evalReportFixture(t, "quality.before.json"), filepath.Join(dir, "eval", "baselines", "demo.model-a.goinfer-cpu-v0.27.0.json"))
 	copyFile(evalReportFixture(t, "perf.a.json"), filepath.Join(dir, "eval", "perf", "perf.a.json"))
 	t.Chdir(dir)
 
@@ -44,8 +44,11 @@ func TestRunEvalReportDefaultDiscovery(t *testing.T) {
 	if !strings.Contains(text, "## Quality baselines") || !strings.Contains(text, "## Performance baselines") {
 		t.Fatalf("default output missing sections:\n%s", text)
 	}
-	if !strings.Contains(text, "eval/baselines/demo.model-a.json") || !strings.Contains(text, "eval/perf/perf.a.json") {
+	if !strings.Contains(text, "eval/baselines/demo.model-a.goinfer-cpu-v0.27.0.json") || !strings.Contains(text, "eval/perf/perf.a.json") {
 		t.Fatalf("default output missing discovered paths:\n%s", text)
+	}
+	if !strings.Contains(text, "v0.27.0") || !strings.Contains(text, "engine version") {
+		t.Fatalf("default output missing engine version:\n%s", text)
 	}
 }
 

@@ -287,7 +287,7 @@ func runEval(args []string, out io.Writer) error {
 				fmt.Fprintf(statusOut, "skipped baseline for %s: %s\n", sr.Suite, sr.SkipReason)
 				continue
 			}
-			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], len(suites))
+			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], len(suites), fingerprints[i])
 			if err != nil {
 				return &evalExitError{code: evalExitUsage, msg: err.Error()}
 			}
@@ -305,7 +305,20 @@ func runEval(args []string, out io.Writer) error {
 			}
 			baseFile := *baselinePath
 			if baseFile == "" {
-				baseFile = filepath.Join(*baselineDir, fmt.Sprintf("%s.%s.json", sr.Suite, eval.SanitizeName(modelNames[i])))
+				resolved, rerr := eval.ResolveBaseline(*baselineDir, sr.Suite, modelNames[i], fingerprints[i])
+				if rerr != nil {
+					return &evalExitError{code: evalExitFail, msg: rerr.Error()}
+				}
+				baseFile = resolved.Path
+				if !resolved.Exact {
+					if resolved.Legacy {
+						fmt.Fprintf(statusOut, "note: no versioned baseline for %s; comparing against legacy %s\n",
+							eval.BaselineEngineKey(fingerprints[i]), baseFile)
+					} else {
+						fmt.Fprintf(statusOut, "note: no baseline for %s; comparing against %s (%s)\n",
+							eval.BaselineEngineKey(fingerprints[i]), baseFile, resolved.EngineKey)
+					}
+				}
 			}
 			base, err := eval.LoadBaseline(baseFile)
 			if err != nil {
@@ -404,13 +417,15 @@ func selectEvalSuites(arg, dir string) ([]*eval.Suite, error) {
 
 // baselineTarget resolves where a suite's baseline is written. A single suite
 // with a .json path writes that exact file; otherwise recordPath is a
-// directory and the file is <suite>.<model>.json.
-func baselineTarget(recordPath, suite, modelName string, suiteCount int) (string, error) {
+// directory and the versioned file is
+// <suite>.<model>.<engine>-<version>.json, so a different engine version never
+// overwrites an existing baseline.
+func baselineTarget(recordPath, suite, modelName string, suiteCount int, fp eval.Fingerprint) (string, error) {
 	recordPath = strings.TrimSpace(recordPath)
 	if recordPath == "" {
 		return "", errors.New("record-baseline path is empty")
 	}
-	file := fmt.Sprintf("%s.%s.json", suite, eval.SanitizeName(modelName))
+	file := eval.BaselineFileName(suite, modelName, fp)
 	if suiteCount == 1 && strings.HasSuffix(strings.ToLower(recordPath), ".json") {
 		return recordPath, nil
 	}

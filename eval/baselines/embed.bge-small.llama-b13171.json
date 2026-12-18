@@ -324,6 +324,7 @@
     "model_sha256": "ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514",
     "quant": "Q8_0",
     "engine": "llama",
+    "engine_version": "b13171",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "backend": "llama",

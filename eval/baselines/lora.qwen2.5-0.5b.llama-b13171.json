@@ -493,6 +493,7 @@
     "adapter_sha256": "f3a2f7bfca2967567054c9a14a4704e92d2dc1e33bd2a851a56616b3a5662c50",
     "quant": "Q8_0",
     "engine": "llama",
+    "engine_version": "b13171",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "adapter": "astro",

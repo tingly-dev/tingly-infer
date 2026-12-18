@@ -13,15 +13,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
 
 	"github.com/tingly-dev/tingly-infer"
 	backendpkg "github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 )
 
 // Engine is the backend eval cases execute against. ProcessEngine wraps the
@@ -65,6 +68,7 @@ type ImageOutput struct {
 type EngineInfo struct {
 	Mode            string // in-process or http
 	Engine          string // goinfer-cpu, llama, sdcpp or http
+	EngineVersion   string // engine build, e.g. goinfer v0.27.0, llama.cpp b13368, sd.cpp master-1247-bb5af6a
 	ModelID         string
 	ModelSHA256     string
 	ProjectorSHA256 string
@@ -162,7 +166,7 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 			return nil, err
 		}
 		sha, _ := FileSHA256(ref.Path)
-		info := EngineInfo{Mode: "in-process", Engine: "sdcpp", ModelID: rt.ID(), ModelSHA256: sha}
+		info := EngineInfo{Mode: "in-process", Engine: "sdcpp", EngineVersion: sdcppEngineVersion(runtimeStatus(rt)), ModelID: rt.ID(), ModelSHA256: sha}
 		return &ProcessEngine{rt: rt, info: info}, nil
 	}
 	opts := infer.CPUOptions{Backend: backend, Quant: quant, Context: context}
@@ -196,13 +200,14 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 		return nil, err
 	}
 	modelInfo := rt.ModelInfo()
-	engineName := "goinfer-cpu"
+	engineName, engineVersion := "goinfer-cpu", GoInferVersion()
 	if opts.Backend == "llama" {
-		engineName = "llama"
+		engineName, engineVersion = "llama", llamaEngineVersion(library)
 	}
 	info := EngineInfo{
 		Mode:          "in-process",
 		Engine:        engineName,
+		EngineVersion: engineVersion,
 		ModelID:       rt.ID(),
 		ModelSHA256:   modelInfo.SHA256,
 		AdapterSHA256: ref.AdapterSHA256,
@@ -628,3 +633,132 @@ func (e *HTTPEngine) doJSON(ctx context.Context, method, path string, body any, 
 
 // requestTimeout is the default per-request deadline when a run sets none.
 const requestTimeout = 5 * time.Minute
+
+// runtimeStatus returns the image library version string reported by rt, or
+// empty for non-image runtimes.
+func runtimeStatus(rt *infer.Runtime) string {
+	if rt == nil {
+		return ""
+	}
+	st := rt.Status()
+	if st.Image == nil {
+		return ""
+	}
+	return st.Image.Version
+}
+
+// sdcppEngineVersion turns the sd.cpp library's "version commit" string into a
+// compact engine version for fingerprints and baseline filenames. Upstream
+// sd_version() reports "unknown" for release builds, so the commit is used and
+// matched against the pinned installer tag when possible.
+func sdcppEngineVersion(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	version, commit := fields[0], ""
+	if len(fields) > 1 {
+		commit = fields[len(fields)-1]
+	}
+	if !strings.EqualFold(version, "unknown") && version != "" {
+		if commit != "" && !strings.Contains(version, commit) {
+			return version + "-" + commit
+		}
+		return version
+	}
+	if commit != "" {
+		if strings.HasSuffix(sdcpppack.Version, commit) {
+			return sdcpppack.Version
+		}
+		return commit
+	}
+	return ""
+}
+
+// llamaEngineVersion chooses the version recorded for a llama.cpp run. A
+// managed or version-named install directory (for example
+// lib/b13368/linux-amd64-cpu) wins over the compile-time pin, so a library
+// with its own build tag in the path is named accurately; otherwise the pin
+// the binding verified against is used.
+func llamaEngineVersion(library string) string {
+	if strings.TrimSpace(library) == "" {
+		return llama.LlamaCPPVersion
+	}
+	dir := filepath.Clean(library)
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	for range 3 {
+		base := filepath.Base(dir)
+		if isVersionTag(base) {
+			return base
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return llama.LlamaCPPVersion
+}
+
+// isVersionTag reports whether s looks like a release/build tag such as
+// b13368 or v1.2.0. Only simple numeric/b-labeled tags are accepted so
+// ordinary path components are not mistaken for a version.
+func isVersionTag(s string) bool {
+	if s == "" || (s[0] != 'b' && s[0] != 'v') {
+		return false
+	}
+	rest := s[1:]
+	if rest == "" {
+		return false
+	}
+	digits := 0
+	for _, r := range rest {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '.':
+		default:
+			return false
+		}
+	}
+	return digits > 0
+}
+
+// GoInferVersion returns the GoInfer module version compiled into this binary,
+// or empty when build information does not carry it (for example a workspace
+// build without module metadata or a local replace directive that points at
+// unreleased source).
+func GoInferVersion() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return goInferVersionFrom(bi)
+	}
+	return ""
+}
+
+// goInferVersionFrom reads the GoInfer dependency version from build info. A
+// replaced module only reports its replacement version when that version is
+// known; a local filesystem replace yields empty so unreleased code is not
+// mislabeled as the released dependency version.
+func goInferVersionFrom(bi *debug.BuildInfo) string {
+	if bi == nil {
+		return ""
+	}
+	for _, dep := range bi.Deps {
+		if dep.Path != "github.com/townsendmerino/goinfer" {
+			continue
+		}
+		if dep.Replace != nil {
+			if dep.Replace.Version != "" && dep.Replace.Version != "(devel)" {
+				return dep.Replace.Version
+			}
+			return ""
+		}
+		if dep.Version == "" || dep.Version == "(devel)" {
+			return ""
+		}
+		return dep.Version
+	}
+	return ""
+}

@@ -75,9 +75,24 @@ func TestReadmeCurrentSuitesTableMatchesFiles(t *testing.T) {
 		}
 		have := map[string]bool{}
 		for _, f := range baselineFiles {
-			base := filepath.Base(f)
-			model := strings.TrimSuffix(strings.TrimPrefix(base, s.Name+"."), ".json")
+			b, err := LoadBaseline(f)
+			if err != nil {
+				t.Errorf("suite %q: load baseline %s: %v", s.Name, f, err)
+				continue
+			}
+			model := b.Model
+			if model == "" {
+				t.Errorf("suite %q: baseline %s has no model field", s.Name, f)
+				continue
+			}
 			have[model] = true
+			if b.Suite != "" && b.Suite != s.Name {
+				t.Errorf("suite %q: baseline %s records suite %q", s.Name, f, b.Suite)
+			}
+			want := BaselineFileName(s.Name, model, b.Fingerprint)
+			if filepath.Base(f) != want {
+				t.Errorf("suite %q: baseline file %q does not match versioned name %q", s.Name, filepath.Base(f), want)
+			}
 			if !strings.Contains(r.models, "`"+model+"`") {
 				t.Errorf("suite %q: README model cell %q does not list baseline model %q", s.Name, strings.TrimSpace(r.models), model)
 			}
