@@ -375,6 +375,10 @@ tasks:
     desc: Record baselines under eval/baselines for CLI_ARGS, e.g. --suite text --model qwen2.5-0.5b
     cmds:
       - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval --record-baseline eval/baselines {{.CLI_ARGS}}'
+  eval:report:
+    desc: Compare baseline records as Markdown/CSV/JSON tables, e.g. task eval:report -- --format md
+    cmds:
+      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval-report {{.CLI_ARGS}}'
   parity:
     desc: Compare the self-owned binding with recorded baselines on SUITE=benchmark/parity.yaml
     vars: *platform

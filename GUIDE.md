@@ -139,6 +139,17 @@ task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 
 本地性能评测运行 `task eval:perf`（子命令 `tingly-infer eval-perf`），默认对 `qwen2.5-0.5b`（`.local/qwen.gguf`）用 GoInfer CPU、8 线程测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>.json`。`ENGINE=cpu|llama|auto` 选择引擎（auto 在找到 llama.cpp 库时优先 llama.cpp），`MODEL=` 指定权重，其余参数可在 `--` 后传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。指纹（模型摘要、量化、引擎、版本、配置、硬件、系统）不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。详见[本地性能评测](.design/benchmarks.md#本地性能评测)。
 
+基线对比使用只读命令 `task eval:report`（子命令 `tingly-infer eval-report`）：默认读取 `eval/baselines/*.json` 与 `eval/perf/*.json`，也可用可重复或逗号分隔的 `--files <路径|通配符>` 任选基线，`--label NAME=路径|通配符`（或按 `--files` 顺序的位置标签）给列/行起名，`--format md|csv|json` 选择 Markdown、CSV 或结构化 JSON，`--out <文件>` 写入文件，`--cases` 以矩阵列出逐用例 pass/fail（用例 id 取并集，缺失记 `-`）。基线类型按顶层 `schema` 自动识别（`eval-baseline-v1` 质量基线与 `eval-perf-v1` 性能报告）；同一命令混合两类时拆成质量与性能两段输出，格式错误或未知 schema 会报错并指出文件。质量表每个基线一行，列出标签、文件名、套件、模型、系统、硬件摘要、引擎、量化、后端、上下文、通过数/总数、通过率、硬检查与排序后的各 tag 计数；性能表以指标为行、所选性能基线为列，单元格给出中位数与最小-最大波动并统一单位（毫秒行中位数达到 1 秒时显示为秒），表头列出硬件、引擎、loadavg 与配置。输出按标签、套件、模型排序，重复标签加 `#2` 后缀，不修改原始 JSON。示例：
+
+```sh
+task eval:report                                            # 全部已提交基线，Markdown
+task eval:report -- --files 'eval/perf/*.json' --format csv --out .local/perf.csv
+task eval:report -- --files eval/baselines/text.qwen2.5-0.5b.json,new/text.json \
+  --label before=eval/baselines/text.qwen2.5-0.5b.json --label after=new/text.json --cases
+```
+
+详见 [`eval/README.md`](eval/README.md#comparing-baselines)。
+
 极限压力测试运行 `task limit`（[script/limit](script/limit/README.md)），在真实 worker 上逐个跑 `context`（~7900 token 提示加满输出预算）、`concurrency`（`parallel=4` + `queue=8`、16 个并发流式客户端，检查 429/`Retry-After` 与队列等待）、`long`（512 token 流式生成加中途取消）、`batch`（32 项及 1024 项/1 MiB 边界）、`memory`（收紧 KV 卸载预算强制淘汰、落盘与恢复）和 `mixed`（以上同时跑 `--duration`，默认 60 秒），报告每个场景的通过/失败、TTFT、tok/s、队列等待、峰值 RSS、429 计数、卸载计数与机器/负载指纹，写入 `.local/limit/<时间>/report.json` 与 `summary.txt`。失败项会指出触发的限制和对应配置项（`context`、`parallel`、`queue`、`queueTimeout`、卸载预算等）。`--list` 列出场景，`--only context,long` 只跑子集，`--dry-run` 只打印生成的 worker 配置；默认使用 GoInfer CPU，`--lib` 切换 llama.cpp，`--profile cuda|metal` 加对应库用于 GPU。CPU 默认集在本机约 2.5 分钟完成，启动前会按 8192 token 位置限制和主机可用内存拒绝会 OOM 的配置。详见[极限压力测试](.design/benchmarks.md#极限压力测试)。
 
 后端回归使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。引擎 A 是已提交基线，B 是自持绑定；`task parity:record` 显式重录基线。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端基线](.design/parity.md)。

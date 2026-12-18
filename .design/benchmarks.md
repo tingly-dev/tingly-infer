@@ -113,6 +113,8 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 指纹与可比性
 
+多份性能报告与质量基线可以用 `task eval:report`（`tingly-infer eval-report`）并排对比：按指标为行、所选基线为列输出中位数与最小-最大波动，并附硬件/引擎/loadavg 行；详见 [.design/eval.md](eval.md#基线对比报告)。
+
 报告顶层含 `schema: "tingly-infer/eval-perf-v1"`、`generated_at`、`fingerprint`、`model`、`dimensions` 与 `notes`。指纹的顶层字段与质量评测基线一致：
 
 | 字段 | 内容 |

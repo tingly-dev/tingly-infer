@@ -46,6 +46,13 @@ func main() {
 		}
 		os.Exit(evalStatus.code)
 	}
+	var reportStatus *evalReportExitError
+	if errors.As(err, &reportStatus) {
+		if reportStatus.msg != "" {
+			fmt.Fprintln(os.Stderr, "eval-report: "+reportStatus.msg)
+		}
+		os.Exit(reportStatus.code)
+	}
 	applog.Error(context.Background(), "fatal", "error", err)
 	os.Exit(1)
 }
@@ -73,6 +80,8 @@ func runMain(args []string) error {
 			return runEval(args[1:], os.Stdout)
 		case "eval-perf":
 			return runEvalPerf(args[1:], os.Stdout)
+		case "eval-report":
+			return runEvalReport(args[1:], os.Stdout)
 		}
 	}
 	return run()

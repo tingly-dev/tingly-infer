@@ -32,6 +32,9 @@ task eval:record -- --suite text,json,tools --model qwen2.5-0.5b
 
 # Tiny smoke subset used by script/check
 task check:eval
+
+# Compare all committed quality and performance baselines as Markdown
+task eval:report
 ```
 
 `--model` accepts a catalog model name from `catalog/models.yaml` (for example
@@ -311,6 +314,70 @@ context or chat defaults.
    number of passing cases.
 3. Output changes are reported (`output changes N`, per-case flag) but are not
    a breach; the same is true for fingerprint warnings.
+
+## Comparing baselines
+
+`tingly-infer eval-report` (`task eval:report`) is a read-only reporting
+command that compares any number of committed or ad-hoc baselines and prints a
+table. It never rewrites the inputs.
+
+```sh
+# Default: every eval/baselines/*.json and eval/perf/*.json, Markdown to stdout
+task eval:report
+
+# Two chosen quality baselines with clear labels
+task eval:report -- \
+  --files eval/baselines/text.qwen2.5-0.5b.json,new/text.qwen2.5-0.5b.json \
+  --label before=eval/baselines/text.qwen2.5-0.5b.json \
+  --label after=new/text.qwen2.5-0.5b.json
+
+# Per-case pass/fail matrix (union of case ids, "-" when a baseline lacks a case)
+task eval:report -- --files 'eval/baselines/text.*.json' --cases
+
+# Performance baselines as CSV written to a file
+task eval:report -- --files 'eval/perf/*.json' --format csv --out .local/perf.csv
+
+# Glob + positional labels, JSON for scripting
+task eval:report -- --files 'eval/baselines/*.json' --files 'eval/perf/*.json' --format json
+```
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--files <path\|glob>` | Baseline files or globs; repeatable or comma-separated. Defaults to `eval/baselines/*.json` and `eval/perf/*.json` |
+| `--label <spec>` | Column/row label: `NAME=PATH\|GLOB` maps an explicit label to selected files, or plain `NAME` values apply positionally in `--files` order. Unlabelled files use their filename stem. Repeatable (comma-separated plain names allowed) |
+| `--format md\|csv\|json` | Output format (default `md`) |
+| `--out <file>` | Write to a file instead of stdout (`-` writes stdout) |
+| `--cases` | Quality baselines: print per-case pass/fail matrices (one table per suite) instead of the summary table |
+
+Baseline kind is auto-detected from the top-level `schema`
+(`tingly-infer/eval-baseline-v1` for quality baselines and
+`tingly-infer/eval-perf-v1` for performance reports). Malformed files and
+unknown schemas are rejected with the file path in the error. When one
+invocation mixes kinds, output is split into a quality section and a
+performance section: Markdown uses two headings/tables, CSV emits two valid
+CSV blocks separated by a blank line, and JSON carries both under `quality`
+and `perf`.
+
+Quality tables have one row per baseline file with its label, filename, suite,
+model, OS, hardware summary, engine, quant, backend, context, `passed/total`,
+pass percentage, hard-check `passed/total`, and per-tag counts sorted by tag
+(`tag=passed/total`). `--cases` groups cases by suite and unions case ids across
+the suite's baselines, using `-` where a baseline has no result for a case.
+
+Performance tables list every metric as a row (cold start, 16/128/1024 TTFT,
+decode tok/s, RSS, model switch, concurrency degradation, cache benefit, disk
+and stability) and one column per performance baseline. Each cell shows the
+median with the observed min-max spread; millisecond rows whose median reaches
+1 s are shown in seconds (`s`) with the unit column making the choice explicit.
+Hardware, engine, load average and config header lines appear above the
+Markdown table, and the raw fingerprint/model/config remain available in JSON.
+
+Output is deterministic: baselines are sorted by label, then suite, then model,
+and duplicate labels get `#2`, `#3` suffixes. No timestamps are added beyond
+those recorded by the baseline files. CSV uses standard quoting/escaping and a
+stable header row; JSON uses the `tingly-infer/eval-comparison-v1` schema.
 
 ## Hold-out rule
 

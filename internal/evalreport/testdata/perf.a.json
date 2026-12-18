@@ -1,0 +1,319 @@
+{
+  "schema": "tingly-infer/eval-perf-v1",
+  "generated_at": "2026-01-01T00:00:00Z",
+  "fingerprint": {
+    "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "quant": "Q8_0",
+    "engine": "goinfer-cpu",
+    "runtime_version": "test-runtime",
+    "config": {
+      "backend": "cpu",
+      "context": 2048,
+      "threads": 8
+    },
+    "hardware": {
+      "cpu_model": "Example CPU",
+      "cores": 8,
+      "ram_bytes": 17179869184,
+      "gpu": "none",
+      "loadavg_start": [
+        1,
+        2,
+        3
+      ],
+      "loadavg_end": [
+        1.5,
+        2,
+        3
+      ],
+      "shared_host": true
+    },
+    "os": "linux/amd64",
+    "date": "2026-01-01T00:00:00Z"
+  },
+  "model": {
+    "name": "model-a",
+    "id": "model-a-instruct",
+    "architecture": "demo",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "quantization": "Q8_0",
+    "file_bytes": 1000,
+    "file_mib": 0.00095367431640625
+  },
+  "dimensions": {
+    "cold_start": {
+      "order_to_ready_ms_reps": [
+        3000.0,
+        3100.0
+      ],
+      "order_to_ready_ms": {
+        "median": 3050.0,
+        "min": 3000.0,
+        "max": 3100.0,
+        "n": 2
+      },
+      "load_ms_reps": [
+        2900.0,
+        3000.0
+      ],
+      "load_ms": {
+        "median": 2950.0,
+        "min": 2900.0,
+        "max": 3000.0,
+        "n": 2
+      }
+    },
+    "ttft": [
+      {
+        "target_tokens": 16,
+        "ttft_ms": {
+          "median": 120.0,
+          "min": 115.0,
+          "max": 125.0,
+          "n": 3
+        },
+        "prefill_tokens_per_second": {
+          "median": 160,
+          "min": 160,
+          "max": 160,
+          "n": 3
+        },
+        "decode_tokens_per_second": {
+          "median": 50,
+          "min": 50,
+          "max": 50,
+          "n": 3
+        },
+        "total_ms": {
+          "median": 500.0,
+          "min": 500.0,
+          "max": 500.0,
+          "n": 3
+        }
+      },
+      {
+        "target_tokens": 128,
+        "ttft_ms": {
+          "median": 700.0,
+          "min": 690.0,
+          "max": 710.0,
+          "n": 3
+        },
+        "prefill_tokens_per_second": {
+          "median": 170,
+          "min": 170,
+          "max": 170,
+          "n": 3
+        },
+        "decode_tokens_per_second": {
+          "median": 50,
+          "min": 50,
+          "max": 50,
+          "n": 3
+        },
+        "total_ms": {
+          "median": 1100.0,
+          "min": 1100.0,
+          "max": 1100.0,
+          "n": 3
+        }
+      },
+      {
+        "target_tokens": 1024,
+        "ttft_ms": {
+          "median": 5900.0,
+          "min": 5800.0,
+          "max": 6000.0,
+          "n": 3
+        },
+        "prefill_tokens_per_second": {
+          "median": 175,
+          "min": 175,
+          "max": 175,
+          "n": 3
+        },
+        "decode_tokens_per_second": {
+          "median": 50,
+          "min": 50,
+          "max": 50,
+          "n": 3
+        },
+        "total_ms": {
+          "median": 6300.0,
+          "min": 6300.0,
+          "max": 6300.0,
+          "n": 3
+        }
+      }
+    ],
+    "decode": {
+      "prompt_tokens": 20,
+      "max_tokens": 32,
+      "decode_tokens_per_second": {
+        "median": 50.0,
+        "min": 49.0,
+        "max": 51.0,
+        "n": 3
+      }
+    },
+    "memory": {
+      "rss_samples_mib": [
+        1000.0
+      ],
+      "rss_mib": {
+        "median": 1000.0,
+        "min": 980.0,
+        "max": 1020.0,
+        "n": 3
+      },
+      "peak_rss_mib": 1200.0,
+      "context": 2048,
+      "parallel": 4,
+      "cache_parallel": 1,
+      "prefix_slots": 2
+    },
+    "model_switch": {
+      "cold_open_ms": {
+        "median": 3900.0,
+        "min": 3800.0,
+        "max": 4000.0,
+        "n": 2
+      },
+      "cold_to_first_token_ms": {
+        "median": 4100.0,
+        "min": 4000.0,
+        "max": 4200.0,
+        "n": 2
+      },
+      "resident_first_token_ms": {
+        "median": 130.0,
+        "min": 125.0,
+        "max": 135.0,
+        "n": 3
+      }
+    },
+    "concurrency": {
+      "prompt_tokens": 60,
+      "max_tokens": 16,
+      "rounds": 2,
+      "levels": [
+        {
+          "concurrency": 1,
+          "ttft_ms": {
+            "median": 350.0,
+            "min": 350.0,
+            "max": 350.0,
+            "n": 3
+          },
+          "total_ms": {
+            "median": 430.0,
+            "min": 430.0,
+            "max": 430.0,
+            "n": 3
+          },
+          "decode_tokens_per_second": {
+            "median": 50,
+            "min": 50,
+            "max": 50,
+            "n": 3
+          }
+        },
+        {
+          "concurrency": 2,
+          "ttft_ms": {
+            "median": 650.0,
+            "min": 650.0,
+            "max": 650.0,
+            "n": 3
+          },
+          "total_ms": {
+            "median": 780.0,
+            "min": 780.0,
+            "max": 780.0,
+            "n": 3
+          },
+          "decode_tokens_per_second": {
+            "median": 45,
+            "min": 45,
+            "max": 45,
+            "n": 3
+          },
+          "ttft_degradation_percent": 85.7,
+          "total_degradation_percent": 81.4
+        }
+      ]
+    },
+    "cache_hit": {
+      "same_prompt": {
+        "prompt_tokens": 128,
+        "max_tokens": 8,
+        "cold_ttft_ms": {
+          "median": 800.0,
+          "min": 800.0,
+          "max": 800.0,
+          "n": 3
+        },
+        "warm_ttft_ms": {
+          "median": 24.0,
+          "min": 24.0,
+          "max": 24.0,
+          "n": 3
+        },
+        "warm_cached_tokens": 128,
+        "ttft_reduction_percent": 97.0
+      },
+      "system_prompt": {
+        "prompt_tokens": 126,
+        "max_tokens": 8,
+        "cold_ttft_ms": {
+          "median": 760.0,
+          "min": 760.0,
+          "max": 760.0,
+          "n": 3
+        },
+        "warm_ttft_ms": {
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "n": 3
+        },
+        "warm_cached_tokens": 114,
+        "ttft_reduction_percent": 86.8
+      }
+    },
+    "disk": {
+      "model_bytes": 1000,
+      "model_mib": 0.00095367431640625,
+      "files": 1
+    },
+    "stability": {
+      "duration_ms": 6000,
+      "iterations": 10,
+      "prompt_tokens": 20,
+      "max_tokens": 8,
+      "errors": 0,
+      "ttft_ms": {
+        "median": 130.0,
+        "min": 125.0,
+        "max": 135.0,
+        "n": 3
+      },
+      "total_ms": {
+        "median": 350.0,
+        "min": 350.0,
+        "max": 350.0,
+        "n": 3
+      },
+      "decode_tokens_per_second": {
+        "median": 48.0,
+        "min": 47.0,
+        "max": 49.0,
+        "n": 3
+      },
+      "rss_start_mib": 1000.0,
+      "rss_end_mib": 1005.0,
+      "rss_growth_mib": 5.0,
+      "peak_rss_mib": 1200.0
+    }
+  }
+}
