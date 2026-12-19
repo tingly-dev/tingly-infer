@@ -683,27 +683,6 @@ func writeManifest(path string, m *symManifest) error {
 	return os.WriteFile(path, append(data, '\n'), 0644)
 }
 
-func verifyManifestAgainstPin(m *symManifest, dir, target string) error {
-	if _, err := os.Stat(dir); err != nil {
-		fmt.Println("pin library not installed; skipped manifest verification")
-		return nil
-	}
-	var bad []string
-	for _, d := range diffSymbols(m, dir, target) {
-		if d.LoadError != "" {
-			return fmt.Errorf("cannot verify pinned library %s: %s", dir, d.LoadError)
-		}
-		for _, sym := range d.Removed {
-			bad = append(bad, d.Library+"/"+sym)
-		}
-	}
-	if len(bad) > 0 {
-		return fmt.Errorf("pinned library %s is missing manifest symbols: %s", dir, strings.Join(bad, ", "))
-	}
-	fmt.Println("manifest verified against", dir)
-	return nil
-}
-
 type bindingSection struct {
 	Status string `json:"status"` // PASS, FAIL, SKIP
 	Detail string `json:"detail"`
