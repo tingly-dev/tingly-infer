@@ -1,0 +1,319 @@
+{
+ "schema": 1,
+ "description": "Synthetic Llama-3-style byte-level BPE reference: the real Llama-3 tokenizer.json is not present locally, so this fixture pins the cl100k digit-cap-3 Split regex, ignore_merges and no-normalizer pipeline against Hugging Face tokenizers.",
+ "generator": {
+  "python": "3.14.7",
+  "tokenizers": "0.23.2"
+ },
+ "cases": {
+  "plain": {
+   "text": "hello world",
+   "ids": [
+    256,
+    32,
+    119,
+    111,
+    114,
+    108,
+    100
+   ]
+  },
+  "ignore-merges": {
+   "text": "hello",
+   "ids": [
+    256
+   ]
+  },
+  "space-prefixed": {
+   "text": " hello hello",
+   "ids": [
+    264,
+    264
+   ]
+  },
+  "contractions": {
+   "text": "I can't believe it's not butter; won't you?",
+   "ids": [
+    73,
+    32,
+    99,
+    97,
+    110,
+    39,
+    116,
+    32,
+    98,
+    101,
+    108,
+    105,
+    101,
+    118,
+    101,
+    32,
+    105,
+    116,
+    39,
+    115,
+    32,
+    110,
+    111,
+    116,
+    32,
+    98,
+    117,
+    116,
+    116,
+    101,
+    114,
+    59,
+    32,
+    119,
+    111,
+    110,
+    39,
+    116,
+    32,
+    121,
+    111,
+    117,
+    63
+   ]
+  },
+  "contraction-case": {
+   "text": "DON'T 'S 'LL",
+   "ids": [
+    68,
+    79,
+    78,
+    39,
+    84,
+    32,
+    39,
+    83,
+    32,
+    39,
+    76,
+    76
+   ]
+  },
+  "digits-cap": {
+   "text": "1234 12 123 123456",
+   "ids": [
+    266,
+    52,
+    32,
+    265,
+    32,
+    266,
+    32,
+    266,
+    52,
+    53,
+    54
+   ]
+  },
+  "digits-mixed": {
+   "text": "v2024.12.15 (x1234y)",
+   "ids": [
+    118,
+    50,
+    48,
+    50,
+    52,
+    46,
+    265,
+    46,
+    49,
+    53,
+    32,
+    40,
+    120,
+    266,
+    52,
+    121,
+    41
+   ]
+  },
+  "case": {
+   "text": "CamelCase snake_case kebab-case SCREAMING_SNAKE",
+   "ids": [
+    67,
+    97,
+    109,
+    101,
+    108,
+    67,
+    97,
+    115,
+    101,
+    32,
+    115,
+    110,
+    97,
+    107,
+    101,
+    95,
+    99,
+    97,
+    115,
+    101,
+    32,
+    107,
+    101,
+    98,
+    97,
+    98,
+    45,
+    99,
+    97,
+    115,
+    101,
+    32,
+    83,
+    67,
+    82,
+    69,
+    65,
+    77,
+    73,
+    78,
+    71,
+    95,
+    83,
+    78,
+    65,
+    75,
+    69
+   ]
+  },
+  "punctuation-newlines": {
+   "text": "a !!!\n\nb ???\r\nc",
+   "ids": [
+    97,
+    32,
+    269,
+    10,
+    10,
+    98,
+    32,
+    63,
+    63,
+    63,
+    13,
+    10,
+    99
+   ]
+  },
+  "whitespace": {
+   "text": "   hello   \t\tworld\n\n\nx",
+   "ids": [
+    32,
+    32,
+    264,
+    32,
+    32,
+    32,
+    9,
+    9,
+    119,
+    111,
+    114,
+    108,
+    100,
+    10,
+    10,
+    10,
+    120
+   ]
+  },
+  "unicode": {
+   "text": "café résumé 中文 😀 日本語",
+   "ids": [
+    99,
+    97,
+    102,
+    195,
+    169,
+    32,
+    114,
+    195,
+    169,
+    115,
+    117,
+    109,
+    195,
+    169,
+    32,
+    228,
+    184,
+    173,
+    230,
+    150,
+    135,
+    32,
+    240,
+    159,
+    152,
+    128,
+    32,
+    230,
+    151,
+    165,
+    230,
+    156,
+    172,
+    232,
+    170,
+    158
+   ]
+  },
+  "nfc-distinct": {
+   "text": "café résumé",
+   "ids": [
+    99,
+    97,
+    102,
+    101,
+    204,
+    129,
+    32,
+    114,
+    101,
+    204,
+    129,
+    115,
+    117,
+    109,
+    101,
+    204,
+    129
+   ]
+  },
+  "special": {
+   "text": "<|begin_of_text|>system<|eot_id|>hello",
+   "ids": [
+    270,
+    115,
+    121,
+    115,
+    116,
+    101,
+    109,
+    271,
+    256
+   ]
+  },
+  "special-embedded": {
+   "text": "a<|eot_id|>b",
+   "ids": [
+    97,
+    271,
+    98
+   ]
+  },
+  "empty": {
+   "text": "",
+   "ids": []
+  }
+ }
+}

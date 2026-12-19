@@ -116,16 +116,16 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 | 环节 | 纯 Go 现状 | 不做逐架构工作无法解决的部分 |
 |---|---|---|
 | 解码 | decoder.Load 可加载 llama 和 qwen2 架构的 Q8_0 与 Q4_K_M GGUF，w8a8 和 w4a8 均可贪心生成。SmolLM2 135M Q4_K_M 与 Qwen2.5 0.5B Q4_K_M 均回答 Paris。K 量化在加载时重量化，不保留 GGUF 原始布局 | 每种新架构的构图、注意力变体和专家布局都需要 GoInfer 逐一实现。Inkling 等现有支持也是逐个适配的结果 |
-| 输入编码 | tokenizer.ggml.pre 只有 GoInfer 内置名单中的名字可用，例如 llama-bpe、qwen2、qwen35、inkling2 | smollm 不在名单中，GoInfer 回退到 cl100k 切分并通过 PreTokenizerDecline 报告，与 llama.cpp 和 HF 的 token 不一致。HF 的 Sequence[Digits, ByteLevel{use_regex}] 写法在 JSON 路径下得到 shapeUnknown，静默按 cl100k 切分且不报告。两者都需上游补充预分词规则 |
+| 输入编码 | 模型层使用自持公共包 [tokenizer](models.md#分词一致性)（2026-12-19 起）：GGUF 与 `tokenizer.json` 两条加载路径，预分词器注册表覆盖 qwen2、llama-bpe、smollm 等；GoInfer 后端接收预编码 id。此前依赖 GoInfer 内置名单，例如 llama-bpe、qwen2、qwen35、inkling2 | 未知 `tokenizer.ggml.pre` 或不支持的 `Split` 正则通过 `PreTokenizerDecline` 显式拒绝编码，由 llama.cpp 承担；新增预分词族需要补充注册表与 HF 参考，不对未知切分静默回退 |
 | 模板与适配 | Qwen 系列和 Inkling 由适配器开放 Go 编码 | 真实 Llama 3 GGUF 内嵌 Jinja，走通用模板分支，该分支只对 Qwen 开放 Go 编码。开放给其他架构需要逐族验证 |
 
-在 Infer 内用 tokenizer.json 重述 smollm 的切分可以绕过名单限制，但这属于逐个预分词族的补丁，llama.cpp 还有多种预分词需要同样处理，因此未合入。Qwen2.5 Q4_K_M 原先只是固定摘要沿用了旧的 llama 限制，GoInfer 无需新增代码即可执行，该限制已解除，ID 和固定摘要准入不变。
+在 Infer 内用 tokenizer.json 重述 smollm 的切分曾被认为属于逐个预分词族的补丁，因此最初未合入；2026-12-19 的[自持分词器包](models.md#分词一致性)把预分词器做成注册表，Qwen2.5、Qwen3 与 SmolLM2 的参考均为 42/42，llama3 以合成夹具验证。为保持 llama.cpp 对拍零回归，SmolLM2 与 llama3 的适配器路由仍保留 `NativeTokenizer`/`LlamaOnly`，纯 Go 后端覆盖范围暂不扩大。Qwen2.5 Q4_K_M 原先只是固定摘要沿用了旧的 llama 限制，GoInfer 无需新增代码即可执行，该限制已解除，ID 和固定摘要准入不变。
 
-**决策**　通用路径由 llama.cpp 承担，经自持 `llama` 绑定动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码。确认与架构无关且有测试的小修复可以合入，例如上游预分词缺陷的修正。新模型默认交给 llama.cpp，GoInfer 上游补齐后按[适配规则](models.md#适配规则)开放。
+**决策**　通用路径由 llama.cpp 承担，经自持 `llama` 绑定动态加载，Infer 自身仍以 CGO_ENABLED=0 构建。纯 Go 只服务已支持的模型，在没有动态库时作为回退，包括当前的 TinyStories、Qwen2.5、Qwen3、Qwen3.5 和 Inkling。不再为纯 Go 路径增加逐架构或逐量化的执行代码；分词器作为跨后端的公共能力由自持 `tokenizer` 包提供，不再依赖 GoInfer 的预分词名单与上游 issue。新模型默认交给 llama.cpp，按[适配规则](models.md#适配规则)与自持分词器注册表逐步开放。
 
-**影响**　部署方需要动态库才能使用 SmolLM2、Llama 3 等新模型。纯 Go 覆盖面随 GoInfer 上游扩展，Infer 不维护分叉。
+**影响**　部署方需要动态库才能使用 SmolLM2、Llama 3 等新模型（其原生编码路由保持不变）。纯 Go 覆盖面的计算部分仍随 GoInfer 上游扩展，Infer 不维护分叉；分词一致性问题可在自持包内独立修复与验证。
 
-**验证**　探测用 decoder.Load 和 GoInfer 分词器直接调用，未提交测试代码。记录见 [HISTORY.md](../HISTORY.md)。
+**验证**　探测用 decoder.Load 与当时 GoInfer 分词器直接调用，记录见 [HISTORY.md](../HISTORY.md)。自持分词器由 `CGO_ENABLED=0 go test ./tokenizer` 与 `TestTokenizerConformance`（Qwen2.5、Qwen3、SmolLM2 42/42）验证，见[模型分词一致性](models.md#分词一致性)。
 
 ## MLX 后端（重新评估 2026-12-15）
 

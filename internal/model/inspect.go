@@ -10,8 +10,8 @@ import (
 	"time"
 
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/aikit/v2/gguf"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 const maxHeader = 32 << 20

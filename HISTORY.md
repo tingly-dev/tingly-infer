@@ -25,6 +25,37 @@
 | 2026-12-18 | 本分支 | 操作系统内存压力响应：探针、滞回/节流策略、空闲模型 LRU 卸载与前缀/offload 回收、健康检查与指标 |
 | 2026-12-18 | 本分支 | llama.cpp 升级到 v1.2.0（b13368）：upgrade-check `GO`，对拍逐值一致，e2e/soak/eval 通过 |
 | 2026-12-19 | 本分支 | 纯 Go MP3 解码：`input_audio` format `mp3`、`audio/mpeg`、参考 PCM 容差与 fuzz、LFM2-Audio 实测 |
+| 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
+## 2026-12-19 · 自持纯 Go 分词器
+
+Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0。新增公共根包 [tokenizer](tokenizer/doc.go)（不引用 `internal/...`，只依赖标准库与
+`golang.org/x/text/unicode/norm`）：从 GGUF 内嵌元数据（有界流式读取，不触碰权重）或 Hugging Face `tokenizer.json`
+读取词表、合并表、归一化与预分词设置，支持 byte-level BPE（GPT-2/Qwen/SmolLM2/Llama-3）与 SentencePiece
+byte-fallback BPE（`<0xNN>` 字节回退、分数优先合并）、`added_tokens` 最长匹配与 lstrip/rstrip、NFC/NFKC/NFD/NFKD、
+`Segment` 控制标记隔离（`EncodeSegments`/`SetContentMarkers`）、`Decode`/`DecodePiece`/`TokenText`/`NewStream`
+（跨 token 不完整 UTF-8 保持）。预分词器注册表覆盖 qwen2/qwen35、llama-bpe/llama3、smollm、gpt-2、gpt-4o、
+inkling2、flint、mellum2、dbrx、tekken；未知 `tokenizer.ggml.pre`、无法识别的 `Split` 正则/节点或归一化器设置
+`PreTokenizerDecline()` 并让 `Encode`/`EncodeSegments` 返回 `ErrUnsupportedPreTokenizer`，仍可解码，不回退到错误的
+cl100k 切分。
+
+集成：`internal/model.Spec.Tokens` 改为 `*tokenizer.Tokenizer`（解析、`AttachTokens`、模板 BOS/EOS 与标记准备），
+`internal/generation` 的提示编码、停止 ID、`TokenText` 语法掩码与流式解码，以及 `script/mlxexport/runner`、
+`script/mlxfn` 都改用自持包。GoInfer decoder 接收预编码 id；llama.cpp 原生编码保持不变，SmolLM2 与 llama3
+适配器仍保留 `NativeTokenizer`/`LlamaOnly` 路由，对拍与评测零回归。
+
+一致性（本地 GGUF + 提交参考，`tokenizers` 0.23.2）：Qwen2.5-0.5B-Instruct Q8_0、Qwen3-0.6B Q8_0、
+SmolLM2-135M-Instruct Q8_0 均为 42/42 逐 id 一致（31 文本 + 11 聊天）；SmolLM2 参考重新生成时仅
+`require_llama_encoding` 由 true 改为 false，其余 id 不变；其适配器仅文本，工具重放跳过 Go 渲染对比但仍比较
+参考渲染文本 id。Llama-3 本机无完整 HF 文件，[tokenizer/testdata/llama3-bpe](tokenizer/testdata/llama3-bpe)
+提交合成夹具与 15 个 `tokenizers` 参考用例（cl100k 3 位数字上限、无归一化、`ignore_merges`、特殊 token），
+`tokenizer.json` 与等价 GGUF（`tokenizer.ggml.pre="llama-bpe"`）两条路径均 15/15 一致，由
+[script/tokenizer/llama3_fixture.py](script/tokenizer/llama3_fixture.py) 复现。Qwen2.5 Q8_0 上 100 KiB 中英混合
+提示（约 2.64 万 token）单次编码 24.7 ms（共享主机，仅作量级记录）。包内单元测试覆盖 Unicode/NFC、空白、
+lstrip/rstrip、分段防注入、流式 UTF-8、SPM 字节回退/分数合并、decode-only 拒绝与错误输入。
+
+验证：`CGO_ENABLED=0 go test ./...`、带本地权重的 `TINGLY_QWEN=... TINGLY_QWEN3=... TINGLY_SMOL_Q8=... go test -count=1 -run TestTokenizerConformance -v ./internal/model`
+（三模型 42/42）以及 `CGO_ENABLED=0 go run ./script/check all` 通过。
+
 ## 2026-12-19 · 纯 Go MP3 解码
 
 Linux amd64 CPU，Go 1.27，CGO_ENABLED=0。`internal/media` 新增纯 Go MP3 解码（[mp3.go](internal/media/mp3.go)），

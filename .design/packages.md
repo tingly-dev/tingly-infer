@@ -1,6 +1,6 @@
 # 包边界与后端接入
 
-2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
+2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
 
 ## 一次请求如何执行
 
@@ -33,6 +33,7 @@ flowchart TD
 | [contracts](../internal/contracts/chat.go) | 消息、工具、选项、结果和内部会话回调 |
 | [runtime](../internal/runtime/control.go) | 模型生命周期、能力与策略、闭包组装、请求取消、状态汇总 |
 | [model](models.md) | GGUF 元数据、摘要与 ID、模板适配、分词和能力选择 |
+| [tokenizer](../tokenizer/doc.go) | 公共包：纯 Go 分词器，读取 GGUF 内嵌词表或 `tokenizer.json`，实现 byte-level BPE 与 SentencePiece byte-fallback、预分词器注册表与显式 `PreTokenizerDecline`、特殊/新增 token 分段编码、`Decode`/`NewStream`/`TokenText`。不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm` |
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp 和 TinyStories 参考实现分目录维护 |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |

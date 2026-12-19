@@ -44,7 +44,7 @@ r, err := infer.Open(path, opts)
 - [llama.cpp](../internal/backend/llamacpp/own.go)在显式选择或 GGUF 声明内置名称时调用 `llama_chat_builtin_templates` 核对名字，再用 `llama_chat_apply_template` 渲染整段提示。自持绑定把这组符号与 `llama_model_chat_template` 一起暴露在 [llama](../llama/chat.go)；`own` 生产适配器和 `llamart` 对拍引擎直接使用它。通用 Jinja 不依赖该接口。
 - 每个请求只使用一个渲染器，不拼接两种输出：Go 结构化模板、Jinja、llama.cpp 内置 renderer 或 raw 四选一。trace sample 的 `renderer` 记录实际选择；隔离 worker 的值随 Remote 回传。媒体提示按模型自带模板走原生 renderer，文本提示仍按适配器选择。
 - 两种文本渲染器各执行一次占位符渲染与一次真实渲染。将占位符按消息顺序替换为非控制段，只有模板字面内容可解析特殊标记。校验重组结果与真实结果一致：模板字面文本逐字节相同，消息内容只允许逐条去除首尾空白；拒绝丢弃、重排、重复或任意改写消息。逐条而不是全局允许空白差异，是因为 llama.cpp 内置 renderer 会按角色处理：mistral-v3 只裁剪 assistant 内容，gemma 会把 system 提示移入首个 user 轮。若模板在消息为空时改变结构（例如 gemma 对纯空白 system 提示不再输出分隔符），占位符无法重建，请求以明确错误拒绝。带工具定义、思考通道等特殊功能仍由支持这些语义的结构化模板处理。
-- 通用文本路径依然需要 GoInfer 能读出分词器和词表。兼容的 Qwen 可走 Go 分词，其他通用模型由 libllama 编码，使用后端 EOS/EOG 停止。动态库支持模型图不保证模板、分词和输出解释全部可用。
+- 通用文本路径依然需要自持 `tokenizer` 包读出分词器和词表（`ChatTemplate`、`Has` 与 BOS/EOS 文本）。兼容的 Qwen 可走 Go 分词，其他通用模型由 libllama 编码，使用后端 EOS/EOG 停止；模板标记通过 `tokenizer.SetContentMarkers` 固定为内容段的字面文本。动态库支持模型图不保证模板、分词和输出解释全部可用。
 
 ### 内置 renderer 的验证范围
 
@@ -74,7 +74,7 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 `is_error` 没有对应的模板字段：GoInfer `chat.Turn`（v0.27）也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
 
-覆盖矩阵（31 文本 + 11 聊天 = 42 用例）：Qwen2.5-0.5B 与 Qwen3-0.6B 逐 id 一致 42/42；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`），SmolLM2 断言 llama.cpp 编码路径（其模板不能表达工具结果）。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
+覆盖矩阵（31 文本 + 11 聊天 = 42 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 一致 42/42；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
 
 ## 缓存与重载
 

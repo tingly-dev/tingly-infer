@@ -1,0 +1,364 @@
+package tokenizer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+const spaceMarker = "▁"
+
+// Encode turns text into token ids. Added/special tokens written literally in
+// text are recognized and emitted as their own ids; callers encoding untrusted
+// user or tool content should use EncodeSegments instead so injected marker
+// strings stay literal. If addBOS is true and the checkpoint declares a BOS
+// token, it is prepended.
+func (t *Tokenizer) Encode(text string, addBOS bool) ([]int, error) {
+	return t.encodeAt(text, addBOS, true, true)
+}
+
+// EncodeSegments tokenizes a rendered prompt from its segments. A Special
+// segment matches every added token; a content segment matches only the
+// non-special added tokens SetContentMarkers allows. addBOS is applied once up
+// front. On legitimate rendered prompts the result equals Encode of the
+// concatenated text.
+func (t *Tokenizer) EncodeSegments(segs []Segment, addBOS bool) ([]int, error) {
+	if t.preDecline != "" {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPreTokenizer, t.preDecline)
+	}
+	var out []int
+	if addBOS && t.special.BOS >= 0 {
+		out = append(out, t.special.BOS)
+	}
+	stripNext := false
+	pos := 0
+	for _, seg := range segs {
+		text := seg.Text
+		atStart := pos == 0
+		pos += len(text)
+		if stripNext {
+			text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		}
+		ids, err := t.encodeAt(text, false, seg.Special, atStart)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ids...)
+		stripNext = t.endsInRstrip(text, t.trieFor(seg.Special)) || stripNext && text == ""
+	}
+	return out, nil
+}
+
+func (t *Tokenizer) encodeAt(text string, addBOS, parseSpecial, atStart bool) ([]int, error) {
+	if t.vocab == nil {
+		return nil, errors.New("tokenizer: tokenizer not loaded")
+	}
+	if t.preDecline != "" {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedPreTokenizer, t.preDecline)
+	}
+	if t.merges.len() == 0 && t.scoreRank == nil {
+		return nil, errors.New("tokenizer: vocabulary has no merge ranks or scores (decode-only); cannot encode")
+	}
+	if t.mode == modeByteLevel {
+		return t.encodeByteLevel(text, addBOS, parseSpecial)
+	}
+	return t.encodeSPM(text, addBOS, parseSpecial, atStart)
+}
+
+// encodeByteLevel splits text on added tokens, then normalizes, pre-tokenizes
+// and byte-level-BPEs each gap.
+func (t *Tokenizer) encodeByteLevel(text string, addBOS, parseSpecial bool) ([]int, error) {
+	var out []int
+	if addBOS && t.special.BOS >= 0 {
+		out = append(out, t.special.BOS)
+	}
+	sc := &mergeScratch{}
+	gapStart := 0
+	emitGap := func(start, end int) error {
+		if end <= start {
+			return nil
+		}
+		gap := text[start:end]
+		if t.normOn {
+			gap = t.normForm.String(gap)
+		}
+		for _, seg := range t.digitSegments(gap) {
+			for _, piece := range t.splitPre(seg) {
+				var err error
+				out, err = t.appendByteLevel(out, piece, sc)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	trie := t.trieFor(parseSpecial)
+	i := 0
+	for trie != nil && i < len(text) {
+		if id, n := trie.match(text, i); n > 0 {
+			end := t.trimmedGapEnd(text, gapStart, i, id)
+			if err := emitGap(gapStart, end); err != nil {
+				return nil, err
+			}
+			out = append(out, int(id))
+			i = t.afterAdded(text, id, i+n)
+			gapStart = i
+			continue
+		}
+		_, sz := decodeRuneSize(text[i:])
+		i += sz
+	}
+	if err := emitGap(gapStart, len(text)); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// digitSegments splits s the way HF's Digits{individual_digits:true}
+// pre-tokenizer does: each numeric rune becomes its own segment and maximal
+// non-numeric runs stay together.
+func (t *Tokenizer) digitSegments(s string) []string {
+	if !t.splitDigits || s == "" {
+		return []string{s}
+	}
+	var segs []string
+	runStart, inRun := 0, false
+	flush := func(end int) {
+		if end > runStart {
+			segs = append(segs, s[runStart:end])
+		}
+	}
+	for i, r := range s {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsNumber(r) {
+			flush(i)
+			segs = append(segs, s[i:i+size])
+			runStart, inRun = i+size, false
+		} else if !inRun {
+			runStart, inRun = i, true
+		}
+	}
+	flush(len(s))
+	return segs
+}
+
+// encodeSPM is the SentencePiece byte-fallback pipeline: split on added
+// tokens, normalize spaces to ▁ with the optional dummy prefix, merge by BPE
+// rank or score rank.
+func (t *Tokenizer) encodeSPM(text string, addBOS, parseSpecial, atStart bool) ([]int, error) {
+	var out []int
+	if addBOS && t.special.BOS >= 0 {
+		out = append(out, t.special.BOS)
+	}
+	sc := &mergeScratch{}
+	gapStart := 0
+	emitGap := func(start, end int) {
+		if end <= start {
+			return
+		}
+		gap := t.normalizeGap(text[start:end], atStart && start == 0)
+		if !t.metaspace.split {
+			out = append(out, t.bpe(gap, sc)...)
+			return
+		}
+		for len(gap) > 0 {
+			n := strings.Index(gap[1:], spaceMarker) + 1
+			if n == 0 {
+				n = len(gap)
+			}
+			out = append(out, t.bpe(gap[:n], sc)...)
+			gap = gap[n:]
+		}
+	}
+	trie := t.trieFor(parseSpecial)
+	i := 0
+	for trie != nil && i < len(text) {
+		if id, n := trie.match(text, i); n > 0 {
+			end := t.trimmedGapEnd(text, gapStart, i, id)
+			emitGap(gapStart, end)
+			out = append(out, int(id))
+			i = t.afterAdded(text, id, i+n)
+			gapStart = i
+			continue
+		}
+		_, sz := decodeRuneSize(text[i:])
+		i += sz
+	}
+	emitGap(gapStart, len(text))
+	return out, nil
+}
+
+// normalizeGap replaces ASCII spaces with ▁ and applies the SentencePiece
+// dummy prefix / Metaspace prepend rule.
+func (t *Tokenizer) normalizeGap(s string, atStart bool) string {
+	s = strings.ReplaceAll(s, " ", spaceMarker)
+	switch {
+	case t.prependSpace:
+		s = spaceMarker + s
+	case strings.HasPrefix(s, spaceMarker):
+	case t.metaspace.prepend == metaspaceAlways, t.metaspace.prepend == metaspaceFirst && atStart:
+		s = spaceMarker + s
+	}
+	return s
+}
+
+func runeAt(s string, i int, r rune) string {
+	if r == utf8.RuneError {
+		return "�"
+	}
+	return s[i : i+utf8.RuneLen(r)]
+}
+
+// bpe turns one normalized SPM gap into ids: per-rune initial symbols (with
+// byte fallback for out-of-vocab runes), then the merge core.
+func (t *Tokenizer) bpe(gap string, sc *mergeScratch) []int {
+	if gap == "" {
+		return nil
+	}
+	syms := make([]string, 0, len(gap))
+	for i, r := range gap {
+		s := runeAt(gap, i, r)
+		if _, ok := t.vocab[s]; ok {
+			syms = append(syms, s)
+			continue
+		}
+		if t.byteFallback {
+			for _, b := range []byte(s) {
+				syms = append(syms, t.bytePiece[b])
+			}
+			continue
+		}
+		syms = append(syms, t.unkPiece)
+	}
+	syms = t.mergeSymbols(syms, sc)
+	ids := make([]int, len(syms))
+	for k, s := range syms {
+		if id, ok := t.vocab[s]; ok {
+			ids[k] = int(id)
+		} else {
+			ids[k] = int(t.unkID)
+		}
+	}
+	return ids
+}
+
+type metaspacePrepend uint8
+
+const (
+	metaspaceNever metaspacePrepend = iota
+	metaspaceFirst
+	metaspaceAlways
+)
+
+type metaspace struct {
+	prepend metaspacePrepend
+	split   bool
+}
+
+// parseMetaspace reads a tokenizer.json Metaspace pre-tokenizer. It reports a
+// shape it cannot reproduce exactly as an error.
+func parseMetaspace(raw []byte) (m metaspace, ok bool, err error) {
+	if len(raw) == 0 {
+		return metaspace{}, false, nil
+	}
+	var node struct {
+		Type           string            `json:"type"`
+		Replacement    string            `json:"replacement"`
+		PrependScheme  string            `json:"prepend_scheme"`
+		AddPrefixSpace *bool             `json:"add_prefix_space"`
+		Split          *bool             `json:"split"`
+		PreTokenizers  []json.RawMessage `json:"pretokenizers"`
+	}
+	if json.Unmarshal(raw, &node) != nil {
+		return metaspace{}, false, nil
+	}
+	if node.Type == "Sequence" {
+		for _, p := range node.PreTokenizers {
+			if _, inner, perr := parseMetaspace(p); perr != nil {
+				return metaspace{}, false, perr
+			} else if inner {
+				return metaspace{}, false, errors.New("tokenizer: a Metaspace pre-tokenizer inside a Sequence is not supported")
+			}
+		}
+		return metaspace{}, false, nil
+	}
+	if node.Type != "Metaspace" {
+		return metaspace{}, false, nil
+	}
+	if node.Replacement != spaceMarker {
+		return metaspace{}, false, fmt.Errorf("tokenizer: Metaspace replacement %q is not supported (want %q)", node.Replacement, spaceMarker)
+	}
+	switch node.PrependScheme {
+	case "always":
+		m.prepend = metaspaceAlways
+	case "first":
+		m.prepend = metaspaceFirst
+	case "never":
+	case "":
+		if node.AddPrefixSpace == nil || *node.AddPrefixSpace {
+			m.prepend = metaspaceAlways
+		}
+	default:
+		return metaspace{}, false, fmt.Errorf("tokenizer: Metaspace prepend_scheme %q is not supported", node.PrependScheme)
+	}
+	m.split = node.Split == nil || *node.Split
+	return m, true, nil
+}
+
+// parseNormalizer reads tokenizer.json's normalizer. It returns the Unicode
+// normalization form (if any), whether a ▁ Prepend marker is configured, and
+// an error for a normalizer this package would have to ignore.
+func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return norm.NFC, false, false, nil
+	}
+	var node struct {
+		Type        string            `json:"type"`
+		Prepend     string            `json:"prepend"`
+		Normalizers []json.RawMessage `json:"normalizers"`
+	}
+	if json.Unmarshal(raw, &node) != nil {
+		return norm.NFC, false, false, errors.New("tokenizer: malformed normalizer")
+	}
+	switch node.Type {
+	case "", "NFC":
+		if node.Type == "" {
+			return norm.NFC, false, false, nil
+		}
+		return norm.NFC, true, false, nil
+	case "NFKC":
+		return norm.NFKC, true, false, nil
+	case "NFD":
+		return norm.NFD, true, false, nil
+	case "NFKD":
+		return norm.NFKD, true, false, nil
+	case "Prepend":
+		if node.Prepend != spaceMarker {
+			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Prepend %q", node.Prepend)
+		}
+		return norm.NFC, false, true, nil
+	case "Sequence":
+		form = norm.NFC
+		for _, sub := range node.Normalizers {
+			f, childOn, p, err := parseNormalizer(sub)
+			if err != nil {
+				return norm.NFC, false, false, err
+			}
+			if p {
+				prepend = true
+			}
+			if childOn && !on {
+				form, on = f, true
+			}
+		}
+		return form, on, prepend, nil
+	}
+	return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer type %q", node.Type)
+}

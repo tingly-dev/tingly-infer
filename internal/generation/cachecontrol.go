@@ -9,7 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/townsendmerino/goinfer/tokenizer"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
 // Anthropic allows four cache_control breakpoints per request.

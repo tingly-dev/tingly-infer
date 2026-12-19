@@ -11,7 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
-	"github.com/townsendmerino/goinfer/tokenizer"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
 // TestThinkingBudgetLive checks Anthropic thinking.budget_tokens on real

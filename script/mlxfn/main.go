@@ -30,7 +30,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
-	"github.com/townsendmerino/goinfer/tokenizer"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
 // mlx-c dtype enum values (mlx/c/array.h).
@@ -187,7 +187,7 @@ func main() {
 		"fixed: step_fixed.mlxfn + weights_fixed.safetensors (weights as kwargs, fixed KV buffer)")
 	capacity := flag.Int("cap", 256, "fixed mode: KV buffer length the graph was traced with")
 	chunk := flag.Int("chunk", 64, "fixed mode: prefill chunk length the graph was traced with")
-	tokDir := flag.String("tokenizer", "", "optional MLX model dir: tokenize the prompt in Go (goinfer) and compare with Python")
+	tokDir := flag.String("tokenizer", "", "optional MLX model dir: tokenize the prompt in Go and compare with Python")
 	flag.Parse()
 
 	m, err := load(*lib)

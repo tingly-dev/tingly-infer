@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/llama"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // Options selects at most one override. Zero values prefer embedded metadata.
@@ -151,8 +151,9 @@ func Select(src Source, tok *tokenizer.Tokenizer, structured bool) (*chat.Templa
 		if src.Kind == "gguf" && !structured && strings.Contains(src.Text, "messages") {
 			break
 		}
-		f, err := chat.DetectFor(tok)
+		f, err := chat.Detect(chat.Meta{ChatTemplate: tok.ChatTemplate(), HasToken: tok.Has})
 		if err == nil {
+			prepareTokenizer(f, tok)
 			return f, nil, nil
 		}
 		if src.Kind == "builtin" || !errors.Is(err, chat.ErrUnknownTemplate) {

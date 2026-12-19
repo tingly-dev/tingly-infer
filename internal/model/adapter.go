@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // Component roles name the files a model descriptor declares. The projector
@@ -181,8 +181,8 @@ func (m *Spec) captureQwen3OffSuffix() {
 	if m.Adapter != "qwen3" || m.PreTokenizer != "qwen2" || m.Format == nil {
 		return
 	}
-	on := m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil)
-	off := m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil)
+	on := chatSegments(m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil))
+	off := chatSegments(m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil))
 	if len(off) <= len(on) || segmentText(off[:len(on)]) != segmentText(on) {
 		return
 	}
@@ -261,10 +261,24 @@ func (m Spec) renderPrompt(t *chat.Template, system string, turns []chat.Turn, t
 	// writes the scaffold inside that turn; our request validation does not
 	// accept one, and the structured template already matches it.
 	if len(m.qwen3OffSuffix) == 0 || t.ThinkMode() != chat.ThinkOff || trailingAssistant(turns) {
-		return t.RenderToolsSegments(system, turns, tools)
+		return chatSegments(t.RenderToolsSegments(system, turns, tools))
 	}
-	segments := t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools)
+	segments := chatSegments(t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools))
 	return append(segments, m.qwen3OffSuffix...)
+}
+
+// chatSegments converts goinfer's template segments into this module's
+// tokenizer segments so the rest of the pipeline does not depend on the
+// upstream segment type.
+func chatSegments(in []chat.Segment) []tokenizer.Segment {
+	if in == nil {
+		return nil
+	}
+	out := make([]tokenizer.Segment, len(in))
+	for i, s := range in {
+		out[i] = tokenizer.Segment{Text: s.Text, Special: s.Special}
+	}
+	return out
 }
 
 // dropEmptyToolCallNewline removes one newline the ChatML tool renderer writes
