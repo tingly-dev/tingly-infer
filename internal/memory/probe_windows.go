@@ -4,6 +4,7 @@ package memory
 
 import (
 	"errors"
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -54,14 +55,32 @@ func (p WindowsProbe) Read() (Reading, error) {
 	return Reading{Available: available, Total: total}, nil
 }
 
-func globalMemoryStatus() (uint64, uint64, error) {
+// callMemoryStatus invokes GlobalMemoryStatusEx through call and interprets
+// its BOOL result plus GetLastError. Win32 reports success through the BOOL
+// return value, not the thread's last-error code: LazyProc.Call always returns
+// a non-nil error derived from GetLastError, so a successful call can carry
+// Errno(0) and a failed call can also report 0 (or a stale code). Only treat a
+// nonzero error code on a zero BOOL as a real error; otherwise report a
+// generic failure rather than a misleading Errno(0) message.
+func callMemoryStatus(call func(*memoryStatusEx) (uintptr, error)) (memoryStatusEx, error) {
 	var m memoryStatusEx
 	m.Length = uint32(unsafe.Sizeof(m))
-	r1, _, err := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m)))
+	r1, callErr := call(&m)
 	if r1 == 0 {
-		if err == nil {
-			err = errors.New("windows: GlobalMemoryStatusEx failed")
+		if callErr != nil && !errors.Is(callErr, windows.ERROR_SUCCESS) {
+			return memoryStatusEx{}, fmt.Errorf("windows: GlobalMemoryStatusEx failed: %w", callErr)
 		}
+		return memoryStatusEx{}, errors.New("windows: GlobalMemoryStatusEx failed")
+	}
+	return m, nil
+}
+
+func globalMemoryStatus() (uint64, uint64, error) {
+	m, err := callMemoryStatus(func(m *memoryStatusEx) (uintptr, error) {
+		r1, _, lastErr := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(m)))
+		return r1, lastErr
+	})
+	if err != nil {
 		return 0, 0, err
 	}
 	return m.TotalPhys, m.AvailPhys, nil

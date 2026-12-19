@@ -80,6 +80,26 @@ func (p *Pool) Flush(f FlushFilter) FlushCounts {
 	return c
 }
 
+// FlushIdle drops idle automatic prefix entries without marking leased
+// (in-flight) entries for discard. OS memory pressure uses it so a running
+// request keeps its KV and retains it after Finish.
+func (p *Pool) FlushIdle() int {
+	if p == nil {
+		return 0
+	}
+	var n int
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, e := range p.entries {
+		if e.busy {
+			continue
+		}
+		p.drop(k)
+		n++
+	}
+	return n
+}
+
 // FlushOffloaded drops only the offloaded prefix copies selected by f. It is
 // used when an operator asks for offloaded KV without touching live entries.
 func (p *Pool) FlushOffloaded(f FlushFilter) int {

@@ -34,6 +34,35 @@ func fillPrefix(t *testing.T, p *Pool, scope string, id Identity, ids []int) str
 	return k
 }
 
+func TestFlushIdlePreservesBusyEntry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := adminPool(t, 8)
+		fillPrefix(t, p, "idle", Identity{}, []int{1, 2, 3, 4})
+		k, s := p.TakePrefix(PrefixKey{Scope: "busy"}, Identity{}, []int{5, 6, 7, 8}, nil)
+		if s == nil {
+			t.Fatal("no lease")
+		}
+		s.(*fakeKV).tokens = []int{5, 6, 7, 8}
+		if n := p.FlushIdle(); n != 1 {
+			t.Fatalf("FlushIdle dropped %d entries, want 1 idle", n)
+		}
+		if _, entries, _ := p.Stats(); entries != 1 {
+			t.Fatalf("busy entry dropped by FlushIdle: %d entries", entries)
+		}
+		// Finishing the request keeps its KV because it was not marked discard.
+		p.Finish(k, true, 4, 0)
+		if _, entries, _ := p.Stats(); entries != 1 {
+			t.Fatalf("busy entry discarded after Finish: %d entries", entries)
+		}
+		if n := p.FlushIdle(); n != 1 {
+			t.Fatalf("second FlushIdle dropped %d entries, want 1", n)
+		}
+		if _, entries, _ := p.Stats(); entries != 0 {
+			t.Fatalf("entries after second FlushIdle: %d", entries)
+		}
+	})
+}
+
 // A scoped flush drops only matching idle prefix entries; a flush during a
 // lease marks the entry and leaves the request's KV usable until Finish.
 func TestFlushScopeIdentityAndInflight(t *testing.T) {
