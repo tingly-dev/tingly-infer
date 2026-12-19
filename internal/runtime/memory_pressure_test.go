@@ -444,6 +444,30 @@ func TestMemoryPressureCloseErrorNotCredited(t *testing.T) {
 	}
 }
 
+func TestMemoryPressureUnknownFootprintBounded(t *testing.T) {
+	m := fakeManager(t, 0, "a", "b")
+	defer m.Close()
+	base := time.Unix(490, 0)
+	a := loadTestModel(t, m, "a") // no Path: footprint unknown
+	a.status.LastRelease = base
+	b := loadTestModel(t, m, "b")
+	b.status.LastRelease = base.Add(time.Second)
+	probe := &fakePressureProbe{}
+	probe.set(90, 1000)
+	runner, err := m.configureMemoryPressure(pressurePolicy(), probe, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.tick(base.Add(10 * time.Second))
+	s := m.Status()
+	if s["a"].State != "registered" || s["b"].State != "idle" {
+		t.Fatalf("unknown footprint drained more than one idle model: %+v", s)
+	}
+	if ps := m.MemoryPressureStatus(); ps.UnloadsPressure != 1 {
+		t.Fatalf("counters: %+v", ps)
+	}
+}
+
 func TestMemoryPressureTransitionsHealthAndMetrics(t *testing.T) {
 	m := fakeManager(t, 0, "m")
 	defer m.Close()

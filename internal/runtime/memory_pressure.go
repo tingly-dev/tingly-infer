@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/tingly-dev/tingly-infer/internal/cache"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 )
@@ -251,7 +250,7 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 			continue
 		}
 		if e.ep.prefixes != nil {
-			prefixEvicted += e.ep.prefixes.Flush(cache.FlushFilter{}).Entries
+			prefixEvicted += e.ep.prefixes.FlushIdle()
 		}
 		if e.ep.tier != nil {
 			n, bytes := e.ep.tier.DropHost()
@@ -345,6 +344,11 @@ func (m *Manager) relieveMemoryPressure(d memory.Decision, r *memoryPressureRunn
 			r.counter.unloadsCritical.Add(1)
 		} else {
 			r.counter.unloadsPressure.Add(1)
+		}
+		if size == 0 {
+			// Unknown footprint: unload at most one replica per round so a
+			// missing/unresolvable path cannot drain every idle model at once.
+			break
 		}
 		if size > ^uint64(0)-freed {
 			freed = ^uint64(0)
