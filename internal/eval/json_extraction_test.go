@@ -72,6 +72,20 @@ func TestExtractJSONSkipsStrayUnterminatedContainers(t *testing.T) {
 	if _, ok := extractJSONShape(`{ broken: {"answer": 42}`, shapeObject); ok {
 		t.Fatal("a malformed object key must not yield its nested object")
 	}
+	for _, malformed := range []string{
+		`{1: {"answer": 42}}`,
+		`{user id: {"answer": 42}}`,
+		`{ {"answer": 42}}`,
+		`{1: {"answer": 42}`,
+		`{1.5: {"answer": 42}}`,
+		`{字段：{"answer": 42}}`,
+		`{foo"bar": {"answer": 42}}`,
+		`{foo"bar: {"answer": 42}}`,
+	} {
+		if _, ok := extractJSONShape(malformed, shapeObject); ok {
+			t.Fatalf("a malformed object key in %q must not yield its nested object", malformed)
+		}
+	}
 	if _, ok := extractJSONShape(`[1, x {"answer": 42}`, shapeObject); ok {
 		t.Fatal("a malformed array element must not yield its nested object")
 	}
@@ -80,6 +94,31 @@ func TestExtractJSONSkipsStrayUnterminatedContainers(t *testing.T) {
 	}
 	if _, ok := extractJSONShape(`Earlier [1, 2 and final [3, 4]`, shapeArray); ok {
 		t.Fatal("a malformed earlier array must not yield a later array")
+	}
+	for _, text := range []string{
+		`Use {short form: then {"answer": 42}`,
+		`Use {note about x: ... Final: {"answer": 42}`,
+		`Use {short form: 1 item, then {"answer": 42}}`,
+	} {
+		v, ok := extractJSONShape(text, shapeObject)
+		if !ok {
+			t.Fatalf("stray prose brace %q blocked later JSON object", text)
+		}
+		if obj, ok := v.(map[string]any); !ok || obj["answer"] == nil {
+			t.Fatalf("extractJSONShape(%q) = %#v, want object with answer", text, v)
+		}
+	}
+	for _, text := range []string{
+		"```text\nExample {broken: x\n```\nFinal: {\"answer\": 42}",
+		"```json\n{\"a\": 1\n```\n{\"answer\": 42}",
+	} {
+		v, ok := extractJSONShape(text, shapeObject)
+		if !ok {
+			t.Fatalf("malformed fence %q blocked later JSON object", text)
+		}
+		if obj, ok := v.(map[string]any); !ok || obj["answer"] == nil {
+			t.Fatalf("extractJSONShape(%q) = %#v, want object with answer", text, v)
+		}
 	}
 }
 

@@ -122,6 +122,27 @@ func TestSchemaUniqueItemsExactNumbers(t *testing.T) {
 	}
 }
 
+func TestSchemaIntDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		schema string
+		want   string
+	}{
+		{`{"type":"array","minItems":1e999}`, "out of range"},
+		{`{"type":"array","maxItems":9007199254740993}`, "out of range"},
+		{`{"type":"array","uniqueItems":true,"minItems":1e-999}`, "non-negative integer"},
+		{`{"type":"array","maxItems":-1}`, "non-negative integer"},
+		{`{"type":"array","minItems":1.5}`, "non-negative integer"},
+	} {
+		_, err := compileSchema([]byte(tc.schema), "test")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("compileSchema(%s) err = %v, want containing %q", tc.schema, err, tc.want)
+		}
+	}
+	if _, err := compileSchema([]byte(`{"type":"array","minItems":1e2,"maxItems":200}`), "test"); err != nil {
+		t.Fatalf("exact integer exponent bound rejected: %v", err)
+	}
+}
+
 func TestNumericTextStandaloneExtraction(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -185,6 +206,22 @@ func TestNumericTextStandaloneExtraction(t *testing.T) {
 		{"overflow literal range error", `42`, "value 1e400", false, "out of range"},
 		{"overflow literal keeps finite note", `42`, "value 1e999", false, "no finite number"},
 		{"huge exponent literal", `42`, "value 1e999999999", false, "out of range"},
+		{"later sentence does not satisfy result cue", `2`, "Result is unknown. 10 - 8 = 2", true, ""},
+		{"later sentence does not satisfy answer cue", `2`, "The answer is unknown. 10 - 8 = 2", true, ""},
+		{"later sentence does not satisfy total cue", `5`, "Total: unknown. Step 1 + 4 = 5", true, ""},
+		{"chinese explanatory equation aside", `42`, "总计 42（检查：10 - 8 = 2）", true, ""},
+		{"answer newline label value", `42`, "Compute 20 + 22.\nAnswer:\n42", true, ""},
+		{"result newline label value", `7`, "Step 1: 5\nResult:\n7", true, ""},
+		{"answer approx abbreviation", `42`, "Calculate 23 * 2. Answer: approx. 42", true, ""},
+		{"answer leading dot decimal", `0.5`, "Compute 10 / 20. The answer is .5", true, ""},
+		{"result newline sentence boundary", `2`, "Result is unknown\n10 - 8 = 2", true, ""},
+		{"answer newline prose value", `42`, "Compute 20 + 22.\nAnswer:\nThe value is 42", true, ""},
+		{"answer newline approx prose value", `42`, "Compute 20 + 22.\nAnswer:\napproximately 42", true, ""},
+		{"cjk parenthetical equation", `2`, "（检查 10 - 8 = 2）", true, ""},
+		{"ellipsis before number", `42`, "The answer is...42", true, ""},
+		{"sentence period after abbreviation before number", `42`, "Answer: no.42", true, ""},
+		{"ellipsis after reasoning cue", `42`, "Step 1. Result.42", true, ""},
+		{"no dot is a sentence boundary", `2`, "The answer is no. 10 - 8 = 2", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

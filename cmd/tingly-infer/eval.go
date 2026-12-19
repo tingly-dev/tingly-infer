@@ -243,13 +243,9 @@ func runEval(args []string, out io.Writer) error {
 	if err != nil {
 		return &evalExitError{code: evalExitFail, msg: err.Error()}
 	}
-	if *baselinePath != "" && len(sel.suites) != 1 {
-		return usage("--baseline requires a single --suite")
-	}
 	if *perfOut != "" && !*perf && !sel.perf && engineVal != evalrun.EngineMLX {
 		return usage("--out requires --perf, --suite perf or --engine mlx")
 	}
-
 	ctx := context.Background()
 	statusOut := io.Writer(out)
 	if *jsonPath == "-" {
@@ -392,6 +388,9 @@ func runEval(args []string, out io.Writer) error {
 			runnable++
 		}
 	}
+	if *baselinePath != "" && runnable != 1 && !(runnable == 0 && len(suites) == 1) {
+		return usage("--baseline requires a single --suite")
+	}
 
 	effectiveContext := *contextSize
 	if effectiveContext == 0 {
@@ -525,7 +524,7 @@ func runEval(args []string, out io.Writer) error {
 				fmt.Fprintf(statusOut, "skipped baseline for %s: %s\n", sr.Suite, sr.SkipReason)
 				continue
 			}
-			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], n, fingerprints[i])
+			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], runnable, fingerprints[i])
 			if err != nil {
 				return &evalExitError{code: evalExitUsage, msg: err.Error()}
 			}

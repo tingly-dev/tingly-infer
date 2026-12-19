@@ -326,12 +326,33 @@ func stringList(val any, where string) ([]string, error) {
 	return out, nil
 }
 
+var maxSchemaIntDecimal = jsonDecimal{digits: "2147483647"}
+
 func schemaInt(val any, where string) (int, error) {
-	num, ok := toFloat(val)
-	if !ok || math.Trunc(num) != num || num < 0 || num > math.MaxInt32 {
+	if !isJSONNumber(val) {
 		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
 	}
-	return int(num), nil
+	d, ok := toJSONDecimal(val)
+	if !ok {
+		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
+	}
+	if !d.isInt() || (d.neg && d.digits != "") {
+		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
+	}
+	if d.cmp(maxSchemaIntDecimal) > 0 || (d.expBig != nil && d.expBig.Sign() > 0) {
+		return 0, fmt.Errorf("%s: integer %s is out of range (max %d)", where, d.String(), math.MaxInt32)
+	}
+	if d.digits == "" {
+		return 0, nil
+	}
+	var n int64
+	for i := 0; i < len(d.digits); i++ {
+		n = n*10 + int64(d.digits[i]-'0')
+	}
+	for i := int64(0); i < d.exp; i++ {
+		n *= 10
+	}
+	return int(n), nil
 }
 
 func schemaDecimal(val any, where string) (jsonDecimal, error) {
@@ -357,7 +378,7 @@ func (s *jsonSchema) Validate(v any) error {
 // so fenced scalars are rejected consistently while fenced/prose containers
 // still pass.
 func (s *jsonSchema) containerExtractionAllowed() bool {
-	shape := s.extractionShape()
+	shape := nodeDeclaredShapes(s.root)
 	if shape&shapeObject != 0 {
 		return true
 	}
@@ -397,9 +418,10 @@ func shapeForJSONValue(v any) jsonShape {
 }
 
 // nodeAcceptedShapes approximates the top-level shapes a schema node accepts.
-// Type-specific keywords are intersected with type/const/enum/combinators; an
-// untyped schema with only container or scalar keywords keeps the old
-// non-object whole-document path.
+// Type-specific keywords are intersected with type/const/enum/combinators.
+// Untyped keyword-only and not-only nodes contribute shapeAny here so unions
+// do not drop shapes their validation accepts; extraction eligibility is
+// decided separately by nodeDeclaredShapes.
 func nodeAcceptedShapes(n *schemaNode) jsonShape {
 	if n == nil || n.allow != nil {
 		return shapeAny
@@ -421,16 +443,6 @@ func nodeAcceptedShapes(n *schemaNode) jsonShape {
 	if n.hasConst {
 		mask &= shapeForJSONValue(n.constVal)
 	}
-	hasCombinator := len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0
-	if len(n.types) == 0 && !n.hasEnum && !n.hasConst && !hasCombinator {
-		objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
-		arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
-		scalarKeywords := n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
-			n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil
-		if !objectKeywords && (arrayKeywords || scalarKeywords) {
-			mask &^= shapeObject
-		}
-	}
 	for _, child := range n.allOf {
 		mask &= nodeAcceptedShapes(child)
 	}
@@ -443,6 +455,87 @@ func nodeAcceptedShapes(n *schemaNode) jsonShape {
 			union |= nodeAcceptedShapes(child)
 		}
 		mask &= union
+	}
+	return mask
+}
+
+// nodeDeclaredShapes reports the top-level shapes a node positively declares
+// for embedded container extraction. Untyped keyword-only and not-only schemas
+// declare no extractable shape, so they keep whole-document parsing; empty
+// schemas still allow container extraction. Combinators combine only positive
+// child declarations.
+func nodeDeclaredShapes(n *schemaNode) jsonShape {
+	if n == nil || n.allow != nil {
+		return shapeAny
+	}
+	mask := shapeAny
+	explicit := false
+	if len(n.types) > 0 {
+		explicit = true
+		mask = 0
+		for _, t := range n.types {
+			mask |= shapeForTypeName(t)
+		}
+	}
+	if n.hasEnum {
+		explicit = true
+		enumMask := jsonShape(0)
+		for _, v := range n.enum {
+			enumMask |= shapeForJSONValue(v)
+		}
+		mask &= enumMask
+	}
+	if n.hasConst {
+		explicit = true
+		mask &= shapeForJSONValue(n.constVal)
+	}
+	hasCombinator := len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0
+	if !explicit && !hasCombinator {
+		objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
+		arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
+		scalarKeywords := n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
+			n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil
+		switch {
+		case objectKeywords:
+			return shapeObject
+		case scalarKeywords || arrayKeywords || n.not != nil:
+			return 0
+		default:
+			return shapeAny
+		}
+	}
+	positiveCombinator := false
+	if len(n.allOf) > 0 {
+		all := shapeAny
+		anyPositive := false
+		for _, child := range n.allOf {
+			d := nodeDeclaredShapes(child)
+			if d == 0 {
+				continue
+			}
+			anyPositive = true
+			all &= d
+		}
+		if anyPositive {
+			mask &= all
+			positiveCombinator = true
+		}
+	}
+	if len(n.anyOf) > 0 || len(n.oneOf) > 0 {
+		union := jsonShape(0)
+		for _, child := range n.anyOf {
+			union |= nodeDeclaredShapes(child)
+		}
+		for _, child := range n.oneOf {
+			union |= nodeDeclaredShapes(child)
+		}
+		if union != 0 {
+			mask &= union
+			positiveCombinator = true
+		}
+	}
+	if !explicit && !positiveCombinator {
+		mask = 0
 	}
 	return mask
 }

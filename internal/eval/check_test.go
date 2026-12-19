@@ -277,6 +277,98 @@ func TestToolCallSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestToolCallSchemaValidatesEveryMatchingCall(t *testing.T) {
+	closed := `{type: object, properties: {city: {type: string}}, required: [city], additionalProperties: false}`
+	open := `{type: object, properties: {city: {type: string}}, required: [city]}`
+	cases := []struct {
+		name   string
+		params string
+		check  string
+		calls  []contracts.ToolCall
+		want   bool
+		wantIn string
+	}{
+		{
+			name:   "valid then schema-invalid matching call fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_weather", `{"city":"Paris"}`),
+				toolCall("get_weather", `{"city":"Paris","units":"celsius"}`),
+			},
+			want:   false,
+			wantIn: "additional property not allowed",
+		},
+		{
+			name:   "schema-invalid then valid matching call fails",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_weather", `{"city":"Paris","units":"celsius"}`),
+				toolCall("get_weather", `{"city":"Paris"}`),
+			},
+			want:   false,
+			wantIn: "additional property not allowed",
+		},
+		{
+			name:   "valid then strict-args-invalid matching call fails",
+			params: open,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true, strict_args: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_weather", `{"city":"Paris"}`),
+				toolCall("get_weather", `{"city":"Paris","units":"celsius"}`),
+			},
+			want:   false,
+			wantIn: "$.units: undeclared argument",
+		},
+		{
+			name:   "valid then malformed matching call fails with schema",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_weather", `{"city":"Paris"}`),
+				toolCall("get_weather", `{bad`),
+			},
+			want:   false,
+			wantIn: "not valid JSON",
+		},
+		{
+			name:   "all matching calls schema valid with one args match passes",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_weather", `{"city":"London"}`),
+				toolCall("get_weather", `{"city":"Paris"}`),
+			},
+			want: true,
+		},
+		{
+			name:   "other tool invalid arguments ignored",
+			params: closed,
+			check:  `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}, validate_schema: true}`,
+			calls: []contracts.ToolCall{
+				toolCall("get_time", `{"zone":7}`),
+				toolCall("get_weather", `{"city":"Paris"}`),
+			},
+			want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chk := parseToolCheck(t, tc.params, "      - "+tc.check)
+			sample := textSample("")
+			sample.ToolCalls = tc.calls
+			res := Evaluate(chk, []Sample{sample})
+			if res.Passed != tc.want {
+				t.Fatalf("passed = %v, want %v (detail %q)", res.Passed, tc.want, res.Detail)
+			}
+			if !tc.want && tc.wantIn != "" && !strings.Contains(res.Detail, tc.wantIn) {
+				t.Fatalf("detail %q does not contain %q", res.Detail, tc.wantIn)
+			}
+		})
+	}
+}
+
 func TestToolCallSchemaValidationLoadErrors(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -389,6 +481,22 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema object scalar disallowed array diagnostic", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {type: string}]}}`, sample: textSample("[1, 2]"), want: false, wantIn: "no accepted JSON value"},
 		{name: "schema untyped properties accepts whole-document array", check: `{type: json_schema, name: c, schema: {properties: {a: {type: string}}}}`, sample: textSample(`[1, 2]`), want: true},
 		{name: "schema union skips earlier array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object, required: [a]}, {type: string}]}}`, sample: textSample(`[1, 2] {"a": 1}`), want: true},
+		{name: "schema object skips fenced array then prose object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("```json\n[1, 2]\n```\nFinal: {\"answer\": 42}"), want: true},
+		{name: "schema object skips fenced scalar then prose object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("```json\n42\n```\nFinal: {\"answer\": 42}"), want: true},
+		{name: "schema object skips fenced array then fenced object", check: `{type: json_schema, name: c, schema: {type: object, properties: {answer: {type: integer}}, required: [answer]}}`, sample: textSample("```json\n[1, 2]\n```\n```json\n{\"answer\": 42}\n```"), want: true},
+		{name: "schema untyped scalar keyword rejects prose array", check: `{type: json_schema, name: c, schema: {minLength: 5}}`, sample: textSample("Result: [1, 2, 3]"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema untyped scalar keyword rejects fenced array", check: `{type: json_schema, name: c, schema: {minLength: 5}}`, sample: textSample("```json\n[1, 2, 3]\n```"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema untyped scalar keyword accepts whole array", check: `{type: json_schema, name: c, schema: {minLength: 5}}`, sample: textSample("[1, 2, 3]"), want: true},
+		{name: "schema untyped scalar keyword accepts whole object", check: `{type: json_schema, name: c, schema: {minLength: 5}}`, sample: textSample(`{"a": 1}`), want: true},
+		{name: "schema untyped array keyword rejects prose array", check: `{type: json_schema, name: c, schema: {items: {type: integer}}}`, sample: textSample("Result: [1, 2]"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema untyped array keyword rejects fenced array", check: `{type: json_schema, name: c, schema: {items: {type: integer}}}`, sample: textSample("```json\n[1, 2]\n```"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema untyped array keyword accepts whole scalar", check: `{type: json_schema, name: c, schema: {items: {type: integer}}}`, sample: textSample("42"), want: true},
+		{name: "schema untyped mixed keyword rejects prose array", check: `{type: json_schema, name: c, schema: {minLength: 5, items: {type: integer}}}`, sample: textSample("Result: [1, 2]"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema not only rejects prose container", check: `{type: json_schema, name: c, schema: {not: {type: string}}}`, sample: textSample("Result: [1, 2]"), want: false, wantIn: "not a single JSON value"},
+		{name: "schema not only accepts whole array", check: `{type: json_schema, name: c, schema: {not: {type: string}}}`, sample: textSample("[1, 2]"), want: true},
+		{name: "schema union object untyped scalar keyword accepts whole array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {minLength: 5}]}}`, sample: textSample("[1, 2]"), want: true},
+		{name: "schema union object untyped array keyword accepts whole scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {minItems: 1}]}}`, sample: textSample("42"), want: true},
+		{name: "schema anyOf object allOf untyped keyword extracts prose", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}], allOf: [{minLength: 5}]}}`, sample: textSample(`Here: {"a": 1}`), want: true},
 		// tool_call
 		{name: "tool pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: chatSample, want: true},
 		{name: "tool numeric subset pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: func() Sample {
@@ -422,7 +530,8 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "numeric field rejects NaN string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "NaN"}`), want: false, wantIn: "not a finite number"},
 		{name: "numeric field rejects Inf string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "Inf"}`), want: false, wantIn: "not a finite number"},
 		{name: "numeric field rejects negative Inf string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "-Infinity"}`), want: false, wantIn: "not a finite number"},
-		{name: "numeric field rejects overflow number", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": 1e999}`), want: false, wantIn: "not a number"},
+		{name: "numeric field rejects overflow number", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": 1e999}`), want: false, wantIn: "out of range"},
+		{name: "numeric field rejects overflow string", check: `{type: numeric, name: c, field: x, target: 42, tolerance: 100}`, sample: textSample(`{"x": "1e999"}`), want: false, wantIn: "out of range"},
 		{name: "numeric text rejects overflow literal", check: `{type: numeric, name: c, target: 42, tolerance: 100}`, sample: textSample("value 1e999"), want: false, wantIn: "no finite number"},
 		{name: "exact field skips earlier array", check: `{type: exact, name: c, value: Alice, field: name}`, sample: textSample(`[1, 2] {"name": "Alice"}`), want: true},
 		// max_tokens
