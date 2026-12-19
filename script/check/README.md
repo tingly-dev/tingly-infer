@@ -81,14 +81,21 @@ Path-to-check mapping:
   (embedded assets, `testdata`) map to the nearest owning package (never the
   root package). Those packages get `fmt` (changed files only), `tidy`, `vet`
   (host and `-tags mlxspike`), `cross` (windows/amd64 vet, both tags) and
-  `test`. Reverse dependencies are not added transitively; `all` (or `build
-  --tests`) covers cross-package breakage before you push.
-- Markdown changes run `docs`.
+  `test`. Shared fixtures/source-as-fixture also add their consumer packages:
+  `internal/evalreport/testdata` adds `./cmd/tingly-infer`, and
+  `internal/llamapack` adds `./script/llamaupgrade`. Reverse dependencies are
+  not added transitively; `all` (or `build --tests`) covers cross-package
+  breakage before you push.
+- Markdown changes run `docs`; `eval/README.md` also maps to `./internal/eval`
+  (its suite-table test asserts the README against `eval/suites` and
+  `eval/baselines`). Markdown fixtures under `testdata` also get `docs` (the
+  docs check scans every Markdown file), and any deleted or renamed-away path
+  runs `docs` so broken relative links are caught.
 - Generator inputs and artifacts (`internal/notices`, `internal/licenses`,
-  `script/notices`, `script/licenses`, `script/llamagen`, `llama/surface.yaml`,
-  `llama/bindings_gen.go`, `THIRD_PARTY_LICENSES.txt`, `THIRD_PARTY_NOTICES.md`,
-  `README.md`, `README.zh-CN.md`) run `generated`; Markdown ones also run
-  `docs`.
+  `script/notices`, `script/licenses`, `script/llamagen`, `llama/headers`,
+  `llama/surface.yaml`, `llama/bindings_gen.go`, `THIRD_PARTY_LICENSES.txt`,
+  `THIRD_PARTY_NOTICES.md`, `README.md`, `README.zh-CN.md`) run `generated`;
+  Markdown ones also run `docs`.
 - `Taskfile.yml` runs `generated` and `docs`.
 - `changed` never runs `race`, `build` or `release`; a scoped run also skips
   `eval`, which only runs when `changed` falls back to the full `all` fast
@@ -132,7 +139,9 @@ all` before pushing. In CI, keep calling the atomic subcommands or `all`.
 
 A missing prerequisite is reported as `SKIP` with the reason in `all` (exit 3).
 A direct invocation of that same check fails (exit 1): asking for one check
-explicitly must not look green when it did not run. Today `race` (no C
+explicitly must not look green when it did not run. A scoped `changed` run
+follows the direct-invocation rule (a skip becomes FAIL); only a full-fallback
+`changed` run reports SKIP with exit 3. Today `race` (no C
 toolchain), `generated` (no `task` binary) and `eval` (no local model weights)
 can skip. `eval` is included in `all` because it takes about 7 seconds on a
 machine with cached weights; the release workflow's `test` job does not run it

@@ -45,10 +45,11 @@ const (
 	codePass  = 0
 	codeFail  = 1
 	codeUsage = 2
-	// codeSkip is returned only by `all`: at least one check was skipped and
-	// none failed. A direct invocation of the same check fails (code 1), so a
+	// codeSkip is returned by `all` and by a full-fallback `changed` run: at
+	// least one check was skipped and none failed. A direct invocation (and a
+	// scoped `changed` run) treats the same skip as a failure (code 1), so a
 	// missing prerequisite never looks green when a person or script asked for
-	// that one check explicitly.
+	// that check explicitly.
 	codeSkip = 3
 )
 
@@ -513,7 +514,7 @@ func runAll(c *context, registry []*check) int {
 		fmt.Fprintln(c.errOut, "check: all: no fast checks registered")
 		return codeUsage
 	}
-	return runChecks(c, "all", checks)
+	return runChecks(c, "all", checks, false)
 }
 
 func fastChecks(registry []*check) []*check {
@@ -527,8 +528,10 @@ func fastChecks(registry []*check) []*check {
 }
 
 // runChecks runs the given checks in order and prints a per-check summary.
-// label is the subcommand name ("all" or "changed") used in the output.
-func runChecks(c *context, label string, checks []*check) int {
+// label is the subcommand name ("all" or "changed") used in the output. When
+// strict is true, a skipped check is reported as a failure (like a direct
+// invocation) instead of the aggregate SKIP exit code 3.
+func runChecks(c *context, label string, checks []*check, strict bool) int {
 	names := make([]string, len(checks))
 	for i, ch := range checks {
 		names[i] = ch.name
@@ -539,6 +542,10 @@ func runChecks(c *context, label string, checks []*check) int {
 	results := make([]result, 0, len(checks))
 	for _, ch := range checks {
 		res := execute(c, ch)
+		if strict && res.status == statusSkip {
+			res.status = statusFail
+			res.err = fmt.Errorf("cannot run: %s", res.reason)
+		}
 		printResult(c.out, res)
 		results = append(results, res)
 	}
