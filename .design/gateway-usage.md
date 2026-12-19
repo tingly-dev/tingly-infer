@@ -92,7 +92,7 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | thinking.signature | 缺失 | 不做 | 输入保留但不校验，输出为空字符串 |
 | redacted_thinking | 缺失 | 有损 | 接受后丢弃，本地模型无法解读 |
 | image 块 | 缺失 | 一致（需视觉投影） | Message.Blocks 中的 image，source 支持 Anthropic 的 base64 与 url；块顺序与文本保持一致。模型必须加载 mmproj，否则返回 ErrUnsupported；只允许 user 消息，每个请求至多 4 张、每张至多 8 MiB。OpenAI 入口只接受 data URI。图像请求不使用前缀池与会话 KV，见[图像输入](generation.md#图像输入) |
-| audio 块（扩展） | 缺失 | 一致（需音频投影） | Message.Blocks 中的 audio，source 复用图像的 source 形状但只接受 base64 `audio/wav`。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展；OpenAI 入口把 `input_audio`（base64，format 目前仅 wav）映射到同一种块。模型必须加载音频投影，否则返回 ErrUnsupported；只允许 user 消息，每个请求至多 4 段、每段解码后至多 8 MiB。音频请求不使用前缀池与会话 KV，见[音频输入](generation.md#音频输入) |
+| audio 块（扩展） | 缺失 | 一致（需音频投影） | Message.Blocks 中的 audio，source 复用图像的 source 形状但只接受 base64 `audio/wav` 或 `audio/mpeg`（MP3）。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展；OpenAI 入口把 `input_audio`（base64，format 为 wav 或 mp3）映射到同一种块。模型必须加载音频投影，否则返回 ErrUnsupported；只允许 user 消息，每个请求至多 4 段、每段编码后至多 8 MiB（解码另受 1670 万采样上限约束）。音频请求不使用前缀池与会话 KV，见[音频输入](generation.md#音频输入) |
 | document 等块 | 缺失 | 缺失 | 报错，不静默丢弃 |
 | 相邻同角色消息 | 缺失：报错 | 一致 | 相邻的 Blocks 消息合并，与 Anthropic 相同 |
 | 末尾 assistant 预填充 | 缺失 | 缺失 | 报错 |

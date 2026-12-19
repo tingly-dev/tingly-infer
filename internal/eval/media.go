@@ -154,10 +154,13 @@ func mediaTypeForPath(kind, p string) (string, error) {
 		}
 		return "", fmt.Errorf("image path %q must end in .png, .jpg, .jpeg or .gif", p)
 	}
-	if ext != ".wav" {
-		return "", fmt.Errorf("audio path %q must end in .wav", p)
+	switch ext {
+	case ".wav":
+		return "audio/wav", nil
+	case ".mp3":
+		return "audio/mpeg", nil
 	}
-	return "audio/wav", nil
+	return "", fmt.Errorf("audio path %q must end in .wav or .mp3", p)
 }
 
 // buildMessages converts a chat case's YAML messages into runtime messages.

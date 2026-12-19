@@ -24,6 +24,27 @@
 | 2026-12-17 | 本分支 | 本地性能评测 `task eval:perf`：独立 `internal/evalperf`，基线写入 `eval/perf/`，含指纹、阈值比较与真实机测量 |
 | 2026-12-18 | 本分支 | 操作系统内存压力响应：探针、滞回/节流策略、空闲模型 LRU 卸载与前缀/offload 回收、健康检查与指标 |
 | 2026-12-18 | 本分支 | llama.cpp 升级到 v1.2.0（b13368）：upgrade-check `GO`，对拍逐值一致，e2e/soak/eval 通过 |
+| 2026-12-19 | 本分支 | 纯 Go MP3 解码：`input_audio` format `mp3`、`audio/mpeg`、参考 PCM 容差与 fuzz、LFM2-Audio 实测 |
+## 2026-12-19 · 纯 Go MP3 解码
+
+Linux amd64 CPU，Go 1.27，CGO_ENABLED=0。`internal/media` 新增纯 Go MP3 解码（[mp3.go](internal/media/mp3.go)），
+引入固定版本 `github.com/hajimehoshi/go-mp3` v0.3.4（Apache-2.0，约 2.7k 行，源自 PDMP3，无 CGO、无运行时依赖），
+并登记到 `internal/notices/components.json`、`THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt`。
+OpenAI `input_audio.format` 接受 `wav`/`mp3`（`mpeg` 为别名），原生 audio 块接受 `audio/wav` 与 `audio/mpeg`
+（含 `audio/mp3` 别名），解码为单声道 float32 后复用原有线性重采样。WAV 路径行为不变；MP3 支持
+MPEG-1/2 Layer III，跳过 ID3v2 与前导杂字节，立体声按平均下混；MPEG-2.5、Layer I/II 与 free-bitrate 拒绝，
+AAC 明确返回不支持。编码后 8 MiB、解码后 1670 万采样（64 MiB float32）双重上限：解码前按帧头总长度检查，
+流式解码时再次截断；ID3v2 声明长度先按剩余输入校验；尾部 ID3v1/APEv2/附加 ID3v2 元数据剥离，帧链校验跳过前导假同步、损坏间隙与尾部杂字节；损坏帧有 panic 恢复并经 fuzz 覆盖。
+
+参考对照（提交的 `internal/media/testdata/`，ffmpeg 8.0.1 `libmp3lame` 无 Xing 头编码，ffmpeg 解码为 PCM16 参考）：
+`fox-16k-mono.mp3`（48,960 采样，16 kHz 单声道）相对参考 RMS 0.76 LSB、峰值 2.00 LSB；
+`stereo-44k.mp3`（12,672 采样，44.1 kHz 立体声下混）RMS 0.63 LSB、峰值 3.50 LSB。
+测试容差为 RMS ≤ 2 LSB、峰值 ≤ 4 LSB；`-fuzz=FuzzDecodeMP3` 10 秒约 51 万次执行无 panic。
+端到端：LFM2-Audio-1.5B Q8_0 + mmproj（llama.cpp b13368）上，`newspaper-10s.wav` 与编码后的
+`newspaper-10s.mp3` 经原生 audio 块和 OpenAI `input_audio`（format `mp3`）均回答
+`The publisher name of the newspaper is **The New York Times**.`（`TestAudioLive` 的 wav/mp3 子测试通过）。既有 `eval --suite audio --compare` 仍为 13/13 pass、0 output changes（对 `llama-b13171` 基线，引擎版本指纹差异按预期告警）。
+`CGO_ENABLED=0 go run ./script/check all` 通过；AAC 评估后保留在路线图，见[音频输入](.design/generation.md#音频输入)。
+
 
 ## 2026-12-18 · llama.cpp 升级到 v1.2.0（b13368）
 

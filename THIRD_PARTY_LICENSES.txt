@@ -31,6 +31,7 @@ Linked Go modules
 |---|---|---|---|---|---|---|
 | github.com/dustin/go-humanize | v1.0.1 | MIT | Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net> | https://github.com/dustin/go-humanize | https://github.com/dustin/go-humanize/blob/master/LICENSE | https://pkg.go.dev/github.com/dustin/go-humanize@v1.0.1 |
 | github.com/ebitengine/purego | v0.11.3 | Apache-2.0 | not stated in the licence text | https://github.com/ebitengine/purego | https://github.com/ebitengine/purego/blob/main/LICENSE | https://pkg.go.dev/github.com/ebitengine/purego@v0.11.3 |
+| github.com/hajimehoshi/go-mp3 | v0.3.4 | Apache-2.0 | not stated in the licence text | https://github.com/hajimehoshi/go-mp3 | https://github.com/hajimehoshi/go-mp3/blob/main/LICENSE | https://pkg.go.dev/github.com/hajimehoshi/go-mp3@v0.3.4 |
 | github.com/json-iterator/go | v1.1.12 | MIT | Copyright (c) 2016 json-iterator | https://github.com/json-iterator/go | https://github.com/json-iterator/go/blob/master/LICENSE | https://pkg.go.dev/github.com/json-iterator/go@v1.1.12 |
 | github.com/modern-go/concurrent | v0.0.0-20180306012644-bacd9c7ef1dd | Apache-2.0 | not stated in the licence text | https://github.com/modern-go/concurrent | https://github.com/modern-go/concurrent/blob/master/LICENSE | https://pkg.go.dev/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd |
 | github.com/modern-go/reflect2 | v1.0.2 | Apache-2.0 | not stated in the licence text | https://github.com/modern-go/reflect2 | https://github.com/modern-go/reflect2/blob/master/LICENSE | https://pkg.go.dev/github.com/modern-go/reflect2@v1.0.2 |
@@ -53,7 +54,7 @@ whole. Each body is included once, in full; nothing is truncated.
 
 ================================================================================
 License: Apache-2.0 (11357 bytes)
-Used by: github.com/ebitengine/purego, github.com/modern-go/concurrent, github.com/modern-go/reflect2
+Used by: github.com/ebitengine/purego, github.com/hajimehoshi/go-mp3, github.com/modern-go/concurrent, github.com/modern-go/reflect2
 ================================================================================
 
                                  Apache License

@@ -30,8 +30,9 @@ const (
 	DefaultMaxImageBytes = 8 << 20
 	// DefaultMaxAudios bounds audio clips per request.
 	DefaultMaxAudios = 4
-	// DefaultMaxAudioBytes bounds one decoded WAV file. The engine expands it
-	// to mono float32 samples at the projector's sample rate.
+	// DefaultMaxAudioBytes bounds one encoded audio clip (WAV or MP3). The
+	// engine decodes it to mono float32 samples and resamples those to the
+	// projector's sample rate.
 	DefaultMaxAudioBytes = 8 << 20
 	// maxURL bounds an image URL before any download starts.
 	maxURL = 2048
@@ -390,7 +391,16 @@ func ResolveAudio(src *contracts.MediaSource, p Policy) (Audio, error) {
 	if int64(len(data)) > p.MaxAudioBytes {
 		return Audio{}, fmt.Errorf("audio exceeds %d bytes", p.MaxAudioBytes)
 	}
-	samples, rate, err := DecodeWAV(data)
+	var samples []float32
+	var rate int
+	switch mt {
+	case "audio/wav":
+		samples, rate, err = DecodeWAV(data)
+	case "audio/mpeg":
+		samples, rate, err = DecodeMP3(data)
+	default:
+		return Audio{}, fmt.Errorf("unsupported audio media type %q", mt)
+	}
 	if err != nil {
 		return Audio{}, err
 	}
@@ -407,9 +417,11 @@ func NormalizeAudioType(mt string) (string, error) {
 	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
 		return "audio/wav", nil
 	case "audio/mpeg", "audio/mp3":
-		return "", errors.New("audio/mpeg is not supported; send a WAV file")
+		return "audio/mpeg", nil
+	case "audio/aac", "audio/aacp", "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return "", fmt.Errorf("audio media type %q is not supported yet; send audio/wav or audio/mpeg (MP3)", mt)
 	default:
-		return "", fmt.Errorf("audio media type must be audio/wav, got %q", mt)
+		return "", fmt.Errorf("audio media type must be audio/wav or audio/mpeg (MP3), got %q", mt)
 	}
 }
 

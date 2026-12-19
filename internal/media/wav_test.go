@@ -150,7 +150,7 @@ func TestResolveAudio(t *testing.T) {
 		{"nil", nil, "audio source is required"},
 		{"url", &contracts.MediaSource{Type: "url", URL: "https://example.com/a.wav"}, "unsupported"},
 		{"no data", &contracts.MediaSource{Type: "base64", MediaType: "audio/wav"}, "audio data is required"},
-		{"mp3 type", &contracts.MediaSource{Type: "base64", MediaType: "audio/mpeg", Data: "AAA="}, "not supported"},
+		{"aac type", &contracts.MediaSource{Type: "base64", MediaType: "audio/aac", Data: "AAA="}, "not supported"},
 		{"bad base64", &contracts.MediaSource{Type: "base64", MediaType: "audio/wav", Data: "%%%"}, "base64"},
 		{"bad wav", &contracts.MediaSource{Type: "base64", MediaType: "audio/wav", Data: base64.StdEncoding.EncodeToString([]byte("hello"))}, "RIFF"},
 	}

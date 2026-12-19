@@ -90,6 +90,14 @@ The Infer source tree and its release archives do not include compiled native li
 - **How Infer uses it:** Imported for Unix and Windows file, process and signal handling.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
+### github.com/hajimehoshi/go-mp3
+
+- **Role:** Pure-Go MPEG Layer III (MP3) audio decoder
+- **License:** Apache-2.0 ([license text](https://github.com/hajimehoshi/go-mp3/blob/main/LICENSE))
+- **Upstream:** [https://github.com/hajimehoshi/go-mp3](https://github.com/hajimehoshi/go-mp3)
+- **How Infer uses it:** Imported by internal/media to decode MP3 audio input without CGO, pinned to v0.3.4; based on PDMP3.
+- **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
+
 ### github.com/dustin/go-humanize
 
 - **Role:** Transitive Go dependency (human-readable sizes)

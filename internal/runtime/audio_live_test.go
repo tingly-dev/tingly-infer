@@ -27,11 +27,6 @@ func TestAudioLive(t *testing.T) {
 	if weights == "" || projector == "" || lib == "" {
 		t.Skip("set TINGLY_AUDIO, TINGLY_AUDIO_MMPROJ and YZMA_LIB")
 	}
-	wav, err := os.ReadFile("testdata/audio/newspaper-10s.wav")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded := base64.StdEncoding.EncodeToString(wav)
 	m, err := Open(weights, CPUOptions{Backend: "llama", Library: lib, MMProj: projector, Context: 2048})
 	if err != nil {
 		t.Fatal(err)
@@ -43,45 +38,60 @@ func TestAudioLive(t *testing.T) {
 	if m.Capabilities().Vision {
 		t.Fatalf("audio projector advertised vision: %+v", m.Capabilities())
 	}
-	res, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{
-		{Type: contracts.BlockAudio, Source: &contracts.MediaSource{Type: "base64", MediaType: "audio/wav", Data: encoded}},
-		{Type: contracts.BlockText, Text: "what is the publisher name of the newspaper?"},
-	}}}, contracts.ChatOptions{MaxTokens: 32, Temperature: 0}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("prompt=%d tokens output=%q", res.PromptTokens, res.Text)
-	if res.PromptTokens <= 0 || res.CachedTokens != 0 {
-		t.Fatalf("unexpected usage: %+v", res)
-	}
-	answer := strings.ToLower(res.Text)
-	if !strings.Contains(answer, "new york") && !(strings.Contains(answer, "men") && strings.Contains(answer, "walk")) {
-		t.Fatalf("expected the newspaper publisher, got %q", res.Text)
-	}
+	// Both the WAV and pure-Go MP3 decoders feed the same mtmd audio path:
+	// native blocks carry the media type, and the OpenAI surface maps the
+	// format name back to it.
+	for _, fx := range []struct{ name, file, mediaType, format string }{
+		{"wav", "testdata/audio/newspaper-10s.wav", "audio/wav", "wav"},
+		{"mp3", "testdata/audio/newspaper-10s.mp3", "audio/mpeg", "mp3"},
+	} {
+		t.Run(fx.name, func(t *testing.T) {
+			data, err := os.ReadFile(fx.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded := base64.StdEncoding.EncodeToString(data)
+			res, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{
+				{Type: contracts.BlockAudio, Source: &contracts.MediaSource{Type: "base64", MediaType: fx.mediaType, Data: encoded}},
+				{Type: contracts.BlockText, Text: "what is the publisher name of the newspaper?"},
+			}}}, contracts.ChatOptions{MaxTokens: 32, Temperature: 0}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("prompt=%d tokens output=%q", res.PromptTokens, res.Text)
+			if res.PromptTokens <= 0 || res.CachedTokens != 0 {
+				t.Fatalf("unexpected usage: %+v", res)
+			}
+			answer := strings.ToLower(res.Text)
+			if !strings.Contains(answer, "new york") && !(strings.Contains(answer, "men") && strings.Contains(answer, "walk")) {
+				t.Fatalf("expected the newspaper publisher, got %q", res.Text)
+			}
 
-	// The OpenAI-compatible surface maps input_audio onto the same blocks.
-	h := m.Handler()
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"audio":true`) {
-		t.Fatalf("models: %d %s", w.Code, w.Body)
+			// The OpenAI-compatible surface maps input_audio onto the same blocks.
+			h := m.Handler()
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/models", nil))
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"audio":true`) {
+				t.Fatalf("models: %d %s", w.Code, w.Body)
+			}
+			body, _ := json.Marshal(map[string]any{
+				"model": m.ID(), "max_tokens": 32, "temperature": 0,
+				"messages": []any{map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": encoded, "format": fx.format}},
+					map[string]any{"type": "text", "text": "what is the publisher name of the newspaper?"},
+				}}},
+			})
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
+			if w.Code != 200 {
+				t.Fatalf("chat: %d %s", w.Code, w.Body)
+			}
+			if got := strings.ToLower(w.Body.String()); !strings.Contains(got, "new york") && !(strings.Contains(got, "men") && strings.Contains(got, "walk")) {
+				t.Fatalf("http chat: %s", w.Body)
+			}
+			t.Logf("http: %s", w.Body)
+		})
 	}
-	body, _ := json.Marshal(map[string]any{
-		"model": m.ID(), "max_tokens": 32, "temperature": 0,
-		"messages": []any{map[string]any{"role": "user", "content": []any{
-			map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": encoded, "format": "wav"}},
-			map[string]any{"type": "text", "text": "what is the publisher name of the newspaper?"},
-		}}},
-	})
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
-	if w.Code != 200 {
-		t.Fatalf("chat: %d %s", w.Code, w.Body)
-	}
-	if got := strings.ToLower(w.Body.String()); !strings.Contains(got, "new york") && !(strings.Contains(got, "men") && strings.Contains(got, "walk")) {
-		t.Fatalf("http chat: %s", w.Body)
-	}
-	t.Logf("http: %s", w.Body)
 }
 
 // TestAudioLiveRejectsWrongModality proves a text-only model does not accept
