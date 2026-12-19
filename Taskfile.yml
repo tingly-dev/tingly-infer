@@ -281,45 +281,24 @@ tasks:
       - '"{{.BIN}}" -bench-suite "$INFER_SUITE" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
 
   bench:mlx:
-    desc: Measure an MLX repo (cache first, downloads if missing) or model directory with the Go graph
-    vars:
-      MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
-      # Empty lets the benchmark derive eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json
-      # under the repository root; MLX_OUT overrides it.
-      PERF_OUT: '{{.MLX_OUT}}'
-      # Mirror base URL; also settable with HF_ENDPOINT in the environment or
-      # -- -endpoint URL after the task arguments.
-      ENDPOINT: '{{.ENDPOINT | default ""}}'
-      # MLX_LIB (in the environment) wins; otherwise ask the installer where
-      # the pinned runtime is. The Go test runs with its package as the
-      # working directory, so the path must be absolute.
-      MLX_RUNTIME:
-        sh: 'if [ -n "${MLX_LIB:-}" ]; then printf "%s" "$MLX_LIB"; else CGO_ENABLED=0 go run ./script/mlx -lib || true; fi'
-    preconditions:
-      - sh: 'test -n "{{.MLX_MODEL}}"'
-        msg: 'Set MLX_MODEL to an HF repo id (e.g. mlx-community/Qwen2.5-0.5B-Instruct-4bit) or a model directory'
-      - sh: 'test -e "{{.MLX_RUNTIME}}"'
-        msg: 'MLX libraries are not installed; run `task mlx:fetch` on macOS arm64 or set MLX_LIB to libmlxc.dylib/libmlxc.so (a file or its directory)'
+    desc: Deprecated alias for `task eval ENGINE=mlx` (MLX_MODEL=repo|dir, MLX_DEVICE=cpu|gpu, MLX_OUT=, OFFLINE=1)
+    # Empty MLX_OUT lets the MLX benchmark derive the shared versioned path
+    # eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json.
     env:
-      MLX_LIB: '{{.MLX_RUNTIME}}'
-      # Empty means hfcache's default roots (HF_HUB_CACHE, HF_HOME/hub, home).
-      MLX_GO_MODELS: '{{.HF_HUB_CACHE}}'
-      MLX_PERF_DEVICE: '{{.MLX_DEVICE}}'
-      MLX_PERF_OUT: '{{.PERF_OUT}}'
-      MLX_PERF_ENDPOINT: '{{.ENDPOINT}}'
-      MLX_PERF_OFFLINE: '{{.OFFLINE}}'
-      MLX_PERF_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
-      MLX_PERF_STEPS: '{{.STEPS | default "16"}}'
+      MLX_MODEL: '{{.MLX_MODEL}}'
+      MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
+      MLX_OUT: '{{.MLX_OUT}}'
+      MLX_PROMPTS: '{{.MLX_PROMPTS}}'
+      MLX_STEPS: '{{.MLX_STEPS}}'
+      REVISION: '{{.REVISION}}'
+      ENDPOINT: '{{.ENDPOINT}}'
     cmds:
-      - |
-        if [ -d "{{.MLX_MODEL}}" ]; then
-          MODEL_DIR=$(cd "{{.MLX_MODEL}}" && pwd)
-          echo "bench:mlx: directory $MODEL_DIR"
-          MLX_PERF_MODEL_DIR="$MODEL_DIR" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h -args {{.CLI_ARGS}}
-        else
-          echo "bench:mlx: {{.MLX_MODEL}} (local cache first, HF_HUB_CACHE when set; downloads if missing)"
-          MLX_PERF_MODEL="{{.MLX_MODEL}}" CGO_ENABLED=0 go test ./internal/backend/mlxgo -run TestPerformance -v -count=1 -timeout 3h -args {{.CLI_ARGS}}
-        fi
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer eval --suite none --engine mlx
+        {{if and .OFFLINE (ne .OFFLINE "0")}}--offline{{end}}
+        {{if and .PULL (ne .PULL "1")}}--pull={{.PULL}}{{end}}
+        {{if and .DRY_RUN (ne .DRY_RUN "0")}}--dry-run{{end}}
+        {{.CLI_ARGS}}
 
   bench:report:
     desc: Summarize INPUT JSONL and optionally compare against BASELINE
@@ -333,19 +312,19 @@ tasks:
       - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
   eval:perf:
-    desc: Measure local performance dimensions and write eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json (COMPARE=baseline.json, ENGINE=cpu|llama|auto)
-    env:
-      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
-      INFER_LIB: '{{.LIB}}'
-      EVAL_ENGINE: '{{.ENGINE | default "auto"}}'
-      EVAL_COMPARE: '{{.COMPARE}}'
-      EVAL_OUT: '{{.OUT}}'
+    desc: Deprecated alias for `task eval SUITE=perf PERF=1` (ENGINE=auto|cpu|llama, MODEL=, LIB=, COMPARE=, OUT=)
     cmds:
       - >-
-        CGO_ENABLED=0 go run ./cmd/tingly-infer eval-perf
-        -model "$INFER_MODEL" -lib "$INFER_LIB" -engine "$EVAL_ENGINE"
-        {{if .OUT}}-out "$EVAL_OUT"{{end}}
-        {{if .COMPARE}}-compare "$EVAL_COMPARE"{{end}} {{.CLI_ARGS}}
+        CGO_ENABLED=0 go run ./cmd/tingly-infer eval --suite perf --perf
+        --engine "{{.ENGINE | default "auto"}}"
+        {{if .MODEL}}--model "{{.MODEL}}"{{end}}
+        {{if and .LIB (ne .LIB "auto")}}--library "{{.LIB}}"{{end}}
+        {{if .COMPARE}}--perf-compare "{{.COMPARE}}"{{end}}
+        {{if .OUT}}--out "{{.OUT}}"{{end}}
+        {{if and .PULL (ne .PULL "1")}}--pull={{.PULL}}{{end}}
+        {{if and .OFFLINE (ne .OFFLINE "0")}}--offline{{end}}
+        {{if and .DRY_RUN (ne .DRY_RUN "0")}}--dry-run{{end}}
+        {{.CLI_ARGS}}
 
   stress:
     desc: Run the cross-feature chaos suite RUNS times under -race (DURATION per run)
@@ -379,13 +358,45 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
   eval:
-    desc: Run eval suites, e.g. task eval -- --suite text --model qwen2.5-0.5b --compare
+    desc: Run eval suites and benchmarks with auto-detected platform, libraries and models (SUITE=all|smoke|perf, ENGINE=auto|cpu|llama|metal|mlx|sdcpp, MODEL=, PERF=1, REPORT=md|csv|json, PULL=0, OFFLINE=1, DRY_RUN=1)
     cmds:
-      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval {{.CLI_ARGS}}'
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer eval
+        --suite "{{.SUITE | default "all"}}"
+        {{if .ENGINE}}--engine "{{.ENGINE}}"{{end}}
+        {{if .MODEL}}--model "{{.MODEL}}"{{end}}
+        {{if and .LIB (ne .LIB "auto")}}--library "{{.LIB}}"{{end}}
+        {{if .PROFILE}}--profile "{{.PROFILE}}"{{end}}
+        {{if and .PERF (ne .PERF "0")}}--perf{{end}}
+        {{if .REPORT}}--report "{{.REPORT}}"{{end}}
+        {{if .REPORT_FILES}}--report-files "{{.REPORT_FILES}}"{{end}}
+        {{if .REPORT_OUT}}--report-out "{{.REPORT_OUT}}"{{end}}
+        {{if .OUT}}--out "{{.OUT}}"{{end}}
+        {{if .MLX_OUT}}--out "{{.MLX_OUT}}"{{end}}
+        {{if .PERF_COMPARE}}--perf-compare "{{.PERF_COMPARE}}"{{end}}
+        {{if and .COMPARE (ne .COMPARE "0")}}--compare{{end}}
+        {{if and .PULL (ne .PULL "1")}}--pull={{.PULL}}{{end}}
+        {{if and .OFFLINE (ne .OFFLINE "0")}}--offline{{end}}
+        {{if and .DRY_RUN (ne .DRY_RUN "0")}}--dry-run{{end}}
+        {{if .MLX_MODEL}}--model "{{.MLX_MODEL}}"{{end}}
+        {{if .MLX_DEVICE}}--mlx-device "{{.MLX_DEVICE}}"{{end}}
+        {{if .MLX_PROMPTS}}--prompts "{{.MLX_PROMPTS}}"{{end}}
+        {{if .MLX_STEPS}}--steps "{{.MLX_STEPS}}"{{end}}
+        {{if .REVISION}}--revision "{{.REVISION}}"{{end}}
+        {{if .ENDPOINT}}--endpoint "{{.ENDPOINT}}"{{end}}
+        {{.CLI_ARGS}}
   eval:record:
-    desc: Record baselines under eval/baselines for CLI_ARGS, e.g. --suite text --model qwen2.5-0.5b
+    desc: Record baselines under eval/baselines with auto-resolved models/engines (SUITE=, MODEL=, ENGINE=, or flags after --)
     cmds:
-      - 'CGO_ENABLED=0 go run ./cmd/tingly-infer eval --record-baseline eval/baselines {{.CLI_ARGS}}'
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer eval --record-baseline eval/baselines
+        {{if .SUITE}}--suite "{{.SUITE}}"{{end}}
+        {{if .MODEL}}--model "{{.MODEL}}"{{end}}
+        {{if .ENGINE}}--engine "{{.ENGINE}}"{{end}}
+        {{if and .LIB (ne .LIB "auto")}}--library "{{.LIB}}"{{end}}
+        {{if and .PULL (ne .PULL "1")}}--pull={{.PULL}}{{end}}
+        {{if and .OFFLINE (ne .OFFLINE "0")}}--offline{{end}}
+        {{.CLI_ARGS}}
   eval:report:
     desc: Compare baseline records as Markdown/CSV/JSON tables, e.g. task eval:report -- --format md
     cmds:

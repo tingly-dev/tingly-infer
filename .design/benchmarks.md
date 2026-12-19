@@ -99,7 +99,7 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 
 ## 本地性能评测
 
-[评测模块](../internal/evalperf/measure.go)和子命令 `tingly-infer eval-perf`（`task eval:perf`）回答“这台机器上本地小模型的服务体验如何”，面向的是单机、小规模部署而不是高并发吞吐。它独立于 `internal/bench` 的语义评测与质量评测框架（`internal/eval`），只关注用户能感知的性能：从下单到可用、短提示首 token、解码速率、常驻内存、模型切换、2–4 并发退化、前缀缓存收益、磁盘占用和短时稳定性。
+[评测模块](../internal/evalperf/measure.go)和子命令 `tingly-infer eval-perf` 回答“这台机器上本地小模型的服务体验如何”，面向的是单机、小规模部署而不是高并发吞吐。它独立于 `internal/bench` 的语义评测与质量评测框架（`internal/eval`），只关注用户能感知的性能：从下单到可用、短提示首 token、解码速率、常驻内存、模型切换、2–4 并发退化、前缀缓存收益、磁盘占用和短时稳定性。统一入口 `task eval`（`tingly-infer eval`）通过 `SUITE=perf`、`PERF=1` 或 `--perf` 调用它，并把平台/库/模型解析（catalog → 安装目录 → HF 缓存 → 固定版本自动拉取）交给共享的 [`internal/evalrun`](../internal/evalrun)；`task eval:perf` 保留为一行兼容别名。
 
 ```text
 父进程（空白进程）
@@ -112,23 +112,26 @@ JSON 报告 eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json ─�
 
 ### 运行与基线
 
-默认模型是目录里的 `qwen2.5-0.5b`（Q8_0），路径取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`。`-engine auto` 在 `-lib`/`YZMA_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU；选择 `auto`/`llama` 时，显式传入但不可用的 `-lib` 路径（或 `INFER_LIB`）会直接报错并指出该路径，而不是静默回退到 GoInfer CPU；显式 `-engine cpu` 不使用库路径。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`，文件名中的 slug 由 CPU 型号、引擎、引擎版本和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t`、`apple-m4-llama-b13171-8t`），因此升级引擎后会生成新文件而不是覆盖旧基线；`-name` 覆盖模型名，`-hardware` 完全覆盖生成的 slug（需要自行保留版本信息）。
+统一入口默认模型是 catalog 默认的 `qwen2.5-0.5b`（Q8_0），解析顺序为 `MODEL`/`--model`、suite 提示（质量套件）、安装目录、本地 HF 缓存，允许拉取（默认）时按 catalog 固定版本/大小/SHA-256 下载；`MODEL` 也可直接给路径或 `$TINGLY_QWEN`。`ENGINE=auto` 在 `LIB`/`LLAMA_LIB`/`YZMA_LIB`/`INFER_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU（性能的 `auto` 不会为了性能轨迹自动安装 llama.cpp）；显式 `ENGINE=llama`/`metal` 会在允许时准备 llama.cpp 库，显式传入但不可用的库路径会直接报错并指出该路径，而不是静默回退；显式 `ENGINE=cpu` 不使用库路径。直接子命令 `tingly-infer eval-perf` 仍保留原有 `-engine`/`-lib`/`-model` 参数语义。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`，文件名中的 slug 由 CPU 型号、引擎、引擎版本和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t`、`apple-m4-llama-b13171-8t`），因此升级引擎后会生成新文件而不是覆盖旧基线；`-name` 覆盖模型名，`-hardware` 完全覆盖生成的 slug（需要自行保留版本信息）。
 
 ```sh
-# 准备权重（已有缓存时无需下载）
-task example:qwen:fetch
-
 # 本机基线：Qwen2.5-0.5B Q8_0，GoInfer CPU，8 线程；约 80 秒
-task eval:perf ENGINE=cpu
+# （缺少模型的固定 catalog 文件时 task eval 会自动按固定摘要拉取）
+task eval SUITE=perf ENGINE=cpu
 
 # 同一配置重跑并与已提交基线比较（指纹不一致会警告但仍输出对比）
 # 自动输出路径若与基线相同会改写到 .local/eval-perf/，不会覆盖已提交基线
-task eval:perf ENGINE=cpu COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+task eval SUITE=perf ENGINE=cpu PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
 # 显式指定 OUT 与基线相同会被拒绝
-task eval:perf ENGINE=cpu OUT=.local/new.json COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+task eval SUITE=perf ENGINE=cpu OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
 
-# llama.cpp 路径
-task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
+# 质量套件与性能一起跑；或只用 llama.cpp
+task eval PERF=1
+task eval SUITE=perf ENGINE=llama MODEL=/path/to/model.gguf
+# 先看解析出的引擎/模型/库计划，不下载不运行
+task eval SUITE=perf DRY_RUN=1
+# 兼容别名（等价于第一条）
+task eval:perf ENGINE=cpu
 ```
 
 已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得（另有 Apple M2 Max / M4 的 macOS arm64 报告），配置和原始重复样本都写在报告里；2026-12-18 起旧报告已按引擎版本重命名（GoInfer `v0.27.0`、llama.cpp `b13171`）。`eval/perf/` 只保存报告 JSON，不保存权重。
@@ -137,7 +140,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 指纹与可比性
 
-多份性能报告与质量基线可以用 `task eval:report`（`tingly-infer eval-report`）并排对比：按指标为行、所选基线为列输出中位数与最小-最大波动，并附硬件/引擎/loadavg 行；详见 [.design/eval.md](eval.md#基线对比报告)。
+`task eval REPORT=md|csv|json` 可在一次运行结束后直接渲染只读基线对比报告；单独对比仍用 `task eval:report`（`tingly-infer eval-report`）：按指标为行、所选基线为列输出中位数与最小-最大波动，并附硬件/引擎/loadavg 行；详见 [.design/eval.md](eval.md#基线对比报告)。
 
 报告顶层含 `schema: "tingly-infer/eval-perf-v1"`、`generated_at`、`fingerprint`、`model`、`dimensions` 与 `notes`。`fingerprint` 即共享的 `artifact.Fingerprint`，顶层字段与质量评测基线一致，并补充可选自描述字段（见[自描述产物](#自描述产物统一元数据)）：
 

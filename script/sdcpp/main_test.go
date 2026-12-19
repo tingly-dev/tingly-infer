@@ -452,3 +452,25 @@ func TestInstallKeepsTwoInvalidBackups(t *testing.T) {
 		}
 	}
 }
+
+// TestPinnedTargetsMatchPackage keeps script/sdcpp/assets.go and
+// internal/sdcpppack.Targets in sync so the unified evaluator never skips a
+// pinned target or tries to install one the installer does not know.
+func TestPinnedTargetsMatchPackage(t *testing.T) {
+	want := map[string]bool{}
+	for _, target := range sdcpppack.Targets {
+		want[target] = true
+	}
+	if len(want) != len(sdcpppack.Targets) {
+		t.Fatalf("duplicate target in sdcpppack.Targets: %v", sdcpppack.Targets)
+	}
+	for target := range packages {
+		if !want[target] {
+			t.Errorf("script/sdcpp has target %q missing from sdcpppack.Targets", target)
+		}
+		delete(want, target)
+	}
+	for target := range want {
+		t.Errorf("sdcpppack.Targets lists %q missing from script/sdcpp packages", target)
+	}
+}

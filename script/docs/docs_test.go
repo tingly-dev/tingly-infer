@@ -45,12 +45,12 @@ var (
 
 // requiredTasks must exist by task name or alias in Taskfile.yml. The aliases
 // are included so the platform shortcuts in the guides stay runnable.
-var requiredTasks = []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check", "mac:metal", "win", "linux"}
+var requiredTasks = []string{"eval", "eval:record", "eval:report", "bench:mlx", "mlx:fetch", "serve:qwen", "docs:check", "mac:metal", "win", "linux"}
 
 // requiredListedTasks are the real task names the task binary must show. It
 // does not include aliases: Task controls how those are rendered, while the
 // YAML parse above is authoritative for them.
-var requiredListedTasks = []string{"bench:mlx", "mlx:fetch", "serve:qwen", "docs:check"}
+var requiredListedTasks = []string{"eval", "eval:record", "eval:report", "bench:mlx", "mlx:fetch", "serve:qwen", "docs:check"}
 
 // links extracts inline link destinations, handling balanced parentheses and
 // <...> destinations. Reference-style links are not used in this repo.

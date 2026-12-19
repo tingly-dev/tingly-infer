@@ -643,7 +643,7 @@ MLX_LIB=/path/libmlxc.so MLX_GO_MODELS=/path/hf-hub \
 CGO_ENABLED=0 go test ./internal/backend/mlxgo     # 无 MLX 时图测试跳过，纯 Go 掩码/计划测试照跑
 ```
 
-Mac 上先 `task mlx:fetch` 安装固定运行时（见[运行时库供给](#运行时库供给mlxfetch2026-12-15)），再运行 `task bench:mlx MLX_MODEL=<模型目录或 HF 仓库名>`；`MLX_DEVICE` 默认 `gpu`（Metal），`MLX_DEVICE=cpu` 可切 CPU，`MLX_LIB` 仍可显式覆盖运行时。模型解析由仓库根部的公共包 [`hfcache/`](../hfcache) 统一提供（外部代码可直接 import，纯标准库、无 cgo），`serve:mlx` 之后复用同一实现：
+Mac 上直接运行 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx MLX_MODEL=<模型目录或 HF 仓库名>`）：统一入口会定位/自动安装固定运行时（见[运行时库供给](#运行时库供给mlxfetch2026-12-15)），默认模型是参考锁定的 `mlx-community/Qwen2.5-0.5B-Instruct-4bit`，`MLX_DEVICE` 默认 `gpu`（Metal），`MLX_DEVICE=cpu` 可切 CPU；`OUT`/`MLX_OUT` 未设置时沿用 `artifact.PerfOutputPath` 的 `eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json`，`MLX_LIB` 仍可显式覆盖运行时。`task bench:mlx` 保留为一行兼容别名；`REVISION=<commit>` 可运行其他固定提交，未锁定提交的仓库在开启拉取时会被拒绝下载。模型解析由仓库根部的公共包 [`hfcache/`](../hfcache) 统一提供（外部代码可直接 import，纯标准库、无 cgo），`serve:mlx` 之后复用同一实现：
 
 - **本地优先**：直接目录，然后 `HF_HUB_CACHE`、`HF_HOME/hub`、`~/.cache/huggingface/hub` 的 `models--org--name/snapshots/<sha>`；命中时打印 source、路径与 revision。
 - **缺失时下载**：从 HF API 解析 revision 与文件树，下载 config/tokenizer/模板/`model*.safetensors` 到标准 hub 布局，逐个打印进度；校验文件大小，HF 发布 LFS oid 时校验 SHA-256，最后打印总下载字节与最终路径。非 main 的 revision 只写 `refs/<revision>`，不会改动 `refs/main`。429/5xx 与网络错误按 200/400 ms 重试 3 次，响应带 `Retry-After` 时以它为准（上限 60 s）。失败信息包含完整 URL、host、HTTP 状态、最多 200 字节的响应体、耗时、endpoint 与（脱敏后的）代理；代理存在时提示镜像、代理与 `huggingface-cli` 三种常见修复。超过 1 小时的残留 `.tmp-*` snapshot 会在下次下载前清理。
@@ -655,10 +655,10 @@ Mac 上先 `task mlx:fetch` 安装固定运行时（见[运行时库供给](#运
 
 ```sh
 # bench（环境变量）
-HF_ENDPOINT=https://hf-mirror.com task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
+HF_ENDPOINT=https://hf-mirror.com task eval ENGINE=mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
 
 # bench（显式 flag，经 go test -args 传入）
-task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit -- -endpoint https://hf-mirror.com
+task eval ENGINE=mlx ENDPOINT=https://hf-mirror.com
 
 # 普通代码路径（同时适用于脚本与后续 serve:mlx）
 HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5-0.5B-Instruct-4bit
@@ -734,7 +734,7 @@ task mlx:check      # 校验文件集与摘要，加载两个 dylib，解析绑�
 
 安装流程与 llama.cpp 相同：先检查 `lib/mlx/0.32.5/.archives/` 里已有的 wheel（大小与 SHA-256 都匹配才复用，可离线），缺的才下载；在临时目录解压、补齐 libmlxc、写 receipt，最后 `rename` 到最终目录。已存在的目录只校验不改写，被改动或版本过期时须手工删除后重新 `fetch`。
 
-`MLX_LIB` 仍是显式覆盖。未设置时，`bench:mlx` 调用 `go run ./script/mlx -lib` 取得安装目录的绝对路径（`internal/mlxpack` 是版本的唯一来源，Taskfile 不再单独写版本号），因此 Mac 上 `task bench:mlx MLX_MODEL=...` 不再需要传 `MLX_LIB`；`serve:mlx` 将来可以复用同一个 `-lib`。路径必须是绝对的，因为 `go test` 以包目录为工作目录。非 macOS 主机仍可用 `MLX_LIB` 指向自己构建的 `libmlxc.so`。
+`MLX_LIB` 仍是显式覆盖。未设置时，统一入口 `task eval ENGINE=mlx`（以及兼容别名 `bench:mlx`）从 `internal/mlxpack` 的固定目录解析安装路径（`internal/mlxpack` 是版本的唯一来源，Taskfile 不再单独写版本号），并在允许拉取时自动运行 `script/mlx` 安装；因此 Mac 上不再需要手传 `MLX_LIB`。`serve:mlx` 将来可以复用同一套解析。路径必须是绝对的，因为 `go test` 以包目录为工作目录。非 macOS 主机仍可用 `MLX_LIB` 指向自己构建的 `libmlxc.so`。
 
 ### libmlxc 的构建回退与发布
 
@@ -763,7 +763,7 @@ script/mlxrt/package.sh dist
 
 [实测] 在 Linux 上可验证的部分：`go test ./script/mlx` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
 
-[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.32.5`，然后跑一次 `task bench:mlx`。
+[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.32.5`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。
 
 ## 与图像生成目标的关系
 

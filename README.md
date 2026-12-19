@@ -305,8 +305,8 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [LLAMA.md](LLAMA.md) | llama.cpp runtime installation, GPU offload, Metal and multi-GPU split. |
 | [RELEASE.md](RELEASE.md) | Release archives, `SHA256SUMS`, `manifest.json`, `install.sh`, container images and the GitHub Actions pipeline. |
 | [HISTORY.md](HISTORY.md) | Dated measurements and verification records; the numbers in the Performance section link here. |
-| [eval/README.md](eval/README.md#comparing-baselines) | Evaluation suites (`task eval`), committed baselines and multi-baseline comparison tables (`task eval:report`, terminal table/Markdown/CSV/JSON). |
-| [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | Local performance evaluation (`task eval:perf`): cold start, short-prompt TTFT, decode speed, memory, model switching, concurrency, cache reuse, disk and stability, with committed baselines under `eval/perf/`. |
+| [eval/README.md](eval/README.md#comparing-baselines) | Unified evaluation entry (`task eval`: auto engine/model/library, `ENGINE=`, `SUITE=`, `PERF=1`, `ENGINE=mlx`), committed baselines and multi-baseline comparison tables (`task eval:report`, terminal table/Markdown/CSV/JSON). |
+| [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | Local performance evaluation (`task eval SUITE=perf` / `PERF=1`, auto engine/library/model): cold start, short-prompt TTFT, decode speed, memory, model switching, concurrency, cache reuse, disk and stability, with committed baselines under `eval/perf/`. |
 | [script/limit/](script/limit/README.md) | Limit stress suite (`task limit`): near-8192-token context, parallel=4 queue=8 concurrency, long streaming with abort, batch boundaries, KV offload churn and mixed load, with pass/fail JSON and table under `.local/limit/`. |
 | [script/check/](script/check/README.md) | Repository checks (`task check`, `task check:changed`): fmt, generated, tidy, docs, vet, cross, test, eval and the scoped `changed` mode. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
