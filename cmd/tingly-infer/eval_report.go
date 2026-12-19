@@ -170,17 +170,13 @@ func sameEvalReportPath(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// isTerminalWriter reports whether w is an interactive character-device
-// stream, so the default format can pick the compact table for a shell and
-// Markdown when piped or redirected.
+// isTerminalWriter reports whether w is an interactive terminal stream, so
+// the default format can pick the compact table for a shell and Markdown when
+// piped, redirected or sent to a non-terminal character device such as /dev/null.
 func isTerminalWriter(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isTerminalFile(f)
 }

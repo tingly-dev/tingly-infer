@@ -256,6 +256,28 @@ func TestRunEvalReportRefusesToOverwriteInput(t *testing.T) {
 	}
 }
 
+func TestIsTerminalWriterRejectsNonTTYCharacterDevice(t *testing.T) {
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	defer devNull.Close()
+	if isTerminalWriter(devNull) {
+		t.Fatalf("%s was treated as an interactive terminal", os.DevNull)
+	}
+	if isTerminalWriter(&bytes.Buffer{}) {
+		t.Fatal("bytes.Buffer was treated as an interactive terminal")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "report-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if isTerminalWriter(f) {
+		t.Fatal("regular file was treated as an interactive terminal")
+	}
+}
+
 func TestRunEvalReportUnknownFlagWritesNoStdout(t *testing.T) {
 	var buf bytes.Buffer
 	err := runEvalReport([]string{"--bogus"}, &buf)
