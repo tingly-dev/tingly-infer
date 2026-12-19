@@ -88,13 +88,13 @@ llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模�
 
 llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts 管线，不另建音频后端。投影文件通过 `clip.has_vision_encoder` 与 `clip.has_audio_encoder` 声明编码器；`model.ResolveProjector` 读出两者，`ModelInfo.Vision`/`ModelInfo.Audio`、`Status.Capabilities` 与 `/v1/models` 的 `capabilities.vision`/`capabilities.audio` 分别上报。一个投影可以带视觉、音频或两者；请求本身只允许一种媒体，图像与音频同用返回 400。
 
-- 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"..."}}`。这是 Anthropic 内容块的文档化扩展（公开 Anthropic Messages 没有 audio 类型），source 复用图像的 `source` 形状，但只接受 base64；URL 不抓取。
-- OpenAI：`content` 数组接受 `input_audio`，`input_audio.data` 为 base64、`input_audio.format` 目前只接受 `wav`（映射为 `audio/wav`）；`mp3` 与其它格式返回 400。音频只允许出现在 user 消息。
-- 解码：`internal/media` 的纯 Go WAV 解析器支持 PCM 8/16/24/32 位与 IEEE float 32/64 位，多声道按平均下混为单声道；支持 8–192 kHz，采样率与投影要求不一致时按线性插值重采样（例如 44.1 kHz → 16 kHz），放大比例超过 8 倍或输出超过 1670 万采样时拒绝，避免小文件膨胀成大分配。MP3 需要编解码器，no-CGO 构建不包含。
-- 限制：每个请求至多 4 段、每段解码后至多 8 MiB；文本仍限制 32 KiB，音频按 base64 解码后的字节另计预算。与图像互斥，请求体总上限取两者中较大者。
+- 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"..."}}`，`media_type` 为 `audio/wav`（含 `audio/x-wav`、`audio/wave`、`audio/vnd.wave` 别名）或 `audio/mpeg`（含 `audio/mp3` 别名，规范化为 `audio/mpeg`）。这是 Anthropic 内容块的文档化扩展（公开 Anthropic Messages 没有 audio 类型），source 复用图像的 `source` 形状，但只接受 base64；URL 不抓取。
+- OpenAI：`content` 数组接受 `input_audio`，`input_audio.data` 为 base64、`input_audio.format` 接受 `wav`（映射为 `audio/wav`）与 `mp3`（`mpeg` 为别名，映射为 `audio/mpeg`）；`aac` 与其它格式返回 400。音频只允许出现在 user 消息。
+- 解码：`internal/media` 的纯 Go WAV 解析器支持 PCM 8/16/24/32 位与 IEEE float 32/64 位，多声道按平均下混为单声道；支持 8–192 kHz。纯 Go MP3 解码使用 `github.com/hajimehoshi/go-mp3` v0.3.4（Apache-2.0，约 2.7k 行，源自 PDMP3，无 CGO、无运行时依赖），支持 16–48 kHz 的 MPEG-1/2 Layer III，跳过 ID3v2 标签与前导杂字节，多声道按平均下混为单声道；MPEG-2.5、Layer I/II 与 free-bitrate 流明确拒绝。解码保留文件中的全部帧（不解析 Xing/LAME gapless 延迟元数据），输出原始采样率，投影采样率不同时由后端用同一线性插值重采样（例如 44.1 kHz → 16 kHz），放大比例超过 8 倍或输出超过 1670 万采样时拒绝。MP3 的编码字节上限不能单独约束解码规模（低码率小文件可展开到数十分钟 PCM），因此解码前按帧头扫描的总长度检查 1670 万采样（64 MiB float32）上限，流式解码时再按同一上限截断，损坏帧不会绕过；ID3v2 声明长度也先按剩余输入校验，避免恶意头触发大分配。选库而非自研的取舍：自研需要维护 Huffman 码表、IMDCT/合成滤波等约 2k 行表与数值细节，回归风险高；`minimp3` 的 Go 封装需要 CGO，违反 `CGO_ENABLED=0`；`go-mp3` 体积小、纯 Go、许可清晰，引入一个固定版本依赖并在 `internal/notices` 与 `THIRD_PARTY_LICENSES.txt` 记录。AAC 评估后暂不实现：生态中没有小而成熟、许可兼容的纯 Go AAC-LC（ADTS）解码器——FDK-AAC 的 Go 移植放在 83 MB 的通用媒体工具包里，需要 `aacfdk` 构建标签且受 FDK-AAC 自定义许可约束；`skrashevich/go-aac`（LGPL-3.0）与 `llehouerou/go-aac`（GPL-2.0）是 copyleft；其余方案依赖 CGO 或 FFmpeg。自研 AAC-LC 还涉及声道耦合、TNS/PNS、滤波器组与专利许可核查，规模与风险远大于 MP3，故保留在路线图中等待独立评估。
+- 限制：每个请求至多 4 段、每段编码后至多 8 MiB；文本仍限制 32 KiB，音频按 base64 解码后的字节另计预算。与图像互斥，请求体总上限取两者中较大者。
 - 缓存：与图像相同，音频 chunk 是嵌入而非 token，带音频的请求不使用自动前缀池，也不复用显式会话的 KV；每次重新预填充，`cached_tokens=0`，`cache_control` 与音频同用返回 400。音频 token 计入 `Result.PromptTokens` 与窗口预算。
 - 工具与思考：音频提示同样使用模型自带模板，只渲染角色与内容；`tools`、强制调用、思考模式与回放 thinking 历史不能与音频同用，显式返回 400。
-- 实测模型：`ggml-org/LFM2-Audio-1.5B-GGUF` Q8_0（模型 1.25 GB + mmproj 0.33 GB，投影类型 `lfm2a`）。10 秒新闻片段问发布者，模型回答 `The publisher name of the newspaper is **The New York Times**.`；原生与 OpenAI HTTP 路径一致，见[音频输入实测](../HISTORY.md#2026-12-15--音频输入mtmd)。
+- 实测模型：`ggml-org/LFM2-Audio-1.5B-GGUF` Q8_0（模型 1.25 GB + mmproj 0.33 GB，投影类型 `lfm2a`）。10 秒新闻片段问发布者，模型回答 `The publisher name of the newspaper is **The New York Times**.`；原生与 OpenAI HTTP 路径一致，见[音频输入实测](../HISTORY.md#2026-12-15--音频输入mtmd)。同一片段编码为 MP3 后，原生 `audio/mpeg` 与 OpenAI `input_audio` format `mp3` 路径得到相同回答，见[纯 Go MP3 解码](../HISTORY.md#2026-12-19--纯-go-mp3-解码)。
 
 ## OpenAI 参数审计
 
@@ -107,7 +107,7 @@ llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 | 字段 | 状态 | 说明 |
 |---|---|---|
 | model | 支持 | 未知模型返回 404，code 为 model_not_found |
-| messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null、text 片段数组、含 `image_url` 的片段数组或含 `input_audio` 的片段数组；`image_url` 只接受 base64 `data:` URI，且只允许 user 消息，远程 URL 与 file 片段返回 400；`input_audio` 目前只接受 `format:"wav"` 的 base64 数据，mp3 返回 400。user 消息的 name 返回 400。图像或音频输入还需要模型加载对应投影，见[图像输入](#图像输入)与[音频输入](#音频输入) |
+| messages | 部分支持 | system、developer（映射为 system）、user、assistant、tool。content 接受字符串、null、text 片段数组、含 `image_url` 的片段数组或含 `input_audio` 的片段数组；`image_url` 只接受 base64 `data:` URI，且只允许 user 消息，远程 URL 与 file 片段返回 400；`input_audio` 接受 `format:"wav"` 或 `format:"mp3"` 的 base64 数据，aac 与其它格式返回 400。user 消息的 name 返回 400。图像或音频输入还需要模型加载对应投影，见[图像输入](#图像输入)与[音频输入](#音频输入) |
 | max_tokens、max_completion_tokens | 支持 | 互为别名，同时给出返回 400。省略时按剩余窗口取值，见下文[默认输出长度](#默认输出长度)。显式值超过窗口或策略上限返回 400。提示词与输出合计超窗时按[上下文溢出策略](#上下文溢出策略)返回 `context_length_exceeded` 或裁剪 |
 | temperature、top_p | 支持 | 范围 [0,2] 和 [0,1] |
 | seed | 支持 | 省略时每个请求随机取种子。原先省略等于 0，所有采样请求结果相同，与 OpenAI 不一致。贪心解码（temperature=0，TinyStories 只支持这一种）不使用种子 |

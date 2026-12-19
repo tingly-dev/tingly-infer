@@ -142,6 +142,6 @@ task parity:record
 | bge-embed | 池化 embedding 向量 |
 | smolvlm-vision | mtmd 图像路径 |
 | qwen25-lora | 适配器效果与 scale 0 |
-| lfm2-audio | mtmd 音频投影、WAV 解码/重采样与转写 |
+| lfm2-audio | mtmd 音频投影、音频解码（WAV/MP3）/重采样与转写 |
 
 对拍只覆盖 CPU、单序列、短输出，不测量吞吐、GPU 放置或并发调度。它验证的是公共 `llama` 包的表面与数值；生产加载器 `internal/backend/llamacpp` 的完整路径由 `task e2e`（`-llama` 让文本步骤也走 llama.cpp）、`task soak` 和 `internal/runtime` 的真实模型测试覆盖。GPU 路径的首次真机验收命令见 [yzma 退役记录](yzma-retirement.md#剩余风险必须真机验收)。

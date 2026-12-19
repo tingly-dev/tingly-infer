@@ -118,6 +118,16 @@
           "readme": true
         },
         {
+          "name": "github.com/hajimehoshi/go-mp3",
+          "role": "Pure-Go MPEG Layer III (MP3) audio decoder",
+          "role_zh": "纯 Go MPEG Layer III（MP3）音频解码器",
+          "license": "Apache-2.0",
+          "upstream": "https://github.com/hajimehoshi/go-mp3",
+          "license_url": "https://github.com/hajimehoshi/go-mp3/blob/main/LICENSE",
+          "use": "Imported by internal/media to decode MP3 audio input without CGO, pinned to v0.3.4; based on PDMP3.",
+          "readme": true
+        },
+        {
           "name": "github.com/dustin/go-humanize",
           "role": "Transitive Go dependency (human-readable sizes)",
           "role_zh": "Go 传递依赖（可读的容量单位）",

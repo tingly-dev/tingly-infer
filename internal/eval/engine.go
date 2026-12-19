@@ -392,12 +392,18 @@ func wireMessages(msgs []contracts.Message) ([]any, error) {
 				if b.Source == nil || b.Source.Type != "base64" || b.Source.Data == "" {
 					return nil, fmt.Errorf("messages[%d].blocks[%d]: audio block needs a base64 source", i, j)
 				}
-				if b.Source.MediaType != "audio/wav" {
-					return nil, fmt.Errorf("messages[%d].blocks[%d]: HTTP audio input supports audio/wav only, got %q", i, j, b.Source.MediaType)
+				format := ""
+				switch b.Source.MediaType {
+				case "audio/wav":
+					format = "wav"
+				case "audio/mpeg":
+					format = "mp3"
+				default:
+					return nil, fmt.Errorf("messages[%d].blocks[%d]: HTTP audio input supports audio/wav and audio/mpeg only, got %q", i, j, b.Source.MediaType)
 				}
 				parts = append(parts, map[string]any{
 					"type":        "input_audio",
-					"input_audio": map[string]any{"data": b.Source.Data, "format": "wav"},
+					"input_audio": map[string]any{"data": b.Source.Data, "format": format},
 				})
 			default:
 				return nil, fmt.Errorf("messages[%d].blocks[%d]: block type %q is not supported over HTTP", i, j, b.Type)

@@ -108,7 +108,7 @@ func main() {
 | 带语法约束的工具调用 | `tool_choice` auto/required、增量 `tool_calls`；llama.cpp 上用 GBNF 约束 JSON，而不是只靠提示解析。 | [工具语法](.design/generation.md#工具调用语法约束) |
 | 思考 | 按请求设置思考预算；thinking、text、tool_use 块，带 Anthropic 停止原因与分项用量。 | [Anthropic 对齐](.design/gateway-usage.md#anthropic-messages-对齐) |
 | 视觉 | llama.cpp mtmd + mmproj；image 内容块、OpenAI `image_url` data URI、能力上报。 | [图像输入](GUIDE.md#图像输入视觉理解) |
-| 音频 | mtmd 音频投影；纯 Go WAV 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
+| 音频 | mtmd 音频投影；纯 Go WAV 与 MP3 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
 | 嵌入与重排 | `/v1/embeddings` 返回 L2 归一化向量；`/v1/rerank` 按余弦排序（基于嵌入，不是 cross-encoder）。 | [嵌入](GUIDE.md#嵌入模型与-v1embeddings) · [重排](.design/generation.md#重排-v1rerank) |
 | 生图与编辑 | `/v1/images/generations` 与 multipart `/v1/images/edits`；文生图、img2img 与局部重绘。 | [图像生成](.design/image.md) |
 | 批量 | `BatchChat`/`Manager.BatchChat` 与 `/v1/batches`：逐项错误、期限、优先级与按 token 分块。 | [批量推理](.design/control.md#批量推理) |
@@ -195,7 +195,7 @@ flowchart LR
 | 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini | llama.cpp；Qwen2.5 另有 GoInfer | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
 | 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考后端 | 不是 GGUF；用于协议与数值检查。 |
 | 视觉 | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
-| 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建只接受 WAV；音频与图像不能混用。 |
+| 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建支持 WAV 与 MP3；不支持 AAC；音频与图像不能混用。 |
 | 嵌入 | bge-small-en-v1.5 | llama.cpp | 编码器-only；对该模型的聊天请求返回 404。 |
 | 生图 | SD-Turbo（CPU）；Qwen-Image 与 Qwen-Image-Edit（GPU） | stable-diffusion.cpp | Qwen-Image 面向 24 GB 级显卡（Q8_0 全驻留需要 40–48 GB），权重 11–17 GiB；本仓库未做 GPU 验证。 |
 | LoRA | Qwen2.5-0.5B 上的 2 MiB r=8 适配器 | llama.cpp | 仅 llama 后端；输出会变化，scale 0 与基座一致。 |
@@ -340,6 +340,7 @@ Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系�
 | github.com/nikolalohinski/gonja/v2 | Jinja2 对话模板渲染 | MIT |
 | go.yaml.in/yaml/v3 | 解析 InferenceService 配置、对拍套件与模型目录的 YAML | MIT AND Apache-2.0 |
 | golang.org/x/sys | 平台与系统调用辅助 | BSD-3-Clause |
+| github.com/hajimehoshi/go-mp3 | 纯 Go MPEG Layer III（MP3）音频解码器 | Apache-2.0 |
 
 每个组件的上游链接、许可原文与使用方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) 列出发行版中的每个 Go 模块及其许可类型、逐模块版权行与上游链接，并附上许可原文与上游 NOTICE 文件。
 

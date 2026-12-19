@@ -2,7 +2,7 @@
 
 [设计索引](README.md) · [README 第三方组件](../README.md#third-party-components) · [完整声明](../THIRD_PARTY_NOTICES.md) · [许可与全文](../THIRD_PARTY_LICENSES.txt)
 
-Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），纯 Go 路径依赖 GoInfer 与 aikit。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
+Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），纯 Go 路径依赖 GoInfer、aikit 与 go-mp3。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
 
 ## 决策
 
@@ -25,7 +25,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 - 去重键：已知类型按许可类型合并，正文取按模块路径排序后的第一份并去掉版权行；无法识别的自定义文本按规范化文本哈希单独成节（哈希忽略版权行、标题、空行和空白差异），绝不强行归入已知类型。已知类型不按文本哈希分组，是因为各上游的 MIT 正文存在 “all copies” 之类的措辞差异，按哈希会把同一条款重复附上；类型才是稳定的去重键。
 - 绝不猜测：缺少 `LICENSE`/`COPYING`、MIT/BSD/自定义文本找不到版权行、模块源码目录不可读时，生成直接失败，错误信息带模块路径；`components.json` 声明的类型与文件内容不一致也失败。
 - 确定性：模块按路径排序，行尾统一为 LF，不含时间戳或本地缓存路径；正文来自固定版本的模块归档，同一份模块图输出相同字节。
-- 体积：当前 14 个模块、5 种许可文本、3 个 NOTICE，约 33 KB。正文一律完整输出；单份正文达到 64 KiB 时在节头标注“按原文完整输出、未截断”，从不截断。
+- 体积：当前 15 个模块、5 种许可文本、3 个 NOTICE，约 33 KB。正文一律完整输出；单份正文达到 64 KiB 时在节头标注“按原文完整输出、未截断”，从不截断。
 - 生成与校验：`go run ./script/licenses -write` 重写文件并报告模块数与字节数，`-check` 报告漂移；`task release` 在构建前重新生成，容器构建也先执行 `-check`。`go run ./script/check generated`（即 `task check:generated`）同样调用 `-check`，所以 `task check` 会直接报告陈旧的 `THIRD_PARTY_LICENSES.txt`，无需等到 `go test ./...`。`script/check` 只依赖 `-check` 的退出状态并转述其诊断输出，不解析文本；`go run` 会把生成器的 0/1/2 退出码折叠为非零。
 - 分发：归档根目录同时包含 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt`，二者缺失都会让发布失败；两个容器镜像都放到 `/usr/share/doc/tingly-infer/`。`tingly-infer licenses` 会为每个组件打印许可原文链接，并说明正文是否随文件附带。
 - 边界：llama.cpp、stable-diffusion.cpp、MLX 与 mlx-c 不是 Go 模块，未编译进二进制，也不随归档分发，因此不在该文件中，仍只有链接；它们的许可与上游链接只在 `THIRD_PARTY_NOTICES.md`，唯一例外是内含 llama.cpp 与演示模型的 `cpu` 镜像，声明已写明。模型权重同样不随本仓库分发。
@@ -34,7 +34,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 
 - **源码树与发行归档**不包含原生库，也不包含模型权重。运行期只从运维方控制的显式路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与 `setup` 下载固定版本的上游构建，权重由用户提供。
 - **可选 `cpu` 容器镜像**在构建期运行 `setup`，把固定版本的 llama.cpp CPU 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件；声明中的全局分发说明明确写出这一例外。两个镜像都把 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt` 放到 `/usr/share/doc/tingly-infer/`。
-- **Go 模块**（GoInfer、aikit、purego、gonja、yaml、x/sys 及其传递依赖）编译进二进制，属于正常静态链接；声明按模块列出许可。
+- **Go 模块**（GoInfer、aikit、purego、gonja、yaml、x/sys、go-mp3 及其传递依赖）编译进二进制，属于正常静态链接；声明按模块列出许可。
 - **模型权重**不随本仓库分发，各自适用其许可（例如 Qwen 为 Apache-2.0，LLaMA 系列为 Meta Llama 社区许可）；用户负责合规。
 
 ## 数据来源
@@ -50,6 +50,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 | goinfer | MIT | [LICENSE](https://github.com/townsendmerino/goinfer/blob/main/LICENSE) |
 | aikit | MIT | [LICENSE](https://github.com/townsendmerino/aikit/blob/main/LICENSE) |
 | purego | Apache-2.0 | [LICENSE](https://github.com/ebitengine/purego/blob/main/LICENSE) |
+| go-mp3 | Apache-2.0 | [LICENSE](https://github.com/hajimehoshi/go-mp3/blob/main/LICENSE) |
 | gonja | MIT | [LICENSE](https://github.com/nikolalohinski/gonja/blob/master/LICENSE) |
 | go.yaml.in/yaml/v3 | MIT AND Apache-2.0 | [LICENSE](https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE) |
 | golang.org/x/sys | BSD-3-Clause | [LICENSE](https://github.com/golang/sys/blob/master/LICENSE) |

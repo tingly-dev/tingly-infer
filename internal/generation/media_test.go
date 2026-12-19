@@ -9,6 +9,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"os"
 	"strings"
 	"testing"
 
@@ -405,5 +406,42 @@ func TestChatCapsMediaAcrossTurns(t *testing.T) {
 	_, err := m.Chat(context.Background(), msgs, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil)
 	if err == nil || !strings.Contains(err.Error(), "at most 4 audio clips per request") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestChatDecodesMP3Audio runs a real MP3 fixture through ResolveAudio and
+// the media part splitter: it must arrive as mono float32 at the stream rate,
+// exactly like WAV.
+func TestChatDecodesMP3Audio(t *testing.T) {
+	mp3, err := os.ReadFile("../media/testdata/fox-16k-mono.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mediaModel(t)
+	m.Audio = true
+	var parts []Part
+	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+		parts = got
+		return 90, 0, limit, nil
+	}
+	src := &contracts.MediaSource{Type: "base64", MediaType: "audio/mp3", Data: base64.StdEncoding.EncodeToString(mp3)}
+	if _, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{
+		{Type: contracts.BlockAudio, Source: src},
+		{Type: contracts.BlockText, Text: "transcribe"},
+	}}}, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var audios int
+	for _, p := range parts {
+		if p.Audio == nil {
+			continue
+		}
+		audios++
+		if p.Audio.Rate != 16000 || len(p.Audio.Samples) != 48960 {
+			t.Fatalf("audio part rate=%d samples=%d", p.Audio.Rate, len(p.Audio.Samples))
+		}
+	}
+	if audios != 1 {
+		t.Fatalf("audios=%d parts=%+v", audios, parts)
 	}
 }

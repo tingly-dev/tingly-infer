@@ -57,7 +57,9 @@ func TestOpenAIImageRejections(t *testing.T) {
 		{"system role", `{"role":"system","content":[{"type":"image_url","image_url":{"url":"` + testPNG(t) + `"}}]}`, "user messages"},
 		{"part type", `{"role":"user","content":[{"type":"file"}]}`, "unsupported content part"},
 		{"audio missing data", `{"role":"user","content":[{"type":"input_audio"}]}`, "requires input_audio.data"},
-		{"audio mp3", `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAA=","format":"mp3"}}]}`, "mp3 is not supported"},
+		{"audio aac", `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAA=","format":"aac"}}]}`, "not supported"},
+		{"audio missing format", `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAA="}}]}`, "format is required (wav or mp3)"},
+		{"audio unknown format", `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAA=","format":"ogg"}}]}`, "only wav and mp3"},
 		{"audio system role", `{"role":"system","content":[{"type":"input_audio","input_audio":{"data":"AAA=","format":"wav"}}]}`, "user messages"},
 		{"non base64", `{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png,abc"}}]}`, "base64"},
 	}
@@ -73,15 +75,17 @@ func TestOpenAIImageRejections(t *testing.T) {
 }
 
 func TestOpenAIAudioPartPreservesOrder(t *testing.T) {
-	raw := `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}},{"type":"text","text":"transcribe"}]}`
-	var m Message
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		t.Fatal(err)
-	}
-	if m.Content != "" || len(m.Blocks) != 2 || m.Blocks[0].Type != BlockAudio || m.Blocks[0].Source == nil ||
-		m.Blocks[0].Source.Type != "base64" || m.Blocks[0].Source.MediaType != "audio/wav" ||
-		m.Blocks[0].Source.Data != "UklGRg==" || m.Blocks[1].Type != BlockText || m.Blocks[1].Text != "transcribe" {
-		t.Fatalf("%+v", m.Blocks)
+	for _, tc := range []struct{ format, mt string }{{"wav", "audio/wav"}, {"mp3", "audio/mpeg"}, {"MPEG", "audio/mpeg"}} {
+		raw := `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"` + tc.format + `"}},{"type":"text","text":"transcribe"}]}`
+		var m Message
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Content != "" || len(m.Blocks) != 2 || m.Blocks[0].Type != BlockAudio || m.Blocks[0].Source == nil ||
+			m.Blocks[0].Source.Type != "base64" || m.Blocks[0].Source.MediaType != tc.mt ||
+			m.Blocks[0].Source.Data != "UklGRg==" || m.Blocks[1].Type != BlockText || m.Blocks[1].Text != "transcribe" {
+			t.Fatalf("%s: %+v", tc.format, m.Blocks)
+		}
 	}
 }
 

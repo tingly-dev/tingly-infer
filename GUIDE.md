@@ -232,7 +232,7 @@ task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13368/linux-amd64-cp
   -- -mmproj /models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 ```
 
-OpenAI 请求把音频放进 user 消息的 `content` 数组，使用 `input_audio`（base64，`format` 目前只接受 `wav`）：
+OpenAI 请求把音频放进 user 消息的 `content` 数组，使用 `input_audio`（base64，`format` 接受 `wav` 或 `mp3`）：
 
 ```sh
 curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application/json' -d '{
@@ -245,7 +245,7 @@ curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application
 }'
 ```
 
-原生 Go 调用使用 `Block{Type: BlockAudio, Source: &MediaSource{Type: "base64", MediaType: "audio/wav", Data: ...}}`。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展。限制与图像相同：只允许 user 消息，每个请求至多 4 段、每段解码后至多 8 MiB；音频与图像不能在同一请求中使用；音频请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）。纯 Go 解码支持 PCM 8/16/24/32 位与 IEEE float 的 WAV，多声道下混，采样率不符时线性重采样；MP3 返回 400。见[音频输入](.design/generation.md#音频输入)与[音频输入实测](HISTORY.md#2026-12-15--音频输入mtmd)。
+原生 Go 调用使用 `Block{Type: BlockAudio, Source: &MediaSource{Type: "base64", MediaType: "audio/wav", Data: ...}}`（MP3 用 `"audio/mpeg"`，也接受 `"audio/mp3"`）。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展。限制与图像相同：只允许 user 消息，每个请求至多 4 段、每段编码后至多 8 MiB；音频与图像不能在同一请求中使用；音频请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）。纯 Go 解码支持 PCM 8/16/24/32 位与 IEEE float 的 WAV（8–192 kHz），以及 16–48 kHz 的 MPEG-1/2 Layer III MP3（基于 `go-mp3`，跳过 ID3v2，多声道平均下混），采样率不符时线性重采样；解码结果上限 1670 万采样，拒绝 MPEG-2.5、Layer I/II 与 free-bitrate；AAC 不支持并返回 400。见[音频输入](.design/generation.md#音频输入)与[音频输入实测](HISTORY.md#2026-12-15--音频输入mtmd)。
 
 ## 嵌入模型与 `/v1/embeddings`
 

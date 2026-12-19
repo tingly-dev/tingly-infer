@@ -119,18 +119,20 @@ func messageContent(raw json.RawMessage, role string) (string, []Block, error) {
 	return "", blocks, nil
 }
 
-// audioFormat maps an OpenAI input_audio format to a media type. Only WAV is
-// decoded locally; MP3 needs a codec the no-CGO build does not carry.
+// audioFormat maps an OpenAI input_audio format to a media type. WAV and MP3
+// are decoded locally by internal/media; AAC is documented as unsupported.
 func audioFormat(format string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "wav":
 		return "audio/wav", nil
-	case "":
-		return "", errors.New("input_audio.format is required (wav)")
 	case "mp3", "mpeg":
-		return "", errors.New("input_audio format mp3 is not supported; send wav")
+		return "audio/mpeg", nil
+	case "":
+		return "", errors.New("input_audio.format is required (wav or mp3)")
+	case "aac", "m4a", "mp4":
+		return "", fmt.Errorf("input_audio format %q is not supported; send wav or mp3", format)
 	default:
-		return "", fmt.Errorf("unsupported input_audio format %q; only wav is accepted", format)
+		return "", fmt.Errorf("unsupported input_audio format %q; only wav and mp3 are accepted", format)
 	}
 }
 

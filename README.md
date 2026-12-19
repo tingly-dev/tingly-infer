@@ -108,7 +108,7 @@ func main() {
 | Tools with grammar | `tool_choice` auto/required, incremental `tool_calls`, and GBNF-constrained JSON on llama.cpp instead of prompt-and-pray parsing. | [Tool grammar](.design/generation.md#工具调用语法约束) |
 | Thinking | Per-request thinking budgets; thinking, text and tool-use blocks with Anthropic stop reasons and split usage. | [Anthropic alignment](.design/gateway-usage.md#anthropic-messages-对齐) |
 | Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
-| Audio | mtmd audio projectors; pure-Go WAV decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
+| Audio | mtmd audio projectors; pure-Go WAV and MP3 decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
 | Embeddings and rerank | `/v1/embeddings` with L2-normalized vectors; `/v1/rerank` cosine ranking (embedding-based, not a cross-encoder). | [Embeddings](GUIDE.md#嵌入模型与-v1embeddings) · [Rerank](.design/generation.md#重排-v1rerank) |
 | Image generation and editing | `/v1/images/generations` and multipart `/v1/images/edits`; text-to-image, img2img and masked repaint. | [Image design](.design/image.md) |
 | Batch | `BatchChat`/`Manager.BatchChat` and `/v1/batches`: per-item errors, deadlines, priority and token chunking. | [Batch inference](.design/control.md#批量推理) |
@@ -195,7 +195,7 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 | Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp; GoInfer for Qwen2.5 | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
 | Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
 | Vision | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
-| Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV only in the no-CGO build; audio and images cannot be mixed. |
+| Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV and MP3 in the no-CGO build; AAC unsupported; audio and images cannot be mixed. |
 | Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
 | Images | SD-Turbo (CPU); Qwen-Image and Qwen-Image-Edit (GPU) | stable-diffusion.cpp | Qwen-Image targets a 24 GB-class GPU (Q8_0 full residency needs 40–48 GB) with 11–17 GiB of weights; not validated on GPU here. |
 | LoRA | A 2 MiB r=8 adapter on Qwen2.5-0.5B | llama.cpp | llama backend only; output changes, scale 0 equals the base model. |
@@ -340,6 +340,7 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 | github.com/nikolalohinski/gonja/v2 | Jinja2 chat-template rendering | MIT |
 | go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |
 | golang.org/x/sys | Platform and syscall helpers | BSD-3-Clause |
+| github.com/hajimehoshi/go-mp3 | Pure-Go MPEG Layer III (MP3) audio decoder | Apache-2.0 |
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each component's upstream link, license text and how Infer uses it. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) lists every Go module in the release build with its licence type, per-module copyright and upstream links, and reproduces the licence texts and upstream NOTICE files.
 

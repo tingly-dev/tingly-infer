@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/ebitengine/purego v0.11.3
+	github.com/hajimehoshi/go-mp3 v0.3.4
 	github.com/nikolalohinski/gonja/v2 v2.10.0
 	github.com/townsendmerino/aikit/v2 v2.2.1
 	github.com/townsendmerino/goinfer v0.27.0

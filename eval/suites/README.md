@@ -178,8 +178,8 @@ messages:
 `path` is resolved relative to the repository root at run time (not to the
 suite file), must not start with `/`, and must not contain `.` or `..`
 segments. Images are base64-encoded with `image/png` (or `image/jpeg`,
-`image/gif`) and audio must be `.wav` (`audio/wav`); the runtime 8 MiB media
-limit applies. The framework reads the file on each run, so fixtures stay
+`image/gif`) and audio must be `.wav` (`audio/wav`) or `.mp3` (`audio/mpeg`);
+the runtime 8 MiB media limit applies. The framework reads the file on each run, so fixtures stay
 small in git.
 
 Fixtures in `eval/fixtures/` are 128x128 8-bit RGB solid-colour PNGs:
