@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+var jsonMarshal = json.Marshal
+
 // --- synthetic GGUF metadata writer -----------------------------------------
 
 type testKV struct {

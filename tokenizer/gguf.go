@@ -216,27 +216,48 @@ func readUintValue(r io.Reader, vtype uint32) (uint64, error) {
 	switch vtype {
 	case 0, 7:
 		b, err := readFixed(r, 1)
-		return uint64(b[0]), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(b[0]), nil
 	case 1:
 		b, err := readFixed(r, 1)
-		return uint64(int64(int8(b[0]))), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(int64(int8(b[0]))), nil
 	case 2:
 		b, err := readFixed(r, 2)
-		return uint64(binary.LittleEndian.Uint16(b)), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(binary.LittleEndian.Uint16(b)), nil
 	case 3:
 		b, err := readFixed(r, 2)
-		return uint64(int64(int16(binary.LittleEndian.Uint16(b)))), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(int64(int16(binary.LittleEndian.Uint16(b)))), nil
 	case 4:
 		b, err := readFixed(r, 4)
-		return uint64(binary.LittleEndian.Uint32(b)), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(binary.LittleEndian.Uint32(b)), nil
 	case 5:
 		b, err := readFixed(r, 4)
-		return uint64(int64(int32(binary.LittleEndian.Uint32(b)))), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(int64(int32(binary.LittleEndian.Uint32(b)))), nil
 	case 10:
 		return readU64(r)
 	case 11:
 		v, err := readU64(r)
-		return uint64(int64(v)), err
+		if err != nil {
+			return 0, err
+		}
+		return uint64(int64(v)), nil
 	}
 	return 0, fmt.Errorf("GGUF key expects an integer, got value type %d", vtype)
 }

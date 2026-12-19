@@ -273,6 +273,21 @@ func TestAddedTokenStripFlags(t *testing.T) {
 	if !slices.Equal(s1, r2) {
 		t.Fatalf("segment rstrip: %v != %v", s1, r2)
 	}
+	// lstrip also spans a segment boundary, including whitespace-only segments.
+	s2, err := tok.EncodeSegments([]Segment{{Text: "hi   "}, {Text: "<|b>", Special: true}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s2, l2) {
+		t.Fatalf("segment lstrip: %v != %v", s2, l2)
+	}
+	s3, err := tok.EncodeSegments([]Segment{{Text: "hi"}, {Text: "   "}, {Text: "<|b>", Special: true}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s3, l2) {
+		t.Fatalf("segment lstrip across whitespace segment: %v != %v", s3, l2)
+	}
 }
 
 func TestNFCNormalization(t *testing.T) {
@@ -477,6 +492,47 @@ func TestDeclineUnknownPreTokenizer(t *testing.T) {
 	// decode still works
 	if got, err := bad.Decode([]int{0}); err != nil || got != "\x00" {
 		t.Fatalf("Decode = %q, %v", got, err)
+	}
+
+	// An unsupported pre-tokenizer node type (not Split/Digits/ByteLevel) is
+	// declined rather than silently walked with no split.
+	rawWS := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"}, nil,
+		map[string]any{"type": "Whitespace"})
+	ws, err := LoadJSONBytes(rawWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ws.PreTokenizerDecline(), "Whitespace") {
+		t.Fatalf("Whitespace pre-tokenizer decline = %q", ws.PreTokenizerDecline())
+	}
+	if _, err := ws.Encode("hi", false); !errors.Is(err, ErrUnsupportedPreTokenizer) {
+		t.Fatalf("Whitespace Encode error = %v", err)
+	}
+	rawPrefix := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"}, nil,
+		map[string]any{"type": "ByteLevel", "use_regex": true, "add_prefix_space": true})
+	ap, err := LoadJSONBytes(rawPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ap.PreTokenizerDecline() == "" {
+		t.Fatal("ByteLevel add_prefix_space=true was not declined")
+	}
+}
+
+func TestTruncatedGGUFReturnsError(t *testing.T) {
+	blob := writeGGUF(
+		kvString(keyModel, "gpt2"),
+		kvString(keyPre, "qwen2"),
+		kvStringArray(keyTokens, []string{"a", "b"}),
+		kvInt32Array(keyTokenType, []int32{1, 1}),
+		kvStringArray(keyMerges, []string{"a b"}),
+		kvUint(keyBOS, 0, 4),
+		kvUint(keyEOS, 1, 4),
+	)
+	for cut := 4; cut < len(blob); cut++ {
+		if _, err := LoadGGUFBytes(blob[:cut]); err == nil {
+			t.Fatalf("truncated GGUF (%d/%d bytes) loaded without error", cut, len(blob))
+		}
 	}
 }
 

@@ -188,11 +188,11 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 	form, normOn, prepend, err := parseNormalizer(tj.Normalizer)
 	switch {
 	case err != nil:
-		t.preDecline = err.Error()
+		t.decline(err.Error())
 		t.preShape = shapeUnknown
 		t.maxDigits = 1
 	case prepend:
-		t.preDecline = "tokenizer: Prepend normalizer is not supported for byte-level pipelines"
+		t.decline("tokenizer: Prepend normalizer is not supported for byte-level pipelines")
 		t.preShape = shapeUnknown
 		t.maxDigits = 1
 	default:
@@ -203,9 +203,7 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 		return err
 	}
 	if analysis.decline != "" {
-		if t.preDecline == "" {
-			t.preDecline = analysis.decline
-		}
+		t.decline(analysis.decline)
 		t.preShape = shapeUnknown
 	} else if t.preDecline == "" {
 		t.preShape = analysis.shape
@@ -242,12 +240,15 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 	t.mode = modeSPM
 	t.preName = "llama"
 
-	_, _, prepend, normErr := parseNormalizer(tj.Normalizer)
+	form, normOn, prepend, normErr := parseNormalizer(tj.Normalizer)
 	if normErr != nil {
-		t.preDecline = normErr.Error()
-	} else if prepend {
-		t.prependSpace = true
-		t.stripLeadingSpace = true
+		t.decline(normErr.Error())
+	} else {
+		t.normForm, t.normOn = form, normOn
+		if prepend {
+			t.prependSpace = true
+			t.stripLeadingSpace = true
+		}
 	}
 
 	for b := range 256 {
@@ -271,21 +272,21 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 		return fmt.Errorf("tokenizer: required token %q not in vocab", t.unkPiece)
 	}
 
-	ms, isMS, err := parseMetaspace(tj.PreTokenizer)
-	if err != nil {
-		return err
-	}
-	if isMS {
-		if t.prependSpace {
-			return fmt.Errorf("tokenizer: a Metaspace pre-tokenizer beside a Prepend normalizer is not supported")
-		}
-		if tj.Decoder.Type != "Sequence" {
-			return fmt.Errorf("tokenizer: a Metaspace pre-tokenizer with a %q decoder is not supported", tj.Decoder.Type)
-		}
-		t.metaspace = ms
-		for _, d := range tj.Decoder.Decoders {
-			if d.Type == "Strip" && d.Content == " " && d.Start >= 1 {
-				t.stripLeadingSpace = true
+	ms, isMS, msErr := parseMetaspace(tj.PreTokenizer)
+	if msErr != nil {
+		t.decline(msErr.Error())
+	} else if isMS {
+		switch {
+		case t.prependSpace:
+			t.decline("tokenizer: a Metaspace pre-tokenizer beside a Prepend normalizer is not supported")
+		case tj.Decoder.Type != "Sequence":
+			t.decline(fmt.Sprintf("tokenizer: a Metaspace pre-tokenizer with a %q decoder is not supported", tj.Decoder.Type))
+		default:
+			t.metaspace = ms
+			for _, d := range tj.Decoder.Decoders {
+				if d.Type == "Strip" && d.Content == " " && d.Start >= 1 {
+					t.stripLeadingSpace = true
+				}
 			}
 		}
 	}
@@ -319,6 +320,7 @@ type preNode struct {
 	Behavior         string            `json:"behavior"`
 	Invert           bool              `json:"invert"`
 	UseRegex         bool              `json:"use_regex"`
+	AddPrefixSpace   bool              `json:"add_prefix_space"`
 	IndividualDigits bool              `json:"individual_digits"`
 	Pretokenizers    []json.RawMessage `json:"pretokenizers"`
 }
@@ -396,6 +398,12 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 			if n.UseRegex {
 				hasByteLevelUseRegex = true
 			}
+			if n.AddPrefixSpace {
+				problems = append(problems, "ByteLevel add_prefix_space=true")
+			}
+		case "Sequence":
+		default:
+			problems = append(problems, fmt.Sprintf("unsupported pre-tokenizer node %q", n.Type))
 		}
 		for _, sub := range n.Pretokenizers {
 			var child preNode

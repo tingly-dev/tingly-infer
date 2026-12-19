@@ -242,6 +242,13 @@ func (t *Tokenizer) setLstrip(id int32, on bool) {
 	t.lstrip[id] = on
 }
 
+// decline records the first reason this tokenizer cannot encode faithfully.
+func (t *Tokenizer) decline(reason string) {
+	if t.preDecline == "" {
+		t.preDecline = reason
+	}
+}
+
 func (t *Tokenizer) resolveTurnMarkers() {
 	t.special.StartOfTurn, t.special.EndOfTurn = -1, -1
 	for _, p := range []string{"<start_of_turn>", "<|turn>", "<|im_start|>"} {

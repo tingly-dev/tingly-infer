@@ -35,12 +35,13 @@ func (t *Tokenizer) EncodeSegments(segs []Segment, addBOS bool) ([]int, error) {
 	if addBOS && t.special.BOS >= 0 {
 		out = append(out, t.special.BOS)
 	}
+	texts := t.trimLstripBoundaries(segs)
 	stripNext := false
 	pos := 0
-	for _, seg := range segs {
-		text := seg.Text
+	for i, seg := range segs {
+		text := texts[i]
 		atStart := pos == 0
-		pos += len(text)
+		pos += len(seg.Text)
 		if stripNext {
 			text = strings.TrimLeftFunc(text, unicode.IsSpace)
 		}
@@ -52,6 +53,54 @@ func (t *Tokenizer) EncodeSegments(segs []Segment, addBOS bool) ([]int, error) {
 		stripNext = t.endsInRstrip(text, t.trieFor(seg.Special)) || stripNext && text == ""
 	}
 	return out, nil
+}
+
+// trimLstripBoundaries returns the segment texts with whitespace that an
+// lstrip added token swallows trimmed even when that whitespace lives in a
+// previous segment. Within-segment lstrip is handled by encodeAt; this keeps
+// EncodeSegments equal to Encode of the concatenated text when a rendered
+// boundary falls inside the whitespace run.
+func (t *Tokenizer) trimLstripBoundaries(segs []Segment) []string {
+	texts := make([]string, len(segs))
+	for i, seg := range segs {
+		texts[i] = seg.Text
+	}
+	if len(t.lstrip) == 0 {
+		return texts
+	}
+	for k := range segs {
+		trie := t.trieFor(segs[k].Special)
+		if trie == nil {
+			continue
+		}
+		text := texts[k]
+		for i := 0; i < len(text); {
+			if id, n := trie.match(text, i); n > 0 {
+				if t.lstrip[id] && strings.TrimFunc(text[:i], unicode.IsSpace) == "" {
+					trimTrailingWhitespace(texts, k)
+				}
+				break
+			}
+			_, sz := decodeRuneSize(text[i:])
+			i += sz
+		}
+	}
+	return texts
+}
+
+// trimTrailingWhitespace removes trailing whitespace from texts[k-1], k-2, ...
+// until a non-whitespace byte is reached.
+func trimTrailingWhitespace(texts []string, before int) {
+	for j := before - 1; j >= 0; j-- {
+		if texts[j] == "" {
+			continue
+		}
+		trimmed := strings.TrimRightFunc(texts[j], unicode.IsSpace)
+		texts[j] = trimmed
+		if trimmed != "" {
+			return
+		}
+	}
 }
 
 func (t *Tokenizer) encodeAt(text string, addBOS, parseSpecial, atStart bool) ([]int, error) {
@@ -198,6 +247,9 @@ func (t *Tokenizer) encodeSPM(text string, addBOS, parseSpecial, atStart bool) (
 // normalizeGap replaces ASCII spaces with ▁ and applies the SentencePiece
 // dummy prefix / Metaspace prepend rule.
 func (t *Tokenizer) normalizeGap(s string, atStart bool) string {
+	if t.normOn {
+		s = t.normForm.String(s)
+	}
 	s = strings.ReplaceAll(s, " ", spaceMarker)
 	switch {
 	case t.prependSpace:
@@ -322,6 +374,8 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
 	var node struct {
 		Type        string            `json:"type"`
 		Prepend     string            `json:"prepend"`
+		Pattern     json.RawMessage   `json:"pattern"`
+		Content     string            `json:"content"`
 		Normalizers []json.RawMessage `json:"normalizers"`
 	}
 	if json.Unmarshal(raw, &node) != nil {
@@ -344,6 +398,25 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
 			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Prepend %q", node.Prepend)
 		}
 		return norm.NFC, false, true, nil
+	case "Replace":
+		// SentencePiece tokenizer.json exporters spell the space -> ▁
+		// normalization as Replace; normalizeGap already performs it.
+		if node.Content != spaceMarker {
+			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace content %q", node.Content)
+		}
+		var pat struct {
+			String string `json:"String"`
+			Regex  string `json:"Regex"`
+		}
+		if len(node.Pattern) > 0 {
+			if err := json.Unmarshal(node.Pattern, &pat); err != nil {
+				return norm.NFC, false, false, errors.New("tokenizer: malformed normalizer Replace pattern")
+			}
+		}
+		if pat.String != " " && pat.Regex != " " && pat.Regex != `\s` {
+			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace pattern %s", string(node.Pattern))
+		}
+		return norm.NFC, false, false, nil
 	case "Sequence":
 		form = norm.NFC
 		for _, sub := range node.Normalizers {

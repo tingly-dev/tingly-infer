@@ -183,3 +183,84 @@ func TestDecodeOnlyTokenizerRefusesEncode(t *testing.T) {
 		t.Fatalf("Decode = %q, %v", got, err)
 	}
 }
+
+func spmJSONDoc(normalizer any, preTokenizer any) []byte {
+	tokens := []string{"<unk>", "<s>", "</s>", "▁", "h", "i", "▁h", "▁hi"}
+	for b := range 256 {
+		tokens = append(tokens, fmt.Sprintf("<0x%02X>", b))
+	}
+	vocab := make(map[string]int, len(tokens))
+	for i, tok := range tokens {
+		vocab[tok] = i
+	}
+	doc := map[string]any{
+		"model": map[string]any{
+			"type": "BPE", "vocab": vocab, "unk_token": "<unk>", "byte_fallback": true,
+			"merges": [][]string{{"▁", "h"}, {"▁h", "i"}},
+		},
+		"decoder":       map[string]any{"type": "Sequence", "decoders": []any{map[string]any{"type": "ByteFallback"}}},
+		"normalizer":    normalizer,
+		"pre_tokenizer": preTokenizer,
+	}
+	raw, err := jsonMarshal(doc)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+func TestSPMJSONNormalizerAndDecline(t *testing.T) {
+	// Llama-2/Mistral-style Sequence [Prepend ▁, Replace " " -> "▁"].
+	normalizer := map[string]any{"type": "Sequence", "normalizers": []any{
+		map[string]any{"type": "Prepend", "prepend": "▁"},
+		map[string]any{"type": "Replace", "pattern": map[string]any{"String": " "}, "content": "▁"},
+	}}
+	tok, err := LoadJSONBytes(spmJSONDoc(normalizer, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.PreTokenizerDecline() != "" {
+		t.Fatalf("spm JSON declined: %s", tok.PreTokenizerDecline())
+	}
+	ids, err := tok.Encode("hi", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int{7}) {
+		t.Fatalf("Encode(hi) = %v, want [7]", ids)
+	}
+	if got, _ := tok.Decode(ids); got != "hi" {
+		t.Fatalf("Decode = %q", got)
+	}
+
+	// A declared NFC normalizer is applied to SPM gaps.
+	nfc, err := LoadJSONBytes(spmJSONDoc(map[string]any{"type": "NFC"}, map[string]any{"type": "Metaspace", "replacement": "▁", "prepend_scheme": "never", "split": false}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nfc.PreTokenizerDecline() != "" {
+		t.Fatalf("NFC SPM declined: %s", nfc.PreTokenizerDecline())
+	}
+	ids, err = nfc.Encode("e\u0301", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := nfc.Decode(ids); got != "é" {
+		t.Fatalf("NFC SPM decode = %q, want é", got)
+	}
+
+	// An unsupported Metaspace shape still loads for decode but declines encode.
+	bad, err := LoadJSONBytes(spmJSONDoc(nil, map[string]any{"type": "Metaspace", "replacement": "_"}))
+	if err != nil {
+		t.Fatalf("unsupported Metaspace should still load for decode: %v", err)
+	}
+	if bad.PreTokenizerDecline() == "" {
+		t.Fatal("unsupported Metaspace was not declined")
+	}
+	if _, err := bad.Encode("hi", false); err == nil {
+		t.Fatal("declined Metaspace encoded")
+	}
+	if got, err := bad.Decode([]int{7}); err != nil || got != " hi" {
+		t.Fatalf("declined Metaspace Decode = %q, %v", got, err)
+	}
+}
