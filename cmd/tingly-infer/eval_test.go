@@ -384,6 +384,13 @@ cases:
 	if !strings.Contains(out, "recorded baseline") || !strings.Contains(out, "skipped baseline for lora_skip") {
 		t.Fatalf("record output:\n%s", out)
 	}
+	// Explicit --baseline with the same single-runnable-plus-skipped selection
+	// must also be accepted and compare only the runnable suite.
+	code, out, msg = invokeEval(t, "--suite", "all", "--suite-dir", dir, "--model", "served",
+		"--http", srv.URL, "--baseline", baselinePath)
+	if code != 0 {
+		t.Fatalf("compare with skipped suite: code %d msg %q out %s", code, msg, out)
+	}
 }
 
 func TestEvalCLISkippedAdapterSuite(t *testing.T) {

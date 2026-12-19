@@ -336,7 +336,7 @@ func toFloatAny(v any) (float64, bool, error) {
 	return 0, false, nil
 }
 
-var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
+var numberRE = regexp.MustCompile(`-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?`)
 
 // primaryAnswerCueRE matches explicit "answer" cues. Underscore-prefixed or
 // -suffixed labels such as final_answer and answer_value count as word
@@ -441,12 +441,98 @@ func firstStandaloneAtOrAfter(text string, standalone [][]int, pos int) (string,
 		if loc[0] < pos {
 			continue
 		}
-		if hasSentenceBoundaryBetween(text, pos, loc[0]) {
+		if hasCueSentenceBoundaryBetween(text, pos, loc[0]) {
 			return "", false
 		}
 		return text[loc[0]:loc[1]], true
 	}
 	return "", false
+}
+
+// hasCueSentenceBoundaryBetween reports whether a cue-to-token span crosses a
+// sentence boundary. A span consisting only of whitespace, label punctuation
+// and simple connector words (for example "Answer:\n" or "is ") is a cue
+// label followed by its value, not a sentence break. Dots in decimals and
+// common abbreviations such as "approx." are not sentence ends.
+func hasCueSentenceBoundaryBetween(text string, start, end int) bool {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(text) {
+		end = len(text)
+	}
+	if isCueValueSeparator(text[start:end]) {
+		return false
+	}
+	for i := start; i < end; {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '.' {
+			if dotBetweenDigits(text, i, i+size) || dotStartsDecimal(text, i, i+size) || isAbbreviationDot(text, start, i) {
+				i += size
+				continue
+			}
+			return true
+		}
+		if isSentenceBoundaryRune(r) {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
+func dotStartsDecimal(text string, start, end int) bool {
+	return end < len(text) && isASCIIDigit(text[end])
+}
+
+func isAbbreviationDot(text string, start, dot int) bool {
+	j := dot
+	for j > start && isASCIILetter(text[j-1]) {
+		j--
+	}
+	if j == dot {
+		return false
+	}
+	word := strings.ToLower(text[j:dot])
+	switch word {
+	case "approx", "approximately", "about", "around", "ca", "cf", "eg", "ie", "etc", "vs", "no", "nos", "nr", "fig", "figs", "eq", "eqs", "dr", "mr", "mrs", "ms", "prof", "st", "inc", "ltd", "co", "jr", "sr", "dept", "est", "min", "max", "sec", "vol", "ch", "p", "pp":
+		return true
+	}
+	if len(word) == 1 && dot+1 < len(text) && isASCIILetter(text[dot+1]) {
+		return true // e.g. / i.e. first dot
+	}
+	if len(word) == 1 && j > 0 && text[j-1] == '.' {
+		return true // second dot of e.g. / i.e.
+	}
+	return false
+}
+
+func isCueValueSeparator(s string) bool {
+	connectors := map[string]bool{"is": true, "are": true, "was": true, "were": true, "be": true, "equal": true, "equals": true, "to": true, "the": true, "a": true, "an": true}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			i += size
+			continue
+		}
+		switch r {
+		case ':', '：', '=', '-', '—', '–', '_', '*', '>', '|', '(', ')', '[', ']':
+			i += size
+			continue
+		}
+		if isASCIILetter(s[i]) {
+			j := i
+			for j < len(s) && isASCIILetter(s[j]) {
+				j++
+			}
+			if connectors[strings.ToLower(s[i:j])] {
+				i = j
+				continue
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // selectEquationSide picks the lone result side of an equation cue, preferring
@@ -585,7 +671,7 @@ func isStandaloneNumberToken(text string, start, end int) bool {
 		if prev == '-' && start >= 2 && isASCIIWordByte(text[start-2]) {
 			return false
 		}
-		if prev == '.' && start >= 2 && isASCIIDigit(text[start-2]) {
+		if prev == '.' {
 			return false
 		}
 	}
@@ -861,6 +947,8 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 	if shape&(shapeObject|shapeArray) == 0 {
 		return nil, false
 	}
+	fencedBody := ""
+	hasFencedBody := false
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
 			bodyRaw := trimmed[nl+1:]
@@ -879,50 +967,59 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 					return v, true
 				}
 				trimmed = rest
-			} else if rest != "" {
-				// The fenced block may hold several values or be malformed;
-				// scan its contents together with what follows the fence.
-				trimmed = bodyRaw + "\n" + rest
 			} else {
-				trimmed = bodyRaw
+				// Scan the fenced block and the text after the closing fence as
+				// separate candidates so a malformed or truncated container in
+				// the fence cannot consume a valid value after it.
+				fencedBody = bodyRaw
+				hasFencedBody = true
+				trimmed = rest
 			}
 		}
 	}
-	for i := 0; i < len(trimmed); {
-		if trimmed[i] != '{' && trimmed[i] != '[' {
-			i++
-			continue
-		}
-		if !looksLikeJSONContainerStart(trimmed[i:]) {
-			// A stray prose brace/bracket that does not begin JSON is noisy
-			// text, not a container attempt; skip only the character.
-			i++
-			continue
-		}
-		end, closed := jsonContainerEnd(trimmed[i:])
-		if !closed {
-			// The container never closes. If it is a truncated valid JSON
-			// prefix, do not enter it and stop so nested values inside a
-			// truncated container are never returned. If it fails JSON syntax
-			// early (for example a stray "{ " in prose), resume at the syntax
-			// error so a later complete value can still be found.
-			advance, resume := resumeAfterMalformedContainer(trimmed[i:])
-			if !resume {
-				return nil, false
+	scanContainers := func(text string) (any, bool) {
+		for i := 0; i < len(text); {
+			if text[i] != '{' && text[i] != '[' {
+				i++
+				continue
 			}
-			i += advance
-			continue
+			if !looksLikeJSONContainerStart(text[i:]) {
+				// A stray prose brace/bracket that does not begin JSON is noisy
+				// text, not a container attempt; skip only the character.
+				i++
+				continue
+			}
+			end, closed := jsonContainerEnd(text[i:])
+			if !closed {
+				// The container never closes. If it is a truncated valid JSON
+				// prefix, do not enter it and stop so nested values inside a
+				// truncated container are never returned. If it fails JSON syntax
+				// early (for example a stray "{ " in prose), resume at the syntax
+				// error so a later complete value can still be found.
+				advance, resume := resumeAfterMalformedContainer(text[i:])
+				if !resume {
+					return nil, false
+				}
+				i += advance
+				continue
+			}
+			if end < 1 {
+				end = 1
+			}
+			candidate := text[i : i+end]
+			if v, ok := decodeJSONValueStringStrict(candidate); ok && matches(v) {
+				return v, true
+			}
+			i += end
 		}
-		if end < 1 {
-			end = 1
-		}
-		candidate := trimmed[i : i+end]
-		if v, ok := decodeJSONValueStringStrict(candidate); ok && matches(v) {
+		return nil, false
+	}
+	if hasFencedBody {
+		if v, ok := scanContainers(fencedBody); ok {
 			return v, true
 		}
-		i += end
 	}
-	return nil, false
+	return scanContainers(trimmed)
 }
 
 // looksLikeJSONContainerStart reports whether s begins with a brace or
@@ -961,18 +1058,70 @@ func looksLikeMalformedField(s string) bool {
 	if s[0] == '{' || s[0] == '[' {
 		return true
 	}
+	inQuote := false
+	escaped := false
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
+		if inQuote {
+			if escaped {
+				escaped = false
+			} else if r == '\\' {
+				escaped = true
+			} else if r == '"' {
+				inQuote = false
+			}
+			i += size
+			continue
+		}
+		if r == '"' {
+			inQuote = true
+			i += size
+			continue
+		}
+		if r == ':' || r == '：' {
+			return startsLikeJSONValue(s[i+size:])
+		}
+		if r == '.' {
+			if i > 0 && i+size < len(s) && isASCIIWordByte(s[i-1]) && isASCIIWordByte(s[i+size]) {
+				i += size
+				continue
+			}
+			return false
+		}
 		switch r {
-		case ':':
-			return true
-		case '{', '[', '}', ']', '"':
+		case '{', '[', '}', ']':
 			return false
 		}
 		if isSentenceBoundaryRune(r) {
 			return false
 		}
 		i += size
+	}
+	return false
+}
+
+func startsLikeJSONValue(s string) bool {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	if i >= len(s) {
+		return false
+	}
+	switch s[i] {
+	case '{', '[', '"', '-':
+		return true
+	}
+	if isASCIIDigit(s[i]) {
+		return true
+	}
+	for _, kw := range []string{"true", "false", "null"} {
+		if strings.HasPrefix(s[i:], kw) {
+			rest := s[i+len(kw):]
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r' || rest[0] == ',' || rest[0] == '}' || rest[0] == ']' {
+				return true
+			}
+		}
 	}
 	return false
 }

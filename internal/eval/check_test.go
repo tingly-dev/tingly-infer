@@ -494,6 +494,8 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "schema untyped mixed keyword rejects prose array", check: `{type: json_schema, name: c, schema: {minLength: 5, items: {type: integer}}}`, sample: textSample("Result: [1, 2]"), want: false, wantIn: "not a single JSON value"},
 		{name: "schema not only rejects prose container", check: `{type: json_schema, name: c, schema: {not: {type: string}}}`, sample: textSample("Result: [1, 2]"), want: false, wantIn: "not a single JSON value"},
 		{name: "schema not only accepts whole array", check: `{type: json_schema, name: c, schema: {not: {type: string}}}`, sample: textSample("[1, 2]"), want: true},
+		{name: "schema union object untyped scalar keyword accepts whole array", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {minLength: 5}]}}`, sample: textSample("[1, 2]"), want: true},
+		{name: "schema union object untyped array keyword accepts whole scalar", check: `{type: json_schema, name: c, schema: {anyOf: [{type: object}, {minItems: 1}]}}`, sample: textSample("42"), want: true},
 		// tool_call
 		{name: "tool pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: chatSample, want: true},
 		{name: "tool numeric subset pass", check: `{type: tool_call, name: c, tool: get_weather, args: {city: Paris}}`, sample: func() Sample {

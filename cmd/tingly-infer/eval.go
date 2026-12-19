@@ -243,13 +243,9 @@ func runEval(args []string, out io.Writer) error {
 	if err != nil {
 		return &evalExitError{code: evalExitFail, msg: err.Error()}
 	}
-	if *baselinePath != "" && len(sel.suites) != 1 {
-		return usage("--baseline requires a single --suite")
-	}
 	if *perfOut != "" && !*perf && !sel.perf && engineVal != evalrun.EngineMLX {
 		return usage("--out requires --perf, --suite perf or --engine mlx")
 	}
-
 	ctx := context.Background()
 	statusOut := io.Writer(out)
 	if *jsonPath == "-" {
@@ -391,6 +387,9 @@ func runEval(args []string, out io.Writer) error {
 		if sp.SkipKind == evalrun.SkipNone {
 			runnable++
 		}
+	}
+	if *baselinePath != "" && runnable != 1 && !(runnable == 0 && len(suites) == 1) {
+		return usage("--baseline requires a single --suite")
 	}
 
 	effectiveContext := *contextSize

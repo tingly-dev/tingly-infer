@@ -210,6 +210,11 @@ func TestNumericTextStandaloneExtraction(t *testing.T) {
 		{"later sentence does not satisfy answer cue", `2`, "The answer is unknown. 10 - 8 = 2", true, ""},
 		{"later sentence does not satisfy total cue", `5`, "Total: unknown. Step 1 + 4 = 5", true, ""},
 		{"chinese explanatory equation aside", `42`, "总计 42（检查：10 - 8 = 2）", true, ""},
+		{"answer newline label value", `42`, "Compute 20 + 22.\nAnswer:\n42", true, ""},
+		{"result newline label value", `7`, "Step 1: 5\nResult:\n7", true, ""},
+		{"answer approx abbreviation", `42`, "Calculate 23 * 2. Answer: approx. 42", true, ""},
+		{"answer leading dot decimal", `0.5`, "Compute 10 / 20. The answer is .5", true, ""},
+		{"result newline sentence boundary", `2`, "Result is unknown\n10 - 8 = 2", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
