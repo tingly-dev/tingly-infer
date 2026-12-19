@@ -72,6 +72,16 @@ func TestExtractJSONSkipsStrayUnterminatedContainers(t *testing.T) {
 	if _, ok := extractJSONShape(`{ broken: {"answer": 42}`, shapeObject); ok {
 		t.Fatal("a malformed object key must not yield its nested object")
 	}
+	for _, malformed := range []string{
+		`{1: {"answer": 42}}`,
+		`{user id: {"answer": 42}}`,
+		`{ {"answer": 42}}`,
+		`{1: {"answer": 42}`,
+	} {
+		if _, ok := extractJSONShape(malformed, shapeObject); ok {
+			t.Fatalf("a malformed object key in %q must not yield its nested object", malformed)
+		}
+	}
 	if _, ok := extractJSONShape(`[1, x {"answer": 42}`, shapeObject); ok {
 		t.Fatal("a malformed array element must not yield its nested object")
 	}

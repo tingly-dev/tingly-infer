@@ -326,12 +326,33 @@ func stringList(val any, where string) ([]string, error) {
 	return out, nil
 }
 
+var maxSchemaIntDecimal = jsonDecimal{digits: "2147483647"}
+
 func schemaInt(val any, where string) (int, error) {
-	num, ok := toFloat(val)
-	if !ok || math.Trunc(num) != num || num < 0 || num > math.MaxInt32 {
+	if !isJSONNumber(val) {
 		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
 	}
-	return int(num), nil
+	d, ok := toJSONDecimal(val)
+	if !ok {
+		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
+	}
+	if !d.isInt() || (d.neg && d.digits != "") {
+		return 0, fmt.Errorf("%s: must be a non-negative integer", where)
+	}
+	if d.cmp(maxSchemaIntDecimal) > 0 || (d.expBig != nil && d.expBig.Sign() > 0) {
+		return 0, fmt.Errorf("%s: integer %s is out of range (max %d)", where, d.String(), math.MaxInt32)
+	}
+	if d.digits == "" {
+		return 0, nil
+	}
+	var n int64
+	for i := 0; i < len(d.digits); i++ {
+		n = n*10 + int64(d.digits[i]-'0')
+	}
+	for i := int64(0); i < d.exp; i++ {
+		n *= 10
+	}
+	return int(n), nil
 }
 
 func schemaDecimal(val any, where string) (jsonDecimal, error) {
@@ -422,14 +443,30 @@ func nodeAcceptedShapes(n *schemaNode) jsonShape {
 		mask &= shapeForJSONValue(n.constVal)
 	}
 	hasCombinator := len(n.allOf) > 0 || len(n.anyOf) > 0 || len(n.oneOf) > 0
-	if len(n.types) == 0 && !n.hasEnum && !n.hasConst && !hasCombinator {
+	hasPositive := len(n.types) > 0 || n.hasEnum || n.hasConst || hasCombinator
+	hasKeywords := false
+	if !hasPositive {
 		objectKeywords := n.properties != nil || len(n.required) > 0 || n.additionalProperties != nil || n.minProperties != nil || n.maxProperties != nil
 		arrayKeywords := n.items != nil || n.minItems != nil || n.maxItems != nil || n.uniqueItems
 		scalarKeywords := n.minLength != nil || n.maxLength != nil || n.pattern != nil ||
 			n.minimum != nil || n.maximum != nil || n.exclusiveMin != nil || n.exclusiveMax != nil
-		if !objectKeywords && (arrayKeywords || scalarKeywords) {
-			mask &^= shapeObject
+		hasKeywords = objectKeywords || arrayKeywords || scalarKeywords
+		if !objectKeywords {
+			// Untyped keyword-only schemas keep whole-document extraction.
+			// An array+scalar mask here would otherwise look like an explicit
+			// container/scalar union and permit extracting arrays from prose.
+			switch {
+			case scalarKeywords:
+				mask &= shapeScalar
+			case arrayKeywords:
+				mask &= shapeArray
+			}
 		}
+	}
+	if n.not != nil && !hasPositive && !hasKeywords {
+		// A not-only schema has no positive container shape evidence; keep
+		// whole-document parsing rather than extracting prose containers.
+		mask &= shapeScalar
 	}
 	for _, child := range n.allOf {
 		mask &= nodeAcceptedShapes(child)

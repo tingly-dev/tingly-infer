@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -198,6 +199,8 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 	}
 	var seen []string
 	var mismatch string
+	var schemaMismatch string
+	var argsMatched bool
 	for _, call := range s.ToolCalls {
 		name := call.Function.Name
 		seen = append(seen, name+"("+truncate(call.Function.Arguments, 80)+")")
@@ -209,28 +212,42 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 		if raw == "" {
 			actual = map[string]any{}
 		} else if err := decodeJSONInto(raw, &actual); err != nil {
-			mismatch = fmt.Sprintf("tool %s arguments are not valid JSON: %v", name, err)
+			if c.toolSchema != nil {
+				schemaMismatch = fmt.Sprintf("tool %s arguments are not valid JSON: %v", name, err)
+			} else {
+				mismatch = fmt.Sprintf("tool %s arguments are not valid JSON: %v", name, err)
+			}
 			continue
 		}
 		obj, ok := actual.(map[string]any)
 		if !ok {
-			mismatch = fmt.Sprintf("tool %s arguments are not a JSON object: %s", name, truncate(raw, 100))
+			if c.toolSchema != nil {
+				schemaMismatch = fmt.Sprintf("tool %s arguments are not a JSON object: %s", name, truncate(raw, 100))
+			} else {
+				mismatch = fmt.Sprintf("tool %s arguments are not a JSON object: %s", name, truncate(raw, 100))
+			}
 			continue
 		}
 		if c.toolSchema != nil {
 			if err := c.toolSchema.Validate(obj); err != nil {
-				mismatch = fmt.Sprintf("tool %s arguments do not match schema: %v", name, err)
+				schemaMismatch = fmt.Sprintf("tool %s arguments do not match schema: %v", name, err)
 				continue
 			}
 			if c.StrictArgsValue() {
 				if err := validateStrictArgs(c.toolSchema.root, obj, "$"); err != nil {
-					mismatch = fmt.Sprintf("tool %s arguments are not strict: %v", name, err)
+					schemaMismatch = fmt.Sprintf("tool %s arguments are not strict: %v", name, err)
 					continue
 				}
 			}
 		}
 		if len(c.Args) == 0 || subsetMatch(c.Args, obj) {
-			return pass(c)
+			if c.toolSchema == nil {
+				return pass(c)
+			}
+			// With schema validation every matching call must be valid, so
+			// remember the args match and finish validating the rest.
+			argsMatched = true
+			continue
 		}
 		for key, want := range c.Args {
 			got, present := obj[key]
@@ -243,6 +260,12 @@ func evalToolCall(c *Check, s Sample) CheckResult {
 				break
 			}
 		}
+	}
+	if schemaMismatch != "" {
+		return fail(c, "%s", schemaMismatch)
+	}
+	if argsMatched {
+		return pass(c)
 	}
 	if mismatch != "" {
 		return fail(c, "%s", mismatch)
@@ -259,7 +282,13 @@ func numericValue(c *Check, text string) (float64, error) {
 			}
 			return 0, fmt.Errorf("field %q not found in output JSON: %s", c.Field, truncate(jsonCompact(root), 120))
 		}
-		if f, ok := toFloatAny(found); ok {
+		if f, isNum, err := toFloatAny(found); isNum {
+			if err != nil {
+				if errors.Is(err, strconv.ErrRange) {
+					return 0, fmt.Errorf("field %q is out of range for float64: %s", c.Field, jsonCompact(found))
+				}
+				return 0, fmt.Errorf("field %q is not a number: %s", c.Field, jsonCompact(found))
+			}
 			if isFinite(f) {
 				return f, nil
 			}
@@ -272,6 +301,9 @@ func numericValue(c *Check, text string) (float64, error) {
 					return 0, fmt.Errorf("field %q is not a finite number: %s", c.Field, jsonCompact(found))
 				}
 				return f, nil
+			}
+			if errors.Is(err, strconv.ErrRange) {
+				return 0, fmt.Errorf("field %q is out of range for float64: %s", c.Field, jsonCompact(found))
 			}
 		}
 		return 0, fmt.Errorf("field %q is not a number: %s", c.Field, jsonCompact(found))
@@ -291,17 +323,17 @@ func isFinite(f float64) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
-func toFloatAny(v any) (float64, bool) {
+func toFloatAny(v any) (float64, bool, error) {
 	switch x := v.(type) {
 	case json.Number:
 		f, err := x.Float64()
-		return f, err == nil
+		return f, true, err
 	case float64:
-		return x, true
+		return x, true, nil
 	case int:
-		return float64(x), true
+		return float64(x), true, nil
 	}
-	return 0, false
+	return 0, false, nil
 }
 
 var numberRE = regexp.MustCompile(`-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?`)
@@ -406,9 +438,13 @@ func isEquationCue(text string, loc []int) bool {
 
 func firstStandaloneAtOrAfter(text string, standalone [][]int, pos int) (string, bool) {
 	for _, loc := range standalone {
-		if loc[0] >= pos {
-			return text[loc[0]:loc[1]], true
+		if loc[0] < pos {
+			continue
 		}
+		if hasSentenceBoundaryBetween(text, pos, loc[0]) {
+			return "", false
+		}
+		return text[loc[0]:loc[1]], true
 	}
 	return "", false
 }
@@ -475,20 +511,22 @@ func equationAsideBoundary(text string, cueStart int) (int, bool) {
 }
 
 func hasProseLetters(text string, start, end int) bool {
-	for i := start; i < end; i++ {
-		c := text[i]
-		if !isASCIILetter(c) {
-			continue
-		}
-		if (c == 'e' || c == 'E') && i > start && isASCIIDigit(text[i-1]) {
+	for i := start; i < end; {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if (r == 'e' || r == 'E') && i > start && isASCIIDigit(text[i-1]) {
 			if i+1 < end && isASCIIDigit(text[i+1]) {
+				i += size
 				continue
 			}
 			if i+2 < end && (text[i+1] == '+' || text[i+1] == '-') && isASCIIDigit(text[i+2]) {
+				i += size
 				continue
 			}
 		}
-		return true
+		if unicode.IsLetter(r) {
+			return true
+		}
+		i += size
 	}
 	return false
 }
@@ -823,25 +861,31 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 	if shape&(shapeObject|shapeArray) == 0 {
 		return nil, false
 	}
-	fenced := false
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
-			body := trimmed[nl+1:]
-			if end := strings.Index(body, "```"); end >= 0 {
-				body = body[:end]
+			bodyRaw := trimmed[nl+1:]
+			rest := ""
+			if end := strings.Index(bodyRaw, "```"); end >= 0 {
+				rest = bodyRaw[end+3:]
+				bodyRaw = bodyRaw[:end]
 			}
-			trimmed = strings.TrimSpace(body)
-			fenced = true
-		}
-	}
-	if fenced {
-		if v, ok := decodeJSONValueStringStrict(trimmed); ok {
-			// Fences may wrap object/array answers, but scalar candidates must
-			// be the whole trimmed answer (matching pure scalar schemas).
-			if matches(v) && valueJSONShape(v)&(shapeObject|shapeArray) != 0 {
-				return v, true
+			body := strings.TrimSpace(bodyRaw)
+			if v, ok := decodeJSONValueStringStrict(body); ok {
+				// Fences may wrap object/array answers, but scalar candidates
+				// must be the whole trimmed answer (matching pure scalar
+				// schemas). A wrong-shape or unaccepted fenced value must not
+				// stop extraction of a later candidate.
+				if matches(v) && valueJSONShape(v)&(shapeObject|shapeArray) != 0 {
+					return v, true
+				}
+				trimmed = rest
+			} else if rest != "" {
+				// The fenced block may hold several values or be malformed;
+				// scan its contents together with what follows the fence.
+				trimmed = bodyRaw + "\n" + rest
+			} else {
+				trimmed = bodyRaw
 			}
-			return nil, false
 		}
 	}
 	for i := 0; i < len(trimmed); {
@@ -911,14 +955,26 @@ func looksLikeJSONContainerStart(s string) bool {
 }
 
 func looksLikeMalformedField(s string) bool {
-	i := 0
-	if i >= len(s) || (!isASCIILetter(s[i]) && s[i] != '_') {
+	if s == "" {
 		return false
 	}
-	for i < len(s) && (isASCIILetter(s[i]) || isASCIIDigit(s[i]) || s[i] == '_') {
-		i++
+	if s[0] == '{' || s[0] == '[' {
+		return true
 	}
-	return i < len(s) && s[i] == ':'
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case ':':
+			return true
+		case '{', '[', '}', ']', '"':
+			return false
+		}
+		if isSentenceBoundaryRune(r) {
+			return false
+		}
+		i += size
+	}
+	return false
 }
 
 // resumeAfterMalformedContainer decides whether scanning can recover from an

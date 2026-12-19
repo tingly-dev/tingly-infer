@@ -165,7 +165,7 @@ Flags:
 | `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table and all diagnostic lines go to stderr) |
 | `--baseline <file>` | Compare against this baseline file (implies `--compare`; single suite only) |
 | `--compare` | Compare with the baseline resolved under `--baseline-dir` (exact engine/version first, then the newest same-model baseline) and apply thresholds |
-| `--record-baseline <path>` | Write baselines for the run: a `.json` file for one suite, or a directory writing `<suite>.<model>.<engine>-<version>.json` per suite |
+| `--record-baseline <path>` | Write baselines for the run: a `.json` file when only one suite is runnable (skipped suites do not count), or a directory writing `<suite>.<model>.<engine>-<version>.json` per suite |
 | `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
@@ -349,9 +349,9 @@ Fields not used by a type are rejected at load time.
 | `exact` | `value`, optional `case_sensitive` (default true), optional `field` | Trimmed answer equals trimmed `value` (outer whitespace ignored) |
 | `contains` | `value` (must be non-empty), optional `case_sensitive` | Answer contains `value` |
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
-| `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value |
-| `tool_call` | `tool`, optional `args`, optional `validate_schema`, optional `strict_args` | Some returned tool call has that name and arguments containing every expected key; nested objects match as subsets, arrays and scalars are equal, numbers compare numerically. With `validate_schema: true`, the matched call's arguments object must also validate against the named tool's declared `options.tools[].function.parameters` schema (see below) |
-| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, explicit answer cues (`answer`/`答案`, including underscore labels like `final_answer`) win, using the first standalone token after the last such cue; otherwise the last secondary word cue (`result`/`results`/`total`/`结果`, excluding identifiers like `subtotal`) or equation cue (`equals`/`=`/`等于`, excluding comparisons like `>=`) selects its first standalone token / lone-result side; else the first standalone token. Standalone means not preceded by an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`; trailing unit letters like `42ms`/`3.5s` are allowed, while radix prefixes, incomplete exponents and ordinals are not. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal outside float64 range fails with a range error |
+| `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used; a wrong-shape or rejected fenced value does not stop scanning later prose/fences); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value, including untyped keyword-only schemas (e.g. `{minLength: 5}`, `{items: ...}`) and `not`-only schemas |
+| `tool_call` | `tool`, optional `args`, optional `validate_schema`, optional `strict_args` | At least one returned call has that name and arguments containing every expected key (nested objects match as subsets, arrays and scalars are equal, numbers compare numerically); with `validate_schema: true`, every returned call with that name must have a JSON-object arguments value validating against the named tool's declared `options.tools[].function.parameters` schema (see below), and `strict_args` applies to every such call too |
+| `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, explicit answer cues (`answer`/`答案`, including underscore labels like `final_answer`) win, using the first standalone token after the last such cue in the same sentence; otherwise the last secondary word cue (`result`/`results`/`total`/`结果`, excluding identifiers like `subtotal`) or equation cue (`equals`/`=`/`等于`, excluding comparisons like `>=`) selects its first standalone token in the same sentence / lone-result side; else the first standalone token. Standalone means not preceded by an ASCII letter, digit or underscore, not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`; trailing unit letters like `42ms`/`3.5s` are allowed, while radix prefixes, incomplete exponents and ordinals are not. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal or field value outside float64 range fails with a range error (`out of range`) |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
 
@@ -363,17 +363,24 @@ numeric first path segment may be an array index or an object key (for example
 `0.value`), so both roots are accepted, and extraction continues to a later
 container when the first one lacks the field; non-numeric paths stop at the
 first matching container); a wrong-shape container appearing before a valid
-one is skipped as a whole, and values nested inside malformed or truncated
-containers are not used: prose `{`/`[` that do not begin JSON are skipped, and
-a container opener swallowed inside a malformed candidate's string state
-resumes there, so quoted stray braces before a later complete value are found
-while malformed or truncated JSON containers are not entered.
+one is skipped as a whole (including a fenced wrong-shape or rejected value,
+which does not stop scanning later prose or fences), and values nested inside
+malformed or truncated containers are not used: prose `{`/`[` that do not
+begin JSON are skipped, malformed object keys starting with digits, quoted
+text, spaces or another opener still count as container attempts so nested
+values are not extracted from them, and a container opener swallowed inside a
+malformed candidate's string state resumes there, so quoted stray braces
+before a later complete value are found while malformed or truncated JSON
+containers are not entered.
 Scalar and other non-object schemas
-(`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`) require the whole
-trimmed answer to be one JSON value, so `42 because ...` or a fenced scalar
-does not pass. In a union that accepts both containers and scalars, fenced and
-prose extraction applies only to object/array candidates; scalar candidates
-still require the whole trimmed answer so a fenced scalar fails consistently.
+(`integer`, `string`, `array`, scalar `enum`/`oneOf`/`anyOf`, untyped
+keyword-only schemas such as `{minLength: 5}` or `{items: ...}`, and
+`not`-only schemas) require the whole trimmed answer to be one JSON value, so
+`42 because ...`, a prose/fenced array for `{minLength: 5}`, or a fenced
+scalar does not pass. In an explicit union that accepts both containers and
+scalars, fenced and prose extraction applies only to object/array candidates;
+scalar candidates still require the whole trimmed answer so a fenced scalar
+fails consistently.
 Without `field`, `numeric` selects among standalone numeric
 tokens: a literal not preceded by an ASCII letter, digit or underscore (so
 `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
@@ -383,17 +390,21 @@ and ordinals (`2nd`) are not standalone numbers. Explicit `answer`/`答案` cues
 (including underscore labels like `final_answer` and `answer_value`) take
 precedence over secondary `result`/`results`/`total`/`结果` cues (including
 `total_count` but not identifiers like `subtotal`), so a trailing `Total time:
-3` does not replace `The answer is 42`. For secondary word cues and equation
-cues, considered from right to left: a word cue uses the first standalone
-token after it; otherwise an equation cue (`equals`, `=`, `等于`; comparisons
-such as `>=`, `!=` and `==` are excluded) picks the lone-result side: the side
+3` does not replace `The answer is 42`. Cue lookup is bounded to the cue's own
+sentence, so a later sentence's numbers do not satisfy an earlier cue (for
+example `Result is unknown. 10 - 8 = 2` falls through to the equation and
+selects 2). For secondary word cues and equation cues, considered from right
+to left: a word cue uses the first standalone token after it in the same
+sentence; otherwise an equation cue (`equals`, `=`, `等于`; comparisons such
+as `>=`, `!=` and `==` are excluded) picks the lone-result side: the side
 with fewer standalone tokens, ties preferring the right side, with sentence
 punctuation bounding both sides and trailing comma/colon bounding only the
 right side, so both `17 + 25 = 42` and `42 = 6 * 7` select 42. An equation in a
 trailing explanatory clause after comma/colon or an opening parenthesis with
-prose words (`42 (check: 10 - 8 = 2)`, `42, and note 1 + 1 = 2`) yields the
-last standalone token before that clause, and an equation only supersedes an
-earlier secondary word cue in the same sentence. If no cue applies, the first
+prose words (`42 (check: 10 - 8 = 2)`, `42, and note 1 + 1 = 2`, or CJK prose
+such as `总计 42（检查：10 - 8 = 2）`) yields the last standalone token before
+that clause, and an equation only supersedes an earlier secondary word cue in
+the same sentence. If no cue applies, the first
 standalone token is used. This keeps simple answers such as `42` and
 `The answer is 42.`, lets a final answer after reasoning win, and ignores
 numbers in trailing parentheticals or unit conversions. A selected overflowing
@@ -410,9 +421,13 @@ as literal JSON numbers rather than decoded through float64 for `json_schema`
 checks, `options.response_format.schema` and
 `options.tools[].function.parameters`, so exact-decimal bounds and huge
 exponents such as `1e400` reach the validator and runtime unchanged (quoted
-scalars stay strings). YAML anchors/aliases and merge keys (`<<`) are expanded
-with YAML override precedence, duplicate mapping keys are rejected, and alias
-expansion is bounded to prevent bombs.
+scalars stay strings). Schema integer keywords (`minItems`, `maxItems`,
+`minLength`, `maxLength`, `minProperties`, `maxProperties`) also parse exact
+decimals: exact integers such as `1e2` are accepted, while fractional,
+negative or out-of-range values are rejected with an explicit `out of range`
+diagnostic rather than a generic integer error. YAML anchors/aliases and merge
+keys (`<<`) are expanded with YAML override precedence, duplicate mapping keys
+are rejected, and alias expansion is bounded to prevent bombs.
 
 The JSON Schema validator supports the deterministic subset: `type` (string or
 array), `properties`, `required`, `additionalProperties` (boolean or schema),

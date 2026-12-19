@@ -525,7 +525,7 @@ func runEval(args []string, out io.Writer) error {
 				fmt.Fprintf(statusOut, "skipped baseline for %s: %s\n", sr.Suite, sr.SkipReason)
 				continue
 			}
-			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], n, fingerprints[i])
+			target, err := baselineTarget(*recordPath, suites[i].Name, modelNames[i], runnable, fingerprints[i])
 			if err != nil {
 				return &evalExitError{code: evalExitUsage, msg: err.Error()}
 			}

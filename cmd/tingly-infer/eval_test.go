@@ -333,6 +333,59 @@ func TestEvalCLIHTTPErrorResponse(t *testing.T) {
 	}
 }
 
+func TestEvalCLIRecordBaselineSingleRunnableSuiteWithSkipped(t *testing.T) {
+	dir := t.TempDir()
+	writeEvalSuite(t, dir, "runnable.yaml", evalTestSuite)
+	writeEvalSuite(t, dir, "skipped.yaml", `
+suite: lora_skip
+version: 1
+model_hint:
+  catalog: qwen2.5-0.5b
+  env: TINGLY_QWEN
+  adapter_env: TINGLY_EVAL_CLI_LORA
+  adapter: astro
+cases:
+  - id: base
+    tags: [lora]
+    messages: [{role: user, content: hi}]
+    checks:
+      - {type: contains, name: hi, value: hi}
+`)
+	t.Setenv("TINGLY_EVAL_CLI_LORA", "")
+	t.Setenv("TINGLY_LORA", "")
+	_, srv := newEvalFakeServer(t, "served")
+	baselinePath := filepath.Join(dir, "recorded.json")
+	code, out, msg := invokeEval(t, "--suite", "all", "--suite-dir", dir, "--model", "served",
+		"--http", srv.URL, "--record-baseline", baselinePath)
+	if code != 0 {
+		t.Fatalf("record with skipped suite: code %d msg %q out %s", code, msg, out)
+	}
+	info, err := os.Stat(baselinePath)
+	if err != nil {
+		t.Fatalf("baseline file missing: %v\noutput:\n%s", err, out)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("single runnable suite baseline path is not a regular file: mode %v", info.Mode())
+	}
+	raw, err := os.ReadFile(baselinePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var base struct {
+		Schema string `json:"schema"`
+		Suite  string `json:"suite"`
+	}
+	if err := json.Unmarshal(raw, &base); err != nil {
+		t.Fatalf("baseline is not JSON: %v", err)
+	}
+	if base.Schema != "tingly-infer/eval-baseline-v1" || base.Suite != "cli_suite" {
+		t.Fatalf("baseline header: %+v", base)
+	}
+	if !strings.Contains(out, "recorded baseline") || !strings.Contains(out, "skipped baseline for lora_skip") {
+		t.Fatalf("record output:\n%s", out)
+	}
+}
+
 func TestEvalCLISkippedAdapterSuite(t *testing.T) {
 	dir := t.TempDir()
 	src := `
