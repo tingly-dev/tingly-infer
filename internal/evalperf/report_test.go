@@ -3,6 +3,8 @@ package evalperf
 import (
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -628,5 +630,31 @@ func TestComputeDegradationUsesConcurrencyOne(t *testing.T) {
 func TestReportDateParses(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, sampleReport().GeneratedAt); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSampleReportGolden(t *testing.T) {
+	data, err := MarshalReport(sampleReport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	goldenPath := filepath.Join("testdata", "golden", "sample-report.json")
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(goldenPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if string(data) != string(want) {
+		t.Fatalf("golden mismatch:\ngot:\n%s\nwant:\n%s", data, want)
+	}
+	if _, err := ParseReport(data); err != nil {
+		t.Fatalf("golden report rejected: %v", err)
 	}
 }

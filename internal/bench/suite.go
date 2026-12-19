@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
@@ -111,7 +112,7 @@ func (s Suite) runModel(out io.Writer, dir, host string, m Model, opts infer.CPU
 	if m.SHA256 != "" && m.SHA256 != r.ModelInfo().SHA256 {
 		return errors.New("unexpected digest")
 	}
-	row := record{Schema: "tingly-infer/suite-v1", Label: m.Name, Host: host, Workloads: len(s.Models) * len(s.Cases)}
+	row := record{Schema: artifact.BenchSuiteSchema, Label: m.Name, Host: host, Workloads: len(s.Models) * len(s.Cases)}
 	for _, c := range s.Cases {
 		if err := measure(out, r, load, rounds, timeout, c, row); err != nil {
 			return fmt.Errorf("case %s: %w", c.Name, err)

@@ -5,37 +5,26 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
+	"github.com/tingly-dev/tingly-infer/internal/engineversion"
 )
 
 const (
 	// ReportSchema identifies the JSON report envelope.
-	ReportSchema = "tingly-infer/eval-report-v1"
+	ReportSchema = artifact.EvalReportSchema
 	// BaselineSchema identifies a committed baseline file.
-	BaselineSchema = "tingly-infer/eval-baseline-v1"
+	BaselineSchema = artifact.EvalBaselineSchema
 )
 
-// Fingerprint records what produced a report. Mismatches warn and never block.
-type Fingerprint struct {
-	ModelSHA256     string         `json:"model_sha256"`
-	ProjectorSHA256 string         `json:"projector_sha256,omitempty"`
-	AdapterSHA256   string         `json:"adapter_sha256,omitempty"`
-	Quant           string         `json:"quant"`
-	Engine          string         `json:"engine"`
-	EngineVersion   string         `json:"engine_version"`
-	RuntimeVersion  string         `json:"runtime_version"`
-	Config          map[string]any `json:"config"`
-	Hardware        Hardware       `json:"hardware"`
-	OS              string         `json:"os"`
-	Date            string         `json:"date"`
-}
+// Fingerprint records what produced a report. It is the shared
+// internal/artifact fingerprint so quality baselines, eval-perf reports and
+// benchmark artifacts all use the same self-describing schema. Mismatches warn
+// and never block.
+type Fingerprint = artifact.Fingerprint
 
-// IsZero reports whether no fingerprint information was recorded.
-func (f Fingerprint) IsZero() bool {
-	return f.ModelSHA256 == "" && f.ProjectorSHA256 == "" && f.AdapterSHA256 == "" && f.Quant == "" && f.Engine == "" &&
-		f.EngineVersion == "" && f.RuntimeVersion == "" && len(f.Config) == 0 && f.Hardware == (Hardware{}) && f.OS == "" && f.Date == ""
-}
-
-// BuildFingerprint assembles the fingerprint for one run.
+// BuildFingerprint assembles the fingerprint for one run through the shared
+// artifact builder, which fills the host/OS/Go-version fields consistently.
 func BuildFingerprint(info EngineInfo, config map[string]any, runtimeVersion string, now time.Time) Fingerprint {
 	cfg := make(map[string]any, len(config)+2)
 	for k, v := range config {
@@ -51,19 +40,26 @@ func BuildFingerprint(info EngineInfo, config map[string]any, runtimeVersion str
 	if g, ok := cfg["gpu_device"].(string); ok && g != "" {
 		gpu = g
 	}
-	return Fingerprint{
-		ModelSHA256:     info.ModelSHA256,
+	model := artifact.Model{
+		Name:            info.ModelID,
+		ID:              info.ModelID,
+		Architecture:    info.ModelArchitecture,
+		Family:          info.ModelArchitecture,
+		SHA256:          info.ModelSHA256,
+		Quantization:    info.Quant,
 		ProjectorSHA256: info.ProjectorSHA256,
 		AdapterSHA256:   info.AdapterSHA256,
-		Quant:           info.Quant,
-		Engine:          info.Engine,
-		EngineVersion:   info.EngineVersion,
-		RuntimeVersion:  runtimeVersion,
-		Config:          cfg,
-		Hardware:        DetectHardware(gpu),
-		OS:              OSName(),
-		Date:            now.UTC().Format(time.RFC3339),
 	}
+	return artifact.Build(artifact.BuildInput{
+		Model:          model,
+		Engine:         info.Engine,
+		EngineVersion:  info.EngineVersion,
+		ModuleVersion:  engineversion.GoInfer(),
+		RuntimeVersion: runtimeVersion,
+		Config:         cfg,
+		GPU:            gpu,
+		Date:           now,
+	})
 }
 
 // TagSummary counts passed and total cases for one tag.
@@ -453,6 +449,12 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 	scalar("engine_version", base.EngineVersion, cur.EngineVersion, true)
 	scalar("runtime_version", base.RuntimeVersion, cur.RuntimeVersion, false)
 	scalar("os", base.OS, cur.OS, false)
+	optional("os_version", base.OSVersion, cur.OSVersion)
+	optional("arch", base.Arch, cur.Arch)
+	optional("model_revision", base.ModelRevision, cur.ModelRevision)
+	optional("model_family", base.ModelFamily, cur.ModelFamily)
+	optional("go_version", base.GoVersion, cur.GoVersion)
+	optional("module_version", base.ModuleVersion, cur.ModuleVersion)
 	scalar("hardware.cpu_model", base.Hardware.CPUModel, cur.Hardware.CPUModel, false)
 	if base.Hardware.Cores == 0 {
 		warn = append(warn, "baseline fingerprint is missing hardware.cores")

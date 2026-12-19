@@ -1,0 +1,91 @@
+{
+  "schema": "tingly-infer/bench-mlx-v1",
+  "generated_at": "2026-12-19T02:21:00Z",
+  "fingerprint": {
+    "model_name": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+    "model_revision": "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3",
+    "model_family": "qwen2",
+    "quant": "4-bit group 64 affine",
+    "engine": "mlx",
+    "engine_version": "0.32.5",
+    "go_version": "go1.27.4",
+    "module_version": "0.32.5",
+    "runtime_version": "go1.27.4 mlx=0.32.5",
+    "config": {
+      "blas_threads": "unset (library default)",
+      "device": "gpu",
+      "executor_threads": 1,
+      "mlx_c_commit": "3a6834635226a4c3d72135ade8a5cbc8fd2cfd76",
+      "prompts": [
+        128,
+        1024
+      ],
+      "steps": 16,
+      "threads": 12
+    },
+    "hardware": {
+      "cpu_model": "Apple M2 Max",
+      "cores": 12,
+      "ram_bytes": 68719476736,
+      "gpu": "Apple M2 Max",
+      "loadavg_start": [
+        1.25,
+        2.5,
+        3.75
+      ],
+      "loadavg_end": [
+        1.5,
+        2.6,
+        3.8
+      ],
+      "shared_host": true
+    },
+    "os": "darwin/arm64",
+    "os_version": "macOS 15.5 (24F74)",
+    "arch": "arm64",
+    "date": "2026-12-19T02:21:00Z"
+  },
+  "model": {
+    "name": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+    "id": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+    "architecture": "qwen2",
+    "sha256": "",
+    "quantization": "4-bit group 64 affine",
+    "file_bytes": 281161472,
+    "file_mib": 268.137,
+    "repo": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+    "revision": "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3",
+    "family": "qwen2"
+  },
+  "load_seconds": 0.066154542,
+  "warmup_seconds": 0.038487542,
+  "mlx_active_bytes_after_load": 281161472,
+  "cases": [
+    {
+      "prompt_tokens": 128,
+      "load1": 1.25,
+      "prefill_seconds": 0.020276167,
+      "prefill_tokens_per_second": 6312.830230684132,
+      "ttft_seconds": 0.026873125,
+      "decode_steps": 16,
+      "decode_seconds": 0.095207333,
+      "decode_tokens_per_second": 168.05428212131517,
+      "mlx_peak_bytes": 499183606,
+      "rss_bytes": 300000000,
+      "rss_peak_bytes": 400000000
+    },
+    {
+      "prompt_tokens": 1024,
+      "load1": 1.3,
+      "prefill_seconds": 0.111348792,
+      "prefill_tokens_per_second": 9196.327877539974,
+      "ttft_seconds": 0.118011042,
+      "decode_steps": 16,
+      "decode_seconds": 0.090162584,
+      "decode_tokens_per_second": 177.4572033117418,
+      "mlx_peak_bytes": 1299328944,
+      "rss_bytes": 350000000,
+      "rss_peak_bytes": 500000000
+    }
+  ]
+}

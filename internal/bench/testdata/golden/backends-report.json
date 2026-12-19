@@ -1,0 +1,183 @@
+{
+  "schema": "tingly-infer/backends-v1",
+  "generated_at": "2026-12-19T02:21:00Z",
+  "fingerprint": {
+    "model_name": "qwen2.5-0.5b-instruct",
+    "model_family": "qwen2",
+    "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "quant": "Q8_0",
+    "engine": "llama+goinfer-cpu",
+    "engine_version": "b13171+v0.27.0",
+    "go_version": "go1.27.4",
+    "module_version": "v0.27.0",
+    "runtime_version": "go1.27.4 goinfer=v0.27.0",
+    "config": {
+      "context": 2048,
+      "engines": [
+        "llama",
+        "cpu"
+      ],
+      "prompts": [
+        128
+      ],
+      "repetitions": 3,
+      "threads": 8,
+      "tokens": 64
+    },
+    "hardware": {
+      "cpu_model": "Apple M2 Max",
+      "cores": 12,
+      "ram_bytes": 68719476736,
+      "gpu": "Apple M2 Max",
+      "loadavg_start": [
+        1.25,
+        2.5,
+        3.75
+      ],
+      "loadavg_end": [
+        1.5,
+        2.6,
+        3.8
+      ],
+      "shared_host": true
+    },
+    "os": "darwin/arm64",
+    "os_version": "macOS 15.5 (24F74)",
+    "arch": "arm64",
+    "date": "2026-12-19T02:21:00Z"
+  },
+  "machine": {
+    "host": "m2max.local",
+    "os": "darwin",
+    "os_version": "macOS 15.5 (24F74)",
+    "arch": "arm64",
+    "go": "go1.27.4",
+    "cpu": "Apple M2 Max",
+    "cores": 12,
+    "ram_bytes": 68719476736,
+    "gpu": "Apple M2 Max",
+    "loadavg_start": [
+      1.25,
+      2.5,
+      3.75
+    ],
+    "loadavg_end": [
+      1.5,
+      2.6,
+      3.8
+    ]
+  },
+  "model": {
+    "template_source": "",
+    "renderer": "",
+    "template_sha256": "",
+    "id": "qwen2.5-0.5b-instruct",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pinned": false,
+    "name": "",
+    "architecture": "qwen2",
+    "file_type": 0,
+    "quantization": "Q8_0",
+    "context": 0,
+    "tokenizer": "",
+    "pre_tokenizer": "",
+    "template": "",
+    "adapter": "",
+    "native_tokenizer": false,
+    "max_context": 0,
+    "llama_only": false,
+    "tools": false,
+    "thinking": false,
+    "sequences": false,
+    "vision": false,
+    "identity": ""
+  },
+  "context": 2048,
+  "tokens": 64,
+  "repetitions": 3,
+  "threads": 8,
+  "engines": [
+    {
+      "engine": "llama",
+      "kind": "llama",
+      "engine_version": "b13171",
+      "status": "ok",
+      "load_ms": 1500,
+      "peak_rss_mib": 800,
+      "reps": 3,
+      "prompts": [
+        {
+          "name": "128",
+          "target_tokens": 128,
+          "prompt_tokens": 128,
+          "reps": null,
+          "ttft_ms": {
+            "median": 15,
+            "min": 10,
+            "max": 20,
+            "n": 2
+          },
+          "prefill_tokens_per_second": {
+            "median": 150,
+            "min": 100,
+            "max": 200,
+            "n": 2
+          },
+          "decode_tokens_per_second": {
+            "median": 55,
+            "min": 50,
+            "max": 60,
+            "n": 2
+          },
+          "wall_ms": {
+            "median": 950,
+            "min": 900,
+            "max": 1000,
+            "n": 2
+          }
+        }
+      ]
+    },
+    {
+      "engine": "cpu",
+      "kind": "cpu",
+      "engine_version": "v0.27.0",
+      "status": "ok",
+      "load_ms": 1400,
+      "peak_rss_mib": 810,
+      "reps": 3,
+      "prompts": [
+        {
+          "name": "128",
+          "target_tokens": 128,
+          "prompt_tokens": 128,
+          "reps": null,
+          "ttft_ms": {
+            "median": 10,
+            "min": 9,
+            "max": 11,
+            "n": 2
+          },
+          "prefill_tokens_per_second": {
+            "median": 115,
+            "min": 110,
+            "max": 120,
+            "n": 2
+          },
+          "decode_tokens_per_second": {
+            "median": 62,
+            "min": 61,
+            "max": 63,
+            "n": 2
+          },
+          "wall_ms": {
+            "median": 890,
+            "min": 880,
+            "max": 900,
+            "n": 2
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -7,18 +7,21 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/engineversion"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 // BackendsSchema identifies the backend comparison report.
-const BackendsSchema = "tingly-infer/backends-v1"
+const BackendsSchema = artifact.BenchBackendsSchema
 
 // Engine kinds in a backend comparison.
 const (
@@ -139,14 +142,15 @@ type PromptResult struct {
 // EngineResult is one row of the comparison. A clean refusal carries Status
 // unavailable and Reason instead of measurements.
 type EngineResult struct {
-	Engine     string         `json:"engine"`
-	Kind       string         `json:"kind"`
-	Status     string         `json:"status"`
-	Reason     string         `json:"reason,omitempty"`
-	LoadMS     float64        `json:"load_ms,omitempty"`
-	PeakRSSMiB float64        `json:"peak_rss_mib,omitempty"`
-	Reps       int            `json:"reps"`
-	Prompts    []PromptResult `json:"prompts,omitempty"`
+	Engine        string         `json:"engine"`
+	Kind          string         `json:"kind"`
+	EngineVersion string         `json:"engine_version,omitempty"`
+	Status        string         `json:"status"`
+	Reason        string         `json:"reason,omitempty"`
+	LoadMS        float64        `json:"load_ms,omitempty"`
+	PeakRSSMiB    float64        `json:"peak_rss_mib,omitempty"`
+	Reps          int            `json:"reps"`
+	Prompts       []PromptResult `json:"prompts,omitempty"`
 	// Adjusted carries the calibrated texts of a Calibrate run.
 	Adjusted []PromptCase `json:"adjusted_prompts,omitempty"`
 }
@@ -157,27 +161,132 @@ type EngineResult struct {
 type Machine struct {
 	Host         string    `json:"host"`
 	OS           string    `json:"os"`
+	OSVersion    string    `json:"os_version,omitempty"`
 	Arch         string    `json:"arch"`
 	Go           string    `json:"go"`
 	CPU          string    `json:"cpu"`
 	Cores        int       `json:"cores"`
+	RAMBytes     uint64    `json:"ram_bytes,omitempty"`
+	GPU          string    `json:"gpu,omitempty"`
 	LoadAvgStart []float64 `json:"loadavg_start"`
 	LoadAvgEnd   []float64 `json:"loadavg_end"`
 }
 
 // Report is the complete comparison: the table is derived from it and the
-// JSON is this value.
+// JSON is this value. Fingerprint is the shared self-describing metadata
+// block (model, engines, config and machine provenance).
 type BackendsReport struct {
-	Schema      string          `json:"schema"`
-	GeneratedAt string          `json:"generated_at"`
-	Machine     Machine         `json:"machine"`
-	Model       infer.ModelInfo `json:"model"`
-	Library     string          `json:"library,omitempty"`
-	Context     int             `json:"context"`
-	Tokens      int             `json:"tokens"`
-	Repetitions int             `json:"repetitions"`
-	Threads     int             `json:"threads"`
-	Engines     []EngineResult  `json:"engines"`
+	Schema      string               `json:"schema"`
+	GeneratedAt string               `json:"generated_at"`
+	Fingerprint artifact.Fingerprint `json:"fingerprint"`
+	Machine     Machine              `json:"machine"`
+	Model       infer.ModelInfo      `json:"model"`
+	Library     string               `json:"library,omitempty"`
+	Context     int                  `json:"context"`
+	Tokens      int                  `json:"tokens"`
+	Repetitions int                  `json:"repetitions"`
+	Threads     int                  `json:"threads"`
+	Engines     []EngineResult       `json:"engines"`
+}
+
+// BuildBackendsFingerprint assembles the unified metadata block for a backend
+// comparison report from its model, engines, configuration and machine
+// description.
+func BuildBackendsFingerprint(r BackendsReport, loadStart, loadEnd []float64, date time.Time) artifact.Fingerprint {
+	var names, versions, labels []string
+	seenName := map[string]bool{}
+	targets := []int{}
+	seenTarget := map[int]bool{}
+	for _, e := range r.Engines {
+		name := e.Engine
+		if e.Kind == KindCPU {
+			name = "goinfer-cpu"
+		}
+		if !seenName[name] {
+			seenName[name] = true
+			names = append(names, name)
+		}
+		labels = append(labels, e.Engine)
+		if e.EngineVersion != "" {
+			versions = append(versions, e.EngineVersion)
+		}
+		for _, p := range e.Prompts {
+			if p.TargetTokens > 0 && !seenTarget[p.TargetTokens] {
+				seenTarget[p.TargetTokens] = true
+				targets = append(targets, p.TargetTokens)
+			}
+		}
+	}
+	sort.Ints(targets)
+	if len(loadStart) == 0 {
+		loadStart = r.Machine.LoadAvgStart
+	}
+	if len(loadEnd) == 0 {
+		loadEnd = r.Machine.LoadAvgEnd
+	}
+	osVersion := r.Machine.OSVersion
+	host := artifact.Host{
+		OS:        r.Machine.OS,
+		OSVersion: osVersion,
+		Arch:      r.Machine.Arch,
+		CPUModel:  r.Machine.CPU,
+		Cores:     r.Machine.Cores,
+		RAMBytes:  r.Machine.RAMBytes,
+		LoadAvg:   loadStart,
+		GPU:       r.Machine.GPU,
+	}
+	quant := r.Model.Quantization
+	if quant == "" {
+		quant = "unknown"
+	}
+	model := artifact.Model{
+		Name:         r.Model.ID,
+		ID:           r.Model.ID,
+		Architecture: r.Model.Architecture,
+		Family:       r.Model.Architecture,
+		SHA256:       r.Model.SHA256,
+		Quantization: quant,
+	}
+	cfg := map[string]any{
+		"threads":     r.Threads,
+		"context":     r.Context,
+		"tokens":      r.Tokens,
+		"repetitions": r.Repetitions,
+		"engines":     labels,
+	}
+	if len(targets) > 0 {
+		cfg["prompts"] = targets
+	}
+	if r.Library != "" {
+		cfg["library"] = r.Library
+	}
+	goVersion := r.Machine.Go
+	if goVersion == "" {
+		goVersion = runtime.Version()
+	}
+	runtimeVersion := goVersion
+	if mv := engineversion.GoInfer(); mv != "" {
+		runtimeVersion += " goinfer=" + mv
+	}
+	engineVersion := strings.Join(versions, "+")
+	if engineVersion == "" {
+		engineVersion = "unknown"
+	}
+	return artifact.Build(artifact.BuildInput{
+		Model:          model,
+		Engine:         strings.Join(names, "+"),
+		EngineVersion:  engineVersion,
+		ModuleVersion:  engineversion.GoInfer(),
+		RuntimeVersion: runtimeVersion,
+		GoVersion:      goVersion,
+		Config:         cfg,
+		GPU:            r.Machine.GPU,
+		SharedHost:     true,
+		Date:           date,
+		LoadAvgStart:   loadStart,
+		LoadAvgEnd:     loadEnd,
+		Host:           &host,
+	})
 }
 
 // BuildPrompt builds a deterministic filler prompt of roughly target tokens.
@@ -273,7 +382,7 @@ type chatRuntime interface {
 // configured repetitions. Errors that mean the engine cannot run at all are
 // reported as unavailable so the caller can continue with the others.
 func Measure(cfg Config) EngineResult {
-	res := EngineResult{Engine: cfg.Engine.Name, Kind: cfg.Engine.Kind, Reps: cfg.Repetitions}
+	res := EngineResult{Engine: cfg.Engine.Name, Kind: cfg.Engine.Kind, EngineVersion: engineVersionOf(cfg), Reps: cfg.Repetitions}
 	if cfg.Engine.Kind == KindLlama && cfg.Library == "" {
 		res.Status, res.Reason = StatusUnavailable, "no llama.cpp library: pass -lib or set YZMA_LIB"
 		return res
@@ -406,23 +515,25 @@ func floats(reps []Rep, pick func(Rep) float64) []float64 {
 	return out
 }
 
-// peakRSSMiB reads the process high-water mark. The llama.cpp and GoInfer
-// allocations are native and included, which is the point of the column.
 func peakRSSMiB() float64 {
-	if data, err := os.ReadFile("/proc/self/status"); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if !strings.HasPrefix(line, "VmHWM:") {
-				continue
-			}
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				if kb, err := strconv.ParseFloat(fields[1], 64); err == nil {
-					return kb / 1024
-				}
-			}
-		}
+	if bytes := artifact.ProcessPeakRSS(); bytes > 0 {
+		return float64(bytes) / (1 << 20)
 	}
 	return 0
+}
+
+func engineVersionOf(cfg Config) string {
+	switch cfg.Engine.Kind {
+	case KindLlama:
+		if v := engineversion.Llama(cfg.Library, llamapack.Version); v != "" {
+			return v
+		}
+	case KindCPU:
+		if v := engineversion.GoInfer(); v != "" {
+			return v
+		}
+	}
+	return "unknown"
 }
 
 // FormatTable renders the comparison for a terminal: one summary table and
@@ -569,24 +680,6 @@ func orNone(s string) string {
 	return s
 }
 
-// ReadLoadAvg returns the /proc/loadavg three values, or nil when the host
-// does not expose them.
-func ReadLoadAvg() []float64 {
-	data, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
-		return nil
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) < 3 {
-		return nil
-	}
-	out := make([]float64, 0, 3)
-	for _, f := range fields[:3] {
-		v, err := strconv.ParseFloat(f, 64)
-		if err != nil {
-			return nil
-		}
-		out = append(out, v)
-	}
-	return out
-}
+// ReadLoadAvg returns the host's 1/5/15-minute load averages through the
+// shared artifact host probe, or nil when the platform does not expose them.
+func ReadLoadAvg() []float64 { return artifact.LoadAvg() }

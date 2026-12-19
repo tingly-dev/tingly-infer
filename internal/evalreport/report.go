@@ -20,14 +20,16 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/internal/benchmlx"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 )
 
 const (
 	// ReportSchema identifies the combined JSON comparison document.
-	ReportSchema = "tingly-infer/eval-comparison-v1"
+	ReportSchema = artifact.EvalComparisonSchema
 
 	FormatTable    = "table"
 	FormatMarkdown = "md"
@@ -64,10 +66,20 @@ type PerfBaseline struct {
 	Report evalperf.Report
 }
 
+// BenchBaseline is one loaded MLX benchmark report (including legacy
+// pre-unification bench-mlx JSON converted on read).
+type BenchBaseline struct {
+	Label  string
+	Column string
+	File   string
+	Report benchmlx.Report
+}
+
 // Collection is the set of loaded baselines split by kind.
 type Collection struct {
 	Quality []QualityBaseline
 	Perf    []PerfBaseline
+	Bench   []BenchBaseline
 }
 
 // RenderOptions selects the output format and quality case-matrix mode.
@@ -235,16 +247,45 @@ func Load(files []LabeledFile) (Collection, error) {
 				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
 			}
 			c.Perf = append(c.Perf, PerfBaseline{Label: f.Label, File: f.Path, Report: r})
+		case artifact.BenchMLXSchema:
+			r, err := benchmlx.ParseReport(data)
+			if err != nil {
+				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
+			}
+			c.Bench = append(c.Bench, BenchBaseline{Label: f.Label, File: f.Path, Report: r})
 		case "":
-			return Collection{}, fmt.Errorf("%s: missing schema field (want %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema)
+			// Legacy bench-mlx files predate the unified schema; accept them
+			// only when they decode as the old bench-mlx shape.
+			if r, err := benchmlx.ParseReport(data); err == nil {
+				c.Bench = append(c.Bench, BenchBaseline{Label: f.Label, File: f.Path, Report: r})
+				continue
+			}
+			return Collection{}, fmt.Errorf("%s: missing schema field (want %q, %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema)
 		default:
-			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema)
+			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q, %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema)
 		}
 	}
 	sortQuality(c.Quality)
 	sortPerf(c.Perf)
+	sortBench(c.Bench)
 	assignColumns(&c)
 	return c, nil
+}
+
+func sortBench(b []BenchBaseline) {
+	sort.SliceStable(b, func(i, j int) bool {
+		a, c := b[i], b[j]
+		if a.Label != c.Label {
+			return a.Label < c.Label
+		}
+		if a.Report.Model.Name != c.Report.Model.Name {
+			return a.Report.Model.Name < c.Report.Model.Name
+		}
+		if a.Report.Fingerprint.OS != c.Report.Fingerprint.OS {
+			return a.Report.Fingerprint.OS < c.Report.Fingerprint.OS
+		}
+		return a.File < c.File
+	})
 }
 
 func sortQuality(q []QualityBaseline) {
@@ -297,6 +338,10 @@ func assignColumns(c *Collection) {
 	used = map[string]bool{}
 	for i := range c.Perf {
 		c.Perf[i].Column = unique(c.Perf[i].Label, used)
+	}
+	used = map[string]bool{}
+	for i := range c.Bench {
+		c.Bench[i].Column = unique(c.Bench[i].Label, used)
 	}
 }
 
@@ -585,11 +630,23 @@ type perfTableRow struct {
 // perfRows builds the union of metric names in first-seen order across the
 // sorted baselines.
 func perfRows(c Collection) []perfTableRow {
+	perCol := make([][]perfMetric, len(c.Perf))
+	columns := make([]string, len(c.Perf))
+	for i, p := range c.Perf {
+		perCol[i] = perfMetrics(p.Report)
+		columns[i] = p.Column
+	}
+	return metricRows(perCol, columns)
+}
+
+// metricRows builds the union of metric names in first-seen order across
+// columns, sharing the table layout between eval-perf and MLX benchmark
+// reports.
+func metricRows(perCol [][]perfMetric, columns []string) []perfTableRow {
 	order := []string{}
 	meta := map[string]perfMetric{}
-	byBaseline := make([]map[string]perfMetric, len(c.Perf))
-	for i, p := range c.Perf {
-		ms := perfMetrics(p.Report)
+	byBaseline := make([]map[string]perfMetric, len(perCol))
+	for i, ms := range perCol {
 		m := make(map[string]perfMetric, len(ms))
 		for _, pm := range ms {
 			m[pm.Name] = pm
@@ -603,15 +660,53 @@ func perfRows(c Collection) []perfTableRow {
 	rows := make([]perfTableRow, 0, len(order))
 	for _, name := range order {
 		row := perfTableRow{Name: name, Unit: meta[name].Unit, Values: map[string]perfMetric{}}
-		for i, p := range c.Perf {
+		for i, col := range columns {
 			if pm, ok := byBaseline[i][name]; ok {
-				row.Values[p.Column] = pm
+				row.Values[col] = pm
 			}
-			row.ColumnOrder = append(row.ColumnOrder, p.Column)
+			row.ColumnOrder = append(row.ColumnOrder, col)
 		}
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// benchMetricValues flattens an MLX benchmark report into single-sample
+// metrics: load time plus per-prompt TTFT, prefill/decode throughput and peak
+// memory.
+func benchMetrics(r benchmlx.Report) []perfMetric {
+	scalar := func(v float64) bench.Stat {
+		return bench.Stat{Median: v, Min: v, Max: v, N: 1}
+	}
+	var out []perfMetric
+	add := func(name, unit, dir string, tol, v float64) {
+		out = append(out, perfMetric{
+			Name: name, Unit: unit, Direction: dir, Tolerance: tol,
+			Median: v, Min: v, Max: v, N: 1, Stat: scalar(v),
+		})
+	}
+	add("mlx.load_seconds", "s", string(evalperf.Lower), evalperf.ToleranceLatency, r.LoadSeconds)
+	for _, c := range r.Cases {
+		prefix := fmt.Sprintf("mlx.%d.", c.PromptTokens)
+		add(prefix+"ttft_ms", "ms", string(evalperf.Lower), evalperf.ToleranceLatency, c.TTFTSeconds*1000)
+		add(prefix+"prefill_tokens_per_second", "tok/s", string(evalperf.Higher), evalperf.ToleranceThroughput, c.PrefillTokensPerSecond)
+		add(prefix+"decode_tokens_per_second", "tok/s", string(evalperf.Higher), evalperf.ToleranceThroughput, c.DecodeTokensPerSecond)
+		add(prefix+"mlx_peak_mib", "MiB", string(evalperf.Lower), evalperf.ToleranceMemory, float64(c.MLXPeakBytes)/(1<<20))
+		if c.RSSPeakBytes > 0 {
+			add(prefix+"rss_peak_mib", "MiB", string(evalperf.Lower), evalperf.ToleranceMemory, float64(c.RSSPeakBytes)/(1<<20))
+		}
+	}
+	return out
+}
+
+func benchRows(c Collection) []perfTableRow {
+	perCol := make([][]perfMetric, len(c.Bench))
+	columns := make([]string, len(c.Bench))
+	for i, b := range c.Bench {
+		perCol[i] = benchMetrics(b.Report)
+		columns[i] = b.Column
+	}
+	return metricRows(perCol, columns)
 }
 
 // displayUnit converts millisecond rows whose median reaches one second to
@@ -765,6 +860,9 @@ func renderMarkdown(c Collection, cases bool) []byte {
 			fmt.Fprintf(&b, "model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s\n",
 				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
 				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
+			if detail := fingerprintDetail(fp); detail != "" {
+				fmt.Fprintf(&b, "metadata: %s\n", detail)
+			}
 			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
 			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",
 				loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost)
@@ -796,7 +894,110 @@ func renderMarkdown(c Collection, cases bool) []byte {
 		}
 		writeMDTable(&b, header, table)
 	}
+	if len(c.Bench) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("## MLX benchmarks\n\n")
+		for i, bench := range c.Bench {
+			fmt.Fprintf(&b, "label: %s (%s)\n", bench.Column, bench.File)
+			for _, line := range benchMetaLines(bench.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.Bench)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, bench := range c.Bench {
+			header = append(header, bench.Column)
+		}
+		rows := benchRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, bench := range c.Bench {
+				if pm, ok := row.Values[bench.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeMDTable(&b, header, table)
+	}
 	return []byte(b.String())
+}
+
+// fingerprintDetail renders the optional self-describing fingerprint fields
+// (model revision/family, OS version/arch, Go/module versions) when present.
+// Older artifacts omit all of them and produce an empty string, keeping
+// existing reports unchanged.
+func fingerprintDetail(fp eval.Fingerprint) string {
+	var parts []string
+	add := func(key, value string) {
+		if strings.TrimSpace(value) != "" {
+			parts = append(parts, key+"="+value)
+		}
+	}
+	add("model_name", fp.ModelName)
+	add("model_revision", fp.ModelRevision)
+	add("model_family", fp.ModelFamily)
+	add("model_file", fp.ModelFile)
+	add("os_version", fp.OSVersion)
+	add("arch", fp.Arch)
+	add("go_version", fp.GoVersion)
+	add("module_version", fp.ModuleVersion)
+	return strings.Join(parts, " ")
+}
+
+func benchMetaLines(r benchmlx.Report) []string {
+	fp := r.Fingerprint
+	model := r.Model
+	name := model.Name
+	if name == "" {
+		name = fp.ModelName
+	}
+	repo := model.Repo
+	if repo == "" {
+		repo = fp.ModelName
+	}
+	revision := model.Revision
+	if revision == "" {
+		revision = fp.ModelRevision
+	}
+	family := model.Family
+	if family == "" {
+		family = fp.ModelFamily
+	}
+	quant := model.Quantization
+	if quant == "" {
+		quant = fp.Quant
+	}
+	date := r.GeneratedAt
+	if date == "" {
+		date = fp.Date
+	}
+	lines := []string{
+		fmt.Sprintf("model: %s repo=%s revision=%s family=%s quant=%s",
+			defaultString(name), defaultString(repo), defaultString(revision), defaultString(family), defaultString(quant)),
+		fmt.Sprintf("engine: %s engine_version=%s runtime=%s os=%s os_version=%s arch=%s date=%s",
+			defaultString(fp.Engine), defaultString(fp.EngineVersion), defaultString(fp.RuntimeVersion),
+			defaultString(fp.OS), defaultString(fp.OSVersion), defaultString(fp.Arch), defaultString(date)),
+		fmt.Sprintf("hardware: %s", hardwareSummary(eval.Hardware{CPUModel: fp.Hardware.CPUModel, Cores: fp.Hardware.Cores, RAMBytes: fp.Hardware.RAMBytes, GPU: fp.Hardware.GPU})),
+		fmt.Sprintf("loadavg: %s -> %s shared_host=%t",
+			loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost),
+	}
+	if cfg := canonicalJSON(fp.Config); cfg != "" && cfg != "null" {
+		lines = append(lines, "config: "+cfg)
+	}
+	if r.Legacy {
+		lines = append(lines, "note: converted from legacy bench-mlx JSON (unrecorded fields stay empty)")
+	}
+	return lines
 }
 
 // ---- terminal table ----
@@ -897,6 +1098,9 @@ func renderTable(c Collection, cases bool) []byte {
 			fmt.Fprintf(&b, "model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s\n",
 				defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
 				defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date))
+			if detail := fingerprintDetail(fp); detail != "" {
+				fmt.Fprintf(&b, "metadata: %s\n", detail)
+			}
 			fmt.Fprintf(&b, "hardware: %s\n", perfHardwareSummary(fp.Hardware))
 			fmt.Fprintf(&b, "loadavg: %s -> %s shared_host=%t\n",
 				loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost)
@@ -928,6 +1132,41 @@ func renderTable(c Collection, cases bool) []byte {
 		}
 		writeTextTable(&b, header, table)
 	}
+	if len(c.Bench) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 {
+			b.WriteByte('\n')
+		}
+		tableHeading(&b, "MLX benchmarks")
+		for i, bench := range c.Bench {
+			fmt.Fprintf(&b, "label: %s (%s)\n", bench.Column, bench.File)
+			for _, line := range benchMetaLines(bench.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.Bench)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, bench := range c.Bench {
+			header = append(header, bench.Column)
+		}
+		rows := benchRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, bench := range c.Bench {
+				if pm, ok := row.Values[bench.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeTextTable(&b, header, table)
+	}
 	return []byte(b.String())
 }
 
@@ -942,8 +1181,19 @@ func canonicalJSON(v any) string {
 // ---- CSV ----
 
 func renderCSV(c Collection, cases bool) ([]byte, error) {
-	if len(c.Quality) > 0 && len(c.Perf) > 0 {
-		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but both quality and performance baselines were selected (%d quality, %d performance); select one kind with --files or use --format md/json", len(c.Quality), len(c.Perf))
+	var kinds []string
+	if len(c.Quality) > 0 {
+		kinds = append(kinds, "quality")
+	}
+	if len(c.Perf) > 0 {
+		kinds = append(kinds, "performance")
+	}
+	if len(c.Bench) > 0 {
+		kinds = append(kinds, "benchmark")
+	}
+	if len(kinds) > 1 {
+		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but %s baselines were selected (%d quality, %d performance, %d benchmark); select one kind with --files or use --format md/json",
+			strings.Join(kinds, " and "), len(c.Quality), len(c.Perf), len(c.Bench))
 	}
 	var buf bytes.Buffer
 	wrote := false
@@ -1051,6 +1301,32 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if len(c.Bench) > 0 {
+		if wrote {
+			buf.WriteByte('\n')
+		}
+		header := []string{"metric", "unit"}
+		for _, bench := range c.Bench {
+			header = append(header, bench.Column)
+		}
+		rows := benchRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, bench := range c.Bench {
+				if pm, ok := row.Values[bench.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		if err := writeCSVTable(&buf, header, table); err != nil {
+			return nil, err
+		}
+	}
 	return buf.Bytes(), nil
 }
 
@@ -1074,6 +1350,7 @@ type jsonDocument struct {
 	Schema  string           `json:"schema"`
 	Quality []qualityJSON    `json:"quality,omitempty"`
 	Perf    []perfJSON       `json:"perf,omitempty"`
+	Bench   []benchJSON      `json:"bench,omitempty"`
 	Cases   []caseMatrixJSON `json:"cases,omitempty"`
 }
 
@@ -1122,6 +1399,19 @@ type perfMetricJSON struct {
 	Min       float64 `json:"min"`
 	Max       float64 `json:"max"`
 	N         int     `json:"n"`
+}
+
+type benchJSON struct {
+	Label       string               `json:"label"`
+	Column      string               `json:"column"`
+	File        string               `json:"file"`
+	Model       string               `json:"model"`
+	GeneratedAt string               `json:"generated_at,omitempty"`
+	Legacy      bool                 `json:"legacy,omitempty"`
+	Fingerprint evalperf.Fingerprint `json:"fingerprint"`
+	ModelInfo   evalperf.ModelInfo   `json:"model_info"`
+	Metrics     []perfMetricJSON     `json:"metrics"`
+	Notes       []string             `json:"notes,omitempty"`
 }
 
 type caseMatrixJSON struct {
@@ -1181,6 +1471,28 @@ func renderJSON(c Collection, cases bool) ([]byte, error) {
 			})
 		}
 		doc.Perf = append(doc.Perf, entry)
+	}
+	for _, b := range c.Bench {
+		r := b.Report
+		model := r.Model.Name
+		if model == "" {
+			model = r.Model.Repo
+		}
+		if model == "" {
+			model = r.Fingerprint.ModelName
+		}
+		entry := benchJSON{
+			Label: b.Label, Column: b.Column, File: b.File,
+			Model: model, GeneratedAt: r.GeneratedAt, Legacy: r.Legacy,
+			Fingerprint: r.Fingerprint, ModelInfo: r.Model, Notes: r.Notes,
+		}
+		for _, m := range benchMetrics(r) {
+			entry.Metrics = append(entry.Metrics, perfMetricJSON{
+				Name: m.Name, Unit: m.Unit, Direction: m.Direction, Tolerance: m.Tolerance,
+				Median: m.Median, Min: m.Min, Max: m.Max, N: m.N,
+			})
+		}
+		doc.Bench = append(doc.Bench, entry)
 	}
 	if cases && len(c.Quality) > 0 {
 		for _, m := range buildCaseMatrices(c) {
