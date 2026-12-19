@@ -5,9 +5,9 @@ import (
 	"errors"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // blockStream turns visible text, reasoning and validated calls into

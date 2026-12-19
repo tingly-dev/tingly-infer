@@ -32,7 +32,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
-	"github.com/townsendmerino/goinfer/tokenizer"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
 func die(f string, a ...any) {
@@ -90,7 +90,7 @@ func main() {
 	perturb := flag.Bool("perturb", false, "oracle mode: shift position offsets by one (wrong RoPE/mask)")
 	tol := flag.Float64("tol", 0, "oracle mode: absolute logit tolerance (0: the reference's)")
 	device := flag.String("device", "cpu", "cpu or gpu: must match the device the graph was exported for")
-	tokenize := flag.String("tokenize", "", "print the goinfer token ids of this text and exit")
+	tokenize := flag.String("tokenize", "", "print the Go token ids of this text and exit")
 	flag.Parse()
 
 	if *tokenize != "" {

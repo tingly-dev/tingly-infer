@@ -174,7 +174,7 @@ type Quantization struct {
 	Overrides map[string]QuantSpec `json:"overrides,omitempty"`
 }
 
-// Tokenizer is what the existing Go tokenizer loader should expect.
+// Tokenizer is what the Go tokenizer loader should expect.
 type Tokenizer struct {
 	// ModelType is the tokenizer.json model type the family ships (BPE).
 	ModelType string `json:"model_type"`

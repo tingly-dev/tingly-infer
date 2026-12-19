@@ -17,9 +17,9 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/decoder"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // Part is one ordered piece of a rendered prompt. Exactly one of Text, Image
@@ -281,7 +281,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	// A model rendered by its native/Jinja program has no Go template; end of
 	// generation then comes from the tokenizer's end-of-generation tokens.
 	if template != nil && (m.Program == nil || mediaInput) {
-		stops = template.StopIDs(m.Tokens)
+		stops = stopIDs(template, m.Tokens)
 	}
 	var ids []int
 	var parts []Part
@@ -545,6 +545,27 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		result.Logprobs = visibleLogprobs(logprobs, len(result.Text))
 	}
 	return result, nil
+}
+
+// stopIDs resolves a template's stop markers through the model tokenizer:
+// the end-of-sequence and end-of-turn ids, then each stop string that is a
+// single token in the vocabulary, each id once in that order.
+func stopIDs(t *chat.Template, tok *tokenizer.Tokenizer) []int {
+	var ids []int
+	add := func(id int) {
+		if id >= 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	sp := tok.Special()
+	add(sp.EOS)
+	add(sp.EndOfTurn)
+	for _, s := range t.Stops().Strings {
+		if id, ok := tok.TokenID(s); ok {
+			add(id)
+		}
+	}
+	return ids
 }
 
 // splitParts replaces each media marker in the rendered segments with an

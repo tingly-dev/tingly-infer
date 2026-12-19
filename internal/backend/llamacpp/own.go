@@ -24,8 +24,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/decoder"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // ownModel is the llama.cpp engine. It drives the self-owned public llama

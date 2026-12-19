@@ -31,7 +31,7 @@ flowchart LR
 - **SHA-256 吞吐与依赖**　严格模式的成本是单流 SHA-256：分块压缩链无法并行，必须读取全部字节。标准库在 amd64 上按 SHA-NI、AVX2、通用实现依次分派，在 arm64 上使用 Armv8 SHA2 指令。本机（Xeon E5-2698 v4，AVX2、无 SHA-NI、无 AVX-512）实测内存缓冲约 290 MB/s、645 MiB 文件流式约 280 MB/s，645 MiB 约需 2.3–2.4 s；`GODEBUG=cpu.avx2=off` 后降到 143 MB/s，确认走的是 AVX2。对照 `github.com/minio/sha256-simd` v1.0.1：同一机器同缓冲 292–293 MB/s（文件 283 MB/s），arm64（qemu 模拟）两者也在 5% 内，摘要逐字节一致。因此不新增依赖——标准库已经是同类向量实现，第三方库只会增加 go.sum 与升级负担，不能降低每字节成本。可降低的是“重复读取不变文件”，即缓存；这也是默认开启缓存、同时保留 `-strict-digest` 的原因。
 - **并行组件与惰性分词器**　权重与投影在不同 goroutine 中同时计算摘要；目录扫描的多个检查点经 `parallel.IndexedFailFast` 以最多 4 个 goroutine 并行解析，失败后不再派发新任务但仍回收在途任务；图像模型的 diffusion、text encoder、vision、VAE 与多个 LoRA 适配器通过 [parallel.Indexed](../internal/parallel/parallel.go) 以最多 4 个 goroutine 并行校验，结果与错误顺序同串行一致。选择 llama.cpp 内置 renderer 的检查点（`-llama-template` 或 GGUF 声明的内置名）在解析时不需要 Go 词表，`Spec.Tokens` 暂时为空，`AttachTokens` 在加载前后端入口补齐；生成仍用该词表解码输出。嵌入-only 模型保持原有的空词表语义。
 
-- `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器需要 GoInfer 能读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
+- `Inspect` 无需动态库，顺序读取全文件计算摘要，解析窗口最多 32 MiB，另有分词器与元数据内存开销。检查包括单文件模型类型、架构、上下文、嵌入矩阵、首层归一化和词表行数，允许嵌入矩阵填充。内嵌分词器由自持 `tokenizer` 包读取。M17 起使用[模板模块](templates.md)解析来源，通用 Jinja 在生成时执行。检查不验证所有张量数据，也不保证后端支持该量化、图或硬件。
 
 ## 本地模型目录与内存指引
 
@@ -63,15 +63,15 @@ flowchart LR
 | 适配器 | 输入编码与后端 | 工具与思考 | 序列回退 |
 |---|---|---|---|
 | qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q8_0 与 Q4_K_M 均可走 GoInfer 或 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
-| smollm2 | llama 架构、smollm 预分词、ChatML，libllama 编码 | 仅文本 | 允许 |
-| llama3 | llama 架构和 llama3 模板，libllama 编码 | 仅文本 | 允许，尚待真机权重验证 |
+| smollm2 | llama 架构、smollm 预分词、ChatML；自持分词器支持 `smollm` 预分词，适配器仍保持 libllama 原生编码 | 仅文本 | 允许 |
+| llama3 | llama 架构和 llama3 模板；自持分词器支持 `llama-bpe`，适配器仍保持 libllama 原生编码 | 仅文本 | 允许，尚待真机权重验证 |
 | inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |
 | generic | 可使用 Jinja、llama.cpp 内置名或显式 raw | 仅文本 | 通用文本路径允许 llama、qwen2、qwen3、hunyuan-dense |
 | embedding | 编码器嵌入模型：读取 `<arch>.pooling_type`（mean/cls/last）与 `<arch>.embedding_length`，无需聊天模板，libllama 分词与池化 | 仅嵌入 | 关闭 |
 
 嵌入适配器只在 llama 后端开放。编码器架构（BERT 系列等）或没有 `blk.0.attn_norm.weight` 解码器张量时，识别阶段要求池化元数据，`Spec.Tokens` 保持为空，避免加载仅支持 llama/gpt2 的 Go 分词器；`Runtime.Capabilities` 报告 `embedding` 与 `embedding_only`。带池化元数据的解码器聊天模型保留原适配器并额外开放 Embed。声明 embedding 宽度与 `token_embd.weight` 第一维（或加载后的 `llama_model_n_embd_out`）不一致时拒绝该文件。
 
-GoInfer 拒绝预分词时要求使用 llama.cpp。原生编码只对受信的模板段识别特殊 token。输出仍由 GoInfer 词表和模板解释。模板来源耗尽、无法渲染、结构化 Inkling 元数据冲突时报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
+自持分词器对不支持的预分词声明 `PreTokenizerDecline` 并拒绝编码时，适配器将该模型交给 llama.cpp。llama.cpp 原生编码只对受信的模板段识别特殊 token。输出仍由自持分词器和模板解释。模板来源耗尽、无法渲染、结构化 Inkling 元数据冲突时报错。无序列回退时 TB 启动传 `PREFIX_SLOTS=0`。模型的 context 和 max_context 分别反映声明窗口和适配器上限，运行时仍有 8192 个 token 位置的总预算。
 
 新增模型先运行 `task inspect MODEL=...`。现有规则匹配时无需新增摘要。新增行为应在 model 中补判定、模板策略和反例测试，再用真实权重验证生成、流式、工具和允许的缓存路径。仅需稳定短 ID 或严格准入时才扩充清单。
 
@@ -132,13 +132,18 @@ task tb:start MODEL="$TINGLY_SMOL_Q4" LIB="$YZMA_LIB" TB_CONFIG=.local/tb-smol
 
 ## 分词一致性
 
-真实 Hugging Face 分词器是对照基准。[GoInfer 分词器](https://pkg.go.dev/github.com/townsendmerino/goinfer/tokenizer)从 GGUF 内嵌词表编码，逐 id 与模型自带的 `tokenizer.json` 比较，防止提示编码漂移无声地降低回答质量。
+公共根包 [tokenizer](../tokenizer/doc.go) 是自持的纯 Go 分词器，不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm`。它从 GGUF 内嵌元数据或 Hugging Face `tokenizer.json` 读取词表、合并表、归一化与预分词设置，查询特殊 token，并用 `Encode`/`EncodeSegments`/`Decode`/`DecodePiece`/`TokenText`/`NewStream` 完成编码、解码和流式解码。入口包括 `Load`（按目录、`tokenizer.json`、GGUF 魔数自动分派）、`LoadGGUF`、`LoadGGUFBytes`、`LoadJSON` 与 `LoadJSONBytes`。模型层（`Spec.Tokens`）、模板选择、生成层、MLX 脚本与评测工具都使用该包；llama.cpp 后端继续使用其原生编码。
 
+- 流水线：byte-level BPE（GPT-2、Qwen、SmolLM2、Llama-3）与 SentencePiece byte-fallback BPE（llama/SPM，含 `<0xNN>` 字节回退与分数优先合并）。预分词器由注册表选择：`qwen2`/`qwen2.5`/`qwen`/`qwen35`（cl100k，1 位数字上限，NFC）、`llama-bpe`/`llama3`/`llama-v3`（cl100k，3 位数字上限，ignore_merges，无归一化）、`smollm`（GPT-2 原始正则 + 逐数字切分，无归一化）、`gpt-2`/`gpt2`/`default`、`gpt-4o`（o200k）、`inkling2`（o200k + ignore_merges）、`flint`、`mellum2`、`dbrx`、`tekken`。`tokenizer.json` 的 `Split` 正则按形状分类，支持序列化前端的 `Digits{individual_digits}` 与纯 `ByteLevel{use_regex}` 写法。
+- 显式拒绝：未知 `tokenizer.ggml.pre`、无法识别的 `Split` 正则/节点形状、不支持的归一化器或带 `single_word`/`normalized` 标记的新增 token 不会被静默猜测。词表仍可加载与解码（供原生后端解码输出与词表查询），但 `PreTokenizerDecline()` 给出原因，`Encode`/`EncodeSegments` 返回 `ErrUnsupportedPreTokenizer`；适配器据此路由到 llama.cpp。
+- 特殊与新增 token：从 GGUF `token_type` 或 `tokenizer.json` 的 `added_tokens` 构建最长匹配 trie。`Segment{Text, Special}` 区分可信模板标记与用户内容：`SetContentMarkers` 让内容段匹配非特殊新增 token，同时把模板结构标记保留为字面文本，防止用户输入伪造 `<|im_end|>` 等控制 token。支持 `lstrip`/`rstrip`（含跨 segment 边界）、NFC/NFKC/NFD/NFKD 归一化、GPT-2 bytes-to-unicode 映射、SPM `▁` 前缀/空格规则与 GGUF/配置文件中的 BOS/EOS/PAD/UNK 与 turn 标记。
+- 集成方式：`internal/model.Spec.Tokens` 是 `*tokenizer.Tokenizer`；解析与 `AttachTokens` 构建自持分词器，模板选择用它的 `ChatTemplate`/`Has`/`TokenText` 恢复 BOS/EOS 与模板标记，生成层用 `EncodeSegments` 编码控制段和内容段、用 `NewStream` 解码输出、用 `TokenText` 生成语法掩码。GoInfer decoder 接收预编码的 id，因此自持分词器不改变其生成循环。llama.cpp 原生编码（`NativeTokenizer`）与后端路由保持不变：SmolLM2 与 llama3 虽已在自持分词器中通过参考验证，仍由 libllama 编码以维持对拍零回归。
 - 语料与参考数据在 [internal/model/testdata/tokenizer](../internal/model/testdata/tokenizer)。`corpus.json` 由生成器和 Go 测试共读；`<模型>.json` 记录参考文本与 id，每份约 9–11 KiB。
-- 语料类别：中文、英文、混合、代码、emoji、空白边界（前后空格、制表符、CRLF、零宽字符、Unicode 空格、NFC 分解）、长重复、特殊标记，以及受支持适配器的聊天模板渲染（system、多轮 user/assistant、两个 assistant 历史轮、末轮 assistant、中文、代码）。
+- 语料类别：中文、英文、混合、代码、emoji、空白边界（前后空格、制表符、CRLF、零宽字符、Unicode 空格、NFC 分解）、长重复、特殊标记，以及受支持适配器的聊天模板渲染（system、多轮 user/assistant、两个 assistant 历史轮、末轮 assistant、中文、代码、工具调用重放）。
 - 参考数据由 [script/tokenizer/regen_reference.py](../script/tokenizer/regen_reference.py) 生成：用模型的 `tokenizer.json` 编码，用 `tokenizer_config.json` 的 Jinja 模板渲染聊天用例（`add_generation_prompt=true`、`enable_thinking=false`）。脚本只生成测试数据，运行时不需要 Python 或 CGO。生成器记录 `tokenizers`、Jinja2、Python 版本、语料摘要以及三份源文件的摘要。
-- Go 测试在 [internal/model/conformance_test.go](../internal/model/conformance_test.go)。设置 `TINGLY_QWEN`、`TINGLY_QWEN3`、`TINGLY_SMOL_Q4`（或 `TINGLY_SMOL_Q8`/`TINGLY_SMOL`）后加载本地 GGUF 比较；未设置时跳过。默认 `go test ./...` 不加载权重，因此该用例只产生毫秒级 skip。`TestLlamaCPPEncodingFamilies` 始终运行，用合成 GGUF 断言 llama3 与 smollm 的后端路由。
-- 比较方式：文本用例调用 `Encode(text, false)`；聊天用例先用参考渲染文本验证分词器，再用我们的适配器渲染并比较 id。不一致时报告首个差异位置、两侧 id 窗口及其解码文本，并按类别汇总 exact/mismatch。
-- 结果（`tokenizers` 0.23.2，2026-12-15）：Qwen2.5-0.5B-Instruct Q8_0 与 Qwen3-0.6B Q8_0 均为 37/37 完全一致（31 个文本用例 + 6 个聊天用例）。SmolLM2-135M-Instruct 的 `tokenizer.ggml.pre="smollm"` 不属于已知预分词器，Go 路径按上文适配规则声明 `PreTokenizerDecline`，并保持 `NativeTokenizer`/`LlamaOnly`，参考 id 不参与比较。llama3 同样由适配策略交给 llama.cpp；本机没有 llama3 权重，只有合成断言。
+- Llama-3 的本机 HF 文件不可用，因此 [tokenizer/testdata/llama3-bpe](../tokenizer/testdata/llama3-bpe) 提交了一份合成 Llama-3 风格 BPE 夹具（cl100k 正则 3 位数字上限、无归一化、`ignore_merges: true`、特殊 token）及 `tokenizers` 生成的参考 id，由 [script/tokenizer/llama3_fixture.py](../script/tokenizer/llama3_fixture.py) 复现。Go 测试同时验证 `tokenizer.json` 与由同一词表构造的 GGUF（`tokenizer.ggml.pre="llama-bpe"`）两条加载路径；完整 llama3 权重参考待本地文件可得后按上面的生成器补充。
+- Go 测试分两层：[tokenizer](../tokenizer/tokenizer_test.go) 包内的单元测试覆盖 Unicode/NFC、空白边界、新增 token 的 lstrip/rstrip、分段编码与控制标记隔离、byte-level 流式解码（跨 token 的不完整 UTF-8）、SentencePiece 字节回退/分数合并、decode-only 拒绝、llama3 合成夹具与错误输入；[internal/model/conformance_test.go](../internal/model/conformance_test.go) 在设置 `TINGLY_QWEN`、`TINGLY_QWEN3`、`TINGLY_SMOL_Q4`（或 `TINGLY_SMOL_Q8`/`TINGLY_SMOL`）时加载本地 GGUF 与 HF 参考逐 id 比较，未设置时跳过。默认 `go test ./...` 不加载权重，因此该用例只产生毫秒级 skip。`TestLlamaCPPEncodingFamilies` 始终运行，用合成 GGUF 断言 llama3 与 smollm 仍保持 `NativeTokenizer`/`LlamaOnly` 路由。
+- 比较方式：文本用例调用 `Encode(text, false)`；聊天用例先用参考渲染文本验证分词器，再用我们的适配器渲染并比较 id；仅文本适配器（SmolLM2）跳过工具重放提示的 Go 渲染对比，但仍逐 id 比较参考渲染文本。不一致时报告首个差异位置、两侧 id 窗口及其解码文本，并按类别汇总 exact/mismatch。
+- 结果（`tokenizers` 0.23.2，2026-12-19）：Qwen2.5-0.5B-Instruct Q8_0、Qwen3-0.6B Q8_0 与 SmolLM2-135M-Instruct Q8_0 在自持分词器下均为 42/42 完全一致（31 个文本用例 + 11 个聊天用例，工具用例含重放参考）；Qwen2.5 思考用例断言适配器拒绝。llama3 合成夹具 15/15 与 HF 参考一致（`tokenizer.json` 与 GGUF `pre=llama-bpe` 两条路径）。Qwen2.5 Q8_0 上 100 KiB 中英混合提示（约 2.6 万 token）本机编码约 25 ms。SmolLM2 与 llama3 的适配器路由保持 libllama 编码，因此对拍与评测输出不变。
 - Qwen3 关闭思考时的历史骨架：上游 `goinfer/chat` 在每条 assistant 历史消息前写空 `<think>` 骨架，而模型的 HF 模板只在生成提示（及末轮 assistant）写入。适配器现在按 HF 模板渲染历史，见[模板的 Qwen3 多轮历史](templates.md#qwen3-多轮历史与思考骨架)。该差异不再被测试跳过：新增 `chat/multi-turn-history` 用例逐 id 比较。上游行为记录为候选报告，未提交 issue（需用户同意）。
-- 维护流程：语料、模型分词文件或 `tokenizers` 版本变化时重跑生成器，审阅参考文件差异后提交。参考文件变化本身就是需要解释的信号。生成器命令见 [script/tokenizer/README.md](../script/tokenizer/README.md)。
+- 维护流程：语料、模型分词文件或 `tokenizers` 版本变化时重跑生成器，审阅参考文件差异后提交。参考文件变化本身就是需要解释的信号。生成器命令与合成夹具说明见 [script/tokenizer/README.md](../script/tokenizer/README.md)。

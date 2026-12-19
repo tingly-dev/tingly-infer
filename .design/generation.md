@@ -14,7 +14,7 @@
 
 ## 从历史到输出
 
-1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码，SmolLM2 使用 libllama 词表处理其预分词规则。
+1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码（自持 `tokenizer` 包的 `EncodeSegments`，见[分词一致性](models.md#分词一致性)），SmolLM2 仍由 libllama 原生编码处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
 3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。

@@ -20,8 +20,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/parity"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/llama"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/decoder"
-	"github.com/townsendmerino/goinfer/tokenizer"
 )
 
 // LlamaRT exposes the self-owned llama binding through the parity contract. It

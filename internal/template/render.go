@@ -11,7 +11,7 @@ import (
 	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/nikolalohinski/gonja/v2/loaders"
 	"github.com/nikolalohinski/gonja/v2/parser"
-	"github.com/townsendmerino/goinfer/tokenizer"
+	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
 type Message struct{ Role, Content string }

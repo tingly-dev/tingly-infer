@@ -26,7 +26,7 @@
 //     from the packed weights/scales/biases and checked against
 //     config.quantization / config.quantization_config;
 //   - tokenizer expectations (model type, byte-level pre-tokenizer id for
-//     qwen, chat template source) for the existing Go tokenizer; the llama
+//     qwen, chat template source) for the Go tokenizer package; the llama
 //     family leaves the pre-tokenizer empty because it spans Llama 2 and 3;
 //   - the config keys that were consumed, the harmless metadata that was
 //     ignored, and normalized warnings.
