@@ -34,7 +34,7 @@ OpenAI `input_audio.format` 接受 `wav`/`mp3`（`mpeg` 为别名），原生 au
 （含 `audio/mp3` 别名），解码为单声道 float32 后复用原有线性重采样。WAV 路径行为不变；MP3 支持
 MPEG-1/2 Layer III，跳过 ID3v2 与前导杂字节，立体声按平均下混；MPEG-2.5、Layer I/II 与 free-bitrate 拒绝，
 AAC 明确返回不支持。编码后 8 MiB、解码后 1670 万采样（64 MiB float32）双重上限：解码前按帧头总长度检查，
-流式解码时再次截断；ID3v2 声明长度先按剩余输入校验，损坏帧有 panic 恢复并经 fuzz 覆盖。
+流式解码时再次截断；ID3v2 声明长度先按剩余输入校验；尾部 ID3v1/APEv2/附加 ID3v2 元数据剥离，帧链校验跳过前导假同步、损坏间隙与尾部杂字节；损坏帧有 panic 恢复并经 fuzz 覆盖。
 
 参考对照（提交的 `internal/media/testdata/`，ffmpeg 8.0.1 `libmp3lame` 无 Xing 头编码，ffmpeg 解码为 PCM16 参考）：
 `fox-16k-mono.mp3`（48,960 采样，16 kHz 单声道）相对参考 RMS 0.76 LSB、峰值 2.00 LSB；

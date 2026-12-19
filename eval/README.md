@@ -151,12 +151,12 @@ messages:
   time, not at suite load.
 - Each image or audio block is capped at **8 MiB**, matching
   `media.DefaultMaxImageBytes` / `DefaultMaxAudioBytes`. Image paths must end
-  in `.png`, `.jpg`, `.jpeg` or `.gif`; audio paths must end in `.wav`.
+  in `.png`, `.jpg`, `.jpeg` or `.gif`; audio paths must end in `.wav` (MP3: `.mp3`).
 - Media blocks are allowed in `user` messages only (the runtime rule); block
   lists are allowed only in `user` or `assistant` messages.
 - In-process, blocks map to `infer.Message.Blocks` (base64 Anthropic-style
   sources). Over `--http`, they map to OpenAI content parts: `text`,
-  `image_url` data URI and `input_audio` (`format: wav`).
+  `image_url` data URI and `input_audio` (`format: wav` for `audio/wav`, `mp3` for `audio/mpeg`).
 
 ### Model kinds and adapter skip behaviour
 

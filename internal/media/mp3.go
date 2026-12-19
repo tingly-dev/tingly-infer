@@ -20,8 +20,9 @@ const maxDecodedSamples = maxResampled
 
 // DecodeMP3 decodes an MPEG-1/2 Layer III stream into mono float32 samples
 // and its sample rate. It uses the pure-Go go-mp3 decoder (no CGO), averages
-// stereo frames to mono like DecodeWAV, and accepts ID3v2 tags and leading
-// junk before the first frame. Decoding returns every frame the file carries,
+// stereo frames to mono like DecodeWAV, and accepts leading ID3v2 tags and
+// leading/trailing metadata or junk around the confirmed frame span. Decoding
+// returns every frame the file carries,
 // including encoder delay and padding: unlike players, it does not parse the
 // optional Xing/LAME gapless metadata. MPEG-2.5, Layer I/II and free-bitrate
 // streams are rejected.
@@ -40,17 +41,18 @@ func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err er
 	if maxSamples < 1 {
 		maxSamples = maxDecodedSamples
 	}
+	data = trimMP3Tail(data)
 	off, err := skipID3v2(data)
 	if err != nil {
 		return nil, 0, err
 	}
-	start := firstMP3Frame(data[off:])
-	if start < 0 {
-		return nil, 0, errors.New("not an MP3 stream: no MPEG Layer III frame found")
+	start, end, ok := findMP3Stream(data[off:])
+	if !ok {
+		return nil, 0, errors.New("not an MP3 stream: no complete MPEG Layer III frame found")
 	}
-	// Passing only the first frame onward keeps the library from scanning a
-	// long non-MP3 prefix byte by byte.
-	dec, err := mp3.NewDecoder(bytes.NewReader(data[off+start:]))
+	// Passing only the confirmed frame span keeps the library from scanning a
+	// long non-MP3 prefix or trailing metadata byte by byte.
+	dec, err := mp3.NewDecoder(bytes.NewReader(data[off+start : off+end]))
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, 0, errors.New("invalid MP3: no complete audio frame")
@@ -161,38 +163,195 @@ func skipID3v2(data []byte) (int, error) {
 	return off, nil
 }
 
-// firstMP3Frame returns the offset of the first plausible MPEG Layer III frame
-// header, or -1. It mirrors the checks go-mp3's frame reader applies so the
-// wrapper can skip non-audio prefixes without feeding megabytes of junk to the
-// byte-at-a-time sync scanner.
-func firstMP3Frame(data []byte) int {
+// mp3Layer3Bitrates are the MPEG-1 and MPEG-2/2.5 Layer III bitrate tables in
+// bit/s, indexed by the 4-bit bitrate index. Index 0 (free) and 15 (invalid)
+// are zero and rejected before indexing.
+var (
+	mpeg1Layer3Bitrates = [16]int{0, 32000, 40000, 48000, 56000, 64000, 80000, 96000,
+		112000, 128000, 160000, 192000, 224000, 256000, 320000, 0}
+	mpeg2Layer3Bitrates = [16]int{0, 8000, 16000, 24000, 32000, 40000, 48000, 56000,
+		64000, 80000, 96000, 112000, 128000, 144000, 160000, 0}
+	mpegSampleRates = [3]int{44100, 48000, 32000}
+)
+
+// mp3FrameSize parses one Layer III frame header using the same rules as the
+// go-mp3 frame reader: reserved versions, other layers, free/invalid bit
+// rates, reserved sample rates and reserved emphasis are rejected. It returns
+// the complete frame size in bytes and the sampling rate.
+func mp3FrameSize(h uint32) (size, rate int, ok bool) {
+	if h>>21 != 0x7ff { // 11-bit frame sync
+		return 0, 0, false
+	}
+	version := (h >> 19) & 0x3 // 3=MPEG1, 2=MPEG2, 0=MPEG2.5, 1=reserved
+	if version == 0x1 {
+		return 0, 0, false
+	}
+	if (h>>17)&0x3 != 0x1 { // only Layer III
+		return 0, 0, false
+	}
+	brIdx := (h >> 12) & 0xf
+	if brIdx == 0 || brIdx == 0xf {
+		return 0, 0, false
+	}
+	srIdx := (h >> 10) & 0x3
+	if srIdx == 0x3 {
+		return 0, 0, false
+	}
+	if h&0x3 == 0x2 { // reserved emphasis
+		return 0, 0, false
+	}
+	bitrate := mpeg1Layer3Bitrates[brIdx]
+	shift := 0
+	if version != 3 {
+		bitrate = mpeg2Layer3Bitrates[brIdx]
+		shift = 1
+	}
+	if version == 2 {
+		shift = 1
+	} else if version == 0 {
+		shift = 2
+	}
+	rate = mpegSampleRates[srIdx] >> uint(shift)
+	if rate == 0 {
+		return 0, 0, false
+	}
+	padding := int((h >> 9) & 0x1)
+	size = (144*bitrate)/rate + padding
+	if version != 3 {
+		size >>= 1
+	}
+	if size < 4 {
+		return 0, 0, false
+	}
+	return size, rate, true
+}
+
+// frameAt reports whether a complete Layer III frame starts at pos.
+func frameAt(data []byte, pos int) (size int, ok bool) {
+	if pos < 0 || pos+4 > len(data) {
+		return 0, false
+	}
+	size, _, ok = mp3FrameSize(binary.BigEndian.Uint32(data[pos : pos+4]))
+	if !ok || size > len(data)-pos {
+		return 0, false
+	}
+	return size, true
+}
+
+// confirmedFrame requires the header at pos to be followed either by another
+// valid complete frame or by the end of the audio data. A single random sync
+// word in leading junk or trailing metadata therefore cannot anchor a stream.
+func confirmedFrame(data []byte, pos int) (size int, ok bool) {
+	size, ok = frameAt(data, pos)
+	if !ok {
+		return 0, false
+	}
+	next := pos + size
+	if next == len(data) {
+		return size, true
+	}
+	if _, nextOK := frameAt(data, next); nextOK {
+		return size, true
+	}
+	return 0, false
+}
+
+// findMP3Stream locates the first confirmed frame chain and the end of the
+// last complete frame, skipping leading junk (including false sync words),
+// corrupt gaps and trailing metadata or junk. Passing only [start:end] to the
+// decoder keeps it from rescanning and misinterpreting trailing bytes and
+// stops a long tail from costing byte-at-a-time resync work.
+func findMP3Stream(data []byte) (start, end int, ok bool) {
+	singleStart, singleEnd := -1, -1
 	for i := 0; i+4 <= len(data); i++ {
 		if data[i] != 0xff || data[i+1]&0xe0 != 0xe0 {
 			continue
 		}
-		h := binary.BigEndian.Uint32(data[i : i+4])
-		if mp3HeaderValid(h) {
-			return i
+		if size, confirmed := confirmedFrame(data, i); confirmed {
+			start, end = i, i+size
+			pos := end
+			for pos < len(data) {
+				if size, next := frameAt(data, pos); next {
+					pos += size
+					end = pos
+					continue
+				}
+				// Skip a corrupt gap only when a confirmed frame chain
+				// resumes after it.
+				nextPos, nextSize := -1, 0
+				for j := pos + 1; j+4 <= len(data); j++ {
+					if data[j] != 0xff || data[j+1]&0xe0 != 0xe0 {
+						continue
+					}
+					if sz, confirmed := confirmedFrame(data, j); confirmed {
+						nextPos, nextSize = j, sz
+						break
+					}
+				}
+				if nextPos < 0 {
+					break
+				}
+				pos = nextPos + nextSize
+				end = pos
+			}
+			return start, end, true
+		}
+		if singleStart < 0 {
+			if size, one := frameAt(data, i); one {
+				singleStart, singleEnd = i, i+size
+			}
 		}
 	}
-	return -1
+	if singleStart >= 0 {
+		return singleStart, singleEnd, true
+	}
+	return 0, 0, false
 }
 
-func mp3HeaderValid(h uint32) bool {
-	if (h>>19)&0x3 == 0x1 { // reserved MPEG version
-		return false
+// trimMP3Tail removes common trailing metadata (ID3v1, APEv2, appended ID3v2)
+// iteratively. Appended tags are not audio and may contain arbitrary binary
+// bytes that look like frame headers or unsupported stream versions.
+func trimMP3Tail(data []byte) []byte {
+	for {
+		n := len(data)
+		// ID3v1: 128-byte "TAG" block.
+		if n >= 128 && string(data[n-128:n-125]) == "TAG" {
+			data = data[:n-128]
+			continue
+		}
+		// APEv2 footer: "APETAGEX", version, tag size (LE, includes footer but
+		// not the optional 32-byte header), item count, flags, reserved.
+		if n >= 32 && string(data[n-32:n-24]) == "APETAGEX" {
+			size := int(binary.LittleEndian.Uint32(data[n-20 : n-16]))
+			flags := binary.LittleEndian.Uint32(data[n-12 : n-8])
+			if size >= 32 && size <= n {
+				start := n - size
+				if flags&0x80000000 != 0 {
+					start -= 32
+				}
+				if start >= 0 {
+					data = data[:start]
+					continue
+				}
+			}
+		}
+		// Appended ID3v2.4 tag: header, body and 10-byte "3DI" footer.
+		if n >= 20 && string(data[n-10:n-7]) == "3DI" {
+			sizeBytes := data[n-4 : n]
+			valid := true
+			for _, b := range sizeBytes {
+				if b&0x80 != 0 {
+					valid = false
+					break
+				}
+			}
+			size := int(sizeBytes[0])<<21 | int(sizeBytes[1])<<14 | int(sizeBytes[2])<<7 | int(sizeBytes[3])
+			total := 10 + size + 10
+			if valid && total <= n && string(data[n-total:n-total+3]) == "ID3" {
+				data = data[:n-total]
+				continue
+			}
+		}
+		return data
 	}
-	if (h>>17)&0x3 != 0x1 { // only Layer III
-		return false
-	}
-	if bitrate := (h >> 12) & 0xf; bitrate == 0 || bitrate == 0xf { // free/bad bitrate
-		return false
-	}
-	if (h>>10)&0x3 == 0x3 { // reserved sample rate
-		return false
-	}
-	if h&0x3 == 0x2 { // reserved emphasis
-		return false
-	}
-	return true
 }

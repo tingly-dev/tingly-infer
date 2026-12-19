@@ -85,7 +85,7 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 
 只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是多模态 GGUF 并按 b13368 的 `clip.has_vision_encoder`、`clip.has_audio_encoder` 读出编码器；旧投影没有这两个键时回退到 `general.type`/`clip.vision.projection_dim`。随后计算完整 SHA-256。加载成功后 `ModelInfo.Vision`/`ModelInfo.Audio` 与 `Capabilities.Vision`/`Capabilities.Audio` 按投影实际包含的编码器为真，`/v1/models` 分别上报 `capabilities.vision`/`capabilities.audio`。`ModelInfo.Projector` 记录投影组件的角色、摘要与大小。`Inspect` 不读取投影文件，因此只检查文本权重时两者均为假。
 
-图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段解码后至多 8 MiB。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单固定 SmolVLM-256M 与 LFM2-Audio-1.5B 的权重和各自 mmproj，测试覆盖共享投影、未知投影、音频投影、目录换投影与重命名。音频解码在 no-CGO 构建中支持 WAV 与纯 Go MP3；AAC 等其它压缩格式没有解码器，请求会被拒绝而不是转码，见[音频输入](generation.md#音频输入)。
+图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段编码后至多 8 MiB（音频解码另受 1670 万采样上限约束）。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单固定 SmolVLM-256M 与 LFM2-Audio-1.5B 的权重和各自 mmproj，测试覆盖共享投影、未知投影、音频投影、目录换投影与重命名。音频解码在 no-CGO 构建中支持 WAV 与纯 Go MP3；AAC 等其它压缩格式没有解码器，请求会被拒绝而不是转码，见[音频输入](generation.md#音频输入)。
 
 ## LoRA 适配器
 

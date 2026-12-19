@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"math"
@@ -98,25 +99,96 @@ func TestDecodeMP3ReferenceStereoDownmix(t *testing.T) {
 	}
 }
 
+func checkDecodedReference(t *testing.T, name string, got []float32, rate int, ref []float32) {
+	t.Helper()
+	if rate != 16000 || len(got) != len(ref) {
+		t.Fatalf("%s: rate=%d len=%d want 16000/%d", name, rate, len(got), len(ref))
+	}
+	for i := range ref {
+		if math.Abs(float64(got[i]-ref[i]))*32768 > 4 {
+			t.Fatalf("%s sample %d differs from reference", name, i)
+		}
+	}
+}
+
+func syncsafe(n int) []byte {
+	return []byte{byte((n >> 21) & 0x7f), byte((n >> 14) & 0x7f), byte((n >> 7) & 0x7f), byte(n & 0x7f)}
+}
+
 func TestDecodeMP3ID3AndJunk(t *testing.T) {
 	mp3 := readFixture(t, "fox-16k-mono.mp3")
 	ref := referencePCM(t, "fox-16k-mono.pcm")
 	// A minimal ID3v2.4 tag with 10 bytes of payload.
 	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x00\x0a"), make([]byte, 10)...)
+	// False sync words that pass the single-header check but cannot form a
+	// frame chain must not anchor the stream: one is MPEG-1 Layer III and the
+	// other MPEG-2.5, which go-mp3 would reject if it were chosen as the start.
 	for name, data := range map[string][]byte{
-		"id3":  append(append([]byte{}, tag...), mp3...),
-		"junk": append([]byte("not audio junk"), mp3...),
+		"id3":           append(append([]byte{}, tag...), mp3...),
+		"junk":          append([]byte("not audio junk"), mp3...),
+		"false sync":    append([]byte{0xff, 0xfb, 0x90, 0x00}, mp3...),
+		"false sync 25": append([]byte{0xff, 0xe3, 0x50, 0x00}, mp3...),
 	} {
 		samples, rate, err := DecodeMP3(data)
-		if err != nil || rate != 16000 || len(samples) != len(ref) {
-			t.Fatalf("%s: rate=%d len=%d err=%v", name, rate, len(samples), err)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		for i := range ref {
-			if math.Abs(float64(samples[i]-ref[i]))*32768 > 4 {
-				t.Fatalf("%s sample %d differs too much", name, i)
-			}
-		}
+		checkDecodedReference(t, name, samples, rate, ref)
 	}
+}
+
+func TestDecodeMP3TrailingMetadataAndJunk(t *testing.T) {
+	mp3 := readFixture(t, "fox-16k-mono.mp3")
+	ref := referencePCM(t, "fox-16k-mono.pcm")
+	appendData := func(parts ...[]byte) []byte {
+		out := append([]byte{}, mp3...)
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	// Random-looking binary tail including a false MPEG-2.5 sync.
+	randomTail := make([]byte, 20<<10)
+	for i := range randomTail {
+		randomTail[i] = byte(i*73 + 17)
+	}
+	copy(randomTail[100:], []byte{0xff, 0xe3, 0x50, 0x00})
+	// ID3v1 containing another false sync.
+	id3v1 := make([]byte, 128)
+	copy(id3v1, "TAG")
+	copy(id3v1[3:], []byte{0xff, 0xe3, 0x50, 0x00})
+	// Appended ID3v2.4 tag with binary payload and footer.
+	payload := bytes.Repeat([]byte{0xff, 0xe3, 0x50, 0x00}, 1280)
+	appended := append([]byte("ID3\x04\x00\x00"), syncsafe(len(payload))...)
+	appended = append(appended, payload...)
+	appended = append(appended, "3DI\x04\x00\x00"...)
+	appended = append(appended, syncsafe(len(payload))...)
+	// Bare APEv2 footer (32 bytes) before the ID3v1 block.
+	ape := make([]byte, 32)
+	copy(ape, "APETAGEX")
+	binary.LittleEndian.PutUint32(ape[8:12], 2000)
+	binary.LittleEndian.PutUint32(ape[12:16], 32)
+	apeFooter := append(append([]byte{}, ape...), id3v1...)
+	for name, data := range map[string][]byte{
+		"binary tail":   appendData(randomTail),
+		"id3v1":         appendData(id3v1),
+		"appended id3":  appendData(appended),
+		"ape and id3v1": appendData(apeFooter),
+	} {
+		samples, rate, err := DecodeMP3(data)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		checkDecodedReference(t, name, samples, rate, ref)
+	}
+}
+
+// mpeg25Frame is one complete 261-byte MPEG-2.5 Layer III frame (40 kbit/s,
+// 11025 Hz) with a zero payload, matching go-mp3's frame-size formula.
+func mpeg25Frame() []byte {
+	frame := make([]byte, 261)
+	copy(frame, []byte{0xff, 0xe3, 0x50, 0x00})
+	return frame
 }
 
 func TestDecodeMP3Rejections(t *testing.T) {
@@ -129,11 +201,11 @@ func TestDecodeMP3Rejections(t *testing.T) {
 		{"empty", nil, "not an MP3"},
 		{"text", []byte("hello world"), "not an MP3"},
 		{"layer 2", []byte{0xff, 0xfd, 0x90, 0x00}, "not an MP3"},
-		{"header only", []byte{0xff, 0xfb, 0x90, 0x00}, "no complete audio frame"},
+		{"header only", []byte{0xff, 0xfb, 0x90, 0x00}, "not an MP3"},
 		{"truncated id3 header", []byte("ID3\x04\x00"), "truncated ID3v2 header"},
 		{"bad id3 size", []byte("ID3\x04\x00\x00\x80\x00\x00\x01"), "malformed ID3v2 size"},
 		{"huge id3 size", []byte("ID3\x04\x00\x00\x7f\x7f\x7f\x7f"), "truncated ID3v2 tag"},
-		{"mpeg 2.5", []byte{0xff, 0xe3, 0x50, 0x00}, "2.5"},
+		{"mpeg 2.5", append(mpeg25Frame(), mpeg25Frame()...), "2.5"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
