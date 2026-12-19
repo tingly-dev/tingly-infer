@@ -93,12 +93,20 @@ func affectsGenerated(p string) bool {
 	for _, prefix := range []string{
 		"internal/notices", "internal/licenses",
 		"script/notices", "script/licenses", "script/llamagen",
+		"llama/headers",
 	} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// docOwnedPackages maps documentation files that are also test fixtures for a
+// Go package to that package directory. Such a change keeps the docs check
+// and also runs the owning package's tests.
+var docOwnedPackages = map[string]string{
+	"eval/README.md": "internal/eval",
 }
 
 // applyPath classifies one repo-relative changed path into s. It returns a
@@ -134,6 +142,9 @@ func applyPath(root, p string, s *scope) string {
 	}
 	if strings.HasSuffix(strings.ToLower(p), ".md") {
 		s.docs = true
+		if dir, ok := docOwnedPackages[p]; ok {
+			addPackage(s, dir)
+		}
 		return ""
 	}
 	if strings.HasSuffix(p, ".go") {

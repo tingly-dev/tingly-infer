@@ -34,7 +34,9 @@ func seedClassifyTree(t *testing.T) string {
 		"internal/empty/readme.txt":        "no go files here\n",
 		"script/notices/main.go":           "package main\n",
 		"internal/notices/components.json": "{}\n",
+		"internal/eval/eval.go":            "package eval\n",
 		"llama/surface.yaml":               "surface: {}\n",
+		"llama/headers/llama.h":            "int x;\n",
 	} {
 		writeRepoFile(t, root, rel, body)
 	}
@@ -122,6 +124,16 @@ func TestClassifyChangedPaths(t *testing.T) {
 			name:  "llama surface manifest",
 			paths: []string{"llama/surface.yaml"},
 			want:  scope{generated: true},
+		},
+		{
+			name:  "vendored llama headers are generated-check inputs",
+			paths: []string{"llama/headers/llama.h"},
+			want:  scope{generated: true},
+		},
+		{
+			name:  "eval README also maps to the internal/eval readme test",
+			paths: []string{"eval/README.md"},
+			want:  scope{packages: []string{"./internal/eval"}, docs: true, tidy: true},
 		},
 		{
 			name:  "resource inside a package maps to the package",
@@ -227,6 +239,11 @@ func TestScopedChecksSelection(t *testing.T) {
 			name:  "generated only",
 			scope: scope{generated: true},
 			want:  []string{"generated"},
+		},
+		{
+			name:  "eval README runs docs and internal/eval package checks",
+			scope: scope{packages: []string{"./internal/eval"}, docs: true, tidy: true},
+			want:  []string{"tidy", "docs", "vet", "cross", "test"},
 		},
 		{
 			name:  "everything stays in all order and never runs eval",

@@ -83,12 +83,14 @@ Path-to-check mapping:
   (host and `-tags mlxspike`), `cross` (windows/amd64 vet, both tags) and
   `test`. Reverse dependencies are not added transitively; `all` (or `build
   --tests`) covers cross-package breakage before you push.
-- Markdown changes run `docs`.
+- Markdown changes run `docs`; `eval/README.md` also maps to `./internal/eval`
+  (its suite-table test asserts the README against `eval/suites` and
+  `eval/baselines`).
 - Generator inputs and artifacts (`internal/notices`, `internal/licenses`,
-  `script/notices`, `script/licenses`, `script/llamagen`, `llama/surface.yaml`,
-  `llama/bindings_gen.go`, `THIRD_PARTY_LICENSES.txt`, `THIRD_PARTY_NOTICES.md`,
-  `README.md`, `README.zh-CN.md`) run `generated`; Markdown ones also run
-  `docs`.
+  `script/notices`, `script/licenses`, `script/llamagen`, `llama/headers`,
+  `llama/surface.yaml`, `llama/bindings_gen.go`, `THIRD_PARTY_LICENSES.txt`,
+  `THIRD_PARTY_NOTICES.md`, `README.md`, `README.zh-CN.md`) run `generated`;
+  Markdown ones also run `docs`.
 - `Taskfile.yml` runs `generated` and `docs`.
 - `changed` never runs `race`, `build` or `release`; a scoped run also skips
   `eval`, which only runs when `changed` falls back to the full `all` fast
