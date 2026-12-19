@@ -42,7 +42,7 @@ AAC 明确返回不支持。编码后 8 MiB、解码后 1670 万采样（64 MiB 
 测试容差为 RMS ≤ 2 LSB、峰值 ≤ 4 LSB；`-fuzz=FuzzDecodeMP3` 10 秒约 51 万次执行无 panic。
 端到端：LFM2-Audio-1.5B Q8_0 + mmproj（llama.cpp b13368）上，`newspaper-10s.wav` 与编码后的
 `newspaper-10s.mp3` 经原生 audio 块和 OpenAI `input_audio`（format `mp3`）均回答
-`The publisher name of the newspaper is **The New York Times**.`（`TestAudioLive` 的 wav/mp3 子测试通过）。
+`The publisher name of the newspaper is **The New York Times**.`（`TestAudioLive` 的 wav/mp3 子测试通过）。既有 `eval --suite audio --compare` 仍为 13/13 pass、0 output changes（对 `llama-b13171` 基线，引擎版本指纹差异按预期告警）。
 `CGO_ENABLED=0 go run ./script/check all` 通过；AAC 评估后保留在路线图，见[音频输入](.design/generation.md#音频输入)。
 
 
