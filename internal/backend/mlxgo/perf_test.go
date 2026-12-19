@@ -150,6 +150,11 @@ func TestPerformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir, revision := res.Dir, res.Revision
+	if revision == "" {
+		// The unified evaluator resolves a pinned snapshot itself and passes
+		// the directory; keep the revision in the shared report metadata.
+		revision = strings.TrimSpace(os.Getenv("MLX_PERF_REVISION"))
+	}
 	t.Logf("model %s: source=%s path=%s revision=%s downloaded=%s (sha256 verified %d, size-only %d)",
 		spec, res.Source, dir, revision, hfcache.HumanBytes(res.Bytes), res.Verified, res.SizeOnly)
 

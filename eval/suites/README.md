@@ -25,10 +25,20 @@ minutes on CPU.
 ## Assets and environment
 
 Model names resolve through [`catalog/models.yaml`](../../catalog/models.yaml)
-in this order: the suite's `env` override when set, an installed copy under
-`${TINGLY_INFER_DIR:-~/.tingly-infer}/models/<name>/`, then the offline local
-Hugging Face cache. `tingly-infer setup --model <name> --dir <dir>` installs a
-catalog entry; alternatively export the `env` variables to local files.
+and the suite hints (`models.catalog` / `models.env`):
+
+1. the suite's `env` override when set to an existing file;
+2. an installed copy under `${TINGLY_INFER_DIR:-~/.tingly-infer}/models/<name>/`;
+3. the local Hugging Face cache (offline);
+4. when pulling is enabled (the default for `task eval`), the pinned catalog
+   entries (both weights and projector) are fetched into the install root
+   through `hfcache`/`modelfetch`, honoring `HF_ENDPOINT` and `HF_HUB_CACHE`.
+
+`OFFLINE=1`, `HF_HUB_OFFLINE=1` or `PULL=0` disables all downloads. Runtime
+libraries are auto-detected in `lib/` (llama.cpp `lib/<tag>/<goos>-<goarch>-
+<profile>`, sd.cpp `lib/sdcpp/<version>/<target>`) and auto-installed from the
+pinned archives when missing, unless offline or pulling is disabled. Explicit
+environment overrides still work for custom locations:
 
 ```sh
 export TINGLY_QWEN3=/models/Qwen3-0.6B-Q8_0.gguf
@@ -40,10 +50,14 @@ export TINGLY_MMPROJ=/models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 export TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
-
-export LLAMA_LIB=$PWD/lib/b13368/linux-amd64-cpu
-export SDCPP_LIB=$PWD/lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
 ```
+
+The runtime libraries are installed automatically by `task eval` (pinned
+llama.cpp `b13368` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
+`sdcpp:fetch`). Manual overrides: `LIB=<dir>` or `LLAMA_LIB` / `SDCPP_LIB`.
+Embedding, LoRA, vision and audio use the llama.cpp library (`llama`
+engine); image generation uses the sd.cpp library (`sdcpp` engine); thinking
+runs on GoInfer CPU with no library.
 
 Pinned files and digests:
 
@@ -56,51 +70,56 @@ Pinned files and digests:
 - `lfm2-audio`: weights `adbe4997…e214` + projector `e6f0d0c7…af65f`.
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
 
-The runtime libraries are installed by `go run ./script/llama linux-amd64-cpu`
-(llama.cpp `b13368`) and `go run ./script/sdcpp linux-amd64-cpu` (sd.cpp
-`master-1247-bb5af6a`). Embedding, LoRA, vision and audio need the llama.cpp
-library (`--backend llama --library "$LLAMA_LIB"`); image generation needs the
-sd.cpp directory as `--library "$SDCPP_LIB"`. Thinking runs on the GoInfer CPU
-backend with no library.
+The runtime libraries can also be prepared explicitly with `task llama:fetch
+TARGET=linux:cpu` (llama.cpp `b13368`) and `task sdcpp:fetch
+TARGET=linux:cpu` (sd.cpp `master-1247-bb5af6a`); `task eval` finds them in
+`lib/` automatically. On raw invocations, `--library`/`LIB` selects an
+explicit llama.cpp directory or sd.cpp directory/file. Embedding, LoRA,
+vision and audio use the llama engine; image generation uses the sdcpp
+engine; thinking uses GoInfer CPU with no library.
 
 ## Running and comparing
 
-Build the CLI, then run a suite by name and compare with its committed
-baseline in [`eval/baselines`](../baselines):
+`task eval` is the single entry point: with no arguments it runs all suites
+applicable on this host using each suite's catalog model and engine, prepares
+missing pinned assets when allowed, and skips unavailable suites with reasons.
+Use `ENGINE=`, `SUITE=`, `MODEL=`, `OFFLINE=1`, `PULL=0` or `DRY_RUN=1` to
+narrow or inspect the plan:
 
 ```sh
-go build -o .local/tingly-infer ./cmd/tingly-infer
+# Everything applicable on this host (auto engine/model/library), one command
+task eval
 
-# thinking (GoInfer CPU)
-.local/tingly-infer eval --suite thinking --model qwen3-0.6b --compare
-
-# embedding
-.local/tingly-infer eval --suite embed --model bge-small \
-  --backend llama --library "$LLAMA_LIB" --compare
-
-# LoRA (needs the llama backend)
-.local/tingly-infer eval --suite lora --model qwen2.5-0.5b \
-  --backend llama --library "$LLAMA_LIB" --compare
-
-# vision / audio (projector models switch to the llama backend)
-.local/tingly-infer eval --suite vision --model smolvlm-256m \
-  --backend llama --library "$LLAMA_LIB" --compare
-.local/tingly-infer eval --suite audio --model lfm2-audio \
-  --backend llama --library "$LLAMA_LIB" --compare
-
-# image generation
-.local/tingly-infer eval --suite image --model sd-turbo \
-  --library "$SDCPP_LIB" --timeout 2m --compare
+# Focused variants
+task eval SUITE=smoke
+task eval SUITE=thinking
+task eval SUITE=embed
+task eval SUITE=vision,audio
+task eval SUITE=image
+task eval ENGINE=cpu            # GoInfer CPU suites only (text/json/tools/smoke/thinking)
+task eval ENGINE=llama          # llama.cpp for non-image suites of this host
+task eval ENGINE=sdcpp          # stable-diffusion.cpp image suite
+task eval DRY_RUN=1             # show the resolved model/engine/library plan
 ```
 
-Add `--verbose` to print every case and check, `--json report.json` to keep a
-machine-readable report, or `--record-baseline <dir>` to record the versioned
-baseline `<suite>.<model>.<engine>-<version>.json` (an explicit `.json` path
-writes that exact file). A single suite name reads
-`eval/suites/<name>.yaml`; `--suite all` loads every YAML in the directory.
-When a model, projector or adapter is missing the CLI exits with status 3
-(model unavailable) instead of failing checks; a missing native library
-directory or file is also reported with status 3.
+Compare with the committed baselines by adding `COMPARE=1` (and `MODEL=` if
+you want a specific catalog model), or call the raw CLI for flags:
+
+```sh
+task eval SUITE=thinking COMPARE=1
+task eval -- --suite vision --model smolvlm-256m --compare
+.local/tingly-infer eval --suite image --model sd-turbo --compare --timeout 2m
+```
+
+Add `--verbose` (or `task eval -- --verbose`) to print every case and check,
+`--json report.json` to keep a machine-readable report, or `--record-baseline
+<dir>` to record the versioned baseline
+`<suite>.<model>.<engine>-<version>.json` (an explicit `.json` path writes
+that exact file). A single suite name reads `eval/suites/<name>.yaml`;
+`--suite all` loads every YAML in the directory. When a model, projector or
+adapter is missing the CLI exits with status 3 (model unavailable) instead of
+failing checks; a missing native library directory or file is reported with
+status 3, and auto-resolved suites that cannot run are skipped with reasons.
 
 ## Recorded configuration and baselines
 
@@ -135,9 +154,11 @@ When an engine version changes, record the new baseline into the directory; the
 versioned filename creates a new file instead of overwriting the old one:
 
 ```sh
-# keep embed.bge-small.llama-b13171.json and add llama-b13368 next to it
-.local/tingly-infer eval --suite embed --model bge-small \
-  --backend llama --library lib/b13368/linux-amd64-cpu \
+# keep embed.bge-small.llama-b13171.json and add the current llama version next to it
+task eval:record -- --suite embed --model bge-small
+# raw CLI equivalent with an explicit engine/library
+tingly-infer eval --suite embed --model bge-small \
+  --engine llama --library lib/b13368/linux-amd64-cpu \
   --record-baseline eval/baselines
 ```
 
@@ -149,7 +170,7 @@ old and new engine versions directly with `eval-report` (the quality table has
 an engine version column):
 
 ```sh
-.local/tingly-infer eval-report \
+task eval:report -- \
   --files 'eval/baselines/embed.bge-small.*.json' \
   --label before=eval/baselines/embed.bge-small.llama-b13171.json \
   --label after=eval/baselines/embed.bge-small.llama-b13368.json

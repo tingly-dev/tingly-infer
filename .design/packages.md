@@ -49,7 +49,7 @@ flowchart TD
 | [mlx/graph](../mlx/graph/doc.go) | 公共包：读取 `script/mlxexport` 写出的 MLX 图清单，按 config 字段、safetensors 头、MLX 版本与设备匹配图，校验 SHA-256。不加载 MLX；图由 Go 侧 [mlxgo](mlx.md#go-图构建mlxgo2026-12-15) 消费 |
 | [mlx/plan](../mlx/plan/doc.go) | 公共包：从 `config.json` 与 safetensors 头生成归一化的模型计划（家族、维度、注意力、MoE、量化、分词期望），供 Go 侧图构建器消费。只读头信息、不读张量、不链接 MLX；未知字段与不支持特性报错 |
 | [mlx/graph/oracle](../mlx/graph/oracle/oracle.go) | 公共包：读 mlx-lm 参考文件，按 `Step` 接口（prefill/step）逐步比较 logit 差、argmax 与贪心 token。纯 Go，不加载 MLX；MLX 与权重由调用方的 Step 提供 |
-| [backend/mlxgo](mlx.md#go-图构建mlxgo2026-12-15) | 内部适配层：按 `mlx/plan` 计划与 safetensors 权重在 Go 里构建 qwen2、llama、qwen3 模型图，固定容量 KV、独占 OS 线程，提供 `Prefill`/`Step`。未接入 runtime，当前入口是 `task bench:mlx` |
+| [backend/mlxgo](mlx.md#go-图构建mlxgo2026-12-15) | 内部适配层：按 `mlx/plan` 计划与 safetensors 权重在 Go 里构建 qwen2、llama、qwen3 模型图，固定容量 KV、独占 OS 线程，提供 `Prefill`/`Step`。未接入 runtime，当前入口是 `task eval ENGINE=mlx`（兼容别名 `bench:mlx`） |
 | [isolate](isolation.md) | 隔离子进程的帧协议、令牌握手、多路复用、看门狗与退避重启。宿主端点与子进程处理在 [runtime/isolation.go](../internal/runtime/isolation.go) 和 [runtime/worker.go](../internal/runtime/worker.go) |
 
 ## 增加一个计算后端

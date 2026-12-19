@@ -147,7 +147,19 @@ task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 
 对比自持 `llama` 绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。JSON 顶层嵌入统一的 `fingerprint`（模型摘要/量化、各引擎版本与名称、提示/token/线程/上下文配置、CPU/RAM/GPU/OS/OS 版本与起止 loadavg，`engines[]` 行另有 `engine_version`），`bench:suite`/`bench` 的每行 JSONL 也携带同一 `fingerprint`。所有评测与 benchmark 产物共用统一自描述元数据（`schema` + `fingerprint`），定义见 [`internal/artifact`](internal/artifact/artifact.go) 与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
 
-本地性能评测运行 `task eval:perf`（子命令 `tingly-infer eval-perf`），默认对 `qwen2.5-0.5b`（`.local/qwen.gguf`）用 GoInfer CPU、8 线程测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json`）。`ENGINE=cpu|llama|auto` 选择引擎（auto 在找到 llama.cpp 库时优先 llama.cpp），`MODEL=` 指定权重，其余参数可在 `--` 后传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`-cold-start-reps` 限制 1..10），可用 `-measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。详见[本地性能评测](.design/benchmarks.md#本地性能评测)。
+评测与性能基准统一入口是 `task eval`（子命令 `tingly-infer eval`，参数都可在 `--` 后透传）：不做额外配置时它会按主机平台自动选择每个套件的引擎（GoInfer CPU / llama.cpp / stable-diffusion.cpp）、查找或安装固定版本的运行时库（`lib/<tag>/<target>`、`lib/sdcpp/...`、`lib/mlx/...`）并按 catalog 固定提交/大小/SHA-256 自动补齐缺失模型（默认 `PULL=1`；`OFFLINE=1` 或 `PULL=0` 禁止一切下载，`DRY_RUN=1` 只打印解析计划）。常用变量：`SUITE=all|smoke|text,json|perf|none`、`ENGINE=auto|cpu|llama|metal|sdcpp|mlx`、`MODEL=<catalog|路径>`、`PERF=1`（质量+性能）、`COMPARE=1`、`REPORT=md|csv|json`、`OUT=`、`PERF_COMPARE=`、`PROFILE=cpu|metal`、`LIB=`；`task eval:record` 与 `task eval:report` 分别录制和对比基线，旧的 `task eval:perf`/`task bench:mlx` 仍作为一行兼容别名。沙盒/离线环境无需手动导出 `TINGLY_*` 或库路径，缺失资产会给出明确原因与修复提示。
+
+```sh
+task eval                         # 本机适用的全部质量套件（自动引擎/模型/库）
+task eval SUITE=smoke             # 冒烟
+task eval ENGINE=cpu              # 只用 GoInfer CPU
+task eval ENGINE=llama            # llama.cpp（macOS arm64 优先 Metal，其余 CPU）
+task eval PERF=1                  # 质量套件 + 本地性能评测
+task eval SUITE=perf ENGINE=cpu   # 只跑性能评测
+task eval DRY_RUN=1               # 查看解析计划，不下载不运行
+```
+
+本地性能评测（`SUITE=perf` 或 `PERF=1`）默认对 catalog 默认模型 `qwen2.5-0.5b` 测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json`）。`ENGINE=cpu|llama|metal|auto` 选择引擎（auto 在找到 llama.cpp 库时优先 llama.cpp，否则 GoInfer CPU），`MODEL=` 指定权重，其余性能参数可经 `--` 传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `PERF_COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`--cold-start-reps` 限制 1..10），可用 `--measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg，类型定义见 [`internal/artifact`](internal/artifact/artifact.go)）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。直接子命令 `tingly-infer eval-perf`（`task eval:perf`）仍保留原有参数语义。详见[本地性能评测](.design/benchmarks.md#本地性能评测)与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。
 
 基线对比使用只读命令 `task eval:report`（子命令 `tingly-infer eval-report`）：默认读取 `eval/baselines/*.json` 与 `eval/perf/*.json`，也可用可重复或逗号分隔的 `--files <路径|通配符>` 任选基线，`--label NAME=路径|通配符`（或按 `--files` 顺序的位置标签）给列/行起名，`--format auto|table|md|csv|json` 选择输出：`auto`（默认）在交互终端打印对齐的终端表格，管道/重定向或 `--out` 时输出 Markdown，`table` 显式选择终端表格，`md`/`csv`/`json` 强制对应格式，`--out <文件>` 写入文件，`--cases` 以矩阵列出逐用例 pass/fail（用例 id 取并集，缺失记 `-`）。基线类型按顶层 `schema` 自动识别（`eval-baseline-v1` 质量基线、`eval-perf-v1` 性能报告与 `bench-mlx-v1` MLX 基准报告，旧的无 schema MLX bench JSON 也能读取并标为 legacy）；同一命令混合多类时终端表格/Markdown/JSON 拆成质量、性能与 MLX 基准段落，CSV 只容纳单表，混合多类会报错并提示用 `--files` 选择单一类型或改用 md/json；格式错误或未知 schema 会报错并指出文件。质量表每个基线一行，列出标签、文件名、套件、模型、系统、硬件摘要、引擎、引擎版本（`engine_version`）、量化、后端、上下文、通过数/总数、通过率、硬检查与排序后的各 tag 计数；性能表以指标为行、所选性能基线为列，单元格给出中位数与最小-最大波动并统一单位（毫秒行中位数达到 1 秒时显示为秒），表头列出硬件、引擎、引擎版本、loadavg 与配置；MLX 基准表按提示长度列出 TTFT、prefill/decode 吞吐与峰值内存。输出按标签、套件、模型排序，重复标签在各表格与 CSV 中均加 `#2` 后缀，不修改原始 JSON。示例：
 
@@ -353,10 +365,12 @@ MLX 是可选实验路径：运行时库由 `task mlx:fetch` 固定并校验，�
 ```sh
 task mlx:fetch                    # 安装到 lib/mlx/0.32.5/darwin-arm64/
 task mlx:check                    # 加载两个 dylib 并报告版本
-task bench:mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit   # 缓存优先，缺失时下载；默认写 eval/perf/，MLX_OUT=path 可覆盖
+task eval ENGINE=mlx              # 统一入口：自动定位/安装运行时并跑 MLX 基准
+task eval ENGINE=mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit
+task eval ENGINE=mlx MLX_DEVICE=cpu    # MLX CPU 参考构建
 ```
 
-`MLX_LIB` 可覆盖库路径；`MLX_MODEL` 接受 HF 仓库 ID 或本地模型目录，`bench:mlx` 输出预填充、解码、首 token 与内存数据，默认写入统一路径 `eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json`（`MLX_OUT` 可覆盖），使用自描述格式 `tingly-infer/bench-mlx-v1`：完整记录模型仓库/revision/家族/量化、MLX 引擎版本、配置（device/prompts/steps/线程）、CPU/内存/GPU/OS 版本与 loadavg，并修复 macOS 上空缺的 CPU/RAM/loadavg/RSS 采集。`task eval:report` 可直接读取该文件并展示 MLX 基准表。已对齐 qwen2、llama、qwen3 三个家族；Metal、批处理、滑动窗口与 MoE/gemma3 尚未覆盖。参见 [MLX 接入](.design/mlx.md)、[Go 图构建](.design/mlx.md#go-图构建mlxgo2026-12-15)与[运行时库供给](.design/mlx.md#运行时库供给mlxfetch2026-12-15)。
+统一入口默认模型是参考锁定的 `mlx-community/Qwen2.5-0.5B-Instruct-4bit`，模型缓存优先、缺失时按锁定提交下载；`REVISION=<commit>` 指定其他提交，未锁定提交的仓库在开启拉取时会拒绝自动下载。`MLX_LIB` 可覆盖库路径，`MLX_MODEL` 接受 HF 仓库 ID 或本地模型目录，输出预填充、解码、首 token 与内存数据，默认写入统一自描述路径 `eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json`（`MLX_OUT=`/`OUT=` 覆盖），使用 `tingly-infer/bench-mlx-v1` 与共享 `artifact.Fingerprint`（模型仓库/revision/家族/量化、MLX 引擎版本、配置、CPU/内存/GPU/OS 版本与 loadavg）；`task bench:mlx` 保留为兼容别名，`task eval:report` 可直接读取该文件并展示 MLX 基准表。已对齐 qwen2、llama、qwen3 三个家族；Metal、批处理、滑动窗口与 MoE/gemma3 尚未覆盖。参见 [MLX 接入](.design/mlx.md)、[Go 图构建](.design/mlx.md#go-图构建mlxgo2026-12-15)与[运行时库供给](.design/mlx.md#运行时库供给mlxfetch2026-12-15)。
 
 ## Task 构建与启动
 

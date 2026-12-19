@@ -15,18 +15,37 @@ The design and threshold rules are in [`.design/eval.md`](../.design/eval.md).
 
 ## Quick start
 
+`task eval` is the unified entry point: it detects the host platform, picks
+each suite's engine and model, and auto-prepares missing pinned runtime
+libraries and models when safe (pinned catalog entries only; no unpinned
+downloads). `eval:record`, `eval:report` and `check:eval` remain the focused
+baseline and CI commands.
+
 ```sh
-# Run the core suites in-process through the production runtime (GoInfer CPU)
-task eval -- --suite text,json,tools --model qwen2.5-0.5b
+# Run every quality suite applicable on this host (GoInfer CPU, llama.cpp and
+# stable-diffusion.cpp are selected per suite; missing pinned assets are
+# prepared automatically into lib/, ~/.tingly-infer/models or the HF cache)
+task eval
 
-# Compare against the committed baselines and fail on a threshold breach
-task eval -- --suite text,json,tools --model qwen2.5-0.5b --compare
+# Focused suites, quick smoke, explicit model, or a single engine variant
+task eval SUITE=smoke
+task eval SUITE=text,json,tools ENGINE=cpu
+task eval MODEL=qwen2.5-0.5b
+task eval ENGINE=llama            # llama.cpp: Metal on macOS arm64, CPU elsewhere
+task eval ENGINE=metal            # explicit llama.cpp Metal profile (macOS arm64)
+task eval ENGINE=sdcpp            # stable-diffusion.cpp image suites
+task eval ENGINE=mlx              # MLX Go-graph benchmark (macOS arm64)
+task eval ENGINE=mlx MLX_DEVICE=cpu
 
-# Write a JSON report as well
-task eval -- --suite text --model qwen2.5-0.5b --json .local/eval-text.json
-
-# Run against a standalone worker instead of in-process
-task eval -- --suite smoke --model qwen2.5-0.5b --http http://127.0.0.1:18191
+# Compare, record, performance, reports, dry-run and offline
+task eval COMPARE=1 SUITE=text,json,tools MODEL=qwen2.5-0.5b
+task eval PERF=1                  # quality suites + local performance track
+task eval SUITE=perf ENGINE=cpu   # performance track only
+task eval REPORT=md               # also render the baseline comparison report
+task eval OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json SUITE=perf
+task eval DRY_RUN=1               # print the resolved plan; download/run nothing
+task eval OFFLINE=1 PULL=0        # never download models or libraries
+task eval -- --suite smoke --model qwen2.5-0.5b --json .local/eval-smoke.json
 
 # Re-record baselines for this machine (review the JSON diff like a test change)
 task eval:record -- --suite text,json,tools --model qwen2.5-0.5b
@@ -42,23 +61,107 @@ task eval:report -- --format table
 task eval:report -- --format md --out report.md
 ```
 
+### Unified entry and auto-configuration
+
+`task eval` is a thin wrapper over `tingly-infer eval` (same flags after `--`).
+Task variables map to flags; all are optional:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SUITE` | `all` | Quality suites to run (`all`, comma-separated names, `perf` for the performance track only, or `none`) |
+| `ENGINE` | `auto` | `auto`, `cpu` (GoInfer CPU), `llama`, `metal` (llama.cpp Metal), `sdcpp` (image) or `mlx` (MLX Go-graph benchmark). Aliases `goinfer` are not used; `--backend cpu\|llama` remains a deprecated alias for `--engine` |
+| `MODEL` | per-suite catalog | Catalog name, GGUF path, `env:VAR` or env var name; without it each suite uses its `models.catalog` hint and performance uses the catalog default (`qwen2.5-0.5b`) |
+| `PERF` | `0` | `1` adds the local performance track after the quality suites |
+| `REPORT` | unset | `auto`, `table`, `md`, `csv` or `json`: after the run render the read-only baseline comparison report (same data as `eval:report`; `REPORT_OUT`, `REPORT_FILES` select a file and inputs) |
+| `PULL` | `1` | `0` disables auto-preparation/auto-fetch (equivalent to read-only resolution) |
+| `OFFLINE` | `0` | `1` forbids all downloads (models and runtime libraries); honors `HF_HUB_OFFLINE` too |
+| `OUT` | engine default | Performance or MLX report output path |
+| `PERF_COMPARE` | unset | Baseline performance report JSON to compare against |
+| `PROFILE` | host default | llama.cpp build profile override (`cpu`, `metal`, `cuda`, `amd`) |
+| `LIB` | `auto` | Explicit llama.cpp / stable-diffusion.cpp / MLX library path, `auto`, or `none` |
+| `MLX_MODEL`, `MLX_DEVICE`, `REVISION`, `ENDPOINT` | — | MLX benchmark repo/dir, device (`gpu`/`cpu`), pinned repo revision and HF mirror |
+| `DRY_RUN` | `0` | `1` prints the resolved suite/model/engine/library plan and exits without downloading or running |
+
+What the Go orchestrator resolves automatically:
+
+1. **Platform and runtime libraries.** It reads the host `GOOS/GOARCH` and
+   derives targets such as `linux-amd64-cpu` or `darwin-arm64-metal`.
+   Managed installs are looked up in `lib/<llama tag>/<target>`,
+   `lib/sdcpp/<version>/<target>` and `lib/mlx/<version>/darwin-arm64`;
+   explicit `LIB` / `LLAMA_LIB` / `YZMA_LIB` / `INFER_LIB`, `SDCPP_LIB` and
+   `MLX_LIB` override discovery. llama.cpp prefers Metal on macOS arm64 and
+   CPU elsewhere; `PROFILE=cpu` selects llama.cpp CPU on a Mac.
+2. **Engines per suite (auto).** Suites with `kind: image` or an image catalog
+   model use `sdcpp`; suites with an embedding/vision/audio catalog model,
+   `kind: embed`, a projector/adapter hint or media blocks use `llama`; the
+   rest use GoInfer CPU (`cpu`). An explicit `ENGINE` applies only to
+   compatible suites; incompatible suites are skipped with a clear reason
+   (for example `suite needs the sdcpp engine (image case); requested ENGINE=cpu`).
+3. **Models.** Catalog names resolve in this order: the suite's `models.env`
+   hint when set to an existing file; `<TINGLY_INFER_DIR|~/.tingly-infer>/models/
+   <name>/<dest>`; the local Hugging Face hub cache (offline); and, when
+   `PULL=1` and not offline, the pinned catalog entry (exact commit, file
+   path, size and SHA-256) fetched through `hfcache`/`modelfetch` into the
+   install root. `HF_ENDPOINT` and hub cache settings apply to the fetch.
+4. **Runtime libraries and assets.** Missing pinned llama.cpp,
+   stable-diffusion.cpp and MLX runtimes are installed when `PULL=1` and not
+   offline (llama.cpp via the managed installer, sd.cpp/MLX via their pinned
+   scripts); `OFFLINE=1` or `PULL=0` never downloads and reports the missing
+   path plus the exact task (`llama:fetch`, `sdcpp:fetch`, `mlx:fetch`) or
+   `--library`/`LIB` override. There is no unpinned download: an MLX HF repo
+   is downloaded only for an exact revision (from the committed reference in
+   `script/mlxexport/refs` or `REVISION=<commit>`); an unpinned repo with
+   pulling enabled is refused with a hint.
+5. **MLX benchmark.** `ENGINE=mlx` skips quality suites with a reason and runs
+   the existing `internal/backend/mlxgo` `TestPerformance` benchmark, writing
+   the shared versioned path `eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json`
+   (`OUT`/`MLX_OUT` override) and using the pinned runtime/model resolution above. `MLX_DEVICE=cpu` runs the MLX CPU reference build.
+
+`task eval` with `--suite all` skips a suite when its model, library or chosen
+engine is unavailable on this host and reports the reason in the table/JSON;
+it exits 3 when nothing could run. A deliberately skipped suite (for example
+`adapter_env` unset) still exits 0. Explicit `ENGINE`/`MODEL` mismatches are
+reported the same way. The deprecated `task eval:perf` and `task bench:mlx`
+tasks remain as one-line aliases that forward to `task eval`.
+
 `--model` accepts a catalog model name from `catalog/models.yaml` (for example
 `qwen2.5-0.5b`), a path to a GGUF file, `env:VAR`, or the bare name of an
-environment variable that holds a path. Catalog names resolve in this order:
+environment variable that holds a path. When omitted, each quality suite uses
+its `models.catalog` hint and the performance track uses the catalog default.
+Catalog names resolve in this order:
 
 1. the suite's `models.env` hint variable, when set to an existing file;
 2. `<TINGLY_INFER_DIR|~/.tingly-infer>/models/<name>/<primary dest>`;
-3. the local Hugging Face hub cache (offline; same cache as `setup`/`hfcache`).
+3. the local Hugging Face hub cache (offline; same cache as `setup`/`hfcache`);
+4. with pulling enabled (`task eval`, the default), the pinned catalog file is
+   fetched into the install root (exact repo commit, path, size and SHA-256)
+   and logged; `OFFLINE=1`, `HF_HUB_OFFLINE=1` or `PULL=0` disables this.
 
 A model that cannot be resolved exits with status 3 and names the missing file
-or variable; it never downloads.
+or variable; a direct `ResolveModel` call never downloads unless `Pull` is
+requested.
 
 Flags:
 
 | Flag | Meaning |
 |---|---|
-| `--suite <names\|all>` | Comma-separated suite names (or `.yaml` paths), or `all` for every `*.yaml` in `--suite-dir` |
-| `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name (required) |
+| `--suite <names\|all\|perf\|none>` | Comma-separated suite names (or `.yaml` paths), `all` for every `*.yaml` in `--suite-dir`, `perf` for the performance track only (equivalent to `--perf` alone), or `none` |
+| `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name; omitted means each suite's `models.catalog` (performance: catalog default `qwen2.5-0.5b`) |
+| `--engine auto\|cpu\|llama\|metal\|sdcpp\|mlx` | Engine selection; `auto` picks per suite/engine defaults (default). `cpu` = GoInfer CPU, `llama`/`metal` = llama.cpp, `sdcpp` = image, `mlx` = MLX Go-graph performance benchmark |
+| `--profile cpu\|metal\|cuda\|amd` | llama.cpp build profile override (`metal` and `llama` auto-prefer Metal on macOS arm64) |
+| `--library <path>` | Explicit llama.cpp directory, stable-diffusion.cpp directory/file or MLX library path; `auto` detects/prepares, `none` disables |
+| `--pull[=false]` | Auto-prepare missing pinned models and runtime libraries (default true); `--pull=false` is read-only resolution |
+| `--offline` | Never download models or runtime libraries (also honors `HF_HUB_OFFLINE=1`) |
+| `--dry-run` | Print the resolved suite/model/engine/library plan and exit without downloading or running |
+| `--perf` | Also run the local performance evaluation (`evalperf`); with `--suite perf` it is the only track |
+| `--out <file>` | Performance or MLX report path |
+| `--perf-compare <file>` | Baseline performance report JSON to compare against |
+| `--report auto\|table\|md\|csv\|json` | After the run, render the read-only baseline comparison report (same as `eval-report`) |
+| `--report-files <path\|glob>` | Inputs for `--report` (repeatable; defaults to committed baselines and perf reports) |
+| `--report-out <file>` | Write the `--report` output to this file |
+| `--endpoint <url>` | Hugging Face mirror override for auto-fetch (default `HF_ENDPOINT`) |
+| `--revision <commit>` | MLX HF repo revision; required to download an unpinned repo |
+| `--mlx-device gpu\|cpu`, `--prompts`, `--steps` | MLX benchmark device and workload overrides (`MLX_DEVICE`, `MLX_PROMPTS`, `MLX_STEPS` also apply) |
 | `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table and all diagnostic lines go to stderr) |
 | `--baseline <file>` | Compare against this baseline file (implies `--compare`; single suite only) |
 | `--compare` | Compare with the baseline resolved under `--baseline-dir` (exact engine/version first, then the newest same-model baseline) and apply thresholds |
@@ -66,25 +169,38 @@ Flags:
 | `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
-| `--backend cpu\|llama` | In-process backend (default `cpu`, GoInfer); `llama` needs `--library` |
-| `--library <dir>` | llama.cpp library directory (also used for projector and LoRA models), or the stable-diffusion.cpp directory or shared-library file for `kind: image` |
+| `--backend cpu\|llama` | Deprecated alias for `--engine cpu\|llama` (cannot be combined with `--engine`) |
 | `--quant <name>` | GoInfer quantization: `auto`, `w8a8`, `w4a8`, `w4a8-head4` |
 | `--context N` | Context window; 0 keeps the runtime default (2048) |
 | `--suite-dir <dir>` | Suite directory (default `eval/suites`) |
 | `--baseline-dir <dir>` | Baseline directory (default `eval/baselines`) |
 | `--timeout <dur>` | Per-request timeout (default 5m) |
 
-Exit codes: `0` success (including recorded baselines and skipped suites), `1`
-a plain run had failing cases, a comparison breached a threshold, or the run
-failed; `2` usage error; `3` the model (or interpreter) could not be resolved,
-or a required llama.cpp / stable-diffusion.cpp library directory is missing.
+Performance-track flags (`--threads`, `--reps`, `--long-reps`,
+`--decode-tokens`, `--ttft-tokens`, `--concurrency`, `--concurrency-rounds`,
+`--stability`, `--switch-cold-reps`, `--cold-start-reps`, `--parallel`,
+`--cache-parallel`, `--prefix-slots`, `--shared-host`, `--scope`,
+`--hardware`, `--perf-name`, `--perf-timeout`, `--measurement-timeout`) are
+forwarded to `evalperf` only when explicitly set. Legacy `task eval:perf`
+and `task bench:mlx` remain thin aliases (`eval:perf` maps `COMPARE` to
+`--perf-compare` and `OUT` to `--out`).
+
+Exit codes: `0` success (including recorded baselines and deliberately skipped
+suites), `1` a plain run had failing cases, a comparison breached a threshold,
+or the run failed; `2` usage error; `3` the model (or interpreter) could not
+be resolved, a required llama.cpp / stable-diffusion.cpp / MLX runtime is
+missing, or nothing was runnable on this host (`no suite could run: ...`).
 
 When `--suite all` runs against `--model X`, suites whose `models.catalog`
 names a different catalog model are **skipped** with a reason instead of being
 run against X. A path or env model is identified as a catalog model when its
 size and SHA-256 match the catalog pin; unknown files match no catalog and are
 not skipped by this rule. An explicitly named suite always runs, even when
-`--model` belongs to another catalog model.
+`--model` belongs to another catalog model, unless the requested engine or a
+required runtime library is unavailable (then it is skipped with the reason).
+When `--suite all` has no `--model`, each suite resolves its own catalog model
+and engine, so one command can run text, embedding, multimodal and image
+suites together.
 
 Plain runs exit non-zero when any case fails. `--record-baseline` exits 0 even
 when some cases fail because baselines record the truth of that configuration.
@@ -177,10 +293,13 @@ LoRA suites declare `adapter_env` and `adapter` in the hint. Point it at the
 adapter GGUF with an environment variable, for example:
 
 ```sh
-export TINGLY_QWEN=/path/to/qwen2.5-0.5b-instruct-q8_0.gguf
+# task eval auto-resolves the catalog model and prepares/uses llama.cpp
 export TINGLY_LORA=/path/to/adapter.gguf
+task eval SUITE=lora MODEL=qwen2.5-0.5b
+# raw CLI with explicit overrides still works
+export TINGLY_QWEN=/path/to/qwen2.5-0.5b-instruct-q8_0.gguf
 tingly-infer eval --suite lora --model qwen2.5-0.5b \
-  --backend llama --library /path/to/llama.cpp/lib
+  --engine llama --library /path/to/llama.cpp/lib
 ```
 
 The adapter file's SHA-256 is computed at resolution time and pinned in the
@@ -188,9 +307,11 @@ load descriptor (the same pattern as the LoRA live test). When `adapter_env`
 is unset or empty the suite is **skipped** with a clear reason (exit 0,
 `"skipped": true` and `skip_reason` in the JSON); it is not a load error. A
 set variable pointing at a missing file is an explicit error. Adapters require
-the llama backend; `--backend cpu --library <dir>` selects llama automatically
-when an adapter or projector is present, otherwise the error tells you to pass
-`--backend llama --library <dir>`.
+the llama engine; `ENGINE=auto` selects `llama` for suites with an adapter or
+projector hint and prepares/uses the managed library, while an explicit
+`ENGINE=cpu` skips such suites with a reason. The raw CLI still accepts
+`--backend llama --library <dir>` (or `--library <dir>` with automatic
+selection).
 
 ### Case options
 
@@ -566,6 +687,28 @@ and duplicate labels get `#2`, `#3` suffixes in every table and CSV (JSON keeps
 the original `label` and the unique `column`). No timestamps are added beyond
 those recorded by the baseline files. CSV uses standard quoting/escaping and a
 stable header row; JSON uses the `tingly-infer/eval-comparison-v1` schema.
+
+## Performance and MLX benchmarks
+
+The local performance track and the MLX Go-graph benchmark share the same
+unified entry and resolution:
+
+```sh
+# Performance only on the auto-selected engine (llama.cpp when installed, else GoInfer CPU)
+task eval SUITE=perf
+# Baseline GoInfer CPU performance and compare with a committed report
+task eval SUITE=perf ENGINE=cpu PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+# Quality suites plus performance in one command
+task eval PERF=1
+# MLX benchmark on macOS arm64 (GPU default, CPU reference optional)
+task eval ENGINE=mlx
+task eval ENGINE=mlx MLX_DEVICE=cpu OUT=.local/bench-mlx-cpu.json
+```
+
+Performance reports keep their versioned paths under `eval/perf/`; MLX
+reports share the versioned `eval/perf/` path and `tingly-infer/bench-mlx-v1`
+metadata format (`OUT`/`MLX_OUT` override). The legacy `task eval:perf` and
+`task bench:mlx` names forward to `task eval` with the same options.
 
 ## Hold-out rule
 

@@ -393,8 +393,16 @@ func TestEvalCLIUsageAndModelErrors(t *testing.T) {
 	dir := t.TempDir()
 	suitePath := writeEvalSuite(t, dir, "cli_suite.yaml", evalTestSuite)
 
-	code, _, msg := invokeEval(t, "--suite", suitePath)
-	if code != 2 || !strings.Contains(msg, "--model is required") {
+	// Without --model the suite's catalog hint is resolved automatically; with
+	// an isolated empty cache and offline mode it reports unavailable (3).
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "no-install"))
+	t.Setenv("HF_HUB_CACHE", filepath.Join(dir, "no-cache"))
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("TINGLY_QWEN", "")
+	code, _, msg := invokeEval(t, "--suite", suitePath, "--offline")
+	if code != 3 || !strings.Contains(msg, "no suite could run") || !strings.Contains(msg, "qwen2.5-0.5b") {
 		t.Fatalf("missing model: %d %q", code, msg)
 	}
 	code, _, msg = invokeEval(t, "--suite", suitePath, "--model", "m", "--http", "http://127.0.0.1:1", "--backend", "llama")
@@ -667,8 +675,8 @@ cases:
     messages: [{role: user, content: hi}]
     checks: [{type: contains, name: hi, value: hi}]
 `)
-	code, _, msg := invokeEval(t, "--suite", adapterSuite, "--model", modelPath)
-	if code != 3 || !strings.Contains(msg, "LoRA adapter astro requires the llama backend") {
+	code, _, msg := invokeEval(t, "--suite", adapterSuite, "--model", modelPath, "--pull=false", "--library", "none")
+	if code != 3 || !strings.Contains(msg, "llama.cpp runtime") || !strings.Contains(msg, "--library") {
 		t.Fatalf("adapter without library: code %d msg %q", code, msg)
 	}
 
@@ -685,8 +693,8 @@ cases:
     messages: [{role: user, content: hi}]
     checks: [{type: contains, name: hi, value: hi}]
 `)
-	code, _, msg = invokeEval(t, "--suite", projSuite, "--model", modelPath)
-	if code != 3 || !strings.Contains(msg, "--library") {
+	code, _, msg = invokeEval(t, "--suite", projSuite, "--model", modelPath, "--pull=false", "--library", "none")
+	if code != 3 || !strings.Contains(msg, "--library") || !strings.Contains(msg, "llama.cpp") {
 		t.Fatalf("projector without library: code %d msg %q", code, msg)
 	}
 
@@ -711,8 +719,8 @@ cases:
     steps: 1
     checks: [{type: numeric, name: width, field: width, target: 64, tolerance: 0}]
 `)
-	code, _, msg = invokeEval(t, "--suite", imageSuite, "--model", imagePath)
-	if code != 3 || !strings.Contains(msg, "image models need --library") {
+	code, _, msg = invokeEval(t, "--suite", imageSuite, "--model", imagePath, "--pull=false", "--library", "none")
+	if code != 3 || !strings.Contains(msg, "--library") || !strings.Contains(msg, "stable-diffusion.cpp") {
 		t.Fatalf("image without library: code %d msg %q", code, msg)
 	}
 
@@ -728,7 +736,7 @@ cases:
     messages: [{role: user, content: hi}]
     checks: [{type: contains, name: hi, value: hi}]
 `)
-	code, _, msg = invokeEval(t, "--suite", chatSuite, "--model", modelPath)
+	code, _, msg = invokeEval(t, "--suite", chatSuite, "--model", modelPath, "--pull=false", "--library", "none")
 	if code != 1 || !strings.Contains(msg, "open model") {
 		t.Fatalf("corrupt text model: code %d msg %q", code, msg)
 	}
@@ -1034,5 +1042,140 @@ func TestEvalCLICompareFallbackNote(t *testing.T) {
 	}
 	if strings.Contains(out, "note: no baseline") {
 		t.Fatalf("exact baseline should not print fallback note:\n%s", out)
+	}
+}
+
+// isolateEvalEnv points HOME, the install root and the Hugging Face caches at
+// an empty temp tree so auto-resolution tests never touch host assets or the
+// network.
+func isolateEvalEnv(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("TINGLY_INFER_DIR", filepath.Join(dir, "install"))
+	t.Setenv("HF_HUB_CACHE", filepath.Join(dir, "hub-cache"))
+	t.Setenv("HF_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HF_HUB_OFFLINE", "")
+	t.Setenv("TINGLY_QWEN", "")
+	t.Setenv("TINGLY_QWEN3", "")
+	t.Setenv("TINGLY_EMBED", "")
+	t.Setenv("TINGLY_VLM", "")
+	t.Setenv("TINGLY_MMPROJ", "")
+	t.Setenv("TINGLY_AUDIO", "")
+	t.Setenv("TINGLY_AUDIO_MMPROJ", "")
+	t.Setenv("TINGLY_LORA", "")
+	t.Setenv("TINGLY_SD_MODEL", "")
+	t.Setenv("LLAMA_LIB", "")
+	t.Setenv("YZMA_LIB", "")
+	t.Setenv("INFER_LIB", "")
+	t.Setenv("SDCPP_LIB", "")
+	t.Setenv("MLX_LIB", "")
+}
+
+func evalSuitesDir() string    { return filepath.Join("..", "..", "eval", "suites") }
+func evalBaselinesDir() string { return filepath.Join("..", "..", "eval", "baselines") }
+
+func TestEvalCLIUnifiedAutoDryRun(t *testing.T) {
+	isolateEvalEnv(t)
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	suiteDir := filepath.Join(repoRoot, "eval", "suites")
+	// Run from an empty directory so managed lib/ under the checkout is not
+	// discovered; this keeps the "clean host" plan deterministic.
+	t.Chdir(t.TempDir())
+	code, out, msg := invokeEval(t, "--suite", "all", "--suite-dir", suiteDir, "--dry-run")
+	if code != 0 {
+		t.Fatalf("dry-run: code %d msg %q out %s", code, msg, out)
+	}
+	for _, want := range []string{
+		"eval plan:",
+		"suite text",
+		"engine=cpu",
+		"suite embed",
+		"engine=llama",
+		"suite image",
+		"engine=sdcpp",
+		"would fetch pinned",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, out)
+		}
+	}
+	// On a clean host the plan names the pinned runtime targets it would install.
+	for _, want := range []string{"would install pinned llama.cpp runtime", "would install pinned stable-diffusion.cpp runtime"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, out)
+		}
+	}
+
+	// ENGINE=cpu skips llama/sdcpp suites with explicit reasons.
+	code, out, msg = invokeEval(t, "--suite", "all", "--suite-dir", suiteDir, "--engine", "cpu", "--dry-run")
+	if code != 0 {
+		t.Fatalf("dry-run cpu: code %d msg %q out %s", code, msg, out)
+	}
+	if !strings.Contains(out, "ENGINE=cpu") || !strings.Contains(out, "sdcpp") {
+		t.Fatalf("cpu plan should explain skipped suites:\n%s", out)
+	}
+}
+
+func TestEvalCLIUnifiedPerfDryRun(t *testing.T) {
+	isolateEvalEnv(t)
+	code, out, msg := invokeEval(t, "--suite", "perf", "--engine", "cpu", "--dry-run")
+	if code != 0 {
+		t.Fatalf("perf dry-run: code %d msg %q out %s", code, msg, out)
+	}
+	for _, want := range []string{"perf  engine=cpu", "-engine cpu", "-lib none", "-name qwen2.5-0.5b", "-model "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("perf dry-run missing %q:\n%s", want, out)
+		}
+	}
+	// PERF=1 alongside quality suites plans both.
+	code, out, msg = invokeEval(t, "--suite", "smoke", "--suite-dir", evalSuitesDir(), "--perf", "--engine", "cpu", "--dry-run")
+	if code != 0 {
+		t.Fatalf("eval+perf dry-run: code %d msg %q out %s", code, msg, out)
+	}
+	if !strings.Contains(out, "suite smoke") || !strings.Contains(out, "perf  engine=cpu") {
+		t.Fatalf("combined plan:\n%s", out)
+	}
+}
+
+func TestEvalCLIUnifiedMLXUnavailableOnLinux(t *testing.T) {
+	isolateEvalEnv(t)
+	t.Setenv("MLX_LIB", "")
+	code, _, msg := invokeEval(t, "--engine", "mlx", "--suite", "none", "--dry-run", "--pull=false")
+	if code != 3 || !strings.Contains(msg, "macOS arm64") {
+		t.Fatalf("mlx on linux: code %d msg %q", code, msg)
+	}
+}
+
+func TestEvalCLIUnifiedOfflineAllSkipsUnavailable(t *testing.T) {
+	isolateEvalEnv(t)
+	code, out, msg := invokeEval(t, "--suite", "all", "--suite-dir", evalSuitesDir(), "--offline", "--pull=false")
+	if code != 3 {
+		t.Fatalf("offline all: code %d msg %q out %s", code, msg, out)
+	}
+	if !strings.Contains(out, "skipped") || !strings.Contains(out, "qwen2.5-0.5b") {
+		t.Fatalf("offline all output:\n%s", out)
+	}
+	if !strings.Contains(msg, "no suite could run") {
+		t.Fatalf("offline all msg = %q", msg)
+	}
+}
+
+func TestEvalCLIReportFlag(t *testing.T) {
+	isolateEvalEnv(t)
+	basePath := filepath.Join("..", "..", "eval", "baselines", "smoke.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json")
+	code, out, msg := invokeEval(t, "--suite", "none", "--report", "json", "--report-files", basePath)
+	if code != 0 {
+		t.Fatalf("report: code %d msg %q out %s", code, msg, out)
+	}
+	if !strings.Contains(out, `"schema": "tingly-infer/eval-comparison-v1"`) {
+		t.Fatalf("report output:\n%s", out)
+	}
+	if _, err := os.Stat(basePath); err != nil {
+		t.Fatalf("committed baseline missing: %v", err)
 	}
 }

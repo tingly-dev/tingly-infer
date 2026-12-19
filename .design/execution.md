@@ -133,7 +133,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **验证**　Metal 真机验收待硬件，内容为 [TestAutoMetalPrefix](metal.md) 以及 CPU 与 Metal 的 `task bench` 对比。
 
-**重新评估（2026-12-15）**　结论已改变：采用 Go 侧模型图 + mlx-c，而不是 Python 预导出或外部 server。`mlx` 用 purego 绑定 mlx-c，`mlx/plan` 从 config 与权重头生成归一化计划，`mlxgo` 在 Go 里构建 qwen2、llama、qwen3 图，并已用真实权重与 mlx-lm 对齐。`task mlx:fetch` 供给固定的 macOS arm64 运行时，`task bench:mlx` 供真机评测。尚未接入 Manager 与服务入口，`serve:mlx` 仍是提议；是否为默认路径取决于 Mac 真机对比。受监管外部引擎（`mlx_lm.server_v2`）保留为备选，见 [MLX 接入](mlx.md)。
+**重新评估（2026-12-15）**　结论已改变：采用 Go 侧模型图 + mlx-c，而不是 Python 预导出或外部 server。`mlx` 用 purego 绑定 mlx-c，`mlx/plan` 从 config 与权重头生成归一化计划，`mlxgo` 在 Go 里构建 qwen2、llama、qwen3 图，并已用真实权重与 mlx-lm 对齐。`task mlx:fetch` 供给固定的 macOS arm64 运行时，`task eval ENGINE=mlx` 供真机评测。尚未接入 Manager 与服务入口，`serve:mlx` 仍是提议；是否为默认路径取决于 Mac 真机对比。受监管外部引擎（`mlx_lm.server_v2`）保留为备选，见 [MLX 接入](mlx.md)。
 
 ## 动态库复用
 

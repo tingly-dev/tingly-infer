@@ -14,6 +14,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/hfcache"
+	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 )
 
 // ModelRef is a resolved local checkpoint for one eval run.
@@ -94,6 +95,41 @@ func SanitizeName(name string) string {
 	return out
 }
 
+// ResolveOptions controls catalog model resolution. The zero value is the
+// read-only behaviour of ResolveModel: only env overrides, the installed
+// directory and the local Hugging Face cache are searched.
+type ResolveOptions struct {
+	// Pull fetches a missing pinned catalog file (weights or projector) into
+	// the install root through hfcache. Only catalog pins are ever fetched;
+	// there is no unpinned download path.
+	Pull bool
+	// Offline forbids downloads even when Pull is set; HF_HUB_OFFLINE=1 has
+	// the same effect.
+	Offline bool
+	// DryRun plans a missing fetch without downloading anything.
+	DryRun bool
+	// Endpoint overrides HF_ENDPOINT for the download.
+	Endpoint string
+	// Logf receives progress notes such as "model X: fetching pinned ...".
+	Logf func(format string, args ...any)
+	// Fetch replaces modelfetch.FetchMany in tests.
+	Fetch func(ctx context.Context, reqs []modelfetch.Request, progress func(modelfetch.Progress)) ([]modelfetch.Result, error)
+}
+
+func (o ResolveOptions) logf(format string, args ...any) {
+	if o.Logf != nil {
+		o.Logf(format, args...)
+	}
+}
+
+func offlineEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("HF_HUB_OFFLINE"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
 // ResolveModel finds the local weights for a catalog name, path or env var.
 //
 // Resolution order:
@@ -103,8 +139,16 @@ func SanitizeName(name string) string {
 //     and pointing at a file, then <TINGLY_INFER_DIR|~/.tingly-infer>/models/
 //     <name>/<dest>, then the local Hugging Face hub cache (offline). A
 //     catalog projector resolves the same way, with projector_env as override.
+//
+// It never downloads; use ResolveModelWithOptions with Pull to auto-prepare a
+// missing pinned catalog file.
 func ResolveModel(ctx context.Context, input string, hints []ModelHint) (ModelRef, error) {
-	ref, err := resolveModelBase(ctx, input, hints)
+	return ResolveModelWithOptions(ctx, input, hints, ResolveOptions{})
+}
+
+// ResolveModelWithOptions is ResolveModel with auto-prepare controls.
+func ResolveModelWithOptions(ctx context.Context, input string, hints []ModelHint, opts ResolveOptions) (ModelRef, error) {
+	ref, err := resolveModelBase(ctx, input, hints, opts)
 	if err != nil {
 		// Explicit adapter and projector overrides are operator input
 		// independent of the base model: report a broken override even when
@@ -115,7 +159,7 @@ func ResolveModel(ctx context.Context, input string, hints []ModelHint) (ModelRe
 		}
 		return ModelRef{}, err
 	}
-	if err := attachModelHints(ctx, hints, &ref); err != nil {
+	if err := attachModelHints(ctx, hints, &ref, opts); err != nil {
 		return ModelRef{}, err
 	}
 	return ref, nil
@@ -148,13 +192,13 @@ func checkOverrideHints(hints []ModelHint, modelName string) error {
 // model came from a direct path) and adapter_env. This makes vision/audio and
 // LoRA suites work with `--model <path>` or `--model env:VAR` as well as with
 // catalog names.
-func attachModelHints(ctx context.Context, hints []ModelHint, ref *ModelRef) error {
+func attachModelHints(ctx context.Context, hints []ModelHint, ref *ModelRef, opts ResolveOptions) error {
 	for _, h := range hints {
 		if h.Catalog != "" && ref.Catalog != "" && h.Catalog != ref.Catalog {
 			continue
 		}
 		if ref.ProjectorPath == "" {
-			if err := attachProjector(ctx, h, ref); err != nil {
+			if err := attachProjector(ctx, h, ref, opts); err != nil {
 				return err
 			}
 		}
@@ -176,7 +220,7 @@ var catalogIdentity = CatalogIdentity
 // hashing the model); when it is unset, a direct-path or env model that
 // matches the hinted catalog model can use the catalog projector locations
 // (installed copy or HF cache). Other models keep no projector.
-func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
+func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef, opts ResolveOptions) error {
 	if h.ProjectorEnv != "" {
 		v := strings.TrimSpace(os.Getenv(h.ProjectorEnv))
 		if v != "" {
@@ -209,7 +253,7 @@ func attachProjector(ctx context.Context, h ModelHint, ref *ModelRef) error {
 	if err != nil {
 		return err
 	}
-	pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector")
+	pp, _, err := resolveCatalogFile(ctx, root, m.Name, proj, h.ProjectorEnv, m.Name, "projector", opts)
 	if err != nil {
 		return err
 	}
@@ -243,7 +287,7 @@ func attachAdapter(h ModelHint, ref *ModelRef) error {
 	return nil
 }
 
-func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (ModelRef, error) {
+func resolveModelBase(ctx context.Context, input string, hints []ModelHint, opts ResolveOptions) (ModelRef, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return ModelRef{}, &ModelNotFoundError{Model: input, Detail: "--model is required"}
@@ -287,13 +331,13 @@ func resolveModelBase(ctx context.Context, input string, hints []ModelHint) (Mod
 		return ModelRef{}, &ModelNotFoundError{Model: input, Detail: "catalog entry has no primary file"}
 	}
 	primaryEnv, projectorEnv := hintEnvs(model.Name, hints)
-	path, source, err := resolveCatalogFile(ctx, root, model.Name, primary, primaryEnv, input, "weights")
+	path, source, err := resolveCatalogFile(ctx, root, model.Name, primary, primaryEnv, input, "weights", opts)
 	if err != nil {
 		return ModelRef{}, err
 	}
 	ref.Path, ref.Source = path, source
 	if proj, ok := model.Projector(); ok {
-		pp, _, err := resolveCatalogFile(ctx, root, model.Name, proj, projectorEnv, input, "projector")
+		pp, _, err := resolveCatalogFile(ctx, root, model.Name, proj, projectorEnv, input, "projector", opts)
 		if err != nil {
 			return ModelRef{}, err
 		}
@@ -329,7 +373,7 @@ func hintEnvs(catalogName string, hints []ModelHint) (primaryEnv, projectorEnv s
 
 // resolveCatalogFile finds one pinned catalog file: env override, installed
 // copy, then offline local Hugging Face cache.
-func resolveCatalogFile(ctx context.Context, root, modelName string, file catalog.File, envName, modelInput, role string) (path, source string, err error) {
+func resolveCatalogFile(ctx context.Context, root, modelName string, file catalog.File, envName, modelInput, role string, opts ResolveOptions) (path, source string, err error) {
 	if envName != "" {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			if info, statErr := os.Stat(v); statErr == nil && info.Mode().IsRegular() {
@@ -344,7 +388,7 @@ func resolveCatalogFile(ctx context.Context, root, modelName string, file catalo
 	if info, statErr := os.Stat(installed); statErr == nil && info.Mode().IsRegular() {
 		return installed, "installed", nil
 	}
-	resolver, rerr := hfcache.New(hfcache.Options{Offline: true})
+	resolver, rerr := hfcache.New(hfcache.Options{Offline: true, Endpoint: opts.Endpoint})
 	if rerr == nil {
 		if res, derr := resolver.Download(ctx, file.Repo, file.Revision, []string{file.Path}); derr == nil {
 			cached := filepath.Join(res.Dir, filepath.FromSlash(file.Path))
@@ -357,11 +401,55 @@ func resolveCatalogFile(ctx context.Context, root, modelName string, file catalo
 	if envName != "" {
 		hint = fmt.Sprintf("set %s to a local file, ", envName)
 	}
+	if opts.Pull {
+		if opts.Offline || offlineEnv() {
+			return "", "", &ModelNotFoundError{
+				Model: modelInput,
+				Detail: fmt.Sprintf("%s not installed under %s and not in the local Hugging Face cache; downloads are disabled (offline: OFFLINE=1 or HF_HUB_OFFLINE=1); %sinstall with `tingly-infer setup --model %s --dir %s`, pre-seed the cache, or rerun without OFFLINE",
+					role, filepath.Join(root, "models"), hint, modelInput, root),
+			}
+		}
+		if opts.DryRun {
+			opts.logf("dry-run: would fetch pinned %s %s@%s:%s (%d MiB) -> %s",
+				role, file.Repo, shortRevision(file.Revision), file.Path, file.Size>>20, installed)
+			return installed, "planned", nil
+		}
+		opts.logf("model %s: fetching pinned %s %s@%s:%s (%d MiB)", modelName, role, file.Repo, shortRevision(file.Revision), file.Path, file.Size>>20)
+		fetch := opts.Fetch
+		if fetch == nil {
+			fetch = modelfetch.FetchMany
+		}
+		req := modelfetch.Request{
+			Repo: file.Repo, Revision: file.Revision, File: file.Path, Dest: installed,
+			SHA256: file.SHA256, MaxBytes: file.Size, Endpoint: opts.Endpoint,
+		}
+		progress := func(p modelfetch.Progress) {
+			note := ""
+			if p.Verified {
+				note = " (sha256 ok)"
+			}
+			opts.logf("model %s: %s -> %s (%d bytes%s)", modelName, p.File, p.Dest, p.Bytes, note)
+		}
+		if _, ferr := fetch(ctx, []modelfetch.Request{req}, progress); ferr != nil {
+			return "", "", fmt.Errorf("fetch %s for model %s: %w", file.Path, modelName, ferr)
+		}
+		if info, statErr := os.Stat(installed); statErr != nil || !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("fetch %s for model %s: destination %s was not created", file.Path, modelName, installed)
+		}
+		return installed, "fetched", nil
+	}
 	return "", "", &ModelNotFoundError{
 		Model: modelInput,
-		Detail: fmt.Sprintf("%s not installed under %s and not in the local Hugging Face cache; %sinstall with `tingly-infer setup --model %s --dir %s`, or pass the path explicitly",
+		Detail: fmt.Sprintf("%s not installed under %s and not in the local Hugging Face cache; %sinstall with `tingly-infer setup --model %s --dir %s`, pass the path explicitly, or allow auto-fetch (pull enabled, not offline)",
 			role, filepath.Join(root, "models"), hint, modelInput, root),
 	}
+}
+
+func shortRevision(rev string) string {
+	if len(rev) > 12 {
+		return rev[:12]
+	}
+	return rev
 }
 
 // looksLikeModelPath reports whether input names a local model file by path
@@ -424,7 +512,7 @@ func CatalogIdentity(ctx context.Context, input string, hints []ModelHint) strin
 		path = strings.TrimSpace(os.Getenv(envName))
 	} else if envNameRE.MatchString(input) {
 		path = strings.TrimSpace(os.Getenv(input))
-	} else if ref, err := resolveModelBase(ctx, input, hints); err == nil {
+	} else if ref, err := resolveModelBase(ctx, input, hints, ResolveOptions{}); err == nil {
 		path = ref.Path
 	}
 	if path == "" {

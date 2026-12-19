@@ -29,6 +29,25 @@ const maxReceiptBytes = 1 << 20
 // Dir is the installation directory of one target.
 func Dir(target string) string { return filepath.Join("lib", "sdcpp", Version, target) }
 
+// Targets lists every platform triple with a pinned stable-diffusion.cpp
+// archive. It mirrors script/sdcpp/assets.go; a test in script/sdcpp keeps the
+// two lists in sync.
+var Targets = []string{
+	"linux-amd64-cpu", "linux-amd64-amd",
+	"darwin-arm64-metal", "darwin-arm64-cpu",
+	"windows-amd64-cpu", "windows-amd64-amd",
+}
+
+// SupportsTarget reports whether a pinned archive exists for target.
+func SupportsTarget(target string) bool {
+	for _, t := range Targets {
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
 // LibraryName is the main shared library of the platform.
 func LibraryName(target string) string {
 	switch {

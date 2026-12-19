@@ -305,8 +305,8 @@ README 是入口，更深入的材料目前以中文维护：
 | [LLAMA.md](LLAMA.md) | llama.cpp 运行库安装、GPU 卸载、Metal 与多卡分层。 |
 | [RELEASE.md](RELEASE.md) | 发行归档、`SHA256SUMS`、`manifest.json`、`install.sh`、容器镜像与 GitHub Actions 流程。 |
 | [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；性能一节的数字都链接到这里。 |
-| [eval/README.md](eval/README.md#comparing-baselines) | 评测套件（`task eval`）、已提交基线与多基线对比表（`task eval:report`，支持终端表格/Markdown/CSV/JSON）。 |
-| [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | 本地性能评测（`task eval:perf`）：冷启动、短提示 TTFT、解码、内存、模型切换、并发、缓存收益、磁盘与稳定性，基线在 `eval/perf/`。 |
+| [eval/README.md](eval/README.md#comparing-baselines) | 统一评测入口（`task eval`：自动引擎/模型/运行时库、`ENGINE=`、`SUITE=`、`PERF=1`、`ENGINE=mlx`）、已提交基线与多基线对比表（`task eval:report`，支持终端表格/Markdown/CSV/JSON）。 |
+| [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | 本地性能评测（`task eval SUITE=perf` / `PERF=1`，自动引擎/库/模型）：冷启动、短提示 TTFT、解码、内存、模型切换、并发、缓存收益、磁盘与稳定性，基线在 `eval/perf/`。 |
 | [script/limit/](script/limit/README.md) | 极限压力测试（`task limit`）：接近 8192 token 的上下文、parallel=4 queue=8 并发、长流式中止、批量边界、KV 卸载反复与混合负载，输出 `.local/limit/` 下的通过/失败 JSON 与表格。 |
 | [script/check/](script/check/README.md) | 仓库检查（`task check`、`task check:changed`）：fmt、generated、tidy、docs、vet、cross、test、eval 与按变更范围缩放的 `changed` 模式。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
