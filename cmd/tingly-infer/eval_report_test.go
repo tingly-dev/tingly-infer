@@ -256,6 +256,38 @@ func TestRunEvalReportRefusesToOverwriteInput(t *testing.T) {
 	}
 }
 
+func TestRunEvalReportFilesPathContainingComma(t *testing.T) {
+	dir := t.TempDir()
+	src, err := os.ReadFile(evalReportFixture(t, "quality.before.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commaPath := filepath.Join(dir, "a,b.json")
+	if err := os.WriteFile(commaPath, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := runEvalReport([]string{"--files", commaPath, "--format", "md"}, &buf); err != nil {
+		t.Fatalf("comma path: %v", err)
+	}
+	if !strings.Contains(buf.String(), "a,b.json") {
+		t.Fatalf("comma path missing from output:\n%s", buf.String())
+	}
+
+	// Comma-separated lists still work when the whole value is not a path.
+	other := filepath.Join(dir, "b.json")
+	if err := os.WriteFile(other, src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := runEvalReport([]string{"--files", commaPath + "," + other, "--format", "md"}, &buf); err != nil {
+		t.Fatalf("comma list: %v", err)
+	}
+	if !strings.Contains(buf.String(), "a,b.json") || !strings.Contains(buf.String(), "b.json") {
+		t.Fatalf("comma list missing files:\n%s", buf.String())
+	}
+}
+
 func TestIsTerminalWriterRejectsNonTTYCharacterDevice(t *testing.T) {
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {

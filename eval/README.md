@@ -508,7 +508,7 @@ Flags:
 
 | Flag | Meaning |
 |---|---|
-| `--files <path\|glob>` | Baseline files or globs; repeatable or comma-separated. Defaults to `eval/baselines/*.json` and `eval/perf/*.json` |
+| `--files <path\|glob>` | Baseline files or globs; repeatable or comma-separated (a value is tried as one path/glob first, so filenames containing commas work; otherwise commas separate patterns). Defaults to `eval/baselines/*.json` and `eval/perf/*.json` |
 | `--label <spec>` | Column/row label: `NAME=PATH\|GLOB` maps an explicit label to selected files, or plain `NAME` values apply positionally in `--files` order. Unlabelled files use their filename stem. Repeatable (comma-separated plain names allowed) |
 | `--format auto\|table\|md\|csv\|json` | Output format. `auto` (default) prints an aligned terminal table when stdout is an interactive terminal and Markdown when piped, redirected, or using `--out`; `table` forces the aligned terminal layout; `md`, `csv`, `json` force that format |
 | `--out <file>` | Write to a file instead of stdout (`-` writes stdout) |

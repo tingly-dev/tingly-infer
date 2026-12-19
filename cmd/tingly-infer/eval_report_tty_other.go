@@ -2,14 +2,9 @@
 
 package main
 
-import "os"
-
-// isTerminalFile falls back to the character-device check on platforms without
-// a termios or console ioctl implementation here.
+// isTerminalFile conservatively reports false on platforms without a termios
+// or console ioctl implementation here, so auto falls back to Markdown rather
+// than mistaking a non-TTY character device such as /dev/null for a terminal.
 func isTerminalFile(f *os.File) bool {
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return false
 }
