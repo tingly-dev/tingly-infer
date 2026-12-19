@@ -64,8 +64,8 @@ CGO_ENABLED=0 go test ./...
 task parity
 
 # 3. 真实生成与放置状态
-task start -- -gpu-layers -1 -- -model "$TINGLY_QWEN"
-curl -s localhost:18191/healthz | jq '.data.runtimeOptions'
+task start MODEL="$TINGLY_QWEN" -- -gpu-layers -1
+curl -s localhost:18191/healthz | jq '.models[] | {gpu_device, gpu_layers_requested, placement}'
 
 # 4. 完整端到端与 1 分钟 soak
 task e2e -- -llama

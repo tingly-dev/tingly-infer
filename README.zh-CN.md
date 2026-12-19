@@ -43,7 +43,7 @@ task example:qwen -- -prompt "What is the capital of France?"
 ### 2. 用 llama.cpp 提供 GGUF 服务
 
 ```sh
-task llama:fetch    # 为当前主机安装固定版本 llama.cpp b13368 -> lib/
+task llama:fetch    # 为当前主机安装固定版本 llama.cpp v1.2.0（b13368）-> lib/
 task llama:check    # 校验动态库与设备选择
 task start          # 构建、加载 .local/qwen.gguf，监听 127.0.0.1:18191
 ```
@@ -156,7 +156,7 @@ flowchart LR
 | 包 | 用途 |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | Hugging Face hub 缓存解析与下载：镜像、续传、离线、LFS 摘要；只用标准库。 |
-| [`llama`](llama/doc.go) | 自持 llama.cpp purego 绑定，由固定 b13368 头文件生成，带符号/布局清单与加载时自检。 |
+| [`llama`](llama/doc.go) | 自持 llama.cpp purego 绑定，由固定 b13368（v1.2.0）头文件生成，带符号/布局清单与加载时自检。 |
 | [`mlx`](mlx/doc.go) | mlx-c purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV 缓冲。 |
 | [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划；带摘要校验的图清单。 |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego 绑定，支持文生图、img2img 与局部重绘。 |
@@ -307,6 +307,8 @@ README 是入口，更深入的材料目前以中文维护：
 | [HISTORY.md](HISTORY.md) | 按日期记录的测量与验证；性能一节的数字都链接到这里。 |
 | [eval/README.md](eval/README.md#comparing-baselines) | 评测套件（`task eval`）、已提交基线与多基线对比表（`task eval:report`，支持终端表格/Markdown/CSV/JSON）。 |
 | [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | 本地性能评测（`task eval:perf`）：冷启动、短提示 TTFT、解码、内存、模型切换、并发、缓存收益、磁盘与稳定性，基线在 `eval/perf/`。 |
+| [script/limit/](script/limit/README.md) | 极限压力测试（`task limit`）：接近 8192 token 的上下文、parallel=4 queue=8 并发、长流式中止、批量边界、KV 卸载反复与混合负载，输出 `.local/limit/` 下的通过/失败 JSON 与表格。 |
+| [script/check/](script/check/README.md) | 仓库检查（`task check`、`task check:changed`）：fmt、generated、tidy、docs、vet、cross、test、eval 与按变更范围缩放的 `changed` 模式。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
 | [script/example/](script/example/README.md) | 可直接运行的示例，包括纯 Go Qwen 与混元翻译。 |
 | [hfcache](hfcache/doc.go)、[llama](llama/doc.go)、[mlx](mlx/doc.go)、[sdcpp](sdcpp/doc.go)、[ggml](ggml/doc.go)、[limitread](limitread/doc.go) | 代码中的公共包文档。 |
@@ -314,13 +316,12 @@ README 是入口，更深入的材料目前以中文维护：
 ## 参与开发
 
 ```sh
-CGO_ENABLED=0 go test ./...
-CGO_ENABLED=0 go vet ./...
-task docs:check          # 链接、锚点、命令名与设计索引
+task check:changed       # 内循环：只对受影响包运行 fmt/tidy/vet/cross/test
+task check               # 完整快速集：fmt、generated、tidy、docs、vet、cross、test、eval
 task build:matrix        # 交叉构建并 vet Linux、macOS、Windows
 ```
 
-`task e2e`、`task stress` 与 `task soak` 会使用真实模型，需要本机权重（`-race` 还需要 CGO）。仓库约定见 [AGENTS.md](AGENTS.md)；改变行为前，请先在 `.design/` 中按主题记录设计决策。设计索引说明了应包含的内容：问题、备选方案、选择理由、代价与验证方法。
+`task docs:check` 检查相对链接、锚点、任务名与设计索引；各项检查、退出码与按变更范围缩放的 `changed` 模式见 [script/check/README.md](script/check/README.md)。`task e2e`、`task stress`、`task soak` 与 `task limit` 会使用真实模型，需要本机权重（`-race` 还需要 CGO）。仓库约定见 [AGENTS.md](AGENTS.md)；改变行为前，请先在 `.design/` 中按主题记录设计决策。设计索引说明了应包含的内容：问题、备选方案、选择理由、代价与验证方法。
 
 <!-- BEGIN GENERATED THIRD-PARTY COMPONENTS -->
 ## 第三方组件

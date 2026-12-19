@@ -43,7 +43,7 @@ The example prints the answer and exits. It runs on GoInfer, the pure-Go CPU eng
 ### 2. Serve a GGUF with llama.cpp
 
 ```sh
-task llama:fetch    # pinned llama.cpp b13368 runtime for this host -> lib/
+task llama:fetch    # pinned llama.cpp v1.2.0 (b13368) runtime for this host -> lib/
 task llama:check    # verify the libraries and device selection
 task start          # build, load .local/qwen.gguf and listen on 127.0.0.1:18191
 ```
@@ -156,7 +156,7 @@ These packages live at the repository root and can be imported by other programs
 | Package | Purpose |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | Hugging Face hub cache resolver and downloader: mirrors, resume, offline mode, LFS digests. Standard library only. |
-| [`llama`](llama/doc.go) | Self-owned llama.cpp purego binding generated from pinned b13368 headers, with a recorded symbol/layout manifest and a load-time self-check. |
+| [`llama`](llama/doc.go) | Self-owned llama.cpp purego binding generated from pinned b13368 (v1.2.0) headers, with a recorded symbol/layout manifest and a load-time self-check. |
 | [`mlx`](mlx/doc.go) | mlx-c purego binding: arrays, quantized matmul, attention, RoPE, sampling and KV buffers. |
 | [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` plus safetensors headers → a normalized model plan; graph manifests with digest checks. |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego binding for text-to-image, img2img and masked repaint. |
@@ -308,6 +308,7 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [eval/README.md](eval/README.md#comparing-baselines) | Evaluation suites (`task eval`), committed baselines and multi-baseline comparison tables (`task eval:report`, terminal table/Markdown/CSV/JSON). |
 | [.design/benchmarks.md](.design/benchmarks.md#本地性能评测) | Local performance evaluation (`task eval:perf`): cold start, short-prompt TTFT, decode speed, memory, model switching, concurrency, cache reuse, disk and stability, with committed baselines under `eval/perf/`. |
 | [script/limit/](script/limit/README.md) | Limit stress suite (`task limit`): near-8192-token context, parallel=4 queue=8 concurrency, long streaming with abort, batch boundaries, KV offload churn and mixed load, with pass/fail JSON and table under `.local/limit/`. |
+| [script/check/](script/check/README.md) | Repository checks (`task check`, `task check:changed`): fmt, generated, tidy, docs, vet, cross, test, eval and the scoped `changed` mode. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
 | [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
 | [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |
@@ -315,13 +316,12 @@ The README is the front door. Deeper material is maintained in Chinese today:
 ## Contributing
 
 ```sh
-CGO_ENABLED=0 go test ./...
-CGO_ENABLED=0 go vet ./...
-task docs:check          # links, anchors, command names and the design index
+task check:changed       # scoped inner loop: fmt/tidy/vet/cross/test for affected packages
+task check               # full fast set: fmt, generated, tidy, docs, vet, cross, test, eval
 task build:matrix        # cross-build and vet Linux, macOS and Windows
 ```
 
-`task e2e`, `task stress`, `task soak` and `task limit` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
+`task docs:check` checks Markdown links, anchors, task names and the design index; see [script/check/README.md](script/check/README.md) for every check, exit codes and the scoped `changed` mode. `task e2e`, `task stress`, `task soak` and `task limit` exercise real models and need local weights and (for `-race`) CGO. Read [AGENTS.md](AGENTS.md) for repository conventions, and record design decisions per topic in `.design/` before changing behaviour. The design index explains the expected content: problem, alternatives, choice, cost and how to verify it.
 
 <!-- BEGIN GENERATED THIRD-PARTY COMPONENTS -->
 ## Third-party components

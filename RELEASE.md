@@ -22,7 +22,7 @@ task release VERSION=v0.1.0
 
 构建脚本会重新解压每个归档、逐个核对摘要，并在宿主系统与目标一致时执行归档内二进制核对 `--version`。`VERSION` 缺省时使用 `git describe`，本地无标签时为提交短哈希。设置 `SOURCE_DATE_EPOCH` 可固定归档时间戳与二进制的构建时间，使同一份源码产出相同字节。
 
-`THIRD_PARTY_LICENSES.txt` 在构建前由 `script/licenses` 从实际链接进二进制的 Go 模块生成（四个发布目标取并集）。它包含三部分：逐模块表（路径、版本、许可类型、该模块 `LICENSE`/`COPYING` 中的版权行、项目地址、上游许可原文链接与源码链接）、按许可类型去重的许可正文（MIT/BSD 只附一份标准条款，版权行逐模块保留；自定义文本单独成节）、以及上游 NOTICE 原文。许可数据来自模块缓存，缺失许可文件或版权行会让发布失败，而不是静默省略。链接与许可类型来自 `internal/notices/components.json`；某个链接模块没有对应条目、没有许可链接或声明类型与文件不符时，发布直接失败。模块按路径排序、行尾统一为 LF，因此同一份模块图生成相同字节；`task licenses:check`（容器构建也会执行）在文件过期时失败。归档里的两个第三方文件都是必需的。llama.cpp、stable-diffusion.cpp、MLX 与 mlx-c 不是 Go 模块，不编译进二进制，也不随归档分发，因此只有链接，它们的说明在 `THIRD_PARTY_NOTICES.md`。
+`THIRD_PARTY_LICENSES.txt` 在构建前由 `script/licenses` 从实际链接进二进制的 Go 模块生成（四个发布目标取并集）。它包含三部分：逐模块表（路径、版本、许可类型、该模块 `LICENSE`/`COPYING` 中的版权行、项目地址、上游许可原文链接与源码链接）、按许可类型去重的许可正文（MIT/BSD 只附一份标准条款，版权行逐模块保留；自定义文本单独成节）、以及上游 NOTICE 原文。许可数据来自模块缓存，缺失许可文件或版权行会让发布失败，而不是静默省略。链接与许可类型来自 `internal/notices/components.json`；某个链接模块没有对应条目、没有许可链接或声明类型与文件不符时，发布直接失败。模块按路径排序、行尾统一为 LF，因此同一份模块图生成相同字节；`go run ./script/licenses -check`（`task licenses:check`、`script/check generated` 与容器构建都会执行）在文件过期时失败。归档里的两个第三方文件都是必需的。llama.cpp、stable-diffusion.cpp、MLX 与 mlx-c 不是 Go 模块，不编译进二进制，也不随归档分发，因此只有链接，它们的说明在 `THIRD_PARTY_NOTICES.md`。
 
 任何 `Linux`、`macOS` 或 `Windows` 主机都可以执行交叉构建；`task build:matrix` 只验证编译与 `go vet`，不代表目标平台能加载动态库或推理。
 
@@ -154,7 +154,7 @@ task serve CONFIG=config/qwen-0.5b.yaml
 
 `.github/workflows/release.yml` 在 push、标签和 PR 上运行：
 
-1. `go vet ./...`、`CGO_ENABLED=0 go test ./...` 和 `task docs:check`；
+1. 通过 `script/check` 按顺序运行快速检查：`fmt`、`generated`、`tidy`、`docs`、`vet`、`cross`、`test` 各占一个步骤（与本地 `task check` / `go run ./script/check all` 是同一组命令，说明见 [script/check/README.md](script/check/README.md)）；
 2. `version` 任务用发布脚本的同一映射解析 Docker 标签；版本无法映射成合法标签时在这里直接失败，不会进入后续构建；
 3. 用发布脚本构建四个平台的归档并上传为构建产物；
 4. 构建 `slim` 与 `cpu` 两个镜像，使用第 2 步解析出的标签，标签推送时登录 GHCR 并推送；

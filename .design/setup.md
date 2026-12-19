@@ -47,7 +47,7 @@ tingly-infer doctor --dir /opt/infer --json
 tingly-infer doctor --config /etc/tingly/inference.yaml
 ```
 
-一次检查：二进制与 `GOOS/GOARCH/profile`；llama.cpp 绑定版本（用 `llama.Check` 比较编译期 `b13368` 与运行期 `llama_version()`）；模型文件是否存在且摘要匹配；服务配置能否解析；端口是否可用；空闲磁盘和主机内存是否覆盖权重、KV 与工作区；配置模型匹配目录条目时按 `min_ram_gib`/`recommended_ram_gib` 输出 `ram` 检查；以及显卡情况（没有 GPU 时明确写“未检测到 GPU”）。`plan` 在匹配目录条目时同样输出 `memory:` 行。
+一次检查：二进制与 `GOOS/GOARCH/profile`；llama.cpp 绑定版本（用 `llama.Check` 校验运行期 `llama_version()` 与绑定期望的 `1.2.0-dev` 一致，并核对绑定头版本 `b13368` 与安装清单 pin 相同）；模型文件是否存在且摘要匹配；服务配置能否解析；端口是否可用；空闲磁盘和主机内存是否覆盖权重、KV 与工作区；配置模型匹配目录条目时按 `min_ram_gib`/`recommended_ram_gib` 输出 `ram` 检查；以及显卡情况（没有 GPU 时明确写“未检测到 GPU”）。`plan` 在匹配目录条目时同样输出 `memory:` 行。
 
 分级：配置解析失败、模型缺失、摘要不符、运行时版本不匹配、内存不够总容量、磁盘不够是错误；端口被占用、可用内存偏紧、缺少 llama.cpp、模型类别通常需要 GPU 是警告；信息项不改变退出码。只有错误返回非零，警告以 `ok with warnings` 结束。
 
