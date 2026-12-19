@@ -100,10 +100,9 @@ func run() error {
 		return fmt.Errorf("inspect model: %w", err)
 	}
 	hostInfo := artifact.DetectHost()
-	gpu := hostInfo.GPU
-	if gpu == "" {
-		gpu = "none"
-	}
+	// Both engines run CPU-only in this harness, so the engine device is none
+	// even when the host has a GPU.
+	gpu := "none"
 	loadStart := hostInfo.LoadAvg
 	if loadStart == nil {
 		loadStart = artifact.LoadAvg()

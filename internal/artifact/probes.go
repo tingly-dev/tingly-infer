@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"encoding/binary"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -71,7 +72,7 @@ func ParseLoadAvg(text string) []float64 {
 	out := make([]float64, 0, 3)
 	for _, f := range fields[:3] {
 		v, err := strconv.ParseFloat(f, 64)
-		if err != nil || v < 0 {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return nil
 		}
 		out = append(out, v)

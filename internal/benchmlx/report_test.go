@@ -154,6 +154,10 @@ func TestParseReportRejectsUnknownAndMalformed(t *testing.T) {
 		[]byte(`{"schema":"tingly-infer/other-v1"}`),
 		[]byte(`{"suite":"x"}`),
 		[]byte(`{"schema":"tingly-infer/bench-mlx-v1","model":{"name":"m"}}`),
+		// A schema-less non-MLX document (for example a quality baseline
+		// missing its schema) must not be misclassified as a legacy benchmark.
+		[]byte(`{"model":"qwen2.5-0.5b","cases":[{"id":"c1","status":"pass"}]}`),
+		[]byte(`{"model":"qwen2.5-0.5b","machine":{"os":"linux"},"cases":[{"id":"c1"}]}`),
 	} {
 		if _, err := ParseReport(bad); err == nil {
 			t.Fatalf("accepted malformed report: %s", bad)
@@ -180,6 +184,13 @@ func TestWriteReportCreatesDirectoriesAndValidates(t *testing.T) {
 	if err := WriteReport(filepath.Join(dir, "bad.json"), bad); err == nil {
 		t.Fatal("WriteReport accepted unknown schema")
 	}
+	legacy, err := ParseReport([]byte(`{"model":"m","revision":"r","quantization":"q","device":"cpu","machine":{"os":"darwin","arch":"arm64","logical_cpus":4,"mlx":"0.32.5"},"cases":[{"prompt_tokens":16,"decode_steps":2,"prefill_seconds":1}]}`))
+	if err != nil {
+		t.Fatalf("legacy fixture: %v", err)
+	}
+	if err := WriteReport(filepath.Join(dir, "legacy.json"), legacy); err == nil {
+		t.Fatal("WriteReport wrote a legacy-converted report")
+	}
 }
 
 func TestDirBytesAndRepoRoot(t *testing.T) {
@@ -195,6 +206,12 @@ func TestDirBytesAndRepoRoot(t *testing.T) {
 	}
 	if got := DirBytes(dir); got != 150 {
 		t.Fatalf("DirBytes = %d, want 150", got)
+	}
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(dir, link); err == nil {
+		if got := DirBytes(link); got != 150 {
+			t.Fatalf("DirBytes symlink root = %d, want 150", got)
+		}
 	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module github.com/tingly-dev/tingly-infer\n\ngo 1.27\n"), 0o644); err != nil {

@@ -217,7 +217,10 @@ func (f Fingerprint) Mismatches(o Fingerprint) []string {
 	if f.Hardware.Cores != o.Hardware.Cores {
 		out = append(out, fmt.Sprintf("hardware.cores: %d != %d", f.Hardware.Cores, o.Hardware.Cores))
 	}
-	if f.Hardware.RAMBytes != o.Hardware.RAMBytes {
+	// Zero RAM is treated as unknown (for example older macOS reports
+	// recorded ram_bytes: 0 before the probes were fixed) so it does not
+	// produce a spurious mismatch against newly measured values.
+	if f.Hardware.RAMBytes != 0 && o.Hardware.RAMBytes != 0 && f.Hardware.RAMBytes != o.Hardware.RAMBytes {
 		out = append(out, fmt.Sprintf("hardware.ram_bytes: %d != %d", f.Hardware.RAMBytes, o.Hardware.RAMBytes))
 	}
 	if f.Hardware.GPU != o.Hardware.GPU {

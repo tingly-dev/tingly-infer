@@ -59,6 +59,7 @@ func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, round
 	case "", "cpu", "goinfer-cpu":
 	default:
 		engineName = st.Backend
+		engineVersion = "unknown"
 	}
 	if engineVersion == "" {
 		engineVersion = "unknown"

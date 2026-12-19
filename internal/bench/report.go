@@ -44,7 +44,7 @@ func (r record) comparable(o record) bool {
 		}
 		return infer.KVType(s.KV.Type)
 	}
-	return r.sameEnvironment(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
+	return r.sameEnvironment(o) && r.sameHardware(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&
 		a.Backend == b.Backend && a.Quant == b.Quant && kv(a) == kv(b) && a.GPUSplit == b.GPUSplit && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
 		a.Context == b.Context && a.Parallel == b.Parallel && a.Resident == b.Resident && a.SessionLimit == b.SessionLimit &&
@@ -53,6 +53,32 @@ func (r record) comparable(o record) bool {
 
 func (r record) sameOutput(o record) bool {
 	return r.TextSHA == o.TextSHA && r.Finish == o.Finish && r.Sample.Output == o.Sample.Output && r.Sample.Prompt == o.Sample.Prompt
+}
+
+// sameHardware compares the host fields recorded in the unified fingerprint
+// when both rows carry one. Unknown/zero values (older rows and legacy files)
+// are tolerated so comparisons still work across mixed generations.
+func (r record) sameHardware(o record) bool {
+	if r.Fingerprint == nil || o.Fingerprint == nil {
+		return true
+	}
+	a, b := r.Fingerprint.Hardware, o.Fingerprint.Hardware
+	if a.CPUModel != "" && b.CPUModel != "" && a.CPUModel != b.CPUModel {
+		return false
+	}
+	if a.Cores != 0 && b.Cores != 0 && a.Cores != b.Cores {
+		return false
+	}
+	if a.RAMBytes != 0 && b.RAMBytes != 0 && a.RAMBytes != b.RAMBytes {
+		return false
+	}
+	if a.GPU != "" && b.GPU != "" && a.GPU != b.GPU {
+		return false
+	}
+	if r.Fingerprint.OSVersion != "" && o.Fingerprint.OSVersion != "" && r.Fingerprint.OSVersion != o.Fingerprint.OSVersion {
+		return false
+	}
+	return true
 }
 
 // sameFingerprint reports whether two rows in the same group carry compatible

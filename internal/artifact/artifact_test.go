@@ -186,6 +186,12 @@ func TestMismatchesIgnoreProvenanceAndOptionalFields(t *testing.T) {
 	if got := legacy.Mismatches(a); len(got) != 0 {
 		t.Fatalf("one-sided optional fields mismatched: %v", got)
 	}
+	// Zero RAM on an older macOS baseline is unknown, not a mismatch.
+	noRAM := a
+	noRAM.Hardware.RAMBytes = 0
+	if got := noRAM.Mismatches(a); len(got) != 0 {
+		t.Fatalf("zero baseline RAM mismatched: %v", got)
+	}
 	b.ModelRevision = "other"
 	b.OSVersion = "macOS 16.0"
 	b.Hardware.GPU = "metal"
@@ -214,6 +220,12 @@ func TestParseHelpers(t *testing.T) {
 	}
 	if got := ParseLoadAvg("garbage"); got != nil {
 		t.Fatalf("bad loadavg = %v", got)
+	}
+	if got := ParseLoadAvg("NaN 1 2"); got != nil {
+		t.Fatalf("NaN loadavg = %v", got)
+	}
+	if got := ParseLoadAvg("+Inf 1 2"); got != nil {
+		t.Fatalf("Inf loadavg = %v", got)
 	}
 	if got := ParseOSRelease("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n"); got != "Ubuntu 24.04.1 LTS" {
 		t.Fatalf("os-release = %q", got)

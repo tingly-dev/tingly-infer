@@ -81,12 +81,14 @@ func MarshalReport(r Report) ([]byte, error) {
 }
 
 // WriteReport validates and writes the report, creating parent directories.
+// Legacy-converted reports are read-only: writing them would mislabel an
+// incomplete legacy file as a valid unified report.
 func WriteReport(path string, r Report) error {
-	// Legacy-converted reports are read-only; new reports are always validated.
-	if !r.Legacy {
-		if err := r.Validate(); err != nil {
-			return err
-		}
+	if r.Legacy {
+		return errors.New("refusing to write legacy-converted MLX benchmark report; re-record it with the unified format")
+	}
+	if err := r.Validate(); err != nil {
+		return err
 	}
 	data, err := MarshalReport(r)
 	if err != nil {
@@ -152,14 +154,27 @@ func ParseReport(data []byte) (Report, error) {
 		}
 		return r, nil
 	case "":
-		if len(probe.Model) == 0 || len(probe.Cases) == 0 {
+		// Only accept files that actually look like the old bench-mlx shape:
+		// a string model, a cases array and a machine block with at least one
+		// measurement. This keeps other schema-less baselines rejected.
+		if len(probe.Model) == 0 || len(probe.Cases) == 0 || len(probe.Machine) == 0 {
 			return Report{}, errors.New("missing schema field")
 		}
 		var l legacyReport
 		if err := json.Unmarshal(data, &l); err != nil {
 			return Report{}, fmt.Errorf("parse legacy MLX benchmark report: %w", err)
 		}
-		if l.Model == "" {
+		if l.Model == "" || l.Machine == (legacyMachine{}) {
+			return Report{}, errors.New("missing schema field")
+		}
+		legacyCase := false
+		for _, c := range l.Cases {
+			if c.PromptTokens > 0 || c.DecodeSteps > 0 || c.PrefillSeconds > 0 {
+				legacyCase = true
+				break
+			}
+		}
+		if !legacyCase {
 			return Report{}, errors.New("missing schema field")
 		}
 		return convertLegacy(l), nil
@@ -271,6 +286,9 @@ func convertLegacy(l legacyReport) Report {
 // DirBytes sums the size of regular files in dir, following symlinks so a
 // Hugging Face snapshot reports the real blob sizes.
 func DirBytes(dir string) int64 {
+	if target, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = target
+	}
 	var total int64
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

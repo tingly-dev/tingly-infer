@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -185,5 +186,52 @@ func TestSuiteRowsWithFingerprintsAcrossCases(t *testing.T) {
 	conflict.Fingerprint = &bad
 	if _, err := rows(t, first, conflict); err == nil || !strings.Contains(err.Error(), "inconsistent sample") {
 		t.Fatalf("conflicting fingerprint in same group accepted: %v", err)
+	}
+}
+
+func TestCompareRejectsDifferentHardwareFingerprint(t *testing.T) {
+	buildFP := func(host artifact.Host, engineVersion string) *artifact.Fingerprint {
+		fp := artifact.Build(artifact.BuildInput{
+			Model:          artifact.Model{Name: "chat", ID: "chat", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"},
+			Engine:         "goinfer-cpu",
+			EngineVersion:  engineVersion,
+			RuntimeVersion: "go1.27.4 goinfer=" + engineVersion,
+			Config:         map[string]any{"max_tokens": 16, "threads": 4, "context": 512, "rounds": 1},
+			GPU:            "none",
+			Date:           time.Date(2026, 12, 19, 2, 21, 0, 0, time.UTC),
+			Host:           &host,
+		})
+		return &fp
+	}
+	host := metadataHost()
+	base := example()
+	base.Model.Quantization = "Q8_0"
+	base.Fingerprint = buildFP(host, "v0.27.0")
+	baseDS, err := rows(t, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := base
+	same.Fingerprint = buildFP(host, "v0.28.0") // different build, same hardware: comparable
+	curDS, err := rows(t, same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := compare(&buf, curDS, baseDS, 10); err != nil {
+		t.Fatalf("same hardware but different engine version rejected: %v", err)
+	}
+	otherHost := metadataHost()
+	otherHost.CPUModel = "Other CPU"
+	otherHost.RAMBytes = 1 << 34
+	other := base
+	other.Fingerprint = buildFP(otherHost, "v0.27.0")
+	curDS, err = rows(t, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	if err := compare(&buf, curDS, baseDS, 10); err == nil || !strings.Contains(err.Error(), "incompatible") {
+		t.Fatalf("cross-hardware comparison accepted: %v", err)
 	}
 }
