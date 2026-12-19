@@ -644,3 +644,44 @@ func TestDesignIndex(t *testing.T) {
 		}
 	}
 }
+
+// TestReadmeLanguageParity keeps README.md and README.zh-CN.md in step: they
+// are translated copies of one document, so a documentation link added to one
+// language must also appear in the other. Language-switch links between the two
+// files and same-page anchors are ignored; anchors on shared targets are
+// compared by file only because heading text differs by language.
+func TestReadmeLanguageParity(t *testing.T) {
+	root := repoRoot(t)
+	files := []string{"README.md", "README.zh-CN.md"}
+	targets := make(map[string]map[string]bool, len(files))
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, target := range links(stripCode(string(data))) {
+			target = strings.TrimSpace(target)
+			if target == "" || strings.HasPrefix(target, "#") ||
+				strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
+				strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "/") {
+				continue
+			}
+			filePart, _, _ := strings.Cut(target, "#")
+			filePart = filepath.ToSlash(filepath.Clean(filePart))
+			if filePart == "README.md" || filePart == "README.zh-CN.md" {
+				continue
+			}
+			seen[filePart] = true
+		}
+		targets[rel] = seen
+	}
+	for i, rel := range files {
+		other := files[1-i]
+		for _, target := range sortedNames(targets[other]) {
+			if !targets[rel][target] {
+				t.Errorf("%s: missing link to %s (present in %s)", rel, target, other)
+			}
+		}
+	}
+}

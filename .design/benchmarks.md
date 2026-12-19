@@ -14,11 +14,11 @@
 
 ```sh
 mkdir -p .local/bench
-task bench:suite ROUNDS=20 BENCH_HOST=mac-m4-b13171 > .local/bench/base.jsonl
+task bench:suite ROUNDS=20 BENCH_HOST=mac-m4-b13368 > .local/bench/base.jsonl
 task bench:report INPUT=.local/bench/base.jsonl > .local/bench/base.json
 
 # 切换到候选版本，在同一设备上重复
-task bench:suite ROUNDS=20 BENCH_HOST=mac-m4-b13171 > .local/bench/new.jsonl
+task bench:suite ROUNDS=20 BENCH_HOST=mac-m4-b13368 > .local/bench/new.jsonl
 task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl TOLERANCE=10 > .local/bench/comparison.json
 ```
 

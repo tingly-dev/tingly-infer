@@ -1,6 +1,6 @@
 # llama.cpp 后端
 
-TB 保留现有 SQLite 驱动和 CGO 构建。Infer 动态加载 llama.cpp b13368，支持 CGO_ENABLED=0：经自持的公共 [llama 包](llama/doc.go) 加载（purego，无需 CGO），使用可信库目录、一次进程级后端初始化和统一的设备、缓存与卸载策略；`-llama-binding` 与 `spec.runtime.llamaBinding` 已删除。
+TB 保留现有 SQLite 驱动和 CGO 构建。Infer 动态加载 llama.cpp v1.2.0（构建 b13368），支持 CGO_ENABLED=0：经自持的公共 [llama 包](llama/doc.go) 加载（purego，无需 CGO），使用可信库目录、一次进程级后端初始化和统一的设备、缓存与卸载策略；`-llama-binding` 与 `spec.runtime.llamaBinding` 已删除。
 按 [README](README.md) 准备可信库目录。单文件、目录及 TB 原生模式共用[模型适配模块](.design/models.md)，根据 GGUF 元数据选择模板和能力，内置摘要保留原模型 ID，文件名不影响选择。
 
 ## 动态库安装
@@ -38,7 +38,7 @@ Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-w
 |---|---|---|
 | smollm2-135m-instruct-q8-0 | [SmolLM2 135M Q8_0](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf) | 流式文本。采用 libllama 的 smollm 分词，只有模板控制段解析特殊标记。未开放工具 |
 | qwen2.5-0.5b-instruct-q4-k-m | [Qwen2.5 0.5B Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) | 工具调用、结果回传及流式文本，与 Q8_0 分开注册。无动态库时也可由 GoInfer CPU 运行 |
-| inkling-2-mini-iq2-xxs | [Inkling 2 Mini 准备说明](README.md) | 512 token 窗口、单并发，验证单个强制工具调用。自动工具选择未验收 |
+| inkling-2-mini-iq2-xxs | [Inkling 2 Mini 准备说明](GUIDE.md#inkling-2-mini-文本实验) | 512 token 窗口、单并发，验证单个强制工具调用。自动工具选择未验收 |
 
 继续支持原有 Qwen2.5、Qwen3、Qwen3.5 三个 Q8_0 权重。前两项新增权重只在 llama 后端识别。
 在 Infer 仓库根目录设置 YZMA_LIB、TINGLY_SMOL、TINGLY_QWEN_Q4 和 TINGLY_INKLING 为对应目录或文件的绝对路径后复验，未配置权重的用例会跳过。

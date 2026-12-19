@@ -274,7 +274,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **删除范围**　`internal/backend/llamacpp` 的 yzma 引擎、批处理、设备句柄、KV、LoRA、mtmd 与 parity 适配器删除；只保留共享的纯逻辑（`embedGroup`、`normalize`、LoRA GGUF 校验、`LayerRatios`、分割模式、媒体上限）并移到 `helpers.go`/`devices.go`，生产加载只剩 `Load` → `loadOwn`。`llama/parity_test.go`、`llama/chat_test.go` 的 yzma 半边删除或改为固定 golden；`script/e2e`/`script/soak` 去掉 `-llama-binding`；`script/llamaupgrade` 的行为段改为复用 parity 基线，`-emit-manifest` 随 yzma 模块定位一起删除。
 
-**基线**　[benchmark/baseline/parity.json](../benchmark/baseline/parity.json) 记录贪心 token、文本/工具调用、logits 摘要、embedding 向量、媒体回答、前缀复用与卸载恢复结果和模型/投影摘要。`benchmark/parity.yaml` 的 `engines` 为 `{a: baseline, b: llamart}`，`required` 固定除音频外的十一项。详见[后端基线](parity.md)。
+**基线**　[benchmark/baseline/parity.json](../benchmark/baseline/parity.json) 记录贪心 token、文本/工具调用、logits 摘要、embedding 向量、媒体回答、前缀复用与卸载恢复结果和模型/投影摘要。`benchmark/parity.yaml` 的 `engines` 为 `{a: baseline, b: llamart}`，`required` 固定全部十二项（含 `lfm2-audio`）。详见[后端基线](parity.md)。
 
 **验证**　Linux amd64 CPU、Go 1.27.0、b13171、Qwen2.5-0.5B/Qwen3-0.6B Q8_0、bge-small-en-v1.5 Q8_0、SmolVLM-256M Q8_0 与 astrotrust LoRA：`task parity:record` 11 pass/1 skip（音频资产未固定），随后 `task parity` 11 pass/1 skip；`CGO_ENABLED=0 go test ./...`、`go vet ./...`、`task build:matrix`、`task docs:check` 通过；完整 `task e2e` 与 1 分钟 soak 通过。GPU 路径未在真机验收，首次验收命令见 [yzma 退役记录](yzma-retirement.md#剩余风险必须真机验收)。
 

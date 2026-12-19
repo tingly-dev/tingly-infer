@@ -355,10 +355,6 @@ func runSetupWith(args []string, deps setupDeps) error {
 	return nil
 }
 
-func setupDir(flagDir string) (string, error) {
-	return resolveSetupDir(flagDir, true)
-}
-
 // resolveSetupDir resolves the install directory from the flag, the
 // TINGLY_INFER_DIR environment variable and the home directory. create makes
 // the directory; doctor resolves it without touching the filesystem.
