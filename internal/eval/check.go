@@ -367,8 +367,21 @@ func selectStandaloneNumber(text string) (string, bool) {
 	matches := numberRE.FindAllStringIndex(text, -1)
 	standalone := make([][]int, 0, len(matches))
 	for _, loc := range matches {
-		if isStandaloneNumberToken(text, loc[0], loc[1]) {
-			standalone = append(standalone, loc)
+		start, end := loc[0], loc[1]
+		dotIdx := start
+		if text[dotIdx] == '-' && dotIdx+1 < end {
+			dotIdx++
+		}
+		if text[dotIdx] == '.' && !leadingDecimalContext(text, dotIdx) {
+			// The dot is sentence punctuation or an ellipsis; retry the digits
+			// after it as the numeric token.
+			start = dotIdx + 1
+			if start >= end {
+				continue
+			}
+		}
+		if isStandaloneNumberToken(text, start, end) {
+			standalone = append(standalone, []int{start, end})
 		}
 	}
 	if len(standalone) == 0 {
@@ -473,6 +486,13 @@ func hasCueSentenceBoundaryBetween(text string, start, end int) bool {
 			}
 			return true
 		}
+		if r == '\n' || r == '\r' {
+			if !isCueValueSeparator(text[start:i]) {
+				return true
+			}
+			i += size
+			continue
+		}
 		if isSentenceBoundaryRune(r) {
 			return true
 		}
@@ -485,6 +505,23 @@ func dotStartsDecimal(text string, start, end int) bool {
 	return end < len(text) && isASCIIDigit(text[end])
 }
 
+// leadingDecimalContext reports whether a dot starting a numeric token can be
+// a leading-dot decimal (for example " .5" or "Answer:.5") rather than
+// sentence punctuation or an ellipsis before a number ("Result.42", "...42").
+func leadingDecimalContext(text string, dot int) bool {
+	if dot <= 0 {
+		return true
+	}
+	prev := text[dot-1]
+	if prev == '-' {
+		return dot == 1 || !isASCIIWordByte(text[dot-2])
+	}
+	if isASCIIWordByte(prev) || prev == '.' || prev == ')' || prev == ']' || prev == '}' || prev == '"' || prev == '\'' {
+		return false
+	}
+	return true
+}
+
 func isAbbreviationDot(text string, start, dot int) bool {
 	j := dot
 	for j > start && isASCIILetter(text[j-1]) {
@@ -495,7 +532,7 @@ func isAbbreviationDot(text string, start, dot int) bool {
 	}
 	word := strings.ToLower(text[j:dot])
 	switch word {
-	case "approx", "approximately", "about", "around", "ca", "cf", "eg", "ie", "etc", "vs", "no", "nos", "nr", "fig", "figs", "eq", "eqs", "dr", "mr", "mrs", "ms", "prof", "st", "inc", "ltd", "co", "jr", "sr", "dept", "est", "min", "max", "sec", "vol", "ch", "p", "pp":
+	case "approx", "approximately", "eg", "ie", "etc", "vs", "fig", "figs", "eq", "eqs", "dr", "mr", "mrs", "ms", "prof", "st", "inc", "ltd", "co", "jr", "sr", "dept", "est":
 		return true
 	}
 	if len(word) == 1 && dot+1 < len(text) && isASCIILetter(text[dot+1]) {
@@ -547,7 +584,8 @@ func selectEquationSide(text string, standalone [][]int, cueStart, cueEnd int) (
 				return text[standalone[i][0]:standalone[i][1]], true
 			}
 		}
-		return "", false
+		// No answer precedes the explanatory clause (for example a bare
+		// parenthetical equation); fall through to normal side selection.
 	}
 	segStart := equationSegmentStart(text, cueStart)
 	segEnd := equationSegmentEnd(text, cueEnd)
@@ -671,7 +709,7 @@ func isStandaloneNumberToken(text string, start, end int) bool {
 		if prev == '-' && start >= 2 && isASCIIWordByte(text[start-2]) {
 			return false
 		}
-		if prev == '.' {
+		if prev == '.' && start >= 2 && isASCIIDigit(text[start-2]) {
 			return false
 		}
 	}
@@ -1097,7 +1135,7 @@ func looksLikeMalformedField(s string) bool {
 		}
 		i += size
 	}
-	return false
+	return inQuote
 }
 
 func startsLikeJSONValue(s string) bool {
@@ -1109,11 +1147,11 @@ func startsLikeJSONValue(s string) bool {
 		return false
 	}
 	switch s[i] {
-	case '{', '[', '"', '-':
+	case '{', '[', '"':
 		return true
 	}
-	if isASCIIDigit(s[i]) {
-		return true
+	if isASCIIDigit(s[i]) || s[i] == '-' {
+		return startsLikeJSONNumber(s[i:])
 	}
 	for _, kw := range []string{"true", "false", "null"} {
 		if strings.HasPrefix(s[i:], kw) {
@@ -1124,6 +1162,47 @@ func startsLikeJSONValue(s string) bool {
 		}
 	}
 	return false
+}
+
+func startsLikeJSONNumber(s string) bool {
+	i := 0
+	if i < len(s) && s[i] == '-' {
+		i++
+	}
+	if i >= len(s) || !isASCIIDigit(s[i]) {
+		return false
+	}
+	for i < len(s) && isASCIIDigit(s[i]) {
+		i++
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		if i >= len(s) || !isASCIIDigit(s[i]) {
+			return false
+		}
+		for i < len(s) && isASCIIDigit(s[i]) {
+			i++
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if i >= len(s) || !isASCIIDigit(s[i]) {
+			return false
+		}
+		for i < len(s) && isASCIIDigit(s[i]) {
+			i++
+		}
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	if i >= len(s) {
+		return true
+	}
+	return s[i] == ',' || s[i] == '}' || s[i] == ']'
 }
 
 // resumeAfterMalformedContainer decides whether scanning can recover from an

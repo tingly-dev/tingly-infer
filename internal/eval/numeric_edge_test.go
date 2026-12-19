@@ -215,6 +215,13 @@ func TestNumericTextStandaloneExtraction(t *testing.T) {
 		{"answer approx abbreviation", `42`, "Calculate 23 * 2. Answer: approx. 42", true, ""},
 		{"answer leading dot decimal", `0.5`, "Compute 10 / 20. The answer is .5", true, ""},
 		{"result newline sentence boundary", `2`, "Result is unknown\n10 - 8 = 2", true, ""},
+		{"answer newline prose value", `42`, "Compute 20 + 22.\nAnswer:\nThe value is 42", true, ""},
+		{"answer newline approx prose value", `42`, "Compute 20 + 22.\nAnswer:\napproximately 42", true, ""},
+		{"cjk parenthetical equation", `2`, "（检查 10 - 8 = 2）", true, ""},
+		{"ellipsis before number", `42`, "The answer is...42", true, ""},
+		{"sentence period after abbreviation before number", `42`, "Answer: no.42", true, ""},
+		{"ellipsis after reasoning cue", `42`, "Step 1. Result.42", true, ""},
+		{"no dot is a sentence boundary", `2`, "The answer is no. 10 - 8 = 2", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

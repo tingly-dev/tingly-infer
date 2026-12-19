@@ -504,6 +504,7 @@ func nodeDeclaredShapes(n *schemaNode) jsonShape {
 			return shapeAny
 		}
 	}
+	positiveCombinator := false
 	if len(n.allOf) > 0 {
 		all := shapeAny
 		anyPositive := false
@@ -517,8 +518,7 @@ func nodeDeclaredShapes(n *schemaNode) jsonShape {
 		}
 		if anyPositive {
 			mask &= all
-		} else if !explicit {
-			mask = 0
+			positiveCombinator = true
 		}
 	}
 	if len(n.anyOf) > 0 || len(n.oneOf) > 0 {
@@ -531,9 +531,11 @@ func nodeDeclaredShapes(n *schemaNode) jsonShape {
 		}
 		if union != 0 {
 			mask &= union
-		} else if !explicit {
-			mask = 0
+			positiveCombinator = true
 		}
+	}
+	if !explicit && !positiveCombinator {
+		mask = 0
 	}
 	return mask
 }

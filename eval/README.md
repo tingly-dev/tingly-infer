@@ -367,9 +367,10 @@ one is skipped as a whole (including a fenced wrong-shape or rejected value,
 which does not stop scanning later prose or fences), and values nested inside
 malformed or truncated containers are not used: prose `{`/`[` that do not
 begin JSON are skipped, malformed object keys with digits, dots, spaces,
-quoted segments, full-width colons or another opener still count as container
-attempts when followed by a JSON-looking value so nested values are not
-extracted from them, and a container opener swallowed inside a malformed
+quoted segments, unbalanced quotes, full-width colons or another opener still
+count as container attempts when followed by a JSON-looking value (a number
+must be a complete JSON number, not a prose word after a digit) so nested
+values are not extracted from them, and a container opener swallowed inside a malformed
 candidate's string state resumes there, so quoted stray braces before a later
 complete value are found while malformed or truncated JSON containers are not
 entered.
@@ -386,17 +387,19 @@ Without `field`, `numeric` selects among standalone numeric
 tokens: a literal not preceded by an ASCII letter, digit or underscore (so
 `Qwen2.5` and `GPT-4` do not contribute `2.5` or `-4`) and not part of a dotted
 version like `1.2.3`; leading-dot decimals (`.5`) and trailing unit letters
-(`42ms`, `3.5s`) are allowed,
-while radix prefixes (`0x2A`, `-0b101`, `0o17`), incomplete exponents (`1e`)
-and ordinals (`2nd`) are not standalone numbers. Explicit `answer`/`答案` cues
+(`42ms`, `3.5s`) are allowed, while sentence punctuation or ellipses before a
+number (`Result.42`, `...42`) still yield the digits after the dot; radix
+prefixes (`0x2A`, `-0b101`, `0o17`), incomplete exponents (`1e`) and ordinals
+(`2nd`) are not standalone numbers. Explicit `answer`/`答案` cues
 (including underscore labels like `final_answer` and `answer_value`) take
 precedence over secondary `result`/`results`/`total`/`结果` cues (including
 `total_count` but not identifiers like `subtotal`), so a trailing `Total time:
 3` does not replace `The answer is 42`. Cue lookup is bounded to the cue's own
 sentence, so a later sentence's numbers do not satisfy an earlier cue (for
 example `Result is unknown. 10 - 8 = 2` falls through to the equation and
-selects 2); label separators such as `Answer:\n42` or `approx. 42` and
-leading-dot decimals such as `.5` stay in the cue's sentence. For secondary word cues and equation cues, considered from right
+selects 2); label separators such as `Answer:\n42` or `Answer:\nThe value is
+42`, abbreviation dots such as `approx. 42`, and leading-dot decimals such as
+`.5` stay in the cue's sentence. For secondary word cues and equation cues, considered from right
 to left: a word cue uses the first standalone token after it in the same
 sentence; otherwise an equation cue (`equals`, `=`, `等于`; comparisons such
 as `>=`, `!=` and `==` are excluded) picks the lone-result side: the side
@@ -406,8 +409,9 @@ right side, so both `17 + 25 = 42` and `42 = 6 * 7` select 42. An equation in a
 trailing explanatory clause after comma/colon or an opening parenthesis with
 prose words (`42 (check: 10 - 8 = 2)`, `42, and note 1 + 1 = 2`, or CJK prose
 such as `总计 42（检查：10 - 8 = 2）`) yields the last standalone token before
-that clause, and an equation only supersedes an earlier secondary word cue in
-the same sentence. If no cue applies, the first
+that clause (or falls back to normal side selection when no number precedes
+the clause, as in `（检查 10 - 8 = 2）`), and an equation only supersedes an
+earlier secondary word cue in the same sentence. If no cue applies, the first
 standalone token is used. This keeps simple answers such as `42` and
 `The answer is 42.`, lets a final answer after reasoning win, and ignores
 numbers in trailing parentheticals or unit conversions. A selected overflowing
