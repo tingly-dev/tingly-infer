@@ -123,14 +123,56 @@ func runEvalReport(args []string, out io.Writer) error {
 	return nil
 }
 
+// splitFileList expands --files values into patterns. A value is tried as a
+// single path or glob first; when it contains commas, each comma-delimited
+// prefix that resolves to an existing file/glob is taken greedily so filenames
+// containing commas still work inside comma-separated lists. If no prefix
+// resolves, commas are treated as plain separators so errors name each pattern.
 func splitFileList(vals []string) []string {
 	var out []string
 	for _, v := range vals {
-		for _, part := range strings.Split(v, ",") {
-			part = strings.TrimSpace(part)
-			if part != "" {
-				out = append(out, part)
+		rest := strings.TrimSpace(v)
+		if rest == "" {
+			continue
+		}
+		if !strings.Contains(rest, ",") {
+			out = append(out, rest)
+			continue
+		}
+		for rest != "" {
+			if _, err := evalreport.Expand([]string{rest}, true); err == nil {
+				out = append(out, rest)
+				break
 			}
+			var commas []int
+			for i := 0; i < len(rest); i++ {
+				if rest[i] == ',' {
+					commas = append(commas, i)
+				}
+			}
+			matched := false
+			for _, pos := range commas {
+				prefix := strings.TrimSpace(rest[:pos])
+				if prefix == "" {
+					continue
+				}
+				if _, err := evalreport.Expand([]string{prefix}, true); err == nil {
+					out = append(out, prefix)
+					rest = strings.TrimSpace(rest[pos+1:])
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+			for _, part := range strings.Split(rest, ",") {
+				part = strings.TrimSpace(part)
+				if part != "" {
+					out = append(out, part)
+				}
+			}
+			break
 		}
 	}
 	return out
@@ -170,17 +212,13 @@ func sameEvalReportPath(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// isTerminalWriter reports whether w is an interactive character-device
-// stream, so the default format can pick the compact table for a shell and
-// Markdown when piped or redirected.
+// isTerminalWriter reports whether w is an interactive terminal stream, so
+// the default format can pick the compact table for a shell and Markdown when
+// piped, redirected or sent to a non-terminal character device such as /dev/null.
 func isTerminalWriter(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isTerminalFile(f)
 }
