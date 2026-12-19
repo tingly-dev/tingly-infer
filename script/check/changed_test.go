@@ -26,17 +26,28 @@ func seedClassifyTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, body := range map[string]string{
-		"go.mod":                           "module example.com/tmp\n\ngo 1.27.0\n",
-		"GUIDE.md":                         "# guide\n",
-		"infer.go":                         "package infer\n",
-		"internal/foo/foo.go":              "package foo\n",
-		"internal/bar/bar.go":              "package bar\n",
-		"internal/empty/readme.txt":        "no go files here\n",
-		"script/notices/main.go":           "package main\n",
-		"internal/notices/components.json": "{}\n",
-		"internal/eval/eval.go":            "package eval\n",
-		"llama/surface.yaml":               "surface: {}\n",
-		"llama/headers/llama.h":            "int x;\n",
+		"go.mod":                                    "module example.com/tmp\n\ngo 1.27.0\n",
+		"GUIDE.md":                                  "# guide\n",
+		"infer.go":                                  "package infer\n",
+		"internal/foo/foo.go":                       "package foo\n",
+		"internal/foo/templates/x.tmpl":             "template\n",
+		"internal/foo/testdata/case.go":             "package foo\n",
+		"internal/foo/testdata/golden.txt":          "gold\n",
+		"internal/foo/testdata/golden.md":           "# golden\n",
+		"internal/bar/bar.go":                       "package bar\n",
+		"internal/empty/readme.txt":                 "no go files here\n",
+		"internal/ignored/_only.go":                 "package ignored\n",
+		"internal/evalreport/report.go":             "package evalreport\n",
+		"internal/evalreport/testdata/quality.json": "{\"ok\":true}\n",
+		"internal/llamapack/assets.go":              "package llamapack\n",
+		"script/notices/main.go":                    "package main\n",
+		"script/llamagen/main.go":                   "package main\n",
+		"script/llamagen/testdata/tiny.yaml":        "version: 1\n",
+		"script/llamagen/testdata/tiny.golden.go":   "package main\n",
+		"internal/notices/components.json":          "{}\n",
+		"internal/eval/eval.go":                     "package eval\n",
+		"llama/surface.yaml":                        "surface: {}\n",
+		"llama/headers/llama.h":                     "int x;\n",
 	} {
 		writeRepoFile(t, root, rel, body)
 	}
@@ -121,6 +132,15 @@ func TestClassifyChangedPaths(t *testing.T) {
 			},
 		},
 		{
+			name:  "generator testdata fixture runs generated and owning package",
+			paths: []string{"script/llamagen/testdata/tiny.yaml"},
+			want: scope{
+				packages:  []string{"./script/llamagen"},
+				generated: true,
+				tidy:      true,
+			},
+		},
+		{
 			name:  "llama surface manifest",
 			paths: []string{"llama/surface.yaml"},
 			want:  scope{generated: true},
@@ -151,14 +171,36 @@ func TestClassifyChangedPaths(t *testing.T) {
 			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
 		},
 		{
-			name:  "testdata markdown maps to owning package not docs",
+			name:  "testdata markdown maps to owning package and docs",
 			paths: []string{"internal/foo/testdata/golden.md"},
-			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
+			want:  scope{packages: []string{"./internal/foo"}, docs: true, tidy: true},
 		},
 		{
-			name:  "deleted go file keeps package but has no fmt target",
+			name:  "deleted go file keeps package, runs docs, has no fmt target",
 			paths: []string{"internal/foo/deleted.go"},
-			want:  scope{packages: []string{"./internal/foo"}, tidy: true},
+			want:  scope{packages: []string{"./internal/foo"}, docs: true, tidy: true},
+		},
+		{
+			name:  "cross-package fixture adds its consumer package",
+			paths: []string{"internal/evalreport/testdata/quality.json"},
+			want: scope{
+				packages: []string{"./cmd/tingly-infer", "./internal/evalreport"},
+				tidy:     true,
+			},
+		},
+		{
+			name:  "llamapack source also runs the llamaupgrade consumer",
+			paths: []string{"internal/llamapack/assets.go"},
+			want: scope{
+				packages:   []string{"./internal/llamapack", "./script/llamaupgrade"},
+				fmtTargets: []string{"internal/llamapack/assets.go"},
+				tidy:       true,
+			},
+		},
+		{
+			name:     "directory with only ignored go files falls back",
+			paths:    []string{"internal/ignored/_only.go"},
+			fullText: "no Go files left",
 		},
 		{
 			name:     "directory with no go files left falls back",
@@ -363,6 +405,36 @@ func TestScopeFromExplicitPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("testdata directory maps to owning package and docs", func(t *testing.T) {
+		sc, err := scopeFromPaths(root, root, []string{"internal/foo/testdata"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := scope{packages: []string{"./internal/foo"}, docs: true, tidy: true}
+		if !reflect.DeepEqual(sc, want) {
+			t.Errorf("scope = %+v, want %+v", sc, want)
+		}
+	})
+
+	t.Run("cross package fixture file adds consumer package", func(t *testing.T) {
+		sc, err := scopeFromPaths(root, root, []string{"internal/evalreport/testdata/quality.json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := scope{packages: []string{"./cmd/tingly-infer", "./internal/evalreport"}, tidy: true}
+		if !reflect.DeepEqual(sc, want) {
+			t.Errorf("scope = %+v, want %+v", sc, want)
+		}
+	})
+
+	t.Run("directory with only ignored go files is a usage error", func(t *testing.T) {
+		_, err := scopeFromPaths(root, root, []string{"internal/ignored"})
+		var usage *usageError
+		if !errors.As(err, &usage) {
+			t.Fatalf("err = %v, want usage error", err)
+		}
+	})
+
 	t.Run("non package directory is a usage error", func(t *testing.T) {
 		_, err := scopeFromPaths(root, root, []string{"docs"})
 		var usage *usageError
@@ -548,6 +620,7 @@ func TestScopeFromGitRenameIncludesSourcePackage(t *testing.T) {
 	want := scope{
 		packages:   []string{"./internal/bar", "./internal/foo"},
 		fmtTargets: []string{"internal/bar/foo.go"},
+		docs:       true,
 		tidy:       true,
 	}
 	if sc.full {
@@ -572,6 +645,8 @@ func TestParseChangedArgs(t *testing.T) {
 		{name: "base equals form", args: []string{"--base=HEAD", "a", "b"}, wantBase: "HEAD", wantPaths: []string{"a", "b"}},
 		{name: "double dash ends flags", args: []string{"--", "--base", "x"}, wantPaths: []string{"--base", "x"}},
 		{name: "missing base value", args: []string{"--base"}, wantErrSub: "flag needs an argument"},
+		{name: "empty base value", args: []string{"--base", ""}, wantErrSub: "--base must not be empty"},
+		{name: "empty base equals form", args: []string{"--base=", "pkg"}, wantErrSub: "--base must not be empty"},
 		{name: "unknown flag", args: []string{"--bogus"}, wantErrSub: "flag provided but not defined"},
 	}
 	for _, tc := range cases {
@@ -590,6 +665,22 @@ func TestParseChangedArgs(t *testing.T) {
 				t.Errorf("parseChangedArgs(%v) = (%q, %v), want (%q, %v)", tc.args, base, paths, tc.wantBase, tc.wantPaths)
 			}
 		})
+	}
+}
+
+func TestRunChecksScopedSkipFails(t *testing.T) {
+	skip := fakeCheck("needs-task", true, func(*context) error { return skipf("no task binary") })
+	var out bytes.Buffer
+	c := &context{root: t.TempDir(), out: &out, errOut: &out}
+	if code := runChecks(c, "changed", []*check{skip}, true); code != codeFail {
+		t.Fatalf("strict changed exit = %d, want %d\n%s", code, codeFail, out.String())
+	}
+	if !strings.Contains(out.String(), "cannot run: no task binary") || !strings.Contains(out.String(), "changed: FAIL") {
+		t.Errorf("strict skip was not reported as failure:\n%s", out.String())
+	}
+	out.Reset()
+	if code := runChecks(c, "all", []*check{skip}, false); code != codeSkip {
+		t.Fatalf("non-strict all exit = %d, want %d\n%s", code, codeSkip, out.String())
 	}
 }
 

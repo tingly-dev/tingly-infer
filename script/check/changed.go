@@ -109,6 +109,26 @@ var docOwnedPackages = map[string]string{
 	"eval/README.md": "internal/eval",
 }
 
+// extraPathPackages maps changed paths whose tests live in another package to
+// the packages that consume them as fixtures or generated-style inputs.
+var extraPathPackages = []struct {
+	prefix string
+	dirs   []string
+}{
+	{prefix: "internal/evalreport/testdata", dirs: []string{"cmd/tingly-infer"}},
+	{prefix: "internal/llamapack", dirs: []string{"script/llamaupgrade"}},
+}
+
+func addExtraPackages(p string, s *scope) {
+	for _, rule := range extraPathPackages {
+		if p == rule.prefix || strings.HasPrefix(p, rule.prefix+"/") {
+			for _, dir := range rule.dirs {
+				addPackage(s, dir)
+			}
+		}
+	}
+}
+
 // applyPath classifies one repo-relative changed path into s. It returns a
 // non-empty reason when the change cannot be scoped and needs the full set.
 func applyPath(root, p string, s *scope) string {
@@ -119,23 +139,31 @@ func applyPath(root, p string, s *scope) string {
 	if fullFallbackFiles[p] {
 		return fmt.Sprintf("%s changed (affects every package)", p)
 	}
+	// A deleted or renamed-away path can break a relative Markdown link, which
+	// the docs check validates; include docs for anything that no longer exists.
+	if !fileExists(filepath.Join(root, filepath.FromSlash(p))) {
+		s.docs = true
+	}
+	gen := affectsGenerated(p)
+	if gen {
+		s.generated = true
+	}
 	if p == "Taskfile.yml" {
 		s.docs = true
-		s.generated = true
 		return ""
 	}
-	if affectsGenerated(p) {
-		s.generated = true
-		lower := strings.ToLower(p)
-		if !strings.HasSuffix(p, ".go") && !strings.HasSuffix(lower, ".md") {
-			return ""
-		}
-	}
-	// testdata is never documentation or a package itself: golden Markdown and
-	// Go fixtures belong to the nearest owning package's tests.
+	// testdata is never a package itself: Go and resource fixtures belong to
+	// the nearest owning package's tests, while Markdown fixtures are also
+	// scanned by the docs link check.
 	if hasDirComponent(p, "testdata") {
+		if strings.HasSuffix(strings.ToLower(p), ".md") {
+			s.docs = true
+		}
 		if dir := nearestPackageDir(root, p); dir != "" {
 			addPackage(s, dir)
+			return ""
+		}
+		if gen {
 			return ""
 		}
 		return fmt.Sprintf("no scoped check matches changed path %q", p)
@@ -167,6 +195,9 @@ func applyPath(root, p string, s *scope) string {
 		}
 		return ""
 	}
+	if gen {
+		return ""
+	}
 	// A non-Go file inside a package subtree (embedded assets, testdata)
 	// affects the nearest package that owns it, never the root package.
 	if dir := nearestPackageDir(root, p); dir != "" {
@@ -176,12 +207,23 @@ func applyPath(root, p string, s *scope) string {
 	return fmt.Sprintf("no scoped check matches changed path %q", p)
 }
 
+// classifyOne runs applyPath and adds the explicit cross-package consumers
+// for a path.
+func classifyOne(root, p string, s *scope) string {
+	p = filepath.ToSlash(filepath.Clean(p))
+	if reason := applyPath(root, p, s); reason != "" {
+		return reason
+	}
+	addExtraPackages(p, s)
+	return ""
+}
+
 // classifyPaths maps changed paths to a scoped plan. Any path that cannot be
 // narrowed returns a full fallback.
 func classifyPaths(root string, paths []string) scope {
 	var s scope
 	for _, p := range paths {
-		if reason := applyPath(root, p, &s); reason != "" {
+		if reason := classifyOne(root, p, &s); reason != "" {
 			return fullScope(reason)
 		}
 	}
@@ -209,6 +251,18 @@ func scopeFromPaths(root, cwd string, args []string) (scope, error) {
 			return s, usagef("changed: no such path %q", arg)
 		}
 		if info.IsDir() {
+			if hasDirComponent(p, "testdata") {
+				if dir := nearestPackageDirFrom(root, p); dir != "" {
+					s.docs = true
+					if affectsGenerated(p) {
+						s.generated = true
+					}
+					addPackage(&s, dir)
+					addExtraPackages(p, &s)
+					continue
+				}
+				return s, usagef("changed: %q is a testdata directory with no owning package", arg)
+			}
 			if !dirHasGoFiles(full) {
 				return s, usagef("changed: %q is not a Go package directory (pass a package directory or a file)", arg)
 			}
@@ -216,6 +270,7 @@ func scopeFromPaths(root, cwd string, args []string) (scope, error) {
 				s.generated = true
 			}
 			addPackage(&s, p)
+			addExtraPackages(p, &s)
 			targets, err := dirGoFiles(root, p)
 			if err != nil {
 				return s, err
@@ -225,7 +280,7 @@ func scopeFromPaths(root, cwd string, args []string) (scope, error) {
 			}
 			continue
 		}
-		if reason := applyPath(root, p, &s); reason != "" {
+		if reason := classifyOne(root, p, &s); reason != "" {
 			return fullScope(reason), nil
 		}
 	}
@@ -241,7 +296,7 @@ func dirGoFiles(root, relDir string) ([]string, error) {
 	}
 	var out []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+		if entry.IsDir() || !isGoFileName(entry.Name()) {
 			continue
 		}
 		if relDir == "." || relDir == "" {
@@ -251,6 +306,12 @@ func dirGoFiles(root, relDir string) ([]string, error) {
 		out = append(out, path.Join(relDir, entry.Name()))
 	}
 	return out, nil
+}
+
+// isGoFileName reports whether the go command considers name a Go source file.
+// Names starting with "_" or "." are ignored by the go tool.
+func isGoFileName(name string) bool {
+	return strings.HasSuffix(name, ".go") && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".")
 }
 
 func dirExists(dir string) bool {
@@ -264,7 +325,7 @@ func dirHasGoFiles(dir string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") {
+		if !entry.IsDir() && isGoFileName(entry.Name()) {
 			return true
 		}
 	}
@@ -275,7 +336,10 @@ func dirHasGoFiles(dir string) bool {
 // below the repository root that directly holds Go files. testdata directories
 // are skipped because go tooling ignores them.
 func nearestPackageDir(root, p string) string {
-	dir := path.Dir(p)
+	return nearestPackageDirFrom(root, path.Dir(p))
+}
+
+func nearestPackageDirFrom(root, dir string) string {
 	for dir != "." && dir != "/" && dir != "" {
 		if !hasDirComponent(dir, "testdata") && dirHasGoFiles(filepath.Join(root, filepath.FromSlash(dir))) {
 			return dir
@@ -425,10 +489,19 @@ func parseChangedArgs(args []string) (base string, paths []string, err error) {
 			}
 			i++
 			base = args[i]
+			if base == "" {
+				return "", nil, errors.New("--base must not be empty")
+			}
 		case strings.HasPrefix(arg, "--base="):
 			base = strings.TrimPrefix(arg, "--base=")
+			if base == "" {
+				return "", nil, errors.New("--base must not be empty")
+			}
 		case strings.HasPrefix(arg, "-base="):
 			base = strings.TrimPrefix(arg, "-base=")
+			if base == "" {
+				return "", nil, errors.New("--base must not be empty")
+			}
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			if arg == "-h" || arg == "--help" {
 				return "", nil, errors.New("flag: help requested")
@@ -497,7 +570,7 @@ func runChanged(c *context, registry []*check) int {
 			fmt.Fprintln(c.errOut, "check: changed: no fast checks registered")
 			return codeUsage
 		}
-		return runChecks(c, "changed", checks)
+		return runChecks(c, "changed", checks, false)
 	}
 	checks := scopedChecks(registry, sc)
 	if len(checks) == 0 {
@@ -507,13 +580,13 @@ func runChanged(c *context, registry []*check) int {
 			fmt.Fprintln(c.errOut, "check: changed: no fast checks registered")
 			return codeUsage
 		}
-		return runChecks(c, "changed", checks)
+		return runChecks(c, "changed", checks, false)
 	}
 	fmt.Fprintf(c.out, "changed: scope from %s\n", label)
 	if len(sc.packages) > 0 {
 		fmt.Fprintf(c.out, "changed: packages: %s\n", strings.Join(sc.packages, " "))
 	}
-	return runChecks(c, "changed", checks)
+	return runChecks(c, "changed", checks, true)
 }
 
 // scopedChecks assembles the checks for sc in the same order as `all`.
