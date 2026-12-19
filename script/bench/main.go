@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
@@ -98,12 +99,22 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("inspect model: %w", err)
 	}
-	machine := bench.Machine{
-		Host: host, OS: runtime.GOOS, Arch: runtime.GOARCH, Go: runtime.Version(),
-		CPU: cpuModel(), Cores: runtime.NumCPU(), LoadAvgStart: bench.ReadLoadAvg(),
+	hostInfo := artifact.DetectHost()
+	// Both engines run CPU-only in this harness, so the engine device is none
+	// even when the host has a GPU.
+	gpu := "none"
+	loadStart := hostInfo.LoadAvg
+	if loadStart == nil {
+		loadStart = artifact.LoadAvg()
 	}
+	machine := bench.Machine{
+		Host: host, OS: runtime.GOOS, OSVersion: hostInfo.OSVersion, Arch: runtime.GOARCH, Go: runtime.Version(),
+		CPU: hostInfo.CPUModel, Cores: hostInfo.Cores, RAMBytes: hostInfo.RAMBytes, GPU: gpu,
+		LoadAvgStart: loadStart,
+	}
+	now := time.Now().UTC()
 	report := bench.BackendsReport{
-		Schema: bench.BackendsSchema, GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Schema: bench.BackendsSchema, GeneratedAt: now.Format(time.RFC3339),
 		Machine: machine, Model: model, Library: lib, Context: *contextFlag,
 		Tokens: *tokensFlag, Repetitions: *repsFlag, Threads: *threadsFlag,
 	}
@@ -141,7 +152,11 @@ func run() error {
 		fmt.Fprintf(os.Stderr, "bench: %s finished in %.1fs\n", spec.Name, time.Since(start).Seconds())
 		report.Engines = append(report.Engines, result)
 	}
-	report.Machine.LoadAvgEnd = bench.ReadLoadAvg()
+	report.Machine.LoadAvgEnd = artifact.LoadAvg()
+	if report.Machine.LoadAvgEnd == nil {
+		report.Machine.LoadAvgEnd = report.Machine.LoadAvgStart
+	}
+	report.Fingerprint = bench.BuildBackendsFingerprint(report, report.Machine.LoadAvgStart, report.Machine.LoadAvgEnd, now)
 
 	ok := 0
 	for _, e := range report.Engines {
@@ -372,21 +387,6 @@ func libraryUsable(dir string) bool {
 	}
 	st, err := os.Stat(dir)
 	return err == nil && st.IsDir()
-}
-
-func cpuModel() string {
-	data, err := os.ReadFile("/proc/cpuinfo")
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "model name") {
-			if _, value, ok := strings.Cut(line, ":"); ok {
-				return strings.TrimSpace(value)
-			}
-		}
-	}
-	return ""
 }
 
 func envOr(key, fallback string) string {

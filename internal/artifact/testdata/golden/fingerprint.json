@@ -1,0 +1,43 @@
+{
+  "model_name": "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+  "model_revision": "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3",
+  "model_family": "qwen2",
+  "projector_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "adapter_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "quant": "4-bit group 64 affine",
+  "engine": "mlx",
+  "engine_version": "0.32.5",
+  "go_version": "go1.27.4",
+  "module_version": "0.32.5",
+  "runtime_version": "go1.27.4",
+  "config": {
+    "device": "gpu",
+    "prompts": [
+      128,
+      1024
+    ],
+    "steps": 16,
+    "threads": 12
+  },
+  "hardware": {
+    "cpu_model": "Apple M2 Max",
+    "cores": 12,
+    "ram_bytes": 68719476736,
+    "gpu": "Apple M2 Max",
+    "loadavg_start": [
+      1.25,
+      2.5,
+      3.75
+    ],
+    "loadavg_end": [
+      1.5,
+      2.6,
+      3.8
+    ],
+    "shared_host": true
+  },
+  "os": "darwin/arm64",
+  "os_version": "macOS 15.5 (24F74)",
+  "arch": "arm64",
+  "date": "2026-12-19T02:21:00Z"
+}

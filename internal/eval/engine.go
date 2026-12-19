@@ -65,14 +65,15 @@ type ImageOutput struct {
 
 // EngineInfo identifies what produced a report for the baseline fingerprint.
 type EngineInfo struct {
-	Mode            string // in-process or http
-	Engine          string // goinfer-cpu, llama, sdcpp or http
-	EngineVersion   string // engine build, e.g. goinfer v0.27.0, llama.cpp b13368, sd.cpp master-1247-bb5af6a
-	ModelID         string
-	ModelSHA256     string
-	ProjectorSHA256 string
-	AdapterSHA256   string
-	Quant           string // weight quantization, e.g. Q8_0
+	Mode              string // in-process or http
+	Engine            string // goinfer-cpu, llama, sdcpp or http
+	EngineVersion     string // engine build, e.g. goinfer v0.27.0, llama.cpp b13368, sd.cpp master-1247-bb5af6a
+	ModelID           string
+	ModelArchitecture string
+	ModelSHA256       string
+	ProjectorSHA256   string
+	AdapterSHA256     string
+	Quant             string // weight quantization, e.g. Q8_0
 }
 
 // ProcessEngine runs cases in-process through the same Runtime used by
@@ -204,13 +205,14 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 		engineName, engineVersion = "llama", engineversion.Llama(library, llama.LlamaCPPVersion)
 	}
 	info := EngineInfo{
-		Mode:          "in-process",
-		Engine:        engineName,
-		EngineVersion: engineVersion,
-		ModelID:       rt.ID(),
-		ModelSHA256:   modelInfo.SHA256,
-		AdapterSHA256: ref.AdapterSHA256,
-		Quant:         modelInfo.Quantization,
+		Mode:              "in-process",
+		Engine:            engineName,
+		EngineVersion:     engineVersion,
+		ModelID:           rt.ID(),
+		ModelArchitecture: modelInfo.Architecture,
+		ModelSHA256:       modelInfo.SHA256,
+		AdapterSHA256:     ref.AdapterSHA256,
+		Quant:             modelInfo.Quantization,
 	}
 	if ref.ProjectorPath != "" {
 		if sha, err := FileSHA256(ref.ProjectorPath); err == nil {

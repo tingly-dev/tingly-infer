@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
+	"github.com/tingly-dev/tingly-infer/internal/engineversion"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 const prompt = "Write a numbered list of ten European capital cities and their countries. Give one short fact about each city."
@@ -41,11 +44,82 @@ type record struct {
 	Sample    infer.Sample     `json:"sample"`
 	Finish    string           `json:"finish"`
 	TextSHA   string           `json:"text_sha256"`
+	// Fingerprint is the shared self-describing metadata block. Older JSONL
+	// rows omit it; readers accept both.
+	Fingerprint *artifact.Fingerprint `json:"fingerprint,omitempty"`
+}
+
+// buildRecordFingerprint assembles the unified metadata block for a benchmark
+// row from the runtime status, model descriptor and case options.
+func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, rounds int) *artifact.Fingerprint {
+	engineName, engineVersion := "goinfer-cpu", engineversion.GoInfer()
+	switch st.Backend {
+	case "llama":
+		engineName, engineVersion = "llama", engineversion.Llama("", llamapack.Version)
+	case "", "cpu", "goinfer-cpu":
+	default:
+		engineName = st.Backend
+		engineVersion = "unknown"
+	}
+	if engineVersion == "" {
+		engineVersion = "unknown"
+	}
+	quant := info.Quantization
+	if quant == "" {
+		quant = "unknown"
+	}
+	model := artifact.Model{
+		Name:         info.ID,
+		ID:           info.ID,
+		Architecture: info.Architecture,
+		Family:       info.Architecture,
+		SHA256:       info.SHA256,
+		Quantization: quant,
+	}
+	gpu := "none"
+	if strings.TrimSpace(st.GPUDevice) != "" {
+		gpu = st.GPUDevice
+	}
+	cfg := map[string]any{
+		"threads":    runtime.GOMAXPROCS(0),
+		"context":    st.Context,
+		"parallel":   st.Parallel,
+		"max_tokens": c.MaxTokens,
+		"rounds":     rounds,
+		"backend":    st.Backend,
+		"quant":      st.Quant,
+	}
+	if st.KV != nil {
+		cfg["kv_type"] = st.KV.Type
+	}
+	if strings.TrimSpace(st.GPUDevice) != "" {
+		cfg["gpu_device"] = st.GPUDevice
+		cfg["gpu_layers"] = st.GPULayers
+	}
+	ver := runtime.Version()
+	if v := engineversion.GoInfer(); v != "" {
+		ver += " goinfer=" + v
+	}
+	if engineName == "llama" {
+		ver += " llama.cpp=" + llamapack.Version
+	}
+	fp := artifact.Build(artifact.BuildInput{
+		Model:          model,
+		Engine:         engineName,
+		EngineVersion:  engineVersion,
+		ModuleVersion:  engineversion.GoInfer(),
+		RuntimeVersion: ver,
+		Config:         cfg,
+		GPU:            gpu,
+		SharedHost:     true,
+		Date:           time.Now().UTC(),
+	})
+	return &fp
 }
 
 func Single(out io.Writer, r *infer.Runtime, load time.Duration, rounds, tokens int, timeout time.Duration, host string) error {
 	c := Case{Name: "capitals", Messages: []infer.Message{{Role: "user", Content: prompt}}, MaxTokens: tokens}
-	return measure(out, r, load, rounds, timeout, c, record{Schema: "tingly-infer/capitals-v1", Label: r.ID(), Host: host, Workloads: 1})
+	return measure(out, r, load, rounds, timeout, c, record{Schema: artifact.BenchCapitalsSchema, Label: r.ID(), Host: host, Workloads: 1})
 }
 
 func measure(out io.Writer, r *infer.Runtime, load time.Duration, rounds int, timeout time.Duration, c Case, row record) error {
@@ -56,6 +130,8 @@ func measure(out io.Writer, r *infer.Runtime, load time.Duration, rounds int, ti
 	row.Case, row.CaseSHA, row.Rounds = c.Name, fmt.Sprintf("%x", sha256.Sum256(data)), rounds
 	row.Model, row.OS, row.Arch, row.Go = r.ModelInfo(), runtime.GOOS, runtime.GOARCH, runtime.Version()
 	row.Threads, row.MaxTokens, row.LoadMS = runtime.GOMAXPROCS(0), c.MaxTokens, float64(load)/float64(time.Millisecond)
+	row.Status = r.Status()
+	row.Fingerprint = buildRecordFingerprint(row.Model, row.Status, c, rounds)
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range bi.Settings {
 			if s.Key == "vcs.modified" {

@@ -30,6 +30,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 部署前校验与模型拉取（`validate`、`pull`） | [部署前校验与拉取](lifecycle.md#部署前校验与拉取)、[GUIDE](../GUIDE.md#部署前校验与模型拉取) |
 | 部署前容量规划（`plan`） | [容量规划](resources.md#容量规划)、[GUIDE](../GUIDE.md#容量规划plan) |
 | MLX 运行时供给与 Go 图评测（`mlx:fetch`、`bench:mlx`） | [MLX](mlx.md)、[运行时库供给](mlx.md#运行时库供给mlxfetch2026-12-15) |
+| 自描述评测与基准元数据 | [自描述产物](benchmarks.md#自描述产物统一元数据) |
 | Metal 自动规划与 KV 预算 | [Metal](metal.md) |
 | KV 缓存量化 | [KV 量化](resources.md#kv-量化) |
 | Prometheus 指标 | [Prometheus 指标](observability.md#prometheus-指标) |
@@ -141,6 +142,7 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | HTTP 面与原生边界安全审计 | 鉴权与端点门禁、请求体与超时、模型/KV/适配器/MLX 路径、远程媒体抓取、响应头与错误内容、隔离令牌与帧；修复内网 SSRF、适配器与冷启动错误的路径泄露、缺失的 nosniff、空指标源 panic 与批量文本预算 | 已完成 | [#63](https://github.com/tingly-dev/tingly-infer/pull/63) | `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；新增地址分类/重定向、本地抓取拒绝、响应头、404 不回显、批量预算、适配器与冷启动路径脱敏测试，审计表见[安全边界](security.md#审计表) | 无 |
 | 按模型的运行参数 | `spec.models[].runtime` 覆盖 sessions、sessionTTL、prefixSlots、kvType、KV offload、batchTokens、batch 与 parallel；解析阶段按模型种类校验并拒绝不兼容覆盖；进程级 host offload 账本截断单模型预算；`/healthz` 展示生效 `options` | 已完成 | [#69](https://github.com/tingly-dev/tingly-infer/pull/69) | 同一进程内聊天模型（会话+offload）与 bge 仅嵌入模型同时服务；非法覆盖由 `validate` 拒绝；热重载只替换覆盖变化的模型，见[按模型的运行参数](lifecycle.md#按模型的运行参数) | 无 |
 | Qwen-Image GPU 验证 | Qwen-Image Q4_K_M/Q8_0 + Qwen2.5-VL-7B + VAE 在 CUDA 上出图，实测显存校准估算，Edit-2509 参考图，Vulkan 与 Metal 抽查 | 待硬件 | — | 1024×1024、20 步出图，显存实测与估算差异写入 HISTORY，取消与崩溃恢复成立 | 24 GB NVIDIA 卡（Q8_0 全驻留需 40/48 GB），主机内存 ≥ 64 GB，Linux CUDA 自建 sd.cpp；Metal 需 ≥ 32 GB Apple Silicon |
+| 统一评测/基准元数据 | `internal/artifact` 共享 `Fingerprint`/`Model` 与主机探针；eval-perf、质量基线、bench-mlx、bench JSONL 与 bench:backends 全部写入统一自描述元数据；`eval-report` 读取三种产物（含旧 MLX bench 兼容）；macOS 无 CGO 采集 CPU/内存/OS 版本/loadavg/RSS；`bench:mlx` 默认写入 `eval/perf/` 版本化路径 | 已完成 | 本线程 PR | `CGO_ENABLED=0 go run ./script/check all` 通过；黄金 JSON 与注入式 macOS/Linux 探针测试；M2 Max 旧格式样例可解析；见[自描述产物](benchmarks.md#自描述产物统一元数据) | 无；真实 MLX GPU 数字仍需在 Apple Silicon 上重跑 |
 | 纯 Go 补模型架构 | — | 不做 | — | — | llama.cpp 已覆盖 |
 | Python diffusers/ComfyUI 生图旁路 | — | 不做 | — | — | 违反部署无 Python，见[图像生成决策](image.md#决策经-purego-动态加载-stable-diffusioncpp) |
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |

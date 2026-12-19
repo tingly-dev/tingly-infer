@@ -666,7 +666,7 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 
 路径前缀镜像写成 `Endpoint`/`HF_ENDPOINT=https://mirror.example/huggingface`；重定向回上游时 `hfcache` 会改写回该前缀。`HF_ENDPOINT` 为空时使用官方站，缓存根仍由 `HF_HUB_CACHE`/`HF_HOME` 决定。
 
-它调用同一个 `TestPerformance` 用例，输出 JSON 到 `.local/bench-mlx.json`，包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值和机器/线程条件。
+它调用同一个 `TestPerformance` 用例，输出自描述 JSON（schema `tingly-infer/bench-mlx-v1`，内嵌共享 `artifact.Fingerprint` 与模型段）到 `eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json`（`MLX_OUT` 可覆盖，默认由 `artifact.PerfOutputPath` 生成，例如 `eval/perf/qwen2.5-0.5b-instruct-4bit.apple-m2-max-mlx-0.32.5-12t.json`），包含 128/1024 token 的 TTFT、预填充/解码吞吐、MLX 与 RSS 峰值，以及完整的机器（CPU 型号、逻辑核、内存、GPU、OS 版本与 build、起止 loadavg）、模型（repo/revision/家族/量化/目录字节）与引擎配置（device、prompts、steps、线程、BLAS 环境、mlx-c 提交）元数据。旧的无 schema `.local/bench-mlx.json` 仍可被 `benchmlx.ParseReport` 与 `eval-report` 读取并转换为同一结构（标记 legacy）。实现见 [`internal/benchmlx`](../internal/benchmlx/report.go) 与 [`internal/backend/mlxgo/perf_report.go`](../internal/backend/mlxgo/perf_report.go)。
 
 [实测] Linux x86-64，MLX 0.32.5 CPU 参考构建，Qwen2.5-0.5B-Instruct-4bit、SmolLM2-135M-Instruct-8bit、Qwen3-0.6B-4bit 三个模型各 26 token 提示、16 个位置：max\|Δlogit\| 全为 **0**，16/16 argmax 与贪心 token 相同。重复运行 `CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过；不设 `MLX_LIB` 时 `mlxgo` 的图测试跳过。
 
@@ -674,7 +674,7 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 
 [实测] 吞吐（只作量级参考，不作性能声明）：Qwen2.5-0.5B-4bit 在共享的 80 核 CPU 主机（load1 在 6–125 间波动）上预填充 26 token 约 76.6 s，解码 32 步约 129.0 s，约 0.2 token/s；8 token 冒烟用例的 MLX 峰值为 269 MiB、进程 RSS 峰值 302 MiB。这与本项目此前记录的 MLX CPU 参考 BLAS 量级一致（0.5B 预填充 131 s、解码 4.1 s/步）；瓶颈是 MLX 的 CPU 参考后端，不是 Go 调度或拷贝。
 
-`TestPerformance` 是手动用例，记录 128/1024 token 的 TTFT（预填充加首个解码步）、预填充与解码吞吐、MLX 与 RSS 峰值、逐用例 load1、CPU/线程与 BLAS 环境，供 Apple Silicon 上运行。Linux CPU 参考构建的 1024 token 预填充预计需数十分钟，测量在用户要求下停止，改由 Mac 验证；本文档不给出 128/1024 的数字。
+`TestPerformance` 是手动用例，记录 128/1024 token 的 TTFT（预填充加首个解码步）、预填充与解码吞吐、MLX 与 RSS 峰值、逐用例 load1、CPU/线程与 BLAS 环境，供 Apple Silicon 上运行；macOS 的 CPU 型号、总内存、系统版本、loadavg、进程 RSS 与峰值 RSS 现由共享主机探针（无 CGO：sysctl、ps、getrusage）采集，不再为空或 0。Linux CPU 参考构建的 1024 token 预填充预计需数十分钟，测量在用户要求下停止，改由 Mac 验证；本文档不给出 128/1024 的数字。
 
 ### serve:mlx 方案（提议，未实现）
 

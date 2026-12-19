@@ -284,7 +284,9 @@ tasks:
     desc: Measure an MLX repo (cache first, downloads if missing) or model directory with the Go graph
     vars:
       MLX_DEVICE: '{{.MLX_DEVICE | default "gpu"}}'
-      PERF_OUT: '{{.MLX_OUT | default (printf "%s/.local/bench-mlx.json" .ROOT_DIR)}}'
+      # Empty lets the benchmark derive eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json
+      # under the repository root; MLX_OUT overrides it.
+      PERF_OUT: '{{.MLX_OUT}}'
       # Mirror base URL; also settable with HF_ENDPOINT in the environment or
       # -- -endpoint URL after the task arguments.
       ENDPOINT: '{{.ENDPOINT | default ""}}'
@@ -309,7 +311,6 @@ tasks:
       MLX_PERF_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       MLX_PERF_STEPS: '{{.STEPS | default "16"}}'
     cmds:
-      - mkdir -p "$(dirname "{{.PERF_OUT}}")"
       - |
         if [ -d "{{.MLX_MODEL}}" ]; then
           MODEL_DIR=$(cd "{{.MLX_MODEL}}" && pwd)

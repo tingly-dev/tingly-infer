@@ -46,7 +46,7 @@ YAML 套件（用例 + 检查） ─┐
 
 ## 基线与指纹
 
-基线保存在 `eval/baselines/<suite>.<model>.<engine>-<version>.json`，包含分数摘要（含 tag 与硬检查计数）、逐用例结果（各检查结果、输出预览与哈希）和指纹：`model_sha256`、`quant`、`engine`、`engine_version`、`runtime_version`、`config` 快照（模式、后端、默认温度/seed/max_tokens、count、上下文等）、`hardware`（CPU 型号、核数、内存、GPU 或 `none`）、`os`、`date`；多模态模型可附带 `projector_sha256`、`adapter_sha256`。
+基线保存在 `eval/baselines/<suite>.<model>.<engine>-<version>.json`，包含分数摘要（含 tag 与硬检查计数）、逐用例结果（各检查结果、输出预览与哈希）和指纹：`model_sha256`、`quant`、`engine`、`engine_version`、`runtime_version`、`config` 快照（模式、后端、默认温度/seed/max_tokens、count、上下文等）、`hardware`（CPU 型号、核数、内存、GPU 或 `none`）、`os`、`date`；多模态模型可附带 `projector_sha256`、`adapter_sha256`。指纹类型与 eval-perf、bench-mlx、bench JSONL 共用 [`internal/artifact`](../internal/artifact/artifact.go)，新录制的基线还会写入可选自描述字段 `model_name`、`model_family`、`os_version`、`arch`、`go_version`、`module_version`；旧基线缺少这些字段仍可读取和比较（见[自描述产物](benchmarks.md#自描述产物统一元数据)）。主机检测经共享探针，macOS 上同样能记录 CPU、内存与系统版本。
 
 文件名必须能直接区分引擎版本（用户决定，2026-12-18）：`<engine>-<version>` 中 `goinfer-cpu` 取构建内 GoInfer 模块版本（`go.mod`，如 `v0.27.0`），`llama` 取 llama.cpp 发布/构建 tag（如 `b13171`、`b13368`），`sdcpp` 取 stable-diffusion.cpp 版本/提交或固定发布 tag（`master-1247-bb5af6a`），`http` 服务端未暴露版本时记为 `unknown`。硬件、OS、量化与运行配置留在指纹而不是文件名：它们跨机器变化且只作告警，而引擎版本是升级后必须保留历史对比的维度；键做安全字符清洗并保持简短。录制到目录时写入版本化文件名，新引擎版本生成新文件而不覆盖旧版本；显式 `.json` 路径仍写指定文件。默认 `--compare` 解析顺序：1) 当前引擎与版本的精确文件；2) 同套件同模型按 `date` 最近录制的版本化基线，优先同引擎，其次其他引擎；3) 旧的未版本化 `<suite>.<model>.json`。走 2/3 时打印 `note:` 行点明缺失键与所选文件/版本，指纹告警同时报告 `engine_version` 不一致；无匹配则失败并给出期望路径。已有基线已于 2026-12-18 迁移为版本化文件名：GoInfer CPU 为 `goinfer-cpu-v0.27.0`，旧 llama 基线保留为 `llama-b13171` 并在旁边新增 `embed.bge-small.llama-b13368.json`，图像为 `sdcpp-master-1247-bb5af6a`。升级引擎后重新录制到 `eval/baselines` 即可并存，再用 `eval-report` 比较新旧文件。性能报告同样在文件名（`eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`）与指纹 `engine_version` 中区分引擎版本，`eval-report` 的性能表头也输出 `engine_version`；已有性能报告已按相同规则迁移（GoInfer `v0.27.0`、llama.cpp `b13171`）。
 
@@ -54,18 +54,19 @@ YAML 套件（用例 + 检查） ─┐
 
 ## 基线对比报告
 
-`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）与性能报告（`tingly-infer/eval-perf-v1`），按顶层 `schema` 自动识别类型，输出终端对齐表格（`table`）、Markdown（`md`）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。`--format auto`（默认）在 stdout 为交互终端时选 `table`，管道/重定向或 `--out` 时选 `md`，因此屏幕可读且脚本输出仍是 Markdown；显式 `--format` 始终生效。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`（版本化基线同样被 `*.json` 覆盖）；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取包含版本的文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。质量表新增引擎版本列（Markdown 为 `engine version`、终端为 `engine ver`、CSV 为 `engine_version`、JSON 为 `engine_version`），便于并排比较同一套件/模型的旧版与新版引擎基线；例如 `--files 'eval/baselines/embed.bge-small.*.json' --label before=...b13171.json --label after=...b13368.json`。
+`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）、性能报告（`tingly-infer/eval-perf-v1`）与 MLX 基准报告（`tingly-infer/bench-mlx-v1`，也兼容无 schema 的旧 MLX bench JSON 并在输出中标注 legacy），按顶层 `schema` 自动识别类型，输出终端对齐表格（`table`）、Markdown（`md`）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。`--format auto`（默认）在 stdout 为交互终端时选 `table`，管道/重定向或 `--out` 时选 `md`，因此屏幕可读且脚本输出仍是 Markdown；显式 `--format` 始终生效。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`（版本化基线同样被 `*.json` 覆盖；MLX bench 默认也写在这里）；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取包含版本的文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。质量表新增引擎版本列（Markdown 为 `engine version`、终端为 `engine ver`、CSV 为 `engine_version`、JSON 为 `engine_version`），便于并排比较同一套件/模型的旧版与新版引擎基线；例如 `--files 'eval/baselines/embed.bge-small.*.json' --label before=...b13171.json --label after=...b13368.json`。MLX 基准以 `## MLX benchmarks` 段落显示模型/仓库/revision/家族/量化、引擎与版本、运行时、系统版本、硬件与 loadavg、config，并按提示长度给出 TTFT、prefill/decode 吞吐与峰值内存指标。
 
 选择与约束：
 
 - 只读，不重写原始基线 JSON，不添加时间戳；输出按（标签，套件，模型，文件）确定性排序，重复标签在所有表格与 CSV 中加 `#2` 后缀（JSON 同时保留原始 `label` 与唯一 `column`）。
 - 终端 `table` 格式：质量表以对齐列显示标签、套件、模型、passed/total、通过率、硬检查、引擎、引擎版本、量化、后端、上下文，每行下方缩进显示文件、OS/硬件与排序 tags；`--cases` 输出对齐的按套件用例矩阵；性能表列宽对齐，表头元信息保留。Markdown `md` 适合粘贴到 issue/文档，CSV 适合表格工具，JSON 供脚本使用。
 - 质量表每个基线文件一行：标签、文件、套件、模型、OS、硬件摘要、引擎、引擎版本、量化、后端、上下文、passed/total、通过率、硬检查 passed/total 与按 tag 排序的计数。`--cases` 的行按套件与用例 id 排序，列只含该套件的基线（CSV 为单个 `suite,case,...` 有效矩阵，跨套件基线填 `-`）。
-- 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行；JSON 保留指纹、模型信息与全部原始指标数值。
-- 同一调用混合两类时终端表格与 Markdown 拆分为质量与性能两段，JSON 的 `quality`/`perf` 字段并列；CSV 每个文件只容纳一张表，混合两类直接报错并提示用 `--files` 选择单一类型或改用 md/json，保证输出始终是单一有效 CSV（标准表头与一致列数）。
+- 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行，指纹含新可选字段时另起 `metadata:` 行（`model_name`、`model_revision`、`model_family`、`os_version`、`arch`、`go_version`、`module_version`）；JSON 保留指纹、模型信息与全部原始指标数值。
+- MLX 基准表列出加载耗时与按 prompt token 数的 TTFT、prefill/decode 吞吐、MLX 峰值与 RSS 峰值（单样本 n=1），Markdown/终端表头给出模型、引擎版本、系统版本、硬件、loadavg 与 config；JSON 在 `bench` 字段并列，保留指纹、模型信息与全部指标。
+- 同一调用混合多类时终端表格与 Markdown 拆分为质量、性能与 MLX 基准各段，JSON 的 `quality`/`perf`/`bench` 字段并列；CSV 每个文件只容纳一张表，混合两类及以上直接报错并提示用 `--files` 选择单一类型或改用 md/json，保证输出始终是单一有效 CSV（标准表头与一致列数）。
 - 格式错误、未知或缺失 schema 的文件直接报错并指出文件路径；通配符无匹配也报错。CSV 使用标准库 `encoding/csv` 保证转义与稳定列序。
 
-验证：`internal/evalreport` 覆盖质量表与用例并集/缺失、两条性能基线的中位数与波动及 ms/s 换算、md/csv/json 快照、通配符展开与标签分配、格式错误/未知 schema 报错、混合类型拆分与输入顺序无关的确定性；`cmd/tingly-infer` 覆盖默认发现、`--files`/`--label`/`--format`/`--out`/`--cases` 与退出码。`script/check all` 运行全部测试与文档检查。
+验证：`internal/evalreport` 覆盖质量表与用例并集/缺失、两条性能基线的中位数与波动及 ms/s 换算、MLX 基准（含旧 M2 Max 格式）加载与 md/table/csv/json 输出、md/csv/json 快照、通配符展开与标签分配、格式错误/未知 schema 报错、混合类型拆分与输入顺序无关的确定性；`cmd/tingly-infer` 覆盖默认发现、`--files`/`--label`/`--format`/`--out`/`--cases` 与退出码。`script/check all` 运行全部测试与文档检查。
 
 ## 阈值
 

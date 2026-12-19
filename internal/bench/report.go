@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 )
 
 type series struct {
@@ -43,7 +44,7 @@ func (r record) comparable(o record) bool {
 		}
 		return infer.KVType(s.KV.Type)
 	}
-	return r.sameEnvironment(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
+	return r.sameEnvironment(o) && r.sameHardware(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&
 		a.Backend == b.Backend && a.Quant == b.Quant && kv(a) == kv(b) && a.GPUSplit == b.GPUSplit && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
 		a.Context == b.Context && a.Parallel == b.Parallel && a.Resident == b.Resident && a.SessionLimit == b.SessionLimit &&
@@ -54,10 +55,50 @@ func (r record) sameOutput(o record) bool {
 	return r.TextSHA == o.TextSHA && r.Finish == o.Finish && r.Sample.Output == o.Sample.Output && r.Sample.Prompt == o.Sample.Prompt
 }
 
+// sameHardware compares the host fields recorded in the unified fingerprint
+// when both rows carry one. Unknown/zero values (older rows and legacy files)
+// are tolerated so comparisons still work across mixed generations.
+func (r record) sameHardware(o record) bool {
+	if r.Fingerprint == nil || o.Fingerprint == nil {
+		return true
+	}
+	a, b := r.Fingerprint.Hardware, o.Fingerprint.Hardware
+	if a.CPUModel != "" && b.CPUModel != "" && a.CPUModel != b.CPUModel {
+		return false
+	}
+	if a.Cores != 0 && b.Cores != 0 && a.Cores != b.Cores {
+		return false
+	}
+	if a.RAMBytes != 0 && b.RAMBytes != 0 && a.RAMBytes != b.RAMBytes {
+		return false
+	}
+	if a.GPU != "" && b.GPU != "" && a.GPU != b.GPU {
+		return false
+	}
+	if r.Fingerprint.OSVersion != "" && o.Fingerprint.OSVersion != "" && r.Fingerprint.OSVersion != o.Fingerprint.OSVersion {
+		return false
+	}
+	return true
+}
+
+// sameFingerprint reports whether two rows in the same group carry compatible
+// fingerprint metadata. Rows without a fingerprint (older JSONL) are accepted.
+func sameFingerprint(a, b *artifact.Fingerprint) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	return len(a.Mismatches(*b)) == 0
+}
+
 func (r record) validate() error {
 	s := r.Sample
-	if (r.Schema != "tingly-infer/suite-v1" && r.Schema != "tingly-infer/capitals-v1") || !label.MatchString(r.Label) || !label.MatchString(r.Case) || !digest.MatchString(r.CaseSHA) || !digest.MatchString(r.Model.SHA256) || !digest.MatchString(r.TextSHA) || r.OS == "" || r.Arch == "" || r.Go == "" || r.Threads <= 0 || r.Status.Backend == "" || r.Status.Context <= 0 {
+	if (r.Schema != artifact.BenchSuiteSchema && r.Schema != artifact.BenchCapitalsSchema) || !label.MatchString(r.Label) || !label.MatchString(r.Case) || !digest.MatchString(r.CaseSHA) || !digest.MatchString(r.Model.SHA256) || !digest.MatchString(r.TextSHA) || r.OS == "" || r.Arch == "" || r.Go == "" || r.Threads <= 0 || r.Status.Backend == "" || r.Status.Context <= 0 {
 		return errors.New("missing or unsupported benchmark metadata")
+	}
+	if r.Fingerprint != nil {
+		if err := r.Fingerprint.Validate(); err != nil {
+			return fmt.Errorf("invalid fingerprint: %w", err)
+		}
 	}
 	if r.Rounds < 1 || r.Rounds > 10000 || r.Iteration < 1 || r.Iteration > r.Rounds || r.Workloads < 1 {
 		return errors.New("invalid iteration or workload count")
@@ -107,7 +148,7 @@ func readRows(in io.Reader) (dataset, error) {
 			g = &series{first: r, seen: map[int]bool{}}
 			groups[k] = g
 		}
-		if g.seen[r.Iteration] || !g.first.comparable(r) || !g.first.sameOutput(r) || g.first.Sample.Cached != r.Sample.Cached {
+		if g.seen[r.Iteration] || !g.first.comparable(r) || !g.first.sameOutput(r) || g.first.Sample.Cached != r.Sample.Cached || !sameFingerprint(g.first.Fingerprint, r.Fingerprint) {
 			return nil, fmt.Errorf("%s: duplicate or inconsistent sample at round %d", k, r.Iteration)
 		}
 		g.seen[r.Iteration] = true
@@ -179,21 +220,32 @@ func (g *series) metrics() map[string]float64 {
 }
 
 type summary struct {
-	Modified         bool               `json:"modified"`
-	BaselineModified bool               `json:"baseline_modified,omitempty"`
-	Revision         string             `json:"revision,omitempty"`
-	BaselineRevision string             `json:"baseline_revision,omitempty"`
-	Host             string             `json:"host"`
-	ModelSHA         string             `json:"model_sha256"`
-	OpenMS           float64            `json:"open_ms"`
-	Group            string             `json:"group"`
-	Rounds           int                `json:"rounds"`
-	Prompt           int                `json:"prompt_tokens"`
-	Cached           int                `json:"cached_tokens"`
-	Output           int                `json:"output_tokens"`
-	Metrics          map[string]float64 `json:"metrics"`
-	Change           map[string]float64 `json:"change_percent,omitempty"`
-	Failures         []string           `json:"failures,omitempty"`
+	Modified         bool                  `json:"modified"`
+	BaselineModified bool                  `json:"baseline_modified,omitempty"`
+	Revision         string                `json:"revision,omitempty"`
+	BaselineRevision string                `json:"baseline_revision,omitempty"`
+	Host             string                `json:"host"`
+	ModelSHA         string                `json:"model_sha256"`
+	ModelName        string                `json:"model_name,omitempty"`
+	ModelRevision    string                `json:"model_revision,omitempty"`
+	Engine           string                `json:"engine,omitempty"`
+	EngineVersion    string                `json:"engine_version,omitempty"`
+	RuntimeVersion   string                `json:"runtime_version,omitempty"`
+	Quant            string                `json:"quant,omitempty"`
+	OSVersion        string                `json:"os_version,omitempty"`
+	CPUModel         string                `json:"cpu_model,omitempty"`
+	RAMBytes         uint64                `json:"ram_bytes,omitempty"`
+	GPU              string                `json:"gpu,omitempty"`
+	OpenMS           float64               `json:"open_ms"`
+	Group            string                `json:"group"`
+	Rounds           int                   `json:"rounds"`
+	Prompt           int                   `json:"prompt_tokens"`
+	Cached           int                   `json:"cached_tokens"`
+	Output           int                   `json:"output_tokens"`
+	Metrics          map[string]float64    `json:"metrics"`
+	Change           map[string]float64    `json:"change_percent,omitempty"`
+	Failures         []string              `json:"failures,omitempty"`
+	Fingerprint      *artifact.Fingerprint `json:"fingerprint,omitempty"`
 }
 
 func compare(out io.Writer, current, base dataset, tolerance float64) error {
@@ -209,7 +261,19 @@ func compare(out io.Writer, current, base dataset, tolerance float64) error {
 	for _, k := range keys {
 		g := current[k]
 		r := g.first
-		s := summary{Modified: r.Modified, Revision: r.Revision, Host: r.Host, ModelSHA: r.Model.SHA256, OpenMS: r.LoadMS, Group: k, Rounds: r.Rounds, Prompt: r.Sample.Prompt, Cached: r.Sample.Cached, Output: r.Sample.Output, Metrics: g.metrics()}
+		s := summary{Modified: r.Modified, Revision: r.Revision, Host: r.Host, ModelSHA: r.Model.SHA256, OpenMS: r.LoadMS, Group: k, Rounds: r.Rounds, Prompt: r.Sample.Prompt, Cached: r.Sample.Cached, Output: r.Sample.Output, Metrics: g.metrics(), Fingerprint: r.Fingerprint}
+		if fp := r.Fingerprint; fp != nil {
+			s.ModelName = fp.ModelName
+			s.ModelRevision = fp.ModelRevision
+			s.Engine = fp.Engine
+			s.EngineVersion = fp.EngineVersion
+			s.RuntimeVersion = fp.RuntimeVersion
+			s.Quant = fp.Quant
+			s.OSVersion = fp.OSVersion
+			s.CPUModel = fp.Hardware.CPUModel
+			s.RAMBytes = fp.Hardware.RAMBytes
+			s.GPU = fp.Hardware.GPU
+		}
 		if b := base[k]; b != nil {
 			s.BaselineRevision = b.first.Revision
 			s.BaselineModified = b.first.Modified

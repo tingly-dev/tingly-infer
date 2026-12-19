@@ -15,14 +15,14 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 )
 
 // Schema identifies the local performance report format.
-const Schema = "tingly-infer/eval-perf-v1"
+const Schema = artifact.EvalPerfSchema
 
 // Direction says whether a smaller or a larger metric is better.
 type Direction string
@@ -64,48 +64,12 @@ type Report struct {
 	Notes       []string    `json:"notes,omitempty"`
 }
 
-// Fingerprint identifies the measurement configuration. Its top-level fields
-// mirror the quality evaluation baseline so both tracks can be filtered and
-// diffed the same way. Date and load average are recorded for provenance but
-// ignored when checking whether two runs are comparable.
-type Fingerprint struct {
-	ModelSHA256     string         `json:"model_sha256"`
-	ProjectorSHA256 string         `json:"projector_sha256,omitempty"`
-	AdapterSHA256   string         `json:"adapter_sha256,omitempty"`
-	Quant           string         `json:"quant"`
-	Engine          string         `json:"engine"`
-	EngineVersion   string         `json:"engine_version"`
-	RuntimeVersion  string         `json:"runtime_version"`
-	Config          map[string]any `json:"config"`
-	Hardware        Hardware       `json:"hardware"`
-	OS              string         `json:"os"`
-	Date            string         `json:"date"`
-}
-
-// Hardware records the host. Load average is sampled before and after the run
-// because a shared host's other work swings it; the values are provenance, not
-// comparability keys.
-type Hardware struct {
-	CPUModel     string    `json:"cpu_model"`
-	Cores        int       `json:"cores"`
-	RAMBytes     uint64    `json:"ram_bytes"`
-	GPU          string    `json:"gpu"`
-	LoadAvgStart []float64 `json:"loadavg_start,omitempty"`
-	LoadAvgEnd   []float64 `json:"loadavg_end,omitempty"`
-	SharedHost   bool      `json:"shared_host"`
-}
-
-// ModelInfo is the human-readable model description; the digest and
-// quantization are repeated in the fingerprint.
-type ModelInfo struct {
-	Name         string  `json:"name"`
-	ID           string  `json:"id"`
-	Architecture string  `json:"architecture"`
-	SHA256       string  `json:"sha256"`
-	Quantization string  `json:"quantization"`
-	FileBytes    int64   `json:"file_bytes"`
-	FileMiB      float64 `json:"file_mib"`
-}
+// Fingerprint, Hardware and ModelInfo share the unified self-describing
+// metadata types from internal/artifact so eval-perf reports, quality
+// baselines and benchmark outputs are mutually intelligible.
+type Fingerprint = artifact.Fingerprint
+type Hardware = artifact.Hardware
+type ModelInfo = artifact.Model
 
 // RequestSample is one recorded generation. Timing fields follow the observer
 // sample used by internal/bench.
@@ -489,81 +453,7 @@ func ReductionPercent(cold, warm float64) float64 {
 	return (cold - warm) / cold * 100
 }
 
-// Mismatches lists fingerprint differences that make two runs less comparable.
-// Date, load average and the shared-host note are provenance and are ignored.
-func (f Fingerprint) Mismatches(o Fingerprint) []string {
-	var out []string
-	cmp := func(name, a, b string) {
-		if a != b {
-			out = append(out, fmt.Sprintf("%s: %q != %q", name, a, b))
-		}
-	}
-	cmp("model_sha256", f.ModelSHA256, o.ModelSHA256)
-	cmp("quant", f.Quant, o.Quant)
-	cmp("engine", f.Engine, o.Engine)
-	cmp("engine_version", f.EngineVersion, o.EngineVersion)
-	cmp("runtime_version", f.RuntimeVersion, o.RuntimeVersion)
-	cmp("os", f.OS, o.OS)
-	if f.ProjectorSHA256 != o.ProjectorSHA256 {
-		out = append(out, fmt.Sprintf("projector_sha256: %q != %q", f.ProjectorSHA256, o.ProjectorSHA256))
-	}
-	if f.AdapterSHA256 != o.AdapterSHA256 {
-		out = append(out, fmt.Sprintf("adapter_sha256: %q != %q", f.AdapterSHA256, o.AdapterSHA256))
-	}
-	if f.Hardware.CPUModel != o.Hardware.CPUModel {
-		out = append(out, fmt.Sprintf("hardware.cpu_model: %q != %q", f.Hardware.CPUModel, o.Hardware.CPUModel))
-	}
-	if f.Hardware.Cores != o.Hardware.Cores {
-		out = append(out, fmt.Sprintf("hardware.cores: %d != %d", f.Hardware.Cores, o.Hardware.Cores))
-	}
-	if f.Hardware.RAMBytes != o.Hardware.RAMBytes {
-		out = append(out, fmt.Sprintf("hardware.ram_bytes: %d != %d", f.Hardware.RAMBytes, o.Hardware.RAMBytes))
-	}
-	if f.Hardware.GPU != o.Hardware.GPU {
-		out = append(out, fmt.Sprintf("hardware.gpu: %q != %q", f.Hardware.GPU, o.Hardware.GPU))
-	}
-	out = append(out, configMismatches(f.Config, o.Config)...)
-	return out
-}
-
-func configMismatches(a, b map[string]any) []string {
-	keys := map[string]bool{}
-	for k := range a {
-		keys[k] = true
-	}
-	for k := range b {
-		keys[k] = true
-	}
-	names := make([]string, 0, len(keys))
-	for k := range keys {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	var out []string
-	for _, k := range names {
-		av, aok := a[k]
-		bv, bok := b[k]
-		if aok == bok && canonical(av) == canonical(bv) {
-			continue
-		}
-		if !aok {
-			out = append(out, fmt.Sprintf("config.%s: <absent> != %s", k, canonical(bv)))
-		} else if !bok {
-			out = append(out, fmt.Sprintf("config.%s: %s != <absent>", k, canonical(av)))
-		} else {
-			out = append(out, fmt.Sprintf("config.%s: %s != %s", k, canonical(av), canonical(bv)))
-		}
-	}
-	return out
-}
-
-func canonical(v any) string {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Sprint(v)
-	}
-	return string(data)
-}
+func canonical(v any) string { return artifact.CanonicalJSON(v) }
 
 // MarshalReport returns the indented JSON document with a trailing newline.
 func MarshalReport(r Report) ([]byte, error) {
@@ -605,39 +495,6 @@ func WriteReport(path string, r Report) error {
 		return err
 	}
 	return writeFile(path, data)
-}
-
-// Validate checks the required fingerprint fields.
-func (f Fingerprint) Validate() error {
-	var missing []string
-	if len(f.ModelSHA256) != 64 {
-		missing = append(missing, "model_sha256")
-	}
-	if f.Quant == "" {
-		missing = append(missing, "quant")
-	}
-	if f.Engine == "" {
-		missing = append(missing, "engine")
-	}
-	if f.RuntimeVersion == "" {
-		missing = append(missing, "runtime_version")
-	}
-	if f.Config == nil {
-		missing = append(missing, "config")
-	}
-	if f.Hardware.CPUModel == "" && f.Hardware.Cores == 0 {
-		missing = append(missing, "hardware")
-	}
-	if f.OS == "" {
-		missing = append(missing, "os")
-	}
-	if f.Date == "" {
-		missing = append(missing, "date")
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("performance report fingerprint is missing %s", strings.Join(missing, ", "))
-	}
-	return nil
 }
 
 func writeFile(path string, data []byte) error {

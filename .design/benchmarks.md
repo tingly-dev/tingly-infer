@@ -8,6 +8,28 @@
 
 [评测模块](../internal/bench/suite.go)复用[原生采样器](../internal/bench/run.go)和[计时边界](observability.md)。一次运行只加载一份权重并串行生成，完成该模型的全部用例后释放。测量范围不包括 TB、HTTP、并发吞吐和网络。
 
+## 自描述产物（统一元数据）
+
+所有评测与 benchmark 产物都携带同一份自描述元数据，类型与命名集中在 [`internal/artifact`](../internal/artifact/artifact.go)。读者与写者共用同一组结构体、常量和主机探针，拿到一份 JSON 就能看出模型、引擎版本、配置、机器与系统来源，不再需要口头确认是哪个环境产出的。
+
+- 顶层 `schema` 标明种类与格式版本：`tingly-infer/eval-perf-v1`、`eval-baseline-v1`、`eval-report-v1`、`eval-comparison-v1`、`bench-mlx-v1`、`backends-v1`、`suite-v1`/`capitals-v1`（bench JSONL 行）。
+- 每个产物携带共享 `fingerprint`（`artifact.Fingerprint`），沿用原 `eval-perf-v1` 的键并补充可选自描述字段：
+
+| 字段 | 内容 |
+|---|---|
+| `model_name` / `model_revision` / `model_family` / `model_file` | 模型名或仓库 ID、revision/commit、架构家族、权重文件名 |
+| `model_sha256` / `projector_sha256` / `adapter_sha256` / `quant` | 权重、投影器、LoRA 的 SHA-256 与量化；MLX 等整仓库快照没有单文件摘要时用 `model_revision` 标识 |
+| `engine` / `engine_version` / `go_version` / `module_version` / `runtime_version` | 引擎名与构建版本、Go 版本、GoInfer 模块版本、组合运行时串 |
+| `config` | 引擎与运行配置：线程、上下文、设备、提示大小/token 预算、步数、重复次数、并发等（各产物写适用项） |
+| `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`（引擎使用的 GPU/设备名，CPU 路径记 `none`）、起止 `loadavg_start`/`loadavg_end`、`shared_host` |
+| `os` / `os_version` / `arch` / `date` | `GOOS/GOARCH`、系统版本（macOS 产品版本与 build、Linux 发行版与内核）、架构、UTC RFC3339 时间 |
+
+- 详细模型描述使用共享 `artifact.Model`（`name`、`id`、`repo`、`revision`、`architecture`、`family`、`sha256`、`quantization`、`file_bytes`、`file_mib`、`file`、`projector_sha256`、`adapter_sha256`），出现在 `eval-perf`、`bench-mlx` 的顶层 `model` 段和每个 bench JSONL 行的 `model`。
+- 新增字段全部可选：旧文件缺少它们仍能解析、显示与比较，`Mismatches()` 只在双方都记录时判定差异，并继续忽略 `date`、loadavg 与 `shared_host` 等易变溯源项。`artifact.Fingerprint.Validate()` 校验必需字段；`model_sha256` 非空时必须是 64 位十六进制。
+- 主机探针集中在 [`internal/artifact/host.go`](../internal/artifact/host.go) 与平台文件：Linux 读 `/proc/cpuinfo`、`/proc/meminfo`、`/proc/loadavg`、`/etc/os-release`、`/proc/sys/kernel/osrelease` 与 `/proc/driver/nvidia`；macOS 无 CGO 经 `sysctl` 读 `machdep.cpu.brand_string`、`hw.memsize`、`kern.osproductversion`/`kern.osversion`、`vm.loadavg`，进程当前 RSS 用 `ps`、峰值 RSS 用 `getrusage`。macOS/Linux 采集逻辑是可注入探针，并在 Linux 单元测试中覆盖。
+- 性能报告路径统一由 `artifact.PerfOutputPath` 生成：`eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`。MLX bench 默认写入同一目录（`engine=mlx`、`engine_version=<mlx 版本>`，例如 `eval/perf/qwen2.5-0.5b-instruct-4bit.apple-m2-max-mlx-0.32.5-12t.json`），`MLX_OUT` 可指定其它路径。
+- `eval-report` 按 `schema` 自动识别质量基线、eval-perf 报告与 bench-mlx 报告（`bench-mlx-v1`，也直接读取无 schema 的旧 MLX bench JSON 并标记为 legacy）；三者共用同一指纹显示逻辑。
+
 ## 从样本建立基准
 
 从仓库根目录运行。默认[清单](../benchmark/smoke.json)使用 .local/qwen.gguf，包含单轮和多轮英文用例。首次使用可运行 task example:qwen:fetch 和 task llama:fetch。BENCH_HOST 由操作者填写，用于区分机器、芯片和动态库版本。
@@ -47,12 +69,12 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 
 - 模型和清单均需可信。可选 sha256 为 64 位小写十六进制，加载后、生成前比对，防止跑错模型。需要解析前的内置摘要限制时追加 `-- -pinned-only`。
 - 每个模型运行所有用例。前缀缓存默认一个槽，无法回退的模型应设置 uncached。每个用例先预热一轮并丢弃。冷请求清空该基准 Scope，热请求复用相同输入。默认 3 个记录轮次，可用 ROUNDS 指定。所有模型共用设备、库和窗口等启动参数。
-- contains 可选，按区分大小写的子串检查可见文本。未通过即停止，丢弃不完整输出。输出 JSONL 记录权重和用例摘要、可见文本摘要及计时，不写提示和正文。此检查只覆盖明确的行为断言。
+- contains 可选，按区分大小写的子串检查可见文本。未通过即停止，丢弃不完整输出。输出 JSONL 记录权重和用例摘要、可见文本摘要、计时及共享 `fingerprint`（模型摘要/量化、引擎与版本、运行配置、CPU/RAM/GPU/OS/OS 版本与 loadavg），不写提示和正文。旧 JSONL 行没有 `fingerprint` 字段时仍可读取和比较。此检查只覆盖明确的行为断言。
 - 模型名、用例名和 BENCH_HOST 会进入报告，避免填写敏感信息。用例摘要覆盖名称、消息、输出上限和断言。
 
 ## 比较语义
 
-[报告实现](../internal/bench/report.go)按模型标签、用例、冷或热或无缓存分组。校验声明的工作负载数、轮次唯一性、配对、缓存记账、输出一致性。不同硬件标签、系统架构、Go 版本、GOMAXPROCS、模型摘要、模板摘要、渲染器、用例摘要、轮数、设备、卸载层数、后端、量化或窗口等配置拒绝直接比较。代码提交允许不同。机器型号和动态库构建不会自动识别，请为每套环境设置稳定且唯一的 BENCH_HOST。
+[报告实现](../internal/bench/report.go)按模型标签、用例、冷或热或无缓存分组。校验声明的工作负载数、轮次唯一性、配对、缓存记账、输出一致性；存在 `fingerprint` 的行还会校验其字段并拒绝同一文件内不一致的指纹。不同硬件标签、系统架构、Go 版本、GOMAXPROCS、模型摘要、模板摘要、渲染器、用例摘要、轮数、设备、卸载层数、后端、量化或窗口等配置拒绝直接比较。代码提交允许不同。`BENCH_HOST` 仍是操作者标签，用于区分机器、芯片和动态库版本；实际 CPU 型号、内存、GPU、OS 版本、引擎版本与负载也会自动写入 `fingerprint` 并在报告中显示。
 
 分位数使用最近秩法，取排序后第 ceil(p × N) 个值。报告列出 TTFT 和总耗时 P50/P95、可用时的 llama.cpp 预填充 P50 和解码速率 P50。open_ms 在每组中重复展示一次加载的耗时，不参与回归判定。change_percent 为相对基准的原始变化百分比，吞吐量增长是改善。
 
@@ -72,8 +94,8 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - TTFT 取请求观测器的首 token 时间；prefill_tok/s 统一定义为 prompt_tokens / TTFT，包含上下文建立和首 token 采样，因此可跨引擎比较；decode_tok/s 取观测器；wall 为 `Chat` 的墙钟时间；峰值 RSS 为子进程 `VmHWM`。
 - 提示文本由所有引擎共享。运行前用第一个可用引擎在真实分词器上反复试探，把填充文本标定到目标 token 数；表格同时给出目标与实际 token 数。
 - 缺少或无有效 `-lib`/`YZMA_LIB`/受管 `lib/` 目录的 llama 引擎标为 unavailable 并打印原因，其余引擎继续；库存在但模型、内存或绑定初始化失败标为 failed。CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。每个引擎子进程默认有 10 分钟上限，避免加载或推理挂死拖住整轮。
-- 报告记录机器、核数、起止 loadavg 和线程数。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 依赖 Linux `VmHWM`，其他平台显示 `-`。
-- 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格和缺库拒绝路径，真实基线见 [HISTORY](../HISTORY.md)。
+- 报告记录机器、核数、RAM、GPU、OS 版本、起止 loadavg 和线程数，并在顶层嵌入共享 `fingerprint`（`engine` 为参与引擎按顺序的连接如 `llama+goinfer-cpu`，`engine_version` 同理；`config` 记录 prompts/tokens/threads/context/repetitions/engines 等），每个 `engines[]` 行另记 `engine_version`。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 经共享探针读取（Linux `VmHWM`、macOS `getrusage`），未知平台显示 `-`。
+- 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格、缺库拒绝路径与带指纹的 JSON golden，真实基线见 [HISTORY](../HISTORY.md)。
 
 ## 本地性能评测
 
@@ -117,21 +139,26 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 多份性能报告与质量基线可以用 `task eval:report`（`tingly-infer eval-report`）并排对比：按指标为行、所选基线为列输出中位数与最小-最大波动，并附硬件/引擎/loadavg 行；详见 [.design/eval.md](eval.md#基线对比报告)。
 
-报告顶层含 `schema: "tingly-infer/eval-perf-v1"`、`generated_at`、`fingerprint`、`model`、`dimensions` 与 `notes`。指纹的顶层字段与质量评测基线一致：
+报告顶层含 `schema: "tingly-infer/eval-perf-v1"`、`generated_at`、`fingerprint`、`model`、`dimensions` 与 `notes`。`fingerprint` 即共享的 `artifact.Fingerprint`，顶层字段与质量评测基线一致，并补充可选自描述字段（见[自描述产物](#自描述产物统一元数据)）：
 
 | 字段 | 内容 |
 |---|---|
+| `model_name` / `model_revision` / `model_family` / `model_file` | 模型名、revision（如有）、架构家族、权重文件名（可选） |
 | `model_sha256` | GGUF 全文 SHA-256 |
+| `projector_sha256` / `adapter_sha256` | 多模态投影器与 LoRA 适配器摘要（可选） |
 | `quant` | GGUF 量化类型（如 `Q8_0`） |
 | `engine` | `goinfer-cpu` 或 `llama`（与质量评测基线一致） |
 | `engine_version` | GoInfer 模块版本（如 `v0.27.0`）、llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`），与质量基线规则一致 |
+| `go_version` / `module_version` | Go 工具链版本与 GoInfer 模块版本（可选） |
 | `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13368>` |
 | `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
-| `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`，另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
-| `os` | `GOOS/GOARCH` |
+| `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`（引擎使用的设备名或 `none`），另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
+| `os` / `os_version` / `arch` | `GOOS/GOARCH`、系统版本（macOS 产品版本与 build、Linux 发行版与内核）与架构（后两者可选） |
 | `date` | 生成时间（RFC3339 UTC） |
 
-`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段（含 `engine_version`）；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构、字节数，`disk` 维度给出磁盘占用。
+主机检测统一经 `internal/artifact` 探针：macOS 上现在能填出 CPU 型号（如 `Apple M2 Max`）、内存、`os_version`、loadavg、进程 RSS 与峰值 RSS（此前为空或 0），Linux 保持 `/proc` 读取。旧报告缺少新增可选字段仍能解析、显示和比较。
+
+`-compare` 在测量前先读取并校验基线；比较时检查除 `date`、`loadavg_start`/`loadavg_end`、`shared_host` 以外的字段（含 `engine_version`）；新增的可选自描述字段只在双方都有值时比较；不一致打印 `warning: fingerprint mismatch: ...` 并按指标逐项给出差异，但不阻止比较。基准路径与输出路径相同时，自动输出改写到 `.local/eval-perf/`，显式 `-out` 冲突则拒绝写入，确保基线不被覆盖。共享主机上 loadavg 是溯源信息而不是可比键；`notes` 会写明主机共享、耗时会随其他负载漂移。`model` 段记录目录名（按摘要匹配内置目录，否则用模型 ID）、架构与家族、文件名、字节数，`disk` 维度给出磁盘占用。
 
 ### 维度与口径
 
@@ -162,7 +189,7 @@ task eval:perf ENGINE=llama MODEL=/path/to/model.gguf
 
 ### 测试
 
-`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签（包含引擎版本）与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量总超时（含溢出饱和、冷启动探针子进程固定 2 分钟上限并共享总截止时间、`-cold-start-reps` 上限校验，以及显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。整次测量的总截止时间由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长、模型打开次数与冷启动探针子进程）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；测量子进程与冷启动探针子进程共享该截止时间，每个探针另受 2 分钟上限约束，`-cold-start-reps` 限制在 1..10；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
+`go test ./internal/evalperf` 覆盖阈值边界与方向、零基线（含带符号方向）、百分比与统计计算、报告序列化/解析与 schema/必需字段校验、指纹字段集合与质量基线一致、忽略 date/loadavg 的不一致判定、指纹不匹配仍输出对比与警告、缺失指标标记 `n/a`、表格渲染、选项归一化与位置预算/`-decode-tokens` 上下文校验、未知位置参数报错、硬件标签（包含引擎版本）与输出路径、显式不可用 `-lib` 报错并指出路径、按配置规模推导并封顶测量总超时（含溢出饱和、冷启动探针子进程固定 2 分钟上限并共享总截止时间、`-cold-start-reps` 上限校验，以及显式 `-measurement-timeout` 覆盖及范围校验）、verbose 子进程 stdout/stderr 并发捕获的同步（`-race`）。`internal/artifact` 覆盖指纹序列化/校验 golden、旧字段兼容与 mismatch 忽略规则、路径/slug 规则、Linux `/proc` 解析与注入文件探针、macOS sysctl/vm.loadavg/版本/CPU/内存注入探针及 RSS 解析；`internal/benchmlx` 覆盖统一 bench-mlx 报告 golden、M2 Max 旧格式样例转换、默认路径、目录字节与仓库根查找；`internal/bench` 覆盖带指纹的 JSONL 行与后端对比报告 golden。`TestLiveMeasurement` 只在 `TINGLY_EVALPERF_LIVE=1` 时运行，使用 `TINGLY_EVALPERF_MODEL`/`TINGLY_QWEN` 或 `.local/qwen.gguf` 走完整测量路径（缩短重复与时长），验证真实 TTFT、解码、并发、同一提示与系统提示缓存命中、内存、切换、磁盘与稳定性。完整 CLI 运行约 80 秒。整次测量的总截止时间由 `measurementTimeout` 按配置的工作量窗口（重复次数、并发轮数、每请求超时、稳定性时长、模型打开次数与冷启动探针子进程）推导，但推导值封顶 30 分钟（溢出安全，避免默认最坏情况或过大配置达到小时级）；测量子进程与冷启动探针子进程共享该截止时间，每个探针另受 2 分钟上限约束，`-cold-start-reps` 限制在 1..10；`-measurement-timeout` 可显式覆盖该上限（10 秒到 24 小时）。子进程 stdout/stderr 共用带锁缓冲，verbose 模式通过 `MultiWriter` 同时回显 stderr 不会竞争。
 
 ## 基准比较
 

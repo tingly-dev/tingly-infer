@@ -7,16 +7,16 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/internal/engineversion"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
@@ -926,25 +926,43 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 	if engineVersion == "" {
 		engineVersion = "unknown"
 	}
-	return Fingerprint{
-		ModelSHA256:    info.SHA256,
-		Quant:          info.Quantization,
+	gpu := "none"
+	if g := strings.TrimSpace(status.GPUDevice); g != "" {
+		gpu = g
+	}
+	model := artifact.Model{
+		Name:         modelName(info, opts.Name),
+		ID:           info.ID,
+		Architecture: info.Architecture,
+		Family:       info.Architecture,
+		SHA256:       info.SHA256,
+		Quantization: info.Quantization,
+		File:         modelFile(opts.Model),
+	}
+	at, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		at = time.Now().UTC()
+	}
+	return artifact.Build(artifact.BuildInput{
+		Model:          model,
 		Engine:         engine,
 		EngineVersion:  engineVersion,
+		ModuleVersion:  engineversion.GoInfer(),
 		RuntimeVersion: runtimeVersion(opts.Engine),
 		Config:         cfg,
-		Hardware: Hardware{
-			CPUModel:     cpuModel(),
-			Cores:        runtime.NumCPU(),
-			RAMBytes:     hostMemoryBytes(),
-			GPU:          "none",
-			LoadAvgStart: startLoad,
-			LoadAvgEnd:   endLoad,
-			SharedHost:   opts.SharedHost,
-		},
-		OS:   runtime.GOOS + "/" + runtime.GOARCH,
-		Date: date,
+		GPU:            gpu,
+		SharedHost:     opts.SharedHost,
+		Date:           at,
+		LoadAvgStart:   startLoad,
+		LoadAvgEnd:     endLoad,
+	})
+}
+
+func modelFile(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
 	}
+	return filepath.Base(path)
 }
 
 func runtimeVersion(engine string) string {
@@ -967,8 +985,10 @@ func modelInfoOf(info infer.ModelInfo, path string, override string) ModelInfo {
 		Name:         modelName(info, override),
 		ID:           info.ID,
 		Architecture: info.Architecture,
+		Family:       info.Architecture,
 		SHA256:       info.SHA256,
 		Quantization: info.Quantization,
+		File:         modelFile(path),
 		FileBytes:    size,
 		FileMiB:      float64(size) / (1 << 20),
 	}
@@ -993,108 +1013,17 @@ func modelName(info infer.ModelInfo, override string) string {
 	return "model"
 }
 
-// hostMemoryBytes reads MemTotal from /proc/meminfo; other platforms report 0.
-func hostMemoryBytes() uint64 {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "MemTotal:" {
-			kb, err := strconv.ParseUint(fields[1], 10, 64)
-			if err == nil {
-				return kb << 10
-			}
-		}
-	}
-	return 0
-}
-
-func cpuModel() string {
-	if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-		var hardware, processor string
-		for _, line := range strings.Split(string(data), "\n") {
-			key, value, ok := strings.Cut(line, ":")
-			if !ok {
-				continue
-			}
-			value = strings.TrimSpace(value)
-			if value == "" {
-				continue
-			}
-			switch strings.TrimSpace(key) {
-			case "model name":
-				return value
-			case "Hardware":
-				hardware = value
-			case "Processor":
-				processor = value
-			}
-		}
-		if hardware == "" {
-			hardware = processor
-		}
-		if hardware != "" {
-			return hardware
-		}
-	}
-	if runtime.GOOS == "darwin" {
-		if out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
-			if s := strings.TrimSpace(string(out)); s != "" {
-				return s
-			}
-		}
-	}
-	if v := strings.TrimSpace(os.Getenv("PROCESSOR_IDENTIFIER")); v != "" {
-		return v
-	}
-	return ""
-}
-
 // HardwareSlug builds the filename-safe label from the CPU model, engine,
-// engine version and thread count.
+// engine version and thread count. It delegates to the shared artifact naming
+// rule so every producer writes the same eval/perf filename convention.
 func HardwareSlug(cpu, engine, engineVersion string, threads int) string {
-	base := cpu
-	if i := strings.Index(base, "@"); i >= 0 {
-		base = base[:i]
-	}
-	base = strings.ToLower(base)
-	for _, word := range []string{"(r)", "(tm)", "(c)"} {
-		base = strings.ReplaceAll(base, word, " ")
-	}
-	fields := strings.FieldsFunc(base, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	})
-	var keep []string
-	for _, f := range fields {
-		switch f {
-		case "intel", "amd", "cpu", "processor", "mobile":
-			continue
-		}
-		keep = append(keep, f)
-	}
-	if len(keep) == 0 {
-		keep = []string{"unknown"}
-	}
-	eng := "goinfer-cpu"
-	if engine == EngineLlama || engine == engineNameLlama {
-		eng = "llama"
-	}
-	ver := safeName(engineVersion)
-	if ver == "" {
-		ver = "unknown"
-	}
-	return fmt.Sprintf("%s-%s-%s-%dt", strings.Join(keep, "-"), eng, ver, threads)
+	return artifact.HardwareSlug(cpu, engine, engineVersion, threads)
 }
 
 // DefaultOutputPath returns
-// eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json.
+// eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json using the
+// shared artifact naming helper.
 func DefaultOutputPath(r Report) string {
-	name := safeName(r.Model.Name)
-	if name == "" {
-		name = "model"
-	}
 	threads := 0
 	if v, ok := r.Fingerprint.Config["threads"]; ok {
 		switch n := v.(type) {
@@ -1104,62 +1033,23 @@ func DefaultOutputPath(r Report) string {
 			threads = n
 		}
 	}
-	engine := EngineCPU
-	if r.Fingerprint.Engine == engineNameLlama {
-		engine = EngineLlama
-	}
-	slug := HardwareSlug(r.Fingerprint.Hardware.CPUModel, engine, r.Fingerprint.EngineVersion, threads)
-	return fmt.Sprintf("eval/perf/%s.%s.json", name, slug)
+	return artifact.PerfOutputPath(r.Model.Name, r.Fingerprint, threads)
 }
 
-func safeName(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('-')
-		}
-	}
-	return strings.Trim(b.String(), "-.")
-}
+func safeName(s string) string { return artifact.SafeName(s) }
 
-// RSS readers reuse the /proc interface used by internal/bench's peak RSS
-// helper; non-Linux hosts report zero and the table shows "-".
-
+// RSS readers use the shared host probes, which read /proc on Linux and
+// getrusage/ps on macOS.
 func readRSSMiB() (float64, bool, error) {
-	data, err := os.ReadFile("/proc/self/statm")
-	if err != nil {
-		return 0, false, err
+	if rss := artifact.ProcessRSS(); rss > 0 {
+		return float64(rss) / (1 << 20), true, nil
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) < 2 {
-		return 0, false, errors.New("short statm")
-	}
-	pages, err := strconv.ParseFloat(fields[1], 64)
-	if err != nil {
-		return 0, false, err
-	}
-	return pages * float64(os.Getpagesize()) / (1 << 20), true, nil
+	return 0, false, errors.New("process RSS unavailable")
 }
 
 func readPeakRSSMiB() (float64, bool, error) {
-	data, err := os.ReadFile("/proc/self/status")
-	if err != nil {
-		return 0, false, err
+	if peak := artifact.ProcessPeakRSS(); peak > 0 {
+		return float64(peak) / (1 << 20), true, nil
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "VmHWM:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) >= 2 {
-			kb, err := strconv.ParseFloat(fields[1], 64)
-			if err == nil {
-				return kb / 1024, true, nil
-			}
-		}
-	}
-	return 0, false, errors.New("VmHWM not found")
+	return 0, false, errors.New("process peak RSS unavailable")
 }

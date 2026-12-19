@@ -7,6 +7,7 @@ scores them with deterministic checks. Suites and recorded baselines live here:
 eval/
   suites/<name>.yaml           # test cases and checks (committed)
   baselines/<suite>.<model>.<engine>-<version>.json  # recorded scores, per-case results and fingerprint
+  perf/<model>.<hardware>-<engine>-<version>-<threads>t.json  # eval-perf and bench-mlx reports
   fixtures/                    # small media fixtures for vision/audio suites
 ```
 
@@ -350,10 +351,14 @@ check outcome and the output preview/hash, and a `fingerprint`:
 
 ```json
 "fingerprint": {
+  "model_name": "qwen2.5-0.5b",
+  "model_family": "qwen2",
   "model_sha256": "ca59ca7f...",
   "quant": "Q8_0",
   "engine": "goinfer-cpu",
   "engine_version": "v0.27.0",
+  "go_version": "go1.27.4",
+  "module_version": "v0.27.0",
   "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
   "config": {
     "mode": "in-process", "backend": "cpu", "compute_quant": "auto",
@@ -365,9 +370,30 @@ check outcome and the output preview/hash, and a `fingerprint`:
     "cores": 80, "ram_bytes": 265764175872, "gpu": "none"
   },
   "os": "linux/amd64",
+  "os_version": "Ubuntu 24.04.1 LTS (Linux 6.8.0)",
+  "arch": "amd64",
   "date": "2026-12-17T12:19:00Z"
 }
 ```
+
+### Self-describing artifacts
+
+All evaluation and benchmark artifacts share the same metadata model from
+[`internal/artifact`](../internal/artifact/artifact.go): the top-level
+`"schema"` names the artifact kind and version (`tingly-infer/eval-baseline-v1`,
+`tingly-infer/eval-perf-v1`, `tingly-infer/eval-report-v1`,
+`tingly-infer/eval-comparison-v1`, `tingly-infer/bench-mlx-v1`,
+`tingly-infer/backends-v1`, and the bench JSONL kinds `suite-v1`/`capitals-v1`),
+and every artifact carries the shared `fingerprint` object. The optional
+fields above (`model_name`, `model_revision`, `model_family`, `model_file`,
+`go_version`, `module_version`, `os_version`, `arch`) were added to the original
+eval fingerprint; older committed files that omit them remain readable,
+comparable and displayable, and optional fields are only compared when both
+sides recorded them. The shared host probes also fill macOS CPU model, total
+memory, OS version/build, load average and process RSS/peak RSS without cgo.
+Detailed model metadata uses the same `artifact.Model` block as eval-perf and
+bench-mlx. The shared format is documented in
+[`.design/benchmarks.md`](../.design/benchmarks.md#自描述产物统一元数据).
 
 ### Versioned filenames and retention
 
@@ -489,14 +515,24 @@ Flags:
 | `--cases` | Quality baselines: print per-case pass/fail matrices (one table per suite) instead of the summary table |
 
 Baseline kind is auto-detected from the top-level `schema`
-(`tingly-infer/eval-baseline-v1` for quality baselines and
-`tingly-infer/eval-perf-v1` for performance reports). Malformed files and
+(`tingly-infer/eval-baseline-v1` for quality baselines,
+`tingly-infer/eval-perf-v1` for performance reports, and
+`tingly-infer/bench-mlx-v1` for MLX graph benchmarks; schema-less legacy
+bench-mlx JSON files are also accepted and marked `legacy`). Malformed files and
 unknown schemas are rejected with the file path in the error. When one
 invocation mixes kinds, the terminal table and Markdown split into a quality
-section and a performance section and JSON carries both under `quality` and
-`perf`. CSV holds exactly one table, so mixing kinds with `--format csv` is
-rejected with a clear error: select one kind with `--files` (for example
-`--files 'eval/perf/*.json'`) or use `--format md`/`json`.
+section, a performance section and an MLX benchmarks section, and JSON carries
+them under `quality`, `perf` and `bench`. CSV holds exactly one table, so
+mixing kinds with `--format csv` is rejected with a clear error: select one
+kind with `--files` (for example `--files 'eval/perf/*.json'`) or use
+`--format md`/`json`.
+
+MLX benchmark reports (written by `task bench:mlx` to
+`eval/perf/<model>.<hardware>-mlx-<version>-<threads>t.json` unless `MLX_OUT` is
+set) show the model/repo/revision/family/quantization, engine version, OS
+version, hardware and service config header lines, plus per-prompt `ttft_ms`,
+`prefill_tokens_per_second`, `decode_tokens_per_second`, `mlx_peak_mib` and
+`rss_peak_mib` metrics (single sample each).
 
 Quality tables have one row per baseline file with its label (duplicate labels
 get `#2` suffixes in Markdown/terminal/CSV too), filename, suite,
