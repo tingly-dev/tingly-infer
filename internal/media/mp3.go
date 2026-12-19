@@ -54,9 +54,13 @@ func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err er
 		}
 		return nil, 0, errors.New("not an MP3 stream: no complete MPEG Layer III frame found")
 	}
+	span := stream[start:end]
+	if hasGoMP3PaddedMPEG2(span) {
+		return nil, 0, errors.New("unsupported MP3: padded MPEG-2 frames are not supported by the pure-Go decoder")
+	}
 	// Passing only the confirmed frame span keeps the library from scanning a
 	// long non-MP3 prefix or trailing metadata byte by byte.
-	dec, err := mp3.NewDecoder(bytes.NewReader(stream[start:end]))
+	dec, err := mp3.NewDecoder(bytes.NewReader(span))
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, 0, errors.New("invalid MP3: no complete audio frame")
@@ -232,9 +236,12 @@ func mp3FrameGeometry(h uint32, allowMPEG25 bool) (size, rate int, ok bool) {
 		return 0, 0, false
 	}
 	padding := int((h >> 9) & 0x1)
-	size = (144*bitrate)/rate + padding
-	if version != 3 {
-		size >>= 1
+	if version == 3 {
+		size = (144*bitrate)/rate + padding
+	} else {
+		// MPEG-2/2.5 Layer III carries 576 samples per frame (72 * bitrate /
+		// rate) and the padding bit adds a whole byte, not half a byte.
+		size = (72*bitrate)/rate + padding
 	}
 	if size < 4 {
 		return 0, 0, false
@@ -271,13 +278,49 @@ func hasMPEG25Stream(data []byte) bool {
 		if !ok {
 			continue
 		}
-		next := i + size
-		if next == len(data) {
+		if _, ok := mpeg25FrameAt(data, i+size); ok {
 			return true
 		}
-		if _, ok := mpeg25FrameAt(data, next); ok {
+	}
+	return false
+}
+
+// goMP3MisFramed reports whether go-mp3 v0.3.4 computes the wrong frame size
+// for this header: it adds the padding bit before halving for MPEG-2, so a
+// padded MPEG-2 frame whose unpadded byte size is even loses one byte from its
+// main-data window and corrupts bit-reservoir decoding. decodeMP3 refuses
+// these streams with an explicit error instead of returning wrong PCM.
+func goMP3MisFramed(h uint32) bool {
+	if (h>>19)&0x3 != 2 { // only MPEG-2 frames take the half-rate shift
+		return false
+	}
+	if (h>>9)&1 == 0 { // unpadded frames are sized correctly
+		return false
+	}
+	bitrate := mpeg2Layer3Bitrates[(h>>12)&0xf]
+	rate := mpegSampleRates[(h>>10)&0x3] >> 1
+	if bitrate == 0 || rate == 0 {
+		return false
+	}
+	return ((144*bitrate)/rate)%2 == 0
+}
+
+// hasGoMP3PaddedMPEG2 reports whether a framed MPEG span contains a padded
+// MPEG-2 frame that go-mp3 can mis-frame.
+func hasGoMP3PaddedMPEG2(span []byte) bool {
+	for pos := 0; pos < len(span); {
+		if pos+4 > len(span) {
+			return false
+		}
+		h := binary.BigEndian.Uint32(span[pos : pos+4])
+		size, _, ok := mp3FrameSize(h)
+		if !ok || size > len(span)-pos {
+			return false
+		}
+		if goMP3MisFramed(h) {
 			return true
 		}
+		pos += size
 	}
 	return false
 }
@@ -294,19 +337,15 @@ func frameAt(data []byte, pos int) (size int, ok bool) {
 	return size, true
 }
 
-// confirmedFrame requires the header at pos to be followed either by another
-// valid complete frame or by the end of the audio data. A single random sync
-// word in leading junk or trailing metadata therefore cannot anchor a stream.
+// confirmedFrame requires the header at pos to be followed by another valid
+// complete frame. A single random sync word in leading junk, trailing metadata
+// or unsupported-format payload therefore cannot anchor a stream.
 func confirmedFrame(data []byte, pos int) (size int, ok bool) {
 	size, ok = frameAt(data, pos)
 	if !ok {
 		return 0, false
 	}
-	next := pos + size
-	if next == len(data) {
-		return size, true
-	}
-	if _, nextOK := frameAt(data, next); nextOK {
+	if _, nextOK := frameAt(data, pos+size); nextOK {
 		return size, true
 	}
 	return 0, false
@@ -352,11 +391,12 @@ func findMP3Stream(data []byte) (start, end int, ok bool) {
 			}
 			return start, end, true
 		}
-		// A lone frame is only trusted when it is the entire trimmed span; a
-		// random header inside payload data must not anchor a stream.
-		if singleStart < 0 && i == 0 {
-			if size, one := frameAt(data, i); one && size == len(data) {
-				singleStart, singleEnd = i, i+size
+		// A lone frame is only trusted at the very start of the trimmed span
+		// (for example one frame followed by unrecognized trailing bytes); a
+		// random header later in payload or junk must not anchor a stream.
+		if i == 0 {
+			if size, one := frameAt(data, 0); one {
+				singleStart, singleEnd = 0, size
 			}
 		}
 	}
