@@ -46,13 +46,21 @@ func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err er
 	if err != nil {
 		return nil, 0, err
 	}
-	start, end, ok := findMP3Stream(data[off:])
+	stream := data[off:]
+	start, end, ok := findMP3Stream(stream)
 	if !ok {
+		if hasMPEG25Stream(stream) {
+			return nil, 0, errors.New("unsupported MP3: MPEG version 2.5 is not supported")
+		}
 		return nil, 0, errors.New("not an MP3 stream: no complete MPEG Layer III frame found")
+	}
+	span := stream[start:end]
+	if hasGoMP3PaddedMPEG2(span) {
+		return nil, 0, errors.New("unsupported MP3: padded MPEG-2 frames are not supported by the pure-Go decoder")
 	}
 	// Passing only the confirmed frame span keeps the library from scanning a
 	// long non-MP3 prefix or trailing metadata byte by byte.
-	dec, err := mp3.NewDecoder(bytes.NewReader(data[off+start : off+end]))
+	dec, err := mp3.NewDecoder(bytes.NewReader(span))
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, 0, errors.New("invalid MP3: no complete audio frame")
@@ -174,16 +182,30 @@ var (
 	mpegSampleRates = [3]int{44100, 48000, 32000}
 )
 
-// mp3FrameSize parses one Layer III frame header using the same rules as the
-// go-mp3 frame reader: reserved versions, other layers, free/invalid bit
-// rates, reserved sample rates and reserved emphasis are rejected. It returns
-// the complete frame size in bytes and the sampling rate.
+// mp3FrameSize parses one MPEG-1/2 Layer III frame header using the same
+// rules as the go-mp3 frame reader: reserved versions, MPEG-2.5 (which go-mp3
+// does not decode), other layers, free/invalid bit rates, reserved sample
+// rates and reserved emphasis are rejected. It returns the complete frame
+// size in bytes and the sampling rate.
 func mp3FrameSize(h uint32) (size, rate int, ok bool) {
+	return mp3FrameGeometry(h, false)
+}
+
+// mp3FrameGeometry implements mp3FrameSize. allowMPEG25 lets the detector
+// recognize MPEG-2.5 frames so they can be reported as unsupported instead of
+// treated as non-MP3 data; decode paths always pass false.
+func mp3FrameGeometry(h uint32, allowMPEG25 bool) (size, rate int, ok bool) {
 	if h>>21 != 0x7ff { // 11-bit frame sync
 		return 0, 0, false
 	}
 	version := (h >> 19) & 0x3 // 3=MPEG1, 2=MPEG2, 0=MPEG2.5, 1=reserved
-	if version == 0x1 {
+	switch version {
+	case 3, 2:
+	case 0:
+		if !allowMPEG25 {
+			return 0, 0, false
+		}
+	default: // reserved
 		return 0, 0, false
 	}
 	if (h>>17)&0x3 != 0x1 { // only Layer III
@@ -205,25 +227,102 @@ func mp3FrameSize(h uint32) (size, rate int, ok bool) {
 	if version != 3 {
 		bitrate = mpeg2Layer3Bitrates[brIdx]
 		shift = 1
-	}
-	if version == 2 {
-		shift = 1
-	} else if version == 0 {
-		shift = 2
+		if version == 0 {
+			shift = 2 // MPEG-2.5 sample rates are half of MPEG-2
+		}
 	}
 	rate = mpegSampleRates[srIdx] >> uint(shift)
 	if rate == 0 {
 		return 0, 0, false
 	}
 	padding := int((h >> 9) & 0x1)
-	size = (144*bitrate)/rate + padding
-	if version != 3 {
-		size >>= 1
+	if version == 3 {
+		size = (144*bitrate)/rate + padding
+	} else {
+		// MPEG-2/2.5 Layer III carries 576 samples per frame (72 * bitrate /
+		// rate) and the padding bit adds a whole byte, not half a byte.
+		size = (72*bitrate)/rate + padding
 	}
 	if size < 4 {
 		return 0, 0, false
 	}
 	return size, rate, true
+}
+
+// mpeg25FrameAt reports whether a complete MPEG-2.5 Layer III frame starts at
+// pos, using the MPEG-2.5 sample-rate shift (half of MPEG-2).
+func mpeg25FrameAt(data []byte, pos int) (size int, ok bool) {
+	if pos < 0 || pos+4 > len(data) {
+		return 0, false
+	}
+	h := binary.BigEndian.Uint32(data[pos : pos+4])
+	if (h>>19)&0x3 != 0 {
+		return 0, false
+	}
+	size, _, ok = mp3FrameGeometry(h, true)
+	if !ok || size > len(data)-pos {
+		return 0, false
+	}
+	return size, true
+}
+
+// hasMPEG25Stream reports whether data contains a confirmed chain of MPEG-2.5
+// Layer III frames, so the caller can return an explicit unsupported-version
+// error instead of a generic non-MP3 error.
+func hasMPEG25Stream(data []byte) bool {
+	for i := 0; i+4 <= len(data); i++ {
+		if data[i] != 0xff || data[i+1]&0xe0 != 0xe0 {
+			continue
+		}
+		size, ok := mpeg25FrameAt(data, i)
+		if !ok {
+			continue
+		}
+		if _, ok := mpeg25FrameAt(data, i+size); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// goMP3MisFramed reports whether go-mp3 v0.3.4 computes the wrong frame size
+// for this header: it adds the padding bit before halving for MPEG-2, so a
+// padded MPEG-2 frame whose unpadded byte size is even loses one byte from its
+// main-data window and corrupts bit-reservoir decoding. decodeMP3 refuses
+// these streams with an explicit error instead of returning wrong PCM.
+func goMP3MisFramed(h uint32) bool {
+	if (h>>19)&0x3 != 2 { // only MPEG-2 frames take the half-rate shift
+		return false
+	}
+	if (h>>9)&1 == 0 { // unpadded frames are sized correctly
+		return false
+	}
+	bitrate := mpeg2Layer3Bitrates[(h>>12)&0xf]
+	rate := mpegSampleRates[(h>>10)&0x3] >> 1
+	if bitrate == 0 || rate == 0 {
+		return false
+	}
+	return ((144*bitrate)/rate)%2 == 0
+}
+
+// hasGoMP3PaddedMPEG2 reports whether a framed MPEG span contains a padded
+// MPEG-2 frame that go-mp3 can mis-frame.
+func hasGoMP3PaddedMPEG2(span []byte) bool {
+	for pos := 0; pos < len(span); {
+		if pos+4 > len(span) {
+			return false
+		}
+		h := binary.BigEndian.Uint32(span[pos : pos+4])
+		size, _, ok := mp3FrameSize(h)
+		if !ok || size > len(span)-pos {
+			return false
+		}
+		if goMP3MisFramed(h) {
+			return true
+		}
+		pos += size
+	}
+	return false
 }
 
 // frameAt reports whether a complete Layer III frame starts at pos.
@@ -238,19 +337,15 @@ func frameAt(data []byte, pos int) (size int, ok bool) {
 	return size, true
 }
 
-// confirmedFrame requires the header at pos to be followed either by another
-// valid complete frame or by the end of the audio data. A single random sync
-// word in leading junk or trailing metadata therefore cannot anchor a stream.
+// confirmedFrame requires the header at pos to be followed by another valid
+// complete frame. A single random sync word in leading junk, trailing metadata
+// or unsupported-format payload therefore cannot anchor a stream.
 func confirmedFrame(data []byte, pos int) (size int, ok bool) {
 	size, ok = frameAt(data, pos)
 	if !ok {
 		return 0, false
 	}
-	next := pos + size
-	if next == len(data) {
-		return size, true
-	}
-	if _, nextOK := frameAt(data, next); nextOK {
+	if _, nextOK := frameAt(data, pos+size); nextOK {
 		return size, true
 	}
 	return 0, false
@@ -296,9 +391,12 @@ func findMP3Stream(data []byte) (start, end int, ok bool) {
 			}
 			return start, end, true
 		}
-		if singleStart < 0 {
-			if size, one := frameAt(data, i); one {
-				singleStart, singleEnd = i, i+size
+		// A lone frame is only trusted at the very start of the trimmed span
+		// (for example one frame followed by unrecognized trailing bytes); a
+		// random header later in payload or junk must not anchor a stream.
+		if i == 0 {
+			if size, one := frameAt(data, 0); one {
+				singleStart, singleEnd = 0, size
 			}
 		}
 	}

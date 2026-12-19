@@ -31,5 +31,24 @@ tests require RMS error ≤ 2 PCM16 LSB and peak error ≤ 4 LSB.
     internal/media/testdata/stereo-44k.pcm
   ```
 
+- `mpeg25-11025.mp3` (2,551 bytes, 11025 Hz mono MPEG-2.5 Layer III,
+  32 kbit/s) is a 0.5 s 440 Hz tone used to verify that MPEG-2.5 is rejected
+  with an explicit unsupported-version error:
+
+  ```sh
+  ffmpeg -f lavfi -i "aevalsrc=0.5*sin(2*PI*440*t):s=11025:d=0.5" \
+    -c:a libmp3lame -b:a 32k -write_xing 0 internal/media/testdata/mpeg25-11025.mp3
+  ```
+
+- `mpeg2-22050-16k-padded.mp3` (1,194 bytes, 22050 Hz mono MPEG-2 Layer III,
+  16 kbit/s) is a 0.5 s 440 Hz tone whose padded frames (52/53 bytes) hit
+  go-mp3 v0.3.4's MPEG-2 frame-size bug; it must be rejected instead of
+  decoded to wrong PCM:
+
+  ```sh
+  ffmpeg -f lavfi -i "aevalsrc=0.5*sin(2*PI*440*t):s=22050:d=0.5" \
+    -c:a libmp3lame -b:a 16k -write_xing 0 internal/media/testdata/mpeg2-22050-16k-padded.mp3
+  ```
+
 ffmpeg and LAME are only needed to regenerate the fixtures; unit tests read
 the committed bytes and need no external tools.
