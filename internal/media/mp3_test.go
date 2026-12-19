@@ -137,6 +137,33 @@ func TestDecodeMP3ID3AndJunk(t *testing.T) {
 	}
 }
 
+func TestDecodeMP3MPEG25(t *testing.T) {
+	// A real 11025 Hz MPEG-2.5 Layer III clip from ffmpeg must be rejected
+	// with an explicit version error, not as generic non-MP3 data.
+	if _, _, err := DecodeMP3(readFixture(t, "mpeg25-11025.mp3")); err == nil || !strings.Contains(err.Error(), "MPEG version 2.5 is not supported") {
+		t.Fatalf("11025 Hz MPEG-2.5 clip: got %v", err)
+	}
+	// The scanner rejects MPEG-2.5 headers, while the detector still parses
+	// their geometry (11025 Hz, 32 kbit/s -> 208-byte frames) for the error.
+	if _, _, ok := mp3FrameSize(0xffe340c4); ok {
+		t.Fatal("mp3FrameSize accepted an MPEG-2.5 header")
+	}
+	if size, rate, ok := mp3FrameGeometry(0xffe340c4, true); !ok || size != 208 || rate != 11025 {
+		t.Fatalf("MPEG-2.5 geometry = size %d rate %d ok %v, want 208/11025", size, rate, ok)
+	}
+	// A leading false chain of MPEG-2.5 frames must be skipped when a real
+	// MPEG-1/2 Layer III stream follows.
+	fox := readFixture(t, "fox-16k-mono.mp3")
+	ref := referencePCM(t, "fox-16k-mono.pcm")
+	data := append(append([]byte{}, mpeg25Frame()...), mpeg25Frame()...)
+	data = append(data, fox...)
+	samples, rate, err := DecodeMP3(data)
+	if err != nil {
+		t.Fatalf("MPEG-2.5 prefix before valid stream: %v", err)
+	}
+	checkDecodedReference(t, "mpeg25 prefix", samples, rate, ref)
+}
+
 func TestDecodeMP3TrailingMetadataAndJunk(t *testing.T) {
 	mp3 := readFixture(t, "fox-16k-mono.mp3")
 	ref := referencePCM(t, "fox-16k-mono.pcm")
@@ -184,7 +211,7 @@ func TestDecodeMP3TrailingMetadataAndJunk(t *testing.T) {
 }
 
 // mpeg25Frame is one complete 261-byte MPEG-2.5 Layer III frame (40 kbit/s,
-// 11025 Hz) with a zero payload, matching go-mp3's frame-size formula.
+// 11025 Hz) with a zero payload, using the MPEG-2.5 frame-size formula.
 func mpeg25Frame() []byte {
 	frame := make([]byte, 261)
 	copy(frame, []byte{0xff, 0xe3, 0x50, 0x00})

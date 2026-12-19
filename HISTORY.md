@@ -75,6 +75,9 @@ AAC 明确返回不支持。编码后 8 MiB、解码后 1670 万采样（64 MiB 
 `newspaper-10s.mp3` 经原生 audio 块和 OpenAI `input_audio`（format `mp3`）均回答
 `The publisher name of the newspaper is **The New York Times**.`（`TestAudioLive` 的 wav/mp3 子测试通过）。既有 `eval --suite audio --compare` 仍为 13/13 pass、0 output changes（对 `llama-b13171` 基线，引擎版本指纹差异按预期告警）。
 `CGO_ENABLED=0 go run ./script/check all` 通过；AAC 评估后保留在路线图，见[音频输入](.design/generation.md#音频输入)。
+后续修正：MPEG-2.5 帧头在扫描阶段直接拒绝并返回明确的版本错误（新增 11025 Hz `mpeg25-11025.mp3` fixture 验证，
+前导假 MPEG-2.5 帧链会被跳过而不是抢占真实流）；单帧回退只接受恰好覆盖整段数据的单个帧，避免不支持格式的
+载荷中随机同步字被当作起始帧。
 
 
 ## 2026-12-18 · llama.cpp 升级到 v1.2.0（b13368）

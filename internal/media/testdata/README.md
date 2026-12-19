@@ -31,5 +31,14 @@ tests require RMS error ≤ 2 PCM16 LSB and peak error ≤ 4 LSB.
     internal/media/testdata/stereo-44k.pcm
   ```
 
+- `mpeg25-11025.mp3` (2,551 bytes, 11025 Hz mono MPEG-2.5 Layer III,
+  32 kbit/s) is a 0.5 s 440 Hz tone used to verify that MPEG-2.5 is rejected
+  with an explicit unsupported-version error:
+
+  ```sh
+  ffmpeg -f lavfi -i "aevalsrc=0.5*sin(2*PI*440*t):s=11025:d=0.5" \
+    -c:a libmp3lame -b:a 32k -write_xing 0 internal/media/testdata/mpeg25-11025.mp3
+  ```
+
 ffmpeg and LAME are only needed to regenerate the fixtures; unit tests read
 the committed bytes and need no external tools.
