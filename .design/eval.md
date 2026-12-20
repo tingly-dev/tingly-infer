@@ -64,7 +64,7 @@ YAML 套件（用例 + 检查） ─┐
 - 质量表每个基线文件一行：标签、文件、套件、模型、OS、硬件摘要、引擎、引擎版本、量化、后端、上下文、passed/total、通过率、硬检查 passed/total 与按 tag 排序的计数。`--cases` 的行按套件与用例 id 排序，列只含该套件的基线（CSV 为单个 `suite,case,...` 有效矩阵，跨套件基线填 `-`）。
 - 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行，指纹含新可选字段时另起 `metadata:` 行（`model_name`、`model_revision`、`model_family`、`os_version`、`arch`、`go_version`、`module_version`）；JSON 保留指纹、模型信息与全部原始指标数值。
 - MLX 基准表列出加载耗时与按 prompt token 数的 TTFT、prefill/decode 吞吐、MLX 峰值与 RSS 峰值（单样本 n=1），Markdown/终端表头给出模型、引擎版本、系统版本、硬件、loadavg 与 config；JSON 在 `bench` 字段并列，保留指纹、模型信息与全部指标。
-- 分词器基准表以每个后端一行语料汇总指标（encode/decode tok/s 与 ns/token，Go 后端附加 allocs/token 与 B/token），Markdown/终端表头给出语料摘要、模型、引擎/版本/运行时、硬件、loadavg、config、后端状态/parity 与备注；JSON 在 `tokenizer` 字段并列，保留指纹、模型、语料、后端汇总与全部指标。
+- 分词器基准表以每个后端指标为一行（`tokenizer.<后端>.encode_tokens_per_second`、`encode_ns_per_token`、`decode_tokens_per_second`、`decode_ns_per_token`，Go 后端附加 `encode_allocs_per_token` 与 `encode_alloc_bytes_per_token`）、所选基线为列，单元格取语料汇总值；Markdown/终端表头给出语料摘要、模型、引擎/版本/运行时、硬件、loadavg、config、后端状态/parity 与备注；JSON 在 `tokenizer` 字段并列，保留指纹、模型、语料、后端汇总与全部指标。
 - 同一调用混合多类时终端表格与 Markdown 拆分为质量、性能、MLX 基准与分词器基准各段，JSON 的 `quality`/`perf`/`bench`/`tokenizer` 字段并列；CSV 每个文件只容纳一张表，混合两类及以上直接报错并提示用 `--files` 选择单一类型或改用 md/json，保证输出始终是单一有效 CSV（标准表头与一致列数）。
 - 格式错误、未知或缺失 schema 的文件直接报错并指出文件路径；通配符无匹配也报错。CSV 使用标准库 `encoding/csv` 保证转义与稳定列序。
 

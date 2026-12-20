@@ -43,12 +43,12 @@ func TestCommittedTokenizerBaselines(t *testing.T) {
 			case BackendTokenizer:
 				tok = b
 			case BackendHF:
-				if b.Status == StatusOK && b.Summary.Parity.Mismatched != 0 {
-					t.Errorf("%s: hf-tokenizers parity mismatches = %d", path, b.Summary.Parity.Mismatched)
+				if b.Status == StatusOK && (b.Summary.Parity.Mismatched != 0 || b.Summary.Parity.DecodeMismatched != 0) {
+					t.Errorf("%s: hf-tokenizers parity mismatches = %d encode / %d decode", path, b.Summary.Parity.Mismatched, b.Summary.Parity.DecodeMismatched)
 				}
 			case BackendGoInfer:
-				if b.Status == StatusOK && b.Summary.Parity.Mismatched != 0 {
-					t.Errorf("%s: goinfer parity mismatches = %d", path, b.Summary.Parity.Mismatched)
+				if b.Status == StatusOK && (b.Summary.Parity.Mismatched != 0 || b.Summary.Parity.DecodeMismatched != 0) {
+					t.Errorf("%s: goinfer parity mismatches = %d encode / %d decode", path, b.Summary.Parity.Mismatched, b.Summary.Parity.DecodeMismatched)
 				}
 				if b.Status == StatusDeclined && b.Reason == "" {
 					t.Errorf("%s: declined goinfer backend has no reason", path)
@@ -58,7 +58,7 @@ func TestCommittedTokenizerBaselines(t *testing.T) {
 		if tok == nil || tok.Status != StatusOK {
 			t.Fatalf("%s: self-owned tokenizer backend missing or not ok", path)
 		}
-		if tok.Summary.Parity.Mismatched != 0 || tok.Summary.Parity.Matched != len(corpus.Cases) {
+		if tok.Summary.Parity.Mismatched != 0 || tok.Summary.Parity.DecodeMismatched != 0 || tok.Summary.Parity.Matched != len(corpus.Cases) {
 			t.Errorf("%s: tokenizer parity = %+v", path, tok.Summary.Parity)
 		}
 		ranges := map[string][2]int{

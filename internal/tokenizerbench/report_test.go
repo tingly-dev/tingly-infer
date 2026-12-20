@@ -252,7 +252,37 @@ func TestSummarizeBackendAggregates(t *testing.T) {
 		},
 	}
 	SummarizeBackend(&b, c)
-	if b.Summary.Parity.Matched != 3 || b.Summary.Encode.AllocsPerToken != nil {
+	if b.Summary.Parity.Matched != 0 || b.Summary.Parity.Skipped != 3 || b.Summary.Encode.AllocsPerToken != nil {
 		t.Fatalf("hf summary = %+v", b.Summary)
+	}
+
+	// Missing case results plus unverified parity must still add up to the
+	// corpus size, and encode-only allocation accounting must not leak zero
+	// allocation fields into the decode aggregate.
+	b = BackendResult{
+		Name: BackendTokenizer, Status: StatusOK,
+		Cases: []CaseResult{
+			{ID: "cjk/plain", Bucket: "cjk", Kind: "text", Tokens: 6,
+				EncodeSHA256: strings.Repeat("a", 64), DecodeSHA256: strings.Repeat("b", 64),
+				Encode: fixedMetrics(6, 10, 600, true), Decode: fixedMetrics(6, 10, 60, false),
+				Parity: ParityReference, DecodeParity: ParityUnverified},
+		},
+	}
+	SummarizeBackend(&b, c)
+	p = b.Summary.Parity
+	if p.Cases != 3 || p.Matched != 1 || p.Skipped != 2 {
+		t.Fatalf("partial parity = %+v", p)
+	}
+	if b.Summary.Encode.AllocsPerToken == nil {
+		t.Fatalf("encode allocs missing: %+v", b.Summary.Encode)
+	}
+	if b.Summary.Decode.AllocsPerToken != nil || b.Summary.Decode.AllocBytesPerToken != nil {
+		t.Fatalf("decode allocs leaked from encode: %+v", b.Summary.Decode)
+	}
+	// A report with an intentionally skipped case is writable and re-readable.
+	r := fixedReport()
+	r.Backends = []BackendResult{b}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("Validate partial status-ok report: %v", err)
 	}
 }

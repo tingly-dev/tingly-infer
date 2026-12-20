@@ -81,7 +81,9 @@ func TestMeasureFakeCodec(t *testing.T) {
 	if res.Summary == nil || len(res.Cases) != len(corpus.Cases) {
 		t.Fatalf("summary/cases = %+v", res)
 	}
-	if res.Summary.Parity.Matched != len(corpus.Cases) || res.Summary.Parity.Cases != len(corpus.Cases) {
+	// Measure alone performs no reference comparison, so every case is
+	// unverified (skipped) until the caller applies parity.
+	if res.Summary.Parity.Matched != 0 || res.Summary.Parity.Skipped != len(corpus.Cases) || res.Summary.Parity.Cases != len(corpus.Cases) {
 		t.Fatalf("parity = %+v", res.Summary.Parity)
 	}
 	for i, tc := range corpus.Cases {

@@ -129,10 +129,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	// Reference encodings come from the self-owned tokenizer so parity can be
 	// checked from the child digests without shipping large id arrays around.
-	expected, err := computeExpected(*modelFlag, corpus)
-	if err != nil {
-		return err
-	}
+	// If the self-owned tokenizer declines or cannot load this model, other
+	// backends still run and parity is recorded as unverified.
+	expected, referenceNote := computeExpected(*modelFlag, corpus)
 
 	tmp, err := os.MkdirTemp("", "tokenizer-bench-*")
 	if err != nil {
@@ -190,15 +189,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		results = append(results, res)
 	}
-	// Strict parity against the Hugging Face reference when it ran: a mismatch
-	// between the self-owned tokenizer and HF is a correctness regression, not
-	// a benchmark result.
+	// Strict parity for the self-owned tokenizer and the HF reference when it
+	// ran: a mismatch in encoded ids or decoded text is a correctness
+	// regression, not a benchmark result. Comparison backends report
+	// mismatches without failing.
 	for _, b := range results {
-		if b.Name == tokenizerbench.BackendHF && b.Status == tokenizerbench.StatusOK && b.Summary != nil && b.Summary.Parity.Mismatched > 0 {
-			return fmt.Errorf("hf-tokenizers reference parity mismatch on %d of %d cases", b.Summary.Parity.Mismatched, b.Summary.Parity.Cases)
+		if (b.Name != tokenizerbench.BackendHF && b.Name != tokenizerbench.BackendTokenizer) || b.Status != tokenizerbench.StatusOK || b.Summary == nil {
+			continue
 		}
-		if b.Name == tokenizerbench.BackendTokenizer && b.Status == tokenizerbench.StatusOK && b.Summary != nil && b.Summary.Parity.Mismatched > 0 {
-			return fmt.Errorf("tokenizer parity mismatch on %d of %d cases", b.Summary.Parity.Mismatched, b.Summary.Parity.Cases)
+		p := b.Summary.Parity
+		if p.Mismatched > 0 || p.DecodeMismatched > 0 {
+			return fmt.Errorf("%s parity mismatch: %d encode id and %d decoded text mismatches of %d cases",
+				b.Name, p.Mismatched, p.DecodeMismatched, p.Cases)
 		}
 	}
 
@@ -239,7 +241,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			Buckets: corpus.Buckets(),
 		},
 		Backends: results,
-		Notes:    reportNotes(results),
+		Notes:    reportNotes(results, referenceNote),
 	}
 	if err := report.Validate(); err != nil {
 		return err
@@ -313,24 +315,30 @@ func backendNames(results []tokenizerbench.BackendResult) []string {
 	return out
 }
 
-func computeExpected(modelPath string, corpus *tokenizerbench.Corpus) (map[string]expectedCase, error) {
+// computeExpected builds the corpus reference encodings with the self-owned
+// tokenizer. A nil map and non-empty note mean the reference is unavailable
+// (for example the self-owned tokenizer declines this model's pre-tokenizer);
+// the caller still measures the other backends and records parity as
+// unverified. Legitimate segment-vs-flat differences on a custom corpus are
+// not an error: each backend is compared against its own expected form.
+func computeExpected(modelPath string, corpus *tokenizerbench.Corpus) (map[string]expectedCase, string) {
 	tok, err := tokenizer.LoadGGUF(modelPath)
 	if err != nil {
-		return nil, fmt.Errorf("load reference tokenizer: %w", err)
+		return nil, "self-owned tokenizer could not load the model: " + err.Error()
 	}
 	if d := tok.PreTokenizerDecline(); d != "" {
-		return nil, fmt.Errorf("tokenizer package declines this model: %s", d)
+		return nil, "self-owned tokenizer declined this model: " + d
 	}
 	out := make(map[string]expectedCase, len(corpus.Cases))
 	for _, tc := range corpus.Cases {
 		flat := tc.FlatText()
 		flatIDs, err := tok.Encode(flat, false)
 		if err != nil {
-			return nil, fmt.Errorf("%s: encode: %w", tc.ID, err)
+			return nil, fmt.Sprintf("self-owned tokenizer could not encode %s: %v", tc.ID, err)
 		}
 		flatDec, err := tok.Decode(flatIDs)
 		if err != nil {
-			return nil, fmt.Errorf("%s: decode: %w", tc.ID, err)
+			return nil, fmt.Sprintf("self-owned tokenizer could not decode %s: %v", tc.ID, err)
 		}
 		ec := expectedCase{flat: flatIDs, flatDec: flatDec}
 		if tc.IsSegments() {
@@ -340,14 +348,11 @@ func computeExpected(modelPath string, corpus *tokenizerbench.Corpus) (map[strin
 			}
 			segIDs, err := tok.EncodeSegments(segs, false)
 			if err != nil {
-				return nil, fmt.Errorf("%s: encode segments: %w", tc.ID, err)
+				return nil, fmt.Sprintf("self-owned tokenizer could not encode segments of %s: %v", tc.ID, err)
 			}
 			segDec, err := tok.Decode(segIDs)
 			if err != nil {
-				return nil, fmt.Errorf("%s: decode segments: %w", tc.ID, err)
-			}
-			if tokenizerbench.HashIDs(segIDs) != tokenizerbench.HashIDs(flatIDs) {
-				return nil, fmt.Errorf("%s: EncodeSegments ids differ from Encode of the flattened text", tc.ID)
+				return nil, fmt.Sprintf("self-owned tokenizer could not decode segments of %s: %v", tc.ID, err)
 			}
 			ec.segments = segIDs
 			ec.segDec = segDec
@@ -357,7 +362,7 @@ func computeExpected(modelPath string, corpus *tokenizerbench.Corpus) (map[strin
 		}
 		out[tc.ID] = ec
 	}
-	return out, nil
+	return out, ""
 }
 
 func applyParity(b *tokenizerbench.BackendResult, corpus *tokenizerbench.Corpus, expected map[string]expectedCase, backend string) {
@@ -369,6 +374,8 @@ func applyParity(b *tokenizerbench.BackendResult, corpus *tokenizerbench.Corpus,
 		cr := &b.Cases[i]
 		ec, ok := expected[cr.ID]
 		if !ok {
+			cr.Parity = tokenizerbench.ParityUnverified
+			cr.DecodeParity = tokenizerbench.ParityUnverified
 			continue
 		}
 		ids, dec := ec.flat, ec.flatDec
@@ -468,27 +475,44 @@ func recordVersions(results []tokenizerbench.BackendResult, lib, hfVersion strin
 	return versions, rv
 }
 
-func reportNotes(results []tokenizerbench.BackendResult) []string {
+func reportNotes(results []tokenizerbench.BackendResult, referenceNote string) []string {
 	notes := []string{
 		"Timings are medians over repetitions with min/max in each metric; the host is shared, so check fingerprint.hardware.loadavg_start/loadavg_end before comparing runs.",
 		"allocs_per_op and alloc_bytes_per_op come from Go runtime MemStats (go-memstats): for llama.cpp they count only Go-side allocations, and for hf-tokenizers they are omitted because the Python/Rust implementation does not report Go-compatible allocation counts.",
 		"llama.cpp is loaded with vocab_only=true; model weights are not mapped. decode measures TokenToPiece per id plus concatenation.",
 		"Parity compares encode ids and decoded text digests against the self-owned tokenizer on the same corpus; segment cases use EncodeSegments for tokenizer/goinfer and flattened text for llama.cpp/hf-tokenizers.",
 	}
+	if referenceNote != "" {
+		notes = append(notes, "Parity reference unavailable ("+referenceNote+"); case parity is recorded as unverified and skipped.")
+	}
 	for _, b := range results {
 		if b.Name == tokenizerbench.BackendHF && b.Status == tokenizerbench.StatusOK {
 			notes = append(notes, fmt.Sprintf("hf-tokenizers reference measured in a child Python process with tokenizers %s via script/tokenizer/bench_hf.py.", b.Version))
 		}
-		if b.Status == tokenizerbench.StatusOK && b.Summary != nil && b.Summary.Parity.Mismatched > 0 {
-			var ids []string
-			for _, c := range b.Cases {
-				if c.Parity == tokenizerbench.ParityMismatch {
-					ids = append(ids, c.ID)
-				}
-			}
-			notes = append(notes, fmt.Sprintf("%s: %d of %d cases differ from the self-owned tokenizer ids (%s); recorded in cases[].parity and not treated as a benchmark failure.",
-				b.Name, b.Summary.Parity.Mismatched, b.Summary.Parity.Cases, strings.Join(ids, ", ")))
+		if b.Status != tokenizerbench.StatusOK || b.Summary == nil {
+			continue
 		}
+		var encIDs, decIDs []string
+		for _, c := range b.Cases {
+			if c.Parity == tokenizerbench.ParityMismatch {
+				encIDs = append(encIDs, c.ID)
+			}
+			if c.DecodeParity == tokenizerbench.ParityMismatch {
+				decIDs = append(decIDs, c.ID)
+			}
+		}
+		if len(encIDs) == 0 && len(decIDs) == 0 {
+			continue
+		}
+		var parts []string
+		if len(encIDs) > 0 {
+			parts = append(parts, fmt.Sprintf("%d/%d encode ids (%s)", len(encIDs), b.Summary.Parity.Cases, strings.Join(encIDs, ", ")))
+		}
+		if len(decIDs) > 0 {
+			parts = append(parts, fmt.Sprintf("%d/%d decoded text (%s)", len(decIDs), b.Summary.Parity.Cases, strings.Join(decIDs, ", ")))
+		}
+		notes = append(notes, fmt.Sprintf("%s differs from the self-owned tokenizer: %s; recorded in cases[].parity/decode_parity and not treated as a benchmark failure.",
+			b.Name, strings.Join(parts, "; ")))
 	}
 	return notes
 }
@@ -844,6 +868,16 @@ func runHFBackend(name, hfToken, python, script, corpusPath string, cfg tokenize
 	if runErr != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return makeResult(tokenizerbench.StatusFailed, fmt.Sprintf("HF child exceeded %s: %s", timeout, tail(strings.TrimSpace(stderrBuf.String()), 400)))
+		}
+		// bench_hf.py exits 3 when the tokenizers package is missing; that is
+		// an optional dependency gap, not a failed benchmark backend.
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 3 {
+			reason := tail(strings.TrimSpace(stderrBuf.String()), 500)
+			if reason == "" {
+				reason = "python tokenizers module unavailable"
+			}
+			return makeResult(tokenizerbench.StatusUnavailable, reason)
 		}
 		return makeResult(tokenizerbench.StatusFailed, tail(strings.TrimSpace(runErr.Error()+" "+stderrBuf.String()), 500))
 	}

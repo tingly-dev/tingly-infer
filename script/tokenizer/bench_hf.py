@@ -32,7 +32,10 @@ import time
 try:
     import tokenizers
 except ImportError as exc:  # pragma: no cover - operator setup error
-    sys.exit(f"missing dependency: {exc}; install tokenizers")
+    # Exit 3 so the Go harness records the HF backend as unavailable (optional
+    # dependency missing) rather than failed.
+    print(f"missing dependency: {exc}; install tokenizers", file=sys.stderr)
+    sys.exit(3)
 
 
 def hash_ids(ids):

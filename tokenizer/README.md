@@ -88,9 +88,12 @@ run at measurement time and never imported by the runtime or Go tests.
   special-token parsing enabled, matching the segment ids for the corpus.
 - The self-owned tokenizer's ids and decoded text are the corpus reference.
   The benchmark fails if the self-owned tokenizer or the HF reference
-  mismatches; comparison backends record per-case parity and mismatch notes
-  without failing (see the Qwen2.5 NFC difference above). `goinfer` on
-  SmolLM2 is recorded as declined with its `PreTokenizerDecline` reason.
+  mismatches in either encoded ids or decoded text; comparison backends record
+  per-case parity and mismatch notes without failing (see the Qwen2.5 NFC
+  difference above). `goinfer` on SmolLM2 is recorded as declined with its
+  `PreTokenizerDecline` reason. If the self-owned tokenizer declines or cannot
+  load the model, other backends still run and parity is recorded as
+  `unverified` (`skipped` in the summary) instead of aborting the run.
 - Shared host: loadavg is sampled before and after; the committed baselines
   were recorded on a shared Linux host, so compare medians and check the
   fingerprint's `loadavg_start`/`loadavg_end` before claiming a small change.
@@ -124,9 +127,10 @@ task eval:report -- --format md \
 
 Without a local llama.cpp library the `llama` backend is recorded as
 `unavailable` with a reason; without `-hf-model` the `hf-tokenizers` backend is
-recorded as `unavailable`; Python or `tokenizers` missing likewise yields an
-unavailable/failed HF row. The remaining backends still run. Install the
-managed b13368 library with `task llama:fetch`.
+recorded as `unavailable`; a missing Python interpreter or `tokenizers`
+package likewise yields an `unavailable` HF row (a script crash is `failed`).
+The remaining backends still run. Install the managed b13368 library with
+`task llama:fetch`.
 
 To run the HF script standalone:
 
@@ -141,7 +145,7 @@ python3 script/tokenizer/bench_hf.py \
 ### Committed baselines (this host)
 
 Recorded 2026-12-20 on `Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz`, 80 cores,
-247.5 GiB, Linux/amd64, Go 1.27.3, shared host with loadavg about 4.3–4.5;
+247.5 GiB, Linux/amd64, Go 1.27.3, shared host with loadavg about 6.0–6.5;
 `tokenizer=v1`, `goinfer=v0.27.0`, `llama.cpp=b13368`, `hf-tokenizers=0.23.2`,
 reps=7, warmups=2, threads=1. Files:
 
@@ -155,22 +159,22 @@ median per-case op time):
 
 | Model | Backend | Parity (match/mismatch/declined) | Encode tok/s | Encode ns/tok | Decode tok/s | Decode ns/tok | Encode allocs/tok | Encode B/tok | Peak RSS MiB |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen2.5-0.5B | `tokenizer` v1 | 23/0/0 | 607,173 | 1647.0 | 9,315,109 | 107.4 | 0.87 | 135.0 | 58.3 |
-| Qwen2.5-0.5B | `goinfer` v0.27.0 | 23/0/0 | 610,964 | 1636.8 | 8,998,151 | 111.1 | 0.87 | 128.6 | 56.6 |
-| Qwen2.5-0.5B | `llama` b13368 | 22/1/0 | 253,326 | 3947.5 | 824,913 | 1212.2 | 0.03 | 24.0 | 80.6 |
-| Qwen2.5-0.5B | `hf-tokenizers` 0.23.2 | 23/0/0 | 414,419 | 2413.0 | 4,148,642 | 241.0 | - | - | 92.6 |
-| SmolLM2-135M | `tokenizer` v1 | 23/0/0 | 662,478 | 1509.5 | 8,954,351 | 111.7 | 0.94 | 136.2 | 30.0 |
+| Qwen2.5-0.5B | `tokenizer` v1 | 23/0/0 | 596,452 | 1676.6 | 9,676,904 | 103.3 | 0.87 | 135.0 | 55.8 |
+| Qwen2.5-0.5B | `goinfer` v0.27.0 | 23/0/0 | 586,647 | 1704.6 | 9,093,949 | 110.0 | 0.87 | 128.6 | 53.4 |
+| Qwen2.5-0.5B | `llama` b13368 | 22/1/0 | 256,874 | 3893.0 | 814,757 | 1227.4 | 0.03 | 24.0 | 80.4 |
+| Qwen2.5-0.5B | `hf-tokenizers` 0.23.2 | 23/0/0 | 416,926 | 2398.5 | 4,295,718 | 232.8 | - | - | 91.7 |
+| SmolLM2-135M | `tokenizer` v1 | 23/0/0 | 626,571 | 1596.0 | 9,515,002 | 105.1 | 0.94 | 136.2 | 33.3 |
 | SmolLM2-135M | `goinfer` v0.27.0 | declined (0/0/23) | - | - | - | - | - | - | - |
-| SmolLM2-135M | `llama` b13368 | 23/0/0 | 283,142 | 3531.8 | 852,368 | 1173.2 | 0.03 | 23.9 | 47.1 |
-| SmolLM2-135M | `hf-tokenizers` 0.23.2 | 23/0/0 | 482,990 | 2070.4 | 4,432,697 | 225.6 | - | - | 67.5 |
+| SmolLM2-135M | `llama` b13368 | 23/0/0 | 255,956 | 3906.9 | 839,146 | 1191.7 | 0.03 | 23.9 | 46.8 |
+| SmolLM2-135M | `hf-tokenizers` 0.23.2 | 23/0/0 | 426,064 | 2347.1 | 4,508,991 | 221.8 | - | - | 68.6 |
 
 Reading the numbers on this shared CPU host: the self-owned and legacy goinfer
 Go tokenizers are roughly at parity (same pipeline lineage) and about 1.4–1.5×
 faster than HF `tokenizers` and about 2.4× faster than llama.cpp's native path
 for encode on these 23 cases. Decode is dominated by API shape: the Go `Decode`
 paths return a whole string in ~0.1 µs/token, while llama.cpp's
-`TokenToPiece` per-token call plus concatenation costs ~1.1–1.2 µs/token and
-the Python wrapper around Rust `tokenizers` decode costs ~0.23 µs/token. The
+`TokenToPiece` per-token call plus concatenation costs ~1.2 µs/token and the
+Python wrapper around Rust `tokenizers` decode costs ~0.22–0.23 µs/token. The
 llama.cpp allocation columns count only the small Go-side buffers around the
 native call (12–23 allocs per encode, depending on token count; native
 allocations are not tracked); HF's allocation columns are intentionally absent.

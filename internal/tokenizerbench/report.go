@@ -26,9 +26,10 @@ const (
 
 // Parity values recorded per case.
 const (
-	ParityReference = "reference"
-	ParityMatch     = "match"
-	ParityMismatch  = "mismatch"
+	ParityReference  = "reference"
+	ParityMatch      = "match"
+	ParityMismatch   = "mismatch"
+	ParityUnverified = "unverified"
 )
 
 // Backend names used by the harness.
@@ -231,8 +232,13 @@ func (r Report) Validate() error {
 		if p.Matched+p.Mismatched+p.Declined+p.Skipped != p.Cases {
 			return fmt.Errorf("tokenizer benchmark report: backend %q parity counts do not add up", b.Name)
 		}
-		if b.Status == StatusOK && len(b.Cases) != r.Corpus.Cases {
-			return fmt.Errorf("tokenizer benchmark report: backend %q recorded %d cases, want %d", b.Name, len(b.Cases), r.Corpus.Cases)
+		if b.Status == StatusOK {
+			if len(b.Cases) > r.Corpus.Cases {
+				return fmt.Errorf("tokenizer benchmark report: backend %q recorded %d cases, want at most %d", b.Name, len(b.Cases), r.Corpus.Cases)
+			}
+			if p.Matched+p.Mismatched > len(b.Cases) {
+				return fmt.Errorf("tokenizer benchmark report: backend %q recorded %d cases but parity claims %d matched/mismatched", b.Name, len(b.Cases), p.Matched+p.Mismatched)
+			}
 		}
 		for _, c := range b.Cases {
 			if c.ID == "" || c.Bucket == "" || c.Kind == "" || c.Tokens <= 0 {
@@ -361,15 +367,16 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 	sum := BackendSummary{}
 	sum.Parity.Cases = total
 	type agg struct {
-		cases     int
-		tokens    int
-		encNS     float64
-		decNS     float64
-		encAllocs float64
-		encBytes  float64
-		decAllocs float64
-		decBytes  float64
-		allocs    bool
+		cases         int
+		tokens        int
+		encNS         float64
+		decNS         float64
+		encAllocs     float64
+		encBytes      float64
+		decAllocs     float64
+		decBytes      float64
+		encAllocsSeen bool
+		decAllocsSeen bool
 	}
 	totalAgg := agg{}
 	byBucket := map[string]*agg{}
@@ -378,17 +385,19 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 	}
 	for _, c := range b.Cases {
 		switch c.Parity {
+		case ParityReference, ParityMatch:
+			sum.Parity.Matched++
 		case ParityMismatch:
 			sum.Parity.Mismatched++
 		default:
-			sum.Parity.Matched++
+			// Empty or unverified parity means the case was not compared.
+			sum.Parity.Skipped++
 		}
 		switch c.DecodeParity {
+		case ParityReference, ParityMatch:
+			sum.Parity.DecodeMatched++
 		case ParityMismatch:
 			sum.Parity.DecodeMismatched++
-		case "":
-		default:
-			sum.Parity.DecodeMatched++
 		}
 		addAgg := func(a *agg) {
 			a.cases++
@@ -396,14 +405,14 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 			a.encNS += c.Encode.NsPerOp.Median
 			a.decNS += c.Decode.NsPerOp.Median
 			if c.Encode.AllocsPerOp != nil {
-				a.allocs = true
+				a.encAllocsSeen = true
 				a.encAllocs += c.Encode.AllocsPerOp.Median
 				if c.Encode.AllocBytesPerOp != nil {
 					a.encBytes += c.Encode.AllocBytesPerOp.Median
 				}
 			}
 			if c.Decode.AllocsPerOp != nil {
-				a.allocs = true
+				a.decAllocsSeen = true
 				a.decAllocs += c.Decode.AllocsPerOp.Median
 				if c.Decode.AllocBytesPerOp != nil {
 					a.decBytes += c.Decode.AllocBytesPerOp.Median
@@ -419,15 +428,15 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 	// outcomes always add up to the corpus size.
 	measured := len(b.Cases)
 	if measured < total {
-		sum.Parity.Skipped = total - measured
+		sum.Parity.Skipped += total - measured
 	}
-	aggregate := func(a agg, ns, allocs, bytes float64) Aggregate {
+	aggregate := func(a agg, ns, allocs, bytes float64, seen bool) Aggregate {
 		out := Aggregate{
 			Cases: a.cases, Tokens: a.tokens,
 			NsPerToken:      perToken(ns, a.tokens),
 			TokensPerSecond: perSecond(ns, a.tokens),
 		}
-		if a.allocs && a.tokens > 0 {
+		if seen && a.tokens > 0 {
 			apt := allocs / float64(a.tokens)
 			bpt := bytes / float64(a.tokens)
 			out.AllocsPerToken = &apt
@@ -436,8 +445,8 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 		return out
 	}
 	sum.Tokens = totalAgg.tokens
-	sum.Encode = aggregate(totalAgg, totalAgg.encNS, totalAgg.encAllocs, totalAgg.encBytes)
-	sum.Decode = aggregate(totalAgg, totalAgg.decNS, totalAgg.decAllocs, totalAgg.decBytes)
+	sum.Encode = aggregate(totalAgg, totalAgg.encNS, totalAgg.encAllocs, totalAgg.encBytes, totalAgg.encAllocsSeen)
+	sum.Decode = aggregate(totalAgg, totalAgg.decNS, totalAgg.decAllocs, totalAgg.decBytes, totalAgg.decAllocsSeen)
 	for _, bkt := range corpus.Buckets() {
 		a := byBucket[bkt]
 		if a.cases == 0 {
@@ -447,8 +456,8 @@ func SummarizeBackend(b *BackendResult, corpus *Corpus) {
 			Bucket: bkt,
 			Cases:  a.cases,
 			Tokens: a.tokens,
-			Encode: aggregate(*a, a.encNS, a.encAllocs, a.encBytes),
-			Decode: aggregate(*a, a.decNS, a.decAllocs, a.decBytes),
+			Encode: aggregate(*a, a.encNS, a.encAllocs, a.encBytes, a.encAllocsSeen),
+			Decode: aggregate(*a, a.decNS, a.decAllocs, a.decBytes, a.decAllocsSeen),
 		})
 	}
 	b.Summary = &sum
