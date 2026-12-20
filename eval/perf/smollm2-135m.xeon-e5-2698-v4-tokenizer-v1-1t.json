@@ -1,0 +1,5614 @@
+{
+  "schema": "tingly-infer/tokenizer-bench-v1",
+  "generated_at": "2026-12-20T08:34:49Z",
+  "fingerprint": {
+    "model_name": "smollm2-135m",
+    "model_revision": "09816acd5d99df7be770d85ea30822623dab342c",
+    "model_family": "llama",
+    "model_file": "SmolLM2-135M-Instruct-Q8_0.gguf",
+    "model_sha256": "5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83",
+    "quant": "Q8_0",
+    "engine": "tokenizer",
+    "engine_version": "v1",
+    "go_version": "go1.27.3",
+    "module_version": "v0.27.0",
+    "runtime_version": "go1.27.3 goinfer=v0.27.0 llama.cpp=b13368 hf-tokenizers=0.23.2 tokenizer=v1",
+    "config": {
+      "backends": [
+        "tokenizer",
+        "goinfer",
+        "llama",
+        "hf-tokenizers"
+      ],
+      "corpus_sha256": "6127d134ca3fa7f609434857b1b545461a6aebf8fa2869c517fe547792259dff",
+      "goinfer_version": "v0.27.0",
+      "hf_tokenizers_version": "0.23.2",
+      "llama_version": "b13368",
+      "max_ops": 4096,
+      "repetitions": 7,
+      "target_ms": 20,
+      "threads": 1,
+      "tokenizer_version": "v1",
+      "warmups": 2
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 265764175872,
+      "gpu": "none",
+      "loadavg_start": [
+        6.14,
+        5.25,
+        4.14
+      ],
+      "loadavg_end": [
+        6.55,
+        5.4,
+        4.22
+      ],
+      "shared_host": true
+    },
+    "os": "linux/amd64",
+    "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
+    "arch": "amd64",
+    "date": "2026-12-20T08:34:49Z"
+  },
+  "model": {
+    "name": "smollm2-135m",
+    "id": "smollm2-135m-instruct-q8-0",
+    "architecture": "llama",
+    "sha256": "5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83",
+    "quantization": "Q8_0",
+    "file_bytes": 144811360,
+    "file_mib": 138.10287475585938,
+    "repo": "bartowski/SmolLM2-135M-Instruct-GGUF",
+    "revision": "09816acd5d99df7be770d85ea30822623dab342c",
+    "family": "llama",
+    "file": "SmolLM2-135M-Instruct-Q8_0.gguf"
+  },
+  "corpus": {
+    "path": "benchmark/tokenizer/corpus.json",
+    "sha256": "6127d134ca3fa7f609434857b1b545461a6aebf8fa2869c517fe547792259dff",
+    "cases": 23,
+    "buckets": [
+      "cjk",
+      "english",
+      "code",
+      "emoji",
+      "whitespace",
+      "chat",
+      "long"
+    ]
+  },
+  "backends": [
+    {
+      "name": "tokenizer",
+      "kind": "go-pure",
+      "version": "v1",
+      "status": "ok",
+      "peak_rss_bytes": 34889728,
+      "alloc_source": "go-memstats",
+      "summary": {
+        "parity": {
+          "cases": 23,
+          "matched": 23,
+          "mismatched": 0,
+          "declined": 0,
+          "skipped": 0,
+          "decode_matched": 23
+        },
+        "tokens": 14106,
+        "encode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 1595.9875280217968,
+          "tokens_per_second": 626571.3123958339,
+          "allocs_per_token": 0.937118956472423,
+          "alloc_bytes_per_token": 136.22541989497705
+        },
+        "decode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 105.0971941695227,
+          "tokens_per_second": 9515001.878993945,
+          "allocs_per_token": 0.0085779101091734,
+          "alloc_bytes_per_token": 24.41967956897774
+        },
+        "buckets": [
+          {
+            "bucket": "cjk",
+            "cases": 5,
+            "tokens": 303,
+            "encode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 423.5052737725511,
+              "tokens_per_second": 2361245.6843620385,
+              "allocs_per_token": 0.8250825082508251,
+              "alloc_bytes_per_token": 99.1157910506135
+            },
+            "decode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 37.65252343105404,
+              "tokens_per_second": 26558644.916086733,
+              "allocs_per_token": 0.04950495049504951,
+              "alloc_bytes_per_token": 5.333333333333333
+            }
+          },
+          {
+            "bucket": "english",
+            "cases": 3,
+            "tokens": 141,
+            "encode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 843.2583791976244,
+              "tokens_per_second": 1185876.149788773,
+              "allocs_per_token": 1.872340425531915,
+              "alloc_bytes_per_token": 127.26256264775414
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 57.3170780695922,
+              "tokens_per_second": 17446807.01946876,
+              "allocs_per_token": 0.07801418439716312,
+              "alloc_bytes_per_token": 10.553191489361701
+            }
+          },
+          {
+            "bucket": "code",
+            "cases": 4,
+            "tokens": 460,
+            "encode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 750.5893865167699,
+              "tokens_per_second": 1332286.3578456123,
+              "allocs_per_token": 1.1065217391304347,
+              "alloc_bytes_per_token": 106.27832854001015
+            },
+            "decode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 56.3908533578626,
+              "tokens_per_second": 17733372.354801748,
+              "allocs_per_token": 0.043478260869565216,
+              "alloc_bytes_per_token": 11.060869565217391
+            }
+          },
+          {
+            "bucket": "emoji",
+            "cases": 3,
+            "tokens": 168,
+            "encode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 445.94897135165894,
+              "tokens_per_second": 2242409.029376226,
+              "allocs_per_token": 0.8095238095238095,
+              "alloc_bytes_per_token": 86.09527939536613
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 36.96612984793527,
+              "tokens_per_second": 27051790.493449632,
+              "allocs_per_token": 0.05357142857142857,
+              "alloc_bytes_per_token": 5.142857142857143
+            }
+          },
+          {
+            "bucket": "whitespace",
+            "cases": 3,
+            "tokens": 49,
+            "encode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 1056.7591576521609,
+              "tokens_per_second": 946289.4101828606,
+              "allocs_per_token": 2.183673469387755,
+              "alloc_bytes_per_token": 176.3265306122449
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 56.66504902742347,
+              "tokens_per_second": 17647562.600996647,
+              "allocs_per_token": 0.12244897959183673,
+              "alloc_bytes_per_token": 7.510204081632653
+            }
+          },
+          {
+            "bucket": "chat",
+            "cases": 2,
+            "tokens": 268,
+            "encode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 1009.4785133963212,
+              "tokens_per_second": 990610.4852450683,
+              "allocs_per_token": 1.8059701492537314,
+              "alloc_bytes_per_token": 181.0450499794605
+            },
+            "decode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 64.30639755114487,
+              "tokens_per_second": 15550552.325756842,
+              "allocs_per_token": 0.05223880597014925,
+              "alloc_bytes_per_token": 12.417910447761194
+            }
+          },
+          {
+            "bucket": "long",
+            "cases": 3,
+            "tokens": 12717,
+            "encode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 1692.4798738346744,
+              "tokens_per_second": 590848.9757897602,
+              "allocs_per_token": 0.9018636470865771,
+              "alloc_bytes_per_token": 137.85543410832395
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 110.94202988462253,
+              "tokens_per_second": 9013716.452096468,
+              "allocs_per_token": 0.0036172053157191163,
+              "alloc_bytes_per_token": 26.084139341039553
+            }
+          }
+        ]
+      },
+      "cases": [
+        {
+          "id": "cjk/plain",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 54,
+          "decoded_bytes": 54,
+          "tokens": 36,
+          "encode_ids_sha256": "4f230fc0a8d286a8bbb6e90d52b711a89c971d7cbdc9f2a707957e4bb39a94a3",
+          "decode_text_sha256": "6971c2024bc98d9984f705b85c11ba7f5459a6f69db21af896f640b218df4578",
+          "encode": {
+            "ops_per_rep": 1605,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 16356.363862928349,
+              "min": 15108.609345794392,
+              "max": 17318.33644859813,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 454.34344063689855,
+              "min": 419.6835929387331,
+              "max": 481.06490134994806,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2200978.182051446,
+              "min": 2078721.5970107855,
+              "max": 2382747.424071885,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 28,
+              "min": 28,
+              "max": 28,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 5048.004984423676,
+              "min": 5048.004984423676,
+              "max": 5048.004984423676,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 1241.8525390625,
+              "min": 1187.8603515625,
+              "max": 1419.032470703125,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 34.49590386284722,
+              "min": 32.996120876736114,
+              "max": 39.417568630642364,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 28988949.064095113,
+              "min": 25369398.33530528,
+              "max": 30306592.818462163,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 2,
+              "max": 2.000244140625,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 128,
+              "min": 128,
+              "max": 128.00390625,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "cjk/punctuation",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 81,
+          "decoded_bytes": 81,
+          "tokens": 36,
+          "encode_ids_sha256": "7c79d9b931d574612207173f3f43e4475c4c3b7ee68a57341bdbcf778b10bb1f",
+          "decode_text_sha256": "5b17602768a65e036b4c794a4ab9a348306e038a740721b1beb93e5f9e05f251",
+          "encode": {
+            "ops_per_rep": 974,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 23365.828542094456,
+              "min": 20239.383983572894,
+              "max": 27370.090349075974,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 649.050792835957,
+              "min": 562.2051106548026,
+              "max": 760.2802874743326,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1540711.468251365,
+              "min": 1315304.3903348085,
+              "max": 1778710.2625860085,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 35,
+              "min": 35,
+              "max": 35,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 4336,
+              "min": 4336,
+              "max": 4336.016427104722,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 1899.01416015625,
+              "min": 1786.991455078125,
+              "max": 2703,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 52.750393337673614,
+              "min": 49.638651529947914,
+              "max": 75.08333333333333,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 18957204.614544813,
+              "min": 13318534.961154273,
+              "max": 20145591.57387024,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 288,
+              "min": 288,
+              "max": 288,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "cjk/rare",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 52,
+          "encode_ids_sha256": "e11f950f1d78cc13ee3c78531de5b3bd92814700fdedc21bc0625c29520cc7a2",
+          "decode_text_sha256": "6d8152298dfa96f511b126b2ccabcbfd4f1117a9e0834fba7ed1ff72abbad7c8",
+          "encode": {
+            "ops_per_rep": 1421,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 17102.180858550317,
+              "min": 15717.914144968332,
+              "max": 18418.451794510907,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 328.88809343365995,
+              "min": 302.26757971092945,
+              "max": 354.2009960482867,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 3040547.8944518557,
+              "min": 2823255.7535317442,
+              "max": 3308327.0159384604,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 29,
+              "min": 29,
+              "max": 29,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3872.0056298381423,
+              "min": 3872.0056298381423,
+              "max": 3872.0056298381423,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 1547.225830078125,
+              "min": 1487.6142578125,
+              "max": 2187.898193359375,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 29.75434288611779,
+              "min": 28.60796649639423,
+              "max": 42.07496525691106,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 33608539.22492642,
+              "min": 23767102.216103297,
+              "max": 34955298.2077926,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 272,
+              "min": 272,
+              "max": 272,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "cjk/ja-ko",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 150,
+          "decoded_bytes": 150,
+          "tokens": 107,
+          "encode_ids_sha256": "656e93847fee5959b3c21616a4c04965ba3c4706b704c4be0fc5864e1c5f112e",
+          "decode_text_sha256": "e78e55d69d0dcb100b2ee947a767b7831e182597b1e65034afa8d1b8e7cf6b08",
+          "encode": {
+            "ops_per_rep": 501,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 37971.63672654691,
+              "min": 34192.29141716567,
+              "max": 39114.07385229541,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 354.87510959389635,
+              "min": 319.55412539407166,
+              "max": 365.5520920775272,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2817892.7542829267,
+              "min": 2735588.228525081,
+              "max": 3129360.319685461,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 37,
+              "min": 37,
+              "max": 37,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 9560,
+              "min": 9560,
+              "max": 9560.031936127745,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 4080.3935546875,
+              "min": 3439.18017578125,
+              "max": 4810.260009765625,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 38.13451920268692,
+              "min": 32.141870801693926,
+              "max": 44.95570102584696,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 26222960.742862627,
+              "min": 22244119.815305673,
+              "max": 31112065.82123709,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 4,
+              "min": 4,
+              "max": 4,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 608,
+              "min": 608,
+              "max": 608,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "cjk/mixed",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 115,
+          "decoded_bytes": 115,
+          "tokens": 72,
+          "encode_ids_sha256": "809755de14e303077a081737d91fb826139d1a1b195d61fb06a3ddba6c77e7de",
+          "decode_text_sha256": "44cfa4d142d7a1984af6092c613798d74fab93a0c499460dedf7bf4d5f29e4ed",
+          "encode": {
+            "ops_per_rep": 216,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 33526.08796296296,
+              "min": 30165.930555555555,
+              "max": 51801.430555555555,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 465.6401105967078,
+              "min": 418.97125771604937,
+              "max": 719.464313271605,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2147581.3127836464,
+              "min": 1389923.004593127,
+              "max": 2386798.572893353,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 121,
+              "min": 121,
+              "max": 121,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 7216.074074074074,
+              "min": 7216.074074074074,
+              "max": 7216.148148148148,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 2640.228515625,
+              "min": 2475.1943359375,
+              "max": 3288.548828125,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 36.669840494791664,
+              "min": 34.37769911024306,
+              "max": 45.674289279513886,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 27270366.778443802,
+              "min": 21894155.67870754,
+              "max": 29088625.064556565,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 320,
+              "min": 320,
+              "max": 320,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "english/prose",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 160,
+          "decoded_bytes": 160,
+          "tokens": 39,
+          "encode_ids_sha256": "b6ade41edf1d1d03a0eca7ed425c4c3058779ca9de996a212a5c954dea78afaa",
+          "decode_text_sha256": "0ed39dff75b1875eeb23165be89454362d676639849bd8320c11de2886db17dc",
+          "encode": {
+            "ops_per_rep": 380,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 45109.142105263156,
+              "min": 41227.413157894734,
+              "max": 54422.20526315789,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1156.644669365722,
+              "min": 1057.1131578947368,
+              "max": 1395.4411605937921,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 864569.7563698431,
+              "min": 716619.251487807,
+              "max": 945972.5219876377,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 54,
+              "min": 54,
+              "max": 54,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 5760,
+              "min": 5760,
+              "max": 5760.042105263158,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 3194.946533203125,
+              "min": 3131.614501953125,
+              "max": 4256.584716796875,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 81.9217059795673,
+              "min": 80.29780774238782,
+              "max": 109.14319786658653,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 12206777.044528557,
+              "min": 9162275.06200039,
+              "max": 12453640.11939416,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 4,
+              "min": 4,
+              "max": 4,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 608,
+              "min": 608,
+              "max": 608,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "english/contractions",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 144,
+          "decoded_bytes": 144,
+          "tokens": 42,
+          "encode_ids_sha256": "61664c02d0448116c6a9ca501b8de98821ebccb351c42dfc3956c2694cb754d7",
+          "decode_text_sha256": "63996ca0bd9c774b47fd0cccce1ec71d1a0a7d824e200faf375da0d1143bbd0d",
+          "encode": {
+            "ops_per_rep": 566,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 40971.92402826855,
+              "min": 34707.28445229682,
+              "max": 44628.07950530035,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 975.5220006730607,
+              "min": 826.3639155308767,
+              "max": 1062.5733215547702,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1025092.2063367619,
+              "min": 941111.525872669,
+              "max": 1210120.6032908335,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 57,
+              "min": 57,
+              "max": 57,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 4944,
+              "min": 4944,
+              "max": 4944.028268551237,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 3055.989990234375,
+              "min": 2705.806640625,
+              "max": 3756.120849609375,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 72.76166643415179,
+              "min": 64.42396763392857,
+              "max": 89.43144880022321,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 13743500.513487896,
+              "min": 11181748.852507733,
+              "max": 15522173.450760191,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 4,
+              "min": 4,
+              "max": 4,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 592,
+              "min": 592,
+              "max": 592,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "english/case-numbers",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 93,
+          "decoded_bytes": 93,
+          "tokens": 60,
+          "encode_ids_sha256": "b2f276ee1317549287334ed5aa2d96273ec860af44e81cee566bfb882091b264",
+          "decode_text_sha256": "e6e9f059a20cc93f47e8a2568d1a7183604b6495b7347286f4692dc0d3871924",
+          "encode": {
+            "ops_per_rep": 750,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 32818.365333333335,
+              "min": 27846.481333333333,
+              "max": 33895.14,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 546.9727555555556,
+              "min": 464.10802222222225,
+              "max": 564.919,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1828244.6243310755,
+              "min": 1770165.280332225,
+              "max": 2154670.7923983787,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 153,
+              "min": 153,
+              "max": 153,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 7240.021333333333,
+              "min": 7240,
+              "max": 7240.021333333333,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 1830.771484375,
+              "min": 1738.86572265625,
+              "max": 2680.109130859375,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 30.512858072916668,
+              "min": 28.981095377604166,
+              "max": 44.66848551432292,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 32773068.901323408,
+              "min": 22387148.086302385,
+              "max": 34505252.026214786,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 288,
+              "min": 288,
+              "max": 288,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "code/go",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 377,
+          "decoded_bytes": 377,
+          "tokens": 137,
+          "encode_ids_sha256": "5c6b4739b1184ce6a792c0ee5e93c05037f6616a7b466e6ccaca1eb586ef5a3b",
+          "decode_text_sha256": "374212e3ad557c966696318fb3155d005cb13f91fd8ddfc79f46aaefc9d08dc7",
+          "encode": {
+            "ops_per_rep": 197,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 102785.24873096446,
+              "min": 96804.83756345177,
+              "max": 127145.43654822336,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 750.2572900070398,
+              "min": 706.6046537478231,
+              "max": 928.0688799140391,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1332876.08573669,
+              "min": 1077506.2300253224,
+              "max": 1415218.5308942012,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 115,
+              "min": 115,
+              "max": 115,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 13952,
+              "min": 13952,
+              "max": 13952.081218274112,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 2306,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 8232.10537727667,
+              "min": 7308.103209019948,
+              "max": 9744.277536860363,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 60.08836041807788,
+              "min": 53.343819043941224,
+              "max": 71.12611340773988,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 16642158.199063541,
+              "min": 14059533.86300426,
+              "max": 18746314.341990847,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 5,
+              "min": 5,
+              "max": 5,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1344,
+              "min": 1344,
+              "max": 1344,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "code/python",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 282,
+          "decoded_bytes": 282,
+          "tokens": 94,
+          "encode_ids_sha256": "fc80e59f4b9d4cea56783cca2daa209d7257a7b5b2b72e10d7e3fca235451c59",
+          "decode_text_sha256": "c8dc6de6175cb1a73ca60de928e4f655182594aa37f7af99b9f3e5766d99d3be",
+          "encode": {
+            "ops_per_rep": 256,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 76454.74609375,
+              "min": 74191.51953125,
+              "max": 101039.51171875,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 813.3483626994681,
+              "min": 789.271484375,
+              "max": 1074.8884225398936,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1229485.4773925445,
+              "min": 930329.1197769747,
+              "max": 1266991.1681807046,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 105,
+              "min": 105,
+              "max": 105,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 9952,
+              "min": 9952,
+              "max": 9952,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 2642,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 5795.173732021196,
+              "min": 5363.77781983346,
+              "max": 7200.400075700227,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 61.65078438320421,
+              "min": 57.061466168441065,
+              "max": 76.60000080532156,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 16220393.787437914,
+              "min": 13054830.149956446,
+              "max": 17524961.53968559,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 5,
+              "min": 5,
+              "max": 5,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1248,
+              "min": 1248,
+              "max": 1248,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "code/json",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 259,
+          "decoded_bytes": 259,
+          "tokens": 113,
+          "encode_ids_sha256": "f7a35a155b762e78b6ac6dd1af11cbb104e2615f98cbbbbe8f4680ede2523183",
+          "decode_text_sha256": "30e3998c19ef234b3f526f23acb67f4524461583f7596ddb1f4dcc0ed75c1ce8",
+          "encode": {
+            "ops_per_rep": 197,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 81078.89340101523,
+              "min": 67007.22842639594,
+              "max": 104822.10659898477,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 717.5123309824356,
+              "min": 592.9843223574862,
+              "max": 927.6292619379183,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1393704.2707416264,
+              "min": 1078016.8770343568,
+              "max": 1686385.225201857,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 162,
+              "min": 162,
+              "max": 162,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 12224,
+              "min": 12224,
+              "max": 12224,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 3140,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 5487.814331210191,
+              "min": 4997.257643312102,
+              "max": 6274.9614649681525,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 48.564728594780455,
+              "min": 44.22351896736374,
+              "max": 55.53063243334648,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 20591075.641416766,
+              "min": 18008078.715838537,
+              "max": 22612402.254510418,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 5,
+              "min": 5,
+              "max": 5,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1248,
+              "min": 1248,
+              "max": 1248,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "code/shell-diff",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 278,
+          "decoded_bytes": 278,
+          "tokens": 116,
+          "encode_ids_sha256": "96771a5df4da6ba5c0598dac00f6d36f533b9639d14aee3548c1f73adf4e9bad",
+          "decode_text_sha256": "30af69fdc2a9e64a095cfc6056e111c54400bcfdc4eb97a37a7260bbc5ec4f53",
+          "encode": {
+            "ops_per_rep": 257,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 84952.22957198444,
+              "min": 74040.70817120622,
+              "max": 93500.51750972762,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 732.3468066550383,
+              "min": 638.2819669931571,
+              "max": 806.038944049376,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1365473.2852150416,
+              "min": 1240634.8444855567,
+              "max": 1566705.7064307143,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 127,
+              "min": 127,
+              "max": 127,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 12760.03112840467,
+              "min": 12760.03112840467,
+              "max": 12760.03112840467,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 3237,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 6424.699104108743,
+              "min": 5640.185974667902,
+              "max": 7321.288847698486,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 55.38533710438572,
+              "min": 48.62229288506812,
+              "max": 63.1145590318835,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 18055320.27574884,
+              "min": 15844204.813263945,
+              "max": 20566697.715464987,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 5,
+              "min": 5,
+              "max": 5,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1248,
+              "min": 1248,
+              "max": 1248,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "emoji/zwj",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 105,
+          "decoded_bytes": 105,
+          "tokens": 71,
+          "encode_ids_sha256": "b96d92e623d970f36f6618ece82bb60f67448a9736277da345d1eadd61883211",
+          "decode_text_sha256": "befbcaabe83dee4d1815f7d6bd477fd4e5201120c661987bc76e905eefeaf76a",
+          "encode": {
+            "ops_per_rep": 723,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 27635.24204702628,
+              "min": 22967.340248962657,
+              "max": 30997.716459197785,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 389.2287612257223,
+              "min": 323.4836654783473,
+              "max": 436.5875557633491,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2569183.214649644,
+              "min": 2290491.3042048477,
+              "max": 3091346.1998807974,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 32,
+              "min": 32,
+              "max": 32,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 6000,
+              "min": 6000,
+              "max": 6000.022130013831,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 2559.091796875,
+              "min": 2402.461669921875,
+              "max": 3145.773681640625,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 36.04354643485915,
+              "min": 33.8374883087588,
+              "max": 44.30667157240317,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 27744217.72861008,
+              "min": 22569964.39838328,
+              "max": 29553020.923871316,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 304,
+              "min": 304,
+              "max": 304,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "emoji/symbols",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 96,
+          "decoded_bytes": 96,
+          "tokens": 52,
+          "encode_ids_sha256": "399dbffcafbf800922bc0bf6a000f1e5fa8a3fa7501b8ebd02d16cb224a67bc4",
+          "decode_text_sha256": "43369963c9cb6eece19f026498cc50cd0b6161e7b6a3e35c7f24ad95f0d59fc6",
+          "encode": {
+            "ops_per_rep": 716,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 25788.36033519553,
+              "min": 24579.145251396647,
+              "max": 34547.0530726257,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 495.9300064460679,
+              "min": 472.6758702191663,
+              "max": 664.3664052428019,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2016413.5805497977,
+              "min": 1505193.5078423119,
+              "max": 2115614.6590185123,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 60,
+              "min": 60,
+              "max": 60,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3960,
+              "min": 3960,
+              "max": 3960,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 2243.78564453125,
+              "min": 2116.914794921875,
+              "max": 2742.509033203125,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 43.14972393329327,
+              "min": 40.70989990234375,
+              "max": 52.74055833082933,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 23175119.301943537,
+              "min": 18960739.735200208,
+              "max": 24564049.589874525,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 288,
+              "min": 288,
+              "max": 288,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "emoji/combining",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 45,
+          "encode_ids_sha256": "4205b5dc5b6fd3eb2a5333ab95c81dbf94dba83f54d4804c59403f1e535260e5",
+          "decode_text_sha256": "63b5c22e91a21296708e609e8ab13f883b37aaa8cf5b49708041ac941aab26ae",
+          "encode": {
+            "ops_per_rep": 1153,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 21495.824804856897,
+              "min": 17841.144839549004,
+              "max": 22460.824804856897,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 477.6849956634866,
+              "min": 396.4698853233112,
+              "max": 499.12944010793103,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2093429.7896693142,
+              "min": 2003488.3131392961,
+              "max": 2522259.6646515164,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 44,
+              "min": 44,
+              "max": 44,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 4504.006938421509,
+              "min": 4504.006938421509,
+              "max": 4504.006938421509,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 1407.432373046875,
+              "min": 1384.82958984375,
+              "max": 2071.21875,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 31.276274956597224,
+              "min": 30.773990885416666,
+              "max": 46.02708333333333,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 31973117.04759349,
+              "min": 21726338.659303855,
+              "max": 32494972.904989228,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3,
+              "min": 3,
+              "max": 3,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 272,
+              "min": 272,
+              "max": 272,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "whitespace/tabs-crlf",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 51,
+          "decoded_bytes": 51,
+          "tokens": 20,
+          "encode_ids_sha256": "e620376a410d714c5015160e048b4875b428d4d8661af2f4edcdb2b35a203eb1",
+          "decode_text_sha256": "290cd1e03af02b5562b1b804ce5482c5343ab9f1f5c28eb0fdc5ef1bfba04680",
+          "encode": {
+            "ops_per_rep": 1440,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 17491.8625,
+              "min": 13714.21875,
+              "max": 17875.63888888889,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 874.593125,
+              "min": 685.7109375,
+              "max": 893.7819444444445,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1143388.818657819,
+              "min": 1118841.1292214885,
+              "max": 1458340.454136332,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 43,
+              "min": 43,
+              "max": 43,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2656,
+              "min": 2656,
+              "max": 2656.011111111111,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 906.85546875,
+              "min": 905.525634765625,
+              "max": 1134.2529296875,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 45.3427734375,
+              "min": 45.27628173828125,
+              "max": 56.712646484375,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 22054231.00945489,
+              "min": 17632751.45827504,
+              "max": 22086619.342561793,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 2,
+              "max": 2,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 128,
+              "min": 128,
+              "max": 128,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "whitespace/edges",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 39,
+          "decoded_bytes": 39,
+          "tokens": 8,
+          "encode_ids_sha256": "e764b8776eba26214daf07c08ad69b61b3b642d091af1b9db0c0d5fc3f903a75",
+          "decode_text_sha256": "19fcfd49b85d605efcb98a882edf63c4ee851ae805d5ef14746282d380a8d0b3",
+          "encode": {
+            "ops_per_rep": 1797,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 13281.279910962716,
+              "min": 11205.759599332221,
+              "max": 14653.685587089594,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1660.1599888703395,
+              "min": 1400.7199499165276,
+              "max": 1831.7106983861993,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 602351.5846086936,
+              "min": 545937.7405400508,
+              "max": 713918.5816976423,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 27,
+              "min": 27,
+              "max": 27,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2520,
+              "min": 2520,
+              "max": 2520,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 729.979736328125,
+              "min": 727.193115234375,
+              "max": 978.395751953125,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 91.24746704101562,
+              "min": 90.89913940429688,
+              "max": 122.29946899414062,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 10959208.320275906,
+              "min": 8176650.383068385,
+              "max": 11001204.263906697,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 2,
+              "max": 2,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 112,
+              "min": 112,
+              "max": 112,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "whitespace/unicode",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 58,
+          "decoded_bytes": 58,
+          "tokens": 21,
+          "encode_ids_sha256": "bc41ce2b3c576c51545da316ce2a311d72490ad0bd526f9b416007730d79669a",
+          "decode_text_sha256": "1d6935ac17cc8d6ec539c8c3f186d520b2645253c636b3de67f20bed127d2ecc",
+          "encode": {
+            "ops_per_rep": 1172,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 21008.056313993173,
+              "min": 17295.389078498294,
+              "max": 22635.139931740614,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1000.3836339996749,
+              "min": 823.5899561189664,
+              "max": 1077.8638062733626,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 999616.5131189312,
+              "min": 927760.997428264,
+              "max": 1214196.4488157884,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 37,
+              "min": 37,
+              "max": 37,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3464,
+              "min": 3464,
+              "max": 3464.0136518771333,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 1139.752197265625,
+              "min": 1099.006591796875,
+              "max": 1349.541015625,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 54.27391415550595,
+              "min": 52.33364722842262,
+              "max": 64.26385788690476,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 18425057.701473195,
+              "min": 15560846.06311463,
+              "max": 19108165.644088645,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 2,
+              "max": 2,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 128,
+              "min": 128,
+              "max": 128,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "chat/chatml-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 218,
+          "decoded_bytes": 218,
+          "tokens": 57,
+          "encode_ids_sha256": "673c60079ef537637f26ecf23d1133d31fb75333dd4fee325dc399014aab068c",
+          "decode_text_sha256": "bd65031d9d826c3593542a6111838b80220bc9686ebb8030af8425e8ec092485",
+          "encode": {
+            "ops_per_rep": 324,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 60728.333333333336,
+              "min": 50036.358024691355,
+              "max": 66768.35802469136,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1065.4093567251462,
+              "min": 877.8308425384448,
+              "max": 1171.3747021875677,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 938606.3616653401,
+              "min": 853697.7946787465,
+              "max": 1139171.6393881487,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 132,
+              "min": 132,
+              "max": 132,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 11768,
+              "min": 11768,
+              "max": 11768.04938271605,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 3845.1376953125,
+              "min": 3355.59423828125,
+              "max": 4630.130859375,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 67.45855605811404,
+              "min": 58.870074355811404,
+              "max": 81.23036595394737,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 14823916.467149436,
+              "min": 12310667.177923813,
+              "max": 16986559.146434717,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 6,
+              "min": 6,
+              "max": 6,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 720,
+              "min": 720,
+              "max": 720,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "chat/multiturn-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 651,
+          "decoded_bytes": 651,
+          "tokens": 211,
+          "encode_ids_sha256": "4dad90c43b547a0bcd9f490d8f6dcad6cec9e94f5b72222e43f369242b90af1d",
+          "decode_text_sha256": "d631947760c045030aa3ea1311d2c3029aa0a62ae71ce6ab2131a277c379a4e5",
+          "encode": {
+            "ops_per_rep": 109,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 209811.90825688074,
+              "min": 165456.54128440368,
+              "max": 226798.83486238532,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 994.3692334449324,
+              "min": 784.1542240966999,
+              "max": 1074.8759946084613,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1005662.6516244475,
+              "min": 930339.876428503,
+              "max": 1275259.3421937397,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 352,
+              "min": 352,
+              "max": 352,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 36752.07339449541,
+              "min": 36752.07339449541,
+              "max": 36752.07339449541,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1339,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 13388.976848394324,
+              "min": 10956.65421956684,
+              "max": 14781.042569081405,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 63.454866580067886,
+              "min": 51.92727118278123,
+              "max": 70.05233445062277,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 15759232.567894403,
+              "min": 14275041.764737505,
+              "max": 19257703.654021278,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 8,
+              "min": 8,
+              "max": 8,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2608,
+              "min": 2608,
+              "max": 2608,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "long/1k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 6360,
+          "decoded_bytes": 6360,
+          "tokens": 1271,
+          "encode_ids_sha256": "f25cbf174d98cc19eaa887b9295041980c927c06b5c82cebc4fafbe1075f9cd4",
+          "decode_text_sha256": "3ea1644ec1e2e6801827c98ec35108e21d2fd6b6e27c736ff7cd88ec0b68cdcf",
+          "encode": {
+            "ops_per_rep": 9,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 2111915.222222222,
+              "min": 2016363,
+              "max": 2473371.4444444445,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1661.6170119765711,
+              "min": 1586.4382376081826,
+              "max": 1946.0042835912232,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 601823.4002132977,
+              "min": 513873.48344093346,
+              "max": 630342.8499729463,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 1172,
+              "min": 1172,
+              "max": 1172,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 161256.88888888888,
+              "min": 161256.88888888888,
+              "max": 161256.88888888888,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 149,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 141621.79194630872,
+              "min": 127498.96644295302,
+              "max": 148328.68456375838,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 111.42548540228853,
+              "min": 100.31389964040363,
+              "max": 116.7023482012261,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 8974607.527080707,
+              "min": 8568807.872449422,
+              "max": 9968708.260617036,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 31296,
+              "min": 31296,
+              "max": 31296,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "long/4k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 19080,
+          "decoded_bytes": 19080,
+          "tokens": 3815,
+          "encode_ids_sha256": "83a9c179e452e8f97af7d4452c702c487229dea527c236c48ee01d92168e3ae7",
+          "decode_text_sha256": "74ab2c840527dcc1358fe1e991464f54677c5ffef0db19c56663c03851585cc7",
+          "encode": {
+            "ops_per_rep": 3,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 6247440.333333333,
+              "min": 6007150.666666667,
+              "max": 7926765,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1637.5990388816076,
+              "min": 1574.6135430318918,
+              "max": 2077.788990825688,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 610650.0897087399,
+              "min": 481280.82515376696,
+              "max": 635076.4633171621,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 3446,
+              "min": 3446,
+              "max": 3446,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 531002.6666666666,
+              "min": 531002.6666666666,
+              "max": 531002.6666666666,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 53,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 427469.11320754717,
+              "min": 380343.96226415096,
+              "max": 438832.8301886792,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 112.04957095872795,
+              "min": 99.6969756917827,
+              "max": 115.02826479388708,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 8924621.410360754,
+              "min": 8693515.474582233,
+              "max": 10030394.533647051,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 16,
+              "min": 16,
+              "max": 16,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 105152,
+              "min": 105152,
+              "max": 105152,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "long/8k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 38160,
+          "decoded_bytes": 38160,
+          "tokens": 7631,
+          "encode_ids_sha256": "4066c4eb6b229a22ce9eac14f6cb23b28fa16983d390cf20d27ca1b33560310d",
+          "decode_text_sha256": "9a9eb185ca976ad4e7e0ddde303e447ff4b0bcdbd8cd2efe4f2a6a78c8199fe9",
+          "encode": {
+            "ops_per_rep": 1,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 13163911,
+              "min": 12120285,
+              "max": 17481235,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1725.0571353688902,
+              "min": 1588.2957672651028,
+              "max": 2290.818372428253,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 579690.9444313319,
+              "min": 436525.2226172807,
+              "max": 629605.6569626869,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 6851,
+              "min": 6851,
+              "max": 6851,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1060848,
+              "min": 1060848,
+              "max": 1060848,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 27,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 841758.8888888889,
+              "min": 769797.5555555555,
+              "max": 918286.5925925926,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 110.30780879162481,
+              "min": 100.87767731038599,
+              "max": 120.33633764809233,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 9065541.333424853,
+              "min": 8310041.833950169,
+              "max": 9912995.884343619,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 18,
+              "min": 18,
+              "max": 18,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 195264,
+              "min": 195264,
+              "max": 195264,
+              "n": 7
+            }
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        }
+      ]
+    },
+    {
+      "name": "goinfer",
+      "kind": "go-legacy",
+      "version": "v0.27.0",
+      "status": "declined",
+      "reason": "GGUF tokenizer.ggml.pre=\"smollm\" is not a known pre-tokenizer; falling back to cl100k with a 1-digit cap, so this model's token ids may differ from HF and llama.cpp",
+      "summary": {
+        "parity": {
+          "cases": 23,
+          "matched": 0,
+          "mismatched": 0,
+          "declined": 23,
+          "skipped": 0
+        },
+        "tokens": 0,
+        "encode": {
+          "cases": 0,
+          "tokens": 0,
+          "ns_per_token": 0,
+          "tokens_per_second": 0
+        },
+        "decode": {
+          "cases": 0,
+          "tokens": 0,
+          "ns_per_token": 0,
+          "tokens_per_second": 0
+        }
+      }
+    },
+    {
+      "name": "llama",
+      "kind": "llama.cpp",
+      "version": "b13368",
+      "status": "ok",
+      "peak_rss_bytes": 49094656,
+      "alloc_source": "go-memstats",
+      "summary": {
+        "parity": {
+          "cases": 23,
+          "matched": 23,
+          "mismatched": 0,
+          "declined": 0,
+          "skipped": 0,
+          "decode_matched": 23
+        },
+        "tokens": 14106,
+        "encode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 3906.9146648155415,
+          "tokens_per_second": 255956.44793721475,
+          "allocs_per_token": 0.028782385081348266,
+          "alloc_bytes_per_token": 23.871855465002596
+        },
+        "decode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 1191.687818973903,
+          "tokens_per_second": 839145.9441626626,
+          "allocs_per_token": 8.807700467503762,
+          "alloc_bytes_per_token": 455.76160883744376
+        },
+        "buckets": [
+          {
+            "bucket": "cjk",
+            "cases": 5,
+            "tokens": 303,
+            "encode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 704.9703433711358,
+              "tokens_per_second": 1418499.3871061953,
+              "allocs_per_token": 0.2706413331930649,
+              "alloc_bytes_per_token": 22.839311303432023
+            },
+            "decode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 1129.0415312030352,
+              "tokens_per_second": 885707.0110914904,
+              "allocs_per_token": 8.43602444502399,
+              "alloc_bytes_per_token": 436.6205793130231
+            }
+          },
+          {
+            "bucket": "english",
+            "cases": 3,
+            "tokens": 141,
+            "encode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 811.0227964776077,
+              "tokens_per_second": 1233010.9638633444,
+              "allocs_per_token": 0.2553191489361702,
+              "alloc_bytes_per_token": 21.61736375065382
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 1161.2191765358857,
+              "tokens_per_second": 861163.8700139021,
+              "allocs_per_token": 8.716699290982367,
+              "alloc_bytes_per_token": 442.4663312211937
+            }
+          },
+          {
+            "bucket": "code",
+            "cases": 4,
+            "tokens": 460,
+            "encode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 2297.9471802779594,
+              "tokens_per_second": 435171.01201561996,
+              "allocs_per_token": 0.2,
+              "alloc_bytes_per_token": 24.48695652173913
+            },
+            "decode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 1229.4366618804304,
+              "tokens_per_second": 813380.6571787881,
+              "allocs_per_token": 8.643850482516395,
+              "alloc_bytes_per_token": 442.46085534364425
+            }
+          },
+          {
+            "bucket": "emoji",
+            "cases": 3,
+            "tokens": 168,
+            "encode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 593.4809413675955,
+              "tokens_per_second": 1684974.0746444815,
+              "allocs_per_token": 0.27976190476190477,
+              "alloc_bytes_per_token": 22.476301808558382
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 1150.2913237800053,
+              "tokens_per_second": 869344.990548891,
+              "allocs_per_token": 8.500376497739135,
+              "alloc_bytes_per_token": 436.4551667136283
+            }
+          },
+          {
+            "bucket": "whitespace",
+            "cases": 3,
+            "tokens": 49,
+            "encode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 1025.128701707999,
+              "tokens_per_second": 975487.271338583,
+              "allocs_per_token": 0.7346938775510204,
+              "alloc_bytes_per_token": 41.63295656544351
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 1150.2840867372208,
+              "tokens_per_second": 869350.4600559141,
+              "allocs_per_token": 8.939111294840568,
+              "alloc_bytes_per_token": 440.677273044133
+            }
+          },
+          {
+            "bucket": "chat",
+            "cases": 2,
+            "tokens": 268,
+            "encode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 1750.8721122459783,
+              "tokens_per_second": 571143.9419280161,
+              "allocs_per_token": 0.16417910447761194,
+              "alloc_bytes_per_token": 31.791044776119403
+            },
+            "decode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 1319.5214906329597,
+              "tokens_per_second": 757850.4837540092,
+              "allocs_per_token": 8.649633808628309,
+              "alloc_bytes_per_token": 443.31126187245593
+            }
+          },
+          {
+            "bucket": "long",
+            "cases": 3,
+            "tokens": 12717,
+            "encode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 4176.044074860423,
+              "tokens_per_second": 239461.07418260982,
+              "allocs_per_token": 0.005425807973578675,
+              "alloc_bytes_per_token": 23.68231501140206
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 1190.1652433750098,
+              "tokens_per_second": 840219.4615969888,
+              "allocs_per_token": 8.830376661162223,
+              "alloc_bytes_per_token": 457.42175041283326
+            }
+          }
+        ]
+      },
+      "cases": [
+        {
+          "id": "cjk/plain",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 54,
+          "decoded_bytes": 54,
+          "tokens": 36,
+          "encode_ids_sha256": "4f230fc0a8d286a8bbb6e90d52b711a89c971d7cbdc9f2a707957e4bb39a94a3",
+          "decode_text_sha256": "6971c2024bc98d9984f705b85c11ba7f5459a6f69db21af896f640b218df4578",
+          "encode": {
+            "ops_per_rep": 1044,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 20803.450191570882,
+              "min": 17043.31417624521,
+              "max": 23710.188697318008,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 577.8736164325245,
+              "min": 473.4253937845892,
+              "max": 658.616352703278,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1730482.187737611,
+              "min": 1518334.6054125736,
+              "max": 2112265.2336114543,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.00191570881226,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 840,
+              "min": 840,
+              "max": 840.1455938697318,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 573,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 39859.1797556719,
+              "min": 38802.07329842932,
+              "max": 40923.2705061082,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1107.1994376575528,
+              "min": 1077.8353694008144,
+              "max": 1136.7575140585611,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 903179.6494727731,
+              "min": 879695.0867997376,
+              "max": 927785.4748410378,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 307.01396160558465,
+              "min": 307.0104712041885,
+              "max": 307.0157068062827,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 15672.96335078534,
+              "min": 15672.726003490401,
+              "max": 15673.01919720768,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/punctuation",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 81,
+          "decoded_bytes": 81,
+          "tokens": 36,
+          "encode_ids_sha256": "7c79d9b931d574612207173f3f43e4475c4c3b7ee68a57341bdbcf778b10bb1f",
+          "decode_text_sha256": "5b17602768a65e036b4c794a4ab9a348306e038a740721b1beb93e5f9e05f251",
+          "encode": {
+            "ops_per_rep": 813,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 22211.47970479705,
+              "min": 21286.166051660515,
+              "max": 31222.61131611316,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 616.9855473554736,
+              "min": 591.2823903239032,
+              "max": 867.2947587809211,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1620783.5082786053,
+              "min": 1153010.5421202022,
+              "max": 1691239.2730860836,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12.002460024600246,
+              "min": 12,
+              "max": 12.00861008610086,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 872.1771217712177,
+              "min": 872.009840098401,
+              "max": 878.8683886838868,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 414,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 42058.19565217391,
+              "min": 40786.69806763285,
+              "max": 56649.352657004834,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1168.2832125603863,
+              "min": 1132.9638352120237,
+              "max": 1573.5931293612455,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 855956.8341382049,
+              "min": 635488.285593825,
+              "max": 882640.7065436994,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 316.0144927536232,
+              "min": 316.0096618357488,
+              "max": 316.0144927536232,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 15816.985507246376,
+              "min": 15816.695652173914,
+              "max": 15817.024154589371,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/rare",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 52,
+          "encode_ids_sha256": "e11f950f1d78cc13ee3c78531de5b3bd92814700fdedc21bc0625c29520cc7a2",
+          "decode_text_sha256": "6d8152298dfa96f511b126b2ccabcbfd4f1117a9e0834fba7ed1ff72abbad7c8",
+          "encode": {
+            "ops_per_rep": 1073,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 17513.79962721342,
+              "min": 16158.912395153775,
+              "max": 21373.087604846227,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 336.80383898487344,
+              "min": 310.74831529141875,
+              "max": 411.0209154778121,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2969087.29726478,
+              "min": 2432966.2125283806,
+              "max": 3218038.363497493,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12.001863932898416,
+              "min": 12,
+              "max": 12.001863932898416,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 984.1342031686859,
+              "min": 984.0074557315936,
+              "max": 984.1342031686859,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 426,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 58312.19483568075,
+              "min": 56571.04460093897,
+              "max": 60441.894366197186,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1121.3883622246299,
+              "min": 1087.904703864211,
+              "max": 1162.344122426869,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 891751.7192849965,
+              "min": 860330.4139501225,
+              "max": 919198.1581181003,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 431.018779342723,
+              "min": 431.01408450704224,
+              "max": 431.018779342723,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 22713.31455399061,
+              "min": 22712.99530516432,
+              "max": 22713.352112676057,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/ja-ko",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 150,
+          "decoded_bytes": 150,
+          "tokens": 107,
+          "encode_ids_sha256": "656e93847fee5959b3c21616a4c04965ba3c4706b704c4be0fc5864e1c5f112e",
+          "decode_text_sha256": "e78e55d69d0dcb100b2ee947a767b7831e182597b1e65034afa8d1b8e7cf6b08",
+          "encode": {
+            "ops_per_rep": 241,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 81534.47717842324,
+              "min": 74577.21991701245,
+              "max": 90301.60995850622,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 762.0044596114321,
+              "min": 696.9833637103967,
+              "max": 843.9402799860394,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1312328.277592927,
+              "min": 1184917.966015963,
+              "max": 1434754.4748794169,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.008298755186722,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2384,
+              "min": 2384,
+              "max": 2384.630705394191,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 97,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 119792.84536082474,
+              "min": 112488.43298969071,
+              "max": 123559.84536082474,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1119.5593024376144,
+              "min": 1051.2937662587917,
+              "max": 1154.76490991425,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 893208.6025480757,
+              "min": 865977.1278244483,
+              "max": 951208.9123848518,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 893.0412371134021,
+              "min": 893.020618556701,
+              "max": 893.0412371134021,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 46730.886597938144,
+              "min": 46729.64948453608,
+              "max": 46731.21649484536,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/mixed",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 115,
+          "decoded_bytes": 115,
+          "tokens": 72,
+          "encode_ids_sha256": "809755de14e303077a081737d91fb826139d1a1b195d61fb06a3ddba6c77e7de",
+          "decode_text_sha256": "44cfa4d142d7a1984af6092c613798d74fab93a0c499460dedf7bf4d5f29e4ed",
+          "encode": {
+            "ops_per_rep": 327,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 71542.80733944954,
+              "min": 56564.34862385321,
+              "max": 83524.69418960245,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 993.6501019367993,
+              "min": 785.6159531090724,
+              "max": 1160.0651970778117,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1006390.4769403472,
+              "min": 862020.5161908021,
+              "max": 1272886.5752311973,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.00611620795107,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1840,
+              "min": 1840,
+              "max": 1840.4159021406729,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 297,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 82077.16835016834,
+              "min": 78534.5925925926,
+              "max": 150562.91919191918,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1139.9606715301159,
+              "min": 1090.758230452675,
+              "max": 2091.151655443322,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 877223.2454806943,
+              "min": 478205.39337592956,
+              "max": 916793.4488882936,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 609.026936026936,
+              "min": 609.020202020202,
+              "max": 609.026936026936,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 31361.88552188552,
+              "min": 31361.37373737374,
+              "max": 31361.88552188552,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/prose",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 160,
+          "decoded_bytes": 160,
+          "tokens": 39,
+          "encode_ids_sha256": "b6ade41edf1d1d03a0eca7ed425c4c3058779ca9de996a212a5c954dea78afaa",
+          "decode_text_sha256": "0ed39dff75b1875eeb23165be89454362d676639849bd8320c11de2886db17dc",
+          "encode": {
+            "ops_per_rep": 369,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 50140.70189701897,
+              "min": 46315,
+              "max": 69201.83739837399,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1285.6590230004863,
+              "min": 1187.5641025641025,
+              "max": 1774.4060871377947,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 777811.2097453243,
+              "min": 563568.8511489779,
+              "max": 842059.8078376336,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.005420054200542,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 984.0216802168022,
+              "min": 984.0216802168022,
+              "max": 984.390243902439,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 401,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 45273.72817955112,
+              "min": 43530.86783042394,
+              "max": 46587.02493765586,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1160.8648251166956,
+              "min": 1116.1760982159983,
+              "max": 1194.5391009655348,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 861426.7383797037,
+              "min": 837142.9609894807,
+              "max": 895915.9774145994,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 352.0149625935162,
+              "min": 352.00997506234415,
+              "max": 352.0149625935162,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 17489.05735660848,
+              "min": 17488.718204488778,
+              "max": 17489.05735660848,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/contractions",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 144,
+          "decoded_bytes": 144,
+          "tokens": 42,
+          "encode_ids_sha256": "61664c02d0448116c6a9ca501b8de98821ebccb351c42dfc3956c2694cb754d7",
+          "decode_text_sha256": "63996ca0bd9c774b47fd0cccce1ec71d1a0a7d824e200faf375da0d1143bbd0d",
+          "encode": {
+            "ops_per_rep": 485,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 38039.67422680413,
+              "min": 35919.051546391755,
+              "max": 55101.0824742268,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 905.7065292096221,
+              "min": 855.2155130093275,
+              "max": 1311.930535100638,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1104110.4019341283,
+              "min": 762235.4791241215,
+              "max": 1169295.9082105581,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.004123711340206,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1000.0164948453609,
+              "min": 1000.0164948453609,
+              "max": 1000.2969072164949,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 347,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 49719.99135446686,
+              "min": 47457.11527377521,
+              "max": 50577.29971181556,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1183.8093179634966,
+              "min": 1129.9313160422669,
+              "max": 1204.2214217098942,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 844730.637633683,
+              "min": 830412.0670599624,
+              "max": 885009.5450957421,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 378.01729106628244,
+              "min": 378.0115273775216,
+              "max": 378.01729106628244,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 18721.175792507205,
+              "min": 18720.876080691643,
+              "max": 18721.221902017292,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/case-numbers",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 93,
+          "decoded_bytes": 93,
+          "tokens": 60,
+          "encode_ids_sha256": "b2f276ee1317549287334ed5aa2d96273ec860af44e81cee566bfb882091b264",
+          "decode_text_sha256": "e6e9f059a20cc93f47e8a2568d1a7183604b6495b7347286f4692dc0d3871924",
+          "encode": {
+            "ops_per_rep": 791,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 26173.838179519596,
+              "min": 22253.073324905185,
+              "max": 34561.494310998736,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 436.2306363253266,
+              "min": 370.8845554150864,
+              "max": 576.0249051833123,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2292365.3607268254,
+              "min": 1736036.0480971967,
+              "max": 2696256.787724203,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.002528445006321,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1064.0101137800252,
+              "min": 1064.0101137800252,
+              "max": 1064.1820480404551,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 358,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 68738.1843575419,
+              "min": 64055.790502793294,
+              "max": 86035.7625698324,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1145.6364059590317,
+              "min": 1067.5965083798883,
+              "max": 1433.9293761638733,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 872877.2888138824,
+              "min": 697384.4155946195,
+              "max": 936683.4680993215,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 499.0223463687151,
+              "min": 499.01675977653633,
+              "max": 499.0223463687151,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 26177.519553072627,
+              "min": 26177.13966480447,
+              "max": 26177.519553072627,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/go",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 377,
+          "decoded_bytes": 377,
+          "tokens": 137,
+          "encode_ids_sha256": "5c6b4739b1184ce6a792c0ee5e93c05037f6616a7b466e6ccaca1eb586ef5a3b",
+          "decode_text_sha256": "374212e3ad557c966696318fb3155d005cb13f91fd8ddfc79f46aaefc9d08dc7",
+          "encode": {
+            "ops_per_rep": 85,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 361563.3294117647,
+              "min": 218661.17647058822,
+              "max": 390596.91764705884,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 2639.1483898668957,
+              "min": 1596.0669815371402,
+              "max": 2851.072391584371,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 378910.1074572145,
+              "min": 350745.2153623814,
+              "max": 626540.1211651656,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.023529411764706,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3216,
+              "min": 3216,
+              "max": 3217.6,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 137,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 191097.63503649636,
+              "min": 164057.97810218978,
+              "max": 286059.42335766426,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1394.8732484415793,
+              "min": 1197.5034897970056,
+              "max": 2088.024988012148,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 716911.017626332,
+              "min": 478921.47160174797,
+              "max": 835070.6353010418,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 1177.043795620438,
+              "min": 1177.043795620438,
+              "max": 1177.058394160584,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 60483.32846715328,
+              "min": 60483.09489051095,
+              "max": 60484.32116788321,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/python",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 282,
+          "decoded_bytes": 282,
+          "tokens": 94,
+          "encode_ids_sha256": "fc80e59f4b9d4cea56783cca2daa209d7257a7b5b2b72e10d7e3fca235451c59",
+          "decode_text_sha256": "c8dc6de6175cb1a73ca60de928e4f655182594aa37f7af99b9f3e5766d99d3be",
+          "encode": {
+            "ops_per_rep": 112,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 359939.66964285716,
+              "min": 165285.24107142858,
+              "max": 406215.98214285716,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 3829.145421732523,
+              "min": 1758.353628419453,
+              "max": 4321.446618541034,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 261154.876574926,
+              "min": 231403.99229034345,
+              "max": 568713.8149217907,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.017857142857142,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2448,
+              "min": 2448,
+              "max": 2449.214285714286,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 154,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 111364.23376623377,
+              "min": 105671.12987012987,
+              "max": 231448.32467532466,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1184.7258911301465,
+              "min": 1124.1609560652114,
+              "max": 2462.2162199502623,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 844077.1046592636,
+              "min": 406138.1741771648,
+              "max": 889552.3319900741,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 814.038961038961,
+              "min": 814.025974025974,
+              "max": 814.038961038961,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 41826.64935064935,
+              "min": 41825.76623376623,
+              "max": 41826.64935064935,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/json",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 259,
+          "decoded_bytes": 259,
+          "tokens": 113,
+          "encode_ids_sha256": "f7a35a155b762e78b6ac6dd1af11cbb104e2615f98cbbbbe8f4680ede2523183",
+          "decode_text_sha256": "30e3998c19ef234b3f526f23acb67f4524461583f7596ddb1f4dcc0ed75c1ce8",
+          "encode": {
+            "ops_per_rep": 142,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 131778.97887323942,
+              "min": 125008.76056338029,
+              "max": 159169.75352112675,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1166.1856537454817,
+              "min": 1106.2722173750467,
+              "max": 1408.5818895674934,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 857496.4001557239,
+              "min": 709933.8756279559,
+              "max": 903936.6480456243,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.014084507042252,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2800,
+              "min": 2800,
+              "max": 2800.957746478873,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 186,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 128472.87634408602,
+              "min": 124548.2688172043,
+              "max": 131036.79569892473,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1136.9281092396993,
+              "min": 1102.1970691787992,
+              "max": 1159.6176610524312,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 879563.0892341402,
+              "min": 862353.1993229842,
+              "max": 907278.7688911731,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 987.0430107526881,
+              "min": 987.0322580645161,
+              "max": 987.0430107526881,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 49938.92473118279,
+              "min": 49938.1935483871,
+              "max": 49938.92473118279,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/shell-diff",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 278,
+          "decoded_bytes": 278,
+          "tokens": 116,
+          "encode_ids_sha256": "96771a5df4da6ba5c0598dac00f6d36f533b9639d14aee3548c1f73adf4e9bad",
+          "decode_text_sha256": "30af69fdc2a9e64a095cfc6056e111c54400bcfdc4eb97a37a7260bbc5ec4f53",
+          "encode": {
+            "ops_per_rep": 120,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 203773.725,
+              "min": 148868.13333333333,
+              "max": 247888.78333333333,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1756.6700431034483,
+              "min": 1283.3459770114941,
+              "max": 2136.9722701149426,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 569258.8678937876,
+              "min": 467951.79047700623,
+              "max": 779213.1022444024,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.016666666666666,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 2800,
+              "min": 2800,
+              "max": 2801.133333333333,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 176,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 134606.11931818182,
+              "min": 132014.18181818182,
+              "max": 139469.04545454544,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1160.3975803291537,
+              "min": 1138.0532915360502,
+              "max": 1202.319357366771,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 861773.5998004616,
+              "min": 831725.7755793972,
+              "max": 878693.473703927,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 998.0454545454545,
+              "min": 998.0340909090909,
+              "max": 998.0454545454545,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 51283.09090909091,
+              "min": 51282.318181818184,
+              "max": 51283.09090909091,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/zwj",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 105,
+          "decoded_bytes": 105,
+          "tokens": 71,
+          "encode_ids_sha256": "b96d92e623d970f36f6618ece82bb60f67448a9736277da345d1eadd61883211",
+          "decode_text_sha256": "befbcaabe83dee4d1815f7d6bd477fd4e5201120c661987bc76e905eefeaf76a",
+          "encode": {
+            "ops_per_rep": 379,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 55649.802110817946,
+              "min": 51858.150395778364,
+              "max": 92567.51187335093,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 783.8000297298303,
+              "min": 730.3964844475826,
+              "max": 1303.7677728640977,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1275835.623972472,
+              "min": 767007.7607480778,
+              "max": 1369119.4047248536,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 23.005277044854882,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1808,
+              "min": 1808,
+              "max": 1808.358839050132,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 325,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 81162.66153846154,
+              "min": 79005.7076923077,
+              "max": 172305.72307692308,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1143.1360780065006,
+              "min": 1112.756446370531,
+              "max": 2426.841170097508,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 874786.4923867036,
+              "min": 412058.28066606476,
+              "max": 898669.2490182305,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 599.0246153846153,
+              "min": 599.0246153846153,
+              "max": 599.0246153846153,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 30921.747692307694,
+              "min": 30921.69846153846,
+              "max": 30921.796923076923,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/symbols",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 96,
+          "decoded_bytes": 96,
+          "tokens": 52,
+          "encode_ids_sha256": "399dbffcafbf800922bc0bf6a000f1e5fa8a3fa7501b8ebd02d16cb224a67bc4",
+          "decode_text_sha256": "43369963c9cb6eece19f026498cc50cd0b6161e7b6a3e35c7f24ad95f0d59fc6",
+          "encode": {
+            "ops_per_rep": 727,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 24898.730398899588,
+              "min": 23691.07015130674,
+              "max": 25456.588720770287,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 478.8217384403767,
+              "min": 455.597502909745,
+              "max": 489.5497830917363,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2088459.9000396489,
+              "min": 2042693.1734797868,
+              "max": 2194919.8439704846,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.002751031636864,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1016.0110041265475,
+              "min": 1016.0110041265475,
+              "max": 1016.2200825309491,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 175,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 60524.811428571425,
+              "min": 55672.874285714286,
+              "max": 62524.72571428571,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1163.9386813186813,
+              "min": 1070.6321978021979,
+              "max": 1202.3985714285714,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 859151.788706818,
+              "min": 831670.9814549251,
+              "max": 934027.579268406,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 447.02285714285716,
+              "min": 447.01142857142855,
+              "max": 447.02285714285716,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 22713.6,
+              "min": 22712.822857142855,
+              "max": 22713.69142857143,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/combining",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 45,
+          "encode_ids_sha256": "4205b5dc5b6fd3eb2a5333ab95c81dbf94dba83f54d4804c59403f1e535260e5",
+          "decode_text_sha256": "63b5c22e91a21296708e609e8ab13f883b37aaa8cf5b49708041ac941aab26ae",
+          "encode": {
+            "ops_per_rep": 1039,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 19156.2656400385,
+              "min": 17838.32146294514,
+              "max": 21378.350336862368,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 425.6947920008555,
+              "min": 396.4071436210031,
+              "max": 475.07445193027485,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 2349100.855332969,
+              "min": 2104933.2287537255,
+              "max": 2522658.8776010554,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.001924927815207,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 952.0076997112608,
+              "min": 952.0076997112608,
+              "max": 952.1539942252166,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 507,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 51561.46942800789,
+              "min": 50468.23471400394,
+              "max": 52683.99013806706,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1145.8104317335087,
+              "min": 1121.5163269778654,
+              "max": 1170.7553364014902,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 872744.7161456625,
+              "min": 854149.4272182136,
+              "max": 891649.9706202996,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 382.0157790927022,
+              "min": 382.0157790927022,
+              "max": 382.0157790927022,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 19689.120315581855,
+              "min": 19689.08875739645,
+              "max": 19689.120315581855,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/tabs-crlf",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 51,
+          "decoded_bytes": 51,
+          "tokens": 20,
+          "encode_ids_sha256": "e620376a410d714c5015160e048b4875b428d4d8661af2f4edcdb2b35a203eb1",
+          "decode_text_sha256": "290cd1e03af02b5562b1b804ce5482c5343ab9f1f5c28eb0fdc5ef1bfba04680",
+          "encode": {
+            "ops_per_rep": 1197,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 16956.833751044276,
+              "min": 15233.615705931496,
+              "max": 18559.447786131997,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 847.8416875522138,
+              "min": 761.6807852965748,
+              "max": 927.9723893065999,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1179465.4764937062,
+              "min": 1077618.2691677073,
+              "max": 1312885.9481608574,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.001670843776107,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 712.0066833751044,
+              "min": 712.0066833751044,
+              "max": 712.1336675020885,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 695,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 23411.427338129495,
+              "min": 22827.58417266187,
+              "max": 41565.1654676259,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1170.5713669064749,
+              "min": 1141.3792086330936,
+              "max": 2078.258273381295,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 854283.6671656749,
+              "min": 481172.1492021369,
+              "max": 876133.0085884356,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 175.00575539568345,
+              "min": 175.00575539568345,
+              "max": 175.0086330935252,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 8776.425899280575,
+              "min": 8776.402877697841,
+              "max": 8776.598561151079,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/edges",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 39,
+          "decoded_bytes": 39,
+          "tokens": 8,
+          "encode_ids_sha256": "e764b8776eba26214daf07c08ad69b61b3b642d091af1b9db0c0d5fc3f903a75",
+          "decode_text_sha256": "19fcfd49b85d605efcb98a882edf63c4ee851ae805d5ef14746282d380a8d0b3",
+          "encode": {
+            "ops_per_rep": 744,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 15685.149193548386,
+              "min": 13487.684139784946,
+              "max": 22583.6935483871,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1960.6436491935483,
+              "min": 1685.9605174731182,
+              "max": 2822.9616935483873,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 510036.58946964674,
+              "min": 354237.8921702713,
+              "max": 593133.7001288611,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.00268817204301,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 600,
+              "min": 600,
+              "max": 600.2043010752689,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1454,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 9478.862448418156,
+              "min": 9280.576341127922,
+              "max": 13613.417469050893,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1184.8578060522696,
+              "min": 1160.0720426409903,
+              "max": 1701.6771836313617,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 843983.1302051492,
+              "min": 587655.525747845,
+              "max": 862015.429424043,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 76.00275103163686,
+              "min": 76.00275103163686,
+              "max": 76.0041265474553,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3600.220082530949,
+              "min": 3600.198074277854,
+              "max": 3600.3026134800552,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/unicode",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 58,
+          "decoded_bytes": 58,
+          "tokens": 21,
+          "encode_ids_sha256": "bc41ce2b3c576c51545da316ce2a311d72490ad0bd526f9b416007730d79669a",
+          "decode_text_sha256": "1d6935ac17cc8d6ec539c8c3f186d520b2645253c636b3de67f20bed127d2ecc",
+          "encode": {
+            "ops_per_rep": 977,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 17589.323439099284,
+              "min": 17016.031729785056,
+              "max": 18508.03582395087,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 837.5868304332993,
+              "min": 810.2872252278598,
+              "max": 881.3350392357557,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1193906.0687984808,
+              "min": 1134642.28185815,
+              "max": 1234130.2798137923,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 12,
+              "min": 12,
+              "max": 12.002047082906858,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 728.0081883316275,
+              "min": 728.0081883316275,
+              "max": 728.1473899692937,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 755,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 23473.63046357616,
+              "min": 22882.166887417217,
+              "max": 24885.434437086093,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1117.7919268369599,
+              "min": 1089.6269946389152,
+              "max": 1185.0206874802902,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 894620.8824657749,
+              "min": 843867.1244856495,
+              "max": 917745.2512833384,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 187.00794701986754,
+              "min": 187.00529801324504,
+              "max": 187.00794701986754,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 9216.540397350993,
+              "min": 9216.360264900663,
+              "max": 9216.582781456953,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "chat/chatml-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 218,
+          "decoded_bytes": 218,
+          "tokens": 57,
+          "encode_ids_sha256": "673c60079ef537637f26ecf23d1133d31fb75333dd4fee325dc399014aab068c",
+          "decode_text_sha256": "bd65031d9d826c3593542a6111838b80220bc9686ebb8030af8425e8ec092485",
+          "encode": {
+            "ops_per_rep": 294,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 58544.8537414966,
+              "min": 54568.295918367345,
+              "max": 69230.47959183673,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1027.1026972192385,
+              "min": 957.3385248836377,
+              "max": 1214.5698174006443,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 973612.4758579488,
+              "min": 823336.7779055674,
+              "max": 1044562.5805370653,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 16,
+              "min": 16,
+              "max": 16.006802721088434,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1888,
+              "min": 1888,
+              "max": 1888.4625850340135,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 95,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 104439.54736842106,
+              "min": 68959.94736842105,
+              "max": 173438.6,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1832.2727608494922,
+              "min": 1209.8236380424746,
+              "max": 3042.782456140351,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 545770.2703261125,
+              "min": 328646.5642596285,
+              "max": 826566.7561414368,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 501.0210526315789,
+              "min": 501,
+              "max": 501.0421052631579,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 25313.6,
+              "min": 25312.168421052633,
+              "max": 25315.031578947368,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "chat/multiturn-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 651,
+          "decoded_bytes": 651,
+          "tokens": 211,
+          "encode_ids_sha256": "4dad90c43b547a0bcd9f490d8f6dcad6cec9e94f5b72222e43f369242b90af1d",
+          "decode_text_sha256": "d631947760c045030aa3ea1311d2c3029aa0a62ae71ce6ab2131a277c379a4e5",
+          "encode": {
+            "ops_per_rep": 47,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 410688.87234042556,
+              "min": 381508.0425531915,
+              "max": 618871,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1946.3927599072301,
+              "min": 1808.0949884037511,
+              "max": 2933.037914691943,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 513770.9205451743,
+              "min": 340943.42762869806,
+              "max": 553068.2881228683,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 28,
+              "min": 28,
+              "max": 28.04255319148936,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 6632,
+              "min": 6632,
+              "max": 6634.893617021276,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 99,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 249192.21212121213,
+              "min": 239634.42424242425,
+              "max": 254317.8282828283,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1181.0057446502944,
+              "min": 1135.708171765044,
+              "max": 1205.2977643735937,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 846735.9320899056,
+              "min": 829670.5009817311,
+              "max": 880507.8847375598,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 1817.080808080808,
+              "min": 1817.060606060606,
+              "max": 1817.080808080808,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 93493.81818181818,
+              "min": 93492.76767676767,
+              "max": 93494.14141414141,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/1k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 6360,
+          "decoded_bytes": 6360,
+          "tokens": 1271,
+          "encode_ids_sha256": "f25cbf174d98cc19eaa887b9295041980c927c06b5c82cebc4fafbe1075f9cd4",
+          "decode_text_sha256": "3ea1644ec1e2e6801827c98ec35108e21d2fd6b6e27c736ff7cd88ec0b68cdcf",
+          "encode": {
+            "ops_per_rep": 2,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 4762819.5,
+              "min": 4744854.5,
+              "max": 5906715.5,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 3747.300944138474,
+              "min": 3733.1664044059794,
+              "max": 4647.297797010228,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 266858.7377707679,
+              "min": 215178.8079178691,
+              "max": 267869.12011738186,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 24,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 29392,
+              "min": 29392,
+              "max": 29460,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 5,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 1476024.4,
+              "min": 1439579.4,
+              "max": 1673096.8,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1161.3095200629425,
+              "min": 1132.6352478363492,
+              "max": 1316.362549173879,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 861096.8761763017,
+              "min": 759669.1357009349,
+              "max": 882896.7683199691,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 11233.4,
+              "min": 11233.4,
+              "max": 11233.8,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 579822.4,
+              "min": 579822.4,
+              "max": 579852.8,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/4k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 19080,
+          "decoded_bytes": 19080,
+          "tokens": 3815,
+          "encode_ids_sha256": "83a9c179e452e8f97af7d4452c702c487229dea527c236c48ee01d92168e3ae7",
+          "decode_text_sha256": "74ab2c840527dcc1358fe1e991464f54677c5ffef0db19c56663c03851585cc7",
+          "encode": {
+            "ops_per_rep": 1,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 13996981,
+              "min": 13871884,
+              "max": 14294331,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 3668.9334207077327,
+              "min": 3636.1425950196594,
+              "max": 3746.875753604194,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 272558.7753530565,
+              "min": 266889.02054947516,
+              "max": 275016.7172678203,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 25,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 90832,
+              "min": 90832,
+              "max": 90968,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 4697687.5,
+              "min": 4582597.5,
+              "max": 10426102,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1231.372870249017,
+              "min": 1201.205111402359,
+              "max": 2732.9231979030146,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 812101.6989742294,
+              "min": 365908.56295094755,
+              "max": 832497.2900194705,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 33690.5,
+              "min": 33690,
+              "max": 33691,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 1750622,
+              "min": 1750584,
+              "max": 1750652,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/8k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 38160,
+          "decoded_bytes": 38160,
+          "tokens": 7631,
+          "encode_ids_sha256": "4066c4eb6b229a22ce9eac14f6cb23b28fa16983d390cf20d27ca1b33560310d",
+          "decode_text_sha256": "9a9eb185ca976ad4e7e0ddde303e447ff4b0bcdbd8cd2efe4f2a6a78c8199fe9",
+          "encode": {
+            "ops_per_rep": 1,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 34346952,
+              "min": 27989264,
+              "max": 38707332,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 4500.976543048093,
+              "min": 3667.8369807364697,
+              "max": 5072.380028829773,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 222174.00833704253,
+              "min": 197146.1117495776,
+              "max": 272640.2523481861,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 23,
+              "min": 23,
+              "max": 25,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 180944,
+              "min": 180944,
+              "max": 181080,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 2,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 8961619.5,
+              "min": 8939969.5,
+              "max": 9756311,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1174.370266020181,
+              "min": 1171.5331542392871,
+              "max": 1278.5101559428647,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 851520.1967680061,
+              "min": 782160.3882861052,
+              "max": 853582.3304542593,
+              "n": 7
+            },
+            "allocs_per_op": {
+              "median": 67372,
+              "min": 67371,
+              "max": 67373,
+              "n": 7
+            },
+            "alloc_bytes_per_op": {
+              "median": 3486588,
+              "min": 3486520,
+              "max": 3486656,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        }
+      ]
+    },
+    {
+      "name": "hf-tokenizers",
+      "kind": "python",
+      "version": "0.23.2",
+      "status": "ok",
+      "peak_rss_bytes": 71888896,
+      "summary": {
+        "parity": {
+          "cases": 23,
+          "matched": 23,
+          "mismatched": 0,
+          "declined": 0,
+          "skipped": 0,
+          "decode_matched": 23
+        },
+        "tokens": 14106,
+        "encode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 2347.0665824087114,
+          "tokens_per_second": 426063.75443074794
+        },
+        "decode": {
+          "cases": 23,
+          "tokens": 14106,
+          "ns_per_token": 221.77912145676862,
+          "tokens_per_second": 4508990.717572709
+        },
+        "buckets": [
+          {
+            "bucket": "cjk",
+            "cases": 5,
+            "tokens": 303,
+            "encode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 827.0157537656543,
+              "tokens_per_second": 1209166.8090319876
+            },
+            "decode": {
+              "cases": 5,
+              "tokens": 303,
+              "ns_per_token": 167.9799595758118,
+              "tokens_per_second": 5953091.086134506
+            }
+          },
+          {
+            "bucket": "english",
+            "cases": 3,
+            "tokens": 141,
+            "encode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 1650.9614391528005,
+              "tokens_per_second": 605707.666021052
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 141,
+              "ns_per_token": 185.91671211931302,
+              "tokens_per_second": 5378752.607018162
+            }
+          },
+          {
+            "bucket": "code",
+            "cases": 4,
+            "tokens": 460,
+            "encode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 1662.5148390015781,
+              "tokens_per_second": 601498.3905951475
+            },
+            "decode": {
+              "cases": 4,
+              "tokens": 460,
+              "ns_per_token": 179.02025376150516,
+              "tokens_per_second": 5585960.130143837
+            }
+          },
+          {
+            "bucket": "emoji",
+            "cases": 3,
+            "tokens": 168,
+            "encode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 931.6773549085699,
+              "tokens_per_second": 1073332.9459296935
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 168,
+              "ns_per_token": 170.52262301739304,
+              "tokens_per_second": 5864324.5236615995
+            }
+          },
+          {
+            "bucket": "whitespace",
+            "cases": 3,
+            "tokens": 49,
+            "encode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 1746.8407215874886,
+              "tokens_per_second": 572462.0382625515
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 49,
+              "ns_per_token": 214.76364523320362,
+              "tokens_per_second": 4656281.555074828
+            }
+          },
+          {
+            "bucket": "chat",
+            "cases": 2,
+            "tokens": 268,
+            "encode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 1629.490622365746,
+              "tokens_per_second": 613688.711229383
+            },
+            "decode": {
+              "cases": 2,
+              "tokens": 268,
+              "ns_per_token": 190.17742660157433,
+              "tokens_per_second": 5258247.61576473
+            }
+          },
+          {
+            "bucket": "long",
+            "cases": 3,
+            "tokens": 12717,
+            "encode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 2451.896875947831,
+              "tokens_per_second": 407847.4954675365
+            },
+            "decode": {
+              "cases": 3,
+              "tokens": 12717,
+              "ns_per_token": 226.37540432224748,
+              "tokens_per_second": 4417441.033375211
+            }
+          }
+        ]
+      },
+      "cases": [
+        {
+          "id": "cjk/plain",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 54,
+          "decoded_bytes": 54,
+          "tokens": 36,
+          "encode_ids_sha256": "4f230fc0a8d286a8bbb6e90d52b711a89c971d7cbdc9f2a707957e4bb39a94a3",
+          "decode_text_sha256": "6971c2024bc98d9984f705b85c11ba7f5459a6f69db21af896f640b218df4578",
+          "encode": {
+            "ops_per_rep": 619,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 24040.447495961227,
+              "min": 23957.407108239095,
+              "max": 25216.08885298869,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 667.7902082211452,
+              "min": 665.4835307844193,
+              "max": 700.4469125830192,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1497476.2847508546,
+              "min": 1427659.9440096423,
+              "max": 1502666.7884947944,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 2080,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 6454.834134615385,
+              "min": 6435.9697115384615,
+              "max": 6662.3875,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 179.30094818376068,
+              "min": 178.77693643162394,
+              "max": 185.06631944444445,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5577215.347322799,
+              "min": 5403468.351247957,
+              "max": 5593562.681853349,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/punctuation",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 81,
+          "decoded_bytes": 81,
+          "tokens": 36,
+          "encode_ids_sha256": "7c79d9b931d574612207173f3f43e4475c4c3b7ee68a57341bdbcf778b10bb1f",
+          "decode_text_sha256": "5b17602768a65e036b4c794a4ab9a348306e038a740721b1beb93e5f9e05f251",
+          "encode": {
+            "ops_per_rep": 433,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 38357.4896073903,
+              "min": 37725.630484988455,
+              "max": 40350.00923787529,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1065.4858224275083,
+              "min": 1047.934180138568,
+              "max": 1120.8335899409803,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 938539.0015999356,
+              "min": 892193.104288262,
+              "max": 954258.4056832369,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 2127,
+            "tokens_per_op": 36,
+            "ns_per_op": {
+              "median": 6614.8232251998115,
+              "min": 6593.939821344617,
+              "max": 7280.48001880583,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 183.74508958888364,
+              "min": 183.16499503735045,
+              "max": 202.23555607793972,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5442322.307700454,
+              "min": 4944728.906199903,
+              "max": 5459558.469652365,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/rare",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 52,
+          "encode_ids_sha256": "e11f950f1d78cc13ee3c78531de5b3bd92814700fdedc21bc0625c29520cc7a2",
+          "decode_text_sha256": "6d8152298dfa96f511b126b2ccabcbfd4f1117a9e0834fba7ed1ff72abbad7c8",
+          "encode": {
+            "ops_per_rep": 505,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 34922.36039603961,
+              "min": 34340.06336633663,
+              "max": 41102.70297029703,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 671.5838537699924,
+              "min": 660.3858339680121,
+              "max": 790.4365955826353,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1489017.3347474271,
+              "min": 1265123.610911378,
+              "max": 1514266.279746452,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1753,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 8685.320593268681,
+              "min": 8653.994865944096,
+              "max": 8870.499714774673,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 167.0253960243977,
+              "min": 166.42297819123263,
+              "max": 170.58653297643602,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5987113.479760456,
+              "min": 5862127.464294823,
+              "max": 6008785.630857563,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/ja-ko",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 150,
+          "decoded_bytes": 150,
+          "tokens": 107,
+          "encode_ids_sha256": "656e93847fee5959b3c21616a4c04965ba3c4706b704c4be0fc5864e1c5f112e",
+          "decode_text_sha256": "e78e55d69d0dcb100b2ee947a767b7831e182597b1e65034afa8d1b8e7cf6b08",
+          "encode": {
+            "ops_per_rep": 297,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 63598.087542087545,
+              "min": 62031.360269360266,
+              "max": 64361.521885521885,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 594.3746499260518,
+              "min": 579.7323389659838,
+              "max": 601.5095503319802,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1682440.5282500077,
+              "min": 1662483.9945568414,
+              "max": 1724933.961392614,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 960,
+            "tokens_per_op": 107,
+            "ns_per_op": {
+              "median": 17294.68125,
+              "min": 17237.9,
+              "max": 17674.434375,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 161.63253504672898,
+              "min": 161.10186915887851,
+              "max": 165.1816296728972,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 6186873.204153444,
+              "min": 6053941.966671848,
+              "max": 6207252.623579437,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "cjk/mixed",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 115,
+          "decoded_bytes": 115,
+          "tokens": 72,
+          "encode_ids_sha256": "809755de14e303077a081737d91fb826139d1a1b195d61fb06a3ddba6c77e7de",
+          "decode_text_sha256": "44cfa4d142d7a1984af6092c613798d74fab93a0c499460dedf7bf4d5f29e4ed",
+          "encode": {
+            "ops_per_rep": 206,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 89667.38834951456,
+              "min": 89355.33009708738,
+              "max": 92085.23786407767,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1245.3803937432576,
+              "min": 1241.0462513484358,
+              "max": 1278.9616370010788,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 802967.5150050224,
+              "min": 781884.2810209768,
+              "max": 805771.7421195772,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1240,
+            "tokens_per_op": 72,
+            "ns_per_op": {
+              "median": 11848.268548387097,
+              "min": 11822.945161290323,
+              "max": 12199.635483870969,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 164.55928539426523,
+              "min": 164.20757168458783,
+              "max": 169.4393817204301,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 6076837.278456298,
+              "min": 5901815.680902153,
+              "max": 6089853.16414528,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/prose",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 160,
+          "decoded_bytes": 160,
+          "tokens": 39,
+          "encode_ids_sha256": "b6ade41edf1d1d03a0eca7ed425c4c3058779ca9de996a212a5c954dea78afaa",
+          "decode_text_sha256": "0ed39dff75b1875eeb23165be89454362d676639849bd8320c11de2886db17dc",
+          "encode": {
+            "ops_per_rep": 260,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 71601.63461538461,
+              "min": 71030.7,
+              "max": 73708.37692307692,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1835.9393491124258,
+              "min": 1821.3,
+              "max": 1889.958382642998,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 544680.3024748308,
+              "min": 529112.1800267143,
+              "max": 549058.3649041894,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1806,
+            "tokens_per_op": 39,
+            "ns_per_op": {
+              "median": 8173.63399778516,
+              "min": 8152.7558139534885,
+              "max": 8395.87707641196,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 209.58035891756822,
+              "min": 209.04502087060226,
+              "max": 215.27889939517846,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4771439.48586002,
+              "min": 4645137.08872295,
+              "max": 4783658.54319484,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/contractions",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 144,
+          "decoded_bytes": 144,
+          "tokens": 42,
+          "encode_ids_sha256": "61664c02d0448116c6a9ca501b8de98821ebccb351c42dfc3956c2694cb754d7",
+          "decode_text_sha256": "63996ca0bd9c774b47fd0cccce1ec71d1a0a7d824e200faf375da0d1143bbd0d",
+          "encode": {
+            "ops_per_rep": 221,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 71619.56561085973,
+              "min": 71038.13122171945,
+              "max": 76446.81900452489,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1705.2277526395173,
+              "min": 1691.384076707606,
+              "max": 1820.1623572505928,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 586431.9287861123,
+              "min": 549401.5388333427,
+              "max": 591231.7691594732,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1641,
+            "tokens_per_op": 42,
+            "ns_per_op": {
+              "median": 8646.38391224863,
+              "min": 8575.789152955515,
+              "max": 9357.617915904935,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 205.86628362496737,
+              "min": 204.18545602275034,
+              "max": 222.80042656916513,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4857521.991419096,
+              "min": 4488321.747847124,
+              "max": 4897508.468421865,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "english/case-numbers",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 93,
+          "decoded_bytes": 93,
+          "tokens": 60,
+          "encode_ids_sha256": "b2f276ee1317549287334ed5aa2d96273ec860af44e81cee566bfb882091b264",
+          "decode_text_sha256": "e6e9f059a20cc93f47e8a2568d1a7183604b6495b7347286f4692dc0d3871924",
+          "encode": {
+            "ops_per_rep": 193,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 89564.36269430052,
+              "min": 89277.22797927461,
+              "max": 96851.35233160622,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1492.739378238342,
+              "min": 1487.9537996545769,
+              "max": 1614.1892055267704,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 669909.305387355,
+              "min": 619506.0632149765,
+              "max": 672063.8774081201,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1652,
+            "tokens_per_op": 60,
+            "ns_per_op": {
+              "median": 9394.238498789346,
+              "min": 9322.322639225182,
+              "max": 9771.124092009686,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 156.5706416464891,
+              "min": 155.37204398708636,
+              "max": 162.85206820016143,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 6386893.4142700685,
+              "min": 6140542.217559682,
+              "max": 6436164.282443979,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/go",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 377,
+          "decoded_bytes": 377,
+          "tokens": 137,
+          "encode_ids_sha256": "5c6b4739b1184ce6a792c0ee5e93c05037f6616a7b466e6ccaca1eb586ef5a3b",
+          "decode_text_sha256": "374212e3ad557c966696318fb3155d005cb13f91fd8ddfc79f46aaefc9d08dc7",
+          "encode": {
+            "ops_per_rep": 84,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 233769.04761904763,
+              "min": 232544.33333333334,
+              "max": 237092.9880952381,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1706.34341327772,
+              "min": 1697.403892944039,
+              "max": 1730.6057525199863,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 586048.5012680403,
+              "min": 577832.3564127014,
+              "max": 589134.9749796812,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 607,
+            "tokens_per_op": 137,
+            "ns_per_op": {
+              "median": 25319.97693574959,
+              "min": 25289.133443163097,
+              "max": 25815.40032948929,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 184.8173498959824,
+              "min": 184.59221491359924,
+              "max": 188.4335790473671,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5410747.424756458,
+              "min": 5306909.76128319,
+              "max": 5417346.557481109,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/python",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 282,
+          "decoded_bytes": 282,
+          "tokens": 94,
+          "encode_ids_sha256": "fc80e59f4b9d4cea56783cca2daa209d7257a7b5b2b72e10d7e3fca235451c59",
+          "decode_text_sha256": "c8dc6de6175cb1a73ca60de928e4f655182594aa37f7af99b9f3e5766d99d3be",
+          "encode": {
+            "ops_per_rep": 120,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 163986.75,
+              "min": 162350.19166666668,
+              "max": 166080.05,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1744.5398936170213,
+              "min": 1727.1296985815604,
+              "max": 1766.8090425531914,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 573217.0434501568,
+              "min": 565992.1224734698,
+              "max": 578995.3127557646,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 875,
+            "tokens_per_op": 94,
+            "ns_per_op": {
+              "median": 17381.656,
+              "min": 17346.541714285715,
+              "max": 17875.293714285715,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 184.9112340425532,
+              "min": 184.53767781155017,
+              "max": 190.1626990881459,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5408000.250378906,
+              "min": 5258654.850794219,
+              "max": 5418947.565933933,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/json",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 259,
+          "decoded_bytes": 259,
+          "tokens": 113,
+          "encode_ids_sha256": "f7a35a155b762e78b6ac6dd1af11cbb104e2615f98cbbbbe8f4680ede2523183",
+          "decode_text_sha256": "30e3998c19ef234b3f526f23acb67f4524461583f7596ddb1f4dcc0ed75c1ce8",
+          "encode": {
+            "ops_per_rep": 110,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 184342.5090909091,
+              "min": 177932.68181818182,
+              "max": 190609.02727272728,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1631.3496379726469,
+              "min": 1574.6255028157684,
+              "max": 1686.8055510860822,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 612989.3780727141,
+              "min": 592836.5598252453,
+              "max": 635071.6397084801,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 816,
+            "tokens_per_op": 113,
+            "ns_per_op": {
+              "median": 19604.720588235294,
+              "min": 19282.97426470588,
+              "max": 20841.09681372549,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 173.4931025507548,
+              "min": 170.6457899531494,
+              "max": 184.43448507721672,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5763917.9039262,
+              "min": 5421979.5152806295,
+              "max": 5860091.832763931,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "code/shell-diff",
+          "bucket": "code",
+          "kind": "text",
+          "input_bytes": 278,
+          "decoded_bytes": 278,
+          "tokens": 116,
+          "encode_ids_sha256": "96771a5df4da6ba5c0598dac00f6d36f533b9639d14aee3548c1f73adf4e9bad",
+          "decode_text_sha256": "30af69fdc2a9e64a095cfc6056e111c54400bcfdc4eb97a37a7260bbc5ec4f53",
+          "encode": {
+            "ops_per_rep": 104,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 182658.51923076922,
+              "min": 176301.00961538462,
+              "max": 189804.3173076923,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1574.6424071618037,
+              "min": 1519.8362897877985,
+              "max": 1636.2441147214854,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 635064.8219886562,
+              "min": 611155.7505404478,
+              "max": 657965.6024265754,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 761,
+            "tokens_per_op": 116,
+            "ns_per_op": {
+              "median": 20042.96320630749,
+              "min": 19953.014454664914,
+              "max": 20888.239159001314,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 172.78416557161628,
+              "min": 172.00874529883546,
+              "max": 180.07102723276995,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5787567.377437234,
+              "min": 5553364.221704271,
+              "max": 5813657.894327831,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/zwj",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 105,
+          "decoded_bytes": 105,
+          "tokens": 71,
+          "encode_ids_sha256": "b96d92e623d970f36f6618ece82bb60f67448a9736277da345d1eadd61883211",
+          "decode_text_sha256": "befbcaabe83dee4d1815f7d6bd477fd4e5201120c661987bc76e905eefeaf76a",
+          "encode": {
+            "ops_per_rep": 331,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 45205.12990936556,
+              "min": 45143.59516616314,
+              "max": 47811.728096676736,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 636.6919705544445,
+              "min": 635.8252840304667,
+              "max": 673.404621079954,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1570618.205109732,
+              "min": 1484991.2945299926,
+              "max": 1572759.0976896149,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1295,
+            "tokens_per_op": 71,
+            "ns_per_op": {
+              "median": 11555.935907335906,
+              "min": 11534.942857142858,
+              "max": 11849.749806949807,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 162.7596606667029,
+              "min": 162.46398390342054,
+              "max": 166.89788460492687,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 6144028.538175604,
+              "min": 5991687.685959321,
+              "max": 6155210.379393792,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/symbols",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 96,
+          "decoded_bytes": 96,
+          "tokens": 52,
+          "encode_ids_sha256": "399dbffcafbf800922bc0bf6a000f1e5fa8a3fa7501b8ebd02d16cb224a67bc4",
+          "decode_text_sha256": "43369963c9cb6eece19f026498cc50cd0b6161e7b6a3e35c7f24ad95f0d59fc6",
+          "encode": {
+            "ops_per_rep": 282,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 66449.31205673759,
+              "min": 63356.04255319149,
+              "max": 69061.75177304965,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1277.871385706492,
+              "min": 1218.3854337152209,
+              "max": 1328.1106110201856,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 782551.3672075329,
+              "min": 752949.333965378,
+              "max": 820758.3350292539,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1550,
+            "tokens_per_op": 52,
+            "ns_per_op": {
+              "median": 9435.574193548387,
+              "min": 9412.050967741936,
+              "max": 9688.310322580644,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 181.45334987593054,
+              "min": 181.00098014888337,
+              "max": 186.31366004962777,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5511058.355680698,
+              "min": 5367292.9818116035,
+              "max": 5524831.960453719,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "emoji/combining",
+          "bucket": "emoji",
+          "kind": "text",
+          "input_bytes": 66,
+          "decoded_bytes": 66,
+          "tokens": 45,
+          "encode_ids_sha256": "4205b5dc5b6fd3eb2a5333ab95c81dbf94dba83f54d4804c59403f1e535260e5",
+          "decode_text_sha256": "63b5c22e91a21296708e609e8ab13f883b37aaa8cf5b49708041ac941aab26ae",
+          "encode": {
+            "ops_per_rep": 410,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 44867.35365853659,
+              "min": 44755.20243902439,
+              "max": 45747.32682926829,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 997.0523035230352,
+              "min": 994.560054200542,
+              "max": 1016.6072628726287,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 1002956.4110794882,
+              "min": 983664.0328284675,
+              "max": 1005469.7006746675,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1855,
+            "tokens_per_op": 45,
+            "ns_per_op": {
+              "median": 7656.2905660377355,
+              "min": 7615.354716981132,
+              "max": 7889.381132075472,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 170.13979035639412,
+              "min": 169.23010482180294,
+              "max": 175.31958071278828,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5877519.878831909,
+              "min": 5703869.447635848,
+              "max": 5909114.108585981,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/tabs-crlf",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 51,
+          "decoded_bytes": 51,
+          "tokens": 20,
+          "encode_ids_sha256": "e620376a410d714c5015160e048b4875b428d4d8661af2f4edcdb2b35a203eb1",
+          "decode_text_sha256": "290cd1e03af02b5562b1b804ce5482c5343ab9f1f5c28eb0fdc5ef1bfba04680",
+          "encode": {
+            "ops_per_rep": 507,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 35913.465483234715,
+              "min": 35799.1282051282,
+              "max": 37255.422090729786,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1795.6732741617357,
+              "min": 1789.9564102564102,
+              "max": 1862.7711045364892,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 556894.1824713766,
+              "min": 536834.6103096915,
+              "max": 558672.822572674,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 3244,
+            "tokens_per_op": 20,
+            "ns_per_op": {
+              "median": 3980.39457459926,
+              "min": 3965.9479038224413,
+              "max": 4145.787299630087,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 199.019728729963,
+              "min": 198.29739519112206,
+              "max": 207.28936498150432,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5024627.489854714,
+              "min": 4824174.168748244,
+              "max": 5042930.589361422,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/edges",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 39,
+          "decoded_bytes": 39,
+          "tokens": 8,
+          "encode_ids_sha256": "e764b8776eba26214daf07c08ad69b61b3b642d091af1b9db0c0d5fc3f903a75",
+          "decode_text_sha256": "19fcfd49b85d605efcb98a882edf63c4ee851ae805d5ef14746282d380a8d0b3",
+          "encode": {
+            "ops_per_rep": 893,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 17291.291153415452,
+              "min": 17142.16685330347,
+              "max": 18237.42777155655,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 2161.4113941769315,
+              "min": 2142.770856662934,
+              "max": 2279.678471444569,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 462660.64974678337,
+              "min": 438658.35139739147,
+              "max": 466685.45863898867,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 4096,
+            "tokens_per_op": 8,
+            "ns_per_op": {
+              "median": 2162.293701171875,
+              "min": 2159.138427734375,
+              "max": 2282.37939453125,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 270.2867126464844,
+              "min": 269.8923034667969,
+              "max": 285.29742431640625,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 3699774.9175629225,
+              "min": 3505114.0135459476,
+              "max": 3705181.6119055194,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "whitespace/unicode",
+          "bucket": "whitespace",
+          "kind": "text",
+          "input_bytes": 58,
+          "decoded_bytes": 58,
+          "tokens": 21,
+          "encode_ids_sha256": "bc41ce2b3c576c51545da316ce2a311d72490ad0bd526f9b416007730d79669a",
+          "decode_text_sha256": "1d6935ac17cc8d6ec539c8c3f186d520b2645253c636b3de67f20bed127d2ecc",
+          "encode": {
+            "ops_per_rep": 563,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 32390.43872113677,
+              "min": 31879.55239786856,
+              "max": 32902.030195381885,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1542.4018438636556,
+              "min": 1518.0739237080265,
+              "max": 1566.7633426372327,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 648339.4739045692,
+              "min": 638258.4866434033,
+              "max": 658729.4494575163,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 3141,
+            "tokens_per_op": 21,
+            "ns_per_op": {
+              "median": 4380.730340655842,
+              "min": 4366.040114613181,
+              "max": 4503.75676536135,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 208.60620669789725,
+              "min": 207.9066721244372,
+              "max": 214.46460787434998,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4793721.221575139,
+              "min": 4662774.011578999,
+              "max": 4809850.447711826,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "chat/chatml-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 218,
+          "decoded_bytes": 218,
+          "tokens": 57,
+          "encode_ids_sha256": "673c60079ef537637f26ecf23d1133d31fb75333dd4fee325dc399014aab068c",
+          "decode_text_sha256": "bd65031d9d826c3593542a6111838b80220bc9686ebb8030af8425e8ec092485",
+          "encode": {
+            "ops_per_rep": 215,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 82675.00465116279,
+              "min": 80653.26046511628,
+              "max": 87959.35348837209,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1450.4386780905752,
+              "min": 1414.9694818441453,
+              "max": 1543.1465524275804,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 689446.5895769178,
+              "min": 648026.5911405908,
+              "max": 706729.0233685386,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 1315,
+            "tokens_per_op": 57,
+            "ns_per_op": {
+              "median": 11430.989353612167,
+              "min": 11390.859315589354,
+              "max": 11675.761977186312,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 200.5436728703889,
+              "min": 199.8396371156027,
+              "max": 204.83792942432126,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4986445.02559948,
+              "min": 4881908.359503589,
+              "max": 5004012.289221295,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "chat/multiturn-segments",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 651,
+          "decoded_bytes": 651,
+          "tokens": 211,
+          "encode_ids_sha256": "4dad90c43b547a0bcd9f490d8f6dcad6cec9e94f5b72222e43f369242b90af1d",
+          "decode_text_sha256": "d631947760c045030aa3ea1311d2c3029aa0a62ae71ce6ab2131a277c379a4e5",
+          "encode": {
+            "ops_per_rep": 56,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 354028.48214285716,
+              "min": 351007.98214285716,
+              "max": 368043.0535714286,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 1677.860104942451,
+              "min": 1663.5449390656738,
+              "max": 1744.279874746107,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 595997.2449754976,
+              "min": 573302.4926091963,
+              "max": 601125.9308459967,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 328,
+            "tokens_per_op": 211,
+            "ns_per_op": {
+              "median": 39536.560975609755,
+              "min": 39347.33841463415,
+              "max": 40692.86280487805,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 187.37706623511733,
+              "min": 186.48027684660735,
+              "max": 192.8571696913652,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 5336832.410137205,
+              "min": 5185184.463716483,
+              "max": 5362497.40138775,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/1k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 6360,
+          "decoded_bytes": 6360,
+          "tokens": 1271,
+          "encode_ids_sha256": "f25cbf174d98cc19eaa887b9295041980c927c06b5c82cebc4fafbe1075f9cd4",
+          "decode_text_sha256": "3ea1644ec1e2e6801827c98ec35108e21d2fd6b6e27c736ff7cd88ec0b68cdcf",
+          "encode": {
+            "ops_per_rep": 7,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 2713449.5714285714,
+              "min": 2648689.4285714286,
+              "max": 2770198,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 2134.893447229403,
+              "min": 2083.9413285377095,
+              "max": 2179.542092840283,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 468407.4520429899,
+              "min": 458811.96939713333,
+              "max": 479859.9587742208,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 61,
+            "tokens_per_op": 1271,
+            "ns_per_op": {
+              "median": 300126.7213114754,
+              "min": 297382.7868852459,
+              "max": 304577.4918032787,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 236.1343204653622,
+              "min": 233.97544208123202,
+              "max": 239.63610684758353,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4234877.835755716,
+              "min": 4172993.849528831,
+              "max": 4273952.817889402,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/4k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 19080,
+          "decoded_bytes": 19080,
+          "tokens": 3815,
+          "encode_ids_sha256": "83a9c179e452e8f97af7d4452c702c487229dea527c236c48ee01d92168e3ae7",
+          "decode_text_sha256": "74ab2c840527dcc1358fe1e991464f54677c5ffef0db19c56663c03851585cc7",
+          "encode": {
+            "ops_per_rep": 2,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 8179861,
+              "min": 7864786.5,
+              "max": 8374598,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 2144.1313237221493,
+              "min": 2061.542988204456,
+              "max": 2195.176408912189,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 466389.34329079674,
+              "min": 455544.2541839023,
+              "max": 485073.56175530003,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 20,
+            "tokens_per_op": 3815,
+            "ns_per_op": {
+              "median": 868509.75,
+              "min": 867009.3,
+              "max": 895751.95,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 227.65655307994757,
+              "min": 227.26325032765402,
+              "max": 234.79736566186105,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4392581.660712502,
+              "min": 4258991.565689586,
+              "max": 4400183.481307524,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        },
+        {
+          "id": "long/8k",
+          "bucket": "long",
+          "kind": "text",
+          "input_bytes": 38160,
+          "decoded_bytes": 38160,
+          "tokens": 7631,
+          "encode_ids_sha256": "4066c4eb6b229a22ce9eac14f6cb23b28fa16983d390cf20d27ca1b33560310d",
+          "decode_text_sha256": "9a9eb185ca976ad4e7e0ddde303e447ff4b0bcdbd8cd2efe4f2a6a78c8199fe9",
+          "encode": {
+            "ops_per_rep": 1,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 20287462,
+              "min": 16907627,
+              "max": 23979281,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 2658.558773424191,
+              "min": 2215.6502424321843,
+              "max": 3142.351068012056,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 376143.64970837656,
+              "min": 318233.0612831969,
+              "max": 451334.77335406083,
+              "n": 7
+            }
+          },
+          "decode": {
+            "ops_per_rep": 11,
+            "tokens_per_op": 7631,
+            "ns_per_op": {
+              "median": 1710179.5454545454,
+              "min": 1702894.0909090908,
+              "max": 1750904.6363636365,
+              "n": 7
+            },
+            "ns_per_token": {
+              "median": 224.10949357286665,
+              "min": 223.15477537794402,
+              "max": 229.4462896558297,
+              "n": 7
+            },
+            "tokens_per_second": {
+              "median": 4462104.590294214,
+              "min": 4358318.460934818,
+              "max": 4481194.714773006,
+              "n": 7
+            }
+          },
+          "parity": "match",
+          "decode_parity": "match"
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Timings are medians over repetitions with min/max in each metric; the host is shared, so check fingerprint.hardware.loadavg_start/loadavg_end before comparing runs.",
+    "allocs_per_op and alloc_bytes_per_op come from Go runtime MemStats (go-memstats): for llama.cpp they count only Go-side allocations, and for hf-tokenizers they are omitted because the Python/Rust implementation does not report Go-compatible allocation counts.",
+    "llama.cpp is loaded with vocab_only=true; model weights are not mapped. decode measures TokenToPiece per id plus concatenation.",
+    "Parity compares encode ids and decoded text digests against the self-owned tokenizer on the same corpus; segment cases use EncodeSegments for tokenizer/goinfer and flattened text for llama.cpp/hf-tokenizers.",
+    "hf-tokenizers reference measured in a child Python process with tokenizers 0.23.2 via script/tokenizer/bench_hf.py."
+  ]
+}

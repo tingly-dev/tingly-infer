@@ -17,6 +17,11 @@ import (
 // making the id-to-piece table allocate unbounded memory.
 const maxTokenID = 1 << 21
 
+// Version identifies this tokenizer implementation in benchmark and
+// conformance metadata. Bump it when encode/decode behavior changes in a way
+// that invalidates recorded tokenizer baselines.
+const Version = "v1"
+
 // ErrUnsupportedPreTokenizer is returned by Encode and EncodeSegments when the
 // model's pre-tokenizer is not one the registry implements. PreTokenizerDecline
 // gives the specific reason.
