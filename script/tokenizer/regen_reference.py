@@ -13,6 +13,19 @@ Usage:
         --model-dir <dir with tokenizer.json + tokenizer_config.json> \
         --out internal/model/testdata/tokenizer/qwen2.5-0.5b-instruct.json
 
+Only tokenizer files are needed (no model weights): `--model-dir` may be a
+downloaded HF snapshot containing `tokenizer.json`, `tokenizer_config.json`
+and, when the config carries no template, `chat_template.jinja` (the runtime's
+fallback). Pass `--repo` and `--revision` to record exact provenance in the
+reference; `--source` remains the display label.
+
+Each case records the reference token ids and the HF-decoded text
+(`skip_special_tokens=False`) so the Go harness checks both halves. A chat
+template that cannot render a case (for example a strict alternating-role
+template rejecting tool messages, or a template using non-Jinja extensions) is
+recorded under `chat_declined` only with `--allow-chat-decline`; otherwise the
+generator fails.
+
 `--require-llama-encoding` marks a family the Go path deliberately declines
 (smollm / llama3 pre-tokenizers): the Go conformance test then asserts the
 documented llama.cpp-only rejection instead of comparing ids.
@@ -63,7 +76,7 @@ def load_json(path):
         return json.load(f)
 
 
-def chat_template(tokenizer_config):
+def chat_template(tokenizer_config, model_dir=None):
     template = tokenizer_config.get("chat_template")
     if isinstance(template, list):
         # tokenizer_config.json may hold named templates; the runtime picks
@@ -73,13 +86,20 @@ def chat_template(tokenizer_config):
             template[0] if template else None,
         )
         template = entry.get("template") if isinstance(entry, dict) else None
+    if (not isinstance(template, str) or not template) and model_dir:
+        # Mirrors tokenizer.readTokenizerConfig: a sibling chat_template.jinja
+        # is the fallback when tokenizer_config.json carries no template.
+        path = os.path.join(model_dir, "chat_template.jinja")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                template = f.read()
     if not isinstance(template, str) or not template:
-        raise SystemExit("tokenizer_config.json has no usable chat_template")
+        raise SystemExit("tokenizer_config.json has no usable chat_template and no chat_template.jinja")
     return template
 
 
-def chat_renderer(tokenizer_config, date_string):
-    template = chat_template(tokenizer_config)
+def chat_renderer(tokenizer_config, date_string, model_dir=None):
+    template = chat_template(tokenizer_config, model_dir)
     # Mirrors the environment transformers uses for apply_chat_template
     # (strip_blocks / trim_blocks), so the reference text matches HF.
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
@@ -163,12 +183,15 @@ def strip_system_turn(rendered):
 
     The Go tool path owns its tool-declaration formatting, so only the history
     after the system turn is byte-comparable. The corpus tool cases open with a
-    system message, which every template renders as its own turn.
+    system message, which every template renders as its own turn; the turn
+    closer differs by family (ChatML <|im_end|> with newline, Llama-3 <|eot_id|>,
+    Gemma <end_of_turn>), so the earliest known closer ends the system turn.
     """
-    marker = "<|im_end|>\n"
-    index = rendered.find(marker)
-    if index < 0:
-        raise SystemExit("tool-replay case: no system turn in the rendered prompt")
+    markers = ("<|im_end|>\n", "<|eot_id|>", "<end_of_turn>\n", "</s>")
+    hits = [(rendered.find(marker), marker) for marker in markers if marker in rendered]
+    if not hits:
+        raise ValueError("tool-replay case: no system turn in the rendered prompt")
+    index, marker = min(hits)
     return rendered[index + len(marker):]
 
 
@@ -176,10 +199,16 @@ def encode(tokenizer, text):
     return tokenizer.encode(text, add_special_tokens=False).ids
 
 
+def decode(tokenizer, ids):
+    # skip_special_tokens=False matches the Go Decode contract: added/special
+    # ids render as their literal surface so ids and text are both checked.
+    return tokenizer.decode(ids, skip_special_tokens=False)
+
+
 def dump_reference(ref):
     """One case per line so regenerated files diff cleanly."""
     lines = ["{"]
-    for key in ("schema", "model", "generator", "source", "require_llama_encoding", "replay"):
+    for key in ("schema", "model", "generator", "source", "require_llama_encoding", "replay", "chat_declined"):
         lines.append(f'"{key}":{json.dumps(ref[key], ensure_ascii=False, separators=(",", ":"))},')
     for section in ("text", "chat"):
         lines.append(f'"{section}":{{')
@@ -202,6 +231,8 @@ def main():
         help="provenance label for the tokenizer files (default: the model dir's base name); "
         "absolute paths are not recorded",
     )
+    parser.add_argument("--repo", help="HF repository id recorded in source.repo")
+    parser.add_argument("--revision", help="pinned HF revision (commit SHA) recorded in source.revision")
     parser.add_argument("--corpus", default="internal/model/testdata/tokenizer/corpus.json")
     parser.add_argument("--out", required=True)
     parser.add_argument(
@@ -218,6 +249,11 @@ def main():
         action="store_true",
         help="family the Go tokenizer deliberately declines (llama.cpp encodes it)",
     )
+    parser.add_argument(
+        "--allow-chat-decline",
+        action="store_true",
+        help="record chat cases the model's template cannot render under chat_declined instead of failing",
+    )
     args = parser.parse_args()
 
     corpus = load_json(args.corpus)
@@ -228,25 +264,57 @@ def main():
     tokenizer_config_path = f"{args.model_dir}/tokenizer_config.json"
     tokenizer = tokenizers.Tokenizer.from_file(tokenizer_json)
     tokenizer_config = load_json(tokenizer_config_path)
-    render_chat = chat_renderer(tokenizer_config, args.date_string)
+    template_text = chat_template(tokenizer_config, args.model_dir)
+    try:
+        render_chat = chat_renderer(tokenizer_config, args.date_string, args.model_dir)
+        render_error = None
+    except SystemExit as exc:
+        if not args.allow_chat_decline:
+            raise
+        render_chat = None
+        render_error = str(exc)
 
     text_ref = {}
     for case in corpus["text_cases"]:
-        text_ref[case["id"]] = {"ids": encode(tokenizer, case["text"])}
+        ids = encode(tokenizer, case["text"])
+        text_ref[case["id"]] = {"ids": ids, "decoded": decode(tokenizer, ids)}
 
     chat_ref = {}
+    chat_declined = {}
     replay = []
     for case in corpus["chat_cases"]:
-        rendered = render_chat(
-            reference_messages(case["messages"]),
-            tools=case.get("tools"),
-            enable_thinking=case.get("thinking", False),
-        )
+        if render_chat is None:
+            chat_declined[case["id"]] = render_error
+            continue
+        try:
+            rendered = render_chat(
+                reference_messages(case["messages"]),
+                tools=case.get("tools"),
+                enable_thinking=case.get("thinking", False),
+            )
+            if is_tool_replay(case):
+                rendered = strip_system_turn(rendered)
+        except Exception as exc:
+            if not args.allow_chat_decline:
+                raise
+            chat_declined[case["id"]] = f"{type(exc).__name__}: {exc}".strip()
+            continue
+        ids = encode(tokenizer, rendered)
+        chat_ref[case["id"]] = {"rendered": rendered, "ids": ids, "decoded": decode(tokenizer, ids)}
         if is_tool_replay(case):
             replay.append(case["id"])
-            rendered = strip_system_turn(rendered)
-        chat_ref[case["id"]] = {"rendered": rendered, "ids": encode(tokenizer, rendered)}
 
+    source = {"model": args.source or os.path.basename(args.model_dir.rstrip("/"))}
+    if args.repo:
+        source["repo"] = args.repo
+    if args.revision:
+        source["revision"] = args.revision
+    source.update({
+        "corpus_sha256": sha256_file(args.corpus),
+        "tokenizer_json_sha256": sha256_file(tokenizer_json),
+        "tokenizer_config_sha256": sha256_file(tokenizer_config_path),
+        "chat_template_sha256": sha256_text(template_text),
+    })
     ref = {
         "schema": 1,
         "model": args.model,
@@ -256,15 +324,10 @@ def main():
             "jinja2": jinja2.__version__,
             "date_string": args.date_string,
         },
-        "source": {
-            "model": args.source or os.path.basename(args.model_dir.rstrip("/")),
-            "corpus_sha256": sha256_file(args.corpus),
-            "tokenizer_json_sha256": sha256_file(tokenizer_json),
-            "tokenizer_config_sha256": sha256_file(tokenizer_config_path),
-            "chat_template_sha256": sha256_text(chat_template(tokenizer_config)),
-        },
+        "source": source,
         "require_llama_encoding": bool(args.require_llama_encoding),
         "replay": replay,
+        "chat_declined": chat_declined,
         "text": text_ref,
         "chat": chat_ref,
     }
@@ -277,6 +340,7 @@ def main():
         f.write(rendered)
     print(
         f"wrote {args.out}: {len(text_ref)} text cases, {len(chat_ref)} chat cases, "
+        f"{len(chat_declined)} chat declined, "
         f"{sum(len(v['ids']) for v in text_ref.values())} text ids"
     )
 

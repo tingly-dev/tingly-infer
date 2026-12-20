@@ -1,6 +1,7 @@
 package tokenizer
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -262,5 +263,51 @@ func TestSPMJSONNormalizerAndDecline(t *testing.T) {
 	}
 	if got, err := bad.Decode([]int{7}); err != nil || got != " hi" {
 		t.Fatalf("declined Metaspace Decode = %q, %v", got, err)
+	}
+}
+
+func TestSPMGemmaSplitPreTokenizer(t *testing.T) {
+	// Gemma-2/3 tokenizer.json: Replace " " -> ▁ normalizer plus Split on a
+	// literal space with MergedWithPrevious (a no-op after normalization).
+	normalizer := map[string]any{"type": "Replace", "pattern": map[string]any{"String": " "}, "content": "▁"}
+	gemma := map[string]any{"type": "Split", "pattern": map[string]any{"String": " "}, "behavior": "MergedWithPrevious", "invert": false}
+	tok, err := LoadJSONBytes(spmJSONDoc(normalizer, gemma))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.PreTokenizerDecline() != "" {
+		t.Fatalf("Gemma SPM Split declined: %s", tok.PreTokenizerDecline())
+	}
+	// " hi" becomes "▁hi" and merges to the single ▁hi token (id 7).
+	ids, err := tok.Encode(" hi", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []int{7}) {
+		t.Fatalf("Encode(' hi') = %v, want [7]", ids)
+	}
+	if got, _ := tok.Decode(ids); got != " hi" {
+		t.Fatalf("Decode = %q, want %q", got, " hi")
+	}
+
+	// Other SPM Split shapes and unknown nodes load for decode but decline
+	// encode instead of guessing pretoken boundaries.
+	unsupported := []any{
+		map[string]any{"type": "Split", "pattern": map[string]any{"String": " "}, "behavior": "Isolated"},
+		map[string]any{"type": "Split", "pattern": map[string]any{"String": "_"}, "behavior": "MergedWithPrevious"},
+		map[string]any{"type": "Whitespace"},
+		map[string]any{"type": "Sequence", "pretokenizers": []any{map[string]any{"type": "Whitespace"}}},
+	}
+	for _, pre := range unsupported {
+		bad, err := LoadJSONBytes(spmJSONDoc(normalizer, pre))
+		if err != nil {
+			t.Fatalf("unsupported SPM pre-tokenizer %v should still load for decode: %v", pre, err)
+		}
+		if bad.PreTokenizerDecline() == "" {
+			t.Errorf("unsupported SPM pre-tokenizer %v was not declined", pre)
+		}
+		if _, err := bad.Encode(" hi", false); !errors.Is(err, ErrUnsupportedPreTokenizer) {
+			t.Errorf("unsupported SPM pre-tokenizer %v Encode error = %v, want ErrUnsupportedPreTokenizer", pre, err)
+		}
 	}
 }

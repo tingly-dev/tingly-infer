@@ -314,24 +314,32 @@ type metaspace struct {
 	split   bool
 }
 
-// parseMetaspace reads a tokenizer.json Metaspace pre-tokenizer. It reports a
-// shape it cannot reproduce exactly as an error.
+// parseMetaspace reads a tokenizer.json SentencePiece pre-tokenizer. It
+// accepts the Metaspace shapes the SPM pipeline reproduces and Gemma's Split
+// on a literal space with MergedWithPrevious (after the space -> ▁ normalizer
+// no literal spaces remain, so the split is a no-op). It reports a shape it
+// cannot reproduce exactly as an error so unsupported SPM pipelines decline
+// instead of encoding with the wrong pretoken boundaries.
 func parseMetaspace(raw []byte) (m metaspace, ok bool, err error) {
-	if len(raw) == 0 {
+	if len(raw) == 0 || string(raw) == "null" {
 		return metaspace{}, false, nil
 	}
 	var node struct {
 		Type           string            `json:"type"`
+		Pattern        json.RawMessage   `json:"pattern"`
+		Behavior       string            `json:"behavior"`
+		Invert         bool              `json:"invert"`
 		Replacement    string            `json:"replacement"`
 		PrependScheme  string            `json:"prepend_scheme"`
 		AddPrefixSpace *bool             `json:"add_prefix_space"`
 		Split          *bool             `json:"split"`
 		PreTokenizers  []json.RawMessage `json:"pretokenizers"`
 	}
-	if json.Unmarshal(raw, &node) != nil {
-		return metaspace{}, false, nil
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return metaspace{}, false, errors.New("tokenizer: malformed SPM pre-tokenizer")
 	}
-	if node.Type == "Sequence" {
+	switch node.Type {
+	case "Sequence":
 		for _, p := range node.PreTokenizers {
 			if _, inner, perr := parseMetaspace(p); perr != nil {
 				return metaspace{}, false, perr
@@ -340,9 +348,34 @@ func parseMetaspace(raw []byte) (m metaspace, ok bool, err error) {
 			}
 		}
 		return metaspace{}, false, nil
-	}
-	if node.Type != "Metaspace" {
-		return metaspace{}, false, nil
+	case "Split":
+		if node.Invert {
+			return metaspace{}, false, errors.New("tokenizer: inverted Split pre-tokenizer is not supported for SPM")
+		}
+		if node.Behavior != "MergedWithPrevious" {
+			return metaspace{}, false, fmt.Errorf("tokenizer: Split behavior %q is not supported for SPM (want MergedWithPrevious)", node.Behavior)
+		}
+		var pat struct {
+			String string `json:"String"`
+			Regex  string `json:"Regex"`
+		}
+		if len(node.Pattern) == 0 || string(node.Pattern) == "null" {
+			return metaspace{}, false, errors.New("tokenizer: Split pre-tokenizer without a pattern")
+		}
+		if err := json.Unmarshal(node.Pattern, &pat); err == nil {
+			if pat.String != " " || pat.Regex != "" {
+				return metaspace{}, false, fmt.Errorf("tokenizer: SPM Split pattern %s is not supported (want a literal space)", string(node.Pattern))
+			}
+			return metaspace{}, false, nil
+		}
+		var lit string
+		if err := json.Unmarshal(node.Pattern, &lit); err == nil && lit == " " {
+			return metaspace{}, false, nil
+		}
+		return metaspace{}, false, fmt.Errorf("tokenizer: SPM Split pattern %s is not supported (want a literal space)", string(node.Pattern))
+	case "Metaspace":
+	default:
+		return metaspace{}, false, fmt.Errorf("tokenizer: unsupported SPM pre-tokenizer node %q", node.Type)
 	}
 	if node.Replacement != spaceMarker {
 		return metaspace{}, false, fmt.Errorf("tokenizer: Metaspace replacement %q is not supported (want %q)", node.Replacement, spaceMarker)

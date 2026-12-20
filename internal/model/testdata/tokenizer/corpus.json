@@ -78,6 +78,11 @@
    "text": "❤️‍🔥 1️⃣ #️⃣"
   },
   {
+   "id": "unicode/combining",
+   "category": "unicode",
+   "text": "किं ẹ́ ä́ กั x⃝"
+  },
+  {
    "id": "whitespace/leading-trailing",
    "category": "whitespace",
    "text": "   hello   "

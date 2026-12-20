@@ -26,6 +26,24 @@
 | 2026-12-18 | 本分支 | llama.cpp 升级到 v1.2.0（b13368）：upgrade-check `GO`，对拍逐值一致，e2e/soak/eval 通过 |
 | 2026-12-19 | 本分支 | 纯 Go MP3 解码：`input_audio` format `mp3`、`audio/mpeg`、参考 PCM 容差与 fuzz、LFM2-Audio 实测 |
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
+| 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
+## 2026-12-20 · 分词器大模型覆盖（无权重）
+
+Linux amd64，Go 1.27.3，CGO_ENABLED=0，`tokenizers` 0.23.2。大模型分词一致性不再依赖 GGUF 权重：
+`internal/model/testdata/tokenizer/assets.json` 固定每个代表模型的 HF 仓库、40 位提交 revision、仅
+`tokenizer.json`/`tokenizer_config.json`（Mistral 另含 `chat_template.jinja`）及 SHA-256，并记录
+`covers` 同文件变体；`script/tokenizer/fetch`（`task tokenizer:fetch`）经 `hfcache` 只取这些小文件，
+支持 `HF_ENDPOINT`/`HF_HUB_CACHE`/`HF_HUB_OFFLINE`。`TestTokenizerJSONConformance` 从缓存离线解析、
+校验摘要并直接 `tokenizer.Load(dir)`，逐 id 与 HF 解码文本对照；未缓存目标明确跳过。
+语料新增 `unicode/combining`（NFC 后残留的 Devanagari/泰文/非组合记号），42→43 用例全部参考重生成，
+每个用例新增 `decoded` 与 `chat_declined`。`tokenizer` 实现 Qwen3.5 的 `[\p{L}\p{M}]+` 预分词变体，
+并校验 Gemma 的 SPM `Split{" "}` `MergedWithPrevious` 预分词，未知 SPM 节点显式拒绝。
+结果：GGUF 路径 Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 43/43；tokenizer-only 路径 Qwen2.5-7B
+（覆盖 14B/32B/72B）、Qwen3-8B（覆盖 4B/14B/32B/30B-A3B/235B-A22B）、Qwen3.5-27B（覆盖 9B/35B-A3B）
+43/43；Llama-3.1-8B 42/42 + 1 个并行工具聊天模板 decline（覆盖 Llama-3.3-70B）；Gemma-3-27B 38/38 + 5 个
+tool 角色 decline；Mistral-Small-3.1-24B 32/32 文本 + 11 个 v13 模板 decline。id 与 decode 均逐例一致。
+验证：`CGO_ENABLED=0 go run ./script/check all`、带本地权重的 `TestTokenizerConformance`
+（三模型 43/43）与 `task tokenizer:conformance`（六个 tokenizer-only 参考，id 与 decode 均一致）。
 ## 2026-12-19 · 自持纯 Go 分词器
 
 Linux amd64 CPU，Go 1.27.3，CGO_ENABLED=0。新增公共根包 [tokenizer](tokenizer/doc.go)（不引用 `internal/...`，只依赖标准库与

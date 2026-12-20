@@ -441,6 +441,8 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 		maxDigits := digitRunCap(re)
 		name := shape.String()
 		switch {
+		case shape == shapeQwen35:
+			name = "qwen35"
 		case shape == shapeCl100k && maxDigits == 1:
 			name = "qwen2"
 		case shape == shapeCl100k:

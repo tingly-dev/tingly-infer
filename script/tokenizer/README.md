@@ -4,14 +4,17 @@ The self-owned pure-Go tokenizer lives in the public root package
 [`tokenizer/`](../../tokenizer/doc.go). Its Hugging Face references are
 committed so the Go tests need no Python and no network:
 
-- `internal/model/testdata/tokenizer` — shared corpus `corpus.json` and one
-  `<model>.json` per family, generated from each model's own Hugging Face
-  `tokenizer.json` and chat template. `internal/model/conformance_test.go`
-  checks the GGUF-loaded tokenizer against these with local weights.
+- `internal/model/testdata/tokenizer` — shared corpus `corpus.json`, one
+  `<model>.json` reference per model/family, and `assets.json`, the pinned
+  manifest of tokenizer-only HF assets. `internal/model/conformance_test.go`
+  checks the GGUF-loaded tokenizer against the references for the small models
+  with local weights, and checks `tokenizer.Load` directly from cached
+  tokenizer-only `tokenizer.json` + `tokenizer_config.json` for the large
+  models (no GGUF, no weights).
 - `tokenizer/testdata/llama3-bpe` — a small synthetic Llama-3-style BPE
   tokenizer and its Hugging Face `tokenizers` reference, used by
-  `go test ./tokenizer` because the full Llama-3 tokenizer files are not
-  available locally.
+  `go test ./tokenizer` as a compact pipeline/GGUF fixture (the real
+  Llama-3.1-8B-Instruct reference is now committed too, see below).
 
 Run the weight-backed conformance check (the checkpoints are not in the repo):
 
@@ -27,6 +30,58 @@ Without those variables the case skips. `TestLlamaCPPEncodingFamilies`
 always runs and pins llama3/smollm adapter routing (`NativeTokenizer` /
 `LlamaOnly`) to llama.cpp with a synthetic GGUF; the tokenizer package itself
 supports both `llama-bpe` and `smollm`.
+
+Every reference stores both `ids` and `decoded` (HF `tokenizer.decode(ids,
+skip_special_tokens=False)`); both paths compare encode ids and our `Decode` of
+the reference ids. The corpus has 43 cases (32 text + 11 chat, including
+`unicode/combining` for non-composing combining marks that survive NFC).
+
+## Large-model tokenizer-only conformance
+
+Large models do not need their weights to test tokenization. `assets.json`
+pins, for each representative model, the Hugging Face repo, exact 40-hex commit
+revision, the small tokenizer files (only `tokenizer.json` +
+`tokenizer_config.json`, plus `chat_template.jinja` when the config has no
+template) and their SHA-256 digests, plus `covers` entries naming variants that
+ship identical tokenizer files. Committed references stay compact (~15–23 KiB);
+the multi-MB `tokenizer.json` files are never committed.
+
+```sh
+# Fetch only the pinned tokenizer files into the shared HF cache
+CGO_ENABLED=0 go run ./script/tokenizer/fetch            # or: task tokenizer:fetch
+CGO_ENABLED=0 go run ./script/tokenizer/fetch -model qwen3-8b
+CGO_ENABLED=0 go run ./script/tokenizer/fetch -list
+HF_ENDPOINT=https://hf-mirror.com task tokenizer:fetch    # mirror
+HF_HUB_OFFLINE=1 task tokenizer:fetch                     # cached only
+HF_HUB_OFFLINE=1 CGO_ENABLED=0 go run ./script/tokenizer/fetch -offline
+
+# Weight-free conformance: resolves cached snapshots offline, verifies pinned
+# sha256, compares ids and decoded text; uncached targets skip cleanly
+CGO_ENABLED=0 go test -count=1 -run TestTokenizerJSONConformance -v ./internal/model
+# or: task tokenizer:conformance
+```
+
+The fetch script uses `hfcache` (`HF_HUB_CACHE`, `HF_HOME/hub`,
+`XDG_CACHE_HOME/huggingface/hub`, `~/.cache/huggingface/hub`, `HF_ENDPOINT`,
+`HF_HUB_OFFLINE`, `HF_TOKEN`), rejects weight extensions in the manifest and
+caps each file at 64 MiB. `TestTokenizerJSONConformance` always resolves
+offline and fails if a cached file no longer matches its pinned digest.
+
+Covered targets at `tokenizers` 0.23.2:
+
+| Reference | Pinned repo @ revision | Result |
+|---|---|---|
+| `qwen2.5-7b-instruct` | `Qwen/Qwen2.5-7B-Instruct@a09a35458c702b33eeacc393d103063234e8bc28` | 43/43 ids + decode; covers Qwen2.5-14B/32B/72B-Instruct |
+| `qwen3-8b` | `Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218` | 43/43 ids + decode; covers Qwen3-4B/14B/32B/30B-A3B/235B-A22B |
+| `qwen3.5-27b` | `Qwen/Qwen3.5-27B@81a287ca484a5e71148f5beb7f367bb5286d70f9` | 43/43 ids + decode; covers 9B/35B-A3B; mark-aware `\p{L}\p{M}` Split |
+| `llama-3.1-8b-instruct` | `unsloth/Llama-3.1-8B-Instruct@4699cc75b550f9c6f3173fb80f4703b62d946aa5` | 42/42 + 1 chat-template decline (`chat/tool-call-parallel`); covers Llama-3.3-70B-Instruct |
+| `gemma-3-27b-it` | `unsloth/gemma-3-27b-it@7a5a3053dbd5d1d58e48159e87b9df2fc545a49a` | 38/38 + 5 chat-template declines (tool-role turns) |
+| `mistral-small-3.1-24b-instruct-2503` | `mistralai/Mistral-Small-3.1-24B-Instruct-2503@6422280d08bb8453a133c022ef110d6fdef41559` | 32/32 text ids + decode, 11 chat-template declines (v13 `generation` blocks) |
+
+Gemma's SentencePiece pipeline (`Replace` space normalizer, `Split` literal
+space `MergedWithPrevious`, byte fallback) and Qwen3.5's mark-aware cl100k Split
+have explicit unit tests in `tokenizer/`; unsupported SPM pre-tokenizer nodes
+now decline instead of being ignored.
 
 ## Regenerating a model reference
 
@@ -48,22 +103,45 @@ python3 script/tokenizer/regen_reference.py \
   --out internal/model/testdata/tokenizer/smollm2-135m-instruct.json
 ```
 
-`--model-dir` must contain `tokenizer.json` and `tokenizer_config.json`.
-`--source` is a provenance label only; absolute paths are not recorded. If
-`tokenizer_config.json` holds a named list of templates, the `default` entry is
-used (as the runtime does). Templates that call `strftime_now` require
-`--date-string YYYY-MM-DD`; the generator refuses otherwise so a regenerated
-reference stays deterministic. The output records the corpus hash, so a corpus
-edit without regeneration fails `TestTokenizerReferencesComplete`.
+`--model-dir` must contain `tokenizer.json` and `tokenizer_config.json`, and
+`chat_template.jinja` when the config has no `chat_template` (the runtime's
+fallback; for example Mistral-Small-3.1-24B). `--source` is a provenance label
+only; absolute paths are not recorded. Pass `--repo` and `--revision` to record
+the exact HF repository and pinned commit SHA in `source.repo` /
+`source.revision`, matching `assets.json`. The output records each case's
+`ids` and `decoded` text, the corpus hash, tokenizer/config/chat-template
+SHA-256 digests, and the generator versions; a corpus edit without
+regeneration fails `TestTokenizerReferencesComplete`.
+
+Templates that call `strftime_now` require `--date-string YYYY-MM-DD`; the
+generator refuses otherwise so a regenerated reference stays deterministic.
+A chat template that cannot render a corpus case (strict alternating roles,
+single-tool-only templates, or non-Jinja `{% generation %}` blocks) fails the
+generator unless `--allow-chat-decline` is passed; with that flag the case is
+recorded under `chat_declined` with its reason and the harness reports it as a
+decline rather than a mismatch. Use it only for documented template
+limitations, not to hide tokenizer failures.
 
 Add `--dry-run` to print the reference instead of overwriting the committed
 file, then diff it before writing.
 
+Token-only command for the large-model reference:
+
+```sh
+python3 script/tokenizer/regen_reference.py \
+  --model qwen3.5-27b \
+  --model-dir <snapshot with tokenizer.json + tokenizer_config.json> \
+  --source Qwen/Qwen3.5-27B \
+  --repo Qwen/Qwen3.5-27B \
+  --revision 81a287ca484a5e71148f5beb7f367bb5286d70f9 \
+  --out internal/model/testdata/tokenizer/qwen3.5-27b.json
+```
+
 `--require-llama-encoding` marks a family that *the adapter* deliberately
-declines and routes to llama.cpp's native encoding; the conformance test then
-asserts `PreTokenizerDecline()` and the llama.cpp-only adapter flags instead of
-comparing ids. SmolLM2 no longer needs it (its reference compares ids 42/42);
-llama3 has no committed weight reference because its HF files are not local.
+declines and routes to llama.cpp's native encoding; the GGUF conformance test
+then asserts `PreTokenizerDecline()` and the llama.cpp-only adapter flags
+instead of comparing ids. SmolLM2 no longer needs it (its reference compares
+ids 43/43).
 
 ## Synthetic Llama-3 fixture
 
@@ -80,10 +158,10 @@ python3 script/tokenizer/llama3_fixture.py \
 
 `go test ./tokenizer` loads that `tokenizer.json` and also builds an equivalent
 GGUF (`tokenizer.ggml.model=gpt2`, `tokenizer.ggml.pre=llama-bpe`) from the same
-vocabulary/merges, so both loading paths are checked against the reference. If a
-full Llama-3 `tokenizer.json` + `tokenizer_config.json` + GGUF becomes
-available, add a normal `<model>.json` reference with `regen_reference.py` as
-above rather than replacing this fixture.
+vocabulary/merges, so both loading paths are checked against the reference. The
+full Llama-3.1-8B-Instruct tokenizer files are now covered by the
+tokenizer-only reference `llama-3.1-8b-instruct.json` above; keep the synthetic
+fixture as the compact self-contained GGUF/JSON pipeline test.
 
 ## Tool replay cases
 
@@ -93,7 +171,10 @@ A chat case may carry an OpenAI-shaped `tools` list, assistant `tool_calls`,
 cases never reached.
 
 - The reference for a tool case is the history after the system turn, and the
-  output's `replay` field lists those cases. The Go tool path renders the tool
+  output's `replay` field lists those cases. The system-turn closer is detected
+  generically (`<|im_end|>\n`, `<|eot_id|>`, `<end_of_turn>\n`, `</s>`); a tool
+  case whose chat template declines is listed in `chat_declined` instead and is
+  not in `replay`. The Go tool path renders the tool
   declaration block itself (`chatcore.FuncDefJSON`), whose JSON key order and
   separators differ from Jinja's `tojson`; that block is checked structurally
   upstream, while the replayed history and generation prompt are compared byte
