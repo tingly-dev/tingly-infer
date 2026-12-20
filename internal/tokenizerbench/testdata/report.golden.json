@@ -1,0 +1,534 @@
+{
+  "schema": "tingly-infer/tokenizer-bench-v1",
+  "generated_at": "2026-01-02T03:04:05Z",
+  "fingerprint": {
+    "model_name": "qwen2.5-0.5b",
+    "model_revision": "2222222222222222222222222222222222222222",
+    "model_family": "qwen2",
+    "model_file": "model.gguf",
+    "model_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "quant": "Q8_0",
+    "engine": "tokenizer",
+    "engine_version": "v1",
+    "go_version": "go1.27.3",
+    "module_version": "v0.27.0",
+    "runtime_version": "go1.27.0 goinfer=v0.27.0 llama.cpp=b13368 tokenizer=v1",
+    "config": {
+      "backends": [
+        "tokenizer",
+        "goinfer"
+      ],
+      "corpus_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "goinfer_version": "v0.27.0",
+      "hf_tokenizers_version": "",
+      "llama_version": "b13368",
+      "max_ops": 4096,
+      "repetitions": 2,
+      "target_ms": 20,
+      "threads": 1,
+      "tokenizer_version": "v1",
+      "warmups": 2
+    },
+    "hardware": {
+      "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+      "cores": 80,
+      "ram_bytes": 8589934592,
+      "gpu": "none",
+      "loadavg_start": [
+        1,
+        2,
+        3
+      ],
+      "loadavg_end": [
+        1.5,
+        2,
+        3
+      ],
+      "shared_host": true
+    },
+    "os": "linux/amd64",
+    "os_version": "Test Linux 1.0",
+    "arch": "amd64",
+    "date": "2026-01-02T03:04:05Z"
+  },
+  "model": {
+    "name": "qwen2.5-0.5b",
+    "id": "qwen2.5-0.5b-instruct",
+    "architecture": "qwen2",
+    "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "quantization": "Q8_0",
+    "file_bytes": 123456789,
+    "file_mib": 117.737,
+    "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    "revision": "2222222222222222222222222222222222222222",
+    "family": "qwen2",
+    "file": "model.gguf"
+  },
+  "corpus": {
+    "path": "benchmark/tokenizer/corpus.json",
+    "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "cases": 3,
+    "buckets": [
+      "cjk",
+      "english",
+      "chat"
+    ]
+  },
+  "backends": [
+    {
+      "name": "tokenizer",
+      "kind": "go-pure",
+      "version": "v1",
+      "status": "ok",
+      "peak_rss_bytes": 33554432,
+      "alloc_source": "go-memstats",
+      "summary": {
+        "parity": {
+          "cases": 3,
+          "matched": 3,
+          "mismatched": 0,
+          "declined": 0,
+          "skipped": 0,
+          "decode_matched": 3
+        },
+        "tokens": 18,
+        "encode": {
+          "cases": 3,
+          "tokens": 18,
+          "ns_per_token": 133.33333333333334,
+          "tokens_per_second": 7500000,
+          "allocs_per_token": 0.3333333333333333,
+          "alloc_bytes_per_token": 10.666666666666666
+        },
+        "decode": {
+          "cases": 3,
+          "tokens": 18,
+          "ns_per_token": 17.22222222222222,
+          "tokens_per_second": 58064516.12903226,
+          "allocs_per_token": 0.3333333333333333,
+          "alloc_bytes_per_token": 10.666666666666666
+        },
+        "buckets": [
+          {
+            "bucket": "cjk",
+            "cases": 1,
+            "tokens": 6,
+            "encode": {
+              "cases": 1,
+              "tokens": 6,
+              "ns_per_token": 150,
+              "tokens_per_second": 6666666.666666667,
+              "allocs_per_token": 0.3333333333333333,
+              "alloc_bytes_per_token": 10.666666666666666
+            },
+            "decode": {
+              "cases": 1,
+              "tokens": 6,
+              "ns_per_token": 20,
+              "tokens_per_second": 50000000.00000001,
+              "allocs_per_token": 0.3333333333333333,
+              "alloc_bytes_per_token": 10.666666666666666
+            }
+          },
+          {
+            "bucket": "english",
+            "cases": 1,
+            "tokens": 5,
+            "encode": {
+              "cases": 1,
+              "tokens": 5,
+              "ns_per_token": 160,
+              "tokens_per_second": 6250000,
+              "allocs_per_token": 0.4,
+              "alloc_bytes_per_token": 12.8
+            },
+            "decode": {
+              "cases": 1,
+              "tokens": 5,
+              "ns_per_token": 20,
+              "tokens_per_second": 50000000,
+              "allocs_per_token": 0.4,
+              "alloc_bytes_per_token": 12.8
+            }
+          },
+          {
+            "bucket": "chat",
+            "cases": 1,
+            "tokens": 7,
+            "encode": {
+              "cases": 1,
+              "tokens": 7,
+              "ns_per_token": 100,
+              "tokens_per_second": 10000000,
+              "allocs_per_token": 0.2857142857142857,
+              "alloc_bytes_per_token": 9.142857142857142
+            },
+            "decode": {
+              "cases": 1,
+              "tokens": 7,
+              "ns_per_token": 12.857142857142858,
+              "tokens_per_second": 77777777.77777778,
+              "allocs_per_token": 0.2857142857142857,
+              "alloc_bytes_per_token": 9.142857142857142
+            }
+          }
+        ]
+      },
+      "cases": [
+        {
+          "id": "cjk/plain",
+          "bucket": "cjk",
+          "kind": "text",
+          "input_bytes": 18,
+          "tokens": 6,
+          "encode_ids_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "decode_text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "encode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 6,
+            "ns_per_op": {
+              "median": 900,
+              "min": 810,
+              "max": 990.0000000000001,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 150,
+              "min": 135,
+              "max": 165,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 6666666.666666667,
+              "min": 6000000,
+              "max": 7333333.333333334,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 810,
+                "ns_per_token": 135,
+                "tokens_per_second": 7407407.407407408
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 990.0000000000001,
+                "ns_per_token": 165,
+                "tokens_per_second": 6060606.060606061
+              }
+            ]
+          },
+          "decode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 6,
+            "ns_per_op": {
+              "median": 120,
+              "min": 108,
+              "max": 132,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 20,
+              "min": 18,
+              "max": 22,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 50000000.00000001,
+              "min": 45000000.00000001,
+              "max": 55000000.000000015,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 108,
+                "ns_per_token": 18,
+                "tokens_per_second": 55555555.55555555
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 132,
+                "ns_per_token": 22,
+                "tokens_per_second": 45454545.45454546
+              }
+            ]
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "english/prose",
+          "bucket": "english",
+          "kind": "text",
+          "input_bytes": 20,
+          "tokens": 5,
+          "encode_ids_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "decode_text_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "encode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 5,
+            "ns_per_op": {
+              "median": 800,
+              "min": 720,
+              "max": 880.0000000000001,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 160,
+              "min": 144,
+              "max": 176,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 6250000,
+              "min": 5625000,
+              "max": 6875000.000000001,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 720,
+                "ns_per_token": 144,
+                "tokens_per_second": 6944444.444444445
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 880.0000000000001,
+                "ns_per_token": 176,
+                "tokens_per_second": 5681818.181818181
+              }
+            ]
+          },
+          "decode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 5,
+            "ns_per_op": {
+              "median": 100,
+              "min": 90,
+              "max": 110.00000000000001,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 20,
+              "min": 18,
+              "max": 22,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 50000000,
+              "min": 45000000,
+              "max": 55000000.00000001,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 90,
+                "ns_per_token": 18,
+                "tokens_per_second": 55555555.55555556
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 110.00000000000001,
+                "ns_per_token": 22,
+                "tokens_per_second": 45454545.454545446
+              }
+            ]
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        },
+        {
+          "id": "chat/simple",
+          "bucket": "chat",
+          "kind": "segments",
+          "input_bytes": 20,
+          "tokens": 7,
+          "encode_ids_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "decode_text_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "encode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 7,
+            "ns_per_op": {
+              "median": 700,
+              "min": 630,
+              "max": 770.0000000000001,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 100,
+              "min": 90,
+              "max": 110.00000000000001,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 10000000,
+              "min": 9000000,
+              "max": 11000000,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 630,
+                "ns_per_token": 90,
+                "tokens_per_second": 11111111.111111112
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 770.0000000000001,
+                "ns_per_token": 110.00000000000001,
+                "tokens_per_second": 9090909.09090909
+              }
+            ]
+          },
+          "decode": {
+            "ops_per_rep": 10,
+            "tokens_per_op": 7,
+            "ns_per_op": {
+              "median": 90,
+              "min": 81,
+              "max": 99.00000000000001,
+              "n": 2
+            },
+            "ns_per_token": {
+              "median": 12.857142857142858,
+              "min": 11.571428571428573,
+              "max": 14.142857142857144,
+              "n": 2
+            },
+            "tokens_per_second": {
+              "median": 77777777.77777778,
+              "min": 70000000,
+              "max": 85555555.55555557,
+              "n": 2
+            },
+            "allocs_per_op": {
+              "median": 2,
+              "min": 1.8,
+              "max": 2.2,
+              "n": 2
+            },
+            "alloc_bytes_per_op": {
+              "median": 64,
+              "min": 57.6,
+              "max": 70.4,
+              "n": 2
+            },
+            "reps": [
+              {
+                "ops": 10,
+                "ns_per_op": 81,
+                "ns_per_token": 11.571428571428573,
+                "tokens_per_second": 86419753.08641976
+              },
+              {
+                "ops": 10,
+                "ns_per_op": 99.00000000000001,
+                "ns_per_token": 14.142857142857144,
+                "tokens_per_second": 70707070.7070707
+              }
+            ]
+          },
+          "parity": "reference",
+          "decode_parity": "reference"
+        }
+      ]
+    },
+    {
+      "name": "goinfer",
+      "kind": "go-legacy",
+      "version": "v0.27.0",
+      "status": "declined",
+      "reason": "GGUF tokenizer.ggml.pre=\"smollm\" is not a known pre-tokenizer",
+      "summary": {
+        "parity": {
+          "cases": 3,
+          "matched": 0,
+          "mismatched": 0,
+          "declined": 3,
+          "skipped": 0
+        },
+        "tokens": 0,
+        "encode": {
+          "cases": 0,
+          "tokens": 0,
+          "ns_per_token": 0,
+          "tokens_per_second": 0
+        },
+        "decode": {
+          "cases": 0,
+          "tokens": 0,
+          "ns_per_token": 0,
+          "tokens_per_second": 0
+        }
+      }
+    }
+  ],
+  "notes": [
+    "fixture note"
+  ]
+}

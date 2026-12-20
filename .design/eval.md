@@ -55,7 +55,7 @@ YAML 套件（用例 + 检查） ─┐
 
 ## 基线对比报告
 
-`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）、性能报告（`tingly-infer/eval-perf-v1`）与 MLX 基准报告（`tingly-infer/bench-mlx-v1`，也兼容无 schema 的旧 MLX bench JSON 并在输出中标注 legacy），按顶层 `schema` 自动识别类型，输出终端对齐表格（`table`）、Markdown（`md`）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。`--format auto`（默认）在 stdout 为交互终端时选 `table`，管道/重定向或 `--out` 时选 `md`，因此屏幕可读且脚本输出仍是 Markdown；显式 `--format` 始终生效。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`（版本化基线同样被 `*.json` 覆盖；MLX bench 默认也写在这里）；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取包含版本的文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。质量表新增引擎版本列（Markdown 为 `engine version`、终端为 `engine ver`、CSV 为 `engine_version`、JSON 为 `engine_version`），便于并排比较同一套件/模型的旧版与新版引擎基线；例如 `--files 'eval/baselines/embed.bge-small.*.json' --label before=...b13171.json --label after=...b13368.json`。MLX 基准以 `## MLX benchmarks` 段落显示模型/仓库/revision/家族/量化、引擎与版本、运行时、系统版本、硬件与 loadavg、config，并按提示长度给出 TTFT、prefill/decode 吞吐与峰值内存指标。
+`tingly-infer eval-report`（`task eval:report`）是只读报表命令：输入任意多个已提交或临时的质量基线（`tingly-infer/eval-baseline-v1`）、性能报告（`tingly-infer/eval-perf-v1`）、MLX 基准报告（`tingly-infer/bench-mlx-v1`，也兼容无 schema 的旧 MLX bench JSON 并在输出中标注 legacy）与分词器基准报告（`tingly-infer/tokenizer-bench-v1`），按顶层 `schema` 自动识别类型，输出终端对齐表格（`table`）、Markdown（`md`）、CSV 或 JSON（`tingly-infer/eval-comparison-v1`）。`--format auto`（默认）在 stdout 为交互终端时选 `table`，管道/重定向或 `--out` 时选 `md`，因此屏幕可读且脚本输出仍是 Markdown；显式 `--format` 始终生效。无 `--files` 时默认扫描 `eval/baselines/*.json` 与 `eval/perf/*.json`（版本化基线同样被 `*.json` 覆盖；MLX bench 默认也写在这里）；`--files` 支持重复与逗号分隔的路径/通配符，`--label NAME=路径|通配符` 或按输入顺序的位置标签给列/行命名，未标注时取包含版本的文件名词干，`--out` 写入文件，`--cases` 把质量表切换为按套件分组的逐用例 pass/fail 矩阵（用例 id 取并集，缺失为 `-`）。质量表新增引擎版本列（Markdown 为 `engine version`、终端为 `engine ver`、CSV 为 `engine_version`、JSON 为 `engine_version`），便于并排比较同一套件/模型的旧版与新版引擎基线；例如 `--files 'eval/baselines/embed.bge-small.*.json' --label before=...b13171.json --label after=...b13368.json`。MLX 基准以 `## MLX benchmarks` 段落显示模型/仓库/revision/家族/量化、引擎与版本、运行时、系统版本、硬件与 loadavg、config，并按提示长度给出 TTFT、prefill/decode 吞吐与峰值内存指标。分词器基准以 `## Tokenizer benchmarks` 段落显示语料摘要、模型/引擎/版本/运行时、硬件与 loadavg、config、各后端状态与 parity 计数、备注，并按 `tokenizer.<后端>.<指标>`（语料汇总的 encode/decode 吞吐、ns/token 与 Go 分配/token）并排列出各基线；JSON 在 `tokenizer` 字段给出标签、指纹、模型、语料、后端汇总与指标，CSV 要求单一类型时可单独输出分词器表。
 
 选择与约束：
 
@@ -64,10 +64,11 @@ YAML 套件（用例 + 检查） ─┐
 - 质量表每个基线文件一行：标签、文件、套件、模型、OS、硬件摘要、引擎、引擎版本、量化、后端、上下文、passed/total、通过率、硬检查 passed/total 与按 tag 排序的计数。`--cases` 的行按套件与用例 id 排序，列只含该套件的基线（CSV 为单个 `suite,case,...` 有效矩阵，跨套件基线填 `-`）。
 - 性能表以指标为行（复用 `evalperf.Report.Metrics()` 的冷启动、TTFT 16/128/1024、解码、RSS、模型切换、并发退化、缓存收益、磁盘与稳定性）、所选性能基线为列，单元格为 `中位数 (最小-最大) 单位`，无重复时只显示中位数；毫秒行任一基线中位数 ≥1000ms 时整行换算为秒并在 unit 列标明。Markdown 表前给出每条基线的模型、引擎、量化、运行时、OS、日期、硬件、loadavg 与 config 行，指纹含新可选字段时另起 `metadata:` 行（`model_name`、`model_revision`、`model_family`、`os_version`、`arch`、`go_version`、`module_version`）；JSON 保留指纹、模型信息与全部原始指标数值。
 - MLX 基准表列出加载耗时与按 prompt token 数的 TTFT、prefill/decode 吞吐、MLX 峰值与 RSS 峰值（单样本 n=1），Markdown/终端表头给出模型、引擎版本、系统版本、硬件、loadavg 与 config；JSON 在 `bench` 字段并列，保留指纹、模型信息与全部指标。
-- 同一调用混合多类时终端表格与 Markdown 拆分为质量、性能与 MLX 基准各段，JSON 的 `quality`/`perf`/`bench` 字段并列；CSV 每个文件只容纳一张表，混合两类及以上直接报错并提示用 `--files` 选择单一类型或改用 md/json，保证输出始终是单一有效 CSV（标准表头与一致列数）。
+- 分词器基准表以每个后端一行语料汇总指标（encode/decode tok/s 与 ns/token，Go 后端附加 allocs/token 与 B/token），Markdown/终端表头给出语料摘要、模型、引擎/版本/运行时、硬件、loadavg、config、后端状态/parity 与备注；JSON 在 `tokenizer` 字段并列，保留指纹、模型、语料、后端汇总与全部指标。
+- 同一调用混合多类时终端表格与 Markdown 拆分为质量、性能、MLX 基准与分词器基准各段，JSON 的 `quality`/`perf`/`bench`/`tokenizer` 字段并列；CSV 每个文件只容纳一张表，混合两类及以上直接报错并提示用 `--files` 选择单一类型或改用 md/json，保证输出始终是单一有效 CSV（标准表头与一致列数）。
 - 格式错误、未知或缺失 schema 的文件直接报错并指出文件路径；通配符无匹配也报错。CSV 使用标准库 `encoding/csv` 保证转义与稳定列序。
 
-验证：`internal/evalreport` 覆盖质量表与用例并集/缺失、两条性能基线的中位数与波动及 ms/s 换算、MLX 基准（含旧 M2 Max 格式）加载与 md/table/csv/json 输出、md/csv/json 快照、通配符展开与标签分配、格式错误/未知 schema 报错、混合类型拆分与输入顺序无关的确定性；`cmd/tingly-infer` 覆盖默认发现、`--files`/`--label`/`--format`/`--out`/`--cases` 与退出码。`script/check all` 运行全部测试与文档检查。
+验证：`internal/evalreport` 覆盖质量表与用例并集/缺失、两条性能基线的中位数与波动及 ms/s 换算、MLX 基准（含旧 M2 Max 格式）加载与 md/table/csv/json 输出、分词器基准（`tingly-infer/tokenizer-bench-v1`）加载与 md/table/csv/json 输出、md/csv/json 快照、通配符展开与标签分配、格式错误/未知 schema 报错、混合类型拆分与输入顺序无关的确定性；`cmd/tingly-infer` 覆盖默认发现、`--files`/`--label`/`--format`/`--out`/`--cases` 与退出码。`script/check all` 运行全部测试与文档检查。
 
 ## 阈值
 

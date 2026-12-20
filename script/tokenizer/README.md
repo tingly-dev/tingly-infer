@@ -115,3 +115,21 @@ cases never reached.
 
 Requires Python 3 with `tokenizers` and `jinja2` (test data only; the runtime
 stays pure Go and CGO-free). The generated files record the versions used.
+
+## Performance benchmark harness
+
+[`bench_hf.py`](bench_hf.py) measures Hugging Face `tokenizers` on the fixed
+benchmark corpus ([`benchmark/tokenizer/corpus.json`](../../benchmark/tokenizer/corpus.json))
+as a measurement-time reference; the Go harness invokes it when
+`task tokenizer:bench MODEL=... HF_MODEL=...` is given a `tokenizer.json`.
+The Go side lives in [`script/tokenizer/bench`](bench/main.go) and
+[`internal/tokenizerbench`](../../internal/tokenizerbench); it compares the
+self-owned `tokenizer` package, legacy `goinfer/tokenizer`, llama.cpp via the
+public `llama` binding, and optionally HF `tokenizers`, runs each backend in a
+child process, and writes a self-describing report
+(`tingly-infer/tokenizer-bench-v1`) to
+`eval/perf/<model>.<hardware>-tokenizer-v1-<threads>t.json`.
+
+See [`tokenizer/README.md`](../../tokenizer/README.md#benchmark-harness) for
+the corpus, methodology, coverage table, baseline comparison and exact
+re-record/compare commands.

@@ -153,8 +153,10 @@ func TestCommittedArtifactsStillLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("committed artifacts failed to load: %v", err)
 	}
-	if len(c.Quality)+len(c.Perf)+len(c.Bench) != len(files) {
-		t.Fatalf("loaded %d of %d committed artifacts", len(c.Quality)+len(c.Perf)+len(c.Bench), len(files))
+	if len(c.Quality)+len(c.Perf)+len(c.Bench)+len(c.Tokenizer) != len(files) {
+		t.Fatalf("loaded %d of %d committed artifacts (%d quality, %d perf, %d bench, %d tokenizer)",
+			len(c.Quality)+len(c.Perf)+len(c.Bench)+len(c.Tokenizer), len(files),
+			len(c.Quality), len(c.Perf), len(c.Bench), len(c.Tokenizer))
 	}
 	for _, format := range []string{FormatMarkdown, FormatTable, FormatJSON} {
 		if _, err := Render(c, RenderOptions{Format: format}); err != nil {

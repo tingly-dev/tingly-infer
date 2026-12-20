@@ -36,6 +36,7 @@ const (
 	BenchBackendsSchema  = "tingly-infer/backends-v1"
 	BenchSuiteSchema     = "tingly-infer/suite-v1"
 	BenchCapitalsSchema  = "tingly-infer/capitals-v1"
+	TokenizerBenchSchema = "tingly-infer/tokenizer-bench-v1"
 )
 
 // Kind returns the artifact kind encoded in a schema string, for example

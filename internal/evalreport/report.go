@@ -25,6 +25,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/benchmlx"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
+	"github.com/tingly-dev/tingly-infer/internal/tokenizerbench"
 )
 
 const (
@@ -75,11 +76,21 @@ type BenchBaseline struct {
 	Report benchmlx.Report
 }
 
+// TokenizerBaseline is one loaded tokenizer benchmark report
+// (tingly-infer/tokenizer-bench-v1).
+type TokenizerBaseline struct {
+	Label  string
+	Column string
+	File   string
+	Report tokenizerbench.Report
+}
+
 // Collection is the set of loaded baselines split by kind.
 type Collection struct {
-	Quality []QualityBaseline
-	Perf    []PerfBaseline
-	Bench   []BenchBaseline
+	Quality   []QualityBaseline
+	Perf      []PerfBaseline
+	Bench     []BenchBaseline
+	Tokenizer []TokenizerBaseline
 }
 
 // RenderOptions selects the output format and quality case-matrix mode.
@@ -253,6 +264,12 @@ func Load(files []LabeledFile) (Collection, error) {
 				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
 			}
 			c.Bench = append(c.Bench, BenchBaseline{Label: f.Label, File: f.Path, Report: r})
+		case tokenizerbench.Schema:
+			r, err := tokenizerbench.ParseReport(data)
+			if err != nil {
+				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
+			}
+			c.Tokenizer = append(c.Tokenizer, TokenizerBaseline{Label: f.Label, File: f.Path, Report: r})
 		case "":
 			// Legacy bench-mlx files predate the unified schema; accept them
 			// only when they decode as the old bench-mlx shape.
@@ -260,14 +277,15 @@ func Load(files []LabeledFile) (Collection, error) {
 				c.Bench = append(c.Bench, BenchBaseline{Label: f.Label, File: f.Path, Report: r})
 				continue
 			}
-			return Collection{}, fmt.Errorf("%s: missing schema field (want %q, %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema)
+			return Collection{}, fmt.Errorf("%s: missing schema field (want %q, %q, %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema)
 		default:
-			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q, %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema)
+			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q, %q, %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema)
 		}
 	}
 	sortQuality(c.Quality)
 	sortPerf(c.Perf)
 	sortBench(c.Bench)
+	sortTokenizer(c.Tokenizer)
 	assignColumns(&c)
 	return c, nil
 }
@@ -299,6 +317,22 @@ func sortQuality(q []QualityBaseline) {
 		}
 		if a.Baseline.Model != b.Baseline.Model {
 			return a.Baseline.Model < b.Baseline.Model
+		}
+		return a.File < b.File
+	})
+}
+
+func sortTokenizer(t []TokenizerBaseline) {
+	sort.SliceStable(t, func(i, j int) bool {
+		a, b := t[i], t[j]
+		if a.Label != b.Label {
+			return a.Label < b.Label
+		}
+		if a.Report.Model.Name != b.Report.Model.Name {
+			return a.Report.Model.Name < b.Report.Model.Name
+		}
+		if a.Report.Fingerprint.OS != b.Report.Fingerprint.OS {
+			return a.Report.Fingerprint.OS < b.Report.Fingerprint.OS
 		}
 		return a.File < b.File
 	})
@@ -342,6 +376,10 @@ func assignColumns(c *Collection) {
 	used = map[string]bool{}
 	for i := range c.Bench {
 		c.Bench[i].Column = unique(c.Bench[i].Label, used)
+	}
+	used = map[string]bool{}
+	for i := range c.Tokenizer {
+		c.Tokenizer[i].Column = unique(c.Tokenizer[i].Label, used)
 	}
 }
 
@@ -699,6 +737,94 @@ func benchMetrics(r benchmlx.Report) []perfMetric {
 	return out
 }
 
+// tokenizerMetrics flattens a tokenizer benchmark report into corpus-level
+// per-backend metric rows taken from each backend's summary block.
+func tokenizerMetrics(r tokenizerbench.Report) []perfMetric {
+	scalar := func(v float64) bench.Stat {
+		return bench.Stat{Median: v, Min: v, Max: v, N: 1}
+	}
+	var out []perfMetric
+	add := func(name, unit, dir string, tol, v float64) {
+		out = append(out, perfMetric{
+			Name: name, Unit: unit, Direction: dir, Tolerance: tol,
+			Median: v, Min: v, Max: v, N: 1, Stat: scalar(v),
+		})
+	}
+	for _, b := range r.Backends {
+		if b.Status != tokenizerbench.StatusOK || b.Summary == nil {
+			continue
+		}
+		prefix := "tokenizer." + b.Name + "."
+		add(prefix+"encode_tokens_per_second", "tok/s", string(evalperf.Higher), evalperf.ToleranceThroughput, b.Summary.Encode.TokensPerSecond)
+		add(prefix+"encode_ns_per_token", "ns/tok", string(evalperf.Lower), evalperf.ToleranceLatency, b.Summary.Encode.NsPerToken)
+		add(prefix+"decode_tokens_per_second", "tok/s", string(evalperf.Higher), evalperf.ToleranceThroughput, b.Summary.Decode.TokensPerSecond)
+		add(prefix+"decode_ns_per_token", "ns/tok", string(evalperf.Lower), evalperf.ToleranceLatency, b.Summary.Decode.NsPerToken)
+		if b.Summary.Encode.AllocsPerToken != nil {
+			add(prefix+"encode_allocs_per_token", "allocs/tok", string(evalperf.Lower), evalperf.ToleranceMemory, *b.Summary.Encode.AllocsPerToken)
+		}
+		if b.Summary.Encode.AllocBytesPerToken != nil {
+			add(prefix+"encode_alloc_bytes_per_token", "B/tok", string(evalperf.Lower), evalperf.ToleranceMemory, *b.Summary.Encode.AllocBytesPerToken)
+		}
+	}
+	return out
+}
+
+func tokenizerRows(c Collection) []perfTableRow {
+	perCol := make([][]perfMetric, len(c.Tokenizer))
+	columns := make([]string, len(c.Tokenizer))
+	for i, t := range c.Tokenizer {
+		perCol[i] = tokenizerMetrics(t.Report)
+		columns[i] = t.Column
+	}
+	return metricRows(perCol, columns)
+}
+
+func tokenizerMetaLines(r tokenizerbench.Report) []string {
+	fp := r.Fingerprint
+	model := r.Model.Name
+	if model == "" {
+		model = r.Model.ID
+	}
+	date := r.GeneratedAt
+	if date == "" {
+		date = fp.Date
+	}
+	lines := []string{
+		fmt.Sprintf("corpus: %s sha256=%s cases=%d buckets=%s",
+			defaultString(r.Corpus.Path), r.Corpus.SHA256, r.Corpus.Cases, strings.Join(r.Corpus.Buckets, ",")),
+		fmt.Sprintf("model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s",
+			defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
+			defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date)),
+	}
+	if detail := fingerprintDetail(fp); detail != "" {
+		lines = append(lines, "metadata: "+detail)
+	}
+	lines = append(lines,
+		fmt.Sprintf("hardware: %s", perfHardwareSummary(fp.Hardware)),
+		fmt.Sprintf("loadavg: %s -> %s shared_host=%t", loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost),
+	)
+	if cfg := canonicalJSON(fp.Config); cfg != "" && cfg != "null" {
+		lines = append(lines, "config: "+cfg)
+	}
+	var backends []string
+	for _, b := range r.Backends {
+		entry := defaultString(b.Name) + "=" + defaultString(b.Version) + " " + b.Status
+		if b.Summary != nil {
+			p := b.Summary.Parity
+			entry += fmt.Sprintf(" %d/%d/%d", p.Matched, p.Mismatched, p.Declined+p.Skipped)
+		}
+		if b.Reason != "" {
+			entry += " (" + b.Reason + ")"
+		}
+		backends = append(backends, entry)
+	}
+	lines = append(lines, "backends: "+strings.Join(backends, "; "))
+	for _, note := range r.Notes {
+		lines = append(lines, "note: "+note)
+	}
+	return lines
+}
+
 func benchRows(c Collection) []perfTableRow {
 	perCol := make([][]perfMetric, len(c.Bench))
 	columns := make([]string, len(c.Bench))
@@ -920,6 +1046,41 @@ func renderMarkdown(c Collection, cases bool) []byte {
 			r := []string{row.Name, unit}
 			for _, bench := range c.Bench {
 				if pm, ok := row.Values[bench.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeMDTable(&b, header, table)
+	}
+	if len(c.Tokenizer) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 || len(c.Bench) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("## Tokenizer benchmarks\n\n")
+		for i, t := range c.Tokenizer {
+			fmt.Fprintf(&b, "label: %s (%s)\n", t.Column, t.File)
+			for _, line := range tokenizerMetaLines(t.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.Tokenizer)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, t := range c.Tokenizer {
+			header = append(header, t.Column)
+		}
+		rows := tokenizerRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, t := range c.Tokenizer {
+				if pm, ok := row.Values[t.Column]; ok {
 					r = append(r, formatPerfCell(pm, unit, scale))
 				} else {
 					r = append(r, "-")
@@ -1167,6 +1328,41 @@ func renderTable(c Collection, cases bool) []byte {
 		}
 		writeTextTable(&b, header, table)
 	}
+	if len(c.Tokenizer) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 || len(c.Bench) > 0 {
+			b.WriteByte('\n')
+		}
+		tableHeading(&b, "Tokenizer benchmarks")
+		for i, t := range c.Tokenizer {
+			fmt.Fprintf(&b, "label: %s (%s)\n", t.Column, t.File)
+			for _, line := range tokenizerMetaLines(t.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.Tokenizer)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, t := range c.Tokenizer {
+			header = append(header, t.Column)
+		}
+		rows := tokenizerRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, t := range c.Tokenizer {
+				if pm, ok := row.Values[t.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeTextTable(&b, header, table)
+	}
 	return []byte(b.String())
 }
 
@@ -1191,9 +1387,12 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 	if len(c.Bench) > 0 {
 		kinds = append(kinds, "benchmark")
 	}
+	if len(c.Tokenizer) > 0 {
+		kinds = append(kinds, "tokenizer")
+	}
 	if len(kinds) > 1 {
-		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but %s baselines were selected (%d quality, %d performance, %d benchmark); select one kind with --files or use --format md/json",
-			strings.Join(kinds, " and "), len(c.Quality), len(c.Perf), len(c.Bench))
+		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but %s baselines were selected (%d quality, %d performance, %d benchmark, %d tokenizer); select one kind with --files or use --format md/json",
+			strings.Join(kinds, " and "), len(c.Quality), len(c.Perf), len(c.Bench), len(c.Tokenizer))
 	}
 	var buf bytes.Buffer
 	wrote := false
@@ -1327,6 +1526,32 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if len(c.Tokenizer) > 0 {
+		if wrote {
+			buf.WriteByte('\n')
+		}
+		header := []string{"metric", "unit"}
+		for _, t := range c.Tokenizer {
+			header = append(header, t.Column)
+		}
+		rows := tokenizerRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, t := range c.Tokenizer {
+				if pm, ok := row.Values[t.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		if err := writeCSVTable(&buf, header, table); err != nil {
+			return nil, err
+		}
+	}
 	return buf.Bytes(), nil
 }
 
@@ -1347,11 +1572,12 @@ func writeCSVTable(w io.Writer, header []string, rows [][]string) error {
 // ---- JSON ----
 
 type jsonDocument struct {
-	Schema  string           `json:"schema"`
-	Quality []qualityJSON    `json:"quality,omitempty"`
-	Perf    []perfJSON       `json:"perf,omitempty"`
-	Bench   []benchJSON      `json:"bench,omitempty"`
-	Cases   []caseMatrixJSON `json:"cases,omitempty"`
+	Schema    string           `json:"schema"`
+	Quality   []qualityJSON    `json:"quality,omitempty"`
+	Perf      []perfJSON       `json:"perf,omitempty"`
+	Bench     []benchJSON      `json:"bench,omitempty"`
+	Tokenizer []tokenizerJSON  `json:"tokenizer,omitempty"`
+	Cases     []caseMatrixJSON `json:"cases,omitempty"`
 }
 
 type qualityJSON struct {
@@ -1412,6 +1638,29 @@ type benchJSON struct {
 	ModelInfo   evalperf.ModelInfo   `json:"model_info"`
 	Metrics     []perfMetricJSON     `json:"metrics"`
 	Notes       []string             `json:"notes,omitempty"`
+}
+
+type tokenizerJSON struct {
+	Label       string                    `json:"label"`
+	Column      string                    `json:"column"`
+	File        string                    `json:"file"`
+	Model       string                    `json:"model"`
+	GeneratedAt string                    `json:"generated_at"`
+	Fingerprint evalperf.Fingerprint      `json:"fingerprint"`
+	ModelInfo   artifact.Model            `json:"model_info"`
+	Corpus      tokenizerbench.CorpusInfo `json:"corpus"`
+	Backends    []tokenizerBackendJSON    `json:"backends"`
+	Metrics     []perfMetricJSON          `json:"metrics"`
+	Notes       []string                  `json:"notes,omitempty"`
+}
+
+type tokenizerBackendJSON struct {
+	Name    string                         `json:"name"`
+	Kind    string                         `json:"kind"`
+	Version string                         `json:"version,omitempty"`
+	Status  string                         `json:"status"`
+	Reason  string                         `json:"reason,omitempty"`
+	Summary *tokenizerbench.BackendSummary `json:"summary,omitempty"`
 }
 
 type caseMatrixJSON struct {
@@ -1493,6 +1742,31 @@ func renderJSON(c Collection, cases bool) ([]byte, error) {
 			})
 		}
 		doc.Bench = append(doc.Bench, entry)
+	}
+	for _, t := range c.Tokenizer {
+		r := t.Report
+		model := r.Model.Name
+		if model == "" {
+			model = r.Model.ID
+		}
+		entry := tokenizerJSON{
+			Label: t.Label, Column: t.Column, File: t.File,
+			Model: model, GeneratedAt: r.GeneratedAt,
+			Fingerprint: r.Fingerprint, ModelInfo: r.Model, Corpus: r.Corpus,
+			Notes: r.Notes,
+		}
+		for _, b := range r.Backends {
+			entry.Backends = append(entry.Backends, tokenizerBackendJSON{
+				Name: b.Name, Kind: b.Kind, Version: b.Version, Status: b.Status, Reason: b.Reason, Summary: b.Summary,
+			})
+		}
+		for _, m := range tokenizerMetrics(r) {
+			entry.Metrics = append(entry.Metrics, perfMetricJSON{
+				Name: m.Name, Unit: m.Unit, Direction: m.Direction, Tolerance: m.Tolerance,
+				Median: m.Median, Min: m.Min, Max: m.Max, N: m.N,
+			})
+		}
+		doc.Tokenizer = append(doc.Tokenizer, entry)
 	}
 	if cases && len(c.Quality) > 0 {
 		for _, m := range buildCaseMatrices(c) {

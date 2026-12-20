@@ -12,7 +12,7 @@
 
 所有评测与 benchmark 产物都携带同一份自描述元数据，类型与命名集中在 [`internal/artifact`](../internal/artifact/artifact.go)。读者与写者共用同一组结构体、常量和主机探针，拿到一份 JSON 就能看出模型、引擎版本、配置、机器与系统来源，不再需要口头确认是哪个环境产出的。
 
-- 顶层 `schema` 标明种类与格式版本：`tingly-infer/eval-perf-v1`、`eval-baseline-v1`、`eval-report-v1`、`eval-comparison-v1`、`bench-mlx-v1`、`backends-v1`、`suite-v1`/`capitals-v1`（bench JSONL 行）。
+- 顶层 `schema` 标明种类与格式版本：`tingly-infer/eval-perf-v1`、`eval-baseline-v1`、`eval-report-v1`、`eval-comparison-v1`、`bench-mlx-v1`、`backends-v1`、`tokenizer-bench-v1`、`suite-v1`/`capitals-v1`（bench JSONL 行）。
 - 每个产物携带共享 `fingerprint`（`artifact.Fingerprint`），沿用原 `eval-perf-v1` 的键并补充可选自描述字段：
 
 | 字段 | 内容 |
@@ -28,7 +28,7 @@
 - 新增字段全部可选：旧文件缺少它们仍能解析、显示与比较，`Mismatches()` 只在双方都记录时判定差异，并继续忽略 `date`、loadavg 与 `shared_host` 等易变溯源项。`artifact.Fingerprint.Validate()` 校验必需字段；`model_sha256` 非空时必须是 64 位十六进制。
 - 主机探针集中在 [`internal/artifact/host.go`](../internal/artifact/host.go) 与平台文件：Linux 读 `/proc/cpuinfo`、`/proc/meminfo`、`/proc/loadavg`、`/etc/os-release`、`/proc/sys/kernel/osrelease` 与 `/proc/driver/nvidia`；macOS 无 CGO 经 `sysctl` 读 `machdep.cpu.brand_string`、`hw.memsize`、`kern.osproductversion`/`kern.osversion`、`vm.loadavg`，进程当前 RSS 用 `ps`、峰值 RSS 用 `getrusage`。macOS/Linux 采集逻辑是可注入探针，并在 Linux 单元测试中覆盖。
 - 性能报告路径统一由 `artifact.PerfOutputPath` 生成：`eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`。MLX bench 默认写入同一目录（`engine=mlx`、`engine_version=<mlx 版本>`，例如 `eval/perf/qwen2.5-0.5b-instruct-4bit.apple-m2-max-mlx-0.32.5-12t.json`），`MLX_OUT` 可指定其它路径。
-- `eval-report` 按 `schema` 自动识别质量基线、eval-perf 报告与 bench-mlx 报告（`bench-mlx-v1`，也直接读取无 schema 的旧 MLX bench JSON 并标记为 legacy）；三者共用同一指纹显示逻辑。
+- `eval-report` 按 `schema` 自动识别质量基线、eval-perf 报告、bench-mlx 报告（`bench-mlx-v1`，也直接读取无 schema 的旧 MLX bench JSON 并标记为 legacy）与分词器基准报告（`tokenizer-bench-v1`）；它们共用同一指纹显示逻辑。
 
 ## 从样本建立基准
 
@@ -96,6 +96,23 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - 缺少或无有效 `-lib`/`YZMA_LIB`/受管 `lib/` 目录的 llama 引擎标为 unavailable 并打印原因，其余引擎继续；库存在但模型、内存或绑定初始化失败标为 failed。CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。每个引擎子进程默认有 10 分钟上限，避免加载或推理挂死拖住整轮。
 - 报告记录机器、核数、RAM、GPU、OS 版本、起止 loadavg 和线程数，并在顶层嵌入共享 `fingerprint`（`engine` 为参与引擎按顺序的连接如 `llama+goinfer-cpu`，`engine_version` 同理；`config` 记录 prompts/tokens/threads/context/repetitions/engines 等），每个 `engines[]` 行另记 `engine_version`。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 经共享探针读取（Linux `VmHWM`、macOS `getrusage`），未知平台显示 `-`。
 - 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格、缺库拒绝路径与带指纹的 JSON golden，真实基线见 [HISTORY](../HISTORY.md)。
+
+## 分词器基准
+
+```text
+固定语料 + GGUF 内嵌词表 → 各实现独立子进程 → 预热/标定/重复采样
+→ 中位数与范围 + 编码/解码摘要 → eval/perf/<model>.<hardware>-tokenizer-v1-<threads>t.json
+```
+
+[分词器基准模块](../internal/tokenizerbench)与[命令](../script/tokenizer/bench/main.go)（`task tokenizer:bench`）回答“同一模型和语料上，自持纯 Go 分词器与旧 `goinfer/tokenizer`、llama.cpp 原生编码、Hugging Face `tokenizers` 各自多快、ids 是否一致”。语料固定为 [benchmark/tokenizer/corpus.json](../benchmark/tokenizer/corpus.json)（23 个用例、7 个桶：CJK、英文、代码、emoji、空白边界、聊天分段、约 1k/4k/8k token 的长提示），文件 SHA-256 写入报告；支持的家族、覆盖/拒绝矩阵与实测对比表见 [tokenizer/README.md](../tokenizer/README.md)。
+
+- 每个后端在独立子进程中测量，记录子进程峰值 RSS（Linux `VmHWM`/macOS `getrusage`）；llama.cpp 以 `vocab_only=true` 加载词表、不映射权重。`tokenizer`/`goinfer` 用 Go `runtime.MemStats` 记录 `allocs/op` 与 `bytes/op`；llama.cpp 只统计 Go 侧缓冲，`hf-tokenizers` 不提供该列。
+- 每个用例/操作先做 `-warmups`（默认 2）次丢弃预热，再用一次调用标定使每次重复约 `-target-ms`（默认 20ms，上限 `-max-ops` 4096）的操作数，随后记录 `-reps`（默认 7）次，保存 `ns_per_op`、`ns_per_token`、`tokens_per_second` 的 median/min/max/n 与循环次数；原始重复行在子进程结果中用于诊断，但写入仓库的基线会去掉它们以控制体积。后端与桶汇总按 `sum(每用例中位 ns_per_op)/sum(tokens)` 计算一遍语料的吞吐，并给出每 token 的 Go 分配汇总。
+- 分段用例对 `tokenizer`/`goinfer` 走 `EncodeSegments`，对 llama.cpp 与 HF 将分段文本拼接后编码（开启特殊 token 解析），语料上两者 ids 相同。正确性以自持分词器的编码 id 与解码文本摘要为语料参考：自持分词器与 HF 参考不一致会让基准失败；比较后端只记录逐用例 `parity` 计数与说明，不因已知差异中止（Qwen2.5 的 NFC 分解组合字符用例上 llama.cpp b13368 为 33 个 id，自持与 HF 为 20 个；其余 Qwen2.5 用例与全部 SmolLM2 用例一致）。
+- `goinfer` v0.27.0 在 SmolLM2（GGUF `pre=smollm`）上 `PreTokenizerDecline()` 报告未知预分词器；其 `Encode` 会按 cl100k 回退产生错误 id，因此基准将该后端记为 `declined` 并保留原因，不记录速度。缺少 llama.cpp 库、未提供 `-hf-model`、Python/`tokenizers` 缺失时对应后端记为 `unavailable` 并说明原因，其余后端继续运行。
+- 报告嵌入共享 `fingerprint`：模型 SHA/量化/revision/family、机器 CPU/内存/起止 loadavg/`shared_host`、Go 版本、`module_version` 与 `runtime_version`（`goinfer`、`llama.cpp`、`hf-tokenizers`、`tokenizer` 版本），`config` 记录线程、warmups、repetitions、target_ms、max_ops、后端列表、各版本与语料摘要；顶层另有 `corpus` 区块与各后端逐用例数据。文件名沿用统一规则：`eval/perf/<model>.<hardware>-tokenizer-v1-<threads>t.json`。
+- 已提交本机基线：`eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-tokenizer-v1-1t.json` 与 `eval/perf/smollm2-135m.xeon-e5-2698-v4-tokenizer-v1-1t.json`（共享主机，loadavg 约 4.3–4.5，Go 1.27.3、goinfer v0.27.0、llama.cpp b13368、HF tokenizers 0.23.2、tokenizer v1）。重录命令 `task tokenizer:bench MODEL=... HF_MODEL=...`；对比用 `task eval:report -- --files 'eval/perf/*tokenizer-v1-*.json'`（`eval-report` 默认扫描也包含它们，段落为 `## Tokenizer benchmarks`，JSON 增加 `tokenizer` 字段）。
+- `internal/tokenizerbench` 测试覆盖语料加载/校验、桶与汇总聚合、确定性的 JSON 输出 golden、假编解码器测量、已提交基线校验（语料摘要、长用例 token 区间、自持与 HF 严格一致），`internal/evalreport` 覆盖分词器报告的 md/table/csv/json 渲染与混合类型拒绝；`script/tokenizer/bench_hf.py` 仅在测量时调用，运行时保持纯 Go。
 
 ## 本地性能评测
 
