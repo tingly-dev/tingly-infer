@@ -1,0 +1,138 @@
+{
+ "schema": 1,
+ "description": "Tokenizer-only Hugging Face assets for weight-free conformance. Only tokenizer.json / tokenizer_config.json (and chat_template.jinja when the config has no template) are fetched; model weights are never requested. Each target pins an exact repository revision and file SHA-256; `covers` lists larger/smaller variants verified to ship identical tokenizer files. The fetch script and TestTokenizerJSONConformance share this manifest.",
+ "targets": [
+  {
+   "model": "qwen2.5-7b-instruct",
+   "ref": "qwen2.5-7b-instruct.json",
+   "repo": "Qwen/Qwen2.5-7B-Instruct",
+   "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+   "files": {
+    "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+    "tokenizer_config.json": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"
+   },
+   "covers": [
+    {
+     "repo": "Qwen/Qwen2.5-14B-Instruct",
+     "revision": "cf98f3b3bbb457ad9e2bb7baf9a0125b6b88caa8",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen2.5-32B-Instruct",
+     "revision": "5ede1c97bbab6ce5cda5812749b4c0bdf79b18dd",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen2.5-72B-Instruct",
+     "revision": "495f39366efef23836d0cfae4fbe635880d2be31",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    }
+   ],
+   "notes": "Official Qwen2.5 production sizes share one tokenizer; the existing Qwen2.5-0.5B-Instruct reference uses the mlx-community snapshot's tokenizer files."
+  },
+  {
+   "model": "qwen3-8b",
+   "ref": "qwen3-8b.json",
+   "repo": "Qwen/Qwen3-8B",
+   "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+   "files": {
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101"
+   },
+   "covers": [
+    {
+     "repo": "Qwen/Qwen3-4B",
+     "revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen3-14B",
+     "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen3-32B",
+     "revision": "9216db5781bf21249d130ec9da846c4624c16137",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen3-30B-A3B",
+     "revision": "ad44e777bcd18fa416d9da3bd8f70d33ebb85d39",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen3-235B-A22B",
+     "revision": "8efa61729e24bd65b1d152b5ab5409052aa80e65",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    }
+   ],
+   "notes": "Official Qwen3 releases share one tokenizer.json (same hash as the existing Qwen3-0.6B reference); this reference pins the official tokenizer_config.json/chat template, which differs from the mlx-community 0.6B snapshot."
+  },
+  {
+   "model": "qwen3.5-27b",
+   "ref": "qwen3.5-27b.json",
+   "repo": "Qwen/Qwen3.5-27B",
+   "revision": "81a287ca484a5e71148f5beb7f367bb5286d70f9",
+   "files": {
+    "tokenizer.json": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+    "tokenizer_config.json": "316230d6a809701f4db5ea8f8fc862bc3a6f3229c937c174e674ff3ca0a64ac8"
+   },
+   "covers": [
+    {
+     "repo": "Qwen/Qwen3.5-9B",
+     "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen3.5-35B-A3B",
+     "revision": "2508b2437e382c605eb0fc52b83f5545960f6b4a",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    }
+   ],
+   "notes": "Qwen3.5 uses the mark-aware cl100k Split variant ([\\p{L}\\p{M}]+). Qwen/Qwen3.5-0.8B, -2B, -4B and -122B-A10B expose the same tokenizer.json blob hash in the HF tree (tokenizer_config differs slightly); they are not separately pinned here."
+  },
+  {
+   "model": "llama-3.1-8b-instruct",
+   "ref": "llama-3.1-8b-instruct.json",
+   "repo": "unsloth/Llama-3.1-8B-Instruct",
+   "revision": "4699cc75b550f9c6f3173fb80f4703b62d946aa5",
+   "files": {
+    "tokenizer.json": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b",
+    "tokenizer_config.json": "671ecdff1a4241f7d3e0ad21d347ada7d90f673810906727c124972e3ce03465"
+   },
+   "covers": [
+    {
+     "repo": "unsloth/Llama-3.3-70B-Instruct",
+     "revision": "99cd0d2c829e92a67c844f9144c2509632e5c87f",
+     "note": "tokenizer.json byte-identical; chat template hash identical; tokenizer_config.json differs in metadata only"
+    }
+   ],
+   "notes": "meta-llama/Llama-3.1-8B-Instruct is gated; the unsloth mirror carries the same Llama-3.1 tokenizer.json and official 3.1 chat template. Llama-3.3-70B-Instruct ships the same tokenizer.json and template. Llama-3.1/3.3-70B are covered by the alias; the tokenizer-only reference replaces the need for local Llama-3 weights."
+  },
+  {
+   "model": "gemma-3-27b-it",
+   "ref": "gemma-3-27b-it.json",
+   "repo": "unsloth/gemma-3-27b-it",
+   "revision": "7a5a3053dbd5d1d58e48159e87b9df2fc545a49a",
+   "files": {
+    "tokenizer.json": "4667f2089529e8e7657cfb6d1c19910ae71ff5f28aa7ab2ff2763330affad795",
+    "tokenizer_config.json": "8925eabb556c1897ca1bed405f0612e735a56afcd4d77e76eb90fd771e706f9c"
+   },
+   "covers": [],
+   "notes": "google/gemma-3-27b-it is gated; the unsloth mirror supplies the tokenizer files. The SentencePiece ▁ + byte-fallback BPE pipeline (Replace space normalizer and Split space MergedWithPrevious pre-tokenizer) is supported. The model's chat template rejects tool-role turns, so the five tool-replay chat cases are recorded under chat_declined."
+  },
+  {
+   "model": "mistral-small-3.1-24b-instruct-2503",
+   "ref": "mistral-small-3.1-24b-instruct-2503.json",
+   "repo": "mistralai/Mistral-Small-3.1-24B-Instruct-2503",
+   "revision": "6422280d08bb8453a133c022ef110d6fdef41559",
+   "files": {
+    "tokenizer.json": "b76085f9923309d873994d444989f7eb6ec074b06f25b58f1e8d7b7741070949",
+    "tokenizer_config.json": "ecb7e794c04fa31aa6d8e0756457f5dc084b5443a30fad0d5abfb0ad770d8e91",
+    "chat_template.jinja": "cf12be1037dcb97b730227f70fb7a996c9b0ea5a153ae8d1b35472a8f2ef8fbd"
+   },
+   "covers": [],
+   "notes": "The tokenizer is the llama-bpe shape already used by Llama-3 with 131072 Tekken vocabulary pieces and 1000 added tokens; tokenizer_config.json has no chat_template and the sibling chat_template.jinja uses Mistral v13 generation blocks that plain Jinja2 cannot render, so all 11 chat cases are recorded under chat_declined and the 32 text cases pin ids and decode."
+  }
+ ]
+}

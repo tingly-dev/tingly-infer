@@ -314,35 +314,72 @@ type metaspace struct {
 	split   bool
 }
 
-// parseMetaspace reads a tokenizer.json Metaspace pre-tokenizer. It reports a
-// shape it cannot reproduce exactly as an error.
-func parseMetaspace(raw []byte) (m metaspace, ok bool, err error) {
-	if len(raw) == 0 {
+// parseMetaspace reads a tokenizer.json SentencePiece pre-tokenizer. It
+// accepts the Metaspace shapes the SPM pipeline reproduces and Gemma's Split
+// on a literal space with MergedWithPrevious when the normalizer maps a space
+// to ▁ (after that normalizer no literal spaces remain, so the split is a
+// no-op). Other SPM pre-tokenizer shapes and a Gemma Split without that
+// normalizer are reported as errors so unsupported SPM pipelines decline
+// instead of encoding with the wrong pretoken boundaries.
+func parseMetaspace(raw []byte, spaceToMarker bool) (m metaspace, ok bool, err error) {
+	if len(raw) == 0 || string(raw) == "null" {
 		return metaspace{}, false, nil
 	}
 	var node struct {
 		Type           string            `json:"type"`
+		Pattern        json.RawMessage   `json:"pattern"`
+		Behavior       string            `json:"behavior"`
+		Invert         bool              `json:"invert"`
 		Replacement    string            `json:"replacement"`
 		PrependScheme  string            `json:"prepend_scheme"`
 		AddPrefixSpace *bool             `json:"add_prefix_space"`
 		Split          *bool             `json:"split"`
 		PreTokenizers  []json.RawMessage `json:"pretokenizers"`
 	}
-	if json.Unmarshal(raw, &node) != nil {
-		return metaspace{}, false, nil
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return metaspace{}, false, errors.New("tokenizer: malformed SPM pre-tokenizer")
 	}
-	if node.Type == "Sequence" {
+	switch node.Type {
+	case "Sequence":
 		for _, p := range node.PreTokenizers {
-			if _, inner, perr := parseMetaspace(p); perr != nil {
+			if _, inner, perr := parseMetaspace(p, spaceToMarker); perr != nil {
 				return metaspace{}, false, perr
 			} else if inner {
 				return metaspace{}, false, errors.New("tokenizer: a Metaspace pre-tokenizer inside a Sequence is not supported")
 			}
 		}
 		return metaspace{}, false, nil
-	}
-	if node.Type != "Metaspace" {
-		return metaspace{}, false, nil
+	case "Split":
+		if !spaceToMarker {
+			return metaspace{}, false, errors.New("tokenizer: SPM Split pre-tokenizer requires a space -> ▁ normalizer")
+		}
+		if node.Invert {
+			return metaspace{}, false, errors.New("tokenizer: inverted Split pre-tokenizer is not supported for SPM")
+		}
+		if node.Behavior != "MergedWithPrevious" {
+			return metaspace{}, false, fmt.Errorf("tokenizer: Split behavior %q is not supported for SPM (want MergedWithPrevious)", node.Behavior)
+		}
+		var pat struct {
+			String string `json:"String"`
+			Regex  string `json:"Regex"`
+		}
+		if len(node.Pattern) == 0 || string(node.Pattern) == "null" {
+			return metaspace{}, false, errors.New("tokenizer: Split pre-tokenizer without a pattern")
+		}
+		if err := json.Unmarshal(node.Pattern, &pat); err == nil {
+			if pat.String != " " || pat.Regex != "" {
+				return metaspace{}, false, fmt.Errorf("tokenizer: SPM Split pattern %s is not supported (want a literal space)", string(node.Pattern))
+			}
+			return metaspace{}, false, nil
+		}
+		var lit string
+		if err := json.Unmarshal(node.Pattern, &lit); err == nil && lit == " " {
+			return metaspace{}, false, nil
+		}
+		return metaspace{}, false, fmt.Errorf("tokenizer: SPM Split pattern %s is not supported (want a literal space)", string(node.Pattern))
+	case "Metaspace":
+	default:
+		return metaspace{}, false, fmt.Errorf("tokenizer: unsupported SPM pre-tokenizer node %q", node.Type)
 	}
 	if node.Replacement != spaceMarker {
 		return metaspace{}, false, fmt.Errorf("tokenizer: Metaspace replacement %q is not supported (want %q)", node.Replacement, spaceMarker)
@@ -365,11 +402,12 @@ func parseMetaspace(raw []byte) (m metaspace, ok bool, err error) {
 }
 
 // parseNormalizer reads tokenizer.json's normalizer. It returns the Unicode
-// normalization form (if any), whether a ▁ Prepend marker is configured, and
-// an error for a normalizer this package would have to ignore.
-func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
+// normalization form (if any), whether a ▁ Prepend marker is configured,
+// whether a Replace normalizer maps the literal space to ▁, and an error for a
+// normalizer this package would have to ignore.
+func parseNormalizer(raw []byte) (form norm.Form, on, prepend, spaceToMarker bool, err error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return norm.NFC, false, false, nil
+		return norm.NFC, false, false, false, nil
 	}
 	var node struct {
 		Type        string            `json:"type"`
@@ -379,30 +417,30 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
 		Normalizers []json.RawMessage `json:"normalizers"`
 	}
 	if json.Unmarshal(raw, &node) != nil {
-		return norm.NFC, false, false, errors.New("tokenizer: malformed normalizer")
+		return norm.NFC, false, false, false, errors.New("tokenizer: malformed normalizer")
 	}
 	switch node.Type {
 	case "", "NFC":
 		if node.Type == "" {
-			return norm.NFC, false, false, nil
+			return norm.NFC, false, false, false, nil
 		}
-		return norm.NFC, true, false, nil
+		return norm.NFC, true, false, false, nil
 	case "NFKC":
-		return norm.NFKC, true, false, nil
+		return norm.NFKC, true, false, false, nil
 	case "NFD":
-		return norm.NFD, true, false, nil
+		return norm.NFD, true, false, false, nil
 	case "NFKD":
-		return norm.NFKD, true, false, nil
+		return norm.NFKD, true, false, false, nil
 	case "Prepend":
 		if node.Prepend != spaceMarker {
-			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Prepend %q", node.Prepend)
+			return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer Prepend %q", node.Prepend)
 		}
-		return norm.NFC, false, true, nil
+		return norm.NFC, false, true, false, nil
 	case "Replace":
 		// SentencePiece tokenizer.json exporters spell the space -> ▁
 		// normalization as Replace; normalizeGap already performs it.
 		if node.Content != spaceMarker {
-			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace content %q", node.Content)
+			return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace content %q", node.Content)
 		}
 		var pat struct {
 			String string `json:"String"`
@@ -410,28 +448,31 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend bool, err error) {
 		}
 		if len(node.Pattern) > 0 {
 			if err := json.Unmarshal(node.Pattern, &pat); err != nil {
-				return norm.NFC, false, false, errors.New("tokenizer: malformed normalizer Replace pattern")
+				return norm.NFC, false, false, false, errors.New("tokenizer: malformed normalizer Replace pattern")
 			}
 		}
 		if pat.String != " " && pat.Regex != " " && pat.Regex != `\s` {
-			return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace pattern %s", string(node.Pattern))
+			return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace pattern %s", string(node.Pattern))
 		}
-		return norm.NFC, false, false, nil
+		return norm.NFC, false, false, pat.String == " " || pat.Regex == " ", nil
 	case "Sequence":
 		form = norm.NFC
 		for _, sub := range node.Normalizers {
-			f, childOn, p, err := parseNormalizer(sub)
+			f, childOn, p, childSpace, err := parseNormalizer(sub)
 			if err != nil {
-				return norm.NFC, false, false, err
+				return norm.NFC, false, false, false, err
 			}
 			if p {
 				prepend = true
+			}
+			if childSpace {
+				spaceToMarker = true
 			}
 			if childOn && !on {
 				form, on = f, true
 			}
 		}
-		return form, on, prepend, nil
+		return form, on, prepend, spaceToMarker, nil
 	}
-	return norm.NFC, false, false, fmt.Errorf("tokenizer: unsupported normalizer type %q", node.Type)
+	return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer type %q", node.Type)
 }

@@ -579,7 +579,7 @@ func TestLoadRejectsMalformed(t *testing.T) {
 
 func TestSupportedPreTokenizers(t *testing.T) {
 	names := SupportedPreTokenizers()
-	for _, want := range []string{"qwen2", "llama-bpe", "smollm", "gpt2", "inkling2"} {
+	for _, want := range []string{"qwen2", "qwen35", "llama-bpe", "smollm", "gpt2", "inkling2"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("SupportedPreTokenizers missing %q: %v", want, names)
 		}
@@ -619,12 +619,14 @@ func TestPreTokenizerRegistryShapes(t *testing.T) {
 	gpt2 := byteLevelGGUF(t, "gpt2", []string{"'S", "12"}, []string{piece('\'') + " " + piece('S'), piece('1') + " " + piece('2')})
 	// qwen2: cl100k with 1-digit cap, case-insensitive contractions, NFC.
 	qwen := byteLevelGGUF(t, "qwen2", []string{"'S", "12"}, []string{piece('\'') + " " + piece('S'), piece('1') + " " + piece('2')})
+	// qwen35: cl100k variant whose letter runs include combining marks.
+	qwen35 := byteLevelGGUF(t, "qwen35", []string{"'S", "12"}, []string{piece('\'') + " " + piece('S'), piece('1') + " " + piece('2')})
 
 	for _, tc := range []struct {
 		name string
 		tok  *Tokenizer
 	}{
-		{"smollm", smol}, {"gpt2", gpt2}, {"qwen2", qwen},
+		{"smollm", smol}, {"gpt2", gpt2}, {"qwen2", qwen}, {"qwen35", qwen35},
 	} {
 		if tc.tok.PreTokenizerName() == "" || tc.tok.PreTokenizerDecline() != "" {
 			t.Fatalf("%s: name=%q decline=%q", tc.name, tc.tok.PreTokenizerName(), tc.tok.PreTokenizerDecline())
@@ -670,5 +672,85 @@ func TestPreTokenizerRegistryShapes(t *testing.T) {
 	g2, _ := gpt2.Encode(decomposed, false)
 	if slices.Equal(g1, g2) {
 		t.Fatalf("gpt2 without NFC treated %q and %q as identical", composed, decomposed)
+	}
+}
+
+// TestQwen35MarkAwarePreTokenizer pins the Qwen3.5 Split variant: combining
+// marks stay inside letter runs, while the plain cl100k shape treats them as
+// punctuation. HF tokenizes Devanagari किं as one pretoken; the qwen2 walker
+// splits it before the marks.
+func TestQwen35MarkAwarePreTokenizer(t *testing.T) {
+	const devanagari = "किं"
+	if got := splitQwen35(devanagari, 1); !slices.Equal(got, []string{devanagari}) {
+		t.Fatalf("splitQwen35(%q) = %q, want one pretoken", devanagari, got)
+	}
+	if got := splitQwen35("123", 3); !slices.Equal(got, []string{"123"}) {
+		t.Fatalf("splitQwen35(123, 3) = %q, want one 3-digit pretoken", got)
+	}
+	if got := splitCl100k(devanagari, 1); slices.Equal(got, []string{devanagari}) {
+		t.Fatalf("splitCl100k(%q) = %q; expected marks to split under the cl100k shape", devanagari, got)
+	}
+	// Also check lowercase marks after a letter and a precomposed letter plus
+	// leftover non-composing marks.
+	const marks = "x⃝ ẹ́ ä́"
+	if got := splitQwen35(marks, 1); !slices.Equal(got, []string{"x⃝", " ẹ́", " ä́"}) {
+		t.Fatalf("splitQwen35(%q) = %q", marks, got)
+	}
+
+	// The tokenizer.json classifier selects the qwen35 shape by regex, not by
+	// model name, and routes to the mark-aware walker.
+	regex := `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+	raw := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"},
+		map[string]any{"type": "NFC"},
+		map[string]any{"type": "Sequence", "pretokenizers": []any{
+			map[string]any{"type": "Split", "pattern": map[string]any{"Regex": regex}, "behavior": "Isolated"},
+			map[string]any{"type": "ByteLevel", "use_regex": false},
+		}})
+	tok, err := LoadJSONBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.PreTokenizerDecline() != "" {
+		t.Fatalf("qwen35 tokenizer.json declined: %s", tok.PreTokenizerDecline())
+	}
+	if tok.PreTokenizerName() != "qwen35" {
+		t.Fatalf("PreTokenizerName = %q, want qwen35", tok.PreTokenizerName())
+	}
+	if got := tok.splitPre(devanagari); !slices.Equal(got, []string{devanagari}) {
+		t.Fatalf("tokenizer splitPre(%q) = %q", devanagari, got)
+	}
+
+	// A plain cl100k 1-digit regex still classifies as qwen2, not qwen35.
+	plain := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"}, map[string]any{"type": "NFC"},
+		map[string]any{"type": "Sequence", "pretokenizers": []any{
+			map[string]any{"type": "Split", "pattern": map[string]any{
+				"Regex": `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,
+			}, "behavior": "Isolated"},
+			map[string]any{"type": "ByteLevel", "use_regex": false},
+		}})
+	qwen2, err := LoadJSONBytes(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qwen2.PreTokenizerName() != "qwen2" || qwen2.PreTokenizerDecline() != "" {
+		t.Fatalf("plain cl100k classified as name=%q decline=%q", qwen2.PreTokenizerName(), qwen2.PreTokenizerDecline())
+	}
+
+	// A mark-aware alternation with a different digit cap is not the Qwen3.5
+	// shape and must decline rather than silently using the wrong granularity.
+	otherCap := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"},
+		map[string]any{"type": "NFC"},
+		map[string]any{"type": "Sequence", "pretokenizers": []any{
+			map[string]any{"type": "Split", "pattern": map[string]any{
+				"Regex": `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}{1,3}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,
+			}, "behavior": "Isolated"},
+			map[string]any{"type": "ByteLevel", "use_regex": false},
+		}})
+	bad, err := LoadJSONBytes(otherCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad.PreTokenizerDecline() == "" {
+		t.Fatalf("mark-aware regex with a 3-digit cap was accepted as %q", bad.PreTokenizerName())
 	}
 }

@@ -18,6 +18,7 @@ const (
 	shapeUnknown      splitShape = iota
 	shapeNone                    // no splitting: the whole gap is one pre-token
 	shapeCl100k                  // GPT-2/cl100k/Llama-3/Qwen alternation
+	shapeQwen35                  // Qwen3.5 cl100k variant: letter runs include combining marks
 	shapeGPT2Original            // GPT-2's own case-sensitive alternation
 	shapeO200k                   // gpt-4o / o200k alternation (case split, attached contractions)
 	shapeTekken                  // Mistral Tekken: o200k without attached contractions, one digit
@@ -30,6 +31,8 @@ func (s splitShape) String() string {
 		return "none"
 	case shapeCl100k:
 		return "cl100k"
+	case shapeQwen35:
+		return "qwen35"
 	case shapeGPT2Original:
 		return "gpt2-original"
 	case shapeO200k:
@@ -63,7 +66,7 @@ var preRegistry = map[string]preConfig{
 	"qwen2":     {name: "qwen2", shape: shapeCl100k, maxDigits: 1, normForm: norm.NFC, normOn: true},
 	"qwen2.5":   {name: "qwen2", shape: shapeCl100k, maxDigits: 1, normForm: norm.NFC, normOn: true},
 	"qwen":      {name: "qwen2", shape: shapeCl100k, maxDigits: 1, normForm: norm.NFC, normOn: true},
-	"qwen35":    {name: "qwen2", shape: shapeCl100k, maxDigits: 1, normForm: norm.NFC, normOn: true},
+	"qwen35":    {name: "qwen35", shape: shapeQwen35, maxDigits: 1, normForm: norm.NFC, normOn: true},
 	"llama-bpe": {name: "llama-bpe", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC, ignoreMerges: true},
 	"llama3":    {name: "llama-bpe", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC, ignoreMerges: true},
 	"llama-v3":  {name: "llama-bpe", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC, ignoreMerges: true},
@@ -132,6 +135,10 @@ func (t *Tokenizer) splitPre(seg string) []string {
 		return splitO200kVariant(seg, false, 1, false)
 	case shapeFlint:
 		return splitFlint(seg)
+	case shapeCl100k:
+		return splitCl100k(seg, max(1, t.maxDigits))
+	case shapeQwen35:
+		return splitQwen35(seg, max(1, t.maxDigits))
 	}
 	return splitCl100k(seg, max(1, t.maxDigits))
 }
@@ -161,6 +168,16 @@ func isPunctRune(r rune) bool {
 	return !unicode.IsSpace(r) && !unicode.IsLetter(r) && !unicode.IsNumber(r)
 }
 
+func isLetterOrMarkRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.Is(unicode.M, r)
+}
+
+// isPunctNoMarkRune is the punctuation class of the Qwen3.5 regex, which
+// excludes combining marks (they belong to letter runs instead).
+func isPunctNoMarkRune(r rune) bool {
+	return !unicode.IsSpace(r) && !isLetterOrMarkRune(r) && !unicode.IsNumber(r)
+}
+
 // splitCl100k walks the cl100k / Qwen / Llama-3 alternation:
 //
 //	(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,maxDigits}|
@@ -170,6 +187,19 @@ func isPunctRune(r rune) bool {
 // applied in priority order, leftmost and greedy, exactly as a backtracking
 // regex engine would.
 func splitCl100k(s string, maxDigits int) []string {
+	return splitCl100kVariant(s, maxDigits, false)
+}
+
+// splitQwen35 walks the Qwen3.5 variant of the cl100k alternation, where
+// letter runs also contain combining marks and those marks are excluded from
+// punctuation:
+//
+//	...|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}{1,maxDigits}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|...
+func splitQwen35(s string, maxDigits int) []string {
+	return splitCl100kVariant(s, maxDigits, true)
+}
+
+func splitCl100kVariant(s string, maxDigits int, marks bool) []string {
 	if s == "" {
 		return nil
 	}
@@ -177,6 +207,12 @@ func splitCl100k(s string, maxDigits int) []string {
 	n := len(rs)
 	out := make([]string, 0, n/3+1)
 	emit := func(a, b int) { out = append(out, s[off[a]:off[b]]) }
+	letter := isLetterRune
+	punct := isPunctRune
+	if marks {
+		letter = isLetterOrMarkRune
+		punct = isPunctNoMarkRune
+	}
 
 	for i := 0; i < n; {
 		r := rs[i]
@@ -200,14 +236,14 @@ func splitCl100k(s string, maxDigits int) []string {
 			}
 		}
 
-		// 2. [^\r\n\p{L}\p{N}]?\p{L}+
+		// 2. [^\r\n\p{L}\p{N}]?[\p{L}]+ (plus \p{M} in the Qwen3.5 shape).
 		j := i
-		if !isNewlineRune(r) && !isLetterRune(r) && !isNumberRune(r) && i+1 < n && isLetterRune(rs[i+1]) {
+		if !isNewlineRune(r) && !isLetterRune(r) && !isNumberRune(r) && i+1 < n && letter(rs[i+1]) {
 			j = i + 1
 		}
-		if isLetterRune(rs[j]) {
+		if letter(rs[j]) {
 			k := j
-			for k < n && isLetterRune(rs[k]) {
+			for k < n && letter(rs[k]) {
 				k++
 			}
 			emit(i, k)
@@ -231,9 +267,9 @@ func splitCl100k(s string, maxDigits int) []string {
 		if r == ' ' {
 			p = i + 1
 		}
-		if p < n && isPunctRune(rs[p]) {
+		if p < n && punct(rs[p]) {
 			k := p
-			for k < n && isPunctRune(rs[k]) {
+			for k < n && punct(rs[k]) {
 				k++
 			}
 			for k < n && isNewlineRune(rs[k]) {
@@ -621,6 +657,16 @@ func classifySplit(re string) splitShape {
 	}
 	o200kCase := strings.Contains(c, `[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]`)
 	o200kAttached := strings.Contains(c, `+(?i:'s|'t|'re|'ve|'m|'ll|'d)?`)
+	qwen35Marks := strings.Contains(c, `[\p{L}\p{M}]+`) && strings.Contains(c, `[^\s\p{L}\p{M}\p{N}]+`)
+	if qwen35Marks {
+		// Only the exact Qwen3.5 digit clause is the registered shape; a
+		// mark-aware alternation with a different digit cap must decline
+		// instead of falling through to the plain cl100k walker.
+		if strings.HasPrefix(c, `(?i:'s|'t|'re|'ve|'m|'ll|'d)|`) && strings.Contains(c, `|\p{N}|`) {
+			return shapeQwen35
+		}
+		return shapeUnknown
+	}
 	switch {
 	case o200kCase && o200kAttached:
 		if strings.Contains(c, ` ?[\p{P}\p{S}]+[\r\n]*|`) {

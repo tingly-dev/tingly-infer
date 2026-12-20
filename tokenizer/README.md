@@ -17,20 +17,26 @@ and [`script/tokenizer/README.md`](../script/tokenizer/README.md).
 `llama.cpp` is measured through the public [`llama`](../llama/doc.go) binding
 against b13368. `HF reference` is Hugging Face `tokenizers` 0.23.2.
 
-“Committed reference” means ids are pinned in this repository; “benchmark”
-means ids/text digests are checked on `benchmark/tokenizer/corpus.json` and
-recorded in the committed `eval/perf/*-tokenizer-v1-1t.json` baselines;
-“registry/parse only” means the pipeline can be loaded or classified but has
-no committed correctness reference yet.
+“Committed reference” means token ids and Hugging Face decoded text are pinned
+in `internal/model/testdata/tokenizer`; “benchmark” means ids/text digests are
+checked on `benchmark/tokenizer/corpus.json` and recorded in the committed
+`eval/perf/*-tokenizer-v1-1t.json` baselines; “registry/parse only” means the
+pipeline can be loaded or classified but has no committed correctness reference
+yet. References for large models are tokenizer-only: they are generated from
+pinned Hugging Face `tokenizer.json` + `tokenizer_config.json` (no GGUF, no
+weights) and checked by `TestTokenizerJSONConformance` straight from those
+files.
 
 | Family / pipeline (GGUF `tokenizer.ggml.pre`) | Committed reference | `tokenizer` (ours) | `goinfer` v0.27.0 | `llama.cpp` b13368 | HF `tokenizers` |
 |---|---|---|---|---|---|
-| Qwen2 / Qwen2.5 / Qwen3 (cl100k, 1-digit cap, NFC; `qwen2`, `qwen2.5`, `qwen`, `qwen35`) | Qwen2.5-0.5B 42/42, Qwen3-0.6B 42/42 | encode + decode; benchmark 23/23 | encode + decode (same knobs); Qwen2.5 benchmark 23/23 | encode + decode; Qwen2.5 benchmark 22/23 (NFC-decomposed combining marks differ) | reference: 42/42 + benchmark 23/23 |
-| SmolLM2 (GPT-2 original alternation, individual digits, no normalizer; `smollm`) | SmolLM2-135M 42/42 | encode + decode; benchmark 23/23 | **declined**: `PreTokenizerDecline` reports unknown pre `smollm`; its `Encode` would fall back to cl100k (wrong ids), so no timings are recorded | encode + decode; benchmark 23/23 | reference: 42/42 + benchmark 23/23 |
-| Llama-3 (cl100k, 3-digit cap, `ignore_merges`, no normalizer; `llama-bpe`, `llama3`, `llama-v3`) | synthetic Llama-3 fixture 15/15 (`tokenizer.json` and GGUF paths) | encode + decode | encode + decode by knobs; no committed reference | upstream support; not benchmarked (no local weights) | synthetic fixture reference 15/15; full files not local |
+| Qwen2 / Qwen2.5 / Qwen3 (cl100k, 1-digit cap, NFC; `qwen2`, `qwen2.5`, `qwen`) | Qwen2.5-0.5B 43/43 (GGUF), Qwen2.5-7B 43/43 (tokenizer-only; same files as 14B/32B/72B), Qwen3-0.6B 43/43 (GGUF), Qwen3-8B 43/43 (tokenizer-only; same files as 4B/14B/32B/30B-A3B/235B-A22B) | encode + decode, ids and decoded text; benchmark 23/23 | encode + decode (same knobs); Qwen2.5 benchmark 23/23 | encode + decode; Qwen2.5 benchmark 22/23 (NFC-decomposed combining marks differ) | reference 43/43 + benchmark 23/23 |
+| Qwen3.5 (mark-aware cl100k `[\p{L}\p{M}]+`, 1-digit cap, NFC; `qwen35`) | Qwen3.5-27B 43/43 (tokenizer-only; same files as 9B/35B-A3B; 0.8B/2B/4B/122B-A10B share the `tokenizer.json` blob) | encode + decode, ids and decoded text including combining marks | not separately referenced | upstream support; not benchmarked | reference 43/43 |
+| SmolLM2 (GPT-2 original alternation, individual digits, no normalizer; `smollm`) | SmolLM2-135M 43/43 (GGUF) | encode + decode; benchmark 23/23 | **declined**: `PreTokenizerDecline` reports unknown pre `smollm`; its `Encode` would fall back to cl100k (wrong ids), so no timings are recorded | encode + decode; benchmark 23/23 | reference 43/43 + benchmark 23/23 |
+| Llama-3 (cl100k, 3-digit cap, `ignore_merges`, no normalizer; `llama-bpe`, `llama3`, `llama-v3`) | Llama-3.1-8B-Instruct 42/42 + 1 chat-template decline (tokenizer-only; same `tokenizer.json`+template as Llama-3.3-70B-Instruct); synthetic Llama-3 fixture 15/15 (`tokenizer.json` and GGUF paths) | encode + decode, ids and decoded text | encode + decode by knobs; no committed reference | upstream support; not benchmarked (no local weights) | real reference 42/42 + synthetic fixture 15/15 |
+| Mistral Tekken vocabulary with llama-bpe Split (`llama-bpe` shape) | Mistral-Small-3.1-24B-Instruct-2503: 32/32 text cases ids+decode, 11 chat-template declines (tokenizer-only) | encode + decode, ids and decoded text | encode + decode by knobs; no committed reference | upstream support; not benchmarked | real text reference 32/32 |
 | GPT-2 (`gpt-2`, `gpt2`, `default`, empty) | none committed | encode + decode (registry) | encode + decode by knobs | upstream support; not benchmarked | not referenced |
 | GPT-4o / o200k (`gpt-4o`, `inkling2`) | none committed | encode + decode (registry) | encode + decode by knobs | upstream support; not benchmarked | not referenced |
-| SentencePiece byte-fallback (`tokenizer.ggml.model=llama`; Gemma, Mistral, Llama-2) | none committed (unit tests only) | encode + decode (scores/merges, `<0xNN>` fallback) | encode + decode | upstream support; not benchmarked | not referenced |
+| SentencePiece byte-fallback (`tokenizer.ggml.model=llama`; Gemma, Mistral, Llama-2) | Gemma-3-27B-it 38/38 exact + 5 chat-template declines (tokenizer-only; tool-role turns unsupported by template); unit tests for Metaspace and Gemma Split pre-tokenizers | encode + decode (scores/merges, `<0xNN>` fallback; accepts Gemma `Split{" "}` MergedWithPrevious and declines unknown SPM pre-tokenizers) | encode + decode | upstream support; not benchmarked | reference 38/38 |
 | Tekken / Ozaki (`tekken`) and other registered shapes (`flint`, `mellum2`, `dbrx`) | none committed | registry/shape classification; Tekken via `tokenizer.json`/GGUF metadata | Tekken loader and knobs present; no cross-harness reference | upstream support; not benchmarked | not referenced |
 | Unknown pre-tokenizer or unrecognized `Split` shape | — | parse/decode only; `PreTokenizerDecline` gives the reason and `Encode`/`EncodeSegments` return `ErrUnsupportedPreTokenizer` | parse/decode; `PreTokenizerDecline` is set but `Encode` falls back to cl100k | encodes with its own vocabulary implementation | reference implementation |
 
@@ -40,6 +46,51 @@ the model's NFC normalizer (20 ids); llama.cpp b13368 tokenizes the decomposed
 text without that normalization (33 ids). The benchmark reports this as a
 recorded parity mismatch rather than a failure; every other Qwen2.5 case and all
 SmolLM2 cases match.
+
+### Large-model tokenizer references (weight-free)
+
+Large checkpoints are not needed to check the tokenizer: the pinned files in
+[`internal/model/testdata/tokenizer/assets.json`](../internal/model/testdata/tokenizer/assets.json)
+are only `tokenizer.json` / `tokenizer_config.json` (plus Mistral's
+`chat_template.jinja`, because its config carries no template). Each reference
+JSON records the repo revision, file SHA-256 digests, corpus hash, generator
+versions, ids and Hugging Face decoded text; `assets.json` pins the same digests
+and lists variants verified to ship identical tokenizer files. Only compact
+reference JSONs (~15–23 KiB each) are committed; the large `tokenizer.json`
+files stay in the HF cache.
+
+| Reference | Pinned HF repo @ revision | Covered variants | Result (`tokenizers` 0.23.2) |
+|---|---|---|---|
+| `qwen2.5-7b-instruct` | `Qwen/Qwen2.5-7B-Instruct@a09a35458c702b33eeacc393d103063234e8bc28` | Qwen2.5-14B/32B/72B-Instruct (byte-identical `tokenizer.json` + `tokenizer_config.json`) | 43/43 ids + decode |
+| `qwen3-8b` | `Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218` | Qwen3-4B/14B/32B/30B-A3B/235B-A22B (byte-identical files) | 43/43 ids + decode |
+| `qwen3.5-27b` | `Qwen/Qwen3.5-27B@81a287ca484a5e71148f5beb7f367bb5286d70f9` | Qwen3.5-9B/35B-A3B (byte-identical files); 0.8B/2B/4B/122B-A10B share the `tokenizer.json` blob | 43/43 ids + decode |
+| `llama-3.1-8b-instruct` | `unsloth/Llama-3.1-8B-Instruct@4699cc75b550f9c6f3173fb80f4703b62d946aa5` (meta-llama gated mirror) | Llama-3.3-70B-Instruct (`tokenizer.json` + chat template identical) | 42/42 ids + decode, 1 chat-template decline (`chat/tool-call-parallel`: template accepts only single tool calls) |
+| `gemma-3-27b-it` | `unsloth/gemma-3-27b-it@7a5a3053dbd5d1d58e48159e87b9df2fc545a49a` (google gated mirror) | — | 38/38 ids + decode, 5 chat-template declines (template rejects `tool` role turns) |
+| `mistral-small-3.1-24b-instruct-2503` | `mistralai/Mistral-Small-3.1-24B-Instruct-2503@6422280d08bb8453a133c022ef110d6fdef41559` | — | 32/32 text ids + decode, 11 chat-template declines (`chat_template.jinja` uses Mistral v13 `generation` blocks unsupported by plain Jinja2) |
+
+The three existing GGUF references (Qwen2.5-0.5B, Qwen3-0.6B, SmolLM2-135M)
+also carry decoded text and contain 43/43 cases (32 text + 11 chat). Fetch the
+tokenizer-only files from the pinned revisions into the shared HF cache (cache
+hits need no network; only the listed small files are requested, never
+weights):
+
+```sh
+task tokenizer:fetch                    # all targets
+task tokenizer:fetch MODEL=qwen3-8b     # one target
+task tokenizer:fetch LIST=1             # print targets/revisions/covers
+HF_ENDPOINT=https://hf-mirror.com task tokenizer:fetch
+HF_HUB_OFFLINE=1 task tokenizer:fetch   # cache hit or clear offline error
+task tokenizer:conformance              # weight-free ids + decode test
+```
+
+`task tokenizer:conformance` runs
+`CGO_ENABLED=0 go test -count=1 -run TestTokenizerJSONConformance -v ./internal/model`:
+each model subtest resolves its snapshot offline from `HF_HUB_CACHE` /
+`HF_HOME/hub` / `XDG_CACHE_HOME` / `~/.cache/huggingface/hub`, verifies the
+pinned SHA-256, loads `tokenizer.Load(snapshot_dir)`, and compares encoded ids
+and decoded text against the committed reference; absent targets skip with the
+exact fetch command. Regeneration commands and `chat_declined`/`decoded`
+schema details are in [`script/tokenizer/README.md`](../script/tokenizer/README.md).
 
 ## Benchmark harness
 

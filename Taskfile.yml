@@ -430,6 +430,20 @@ tasks:
         "{{.BIN}}" -parity "$INFER_PARITY" -parity-write-baseline
         -parity-baseline "$INFER_PARITY_BASELINE" -lib "$INFER_LIB" {{.CLI_ARGS}}
 
+  tokenizer:fetch:
+    desc: Download pinned tokenizer-only HF files (no weights) for weight-free conformance (MODEL=, LIST=1; HF_ENDPOINT/HF_HUB_CACHE/HF_HUB_OFFLINE apply)
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/tokenizer/fetch
+        {{if .LIST}}-list{{end}}
+        {{if .MODEL}}-model "{{.MODEL}}"{{end}}
+        {{.CLI_ARGS}}
+
+  tokenizer:conformance:
+    desc: Run weight-free tokenizer conformance from cached tokenizer-only HF files (skips uncached models)
+    cmds:
+      - CGO_ENABLED=0 go test -count=1 -run 'TestTokenizerJSONConformance' -v ./internal/model
+
   tokenizer:bench:
     desc: Compare tokenizer implementations on a GGUF and the fixed benchmark corpus (MODEL=, HF_MODEL=, OUT=)
     cmds:

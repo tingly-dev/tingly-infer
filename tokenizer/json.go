@@ -185,7 +185,7 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 	t.mode = modeByteLevel
 	t.byteEncoder, t.byteDecoder = buildByteLevelTables()
 
-	form, normOn, prepend, err := parseNormalizer(tj.Normalizer)
+	form, normOn, prepend, _, err := parseNormalizer(tj.Normalizer)
 	switch {
 	case err != nil:
 		t.decline(err.Error())
@@ -240,9 +240,10 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 	t.mode = modeSPM
 	t.preName = "llama"
 
-	form, normOn, prepend, normErr := parseNormalizer(tj.Normalizer)
+	form, normOn, prepend, spaceToMarker, normErr := parseNormalizer(tj.Normalizer)
 	if normErr != nil {
 		t.decline(normErr.Error())
+		spaceToMarker = false
 	} else {
 		t.normForm, t.normOn = form, normOn
 		if prepend {
@@ -272,7 +273,7 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 		return fmt.Errorf("tokenizer: required token %q not in vocab", t.unkPiece)
 	}
 
-	ms, isMS, msErr := parseMetaspace(tj.PreTokenizer)
+	ms, isMS, msErr := parseMetaspace(tj.PreTokenizer, spaceToMarker)
 	if msErr != nil {
 		t.decline(msErr.Error())
 	} else if isMS {
@@ -441,6 +442,8 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 		maxDigits := digitRunCap(re)
 		name := shape.String()
 		switch {
+		case shape == shapeQwen35:
+			name = "qwen35"
 		case shape == shapeCl100k && maxDigits == 1:
 			name = "qwen2"
 		case shape == shapeCl100k:
