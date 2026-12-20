@@ -63,9 +63,10 @@ CGO_ENABLED=0 go test -count=1 -run TestTokenizerJSONConformance -v ./internal/m
 
 The fetch script uses `hfcache` (`HF_HUB_CACHE`, `HF_HOME/hub`,
 `XDG_CACHE_HOME/huggingface/hub`, `~/.cache/huggingface/hub`, `HF_ENDPOINT`,
-`HF_HUB_OFFLINE`, `HF_TOKEN`), rejects weight extensions in the manifest and
-caps each file at 64 MiB. `TestTokenizerJSONConformance` always resolves
-offline and fails if a cached file no longer matches its pinned digest.
+`HF_HUB_OFFLINE`, `HF_TOKEN`), only allows tokenizer-side file names in the
+manifest (never weight files) and caps each file at 64 MiB.
+`TestTokenizerJSONConformance` always resolves offline and fails if a cached
+file no longer matches its pinned digest.
 
 Covered targets at `tokenizers` 0.23.2:
 

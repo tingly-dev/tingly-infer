@@ -74,7 +74,7 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 `is_error` 没有对应的模板字段：GoInfer `chat.Turn`（v0.27）也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
 
-覆盖矩阵（31 文本 + 11 聊天 = 42 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 一致 42/42；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
+覆盖矩阵（32 文本 + 11 聊天 = 43 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 与解码文本一致 43/43；大模型的 tokenizer-only 参考（Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B）由 `TestTokenizerJSONConformance` 无权重验证，聊天模板不支持的用例记为 decline；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
 
 ## 缓存与重载
 

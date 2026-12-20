@@ -55,13 +55,19 @@ func TestManifestRejectsWeightFiles(t *testing.T) {
 		return manifest{Schema: 1, Targets: []target{{
 			Model: "m", Ref: "m.json", Repo: "org/repo",
 			Revision: strings.Repeat("a", 40),
-			Files:    map[string]string{"tokenizer.json": strings.Repeat("b", 64)},
+			Files: map[string]string{
+				"tokenizer.json":        strings.Repeat("b", 64),
+				"tokenizer_config.json": strings.Repeat("c", 64),
+			},
 		}}}
 	}
 	if err := validateManifest(func() *manifest { m := valid(); return &m }()); err != nil {
 		t.Fatalf("valid manifest rejected: %v", err)
 	}
-	for _, name := range []string{"model.safetensors", "weights.gguf", "pytorch_model.bin"} {
+	for _, name := range []string{
+		"model.safetensors", "weights.gguf", "pytorch_model.bin",
+		"model.onnx", "model.pt", "pytorch_model.pth", "model.h5", "model.msgpack",
+	} {
 		m := valid()
 		m.Targets[0].Files[name] = strings.Repeat("b", 64)
 		if err := validateManifest(&m); err == nil {
@@ -69,6 +75,11 @@ func TestManifestRejectsWeightFiles(t *testing.T) {
 		}
 	}
 	m := valid()
+	delete(m.Targets[0].Files, "tokenizer_config.json")
+	if err := validateManifest(&m); err == nil {
+		t.Fatal("manifest without tokenizer_config.json accepted")
+	}
+	m = valid()
 	m.Targets[0].Files["tokenizer.json"] = "not-a-digest"
 	if err := validateManifest(&m); err == nil {
 		t.Fatal("invalid digest accepted")

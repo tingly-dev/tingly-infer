@@ -681,8 +681,11 @@ func TestPreTokenizerRegistryShapes(t *testing.T) {
 // splits it before the marks.
 func TestQwen35MarkAwarePreTokenizer(t *testing.T) {
 	const devanagari = "किं"
-	if got := splitQwen35(devanagari); !slices.Equal(got, []string{devanagari}) {
+	if got := splitQwen35(devanagari, 1); !slices.Equal(got, []string{devanagari}) {
 		t.Fatalf("splitQwen35(%q) = %q, want one pretoken", devanagari, got)
+	}
+	if got := splitQwen35("123", 3); !slices.Equal(got, []string{"123"}) {
+		t.Fatalf("splitQwen35(123, 3) = %q, want one 3-digit pretoken", got)
 	}
 	if got := splitCl100k(devanagari, 1); slices.Equal(got, []string{devanagari}) {
 		t.Fatalf("splitCl100k(%q) = %q; expected marks to split under the cl100k shape", devanagari, got)
@@ -690,7 +693,7 @@ func TestQwen35MarkAwarePreTokenizer(t *testing.T) {
 	// Also check lowercase marks after a letter and a precomposed letter plus
 	// leftover non-composing marks.
 	const marks = "x⃝ ẹ́ ä́"
-	if got := splitQwen35(marks); !slices.Equal(got, []string{"x⃝", " ẹ́", " ä́"}) {
+	if got := splitQwen35(marks, 1); !slices.Equal(got, []string{"x⃝", " ẹ́", " ä́"}) {
 		t.Fatalf("splitQwen35(%q) = %q", marks, got)
 	}
 
@@ -731,5 +734,23 @@ func TestQwen35MarkAwarePreTokenizer(t *testing.T) {
 	}
 	if qwen2.PreTokenizerName() != "qwen2" || qwen2.PreTokenizerDecline() != "" {
 		t.Fatalf("plain cl100k classified as name=%q decline=%q", qwen2.PreTokenizerName(), qwen2.PreTokenizerDecline())
+	}
+
+	// A mark-aware alternation with a different digit cap is not the Qwen3.5
+	// shape and must decline rather than silently using the wrong granularity.
+	otherCap := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"},
+		map[string]any{"type": "NFC"},
+		map[string]any{"type": "Sequence", "pretokenizers": []any{
+			map[string]any{"type": "Split", "pattern": map[string]any{
+				"Regex": `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}{1,3}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`,
+			}, "behavior": "Isolated"},
+			map[string]any{"type": "ByteLevel", "use_regex": false},
+		}})
+	bad, err := LoadJSONBytes(otherCap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad.PreTokenizerDecline() == "" {
+		t.Fatalf("mark-aware regex with a 3-digit cap was accepted as %q", bad.PreTokenizerName())
 	}
 }

@@ -91,7 +91,7 @@ def chat_template(tokenizer_config, model_dir=None):
         # is the fallback when tokenizer_config.json carries no template.
         path = os.path.join(model_dir, "chat_template.jinja")
         if os.path.isfile(path):
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8", newline="") as f:
                 template = f.read()
     if not isinstance(template, str) or not template:
         raise SystemExit("tokenizer_config.json has no usable chat_template and no chat_template.jinja")
@@ -286,19 +286,20 @@ def main():
         if render_chat is None:
             chat_declined[case["id"]] = render_error
             continue
+        messages = reference_messages(case["messages"])
         try:
             rendered = render_chat(
-                reference_messages(case["messages"]),
+                messages,
                 tools=case.get("tools"),
                 enable_thinking=case.get("thinking", False),
             )
-            if is_tool_replay(case):
-                rendered = strip_system_turn(rendered)
-        except Exception as exc:
+        except (jinja2.TemplateError, ValueError) as exc:
             if not args.allow_chat_decline:
                 raise
             chat_declined[case["id"]] = f"{type(exc).__name__}: {exc}".strip()
             continue
+        if is_tool_replay(case):
+            rendered = strip_system_turn(rendered)
         ids = encode(tokenizer, rendered)
         chat_ref[case["id"]] = {"rendered": rendered, "ids": ids, "decoded": decode(tokenizer, ids)}
         if is_tool_replay(case):

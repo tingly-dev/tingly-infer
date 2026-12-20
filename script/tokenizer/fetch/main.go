@@ -95,6 +95,21 @@ func safeFile(name string) bool {
 	return true
 }
 
+// tokenizerFiles is the allowlist of small tokenizer-side files a manifest may
+// request. Anything else (model.onnx, .pt/.pth, .h5, .msgpack, ...) is refused
+// so the fetch command cannot download model weights.
+var tokenizerFiles = map[string]bool{
+	"tokenizer.json":          true,
+	"tokenizer_config.json":   true,
+	"chat_template.jinja":     true,
+	"chat_template.json":      true,
+	"special_tokens_map.json": true,
+	"added_tokens.json":       true,
+	"tokenizer.model":         true,
+	"vocab.json":              true,
+	"merges.txt":              true,
+}
+
 func validRepo(repo string) bool {
 	parts := strings.Split(repo, "/")
 	return len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.ContainsAny(repo, " \t\r\n")
@@ -129,12 +144,15 @@ func validateManifest(m *manifest) error {
 		if len(t.Files) == 0 {
 			return fmt.Errorf("%s: no tokenizer files listed", t.Model)
 		}
+		if t.Files["tokenizer.json"] == "" || t.Files["tokenizer_config.json"] == "" {
+			return fmt.Errorf("%s: manifest must pin tokenizer.json and tokenizer_config.json", t.Model)
+		}
 		for name, sum := range t.Files {
 			if !safeFile(name) {
 				return fmt.Errorf("%s: unsafe file name %q", t.Model, name)
 			}
-			if strings.HasSuffix(strings.ToLower(name), ".gguf") || strings.HasSuffix(strings.ToLower(name), ".safetensors") || strings.HasSuffix(strings.ToLower(name), ".bin") {
-				return fmt.Errorf("%s: manifest must not request weight file %q", t.Model, name)
+			if !tokenizerFiles[name] {
+				return fmt.Errorf("%s: file %q is not an allowed tokenizer file", t.Model, name)
 			}
 			if !isHex(sum, 64) {
 				return fmt.Errorf("%s: file %s has invalid sha256 %q", t.Model, name, sum)

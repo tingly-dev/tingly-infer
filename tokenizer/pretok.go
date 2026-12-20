@@ -138,7 +138,7 @@ func (t *Tokenizer) splitPre(seg string) []string {
 	case shapeCl100k:
 		return splitCl100k(seg, max(1, t.maxDigits))
 	case shapeQwen35:
-		return splitQwen35(seg)
+		return splitQwen35(seg, max(1, t.maxDigits))
 	}
 	return splitCl100k(seg, max(1, t.maxDigits))
 }
@@ -194,9 +194,9 @@ func splitCl100k(s string, maxDigits int) []string {
 // letter runs also contain combining marks and those marks are excluded from
 // punctuation:
 //
-//	...|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|...
-func splitQwen35(s string) []string {
-	return splitCl100kVariant(s, 1, true)
+//	...|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}{1,maxDigits}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|...
+func splitQwen35(s string, maxDigits int) []string {
+	return splitCl100kVariant(s, maxDigits, true)
 }
 
 func splitCl100kVariant(s string, maxDigits int, marks bool) []string {
@@ -658,9 +658,16 @@ func classifySplit(re string) splitShape {
 	o200kCase := strings.Contains(c, `[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]`)
 	o200kAttached := strings.Contains(c, `+(?i:'s|'t|'re|'ve|'m|'ll|'d)?`)
 	qwen35Marks := strings.Contains(c, `[\p{L}\p{M}]+`) && strings.Contains(c, `[^\s\p{L}\p{M}\p{N}]+`)
+	if qwen35Marks {
+		// Only the exact Qwen3.5 digit clause is the registered shape; a
+		// mark-aware alternation with a different digit cap must decline
+		// instead of falling through to the plain cl100k walker.
+		if strings.HasPrefix(c, `(?i:'s|'t|'re|'ve|'m|'ll|'d)|`) && strings.Contains(c, `|\p{N}|`) {
+			return shapeQwen35
+		}
+		return shapeUnknown
+	}
 	switch {
-	case qwen35Marks && strings.HasPrefix(c, `(?i:'s|'t|'re|'ve|'m|'ll|'d)|`):
-		return shapeQwen35
 	case o200kCase && o200kAttached:
 		if strings.Contains(c, ` ?[\p{P}\p{S}]+[\r\n]*|`) {
 			return shapeFlint

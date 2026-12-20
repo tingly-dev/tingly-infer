@@ -290,6 +290,21 @@ func TestSPMGemmaSplitPreTokenizer(t *testing.T) {
 		t.Fatalf("Decode = %q, want %q", got, " hi")
 	}
 
+	// The Split is only a no-op when the normalizer maps space to ▁. Without
+	// that normalizer it must decline instead of ignoring the split.
+	for _, norm := range []any{nil, map[string]any{"type": "NFC"}} {
+		bad, err := LoadJSONBytes(spmJSONDoc(norm, gemma))
+		if err != nil {
+			t.Fatalf("Gemma Split with normalizer %v should still load for decode: %v", norm, err)
+		}
+		if bad.PreTokenizerDecline() == "" {
+			t.Errorf("Gemma Split with normalizer %v was not declined", norm)
+		}
+		if _, err := bad.Encode(" hi", false); !errors.Is(err, ErrUnsupportedPreTokenizer) {
+			t.Errorf("Gemma Split with normalizer %v Encode error = %v, want ErrUnsupportedPreTokenizer", norm, err)
+		}
+	}
+
 	// Other SPM Split shapes and unknown nodes load for decode but decline
 	// encode instead of guessing pretoken boundaries.
 	unsupported := []any{
