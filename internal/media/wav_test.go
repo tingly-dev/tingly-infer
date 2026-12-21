@@ -132,6 +132,16 @@ func TestResample(t *testing.T) {
 	if got := Resample(make([]float32, 64), 8000, 192000); got != nil {
 		t.Fatalf("ratio accepted: %d samples", len(got))
 	}
+	// The explicit cap applies to the output, not the input.
+	if got := ResampleN(in, 4, 2, 1); got != nil {
+		t.Fatalf("cap accepted: %d samples", len(got))
+	}
+	if got := ResampleN(in, 4, 2, 2); len(got) != 2 {
+		t.Fatalf("cap 2 produced %d samples", len(got))
+	}
+	if got := ResampleN(make([]float32, 64), 8000, 16000, 0); len(got) != 128 {
+		t.Fatalf("zero cap should use the default: %d samples", len(got))
+	}
 }
 
 func TestResolveAudio(t *testing.T) {

@@ -26,6 +26,17 @@ import (
 	"github.com/tingly-dev/tingly-infer/whisper"
 )
 
+// One CLI invocation is bounded so a long local file cannot exhaust memory.
+// whisper.cpp itself handles longer audio; the decoded buffer is the limit.
+const (
+	maxTranscribeSeconds = 30 * 60
+	maxTranscribeSamples = maxTranscribeSeconds * whisper.SampleRate
+	// A source may be 48 kHz before resampling to 16 kHz.
+	maxSourceSamples = maxTranscribeSamples * 3
+)
+
+var maxTranscribeDuration = time.Duration(maxTranscribeSeconds) * time.Second
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "transcribe:", err)
@@ -91,18 +102,24 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%s: %w", fs.Arg(0), err)
 	}
 	if rate != whisper.SampleRate {
-		samples = media.Resample(samples, rate, whisper.SampleRate)
+		samples = media.ResampleN(samples, rate, whisper.SampleRate, maxTranscribeSamples)
 		if len(samples) == 0 {
-			return fmt.Errorf("%s: cannot resample %d Hz to %d Hz", fs.Arg(0), rate, whisper.SampleRate)
+			return fmt.Errorf("%s: audio cannot be resampled from %d Hz to %d Hz within the %s limit",
+				fs.Arg(0), rate, whisper.SampleRate, maxTranscribeDuration)
 		}
+	}
+	if len(samples) > maxTranscribeSamples {
+		return fmt.Errorf("%s: audio exceeds the %s transcription limit", fs.Arg(0), maxTranscribeDuration)
 	}
 	audioDuration := time.Duration(float64(len(samples)) / whisper.SampleRate * float64(time.Second))
 
+	start = time.Now()
 	ctx, err := library.NewContext(modelPath, whisper.ContextParams{UseGPU: *gpu})
 	if err != nil {
 		return err
 	}
 	defer ctx.Close()
+	modelLoaded := time.Since(start)
 	params := whisper.Params{
 		Language:      *lang,
 		Translate:     *translate,
@@ -124,8 +141,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 			rtf = elapsed.Seconds() / audioDuration.Seconds()
 		}
 		fmt.Fprintf(stderr, "library %s; model %s; language %s\n", library.Version(), modelPath, res.Language)
-		fmt.Fprintf(stderr, "load %s; audio %s; transcribe %s (real-time factor %.2f)\n",
-			loaded.Round(time.Millisecond), audioDuration.Round(time.Millisecond), elapsed.Round(time.Millisecond), rtf)
+		fmt.Fprintf(stderr, "load library %s; load model %s; audio %s; transcribe %s (real-time factor %.2f)\n",
+			loaded.Round(time.Millisecond), modelLoaded.Round(time.Millisecond),
+			audioDuration.Round(time.Millisecond), elapsed.Round(time.Millisecond), rtf)
 		fmt.Fprintf(stderr, "native timing: sample %s, encode %s, decode %s, batch %s, prompt %s\n",
 			timings.Sample, timings.Encode, timings.Decode, timings.Batch, timings.Prompt)
 	}
@@ -151,7 +169,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 // decodeAudio accepts the two formats internal/media decodes. A container it
-// cannot read gets a direct message instead of an MP3 parser error.
+// cannot read gets a direct message instead of an MP3 parser error. The MP3
+// decoder's request-path cap is raised for this trusted local input.
 func decodeAudio(data []byte) ([]float32, int, error) {
 	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
 		return media.DecodeWAV(data)
@@ -164,7 +183,7 @@ func decodeAudio(data []byte) ([]float32, int, error) {
 			return nil, 0, errors.New("Ogg audio is not supported; convert to WAV or MP3")
 		}
 	}
-	return media.DecodeMP3(data)
+	return media.DecodeMP3Limit(data, maxSourceSamples)
 }
 
 // resolveModel turns a catalog name into the file setup installs, and leaves

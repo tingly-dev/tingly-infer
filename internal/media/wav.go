@@ -150,6 +150,16 @@ const (
 )
 
 func Resample(samples []float32, from, to int) []float32 {
+	return ResampleN(samples, from, to, maxResampled)
+}
+
+// ResampleN is Resample with an explicit output-sample cap. maxOut <= 0 uses
+// maxResampled. A caller that reads a trusted local file (the transcription
+// CLI) can raise it; request paths keep the default bound.
+func ResampleN(samples []float32, from, to, maxOut int) []float32 {
+	if maxOut <= 0 {
+		maxOut = maxResampled
+	}
 	if from == to || len(samples) == 0 {
 		return samples
 	}
@@ -157,7 +167,7 @@ func Resample(samples []float32, from, to int) []float32 {
 		return nil
 	}
 	n := int(int64(len(samples)) * int64(to) / int64(from))
-	if n < 1 || n > maxResampled {
+	if n < 1 || n > maxOut {
 		return nil
 	}
 	out := make([]float32, n)

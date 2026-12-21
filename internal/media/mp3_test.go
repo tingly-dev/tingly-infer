@@ -431,3 +431,17 @@ func FuzzDecodeMP3(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeMP3Limit(t *testing.T) {
+	data := readFixture(t, "fox-16k-mono.mp3")
+	if _, _, err := DecodeMP3Limit(data, 10); err == nil {
+		t.Fatal("accepted a cap below the stream length")
+	}
+	samples, rate, err := DecodeMP3Limit(data, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rate != 16000 || len(samples) == 0 || len(samples) > 1<<20 {
+		t.Fatalf("decoded %d samples at %d Hz", len(samples), rate)
+	}
+}
