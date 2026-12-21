@@ -48,7 +48,7 @@ whisper.cpp 的转写入口是 `int whisper_full(ctx, struct whisper_full_params
 
 ```sh
 task whisper:fetch
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav -lang en -timing
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 | 项目 | 数值 |
