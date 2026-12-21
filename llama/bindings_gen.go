@@ -166,6 +166,46 @@ const (
 	MtmdInputChunkTypeCount MtmdInputChunkType = 3
 )
 
+// MtmdGenAudioType mirrors enum mtmd_gen_audio_type.
+type MtmdGenAudioType int32
+
+const (
+	MtmdGenAudioTypeNone          MtmdGenAudioType = 0
+	MtmdGenAudioTypeQwen3tts      MtmdGenAudioType = 1
+	MtmdGenAudioTypePockettts     MtmdGenAudioType = 2
+	MtmdGenAudioTypeSoprano       MtmdGenAudioType = 3
+	MtmdGenAudioTypeLfm3a         MtmdGenAudioType = 4
+	MtmdGenAudioTypeChatterbox    MtmdGenAudioType = 5
+	MtmdGenAudioTypeDrama3        MtmdGenAudioType = 6
+	MtmdGenAudioTypeZonos3        MtmdGenAudioType = 7
+	MtmdGenAudioTypeYue2          MtmdGenAudioType = 8
+	MtmdGenAudioTypeMinimaxMusic3 MtmdGenAudioType = 9
+	MtmdGenAudioTypeFishS2        MtmdGenAudioType = 10
+	MtmdGenAudioTypeMoshi         MtmdGenAudioType = 11
+	MtmdGenAudioTypeKokoro        MtmdGenAudioType = 12
+	MtmdGenAudioTypeTinyVoca      MtmdGenAudioType = 13
+	MtmdGenAudioTypeVoxcpm2       MtmdGenAudioType = 14
+	MtmdGenAudioTypeReverb        MtmdGenAudioType = 15
+)
+
+// MtmdHelperGenAudioOuttype mirrors enum mtmd_helper_gen_audio_outtype.
+type MtmdHelperGenAudioOuttype int32
+
+const (
+	MtmdHelperGenAudioOuttypePcm MtmdHelperGenAudioOuttype = 0
+	MtmdHelperGenAudioOuttypeWav MtmdHelperGenAudioOuttype = 1
+)
+
+// MtmdHelperGenAudioOutMode mirrors enum mtmd_helper_gen_audio_out_mode.
+type MtmdHelperGenAudioOutMode int32
+
+const (
+	MtmdHelperGenAudioOutAuto  MtmdHelperGenAudioOutMode = 0
+	MtmdHelperGenAudioOutText  MtmdHelperGenAudioOutMode = 1
+	MtmdHelperGenAudioOutAudio MtmdHelperGenAudioOutMode = 2
+	MtmdHelperGenAudioOutMixed MtmdHelperGenAudioOutMode = 3
+)
+
 const (
 	TokenNull   = -1
 	DefaultSeed = 4294967295
@@ -181,6 +221,7 @@ type modelKvOverrideHandle uintptr
 type modelTensorBuftOverrideHandle uintptr
 type mtmdBitmapHandle uintptr
 type mtmdContextHandle uintptr
+type mtmdHelperGenAudioHandle uintptr
 type mtmdHelperVideoDecoderHandle uintptr
 type mtmdHelperVideoHandle uintptr
 type mtmdInputChunkHandle uintptr
@@ -366,6 +407,54 @@ type mtmdHelperBitmapWrapper struct {
 	videoCtx mtmdHelperVideoHandle
 }
 
+// mtmdHelperCap mirrors struct mtmd_helper_cap (size 9, align 1).
+type mtmdHelperCap struct {
+	chat           bool
+	vision         bool
+	audio          bool
+	video          bool
+	audioStream    bool
+	audioDuplex    bool
+	textGen        bool
+	audioGen       bool
+	audioGenSpkRef bool
+}
+
+// mtmdGenAudioInfo mirrors struct mtmd_gen_audio_info (size 32, align 8).
+type mtmdGenAudioInfo struct {
+	type_        MtmdGenAudioType
+	sampleRate   int32
+	nChannels    int32
+	_            [4]byte
+	modelVariant *byte
+	nVoices      int32
+	_            [4]byte
+}
+
+// mtmdHelperGenAudioInp mirrors struct mtmd_helper_gen_audio_inp (size 96, align 8).
+type mtmdHelperGenAudioInp struct {
+	stream         bool
+	_              [3]byte
+	seqId          int32
+	prompt         *byte
+	promptLen      uintptr
+	nPast          int32
+	outMode        MtmdHelperGenAudioOutMode
+	speakerRef     mtmdBitmapHandle
+	speakerRefText *byte
+	lang           *byte
+	topK           int32
+	topP           float32
+	temp           float32
+	seed           uint32
+	speed          float32
+	loudness       float32
+	cfgScale       float32
+	flowSteps      int32
+	outType        MtmdHelperGenAudioOuttype
+	_              [4]byte
+}
+
 type symbols struct {
 	llamaBackendInit                    func()
 	llamaBackendFree                    func()
@@ -383,6 +472,8 @@ type symbols struct {
 	llamaNSeqMax                        func(contextHandle) uint32
 	llamaGetEmbeddingsSeq               func(contextHandle, int32) *float32
 	llamaGetEmbeddings                  func(contextHandle) *float32
+	llamaGetEmbeddingsIth               func(contextHandle, int32) *float32
+	llamaNBatch                         func(contextHandle) uint32
 	llamaEncode                         func(contextHandle, batch) int32
 	llamaPoolingType                    func(contextHandle) PoolingType
 	llamaAdapterLoraInit                func(modelHandle, string) adapterLoraHandle
@@ -407,6 +498,10 @@ type symbols struct {
 	llamaSamplerChainInit               func(samplerChainParams) samplerHandle
 	llamaSamplerChainAdd                func(samplerHandle, samplerHandle)
 	llamaSamplerInitGreedy              func() samplerHandle
+	llamaSamplerInitTemp                func(float32) samplerHandle
+	llamaSamplerInitTopK                func(int32) samplerHandle
+	llamaSamplerInitTopP                func(float32, uintptr) samplerHandle
+	llamaSamplerInitDist                func(uint32) samplerHandle
 	llamaSamplerSample                  func(samplerHandle, contextHandle, int32) int32
 	llamaSamplerAccept                  func(samplerHandle, int32)
 	llamaSamplerFree                    func(samplerHandle)
@@ -453,6 +548,8 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaNSeqMax, h, "llama_n_seq_max", &missing)
 	bindSymbol(&s.llamaGetEmbeddingsSeq, h, "llama_get_embeddings_seq", &missing)
 	bindSymbol(&s.llamaGetEmbeddings, h, "llama_get_embeddings", &missing)
+	bindSymbol(&s.llamaGetEmbeddingsIth, h, "llama_get_embeddings_ith", &missing)
+	bindSymbol(&s.llamaNBatch, h, "llama_n_batch", &missing)
 	bindSymbol(&s.llamaEncode, h, "llama_encode", &missing)
 	bindSymbol(&s.llamaPoolingType, h, "llama_pooling_type", &missing)
 	bindSymbol(&s.llamaAdapterLoraInit, h, "llama_adapter_lora_init", &missing)
@@ -477,6 +574,10 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaSamplerChainInit, h, "llama_sampler_chain_init", &missing)
 	bindSymbol(&s.llamaSamplerChainAdd, h, "llama_sampler_chain_add", &missing)
 	bindSymbol(&s.llamaSamplerInitGreedy, h, "llama_sampler_init_greedy", &missing)
+	bindSymbol(&s.llamaSamplerInitTemp, h, "llama_sampler_init_temp", &missing)
+	bindSymbol(&s.llamaSamplerInitTopK, h, "llama_sampler_init_top_k", &missing)
+	bindSymbol(&s.llamaSamplerInitTopP, h, "llama_sampler_init_top_p", &missing)
+	bindSymbol(&s.llamaSamplerInitDist, h, "llama_sampler_init_dist", &missing)
 	bindSymbol(&s.llamaSamplerSample, h, "llama_sampler_sample", &missing)
 	bindSymbol(&s.llamaSamplerAccept, h, "llama_sampler_accept", &missing)
 	bindSymbol(&s.llamaSamplerFree, h, "llama_sampler_free", &missing)
@@ -529,6 +630,19 @@ type mtmdSymbols struct {
 	mtmdHelperInitOptDefault     func() mtmdHelperInitOpt
 	mtmdHelperBitmapInitFromFile func(mtmdContextHandle, string, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
 	mtmdHelperBitmapInitFromBuf  func(mtmdContextHandle, *byte, uintptr, bool, mtmdHelperInitOpt) mtmdHelperBitmapWrapper
+	mtmdHelperGetCapabilities    func(modelHandle, mtmdContextHandle) mtmdHelperCap
+	mtmdGenAudioGetInfo          func(mtmdContextHandle) mtmdGenAudioInfo
+	mtmdGenAudioVoiceName        func(mtmdContextHandle, int32) string
+	mtmdGenAudioGetVoice         func(mtmdContextHandle, string) mtmdBitmapHandle
+	mtmdHelperGenAudioInpDefault func() mtmdHelperGenAudioInp
+	mtmdHelperGenAudioInit       func(contextHandle, mtmdContextHandle) mtmdHelperGenAudioHandle
+	mtmdHelperGenAudioFree       func(mtmdHelperGenAudioHandle)
+	mtmdHelperGenAudioMaxFrames  func(mtmdHelperGenAudioHandle) int32
+	mtmdHelperGenAudioSetInput   func(mtmdHelperGenAudioHandle, *mtmdHelperGenAudioInp) int32
+	mtmdHelperGenAudioStepPrompt func(mtmdHelperGenAudioHandle, int32) int32
+	mtmdHelperGenAudioStepGen    func(mtmdHelperGenAudioHandle, int32, *float32, **float32, *bool) int32
+	mtmdHelperGenAudioGetOutput  func(mtmdHelperGenAudioHandle, *int32, **byte, *uintptr, *int64) int32
+	mtmdHelperGenAudioFlush      func(mtmdHelperGenAudioHandle) int32
 	mtmdHelperVideoFree          func(mtmdHelperVideoHandle)
 	mtmdHelperGetNPos            func(mtmdInputChunksHandle) int32
 	mtmdHelperGetNTokens         func(mtmdInputChunksHandle) uintptr
@@ -561,6 +675,19 @@ func (s *mtmdSymbols) bind(h uintptr) []string {
 	bindSymbol(&s.mtmdHelperInitOptDefault, h, "mtmd_helper_init_opt_default", &missing)
 	bindSymbol(&s.mtmdHelperBitmapInitFromFile, h, "mtmd_helper_bitmap_init_from_file", &missing)
 	bindSymbol(&s.mtmdHelperBitmapInitFromBuf, h, "mtmd_helper_bitmap_init_from_buf", &missing)
+	bindSymbol(&s.mtmdHelperGetCapabilities, h, "mtmd_helper_get_capabilities", &missing)
+	bindSymbol(&s.mtmdGenAudioGetInfo, h, "mtmd_gen_audio_get_info", &missing)
+	bindSymbol(&s.mtmdGenAudioVoiceName, h, "mtmd_gen_audio_voice_name", &missing)
+	bindSymbol(&s.mtmdGenAudioGetVoice, h, "mtmd_gen_audio_get_voice", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioInpDefault, h, "mtmd_helper_gen_audio_inp_default", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioInit, h, "mtmd_helper_gen_audio_init", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioFree, h, "mtmd_helper_gen_audio_free", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioMaxFrames, h, "mtmd_helper_gen_audio_max_frames", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioSetInput, h, "mtmd_helper_gen_audio_set_input", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioStepPrompt, h, "mtmd_helper_gen_audio_step_prompt", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioStepGen, h, "mtmd_helper_gen_audio_step_gen", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioGetOutput, h, "mtmd_helper_gen_audio_get_output", &missing)
+	bindSymbol(&s.mtmdHelperGenAudioFlush, h, "mtmd_helper_gen_audio_flush", &missing)
 	bindSymbol(&s.mtmdHelperVideoFree, h, "mtmd_helper_video_free", &missing)
 	bindSymbol(&s.mtmdHelperGetNPos, h, "mtmd_helper_get_n_pos", &missing)
 	bindSymbol(&s.mtmdHelperGetNTokens, h, "mtmd_helper_get_n_tokens", &missing)
@@ -594,6 +721,8 @@ var symbolNames = []string{
 	"llama_n_seq_max",
 	"llama_get_embeddings_seq",
 	"llama_get_embeddings",
+	"llama_get_embeddings_ith",
+	"llama_n_batch",
 	"llama_encode",
 	"llama_pooling_type",
 	"llama_adapter_lora_init",
@@ -618,6 +747,10 @@ var symbolNames = []string{
 	"llama_sampler_chain_init",
 	"llama_sampler_chain_add",
 	"llama_sampler_init_greedy",
+	"llama_sampler_init_temp",
+	"llama_sampler_init_top_k",
+	"llama_sampler_init_top_p",
+	"llama_sampler_init_dist",
 	"llama_sampler_sample",
 	"llama_sampler_accept",
 	"llama_sampler_free",
@@ -668,6 +801,19 @@ var mtmdSymbolNames = []string{
 	"mtmd_helper_init_opt_default",
 	"mtmd_helper_bitmap_init_from_file",
 	"mtmd_helper_bitmap_init_from_buf",
+	"mtmd_helper_get_capabilities",
+	"mtmd_gen_audio_get_info",
+	"mtmd_gen_audio_voice_name",
+	"mtmd_gen_audio_get_voice",
+	"mtmd_helper_gen_audio_inp_default",
+	"mtmd_helper_gen_audio_init",
+	"mtmd_helper_gen_audio_free",
+	"mtmd_helper_gen_audio_max_frames",
+	"mtmd_helper_gen_audio_set_input",
+	"mtmd_helper_gen_audio_step_prompt",
+	"mtmd_helper_gen_audio_step_gen",
+	"mtmd_helper_gen_audio_get_output",
+	"mtmd_helper_gen_audio_flush",
 	"mtmd_helper_video_free",
 	"mtmd_helper_get_n_pos",
 	"mtmd_helper_get_n_tokens",
@@ -691,6 +837,8 @@ var symbolSignatures = map[string]string{
 	"llama_n_seq_max":                          "uint32_t llama_n_seq_max(const struct llama_context*)",
 	"llama_get_embeddings_seq":                 "float* llama_get_embeddings_seq(struct llama_context*, int32_t)",
 	"llama_get_embeddings":                     "float* llama_get_embeddings(struct llama_context*)",
+	"llama_get_embeddings_ith":                 "float* llama_get_embeddings_ith(struct llama_context*, int32_t)",
+	"llama_n_batch":                            "uint32_t llama_n_batch(const struct llama_context*)",
 	"llama_encode":                             "int32_t llama_encode(struct llama_context*, struct llama_batch)",
 	"llama_pooling_type":                       "enum llama_pooling_type llama_pooling_type(const struct llama_context*)",
 	"llama_adapter_lora_init":                  "struct llama_adapter_lora* llama_adapter_lora_init(struct llama_model*, const char*)",
@@ -715,6 +863,10 @@ var symbolSignatures = map[string]string{
 	"llama_sampler_chain_init":                 "struct llama_sampler* llama_sampler_chain_init(struct llama_sampler_chain_params)",
 	"llama_sampler_chain_add":                  "void llama_sampler_chain_add(struct llama_sampler*, struct llama_sampler*)",
 	"llama_sampler_init_greedy":                "struct llama_sampler* llama_sampler_init_greedy()",
+	"llama_sampler_init_temp":                  "struct llama_sampler* llama_sampler_init_temp(float)",
+	"llama_sampler_init_top_k":                 "struct llama_sampler* llama_sampler_init_top_k(int32_t)",
+	"llama_sampler_init_top_p":                 "struct llama_sampler* llama_sampler_init_top_p(float, size_t)",
+	"llama_sampler_init_dist":                  "struct llama_sampler* llama_sampler_init_dist(uint32_t)",
 	"llama_sampler_sample":                     "int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)",
 	"llama_sampler_accept":                     "void llama_sampler_accept(struct llama_sampler*, int32_t)",
 	"llama_sampler_free":                       "void llama_sampler_free(struct llama_sampler*)",
@@ -762,6 +914,19 @@ var symbolSignatures = map[string]string{
 	"mtmd_helper_init_opt_default":             "struct mtmd_helper_init_opt mtmd_helper_init_opt_default()",
 	"mtmd_helper_bitmap_init_from_file":        "struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_file(const struct mtmd_context*, const char*, bool, struct mtmd_helper_init_opt)",
 	"mtmd_helper_bitmap_init_from_buf":         "struct mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_from_buf(const struct mtmd_context*, const char*, size_t, bool, struct mtmd_helper_init_opt)",
+	"mtmd_helper_get_capabilities":             "struct mtmd_helper_cap mtmd_helper_get_capabilities(const struct llama_model*, const struct mtmd_context*)",
+	"mtmd_gen_audio_get_info":                  "struct mtmd_gen_audio_info mtmd_gen_audio_get_info(const struct mtmd_context*)",
+	"mtmd_gen_audio_voice_name":                "const char* mtmd_gen_audio_voice_name(const struct mtmd_context*, int32_t)",
+	"mtmd_gen_audio_get_voice":                 "struct mtmd_bitmap* mtmd_gen_audio_get_voice(const struct mtmd_context*, const char*)",
+	"mtmd_helper_gen_audio_inp_default":        "struct mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default()",
+	"mtmd_helper_gen_audio_init":               "struct mtmd_helper_gen_audio* mtmd_helper_gen_audio_init(struct llama_context*, struct mtmd_context*)",
+	"mtmd_helper_gen_audio_free":               "void mtmd_helper_gen_audio_free(struct mtmd_helper_gen_audio*)",
+	"mtmd_helper_gen_audio_max_frames":         "int32_t mtmd_helper_gen_audio_max_frames(const struct mtmd_helper_gen_audio*)",
+	"mtmd_helper_gen_audio_set_input":          "int32_t mtmd_helper_gen_audio_set_input(struct mtmd_helper_gen_audio*, const struct mtmd_helper_gen_audio_inp*)",
+	"mtmd_helper_gen_audio_step_prompt":        "int32_t mtmd_helper_gen_audio_step_prompt(struct mtmd_helper_gen_audio*, int32_t)",
+	"mtmd_helper_gen_audio_step_gen":           "int32_t mtmd_helper_gen_audio_step_gen(struct mtmd_helper_gen_audio*, int32_t, const float*, const float**, bool*)",
+	"mtmd_helper_gen_audio_get_output":         "int32_t mtmd_helper_gen_audio_get_output(struct mtmd_helper_gen_audio*, int32_t*, const char**, size_t*, int64_t*)",
+	"mtmd_helper_gen_audio_flush":              "int32_t mtmd_helper_gen_audio_flush(struct mtmd_helper_gen_audio*)",
 	"mtmd_helper_video_free":                   "void mtmd_helper_video_free(struct mtmd_helper_video*)",
 	"mtmd_helper_get_n_pos":                    "int32_t mtmd_helper_get_n_pos(const struct mtmd_input_chunks*)",
 	"mtmd_helper_get_n_tokens":                 "size_t mtmd_helper_get_n_tokens(const struct mtmd_input_chunks*)",
@@ -914,5 +1079,43 @@ var layoutChecks = []layoutCheck{
 	{CName: "mtmd_helper_bitmap_wrapper", GoValue: mtmdHelperBitmapWrapper{}, Size: 16, Fields: []layoutFieldCheck{
 		{"bitmap", 0, 8},
 		{"videoCtx", 8, 8},
+	}},
+	{CName: "mtmd_helper_cap", GoValue: mtmdHelperCap{}, Size: 9, Fields: []layoutFieldCheck{
+		{"chat", 0, 1},
+		{"vision", 1, 1},
+		{"audio", 2, 1},
+		{"video", 3, 1},
+		{"audioStream", 4, 1},
+		{"audioDuplex", 5, 1},
+		{"textGen", 6, 1},
+		{"audioGen", 7, 1},
+		{"audioGenSpkRef", 8, 1},
+	}},
+	{CName: "mtmd_gen_audio_info", GoValue: mtmdGenAudioInfo{}, Size: 32, Fields: []layoutFieldCheck{
+		{"type_", 0, 4},
+		{"sampleRate", 4, 4},
+		{"nChannels", 8, 4},
+		{"modelVariant", 16, 8},
+		{"nVoices", 24, 4},
+	}},
+	{CName: "mtmd_helper_gen_audio_inp", GoValue: mtmdHelperGenAudioInp{}, Size: 96, Fields: []layoutFieldCheck{
+		{"stream", 0, 1},
+		{"seqId", 4, 4},
+		{"prompt", 8, 8},
+		{"promptLen", 16, 8},
+		{"nPast", 24, 4},
+		{"outMode", 28, 4},
+		{"speakerRef", 32, 8},
+		{"speakerRefText", 40, 8},
+		{"lang", 48, 8},
+		{"topK", 56, 4},
+		{"topP", 60, 4},
+		{"temp", 64, 4},
+		{"seed", 68, 4},
+		{"speed", 72, 4},
+		{"loudness", 76, 4},
+		{"cfgScale", 80, 4},
+		{"flowSteps", 84, 4},
+		{"outType", 88, 4},
 	}},
 }

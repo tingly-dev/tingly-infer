@@ -586,3 +586,10 @@ func (p *Projector) EvalChunks(ctx *Context, chunks *Chunks, nPast, seq, nBatch 
 	}
 	return next, nil
 }
+
+func (b *Bitmap) usable() error {
+	if b == nil || b.h == 0 || b.freed {
+		return ErrClosed
+	}
+	return nil
+}

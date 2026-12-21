@@ -814,10 +814,11 @@ func (m *Model) TokenToPiece(token int32, special bool) (string, error) {
 
 // Context is one llama.cpp inference context.
 type Context struct {
-	lib   *Library
-	h     contextHandle
-	model *Model
-	freed bool
+	lib        *Library
+	h          contextHandle
+	model      *Model
+	embeddings bool
+	freed      bool
 }
 
 // NewContext creates a context for a loaded model.
@@ -836,7 +837,7 @@ func (l *Library) NewContext(m *Model, params ContextParams) (*Context, error) {
 		return nil, fmt.Errorf("%w: init context", ErrBadParam)
 	}
 	m.refs++
-	return &Context{lib: l, h: h, model: m}, nil
+	return &Context{lib: l, h: h, model: m, embeddings: params.Embeddings}, nil
 }
 
 // Free releases the context and drops its reference on the model.

@@ -75,6 +75,12 @@ symbols:
     - name: llama_get_embeddings
       signature: float* llama_get_embeddings(struct llama_context*)
       hash: 9a4f274f39789d53e871a32c43210150006cfa084871629a609b7399774543dd
+    - name: llama_get_embeddings_ith
+      signature: float* llama_get_embeddings_ith(struct llama_context*, int32_t)
+      hash: aa3525efc286ff9ab1b91ad705a53386ded271ccece6db3c595eabe09b903f96
+    - name: llama_n_batch
+      signature: uint32_t llama_n_batch(const struct llama_context*)
+      hash: 648f18da1acf09b066059cc730885304babcce56ad1c6d8876fe83e7e4754fcd
     - name: llama_encode
       signature: int32_t llama_encode(struct llama_context*, struct llama_batch)
       hash: ab47e66cef2f3f080e8ba805c0c8dd4b69b5a09241226949cb0597f45b560108
@@ -147,6 +153,18 @@ symbols:
     - name: llama_sampler_init_greedy
       signature: struct llama_sampler* llama_sampler_init_greedy()
       hash: 40e77fa34057267fa2b31e854ed9b97da8f4bffb563557414ae27d364d0c0182
+    - name: llama_sampler_init_temp
+      signature: struct llama_sampler* llama_sampler_init_temp(float)
+      hash: 9335f65aa04d6beefbfa2dd45c75829fd4bfa3da07d2df44a41374f41a36ce96
+    - name: llama_sampler_init_top_k
+      signature: struct llama_sampler* llama_sampler_init_top_k(int32_t)
+      hash: 57b3d086043b6d85c73ee8c7eb230c20e9352b3719140077dab55a66ab8401bf
+    - name: llama_sampler_init_top_p
+      signature: struct llama_sampler* llama_sampler_init_top_p(float, size_t)
+      hash: dedff3f9bc425634a2598f944cb33880c38a29841f7fba19ae0ceab8f7cac01d
+    - name: llama_sampler_init_dist
+      signature: struct llama_sampler* llama_sampler_init_dist(uint32_t)
+      hash: 5ccf5418b3033160cbff10656b10618ba91a8c2a845e232d103280133e12cc35
     - name: llama_sampler_sample
       signature: int32_t llama_sampler_sample(struct llama_sampler*, struct llama_context*, int32_t)
       hash: 111b92be0c37fe14dca6c8023b75c50721b4bae4e5ba58e4395942f204c6e214
@@ -313,6 +331,58 @@ symbols:
       library: mtmd
       go_params:
         1: '*byte'
+    - name: mtmd_helper_get_capabilities
+      signature: struct mtmd_helper_cap mtmd_helper_get_capabilities(const struct llama_model*, const struct mtmd_context*)
+      hash: 98f46d149a842f361090a99809f69f3d9c9b60b940cd5d88155de3854adce6ec
+      library: mtmd
+    - name: mtmd_gen_audio_get_info
+      signature: struct mtmd_gen_audio_info mtmd_gen_audio_get_info(const struct mtmd_context*)
+      hash: 888915237d180ef8039595233eeb8f73448b4a56a360a7acf4f88c45ca09a73e
+      library: mtmd
+    - name: mtmd_gen_audio_voice_name
+      signature: const char* mtmd_gen_audio_voice_name(const struct mtmd_context*, int32_t)
+      hash: d195db1ed6b70e9b5e5b0afb0de0bf43c9619f0cf94d754548a103cb67cab6ad
+      library: mtmd
+    - name: mtmd_gen_audio_get_voice
+      signature: struct mtmd_bitmap* mtmd_gen_audio_get_voice(const struct mtmd_context*, const char*)
+      hash: c348831c8a64a10c1fed9b2cc44569beefea081072acd53f87d03b2f2f7af215
+      library: mtmd
+    - name: mtmd_helper_gen_audio_inp_default
+      signature: struct mtmd_helper_gen_audio_inp mtmd_helper_gen_audio_inp_default()
+      hash: f717201177d995866471184087c582048ca186c85dbed89d976adb1d5d8bbaec
+      library: mtmd
+    - name: mtmd_helper_gen_audio_init
+      signature: struct mtmd_helper_gen_audio* mtmd_helper_gen_audio_init(struct llama_context*, struct mtmd_context*)
+      hash: d69385b4116689a2cade58ece9aa9128f6306be4a946e35aa51e49a2089c43af
+      library: mtmd
+    - name: mtmd_helper_gen_audio_free
+      signature: void mtmd_helper_gen_audio_free(struct mtmd_helper_gen_audio*)
+      hash: 257967eb22cc9c16b73900379ef529a547101c3923da106fcc5ab0780250b395
+      library: mtmd
+    - name: mtmd_helper_gen_audio_max_frames
+      signature: int32_t mtmd_helper_gen_audio_max_frames(const struct mtmd_helper_gen_audio*)
+      hash: 38faf5a0d3819593cbc130a77b1803489b3a2be19b345058821fd2742d052fcf
+      library: mtmd
+    - name: mtmd_helper_gen_audio_set_input
+      signature: int32_t mtmd_helper_gen_audio_set_input(struct mtmd_helper_gen_audio*, const struct mtmd_helper_gen_audio_inp*)
+      hash: 5c59d8a90b52f7ab5798114fb973f22ca2cacf4dd425202c9771974e663731fb
+      library: mtmd
+    - name: mtmd_helper_gen_audio_step_prompt
+      signature: int32_t mtmd_helper_gen_audio_step_prompt(struct mtmd_helper_gen_audio*, int32_t)
+      hash: c24018450d23770fd8e480d79c2157140ed02302d1cbfa0f97de5ec35e6b9907
+      library: mtmd
+    - name: mtmd_helper_gen_audio_step_gen
+      signature: int32_t mtmd_helper_gen_audio_step_gen(struct mtmd_helper_gen_audio*, int32_t, const float*, const float**, bool*)
+      hash: 456b2b90c4734ca36262b2081e3ed3702aeccdd4ecc7c72d7ab2894dab87bdc1
+      library: mtmd
+    - name: mtmd_helper_gen_audio_get_output
+      signature: int32_t mtmd_helper_gen_audio_get_output(struct mtmd_helper_gen_audio*, int32_t*, const char**, size_t*, int64_t*)
+      hash: 8ac5912e964240c8faa30908f231fff0fdfd9145661990c5f15de8982b240220
+      library: mtmd
+    - name: mtmd_helper_gen_audio_flush
+      signature: int32_t mtmd_helper_gen_audio_flush(struct mtmd_helper_gen_audio*)
+      hash: 957ed0bd81d51dfb09323baaec2b21919bf0fd053fc911649d2b22196727b47d
+      library: mtmd
     - name: mtmd_helper_video_free
       signature: void mtmd_helper_video_free(struct mtmd_helper_video*)
       hash: 859ff7118fc806990282349ebacfb9b4049c17ad5b9e4ef03c88ff9e25e8c889
@@ -1030,6 +1100,213 @@ structs:
           go_type: mtmdHelperVideoHandle
           offset: 8
           size: 8
+    - name: mtmd_helper_cap
+      go_name: mtmdHelperCap
+      size: 9
+      align: 1
+      fields:
+        - name: chat
+          c_type: bool
+          go_name: chat
+          go_type: bool
+          offset: 0
+          size: 1
+        - name: vision
+          c_type: bool
+          go_name: vision
+          go_type: bool
+          offset: 1
+          size: 1
+        - name: audio
+          c_type: bool
+          go_name: audio
+          go_type: bool
+          offset: 2
+          size: 1
+        - name: video
+          c_type: bool
+          go_name: video
+          go_type: bool
+          offset: 3
+          size: 1
+        - name: audio_stream
+          c_type: bool
+          go_name: audioStream
+          go_type: bool
+          offset: 4
+          size: 1
+        - name: audio_duplex
+          c_type: bool
+          go_name: audioDuplex
+          go_type: bool
+          offset: 5
+          size: 1
+        - name: text_gen
+          c_type: bool
+          go_name: textGen
+          go_type: bool
+          offset: 6
+          size: 1
+        - name: audio_gen
+          c_type: bool
+          go_name: audioGen
+          go_type: bool
+          offset: 7
+          size: 1
+        - name: audio_gen_spk_ref
+          c_type: bool
+          go_name: audioGenSpkRef
+          go_type: bool
+          offset: 8
+          size: 1
+    - name: mtmd_gen_audio_info
+      go_name: mtmdGenAudioInfo
+      size: 32
+      align: 8
+      fields:
+        - name: type
+          c_type: enum mtmd_gen_audio_type
+          go_name: type_
+          go_type: MtmdGenAudioType
+          offset: 0
+          size: 4
+        - name: sample_rate
+          c_type: int32_t
+          go_name: sampleRate
+          go_type: int32
+          offset: 4
+          size: 4
+        - name: n_channels
+          c_type: int32_t
+          go_name: nChannels
+          go_type: int32
+          offset: 8
+          size: 4
+        - name: model_variant
+          c_type: const char*
+          go_name: modelVariant
+          go_type: '*byte'
+          offset: 16
+          size: 8
+        - name: n_voices
+          c_type: int32_t
+          go_name: nVoices
+          go_type: int32
+          offset: 24
+          size: 4
+    - name: mtmd_helper_gen_audio_inp
+      go_name: mtmdHelperGenAudioInp
+      size: 96
+      align: 8
+      fields:
+        - name: stream
+          c_type: bool
+          go_name: stream
+          go_type: bool
+          offset: 0
+          size: 1
+        - name: seq_id
+          c_type: int32_t
+          go_name: seqId
+          go_type: int32
+          offset: 4
+          size: 4
+        - name: prompt
+          c_type: const char*
+          go_name: prompt
+          go_type: '*byte'
+          offset: 8
+          size: 8
+        - name: prompt_len
+          c_type: size_t
+          go_name: promptLen
+          go_type: uintptr
+          offset: 16
+          size: 8
+        - name: n_past
+          c_type: int32_t
+          go_name: nPast
+          go_type: int32
+          offset: 24
+          size: 4
+        - name: out_mode
+          c_type: enum mtmd_helper_gen_audio_out_mode
+          go_name: outMode
+          go_type: MtmdHelperGenAudioOutMode
+          offset: 28
+          size: 4
+        - name: speaker_ref
+          c_type: struct mtmd_bitmap*
+          go_name: speakerRef
+          go_type: mtmdBitmapHandle
+          offset: 32
+          size: 8
+        - name: speaker_ref_text
+          c_type: const char*
+          go_name: speakerRefText
+          go_type: '*byte'
+          offset: 40
+          size: 8
+        - name: lang
+          c_type: const char*
+          go_name: lang
+          go_type: '*byte'
+          offset: 48
+          size: 8
+        - name: top_k
+          c_type: int32_t
+          go_name: topK
+          go_type: int32
+          offset: 56
+          size: 4
+        - name: top_p
+          c_type: float
+          go_name: topP
+          go_type: float32
+          offset: 60
+          size: 4
+        - name: temp
+          c_type: float
+          go_name: temp
+          go_type: float32
+          offset: 64
+          size: 4
+        - name: seed
+          c_type: uint32_t
+          go_name: seed
+          go_type: uint32
+          offset: 68
+          size: 4
+        - name: speed
+          c_type: float
+          go_name: speed
+          go_type: float32
+          offset: 72
+          size: 4
+        - name: loudness
+          c_type: float
+          go_name: loudness
+          go_type: float32
+          offset: 76
+          size: 4
+        - name: cfg_scale
+          c_type: float
+          go_name: cfgScale
+          go_type: float32
+          offset: 80
+          size: 4
+        - name: flow_steps
+          c_type: int32_t
+          go_name: flowSteps
+          go_type: int32
+          offset: 84
+          size: 4
+        - name: out_type
+          c_type: enum mtmd_helper_gen_audio_outtype
+          go_name: outType
+          go_type: MtmdHelperGenAudioOuttype
+          offset: 88
+          size: 4
 enums:
     - name: llama_rope_scaling_type
       go_name: RopeScalingType
@@ -1314,6 +1591,84 @@ enums:
           value: 2
         - name: MTMD_INPUT_CHUNK_TYPE_COUNT
           go_name: MtmdInputChunkTypeCount
+          value: 3
+    - name: mtmd_gen_audio_type
+      go_name: MtmdGenAudioType
+      hash: d1c7287b4476bac5c6b00dcedf0ca22cfec48da6dbdcb65d2325eba39422c90d
+      values:
+        - name: MTMD_GEN_AUDIO_TYPE_NONE
+          go_name: MtmdGenAudioTypeNone
+          value: 0
+        - name: MTMD_GEN_AUDIO_TYPE_QWEN3TTS
+          go_name: MtmdGenAudioTypeQwen3tts
+          value: 1
+        - name: MTMD_GEN_AUDIO_TYPE_POCKETTTS
+          go_name: MtmdGenAudioTypePockettts
+          value: 2
+        - name: MTMD_GEN_AUDIO_TYPE_SOPRANO
+          go_name: MtmdGenAudioTypeSoprano
+          value: 3
+        - name: MTMD_GEN_AUDIO_TYPE_LFM3A
+          go_name: MtmdGenAudioTypeLfm3a
+          value: 4
+        - name: MTMD_GEN_AUDIO_TYPE_CHATTERBOX
+          go_name: MtmdGenAudioTypeChatterbox
+          value: 5
+        - name: MTMD_GEN_AUDIO_TYPE_DRAMA3
+          go_name: MtmdGenAudioTypeDrama3
+          value: 6
+        - name: MTMD_GEN_AUDIO_TYPE_ZONOS3
+          go_name: MtmdGenAudioTypeZonos3
+          value: 7
+        - name: MTMD_GEN_AUDIO_TYPE_YUE2
+          go_name: MtmdGenAudioTypeYue2
+          value: 8
+        - name: MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3
+          go_name: MtmdGenAudioTypeMinimaxMusic3
+          value: 9
+        - name: MTMD_GEN_AUDIO_TYPE_FISH_S2
+          go_name: MtmdGenAudioTypeFishS2
+          value: 10
+        - name: MTMD_GEN_AUDIO_TYPE_MOSHI
+          go_name: MtmdGenAudioTypeMoshi
+          value: 11
+        - name: MTMD_GEN_AUDIO_TYPE_KOKORO
+          go_name: MtmdGenAudioTypeKokoro
+          value: 12
+        - name: MTMD_GEN_AUDIO_TYPE_TINY_VOCA
+          go_name: MtmdGenAudioTypeTinyVoca
+          value: 13
+        - name: MTMD_GEN_AUDIO_TYPE_VOXCPM2
+          go_name: MtmdGenAudioTypeVoxcpm2
+          value: 14
+        - name: MTMD_GEN_AUDIO_TYPE_REVERB
+          go_name: MtmdGenAudioTypeReverb
+          value: 15
+    - name: mtmd_helper_gen_audio_outtype
+      go_name: MtmdHelperGenAudioOuttype
+      hash: 4328ae31bb87aa35b3c426322661caa6ebc8a987b99d8d73dabbe9703f698cd5
+      values:
+        - name: MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM
+          go_name: MtmdHelperGenAudioOuttypePcm
+          value: 0
+        - name: MTMD_HELPER_GEN_AUDIO_OUTTYPE_WAV
+          go_name: MtmdHelperGenAudioOuttypeWav
+          value: 1
+    - name: mtmd_helper_gen_audio_out_mode
+      go_name: MtmdHelperGenAudioOutMode
+      hash: a119c255019820f0ccbf4c20646eff88838e98ea7dc7c85dc00509adb0af11a6
+      values:
+        - name: MTMD_HELPER_GEN_AUDIO_OUT_AUTO
+          go_name: MtmdHelperGenAudioOutAuto
+          value: 0
+        - name: MTMD_HELPER_GEN_AUDIO_OUT_TEXT
+          go_name: MtmdHelperGenAudioOutText
+          value: 1
+        - name: MTMD_HELPER_GEN_AUDIO_OUT_AUDIO
+          go_name: MtmdHelperGenAudioOutAudio
+          value: 2
+        - name: MTMD_HELPER_GEN_AUDIO_OUT_MIXED
+          go_name: MtmdHelperGenAudioOutMixed
           value: 3
 defines:
     - name: LLAMA_TOKEN_NULL
