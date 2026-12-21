@@ -12,7 +12,7 @@
 
 所有评测与 benchmark 产物都携带同一份自描述元数据，类型与命名集中在 [`internal/artifact`](../internal/artifact/artifact.go)。读者与写者共用同一组结构体、常量和主机探针，拿到一份 JSON 就能看出模型、引擎版本、配置、机器与系统来源，不再需要口头确认是哪个环境产出的。
 
-- 顶层 `schema` 标明种类与格式版本：`tingly-infer/eval-perf-v1`、`eval-baseline-v1`、`eval-report-v1`、`eval-comparison-v1`、`bench-mlx-v1`、`backends-v1`、`tokenizer-bench-v1`、`suite-v1`/`capitals-v1`（bench JSONL 行）。
+- 顶层 `schema` 标明种类与格式版本：`tingly-infer/eval-perf-v1`、`eval-baseline-v1`、`eval-report-v1`、`eval-comparison-v1`、`bench-mlx-v1`、`backends-v1`、`tokenizer-bench-v1`、`asr-bench-v1`、`suite-v1`/`capitals-v1`（bench JSONL 行）。
 - 每个产物携带共享 `fingerprint`（`artifact.Fingerprint`），沿用原 `eval-perf-v1` 的键并补充可选自描述字段：
 
 | 字段 | 内容 |
@@ -28,7 +28,7 @@
 - 新增字段全部可选：旧文件缺少它们仍能解析、显示与比较，`Mismatches()` 只在双方都记录时判定差异，并继续忽略 `date`、loadavg 与 `shared_host` 等易变溯源项。`artifact.Fingerprint.Validate()` 校验必需字段；`model_sha256` 非空时必须是 64 位十六进制。
 - 主机探针集中在 [`internal/artifact/host.go`](../internal/artifact/host.go) 与平台文件：Linux 读 `/proc/cpuinfo`、`/proc/meminfo`、`/proc/loadavg`、`/etc/os-release`、`/proc/sys/kernel/osrelease` 与 `/proc/driver/nvidia`；macOS 无 CGO 经 `sysctl` 读 `machdep.cpu.brand_string`、`hw.memsize`、`kern.osproductversion`/`kern.osversion`、`vm.loadavg`，进程当前 RSS 用 `ps`、峰值 RSS 用 `getrusage`。macOS/Linux 采集逻辑是可注入探针，并在 Linux 单元测试中覆盖。
 - 性能报告路径统一由 `artifact.PerfOutputPath` 生成：`eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`。MLX bench 默认写入同一目录（`engine=mlx`、`engine_version=<mlx 版本>`，例如 `eval/perf/qwen2.5-0.5b-instruct-4bit.apple-m2-max-mlx-0.32.5-12t.json`），`MLX_OUT` 可指定其它路径。
-- `eval-report` 按 `schema` 自动识别质量基线、eval-perf 报告、bench-mlx 报告（`bench-mlx-v1`，也直接读取无 schema 的旧 MLX bench JSON 并标记为 legacy）与分词器基准报告（`tokenizer-bench-v1`）；它们共用同一指纹显示逻辑。
+- `eval-report` 按 `schema` 自动识别质量基线、eval-perf 报告、bench-mlx 报告（`bench-mlx-v1`，也直接读取无 schema 的旧 MLX bench JSON 并标记为 legacy）、分词器基准报告（`tokenizer-bench-v1`）与语音转文字基准报告（`asr-bench-v1`）；它们共用同一指纹显示逻辑。
 
 ## 从样本建立基准
 
@@ -113,6 +113,24 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - 报告嵌入共享 `fingerprint`：模型 SHA/量化/revision/family、机器 CPU/内存/起止 loadavg/`shared_host`、Go 版本、`module_version` 与 `runtime_version`（`goinfer`、`llama.cpp`、`hf-tokenizers`、`tokenizer` 版本），`config` 记录线程、warmups、repetitions、target_ms、max_ops、后端列表、各版本与语料摘要；顶层另有 `corpus` 区块与各后端逐用例数据。文件名沿用统一规则：`eval/perf/<model>.<hardware>-tokenizer-v1-<threads>t.json`。
 - 已提交本机基线：`eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-tokenizer-v1-1t.json` 与 `eval/perf/smollm2-135m.xeon-e5-2698-v4-tokenizer-v1-1t.json`（共享主机，loadavg 约 4.3–4.5，Go 1.27.3、goinfer v0.27.0、llama.cpp b13368、HF tokenizers 0.23.2、tokenizer v1）。重录命令 `task tokenizer:bench MODEL=... HF_MODEL=...`；对比用 `task eval:report -- --files 'eval/perf/*tokenizer-v1-*.json'`（`eval-report` 默认扫描也包含它们，段落为 `## Tokenizer benchmarks`，JSON 增加 `tokenizer` 字段）。
 - `internal/tokenizerbench` 测试覆盖语料加载/校验、桶与汇总聚合、确定性的 JSON 输出 golden、假编解码器测量、已提交基线校验（语料摘要、长用例 token 区间、自持与 HF 严格一致），`internal/evalreport` 覆盖分词器报告的 md/table/csv/json 渲染与混合类型拒绝；`script/tokenizer/bench_hf.py` 仅在测量时调用，运行时保持纯 Go。
+
+## 语音转文字基准（Whisper）
+
+```text
+固定 WAV + 固定 ggml 权重 → 每个夹具新建上下文 → 预热/重复采样
+→ 载入耗时 + 转写耗时 + RTF + words/s + 峰值 RSS → eval/perf/<model>.<hardware>-whisper-<release>-<threads>t.json
+```
+
+[ASR 基准模块](../internal/asrbench)与[命令](../script/asrbench/main.go)（`task whisper:bench`）回答“固定小模型在本机把一段音频转成文字需要多久、质量是否稳定”。与质量评测套件里的 `audio` 套件不同，这里直接走 whisper.cpp 的整段转写路径，而不是聊天模型的音频输入。完整命令与实测数字见 [asrbench/README.md](../script/asrbench/README.md)。
+
+- 固定资产：模型为 catalog 的 `whisper-small`（`ggml-small.bin`，F16，SHA-256 由 catalog 固定），运行时为 whisper.cpp `b5907`（`whisper_version()` 报告 1.9.6，`task whisper:fetch` 安装）。夹具是两个已提交 WAV：`benchmark/media/audio-quick-brown-fox.wav`（2.965s，英语 pangram）与 `internal/runtime/testdata/audio/newspaper-10s.wav`（10s，英语新闻）；两者的 SHA-256 在代码中固定，解码前校验，替换字节会直接报错而不是悄悄改变基线。
+- 每个记录重复都会新建一个 whisper 上下文，因此同时测到 `load_ms`（模型上下文载入）与 `transcribe_ms`（`whisper_full` 墙钟）。`real_time_factor = 转写墙钟 / 音频秒数`，`total_real_time_factor` 再计入本次上下文载入；另记录 whisper.cpp 原生的 sample/encode/decode/batch/prompt 毫秒、转写词数、`words_per_second` 与进程峰值 RSS（Linux `VmHWM` / macOS `getrusage`，含原生权重与计算缓冲）。绑定不暴露生成 token 数，因此用 words/s 而不是 tokens/s，并在报告 notes 中说明。
+- 质量检查：把期望文本与实际转写都按单词小写归一化（去标点/空白）后，要求期望词序列连续出现，并校验自动语言识别结果（两个夹具都期望 `en`）。检查结果写入每个夹具的 `quality` 块；不匹配时命令默认以非零退出（`-check=false` 只记录不判定）。10s 新闻夹具只校验语言，因为截断处的文本会随模型版本漂移，不适合作为逐字基线。
+- 指纹：`engine=whisper`、`engine_version=b5907`、`runtime_version=whisper.cpp 1.9.6 (b5907)`，模型名/SHA/F16/revision，`config` 记录 threads、warmups、reps、auto 语言、greedy（beam 0）、`gpu=false`、夹具名与总音频秒数；硬件/OS/起止 loadavg/`shared_host` 沿用共享探针。文件名沿用统一规则：`eval/perf/<model>.<hardware>-whisper-<release>-<threads>t.json`。
+- 已提交本机基线：`eval/perf/whisper-small.xeon-e5-2698-v4-whisper-b5907-8t.json`（2026-12-21，Linux x86_64，Intel Xeon E5-2698 v4 80 逻辑核，共享主机 loadavg 约 10–15，8 线程，1 次预热 + 3 次记录）。中位数：pangram 2.965s 音频转写 6.64s（RTF 2.24，total RTF 2.40），10s 新闻 7.36s（RTF 0.74，total RTF 0.78），上下文载入约 442–462ms，进程峰值 RSS 909.9MiB；两次转写都识别为 `en` 且 pangram 逐字命中。
+- 重录与对比：`task whisper:bench`（`MODEL=`、`THREADS=`、`REPEAT=`、`WARMUPS=`、`FIXTURES=`、`OUT=`、`LIB=`、`PULL=1`）；`task eval:report -- --files 'eval/perf/*-whisper-*.json'` 渲染 `## ASR benchmarks`，JSON 增加 `asr` 字段。单位：RTF 为无量纲比值（越小越快），毫秒列在超过 1s 时自动换算为秒。
+- 噪声与边界：本基线是 CPU 路径，GPU 未测试；`script/asrbench` 目前没有 `-gpu` 开关，始终以 CPU 上下文测量（`config.gpu=false`）。whisper.cpp 每轮固定处理 30 秒窗口，所以 3 秒短夹具要付固定 encode 成本，RTF > 1 属正常；比较吞吐应优先看 10 秒或更长的音频。共享主机上 loadavg 与 min–max 跨度必须先看再判断回归。
+- 验证：`internal/asrbench` 覆盖夹具存在/SHA/时长/解码、文本归一化与缺失词、报告校验/往返/输出路径/指标、`normalize` 拒绝；`TestLiveASRBench` 仅在 `TINGLY_ASR_LIVE=1` 且模型/运行时可用时运行，否则跳过；`internal/evalreport` 覆盖 ASR 报告的 md/table/csv/json 渲染与混合类型拒绝。
 
 ## 本地性能评测
 

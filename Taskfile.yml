@@ -597,6 +597,23 @@ tasks:
         {{if .BEAM}}-beam "{{.BEAM}}"{{end}} {{if .PLAIN}}-plain{{end}}
         {{if .JSON}}-json{{end}} {{if .TIMING}}-timing{{end}} {{.CLI_ARGS}} "{{.AUDIO}}"
 
+  whisper:bench:
+    desc: Measure Whisper transcription (load, real-time factor, words/s, peak RSS) on committed WAV fixtures and write eval/perf (MODEL=, LIB=, THREADS=, REPEAT=, WARMUPS=, FIXTURES=, OUT=, PULL=1)
+    vars: *platform
+    preconditions: *native
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/asrbench
+        {{if .MODEL}}-model "{{.MODEL}}"{{end}}
+        {{if .THREADS}}-threads "{{.THREADS}}"{{end}}
+        {{if .REPEAT}}-reps "{{.REPEAT}}"{{end}}
+        {{if .WARMUPS}}-warmups "{{.WARMUPS}}"{{end}}
+        {{if .FIXTURES}}-fixtures "{{.FIXTURES}}"{{end}}
+        {{if .LIB}}-lib "{{.LIB}}"{{end}}
+        {{if .OUT}}-out "{{.OUT}}"{{end}}
+        {{if eq .PULL "1"}}-pull{{end}}
+        {{.CLI_ARGS}}
+
   mlx:fetch:
     desc: Reuse or install the pinned MLX runtime (macOS arm64) in lib/
     status:

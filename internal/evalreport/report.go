@@ -21,6 +21,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/tingly-dev/tingly-infer/internal/artifact"
+	"github.com/tingly-dev/tingly-infer/internal/asrbench"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/internal/benchmlx"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
@@ -85,12 +86,22 @@ type TokenizerBaseline struct {
 	Report tokenizerbench.Report
 }
 
+// ASRBaseline is one loaded Whisper transcription benchmark report
+// (tingly-infer/asr-bench-v1).
+type ASRBaseline struct {
+	Label  string
+	Column string
+	File   string
+	Report asrbench.Report
+}
+
 // Collection is the set of loaded baselines split by kind.
 type Collection struct {
 	Quality   []QualityBaseline
 	Perf      []PerfBaseline
 	Bench     []BenchBaseline
 	Tokenizer []TokenizerBaseline
+	ASR       []ASRBaseline
 }
 
 // RenderOptions selects the output format and quality case-matrix mode.
@@ -270,6 +281,12 @@ func Load(files []LabeledFile) (Collection, error) {
 				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
 			}
 			c.Tokenizer = append(c.Tokenizer, TokenizerBaseline{Label: f.Label, File: f.Path, Report: r})
+		case asrbench.Schema:
+			r, err := asrbench.ParseReport(data)
+			if err != nil {
+				return Collection{}, fmt.Errorf("%s: %v", f.Path, err)
+			}
+			c.ASR = append(c.ASR, ASRBaseline{Label: f.Label, File: f.Path, Report: r})
 		case "":
 			// Legacy bench-mlx files predate the unified schema; accept them
 			// only when they decode as the old bench-mlx shape.
@@ -277,15 +294,16 @@ func Load(files []LabeledFile) (Collection, error) {
 				c.Bench = append(c.Bench, BenchBaseline{Label: f.Label, File: f.Path, Report: r})
 				continue
 			}
-			return Collection{}, fmt.Errorf("%s: missing schema field (want %q, %q, %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema)
+			return Collection{}, fmt.Errorf("%s: missing schema field (want %q, %q, %q, %q or %q)", f.Path, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema, asrbench.Schema)
 		default:
-			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q, %q, %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema)
+			return Collection{}, fmt.Errorf("%s: unknown baseline schema %q (want %q, %q, %q, %q or %q)", f.Path, probe.Schema, eval.BaselineSchema, evalperf.Schema, benchmlx.Schema, tokenizerbench.Schema, asrbench.Schema)
 		}
 	}
 	sortQuality(c.Quality)
 	sortPerf(c.Perf)
 	sortBench(c.Bench)
 	sortTokenizer(c.Tokenizer)
+	sortASR(c.ASR)
 	assignColumns(&c)
 	return c, nil
 }
@@ -338,6 +356,22 @@ func sortTokenizer(t []TokenizerBaseline) {
 	})
 }
 
+func sortASR(a []ASRBaseline) {
+	sort.SliceStable(a, func(i, j int) bool {
+		x, y := a[i], a[j]
+		if x.Label != y.Label {
+			return x.Label < y.Label
+		}
+		if x.Report.Model.Name != y.Report.Model.Name {
+			return x.Report.Model.Name < y.Report.Model.Name
+		}
+		if x.Report.Fingerprint.OS != y.Report.Fingerprint.OS {
+			return x.Report.Fingerprint.OS < y.Report.Fingerprint.OS
+		}
+		return x.File < y.File
+	})
+}
+
 func sortPerf(p []PerfBaseline) {
 	sort.SliceStable(p, func(i, j int) bool {
 		a, b := p[i], p[j]
@@ -380,6 +414,10 @@ func assignColumns(c *Collection) {
 	used = map[string]bool{}
 	for i := range c.Tokenizer {
 		c.Tokenizer[i].Column = unique(c.Tokenizer[i].Label, used)
+	}
+	used = map[string]bool{}
+	for i := range c.ASR {
+		c.ASR[i].Column = unique(c.ASR[i].Label, used)
 	}
 }
 
@@ -779,6 +817,73 @@ func tokenizerRows(c Collection) []perfTableRow {
 	return metricRows(perCol, columns)
 }
 
+// asrMetrics flattens a transcription benchmark report into per-fixture and
+// process-level metric rows.
+func asrMetrics(r asrbench.Report) []perfMetric {
+	var out []perfMetric
+	for _, m := range r.Metrics() {
+		out = append(out, perfMetric{
+			Name: m.Name, Unit: m.Unit, Direction: m.Direction, Tolerance: m.Tolerance,
+			Median: m.Value.Median, Min: m.Value.Min, Max: m.Value.Max, N: m.Value.N, Stat: m.Value,
+		})
+	}
+	return out
+}
+
+func asrRows(c Collection) []perfTableRow {
+	perCol := make([][]perfMetric, len(c.ASR))
+	columns := make([]string, len(c.ASR))
+	for i, a := range c.ASR {
+		perCol[i] = asrMetrics(a.Report)
+		columns[i] = a.Column
+	}
+	return metricRows(perCol, columns)
+}
+
+func asrMetaLines(r asrbench.Report) []string {
+	fp := r.Fingerprint
+	model := r.Model.Name
+	if model == "" {
+		model = r.Model.ID
+	}
+	date := r.GeneratedAt
+	if date == "" {
+		date = fp.Date
+	}
+	lines := []string{
+		fmt.Sprintf("library: whisper.cpp %s (%s) load=%.0f ms", defaultString(r.Library.Version), defaultString(r.Library.Release), r.Library.LoadMS),
+		fmt.Sprintf("model: %s (%s) engine=%s engine_version=%s quant=%s runtime=%s os=%s date=%s",
+			defaultString(model), defaultString(r.Model.ID), defaultString(fp.Engine), defaultString(fp.EngineVersion),
+			defaultString(fp.Quant), defaultString(fp.RuntimeVersion), defaultString(fp.OS), defaultString(date)),
+	}
+	if detail := fingerprintDetail(fp); detail != "" {
+		lines = append(lines, "metadata: "+detail)
+	}
+	lines = append(lines,
+		fmt.Sprintf("hardware: %s", perfHardwareSummary(fp.Hardware)),
+		fmt.Sprintf("loadavg: %s -> %s shared_host=%t", loadString(fp.Hardware.LoadAvgStart), loadString(fp.Hardware.LoadAvgEnd), fp.Hardware.SharedHost),
+	)
+	if cfg := canonicalJSON(fp.Config); cfg != "" && cfg != "null" {
+		lines = append(lines, "config: "+cfg)
+	}
+	var fixtures []string
+	for _, f := range r.Fixtures {
+		status := "pass"
+		if !f.Quality.Passed {
+			status = "fail"
+		}
+		fixtures = append(fixtures, fmt.Sprintf("%s %.2fs %s %s", f.Name, f.AudioSeconds, f.Quality.DetectedLanguage, status))
+	}
+	lines = append(lines, "fixtures: "+strings.Join(fixtures, "; "))
+	if r.Process.PeakRSSMiB > 0 {
+		lines = append(lines, fmt.Sprintf("peak_rss: %.1f MiB", r.Process.PeakRSSMiB))
+	}
+	for _, note := range r.Notes {
+		lines = append(lines, "note: "+note)
+	}
+	return lines
+}
+
 func tokenizerMetaLines(r tokenizerbench.Report) []string {
 	fp := r.Fingerprint
 	model := r.Model.Name
@@ -1090,6 +1195,41 @@ func renderMarkdown(c Collection, cases bool) []byte {
 		}
 		writeMDTable(&b, header, table)
 	}
+	if len(c.ASR) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 || len(c.Bench) > 0 || len(c.Tokenizer) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("## ASR benchmarks\n\n")
+		for i, a := range c.ASR {
+			fmt.Fprintf(&b, "label: %s (%s)\n", a.Column, a.File)
+			for _, line := range asrMetaLines(a.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.ASR)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, a := range c.ASR {
+			header = append(header, a.Column)
+		}
+		rows := asrRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, a := range c.ASR {
+				if pm, ok := row.Values[a.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeMDTable(&b, header, table)
+	}
 	return []byte(b.String())
 }
 
@@ -1363,6 +1503,41 @@ func renderTable(c Collection, cases bool) []byte {
 		}
 		writeTextTable(&b, header, table)
 	}
+	if len(c.ASR) > 0 {
+		if len(c.Quality) > 0 || len(c.Perf) > 0 || len(c.Bench) > 0 || len(c.Tokenizer) > 0 {
+			b.WriteByte('\n')
+		}
+		tableHeading(&b, "ASR benchmarks")
+		for i, a := range c.ASR {
+			fmt.Fprintf(&b, "label: %s (%s)\n", a.Column, a.File)
+			for _, line := range asrMetaLines(a.Report) {
+				fmt.Fprintln(&b, line)
+			}
+			if i < len(c.ASR)-1 {
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		header := []string{"metric", "unit"}
+		for _, a := range c.ASR {
+			header = append(header, a.Column)
+		}
+		rows := asrRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, a := range c.ASR {
+				if pm, ok := row.Values[a.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		writeTextTable(&b, header, table)
+	}
 	return []byte(b.String())
 }
 
@@ -1390,9 +1565,12 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 	if len(c.Tokenizer) > 0 {
 		kinds = append(kinds, "tokenizer")
 	}
+	if len(c.ASR) > 0 {
+		kinds = append(kinds, "asr")
+	}
 	if len(kinds) > 1 {
-		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but %s baselines were selected (%d quality, %d performance, %d benchmark, %d tokenizer); select one kind with --files or use --format md/json",
-			strings.Join(kinds, " and "), len(c.Quality), len(c.Perf), len(c.Bench), len(c.Tokenizer))
+		return nil, fmt.Errorf("CSV output handles one baseline kind per invocation, but %s baselines were selected (%d quality, %d performance, %d benchmark, %d tokenizer, %d asr); select one kind with --files or use --format md/json",
+			strings.Join(kinds, " and "), len(c.Quality), len(c.Perf), len(c.Bench), len(c.Tokenizer), len(c.ASR))
 	}
 	var buf bytes.Buffer
 	wrote := false
@@ -1552,6 +1730,32 @@ func renderCSV(c Collection, cases bool) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if len(c.ASR) > 0 {
+		if wrote {
+			buf.WriteByte('\n')
+		}
+		header := []string{"metric", "unit"}
+		for _, a := range c.ASR {
+			header = append(header, a.Column)
+		}
+		rows := asrRows(c)
+		table := make([][]string, 0, len(rows))
+		for _, row := range rows {
+			unit, scale := displayUnit(row.Unit, row)
+			r := []string{row.Name, unit}
+			for _, a := range c.ASR {
+				if pm, ok := row.Values[a.Column]; ok {
+					r = append(r, formatPerfCell(pm, unit, scale))
+				} else {
+					r = append(r, "-")
+				}
+			}
+			table = append(table, r)
+		}
+		if err := writeCSVTable(&buf, header, table); err != nil {
+			return nil, err
+		}
+	}
 	return buf.Bytes(), nil
 }
 
@@ -1577,6 +1781,7 @@ type jsonDocument struct {
 	Perf      []perfJSON       `json:"perf,omitempty"`
 	Bench     []benchJSON      `json:"bench,omitempty"`
 	Tokenizer []tokenizerJSON  `json:"tokenizer,omitempty"`
+	ASR       []asrJSON        `json:"asr,omitempty"`
 	Cases     []caseMatrixJSON `json:"cases,omitempty"`
 }
 
@@ -1661,6 +1866,21 @@ type tokenizerBackendJSON struct {
 	Status  string                         `json:"status"`
 	Reason  string                         `json:"reason,omitempty"`
 	Summary *tokenizerbench.BackendSummary `json:"summary,omitempty"`
+}
+
+type asrJSON struct {
+	Label       string                   `json:"label"`
+	Column      string                   `json:"column"`
+	File        string                   `json:"file"`
+	Model       string                   `json:"model"`
+	GeneratedAt string                   `json:"generated_at"`
+	Fingerprint evalperf.Fingerprint     `json:"fingerprint"`
+	ModelInfo   artifact.Model           `json:"model_info"`
+	Library     asrbench.Library         `json:"library"`
+	Fixtures    []asrbench.FixtureResult `json:"fixtures"`
+	Process     asrbench.Process         `json:"process"`
+	Metrics     []perfMetricJSON         `json:"metrics"`
+	Notes       []string                 `json:"notes,omitempty"`
 }
 
 type caseMatrixJSON struct {
@@ -1767,6 +1987,27 @@ func renderJSON(c Collection, cases bool) ([]byte, error) {
 			})
 		}
 		doc.Tokenizer = append(doc.Tokenizer, entry)
+	}
+	for _, a := range c.ASR {
+		r := a.Report
+		model := r.Model.Name
+		if model == "" {
+			model = r.Model.ID
+		}
+		entry := asrJSON{
+			Label: a.Label, Column: a.Column, File: a.File,
+			Model: model, GeneratedAt: r.GeneratedAt,
+			Fingerprint: r.Fingerprint, ModelInfo: r.Model,
+			Library: r.Library, Fixtures: r.Fixtures, Process: r.Process,
+			Notes: r.Notes,
+		}
+		for _, m := range asrMetrics(r) {
+			entry.Metrics = append(entry.Metrics, perfMetricJSON{
+				Name: m.Name, Unit: m.Unit, Direction: m.Direction, Tolerance: m.Tolerance,
+				Median: m.Median, Min: m.Min, Max: m.Max, N: m.N,
+			})
+		}
+		doc.ASR = append(doc.ASR, entry)
 	}
 	if cases && len(c.Quality) > 0 {
 		for _, m := range buildCaseMatrices(c) {
