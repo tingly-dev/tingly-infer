@@ -510,6 +510,22 @@ tasks:
       - task: build
       - '"{{.BIN}}" -lib "$INFER_LIB" -check-lib {{.CLI_ARGS}}'
 
+  tts:
+    desc: Run the llama.cpp TTS demo (Qwen3-TTS); set MODEL, MMPROJ, TEXT and OUT
+    vars:
+      TTS_MODEL: '{{.MODEL | default ".local/tts/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf"}}'
+      TTS_MMPROJ: '{{.MMPROJ | default ".local/tts/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf"}}'
+      TTS_TEXT: '{{.TEXT | default "Hello from tingly infer."}}'
+      TTS_OUT: '{{.OUT | default ".local/tts.wav"}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/tts -lib "{{.LIB}}"
+        -m "{{.TTS_MODEL}}" -mm "{{.TTS_MMPROJ}}"
+        -p "{{.TTS_TEXT}}" -o "{{.TTS_OUT}}"
+        {{if .SPEAKER}}-speaker "{{.SPEAKER}}"{{end}}
+        {{if .SPEAKER_TEXT}}-speaker-text "{{.SPEAKER_TEXT}}"{{end}}
+        {{.CLI_ARGS}}
+
   llama:verify-manifest:
     desc: HEAD every pinned llama.cpp archive and compare with the published release (needs network)
     cmds:
