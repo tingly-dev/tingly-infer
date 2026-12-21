@@ -124,6 +124,9 @@ func install(target string, repair bool) error {
 			return fmt.Errorf("%s: %w", a.name, err)
 		}
 	}
+	if err := ensureLicense(stage); err != nil {
+		return err
+	}
 	if err := whisperpack.Seal(stage, target); err != nil {
 		return err
 	}

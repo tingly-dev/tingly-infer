@@ -159,8 +159,45 @@ func TestExtractZip(t *testing.T) {
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("extracted %v, want %v", names, want)
 	}
+	if err := ensureLicense(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "LICENSE")); err != nil {
+		t.Fatalf("license not written for an archive without one: %v", err)
+	}
 	if err := whisperpack.Seal(dir, target); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEnsureLicense(t *testing.T) {
+	dir := t.TempDir()
+	if err := ensureLicense(dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "LICENSE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "MIT License") {
+		t.Fatalf("license = %q", data)
+	}
+	if err := ensureLicense(dir); err != nil {
+		t.Fatal(err)
+	}
+	// An archive-provided license is never overwritten.
+	custom := filepath.Join(dir, "LICENSE.upstream")
+	if err := os.WriteFile(custom, []byte("upstream"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "LICENSE")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureLicense(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "LICENSE")); !os.IsNotExist(err) {
+		t.Fatal("overwrote an existing license file")
 	}
 }
 

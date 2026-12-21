@@ -584,7 +584,7 @@ tasks:
 
   whisper:transcribe:
     aliases: [whisper]
-    desc: Transcribe AUDIO (WAV/MP3) with whisper.cpp (MODEL=ggml path or catalog name, AUDIO=, WHISPER_LIB=, LANG=, THREADS=, BEAM=, PLAIN=1, JSON=1, TIMING=1)
+    desc: Transcribe AUDIO (WAV/MP3) with whisper.cpp (MODEL=ggml path or catalog name, AUDIO=, WHISPER_LIB=, WHISPER_LANG=, THREADS=, BEAM=, PLAIN=1, JSON=1, TIMING=1)
     vars: *platform
     requires:
       vars: [MODEL, AUDIO]
@@ -593,7 +593,7 @@ tasks:
       - >-
         CGO_ENABLED=0 go run ./script/transcribe
         {{if .WHISPER_LIB}}-lib "{{.WHISPER_LIB}}"{{end}} -model "{{.MODEL}}"
-        {{if .LANG}}-lang "{{.LANG}}"{{end}} {{if .THREADS}}-threads "{{.THREADS}}"{{end}}
+        {{if .WHISPER_LANG}}-lang "{{.WHISPER_LANG}}"{{end}} {{if .THREADS}}-threads "{{.THREADS}}"{{end}}
         {{if .BEAM}}-beam "{{.BEAM}}"{{end}} {{if .PLAIN}}-plain{{end}}
         {{if .JSON}}-json{{end}} {{if .TIMING}}-timing{{end}} {{.CLI_ARGS}} "{{.AUDIO}}"
 
