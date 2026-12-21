@@ -567,6 +567,36 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go run ./script/sdcpp -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
 
+  whisper:fetch:
+    desc: Reuse or install the verified whisper.cpp runtime in lib/whisper
+    vars: *platform
+    requires: *targets
+    status:
+      - CGO_ENABLED=0 go run ./script/whisper -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+    cmds:
+      - CGO_ENABLED=0 go run ./script/whisper "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+
+  whisper:check:
+    desc: Verify the installed whisper.cpp runtime without downloading
+    vars: *platform
+    cmds:
+      - CGO_ENABLED=0 go run ./script/whisper -check "{{.SYSTEM}}-{{.MACHINE}}-{{.PROFILE}}"
+
+  whisper:transcribe:
+    aliases: [whisper]
+    desc: Transcribe AUDIO (WAV/MP3) with whisper.cpp (MODEL=ggml path or catalog name, AUDIO=, WHISPER_LIB=, LANG=, THREADS=, BEAM=, PLAIN=1, JSON=1, TIMING=1)
+    vars: *platform
+    requires:
+      vars: [MODEL, AUDIO]
+    preconditions: *native
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/transcribe
+        {{if .WHISPER_LIB}}-lib "{{.WHISPER_LIB}}"{{end}} -model "{{.MODEL}}"
+        {{if .LANG}}-lang "{{.LANG}}"{{end}} {{if .THREADS}}-threads "{{.THREADS}}"{{end}}
+        {{if .BEAM}}-beam "{{.BEAM}}"{{end}} {{if .PLAIN}}-plain{{end}}
+        {{if .JSON}}-json{{end}} {{if .TIMING}}-timing{{end}} {{.CLI_ARGS}} "{{.AUDIO}}"
+
   mlx:fetch:
     desc: Reuse or install the pinned MLX runtime (macOS arm64) in lib/
     status:
