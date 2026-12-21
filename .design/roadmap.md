@@ -157,6 +157,11 @@ Infer 的价值在管理层：调度、准入、KV 与前缀缓存、用量计�
 | 自研张量并行 | — | 不做 | — | — | 使用 llama.cpp row split |
 | 拓扑感知优化 | — | 不做 | — | — | 本地一两张卡收益有限 |
 | KV 跨实例转移（预填充与解码分离） | — | 不做 | — | — | 属于集群规模，超出范围 |
+| TTS 引擎选型与最小验证 | 调研 llama.cpp b13368 `libmtmd` 音频生成与 audio.cpp/MLX 候选；扩展 `llama` 绑定（`mtmd_helper_gen_audio_*`、`llama_get_embeddings_ith`、采样器）；新增 `script/tts` 与 `task tts`；Qwen3-TTS 1.7B Base Q8 + mmproj 本机生成 WAV | 已完成 | 本线程 PR | `CGO_ENABLED=0 go test ./llama ./script/tts`、`go run ./script/llamagen -check` 通过；Linux amd64 CPU 24 线程生成 4.88 s 音频（61 帧，generation 7.6 s，0.28x realtime），见[TTS 最小验证](tts.md#最小验证已完成) | 未做听感/ASR 验收；Kokoro 的 G2P 未完成 |
+| TTS 正式服务接入（Qwen3-TTS） | 模型描述/目录与固定摘要、`Runtime.Speech`/`Manager.Speech`、`/v1/audio/speech`、TB 原生映射、流式与长文本切分、指标与真实模型测试 | 已提议 | — | 原生与 HTTP 返回同一 WAV；Qwen3-TTS 固定权重生成可转写音频；生命周期、准入、卸载与取消路径有测试 | 依赖上面的绑定与演示；CPU 实时率约 0.27–0.28x |
+| Kokoro-82M 文本前端 | 为 llama.cpp 的 `tts` 模板实现 `tts_norm_scan`/`tts_norm_sub`/`tts_dict`/`tts_g2p`，或决定走 audio.cpp + eSpeak-ng（GPL-3.0）或调用方音素 | 已提议 | — | 英文文本直接生成；词典/G2P 与参考实现对齐；无 Python；许可记录完整 | 需要 Go G2P 工作或引入新引擎；见[TTS 候选](tts.md#候选模型) |
+| 音乐生成引擎（audio.cpp + ACE-Step 1.5） | purego 绑定 `audiocpp.h`、多文件模型包与组合摘要、worker 隔离、`Runtime.GenerateMusic`、开发端点；ACE-Step 1.5（MIT）为首个模型 | 已提议 | — | CPU/GPU 各生成一条 30 秒样本，记录实时率与峰值内存；固定摘要；崩溃/卡死/取消路径通过 | 新引擎与自带 ggml；CPU 性能未验证；见[音乐生成](music.md#接入设计audiocpp-方案) |
+| TB 外部音乐 provider | 由 TB 把音乐请求路由到 ACE-Step/MLX/ComfyUI 等外部端点，Infer 不引入新引擎 | 已提议 | — | TB 侧端到端生成并记录模型、许可与延迟；不改变 Infer 的无 Python 构建 | 网关能力属于 TB；见[音乐生成决策](music.md#决策) |
 
 不做的任务若要重新评估，须先有实测证据。MLX 的重新评估见 [mlx.md](mlx.md)，后续是否推进取决于 Metal 与 MLX 的真机对比。
 

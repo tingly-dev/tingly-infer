@@ -54,6 +54,7 @@ flowchart TB
 | 外部引擎 | [MLX 接入的重新评估](mlx.md)、[Go 图构建](mlx.md#go-图构建mlxgo2026-12-15) | [方案比较与推荐](mlx.md#结论)、[运行时库供给](mlx.md#运行时库供给mlxfetch2026-12-15)、[不依赖 Python 复用 MLX 模型图](mlx.md#不依赖-python-复用-mlx-模型图2026-12-15-验证)、[导出流水线](mlx.md#导出流水线2026-12-15)、[算子绑定](mlx.md#mlx-c-算子绑定mlxrt2026-12-15)、[对齐 Oracle](mlx.md#对齐-oracle2026-12-15)、[MLX 后端重新评估](execution.md#mlx-后端重新评估-2026-12-15) |
 | 图像生成 | [stable-diffusion.cpp 绑定](image.md)、[接入管理层](image.md#接入管理层第二阶段设计)、[模型供给](image.md#模型供给)、[图像编辑](image.md#图像编辑img2img-与局部重绘2026-12-15) | [经 purego 加载 sd.cpp](image.md#决策经-purego-动态加载-stable-diffusioncpp)、[进程内共存](image.md#进程内共存) |
 | 语音转文字 | [whisper.cpp 绑定与 CLI](audio.md)、[模型供给](audio.md#模型供给)、[ABI 与移植](audio.md#abi-与移植) | [经 purego 加载 whisper.cpp](audio.md#结论)、[amd64 SysV 跳板](audio.md#abi-与移植) |
+| 语音与音乐生成 | [TTS](tts.md)、[音乐生成](music.md) | [TTS 引擎选型](tts.md#结论)、[音乐引擎选型](music.md#结论) |
 | 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[发行包与容器](execution.md#发行包与容器)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 | 第三方许可 | [组件声明、数据来源与生成流程](licensing.md) | [单一声明数据](licensing.md#决策)、[分发边界](licensing.md#分发边界) |
 
