@@ -54,14 +54,19 @@ func (r *Runtime) Chat(ctx context.Context, msgs []contracts.Message, opt contra
 
 func (r *Runtime) Handler() http.Handler {
 	var h http.Handler
-	if r.ep.image != nil {
+	switch {
+	case r.ep.image != nil:
 		// A single image runtime exposes the thin dev route, not chat.
 		images := map[string]server.ImageRun{r.id: func(ctx context.Context, req ImageRequest) (ImageResult, error) {
 			return r.ep.runImage(ctx, req)
 		}}
 		status := func() map[string]Status { return map[string]Status{r.id: r.ep.status()} }
 		h = server.HandlerWithImages(nil, images, status, r.WriteMetrics, nil)
-	} else {
+	case r.ep.speech != nil:
+		speech := map[string]server.SpeechRun{r.id: r.ep.runSpeech}
+		status := func() map[string]Status { return map[string]Status{r.id: r.ep.status()} }
+		h = server.HandlerWithSpeechModels(nil, nil, nil, speech, nil, status, r.WriteMetrics, nil, nil)
+	default:
 		h = modelHandler(map[string]*endpoint{r.id: r.ep})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

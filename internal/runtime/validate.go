@@ -30,3 +30,16 @@ func ValidateImageModel(cfg ModelConfig) (ImageSpec, error) {
 	}
 	return spec, nil
 }
+
+// ValidateSpeechModel resolves a whisper model and applies the admission
+// options a speech instance uses, without loading whisper.cpp.
+func ValidateSpeechModel(cfg ModelConfig) (SpeechSpec, error) {
+	spec, err := ResolveSpeechModel(cfg)
+	if err != nil {
+		return spec, err
+	}
+	if _, err := speechOptions(cfg.Options); err != nil {
+		return spec, err
+	}
+	return spec, nil
+}

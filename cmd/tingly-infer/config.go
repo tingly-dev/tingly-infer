@@ -251,7 +251,9 @@ type modelEntry struct {
 	// MMProjSource is the optional download plan for MMProj.
 	MMProjSource *sourceEntry `yaml:"mmprojSource"`
 	// Image selects a multi-file diffusion model instead of a text path.
-	Image     *imageEntry `yaml:"image"`
+	Image *imageEntry `yaml:"image"`
+	// Speech selects a whisper.cpp transcription model instead of a text path.
+	Speech    *speechEntry `yaml:"speech"`
 	Lifecycle struct {
 		KeepAlive  time.Duration `yaml:"keepAlive"`
 		Preload    bool          `yaml:"preload"`
@@ -373,6 +375,71 @@ func (m *modelRuntime) apply(o *infer.CPUOptions) error {
 	}
 	if m.KVType != nil {
 		o.KVType = infer.KVType(*m.KVType)
+	}
+	return nil
+}
+
+// speechEntry is the YAML shape of a whisper.cpp transcription model. Path is
+// relative to the service file when not absolute. Defaults use pointers so an
+// omitted field keeps the built-in default instead of taking the zero value.
+type speechEntry struct {
+	Path       string `yaml:"path"`
+	Library    string `yaml:"library"`
+	Threads    *int   `yaml:"threads"`
+	UseGPU     *bool  `yaml:"useGpu"`
+	Language   string `yaml:"language"`
+	Translate  *bool  `yaml:"translate"`
+	BeamSize   *int   `yaml:"beamSize"`
+	MaxTokens  *int   `yaml:"maxTokens"`
+	MaxBytes   *int64 `yaml:"maxBytes"`
+	MaxSeconds *int   `yaml:"maxSeconds"`
+	// Source is the optional download plan for Path; pull fetches it when the
+	// file is missing.
+	Source *sourceEntry `yaml:"source"`
+}
+
+func (e speechEntry) model() *infer.SpeechModel {
+	m := &infer.SpeechModel{
+		Path: e.Path, Library: e.Library, Language: strings.TrimSpace(e.Language),
+	}
+	if e.Threads != nil {
+		m.Threads = *e.Threads
+	}
+	if e.UseGPU != nil {
+		m.UseGPU = *e.UseGPU
+	}
+	if e.Translate != nil {
+		m.Translate = *e.Translate
+	}
+	if e.BeamSize != nil {
+		m.BeamSize = *e.BeamSize
+	}
+	if e.MaxTokens != nil {
+		m.MaxTokens = *e.MaxTokens
+	}
+	if e.MaxBytes != nil {
+		m.MaxBytes = *e.MaxBytes
+	}
+	if e.MaxSeconds != nil {
+		m.MaxSeconds = *e.MaxSeconds
+	}
+	return m
+}
+
+func (e speechEntry) check() error {
+	if strings.TrimSpace(e.Path) == "" {
+		return errors.New("speech.path is required")
+	}
+	if e.Threads != nil && *e.Threads < 0 || e.BeamSize != nil && *e.BeamSize < 0 || e.MaxTokens != nil && *e.MaxTokens < 0 {
+		return errors.New("speech thread, beam and max-token counts must not be negative")
+	}
+	if e.MaxBytes != nil && *e.MaxBytes < 0 || e.MaxSeconds != nil && *e.MaxSeconds < 0 {
+		return errors.New("speech size and duration limits must not be negative")
+	}
+	if e.Source != nil {
+		if err := e.Source.check(); err != nil {
+			return fmt.Errorf("speech.source: %w", err)
+		}
 	}
 	return nil
 }
@@ -573,8 +640,29 @@ func (e modelEntry) registration() (registration, error) {
 	if e.Path != "" && e.Image != nil {
 		return registration{}, errors.New("set either path or image, not both")
 	}
-	if e.Path == "" && e.Image == nil {
-		return registration{}, errors.New("expected a path or an image block")
+	if e.Speech != nil {
+		switch {
+		case e.Path != "":
+			return registration{}, errors.New("set either path or speech, not both")
+		case e.Image != nil:
+			return registration{}, errors.New("set either image or speech, not both")
+		case len(e.Adapters) > 0:
+			return registration{}, errors.New("adapters are for a text model, not a speech block")
+		case e.MMProj != "":
+			return registration{}, errors.New("mmproj is for a text model, not a speech block")
+		case e.KVType != nil:
+			return registration{}, errors.New("kvType is for a text model, not a speech block")
+		case e.Runtime != nil:
+			return registration{}, errors.New("runtime is for a text model, not a speech block")
+		case e.Source != nil:
+			return registration{}, errors.New("source is for a text model; use speech.source")
+		}
+		if err := e.Speech.check(); err != nil {
+			return registration{}, err
+		}
+	}
+	if e.Path == "" && e.Image == nil && e.Speech == nil {
+		return registration{}, errors.New("expected a path, an image block or a speech block")
 	}
 	if e.MMProj != "" && e.Image != nil {
 		return registration{}, errors.New("mmproj is for a text model, not an image block")
@@ -634,6 +722,9 @@ func (e modelEntry) registration() (registration, error) {
 	r := registration{ID: e.ID, Path: e.Path, Adapters: e.Adapters, MMProj: e.MMProj, KVType: e.KVType, Preload: l.Preload, Persistent: l.Persistent, KeepAlive: l.KeepAlive.String(), Isolation: e.Isolation, Runtime: e.Runtime}
 	if e.Image != nil {
 		r.Image = e.Image.model()
+	}
+	if e.Speech != nil {
+		r.Speech = e.Speech.model()
 	}
 	if e.Isolation != nil && *e.Isolation != "worker" && *e.Isolation != "inProcess" && *e.Isolation != "in-process" {
 		return r, fmt.Errorf("isolation must be inProcess or worker, got %q", *e.Isolation)

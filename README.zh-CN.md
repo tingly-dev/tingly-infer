@@ -19,7 +19,7 @@ Tingly Infer 把本地模型变成可运维的推理服务。Go 程序获得原�
 
 - **是管理层，不是代理。** Infer 决定模型何时加载、哪些请求可以执行、哪个副本持有 KV、模型能预留多少显存，以及原生工作进程崩溃后如何处理。计算仍由 llama.cpp 完成，Infer 让它可运维。
 - **无需 CGO，运行时也不需要 Python。** 服务、库与所有引擎绑定都用 `CGO_ENABLED=0` 构建，动态库按显式路径经 purego 打开。Python 只出现在开发阶段，为已提交的对拍基线生成 MLX 参考值。
-- **Anthropic 优先，兼容 OpenAI。** 原生 Go 契约与 Anthropic Messages 一一对应：system 块、内容块、`cache_control`、思考预算、停止序列和分项用量。OpenAI Chat、补全、嵌入、重排与生图是同一运行时的 HTTP 适配层。一个工作进程可以经 [Tingly Box](https://github.com/tingly-dev/tingly-box) 同时服务两类客户端。
+- **Anthropic 优先，兼容 OpenAI。** 原生 Go 契约与 Anthropic Messages 一一对应：system 块、内容块、`cache_control`、思考预算、停止序列和分项用量。OpenAI Chat、补全、嵌入、重排、生图与语音转写是同一运行时的 HTTP 适配层。一个工作进程可以经 [Tingly Box](https://github.com/tingly-dev/tingly-box) 同时服务两类客户端。
 - **一个二进制，多种引擎。** llama.cpp 负责 GGUF 文本与多模态，GoInfer 提供纯 Go CPU 路径，stable-diffusion.cpp 负责生图与编辑，whisper.cpp 负责语音转文字，MLX 面向 Apple Silicon。每个绑定在使用前都会解析所需符号；llama 与 whisper 绑定还会校验固定的库版本。
 - **运维工具是内置的。** YAML `InferenceService`、`validate`/`pull`/`plan`、就绪与排空、按模型限制、副本放置、崩溃隔离、Prometheus 指标和请求级追踪。
 
@@ -73,7 +73,22 @@ tingly-infer setup --model whisper-small --yes      # 下载并校验 ggml 权�
 task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
-CLI 解码 WAV 或 MP3，重采样到 16 kHz 单声道，输出带时间戳的分段。`PLAIN=1` 只打印文本，`JSON=1` 输出机器可读对象，`BEAM=`/`THREADS=` 调整解码。预编译运行库只有 CPU 后端，覆盖 Linux amd64/arm64 与 Windows amd64；macOS 按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建固定源码。当前没有 HTTP 转写端点。
+CLI 解码 WAV 或 MP3，重采样到 16 kHz 单声道，输出带时间戳的分段。`PLAIN=1` 只打印文本，`JSON=1` 输出机器可读对象，`BEAM=`/`THREADS=` 调整解码。预编译运行库只有 CPU 后端，覆盖 Linux amd64/arm64 与 Windows amd64；macOS 按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建固定源码。
+
+同一模型也可以直接提供 HTTP 服务。Whisper 总是在受监管子进程中运行，因为它的 ggml 构建无法与 llama.cpp 共享地址空间：
+
+```sh
+tingly-infer -speech ~/.tingly-infer/models/whisper-small/model.bin \
+  -speech-lib lib/whisper/b5907/linux-amd64-cpu -speech-threads 4 -port 18191
+
+curl -X POST http://127.0.0.1:18191/v1/audio/transcriptions \
+  --form-string model=whisper-small \
+  --form-string response_format=verbose_json \
+  -F file=@benchmark/media/audio-quick-brown-fox.wav
+# {"task":"transcribe","language":"en","duration":2.965,"text":"The quick brown fox jumps over the lazy dog.", ...}
+```
+
+InferenceService 文件使用 `speech:` 块（`path`、`library`、`threads`、`language`、`maxBytes`、`maxSeconds`）。支持 `json`、`text` 与 `verbose_json`；`srt`/`vtt` 返回 400。详见[语音转文字](.design/audio.md#服务集成第二阶段)。
 
 ### 4. 嵌入 Go 程序
 
@@ -122,7 +137,7 @@ func main() {
 | 视觉 | llama.cpp mtmd + mmproj；image 内容块、OpenAI `image_url` data URI、能力上报。 | [图像输入](GUIDE.md#图像输入视觉理解) |
 | OCR 与文档 | Qwen2.5-VL-3B 走同一条 mtmd 路径：`task ocr` 读取单张图片，`ocr` 评测套件覆盖英文、中文与简单表格。 | [OCR](GUIDE.md#ocrqwen25-vl) |
 | 音频 | mtmd 音频投影；纯 Go WAV 与 MP3 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
-| 语音转文字 | Whisper ggml 模型经 whisper.cpp；WAV/MP3 解码、语言识别与分段时戳。 | [语音转文字](GUIDE.md#语音转文字whisper) |
+| 语音转文字 | Whisper ggml 模型经 whisper.cpp；WAV/MP3 解码、语言识别、分段时戳与 `/v1/audio/transcriptions`；每个实例运行在受监管 worker 中。 | [语音转文字](GUIDE.md#语音转文字whisper) |
 | 嵌入与重排 | `/v1/embeddings` 返回 L2 归一化向量；`/v1/rerank` 按余弦排序（基于嵌入，不是 cross-encoder）。 | [嵌入](GUIDE.md#嵌入模型与-v1embeddings) · [重排](.design/generation.md#重排-v1rerank) |
 | 生图与编辑 | `/v1/images/generations` 与 multipart `/v1/images/edits`；文生图、img2img 与局部重绘。 | [图像生成](.design/image.md) |
 | 批量 | `BatchChat`/`Manager.BatchChat` 与 `/v1/batches`：逐项错误、期限、优先级与按 token 分块。 | [批量推理](.design/control.md#批量推理) |
@@ -153,7 +168,7 @@ flowchart LR
   end
 ```
 
-**边缘与协议。** 生产中 Tingly Box（TB）是网关：API 令牌、租户、路由、配额与对外协议转换都由它负责，Infer 不重复这些职责。独立运行时，Infer 只监听回环地址并提供 OpenAI Chat、补全、嵌入、重排与生图 HTTP 接口。它的 Go 契约采用 Anthropic Messages 的形状：system 块、内容块、`cache_control`、思考、停止序列与用量都是一等字段。TB 把 OpenAI Chat 与 Anthropic Messages 都映射到同一运行时，一个工作进程即可同时服务两类客户端。
+**边缘与协议。** 生产中 Tingly Box（TB）是网关：API 令牌、租户、路由、配额与对外协议转换都由它负责，Infer 不重复这些职责。独立运行时，Infer 只监听回环地址并提供 OpenAI Chat、补全、嵌入、重排、生图与语音转写 HTTP 接口。它的 Go 契约采用 Anthropic Messages 的形状：system 块、内容块、`cache_control`、思考、停止序列与用量都是一等字段。TB 把 OpenAI Chat 与 Anthropic Messages 都映射到同一运行时，一个工作进程即可同时服务两类客户端。
 
 **管理层。** 这是产品的核心。模型注册表负责加载、预热与淘汰；准入与调度分配并发槽、排队位置与优先级；缓存层处理显式会话、自动前缀、`cache_control` pin 以及主机/磁盘 KV 卸载；副本按负载与缓存局部性路由；资源账本约束显存、主机内存与上下文；隔离层监管原生工作进程。
 
@@ -211,7 +226,7 @@ flowchart LR
 | 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考后端 | 不是 GGUF；用于协议与数值检查。 |
 | 视觉 | SmolVLM-256M + mmproj；Qwen2.5-VL-3B + mmproj（OCR） | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
 | 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建支持 WAV 与 MP3；不支持 AAC；音频与图像不能混用。 |
-| 语音转文字 | Whisper Base/Small/Large-v3 Turbo（ggml） | whisper.cpp | 只支持 WAV/MP3；Linux 与 Windows 提供 CPU 预编译运行库；macOS 需自建；尚无 HTTP 转写端点。 |
+| 语音转文字 | Whisper Base/Small/Large-v3 Turbo（ggml） | whisper.cpp | 只支持 WAV/MP3；`/v1/audio/transcriptions`（json、text、verbose_json）；Linux 与 Windows 提供 CPU 预编译运行库；macOS 需自建；不支持 srt/vtt。 |
 | 嵌入 | bge-small-en-v1.5 | llama.cpp | 编码器-only；对该模型的聊天请求返回 404。 |
 | 生图 | SD-Turbo（CPU）；Qwen-Image 与 Qwen-Image-Edit（GPU） | stable-diffusion.cpp | Qwen-Image 面向 24 GB 级显卡（Q8_0 全驻留需要 40–48 GB），权重 11–17 GiB；本仓库未做 GPU 验证。 |
 | LoRA | Qwen2.5-0.5B 上的 2 MiB r=8 适配器 | llama.cpp | 仅 llama 后端；输出会变化，scale 0 与基座一致。 |
@@ -274,7 +289,7 @@ task serve CONFIG=config/local.yaml -- -isolation worker
 
 `/readyz` 给负载均衡器做探针；`/healthz` 提供模型、队列、缓存、工作进程与 KV 状态。排空不可逆：新请求收到 503 与 `Retry-After`，在途请求继续完成，之后再发 `?abort=1` 会取消剩余请求。SIGTERM 走同一条路径，排空完成后退出码为 0。`/admin/reload`、`/admin/cache/flush`、`/admin/cache/forget` 与 `/admin/sessions` 使用同一个令牌。
 
-生产环境有两点必须注意。第一，llama.cpp 与 stable-diffusion.cpp 各自携带一份 ggml，`ggml` 守卫会拒绝在同一进程中加载两份不同构建；生图模型请放在独立进程，或开启 `-isolation worker`。第二，原生库与权重都是可信输入：只从运维方控制的目录加载，不要把回环服务直接暴露给不可信客户端。
+生产环境有两点必须注意。第一，llama.cpp、stable-diffusion.cpp 与 whisper.cpp 各自携带一份 ggml，`ggml` 守卫会拒绝在同一进程中加载两份不同构建；生图模型请放在独立进程，或开启 `-isolation worker`，语音转写则总是运行在受监管子进程中。第二，原生库与权重都是可信输入：只从运维方控制的目录加载，不要把回环服务直接暴露给不可信客户端。
 
 ### 安装发行包或运行容器
 

@@ -9,6 +9,7 @@
 - 模型是 legacy ggml `.bin`（whisper.cpp 同时支持 GGUF 转换），由[模型目录](../catalog/models.yaml)固定仓库提交、字节数和 SHA-256：`whisper-base`、`whisper-small`、`whisper-large-v3-turbo`（Q5_0）。权重许可为 MIT。
 - 运行库由 `script/whisper` 安装到 `lib/whisper/b5907/<平台>/`，只含共享库、ggml 后端与 upstream LICENSE；Linux amd64/arm64 与 Windows amd64 有预编译包，macOS 见 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库)。
 - 第一阶段提供独立 CLI（`task whisper:transcribe`，别名 `task whisper`）：WAV/MP3 解码复用 [`internal/media`](../internal/media/media.go)，重采样到 16 kHz 单声道 float32，输出分段、纯文本或 JSON。**不接入** Manager、服务配置或 HTTP 端点。
+- 第二阶段把转写接入托管运行时：新增 speech 模型类型与 `speech:` 服务配置，经现有隔离监管者在独立子进程里加载 whisper.cpp，并提供 OpenAI 兼容的 `POST /v1/audio/transcriptions`。Whisper 不提供进程内模式，原因见[服务集成](#服务集成第二阶段)。
 
 ## 备选方案
 
@@ -42,6 +43,47 @@ whisper.cpp 的转写入口是 `int whisper_full(ctx, struct whisper_full_params
 - 运行库路径默认为 `lib/whisper/b5907/<系统>-<架构>-cpu/`；`-lib`/`WHISPER_LIB` 可指向任意已构建目录（例如 macOS 的 CMake 输出）。模型路径也可传 `-model`/`WHISPER_MODEL` 或已安装的 catalog 短名。
 - 安装器复用 [`installpack`](../internal/installpack/installpack.go)：归档按大小与 SHA-256 校验并缓存，解压时保留符号链接链（libwhisper.so → .so.1 → .so.1.9.6），安装目录写入 `.sha256.json` 收据；损坏目录先改名备份再原子替换，`WHISPER_NO_REPAIR=1` 可关闭修复。
 
+## 服务集成（第二阶段）
+
+**模型类型与配置**　`ModelConfig.Speech`（`SpeechModel`）是继文本 `Path` 与 `Image` 之后的第三种托管模型。`id`、`lifecycle`、`replicas`、`isolation` 与文本模型相同：准入、冷启动、空闲卸载、LRU、keepAlive 与热重载都走现有 Manager，`/healthz` 与 `/admin` 行为不变。服务文件：
+
+```yaml
+spec:
+  models:
+    - id: whisper-small
+      speech:
+        path: /models/whisper-small/model.bin
+        library: /opt/whisper/b5907   # 省略时使用 lib/whisper/<version>/<平台>
+        threads: 4
+        language: en                  # 省略则自动检测
+        beamSize: 0                   # 0 为贪心
+        maxBytes: 26214400            # 编码文件上限，默认 25 MiB
+        maxSeconds: 1800              # 解码时长上限，默认 30 分钟
+      lifecycle: {preload: true, keepAlive: 5m}
+```
+
+单模型也可以用 flag 启动：`-speech <ggml> -speech-lib <dir> [-speech-threads N] [-speech-language en] [-speech-max-seconds N]`。`speech.source` 可声明下载计划，`pull`/`validate` 与文本权重一样校验大小与 SHA-256；`plan` 把 speech 模型按 ggml 文件大小估算并标注为 CPU worker，`doctor` 的常驻内存估算额外计入 whisper.cpp 的上下文缓冲（约 384 MiB/实例）。`bundle export` 会把 `speech.library` 指向的 whisper 运行库（含符号链接链）打进归档。`placement` 是 llama.cpp 概念，写在 speech 块上会在校验期被拒绝，而不是静默忽略。
+
+**为什么永远隔离**　whisper.cpp 自带一份 ggml，与 llama.cpp、stable-diffusion.cpp 的构建互斥，[`ggml.Guard`](../ggml/ggml.go) 会拒绝在同一进程混载。因此 speech 实例**总是**启动受监管子进程，即使服务的 `runtime.isolation` 是默认的进程内；`speech:` 模型不能与文本或图像共用子进程。宿主完全不加载 whisper 库，子进程只加载 whisper。这复用了[故障隔离](isolation.md)的令牌握手、匿名管道、看门狗、指数退避重启与 `tingly_infer_worker_*` 指标。
+
+**worker 协议**　帧负载新增 `TranscribeRequest`（编码后的 WAV/MP3 字节、语言、初始提示、翻译标志、温度）与 `TranscribeReply`（文本、语言、分段及时间戳、解码后时长）。音频以编码字节过管道，子进程解码并重采样：25 MiB 的请求不会变成上百 MiB 的 float32 管道负载。取消沿用 `OpCancel`：宿主取消后子进程的上下文被取消，绑定通过 `whisper_full_params.abort_callback`（[`whisper.TranscribeContext`](../whisper/abort.go)）在解码步之间中断原生调用，宿主等子进程确认后才释放准入槽。转写期间子进程每 250 毫秒发一个进度帧，长音频不会被看门狗误判为卡死；子进程崩溃或卡死时在途请求返回可重试错误，重启后重新加载模型。
+
+**HTTP 端点**　`POST /v1/audio/transcriptions` 是 OpenAI 兼容的 multipart 接口：
+
+| 字段 | 说明 |
+|---|---|
+| `file` | 必填，WAV 或 MP3；超过 25 MiB 直接 413 |
+| `model` | 必填，`/v1/models` 中的 speech 模型 ID |
+| `language` | ISO 639-1；省略则检测（多一次编码） |
+| `prompt` | 初始提示，用于专有名词与标点 |
+| `response_format` | `json`（默认，`{"text":...}`）、`text`（纯文本）、`verbose_json`（含 task、language、duration、segments） |
+| `temperature` | 0..1 |
+| `translate` | `true` 时翻译成英文（非标准字段）；显式 `false` 会覆盖模型级默认值 |
+
+`srt` 与 `vtt` 明确返回 400 `unsupported_parameter`，不会静默降级。请求体在执行前按模型 `maxBytes` 与 `maxSeconds` 双重限制：编码大小在解码前检查，超过服务端 25 MiB 或模型自身上限都返回 413；时长在解码/重采样时按输出样本上限截断并报错。错误映射与图像端点一致：未知模型 404、输入/策略错误 400、超限 413、准入满 429 + `Retry-After`、后端故障 500、请求超时 504。`/v1/models` 的 capability 为 `{"transcriptions":true}`，`/healthz` 的 runtime status 增加 `speech`（whisper 版本、模型类型、多语言、限制与统计）与 `worker`（PID、崩溃、重启）。`verbose_json` 的 `task` 是实际生效的 `transcribe`/`translate`。
+
+**指标**　`tingly_infer_speech_requests_total{outcome}`、`tingly_infer_speech_audio_seconds_total`、`tingly_infer_speech_segments_total`，以及 `tingly_infer_speech_queue_wait_seconds`、`tingly_infer_speech_load_wait_seconds`、`tingly_infer_speech_transcribe_seconds`、`tingly_infer_speech_duration_seconds`。请求行沿用 `kind=speech` 的 `request` 记录，只含时长与结果，不含音频、文本或提示。
+
 ## 实测 2026-12-21
 
 环境：Linux amd64 共享主机（80 逻辑核，负载波动），CPU 后端，whisper.cpp b5907 Ubuntu x64 包，`ggml-small.bin`（487,601,967 B），仓库内 `benchmark/media/audio-quick-brown-fox.wav`（16 kHz 单声道 PCM16，2.965 s）。
@@ -62,11 +104,31 @@ task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-br
 
 开销主要是一次编码；3 秒音频仍按 whisper 的 30 秒窗口编码。decode 很短。`-lang` 指定语言可跳过检测，约为自动检测的一半耗时。主机为共享且负载有波动，以上数字只作量级参考，不是吞吐基准。
 
+服务路径（同一夹具、同一主机、whisper-small，4 线程、预加载）实测：
+
+```sh
+tingly-infer -speech ~/.tingly-infer/models/whisper-small/model.bin \
+  -speech-lib lib/whisper/b5907/linux-amd64-cpu -speech-threads 4 -port 18291
+curl -X POST http://127.0.0.1:18291/v1/audio/transcriptions \
+  --form-string model=<id> --form-string language=en \
+  -F file=@benchmark/media/audio-quick-brown-fox.wav -F response_format=verbose_json
+```
+
+| 项目 | 数值 |
+|---|---|
+| 输出 | `The quick brown fox jumps over the lazy dog.`（1 段，0.00–2.96 s） |
+| `language=en` | 墙钟约 6.45 s |
+| 自动语言检测 | 墙钟约 12.53 s（多一次编码） |
+| 模型加载 | `/healthz` 报告 `last_load_ms` 约 2.26 s（含 465 MiB 摘要校验，预加载） |
+| `go test` 真实用例 | 2 线程、隔离 worker、墙钟 12.67 s，输出一致 |
+
+`internal/runtime` 的 `TestRealSpeechTranscription` 在设置 `WHISPER_LIB` 与 `WHISPER_MODEL` 时执行同一夹具，校验文本、分段、worker 状态与指标；未设置时跳过。
+
 ## 限制
 
 - 只发布 Linux amd64/arm64 与 Windows amd64 的 CPU 预编译库；CUDA/Metal/Vulkan 需要与 b5907 匹配的自建库，未实测。
 - macOS 上游只发布静态 XCFramework；按 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库，未在真机验证。
-- 第一阶段没有服务集成：无准入、加载/卸载、指标、隔离 worker，也没有 OpenAI 兼容的 `/v1/audio/transcriptions`。转写 API 允许调用方自行构建服务，但 Infer 尚未托管。
+- 第二阶段已提供托管路径；限制是：`srt`/`vtt` 未实现（明确 400）；`verbose_json` 只导出分段文本与时间，`avg_logprob`/`no_speech_prob`/`compression_ratio`/tokens 固定为 0；不支持词级时间戳、VAD、说话人分离或流式增量结果；每个副本一个 whisper 上下文，同一副本串行转写，并发靠副本数；没有 `POST /v1/audio/translations` 端点（可用 `translate` 表单字段）。
 - 输入只支持 WAV 与 MP3（复用 `internal/media`）；AAC/FLAC/Ogg 明确拒绝。库按 16 kHz 单声道 float32 工作，CLI 负责下混与线性重采样。单次 CLI 调用上限 30 分钟（16 kHz 下 2880 万采样；MP3 源允许 48 kHz，解码上限为 3 倍），超过时明确报错而不是静默截断；请求路径的 `internal/media` 默认上限不变。
 - 未暴露 VAD、说话人分离、词级时间戳（参数里可以打开 token 时间戳，但结果暂不导出）或流式增量结果。
 - 没有质量评测套件或基线；`go test ./whisper` 的真实用例校验同一句夹具。
@@ -75,12 +137,16 @@ task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-br
 
 ```sh
 CGO_ENABLED=0 go test ./whisper ./script/whisper ./script/transcribe ./catalog ./cmd/tingly-infer
+CGO_ENABLED=0 go test ./internal/runtime -run TestSpeech   # fake worker：成功、分段、取消、崩溃重启、限制、错误映射
+CGO_ENABLED=0 go test ./internal/server -run Transcription # multipart、格式、错误映射
 CGO_ENABLED=0 go run ./script/check changed
 
 # 真实转写（需要已安装运行库与模型）
 task whisper:fetch
 tingly-infer setup --model whisper-small
 task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
+WHISPER_LIB=lib/whisper/b5907/linux-amd64-cpu WHISPER_MODEL=~/.tingly-infer/models/whisper-small/model.bin \
+  CGO_ENABLED=0 go test ./internal/runtime -run TestRealSpeechTranscription -v
 ```
 
 `go test ./whisper` 在无环境变量时跳过真实用例；设置 `WHISPER_LIB`（库目录或文件）和 `WHISPER_MODEL`（ggml 文件）后执行加载、模型信息、转写、确定性与计时断言。安装器的单元测试覆盖归档摘要、tar.gz/zip 提取、符号链接校验、离线复用与损坏修复，不联网。

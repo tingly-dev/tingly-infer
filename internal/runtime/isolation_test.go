@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/whisper"
 )
 
 // fakeWorkerEnv makes a re-executed test binary serve fakeWorkerModel.
@@ -35,6 +37,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeWorkerEnv) != "" {
 		workerOpen = fakeWorkerModel
 		workerOpenImage = fakeWorkerImageModel
+		workerOpenSpeech = fakeWorkerSpeechModel
 	}
 	MaybeRunWorker()
 	os.Exit(m.Run())
@@ -170,6 +173,52 @@ func fakeWorkerGenerate(ctx context.Context, msgs []contracts.Message, opt contr
 func fakeIsolatedSpec() (s model.Spec) {
 	s.Info.ID, s.Info.SHA256, s.Sequences, s.Tools = "fake-isolated", "sha-fake", true, true
 	return s
+}
+
+// fakeWorkerSpeechModel stands in for the whisper context. The prompt drives
+// the failure mode; the request is still decoded and limited like the real
+// path, so tests exercise the shared decode code.
+func fakeWorkerSpeechModel(spec SpeechSpec, o CPUOptions) (*endpoint, error) {
+	b := &speechBackend{
+		spec: spec, version: "fake-1.9.6",
+		info: whisper.Info{ModelType: "fake", Multilingual: true},
+	}
+	b.transcribe = func(ctx context.Context, req SpeechRequest) (SpeechResult, error) {
+		return fakeSpeechTranscribe(ctx, spec, req)
+	}
+	b.closeFn = func() error { return nil }
+	return newSpeechEndpoint(spec, o, b), nil
+}
+
+func fakeSpeechTranscribe(ctx context.Context, spec SpeechSpec, req SpeechRequest) (SpeechResult, error) {
+	samples, audio, err := decodeSpeechAudio(req.Audio, spec.MaxBytes, spec.MaxSeconds)
+	if err != nil {
+		return SpeechResult{}, err
+	}
+	switch req.Prompt {
+	case "cancel":
+		<-ctx.Done()
+		return SpeechResult{}, ctx.Err()
+	case "crash":
+		time.Sleep(10 * time.Millisecond)
+		go panic("simulated whisper crash")
+		select {}
+	case "busy":
+		return SpeechResult{}, fmt.Errorf("%w: admission full", scheduler.ErrBusy)
+	case "policy":
+		return SpeechResult{}, fmt.Errorf("%w: bad language", ErrPolicy)
+	case "backend":
+		return SpeechResult{}, errors.New("native whisper failed")
+	}
+	half := len(samples) / 2
+	_, task := speechTranslate(spec, req)
+	return SpeechResult{
+		Text: "fake transcript", Language: cmpOr(req.Language, "en"), Task: task, Audio: audio,
+		Segments: []SpeechSegment{
+			{Text: "fake ", Start: 0, End: time.Duration(half) * time.Second / whisper.SampleRate},
+			{Text: "transcript", Start: time.Duration(half) * time.Second / whisper.SampleRate, End: audio},
+		},
+	}, nil
 }
 
 func isolatedOptions(hang time.Duration) CPUOptions {

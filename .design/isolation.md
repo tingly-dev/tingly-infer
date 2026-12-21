@@ -1,6 +1,6 @@
 # 故障隔离：受监管的 llama.cpp 子进程
 
-TB 在进程内嵌入 Infer，llama.cpp 经自持 `llama` 绑定（purego）作为动态库加载到同一进程。段错误、abort、GGML 断言或驱动内存耗尽会终止整个宿主进程，TB 的网关随之退出。[后端职责](execution.md#后端职责)只写了“需要故障隔离时可选择独立 worker”，此前没有受管理的实现。本主题记录可选的进程外后端：宿主中的监管者为每个模型实例启动一个子进程，子进程加载 llama.cpp，崩溃只影响该实例的在途请求。stable-diffusion.cpp 生图实例与 llama.cpp 嵌入调用复用同一监管者与协议，只是帧负载换成图片请求与 PNG 回复，或嵌入请求与向量回复。
+TB 在进程内嵌入 Infer，llama.cpp 经自持 `llama` 绑定（purego）作为动态库加载到同一进程。段错误、abort、GGML 断言或驱动内存耗尽会终止整个宿主进程，TB 的网关随之退出。[后端职责](execution.md#后端职责)只写了“需要故障隔离时可选择独立 worker”，此前没有受管理的实现。本主题记录可选的进程外后端：宿主中的监管者为每个模型实例启动一个子进程，子进程加载 llama.cpp，崩溃只影响该实例的在途请求。stable-diffusion.cpp 生图实例、llama.cpp 嵌入调用与 whisper.cpp 语音转写复用同一监管者与协议，只是帧负载换成图片请求与 PNG 回复、嵌入请求与向量回复，或转写请求与分段文本。Whisper 是唯一没有进程内模式的引擎：它的 ggml 构建与 llama.cpp 互斥，speech 实例总是隔离。
 
 ## 决策：每个副本一个子进程，匿名管道加令牌，复用内部类型
 
@@ -41,6 +41,7 @@ TB 在进程内嵌入 Infer，llama.cpp 经自持 `llama` 绑定（purego）作�
 | 对话 | `ChatRequest`：消息、`contracts.ChatOptions`、会话句柄、回调标志 | `contracts.Result`、会话句柄、`observe.Sample`、状态快照 | 文本、工具调用、块增量、起始、进度 | 是；每个预填充分块与生成 token 计为进度 |
 | 生图 | `ImageRequest`：提示词、负向提示词、尺寸、步数、采样器、调度器、显式 seed 标志 | `ImageReply`：PNG、实际种子 | `EventImage` 进度 | 是；每步采样计为进度 |
 | 嵌入 | `EmbedRequest`：文本、`Prefix` 前缀策略、`Pooling`/`Dim` 期望 | `EmbedReply`：float32 向量、输入 token 数、子进程计时 | 仅进度 | 是；每个原生编码分组计为进度 |
+| 转写 | `TranscribeRequest`：编码后的 WAV/MP3、语言、提示、翻译标志、温度 | `TranscribeReply`：文本、语言、分段与时间戳、解码时长 | 每 250 毫秒进度帧 | 是；子进程在解码期间持续发进度；取消经 abort callback 中断原生调用 |
 
 **嵌入负载上限**　嵌入调用在宿主与子进程两端执行同一套校验：单次最多 2048 条文本（`llamacpp.MaxEmbedInputs`），所有文本合计不超过 4 MiB（`runtime.MaxEmbedBytes`），与独立 HTTP 端点的 4 MiB 请求体上限一致，原生路径同样受限。宿主在发送前拒绝超限请求，因此它们不会经 gob 与管道复制；子进程收到后还会再校验一次，作为防御纵深。文本按调用方的原样编码（`PrefixPassthrough`）：BGE 的查询指令等模型特定前缀由调用方自行拼接，Infer 不添加。`Pooling` 总是随请求发送；`Dim` 只在编码器-only 模型上发送（其声明宽度在加载时已与 llama.cpp 的输出宽度校验过）。带池化的解码器聊天模型以 llama.cpp 的实际输出宽度为准，GGUF 的 `embedding_length` 可能与之不同，因此不发送 `Dim` 期望；任一项不一致时子进程返回错误，而不是回传形状错误的向量。
 
@@ -73,4 +74,4 @@ TB 在进程内嵌入 Infer，llama.cpp 经自持 `llama` 绑定（purego）作�
 
 **影响**　默认仍是进程内，行为不变。开启隔离后，每个副本多一个进程和一次 llama.cpp 初始化，冷启动和重启变慢；会话与前缀状态随崩溃丢失；显存预算按上限静态预留。带池化元数据的聊天模型在隔离下同时提供对话与嵌入；编码器-only 嵌入模型也可以声明隔离，此时只提供嵌入，Chat 仍返回原有的 `ErrUnsupported`。嵌入方需在 `main` 开头调用 `infer.MaybeRunWorker()`，或用 `Isolation.Command` 指定 tingly-infer 可执行文件，否则启用隔离时报错，避免把宿主程序当成 worker 重新执行。
 
-**验证**　[isolation_test.go](../internal/runtime/isolation_test.go) 用重新执行的测试二进制作为假子进程，覆盖流式中途崩溃（在途请求得到可重试错误，下一请求在重启后成功）、卡死（看门狗杀进程）、取消、会话随崩溃失效、状态与指标中的崩溃计数，以及 Manager 管理的隔离实例。嵌入部分覆盖同一子进程上的对话与嵌入、编码器-only 模型的 Chat 拒绝、嵌入中途崩溃后重启、嵌入卡死、嵌入取消、超限负载在发送前被拒绝且不重启子进程，以及 Manager 的 HTTP 429 与重启后成功；[isolate 包测试](../internal/isolate/isolate_test.go)覆盖令牌握手、帧多路复用与嵌入帧往返。设置 `TINGLY_QWEN` 与 `YZMA_LIB` 时，`TestIsolatedQwen` 比较进程内与隔离模式的贪心输出和每 token 延迟；设置 `TINGLY_EMBED` 与 `YZMA_LIB` 时，`TestRealEmbedIsolated` 用 bge-small-en-v1.5 比较进程内与隔离模式的向量、验证 Chat 拒绝，并杀掉子进程后确认重启后的向量一致。实测数据记录在 [HISTORY.md](../HISTORY.md)。
+**验证**　[isolation_test.go](../internal/runtime/isolation_test.go) 用重新执行的测试二进制作为假子进程，覆盖流式中途崩溃（在途请求得到可重试错误，下一请求在重启后成功）、卡死（看门狗杀进程）、取消、会话随崩溃失效、状态与指标中的崩溃计数，以及 Manager 管理的隔离实例。嵌入部分覆盖同一子进程上的对话与嵌入、编码器-only 模型的 Chat 拒绝、嵌入中途崩溃后重启、嵌入卡死、嵌入取消、超限负载在发送前被拒绝且不重启子进程，以及 Manager 的 HTTP 429 与重启后成功；[speech_test.go](../internal/runtime/speech_test.go) 覆盖 whisper 的成功与分段、取消（abort callback）、崩溃重启、编码大小与解码时长限制、策略/后端错误映射，以及 Manager 的 `/v1/audio/transcriptions`；[isolate 包测试](../internal/isolate/isolate_test.go)覆盖令牌握手、帧多路复用与嵌入帧往返。设置 `TINGLY_QWEN` 与 `YZMA_LIB` 时，`TestIsolatedQwen` 比较进程内与隔离模式的贪心输出和每 token 延迟；设置 `TINGLY_EMBED` 与 `YZMA_LIB` 时，`TestRealEmbedIsolated` 用 bge-small-en-v1.5 比较进程内与隔离模式的向量、验证 Chat 拒绝，并杀掉子进程后确认重启后的向量一致。实测数据记录在 [HISTORY.md](../HISTORY.md)。

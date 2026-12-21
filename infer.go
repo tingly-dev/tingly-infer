@@ -199,6 +199,13 @@ type (
 	ImageUsage     = runtime.ImageUsage
 	GeneratedImage = runtime.GeneratedImage
 	ImageStatus    = runtime.ImageStatus
+
+	SpeechModel   = runtime.SpeechModel
+	SpeechSpec    = runtime.SpeechSpec
+	SpeechRequest = runtime.SpeechRequest
+	SpeechSegment = runtime.SpeechSegment
+	SpeechResult  = runtime.SpeechResult
+	SpeechStatus  = runtime.SpeechStatus
 )
 
 // Content block types and stream event kinds follow Anthropic Messages.
@@ -357,6 +364,31 @@ func ValidateModel(cfg ModelConfig) (ModelInfo, error) {
 // options without loading stable-diffusion.cpp.
 func ValidateImageModel(cfg ModelConfig) (ImageSpec, error) {
 	return runtime.ValidateImageModel(cfg)
+}
+
+// OpenSpeech loads one trusted whisper model for native Runtime.Transcribe
+// calls. It always runs in a supervised worker, because whisper.cpp's ggml
+// build cannot share an address space with llama.cpp.
+func OpenSpeech(cfg SpeechModel, opts CPUOptions) (*Runtime, error) {
+	return runtime.OpenSpeech(cfg, opts)
+}
+
+// ResolveSpeechModel hashes the ggml file and derives its identity without
+// loading whisper.cpp.
+func ResolveSpeechModel(cfg ModelConfig) (SpeechSpec, error) {
+	return runtime.ResolveSpeechModel(cfg)
+}
+
+// DescribeSpeechModel resolves a speech model without hashing the file, for
+// capacity planning and validate reports.
+func DescribeSpeechModel(cfg ModelConfig) (SpeechSpec, error) {
+	return runtime.DescribeSpeechModel(cfg)
+}
+
+// ValidateSpeechModel resolves a speech model and validates its admission
+// options without loading whisper.cpp.
+func ValidateSpeechModel(cfg ModelConfig) (SpeechSpec, error) {
+	return runtime.ValidateSpeechModel(cfg)
 }
 
 // OpenPinnedDirectory applies the built-in digest check on every reload.

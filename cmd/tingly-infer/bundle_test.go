@@ -397,6 +397,26 @@ spec:
 	}
 }
 
+func TestWhisperRuntimeSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "libwhisper.so.1.9.6"), []byte("lib"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libggml.so"), []byte("ggml"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("libwhisper.so.1.9.6", filepath.Join(dir, "libwhisper.so")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	files, links, err := whisperRuntime(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || links["libwhisper.so"] != "libwhisper.so.1.9.6" {
+		t.Fatalf("files %v links %v", files, links)
+	}
+}
+
 func TestBundleModelPathOutsideRoot(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.gguf")

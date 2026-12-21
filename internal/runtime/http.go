@@ -47,6 +47,7 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 	chat := make(map[string]server.Run, len(routes))
 	images := map[string]server.ImageRun{}
 	embeddings := map[string]server.EmbedRun{}
+	speech := map[string]server.SpeechRun{}
 	caps := make(map[string]server.ModelCap, len(routes))
 	for id, e := range routes {
 		c := server.ModelCap{}
@@ -54,6 +55,9 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 		case e.image != nil:
 			images[id] = e.runImage
 			c.Images = true
+		case e.speech != nil:
+			speech[id] = e.runSpeech
+			c.Transcriptions = true
 		case e.caps.EmbeddingOnly:
 			// Encoder-only checkpoints are advertised without chat.
 			embeddings[id] = endpointEmbedRun(e)
@@ -77,5 +81,5 @@ func modelHandler(routes map[string]*endpoint) http.Handler {
 		}
 		return runBatch(ctx, e, reqs)
 	}
-	return server.HandlerWithModels(chat, images, embeddings, caps, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) }, nil, batch)
+	return server.HandlerWithSpeechModels(chat, images, embeddings, speech, caps, func() map[string]Status { return snapshotStatus(routes) }, func(w io.Writer) error { return writeEndpointMetrics(w, routes) }, nil, batch)
 }

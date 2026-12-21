@@ -132,10 +132,11 @@ llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 
 | 路由 | 状态 | 说明 |
 |---|---|---|
-| GET /v1/models | 支持 | 当前快照内全部模型，并附带 `capabilities`（chat、embeddings、images、vision、audio） |
+| GET /v1/models | 支持 | 当前快照内全部模型，并附带 `capabilities`（chat、embeddings、images、transcriptions、vision、audio） |
 | GET /v1/models/{id} | 支持 | 未知 ID 返回 404 |
 | POST /v1/completions | 支持（OpenAI 已弃用） | 原始提示补全，绕过聊天模板；只有 `n=1`，没有 `suffix`/`best_of`，见[旧补全](#旧补全-v1completions) |
 | POST /v1/embeddings | 支持 | 独立的嵌入引擎路径，见[嵌入请求](#嵌入请求) |
+| POST /v1/audio/transcriptions | 支持 | whisper.cpp 语音转写；`json`/`text`/`verbose_json`，`srt`/`vtt` 返回 400，见[语音转文字](audio.md#服务集成第二阶段) |
 | POST /v1/rerank | 支持 | 嵌入相似度重排，不是 cross-encoder，见[重排](#重排-v1rerank) |
 | 其他 /v1 路由 | 拒绝（404） | 返回 OpenAI 错误对象，code 为 unknown_url。已知路由用错方法返回 405 和 Allow |
 
@@ -231,7 +232,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 独立服务开放 `POST /v1/embeddings`，这是少数适合直接采用 OpenAI 形状的接口；TB 仍负责对外协议、鉴权和用量。请求接受 `model`、`input`（字符串或字符串数组）、`encoding_format`（省略或 `float`）、`dimensions` 和 `user`。`input` 不接受 token ID 数组；`encoding_format=base64` 与 `dimensions` 返回 400（`dimensions` 需要模型侧截断，当前一律拒绝）；`user` 仅为 SDK 兼容而接受，不构成身份。请求体上限 4 MiB。响应为 `{object:"list", data:[{object:"embedding", index, embedding}], model, usage:{prompt_tokens,total_tokens}}`。数组顺序、索引与输入一致；单次请求最多 2048 条文本，文本合计不超过 4 MiB；这两个上限对原生 `Runtime.Embed`/`Manager.Embed` 与 HTTP 路径同样生效（隔离 worker 另需限制经管道传输的载荷，见[故障隔离](isolation.md)）。`BatchTokens`（零值默认 1024）限制每次原生调用的编码 token 数，超过预算或 llama.cpp 的 256 序列/8192 上下文位置上限时拆成多次调用，结果顺序不变；单条文本自身超过预算时返回 400。
 
-`/v1/models` 的每个条目增加 `capabilities`：`chat`、`embeddings`、`images`。编码器模型只列 `embeddings: true`，带池化元数据的聊天模型同时为真；生图模型只列 `images: true`。`GET /v1/models/{id}` 返回同一标志，网关可在调用前判断端点。
+`/v1/models` 的每个条目增加 `capabilities`：`chat`、`embeddings`、`images`、`transcriptions`。编码器模型只列 `embeddings: true`，带池化元数据的聊天模型同时为真；生图模型只列 `images: true`；speech 模型只列 `transcriptions: true`。`GET /v1/models/{id}` 返回同一标志，网关可在调用前判断端点。
 
 [假后端测试](../internal/server/embedding_test.go)覆盖输入形状、字段拒绝、错误映射和能力标志；[真实模型测试](../internal/runtime/embed_live_test.go)在设置 TINGLY_EMBED 与 YZMA_LIB 时验证语义相近句子的余弦相似度更高、重复调用一致、单条与批次结果一致、前缀由调用方控制以及 HTTP 形状。bge-small-en-v1.5 Q8_0 的实测见 [HISTORY](../HISTORY.md)。
 

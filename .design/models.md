@@ -60,6 +60,8 @@ flowchart LR
 
 `hardware: speech` 与 `audio` 不同：`audio` 是经 mtmd 投影在聊天端点"听懂"音频的模型，`speech` 只做语音转文字。`setup --model whisper-*` 只下载并校验权重，跳过 llama.cpp 安装、不写 `service.yaml`、不运行 `plan`，改为打印 `task whisper:transcribe` 命令；运行库由 `task whisper:fetch` 单独安装，见[语音转文字](audio.md)。
 
+托管服务用 `speech:` 块声明 speech 模型（`path`、`library`、`threads`、语言、`maxBytes`/`maxSeconds`），而不是文本的 `path` 或 `image:` 块；该模型只出现在 `/v1/audio/transcriptions`，`/v1/models` 标记 `capabilities.transcriptions=true`。speech 实例总是运行在受监管子进程里，详见[服务集成](audio.md#服务集成第二阶段)与[故障隔离](isolation.md)。
+
 `setup` 头部打印该指引（如“needs about 4 GiB RAM (8 GiB recommended); you have 16 total, 8 available”），不足时追加警告；`setup --dry-run` 只显示模型、文件、运行时与 RAM 指引，不下载、不写文件、不建目录。`plan` 在配置条目（或模型所在 `models/<短名>/` 目录）匹配目录条目时输出 `memory:` 行与 JSON `ram` 字段；`doctor` 以 `ram` 检查分级：未知为主机信息、低于最低为错误、低于推荐或可用内存低于最低为警告。刷新条目仍按 `models.yaml` 顶部注释从 Hugging Face API 读取提交、LFS 大小与 oid，再运行 `go test ./catalog`。
 
 ## 适配规则

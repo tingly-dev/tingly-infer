@@ -133,6 +133,9 @@ func (e *endpoint) runEmbed(ctx context.Context, texts []string) (vectors [][]fl
 	if e.image != nil {
 		return nil, usage, fmt.Errorf("%w: image model cannot serve embeddings", ErrUnsupported)
 	}
+	if e.speech != nil {
+		return nil, usage, fmt.Errorf("%w: speech model cannot serve embeddings", ErrUnsupported)
+	}
 	if e.embed == nil && e.remote == nil {
 		if e.spec.Embedding {
 			return nil, usage, fmt.Errorf("%w: model %q embeddings require the llama backend", ErrUnsupported, e.spec.ID)

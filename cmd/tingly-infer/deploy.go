@@ -238,6 +238,11 @@ func (v *validator) printModels(dep *deployment) {
 			v.printImage(dep, name, entry, cfg)
 			continue
 		}
+		if cfg.Speech != nil {
+			v.printf("model %s (speech)\n", name)
+			v.printSpeech(dep, name, entry, cfg)
+			continue
+		}
 		v.printf("model %s (text)\n", name)
 		v.printText(dep, i, name, entry, cfg)
 	}
@@ -305,6 +310,32 @@ func (v *validator) printText(dep *deployment, index int, name string, entry *mo
 		}
 		v.printf("\n")
 	}
+	v.printf("\n")
+}
+
+func (v *validator) printSpeech(dep *deployment, name string, entry *modelEntry, cfg *infer.ModelConfig) {
+	spec, err := infer.ValidateSpeechModel(*cfg)
+	if err != nil {
+		v.failf(name, "speech model: %v", err)
+		v.printLifecycle(dep, name, cfg)
+		v.printf("\n")
+		return
+	}
+	v.printf("  path %s (%s)\n", spec.Path, hfcache.HumanBytes(spec.Size))
+	v.printf("  digest %s\n", spec.Digest)
+	v.printf("  library %s\n", spec.Library)
+	if _, err := os.Stat(spec.Library); err != nil {
+		// The library may be installed on the serving host, not this one.
+		v.warnf(name, "whisper.cpp library %s: %v", spec.Library, err)
+	}
+	v.printf("  language %q threads %d beam %d max-tokens %d limits %s / %ds\n",
+		spec.Language, spec.Threads, spec.BeamSize, spec.MaxTokens, hfcache.HumanBytes(spec.MaxBytes), spec.MaxSeconds)
+	var src *sourceEntry
+	if entry.Speech != nil {
+		src = entry.Speech.Source
+	}
+	checkSource(v, name, "weights", src, spec.Path, spec.Digest, spec.Size)
+	v.printLifecycle(dep, name, cfg)
 	v.printf("\n")
 }
 
@@ -493,7 +524,7 @@ func (v *validator) checkHost(dep *deployment) {
 	}
 	for i := range dep.configs {
 		cfg := &dep.configs[i]
-		if cfg.Image != nil {
+		if cfg.Image != nil || cfg.Speech != nil {
 			continue
 		}
 		for _, device := range placedDevices(cfg) {
@@ -938,6 +969,14 @@ func buildPlan(dep *deployment, only string) []pullItem {
 				}
 				items = append(items, pullItem{model: name, role: part.role, dest: part.dest, src: part.src})
 			}
+			continue
+		}
+		if cfg.Speech != nil {
+			var src *sourceEntry
+			if entry.Speech != nil {
+				src = entry.Speech.Source
+			}
+			items = append(items, pullItem{model: name, role: "weights", dest: cfg.Speech.Path, src: src})
 			continue
 		}
 		items = append(items, pullItem{model: name, role: "weights", dest: cfg.Path, src: entry.Source})

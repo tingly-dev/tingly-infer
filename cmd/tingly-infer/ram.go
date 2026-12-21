@@ -42,6 +42,9 @@ func configModelPath(cfg *infer.ModelConfig) string {
 	if cfg.Image != nil {
 		return cfg.Image.Diffusion
 	}
+	if cfg.Speech != nil {
+		return cfg.Speech.Path
+	}
 	return ""
 }
 

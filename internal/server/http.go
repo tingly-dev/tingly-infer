@@ -324,13 +324,15 @@ type ModelCap struct {
 	Chat       bool `json:"chat"`
 	Embeddings bool `json:"embeddings"`
 	Images     bool `json:"images"`
-	Vision     bool `json:"vision,omitempty"`
-	Audio      bool `json:"audio,omitempty"`
+	// Transcriptions marks a speech model served by /v1/audio/transcriptions.
+	Transcriptions bool `json:"transcriptions,omitempty"`
+	Vision         bool `json:"vision,omitempty"`
+	Audio          bool `json:"audio,omitempty"`
 }
 
-func (c ModelCap) with(chat, embeddings, images bool) ModelCap {
+func (c ModelCap) with(chat, embeddings, images, transcriptions bool) ModelCap {
 	return ModelCap{Chat: c.Chat || chat, Embeddings: c.Embeddings || embeddings, Images: c.Images || images,
-		Vision: c.Vision, Audio: c.Audio}
+		Transcriptions: c.Transcriptions || transcriptions, Vision: c.Vision, Audio: c.Audio}
 }
 
 // modelCapper lets a status snapshot describe a model's capabilities. Types
@@ -351,8 +353,18 @@ func HandlerWithImages[T any](routes map[string]Run, images map[string]ImageRun,
 // IDs are advertised by /v1/models, with a capabilities flag. batch may be nil
 // to leave POST /v1/batches unregistered.
 func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any), batch BatchRun) http.Handler {
+	return handlerWithModels(routes, images, embeddings, nil, caps, statusSnapshot, metrics, health, batch)
+}
+
+// HandlerWithSpeechModels adds speech models served by
+// POST /v1/audio/transcriptions to HandlerWithModels.
+func HandlerWithSpeechModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, speech map[string]SpeechRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any), batch BatchRun) http.Handler {
+	return handlerWithModels(routes, images, embeddings, speech, caps, statusSnapshot, metrics, health, batch)
+}
+
+func handlerWithModels[T any](routes map[string]Run, images map[string]ImageRun, embeddings map[string]EmbedRun, speech map[string]SpeechRun, caps map[string]ModelCap, statusSnapshot func() map[string]T, metrics func(io.Writer) error, health func(map[string]any), batch BatchRun) http.Handler {
 	mux := http.NewServeMux()
-	ids := make(map[string]bool, len(routes)+len(images)+len(embeddings)+len(caps))
+	ids := make(map[string]bool, len(routes)+len(images)+len(embeddings)+len(speech)+len(caps))
 	for id := range routes {
 		ids[id] = true
 	}
@@ -360,6 +372,9 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		ids[id] = true
 	}
 	for id := range embeddings {
+		ids[id] = true
+	}
+	for id := range speech {
 		ids[id] = true
 	}
 	for id := range caps {
@@ -370,10 +385,10 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		status := statusSnapshot()
 		out := make([]map[string]any, 0, len(ids))
 		for _, id := range slices.Sorted(maps.Keys(ids)) {
-			c := caps[id].with(routes[id] != nil, embeddings[id] != nil, images[id] != nil)
+			c := caps[id].with(routes[id] != nil, embeddings[id] != nil, images[id] != nil, speech[id] != nil)
 			if declared, ok := any(status[id]).(modelCapper); ok {
 				d := declared.ModelCapabilities()
-				c = c.with(d.Chat, d.Embeddings, d.Images)
+				c = c.with(d.Chat, d.Embeddings, d.Images, d.Transcriptions)
 				c.Vision = c.Vision || d.Vision
 				c.Audio = c.Audio || d.Audio
 			}
@@ -416,6 +431,9 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 		allowed["/v1/embeddings"] = "POST"
 		// Rerank is embedding-based and available for every embedding route.
 		allowed["/v1/rerank"] = "POST"
+	}
+	if len(speech) > 0 {
+		allowed["/v1/audio/transcriptions"] = "POST"
 	}
 	if batch != nil {
 		allowed["/v1/batches"] = "POST"
@@ -844,6 +862,33 @@ func HandlerWithModels[T any](routes map[string]Run, images map[string]ImageRun,
 				return
 			}
 			writeImageResult(w, result)
+		})
+	}
+	if len(speech) > 0 {
+		// The OpenAI-compatible transcription surface. The file is bounded
+		// before the runtime decodes it; srt/vtt are documented as unsupported.
+		mux.HandleFunc("POST /v1/audio/transcriptions", func(w http.ResponseWriter, r *http.Request) {
+			r, trace := beginRequest(w, r)
+			form, err := readTranscribeForm(w, r)
+			if err != nil {
+				writeTranscriptionError(w, r, trace, err)
+				return
+			}
+			target, ok := speech[form.Model]
+			if !ok {
+				respond(w, 404, errorBodyID(404, "model unavailable, see /v1/models", "model", "model_not_found", trace.ID()))
+				return
+			}
+			trace.Decoded()
+			result, err := target(r.Context(), SpeechRequest{
+				Audio: form.Audio, Filename: form.Filename, Language: form.Language,
+				Prompt: form.Prompt, Translate: form.Translate, Temperature: form.Temperature,
+			})
+			if err != nil {
+				writeTranscriptionError(w, r, trace, err)
+				return
+			}
+			writeTranscription(w, result, form.ResponseFormat)
 		})
 	}
 	if len(embeddings) > 0 {
