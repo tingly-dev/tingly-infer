@@ -57,9 +57,17 @@ func run() error {
 		seed        = flag.Uint64("seed", 0, "sampling seed (0 = random)")
 	)
 	flag.Parse()
+	explicit := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 
 	if *modelPath == "" || *mmprojPath == "" {
 		return fmt.Errorf("both -m and -mm are required")
+	}
+	if *voice != "" && *speaker != "" {
+		return fmt.Errorf("-voice and -speaker cannot be used together")
+	}
+	if *seed > math.MaxUint32 {
+		return fmt.Errorf("-seed must fit in uint32")
 	}
 	lib := *libPath
 	if lib == "auto" {
@@ -140,7 +148,7 @@ func run() error {
 	}
 	defer gen.Free()
 
-	nEmbd, err := model.NEmbdOut()
+	nEmbd, err := model.NEmbd()
 	if err != nil {
 		return err
 	}
@@ -169,16 +177,22 @@ func run() error {
 		}
 	}
 
-	if err := gen.SetInput(llama.AudioGenInput{
+	in := llama.AudioGenInput{
 		Prompt:         *text,
 		Lang:           *lang,
 		SpeakerRef:     speakerBitmap,
 		SpeakerRefText: *speakerText,
-		TopK:           int32(*topK),
-		TopP:           float32(*topP),
-		Temp:           -1, // audio frames use the model default
-		Seed:           seed32,
-	}); err != nil {
+		Seed:           &seed32,
+	}
+	if explicit["top-k"] {
+		v := int32(*topK)
+		in.TopK = &v
+	}
+	if explicit["top-p"] {
+		v := float32(*topP)
+		in.TopP = &v
+	}
+	if err := gen.SetInput(in); err != nil {
 		return err
 	}
 
@@ -204,14 +218,14 @@ func run() error {
 		return err
 	}
 	limit := gen.MaxFrames()
-	if limit <= 0 {
-		limit = 512
-	}
-	if *maxFrames > 0 && (*maxFrames < limit || limit <= 0) {
+	if *maxFrames > 0 {
 		limit = *maxFrames
+	} else if limit <= 0 {
+		// The pipeline stops by itself; keep a bound only for the loop.
+		limit = math.MaxInt32
 	}
 	frames := 0
-	for limit <= 0 || frames < limit {
+	for frames < limit {
 		next, stop, err := gen.StepGen(sampled, hState)
 		if err != nil {
 			return err
@@ -269,8 +283,11 @@ func autoLib() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	host := hostTarget()
-	return filepath.Join(root, "lib", "b13368", host), nil
+	host, err := hostTarget()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "lib", llama.LlamaCPPVersion, host), nil
 }
 
 func repoRoot() (string, error) {
@@ -290,13 +307,16 @@ func repoRoot() (string, error) {
 	}
 }
 
-func hostTarget() string {
+func hostTarget() (string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		return "darwin-" + runtime.GOARCH + "-metal"
-	case "windows":
-		return "windows-" + runtime.GOARCH + "-cpu"
+		if runtime.GOARCH != "arm64" {
+			return "", fmt.Errorf("darwin/%s has no pinned llama.cpp runtime", runtime.GOARCH)
+		}
+		return "darwin-arm64-metal", nil
+	case "windows", "linux":
+		return runtime.GOOS + "-" + runtime.GOARCH + "-cpu", nil
 	default:
-		return "linux-" + runtime.GOARCH + "-cpu"
+		return "", fmt.Errorf("unsupported host %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 }

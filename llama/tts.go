@@ -3,6 +3,7 @@ package llama
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"unsafe"
 )
 
@@ -24,24 +25,32 @@ type AudioGenInput struct {
 	Lang           string
 	SpeakerRef     *Bitmap
 	SpeakerRefText string
-	TopK           int32
-	TopP           float32
-	Temp           float32
-	Seed           uint32
-	Stream         bool
+	// Nil sampling fields keep the pipeline defaults from
+	// mtmd_helper_gen_audio_inp_default (model temperature, top-k 50, top-p
+	// 1.0, random seed). TopK/TopP must be positive when set; Temp=0 is
+	// greedy. Seed is fixed when set, including zero.
+	TopK   *int32
+	TopP   *float32
+	Temp   *float32
+	Seed   *uint32
+	Stream bool
 }
 
 // AudioGen drives the libmtmd audio-generation helper. It keeps the context
 // and projector alive; free it before them.
 type AudioGen struct {
-	lib     *Library
-	mtmd    *MTMD
-	ctx     *Context
-	proj    *Projector
-	speaker *Bitmap
-	h       mtmdHelperGenAudioHandle
-	nEmbd   int
-	freed   bool
+	lib      *Library
+	mtmd     *MTMD
+	ctx      *Context
+	proj     *Projector
+	speaker  *Bitmap
+	h        mtmdHelperGenAudioHandle
+	nEmbd    int
+	codec0   int32
+	codecMax int32
+	codecEos int32
+	codecOK  bool
+	freed    bool
 }
 
 // AudioGenInfo reports the pipeline kind and output format of the projector.
@@ -81,6 +90,9 @@ func (p *Projector) Voice(name string) (*Bitmap, error) {
 	if err := p.usable(); err != nil {
 		return nil, err
 	}
+	if strings.IndexByte(name, 0) >= 0 {
+		return nil, fmt.Errorf("%w: voice name contains NUL", ErrBadParam)
+	}
 	h := p.mtmd.sym.mtmdGenAudioGetVoice(p.h, name)
 	if h == 0 {
 		return nil, fmt.Errorf("%w: unknown voice %q", ErrBadParam, name)
@@ -100,6 +112,9 @@ func (l *Library) NewAudioGen(ctx *Context, p *Projector) (*AudioGen, error) {
 	if ctx.lib != l || p.mtmd.lib != l {
 		return nil, fmt.Errorf("%w: context or projector belongs to another library", ErrBadParam)
 	}
+	if ctx.model != p.model {
+		return nil, fmt.Errorf("%w: projector belongs to another model", ErrBadParam)
+	}
 	if !ctx.embeddings {
 		return nil, fmt.Errorf("%w: audio generation needs llama_context_params.embeddings", ErrBadParam)
 	}
@@ -107,12 +122,55 @@ func (l *Library) NewAudioGen(ctx *Context, p *Projector) (*AudioGen, error) {
 	if h == 0 {
 		return nil, fmt.Errorf("%w: the context cannot run this model's audio generation", ErrBadParam)
 	}
-	nEmbd, err := ctx.model.NEmbdOut()
+	nEmbd, err := ctx.model.NEmbd()
 	if err != nil {
 		p.mtmd.sym.mtmdHelperGenAudioFree(h)
 		return nil, err
 	}
-	return &AudioGen{lib: l, mtmd: p.mtmd, ctx: ctx, proj: p, h: h, nEmbd: nEmbd}, nil
+	g := &AudioGen{lib: l, mtmd: p.mtmd, ctx: ctx, proj: p, h: h, nEmbd: nEmbd}
+	info, err := p.AudioGenInfo()
+	if err != nil {
+		p.mtmd.sym.mtmdHelperGenAudioFree(h)
+		return nil, err
+	}
+	if info.Type == MtmdGenAudioTypeQwen3tts {
+		if err := g.resolveCodecRange(); err != nil {
+			p.mtmd.sym.mtmdHelperGenAudioFree(h)
+			return nil, err
+		}
+	}
+	return g, nil
+}
+
+// resolveCodecRange finds the Qwen3-TTS codec token range. The pipeline
+// computes code0 = sampled - <|codec_0|> and indexes the codec table without a
+// bounds check; sampling a text token would abort in ggml. Caching the range
+// lets StepGen reject such a token before the native call.
+func (g *AudioGen) resolveCodecRange() error {
+	lookup := func(name string) (int32, error) {
+		ids, err := g.ctx.model.Tokenize(name, false, true)
+		if err != nil || len(ids) != 1 {
+			return 0, fmt.Errorf("%w: token %s not found", ErrBadParam, name)
+		}
+		return ids[0], nil
+	}
+	codec0, err := lookup("<|codec_0|>")
+	if err != nil {
+		return err
+	}
+	codecLast, err := lookup("<|codec_3071|>")
+	if err != nil {
+		return err
+	}
+	eos, err := lookup("<|codec_eos_token|>")
+	if err != nil {
+		return err
+	}
+	if codecLast-codec0 != 3071 {
+		return fmt.Errorf("%w: codec tokens are not contiguous", ErrBadParam)
+	}
+	g.codec0, g.codecMax, g.codecEos, g.codecOK = codec0, codecLast, eos, true
+	return nil
 }
 
 // MaxFrames returns the frame limit of the loaded pipeline. Zero means the
@@ -124,7 +182,8 @@ func (g *AudioGen) MaxFrames() int {
 	return int(g.mtmd.sym.mtmdHelperGenAudioMaxFrames(g.h))
 }
 
-// SetInput starts a new request. It resets any previous generation state.
+// SetInput starts a new request. It clears the context KV and resets any
+// previous generation state, so the context must be dedicated to this AudioGen.
 func (g *AudioGen) SetInput(in AudioGenInput) error {
 	if err := g.usable(); err != nil {
 		return err
@@ -132,15 +191,49 @@ func (g *AudioGen) SetInput(in AudioGenInput) error {
 	if in.Prompt == "" {
 		return fmt.Errorf("%w: empty prompt", ErrBadParam)
 	}
+	if strings.IndexByte(in.Lang, 0) >= 0 || strings.IndexByte(in.SpeakerRefText, 0) >= 0 {
+		return fmt.Errorf("%w: language and speaker transcript must not contain NUL", ErrBadParam)
+	}
+	if in.SpeakerRef != nil {
+		if err := in.SpeakerRef.usable(); err != nil {
+			return err
+		}
+		if in.SpeakerRef.mtmd != g.mtmd {
+			return fmt.Errorf("%w: speaker bitmap belongs to another projector", ErrBadParam)
+		}
+	}
+	mem, err := g.ctx.Memory()
+	if err != nil {
+		return err
+	}
+	// The helper has no reset hook for the llama sequence, so start from a
+	// cold KV. The context is expected to be dedicated to this AudioGen.
+	if err := mem.Clear(true); err != nil {
+		return err
+	}
 	native := g.mtmd.sym.mtmdHelperGenAudioInpDefault()
 	native.stream = in.Stream
 	native.seqId = 0
 	native.outMode = MtmdHelperGenAudioOutAuto
 	native.outType = MtmdHelperGenAudioOuttypeWav
-	native.topK = in.TopK
-	native.topP = in.TopP
-	native.temp = in.Temp
-	native.seed = in.Seed
+	if in.TopK != nil {
+		if *in.TopK <= 0 {
+			return fmt.Errorf("%w: TopK must be positive", ErrBadParam)
+		}
+		native.topK = *in.TopK
+	}
+	if in.TopP != nil {
+		if *in.TopP <= 0 {
+			return fmt.Errorf("%w: TopP must be positive", ErrBadParam)
+		}
+		native.topP = *in.TopP
+	}
+	if in.Temp != nil {
+		native.temp = *in.Temp
+	}
+	if in.Seed != nil {
+		native.seed = *in.Seed
+	}
 	prompt := append([]byte(in.Prompt), 0)
 	native.prompt = &prompt[0]
 	native.promptLen = uintptr(len(in.Prompt))
@@ -154,9 +247,6 @@ func (g *AudioGen) SetInput(in AudioGenInput) error {
 		native.speakerRefText = &refText[0]
 	}
 	if in.SpeakerRef != nil {
-		if err := in.SpeakerRef.usable(); err != nil {
-			return err
-		}
 		native.speakerRef = in.SpeakerRef.h
 	}
 	g.speaker = in.SpeakerRef
@@ -177,6 +267,9 @@ func (g *AudioGen) StepPrompt(nBatch int) (int, error) {
 	if err := g.usable(); err != nil {
 		return 0, err
 	}
+	if nBatch <= 0 {
+		return 0, fmt.Errorf("%w: nBatch must be positive", ErrBadParam)
+	}
 	ret := g.mtmd.sym.mtmdHelperGenAudioStepPrompt(g.h, int32(nBatch))
 	if ret < 0 {
 		return 0, fmt.Errorf("%w: prompt processing failed", ErrBadParam)
@@ -193,6 +286,13 @@ func (g *AudioGen) StepGen(sampled int32, hState []float32) (hNext []float32, st
 	}
 	if len(hState) != g.nEmbd {
 		return nil, false, fmt.Errorf("%w: hidden state has %d values, want %d", ErrBadParam, len(hState), g.nEmbd)
+	}
+	if g.codecOK && sampled != g.codecEos {
+		if isEOG, err := g.ctx.model.IsEOG(sampled); err != nil {
+			return nil, false, err
+		} else if !isEOG && (sampled < g.codec0 || sampled > g.codecMax) {
+			return nil, false, fmt.Errorf("%w: token %d is outside the codec range [%d,%d]", ErrBadParam, sampled, g.codec0, g.codecMax)
+		}
 	}
 	var hp *float32
 	ret := g.mtmd.sym.mtmdHelperGenAudioStepGen(g.h, sampled, &hState[0], &hp, &stop)
@@ -260,6 +360,9 @@ func (g *AudioGen) Free() error {
 	}
 	if g.freed {
 		return nil
+	}
+	if g.mtmd == nil || g.h == 0 {
+		return ErrClosed
 	}
 	g.mtmd.sym.mtmdHelperGenAudioFree(g.h)
 	g.h = 0
@@ -380,4 +483,14 @@ func (t MtmdGenAudioType) String() string {
 	default:
 		return fmt.Sprintf("unknown(%d)", int32(t))
 	}
+}
+
+// NEmbd returns the width of the model's token embeddings. libmtmd builds its
+// hidden-state buffers with this width, which can differ from NEmbdOut on a
+// pooled model.
+func (m *Model) NEmbd() (int, error) {
+	if err := m.usable(); err != nil {
+		return 0, err
+	}
+	return int(m.lib.sym.llamaModelNEmbd(m.h)), nil
 }

@@ -60,6 +60,9 @@ symbols:
     - name: llama_chat_builtin_templates
       signature: int32_t llama_chat_builtin_templates(const char**, size_t)
       hash: 6fb080eb802d4a4aa10e795567a29eacd12fff674b662d9df3de27aae6a0db4c
+    - name: llama_model_n_embd
+      signature: int32_t llama_model_n_embd(const struct llama_model*)
+      hash: c0d770e6aa1d6940f461a8bd00f7100f3f666c892591818e09cb84a5b4471b97
     - name: llama_model_n_embd_out
       signature: int32_t llama_model_n_embd_out(const struct llama_model*)
       hash: 112128180b57b1a67ff08c7397941e0387224d861a62a9019fc2a56a86de75cc

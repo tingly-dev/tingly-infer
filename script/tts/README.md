@@ -43,7 +43,8 @@ curl -L -o .local/tts/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
   generation API, not the C++ `common_chat_get_tts_prompt()` helpers.
 - `-voice` selects a predefined voice stored in the mmproj. Qwen3-TTS Base has
   none; use `-speaker` with a reference WAV instead.
-- `-temp` applies to the backbone token sampler; audio frames use the model
-  default. The `mtmd` helper samples codec codes with its own settings.
+- `-temp` applies to the backbone token sampler only. `-top-k`/`-top-p` steer
+  both the backbone sampler and, when set, the helper's codec predictor; when
+  omitted the helper keeps the model defaults (top-k 50, top-p 1.0).
 - This is a demo, not the runtime API. See [`.design/tts.md`](../../.design/tts.md)
   for the production design and measured results.

@@ -18,7 +18,16 @@ func TestRatio(t *testing.T) {
 }
 
 func TestHostTarget(t *testing.T) {
-	got := hostTarget()
+	got, err := hostTarget()
+	if runtime.GOOS == "darwin" && runtime.GOARCH != "arm64" {
+		if err == nil {
+			t.Fatalf("hostTarget = %q, want an error on darwin/%s", got, runtime.GOARCH)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("hostTarget: %v", err)
+	}
 	if !strings.HasPrefix(got, runtime.GOOS+"-"+runtime.GOARCH+"-") {
 		t.Fatalf("hostTarget = %q, want prefix %s-%s-", got, runtime.GOOS, runtime.GOARCH)
 	}
@@ -31,6 +40,8 @@ func TestHostTarget(t *testing.T) {
 		if !strings.HasSuffix(got, "-cpu") {
 			t.Fatalf("hostTarget = %q, want CPU profile", got)
 		}
+	default:
+		t.Fatalf("hostTarget = %q on unsupported host", got)
 	}
 }
 

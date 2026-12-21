@@ -84,7 +84,7 @@
 - 枚举 `mtmd_gen_audio_type`、`mtmd_helper_gen_audio_out_mode`、`mtmd_helper_gen_audio_outtype`；
 - 采样器 `llama_sampler_init_temp/top_k/top_p/dist`。
 
-新增 [`llama/tts.go`](../llama/tts.go)：`Projector.AudioGenInfo`、`VoiceNames`、`Voice`、`Library.NewAudioGen`、`AudioGen.SetInput/StepPrompt/StepGen/Output/Flush/Free`、`Context.EmbeddingsIth/NBatch`。`Context` 记录 `Embeddings` 是否开启，`NewAudioGen` 在未开启时拒绝。
+新增 [`llama/tts.go`](../llama/tts.go)：`Projector.AudioGenInfo`、`VoiceNames`、`Voice`、`Library.NewAudioGen`、`AudioGen.SetInput/StepPrompt/StepGen/Output/Flush/Free`、`Context.EmbeddingsIth/NBatch`。`Context` 记录 `Embeddings` 是否开启，`NewAudioGen` 在未开启时拒绝；它同时校验 context 与 projector 属于同一模型。`AudioGenInput` 的采样字段用指针表示“未设置”：nil 保留 `mtmd_helper_gen_audio_inp_default` 的模型默认（温度、top-k 50、top-p 1.0、随机种子），非 nil 才覆盖（TopK/TopP 必须为正，Temp=0 为贪心）；语言与参考转录拒绝内嵌 NUL。`NewAudioGen` 会为 Qwen3-TTS 解析 `<|codec_0|>`/`<|codec_3071|>`，`StepGen` 拒绝带外 token，避免上游 `ggml_get_rows` 的断言直接 abort。`SetInput` 清理整个 context 的 KV，因此语音实例的 context 必须专用于该 `AudioGen`；共享 context 的其他序列状态会被清掉。
 
 `go run ./script/llamagen -check -manifest llama/surface.yaml` 与 `CGO_ENABLED=0 go test ./llama ./script/tts` 通过。
 
@@ -108,19 +108,19 @@ CGO_ENABLED=0 go run ./script/tts -lib lib/b13368/linux-amd64-cpu \
   -speaker benchmark/media/audio-quick-brown-fox.wav \
   -speaker-text "The quick brown fox jumps over the lazy dog." \
   -p "Hello from tingly infer. This is a test of the text to speech path." \
-  -threads 24 -n 64 -o .local/tts/out.wav
+  -threads 24 -n 512 -seed 591289401 -o .local/tts/out.wav
 ```
 
 结果（Linux amd64，Intel Xeon E5-2698 v4，24 线程）：
 
 ```
 qwen3-tts, 24000 Hz, 1 ch
-frames: 61
-prompt: 220ms, generation: 7.626s, total: 17.333s
-audio: 4.88 s (0.28x realtime), wrote .local/tts/out.wav (234284 bytes)
+frames: 69
+prompt: 237ms, generation: 8.517s, total: 18.065s
+audio: 5.52 s (0.31x realtime), wrote .local/tts/out.wav (265004 bytes)
 ```
 
-8 线程同一输入：prompt 382 ms、generation 8.392 s、total 18.292 s、0.27x realtime。生成受内存带宽影响，增加线程的收益有限。WAV 为 24 kHz、16-bit、单声道，RMS 4919（峰值 19665），非静音比例 0.609。**尚未做听感/ASR 转写验收**；这是下一步。
+8 线程同一输入：prompt 391 ms、generation 8.376 s、total 18.221 s、0.30x realtime。生成受内存带宽影响，增加线程的收益有限。固定种子下 8 线程与 24 线程的输出 WAV 逐字节相同（SHA-256 `c6e7f0fb…b4e5`），说明采样在给定种子下可复现；多次运行的耗时会有数秒波动（共享主机）。WAV 为 24 kHz、16-bit、单声道，RMS 4782（峰值 28765），非静音比例 0.512。命令没有设置 `-top-k`/`-top-p`，因此 codec predictor 使用模型默认 top-p 1.0；显式设置会改变输出长度与内容。**尚未做听感/ASR 转写验收**；这是下一步。
 
 `task tts` 已加入 Taskfile，可带 `MODEL`、`MMPROJ`、`TEXT`、`OUT`、`SPEAKER`、`SPEAKER_TEXT` 与 `CLI_ARGS`。默认路径为 `.local/tts/…`，不提交权重。
 
