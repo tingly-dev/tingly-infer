@@ -117,45 +117,60 @@ func run(args []string, stdout, stderr io.Writer) error {
 	cfg.Warmups = f.warmups
 	cfg.SharedHost = f.sharedHost
 
-	fmt.Fprintf(stderr, "asrbench: %s on %d threads (%d reps + %d warmup) via %s\n",
-		modelDesc(model), f.threads, f.reps, f.warmups, libPath)
 	report, err := asrbench.Measure(cfg)
 	if err != nil {
 		return err
 	}
+	fmt.Fprintf(stderr, "asrbench: %s on %d threads (%d reps + %d warmup) via %s\n",
+		modelDesc(report.Model), asrbench.ConfigInt(report.Fingerprint.Config, "threads"),
+		len(report.Fixtures[0].Reps), asrbench.ConfigInt(report.Fingerprint.Config, "warmups"), libPath)
 
 	out := f.out
 	if out == "" {
 		out = asrbench.DefaultOutputPath(report)
 	}
 	if out == "-" {
-		return writeJSON(stdout, report)
+		if err := writeJSON(stdout, report); err != nil {
+			return err
+		}
+	} else {
+		if err := asrbench.WriteReport(out, report); err != nil {
+			return err
+		}
+		fmt.Fprint(stdout, formatTable(report, out))
 	}
-	if err := asrbench.WriteReport(out, report); err != nil {
-		return err
-	}
-	fmt.Fprint(stdout, formatTable(report, out))
 
 	if f.check {
 		var failed []string
 		for _, fixture := range report.Fixtures {
-			if fixture.Quality.Passed {
-				continue
+			if detail, ok := qualityFailure(fixture); ok {
+				failed = append(failed, detail)
 			}
-			detail := fixture.Quality.DetectedLanguage
-			if !fixture.Quality.LanguageMatch {
-				detail = fmt.Sprintf("language %s, want %s", fixture.Quality.DetectedLanguage, fixture.Quality.ExpectedLanguage)
-			}
-			if !fixture.Quality.TextMatch {
-				detail = "missing words: " + strings.Join(fixture.Quality.MissingWords, ", ")
-			}
-			failed = append(failed, fmt.Sprintf("%s (%s)", fixture.Name, detail))
 		}
 		if len(failed) > 0 {
 			return fmt.Errorf("transcript quality check failed: %s", strings.Join(failed, "; "))
 		}
 	}
 	return nil
+}
+
+// qualityFailure formats every failed transcript dimension for one fixture.
+func qualityFailure(f asrbench.FixtureResult) (string, bool) {
+	if f.Quality.Passed {
+		return "", false
+	}
+	var detail []string
+	if !f.Quality.LanguageMatch {
+		detail = append(detail, fmt.Sprintf("language %s, want %s", f.Quality.DetectedLanguage, f.Quality.ExpectedLanguage))
+	}
+	if !f.Quality.TextMatch {
+		if len(f.Quality.MissingWords) > 0 {
+			detail = append(detail, "missing words: "+strings.Join(f.Quality.MissingWords, ", "))
+		} else {
+			detail = append(detail, "text mismatch (expected words are not contiguous)")
+		}
+	}
+	return fmt.Sprintf("%s (%s)", f.Name, strings.Join(detail, "; ")), true
 }
 
 // resolveModel resolves a catalog name, path or env reference through the
@@ -178,6 +193,9 @@ func resolveModel(ctx context.Context, input string, pull bool, logf func(string
 		entry, ok := cat.Get(ref.Catalog)
 		if !ok {
 			return "", artifact.Model{}, fmt.Errorf("catalog entry %q disappeared", ref.Catalog)
+		}
+		if entry.Hardware != catalog.HardwareSpeech {
+			return "", artifact.Model{}, fmt.Errorf("catalog model %q is a %s model, not a speech model (use whisper-base, whisper-small or whisper-large-v3-turbo, or pass a ggml .bin path)", ref.Catalog, entry.Hardware)
 		}
 		primary, ok := entry.Primary()
 		if !ok {
@@ -278,10 +296,6 @@ func modelDesc(m artifact.Model) string {
 func formatTable(r asrbench.Report, out string) string {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
-	model := r.Model.Name
-	if model == "" {
-		model = r.Model.ID
-	}
 	fmt.Fprintf(w, "model:\t%s\n", modelDesc(r.Model))
 	fmt.Fprintf(w, "library:\twhisper.cpp %s (%s), load %.0f ms\n", r.Library.Version, r.Library.Release, r.Library.LoadMS)
 	fmt.Fprintf(w, "run:\t%d threads, %d reps, shared_host=%t\n", asrbench.ConfigInt(r.Fingerprint.Config, "threads"), len(r.Fixtures[0].Reps), r.Fingerprint.Hardware.SharedHost)

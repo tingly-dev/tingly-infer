@@ -129,7 +129,7 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 - 指纹：`engine=whisper`、`engine_version=b5907`、`runtime_version=whisper.cpp 1.9.6 (b5907)`，模型名/SHA/F16/revision，`config` 记录 threads、warmups、reps、auto 语言、greedy（beam 0）、`gpu=false`、夹具名与总音频秒数；硬件/OS/起止 loadavg/`shared_host` 沿用共享探针。文件名沿用统一规则：`eval/perf/<model>.<hardware>-whisper-<release>-<threads>t.json`。
 - 已提交本机基线：`eval/perf/whisper-small.xeon-e5-2698-v4-whisper-b5907-8t.json`（2026-12-21，Linux x86_64，Intel Xeon E5-2698 v4 80 逻辑核，共享主机 loadavg 约 10–15，8 线程，1 次预热 + 3 次记录）。中位数：pangram 2.965s 音频转写 6.64s（RTF 2.24，total RTF 2.40），10s 新闻 7.36s（RTF 0.74，total RTF 0.78），上下文载入约 442–462ms，进程峰值 RSS 909.9MiB；两次转写都识别为 `en` 且 pangram 逐字命中。
 - 重录与对比：`task whisper:bench`（`MODEL=`、`THREADS=`、`REPEAT=`、`WARMUPS=`、`FIXTURES=`、`OUT=`、`LIB=`、`PULL=1`）；`task eval:report -- --files 'eval/perf/*-whisper-*.json'` 渲染 `## ASR benchmarks`，JSON 增加 `asr` 字段。单位：RTF 为无量纲比值（越小越快），毫秒列在超过 1s 时自动换算为秒。
-- 噪声与边界：本基线是 CPU 路径，GPU 未测试（`-gpu` 仅是透传 whisper.cpp 的加速后端请求，本机无 GPU）。whisper.cpp 每轮固定处理 30 秒窗口，所以 3 秒短夹具要付固定 encode 成本，RTF > 1 属正常；比较吞吐应优先看 10 秒或更长的音频。共享主机上 loadavg 与 min–max 跨度必须先看再判断回归。
+- 噪声与边界：本基线是 CPU 路径，GPU 未测试；`script/asrbench` 目前没有 `-gpu` 开关，始终以 CPU 上下文测量（`config.gpu=false`）。whisper.cpp 每轮固定处理 30 秒窗口，所以 3 秒短夹具要付固定 encode 成本，RTF > 1 属正常；比较吞吐应优先看 10 秒或更长的音频。共享主机上 loadavg 与 min–max 跨度必须先看再判断回归。
 - 验证：`internal/asrbench` 覆盖夹具存在/SHA/时长/解码、文本归一化与缺失词、报告校验/往返/输出路径/指标、`normalize` 拒绝；`TestLiveASRBench` 仅在 `TINGLY_ASR_LIVE=1` 且模型/运行时可用时运行，否则跳过；`internal/evalreport` 覆盖 ASR 报告的 md/table/csv/json 渲染与混合类型拒绝。
 
 ## 本地性能评测

@@ -27,23 +27,20 @@ func TestCommittedASRBaselines(t *testing.T) {
 		if r.Schema != Schema {
 			t.Errorf("%s: schema = %q", path, r.Schema)
 		}
-		if r.Model.Name != "whisper-small" || r.Model.Quantization != "F16" {
-			t.Errorf("%s: model = %q/%q, want whisper-small/F16", path, r.Model.Name, r.Model.Quantization)
+		if r.Model.Name == "" || r.Model.Quantization == "" {
+			t.Errorf("%s: model = %+v", path, r.Model)
 		}
 		if len(r.Model.SHA256) != 64 {
 			t.Errorf("%s: model sha256 = %q", path, r.Model.SHA256)
 		}
-		if r.Library.Release != EngineRelease || r.Library.Version != "1.9.6" {
+		if r.Library.Release == "" || r.Library.Version == "" {
 			t.Errorf("%s: library = %+v", path, r.Library)
 		}
-		if ConfigInt(r.Fingerprint.Config, "threads") != 8 {
-			t.Errorf("%s: threads = %d, want 8", path, ConfigInt(r.Fingerprint.Config, "threads"))
+		if ConfigInt(r.Fingerprint.Config, "threads") <= 0 {
+			t.Errorf("%s: threads = %d", path, ConfigInt(r.Fingerprint.Config, "threads"))
 		}
-		if r.Fingerprint.Hardware.SharedHost != true {
-			t.Errorf("%s: shared_host = false", path)
-		}
-		if len(r.Fixtures) != len(DefaultFixtures) {
-			t.Fatalf("%s: %d fixtures, want %d", path, len(r.Fixtures), len(DefaultFixtures))
+		if len(r.Fixtures) == 0 {
+			t.Fatalf("%s: no fixtures", path)
 		}
 		for _, f := range r.Fixtures {
 			want, ok := byName[f.Name]

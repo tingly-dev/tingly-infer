@@ -78,6 +78,25 @@ func TestRunRejectsPositionalArguments(t *testing.T) {
 	}
 }
 
+func TestQualityFailureDetail(t *testing.T) {
+	both := asrbench.FixtureResult{Name: "pangram", Quality: asrbench.Quality{
+		LanguageMatch: false, DetectedLanguage: "zh", ExpectedLanguage: "en",
+		TextMatch: false, MissingWords: []string{"lazy"},
+	}}
+	got, ok := qualityFailure(both)
+	if !ok || !strings.Contains(got, "language zh, want en") || !strings.Contains(got, "missing words: lazy") {
+		t.Fatalf("qualityFailure = %q, %t", got, ok)
+	}
+	order := asrbench.FixtureResult{Name: "pangram", Quality: asrbench.Quality{TextMatch: false}}
+	got, ok = qualityFailure(order)
+	if !ok || !strings.Contains(got, "text mismatch") {
+		t.Fatalf("non-contiguous failure = %q, %t", got, ok)
+	}
+	if _, ok := qualityFailure(asrbench.FixtureResult{Quality: asrbench.Quality{Passed: true}}); ok {
+		t.Fatal("passing quality reported a failure")
+	}
+}
+
 func TestFormatTable(t *testing.T) {
 	stat := func(v float64) bench.Stat { return bench.Stat{Median: v, Min: v, Max: v, N: 1} }
 	r := asrbench.Report{

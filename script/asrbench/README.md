@@ -62,8 +62,8 @@ separates model-context load from transcription:
 | --- | --- |
 | `load_ms` | `whisper.NewContext` for the ggml model |
 | `transcribe_ms` | `whisper_full` wall time |
-| `real_time_factor` | `transcribe_ms / audio_seconds` (lower is faster) |
-| `total_real_time_factor` | `(load_ms + transcribe_ms) / audio_seconds` |
+| `real_time_factor` | `transcribe_seconds / audio_seconds` (lower is faster) |
+| `total_real_time_factor` | `(load_seconds + transcribe_seconds) / audio_seconds` |
 | `words_per_second` | transcript words / transcription second |
 | `native.*_ms` | whisper.cpp sample/encode/decode/batch/prompt counters |
 | `process.peak_rss_mib` | process high-water RSS (`VmHWM` / `getrusage`) |
