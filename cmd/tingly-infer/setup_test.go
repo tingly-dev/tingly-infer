@@ -17,6 +17,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch/hubtest"
+	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
 
 const setupTestRevision = "0123456789abcdef0123456789abcdef01234567"
@@ -356,6 +357,7 @@ func TestSetupDryRunUnsupportedTarget(t *testing.T) {
 }
 
 func TestSetupSpeechSkipsRuntimeAndService(t *testing.T) {
+	t.Chdir(t.TempDir())
 	body := []byte("whisper-model-bytes")
 	h := newSetupHarness(t, testCatalog("whisper", catalog.HardwareSpeech, body), body)
 	if err := h.run(t, "--model", "whisper"); err != nil {
@@ -387,6 +389,7 @@ func TestSetupSpeechSkipsRuntimeAndService(t *testing.T) {
 }
 
 func TestSetupSpeechDryRun(t *testing.T) {
+	t.Chdir(t.TempDir())
 	body := []byte("whisper-model-bytes")
 	h := newSetupHarness(t, testCatalog("whisper", catalog.HardwareSpeech, body), body)
 	if err := h.run(t, "--model", "whisper", "--dry-run"); err != nil {
@@ -403,4 +406,33 @@ func TestSetupSpeechDryRun(t *testing.T) {
 		t.Fatal("dry run wrote model files")
 	}
 	h.fetches = 0
+}
+
+func TestSetupSpeechReportsInstalledRuntime(t *testing.T) {
+	t.Chdir(t.TempDir())
+	body := []byte("whisper-model-bytes")
+	h := newSetupHarness(t, testCatalog("whisper", catalog.HardwareSpeech, body), body)
+	const target = "linux-amd64-cpu"
+	dir := whisperpack.Dir(target)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"libwhisper.so": "w", "libggml.so": "g"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := whisperpack.Seal(dir, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(t, "--model", "whisper"); err != nil {
+		t.Fatal(err)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "runtime: present "+dir) {
+		t.Fatalf("installed runtime not reported:\n%s", out)
+	}
+	if strings.Contains(out, "install it with") {
+		t.Fatalf("installed runtime still warned about:\n%s", out)
+	}
 }

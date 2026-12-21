@@ -254,10 +254,18 @@ func runSetupWith(args []string, deps setupDeps) error {
 	// 1. Runtime. A clean installation is left untouched.
 	var libDir string
 	if model.Hardware == catalog.HardwareSpeech {
-		report.Runtime.State = "skipped"
-		report.Warnings = append(report.Warnings, "speech models use the whisper.cpp runtime; install it with `task whisper:fetch`")
-		if !*asJSON {
-			fmt.Fprintln(deps.stdout, "runtime: skipped (speech model; use task whisper:fetch)")
+		if whisperpack.SupportsTarget(target) && whisperpack.Verify(whisperpack.Dir(target), target) == nil {
+			report.Runtime.State = "present"
+			report.Runtime.Dir = whisperpack.Dir(target)
+			if !*asJSON {
+				fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
+			}
+		} else {
+			report.Runtime.State = "skipped"
+			report.Warnings = append(report.Warnings, "speech models use the whisper.cpp runtime; install it with `task whisper:fetch`")
+			if !*asJSON {
+				fmt.Fprintln(deps.stdout, "runtime: not installed (speech model; use task whisper:fetch)")
+			}
 		}
 	} else if *noLib {
 		report.Runtime.State = "skipped"
@@ -447,7 +455,12 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 		}
 	}
 	_, hasRuntime := llamapack.AssetsFor(target)
+	speechPresent := model.Hardware == catalog.HardwareSpeech &&
+		whisperpack.SupportsTarget(target) && whisperpack.Verify(whisperpack.Dir(target), target) == nil
 	switch {
+	case speechPresent:
+		report.Runtime.State = "present"
+		report.Runtime.Dir = whisperpack.Dir(target)
 	case model.Hardware == catalog.HardwareSpeech:
 		report.Runtime.State = "skipped"
 		report.Warnings = append(report.Warnings, "speech models use the whisper.cpp runtime; install it with `task whisper:fetch`")
@@ -493,7 +506,7 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 	case report.Runtime.State == "present":
 		fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
 	case model.Hardware == catalog.HardwareSpeech:
-		fmt.Fprintln(deps.stdout, "runtime: skipped (speech model; use task whisper:fetch)")
+		fmt.Fprintln(deps.stdout, "runtime: not installed (speech model; use task whisper:fetch)")
 	case noLib:
 		fmt.Fprintln(deps.stdout, "runtime: skipped (--no-lib)")
 	default:
