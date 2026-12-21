@@ -651,6 +651,33 @@ tasks:
     cmds:
       - CGO_ENABLED=0 go run ./script/example/qwen -fetch -model "$INFER_MODEL"
 
+  ocr:fetch:
+    desc: Download the pinned Qwen2.5-VL-3B OCR weights and projector through hfcache (~2.6 GiB; MODEL=, MMPROJ=)
+    env:
+      OCR_MODEL: '{{.MODEL | default ".local/qwen2.5-vl-3b/model.gguf"}}'
+      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen2.5-vl-3b/mmproj.gguf"}}'
+    cmds:
+      - CGO_ENABLED=0 go run ./script/example/ocr -fetch -model "$OCR_MODEL" -mmproj "$OCR_MMPROJ"
+
+  ocr:
+    desc: Read text from IMAGE with Qwen2.5-VL (MODEL=, MMPROJ=, LIB=, PROFILE=cpu|metal, PROMPT=, MAX_TOKENS=)
+    requires:
+      vars: [IMAGE]
+    env:
+      OCR_IMAGE: '{{.IMAGE}}'
+      OCR_MODEL: '{{.MODEL | default ".local/qwen2.5-vl-3b/model.gguf"}}'
+      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen2.5-vl-3b/mmproj.gguf"}}'
+      OCR_LIB: '{{.LIB}}'
+      OCR_PROFILE: '{{.PROFILE | default "cpu"}}'
+      OCR_PROMPT: '{{.PROMPT | default "Read all the text in the image and output it exactly."}}'
+      OCR_MAX_TOKENS: '{{.MAX_TOKENS | default "256"}}'
+      OCR_CONTEXT: '{{.CONTEXT | default "4096"}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./script/example/ocr -image "$OCR_IMAGE"
+        -model "$OCR_MODEL" -mmproj "$OCR_MMPROJ" -lib "$OCR_LIB" -profile "$OCR_PROFILE"
+        -prompt "$OCR_PROMPT" -max-tokens "$OCR_MAX_TOKENS" -context "$OCR_CONTEXT" {{.CLI_ARGS}}
+
   example:hy:fetch:
     desc: Download verified Tencent HY-MT1.5 1.8B Q4_K_M through hfcache (~1.06 GiB; cache first, HF_ENDPOINT applies)
     env:

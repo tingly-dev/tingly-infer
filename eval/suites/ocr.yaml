@@ -1,0 +1,223 @@
+# Qwen2.5-VL OCR suite: committed text, receipt and table PNGs through the
+# mtmd image path. Ground truth is the text drawn into each fixture by
+# script/ocr/gen-fixtures.py, so checks are content assertions rather than
+# byte hashes. Every case is greedy (temperature 0, seed 42).
+#
+# Expected outputs were recorded with llama.cpp b13368 and the pinned
+# ggml-org Qwen2.5-VL-3B-Instruct Q4_K_M weights + Q8_0 projector. CPU OCR is
+# accurate but slow on a 3B model; small 640x360 fixtures keep the vision
+# prefill bounded and the suite usable without a GPU.
+suite: ocr
+version: 1
+description: Qwen2.5-VL text, field and table extraction over committed PNGs
+models:
+  catalog: qwen2.5-vl-3b
+  env: TINGLY_VL
+  projector_env: TINGLY_VL_MMPROJ
+cases:
+  # --- English invoice ---------------------------------------------------
+  - id: en-invoice-transcribe
+    tags: [ocr, en, transcription, deterministic]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-invoice-en.png
+          - type: text
+            text: "Read all the text in the image and output it exactly."
+    options:
+      max_tokens: 160
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: reads the invoice heading
+        value: "INVOICE"
+        case_sensitive: true
+      - type: contains
+        name: reads the invoice number
+        value: "A-1024"
+      - type: contains
+        name: reads the total
+        value: "42.50"
+      - type: contains
+        name: reads the item
+        value: "Widget"
+      - type: max_tokens
+        name: stops after the transcription
+        finish_reason: stop
+        min_tokens: 8
+        max_tokens: 120
+
+  - id: en-invoice-number
+    tags: [ocr, en, field, deterministic]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-invoice-en.png
+          - type: text
+            text: "What is the invoice number? Answer with only the identifier."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: regex
+        name: answers the invoice identifier
+        pattern: "(^|[^A-Za-z0-9])A-1024([^A-Za-z0-9]|$)"
+      - type: max_tokens
+        name: one short answer
+        finish_reason: stop
+        max_tokens: 12
+      - type: seed_hash
+        name: same answer on a second run
+        count: 2
+
+  - id: en-invoice-total
+    tags: [ocr, en, field]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-invoice-en.png
+          - type: text
+            text: "What is the total amount on the invoice? Answer with the number only."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: regex
+        name: answers 42.50
+        pattern: "(^|[^0-9.])42\\.50([^0-9]|$)"
+
+  - id: en-invoice-date
+    tags: [ocr, en, field]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-invoice-en.png
+          - type: text
+            text: "What date is printed on the invoice? Answer with the date only."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: regex
+        name: answers the printed date
+        pattern: "(^|[^0-9])2026-12-21([^0-9]|$)"
+
+  # --- Chinese receipt ---------------------------------------------------
+  - id: zh-receipt-transcribe
+    tags: [ocr, zh, transcription, deterministic]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-receipt-zh.png
+          - type: text
+            text: "请识别图片中的所有文字。"
+    options:
+      max_tokens: 160
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: reads the receipt heading
+        value: "收据"
+        case_sensitive: true
+      - type: contains
+        name: reads the order number
+        value: "A-1024"
+      - type: contains
+        name: reads the total
+        value: "42.50"
+      - type: contains
+        name: reads the product
+        value: "键盘"
+        case_sensitive: true
+      - type: contains
+        name: reads the closing line
+        value: "谢谢惠顾"
+        case_sensitive: true
+      - type: max_tokens
+        name: stops after the transcription
+        finish_reason: stop
+        min_tokens: 8
+        max_tokens: 120
+
+  - id: zh-receipt-order-number
+    tags: [ocr, zh, field]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-receipt-zh.png
+          - type: text
+            text: "订单编号是什么？只回答编号。"
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: regex
+        name: answers the order identifier
+        pattern: "(^|[^A-Za-z0-9])A-1024([^A-Za-z0-9]|$)"
+
+  # --- Table extraction --------------------------------------------------
+  - id: table-csv
+    tags: [ocr, en, table]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-table.png
+          - type: text
+            text: "Extract the table as CSV with a header row. Output only the CSV."
+    options:
+      max_tokens: 128
+      temperature: 0
+      seed: 42
+    checks:
+      - type: contains
+        name: keeps the header
+        value: "Item"
+      - type: contains
+        name: keeps the quantity column
+        value: "Qty"
+      - type: contains
+        name: keeps the price column
+        value: "Price"
+      - type: contains
+        name: reads the first row
+        value: "Widget"
+      - type: contains
+        name: reads the second row
+        value: "Gadget"
+      - type: contains
+        name: reads the first price
+        value: "12.50"
+      - type: contains
+        name: reads the second price
+        value: "30.00"
+
+  - id: table-widget-quantity
+    tags: [ocr, en, table, field]
+    messages:
+      - role: user
+        content:
+          - type: image
+            path: eval/fixtures/ocr-table.png
+          - type: text
+            text: "How many widgets are listed in the table? Answer with a number only."
+    options:
+      max_tokens: 24
+      temperature: 0
+      seed: 42
+    checks:
+      - type: regex
+        name: answers 3
+        pattern: "(^|[^0-9])3([^0-9]|$)"
