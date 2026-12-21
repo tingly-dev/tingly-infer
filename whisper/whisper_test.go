@@ -227,3 +227,17 @@ func TestVersionMismatchMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroContext(t *testing.T) {
+	var ctx Context
+	ctx.Close() // idempotent and safe without a library
+	if _, err := ctx.Transcribe([]float32{0.1}, Params{Language: "en"}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("transcribe = %v", err)
+	}
+	if _, err := ctx.Info(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("info = %v", err)
+	}
+	if got := ctx.Timings(); got != (Timings{}) {
+		t.Fatalf("timings = %+v", got)
+	}
+}
