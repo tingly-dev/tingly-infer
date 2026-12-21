@@ -41,7 +41,7 @@ Linux amd64，Go 1.27.3，CGO_ENABLED=0，共享主机（80 逻辑核，负载�
 
 - 输出 `The quick brown fox jumps over the lazy dog.`（1 段，0.00–2.96 s，语言 `en`）。
 - 贪心解码连续两次的分段文本与时间完全一致。
-- `-lang en -timing`：墙钟约 7.3 s，原生 encode 6.45 s、decode 14 ms、sample 11 ms、batch 20 ms；
+- `WHISPER_LANG=en TIMING=1`：墙钟约 7.3 s，原生 encode 6.45 s、decode 14 ms、sample 11 ms、batch 20 ms；
   `/usr/bin/time -v` 峰值 RSS 约 727 MiB（4 线程，库默认）。
 - 不指定语言时自动检测多做一次编码，墙钟约 13.0 s。
 

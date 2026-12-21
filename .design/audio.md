@@ -67,7 +67,7 @@ task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-br
 - 只发布 Linux amd64/arm64 与 Windows amd64 的 CPU 预编译库；CUDA/Metal/Vulkan 需要与 b5907 匹配的自建库，未实测。
 - macOS 上游只发布静态 XCFramework；按 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库，未在真机验证。
 - 第一阶段没有服务集成：无准入、加载/卸载、指标、隔离 worker，也没有 OpenAI 兼容的 `/v1/audio/transcriptions`。转写 API 允许调用方自行构建服务，但 Infer 尚未托管。
-- 输入只支持 WAV 与 MP3（复用 `internal/media`）；AAC/FLAC/Ogg 明确拒绝。库按 16 kHz 单声道 float32 工作，CLI 负责下混与线性重采样。
+- 输入只支持 WAV 与 MP3（复用 `internal/media`）；AAC/FLAC/Ogg 明确拒绝。库按 16 kHz 单声道 float32 工作，CLI 负责下混与线性重采样。单次 CLI 调用上限 30 分钟（16 kHz 下 2880 万采样；MP3 源允许 48 kHz，解码上限为 3 倍），超过时明确报错而不是静默截断；请求路径的 `internal/media` 默认上限不变。
 - 未暴露 VAD、说话人分离、词级时间戳（参数里可以打开 token 时间戳，但结果暂不导出）或流式增量结果。
 - 没有质量评测套件或基线；`go test ./whisper` 的真实用例校验同一句夹具。
 
@@ -80,7 +80,7 @@ CGO_ENABLED=0 go run ./script/check changed
 # 真实转写（需要已安装运行库与模型）
 task whisper:fetch
 tingly-infer setup --model whisper-small
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 `go test ./whisper` 在无环境变量时跳过真实用例；设置 `WHISPER_LIB`（库目录或文件）和 `WHISPER_MODEL`（ggml 文件）后执行加载、模型信息、转写、确定性与计时断言。安装器的单元测试覆盖归档摘要、tar.gz/zip 提取、符号链接校验、离线复用与损坏修复，不联网。

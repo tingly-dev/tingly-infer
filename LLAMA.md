@@ -40,7 +40,7 @@ Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-w
 task whisper:fetch                                  # -> lib/whisper/b5907/<平台>/
 task whisper:check
 tingly-infer setup --model whisper-small            # 只下载并校验 ggml 权重
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 `whisper:fetch`（即 `go run ./script/whisper <目标>`）只发布带共享库的 CPU 发行包：

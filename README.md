@@ -70,7 +70,7 @@ Whisper runs through whisper.cpp on the CPU, with no CGO and no Python:
 ```sh
 task whisper:fetch                                  # pinned whisper.cpp b5907 runtime -> lib/whisper/
 tingly-infer setup --model whisper-small --yes      # download and verify the ggml weights (no service file)
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 The CLI decodes WAV or MP3, resamples to 16 kHz mono and prints timestamped segments. `PLAIN=1` prints only the text, `JSON=1` emits a machine-readable object, and `BEAM=`/`THREADS=` tune decoding. The prebuilt runtime is CPU-only and covers Linux amd64/arm64 and Windows amd64; macOS builds the pinned source with CMake, as described in [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库). There is no HTTP transcription endpoint yet.

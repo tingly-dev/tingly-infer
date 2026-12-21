@@ -15,14 +15,14 @@ Tingly Infer's own licence is LICENSE.txt. A custom build with extra
 build tags can link more modules; regenerate with
 `go run ./script/licenses` (add `-targets`) to cover such a binary.
 
-Only Go modules are covered here. llama.cpp, stable-diffusion.cpp, MLX
-and mlx-c are separate projects that tingly-infer opens at run time from
-paths the operator provides. They are not Go modules, are not compiled
-into the binary, and are not included in release archives, so their
-licence texts are not reproduced here; their licence links are in
-THIRD_PARTY_NOTICES.md. That notice also records the one exception: the
-optional cpu container image is built by running `setup`, so it
-redistributes a pinned llama.cpp runtime and the SmolLM2 demo model.
+Only Go modules are covered here. llama.cpp, stable-diffusion.cpp,
+whisper.cpp, MLX and mlx-c are separate projects that tingly-infer opens
+at run time from paths the operator provides. They are not Go modules,
+are not compiled into the binary, and are not included in release
+archives, so their licence texts are not reproduced here; their licence
+links are in THIRD_PARTY_NOTICES.md. That notice also records the one
+exception: the optional cpu container image is built by running `setup`,
+so it redistributes a pinned llama.cpp runtime and the SmolLM2 demo model.
 
 Linked Go modules
 =================

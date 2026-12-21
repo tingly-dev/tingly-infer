@@ -70,7 +70,7 @@ Whisper 经 whisper.cpp 在 CPU 上本地运行，无需 CGO 或 Python：
 ```sh
 task whisper:fetch                                  # 固定 whisper.cpp b5907 运行库 -> lib/whisper/
 tingly-infer setup --model whisper-small --yes      # 下载并校验 ggml 权重（不写服务配置）
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 CLI 解码 WAV 或 MP3，重采样到 16 kHz 单声道，输出带时间戳的分段。`PLAIN=1` 只打印文本，`JSON=1` 输出机器可读对象，`BEAM=`/`THREADS=` 调整解码。预编译运行库只有 CPU 后端，覆盖 Linux amd64/arm64 与 Windows amd64；macOS 按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建固定源码。当前没有 HTTP 转写端点。

@@ -269,7 +269,7 @@ curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application
 task whisper:fetch                                  # 固定 b5907 运行库 -> lib/whisper/b5907/<平台>/
 task whisper:check
 tingly-infer setup --model whisper-small --yes      # 只下载并校验 ggml 权重，不写 service.yaml
-task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
 可用模型：`whisper-base`（141 MiB）、`whisper-small`（465 MiB，推荐）、`whisper-large-v3-turbo`（Q5_0，547 MiB）。`MODEL` 也可直接指向 `.bin`/`.gguf` 文件（`WHISPER_MODEL` 同义）；`WHISPER_LIB` 或 `-lib` 覆盖运行库目录。若 `setup` 使用了 `--dir`，设置 `TINGLY_INFER_DIR` 或直接传模型路径。CLI 解码 WAV 或 MP3，多声道下混并重采样到 16 kHz，然后输出：
@@ -278,9 +278,9 @@ task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-br
 [00:00:00.000 --> 00:00:02.960]  The quick brown fox jumps over the lazy dog.
 ```
 
-`PLAIN=1` 只打印文本；`JSON=1` 输出 language、text、segments 与原生计时；`LANG=zh` 等指定语言（省略则自动检测，约多一次编码）；`THREADS=`、`BEAM=`、`TIMING=1` 直接传给 CLI；`-translate`、`-prompt` 等其余参数放在 `--` 后面，例如 `task whisper:transcribe MODEL=whisper-small AUDIO=a.wav -- -translate`。`-gpu` 只在加载到带 GPU 后端的库时有意义。
+`PLAIN=1` 只打印文本；`JSON=1` 输出 language、text、segments 与原生计时；`WHISPER_LANG=zh` 等指定语言（省略则自动检测，约多一次编码）；`THREADS=`、`BEAM=`、`TIMING=1` 直接传给 CLI；`-translate`、`-prompt` 等其余参数放在 `--` 后面，例如 `task whisper:transcribe MODEL=whisper-small AUDIO=a.wav -- -translate`。`-gpu` 只在加载到带 GPU 后端的库时有意义。
 
-限制：只接受 WAV/MP3，AAC/FLAC/Ogg 明确拒绝；预编译运行库只有 Linux x64/arm64 与 Windows x64 的 CPU 后端；macOS 上游只发布静态 XCFramework，需按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库；尚无 HTTP 转写端点、流式结果、VAD 或说话人分离。Linux amd64 CPU、small、2.965 s 夹具实测约 7.3 s 墙钟、encode 6.45 s、峰值 RSS 727 MiB，详见[语音转文字](.design/audio.md#实测-2026-12-21)。
+限制：只接受 WAV/MP3，AAC/FLAC/Ogg 明确拒绝；单次调用上限 30 分钟（超长文件明确报错）；预编译运行库只有 Linux x64/arm64 与 Windows x64 的 CPU 后端；macOS 上游只发布静态 XCFramework，需按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库；尚无 HTTP 转写端点、流式结果、VAD 或说话人分离。Linux amd64 CPU、small、2.965 s 夹具实测约 7.3 s 墙钟、encode 6.45 s、峰值 RSS 727 MiB，详见[语音转文字](.design/audio.md#实测-2026-12-21)。
 
 ## 嵌入模型与 `/v1/embeddings`
 
