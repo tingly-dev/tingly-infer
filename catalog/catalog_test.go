@@ -42,6 +42,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 	for _, name := range []string{
 		"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small",
 		"smolvlm-256m", "sd-turbo", "lfm2-audio",
+		"whisper-base", "whisper-small", "whisper-large-v3-turbo",
 		"qwen3-4b", "qwen3-8b", "gemma-3-4b", "llama-3.2-3b", "phi-4-mini",
 	} {
 		m, ok := c.Get(name)
@@ -137,6 +138,42 @@ func TestEmbeddedLocalSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedSpeech(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path string
+		size       int64
+		sha256     string
+	}{
+		{"whisper-base", "ggml-base.bin", 147951465, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"},
+		{"whisper-small", "ggml-small.bin", 487601967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"},
+		{"whisper-large-v3-turbo", "ggml-large-v3-turbo-q5_0.bin", 574041195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"},
+	} {
+		m, ok := c.Get(tc.name)
+		if !ok {
+			t.Fatalf("missing %s", tc.name)
+		}
+		f, ok := m.Primary()
+		if !ok {
+			t.Fatalf("%s has no primary file", tc.name)
+		}
+		if m.Hardware != HardwareSpeech || m.License != "MIT" {
+			t.Errorf("%s hardware/license = %s/%s", tc.name, m.Hardware, m.License)
+		}
+		if f.Repo != "ggerganov/whisper.cpp" || f.Revision != whisperRevision || f.Path != tc.path || f.Size != tc.size || f.SHA256 != tc.sha256 {
+			t.Errorf("%s pin = %+v", tc.name, f)
+		}
+		if f.Dest != "model.bin" || f.Role != RoleWeights {
+			t.Errorf("%s role/dest = %s/%s", tc.name, f.Role, f.Dest)
+		}
+	}
+}
+
+const whisperRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
 
 func TestParseValid(t *testing.T) {
 	c, err := Parse([]byte(modelYAML("tiny", "")))

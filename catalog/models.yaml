@@ -234,3 +234,60 @@ models:
       path: benchmark/media/audio-quick-brown-fox.wav
       size: 94958
       sha256: 337f5582c55ebf0e21014207e191e0869b18aebdff19521c3d1576bdee6d0885
+
+  # Speech-to-text models for whisper.cpp, not the chat endpoints. `setup`
+  # downloads the pinned ggml file but writes no service configuration; install
+  # the runtime with `task whisper:fetch` and transcribe with
+  # `task whisper:transcribe MODEL=<name> AUDIO=<wav|mp3>`.
+  - name: whisper-base
+    title: Whisper Base (ggml)
+    description: Fast CPU speech recognition with modest accuracy; the quickest way to try transcription.
+    license: MIT
+    hardware: speech
+    min_ram_gib: 1
+    recommended_ram_gib: 2
+    files:
+      - role: weights
+        repo: ggerganov/whisper.cpp
+        revision: 5359861c739e955e79d9a303bcbc70fb988958b1
+        path: ggml-base.bin
+        size: 147951465
+        sha256: 60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe
+        dest: model.bin
+
+  - name: whisper-small
+    title: Whisper Small (ggml)
+    description: Balanced CPU speech recognition for laptops; the recommended transcription starter.
+    license: MIT
+    hardware: speech
+    min_ram_gib: 2
+    recommended_ram_gib: 4
+    files:
+      - role: weights
+        repo: ggerganov/whisper.cpp
+        revision: 5359861c739e955e79d9a303bcbc70fb988958b1
+        path: ggml-small.bin
+        size: 487601967
+        sha256: 1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b
+        dest: model.bin
+    fixture:
+      path: benchmark/media/audio-quick-brown-fox.wav
+      size: 94958
+      sha256: 337f5582c55ebf0e21014207e191e0869b18aebdff19521c3d1576bdee6d0885
+
+  - name: whisper-large-v3-turbo
+    title: Whisper Large-v3 Turbo (ggml Q5_0)
+    description: Highest-quality local transcription with near large-model accuracy at a small-model speed on CPU and GPU.
+    license: MIT
+    hardware: speech
+    min_ram_gib: 2
+    recommended_ram_gib: 4
+    note: Quantized Q5_0 conversion of openai/whisper-large-v3-turbo, published by the whisper.cpp project.
+    files:
+      - role: weights
+        repo: ggerganov/whisper.cpp
+        revision: 5359861c739e955e79d9a303bcbc70fb988958b1
+        path: ggml-large-v3-turbo-q5_0.bin
+        size: 574041195
+        sha256: 394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2
+        dest: model.bin
