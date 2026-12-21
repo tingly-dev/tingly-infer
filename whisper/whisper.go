@@ -317,6 +317,17 @@ func (c *Context) Transcribe(samples []float32, p Params) (Result, error) {
 	if err := p.validate(); err != nil {
 		return Result{}, err
 	}
+	// "auto" is whisper.cpp's explicit auto-detect marker.
+	if strings.EqualFold(p.Language, "auto") {
+		p.Language = ""
+	}
+	if p.Language != "" {
+		// An unknown code makes whisper.cpp fall back to the SOT token and
+		// emit a corrupt transcript, so reject it before the native call.
+		if id := c.lib.api.langFor(p.Language); id < 0 {
+			return Result{}, fmt.Errorf("%w: unknown language %q", ErrInvalidParam, p.Language)
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.handle == 0 {

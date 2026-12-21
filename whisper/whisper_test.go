@@ -20,6 +20,7 @@ type fakeAPI struct {
 	rc         int32
 	segments   []Segment
 	lang       string
+	langCode   string
 	timing     timings
 	calls      int
 }
@@ -49,6 +50,13 @@ func (f *fakeAPI) full(_ uintptr, params fullParams, samples []float32) int32 {
 func (f *fakeAPI) nSegments(uintptr) int32 { return int32(len(f.segments)) }
 func (f *fakeAPI) langID(uintptr) int32    { return 0 }
 func (f *fakeAPI) langStr(int32) string    { return f.lang }
+func (f *fakeAPI) langFor(code string) int32 {
+	f.langCode = code
+	if code == "en" {
+		return 0
+	}
+	return -1
+}
 func (f *fakeAPI) segmentT0(_ uintptr, i int32) int64 {
 	return int64(f.segments[i].Start / (10 * time.Millisecond))
 }
@@ -100,8 +108,8 @@ func TestTranscribe(t *testing.T) {
 	if f.strategy != samplingBeamSearch || f.fullParams.beamSearch.beamSize != 3 {
 		t.Errorf("strategy/beam = %d/%d", f.strategy, f.fullParams.beamSearch.beamSize)
 	}
-	if f.fullParams.language == 0 {
-		t.Error("language pointer was not passed to native")
+	if f.fullParams.language == 0 || f.langCode != "en" {
+		t.Errorf("language = %#x/%q, want a pointer for en", f.fullParams.language, f.langCode)
 	}
 	if f.fullParams.nThreads != 8 || f.samplesLen != 3 {
 		t.Errorf("threads/samples = %d/%d", f.fullParams.nThreads, f.samplesLen)
@@ -116,6 +124,27 @@ func TestTranscribe(t *testing.T) {
 	}
 	if info.ModelType != "small" || !info.Multilingual || info.Vocabulary != 51865 {
 		t.Errorf("info = %+v", info)
+	}
+}
+
+func TestUnknownLanguage(t *testing.T) {
+	f := &fakeAPI{}
+	ctx, err := newFakeLibrary(f).NewContext("model.bin", ContextParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctx.Transcribe([]float32{0.1}, Params{Language: "englsh"}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("unknown language = %v", err)
+	}
+	if f.calls != 0 {
+		t.Fatal("native call ran for an unknown language")
+	}
+	f.langCode = ""
+	if _, err := ctx.Transcribe([]float32{0.1}, Params{Language: "auto"}); err != nil {
+		t.Fatalf("auto language = %v", err)
+	}
+	if f.langCode != "" {
+		t.Fatalf("auto language reached whisper_lang_id as %q", f.langCode)
 	}
 }
 

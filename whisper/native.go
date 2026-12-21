@@ -23,6 +23,7 @@ type api interface {
 	nSegments(ctx uintptr) int32
 	langID(ctx uintptr) int32
 	langStr(id int32) string
+	langFor(code string) int32
 	segmentT0(ctx uintptr, i int32) int64
 	segmentT1(ctx uintptr, i int32) int64
 	segmentText(ctx uintptr, i int32) string
@@ -62,6 +63,7 @@ type native struct {
 	whisperFullGetSegmentT1   func(uintptr, int32) int64
 	whisperFullGetSegmentText func(uintptr, int32) string
 	whisperLangStr            func(int32) string
+	whisperLangID             func(string) int32
 	whisperIsMultilingual     func(uintptr) int32
 	whisperNVocab             func(uintptr) int32
 	whisperNTextCtx           func(uintptr) int32
@@ -145,6 +147,7 @@ func loadNative(path string) (n *native, err error) {
 	reg(&n.whisperFullGetSegmentT1, "whisper_full_get_segment_t1")
 	reg(&n.whisperFullGetSegmentText, "whisper_full_get_segment_text")
 	reg(&n.whisperLangStr, "whisper_lang_str")
+	reg(&n.whisperLangID, "whisper_lang_id")
 	reg(&n.whisperIsMultilingual, "whisper_is_multilingual")
 	reg(&n.whisperNVocab, "whisper_n_vocab")
 	reg(&n.whisperNTextCtx, "whisper_n_text_ctx")
@@ -194,6 +197,7 @@ func (n *native) full(ctx uintptr, params fullParams, samples []float32) int32 {
 func (n *native) nSegments(ctx uintptr) int32          { return n.whisperFullNSegments(ctx) }
 func (n *native) langID(ctx uintptr) int32             { return n.whisperFullLangID(ctx) }
 func (n *native) langStr(id int32) string              { return n.whisperLangStr(id) }
+func (n *native) langFor(code string) int32            { return n.whisperLangID(code) }
 func (n *native) segmentT0(ctx uintptr, i int32) int64 { return n.whisperFullGetSegmentT0(ctx, i) }
 func (n *native) segmentT1(ctx uintptr, i int32) int64 { return n.whisperFullGetSegmentT1(ctx, i) }
 func (n *native) segmentText(ctx uintptr, i int32) string {

@@ -1,6 +1,7 @@
 package whisper
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,9 @@ func TestRealTranscription(t *testing.T) {
 		info.ModelType, info.Multilingual, info.Vocabulary, info.TextContext, info.AudioContext)
 	if info.Vocabulary <= 0 || info.TextContext <= 0 {
 		t.Fatalf("implausible model info: %+v", info)
+	}
+	if _, err := ctx.Transcribe(samples, Params{Language: "not-a-language"}); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("unknown language = %v", err)
 	}
 
 	params := Params{Language: "en", Threads: 2}
