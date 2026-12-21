@@ -294,7 +294,7 @@ curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application
 
 ## 语音转文字（Whisper）
 
-上一节的音频输入让模型"听懂"音频并回答；转写是把语音变成文字。Whisper 经 whisper.cpp 在 CPU 上本地运行，第一阶段提供 CLI，不经过聊天端点。
+上一节的音频输入让模型"听懂"音频并回答；转写是把语音变成文字。Whisper 经 whisper.cpp 在 CPU 上本地运行，既可以走 CLI，也可以作为托管模型提供 OpenAI 兼容的 `/v1/audio/transcriptions`。
 
 ```sh
 task whisper:fetch                                  # 固定 b5907 运行库 -> lib/whisper/b5907/<平台>/
@@ -311,7 +311,37 @@ task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-br
 
 `PLAIN=1` 只打印文本；`JSON=1` 输出 language、text、segments 与原生计时；`WHISPER_LANG=zh` 等指定语言（省略则自动检测，约多一次编码）；`THREADS=`、`BEAM=`、`TIMING=1` 直接传给 CLI；`-translate`、`-prompt` 等其余参数放在 `--` 后面，例如 `task whisper:transcribe MODEL=whisper-small AUDIO=a.wav -- -translate`。`-gpu` 只在加载到带 GPU 后端的库时有意义。
 
-限制：只接受 WAV/MP3，AAC/FLAC/Ogg 明确拒绝；单次调用上限 30 分钟（超长文件明确报错）；预编译运行库只有 Linux x64/arm64 与 Windows x64 的 CPU 后端；macOS 上游只发布静态 XCFramework，需按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库；尚无 HTTP 转写端点、流式结果、VAD 或说话人分离。Linux amd64 CPU、small、2.965 s 夹具实测约 7.3 s 墙钟、encode 6.45 s、峰值 RSS 727 MiB，详见[语音转文字](.design/audio.md#实测-2026-12-21)。
+托管为 HTTP 服务时，speech 模型总是运行在受监管子进程里（whisper.cpp 的 ggml 与 llama.cpp 互斥）。用 flag：
+
+```sh
+tingly-infer -speech ~/.tingly-infer/models/whisper-small/model.bin \
+  -speech-lib lib/whisper/b5907/linux-amd64-cpu -speech-threads 4 -port 18191
+
+curl -X POST http://127.0.0.1:18191/v1/audio/transcriptions \
+  --form-string model=whisper-small --form-string language=en \
+  --form-string response_format=verbose_json \
+  -F file=@benchmark/media/audio-quick-brown-fox.wav
+```
+
+或写进 `service.yaml`：
+
+```yaml
+spec:
+  models:
+    - id: whisper-small
+      speech:
+        path: /models/whisper-small/model.bin
+        library: /opt/whisper/b5907
+        threads: 4
+        language: en
+        maxBytes: 26214400
+        maxSeconds: 1800
+      lifecycle: {preload: true, keepAlive: 5m}
+```
+
+表单字段：`file`（WAV/MP3，≤25 MiB）、`model`、`language`、`prompt`、`response_format`（`json`、`text`、`verbose_json`）、`temperature`、`translate`。未知字段、`srt`/`vtt`、超大文件分别返回 400/400/413；准入满返回 429，后端故障 500。`/v1/models` 标出 `capabilities.transcriptions`，`/healthz` 与 `/metrics` 提供 whisper 版本、worker 状态、请求/音频时长/分段统计。模型级 `maxBytes` 与 `maxSeconds` 在解码前/解码时生效。
+
+限制：只接受 WAV/MP3，AAC/FLAC/Ogg 明确拒绝；单次调用（CLI 与 HTTP 默认）上限 30 分钟，超长文件明确报错；预编译运行库只有 Linux x64/arm64 与 Windows x64 的 CPU 后端；macOS 上游只发布静态 XCFramework，需按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库；`srt`/`vtt`、流式结果、VAD、说话人分离与 `/v1/audio/translations` 尚未提供。Linux amd64 CPU、small、2.965 s 夹具实测 CLI 约 7.3 s 墙钟、encode 6.45 s、峰值 RSS 727 MiB；同一夹具经 `language=en` 的 HTTP 端点约 6.45 s，自动检测约 12.53 s，详见[语音转文字](.design/audio.md#实测-2026-12-21)。
 
 ## 嵌入模型与 `/v1/embeddings`
 
@@ -343,7 +373,7 @@ curl -s localhost:18192/v1/embeddings -H 'Content-Type: application/json' \
   -d '{"model":"bge-small","input":["A man is playing a guitar.","The stock market fell."]}'
 ```
 
-响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`，以及多模态模型的 `vision`、`audio`；编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
+响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`、`transcriptions`，以及多模态模型的 `vision`、`audio`；编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
 
 限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型和 GoInfer CPU 后端也不提供该路径。隔离 worker 经 `EmbedRequest` 帧同样提供嵌入，编码器-only 模型可以隔离并只开放嵌入。
 

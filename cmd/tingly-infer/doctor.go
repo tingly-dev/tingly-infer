@@ -461,6 +461,11 @@ func dirExists(path string) bool {
 // so only the largest maxLoaded instances are summed; that is the worst case
 // the loader can hold at once. Files that cannot be described are skipped; the
 // model checks already report them.
+// speechWorkerOverheadBytes approximates whisper.cpp's per-context state:
+// KV self/cross/pad plus conv, encode, cross and decode buffers (~340 MiB
+// for the small model). It is added to the ggml file size per instance.
+const speechWorkerOverheadBytes = 384 << 20
+
 func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 	if dep == nil {
 		return 0, 0
@@ -482,6 +487,16 @@ func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 				continue
 			}
 			add(uint64(spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight))<<20, instances)
+			continue
+		}
+		if cfg.Speech != nil {
+			spec, err := runtimepkg.DescribeSpeechModel(*cfg)
+			if err != nil {
+				continue
+			}
+			// The weights plus whisper.cpp's per-context state buffers, which
+			// the small model measures at roughly 340 MiB.
+			add(uint64(spec.Size)+speechWorkerOverheadBytes, instances)
 			continue
 		}
 		desc, err := model.Describe(cfg.Path)

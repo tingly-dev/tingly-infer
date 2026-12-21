@@ -327,6 +327,22 @@ func TestDoctorConfiguredLibraryMissingIsError(t *testing.T) {
 	}
 }
 
+// A speech model charges its ggml file plus whisper.cpp's state buffers.
+func TestDoctorSpeechMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ggml.bin")
+	if err := os.WriteFile(path, make([]byte, 64<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dep := &deployment{
+		configs: []infer.ModelConfig{{ID: "whisper", Speech: &infer.SpeechModel{Path: path}}},
+		svc:     &serviceSettings{},
+	}
+	need, counted := estimateMemoryBytes(dep)
+	if counted != 1 || need < 64<<20+speechWorkerOverheadBytes {
+		t.Fatalf("need %d counted %d", need, counted)
+	}
+}
+
 // TestDoctorMemoryCapsAtMaxLoaded proves doctor sizes the resident set, not
 // every declared model: with maxLoaded=1 only the largest instance counts.
 func TestDoctorMemoryCapsAtMaxLoaded(t *testing.T) {

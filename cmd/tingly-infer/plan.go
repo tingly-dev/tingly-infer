@@ -227,6 +227,8 @@ func runPlan(args []string, out io.Writer) error {
 		var res planResult
 		if cfg.Image != nil {
 			res, err = buildImagePlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown)
+		} else if cfg.Speech != nil {
+			res, err = buildSpeechPlan(cfg, r, effectiveBudget)
 		} else {
 			res, err = buildTextPlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown)
 		}
@@ -409,6 +411,28 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	}
 	res.Summary = planSummary{Unit: "context", Requested: c.Slots, Maximum: maximum, Fits: c.Slots <= maximum, LimitedBy: limited}
 	res.Recommendation = textRecommendation(res, c)
+	return res, nil
+}
+
+// buildSpeechPlan sizes one whisper model. It runs on the CPU in a supervised
+// worker, so there is no KV cache or device placement to estimate.
+func buildSpeechPlan(cfg *infer.ModelConfig, replicas int, effectiveBudget uint64) (planResult, error) {
+	spec, err := infer.DescribeSpeechModel(*cfg)
+	if err != nil {
+		return planResult{}, fmt.Errorf("plan speech: %w", err)
+	}
+	res := planResult{
+		Command: "plan", Schema: planSchema, Kind: "speech",
+		Model:   planModel{ID: cfg.ID, Name: filepath.Base(spec.Path), FileBytes: uint64(spec.Size)},
+		Request: planRequest{Replicas: replicas, Devices: 1, BudgetMiB: effectiveBudget},
+		Assumptions: []string{
+			"whisper.cpp model: weights = ggml file size",
+			"one supervised worker process per replica; no KV cache, device placement or prefetch",
+			"CPU runtime; a GPU build may use a different footprint",
+		},
+		Summary:        planSummary{Unit: "replica", Requested: replicas, Maximum: -1, Fits: true},
+		Recommendation: fmt.Sprintf("runs in a supervised worker; weights %s", humanMiB(uint64(spec.Size))),
+	}
 	return res, nil
 }
 
@@ -651,6 +675,8 @@ func printPlan(out io.Writer, res planResult) {
 	switch res.Kind {
 	case "image":
 		printImagePlan(out, res)
+	case "speech":
+		printSpeechPlan(out, res)
 	case "embedding":
 		printEmbeddingPlan(out, res)
 	default:
@@ -715,6 +741,11 @@ func printTextPlan(out io.Writer, res planResult) {
 		}
 		fmt.Fprintln(out)
 	}
+}
+
+func printSpeechPlan(out io.Writer, res planResult) {
+	fmt.Fprintf(out, "  weights %s (%d B), %d replica(s)\n", humanMiB(res.Model.FileBytes), res.Model.FileBytes, res.Request.Replicas)
+	fmt.Fprintf(out, "  CPU whisper.cpp worker; no KV cache or device placement\n")
 }
 
 func printImagePlan(out io.Writer, res planResult) {

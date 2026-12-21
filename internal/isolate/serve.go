@@ -27,6 +27,10 @@ type Handler struct {
 	// Embed runs one embedding batch. Progress ticks prove liveness to the
 	// host watchdog just like chat events do.
 	Embed func(ctx context.Context, req *EmbedRequest, send func(*Event) error) (*EmbedReply, error)
+	// Transcribe runs one whole-file transcription. A long native call sends
+	// periodic progress frames so the host watchdog does not mistake it for a
+	// hang; cancelling ctx aborts the native call between decoder steps.
+	Transcribe func(ctx context.Context, req *TranscribeRequest, send func(*Event) error) (*TranscribeReply, error)
 	// Status returns a snapshot for pongs, nil before the model is loaded.
 	Status func() []byte
 	// Code classifies an error for the host.
@@ -137,7 +141,7 @@ func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Fra
 			}
 		}
 	}()
-	if f.Chat == nil && f.Image == nil && f.Embed == nil {
+	if f.Chat == nil && f.Image == nil && f.Embed == nil && f.Transcribe == nil {
 		if h.Control == nil {
 			err = fmt.Errorf("unsupported call %q", f.Method)
 			return reply
@@ -172,6 +176,22 @@ func serveCall(ctx context.Context, conn *Conn, h Handler, f *Frame) (reply *Fra
 		out, err = h.Embed(ctx, f.Embed, send)
 		if out != nil {
 			reply.Reply = &Reply{Embed: out}
+			if h.Status != nil {
+				reply.Reply.Status = h.Status()
+			}
+		}
+		return reply
+	}
+	if f.Transcribe != nil {
+		if h.Transcribe == nil {
+			err = errors.New("transcription calls are not supported by this worker")
+			return reply
+		}
+		ctx, send := watched(ctx, conn, f.ID)
+		var out *TranscribeReply
+		out, err = h.Transcribe(ctx, f.Transcribe, send)
+		if out != nil {
+			reply.Reply = &Reply{Transcribe: out}
 			if h.Status != nil {
 				reply.Reply.Status = h.Status()
 			}

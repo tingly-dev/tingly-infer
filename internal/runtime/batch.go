@@ -51,6 +51,9 @@ func (m *Manager) BatchChat(ctx context.Context, id string, reqs []contracts.Bat
 		if svc.image != nil {
 			return nil, fmt.Errorf("%w: model %q generates images", ErrUnsupported, id)
 		}
+		if svc.speech != nil {
+			return nil, fmt.Errorf("%w: model %q transcribes audio", ErrUnsupported, id)
+		}
 		if svc.info.EmbeddingOnly {
 			return nil, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, id)
 		}

@@ -24,6 +24,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
+	"github.com/tingly-dev/tingly-infer/whisper"
 )
 
 // Isolation runs each instance of a llama model in its own supervised worker
@@ -167,8 +168,9 @@ func (i *Isolation) config(cmd []string) isolate.Config {
 }
 
 // workerLoad asks a worker to open one model. Budgets stay with the host.
-// Image selects a diffusion model instead of the text checkpoint at Path.
-// Identity covers the weights and, when set, the projector.
+// Image selects a diffusion model instead of the text checkpoint at Path;
+// Speech selects a whisper model. Identity covers the weights and, when set,
+// the projector.
 type workerLoad struct {
 	Path, SHA256, TemplateSHA, Identity string
 	Options                             CPUOptions
@@ -176,6 +178,7 @@ type workerLoad struct {
 	// unexported (and so out of the JSON options payload).
 	Timing bool
 	Image  *workerImageLoad
+	Speech *workerSpeechLoad
 }
 
 // remote is the host side of an isolated endpoint.
@@ -220,6 +223,10 @@ func (r *remote) fill(s *Status) {
 	if c.Image != nil {
 		img := *c.Image
 		s.Image = &img
+	}
+	if c.Speech != nil {
+		sp := *c.Speech
+		s.Speech = &sp
 	}
 }
 
@@ -658,6 +665,57 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	return ep, nil
 }
 
+// workerSpeechLoad asks a worker to open one whisper model. The resolved spec
+// carries the model digest the child rechecks before loading.
+type workerSpeechLoad struct {
+	Spec    SpeechSpec
+	Options CPUOptions
+}
+
+// transcribe sends one transcription to the worker. The watched call turns
+// the worker's periodic progress frames into watchdog liveness; cancelling
+// ctx forwards a cancel frame, which aborts whisper.cpp between decoder steps.
+func (r *remote) transcribe(ctx context.Context, req SpeechRequest) (SpeechResult, error) {
+	c, err := r.worker.Client(ctx)
+	if err != nil {
+		return SpeechResult{}, lost(err)
+	}
+	wire := &isolate.TranscribeRequest{
+		Audio: req.Audio, Language: req.Language, Prompt: req.Prompt,
+		Temperature: req.Temperature,
+	}
+	if req.Translate != nil {
+		wire.TranslateSet, wire.Translate = true, *req.Translate
+	}
+	if t := observe.Active(ctx); t != nil {
+		wire.RequestID = t.ID()
+	}
+	f, err := c.Call(ctx, &isolate.Frame{Method: "transcribe", Transcribe: wire}, true, nil)
+	if f != nil && f.Reply != nil && f.Reply.Status != nil {
+		r.setStatus(f.Reply.Status)
+	}
+	if err == nil && f.Err != nil {
+		err = wireError(f.Err)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return SpeechResult{}, ctx.Err()
+		}
+		return SpeechResult{}, lost(err)
+	}
+	if f.Reply == nil || f.Reply.Transcribe == nil {
+		return SpeechResult{}, fmt.Errorf("%w: worker returned no transcription", contracts.ErrBackend)
+	}
+	out := SpeechResult{
+		Text: f.Reply.Transcribe.Text, Language: f.Reply.Transcribe.Language,
+		Task: f.Reply.Transcribe.Task, Audio: f.Reply.Transcribe.Audio,
+	}
+	for _, s := range f.Reply.Transcribe.Segments {
+		out.Segments = append(out.Segments, SpeechSegment{Text: s.Text, Start: s.Start, End: s.End})
+	}
+	return out, nil
+}
+
 // probeGPUs enumerates devices in a short-lived worker, so that automatic
 // placement of isolated instances never loads llama.cpp into the host.
 func probeGPUs(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) {
@@ -734,6 +792,18 @@ func errorCode(err error) string {
 	}
 	if errors.Is(err, sdcpp.ErrInvalidImage) {
 		return "policy"
+	}
+	// whisper.cpp has no sentinels shared with the host beyond these; a bad
+	// request (unknown language, impossible duration) is a policy rejection,
+	// while a failed model load or native transcription is a backend fault.
+	var mismatch *whisper.VersionMismatchError
+	switch {
+	case errors.Is(err, whisper.ErrInvalidParam):
+		return "policy"
+	case errors.Is(err, whisper.ErrUnsupportedPlatform), errors.As(err, &mismatch):
+		return "unsupported"
+	case errors.Is(err, whisper.ErrModelLoad), errors.Is(err, whisper.ErrTranscribe), errors.Is(err, whisper.ErrClosed):
+		return "backend"
 	}
 	for _, s := range wireSentinels {
 		if errors.Is(err, s.err) {

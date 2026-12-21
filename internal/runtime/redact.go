@@ -39,6 +39,14 @@ func (s *service) localPaths() []string {
 			add(p)
 		}
 	}
+	if m := s.config.Speech; m != nil {
+		add(m.Path)
+		add(m.Library)
+	}
+	if s.speech != nil {
+		add(s.speech.Path)
+		add(s.speech.Library)
+	}
 	if s.image != nil {
 		for _, f := range s.image.Files {
 			add(f.Path)

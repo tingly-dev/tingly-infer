@@ -31,10 +31,12 @@ import (
 // Replicas lists independent instances; empty means one instance using
 // Options. Llama GPU instances without GPUDevice are placed automatically,
 // restricted to AutoDevices when it is not empty. Image selects a multi-file
-// diffusion model and is mutually exclusive with Path.
+// diffusion model; Speech selects a whisper.cpp transcription model; both are
+// mutually exclusive with Path and each other.
 type ModelConfig struct {
 	ID, Path                        string
 	Image                           *ImageModel
+	Speech                          *SpeechModel
 	Options                         CPUOptions
 	Replicas                        []Replica
 	AutoDevices                     []string
@@ -99,9 +101,10 @@ type ManagedStatus struct {
 	Replicas []ManagedStatus `json:"replicas,omitempty"`
 	// Vision and Audio are true when the replica's projector declares that
 	// encoder, also before its first load. Runtime.Capabilities confirms a
-	// load.
-	Vision bool `json:"vision,omitempty"`
-	Audio  bool `json:"audio,omitempty"`
+	// load. Transcriptions marks a speech model before its first load.
+	Vision         bool `json:"vision,omitempty"`
+	Audio          bool `json:"audio,omitempty"`
+	Transcriptions bool `json:"transcriptions,omitempty"`
 }
 
 // ModelCapabilities advertises a managed model before and after it is loaded.
@@ -112,7 +115,7 @@ func (s ManagedStatus) ModelCapabilities() server.ModelCap {
 	if len(s.Replicas) > 0 {
 		return s.Replicas[0].ModelCapabilities()
 	}
-	return server.ModelCap{Vision: s.Vision, Audio: s.Audio}
+	return server.ModelCap{Vision: s.Vision, Audio: s.Audio, Transcriptions: s.Transcriptions}
 }
 
 // RouteStatus counts routing decisions that selected one replica by reason.
@@ -191,6 +194,8 @@ type managed struct {
 	obs *observe.Recorder
 	// imageStats likewise outlives loads for image replicas.
 	imageStats *imageStatsState
+	// speechStats outlives loads for speech replicas.
+	speechStats *speechStatsState
 	// routes counts successful route decisions that selected this replica.
 	routes routeStats
 }
@@ -200,7 +205,8 @@ type managed struct {
 type service struct {
 	config ModelConfig
 	info   model.Info
-	image  *ImageSpec // set for diffusion services, nil for text
+	image  *ImageSpec  // set for diffusion services, nil for text
+	speech *SpeechSpec // set for whisper services, nil otherwise
 	// embedding reports that the selected backend can produce vectors. It is
 	// false for a pooled checkpoint on GoInfer, which only chat can serve.
 	embedding bool
@@ -247,6 +253,8 @@ type Manager struct {
 	// fields so tests can substitute a fake engine.
 	openImage    func(spec ImageSpec, o CPUOptions) (*endpoint, error)
 	resolveImage func(cfg ModelConfig) (ImageSpec, error)
+	// resolveSpeech is the whisper counterpart.
+	resolveSpeech func(cfg ModelConfig) (SpeechSpec, error)
 }
 
 // ReloadResult lists model IDs by how Reload treated them. Generation starts
@@ -363,7 +371,7 @@ func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, e
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	return newManager(configs, maxLoaded, &Manager{
 		gpus: llamacpp.LlamaGPUs, probe: probeGPUs, open: loadEndpoint, resolve: resolveSpec,
-		openImage: loadImageModel, resolveImage: ResolveImageModel,
+		openImage: loadImageModel, resolveImage: ResolveImageModel, resolveSpeech: ResolveSpeechModel,
 	})
 }
 
@@ -415,6 +423,15 @@ func (m *Manager) services(configs []ModelConfig) ([]*service, error) {
 	for _, cfg := range configs {
 		if cfg.Image != nil {
 			svc, err := m.imageService(cfg, seen)
+			if err != nil {
+				return nil, err
+			}
+			seen[svc.config.ID] = true
+			out = append(out, svc)
+			continue
+		}
+		if cfg.Speech != nil {
+			svc, err := m.speechService(cfg, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -526,12 +543,59 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 	return svc, nil
 }
 
+// speechService validates one whisper descriptor. Every replica runs an
+// independent supervised worker, because whisper.cpp's ggml build never
+// shares the host address space with llama.cpp.
+func (m *Manager) speechService(cfg ModelConfig, seen map[string]bool) (*service, error) {
+	base, err := speechOptions(cfg.Options)
+	if err != nil {
+		return nil, fmt.Errorf("model %q: %w", cfg.ID, err)
+	}
+	spec, err := m.resolveSpeech(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Options = base
+	if cfg.ID == "" {
+		cfg.ID = spec.ID
+	}
+	if strings.TrimSpace(cfg.ID) != cfg.ID || cfg.ID == "" || seen[cfg.ID] || cfg.KeepAlive < 0 || cfg.Persistent && cfg.KeepAlive != 0 || len(cfg.Replicas) > MaxReplicas {
+		return nil, fmt.Errorf("invalid or duplicate model configuration %q", cfg.ID)
+	}
+	replicas := cfg.Replicas
+	if len(replicas) == 0 {
+		replicas = []Replica{{}}
+	}
+	svc := &service{config: cfg, info: model.Info{ID: spec.ID, SHA256: spec.Digest, Architecture: "whisper"}, speech: &spec}
+	for i := range replicas {
+		opts, err := speechOptions(base)
+		if err != nil {
+			return nil, fmt.Errorf("model %q replica %d: %w", cfg.ID, i, err)
+		}
+		e := &managed{svc: svc, index: i, options: opts, obs: new(observe.Recorder), speechStats: newSpeechStatsState()}
+		e.prepare = func() (loader, error) {
+			// Recheck the model digest before a cold start.
+			s, err := m.resolveSpeech(cfg)
+			if err != nil {
+				return nil, err
+			}
+			if s.Digest != svc.speech.Digest {
+				return nil, errors.New("registered speech model changed, reload the configuration")
+			}
+			return func([]string) (*endpoint, error) { return loadSpeechModel(s, opts) }, nil
+		}
+		svc.replicas = append(svc.replicas, e)
+	}
+	return svc, nil
+}
+
 // newHandler requires mu or exclusive access. Routes resolve the service on
 // each request, so only the advertised list belongs to this generation.
 func (m *Manager) newHandler() http.Handler {
 	routes := make(map[string]server.Run, len(m.models))
 	images := map[string]server.ImageRun{}
 	embeddings := map[string]server.EmbedRun{}
+	speech := map[string]server.SpeechRun{}
 	caps := make(map[string]server.ModelCap, len(m.models))
 	for id, svc := range m.models {
 		c := server.ModelCap{Embeddings: svc.embedding}
@@ -539,6 +603,9 @@ func (m *Manager) newHandler() http.Handler {
 		case svc.image != nil:
 			images[id] = m.imageRoute(id)
 			c.Images = true
+		case svc.speech != nil:
+			speech[id] = m.speechRoute(id)
+			c.Transcriptions = true
 		case svc.info.EmbeddingOnly:
 			// Encoder-only checkpoints have no chat template.
 			embeddings[id] = m.embedRoute(id)
@@ -551,7 +618,7 @@ func (m *Manager) newHandler() http.Handler {
 		}
 		caps[id] = c
 	}
-	return server.HandlerWithModels(routes, images, embeddings, caps, m.Status, m.WriteMetrics, func(h map[string]any) {
+	return server.HandlerWithSpeechModels(routes, images, embeddings, speech, caps, m.Status, m.WriteMetrics, func(h map[string]any) {
 		m.mu.Lock()
 		generation, draining := m.generation, m.draining()
 		m.mu.Unlock()
@@ -644,6 +711,7 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			agg.Unloads += s.Unloads
 			agg.Vision = agg.Vision || s.Vision
 			agg.Audio = agg.Audio || s.Audio
+			agg.Transcriptions = agg.Transcriptions || s.Transcriptions
 			agg.LoadMillis = max(agg.LoadMillis, s.LoadMillis)
 			if s.LastRelease.After(agg.LastRelease) {
 				agg.LastRelease = s.LastRelease
@@ -696,12 +764,13 @@ func (m *Manager) replicaStatus(e *managed) ManagedStatus {
 		v := e.ep.status()
 		s.Runtime = &v
 	}
-	if e.svc != nil && e.svc.image == nil {
+	if e.svc != nil && e.svc.image == nil && e.svc.speech == nil {
 		o := effectiveOptions(e.options)
 		s.Options = &o
 	}
 	s.Vision = e.svc != nil && e.svc.info.Vision
 	s.Audio = e.svc != nil && e.svc.info.Audio
+	s.Transcriptions = e.svc != nil && e.svc.speech != nil
 	s.Route = &RouteStatus{CacheHits: e.routes.CacheHit, LeastLoaded: e.routes.LeastLoaded,
 		Affinity: e.routes.Affinity, EstimatedSavedTokens: e.routes.SavedTokens}
 	return s
@@ -775,6 +844,9 @@ func (m *Manager) serve(ctx context.Context, svc *service, msgs []contracts.Mess
 	}()
 	if svc.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: model %q generates images", ErrUnsupported, svc.config.ID)
+	}
+	if svc.speech != nil {
+		return contracts.Result{}, fmt.Errorf("%w: model %q transcribes audio", ErrUnsupported, svc.config.ID)
 	}
 	if svc.info.EmbeddingOnly {
 		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, svc.config.ID)
@@ -1221,6 +1293,10 @@ func (m *Manager) start(e *managed, f *flight) {
 			// Keep image counters across idle unloads and reloads.
 			ep.image.stats = e.imageStats
 			e.status.Probe = ep.image.probe
+		}
+		if ep.speech != nil && e.speechStats != nil {
+			// Keep speech counters across idle unloads and reloads.
+			ep.speech.stats = e.speechStats
 		}
 		e.status.LoadError = ""
 		e.ep = ep

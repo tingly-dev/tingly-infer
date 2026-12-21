@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -39,17 +40,18 @@ const (
 // Frame is the only wire type. Fields irrelevant to Op are left empty, which
 // gob does not transmit.
 type Frame struct {
-	ID     uint64
-	Op     Op
-	Method string
-	Token  string
-	Body   []byte // JSON payload of control calls and status snapshots
-	Chat   *ChatRequest
-	Image  *ImageRequest
-	Embed  *EmbedRequest
-	Event  *Event
-	Reply  *Reply
-	Err    *Error
+	ID         uint64
+	Op         Op
+	Method     string
+	Token      string
+	Body       []byte // JSON payload of control calls and status snapshots
+	Chat       *ChatRequest
+	Image      *ImageRequest
+	Embed      *EmbedRequest
+	Transcribe *TranscribeRequest
+	Event      *Event
+	Reply      *Reply
+	Err        *Error
 }
 
 // ChatRequest is one native generation call. gob skips the callbacks and
@@ -146,6 +148,40 @@ type EmbedReply struct {
 	Sample       observe.Sample
 }
 
+// TranscribeRequest is one whole-file transcription. Audio is the encoded
+// WAV or MP3 input; decoding and resampling to whisper.cpp's 16 kHz mono
+// float32 happen in the child, which already holds the model. The child
+// applies the model's encoded-size and duration limits from its load spec.
+// Prompt conditions the decoder and Language is an ISO 639-1 code, empty for
+// detection. Translate asks for English output.
+type TranscribeRequest struct {
+	Audio        []byte
+	Language     string
+	Prompt       string
+	Translate    bool
+	TranslateSet bool // Translate was set by the request, so false overrides the model default
+	Temperature  float64
+	RequestID    string // host correlation id, for worker logs and traces
+}
+
+// TranscribeSegment is one transcribed span with whisper.cpp's centisecond
+// timestamps.
+type TranscribeSegment struct {
+	Text       string
+	Start, End time.Duration
+}
+
+// TranscribeReply completes a transcription call. Audio is the decoded length
+// after resampling, not the encoded input size.
+type TranscribeReply struct {
+	Text     string
+	Language string
+	Task     string
+	Segments []TranscribeSegment
+	Audio    time.Duration
+	Sample   observe.Sample
+}
+
 // The per-call event queue on the host needs no bound of its own: a
 // generation produces at most a few events per token and its tokens are
 // bounded by the context window.
@@ -181,14 +217,16 @@ type Event struct {
 	Image *ImageProgress
 }
 
-// Reply completes a chat, image or embedding call, also when it failed.
+// Reply completes a chat, image, embedding or transcription call, also when it
+// failed.
 type Reply struct {
-	Result  contracts.Result
-	Session string         // handle published by the child's session pool
-	Sample  observe.Sample // the child's own timings of the request
-	Status  []byte         // status snapshot after the request
-	Image   *ImageReply    // output of an image call
-	Embed   *EmbedReply    // output of an embedding call
+	Result     contracts.Result
+	Session    string         // handle published by the child's session pool
+	Sample     observe.Sample // the child's own timings of the request
+	Status     []byte         // status snapshot after the request
+	Image      *ImageReply    // output of an image call
+	Embed      *EmbedReply    // output of an embedding call
+	Transcribe *TranscribeReply
 }
 
 // Error carries a failure and a code the host maps back to a sentinel. Detail

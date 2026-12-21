@@ -73,7 +73,22 @@ tingly-infer setup --model whisper-small --yes      # download and verify the gg
 task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
 ```
 
-The CLI decodes WAV or MP3, resamples to 16 kHz mono and prints timestamped segments. `PLAIN=1` prints only the text, `JSON=1` emits a machine-readable object, and `BEAM=`/`THREADS=` tune decoding. The prebuilt runtime is CPU-only and covers Linux amd64/arm64 and Windows amd64; macOS builds the pinned source with CMake, as described in [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库). There is no HTTP transcription endpoint yet.
+The CLI decodes WAV or MP3, resamples to 16 kHz mono and prints timestamped segments. `PLAIN=1` prints only the text, `JSON=1` emits a machine-readable object, and `BEAM=`/`THREADS=` tune decoding. The prebuilt runtime is CPU-only and covers Linux amd64/arm64 and Windows amd64; macOS builds the pinned source with CMake, as described in [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库).
+
+The same model can be served over HTTP. Whisper always runs in a supervised worker process, because its ggml build cannot share an address space with llama.cpp:
+
+```sh
+tingly-infer -speech ~/.tingly-infer/models/whisper-small/model.bin \
+  -speech-lib lib/whisper/b5907/linux-amd64-cpu -speech-threads 4 -port 18191
+
+curl -X POST http://127.0.0.1:18191/v1/audio/transcriptions \
+  --form-string model=whisper-small \
+  --form-string response_format=verbose_json \
+  -F file=@benchmark/media/audio-quick-brown-fox.wav
+# {"task":"transcribe","language":"en","duration":2.965,"text":"The quick brown fox jumps over the lazy dog.", ...}
+```
+
+In an InferenceService file the same model uses a `speech:` block (`path`, `library`, `threads`, `language`, `maxBytes`, `maxSeconds`). `json`, `text` and `verbose_json` are supported; `srt`/`vtt` return 400. See [Speech to text](.design/audio.md#服务集成第二阶段).
 
 ### 4. Embed it in Go
 
@@ -122,7 +137,7 @@ func main() {
 | Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
 | OCR and documents | Qwen2.5-VL-3B through the same mtmd path: `task ocr` reads one image, and the `ocr` eval suite covers English, Chinese and simple tables. | [OCR](GUIDE.md#ocrqwen25-vl) |
 | Audio | mtmd audio projectors; pure-Go WAV and MP3 decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
-| Speech to text | Whisper ggml models through whisper.cpp; WAV/MP3 decoding, language detection and segment timestamps. | [Speech to text](GUIDE.md#语音转文字whisper) |
+| Speech to text | Whisper ggml models through whisper.cpp; WAV/MP3 decoding, language detection, segment timestamps and `/v1/audio/transcriptions`; each instance runs in a supervised worker. | [Speech to text](GUIDE.md#语音转文字whisper) |
 | Embeddings and rerank | `/v1/embeddings` with L2-normalized vectors; `/v1/rerank` cosine ranking (embedding-based, not a cross-encoder). | [Embeddings](GUIDE.md#嵌入模型与-v1embeddings) · [Rerank](.design/generation.md#重排-v1rerank) |
 | Image generation and editing | `/v1/images/generations` and multipart `/v1/images/edits`; text-to-image, img2img and masked repaint. | [Image design](.design/image.md) |
 | Batch | `BatchChat`/`Manager.BatchChat` and `/v1/batches`: per-item errors, deadlines, priority and token chunking. | [Batch inference](.design/control.md#批量推理) |
@@ -153,7 +168,7 @@ flowchart LR
   end
 ```
 
-**Edge and protocols.** In production, Tingly Box (TB) is the gateway: it owns API tokens, tenants, routing, quotas and public protocol conversion. Infer does not duplicate that. Standalone, Infer exposes loopback HTTP (OpenAI Chat, completions, embeddings, rerank and images). Its Go contract is Anthropic Messages shaped: system blocks, content blocks, `cache_control`, thinking, stop sequences and usage are first-class fields. TB maps both OpenAI Chat and Anthropic Messages onto the same runtime, so one worker serves both kinds of client.
+**Edge and protocols.** In production, Tingly Box (TB) is the gateway: it owns API tokens, tenants, routing, quotas and public protocol conversion. Infer does not duplicate that. Standalone, Infer exposes loopback HTTP (OpenAI Chat, completions, embeddings, rerank, images and audio transcriptions). Its Go contract is Anthropic Messages shaped: system blocks, content blocks, `cache_control`, thinking, stop sequences and usage are first-class fields. TB maps both OpenAI Chat and Anthropic Messages onto the same runtime, so one worker serves both kinds of client.
 
 **Management layer.** This is the product. A model registry loads, preloads or evicts models; admission and scheduling assign parallel slots, queue positions and priorities; the cache layer handles explicit sessions, automatic prefixes, `cache_control` pins and host/disk KV offload; replicas route by load and cache locality; resource ledgers enforce VRAM, host memory and context limits; isolation supervises native workers.
 
@@ -211,7 +226,7 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 | Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
 | Vision | SmolVLM-256M + mmproj; Qwen2.5-VL-3B + mmproj for OCR | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
 | Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV and MP3 in the no-CGO build; AAC unsupported; audio and images cannot be mixed. |
-| Speech to text | Whisper Base/Small/Large-v3 Turbo (ggml) | whisper.cpp | WAV/MP3 only; CPU runtime prebuilt for Linux and Windows; macOS builds from source; no HTTP transcription endpoint yet. |
+| Speech to text | Whisper Base/Small/Large-v3 Turbo (ggml) | whisper.cpp | WAV/MP3 only; `/v1/audio/transcriptions` (json, text, verbose_json); CPU runtime prebuilt for Linux and Windows; macOS builds from source; srt/vtt not supported. |
 | Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
 | Images | SD-Turbo (CPU); Qwen-Image and Qwen-Image-Edit (GPU) | stable-diffusion.cpp | Qwen-Image targets a 24 GB-class GPU (Q8_0 full residency needs 40–48 GB) with 11–17 GiB of weights; not validated on GPU here. |
 | LoRA | A 2 MiB r=8 adapter on Qwen2.5-0.5B | llama.cpp | llama backend only; output changes, scale 0 equals the base model. |

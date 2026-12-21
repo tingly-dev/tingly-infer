@@ -63,6 +63,9 @@ type Capabilities struct {
 	// Image marks a diffusion model. Chat rejects it and GenerateImage
 	// rejects text models.
 	Image bool `json:"image,omitempty"`
+	// Speech marks a whisper.cpp transcription model. Chat and embeddings
+	// reject it; Transcribe serves it in a supervised worker.
+	Speech bool `json:"speech,omitempty"`
 	// Embedding reports that Embed is available. EmbeddingOnly additionally
 	// means the checkpoint has no chat template, so Chat rejects it.
 	Embedding     bool `json:"embedding,omitempty"`
@@ -128,6 +131,8 @@ type Status struct {
 	Adapters []AdapterStatus `json:"lora_adapters,omitempty"`
 	// Image is set for diffusion endpoints instead of the chat-context fields.
 	Image *ImageStatus `json:"image,omitempty"`
+	// Speech is set for whisper transcription endpoints.
+	Speech *SpeechStatus `json:"speech,omitempty"`
 	// Worker is set for isolated instances. Cache, session and batch fields
 	// then come from the worker and reset when it restarts.
 	Worker *WorkerStatus `json:"worker,omitempty"`
@@ -176,11 +181,12 @@ func effectiveOptions(o CPUOptions) RuntimeOptionsStatus {
 // ModelCapabilities advertises the features of this endpoint on /v1/models.
 func (s Status) ModelCapabilities() server.ModelCap {
 	return server.ModelCap{
-		Chat:       !s.Capabilities.Image && !s.Capabilities.EmbeddingOnly,
-		Embeddings: s.Capabilities.Embedding,
-		Images:     s.Capabilities.Image,
-		Vision:     s.Capabilities.Vision,
-		Audio:      s.Capabilities.Audio,
+		Chat:           !s.Capabilities.Image && !s.Capabilities.Speech && !s.Capabilities.EmbeddingOnly,
+		Embeddings:     s.Capabilities.Embedding,
+		Images:         s.Capabilities.Image,
+		Transcriptions: s.Capabilities.Speech,
+		Vision:         s.Capabilities.Vision,
+		Audio:          s.Capabilities.Audio,
 	}
 }
 
@@ -423,6 +429,9 @@ func (e *endpoint) snapshotStatus() Status {
 	if e.image != nil {
 		return e.image.status(e)
 	}
+	if e.speech != nil {
+		return e.speech.status(e)
+	}
 	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
 		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
 	// Copy the shared estimate: status readers get a snapshot they may modify
@@ -550,6 +559,9 @@ func (e *endpoint) check(msgs []contracts.Message, opt contracts.ChatOptions, st
 func (e *endpoint) run(ctx context.Context, msgs []contracts.Message, opt contracts.ChatOptions, emit func(string) error, s contracts.SessionRequest) (result contracts.Result, err error) {
 	if e.image != nil {
 		return contracts.Result{}, fmt.Errorf("%w: image model cannot serve chat", ErrUnsupported)
+	}
+	if e.speech != nil {
+		return contracts.Result{}, fmt.Errorf("%w: speech model cannot serve chat", ErrUnsupported)
 	}
 	if e.caps.EmbeddingOnly {
 		return contracts.Result{}, fmt.Errorf("%w: model %q serves embeddings only", ErrUnsupported, e.spec.ID)
@@ -815,6 +827,7 @@ type endpoint struct {
 	close        func() error
 	remote       *remote            // isolated instance, nil in-process
 	image        *imageBackend      // diffusion instance, nil for chat
+	speech       *speechBackend     // whisper transcription instance, always remote
 	digests      *model.DigestCache // process-local digest cache, nil in strict mode
 	admin        adminCounters      // operator cache action counters
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
+	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -314,6 +315,62 @@ func runBundleExport(args []string, out io.Writer) error {
 		}
 		plan.Packs = append(plan.Packs, bundle.Pack{
 			Kind: "sdcpp", Version: sdcpppack.Version, Target: t, Dir: dest,
+		})
+	}
+
+	// whisper.cpp runtimes referenced by speech models.
+	seenWhisper := map[string]bool{}
+	for i := range dep.configs {
+		cfg := &dep.configs[i]
+		if cfg.Speech == nil || cfg.Speech.Library == "" {
+			continue
+		}
+		if !selected[modelLabel(cfg.ID, i)] {
+			continue
+		}
+		lib := absPath(cfg.Speech.Library)
+		if seenWhisper[lib] {
+			continue
+		}
+		seenWhisper[lib] = true
+		if !within(rootDir, lib) {
+			fmt.Fprintf(out, "bundle export: whisper library %s is outside --root %s\n", cfg.Speech.Library, rootDir)
+			return exitStatus(1)
+		}
+		t := tripleName(filepath.Base(lib))
+		if t == "" {
+			fmt.Fprintf(out, "bundle export: whisper library %s has no runtime triple in its name\n", cfg.Speech.Library)
+			return exitStatus(1)
+		}
+		rel, err := filepath.Rel(rootDir, lib)
+		if err != nil {
+			return err
+		}
+		dest := filepath.ToSlash(rel)
+		configMap[lib] = relFrom(filepath.Dir(configAbs), lib)
+		if *excludeLibs {
+			continue
+		}
+		files, links, err := whisperRuntime(lib)
+		if err != nil {
+			fmt.Fprintf(out, "bundle export: %s\n", err)
+			return exitStatus(1)
+		}
+		component := "whisper:" + whisperpack.Version + ":" + t
+		for _, name := range files {
+			plan.Files = append(plan.Files, bundle.File{
+				Local: filepath.Join(lib, name), Dest: dest + "/" + name,
+				Role: "runtime", Component: component,
+			})
+		}
+		for name, target := range links {
+			plan.Links = append(plan.Links, bundle.Link{
+				Dest: dest + "/" + name, Target: target,
+				Role: "runtime", Component: component,
+			})
+		}
+		plan.Packs = append(plan.Packs, bundle.Pack{
+			Kind: "whisper", Version: whisperpack.Version, Target: t, Dir: dest,
 		})
 	}
 
@@ -654,6 +711,11 @@ func prepareConfig(data []byte, cfgDir string, selected map[string]bool, paths m
 				rewrite(mapGet(image, key))
 			}
 		}
+		if speech := mapGet(item, "speech"); speech != nil {
+			for _, key := range []string{"path", "library"} {
+				rewrite(mapGet(speech, key))
+			}
+		}
 	}
 	if !changed {
 		return data, false, nil
@@ -714,10 +776,22 @@ func flatRuntime(dir, kind string) ([]string, error) {
 // symlink chains such as libggml.so -> libggml.so.1 -> libggml.so.1.0.0, so
 // symlinks become manifest links (import creates hard links) rather than tar
 // symlink entries, which the installer refuses.
-func sdcppRuntime(dir string) (files []string, links map[string]string, err error) {
+func sdcppRuntime(dir string) ([]string, map[string]string, error) {
+	return symlinkRuntime(dir, "stable-diffusion.cpp", sdcpppack.LibraryName(filepath.Base(dir)))
+}
+
+func whisperRuntime(dir string) ([]string, map[string]string, error) {
+	return symlinkRuntime(dir, "whisper", whisperpack.LibraryName(filepath.Base(dir)))
+}
+
+// symlinkRuntime lists a managed pack whose archives use symlink chains such
+// as libggml.so -> libggml.so.1 -> libggml.so.1.0.0. Symlinks become manifest
+// links (import creates hard links) rather than tar symlink entries, which the
+// installer refuses.
+func symlinkRuntime(dir, kind, library string) (files []string, links map[string]string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("%s runtime %s: %w", kind, dir, err)
 	}
 	regular := map[string]bool{}
 	raw := map[string]string{}
@@ -736,16 +810,16 @@ func sdcppRuntime(dir string) (files []string, links map[string]string, err erro
 				return nil, nil, err
 			}
 			if target == "" || target == "." || target == ".." || strings.ContainsAny(target, "/\\:\x00") {
-				return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: unsafe symlink %s -> %s", dir, name, target)
+				return nil, nil, fmt.Errorf("%s runtime %s: unsafe symlink %s -> %s", kind, dir, name, target)
 			}
 			raw[name] = target
 		default:
-			return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: unexpected entry %s", dir, name)
+			return nil, nil, fmt.Errorf("%s runtime %s: unexpected entry %s", kind, dir, name)
 		}
 	}
-	if !regular[sdcpppack.LibraryName(filepath.Base(dir))] {
-		if _, ok := raw[sdcpppack.LibraryName(filepath.Base(dir))]; !ok {
-			return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: missing %s", dir, sdcpppack.LibraryName(filepath.Base(dir)))
+	if !regular[library] {
+		if _, ok := raw[library]; !ok {
+			return nil, nil, fmt.Errorf("%s runtime %s: missing %s", kind, dir, library)
 		}
 	}
 	links = make(map[string]string, len(raw))
@@ -753,7 +827,7 @@ func sdcppRuntime(dir string) (files []string, links map[string]string, err erro
 		cur := target
 		for hops := 0; ; hops++ {
 			if hops > len(raw) {
-				return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: symlink cycle at %s", dir, name)
+				return nil, nil, fmt.Errorf("%s runtime %s: symlink cycle at %s", kind, dir, name)
 			}
 			if next, ok := raw[cur]; ok {
 				cur = next
@@ -762,7 +836,7 @@ func sdcppRuntime(dir string) (files []string, links map[string]string, err erro
 			break
 		}
 		if !regular[cur] {
-			return nil, nil, fmt.Errorf("stable-diffusion.cpp runtime %s: symlink %s -> %s does not end at a regular file", dir, name, target)
+			return nil, nil, fmt.Errorf("%s runtime %s: symlink %s -> %s does not end at a regular file", kind, dir, name, target)
 		}
 		links[name] = cur
 	}

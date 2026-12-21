@@ -20,6 +20,7 @@ type metricSource struct {
 	status         *Status        // nil while not loaded
 	obs            *observe.Recorder
 	image          *imageStatsState   // image counters, survive unloading
+	speech         *speechStatsState  // speech counters, survive unloading
 	digests        *model.DigestCache // process-wide cache, emitted once
 }
 
@@ -56,7 +57,7 @@ func (m *Manager) WriteMetrics(w io.Writer) error {
 	for _, id := range slices.Sorted(maps.Keys(m.models)) {
 		for _, e := range m.models[id].replicas {
 			s := m.replicaStatus(e)
-			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats, digests: e.options.digestCache})
+			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats, speech: e.speechStats, digests: e.options.digestCache})
 		}
 	}
 	m.mu.Unlock()
@@ -73,7 +74,7 @@ func endpointSources(routes map[string]*endpoint) []metricSource {
 	for _, id := range slices.Sorted(maps.Keys(routes)) {
 		e := routes[id]
 		s := e.status()
-		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e), digests: e.digests})
+		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e), speech: speechStatsOf(e), digests: e.digests})
 	}
 	return src
 }
@@ -83,6 +84,13 @@ func imageStatsOf(e *endpoint) *imageStatsState {
 		return nil
 	}
 	return e.image.stats
+}
+
+func speechStatsOf(e *endpoint) *speechStatsState {
+	if e.speech == nil {
+		return nil
+	}
+	return e.speech.stats
 }
 
 func boolGauge(b bool) float64 {
@@ -301,6 +309,23 @@ func addSource(x *observe.Exposition, src metricSource) {
 		x.Histogram("tingly_infer_image_vae_seconds", "VAE decode from the last sampling step to the returned images.", s.VAE, l...)
 		x.Histogram("tingly_infer_image_step_seconds", "Duration of one sampling step.", s.StepSeconds, l...)
 		x.Histogram("tingly_infer_image_duration_seconds", "Wall time of an image request, including encoding and VAE.", s.Duration, l...)
+	}
+
+	// Speech counters live on the replica, so they survive idle unloading.
+	if src.speech != nil {
+		s := src.speech.snapshot()
+		for _, o := range []struct {
+			name string
+			n    uint64
+		}{{"ok", s.OK}, {"error", s.Failed}, {"busy", s.Busy}, {"canceled", s.Canceled}} {
+			x.Counter("tingly_infer_speech_requests_total", "Finished transcription requests by outcome.", float64(o.n), with("outcome", o.name)...)
+		}
+		c("speech_audio_seconds", "Decoded audio processed by successful transcriptions.", s.AudioSeconds)
+		c("speech_segments", "Segments returned by successful transcriptions.", float64(s.Segments))
+		x.Histogram("tingly_infer_speech_queue_wait_seconds", "Admission queue wait of every transcription request.", s.QueueWait, l...)
+		x.Histogram("tingly_infer_speech_load_wait_seconds", "Time transcription requests waited for a cold model load.", s.LoadWait, l...)
+		x.Histogram("tingly_infer_speech_transcribe_seconds", "Native whisper.cpp time of transcription requests.", s.Transcribe, l...)
+		x.Histogram("tingly_infer_speech_duration_seconds", "Wall time of a transcription request, including decoding.", s.Duration, l...)
 	}
 
 	if placement != nil {

@@ -1,6 +1,7 @@
 package whisper
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -186,6 +187,10 @@ type Context struct {
 	lib    *Library
 	handle uintptr
 	mu     sync.Mutex
+	// id identifies the context to the abort callback registered in
+	// TranscribeContext; abortCtx points at that call's context while it runs.
+	id       uint64
+	abortCtx atomic.Pointer[context.Context]
 }
 
 // NewContext loads the whisper.cpp model at modelPath (a ggml .bin or .gguf
@@ -201,7 +206,9 @@ func (l *Library) NewContext(modelPath string, params ContextParams) (*Context, 
 	if h == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrModelLoad, modelPath)
 	}
-	return &Context{lib: l, handle: h}, nil
+	c := &Context{lib: l, handle: h}
+	c.registerAbort()
+	return c, nil
 }
 
 // Close frees the native context. It is safe to call more than once.
@@ -212,6 +219,7 @@ func (c *Context) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.handle != 0 {
+		c.unregisterAbort()
 		c.lib.api.freeContext(c.handle)
 		c.handle = 0
 	}
@@ -319,6 +327,11 @@ func (c *Context) Transcribe(samples []float32, p Params) (Result, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.transcribe(samples, p)
+}
+
+// transcribe is Transcribe with c.mu held.
+func (c *Context) transcribe(samples []float32, p Params) (Result, error) {
 	if c.handle == 0 {
 		return Result{}, ErrClosed
 	}
@@ -338,6 +351,7 @@ func (c *Context) Transcribe(samples []float32, p Params) (Result, error) {
 		strategy = samplingBeamSearch
 	}
 	params, pinned := c.lib.api.defaultFullParams(strategy).apply(p, strategy)
+	params.abortCallback, params.abortCallbackUserData = abortTarget(c)
 	rc := c.lib.api.full(c.handle, params, samples)
 	// The C call reads the strings and samples only during the call.
 	runtime.KeepAlive(pinned)

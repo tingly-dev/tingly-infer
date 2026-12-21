@@ -24,6 +24,9 @@ var workerOpen = openWorkerModel
 // text fake.
 var workerOpenImage = loadImageModel
 
+// workerOpenSpeech loads the whisper model of a worker.
+var workerOpenSpeech = openSpeechWorker
+
 // openWorkerModel resolves the file again and refuses a file that changed
 // since the host registered it. The projector is re-hashed too, so a swap
 // between the host's check and the child's load is caught.
@@ -83,7 +86,8 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 		}
 		var ep *endpoint
 		var err error
-		if req.Image != nil {
+		switch {
+		case req.Image != nil:
 			if err := VerifyImageSpec(req.Image.Spec); err != nil {
 				w.mu.Lock()
 				w.loading = false
@@ -91,7 +95,15 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 				return nil, err
 			}
 			ep, err = workerOpenImage(req.Image.Spec, req.Image.Options)
-		} else {
+		case req.Speech != nil:
+			if err := VerifySpeechSpec(req.Speech.Spec); err != nil {
+				w.mu.Lock()
+				w.loading = false
+				w.mu.Unlock()
+				return nil, err
+			}
+			ep, err = workerOpenSpeech(req.Speech.Spec, req.Speech.Options)
+		default:
 			ep, err = workerOpen(req)
 		}
 		w.mu.Lock()
@@ -229,6 +241,51 @@ func (w *worker) embed(ctx context.Context, req *isolate.EmbedRequest, _ func(*i
 	return reply, nil
 }
 
+// transcribe runs one whole-file transcription on the worker's whisper
+// context. A ticker sends progress frames while the native call runs, because
+// whisper.cpp does not report progress through the trace the chat and
+// embedding paths use.
+func (w *worker) transcribe(ctx context.Context, req *isolate.TranscribeRequest, send func(*isolate.Event) error) (*isolate.TranscribeReply, error) {
+	ep := w.endpoint()
+	if ep == nil || ep.speech == nil {
+		return nil, fmt.Errorf("%w: worker has no speech model", ErrClosed)
+	}
+	ctx = observe.WithRequestID(ctx, req.RequestID)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		t := time.NewTicker(isolate.ProgressEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				if err := send(&isolate.Event{Kind: isolate.EventProgress}); err != nil {
+					return
+				}
+			case <-stop:
+				return
+			}
+		}
+	}()
+	var translate *bool
+	if req.TranslateSet {
+		v := req.Translate
+		translate = &v
+	}
+	res, err := ep.transcribe(ctx, SpeechRequest{
+		Audio: req.Audio, Language: req.Language, Prompt: req.Prompt,
+		Translate: translate, Temperature: req.Temperature,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &isolate.TranscribeReply{Text: res.Text, Language: res.Language, Task: res.Task, Audio: res.Audio}
+	for _, s := range res.Segments {
+		out.Segments = append(out.Segments, isolate.TranscribeSegment{Text: s.Text, Start: s.Start, End: s.End})
+	}
+	return out, nil
+}
+
 // errorDetail attaches a structured image probe result to a failed load, so
 // the host can report it in status and /healthz.
 func errorDetail(err error) []byte {
@@ -256,7 +313,7 @@ func serveWorker() int {
 		return 2
 	}
 	w := &worker{}
-	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Embed: w.embed, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
+	err = isolate.Serve(conn, token, isolate.Handler{Control: w.control, Chat: w.chat, Image: w.image, Embed: w.embed, Transcribe: w.transcribe, Status: w.status, Code: errorCode, Detail: errorDetail}, 5*time.Second)
 	// The host closes the channel on idle unloading, reload and drain; that
 	// EOF is a normal worker exit, not a failure.
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, os.ErrClosed) {

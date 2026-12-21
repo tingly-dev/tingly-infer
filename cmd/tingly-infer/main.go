@@ -92,6 +92,11 @@ func run() error {
 	dir := flag.String("model-dir", "", "trusted directory of GGUF models")
 	config := flag.String("config", "", "Kubernetes-style InferenceService YAML file")
 	catalog := flag.String("models", "", "trusted JSON array of managed model configurations")
+	speechModel := flag.String("speech", "", "path to a whisper ggml model served at /v1/audio/transcriptions")
+	speechLib := flag.String("speech-lib", "", "trusted whisper.cpp library directory for -speech (default lib/whisper/<version>/<platform>)")
+	speechThreads := flag.Int("speech-threads", 0, "whisper decoder threads for -speech (0 keeps the library default)")
+	speechLanguage := flag.String("speech-language", "", "default language for -speech (empty detects it)")
+	speechMaxSeconds := flag.Int("speech-max-seconds", 0, "-speech audio duration limit (0 uses the built-in limit)")
 	lazy := flag.Bool("lazy", false, "load a single GGUF on first request")
 	keep := flag.Duration("keep-alive", 0, "unload a single GGUF after idle time, e.g. 5m")
 	tokenizer := flag.String("tokenizer", "tok512.bin", "path to stories260K tokenizer")
@@ -186,12 +191,23 @@ func run() error {
 	if key, ok := os.LookupEnv("TINGLY_INFER_API_KEY"); *trustIdentity && (!ok || strings.TrimSpace(key) == "") {
 		return errors.New("-trust-identity requires TINGLY_INFER_API_KEY")
 	}
-	managed := *catalog != "" || *lazy || *keep != 0
+	managed := *catalog != "" || *lazy || *keep != 0 || *speechModel != ""
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
 		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
 	}
 	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listGPUs || *list) {
 		return errors.New("managed models require serving mode without -model-dir")
+	}
+	if *speechModel == "" && (*speechLib != "" || explicit["speech-threads"] || explicit["speech-language"] || explicit["speech-max-seconds"]) {
+		return errors.New("-speech-lib and -speech-* require -speech")
+	}
+	if *speechModel != "" {
+		if *weights != "" || *config != "" || *catalog != "" || *lazy || *keep != 0 {
+			return errors.New("-speech serves one whisper model without -model, -config, -models, -lazy or -keep-alive")
+		}
+		if *speechMaxSeconds < 0 {
+			return errors.New("-speech-max-seconds must not be negative")
+		}
 	}
 	if explicit["parity-report"] && *paritySuite == "" {
 		return errors.New("-parity-report requires -parity")
@@ -208,7 +224,7 @@ func run() error {
 	if *replicas < 1 || *replicas > infer.MaxReplicas || *replicas > 1 && (!managed || *catalog != "") {
 		return fmt.Errorf("-replicas must be 1..%d and applies to a single -lazy or -keep-alive GGUF", infer.MaxReplicas)
 	}
-	if managed && *catalog == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") {
+	if managed && *catalog == "" && *speechModel == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") {
 		return errors.New("-lazy and -keep-alive require a GGUF -model")
 	}
 	if explicit["bench-suite"] {
@@ -402,7 +418,19 @@ func run() error {
 	}
 	if managed {
 		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned, AutoDevices: autoDevices}}
-		if *replicas > 1 {
+		if *speechModel != "" {
+			configs = []infer.ModelConfig{{
+				Speech: &infer.SpeechModel{
+					Path: *speechModel, Library: *speechLib, Threads: *speechThreads,
+					Language: *speechLanguage, MaxSeconds: *speechMaxSeconds,
+				},
+				Options: opts, Preload: true, PinnedOnly: *pinned,
+			}}
+			if *replicas > 1 {
+				configs[0].Replicas = make([]infer.Replica, *replicas)
+			}
+		}
+		if *replicas > 1 && *speechModel == "" {
 			configs[0].Replicas = make([]infer.Replica, *replicas)
 		}
 		if *catalog != "" {

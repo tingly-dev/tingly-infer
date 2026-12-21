@@ -522,6 +522,84 @@ spec:
 	m.Close()
 }
 
+func TestSpeechModelConfig(t *testing.T) {
+	body := `apiVersion: infer.tingly.dev/v1alpha1
+kind: InferenceService
+metadata: {name: speech}
+spec:
+  models:
+    - id: whisper-small
+      lifecycle: {keepAlive: 2m}
+      isolation: worker
+      speech:
+        path: ./ggml-small.bin
+        library: ./whisperlib
+        threads: 4
+        language: en
+        beamSize: 2
+        maxBytes: 1048576
+        maxSeconds: 60
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.yaml")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := readConfig(path, configFlags())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries[0].Speech == nil || entries[0].Path != "" || entries[0].Image != nil {
+		t.Fatalf("entry %+v", entries[0])
+	}
+	configs, err := resolveModels(path, entries, infer.CPUOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := configs[0].Speech
+	if sp == nil || sp.Path != filepath.Join(dir, "ggml-small.bin") || sp.Library != filepath.Join(dir, "whisperlib") {
+		t.Fatalf("speech config %+v", sp)
+	}
+	if sp.Threads != 4 || sp.Language != "en" || sp.BeamSize != 2 || sp.MaxBytes != 1048576 || sp.MaxSeconds != 60 {
+		t.Fatalf("speech fields %+v", sp)
+	}
+	if configs[0].KeepAlive != 2*time.Minute || configs[0].Options.Isolation == nil {
+		t.Fatalf("lifecycle %+v", configs[0])
+	}
+	// A speech block cannot be combined with a text path or an image block.
+	bad := strings.Replace(body, "id: whisper-small", "id: whisper-small\n      path: model.gguf", 1)
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted path alongside a speech block")
+	}
+	bad = strings.Replace(body, "speech:\n        path: ./ggml-small.bin", "image:\n        diffusion: ./sd.gguf", 1)
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConfig(path, configFlags()); err == nil {
+		t.Fatal("accepted an image block as speech")
+	}
+	// whisper runs on the CPU in a worker; a llama.cpp placement is rejected.
+	bad = strings.Replace(body, "isolation: worker", "isolation: worker\n      placement: {layers: 2}", 1)
+	if err := os.WriteFile(path, []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveModels(path, mustEntries(t, path), infer.CPUOptions{}, false); err == nil {
+		t.Fatal("accepted a placement on a speech model")
+	}
+}
+
+func mustEntries(t *testing.T, path string) []registration {
+	t.Helper()
+	entries, err := readConfig(path, configFlags())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
 func TestImageModelConfig(t *testing.T) {
 	body := `apiVersion: infer.tingly.dev/v1alpha1
 kind: InferenceService

@@ -454,6 +454,12 @@ func pressureFootprint(e *managed) uint64 {
 		}
 		return total
 	}
+	if e.svc.speech != nil {
+		if e.svc.speech.Size > 0 {
+			total += uint64(e.svc.speech.Size)
+		}
+		return total
+	}
 	add(e.svc.config.Path)
 	add(e.svc.config.Options.MMProj)
 	for _, a := range e.svc.config.Options.Adapters {

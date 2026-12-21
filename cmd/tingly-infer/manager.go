@@ -50,6 +50,7 @@ type registration struct {
 	Adapters   []adapterRegistration `json:"adapters"`
 	MMProj     string                `json:"mmproj,omitempty"`
 	Image      *infer.ImageModel     `json:"image,omitempty"`
+	Speech     *infer.SpeechModel    `json:"speech,omitempty"`
 	Preload    bool                  `json:"preload"`
 	Persistent bool                  `json:"persistent"`
 	KeepAlive  string                `json:"keep_alive"`
@@ -157,6 +158,54 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 				// GPU layers are a llama.cpp setting; image replicas carry
 				// only their placement.
 				cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode})
+			}
+			configs = append(configs, cfg)
+			continue
+		}
+		if r.Speech != nil {
+			if r.Path != "" || r.Image != nil {
+				return nil, fmt.Errorf("model %q must set exactly one of path, image or speech", r.ID)
+			}
+			if len(r.Adapters) > 0 || r.MMProj != "" || r.KVType != nil || r.Runtime != nil {
+				return nil, fmt.Errorf("model %q: adapters, mmproj, kvType and runtime are for a text model, not a speech block", r.ID)
+			}
+			// whisper.cpp runs on the CPU in a worker; a llama.cpp placement
+			// would be silently ignored, so reject it instead.
+			placed := r.Device != nil || r.Split != nil || r.Mode != nil || r.Layers != nil
+			for _, p := range r.Replicas {
+				placed = placed || p.Device != nil || p.Split != nil || p.Mode != nil || p.Layers != nil
+			}
+			if placed {
+				return nil, fmt.Errorf("model %q: placement is for llama.cpp models, not a speech block", r.ID)
+			}
+			if !filepath.IsAbs(r.Speech.Path) {
+				r.Speech.Path = filepath.Join(filepath.Dir(path), r.Speech.Path)
+			}
+			if r.Speech.Library != "" && !filepath.IsAbs(r.Speech.Library) {
+				r.Speech.Library = filepath.Join(filepath.Dir(path), r.Speech.Library)
+			}
+			cfg := infer.ModelConfig{Speech: r.Speech, ID: r.ID, Options: base, PinnedOnly: pinned, Preload: r.Preload, Persistent: r.Persistent}
+			cfg.KeepAlive, err = parseKeepAlive(r.KeepAlive)
+			if err != nil {
+				return nil, fmt.Errorf("invalid keep_alive for %q", r.ID)
+			}
+			if r.Isolation != nil {
+				hang := time.Duration(0)
+				if cfg.Options.Isolation != nil {
+					hang = cfg.Options.Isolation.HangTimeout
+				}
+				if *r.Isolation != "worker" {
+					hang = 0
+				}
+				if cfg.Options.Isolation, err = isolation(*r.Isolation, hang); err != nil {
+					return nil, fmt.Errorf("model %q: %w", r.ID, err)
+				}
+			}
+			if len(r.Replicas) > infer.MaxReplicas {
+				return nil, fmt.Errorf("at most %d replicas for %q", infer.MaxReplicas, r.ID)
+			}
+			for range r.Replicas {
+				cfg.Replicas = append(cfg.Replicas, infer.Replica{})
 			}
 			configs = append(configs, cfg)
 			continue
