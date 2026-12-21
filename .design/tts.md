@@ -68,7 +68,7 @@
 
 - [`llama/mtmd.go`](../llama/mtmd.go) 已能加载 mmproj、解码图像/音频、做 mtmd tokenize 与 chunk eval。
 - `llama/surface.yaml` 与 `script/llamagen` 负责固定 b13368 头文件、符号、结构布局和运行时自检；新增音频生成符号沿用同一机制。
-- [音频输入](generation.md#音频输入) 已有 WAV/MP3 解码与重采样，可复用于参考音频与输出格式校验。
+- [音频输入](generation.md#音频输入) 已有 WAV/MP3 解码与重采样，可复用于参考音频与输出格式校验；[语音转文字](audio.md) 已接入 whisper.cpp，可作为 TTS 输出的 ASR 回归。
 
 ## 最小验证（已完成）
 
@@ -120,7 +120,17 @@ prompt: 237ms, generation: 8.517s, total: 18.065s
 audio: 5.52 s (0.31x realtime), wrote .local/tts/out.wav (265004 bytes)
 ```
 
-8 线程同一输入：prompt 391 ms、generation 8.376 s、total 18.221 s、0.30x realtime。生成受内存带宽影响，增加线程的收益有限。固定种子下 8 线程与 24 线程的输出 WAV 逐字节相同（SHA-256 `c6e7f0fb…b4e5`），说明采样在给定种子下可复现；多次运行的耗时会有数秒波动（共享主机）。WAV 为 24 kHz、16-bit、单声道，RMS 4782（峰值 28765），非静音比例 0.512。命令没有设置 `-top-k`/`-top-p`，因此 codec predictor 使用模型默认 top-p 1.0；显式设置会改变输出长度与内容。**尚未做听感/ASR 转写验收**；这是下一步。
+8 线程同一输入：prompt 391 ms、generation 8.376 s、total 18.221 s、0.30x realtime。生成受内存带宽影响，增加线程的收益有限。固定种子下 8 线程与 24 线程的输出 WAV 逐字节相同（SHA-256 `c6e7f0fb…b4e5`），说明采样在给定种子下可复现；多次运行的耗时会有数秒波动（共享主机）。WAV 为 24 kHz、16-bit、单声道，RMS 4782（峰值 28765），非静音比例 0.512。命令没有设置 `-top-k`/`-top-p`，因此 codec predictor 使用模型默认 top-p 1.0；显式设置会改变输出长度与内容。
+
+用本仓库新接入的 whisper.cpp（[语音转文字](audio.md)）回写转写：
+
+```sh
+task whisper:fetch
+task whisper:transcribe MODEL=.local/whisper/ggml-base.bin \
+  AUDIO=.local/tts/out-seed4.wav WHISPER_LANG=en PLAIN=1 THREADS=16
+```
+
+输出为 `Hello from Tingli Infer. This is a test of the text to speech path.`，与输入只差 “tingly” 的拼写大小写。这说明音频是可理解的语音，而非噪声或截断；人耳听感与音色仍需主观验收。whisper-base 权重为 MIT，142 MB，未提交仓库。
 
 `task tts` 已加入 Taskfile，可带 `MODEL`、`MMPROJ`、`TEXT`、`OUT`、`SPEAKER`、`SPEAKER_TEXT` 与 `CLI_ARGS`。默认路径为 `.local/tts/…`，不提交权重。
 
