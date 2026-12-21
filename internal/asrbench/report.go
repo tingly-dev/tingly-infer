@@ -205,8 +205,8 @@ func (r Report) Metrics() []Metric {
 		prefix := "asr." + f.Name + "."
 		add(prefix+"load_ms", "ms", "lower", ToleranceLatency, f.LoadMS)
 		add(prefix+"transcribe_ms", "ms", "lower", ToleranceLatency, f.TranscribeMS)
-		add(prefix+"real_time_factor", "ratio", "lower", ToleranceThroughput, f.RealTimeFactor)
-		add(prefix+"total_real_time_factor", "ratio", "lower", ToleranceThroughput, f.TotalRealTimeFactor)
+		add(prefix+"real_time_factor", "", "lower", ToleranceThroughput, f.RealTimeFactor)
+		add(prefix+"total_real_time_factor", "", "lower", ToleranceThroughput, f.TotalRealTimeFactor)
 		add(prefix+"words_per_second", "words/s", "higher", ToleranceThroughput, f.WordsPerSecond)
 	}
 	if r.Process.PeakRSSMiB > 0 {

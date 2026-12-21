@@ -31,7 +31,7 @@ func TestLiveASRBench(t *testing.T) {
 	modelPath, model := liveModel(t, root)
 	libPath := strings.TrimSpace(os.Getenv("WHISPER_LIB"))
 	if libPath == "" {
-		libPath = whisperpack.Dir(runtime.GOOS + "-" + runtime.GOARCH + "-cpu")
+		libPath = filepath.Join(root, whisperpack.Dir(runtime.GOOS+"-"+runtime.GOARCH+"-cpu"))
 	}
 	if _, err := os.Stat(libPath); err != nil {
 		t.Skipf("whisper.cpp runtime not installed at %s: run `task whisper:fetch` (%v)", libPath, err)

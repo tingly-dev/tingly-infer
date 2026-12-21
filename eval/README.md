@@ -7,7 +7,7 @@ scores them with deterministic checks. Suites and recorded baselines live here:
 eval/
   suites/<name>.yaml           # test cases and checks (committed)
   baselines/<suite>.<model>.<engine>-<version>.json  # recorded scores, per-case results and fingerprint
-  perf/<model>.<hardware>-<engine>-<version>-<threads>t.json  # eval-perf and bench-mlx reports
+  perf/<model>.<hardware>-<engine>-<version>-<threads>t.json  # eval-perf, bench-mlx and ASR (whisper) reports
   fixtures/                    # small media fixtures for vision/audio suites
 ```
 
@@ -659,15 +659,17 @@ Flags:
 
 Baseline kind is auto-detected from the top-level `schema`
 (`tingly-infer/eval-baseline-v1` for quality baselines,
-`tingly-infer/eval-perf-v1` for performance reports, and
-`tingly-infer/bench-mlx-v1` for MLX graph benchmarks; schema-less legacy
-bench-mlx JSON files are also accepted and marked `legacy`). Malformed files and
-unknown schemas are rejected with the file path in the error. When one
-invocation mixes kinds, the terminal table and Markdown split into a quality
-section, a performance section and an MLX benchmarks section, and JSON carries
-them under `quality`, `perf` and `bench`. CSV holds exactly one table, so
-mixing kinds with `--format csv` is rejected with a clear error: select one
-kind with `--files` (for example `--files 'eval/perf/*.json'`) or use
+`tingly-infer/eval-perf-v1` for performance reports,
+`tingly-infer/bench-mlx-v1` for MLX graph benchmarks,
+`tingly-infer/tokenizer-bench-v1` for tokenizer benchmarks and
+`tingly-infer/asr-bench-v1` for Whisper transcription benchmarks; schema-less
+legacy bench-mlx JSON files are also accepted and marked `legacy`). Malformed
+files and unknown schemas are rejected with the file path in the error. When
+one invocation mixes kinds, the terminal table and Markdown split into a
+quality section, a performance section and benchmark sections, and JSON carries
+them under `quality`, `perf`, `bench`, `tokenizer` and `asr`. CSV holds exactly
+one table, so mixing kinds with `--format csv` is rejected with a clear error:
+select one kind with `--files` (for example `--files 'eval/perf/*.json'`) or use
 `--format md`/`json`.
 
 MLX benchmark reports (written by `task bench:mlx` to
@@ -676,6 +678,13 @@ set) show the model/repo/revision/family/quantization, engine version, OS
 version, hardware and service config header lines, plus per-prompt `ttft_ms`,
 `prefill_tokens_per_second`, `decode_tokens_per_second`, `mlx_peak_mib` and
 `rss_peak_mib` metrics (single sample each).
+
+Whisper transcription reports (written by `task whisper:bench` to
+`eval/perf/<model>.<hardware>-whisper-<release>-<threads>t.json`) show the
+whisper.cpp release and library load time, model/quant/runtime, hardware,
+load average and config, plus per-fixture `load_ms`, `transcribe_ms`,
+`real_time_factor`, `total_real_time_factor`, `words_per_second` and the
+process `peak_rss_mib`. See [`script/asrbench/README.md`](../script/asrbench/README.md).
 
 Quality tables have one row per baseline file with its label (duplicate labels
 get `#2` suffixes in Markdown/terminal/CSV too), filename, suite,

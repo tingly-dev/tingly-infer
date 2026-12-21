@@ -102,6 +102,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		model.Name = f.name
 	}
 	libPath := resolveLibrary(f.lib)
+	if !filepath.IsAbs(libPath) {
+		libPath = filepath.Join(root, libPath)
+	}
 
 	cfg := asrbench.DefaultConfig()
 	cfg.Root = root
