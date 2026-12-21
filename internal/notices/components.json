@@ -2,10 +2,10 @@
   "schema": 1,
   "summary": "Tingly Infer is an independent project. It is not affiliated with, endorsed by, or sponsored by the projects listed below; their names identify the components it loads or imports.",
   "summary_zh": "Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系；名称仅用于说明 Infer 加载或引用的组件。",
-  "bundling": "The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.",
-  "bundling_zh": "Infer 源码树与发行归档不包含编译后的原生库，也不包含任何模型权重；仓库中唯一的第三方源码是 `llama/headers/` 下原样保存的 llama.cpp 公共头文件，仅用于生成绑定。运行时 Infer 只从运维方控制的路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与安装器下载固定版本的上游构建，模型权重由你自行提供。可选的 `cpu` 容器镜像在构建时运行 `setup`，把固定版本的 llama.cpp 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件。",
-  "weights": "Model weights carry their own licences: for example Qwen models are Apache-2.0, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.",
-  "weights_zh": "模型权重适用其自身的许可：例如 Qwen 系列为 Apache-2.0，可选 `cpu` 镜像中的 SmolLM2 演示模型为 Apache-2.0，LLaMA 系列采用 Meta Llama 社区许可，部分模型还附带可接受使用或署名条款。除该演示模型外，Infer 不向你提供任何权重。请在模型自己的仓库中核对许可并确保合规。",
+  "bundling": "The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `whisper:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.",
+  "bundling_zh": "Infer 源码树与发行归档不包含编译后的原生库，也不包含任何模型权重；仓库中唯一的第三方源码是 `llama/headers/` 下原样保存的 llama.cpp 公共头文件，仅用于生成绑定。运行时 Infer 只从运维方控制的路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`whisper:fetch`、`mlx:fetch` 与安装器下载固定版本的上游构建，模型权重由你自行提供。可选的 `cpu` 容器镜像在构建时运行 `setup`，把固定版本的 llama.cpp 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件。",
+  "weights": "Model weights carry their own licences: for example Qwen models are Apache-2.0, OpenAI Whisper model weights are MIT, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.",
+  "weights_zh": "模型权重适用其自身的许可：例如 Qwen 系列为 Apache-2.0，OpenAI Whisper 模型权重为 MIT，可选 `cpu` 镜像中的 SmolLM2 演示模型为 Apache-2.0，LLaMA 系列采用 Meta Llama 社区许可，部分模型还附带可接受使用或署名条款。除该演示模型外，Infer 不向你提供任何权重。请在模型自己的仓库中核对许可并确保合规。",
   "groups": [
     {
       "id": "native",
@@ -29,6 +29,16 @@
           "upstream": "https://github.com/leejet/stable-diffusion.cpp",
           "license_url": "https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE",
           "use": "Opened at run time by the `sdcpp` purego binding, pinned to master-1247-bb5af6a. The fetched build carries its own ggml copy.",
+          "readme": true
+        },
+        {
+          "name": "whisper.cpp",
+          "role": "Speech-to-text transcription of WAV and MP3 audio",
+          "role_zh": "WAV 与 MP3 音频的语音转文字",
+          "license": "MIT",
+          "upstream": "https://github.com/ggml-org/whisper.cpp",
+          "license_url": "https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE",
+          "use": "Opened at run time by the `whisper` purego binding, pinned to b5907. The fetched build carries its own ggml copy; the model weights are separate and MIT-licensed.",
           "readme": true
         },
         {

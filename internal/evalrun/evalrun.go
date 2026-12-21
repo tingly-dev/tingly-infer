@@ -389,6 +389,19 @@ func (p *planner) planSuite(s *eval.Suite, skipCatalog string) (SuitePlan, error
 		return sp, nil
 	}
 
+	if p.cat != nil {
+		for _, name := range []string{s.Models.Catalog, modelInput} {
+			if name == "" {
+				continue
+			}
+			if m, ok := p.cat.Get(name); ok && m.Hardware == catalog.HardwareSpeech {
+				sp.SkipReason = "speech models are transcribed by task whisper:transcribe; eval has no transcription engine"
+				sp.SkipKind = SkipUnavailable
+				return sp, nil
+			}
+		}
+	}
+
 	reqEngine, reqReason := classifySuite(s, p.cat)
 	engine, engineSkip := effectiveEngine(p.opts.Engine, reqEngine, reqReason)
 	if engineSkip != "" {

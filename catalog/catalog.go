@@ -42,11 +42,15 @@ const (
 	HardwareEmbedding Hardware = "embedding"
 	HardwareImage     Hardware = "image"
 	HardwareAudio     Hardware = "audio"
+	// HardwareSpeech marks a transcription-only model served by whisper.cpp
+	// rather than the chat endpoints.
+	HardwareSpeech Hardware = "speech"
 )
 
 var hardwareClasses = map[Hardware]bool{
 	HardwareCPU: true, HardwareGPU: true, HardwareVision: true,
 	HardwareEmbedding: true, HardwareImage: true, HardwareAudio: true,
+	HardwareSpeech: true,
 }
 
 // File roles. A model has exactly one primary file (weights or diffusion) and

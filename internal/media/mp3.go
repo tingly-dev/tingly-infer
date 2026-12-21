@@ -30,6 +30,17 @@ func DecodeMP3(data []byte) (samples []float32, rate int, err error) {
 	return decodeMP3(data, maxDecodedSamples)
 }
 
+// DecodeMP3Limit is DecodeMP3 with an explicit decoded-frame cap. A
+// maxSamples <= 0 uses maxDecodedSamples. The transcription CLI raises it for
+// long recordings read from a trusted local file; request paths keep the
+// default bound.
+func DecodeMP3Limit(data []byte, maxSamples int) (samples []float32, rate int, err error) {
+	if maxSamples <= 0 {
+		maxSamples = maxDecodedSamples
+	}
+	return decodeMP3(data, maxSamples)
+}
+
 func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err error) {
 	// go-mp3 is not written for hostile input; a corrupt frame must produce
 	// an error rather than crash the request goroutine.

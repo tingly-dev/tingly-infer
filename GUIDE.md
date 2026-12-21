@@ -20,7 +20,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 
 `setup` 依次识别平台、安装或校验固定版本的 llama.cpp、按目录条目拉取模型到 `<dir>/models/<短名>/`、写 `<dir>/service.yaml`、在本机运行 `plan`，最后打印可直接复制的启动与 `curl` 命令。安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`；已有且摘要一致的文件会跳过，第二次运行不联网。
 
-可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频，含投影器）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频理解，含投影器）、`whisper-base`/`whisper-small`/`whisper-large-v3-turbo`（语音转文字，另需 `task whisper:fetch`；`setup` 只下载权重，不写服务配置）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
 
 目录条目自带主机内存指引（默认上下文的权重、KV、工作区与系统余量）；`setup` 会打印“needs about N GiB RAM (M GiB recommended); you have X”，不足时给出警告，`doctor` 与 `plan` 也会显示同一指引：
 
@@ -28,6 +28,8 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 |---|---|---|
 | 冒烟与嵌入 | `smollm2-135m`、`bge-small` | 1 / 2 GiB |
 | 小模型聊天 | `qwen2.5-0.5b`、`qwen3-0.6b`、`smolvlm-256m` | 2 / 4 GiB |
+| 语音转文字 | `whisper-base` | 1 / 2 GiB |
+| 语音转文字（推荐） | `whisper-small`、`whisper-large-v3-turbo` | 2 / 4 GiB |
 | 16 GB 机器：3–4B Q4_K_M | `llama-3.2-3b`、`gemma-3-4b`、`phi-4-mini`、`qwen3-4b`、`sd-turbo`、`lfm2-audio` | 4 / 8 GiB |
 | 32 GB 机器：7–8B Q4_K_M | `qwen3-8b` | 8 / 16 GiB |
 
@@ -258,6 +260,27 @@ curl -s http://127.0.0.1:18191/v1/chat/completions -H 'Content-Type: application
 ```
 
 原生 Go 调用使用 `Block{Type: BlockAudio, Source: &MediaSource{Type: "base64", MediaType: "audio/wav", Data: ...}}`（MP3 用 `"audio/mpeg"`，也接受 `"audio/mp3"`）。公开 Anthropic Messages 没有 audio 类型，这是 Infer 的文档化扩展。限制与图像相同：只允许 user 消息，每个请求至多 4 段、每段编码后至多 8 MiB；音频与图像不能在同一请求中使用；音频请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）。纯 Go 解码支持 PCM 8/16/24/32 位与 IEEE float 的 WAV（8–192 kHz），以及 16–48 kHz 的 MPEG-1/2 Layer III MP3（基于 `go-mp3`，跳过 ID3v2，多声道平均下混），采样率不符时线性重采样；解码结果上限 1670 万采样，拒绝 MPEG-2.5、Layer I/II 与 free-bitrate；AAC 不支持并返回 400。见[音频输入](.design/generation.md#音频输入)与[音频输入实测](HISTORY.md#2026-12-15--音频输入mtmd)。
+
+## 语音转文字（Whisper）
+
+上一节的音频输入让模型"听懂"音频并回答；转写是把语音变成文字。Whisper 经 whisper.cpp 在 CPU 上本地运行，第一阶段提供 CLI，不经过聊天端点。
+
+```sh
+task whisper:fetch                                  # 固定 b5907 运行库 -> lib/whisper/b5907/<平台>/
+task whisper:check
+tingly-infer setup --model whisper-small --yes      # 只下载并校验 ggml 权重，不写 service.yaml
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav WHISPER_LANG=en TIMING=1
+```
+
+可用模型：`whisper-base`（141 MiB）、`whisper-small`（465 MiB，推荐）、`whisper-large-v3-turbo`（Q5_0，547 MiB）。`MODEL` 也可直接指向 `.bin`/`.gguf` 文件（`WHISPER_MODEL` 同义）；`WHISPER_LIB` 或 `-lib` 覆盖运行库目录。若 `setup` 使用了 `--dir`，设置 `TINGLY_INFER_DIR` 或直接传模型路径。CLI 解码 WAV 或 MP3，多声道下混并重采样到 16 kHz，然后输出：
+
+```text
+[00:00:00.000 --> 00:00:02.960]  The quick brown fox jumps over the lazy dog.
+```
+
+`PLAIN=1` 只打印文本；`JSON=1` 输出 language、text、segments 与原生计时；`WHISPER_LANG=zh` 等指定语言（省略则自动检测，约多一次编码）；`THREADS=`、`BEAM=`、`TIMING=1` 直接传给 CLI；`-translate`、`-prompt` 等其余参数放在 `--` 后面，例如 `task whisper:transcribe MODEL=whisper-small AUDIO=a.wav -- -translate`。`-gpu` 只在加载到带 GPU 后端的库时有意义。
+
+限制：只接受 WAV/MP3，AAC/FLAC/Ogg 明确拒绝；单次调用上限 30 分钟（超长文件明确报错）；预编译运行库只有 Linux x64/arm64 与 Windows x64 的 CPU 后端；macOS 上游只发布静态 XCFramework，需按 [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库) 用 CMake 构建共享库；尚无 HTTP 转写端点、流式结果、VAD 或说话人分离。Linux amd64 CPU、small、2.965 s 夹具实测约 7.3 s 墙钟、encode 6.45 s、峰值 RSS 727 MiB，详见[语音转文字](.design/audio.md#实测-2026-12-21)。
 
 ## 嵌入模型与 `/v1/embeddings`
 

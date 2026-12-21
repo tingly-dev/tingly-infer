@@ -22,6 +22,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
+	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
 
 const (
@@ -82,8 +83,9 @@ type setupFile struct {
 }
 
 type setupCommands struct {
-	Serve string `json:"serve"`
-	Curl  string `json:"curl"`
+	Serve      string `json:"serve,omitempty"`
+	Curl       string `json:"curl,omitempty"`
+	Transcribe string `json:"transcribe,omitempty"`
 }
 
 // setupDeps isolates the side effects so tests can run the whole flow without
@@ -218,7 +220,11 @@ func runSetupWith(args []string, deps setupDeps) error {
 	}
 
 	target := deps.goos + "-" + deps.goarch + "-" + deps.profile
-	report.Runtime = setupRuntime{Version: llamapack.Version, Target: target}
+	runtimeVersion := llamapack.Version
+	if model.Hardware == catalog.HardwareSpeech {
+		runtimeVersion = whisperpack.Version
+	}
+	report.Runtime = setupRuntime{Version: runtimeVersion, Target: target}
 	if fit.Verdict == catalog.RAMInsufficient || fit.Verdict == catalog.RAMTight {
 		report.Warnings = append(report.Warnings, "memory: "+report.RAM.Guidance)
 	}
@@ -247,7 +253,21 @@ func runSetupWith(args []string, deps setupDeps) error {
 
 	// 1. Runtime. A clean installation is left untouched.
 	var libDir string
-	if *noLib {
+	if model.Hardware == catalog.HardwareSpeech {
+		if whisperpack.SupportsTarget(target) && whisperpack.Verify(whisperpack.Dir(target), target) == nil {
+			report.Runtime.State = "present"
+			report.Runtime.Dir = whisperpack.Dir(target)
+			if !*asJSON {
+				fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
+			}
+		} else {
+			report.Runtime.State = "skipped"
+			report.Warnings = append(report.Warnings, "speech models use the whisper.cpp runtime; install it with `task whisper:fetch`")
+			if !*asJSON {
+				fmt.Fprintln(deps.stdout, "runtime: not installed (speech model; use task whisper:fetch)")
+			}
+		}
+	} else if *noLib {
 		report.Runtime.State = "skipped"
 		report.Warnings = append(report.Warnings, "no native runtime installed; CPU text models fall back to GoInfer, while vision/audio need llama.cpp and image needs stable-diffusion.cpp")
 		if !*asJSON {
@@ -294,47 +314,56 @@ func runSetupWith(args []string, deps setupDeps) error {
 		}
 	}
 
-	// 3. Starter service file.
-	library := libDir
-	if library == "" || model.Hardware == catalog.HardwareImage {
-		library = "none"
-	}
-	configPath := filepath.Join(root, "service.yaml")
-	configText := renderService(model, library)
-	state, err := writeStarterService(configPath, configText)
-	if err != nil {
-		return fail(err)
-	}
-	report.Config = configPath
-	report.Commands = setupCommands{
-		Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(configPath)),
-		Curl:  setupCurl(model),
-	}
-	if model.Hardware == catalog.HardwareImage {
-		report.Warnings = append(report.Warnings, "sd-turbo consumes the stable-diffusion.cpp runtime, which this setup does not install")
-	}
-	if !*asJSON {
-		fmt.Fprintf(deps.stdout, "config: %s %s\n", state, configPath)
-	}
+	// 3. Starter service file. Transcription models are not chat models: they
+	// have no InferenceService yet, so setup prints the transcribe command
+	// instead of writing a configuration the server would reject.
+	if model.Hardware == catalog.HardwareSpeech {
+		report.Commands = setupCommands{Transcribe: speechCommand(model.Name)}
+		if !*asJSON {
+			fmt.Fprintf(deps.stdout, "transcribe: %s\n", report.Commands.Transcribe)
+		}
+	} else {
+		library := libDir
+		if library == "" || model.Hardware == catalog.HardwareImage {
+			library = "none"
+		}
+		configPath := filepath.Join(root, "service.yaml")
+		configText := renderService(model, library)
+		state, err := writeStarterService(configPath, configText)
+		if err != nil {
+			return fail(err)
+		}
+		report.Config = configPath
+		report.Commands = setupCommands{
+			Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(configPath)),
+			Curl:  setupCurl(model),
+		}
+		if model.Hardware == catalog.HardwareImage {
+			report.Warnings = append(report.Warnings, "sd-turbo consumes the stable-diffusion.cpp runtime, which this setup does not install")
+		}
+		if !*asJSON {
+			fmt.Fprintf(deps.stdout, "config: %s %s\n", state, configPath)
+		}
 
-	// 4. Capacity plan for this host.
-	if deps.plan != nil {
-		var planOut strings.Builder
-		planErr := deps.plan(configPath, &planOut)
-		if planOut.Len() > 0 {
-			report.Plan = planOut.String()
-			if !*asJSON {
-				for _, line := range strings.Split(strings.TrimRight(planOut.String(), "\n"), "\n") {
-					fmt.Fprintf(deps.stdout, "  %s\n", line)
+		// 4. Capacity plan for this host.
+		if deps.plan != nil {
+			var planOut strings.Builder
+			planErr := deps.plan(configPath, &planOut)
+			if planOut.Len() > 0 {
+				report.Plan = planOut.String()
+				if !*asJSON {
+					for _, line := range strings.Split(strings.TrimRight(planOut.String(), "\n"), "\n") {
+						fmt.Fprintf(deps.stdout, "  %s\n", line)
+					}
 				}
 			}
-		}
-		if planErr != nil {
-			var status exitStatus
-			if errors.As(planErr, &status) {
-				report.Warnings = append(report.Warnings, "the model does not fit this host as configured; lower runtime.context or choose a smaller model")
-			} else {
-				return fail(fmt.Errorf("plan: %w", planErr))
+			if planErr != nil {
+				var status exitStatus
+				if errors.As(planErr, &status) {
+					report.Warnings = append(report.Warnings, "the model does not fit this host as configured; lower runtime.context or choose a smaller model")
+				} else {
+					return fail(fmt.Errorf("plan: %w", planErr))
+				}
 			}
 		}
 	}
@@ -344,15 +373,26 @@ func runSetupWith(args []string, deps setupDeps) error {
 		encodeJSONReport(deps.stdout, report)
 		return nil
 	}
-	fmt.Fprintf(deps.stdout, "\nready. serve with:\n  %s\n", report.Commands.Serve)
+	if report.Commands.Transcribe != "" {
+		fmt.Fprintf(deps.stdout, "\nready. transcribe with:\n  %s\n", report.Commands.Transcribe)
+	} else {
+		fmt.Fprintf(deps.stdout, "\nready. serve with:\n  %s\n", report.Commands.Serve)
+	}
 	if len(report.Warnings) > 0 {
 		fmt.Fprintln(deps.stdout, "\nwarnings:")
 		for _, w := range report.Warnings {
 			fmt.Fprintf(deps.stdout, "  - %s\n", w)
 		}
 	}
-	fmt.Fprintf(deps.stdout, "\nthen send a request:\n  %s\n", report.Commands.Curl)
+	if report.Commands.Curl != "" {
+		fmt.Fprintf(deps.stdout, "\nthen send a request:\n  %s\n", report.Commands.Curl)
+	}
 	return nil
+}
+
+// speechCommand is the phase-1 transcription entry point for a catalog model.
+func speechCommand(name string) string {
+	return fmt.Sprintf("task whisper:transcribe MODEL=%s AUDIO=benchmark/media/audio-quick-brown-fox.wav", name)
 }
 
 // resolveSetupDir resolves the install directory from the flag, the
@@ -393,6 +433,8 @@ func printSetupHeader(out io.Writer, report setupReport, model *catalog.Model, t
 	fmt.Fprintf(out, "  endpoint %s (cache %s)\n", report.Endpoint, strings.Join(report.Cache, ", "))
 	if noLib {
 		fmt.Fprintf(out, "  runtime  %s (skipped)\n", target)
+	} else if model.Hardware == catalog.HardwareSpeech {
+		fmt.Fprintf(out, "  runtime  %s (whisper.cpp %s; install with task whisper:fetch)\n", target, whisperpack.Version)
 	} else {
 		fmt.Fprintf(out, "  runtime  %s (llama.cpp %s)\n", target, llamapack.Version)
 	}
@@ -403,13 +445,25 @@ func printSetupHeader(out io.Writer, report setupReport, model *catalog.Model, t
 // downloading weights, creating directories or writing the service file.
 func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string, noLib, asJSON bool, report *setupReport) error {
 	report.DryRun = true
-	report.Config = filepath.Join(root, "service.yaml")
-	report.Commands = setupCommands{
-		Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(report.Config)),
-		Curl:  setupCurl(model),
+	if model.Hardware == catalog.HardwareSpeech {
+		report.Commands = setupCommands{Transcribe: speechCommand(model.Name)}
+	} else {
+		report.Config = filepath.Join(root, "service.yaml")
+		report.Commands = setupCommands{
+			Serve: fmt.Sprintf("tingly-infer -config %s", shellQuote(report.Config)),
+			Curl:  setupCurl(model),
+		}
 	}
 	_, hasRuntime := llamapack.AssetsFor(target)
+	speechPresent := model.Hardware == catalog.HardwareSpeech &&
+		whisperpack.SupportsTarget(target) && whisperpack.Verify(whisperpack.Dir(target), target) == nil
 	switch {
+	case speechPresent:
+		report.Runtime.State = "present"
+		report.Runtime.Dir = whisperpack.Dir(target)
+	case model.Hardware == catalog.HardwareSpeech:
+		report.Runtime.State = "skipped"
+		report.Warnings = append(report.Warnings, "speech models use the whisper.cpp runtime; install it with `task whisper:fetch`")
 	case noLib:
 		report.Runtime.State = "skipped"
 		report.Warnings = append(report.Warnings, "no native runtime installed; CPU text models fall back to GoInfer, while vision/audio need llama.cpp and image needs stable-diffusion.cpp")
@@ -451,6 +505,8 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 		fmt.Fprintf(deps.stdout, "runtime: would install llama.cpp %s into %s\n", target, report.Runtime.Dir)
 	case report.Runtime.State == "present":
 		fmt.Fprintf(deps.stdout, "runtime: present %s\n", report.Runtime.Dir)
+	case model.Hardware == catalog.HardwareSpeech:
+		fmt.Fprintln(deps.stdout, "runtime: not installed (speech model; use task whisper:fetch)")
 	case noLib:
 		fmt.Fprintln(deps.stdout, "runtime: skipped (--no-lib)")
 	default:
@@ -466,7 +522,11 @@ func finishSetupDryRun(deps setupDeps, model *catalog.Model, root, target string
 			fmt.Fprintf(deps.stdout, "model: would fetch %s (%d B) <- %s\n", f.Dest, f.Bytes, f.Source)
 		}
 	}
-	fmt.Fprintf(deps.stdout, "config: would write %s\n", report.Config)
+	if report.Commands.Transcribe != "" {
+		fmt.Fprintf(deps.stdout, "transcribe: %s\n", report.Commands.Transcribe)
+	} else {
+		fmt.Fprintf(deps.stdout, "config: would write %s\n", report.Config)
+	}
 	fmt.Fprintln(deps.stdout, "dry-run: nothing was installed, downloaded or written")
 	if len(report.Warnings) > 0 {
 		fmt.Fprintln(deps.stdout, "\nwarnings:")
@@ -686,6 +746,10 @@ func setupCurl(m *catalog.Model) string {
 		return base + `/v1/embeddings -H 'Content-Type: application/json' -d '{"model":"` + m.Name + `","input":"Hello!"}'`
 	case catalog.HardwareImage:
 		return base + `/v1/images/generations -H 'Content-Type: application/json' -d '{"model":"` + m.Name + `","prompt":"a lovely cat","size":"256x256","steps":1,"response_format":"b64_json"}'`
+	case catalog.HardwareSpeech:
+		// Phase 1 has no HTTP transcription endpoint; setup prints the CLI
+		// command instead.
+		return ""
 	default:
 		return base + `/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"` + m.Name + `","messages":[{"role":"user","content":"Hello!"}]}'`
 	}

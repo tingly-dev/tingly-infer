@@ -10,7 +10,7 @@
     "quant": "Q8_0",
     "engine": "tokenizer",
     "engine_version": "v1",
-    "go_version": "go1.27.3",
+    "go_version": "go1.27.0",
     "module_version": "v0.27.0",
     "runtime_version": "go1.27.0 goinfer=v0.27.0 llama.cpp=b13368 tokenizer=v1",
     "config": {

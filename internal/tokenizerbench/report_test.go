@@ -88,6 +88,10 @@ func fixedReport() Report {
 	versions := map[string]string{"tokenizer": "v1", "goinfer": "v0.27.0", "llama": "b13368"}
 	date := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	fp := BuildFingerprint(model, cfg, versions, "go1.27.0 goinfer=v0.27.0 llama.cpp=b13368 tokenizer=v1", true, date, []float64{1, 2, 3}, []float64{1.5, 2, 3}, &host)
+	// BuildFingerprint takes the Go patch release from the host, but CI
+	// resolves go.mod's go1.27.0 while developers may run a newer patch. Pin
+	// it so the golden measures the marshal contract, not the toolchain.
+	fp.GoVersion = "go1.27.0"
 	return Report{
 		Schema:      Schema,
 		GeneratedAt: date.Format(time.RFC3339),

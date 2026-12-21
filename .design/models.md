@@ -52,7 +52,12 @@ flowchart LR
 | `qwen3-4b` | Qwen3 4B Q4_K_M | 2.3 GiB | 4 / 8 GiB |
 | `sd-turbo` | SD-Turbo Q8_0 单文件（图像） | 1.9 GiB | 4 / 8 GiB |
 | `lfm2-audio` | LFM2-Audio 1.5B Q8_0 + 投影 | 1.5 GiB | 4 / 8 GiB |
+| `whisper-base` | Whisper Base ggml（语音转文字） | 141 MiB | 1 / 2 GiB |
+| `whisper-small` | Whisper Small ggml（语音转文字） | 465 MiB | 2 / 4 GiB |
+| `whisper-large-v3-turbo` | Whisper Large-v3 Turbo Q5_0 ggml（语音转文字） | 547 MiB | 2 / 4 GiB |
 | `qwen3-8b` | Qwen3 8B Q4_K_M | 4.7 GiB | 8 / 16 GiB |
+
+`hardware: speech` 与 `audio` 不同：`audio` 是经 mtmd 投影在聊天端点"听懂"音频的模型，`speech` 只做语音转文字。`setup --model whisper-*` 只下载并校验权重，跳过 llama.cpp 安装、不写 `service.yaml`、不运行 `plan`，改为打印 `task whisper:transcribe` 命令；运行库由 `task whisper:fetch` 单独安装，见[语音转文字](audio.md)。
 
 `setup` 头部打印该指引（如“needs about 4 GiB RAM (8 GiB recommended); you have 16 total, 8 available”），不足时追加警告；`setup --dry-run` 只显示模型、文件、运行时与 RAM 指引，不下载、不写文件、不建目录。`plan` 在配置条目（或模型所在 `models/<短名>/` 目录）匹配目录条目时输出 `memory:` 行与 JSON `ram` 字段；`doctor` 以 `ram` 检查分级：未知为主机信息、低于最低为错误、低于推荐或可用内存低于最低为警告。刷新条目仍按 `models.yaml` 顶部注释从 Hugging Face API 读取提交、LFS 大小与 oid，再运行 `go test ./catalog`。
 
