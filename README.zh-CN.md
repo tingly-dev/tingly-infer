@@ -120,6 +120,7 @@ func main() {
 | 带语法约束的工具调用 | `tool_choice` auto/required、增量 `tool_calls`；llama.cpp 上用 GBNF 约束 JSON，而不是只靠提示解析。 | [工具语法](.design/generation.md#工具调用语法约束) |
 | 思考 | 按请求设置思考预算；thinking、text、tool_use 块，带 Anthropic 停止原因与分项用量。 | [Anthropic 对齐](.design/gateway-usage.md#anthropic-messages-对齐) |
 | 视觉 | llama.cpp mtmd + mmproj；image 内容块、OpenAI `image_url` data URI、能力上报。 | [图像输入](GUIDE.md#图像输入视觉理解) |
+| OCR 与文档 | Qwen2.5-VL-3B 走同一条 mtmd 路径：`task ocr` 读取单张图片，`ocr` 评测套件覆盖英文、中文与简单表格。 | [OCR](GUIDE.md#ocrqwen25-vl) |
 | 音频 | mtmd 音频投影；纯 Go WAV 与 MP3 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
 | 语音转文字 | Whisper ggml 模型经 whisper.cpp；WAV/MP3 解码、语言识别与分段时戳。 | [语音转文字](GUIDE.md#语音转文字whisper) |
 | 嵌入与重排 | `/v1/embeddings` 返回 L2 归一化向量；`/v1/rerank` 按余弦排序（基于嵌入，不是 cross-encoder）。 | [嵌入](GUIDE.md#嵌入模型与-v1embeddings) · [重排](.design/generation.md#重排-v1rerank) |
@@ -208,7 +209,7 @@ flowchart LR
 |---|---|---|---|
 | 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini | llama.cpp；Qwen2.5 另有 GoInfer | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
 | 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考后端 | 不是 GGUF；用于协议与数值检查。 |
-| 视觉 | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
+| 视觉 | SmolVLM-256M + mmproj；Qwen2.5-VL-3B + mmproj（OCR） | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
 | 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建支持 WAV 与 MP3；不支持 AAC；音频与图像不能混用。 |
 | 语音转文字 | Whisper Base/Small/Large-v3 Turbo（ggml） | whisper.cpp | 只支持 WAV/MP3；Linux 与 Windows 提供 CPU 预编译运行库；macOS 需自建；尚无 HTTP 转写端点。 |
 | 嵌入 | bge-small-en-v1.5 | llama.cpp | 编码器-only；对该模型的聊天请求返回 404。 |

@@ -14,7 +14,7 @@ YAML 套件（用例 + 检查） ─┐
 - `text`：中英文问答、算术、改写和指令遵循。
 - `json`：`response_format` 约束下的 JSON 输出，以及 JSON Schema 校验和字段值检查。
 - `tools`：单次/多次工具调用、required/forced/auto 三种模式、按声明的 `parameters` JSON Schema 校验返回参数（可拒绝多余键与 schema 回显），以及畸形工具 schema、非法 tool_choice、重名工具等拒绝路径。
-- 其他套件（thinking、embed、LoRA、vision、audio、image）使用同一套 YAML 格式：消息块（text/image/audio）、`options.stop`、`options.thinking_budget`、`adapter`/`adapter_scale`、`kind: embed|image` 已由框架提供。
+- 其他套件（thinking、embed、LoRA、vision、OCR、audio、image）使用同一套 YAML 格式：消息块（text/image/audio）、`options.stop`、`options.thinking_budget`、`adapter`/`adapter_scale`、`kind: embed|image` 已由框架提供。
 - `smoke`：4 个跨 text/json/tools 的快速用例，供 `script/check eval` 使用。
 
 不做的部分（明确范围外）：主观质量或 LLM-as-judge 打分、任意脚本执行、延迟/吞吐测量、TB 网关协议与并发压力（分别由基准、网关测试和压力套件覆盖）、无固定摘要的在线模型下载（复用 `hfcache` 本地缓存与 `setup` 安装目录；统一入口只会自动获取 catalog 固定版本/大小/SHA-256 的条目或 MLX 参考锁定的提交）、数据中心规模服务。

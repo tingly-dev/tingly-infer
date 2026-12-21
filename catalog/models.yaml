@@ -189,6 +189,30 @@ models:
         sha256: 7e943f7c53f0382a6fc41b6ee0c2def63ba4fded9ab8ed039cc9e2ab905e0edd
         dest: mmproj.gguf
 
+  - name: qwen2.5-vl-3b
+    title: Qwen2.5-VL 3B Instruct (Q4_K_M + Q8_0 projector)
+    description: OCR and document-understanding vision model for image input on the chat endpoints.
+    license: Apache-2.0
+    hardware: vision
+    min_ram_gib: 6
+    recommended_ram_gib: 12
+    note: Quantized by ggml-org from Qwen/Qwen2.5-VL-3B-Instruct; needs the llama.cpp runtime (GPU recommended, CPU works for small images).
+    files:
+      - role: weights
+        repo: ggml-org/Qwen2.5-VL-3B-Instruct-GGUF
+        revision: 5037fcf163dd95d1e41d1974465f0898ed108ca2
+        path: Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
+        size: 1929901056
+        sha256: d02fe9b69ad8cadbbd228e387667af66612c44bed29ffc8eb1e7caf9ac486c12
+        dest: model.gguf
+      - role: projector
+        repo: ggml-org/Qwen2.5-VL-3B-Instruct-GGUF
+        revision: 5037fcf163dd95d1e41d1974465f0898ed108ca2
+        path: mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf
+        size: 844757728
+        sha256: 980c9b2f78c04e6cff93d277ada09e768394f112d75db3b4e9dea8a69f9fb904
+        dest: mmproj.gguf
+
   - name: sd-turbo
     title: SD-Turbo (Q8_0 single file)
     description: CPU-friendly image generation; one checkpoint embeds the text encoder and VAE.

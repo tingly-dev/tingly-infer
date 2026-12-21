@@ -41,7 +41,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 	}
 	for _, name := range []string{
 		"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small",
-		"smolvlm-256m", "sd-turbo", "lfm2-audio",
+		"smolvlm-256m", "qwen2.5-vl-3b", "sd-turbo", "lfm2-audio",
 		"whisper-base", "whisper-small", "whisper-large-v3-turbo",
 		"qwen3-4b", "qwen3-8b", "gemma-3-4b", "llama-3.2-3b", "phi-4-mini",
 	} {
@@ -174,6 +174,53 @@ func TestEmbeddedSpeech(t *testing.T) {
 }
 
 const whisperRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
+
+// TestEmbeddedQwen25VL pins the OCR vision entry: the ggml-org Q4_K_M weights
+// and the Q8_0 projector are separate files, so both digests and sizes matter.
+func TestEmbeddedQwen25VL(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := c.Get("qwen2.5-vl-3b")
+	if !ok {
+		t.Fatal("missing qwen2.5-vl-3b")
+	}
+	if m.Hardware != HardwareVision || m.License != "Apache-2.0" {
+		t.Fatalf("hardware/license = %s/%s", m.Hardware, m.License)
+	}
+	if m.MinRAMGiB != 6 || m.RecommendedRAMGiB != 12 {
+		t.Fatalf("RAM = %d/%d, want 6/12", m.MinRAMGiB, m.RecommendedRAMGiB)
+	}
+	weights, ok := m.Primary()
+	if !ok || weights.Role != RoleWeights {
+		t.Fatalf("primary = %+v", weights)
+	}
+	if want := (File{
+		Role: RoleWeights, Repo: "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF",
+		Revision: "5037fcf163dd95d1e41d1974465f0898ed108ca2",
+		Path:     "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+		Size:     1929901056,
+		SHA256:   "d02fe9b69ad8cadbbd228e387667af66612c44bed29ffc8eb1e7caf9ac486c12",
+		Dest:     "model.gguf",
+	}); weights != want {
+		t.Errorf("weights pin = %+v, want %+v", weights, want)
+	}
+	projector, ok := m.Projector()
+	if !ok || projector.Role != RoleProjector {
+		t.Fatalf("projector = %+v", projector)
+	}
+	if want := (File{
+		Role: RoleProjector, Repo: "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF",
+		Revision: "5037fcf163dd95d1e41d1974465f0898ed108ca2",
+		Path:     "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf",
+		Size:     844757728,
+		SHA256:   "980c9b2f78c04e6cff93d277ada09e768394f112d75db3b4e9dea8a69f9fb904",
+		Dest:     "mmproj.gguf",
+	}); projector != want {
+		t.Errorf("projector pin = %+v, want %+v", projector, want)
+	}
+}
 
 func TestParseValid(t *testing.T) {
 	c, err := Parse([]byte(modelYAML("tiny", "")))

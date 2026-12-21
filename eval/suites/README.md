@@ -14,13 +14,14 @@ greedily with `temperature: 0` and `seed: 42`; image cases pass an explicit
 | [embed.yaml](embed.yaml) | `bge-small` Q8_0 | `TINGLY_EMBED` | none | 9 | ~1 s |
 | [lora.yaml](lora.yaml) | `qwen2.5-0.5b` Q8_0 + `astro` LoRA | `TINGLY_QWEN`, `TINGLY_LORA` | pinned LoRA GGUF | 18 | ~20 s |
 | [vision.yaml](vision.yaml) | `smolvlm-256m` Q8_0 | `TINGLY_VLM`, `TINGLY_MMPROJ` | 4 PNGs in `eval/fixtures/` | 16 | ~35 s |
+| [ocr.yaml](ocr.yaml) | `qwen2.5-vl-3b` Q4_K_M + Q8_0 projector | `TINGLY_VL`, `TINGLY_VL_MMPROJ` | 3 PNGs in `eval/fixtures/` | 8 | minutes (3B CPU) |
 | [audio.yaml](audio.yaml) | `lfm2-audio` Q8_0 | `TINGLY_AUDIO`, `TINGLY_AUDIO_MMPROJ` | committed WAV in `benchmark/media/` | 13 | ~30 s |
 | [image.yaml](image.yaml) | `sd-turbo` Q8_0 | `TINGLY_SD_MODEL` | none (hashes only, no stored PNGs) | 8 | ~90 s |
 
 The timings above were measured on the host configuration recorded below
 (16 threads are used by the runtime, load time excluded from per-request
-estimates but included in the totals). The full set takes roughly three
-minutes on CPU.
+estimates but included in the totals). The full set takes roughly six minutes
+on CPU; the 3B OCR suite alone is about two and a half minutes.
 
 ## Assets and environment
 
@@ -47,6 +48,8 @@ export TINGLY_QWEN=/models/qwen2.5-0.5b-instruct-q8_0.gguf
 export TINGLY_LORA=/models/qwen2.5-0.5b-instruct-astrotrust-lora-f32.gguf
 export TINGLY_VLM=/models/SmolVLM-256M-Instruct-Q8_0.gguf
 export TINGLY_MMPROJ=/models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
+export TINGLY_VL=/models/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
+export TINGLY_VL_MMPROJ=/models/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf
 export TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
@@ -67,6 +70,7 @@ Pinned files and digests:
 - `lora`: base `qwen2.5-0.5b-instruct-q8_0.gguf` (`ca59ca7f…844e`) with
   AstroTrust LoRA GGUF `f3a2f7bf…2c50` (r=8, alpha=16).
 - `smolvlm-256m`: weights `2a31195d…5e65` + projector `7e943f7c…e0dd`.
+- `qwen2.5-vl-3b`: weights `d02fe9b6…6c12` + projector `980c9b2f…b904`.
 - `lfm2-audio`: weights `adbe4997…e214` + projector `e6f0d0c7…af65f`.
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
 
@@ -95,6 +99,7 @@ task eval SUITE=smoke
 task eval SUITE=thinking
 task eval SUITE=embed
 task eval SUITE=vision,audio
+task eval SUITE=ocr
 task eval SUITE=image
 task eval ENGINE=cpu            # GoInfer CPU suites only (text/json/tools/smoke/thinking)
 task eval ENGINE=llama          # llama.cpp for non-image suites of this host
@@ -125,20 +130,21 @@ status 3, and auto-resolved suites that cannot run are skipped with reasons.
 
 The baselines in [`eval/baselines`](../baselines) use versioned filenames
 (`<suite>.<model>.<engine>-<version>.json`) so an engine upgrade keeps the old
-result. They were recorded on 2026-12-17 and 2026-12-18 on Linux x86_64, Intel
-Xeon E5-2698 v4, 80 logical cores, no GPU, with:
+result. They were recorded on 2026-12-17, 2026-12-18 and 2026-12-21 on Linux
+x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
 
 - in-process mode, context 2048, default temperature 0,
   default seed 42, default max_tokens 64, count 1;
 - `qwen2.5-0.5b` (text/json/tools/smoke) and `qwen3-0.6b` (thinking) on the
   GoInfer CPU engine (`goinfer-cpu-v0.27.0`, `backend: cpu`,
   `compute_quant: auto`);
-- llama.cpp for embedding, LoRA, vision and audio: the original baselines use
+- llama.cpp for embedding, LoRA, vision, OCR and audio: the original baselines use
   `b13171` (files named `llama-b13171`, recorded with the matching older
   binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that
-  library version); embedding was also recorded with `b13368`
-  (`lib/b13368/linux-amd64-cpu`, `embed.bge-small.llama-b13368.json`, 0 output
-  changes) so both versions are retained side by side;
+  library version); embedding and OCR were also recorded with `b13368`
+  (`lib/b13368/linux-amd64-cpu`, `embed.bge-small.llama-b13368.json` with 0
+  output changes and `ocr.qwen2.5-vl-3b.llama-b13368.json`) so both versions
+  are retained side by side;
 - stable-diffusion.cpp `master-1247-bb5af6a`
   (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`, files named
   `sdcpp-master-1247-bb5af6a`) for image; the image fingerprint records the
@@ -203,16 +209,20 @@ segments. Images are base64-encoded with `image/png` (or `image/jpeg`,
 the runtime 8 MiB media limit applies. The framework reads the file on each run, so fixtures stay
 small in git.
 
-Fixtures in `eval/fixtures/` are 128x128 8-bit RGB solid-colour PNGs:
-`red-128.png` (220,30,30), `blue-128.png` (30,60,220), `green-128.png`
-(30,180,50), `yellow-128.png` (240,220,30). The committed
+Fixtures in `eval/fixtures/` include four 128x128 8-bit RGB solid-colour PNGs
+for the vision suite: `red-128.png` (220,30,30), `blue-128.png` (30,60,220),
+`green-128.png` (30,180,50), `yellow-128.png` (240,220,30). The committed
 `benchmark/media/parity.png` is only 32x32 and SmolVLM mislabels it as blue;
 the 128x128 versions match the size the vision live test uses and classify
-correctly. The audio suite reuses
+correctly. The OCR suite adds three 640x360 black-on-white text images
+(`ocr-invoice-en.png`, `ocr-receipt-zh.png`, `ocr-table.png`) generated by
+[`script/ocr/gen-fixtures.py`](../../script/ocr/gen-fixtures.py), which records
+the fonts and Pillow version used; the ground truth is the text drawn into
+each file. The audio suite reuses
 [`benchmark/media/audio-quick-brown-fox.wav`](../../benchmark/media/audio-quick-brown-fox.wav)
 (94,958 bytes, 16 kHz mono PCM16, the sentence "the quick brown fox jumps
 over the lazy dog") by path rather than copying it. The total fixture payload
-under `eval/fixtures/` is under 1.5 KiB.
+under `eval/fixtures/` is about 54 KiB.
 
 ## Known limits and missing check types
 
@@ -243,3 +253,11 @@ under `eval/fixtures/` is under 1.5 KiB.
   colour prompt was inconsistent (yellow returned `安全。`), so the vision
   suite stays English. The audio model is also English-first, with one Chinese
   transcription prompt included as a language probe.
+- **OCR quality:** Qwen2.5-VL-3B is a general vision-language model, not a
+  layout-aware OCR engine. It reads clean, high-contrast text and simple
+  tables well, and handles Chinese, but it can reorder cells, normalize
+  punctuation or hallucinate a plausible field on a blurry scan. The OCR
+  suite therefore asserts identifiers and numbers (`contains`/`regex`) rather
+  than byte-exact layout, and small 640x360 fixtures bound CPU time. For
+  production invoice or form extraction, compare against a dedicated OCR
+  engine and proof-read low-confidence fields.

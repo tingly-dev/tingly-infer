@@ -28,6 +28,7 @@
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
+| 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 
 ## 2026-12-21 · 语音转文字（whisper.cpp）
 
@@ -48,6 +49,30 @@ Linux amd64，Go 1.27.3，CGO_ENABLED=0，共享主机（80 逻辑核，负载�
 whisper.cpp 的 `whisper_full` 在 amd64 System V 上按值传递 304 字节的 `whisper_full_params`，超过 purego
 的栈参数上限；绑定用 `full_sysv_amd64.s` 经 `runtime.cgocall` 构造调用栈，arm64/Windows 仍走 purego。
 结构体偏移由固定头文件的 `offsetof` 对照，见 `.design/audio.md`。峰值内存与耗时随主机负载波动，以上只作量级参考。
+
+## 2026-12-21 · OCR（Qwen2.5-VL-3B）
+
+Linux amd64，Go 1.27，CGO_ENABLED=0，llama.cpp b13368（`lib/b13368/linux-amd64-cpu`），
+Xeon E5-2698 v4 主机，无 GPU。OCR/文档理解接入 Qwen2.5-VL-3B-Instruct：`catalog/models.yaml`
+新增 `qwen2.5-vl-3b`（`ggml-org/Qwen2.5-VL-3B-Instruct-GGUF@5037fcf1`，Q4_K_M 1,929,901,056 B，
+SHA-256 `d02fe9b6…6c12`；Q8_0 投影 844,757,728 B，SHA-256 `980c9b2f…b904`；Apache-2.0）。
+下载经 `task ocr:fetch`/hfcache，两个摘要均与目录一致。`task ocr IMAGE=...` 用
+`CPUOptions.MMProj` 打开权重与投影，经 `Runtime.Chat` 发送一条图片+提示词消息；复用已有
+mtmd 路径，没有新增引擎或逐架构代码。
+
+单张 640×360 图片的 CPU 实测：mtmd 编码 6.9 s，7 个图像解码批次合计约 4.8 s，推理总计
+约 12–16 s（上下文 2048，输出 1–49 token）。`eval/suites/ocr.yaml` 8/8 通过：英文发票逐字
+转写、编号/金额/日期字段、中文收据逐字转写与订单号、表格 CSV 与数量；基线
+`eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json`（prompt 322 token 含 299 图像嵌入，
+转录 49 token）。中文收据的“收据/订单编号/键盘/谢谢惠顾”与 A-1024、42.50 均正确识别。
+限制：3B 通用 VLM 在 CPU 上适合小图和低频任务，批量或低延迟需要 CUDA/Metal/Vulkan；它是
+通用视觉语言模型而不是版面分析引擎，模糊扫描可能补出合理但错误的字段，套件因此断言
+标识符与数字而非逐字版面。GOT-OCR2.0 未采用：它更小，但 Qwen2.5-VL 已是 mtmd 的稳定
+路径，中文与文档问答能力更广。
+
+验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr`（8/8）与
+`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen25-vl)与
+[套件说明](eval/suites/README.md)。
 
 ## 2026-12-20 · 分词器大模型覆盖（无权重）
 

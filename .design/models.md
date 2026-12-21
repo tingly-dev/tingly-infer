@@ -46,6 +46,7 @@ flowchart LR
 | `qwen2.5-0.5b` | Qwen2.5 0.5B Instruct Q8_0（默认） | 644 MiB | 2 / 4 GiB |
 | `qwen3-0.6b` | Qwen3 0.6B Q8_0 | 610 MiB | 2 / 4 GiB |
 | `smolvlm-256m` | SmolVLM 256M Q8_0 + 投影 | 266 MiB | 2 / 4 GiB |
+| `qwen2.5-vl-3b` | Qwen2.5-VL 3B Instruct Q4_K_M + Q8_0 投影（OCR/文档视觉） | 2.6 GiB | 6 / 12 GiB |
 | `llama-3.2-3b` | Llama 3.2 3B Instruct Q4_K_M | 1.9 GiB | 4 / 8 GiB |
 | `gemma-3-4b` | Gemma 3 4B Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
 | `phi-4-mini` | Phi-4-mini Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
@@ -91,6 +92,16 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是多模态 GGUF 并按 b13368 的 `clip.has_vision_encoder`、`clip.has_audio_encoder` 读出编码器；旧投影没有这两个键时回退到 `general.type`/`clip.vision.projection_dim`。随后计算完整 SHA-256。加载成功后 `ModelInfo.Vision`/`ModelInfo.Audio` 与 `Capabilities.Vision`/`Capabilities.Audio` 按投影实际包含的编码器为真，`/v1/models` 分别上报 `capabilities.vision`/`capabilities.audio`。`ModelInfo.Projector` 记录投影组件的角色、摘要与大小。`Inspect` 不读取投影文件，因此只检查文本权重时两者均为假。
 
 图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段编码后至多 8 MiB（音频解码另受 1670 万采样上限约束）。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单固定 SmolVLM-256M 与 LFM2-Audio-1.5B 的权重和各自 mmproj，测试覆盖共享投影、未知投影、音频投影、目录换投影与重命名。音频解码在 no-CGO 构建中支持 WAV 与纯 Go MP3；AAC 等其它压缩格式没有解码器，请求会被拒绝而不是转码，见[音频输入](generation.md#音频输入)。
+
+## OCR 入口（Qwen2.5-VL）
+
+每个领域接入一个可直接使用的经典模型；OCR/文档理解选择 [Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct)（Apache-2.0）。它复用已有 llama.cpp mtmd 视觉路径，不新增引擎、ONNX 或逐架构模型代码：
+
+- **固定条目**　`catalog/models.yaml` 的 `qwen2.5-vl-3b` 来自 `ggml-org/Qwen2.5-VL-3B-Instruct-GGUF` 提交 `5037fcf1`，Q4_K_M 权重 `1,929,901,056` B（SHA-256 `d02fe9b6…6c12`）加 Q8_0 投影 `844,757,728` B（SHA-256 `980c9b2f…b904`）。`setup`/`doctor` 按同一组摘要安装与校验；`task ocr:fetch` 经 `hfcache` 拉取并校验。
+- **入口**　`task ocr IMAGE=...` 调用 [script/example/ocr](../script/example/ocr/main.go)：用 `CPUOptions.MMProj` 打开权重与投影，把图片和提示词作为一条 user 消息交给 `Runtime.Chat`，打印识别文本。长期服务仍是 `task start -- -mmproj ...`，与 SmolVLM 相同，`/v1/models` 报告 `capabilities.vision`。
+- **评测**　`eval/suites/ocr.yaml` 用三张 640×360 提交图片（英文发票、中文收据、表格）断言编号、金额、商品与表格数值；图片由 [script/ocr/gen-fixtures.py](../script/ocr/gen-fixtures.py) 离线生成，字体与生成方法记录在脚本与 [套件说明](../eval/suites/README.md)。`task eval SUITE=ocr` 自动解析模型、投影与 llama.cpp。
+- **取舍与限制**　Qwen2.5-VL-3B 是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度文本与简单表格效果好，也能读中文，但会重排表格单元格、归一化标点或在模糊扫描上补出看似合理的字段。CPU 可用但 3B 视觉预填充较慢，建议小图片、限制输出 token；批量或低延迟场景用 CUDA/Metal/Vulkan。需要逐字版面或表单结构时，应与专用 OCR 引擎对比并人工复核低置信字段。没有采用 GOT-OCR2.0：它更小，但 Qwen2.5-VL 已是 llama.cpp mtmd 的稳定路径，中文与文档问答能力更广，且同一权重可服务非 OCR 的图片问答。
+- **验证**　`task eval SUITE=ocr`（CPU 基线见 `eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json`）；`CGO_ENABLED=0 go run ./script/check all` 覆盖目录条目、套件加载与文档链接。
 
 ## LoRA 适配器
 
