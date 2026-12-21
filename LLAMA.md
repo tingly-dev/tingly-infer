@@ -32,6 +32,47 @@ Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-w
 
 直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13368/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
 
+## whisper.cpp 语音转文字运行库
+
+转写使用 whisper.cpp（固定 `b5907`，`whisper_version()` 为 `1.9.6`），由公共 [`whisper` 包](whisper/doc.go) 经 purego 加载，保持 `CGO_ENABLED=0`。运行库与模型分开安装：
+
+```sh
+task whisper:fetch                                  # -> lib/whisper/b5907/<平台>/
+task whisper:check
+tingly-infer setup --model whisper-small            # 只下载并校验 ggml 权重
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+```
+
+`whisper:fetch`（即 `go run ./script/whisper <目标>`）只发布带共享库的 CPU 发行包：
+
+| TARGET | 发行包 | 架构 |
+|---|---|---|
+| `linux:cpu` | Ubuntu x64 / arm64 | amd64、arm64 |
+| `win:cpu` | Windows x64 | amd64 |
+| `mac`、`mac:cpu` | 上游不发布共享库，只提供静态 XCFramework | 需按下方命令自建 |
+
+默认目录为 `lib/whisper/b5907/<系统>-<架构>-cpu/`；`-lib` 或 `WHISPER_LIB` 可覆盖，指向包含 `libwhisper` 与 `libggml` 的目录。安装器复用 llama.cpp 的[归档缓存与收据机制](internal/installpack/installpack.go)：按长度与 SHA-256 复用归档，提取 `libwhisper.so*`、`libggml*.so*`（Windows 为 `whisper.dll`、`ggml*.dll`）与 upstream `LICENSE`，保留符号链接链并写入 `.sha256.json`。目录损坏时先改名备份再原子替换；`WHISPER_NO_REPAIR=1` 保持拒绝行为。
+
+whisper.cpp 的 release 构建按需加载 `libggml-cpu-*`，而 `ggml_backend_load_all` 只搜索可执行文件目录与工作目录。`whisper.Load` 与 `sdcpp` 一样解析 `ggml_backend_load_all_from_path` 并从库目录注册后端，所以不需要设置 `GGML_BACKEND_PATH`。whisper.cpp 自带一份 ggml，与 llama.cpp/sd.cpp 的构建不同；`ggml.Guard` 会拒绝同一进程混载，需要并存时把转写放进独立进程。
+
+macOS 没有预编译共享库。用固定提交构建，再把 dylib 放到同一目录并补 `@loader_path` rpath：
+
+```sh
+git clone https://github.com/ggml-org/whisper.cpp
+cd whisper.cpp && git checkout 5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_SHARED=ON \
+      -DWHISPER_BUILD_EXAMPLES=OFF -DGGML_METAL=ON
+cmake --build build -j
+mkdir -p ../lib/whisper/b5907/darwin-arm64-cpu
+cp build/src/libwhisper*.dylib build/ggml/src/libggml*.dylib ../lib/whisper/b5907/darwin-arm64-cpu/
+for f in ../lib/whisper/b5907/darwin-arm64-cpu/*.dylib; do
+    install_name_tool -add_rpath @loader_path "$f"
+done
+WHISPER_LIB=lib/whisper/b5907/darwin-arm64-cpu task whisper:transcribe MODEL=whisper-small AUDIO=...
+```
+
+该路径尚未在 macOS 真机验证。CUDA/Metal 加速需要与 b5907 匹配的自建库；预编译包只有 CPU 后端。模型是 legacy ggml `.bin`（`catalog/models.yaml` 固定 `ggerganov/whisper.cpp` 提交与摘要），也可传 `WHISPER_MODEL` 或 `-model` 指向任意兼容文件。第一阶段只提供 CLI，没有服务配置或 HTTP 转写端点，设计与实测见[语音转文字](.design/audio.md)。
+
 ## M7 新增权重
 
 | 模型 ID | 权重来源 | Linux amd64 CPU 验收 |

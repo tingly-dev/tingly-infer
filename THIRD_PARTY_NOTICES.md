@@ -4,7 +4,7 @@ Generated from `internal/notices/components.json` by `go run ./script/notices -w
 
 Tingly Infer is an independent project. It is not affiliated with, endorsed by, or sponsored by the projects listed below; their names identify the components it loads or imports.
 
-The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
+The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `whisper:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
 
 ## Native inference libraries
 
@@ -22,6 +22,14 @@ The Infer source tree and its release archives do not include compiled native li
 - **License:** MIT ([license text](https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE))
 - **Upstream:** [https://github.com/leejet/stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
 - **How Infer uses it:** Opened at run time by the `sdcpp` purego binding, pinned to master-1247-bb5af6a. The fetched build carries its own ggml copy.
+- **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
+
+### whisper.cpp
+
+- **Role:** Speech-to-text transcription of WAV and MP3 audio
+- **License:** MIT ([license text](https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE))
+- **Upstream:** [https://github.com/ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+- **How Infer uses it:** Opened at run time by the `whisper` purego binding, pinned to b5907. The fetched build carries its own ggml copy; the model weights are separate and MIT-licensed.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ### MLX
@@ -188,4 +196,4 @@ The Infer source tree and its release archives do not include compiled native li
 
 ## Model weights
 
-Model weights carry their own licences: for example Qwen models are Apache-2.0, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.
+Model weights carry their own licences: for example Qwen models are Apache-2.0, OpenAI Whisper model weights are MIT, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.

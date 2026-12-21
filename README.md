@@ -20,7 +20,7 @@ A thin wrapper is enough to call a model once. A service needs to decide what ha
 - **A management layer, not a proxy.** Infer decides when a model is loaded, which requests may run, which replica holds the KV cache, how much VRAM a model may reserve, and what happens when a native worker crashes. llama.cpp still does the math; Infer makes it manageable.
 - **No CGO, no Python at runtime.** The server, the library and every engine binding build with `CGO_ENABLED=0`. Shared libraries are opened by explicit path with purego. Python appears only in development, as an MLX reference oracle for committed parity fixtures.
 - **Anthropic-first, OpenAI-compatible.** The native Go contract mirrors Anthropic Messages: system blocks, content blocks, `cache_control`, thinking budgets, stop sequences and split usage. OpenAI Chat, completions, embeddings, rerank and images are HTTP adapters over the same runtime. One worker can serve both audiences through [Tingly Box](https://github.com/tingly-dev/tingly-box).
-- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama binding also requires the pinned library version.
+- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, whisper.cpp for speech-to-text, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama and whisper bindings also require their pinned library versions.
 - **Operator tooling included.** YAML `InferenceService` files, `validate`/`pull`/`plan`, readiness and drain, per-model limits, replica placement, crash isolation, Prometheus metrics and request-level tracing.
 
 Infer is deliberately not a gateway: identity, tenants, quotas and public protocol conversion belong to Tingly Box or your own edge. It is also not a reimplementation of llama.cpp: the engines compute, Infer governs.
@@ -63,7 +63,19 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 
 The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects the host build (for example `mac:cpu`, `linux:cuda`, `win:amd`); cross-target builds are done with `task build` and `task llama:fetch`, while `task start` must run on the target host. `LIB=none` forces the GoInfer path even when a llama.cpp runtime is installed.
 
-### 3. Embed it in Go
+### 3. Transcribe speech
+
+Whisper runs through whisper.cpp on the CPU, with no CGO and no Python:
+
+```sh
+task whisper:fetch                                  # pinned whisper.cpp b5907 runtime -> lib/whisper/
+tingly-infer setup --model whisper-small --yes      # download and verify the ggml weights (no service file)
+task whisper:transcribe MODEL=whisper-small AUDIO=benchmark/media/audio-quick-brown-fox.wav LANG=en TIMING=1
+```
+
+The CLI decodes WAV or MP3, resamples to 16 kHz mono and prints timestamped segments. `PLAIN=1` prints only the text, `JSON=1` emits a machine-readable object, and `BEAM=`/`THREADS=` tune decoding. The prebuilt runtime is CPU-only and covers Linux amd64/arm64 and Windows amd64; macOS builds the pinned source with CMake, as described in [LLAMA.md](LLAMA.md#whispercpp-语音转文字运行库). There is no HTTP transcription endpoint yet.
+
+### 4. Embed it in Go
 
 ```go
 package main
@@ -109,6 +121,7 @@ func main() {
 | Thinking | Per-request thinking budgets; thinking, text and tool-use blocks with Anthropic stop reasons and split usage. | [Anthropic alignment](.design/gateway-usage.md#anthropic-messages-对齐) |
 | Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
 | Audio | mtmd audio projectors; pure-Go WAV and MP3 decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
+| Speech to text | Whisper ggml models through whisper.cpp; WAV/MP3 decoding, language detection and segment timestamps. | [Speech to text](GUIDE.md#语音转文字whisper) |
 | Embeddings and rerank | `/v1/embeddings` with L2-normalized vectors; `/v1/rerank` cosine ranking (embedding-based, not a cross-encoder). | [Embeddings](GUIDE.md#嵌入模型与-v1embeddings) · [Rerank](.design/generation.md#重排-v1rerank) |
 | Image generation and editing | `/v1/images/generations` and multipart `/v1/images/edits`; text-to-image, img2img and masked repaint. | [Image design](.design/image.md) |
 | Batch | `BatchChat`/`Manager.BatchChat` and `/v1/batches`: per-item errors, deadlines, priority and token chunking. | [Batch inference](.design/control.md#批量推理) |
@@ -160,6 +173,7 @@ These packages live at the repository root and can be imported by other programs
 | [`mlx`](mlx/doc.go) | mlx-c purego binding: arrays, quantized matmul, attention, RoPE, sampling and KV buffers. |
 | [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` plus safetensors headers → a normalized model plan; graph manifests with digest checks. |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego binding for text-to-image, img2img and masked repaint. |
+| [`whisper`](whisper/doc.go) | whisper.cpp purego binding for speech-to-text, pinned to b5907; includes the amd64 System V call trampoline. |
 | [`ggml`](ggml/doc.go) | Refuses to load two different ggml builds into one process. |
 | [`limitread`](limitread/doc.go) | Reads untrusted files with a byte ceiling. |
 
@@ -196,6 +210,7 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 | Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
 | Vision | SmolVLM-256M + mmproj | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
 | Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV and MP3 in the no-CGO build; AAC unsupported; audio and images cannot be mixed. |
+| Speech to text | Whisper Base/Small/Large-v3 Turbo (ggml) | whisper.cpp | WAV/MP3 only; CPU runtime prebuilt for Linux and Windows; macOS builds from source; no HTTP transcription endpoint yet. |
 | Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
 | Images | SD-Turbo (CPU); Qwen-Image and Qwen-Image-Edit (GPU) | stable-diffusion.cpp | Qwen-Image targets a 24 GB-class GPU (Q8_0 full residency needs 40–48 GB) with 11–17 GiB of weights; not validated on GPU here. |
 | LoRA | A 2 MiB r=8 adapter on Qwen2.5-0.5B | llama.cpp | llama backend only; output changes, scale 0 equals the base model. |
@@ -332,6 +347,7 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 |---|---|---|
 | llama.cpp | GGUF text, vision, audio and embedding inference, LoRA adapters, chat templates and GBNF-constrained tool calls | MIT |
 | stable-diffusion.cpp | Text-to-image, img2img and masked inpainting | MIT |
+| whisper.cpp | Speech-to-text transcription of WAV and MP3 audio | MIT |
 | MLX | Apple Silicon array and model-graph runtime for the experimental MLX engine | MIT |
 | mlx-c | C API that exposes MLX arrays and operations to Go | MIT |
 | github.com/townsendmerino/goinfer | Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends | MIT |
@@ -344,9 +360,9 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for each component's upstream link, license text and how Infer uses it. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) lists every Go module in the release build with its licence type, per-module copyright and upstream links, and reproduces the licence texts and upstream NOTICE files.
 
-The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
+The Infer source tree and its release archives do not include compiled native libraries or any model weights; the only vendored third-party source is the unmodified set of llama.cpp public headers under `llama/headers/`, kept to generate the binding. At run time Infer opens native libraries from operator-controlled paths; `llama:fetch`, `sdcpp:fetch`, `whisper:fetch`, `mlx:fetch` and the installer download pinned upstream builds, and you supply your own model weights. The optional `cpu` container image is built with `setup`, which installs a pinned llama.cpp runtime and the SmolLM2 demo model into the image, so that image redistributes those components.
 
-Model weights carry their own licences: for example Qwen models are Apache-2.0, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.
+Model weights carry their own licences: for example Qwen models are Apache-2.0, OpenAI Whisper model weights are MIT, the SmolLM2 demo model in the optional `cpu` image is Apache-2.0, and LLaMA-family models use the Meta Llama community licences; some models add acceptable-use or attribution terms. Except for that demo model, Infer does not convey any weights to you. Verify the licence on the model's own repository and comply with it.
 <!-- END GENERATED THIRD-PARTY COMPONENTS -->
 
 ## License

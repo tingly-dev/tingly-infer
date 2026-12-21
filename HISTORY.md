@@ -27,6 +27,28 @@
 | 2026-12-19 | 本分支 | 纯 Go MP3 解码：`input_audio` format `mp3`、`audio/mpeg`、参考 PCM 容差与 fuzz、LFM2-Audio 实测 |
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
+| 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
+
+## 2026-12-21 · 语音转文字（whisper.cpp）
+
+Linux amd64，Go 1.27.3，CGO_ENABLED=0，共享主机（80 逻辑核，负载波动）。运行库为 whisper.cpp b5907
+（`whisper_version()` = 1.9.6）Ubuntu x64 CPU 包，模型为 `ggerganov/whisper.cpp` 的 `ggml-small.bin`
+（487,601,967 B，SHA-256 `1be3a9b2…`），输入为仓库内 `benchmark/media/audio-quick-brown-fox.wav`
+（16 kHz 单声道 PCM16，2.965 s）。
+
+`task whisper:fetch` 离线复用已缓存的归档并校验收据；`go test ./whisper` 在
+`WHISPER_LIB=lib/whisper/b5907/linux-amd64-cpu`、`WHISPER_MODEL=…/model.bin` 下加载并转写：
+
+- 输出 `The quick brown fox jumps over the lazy dog.`（1 段，0.00–2.96 s，语言 `en`）。
+- 贪心解码连续两次的分段文本与时间完全一致。
+- `-lang en -timing`：墙钟约 7.3 s，原生 encode 6.45 s、decode 14 ms、sample 11 ms、batch 20 ms；
+  `/usr/bin/time -v` 峰值 RSS 约 727 MiB（4 线程，库默认）。
+- 不指定语言时自动检测多做一次编码，墙钟约 13.0 s。
+
+whisper.cpp 的 `whisper_full` 在 amd64 System V 上按值传递 304 字节的 `whisper_full_params`，超过 purego
+的栈参数上限；绑定用 `full_sysv_amd64.s` 经 `runtime.cgocall` 构造调用栈，arm64/Windows 仍走 purego。
+结构体偏移由固定头文件的 `offsetof` 对照，见 `.design/audio.md`。峰值内存与耗时随主机负载波动，以上只作量级参考。
+
 ## 2026-12-20 · 分词器大模型覆盖（无权重）
 
 Linux amd64，Go 1.27.3，CGO_ENABLED=0，`tokenizers` 0.23.2。大模型分词一致性不再依赖 GGUF 权重：
