@@ -26,6 +26,16 @@
      "repo": "Qwen/Qwen2.5-72B-Instruct",
      "revision": "495f39366efef23836d0cfae4fbe635880d2be31",
      "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen2.5-Coder-7B-Instruct",
+     "revision": "c03e6d358207e414f1eca0bb1891e29f1db0e242",
+     "note": "tokenizer.json byte-identical"
+    },
+    {
+     "repo": "Qwen/Qwen2.5-Coder-32B-Instruct",
+     "revision": "381fc969f78efac66bc87ff7ddeadb7e73c218a7",
+     "note": "tokenizer.json byte-identical"
     }
    ],
    "notes": "Official Qwen2.5 production sizes share one tokenizer; the existing Qwen2.5-0.5B-Instruct reference uses the mlx-community snapshot's tokenizer files."
@@ -105,6 +115,16 @@
      "repo": "unsloth/Llama-3.3-70B-Instruct",
      "revision": "99cd0d2c829e92a67c844f9144c2509632e5c87f",
      "note": "tokenizer.json byte-identical; chat template hash identical; tokenizer_config.json differs in metadata only"
+    },
+    {
+     "repo": "unsloth/Llama-3.2-1B-Instruct",
+     "revision": "5a8abab4a5d6f164389b1079fb721cfab8d7126c",
+     "note": "tokenizer.json byte-identical"
+    },
+    {
+     "repo": "unsloth/Llama-3.2-3B-Instruct",
+     "revision": "006f5dcd1393c3add266de40994ba96225e9689d",
+     "note": "tokenizer.json byte-identical"
     }
    ],
    "notes": "meta-llama/Llama-3.1-8B-Instruct is gated; the unsloth mirror carries the same Llama-3.1 tokenizer.json and official 3.1 chat template. Llama-3.3-70B-Instruct ships the same tokenizer.json and template. Llama-3.1/3.3-70B are covered by the alias; the tokenizer-only reference replaces the need for local Llama-3 weights."
@@ -133,6 +153,191 @@
    },
    "covers": [],
    "notes": "The tokenizer is the llama-bpe shape already used by Llama-3 with 131072 Tekken vocabulary pieces and 1000 added tokens; tokenizer_config.json has no chat_template and the sibling chat_template.jinja uses Mistral v13 generation blocks that plain Jinja2 cannot render, so all 11 chat cases are recorded under chat_declined and the 32 text cases pin ids and decode."
+  },
+  {
+   "model": "llama-2-7b-hf",
+   "ref": "llama-2-7b-hf.json",
+   "repo": "NousResearch/Llama-2-7b-hf",
+   "revision": "8efe6c9b93655b934e27bd9981e3ec13e55aee9d",
+   "files": {
+    "tokenizer.json": "f7b50bcf6d6672eade5e43514d48e9c1e4e63a56aef7b14acdaca94ce93436f7",
+    "tokenizer_config.json": "37951d5a1e0c6a77f88c61f79972f17e889b62258aadff4c61eacd3fb567fe72"
+   },
+   "covers": [],
+   "notes": "Meta's official Llama-2 repositories are gated; this mirror ships the same tokenizer.json. The pipeline is SentencePiece byte-fallback BPE with a Prepend ▁ + Replace space normalizer and no pre-tokenizer; its three added tokens are normalized=true and are matched in the normalized text. No chat template is published, so all chat cases are recorded under chat_declined."
+  },
+  {
+   "model": "mistral-7b-instruct-v0.2",
+   "ref": "mistral-7b-instruct-v0.2.json",
+   "repo": "mistralai/Mistral-7B-Instruct-v0.2",
+   "revision": "f34bdf28eac2f42ef39caa783a0790ca99ba9bc8",
+   "files": {
+    "tokenizer.json": "11c08db21487c885d8c792180f0be237f6a261b89a46f128a6a80a3aa4bd1720",
+    "tokenizer_config.json": "9adb75efada72e6fc4cb654e2935fdd4e19a3b4968b15c305dc5a0f72e713d9e"
+   },
+   "covers": [
+    {
+     "repo": "mistralai/Mixtral-8x7B-Instruct-v0.1",
+     "revision": "602298b38fe326f77cfaa480a57cd0494aaf3bfb",
+     "note": "tokenizer.json and tokenizer_config.json byte-identical"
+    }
+   ],
+   "notes": "SentencePiece Metaspace pre-tokenizer (replacement ▁, prepend_scheme first, split=false) with byte fallback. The sibling chat_template.jinja uses Mistral v13 generation blocks that plain Jinja2 cannot render, so all chat cases are recorded under chat_declined."
+  },
+  {
+   "model": "mistral-nemo-instruct-2407",
+   "ref": "mistral-nemo-instruct-2407.json",
+   "repo": "mistralai/Mistral-Nemo-Instruct-2407",
+   "revision": "04d8a90549d23fc6bd7f642064003592df51e9b3",
+   "files": {
+    "tokenizer.json": "e11c71726323d33da7b8d6f6f269f1988931c0a52b7122bcdd8c05042974e0db",
+    "tokenizer_config.json": "67f3aeef765b7d78012a081dba98efd4900cd2bac24eac182296841c7e2aef2a"
+   },
+   "covers": [],
+   "notes": "Tekken vocabulary with the o200k-style Split without attached contractions and a single-digit run (shapeTekken), ByteLevel without an extra regex. Six chat cases render; the tool/thinking cases decline."
+  },
+  {
+   "model": "phi-3-mini-4k-instruct",
+   "ref": "phi-3-mini-4k-instruct.json",
+   "repo": "microsoft/Phi-3-mini-4k-instruct",
+   "revision": "f39ac1d28e925b323eae81227eaba4464caced4e",
+   "files": {
+    "tokenizer.json": "072ab882d6c7192a42f78790945d16c064691321a73251a4b18f6a380f0fbe39",
+    "tokenizer_config.json": "32f66c2bab499baaa8341819ad9a13342f957501ce1e989bcb90853a01336cc0"
+   },
+   "covers": [],
+   "notes": "Llama-style SentencePiece byte-fallback BPE (Prepend ▁ + Replace space normalizer, no pre-tokenizer). Added tokens carry rstrip, which the JSON loader applies directly (the GGUF path still needs the Phi-3 name rule)."
+  },
+  {
+   "model": "phi-4",
+   "ref": "phi-4.json",
+   "repo": "microsoft/phi-4",
+   "revision": "2db69c1c3e91a05d2c64a3185acfbaf36f744e25",
+   "files": {
+    "tokenizer.json": "9f38d05d9d25756bb2f181ab5a0cebcd59e638df10336fc7ed1010f7296d0298",
+    "tokenizer_config.json": "2b707658c7c2b41580155a45503d7d3b42dc2f530bef678f67a39bf5d10b0510"
+   },
+   "covers": [],
+   "notes": "Byte-level BPE whose cl100k Split uses behavior=Removed with invert=true: it keeps the alternation matches and drops the gaps between them. Every registered alternating shape covers the whole string, so this is exactly Isolated and is accepted as such."
+  },
+  {
+   "model": "deepseek-v2-lite",
+   "ref": "deepseek-v2-lite.json",
+   "repo": "deepseek-ai/DeepSeek-V2-Lite",
+   "revision": "604d5664dddd88a0433dbae533b7fe9472482de0",
+   "files": {
+    "tokenizer.json": "41f3bf64213da8c012d8bd0871a58a1fdf70463e8f08f110ddbb1082f529f669",
+    "tokenizer_config.json": "31181eaf79394ea26728d95ecb54fe7c8413e6f56085dbabc8b0818134380ec8"
+   },
+   "covers": [],
+   "notes": "DeepSeek's five-stage Split pre-tokenizer (newline, letters, punctuation, trailing whitespace, CJK), individual Digits, then ByteLevel without a regex. Both added tokens are normalized=true; the identity normalizer makes normalized and raw matching equivalent."
+  },
+  {
+   "model": "deepseek-v3",
+   "ref": "deepseek-v3.json",
+   "repo": "deepseek-ai/DeepSeek-V3",
+   "revision": "e815299b0bcbac849fa540c768ef21845365c9eb",
+   "files": {
+    "tokenizer.json": "621ac2e32d0dba658404412318818aaa8ce8cda492e59830109d8da6b517fb41",
+    "tokenizer_config.json": "637bcd1a08cf7c772ce6a383196b22930921c79c3c73223c5afc0c7f41545546"
+   },
+   "covers": [],
+   "notes": "DeepSeek3 pipeline: Split on 1-3 digit runs, Split on CJK, then a staged alternation that attaches ASCII punctuation to following letters, keeps letter/mark runs, punctuation/symbol runs with trailing newlines, and whitespace; ByteLevel without a regex. The alternation uses a (?!\\S) lookahead, so it has its own walker."
+  },
+  {
+   "model": "deepseek-r1",
+   "ref": "deepseek-r1.json",
+   "repo": "deepseek-ai/DeepSeek-R1",
+   "revision": "56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad",
+   "files": {
+    "tokenizer.json": "ecb6f9fc369894346f0511f4074ca75cee5cd5f3b06d02f1ba35fcd39f8e121d",
+    "tokenizer_config.json": "99e80c96269ca4430f1e67f67b5766cb096cbac96fed7a7c611c6ee088b3a039"
+   },
+   "covers": [],
+   "notes": "Same DeepSeek3 pre-tokenizer pipeline as DeepSeek-V3, but a distinct tokenizer.json (added tokens/chat template differ); pinned separately so both remain covered."
+  },
+  {
+   "model": "falcon-7b",
+   "ref": "falcon-7b.json",
+   "repo": "tiiuae/falcon-7b",
+   "revision": "ec89142b67d748a1865ea4451372db8313ada0d8",
+   "files": {
+    "tokenizer.json": "d6c5cdac1421ea998722aa88ea1cb630b2a9ec63bf8a85331bb3d9d321507186",
+    "tokenizer_config.json": "956d99c7b9a195e5c3eea5074cb3571b761282f2e621d804817b86dbcf6e2385"
+   },
+   "covers": [],
+   "notes": "Falcon pipeline: Punctuation(contiguous) isolates ASCII punctuation (plus Unicode P), the GPT-2 regex runs on each remaining run, Digits separates digit runs, and a final Split groups ASCII digits three at a time. No chat template is published."
+  },
+  {
+   "model": "starcoder2-3b",
+   "ref": "starcoder2-3b.json",
+   "repo": "bigcode/starcoder2-3b",
+   "revision": "733247c55e3f73af49ce8e9c7949bf14af205928",
+   "files": {
+    "tokenizer.json": "6190a6649d90a7fe35bfed8bff990c3e7aafc3cfa5beea185045f03f0890402b",
+    "tokenizer_config.json": "8149d8e6b21275ad2cc346885ad92c0e9b5aa3e28a78bb5d39b7febc7e52545d"
+   },
+   "covers": [],
+   "notes": "Digits(individual_digits=true) followed by ByteLevel(use_regex=true): individual digits plus the GPT-2 alternation, the same classification as llama.cpp's starcoder/smollm pre type. No chat template is published."
+  },
+  {
+   "model": "olmo-7b",
+   "ref": "olmo-7b.json",
+   "repo": "allenai/OLMo-7B",
+   "revision": "0f605aa2bf7f9585bcedfa9b419326f15b453ddd",
+   "files": {
+    "tokenizer.json": "9ad33b4b39a9f83973c3f8c42a01948dd5b877a28ac9a5356956c4ff4ed0b714",
+    "tokenizer_config.json": "2076c0f5842818df6372ac9699df1056cee7a44e01650677599e0d1d57de5755"
+   },
+   "covers": [],
+   "notes": "ByteLevel(use_regex=true) with an NFC normalizer: the GPT-2 alternation plus NFC. Added tokens mix normalized=true long-space runs and a non-normalized <|padding|>; the two-stage added-token split handles both. No chat template is published."
+  },
+  {
+   "model": "smollm3-3b",
+   "ref": "smollm3-3b.json",
+   "repo": "HuggingFaceTB/SmolLM3-3B",
+   "revision": "fcdab600285a1a9288ed2b08a38e2499bb9cca79",
+   "files": {
+    "tokenizer.json": "7b6a500b662a34eb3f0374db856ba4ad7de4c81040571d78dc0d357238930005",
+    "tokenizer_config.json": "59a64b39f05ee0acf7479bbccf99a44d9e481c1a4a494eb03838ae3c35eb29be"
+   },
+   "covers": [],
+   "notes": "Llama-bpe shape: cl100k Split with a three-digit cap and ignore_merges, ByteLevel without a regex. SmolLM3's chat template is not usable from tokenizer_config.json alone for the corpus cases, so all chat cases are recorded under chat_declined."
+  },
+  {
+   "model": "yi-1.5-6b-chat",
+   "ref": "yi-1.5-6b-chat.json",
+   "repo": "01-ai/Yi-1.5-6B-Chat",
+   "revision": "771924d1c83d67527d665913415d7086f11ea9c0",
+   "files": {
+    "tokenizer.json": "a13ccc285aea27f5e9a98d40e04e330b01d89db6de7af10b013f56eec8eae8a2",
+    "tokenizer_config.json": "a877a66153e25d07e7ac73fa33f4d4003cb8bdd93bab1a32fc0b4578554ccba4"
+   },
+   "covers": [],
+   "notes": "SentencePiece byte-fallback BPE with a Replace space -> ▁ normalizer and no Prepend; the decoder's Strip(\" \", start=1) removes exactly one leading space (set from the decoder, not from Metaspace)."
+  },
+  {
+   "model": "gemma-2-9b-it",
+   "ref": "gemma-2-9b-it.json",
+   "repo": "unsloth/gemma-2-9b-it",
+   "revision": "fc7d4737cda11c3a19af2b722319e846670b4d89",
+   "files": {
+    "tokenizer.json": "3f289bc05132635a8bc7aca7aa21255efd5e18f3710f43e3cdb96bcd41be4922",
+    "tokenizer_config.json": "e5ac0f1cfb5f450763d368edacbb2448a3c02c8d8f7f98d963a820751fb0ddc3"
+   },
+   "covers": [
+    {
+     "repo": "unsloth/gemma-2-2b-it",
+     "revision": "457f2e15bf550c227ce6ad86e2ec108d3e42c106",
+     "note": "tokenizer.json byte-identical"
+    },
+    {
+     "repo": "unsloth/gemma-2-27b-it",
+     "revision": "c3d7bab17f14fbda4ad59f1dec764eb7562c7e55",
+     "note": "tokenizer.json byte-identical"
+    }
+   ],
+   "notes": "google/gemma-2-* is gated; the unsloth mirrors ship the same files. Gemma's SentencePiece pipeline: Replace space -> ▁ normalizer, Split literal space MergedWithPrevious, byte fallback, no leading-space Strip decoder. The chat template rejects the corpus tool/role cases, so all chat cases are recorded under chat_declined."
   }
  ]
 }

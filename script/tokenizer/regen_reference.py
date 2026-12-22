@@ -24,7 +24,10 @@ Each case records the reference token ids and the HF-decoded text
 template that cannot render a case (for example a strict alternating-role
 template rejecting tool messages, or a template using non-Jinja extensions) is
 recorded under `chat_declined` only with `--allow-chat-decline`; otherwise the
-generator fails.
+generator fails. The same flag accepts a checkpoint with no chat template at all
+(Llama-2, Falcon, OLMo, StarCoder2): every chat case is declined while text ids
+and decode are still checked. `bos_token`/`eos_token` written as
+`{"content": ...}` AddedToken objects are unwrapped before rendering.
 
 `--require-llama-encoding` marks a family the Go path deliberately declines
 (smollm / llama3 pre-tokenizers): the Go conformance test then asserts the
@@ -76,6 +79,20 @@ def load_json(path):
         return json.load(f)
 
 
+def token_content(value):
+    """Surface form of an HF special-token config value.
+
+    tokenizer_config.json spells these as a string, an {"content": "..."}
+    AddedToken object, or null. Mirrors token_content in tokenizer/json.go so
+    templates receive a string, not a dict.
+    """
+    if isinstance(value, dict):
+        return value.get("content", "")
+    if isinstance(value, str):
+        return value
+    return ""
+
+
 def chat_template(tokenizer_config, model_dir=None):
     template = tokenizer_config.get("chat_template")
     if isinstance(template, list):
@@ -125,8 +142,8 @@ def chat_renderer(tokenizer_config, date_string, model_dir=None):
         return env.from_string(template).render(
             messages=messages,
             add_generation_prompt=True,
-            bos_token=tokenizer_config.get("bos_token", ""),
-            eos_token=tokenizer_config.get("eos_token", ""),
+            bos_token=token_content(tokenizer_config.get("bos_token", "")),
+            eos_token=token_content(tokenizer_config.get("eos_token", "")),
             enable_thinking=enable_thinking,
             tools=tools,
         )
@@ -187,7 +204,14 @@ def strip_system_turn(rendered):
     closer differs by family (ChatML <|im_end|> with newline, Llama-3 <|eot_id|>,
     Gemma <end_of_turn>), so the earliest known closer ends the system turn.
     """
-    markers = ("<|im_end|>\n", "<|eot_id|>", "<end_of_turn>\n", "</s>")
+    markers = (
+        "<|im_end|>\n",
+        "<|eot_id|>",
+        "<end_of_turn>\n",
+        "</s>",
+        "<|end|>\n",
+        "<|endoftext|>",
+    )
     hits = [(rendered.find(marker), marker) for marker in markers if marker in rendered]
     if not hits:
         raise ValueError("tool-replay case: no system turn in the rendered prompt")
@@ -264,15 +288,26 @@ def main():
     tokenizer_config_path = f"{args.model_dir}/tokenizer_config.json"
     tokenizer = tokenizers.Tokenizer.from_file(tokenizer_json)
     tokenizer_config = load_json(tokenizer_config_path)
-    template_text = chat_template(tokenizer_config, args.model_dir)
     try:
-        render_chat = chat_renderer(tokenizer_config, args.date_string, args.model_dir)
-        render_error = None
+        template_text = chat_template(tokenizer_config, args.model_dir)
     except SystemExit as exc:
+        # Older checkpoints (Llama-2, Falcon, OLMo, StarCoder2) ship no chat
+        # template at all. That is a chat-only limitation: text ids and decode
+        # are still checked, so record every chat case as declined.
         if not args.allow_chat_decline:
             raise
+        template_text = ""
         render_chat = None
         render_error = str(exc)
+    else:
+        try:
+            render_chat = chat_renderer(tokenizer_config, args.date_string, args.model_dir)
+            render_error = None
+        except SystemExit as exc:
+            if not args.allow_chat_decline:
+                raise
+            render_chat = None
+            render_error = str(exc)
 
     text_ref = {}
     for case in corpus["text_cases"]:
@@ -293,13 +328,13 @@ def main():
                 tools=case.get("tools"),
                 enable_thinking=case.get("thinking", False),
             )
-        except (jinja2.TemplateError, ValueError) as exc:
+            if is_tool_replay(case):
+                rendered = strip_system_turn(rendered)
+        except (jinja2.TemplateError, ValueError, TypeError) as exc:
             if not args.allow_chat_decline:
                 raise
             chat_declined[case["id"]] = f"{type(exc).__name__}: {exc}".strip()
             continue
-        if is_tool_replay(case):
-            rendered = strip_system_turn(rendered)
         ids = encode(tokenizer, rendered)
         chat_ref[case["id"]] = {"rendered": rendered, "ids": ids, "decoded": decode(tokenizer, ids)}
         if is_tool_replay(case):

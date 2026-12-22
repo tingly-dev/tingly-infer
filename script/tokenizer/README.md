@@ -68,21 +68,38 @@ manifest (never weight files) and caps each file at 64 MiB.
 `TestTokenizerJSONConformance` always resolves offline and fails if a cached
 file no longer matches its pinned digest.
 
-Covered targets at `tokenizers` 0.23.2:
+Covered targets at `tokenizers` 0.23.2 (results are ids + decoded text; the
+pinned `assets.json` carries the full repo/revision/SHA-256 table and the
+`covers` variants):
 
-| Reference | Pinned repo @ revision | Result |
-|---|---|---|
-| `qwen2.5-7b-instruct` | `Qwen/Qwen2.5-7B-Instruct@a09a35458c702b33eeacc393d103063234e8bc28` | 43/43 ids + decode; covers Qwen2.5-14B/32B/72B-Instruct |
-| `qwen3-8b` | `Qwen/Qwen3-8B@b968826d9c46dd6066d109eabc6255188de91218` | 43/43 ids + decode; covers Qwen3-4B/14B/32B/30B-A3B/235B-A22B |
-| `qwen3.5-27b` | `Qwen/Qwen3.5-27B@81a287ca484a5e71148f5beb7f367bb5286d70f9` | 43/43 ids + decode; covers 9B/35B-A3B; mark-aware `\p{L}\p{M}` Split |
-| `llama-3.1-8b-instruct` | `unsloth/Llama-3.1-8B-Instruct@4699cc75b550f9c6f3173fb80f4703b62d946aa5` | 42/42 + 1 chat-template decline (`chat/tool-call-parallel`); covers Llama-3.3-70B-Instruct |
-| `gemma-3-27b-it` | `unsloth/gemma-3-27b-it@7a5a3053dbd5d1d58e48159e87b9df2fc545a49a` | 38/38 + 5 chat-template declines (tool-role turns) |
-| `mistral-small-3.1-24b-instruct-2503` | `mistralai/Mistral-Small-3.1-24B-Instruct-2503@6422280d08bb8453a133c022ef110d6fdef41559` | 32/32 text ids + decode, 11 chat-template declines (v13 `generation` blocks) |
+| Reference | Result |
+|---|---|
+| `qwen2.5-7b-instruct` | 43/43; covers Qwen2.5-14B/32B/72B and Qwen2.5-Coder-7B/32B |
+| `qwen3-8b` | 43/43; covers Qwen3-4B/14B/32B/30B-A3B/235B-A22B |
+| `qwen3.5-27b` | 43/43; covers 9B/35B-A3B; mark-aware `\p{L}\p{M}` Split |
+| `llama-3.1-8b-instruct` | 42/42 + 1 chat decline; covers Llama-3.3-70B and Llama-3.2-1B/3B |
+| `gemma-3-27b-it` | 38/38 + 5 chat declines (tool-role turns) |
+| `mistral-small-3.1-24b-instruct-2503` | 32/32 text + 11 chat declines (v13 `generation` blocks) |
+| `llama-2-7b-hf` | 32/32 text + 11 chat declines (no template); normalized added tokens, Prepend ▁ |
+| `mistral-7b-instruct-v0.2` | 32/32 text + 11 chat declines; covers Mixtral-8x7B (identical files) |
+| `mistral-nemo-instruct-2407` | 38/38 (5 chat declines); Tekken |
+| `phi-3-mini-4k-instruct` | 43/43; SPM Prepend ▁ with rstrip added tokens |
+| `phi-4` | 38/38 (5 chat declines); cl100k Split spelled Removed + invert |
+| `deepseek-v2-lite` | 38/38 (5 chat declines); five-stage Split + individual digits |
+| `deepseek-v3` | 38/38 (5 chat declines); staged alternation with `(?!\S)` |
+| `deepseek-r1` | 38/38 (5 chat declines); distinct tokenizer.json |
+| `falcon-7b` | 32/32 text + 11 chat declines; Punctuation + GPT-2 + 3-digit groups |
+| `starcoder2-3b` | 32/32 text + 11 chat declines; Digits(individual) + GPT-2 ByteLevel |
+| `olmo-7b` | 32/32 text + 11 chat declines; ByteLevel + NFC, mixed normalized added tokens |
+| `smollm3-3b` | 32/32 text + 11 chat declines; llama-bpe shape |
+| `yi-1.5-6b-chat` | 43/43; SPM Replace without Prepend, decoder Strip |
+| `gemma-2-9b-it` | 32/32 text + 11 chat declines; covers 2B/27B |
 
-Gemma's SentencePiece pipeline (`Replace` space normalizer, `Split` literal
-space `MergedWithPrevious`, byte fallback) and Qwen3.5's mark-aware cl100k Split
-have explicit unit tests in `tokenizer/`; unsupported SPM pre-tokenizer nodes
-now decline instead of being ignored.
+New families have explicit unit tests in `tokenizer/`: the Llama-2-style
+two-stage added-token matching (with `normalized:true`), the Gemma 2 missing
+byte piece, the Yi decoder `Strip`, the phi-4 inverted-Removed Split, and the
+DeepSeek-V2 / DeepSeek-V3 / Falcon stage walkers. Unknown pre-tokenizer nodes
+and unrecognised stage shapes decline instead of being ignored.
 
 ## Regenerating a model reference
 
@@ -116,6 +133,12 @@ regeneration fails `TestTokenizerReferencesComplete`.
 
 Templates that call `strftime_now` require `--date-string YYYY-MM-DD`; the
 generator refuses otherwise so a regenerated reference stays deterministic.
+With `--allow-chat-decline`, a checkpoint that ships no template at all
+(Llama-2, Falcon, OLMo, StarCoder2) is also accepted: all chat cases are
+recorded under `chat_declined` while text ids and decode are still checked.
+`bos_token`/`eos_token` values spelled as `{"content": ...}` AddedToken objects
+are unwrapped before rendering, and `TypeError` from a template is treated like
+any other unrenderable case when declines are allowed.
 A chat template that cannot render a corpus case (strict alternating roles,
 single-tool-only templates, or non-Jinja `{% generation %}` blocks) fails the
 generator unless `--allow-chat-decline` is passed; with that flag the case is

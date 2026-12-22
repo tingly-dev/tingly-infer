@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -30,6 +31,8 @@ type tokenizerJSON struct {
 	} `json:"model"`
 	Decoder struct {
 		Type     string `json:"type"`
+		Content  string `json:"content"` // Strip
+		Start    int    `json:"start"`   // Strip
 		Decoders []struct {
 			Type    string `json:"type"`
 			Content string `json:"content"` // Strip
@@ -106,9 +109,6 @@ func parseTokenizerJSON(raw []byte, displayPath, siblingDir string) (*Tokenizer,
 		if a.SingleWord {
 			return nil, fmt.Errorf("tokenizer: added token %q uses single_word, which is not supported", a.Content)
 		}
-		if a.Normalized {
-			return nil, fmt.Errorf("tokenizer: added token %q uses normalized, which is not supported", a.Content)
-		}
 		if a.ID > maxID {
 			maxID = a.ID
 		}
@@ -147,11 +147,28 @@ func parseTokenizerJSON(raw []byte, displayPath, siblingDir string) (*Tokenizer,
 	}
 
 	t.added = newAddedTrie()
+	t.addedRaw = newAddedTrie()
+	t.addedNorm = newAddedTrie()
 	for _, a := range tj.AddedTokens {
+		if a.Normalized && (a.LStrip || a.RStrip) {
+			// Strip flags are applied to the raw source text in this
+			// implementation; a normalized token is matched after
+			// normalization, where those offsets no longer apply.
+			return nil, fmt.Errorf("tokenizer: added token %q combines normalized with lstrip/rstrip, which is not supported", a.Content)
+		}
+		norm := a.Content
+		if a.Normalized {
+			norm = t.normalizeAddedSurface(a.Content)
+		}
 		t.added.add(a.Content, a.ID)
+		if a.Normalized {
+			t.addedNorm.add(norm, a.ID)
+		} else {
+			t.addedRaw.add(a.Content, a.ID)
+		}
 		t.markAdded(int(a.ID))
 		if !a.Special {
-			t.content.plain = append(t.content.plain, addedToken{a.Content, a.ID})
+			t.content.plain = append(t.content.plain, addedToken{raw: a.Content, norm: norm, id: a.ID, normalized: a.Normalized})
 		}
 		if a.RStrip {
 			t.setRstrip(a.ID, true)
@@ -161,6 +178,29 @@ func parseTokenizerJSON(raw []byte, displayPath, siblingDir string) (*Tokenizer,
 		}
 	}
 	return t, nil
+}
+
+// normalizeAddedSurface returns the form an added token takes in the normalized
+// text, mirroring the normalizer only (not the pre-tokenizer). Hugging Face
+// normalizes each normalized=true token's surface independently, so a
+// SentencePiece "Prepend ▁" normalizer turns "<s>" into "▁<s>".
+func (t *Tokenizer) normalizeAddedSurface(s string) string {
+	if t.mode == modeSPM {
+		if t.normOn {
+			s = t.normForm.String(s)
+		}
+		if t.spaceToMarker {
+			s = strings.ReplaceAll(s, " ", spaceMarker)
+		}
+		if t.prependSpace {
+			s = spaceMarker + s
+		}
+		return s
+	}
+	if t.normOn {
+		s = t.normForm.String(s)
+	}
+	return s
 }
 
 func byteLevelDecoder(tj *tokenizerJSON) bool {
@@ -185,7 +225,7 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 	t.mode = modeByteLevel
 	t.byteEncoder, t.byteDecoder = buildByteLevelTables()
 
-	form, normOn, prepend, _, err := parseNormalizer(tj.Normalizer)
+	form, normOn, prepend, spaceToMarker, err := parseNormalizer(tj.Normalizer)
 	switch {
 	case err != nil:
 		t.decline(err.Error())
@@ -193,6 +233,10 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 		t.maxDigits = 1
 	case prepend:
 		t.decline("tokenizer: Prepend normalizer is not supported for byte-level pipelines")
+		t.preShape = shapeUnknown
+		t.maxDigits = 1
+	case spaceToMarker:
+		t.decline("tokenizer: a space -> ▁ Replace normalizer is not supported for byte-level pipelines")
 		t.preShape = shapeUnknown
 		t.maxDigits = 1
 	default:
@@ -210,6 +254,8 @@ func (t *Tokenizer) initByteLevelJSON(tj *tokenizerJSON, siblingDir string) erro
 		t.maxDigits = analysis.maxDigits
 		t.splitDigits = analysis.splitDigits
 		t.preName = analysis.name
+		t.seqSplits = analysis.seqSplits
+		t.seqDigits = analysis.seqDigits
 	}
 	t.ignoreMerges = tj.Model.IgnoreMerges
 
@@ -246,9 +292,10 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 		spaceToMarker = false
 	} else {
 		t.normForm, t.normOn = form, normOn
+		t.spaceToMarker = spaceToMarker
 		if prepend {
 			t.prependSpace = true
-			t.stripLeadingSpace = true
+			t.stripLeadingSpace = 1
 		}
 	}
 
@@ -258,9 +305,20 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 		if id, ok := t.vocab[p]; ok {
 			t.byteToVal[id] = byte(b)
 		} else if tj.Model.ByteFallback {
-			return fmt.Errorf("tokenizer: byte_fallback set but %q missing from vocab", p)
+			// A missing byte piece is only acceptable when the byte is an ASCII
+			// character that is itself a direct vocab piece. Gemma 2 omits
+			// <0x09> because the raw tab is a token; bpe then never needs a
+			// byte fallback for it. Any other gap would silently become <unk>.
+			if b >= 0x80 {
+				return fmt.Errorf("tokenizer: byte_fallback set but %q missing from vocab", p)
+			}
+			if _, ok := t.vocab[string(rune(b))]; !ok {
+				return fmt.Errorf("tokenizer: byte_fallback set but %q missing from vocab and byte 0x%02X has no direct piece", p, b)
+			}
 		}
 	}
+	// byte_fallback is honored per byte actually needed; bpe falls back to unk
+	// for a byte with no piece.
 	t.byteFallback = tj.Model.ByteFallback
 
 	t.unkPiece = "<unk>"
@@ -284,11 +342,30 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 			t.decline(fmt.Sprintf("tokenizer: a Metaspace pre-tokenizer with a %q decoder is not supported", tj.Decoder.Type))
 		default:
 			t.metaspace = ms
-			for _, d := range tj.Decoder.Decoders {
-				if d.Type == "Strip" && d.Content == " " && d.Start >= 1 {
-					t.stripLeadingSpace = true
-				}
-			}
+		}
+	}
+	// A SentencePiece decoder usually ends with Strip(" ", start=N) to remove
+	// the dummy prefix. It applies with or without a Metaspace pre-tokenizer
+	// (Yi has no Metaspace but still strips one leading space). The count is
+	// bounded so a hostile tokenizer.json cannot force a huge allocation.
+	setStrip := func(start int) {
+		if start <= 0 {
+			return
+		}
+		if start > maxStripLeadingSpaces {
+			t.decline(fmt.Sprintf("tokenizer: decoder Strip start %d exceeds %d", start, maxStripLeadingSpaces))
+			start = maxStripLeadingSpaces
+		}
+		if start > t.stripLeadingSpace {
+			t.stripLeadingSpace = start
+		}
+	}
+	if tj.Decoder.Type == "Strip" && tj.Decoder.Content == " " {
+		setStrip(tj.Decoder.Start)
+	}
+	for _, d := range tj.Decoder.Decoders {
+		if d.Type == "Strip" && d.Content == " " {
+			setStrip(d.Start)
 		}
 	}
 
@@ -331,7 +408,9 @@ type preAnalysis struct {
 	shape       splitShape
 	maxDigits   int
 	splitDigits bool
+	seqDigits   bool
 	decline     string
+	seqSplits   []*regexp.Regexp
 }
 
 // analyzePreTokenizer classifies a tokenizer.json pre_tokenizer into one of the
@@ -348,17 +427,34 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 	var (
 		regexes              []string
 		problems             []string
+		stages               []preStage
 		hasDigits            bool
 		hasByteLevelUseRegex bool
+		hasInverted          bool
 	)
 	var walk func(n preNode) error
 	walk = func(n preNode) error {
+		stage := preStage{
+			kind:       n.Type,
+			behavior:   n.Behavior,
+			invert:     n.Invert,
+			individual: n.IndividualDigits,
+			useRegex:   n.UseRegex,
+			addPrefix:  n.AddPrefixSpace,
+		}
 		switch n.Type {
 		case "Split":
-			if n.Invert {
-				problems = append(problems, "inverted Split pre-tokenizer")
-			}
-			if n.Behavior != "" && n.Behavior != "Isolated" {
+			switch {
+			case n.Invert:
+				// "Removed + inverted" keeps the alternation matches and drops
+				// the gaps between them. Every registered alternating shape
+				// covers the whole string, so the result equals Isolated.
+				if n.Behavior != "Removed" {
+					problems = append(problems, fmt.Sprintf("inverted Split behavior %q", n.Behavior))
+				} else {
+					hasInverted = true
+				}
+			case n.Behavior != "" && n.Behavior != "Isolated":
 				problems = append(problems, fmt.Sprintf("Split behavior %q", n.Behavior))
 			}
 			if len(n.Pattern) == 0 || string(n.Pattern) == "null" {
@@ -372,6 +468,7 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 					switch {
 					case obj.Regex != "":
 						regexes = append(regexes, obj.Regex)
+						stage.regex = obj.Regex
 					case obj.String != "":
 						problems = append(problems, "Split with a literal String pattern")
 					default:
@@ -383,6 +480,7 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 						switch {
 						case strings.ContainsAny(lit, "\\[]()|+*?") && lit != "":
 							regexes = append(regexes, lit)
+							stage.regex = lit
 						default:
 							problems = append(problems, "Split with an unsupported pattern")
 						}
@@ -394,6 +492,11 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 		case "Digits":
 			if n.IndividualDigits {
 				hasDigits = true
+			} else {
+				// Digits(individual_digits=false) is only implemented by the
+				// recognised Falcon pipeline; anything else would silently
+				// skip a split.
+				problems = append(problems, "Digits without individual_digits")
 			}
 		case "ByteLevel":
 			if n.UseRegex {
@@ -402,9 +505,16 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 			if n.AddPrefixSpace {
 				problems = append(problems, "ByteLevel add_prefix_space=true")
 			}
+		case "Punctuation":
+			// Only the recognised Falcon pipeline implements this stage; any
+			// other placement declines rather than dropping the split.
+			problems = append(problems, "Punctuation pre-tokenizer outside the falcon pipeline")
 		case "Sequence":
 		default:
 			problems = append(problems, fmt.Sprintf("unsupported pre-tokenizer node %q", n.Type))
+		}
+		if n.Type != "Sequence" {
+			stages = append(stages, stage)
 		}
 		for _, sub := range n.Pretokenizers {
 			var child preNode
@@ -419,6 +529,14 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 	}
 	if err := walk(root); err != nil {
 		return preAnalysis{}, err
+	}
+	// A recognised multi-stage pipeline validates every stage itself, so it is
+	// checked before the per-node problems that only apply outside it.
+	if shape, name, splits, ok := detectSequencePipeline(stages); ok {
+		return preAnalysis{
+			name: name, shape: shape, seqSplits: splits,
+			splitDigits: hasDigits, seqDigits: shape == shapeDeepSeek && hasDigits,
+		}, nil
 	}
 	if len(problems) > 0 {
 		return preAnalysis{shape: shapeUnknown, decline: "pre-tokenizer is not supported: " + strings.Join(problems, "; "), splitDigits: hasDigits}, nil
@@ -437,7 +555,11 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 		re := regexes[0]
 		shape := classifySplit(re)
 		if shape == shapeUnknown {
-			return preAnalysis{shape: shapeUnknown, decline: fmt.Sprintf("pre-tokenizer regex %q is not a supported alternation; token ids would differ from Hugging Face", re), splitDigits: hasDigits}, nil
+			why := "is not a supported alternation"
+			if hasInverted {
+				why = "is not a supported alternation and an inverted Split cannot be walked generically"
+			}
+			return preAnalysis{shape: shapeUnknown, decline: fmt.Sprintf("pre-tokenizer regex %q %s; token ids would differ from Hugging Face", re, why), splitDigits: hasDigits}, nil
 		}
 		maxDigits := digitRunCap(re)
 		name := shape.String()

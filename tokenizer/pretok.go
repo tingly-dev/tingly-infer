@@ -23,6 +23,9 @@ const (
 	shapeO200k                   // gpt-4o / o200k alternation (case split, attached contractions)
 	shapeTekken                  // Mistral Tekken: o200k without attached contractions, one digit
 	shapeFlint                   // RecursiveSI/flint multi-stage alternation
+	shapeDeepSeek                // DeepSeek five-Split sequence + individual digits
+	shapeDeepSeek3               // DeepSeek-V3/R1: digits, CJK, staged alternation
+	shapeFalcon                  // Falcon punctuation, GPT-2, digit runs, 3-digit groups
 )
 
 func (s splitShape) String() string {
@@ -41,6 +44,12 @@ func (s splitShape) String() string {
 		return "tekken"
 	case shapeFlint:
 		return "flint"
+	case shapeDeepSeek:
+		return "deepseek"
+	case shapeDeepSeek3:
+		return "deepseek3"
+	case shapeFalcon:
+		return "falcon"
 	}
 	return "unknown"
 }
@@ -57,6 +66,7 @@ type preConfig struct {
 	normForm     norm.Form
 	normOn       bool
 	ignoreMerges bool
+	seq          string // named multi-stage pipeline preset (llama.cpp pre value)
 }
 
 // preRegistry maps GGUF tokenizer.ggml.pre identifiers to pipeline settings.
@@ -81,6 +91,19 @@ var preRegistry = map[string]preConfig{
 	"mellum2":   {name: "mellum2", shape: shapeCl100k, maxDigits: 1, splitDigits: true, normForm: norm.NFC},
 	"dbrx":      {name: "dbrx", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC},
 	"tekken":    {name: "tekken", shape: shapeTekken, maxDigits: 1, normForm: norm.NFC},
+	// llama.cpp pre names that reproduce pipelines also seen in tokenizer.json.
+	"starcoder":      {name: "starcoder", shape: shapeGPT2Original, splitDigits: true, normForm: norm.NFC},
+	"olmo":           {name: "olmo", shape: shapeGPT2Original, normForm: norm.NFC},
+	"falcon":         {name: "falcon", shape: shapeFalcon, seq: "falcon", normForm: norm.NFC},
+	"deepseek-coder": {name: "deepseek-coder", shape: shapeDeepSeek, seq: "deepseek-coder", normForm: norm.NFC},
+	"deepseek-llm":   {name: "deepseek-llm", shape: shapeDeepSeek, seq: "deepseek-llm", normForm: norm.NFC},
+	"deepseek-v3":    {name: "deepseek-v3", shape: shapeDeepSeek3, seq: "deepseek-v3", normForm: norm.NFC},
+	// Aliases llama.cpp routes to pipelines this package already implements.
+	"deepseek-r1-qwen": {name: "qwen2", shape: shapeCl100k, maxDigits: 1, normForm: norm.NFC, normOn: true},
+	"qwen4":            {name: "qwen35", shape: shapeQwen35, maxDigits: 1, normForm: norm.NFC, normOn: true},
+	"falcon3":          {name: "llama-bpe", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC, ignoreMerges: true},
+	"mpt":              {name: "gpt2", shape: shapeGPT2Original, normForm: norm.NFC},
+	"phi-2":            {name: "gpt2", shape: shapeGPT2Original, normForm: norm.NFC},
 }
 
 // SupportedPreTokenizers returns the registered GGUF pre-tokenizer names in
@@ -135,6 +158,12 @@ func (t *Tokenizer) splitPre(seg string) []string {
 		return splitO200kVariant(seg, false, 1, false)
 	case shapeFlint:
 		return splitFlint(seg)
+	case shapeDeepSeek:
+		return t.splitDeepSeek(seg)
+	case shapeDeepSeek3:
+		return t.splitDeepSeek3(seg)
+	case shapeFalcon:
+		return t.splitFalcon(seg)
 	case shapeCl100k:
 		return splitCl100k(seg, max(1, t.maxDigits))
 	case shapeQwen35:
