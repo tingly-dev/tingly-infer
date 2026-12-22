@@ -51,8 +51,10 @@ func (t *Tokenizer) decode(ids []int, stripLeading int) (string, error) {
 	}
 	flush()
 	out := sb.String()
-	if stripLeading > 0 {
-		out = strings.TrimPrefix(out, strings.Repeat(" ", stripLeading))
+	// HF's Strip removes up to start occurrences of the content, not exactly
+	// start: a single leading space under start:2 is removed.
+	for n := 0; n < stripLeading && strings.HasPrefix(out, " "); n++ {
+		out = out[1:]
 	}
 	return out, nil
 }
@@ -153,12 +155,16 @@ func (s *Stream) emit(text string) string {
 	}
 	if s.pendingStrip > 0 {
 		trimmed := strings.TrimLeft(text, " ")
-		if removed := len(text) - len(trimmed); removed >= s.pendingStrip {
+		removed := len(text) - len(trimmed)
+		if removed >= s.pendingStrip {
+			// Drop exactly the pending count; trailing spaces belong to the
+			// piece and Decode keeps them.
+			text = text[s.pendingStrip:]
 			s.pendingStrip = 0
 		} else {
 			s.pendingStrip -= removed
+			text = trimmed
 		}
-		text = trimmed
 	}
 	return text
 }

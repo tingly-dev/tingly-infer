@@ -156,14 +156,25 @@ func (t *Tokenizer) splitAdded(text string, special, atStart bool) []encodePart 
 	return parts
 }
 
-// appendGap normalizes one raw chunk and appends its normalized-token splits
-// and text gaps in order. normTrie is nil when the tokenizer has no
+// appendGap normalizes one raw chunk with the model's normalizer, then matches
+// normalized=true added tokens in it and applies the SPM Metaspace transform to
+// the remaining text gaps. normTrie is nil when the tokenizer has no
 // normalized=true added tokens, so the second scan is skipped.
 func (t *Tokenizer) appendGap(parts *[]encodePart, raw string, atStart bool, normTrie *addedTrie) {
 	if raw == "" {
 		return
 	}
-	norm := t.normalizeChunk(raw, atStart)
+	norm := t.normalizeNormalizer(raw)
+	firstGap := atStart
+	emitGap := func(gap string) {
+		if t.mode == modeSPM {
+			gap = t.applyMetaspace(gap, firstGap)
+		}
+		firstGap = false
+		if gap != "" {
+			*parts = append(*parts, encodePart{id: -1, text: gap})
+		}
+	}
 	start := 0
 	i := 0
 	for normTrie != nil && i < len(norm) {
@@ -174,15 +185,14 @@ func (t *Tokenizer) appendGap(parts *[]encodePart, raw string, atStart bool, nor
 			continue
 		}
 		if i > start {
-			*parts = append(*parts, encodePart{id: -1, text: norm[start:i]})
+			emitGap(norm[start:i])
 		}
 		*parts = append(*parts, encodePart{id: id})
+		firstGap = false
 		i += n
 		start = i
 	}
-	if start < len(norm) {
-		*parts = append(*parts, encodePart{id: -1, text: norm[start:]})
-	}
+	emitGap(norm[start:])
 }
 
 // encodeByteLevel splits text on added tokens, then pre-tokenizes and
@@ -275,26 +285,34 @@ func (t *Tokenizer) appendSPMGap(out []int, gap string, sc *mergeScratch) []int 
 	return out
 }
 
-// normalizeChunk applies the model's normalizer to one chunk of raw text:
-// Unicode normalization, the space -> ▁ mapping, and the SentencePiece dummy
-// prefix rule.
-func (t *Tokenizer) normalizeChunk(s string, atStart bool) string {
-	if t.mode == modeSPM {
-		if t.normOn {
-			s = t.normForm.String(s)
-		}
-		s = strings.ReplaceAll(s, " ", spaceMarker)
-		switch {
-		case t.prependSpace:
-			s = spaceMarker + s
-		case strings.HasPrefix(s, spaceMarker):
-		case t.metaspace.prepend == metaspaceAlways, t.metaspace.prepend == metaspaceFirst && atStart:
-			s = spaceMarker + s
-		}
-		return s
-	}
+// normalizeNormalizer applies only the model's normalizer: the Unicode form, a
+// normalizer Replace space -> ▁, and a normalizer Prepend ▁. The Metaspace
+// pre-tokenizer transform is separate (applyMetaspace) because Hugging Face
+// matches normalized=true added tokens before the pre-tokenizer runs.
+func (t *Tokenizer) normalizeNormalizer(s string) string {
 	if t.normOn {
 		s = t.normForm.String(s)
+	}
+	if t.mode == modeSPM {
+		if t.spaceToMarker {
+			s = strings.ReplaceAll(s, " ", spaceMarker)
+		}
+		if t.prependSpace {
+			s = spaceMarker + s
+		}
+	}
+	return s
+}
+
+// applyMetaspace applies the SentencePiece ▁ space rule and the Metaspace
+// prepend scheme to one gap. first reports whether this gap is the first chunk
+// of the whole text, which drives prepend_scheme "first".
+func (t *Tokenizer) applyMetaspace(s string, first bool) string {
+	s = strings.ReplaceAll(s, " ", spaceMarker)
+	switch {
+	case strings.HasPrefix(s, spaceMarker):
+	case t.metaspace.prepend == metaspaceAlways, t.metaspace.prepend == metaspaceFirst && first:
+		s = spaceMarker + s
 	}
 	return s
 }
@@ -490,9 +508,9 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend, spaceToMarker boo
 			}
 		}
 		// Only the literal ASCII space is implemented: that is what
-		// normalizeChunk and normalizeAddedSurface replace. A regex \s pattern
-		// spans all Unicode whitespace, so it declines instead of being
-		// silently applied to spaces only.
+		// normalizeNormalizer and normalizeAddedSurface replace. A regex \s
+		// pattern spans all Unicode whitespace, so it declines instead of
+		// being silently applied to spaces only.
 		if pat.String != " " && pat.Regex != " " {
 			return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace pattern %s", string(node.Pattern))
 		}

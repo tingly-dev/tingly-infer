@@ -243,6 +243,55 @@ func TestReplaceWhitespaceNormalizerDeclines(t *testing.T) {
 	}
 }
 
+func TestCompileHFRegexClassWhitespace(t *testing.T) {
+	if _, err := compileHFRegex(`\s?\p{L}+`); err != nil {
+		t.Fatalf("top-level \\s: %v", err)
+	}
+	if _, err := compileHFRegex(`\s?[^\s\p{L}]+`); err == nil {
+		t.Fatal("\\s inside a character class compiled without an error")
+	}
+}
+
+func TestMetaspaceWithNormalizedAddedToken(t *testing.T) {
+	// Metaspace is a pre-tokenizer, so normalized=true tokens are matched in
+	// the normalizer's output before its space -> ▁ transform. A token after
+	// <s> therefore does not get the "first" prepend.
+	vocab := map[string]int{"<unk>": 0, "<s>": 1, "▁": 2, "h": 3, "i": 4, "hi": 5, "▁h": 6, "▁hi": 7}
+	raw, err := json.Marshal(map[string]any{
+		"model": map[string]any{
+			"type": "BPE", "unk_token": "<unk>", "vocab": vocab,
+			"merges": []string{"▁ h", "h i", "▁h i"},
+		},
+		"pre_tokenizer": map[string]any{
+			"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": false,
+		},
+		"decoder": map[string]any{"type": "Sequence", "decoders": []any{
+			map[string]any{"type": "Replace", "pattern": map[string]any{"String": "▁"}, "content": " "},
+			map[string]any{"type": "ByteFallback"},
+			map[string]any{"type": "Fuse"},
+		}},
+		"added_tokens": []any{
+			map[string]any{"id": 1, "content": "<s>", "normalized": true, "special": true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := LoadJSONBytes(raw)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if tok.PreTokenizerDecline() != "" {
+		t.Fatalf("decline: %s", tok.PreTokenizerDecline())
+	}
+	if ids, err := tok.Encode("<s>hi", false); err != nil || !slices.Equal(ids, []int{1, 5}) {
+		t.Fatalf("Encode(<s>hi) = %v, %v; want [1 5]", ids, err)
+	}
+	if ids, err := tok.Encode("hi", false); err != nil || !slices.Equal(ids, []int{7}) {
+		t.Fatalf("Encode(hi) = %v, %v; want [7]", ids, err)
+	}
+}
+
 func TestGGUFSequencePresets(t *testing.T) {
 	cases := []struct {
 		pre      string
@@ -362,11 +411,32 @@ func TestByteFallbackMissingPiece(t *testing.T) {
 	if got, _ := tok.Decode(ids); got != "\t" {
 		t.Fatalf("Decode(tab) = %q", got)
 	}
+
+	// A missing non-ASCII byte piece is still an error: the direct-rune
+	// exception only covers an ASCII byte that is itself a vocab piece.
+	broken := map[string]int{"<unk>": 0, "\t": 1, "a": 2, "b": 3}
+	next = 4
+	for b := range 256 {
+		if b == 0x09 || b == 0x80 {
+			continue
+		}
+		broken[fmtHexByte(b)] = next
+		next++
+	}
+	raw, err = json.Marshal(map[string]any{
+		"model":         map[string]any{"type": "BPE", "byte_fallback": true, "unk_token": "<unk>", "vocab": broken, "merges": []string{"a b"}},
+		"pre_tokenizer": nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadJSONBytes(raw); err == nil || !strings.Contains(err.Error(), "0x80") {
+		t.Fatalf("missing <0x80> error = %v", err)
+	}
 }
 
-func TestSPMDecoderStripWithoutMetaspace(t *testing.T) {
-	// Yi has no Metaspace pre-tokenizer but its decoder strips exactly one
-	// leading space, so Decode('   hello   ') keeps two leading spaces.
+func spmStripJSON(t *testing.T, start int) []byte {
+	t.Helper()
 	vocab := map[string]int{"<unk>": 0, "▁▁▁": 1, "hello": 2, "▁": 3, "h": 4}
 	raw, err := json.Marshal(map[string]any{
 		"model":      map[string]any{"type": "BPE", "unk_token": "<unk>", "vocab": vocab, "merges": []string{"▁ ▁"}},
@@ -375,20 +445,60 @@ func TestSPMDecoderStripWithoutMetaspace(t *testing.T) {
 			map[string]any{"type": "Replace", "pattern": map[string]any{"String": "▁"}, "content": " "},
 			map[string]any{"type": "ByteFallback"},
 			map[string]any{"type": "Fuse"},
-			map[string]any{"type": "Strip", "content": " ", "start": 1},
+			map[string]any{"type": "Strip", "content": " ", "start": start},
 		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := LoadJSONBytes(raw)
+	return raw
+}
+
+func TestSPMDecoderStripWithoutMetaspace(t *testing.T) {
+	// Yi has no Metaspace pre-tokenizer but its decoder strips one leading
+	// space, so Decode('   hello   ') keeps two leading spaces.
+	tok, err := LoadJSONBytes(spmStripJSON(t, 1))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
 	if tok.stripLeadingSpace != 1 {
 		t.Fatalf("stripLeadingSpace = %d, want 1", tok.stripLeadingSpace)
 	}
-	if got, _ := tok.Decode([]int{1, 2, 1}); got != "  hello   " {
-		t.Fatalf("Decode = %q, want %q", got, "  hello   ")
+	ids := []int{1, 2, 1}
+	want := "  hello   "
+	if got, _ := tok.Decode(ids); got != want {
+		t.Fatalf("Decode = %q, want %q", got, want)
+	}
+	// A stream must remove the same leading spaces as whole-sequence Decode.
+	stream := tok.NewStream()
+	var out strings.Builder
+	for _, id := range ids {
+		piece, err := stream.Write(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString(piece)
+	}
+	out.WriteString(stream.Flush())
+	if out.String() != want {
+		t.Fatalf("stream = %q, want %q", out.String(), want)
+	}
+
+	// Strip removes up to `start` spaces, not exactly `start`.
+	two, err := LoadJSONBytes(spmStripJSON(t, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := two.Decode(ids); got != " hello   " {
+		t.Fatalf("Strip start:2 Decode = %q, want %q", got, " hello   ")
+	}
+
+	// An absurd strip count is declined rather than trusted.
+	huge, err := LoadJSONBytes(spmStripJSON(t, 100000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if huge.PreTokenizerDecline() == "" {
+		t.Fatal("Strip start:100000 was accepted")
 	}
 }

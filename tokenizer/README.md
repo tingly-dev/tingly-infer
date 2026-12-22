@@ -39,7 +39,7 @@ means text cases only.
 | Phi-4 (cl100k Split spelled `Removed` + `invert`) | — | Phi-4 38/38 (5 chat declines) | encode + decode; inverted-Removed Split accepted only because the alternation covers the whole string |
 | SmolLM2 (GPT-2 original alternation, individual digits) | `smollm` | SmolLM2-135M 43/43 (GGUF); benchmark 23/23 | encode + decode |
 | StarCoder2 (`Digits{individual_digits}` + GPT-2 ByteLevel) | `starcoder` | StarCoder2-3B 32/32 + 11 chat declines | encode + decode |
-| OLMo (ByteLevel + NFC; mixed normalized added tokens) | `olmo` | OLMo-7B 32/32 + 11 chat declines | encode + decode; `normalized:true` long-space added tokens |
+| OLMo (ByteLevel; tokenizer.json has NFC, mixed normalized added tokens) | `olmo` | OLMo-7B 32/32 + 11 chat declines | encode + decode; `normalized:true` long-space added tokens; the GGUF `olmo` preset follows llama.cpp and does not normalize |
 | GPT-2 original / MPT / Phi-2 | `gpt-2`, `gpt2`, `default`, `mpt`, `phi-2` | none committed | registry/parse only |
 | GPT-4o / o200k | `gpt-4o`, `inkling2` | none committed | registry/parse only |
 | Tekken / Ozaki (o200k without attached contractions, one digit) | `tekken` | Mistral-Nemo-Instruct-2407 38/38 (5 chat declines) | encode + decode |
@@ -56,24 +56,31 @@ means text cases only.
 Implementation notes that the new families exercise:
 
 - **Two-stage added tokens.** `tokenizer.json` added tokens with
-  `normalized:true` are matched after normalization, exactly as Hugging Face
-  does: non-normalized tokens split the raw text first, each chunk is
-  normalized, then normalized tokens are matched in the normalized chunk. Their
-  surfaces are normalized independently (so a SentencePiece `Prepend ▁`
-  normalizer turns `<s>` into `▁<s>`). Llama-2, DeepSeek and OLMo rely on this;
+  `normalized:true` are matched in the normalizer's output, exactly as Hugging
+  Face does: non-normalized tokens split the raw text first, each chunk is
+  normalized, then normalized tokens are matched before the pre-tokenizer runs.
+  Their surfaces are normalized independently (so a SentencePiece `Prepend ▁`
+  normalizer turns `<s>` into `▁<s>`, while a Metaspace model matches `<s>`
+  before its space -> ▁ transform). Llama-2, DeepSeek and OLMo rely on this;
   `normalized` combined with `lstrip`/`rstrip` still declines.
 - **Byte fallback is per byte actually needed.** Gemma 2 sets
-  `byte_fallback:true` but omits `<0x09>` because the raw tab is a direct vocab
-  piece; the loader accepts that and uses the direct piece, falling back to
-  `<unk>` for a byte with no piece.
+  `byte_fallback:true` but omits `<0x09>` because the raw ASCII tab is a direct
+  vocab piece; the loader accepts exactly that case (a missing ASCII byte with
+  a direct piece) and still rejects other missing byte pieces.
 - **Decoder `Strip` without Metaspace.** Yi has no Metaspace pre-tokenizer but
-  its decoder strips exactly one leading space; the strip count is read from
-  the decoder sequence (`start:1`).
+  its decoder strips up to one leading space; the count is read from the
+  decoder sequence (`start:1`), bounded and applied identically by `Decode` and
+  `NewStream`.
 - **Multi-stage pre-tokenizers are recognised by stage shape**, not by model
   name. DeepSeek-V2, DeepSeek-V3/R1 and Falcon have dedicated walkers selected
   by their exact stage list; a changed stage declines instead of falling back
   to a lookalike. Hugging Face regex `\s`/`\S` is Unicode White_Space, so it is
-  translated before compiling with Go's ASCII-only `\s`.
+  translated outside character classes before compiling with Go's ASCII-only
+  `\s`; a class-contained `\s` declines.
+- **Version stays `v1`.** Every previously supported family keeps identical
+  ids and decoded text (the conformance run above re-checks them); the new
+  families previously declined to encode. The committed tokenizer-v1
+  benchmarks therefore still describe the same behavior.
 - **GGUF presets.** `starcoder`, `olmo`, `falcon`, `deepseek-coder`,
   `deepseek-llm` and `deepseek-v3` compile the stage patterns from llama.cpp
   b13368's `llama-vocab.cpp`; `deepseek-r1-qwen`, `qwen4`, `falcon3`, `mpt` and

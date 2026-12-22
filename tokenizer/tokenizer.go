@@ -18,6 +18,10 @@ import (
 // making the id-to-piece table allocate unbounded memory.
 const maxTokenID = 1 << 21
 
+// maxStripLeadingSpaces bounds the decoder Strip(" ", start=N) count. Real
+// SentencePiece decoders use 1; a larger value is declined rather than trusted.
+const maxStripLeadingSpaces = 64
+
 // Version identifies this tokenizer implementation in benchmark and
 // conformance metadata. Bump it when encode/decode behavior changes in a way
 // that invalidates recorded tokenizer baselines.

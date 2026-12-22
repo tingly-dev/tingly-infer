@@ -1,6 +1,7 @@
 package tokenizer
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -45,11 +46,43 @@ type preStage struct {
 }
 
 // compileHFRegex compiles a Hugging Face pre-tokenizer regex, translating the
-// Unicode \s/\S classes to their Go equivalents.
+// Unicode \s/\S classes to their Go equivalents. The translation is
+// class-aware: a \s inside [...] cannot be expanded by inserting a nested
+// class, so it declines instead of producing a nonsense pattern.
 func compileHFRegex(pattern string) (*regexp.Regexp, error) {
-	r := strings.ReplaceAll(pattern, `\s`, hfSpaceClass)
-	r = strings.ReplaceAll(r, `\S`, hfSpaceNegClass)
-	return regexp.Compile(r)
+	var b strings.Builder
+	b.Grow(len(pattern) + 64)
+	inClass := false
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == '\\' && i+1 < len(pattern) {
+			next := pattern[i+1]
+			switch next {
+			case 's', 'S':
+				if inClass {
+					return nil, fmt.Errorf("pre-tokenizer regex uses \\%c inside a character class, which is not supported", next)
+				}
+				if next == 's' {
+					b.WriteString(hfSpaceClass)
+				} else {
+					b.WriteString(hfSpaceNegClass)
+				}
+			default:
+				b.WriteByte(c)
+				b.WriteByte(next)
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		}
+		b.WriteByte(c)
+	}
+	return regexp.Compile(b.String())
 }
 
 func isIsolatedSplit(stage preStage, pattern string) bool {

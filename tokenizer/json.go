@@ -304,12 +304,21 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 		t.bytePiece[b] = p
 		if id, ok := t.vocab[p]; ok {
 			t.byteToVal[id] = byte(b)
+		} else if tj.Model.ByteFallback {
+			// A missing byte piece is only acceptable when the byte is an ASCII
+			// character that is itself a direct vocab piece. Gemma 2 omits
+			// <0x09> because the raw tab is a token; bpe then never needs a
+			// byte fallback for it. Any other gap would silently become <unk>.
+			if b >= 0x80 {
+				return fmt.Errorf("tokenizer: byte_fallback set but %q missing from vocab", p)
+			}
+			if _, ok := t.vocab[string(rune(b))]; !ok {
+				return fmt.Errorf("tokenizer: byte_fallback set but %q missing from vocab and byte 0x%02X has no direct piece", p, b)
+			}
 		}
 	}
-	// byte_fallback is honored per byte actually needed: a checkpoint may
-	// legitimately lack an individual <0xNN> piece when that byte only occurs
-	// as a direct vocab piece (Gemma 2 omits <0x09> because the raw tab is a
-	// token). bpe falls back to unk for a byte with no piece.
+	// byte_fallback is honored per byte actually needed; bpe falls back to unk
+	// for a byte with no piece.
 	t.byteFallback = tj.Model.ByteFallback
 
 	t.unkPiece = "<unk>"
@@ -337,13 +346,26 @@ func (t *Tokenizer) initSPMJSON(tj *tokenizerJSON, siblingDir string) error {
 	}
 	// A SentencePiece decoder usually ends with Strip(" ", start=N) to remove
 	// the dummy prefix. It applies with or without a Metaspace pre-tokenizer
-	// (Yi has no Metaspace but still strips one leading space).
-	if tj.Decoder.Type == "Strip" && tj.Decoder.Content == " " && tj.Decoder.Start > t.stripLeadingSpace {
-		t.stripLeadingSpace = tj.Decoder.Start
+	// (Yi has no Metaspace but still strips one leading space). The count is
+	// bounded so a hostile tokenizer.json cannot force a huge allocation.
+	setStrip := func(start int) {
+		if start <= 0 {
+			return
+		}
+		if start > maxStripLeadingSpaces {
+			t.decline(fmt.Sprintf("tokenizer: decoder Strip start %d exceeds %d", start, maxStripLeadingSpaces))
+			start = maxStripLeadingSpaces
+		}
+		if start > t.stripLeadingSpace {
+			t.stripLeadingSpace = start
+		}
+	}
+	if tj.Decoder.Type == "Strip" && tj.Decoder.Content == " " {
+		setStrip(tj.Decoder.Start)
 	}
 	for _, d := range tj.Decoder.Decoders {
-		if d.Type == "Strip" && d.Content == " " && d.Start > t.stripLeadingSpace {
-			t.stripLeadingSpace = d.Start
+		if d.Type == "Strip" && d.Content == " " {
+			setStrip(d.Start)
 		}
 	}
 
