@@ -96,7 +96,7 @@ for _, line := range result.Lines {
 | 场景 | 选择 |
 |---|---|
 | 干净截图、票据字段、需要毫秒级与坐标 | `apple-vision.ocr` |
-| 需要理解版面语义、表格结构、问答式抽取，或非 macOS | Qwen3-VL-2B / Qwen2.5-VL（`task ocr`，[OCR 入口](models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)） |
+| 需要理解版面语义、表格结构、问答式抽取，或非 macOS | GLM-OCR / Qwen3-VL-2B / Qwen2.5-VL（`task ocr`，[OCR 入口](models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)） |
 | 两者都要 | Vision 先出文本与框，VLM 只在低置信或结构化需求时介入 |
 
 ### TB 使用方式

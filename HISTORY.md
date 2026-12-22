@@ -30,6 +30,7 @@
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
+| 2026-12-22 | 本分支 | OCR 轻量化（GLM-OCR）：Jinja 沙箱通用支持 `macro`（64 层深度预算）与字面量哨兵前缀；新增 `glm-ocr`（Q8_0 + Q8_0 投影，MIT）并设为 OCR 默认；同套件 8/8、63 s / 1.6 GiB（Qwen3 64 s / 2.7 GiB，3B 131 s / 4.4 GiB） |
 
 ## 2026-12-21 · 语音转文字（whisper.cpp）
 
@@ -64,12 +65,12 @@ OCR 路线。同一套 `eval/suites/ocr.yaml`（三张 640×360 提交图片、8
 | Qwen2.5-VL-3B Q4_K_M | 1.93 + 0.84 GB | 8/8 | 131 s | 4.4 GiB | 备选，基线保留 |
 | HunyuanOCR Q8_0 | 0.58 + 0.73 GB | 8/8 | 65 s | 1.8 GiB | 最轻，但 Tencent 许可排除 EU/UK/韩国并附 AUP |
 | LightOnOCR-2-1B Q8_0 | 0.64 + 0.45 GB | 4/8 | 69 s | 1.7 GiB | 总是整页 markdown/HTML，字段问答失败 |
-| GLM-OCR Q8_0 | 0.95 + 0.48 GB | 加载失败 | — | — | 模板前缀 `[gMASK]<sop>` 不是合法 Jinja |
+| GLM-OCR Q8_0 | 0.95 + 0.48 GB | 加载失败 | — | — | 当日模板不可解析；见下方 GLM-OCR 小节，当日修复后 8/8 |
 
 Qwen3-VL-2B 与 3B 的内容断言完全一致（英文/中文转写、编号、金额、日期、表格 CSV 与数量），
 但 prompt token 从 2578 降到 1946，时间与内存约减半。HunyuanOCR 的字段问答同样给出
 `A-1024`、`42.50`、`2026-12-21`、`3`，是许可证可接受时最省的选择；因为 Territory 限制不能
-作为面向所有用户的默认，所以只记录在[候选对比](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)，
+作为面向所有用户的默认，所以只记录在[候选对比](.design/models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)，
 不进入 catalog。PaddleOCR-VL 的 GGUF 是识别子模型，整页流程需要 PP-DocLayoutV4；dots.ocr、
 DeepSeek-OCR、Qianfan-OCR 的权重+投影都超过基线；GOT-OCR2.0 没有 llama.cpp 架构/投影且
 继承非商业研究许可；PP-OCRv5 需要 ONNX/Paddle 运行时。
@@ -81,7 +82,36 @@ DeepSeek-OCR、Qianfan-OCR 的权重+投影都超过基线；GOT-OCR2.0 没有 l
 `eval/baselines/ocr.qwen3-vl-2b.llama-b13368.json`。
 
 验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr`（8/8）与
-`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)与
+`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)与
+[套件说明](eval/suites/README.md)。
+
+## 2026-12-22 · OCR 轻量化（GLM-OCR）
+
+承接同日 Qwen3-VL-2B 小节：GLM-OCR 此前在打开模型时报 Jinja 编译失败。复现后确认真正
+阻塞不是开头的字面量 `[gMASK]<sop>`（gonja 会原样解析并保留），而是模板定义了
+`visible_text` 宏，而沙箱当时只开放 if/for/set/with/raw/filter/break/continue。修复是通用
+的：Jinja 沙箱允许 `macro`，所有宏调用共享每程序 64 层深度预算，递归宏返回渲染错误而不是
+栈溢出；字面量前缀与宏都没有按模型名特判。单元测试 `TestSentinelPrefixAndMacro` 与
+`TestMacroRecursionBounded` 覆盖这两点，见[模板](.design/templates.md)与[模糊测试](.design/fuzzing.md)。
+
+同一主机与套件的实测（loadavg 4–16，记录在基线的 `fingerprint.hardware.loadavg_*`）：
+
+| 模型 | 权重 + 投影 | 通过 | 用例耗时之和 | 峰值 RSS |
+|---|---:|---:|---:|---:|
+| GLM-OCR Q8_0 | 0.95 + 0.48 GB | 8/8 | 63 s | 1.6 GiB |
+| Qwen3-VL-2B Q8_0 | 1.83 + 0.45 GB | 8/8 | 64 s | 2.7 GiB |
+| Qwen2.5-VL-3B Q4_K_M | 1.93 + 0.84 GB | 8/8 | 131 s | 4.4 GiB |
+
+GLM-OCR 在字段问答上同样给出 `A-1024`、`42.50`、`2026-12-21`、`3`，中文收据与表格也通过；
+相比 Qwen3-VL-2B 权重小 37%、峰值 RSS 低 42%、速度相当，且为 MIT。它是专用 OCR 模型，
+非 OCR 的通用图片问答仍用 `qwen3-vl-2b`。目录新增 `glm-ocr`
+（`ggml-org/GLM-OCR-GGUF@65a42de1`，Q8_0 权重 950,433,408 B，SHA-256 `45bc244a…50b1`；
+Q8_0 投影 484,403,648 B，SHA-256 `9c4b58e3…141f`；MIT），`task ocr:fetch`/`task ocr`/`ocr`
+套件默认切到它；Qwen3-VL-2B 与 Qwen2.5-VL-3B 的条目和基线保留，新基线为
+`eval/baselines/ocr.glm-ocr.llama-b13368.json`。
+
+验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr COMPARE=1`（8/8、0 输出
+变化）；`task ocr` 用默认 GLM-OCR 读取三张夹具；见[OCR 入口](.design/models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)与
 [套件说明](eval/suites/README.md)。
 
 ## 2026-12-21 · OCR（Qwen2.5-VL-3B）
@@ -105,7 +135,7 @@ mtmd 路径，没有新增引擎或逐架构代码。
 路径，中文与文档问答能力更广。
 
 验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr`（8/8）与
-`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)与
+`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)与
 [套件说明](eval/suites/README.md)。
 
 ## 2026-12-20 · 分词器大模型覆盖（无权重）

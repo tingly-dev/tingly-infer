@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nikolalohinski/gonja/v2/config"
@@ -56,13 +57,18 @@ func compile(src, bos, eos string) (p *Program, err error) {
 		return nil, err
 	}
 	// No imports, includes, inheritance or recursive macros, and no builtin
-	// that grows a value by a template-chosen factor (see sandbox).
+	// that grows a value by a template-chosen factor (see sandbox). Macros are
+	// allowed for helper rendering but share one depth budget per program.
 	env := sandbox()
+	macroDepth := new(atomic.Int32)
 	tags := map[string]parser.ControlStructureParser{}
-	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue"} {
+	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue", "macro"} {
 		if fn, ok := env.ControlStructures.Get(name); ok {
-			if name == "set" {
+			switch name {
+			case "set":
 				fn = boundSet(fn)
+			case "macro":
+				fn = boundedMacroParser(fn, macroDepth)
 			}
 			tags[name] = fn
 		}

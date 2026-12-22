@@ -1,18 +1,19 @@
-# Qwen3-VL OCR suite: committed text, receipt and table PNGs through the
-# mtmd image path. Ground truth is the text drawn into each fixture by
+# GLM-OCR suite: committed text, receipt and table PNGs through the mtmd image
+# path. Ground truth is the text drawn into each fixture by
 # script/ocr/gen-fixtures.py, so checks are content assertions rather than
 # byte hashes. Every case is greedy (temperature 0, seed 42).
 #
 # Expected outputs were recorded with llama.cpp b13368 and the pinned
-# ggml-org Qwen3-VL-2B-Instruct Q8_0 weights + Q8_0 projector. The suite is
-# model-agnostic; the earlier Qwen2.5-VL-3B run is kept as
+# ggml-org GLM-OCR Q8_0 weights + Q8_0 projector. The suite is model-agnostic;
+# Qwen3-VL-2B and Qwen2.5-VL-3B runs are kept as
+# eval/baselines/ocr.qwen3-vl-2b.llama-b13368.json and
 # eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json. Small 640x360 fixtures
 # keep the vision prefill bounded so the suite is usable without a GPU.
 suite: ocr
 version: 1
-description: Qwen3-VL text, field and table extraction over committed PNGs
+description: GLM-OCR text, field and table extraction over committed PNGs
 models:
-  catalog: qwen3-vl-2b
+  catalog: glm-ocr
   env: TINGLY_VL
   projector_env: TINGLY_VL_MMPROJ
 cases:

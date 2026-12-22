@@ -237,6 +237,30 @@ models:
         sha256: 69066c8f279ec85ff48ab4059f6ebba0d2932ca57667f2bbdac7d9805bca9e7b
         dest: mmproj.gguf
 
+  - name: glm-ocr
+    title: GLM-OCR (Q8_0 + Q8_0 projector)
+    description: Lightweight document and scene OCR with field extraction; the recommended OCR default for small hosts.
+    license: MIT
+    hardware: vision
+    min_ram_gib: 4
+    recommended_ram_gib: 8
+    note: Quantized by ggml-org from zai-org/GLM-OCR; needs the llama.cpp runtime (GPU recommended, CPU works for small images). Its chat template defines a helper macro, which the Jinja sandbox allows with a bounded call depth.
+    files:
+      - role: weights
+        repo: ggml-org/GLM-OCR-GGUF
+        revision: 65a42de1148dbed2297e922b5dbc7d9b70c36578
+        path: GLM-OCR-Q8_0.gguf
+        size: 950433408
+        sha256: 45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1
+        dest: model.gguf
+      - role: projector
+        repo: ggml-org/GLM-OCR-GGUF
+        revision: 65a42de1148dbed2297e922b5dbc7d9b70c36578
+        path: mmproj-GLM-OCR-Q8_0.gguf
+        size: 484403648
+        sha256: 9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f
+        dest: mmproj.gguf
+
   - name: sd-turbo
     title: SD-Turbo (Q8_0 single file)
     description: CPU-friendly image generation; one checkpoint embeds the text encoder and VAE.

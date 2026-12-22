@@ -685,9 +685,9 @@ tasks:
       - CGO_ENABLED=0 go run ./script/example/qwen -fetch -model "$INFER_MODEL"
 
   ocr:fetch:
-    desc: Download a pinned OCR model through hfcache (default Qwen3-VL-2B ~2.1 GiB; CATALOG=qwen2.5-vl-3b for the 3B, MODEL=, MMPROJ=)
+    desc: Download a pinned OCR model through hfcache (default GLM-OCR ~1.3 GiB; CATALOG=qwen3-vl-2b or qwen2.5-vl-3b, MODEL=, MMPROJ=)
     env:
-      OCR_CATALOG: '{{.CATALOG | default "qwen3-vl-2b"}}'
+      OCR_CATALOG: '{{.CATALOG | default "glm-ocr"}}'
     cmds:
       - >-
         CGO_ENABLED=0 go run ./script/example/ocr -fetch -catalog "$OCR_CATALOG"
@@ -695,13 +695,13 @@ tasks:
         {{if .MMPROJ}}-mmproj "{{.MMPROJ}}"{{end}}
 
   ocr:
-    desc: Read text from IMAGE with Qwen3-VL-2B (MODEL=, MMPROJ=, LIB=, PROFILE=cpu|metal, PROMPT=, MAX_TOKENS=)
+    desc: Read text from IMAGE with GLM-OCR (MODEL=, MMPROJ=, LIB=, PROFILE=cpu|metal, PROMPT=, MAX_TOKENS=)
     requires:
       vars: [IMAGE]
     env:
       OCR_IMAGE: '{{.IMAGE}}'
-      OCR_MODEL: '{{.MODEL | default ".local/qwen3-vl-2b/model.gguf"}}'
-      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen3-vl-2b/mmproj.gguf"}}'
+      OCR_MODEL: '{{.MODEL | default ".local/glm-ocr/model.gguf"}}'
+      OCR_MMPROJ: '{{.MMPROJ | default ".local/glm-ocr/mmproj.gguf"}}'
       OCR_LIB: '{{.LIB}}'
       OCR_PROFILE: '{{.PROFILE | default "cpu"}}'
       OCR_PROMPT: '{{.PROMPT | default "Read all the text in the image and output it exactly."}}'

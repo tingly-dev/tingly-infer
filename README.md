@@ -135,7 +135,7 @@ func main() {
 | Tools with grammar | `tool_choice` auto/required, incremental `tool_calls`, and GBNF-constrained JSON on llama.cpp instead of prompt-and-pray parsing. | [Tool grammar](.design/generation.md#工具调用语法约束) |
 | Thinking | Per-request thinking budgets; thinking, text and tool-use blocks with Anthropic stop reasons and split usage. | [Anthropic alignment](.design/gateway-usage.md#anthropic-messages-对齐) |
 | Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
-| OCR and documents | Qwen3-VL-2B (Qwen2.5-VL-3B available) through the same mtmd path: `task ocr` reads one image, and the `ocr` eval suite covers English, Chinese and simple tables. | [OCR](GUIDE.md#ocrqwen3-vl-2b) |
+| OCR and documents | GLM-OCR (Qwen3-VL-2B and Qwen2.5-VL-3B available) through the same mtmd path: `task ocr` reads one image, and the `ocr` eval suite covers English, Chinese and simple tables. | [OCR](GUIDE.md#ocrglm-ocr) |
 | macOS native OCR | Apple Vision through the public `apple` package: no weights, no download and no HTTP; `infer.NewNativeOCR` returns text, confidence and boxes, and `infer.NativeCapabilities()` reports `apple-vision.ocr`. | [macOS native](.design/apple-native.md) |
 | Audio | mtmd audio projectors; pure-Go WAV and MP3 decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
 | Speech to text | Whisper ggml models through whisper.cpp; WAV/MP3 decoding, language detection, segment timestamps and `/v1/audio/transcriptions`; each instance runs in a supervised worker. | [Speech to text](GUIDE.md#语音转文字whisper) |
@@ -225,7 +225,7 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 |---|---|---|---|
 | Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp; GoInfer for Qwen2.5 | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
 | Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
-| Vision | SmolVLM-256M + mmproj; Qwen3-VL-2B or Qwen2.5-VL-3B + mmproj for OCR | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
+| Vision | SmolVLM-256M + mmproj; GLM-OCR, Qwen3-VL-2B or Qwen2.5-VL-3B + mmproj for OCR | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
 | Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV and MP3 in the no-CGO build; AAC unsupported; audio and images cannot be mixed. |
 | Speech to text | Whisper Base/Small/Large-v3 Turbo (ggml) | whisper.cpp | WAV/MP3 only; `/v1/audio/transcriptions` (json, text, verbose_json); CPU runtime prebuilt for Linux and Windows; macOS builds from source; srt/vtt not supported. |
 | Embeddings | bge-small-en-v1.5 | llama.cpp | Encoder-only; chat requests to that model return 404. |
