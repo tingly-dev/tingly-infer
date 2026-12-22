@@ -18,6 +18,27 @@ SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokeni
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
 CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
 
+## macOS 原生能力
+
+macOS 自带的推理能力不需要权重或动态库，也不经过 HTTP。第一项是 Apple Vision 文字识别，公共包为 `apple`，根包提供 `infer.NewNativeOCR`、`infer.NativeCapabilities` 与对应类型别名。
+
+```go
+caps := infer.NativeCapabilities() // [{"name":"apple-vision.ocr","available":true,...}]
+engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
+    Languages: []string{"en-US", "zh-Hans"},       // 省略则用 Vision 默认顺序
+    Level:     infer.NativeOCRLevelAccurate,        // 零值 accurate，fast 更快
+})
+if err != nil { return err } // 非 macOS: ErrNativeUnsupported；框架缺失: ErrNativeUnavailable；本次识别失败: ErrNativeRecognition
+result, err := engine.RecognizeBytes(ctx, pngBytes)
+for _, line := range result.Lines {
+    log.Println(line.Confidence, line.Box, line.Text)
+}
+```
+
+`Lines` 保持 Vision 的观察顺序，`Text()` 以换行连接；`Box` 为归一化坐标（左下原点）。参数在 `New` 时校验，不支持的语言在 macOS 12+ 直接返回 `ErrNativeInvalidParam` 并列出支持项。`Engine` 默认最多两个并发原生调用，`context` 取消立即返回，已开始的识别在后台跑完才归还槽位。`NewWithRecognizer` 可注入假实现，用于 Linux 与 TB 单测。
+
+原生 OCR 不是模型，不进入 Manager 的准入、KV 与 LRU；调用方持有 Engine 并把它接到 TB 自己的协议。真机验证用 `go test -run TestVision ./apple` 或 `go run ./script/appleocr -image ...`；分工、候选能力（TTS/STT 等）与许可边界见 [macOS 原生能力](.design/apple-native.md)。
+
 ## 嵌入调用
 
 嵌入使用独立接口，不需要聊天模板。Open 一个带池化元数据的 GGUF 后调用：
