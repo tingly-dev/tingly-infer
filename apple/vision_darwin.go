@@ -35,22 +35,23 @@ const (
 	cgBitmapByteOrder32Big        = 4 << 12
 )
 
-// CGPoint, CGSize and CGRect mirror the CoreGraphics layout. purego needs the
-// HostLayout marker to skip it when it walks the C ABI fields.
-type CGPoint struct {
+// cgPoint, cgSize and cgRect mirror CoreGraphics' CGPoint, CGSize and CGRect
+// layouts. purego needs the HostLayout marker to skip it when it walks the C
+// ABI fields.
+type cgPoint struct {
 	_    structs.HostLayout
 	X, Y float64
 }
 
-type CGSize struct {
+type cgSize struct {
 	_             structs.HostLayout
 	Width, Height float64
 }
 
-type CGRect struct {
+type cgRect struct {
 	_      structs.HostLayout
-	Origin CGPoint
-	Size   CGSize
+	Origin cgPoint
+	Size   cgSize
 }
 
 // visionAPI holds every loaded symbol and selector. Load once; it is read-only
@@ -73,7 +74,7 @@ type visionAPI struct {
 	msgInt    func(objc.ID, objc.SEL, ...any) int64
 	msgCount  func(objc.ID, objc.SEL) uint64
 	msgFloat  func(objc.ID, objc.SEL) float32
-	msgRect   func(objc.ID, objc.SEL) CGRect
+	msgRect   func(objc.ID, objc.SEL) cgRect
 	msgString func(objc.ID, objc.SEL) string
 
 	clsHandler, clsRequest, clsMutableArray, clsArray, clsString objc.Class
@@ -150,7 +151,7 @@ func openVision() (*visionAPI, error) {
 			return nil, err
 		}
 	}
-	// A CGRect is four doubles: a homogeneous floating-point aggregate that
+	// A cgRect is four doubles: a homogeneous floating-point aggregate that
 	// AAPCS64 returns in v0-v3, so objc_msgSend is correct on arm64. System V
 	// returns it in memory, through objc_msgSend_stret on amd64.
 	rectSymbol := "objc_msgSend"
