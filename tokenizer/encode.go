@@ -372,7 +372,7 @@ func (t *Tokenizer) bpe(gap string, sc *mergeScratch) []int {
 	syms := make([]string, 0, len(gap))
 	for i, r := range gap {
 		s := runeAt(gap, i, r)
-		if _, ok := t.vocab[s]; ok {
+		if id, ok := t.vocab[s]; ok && t.textPiece(id) {
 			syms = append(syms, s)
 			continue
 		}

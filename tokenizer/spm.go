@@ -165,6 +165,12 @@ func parseSPM(raw []byte) (*spmSpec, error) {
 			if err != nil {
 				return nil, err
 			}
+			// Bound the slice while parsing: a hostile file of empty piece
+			// messages would otherwise allocate millions of entries before the
+			// token-id check in fromSPM runs.
+			if len(spec.pieces) > maxTokenID {
+				return nil, errors.New("SentencePiece model has too many pieces")
+			}
 			p, err := parseSPMPiece(msg)
 			if err != nil {
 				return nil, err
@@ -313,6 +319,7 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 		t.stripLeadingSpace = 1
 	}
 	scores := make([]float32, len(spec.pieces))
+	mergeable := make([]bool, len(spec.pieces))
 	normalPieces, userDefinedPieces := 0, 0
 	for i, p := range spec.pieces {
 		t.idToPiece[i] = p.piece
@@ -323,11 +330,14 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 		switch p.typ {
 		case spmPieceNormal:
 			normalPieces++
+			mergeable[i] = true
 		case spmPieceUserDefined:
 			userDefinedPieces++
+			mergeable[i] = true
 		}
 	}
 	copy(t.scoreRank, buildScoreRank(scores))
+	t.mergeable = mergeable
 	// SentencePiece treats USER_DEFINED pieces as a prefix matcher. InternLM3
 	// marks every non-special piece USER_DEFINED, which is equivalent to a
 	// greedy longest match; a model that also has NORMAL pieces keeps the BPE

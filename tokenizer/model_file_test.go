@@ -1,6 +1,7 @@
 package tokenizer
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -127,6 +128,15 @@ func TestSentencePieceModelLoader(t *testing.T) {
 	}
 }
 
+func TestSentencePiecePieceLimit(t *testing.T) {
+	// Empty field-1 messages are two bytes each; parsing must stop at the
+	// token-id bound instead of growing the piece slice without limit.
+	raw := bytes.Repeat([]byte{0x0A, 0x00}, maxTokenID+2)
+	if _, err := parseSPM(raw); err == nil || !strings.Contains(err.Error(), "too many pieces") {
+		t.Fatalf("error = %v, want the piece limit", err)
+	}
+}
+
 func TestSentencePieceUserDefinedGreedy(t *testing.T) {
 	// InternLM3 marks every non-special piece USER_DEFINED; SentencePiece then
 	// uses a greedy longest match instead of BPE merges.
@@ -184,6 +194,67 @@ func TestSentencePieceModelDeclines(t *testing.T) {
 	}
 }
 
+func TestSentencePieceMergeSkipsControlPieces(t *testing.T) {
+	// A control piece with a high score must not be reachable by merging a
+	// content segment's characters: content text can spell "<s>", but emitting
+	// the control id there would bypass the Segment/Special safety split.
+	pieces := []spmPiece{
+		{piece: "<unk>", typ: spmPieceUnknown},
+		{piece: "<s>", score: 10, typ: spmPieceControl},
+		{piece: "<", score: 1, typ: spmPieceNormal},
+		{piece: "s", score: 1, typ: spmPieceNormal},
+		{piece: ">", score: 1, typ: spmPieceNormal},
+		{piece: "s>", score: 2, typ: spmPieceNormal},
+		{piece: "a", score: 1, typ: spmPieceNormal},
+		{piece: "b", score: 1, typ: spmPieceNormal},
+	}
+	for b := range 256 {
+		pieces = append(pieces, spmPiece{piece: fmt.Sprintf("<0x%02X>", b), typ: spmPieceByte})
+	}
+	tok := mustLoadSPM(t, buildSPMModel(pieces, spmModelBPE, "identity", false, false, true))
+	ids, err := tok.EncodeSegments([]Segment{{Text: "a<s>b"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ids, 1) {
+		t.Fatalf("content segment merged into the <s> control token: %v", ids)
+	}
+	if got, err := tok.Decode(ids); err != nil || got != "a<s>b" {
+		t.Fatalf("Decode = %q, %v; want a<s>b", got, err)
+	}
+	// A special segment still matches the literal marker.
+	ids, err = tok.Encode("<s>", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{1}; !slices.Equal(ids, want) {
+		t.Fatalf("Encode(<s>) = %v, want %v", ids, want)
+	}
+}
+
+func TestSentencePieceSingleRuneControlPiece(t *testing.T) {
+	// A one-rune control piece must not be picked up by the initial-symbol
+	// lookup either, or content text could emit a marker id without a merge.
+	pieces := []spmPiece{
+		{piece: "<unk>", typ: spmPieceUnknown},
+		{piece: "a", score: 10, typ: spmPieceControl},
+	}
+	for b := range 256 {
+		pieces = append(pieces, spmPiece{piece: fmt.Sprintf("<0x%02X>", b), typ: spmPieceByte})
+	}
+	tok := mustLoadSPM(t, buildSPMModel(pieces, spmModelBPE, "identity", false, false, true))
+	ids, err := tok.EncodeSegments([]Segment{{Text: "a"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ids, 1) {
+		t.Fatalf("content rune emitted the control token: %v", ids)
+	}
+	if got, err := tok.Decode(ids); err != nil || got != "a" {
+		t.Fatalf("ids=%v Decode = %q, %v; want a", ids, got, err)
+	}
+}
+
 // --- synthetic tiktoken rank file -------------------------------------------
 
 func tiktokenTestFile(t *testing.T, extra map[string]int) []byte {
@@ -199,6 +270,32 @@ func tiktokenTestFile(t *testing.T, extra map[string]int) []byte {
 		write([]byte(text), rank)
 	}
 	return []byte(b.String())
+}
+
+func TestLoadModelLeadingNewlineTiktoken(t *testing.T) {
+	// A tiktoken rank file preceded by a blank line starts with 0x0A, the
+	// SentencePiece first-field tag. Detection must fall back to the tiktoken
+	// parser instead of failing, and the reverse fallback keeps a misdetected
+	// protobuf loadable too.
+	dir := t.TempDir()
+	ranks := append([]byte("\n"), tiktokenTestFile(t, map[string]int{"ab": 256})...)
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.model"), ranks, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if tok.PreTokenizerName() != "tiktoken" {
+		t.Fatalf("pre-tokenizer = %q, want tiktoken", tok.PreTokenizerName())
+	}
+	ids, err := tok.Encode("ab", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{256}; !slices.Equal(ids, want) {
+		t.Fatalf("Encode(ab) = %v, want %v", ids, want)
+	}
 }
 
 func TestTiktokenLoader(t *testing.T) {

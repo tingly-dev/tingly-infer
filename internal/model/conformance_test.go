@@ -107,14 +107,33 @@ type tokenReference struct {
 	Replay               []string          `json:"replay"`
 	ChatDeclined         map[string]string `json:"chat_declined"`
 	Generator            struct {
-		Python     string `json:"python"`
-		Tokenizers string `json:"tokenizers"`
-		Jinja2     string `json:"jinja2"`
-		Format     string `json:"format"`
+		Python        string `json:"python"`
+		Tokenizers    string `json:"tokenizers"`
+		SentencePiece string `json:"sentencepiece"`
+		Tiktoken      string `json:"tiktoken"`
+		Jinja2        string `json:"jinja2"`
+		Format        string `json:"format"`
 	} `json:"generator"`
 	Source map[string]any               `json:"source"`
 	Text   map[string]tokenRefEntry     `json:"text"`
 	Chat   map[string]tokenChatRefEntry `json:"chat"`
+}
+
+// oracleVersion reports which reference generator produced the ids: the
+// tokenizers library version for tokenizer.json references, or the format's own
+// library version for the .model loaders.
+func oracleVersion(ref tokenReference) string {
+	g := ref.Generator
+	switch {
+	case g.Tokenizers != "":
+		return "tokenizers " + g.Tokenizers
+	case g.SentencePiece != "":
+		return "sentencepiece " + g.SentencePiece
+	case g.Tiktoken != "":
+		return "tiktoken " + g.Tiktoken
+	default:
+		return g.Format
+	}
 }
 
 // tokenizerAssetManifest mirrors internal/model/testdata/tokenizer/assets.json
@@ -749,16 +768,27 @@ func TestTokenizerJSONConformance(t *testing.T) {
 			if ref.Schema != 1 || ref.Model != target.Model {
 				t.Fatalf("reference %s: schema %d model %q", target.Ref, ref.Schema, ref.Model)
 			}
-			tok, err := tokenizer.Load(dir)
+			// Load the format the manifest pins. The cached snapshot directory
+			// may hold files from other downloads (for example a tokenizer.json
+			// fetched by unrelated tooling), so tokenizer.Load's directory
+			// preference is not enough to guarantee the .model loader is what
+			// this target exercises.
+			var tok *tokenizer.Tokenizer
+			var err error
+			if target.Files["tokenizer.model"] != "" {
+				tok, err = tokenizer.LoadModel(dir)
+			} else {
+				tok, err = tokenizer.Load(dir)
+			}
 			if err != nil {
 				t.Fatalf("load tokenizer from %s: %v", dir, err)
 			}
 			if tok.PreTokenizerDecline() != "" {
 				t.Fatalf("tokenizer declined: %s", tok.PreTokenizerDecline())
 			}
-			t.Logf("repo=%s revision=%s pre=%s vocab=%d chat_template=%s reference tokenizers=%s",
+			t.Logf("repo=%s revision=%s pre=%s vocab=%d chat_template=%s reference oracle=%s",
 				target.Repo, target.Revision, tok.PreTokenizerName(), tok.Size(),
-				ref.Source["chat_template_sha256"], ref.Generator.Tokenizers)
+				ref.Source["chat_template_sha256"], oracleVersion(ref))
 
 			exact, mismatch, declined := 0, 0, 0
 			decodeExact, decodeTotal := 0, 0

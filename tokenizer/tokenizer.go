@@ -70,6 +70,10 @@ type Tokenizer struct {
 	idToPiece []string         // id -> piece, len == max id + 1
 	merges    mergeTable       // BPE merge ranks
 	scoreRank []int32          // SPM score-based merge priority when no merges list
+	// mergeable marks the ids a score-ranked merge may produce. Control,
+	// unknown, unused and byte pieces are excluded so content text can never
+	// be merged into a special-marker id; nil accepts every vocab piece.
+	mergeable []bool
 
 	// Byte-level pipeline.
 	byteEncoder  [256]rune

@@ -25,23 +25,39 @@ func LoadModel(path string) (*Tokenizer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadModel: %w", err)
 	}
-	// A SentencePiece ModelProto starts with field 1 (a piece message,
-	// wire type 2), i.e. byte 0x0A. A tiktoken rank file starts with base64
-	// text, so the first byte distinguishes them without guessing.
-	if len(raw) > 0 && raw[0] == 0x0A {
+	loadSPM := func() (*Tokenizer, error) {
 		spec, err := parseSPM(raw)
 		if err != nil {
-			return nil, fmt.Errorf("tokenizer.LoadModel %s: %w", modelPath, err)
+			return nil, err
 		}
-		tok, err := fromSPM(spec, siblingDir)
-		if err != nil {
-			return nil, fmt.Errorf("tokenizer.LoadModel %s: %w", modelPath, err)
+		return fromSPM(spec, siblingDir)
+	}
+	loadTiktoken := func() (*Tokenizer, error) {
+		return parseTiktoken(raw, siblingDir)
+	}
+	// A SentencePiece ModelProto starts with field 1 (a piece message,
+	// wire type 2), i.e. byte 0x0A. A tiktoken rank file starts with base64
+	// text. The first byte picks the likely format; if that parser fails the
+	// other is tried, since a leading blank line or an unusual first field
+	// would otherwise misroute an otherwise valid file. Both parsers are
+	// strict, so a misdetection cannot silently mis-tokenize.
+	spmFirst := len(raw) > 0 && raw[0] == 0x0A
+	if spmFirst {
+		tok, spmErr := loadSPM()
+		if spmErr == nil {
+			return tok, nil
 		}
+		if tok, tikErr := loadTiktoken(); tikErr == nil {
+			return tok, nil
+		}
+		return nil, fmt.Errorf("tokenizer.LoadModel %s: %w", modelPath, spmErr)
+	}
+	tok, tikErr := loadTiktoken()
+	if tikErr == nil {
 		return tok, nil
 	}
-	tok, err := parseTiktoken(raw, siblingDir)
-	if err != nil {
-		return nil, fmt.Errorf("tokenizer.LoadModel %s: %w", modelPath, err)
+	if tok, spmErr := loadSPM(); spmErr == nil {
+		return tok, nil
 	}
-	return tok, nil
+	return nil, fmt.Errorf("tokenizer.LoadModel %s: %w", modelPath, tikErr)
 }
