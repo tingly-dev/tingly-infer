@@ -35,7 +35,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 - **源码树与发行归档**不包含原生库，也不包含模型权重。运行期只从运维方控制的显式路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与 `setup` 下载固定版本的上游构建，权重由用户提供。
 - **可选 `cpu` 容器镜像**在构建期运行 `setup`，把固定版本的 llama.cpp CPU 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件；声明中的全局分发说明明确写出这一例外。两个镜像都把 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt` 放到 `/usr/share/doc/tingly-infer/`。
 - **Go 模块**（GoInfer、aikit、purego、gonja、yaml、x/sys、go-mp3 及其传递依赖）编译进二进制，属于正常静态链接；声明按模块列出许可。
-- **macOS 系统框架**（Foundation、CoreGraphics、Vision 等）随操作系统提供。本仓库与发行归档不分发这些二进制，运行期只经 purego 调用公开 API，因此不在本文件中列出；ObjC 运行时能力由已列出的 purego 提供。使用需要 TCC 授权的 API（如语音识别）或参与 App Store 分发时，按 Apple 平台规则单独评估，见 [macOS 原生能力](apple-native.md#平台许可与分发)。
+- **macOS 系统框架**（Foundation、CoreFoundation、CoreGraphics、Vision、AVFoundation 等）随操作系统提供。本仓库与发行归档不分发这些二进制，运行期只经 purego 调用公开 API，因此不在本文件中列出；ObjC 运行时能力由已列出的 purego 提供。使用需要 TCC 授权的 API（如语音识别）或参与 App Store 分发时，按 Apple 平台规则单独评估，见 [macOS 原生能力](apple-native.md#平台许可与分发)。
 - **模型权重**不随本仓库分发，各自适用其许可（例如 Qwen 为 Apache-2.0，LLaMA 系列为 Meta Llama 社区许可）；用户负责合规。
 
 ## 数据来源

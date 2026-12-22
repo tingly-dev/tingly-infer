@@ -264,11 +264,21 @@ func TestRecognizeConcurrencyBound(t *testing.T) {
 
 func TestCapabilities(t *testing.T) {
 	caps := Capabilities()
-	if len(caps) != 1 || caps[0].Name != VisionOCR || caps[0].Detail == "" {
+	if len(caps) != 2 {
 		t.Fatalf("capabilities: %+v", caps)
 	}
-	if runtime.GOOS != "darwin" && caps[0].Available {
-		t.Fatalf("vision advertised on %s", runtime.GOOS)
+	seen := map[string]bool{}
+	for _, cap := range caps {
+		if cap.Name == "" || cap.Detail == "" {
+			t.Fatalf("incomplete capability: %+v", cap)
+		}
+		seen[cap.Name] = true
+		if runtime.GOOS != "darwin" && cap.Available {
+			t.Fatalf("%s advertised on %s", cap.Name, runtime.GOOS)
+		}
+	}
+	if !seen[VisionOCR] || !seen[SpeechTTS] {
+		t.Fatalf("capabilities lack OCR or TTS: %+v", caps)
 	}
 }
 
