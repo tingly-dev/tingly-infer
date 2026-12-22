@@ -20,7 +20,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 
 `setup` 依次识别平台、安装或校验固定版本的 llama.cpp、按目录条目拉取模型到 `<dir>/models/<短名>/`、写 `<dir>/service.yaml`、在本机运行 `plan`，最后打印可直接复制的启动与 `curl` 命令。安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`；已有且摘要一致的文件会跳过，第二次运行不联网。
 
-可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`qwen3-vl-2b`（OCR/文档视觉，含投影器，推荐）、`qwen2.5-vl-3b`（OCR 备选，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频理解，含投影器）、`whisper-base`/`whisper-small`/`whisper-large-v3-turbo`（语音转文字，另需 `task whisper:fetch`；`setup` 只下载权重，不写服务配置）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`glm-ocr`（OCR/文档视觉，含投影器，推荐）、`qwen3-vl-2b`（通用视觉/OCR 备选，含投影器）、`qwen2.5-vl-3b`（OCR 备选，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频理解，含投影器）、`whisper-base`/`whisper-small`/`whisper-large-v3-turbo`（语音转文字，另需 `task whisper:fetch`；`setup` 只下载权重，不写服务配置）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
 
 目录条目自带主机内存指引（默认上下文的权重、KV、工作区与系统余量）；`setup` 会打印“needs about N GiB RAM (M GiB recommended); you have X”，不足时给出警告，`doctor` 与 `plan` 也会显示同一指引：
 
@@ -31,7 +31,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 | 语音转文字 | `whisper-base` | 1 / 2 GiB |
 | 语音转文字（推荐） | `whisper-small`、`whisper-large-v3-turbo` | 2 / 4 GiB |
 | 16 GB 机器：3–4B Q4_K_M | `llama-3.2-3b`、`gemma-3-4b`、`phi-4-mini`、`qwen3-4b`、`sd-turbo`、`lfm2-audio` | 4 / 8 GiB |
-| OCR 与文档视觉 | `qwen3-vl-2b`（推荐）、`qwen2.5-vl-3b`（备选） | 4 / 8 GiB（3B 为 6 / 12 GiB） |
+| OCR 与文档视觉 | `glm-ocr`（推荐，4 / 8 GiB）、`qwen3-vl-2b`（4 / 8 GiB）、`qwen2.5-vl-3b`（6 / 12 GiB） | 见左 |
 | 32 GB 机器：7–8B Q4_K_M | `qwen3-8b` | 8 / 16 GiB |
 
 ```sh
@@ -238,24 +238,25 @@ spec:
 
 限制：图片只允许 user 消息，每个请求至多 4 张、每张解码后至多 8 MiB；文本仍限制 32 KiB。支持 PNG、JPEG、GIF，不支持 WebP。图片请求不复用前缀或会话 KV，也不支持 `cache_control`、tools 与 thinking（返回 400）；每次都重新预填充。详见[图像输入](.design/generation.md#图像输入)与[多模态输入](.design/models.md#多模态输入mtmd)。
 
-### OCR（Qwen3-VL 2B）
+### OCR（GLM-OCR）
 
-OCR/文档理解默认使用 `ggml-org/Qwen3-VL-2B-Instruct-GGUF` 的 Q8_0 权重与 Q8_0 视觉投影（Apache-2.0，catalog 短名 `qwen3-vl-2b`）；同一套 `ocr` 套件也验证过备选的 Qwen2.5-VL-3B（`qwen2.5-vl-3b`）。两者都复用已有的 llama.cpp mtmd 路径，不需要新引擎或 ONNX：
+OCR/文档理解默认使用 `ggml-org/GLM-OCR-GGUF` 的 Q8_0 权重与 Q8_0 视觉投影（MIT，catalog 短名 `glm-ocr`）；同一套 `ocr` 套件也验证过通用视觉备选 Qwen3-VL-2B（`qwen3-vl-2b`）与 Qwen2.5-VL-3B（`qwen2.5-vl-3b`）。三者都复用已有的 llama.cpp mtmd 路径，不需要新引擎或 ONNX：
 
 ```sh
 task llama:fetch                 # 带 libmtmd 的 llama.cpp
-task ocr:fetch                   # ~2.1 GiB：Q8_0 权重 + Q8_0 投影，经 hfcache 校验摘要
-task ocr:fetch CATALOG=qwen2.5-vl-3b   # 备选 3B（~2.6 GiB），写入 .local/qwen2.5-vl-3b/
+task ocr:fetch                   # ~1.3 GiB：GLM-OCR Q8_0 权重 + Q8_0 投影，经 hfcache 校验摘要
+task ocr:fetch CATALOG=qwen3-vl-2b     # 通用视觉备选（~2.1 GiB），写入 .local/qwen3-vl-2b/
+task ocr:fetch CATALOG=qwen2.5-vl-3b   # 3B 备选（~2.6 GiB），写入 .local/qwen2.5-vl-3b/
 task ocr IMAGE=eval/fixtures/ocr-invoice-en.png
 task ocr IMAGE=eval/fixtures/ocr-receipt-zh.png PROMPT="请识别图片中的所有文字。"
 task ocr IMAGE=... MAX_TOKENS=512 PROFILE=metal LIB=lib/b13368/darwin-arm64-metal
 ```
 
-`task ocr` 打开权重和投影，把图片与提示词作为一条 user 消息发送，打印识别文本；`MODEL=`/`MMPROJ=` 可指向 `setup` 安装到 `~/.tingly-infer/models/qwen3-vl-2b/` 的文件。备选 3B 用 `task ocr:fetch CATALOG=qwen2.5-vl-3b` 下载后加 `MODEL=.local/qwen2.5-vl-3b/model.gguf MMPROJ=.local/qwen2.5-vl-3b/mmproj.gguf` 运行。要长期服务时沿用上面的视觉启动方式：
+`task ocr` 打开权重和投影，把图片与提示词作为一条 user 消息发送，打印识别文本；`MODEL=`/`MMPROJ=` 可指向 `setup` 安装到 `~/.tingly-infer/models/glm-ocr/` 的文件。备选模型用 `task ocr:fetch CATALOG=<短名>` 下载后加 `MODEL=.local/<短名>/model.gguf MMPROJ=.local/<短名>/mmproj.gguf` 运行。要长期服务时沿用上面的视觉启动方式：
 
 ```sh
-task start MODEL=~/.tingly-infer/models/qwen3-vl-2b/model.gguf \
-  -- -mmproj ~/.tingly-infer/models/qwen3-vl-2b/mmproj.gguf
+task start MODEL=~/.tingly-infer/models/glm-ocr/model.gguf \
+  -- -mmproj ~/.tingly-infer/models/glm-ocr/mmproj.gguf
 ```
 
 评测套件 `ocr` 使用三张 640×360 的提交图片（英文发票、中文收据、简单表格），检查 `contains`/`regex` 的编号、金额、商品与表格数值：
@@ -265,9 +266,9 @@ task eval SUITE=ocr                 # 自动解析模型/投影/llama.cpp
 task eval SUITE=ocr COMPARE=1       # 与已提交基线比较
 ```
 
-`task eval` 从安装目录（`tingly-infer setup --model qwen3-vl-2b`）或本地 HF 缓存解析固定文件；`task ocr:fetch` 也写入同一个 hfcache 缓存，因此两者默认可以复用。若文件放在其它位置（例如上面的 `.local/qwen3-vl-2b/`），运行评测时导出 `TINGLY_VL` 和 `TINGLY_VL_MMPROJ`，或在 `task eval` 的 `--` 后传 `--model qwen3-vl-2b` 并设置这两个变量。
+`task eval` 从安装目录（`tingly-infer setup --model glm-ocr`）或本地 HF 缓存解析固定文件；`task ocr:fetch` 也写入同一个 hfcache 缓存，因此两者默认可以复用。若文件放在其它位置（例如上面的 `.local/glm-ocr/`），运行评测时导出 `TINGLY_VL` 和 `TINGLY_VL_MMPROJ`，或在 `task eval` 的 `--` 后传 `--model glm-ocr` 并设置这两个变量。
 
-CPU 可以运行。同一台 80 线程 Xeon（无 GPU、loadavg≈5–16）上，Qwen3-VL-2B 跑完套件约 1 分钟、峰值 RSS 约 2.7 GiB；Qwen2.5-VL-3B 约 2 分钟（131 s）、约 4.4 GiB，两者都 8/8 通过。2B 模型权重加投影 2.1 GiB（3B 为 2.6 GiB），视觉 token 也更少（单次约 243 对 322 prompt token，8 用例合计 1946 对 2578）。腾讯 HunyuanOCR 也 8/8、速度相当、1.8 GiB，但 Tencent Hunyuan Community License 将 EU/UK/韩国排除在 Territory 之外并附加 AUP，故不作为默认。GPU 后端（CUDA/Metal/Vulkan）建议用于批量或低延迟场景。它们都是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度的文字与简单表格效果好，也能读中文，但可能重排表格单元格、归一化标点或在模糊扫描上生成看似合理的字段。GLM-OCR 的模板无法被当前 mtmd 渲染器解析，LightOnOCR-2 只通过 4/8（字段问答返回整页 markdown/HTML），PaddleOCR-VL 的 GGUF 只是识别子模型且整页流程需要 Paddle 布局运行时；GOT-OCR2.0 与 PP-OCRv5 不在 llama.cpp 路径内。macOS 上可直接使用系统 Vision 识别器，见下文。候选对比与固定摘要见 [OCR 入口](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)，生产环境的票据/表单抽取应与专用 OCR 引擎对比并人工复核低置信字段。模型选择与限制见[模型目录](.design/models.md#本地模型目录与内存指引)和[评测套件](eval/suites/README.md)。
+CPU 可以运行。同一台 80 线程 Xeon（无 GPU、loadavg≈4–16）上，GLM-OCR 跑完套件约 1 分钟（63 s）、峰值 RSS 约 1.6 GiB；Qwen3-VL-2B 约 64 s、2.7 GiB；Qwen2.5-VL-3B 约 131 s、4.4 GiB，三者都 8/8 通过。GLM-OCR 权重加投影 1.3 GiB，比 Qwen3-VL-2B 小 37%、内存低 42%，是 OCR 默认；需要非 OCR 的通用图片问答时用 Qwen3-VL-2B。GLM-OCR 的 GGUF 模板以字面量 `[gMASK]<sop>` 开头并使用辅助宏，Jinja 沙箱现已通用支持（宏调用共享 64 层深度预算，前缀原样保留），不需要按模型名特判。腾讯 HunyuanOCR 也 8/8、1.8 GiB，但 Tencent Hunyuan Community License 将 EU/UK/韩国排除在 Territory 之外并附加 AUP，故不作为默认。LightOnOCR-2 只通过 4/8（字段问答返回整页 markdown/HTML），PaddleOCR-VL 的 GGUF 只是识别子模型且整页流程需要 Paddle 布局运行时；GOT-OCR2.0 与 PP-OCRv5 不在 llama.cpp 路径内。macOS 上可直接使用系统 Vision 识别器，见下文。候选对比与固定摘要见 [OCR 入口](.design/models.md#ocr-入口glm-ocr--qwen3-vl--qwen25-vl)，生产环境的票据/表单抽取应与专用 OCR 引擎对比并人工复核低置信字段。模型选择与限制见[模型目录](.design/models.md#本地模型目录与内存指引)和[评测套件](eval/suites/README.md)。
 
 ### macOS 原生 OCR（Apple Vision）
 

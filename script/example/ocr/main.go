@@ -1,12 +1,12 @@
 // Run from the infer repository root with `task ocr`, or
 // `go run ./script/example/ocr -image eval/fixtures/ocr-invoice-en.png`.
 //
-// The example opens the pinned Qwen3-VL-2B-Instruct weights with its mtmd
-// vision projector through llama.cpp, sends one image plus an OCR prompt and
-// prints the answer. It is the smallest end-to-end OCR entry point for the
-// existing runtime; serving the same pair with `task start -- -mmproj ...`
-// exposes vision on the HTTP endpoints. Qwen2.5-VL-3B (catalog
-// qwen2.5-vl-3b) works the same way through -model/-mmproj.
+// The example opens the pinned GLM-OCR weights with its mtmd vision projector
+// through llama.cpp, sends one image plus an OCR prompt and prints the answer.
+// It is the smallest end-to-end OCR entry point for the existing runtime;
+// serving the same pair with `task start -- -mmproj ...` exposes vision on the
+// HTTP endpoints. Qwen3-VL-2B (catalog qwen3-vl-2b) is the general-vision
+// alternative and works the same way through -model/-mmproj.
 package main
 
 import (
@@ -32,10 +32,10 @@ import (
 const (
 	// modelName is the catalog entry this example pins. Fetching derives the
 	// repository, revision and digests from it instead of duplicating them.
-	modelName = "qwen3-vl-2b"
+	modelName = "glm-ocr"
 	// defaultDir holds both files; setup installs the same pair under
-	// ${TINGLY_INFER_DIR:-~/.tingly-infer}/models/qwen3-vl-2b/.
-	defaultDir = ".local/qwen3-vl-2b"
+	// ${TINGLY_INFER_DIR:-~/.tingly-infer}/models/glm-ocr/.
+	defaultDir = ".local/glm-ocr"
 )
 
 func main() {
@@ -47,20 +47,20 @@ func main() {
 func run() error {
 	image := flag.String("image", "", "path to a PNG, JPEG or GIF image to read (required unless -fetch)")
 	prompt := flag.String("prompt", "Read all the text in the image and output it exactly.", "instruction sent with the image")
-	weights := flag.String("model", filepath.Join(defaultDir, "model.gguf"), "Qwen3-VL weights GGUF")
-	mmproj := flag.String("mmproj", filepath.Join(defaultDir, "mmproj.gguf"), "Qwen3-VL vision projector GGUF")
+	weights := flag.String("model", filepath.Join(defaultDir, "model.gguf"), "GLM-OCR weights GGUF")
+	mmproj := flag.String("mmproj", filepath.Join(defaultDir, "mmproj.gguf"), "GLM-OCR vision projector GGUF")
 	lib := flag.String("lib", "auto", "llama.cpp library directory")
 	device := flag.String("profile", "cpu", "device profile: cpu, metal, cuda or amd")
 	maxTokens := flag.Int("max-tokens", 256, "maximum answer tokens")
 	contextSize := flag.Int("context", 4096, "model context window")
 	fetch := flag.Bool("fetch", false, "download the pinned weights and projector, then exit")
-	catalogName := flag.String("catalog", modelName, "catalog entry to download with -fetch (qwen3-vl-2b or qwen2.5-vl-3b)")
+	catalogName := flag.String("catalog", modelName, "catalog entry to download with -fetch (glm-ocr, qwen3-vl-2b or qwen2.5-vl-3b)")
 	flag.Parse()
 
 	if *fetch {
 		// Model paths default to .local/<catalog>/ when -model/-mmproj were not
-		// given, so -catalog qwen2.5-vl-3b fetches into its own directory
-		// instead of the default 2B one.
+		// given, so -catalog qwen3-vl-2b fetches into its own directory
+		// instead of the default GLM-OCR one.
 		explicit := map[string]bool{}
 		flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 		if !explicit["model"] {

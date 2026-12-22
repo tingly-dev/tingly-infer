@@ -766,12 +766,12 @@ editing old cases to move the score.
 | `vision` | 16 | `smolvlm-256m` | SmolVLM colour, shape and yes/no questions over tiny PNG fixtures |
 | `audio` | 13 | `lfm2-audio` | LFM2-Audio transcription and comprehension over the committed WAV |
 | `image` | 8 | `sd-turbo` | SD-Turbo fixed-seed PNG hashes and output shape |
-| `ocr` | 8 | `qwen3-vl-2b`, `qwen2.5-vl-3b` | Qwen3-VL text, field and table extraction over committed PNG fixtures (Qwen2.5-VL-3B retained as the alternative) |
+| `ocr` | 8 | `glm-ocr`, `qwen3-vl-2b`, `qwen2.5-vl-3b` | GLM-OCR text, field and table extraction over committed PNG fixtures (general-vision and 3B alternatives retained) |
 
 Baselines recorded on the current machine cover every suite: GoInfer CPU
 (`goinfer-cpu-v0.27.0`) for `qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for
 `bge-small` (`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA),
-`smolvlm-256m`, `lfm2-audio` and `qwen3-vl-2b` / `qwen2.5-vl-3b`
+`smolvlm-256m`, `lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b`
 (`llama-b13171` or `llama-b13368`), and stable-diffusion.cpp
 (`sdcpp-master-1247-bb5af6a`) for `sd-turbo`. SmolLM2-135M needs the llama
 backend and is not recorded with GoInfer CPU. See

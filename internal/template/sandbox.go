@@ -8,6 +8,7 @@ import (
 
 	"github.com/nikolalohinski/gonja/v2"
 	"github.com/nikolalohinski/gonja/v2/builtins"
+	controlStructures "github.com/nikolalohinski/gonja/v2/builtins/control_structures"
 	"github.com/nikolalohinski/gonja/v2/config"
 	"github.com/nikolalohinski/gonja/v2/exec"
 	"github.com/nikolalohinski/gonja/v2/nodes"
@@ -306,6 +307,45 @@ func boundSet(inner parser.ControlStructureParser) parser.ControlStructureParser
 		}
 		return sizedSet{exe, name}, nil
 	}
+}
+
+// maxMacroDepth bounds nested macro calls. Chat templates use small helper
+// macros (GLM-OCR renders message content through one); a template that
+// recurses must fail with a render error instead of exhausting the Go stack.
+const maxMacroDepth = 64
+
+// boundedMacroParser wraps gonja's macro parser so every macro invocation is
+// checked against a depth budget and its body writes through a bounded
+// writer. Macros remain available to templates, unlike imports, includes and
+// inheritance, which the sandbox still removes.
+func boundedMacroParser(inner parser.ControlStructureParser) parser.ControlStructureParser {
+	return func(p *parser.Parser, args *parser.Parser) (nodes.ControlStructure, error) {
+		cs, err := inner(p, args)
+		if err != nil {
+			return nil, err
+		}
+		macro, ok := cs.(*controlStructures.MacroControlStructure)
+		if !ok {
+			return nil, errors.New("unsupported macro control structure")
+		}
+		return &boundedMacro{MacroControlStructure: macro}, nil
+	}
+}
+
+// boundedMacro reimplements the macro tag's Execute with the sandbox guards.
+// The wrapper is installed in the renderer context under the macro's name,
+// which is what the builtin does; nested calls resolve to the same wrapper.
+type boundedMacro struct {
+	*controlStructures.MacroControlStructure
+}
+
+func (m *boundedMacro) Execute(r *exec.Renderer, tag *nodes.ControlStructureBlock) error {
+	fn, err := boundedMacroFunc(m.MacroControlStructure.Macro, r)
+	if err != nil {
+		return fmt.Errorf("unable to parse macro %q: %w", m.Name, err)
+	}
+	r.Environment.Context.Set(m.Name, fn)
+	return nil
 }
 
 // fits subtracts the bytes of strings reachable from v from budget. It

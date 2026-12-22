@@ -56,13 +56,18 @@ func compile(src, bos, eos string) (p *Program, err error) {
 		return nil, err
 	}
 	// No imports, includes, inheritance or recursive macros, and no builtin
-	// that grows a value by a template-chosen factor (see sandbox).
+	// that grows a value by a template-chosen factor (see sandbox). Macros are
+	// allowed for helper rendering, bounded per call by the render writer and
+	// by a per-render depth budget.
 	env := sandbox()
 	tags := map[string]parser.ControlStructureParser{}
-	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue"} {
+	for _, name := range []string{"if", "for", "set", "with", "raw", "filter", "break", "continue", "macro"} {
 		if fn, ok := env.ControlStructures.Get(name); ok {
-			if name == "set" {
+			switch name {
+			case "set":
 				fn = boundSet(fn)
+			case "macro":
+				fn = boundedMacroParser(fn)
 			}
 			tags[name] = fn
 		}
@@ -78,7 +83,7 @@ func compile(src, bos, eos string) (p *Program, err error) {
 			values[i] = map[string]string{"role": m.Role, "content": m.Content}
 		}
 		budget := maxRange
-		data := exec.NewContext(map[string]any{"range": boundedRange(&budget), "messages": values, "add_generation_prompt": true, "bos_token": bos, "eos_token": eos, "tools": nil, "enable_thinking": false})
+		data := exec.NewContext(map[string]any{"range": boundedRange(&budget), "messages": values, "add_generation_prompt": true, "bos_token": bos, "eos_token": eos, "tools": nil, "enable_thinking": false, macroDepthKey: new(execDepth)})
 		var b bounded
 		if err := tmpl.Execute(&b, data); err != nil {
 			return "", errors.New("Jinja chat template execution failed")
