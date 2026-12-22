@@ -1,11 +1,12 @@
 // Run from the infer repository root with `task ocr`, or
 // `go run ./script/example/ocr -image eval/fixtures/ocr-invoice-en.png`.
 //
-// The example opens the pinned Qwen2.5-VL-3B-Instruct weights with its mtmd
+// The example opens the pinned Qwen3-VL-2B-Instruct weights with its mtmd
 // vision projector through llama.cpp, sends one image plus an OCR prompt and
 // prints the answer. It is the smallest end-to-end OCR entry point for the
 // existing runtime; serving the same pair with `task start -- -mmproj ...`
-// exposes vision on the HTTP endpoints.
+// exposes vision on the HTTP endpoints. Qwen2.5-VL-3B (catalog
+// qwen2.5-vl-3b) works the same way through -model/-mmproj.
 package main
 
 import (
@@ -31,10 +32,10 @@ import (
 const (
 	// modelName is the catalog entry this example pins. Fetching derives the
 	// repository, revision and digests from it instead of duplicating them.
-	modelName = "qwen2.5-vl-3b"
+	modelName = "qwen3-vl-2b"
 	// defaultDir holds both files; setup installs the same pair under
-	// ${TINGLY_INFER_DIR:-~/.tingly-infer}/models/qwen2.5-vl-3b/.
-	defaultDir = ".local/qwen2.5-vl-3b"
+	// ${TINGLY_INFER_DIR:-~/.tingly-infer}/models/qwen3-vl-2b/.
+	defaultDir = ".local/qwen3-vl-2b"
 )
 
 func main() {
@@ -46,17 +47,29 @@ func main() {
 func run() error {
 	image := flag.String("image", "", "path to a PNG, JPEG or GIF image to read (required unless -fetch)")
 	prompt := flag.String("prompt", "Read all the text in the image and output it exactly.", "instruction sent with the image")
-	weights := flag.String("model", filepath.Join(defaultDir, "model.gguf"), "Qwen2.5-VL weights GGUF")
-	mmproj := flag.String("mmproj", filepath.Join(defaultDir, "mmproj.gguf"), "Qwen2.5-VL vision projector GGUF")
+	weights := flag.String("model", filepath.Join(defaultDir, "model.gguf"), "Qwen3-VL weights GGUF")
+	mmproj := flag.String("mmproj", filepath.Join(defaultDir, "mmproj.gguf"), "Qwen3-VL vision projector GGUF")
 	lib := flag.String("lib", "auto", "llama.cpp library directory")
 	device := flag.String("profile", "cpu", "device profile: cpu, metal, cuda or amd")
 	maxTokens := flag.Int("max-tokens", 256, "maximum answer tokens")
 	contextSize := flag.Int("context", 4096, "model context window")
 	fetch := flag.Bool("fetch", false, "download the pinned weights and projector, then exit")
+	catalogName := flag.String("catalog", modelName, "catalog entry to download with -fetch (qwen3-vl-2b or qwen2.5-vl-3b)")
 	flag.Parse()
 
 	if *fetch {
-		return fetchModel(context.Background(), *weights, *mmproj)
+		// Model paths default to .local/<catalog>/ when -model/-mmproj were not
+		// given, so -catalog qwen2.5-vl-3b fetches into its own directory
+		// instead of the default 2B one.
+		explicit := map[string]bool{}
+		flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+		if !explicit["model"] {
+			*weights = filepath.Join(".local", *catalogName, "model.gguf")
+		}
+		if !explicit["mmproj"] {
+			*mmproj = filepath.Join(".local", *catalogName, "mmproj.gguf")
+		}
+		return fetchModel(context.Background(), *catalogName, *weights, *mmproj)
 	}
 	if strings.TrimSpace(*image) == "" {
 		return errors.New("set -image to a PNG, JPEG or GIF file to read (or -fetch to download the model)")
@@ -71,23 +84,25 @@ func run() error {
 // mirror-aware, offline-aware) and verifies both digests. Files that already
 // verify are left alone; missing or altered files are fetched to a temporary
 // name and renamed into place, so a half-populated directory recovers without
-// a manual cleanup.
-func fetchModel(ctx context.Context, weights, mmproj string) error {
+// a manual cleanup. A destination that holds a different pinned catalog model
+// is never replaced: pointing -model at another entry is an error, not an
+// overwrite.
+func fetchModel(ctx context.Context, name, weights, mmproj string) error {
 	cat, err := catalog.Load()
 	if err != nil {
 		return err
 	}
-	m, ok := cat.Get(modelName)
+	m, ok := cat.Get(name)
 	if !ok {
-		return fmt.Errorf("catalog has no %s entry", modelName)
+		return fmt.Errorf("catalog has no %s entry", name)
 	}
 	primary, ok := m.Primary()
 	if !ok {
-		return fmt.Errorf("%s has no weights file", modelName)
+		return fmt.Errorf("%s has no weights file", name)
 	}
 	projector, ok := m.Projector()
 	if !ok {
-		return fmt.Errorf("%s has no projector file", modelName)
+		return fmt.Errorf("%s has no projector file", name)
 	}
 
 	items := []struct {
@@ -101,6 +116,9 @@ func fetchModel(ctx context.Context, weights, mmproj string) error {
 		if err := catalog.VerifyFile(item.dest, item.file.Size, item.file.SHA256); err == nil {
 			fmt.Fprintf(os.Stderr, "%s: already present and verified\n", item.dest)
 			continue
+		}
+		if owner, ok := foreignPin(cat, name, item.dest, item.file); ok {
+			return fmt.Errorf("%s already holds the pinned %s file; refusing to replace it with %s. Use another destination, or fetch that entry with -catalog %s", item.dest, owner, name, owner)
 		}
 		tmp := fmt.Sprintf("%s.fetch-%d", item.dest, time.Now().UnixNano())
 		reqs = append(reqs, modelfetch.Request{
@@ -132,6 +150,32 @@ func fetchModel(ctx context.Context, weights, mmproj string) error {
 		fmt.Fprintln(os.Stderr, results[i].Describe())
 	}
 	return nil
+}
+
+// foreignPin reports a different catalog entry whose pinned bytes already
+// occupy path. A destination that matches no pin (a partial or corrupt file)
+// is still replaced, preserving fetch's recovery behaviour; a destination
+// that is another pinned model is left alone so pointing -model at a
+// different entry cannot silently destroy it.
+func foreignPin(cat *catalog.Catalog, targetName, path string, target catalog.File) (string, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	for _, m := range cat.Models {
+		if m.Name == targetName {
+			continue
+		}
+		for _, f := range m.Files {
+			if f.Size != info.Size() || f.SHA256 == target.SHA256 {
+				continue
+			}
+			if catalog.VerifyFile(path, f.Size, f.SHA256) == nil {
+				return m.Name, true
+			}
+		}
+	}
+	return "", false
 }
 
 func transcribe(weights, mmproj, lib, device, image, prompt string, maxTokens, contextSize int) error {

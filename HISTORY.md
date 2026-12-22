@@ -29,6 +29,7 @@
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
+| 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
 
 ## 2026-12-21 · 语音转文字（whisper.cpp）
 
@@ -49,6 +50,39 @@ Linux amd64，Go 1.27.3，CGO_ENABLED=0，共享主机（80 逻辑核，负载�
 whisper.cpp 的 `whisper_full` 在 amd64 System V 上按值传递 304 字节的 `whisper_full_params`，超过 purego
 的栈参数上限；绑定用 `full_sysv_amd64.s` 经 `runtime.cgocall` 构造调用栈，arm64/Windows 仍走 purego。
 结构体偏移由固定头文件的 `offsetof` 对照，见 `.design/audio.md`。峰值内存与耗时随主机负载波动，以上只作量级参考。
+
+## 2026-12-22 · OCR 轻量化（Qwen3-VL-2B）
+
+Linux amd64，Go 1.27.3，CGO_ENABLED=0，llama.cpp b13368（`lib/b13368/linux-amd64-cpu`），
+Xeon E5-2698 v4 主机，无 GPU，共享 loadavg 5–16（每次运行记录在基线的
+`fingerprint.hardware.loadavg_*`）。目标是在不新增引擎、不引入 ONNX/Python 的前提下找更轻的
+OCR 路线。同一套 `eval/suites/ocr.yaml`（三张 640×360 提交图片、8 个用例）实测：
+
+| 模型 | 权重 + 投影 | 通过 | 9 次请求合计 | 峰值 RSS | 备注 |
+|---|---:|---:|---:|---:|---|
+| Qwen3-VL-2B Q8_0 | 1.83 + 0.45 GB | 8/8 | 64 s | 2.7 GiB | 新默认，Apache-2.0 |
+| Qwen2.5-VL-3B Q4_K_M | 1.93 + 0.84 GB | 8/8 | 131 s | 4.4 GiB | 备选，基线保留 |
+| HunyuanOCR Q8_0 | 0.58 + 0.73 GB | 8/8 | 65 s | 1.8 GiB | 最轻，但 Tencent 许可排除 EU/UK/韩国并附 AUP |
+| LightOnOCR-2-1B Q8_0 | 0.64 + 0.45 GB | 4/8 | 69 s | 1.7 GiB | 总是整页 markdown/HTML，字段问答失败 |
+| GLM-OCR Q8_0 | 0.95 + 0.48 GB | 加载失败 | — | — | 模板前缀 `[gMASK]<sop>` 不是合法 Jinja |
+
+Qwen3-VL-2B 与 3B 的内容断言完全一致（英文/中文转写、编号、金额、日期、表格 CSV 与数量），
+但 prompt token 从 2578 降到 1946，时间与内存约减半。HunyuanOCR 的字段问答同样给出
+`A-1024`、`42.50`、`2026-12-21`、`3`，是许可证可接受时最省的选择；因为 Territory 限制不能
+作为面向所有用户的默认，所以只记录在[候选对比](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)，
+不进入 catalog。PaddleOCR-VL 的 GGUF 是识别子模型，整页流程需要 PP-DocLayoutV4；dots.ocr、
+DeepSeek-OCR、Qianfan-OCR 的权重+投影都超过基线；GOT-OCR2.0 没有 llama.cpp 架构/投影且
+继承非商业研究许可；PP-OCRv5 需要 ONNX/Paddle 运行时。
+
+目录新增 `qwen3-vl-2b`（`ggml-org/Qwen3-VL-2B-Instruct-GGUF@ea6a1105`，Q8_0 权重
+1,834,427,296 B，SHA-256 `b7802e29…3c39`；Q8_0 投影 445,053,056 B，SHA-256
+`69066c8f…9e7b`；Apache-2.0），`task ocr:fetch`/`task ocr`/`ocr` 套件默认切到它；旧基线
+`eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json` 保留，新基线为
+`eval/baselines/ocr.qwen3-vl-2b.llama-b13368.json`。
+
+验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr`（8/8）与
+`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)与
+[套件说明](eval/suites/README.md)。
 
 ## 2026-12-21 · OCR（Qwen2.5-VL-3B）
 
@@ -71,7 +105,7 @@ mtmd 路径，没有新增引擎或逐架构代码。
 路径，中文与文档问答能力更广。
 
 验证：`CGO_ENABLED=0 go run ./script/check all`；`task eval SUITE=ocr`（8/8）与
-`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen25-vl)与
+`task eval SUITE=ocr COMPARE=1`；见[OCR 入口](.design/models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)与
 [套件说明](eval/suites/README.md)。
 
 ## 2026-12-20 · 分词器大模型覆盖（无权重）

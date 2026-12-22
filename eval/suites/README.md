@@ -14,14 +14,15 @@ greedily with `temperature: 0` and `seed: 42`; image cases pass an explicit
 | [embed.yaml](embed.yaml) | `bge-small` Q8_0 | `TINGLY_EMBED` | none | 9 | ~1 s |
 | [lora.yaml](lora.yaml) | `qwen2.5-0.5b` Q8_0 + `astro` LoRA | `TINGLY_QWEN`, `TINGLY_LORA` | pinned LoRA GGUF | 18 | ~20 s |
 | [vision.yaml](vision.yaml) | `smolvlm-256m` Q8_0 | `TINGLY_VLM`, `TINGLY_MMPROJ` | 4 PNGs in `eval/fixtures/` | 16 | ~35 s |
-| [ocr.yaml](ocr.yaml) | `qwen2.5-vl-3b` Q4_K_M + Q8_0 projector | `TINGLY_VL`, `TINGLY_VL_MMPROJ` | 3 PNGs in `eval/fixtures/` | 8 | minutes (3B CPU) |
+| [ocr.yaml](ocr.yaml) | `qwen3-vl-2b` Q8_0 + Q8_0 projector | `TINGLY_VL`, `TINGLY_VL_MMPROJ` | 3 PNGs in `eval/fixtures/` | 8 | ~1 min (2B CPU); ~2.5 min for `qwen2.5-vl-3b` |
 | [audio.yaml](audio.yaml) | `lfm2-audio` Q8_0 | `TINGLY_AUDIO`, `TINGLY_AUDIO_MMPROJ` | committed WAV in `benchmark/media/` | 13 | ~30 s |
 | [image.yaml](image.yaml) | `sd-turbo` Q8_0 | `TINGLY_SD_MODEL` | none (hashes only, no stored PNGs) | 8 | ~90 s |
 
 The timings above were measured on the host configuration recorded below
 (16 threads are used by the runtime, load time excluded from per-request
 estimates but included in the totals). The full set takes roughly six minutes
-on CPU; the 3B OCR suite alone is about two and a half minutes.
+on CPU; the OCR suite alone is about one minute on Qwen3-VL-2B and two and a
+half minutes on the Qwen2.5-VL-3B alternative.
 
 ## Assets and environment
 
@@ -48,8 +49,8 @@ export TINGLY_QWEN=/models/qwen2.5-0.5b-instruct-q8_0.gguf
 export TINGLY_LORA=/models/qwen2.5-0.5b-instruct-astrotrust-lora-f32.gguf
 export TINGLY_VLM=/models/SmolVLM-256M-Instruct-Q8_0.gguf
 export TINGLY_MMPROJ=/models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
-export TINGLY_VL=/models/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
-export TINGLY_VL_MMPROJ=/models/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf
+export TINGLY_VL=/models/Qwen3-VL-2B-Instruct-Q8_0.gguf
+export TINGLY_VL_MMPROJ=/models/mmproj-Qwen3-VL-2B-Instruct-Q8_0.gguf
 export TINGLY_AUDIO=/models/LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_AUDIO_MMPROJ=/models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
@@ -70,6 +71,7 @@ Pinned files and digests:
 - `lora`: base `qwen2.5-0.5b-instruct-q8_0.gguf` (`ca59ca7f…844e`) with
   AstroTrust LoRA GGUF `f3a2f7bf…2c50` (r=8, alpha=16).
 - `smolvlm-256m`: weights `2a31195d…5e65` + projector `7e943f7c…e0dd`.
+- `qwen3-vl-2b`: weights `b7802e29…3c39` + projector `69066c8f…9e7b`.
 - `qwen2.5-vl-3b`: weights `d02fe9b6…6c12` + projector `980c9b2f…b904`.
 - `lfm2-audio`: weights `adbe4997…e214` + projector `e6f0d0c7…af65f`.
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
@@ -143,8 +145,9 @@ x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that
   library version); embedding and OCR were also recorded with `b13368`
   (`lib/b13368/linux-amd64-cpu`, `embed.bge-small.llama-b13368.json` with 0
-  output changes and `ocr.qwen2.5-vl-3b.llama-b13368.json`) so both versions
-  are retained side by side;
+  output changes, plus `ocr.qwen3-vl-2b.llama-b13368.json` and the retained
+  `ocr.qwen2.5-vl-3b.llama-b13368.json`) so both versions are retained side by
+  side;
 - stable-diffusion.cpp `master-1247-bb5af6a`
   (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`, files named
   `sdcpp-master-1247-bb5af6a`) for image; the image fingerprint records the
@@ -253,9 +256,9 @@ under `eval/fixtures/` is about 54 KiB.
   colour prompt was inconsistent (yellow returned `安全。`), so the vision
   suite stays English. The audio model is also English-first, with one Chinese
   transcription prompt included as a language probe.
-- **OCR quality:** Qwen2.5-VL-3B is a general vision-language model, not a
-  layout-aware OCR engine. It reads clean, high-contrast text and simple
-  tables well, and handles Chinese, but it can reorder cells, normalize
+- **OCR quality:** Qwen3-VL-2B and Qwen2.5-VL-3B are general vision-language
+  models, not layout-aware OCR engines. They read clean, high-contrast text and
+  simple tables well, and handle Chinese, but can reorder cells, normalize
   punctuation or hallucinate a plausible field on a blurry scan. The OCR
   suite therefore asserts identifiers and numbers (`contains`/`regex`) rather
   than byte-exact layout, and small 640x360 fixtures bound CPU time. For

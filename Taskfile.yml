@@ -685,21 +685,23 @@ tasks:
       - CGO_ENABLED=0 go run ./script/example/qwen -fetch -model "$INFER_MODEL"
 
   ocr:fetch:
-    desc: Download the pinned Qwen2.5-VL-3B OCR weights and projector through hfcache (~2.6 GiB; MODEL=, MMPROJ=)
+    desc: Download a pinned OCR model through hfcache (default Qwen3-VL-2B ~2.1 GiB; CATALOG=qwen2.5-vl-3b for the 3B, MODEL=, MMPROJ=)
     env:
-      OCR_MODEL: '{{.MODEL | default ".local/qwen2.5-vl-3b/model.gguf"}}'
-      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen2.5-vl-3b/mmproj.gguf"}}'
+      OCR_CATALOG: '{{.CATALOG | default "qwen3-vl-2b"}}'
     cmds:
-      - CGO_ENABLED=0 go run ./script/example/ocr -fetch -model "$OCR_MODEL" -mmproj "$OCR_MMPROJ"
+      - >-
+        CGO_ENABLED=0 go run ./script/example/ocr -fetch -catalog "$OCR_CATALOG"
+        {{if .MODEL}}-model "{{.MODEL}}"{{end}}
+        {{if .MMPROJ}}-mmproj "{{.MMPROJ}}"{{end}}
 
   ocr:
-    desc: Read text from IMAGE with Qwen2.5-VL (MODEL=, MMPROJ=, LIB=, PROFILE=cpu|metal, PROMPT=, MAX_TOKENS=)
+    desc: Read text from IMAGE with Qwen3-VL-2B (MODEL=, MMPROJ=, LIB=, PROFILE=cpu|metal, PROMPT=, MAX_TOKENS=)
     requires:
       vars: [IMAGE]
     env:
       OCR_IMAGE: '{{.IMAGE}}'
-      OCR_MODEL: '{{.MODEL | default ".local/qwen2.5-vl-3b/model.gguf"}}'
-      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen2.5-vl-3b/mmproj.gguf"}}'
+      OCR_MODEL: '{{.MODEL | default ".local/qwen3-vl-2b/model.gguf"}}'
+      OCR_MMPROJ: '{{.MMPROJ | default ".local/qwen3-vl-2b/mmproj.gguf"}}'
       OCR_LIB: '{{.LIB}}'
       OCR_PROFILE: '{{.PROFILE | default "cpu"}}'
       OCR_PROMPT: '{{.PROMPT | default "Read all the text in the image and output it exactly."}}'
