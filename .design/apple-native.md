@@ -76,7 +76,7 @@ for _, line := range result.Lines {
 ```
 
 - `Result.Lines` 保持 Vision 的观察顺序；`Result.Text()` 以换行连接。`Box` 是 Vision 的归一化坐标：左下原点，宽高为图像比例。
-- `Options` 在 `New` 时规范化并校验：级别、`MinimumTextHeight ∈ [0,1]`、并发 0–16、语言去空白/去重/UTF-8 校验。macOS 12+ 还会把语言与当前识别级别的支持列表求交集，拼写错误返回 `ErrNativeInvalidParam` 并列出支持项，避免框架静默输出错误文字。
+- `Options` 在 `New` 时规范化并校验：级别、`MinimumTextHeight ∈ [0,1]`（含 NaN）、并发 0–16、语言去空白/去重/UTF-8 校验。macOS 12+ 还会用当前识别级别的支持列表校验语言并换成框架的规范拼写；不支持的标签返回 `ErrNativeInvalidParam` 并列出支持项，避免框架静默输出错误文字。
 - `NewWithRecognizer` 暴露 `Recognizer` 接口，Linux 测试与 TB 单测可注入假实现；路由、参数校验、并发与取消逻辑都由 `Engine` 承担。
 
 ### 能力上报与降级
