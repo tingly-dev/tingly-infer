@@ -48,6 +48,7 @@ write them with Python's json spacing (`, ` and `: `).
 Requires: tokenizers (a pinned version is recorded in the output), jinja2.
 """
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -57,9 +58,16 @@ import sys
 
 try:
     import jinja2
-    import tokenizers
 except ImportError as exc:  # pragma: no cover - operator setup error
-    sys.exit(f"missing dependency: {exc}; install tokenizers and jinja2")
+    sys.exit(f"missing dependency: {exc}; install jinja2")
+
+
+def require(module_name):
+    """Import a format-specific tokenizer dependency with a clear error."""
+    try:
+        return __import__(module_name)
+    except ImportError as exc:  # pragma: no cover - operator setup error
+        sys.exit(f"missing dependency: {exc}; install {module_name}")
 
 
 def sha256_file(path):
@@ -246,6 +254,140 @@ def dump_reference(ref):
     return "\n".join(lines) + "\n"
 
 
+# --- tokenizer.model oracles (SentencePiece / tiktoken) ---------------------
+
+TIKTOKEN_PATTERN = (
+    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}"
+    "| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+)
+
+
+def added_tokens_from_config(tokenizer_config):
+    """(content, id) pairs from tokenizer_config.added_tokens_decoder, longest first."""
+    out = []
+    for id_text, entry in (tokenizer_config.get("added_tokens_decoder") or {}).items():
+        try:
+            token_id = int(id_text)
+        except ValueError:
+            continue
+        content = entry.get("content") if isinstance(entry, dict) else None
+        if content:
+            out.append((content, token_id))
+    out.sort(key=lambda item: (-len(item[0]), item[1]))
+    return out
+
+
+def split_added_tokens(text, added):
+    """Longest-match split into ("text", chunk) / ("id", token_id) parts."""
+    parts = []
+    start = 0
+    i = 0
+    while i < len(text):
+        for content, token_id in added:
+            if text.startswith(content, i):
+                if start < i:
+                    parts.append(("text", text[start:i]))
+                parts.append(("id", token_id))
+                i += len(content)
+                start = i
+                break
+        else:
+            i += 1
+    if start < len(text):
+        parts.append(("text", text[start:]))
+    return parts
+
+
+def spm_codec(model_dir, tokenizer_config):
+    spm = require("sentencepiece")
+    model_path = os.path.join(model_dir, "tokenizer.model")
+    sp = spm.SentencePieceProcessor(model_file=model_path)
+    added = added_tokens_from_config(tokenizer_config)
+    added_by_id = {token_id: content for content, token_id in added}
+
+    def encode(text):
+        ids = []
+        for kind, value in split_added_tokens(text, added):
+            if kind == "id":
+                ids.append(value)
+            elif value:
+                ids.extend(sp.encode(value))
+        return ids
+
+    control_tokens = {
+        sp.id_to_piece(i)
+        for i in range(sp.vocab_size())
+        if sp.is_control(i) or sp.is_unknown(i) or sp.is_unused(i)
+    }
+
+    def pieces_of(ids):
+        out = []
+        for token_id in ids:
+            content = added_by_id.get(token_id)
+            out.append(content if content is not None else sp.id_to_piece(token_id))
+        return out
+
+    def decode(ids):
+        # Decode the piece list as one sequence (so ▁ context spans added
+        # tokens, matching the Go Decode), but render SentencePiece control,
+        # unknown and unused pieces literally instead of dropping them.
+        out = []
+        buffer = []
+        for token in pieces_of(ids):
+            if token in control_tokens:
+                out.append(sp.DecodePieces(buffer))
+                out.append(token)
+                buffer = []
+            else:
+                buffer.append(token)
+        out.append(sp.DecodePieces(buffer))
+        return "".join(out)
+
+    return encode, decode, {"sentencepiece": spm.__version__}
+
+
+def tiktoken_codec(model_dir, tokenizer_config):
+    tiktoken = require("tiktoken")
+    ranks = {}
+    with open(os.path.join(model_dir, "tokenizer.model"), encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            token, rank = line.split()
+            ranks[base64.b64decode(token)] = int(rank)
+    specials = {content: token_id for content, token_id in added_tokens_from_config(tokenizer_config)}
+    encoding = tiktoken.Encoding(
+        name="reference",
+        pat_str=TIKTOKEN_PATTERN,
+        mergeable_ranks=ranks,
+        special_tokens=specials,
+    )
+    allowed = set(specials)
+
+    def encode(text):
+        return encoding.encode(text, allowed_special=allowed)
+
+    def decode(ids):
+        return encoding.decode(ids)
+
+    return encode, decode, {"tiktoken": tiktoken.__version__}
+
+
+def detect_format(model_dir, requested):
+    if requested != "auto":
+        return requested
+    if os.path.isfile(os.path.join(model_dir, "tokenizer.json")):
+        return "json"
+    model_path = os.path.join(model_dir, "tokenizer.model")
+    if os.path.isfile(model_path):
+        with open(model_path, "rb") as f:
+            first = f.read(1)
+        # A SentencePiece ModelProto starts with field 1 (a piece message).
+        return "spm" if first == b"\n" else "tiktoken"
+    raise SystemExit("model dir has neither tokenizer.json nor tokenizer.model")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="reference model name")
@@ -258,6 +400,12 @@ def main():
     parser.add_argument("--repo", help="HF repository id recorded in source.repo")
     parser.add_argument("--revision", help="pinned HF revision (commit SHA) recorded in source.revision")
     parser.add_argument("--corpus", default="internal/model/testdata/tokenizer/corpus.json")
+    parser.add_argument(
+        "--format",
+        choices=("auto", "json", "spm", "tiktoken"),
+        default="auto",
+        help="tokenizer file format (default: auto-detect tokenizer.json vs tokenizer.model)",
+    )
     parser.add_argument("--out", required=True)
     parser.add_argument(
         "--date-string",
@@ -284,10 +432,24 @@ def main():
     if corpus.get("schema") != 1:
         raise SystemExit(f"unsupported corpus schema {corpus.get('schema')}")
 
-    tokenizer_json = f"{args.model_dir}/tokenizer.json"
     tokenizer_config_path = f"{args.model_dir}/tokenizer_config.json"
-    tokenizer = tokenizers.Tokenizer.from_file(tokenizer_json)
     tokenizer_config = load_json(tokenizer_config_path)
+    fmt = detect_format(args.model_dir, args.format)
+    tokenizer_json = None
+    generator_versions = {}
+    if fmt == "json":
+        tokenizers = require("tokenizers")
+        tokenizer_json = f"{args.model_dir}/tokenizer.json"
+        tokenizer = tokenizers.Tokenizer.from_file(tokenizer_json)
+        encode_text = lambda text: tokenizer.encode(text, add_special_tokens=False).ids
+        decode_ids = lambda ids: tokenizer.decode(ids, skip_special_tokens=False)
+        generator_versions["tokenizers"] = tokenizers.__version__
+    elif fmt == "spm":
+        encode_text, decode_ids, generator_versions = spm_codec(args.model_dir, tokenizer_config)
+    elif fmt == "tiktoken":
+        encode_text, decode_ids, generator_versions = tiktoken_codec(args.model_dir, tokenizer_config)
+    else:
+        raise SystemExit(f"unknown tokenizer format {fmt}")
     try:
         template_text = chat_template(tokenizer_config, args.model_dir)
     except SystemExit as exc:
@@ -311,8 +473,8 @@ def main():
 
     text_ref = {}
     for case in corpus["text_cases"]:
-        ids = encode(tokenizer, case["text"])
-        text_ref[case["id"]] = {"ids": ids, "decoded": decode(tokenizer, ids)}
+        ids = encode_text(case["text"])
+        text_ref[case["id"]] = {"ids": ids, "decoded": decode_ids(ids)}
 
     chat_ref = {}
     chat_declined = {}
@@ -335,8 +497,8 @@ def main():
                 raise
             chat_declined[case["id"]] = f"{type(exc).__name__}: {exc}".strip()
             continue
-        ids = encode(tokenizer, rendered)
-        chat_ref[case["id"]] = {"rendered": rendered, "ids": ids, "decoded": decode(tokenizer, ids)}
+        ids = encode_text(rendered)
+        chat_ref[case["id"]] = {"rendered": rendered, "ids": ids, "decoded": decode_ids(ids)}
         if is_tool_replay(case):
             replay.append(case["id"])
 
@@ -347,18 +509,23 @@ def main():
         source["revision"] = args.revision
     source.update({
         "corpus_sha256": sha256_file(args.corpus),
-        "tokenizer_json_sha256": sha256_file(tokenizer_json),
         "tokenizer_config_sha256": sha256_file(tokenizer_config_path),
         "chat_template_sha256": sha256_text(template_text),
+        "format": fmt,
     })
+    if fmt == "json":
+        source["tokenizer_json_sha256"] = sha256_file(tokenizer_json)
+    else:
+        source["tokenizer_model_sha256"] = sha256_file(os.path.join(args.model_dir, "tokenizer.model"))
     ref = {
         "schema": 1,
         "model": args.model,
         "generator": {
             "python": platform.python_version(),
-            "tokenizers": tokenizers.__version__,
             "jinja2": jinja2.__version__,
             "date_string": args.date_string,
+            "format": fmt,
+            **generator_versions,
         },
         "source": source,
         "require_llama_encoding": bool(args.require_llama_encoding),

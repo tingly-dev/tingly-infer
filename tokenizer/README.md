@@ -3,8 +3,10 @@
 The public root package [`tokenizer/`](doc.go) is the self-owned, pure-Go
 tokenizer implementation (no CGO, no `internal/...` imports, standard library
 plus `golang.org/x/text/unicode/norm`). It loads a vocabulary from a GGUF
-checkpoint's embedded metadata or a Hugging Face `tokenizer.json`, supports
-byte-level BPE and SentencePiece byte-fallback BPE, and exposes `Encode`,
+checkpoint's embedded metadata, a Hugging Face `tokenizer.json`, or a
+`tokenizer.model` (SentencePiece ModelProto or a GLM-4 tiktoken rank file),
+supports byte-level BPE, SentencePiece byte-fallback BPE and greedy
+user-defined-piece encoding, and exposes `Encode`,
 `EncodeSegments`, `Decode`, `DecodePiece`, `TokenText`, `NewStream` and the
 pre-tokenizer registry. The correctness design, reference corpus and
 conformance results live in [`.design/models.md`](../.design/models.md#分词一致性)
@@ -23,8 +25,9 @@ checked on `benchmark/tokenizer/corpus.json` and recorded in the committed
 `eval/perf/*-tokenizer-v1-1t.json` baselines; “registry/parse only” means the
 pipeline can be loaded or classified but has no committed correctness reference
 yet. Large-model references are tokenizer-only: they are generated from pinned
-Hugging Face `tokenizer.json` + `tokenizer_config.json` (no GGUF, no weights)
-and checked by `TestTokenizerJSONConformance` straight from those files. Every
+Hugging Face `tokenizer.json`/`tokenizer.model` + `tokenizer_config.json` (no
+GGUF, no weights) and checked by `TestTokenizerJSONConformance` straight from
+those files. Every
 reference checks both encode ids and our `Decode` of the reference ids.
 `n/43` means all 32 text cases plus `n` rendered chat cases (the remaining chat
 cases are recorded under `chat_declined` with the template's reason); `n/32`
@@ -39,6 +42,7 @@ means text cases only.
 | Phi-4 (cl100k Split spelled `Removed` + `invert`) | — | Phi-4 38/38 (5 chat declines) | encode + decode; inverted-Removed Split accepted only because the alternation covers the whole string |
 | SmolLM2 (GPT-2 original alternation, individual digits) | `smollm` | SmolLM2-135M 43/43 (GGUF); benchmark 23/23 | encode + decode |
 | StarCoder2 (`Digits{individual_digits}` + GPT-2 ByteLevel) | `starcoder` | StarCoder2-3B 32/32 + 11 chat declines | encode + decode |
+| Mellum2 (`Digits{individual_digits}` + GPT-2 ByteLevel) | `mellum2` | Mellum2.1-12B-Instruct 32/32 + 11 chat declines; real Q8_0 GGUF header validated | encode + decode; the registry was corrected from cl100k to the StarCoder group |
 | OLMo (ByteLevel; tokenizer.json has NFC, mixed normalized added tokens) | `olmo` | OLMo-7B 32/32 + 11 chat declines | encode + decode; `normalized:true` long-space added tokens; the GGUF `olmo` preset follows llama.cpp and does not normalize |
 | GPT-2 original / MPT / Phi-2 | `gpt-2`, `gpt2`, `default`, `mpt`, `phi-2` | none committed | registry/parse only |
 | GPT-4o / o200k | `gpt-4o`, `inkling2` | none committed | registry/parse only |
@@ -48,6 +52,10 @@ means text cases only.
 | DeepSeek-V3 / R1 (digits, CJK, staged alternation with `(?!\S)`) | `deepseek-v3` | DeepSeek-V3 38/38, DeepSeek-R1 38/38 (5 chat declines each) | encode + decode; dedicated walker because Go `regexp` has no lookahead |
 | Falcon (Punctuation, GPT-2, digit runs, 3-digit groups) | `falcon` | Falcon-7B 32/32 + 11 chat declines | encode + decode |
 | SPM byte-fallback + Prepend ▁ (Llama-2, Phi-3) | SPM (`tokenizer.ggml.model=llama`) | Llama-2-7B 32/32 + 11 chat declines; Phi-3-mini-4k 43/43 | encode + decode; Llama-2's added tokens are `normalized:true` and matched in normalized text |
+| ChatGLM3 (`tokenizer.model` SentencePiece BPE, dummy prefix) | — | ChatGLM3-6B 38/38 (5 chat declines) | `LoadSentencePiece`; identity normalizer, added tokens from the config |
+| InternLM2.5 (`tokenizer.model` SentencePiece BPE) | — | InternLM2.5-7B-Chat 43/43 | `LoadSentencePiece`; no dummy prefix, no extra-whitespace removal |
+| InternLM3 (`tokenizer.model`, all pieces USER_DEFINED) | — | InternLM3-8B-Instruct 43/43 | greedy longest match, matching SentencePiece's user-defined symbol behavior |
+| GLM-4 (`tokenizer.model` tiktoken rank file) | — | GLM-4-9B-Chat 38/38 (5 chat declines) | `LoadTiktoken`; cl100k Split + byte-level BPE by rank, added specials from the config |
 | SPM Metaspace (`replace ▁`, `prepend first`) | SPM | Mistral-7B-Instruct-v0.2 32/32 + 11 chat declines; Mixtral-8x7B covered (byte-identical files) | encode + decode |
 | SPM Replace space→▁ without Prepend, decoder Strip | SPM | Yi-1.5-6B-Chat 43/43 | encode + decode; strip count read from the decoder, not Metaspace |
 | Gemma 2 / Gemma 3 (SPM `Split{" "}` `MergedWithPrevious`, byte fallback) | SPM | Gemma-3-27B 38/38 + 5 chat declines; Gemma-2-9B 32/32 + 11 chat declines (covers 2B/27B `tokenizer.json`) | encode + decode |
@@ -77,6 +85,15 @@ Implementation notes that the new families exercise:
   to a lookalike. Hugging Face regex `\s`/`\S` is Unicode White_Space, so it is
   translated outside character classes before compiling with Go's ASCII-only
   `\s`; a class-contained `\s` declines.
+- **`tokenizer.model` loaders.** `Load` falls back to `LoadModel` when a
+  directory has no `tokenizer.json`. A SentencePiece ModelProto (first byte
+  `0x0A`) is parsed for pieces/scores/types and the trainer/normalizer specs;
+  only BPE with the identity normalizer, escaped whitespace and no
+  extra-whitespace removal is accepted. Pieces that are all USER_DEFINED
+  (InternLM3) are encoded with a greedy longest match, as SentencePiece does;
+  a mixed vocabulary keeps the BPE path. GLM-4's `tokenizer.model` is instead a
+  tiktoken `<base64 token> <rank>` file, loaded as cl100k + byte-level BPE with
+  rank order.
 - **Version stays `v1`.** Every previously supported family keeps identical
   ids and decoded text (the conformance run above re-checks them); the new
   families previously declined to encode. The committed tokenizer-v1
@@ -120,9 +137,24 @@ in the HF cache.
 | `smollm3-3b` | `HuggingFaceTB/SmolLM3-3B@fcdab600285a1a9288ed2b08a38e2499bb9cca79` | 32/32 text + 11 chat declines |
 | `yi-1.5-6b-chat` | `01-ai/Yi-1.5-6B-Chat@771924d1c83d67527d665913415d7086f11ea9c0` | 43/43 |
 | `gemma-2-9b-it` | `unsloth/gemma-2-9b-it@fc7d4737cda11c3a19af2b722319e846670b4d89` | 32/32 text + 11 chat declines; covers 2B/27B |
+| `mellum2.1-12b-instruct` | `JetBrains/Mellum2.1-12B-A2.5B-Instruct@f9626ec67e04619c0a7af7db7ee6c4aa576440a2` | 32/32 text + 11 chat declines; covers the Thinking variant; real Q8_0 GGUF header checked |
+| `chatglm3-6b` | `zai-org/chatglm3-6b@e9e0406d062cdb887444fe5bd546833920abd4ac` | 38/38 (5 chat declines); `tokenizer.model` SentencePiece |
+| `internlm2.5-7b-chat` | `internlm/internlm2_5-7b-chat@eb72b541689b0432dade0435feb339b89fdd39ff` | 43/43; `tokenizer.model` SentencePiece |
+| `internlm3-8b-instruct` | `internlm/internlm3-8b-instruct@28c99415adaf61767bd1c619f4f99f308fdfd223` | 43/43; all pieces USER_DEFINED (greedy match) |
+| `glm-4-9b-chat` | `zai-org/glm-4-9b-chat@bd8234fe5e0c09c48637a92abb0c797cb5fa0e73` | 38/38 (5 chat declines); `tokenizer.model` tiktoken rank file |
 
 The three GGUF references (Qwen2.5-0.5B, Qwen3-0.6B, SmolLM2-135M) also carry
-decoded text and contain 43/43 cases (32 text + 11 chat). Fetch the
+decoded text and contain 43/43 cases (32 text + 11 chat). Mellum2's GGUF
+mapping can be checked without weights by downloading only the checkpoint's
+metadata (the file prefix containing the KV block) and running
+`TestTokenizerGGUFReference`:
+
+```sh
+curl -sSL -r 0-67108863 -o /path/mellum2-head.gguf \
+  https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF/resolve/a7b59537ac5f9405d641b1dbef6ba3a6ba8c0ab1/Mellum2.1-12B-A2.5B-Instruct-Q8_0.gguf
+TINGLY_MELLUM2=/path/mellum2-head.gguf \
+  CGO_ENABLED=0 go test -count=1 -run TestTokenizerGGUFReference -v ./internal/model
+``` Fetch the
 tokenizer-only files from the pinned revisions into the shared HF cache (cache
 hits need no network; only the listed small files are requested, never
 weights):

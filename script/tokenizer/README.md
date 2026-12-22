@@ -94,20 +94,47 @@ pinned `assets.json` carries the full repo/revision/SHA-256 table and the
 | `smollm3-3b` | 32/32 text + 11 chat declines; llama-bpe shape |
 | `yi-1.5-6b-chat` | 43/43; SPM Replace without Prepend, decoder Strip |
 | `gemma-2-9b-it` | 32/32 text + 11 chat declines; covers 2B/27B |
+| `mellum2.1-12b-instruct` | 32/32 text + 11 chat declines; covers the Thinking variant; real Q8_0 GGUF header checked |
+| `chatglm3-6b` | 38/38 (5 chat declines); `tokenizer.model` SentencePiece |
+| `internlm2.5-7b-chat` | 43/43; `tokenizer.model` SentencePiece |
+| `internlm3-8b-instruct` | 43/43; all pieces USER_DEFINED (greedy match) |
+| `glm-4-9b-chat` | 38/38 (5 chat declines); `tokenizer.model` tiktoken rank file |
 
 New families have explicit unit tests in `tokenizer/`: the Llama-2-style
 two-stage added-token matching (with `normalized:true`), the Gemma 2 missing
-byte piece, the Yi decoder `Strip`, the phi-4 inverted-Removed Split, and the
-DeepSeek-V2 / DeepSeek-V3 / Falcon stage walkers. Unknown pre-tokenizer nodes
+byte piece, the Yi decoder `Strip`, the phi-4 inverted-Removed Split, the
+DeepSeek-V2 / DeepSeek-V3 / Falcon stage walkers, the SentencePiece ModelProto
+loader (BPE, identity normalizer, USER_DEFINED greedy matching and decline
+cases) and the tiktoken rank-file loader. Unknown pre-tokenizer nodes
 and unrecognised stage shapes decline instead of being ignored.
+
+### Real GGUF metadata check (Mellum2)
+
+The tokens-only manifest cannot carry a GGUF (it is a weight file), so the
+Mellum2 mapping is checked by an opt-in test against a real checkpoint's
+metadata. Only the file prefix with the KV block is needed:
+
+```sh
+curl -sSL -r 0-67108863 -o /path/mellum2-head.gguf \
+  https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF/resolve/a7b59537ac5f9405d641b1dbef6ba3a6ba8c0ab1/Mellum2.1-12B-A2.5B-Instruct-Q8_0.gguf
+TINGLY_MELLUM2=/path/mellum2-head.gguf \
+  CGO_ENABLED=0 go test -count=1 -run TestTokenizerGGUFReference -v ./internal/model
+```
+
+`TestTokenizerGGUFReference` loads the GGUF tokenizer metadata directly and
+compares it with the committed `mellum2.1-12b-instruct` reference; it skips
+without `TINGLY_MELLUM2`. It exists because the checkpoint's embedded chat
+template uses Jinja features the Go renderer does not compile, so `Resolve`
+cannot be used for this check.
 
 ## Regenerating a model reference
 
-Re-run when the corpus, a model's tokenizer files, or the `tokenizers` version
-changes. Review the diff before committing; an unexpected id change is the
+Re-run when the corpus, a model's tokenizer files, or the reference library
+version changes. Review the diff before committing; an unexpected id change is the
 signal the harness exists to catch.
 
 ```sh
+# tokenizer.json (Hugging Face tokenizers)
 python3 script/tokenizer/regen_reference.py \
   --model qwen2.5-0.5b-instruct \
   --source mlx-community/Qwen2.5-0.5B-Instruct-4bit \
@@ -121,15 +148,20 @@ python3 script/tokenizer/regen_reference.py \
   --out internal/model/testdata/tokenizer/smollm2-135m-instruct.json
 ```
 
-`--model-dir` must contain `tokenizer.json` and `tokenizer_config.json`, and
-`chat_template.jinja` when the config has no `chat_template` (the runtime's
-fallback; for example Mistral-Small-3.1-24B). `--source` is a provenance label
-only; absolute paths are not recorded. Pass `--repo` and `--revision` to record
-the exact HF repository and pinned commit SHA in `source.repo` /
-`source.revision`, matching `assets.json`. The output records each case's
-`ids` and `decoded` text, the corpus hash, tokenizer/config/chat-template
-SHA-256 digests, and the generator versions; a corpus edit without
-regeneration fails `TestTokenizerReferencesComplete`.
+`--model-dir` must contain `tokenizer.json`, or a `tokenizer.model`
+(SentencePiece ModelProto or a GLM-4 tiktoken rank file), plus
+`tokenizer_config.json` and, when the config has no `chat_template`, a
+`chat_template.jinja` (the runtime's fallback; for example
+Mistral-Small-3.1-24B). The format is detected from the files; override it with
+`--format json|spm|tiktoken`. SentencePiece references need the `sentencepiece`
+Python package and tiktoken references need `tiktoken`; both are only needed
+when regenerating. `--source` is a provenance label only; absolute paths are
+not recorded. Pass `--repo` and `--revision` to record the exact HF repository
+and pinned commit SHA in `source.repo` / `source.revision`, matching
+`assets.json`. The output records each case's `ids` and `decoded` text, the
+corpus hash, tokenizer file/config/chat-template SHA-256 digests, and the
+generator versions (`format` plus the oracle library version); a corpus edit
+without regeneration fails `TestTokenizerReferencesComplete`.
 
 Templates that call `strftime_now` require `--date-string YYYY-MM-DD`; the
 generator refuses otherwise so a regenerated reference stays deterministic.

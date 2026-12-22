@@ -1,11 +1,14 @@
 package tokenizer
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -590,14 +593,16 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 	return preAnalysis{name: "none", shape: shapeNone}, nil
 }
 
-// tokenizerConfig is the subset of sibling files we read for special tokens
-// and the chat template.
+// tokenizerConfig is the subset of sibling files we read for special tokens,
+// added tokens and the chat template.
 type tokenizerConfig struct {
-	BosToken     string
-	EosToken     string
-	PadToken     string
-	UnkToken     string
-	ChatTemplate string
+	BosToken       string
+	EosToken       string
+	PadToken       string
+	UnkToken       string
+	ChatTemplate   string
+	TokenizerClass string
+	AddedTokens    []jsonAddedToken
 }
 
 func readTokenizerConfig(dir string) tokenizerConfig {
@@ -605,11 +610,13 @@ func readTokenizerConfig(dir string) tokenizerConfig {
 	raw, err := os.ReadFile(filepath.Join(dir, "tokenizer_config.json"))
 	if err == nil && len(raw) <= 16<<20 {
 		var m struct {
-			BosToken     json.RawMessage `json:"bos_token"`
-			EosToken     json.RawMessage `json:"eos_token"`
-			PadToken     json.RawMessage `json:"pad_token"`
-			UnkToken     json.RawMessage `json:"unk_token"`
-			ChatTemplate json.RawMessage `json:"chat_template"`
+			BosToken           json.RawMessage           `json:"bos_token"`
+			EosToken           json.RawMessage           `json:"eos_token"`
+			PadToken           json.RawMessage           `json:"pad_token"`
+			UnkToken           json.RawMessage           `json:"unk_token"`
+			ChatTemplate       json.RawMessage           `json:"chat_template"`
+			TokenizerClass     string                    `json:"tokenizer_class"`
+			AddedTokensDecoder map[string]jsonAddedToken `json:"added_tokens_decoder"`
 		}
 		if json.Unmarshal(raw, &m) == nil {
 			cfg.BosToken = tokenContent(m.BosToken)
@@ -617,6 +624,18 @@ func readTokenizerConfig(dir string) tokenizerConfig {
 			cfg.PadToken = tokenContent(m.PadToken)
 			cfg.UnkToken = tokenContent(m.UnkToken)
 			cfg.ChatTemplate = chatTemplateText(m.ChatTemplate)
+			cfg.TokenizerClass = m.TokenizerClass
+			for idText, added := range m.AddedTokensDecoder {
+				id, err := strconv.Atoi(idText)
+				if err != nil || id < 0 || id > maxTokenID {
+					continue
+				}
+				added.ID = int32(id)
+				cfg.AddedTokens = append(cfg.AddedTokens, added)
+			}
+			slices.SortFunc(cfg.AddedTokens, func(a, b jsonAddedToken) int {
+				return cmp.Compare(a.ID, b.ID)
+			})
 		}
 	}
 	if cfg.ChatTemplate == "" {

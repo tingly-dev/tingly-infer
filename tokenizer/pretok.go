@@ -88,7 +88,7 @@ var preRegistry = map[string]preConfig{
 	"gpt-4o":    {name: "o200k", shape: shapeO200k, maxDigits: 3, normForm: norm.NFC},
 	"inkling2":  {name: "inkling2", shape: shapeO200k, maxDigits: 3, normForm: norm.NFC, ignoreMerges: true},
 	"flint":     {name: "flint", shape: shapeFlint, maxDigits: 3, normForm: norm.NFC},
-	"mellum2":   {name: "mellum2", shape: shapeCl100k, maxDigits: 1, splitDigits: true, normForm: norm.NFC},
+	"mellum2":   {name: "mellum2", shape: shapeGPT2Original, splitDigits: true, normForm: norm.NFC},
 	"dbrx":      {name: "dbrx", shape: shapeCl100k, maxDigits: 3, normForm: norm.NFC},
 	"tekken":    {name: "tekken", shape: shapeTekken, maxDigits: 1, normForm: norm.NFC},
 	// llama.cpp pre names that reproduce pipelines also seen in tokenizer.json.

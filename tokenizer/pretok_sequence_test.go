@@ -294,17 +294,19 @@ func TestMetaspaceWithNormalizedAddedToken(t *testing.T) {
 
 func TestGGUFSequencePresets(t *testing.T) {
 	cases := []struct {
-		pre      string
-		shape    splitShape
-		splits   int
-		seqDigit bool
+		pre         string
+		shape       splitShape
+		splits      int
+		seqDigit    bool
+		splitDigits bool
 	}{
-		{"starcoder", shapeGPT2Original, 0, false},
-		{"olmo", shapeGPT2Original, 0, false},
-		{"falcon", shapeFalcon, 1, false},
-		{"deepseek-coder", shapeDeepSeek, 4, true},
-		{"deepseek-llm", shapeDeepSeek, 6, false},
-		{"deepseek-v3", shapeDeepSeek3, 2, false},
+		{"starcoder", shapeGPT2Original, 0, false, true},
+		{"mellum2", shapeGPT2Original, 0, false, true},
+		{"olmo", shapeGPT2Original, 0, false, false},
+		{"falcon", shapeFalcon, 1, false, false},
+		{"deepseek-coder", shapeDeepSeek, 4, true, false},
+		{"deepseek-llm", shapeDeepSeek, 6, false, false},
+		{"deepseek-v3", shapeDeepSeek3, 2, false, false},
 	}
 	for _, tc := range cases {
 		tok := byteLevelGGUF(t, tc.pre, nil, nil)
@@ -314,8 +316,8 @@ func TestGGUFSequencePresets(t *testing.T) {
 		if tok.PreTokenizerName() != tc.pre || tok.preShape != tc.shape {
 			t.Fatalf("%s: name %q shape %v", tc.pre, tok.PreTokenizerName(), tok.preShape)
 		}
-		if len(tok.seqSplits) != tc.splits || tok.seqDigits != tc.seqDigit {
-			t.Fatalf("%s: splits %d digits %v", tc.pre, len(tok.seqSplits), tok.seqDigits)
+		if len(tok.seqSplits) != tc.splits || tok.seqDigits != tc.seqDigit || tok.splitDigits != tc.splitDigits {
+			t.Fatalf("%s: splits %d digits %v splitDigits %v", tc.pre, len(tok.seqSplits), tok.seqDigits, tok.splitDigits)
 		}
 	}
 }
