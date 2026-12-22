@@ -9,6 +9,9 @@ import (
 	_ "image/gif"  // register GIF so image.Decode accepts what the runtime accepts
 	_ "image/jpeg" // register JPEG
 	_ "image/png"  // register PNG
+	"io"
+	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -39,6 +42,10 @@ var (
 	// capability needs is missing, for example text recognition before
 	// macOS 10.15.
 	ErrUnavailable = errors.New("apple: native framework is unavailable")
+	// ErrRecognition means the framework loaded but rejected one request or
+	// failed while processing it. It does not disable the capability: another
+	// image may succeed.
+	ErrRecognition = errors.New("apple: recognition failed")
 	// ErrInvalidParam matches a request this package refuses before calling
 	// into the framework.
 	ErrInvalidParam = errors.New("apple: invalid parameter")
@@ -180,15 +187,12 @@ func (e *Engine) Recognize(ctx context.Context, img image.Image) (Result, error)
 	if ctx == nil {
 		return Result{}, errInvalidParam("nil context")
 	}
-	if img == nil {
+	if img == nil || isNilImage(img) {
 		return Result{}, errInvalidParam("nil image")
 	}
 	b := img.Bounds()
-	if b.Dx() <= 0 || b.Dy() <= 0 {
-		return Result{}, errInvalidParam("empty image %dx%d", b.Dx(), b.Dy())
-	}
-	if int64(b.Dx())*int64(b.Dy()) > MaxImagePixels {
-		return Result{}, errInvalidParam("image %dx%d exceeds %d pixels", b.Dx(), b.Dy(), MaxImagePixels)
+	if err := checkSize(b.Dx(), b.Dy()); err != nil {
+		return Result{}, err
 	}
 	select {
 	case e.sem <- struct{}{}:
@@ -229,13 +233,48 @@ func (e *Engine) Recognize(ctx context.Context, img image.Image) (Result, error)
 }
 
 // RecognizeBytes decodes PNG, JPEG or GIF bytes and recognizes the image. Use
-// it when the caller already has an encoded file or request body.
+// it when the caller already has an encoded file or request body. The
+// dimensions are checked from the header before the full decode, so a small
+// compressed file cannot force a huge allocation.
 func (e *Engine) RecognizeBytes(ctx context.Context, data []byte) (Result, error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
+	r := bytes.NewReader(data)
+	config, _, err := image.DecodeConfig(r)
+	if err != nil {
+		return Result{}, errInvalidParam("decode image: %v", err)
+	}
+	if err := checkSize(config.Width, config.Height); err != nil {
+		return Result{}, err
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return Result{}, errInvalidParam("decode image: %v", err)
+	}
+	img, _, err := image.Decode(r)
 	if err != nil {
 		return Result{}, errInvalidParam("decode image: %v", err)
 	}
 	return e.Recognize(ctx, img)
+}
+
+// checkSize applies the image bounds all inputs must satisfy.
+func checkSize(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return errInvalidParam("empty image %dx%d", width, height)
+	}
+	if int64(width)*int64(height) > MaxImagePixels {
+		return errInvalidParam("image %dx%d exceeds %d pixels", width, height, MaxImagePixels)
+	}
+	return nil
+}
+
+// isNilImage catches a typed nil such as (*image.RGBA)(nil), whose Bounds
+// method would panic before the recognizer ever runs.
+func isNilImage(img image.Image) bool {
+	v := reflect.ValueOf(img)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	}
+	return false
 }
 
 // normalize validates and completes one Options value. It never looks at the
@@ -248,7 +287,7 @@ func normalize(o Options) (Options, error) {
 	default:
 		return o, errInvalidParam("unknown recognition level %q", o.Level)
 	}
-	if o.MinimumTextHeight < 0 || o.MinimumTextHeight > 1 {
+	if math.IsNaN(o.MinimumTextHeight) || o.MinimumTextHeight < 0 || o.MinimumTextHeight > 1 {
 		return o, errInvalidParam("minimum text height %v is outside [0,1]", o.MinimumTextHeight)
 	}
 	if o.Concurrency < 0 || o.Concurrency > 16 {

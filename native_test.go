@@ -23,6 +23,7 @@ var (
 	_ func(infer.NativeOCROptions) (*infer.NativeOCR, error)                         = infer.NewNativeOCR
 	_ func(infer.NativeRecognizer, infer.NativeOCROptions) (*infer.NativeOCR, error) = infer.NewNativeOCRWithRecognizer
 	_ func() []infer.NativeCapability                                                = infer.NativeCapabilities
+	_                                                                                = infer.ErrNativeRecognition
 )
 
 func TestNativeOCRContract(t *testing.T) {

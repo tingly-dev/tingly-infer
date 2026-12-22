@@ -28,7 +28,7 @@ engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
     Languages: []string{"en-US", "zh-Hans"},       // 省略则用 Vision 默认顺序
     Level:     infer.NativeOCRLevelAccurate,        // 零值 accurate，fast 更快
 })
-if err != nil { return err } // 非 macOS: ErrNativeUnsupported；框架缺失: ErrNativeUnavailable
+if err != nil { return err } // 非 macOS: ErrNativeUnsupported；框架缺失: ErrNativeUnavailable；本次识别失败: ErrNativeRecognition
 result, err := engine.RecognizeBytes(ctx, pngBytes)
 for _, line := range result.Lines {
     log.Println(line.Confidence, line.Box, line.Text)

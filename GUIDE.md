@@ -277,7 +277,7 @@ engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
     Languages: []string{"en-US", "zh-Hans"},
     Level:     infer.NativeOCRLevelAccurate, // 零值即 accurate；fast 更快
 })
-if err != nil { /* ErrNativeUnsupported / ErrNativeUnavailable / ErrNativeInvalidParam */ }
+if err != nil { /* ErrNativeUnsupported / ErrNativeUnavailable / ErrNativeRecognition / ErrNativeInvalidParam */ }
 result, err := engine.RecognizeBytes(ctx, pngBytes)
 fmt.Println(result.Text())
 for _, line := range result.Lines {

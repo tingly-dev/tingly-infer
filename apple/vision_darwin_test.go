@@ -61,13 +61,13 @@ func TestVisionFixture(t *testing.T) {
 }
 
 // TestVisionRejectsUnsupportedLanguage proves a typo is reported instead of
-// producing wrong text. The supported-language query arrived in macOS 12, so
-// an older host cannot validate and the test is skipped there.
+// producing wrong text. The supported-language query arrived in macOS 12; an
+// older host cannot validate and the test is skipped only there.
 func TestVisionRejectsUnsupportedLanguage(t *testing.T) {
-	_, err := New(Options{Languages: []string{"xx-XX"}})
-	if err == nil {
+	if !enumerationSupported() {
 		t.Skip("this host cannot enumerate supported languages; the tag is passed through")
 	}
+	_, err := New(Options{Languages: []string{"xx-XX"}})
 	if !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("want ErrInvalidParam, got %v", err)
 	}

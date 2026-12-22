@@ -41,11 +41,13 @@ const (
 
 // Native capability errors. Use errors.Is: ErrNativeUnsupported means the
 // build platform has no implementation, ErrNativeUnavailable means macOS is
-// missing the framework, and ErrNativeInvalidParam means the request was
+// missing the framework, ErrNativeRecognition means the loaded framework
+// rejected one request, and ErrNativeInvalidParam means the request was
 // rejected before any framework call.
 var (
 	ErrNativeUnsupported  = apple.ErrUnsupported
 	ErrNativeUnavailable  = apple.ErrUnavailable
+	ErrNativeRecognition  = apple.ErrRecognition
 	ErrNativeInvalidParam = apple.ErrInvalidParam
 )
 

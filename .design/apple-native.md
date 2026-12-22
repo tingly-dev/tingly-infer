@@ -29,7 +29,7 @@ macOS 自带一批不依赖模型权重、不依赖下载的推理能力，适�
 | 消息发送 | [`purego/objc`](https://pkg.go.dev/github.com/ebitengine/purego/objc) 注册 `objc_msgSend`，按选择子收发；`objc.GetClass` / `objc.RegisterName` 取类与 SEL |
 | 字符串/数组 | `NSString stringWithUTF8String:` 建标签，`NSMutableArray`/`NSArray` 传语言与请求；结果经 `UTF8String` 复制回 Go，**不保留** Objective-C 对象 |
 | 图像 | Go 像素转 `image.RGBA`（已是预乘 alpha），经 `CFDataCreate` + `CGDataProviderCreateWithCFData` + `CGImageCreate` 建 `CGImage` |
-| 返回值 ABI | `CGRect`（32 字节）在 amd64 走 `objc_msgSend_stret`，在 arm64 走间接结果寄存器；`minimumTextHeight` 是 C `float` 而非 `CGFloat`，按 `float32` 传；`confidence` 也是 `float` |
+| 返回值 ABI | `CGRect` 是四个 `double` 的 HFA：arm64 按 v0–v3 返回，amd64 超过两个 eightbyte 走 `objc_msgSend_stret`；`minimumTextHeight` 是 C `float` 而非 `CGFloat`，按 `float32` 传；`confidence` 也是 `float` |
 | 线程 | `performRequests:error:` 同步执行、不需要 run loop。每次调用 `runtime.LockOSThread` 并配一个 `objc_autoreleasePoolPush/Pop`，否则无 run loop 的线程不会自动回收对象 |
 | 并发 | Vision 的 `perform` 会阻塞调用线程，内部还需要可用的线程；苹果示例与社区实践都把并发压在个位数。`Engine` 默认限制 2 个并发，可由 `Options.Concurrency` 调整（上限 16） |
 | 取消 | 原生调用本身没有取消钩子；`Engine.Recognize` 在 `context` 取消时立即返回，已开始的原生调用在后台跑完才归还并发槽，避免取消后超发 |
@@ -65,7 +65,8 @@ engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
 })
 if err != nil {
     // ErrNativeUnsupported：非 macOS 构建
-    // ErrNativeUnavailable：macOS 上框架缺失
+    // ErrNativeUnavailable：macOS 上框架/类缺失
+    // ErrNativeRecognition：框架已加载但本次识别失败，能力仍可用
     // ErrNativeInvalidParam：语言、级别等参数在本机不支持
 }
 result, err := engine.Recognize(ctx, img) // 或 engine.RecognizeBytes(ctx, pngBytes)

@@ -150,8 +150,9 @@ func openVision() (*visionAPI, error) {
 			return nil, err
 		}
 	}
-	// A CGRect is larger than two eightbytes: System V returns it through
-	// objc_msgSend_stret, AAPCS64 through an indirect result register.
+	// A CGRect is four doubles: a homogeneous floating-point aggregate that
+	// AAPCS64 returns in v0-v3, so objc_msgSend is correct on arm64. System V
+	// returns it in memory, through objc_msgSend_stret on amd64.
 	rectSymbol := "objc_msgSend"
 	if runtime.GOARCH == "amd64" {
 		rectSymbol = "objc_msgSend_stret"
@@ -249,13 +250,35 @@ func newNative(o Options) (Recognizer, error) {
 	return v, nil
 }
 
+// enumerationSupported reports whether the host can list the languages a
+// recognition level supports (macOS 12+). Tests use it to distinguish an old
+// host, where validation is impossible, from a regression that accepted a tag
+// the framework cannot read.
+func enumerationSupported() bool {
+	api, err := loadVision()
+	if err != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := api.autoreleasePoolPush()
+	defer api.autoreleasePoolPop(pool)
+	req := api.msgID(api.msgID(objc.ID(api.clsRequest), api.selAlloc), api.selInit)
+	if req == 0 {
+		return false
+	}
+	defer api.msgVoid(req, api.selRelease)
+	api.msgVoid(req, api.selSetRecognitionLevel, int64(0))
+	return api.msgBool(req, api.selRespondsToSelector, api.selSupportedLanguages)
+}
+
 // supportedLanguages asks the request instance for the identifiers that match
 // its current level. The method arrived in macOS 12; older hosts fall back to
 // passing the tags through unchanged.
 func (a *visionAPI) supportedLanguages(level int64) ([]string, bool, error) {
 	req := a.msgID(a.msgID(objc.ID(a.clsRequest), a.selAlloc), a.selInit)
 	if req == 0 {
-		return nil, false, fmt.Errorf("%w: cannot create VNRecognizeTextRequest", ErrUnavailable)
+		return nil, false, fmt.Errorf("%w: cannot create VNRecognizeTextRequest", ErrRecognition)
 	}
 	defer a.msgVoid(req, a.selRelease)
 	a.msgVoid(req, a.selSetRecognitionLevel, level)
@@ -322,12 +345,12 @@ func (v *vision) Recognize(_ context.Context, img image.Image, _ Options) (Resul
 
 	handler := v.api.msgID(v.api.msgID(objc.ID(v.api.clsHandler), v.api.selAlloc), v.api.selInitWithCGImageOptions, cgImage, objc.ID(0))
 	if handler == 0 {
-		return Result{}, fmt.Errorf("%w: cannot create VNImageRequestHandler", ErrUnavailable)
+		return Result{}, fmt.Errorf("%w: cannot create VNImageRequestHandler", ErrRecognition)
 	}
 	defer v.api.msgVoid(handler, v.api.selRelease)
 	request := v.api.msgID(v.api.msgID(objc.ID(v.api.clsRequest), v.api.selAlloc), v.api.selInit)
 	if request == 0 {
-		return Result{}, fmt.Errorf("%w: cannot create VNRecognizeTextRequest", ErrUnavailable)
+		return Result{}, fmt.Errorf("%w: cannot create VNRecognizeTextRequest", ErrRecognition)
 	}
 	defer v.api.msgVoid(request, v.api.selRelease)
 	v.api.msgVoid(request, v.api.selSetRecognitionLevel, v.level)
@@ -377,35 +400,32 @@ func (v *vision) Recognize(_ context.Context, img image.Image, _ Options) (Resul
 // retains what it needs.
 func (a *visionAPI) image(img image.Image) (uintptr, func(), error) {
 	b := img.Bounds()
-	if b.Dx() <= 0 || b.Dy() <= 0 {
-		return 0, func() {}, errInvalidParam("empty image %dx%d", b.Dx(), b.Dy())
-	}
-	if int64(b.Dx())*int64(b.Dy()) > MaxImagePixels {
-		return 0, func() {}, errInvalidParam("image %dx%d exceeds %d pixels", b.Dx(), b.Dy(), MaxImagePixels)
+	if err := checkSize(b.Dx(), b.Dy()); err != nil {
+		return 0, func() {}, err
 	}
 	// image.RGBA is alpha-premultiplied, which matches the bitmap info below.
 	rgba := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
 	data := a.cfDataCreate(0, &rgba.Pix[0], int64(len(rgba.Pix)))
 	if data == 0 {
-		return 0, func() {}, fmt.Errorf("%w: cannot copy image pixels", ErrUnavailable)
+		return 0, func() {}, fmt.Errorf("%w: cannot copy image pixels", ErrRecognition)
 	}
 	provider := a.cgDataProvider(data)
 	a.cfRelease(data)
 	if provider == 0 {
-		return 0, func() {}, fmt.Errorf("%w: cannot create image data provider", ErrUnavailable)
+		return 0, func() {}, fmt.Errorf("%w: cannot create image data provider", ErrRecognition)
 	}
 	space := a.cgColorSpaceCreate()
 	if space == 0 {
 		a.cgProviderRelease(provider)
-		return 0, func() {}, fmt.Errorf("%w: cannot create RGB color space", ErrUnavailable)
+		return 0, func() {}, fmt.Errorf("%w: cannot create RGB color space", ErrRecognition)
 	}
 	bitmapInfo := uint32(cgImageAlphaPremultipliedLast | cgBitmapByteOrder32Big)
 	cgImage := a.cgImageCreate(uintptr(b.Dx()), uintptr(b.Dy()), 8, 32, uintptr(b.Dx()*4), space, bitmapInfo, provider, nil, false, 0)
 	a.cgColorSpaceRelease(space)
 	a.cgProviderRelease(provider)
 	if cgImage == 0 {
-		return 0, func() {}, fmt.Errorf("%w: cannot create CGImage", ErrUnavailable)
+		return 0, func() {}, fmt.Errorf("%w: cannot create CGImage", ErrRecognition)
 	}
 	runtime.KeepAlive(rgba)
 	return cgImage, func() { a.cgImageRelease(cgImage) }, nil
@@ -434,7 +454,7 @@ func (a *visionAPI) goString(obj objc.ID) string {
 // framework failed without one, which is unusual but not a crash.
 func (a *visionAPI) nsError(operation string, nsErr objc.ID) error {
 	if nsErr == 0 {
-		return fmt.Errorf("%w: %s failed without an error", ErrUnavailable, operation)
+		return fmt.Errorf("%w: %s failed without an error", ErrRecognition, operation)
 	}
 	description := a.goString(a.msgID(nsErr, a.selLocalizedDescription))
 	domain := a.goString(a.msgID(nsErr, a.selDomain))
@@ -442,5 +462,5 @@ func (a *visionAPI) nsError(operation string, nsErr objc.ID) error {
 	if description == "" {
 		description = "no description"
 	}
-	return fmt.Errorf("%w: %s: %s (%s %d)", ErrUnavailable, operation, description, domain, code)
+	return fmt.Errorf("%w: %s: %s (%s %d)", ErrRecognition, operation, description, domain, code)
 }

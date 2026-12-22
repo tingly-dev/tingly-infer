@@ -3,11 +3,15 @@ package apple
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -43,6 +47,7 @@ func TestNormalize(t *testing.T) {
 		{Level: "turbo"},
 		{MinimumTextHeight: -0.1},
 		{MinimumTextHeight: 1.1},
+		{MinimumTextHeight: math.NaN()},
 		{Concurrency: -1},
 		{Concurrency: 17},
 		{Languages: []string{""}},
@@ -114,6 +119,10 @@ func TestRecognizeValidation(t *testing.T) {
 	if _, err := e.Recognize(t.Context(), nil); !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("nil image: %v", err)
 	}
+	var typedNil *image.RGBA
+	if _, err := e.Recognize(t.Context(), typedNil); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("typed nil image: %v", err)
+	}
 	if _, err := e.Recognize(t.Context(), fakeImage{}); !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("empty image: %v", err)
 	}
@@ -146,6 +155,39 @@ func TestRecognizeBytes(t *testing.T) {
 	}
 	if _, err := e.RecognizeBytes(t.Context(), nil); !errors.Is(err, ErrInvalidParam) {
 		t.Fatalf("nil bytes: %v", err)
+	}
+}
+
+// hugePNG builds a valid PNG header with the given dimensions and no image
+// data. DecodeConfig reads the header without allocating pixels, which is the
+// path the size guard must protect.
+func hugePNG(width, height uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], width)
+	binary.BigEndian.PutUint32(ihdr[4:], height)
+	ihdr[8], ihdr[9] = 8, 6 // bit depth 8, RGBA
+	var chunk bytes.Buffer
+	chunk.WriteString("IHDR")
+	chunk.Write(ihdr)
+	binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	buf.Write(chunk.Bytes())
+	binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(chunk.Bytes()))
+	return buf.Bytes()
+}
+
+func TestRecognizeBytesRejectsHugeHeader(t *testing.T) {
+	e, err := NewWithRecognizer(&fakeRecognizer{fn: func(context.Context, image.Image, Options) (Result, error) {
+		t.Error("recognizer must not run")
+		return Result{}, nil
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.RecognizeBytes(t.Context(), hugePNG(20000, 20000))
+	if !errors.Is(err, ErrInvalidParam) || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("huge header: %v", err)
 	}
 }
 
