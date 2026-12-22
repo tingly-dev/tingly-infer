@@ -46,7 +46,8 @@ flowchart LR
 | `qwen2.5-0.5b` | Qwen2.5 0.5B Instruct Q8_0（默认） | 644 MiB | 2 / 4 GiB |
 | `qwen3-0.6b` | Qwen3 0.6B Q8_0 | 610 MiB | 2 / 4 GiB |
 | `smolvlm-256m` | SmolVLM 256M Q8_0 + 投影 | 266 MiB | 2 / 4 GiB |
-| `qwen2.5-vl-3b` | Qwen2.5-VL 3B Instruct Q4_K_M + Q8_0 投影（OCR/文档视觉） | 2.6 GiB | 6 / 12 GiB |
+| `qwen2.5-vl-3b` | Qwen2.5-VL 3B Instruct Q4_K_M + Q8_0 投影（OCR 备选） | 2.6 GiB | 6 / 12 GiB |
+| `qwen3-vl-2b` | Qwen3-VL 2B Instruct Q8_0 + Q8_0 投影（OCR/文档视觉，推荐） | 2.1 GiB | 4 / 8 GiB |
 | `llama-3.2-3b` | Llama 3.2 3B Instruct Q4_K_M | 1.9 GiB | 4 / 8 GiB |
 | `gemma-3-4b` | Gemma 3 4B Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
 | `phi-4-mini` | Phi-4-mini Instruct Q4_K_M | 2.3 GiB | 4 / 8 GiB |
@@ -95,15 +96,32 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 
 图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段编码后至多 8 MiB（音频解码另受 1670 万采样上限约束）。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单固定 SmolVLM-256M 与 LFM2-Audio-1.5B 的权重和各自 mmproj，测试覆盖共享投影、未知投影、音频投影、目录换投影与重命名。音频解码在 no-CGO 构建中支持 WAV 与纯 Go MP3；AAC 等其它压缩格式没有解码器，请求会被拒绝而不是转码，见[音频输入](generation.md#音频输入)。
 
-## OCR 入口（Qwen2.5-VL）
+## OCR 入口（Qwen3-VL 2B / Qwen2.5-VL 3B）
 
-每个领域接入一个可直接使用的经典模型；OCR/文档理解选择 [Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct)（Apache-2.0）。它复用已有 llama.cpp mtmd 视觉路径，不新增引擎、ONNX 或逐架构模型代码：
+每个领域接入一个可直接使用的经典模型；OCR/文档理解推荐 [Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct)（Apache-2.0），保留 [Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) 作为备选。两者都复用已有 llama.cpp mtmd 视觉路径，不新增引擎、ONNX 或逐架构模型代码：
 
-- **固定条目**　`catalog/models.yaml` 的 `qwen2.5-vl-3b` 来自 `ggml-org/Qwen2.5-VL-3B-Instruct-GGUF` 提交 `5037fcf1`，Q4_K_M 权重 `1,929,901,056` B（SHA-256 `d02fe9b6…6c12`）加 Q8_0 投影 `844,757,728` B（SHA-256 `980c9b2f…b904`）。`setup`/`doctor` 按同一组摘要安装与校验；`task ocr:fetch` 经 `hfcache` 拉取并校验。
+- **固定条目**　`catalog/models.yaml` 的 `qwen3-vl-2b` 来自 `ggml-org/Qwen3-VL-2B-Instruct-GGUF` 提交 `ea6a1105`，Q8_0 权重 `1,834,427,296` B（SHA-256 `b7802e29…3c39`）加 Q8_0 投影 `445,053,056` B（SHA-256 `69066c8f…9e7b`）；备选 `qwen2.5-vl-3b` 仍是 `ggml-org/Qwen2.5-VL-3B-Instruct-GGUF` 提交 `5037fcf1`，Q4_K_M 权重 `1,929,901,056` B（SHA-256 `d02fe9b6…6c12`）加 Q8_0 投影 `844,757,728` B（SHA-256 `980c9b2f…b904`）。`setup`/`doctor` 按同一组摘要安装与校验；`task ocr:fetch` 经 `hfcache` 拉取并校验（默认 2B，`CATALOG=qwen2.5-vl-3b` 拉取备选）。
 - **入口**　`task ocr IMAGE=...` 调用 [script/example/ocr](../script/example/ocr/main.go)：用 `CPUOptions.MMProj` 打开权重与投影，把图片和提示词作为一条 user 消息交给 `Runtime.Chat`，打印识别文本。长期服务仍是 `task start -- -mmproj ...`，与 SmolVLM 相同，`/v1/models` 报告 `capabilities.vision`。
-- **评测**　`eval/suites/ocr.yaml` 用三张 640×360 提交图片（英文发票、中文收据、表格）断言编号、金额、商品与表格数值；图片由 [script/ocr/gen-fixtures.py](../script/ocr/gen-fixtures.py) 离线生成，字体与生成方法记录在脚本与 [套件说明](../eval/suites/README.md)。`task eval SUITE=ocr` 自动解析模型、投影与 llama.cpp。
-- **取舍与限制**　Qwen2.5-VL-3B 是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度文本与简单表格效果好，也能读中文，但会重排表格单元格、归一化标点或在模糊扫描上补出看似合理的字段。CPU 可用但 3B 视觉预填充较慢，建议小图片、限制输出 token；批量或低延迟场景用 CUDA/Metal/Vulkan。需要逐字版面或表单结构时，应与专用 OCR 引擎对比并人工复核低置信字段。没有采用 GOT-OCR2.0：它更小，但 Qwen2.5-VL 已是 llama.cpp mtmd 的稳定路径，中文与文档问答能力更广，且同一权重可服务非 OCR 的图片问答。
-- **验证**　`task eval SUITE=ocr`（CPU 基线见 `eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json`）；`CGO_ENABLED=0 go run ./script/check all` 覆盖目录条目、套件加载与文档链接。
+- **评测**　`eval/suites/ocr.yaml` 用三张 640×360 提交图片（英文发票、中文收据、表格）断言编号、金额、商品与表格数值；图片由 [script/ocr/gen-fixtures.py](../script/ocr/gen-fixtures.py) 离线生成，字体与生成方法记录在脚本与 [套件说明](../eval/suites/README.md)。`task eval SUITE=ocr` 自动解析模型、投影与 llama.cpp；两个模型的 CPU 基线分别保留在 `eval/baselines/ocr.qwen3-vl-2b.llama-b13368.json` 与 `ocr.qwen2.5-vl-3b.llama-b13368.json`。
+- **候选对比**　下表是同一套 8 用例在固定主机（80 线程 Xeon E5-2698 v4、无 GPU、共享 loadavg≈5–16）上的实测；时间与内存来自 `tingly-infer eval --suite ocr` 的用例耗时之和与 `/usr/bin/time -v` 峰值 RSS。
+- **取舍与限制**　Qwen3-VL-2B 与 Qwen2.5-VL-3B 都是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度文本与简单表格效果好，也能读中文，但会重排表格单元格、归一化标点或在模糊扫描上补出看似合理的字段。2B 比 3B 更快更省内存（单次请求 prompt token 约 243 对 322，8 用例合计 1946 对 2578），且保留对话式字段问答。腾讯 HunyuanOCR 在同一套件上同样 8/8、速度相当但更省（1.3 GB / 1.8 GiB），但 Tencent Hunyuan Community License 把 EU、UK、韩国排除在 Territory 之外并附加 AUP 与分发义务，不能作为面向所有用户的默认；因此只记录为“许可证可接受时最轻的 8/8 选项”，不进入 catalog。GLM-OCR（MIT）的 GGUF 模板以 `[gMASK]<sop>` 字面量开头，当前 mtmd 渲染器无法编译，需先修模板处理；LightOnOCR-2 总是返回整页 markdown/HTML，4/8（字段问答与短答案用例失败）；PaddleOCR-VL 的 GGUF 只是识别子模型，完整文档流程还要 PP-DocLayoutV4；dots.ocr、DeepSeek-OCR、Qianfan-OCR 都比基线更重。GOT-OCR2.0 没有 llama.cpp 架构/投影，GGUF 只供 CrispEmbed，且解码器继承 Qwen1.5-0.5B 的非商业研究许可，因此不采用。PP-OCRv5 是 Paddle/ONNX 流水线，引入它等于新增 ONNX 运行时；这类经典 OCR 管线应由 Tingly Box 的外部 API 承担，Infer 只保留[生成](generation.md#图像输入)里的 mtmd 能力。
+- **验证**　`task eval SUITE=ocr`（CPU 基线见上述两个基线文件）；`CGO_ENABLED=0 go run ./script/check all` 覆盖目录条目、套件加载与文档链接。
+
+候选对比（同一套 8 用例，`task eval SUITE=ocr`；时间为用例耗时之和，模型加载不计）：
+
+| 候选 | 规模（权重 + 投影） | 许可 | b13368 路径 | 准确率 / 时间 / 峰值 RSS |
+|---|---:|---|---|---|
+| `qwen3-vl-2b`（推荐） | 1.83 + 0.45 GB Q8_0 | Apache-2.0 | `qwen3vl` + `PROJECTOR_TYPE_QWEN3VL` | 8/8，64 s，2.7 GiB |
+| `qwen2.5-vl-3b`（备选） | 1.93 GB Q4_K_M + 0.84 GB | Apache-2.0 | `qwen2vl` + `QWEN25VL` | 8/8，131 s，4.4 GiB |
+| HunyuanOCR（腾讯） | 0.58 + 0.73 GB Q8_0 | Tencent Hunyuan Community（Territory 排除 EU/UK/韩国，AUP） | `hunyuan_vl`（llama.cpp PR #21395） | 8/8，65 s，1.8 GiB |
+| LightOnOCR-2-1B | 0.64 + 0.45 GB Q8_0 | Apache-2.0 | `PROJECTOR_TYPE_LIGHTONOCR` | 4/8（字段问答返回整页 markdown/HTML） |
+| GLM-OCR | 0.95 + 0.48 GB Q8_0 | MIT | `glm4v` | 无法加载：模板前缀 `[gMASK]<sop>` 不是合法 Jinja，当前 mtmd 渲染器拒绝 |
+| PaddleOCR-VL-1.8（百度） | 0.94 + 0.88 GB | Apache-2.0 | `paddleocr` + `PADDLEOCR` | 未跑套件：GGUF 是识别子模型，整页流程需 PP-DocLayoutV4（Paddle 运行时） |
+| dots.ocr | 1.89 + 1.34 GB | MIT | `dots1`（PR #17575） | 未跑：总大小 3.2 GB，不比基线轻 |
+| DeepSeek-OCR | 3.13 + 0.45 GB | MIT | `deepseek2-ocr` | 未跑：3.6 GB，不比基线轻 |
+| Qianfan-OCR（百度） | 4.70 + 0.35 GB | Apache-2.0 | ggml-org GGUF | 未跑：5.0 GB，不比基线轻 |
+| GOT-OCR2.0 | 0.45–1.44 GB，无 mmproj | Tongyi Qianwen 研究许可（非商业） | 无 arch/projector | 不在 llama.cpp 路径内 |
+| PP-OCRv5 mobile | ONNX/Paddle | Apache-2.0 | 无 | 需要 ONNX/Paddle 运行时，违反无 ONNX 约束 |
 
 ## LoRA 适配器
 

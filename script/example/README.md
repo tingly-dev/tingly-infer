@@ -17,9 +17,9 @@ go run ./script/example/qwen -model /path/to/qwen.gguf -prompt "介绍一下北�
 
 [示例程序](qwen/main.go) 用 GoInfer CPU 打开权重，在临时回环端口挂载 Runtime.Handler，调用 OpenAI Chat 接口，打印回答后关闭。无需预先启动服务或安装 llama.cpp。需要常驻服务时用 [task start](../../README.zh-CN.md#快速开始)。
 
-## Qwen2.5-VL OCR
+## Qwen3-VL OCR
 
-在仓库根目录执行。首次运行先准备带 `libmtmd` 的 llama.cpp 和固定的 Qwen2.5-VL-3B 权重与投影（约 2.6 GiB，经 `hfcache` 校验摘要；已有缓存时跳过）：
+在仓库根目录执行。首次运行先准备带 `libmtmd` 的 llama.cpp 和固定的 Qwen3-VL-2B 权重与投影（约 2.1 GiB，经 `hfcache` 校验摘要；已有缓存时跳过）：
 
 ```sh
 task llama:fetch
@@ -28,7 +28,7 @@ task ocr IMAGE=eval/fixtures/ocr-invoice-en.png
 task ocr IMAGE=eval/fixtures/ocr-receipt-zh.png PROMPT="请识别图片中的所有文字。"
 ```
 
-`task ocr` 用 `CPUOptions.MMProj` 打开 [Qwen2.5-VL-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct) 的 Q4_K_M 权重与 Q8_0 投影，把图片和提示词作为一条 user 消息发送并打印识别文本。`MODEL=`/`MMPROJ=` 可指向其它副本，`LIB=`/`PROFILE=` 选择 llama.cpp 目录与设备。CPU 可用但 3B 视觉预填充较慢；批量或低延迟场景使用 CUDA/Metal/Vulkan。评测入口是 `task eval SUITE=ocr`，详见 [GUIDE](../../GUIDE.md#ocrqwen25-vl) 与[套件说明](../../eval/suites/README.md)。
+`task ocr` 用 `CPUOptions.MMProj` 打开 [Qwen3-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) 的 Q8_0 权重与 Q8_0 投影，把图片和提示词作为一条 user 消息发送并打印识别文本。`MODEL=`/`MMPROJ=` 可指向其它副本，`LIB=`/`PROFILE=` 选择 llama.cpp 目录与设备。备选的 Qwen2.5-VL-3B 用 `task ocr:fetch CATALOG=qwen2.5-vl-3b` 下载到 `.local/qwen2.5-vl-3b/`，再以 `task ocr MODEL=.local/qwen2.5-vl-3b/model.gguf MMPROJ=.local/qwen2.5-vl-3b/mmproj.gguf` 运行。CPU 可用；批量或低延迟场景使用 CUDA/Metal/Vulkan。评测入口是 `task eval SUITE=ocr`，详见 [GUIDE](../../GUIDE.md#ocrqwen3-vl-2b) 与[套件说明](../../eval/suites/README.md)。
 
 ## 腾讯混元 HY-MT1.5 1.8B
 

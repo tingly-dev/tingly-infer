@@ -83,7 +83,7 @@ llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模�
 - 缓存：带图片的请求不使用自动前缀池，也不复用显式会话的 KV。图像 chunk 是嵌入而非 token，无法用 token 匹配验证；因此每次图像请求都重新预填充，会话 KV 不保留可匹配的 token。图片变化不可能命中旧前缀；同一会话随后发纯文本请求时，后端会先清空旧图像位置再解码。`cache_control` 与图片同用返回 400。图片 token 计入 `Result.PromptTokens` 和窗口预算。
 - 工具与思考：图片提示使用模型自带的模板，只渲染角色与内容；因此 `tools`、强制工具调用、思考模式以及回放的 thinking 历史不能与图片同用，显式返回 400，而不是静默丢弃。
 - 渲染：加载投影文件后，视觉得到启用时使用模型自带的 GGUF 聊天模板（llama.cpp 渲染并以掩码分段区分模板文本与用户文本），避免通用 ChatML 适配器丢失模型训练时的图像与轮次标记。
-- OCR 与文档理解：经典模型为 `qwen2.5-vl-3b`（Qwen2.5-VL-3B-Instruct Q4_K_M + Q8_0 投影，Apache-2.0），走同一条 mtmd 路径。`task ocr IMAGE=...` 是单图入口，`eval/suites/ocr.yaml` 用提交的英文发票、中文收据和表格图片验证编号、金额与表格数值，`task eval SUITE=ocr` 自动解析模型、投影与 llama.cpp。它是通用视觉语言模型而非版面分析引擎，模糊扫描可能补出合理但错误的字段；见[OCR 入口](models.md#ocr-入口qwen25-vl)。
+- OCR 与文档理解：推荐 `qwen3-vl-2b`（Qwen3-VL-2B-Instruct Q8_0 + Q8_0 投影，Apache-2.0），备选 `qwen2.5-vl-3b`（Qwen2.5-VL-3B-Instruct Q4_K_M + Q8_0 投影），都走同一条 mtmd 路径。`task ocr IMAGE=...` 是单图入口，`eval/suites/ocr.yaml` 用提交的英文发票、中文收据和表格图片验证编号、金额与表格数值，`task eval SUITE=ocr` 自动解析模型、投影与 llama.cpp。二者都是通用视觉语言模型而非版面分析引擎，模糊扫描可能补出合理但错误的字段；见[OCR 入口](models.md#ocr-入口qwen3-vl-2b--qwen25-vl-3b)。
 
 ## 音频输入
 

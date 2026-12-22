@@ -41,7 +41,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 	}
 	for _, name := range []string{
 		"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small",
-		"smolvlm-256m", "qwen2.5-vl-3b", "sd-turbo", "lfm2-audio",
+		"smolvlm-256m", "qwen2.5-vl-3b", "qwen3-vl-2b", "sd-turbo", "lfm2-audio",
 		"whisper-base", "whisper-small", "whisper-large-v3-turbo",
 		"qwen3-4b", "qwen3-8b", "gemma-3-4b", "llama-3.2-3b", "phi-4-mini",
 	} {
@@ -216,6 +216,53 @@ func TestEmbeddedQwen25VL(t *testing.T) {
 		Path:     "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf",
 		Size:     844757728,
 		SHA256:   "980c9b2f78c04e6cff93d277ada09e768394f112d75db3b4e9dea8a69f9fb904",
+		Dest:     "mmproj.gguf",
+	}); projector != want {
+		t.Errorf("projector pin = %+v, want %+v", projector, want)
+	}
+}
+
+// TestEmbeddedQwen3VL pins the recommended OCR entry: Qwen3-VL 2B Q8_0
+// weights and its Q8_0 projector, both from the same ggml-org repository.
+func TestEmbeddedQwen3VL(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := c.Get("qwen3-vl-2b")
+	if !ok {
+		t.Fatal("missing qwen3-vl-2b")
+	}
+	if m.Hardware != HardwareVision || m.License != "Apache-2.0" {
+		t.Fatalf("hardware/license = %s/%s", m.Hardware, m.License)
+	}
+	if m.MinRAMGiB != 4 || m.RecommendedRAMGiB != 8 {
+		t.Fatalf("RAM = %d/%d, want 4/8", m.MinRAMGiB, m.RecommendedRAMGiB)
+	}
+	weights, ok := m.Primary()
+	if !ok || weights.Role != RoleWeights {
+		t.Fatalf("primary = %+v", weights)
+	}
+	if want := (File{
+		Role: RoleWeights, Repo: "ggml-org/Qwen3-VL-2B-Instruct-GGUF",
+		Revision: "ea6a11058182570be6436b9a2e4ee7f7b49f908d",
+		Path:     "Qwen3-VL-2B-Instruct-Q8_0.gguf",
+		Size:     1834427296,
+		SHA256:   "b7802e29f71a9e5b5e3f83f613df898a2204342dcea71a231ea501d481813c39",
+		Dest:     "model.gguf",
+	}); weights != want {
+		t.Errorf("weights pin = %+v, want %+v", weights, want)
+	}
+	projector, ok := m.Projector()
+	if !ok || projector.Role != RoleProjector {
+		t.Fatalf("projector = %+v", projector)
+	}
+	if want := (File{
+		Role: RoleProjector, Repo: "ggml-org/Qwen3-VL-2B-Instruct-GGUF",
+		Revision: "ea6a11058182570be6436b9a2e4ee7f7b49f908d",
+		Path:     "mmproj-Qwen3-VL-2B-Instruct-Q8_0.gguf",
+		Size:     445053056,
+		SHA256:   "69066c8f279ec85ff48ab4059f6ebba0d2932ca57667f2bbdac7d9805bca9e7b",
 		Dest:     "mmproj.gguf",
 	}); projector != want {
 		t.Errorf("projector pin = %+v, want %+v", projector, want)
