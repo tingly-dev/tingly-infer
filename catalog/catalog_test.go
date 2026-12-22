@@ -41,7 +41,7 @@ func TestEmbeddedCatalog(t *testing.T) {
 	}
 	for _, name := range []string{
 		"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small",
-		"smolvlm-256m", "qwen2.5-vl-3b", "qwen3-vl-2b", "sd-turbo", "lfm2-audio",
+		"smolvlm-256m", "qwen2.5-vl-3b", "qwen3-vl-2b", "glm-ocr", "sd-turbo", "lfm2-audio",
 		"whisper-base", "whisper-small", "whisper-large-v3-turbo",
 		"qwen3-4b", "qwen3-8b", "gemma-3-4b", "llama-3.2-3b", "phi-4-mini",
 	} {
@@ -222,8 +222,8 @@ func TestEmbeddedQwen25VL(t *testing.T) {
 	}
 }
 
-// TestEmbeddedQwen3VL pins the recommended OCR entry: Qwen3-VL 2B Q8_0
-// weights and its Q8_0 projector, both from the same ggml-org repository.
+// TestEmbeddedQwen3VL pins the general-vision/OCR alternative: Qwen3-VL 2B
+// Q8_0 weights and its Q8_0 projector, both from the same ggml-org repository.
 func TestEmbeddedQwen3VL(t *testing.T) {
 	c, err := Load()
 	if err != nil {
@@ -263,6 +263,53 @@ func TestEmbeddedQwen3VL(t *testing.T) {
 		Path:     "mmproj-Qwen3-VL-2B-Instruct-Q8_0.gguf",
 		Size:     445053056,
 		SHA256:   "69066c8f279ec85ff48ab4059f6ebba0d2932ca57667f2bbdac7d9805bca9e7b",
+		Dest:     "mmproj.gguf",
+	}); projector != want {
+		t.Errorf("projector pin = %+v, want %+v", projector, want)
+	}
+}
+
+// TestEmbeddedGLMOCR pins the lightweight OCR entry: MIT-licensed GLM-OCR
+// Q8_0 weights and its Q8_0 projector.
+func TestEmbeddedGLMOCR(t *testing.T) {
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := c.Get("glm-ocr")
+	if !ok {
+		t.Fatal("missing glm-ocr")
+	}
+	if m.Hardware != HardwareVision || m.License != "MIT" {
+		t.Fatalf("hardware/license = %s/%s", m.Hardware, m.License)
+	}
+	if m.MinRAMGiB != 4 || m.RecommendedRAMGiB != 8 {
+		t.Fatalf("RAM = %d/%d, want 4/8", m.MinRAMGiB, m.RecommendedRAMGiB)
+	}
+	weights, ok := m.Primary()
+	if !ok || weights.Role != RoleWeights {
+		t.Fatalf("primary = %+v", weights)
+	}
+	if want := (File{
+		Role: RoleWeights, Repo: "ggml-org/GLM-OCR-GGUF",
+		Revision: "65a42de1148dbed2297e922b5dbc7d9b70c36578",
+		Path:     "GLM-OCR-Q8_0.gguf",
+		Size:     950433408,
+		SHA256:   "45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1",
+		Dest:     "model.gguf",
+	}); weights != want {
+		t.Errorf("weights pin = %+v, want %+v", weights, want)
+	}
+	projector, ok := m.Projector()
+	if !ok || projector.Role != RoleProjector {
+		t.Fatalf("projector = %+v", projector)
+	}
+	if want := (File{
+		Role: RoleProjector, Repo: "ggml-org/GLM-OCR-GGUF",
+		Revision: "65a42de1148dbed2297e922b5dbc7d9b70c36578",
+		Path:     "mmproj-GLM-OCR-Q8_0.gguf",
+		Size:     484403648,
+		SHA256:   "9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f",
 		Dest:     "mmproj.gguf",
 	}); projector != want {
 		t.Errorf("projector pin = %+v, want %+v", projector, want)

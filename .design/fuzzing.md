@@ -39,8 +39,9 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
    - 每个 `set` 执行后检查目标变量（含 namespace、列表和字典里的字符串）的总大小，超过 `MaxBytes` 就终止渲染。这样 `{% set ns.s = ns.s ~ ns.s %}` 这类在循环中倍增的写法最多只会多走一步。普通变量在 for 循环内赋值只在本次迭代有效，不会累积。
    - `range` 换成按次渲染计数的有界实现，每次渲染最多 262144 项，并返回切片。
    - 只保留 `cycler`、`dict`、`joiner`、`namespace` 四个全局函数。
+   - `macro` 可用（GLM-OCR 等模板用它渲染消息内容），但所有宏调用共享 64 层深度预算；递归宏产生渲染错误而不是栈溢出。模板开头的字面量哨兵（如 `[gMASK]<sop>`）原样保留。
 
-   回归种子：`internal/template/testdata/fuzz/FuzzCompile/2f480fd373a96e9d`。单元测试 `TestSandboxBoundsAmplifiers` 覆盖上述各种放大写法。
+   回归种子：`internal/template/testdata/fuzz/FuzzCompile/2f480fd373a96e9d`。单元测试 `TestSandboxBoundsAmplifiers` 覆盖上述各种放大写法，`TestSentinelPrefixAndMacro` 与 `TestMacroRecursionBounded` 覆盖带哨兵前缀的宏与递归上限。
 2. **gonja 词法器死循环**：标签里出现非法 UTF-8（最小化输入 `{%\xdb1.`）时，词法器永远不返回。`compile` 现在先拒绝非 UTF-8 模板。回归种子：`FuzzCompile/af4bc99e56301b72`。
 3. **落盘 KV 读取没有上限**：恢复时 `os.ReadFile` 会读入整个文件，被替换成大文件后能一次占用任意内存。现在只读期望长度加 1 字节，长度不符直接判为校验失败。
 4. **服务配置没有大小上限**：`readConfig` 现在最多读 1 MiB。

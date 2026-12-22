@@ -90,6 +90,60 @@ func TestSegmentsNativePerMessageWhitespace(t *testing.T) {
 	}
 }
 
+// TestSentinelPrefixAndMacro covers templates that start with literal
+// sentinel text before the first tag (GLM-OCR begins with "[gMASK]<sop>") and
+// define a helper macro for message content. The literal prefix must be kept
+// verbatim and the macro must render.
+func TestSentinelPrefixAndMacro(t *testing.T) {
+	const src = `[gMASK]<sop>
+{%- macro visible_text(content) -%}{{ content }}{%- endmacro -%}
+{%- for m in messages -%}<|{{ m.role }}|>{{ visible_text(m.content) }}{%- endfor -%}
+{%- if add_generation_prompt -%}<|assistant|>{%- endif -%}`
+	p, err := compile(src, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg, err := p.Segments([]Message{{"user", "hello"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, s := range seg {
+		b.WriteString(s.Text)
+	}
+	if got := b.String(); got != "[gMASK]<sop><|user|>hello<|assistant|>" {
+		t.Fatalf("rendered %q", got)
+	}
+}
+
+// TestMacroRecursionBounded keeps recursive macros from exhausting the Go
+// stack: the call-depth guard turns the recursion into a render error.
+func TestMacroRecursionBounded(t *testing.T) {
+	const src = `{{ messages | length }}{% macro f(n) %}{{ f(n) }}{% endmacro %}{{ f(1) }}`
+	p, err := compile(src, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Segments([]Message{{"user", "x"}}, nil); err == nil {
+		t.Fatal("recursive macro was accepted")
+	}
+}
+
+// TestMacroOutputBounded keeps a macro body from allocating past the render
+// limit before the caller sees a byte: gonja's own macro helper collects into
+// an unbounded strings.Builder, while the sandbox writes through bounded.
+func TestMacroOutputBounded(t *testing.T) {
+	pad := strings.Repeat("x", 64)
+	src := `{{ messages | length }}{% macro m() %}{% for i in range(200000) %}` + pad + `{% endfor %}{% endmacro %}{{ m() }}`
+	p, err := compile(src, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Segments([]Message{{"user", "x"}}, nil); err == nil {
+		t.Fatal("macro output beyond MaxBytes was accepted")
+	}
+}
+
 func TestUnsafeOrUnsupported(t *testing.T) {
 	for _, src := range []string{"unrecognized", `{% include "/chat" %}{{messages}}`, `{{ messages[0].content | upper }}`, `{{ messages[0].content }}{{ messages[0].content }}`, `{{messages[1].content}}`, `{{ messages`} {
 		p, err := compile(src, "", "")
