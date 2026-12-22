@@ -1,0 +1,1 @@
+{"id":"rerank-1700000000123456789","model":"emb","results":[{"document":{"text":"b"},"index":1,"relevance_score":0.75}],"usage":{"prompt_tokens":4,"total_tokens":4}}

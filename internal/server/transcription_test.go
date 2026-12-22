@@ -16,6 +16,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/protocol"
 )
 
 func speechHandler(run SpeechRun) http.Handler {
@@ -201,7 +202,11 @@ func TestReadTranscribeFormEmptyFile(t *testing.T) {
 	body, ct := multipartSpeech(t, map[string]string{"model": "whisper-small"}, []byte{})
 	req := httptest.NewRequest(http.MethodPost, "/", body)
 	req.Header.Set("Content-Type", ct)
-	if _, err := readTranscribeForm(httptest.NewRecorder(), req); err == nil || !strings.Contains(err.Error(), "empty") {
+	mr, err := req.MultipartReader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.ParseTranscribeForm(mr); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -210,7 +215,7 @@ func TestReadTranscribeFormEmptyFile(t *testing.T) {
 func TestReadTranscribeFormNotMultipart(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", io.NopCloser(strings.NewReader("{}")))
 	req.Header.Set("Content-Type", "application/json")
-	if _, err := readTranscribeForm(httptest.NewRecorder(), req); err == nil {
+	if _, err := req.MultipartReader(); err == nil {
 		t.Fatal("expected an error")
 	}
 }

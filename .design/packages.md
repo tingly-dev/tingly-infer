@@ -1,6 +1,46 @@
 # 包边界与后端接入
 
-2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
+2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`、`protocol`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
+
+## 协议层与传输层
+
+HTTP 服务可以被替换，请求解析和响应编码必须能被复用。`protocol` 是公开的协议层：它持有 OpenAI 兼容接口的 wire 类型、纯解析函数、SSE/JSON 编码函数和请求边界常量，不导入 `net/http`，也不导入运行时或后端。`internal/server` 只保留传输职责：路由与方法、`MaxBytesReader`/multipart 读取、鉴权与身份注入、SSE 刷新、超时、状态码映射和日志。它调用 `protocol.ParseXxx` / `protocol.EncodeXxx`，并在这里把 wire 类型转换成 `internal/contracts` 和 runtime 类型，因此 `protocol` 的导出签名里不会出现 `internal/...` 类型。
+
+```mermaid
+flowchart LR
+    C[OpenAI 客户端] -->|HTTP| S[internal/server 传输层]
+    TB[TB 或其它 Go 宿主] -->|直接调用| P[protocol 公共包]
+    S -->|ParseXxx| P
+    P -->|wire 类型与编码字节| S
+    S -->|contracts 与回调| R[runtime / generation]
+    S -->|net/http / SSE 写与 flush| C
+```
+
+依赖方向是单向的：`protocol` 不依赖 `server`、`contracts`、`runtime`。身份与鉴权永远留在 `server`，解析层不读取 Authorization 或身份头；模型查询、准入、超时和运行时错误映射同样属于调用方。
+
+TB 类宿主可以直接解析和编码，不必启动 `internal/server`：
+
+```go
+import "github.com/tingly-dev/tingly-infer/protocol"
+
+req, err := protocol.ParseChatRequest(body)
+if err != nil {
+    var pe *protocol.Error
+    if errors.As(err, &pe) {
+        // pe.Status、pe.Param、pe.Code 描述客户端的输入错误
+    }
+    return err
+}
+opts, err := req.Options() // 校验与默认值；模型查询仍由调用方完成
+if err != nil {
+    return err
+}
+stream := protocol.NewChatStream(id, req.Model, requestID, created)
+events, err := stream.Content(delta) // 纯字节，调用方自己写和 flush
+```
+
+测试约束：`protocol` 的 `TestImportBoundary` 用 `go list`、源码 import 检查和 `go doc` 验证「不导入 `net/http` 或本模块 `internal/...`，导出 API 不出现内部类型」；`internal/server` 的测试继续锁定原有 HTTP 状态码、错误文本、SSE 顺序和请求边界。媒体数量与解码后大小属于宿主/运行时策略（本仓库的 `internal/media`），解析层只限制请求体字节数，复用方需自行调用媒体校验。Anthropic Messages 解析尚未实现，落地时属于 `protocol`，供 TB 与独立服务共用。
+
 
 ## 一次请求如何执行
 
@@ -41,7 +81,8 @@ flowchart TD
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |
 | [memory](../internal/memory/vram.go) | 每个设备的预算、预留和释放 |
 | [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/devices.go) |
-| [server](../internal/server/http.go) | 独立服务鉴权、请求校验、HTTP 状态与 SSE |
+| [server](../internal/server/http.go) | HTTP 传输适配：路由、方法、鉴权、身份、multipart 与 body 上限、SSE 写与 flush、超时和状态映射。解析与编码调用 `protocol` |
+| [protocol](../protocol/doc.go) | 公共包：OpenAI 兼容接口的 wire 类型、纯解析/校验、JSON 与 SSE 编码、请求边界常量。不导入 `net/http` 或 `internal/...`，TB 等外部宿主可直接引用 |
 | [llama](../llama/doc.go) | 公共包：自持 llama.cpp purego 绑定，由固定 b13368 头文件与 [surface 清单](../llama/surface.yaml) 生成，加载时校验符号、`llama_version()` 与布局；llama 引擎、对拍与升级检查的唯一原生入口 |
 | [sdcpp](../sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定（公共包）：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪由 runtime 接入，见[图像生成](image.md) |
 | [ggml](../ggml/doc.go) | 公共包：按 SHA-256 标识引擎目录下的 ggml 核心库，拒绝同一进程加载不同构建；llama.cpp 与 sdcpp 加载前共用 |

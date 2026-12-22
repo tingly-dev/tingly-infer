@@ -1,118 +1,109 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/protocol"
 )
 
-func usage(r contracts.Result) map[string]any {
-	details := map[string]int{"cached_tokens": r.CachedTokens}
-	if r.CacheWriteTokens > 0 {
-		details["cache_write_tokens"] = r.CacheWriteTokens
-	}
-	return map[string]any{"prompt_tokens_details": details, "prompt_tokens": r.PromptTokens, "completion_tokens": r.CompletionTokens, "total_tokens": r.PromptTokens + r.CompletionTokens, "truncated_tokens": r.TruncatedTokens}
-}
-
 // Delay the first event until input validation and prefill have succeeded.
-// This leaves HTTP status codes available for a rejected request.
+// This leaves HTTP status codes available for a rejected request. The event
+// bytes themselves come from protocol.ChatStream; this type only writes,
+// flushes and owns the SSE headers.
 type eventStream struct {
-	w         http.ResponseWriter
-	id, model string
-	// requestID is echoed in the final chunk and in a failure event so a
-	// client can correlate the stream without exposing its content.
-	requestID string
-	created   int64
-	started   bool
+	w       http.ResponseWriter
+	inner   *protocol.ChatStream
+	started bool
 }
 
 func NewEventStream(w http.ResponseWriter, model string) *eventStream {
+	return NewEventStreamWithID(w, model, "")
+}
+
+// NewEventStreamWithID fixes the correlation id before the first event, so the
+// terminal chunk and a failure event always carry it.
+func NewEventStreamWithID(w http.ResponseWriter, model, requestID string) *eventStream {
 	now := time.Now()
-	return &eventStream{w: w, model: model, id: fmt.Sprintf("chatcmpl-%d", now.UnixNano()), created: now.Unix()}
+	return &eventStream{w: w, inner: protocol.NewChatStream(fmt.Sprintf("chatcmpl-%d", now.UnixNano()), model, requestID, now.Unix())}
 }
 
-func (s *eventStream) send(data []byte) error {
-	if _, err := fmt.Fprintf(s.w, "data: %s\n\n", data); err != nil {
-		return err
-	}
-	return http.NewResponseController(s.w).Flush()
-}
+// Started reports whether the stream has emitted its first event. A handler
+// uses it to decide between an SSE failure event and a JSON error response.
+func (s *eventStream) Started() bool { return s.started }
 
-func (s *eventStream) chunk(delta any, reason any, counts map[string]any) error {
-	choices := []any{}
-	if counts == nil {
-		choices = append(choices, map[string]any{"index": 0, "delta": delta, "finish_reason": reason})
-	}
-	frame := map[string]any{"object": "chat.completion.chunk", "model": s.model, "id": s.id, "created": s.created, "choices": choices}
-	if reason != nil && s.requestID != "" {
-		frame["request_id"] = s.requestID
-	}
-	if counts != nil {
-		frame["usage"] = counts
-	}
-	data, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	return s.send(data)
-}
+func (s *eventStream) write(events [][]byte) error { return writeSSE(s.w, events) }
 
 func (s *eventStream) start() error {
 	if s.started {
 		return nil
 	}
 	s.started = true
-	s.w.Header().Set("Content-Type", "text/event-stream")
-	s.w.Header().Set("Cache-Control", "no-store")
-	s.w.Header().Set("X-Accel-Buffering", "no")
-	s.w.Header().Set("X-Content-Type-Options", "nosniff")
-	return s.chunk(map[string]string{"role": "assistant", "content": ""}, nil, nil)
+	events, err := s.inner.Start()
+	if err != nil {
+		return err
+	}
+	setSSEHeaders(s.w)
+	return s.write(events)
 }
 
 func (s *eventStream) content(text string) error {
 	if err := s.start(); err != nil {
 		return err
 	}
-	return s.chunk(map[string]string{"content": text}, nil, nil)
+	events, err := s.inner.Content(text)
+	if err != nil {
+		return err
+	}
+	return s.write(events)
 }
 
 func (s *eventStream) Finish(result contracts.Result, includeUsage bool) {
-	if s.start() != nil || s.chunk(map[string]string{}, result.FinishReason, nil) != nil {
+	if s.start() != nil {
 		return
 	}
-	if includeUsage && s.chunk(nil, nil, usage(result)) != nil {
-		return
-	}
-	s.send([]byte("[DONE]"))
+	s.write(s.inner.Finish(toProtocolResult(result), includeUsage))
 }
 
 func (s *eventStream) failure() {
-	body := map[string]any{"error": map[string]any{"type": "server_error", "message": "inference interrupted", "param": nil, "code": nil}}
-	if s.requestID != "" {
-		body["request_id"] = s.requestID
-	}
-	data, err := json.Marshal(body)
-	if err != nil {
-		return
-	}
-	s.send(data)
+	s.write([][]byte{s.inner.Failure()})
 }
 
-// A call is a pair of deltas so clients can correlate arguments by index.
+// Call is a pair of deltas so clients can correlate arguments by index.
 // Never split or expose unvalidated model syntax as assistant content.
 func (s *eventStream) Call(index int, call contracts.ToolCall) error {
 	if err := s.start(); err != nil {
 		return err
 	}
-	send := func(delta map[string]any) error {
-		delta["index"] = index
-		return s.chunk(map[string]any{"tool_calls": []any{delta}}, nil, nil)
-	}
-	if err := send(map[string]any{"id": call.ID, "type": "function", "function": map[string]string{"name": call.Function.Name, "arguments": ""}}); err != nil {
+	events, err := s.inner.Call(index, toProtocolToolCall(call))
+	if err != nil {
 		return err
 	}
-	return send(map[string]any{"function": map[string]string{"arguments": call.Function.Arguments}})
+	return s.write(events)
+}
+
+// setSSEHeaders marks a response as an unbuffered event stream.
+func setSSEHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+// writeSSE writes encoded events and flushes after each one.
+func writeSSE(w http.ResponseWriter, events [][]byte) error {
+	for _, event := range events {
+		if len(event) == 0 {
+			continue
+		}
+		if _, err := w.Write(event); err != nil {
+			return err
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
