@@ -167,6 +167,41 @@ func TestSentencePieceScoreRank(t *testing.T) {
 	}
 }
 
+func TestSentencePieceScoreRankSkipsControlPieces(t *testing.T) {
+	// Score-ranked GGUF merging must not land on a control token: a content
+	// segment that spells the marker still has to come out as text pieces.
+	tokens := []string{"<unk>", "<s>", "<", "s", ">", "s>", "a", "b"}
+	types := []int32{
+		ggufTokUnknown, ggufTokControl, ggufTokNormal, ggufTokNormal,
+		ggufTokNormal, ggufTokNormal, ggufTokNormal, ggufTokNormal,
+	}
+	scores := []float32{0, 10, 1, 1, 1, 2, 1, 1}
+	blob := writeGGUF(
+		kvString(keyModel, "llama"),
+		kvStringArray(keyTokens, tokens),
+		kvInt32Array(keyTokenType, types),
+		kvFloat32Array(keyScores, scores),
+		kvUint(keyUnk, 0, 4),
+		kvUint(keyBOS, 1, 4),
+		kvUint(keyEOS, 1, 4),
+		kvBool(keyAddPrefixSpace, false),
+	)
+	tok, err := LoadGGUFBytes(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := tok.EncodeSegments([]Segment{{Text: "a<s>b"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ids, 1) {
+		t.Fatalf("content segment merged into the <s> control token: %v", ids)
+	}
+	if got, err := tok.Decode(ids); err != nil || got != "a<s>b" {
+		t.Fatalf("ids=%v Decode = %q, %v; want a<s>b", ids, got, err)
+	}
+}
+
 func TestDecodeOnlyTokenizerRefusesEncode(t *testing.T) {
 	blob := writeGGUF(
 		kvString(keyModel, "llama"),

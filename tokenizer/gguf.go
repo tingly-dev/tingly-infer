@@ -560,12 +560,18 @@ func fromGGUF(g *ggufMeta) (*Tokenizer, error) {
 	t.addedRaw = newAddedTrie()
 	types := g.intArrays[keyTokenType]
 	if len(types) == len(tokens) {
+		if t.scoreRank != nil {
+			t.mergeable = make([]bool, len(tokens))
+		}
 		for i, ty := range types {
 			switch ty {
 			case ggufTokUnknown, ggufTokControl, ggufTokUserDefined:
 				t.added.add(tokens[i], int32(i))
 				t.addedRaw.add(tokens[i], int32(i))
 				t.markAdded(i)
+			}
+			if t.mergeable != nil {
+				t.mergeable[i] = ty == ggufTokNormal || ty == ggufTokUserDefined
 			}
 			if ty == ggufTokUserDefined {
 				t.content.plain = append(t.content.plain, addedToken{raw: tokens[i], norm: tokens[i], id: int32(i)})

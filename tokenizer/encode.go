@@ -268,6 +268,40 @@ func (t *Tokenizer) encodeSPM(text string, addBOS, parseSpecial, atStart bool) (
 	return out, nil
 }
 
+// greedyBPE encodes a gap whose vocabulary is entirely USER_DEFINED pieces:
+// SentencePiece matches the longest user-defined piece at each position, with
+// byte fallback for a rune that no piece covers.
+func (t *Tokenizer) greedyBPE(gap string) []int {
+	var ids []int
+	for i := 0; i < len(gap); {
+		if id, n := t.greedy.match(gap, i); n > 0 {
+			ids = append(ids, int(id))
+			i += n
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(gap[i:])
+		if size == 0 {
+			size = 1
+		}
+		piece := gap[i : i+size]
+		if id, ok := t.vocab[piece]; ok {
+			ids = append(ids, int(id))
+		} else if t.byteFallback {
+			for _, b := range []byte(piece) {
+				id, ok := t.vocab[t.bytePiece[b]]
+				if !ok {
+					id = t.unkID
+				}
+				ids = append(ids, int(id))
+			}
+		} else {
+			ids = append(ids, int(t.unkID))
+		}
+		i += size
+	}
+	return ids
+}
+
 // appendSPMGap BPEs one already-normalized SPM gap. When the Metaspace
 // pre-tokenizer splits, each ▁-delimited run is BPE'd separately.
 func (t *Tokenizer) appendSPMGap(out []int, gap string, sc *mergeScratch) []int {
@@ -325,15 +359,20 @@ func runeAt(s string, i int, r rune) string {
 }
 
 // bpe turns one normalized SPM gap into ids: per-rune initial symbols (with
-// byte fallback for out-of-vocab runes), then the merge core.
+// byte fallback for out-of-vocab runes), then the merge core. A model whose
+// pieces are all USER_DEFINED (InternLM3) is encoded by SentencePiece as a
+// greedy longest match instead.
 func (t *Tokenizer) bpe(gap string, sc *mergeScratch) []int {
 	if gap == "" {
 		return nil
 	}
+	if t.spmGreedy {
+		return t.greedyBPE(gap)
+	}
 	syms := make([]string, 0, len(gap))
 	for i, r := range gap {
 		s := runeAt(gap, i, r)
-		if _, ok := t.vocab[s]; ok {
+		if id, ok := t.vocab[s]; ok && t.textPiece(id) {
 			syms = append(syms, s)
 			continue
 		}

@@ -246,12 +246,27 @@ func (t *Tokenizer) mergeSymbols(syms []string, sc *mergeScratch) []string {
 // concatenated token.
 func (t *Tokenizer) mergeRank(li, ri int32, left, right, both string) (int32, bool) {
 	if t.scoreRank != nil {
-		if id, ok := t.vocab[both]; ok && int(id) < len(t.scoreRank) {
-			return t.scoreRank[id], true
+		id, ok := t.vocab[both]
+		if !ok || int(id) >= len(t.scoreRank) {
+			return 0, false
 		}
-		return 0, false
+		if t.mergeable != nil && (int(id) >= len(t.mergeable) || !t.mergeable[id]) {
+			return 0, false
+		}
+		return t.scoreRank[id], true
 	}
 	return t.merges.rank(li, ri, left, right)
+}
+
+// textPiece reports whether a score-ranked vocab id may stand for content
+// text. Control, unknown, unused and byte pieces are excluded so neither a
+// merge nor a single-rune lookup can turn user text into a marker or byte id;
+// those ids stay reachable through the added-token and byte-fallback paths.
+func (t *Tokenizer) textPiece(id int32) bool {
+	if t.mergeable == nil {
+		return true
+	}
+	return int(id) < len(t.mergeable) && t.mergeable[id]
 }
 
 // appendByteLevel appends one pretoken's ids: honor ignore_merges (a whole

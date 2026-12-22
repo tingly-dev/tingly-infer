@@ -26,8 +26,8 @@ import (
 //   - TestTokenizerConformance runs against local GGUF checkpoints named by
 //     environment variables, because the checkpoints are not in the repo.
 //   - TestTokenizerJSONConformance runs weight-free from tokenizer-only HF
-//     files (tokenizer.json + tokenizer_config.json) resolved from the shared
-//     HF cache. assets.json pins repo/revision/sha256 and the fetch script
+//     files (tokenizer.json or tokenizer.model plus tokenizer_config.json)
+//     resolved from the shared HF cache. assets.json pins repo/revision/sha256 and the fetch script
 //     downloads only those files. It skips cleanly when the files are absent.
 //
 // Every reference records the HF-decoded text alongside the ids, so tokenizer
@@ -107,13 +107,33 @@ type tokenReference struct {
 	Replay               []string          `json:"replay"`
 	ChatDeclined         map[string]string `json:"chat_declined"`
 	Generator            struct {
-		Python     string `json:"python"`
-		Tokenizers string `json:"tokenizers"`
-		Jinja2     string `json:"jinja2"`
+		Python        string `json:"python"`
+		Tokenizers    string `json:"tokenizers"`
+		SentencePiece string `json:"sentencepiece"`
+		Tiktoken      string `json:"tiktoken"`
+		Jinja2        string `json:"jinja2"`
+		Format        string `json:"format"`
 	} `json:"generator"`
 	Source map[string]any               `json:"source"`
 	Text   map[string]tokenRefEntry     `json:"text"`
 	Chat   map[string]tokenChatRefEntry `json:"chat"`
+}
+
+// oracleVersion reports which reference generator produced the ids: the
+// tokenizers library version for tokenizer.json references, or the format's own
+// library version for the .model loaders.
+func oracleVersion(ref tokenReference) string {
+	g := ref.Generator
+	switch {
+	case g.Tokenizers != "":
+		return "tokenizers " + g.Tokenizers
+	case g.SentencePiece != "":
+		return "sentencepiece " + g.SentencePiece
+	case g.Tiktoken != "":
+		return "tiktoken " + g.Tiktoken
+	default:
+		return g.Format
+	}
 }
 
 // tokenizerAssetManifest mirrors internal/model/testdata/tokenizer/assets.json
@@ -159,6 +179,13 @@ var tokenTargets = []tokenTarget{
 	{"qwen2.5-0.5b-instruct", "qwen2.5-0.5b-instruct.json", []string{"TINGLY_QWEN"}},
 	{"qwen3-0.6b", "qwen3-0.6b.json", []string{"TINGLY_QWEN3"}},
 	{"smollm2-135m-instruct", "smollm2-135m-instruct.json", []string{"TINGLY_SMOL_Q4", "TINGLY_SMOL_Q8", "TINGLY_SMOL"}},
+}
+
+// tokenGGUFTargets checks a real GGUF checkpoint's embedded tokenizer metadata
+// against a committed tokenizer-only reference without going through Resolve
+// (some checkpoints carry chat templates the Go renderer does not compile).
+var tokenGGUFTargets = []tokenTarget{
+	{"mellum2.1-12b-instruct", "mellum2.1-12b-instruct.json", []string{"TINGLY_MELLUM2"}},
 }
 
 func readTokenJSON(t *testing.T, path string, dst any) {
@@ -568,6 +595,105 @@ func TestTokenizerConformance(t *testing.T) {
 	}
 }
 
+// TestTokenizerGGUFReference checks a real GGUF checkpoint's embedded tokenizer
+// metadata against the same committed tokenizer-only reference the JSON path
+// uses. It deliberately avoids Resolve: a checkpoint may embed a chat template
+// the Go renderer does not compile, while its tokenizer metadata is still
+// exactly what the GGUF conformance path must reproduce.
+func TestTokenizerGGUFReference(t *testing.T) {
+	var corpus tokenCorpus
+	readTokenJSON(t, "testdata/tokenizer/corpus.json", &corpus)
+	if corpus.Schema != 1 {
+		t.Fatalf("unsupported corpus schema %d", corpus.Schema)
+	}
+	ran := 0
+	for _, target := range tokenGGUFTargets {
+		target := target
+		path := firstEnv(target.env...)
+		if path == "" {
+			t.Run(target.model, func(t *testing.T) {
+				t.Skipf("set %s to the local GGUF", strings.Join(target.env, " or "))
+			})
+			continue
+		}
+		ran++
+		t.Run(target.model, func(t *testing.T) {
+			var ref tokenReference
+			readTokenJSON(t, "testdata/tokenizer/"+target.ref, &ref)
+			if ref.Schema != 1 || ref.Model != target.model {
+				t.Fatalf("reference %s: schema %d model %q", target.ref, ref.Schema, ref.Model)
+			}
+			tok, err := tokenizer.Load(path)
+			if err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if tok.PreTokenizerDecline() != "" {
+				t.Fatalf("unexpected pre-tokenizer decline: %s", tok.PreTokenizerDecline())
+			}
+			t.Logf("pre=%s vocab=%d reference tokenizers=%s", tok.PreTokenizerName(), tok.Size(), ref.Generator.Tokenizers)
+
+			exact, mismatch, declined := 0, 0, 0
+			decodeExact, decodeTotal := 0, 0
+			byCategory := map[string][2]int{}
+			count := func(category string, equal bool) {
+				tally := byCategory[category]
+				if equal {
+					exact++
+					tally[0]++
+				} else {
+					mismatch++
+					tally[1]++
+				}
+				byCategory[category] = tally
+			}
+			checkCase := func(category, label, text string, got, want []int, decoded string) {
+				idsOK := compareIDs(t, tok, label, text, got, want)
+				decOK := compareDecode(t, tok, label, want, decoded)
+				decodeTotal++
+				if decOK {
+					decodeExact++
+				}
+				count(category, idsOK && decOK)
+			}
+			for _, testCase := range corpus.TextCases {
+				want, ok := ref.Text[testCase.ID]
+				if !ok {
+					t.Fatalf("reference lacks text case %q", testCase.ID)
+				}
+				got, err := tok.Encode(testCase.Text, false)
+				if err != nil {
+					t.Fatalf("%s: %v", testCase.ID, err)
+				}
+				checkCase(testCase.Category, "text/"+testCase.ID, testCase.Text, got, want.IDs, want.Decoded)
+			}
+			for _, testCase := range corpus.ChatCases {
+				if reason, ok := ref.ChatDeclined[testCase.ID]; ok {
+					declined++
+					t.Logf("chat/%s: reference chat template declined: %s", testCase.ID, reason)
+					continue
+				}
+				want, ok := ref.Chat[testCase.ID]
+				if !ok {
+					t.Fatalf("reference lacks chat case %q", testCase.ID)
+				}
+				got, err := tok.Encode(want.Rendered, false)
+				if err != nil {
+					t.Fatalf("%s: %v", testCase.ID, err)
+				}
+				checkCase(testCase.Category, "chat/"+testCase.ID, want.Rendered, got, want.IDs, want.Decoded)
+			}
+			var categories []string
+			for category := range byCategory {
+				categories = append(categories, category)
+			}
+			summarizeTokenRun(t, exact, mismatch, declined, categories, byCategory, decodeExact, decodeTotal)
+		})
+	}
+	if ran == 0 {
+		t.Skipf("no GGUF tokenizer selected (set TINGLY_MELLUM2)")
+	}
+}
+
 func fileSHA256(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -612,8 +738,9 @@ func cachedTokenizerAssets(t *testing.T, target tokenizerAsset) (string, bool) {
 }
 
 // TestTokenizerJSONConformance validates the public tokenizer package straight
-// from tokenizer-only HF files (tokenizer.json + tokenizer_config.json, no GGUF
-// or weights) against the committed references. Files are resolved offline
+// from tokenizer-only HF files (tokenizer.json, or a SentencePiece/tiktoken
+// tokenizer.model, plus tokenizer_config.json; no GGUF or weights) against the
+// committed references. Files are resolved offline
 // from the shared HF cache; fetch them with script/tokenizer/fetch (task
 // tokenizer:fetch). Subtests skip cleanly when a target is not cached.
 func TestTokenizerJSONConformance(t *testing.T) {
@@ -641,16 +768,27 @@ func TestTokenizerJSONConformance(t *testing.T) {
 			if ref.Schema != 1 || ref.Model != target.Model {
 				t.Fatalf("reference %s: schema %d model %q", target.Ref, ref.Schema, ref.Model)
 			}
-			tok, err := tokenizer.Load(dir)
+			// Load the format the manifest pins. The cached snapshot directory
+			// may hold files from other downloads (for example a tokenizer.json
+			// fetched by unrelated tooling), so tokenizer.Load's directory
+			// preference is not enough to guarantee the .model loader is what
+			// this target exercises.
+			var tok *tokenizer.Tokenizer
+			var err error
+			if target.Files["tokenizer.model"] != "" {
+				tok, err = tokenizer.LoadModel(dir)
+			} else {
+				tok, err = tokenizer.Load(dir)
+			}
 			if err != nil {
 				t.Fatalf("load tokenizer from %s: %v", dir, err)
 			}
 			if tok.PreTokenizerDecline() != "" {
 				t.Fatalf("tokenizer declined: %s", tok.PreTokenizerDecline())
 			}
-			t.Logf("repo=%s revision=%s pre=%s vocab=%d chat_template=%s reference tokenizers=%s",
+			t.Logf("repo=%s revision=%s pre=%s vocab=%d chat_template=%s reference oracle=%s",
 				target.Repo, target.Revision, tok.PreTokenizerName(), tok.Size(),
-				ref.Source["chat_template_sha256"], ref.Generator.Tokenizers)
+				ref.Source["chat_template_sha256"], oracleVersion(ref))
 
 			exact, mismatch, declined := 0, 0, 0
 			decodeExact, decodeTotal := 0, 0
@@ -718,7 +856,7 @@ func TestTokenizerJSONConformance(t *testing.T) {
 // names the tool-replay cases that were rendered.
 func checkTokenReferenceComplete(t *testing.T, ref tokenReference, model, refName string, corpus tokenCorpus, corpusSHA string) {
 	t.Helper()
-	if ref.Schema != 1 || ref.Model != model || ref.Generator.Tokenizers == "" {
+	if ref.Schema != 1 || ref.Model != model || (ref.Generator.Tokenizers == "" && ref.Generator.Format == "") {
 		t.Fatalf("reference %s: schema %d model %q generator %+v", refName, ref.Schema, ref.Model, ref.Generator)
 	}
 	if got, _ := ref.Source["corpus_sha256"].(string); got != corpusSHA {
@@ -819,14 +957,25 @@ func TestTokenizerReferencesComplete(t *testing.T) {
 				t.Fatalf("duplicate manifest target model=%q ref=%q", target.Model, target.Ref)
 			}
 			seenModel[target.Model], seenRef[target.Ref] = true, true
-			if target.Files["tokenizer.json"] == "" || target.Files["tokenizer_config.json"] == "" {
-				t.Fatalf("manifest target %s must pin tokenizer.json and tokenizer_config.json", target.Model)
+			tokenizerJSON := target.Files["tokenizer.json"]
+			tokenizerModel := target.Files["tokenizer.model"]
+			if target.Files["tokenizer_config.json"] == "" {
+				t.Fatalf("manifest target %s must pin tokenizer_config.json", target.Model)
+			}
+			if (tokenizerJSON == "") == (tokenizerModel == "") {
+				t.Fatalf("manifest target %s must pin exactly one of tokenizer.json or tokenizer.model", target.Model)
 			}
 			var ref tokenReference
 			readTokenJSON(t, "testdata/tokenizer/"+target.Ref, &ref)
 			checkTokenReferenceComplete(t, ref, target.Model, target.Ref, corpus, corpusSHA)
-			if got, _ := ref.Source["tokenizer_json_sha256"].(string); got != target.Files["tokenizer.json"] {
-				t.Fatalf("reference %s tokenizer.json sha %q, manifest pins %q", target.Ref, got, target.Files["tokenizer.json"])
+			if tokenizerJSON != "" {
+				if got, _ := ref.Source["tokenizer_json_sha256"].(string); got != tokenizerJSON {
+					t.Fatalf("reference %s tokenizer.json sha %q, manifest pins %q", target.Ref, got, tokenizerJSON)
+				}
+			} else {
+				if got, _ := ref.Source["tokenizer_model_sha256"].(string); got != tokenizerModel {
+					t.Fatalf("reference %s tokenizer.model sha %q, manifest pins %q", target.Ref, got, tokenizerModel)
+				}
 			}
 			if got, _ := ref.Source["tokenizer_config_sha256"].(string); got != target.Files["tokenizer_config.json"] {
 				t.Fatalf("reference %s tokenizer_config.json sha %q, manifest pins %q", target.Ref, got, target.Files["tokenizer_config.json"])

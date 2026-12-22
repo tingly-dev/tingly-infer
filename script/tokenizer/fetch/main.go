@@ -144,8 +144,12 @@ func validateManifest(m *manifest) error {
 		if len(t.Files) == 0 {
 			return fmt.Errorf("%s: no tokenizer files listed", t.Model)
 		}
-		if t.Files["tokenizer.json"] == "" || t.Files["tokenizer_config.json"] == "" {
-			return fmt.Errorf("%s: manifest must pin tokenizer.json and tokenizer_config.json", t.Model)
+		if t.Files["tokenizer_config.json"] == "" {
+			return fmt.Errorf("%s: manifest must pin tokenizer_config.json", t.Model)
+		}
+		tokenizerJSON, tokenizerModel := t.Files["tokenizer.json"], t.Files["tokenizer.model"]
+		if (tokenizerJSON == "") == (tokenizerModel == "") {
+			return fmt.Errorf("%s: manifest must pin exactly one of tokenizer.json or tokenizer.model", t.Model)
 		}
 		for name, sum := range t.Files {
 			if !safeFile(name) {

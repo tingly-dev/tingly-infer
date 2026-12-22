@@ -1,6 +1,7 @@
 package tokenizer
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -69,6 +70,10 @@ type Tokenizer struct {
 	idToPiece []string         // id -> piece, len == max id + 1
 	merges    mergeTable       // BPE merge ranks
 	scoreRank []int32          // SPM score-based merge priority when no merges list
+	// mergeable marks the ids a score-ranked merge may produce. Control,
+	// unknown, unused and byte pieces are excluded so content text can never
+	// be merged into a special-marker id; nil accepts every vocab piece.
+	mergeable []bool
 
 	// Byte-level pipeline.
 	byteEncoder  [256]rune
@@ -94,6 +99,8 @@ type Tokenizer struct {
 	stripLeadingSpace int // leading spaces the decoder strips from the whole sequence
 	metaspace         metaspace
 	spaceToMarker     bool // normalizer maps the literal space to ▁
+	spmGreedy         bool // all non-special pieces are USER_DEFINED: greedy longest match
+	greedy            *addedTrie
 
 	special      SpecialTokens
 	added        *addedTrie // every added token by its raw surface (marker scan)
@@ -107,27 +114,37 @@ type Tokenizer struct {
 }
 
 // Load loads a tokenizer from path. A directory is read as tokenizer.json
-// (plus its sibling tokenizer_config.json); a file starting with the GGUF
-// magic is read as a GGUF checkpoint's embedded tokenizer metadata; any other
-// file is parsed as tokenizer.json.
+// (plus its sibling tokenizer_config.json) when present, otherwise as a
+// SentencePiece/tiktoken tokenizer.model. A file starting with the GGUF magic
+// is read as a GGUF checkpoint's embedded tokenizer metadata; a JSON file is
+// read as tokenizer.json; any other file is read as a tokenizer.model.
 func Load(path string) (*Tokenizer, error) {
 	st, err := os.Stat(path)
 	if err == nil && st.IsDir() {
-		return LoadJSON(path)
+		if _, err := os.Stat(filepath.Join(path, "tokenizer.json")); err == nil {
+			return LoadJSON(path)
+		}
+		return LoadModel(path)
 	}
 	if err == nil && st.Mode().IsRegular() {
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, err
 		}
-		var magic [4]byte
-		_, readErr := io.ReadFull(f, magic[:])
+		var head [64]byte
+		n, readErr := io.ReadFull(f, head[:])
 		f.Close()
-		if readErr == nil && string(magic[:]) == "GGUF" {
-			return LoadGGUF(path)
+		if readErr == nil || errors.Is(readErr, io.ErrUnexpectedEOF) || errors.Is(readErr, io.EOF) {
+			buf := head[:n]
+			if bytes.HasPrefix(buf, []byte("GGUF")) {
+				return LoadGGUF(path)
+			}
+			if trimmed := bytes.TrimLeft(buf, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
+				return LoadJSON(path)
+			}
 		}
 	}
-	return LoadJSON(path)
+	return LoadModel(path)
 }
 
 // LoadJSON reads tokenizer.json at path (or path/tokenizer.json for a
