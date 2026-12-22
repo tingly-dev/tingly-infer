@@ -20,10 +20,12 @@ CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强�
 
 ## macOS 原生能力
 
-macOS 自带的推理能力不需要权重或动态库，也不经过 HTTP。第一项是 Apple Vision 文字识别，公共包为 `apple`，根包提供 `infer.NewNativeOCR`、`infer.NativeCapabilities` 与对应类型别名。
+macOS 自带的推理能力不需要权重或动态库，也不经过 HTTP。公共包 `apple` 已接入 Apple Vision 文字识别与 AVSpeechSynthesizer 语音合成，根包提供 `infer.NewNativeOCR`、`infer.NewNativeSpeech`、`infer.NativeCapabilities` 与对应类型别名。
 
 ```go
-caps := infer.NativeCapabilities() // [{"name":"apple-vision.ocr","available":true,...}]
+caps := infer.NativeCapabilities()
+// [{"name":"apple-vision.ocr","available":true,...},
+//  {"name":"apple-avspeech.tts","available":true,...}]
 engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
     Languages: []string{"en-US", "zh-Hans"},       // 省略则用 Vision 默认顺序
     Level:     infer.NativeOCRLevelAccurate,        // 零值 accurate，fast 更快
@@ -37,7 +39,21 @@ for _, line := range result.Lines {
 
 `Lines` 保持 Vision 的观察顺序，`Text()` 以换行连接；`Box` 为归一化坐标（左下原点）。参数在 `New` 时校验，不支持的语言在 macOS 12+ 直接返回 `ErrNativeInvalidParam` 并列出支持项。`Engine` 默认最多两个并发原生调用，`context` 取消立即返回，已开始的识别在后台跑完才归还槽位。`NewWithRecognizer` 可注入假实现，用于 Linux 与 TB 单测。
 
-原生 OCR 不是模型，不进入 Manager 的准入、KV 与 LRU；调用方持有 Engine 并把它接到 TB 自己的协议。真机验证用 `go test -run TestVision ./apple` 或 `go run ./script/appleocr -image ...`；分工、候选能力（TTS/STT 等）与许可边界见 [macOS 原生能力](.design/apple-native.md)。
+```go
+speech, err := infer.NewNativeSpeech(infer.NativeSpeechOptions{
+    Language: "en-US", // 或 Voice: "com.apple.voice.compact.en-US.Samantha"
+    Rate:     0.5,     // 0 表示默认
+})
+if err != nil { return err } // 非 macOS: ErrNativeUnsupported；框架缺失: ErrNativeUnavailable；语音/语言未安装: ErrNativeInvalidParam
+audio, err := speech.Synthesize(ctx, "Hello from Tingly Infer.")
+if err != nil { return err } // ErrNativeSynthesis；context 取消或超时返回对应错误
+wav := audio.WAV() // 16-bit PCM RIFF/WAVE；audio.Samples 是交错 PCM
+voices, err := speech.Voices(ctx)
+```
+
+TTS 的 `Voice` 与 `Language` 互斥，未安装的语音或语言在 `NewNativeSpeech` 时直接返回 `ErrNativeInvalidParam`；单次文本上限 16 KiB。合成在锁定 OS 线程上泵 run loop，缓冲经 `objc.NewBlock` 回调，完成以 `AVSpeechSynthesizerDelegate` 的 `didFinishSpeechUtterance:` 为准；`context` 取消或默认 2 分钟超时会停止合成并归还并发槽。
+
+原生 OCR 与 TTS 都不是模型，不进入 Manager 的准入、KV 与 LRU；调用方持有 Engine 并把它接到 TB 自己的协议。真机验证用 `go test -run 'TestVision|TestSpeech' ./apple`、`go run ./script/appleocr -image ...` 或 `go run ./script/applesay -text ... -out ...`；分工、候选能力（STT 等）与许可边界见 [macOS 原生能力](.design/apple-native.md)。
 
 ## 嵌入调用
 

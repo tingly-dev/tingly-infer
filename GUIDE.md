@@ -296,7 +296,37 @@ go run ./script/appleocr -image eval/fixtures/ocr-invoice-en.png
 go run ./script/appleocr -image eval/fixtures/ocr-receipt-zh.png -lang zh-Hans,en-US -json
 ```
 
-限制：观察是文本区域而不是版面行，阅读顺序不保证；不读 EXIF 方向；取消只保证调用方及时返回，已开始的原生识别会跑完；关键字段仍需人工复核。与 VLM 路径的分工和候选能力（TTS/STT 等）见 [macOS 原生能力](.design/apple-native.md)。
+限制：观察是文本区域而不是版面行，阅读顺序不保证；不读 EXIF 方向；取消只保证调用方及时返回，已开始的原生识别会跑完；关键字段仍需人工复核。与 VLM 路径的分工、语音合成与候选能力（STT 等）见 [macOS 原生能力](.design/apple-native.md)。
+
+### macOS 原生语音合成（Apple AVSpeechSynthesizer）
+
+系统语音合成同样不需要权重、动态库或下载。`infer.NewNativeSpeech` 把文本写成 16-bit PCM 或 WAV，可指定已安装的系统语音、语言、语速、音高与音量；输出由 TB 自行映射成对外协议，Infer 不新增 HTTP 端点。
+
+```go
+speech, err := infer.NewNativeSpeech(infer.NativeSpeechOptions{
+    Language: "en-US", // 或 Voice: "com.apple.voice.compact.en-US.Samantha"
+    Rate:     0.5,     // 0 表示默认
+})
+if err != nil { /* ErrNativeUnsupported / ErrNativeUnavailable / ErrNativeInvalidParam */ }
+audio, err := speech.Synthesize(ctx, "Hello from Tingly Infer.")
+if err != nil { /* ErrNativeSynthesis；context 取消或超时返回对应错误 */ }
+fmt.Println(audio.SampleRate, audio.Channels, audio.Duration(), audio.Voice)
+os.WriteFile("hello.wav", audio.WAV(), 0o644)
+voices, err := speech.Voices(ctx) // 已安装语音的快照
+```
+
+`infer.NativeCapabilities()` 会同时报告 `apple-vision.ocr` 与 `apple-avspeech.tts`；非 macOS 构建两项都是 `available=false`，`NewNativeSpeech` 返回 `ErrNativeUnsupported`。`Voice` 与 `Language` 互斥，未安装的语音或语言在 `NewNativeSpeech` 时直接返回 `ErrNativeInvalidParam`。单次文本上限 16 KiB，长文本需要调用方切分。
+
+在 macOS 真机上验证：
+
+```sh
+go test -count=1 -v -run 'TestSpeech' ./apple
+go run ./script/applesay -voices
+go run ./script/applesay -text "Hello from Tingly Infer. This is Apple speech synthesis." -out hello.wav
+go run ./script/applesay -text-file speech.txt -lang en-US -rate 0.45 -json -out speech.wav
+```
+
+`-text-file` 的文件需小于 `infer.NativeSpeechMaxTextBytes`（16 KiB）；更长的文本要由调用方切分后多次调用。预期生成可播放的 WAV，并打印采样率、声道数、时长与实际语音。限制：音色取决于系统已安装语音，公开 API 不提供 Siri/个人语音；不支持 SSML、逐词时间戳与流式 PCM；`Rate`/`Pitch`/`Volume` 的零值表示默认值。AVFoundation 的缓冲与 delegate 事件依赖 run loop，实现会锁定 OS 线程并泵当前线程的 run loop；若某个 macOS 版本只投递到进程主队列，非主 goroutine 调用可能超时，这一行为仍需真机验证。与 llama.cpp Qwen3-TTS 的分工见 [macOS 原生能力](.design/apple-native.md#与-llamacpp-tts-的分工)。
 
 ## 音频输入（语音理解）
 

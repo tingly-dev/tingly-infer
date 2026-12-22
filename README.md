@@ -137,6 +137,7 @@ func main() {
 | Vision | llama.cpp mtmd through an mmproj projector; image blocks, OpenAI `image_url` data URIs, capability reporting. | [Vision input](GUIDE.md#图像输入视觉理解) |
 | OCR and documents | GLM-OCR (Qwen3-VL-2B and Qwen2.5-VL-3B available) through the same mtmd path: `task ocr` reads one image, and the `ocr` eval suite covers English, Chinese and simple tables. | [OCR](GUIDE.md#ocrglm-ocr) |
 | macOS native OCR | Apple Vision through the public `apple` package: no weights, no download and no HTTP; `infer.NewNativeOCR` returns text, confidence and boxes, and `infer.NativeCapabilities()` reports `apple-vision.ocr`. | [macOS native](.design/apple-native.md) |
+| macOS native speech | AVSpeechSynthesizer through the public `apple` package: system voices, no weights, no download and no HTTP; `infer.NewNativeSpeech` returns interleaved 16-bit PCM plus `WAV()`, can list voices and reports `apple-avspeech.tts`. | [macOS native](.design/apple-native.md#与-llamacpp-tts-的分工) |
 | Audio | mtmd audio projectors; pure-Go WAV and MP3 decoding; OpenAI `input_audio`. | [Audio input](GUIDE.md#音频输入语音理解) |
 | Speech to text | Whisper ggml models through whisper.cpp; WAV/MP3 decoding, language detection, segment timestamps and `/v1/audio/transcriptions`; each instance runs in a supervised worker. | [Speech to text](GUIDE.md#语音转文字whisper) |
 | Embeddings and rerank | `/v1/embeddings` with L2-normalized vectors; `/v1/rerank` cosine ranking (embedding-based, not a cross-encoder). | [Embeddings](GUIDE.md#嵌入模型与-v1embeddings) · [Rerank](.design/generation.md#重排-v1rerank) |

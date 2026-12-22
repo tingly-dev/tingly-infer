@@ -137,6 +137,7 @@ func main() {
 | 视觉 | llama.cpp mtmd + mmproj；image 内容块、OpenAI `image_url` data URI、能力上报。 | [图像输入](GUIDE.md#图像输入视觉理解) |
 | OCR 与文档 | GLM-OCR（备选 Qwen3-VL-2B / Qwen2.5-VL-3B）走同一条 mtmd 路径：`task ocr` 读取单张图片，`ocr` 评测套件覆盖英文、中文与简单表格。 | [OCR](GUIDE.md#ocrglm-ocr) |
 | macOS 原生 OCR | 经公共 `apple` 包接入 Apple Vision：无权重、无下载、无 HTTP；`infer.NewNativeOCR` 返回文本、置信度与包围盒，`infer.NativeCapabilities()` 上报 `apple-vision.ocr`。 | [macOS 原生](.design/apple-native.md) |
+| macOS 原生语音合成 | 经公共 `apple` 包接入 AVSpeechSynthesizer：系统语音、无权重、无下载、无 HTTP；`infer.NewNativeSpeech` 返回交错 16-bit PCM 与 `WAV()`，可列出语音，能力名为 `apple-avspeech.tts`。 | [macOS 原生](.design/apple-native.md#与-llamacpp-tts-的分工) |
 | 音频 | mtmd 音频投影；纯 Go WAV 与 MP3 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
 | 语音转文字 | Whisper ggml 模型经 whisper.cpp；WAV/MP3 解码、语言识别、分段时戳与 `/v1/audio/transcriptions`；每个实例运行在受监管 worker 中。 | [语音转文字](GUIDE.md#语音转文字whisper) |
 | 嵌入与重排 | `/v1/embeddings` 返回 L2 归一化向量；`/v1/rerank` 按余弦排序（基于嵌入，不是 cross-encoder）。 | [嵌入](GUIDE.md#嵌入模型与-v1embeddings) · [重排](.design/generation.md#重排-v1rerank) |
