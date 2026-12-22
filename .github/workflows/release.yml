@@ -94,6 +94,18 @@ jobs:
           tag="$(go run ./script/release -print-docker-tag -version "$VERSION")"
           echo "docker_tag=$tag" >> "$GITHUB_OUTPUT"
 
+  # The archives job always builds and self-verifies dist (script/release
+  # re-extracts every archive and re-hashes it), so a pull request still proves
+  # the archives build. Only tag runs and manual dispatches upload the artifact:
+  # a tag run's publish and verify download it to create and check the GitHub
+  # release, and a manual dispatch keeps the old "download dist from the run"
+  # use. Pull requests and branch pushes have no consumer, and uploading ~52 MB
+  # per run for nobody exhausted the Actions artifact storage quota, which failed
+  # this job with "Failed to CreateArtifact" before the upload could succeed.
+  # Keep the upload gated on the consumer, not on the build. The upload keeps the
+  # default retention: tag runs are rare, and 90 days is what lets "Re-run failed
+  # jobs" reuse the artifact on an older release run; the PR uploads were the
+  # quota pressure, not the tag ones.
   archives:
     needs: version
     runs-on: ubuntu-latest
@@ -105,7 +117,9 @@ jobs:
           cache: true
       - name: Build archives, SHA256SUMS and manifest.json
         run: go run ./script/release -out dist -version "$VERSION"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload archives
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist
@@ -204,10 +218,14 @@ jobs:
   # assets a partial upload left on the release. Any missing archive,
   # SHA256SUMS or manifest.json, or an asset whose size differs from the built
   # file, fails the job; a green publish therefore always means a complete
-  # release.
+  # release. A skipped publish is excluded: that happens when `images` failed
+  # (or the tag gate did not apply), so no release was ever meant to exist, and
+  # running anyway would fail with "release not found" and blame verification
+  # for an image build failure. `always()` still covers a publish that ran and
+  # failed, which is the case worth inspecting.
   verify:
     needs: publish
-    if: always() && github.ref_type == 'tag'
+    if: always() && github.ref_type == 'tag' && needs.publish.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

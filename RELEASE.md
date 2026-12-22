@@ -156,10 +156,14 @@ task serve CONFIG=config/qwen-0.5b.yaml
 
 1. 通过 `script/check` 按顺序运行快速检查：`fmt`、`generated`、`tidy`、`docs`、`vet`、`cross`、`test` 各占一个步骤（与本地 `task check` / `go run ./script/check all` 是同一组命令，说明见 [script/check/README.md](script/check/README.md)）；
 2. `version` 任务用发布脚本的同一映射解析 Docker 标签；版本无法映射成合法标签时在这里直接失败，不会进入后续构建；
-3. 用发布脚本构建四个平台的归档并上传为构建产物；
+3. 每次运行（推送、标签与 PR）都用发布脚本构建四个平台的归档；归档的自检在脚本内部完成，只有标签运行与手动触发（`workflow_dispatch`）把 `dist` 上传为构建产物（见下节）；
 4. 构建 `slim` 与 `cpu` 两个镜像，使用第 2 步解析出的标签，标签推送时登录 GHCR 并推送；
-5. `v*` 标签通过后发布归档、`SHA256SUMS` 和 `manifest.json`：release 已存在时 `gh release upload --clobber` 整份替换，不存在时 `gh release create --verify-tag` 新建；随后只读权限的 `verify` job 用 `-check-release` 列出 release 资产，核对四个归档、`SHA256SUMS` 和 `manifest.json` 是否齐全且大小与构建产物一致。
+5. `v*` 标签通过后发布归档、`SHA256SUMS` 和 `manifest.json`：release 已存在时 `gh release upload --clobber` 整份替换，不存在时 `gh release create --verify-tag` 新建；随后只读权限的 `verify` job 用 `-check-release` 列出 release 资产，核对四个归档、`SHA256SUMS` 和 `manifest.json` 是否齐全且大小与构建产物一致。`verify` 在 `publish` 成功或失败后都会运行（失败的 publish 正是要检查对象），但 `publish` 被跳过时（例如镜像构建失败）不会运行，避免用“release not found”掩盖真正的失败原因。
 
 Go 模块由 `actions/setup-go` 缓存。镜像构建使用 buildx 的 GitHub Actions 缓存，模型与运行库下载在镜像层缓存命中时不会重复发生。
+
+### 构建产物与配额
+
+归档构建在每次运行中都会执行，并且 `script/release` 会重新解压每个归档、逐文件核对摘要，因此 PR 依靠这一步证明归档仍然正确，而不是依靠事后下载构建产物。`dist` 只作为标签运行与手动触发（`workflow_dispatch`）的构建产物上传：标签运行的 `publish` 与 `verify` 会下载它来创建并核对 release，手动触发则保留在运行页下载归档的用法。PR 与分支推送的上传没有消费者，却会持续占用 Actions 构建产物存储配额（PR #173 的 `archives` job 就是以 `Failed to CreateArtifact: Artifact storage quota has been hit` 失败，与归档是否正确无关）。上传保留默认的 90 天：标签运行本来就少，较长的保留期让发布失败一周以后仍可以“重新运行失败的 job”直接复用这份产物；`if-no-files-found: error` 保证上传的那次运行不会把空产物当成功，PR 运行则由脚本自身的解压核对负责。
 
 发布流程里的所有 action（第一方 `actions/*` 与第三方都一样）固定到完整提交 SHA，避免上游把版本标签移到新代码后，以 `packages: write` 权限运行未经审查的代码。`.github/dependabot.yml` 每周为 `github-actions` 和 `gomod` 打开成组的小版本与补丁更新，并改写 SHA 旁的 `# vX.Y.Z` 注释；新增或升级 action 时保持 SHA 固定，不要改回 `@vN` 形式。
