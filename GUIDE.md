@@ -266,7 +266,35 @@ task eval SUITE=ocr COMPARE=1       # 与已提交基线比较
 
 `task eval` 从安装目录（`tingly-infer setup --model qwen2.5-vl-3b`）或本地 HF 缓存解析固定文件；`task ocr:fetch` 也写入同一个 hfcache 缓存，因此两者默认可以复用。若文件放在其它位置（例如上面的 `.local/qwen2.5-vl-3b/`），运行评测时导出 `TINGLY_VL` 和 `TINGLY_VL_MMPROJ`，或在 `task eval` 的 `--` 后传 `--model qwen2.5-vl-3b` 并设置这两个变量。
 
-CPU 可以运行，但 3B 模型的视觉预填充与解码明显慢于 GPU；小图片、`MAX_TOKENS` 限制和较高的上下文（默认 4096）即可完成一次 OCR。GPU 后端（CUDA/Metal/Vulkan）建议用于批量或低延迟场景。Qwen2.5-VL 是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度的文字与简单表格效果好，也能读中文，但可能重排表格单元格、归一化标点或在模糊扫描上生成看似合理的字段；生产环境的票据/表单抽取应与专用 OCR 引擎对比并人工复核低置信字段。模型选择与限制见[模型目录](.design/models.md#本地模型目录与内存指引)和[评测套件](eval/suites/README.md)。
+CPU 可以运行，但 3B 模型的视觉预填充与解码明显慢于 GPU；小图片、`MAX_TOKENS` 限制和较高的上下文（默认 4096）即可完成一次 OCR。GPU 后端（CUDA/Metal/Vulkan）建议用于批量或低延迟场景。Qwen2.5-VL 是通用视觉语言模型，不是版面分析专用的 OCR 引擎：干净、高对比度的文字与简单表格效果好，也能读中文，但可能重排表格单元格、归一化标点或在模糊扫描上生成看似合理的字段；生产环境的票据/表单抽取应与专用 OCR 引擎对比并人工复核低置信字段。macOS 上可直接使用系统 Vision 识别器，见下文。模型选择与限制见[模型目录](.design/models.md#本地模型目录与内存指引)和[评测套件](eval/suites/README.md)。
+
+### macOS 原生 OCR（Apple Vision）
+
+macOS 自带文字识别，不需要权重、动态库或下载，适合截图、票据字段和低延迟场景。Infer 通过公共 `apple` 包接入，`CGO_ENABLED=0` 不变，也不新增 HTTP 端点；TB 直接调用根包的 Go API 并自行提供对外协议。
+
+```go
+engine, err := infer.NewNativeOCR(infer.NativeOCROptions{
+    Languages: []string{"en-US", "zh-Hans"},
+    Level:     infer.NativeOCRLevelAccurate, // 零值即 accurate；fast 更快
+})
+if err != nil { /* ErrNativeUnsupported / ErrNativeUnavailable / ErrNativeInvalidParam */ }
+result, err := engine.RecognizeBytes(ctx, pngBytes)
+fmt.Println(result.Text())
+for _, line := range result.Lines {
+    fmt.Println(line.Confidence, line.Box, line.Text)
+}
+```
+
+`infer.NativeCapabilities()` 返回 `apple-vision.ocr` 是否可用；非 macOS 构建会明确报告 `available=false`，`NewNativeOCR` 返回 `ErrNativeUnsupported`。`Box` 是 Vision 的归一化坐标（左下原点）。在 macOS 真机上可直接用命令行验证：
+
+```sh
+go test -count=1 -v -run 'TestVision' ./apple
+go run ./script/appleocr -capabilities
+go run ./script/appleocr -image eval/fixtures/ocr-invoice-en.png
+go run ./script/appleocr -image eval/fixtures/ocr-receipt-zh.png -lang zh-Hans,en-US -json
+```
+
+限制：观察是文本区域而不是版面行，阅读顺序不保证；不读 EXIF 方向；取消只保证调用方及时返回，已开始的原生识别会跑完；关键字段仍需人工复核。与 VLM 路径的分工和候选能力（TTS/STT 等）见 [macOS 原生能力](.design/apple-native.md)。
 
 ## 音频输入（语音理解）
 

@@ -136,6 +136,7 @@ func main() {
 | 思考 | 按请求设置思考预算；thinking、text、tool_use 块，带 Anthropic 停止原因与分项用量。 | [Anthropic 对齐](.design/gateway-usage.md#anthropic-messages-对齐) |
 | 视觉 | llama.cpp mtmd + mmproj；image 内容块、OpenAI `image_url` data URI、能力上报。 | [图像输入](GUIDE.md#图像输入视觉理解) |
 | OCR 与文档 | Qwen2.5-VL-3B 走同一条 mtmd 路径：`task ocr` 读取单张图片，`ocr` 评测套件覆盖英文、中文与简单表格。 | [OCR](GUIDE.md#ocrqwen25-vl) |
+| macOS 原生 OCR | 经公共 `apple` 包接入 Apple Vision：无权重、无下载、无 HTTP；`infer.NewNativeOCR` 返回文本、置信度与包围盒，`infer.NativeCapabilities()` 上报 `apple-vision.ocr`。 | [macOS 原生](.design/apple-native.md) |
 | 音频 | mtmd 音频投影；纯 Go WAV 与 MP3 解码；OpenAI `input_audio`。 | [音频输入](GUIDE.md#音频输入语音理解) |
 | 语音转文字 | Whisper ggml 模型经 whisper.cpp；WAV/MP3 解码、语言识别、分段时戳与 `/v1/audio/transcriptions`；每个实例运行在受监管 worker 中。 | [语音转文字](GUIDE.md#语音转文字whisper) |
 | 嵌入与重排 | `/v1/embeddings` 返回 L2 归一化向量；`/v1/rerank` 按余弦排序（基于嵌入，不是 cross-encoder）。 | [嵌入](GUIDE.md#嵌入模型与-v1embeddings) · [重排](.design/generation.md#重排-v1rerank) |
