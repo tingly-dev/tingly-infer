@@ -18,15 +18,15 @@ func (t *Tokenizer) Decode(ids []int) (string, error) {
 // DecodeContinuation decodes ids that continue an existing sequence, so the
 // whole-sequence leading-space strip does not apply.
 func (t *Tokenizer) DecodeContinuation(ids []int) (string, error) {
-	return t.decode(ids, false)
+	return t.decode(ids, 0)
 }
 
 // DecodePiece decodes one id without sequence-level leading-space handling.
 func (t *Tokenizer) DecodePiece(id int) (string, error) {
-	return t.decode([]int{id}, false)
+	return t.decode([]int{id}, 0)
 }
 
-func (t *Tokenizer) decode(ids []int, stripLeading bool) (string, error) {
+func (t *Tokenizer) decode(ids []int, stripLeading int) (string, error) {
 	if t.mode == modeByteLevel {
 		return t.decodeByteLevel(ids)
 	}
@@ -51,8 +51,8 @@ func (t *Tokenizer) decode(ids []int, stripLeading bool) (string, error) {
 	}
 	flush()
 	out := sb.String()
-	if stripLeading {
-		out = strings.TrimPrefix(out, " ")
+	if stripLeading > 0 {
+		out = strings.TrimPrefix(out, strings.Repeat(" ", stripLeading))
 	}
 	return out, nil
 }
@@ -112,13 +112,15 @@ func (t *Tokenizer) TokenText(id int) []byte {
 // non-empty text, so the concatenated output equals Decode of all ids. A
 // Stream is for one generation and is not safe for concurrent use.
 type Stream struct {
-	t       *Tokenizer
-	held    []byte
-	started bool
+	t            *Tokenizer
+	held         []byte
+	pendingStrip int // leading spaces still to strip, from stripLeadingSpace
 }
 
 // NewStream starts a streaming decode of one generation's ids.
-func (t *Tokenizer) NewStream() *Stream { return &Stream{t: t} }
+func (t *Tokenizer) NewStream() *Stream {
+	return &Stream{t: t, pendingStrip: t.stripLeadingSpace}
+}
 
 // Write adds one generated id and returns the text that is now complete.
 func (s *Stream) Write(id int) (string, error) {
@@ -149,11 +151,14 @@ func (s *Stream) emit(text string) string {
 	if text == "" {
 		return ""
 	}
-	if !s.started {
-		s.started = true
-		if s.t.stripLeadingSpace && text[0] == ' ' {
-			text = strings.TrimPrefix(text, " ")
+	if s.pendingStrip > 0 {
+		trimmed := strings.TrimLeft(text, " ")
+		if removed := len(text) - len(trimmed); removed >= s.pendingStrip {
+			s.pendingStrip = 0
+		} else {
+			s.pendingStrip -= removed
 		}
+		text = trimmed
 	}
 	return text
 }

@@ -557,22 +557,25 @@ func fromGGUF(g *ggufMeta) (*Tokenizer, error) {
 	}
 
 	t.added = newAddedTrie()
+	t.addedRaw = newAddedTrie()
 	types := g.intArrays[keyTokenType]
 	if len(types) == len(tokens) {
 		for i, ty := range types {
 			switch ty {
 			case ggufTokUnknown, ggufTokControl, ggufTokUserDefined:
 				t.added.add(tokens[i], int32(i))
+				t.addedRaw.add(tokens[i], int32(i))
 				t.markAdded(i)
 			}
 			if ty == ggufTokUserDefined {
-				t.content.plain = append(t.content.plain, addedToken{tokens[i], int32(i)})
+				t.content.plain = append(t.content.plain, addedToken{raw: tokens[i], norm: tokens[i], id: int32(i)})
 			}
 		}
 	} else {
 		for _, id := range []int{t.special.BOS, t.special.EOS, t.special.Pad} {
 			if id >= 0 && id < len(tokens) {
 				t.added.add(tokens[id], int32(id))
+				t.addedRaw.add(tokens[id], int32(id))
 				t.markAdded(id)
 			}
 		}
@@ -606,7 +609,9 @@ func setupGGUFSPM(t *Tokenizer, g *ggufMeta, tokens []string) {
 	if v, ok := g.uint(keyAddPrefixSpace); ok {
 		t.prependSpace = v != 0
 	}
-	t.stripLeadingSpace = t.prependSpace
+	if t.prependSpace {
+		t.stripLeadingSpace = 1
+	}
 }
 
 func setupGGUFByteLevel(t *Tokenizer, g *ggufMeta) {
@@ -632,6 +637,15 @@ func (t *Tokenizer) applyPreConfig(cfg preConfig) {
 	t.normForm = cfg.normForm
 	t.normOn = cfg.normOn
 	t.ignoreMerges = cfg.ignoreMerges
+	if cfg.seq != "" {
+		splits, digits, ok := compileSequencePreset(cfg.seq)
+		if !ok {
+			t.preShape = shapeUnknown
+			t.preDecline = fmt.Sprintf("GGUF tokenizer.ggml.pre=%q names a multi-stage pipeline this build cannot compile", cfg.name)
+			return
+		}
+		t.seqSplits, t.seqDigits = splits, digits
+	}
 }
 
 // setGGUFRstrip restores the AddedToken.rstrip flag GGUF does not carry for

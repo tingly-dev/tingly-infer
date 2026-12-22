@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -76,6 +77,8 @@ type Tokenizer struct {
 	preShape     splitShape
 	preName      string
 	preDecline   string
+	seqSplits    []*regexp.Regexp // compiled stages for a multi-stage pre-tokenizer
+	seqDigits    bool             // shapeDeepSeek splits each digit individually
 
 	// SentencePiece byte-fallback pipeline.
 	byteFallback      bool
@@ -84,11 +87,14 @@ type Tokenizer struct {
 	unkPiece          string
 	unkID             int32
 	prependSpace      bool
-	stripLeadingSpace bool
+	stripLeadingSpace int // leading spaces the decoder strips from the whole sequence
 	metaspace         metaspace
+	spaceToMarker     bool // normalizer maps the literal space to ▁
 
 	special      SpecialTokens
-	added        *addedTrie
+	added        *addedTrie // every added token by its raw surface (marker scan)
+	addedRaw     *addedTrie // added tokens matched before normalization
+	addedNorm    *addedTrie // added tokens matched after normalization (normalized surface)
 	rstrip       map[int32]bool
 	lstrip       map[int32]bool
 	isAdded      []bool

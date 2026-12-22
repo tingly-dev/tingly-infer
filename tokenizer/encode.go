@@ -50,7 +50,7 @@ func (t *Tokenizer) EncodeSegments(segs []Segment, addBOS bool) ([]int, error) {
 			return nil, err
 		}
 		out = append(out, ids...)
-		stripNext = t.endsInRstrip(text, t.trieFor(seg.Special)) || stripNext && text == ""
+		stripNext = t.endsInRstrip(text, t.markerTrie(seg.Special)) || stripNext && text == ""
 	}
 	return out, nil
 }
@@ -69,7 +69,7 @@ func (t *Tokenizer) trimLstripBoundaries(segs []Segment) []string {
 		return texts
 	}
 	for k := range segs {
-		trie := t.trieFor(segs[k].Special)
+		trie := t.markerTrie(segs[k].Special)
 		if trie == nil {
 			continue
 		}
@@ -119,53 +119,94 @@ func (t *Tokenizer) encodeAt(text string, addBOS, parseSpecial, atStart bool) ([
 	return t.encodeSPM(text, addBOS, parseSpecial, atStart)
 }
 
-// encodeByteLevel splits text on added tokens, then normalizes, pre-tokenizes
-// and byte-level-BPEs each gap.
+// encodePart is either an added token (id >= 0) or an already-normalized gap
+// of text (id < 0).
+type encodePart struct {
+	id   int32
+	text string
+}
+
+// splitAdded mirrors Hugging Face's AddedVocabulary: tokens with
+// normalized=false are matched in the raw text, each surviving chunk is
+// normalized, and tokens with normalized=true are matched in the normalized
+// chunk afterwards. Gap texts come back already normalized, so callers must
+// not normalize again. atStart reports whether text begins at the start of the
+// whole prompt, which drives the Metaspace "first" prepend rule.
+func (t *Tokenizer) splitAdded(text string, special, atStart bool) []encodePart {
+	rawTrie, normTrie := t.encTries(special)
+	var parts []encodePart
+	gapStart := 0
+	first := atStart
+	i := 0
+	for rawTrie != nil && i < len(text) {
+		id, n := rawTrie.match(text, i)
+		if n == 0 {
+			_, sz := decodeRuneSize(text[i:])
+			i += sz
+			continue
+		}
+		end := t.trimmedGapEnd(text, gapStart, i, id)
+		t.appendGap(&parts, text[gapStart:end], first, normTrie)
+		parts = append(parts, encodePart{id: id})
+		i = t.afterAdded(text, id, i+n)
+		gapStart = i
+		first = false
+	}
+	t.appendGap(&parts, text[gapStart:], first, normTrie)
+	return parts
+}
+
+// appendGap normalizes one raw chunk and appends its normalized-token splits
+// and text gaps in order. normTrie is nil when the tokenizer has no
+// normalized=true added tokens, so the second scan is skipped.
+func (t *Tokenizer) appendGap(parts *[]encodePart, raw string, atStart bool, normTrie *addedTrie) {
+	if raw == "" {
+		return
+	}
+	norm := t.normalizeChunk(raw, atStart)
+	start := 0
+	i := 0
+	for normTrie != nil && i < len(norm) {
+		id, n := normTrie.match(norm, i)
+		if n == 0 {
+			_, sz := decodeRuneSize(norm[i:])
+			i += sz
+			continue
+		}
+		if i > start {
+			*parts = append(*parts, encodePart{id: -1, text: norm[start:i]})
+		}
+		*parts = append(*parts, encodePart{id: id})
+		i += n
+		start = i
+	}
+	if start < len(norm) {
+		*parts = append(*parts, encodePart{id: -1, text: norm[start:]})
+	}
+}
+
+// encodeByteLevel splits text on added tokens, then pre-tokenizes and
+// byte-level-BPEs each gap.
 func (t *Tokenizer) encodeByteLevel(text string, addBOS, parseSpecial bool) ([]int, error) {
 	var out []int
 	if addBOS && t.special.BOS >= 0 {
 		out = append(out, t.special.BOS)
 	}
 	sc := &mergeScratch{}
-	gapStart := 0
-	emitGap := func(start, end int) error {
-		if end <= start {
-			return nil
+	for _, part := range t.splitAdded(text, parseSpecial, true) {
+		if part.id >= 0 {
+			out = append(out, int(part.id))
+			continue
 		}
-		gap := text[start:end]
-		if t.normOn {
-			gap = t.normForm.String(gap)
-		}
-		for _, seg := range t.digitSegments(gap) {
+		for _, seg := range t.digitSegments(part.text) {
 			for _, piece := range t.splitPre(seg) {
 				var err error
 				out, err = t.appendByteLevel(out, piece, sc)
 				if err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
-		return nil
-	}
-
-	trie := t.trieFor(parseSpecial)
-	i := 0
-	for trie != nil && i < len(text) {
-		if id, n := trie.match(text, i); n > 0 {
-			end := t.trimmedGapEnd(text, gapStart, i, id)
-			if err := emitGap(gapStart, end); err != nil {
-				return nil, err
-			}
-			out = append(out, int(id))
-			i = t.afterAdded(text, id, i+n)
-			gapStart = i
-			continue
-		}
-		_, sz := decodeRuneSize(text[i:])
-		i += sz
-	}
-	if err := emitGap(gapStart, len(text)); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
@@ -207,56 +248,53 @@ func (t *Tokenizer) encodeSPM(text string, addBOS, parseSpecial, atStart bool) (
 		out = append(out, t.special.BOS)
 	}
 	sc := &mergeScratch{}
-	gapStart := 0
-	emitGap := func(start, end int) {
-		if end <= start {
-			return
-		}
-		gap := t.normalizeGap(text[start:end], atStart && start == 0)
-		if !t.metaspace.split {
-			out = append(out, t.bpe(gap, sc)...)
-			return
-		}
-		for len(gap) > 0 {
-			n := strings.Index(gap[1:], spaceMarker) + 1
-			if n == 0 {
-				n = len(gap)
-			}
-			out = append(out, t.bpe(gap[:n], sc)...)
-			gap = gap[n:]
-		}
-	}
-	trie := t.trieFor(parseSpecial)
-	i := 0
-	for trie != nil && i < len(text) {
-		if id, n := trie.match(text, i); n > 0 {
-			end := t.trimmedGapEnd(text, gapStart, i, id)
-			emitGap(gapStart, end)
-			out = append(out, int(id))
-			i = t.afterAdded(text, id, i+n)
-			gapStart = i
+	for _, part := range t.splitAdded(text, parseSpecial, atStart) {
+		if part.id >= 0 {
+			out = append(out, int(part.id))
 			continue
 		}
-		_, sz := decodeRuneSize(text[i:])
-		i += sz
+		out = t.appendSPMGap(out, part.text, sc)
 	}
-	emitGap(gapStart, len(text))
 	return out, nil
 }
 
-// normalizeGap replaces ASCII spaces with ▁ and applies the SentencePiece
-// dummy prefix / Metaspace prepend rule.
-func (t *Tokenizer) normalizeGap(s string, atStart bool) string {
+// appendSPMGap BPEs one already-normalized SPM gap. When the Metaspace
+// pre-tokenizer splits, each ▁-delimited run is BPE'd separately.
+func (t *Tokenizer) appendSPMGap(out []int, gap string, sc *mergeScratch) []int {
+	if !t.metaspace.split {
+		return append(out, t.bpe(gap, sc)...)
+	}
+	for len(gap) > 0 {
+		n := strings.Index(gap[1:], spaceMarker) + 1
+		if n == 0 {
+			n = len(gap)
+		}
+		out = append(out, t.bpe(gap[:n], sc)...)
+		gap = gap[n:]
+	}
+	return out
+}
+
+// normalizeChunk applies the model's normalizer to one chunk of raw text:
+// Unicode normalization, the space -> ▁ mapping, and the SentencePiece dummy
+// prefix rule.
+func (t *Tokenizer) normalizeChunk(s string, atStart bool) string {
+	if t.mode == modeSPM {
+		if t.normOn {
+			s = t.normForm.String(s)
+		}
+		s = strings.ReplaceAll(s, " ", spaceMarker)
+		switch {
+		case t.prependSpace:
+			s = spaceMarker + s
+		case strings.HasPrefix(s, spaceMarker):
+		case t.metaspace.prepend == metaspaceAlways, t.metaspace.prepend == metaspaceFirst && atStart:
+			s = spaceMarker + s
+		}
+		return s
+	}
 	if t.normOn {
 		s = t.normForm.String(s)
-	}
-	s = strings.ReplaceAll(s, " ", spaceMarker)
-	switch {
-	case t.prependSpace:
-		s = spaceMarker + s
-	case strings.HasPrefix(s, spaceMarker):
-	case t.metaspace.prepend == metaspaceAlways, t.metaspace.prepend == metaspaceFirst && atStart:
-		s = spaceMarker + s
 	}
 	return s
 }
@@ -451,7 +489,11 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend, spaceToMarker boo
 				return norm.NFC, false, false, false, errors.New("tokenizer: malformed normalizer Replace pattern")
 			}
 		}
-		if pat.String != " " && pat.Regex != " " && pat.Regex != `\s` {
+		// Only the literal ASCII space is implemented: that is what
+		// normalizeChunk and normalizeAddedSurface replace. A regex \s pattern
+		// spans all Unicode whitespace, so it declines instead of being
+		// silently applied to spaces only.
+		if pat.String != " " && pat.Regex != " " {
 			return norm.NFC, false, false, false, fmt.Errorf("tokenizer: unsupported normalizer Replace pattern %s", string(node.Pattern))
 		}
 		return norm.NFC, false, false, pat.String == " " || pat.Regex == " ", nil

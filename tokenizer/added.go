@@ -64,30 +64,45 @@ func (t *addedTrie) match(text string, pos int) (int32, int) {
 	return bestID, bestLen
 }
 
-// addedToken is one added_tokens entry: its surface form and id.
+// addedToken is one added_tokens entry. raw is the surface as written; norm is
+// the surface matched after normalization (equal to raw unless normalized is
+// set). normalized selects which encoding stage matches it.
 type addedToken struct {
-	text string
-	id   int32
+	raw        string
+	norm       string
+	id         int32
+	normalized bool
 }
 
 // contentVocab is the added vocabulary a content segment is matched against.
 // Its zero value matches nothing; SetContentMarkers fills it.
 type contentVocab struct {
 	plain []addedToken    // non-special added tokens
-	trie  *addedTrie      // plain minus the template's markers; nil matches nothing
-	ids   map[int32]bool  // ids present in trie
+	raw   *addedTrie      // plain minus markers, matched before normalization
+	norm  *addedTrie      // plain minus markers, matched after normalization
+	ids   map[int32]bool  // ids present in raw or norm
 	kept  map[string]bool // markers left literal, for MarkersKept
 }
 
 func (c *contentVocab) matches(id int32) bool { return c.ids[id] }
 
-// trieFor returns the added vocabulary encode matches text against: every added
-// token for a special segment, the content vocabulary otherwise.
-func (t *Tokenizer) trieFor(special bool) *addedTrie {
+// encTries returns the added-token tries encoding matches a segment against,
+// split by whether the token is matched before or after normalization.
+func (t *Tokenizer) encTries(special bool) (raw, norm *addedTrie) {
+	if special {
+		return t.addedRaw, t.addedNorm
+	}
+	return t.content.raw, t.content.norm
+}
+
+// markerTrie is the raw-surface union of every added token. It is used to
+// detect template markers (which are written literally) and for the lstrip and
+// rstrip boundary rules; normalized tokens are always strip-free.
+func (t *Tokenizer) markerTrie(special bool) *addedTrie {
 	if special {
 		return t.added
 	}
-	return t.content.trie
+	return t.content.raw
 }
 
 // SetContentMarkers lets content segments (EncodeSegments' Special: false)
@@ -110,13 +125,17 @@ func (t *Tokenizer) SetContentMarkers(sources ...string) {
 		}
 	}
 	c := &t.content
-	c.trie, c.ids, c.kept = newAddedTrie(), map[int32]bool{}, map[string]bool{}
+	c.raw, c.norm, c.ids, c.kept = newAddedTrie(), newAddedTrie(), map[int32]bool{}, map[string]bool{}
 	for _, a := range c.plain {
-		if markers[a.id] && strings.TrimFunc(a.text, unicode.IsSpace) != "" {
-			c.kept[a.text] = true
+		if markers[a.id] && strings.TrimFunc(a.raw, unicode.IsSpace) != "" {
+			c.kept[a.raw] = true
 			continue
 		}
-		c.trie.add(a.text, a.id)
+		if a.normalized {
+			c.norm.add(a.norm, a.id)
+		} else {
+			c.raw.add(a.raw, a.id)
+		}
 		c.ids[a.id] = true
 	}
 }

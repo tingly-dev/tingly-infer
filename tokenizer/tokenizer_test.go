@@ -568,7 +568,7 @@ func TestLoadRejectsMalformed(t *testing.T) {
 		`{"model":{"type":"BPE","vocab":{"a":0,"b":0}}}`,
 		`{"model":{"type":"BPE","vocab":{"a":0},"merges":["nospace"]}}`,
 		`{"model":{"type":"BPE","vocab":{"a":0}},"added_tokens":[{"id":1,"content":"x","single_word":true}]}`,
-		`{"model":{"type":"BPE","vocab":{"a":0}},"added_tokens":[{"id":1,"content":"x","normalized":true}]}`,
+		`{"model":{"type":"BPE","vocab":{"a":0}},"added_tokens":[{"id":1,"content":"x","normalized":true,"lstrip":true}]}`,
 	}
 	for _, raw := range badJSON {
 		if _, err := LoadJSONBytes([]byte(raw)); err == nil {
