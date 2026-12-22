@@ -171,9 +171,13 @@ func hugePNG(width, height uint32) []byte {
 	var chunk bytes.Buffer
 	chunk.WriteString("IHDR")
 	chunk.Write(ihdr)
-	binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	length := make([]byte, 4)
+	binary.BigEndian.PutUint32(length, uint32(len(ihdr)))
+	buf.Write(length)
 	buf.Write(chunk.Bytes())
-	binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(chunk.Bytes()))
+	sum := make([]byte, 4)
+	binary.BigEndian.PutUint32(sum, crc32.ChecksumIEEE(chunk.Bytes()))
+	buf.Write(sum)
 	return buf.Bytes()
 }
 
