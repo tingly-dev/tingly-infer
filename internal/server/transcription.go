@@ -3,17 +3,13 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/protocol"
 )
 
 // SpeechRequest is one transcribe call. Audio is the encoded WAV or MP3 file;
@@ -56,158 +52,25 @@ var ErrAudioTooLarge = errors.New("audio input too large")
 
 // MaxSpeechBytes bounds one encoded upload before the runtime's own limit.
 // OpenAI documents 25 MB; matching it keeps the development surface honest.
-const MaxSpeechBytes = 25 << 20
-
-// speechFields lists the accepted multipart fields. srt and vtt are
-// deliberately absent: they are valid OpenAI response formats this server
-// does not render, so response_format rejects them by name.
-var speechFields = map[string]bool{
-	"file": true, "model": true, "language": true, "prompt": true,
-	"response_format": true, "temperature": true, "translate": true,
-}
-
-// transcribeForm is one parsed multipart transcription request.
-type transcribeForm struct {
-	Model          string
-	Language       string
-	Prompt         string
-	ResponseFormat string
-	Translate      *bool
-	Temperature    float64
-	Audio          []byte
-	Filename       string
-}
-
-// readTranscribeForm streams the multipart body without spooling it to disk.
-// The file part is capped before the runtime decodes it, so an oversized
-// upload never allocates decoded samples.
-func readTranscribeForm(w http.ResponseWriter, r *http.Request) (transcribeForm, error) {
-	var out transcribeForm
-	r.Body = http.MaxBytesReader(w, r.Body, MaxSpeechBytes+(1<<20))
-	mr, err := r.MultipartReader()
-	if err != nil {
-		return out, invalid("", "expected multipart/form-data: %v", err)
-	}
-	seen := make(map[string]bool, len(speechFields))
-	for {
-		p, err := mr.NextPart()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return out, decodeError(err)
-		}
-		name := p.FormName()
-		if !speechFields[name] {
-			p.Close()
-			return out, &APIError{Status: 400, Message: "unsupported parameter: " + name, Param: name, Code: "unsupported_parameter"}
-		}
-		if seen[name] {
-			p.Close()
-			return out, invalid(name, "%s is specified more than once", name)
-		}
-		seen[name] = true
-		if name == "file" {
-			data, err := readSpeechFile(p)
-			p.Close()
-			if err != nil {
-				return out, err
-			}
-			out.Audio, out.Filename = data, p.FileName()
-			continue
-		}
-		text, err := readFormText(p, name)
-		p.Close()
-		if err != nil {
-			return out, err
-		}
-		switch name {
-		case "model":
-			out.Model = strings.TrimSpace(text)
-		case "language":
-			out.Language = strings.TrimSpace(text)
-		case "prompt":
-			out.Prompt = text
-		case "response_format":
-			out.ResponseFormat = strings.ToLower(strings.TrimSpace(text))
-		case "translate":
-			v, err := strconv.ParseBool(strings.TrimSpace(text))
-			if err != nil {
-				return out, invalid(name, "translate must be true or false")
-			}
-			out.Translate = &v
-		case "temperature":
-			v, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-			if err != nil || v < 0 || v > 1 {
-				return out, invalid(name, "temperature must be a number in [0,1]")
-			}
-			out.Temperature = v
-		}
-	}
-	if len(out.Audio) == 0 {
-		return out, invalid("file", "file is required")
-	}
-	if out.Model == "" {
-		return out, invalid("model", "model is required")
-	}
-	switch out.ResponseFormat {
-	case "", "json":
-		out.ResponseFormat = "json"
-	case "text":
-	case "verbose_json":
-	case "srt", "vtt":
-		return out, &APIError{Status: 400, Param: "response_format", Code: "unsupported_parameter",
-			Message: fmt.Sprintf("response_format %q is not supported yet; use json, text or verbose_json", out.ResponseFormat)}
-	default:
-		return out, invalid("response_format", "response_format %q is not supported; use json, text or verbose_json", out.ResponseFormat)
-	}
-	return out, nil
-}
-
-func readSpeechFile(p *multipart.Part) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(p, MaxSpeechBytes+1))
-	if err != nil {
-		return nil, decodeError(err)
-	}
-	if len(b) > MaxSpeechBytes {
-		return nil, &APIError{Status: http.StatusRequestEntityTooLarge, Param: "file",
-			Message: fmt.Sprintf("file exceeds %d MiB", MaxSpeechBytes>>20)}
-	}
-	if len(b) == 0 {
-		return nil, invalid("file", "file is empty")
-	}
-	return b, nil
-}
+const MaxSpeechBytes = protocol.MaxSpeechBytes
 
 // writeTranscription renders one successful result in the requested shape.
 // verbose_json carries the segment timings the runtime reports; the score
 // fields whisper.cpp fills are not exposed, so they are zero.
 func writeTranscription(w http.ResponseWriter, result SpeechResult, format string) {
-	if result.Task == "" {
-		result.Task = "transcribe"
+	body, contentType, err := protocol.EncodeTranscription(toProtocolSpeechResult(result), format)
+	if err != nil {
+		respond(w, 500, errorBody(500, contracts.ErrBackend.Error(), "", ""))
+		return
 	}
-	switch format {
-	case "text":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(200)
-		io.WriteString(w, result.Text)
-	case "verbose_json":
-		segments := make([]map[string]any, len(result.Segments))
-		for i, s := range result.Segments {
-			segments[i] = map[string]any{
-				"id": i, "seek": 0, "start": s.Start.Seconds(), "end": s.End.Seconds(),
-				"text": s.Text, "tokens": []int{}, "temperature": 0,
-				"avg_logprob": 0, "compression_ratio": 0, "no_speech_prob": 0,
-			}
-		}
-		respond(w, 200, map[string]any{
-			"task": result.Task, "language": result.Language, "duration": result.Audio.Seconds(),
-			"text": result.Text, "segments": segments,
-		})
-	default:
-		respond(w, 200, map[string]any{"text": result.Text})
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(200)
+	if contentType == "application/json" {
+		w.Write(append(body, '\n'))
+		return
 	}
+	w.Write(body)
 }
 
 // writeTranscriptionError maps a speech failure to the endpoint's status.
@@ -216,14 +79,14 @@ func writeTranscription(w http.ResponseWriter, result SpeechResult, format strin
 func writeTranscriptionError(w http.ResponseWriter, r *http.Request, trace *observe.Trace, err error) {
 	fail := func(status int, msg string) { respond(w, status, errorBodyID(status, msg, "", "", trace.ID())) }
 	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
-		fail(http.StatusGatewayTimeout, "request deadline exceeded")
+		fail(protocol.StatusGatewayTimeout, "request deadline exceeded")
 		return
 	}
 	if r.Context().Err() != nil {
 		return
 	}
 	if errors.Is(err, ErrAudioTooLarge) {
-		fail(http.StatusRequestEntityTooLarge, err.Error())
+		fail(protocol.StatusRequestEntityTooLarge, err.Error())
 		return
 	}
 	if errors.Is(err, scheduler.ErrBusy) {
@@ -235,9 +98,8 @@ func writeTranscriptionError(w http.ResponseWriter, r *http.Request, trace *obse
 		fail(500, contracts.ErrBackend.Error())
 		return
 	}
-	var api *APIError
-	if errors.As(err, &api) {
-		fail(api.Status, api.Message)
+	if pe, ok := protocolError(err); ok {
+		fail(pe.Status, pe.Message)
 		return
 	}
 	fail(400, err.Error())

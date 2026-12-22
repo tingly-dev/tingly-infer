@@ -150,7 +150,7 @@ Open WebUI 等 OpenAI 客户端常省略 max_tokens。原先 HTTP 默认 64，�
 
 用满上限时 finish_reason 为 length，流式结束帧相同。提示词占满窗口时按[上下文溢出策略](#上下文溢出策略)返回 400 或裁剪；`truncate` 先裁剪到至少留一个输出 token，再按剩余窗口重算上限。显式给出的值仍按原规则校验，不会被缩小：超过策略上限、不小于窗口，或与提示词合计超出窗口时返回 400（`truncate` 只裁剪提示词，不缩小显式上限）。
 
-实现上，[ChatRequest.Options](../internal/server/http.go) 只在省略时设置 ChatOptions.FitContext，不写死数值。[准入](../internal/runtime/control.go)在策略检查前用部署默认值和策略上限填入 MaxTokens，[生成层](../internal/generation/chat.go)分词后用协议无关的 contracts.FitOutput 收紧到剩余窗口。TinyStories 演示后端用自己的分词计数做同样的收紧。尺寸逻辑不放在 OpenAI 代码里，以后加入 Anthropic Messages 等协议时可以复用。Anthropic Messages 要求 max_tokens，TB 和原生 Go 调用方继续显式传值。ChatOptions.MaxTokens=0 且未设 FitContext 时仍返回错误，原生语义不变。
+实现上，[protocol.ChatRequest.Options](../protocol/chat.go)（`server.ChatRequest` 保留同名公开方法）只在省略时设置 ChatOptions.FitContext，不写死数值。[准入](../internal/runtime/control.go)在策略检查前用部署默认值和策略上限填入 MaxTokens，[生成层](../internal/generation/chat.go)分词后用协议无关的 contracts.FitOutput 收紧到剩余窗口。TinyStories 演示后端用自己的分词计数做同样的收紧。尺寸逻辑不放在 OpenAI 代码里，以后加入 Anthropic Messages 等协议时可以复用。Anthropic Messages 要求 max_tokens，TB 和原生 Go 调用方继续显式传值。ChatOptions.MaxTokens=0 且未设 FitContext 时仍返回错误，原生语义不变。
 
 考虑过两种替代方案。一是在 HTTP 层把默认值直接换成窗口大小，但提示词长度只有分词后才知道，大多数请求会因合计超窗被拒。二是让原生 MaxTokens=0 表示自动，这会悄悄改变 TB 和 Go 调用方的语义。选定方案的代价是默认回答可能很长，CPU 上可能接近 timeout（默认 3m），部署可用 -default-max-tokens 调低。
 
@@ -258,6 +258,6 @@ Cohere/TEI 风格的嵌入重排。请求接受 `model`、`query`、`documents`�
 
 ## 流式失败处理
 
-[独立 SSE](../internal/server/stream.go) 推迟到首个生成 token 或完成时才提交响应。首帧前保留 HTTP 状态码，提交后失败发送错误帧，不伪造正常结尾。原生客户端使用无缓冲通道提供反压，消费者关闭迭代器会取消上下文，终止错误通过迭代器返回。TB 控制对外认证和用量统计，独立服务的可选 bearer 仅保护本地服务。
+[独立 SSE](../internal/server/stream.go) 推迟到首个生成 token 或完成时才提交响应，事件字节由 [protocol 的 SSE 编码](../protocol/stream.go) 生成。首帧前保留 HTTP 状态码，提交后失败发送错误帧，不伪造正常结尾。原生客户端使用无缓冲通道提供反压，消费者关闭迭代器会取消上下文，终止错误通过迭代器返回。TB 控制对外认证和用量统计，独立服务的可选 bearer 仅保护本地服务。
 
 [工具解析测试](../internal/generation/tools_test.go) 覆盖标签跨片段、截断和参数类型。[真实模型测试](../internal/runtime/tools_live_test.go) 验证强制调用和结果回传。[双协议回归](../gateway_tools_test.go) 检查 OpenAI 的 tool_calls、Anthropic 的 tool_use 与 input_json_delta、结束事件以及第二轮答案。

@@ -1,0 +1,1 @@
+{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"a"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"input_audio","input_audio":{"data":"UklGRg==","format":"wav"}}]}],"stop":["x"],"response_format":{"type":"json_object"},"adapter":"tone","n":1}
