@@ -66,7 +66,7 @@ spec:
 
 **为什么永远隔离**　whisper.cpp 自带一份 ggml，与 llama.cpp、stable-diffusion.cpp 的构建互斥，[`ggml.Guard`](../ggml/ggml.go) 会拒绝在同一进程混载。因此 speech 实例**总是**启动受监管子进程，即使服务的 `runtime.isolation` 是默认的进程内；`speech:` 模型不能与文本或图像共用子进程。宿主完全不加载 whisper 库，子进程只加载 whisper。这复用了[故障隔离](isolation.md)的令牌握手、匿名管道、看门狗、指数退避重启与 `tingly_infer_worker_*` 指标。
 
-**worker 协议**　帧负载新增 `TranscribeRequest`（编码后的 WAV/MP3 字节、语言、初始提示、翻译标志、温度）与 `TranscribeReply`（文本、语言、分段及时间戳、解码后时长）。音频以编码字节过管道，子进程解码并重采样：25 MiB 的请求不会变成上百 MiB 的 float32 管道负载。取消沿用 `OpCancel`：宿主取消后子进程的上下文被取消，绑定通过 `whisper_full_params.abort_callback`（[`whisper.TranscribeContext`](../whisper/abort.go)）在解码步之间中断原生调用，宿主等子进程确认后才释放准入槽。转写期间子进程每 250 毫秒发一个进度帧，长音频不会被看门狗误判为卡死；子进程崩溃或卡死时在途请求返回可重试错误，重启后重新加载模型。
+**worker 协议**　帧负载新增 `TranscribeRequest`（编码后的 WAV/MP3 字节、语言、初始提示、翻译标志、温度）与 `TranscribeReply`（文本、语言、分段及时间戳、解码后时长）。音频以编码字节过管道，子进程解码并重采样：25 MiB 的请求不会变成上百 MiB 的 float32 管道负载。取消沿用 `OpCancel`：宿主取消后子进程的上下文被取消，绑定通过 `whisper_full_params.abort_callback`（[`whisper.TranscribeContext`](../whisper/abort.go)）在解码步之间中断原生调用，宿主等子进程确认后才释放准入槽。转写期间只有 whisper.cpp 真实轮询 abort callback（原生进度）时子进程才发进度帧（每 250 毫秒最多一帧），长音频不会被看门狗误判，而卡死或不轮询 abort 的原生调用会被 `HangTimeout` 杀掉；子进程崩溃或卡死时在途请求返回可重试错误，重启后重新加载模型。MP3/WAV 的源采样上限按流实际采样率换算，低采样率文件不会在时长检查前解码出数倍于输出预算的样本。
 
 **HTTP 端点**　`POST /v1/audio/transcriptions` 是 OpenAI 兼容的 multipart 接口：
 

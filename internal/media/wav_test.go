@@ -197,3 +197,17 @@ func TestCheckAudio(t *testing.T) {
 		t.Fatalf("tool result audio: %v", err)
 	}
 }
+
+// TestDecodeWAVResampledCapUsesStreamRate rejects a low-rate WAV whose decoded
+// frames would exceed the output budget before allocating the sample slice.
+func TestDecodeWAVResampledCapUsesStreamRate(t *testing.T) {
+	data := wavBytes(1, 1, 8000, 8, bytes.Repeat([]byte{128}, 1000))
+	// 1000 frames at 8 kHz resample to 2000 samples at 16 kHz.
+	if _, _, err := DecodeWAVResampled(data, 16000, 1500); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("below-budget cap: %v", err)
+	}
+	samples, rate, err := DecodeWAVResampled(data, 16000, 2000)
+	if err != nil || rate != 8000 || len(samples) != 1000 {
+		t.Fatalf("cap at budget: rate=%d len=%d err=%v", rate, len(samples), err)
+	}
+}

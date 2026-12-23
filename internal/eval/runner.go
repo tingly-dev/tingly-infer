@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"io"
 	"os"
 	"path/filepath"
@@ -280,7 +282,7 @@ func executeSample(parent context.Context, c *Case, engine Engine, timeout time.
 
 // LoadBaseline reads a baseline JSON file.
 func LoadBaseline(path string) (*Baseline, error) {
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("baseline: %w", err)
 	}
@@ -310,7 +312,7 @@ func SaveBaseline(path string, b Baseline) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o644)
+	return atomicfile.WriteFile(path, data, 0o644)
 }
 
 // WriteJSON writes the report envelope as indented JSON.

@@ -15,6 +15,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"os"
 	"runtime"
 
@@ -63,7 +65,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "applesay: -text and -text-file are mutually exclusive")
 			os.Exit(2)
 		}
-		data, err := os.ReadFile(*textFile)
+		data, err := limitread.File(*textFile, 64<<10)
 		if err != nil {
 			fatal(err)
 		}
@@ -104,7 +106,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "applesay: result does not fit a WAV file")
 		os.Exit(1)
 	}
-	if err := os.WriteFile(*out, wav, 0o644); err != nil {
+	if err := atomicfile.WriteFile(*out, wav, 0o644); err != nil {
 		fatal(err)
 	}
 	if *asJSON {

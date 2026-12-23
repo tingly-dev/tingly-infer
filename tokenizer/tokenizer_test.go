@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -449,6 +450,37 @@ func TestLoadJSONDirectoryConfig(t *testing.T) {
 	}
 	if loaded2.Special().BOS != -1 {
 		t.Fatalf("unexpected BOS without config: %+v", loaded2.Special())
+	}
+}
+
+// TestLoadJSONBoundedSiblingFiles keeps the sibling tokenizer_config.json and
+// chat_template.jinja reads bounded: a symlink to an endless device (or any
+// non-regular / oversized file) must be refused without reading, instead of
+// os.ReadFile blocking or allocating until the size check can run.
+func TestLoadJSONBoundedSiblingFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no /dev/zero")
+	}
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("no /dev/zero")
+	}
+	dir := t.TempDir()
+	raw := tinyByteLevelJSON(t, map[string]int{"hi": 256}, nil, []string{"h i"}, nil,
+		map[string]any{"type": "ByteLevel", "use_regex": false})
+	if err := os.WriteFile(filepath.Join(dir, "tokenizer.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tokenizer_config.json", "chat_template.jinja"} {
+		if err := os.Symlink("/dev/zero", filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := LoadJSON(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ChatTemplate() != "" || loaded.Special().BOS != -1 {
+		t.Fatalf("endless sibling file was read: template=%q special=%+v", loaded.ChatTemplate(), loaded.Special())
 	}
 }
 

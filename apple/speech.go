@@ -306,8 +306,17 @@ func (e *SpeechEngine) Voices(ctx context.Context) ([]Voice, error) {
 		voices []Voice
 		err    error
 	}
+	// Voices shares the synthesis concurrency semaphore: a native call can
+	// outlive a timed-out caller, and without a bound repeated timeouts would
+	// accumulate locked OS threads and autorelease pools.
+	select {
+	case e.sem <- struct{}{}:
+	case <-runCtx.Done():
+		return nil, runCtx.Err()
+	}
 	done := make(chan outcome, 1)
 	go func() {
+		defer func() { <-e.sem }()
 		var out outcome
 		func() {
 			defer func() {

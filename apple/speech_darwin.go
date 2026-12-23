@@ -431,6 +431,9 @@ func (s *speech) Synthesize(ctx context.Context, text string, opts SpeechOptions
 				a.msgVoid(synth, a.selStop, avSpeechBoundaryImmediate)
 				stopDeadline = time.Now().Add(speechStopGrace)
 			} else if time.Now().After(stopDeadline) {
+				// Mark the state finished so a late callback that races this
+				// return is ignored instead of appending to the result.
+				state.finishKind(speechFinishCancelled)
 				return SpeechResult{}, ctxErr
 			}
 		}
@@ -632,28 +635,47 @@ func (st *speechState) appendLocked(buffer objc.ID) error {
 		return fmt.Errorf("buffer has %d frames and %d channels", frames, channels)
 	}
 	if cap(st.samples)-len(st.samples) < total {
-		grown := make([]int16, len(st.samples), len(st.samples)+total)
+		// Grow geometrically: allocating exactly len+total on every callback
+		// copied the whole accumulated utterance each time (quadratic for
+		// long text or many AVFoundation chunks).
+		newCap := max(2*cap(st.samples), len(st.samples)+total)
+		grown := make([]int16, len(st.samples), newCap)
 		copy(grown, st.samples)
 		st.samples = grown
 	}
+	// Interleaved buffers store every channel in one buffer: only the first
+	// channel-data pointer is meaningful, and frame f channel ch lives at
+	// f*channels + ch. Deinterleaved buffers have one pointer per channel and
+	// stride 1. Reading channels via ptrs[ch][frame*stride] for interleaved
+	// data repeated channel 0 and could read past a single pointer.
 	switch st.common {
 	case avAudioPCMFloat32:
 		base := a.msgPtr(buffer, a.selFloatChannelData)
 		if base == nil {
 			return fmt.Errorf("float channel data is nil")
 		}
-		ptrs := unsafe.Slice((**float32)(base), channels)
-		data := make([][]float32, channels)
-		for ch := range data {
-			if ptrs[ch] == nil {
-				return fmt.Errorf("float channel %d is nil", ch)
+		if interleaved {
+			p0 := (*unsafe.Pointer)(base)
+			if *p0 == nil {
+				return fmt.Errorf("float channel 0 is nil")
 			}
-			data[ch] = unsafe.Slice(ptrs[ch], frames*stride)
-		}
-		for frame := 0; frame < frames; frame++ {
-			offset := frame * stride
-			for ch := 0; ch < channels; ch++ {
-				st.samples = append(st.samples, floatToPCM16(data[ch][offset]))
+			arr := unsafe.Slice((*float32)(*p0), total)
+			for idx := 0; idx < total; idx++ {
+				st.samples = append(st.samples, floatToPCM16(arr[idx]))
+			}
+		} else {
+			ptrs := unsafe.Slice((**float32)(base), channels)
+			data := make([][]float32, channels)
+			for ch := range data {
+				if ptrs[ch] == nil {
+					return fmt.Errorf("float channel %d is nil", ch)
+				}
+				data[ch] = unsafe.Slice(ptrs[ch], frames)
+			}
+			for frame := 0; frame < frames; frame++ {
+				for ch := 0; ch < channels; ch++ {
+					st.samples = append(st.samples, floatToPCM16(data[ch][frame]))
+				}
 			}
 		}
 	case avAudioPCMInt16:
@@ -661,18 +683,26 @@ func (st *speechState) appendLocked(buffer objc.ID) error {
 		if base == nil {
 			return fmt.Errorf("int16 channel data is nil")
 		}
-		ptrs := unsafe.Slice((**int16)(base), channels)
-		data := make([][]int16, channels)
-		for ch := range data {
-			if ptrs[ch] == nil {
-				return fmt.Errorf("int16 channel %d is nil", ch)
+		if interleaved {
+			p0 := (*unsafe.Pointer)(base)
+			if *p0 == nil {
+				return fmt.Errorf("int16 channel 0 is nil")
 			}
-			data[ch] = unsafe.Slice(ptrs[ch], frames*stride)
-		}
-		for frame := 0; frame < frames; frame++ {
-			offset := frame * stride
-			for ch := 0; ch < channels; ch++ {
-				st.samples = append(st.samples, data[ch][offset])
+			arr := unsafe.Slice((*int16)(*p0), total)
+			st.samples = append(st.samples, arr...)
+		} else {
+			ptrs := unsafe.Slice((**int16)(base), channels)
+			data := make([][]int16, channels)
+			for ch := range data {
+				if ptrs[ch] == nil {
+					return fmt.Errorf("int16 channel %d is nil", ch)
+				}
+				data[ch] = unsafe.Slice(ptrs[ch], frames)
+			}
+			for frame := 0; frame < frames; frame++ {
+				for ch := 0; ch < channels; ch++ {
+					st.samples = append(st.samples, data[ch][frame])
+				}
 			}
 		}
 	case avAudioPCMInt32:
@@ -680,18 +710,28 @@ func (st *speechState) appendLocked(buffer objc.ID) error {
 		if base == nil {
 			return fmt.Errorf("int32 channel data is nil")
 		}
-		ptrs := unsafe.Slice((**int32)(base), channels)
-		data := make([][]int32, channels)
-		for ch := range data {
-			if ptrs[ch] == nil {
-				return fmt.Errorf("int32 channel %d is nil", ch)
+		if interleaved {
+			p0 := (*unsafe.Pointer)(base)
+			if *p0 == nil {
+				return fmt.Errorf("int32 channel 0 is nil")
 			}
-			data[ch] = unsafe.Slice(ptrs[ch], frames*stride)
-		}
-		for frame := 0; frame < frames; frame++ {
-			offset := frame * stride
-			for ch := 0; ch < channels; ch++ {
-				st.samples = append(st.samples, int16(data[ch][offset]>>16))
+			arr := unsafe.Slice((*int32)(*p0), total)
+			for idx := 0; idx < total; idx++ {
+				st.samples = append(st.samples, int16(arr[idx]>>16))
+			}
+		} else {
+			ptrs := unsafe.Slice((**int32)(base), channels)
+			data := make([][]int32, channels)
+			for ch := range data {
+				if ptrs[ch] == nil {
+					return fmt.Errorf("int32 channel %d is nil", ch)
+				}
+				data[ch] = unsafe.Slice(ptrs[ch], frames)
+			}
+			for frame := 0; frame < frames; frame++ {
+				for ch := 0; ch < channels; ch++ {
+					st.samples = append(st.samples, int16(data[ch][frame]>>16))
+				}
 			}
 		}
 	default:

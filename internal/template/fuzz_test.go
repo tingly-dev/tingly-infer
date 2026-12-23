@@ -66,6 +66,11 @@ func FuzzCompile(f *testing.F) {
 		`{{ messages[0]['content'][1:] }}{{ messages | length }}`,
 		`{% set ns = namespace(s='') %}{% for m in messages %}{% set ns.s = ns.s ~ m.content %}{% endfor %}{{ ns.s | indent(2) }}`,
 		`{{ '%-3s' | format(messages[0].content) }}{{ messages[0].content.center(9) }}{{ messages | batch(2) | list }}`,
+		`{{ messages | length }}{% macro f(n) %}{% if n > 0 %}{{ f(n - 1) }}{% else %}done{% endif %}{% endmacro %}{% set __tingly_macro_depth = 0 %}{{ f(100) }}`,
+		`{{ messages | length }}{% macro f(__tingly_macro_depth) %}{% if __tingly_macro_depth > 0 %}{{ f(__tingly_macro_depth - 1) }}{% else %}done{% endif %}{% endmacro %}{{ f(100) }}`,
+		`{{ messages | length }}{% set x %}abc{% endset %}{{ x }}`,
+		`{{ messages | length }}{% filter upper %}abc{% endfilter %}`,
+		`{{ messages | length }}{% for i in range(16385) %}a{% endfor %}`,
 	} {
 		f.Add(src, "hello <tag>")
 	}

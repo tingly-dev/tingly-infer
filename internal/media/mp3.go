@@ -38,10 +38,41 @@ func DecodeMP3Limit(data []byte, maxSamples int) (samples []float32, rate int, e
 	if maxSamples <= 0 {
 		maxSamples = maxDecodedSamples
 	}
-	return decodeMP3(data, maxSamples)
+	return decodeMP3With(data, func(int) int { return maxSamples })
+}
+
+// DecodeMP3Resampled decodes an MP3 whose samples will be resampled to
+// targetRate and output at most maxOutput samples. The source-sample cap is
+// derived from the stream's actual sample rate after the header scan, instead
+// of assuming a fixed factor: a low-rate MPEG-2 stream (16 kHz) cannot decode
+// three times as many samples just because a 48 kHz source could.
+func DecodeMP3Resampled(data []byte, targetRate, maxOutput int) (samples []float32, rate int, err error) {
+	if targetRate <= 0 || maxOutput <= 0 {
+		return nil, 0, errors.New("invalid MP3 resample limit")
+	}
+	return decodeMP3With(data, func(rate int) int {
+		if rate <= 0 {
+			return 1
+		}
+		limit := int64(maxOutput) * int64(rate) / int64(targetRate)
+		if limit < 1 {
+			return 1
+		}
+		if limit > int64(maxDecodedSamples)*8 {
+			limit = int64(maxDecodedSamples) * 8
+		}
+		return int(limit)
+	})
 }
 
 func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err error) {
+	if maxSamples <= 0 {
+		maxSamples = maxDecodedSamples
+	}
+	return decodeMP3With(data, func(int) int { return maxSamples })
+}
+
+func decodeMP3With(data []byte, maxFor func(rate int) int) (samples []float32, rate int, err error) {
 	// go-mp3 is not written for hostile input; a corrupt frame must produce
 	// an error rather than crash the request goroutine.
 	defer func() {
@@ -49,9 +80,6 @@ func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err er
 			samples, rate, err = nil, 0, fmt.Errorf("malformed MP3: %v", r)
 		}
 	}()
-	if maxSamples < 1 {
-		maxSamples = maxDecodedSamples
-	}
 	data = trimMP3Tail(data)
 	off, err := skipID3v2(data)
 	if err != nil {
@@ -81,6 +109,10 @@ func decodeMP3(data []byte, maxSamples int) (samples []float32, rate int, err er
 	rate = dec.SampleRate()
 	if rate < 8000 || rate > 192000 {
 		return nil, 0, fmt.Errorf("unsupported MP3 sample rate %d", rate)
+	}
+	maxSamples := maxFor(rate)
+	if maxSamples < 1 {
+		maxSamples = maxDecodedSamples
 	}
 	overLimit := func() error {
 		return fmt.Errorf("MP3 audio exceeds %d decoded samples (%.1f s at %d Hz)", maxSamples, float64(maxSamples)/float64(rate), rate)

@@ -17,7 +17,12 @@ import (
 // maxTokenID bounds token ids read from tokenizer.json or GGUF metadata. Real
 // vocabularies are well under 300k; the ceiling keeps a hostile file from
 // making the id-to-piece table allocate unbounded memory.
-const maxTokenID = 1 << 21
+const maxTokenID = 1 << 19
+
+// maxTokenizerJSONDepth bounds recursive normalizer/pre-tokenizer nodes in
+// tokenizer.json. Re-unmarshalling a nested RawMessage at each level was
+// quadratic in depth; real tokenizers nest only a few levels.
+const maxTokenizerJSONDepth = 64
 
 // maxStripLeadingSpaces bounds the decoder Strip(" ", start=N) count. Real
 // SentencePiece decoders use 1; a larger value is declined rather than trusted.
@@ -253,7 +258,14 @@ func (t *Tokenizer) markAdded(id int) {
 		return
 	}
 	if id >= len(t.isAdded) {
-		grown := make([]bool, id+1)
+		// Grow geometrically: ascending token ids used to reallocate and copy
+		// the flag slice on every call, which made loading a vocabulary with
+		// many ids quadratic (O(N^2) bool copies).
+		n := max(len(t.isAdded)*2, 16)
+		if n <= id {
+			n = id + 1
+		}
+		grown := make([]bool, n)
 		copy(grown, t.isAdded)
 		t.isAdded = grown
 	}

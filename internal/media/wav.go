@@ -12,6 +12,27 @@ import (
 // codecs, including MP3, are rejected. Multi-channel input is downmixed by
 // averaging, matching what the speech encoders expect.
 func DecodeWAV(data []byte) ([]float32, int, error) {
+	return decodeWAV(data, nil)
+}
+
+// DecodeWAVResampled decodes a WAV whose samples will be resampled to
+// targetRate and output at most maxOutput samples. The frame cap is computed
+// from the header's real sample rate before the output slice is allocated, so
+// a low-rate WAV cannot expand past the output budget.
+func DecodeWAVResampled(data []byte, targetRate, maxOutput int) ([]float32, int, error) {
+	if targetRate <= 0 || maxOutput <= 0 {
+		return nil, 0, errors.New("invalid WAV resample limit")
+	}
+	return decodeWAV(data, func(rate int) int64 {
+		limit := int64(maxOutput) * int64(rate) / int64(targetRate)
+		if limit < 1 {
+			return 1
+		}
+		return limit
+	})
+}
+
+func decodeWAV(data []byte, maxFrames func(rate int) int64) ([]float32, int, error) {
 	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		return nil, 0, errors.New("not a RIFF/WAVE file")
 	}
@@ -92,6 +113,11 @@ func DecodeWAV(data []byte) ([]float32, int, error) {
 	frames := len(pcm) / frameBytes
 	if frames == 0 {
 		return nil, 0, errors.New("WAV file has no samples")
+	}
+	if maxFrames != nil {
+		if limit := maxFrames(rate); int64(frames) > limit {
+			return nil, 0, fmt.Errorf("WAV audio exceeds the resampled sample limit (%d frames at %d Hz)", limit, rate)
+		}
 	}
 	out := make([]float32, frames)
 	for f := range frames {

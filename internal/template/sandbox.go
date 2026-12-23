@@ -31,8 +31,11 @@ import (
 // of values that each fit in MaxBytes.
 
 // maxRange bounds the total items produced by range() in one render, so
-// nested loops over range cannot run for an unbounded time.
-const maxRange = 1 << 18
+// nested loops over range cannot run for an unbounded time. gonja allocates
+// roughly 1.8 KiB per loop iteration, so the bound also keeps a small hostile
+// template (a loop over range with one literal byte) to tens of MiB rather
+// than hundreds. Chat templates loop over messages, not range().
+const maxRange = 1 << 14
 
 // maxConcat bounds the `~` and `+` operators in one template.
 const maxConcat = 256
@@ -249,14 +252,46 @@ func boundedRange(budget *int) func(*exec.Evaluator, *exec.VarArgs) ([]int, erro
 }
 
 // amplifies rejects a multiplication or power operator inside a tag or
-// expression, and more than maxConcat concatenations. In gonja `str * n`
-// builds the whole string before any output limit applies, and `*` cannot be
-// limited to numbers before evaluation.
+// expression, more than maxConcat concatenations, and the two block tags
+// whose gonja implementations buffer their body before any output limit can
+// apply (block-form `{% set x %}...{% endset %}` and `{% filter %}...{%
+// endfilter %}`). In gonja `str * n` builds the whole string before any output
+// limit applies, and `*` cannot be limited to numbers before evaluation.
 func amplifies(src string, cfg *config.Config) error {
 	concat := 0
+	inTag := false
+	first := false
+	tagName := ""
+	hasAssign := false
+	blockSet := false
 	// A lexer error ends the stream; the parser then reports it.
 	for s := tokens.LexAll(src, cfg); !s.End(); s.Next() {
-		switch s.Current().Type {
+		tok := s.Current()
+		switch tok.Type {
+		case tokens.BlockBegin:
+			inTag, first, tagName, hasAssign, blockSet = true, true, "", false, false
+		case tokens.BlockEnd:
+			if inTag && blockSet && !hasAssign {
+				return errors.New("chat template block-form set is not supported: its body is buffered without the render limit")
+			}
+			inTag = false
+		default:
+			if inTag {
+				if first {
+					tagName = tok.Val
+					first = false
+					if tagName == "set" {
+						blockSet = true
+					}
+					if tagName == "filter" {
+						return errors.New("chat template filter blocks are not supported: their body is buffered without the render limit")
+					}
+				} else if tok.Type == tokens.Assign {
+					hasAssign = true
+				}
+			}
+		}
+		switch tok.Type {
 		case tokens.Multiply, tokens.Power:
 			return errors.New("chat template uses * or **, which gonja would evaluate as unbounded string repetition")
 		case tokens.Addition, tokens.Tilde:

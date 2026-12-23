@@ -12,7 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"strings"
 )
 
@@ -87,7 +87,7 @@ func ParseCorpus(data []byte) (*Corpus, error) {
 // alongside the parsed corpus. The digest covers the exact file bytes and is
 // recorded in reports.
 func LoadCorpus(path string) (*Corpus, string, error) {
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, 64<<20)
 	if err != nil {
 		return nil, "", err
 	}

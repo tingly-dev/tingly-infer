@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
@@ -538,7 +539,7 @@ func spawnChild(cfg childConfig, opts Options, workDir, name string, timeout tim
 	if err != nil {
 		return readyInfo{}, 0, err
 	}
-	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+	if err := atomicfile.WriteFile(cfgPath, data, 0o600); err != nil {
 		return readyInfo{}, 0, err
 	}
 	self, err := os.Executable()

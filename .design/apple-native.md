@@ -96,11 +96,11 @@ fmt.Println(audio.SampleRate, audio.Channels, audio.Duration(), audio.Voice)
 ```
 
 - OCR 的 `Result.Lines` 保持 Vision 的观察顺序；`Result.Text()` 以换行连接。`Box` 是 Vision 的归一化坐标：左下原点，宽高为图像比例。
-- OCR 的 `Options` 在 `New` 时规范化并校验：级别、`MinimumTextHeight ∈ [0,1]`（含 NaN）、并发 0–16、语言去空白/去重/UTF-8 校验。macOS 12+ 还会用当前识别级别的支持列表校验语言并换成框架的规范拼写；不支持的标签返回 `ErrNativeInvalidParam` 并列出支持项，避免框架静默输出错误文字。
+- OCR 的 `Options` 在 `New` 时规范化并校验：级别、`MinimumTextHeight ∈ [0,1]`（含 NaN）、并发 0–16、语言去空白/去重/UTF-8 与 NUL 校验。图像上限为 16MP（4096×4096）：解码后的图像、RGBA 副本与 CFData 会同时存在（约 12 字节/像素），旧 64MP 上限下单个约 1.3 MiB 的压缩 PNG 可分配约 768 MiB。macOS 12+ 还会用当前识别级别的支持列表校验语言并换成框架的规范拼写；不支持的标签返回 `ErrNativeInvalidParam` 并列出支持项，避免框架静默输出错误文字。
 - TTS 的 `SpeechOptions` 在 `NewSpeech` 时规范化：`Voice` 与 `Language` 互斥；`Rate ∈ [0,1]`、`Pitch ∈ [0.5,2]`、`Volume ∈ [0,1]`（含 NaN 拒绝，零值取默认）；`Timeout` 默认 2 分钟；并发 0–4，默认 1。指定语音或语言时会解析一次，未安装直接返回 `ErrNativeInvalidParam`，不会静默换声。
 - `SpeechResult` 保存 `SampleRate`、`Channels`、交错 `Samples []int16` 与实际 `Voice`。`WAV()` 生成 16-bit PCM RIFF/WAVE；`WriteWAV` 返回写入错误，并拒绝超过 WAV 32 位长度字段的音频。空文本、超过 16 KiB 的文本与非 UTF-8 文本在进入原生调用前被拒绝。
 - `NewWithRecognizer` 与 `NewSpeechWithSynthesizer` 暴露 `Recognizer` / `Synthesizer` 接口，Linux 测试与 TB 单测可注入假实现；路由、参数校验、并发、超时与取消逻辑都由 `Engine` / `SpeechEngine` 承担。
-- `SpeechEngine.Voices(ctx)` 列出已安装语音，按语言、名称、标识符排序；`Voice` 包含标识符、名称、语言、质量（default/enhanced/premium）与性别。语音列表是快照，之后仍可能被用户安装或删除。
+- `SpeechEngine.Voices(ctx)` 列出已安装语音，按语言、名称、标识符排序；`Voice` 包含标识符、名称、语言、质量（default/enhanced/premium）与性别。语音列表是快照，之后仍可能被用户安装或删除。`Voices` 与合成共用并发信号量，超时返回后仍在运行的原生调用占用槽位而不是无限累积锁定线程。交错 PCM 缓冲按 `frame*channels+ch` 读取（旧实现重复通道 0 且可能越界读通道指针），样本切片按几何容量增长；取消超时返回前把状态标记为结束，忽略晚到缓冲。
 
 ### TTS 的格式、线程与完成语义
 

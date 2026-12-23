@@ -209,6 +209,9 @@ func fakeSpeechTranscribe(ctx context.Context, spec SpeechSpec, req SpeechReques
 		return SpeechResult{}, fmt.Errorf("%w: bad language", ErrPolicy)
 	case "backend":
 		return SpeechResult{}, errors.New("native whisper failed")
+	case "hang":
+		// Ignore context and never report native progress.
+		select {}
 	}
 	half := len(samples) / 2
 	_, task := speechTranslate(spec, req)

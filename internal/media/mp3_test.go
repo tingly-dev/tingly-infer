@@ -445,3 +445,17 @@ func TestDecodeMP3Limit(t *testing.T) {
 		t.Fatalf("decoded %d samples at %d Hz", len(samples), rate)
 	}
 }
+
+// TestDecodeMP3ResampledCapUsesStreamRate keeps a low-rate stream from being
+// decoded past the output budget under a fixed 3x (48 kHz) assumption: the
+// 16 kHz fixture must reject a cap below its real length at the header scan.
+func TestDecodeMP3ResampledCapUsesStreamRate(t *testing.T) {
+	data := readFixture(t, "fox-16k-mono.mp3")
+	if _, _, err := DecodeMP3Resampled(data, 16000, 20000); err == nil || !strings.Contains(err.Error(), "exceeds 20000 decoded samples") {
+		t.Fatalf("below-length cap: %v", err)
+	}
+	samples, rate, err := DecodeMP3Resampled(data, 16000, 48960)
+	if err != nil || rate != 16000 || len(samples) != 48960 {
+		t.Fatalf("exact cap: rate=%d len=%d err=%v", rate, len(samples), err)
+	}
+}

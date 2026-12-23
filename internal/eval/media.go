@@ -11,6 +11,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/media"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 var windowsDriveRE = regexp.MustCompile(`^[A-Za-z]:`)
@@ -86,7 +87,7 @@ func loadContentBlocks(root string, blocks []ContentBlock, audioOverride string)
 			if info.Size() > maxBytes {
 				return nil, fmt.Errorf("content[%d]: %s is %d bytes, exceeds %d-byte %s limit", i, path, info.Size(), maxBytes, b.Type)
 			}
-			data, err := os.ReadFile(full)
+			data, err := limitread.File(full, maxBytes)
 			if err != nil {
 				return nil, fmt.Errorf("content[%d]: %w", i, err)
 			}

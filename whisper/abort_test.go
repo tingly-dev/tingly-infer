@@ -43,3 +43,22 @@ func TestAbortRequested(t *testing.T) {
 		t.Fatal("clearing the call left an abort requested")
 	}
 }
+
+// pollAbort is the liveness signal the worker sends to its supervisor: each
+// native callback poll advances Progress even while the call keeps running.
+func TestPollAbortProgress(t *testing.T) {
+	c := &Context{}
+	if c.Progress() != 0 {
+		t.Fatal("initial progress is not zero")
+	}
+	if c.pollAbort() {
+		t.Fatal("live call requested abort")
+	}
+	if c.Progress() != 1 {
+		t.Fatalf("progress = %d, want 1", c.Progress())
+	}
+	var nilCtx *Context
+	if nilCtx.Progress() != 0 {
+		t.Fatal("nil context progress is not zero")
+	}
+}

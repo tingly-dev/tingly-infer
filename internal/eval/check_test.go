@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 )
@@ -47,6 +48,26 @@ func toolCall(name, args string) contracts.ToolCall {
 	c.Function.Name = name
 	c.Function.Arguments = args
 	return c
+}
+
+// TestExtractJSONMalformedPatternIsBounded keeps a short repeated pattern of
+// openers in model output from making extraction rescan the remaining suffix
+// at every candidate (quadratic CPU).
+func TestExtractJSONMalformedPatternIsBounded(t *testing.T) {
+	hostile := strings.Repeat(`{"{"`, 16384) // 64 KiB
+	start := time.Now()
+	if _, ok := extractJSONShape(hostile, shapeObject); ok {
+		t.Fatal("malformed pattern was accepted as JSON")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("hostile extraction took %v", elapsed)
+	}
+	// A valid object later in prose is still found.
+	if v, ok := extractJSONShape(`bad {"{" prose {"ok":1}`, shapeObject); !ok {
+		t.Fatal("valid object after malformed prose was not found")
+	} else if m, ok := v.(map[string]any); !ok || m["ok"] == nil {
+		t.Fatalf("extracted %#v", v)
+	}
 }
 
 func TestToolCallSchemaValidation(t *testing.T) {

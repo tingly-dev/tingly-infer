@@ -55,7 +55,28 @@ const (
 
 	maxManifestBytes = 8 << 20
 	maxEntries       = 100000
+
+	// maxPayloadFloor and maxPayloadRatio bound the total payload size a
+	// bundle may expand to, relative to the compressed archive size, so a
+	// small crafted gzip cannot fill the destination disk before validation
+	// fails. Real model bundles compress poorly (ratio near 1); text-only
+	// bundles stay far below the floor. Padding the archive raises the cap
+	// only by the ratio factor.
+	maxPayloadFloor = 32 << 20
+	maxPayloadRatio = 64
 )
+
+// maxPayloadBytes returns the payload ceiling for an archive of compressed
+// size archiveSize.
+func maxPayloadBytes(archiveSize int64) int64 {
+	if archiveSize < 0 {
+		archiveSize = 0
+	}
+	if archiveSize > (1<<62)/maxPayloadRatio {
+		return 1 << 62
+	}
+	return maxPayloadFloor + archiveSize*maxPayloadRatio
+}
 
 // Manifest describes one bundle. It is the installer's only source of truth:
 // files not listed here are rejected, and every listed file must match its
@@ -188,6 +209,9 @@ func validate(m *Manifest, digests bool) error {
 	if m.ToolVersion == "" {
 		return errors.New("bundle: manifest does not name the tool version")
 	}
+	if hasControl(m.Tool) || hasControl(m.ToolVersion) {
+		return errors.New("bundle: manifest tool fields must not contain control characters")
+	}
 	if len(m.Entries) == 0 {
 		return errors.New("bundle: manifest has no entries")
 	}
@@ -223,6 +247,9 @@ func validate(m *Manifest, digests bool) error {
 		if e.Role == "" || e.Component == "" {
 			return fmt.Errorf("bundle: entry %q needs a role and component", e.Dest)
 		}
+		if hasControl(e.Role) || hasControl(e.Component) {
+			return fmt.Errorf("bundle: entry %q role/component must not contain control characters", e.Dest)
+		}
 		switch e.Type {
 		case TypeFile:
 			if e.Path != payloadPrefix+e.Dest {
@@ -241,6 +268,9 @@ func validate(m *Manifest, digests bool) error {
 			}
 			if e.Mode&^0o777 != 0 {
 				return fmt.Errorf("bundle: entry %q has unsupported mode bits %o", e.Dest, e.Mode)
+			}
+			if e.Mode&0o002 != 0 {
+				return fmt.Errorf("bundle: entry %q must not be world-writable (mode %o)", e.Dest, e.Mode)
 			}
 			if e.Link != "" {
 				return fmt.Errorf("bundle: entry %q is a file with a link target", e.Dest)
@@ -339,7 +369,7 @@ func validate(m *Manifest, digests bool) error {
 			return fmt.Errorf("bundle: pack %s: %w", p.Kind, err)
 		}
 		switch p.Kind {
-		case "llama", "sdcpp":
+		case "llama", "sdcpp", "whisper":
 			if p.MLX != nil {
 				return fmt.Errorf("bundle: pack %s/%s carries MLX metadata", p.Kind, p.Target)
 			}
@@ -352,6 +382,16 @@ func validate(m *Manifest, digests bool) error {
 		}
 	}
 	return nil
+}
+
+// hasControl reports whether s contains a control character (C0 or DEL).
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // checkRel accepts a clean, relative slash path that stays inside the root and

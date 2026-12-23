@@ -41,7 +41,7 @@ TB 在进程内嵌入 Infer，llama.cpp 经自持 `llama` 绑定（purego）作�
 | 对话 | `ChatRequest`：消息、`contracts.ChatOptions`、会话句柄、回调标志 | `contracts.Result`、会话句柄、`observe.Sample`、状态快照 | 文本、工具调用、块增量、起始、进度 | 是；每个预填充分块与生成 token 计为进度 |
 | 生图 | `ImageRequest`：提示词、负向提示词、尺寸、步数、采样器、调度器、显式 seed 标志 | `ImageReply`：PNG、实际种子 | `EventImage` 进度 | 是；每步采样计为进度 |
 | 嵌入 | `EmbedRequest`：文本、`Prefix` 前缀策略、`Pooling`/`Dim` 期望 | `EmbedReply`：float32 向量、输入 token 数、子进程计时 | 仅进度 | 是；每个原生编码分组计为进度 |
-| 转写 | `TranscribeRequest`：编码后的 WAV/MP3、语言、提示、翻译标志、温度 | `TranscribeReply`：文本、语言、分段与时间戳、解码时长 | 每 250 毫秒进度帧 | 是；子进程在解码期间持续发进度；取消经 abort callback 中断原生调用 |
+| 转写 | `TranscribeRequest`：编码后的 WAV/MP3、语言、提示、翻译标志、温度 | `TranscribeReply`：文本、语言、分段与时间戳、解码时长 | 原生 abort callback 轮询后每 250 毫秒最多一帧 | 是；whisper.cpp 每轮询一次 abort callback 计为进度，卡死或解码阶段停滞会触发 `HangTimeout`；取消经 abort callback 中断原生调用 |
 
 **嵌入负载上限**　嵌入调用在宿主与子进程两端执行同一套校验：单次最多 2048 条文本（`llamacpp.MaxEmbedInputs`），所有文本合计不超过 4 MiB（`runtime.MaxEmbedBytes`），与独立 HTTP 端点的 4 MiB 请求体上限一致，原生路径同样受限。宿主在发送前拒绝超限请求，因此它们不会经 gob 与管道复制；子进程收到后还会再校验一次，作为防御纵深。文本按调用方的原样编码（`PrefixPassthrough`）：BGE 的查询指令等模型特定前缀由调用方自行拼接，Infer 不添加。`Pooling` 总是随请求发送；`Dim` 只在编码器-only 模型上发送（其声明宽度在加载时已与 llama.cpp 的输出宽度校验过）。带池化的解码器聊天模型以 llama.cpp 的实际输出宽度为准，GGUF 的 `embedding_length` 可能与之不同，因此不发送 `Dim` 期望；任一项不一致时子进程返回错误，而不是回传形状错误的向量。
 

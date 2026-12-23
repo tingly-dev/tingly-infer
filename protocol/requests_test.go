@@ -182,6 +182,9 @@ func TestParseTranscribeForm(t *testing.T) {
 	if _, err := ParseTranscribeForm(speechMultipart(t, map[string]string{"temperature": "2"}, []byte("x"))); err == nil || !strings.Contains(err.Error(), "temperature") {
 		t.Fatalf("%v", err)
 	}
+	if _, err := ParseTranscribeForm(speechMultipart(t, map[string]string{"model": "w", "temperature": "NaN"}, []byte("x"))); err == nil || !strings.Contains(err.Error(), "temperature") {
+		t.Fatalf("NaN temperature accepted: %v", err)
+	}
 }
 
 func TestParseBatch(t *testing.T) {

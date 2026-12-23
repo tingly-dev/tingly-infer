@@ -87,6 +87,7 @@ flowchart TD
 | [sdcpp](../sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定（公共包）：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪由 runtime 接入，见[图像生成](image.md) |
 | [ggml](../ggml/doc.go) | 公共包：按 SHA-256 标识引擎目录下的 ggml 核心库，拒绝同一进程加载不同构建；llama.cpp 与 sdcpp 加载前共用 |
 | [limitread](../limitread/doc.go) | 公共包：带字节上限读取不可信文件；图清单、模型计划、下载清单等共用 |
+| [atomicfile](../internal/atomicfile/atomicfile.go) | 内部助手：报告与基线写入走临时文件+rename，替换目标路径上的符号链接而不是跟随它 |
 | [apple](../apple/doc.go) | 公共包：宿主原生能力。已实现 Apple Vision 文字识别与 AVSpeechSynthesizer 语音合成，purego + Objective-C 运行时打开系统框架，无 CGO、无权重、无 HTTP。能力探测、参数校验、并发上限、超时与取消在 `Engine`/`SpeechEngine`；TTS 用 `objc.NewBlock` 收缓冲、run loop 泵事件、delegate 确认完成；重点在 darwin 可用，其他平台编译并以 `ErrUnsupported` 报告不可用，见[macOS 原生能力](apple-native.md) |
 | [mlx](../mlx/doc.go) | mlx-c 的 purego 算子绑定（公共包）：类型化数组、量化 matmul、注意力、RoPE、归一化、采样与 KV 更新，错误与流按 MLX 规则处理。`mlxgo` 是消费者，见[mlx-c 算子绑定](mlx.md#mlx-c-算子绑定mlxrt2026-12-15) |
 | [mlx/graph](../mlx/graph/doc.go) | 公共包：读取 `script/mlxexport` 写出的 MLX 图清单，按 config 字段、safetensors 头、MLX 版本与设备匹配图，校验 SHA-256。不加载 MLX；图由 Go 侧 [mlxgo](mlx.md#go-图构建mlxgo2026-12-15) 消费 |

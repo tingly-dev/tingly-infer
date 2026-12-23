@@ -253,6 +253,31 @@ func TestYAMLSchemaAliasExpansionBudget(t *testing.T) {
 	}
 }
 
+// TestYAMLSchemaAliasByteBudget keeps repeated scalar aliases from expanding
+// one small suite into gigabytes of JSON within the node budget.
+func TestYAMLSchemaAliasByteBudget(t *testing.T) {
+	big := strings.Repeat("x", 1<<10)
+	var b strings.Builder
+	b.WriteString(suiteYAML(`
+  - id: bomb
+    tags: [t]
+    messages: [{role: user, content: hi}]
+    checks:
+      - type: json_schema
+        name: c
+        schema:
+          const: &big "` + big + `"
+          enum:
+`))
+	for i := 0; i < 10000; i++ {
+		b.WriteString("            - *big\n")
+	}
+	_, err := Parse([]byte(b.String()))
+	if err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("alias byte bomb err = %v, want size limit", err)
+	}
+}
+
 func TestYAMLSchemaPlainStringNumericLookalikes(t *testing.T) {
 	src := suiteYAML(`
   - id: lookalikes

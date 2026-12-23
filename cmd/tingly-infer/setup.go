@@ -190,13 +190,14 @@ func runSetupWith(args []string, deps setupDeps) error {
 	if endpointValue == "" {
 		endpointValue = modelfetch.Endpoint()
 	}
+	displayEndpoint := modelfetch.RedactEndpoint(endpointValue)
 	if deps.hostMemory == nil {
 		deps.hostMemory = hostMemory
 	}
 	totalMem, availMem, memOK := deps.hostMemory()
 	fit := model.CheckRAM(totalMem, availMem, memOK)
 	report := setupReport{
-		Command: "setup", Schema: setupSchema, Dir: root, Endpoint: endpointValue,
+		Command: "setup", Schema: setupSchema, Dir: root, Endpoint: displayEndpoint,
 		Cache: hfcache.DefaultCacheDirs(),
 		Model: setupModelInfo{
 			Name: model.Name, Title: model.Title, License: model.License,

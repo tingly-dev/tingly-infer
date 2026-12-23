@@ -201,7 +201,7 @@ func FetchMany(ctx context.Context, reqs []Request, progress func(Progress)) ([]
 		}
 		results[i] = Result{
 			Dest: req.Dest, Repo: b.repo, Revision: b.revision, File: req.File,
-			CacheDir: res.Root, Snapshot: res.Revision, Endpoint: endpoint,
+			CacheDir: res.Root, Snapshot: res.Revision, Endpoint: RedactEndpoint(endpoint),
 			Source: source, Bytes: n, Verified: verified, SizeOnly: sizeOnly,
 			Offline: b.offline || offlineEnv(),
 		}

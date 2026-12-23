@@ -2,6 +2,7 @@ package whisper
 
 import (
 	"math"
+	"strings"
 	"unsafe"
 )
 
@@ -213,6 +214,9 @@ func (p Params) validate() error {
 	}
 	if p.Temperature < 0 || math.IsNaN(p.Temperature) || math.IsInf(p.Temperature, 0) {
 		return errInvalidParam("temperature must be a finite non-negative number")
+	}
+	if strings.IndexByte(p.Language, 0) >= 0 || strings.IndexByte(p.InitialPrompt, 0) >= 0 {
+		return errInvalidParam("language and initial prompt must not contain NUL")
 	}
 	return nil
 }

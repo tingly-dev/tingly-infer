@@ -242,23 +242,34 @@ func (w *worker) embed(ctx context.Context, req *isolate.EmbedRequest, _ func(*i
 }
 
 // transcribe runs one whole-file transcription on the worker's whisper
-// context. A ticker sends progress frames while the native call runs, because
-// whisper.cpp does not report progress through the trace the chat and
-// embedding paths use.
+// context. Progress frames are sent only when whisper.cpp polls its abort
+// callback (the native liveness signal): an unconditional ticker would keep
+// the host watchdog from killing a hung native call or a decoder stuck before
+// the native call starts.
 func (w *worker) transcribe(ctx context.Context, req *isolate.TranscribeRequest, send func(*isolate.Event) error) (*isolate.TranscribeReply, error) {
 	ep := w.endpoint()
 	if ep == nil || ep.speech == nil {
 		return nil, fmt.Errorf("%w: worker has no speech model", ErrClosed)
 	}
 	ctx = observe.WithRequestID(ctx, req.RequestID)
+	progress := ep.speech.progress
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
+		if progress == nil {
+			return
+		}
 		t := time.NewTicker(isolate.ProgressEvery)
 		defer t.Stop()
+		last := progress()
 		for {
 			select {
 			case <-t.C:
+				cur := progress()
+				if cur == last {
+					continue
+				}
+				last = cur
 				if err := send(&isolate.Event{Kind: isolate.EventProgress}); err != nil {
 					return
 				}

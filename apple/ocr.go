@@ -21,10 +21,13 @@ import (
 // text recognition.
 const VisionOCR = "apple-vision.ocr"
 
-// MaxImagePixels bounds one image at 64 megapixels. A larger image is refused
-// before the native conversion allocates four bytes per pixel; the limit is
-// deliberately generous for screenshots and scanned pages.
-const MaxImagePixels = 64 << 20
+// MaxImagePixels bounds one image at 16 megapixels (4096x4096). A larger
+// image is refused before decoding and the native conversion: RecognizeBytes
+// holds the decoded image, an RGBA copy and the CFData copy at once (about
+// 12 bytes per pixel), so the old 64-megapixel limit could allocate several
+// hundred MiB per call from a ~1.3 MiB compressed PNG. 16 megapixels is still
+// generous for screenshots and scanned pages.
+const MaxImagePixels = 16 << 20
 
 // DefaultConcurrency is the number of native recognitions an Engine allows at
 // once when Options.Concurrency is zero. Vision serializes internally and
@@ -306,6 +309,9 @@ func normalize(o Options) (Options, error) {
 			}
 			if !utf8.ValidString(lang) {
 				return o, errInvalidParam("recognition language is not valid UTF-8")
+			}
+			if strings.IndexByte(lang, 0) >= 0 {
+				return o, errInvalidParam("recognition language contains a NUL byte")
 			}
 			key := strings.ToLower(lang)
 			if seen[key] {

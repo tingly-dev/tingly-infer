@@ -37,15 +37,18 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
      - `tojson` 的缩进最多 8。
    - `wordwrap`、`expandtabs`、`format_map`、`lipsum` 等不再提供。
    - 每个 `set` 执行后检查目标变量（含 namespace、列表和字典里的字符串）的总大小，超过 `MaxBytes` 就终止渲染。这样 `{% set ns.s = ns.s ~ ns.s %}` 这类在循环中倍增的写法最多只会多走一步。普通变量在 for 循环内赋值只在本次迭代有效，不会累积。
-   - `range` 换成按次渲染计数的有界实现，每次渲染最多 262144 项，并返回切片。
+   - `range` 换成按次渲染计数的有界实现，每次渲染最多 16384 项，并返回切片（实测 gonja 每轮迭代约分配 1.8 KiB，262144 项可达数百 MiB）。
    - 只保留 `cycler`、`dict`、`joiner`、`namespace` 四个全局函数。
-   - `macro` 可用（GLM-OCR 等模板用它渲染消息内容），但所有宏调用共享 64 层深度预算；递归宏产生渲染错误而不是栈溢出。模板开头的字面量哨兵（如 `[gMASK]<sop>`）原样保留。
+   - `macro` 可用（GLM-OCR 等模板用它渲染消息内容），但所有宏调用共享 64 层深度预算；递归宏产生渲染错误而不是栈溢出。计数器若被同名 `set`/宏参数/宏名覆盖为非计数器，渲染直接报错而不是新建计数器。模板开头的字面量哨兵（如 `[gMASK]<sop>`）原样保留。
+   - 词法层拒绝块形式 `{% set x %}…{% endset %}` 与 `{% filter %}`：gonja 先把 body 收进无界缓冲，节点预算和输出上限都来不及生效。
 
    回归种子：`internal/template/testdata/fuzz/FuzzCompile/2f480fd373a96e9d`。单元测试 `TestSandboxBoundsAmplifiers` 覆盖上述各种放大写法，`TestSentinelPrefixAndMacro` 与 `TestMacroRecursionBounded` 覆盖带哨兵前缀的宏与递归上限。
 2. **gonja 词法器死循环**：标签里出现非法 UTF-8（最小化输入 `{%\xdb1.`）时，词法器永远不返回。`compile` 现在先拒绝非 UTF-8 模板。回归种子：`FuzzCompile/af4bc99e56301b72`。
 3. **落盘 KV 读取没有上限**：恢复时 `os.ReadFile` 会读入整个文件，被替换成大文件后能一次占用任意内存。现在只读期望长度加 1 字节，长度不符直接判为校验失败。
 4. **服务配置没有大小上限**：`readConfig` 现在最多读 1 MiB。
 5. **模型元数据读取没有上限**：`mlx/graph` 的 `manifest.json` 与 `config.json`、safetensors 头、`mlx/plan` 的 config 与 tokenizer 文件、模型目录清单、bench 套件和 llama.cpp 库收据都改走共享的 `limitread`。同时给图、层、参数、文件、匹配、张量、词表条目数设上限，并修复清单里 `"graphs":{"g":null}` 会让 `Load` 解引用空指针的问题。回归种子：`FuzzManifest/a63f4ec1b7be21d0`。
+6. **分词器资产放大**：added-token trie 每字节一个 Go map（1.4 MiB JSON 约 232 MiB live）；`markAdded` 按 id 精确扩容 O(N²)；`match` 对长 token O(N·L)；嵌套 normalizer/pre-tokenizer 节点每层重新反序列化剩余子树；GGUF 声明数组长度先分配；sibling 配置整文件读取；tiktoken 整文件 `Split`。现为紧凑有序切片 trie（token ≤256 字节、节点 ≤2^21）、几何扩容、有界匹配、JSON 深度 64、按剩余字节校验数组、`limitread`、逐行扫描，并新增 `tokenizer.FuzzLoadBytes`。回归测试在 `tokenizer/bounds_test.go`、`tokenizer/tokenizer_test.go`、`tokenizer/model_file_test.go`。
+7. **评测 YAML 别名与 JSON 提取**：重复别名把 64 KiB 标量展开成数百 MB/GB JSON（现限转换输出 4 MiB）；畸形重复开括号让提取 O(n²) 重扫剩余后缀（现限制总扫描量并把畸形字段前瞻限 1 KiB）。测试在 `internal/eval/schema_yaml_test.go` 与 `internal/eval/check_test.go`。
 
 ## 取舍与剩余风险
 

@@ -281,6 +281,53 @@ func readFloatValue(r io.Reader, vtype uint32) (float32, error) {
 	return math.Float32frombits(binary.LittleEndian.Uint32(b)), nil
 }
 
+// remainingBytes reports how many bytes the reader still holds, when it can
+// tell (bytes.Reader or an opened file). It lets a declared array length be
+// checked against the real input before allocating its slice.
+func remainingBytes(r io.Reader) (int64, bool) {
+	switch v := r.(type) {
+	case interface{ Len() int }:
+		return int64(v.Len()), true
+	case *os.File:
+		st, err := v.Stat()
+		if err != nil {
+			return 0, false
+		}
+		cur, err := v.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return 0, false
+		}
+		return st.Size() - cur, true
+	}
+	return 0, false
+}
+
+// ggufElemMinBytes is the smallest encoded element size for a GGUF value type,
+// or 0 when the type is unsupported in an integer/float array.
+func ggufElemMinBytes(vtype uint32) int64 {
+	switch vtype {
+	case 0, 1, 7:
+		return 1
+	case 2, 3:
+		return 2
+	case 4, 5, 6:
+		return 4
+	case 10, 11, 12:
+		return 8
+	}
+	return 0
+}
+
+func checkGGUFArrayFits(r io.Reader, key string, count uint64, minElem int64) error {
+	if minElem <= 0 {
+		return fmt.Errorf("GGUF key %q: unsupported array element size", key)
+	}
+	if rem, ok := remainingBytes(r); ok && count > uint64(rem/minElem) {
+		return fmt.Errorf("GGUF key %q: array length %d exceeds the remaining %d bytes", key, count, rem)
+	}
+	return nil
+}
+
 func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
 	var magic [4]byte
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
@@ -367,6 +414,10 @@ func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
 			if count > maxGGUFArray {
 				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
 			}
+			// Every element carries at least an 8-byte length prefix.
+			if err := checkGGUFArrayFits(r, key, count, 8); err != nil {
+				return nil, err
+			}
 			limit := uint64(maxGGUFString)
 			if key == keyTokens || key == keyMerges {
 				limit = 1 << 20
@@ -399,6 +450,9 @@ func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
 			if count > maxGGUFArray {
 				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
 			}
+			if err := checkGGUFArrayFits(r, key, count, ggufElemMinBytes(elemType)); err != nil {
+				return nil, err
+			}
 			out := make([]int32, count)
 			for i := range out {
 				v, err := readInt32Value(r, elemType)
@@ -422,6 +476,16 @@ func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
 			}
 			if count > maxGGUFArray {
 				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
+			}
+			if elemType != 6 && elemType != 12 {
+				return nil, fmt.Errorf("GGUF key %q: expected float array, got element type %d", key, elemType)
+			}
+			minElem := int64(4)
+			if elemType == 12 {
+				minElem = 8
+			}
+			if err := checkGGUFArrayFits(r, key, count, minElem); err != nil {
+				return nil, err
 			}
 			out := make([]float32, count)
 			for i := range out {
@@ -456,6 +520,11 @@ func LoadGGUF(path string) (*Tokenizer, error) {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
+	} else if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("tokenizer.LoadGGUF: %s is not a regular file", path)
+	}
 	meta, err := readGGUFMeta(f)
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
@@ -506,6 +575,9 @@ func fromGGUF(g *ggufMeta) (*Tokenizer, error) {
 	tokens := g.strArrays[keyTokens]
 	if len(tokens) == 0 {
 		return nil, fmt.Errorf("%s is empty or missing", keyTokens)
+	}
+	if len(tokens)-1 > maxTokenID {
+		return nil, fmt.Errorf("tokenizer: GGUF has %d tokens, above the supported maximum %d", len(tokens), maxTokenID+1)
 	}
 	t := &Tokenizer{
 		vocab:     make(map[string]int32, len(tokens)),
@@ -566,8 +638,12 @@ func fromGGUF(g *ggufMeta) (*Tokenizer, error) {
 		for i, ty := range types {
 			switch ty {
 			case ggufTokUnknown, ggufTokControl, ggufTokUserDefined:
-				t.added.add(tokens[i], int32(i))
-				t.addedRaw.add(tokens[i], int32(i))
+				if err := t.added.add(tokens[i], int32(i)); err != nil {
+					return nil, fmt.Errorf("tokenizer: token %d: %w", i, err)
+				}
+				if err := t.addedRaw.add(tokens[i], int32(i)); err != nil {
+					return nil, fmt.Errorf("tokenizer: token %d: %w", i, err)
+				}
 				t.markAdded(i)
 			}
 			if t.mergeable != nil {
@@ -580,8 +656,12 @@ func fromGGUF(g *ggufMeta) (*Tokenizer, error) {
 	} else {
 		for _, id := range []int{t.special.BOS, t.special.EOS, t.special.Pad} {
 			if id >= 0 && id < len(tokens) {
-				t.added.add(tokens[id], int32(id))
-				t.addedRaw.add(tokens[id], int32(id))
+				if err := t.added.add(tokens[id], int32(id)); err != nil {
+					return nil, fmt.Errorf("tokenizer: token %d: %w", id, err)
+				}
+				if err := t.addedRaw.add(tokens[id], int32(id)); err != nil {
+					return nil, fmt.Errorf("tokenizer: token %d: %w", id, err)
+				}
 				t.markAdded(id)
 			}
 		}

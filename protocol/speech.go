@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"strconv"
 	"strings"
@@ -85,7 +86,7 @@ func ParseTranscribeForm(mr *multipart.Reader) (TranscribeForm, error) {
 			out.Translate = &v
 		case "temperature":
 			v, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-			if err != nil || v < 0 || v > 1 {
+			if err != nil || math.IsNaN(v) || v < 0 || v > 1 {
 				return out, Invalid(name, "temperature must be a number in [0,1]")
 			}
 			out.Temperature = v
