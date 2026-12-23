@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 	"github.com/tingly-dev/tingly-infer/internal/evalreport"
@@ -595,17 +596,8 @@ func runEval(args []string, out io.Writer) error {
 					return &evalExitError{code: evalExitFail, msg: err.Error()}
 				}
 			}
-			f, err := os.Create(*jsonPath)
-			if err != nil {
+			if err := atomicfile.Write(*jsonPath, 0o644, func(w io.Writer) error { return eval.WriteJSON(w, rep) }); err != nil {
 				return &evalExitError{code: evalExitFail, msg: err.Error()}
-			}
-			werr := eval.WriteJSON(f, rep)
-			cerr := f.Close()
-			if werr != nil {
-				return &evalExitError{code: evalExitFail, msg: werr.Error()}
-			}
-			if cerr != nil {
-				return &evalExitError{code: evalExitFail, msg: cerr.Error()}
 			}
 		}
 	}
@@ -754,7 +746,7 @@ func writeEvalComparison(format string, patterns []string, outPath string, out i
 				return &evalReportExitError{code: 1, msg: err.Error()}
 			}
 		}
-		if err := os.WriteFile(outPath, data, 0o644); err != nil {
+		if err := atomicfile.WriteFile(outPath, data, 0o644); err != nil {
 			return &evalReportExitError{code: 1, msg: err.Error()}
 		}
 		return nil

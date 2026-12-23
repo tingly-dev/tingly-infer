@@ -17,6 +17,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
+	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
 
 // Install actions reported for every entry.
@@ -152,9 +153,10 @@ func countActions(r *Report) {
 
 // scanned is the result of the verification pass.
 type scanned struct {
-	manifest    *Manifest
-	manifestSHA string
-	files       map[string]scannedFile // dest -> verified bytes
+	manifest     *Manifest
+	manifestSHA  string
+	files        map[string]scannedFile // dest -> verified bytes
+	payloadLimit int64
 }
 
 type scannedFile struct {
@@ -170,6 +172,11 @@ func scanArchive(archive string) (*scanned, error) {
 		return nil, err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	payloadLimit := maxPayloadBytes(st.Size())
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: %w", err)
@@ -177,8 +184,9 @@ func scanArchive(archive string) (*scanned, error) {
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 
-	out := &scanned{files: make(map[string]scannedFile)}
+	out := &scanned{files: make(map[string]scannedFile), payloadLimit: payloadLimit}
 	var manifestData []byte
+	var payloadBytes int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -215,6 +223,9 @@ func scanArchive(archive string) (*scanned, error) {
 			if _, ok := out.files[dest]; ok {
 				return nil, fmt.Errorf("bundle: duplicate archive entry %q", name)
 			}
+			if hdr.Size < 0 || payloadBytes > payloadLimit-hdr.Size {
+				return nil, fmt.Errorf("bundle: payload exceeds %d bytes for this archive", payloadLimit)
+			}
 			h := sha256.New()
 			n, err := io.Copy(h, tr)
 			if err != nil {
@@ -223,6 +234,7 @@ func scanArchive(archive string) (*scanned, error) {
 			if n != hdr.Size {
 				return nil, fmt.Errorf("bundle: %s: read %d of %d bytes", name, n, hdr.Size)
 			}
+			payloadBytes += n
 			out.files[dest] = scannedFile{sha: hex.EncodeToString(h.Sum(nil)), size: n}
 		default:
 			return nil, fmt.Errorf("bundle: unexpected archive entry %q", name)
@@ -444,6 +456,7 @@ func extract(archive, stage string, scan *scanned, skip map[string]bool) (map[st
 	}
 	staged := make(map[string]string, len(want))
 	manifestSeen := 0
+	var payloadBytes int64
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -478,6 +491,10 @@ func extract(archive, stage string, scan *scanned, skip map[string]bool) (map[st
 		if !ok {
 			return nil, fmt.Errorf("bundle: archive entry %q is not in the verified manifest", hdr.Name)
 		}
+		if hdr.Size < 0 || payloadBytes > scan.payloadLimit-hdr.Size {
+			return nil, fmt.Errorf("bundle: payload exceeds %d bytes for this archive", scan.payloadLimit)
+		}
+		payloadBytes += hdr.Size
 		if _, ok := staged[dest]; ok {
 			return nil, fmt.Errorf("bundle: duplicate archive entry %q", hdr.Name)
 		}
@@ -693,6 +710,10 @@ func sealPacks(root string, m *Manifest) error {
 		case "sdcpp":
 			if err := sdcpppack.Seal(dir, p.Target); err != nil {
 				return fmt.Errorf("bundle: seal stable-diffusion.cpp runtime %s: %w", p.Dir, err)
+			}
+		case "whisper":
+			if err := whisperpack.Seal(dir, p.Target); err != nil {
+				return fmt.Errorf("bundle: seal whisper.cpp runtime %s: %w", p.Dir, err)
 			}
 		case "mlx":
 			meta := mlxpack.Meta{

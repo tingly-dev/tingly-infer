@@ -115,8 +115,16 @@ func speechModel(cfg ModelConfig, hash bool) (SpeechSpec, error) {
 	if err != nil {
 		return SpeechSpec{}, err
 	}
+	// Resolve the library directory to an absolute path before it is stored
+	// and handed to the worker: load errors from the worker name the absolute
+	// path, and the runtime's /healthz redaction can only strip it when the
+	// same absolute form (and its parent) is known here.
+	library := speechLibrary(m.Library)
+	if abs, err := filepath.Abs(library); err == nil {
+		library = abs
+	}
 	spec := SpeechSpec{
-		Path: path, Library: speechLibrary(m.Library), Threads: m.Threads, UseGPU: m.UseGPU,
+		Path: path, Library: library, Threads: m.Threads, UseGPU: m.UseGPU,
 		Language: strings.TrimSpace(m.Language), Translate: m.Translate,
 		BeamSize: m.BeamSize, MaxTokens: m.MaxTokens,
 		MaxBytes: m.MaxBytes, MaxSeconds: m.MaxSeconds,
@@ -284,8 +292,11 @@ type speechBackend struct {
 	info             whisper.Info
 	transcribe       func(context.Context, SpeechRequest) (SpeechResult, error)
 	remoteTranscribe func(context.Context, SpeechRequest) (SpeechResult, error)
-	closeFn          func() error
-	stats            *speechStatsState
+	// progress reports native abort-callback polls (liveness); nil when the
+	// backend has no native context.
+	progress func() uint64
+	closeFn  func() error
+	stats    *speechStatsState
 }
 
 func newSpeechEndpoint(spec SpeechSpec, o CPUOptions, b *speechBackend) *endpoint {
@@ -326,7 +337,7 @@ func openSpeechWorker(spec SpeechSpec, o CPUOptions) (*endpoint, error) {
 		return nil, err
 	}
 	b := &speechBackend{
-		spec: spec, version: lib.Version(), info: info,
+		spec: spec, version: lib.Version(), info: info, progress: ctx.Progress,
 	}
 	b.transcribe = func(run context.Context, req SpeechRequest) (SpeechResult, error) {
 		return transcribeNative(run, ctx, spec, req)
@@ -407,10 +418,11 @@ func decodeSpeechAudio(data []byte, maxBytes int64, maxSeconds int) ([]float32, 
 	)
 	switch {
 	case len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE":
-		samples, rate, err = media.DecodeWAV(data)
+		samples, rate, err = media.DecodeWAVResampled(data, whisper.SampleRate, maxSamples)
 	case len(data) >= 4 && isMP3Header(data):
-		// A 48 kHz source needs at most three times the output samples.
-		samples, rate, err = media.DecodeMP3Limit(data, maxSamples*3)
+		// Cap by the stream's real sample rate after the header scan: a
+		// low-rate source cannot expand to a multiple of the output budget.
+		samples, rate, err = media.DecodeMP3Resampled(data, whisper.SampleRate, maxSamples)
 	default:
 		return nil, 0, fmt.Errorf("%w: audio must be WAV or MP3", ErrPolicy)
 	}

@@ -19,6 +19,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -252,10 +253,7 @@ func run() error {
 	if len(wav) == 0 {
 		return fmt.Errorf("no audio was generated")
 	}
-	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(*out, wav, 0o644); err != nil {
+	if err := atomicfile.WriteFile(*out, wav, 0o644); err != nil {
 		return err
 	}
 

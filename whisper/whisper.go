@@ -191,6 +191,20 @@ type Context struct {
 	// TranscribeContext; abortCtx points at that call's context while it runs.
 	id       uint64
 	abortCtx atomic.Pointer[context.Context]
+	// progress counts abort-callback polls made by whisper.cpp while a
+	// transcription runs. The worker sends a progress frame to the host
+	// supervisor only when this advances, so a wedged native call is still
+	// detected by the hang watchdog.
+	progress atomic.Uint64
+}
+
+// Progress returns the number of abort-callback polls observed by native
+// transcription, a liveness signal for the worker supervisor.
+func (c *Context) Progress() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.progress.Load()
 }
 
 // NewContext loads the whisper.cpp model at modelPath (a ggml .bin or .gguf

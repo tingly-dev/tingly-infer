@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -163,11 +162,17 @@ func parseTokenizerJSON(raw []byte, displayPath, siblingDir string) (*Tokenizer,
 		if a.Normalized {
 			norm = t.normalizeAddedSurface(a.Content)
 		}
-		t.added.add(a.Content, a.ID)
+		if err := t.added.add(a.Content, a.ID); err != nil {
+			return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+		}
 		if a.Normalized {
-			t.addedNorm.add(norm, a.ID)
+			if err := t.addedNorm.add(norm, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
 		} else {
-			t.addedRaw.add(a.Content, a.ID)
+			if err := t.addedRaw.add(a.Content, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
 		}
 		t.markAdded(int(a.ID))
 		if !a.Special {
@@ -435,8 +440,11 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 		hasByteLevelUseRegex bool
 		hasInverted          bool
 	)
-	var walk func(n preNode) error
-	walk = func(n preNode) error {
+	var walk func(n preNode, depth int) error
+	walk = func(n preNode, depth int) error {
+		if depth > maxTokenizerJSONDepth {
+			return fmt.Errorf("tokenizer: pre_tokenizer nesting exceeds %d levels", maxTokenizerJSONDepth)
+		}
 		stage := preStage{
 			kind:       n.Type,
 			behavior:   n.Behavior,
@@ -524,13 +532,13 @@ func analyzePreTokenizer(raw json.RawMessage) (preAnalysis, error) {
 			if err := json.Unmarshal(sub, &child); err != nil {
 				return fmt.Errorf("tokenizer: malformed pre_tokenizer child: %w", err)
 			}
-			if err := walk(child); err != nil {
+			if err := walk(child, depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := walk(root); err != nil {
+	if err := walk(root, 0); err != nil {
 		return preAnalysis{}, err
 	}
 	// A recognised multi-stage pipeline validates every stage itself, so it is
@@ -606,8 +614,10 @@ type tokenizerConfig struct {
 
 func readTokenizerConfig(dir string) tokenizerConfig {
 	var cfg tokenizerConfig
-	raw, err := os.ReadFile(filepath.Join(dir, "tokenizer_config.json"))
-	if err == nil && len(raw) <= 16<<20 {
+	// Read through the bounded regular-file helper: the sibling files sit next
+	// to a downloaded model, and os.ReadFile would load an arbitrarily large
+	// file (or block on a FIFO/device) before the size check.
+	if raw, err := readFileBounded(filepath.Join(dir, "tokenizer_config.json"), 16<<20); err == nil {
 		var m struct {
 			BosToken           json.RawMessage           `json:"bos_token"`
 			EosToken           json.RawMessage           `json:"eos_token"`
@@ -636,7 +646,7 @@ func readTokenizerConfig(dir string) tokenizerConfig {
 		}
 	}
 	if cfg.ChatTemplate == "" {
-		if b, err := os.ReadFile(filepath.Join(dir, "chat_template.jinja")); err == nil && len(b) <= 4<<20 {
+		if b, err := readFileBounded(filepath.Join(dir, "chat_template.jinja"), 4<<20); err == nil {
 			cfg.ChatTemplate = string(b)
 		}
 	}

@@ -27,11 +27,19 @@ func (d *execDepth) leave()       { d.n.Add(-1) }
 // depth budget so recursion becomes an error instead of a stack overflow.
 func boundedMacroFunc(node *nodes.Macro, r *exec.Renderer) (exec.Macro, error) {
 	return func(params *exec.VarArgs) *exec.Value {
+		// The counter is stored in the render context under macroDepthKey. A
+		// template must not be able to shadow or overwrite it ({% set %}, a
+		// macro parameter or loop variable with the same name): replacing it
+		// with a non-counter value used to start a fresh counter on every call,
+		// which removed the depth guard and let recursion overflow the Go
+		// stack. A wrong-typed value is therefore a render error.
 		depth := new(execDepth)
 		if v, ok := r.Environment.Context.Get(macroDepthKey); ok {
-			if d, ok := v.(*execDepth); ok {
-				depth = d
+			d, ok := v.(*execDepth)
+			if !ok {
+				return exec.AsValue(fmt.Errorf("macro '%s' shadowed the template depth counter", node.Name))
 			}
+			depth = d
 		} else {
 			r.Environment.Context.Set(macroDepthKey, depth)
 		}

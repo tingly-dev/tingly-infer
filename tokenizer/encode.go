@@ -417,6 +417,13 @@ type metaspace struct {
 // normalizer are reported as errors so unsupported SPM pipelines decline
 // instead of encoding with the wrong pretoken boundaries.
 func parseMetaspace(raw []byte, spaceToMarker bool) (m metaspace, ok bool, err error) {
+	return parseMetaspaceDepth(raw, spaceToMarker, 0)
+}
+
+func parseMetaspaceDepth(raw []byte, spaceToMarker bool, depth int) (m metaspace, ok bool, err error) {
+	if depth > maxTokenizerJSONDepth {
+		return metaspace{}, false, fmt.Errorf("tokenizer: pre-tokenizer nesting exceeds %d levels", maxTokenizerJSONDepth)
+	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return metaspace{}, false, nil
 	}
@@ -437,7 +444,7 @@ func parseMetaspace(raw []byte, spaceToMarker bool) (m metaspace, ok bool, err e
 	switch node.Type {
 	case "Sequence":
 		for _, p := range node.PreTokenizers {
-			if _, inner, perr := parseMetaspace(p, spaceToMarker); perr != nil {
+			if _, inner, perr := parseMetaspaceDepth(p, spaceToMarker, depth+1); perr != nil {
 				return metaspace{}, false, perr
 			} else if inner {
 				return metaspace{}, false, errors.New("tokenizer: a Metaspace pre-tokenizer inside a Sequence is not supported")
@@ -501,6 +508,13 @@ func parseMetaspace(raw []byte, spaceToMarker bool) (m metaspace, ok bool, err e
 // whether a Replace normalizer maps the literal space to ▁, and an error for a
 // normalizer this package would have to ignore.
 func parseNormalizer(raw []byte) (form norm.Form, on, prepend, spaceToMarker bool, err error) {
+	return parseNormalizerDepth(raw, 0)
+}
+
+func parseNormalizerDepth(raw []byte, depth int) (form norm.Form, on, prepend, spaceToMarker bool, err error) {
+	if depth > maxTokenizerJSONDepth {
+		return norm.NFC, false, false, false, fmt.Errorf("tokenizer: normalizer nesting exceeds %d levels", maxTokenizerJSONDepth)
+	}
 	if len(raw) == 0 || string(raw) == "null" {
 		return norm.NFC, false, false, false, nil
 	}
@@ -557,7 +571,7 @@ func parseNormalizer(raw []byte) (form norm.Form, on, prepend, spaceToMarker boo
 	case "Sequence":
 		form = norm.NFC
 		for _, sub := range node.Normalizers {
-			f, childOn, p, childSpace, err := parseNormalizer(sub)
+			f, childOn, p, childSpace, err := parseNormalizerDepth(sub, depth+1)
 			if err != nil {
 				return norm.NFC, false, false, false, err
 			}

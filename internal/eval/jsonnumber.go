@@ -103,6 +103,20 @@ func parseJSONDecimal(s string) (jsonDecimal, bool) {
 			return jsonDecimal{}, false
 		}
 		expDigits = s[expStart:i]
+		// Big decimal exponents are kept exactly, but converting a huge
+		// digit string to big.Int is superlinear. Real numbers never carry a
+		// four-digit exponent; rejecting longer ones bounds model/schema
+		// numeric parsing.
+		digitsAfterZeros := 0
+		for j := 0; j < len(expDigits); j++ {
+			if expDigits[j] != '0' {
+				digitsAfterZeros = len(expDigits) - j
+				break
+			}
+		}
+		if digitsAfterZeros > 1024 {
+			return jsonDecimal{}, false
+		}
 	}
 	if i != len(s) {
 		return jsonDecimal{}, false

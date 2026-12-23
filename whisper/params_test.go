@@ -215,3 +215,16 @@ func TestValidateParams(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestParamsRejectNUL keeps language/prompt C strings from silently
+// truncating at an embedded NUL before reaching whisper.cpp.
+func TestParamsRejectNUL(t *testing.T) {
+	for _, p := range []Params{
+		{Language: "en\x00fr"},
+		{InitialPrompt: "hi\x00there"},
+	} {
+		if err := p.validate(); err == nil {
+			t.Fatalf("NUL in %+v was accepted", p)
+		}
+	}
+}

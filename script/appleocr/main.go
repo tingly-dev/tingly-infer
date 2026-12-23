@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"os"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	data, err := os.ReadFile(*imagePath)
+	data, err := limitread.File(*imagePath, 128<<20)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "appleocr:", err)
 		os.Exit(1)

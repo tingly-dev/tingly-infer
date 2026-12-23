@@ -27,6 +27,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/eval"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 	"github.com/tingly-dev/tingly-infer/internal/tokenizerbench"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 const (
@@ -246,7 +247,7 @@ func AssignLabels(files, specs []string) ([]LabeledFile, error) {
 func Load(files []LabeledFile) (Collection, error) {
 	var c Collection
 	for _, f := range files {
-		data, err := os.ReadFile(f.Path)
+		data, err := limitread.File(f.Path, 64<<20)
 		if err != nil {
 			return Collection{}, fmt.Errorf("%s: %w", f.Path, err)
 		}
@@ -425,16 +426,39 @@ func assignColumns(c *Collection) {
 func Render(c Collection, opts RenderOptions) ([]byte, error) {
 	switch opts.Format {
 	case FormatMarkdown, "":
-		return renderMarkdown(c, opts.Cases), nil
+		return sanitizeControl(renderMarkdown(c, opts.Cases)), nil
 	case FormatTable:
-		return renderTable(c, opts.Cases), nil
+		return sanitizeControl(renderTable(c, opts.Cases)), nil
 	case FormatCSV:
-		return renderCSV(c, opts.Cases)
+		b, err := renderCSV(c, opts.Cases)
+		if err != nil {
+			return nil, err
+		}
+		return sanitizeControl(b), nil
 	case FormatJSON:
 		return renderJSON(c, opts.Cases)
 	default:
 		return nil, fmt.Errorf("unknown format %q: use table, md, csv or json", opts.Format)
 	}
+}
+
+// sanitizeControl strips terminal control characters (C0 except newline, tab
+// and carriage return, plus DEL) from rendered text. Untrusted report fields
+// such as model names or notes could otherwise emit ANSI/OSC escape sequences
+// to the operator's terminal.
+func sanitizeControl(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for _, c := range b {
+		if c == '\n' || c == '\r' || c == '\t' {
+			out = append(out, c)
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // ---- derived quality values ----
@@ -1765,12 +1789,33 @@ func writeCSVTable(w io.Writer, header []string, rows [][]string) error {
 		return err
 	}
 	for _, row := range rows {
-		if err := cw.Write(row); err != nil {
+		safe := make([]string, len(row))
+		for i, cell := range row {
+			safe[i] = csvSafeCell(cell)
+		}
+		if err := cw.Write(safe); err != nil {
 			return err
 		}
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvSafeCell neutralizes spreadsheet formula prefixes in a cell while
+// leaving plain numbers and the "-" empty placeholder unchanged.
+func csvSafeCell(s string) string {
+	if s == "" {
+		return s
+	}
+	switch s[0] {
+	case '=', '+', '@', '\t', '\r':
+		return "'" + s
+	case '-':
+		if len(s) > 1 && !(s[1] >= '0' && s[1] <= '9' || s[1] == '.') {
+			return "'" + s
+		}
+	}
+	return s
 }
 
 // ---- JSON ----

@@ -3,6 +3,7 @@ package template
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,82 @@ func TestMacroRecursionBounded(t *testing.T) {
 	}
 	if _, err := p.Segments([]Message{{"user", "x"}}, nil); err == nil {
 		t.Fatal("recursive macro was accepted")
+	}
+}
+
+// TestMacroDepthCannotBeShadowed covers the depth counter stored in the render
+// context: a set tag, a macro parameter, a loop variable or a macro name that
+// shadows the counter must fail instead of starting a fresh counter per call
+// (which would let recursion overflow the Go stack).
+func TestMacroDepthCannotBeShadowed(t *testing.T) {
+	body := `{% macro f(n) %}{% if n > 0 %}{{ f(n - 1) }}{% else %}done{% endif %}{% endmacro %}`
+	srcs := []string{
+		`{{ messages | length }}` + body + `{% set __tingly_macro_depth = 0 %}{{ f(100) }}`,
+		`{{ messages | length }}{% macro f(__tingly_macro_depth) %}{% if __tingly_macro_depth > 0 %}{{ f(__tingly_macro_depth - 1) }}{% else %}done{% endif %}{% endmacro %}{{ f(100) }}`,
+		`{{ messages | length }}` + body + `{% set __tingly_macro_depth = namespace() %}{{ f(100) }}`,
+		`{{ messages | length }}` + body + `{% macro __tingly_macro_depth() %}{% endmacro %}{{ f(100) }}`,
+	}
+	for _, src := range srcs {
+		p, err := compile(src, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := p.render([]Message{{"user", "x"}}); err == nil {
+			t.Fatalf("macro depth counter was shadowed: %q", out)
+		}
+	}
+	// A macro that recurses within the budget still renders.
+	const okSrc = `{{ messages | length }}{% macro f(n) %}{% if n > 0 %}{{ n }}{{ f(n - 1) }}{% endif %}{% endmacro %}{{ f(3) }}`
+	p, err := compile(okSrc, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := p.render([]Message{{"user", "x"}}); err != nil || out != "1321" {
+		t.Fatalf("bounded macro render = %q, %v", out, err)
+	}
+}
+
+// TestBlockTagsBufferedBodiesRejected keeps block-form set and filter tags
+// out of the sandbox: gonja buffers their bodies in an unbounded builder
+// before any other guard can see the bytes, so a 100-byte template could
+// allocate hundreds of MiB. Expression-form set and inline filters still work.
+func TestBlockTagsBufferedBodiesRejected(t *testing.T) {
+	for _, src := range []string{
+		`{{ messages | length }}{% set x %}abc{% endset %}`,
+		`{{ messages | length }}{% filter upper %}abc{% endfilter %}`,
+	} {
+		if _, err := compile(src, "", ""); err == nil {
+			t.Fatalf("accepted buffered block tag: %s", src)
+		}
+	}
+	// A "set" or "filter" name appearing inside a string or expression is not
+	// a tag and must stay accepted.
+	p, err := compile(`{{ messages | length }}{% set x = 'filter' %}{{ x | upper }}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := p.render([]Message{{"user", "x"}}); err != nil || out != "1FILTER" {
+		t.Fatalf("expression set = %q, %v", out, err)
+	}
+}
+
+// TestRangeBudgetBounded bounds the total items range() may produce per
+// render: gonja allocates about 1.8 KiB per loop iteration, so a small
+// template looping over range must fail instead of allocating hundreds of MiB.
+func TestRangeBudgetBounded(t *testing.T) {
+	p, err := compile(`{{ messages | length }}{% for i in range(`+strconv.Itoa(maxRange+1)+`) %}a{% endfor %}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.render([]Message{{"user", "x"}}); err == nil {
+		t.Fatal("range over budget was accepted")
+	}
+	p, err = compile(`{{ messages | length }}{% for i in range(`+strconv.Itoa(maxRange)+`) %}a{% endfor %}`, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := p.render([]Message{{"user", "x"}}); err != nil || len(out) != 1+maxRange {
+		t.Fatalf("range at budget: len=%d err=%v", len(out), err)
 	}
 }
 

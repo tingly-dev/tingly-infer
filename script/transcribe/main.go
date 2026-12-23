@@ -23,6 +23,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"github.com/tingly-dev/tingly-infer/whisper"
 )
 
@@ -93,7 +94,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	defer library.Close()
 	loaded := time.Since(start)
 
-	data, err := os.ReadFile(fs.Arg(0))
+	data, err := limitread.File(fs.Arg(0), 512<<20)
 	if err != nil {
 		return err
 	}
@@ -173,7 +174,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 // decoder's request-path cap is raised for this trusted local input.
 func decodeAudio(data []byte) ([]float32, int, error) {
 	if len(data) >= 12 && string(data[0:4]) == "RIFF" && string(data[8:12]) == "WAVE" {
-		return media.DecodeWAV(data)
+		return media.DecodeWAVResampled(data, whisper.SampleRate, maxTranscribeSamples)
 	}
 	if len(data) >= 4 {
 		switch string(data[0:4]) {

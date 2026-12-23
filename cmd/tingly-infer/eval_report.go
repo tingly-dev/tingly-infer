@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"github.com/tingly-dev/tingly-infer/internal/evalreport"
 )
 
@@ -112,7 +113,7 @@ func runEvalReport(args []string, out io.Writer) error {
 				return &evalReportExitError{code: 1, msg: err.Error()}
 			}
 		}
-		if err := os.WriteFile(*outPath, data, 0o644); err != nil {
+		if err := atomicfile.WriteFile(*outPath, data, 0o644); err != nil {
 			return &evalReportExitError{code: 1, msg: err.Error()}
 		}
 		return nil

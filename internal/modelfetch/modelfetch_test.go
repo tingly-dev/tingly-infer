@@ -295,3 +295,18 @@ func TestFetchNestedFile(t *testing.T) {
 		t.Fatal("escaping path made a request")
 	}
 }
+
+// TestEndpointRedactsCredentials keeps basic-auth credentials in HF_ENDPOINT
+// out of printed/structured endpoint values, matching hfcache's own errors.
+func TestEndpointRedactsCredentials(t *testing.T) {
+	t.Setenv("HF_ENDPOINT", "https://alice:s3cr3t@mirror.example/hf/")
+	if got := Endpoint(); got != "https://mirror.example/hf" {
+		t.Fatalf("Endpoint() = %q", got)
+	}
+	if got := RedactEndpoint("https://alice:s3cr3t@mirror.example/hf/"); got != "https://mirror.example/hf/" {
+		t.Fatalf("RedactEndpoint = %q", got)
+	}
+	if got := RedactEndpoint("https://mirror.example/hf"); got != "https://mirror.example/hf" {
+		t.Fatalf("plain endpoint changed: %q", got)
+	}
+}

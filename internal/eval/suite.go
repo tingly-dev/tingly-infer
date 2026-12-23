@@ -24,6 +24,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 const (
@@ -340,7 +341,7 @@ type Check struct {
 
 // Load reads and validates one suite file.
 func Load(path string) (*Suite, error) {
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, 8<<20)
 	if err != nil {
 		return nil, fmt.Errorf("eval: %w", err)
 	}

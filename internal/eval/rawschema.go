@@ -13,7 +13,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const maxYAMLJSONNodes = 100000
+const (
+	maxYAMLJSONNodes = 100000
+	// maxYAMLJSONBytes bounds the converted schema text. Without a byte cap,
+	// YAML aliases repeat one scalar many times within the node budget and
+	// allocate gigabytes from a small suite file.
+	maxYAMLJSONBytes = 4 << 20
+)
 
 var jsonNumberLiteralRE = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
 
@@ -38,6 +44,9 @@ func (s *RawSchema) JSON() (json.RawMessage, error) {
 	w := &yamlJSONWriter{}
 	if err := w.write(s.node, 0); err != nil {
 		return nil, err
+	}
+	if w.buf.Len() > maxYAMLJSONBytes {
+		return nil, errors.New("YAML schema expansion exceeds the size limit")
 	}
 	return json.RawMessage(w.buf.Bytes()), nil
 }
@@ -65,6 +74,9 @@ func resolveYAMLNode(node *yaml.Node) *yaml.Node {
 func (w *yamlJSONWriter) write(node *yaml.Node, depth int) error {
 	if depth > 100 {
 		return errors.New("YAML schema nesting too deep")
+	}
+	if w.buf.Len() > maxYAMLJSONBytes {
+		return errors.New("YAML schema expansion exceeds the size limit")
 	}
 	if err := w.visit(); err != nil {
 		return err

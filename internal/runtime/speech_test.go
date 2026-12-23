@@ -293,3 +293,51 @@ func TestSpeechRejectsOtherKinds(t *testing.T) {
 		t.Fatalf("image err = %v", err)
 	}
 }
+
+// TestSpeechLibraryAbsoluteRedaction keeps a relative speech library path from
+// leaking its absolute parent directory through /healthz: speechModel resolves
+// the library to an absolute path so localPaths can redact the whole prefix.
+func TestSpeechLibraryAbsoluteRedaction(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.WriteFile("model.bin", []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ModelConfig{ID: "sp", Speech: &SpeechModel{Path: "model.bin", Library: "rel/whisper"}}
+	spec, err := ResolveSpeechModel(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "rel", "whisper")
+	if spec.Library != want {
+		t.Fatalf("library = %q, want %q", spec.Library, want)
+	}
+	svc := &service{config: cfg, speech: &spec}
+	msg := redactPaths("load failed: whisper: stat "+want+": no such file", svc.localPaths())
+	if strings.Contains(msg, dir) || !strings.Contains(msg, "<path>") {
+		t.Fatalf("redacted message leaked path: %q", msg)
+	}
+}
+
+// TestSpeechHangWatchdog kills a speech worker whose native call stalls without
+// polling its abort callback. Synthetic unconditional progress used to keep
+// this request alive forever.
+func TestSpeechHangWatchdog(t *testing.T) {
+	t.Setenv(fakeWorkerEnv, "1")
+	m := testSpeechModel(t, SpeechModel{})
+	r, err := OpenSpeech(m, CPUOptions{Isolation: &Isolation{HangTimeout: 300 * time.Millisecond, MaxBackoff: 100 * time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = r.Transcribe(ctx, SpeechRequest{Audio: testSpeechWAV(0.1, 16000), Prompt: "hang"})
+	if err == nil || !errors.Is(err, ErrWorker) || !strings.Contains(err.Error(), "hung") {
+		t.Fatalf("hang error = %v, want hung worker error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("hung speech worker took %v to be killed", elapsed)
+	}
+}

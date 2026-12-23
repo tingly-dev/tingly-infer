@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/media"
+	"github.com/tingly-dev/tingly-infer/limitread"
 	"github.com/tingly-dev/tingly-infer/whisper"
 )
 
@@ -99,7 +100,7 @@ func Decode(root string, f Fixture) ([]float32, float64, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, filepath.FromSlash(f.Path))
 	}
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, 256<<20)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%s: %w", f.Path, err)
 	}

@@ -18,7 +18,9 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/artifact"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"github.com/tingly-dev/tingly-infer/internal/bench"
+	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
 // Schema identifies the local performance report format.
@@ -481,7 +483,7 @@ func ParseReport(data []byte) (Report, error) {
 
 // ReadReport reads and parses one report file.
 func ReadReport(path string) (Report, error) {
-	data, err := os.ReadFile(path)
+	data, err := limitread.File(path, 64<<20)
 	if err != nil {
 		return Report{}, err
 	}
@@ -503,7 +505,7 @@ func writeFile(path string, data []byte) error {
 			return err
 		}
 	}
-	return os.WriteFile(path, data, 0o644)
+	return atomicfile.WriteFile(path, data, 0o644)
 }
 
 // tail returns the last max bytes of s, used for child error messages.

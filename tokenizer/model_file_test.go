@@ -347,3 +347,25 @@ func TestTiktokenLoader(t *testing.T) {
 		t.Fatalf("EOS = %d, want 300", tok.Special().EOS)
 	}
 }
+
+// TestTiktokenHostileWhitespace keeps the rank-file scanner from splitting the
+// whole file into strings before validating each line: a newline-only or
+// whitespace-flooded file must fail without proportional slice allocation.
+func TestTiktokenHostileWhitespace(t *testing.T) {
+	if _, err := parseTiktoken(bytes.Repeat([]byte("\n"), 1<<20), ""); err == nil {
+		t.Fatal("newline-only rank file was accepted")
+	}
+	line := []byte("AAAA 1 " + strings.Repeat("x", 1<<20))
+	if _, err := parseTiktoken(line, ""); err == nil {
+		t.Fatal("three-field rank line was accepted")
+	}
+	// Normal lines around blank ones still parse.
+	good := []byte("\n" + base64.StdEncoding.EncodeToString([]byte("ab")) + " 256\n\n")
+	tok, err := parseTiktoken(good, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := tok.Encode("ab", false); err != nil || !slices.Equal(ids, []int{256}) {
+		t.Fatalf("Encode(ab) = %v, %v", ids, err)
+	}
+}

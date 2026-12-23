@@ -2,6 +2,7 @@ package llama
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"unsafe"
@@ -127,6 +128,10 @@ func (l *Library) NewAudioGen(ctx *Context, p *Projector) (*AudioGen, error) {
 		p.mtmd.sym.mtmdHelperGenAudioFree(h)
 		return nil, err
 	}
+	if nEmbd <= 0 {
+		p.mtmd.sym.mtmdHelperGenAudioFree(h)
+		return nil, fmt.Errorf("%w: model has no embedding width", ErrBadParam)
+	}
 	g := &AudioGen{lib: l, mtmd: p.mtmd, ctx: ctx, proj: p, h: h, nEmbd: nEmbd}
 	info, err := p.AudioGenInfo()
 	if err != nil {
@@ -191,8 +196,8 @@ func (g *AudioGen) SetInput(in AudioGenInput) error {
 	if in.Prompt == "" {
 		return fmt.Errorf("%w: empty prompt", ErrBadParam)
 	}
-	if strings.IndexByte(in.Lang, 0) >= 0 || strings.IndexByte(in.SpeakerRefText, 0) >= 0 {
-		return fmt.Errorf("%w: language and speaker transcript must not contain NUL", ErrBadParam)
+	if strings.IndexByte(in.Prompt, 0) >= 0 || strings.IndexByte(in.Lang, 0) >= 0 || strings.IndexByte(in.SpeakerRefText, 0) >= 0 {
+		return fmt.Errorf("%w: prompt, language and speaker transcript must not contain NUL", ErrBadParam)
 	}
 	if in.SpeakerRef != nil {
 		if err := in.SpeakerRef.usable(); err != nil {
@@ -223,12 +228,15 @@ func (g *AudioGen) SetInput(in AudioGenInput) error {
 		native.topK = *in.TopK
 	}
 	if in.TopP != nil {
-		if *in.TopP <= 0 {
-			return fmt.Errorf("%w: TopP must be positive", ErrBadParam)
+		if math.IsNaN(float64(*in.TopP)) || math.IsInf(float64(*in.TopP), 0) || *in.TopP <= 0 || *in.TopP > 1 {
+			return fmt.Errorf("%w: TopP must be a finite number in (0,1]", ErrBadParam)
 		}
 		native.topP = *in.TopP
 	}
 	if in.Temp != nil {
+		if math.IsNaN(float64(*in.Temp)) || math.IsInf(float64(*in.Temp), 0) || *in.Temp < 0 {
+			return fmt.Errorf("%w: temperature must be finite and non-negative", ErrBadParam)
+		}
 		native.temp = *in.Temp
 	}
 	if in.Seed != nil {
@@ -269,6 +277,9 @@ func (g *AudioGen) StepPrompt(nBatch int) (int, error) {
 	}
 	if nBatch <= 0 {
 		return 0, fmt.Errorf("%w: nBatch must be positive", ErrBadParam)
+	}
+	if maxBatch := g.ctx.NBatch(); maxBatch > 0 && nBatch > maxBatch {
+		nBatch = maxBatch
 	}
 	ret := g.mtmd.sym.mtmdHelperGenAudioStepPrompt(g.h, int32(nBatch))
 	if ret < 0 {

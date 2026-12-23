@@ -1,11 +1,13 @@
 package tokenizer
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Tiktoken (GLM-4) loading. GLM-4 ships a "tokenizer.model" that is not a
@@ -32,22 +34,38 @@ func parseTiktoken(raw []byte, siblingDir string) (*Tokenizer, error) {
 	}
 	var entries []entry
 	maxVocabID := int32(-1)
-	for lineNo, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	// Walk lines as sub-slices of raw instead of strings.Split(string(raw),
+	// "\n") + strings.Fields: a hostile rank file made of newlines or one huge
+	// whitespace-separated line would otherwise allocate a slice proportional
+	// to the file's newline/field count (16 bytes per one-byte line), far past
+	// the bounded read that admitted the file.
+	for lineNo := 1; len(raw) > 0; lineNo++ {
+		var line []byte
+		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
+			line, raw = raw[:i], raw[i+1:]
+		} else {
+			line, raw = raw, nil
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
 			continue
 		}
-		parts := strings.Fields(line)
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("tokenizer: tiktoken line %d has %d fields, want 2", lineNo+1, len(parts))
+		sep := bytes.IndexFunc(line, unicode.IsSpace)
+		if sep < 0 {
+			return nil, fmt.Errorf("tokenizer: tiktoken line %d has 1 field, want 2", lineNo)
 		}
-		token, err := base64.StdEncoding.DecodeString(parts[0])
+		tokenField := line[:sep]
+		rankField := bytes.TrimLeftFunc(line[sep:], unicode.IsSpace)
+		if bytes.IndexFunc(rankField, unicode.IsSpace) >= 0 {
+			return nil, fmt.Errorf("tokenizer: tiktoken line %d has more than 2 fields, want 2", lineNo)
+		}
+		token, err := base64.StdEncoding.DecodeString(string(tokenField))
 		if err != nil {
-			return nil, fmt.Errorf("tokenizer: tiktoken line %d: %w", lineNo+1, err)
+			return nil, fmt.Errorf("tokenizer: tiktoken line %d: %w", lineNo, err)
 		}
-		rank, err := strconv.ParseInt(parts[1], 10, 32)
+		rank, err := strconv.ParseInt(string(rankField), 10, 32)
 		if err != nil || rank < 0 || rank > maxTokenID {
-			return nil, fmt.Errorf("tokenizer: tiktoken line %d has invalid rank %q", lineNo+1, parts[1])
+			return nil, fmt.Errorf("tokenizer: tiktoken line %d has invalid rank %q", lineNo, rankField)
 		}
 		id := int32(rank)
 		if id > maxVocabID {
@@ -105,11 +123,17 @@ func parseTiktoken(raw []byte, siblingDir string) (*Tokenizer, error) {
 				return nil, fmt.Errorf("tokenizer: added token %q combines normalized with lstrip/rstrip, which is not supported", a.Content)
 			}
 		}
-		t.added.add(a.Content, a.ID)
+		if err := t.added.add(a.Content, a.ID); err != nil {
+			return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+		}
 		if a.Normalized {
-			t.addedNorm.add(a.Content, a.ID)
+			if err := t.addedNorm.add(a.Content, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
 		} else {
-			t.addedRaw.add(a.Content, a.ID)
+			if err := t.addedRaw.add(a.Content, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
 		}
 		t.idToPiece[a.ID] = a.Content
 		t.vocab[a.Content] = a.ID

@@ -31,11 +31,18 @@ func (c *Context) registerAbort() {
 				// The context was freed while whisper.cpp still polled it.
 				return true
 			}
-			return v.(*Context).abortRequested()
+			return v.(*Context).pollAbort()
 		})
 	})
 	c.id = nextContext.Add(1)
 	liveContexts.Store(c.id, c)
+}
+
+// pollAbort records one native abort-callback poll and reports whether the
+// running TranscribeContext was cancelled.
+func (c *Context) pollAbort() bool {
+	c.progress.Add(1)
+	return c.abortRequested()
 }
 
 // abortRequested reports whether the running TranscribeContext was cancelled.

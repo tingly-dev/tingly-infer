@@ -1016,6 +1016,10 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 		}
 	}
 	scanContainers := func(text string) (any, bool) {
+		// Bound total scan work: malformed candidates used to rescan the whole
+		// remaining suffix at each opener, making extraction quadratic on a
+		// short repeated pattern from model output.
+		work := 8*len(text) + 64<<10
 		for i := 0; i < len(text); {
 			if text[i] != '{' && text[i] != '[' {
 				i++
@@ -1028,6 +1032,14 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 				continue
 			}
 			end, closed := jsonContainerEnd(text[i:])
+			if closed {
+				work -= end
+			} else {
+				work -= len(text) - i
+			}
+			if work < 0 {
+				return nil, false
+			}
 			if !closed {
 				// The container never closes. If it is a truncated valid JSON
 				// prefix, do not enter it and stop so nested values inside a
@@ -1035,6 +1047,10 @@ func extractJSONCandidate(text string, shape jsonShape, accept func(any) bool) (
 				// early (for example a stray "{ " in prose), resume at the syntax
 				// error so a later complete value can still be found.
 				advance, resume := resumeAfterMalformedContainer(text[i:])
+				work -= len(text) - i
+				if work < 0 {
+					return nil, false
+				}
 				if !resume {
 					return nil, false
 				}
@@ -1134,6 +1150,12 @@ func looksLikeMalformedField(s string) bool {
 			return false
 		}
 		i += size
+		if i > 1024 {
+			// Real JSON field names and prose keys are short; bounding this
+			// lookahead keeps a repeated brace pattern from rescanning the
+			// whole suffix at every candidate.
+			return false
+		}
 	}
 	return inQuote
 }

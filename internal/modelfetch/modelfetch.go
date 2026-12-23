@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,12 +93,31 @@ func (r Result) Describe() string {
 	return b.String()
 }
 
+// RedactEndpoint removes any basic-auth credentials from an endpoint URL so
+// it can be printed or stored in reports. hfcache accepts credentials in
+// HF_ENDPOINT and never prints them itself; this keeps callers from undoing
+// that redaction.
+func RedactEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err == nil {
+		if u.User == nil {
+			return raw
+		}
+		u.User = nil
+		return u.String()
+	}
+	if at := strings.LastIndex(raw, "@"); at > 0 {
+		return "<redacted>@" + raw[at+1:]
+	}
+	return raw
+}
+
 // Endpoint reports the Hugging Face base URL in effect: HF_ENDPOINT, else the
-// canonical site. It mirrors the precedence hfcache uses when Options.Endpoint
-// is empty.
+// canonical site, with any embedded credentials removed. It mirrors the
+// precedence hfcache uses when Options.Endpoint is empty.
 func Endpoint() string {
 	if v := strings.TrimSpace(os.Getenv("HF_ENDPOINT")); v != "" {
-		return strings.TrimSuffix(v, "/")
+		return RedactEndpoint(strings.TrimSuffix(v, "/"))
 	}
 	return "https://huggingface.co"
 }
@@ -165,7 +185,7 @@ func Fetch(ctx context.Context, req Request) (Result, error) {
 	}
 	return Result{
 		Dest: req.Dest, Repo: req.Repo, Revision: revision, File: req.File,
-		CacheDir: res.Root, Snapshot: res.Revision, Endpoint: endpoint,
+		CacheDir: res.Root, Snapshot: res.Revision, Endpoint: RedactEndpoint(endpoint),
 		Source: res.Source, Bytes: res.Bytes, Verified: res.Verified,
 		SizeOnly: res.SizeOnly, Offline: req.Offline || offlineEnv(),
 	}, nil

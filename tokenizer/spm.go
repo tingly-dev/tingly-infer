@@ -37,7 +37,7 @@ type spmSpec struct {
 	pieces                 []spmPiece
 	modelType              int
 	normName               string
-	charsmap               []byte
+	hasCharsmap            bool
 	addDummyPrefix         bool
 	removeExtraWhitespaces bool
 	escapeWhitespaces      bool
@@ -240,7 +240,11 @@ func parseSPMNormalizer(raw []byte, spec *spmSpec) error {
 			if err != nil {
 				return err
 			}
-			spec.charsmap = append([]byte(nil), v...)
+			// Any non-empty charsmap is rejected by fromSPM; remember only
+			// that it was present instead of copying up to 256 MiB.
+			if len(v) != 0 {
+				spec.hasCharsmap = true
+			}
 		case 3, 4, 5: // add_dummy_prefix, remove_extra_whitespaces, escape_whitespaces
 			v, err := r.varint()
 			if err != nil {
@@ -286,7 +290,7 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 		return nil, fmt.Errorf("tokenizer: unsupported SentencePiece model type %d (want BPE=%d)", spec.modelType, spmModelBPE)
 	case spec.normName != "" && spec.normName != "identity":
 		return nil, fmt.Errorf("tokenizer: SentencePiece normalizer %q is not supported (want identity)", spec.normName)
-	case len(spec.charsmap) != 0:
+	case spec.hasCharsmap:
 		return nil, errors.New("tokenizer: a SentencePiece precompiled_charsmap normalizer is not supported")
 	case spec.removeExtraWhitespaces:
 		return nil, errors.New("tokenizer: SentencePiece remove_extra_whitespaces is not supported")
@@ -347,7 +351,9 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 		t.greedy = newAddedTrie()
 		for i, p := range spec.pieces {
 			if p.typ == spmPieceNormal || p.typ == spmPieceUserDefined {
-				t.greedy.add(p.piece, int32(i))
+				if err := t.greedy.add(p.piece, int32(i)); err != nil {
+					return nil, fmt.Errorf("tokenizer: piece %d: %w", i, err)
+				}
 			}
 		}
 	}
@@ -390,8 +396,12 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 			continue
 		}
 		id := int32(i)
-		t.added.add(p.piece, id)
-		t.addedRaw.add(p.piece, id)
+		if err := t.added.add(p.piece, id); err != nil {
+			return nil, fmt.Errorf("tokenizer: piece %d: %w", i, err)
+		}
+		if err := t.addedRaw.add(p.piece, id); err != nil {
+			return nil, fmt.Errorf("tokenizer: piece %d: %w", i, err)
+		}
 		t.markAdded(int(id))
 		added[id] = true
 	}
@@ -403,8 +413,12 @@ func fromSPM(spec *spmSpec, siblingDir string) (*Tokenizer, error) {
 		// tokens out of the raw text before encoding, regardless of the
 		// AddedToken.normalized flag, so match them raw here too.
 		if !added[a.ID] {
-			t.added.add(a.Content, a.ID)
-			t.addedRaw.add(a.Content, a.ID)
+			if err := t.added.add(a.Content, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
+			if err := t.addedRaw.add(a.Content, a.ID); err != nil {
+				return nil, fmt.Errorf("tokenizer: added token %q: %w", a.Content, err)
+			}
 			added[a.ID] = true
 		}
 		t.idToPiece[a.ID] = a.Content

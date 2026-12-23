@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/artifact"
+	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 )
 
 // Schema identifies the unified MLX benchmark report format.
@@ -99,7 +100,7 @@ func WriteReport(path string, r Report) error {
 			return err
 		}
 	}
-	return os.WriteFile(path, data, 0o644)
+	return atomicfile.WriteFile(path, data, 0o644)
 }
 
 type legacyMachine struct {

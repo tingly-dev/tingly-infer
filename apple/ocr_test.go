@@ -300,3 +300,14 @@ func TestResultText(t *testing.T) {
 		t.Fatalf("empty Text: %q", got)
 	}
 }
+
+// TestImagePixelBound pins the lowered 16-megapixel cap (about 12 bytes per
+// pixel transiently in conversion) and that a 4096x4096 page still fits.
+func TestImagePixelBound(t *testing.T) {
+	if err := checkSize(4096, 4096); err != nil {
+		t.Fatalf("4096x4096 rejected: %v", err)
+	}
+	if err := checkSize(4097, 4096); !errors.Is(err, ErrInvalidParam) {
+		t.Fatalf("over-limit image accepted: %v", err)
+	}
+}
