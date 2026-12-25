@@ -26,6 +26,10 @@ var errMLXPlatform = fmt.Errorf("%w: the mlx backend runs on macOS with Apple Si
 // implements its architecture, so an unsupported checkpoint fails at
 // registration instead of at the first request.
 func resolveMLX(path string, opts CPUOptions, pinned bool) (model.Spec, error) {
+	// Fail before hashing the weights on a host that cannot load MLX.
+	if !mlxPlatform() {
+		return model.Spec{}, errMLXPlatform
+	}
 	if opts.MMProj != "" {
 		return model.Spec{}, fmt.Errorf("%w: the mlx backend has no multimodal projector", ErrUnsupported)
 	}
