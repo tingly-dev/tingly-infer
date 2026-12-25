@@ -27,6 +27,31 @@ type Progress struct {
 	Source       hfcache.Source
 }
 
+// OnBytes reports bytes received while one file downloads. Have includes a
+// resumed prefix; Total is the expected size, or 0 when the tree did not
+// publish one.
+type OnBytes struct {
+	File  string // repository path
+	Have  int64
+	Total int64
+}
+
+// BatchOptions controls one FetchManyWith call.
+type BatchOptions struct {
+	// Progress is called once per file in request order after the batch is
+	// complete. May be nil.
+	Progress func(Progress)
+	// CacheDir overrides the Hugging Face hub cache root. Empty uses the
+	// standard HF_HUB_CACHE / HF_HOME search order.
+	CacheDir string
+	// Concurrency caps how many files download at once; zero or negative uses
+	// hfcache's default.
+	Concurrency int
+	// OnBytes is called periodically while response bodies are copied to disk.
+	// Calls are serialized by hfcache. May be nil.
+	OnBytes func(OnBytes)
+}
+
 // FileError ties a batch failure to the request it came from, so a command can
 // name the file it failed on. It unwraps to the original error, which keeps
 // errors.Is checks such as hfcache.ErrOffline working.
@@ -69,6 +94,12 @@ type batch struct {
 // progress may be nil. When set, it is called once per file in request order
 // after the batch is complete.
 func FetchMany(ctx context.Context, reqs []Request, progress func(Progress)) ([]Result, error) {
+	return FetchManyWith(ctx, reqs, BatchOptions{Progress: progress})
+}
+
+// FetchManyWith is FetchMany with byte progress and a concurrency cap. The
+// guarantees are otherwise identical.
+func FetchManyWith(ctx context.Context, reqs []Request, opt BatchOptions) ([]Result, error) {
 	if len(reqs) == 0 {
 		return nil, errors.New("modelfetch: no files to fetch")
 	}
@@ -77,17 +108,26 @@ func FetchMany(ctx context.Context, reqs []Request, progress func(Progress)) ([]
 		return nil, err
 	}
 
-	// Record what hfcache downloaded per file. Its Progress callback may run
+	// Record what hfcache downloaded per file. Its callbacks may run
 	// concurrently; calls are serialized by hfcache, but keep the maps safe if
 	// a future version relaxes that.
 	var mu sync.Mutex
 	downloaded := make(map[string]int64, len(b.files))
 	lfsChecked := make(map[string]bool, len(b.files))
 	transferred := make(map[string]bool, len(b.files))
+	var onBytes func(hfcache.ByteProgress)
+	if opt.OnBytes != nil {
+		onBytes = func(p hfcache.ByteProgress) {
+			opt.OnBytes(OnBytes{File: p.Path, Have: p.Have, Total: p.Total})
+		}
+	}
 	r, err := hfcache.New(hfcache.Options{
+		CacheDir:     opt.CacheDir,
 		Offline:      b.offline,
 		MaxFileBytes: b.maxBytes,
 		Endpoint:     b.endpoint,
+		Concurrency:  opt.Concurrency,
+		OnBytes:      onBytes,
 		Progress: func(p hfcache.Progress) {
 			mu.Lock()
 			downloaded[p.Path] += p.Bytes
@@ -206,11 +246,11 @@ func FetchMany(ctx context.Context, reqs []Request, progress func(Progress)) ([]
 			Offline: b.offline || offlineEnv(),
 		}
 	}
-	if progress != nil {
+	if opt.Progress != nil {
 		var sum int64
 		for i := range results {
 			sum += results[i].Bytes
-			progress(Progress{
+			opt.Progress(Progress{
 				Index: i + 1, Total: len(results), Repo: results[i].Repo,
 				File: results[i].File, Dest: results[i].Dest,
 				Bytes: results[i].Bytes, TotalBytes: sum,

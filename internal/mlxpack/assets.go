@@ -1,4 +1,4 @@
-package main
+package mlxpack
 
 // Pinned MLX runtime for macOS arm64.
 //

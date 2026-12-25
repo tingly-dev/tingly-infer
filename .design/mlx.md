@@ -705,11 +705,11 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 | `libmlx.dylib`、`mlx.metallib` | `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` 的 `mlx/lib/` | Metal 内核在 `mlx.metallib` 里，由 `libmlx.dylib` 从同目录加载；换版本必须同时换 |
 | `libmlxc.dylib` | 从 [mlx-c](https://github.com/ml-explore/mlx-c) 提交 `3a68346` 源码构建 | mlx-c 把 MLX 版本编进 `mlx_version`，并对 MLX 的 ABI 有要求；与 MLX 0.32.5 编译在一起 |
 
-`mlx` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`mlx/lib.go`）。安装器把同一组值写在 `internal/mlxpack` 与 `script/mlx/assets.go`，`go test ./script/mlx` 交叉核对三处一致，避免只改一处。
+`mlx` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`mlx/lib.go`）。安装器清单与版本在 `internal/mlxpack`（`assets.go` 与 `pack.go`）；`script/mlx` 只剩参数解析并调用 `setup`/`mlxpack` 的同一实现，`go test ./internal/mlxpack` 交叉核对三处一致，避免只改一处。
 
 ### 固定清单
 
-`script/mlx/assets.go` 只登记 `darwin-arm64`，Windows/Linux 暂不供给（用户决定先只支持 macOS）。清单按大小与 SHA-256 固定两个 wheel 和两个成员：
+`internal/mlxpack/assets.go` 只登记 `darwin-arm64`，Windows/Linux 暂不供给（用户决定先只支持 macOS）。清单按大小与 SHA-256 固定两个 wheel 和两个成员：
 
 | 文件 | 大小（字节） | SHA-256 |
 |---|---|---|
@@ -753,7 +753,7 @@ go run ./script/mlx -mlxc /path/libmlxc.dylib    # 用已有构建产物
 script/mlxrt/package.sh dist
 ```
 
-它会重新校验 wheel、构建/重签名 libmlxc、加载校验版本，产出 `dist/libmlxc-0.32.5-darwin-arm64.tar.gz` 并打印归档与成员的 SHA-256。把归档上传到发布位置后，把 `size`/`sha256`/`member` 等填进 `script/mlx/assets.go` 的 `mlxc.archive`，安装器就会优先下载固定归档，不再要求 CMake/uv。归档只含 libmlxc，因为另外两半已经由固定 wheel 提供且体量更大（`mlx.metallib` 约 146 MiB）。
+它会重新校验 wheel、构建/重签名 libmlxc、加载校验版本，产出 `dist/libmlxc-0.32.5-darwin-arm64.tar.gz` 并打印归档与成员的 SHA-256。把归档上传到发布位置后，把 `size`/`sha256`/`member` 等填进 `internal/mlxpack/assets.go` 的 `mlxc.archive`，安装器就会优先下载固定归档，不再要求 CMake/uv。归档只含 libmlxc，因为另外两半已经由固定 wheel 提供且体量更大（`mlx.metallib` 约 146 MiB）。
 
 ### 版本一致性
 
@@ -761,7 +761,7 @@ script/mlxrt/package.sh dist
 
 ### 验证状态
 
-[实测] 在 Linux 上可验证的部分：`go test ./script/mlx` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+[实测] 在 Linux 上可验证的部分：`go test ./internal/mlxpack` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
 
 [未验证] 本机是 Linux：`task mlx:fetch` 的真实构建、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.32.5`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。
 

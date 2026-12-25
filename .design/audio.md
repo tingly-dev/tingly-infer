@@ -7,7 +7,7 @@
 - 新增公共 [`whisper`](../whisper/doc.go) 包，用 purego 动态加载 `libwhisper`，保持 `CGO_ENABLED=0`。绑定覆盖库/上下文生命周期、模型信息、`whisper_full` 整段转写、语言识别、分段文本和时间戳、原生计时。
 - 固定 whisper.cpp `b5907`（`whisper_version()` 报告 `1.9.6`），结构体布局按同一提交的公开头文件逐字段核对（[params_test.go](../whisper/params_test.go)）。
 - 模型是 legacy ggml `.bin`（whisper.cpp 同时支持 GGUF 转换），由[模型目录](../catalog/models.yaml)固定仓库提交、字节数和 SHA-256：`whisper-base`、`whisper-small`、`whisper-large-v3-turbo`（Q5_0）。权重许可为 MIT。
-- 运行库由 `script/whisper` 安装到 `lib/whisper/b5907/<平台>/`，只含共享库、ggml 后端与 upstream LICENSE；Linux amd64/arm64 与 Windows amd64 有预编译包，macOS 见 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库)。
+- 运行库由 `internal/whisperpack`（公共 `setup` 与 `script/whisper` 共用）安装到 `lib/whisper/b5907/<平台>/`，只含共享库、ggml 后端与 upstream LICENSE；Linux amd64/arm64 与 Windows amd64 有预编译包，macOS 见 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库)。
 - 第一阶段提供独立 CLI（`task whisper:transcribe`，别名 `task whisper`）：WAV/MP3 解码复用 [`internal/media`](../internal/media/media.go)，重采样到 16 kHz 单声道 float32，输出分段、纯文本或 JSON。**不接入** Manager、服务配置或 HTTP 端点。
 - 第二阶段把转写接入托管运行时：新增 speech 模型类型与 `speech:` 服务配置，经现有隔离监管者在独立子进程里加载 whisper.cpp，并提供 OpenAI 兼容的 `POST /v1/audio/transcriptions`。Whisper 不提供进程内模式，原因见[服务集成](#服务集成第二阶段)。
 
@@ -136,7 +136,7 @@ curl -X POST http://127.0.0.1:18291/v1/audio/transcriptions \
 ## 验证
 
 ```sh
-CGO_ENABLED=0 go test ./whisper ./script/whisper ./script/transcribe ./catalog ./cmd/tingly-infer
+CGO_ENABLED=0 go test ./whisper ./internal/whisperpack ./script/transcribe ./catalog ./cmd/tingly-infer
 CGO_ENABLED=0 go test ./internal/runtime -run TestSpeech   # fake worker：成功、分段、取消、崩溃重启、限制、错误映射
 CGO_ENABLED=0 go test ./internal/server -run Transcription # multipart、格式、错误映射
 CGO_ENABLED=0 go run ./script/check changed

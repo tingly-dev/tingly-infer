@@ -869,7 +869,8 @@ func (p *planner) resolveSDCPPLibrary() (string, error) {
 
 func defaultInstallLlama(logf func(string, ...any)) func(ctx context.Context, root, target string) (string, error) {
 	return func(ctx context.Context, root, target string) (string, error) {
-		return llamapack.Install(target, llamapack.InstallOptions{Root: root, Logf: logf})
+		res, err := llamapack.Install(ctx, target, llamapack.InstallOptions{LibDir: filepath.Join(root, "lib"), Logf: logf})
+		return res.Dir, err
 	}
 }
 

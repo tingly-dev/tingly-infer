@@ -1,19 +1,20 @@
-package main
+package mlxpack
 
 import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
 	"github.com/tingly-dev/tingly-infer/mlx"
 )
 
@@ -22,7 +23,7 @@ func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 // TestMain replaces the dynamic loader: tests write fake libraries, and this
 // keeps them green on macOS too (where verifiedVersion would dlopen them).
 func TestMain(m *testing.M) {
-	loadRuntime = func(string) (string, error) { return mlxpack.Version, nil }
+	loadRuntime = func(string) (string, error) { return Version, nil }
 	os.Exit(m.Run())
 }
 
@@ -97,8 +98,8 @@ func TestInstallReuseAndModification(t *testing.T) {
 	if err := installRuntime(target, sp, opt); err != nil {
 		t.Fatal(err)
 	}
-	dir := mlxpack.Dir(target)
-	meta, err := mlxpack.ReadMeta(dir)
+	dir := Dir(target)
+	meta, err := ReadMeta(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestInstallReusesCachedWheelOffline(t *testing.T) {
 	if err := installRuntime(target, sp, opt); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(mlxpack.Dir(target)); err != nil {
+	if err := os.RemoveAll(Dir(target)); err != nil {
 		t.Fatal(err)
 	}
 	// The wheel is already in .archives; the server is unreachable now.
@@ -150,13 +151,13 @@ func TestInstallUnsupportedTarget(t *testing.T) {
 
 func TestVerifyRejectsStaleVersion(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range mlxpack.Files {
+	for _, name := range Files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	sp := packages["darwin-arm64"]
-	if err := mlxpack.Seal(dir, mlxpack.Meta{
+	if err := Seal(dir, Meta{
 		MLX:        "0.32.4",
 		MlxCCommit: sp.mlxc.commit,
 		MlxCSource: "test",
@@ -164,13 +165,13 @@ func TestVerifyRejectsStaleVersion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := mlxpack.Verify(dir); err != nil {
+	if err := Verify(dir); err != nil {
 		t.Fatal("fresh seal did not verify:", err)
 	}
 	if _, err := verifiedVersion(dir, sp); err == nil || !strings.Contains(err.Error(), "pins") {
 		t.Fatalf("accepted a stale MLX version: %v", err)
 	}
-	if err := mlxpack.Seal(dir, mlxpack.Meta{
+	if err := Seal(dir, Meta{
 		MLX:        sp.mlxVersion,
 		MlxCCommit: "deadbeef",
 		MlxCSource: "test",
@@ -232,12 +233,12 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("expected only darwin-arm64 to be provisioned, got %v", packages)
 	}
 	sp := packages["darwin-arm64"]
-	for _, want := range []string{mlxpack.Version, mlx.MLXVersion} {
+	for _, want := range []string{Version, mlx.MLXVersion} {
 		if sp.mlxVersion != want {
 			t.Fatalf("manifest MLX %q, want %q", sp.mlxVersion, want)
 		}
 	}
-	for _, want := range []string{mlxpack.MlxCCommit, mlx.MlxCCommit} {
+	for _, want := range []string{MlxCCommit, mlx.MlxCCommit} {
 		if sp.mlxc.commit != want {
 			t.Fatalf("manifest mlx-c %q, want %q", sp.mlxc.commit, want)
 		}
@@ -256,7 +257,7 @@ func TestManifest(t *testing.T) {
 		}
 		seen[m.file] = true
 	}
-	for _, name := range mlxpack.Files {
+	for _, name := range Files {
 		if name != "libmlxc.dylib" && !seen[name] {
 			t.Fatalf("manifest does not install %s", name)
 		}
@@ -306,7 +307,7 @@ func fakeSpec(t *testing.T) spec {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(data) }))
 	t.Cleanup(s.Close)
 	return spec{
-		mlxVersion: mlxpack.Version,
+		mlxVersion: Version,
 		python:     "3.12",
 		wheels: []wheel{{
 			name:   wheelName,
@@ -318,7 +319,7 @@ func fakeSpec(t *testing.T) spec {
 			{wheel: wheelName, path: "pkg/libmlx.dylib", file: "libmlx.dylib", size: int64(len(lib)), sha256: sum(lib)},
 			{wheel: wheelName, path: "pkg/mlx.metallib", file: "mlx.metallib", size: int64(len(metal)), sha256: sum(metal)},
 		},
-		mlxc: mlxcSpec{commit: mlxpack.MlxCCommit},
+		mlxc: mlxcSpec{commit: MlxCCommit},
 	}
 }
 
@@ -368,5 +369,14 @@ func writeTestTarGz(t *testing.T, path, name string, data []byte) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallRejectsOtherHosts(t *testing.T) {
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		t.Skip("running on a supported host")
+	}
+	if _, err := Install(context.Background(), "darwin-arm64", InstallOptions{}); err == nil {
+		t.Fatal("Install accepted an MLX runtime install on an unsupported host")
 	}
 }

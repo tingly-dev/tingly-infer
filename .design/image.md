@@ -130,7 +130,7 @@ safetensors 版本为 `qwen_2.5_vl_7b.safetensors`，16.58 GB。VAE 使用 `qwen
 
 ### 绑定细节
 
-- 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器保留归档中的符号链接（`script/sdcpp`），绑定也从不按路径再次 dlopen `libggml.so`。
+- 加载后调用 `ggml_backend_load_all_from_path(库目录)`。发行版的 CPU、Vulkan 等后端以 `libggml-cpu-*.so` 形式动态加载，ggml 默认只搜索可执行文件目录和工作目录，否则会报 “No devices found”。该符号通过 sd 库句柄解析：Unix 上 dlsym 会搜索依赖树，因此注册到 sd.cpp 实际链接的那份 ggml。原型中曾把解压成普通文件（而非符号链接）的 `libggml.so` 当作第二份 ggml 打开，结果后端注册到了错误的实例。安装器保留归档中的符号链接（`internal/sdcpppack`，由 `script/sdcpp` 与公共 `setup` 共用），绑定也从不按路径再次 dlopen `libggml.so`。
 - 上下文以 `eager_load=true` 创建，随后调用 `sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)` 做一次预热探测。探测约 30 毫秒，校验模型家族与组件可读性，损坏或不支持的组件在加载阶段返回错误，而不是拖到第一个请求。本版本在 `sd_ctx_create` 与探测阶段都不会把权重读入内存，权重仍在首次生成时载入；因此 `preload` 的生图模型额外执行一次 1 步、模型默认尺寸的预热生成，把权重真正驻留。探测（含预热）结果记录在 `ImageStatus.Probe`，`/healthz` 可见。
 - Load 先把路径转为绝对路径，Windows 的 `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` 要求如此。后端目录只在注册成功后才记为已完成，失败时下次 Load 重试。
 - 字符串参数由 purego 复制为临时 C 字符串。上游的 setter 会复制字符串，所以不需要固定 Go 内存。
@@ -386,7 +386,7 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 
 **安装器与 SONAME**
 
-- `task sdcpp:fetch`（`script/sdcpp`）安装固定发行版 `master-1247-bb5af6a` 到 `lib/sdcpp/<version>/<target>/`，每个归档固定大小与 SHA-256，优先复用 `lib/sdcpp/.archives/` 中校验通过的压缩包，先解压到同级临时目录再原子改名。`-check` 校验已安装目录；归档内是符号链接时按链接重建，不当成副本。
+- `task sdcpp:fetch`（`script/sdcpp`，底层 `internal/sdcpppack`，公共 `setup` 同源）安装固定发行版 `master-1247-bb5af6a` 到 `lib/sdcpp/<version>/<target>/`，每个归档固定大小与 SHA-256，优先复用版本目录旁 `.archives/` 中校验通过的压缩包，先解压到同级临时目录再原子改名。`-check` 校验已安装目录；归档内是符号链接时按链接重建，不当成副本。
 - 目前固定 Linux CPU/Vulkan、macOS arm64 与 Windows CPU/Vulkan。上游没有 Linux CUDA 与 Linux arm64 预编译包；Linux CUDA 需自行构建。
 - `ggml` 在加载 llama.cpp 或 sd.cpp 前按 SHA-256 标识其目录下的 ggml 核心库。同一进程只允许同一份构建；不同构建或无法确认（静态链接）时加载失败，错误提示改用 `isolation: worker`。注册表是进程级的，隔离子进程各有一份。
 

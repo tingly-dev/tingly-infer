@@ -5,32 +5,16 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
-
-func TestDownload(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
-	defer s.Close()
-	a := Asset{"test", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
-	path := filepath.Join(t.TempDir(), "archive")
-	if err := download(&http.Client{}, s.URL, path, a, t.Logf); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []Asset{{"test", 3, a.SHA256}, {"test", 5, a.SHA256}, {"test", 4, "wrong"}} {
-		if err := download(&http.Client{}, s.URL, path, bad, t.Logf); err == nil {
-			t.Fatal("accepted", bad)
-		}
-	}
-}
 
 func TestZIPAndReceipt(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "*.zip")
@@ -172,38 +156,6 @@ func TestManifestRejectsWrongName(t *testing.T) {
 	}
 }
 
-func TestArchiveCache(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.zip")
-	a := Asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
-	for _, data := range []string{"partial", "xxxx"} {
-		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
-		err := download(&http.Client{}, s.URL, path, a, t.Logf)
-		s.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := download(&http.Client{}, "offline", path, a, t.Logf); err != nil {
-			t.Fatal("lost verified archive:", err)
-		}
-	}
-	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "oops") }))
-	defer bad.Close()
-	changed := Asset{"test.zip", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("next")))}
-	if err := download(&http.Client{}, bad.URL, path, changed, t.Logf); err == nil {
-		t.Fatal("accepted wrong digest")
-	}
-	if err := download(&http.Client{}, "offline", path, a, t.Logf); err != nil {
-		t.Fatal("lost original archive:", err)
-	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
-		t.Fatal("temporary archive leaked", files, err)
-	}
-}
-
 // offlineRelease makes every archive download fail fast. Tests that seed the
 // cache use it so a cache regression fails locally instead of reaching GitHub.
 func offlineRelease(t *testing.T) {
@@ -255,7 +207,7 @@ func testManifest(t *testing.T, target string, files map[string]string) {
 
 func installOK(t *testing.T, target string) {
 	t.Helper()
-	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err != nil {
+	if _, err := Install(context.Background(), target, InstallOptions{Logf: t.Logf}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Verify(Dir(target), target); err != nil {
@@ -296,7 +248,7 @@ func TestInstallOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err != nil {
+	if _, err := Install(context.Background(), target, InstallOptions{Logf: t.Logf}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dir)
@@ -312,7 +264,7 @@ func TestInstallOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(target, InstallOptions{NoRepair: true, Logf: t.Logf}); err == nil {
+	if _, err := Install(context.Background(), target, InstallOptions{NoRepair: true, Logf: t.Logf}); err == nil {
 		t.Fatal("accepted modified installation")
 	}
 	if backups := invalidBackups(t, dir); len(backups) != 0 {
@@ -432,7 +384,7 @@ func TestInstallRepairKeepsRuntimeWhenDownloadFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "llama.dll"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(target, InstallOptions{Logf: t.Logf}); err == nil {
+	if _, err := Install(context.Background(), target, InstallOptions{Logf: t.Logf}); err == nil {
 		t.Fatal("expected the download to fail")
 	}
 	if _, err := os.Lstat(dir); err != nil {

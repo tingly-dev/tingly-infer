@@ -15,9 +15,11 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
-	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch/hubtest"
+	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
+	"github.com/tingly-dev/tingly-infer/setup"
 )
 
 const setupTestRevision = "0123456789abcdef0123456789abcdef01234567"
@@ -55,34 +57,40 @@ func isolateHF(t *testing.T) {
 
 type setupHarness struct {
 	dir       string
+	model     *catalog.Model
 	deps      setupDeps
 	out       bytes.Buffer
 	hub       *hubtest.Hub
 	server    *httptest.Server
 	installs  int
 	fetches   int
-	fetchErr  error
 	planCalls int
 }
 
 func newSetupHarness(t *testing.T, cat *catalog.Catalog, body []byte) *setupHarness {
 	t.Helper()
 	isolateHF(t)
-	h := &setupHarness{dir: t.TempDir(), hub: hubtest.New("org/tiny", map[string]string{"tiny.gguf": string(body)})}
+	h := &setupHarness{dir: t.TempDir(), model: &cat.Models[0], hub: hubtest.New("org/tiny", map[string]string{"tiny.gguf": string(body)})}
 	h.server = httptest.NewServer(h.hub)
 	t.Cleanup(h.server.Close)
 	h.deps = setupDeps{
 		catalog: cat,
-		installRuntime: func(_ context.Context, target, root string, _ func(string, ...any)) (bool, string, error) {
-			h.installs++
-			return h.installs > 1, filepath.Join(root, "lib", "b13368", target), nil
-		},
-		fetch: func(ctx context.Context, reqs []modelfetch.Request, progress func(modelfetch.Progress)) ([]modelfetch.Result, error) {
-			h.fetches++
-			if h.fetchErr != nil {
-				return nil, h.fetchErr
+		ensure: func(ctx context.Context, plan *setup.ModelPlan, opts setup.Options) (*setup.Result, error) {
+			res, err := setup.Ensure(ctx, plan, opts)
+			if err != nil {
+				return nil, err
 			}
-			return modelfetch.FetchMany(ctx, reqs, progress)
+			for _, f := range res.Files {
+				if f.State == setup.StateFetched {
+					h.fetches++
+				}
+			}
+			for _, rt := range res.Runtimes {
+				if rt.State == setup.StateInstalled {
+					h.installs++
+				}
+			}
+			return res, nil
 		},
 		plan: func(_ string, w io.Writer) error {
 			h.planCalls++
@@ -96,6 +104,50 @@ func newSetupHarness(t *testing.T, cat *catalog.Catalog, body []byte) *setupHarn
 	return h
 }
 
+// seedRuntime writes a sealed fake runtime under the harness install root so
+// Ensure reports it present without touching the network.
+func (h *setupHarness) seedRuntime(t *testing.T) string {
+	t.Helper()
+	const target = "linux-amd64-cpu"
+	var dir string
+	var seal func() error
+	switch h.model.Hardware {
+	case catalog.HardwareSpeech:
+		dir = filepath.Join(h.dir, "lib", "whisper", whisperpack.Version, target)
+		seal = func() error {
+			for name, body := range map[string]string{"libwhisper.so": "w", "libggml.so": "g"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+					return err
+				}
+			}
+			return whisperpack.Seal(dir, target)
+		}
+	case catalog.HardwareImage:
+		dir = filepath.Join(h.dir, "lib", "sdcpp", sdcpppack.Version, target)
+		seal = func() error {
+			if err := os.WriteFile(filepath.Join(dir, "libstable-diffusion.so"), []byte("sd"), 0o644); err != nil {
+				return err
+			}
+			return sdcpppack.Seal(dir, target)
+		}
+	default:
+		dir = filepath.Join(h.dir, "lib", llamapack.Version, target)
+		seal = func() error {
+			if err := os.WriteFile(filepath.Join(dir, "libllama.so"), []byte("llama"), 0o644); err != nil {
+				return err
+			}
+			return llamapack.Seal(dir, target)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := seal(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func (h *setupHarness) run(t *testing.T, args ...string) error {
 	t.Helper()
 	args = append([]string{"--dir", h.dir, "--endpoint", h.server.URL, "--yes"}, args...)
@@ -105,8 +157,12 @@ func (h *setupHarness) run(t *testing.T, args ...string) error {
 func TestSetupDownloadsAndIsIdempotent(t *testing.T) {
 	body := []byte("tiny-model-bytes")
 	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	runtimeDir := h.seedRuntime(t)
 	if err := h.run(t, "--model", "tiny"); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(h.out.String(), "runtime: present "+runtimeDir) {
+		t.Fatalf("runtime not reported present:\n%s", h.out.String())
 	}
 	dest := filepath.Join(h.dir, "models", "tiny", "model.gguf")
 	got, err := os.ReadFile(dest)
@@ -139,7 +195,7 @@ func TestSetupDownloadsAndIsIdempotent(t *testing.T) {
 	} else if len(entries) != 1 || entries[0].ID != "tiny" {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if h.installs != 1 || h.fetches != 1 || h.planCalls != 1 {
+	if h.installs != 0 || h.fetches != 1 || h.planCalls != 1 {
 		t.Fatalf("calls: install=%d fetch=%d plan=%d", h.installs, h.fetches, h.planCalls)
 	}
 	if !strings.Contains(h.out.String(), "ready. serve with:") {
@@ -169,6 +225,7 @@ func TestSetupDownloadsAndIsIdempotent(t *testing.T) {
 func TestSetupRefusesDigestMismatch(t *testing.T) {
 	body := []byte("expected")
 	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	h.seedRuntime(t)
 	dest := filepath.Join(h.dir, "models", "tiny", "model.gguf")
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		t.Fatal(err)
@@ -192,6 +249,7 @@ func TestSetupRefusesDigestMismatch(t *testing.T) {
 func TestSetupOfflineNamesRemedy(t *testing.T) {
 	body := []byte("offline-bytes")
 	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	h.seedRuntime(t)
 	err := h.run(t, "--model", "tiny", "--offline")
 	if err == nil {
 		t.Fatal("expected an offline cache miss")
@@ -228,6 +286,7 @@ func TestSetupNoLib(t *testing.T) {
 func TestSetupImageConfig(t *testing.T) {
 	body := []byte("image-bytes")
 	h := newSetupHarness(t, testCatalog("sd-tiny", catalog.HardwareImage, body), body)
+	h.seedRuntime(t)
 	if err := h.run(t, "--model", "sd-tiny"); err != nil {
 		t.Fatal(err)
 	}
@@ -356,15 +415,22 @@ func TestSetupDryRunUnsupportedTarget(t *testing.T) {
 	}
 }
 
-func TestSetupSpeechSkipsRuntimeAndService(t *testing.T) {
+func TestSetupSpeechInstallsRuntimeAndSkipsService(t *testing.T) {
 	t.Chdir(t.TempDir())
 	body := []byte("whisper-model-bytes")
 	h := newSetupHarness(t, testCatalog("whisper", catalog.HardwareSpeech, body), body)
+	libDir := h.seedRuntime(t)
 	if err := h.run(t, "--model", "whisper"); err != nil {
 		t.Fatal(err)
 	}
 	if h.installs != 0 {
 		t.Fatalf("speech setup installed llama.cpp %d time(s)", h.installs)
+	}
+	if !strings.Contains(h.out.String(), "runtime: present "+libDir) {
+		t.Fatalf("speech runtime not reported present:\n%s", h.out.String())
+	}
+	if !strings.Contains(h.out.String(), "WHISPER_LIB="+libDir) {
+		t.Fatalf("transcribe command missing WHISPER_LIB:\n%s", h.out.String())
 	}
 	if h.planCalls != 0 {
 		t.Fatalf("speech setup ran plan %d time(s)", h.planCalls)
@@ -396,7 +462,7 @@ func TestSetupSpeechDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "transcribe: task whisper:transcribe MODEL=whisper") {
+	if !strings.Contains(out, "task whisper:transcribe MODEL=whisper") {
 		t.Fatalf("dry run does not print the transcribe command:\n%s", out)
 	}
 	if strings.Contains(out, "config: would write") {
@@ -412,19 +478,7 @@ func TestSetupSpeechReportsInstalledRuntime(t *testing.T) {
 	t.Chdir(t.TempDir())
 	body := []byte("whisper-model-bytes")
 	h := newSetupHarness(t, testCatalog("whisper", catalog.HardwareSpeech, body), body)
-	const target = "linux-amd64-cpu"
-	dir := whisperpack.Dir(target)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{"libwhisper.so": "w", "libggml.so": "g"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := whisperpack.Seal(dir, target); err != nil {
-		t.Fatal(err)
-	}
+	dir := h.seedRuntime(t)
 	if err := h.run(t, "--model", "whisper"); err != nil {
 		t.Fatal(err)
 	}

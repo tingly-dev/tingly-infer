@@ -1,4 +1,4 @@
-package main
+package whisperpack
 
 import (
 	"archive/tar"

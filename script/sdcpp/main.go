@@ -1,27 +1,19 @@
 // Install the pinned stable-diffusion.cpp release without executing target
-// binaries.
+// binaries. The manifest and installer live in internal/sdcpppack behind the
+// public setup package, shared with the CLI and embedding apps.
 package main
 
 import (
-	"crypto/sha256"
+	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
-	"net/http"
 	"os"
-	"path/filepath"
-	"time"
+	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/installpack"
-	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
+	"github.com/tingly-dev/tingly-infer/setup"
 )
-
-// releaseURL is the location the installer downloads a pinned asset from. It
-// is a variable so tests can prove the archive cache needs no network.
-var releaseURL = func(name string) string {
-	return "https://github.com/leejet/stable-diffusion.cpp/releases/download/" + sdcpppack.Version + "/" + name
-}
 
 func main() {
 	check := flag.Bool("check", false, "verify the installed runtime without downloading")
@@ -31,168 +23,40 @@ func main() {
 		log.Fatal("use task sdcpp:fetch")
 	}
 	target := flag.Arg(0)
+	parts := strings.Split(target, "-")
+	if len(parts) != 3 {
+		log.Fatalf("target %q is not os-arch-profile", target)
+	}
+	rt, err := setup.PlanRuntime(setup.RuntimeSDCPP, setup.Host{GOOS: parts[0], GOARCH: parts[1], Profile: parts[2]})
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *check {
-		if _, ok := packages[target]; !ok || sdcpppack.Verify(sdcpppack.Dir(target), target) != nil {
+		if setup.CheckRuntime(rt, setup.Options{Dir: "."}).State != setup.StatePresent {
 			os.Exit(1)
 		}
 		return
+	}
+	if !rt.Supported {
+		log.Fatal(rt.Reason)
 	}
 	repair, err := installpack.RepairEnabled(*noRepair, "SDCPP_NO_REPAIR")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := install(target, repair); err != nil {
+	res, err := setup.EnsureRuntime(context.Background(), rt, setup.Options{
+		Dir: ".", NoRepair: !repair,
+		Progress: func(ev setup.Event) {
+			switch ev.Action {
+			case setup.ActionStart:
+				fmt.Printf("Downloading %s (%d MiB)\n", ev.Path, ev.Total>>20)
+			case setup.ActionCached:
+				fmt.Println("Using verified archive:", ev.Dest)
+			}
+		},
+	})
+	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("stable-diffusion.cpp ready:", sdcpppack.Dir(target))
-}
-
-func install(target string, repair bool) error {
-	assets, ok := packages[target]
-	if !ok {
-		return fmt.Errorf("no pinned library for %q", target)
-	}
-	dir := sdcpppack.Dir(target)
-	replace := false
-	if _, err := os.Lstat(dir); err == nil {
-		verifyErr := sdcpppack.Verify(dir, target)
-		if verifyErr == nil {
-			return nil
-		}
-		if !repair {
-			return verifyErr
-		}
-		fmt.Printf("Verification failed (%v); reinstalling\n", verifyErr)
-		replace = true
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	parent := filepath.Dir(dir)
-	cache := filepath.Join(filepath.Dir(parent), ".archives")
-	if err := os.MkdirAll(cache, 0755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(parent, 0755); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(parent, ".install-")
-	if err != nil {
-		return err
-	}
-	removeTmp := true
-	defer func() {
-		if removeTmp {
-			os.RemoveAll(tmp)
-		}
-	}()
-	stage := filepath.Join(tmp, "runtime")
-	if err := os.Mkdir(stage, 0755); err != nil {
-		return err
-	}
-	for _, a := range assets {
-		archive := filepath.Join(cache, a.name)
-		if err := download(releaseURL(a.name), archive, a); err != nil {
-			return err
-		}
-		if err := extract(archive, stage); err != nil {
-			return fmt.Errorf("%s: %w", a.name, err)
-		}
-	}
-	if err := sdcpppack.Seal(stage, target); err != nil {
-		return err
-	}
-	// Only move the old directory once a verified replacement is staged, so a
-	// failed download leaves the existing installation in place.
-	var backup string
-	if replace {
-		var removed []string
-		backup, removed, err = installpack.MoveAside(dir, time.Now())
-		if backup != "" {
-			fmt.Println("Moved invalid installation to:", backup)
-		}
-		for _, path := range removed {
-			fmt.Println("Removed old invalid installation:", path)
-		}
-		if err != nil {
-			if backup == "" {
-				return err
-			}
-			// The damaged directory is preserved; a cleanup failure must not
-			// block the reinstall.
-			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-		}
-	}
-	if err := os.Rename(stage, dir); err != nil {
-		if backup == "" {
-			return err
-		}
-		if rollbackErr := os.Rename(backup, dir); rollbackErr != nil {
-			// Keep the verified stage: the next run should not start from zero.
-			removeTmp = false
-			return fmt.Errorf("move verified runtime into %s: %w; restore failed (%v), damaged copy at %s, verified copy at %s", dir, err, rollbackErr, backup, stage)
-		}
-		return fmt.Errorf("move verified runtime into %s: %w; old installation restored", dir, err)
-	}
-	return nil
-}
-
-func cached(path string, a asset) (bool, error) {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !info.Mode().IsRegular() {
-		return false, fmt.Errorf("expected regular archive: %s", path)
-	}
-	if info.Size() != a.size {
-		return false, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, a.size+1))
-	return n == a.size && fmt.Sprintf("%x", h.Sum(nil)) == a.sha256, err
-}
-
-func download(url, path string, a asset) error {
-	if hit, err := cached(path, a); err != nil {
-		return err
-	} else if hit {
-		fmt.Println("Using verified archive:", path)
-		return nil
-	}
-	fmt.Printf("Downloading %s (%d MiB)\n", a.name, a.size>>20)
-	client := http.Client{Timeout: 30 * time.Minute}
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", a.name, resp.Status)
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".download-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, a.size+1))
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if n != a.size || fmt.Sprintf("%x", h.Sum(nil)) != a.sha256 {
-		return fmt.Errorf("%s: size or SHA-256 mismatch", a.name)
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
+	fmt.Println("stable-diffusion.cpp ready:", res.Dir)
 }
