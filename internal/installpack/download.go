@@ -58,11 +58,25 @@ func Download(ctx context.Context, client *http.Client, url, path, name string, 
 		}
 		return true, nil
 	}
-	if offline {
-		return false, fmt.Errorf("%w: %s is not cached in %s", ErrOffline, name, path)
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
+	}
+	release, err := acquireLock(ctx, path+".lock")
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	// Another caller may have finished while this one waited for the lock.
+	if hit, err := cachedArchive(path, size, sum); err != nil {
+		return false, err
+	} else if hit {
+		if onProgress != nil {
+			onProgress(size, size)
+		}
+		return true, nil
+	}
+	if offline {
+		return false, fmt.Errorf("%w: %s is not cached in %s", ErrOffline, name, path)
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Minute}
@@ -320,6 +334,30 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	case <-time.After(d):
 		return nil
+	}
+}
+
+// acquireLock serializes downloads of one archive across goroutines and
+// processes. A lock left behind by a dead process is reclaimed after ten
+// minutes so a crash does not wedge future installs.
+func acquireLock(ctx context.Context, path string) (release func(), err error) {
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintf(f, "%d\n", os.Getpid())
+			f.Close()
+			return func() { os.Remove(path) }, nil
+		}
+		if !os.IsExist(err) {
+			return nil, err
+		}
+		if info, serr := os.Stat(path); serr == nil && time.Since(info.ModTime()) > 10*time.Minute {
+			os.Remove(path)
+			continue
+		}
+		if serr := sleepCtx(ctx, 25*time.Millisecond); serr != nil {
+			return nil, serr
+		}
 	}
 }
 

@@ -58,7 +58,7 @@ func main() {
 		Progress: func(ev setup.Event) {
 			switch ev.Action {
 			case setup.ActionStart:
-				fmt.Printf("Downloading %s (%d MiB)\n", ev.Name, ev.Total>>20)
+				fmt.Printf("Downloading %s (%d MiB)\n", ev.Path, ev.Total>>20)
 			case setup.ActionCached:
 				fmt.Println("Using verified archive:", ev.Dest)
 			}

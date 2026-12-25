@@ -404,7 +404,7 @@ func TestEnsureSkipsUnsupportedRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Runtimes[0].State != StateSkipped || res.Files[0].State != StateFetched {
+	if res.Runtimes[0].State != StateSkipped || res.Runtimes[0].Dir != "" || res.Files[0].State != StateFetched {
 		t.Fatalf("result = %+v %+v", res.Runtimes[0], res.Files[0])
 	}
 	if !events.has(StageRuntime, ActionSkip) {
@@ -435,5 +435,28 @@ func TestEnsureRefusesEscapingPaths(t *testing.T) {
 	rt := RuntimePlan{Runtime: RuntimeLlama, Version: llamapack.Version, Target: "linux-amd64-cpu", RelDir: "../../escape"}
 	if _, err := EnsureRuntime(ctx, rt, Options{Dir: dir}); err == nil || !strings.Contains(err.Error(), "escapes") {
 		t.Errorf("EnsureRuntime err = %v", err)
+	}
+}
+
+func TestEnsureRuntimeExplicitLibDirNeedsNoHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("TINGLY_INFER_DIR", "")
+	archive := llamaArchive(t, map[string]string{"libllama.so": "llama"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+	useFakeLlamaArchive(t, srv.URL, "fake-llama.tar.gz", archive)
+	rt, err := PlanRuntime(RuntimeLlama, hostLinuxCPU())
+	if err != nil {
+		t.Fatal(err)
+	}
+	libDir := t.TempDir()
+	rr, err := EnsureRuntime(context.Background(), rt, Options{LibDir: libDir, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr.Dir != filepath.Join(libDir, llamapack.Version, "linux-amd64-cpu") {
+		t.Fatalf("runtime dir = %q", rr.Dir)
 	}
 }

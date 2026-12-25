@@ -97,7 +97,7 @@ func TestPlanModelAndWarnings(t *testing.T) {
 	if len(plan.Files) != 1 || plan.Files[0].RelPath != filepath.Join("models", "qwen2.5-0.5b", "model.gguf") {
 		t.Fatalf("files = %+v", plan.Files)
 	}
-	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Runtime != RuntimeLlama || !plan.Runtimes[0].Required || !plan.Runtimes[0].Supported {
+	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Runtime != RuntimeLlama || plan.Runtimes[0].Required || !plan.Runtimes[0].Supported {
 		t.Fatalf("runtimes = %+v", plan.Runtimes)
 	}
 	if len(plan.Warnings) != 0 {
@@ -133,15 +133,22 @@ func TestPlanModelAndWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if speech.Runtimes[0].Runtime != RuntimeWhisper {
-		t.Fatalf("speech runtime = %s", speech.Runtimes[0].Runtime)
+	if speech.Runtimes[0].Runtime != RuntimeWhisper || !speech.Runtimes[0].Required {
+		t.Fatalf("speech runtime = %+v", speech.Runtimes[0])
 	}
 	image, err := Plan(ctx, "sd-turbo", hostLinuxCPU())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if image.Runtimes[0].Runtime != RuntimeSDCPP {
-		t.Fatalf("image runtime = %s", image.Runtimes[0].Runtime)
+	if image.Runtimes[0].Runtime != RuntimeSDCPP || !image.Runtimes[0].Required {
+		t.Fatalf("image runtime = %+v", image.Runtimes[0])
+	}
+	vision, err := Plan(ctx, "smolvlm-256m", hostLinuxCPU())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vision.Runtimes[0].Runtime != RuntimeLlama || !vision.Runtimes[0].Required {
+		t.Fatalf("vision runtime = %+v", vision.Runtimes[0])
 	}
 
 	// A zero host detects the running host.
@@ -155,6 +162,13 @@ func TestPlanModelAndWarnings(t *testing.T) {
 
 	if _, err := Plan(ctx, "missing-model", hostLinuxCPU()); err == nil || !strings.Contains(err.Error(), "unknown model") {
 		t.Fatalf("err = %v", err)
+	}
+	darwinSpeech, err := Plan(ctx, "whisper-small", Host{GOOS: "darwin", GOARCH: "arm64", Profile: "cpu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(darwinSpeech.Warnings) == 0 || !strings.Contains(strings.Join(darwinSpeech.Warnings, " "), "LLAMA.md") {
+		t.Fatalf("darwin whisper warnings = %v", darwinSpeech.Warnings)
 	}
 }
 

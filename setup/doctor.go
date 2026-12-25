@@ -111,7 +111,9 @@ func Doctor(ctx context.Context, plan *ModelPlan, opts Options) (*Report, error)
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("runtime %s: %s", rp.Runtime, st.Detail))
 		default:
 			msg := fmt.Sprintf("runtime %s %s: %s", rp.Runtime, st.State, st.Detail)
-			if rp.Required {
+			// A broken installation is always an error; an absent or stale
+			// runtime is only an error when the model cannot fall back.
+			if rp.Required || st.State == StateInvalid {
 				rep.Errors = append(rep.Errors, msg)
 			} else {
 				rep.Warnings = append(rep.Warnings, msg)
@@ -226,10 +228,11 @@ func findRuntimeVersion(parent, pinnedVersion, target string) (string, string, b
 	return "", "", false
 }
 
-// Remove deletes the model files and managed runtime directories described by
-// plan under opts and returns the paths it removed. It never removes files it
-// does not own, never touches the Hugging Face cache, and refuses paths that
-// would escape opts.Dir or opts.LibDir.
+// Remove deletes the model files described by plan under opts and returns the
+// paths it removed. Managed runtime directories are shared by every model using
+// opts.LibDir, so they are removed only when opts.RemoveRuntimes is set. Remove
+// never removes files it does not own, never touches the Hugging Face cache,
+// and refuses paths that would escape opts.Dir or opts.LibDir.
 func Remove(ctx context.Context, plan *ModelPlan, opts Options) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -269,10 +272,16 @@ func Remove(ctx context.Context, plan *ModelPlan, opts Options) ([]string, error
 		removed = append(removed, path)
 	}
 	modelDir := filepath.Join(dir, "models", plan.Model.Name)
+	if !within(dir, modelDir) {
+		return removed, fmt.Errorf("setup: refusing to remove %s outside %s", modelDir, dir)
+	}
 	if entries, err := os.ReadDir(modelDir); err == nil && len(entries) == 0 {
 		if os.Remove(modelDir) == nil {
 			removed = append(removed, modelDir)
 		}
+	}
+	if !opts.RemoveRuntimes {
+		return removed, nil
 	}
 	for _, rp := range plan.Runtimes {
 		if err := ctx.Err(); err != nil {

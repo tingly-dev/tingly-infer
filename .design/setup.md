@@ -23,7 +23,7 @@
 | `sdcpp` | stable-diffusion.cpp `master-1247-bb5af6a` | linux amd64 cpu/amd；darwin arm64 cpu/metal；windows amd64 cpu/amd | `sdcpp/<version>/<target>` | 主库 `libstable-diffusion` 系列 |
 | `mlx` | MLX `0.32.5` / mlx-c `3a68346` | darwin arm64 | `mlx/<version>/darwin-arm64` | `libmlx.dylib`、`mlx.metallib` 来自固定 wheel；`libmlxc.dylib` 从固定提交构建或由调用方提供 |
 
-模型硬件类别到运行时的映射：`speech` → `whisper`，`image` → `sdcpp`，其余 → `llama`。`llama` 对 CPU 文本模型是常规安装，但 GoInfer 仍可作为回退；`vision`/`audio`/`gpu` 类别缺少 `llama` 时 `Result.ModelConfig` 报错。MLX 不是目录条目的必需运行时，调用方用 `PlanRuntime(RuntimeMLX, host)` 与 `EnsureRuntime` 显式安装。
+模型硬件类别到运行时的映射：`speech` → `whisper`，`image` → `sdcpp`，其余 → `llama`。`RuntimePlan.Required` 标记模型不能缺少的运行时：`speech`、`image`、`vision`、`audio`、`gpu` 为必需；`cpu`/`embedding` 的 `llama` 仍会由 `Ensure` 默认安装，但允许回退 GoInfer，因此 `Doctor` 把其缺失/过期记为警告，`Result.ModelConfig` 留空 `Library`，而损坏的安装始终报错。`vision`/`audio`/`gpu` 缺少 `llama` 时 `Result.ModelConfig` 报错。MLX 不是目录条目的必需运行时，调用方用 `PlanRuntime(RuntimeMLX, host)` 与 `EnsureRuntime` 显式安装。
 
 安装目录布局沿用现有约定：模型在 `<Dir>/models/<短名>/<dest>`；运行库在 `<LibDir>/...`，默认 `LibDir = <Dir>/lib`。各运行库的归档缓存在其版本目录旁的 `.archives/`，安装成功后写入 `.sha256.json` 收据（MLX 另有 `install.json` 记录 MLX 版本与 mlx-c 来源）。脚本 `task llama:fetch`、`task whisper:fetch`、`task sdcpp:fetch`、`task mlx:fetch` 从仓库根运行（`Dir="."`）时得到的仍是 `lib/<kind>/<version>/<target>` 树。
 
@@ -51,11 +51,11 @@ func (r *Result) Runtime(kind Runtime) (RuntimeResult, bool)
 func (r *Result) RuntimeDir(kind Runtime) string
 ```
 
-- `Plan`/`PlanFromCatalog` 无网络、无文件写入：返回固定的 `FilePlan`（角色、相对 `Dir` 的路径、仓库/提交/路径/大小/SHA-256）、`RuntimePlan`（版本、目标、相对 `LibDir` 目录、资产清单、是否受支持及原因）、`RAM` 判定与警告。零值 `Host` 探测当前机器（含内存）；显式 `Host` 便于测试与跨平台规划。
-- `Ensure` 幂等：已存在且摘要匹配的文件/运行库直接复用并发 `present` 事件，不联网；缺失文件经 `modelfetch`/`hfcache` 按 HF 缓存布局下载，已有摘要不符的文件报 `ErrDigestMismatch` 并拒绝覆盖；不完整下载通过 Range 续传；运行库使用暂存目录与收据，损坏副本先轮转再重装（`Options.NoRepair` 可关闭修复）。`Context` 取消会中止下载/解压并保留可续传部分。
+- `Plan`/`PlanFromCatalog` 无网络、无文件写入：返回固定的 `FilePlan`（角色、相对 `Dir` 的路径、仓库/提交/路径/大小/SHA-256）、`RuntimePlan`（版本、目标、相对 `LibDir` 目录、资产清单、是否受支持及原因、是否必需）、`RAM` 判定与警告；不受支持时警告同时带上 `Note`（如 macOS whisper 的自建指引）。零值 `Host` 探测当前机器（含内存）；显式 `Host` 便于测试与跨平台规划。
+- `Ensure` 幂等：已存在且摘要匹配的文件/运行库直接复用并发 `present` 事件，不联网；缺失文件经 `modelfetch`/`hfcache` 按 HF 缓存布局下载，已有摘要不符的文件报 `ErrDigestMismatch` 并拒绝覆盖；不完整下载通过 Range 续传；运行库使用暂存目录与收据，损坏副本先轮转再重装（`Options.NoRepair` 可关闭修复）。`Context` 取消会中止下载/解压并保留可续传部分；同一运行库目标与同一归档分别以锁文件串行化，并发安装只会执行一次，跳过项的结果目录留空。
 - `Options` 包含 `Dir`、`LibDir`、`CacheDir`、`Endpoint`、`Offline`、`Concurrency`、`NoRepair`、`SkipRuntimes`、`HTTPClient`、`MLX{MlxC,Venv}` 与 `Progress func(Event)`。`Offline` 对模型文件与运行库归档同时禁止网络，只使用已校验的本地缓存，缺失时返回包装 `ErrOffline` 的错误。图片/动画进度使用 `hfcache.Options.OnBytes` 的字节回调，事件在回调侧串行化。
-- `Doctor` 离线核对模型文件 SHA-256 与运行库收据，状态为 `present`、`missing`、`mismatch`、`invalid`、`outdated`（存在旧版本目录但缺少固定版本）或 `unsupported`；缺失/不符/过期/损坏进入 `Errors`，不支持的平台进入 `Warnings`，RAM 判定同 CLI 分级。`CheckRuntime` 是同一逻辑的单运行库版本，供脚本 `-check` 使用。
-- `Remove` 只删除 `Plan` 声明的模型文件与受管运行库目录，删除前检查路径不会逃出 `Dir`/`LibDir`，不碰 HF 缓存，也不删除模型目录中的非受管文件。
+- `Doctor` 离线核对模型文件 SHA-256 与运行库收据，状态为 `present`、`missing`、`mismatch`、`invalid`、`outdated`（存在旧版本目录但缺少固定版本）或 `unsupported`；模型文件缺失/不符/损坏、必需运行库缺失/过期/损坏以及任何损坏的运行库安装进入 `Errors`，CPU/嵌入模型缺失或过期的 llama 与不支持的平台进入 `Warnings`，RAM 判定同 CLI 分级。`CheckRuntime` 是同一逻辑的单运行库版本，供脚本 `-check` 使用。
+- `Remove` 只删除 `Plan` 声明的模型文件（含已空的模型目录），删除前检查路径不会逃出 `Dir`；运行库目录被同一 `LibDir` 下所有模型共享，默认保留，只有 `Options.RemoveRuntimes` 显式开启时才一并删除。它不碰 HF 缓存，也不删除模型目录中的非受管文件。
 - `Result.ModelConfig` 把安装结果映射为 `infer.ModelConfig`：文本/嵌入/多模态填 `Path`、`CPUOptions.Library` 与 `MMProj`；无 llama 运行时的 CPU 文本模型留空 `Library` 走 GoInfer 回退；语音填 `Speech.Path`/`Library`；图像填 `Image.Diffusion`/`Library` 及文本编码器/VAE/视觉组件。生命周期（`Preload`、`KeepAlive`、副本）仍由调用方设置。
 
 考虑过的方案：(a) 让 TB 调用 CLI 或脚本——跨进程、进度与取消难传，且脚本在二进制分发中不存在；(b) 只公开 `hfcache`/`catalog` 并让 TB 自己拼装——重复摘要校验、覆盖策略与运行库布局，容易分叉；(c) 放入已推迟的后端/引擎契约包——该包仍待用户决定，不在本任务创建。因此选择独立 `setup` 包，内部调用既有 `hfcache`、`modelfetch` 与运行库 pack。

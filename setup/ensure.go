@@ -110,6 +110,10 @@ type Options struct {
 	NoRepair bool
 	// SkipRuntimes installs model files only.
 	SkipRuntimes bool
+	// RemoveRuntimes lets Remove delete the managed runtime directories as
+	// well as model files. Runtimes are shared by every model under the same
+	// LibDir, so it is off by default.
+	RemoveRuntimes bool
 	// Progress receives serialized progress events. May be nil.
 	Progress func(Event)
 	// HTTPClient downloads runtime archives and wheels. Nil gets the default
@@ -171,29 +175,38 @@ func DefaultDir() (string, error) {
 	return abs, nil
 }
 
+// resolveDir resolves Options.Dir (or the default root) to an absolute path
+// without touching the filesystem.
+func resolveDir(opts Options) (string, error) {
+	dir := strings.TrimSpace(opts.Dir)
+	if dir == "" {
+		return DefaultDir()
+	}
+	return filepath.Abs(dir)
+}
+
+// resolveLibDir resolves Options.LibDir without consulting the home directory
+// when LibDir is explicit, so callers that only install runtimes need no Dir.
+func resolveLibDir(opts Options) (string, error) {
+	if lib := strings.TrimSpace(opts.LibDir); lib != "" {
+		return filepath.Abs(lib)
+	}
+	dir, err := resolveDir(opts)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "lib"), nil
+}
+
 // resolvePaths resolves Options.Dir and Options.LibDir to absolute paths
 // without touching the filesystem.
 func resolvePaths(opts Options) (dir, libDir string, err error) {
-	dir = strings.TrimSpace(opts.Dir)
-	if dir == "" {
-		dir, err = DefaultDir()
-		if err != nil {
-			return "", "", err
-		}
-	} else if abs, aerr := filepath.Abs(dir); aerr != nil {
-		return "", "", aerr
-	} else {
-		dir = abs
+	dir, err = resolveDir(opts)
+	if err != nil {
+		return "", "", err
 	}
-	libDir = strings.TrimSpace(opts.LibDir)
-	if libDir == "" {
-		libDir = filepath.Join(dir, "lib")
-	} else if abs, aerr := filepath.Abs(libDir); aerr != nil {
-		return "", "", aerr
-	} else {
-		libDir = abs
-	}
-	return dir, libDir, nil
+	libDir, err = resolveLibDir(opts)
+	return dir, libDir, err
 }
 
 // emitter serializes progress callbacks.
@@ -338,7 +351,7 @@ func EnsureRuntime(ctx context.Context, rt RuntimePlan, opts Options) (RuntimeRe
 	if err := ctx.Err(); err != nil {
 		return RuntimeResult{}, err
 	}
-	_, libDir, err := resolvePaths(opts)
+	libDir, err := resolveLibDir(opts)
 	if err != nil {
 		return RuntimeResult{}, err
 	}
@@ -351,19 +364,20 @@ func EnsureRuntime(ctx context.Context, rt RuntimePlan, opts Options) (RuntimeRe
 
 func ensureRuntime(ctx context.Context, rp RuntimePlan, libDir string, opts Options, em *emitter, strict bool) (RuntimeResult, error) {
 	rr := RuntimeResult{Runtime: rp.Runtime, Version: rp.Version, Target: rp.Target}
+	plannedDir := ""
 	if rp.RelDir != "" {
-		rr.Dir = filepath.Join(libDir, rp.RelDir)
+		plannedDir = filepath.Join(libDir, rp.RelDir)
 	}
 	if opts.SkipRuntimes {
 		rr.State = StateSkipped
 		rr.Reason = "runtime installation skipped"
-		em.emit(Event{Stage: StageRuntime, Action: ActionSkip, Name: string(rp.Runtime), Dest: rr.Dir, Message: rr.Reason})
+		em.emit(Event{Stage: StageRuntime, Action: ActionSkip, Name: string(rp.Runtime), Dest: plannedDir, Message: rr.Reason})
 		return rr, nil
 	}
 	if !rp.Supported {
 		rr.State = StateSkipped
 		rr.Reason = rp.Reason
-		em.emit(Event{Stage: StageRuntime, Action: ActionSkip, Name: string(rp.Runtime), Dest: rr.Dir, Message: rp.Reason})
+		em.emit(Event{Stage: StageRuntime, Action: ActionSkip, Name: string(rp.Runtime), Dest: plannedDir, Message: rp.Reason})
 		if strict {
 			return rr, fmt.Errorf("setup: %s", rp.Reason)
 		}

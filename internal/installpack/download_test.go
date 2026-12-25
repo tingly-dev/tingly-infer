@@ -258,3 +258,100 @@ func TestInstallStagedAndRepair(t *testing.T) {
 		t.Fatalf("backups = %d, want 1", backups)
 	}
 }
+
+// TestDownloadConcurrentSameArchive proves two callers racing on the same
+// archive share one download and both observe verified bytes.
+func TestDownloadConcurrentSameArchive(t *testing.T) {
+	payload := []byte(strings.Repeat("concurrent-pack", 1<<10))
+	sum := sumOf(payload)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "shared.zip")
+	const callers = 4
+	errs := make(chan error, callers)
+	start := make(chan struct{})
+	for range callers {
+		go func() {
+			<-start
+			_, err := Download(context.Background(), srv.Client(), srv.URL, path, "shared.zip", int64(len(payload)), sum, false, nil)
+			errs <- err
+		}()
+	}
+	close(start)
+	for range callers {
+		if err := <-errs; err != nil {
+			t.Fatalf("concurrent download: %v", err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(payload) {
+		t.Fatal("published archive differs", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("server hits = %d, want one shared download", hits.Load())
+	}
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatal("lock file left behind")
+	}
+}
+
+// TestInstallConcurrentSameTarget proves concurrent installs of one runtime
+// directory serialize; one stages and the other observes the installed copy.
+func TestInstallConcurrentSameTarget(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "lib", "v1", "linux-amd64-cpu")
+	var staged atomic.Int32
+	opt := InstallOptions{
+		Dir: dir,
+		Stage: func(_ context.Context, s string) error {
+			staged.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return os.WriteFile(filepath.Join(s, "libok.so"), []byte("ok"), 0o644)
+		},
+		Seal: func(s string) error { return os.WriteFile(filepath.Join(s, "receipt"), []byte("sealed"), 0o644) },
+		Verify: func(d string) error {
+			data, err := os.ReadFile(filepath.Join(d, "receipt"))
+			if err != nil {
+				return err
+			}
+			if string(data) != "sealed" {
+				return errors.New("bad receipt")
+			}
+			return nil
+		},
+	}
+	const callers = 4
+	start := make(chan struct{})
+	results := make(chan struct {
+		state string
+		err   error
+	}, callers)
+	for range callers {
+		go func() {
+			<-start
+			state, err := Install(context.Background(), opt)
+			results <- struct {
+				state string
+				err   error
+			}{state, err}
+		}()
+	}
+	close(start)
+	states := map[string]int{}
+	for range callers {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("concurrent install: %v", r.err)
+		}
+		states[r.state]++
+	}
+	if states[StateInstalled] != 1 || states[StatePresent] != callers-1 {
+		t.Fatalf("states = %v", states)
+	}
+	if staged.Load() != 1 {
+		t.Fatalf("staged %d time(s), want 1", staged.Load())
+	}
+}

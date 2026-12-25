@@ -4,15 +4,18 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
-	"github.com/tingly-dev/tingly-infer/mlx"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/mlx"
 )
 
 func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
@@ -366,5 +369,14 @@ func writeTestTarGz(t *testing.T, path, name string, data []byte) {
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallRejectsOtherHosts(t *testing.T) {
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		t.Skip("running on a supported host")
+	}
+	if _, err := Install(context.Background(), "darwin-arm64", InstallOptions{}); err == nil {
+		t.Fatal("Install accepted an MLX runtime install on an unsupported host")
 	}
 }

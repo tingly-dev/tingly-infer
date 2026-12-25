@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -54,6 +53,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if !rt.Supported {
+		log.Fatal(rt.Reason)
+	}
 	if *printLib {
 		abs, err := filepath.Abs(filepath.Join("lib", rt.RelDir))
 		if err != nil {
@@ -68,12 +70,16 @@ func main() {
 		}
 		return
 	}
-	if !rt.Supported {
-		log.Fatal(rt.Reason)
-	}
 	if *check {
-		if setup.CheckRuntime(rt, setup.Options{Dir: "."}).State != setup.StatePresent {
-			os.Exit(1)
+		version, err := mlxpack.InstalledVersion("lib", target)
+		if err != nil {
+			log.Fatal(err)
+		}
+		dir := filepath.Join("lib", rt.RelDir)
+		if version != "" {
+			fmt.Printf("mlx %s: %s (libmlxc reports %s; libmlx.dylib and mlx.metallib present)\n", rt.Version, dir, version)
+		} else {
+			fmt.Printf("mlx %s files verified in %s (dynamic load runs on macOS)\n", rt.Version, dir)
 		}
 		return
 	}
@@ -82,7 +88,7 @@ func main() {
 		Progress: func(ev setup.Event) {
 			switch ev.Action {
 			case setup.ActionStart:
-				fmt.Printf("Downloading %s (%.1f MiB)\n", ev.Name, float64(ev.Total)/(1<<20))
+				fmt.Printf("Downloading %s (%.1f MiB)\n", ev.Path, float64(ev.Total)/(1<<20))
 			case setup.ActionCached:
 				fmt.Println("Using verified archive:", ev.Dest)
 			}

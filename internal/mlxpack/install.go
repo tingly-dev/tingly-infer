@@ -272,6 +272,9 @@ type InstallResult struct {
 // installation and returns StatePresent; a modified installation is reported
 // as an error and must be removed by the operator.
 func Install(ctx context.Context, target string, opt InstallOptions) (InstallResult, error) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return InstallResult{}, fmt.Errorf("the %s MLX runtime is built and loaded on macOS arm64; this host is %s/%s", target, runtime.GOOS, runtime.GOARCH)
+	}
 	sp, ok := packages[target]
 	if !ok {
 		return InstallResult{}, fmt.Errorf("no pinned MLX runtime for %q; MLX is provisioned for macOS arm64 only", target)
@@ -296,17 +299,24 @@ func Install(ctx context.Context, target string, opt InstallOptions) (InstallRes
 	return InstallResult{Dir: dir, State: state}, nil
 }
 
-// CheckInstalled verifies an installed MLX runtime without downloading.
-func CheckInstalled(libDir, target string) error {
+// InstalledVersion verifies an installed MLX runtime without downloading and
+// returns the version libmlxc reports on macOS. On other hosts the libraries
+// are verified by receipt only and the version is empty.
+func InstalledVersion(libDir, target string) (string, error) {
 	sp, ok := packages[target]
 	if !ok {
-		return fmt.Errorf("no pinned MLX runtime for %q", target)
+		return "", fmt.Errorf("no pinned MLX runtime for %q", target)
 	}
 	dir := Dir(target)
 	if libDir != "" {
 		dir = DirAt(libDir, target)
 	}
-	_, err := verifiedVersion(dir, sp)
+	return verifiedVersion(dir, sp)
+}
+
+// CheckInstalled verifies an installed MLX runtime without downloading.
+func CheckInstalled(libDir, target string) error {
+	_, err := InstalledVersion(libDir, target)
 	return err
 }
 

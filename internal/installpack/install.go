@@ -69,6 +69,15 @@ func Install(ctx context.Context, opt InstallOptions) (state string, err error) 
 			opt.Progress(e)
 		}
 	}
+	parent := filepath.Dir(opt.Dir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", err
+	}
+	release, err := acquireLock(ctx, filepath.Join(parent, "."+filepath.Base(opt.Dir)+".lock"))
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	replace := false
 	if _, err := os.Lstat(opt.Dir); err == nil {
 		verifyErr := error(errors.New("already exists"))
@@ -88,10 +97,6 @@ func Install(ctx context.Context, opt InstallOptions) (state string, err error) 
 		return "", err
 	}
 
-	parent := filepath.Dir(opt.Dir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", err
-	}
 	tmp, err := os.MkdirTemp(parent, ".install-")
 	if err != nil {
 		return "", err

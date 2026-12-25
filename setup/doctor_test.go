@@ -109,7 +109,7 @@ func TestDoctorReportsInstalledAndDamage(t *testing.T) {
 
 func TestDoctorReportsOutdatedRuntime(t *testing.T) {
 	body := []byte("tiny-model-bytes")
-	cat := oneFileCatalog("tiny", catalog.HardwareCPU, body)
+	cat := oneFileCatalog("tiny", catalog.HardwareVision, body)
 	plan, err := PlanFromCatalog(context.Background(), cat, "tiny", hostLinuxCPU())
 	if err != nil {
 		t.Fatal(err)
@@ -228,14 +228,24 @@ func TestRemoveOwnedResourcesOnly(t *testing.T) {
 	if _, err := os.Stat(extra); err != nil {
 		t.Fatal("Remove deleted a file it does not own")
 	}
-	if _, err := os.Stat(rt); !os.IsNotExist(err) {
-		t.Fatal("runtime directory was not removed")
+	if _, err := os.Stat(rt); err != nil {
+		t.Fatal("Remove deleted the shared runtime by default")
 	}
 	if _, err := os.Stat(sentinel); err != nil {
 		t.Fatal("Remove touched the HF cache")
 	}
-	if len(removed) != 2 {
+	if len(removed) != 1 {
 		t.Fatalf("removed = %v", removed)
+	}
+	removed, err = Remove(context.Background(), plan, Options{Dir: dir, CacheDir: cache, RemoveRuntimes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rt); !os.IsNotExist(err) {
+		t.Fatal("runtime directory was not removed with RemoveRuntimes")
+	}
+	if len(removed) != 1 {
+		t.Fatalf("RemoveRuntimes removed = %v", removed)
 	}
 
 	// A path escaping the install root is refused.
@@ -244,8 +254,12 @@ func TestRemoveOwnedResourcesOnly(t *testing.T) {
 		t.Fatalf("escaping path error = %v", err)
 	}
 	badRT := &ModelPlan{Model: plan.Model, Runtimes: []RuntimePlan{{Runtime: RuntimeLlama, Version: "x", Target: "y", RelDir: "../../escape", Supported: true}}}
-	if _, err := Remove(context.Background(), badRT, Options{Dir: dir}); err == nil || !strings.Contains(err.Error(), "refusing") {
+	if _, err := Remove(context.Background(), badRT, Options{Dir: dir, RemoveRuntimes: true}); err == nil || !strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("escaping runtime error = %v", err)
+	}
+	badModel := &ModelPlan{Model: catalog.Model{Name: "../../outside"}}
+	if _, err := Remove(context.Background(), badModel, Options{Dir: dir}); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("escaping model name error = %v", err)
 	}
 }
 
@@ -330,5 +344,26 @@ func TestModelConfigVariants(t *testing.T) {
 	var nilResult *Result
 	if _, err := nilResult.ModelConfig("x"); err == nil {
 		t.Fatal("nil result accepted")
+	}
+}
+
+func TestDoctorCPUFallbackRuntimeIsWarning(t *testing.T) {
+	body := []byte("tiny-model-bytes")
+	cat := oneFileCatalog("tiny", catalog.HardwareCPU, body)
+	plan, err := PlanFromCatalog(context.Background(), cat, "tiny", hostLinuxCPU())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeModelFile(t, dir, plan, body)
+	rep, err := Doctor(context.Background(), plan, Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.OK || len(rep.Errors) != 0 {
+		t.Fatalf("CPU model without llama.cpp should be runnable via GoInfer: %+v", rep)
+	}
+	if rep.Runtimes[0].State != StateMissing || len(rep.Warnings) == 0 {
+		t.Fatalf("report = %+v", rep)
 	}
 }
