@@ -714,7 +714,7 @@ TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型�
 - 每个副本各加载一份权重；共享只读权重需要跨 Model 复用数组，未做。
 - 无前缀/会话复用、无 cache_control 收益；无内存预算接入（`mlx.Memory.SetLimit` 未接）。
 - 服务配置（InferenceService YAML）与 CLI `setup` 不生成 mlx 配置；`serve:mlx` Taskfile 未做。
-- Metal 路径、Metal 下的吞吐与内存只能在 Mac 上验证。
+- Metal 路径已由用户在 Mac 上验证通过（见下）；Metal 下的吞吐与内存尚无记录。
 
 ### 验证
 
@@ -722,7 +722,7 @@ TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型�
 - `go test ./internal/backend/mlxgo -run Engine`：脚本化假序列经完整生成层测试 EOS 停止、长度截断、预填充失败、并发忙、取消与填充行掩码；设置 `MLX_GO_MODELS` 时再用真实 Qwen2.5 MLX 分词器与模板驱动 `required`/`auto` 工具调用。
 - `go test ./internal/runtime -run MLX`：平台拒绝与选项矩阵（假平台钩子）；设置 `MLX_LIB` 时 Manager 加载合成目录并流式出词，再设置 `MLX_GO_MODELS` 时用 SmolLM2-135M-8bit 真实权重回答“What is the capital of France?”。
 - [实测] Linux x86-64、MLX 0.32.5 CPU 参考构建：合成目录 0.04 s；SmolLM2-135M 冷启动 1.06 s，37 token 提示首 token 42.6 s，7 个 token 共 54 s，输出 “The capital of France is Paris.”。数字只说明 CPU 参考后端很慢，不作性能结论。
-- Mac 真机验证命令见 PR 描述与 [setup](setup.md#mlxtingly-infer-mlx)。
+- [用户实测] 2026-12-25，用户在自己的 Apple Silicon Mac（darwin/arm64，Metal）上按验证脚本跑完：`task mlx:fetch`/`mlx:check`、三个 MLX 目录条目经 `setup.Plan` → `Ensure` → `Doctor` → `ModelConfig` → `infer.Open` 在 GPU 上对话（Qwen 条目含强制工具调用），以及 `go test ./internal/runtime -run MLX`（`MLX_DEVICE=gpu`）、`./internal/backend/mlxgo`、`./catalog ./setup ./internal/model`，结果为全部通过。Metal 路径因此视为已验证，随 v0.2.0 发布；用户未回传具体吞吐数字，Metal 性能仍无记录。验证命令见 [setup](setup.md#mlxtingly-infer-mlx) 与 PR #184。
 
 ## 运行时库供给（mlx:fetch，2026-12-15）
 

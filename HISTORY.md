@@ -294,6 +294,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 | 2026-12-16 | 本分支 | 批量 CLI 下载（`FetchMany`）：同一仓库多文件一次解析，冷缓存 320→90 ms（3.5×），热缓存持平 |
 | 2026-12-16 | 本分支 | opt-in 持久摘要缓存：新进程 645 MiB 首次 open 3.05 s → 0.21 s，跨进程命中不重读权重 |
 | 2026-12-25 | 本分支 | MLX 经 Manager 服务（`Backend="mlx"`）与 MLX 目录条目；Linux CPU mlx-c 上 SmolLM2-135M-8bit 经 Manager 回答 “The capital of France is Paris.”（37 token 提示首 token 42.6 s，CPU 参考后端），Metal 待 Mac 验证 |
+| 2026-12-25 | `v0.2.0` | 发布 v0.2.0：MLX 经 Manager 服务与 MLX 目录条目；用户在 Apple Silicon Mac 上的 Metal 验证（setup → Open → GPU 对话与工具调用、MLX 相关 go test）全部通过 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
 
