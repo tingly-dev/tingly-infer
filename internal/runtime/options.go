@@ -115,8 +115,16 @@ type CPUOptions struct {
 	MMProj string
 	// Adapters are pinned LoRA adapters loaded with this model instance.
 	Adapters []backend.LoRA
-	Backend  string
-	Quant    string // auto, w8a8, w4a8, or w4a8-head4
+	// Backend selects the engine: "" or "auto" (GoInfer CPU, or llama when
+	// Library is set), "cpu", "llama", "cuda", "metal" or "mlx". The MLX
+	// backend serves a Hugging Face safetensors directory (Path) through the
+	// Go MLX graph and needs Library to name the mlx-c runtime; it runs on
+	// macOS arm64 only.
+	Backend string
+	Quant   string // auto, w8a8, w4a8, or w4a8-head4
+	// MLXDevice selects the MLX execution device: "gpu" (Metal, the
+	// default) or "cpu". It requires Backend="mlx".
+	MLXDevice string
 	// digestCache is process-local and deliberately not exported: it must not
 	// cross the isolated-worker wire, where the child re-hashes its own files.
 	digestCache *model.DigestCache
@@ -160,6 +168,9 @@ type CPUOptions struct {
 func (o CPUOptions) normalized() (CPUOptions, error) {
 	// A projector only exists on the llama.cpp path.
 	if o.MMProj != "" {
+		if o.Backend == BackendMLX {
+			return o, fmt.Errorf("%w: the mlx backend has no multimodal projector", ErrUnsupported)
+		}
 		o.Backend = "llama"
 	}
 	o.Backend = o.backendName()

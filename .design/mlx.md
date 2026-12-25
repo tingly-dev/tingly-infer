@@ -678,6 +678,8 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 
 ### serve:mlx 方案（提议，未实现）
 
+> 2026-12-25：第 1–5 步已按下文的 [Manager 接入](#manager-接入mlx-后端2026-12-25) 实现（每实例一个 `mlxgo.Model`，没有实例池；目录由 `CPUOptions.Backend="mlx"` 显式声明）。`serve:mlx` Taskfile 与服务配置字段仍未做。
+
 目标：`task serve:mlx MODEL=<mlx 模型目录> MLX_LIB=<libmlxc.so>` 启动与现有 OpenAI/Anthropic 端点相同的服务，只把引擎换成 `mlxgo`。建议作为独立线程实现，步骤如下：
 
 1. **引擎适配**：在 `internal/backend` 增加 MLX engine，实现现有 Engine 接口（加载、生成、取消、Close）。每个并发序列持有一个 `mlxgo.Model`（KV 是模型状态），用实例池按并发数创建；Model 自己锁定执行线程，Manager 不需要再锁线程。
@@ -695,6 +697,32 @@ HF_ENDPOINT=https://hf-mirror.com huggingface-cli download mlx-community/Qwen2.5
 - **映射到 dense 路径的家族**（llama 类、qwen 类）：约半天到一天。多数工作只在计划里加键与默认值；图、权重加载、KV 与线程复用。实际观察：llama 只需把 SmolLM2 的两个 transformers.js 元数据键（`is_llama_config`、`rope_interleaved`）加入 `mlx/plan` 的忽略列表，图无改动；qwen3 的 q/k norm 已在通用路径中，图代码没有为它单独改一行。
 - **需要新 block 的家族**（MoE、gemma3）：约 2–4 天，主要是计划字段、权重布局（融合 `switch_mlp`）、块实现与一份新的 oracle 参考；MoE 还要处理 router 的 top-k 与权重归一化。
 - **需要新 RoPE 缩放的家族**：每种缩放约半天，用 Go 计算 freqs 后交给 `FastRope`，并且必须有对应参考模型。当前只有 default/linear；其余在 `Open` 报错。
+
+## Manager 接入（mlx 后端，2026-12-25）
+
+TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型。此前 `internal/backend/mlxgo` 只被 `internal/evalrun` 的性能测试使用，Manager/ModelConfig 无法选择它，目录里也没有 MLX 条目。
+
+### 选择
+
+- **入口**：`CPUOptions.Backend = infer.BackendMLX`（`"mlx"`），`ModelConfig.Path` 指向模型目录，`CPUOptions.Library` 指向 mlx-c 运行时（文件或目录，setup 安装的 `lib/mlx/0.32.5/darwin-arm64`），`CPUOptions.MLXDevice` 取 `gpu`（默认）或 `cpu`。没有新增 ModelConfig 种类（像 `Image`/`Speech` 那样）：MLX 是文本聊天模型，复用 Manager 的冷启动、空闲卸载、LRU、副本与状态报告，只换引擎。显式声明后端而不是按目录内容猜测，避免把任意目录误判为 MLX。
+- **描述符**：`model.ResolveMLX` 从目录生成与 GGUF 相同的 `model.Spec`：`mlx/plan` 推导计划；Go `tokenizer.json` 分词器（预分词器被拒绝时直接报错，不回退 llama.cpp）；模板按 GGUF 的规则选择（Qwen/SmolLM 的 chatml 走 GoInfer 结构化模板，因而支持工具与 Qwen3 思考；其他走沙箱 Jinja，只支持文本）；身份是 `config.json`、`tokenizer.json`、`tokenizer_config.json`、可选 `chat_template.jinja`/`generation_config.json` 与全部 `model*.safetensors` 的逐文件 SHA-256 再合成的摘要，可用 DigestCache 复用。任何一个文件变化都会让冷启动拒绝已注册的模型。ID 形如 `mlx-<名字>-<摘要前 24 位>`；HF 快照目录取仓库名。`Spec.MLX` 携带计划与 EOG id（分词器 EOS 加 `eos_token_id`），供 Jinja 渲染的模型结束生成。
+- **引擎**：`mlxgo.LoadEngine` 打开进程唯一的 mlx-c 库（macOS 先 dlopen 同目录 `libmlx.dylib`），在选定设备上加载权重，`Decode` 为 `Prefill` → goinfer 采样器 → `Step` 循环。强制工具调用、结构化输出与思考预算以 `LogitProcessor` 掩码进入，与 llama 路径相同；没有原生 GBNF，`auto` 工具调用走提示解析。嵌入矩阵比分词器多出的填充行（Qwen2.5 为 151936 对 151665）在采样前置为 −∞，否则会采到无法解码的 id。
+- **拒绝**：注册时 `mlxgo.CheckPlan` 拒绝 Go 图未实现的家族；选项校验要求 darwin/arm64（其余平台返回包装 `ErrUnsupported` 的错误，交叉构建不受影响）、`Library` 非空、`Parallel=1`、`Sessions=0`、`PrefixSlots=0`、无批处理、无 KV 量化、无 `Quant`、无 mmproj/LoRA/GPU 层/隔离 worker、无 `PinnedOnly`（内置摘要表只固定 GGUF；MLX 目录由 setup 逐文件固定）。引擎内部再用忙标记拒绝并发解码（`ErrBusy`），保护唯一的 KV。
+
+### 代价与未做
+
+- 每个副本各加载一份权重；共享只读权重需要跨 Model 复用数组，未做。
+- 无前缀/会话复用、无 cache_control 收益；无内存预算接入（`mlx.Memory.SetLimit` 未接）。
+- 服务配置（InferenceService YAML）与 CLI `setup` 不生成 mlx 配置；`serve:mlx` Taskfile 未做。
+- Metal 路径、Metal 下的吞吐与内存只能在 Mac 上验证。
+
+### 验证
+
+- `go test ./internal/model -run MLX`：合成目录（`internal/model/mlxfixture`，单层 qwen2、f32 权重、byte-level BPE 与 Jinja 模板）的描述符、身份变化与拒绝路径。
+- `go test ./internal/backend/mlxgo -run Engine`：脚本化假序列经完整生成层测试 EOS 停止、长度截断、预填充失败、并发忙、取消与填充行掩码；设置 `MLX_GO_MODELS` 时再用真实 Qwen2.5 MLX 分词器与模板驱动 `required`/`auto` 工具调用。
+- `go test ./internal/runtime -run MLX`：平台拒绝与选项矩阵（假平台钩子）；设置 `MLX_LIB` 时 Manager 加载合成目录并流式出词，再设置 `MLX_GO_MODELS` 时用 SmolLM2-135M-8bit 真实权重回答“What is the capital of France?”。
+- [实测] Linux x86-64、MLX 0.32.5 CPU 参考构建：合成目录 0.04 s；SmolLM2-135M 冷启动 1.06 s，37 token 提示首 token 42.6 s，7 个 token 共 54 s，输出 “The capital of France is Paris.”。数字只说明 CPU 参考后端很慢，不作性能结论。
+- Mac 真机验证命令见 PR 描述与 [setup](setup.md#mlxtingly-infer-mlx)。
 
 ## 运行时库供给（mlx:fetch，2026-12-15）
 

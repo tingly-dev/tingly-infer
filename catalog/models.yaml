@@ -363,3 +363,122 @@ models:
         size: 574041195
         sha256: 394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2
         dest: model.bin
+
+  # MLX entries are Hugging Face safetensors directories served by the Go MLX
+  # graph (backend "mlx") on macOS arm64. Every file keeps its repository
+  # name; the revisions match the mlxgo parity references in
+  # script/mlxexport/refs. Non-LFS files are pinned by the SHA-256 of their
+  # content (the tree API only reports their git blob id).
+  - name: mlx-qwen2.5-0.5b
+    title: Qwen2.5 0.5B Instruct (MLX 4-bit)
+    description: Default MLX chat model for Apple Silicon; tools supported.
+    license: Apache-2.0
+    hardware: mlx
+    min_ram_gib: 1
+    recommended_ram_gib: 2
+    note: Served by the Go MLX graph through Metal; needs the MLX runtime (macOS arm64).
+    files:
+      - role: config
+        repo: mlx-community/Qwen2.5-0.5B-Instruct-4bit
+        revision: a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3
+        path: config.json
+        size: 783
+        sha256: b045e57ea90b8f1b35f89f954b176a5c1faa02bd0af2c89bcec191239d66cef4
+        dest: config.json
+      - role: weights
+        repo: mlx-community/Qwen2.5-0.5B-Instruct-4bit
+        revision: a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3
+        path: model.safetensors
+        size: 278064920
+        sha256: ddffab9cbc7bf6dde941c6724841eeca8981fcfa81ca20ff8efff1396326d153
+        dest: model.safetensors
+      - role: tokenizer
+        repo: mlx-community/Qwen2.5-0.5B-Instruct-4bit
+        revision: a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3
+        path: tokenizer.json
+        size: 7031673
+        sha256: a8506e7111b80c6d8635951a02eab0f4e1a8e4e5772da83846579e97b16f61bf
+        dest: tokenizer.json
+      - role: tokenizer
+        repo: mlx-community/Qwen2.5-0.5B-Instruct-4bit
+        revision: a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3
+        path: tokenizer_config.json
+        size: 7308
+        sha256: f7c61e32b7a17d19bf8e7037dcb74079a833e53ea9801f24008cac68458f03b7
+        dest: tokenizer_config.json
+
+  - name: mlx-qwen3-0.6b
+    title: Qwen3 0.6B (MLX 4-bit)
+    description: Small Qwen3 model with a thinking mode for Apple Silicon; tools supported.
+    license: Apache-2.0
+    hardware: mlx
+    min_ram_gib: 1
+    recommended_ram_gib: 2
+    note: Served by the Go MLX graph through Metal; needs the MLX runtime (macOS arm64).
+    files:
+      - role: config
+        repo: mlx-community/Qwen3-0.6B-4bit
+        revision: 73e3e38d981303bc594367cd910ea6eb48349da8
+        path: config.json
+        size: 937
+        sha256: 15d3ac26c043ae477273ed5802ee0f0b33bb14f18c9d3dd70910c02d906e3f1f
+        dest: config.json
+      - role: weights
+        repo: mlx-community/Qwen3-0.6B-4bit
+        revision: 73e3e38d981303bc594367cd910ea6eb48349da8
+        path: model.safetensors
+        size: 335450584
+        sha256: 392e8d466d56100ada00eb82031fb854297fc9e389b7d303eba3af114e87bce2
+        dest: model.safetensors
+      - role: tokenizer
+        repo: mlx-community/Qwen3-0.6B-4bit
+        revision: 73e3e38d981303bc594367cd910ea6eb48349da8
+        path: tokenizer.json
+        size: 11422654
+        sha256: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+        dest: tokenizer.json
+      - role: tokenizer
+        repo: mlx-community/Qwen3-0.6B-4bit
+        revision: 73e3e38d981303bc594367cd910ea6eb48349da8
+        path: tokenizer_config.json
+        size: 9706
+        sha256: 253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0
+        dest: tokenizer_config.json
+
+  - name: mlx-smollm2-135m
+    title: SmolLM2 135M Instruct (MLX 8-bit)
+    description: Tiny MLX chat model for smoke tests on Apple Silicon; text chat only.
+    license: Apache-2.0
+    hardware: mlx
+    min_ram_gib: 1
+    recommended_ram_gib: 1
+    note: Served by the Go MLX graph through Metal; needs the MLX runtime (macOS arm64).
+    files:
+      - role: config
+        repo: mlx-community/SmolLM2-135M-Instruct-8bit
+        revision: 0f0d9b8218915bc34d401e1a340b8c049d300d5e
+        path: config.json
+        size: 1097
+        sha256: 5da91905efdfde905f566d76d4031e6ca7c4cb2a01dc4e3812a70b855188fc73
+        dest: config.json
+      - role: weights
+        repo: mlx-community/SmolLM2-135M-Instruct-8bit
+        revision: 0f0d9b8218915bc34d401e1a340b8c049d300d5e
+        path: model.safetensors
+        size: 143030401
+        sha256: ec569c771e56424636be99625aba9031abc525a68a5f4ab16d678eca96fef12c
+        dest: model.safetensors
+      - role: tokenizer
+        repo: mlx-community/SmolLM2-135M-Instruct-8bit
+        revision: 0f0d9b8218915bc34d401e1a340b8c049d300d5e
+        path: tokenizer.json
+        size: 3522656
+        sha256: 7d27c493c729a66ecefc837280b05d948b1ed50d130eebdbf911b1b36cf38ed7
+        dest: tokenizer.json
+      - role: tokenizer
+        repo: mlx-community/SmolLM2-135M-Instruct-8bit
+        revision: 0f0d9b8218915bc34d401e1a340b8c049d300d5e
+        path: tokenizer_config.json
+        size: 3764
+        sha256: a27f638bd2831f5c3dea654a75838930f2b11fbe550c4d4e1d5d7bd07157b2ee
+        dest: tokenizer_config.json

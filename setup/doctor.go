@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgo"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
@@ -98,6 +100,12 @@ func Doctor(ctx context.Context, plan *ModelPlan, opts Options) (*Report, error)
 			}
 		}
 		rep.Files = append(rep.Files, st)
+	}
+	if plan.Model.Hardware == catalog.HardwareMLX && len(plan.Files) > 0 && allPresent(rep.Files) {
+		modelDir := filepath.Dir(filepath.Join(dir, plan.Files[0].RelPath))
+		if err := checkMLXDir(modelDir, rep.Files, plan.Files); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("model directory %s: %v", modelDir, err))
+		}
 	}
 	for _, rp := range plan.Runtimes {
 		if err := ctx.Err(); err != nil {
@@ -315,4 +323,36 @@ func within(root, path string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func allPresent(files []FileStatus) bool {
+	for _, f := range files {
+		if f.State != StatePresent {
+			return false
+		}
+	}
+	return true
+}
+
+// checkMLXDir confirms that verified MLX files form a directory the MLX
+// backend can serve: the plan derives from config.json and the safetensors
+// headers, the Go graph implements the family, and the tokenizer and chat
+// template resolve. It loads no native library. The files were just verified
+// against their pins, so those digests seed the resolver's cache instead of
+// hashing the weights a second time.
+func checkMLXDir(dir string, files []FileStatus, pins []FilePlan) error {
+	cache, err := model.NewDigestCache([]string{dir})
+	if err != nil {
+		return err
+	}
+	for i, f := range files {
+		if st, err := os.Stat(f.Path); err == nil && i < len(pins) {
+			cache.Store(f.Path, st, pins[i].SHA256)
+		}
+	}
+	spec, err := model.ResolveMLX(dir, false, model.ResolveOptions{Cache: cache})
+	if err != nil {
+		return err
+	}
+	return mlxgo.CheckPlan(spec.MLX.Plan)
 }

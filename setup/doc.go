@@ -27,6 +27,12 @@
 //	}
 //	m, err := infer.NewManager([]infer.ModelConfig{cfg}, 1)
 //
+// MLX catalog entries (hardware "mlx", for example "mlx-qwen2.5-0.5b") install
+// a Hugging Face safetensors directory and the pinned MLX runtime; on macOS
+// arm64 ModelConfig returns a config with Path set to that directory and
+// Options.Backend set to infer.BackendMLX. Other platforms get a Plan warning
+// and a ModelConfig error.
+//
 // All operations honor context cancellation. Ensure is idempotent: verified
 // files and runtimes are reused, partial downloads resume through Range
 // requests, and a pinned digest is checked before anything is published.

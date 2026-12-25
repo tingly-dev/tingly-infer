@@ -11,7 +11,9 @@ import (
 // ModelConfig builds an infer.ModelConfig for the installed model using the
 // resolved weights and runtime directories. Pass id as the route ID; empty uses
 // the catalog name. Callers can adjust the returned config (Preload, KeepAlive,
-// Options, Replicas and so on) before handing it to infer.NewManager.
+// Options, Replicas and so on) before handing it to infer.NewManager. An MLX
+// model's Path is its model directory and Options select the mlx backend
+// with the installed MLX runtime; it loads on macOS arm64 only.
 func (r *Result) ModelConfig(id string) (infer.ModelConfig, error) {
 	if r == nil {
 		return infer.ModelConfig{}, errors.New("setup: nil result")
@@ -47,6 +49,15 @@ func (r *Result) ModelConfig(id string) (infer.ModelConfig, error) {
 			}
 		}
 		cfg.Image = img
+	case catalog.HardwareMLX:
+		lib := r.RuntimeDir(RuntimeMLX)
+		if lib == "" {
+			return cfg, fmt.Errorf("setup: model %s needs the MLX runtime (macOS arm64 only), which was not installed", r.Model.Name)
+		}
+		// The MLX backend serves the directory holding config.json, the
+		// safetensors weights and the tokenizer files.
+		cfg.Path = r.Dir
+		cfg.Options = infer.CPUOptions{Backend: infer.BackendMLX, Library: lib}
 	default:
 		lib := r.RuntimeDir(RuntimeLlama)
 		switch r.Model.Hardware {

@@ -167,7 +167,8 @@ func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string
 
 // runtimeForHardware maps a catalog hardware class to the native runtime it
 // needs beyond GoInfer. Speech uses whisper.cpp, image uses
-// stable-diffusion.cpp, and the rest use llama.cpp.
+// stable-diffusion.cpp, MLX directories use the mlx-c runtime, and the rest
+// use llama.cpp.
 // runtimeRequired reports whether a model class cannot run without its native
 // runtime. CPU and embedding models may fall back to GoInfer when llama.cpp is
 // absent, so their runtime is installed by default but optional for Doctor.
@@ -185,6 +186,8 @@ func runtimeForHardware(hw catalog.Hardware) Runtime {
 		return RuntimeWhisper
 	case catalog.HardwareImage:
 		return RuntimeSDCPP
+	case catalog.HardwareMLX:
+		return RuntimeMLX
 	default:
 		return RuntimeLlama
 	}

@@ -6,9 +6,11 @@
 
 ## 模型目录
 
-`catalog/models.yaml` 是随二进制嵌入的短名到模型文件的映射，公共包 `catalog` 负责解析与校验。每个条目固定仓库提交、文件路径、字节数和 SHA-256，并标注许可证、硬件类别（`cpu`、`embedding`、`vision`、`audio`、`image`、`speech`；`gpu` 预留给需要独显的条目）以及 `min_ram_gib`/`recommended_ram_gib` 主机内存指引（默认上下文的权重、KV、工作区与系统余量，见[模型目录与内存指引](models.md#本地模型目录与内存指引)）。默认条目是 `qwen2.5-0.5b`；3–4B Q4_K_M 条目面向 16 GB 机器，`qwen3-8b` 面向 32 GB 机器。
+`catalog/models.yaml` 是随二进制嵌入的短名到模型文件的映射，公共包 `catalog` 负责解析与校验。每个条目固定仓库提交、文件路径、字节数和 SHA-256，并标注许可证、硬件类别（`cpu`、`embedding`、`vision`、`audio`、`image`、`speech`、`mlx`；`gpu` 预留给需要独显的条目）以及 `min_ram_gib`/`recommended_ram_gib` 主机内存指引（默认上下文的权重、KV、工作区与系统余量，见[模型目录与内存指引](models.md#本地模型目录与内存指引)）。默认条目是 `qwen2.5-0.5b`；3–4B Q4_K_M 条目面向 16 GB 机器，`qwen3-8b` 面向 32 GB 机器。
 
 校验拒绝会移动的引用：`revision` 必须是完整的 40 位小写提交，`sha256` 必须是 64 位小写十六进制，名字必须唯一且只能是小写字母、数字、`.`、`_`、`-`，RAM 指引必须为正且推荐值不低于最低值。`go test ./catalog` 固定这些规则，也拒绝重复名字、未知硬件类别、未知字段和会逃出模型目录的 `dest`。
+
+`mlx` 条目是 Hugging Face safetensors 目录（`mlx-qwen2.5-0.5b`、`mlx-qwen3-0.6b`、`mlx-smollm2-135m`），由 Go MLX 图在 macOS arm64 上服务。每个文件单独固定：`config` 角色的 `config.json`、`weights` 角色的 `model*.safetensors`、`tokenizer` 角色的 `tokenizer.json` 与 `tokenizer_config.json`；`dest` 必须等于仓库文件名，所有文件必须来自同一提交，`config`/`tokenizer` 角色只允许出现在 `mlx` 条目。固定的提交与 `script/mlxexport/refs` 中 mlxgo 对齐参考相同（`go test ./catalog` 检查）。非 LFS 小文件在 HF 文件树里只有 git blob id，SHA-256 按文件内容计算；本次从共享 HF 缓存中先按 git blob id 校验内容再求 SHA-256，并与文件树的大小核对。
 
 刷新条目的方法写在 `models.yaml` 顶部：从 Hugging Face API 读取仓库提交和文件树的 LFS 大小与 oid，更新后运行 `go test ./catalog`。不要把 `revision` 指向 `main`。
 
@@ -23,7 +25,7 @@
 | `sdcpp` | stable-diffusion.cpp `master-1247-bb5af6a` | linux amd64 cpu/amd；darwin arm64 cpu/metal；windows amd64 cpu/amd | `sdcpp/<version>/<target>` | 主库 `libstable-diffusion` 系列 |
 | `mlx` | MLX `0.32.5` / mlx-c `3a68346` | darwin arm64 | `mlx/<version>/darwin-arm64` | `libmlx.dylib`、`mlx.metallib` 来自固定 wheel；`libmlxc.dylib` 从固定提交构建或由调用方提供 |
 
-模型硬件类别到运行时的映射：`speech` → `whisper`，`image` → `sdcpp`，其余 → `llama`。`RuntimePlan.Required` 标记模型不能缺少的运行时：`speech`、`image`、`vision`、`audio`、`gpu` 为必需；`cpu`/`embedding` 的 `llama` 仍会由 `Ensure` 默认安装，但允许回退 GoInfer，因此 `Doctor` 把其缺失/过期记为警告，`Result.ModelConfig` 留空 `Library`，而损坏的安装始终报错。`vision`/`audio`/`gpu` 缺少 `llama` 时 `Result.ModelConfig` 报错。MLX 不是目录条目的必需运行时，调用方用 `PlanRuntime(RuntimeMLX, host)` 与 `EnsureRuntime` 显式安装。
+模型硬件类别到运行时的映射：`speech` → `whisper`，`image` → `sdcpp`，`mlx` → `mlx`，其余 → `llama`。`RuntimePlan.Required` 标记模型不能缺少的运行时：`speech`、`image`、`vision`、`audio`、`gpu`、`mlx` 为必需；`cpu`/`embedding` 的 `llama` 仍会由 `Ensure` 默认安装，但允许回退 GoInfer，因此 `Doctor` 把其缺失/过期记为警告，`Result.ModelConfig` 留空 `Library`，而损坏的安装始终报错。`vision`/`audio`/`gpu` 缺少 `llama` 时 `Result.ModelConfig` 报错。`mlx` 条目在 darwin/arm64 以外的主机上，`Plan` 把 MLX 运行时标为不受支持并写入警告，`Ensure` 仍会安装模型文件，但 `Result.ModelConfig` 报错（缺 MLX 运行时）。不带目录条目时仍可用 `PlanRuntime(RuntimeMLX, host)` 与 `EnsureRuntime` 单独安装运行时。
 
 安装目录布局沿用现有约定：模型在 `<Dir>/models/<短名>/<dest>`；运行库在 `<LibDir>/...`，默认 `LibDir = <Dir>/lib`。各运行库的归档缓存在其版本目录旁的 `.archives/`，安装成功后写入 `.sha256.json` 收据（MLX 另有 `install.json` 记录 MLX 版本与 mlx-c 来源）。脚本 `task llama:fetch`、`task whisper:fetch`、`task sdcpp:fetch`、`task mlx:fetch` 从仓库根运行（`Dir="."`）时得到的仍是 `lib/<kind>/<version>/<target>` 树。
 
@@ -54,9 +56,9 @@ func (r *Result) RuntimeDir(kind Runtime) string
 - `Plan`/`PlanFromCatalog` 无网络、无文件写入：返回固定的 `FilePlan`（角色、相对 `Dir` 的路径、仓库/提交/路径/大小/SHA-256）、`RuntimePlan`（版本、目标、相对 `LibDir` 目录、资产清单、是否受支持及原因、是否必需）、`RAM` 判定与警告；不受支持时警告同时带上 `Note`（如 macOS whisper 的自建指引）。零值 `Host` 探测当前机器（含内存）；显式 `Host` 便于测试与跨平台规划。
 - `Ensure` 幂等：已存在且摘要匹配的文件/运行库直接复用并发 `present` 事件，不联网；缺失文件经 `modelfetch`/`hfcache` 按 HF 缓存布局下载，已有摘要不符的文件报 `ErrDigestMismatch` 并拒绝覆盖；不完整下载通过 Range 续传；运行库使用暂存目录与收据，损坏副本先轮转再重装（`Options.NoRepair` 可关闭修复）。`Context` 取消会中止下载/解压并保留可续传部分；同一运行库目标与同一归档分别以锁文件串行化，并发安装只会执行一次，跳过项的结果目录留空。
 - `Options` 包含 `Dir`、`LibDir`、`CacheDir`、`Endpoint`、`Offline`、`Concurrency`、`NoRepair`、`SkipRuntimes`、`HTTPClient`、`MLX{MlxC,Venv}` 与 `Progress func(Event)`。`Offline` 对模型文件与运行库归档同时禁止网络，只使用已校验的本地缓存，缺失时返回包装 `ErrOffline` 的错误。图片/动画进度使用 `hfcache.Options.OnBytes` 的字节回调，事件在回调侧串行化。
-- `Doctor` 离线核对模型文件 SHA-256 与运行库收据，状态为 `present`、`missing`、`mismatch`、`invalid`、`outdated`（存在旧版本目录但缺少固定版本）或 `unsupported`；模型文件缺失/不符/损坏、必需运行库缺失/过期/损坏以及任何损坏的运行库安装进入 `Errors`，CPU/嵌入模型缺失或过期的 llama 与不支持的平台进入 `Warnings`，RAM 判定同 CLI 分级。`CheckRuntime` 是同一逻辑的单运行库版本，供脚本 `-check` 使用。
+- `Doctor` 离线核对模型文件 SHA-256 与运行库收据，状态为 `present`、`missing`、`mismatch`、`invalid`、`outdated`（存在旧版本目录但缺少固定版本）或 `unsupported`；模型文件缺失/不符/损坏、必需运行库缺失/过期/损坏以及任何损坏的运行库安装进入 `Errors`；`mlx` 条目的文件全部校验通过后，`Doctor` 还离线解析该目录（`model.ResolveMLX` 推导计划、分词器与模板，`mlxgo.CheckPlan` 确认 Go 图实现了该家族），不能服务的目录进入 `Errors`；CPU/嵌入模型缺失或过期的 llama 与不支持的平台进入 `Warnings`，RAM 判定同 CLI 分级。`CheckRuntime` 是同一逻辑的单运行库版本，供脚本 `-check` 使用。
 - `Remove` 只删除 `Plan` 声明的模型文件（含已空的模型目录），删除前检查路径不会逃出 `Dir`；运行库目录被同一 `LibDir` 下所有模型共享，默认保留，只有 `Options.RemoveRuntimes` 显式开启时才一并删除。它不碰 HF 缓存，也不删除模型目录中的非受管文件。
-- `Result.ModelConfig` 把安装结果映射为 `infer.ModelConfig`：文本/嵌入/多模态填 `Path`、`CPUOptions.Library` 与 `MMProj`；无 llama 运行时的 CPU 文本模型留空 `Library` 走 GoInfer 回退；语音填 `Speech.Path`/`Library`；图像填 `Image.Diffusion`/`Library` 及文本编码器/VAE/视觉组件。生命周期（`Preload`、`KeepAlive`、副本）仍由调用方设置。
+- `Result.ModelConfig` 把安装结果映射为 `infer.ModelConfig`：文本/嵌入/多模态填 `Path`、`CPUOptions.Library` 与 `MMProj`；无 llama 运行时的 CPU 文本模型留空 `Library` 走 GoInfer 回退；MLX 填 `Path`=模型目录（`Result.Dir`）与 `CPUOptions{Backend: infer.BackendMLX, Library: <MLX 运行时目录>}`；语音填 `Speech.Path`/`Library`；图像填 `Image.Diffusion`/`Library` 及文本编码器/VAE/视觉组件。生命周期（`Preload`、`KeepAlive`、副本）仍由调用方设置。
 
 考虑过的方案：(a) 让 TB 调用 CLI 或脚本——跨进程、进度与取消难传，且脚本在二进制分发中不存在；(b) 只公开 `hfcache`/`catalog` 并让 TB 自己拼装——重复摘要校验、覆盖策略与运行库布局，容易分叉；(c) 放入已推迟的后端/引擎契约包——该包仍待用户决定，不在本任务创建。因此选择独立 `setup` 包，内部调用既有 `hfcache`、`modelfetch` 与运行库 pack。
 
@@ -80,6 +82,7 @@ tingly-infer setup --model qwen3-4b --dry-run       # 只看模型、文件与 R
 - 已有且摘要一致的文件视为“present”，不会重新下载；摘要不一致时报错并要求先移走文件，绝不覆盖。第二次运行只做校验，不联网。
 - 已有且内容相同的 `service.yaml` 保留；内容不同则报错，避免覆盖手工修改。
 - 图像条目安装 stable-diffusion.cpp 运行时（支持矩阵见上表）并把绝对库目录写进 `image.library`；平台不受支持时警告并省略该字段。语音条目安装 whisper.cpp 运行时，不写 `service.yaml`、不运行 `plan`，打印带 `TINGLY_INFER_DIR` 与 `WHISPER_LIB` 的 `task whisper:transcribe` 命令；`--no-lib` 时打印警告。
+- `mlx` 条目（darwin/arm64）安装 MLX 运行时与模型目录，但不写 `service.yaml`：服务配置还没有选择 mlx 后端的字段，写出的配置会把 GGUF 路径指向 safetensors 文件。命令打印警告，说明 MLX 经 Go API（`setup.Ensure` → `Result.ModelConfig` → `infer.NewManager`）服务。
 - `--json` 输出稳定报告（`ok`、`dry_run`、`model`、`ram`、`runtime`、`files`、`config`、`commands`、`plan`、`warnings`）。交互确认只在标准输入是终端且没有 `--yes` 时出现。
 - 头部 `memory` 行比较主机内存与目录指引（“needs about N GiB RAM (M GiB recommended); you have X total, Y available”）；低于最低或推荐值时记入警告。`--dry-run` 不安装运行时、不下载、不建目录、不写配置，用 `setup.CheckRuntime` 判断运行库是否已存在，只报告将执行的动作和 RAM 指引。
 
@@ -138,9 +141,27 @@ TB 侧需要做的改动（本仓库不改 tingly-box）：
 5. 模型管理界面用 `setup.Doctor`/`Report` 显示“已安装/缺失/过期/损坏/不支持”，用 `Remove` 提供卸载；HF 缓存清理仍交给 `huggingface-cli` 或 TB 自己的缓存策略。
 6. 删除对 `script/llama`、`script/whisper`、`script/sdcpp` 等脚本的 shell 调用；失败路径保留 `setup` 返回的错误链。
 
+### MLX（tingly-infer-mlx）
+
+TB 内置的 `tingly-infer-mlx` provider 走同一流程，只换目录短名；`Result.ModelConfig` 返回 mlx 后端配置，Manager 照常服务 Chat、流式与工具调用：
+
+```go
+plan, err := setup.Plan(ctx, "mlx-qwen2.5-0.5b", setup.Host{}) // 或 mlx-qwen3-0.6b、mlx-smollm2-135m
+res, err := setup.Ensure(ctx, plan, setup.Options{Dir: tbModelDir, Progress: tbProgress})
+cfg, err := res.ModelConfig("tingly-infer-mlx")
+// cfg.Path = <Dir>/models/mlx-qwen2.5-0.5b
+// cfg.Options = infer.CPUOptions{Backend: infer.BackendMLX, Library: <Dir>/lib/mlx/0.32.5/darwin-arm64}
+m, err := infer.NewManager([]infer.ModelConfig{cfg}, 1)
+res2, err := m.Chat(ctx, "tingly-infer-mlx", msgs, opts, emit)
+```
+
+- 只在 darwin/arm64 上可用：其他平台 `Plan` 给出运行时不受支持的警告，`ModelConfig` 报错；手工构造的 mlx 配置在 `NewManager`/`ValidateModel`/`Open` 处返回包装 `infer.ErrUnsupported` 的错误。TB 应在非 Apple Silicon 主机上隐藏或禁用该 provider。
+- 每个实例只持有一个 KV：要求 `Parallel=1`、`Sessions=0`、`PrefixSlots=0`、不批处理；并发用 `Replicas`（每个副本各加载一份权重）。`CPUOptions.MLXDevice` 取 `gpu`（默认，Metal）或 `cpu`。
+- MLX 运行时安装时 `libmlxc.dylib` 从固定 mlx-c 提交构建（需要 Xcode 命令行工具与 cmake），或通过 `Options.MLX.MlxC` 指定预构建文件。
+
 ## 验证
 
-- `go test ./setup`：平台解析矩阵（llama/whisper/sdcpp/mlx 的支持目标、版本与相对目录）；模型计划与 RAM 警告；假 HF Hub 上的下载、字节进度、摘要不符、已有文件不覆盖、离线缓存命中/缺失、取消后 Range 续传；假运行库归档与 `EnsureRuntime`、修复与 `NoRepair`；`Doctor` 的 present/missing/mismatch/invalid/outdated/unsupported；`Remove` 只删受管资源与路径逃逸拒绝；`Result.ModelConfig` 的文本/视觉/语音/图像分支；`example_test.go` 的目录名 → Ensure → ModelConfig/Manager 示例。
+- `go test ./setup`：平台解析矩阵（llama/whisper/sdcpp/mlx 的支持目标、版本与相对目录）；模型计划与 RAM 警告；假 HF Hub 上的下载、字节进度、摘要不符、已有文件不覆盖、离线缓存命中/缺失、取消后 Range 续传；假运行库归档与 `EnsureRuntime`、修复与 `NoRepair`；`Doctor` 的 present/missing/mismatch/invalid/outdated/unsupported；`Remove` 只删受管资源与路径逃逸拒绝；`Result.ModelConfig` 的文本/视觉/语音/图像/MLX 分支；`mlx_test.go` 用合成 MLX 目录（`internal/model/mlxfixture`）覆盖 MLX 计划的运行时矩阵、假 Hub 上的目录安装与幂等、`ModelConfig` 的 mlx 配置和 Doctor 对不可服务目录的报错；`example_test.go` 的目录名 → Ensure → ModelConfig/Manager 示例。
 - `go test ./internal/installpack`：归档缓存复用、Range 续传、短响应重试、取消保留部分文件、离线拒绝、进度单调、暂存安装与损坏轮转。
 - `go test ./internal/llamapack ./internal/whisperpack ./internal/sdcpppack ./internal/mlxpack`：清单、解包、符号链接、收据、修复与缓存。
 - `go test ./hfcache ./internal/modelfetch`：`OnBytes` 字节进度、原有续传/并发/离线/镜像测试。

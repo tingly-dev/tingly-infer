@@ -97,6 +97,13 @@ type CPU = runtime.CPU
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
 
+// BackendMLX is CPUOptions.Backend for a Hugging Face MLX safetensors
+// directory served by the Go MLX graph. Set ModelConfig.Path to the model
+// directory and CPUOptions.Library to the mlx-c runtime (setup installs it);
+// MLXDevice selects "gpu" (Metal, default) or "cpu". It runs on macOS arm64
+// only: elsewhere loading fails with ErrUnsupported.
+const BackendMLX = runtime.BackendMLX
+
 // DigestCache reuses whole-file SHA-256 digests of files inside trusted
 // directories (or every resolved path when built with NewModelDigestCache)
 // across cold starts. The serving binary enables one by default; library
