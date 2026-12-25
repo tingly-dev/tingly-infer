@@ -1,4 +1,4 @@
-package main
+package sdcpppack
 
 import (
 	"archive/zip"

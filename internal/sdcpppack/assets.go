@@ -1,4 +1,4 @@
-package main
+package sdcpppack
 
 // Pinned from
 // https://api.github.com/repos/leejet/stable-diffusion.cpp/releases/tags/master-1247-bb5af6a.
@@ -6,13 +6,13 @@ package main
 // hashed. Only releases that ship shared libraries are listed: there is no
 // Linux CUDA or Linux arm64 package, and macOS ships one Metal build that the
 // CPU target reuses.
-type asset struct {
-	name   string
-	size   int64
-	sha256 string
+type Asset struct {
+	Name   string
+	Size   int64
+	SHA256 string
 }
 
-var packages = map[string][]asset{
+var Packages = map[string][]Asset{
 	"linux-amd64-cpu": {
 		{"sd-master-bb5af6a-bin-Linux-Ubuntu-24.04-x86_64.zip", 35377312, "4324c505189a32cffefe0317af798e6f03a172d2ae577b7bf573b9c1bde2d690"},
 	},

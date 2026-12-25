@@ -106,6 +106,17 @@ type Progress struct {
 	SHA256       bool
 }
 
+// ByteProgress reports bytes received while one file is being written. Have
+// counts bytes on disk for that file, including a resumed prefix, and Total is
+// the expected size, or 0 when the repository tree did not publish one. Calls
+// are throttled to roughly one per MiB or every 100 ms, plus one final call
+// when the response body ends.
+type ByteProgress struct {
+	Path  string
+	Have  int64
+	Total int64
+}
+
 // Options configures a Resolver.
 type Options struct {
 	// CacheDir overrides the hub cache. Empty searches DefaultCacheDirs and
@@ -138,6 +149,11 @@ type Options struct {
 	// is cumulative over completed files. A callback must not block (it holds
 	// up the download workers) or call back into the Resolver.
 	Progress func(Progress)
+	// OnBytes is called periodically while a response body is copied to disk,
+	// so a caller can show byte-level progress for a large single file. Calls
+	// are serialized even when files download concurrently. Like Progress, it
+	// must not block or call back into the Resolver. May be nil.
+	OnBytes func(ByteProgress)
 	// Concurrency caps how many files are downloaded at once. Zero or negative
 	// uses DefaultConcurrency; values above MaxConcurrency are clamped. A file
 	// is never split into ranges, so the gain comes from independent shards
@@ -474,8 +490,21 @@ type client struct {
 	maxFile  int64
 	workers  int // bounded file concurrency
 	progress func(Progress)
+	onBytes  func(ByteProgress)
 	logger   Logger
 	logMu    sync.Mutex // serializes Logger.Printf across download workers
+	bytesMu  sync.Mutex // serializes OnBytes across download workers
+}
+
+// emitBytes delivers one OnBytes update. Callers must not hold a file or
+// snapshot lock that another download worker needs to finish a callback.
+func (c *client) emitBytes(p ByteProgress) {
+	if c.onBytes == nil {
+		return
+	}
+	c.bytesMu.Lock()
+	c.onBytes(p)
+	c.bytesMu.Unlock()
 }
 
 func (c *client) logf(format string, args ...any) {
@@ -713,8 +742,8 @@ func newClient(opt Options) (*client, error) {
 	ep.User = nil
 	c := &client{
 		endpoint: strings.TrimSuffix(ep.String(), "/"), ep: ep, user: user,
-		token: resolveToken(opt), progress: opt.Progress, logger: opt.Logger,
-		maxFile: opt.MaxFileBytes, workers: concurrency(opt.Concurrency),
+		token: resolveToken(opt), progress: opt.Progress, onBytes: opt.OnBytes,
+		logger: opt.Logger, maxFile: opt.MaxFileBytes, workers: concurrency(opt.Concurrency),
 	}
 	c.proxy, c.proxySet = proxyFromEnv()
 	// No overall timeout: shards can be many gigabytes. Response header and
@@ -1420,6 +1449,42 @@ func totalSize(resp *http.Response, have int64) (int64, bool) {
 	return have, false
 }
 
+// byteCounter wraps a response body and reports received bytes to OnBytes,
+// throttled to about one call per MiB or 100 ms plus one final call when the
+// body ends.
+type byteCounter struct {
+	body   io.Reader
+	client *client
+	path   string
+	prefix int64 // resumed bytes already on disk
+	total  int64
+	read   int64
+	sent   int64
+	last   time.Time
+}
+
+func (b *byteCounter) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if n > 0 {
+		b.read += int64(n)
+		now := time.Now()
+		if b.read-b.sent >= 1<<20 || now.Sub(b.last) >= 100*time.Millisecond {
+			b.sent = b.read
+			b.last = now
+			b.client.emitBytes(ByteProgress{Path: b.path, Have: b.prefix + b.read, Total: b.total})
+		}
+	}
+	return n, err
+}
+
+func (b *byteCounter) finish() {
+	if b.sent == b.read && (b.read > 0 || b.prefix > 0) {
+		return
+	}
+	b.sent = b.read
+	b.client.emitBytes(ByteProgress{Path: b.path, Have: b.prefix + b.read, Total: b.total})
+}
+
 // writeTracker remembers a local write failure so it is not mistaken for a
 // retryable network error.
 type writeTracker struct {
@@ -1484,13 +1549,25 @@ func (c *client) writeBlob(resp *http.Response, u string, f apiFile, incomplete 
 		}
 	}
 	wt := &writeTracker{w: out}
+	var bc *byteCounter
 	var body io.Reader = resp.Body
+	if c.onBytes != nil {
+		total := f.Size
+		if total < 0 {
+			total = 0
+		}
+		bc = &byteCounter{body: resp.Body, client: c, path: f.Path, prefix: have, total: total}
+		body = bc
+	}
 	if c.maxFile > 0 {
 		// Bound the write even when the server did not advertise a size, so a
 		// mirror cannot fill the disk past MaxFileBytes.
-		body = io.LimitReader(resp.Body, c.maxFile-have+1)
+		body = io.LimitReader(body, c.maxFile-have+1)
 	}
 	n, copyErr := io.Copy(io.MultiWriter(wt, h), body)
+	if bc != nil {
+		bc.finish()
+	}
 	resp.Body.Close()
 	closeErr := out.Close()
 	if copyErr != nil {

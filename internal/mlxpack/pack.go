@@ -45,10 +45,50 @@ const (
 // member; install.json records the libmlxc digest that was sealed.
 var Files = []string{"libmlxc.dylib", "libmlx.dylib", "mlx.metallib"}
 
-// Dir returns the install directory for target, for example
-// lib/mlx/0.32.5/darwin-arm64. It is relative so Task runs from the repository
-// root and tests can chdir to a temporary directory.
-func Dir(target string) string { return filepath.Join("lib", "mlx", Version, target) }
+// Dir returns the install directory for target under the repository's default
+// lib/ tree, for example lib/mlx/0.32.5/darwin-arm64. It is relative so Task
+// runs from the repository root and tests can chdir to a temporary directory.
+func Dir(target string) string { return DirAt("lib", target) }
+
+// DirAt is the installation directory for target under libDir.
+func DirAt(libDir, target string) string {
+	return filepath.Join(libDir, "mlx", Version, target)
+}
+
+// Targets lists every platform with a pinned MLX runtime.
+var Targets = []string{"darwin-arm64"}
+
+// SupportsTarget reports whether a pinned MLX runtime exists for target.
+func SupportsTarget(target string) bool {
+	for _, t := range Targets {
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
+// Asset is one pinned download needed for an MLX runtime.
+type Asset struct {
+	Name   string
+	URL    string
+	Size   int64
+	SHA256 string
+}
+
+// AssetsFor returns the pinned wheel downloads for target. libmlxc.dylib is
+// built from source or supplied by the caller, so it is not listed here.
+func AssetsFor(target string) ([]Asset, bool) {
+	sp, ok := packages[target]
+	if !ok {
+		return nil, false
+	}
+	out := make([]Asset, 0, len(sp.wheels))
+	for _, w := range sp.wheels {
+		out = append(out, Asset{Name: w.name, URL: w.url, Size: w.size, SHA256: w.sha256})
+	}
+	return out, true
+}
 
 // Meta records what was installed and where libmlxc came from.
 type Meta struct {

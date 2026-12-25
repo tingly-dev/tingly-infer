@@ -1,4 +1,4 @@
-package main
+package whisperpack
 
 // Pinned from
 // https://api.github.com/repos/ggml-org/whisper.cpp/releases/tags/b5907.
@@ -6,13 +6,13 @@ package main
 // hashed. Only releases that ship shared libraries are listed. macOS
 // publishes an XCFramework of static libraries, so it builds from the pinned
 // source instead; see LLAMA.md.
-type asset struct {
-	name   string
-	size   int64
-	sha256 string
+type Asset struct {
+	Name   string
+	Size   int64
+	SHA256 string
 }
 
-var packages = map[string][]asset{
+var Packages = map[string][]Asset{
 	"linux-amd64-cpu": {
 		{"whisper-bin-ubuntu-x64.tar.gz", 10413708, "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd"},
 	},

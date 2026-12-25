@@ -26,8 +26,26 @@ const receipt = ".sha256.json"
 // digests, so a real one is a few KB.
 const maxReceiptBytes = 1 << 20
 
-// Dir is the installation directory of one target.
-func Dir(target string) string { return filepath.Join("lib", "sdcpp", Version, target) }
+// Dir is the installation directory of one target under the repository's
+// default lib/ tree.
+func Dir(target string) string { return DirAt("lib", target) }
+
+// DirAt is the installation directory for target under libDir.
+func DirAt(libDir, target string) string {
+	return filepath.Join(libDir, "sdcpp", Version, target)
+}
+
+// AssetsFor returns the pinned archives for target. A copy is returned so a
+// caller cannot mutate the manifest.
+func AssetsFor(target string) ([]Asset, bool) {
+	assets, ok := Packages[target]
+	if !ok {
+		return nil, false
+	}
+	out := make([]Asset, len(assets))
+	copy(out, assets)
+	return out, true
+}
 
 // Targets lists every platform triple with a pinned stable-diffusion.cpp
 // archive. It mirrors script/sdcpp/assets.go; a test in script/sdcpp keeps the

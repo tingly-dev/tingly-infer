@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -274,4 +275,51 @@ func Example() {
 func digest(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+// TestOnBytesProgress proves byte-level progress is delivered for a large
+// single file, including the final offset and expected total.
+func TestOnBytesProgress(t *testing.T) {
+	body := strings.Repeat("x", 3<<20)
+	_, srv := newAPIHub(t, map[string]string{
+		"config.json":       `{"model_type":"qwen2"}`,
+		"model.safetensors": body,
+	})
+	var mu sync.Mutex
+	var updates []hfcache.ByteProgress
+	r, err := hfcache.New(hfcache.Options{
+		CacheDir: t.TempDir(), Endpoint: srv.URL,
+		OnBytes: func(p hfcache.ByteProgress) {
+			mu.Lock()
+			updates = append(updates, p)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Download(context.Background(), "org/name", "main", []string{"model.safetensors"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(updates) < 2 {
+		t.Fatalf("got %d OnBytes update(s), want at least 2", len(updates))
+	}
+	var prev int64 = -1
+	for _, p := range updates {
+		if p.Path != "model.safetensors" {
+			t.Fatalf("path = %q", p.Path)
+		}
+		if p.Total != int64(len(body)) {
+			t.Fatalf("total = %d, want %d", p.Total, len(body))
+		}
+		if p.Have <= prev {
+			t.Fatalf("updates not increasing: %d after %d", p.Have, prev)
+		}
+		prev = p.Have
+	}
+	if last := updates[len(updates)-1]; last.Have != int64(len(body)) {
+		t.Fatalf("final Have = %d, want %d", last.Have, len(body))
+	}
 }

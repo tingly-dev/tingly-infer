@@ -1,10 +1,11 @@
-package main
+package whisperpack
 
 import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -16,19 +17,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
+	"github.com/tingly-dev/tingly-infer/internal/installpack"
 )
 
 func TestDownload(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pack") }))
 	defer s.Close()
-	a := asset{"test", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
+	a := Asset{"test", 4, fmt.Sprintf("%x", sha256.Sum256([]byte("pack")))}
 	path := filepath.Join(t.TempDir(), "archive")
-	if err := download(s.URL, path, a); err != nil {
+	if _, err := installpack.Download(context.Background(), s.Client(), s.URL, path, a.Name, a.Size, a.SHA256, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []asset{{"test", 3, a.sha256}, {"test", 5, a.sha256}, {"test", 4, "wrong"}} {
-		if err := download(s.URL, path, bad); err == nil {
+	for _, bad := range []Asset{{"test", 3, a.SHA256}, {"test", 5, a.SHA256}, {"test", 4, "wrong"}} {
+		if _, err := installpack.Download(context.Background(), s.Client(), s.URL, path, bad.Name, bad.Size, bad.SHA256, false, nil); err == nil {
 			t.Fatal("accepted", bad)
 		}
 	}
@@ -102,16 +103,16 @@ func TestExtractTarGz(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dir, "LICENSE")); err != nil || string(got) != "MIT" {
 		t.Fatalf("license = %q %v", got, err)
 	}
-	if err := whisperpack.Seal(dir, target); err != nil {
+	if err := Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := whisperpack.Verify(dir, target); err != nil {
+	if err := Verify(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "libggml.so.1.0.0"), []byte("changed"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := whisperpack.Verify(dir, target); err == nil {
+	if err := Verify(dir, target); err == nil {
 		t.Fatal("accepted modified library")
 	}
 }
@@ -165,7 +166,7 @@ func TestExtractZip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "LICENSE")); err != nil {
 		t.Fatalf("license not written for an archive without one: %v", err)
 	}
-	if err := whisperpack.Seal(dir, target); err != nil {
+	if err := Seal(dir, target); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -220,28 +221,28 @@ func TestInvalidLinks(t *testing.T) {
 
 func TestTargets(t *testing.T) {
 	var keys []string
-	for key, assets := range packages {
+	for key, assets := range Packages {
 		keys = append(keys, key)
-		if len(assets) == 0 || len(assets[0].sha256) != 64 || assets[0].size < 1 {
+		if len(assets) == 0 || len(assets[0].SHA256) != 64 || assets[0].Size < 1 {
 			t.Fatal(key, assets)
 		}
 	}
-	want := append([]string(nil), whisperpack.Targets...)
+	want := append([]string(nil), Targets...)
 	slices.Sort(keys)
 	slices.Sort(want)
 	if got := strings.Join(keys, ","); got != strings.Join(want, ",") {
-		t.Fatalf("packages = %v, whisperpack.Targets = %v", keys, want)
+		t.Fatalf("packages = %v, Targets = %v", keys, want)
 	}
-	for _, target := range append(append([]string(nil), whisperpack.Targets...), "darwin-arm64-cpu") {
-		if whisperpack.LibraryName(target) == "" || whisperpack.GgmlName(target) == "" {
+	for _, target := range append(append([]string(nil), Targets...), "darwin-arm64-cpu") {
+		if LibraryName(target) == "" || GgmlName(target) == "" {
 			t.Fatal(target)
 		}
 	}
 }
 
 func TestDarwinMessage(t *testing.T) {
-	msg := darwinMessage("darwin-arm64-cpu")
-	for _, want := range []string{sourceCommit, "darwin-arm64-cpu", "WHISPER_LIB"} {
+	msg := DarwinMessage("darwin-arm64-cpu")
+	for _, want := range []string{SourceCommit, "darwin-arm64-cpu", "WHISPER_LIB"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("recipe does not mention %q", want)
 		}
@@ -252,9 +253,9 @@ func TestDarwinMessage(t *testing.T) {
 // cache use it so a cache regression fails locally instead of reaching GitHub.
 func offlineRelease(t *testing.T) {
 	t.Helper()
-	saved := releaseURL
-	releaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
-	t.Cleanup(func() { releaseURL = saved })
+	saved := ReleaseURL
+	ReleaseURL = func(string) string { return "http://127.0.0.1:1/offline" }
+	t.Cleanup(func() { ReleaseURL = saved })
 }
 
 // seedArchive points target at one tiny archive built locally and seeded in
@@ -262,16 +263,16 @@ func offlineRelease(t *testing.T) {
 func seedArchive(t *testing.T, target, archive string, data []byte) {
 	t.Helper()
 	offlineRelease(t)
-	saved, ok := packages[target]
-	packages[target] = []asset{{archive, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}}
+	saved, ok := Packages[target]
+	Packages[target] = []Asset{{archive, int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}}
 	t.Cleanup(func() {
 		if ok {
-			packages[target] = saved
+			Packages[target] = saved
 		} else {
-			delete(packages, target)
+			delete(Packages, target)
 		}
 	})
-	cache := filepath.Join(filepath.Dir(filepath.Dir(whisperpack.Dir(target))), ".archives")
+	cache := filepath.Join(filepath.Dir(Dir(target)), ".archives")
 	if err := os.MkdirAll(cache, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -294,18 +295,18 @@ func TestInstallOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedArchive(t, target, "release.tar.gz", data)
-	if err := install(target, false); err != nil {
+	if _, err := Install(context.Background(), target, InstallOptions{NoRepair: true}); err != nil {
 		t.Fatal(err)
 	}
-	dir := whisperpack.Dir(target)
-	if err := whisperpack.Verify(dir, target); err != nil {
+	dir := Dir(target)
+	if err := Verify(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target, true); err != nil {
+	if _, err := Install(context.Background(), target, InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dir)
@@ -320,13 +321,13 @@ func TestInstallOffline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "libwhisper.so.1.9.6"), []byte("bad"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := install(target, false); err == nil {
+	if _, err := Install(context.Background(), target, InstallOptions{NoRepair: true}); err == nil {
 		t.Fatal("accepted modified installation")
 	}
-	if err := install(target, true); err != nil {
+	if _, err := Install(context.Background(), target, InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := whisperpack.Verify(dir, target); err != nil {
+	if err := Verify(dir, target); err != nil {
 		t.Fatal(err)
 	}
 	backups, err := filepath.Glob(dir + ".invalid-*")
@@ -337,12 +338,11 @@ func TestInstallOffline(t *testing.T) {
 
 func TestInstallUnknownTarget(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if err := install("plan9-amd64-cpu", false); err == nil {
+	if _, err := Install(context.Background(), "plan9-amd64-cpu", InstallOptions{NoRepair: true}); err == nil {
 		t.Fatal("accepted unknown target")
 	}
-	err := install("darwin-arm64-cpu", false)
-	if err == nil || !strings.Contains(err.Error(), sourceCommit) {
-		t.Fatalf("darwin error = %v", err)
+	if _, err := Install(context.Background(), "darwin-arm64-cpu", InstallOptions{NoRepair: true}); err == nil {
+		t.Fatal("accepted unsupported target")
 	}
 }
 
@@ -356,7 +356,7 @@ func TestReceiptIsJSON(t *testing.T) {
 	if err := extract(archive, dir, "linux-amd64-cpu"); err != nil {
 		t.Fatal(err)
 	}
-	if err := whisperpack.Seal(dir, "linux-amd64-cpu"); err != nil {
+	if err := Seal(dir, "linux-amd64-cpu"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, ".sha256.json"))

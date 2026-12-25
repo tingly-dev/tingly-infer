@@ -1,16 +1,23 @@
 // Install the pinned llama.cpp release without executing target binaries.
+//
+// The manifest and installer live in internal/llamapack behind the public
+// setup package, so the CLI, this script and embedding apps install the same
+// bytes.
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/installpack"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+	"github.com/tingly-dev/tingly-infer/setup"
 )
 
 func main() {
@@ -32,8 +39,12 @@ func main() {
 		log.Fatal("use task llama:fetch")
 	}
 	target := flag.Arg(0)
+	rt, err := planTarget(target)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *check {
-		if _, ok := llamapack.AssetsFor(target); !ok || llamapack.Check(".", target) != nil {
+		if st := setup.CheckRuntime(rt, setup.Options{Dir: "."}); st.State != setup.StatePresent {
 			os.Exit(1)
 		}
 		return
@@ -42,9 +53,27 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dir, err := llamapack.Install(target, llamapack.InstallOptions{NoRepair: !repair, Logf: logf})
+	res, err := setup.EnsureRuntime(context.Background(), rt, setup.Options{
+		Dir: ".", NoRepair: !repair,
+		Progress: func(ev setup.Event) {
+			switch ev.Action {
+			case setup.ActionStart:
+				fmt.Printf("Downloading %s (%d MiB)\n", ev.Name, ev.Total>>20)
+			case setup.ActionCached:
+				fmt.Println("Using verified archive:", ev.Dest)
+			}
+		},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("llama.cpp ready:", dir)
+	fmt.Println("llama.cpp ready:", res.Dir)
+}
+
+func planTarget(target string) (setup.RuntimePlan, error) {
+	parts := strings.Split(target, "-")
+	if len(parts) != 3 {
+		return setup.RuntimePlan{}, fmt.Errorf("target %q is not os-arch-profile", target)
+	}
+	return setup.PlanRuntime(setup.RuntimeLlama, setup.Host{GOOS: parts[0], GOARCH: parts[1], Profile: parts[2]})
 }
