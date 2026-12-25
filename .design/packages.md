@@ -1,6 +1,6 @@
 # 包边界与后端接入
 
-2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`、`protocol`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；引擎图构建与运行时装配仍留在 `internal/`。
+2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`、`protocol`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；`setup` 与 `profile` 是公共门面，内部可调用 `internal/` 的安装器与设备包，但导出签名不出现 `internal/...` 类型；引擎图构建与运行时装配仍留在 `internal/`。
 
 ## 协议层与传输层
 
@@ -73,6 +73,7 @@ flowchart TD
 | [contracts](../internal/contracts/chat.go) | 消息、工具、选项、结果和内部会话回调 |
 | [runtime](../internal/runtime/control.go) | 模型生命周期、能力与策略、闭包组装、请求取消、状态汇总 |
 | [model](models.md) | GGUF 元数据、摘要与 ID、模板适配、分词和能力选择 |
+| [setup](../setup/doc.go) | 公共包：资源脚手架。`Plan`/`PlanFromCatalog` 生成固定的模型文件与按平台解析的运行库计划；`Ensure` 经 HF 缓存下载/续传/校验并安装版本化原生运行库，报告序列化进度与字节进度并支持取消；`Doctor`/`CheckRuntime` 离线核对 present/missing/outdated/invalid/unsupported；`Remove` 只删受管资源；`Result.ModelConfig` 产出 `infer.ModelConfig`。导出签名不含 `internal` 类型；不新增 HTTP，见[首次运行](setup.md)与[TB 接入](setup.md#tb-接入) |
 | [tokenizer](../tokenizer/doc.go) | 公共包：纯 Go 分词器，读取 GGUF 内嵌词表或 `tokenizer.json`，实现 byte-level BPE 与 SentencePiece byte-fallback、预分词器注册表与显式 `PreTokenizerDecline`、特殊/新增 token 分段编码、`Decode`/`NewStream`/`TokenText`。不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm` |
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp 和 TinyStories 参考实现分目录维护 |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |

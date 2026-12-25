@@ -20,7 +20,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 
 `setup` 依次识别平台、安装或校验固定版本的 llama.cpp、按目录条目拉取模型到 `<dir>/models/<短名>/`、写 `<dir>/service.yaml`、在本机运行 `plan`，最后打印可直接复制的启动与 `curl` 命令。安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`；已有且摘要一致的文件会跳过，第二次运行不联网。
 
-可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`glm-ocr`（OCR/文档视觉，含投影器，推荐）、`qwen3-vl-2b`（通用视觉/OCR 备选，含投影器）、`qwen2.5-vl-3b`（OCR 备选，含投影器）、`sd-turbo`（图像，另需 sd.cpp 运行时）、`lfm2-audio`（音频理解，含投影器）、`whisper-base`/`whisper-small`/`whisper-large-v3-turbo`（语音转文字，另需 `task whisper:fetch`；`setup` 只下载权重，不写服务配置）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
+可用短名：`qwen2.5-0.5b`（默认，CPU）、`qwen3-0.6b`、`smollm2-135m`、`qwen3-4b`、`qwen3-8b`、`gemma-3-4b`、`llama-3.2-3b`、`phi-4-mini`（本地聊天，3–8B 使用 Q4_K_M）、`bge-small`（嵌入）、`smolvlm-256m`（视觉，含投影器）、`glm-ocr`（OCR/文档视觉，含投影器，推荐）、`qwen3-vl-2b`（通用视觉/OCR 备选，含投影器）、`qwen2.5-vl-3b`（OCR 备选，含投影器）、`sd-turbo`（图像，安装 sd.cpp 运行时）、`lfm2-audio`（音频理解，含投影器）、`whisper-base`/`whisper-small`/`whisper-large-v3-turbo`（语音转文字，安装 whisper.cpp 运行时，不写服务配置）。每个条目固定的仓库提交、大小、SHA-256 和许可证见 [`catalog/models.yaml`](catalog/models.yaml)，设计与刷新方法见[首次运行](.design/setup.md)。
 
 目录条目自带主机内存指引（默认上下文的权重、KV、工作区与系统余量）；`setup` 会打印“needs about N GiB RAM (M GiB recommended); you have X”，不足时给出警告，`doctor` 与 `plan` 也会显示同一指引：
 
@@ -36,8 +36,8 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 
 ```sh
 tingly-infer setup --json                   # 机器可读报告（含 ram 指引）
-tingly-infer setup --offline                # 只用本地 HF 缓存
-tingly-infer setup --no-lib                 # 不安装 llama.cpp（CPU 文本回退 GoInfer）
+tingly-infer setup --offline                # 只用本地缓存（模型与运行库归档）
+tingly-infer setup --no-lib                 # 不安装原生运行库（CPU 文本回退 GoInfer）
 tingly-infer setup --model qwen3-4b --dry-run  # 只看模型、文件与 RAM 指引，不下载不写盘
 ```
 
