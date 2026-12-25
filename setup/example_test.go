@@ -96,3 +96,34 @@ func Example_tinglyBox() {
 	defer manager.Close()
 	_ = manager
 }
+
+// Example_tinglyBoxMLX is the Apple Silicon variant behind Tingly Box's
+// built-in tingly-infer-mlx provider: Ensure installs the pinned MLX runtime
+// and the model directory, ModelConfig selects the mlx backend, and the
+// Manager serves chat, streaming and tool calls through the Go MLX graph. It
+// is compiled but not run: it needs macOS arm64 and network access. On other
+// platforms Plan warns that the MLX runtime is unsupported and ModelConfig
+// returns an error.
+func Example_tinglyBoxMLX() {
+	ctx := context.Background()
+	plan, err := setup.Plan(ctx, "mlx-qwen2.5-0.5b", setup.Host{})
+	if err != nil {
+		return
+	}
+	res, err := setup.Ensure(ctx, plan, setup.Options{Dir: "/var/lib/tingly-box/models"})
+	if err != nil {
+		return
+	}
+	cfg, err := res.ModelConfig("tingly-infer-mlx")
+	if err != nil {
+		return // not darwin/arm64, or the MLX runtime was not installed
+	}
+	// cfg.Path is the model directory; cfg.Options.Backend is infer.BackendMLX.
+	manager, err := infer.NewManager([]infer.ModelConfig{cfg}, 1)
+	if err != nil {
+		return
+	}
+	defer manager.Close()
+	_, _ = manager.Chat(ctx, "tingly-infer-mlx", []infer.Message{{Role: "user", Content: "Hello"}},
+		infer.ChatOptions{MaxTokens: 64}, func(delta string) error { return nil })
+}

@@ -45,12 +45,16 @@ const (
 	// HardwareSpeech marks a transcription-only model served by whisper.cpp
 	// rather than the chat endpoints.
 	HardwareSpeech Hardware = "speech"
+	// HardwareMLX marks a Hugging Face safetensors directory served by the Go
+	// MLX graph on Apple Silicon (macOS arm64). Its files keep their
+	// repository names inside the model directory.
+	HardwareMLX Hardware = "mlx"
 )
 
 var hardwareClasses = map[Hardware]bool{
 	HardwareCPU: true, HardwareGPU: true, HardwareVision: true,
 	HardwareEmbedding: true, HardwareImage: true, HardwareAudio: true,
-	HardwareSpeech: true,
+	HardwareSpeech: true, HardwareMLX: true,
 }
 
 // File roles. A model has exactly one primary file (weights or diffusion) and
@@ -63,12 +67,21 @@ const (
 	RoleVAE         = "vae"
 	RoleVision      = "vision"
 	RoleAdapter     = "adapter"
+	// RoleConfig and RoleTokenizer are the non-weight files of an MLX
+	// directory: config.json, and tokenizer.json with tokenizer_config.json.
+	RoleConfig    = "config"
+	RoleTokenizer = "tokenizer"
 )
 
 var roles = map[string]bool{
 	RoleWeights: true, RoleProjector: true, RoleDiffusion: true,
 	RoleTextEncoder: true, RoleVAE: true, RoleVision: true, RoleAdapter: true,
+	RoleConfig: true, RoleTokenizer: true,
 }
+
+// mlxRequired are the directory files every MLX entry must pin, besides its
+// model*.safetensors weights.
+var mlxRequired = []string{"config.json", "tokenizer.json", "tokenizer_config.json"}
 
 // File is one artifact pinned to an exact repository revision.
 type File struct {
@@ -354,9 +367,55 @@ func (m *Model) validate() error {
 	if primary != 1 {
 		return fmt.Errorf("want exactly one weights or diffusion file, have %d", primary)
 	}
+	if err := m.validateMLX(); err != nil {
+		return err
+	}
 	if m.Fixture != nil {
 		if err := m.Fixture.validate(); err != nil {
 			return fmt.Errorf("fixture: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateMLX checks the directory layout of an MLX entry: every file keeps
+// its repository name, the weights match model*.safetensors (what the plan
+// and graph read) and the config and tokenizer files are present. Other
+// hardware classes must not use the MLX-only roles.
+func (m *Model) validateMLX() error {
+	if m.Hardware != HardwareMLX {
+		for j, f := range m.Files {
+			if f.Role == RoleConfig || f.Role == RoleTokenizer {
+				return fmt.Errorf("files[%d]: role %q is only valid for hardware %q", j, f.Role, HardwareMLX)
+			}
+		}
+		return nil
+	}
+	have := map[string]bool{}
+	repo, revision := "", ""
+	for j, f := range m.Files {
+		if f.Dest != path.Base(f.Path) {
+			return fmt.Errorf("files[%d]: MLX dest %q must equal the repository file name %q", j, f.Dest, path.Base(f.Path))
+		}
+		if repo == "" {
+			repo, revision = f.Repo, f.Revision
+		} else if f.Repo != repo || f.Revision != revision {
+			return fmt.Errorf("files[%d]: MLX files must come from one repository revision", j)
+		}
+		switch f.Role {
+		case RoleWeights:
+			if !strings.HasPrefix(f.Dest, "model") || !strings.HasSuffix(f.Dest, ".safetensors") {
+				return fmt.Errorf("files[%d]: MLX weights %q must match model*.safetensors", j, f.Dest)
+			}
+		case RoleConfig, RoleTokenizer:
+		default:
+			return fmt.Errorf("files[%d]: role %q is not valid for an MLX directory", j, f.Role)
+		}
+		have[f.Dest] = true
+	}
+	for _, name := range mlxRequired {
+		if !have[name] {
+			return fmt.Errorf("MLX directory is missing %s", name)
 		}
 	}
 	return nil

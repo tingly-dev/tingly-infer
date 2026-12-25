@@ -317,7 +317,12 @@ func runSetupWith(args []string, deps setupDeps) error {
 	// Starter service file. Transcription models are not chat models: they
 	// have no InferenceService yet, so setup prints the transcribe command
 	// instead of writing a configuration the server would reject.
-	if model.Hardware == catalog.HardwareSpeech {
+	if model.Hardware == catalog.HardwareMLX {
+		// The InferenceService file has no field for the mlx backend yet, so
+		// a starter config would point the llama/GoInfer path at a
+		// safetensors file. Embedding apps serve MLX through the Go API.
+		report.Warnings = append(report.Warnings, "MLX models are served through the Go API on macOS arm64 (setup.Ensure, Result.ModelConfig, infer.NewManager); the service file does not select the mlx backend yet, so setup wrote none")
+	} else if model.Hardware == catalog.HardwareSpeech {
 		lib := ""
 		if modelRuntime != nil {
 			lib = res.RuntimeDir(setup.RuntimeWhisper)

@@ -253,6 +253,15 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	if err := o.validateIsolation(); err != nil {
 		return o, err
 	}
+	if o.Backend == "mlx" {
+		if err := o.validateMLX(spec); err != nil {
+			return o, err
+		}
+		return o, nil
+	}
+	if o.MLXDevice != "" {
+		return o, errors.New("MLX device requires the mlx backend")
+	}
 	if o.Backend == "llama" {
 		if (o.Sessions > 0 || o.Batch) && !spec.Sequences {
 			return o, fmt.Errorf("%w: llama sequence management for %s", ErrUnsupported, id)

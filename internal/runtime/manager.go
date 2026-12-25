@@ -330,6 +330,9 @@ func resolveSpec(cfg ModelConfig) (model.Spec, error) {
 // two files are independent, so the projector digest is computed alongside the
 // weights instead of after them. Projector errors keep the historic wrapping.
 func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, error) {
+	if opts.backendName() == BackendMLX {
+		return resolveMLX(path, opts, pinned)
+	}
 	var (
 		projector model.ProjectorInfo
 		projErr   error

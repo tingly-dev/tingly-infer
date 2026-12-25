@@ -217,6 +217,11 @@ func (m *Model) Close() error {
 	return nil
 }
 
+// CheckPlan reports whether the Go graph implements p. Callers use it to
+// reject an unsupported checkpoint at registration, before any native library
+// is loaded; Open runs the same check.
+func CheckPlan(p *plan.Plan) error { return checkPlan(p) }
+
 // checkPlan rejects plans this graph does not implement. The plan already
 // normalized the family and its features; this second gate keeps a future
 // plan field from silently taking a path the graph does not model.

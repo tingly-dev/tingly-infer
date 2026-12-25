@@ -85,6 +85,8 @@ type Spec struct {
 	KV             KVGeometry
 	NativeExperts  bool
 	SingleSequence bool
+	// MLX is set for an MLX safetensors directory resolved by ResolveMLX.
+	MLX *MLX
 	// qwen3OffSuffix is the Qwen3 template's thinking-off generation-prompt
 	// suffix, captured when the same template's thinking-on prompt adds none.
 	// It lets thinking-off history use the plain thinking-on history rule and

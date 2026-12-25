@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/catalog"
+	"github.com/tingly-dev/tingly-infer/internal/backend/mlxgo"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
+	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
@@ -98,6 +100,12 @@ func Doctor(ctx context.Context, plan *ModelPlan, opts Options) (*Report, error)
 			}
 		}
 		rep.Files = append(rep.Files, st)
+	}
+	if plan.Model.Hardware == catalog.HardwareMLX && len(plan.Files) > 0 && allPresent(rep.Files) {
+		modelDir := filepath.Dir(filepath.Join(dir, plan.Files[0].RelPath))
+		if err := checkMLXDir(modelDir); err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("model directory %s: %v", modelDir, err))
+		}
 	}
 	for _, rp := range plan.Runtimes {
 		if err := ctx.Err(); err != nil {
@@ -315,4 +323,25 @@ func within(root, path string) bool {
 		return false
 	}
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func allPresent(files []FileStatus) bool {
+	for _, f := range files {
+		if f.State != StatePresent {
+			return false
+		}
+	}
+	return true
+}
+
+// checkMLXDir confirms that verified MLX files form a directory the MLX
+// backend can serve: the plan derives from config.json and the safetensors
+// headers, the Go graph implements the family, and the tokenizer and chat
+// template resolve. It loads no native library.
+func checkMLXDir(dir string) error {
+	spec, err := model.ResolveMLX(dir, false, model.ResolveOptions{})
+	if err != nil {
+		return err
+	}
+	return mlxgo.CheckPlan(spec.MLX.Plan)
 }
