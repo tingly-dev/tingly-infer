@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Split modes of a multi-device partition. They map one to one to
@@ -44,6 +45,10 @@ type Link struct {
 	A, B      string
 	Kind      string
 	Bandwidth float64
+	// Latency and Source are reported by topology providers (Topology);
+	// the split rules do not use them.
+	Latency time.Duration `json:",omitempty"`
+	Source  string        `json:",omitempty"` // probed, measured, assumed, simulated
 }
 
 // fastLinkBandwidth is the bandwidth from which an unnamed link counts as a

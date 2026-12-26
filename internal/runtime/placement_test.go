@@ -227,7 +227,7 @@ func cudaCards(gibs ...vdevice.Bytes) vdevice.Scenario {
 func placementManager(t *testing.T, gpus *simDevices, sizes map[string]int64, configs ...ModelConfig) *Manager {
 	t.Helper()
 	spec := model.Spec{KV: model.KVGeometry{Blocks: 16, KVHeads: 8, KeyLength: 32, ValueLength: 32}}
-	m := &Manager{models: map[string]*service{}, devices: gpus.devices}
+	m := &Manager{models: map[string]*service{}, devices: gpus.devices, provider: vdev.Provider(gpus.sim)}
 	sim := gpus.sim
 	m.open = func(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {
 		st, err := os.Stat(path)

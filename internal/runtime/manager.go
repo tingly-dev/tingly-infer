@@ -80,15 +80,18 @@ func (r Replica) apply(o CPUOptions) CPUOptions {
 // Placement is kept from the last successful GPU load for calibration. Route
 // counts the routing decisions that selected the replica.
 type ManagedStatus struct {
-	State       string           `json:"state"`
-	Leases      int              `json:"leases"`
-	Loads       uint64           `json:"loads"`
-	Failures    uint64           `json:"load_failures"`
-	Unloads     uint64           `json:"unloads"`
-	LoadMillis  int64            `json:"last_load_ms"`
-	LastRelease time.Time        `json:"last_release"`
-	Placement   *PlacementStatus `json:"placement,omitempty"`
-	Runtime     *Status          `json:"runtime,omitempty"`
+	State    string `json:"state"`
+	Leases   int    `json:"leases"`
+	Loads    uint64 `json:"loads"`
+	Failures uint64 `json:"load_failures"`
+	Unloads  uint64 `json:"unloads"`
+	// StaleUnloads counts unloads because a device of the placement left
+	// the topology (multi-gpu §3.5).
+	StaleUnloads uint64           `json:"stale_unloads,omitempty"`
+	LoadMillis   int64            `json:"last_load_ms"`
+	LastRelease  time.Time        `json:"last_release"`
+	Placement    *PlacementStatus `json:"placement,omitempty"`
+	Runtime      *Status          `json:"runtime,omitempty"`
 	// Options is the effective text-model runtime configuration, resolved
 	// from the service defaults and any per-model override. It is reported
 	// before the first load; Runtime repeats the loaded instance's values.
@@ -254,8 +257,12 @@ type Manager struct {
 	probe   func(lib string, iso *Isolation) ([]llamacpp.Device, error) // isolated placement
 	// nvlinks reads the NVIDIA link matrix once; auto split mode weighs it.
 	nvlinks func() []placement.Link
-	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
-	resolve func(cfg ModelConfig) (model.Spec, error)
+	// provider reports topology epochs for instances not on a vdevice
+	// (whose Sim is its own provider); nil until a native provider exists
+	// (multi-gpu P0b). Tests set it to a simulated one.
+	provider placement.Provider
+	open     func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
+	resolve  func(cfg ModelConfig) (model.Spec, error)
 	// openImage and resolveImage are the diffusion counterparts. They are
 	// fields so tests can substitute a fake engine.
 	openImage    func(spec ImageSpec, o CPUOptions) (*endpoint, error)
@@ -697,7 +704,15 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 				return nil, err
 			}
 		}
+		prov := m.providerFor(o)
+		var epoch uint64
+		if prov != nil {
+			epoch = prov.Epoch()
+		}
 		ep, err := m.open(path, s, o)
+		if err == nil && prov != nil && ep.deviceNames != "" {
+			ep.bound = &binding{provider: prov, epoch: epoch, devices: strings.Split(ep.deviceNames, ",")}
+		}
 		if err == nil && auto {
 			if ep.placement == nil && chosen.Level == placement.LevelCPU {
 				ep.placement = &PlacementStatus{Devices: []DevicePlacement{}}
@@ -760,6 +775,7 @@ func (m *Manager) Status() map[string]ManagedStatus {
 			agg.Loads += s.Loads
 			agg.Failures += s.Failures
 			agg.Unloads += s.Unloads
+			agg.StaleUnloads += s.StaleUnloads
 			agg.Vision = agg.Vision || s.Vision
 			agg.Audio = agg.Audio || s.Audio
 			agg.Transcriptions = agg.Transcriptions || s.Transcriptions
@@ -1161,6 +1177,19 @@ func (m *Manager) lease(ctx context.Context, e *managed) (*endpoint, error) {
 		e.timer.Stop()
 		e.timer = nil
 	}
+	if e.ep != nil && e.status.Leases == 1 && e.ep.bound.stale() {
+		// The placement lost a device since it was made: unload it and
+		// place the model again on what is left (multi-gpu §3.5).
+		m.mu.Unlock()
+		m.retireStale(e)
+		m.mu.Lock()
+		if m.closed {
+			e.status.Leases--
+			m.mu.Unlock()
+			m.active.Done()
+			return nil, ErrClosed
+		}
+	}
 	if e.ep != nil {
 		ep := e.ep
 		m.mu.Unlock()
@@ -1194,12 +1223,68 @@ func (m *Manager) lease(ctx context.Context, e *managed) (*endpoint, error) {
 func (m *Manager) release(e *managed) {
 	m.mu.Lock()
 	e.status.Leases--
+	stale := false
 	if e.status.Leases == 0 {
+		stale = e.ep != nil && e.ep.bound.stale()
 		m.idle(e)
 		m.notify()
 	}
 	m.mu.Unlock()
+	if stale {
+		// Free what the placement still holds (ledger, surviving devices)
+		// now instead of at the next request.
+		m.retireStale(e)
+	}
 	m.active.Done()
+}
+
+// providerFor is the topology provider of an instance's devices.
+func (m *Manager) providerFor(o CPUOptions) placement.Provider {
+	if o.VDevice != "" {
+		if s, err := vdev.Shared(o.VDevice); err == nil {
+			return vdev.Provider(s)
+		}
+		return nil
+	}
+	return m.provider
+}
+
+// retireStale unloads e if its placement is still stale and nobody but the
+// caller (at most one lease) holds it. It takes gate and mu itself.
+func (m *Manager) retireStale(e *managed) {
+	m.gate.Lock()
+	defer m.gate.Unlock()
+	m.mu.Lock()
+	ep := e.ep
+	if m.closed || ep == nil || e.status.Leases > 1 || !ep.bound.stale() {
+		m.mu.Unlock()
+		return
+	}
+	model := e.svc.config.ID
+	e.status.StaleUnloads++
+	applog.Warn(context.Background(), "model_placement_stale", "model", model, "replica", e.index, "devices", ep.deviceNames, "epoch", ep.bound.epoch)
+	if err := m.retire(e); err != nil { // retire unlocks mu
+		m.mu.Lock()
+		m.closeErr = errors.Join(m.closeErr, err)
+		m.mu.Unlock()
+	}
+}
+
+// binding ties a placement to the topology epoch it was made at.
+type binding struct {
+	provider placement.Provider
+	epoch    uint64
+	devices  []string // engine names
+}
+
+// stale reports that the topology changed since the placement and one of
+// its devices is gone. A nil binding is never stale.
+func (b *binding) stale() bool {
+	if b == nil || b.provider.Epoch() == b.epoch {
+		return false
+	}
+	t, err := b.provider.Topology(context.Background())
+	return err == nil && !t.Has("", b.devices)
 }
 
 // notify requires mu. It wakes a reload waiting for capacity.

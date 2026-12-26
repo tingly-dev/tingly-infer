@@ -813,6 +813,9 @@ func adapterNamespace(name string, scale float32) string {
 type embedFunc func(context.Context, []string) (backend.Embeddings, error)
 
 type endpoint struct {
+	// bound is the topology the placement was made on; nil when the
+	// provider reports no epochs (see Manager.provider).
+	bound         *binding
 	splitWeights  string
 	splitMode     string
 	placement     *PlacementStatus

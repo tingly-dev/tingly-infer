@@ -170,8 +170,10 @@ func TestVDeviceOOMAndDeviceLoss(t *testing.T) {
 		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "CUDA1"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := simChat(m, "b"); !errors.Is(err, contracts.ErrBackend) {
-			t.Fatal("requests on a lost card should fail", err)
+		// The Manager notices the epoch: b's placement lost its card, so b
+		// is unloaded and placed again on CUDA0 (multi-gpu §3.5).
+		if _, _, err := simChat(m, "b"); err != nil || m.Status()["b"].Runtime.Devices != "CUDA0" || m.Status()["b"].StaleUnloads != 1 {
+			t.Fatal("b should move to CUDA0 after losing CUDA1", err, m.Status()["b"])
 		}
 		// a now only sees CUDA0, whose allocator is exact.
 		if _, _, err := simChat(m, "a"); err != nil || m.Status()["a"].Runtime.Devices != "CUDA0" {
@@ -290,4 +292,48 @@ func TestVDeviceAutoSplitMode(t *testing.T) {
 	if pcie.Placement.SplitMode != "layer" || !strings.Contains(pcie.Placement.Reason, "fast link") {
 		t.Fatalf("pcie auto: %+v", pcie.Placement)
 	}
+}
+
+// TestVDeviceStaleOnRelease: an instance busy when its card is lost keeps
+// its lease (the in-flight request fails on its own); the release unloads it
+// at once, returning its ledger and memory, and the next request places it
+// on the remaining card. A device returning does not disturb placements that
+// never used it.
+func TestVDeviceStaleOnRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+		m, _ := simManager(t, sim, map[string]int64{"a": 8 * gib, "b": 8 * gib}, ModelConfig{ID: "a"}, ModelConfig{ID: "b"})
+		defer m.Close()
+		if _, _, err := simChat(m, "b"); err != nil {
+			t.Fatal(err)
+		}
+		e := m.one("a")
+		if _, err := m.acquire(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		card := m.Status()["a"].Runtime.Devices
+		other := map[string]string{"CUDA0": "CUDA1", "CUDA1": "CUDA0"}[card]
+		if card == "" || m.Status()["b"].Runtime.Devices != other {
+			t.Fatalf("expected one model per card: a %q, b %q", card, m.Status()["b"].Runtime.Devices)
+		}
+		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: card}); err != nil {
+			t.Fatal(err)
+		}
+		if st := m.Status()["a"]; st.State != "busy" && st.State != "ready" && st.Leases != 1 {
+			t.Fatalf("a lost its lease: %+v", st)
+		}
+		m.release(e)
+		if st := m.Status()["a"]; st.State != "registered" || st.StaleUnloads != 1 {
+			t.Fatalf("a should unload on release: %+v", st)
+		}
+		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceReturn, Device: card}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := simChat(m, "b"); err != nil || m.Status()["b"].StaleUnloads != 0 {
+			t.Fatal("b never used the lost card", err, m.Status()["b"])
+		}
+		if _, _, err := simChat(m, "a"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
