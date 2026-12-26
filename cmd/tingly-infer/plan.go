@@ -455,10 +455,13 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		if o.SplitMode == planner.SplitAuto {
 			// Simulated devices carry their own topology; real CUDA cards
 			// report theirs through nvidia-smi.
+			// The first node, as discoverPlanDevices lists its devices.
 			if o.VDevice != "" {
-				if sim, err := vdev.Shared(o.VDevice); err == nil {
-					policy.Links = vdev.Links(sim, "")
+				sim, err := vdev.Shared(o.VDevice)
+				if err != nil {
+					return res, fmt.Errorf("plan %s: %w", cfg.Path, err)
 				}
+				policy.Links = vdev.Links(sim, "")
 			} else {
 				policy.Links = planner.ProbeNVLinks()
 			}
