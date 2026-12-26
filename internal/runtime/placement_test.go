@@ -232,10 +232,7 @@ func placementManager(t *testing.T, gpus *simDevices, sizes map[string]int64, co
 				release()
 				return nil, err
 			}
-			share := d.Total()
-			if len(ratios) > 1 {
-				share = demandShare(d, float64(ratios[i]/sum))
-			}
+			share := deviceShares(d, ratios, len(ratios))[min(i, max(len(ratios), 1)-1)]
 			a, err := sim.Alloc(name, share<<20, id)
 			if err != nil {
 				release()

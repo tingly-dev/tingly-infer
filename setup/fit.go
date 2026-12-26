@@ -217,7 +217,7 @@ func (r *Result) DeviceFit(host Host) (DeviceFit, error) {
 			projector = info.Size
 		}
 	}
-	spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: projector}}}
+	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: projector}}}
 	o := runtimepkg.CPUOptions{Context: min(model.DefaultContext, max(desc.Context, 128)), Parallel: 1, OffloadLayers: -1}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 	return fitDevices(runtimepkg.Demand(c, desc.KV.Blocks), host, placement.Policy{NoEvict: true}), nil

@@ -22,6 +22,9 @@ type Descriptor struct {
 	FileBytes     int64
 	KV            KVGeometry
 	EmbeddingOnly bool
+	// Weights is the tensor table for exact device demand; nil when the
+	// header could not be sized.
+	Weights *Weights
 }
 
 // Describe reads at most 32 MiB of the GGUF header and returns the architecture,
@@ -70,7 +73,9 @@ func Describe(path string) (Descriptor, error) {
 	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !decoder && !embedding {
 		return Descriptor{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
 	}
+	weights, _ := ReadWeights(header, uint64(st.Size()), arch)
 	return Descriptor{
+		Weights:       weights,
 		Name:          name,
 		Architecture:  arch,
 		Quantization:  quantization(g),
