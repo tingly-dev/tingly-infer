@@ -65,10 +65,22 @@ func partialWeightBytes(path string, spec model.Spec, o CPUOptions) uint64 {
 	return EstimateCapacity(uint64(st.Size()), spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
 }
 
-// demandShare is one device's estimate when the layer-following part of d is
-// split with ratio, plus a full workspace.
-func demandShare(d placement.Demand, ratio float64) uint64 {
-	return uint64(float64(d.LayerMiB+d.FixedMiB+d.KVMiB)*ratio+0.999999) + d.WorkspaceMiB
+// deviceShares is each of n devices' estimate when every layer of d is
+// offloaded with llama.cpp tensor_split ratios (nil or a mismatched length
+// splits evenly), including a full workspace per device. One device holds
+// d.Total().
+func deviceShares(d placement.Demand, ratios []float32, n int) []uint64 {
+	if n <= 1 {
+		return []uint64{d.Total()}
+	}
+	weights := make([]uint64, n)
+	for i := range weights {
+		weights[i] = 1
+		if len(ratios) == n {
+			weights[i] = uint64(float64(ratios[i])*1e6 + 0.5)
+		}
+	}
+	return d.SplitShares(weights)
 }
 
 // ErrNoPlacement reports that no allowed device group can hold an automatic
@@ -176,17 +188,10 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	if err != nil || len(ratios) != len(mem) {
 		ratios = nil
 	}
-	var sum float64
-	for _, r := range ratios {
-		sum += float64(r)
-	}
+	shares := deviceShares(d, ratios, len(mem))
 	for i, m := range mem {
-		share := d.Total()
-		if len(mem) > 1 && ratios != nil {
-			share = demandShare(d, float64(ratios[i])/sum)
-		}
 		p.Devices = append(p.Devices, DevicePlacement{
-			Name: m.Name, EstimatedMiB: share, TotalMiB: m.TotalBytes >> 20,
+			Name: m.Name, EstimatedMiB: shares[i], TotalMiB: m.TotalBytes >> 20,
 			FreeBeforeMiB: m.FreeBefore >> 20, FreeAfterMiB: m.FreeAfter >> 20,
 			MeasuredMiB: (m.FreeBefore - min(m.FreeAfter, m.FreeBefore)) >> 20,
 		})

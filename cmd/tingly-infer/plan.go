@@ -46,16 +46,19 @@ type planResult struct {
 }
 
 type planModel struct {
-	ID             string          `json:"id,omitempty"`
-	Name           string          `json:"name,omitempty"`
-	Architecture   string          `json:"architecture,omitempty"`
-	Quantization   string          `json:"quantization,omitempty"`
-	FileBytes      uint64          `json:"file_bytes,omitempty"`
-	MaxContext     int             `json:"max_context,omitempty"`
-	Blocks         uint64          `json:"blocks,omitempty"`
-	ProjectorBytes uint64          `json:"projector_bytes,omitempty"`
-	AdapterBytes   uint64          `json:"adapter_bytes,omitempty"`
-	Components     []planComponent `json:"components,omitempty"`
+	ID             string `json:"id,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Architecture   string `json:"architecture,omitempty"`
+	Quantization   string `json:"quantization,omitempty"`
+	FileBytes      uint64 `json:"file_bytes,omitempty"`
+	MaxContext     int    `json:"max_context,omitempty"`
+	Blocks         uint64 `json:"blocks,omitempty"`
+	ProjectorBytes uint64 `json:"projector_bytes,omitempty"`
+	AdapterBytes   uint64 `json:"adapter_bytes,omitempty"`
+	// WeightSource is "tensors" when weights come from the GGUF tensor
+	// table and "file" when estimated from the file size.
+	WeightSource string          `json:"weight_source,omitempty"`
+	Components   []planComponent `json:"components,omitempty"`
 }
 
 type planComponent struct {
@@ -416,7 +419,7 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	if o.Context > desc.Context {
 		return planInfeasible(res, fmt.Sprintf("context %d exceeds the model window %d", o.Context, desc.Context))
 	}
-	spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}}}
+	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}}}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 	if c.KVBytesPerToken == 0 {
 		return res, fmt.Errorf("plan %s: GGUF header lacks attention geometry; cannot estimate KV", cfg.Path)
@@ -468,7 +471,8 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	res.Request.Contexts = c.Contexts
 	res.Model.ProjectorBytes = c.ProjectorBytes
 	res.Model.AdapterBytes = c.AdapterBytes
-	res.Assumptions = textAssumptions(views)
+	res.Assumptions = textAssumptions(c, views)
+	res.Model.WeightSource = c.WeightSource
 	res.Devices = textDevices(c, views, ratios, reserve)
 	var budgets []uint64
 	if budgetKnown {
@@ -580,14 +584,22 @@ func planInfeasible(res planResult, reason string) (planResult, error) {
 	return res, nil
 }
 
-func textAssumptions(views []deviceView) []string {
+func textAssumptions(c runtimepkg.CapacityEstimate, views []deviceView) []string {
+	weights := "weights = GGUF file size; partial offload approximates layers with 20% slack"
+	split := "weights and KV follow the layer split: automatic placement uses the room left after workspaces (as the Manager), -split its weights, otherwise even; every device charges a full workspace per context"
+	workspace := "workspace = 256 MiB per allocated context per device"
+	if c.WeightSource == "tensors" {
+		weights = "weights = GGUF tensor table: the output layer and offloaded blocks on devices (llama.cpp offloads the output layer first), token embeddings on the host"
+		split = "layers follow llama.cpp's tensor_split assignment (contiguous layers by ratio, output layer on the last device) and KV follows its layer: automatic placement uses the room left after workspaces (as the Manager), -split its weights, otherwise even; every device charges a full workspace per context"
+		workspace = fmt.Sprintf("workspace = estimated compute buffer, 4 B x %d x (n_vocab + 4 n_embd + 2 n_ff), at least 256 MiB: %d MiB per allocated context per device", runtimepkg.ComputeUbatch, c.WorkspacePerContext())
+	}
 	assumptions := []string{
-		"weights = GGUF file size; partial offload approximates layers with 20% slack",
+		weights,
 		"projector and LoRA adapter files are charged whole",
 		"KV = padded context (multiples of 256) x blocks x (row(K) + row(V)) using ggml block sizes: f16 64 B, q8_0 34 B, q4_0 18 B per 32 elements",
-		"workspace = 256 MiB per allocated context per device",
+		workspace,
 		"device budget is admission arithmetic; driver overhead, CUDA contexts and temporary ggml buffers are not included",
-		"weights and KV follow the layer split: automatic placement uses the room left after workspaces (as the Manager), -split its weights, otherwise even; every device charges a full workspace per context",
+		split,
 	}
 	theoretical := false
 	for _, v := range views {
@@ -605,6 +617,14 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 		sum += r
 	}
 	out := make([]planDevice, 0, len(views))
+	split := ratios
+	if len(split) != len(views) || sum == 0 {
+		split = make([]uint64, len(views))
+		for i := range split {
+			split[i] = 1
+		}
+	}
+	weightsMiB, kvShare := runtimepkg.DeviceParts(c, split)
 	for i, v := range views {
 		deviceBudget := reserve
 		if deviceBudget == 0 {
@@ -616,7 +636,7 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 			r, total = ratios[i], sum
 		}
 		part := func(n uint64) uint64 { return ceilDiv(n*r, total) }
-		totalBytes := part(c.ResidentWeightBytes) + part(c.KVBytesPerSlot)*uint64(c.Contexts) + c.WorkspaceBytes
+		totalBytes := part(c.WeightBytes+c.ProjectorBytes+c.AdapterBytes) + part(c.KVBytesPerSlot)*uint64(c.Contexts) + c.WorkspaceBytes
 		out = append(out, planDevice{
 			Name:            v.Name,
 			Theoretical:     v.Theoretical,
@@ -628,7 +648,7 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 			KVBytes:         part(c.KVBytesPerSlot) * uint64(c.Contexts),
 			WorkspaceBytes:  c.WorkspaceBytes,
 			TotalBytes:      totalBytes,
-			TotalMiB:        part(c.WeightsMiB) + part(c.KVMiBPerSlot)*uint64(c.Contexts) + runtimepkg.WorkspaceMiB*uint64(c.Contexts),
+			TotalMiB:        weightsMiB[i] + uint64(float64(c.KVMiBPerSlot)*kvShare[i]+0.999999)*uint64(c.Contexts) + c.WorkspacePerContext()*uint64(c.Contexts),
 			BudgetMiB:       deviceBudget,
 			BudgetSource:    budgetSource(reserve, v),
 		})

@@ -17,17 +17,56 @@ const MaxTokenPositions = 8192
 // and prefix slots ≤ 8.
 const MaxCapacitySlots = 4 + 8 + 8
 
-// WorkspaceMiB is the per-context compute allowance charged to every device.
-// It is an initial admission guess, not a measurement of ggml scratch memory.
+// WorkspaceMiB is the minimum per-context compute allowance charged to every
+// device. ComputeMiB raises it for models whose tensor table shows a larger
+// compute buffer. Both are admission estimates, not measurements of ggml
+// scratch memory; Status compares them with measured_mib.
 const WorkspaceMiB = 256
+
+// ComputeUbatch is the micro-batch the compute-buffer estimate assumes:
+// llama.cpp's default n_ubatch, above the 256 tokens a text context uses, so
+// batched contexts stay covered.
+const ComputeUbatch = 512
+
+// ComputeMiB estimates one llama.cpp context's compute buffer from the tensor
+// table: F32 activations of one micro-batch through the widest graph nodes,
+// 4 B x ubatch x (n_vocab + 4 n_embd + 2 n_ff). The logits row (n_vocab)
+// dominates for small models. It assumes flash attention, which b13368
+// enables automatically on GPU backends, so the KQ score matrix is not
+// counted. It never returns less than WorkspaceMiB; without a tensor table
+// it returns WorkspaceMiB.
+func ComputeMiB(w *model.Weights, context int) uint64 {
+	if w == nil || w.Vocab == 0 || w.Embd == 0 {
+		return WorkspaceMiB
+	}
+	ub := uint64(min(max(context, 1), ComputeUbatch))
+	return max(WorkspaceMiB, mib(4*ub*(w.Vocab+4*w.Embd+2*w.FeedForward)))
+}
+
+// exactWeights reports whether spec's tensor table matches its layer count,
+// so EstimateCapacity can size weights per layer.
+func exactWeights(spec model.Spec) bool {
+	w := spec.Weights
+	return w != nil && len(w.Blocks) > 0 && (spec.KV.Blocks == 0 || uint64(len(w.Blocks)) == spec.KV.Blocks)
+}
 
 // CapacityEstimate is the admission arithmetic for one text instance before it
 // is spread over devices. Byte fields are the exact inputs; the MiB fields are
 // the rounded amounts placement, Metal planning and Status charge.
 type CapacityEstimate struct {
-	Context             int    `json:"context"`
-	FileBytes           uint64 `json:"file_bytes"`
-	WeightBytes         uint64 `json:"weight_bytes"`
+	Context   int    `json:"context"`
+	FileBytes uint64 `json:"file_bytes"`
+	// WeightBytes is the checkpoint weight a device load places on devices:
+	// with a tensor table, the output layer and the offloaded repeating
+	// layers (token embeddings stay on the host); otherwise the file size
+	// after the 20 percent slack partial-offload approximation.
+	WeightBytes uint64 `json:"weight_bytes"`
+	// HostWeightBytes is the checkpoint weight left in host memory, known
+	// only with a tensor table: embeddings plus layers not offloaded.
+	HostWeightBytes uint64 `json:"host_weight_bytes,omitempty"`
+	// WeightSource is "tensors" when sized from the GGUF tensor table and
+	// "file" when estimated from the file size.
+	WeightSource        string `json:"weight_source"`
 	ProjectorBytes      uint64 `json:"projector_bytes"`
 	AdapterBytes        uint64 `json:"adapter_bytes"`
 	ResidentWeightBytes uint64 `json:"resident_weight_bytes"`
@@ -42,7 +81,12 @@ type CapacityEstimate struct {
 	KVMiBPerSlot        uint64 `json:"kv_mib_per_slot"`
 	KVMiB               uint64 `json:"kv_mib"`
 	WorkspaceMiB        uint64 `json:"workspace_mib"`
-	TotalMiB            uint64 `json:"total_mib"`
+	// WorkspaceMiBPerContext is ComputeMiB for this model and context.
+	WorkspaceMiBPerContext uint64 `json:"workspace_mib_per_context"`
+	TotalMiB               uint64 `json:"total_mib"`
+
+	weights       *model.Weights // exact per-layer sizes, nil for "file"
+	offloadLayers int            // the n_gpu_layers WeightBytes covers; <0 all
 }
 
 // ValidateCapacity applies the per-model limits shared by option resolution
@@ -86,8 +130,17 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 		// shared batch context, matching options.normalized.
 		contexts += o.Parallel
 	}
-	weightBytes := fileBytes
-	if o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks {
+	weightBytes, hostBytes, source := fileBytes, uint64(0), "file"
+	partial := o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks
+	var weights *model.Weights
+	if exactWeights(spec) && o.OffloadLayers != 0 {
+		weights, source = spec.Weights, "tensors"
+		weightBytes = weights.DeviceBytes()
+		if o.OffloadLayers > 0 {
+			weightBytes = weights.LayeredBytes(o.OffloadLayers)
+		}
+		hostBytes = weights.Embedding + weights.DeviceBytes() - weightBytes
+	} else if partial {
 		// Partial offload: approximate repeating layers with 20 percent slack.
 		weightBytes = min(weightBytes, (weightBytes*6*uint64(o.OffloadLayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
 	}
@@ -100,12 +153,14 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 			adapterBytes += uint64(st.Size())
 		}
 	}
-	resident := weightBytes + projectorBytes + adapterBytes
+	resident := weightBytes + hostBytes + projectorBytes + adapterBytes
 
 	// weightsMiB mirrors the historic placement estimate: round the checkpoint
 	// first, then apply partial offload, then add projector and adapters whole.
 	weightsMiB := mib(fileBytes)
-	if o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks {
+	if weights != nil {
+		weightsMiB = mib(weightBytes)
+	} else if partial {
 		weightsMiB = min(weightsMiB, (weightsMiB*6*uint64(o.OffloadLayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
 	}
 	weightsMiB += mib(projectorBytes + adapterBytes)
@@ -114,26 +169,35 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 	perSlotBytes := uint64((context+255)&^255) * perToken
 	perSlotMiB := mib(perSlotBytes)
 	kvBytes := perSlotBytes * uint64(contexts)
-	workspaceBytes := uint64(WorkspaceMiB) << 20 * uint64(contexts)
+	workspace := ComputeMiB(spec.Weights, context)
+	if spec.Weights != nil && !exactWeights(spec) {
+		workspace = WorkspaceMiB
+	}
+	workspaceBytes := workspace << 20 * uint64(contexts)
 	return CapacityEstimate{
-		Context:             context,
-		FileBytes:           fileBytes,
-		WeightBytes:         weightBytes,
-		ProjectorBytes:      projectorBytes,
-		AdapterBytes:        adapterBytes,
-		ResidentWeightBytes: resident,
-		KVBytesPerToken:     perToken,
-		KVBytesPerSlot:      perSlotBytes,
-		Slots:               slots,
-		Contexts:            contexts,
-		KVBytes:             kvBytes,
-		WorkspaceBytes:      workspaceBytes,
-		TotalBytes:          resident + kvBytes + workspaceBytes,
-		WeightsMiB:          weightsMiB,
-		KVMiBPerSlot:        perSlotMiB,
-		KVMiB:               perSlotMiB * uint64(contexts),
-		WorkspaceMiB:        WorkspaceMiB * uint64(contexts),
-		TotalMiB:            weightsMiB + perSlotMiB*uint64(contexts) + WorkspaceMiB*uint64(contexts),
+		HostWeightBytes:        hostBytes,
+		WeightSource:           source,
+		WorkspaceMiBPerContext: workspace,
+		weights:                weights,
+		offloadLayers:          o.OffloadLayers,
+		Context:                context,
+		FileBytes:              fileBytes,
+		WeightBytes:            weightBytes,
+		ProjectorBytes:         projectorBytes,
+		AdapterBytes:           adapterBytes,
+		ResidentWeightBytes:    resident,
+		KVBytesPerToken:        perToken,
+		KVBytesPerSlot:         perSlotBytes,
+		Slots:                  slots,
+		Contexts:               contexts,
+		KVBytes:                kvBytes,
+		WorkspaceBytes:         workspaceBytes,
+		TotalBytes:             resident + kvBytes + workspaceBytes,
+		WeightsMiB:             weightsMiB,
+		KVMiBPerSlot:           perSlotMiB,
+		KVMiB:                  perSlotMiB * uint64(contexts),
+		WorkspaceMiB:           workspace * uint64(contexts),
+		TotalMiB:               weightsMiB + perSlotMiB*uint64(contexts) + workspace*uint64(contexts),
 	}
 }
 
@@ -162,14 +226,14 @@ func FitCapacity(c CapacityEstimate, ratios []uint64, budgets []uint64, replicas
 	for _, r := range ratios {
 		sum += r
 	}
+	weights, kvShare := DeviceParts(c, ratios)
 	contexts := -1
-	for i, r := range ratios {
+	for i := range ratios {
 		budget := budgets[min(i, len(budgets)-1)]
 		// Layer split divides sizes, while every device keeps a full
 		// workspace per context, matching the planner and the VRAM ledger.
-		weights := ceilDiv(c.WeightsMiB*r, sum)
-		perContext := ceilDiv(c.KVMiBPerSlot*r, sum) + WorkspaceMiB
-		shared := uint64(replicas) * weights
+		perContext := uint64(float64(c.KVMiBPerSlot)*kvShare[i]+0.999999) + c.WorkspacePerContext()
+		shared := uint64(replicas) * weights[i]
 		if shared >= budget {
 			return 0, "memory"
 		}
@@ -188,11 +252,69 @@ func FitCapacity(c CapacityEstimate, ratios []uint64, budgets []uint64, replicas
 	return min(max(tokenSlots, 0), MaxCapacitySlots), "token positions"
 }
 
+// WorkspacePerContext is the compute allowance charged per context on every
+// device.
+func (c CapacityEstimate) WorkspacePerContext() uint64 {
+	if c.WorkspaceMiBPerContext == 0 {
+		return WorkspaceMiB
+	}
+	return c.WorkspaceMiBPerContext
+}
+
+// DeviceParts splits an estimate's weights (MiB, projector and adapters
+// included) and KV (as a fraction per device) over a layer split. With a
+// tensor table it follows llama.cpp's layer assignment; otherwise sizes
+// divide by ratio.
+func DeviceParts(c CapacityEstimate, ratios []uint64) (weights []uint64, kv []float64) {
+	var sum uint64
+	for _, r := range ratios {
+		sum += r
+	}
+	fixed := mib(c.ProjectorBytes + c.AdapterBytes)
+	weights, kv = make([]uint64, len(ratios)), make([]float64, len(ratios))
+	if c.weights != nil {
+		d := Demand(c, 0)
+		layers := d.Layers + 1
+		w := placement.Demand{BlockBytes: d.BlockBytes, OutputBytes: d.OutputBytes, Layers: d.Layers}.DeviceMiB(layers, ratios)
+		one := placement.Demand{BlockBytes: d.BlockBytes, OutputBytes: d.OutputBytes, Layers: d.Layers, KVMiB: 1 << 20}.DeviceMiB(layers, ratios)
+		for i := range ratios {
+			weights[i] = w[i] + ceilDiv(fixed*ratios[i], sum)
+			kv[i] = float64(one[i]-w[i]) / float64(1<<20)
+		}
+		return weights, kv
+	}
+	for i, r := range ratios {
+		weights[i] = ceilDiv(c.WeightsMiB*r, sum)
+		kv[i] = float64(r) / float64(sum)
+	}
+	return weights, kv
+}
+
 // Demand converts an estimate to the device planner's demand. blocks is the
 // repeating layer count, passed when the planner may choose the offload depth
-// (OffloadLayers -1) and zero when the depth is fixed or unknown.
+// (OffloadLayers -1) and zero when the depth is fixed or unknown. With a
+// tensor table the demand carries exact per-layer sizes; a fixed partial
+// depth n keeps only the output layer and the last n-1 repeating layers (and
+// their KV), so a full placement of the demand is exactly that offload.
 func Demand(c CapacityEstimate, blocks uint64) placement.Demand {
 	fixed := mib(c.ProjectorBytes + c.AdapterBytes)
+	if w := c.weights; w != nil {
+		all := w.BlockBytes()
+		n := len(all) + 1
+		if c.offloadLayers > 0 {
+			n = min(c.offloadLayers, n)
+		}
+		keep := all[len(all)-(n-1):]
+		kv := c.KVMiB
+		if n-1 < len(all) {
+			kv = ceilDiv(c.KVMiB*uint64(n-1), uint64(len(all)))
+		}
+		return placement.Demand{
+			LayerMiB: c.WeightsMiB - min(fixed, c.WeightsMiB), FixedMiB: fixed,
+			KVMiB: kv, WorkspaceMiB: c.WorkspaceMiB, Layers: len(keep),
+			BlockBytes: keep, OutputBytes: w.OutputBytes(), HostMiB: mib(c.HostWeightBytes),
+		}
+	}
 	return placement.Demand{
 		LayerMiB: c.WeightsMiB - min(fixed, c.WeightsMiB), FixedMiB: fixed,
 		KVMiB: c.KVMiB, WorkspaceMiB: c.WorkspaceMiB, Layers: int(blocks),

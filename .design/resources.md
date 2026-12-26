@@ -135,17 +135,31 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **方案**　考虑过三种做法：启动时一次性装箱；加载时贪心选卡；交给 llama.cpp 的默认多卡分配。启动装箱无法覆盖按需加载以后的空闲量变化。llama.cpp 默认把所有可见设备都纳入分层，既不避开其他模型所在的卡，也不受 Infer 账本约束。
 
-**选择**　在每次冷启动时，由 [placement.go](../internal/runtime/placement.go) 读取 GGML 空闲量并交给共享规划器 [internal/placement](../internal/placement/placement.go)（`plan` 命令与 `setup.Plan` 调用同一个函数，见[多设备](multi-gpu.md#6-现状缺口main-5f7c0db)）。规划器，扣除 10% 余量，开启预算时再取账本剩余额度的较小值。需求沿用 [Metal 规划](metal.md) 的公式，按权重、对齐窗口的每序列 KV 和每序列 256 MiB 工作区计算，部分卸载按层数折算并增加 20%。权重和 KV 按层比例分摊，工作区在每张卡上全额计入，和账本一致。
+**选择**　在每次冷启动时，由 [placement.go](../internal/runtime/placement.go) 读取 GGML 空闲量并交给共享规划器 [internal/placement](../internal/placement/placement.go)（`plan` 命令与 `setup.Plan` 调用同一个函数，见[多设备](multi-gpu.md#6-现状缺口main-5f7c0db)）。规划器，扣除 10% 余量，开启预算时再取账本剩余额度的较小值。需求见下文[逐层估算](#逐层估算)：GGUF 张量表可读时按逐层权重、对齐窗口的每序列 KV 和按模型维度估算的每序列计算缓冲区计算，并复现 llama.cpp 的层分配；张量表不可用时沿用 [Metal 规划](metal.md) 的公式（文件大小、部分卸载按层数折算加 20%、每序列 256 MiB 工作区、权重和 KV 按比例分摊）。工作区在每张卡上全额计入，和账本一致。
 
 - 单卡能放下时选空闲最多的卡，使负载分散，也省掉跨卡传输。同一模型其他副本所在的卡排在最后。另一种做法是选恰好能放下的卡，把大卡留给大模型，代价是同一张卡上的计算竞争更多。目前采用前者，待有实测数据后再比较。
 - 单卡放不下时，在同一后端内按空闲量从大到小加卡，比例取扣除工作区后的余量。不同后端不混用，按 GGML 枚举顺序尝试，避免把同一张卡的 CUDA 和 Vulkan 视图同时算作容量。
-- 多卡也放不下、且 `OffloadLayers` 为 -1 时降级为部分卸载：在同一后端内取能放下最多层数的单卡或多卡组（权重按层数折算并加 20%，KV 与工作区仍全额计入设备，和账本一致），把剩余层留在主机；部分卸载也不行时降为纯 CPU（`OffloadLayers` 0），没有任何 GPU 时同样走 CPU 并记录警告（驱动失效时不至于静默变慢）；GGUF 头缺少层数时无法表达部分卸载深度，也直接走 CPU。显式层数 N 只选设备，不改深度。部分卸载时账本只按卸载到设备的权重份额计费（`partialWeightBytes`），手动指定层数也一样。
+- 多卡也放不下、且 `OffloadLayers` 为 -1 时降级为部分卸载：在同一后端内取能放下最多层数的单卡或多卡组（有张量表时按真实层大小与 llama.cpp 的分配顺序求最深的层数，KV 随层；没有时权重按层数折算加 20%，KV 全额计入设备；工作区每卡全额计入，和账本一致），把剩余层留在主机；部分卸载也不行时降为纯 CPU（`OffloadLayers` 0），没有任何 GPU 时同样走 CPU 并记录警告（驱动失效时不至于静默变慢）；GGUF 头缺少层数时无法表达部分卸载深度，也直接走 CPU。显式层数 N 只选设备，不改深度。部分卸载时账本只按卸载到设备的权重份额计费（`partialWeightBytes`），手动指定层数也一样。
 - “清空空闲模型就能全部放下”时返回包装 ErrBusy 的 ErrNoPlacement，其中列出候选设备并标记是否存在可立即使用的较低档位（Fallback）。Manager 只释放位于候选设备上、最久未用的空闲实例，再重新读取空闲量放置；已没有可释放的实例而 Fallback 为真时，以 degrade 重新加载一次，接受部分卸载或 CPU，而不是拒绝请求。即使全部清空也放不下时直接降档，不为注定失败的请求逐个卸载其他模型。降档后的实例在下次冷启动前保持该放置。
 - 显式设备、CPU 实例与 Metal -2 规划不经过自动选卡。命令行的设备 profile 只生成候选列表 AutoDevices。
 
 **观测**　Status.placement 新增 level（device、multi-device、offload、cpu）与 offload_layers。llama 后端在加载权重前读取所选设备的空闲量，加载权重并创建共享批处理上下文后再读一次。Status.placement 和 ManagedStatus.placement 逐卡给出 estimated_mib、free_before_mib、free_after_mib 和 measured_mib，卸载后仍保留最后一次记录。显式放置同样记录，便于对照。
 
-**代价**　估算以文件大小和固定工作区为准，不反映输出头、MoE、混合注意力或驱动缓存。测量依赖驱动报告，其他进程并发分配会干扰结果，也不包含按需创建的会话 KV。贪心策略不保证全局最优，也不考虑拓扑与互联带宽。
+**代价**　张量表给出逐层与输出头的真实大小，但 KV 仍按每层稠密注意力估算（滑窗与混合/循环层未区分，偏保守），计算缓冲区是公式估算，不含驱动缓存。测量依赖驱动报告，其他进程并发分配会干扰结果，也不包含按需创建的会话 KV。贪心策略不保证全局最优，也不考虑拓扑与互联带宽。
+
+### 逐层估算
+
+**问题**　原估算把 GGUF 文件大小当作设备权重，部分卸载按层数均摊再加 20%。它把留在主机的词嵌入算进设备，看不到大词表的输出头（Qwen2.5-0.5B Q8_0 的绑定输出头 138 MiB，约占设备权重的 28%），多卡比例也只按空闲量切分，输出头所在的最后一张卡可能超出。
+
+**做法**　[model.ReadWeights](../internal/model/tensors.go) 只读 GGUF 头（不超过 32 MiB）的张量表，按 b13368 `ggml_type` 的块大小计算每个张量的字节，未知类型取到下一个张量偏移的间隔（最后一个用文件末尾）。张量按 llama.cpp `llama_model::load_tensors` 的层归类：`token_embd.*` 是输入层，始终在主机；`blk.N.*` 是第 N 个重复层，再分注意力、FFN（含共享专家）、路由专家（`ffn_*_exps`）与其他；`output.*`/`output_norm.*` 是输出层，缺少 `output.weight` 时 llama.cpp 把词嵌入复制一份到输出层，同样计入。`Spec.Weights` 与 `Descriptor.Weights` 携带结果，Manager、`plan` 与 `setup` 经 `EstimateCapacity` → `Demand` 使用同一份数字。
+
+- **层分配**：`n_gpu_layers = n` 时 llama.cpp 把 n_layer+1 个层（重复层加输出层）中的最后 n 个放到设备，所以先放输出层，再放最后 n-1 个重复层。`tensor_split` 把这 n 个层按“第 j 层落在累计比例首次超过 j/n 的设备”连续切分。`placement.Demand.DeviceMiB` 复现这一规则，`LayeredMiB(n)` 给出 n 层的设备权重。
+- **规划**：多卡先按扣除工作区后的余量设比例；不均匀的层使某卡超出时，改为按顺序整层填满各卡，比例写成层数。部分卸载从深到浅找第一个所有份额都放得下的 n。显式层数 N 的需求只保留输出层和最后 N-1 层及其 KV。
+- **KV**：每 token 字节按 `spec.KV.BytesPerToken(kv_type)`（含 KV 量化），乘对齐到 256 的上下文和上下文数（parallel + sessions + prefix 槽 + 批处理适配器私有上下文）；按重复层均分并随层上设备，输出层没有 KV。滑窗层（SWA）与混合/循环层仍按稠密注意力计，结果偏保守。
+- **计算缓冲区**：每个上下文 `4 B × ubatch × (n_vocab + 4·n_embd + 2·n_ff)`，ubatch 取 llama.cpp 默认 512（文本上下文实际用 256），下限 256 MiB。假定 b13368 在 GPU 后端自动开启 flash attention，不计 KQ 分数矩阵。它是估算，用 `measured_mib` 校准。
+- **回退**：张量表不可解析、层数与 `block_count` 不一致或 CPU 加载时，沿用文件大小与 20% 折算（`weight_source: file`）。
+
+**验证**　`TestReadWeightsClassifies`（合成头：绑定输出头、专家/共享专家/路由、未知类型按偏移间隔）、`TestReadWeightsReal`（`TINGLY_QWEN`：本地 Qwen2.5-0.5B Q8_0/Q4_K_M、Qwen3-0.6B、SmolLM2-135M 的张量字节与文件数据段相差不超过 8 MiB）、`TestDeviceMiBFollowsLlamaAssignment`、`TestPlanExactLayers`、`TestPlanExactSplitAvoidsOverflow`、`TestEstimateCapacityTensors`、`TestFitCapacityTensors` 与 vdevice 双 4090 配置上的 `TestExactDemandOnVDeviceProfile`。实卡上的 `measured_mib` 对照待用户多卡机器验收（命令见[多设备 §7](multi-gpu.md#7-风险与验证)）。
 
 **验证**　internal/placement 的 TestPlanTiers、TestPlanPartialOffload、TestPlanOffloadNeedsEviction 用假设备覆盖各档位、异构容量、副本避让、分层、后端隔离、驱逐优先与降档（vdevice 落地后切换到它）。TestPlace 检查候选过滤、账本限额、行切分、部分卸载、显式深度与 CPU 降级。TestManagerAutoPlacement 验证显式优先、估算与测量记录、无可释放实例时降为部分卸载、释放空闲实例后全量放置，以及超大模型降档而不驱逐他人。设置 TINGLY_TEST_DEVICES=1、YZMA_LIB、TINGLY_QWEN 后运行 TestAutoPlacementCheckpoint 输出实卡的估算与测量。异构多卡的实机验证尚未完成。
 
@@ -159,9 +173,9 @@ llama.cpp 提供 SplitModeRow，把矩阵按行分到多张卡。placement.split
 
 估算与准入一致：
 
-- 权重取 GGUF 文件大小；部分卸载按层数比例并保留 20% 余量；mmproj 与 LoRA 文件整份计入。
+- 权重按[逐层估算](#逐层估算)取设备上的张量字节（`weight_source: tensors`）；张量表不可用时取 GGUF 文件大小，部分卸载按层数比例并保留 20% 余量（`weight_source: file`）；mmproj 与 LoRA 文件整份计入。
 - KV 为 `padding(context, 256) × 块数 × (row(K) + row(V))`，row 按 ggml 块大小计算（f16 每 32 元素 64 B、q8_0 34 B、q4_0 18 B），见 [KV 量化](#kv-量化)。
-- 每个上下文在每个设备计 256 MiB 工作区；多卡按层比例分摊权重与 KV，每卡各计一份工作区。比例与 Manager 一致：未给 `--devices`/`--device-count` 且检测到设备时，命令运行与 Manager 相同的规划器（单卡 → 同后端多卡 → 部分卸载 → CPU），只报告选中的设备，比例为扣除工作区后的余量，JSON 增加 `placement`（level、partition、offload_layers、fraction、host_mib），推荐语附带一行自动放置结论；显式 `--devices` 时按 `--split` 的权重，未给则均分，与运行时对显式设备的处理一致。`FitCapacity` 按每卡比例与每卡预算求最小值，异容量多卡不再按最小卡均摊。
+- 每个上下文在每个设备计一份计算缓冲区（`workspace_mib_per_context`，下限 256 MiB）；多卡按 llama.cpp 的层分配分摊权重与 KV（无张量表时按比例），每卡各计一份工作区。比例与 Manager 一致：未给 `--devices`/`--device-count` 且检测到设备时，命令运行与 Manager 相同的规划器（单卡 → 同后端多卡 → 部分卸载 → CPU），只报告选中的设备，比例为扣除工作区后的余量，JSON 增加 `placement`（level、partition、offload_layers、fraction、host_mib），推荐语附带一行自动放置结论；显式 `--devices` 时按 `--split` 的权重，未给则均分，与运行时对显式设备的处理一致。`FitCapacity` 按每卡比例与每卡预算求最小值，异容量多卡不再按最小卡均摊。
 - 位置上限为 `(parallel + sessions + prefixSlots) × context ≤ 8192`；合批 LoRA 的每路私有上下文另计。`ValidateCapacity` 同时服务选项解析与 `plan`。
 - 副本共享每张卡的预算；预算不足、请求超过模型窗口或 token 位置超限都报告 infeasible 并以 1 退出。
 

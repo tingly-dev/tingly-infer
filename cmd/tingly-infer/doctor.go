@@ -509,7 +509,7 @@ func estimateMemoryBytes(dep *deployment) (need uint64, counted int) {
 				projector = info.Size
 			}
 		}
-		spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: projector}}}
+		spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: projector}}}
 		c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, cfg.Options)
 		add(c.TotalBytes, instances)
 	}

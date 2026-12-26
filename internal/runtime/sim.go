@@ -67,14 +67,13 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 		gpuWeights = p
 	}
 	cfg.HostBytes = size - min(size, gpuWeights)
+	shares := deviceShares(d, ratios, len(devices))
 	for i := range devices {
-		share := d.Total()
 		ratio := 1.0
 		if len(ratios) > 1 {
 			ratio = float64(ratios[i] / sum)
-			share = demandShare(d, ratio)
 		}
-		cfg.Shares = append(cfg.Shares, share<<20)
+		cfg.Shares = append(cfg.Shares, shares[i]<<20)
 		cfg.WeightMiB = append(cfg.WeightMiB, uint64(float64(mib(gpuWeights))*ratio+0.999999))
 	}
 	started := time.Now()

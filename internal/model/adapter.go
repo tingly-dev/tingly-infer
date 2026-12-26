@@ -80,9 +80,12 @@ type Info struct {
 type Spec struct {
 	Program *tpl.Program
 	Info
-	Tokens         *tokenizer.Tokenizer
-	Format         *chat.Template
-	KV             KVGeometry
+	Tokens *tokenizer.Tokenizer
+	Format *chat.Template
+	KV     KVGeometry
+	// Weights is the GGUF tensor table summarised for device planning; nil
+	// when the header could not be sized, which falls back to file size.
+	Weights        *Weights
 	NativeExperts  bool
 	SingleSequence bool
 	// MLX is set for an MLX safetensors directory resolved by ResolveMLX.

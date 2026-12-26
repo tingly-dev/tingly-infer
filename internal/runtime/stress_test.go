@@ -170,10 +170,7 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 		}
 		var charges []memory.DeviceCharge
 		for i, name := range strings.Split(o.Devices, ",") {
-			share := d.Total()
-			if len(ratios) > 1 {
-				share = demandShare(d, float64(ratios[i]/sum))
-			}
+			share := deviceShares(d, ratios, len(ratios))[min(i, max(len(ratios), 1)-1)]
 			devices, shares = append(devices, name), append(shares, share)
 			charges = append(charges, memory.DeviceCharge{Name: name, FreeBytes: w.free(name), WeightMiB: share})
 		}

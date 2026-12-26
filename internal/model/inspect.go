@@ -319,6 +319,11 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 		}
 	}
 	m.KV = geometry(g, arch)
+	var fileSize uint64
+	if st, err := os.Stat(path); err == nil && path != "" {
+		fileSize = uint64(st.Size())
+	}
+	m.Weights, _ = ReadWeights(header, fileSize, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
 	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
 	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
