@@ -98,6 +98,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.StringVar(&opts.Policy.ContextOverflow, "context-overflow", infer.OverflowError, "over-long prompt policy: error or truncate")
 	fs.BoolVar(&opts.Batch, "batch", false, "coalesce concurrent decode steps on supported models")
 	fs.IntVar(&opts.BatchTokens, "batch-tokens", 0, "llama -batch: max tokens per shared step, parallel..2048 (default 256)")
+	fs.StringVar(&opts.VDevice, "vdevice", "", "experimental: run on simulated hardware, a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; no llama.cpp library is loaded")
 	fs.Var(kvTypeValue{&opts.KVType}, "kv-type", "llama.cpp KV cache element type: f16, q8_0 or q4_0 (quantized types need flash attention)")
 	fs.BoolVar(&s.observe, "observe", false, "log request timings and token counts to stderr")
 	fs.IntVar(&s.requestRing, "request-ring", 0, "keep this many recent request traces for GET /debug/requests (0 disables; counters stay on)")

@@ -456,3 +456,29 @@ func TestLiveLimit(t *testing.T) {
 		t.Fatalf("live report = %+v", rep)
 	}
 }
+
+func TestVDeviceWorkerArgs(t *testing.T) {
+	c := WorkerConfig{Context: 1024, Parallel: 1, VDevice: "2x-rtx4090-pcie4"}
+	if got := strings.Join(workerArgs("/cfg.yaml", 18001, "", "", c), " "); !strings.Contains(got, "-lib none -vdevice 2x-rtx4090-pcie4") {
+		t.Fatal(got)
+	}
+	o := &options{vdevice: "2x-rtx4090-pcie4", profile: "cpu", repo: "."}
+	if err := o.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []*options{
+		{vdevice: "8x-h100", profile: "cpu", repo: "."},
+		{vdevice: "2x-rtx4090-pcie4", lib: "/opt/llama", profile: "cpu", repo: "."},
+		{vdevice: "2x-rtx4090-pcie4", profile: "cuda", lib: "/opt/llama", repo: "."},
+	} {
+		if err := bad.validate(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if err := (&options{vdevice: "2x-rtx4090-pcie4", profile: "cuda", repo: "."}).validate(); err == nil || !strings.Contains(err.Error(), "--vdevice replaces") {
+		t.Fatal(err)
+	}
+	if got := engineName("", "/x/busy.yaml"); got != "sim:busy.yaml" {
+		t.Fatal(got)
+	}
+}

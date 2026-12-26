@@ -2,6 +2,7 @@ package vdevice
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,19 +126,24 @@ func TestValidate(t *testing.T) {
 	one := func(devs ...Device) Scenario { return Scenario{Nodes: []Node{{RAM: 16 * GiB, Devices: devs}}} }
 	at := Duration(0)
 	cases := map[string]Scenario{
-		"no nodes":         {},
-		"no ram":           {Nodes: []Node{{}}},
-		"reserved ram":     {Nodes: []Node{{RAM: GiB, RAMReserved: GiB}}},
-		"unnamed multi":    {Nodes: []Node{{RAM: GiB}, {ID: "b", RAM: GiB}}},
-		"duplicate node":   {Nodes: []Node{{ID: "a", RAM: GiB}, {ID: "a", RAM: GiB}}},
-		"duplicate device": one(gpu("CUDA0", GiB), gpu("CUDA0", GiB)),
-		"duplicate stable": one(Device{Name: "A", Stable: "x", Backend: "CUDA", Memory: GiB}, Device{Name: "B", Stable: "x", Backend: "CUDA", Memory: GiB}),
-		"reserved name":    one(gpu("CPU", GiB)),
-		"slash name":       one(gpu("a/b", GiB)),
-		"no backend":       one(Device{Name: "X", Memory: GiB}),
-		"no memory":        one(gpu("CUDA0", 0)),
-		"cpu kind":         one(Device{Name: "X", Backend: "CPU", Kind: KindCPU, Memory: GiB}),
-		"negative factor":  one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Allocator: Allocator{Factor: -1}}),
+		"no nodes":           {},
+		"no ram":             {Nodes: []Node{{}}},
+		"reserved ram":       {Nodes: []Node{{RAM: GiB, RAMReserved: GiB}}},
+		"unnamed multi":      {Nodes: []Node{{RAM: GiB}, {ID: "b", RAM: GiB}}},
+		"duplicate node":     {Nodes: []Node{{ID: "a", RAM: GiB}, {ID: "a", RAM: GiB}}},
+		"duplicate device":   one(gpu("CUDA0", GiB), gpu("CUDA0", GiB)),
+		"duplicate stable":   one(Device{Name: "A", Stable: "x", Backend: "CUDA", Memory: GiB}, Device{Name: "B", Stable: "x", Backend: "CUDA", Memory: GiB}),
+		"reserved name":      one(gpu("CPU", GiB)),
+		"slash name":         one(gpu("a/b", GiB)),
+		"no backend":         one(Device{Name: "X", Memory: GiB}),
+		"no memory":          one(gpu("CUDA0", 0)),
+		"cpu kind":           one(Device{Name: "X", Backend: "CPU", Kind: KindCPU, Memory: GiB}),
+		"negative factor":    one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Allocator: Allocator{Factor: -1}}),
+		"efficiency above 1": one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Efficiency: Efficiency{Memory: 1.5}}),
+		"negative timescale": {TimeScale: -1, Nodes: []Node{{RAM: GiB}}},
+		"negative disk":      {Nodes: []Node{{RAM: GiB, Disk: -1}}},
+		"NaN efficiency":     one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Efficiency: Efficiency{Compute: math.NaN()}}),
+		"infinite timescale": {TimeScale: math.Inf(1), Nodes: []Node{{RAM: GiB}}},
 		"bad link end": func() Scenario {
 			s := one(gpu("CUDA0", GiB))
 			s.Links = []Link{{A: "CUDA0", B: "CUDA9", Kind: "pcie"}}

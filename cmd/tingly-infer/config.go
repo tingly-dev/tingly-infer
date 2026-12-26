@@ -64,6 +64,9 @@ type configFile struct {
 			Sessions        *int           `yaml:"sessions"`
 			SessionTTL      *time.Duration `yaml:"sessionTTL"`
 			GPULayers       *int           `yaml:"gpuLayers"`
+			// VDevice runs every model on simulated hardware: a vdevice
+			// profile or scenario file. Experimental.
+			VDevice *string `yaml:"vdevice"`
 			// KVType is the llama.cpp KV cache element type for models that
 			// do not override it: f16, q8_0 or q4_0.
 			KVType *string `yaml:"kvType"`
@@ -867,6 +870,7 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "sessions", r.Sessions)
 	setDefault(values, "session-ttl", r.SessionTTL)
 	setDefault(values, "gpu-layers", r.GPULayers)
+	setDefault(values, "vdevice", r.VDevice)
 	setDefault(values, "kv-type", r.KVType)
 	setDefault(values, "isolation", r.Isolation)
 	setDefault(values, "worker-hang-timeout", r.WorkerHangTimeout)

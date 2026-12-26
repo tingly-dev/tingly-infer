@@ -1,6 +1,8 @@
 package vdevice
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/vdevice"
@@ -47,5 +49,25 @@ func TestLlamaGPUsUnknownNode(t *testing.T) {
 	sim := vdevice.MustNew(vdevice.MustProfile("homelab-mixed"))
 	if _, err := LlamaGPUs(sim, "linx")(""); err == nil {
 		t.Fatal("unknown node listed no devices instead of failing")
+	}
+}
+
+func TestSharedKeysFilesByPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.yaml")
+	if err := os.WriteFile(path, []byte("extends: rtx4060-8g-32g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	a, err := Shared("s.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Shared(path)
+	if err != nil || a != b {
+		t.Fatal("one file, two Sims", err)
+	}
+	if _, err := Shared("8x-h100"); err == nil {
+		t.Fatal("unknown profile accepted")
 	}
 }

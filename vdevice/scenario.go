@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -50,10 +51,15 @@ type Scenario struct {
 	Extends     string `json:"extends,omitempty" yaml:"extends,omitempty"`
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 	// Seed feeds every pseudo-random choice, so a scenario is reproducible.
-	Seed   uint64  `json:"seed,omitempty" yaml:"seed,omitempty"`
-	Nodes  []Node  `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	Links  []Link  `json:"links,omitempty" yaml:"links,omitempty"`
-	Faults []Fault `json:"faults,omitempty" yaml:"faults,omitempty"`
+	Seed uint64 `json:"seed,omitempty" yaml:"seed,omitempty"`
+	// TimeScale multiplies every simulated duration (work on devices,
+	// loading) before the caller waits for it: 0.01 runs a hundred times
+	// faster than the modelled hardware. Zero means 1. Fault times are not
+	// scaled.
+	TimeScale float64 `json:"timeScale,omitempty" yaml:"timeScale,omitempty"`
+	Nodes     []Node  `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Links     []Link  `json:"links,omitempty" yaml:"links,omitempty"`
+	Faults    []Fault `json:"faults,omitempty" yaml:"faults,omitempty"`
 }
 
 // Node is one machine running Infer. A single-node scenario may leave ID
@@ -66,9 +72,13 @@ type Node struct {
 	// programs. The implicit CPU device offers RAM-RAMReserved.
 	RAM         Bytes `json:"ram" yaml:"ram"`
 	RAMReserved Bytes `json:"ramReserved,omitempty" yaml:"ramReserved,omitempty"`
-	// MemBandwidth is host memory bandwidth, used by CPU segments.
-	MemBandwidth Rate     `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
-	Devices      []Device `json:"devices,omitempty" yaml:"devices,omitempty"`
+	// MemBandwidth is host memory bandwidth, used by CPU segments, and
+	// TFLOPS the CPU's dense FP16 throughput.
+	MemBandwidth Rate    `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
+	TFLOPS       float64 `json:"tflops,omitempty" yaml:"tflops,omitempty"`
+	// Disk is the read throughput for loading weights; zero means 2GB/s.
+	Disk    Rate     `json:"disk,omitempty" yaml:"disk,omitempty"`
+	Devices []Device `json:"devices,omitempty" yaml:"devices,omitempty"`
 }
 
 // Device is one simulated accelerator. Devices are listed in engine order.
@@ -86,11 +96,20 @@ type Device struct {
 	// display or OS and never allocatable.
 	Memory   Bytes `json:"memory" yaml:"memory"`
 	Reserved Bytes `json:"reserved,omitempty" yaml:"reserved,omitempty"`
-	// MemBandwidth and TFLOPS (dense FP16) drive the timing model of the
-	// simulated engine; they are informational until then.
-	MemBandwidth Rate      `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
-	TFLOPS       float64   `json:"tflops,omitempty" yaml:"tflops,omitempty"`
-	Allocator    Allocator `json:"allocator,omitzero" yaml:"allocator,omitempty"`
+	// MemBandwidth and TFLOPS (dense FP16 peak) drive the timing model of
+	// the simulated engine; Efficiency scales the peaks to what kernels
+	// achieve.
+	MemBandwidth Rate       `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
+	TFLOPS       float64    `json:"tflops,omitempty" yaml:"tflops,omitempty"`
+	Efficiency   Efficiency `json:"efficiency,omitzero" yaml:"efficiency,omitempty"`
+	Allocator    Allocator  `json:"allocator,omitzero" yaml:"allocator,omitempty"`
+}
+
+// Efficiency is the fraction of peak bandwidth and compute that inference
+// kernels reach. Zero fields mean 0.7 for memory and 0.5 for compute.
+type Efficiency struct {
+	Memory  float64 `json:"memory,omitempty" yaml:"memory,omitempty"`
+	Compute float64 `json:"compute,omitempty" yaml:"compute,omitempty"`
 }
 
 // Allocator models how much an allocation really costs compared with the
@@ -190,6 +209,9 @@ func (s Scenario) over(base Scenario) Scenario {
 	if s.Seed != 0 {
 		out.Seed = s.Seed
 	}
+	if s.TimeScale != 0 {
+		out.TimeScale = s.TimeScale
+	}
 	baseFaults := slices.Clone(base.Faults)
 	if len(s.Nodes) > 0 {
 		// The base links and faults name the base devices.
@@ -277,6 +299,9 @@ func (s Scenario) Validate() error {
 	if len(s.Nodes) == 0 {
 		return errors.New("vdevice: scenario needs at least one node")
 	}
+	if !(s.TimeScale >= 0) || math.IsInf(s.TimeScale, 0) {
+		return errors.New("vdevice: timeScale must be a finite nonnegative number")
+	}
 	nodes := map[string]bool{}
 	ids := map[string]bool{}
 	for n, node := range s.Nodes {
@@ -290,6 +315,9 @@ func (s Scenario) Validate() error {
 		nodes[id] = true
 		if node.RAM == 0 || node.RAMReserved >= node.RAM {
 			return fmt.Errorf("vdevice: node %s needs ram above ramReserved", id)
+		}
+		if !finite(node.TFLOPS) || !finite(float64(node.MemBandwidth)) || !finite(float64(node.Disk)) {
+			return fmt.Errorf("vdevice: node %s: negative tflops, bandwidth or disk", id)
 		}
 		names := map[string]bool{CPUName: true}
 		ids[DeviceID(id, "cpu")] = true
@@ -315,8 +343,11 @@ func (s Scenario) Validate() error {
 			if d.Memory == 0 || d.Reserved >= d.Memory {
 				return fmt.Errorf("vdevice: device %s needs memory above reserved", where)
 			}
-			if d.Allocator.Factor < 0 || d.TFLOPS < 0 || d.MemBandwidth < 0 {
+			if !finite(d.Allocator.Factor) || !finite(d.TFLOPS) || !finite(float64(d.MemBandwidth)) {
 				return fmt.Errorf("vdevice: device %s: negative allocator factor, tflops or bandwidth", where)
+			}
+			if e := d.Efficiency; !(e.Memory >= 0 && e.Memory <= 1) || !(e.Compute >= 0 && e.Compute <= 1) {
+				return fmt.Errorf("vdevice: device %s: efficiency must be within 0..1", where)
 			}
 		}
 	}
@@ -346,6 +377,9 @@ func (s Scenario) Validate() error {
 	}
 	return nil
 }
+
+// finite reports a finite nonnegative number.
+func finite(v float64) bool { return v >= 0 && !math.IsInf(v, 0) }
 
 // checkFault validates a fault without its trigger.
 func (s Scenario) checkFault(f Fault) error {

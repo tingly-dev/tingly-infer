@@ -54,6 +54,9 @@ type WorkerConfig struct {
 	RequestRing         int           `json:"request_ring"`
 	ServerTimeout       time.Duration `json:"-"`
 	ServerTimeoutMS     int64         `json:"server_timeout_ms"`
+	// VDevice runs the worker on simulated hardware (a vdevice profile or
+	// scenario file) instead of GoInfer or llama.cpp.
+	VDevice string `json:"vdevice,omitempty"`
 }
 
 // scenarioConfig is the report-facing description of one scenario's limits
@@ -239,6 +242,11 @@ spec:
     queueTimeout: %s
     sessions: %d
 `, yamlQuote(name), port, c.ServerTimeout, c.RequestRing, c.Context, c.Parallel, c.Queue, c.QueueTimeout, c.Sessions)
+	if c.VDevice != "" && c.Parallel > 1 {
+		// Simulated devices stand in for llama.cpp on a GPU, which needs
+		// batching for parallel requests.
+		b.WriteString("    batch: true\n")
+	}
 	if c.Sessions > 0 && c.SessionTTL > 0 {
 		fmt.Fprintf(&b, "    sessionTTL: %s\n", c.SessionTTL)
 	}
@@ -258,7 +266,8 @@ func yamlQuote(s string) string {
 // workerArgs builds the worker command line for one scenario. With lib empty
 // the worker is forced onto GoInfer CPU via -lib none, even when a managed
 // llama.cpp pack exists in lib/. Otherwise lib is passed through, and the
-// profile baked into the binary selects the device.
+// profile baked into the binary selects the device. A VDevice replaces both
+// with the simulated engine on that profile or scenario.
 func workerArgs(cfgPath string, port int, lib, offloadDir string, c WorkerConfig) []string {
 	// Bind loopback explicitly: TINGLY_INFER_HOST in the caller's shell must
 	// not move the listener away from the address the driver connects to.
@@ -267,6 +276,9 @@ func workerArgs(cfgPath string, port int, lib, offloadDir string, c WorkerConfig
 		args = append(args, "-lib", lib)
 	} else {
 		args = append(args, "-lib", "none")
+	}
+	if c.VDevice != "" {
+		args = append(args, "-vdevice", c.VDevice)
 	}
 	if c.OffloadMiB > 0 {
 		args = append(args, "-kv-offload-mib", strconv.Itoa(c.OffloadMiB))

@@ -121,6 +121,12 @@ type CPUOptions struct {
 	// Go MLX graph and needs Library to name the mlx-c runtime; it runs on
 	// macOS arm64 only.
 	Backend string
+	// VDevice runs the model on simulated hardware instead of a native
+	// engine: a built-in vdevice profile, a scenario file, or a name given
+	// to infer.RegisterVDevice. The instance behaves like llama.cpp
+	// (automatic placement, VRAM ledger, sessions, prefix cache) with
+	// modelled timing and Engine "sim". Experimental; see .design/vdevice.md.
+	VDevice string
 	Quant   string // auto, w8a8, w4a8, or w4a8-head4
 	// MLXDevice selects the MLX execution device: "gpu" (Metal, the
 	// default) or "cpu". It requires Backend="mlx".
@@ -174,6 +180,16 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		o.Backend = "llama"
 	}
 	o.Backend = o.backendName()
+	if o.VDevice != "" {
+		switch {
+		case o.Backend != "llama":
+			return o, fmt.Errorf("%w: a simulated device (vdevice) stands in for llama.cpp, not backend %q", ErrUnsupported, o.Backend)
+		case o.Isolation != nil || o.MMProj != "" || len(o.Adapters) > 0:
+			// Batch is accepted so configurations valid for llama.cpp stay
+			// valid, but V1 serializes lanes without a batching gain.
+			return o, fmt.Errorf("%w: vdevice does not simulate isolated workers, projectors or LoRA yet", ErrUnsupported)
+		}
+	}
 	if err := o.validateOffload(); err != nil {
 		return o, err
 	}
@@ -374,7 +390,7 @@ func validAdapterName(name string) bool {
 
 func (o CPUOptions) backendName() string {
 	if o.Backend == "" || o.Backend == "auto" {
-		if o.Library != "" {
+		if o.Library != "" || o.VDevice != "" {
 			return "llama"
 		}
 		return "cpu"

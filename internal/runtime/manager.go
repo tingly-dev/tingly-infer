@@ -25,6 +25,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/server"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 )
 
 // ModelConfig registers one trusted local checkpoint. A zero KeepAlive disables
@@ -670,7 +671,13 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 				return nil, err
 			}
 			list := m.gpus
-			if iso := o.Isolation; iso != nil && m.probe != nil {
+			if o.VDevice != "" {
+				sim, err := vdev.Shared(o.VDevice)
+				if err != nil {
+					return nil, err
+				}
+				list = vdev.LlamaGPUs(sim, "")
+			} else if iso := o.Isolation; iso != nil && m.probe != nil {
 				// Keep llama.cpp out of the host when instances are isolated.
 				list = func(lib string) ([]llamacpp.LlamaGPU, error) { return m.probe(lib, iso) }
 			}

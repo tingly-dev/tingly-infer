@@ -36,11 +36,14 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 type options struct {
 	model              string
 	lib                string
+	vdevice            string
 	bin                string
 	repo               string
 	out                string
@@ -73,6 +76,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (*options, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.model, "model", defaultModel(), "chat GGUF (default $TINGLY_QWEN or .local/qwen.gguf)")
 	fs.StringVar(&o.lib, "lib", "", "llama.cpp runtime directory passed to the worker (default: GoInfer CPU via -lib none)")
+	fs.StringVar(&o.vdevice, "vdevice", "", "run the worker on simulated hardware: a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; excludes --lib")
 	fs.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	fs.StringVar(&o.repo, "repo", ".", "repository root for the worker and generated files")
 	fs.StringVar(&o.out, "out", "", "output directory (default .local/limit/<timestamp>)")
@@ -95,6 +99,19 @@ func parseFlags(args []string, stdout, stderr io.Writer) (*options, error) {
 }
 
 func (o *options) validate() error {
+	if o.vdevice != "" {
+		if o.lib != "" || o.profile != "cpu" {
+			return errors.New("--vdevice replaces --lib and --profile: the simulated engine needs no llama.cpp runtime")
+		}
+		if st, err := os.Stat(o.vdevice); err == nil && !st.IsDir() {
+			if o.vdevice, err = filepath.Abs(o.vdevice); err != nil {
+				return err
+			}
+		}
+		if _, err := vdevice.LoadFile(o.vdevice); err != nil {
+			return err
+		}
+	}
 	switch o.profile {
 	case "cpu", "cuda", "metal", "amd":
 	default:
@@ -162,6 +179,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	plans, err := plansFor(o, names)
 	if err != nil {
 		return err
+	}
+	for i := range plans {
+		plans[i].Worker.VDevice = o.vdevice
+		plans[i].Config.VDevice = o.vdevice
 	}
 
 	modelAbs, err := filepath.Abs(o.model)
@@ -234,7 +255,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	rep := &Report{
 		Schema: Schema, StartedAt: started, Model: modelAbs, ModelBytes: modelBytes, Host: r.host,
 		Options: OptionsSummary{
-			Model: o.model, Lib: o.lib, Engine: engineName(o.lib), Profile: o.profile,
+			Model: o.model, Lib: o.lib, Engine: engineName(o.lib, o.vdevice), Profile: o.profile,
 			Scenarios: strings.Join(names, ","), ContextPrompt: o.contextPrompt, LongTokens: o.longTokens,
 			ConcurrencyClients: o.concurrencyClients, BatchItems: o.batchItems,
 			MixedDurationMS: o.duration.Milliseconds(), Seed: o.seed, ModelSHA256: sha,
@@ -303,7 +324,10 @@ func (r *runner) runScenario(plan scenarioPlan) ScenarioReport {
 	return sr.rep
 }
 
-func engineName(lib string) string {
+func engineName(lib, vdev string) string {
+	if vdev != "" {
+		return "sim:" + filepath.Base(vdev)
+	}
 	if lib != "" {
 		return "llama"
 	}

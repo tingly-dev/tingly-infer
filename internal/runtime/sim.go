@@ -1,0 +1,93 @@
+package runtime
+
+import (
+	"os"
+	"strings"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
+	"github.com/tingly-dev/tingly-infer/internal/model"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+)
+
+// loadSim stands a simulated engine in for llama.cpp. The placement already
+// chosen (automatically by the Manager or by explicit devices) decides which
+// simulated devices hold which share, using the same estimates as the
+// planner and the VRAM ledger; the simulator's allocators decide how much
+// that really costs. See .design/vdevice.md.
+func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	opts.Backend = "llama"
+	opts, err := opts.resolve(spec)
+	if err != nil {
+		return nil, err
+	}
+	s, err := vdev.Shared(opts.VDevice)
+	if err != nil {
+		return nil, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	size := uint64(st.Size())
+	var devices []string
+	if opts.GPULayers != 0 {
+		if opts.GPUDevice != "" {
+			devices = strings.Split(opts.GPUDevice, ",")
+		} else if gpus, _ := vdev.LlamaGPUs(s, "")(""); len(gpus) > 0 {
+			devices = []string{gpus[0].Name} // llama.cpp's default device
+			opts.GPUDevice = gpus[0].Name
+		}
+	}
+	ratios, err := llamacpp.LayerRatios(opts.GPUDevice, opts.GPUSplit, opts.GPULayers)
+	if err != nil {
+		return nil, err
+	}
+	if len(devices) > 1 && len(ratios) != len(devices) {
+		// No split given (or one that does not match): llama.cpp splits evenly.
+		ratios = make([]float32, len(devices))
+		for i := range ratios {
+			ratios[i] = 1
+		}
+	}
+	var sum float32
+	for _, r := range ratios {
+		sum += r
+	}
+	d := estimateDemand(size, spec, opts)
+	cfg := sim.Config{
+		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), GPULayers: opts.GPULayers,
+		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID,
+	}
+	gpuWeights := size
+	if len(devices) == 0 {
+		gpuWeights = 0
+	} else if p := partialWeightBytes(path, spec, opts); p > 0 {
+		gpuWeights = p
+	}
+	cfg.HostBytes = size - min(size, gpuWeights)
+	for i := range devices {
+		share := d.Total()
+		ratio := 1.0
+		if len(ratios) > 1 {
+			ratio = float64(ratios[i] / sum)
+			share = demandShare(d, ratio)
+		}
+		cfg.Shares = append(cfg.Shares, share<<20)
+		cfg.WeightMiB = append(cfg.WeightMiB, uint64(float64(mib(gpuWeights))*ratio+0.999999))
+	}
+	started := time.Now()
+	engine, err := sim.Load(spec, cfg)
+	if err != nil {
+		return nil, err
+	}
+	opts.stage("sim_load", time.Since(started), false)
+	ep, err := newEndpoint(engine, opts)
+	if err != nil {
+		engine.Close()
+		return nil, err
+	}
+	ep.placement = placementStatus(path, spec, opts, engine.Memory)
+	return ep, nil
+}
