@@ -149,10 +149,20 @@ func writeMetrics(w io.Writer, sources []metricSource, pressure *MemoryPressureS
 // known; both labels are operator-controlled hardware identifiers.
 func addDeviceBudgetMetrics(x *observe.Exposition, b *memory.DeviceBudget) {
 	for _, d := range b.Snapshot() {
-		l := []observe.Label{{Name: "device_id", Value: d.ID}, {Name: "device", Value: d.Name}}
+		l := deviceLabels(nil, d)
 		x.Gauge("tingly_infer_device_budget_limit_bytes", "Device memory admission limit of the shared ledger, per device.", float64(d.Limit*bytesPerMiB), l...)
 		x.Gauge("tingly_infer_device_budget_reserved_bytes", "Device memory reserved in the shared ledger by every instance, per device.", float64(d.Reserved*bytesPerMiB), l...)
 	}
+}
+
+// deviceLabels appends device_id and, when the ledger knows one, the engine
+// name as device.
+func deviceLabels(base []observe.Label, d memory.DeviceLedger) []observe.Label {
+	l := append(slices.Clip(base), observe.Label{Name: "device_id", Value: d.ID})
+	if d.Name != "" {
+		l = append(l, observe.Label{Name: "device", Value: d.Name})
+	}
+	return l
 }
 
 // addMemoryPressureMetrics writes process-wide OS memory pressure series once
@@ -353,7 +363,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 	if st := src.status; st != nil && st.DeviceBudget != nil {
 		for _, d := range st.DeviceBudget.Devices {
 			x.Gauge("tingly_infer_device_budget_instance_bytes", "Device memory this replica holds in the shared ledger (weights and leased contexts).",
-				float64(d.Instance*bytesPerMiB), append(slices.Clip(l), observe.Label{Name: "device_id", Value: d.ID}, observe.Label{Name: "device", Value: d.Name})...)
+				float64(d.Instance*bytesPerMiB), deviceLabels(l, d)...)
 		}
 	}
 

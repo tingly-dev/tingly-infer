@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -22,17 +23,20 @@ const MaxDeviceMiB = 1 << 40
 // enumerated as CUDA0 and Vulkan0 is one ledger entry, and an ID survives a
 // change in enumeration order. A charge that only knows an engine name (an
 // image or isolated model given -devices CUDA0) uses the ID learned from an
-// earlier charge or room with that name, and the name itself otherwise.
+// earlier charge or room with that name. Before the pairing is known it is
+// held under the name; learning the pairing later folds that entry into the
+// ID, and every account resolves its key again on each operation, so the
+// card is never counted twice.
 //
 // Every device shares one default limit; SetDeviceLimit overrides it for one
 // device, addressed by ID or engine name.
 type DeviceBudget struct {
 	mu             sync.Mutex
 	limit, context uint64
-	limits         map[string]uint64 // by ID or engine name
-	used           map[string]uint64 // by ledger key
-	ids            map[string]string // engine name -> ID
-	names          map[string]string // ID -> engine name, for status
+	limits         map[string]uint64   // by ID or engine name
+	used           map[string]uint64   // by ledger key
+	ids            map[string]string   // engine name -> ID
+	names          map[string][]string // ID -> engine names, sorted
 }
 
 // NewDeviceBudget creates a ledger with one per-device limit and the MiB
@@ -41,7 +45,7 @@ func NewDeviceBudget(limitMiB, contextMiB uint64) (*DeviceBudget, error) {
 	if err := validLimit(limitMiB, contextMiB); err != nil {
 		return nil, err
 	}
-	return &DeviceBudget{limit: limitMiB, context: contextMiB, limits: map[string]uint64{}, used: map[string]uint64{}, ids: map[string]string{}, names: map[string]string{}}, nil
+	return &DeviceBudget{limit: limitMiB, context: contextMiB, limits: map[string]uint64{}, used: map[string]uint64{}, ids: map[string]string{}, names: map[string][]string{}}, nil
 }
 
 func validLimit(limitMiB, contextMiB uint64) error {
@@ -52,7 +56,8 @@ func validLimit(limitMiB, contextMiB uint64) error {
 }
 
 // SetDeviceLimit overrides the limit of one device, addressed by its stable
-// ID or its engine name. An ID override wins over a name override.
+// ID or its engine name. An ID override wins over name overrides; when
+// several names of one card carry overrides the smallest applies.
 func (b *DeviceBudget) SetDeviceLimit(device string, limitMiB uint64) error {
 	if device == "" {
 		return fmt.Errorf("device limit needs a device ID or name")
@@ -80,14 +85,33 @@ type DeviceRef struct {
 	Name string
 }
 
+// learn records that name is an engine name of id and folds a reservation
+// held under the bare name into the ID. Callers hold b.mu.
+func (b *DeviceBudget) learn(id, name string) {
+	if id == "" || name == "" || name == id || b.ids[name] == id {
+		return
+	}
+	if old, ok := b.ids[name]; ok {
+		// The name moved to another device (re-enumeration): forget the
+		// old pairing.
+		b.names[old] = slices.DeleteFunc(b.names[old], func(n string) bool { return n == name })
+	}
+	b.ids[name] = id
+	if !slices.Contains(b.names[id], name) {
+		b.names[id] = append(b.names[id], name)
+		slices.Sort(b.names[id])
+	}
+	if n, ok := b.used[name]; ok {
+		b.used[id] += n
+		delete(b.used, name)
+	}
+}
+
 // key resolves the ledger key and remembers the name/ID pairing. Callers
 // hold b.mu.
 func (b *DeviceBudget) key(d DeviceRef) string {
 	if d.ID != "" {
-		if d.Name != "" {
-			b.ids[d.Name] = d.ID
-			b.names[d.ID] = d.Name
-		}
+		b.learn(d.ID, d.Name)
 		return d.ID
 	}
 	if id, ok := b.ids[d.Name]; ok {
@@ -101,10 +125,27 @@ func (b *DeviceBudget) limitOf(key string) uint64 {
 	if l, ok := b.limits[key]; ok {
 		return l
 	}
-	if l, ok := b.limits[b.names[key]]; ok {
-		return l
+	limit, found := uint64(0), false
+	for _, n := range b.names[key] {
+		if l, ok := b.limits[n]; ok && (!found || l < limit) {
+			limit, found = l, true
+		}
+	}
+	if found {
+		return limit
 	}
 	return b.limit
+}
+
+// nameOf is the engine names of a ledger key for status. Callers hold b.mu.
+func (b *DeviceBudget) nameOf(key, fallback string) string {
+	if n := b.names[key]; len(n) > 0 {
+		return strings.Join(n, ",")
+	}
+	if key != fallback {
+		return fallback
+	}
+	return ""
 }
 
 // DeviceBudgetStatus is one instance's view of the ledger.
@@ -142,7 +183,7 @@ func (b *DeviceBudget) Snapshot() []DeviceLedger {
 	keys := slices.Sorted(maps.Keys(b.used))
 	out := make([]DeviceLedger, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, DeviceLedger{ID: k, Name: b.names[k], Limit: b.limitOf(k), Reserved: b.used[k]})
+		out = append(out, DeviceLedger{ID: k, Name: b.nameOf(k, k), Limit: b.limitOf(k), Reserved: b.used[k]})
 	}
 	return out
 }
@@ -157,9 +198,11 @@ type DeviceCharge struct {
 	WeightMiB uint64
 }
 
+// accountDevice keeps the reference as charged; its ledger key is resolved
+// on every operation so a pairing learned later applies to it too.
 type accountDevice struct {
-	key, name string
-	free      func() uint64
+	ref  DeviceRef
+	free func() uint64
 }
 
 // Account is one instance's handle on the ledger: its devices and the
@@ -195,8 +238,9 @@ func (a *Account) Status() *DeviceBudgetStatus {
 	defer a.mu.Unlock()
 	s := &DeviceBudgetStatus{Limit: b.limit, Context: b.context}
 	for i, d := range a.devices {
-		s.Devices = append(s.Devices, DeviceLedger{ID: d.key, Name: cmp.Or(d.name, b.names[d.key]), Limit: b.limitOf(d.key), Reserved: b.used[d.key], Instance: a.held[i]})
-		s.Reserved += b.used[d.key]
+		k := b.key(d.ref)
+		s.Devices = append(s.Devices, DeviceLedger{ID: k, Name: b.nameOf(k, d.ref.Name), Limit: b.limitOf(k), Reserved: b.used[k], Instance: a.held[i]})
+		s.Reserved += b.used[k]
 	}
 	return s
 }
@@ -207,21 +251,30 @@ type Reservation struct {
 	amounts []uint64
 }
 
-// Check all devices before charging any of them, under one ledger lock.
+// reserve checks all devices before charging any of them, under one ledger
+// lock.
 func (a *Account) reserve(amounts []uint64, headroom uint64) (*Reservation, error) {
 	b := a.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return a.reserveLocked(amounts, headroom)
+}
+
+// reserveLocked is reserve with b.mu held.
+func (a *Account) reserveLocked(amounts []uint64, headroom uint64) (*Reservation, error) {
+	b := a.budget
+	keys := make([]string, len(a.devices))
 	for i, d := range a.devices {
-		limit := b.limitOf(d.key)
-		available := min(limit-min(b.used[d.key], limit), d.free()>>20)
+		keys[i] = b.key(d.ref)
+		limit := b.limitOf(keys[i])
+		available := min(limit-min(b.used[keys[i]], limit), d.free()>>20)
 		if amounts[i] > available || headroom > available-amounts[i] {
-			return nil, &Pressure{cmp.Or(d.name, d.key), amounts[i] + headroom, available}
+			return nil, &Pressure{cmp.Or(d.ref.Name, keys[i]), amounts[i] + headroom, available}
 		}
 	}
 	a.mu.Lock()
-	for i, d := range a.devices {
-		b.used[d.key] += amounts[i]
+	for i := range a.devices {
+		b.used[keys[i]] += amounts[i]
 		a.held[i] += amounts[i]
 	}
 	a.mu.Unlock()
@@ -265,8 +318,8 @@ func (r *Reservation) Release() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for i, n := range r.amounts {
-		key := a.devices[i].key
-		b.used[key] -= n
+		key := b.key(a.devices[i].ref)
+		b.used[key] -= min(n, b.used[key])
 		a.held[i] -= n
 	}
 	r.amounts = nil
@@ -290,24 +343,25 @@ func ReserveDevices(b *DeviceBudget, devices []DeviceCharge) (*Reservation, erro
 	}
 	a := &Account{budget: b, devices: make([]accountDevice, len(devices)), held: make([]uint64, len(devices))}
 	amounts := make([]uint64, len(devices))
+	// Resolve keys and charge under one lock hold, so no pairing learned in
+	// between can split this reservation from another one.
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	seen := map[string]bool{}
 	for i, d := range devices {
 		if d.ID == "" && d.Name == "" || d.FreeBytes == nil {
-			b.mu.Unlock()
 			return nil, fmt.Errorf("invalid device charge %q", cmp.Or(d.ID, d.Name))
 		}
-		key := b.key(DeviceRef{d.ID, d.Name})
+		ref := DeviceRef{d.ID, d.Name}
+		key := b.key(ref)
 		if seen[key] {
-			b.mu.Unlock()
 			return nil, fmt.Errorf("device %s charged twice (same stable ID %s)", cmp.Or(d.Name, key), key)
 		}
 		seen[key] = true
-		a.devices[i] = accountDevice{key: key, name: d.Name, free: d.FreeBytes}
+		a.devices[i] = accountDevice{ref: ref, free: d.FreeBytes}
 		amounts[i] = d.WeightMiB
 	}
-	b.mu.Unlock()
-	return a.reserve(amounts, b.context)
+	return a.reserveLocked(amounts, b.context)
 }
 
 // Account returns the instance account a reservation was charged to.

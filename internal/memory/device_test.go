@@ -15,8 +15,8 @@ func TestDeviceBudget(t *testing.T) {
 	}
 	free := uint64(2048)
 	read := func() uint64 { return free << 20 }
-	a := &Account{budget: b, devices: []accountDevice{{key: "0", free: read}}, held: make([]uint64, 1)}
-	other := &Account{budget: b, devices: []accountDevice{{key: "1", free: read}}, held: make([]uint64, 1)}
+	a := &Account{budget: b, devices: []accountDevice{{ref: DeviceRef{Name: "0"}, free: read}}, held: make([]uint64, 1)}
+	other := &Account{budget: b, devices: []accountDevice{{ref: DeviceRef{Name: "1"}, free: read}}, held: make([]uint64, 1)}
 	if _, err := a.Reserve(900, 128); !errors.Is(err, scheduler.ErrBusy) {
 		t.Fatal(err)
 	}
@@ -184,5 +184,57 @@ func TestSameCardTwiceRejected(t *testing.T) {
 	card := "local/ggml/0000:01:00.0"
 	if _, err := ReserveDevices(b, []DeviceCharge{{ID: card, Name: "CUDA0", FreeBytes: free}, {ID: card, Name: "Vulkan0", FreeBytes: free}}); err == nil || errors.Is(err, scheduler.ErrBusy) {
 		t.Fatalf("duplicate card: %v", err)
+	}
+}
+
+// TestLateLearnedPairing charges a card by name before any charge has
+// taught the ledger its ID, then by ID: both land on one entry, the card is
+// not oversubscribed, and releasing the name-only charge returns it to the
+// ID entry.
+func TestLateLearnedPairing(t *testing.T) {
+	b, _ := NewDeviceBudget(100, 10)
+	free := func() uint64 { return 1 << 40 }
+	card := "local/ggml/0000:01:00.0"
+	iso, err := ReserveDevices(b, []DeviceCharge{{Name: "CUDA0", FreeBytes: free, WeightMiB: 60}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReserveDevices(b, []DeviceCharge{{ID: card, Name: "CUDA0", FreeBytes: free, WeightMiB: 31}}); !errors.Is(err, scheduler.ErrBusy) {
+		t.Fatalf("card oversubscribed across a late-learned pairing: %v", err)
+	}
+	snap := b.Snapshot()
+	if len(snap) != 1 || snap[0].ID != card || snap[0].Reserved != 60 || snap[0].Name != "CUDA0" {
+		t.Fatalf("snapshot %+v", snap)
+	}
+	if st := iso.Account().Status(); st.Devices[0].ID != card || st.Devices[0].Instance != 60 {
+		t.Fatalf("name-only account did not follow the learned ID: %+v", st)
+	}
+	iso.Release()
+	if got := b.Remaining(DeviceRef{ID: card}); got != 100 {
+		t.Fatalf("remaining after release = %d, want 100", got)
+	}
+}
+
+// TestNameLimitsAcrossAliases keeps a name override when the card is later
+// seen under another engine name, and applies the smallest of several.
+func TestNameLimitsAcrossAliases(t *testing.T) {
+	b, _ := NewDeviceBudget(100, 10)
+	card := "local/ggml/0000:01:00.0"
+	if err := b.SetDeviceLimit("CUDA0", 40); err != nil {
+		t.Fatal(err)
+	}
+	b.Learn(DeviceRef{ID: card, Name: "CUDA0"})
+	b.Learn(DeviceRef{ID: card, Name: "Vulkan0"})
+	if got := b.DeviceLimit(DeviceRef{ID: card}); got != 40 {
+		t.Fatalf("limit after alias = %d, want 40", got)
+	}
+	if err := b.SetDeviceLimit("Vulkan0", 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.DeviceLimit(DeviceRef{Name: "CUDA0"}); got != 30 {
+		t.Fatalf("limit = %d, want the smaller 30", got)
+	}
+	if snap := b.Snapshot(); len(snap) != 0 {
+		t.Fatalf("learning alone created entries: %+v", snap)
 	}
 }

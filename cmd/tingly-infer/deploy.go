@@ -1111,28 +1111,59 @@ func displayBudget(limit, context uint64, limits string) string {
 // -device-context-mib and -device-limits (device=MiB pairs, comma separated;
 // a device is a stable ID or an engine name).
 func newDeviceBudget(limit, context uint64, limits string) (*infer.DeviceBudget, error) {
+	if limits != "" && (limit == 0 || context == 0) {
+		return nil, errors.New("device limits (-device-limits, resources.deviceLimits) require a default -device-mib and -device-context-mib (resources.deviceMiB, deviceContextMiB)")
+	}
+	overrides, err := parseDeviceLimits(limits)
+	if err != nil {
+		return nil, err
+	}
 	b, err := infer.NewDeviceBudget(limit, context)
 	if err != nil {
 		return nil, err
 	}
+	for _, device := range slices.Sorted(maps.Keys(overrides)) {
+		if err := b.SetDeviceLimit(device, overrides[device]); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// parseDeviceLimits reads device=MiB pairs, comma separated.
+func parseDeviceLimits(limits string) (map[string]uint64, error) {
+	out := map[string]uint64{}
 	for _, pair := range strings.Split(limits, ",") {
 		pair = strings.TrimSpace(pair)
 		if pair == "" {
 			continue
 		}
 		at := strings.LastIndex(pair, "=")
-		if at <= 0 {
+		device := strings.TrimSpace(pair[:max(at, 0)])
+		if at <= 0 || device == "" {
 			return nil, fmt.Errorf("device limit %q: want device=MiB", pair)
 		}
 		mib, err := strconv.ParseUint(strings.TrimSpace(pair[at+1:]), 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("device limit %q: %w", pair, err)
 		}
-		if err := b.SetDeviceLimit(strings.TrimSpace(pair[:at]), mib); err != nil {
-			return nil, err
+		if _, dup := out[device]; dup {
+			return nil, fmt.Errorf("device limit for %s given twice", device)
 		}
+		out[device] = mib
 	}
-	return b, nil
+	return out, nil
+}
+
+// normalizeDeviceLimits renders limits in the sorted form YAML produces, so
+// a reload compares meaning rather than spelling. Malformed input is
+// returned unchanged and rejected when the budget is built.
+func normalizeDeviceLimits(limits string) string {
+	m, err := parseDeviceLimits(limits)
+	if err != nil {
+		return limits
+	}
+	return formatDeviceLimits(m)
 }
 
 // formatDeviceLimits renders resources.deviceLimits as the -device-limits

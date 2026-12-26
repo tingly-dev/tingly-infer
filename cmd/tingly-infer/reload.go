@@ -231,7 +231,7 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.runtime.digestCacheFile", s.start.digestCacheFile, next.digestCacheFile},
 		{"spec.resources.deviceMiB", s.start.budget, next.budget},
 		{"spec.resources.deviceContextMiB", s.start.contextCost, next.contextCost},
-		{"spec.resources.deviceLimits", s.start.deviceLimits, next.deviceLimits},
+		{"spec.resources.deviceLimits", normalizeDeviceLimits(s.start.deviceLimits), normalizeDeviceLimits(next.deviceLimits)},
 		{"spec.routing.cacheWeight", s.start.routing.Cache, next.routing.Cache},
 		{"spec.routing.pinWeight", s.start.routing.Pinned, next.routing.Pinned},
 		{"spec.runtime.memoryPressure", s.start.memoryPressure, next.memoryPressure},
