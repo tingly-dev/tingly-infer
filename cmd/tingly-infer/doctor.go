@@ -259,10 +259,10 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 		}
 	}
 
-	// GPU situation. Say plainly when there is none.
+	// Offload devices (GPU or integrated GPU). Say plainly when there is none.
 	if info != nil {
 		if len(info.Devices) == 0 {
-			checks.info("devices", "no GPU detected; the CPU backend will be used")
+			checks.info("devices", "no GPU or integrated-GPU device detected; the CPU backend will be used")
 		} else {
 			parts := make([]string, 0, len(info.Devices))
 			for _, g := range info.Devices {
@@ -271,7 +271,7 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 			checks.ok("devices", strings.Join(parts, "; "))
 		}
 	} else {
-		checks.info("devices", "not detected: GPU enumeration needs the llama.cpp runtime")
+		checks.info("devices", "not detected: device enumeration needs the llama.cpp runtime")
 	}
 	if hw := catalogHardware(deps.catalog, dep); hw != "" && (info == nil || len(info.Devices) == 0) {
 		checks.warn("devices", fmt.Sprintf("this model class (%s) normally uses a GPU", hw), "serve on CPU for a smoke test, or install a GPU build and driver")
