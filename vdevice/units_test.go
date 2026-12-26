@@ -67,8 +67,8 @@ func TestParseRateAndDuration(t *testing.T) {
 	}
 }
 
-// TestImportBoundary keeps the public package usable by external hosts such
-// as TB: only the standard library and the YAML module.
+// TestImportBoundary keeps the public package usable by other Go programs:
+// only the standard library and the YAML module.
 func TestImportBoundary(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {

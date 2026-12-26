@@ -293,9 +293,9 @@ const (
 )
 
 // RegisterVDevice makes sim the simulated hardware that models with
-// CPUOptions.VDevice == name run on, so a host (TB, tests) can build a
-// scenario, keep the Sim to inject faults or read its trace, and share it
-// between models. It fails if name is in use; the returned function forgets
+// CPUOptions.VDevice == name run on, so a Go caller (such as an Infer test)
+// can build a scenario, keep the Sim to inject faults or read its trace, and
+// share it between models. It fails if name is in use; the returned function forgets
 // it. Without registration, VDevice names a built-in profile or a scenario
 // file and the process creates the Sim on first use. Experimental.
 func RegisterVDevice(name string, sim *vdevice.Sim) (unregister func(), err error) {
