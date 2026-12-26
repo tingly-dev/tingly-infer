@@ -1181,7 +1181,7 @@ func (m *Manager) lease(ctx context.Context, e *managed) (*endpoint, error) {
 		// The placement lost a device since it was made: unload it and
 		// place the model again on what is left (multi-gpu §3.5).
 		m.mu.Unlock()
-		m.retireStale(e)
+		m.retireStale(e, 1)
 		m.mu.Lock()
 		if m.closed {
 			e.status.Leases--
@@ -1233,7 +1233,7 @@ func (m *Manager) release(e *managed) {
 	if stale {
 		// Free what the placement still holds (ledger, surviving devices)
 		// now instead of at the next request.
-		m.retireStale(e)
+		m.retireStale(e, 0)
 	}
 	m.active.Done()
 }
@@ -1241,22 +1241,29 @@ func (m *Manager) release(e *managed) {
 // providerFor is the topology provider of an instance's devices.
 func (m *Manager) providerFor(o CPUOptions) placement.Provider {
 	if o.VDevice != "" {
-		if s, err := vdev.Shared(o.VDevice); err == nil {
-			return vdev.Provider(s)
+		s, err := vdev.Shared(o.VDevice)
+		if err != nil {
+			// The load itself fails on the same reference; say why the
+			// placement would not follow the topology if it did not.
+			applog.Warn(context.Background(), "vdevice_provider_unavailable", "vdevice", o.VDevice, "error", err)
+			return nil
 		}
-		return nil
+		return vdev.Provider(s)
 	}
 	return m.provider
 }
 
-// retireStale unloads e if its placement is still stale and nobody but the
-// caller (at most one lease) holds it. It takes gate and mu itself.
-func (m *Manager) retireStale(e *managed) {
+// retireStale unloads e if its placement is still stale and no lease other
+// than the caller's own (held: 1 from lease, 0 from release) uses it. The
+// check runs again under gate and mu, so a request that leased the endpoint
+// meanwhile keeps it; it fails on the lost device and the last release
+// retires it. It takes gate and mu itself.
+func (m *Manager) retireStale(e *managed, held int) {
 	m.gate.Lock()
 	defer m.gate.Unlock()
 	m.mu.Lock()
 	ep := e.ep
-	if m.closed || ep == nil || e.status.Leases > 1 || !ep.bound.stale() {
+	if m.closed || ep == nil || e.status.Leases > held || !ep.bound.stale() {
 		m.mu.Unlock()
 		return
 	}

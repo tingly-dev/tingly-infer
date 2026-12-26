@@ -337,3 +337,35 @@ func TestVDeviceStaleOnRelease(t *testing.T) {
 		}
 	})
 }
+
+// TestVDeviceStaleKeepsOtherLeases: a stale endpoint is never retired under
+// another request's lease; only the last release (or a request that finds
+// it unused) unloads it.
+func TestVDeviceStaleKeepsOtherLeases(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+		m, _ := simManager(t, sim, map[string]int64{"a": 8 * gib}, ModelConfig{ID: "a"})
+		defer m.Close()
+		e := m.one("a")
+		if _, err := m.acquire(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		card := m.Status()["a"].Runtime.Devices
+		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: card}); err != nil {
+			t.Fatal(err)
+		}
+		// B leases while A still holds it: B gets the stale endpoint.
+		if _, err := m.acquire(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+		m.retireStale(e, 0) // as a release would, racing B: must not retire
+		m.release(e)        // A done; B still holds it
+		if st := m.Status()["a"]; st.StaleUnloads != 0 || st.Runtime.Devices != card {
+			t.Fatalf("retired under a live lease: %+v", st)
+		}
+		m.release(e) // B done: now it goes
+		if st := m.Status()["a"]; st.StaleUnloads != 1 || st.State != "registered" {
+			t.Fatalf("last release should retire: %+v", st)
+		}
+	})
+}

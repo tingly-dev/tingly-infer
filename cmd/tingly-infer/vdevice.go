@@ -16,9 +16,11 @@ import (
 
 // runVDevice inspects simulated hardware (experimental, .design/vdevice.md):
 //
-//	tingly-infer vdevice list                 built-in profiles
-//	tingly-infer vdevice show <ref> [-json]   resolved scenario and topology
-//	tingly-infer vdevice faults <ref> [-at D] fault timeline replayed to D
+//	tingly-infer vdevice list                    built-in profiles
+//	tingly-infer vdevice show <ref> [-json]      resolved scenario and topology
+//	tingly-infer vdevice faults <ref> [-until D] fault timeline replayed to D
+//
+// The reference comes first, flags after it.
 func runVDevice(args []string, out io.Writer) error {
 	usage := errors.New("usage: tingly-infer vdevice list | show <profile|scenario.yaml> [-json] | faults <profile|scenario.yaml> [-until 1h]")
 	if len(args) == 0 {

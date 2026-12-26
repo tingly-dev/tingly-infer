@@ -788,6 +788,9 @@ func soakScenario(o options, dir string) (string, error) {
 	}
 	sc.Name, sc.Extends = cmp.Or(sc.Name, "custom")+"+soak", ""
 	if o.faultEvery > 0 {
+		if len(sc.Nodes) == 0 {
+			return "", errors.New("-vdevice scenario has no nodes")
+		}
 		devs := sc.Nodes[0].Devices
 		if len(devs) == 0 {
 			return "", errors.New("-fault-every needs a scenario with an accelerator to lose")
