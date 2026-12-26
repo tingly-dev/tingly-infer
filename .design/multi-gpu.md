@@ -420,6 +420,25 @@ curl -s localhost:<port>/metrics | grep tingly_infer_device_budget_             
 TINGLY_TEST_DEVICES=1 YZMA_LIB=$PWD/$LIB CGO_ENABLED=0 go test ./llama -run TestDevicesSurface -v   # 日志打印每个设备的 bus id
 ```
 
+切分模式、MoE 专家下放与 KV 放主机的验收（P1/P3，预期写在注释里；无 GPU 时同样的命令加 `-vdevice <profile>` 在模拟设备上运行）：
+
+```bash
+# 1. 切分模式：status 与指标中的 split_mode 是实际传给 llama.cpp 的模式
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode tensor
+curl -s localhost:<port>/healthz | jq '[.models[]?.placement | {split_mode, reason}]'   # tensor
+curl -s localhost:<port>/metrics | grep tingly_infer_placement_info                    # split_mode="tensor"
+# 自动选择：NVLink 同型号 → tensor（reason "auto: similar devices on a fast link"），PCIe → layer
+task multigpu:plan MODEL=big.gguf SPLIT_MODE=auto            # 本机设备
+task multigpu:plan MODEL=big.gguf SPLIT_MODE=auto PROFILE=2x-rtx3090-nvlink RESERVE_MIB=700
+# 2. MoE 专家下放：llama.cpp 日志出现 "buffer type overridden to CPU"，placement.cpu_experts 与 host_mib 非零
+tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -offload-layers -1 -cpu-experts -1 2>&1 | grep -m3 "overridden to CPU"
+tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -keep-alive 1h   # 单卡放不下时自动走专家档（level=offload, offload_layers=-1）
+# 3. KV 放主机：placement.kv_placement=host，逐卡 measured_mib 比默认少约 kv_mib，解码随上下文变慢
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192 -kv-placement host
+```
+
+完整命令与预期输出见项目输出目录的 `infer/multi-gpu-validation.md`；`task multigpu:test` 运行全部相关单元测试。
+
 Mac（Apple Silicon）：
 
 ```bash

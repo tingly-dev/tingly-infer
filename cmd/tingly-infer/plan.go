@@ -155,6 +155,9 @@ func runPlan(args []string, out io.Writer) error {
 	reserve := fs.Uint64("reserve-mib", 0, "per-device budget in MiB (default: detected free memory, else unknown)")
 	prefixSlots := fs.Int("prefix-slots", 0, "independent automatic KV prefix slots (0..8)")
 	asJSON := fs.Bool("json", false, "emit a stable machine-readable report")
+	fs.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split to plan: layer (default), row, tensor or auto")
+	fs.IntVar(&opts.CPUExperts, "cpu-experts", 0, "MoE models: routed experts of -1 all or N blocks in host memory")
+	fs.StringVar(&opts.KVPlacement, "kv-placement", "", "KV cache placement: device (default) or host")
 	fs.Usage = func() {
 		fmt.Fprintln(out, "usage: tingly-infer plan (-model FILE | -config FILE) [options]")
 		fmt.Fprintln(out, "Estimates weights, KV and workspace per device without loading weights.")
@@ -450,7 +453,15 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		}
 		policy := planner.Policy{NoEvict: true, SplitMode: o.SplitMode, NoTensor: planner.TensorSupport(desc.Architecture, desc.Hadamard)}
 		if o.SplitMode == planner.SplitAuto {
-			policy.Links = planner.ProbeNVLinks()
+			// Simulated devices carry their own topology; real CUDA cards
+			// report theirs through nvidia-smi.
+			if o.VDevice != "" {
+				if sim, err := vdev.Shared(o.VDevice); err == nil {
+					policy.Links = vdev.Links(sim, "")
+				}
+			} else {
+				policy.Links = planner.ProbeNVLinks()
+			}
 		}
 		if o.OffloadLayers != -1 {
 			policy.MaxLevel = planner.LevelMultiDevice
