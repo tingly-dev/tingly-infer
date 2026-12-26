@@ -69,13 +69,24 @@ func TestPredictAcrossNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(two.Devices) != 2 || two.Devices[1] != "mac2/vdevice/mtl0" || two.Decode <= one.Decode || two.Load <= one.Load {
+	if len(two.Devices) != 2 || two.Devices[1] != "mac2/vdevice/mtl0" || two.Decode <= one.Decode || two.Load >= one.Load { // each node reads its half from its own disk
 		t.Fatalf("one %+v two %+v", one, two)
 	}
 	// The pipeline's extra cost per token is the activation hop over the
 	// 10 GB/s, 10 µs Thunderbolt link.
 	if extra := two.Decode - one.Decode; extra < 10*time.Microsecond || extra > 20*time.Microsecond {
 		t.Fatalf("link cost per token %v", extra)
+	}
+	// A slow-link fault on the node link slows the pipeline hop.
+	if err := s.Inject(vdevice.Fault{Kind: vdevice.FaultSlowLink, Node: "mac1", Peer: "mac2", Factor: 1, Latency: vdevice.Duration(time.Millisecond)}); err != nil {
+		t.Fatal(err)
+	}
+	slow, err := Predict(spec, Config{Sim: s, Node: "mac1", Devices: []string{"mac1/MTL0", "mac2/MTL0"}, Shares: []uint64{0, 0}, Layers: 24, OffloadLayers: -1, FileBytes: 8e9}, 512, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := slow.Decode - two.Decode; d < time.Millisecond {
+		t.Fatalf("slow link added %v per token", d)
 	}
 	if _, err := Predict(spec, Config{Sim: s, Devices: []string{"mac9/MTL0"}, Shares: []uint64{0}, FileBytes: 1}, 1, 1); err == nil {
 		t.Fatal("unknown device accepted")

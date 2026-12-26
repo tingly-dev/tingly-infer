@@ -233,12 +233,6 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	}
 	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	e.batch.e = e
-	var disk float64
-	for _, n := range topo.Nodes {
-		if n.ID == cpu.Node {
-			disk = n.Disk
-		}
-	}
 	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
 
 	var held []*vdevice.Allocation
@@ -282,7 +276,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 
 	// Loading reads the weights from disk and initializes every device.
 	// Memory is claimed first, so a load that cannot fit fails at once.
-	load := seconds(float64(cfg.FileBytes)/disk) + time.Duration(len(devices))*deviceInit
+	load := loadTime(cfg.FileBytes, e.segs, topo, len(devices))
 	act := cfg.Sim.Engine(cfg.Tag, e.ids, vdevice.PhaseLoad)
 	if act.Crash {
 		return fail(e.crash())
@@ -384,6 +378,7 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLa
 				}
 			}
 		}
+		segs[i].linkA, segs[i].linkB = a, b
 		for _, l := range links {
 			if (l.A == a && l.B == b) || (l.B == a && l.A == b) {
 				if l.Bandwidth > 0 {
@@ -441,6 +436,23 @@ func layout(cfg Config, devices []vdevice.DeviceState, cpu vdevice.DeviceState, 
 		parallelize(segs[:len(devices)], float64(max(cfg.Layers, 1))*reductions*onDevice, links)
 	}
 	return segs, ids
+}
+
+// loadTime is reading the weights and initializing the devices. Every node
+// reads its own share of the layers from its own disk, in parallel, so a
+// pipeline across machines loads as fast as its slowest node.
+func loadTime(fileBytes uint64, segs []segment, topo vdevice.Topology, devices int) time.Duration {
+	share := map[string]float64{}
+	for _, sg := range segs {
+		share[nodeOf(sg.id)] += sg.frac
+	}
+	var read time.Duration
+	for _, n := range topo.Nodes {
+		if f := share[n.ID]; f > 0 && n.Disk > 0 {
+			read = max(read, seconds(f*float64(fileBytes)/n.Disk))
+		}
+	}
+	return read + time.Duration(devices)*deviceInit
 }
 
 // nodeOf is the node of a device ID (node/vdevice/stable).
@@ -537,11 +549,7 @@ func (e *engine) adjusted() []segment {
 			segs[i].flops *= v
 		}
 		if i < len(segs)-1 {
-			a, b := segs[i].id, segs[i+1].id
-			if na, nb := nodeOf(a), nodeOf(b); na != nb {
-				a, b = na, nb
-			}
-			f, extra := e.cfg.Sim.LinkSpeed(a, b)
+			f, extra := e.cfg.Sim.LinkSpeed(segs[i].linkA, segs[i].linkB)
 			segs[i].linkBW *= f
 			segs[i].linkLt += extra
 		}

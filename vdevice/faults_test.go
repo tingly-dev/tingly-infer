@@ -239,3 +239,33 @@ faults:
 		}
 	}
 }
+
+func TestNodeJoinKeepsDeviceFaults(t *testing.T) {
+	sc, err := Load([]byte(`
+extends: 2x-rtx4090-pcie4
+faults:
+  - {kind: device-lost, device: CUDA0, at: 1s}
+  - {kind: device-lost, device: CUDA1, at: 1s, for: 2s}
+  - {kind: node-leave, node: local, at: 2s, for: 3s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := MustNew(sc)
+		time.Sleep(4 * time.Second) // CUDA1's return comes while the node is away
+		if _, lost, _ := s.Device("CUDA1"); !lost {
+			t.Fatal("CUDA1 returned on a gone node")
+		}
+		time.Sleep(2 * time.Second) // node joins
+		if _, lost, _ := s.Device("CUDA0"); !lost {
+			t.Fatal("node-join revived a device lost for good")
+		}
+		if _, lost, _ := s.Device("CUDA1"); lost {
+			t.Fatal("CUDA1 did not come back with its node")
+		}
+		if _, lost, _ := s.Device("CPU"); lost {
+			t.Fatal("CPU did not come back with its node")
+		}
+	})
+}

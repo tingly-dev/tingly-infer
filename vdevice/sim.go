@@ -97,6 +97,7 @@ type devState struct {
 	id       string
 	kind     string
 	lost     bool
+	away     bool   // lost because its node left; the node's join brings it back
 	gen      uint64 // bumped on loss, invalidating older allocations and reverts
 	used     uint64
 	external uint64
@@ -303,6 +304,11 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 	case FaultDeviceReturn:
 		if !d.lost {
 			s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: "not lost"})
+			return
+		}
+		if d.node.gone {
+			d.away = true // comes back with its node
+			s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: "node gone; returns with it"})
 			return
 		}
 		d.lost = false
@@ -945,7 +951,12 @@ func (s *Sim) applyNode(f Fault, at time.Duration) {
 		n.gone, n.pressure = true, 0
 		n.gen++
 		for _, d := range all {
-			d.lost, d.used, d.external, d.oom = true, 0, 0, 0
+			// A device already lost keeps its own fate (and a pending return,
+			// which then waits for the node, see FaultDeviceReturn).
+			if d.lost {
+				continue
+			}
+			d.lost, d.away, d.used, d.external, d.oom = true, true, 0, 0, 0
 			d.gen++
 		}
 		s.epoch++
@@ -960,7 +971,9 @@ func (s *Sim) applyNode(f Fault, at time.Duration) {
 		}
 		n.gone = false
 		for _, d := range all {
-			d.lost = false
+			if d.away {
+				d.lost, d.away = false, false
+			}
 		}
 		s.epoch++
 		s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Free: u(s.hostFree(n))})

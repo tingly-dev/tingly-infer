@@ -1,7 +1,6 @@
 package sim
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"time"
@@ -44,13 +43,7 @@ func Predict(spec model.Spec, cfg Config, prompt, output int) (Prediction, error
 	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
 	segs := e.adjusted()
-	var disk float64
-	for _, n := range topo.Nodes {
-		if n.ID == cpu.Node {
-			disk = n.Disk
-		}
-	}
-	p := Prediction{Devices: e.ids, Load: seconds(float64(cfg.FileBytes)/cmp.Or(disk, 2e9)) + time.Duration(len(devices))*deviceInit}
+	p := Prediction{Devices: e.ids, Load: loadTime(cfg.FileBytes, e.segs, topo, len(devices))}
 	p.TTFT = e.work.prefill(segs, prompt, 0) + e.work.decode(segs, prompt)
 	var sum time.Duration
 	for i := range output {

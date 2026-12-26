@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -93,7 +94,14 @@ func runVDevicePredict(args []string, out io.Writer) error {
 // predictDevices resolves -devices against the simulated topology.
 func predictDevices(s *vdevice.Sim, node, spec string) ([]string, error) {
 	topo := s.Topology()
-	node = cmp.Or(node, topo.Nodes[0].ID)
+	if len(topo.Nodes) == 0 {
+		return nil, errors.New("every node of the scenario has left")
+	}
+	if node == "" {
+		node = topo.Nodes[0].ID
+	} else if !slices.ContainsFunc(topo.Nodes, func(n vdevice.NodeState) bool { return n.ID == node }) {
+		return nil, fmt.Errorf("node %q is not in the topology (unknown or gone)", node)
+	}
 	var accel []vdevice.DeviceState
 	for _, d := range topo.Devices {
 		if d.Kind != vdevice.KindCPU {
@@ -145,7 +153,7 @@ func runVDeviceCalibrate(args []string, out io.Writer) error {
 	file := fs.String("measurements", "", "calibration YAML (vdevice.Calibration) instead of -from")
 	scenario := fs.String("scenario", "", "base profile or scenario file (required with -from)")
 	node := fs.String("node", "", "node of the measured device (default the first)")
-	device := fs.String("device", "", "measured device's engine name, or CPU (default from the report: its GPU, else CPU)")
+	device := fs.String("device", "", "measured device's engine name in the scenario, e.g. CUDA0 or MTL0 (default CPU; a report names its GPU by marketing name, not engine name, and does not say whether it ran there)")
 	modelPath := fs.String("model", "", "GGUF the measurements ran (header only; required with -from)")
 	output := fs.String("out", "", "write the calibrated scenario here (default: print it)")
 	if err := fs.Parse(args); err != nil {
@@ -250,9 +258,6 @@ func runVDeviceCalibrate(args []string, out io.Writer) error {
 // decode speed at its mean position, every TTFT prompt and the load time.
 func calibrationFromReport(rep evalperf.Report, path string) vdevice.Calibration {
 	c := vdevice.Calibration{Source: filepath.Base(path)}
-	if g := rep.Fingerprint.Hardware.GPU; g != "" && g != "none" {
-		c.Device, _, _ = strings.Cut(g, ",")
-	}
 	d := rep.Dimensions
 	if d.Decode.DecodeTPS.Median > 0 {
 		c.Measurements = append(c.Measurements, vdevice.Measurement{Kind: vdevice.MeasureDecode, Tokens: d.Decode.PromptTokens + d.Decode.MaxTokens/2, TokensPerSecond: d.Decode.DecodeTPS.Median})
@@ -298,4 +303,11 @@ func calibrated(sc vdevice.Scenario, dev vdevice.DeviceState, fit sim.Fit, c vde
 	return out
 }
 
-func round3(v float64) float64 { return float64(int(v*1000+0.5)) / 1000 }
+// round3 keeps three decimals but never rounds a fitted value down to 0,
+// which a scenario reads as "use the default".
+func round3(v float64) float64 {
+	if v <= 0 {
+		return v
+	}
+	return max(math.Round(v*1000)/1000, 0.001)
+}

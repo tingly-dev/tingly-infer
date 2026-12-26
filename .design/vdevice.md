@@ -303,7 +303,7 @@ synctest.Test(t, func(t *testing.T) {
 
 ### 9.4 校准
 
-**V4 已实现**。输入是公开类型 `vdevice.Calibration`（YAML/JSON：基础场景、节点、设备或 `CPU`、GGUF、来源、测量列表；测量种类 `decode`（某上下文位置的 tok/s）、`ttft`（某长度提示的首 token 毫秒数）、`load`（加载毫秒数））；`tingly-infer vdevice calibrate -from <eval-perf 报告> -scenario <base> -model <gguf>` 把报告转换成同样的测量（解码中位数在平均位置、每个 TTFT 档、冷启动的加载时间，设备取报告的 GPU，否则 CPU；拒绝模拟报告），也可以 `-measurements cal.yaml` 直接给出用别的工具测到的数字。
+**V4 已实现**。输入是公开类型 `vdevice.Calibration`（YAML/JSON：基础场景、节点、设备或 `CPU`、GGUF、来源、测量列表；测量种类 `decode`（某上下文位置的 tok/s）、`ttft`（某长度提示的首 token 毫秒数）、`load`（加载毫秒数））；`tingly-infer vdevice calibrate -from <eval-perf 报告> -scenario <base> -model <gguf>` 把报告转换成同样的测量（解码中位数在平均位置、每个 TTFT 档、冷启动的加载时间；设备缺省为 CPU，GPU 运行用 `-device CUDA0` 等指明，因为报告只有 GPU 的商品名，也不记录是否在 GPU 上跑；拒绝模拟报告），也可以 `-measurements cal.yaml` 直接给出用别的工具测到的数字。
 
 拟合（[calibrate.go](../internal/backend/sim/calibrate.go)，各项取中位数）：
 - 解码按带宽受限：`内存效率 = (权重 + 该位置的 KV) / (峰值带宽 × 每 token 时间)`；
@@ -367,7 +367,7 @@ synctest.Test(t, func(t *testing.T) {
 | **V1 模拟引擎（已完成）** | `internal/backend/sim`：roofline 时序、设备时间线排队、模拟 State（前缀/会话命中缩短预填充、KV 卸载载荷）、账本扣费、真实占用与 OOM 回滚、DeviceMemory、加载时间；`CPUOptions.VDevice`、`-vdevice`、`spec.runtime.vdevice`、`infer.RegisterVDevice`；`script/limit --vdevice`；#187 的规划器层级与 Manager 回退顺序在 profile 上的测试（`internal/placement/profiles_test.go`、`internal/runtime/vdevice_engine_test.go`），含 OOM 与丢卡 | 引擎单测（synctest 精确时长）；limit 在 2×4090 上 5/6 通过（memory 的磁盘溢出见证见 §9.2）；Manager 在 2×4090、3090+4060 上的回退顺序、OOM 回滚、丢卡后重新放置 | V0 |
 | **V2 故障与合批（已完成）** | 引擎故障 `slow-load`/`hang-load`/`worker-crash`/`worker-hang`、context/decode 阶段 `oom`，设备/链路故障 `throttle`/`slow-link`，`afterSteps` 触发（`Sim.Engine`/`Speed`/`LinkSpeed`）；引擎内步合并的合批收益；隔离 worker 运行 sim（宿主 `Sim` 记账、worker 计时、按生命周期计数）；`MemoryPressurePolicy.VDevice`；`output` 长度区间；limit 的 memory 预算修正与 `oom-recovery`/`worker-crash`/`slow-device` | 设备 OOM、worker 崩溃/卡死的恢复路径有可重复测试（`internal/backend/sim/faults_test.go`、`internal/runtime/vdevice_engine_test.go`、`vdevice_isolation_test.go`）；limit `--vdevice 2x-rtx4090-pcie4` 9/9 通过 | V1 |
 | **V3 接入统一抽象（已完成）** | `placement.Topology/Provider` 与 `internal/vdevice.Provider`；Manager 按纪元使失效放置卸载并重新放置（`binding`、`StaleUnloads`）；`setup.Plan` 与规划器在全部 profile 上的表驱动黄金测试；`plan -vdevice`、`eval-perf -vdevice`（`sim` 引擎、拒绝混比）、`vdevice list|show|faults`；limit `device-lost`；soak `-vdevice -fault-every` | 2×4090 上丢卡后实例迁到另一张卡（`TestVDeviceStaleOnRelease`、淘汰黄金轨迹）；limit `device-lost` 通过；soak 带周期性丢卡通过 | V2 |
-| **V4 多机与校准（已完成）** | `node-leave`/`node-join`/`partition`（成员进拓扑与纪元，`ErrNodeGone`/`ErrUnreachable`）；模拟引擎的放置可以跨节点（`node/NAME`，节点链路承载激活，缺省 1 GbE）；`sim.Predict` 与 `vdevice predict`；`vdevice.Calibration`、`sim.Calibrate` 与 `vdevice calibrate`（吃 eval-perf 报告）；节点 `cpuEfficiency`；内置 `mac-m2max-64g` 由真实基线校准 | 节点故障、跨节点流水线与分区失败有测试；合成测量能被拟合回原效率；M2 Max CPU 基线校准误差记录在 HISTORY | V3 |
+| **V4 多机与校准（已完成）** | `node-leave`/`node-join`/`partition`（成员进拓扑与纪元，`ErrNodeGone`/`ErrUnreachable`）；模拟引擎的放置可以跨节点（`node/NAME`，节点链路承载激活，缺省 1 GbE；每个节点从自己的磁盘并行读自己那份层，加载时间取最慢的节点，符合 MLX 分布式各机各读分片 **[推断]**，llama RPC 由主机推权重时会更慢）；`sim.Predict` 与 `vdevice predict`；`vdevice.Calibration`、`sim.Calibrate` 与 `vdevice calibrate`（吃 eval-perf 报告）；节点 `cpuEfficiency`；内置 `mac-m2max-64g` 由真实基线校准 | 节点故障、跨节点流水线与分区失败有测试；合成测量能被拟合回原效率；M2 Max CPU 基线校准误差记录在 HISTORY | V3 |
 
 V0–V4 已全部完成。未做、按需再选的：`expect` 断言段与 `vdevice run`（Go 测试与 limit/soak 的检查已覆盖同样的断言）、`when`/`probability` 触发、预填充分块、`Responder` 接口、原生 `ggml`/`host` 提供者（multi-gpu P0b）。GPU 与多卡 profile 的校准等真机 eval-perf 报告；Manager 的跨节点放置属于 multi-gpu P2，届时 vdevice 的多节点拓扑与 `predict` 可直接作为它的测试台。
 

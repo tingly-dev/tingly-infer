@@ -73,6 +73,19 @@ func TestVDeviceCalibrationPieces(t *testing.T) {
 	if first, _ := predictDevices(s, "mac3", ""); len(first) != 1 || first[0] != "MTL0" {
 		t.Fatal(first)
 	}
+	if _, err := predictDevices(s, "mac9", ""); err == nil {
+		t.Fatal("unknown node accepted")
+	}
+	solo := vdevice.MustNew(vdevice.MustProfile("cpu-laptop-16g"))
+	if err := solo.Inject(vdevice.Fault{Kind: vdevice.FaultNodeLeave, Node: solo.Topology().Nodes[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := predictDevices(solo, "", ""); err == nil {
+		t.Fatal("no live node accepted")
+	}
+	if round3(0.0003) != 0.001 || round3(0.61256) != 0.613 || round3(0) != 0 {
+		t.Fatal(round3(0.0003), round3(0.61256))
+	}
 	var b bytes.Buffer
 	if err := runVDevice([]string{"calibrate"}, &b); err == nil {
 		t.Fatal("calibrate without input accepted")

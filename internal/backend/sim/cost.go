@@ -70,6 +70,9 @@ type segment struct {
 	flops  float64 // achieved FLOP/s
 	linkBW float64 // to the next segment
 	linkLt time.Duration
+	// linkA/linkB name the link to the next segment as the scenario does:
+	// the two devices, or their nodes across machines without a direct link.
+	linkA, linkB string
 	// parallel marks a member of a row/tensor stage: consecutive parallel
 	// segments run at once and the stage costs its slowest member plus
 	// syncs reductions per token over syncBW/syncLt.
