@@ -17,7 +17,7 @@
 
 约束：
 
-- **未正式发布，允许破坏性变更**（用户 2026-12-26）。现有 `CPUOptions.GPULayers/GPUDevice/GPUSplit/GPUSplitMode`、`LlamaGPUs`、`setup.Host`、`ModelPlan` 都可以被新类型替换，不保留兼容层；正式发布时用户会另行通知。TB 侧随之调整。
+- **未正式发布，允许破坏性变更**，规则见 [AGENTS.md](../AGENTS.md#保持架构边界)。现有 `CPUOptions.GPULayers/GPUDevice/GPUSplit/GPUSplitMode`、`LlamaGPUs`、`setup.Host`、`ModelPlan` 都可以被新类型替换，不保留兼容层；正式发布时用户会另行通知。TB 侧随之调整。
 - 单二进制、`CGO_ENABLED=0`。公开后端契约仍按用户决定推迟，下文“引擎能力”与“设备提供者”是内部接口。
 - 并行、逐步推进，不追求一次支持所有模式。
 - TB MVP：模型卡只显示能否运行；`max_loaded` 0、按需加载、空闲 5 分钟卸载、内存压力下驱逐空闲模型。
@@ -108,7 +108,7 @@ Deployment(model=X, replicas=2, anti-affinity=node)
 
 - **Partition（切分）**：树节点：`none` | `layer(ratios)` | `tensor(ratios)` | `expert(rule)` | `sequence(blocks)`，子节点为更低层级的切分。
 - **DeviceGroup（设备组）**：切分节点作用的有序设备列表；约束（同后端、是否允许 CPU 尾部、是否跨节点）来自引擎能力与 Policy。
-- **Placement（放置）**：一个实例的完整落位：切分树 + 卸载深度 + KV 放置与层级 + 阶段（预填充/解码/草稿）与组件的子放置 + 拓扑纪元。它是运行时执行的值，也是状态报告的值。
+- **Placement（放置）**：一个实例的完整落位：切分树（部分卸载表达为设备组末尾的 CPU 段）+ 张量规则（专家下放等，名称模式 → 设备）+ KV 放置与层级 + 阶段（预填充/解码/草稿）与组件的子放置 + 拓扑纪元。它是运行时执行的值，也是状态报告的值。
 - **Deployment（部署）**：一个模型 ID 的副本数、每副本的 Placement、反亲和与故障域规则。
 - **Plan（规划）**：输入 Demand、拓扑快照、账本剩余、已加载实例与 Policy，输出 Fit 与按 Cost 排序的候选 Placement。安装前与加载时调用同一个函数，只是拓扑快照来自不同提供者（安装前常为 `host` 加静态探测，加载时为 `ggml`/`mlx`，测试时为 `vdevice`）。
 
@@ -136,7 +136,7 @@ vdevice（模拟设备，放在 infer 库，类似 TB 的 vmodel，用于推理�
 
 ### 3.7 Go 类型草案
 
-名称与字段待讨论，只示意形状。允许直接替换现有 GPU 字段。
+名称与字段待讨论，只示意形状。
 
 ```go
 // 根包 infer
@@ -175,16 +175,21 @@ type Partition struct {
     Kind     string   // none, layer, tensor, expert, sequence
     Devices  []string
     Ratios   []float64
-    Rule     string
     Children []Partition
 }
+// 卸载深度不单独用整数表达：部分卸载是一个 layer 切分，其设备组末尾是 CPU 设备，
+// Ratios 给出各段层数；专家下放与组件内张量放置用 Rules（张量名模式 → 设备）。
+type TensorRule struct {
+    Pattern string // e.g. experts of blocks 20..47
+    Device  string
+}
 type Placement struct {
-    Epoch     uint64
-    Root      Partition
-    GPULayers int
-    KV        string // follow, host, tiered
-    Draft     *Placement
-    Prefill   *Placement // nil = same as decode
+    Epoch      uint64
+    Root       Partition
+    Rules      []TensorRule
+    KV         string                // follow, host, tiered
+    Components map[string]*Placement // mmproj, draft, text-encoder ...; nil = with the main model
+    Prefill    *Placement            // nil = same as decode
 }
 type PlacementPolicy struct {
     Devices   []string
@@ -279,7 +284,7 @@ type DeviceFit struct {
 
 ## 6. 现状缺口（main 5f7c0db）
 
-与取舍无关，无论选哪条路线都要先处理：
+与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**；main 前进后，开工前需要重新确认：
 
 1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `GPULayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
 2. **自动放置没有部分卸载降级**：`choosePlacement` 只有“全放下”或报错（[placement.go](../internal/runtime/placement.go)）。
@@ -309,7 +314,7 @@ nvidia-smi topo -m                                       # NVLink / PIX / PHB / 
 nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,memory.used --format=csv
 tingly-infer plan -model big.gguf -lib $LIB -gpu-layers -1 -context 8192 -json
 tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -context 8192   # 自动放置
-curl -s localhost:<port>/healthz | jq '.placement'                    # 估算 vs 实测
+curl -s localhost:<port>/healthz | jq '[.models[]?.placement]'       # 逐卡 estimated_mib / measured_mib
 tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -gpu-split 1,1
 tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -gpu-split 1,1 -gpu-split-mode row
 TINGLY_TEST_GPUS=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
