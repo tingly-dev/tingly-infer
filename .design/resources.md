@@ -206,7 +206,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **主设备与输出层**：b13368 的 `main_gpu` 只在 `split_mode=none` 时决定整模型所在的设备（行切分下还放中间结果，tensor 模式忽略）。Infer 把选中的设备列表直接传给 `devices`，单卡时列表只有一张、`MainGPU` 固定为 0，多卡时用 layer/row/tensor，所以不需要单独的主设备选项：要换主设备就换 `-devices` 的顺序或单卡名称。输出层（`output.weight` 与最终范数）计入 `n_gpu_layers`：全部卸载或部分卸载时它先上设备，层切分时落在最后一张卡上（llama.cpp 按 `tensor_split` 把 `n_layer+1` 个位置连续切分）。[逐层估算](#逐层估算)的精确布局已经按此把 `OutputBytes` 记到最后一张卡，大词表模型因此在最后一张卡上占用更多；需要把输出层单独放到别处时可用 `-override-tensor 'output\.weight=CPU'` 之类的通用规则。
 
-**验证**：`TestOwnKVPlacementLive`（真实 b13368 CPU 库，`offload_kqv` 随选项变化并能解码）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
+**验证**：`TestOwnKVPlacementLive`（以真实 b13368 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
 
 ## 容量规划
 
