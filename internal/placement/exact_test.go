@@ -26,7 +26,7 @@ func TestDeviceMiBFollowsLlamaAssignment(t *testing.T) {
 		t.Fatal("split", got)
 	}
 	// n=2: the output layer goes first, then the last block.
-	if d.LayeredMiB(1) != 300 || d.LayeredMiB(2) != 400 || d.LayeredMiB(5) != 700 || d.LayeredMiB(9) != 700 || d.LayeredMiB(0) != 0 {
+	if d.LayeredMiB(1) != 300 || d.LayeredMiB(2) != 400 || d.LayeredMiB(5) != 700 || d.LayeredMiB(9) != 700 || d.LayeredMiB(0) != 0 || d.LayeredMiB(-1) != 700 {
 		t.Fatal("layered", d.LayeredMiB(1), d.LayeredMiB(2))
 	}
 	if got := d.DeviceMiB(2, nil); !slices.Equal(got, []uint64{410}) {

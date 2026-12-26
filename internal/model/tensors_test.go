@@ -143,3 +143,25 @@ func TestReadWeightsReal(t *testing.T) {
 		t.Fatalf("tensor bytes %d vs file %d", stored, st.Size())
 	}
 }
+
+func TestMaxUintArray(t *testing.T) {
+	enc := func(vs ...any) []byte {
+		var b bytes.Buffer
+		for _, v := range vs {
+			if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return b.Bytes()
+	}
+	// A per-layer feed_forward_length array reads as its widest layer.
+	r := ggufReader{b: enc(uint32(4), uint64(3), uint32(8192), uint32(14336), uint32(4096), uint32(7))}
+	if v := r.maxUint(9); v != 14336 || r.err != nil || r.u32() != 7 {
+		t.Fatal(v, r.err)
+	}
+	// A string array is skipped and reads as zero.
+	r = ggufReader{b: enc(uint32(8), uint64(1), uint64(2), []byte("ab"), uint32(7))}
+	if v := r.maxUint(9); v != 0 || r.err != nil || r.u32() != 7 {
+		t.Fatal(v, r.err)
+	}
+}

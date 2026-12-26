@@ -67,6 +67,15 @@ func TestFitCapacityTensors(t *testing.T) {
 	if n, _ := FitCapacity(c, []uint64{1, 1}, []uint64{budget[0], budget[0]}, 1); n < 1 {
 		t.Fatal("the split fits", n)
 	}
+	// A fixed partial depth charges only the offloaded blocks' KV.
+	p := EstimateCapacity(qwen05BBytes, qwen05BWeights(), CPUOptions{Context: 1024, Parallel: 1, OffloadLayers: 7})
+	if _, kv := DeviceParts(p, []uint64{1}); kv[0] < 0.24 || kv[0] > 0.26 {
+		t.Fatal("partial KV share", kv)
+	}
+	// The ledger charges exact device weights for a full offload too.
+	if got := partialWeightBytes("", qwen05BWeights(), CPUOptions{OffloadLayers: -1}); got != 525120000 {
+		t.Fatal("ledger weights", got)
+	}
 }
 
 // TestExactDemandOnVDeviceProfile places a 70B-class Q4 tensor table (80

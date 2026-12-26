@@ -277,9 +277,12 @@ func DeviceParts(c CapacityEstimate, ratios []uint64) (weights []uint64, kv []fl
 		layers := d.Layers + 1
 		w := placement.Demand{BlockBytes: d.BlockBytes, OutputBytes: d.OutputBytes, Layers: d.Layers}.DeviceMiB(layers, ratios)
 		one := placement.Demand{BlockBytes: d.BlockBytes, OutputBytes: d.OutputBytes, Layers: d.Layers, KVMiB: 1 << 20}.DeviceMiB(layers, ratios)
+		// A fixed partial depth keeps only d.Layers of the blocks, so
+		// their KV is that share of the whole model's per-slot KV.
+		scale := float64(d.Layers) / float64(len(c.weights.Blocks))
 		for i := range ratios {
 			weights[i] = w[i] + ceilDiv(fixed*ratios[i], sum)
-			kv[i] = float64(one[i]-w[i]) / float64(1<<20)
+			kv[i] = float64(one[i]-w[i]) / float64(1<<20) * scale
 		}
 		return weights, kv
 	}

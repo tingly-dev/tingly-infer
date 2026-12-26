@@ -51,10 +51,15 @@ func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) placement.D
 	return Demand(EstimateCapacity(fileBytes, spec, o), blocks)
 }
 
-// partialWeightBytes is the checkpoint share a partial offload of
-// o.OffloadLayers keeps on devices, or zero when every layer is offloaded. The
+// partialWeightBytes is the checkpoint share an offload of o.OffloadLayers
+// keeps on devices, or zero to charge the whole file. With a tensor table it
+// is the exact device weight of any offload (-1 or N), which leaves token
+// embeddings on the host; otherwise only a partial offload is scaled. The
 // VRAM ledger charges it instead of the whole file.
 func partialWeightBytes(path string, spec model.Spec, o CPUOptions) uint64 {
+	if exactWeights(spec) && (o.OffloadLayers == -1 || o.OffloadLayers > 0) {
+		return EstimateCapacity(0, spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
+	}
 	if o.OffloadLayers <= 0 || spec.KV.Blocks == 0 || uint64(o.OffloadLayers) >= spec.KV.Blocks {
 		return 0
 	}

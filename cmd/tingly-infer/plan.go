@@ -636,16 +636,24 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 			r, total = ratios[i], sum
 		}
 		part := func(n uint64) uint64 { return ceilDiv(n*r, total) }
-		totalBytes := part(c.WeightBytes+c.ProjectorBytes+c.AdapterBytes) + part(c.KVBytesPerSlot)*uint64(c.Contexts) + c.WorkspaceBytes
+		weightBytes, kvPart := part(c.WeightBytes), part
+		if c.WeightSource == "tensors" {
+			// Per-layer split: the output layer sits on the last device, so
+			// weights and KV do not follow the ratio.
+			fixedMiB := ceilDiv((c.ProjectorBytes+c.AdapterBytes+1<<20-1)>>20*r, total)
+			weightBytes = (weightsMiB[i] - min(fixedMiB, weightsMiB[i])) << 20
+			kvPart = func(n uint64) uint64 { return uint64(float64(n)*kvShare[i] + 0.999999) }
+		}
+		totalBytes := weightBytes + part(c.ProjectorBytes+c.AdapterBytes) + kvPart(c.KVBytesPerSlot)*uint64(c.Contexts) + c.WorkspaceBytes
 		out = append(out, planDevice{
 			Name:            v.Name,
 			Theoretical:     v.Theoretical,
-			WeightsBytes:    part(c.WeightBytes),
+			WeightsBytes:    weightBytes,
 			ProjectorBytes:  part(c.ProjectorBytes),
 			AdapterBytes:    part(c.AdapterBytes),
-			KVBytesPerToken: part(c.KVBytesPerToken),
-			KVBytesPerSlot:  part(c.KVBytesPerSlot),
-			KVBytes:         part(c.KVBytesPerSlot) * uint64(c.Contexts),
+			KVBytesPerToken: kvPart(c.KVBytesPerToken),
+			KVBytesPerSlot:  kvPart(c.KVBytesPerSlot),
+			KVBytes:         kvPart(c.KVBytesPerSlot) * uint64(c.Contexts),
 			WorkspaceBytes:  c.WorkspaceBytes,
 			TotalBytes:      totalBytes,
 			TotalMiB:        weightsMiB[i] + uint64(float64(c.KVMiBPerSlot)*kvShare[i]+0.999999)*uint64(c.Contexts) + c.WorkspacePerContext()*uint64(c.Contexts),

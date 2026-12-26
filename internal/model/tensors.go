@@ -146,8 +146,9 @@ func ReadWeights(header []byte, fileSize uint64, arch string) (*Weights, error) 
 		switch {
 		case key == "general.alignment" && typ == 4:
 			align = uint64(r.u32())
-		case (key == arch+".feed_forward_length" || key == arch+".attention.head_count") && typ <= 12 && typ != 8 && typ != 9 && typ != 7:
-			v := r.uint(typ)
+		case (key == arch+".feed_forward_length" || key == arch+".attention.head_count") && typ <= 12 && typ != 8 && typ != 7:
+			// Per-layer widths are arrays: keep the widest layer.
+			v := r.maxUint(typ)
 			if strings.HasSuffix(key, "head_count") {
 				heads = v
 			} else {
@@ -343,6 +344,29 @@ func (r *ggufReader) uint(typ uint32) uint64 {
 	v := binary.LittleEndian.Uint64(s)
 	if typ == 12 {
 		return uint64(math.Float64frombits(v))
+	}
+	return v
+}
+
+// maxUint reads an integer scalar, or the largest element of a numeric
+// array, of metadata type typ. Other arrays are skipped and read as zero.
+func (r *ggufReader) maxUint(typ uint32) uint64 {
+	if typ != 9 {
+		return r.uint(typ)
+	}
+	start := r.p
+	et, n := r.u32(), r.u64()
+	if r.err != nil {
+		return 0
+	}
+	if et >= 13 || et == 7 || ggufScalar[et] == 0 || n > uint64(len(r.b)) {
+		r.p = start
+		r.skip(9, 0)
+		return 0
+	}
+	var v uint64
+	for i := uint64(0); i < n && r.err == nil; i++ {
+		v = max(v, r.uint(et))
 	}
 	return v
 }

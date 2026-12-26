@@ -114,13 +114,17 @@ func (d Demand) Total() uint64 { return d.LayerMiB + d.FixedMiB + d.KVMiB + d.Wo
 // Exact reports whether per-layer sizes from the tensor table are known.
 func (d Demand) Exact() bool { return d.Layers > 0 && len(d.BlockBytes) == d.Layers }
 
-// LayeredMiB is the layer weights on devices for n_gpu_layers = n. With
+// LayeredMiB is the layer weights on devices for n_gpu_layers = n (negative
+// means every layer). With
 // exact sizes that is the output layer plus the last n-1 repeating layers;
 // otherwise n of d.Layers repeating layers with 20 percent slack for uneven
 // blocks, matching the Metal planner.
 func (d Demand) LayeredMiB(n int) uint64 {
 	if d.Exact() {
-		if n <= 0 {
+		if n < 0 {
+			n = d.Layers + 1 // -1: every layer
+		}
+		if n == 0 {
 			return 0
 		}
 		var b uint64

@@ -158,6 +158,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 - **KV**：每 token 字节按 `spec.KV.BytesPerToken(kv_type)`（含 KV 量化），乘对齐到 256 的上下文和上下文数（parallel + sessions + prefix 槽 + 批处理适配器私有上下文）；按重复层均分并随层上设备，输出层没有 KV。滑窗层（SWA）与混合/循环层仍按稠密注意力计，结果偏保守。
 - **计算缓冲区**：每个上下文 `4 B × ubatch × (n_vocab + 4·n_embd + 2·n_ff)`，ubatch 取 llama.cpp 默认 512（文本上下文实际用 256），下限 256 MiB。假定 b13368 在 GPU 后端自动开启 flash attention，不计 KQ 分数矩阵。它是估算，用 `measured_mib` 校准。
 - **回退**：张量表不可解析、层数与 `block_count` 不一致或 CPU 加载时，沿用文件大小与 20% 折算（`weight_source: file`）。
+- **账本**：有张量表时 `partialWeightBytes` 对任何卸载（-1 或 N）都返回设备权重，账本、隔离 worker 预留与模拟引擎按它扣费，不再把留在主机的词嵌入算进设备。`ResidentWeightBytes`/`TotalBytes` 包含主机上的权重（词嵌入与未卸载层），是主机加设备的总量。
 
 **验证**　`TestReadWeightsClassifies`（合成头：绑定输出头、专家/共享专家/路由、未知类型按偏移间隔）、`TestReadWeightsReal`（`TINGLY_QWEN`：本地 Qwen2.5-0.5B Q8_0/Q4_K_M、Qwen3-0.6B、SmolLM2-135M 的张量字节与文件数据段相差不超过 8 MiB）、`TestDeviceMiBFollowsLlamaAssignment`、`TestPlanExactLayers`、`TestPlanExactSplitAvoidsOverflow`、`TestEstimateCapacityTensors`、`TestFitCapacityTensors` 与 vdevice 双 4090 配置上的 `TestExactDemandOnVDeviceProfile`。实卡上的 `measured_mib` 对照待用户多卡机器验收（命令见[多设备 §7](multi-gpu.md#7-风险与验证)）。
 
