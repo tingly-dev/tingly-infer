@@ -1,8 +1,8 @@
 # 多设备与多机推理
 
-> 状态：**讨论中，未实现**。本文只记录我们要决定和构建的内容：正交维度、抽象、取舍决策、分阶段、现状缺口和待定问题。模式原理、通信量与外部系统的调研见[多设备模式调研](../.research/multi-device-modes.md)，现有引擎能做到哪一步见[引擎能力映射](../.research/multi-device-engines.md)。实现上的限制只影响分阶段，不用来删减方案。
+> 状态：**单节点子集实现中**：P0a（层切分、自动放置、部分卸载）与 llama.cpp 切分模式（layer/row/tensor/auto，§6 末）已落地；其余仍在讨论。本文只记录我们要决定和构建的内容：正交维度、抽象、取舍决策、分阶段、现状缺口和待定问题。模式原理、通信量与外部系统的调研见[多设备模式调研](../.research/multi-device-modes.md)，现有引擎能做到哪一步见[引擎能力映射](../.research/multi-device-engines.md)。实现上的限制只影响分阶段，不用来删减方案。
 >
-> 已落地、相关的部分：[多卡分层](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分)、[容量规划](resources.md#容量规划)、[多实例调度](lifecycle.md#多实例调度)、[故障隔离](isolation.md)。
+> 已落地、相关的部分：[多卡分层](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[切分模式](resources.md#切分模式)、[容量规划](resources.md#容量规划)、[多实例调度](lifecycle.md#多实例调度)、[故障隔离](isolation.md)。
 
 ## 1. 问题、场景与约束
 
@@ -334,7 +334,7 @@ type DeviceFit struct {
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
    **部分处理**：`infer.Device.ID` 已就位，预探测的设备 ID 用 PCI 总线号（nvidia-smi 归一为 ggml 的 `0000:01:00.0` 形式，amdgpu 取 sysfs 链接）；运行库枚举仍为 `后端/名字`，因为绑定尚未生成 `ggml_backend_dev_get_props`（含嵌套结构体，需要 purego 布局验证），放置与账本仍用引擎名。留给 P1。
 
-已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。Topology/Link/纪元、Cost 排序与 Capability 未实现；测试用假设备，vdevice 落地后可直接产出 `[]infer.Device` 或 `[]Room`。
+已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。Topology/Link/纪元、Cost 排序与 Capability 未实现；测试用假设备，vdevice 落地后可直接产出 `[]infer.Device` 或 `[]Room`。
 
 ## 7. 风险与验证
 
@@ -360,6 +360,8 @@ tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192   # 自�
 curl -s localhost:<port>/healthz | jq '[.models[]?.placement]'       # 逐卡 estimated_mib / measured_mib
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode row
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode tensor
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -split-mode auto   # NVLink 同型号 → tensor，否则 layer；看 placement.reason
 TINGLY_TEST_DEVICES=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
   CGO_ENABLED=0 go test ./internal/runtime -run TestAutoPlacementCheckpoint -v
 ```
@@ -420,7 +422,7 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 | P0b 提供者与 vdevice（并行） | DeviceProvider 接口、拓扑与纪元；`ggml`/`host` 提供者；vdevice（另行设计） | 规划器与 Manager 在 vdevice 多卡/异构拓扑上通过 |
 | P1 逐张量估算与专家/组件放置 | Demand 读 GGUF 张量表；绑定 `tensor_buft_overrides`；MoE 专家下放；mmproj 独立放置；稳定设备 ID | 30B-A3B 类模型在单卡 + CPU 上可运行并有实测 |
 | P2 Mac 集群多机层切分 | mlx-c 分布式绑定；Go 图层边界分段；静态主机清单 + 认证；纪元与失败重载 | 双 Mac 对拍 mlx-lm 基线 |
-| P3 按需扩展 | 节点内张量并行进自动规划；TB5 RDMA 张量并行；KV 放主机；草稿分离；llama.cpp RPC + 认证隧道；跨节点分离研究 | 各自实测数据 |
+| P3 按需扩展 | 节点内张量并行进自动规划（已有规则版 `auto`，Cost 排序待实测校准）；TB5 RDMA 张量并行；KV 放主机；草稿分离；llama.cpp RPC + 认证隧道；跨节点分离研究 | 各自实测数据 |
 | 观察 | 序列并行、跨节点专家并行、广域群 | 出现具体需求 |
 
 ## 9. 开放问题

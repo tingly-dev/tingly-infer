@@ -97,3 +97,50 @@ func TestPlanFollowsSimulatedFaults(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+// TestSplitModesOnProfiles checks the split-mode rules on the multi-GPU
+// profiles: auto runs tensor-parallel only on the NVLink pair of identical
+// cards, explicit row and tensor are honoured on CUDA, and models llama.cpp
+// cannot split by tensor fall back to layer with a reason.
+func TestSplitModesOnProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		profile, mode, noTensor string
+		kind                    string
+		reason                  bool
+	}{
+		{"2x-rtx3090-nvlink", "", "", placement.SplitLayer, false},
+		{"2x-rtx3090-nvlink", placement.SplitAuto, "", placement.SplitTensor, true},
+		{"2x-rtx3090-nvlink", placement.SplitAuto, placement.TensorSupport("deepseek2", 0), placement.SplitLayer, true},
+		{"2x-rtx4090-pcie4", placement.SplitAuto, "", placement.SplitLayer, true},
+		{"2x-rtx4090-pcie4", placement.SplitTensor, "", placement.SplitTensor, false},
+		{"2x-rtx4090-pcie4", placement.SplitRow, "", placement.SplitRow, false},
+		{"2x-rtx4090-pcie4", placement.SplitTensor, placement.TensorSupport("llama", 1), placement.SplitLayer, true},
+		{"rtx3090-rtx4060-pcie", placement.SplitAuto, "", placement.SplitLayer, true},
+		{"rtx3090-rtx4060-pcie", placement.SplitTensor, "", placement.SplitTensor, false},
+	} {
+		sim := vdevice.MustNew(vdevice.MustProfile(tc.profile))
+		gib := uint64(36)
+		if tc.profile == "rtx3090-rtx4060-pcie" {
+			gib = 26
+		}
+		policy := placement.Policy{SplitMode: tc.mode, Links: vdev.Links(sim, ""), NoTensor: tc.noTensor}
+		p, err := placement.Plan(rooms(t, sim, ""), model(gib), policy)
+		if err != nil || p.Level != placement.LevelMultiDevice || p.Partition.Kind != tc.kind || (p.Reason != "") != tc.reason {
+			t.Errorf("%s %q: got %s %s %q (%v), want %s", tc.profile, tc.mode, p.Level, p.Partition.Kind, p.Reason, err, tc.kind)
+		}
+	}
+	// A model that fits one card never splits, whatever the mode.
+	sim := vdevice.MustNew(vdevice.MustProfile("2x-rtx3090-nvlink"))
+	p, err := placement.Plan(rooms(t, sim, ""), model(8), placement.Policy{SplitMode: placement.SplitTensor})
+	if err != nil || p.Level != placement.LevelDevice || p.Partition.Kind != "none" {
+		t.Fatal(p, err)
+	}
+	// Partial offload keeps layer under auto; an explicit tensor request
+	// carries over to the offloaded device group.
+	for mode, want := range map[string]string{placement.SplitAuto: placement.SplitLayer, placement.SplitTensor: placement.SplitTensor} {
+		p, err = placement.Plan(rooms(t, sim, ""), model(60), placement.Policy{SplitMode: mode, Links: vdev.Links(sim, "")})
+		if err != nil || p.Level != placement.LevelOffload || p.Partition.Kind != want {
+			t.Errorf("offload %s: %+v %v", mode, p, err)
+		}
+	}
+}

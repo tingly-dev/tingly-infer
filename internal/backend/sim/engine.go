@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -45,6 +46,10 @@ type Config struct {
 	// Layers is the repeating block count and OffloadLayers how many of them
 	// run on Devices (-1 all); the rest run on the node's CPU.
 	Layers, OffloadLayers int
+	// SplitMode is the resolved llama split over several Devices: "" or
+	// layer pipelines the layers; row and tensor run every offloaded layer
+	// on all Devices at once and pay reductions on their links.
+	SplitMode string
 	// Shares are the bytes each device holds (weights, KV and workspace,
 	// as the placement estimated them); the device allocator turns them into
 	// simulated usage. HostBytes are held in host RAM by CPU layers.
@@ -213,6 +218,11 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if cfg.VRAM != nil && len(cfg.WeightMiB) != len(cfg.Devices) {
 		return nil, errors.New("sim: shares do not match devices")
 	}
+	switch cfg.SplitMode {
+	case "", "layer", "row", "tensor":
+	default:
+		return nil, fmt.Errorf("sim: unknown split mode %q", cfg.SplitMode)
+	}
 	devices, cpu, topo, err := resolve(cfg)
 	if err != nil {
 		return nil, err
@@ -226,6 +236,18 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 		}
 	}
 	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.OffloadLayers, cpu, topo.Links)
+	// Without offloaded layers there are no device segments to parallelize.
+	if len(devices) > 1 && len(e.segs) >= len(devices) && (cfg.SplitMode == "row" || cfg.SplitMode == "tensor") {
+		reductions := 2.0 // tensor: after attention and after the FFN of each block
+		if cfg.SplitMode == "row" {
+			reductions = 4 // row gathers every split matmul on the main device [inferred]
+		}
+		var onDevice float64 // share of the layers the stage runs
+		for _, sg := range e.segs[:len(devices)] {
+			onDevice += sg.frac
+		}
+		parallelize(e.segs[:len(devices)], float64(max(cfg.Layers, 1))*reductions*onDevice, topo.Links)
+	}
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
@@ -368,6 +390,34 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLa
 		}
 	}
 	return segs, ids
+}
+
+// parallelize turns the device segments of a row or tensor split into one
+// parallel stage. syncs is the number of reductions per token over the
+// stage; each costs the activation over the slowest link between any two
+// members (the default PCIe figures for an unlisted pair) plus the largest
+// latency. The last member keeps its link to the CPU segment, if any.
+func parallelize(group []segment, syncs float64, links []vdevice.LinkState) {
+	bw, lt := math.Inf(1), time.Duration(0)
+	for i := range group {
+		for j := i + 1; j < len(group); j++ {
+			pbw, plt := float64(defaultLinkBW), defaultLinkLatency
+			for _, l := range links {
+				if (l.A == group[i].id && l.B == group[j].id) || (l.B == group[i].id && l.A == group[j].id) {
+					if l.Bandwidth > 0 {
+						pbw = l.Bandwidth
+					}
+					plt = l.Latency
+				}
+			}
+			bw, lt = min(bw, pbw), max(lt, plt)
+		}
+	}
+	for i := range group {
+		group[i].parallel = true
+		group[i].syncs = syncs
+		group[i].syncBW, group[i].syncLt = bw, lt
+	}
 }
 
 // State is the simulated KV of one sequence: the tokens it has evaluated.

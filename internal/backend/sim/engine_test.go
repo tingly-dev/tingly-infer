@@ -296,3 +296,52 @@ func TestReviewEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// TestTensorSplitCost: a tensor split reads each layer on both cards at once,
+// so a single stream decodes faster than a layer split; the reductions make
+// the gain smaller on PCIe than on NVLink, and row pays more reductions.
+func TestTensorSplitCost(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		gb := uint64(1 << 30)
+		step := func(profile, mode string) time.Duration {
+			s := vdevice.MustNew(vdevice.MustProfile(profile))
+			e := load(t, s, spec, Config{Devices: []string{"CUDA0", "CUDA1"}, Ratios: []float32{1, 1}, Shares: []uint64{gb, gb}, Layers: 24, SplitMode: mode})
+			defer e.Close()
+			start := time.Now()
+			if _, err := e.Chat.Decode(t.Context(), prompt(16), 8, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(start)
+		}
+		for _, profile := range []string{"2x-rtx3090-nvlink", "2x-rtx4090-pcie4"} {
+			layer, row, tensor := step(profile, "layer"), step(profile, "row"), step(profile, "tensor")
+			if !(tensor < layer && tensor < row) {
+				t.Errorf("%s: tensor %v should beat layer %v and row %v", profile, tensor, layer, row)
+			}
+		}
+		nvGain := float64(step("2x-rtx3090-nvlink", "layer")) / float64(step("2x-rtx3090-nvlink", "tensor"))
+		pcieGain := float64(step("2x-rtx4090-pcie4", "layer")) / float64(step("2x-rtx4090-pcie4", "tensor"))
+		if nvGain <= pcieGain {
+			t.Errorf("NVLink gain %.3f should exceed PCIe gain %.3f", nvGain, pcieGain)
+		}
+		s := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+		if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{gb}, SplitMode: "columns"}); err == nil {
+			t.Fatal("unknown split mode accepted")
+		}
+	})
+}
+
+// TestTensorSplitWithoutOffload: a row or tensor request with every layer on
+// the CPU has no device stage and must not panic.
+func TestTensorSplitWithoutOffload(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+		e, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0", "CUDA1"}, Shares: []uint64{1 << 20, 1 << 20}, Layers: 24, OffloadLayers: 0, SplitMode: "tensor", FileBytes: 1e9, Context: 512})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Close()
+	})
+}

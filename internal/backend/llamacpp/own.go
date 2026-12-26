@@ -89,6 +89,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	var devices []llamabind.Device
 	var label string
 	var ratios []float32
+	var split string
 	if opts.OffloadLayers != 0 {
 		if !ValidSplitMode(opts.SplitMode) {
 			return nil, fmt.Errorf("unknown split mode %q", opts.SplitMode)
@@ -102,7 +103,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 			return nil, err
 		}
 		label = strings.Join(deviceNames(devices), ",")
-		applyOwnPlacement(&params, devices, ratios, opts.OffloadLayers, opts.SplitMode)
+		split = applyOwnPlacement(&params, devices, ratios, opts.OffloadLayers, opts.SplitMode)
 	} else {
 		// Explicit CPU path (offload-layers 0): clear the placement so a
 		// GPU-capable build cannot inherit the library's default devices.
@@ -213,7 +214,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		}
 	}
 	engine := &backend.Engine{
-		Chat: m.Model, Backend: "llama", Device: label, Quant: "gguf", Adapters: infos,
+		Chat: m.Model, Backend: "llama", Device: label, Quant: "gguf", Adapters: infos, SplitMode: split,
 		NewState: func() cache.State { return &ownKV{} },
 		Close: func() error {
 			if m.steps != nil {
@@ -314,9 +315,13 @@ func ownNoGPU(name string) error {
 }
 
 // applyOwnPlacement fixes the native placement: a single device never splits,
-// multiple devices use layer or row split with the ratios the ledger charged.
-// loadOwn validates mode before calling it.
-func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) {
+// multiple devices use layer, row or tensor split with the ratios the ledger
+// charged (llama.cpp applies tensor_split to layers, rows or tensor slices
+// respectively). Row needs a backend split buffer, which b13368 only has on
+// CUDA and SYCL; elsewhere llama.cpp would silently split layers, so layer
+// is applied and reported instead. It returns the applied mode, empty for
+// one device. loadOwn validates mode before calling it.
+func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) string {
 	params.NGpuLayers = int32(layers)
 	params.Devices = devices
 	params.MainGPU = 0 // index within the selected device list
@@ -324,11 +329,24 @@ func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device
 	params.TensorSplit = nil
 	if len(devices) > 1 {
 		params.SplitMode = llamabind.SplitModeLayer
-		if mode == "row" {
-			params.SplitMode = llamabind.SplitModeRow
-		}
 		params.TensorSplit = ratios
+		switch {
+		case mode == "row" && rowBackend(devices[0].Backend):
+			params.SplitMode = llamabind.SplitModeRow
+			return "row"
+		case mode == "tensor":
+			params.SplitMode = llamabind.SplitModeTensor
+			return "tensor"
+		}
+		return "layer"
 	}
+	return ""
+}
+
+// rowBackend reports whether llama.cpp b13368 implements the row split on
+// backend (ggml_backend_split_buffer_type).
+func rowBackend(backend string) bool {
+	return strings.EqualFold(backend, "CUDA") || strings.EqualFold(backend, "SYCL")
 }
 
 func deviceNames(devices []llamabind.Device) []string {

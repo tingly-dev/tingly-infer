@@ -15,7 +15,7 @@ func TestLayers(t *testing.T) {
 	if _, err := LayerRatios("A,B", "", 0); err == nil {
 		t.Fatal("multiple devices without offload")
 	}
-	if !ValidSplitMode("") || !ValidSplitMode("layer") || !ValidSplitMode("row") || ValidSplitMode("tensor") {
+	if !ValidSplitMode("") || !ValidSplitMode("layer") || !ValidSplitMode("row") || !ValidSplitMode("tensor") || ValidSplitMode("auto") || ValidSplitMode("Row") {
 		t.Fatal("split mode validation")
 	}
 }

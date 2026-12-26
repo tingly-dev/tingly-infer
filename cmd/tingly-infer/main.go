@@ -123,7 +123,7 @@ func run() error {
 	listDevices := flag.Bool("list-devices", false, "list local llama.cpp devices (GPU and integrated GPU) from -lib")
 	flag.StringVar(&opts.Devices, "devices", "", "comma-separated device names from -list-devices (default first device, managed: automatic)")
 	flag.StringVar(&opts.Split, "split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
-	flag.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split: layer (default) or row (llama.cpp row split)")
+	flag.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split: layer (default), row (CUDA/SYCL row split), tensor (llama.cpp tensor parallelism) or auto (tensor for identical cards on NVLink, else layer)")
 	replicas := flag.Int("replicas", 1, "instances of a single managed GGUF, routed to the least-loaded one")
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")

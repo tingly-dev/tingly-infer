@@ -81,7 +81,7 @@ func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOp
 	}
 	d := estimateDemand(size, spec, opts)
 	cfg := sim.Config{
-		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers,
+		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers, SplitMode: opts.backendSplitMode(),
 		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID, Batch: opts.Batch,
 	}
 	gpuWeights := size

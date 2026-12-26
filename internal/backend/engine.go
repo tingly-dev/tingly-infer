@@ -59,6 +59,9 @@ type Engine struct {
 	Account                *memory.Account
 	BatchStats             func() *scheduler.BatchStats
 	Memory                 []DeviceMemory // GGML free memory around loading, in device order
+	// SplitMode is the llama split mode the engine applied over several
+	// devices (layer, row or tensor), empty for one device or the CPU.
+	SplitMode string
 }
 
 // Embedder is the optional native embedding contract, separate from chat so

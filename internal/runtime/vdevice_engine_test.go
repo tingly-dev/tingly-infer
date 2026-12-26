@@ -253,3 +253,41 @@ func TestVDeviceMemoryPressurePolicy(t *testing.T) {
 		t.Fatal("unknown vdevice accepted")
 	}
 }
+
+// TestVDeviceAutoSplitMode runs split mode auto end to end on the simulated
+// engine: the NVLink pair of 3090s gets llama.cpp's tensor split (and decodes
+// faster than a layer split), the PCIe 4090s keep layer with a reason.
+func TestVDeviceAutoSplitMode(t *testing.T) {
+	run := func(profile, mode string) (ManagedStatus, time.Duration) {
+		var st ManagedStatus
+		var took time.Duration
+		synctest.Test(t, func(t *testing.T) {
+			sim := vdevice.MustNew(vdevice.MustProfile(profile))
+			cfg := ModelConfig{ID: "pair"}
+			cfg.Options.SplitMode = mode
+			m, _ := simManager(t, sim, map[string]int64{"pair": 36 * gib}, cfg)
+			defer m.Close()
+			var err error
+			if _, took, err = simChat(m, "pair"); err != nil {
+				t.Fatal(err)
+			}
+			st = m.Status()["pair"]
+		})
+		return st, took
+	}
+	nv, tensorTime := run("2x-rtx3090-nvlink", "auto")
+	if nv.Placement == nil || nv.Placement.Level != "multi-device" || nv.Placement.SplitMode != "tensor" || nv.Runtime.SplitMode != "tensor" || !strings.Contains(nv.Placement.Reason, "fast link") {
+		t.Fatalf("nvlink auto: %+v %+v", nv.Placement, nv.Runtime)
+	}
+	layer, layerTime := run("2x-rtx3090-nvlink", "")
+	if layer.Placement.SplitMode != "layer" || layer.Placement.Reason != "" {
+		t.Fatalf("default: %+v", layer.Placement)
+	}
+	if tensorTime >= layerTime {
+		t.Fatalf("tensor split %v should beat layer split %v on NVLink", tensorTime, layerTime)
+	}
+	pcie, _ := run("2x-rtx4090-pcie4", "auto")
+	if pcie.Placement.SplitMode != "layer" || !strings.Contains(pcie.Placement.Reason, "fast link") {
+		t.Fatalf("pcie auto: %+v", pcie.Placement)
+	}
+}

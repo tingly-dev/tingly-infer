@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -92,5 +93,34 @@ func TestLlamaAcceptsDeclaredBuiltinTemplate(t *testing.T) {
 	opts := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512}
 	if _, err := opts.resolve(spec); err != nil {
 		t.Fatalf("declared built-in template rejected: %v", err)
+	}
+}
+
+// TestSplitModeValidation covers the llama split modes at resolution: tensor
+// with explicit devices is checked against llama.cpp's architecture list,
+// auto reaches the engine as layer, and a single named device cannot split.
+func TestSplitModeValidation(t *testing.T) {
+	spec := ownSpec()
+	opts := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, OffloadLayers: -1, Devices: "CUDA0,CUDA1", SplitMode: "tensor"}
+	if _, err := opts.resolve(spec); err != nil {
+		t.Fatalf("tensor split rejected: %v", err)
+	}
+	deny := spec
+	deny.Architecture = "deepseek2"
+	if _, err := opts.resolve(deny); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("tensor split on deepseek2: %v", err)
+	}
+	opts.SplitMode = "auto"
+	o, err := opts.resolve(spec)
+	if err != nil || o.config().SplitMode != "layer" {
+		t.Fatalf("auto: %v %q", err, o.config().SplitMode)
+	}
+	for _, bad := range []CPUOptions{
+		{Backend: "llama", Library: "/l", Context: 512, OffloadLayers: -1, Devices: "CUDA0", SplitMode: "tensor"},
+		{Backend: "llama", Library: "/l", Context: 512, OffloadLayers: -1, SplitMode: "columns"},
+	} {
+		if _, err := bad.resolve(spec); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
 	}
 }

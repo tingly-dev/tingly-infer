@@ -61,7 +61,7 @@ func TestSelectOwnDevices(t *testing.T) {
 }
 
 // TestApplyOwnPlacement checks the model parameters: layers, main GPU, no split on one device, and
-// layer or row split with the charged ratios on several.
+// layer, row or tensor split with the charged ratios on several.
 func TestApplyOwnPlacement(t *testing.T) {
 	one := []llamabind.Device{{Name: "CUDA0", FreeBytes: 64 << 20, TotalBytes: 64 << 20}}
 	var p llamabind.ModelParams
@@ -72,7 +72,7 @@ func TestApplyOwnPlacement(t *testing.T) {
 		t.Fatalf("single: %+v", p)
 	}
 
-	two := []llamabind.Device{{Name: "CUDA0"}, {Name: "CUDA1"}}
+	two := []llamabind.Device{{Name: "CUDA0", Backend: "CUDA"}, {Name: "CUDA1", Backend: "CUDA"}}
 	ratios := []float32{3, 2}
 	applyOwnPlacement(&p, two, ratios, -1, "")
 	if p.NGpuLayers != -1 || len(p.Devices) != 2 || p.SplitMode != llamabind.SplitModeLayer || len(p.TensorSplit) != 2 || p.TensorSplit[1] != 2 {
@@ -81,6 +81,17 @@ func TestApplyOwnPlacement(t *testing.T) {
 	applyOwnPlacement(&p, two, ratios, -1, "row")
 	if p.SplitMode != llamabind.SplitModeRow {
 		t.Fatalf("row split: %+v", p)
+	}
+	vk := []llamabind.Device{{Name: "Vulkan0", Backend: "Vulkan"}, {Name: "Vulkan1", Backend: "Vulkan"}}
+	if got := applyOwnPlacement(&p, vk, ratios, -1, "row"); got != "layer" || p.SplitMode != llamabind.SplitModeLayer {
+		t.Fatalf("row on Vulkan: %s %+v", got, p)
+	}
+	if got := applyOwnPlacement(&p, two, ratios, -1, "tensor"); got != "tensor" || p.SplitMode != llamabind.SplitModeTensor || len(p.TensorSplit) != 2 || p.MainGPU != 0 {
+		t.Fatalf("tensor split: %+v", p)
+	}
+	applyOwnPlacement(&p, one, []float32{1}, -1, "tensor")
+	if p.SplitMode != llamabind.SplitModeNone || p.TensorSplit != nil {
+		t.Fatalf("tensor on one device: %+v", p)
 	}
 }
 

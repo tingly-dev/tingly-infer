@@ -206,6 +206,10 @@ func LayerRatios(names, ratios string, layers int) ([]float32, error) {
 	return weights, nil
 }
 
-// ValidSplitMode accepts the llama.cpp multi-device modes exposed by Infer.
-// Row splitting is llama.cpp's own implementation; Infer only selects it.
-func ValidSplitMode(mode string) bool { return mode == "" || mode == "layer" || mode == "row" }
+// ValidSplitMode accepts the resolved llama.cpp multi-device modes: layer
+// (default), row and tensor. Row and tensor splitting are llama.cpp's own
+// implementations; Infer only selects them. The runtime resolves the "auto"
+// policy before Load.
+func ValidSplitMode(mode string) bool {
+	return mode == "" || mode == "layer" || mode == "row" || mode == "tensor"
+}

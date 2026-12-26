@@ -18,6 +18,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
 
@@ -107,8 +108,13 @@ type CPUOptions struct {
 	OffloadLayers int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
 	Devices       string // comma-separated ordered device names; empty selects first GPU
 	Split         string // optional positive layer weights, e.g. "3,2"
-	SplitMode     string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
-	Library       string // trusted llama.cpp directory for Backend="llama"
+	// SplitMode selects the llama.cpp multi-device split: "" or "layer"
+	// splits layers, "row" the CUDA/SYCL row split, "tensor" llama.cpp
+	// tensor parallelism, and "auto" lets automatic placement pick tensor
+	// for similar cards on a fast link (layer otherwise; layer with
+	// explicit devices). See placement.ChooseSplit.
+	SplitMode string
+	Library   string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -303,14 +309,14 @@ func (o CPUOptions) validateOffload() error {
 	if _, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers); err != nil {
 		return err
 	}
-	if !llamacpp.ValidSplitMode(o.SplitMode) {
-		return fmt.Errorf("split mode must be layer or row, got %q", o.SplitMode)
+	if !placement.ValidSplitMode(o.SplitMode) {
+		return fmt.Errorf("split mode must be layer, row, tensor or auto, got %q", o.SplitMode)
 	}
 	if o.SplitMode != "" && (o.OffloadLayers == 0 || o.OffloadLayers == metal.Auto) {
 		return errors.New("split mode requires manual device offload")
 	}
-	if o.SplitMode == "row" && o.Devices != "" && !strings.Contains(o.Devices, ",") {
-		return errors.New("row split requires multiple devices")
+	if (o.SplitMode == placement.SplitRow || o.SplitMode == placement.SplitTensor) && o.Devices != "" && !strings.Contains(o.Devices, ",") {
+		return fmt.Errorf("%s split requires multiple devices", o.SplitMode)
 	}
 	if o.VRAM != nil && (o.OffloadLayers == 0 || !memory.Valid(o.VRAM)) {
 		return errors.New("VRAM budget requires device offload and a valid budget")
@@ -339,10 +345,20 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode, OffloadLayers: o.OffloadLayers, VRAM: o.VRAM,
+		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}
+}
+
+// backendSplitMode is the split mode handed to the engine. Automatic
+// placement resolves "auto" to the partition kind; one left unresolved
+// (explicit devices) splits layers.
+func (o CPUOptions) backendSplitMode() string {
+	if o.SplitMode == placement.SplitAuto {
+		return placement.SplitLayer
+	}
+	return o.SplitMode
 }
 
 // normalizeAdapters validates operator-supplied descriptors. Adapter content
