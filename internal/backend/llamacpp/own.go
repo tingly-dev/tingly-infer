@@ -42,6 +42,7 @@ type ownModel struct {
 	window  int
 	kvType  model.KVType
 	offload bool
+	kvHost  bool // KV cache and KQV ops stay in host memory
 	timing  bool
 
 	// mediaMu serializes mtmd tokenization against eval: both touch the
@@ -122,7 +123,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 			return nil, err
 		}
 	}
-	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType, offload: label != "", timing: opts.Timing}
+	m := &ownModel{lib: lib, window: opts.Context, kvType: opts.KVType, offload: label != "", kvHost: opts.KVOnHost, timing: opts.Timing}
 	gguf, err := lib.LoadModel(path, params)
 	if err != nil {
 		weights.Release()
@@ -760,8 +761,9 @@ func (m *ownModel) contextParams(n, batch int) (llamabind.ContextParams, error) 
 	p.NThreadsBatch = p.NThreads
 	// A device-resident model also keeps KQV and host
 	// ops on the device. A CPU load leaves both off so a GPU-capable build
-	// cannot move work the device account is not tracking.
-	p.OffloadKQV = m.offload
+	// cannot move work the device account is not tracking. KVOnHost keeps the
+	// KV cache (and with it the KQV ops) in host memory.
+	p.OffloadKQV = m.offload && !m.kvHost
 	p.OpOffload = m.offload
 	if m.kvType.Quantized() {
 		// K and V share the configured type. llama.cpp requires flash

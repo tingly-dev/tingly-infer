@@ -64,7 +64,7 @@ func (r Replica) apply(o CPUOptions) CPUOptions {
 		o.OffloadLayers = *r.OffloadLayers
 		if o.OffloadLayers == 0 {
 			o.Devices, o.Split, o.SplitMode, o.DeviceBudget = "", "", "", nil
-			o.CPUExperts, o.TensorOverrides = 0, nil
+			o.CPUExperts, o.TensorOverrides, o.KVPlacement = 0, nil, ""
 		}
 	}
 	if r.CPUExperts != nil {

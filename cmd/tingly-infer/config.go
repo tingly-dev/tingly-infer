@@ -530,6 +530,8 @@ type placementEntry struct {
 	CPUExperts *int `yaml:"cpuExperts"`
 	// TensorOverrides pin tensors by name pattern to a device or CPU.
 	TensorOverrides []infer.TensorOverride `yaml:"tensorOverrides"`
+	// KV is the KV cache placement: device (default) or host.
+	KV *string `yaml:"kv"`
 }
 
 func (p placementEntry) override() (placement, error) {
@@ -577,6 +579,12 @@ func (p placementEntry) override() (placement, error) {
 			return r, fmt.Errorf("cpuExperts must be -1, 0 or 1..65535, got %d", n)
 		}
 		r.CPUExperts = p.CPUExperts
+	}
+	if p.KV != nil {
+		if *p.KV != infer.KVPlacementDevice && *p.KV != infer.KVPlacementHost {
+			return r, fmt.Errorf("placement.kv must be device or host, got %q", *p.KV)
+		}
+		r.KV = p.KV
 	}
 	if p.TensorOverrides != nil {
 		if err := infer.ValidTensorOverrides(p.TensorOverrides); err != nil {

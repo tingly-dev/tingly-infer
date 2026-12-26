@@ -59,9 +59,12 @@ type Config struct {
 	// in host memory (CPU experts); part of HostBytes. Each token reads the
 	// routed share of them on the CPU, serially with the device stage.
 	HostExpertBytes uint64
-	FileBytes       uint64
-	KVType          model.KVType
-	Context         int
+	// KVOnHost keeps the KV cache and the attention on the node's CPU
+	// (llama.cpp offload_kqv = false).
+	KVOnHost  bool
+	FileBytes uint64
+	KVType    model.KVType
+	Context   int
 	// DeviceBudget, when valid, is charged WeightMiB per device on load and one
 	// context per active sequence, like the llama backend.
 	DeviceBudget *memory.DeviceBudget
@@ -238,7 +241,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	e.batch.e = e
 	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
-	if cfg.HostExpertBytes > 0 && len(devices) > 0 {
+	if (cfg.HostExpertBytes > 0 || cfg.KVOnHost) && len(devices) > 0 {
 		e.work.hostExperts = min(float64(cfg.HostExpertBytes), e.work.weights)
 		e.work.weights -= e.work.hostExperts
 		bw, eff := cpu.MemBandwidth, cpu.MemEfficiency
@@ -249,6 +252,14 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 			eff = 0.7
 		}
 		e.work.hostBW = bw * eff
+		tf, ceff := cpu.TFLOPS, cpu.ComputeEfficiency
+		if tf == 0 {
+			tf = defaultCPUTFLOPS
+		}
+		if !(ceff > 0 && ceff <= 1) {
+			ceff = 0.5
+		}
+		e.work.kvHost, e.work.hostFlops = cfg.KVOnHost, tf*1e12*ceff
 	}
 
 	var held []*vdevice.Allocation

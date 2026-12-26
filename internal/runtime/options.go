@@ -123,7 +123,13 @@ type CPUOptions struct {
 	// host ("CPU"), like llama.cpp -ot. Host bytes are charged to the host,
 	// not the device ledger.
 	TensorOverrides []TensorOverride
-	Library         string // trusted llama.cpp directory for Backend="llama"
+	// KVPlacement is where the llama KV cache lives while layers are
+	// offloaded: "" or "device" follows each layer's device (llama.cpp
+	// default), "host" keeps the cache and the attention ops in host memory
+	// (offload_kqv = false), freeing device memory at the cost of slower
+	// attention. Automatic placement then plans devices without the KV.
+	KVPlacement string
+	Library     string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -338,6 +344,15 @@ func (o CPUOptions) validateOffload() error {
 		// which the ledger cannot tell apart.
 		return errors.New("cpu experts and tensor overrides require the llama backend with offload-layers -1")
 	}
+	switch o.KVPlacement {
+	case "", KVPlacementDevice:
+	case KVPlacementHost:
+		if o.Backend != "llama" || o.OffloadLayers == 0 || o.OffloadLayers == metal.Auto {
+			return errors.New("kv placement host requires the llama backend with offload-layers -1 or N")
+		}
+	default:
+		return fmt.Errorf("kv placement must be device or host, got %q", o.KVPlacement)
+	}
 	if o.DeviceBudget != nil && (o.OffloadLayers == 0 || !memory.Valid(o.DeviceBudget)) {
 		return errors.New("device budget requires device offload and a valid budget")
 	}
@@ -366,11 +381,17 @@ func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
 		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, DeviceBudget: o.DeviceBudget,
-		TensorOverrides: o.TensorOverrides,
-		Context:         o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
+		TensorOverrides: o.TensorOverrides, KVOnHost: o.KVPlacement == KVPlacementHost,
+		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}
 }
+
+// KV placements for CPUOptions.KVPlacement.
+const (
+	KVPlacementDevice = "device"
+	KVPlacementHost   = "host"
+)
 
 // backendSplitMode is the split mode handed to the engine. Automatic
 // placement resolves "auto" to the partition kind; one left unresolved

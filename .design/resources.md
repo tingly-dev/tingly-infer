@@ -198,6 +198,16 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **验证**：`TestTensorOverridesNative`（桩符号检查原生数组、NULL 结尾、缓冲类型与校验）、`TestSelectTensorOverrides`、`TestTensorSizesAndExperts`、`TestExpertTierOnProfiles`（vdevice `rtx4060-8g-32g`、`2x-rtx4090-pcie4`、`mac-m2pro-32g` 上的 MoE 走专家档，同尺寸稠密模型仍按层卸载）、`TestExpertTierMinimal`、`TestExpertTierExact`、`TestExpertBytesFromTensorTable`、`TestPlanTensors`、`TestPlaceExpertTier`、`TestVDeviceExpertTier`（Manager + sim 引擎端到端）、`TestHostExpertsCost`。实卡加载与吞吐需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
 
+## KV 放置与主设备
+
+**KV 放主机**：llama.cpp 的 `offload_kqv=false`（`-nkvo`）让 KV 缓存与注意力里的 KQV 运算留在主机内存，层权重仍按 `n_gpu_layers` 上卡。`CPUOptions.KVPlacement`（`-kv-placement`、`placement.kv`、`-models` 的 `kv_placement`）取 `device`（默认，KV 随层）或 `host`；`host` 要求 llama 后端且有设备卸载（-1 或 N），不与 Metal 自动规划合用（统一内存下没有意义）。后端只改 `OffloadKQV`，`op_offload` 不变；嵌入上下文同样处理。
+
+**规划与记账**：`EstimateCapacity` 标记 `kv_host`，KV 仍计入 `total_bytes`，但不再计入 `total_mib` 与各卡份额（`DeviceParts`），`Demand` 把它挪进 `HostMiB`；Manager、`plan`（读配置的 `placement.kv`）与 setup 共用这一估算，规划器（单卡 → 多卡 → 专家档 → 部分卸载）因此在每卡只留权重与工作区的前提下选档位，长上下文、多路并发的模型更可能整模型上卡。KV 放主机是显式选择，不进入自动档位：注意力在 CPU 上逐 token 读完整 KV，解码速度随上下文线性下降，是否值得取决于上下文长度与主机带宽，规划器没有实测数据可依。`placement.kv_placement`、`placement.kv_mib` 报告位置与估算，`host_mib` 包含它；sim 引擎把 KV 读与注意力计算从设备段移到每步的 CPU 时间（`max(KV 字节/主机带宽, 注意力 FLOPs/主机算力)`），`TestKVOnHostCost` 检查长上下文下的减速。设备账本的每上下文预留（`-device-context-mib`）不区分 KV 位置，KV 放主机时偏保守。
+
+**主设备与输出层**：b13368 的 `main_gpu` 只在 `split_mode=none` 时决定整模型所在的设备（行切分下还放中间结果，tensor 模式忽略）。Infer 把选中的设备列表直接传给 `devices`，单卡时列表只有一张、`MainGPU` 固定为 0，多卡时用 layer/row/tensor，所以不需要单独的主设备选项：要换主设备就换 `-devices` 的顺序或单卡名称。输出层（`output.weight` 与最终范数）计入 `n_gpu_layers`：全部卸载或部分卸载时它先上设备，层切分时落在最后一张卡上（llama.cpp 按 `tensor_split` 把 `n_layer+1` 个位置连续切分）。[逐层估算](#逐层估算)的精确布局已经按此把 `OutputBytes` 记到最后一张卡，大词表模型因此在最后一张卡上占用更多；需要把输出层单独放到别处时可用 `-override-tensor 'output\.weight=CPU'` 之类的通用规则。
+
+**验证**：`TestOwnKVPlacementLive`（以真实 b13368 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
+
 ## 容量规划
 
 `tingly-infer plan` 在不加载权重和原生库的前提下回答“模型能否在此设备运行、能开多少个完整上下文”。它只读 GGUF 有界头部（[Describe](../internal/model/describe.go)，最多 32 MiB，不计算摘要，也不解析分词器/模板），并复用准入公式，避免命令与实际加载产生两套数字。选项、配置与路径解析沿用 `validate`/`pull` 的公共代码。
