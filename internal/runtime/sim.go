@@ -22,13 +22,37 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := vdev.Shared(opts.VDevice)
+	cfg, opts, err := simConfig(path, spec, opts)
 	if err != nil {
 		return nil, err
 	}
-	st, err := os.Stat(path)
+	cfg.Worker, cfg.Accounted = opts.simWorker, opts.simWorker
+	started := time.Now()
+	engine, err := sim.Load(spec, cfg)
 	if err != nil {
 		return nil, err
+	}
+	opts.stage("sim_load", time.Since(started), false)
+	ep, err := newEndpoint(engine, opts)
+	if err != nil {
+		engine.Close()
+		return nil, err
+	}
+	ep.placement = placementStatus(path, spec, opts, engine.Memory)
+	return ep, nil
+}
+
+// simConfig turns resolved options into the simulated placement: devices,
+// layer ratios and each device's share of the estimated demand. It fills in
+// llama.cpp's default device when layers are offloaded without devices.
+func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOptions, error) {
+	s, err := vdev.Shared(opts.VDevice)
+	if err != nil {
+		return sim.Config{}, opts, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return sim.Config{}, opts, err
 	}
 	size := uint64(st.Size())
 	var devices []string
@@ -42,7 +66,7 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	}
 	ratios, err := llamacpp.LayerRatios(opts.Devices, opts.Split, opts.OffloadLayers)
 	if err != nil {
-		return nil, err
+		return sim.Config{}, opts, err
 	}
 	if len(devices) > 1 && len(ratios) != len(devices) {
 		// No split given (or one that does not match): llama.cpp splits evenly.
@@ -58,7 +82,7 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	d := estimateDemand(size, spec, opts)
 	cfg := sim.Config{
 		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers,
-		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID,
+		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID, Batch: opts.Batch,
 	}
 	gpuWeights := size
 	if len(devices) == 0 {
@@ -76,17 +100,5 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 		cfg.Shares = append(cfg.Shares, shares[i]<<20)
 		cfg.WeightMiB = append(cfg.WeightMiB, uint64(float64(mib(gpuWeights))*ratio+0.999999))
 	}
-	started := time.Now()
-	engine, err := sim.Load(spec, cfg)
-	if err != nil {
-		return nil, err
-	}
-	opts.stage("sim_load", time.Since(started), false)
-	ep, err := newEndpoint(engine, opts)
-	if err != nil {
-		engine.Close()
-		return nil, err
-	}
-	ep.placement = placementStatus(path, spec, opts, engine.Memory)
-	return ep, nil
+	return cfg, opts, nil
 }

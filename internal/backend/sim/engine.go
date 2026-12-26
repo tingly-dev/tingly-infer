@@ -9,12 +9,15 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
@@ -54,9 +57,33 @@ type Config struct {
 	// context per active sequence, like the llama backend.
 	VRAM      *memory.VRAMBudget
 	WeightMiB []uint64
-	// Tag labels the allocations in the simulator trace (the model ID).
+	// Tag labels the allocations in the simulator trace (the model ID);
+	// engine faults select instances by it.
 	Tag string
+	// Batch merges the steps of concurrent sequences, as llama.cpp's
+	// continuous batching does: a step reads the weights once for all of
+	// them. Without it sequences take turns on the devices.
+	Batch bool
+	// Worker marks an engine inside an isolated worker process: a
+	// worker-crash fault ends the process through Exit (default os.Exit)
+	// and a hang ignores cancellation, so the host's watchdog sees real
+	// failures. Accounted means the host already charged the simulator for
+	// this placement (Charge), so the engine only models time.
+	Worker    bool
+	Accounted bool
+	Exit      func(code int)
 }
+
+// ErrCrashed is returned by an in-process engine where a worker-crash fault
+// fires; an isolated worker exits instead.
+var ErrCrashed = errors.New("sim: simulated worker crash")
+
+// ErrHung is returned once a hang-load or worker-hang stall ends.
+var ErrHung = errors.New("sim: simulated hang")
+
+// CrashExitCode is the exit status of an isolated worker that crashed on a
+// worker-crash fault.
+const CrashExitCode = 3
 
 // filler is the text the engine "generates", cycled from a prompt-dependent
 // offset so concurrent requests stay deterministic.
@@ -70,38 +97,49 @@ type engine struct {
 	work    workload
 	filler  []int
 	account *memory.Account
+	batch   batcher
 }
 
-// Load places the model on the simulated devices: it waits the modelled load
-// time, charges the VRAM ledger and the simulated allocators, and returns an
-// engine whose Decode spends modelled time.
-func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
+// Charge claims a placement's memory on the simulated devices: Shares on
+// Devices and HostBytes on the node's CPU. The isolated host calls it for a
+// worker that runs with Accounted; Load calls it otherwise. The returned
+// release is idempotent.
+func Charge(cfg Config) (release func(), err error) {
+	devices, cpu, _, err := resolve(cfg)
+	if err != nil {
+		return nil, err
+	}
+	held, _, err := charge(cfg, devices, cpu)
+	if err != nil {
+		return nil, err
+	}
+	return releaser(held), nil
+}
+
+func releaser(held []*vdevice.Allocation) func() {
+	return func() {
+		for _, a := range held {
+			a.Release()
+		}
+	}
+}
+
+// resolve finds the placement's devices, the CPU and the node on the
+// simulator's current topology.
+func resolve(cfg Config) ([]vdevice.DeviceState, vdevice.DeviceState, vdevice.Topology, error) {
 	if cfg.Sim == nil {
-		return nil, errors.New("sim: no simulated cluster")
+		return nil, vdevice.DeviceState{}, vdevice.Topology{}, errors.New("sim: no simulated cluster")
 	}
-	if spec.Tokens == nil {
-		return nil, errors.New("sim: the checkpoint has no tokenizer")
+	if len(cfg.Shares) != len(cfg.Devices) {
+		return nil, vdevice.DeviceState{}, vdevice.Topology{}, errors.New("sim: shares do not match devices")
 	}
-	if spec.EmbeddingOnly {
-		return nil, fmt.Errorf("%w: sim: embedding-only models are not simulated", contracts.ErrBackend)
-	}
-	if len(cfg.Shares) != len(cfg.Devices) || cfg.VRAM != nil && len(cfg.WeightMiB) != len(cfg.Devices) {
-		return nil, errors.New("sim: shares do not match devices")
-	}
-	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	topo := cfg.Sim.Topology()
 	node := cfg.Node
 	if node == "" {
 		node = topo.Nodes[0].ID
 	}
-	var nodeState *vdevice.NodeState
-	for i := range topo.Nodes {
-		if topo.Nodes[i].ID == node {
-			nodeState = &topo.Nodes[i]
-		}
-	}
-	if nodeState == nil {
-		return nil, fmt.Errorf("sim: unknown node %q", node)
+	if !slices.ContainsFunc(topo.Nodes, func(n vdevice.NodeState) bool { return n.ID == node }) {
+		return nil, vdevice.DeviceState{}, topo, fmt.Errorf("sim: unknown node %q", node)
 	}
 	byName := map[string]vdevice.DeviceState{}
 	var cpu vdevice.DeviceState
@@ -119,21 +157,76 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	for i, name := range cfg.Devices {
 		d, ok := byName[name]
 		if !ok {
-			return nil, fmt.Errorf("%w: sim: device %s on node %s is unknown or lost", contracts.ErrBackend, name, node)
+			return nil, cpu, topo, fmt.Errorf("%w: sim: device %s on node %s is unknown or lost", contracts.ErrBackend, name, node)
 		}
 		devices[i] = d
 	}
 	if cpu.ID == "" {
-		return nil, fmt.Errorf("sim: node %s has no CPU device", node)
+		return nil, cpu, topo, fmt.Errorf("sim: node %s has no CPU device", node)
+	}
+	return devices, cpu, topo, nil
+}
+
+// charge allocates the shares and host bytes, rolling back on failure, and
+// reports each device's free bytes after its allocation.
+func charge(cfg Config, devices []vdevice.DeviceState, cpu vdevice.DeviceState) ([]*vdevice.Allocation, []uint64, error) {
+	var held []*vdevice.Allocation
+	after := make([]uint64, len(devices))
+	for i, d := range devices {
+		a, err := cfg.Sim.Alloc(d.ID, cfg.Shares[i], cfg.Tag)
+		if err != nil {
+			releaser(held)()
+			return nil, nil, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+		}
+		held = append(held, a)
+		st, _, _ := cfg.Sim.Device(d.ID)
+		after[i] = st.FreeBytes
+	}
+	if cfg.HostBytes > 0 {
+		a, err := cfg.Sim.Alloc(cpu.ID, cfg.HostBytes, cfg.Tag)
+		if err != nil {
+			releaser(held)()
+			return nil, nil, fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+		}
+		held = append(held, a)
+	}
+	return held, after, nil
+}
+
+// Load places the model on the simulated devices: it waits the modelled load
+// time, charges the VRAM ledger and the simulated allocators, and returns an
+// engine whose Decode spends modelled time.
+func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
+	if cfg.Sim == nil {
+		return nil, errors.New("sim: no simulated cluster")
+	}
+	if spec.Tokens == nil {
+		return nil, errors.New("sim: the checkpoint has no tokenizer")
+	}
+	if spec.EmbeddingOnly {
+		return nil, fmt.Errorf("%w: sim: embedding-only models are not simulated", contracts.ErrBackend)
+	}
+	if cfg.VRAM != nil && len(cfg.WeightMiB) != len(cfg.Devices) {
+		return nil, errors.New("sim: shares do not match devices")
+	}
+	devices, cpu, topo, err := resolve(cfg)
+	if err != nil {
+		return nil, err
+	}
+	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
+	e.batch.e = e
+	var disk float64
+	for _, n := range topo.Nodes {
+		if n.ID == cpu.Node {
+			disk = n.Disk
+		}
 	}
 	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.OffloadLayers, cpu, topo.Links)
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
 	fail := func(err error) (*backend.Engine, error) {
-		for _, a := range held {
-			a.Release()
-		}
+		releaser(held)()
 		lease.Release()
 		return nil, err
 	}
@@ -150,32 +243,33 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 				return s.FreeBytes
 			}}
 		}
-		var err error
 		if lease, err = memory.ReserveDevices(cfg.VRAM, charges); err != nil {
 			return nil, err
 		}
 		e.account = lease.Account()
 	}
-	for i, d := range devices {
-		a, err := cfg.Sim.Alloc(d.ID, cfg.Shares[i], cfg.Tag)
-		if err != nil {
-			return fail(fmt.Errorf("%w: %v", contracts.ErrBackend, err))
+	if !cfg.Accounted {
+		var after []uint64
+		if held, after, err = charge(cfg, devices, cpu); err != nil {
+			return fail(err)
 		}
-		held = append(held, a)
-		after, _, _ := cfg.Sim.Device(d.ID)
-		mem[i].FreeAfter = after.FreeBytes
-	}
-	if cfg.HostBytes > 0 {
-		a, err := cfg.Sim.Alloc(cpu.ID, cfg.HostBytes, cfg.Tag)
-		if err != nil {
-			return fail(fmt.Errorf("%w: %v", contracts.ErrBackend, err))
+		for i := range mem {
+			mem[i].FreeAfter = after[i]
 		}
-		held = append(held, a)
 	}
 
 	// Loading reads the weights from disk and initializes every device.
 	// Memory is claimed first, so a load that cannot fit fails at once.
-	time.Sleep(cfg.Sim.Scale(seconds(float64(cfg.FileBytes)/nodeState.Disk) + time.Duration(len(devices))*deviceInit))
+	load := seconds(float64(cfg.FileBytes)/disk) + time.Duration(len(devices))*deviceInit
+	act := cfg.Sim.Engine(cfg.Tag, e.ids, vdevice.PhaseLoad)
+	if act.Crash {
+		return fail(e.crash())
+	}
+	if act.Hang {
+		time.Sleep(cfg.Sim.Scale(act.Stall))
+		return fail(fmt.Errorf("%w: %w while loading", contracts.ErrBackend, ErrHung))
+	}
+	time.Sleep(cfg.Sim.Scale(time.Duration(float64(load) * cmp.Or(act.Slowdown, 1))))
 
 	words, err := spec.Tokens.Encode(filler, false)
 	if err != nil || len(words) == 0 {
@@ -197,9 +291,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 		Close: func() error {
 			if !closed {
 				closed = true
-				for _, a := range held {
-					a.Release()
-				}
+				releaser(held)()
 				lease.Release()
 			}
 			return nil
@@ -312,19 +404,151 @@ func (s *State) Dispose() {
 	s.lease, s.leased, s.tokens = nil, false, nil
 }
 
-// wait sleeps until the simulated work queued on the pipeline finishes.
-func (e *engine) wait(ctx context.Context, d time.Duration) error {
-	w, err := e.cfg.Sim.Occupy(e.ids, d)
-	if err != nil {
-		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+// crash ends an isolated worker's process, or fails the call in process.
+func (e *engine) crash() error {
+	if e.cfg.Worker {
+		exit := e.cfg.Exit
+		if exit == nil {
+			exit = os.Exit
+		}
+		fmt.Fprintf(os.Stderr, "sim: simulated worker crash (model %s)\n", e.cfg.Tag)
+		exit(CrashExitCode)
 	}
-	t := time.NewTimer(w)
+	return fmt.Errorf("%w: %w", contracts.ErrBackend, ErrCrashed)
+}
+
+// stall waits out a hang. In process the caller may give up; an isolated
+// worker ignores cancellation, as a wedged native engine would.
+func (e *engine) stall(ctx context.Context, d time.Duration) error {
+	d = e.cfg.Sim.Scale(d)
+	if e.cfg.Worker {
+		time.Sleep(d)
+	} else if err := sleep(ctx, d); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", contracts.ErrBackend, ErrHung)
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.C:
 		return nil
+	}
+}
+
+// adjusted returns the segments with throttle and slow-link faults in
+// effect applied.
+func (e *engine) adjusted() []segment {
+	segs := slices.Clone(e.segs)
+	for i := range segs {
+		if v, err := e.cfg.Sim.Speed(segs[i].id); err == nil && v != 1 {
+			segs[i].bw *= v
+			segs[i].flops *= v
+		}
+		if i < len(segs)-1 {
+			f, extra := e.cfg.Sim.LinkSpeed(segs[i].id, segs[i+1].id)
+			segs[i].linkBW *= f
+			segs[i].linkLt += extra
+		}
+	}
+	return segs
+}
+
+// run executes one sequence's part of a step: it reports the step to the
+// simulator (which may fire an engine fault), then waits for the modelled
+// time, alone or merged with concurrent sequences when batching.
+func (e *engine) run(ctx context.Context, l lane) error {
+	act := e.cfg.Sim.Engine(e.cfg.Tag, e.ids, vdevice.PhaseDecode)
+	switch {
+	case act.Crash:
+		return e.crash()
+	case act.Hang:
+		return e.stall(ctx, act.Stall)
+	case act.OOM != nil:
+		return fmt.Errorf("%w: decode: %v", contracts.ErrBackend, act.OOM)
+	}
+	if e.cfg.Batch {
+		return e.batch.join(ctx, l)
+	}
+	return e.wait(ctx, e.work.step(e.adjusted(), []lane{l}))
+}
+
+// wait sleeps until the simulated work queued on the pipeline finishes.
+func (e *engine) wait(ctx context.Context, d time.Duration) error {
+	w, err := e.cfg.Sim.Occupy(e.ids, d)
+	if err != nil {
+		return fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	}
+	return sleep(ctx, w)
+}
+
+// gather is how long a batch step waits for concurrent sequences to join.
+// Under testing/synctest every runnable sequence joins before it elapses,
+// so batches are deterministic; the wait counts toward the step's time.
+const gather = 50 * time.Microsecond
+
+// batcher merges the lanes of concurrent sequences into shared steps. The
+// first sequence to arrive leads the step: it waits for the others to join,
+// runs the step and wakes them; no goroutine outlives the requests.
+type batcher struct {
+	e       *engine
+	mu      sync.Mutex
+	pending []*pending
+	leading bool
+}
+
+type pending struct {
+	l    lane
+	done chan error
+}
+
+func (b *batcher) join(ctx context.Context, l lane) error {
+	p := &pending{l: l, done: make(chan error, 1)}
+	b.mu.Lock()
+	b.pending = append(b.pending, p)
+	lead := !b.leading
+	b.leading = true
+	b.mu.Unlock()
+	if lead {
+		// The leader finishes the step it started, so followers are never
+		// left without one; it reports its own cancellation afterwards.
+		b.step()
+		if err := <-p.done; err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	select {
+	case err := <-p.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *batcher) step() {
+	time.Sleep(gather)
+	b.mu.Lock()
+	batch := b.pending
+	b.pending, b.leading = nil, false
+	b.mu.Unlock()
+	lanes := make([]lane, len(batch))
+	for i, p := range batch {
+		lanes[i] = p.l
+	}
+	e := b.e
+	w, err := e.cfg.Sim.Occupy(e.ids, e.work.step(e.adjusted(), lanes))
+	if err != nil {
+		err = fmt.Errorf("%w: %v", contracts.ErrBackend, err)
+	} else {
+		time.Sleep(w - min(w, gather))
+	}
+	for _, p := range batch {
+		p.done <- err
 	}
 }
 
@@ -337,6 +561,11 @@ func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.S
 		// A stateless request still holds one context while it runs.
 		st = &State{account: e.account}
 		defer st.Dispose()
+	}
+	if !st.leased {
+		if act := e.cfg.Sim.Engine(e.cfg.Tag, e.ids, vdevice.PhaseContext); act.OOM != nil {
+			return 0, fmt.Errorf("%w: context: %v", contracts.ErrBackend, act.OOM)
+		}
 	}
 	if !st.leased && st.account != nil {
 		lease, err := st.account.Contexts(1)
@@ -351,7 +580,7 @@ func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.S
 		reused = min(st.Match(ids), len(ids)-1)
 	}
 	st.tokens = append(st.tokens[:reused], ids[reused:]...)
-	if err := e.wait(ctx, e.work.prefill(e.segs, len(ids)-reused, reused)); err != nil {
+	if err := e.run(ctx, lane{n: len(ids) - reused, past: reused}); err != nil {
 		st.tokens = st.tokens[:reused]
 		return 0, err
 	}
@@ -359,9 +588,14 @@ func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.S
 	for _, id := range ids {
 		fmt.Fprint(h, id, ",")
 	}
-	next := int(h.Sum64() % uint64(len(e.filler)))
+	sum := h.Sum64()
+	sc := e.cfg.Sim.Scenario()
+	if n := sc.Output.Length(sc.Seed, sum); n >= 0 {
+		limit = min(limit, n)
+	}
+	next := int(sum % uint64(len(e.filler)))
 	for i := range limit {
-		if err := e.wait(ctx, e.work.decode(e.segs, len(ids)+i)); err != nil {
+		if err := e.run(ctx, lane{n: 1, past: len(ids) + i, decode: true}); err != nil {
 			return 0, err
 		}
 		tok := e.filler[next%len(e.filler)]

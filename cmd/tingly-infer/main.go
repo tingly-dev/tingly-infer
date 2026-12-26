@@ -356,6 +356,9 @@ func run() error {
 	if pressureErr != nil {
 		return pressureErr
 	}
+	// Simulated hardware has a simulated host: its host-pressure faults,
+	// not the real machine, drive memory pressure.
+	pressure.VDevice = opts.VDevice
 	addr := net.JoinHostPort(*bindHost, strconv.Itoa(*port))
 	server := http.Server{Addr: addr, ReadTimeout: 10 * time.Second, WriteTimeout: *timeout + 10*time.Second, IdleTimeout: 60 * time.Second}
 	id := infer.ModelID

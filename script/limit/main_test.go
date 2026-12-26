@@ -8,27 +8,35 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 func TestParseScenarioList(t *testing.T) {
-	all, err := parseScenarioList("")
+	all, err := parseScenarioList("", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != len(scenarioDefs) || all[0] != "context" || all[len(all)-1] != "mixed" {
+	if len(all) != 6 || all[0] != "context" || all[len(all)-1] != "mixed" {
 		t.Fatalf("default list = %v", all)
 	}
-	got, err := parseScenarioList(" long, context long ")
+	if sim, _ := parseScenarioList("", true); len(sim) != len(scenarioDefs) || sim[len(sim)-1] != "slow-device" {
+		t.Fatalf("simulated default list = %v", sim)
+	}
+	if _, err := parseScenarioList("worker-crash", false); err == nil || !strings.Contains(err.Error(), "--vdevice") {
+		t.Fatal("fault scenario without --vdevice:", err)
+	}
+	got, err := parseScenarioList(" long, context long ", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(got, ",") != "long,context" {
 		t.Fatalf("ordered dedup = %v", got)
 	}
-	if _, err := parseScenarioList("context,nope"); err == nil || !strings.Contains(err.Error(), "unknown scenario") || !strings.Contains(err.Error(), "concurrency") {
+	if _, err := parseScenarioList("context,nope", false); err == nil || !strings.Contains(err.Error(), "unknown scenario") || !strings.Contains(err.Error(), "concurrency") {
 		t.Fatalf("unknown scenario error = %v", err)
 	}
-	if _, err := parseScenarioList(" , "); err == nil {
+	if _, err := parseScenarioList(" , ", false); err == nil {
 		t.Fatal("expected empty selection error")
 	}
 }
@@ -125,7 +133,7 @@ func TestDensePromptAndFit(t *testing.T) {
 
 func TestPlansForDefaultsSatisfyLimits(t *testing.T) {
 	o := &options{contextPrompt: 7900, longTokens: 512, concurrencyClients: 16, batchItems: 32, duration: 60 * time.Second}
-	plans, err := plansFor(o, defaultScenarioNames())
+	plans, err := plansFor(o, defaultScenarioNames(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +407,7 @@ func TestListAndDryRunWiring(t *testing.T) {
 	if err := run([]string{"--list"}, &out, &errb); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range defaultScenarioNames() {
+	for _, name := range defaultScenarioNames(true) {
 		if !strings.Contains(out.String(), name) {
 			t.Fatalf("--list missing %s:\n%s", name, out.String())
 		}
@@ -480,5 +488,41 @@ func TestVDeviceWorkerArgs(t *testing.T) {
 	}
 	if got := engineName("", "/x/busy.yaml"); got != "sim:busy.yaml" {
 		t.Fatal(got)
+	}
+}
+
+func TestFaultScenarioPlans(t *testing.T) {
+	o := &options{contextPrompt: 7900, longTokens: 512, concurrencyClients: 16, batchItems: 32, duration: time.Minute, vdevice: "2x-rtx4090-pcie4"}
+	plans, err := plansFor(o, []string{"memory", "oom-recovery", "worker-crash", "slow-device"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plans[0].Worker.OffloadMiB != 2 {
+		t.Fatal("vdevice memory budget", plans[0].Worker.OffloadMiB)
+	}
+	dir := t.TempDir()
+	for _, p := range plans[1:] {
+		if want := map[bool]int{true: 1, false: 2}[p.Name == "worker-crash"]; len(p.Faults) != want || p.Requests != 8 {
+			t.Fatalf("%s: %+v", p.Name, p)
+		}
+		path, err := writeFaultScenario(o.vdevice, filepath.Join(dir, p.Name), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc, err := vdevice.LoadFile(path)
+		if err != nil || len(sc.Faults) != len(p.Faults) || sc.Name != "2x-rtx4090-pcie4+"+p.Name || len(sc.Nodes[0].Devices) != 2 {
+			t.Fatal(sc, err)
+		}
+	}
+	if !plans[2].Worker.Isolated || !strings.Contains(workerYAML("x", modelID, "/m.gguf", plans[2].Worker, 1), "isolation: worker") {
+		t.Fatal("worker-crash must run isolated")
+	}
+	if plans[1].Faults[1].Device != "local/CUDA1" || plans[3].Faults[0].Factor != 0.25 {
+		t.Fatalf("%+v %+v", plans[1].Faults, plans[3].Faults)
+	}
+	cpu := *o
+	cpu.vdevice = "cpu-laptop-16g"
+	if p, err := plansFor(&cpu, []string{"slow-device"}); err != nil || p[0].Faults[0].Device != "local/CPU" {
+		t.Fatal(p, err)
 	}
 }

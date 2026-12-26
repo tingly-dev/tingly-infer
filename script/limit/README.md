@@ -163,10 +163,23 @@ comparable.
 the experimental vdevice engine stands in for llama.cpp on simulated devices
 (see `.design/vdevice.md`). The real GGUF header supplies the tokenizer,
 template and geometry; weights are not loaded. Scenarios with parallel > 1
-get `batch: true`, as llama.cpp on a GPU requires, but V1 simulates no
-batching gain. The report's engine reads `sim:<profile>`. `--vdevice`
-excludes `--lib` and a non-cpu `--profile`. Timings follow the profile's
-modelled hardware, not this host. The memory scenario's disk-spill witness
-is tuned for GoInfer snapshots; the simulated KV payload (tokens x KV bytes,
-like llama.cpp) may stay within the host budget and not spill.
+get `batch: true`, as llama.cpp on a GPU requires, and the simulated engine
+merges concurrent steps (one weight read per step). The report's engine reads
+`sim:<profile>`. `--vdevice` excludes `--lib` and a non-cpu `--profile`.
+Timings follow the profile's modelled hardware, not this host. The memory
+scenario uses a 2 MiB host offload budget under `--vdevice`: the simulated KV
+payload is sized like llama.cpp's (tokens in use x KV bytes per token), far
+smaller than the GoInfer snapshot the 8 MiB default was tuned for, and 2 MiB
+holds about one session so evictions spill to disk.
+
+With `--vdevice` the default run adds three fault scenarios (they refuse to
+run without it). Each writes `<scenario>/vdevice.yaml`, the chosen scenario
+plus its faults, and sends 8 sequential requests so the step-count trigger
+fires at a known point (warmup 2 steps, then `max_tokens + 1` per request):
+
+| Scenario | Fault | Passes when |
+|---|---|---|
+| `oom-recovery` | decode-phase `oom` on every device of the first node, armed in request 3 | exactly one request fails (500), later ones succeed |
+| `worker-crash` | `worker-crash` with `isolation: worker`, armed in request 3 | the worker process exits (status 3), the supervisor restarts it once, at most two requests fail, the last succeeds |
+| `slow-device` | `throttle` to 25% after request 4 | no errors, median request at least 2.5x slower |
 

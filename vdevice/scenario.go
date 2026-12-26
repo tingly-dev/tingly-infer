@@ -26,17 +26,46 @@ const (
 	KindAccel   = "accel"   // other accelerator
 )
 
-// Fault kinds supported by this version. Others in .design/vdevice.md §7
-// (slow links, throttling, worker crashes) arrive with the simulated engine.
+// Fault kinds (.design/vdevice.md §7). Device and host faults act on the
+// Sim's own state; engine faults (slow-load, hang-load, worker-crash,
+// worker-hang and oom in the context or decode phase) are armed by their
+// trigger and fire when a simulated engine reaches the matching point (see
+// Sim.Engine).
 const (
 	FaultDeviceLost    = "device-lost"    // device disappears; its allocations are gone; epoch++
 	FaultDeviceReturn  = "device-return"  // a lost device comes back empty; epoch++
-	FaultOOM           = "oom"            // the next Count allocations on Device fail
+	FaultOOM           = "oom"            // the next Count allocations (Phase load) or engine steps on Device fail
 	FaultExternalAlloc = "external-alloc" // another process takes Bytes on Device
 	FaultHostPressure  = "host-pressure"  // another process takes Bytes of host RAM on Node
+	FaultThrottle      = "throttle"       // Device runs at Factor of its speed
+	FaultSlowLink      = "slow-link"      // the link Device|Node-Peer keeps Factor of its bandwidth and gains Latency
+	FaultSlowLoad      = "slow-load"      // the next Count loads of Model take Factor times longer
+	FaultHangLoad      = "hang-load"      // the next Count loads of Model stall for For (default a day), then fail
+	FaultWorkerCrash   = "worker-crash"   // the engine running Model dies at its next load or step
+	FaultWorkerHang    = "worker-hang"    // the engine running Model stops responding at its next load or step
 )
 
-var faultKinds = []string{FaultDeviceLost, FaultDeviceReturn, FaultOOM, FaultExternalAlloc, FaultHostPressure}
+// Phases of oom, worker-crash and worker-hang faults.
+const (
+	PhaseLoad    = "load"    // while loading (oom: an allocation fails)
+	PhaseContext = "context" // when a sequence claims its KV context
+	PhaseDecode  = "decode"  // at an engine step (prefill or one token)
+)
+
+var faultKinds = []string{FaultDeviceLost, FaultDeviceReturn, FaultOOM, FaultExternalAlloc, FaultHostPressure,
+	FaultThrottle, FaultSlowLink, FaultSlowLoad, FaultHangLoad, FaultWorkerCrash, FaultWorkerHang}
+
+// engineFault reports whether a fault is armed for an engine rather than
+// applied to the Sim's own state.
+func engineFault(f Fault) bool {
+	switch f.Kind {
+	case FaultSlowLoad, FaultHangLoad, FaultWorkerCrash, FaultWorkerHang:
+		return true
+	case FaultOOM:
+		return f.Phase == PhaseContext || f.Phase == PhaseDecode
+	}
+	return false
+}
 
 // Scenario is a simulated cluster: nodes with devices, links between them and
 // a fault script. The zero values of optional fields are documented per field.
@@ -60,6 +89,26 @@ type Scenario struct {
 	Nodes     []Node  `json:"nodes,omitempty" yaml:"nodes,omitempty"`
 	Links     []Link  `json:"links,omitempty" yaml:"links,omitempty"`
 	Faults    []Fault `json:"faults,omitempty" yaml:"faults,omitempty"`
+	// Output, when set, makes the simulated engine end each answer after a
+	// length drawn from Min..Max (seeded by the prompt), as if the model
+	// emitted end-of-turn; otherwise answers run to max_tokens.
+	Output *OutputLength `json:"output,omitempty" yaml:"output,omitempty"`
+}
+
+// OutputLength is the range of simulated answer lengths in tokens.
+type OutputLength struct {
+	Min int `json:"min" yaml:"min"`
+	Max int `json:"max" yaml:"max"`
+}
+
+// Length picks the answer length for a prompt hash, deterministically.
+func (o *OutputLength) Length(seed, hash uint64) int {
+	if o == nil {
+		return -1
+	}
+	span := uint64(o.Max - o.Min + 1)
+	x := (hash ^ seed) * 0x9e3779b97f4a7c15
+	return o.Min + int(x%span)
 }
 
 // Node is one machine running Infer. A single-node scenario may leave ID
@@ -131,26 +180,66 @@ type Link struct {
 	Latency   Duration `json:"latency,omitempty" yaml:"latency,omitempty"`
 }
 
-// Fault is one scripted event. Exactly one trigger, At or AfterAllocs, must
-// be set in a scenario; Sim.Inject ignores triggers and applies at once.
+// Fault is one scripted event. Exactly one trigger, At, AfterAllocs or
+// AfterSteps, must be set in a scenario; Sim.Inject ignores triggers and
+// applies at once.
 type Fault struct {
 	Kind string `json:"kind" yaml:"kind"`
 	// Device is a device reference for device faults; Node selects the
-	// node for host-pressure (empty means the first node).
+	// node for host-pressure (empty means the first node). Peer is the other
+	// end of slow-link, a device reference or node ID.
 	Device string `json:"device,omitempty" yaml:"device,omitempty"`
 	Node   string `json:"node,omitempty" yaml:"node,omitempty"`
+	Peer   string `json:"peer,omitempty" yaml:"peer,omitempty"`
+	// Model limits engine faults to instances whose model ID (the
+	// allocation tag) is Model; empty matches every model.
+	Model string `json:"model,omitempty" yaml:"model,omitempty"`
+	// Phase selects when oom (load, context or decode; default load),
+	// worker-crash and worker-hang (load or decode; default decode) fire.
+	Phase string `json:"phase,omitempty" yaml:"phase,omitempty"`
 	// At fires the fault this long after the Sim was created.
 	At *Duration `json:"at,omitempty" yaml:"at,omitempty"`
 	// AfterAllocs fires the fault once this many allocation attempts have
 	// been made (on Device when set, otherwise on any device).
 	AfterAllocs int `json:"afterAllocs,omitempty" yaml:"afterAllocs,omitempty"`
-	// For reverts device-lost, external-alloc and host-pressure after this
-	// long. Zero keeps the fault in effect.
+	// AfterSteps fires the fault once simulated engines have run this many
+	// steps (prefills and tokens) of Model, or of any model.
+	AfterSteps int `json:"afterSteps,omitempty" yaml:"afterSteps,omitempty"`
+	// For reverts device-lost, external-alloc, host-pressure, throttle and
+	// slow-link after this long; zero keeps the
+	// fault in effect. For hang-load and worker-hang it is how long the
+	// engine stalls (default a day).
 	For Duration `json:"for,omitempty" yaml:"for,omitempty"`
 	// Bytes is the amount taken by external-alloc and host-pressure.
 	Bytes Bytes `json:"bytes,omitempty" yaml:"bytes,omitempty"`
-	// Count is the number of failing allocations for oom; zero means 1.
+	// Count is how many times an oom, slow-load, hang-load, worker-crash or
+	// worker-hang fires; zero means 1.
 	Count int `json:"count,omitempty" yaml:"count,omitempty"`
+	// Factor is the remaining speed for throttle and the remaining
+	// bandwidth for slow-link (0 < Factor <= 1), and the load time
+	// multiplier for slow-load (>= 1).
+	Factor float64 `json:"factor,omitempty" yaml:"factor,omitempty"`
+	// Latency is added to the link by slow-link.
+	Latency Duration `json:"latency,omitempty" yaml:"latency,omitempty"`
+}
+
+// Trigger reports which trigger a fault uses: "at", "afterAllocs",
+// "afterSteps", or "" when none or more than one is set.
+func (f Fault) trigger() string {
+	var set []string
+	if f.At != nil {
+		set = append(set, "at")
+	}
+	if f.AfterAllocs > 0 {
+		set = append(set, "afterAllocs")
+	}
+	if f.AfterSteps > 0 {
+		set = append(set, "afterSteps")
+	}
+	if len(set) != 1 {
+		return ""
+	}
+	return set[0]
 }
 
 // Load parses a YAML (or JSON) scenario, resolves Extends and validates it.
@@ -211,6 +300,9 @@ func (s Scenario) over(base Scenario) Scenario {
 	}
 	if s.TimeScale != 0 {
 		out.TimeScale = s.TimeScale
+	}
+	if s.Output != nil {
+		out.Output = s.Output
 	}
 	baseFaults := slices.Clone(base.Faults)
 	if len(s.Nodes) > 0 {
@@ -364,12 +456,15 @@ func (s Scenario) Validate() error {
 			return fmt.Errorf("vdevice: link %d (%s-%s) needs distinct ends, a kind and nonnegative bandwidth and latency", i, l.A, l.B)
 		}
 	}
+	if o := s.Output; o != nil && (o.Min < 1 || o.Max < o.Min) {
+		return errors.New("vdevice: output needs 1 <= min <= max")
+	}
 	for i, f := range s.Faults {
 		if err := s.checkFault(f); err != nil {
 			return fmt.Errorf("vdevice: fault %d: %w", i, err)
 		}
-		if (f.At != nil) == (f.AfterAllocs > 0) {
-			return fmt.Errorf("vdevice: fault %d (%s) needs exactly one trigger: at or afterAllocs", i, f.Kind)
+		if f.trigger() == "" {
+			return fmt.Errorf("vdevice: fault %d (%s) needs exactly one trigger: at, afterAllocs or afterSteps", i, f.Kind)
 		}
 		if f.At != nil && *f.At < 0 {
 			return fmt.Errorf("vdevice: fault %d: negative at", i)
@@ -386,36 +481,110 @@ func (s Scenario) checkFault(f Fault) error {
 	if !slices.Contains(faultKinds, f.Kind) {
 		return fmt.Errorf("kind %q not supported (supported: %s)", f.Kind, strings.Join(faultKinds, ", "))
 	}
-	if f.For < 0 || f.Count < 0 || f.AfterAllocs < 0 {
-		return errors.New("negative for, count or afterAllocs")
+	if f.For < 0 || f.Count < 0 || f.AfterAllocs < 0 || f.AfterSteps < 0 || f.Latency < 0 || !finite(f.Factor) {
+		return errors.New("negative for, count, afterAllocs, afterSteps, latency or factor")
 	}
-	if f.Kind == FaultHostPressure {
-		if f.Device != "" {
-			return errors.New("host-pressure takes node, not device")
+	// fields lists the optional fields a kind accepts beyond kind and trigger.
+	fields := map[string]string{
+		FaultDeviceLost: "device for", FaultDeviceReturn: "device", FaultOOM: "device count phase model",
+		FaultExternalAlloc: "device bytes for", FaultHostPressure: "node bytes for",
+		FaultThrottle: "device factor for", FaultSlowLink: "device node peer factor latency for",
+		FaultSlowLoad: "model factor count", FaultHangLoad: "model count for",
+		FaultWorkerCrash: "model phase count", FaultWorkerHang: "model phase count for",
+	}[f.Kind]
+	allowed := strings.Fields(fields)
+	for name, set := range map[string]bool{
+		"device": f.Device != "", "node": f.Node != "", "peer": f.Peer != "", "model": f.Model != "",
+		"phase": f.Phase != "", "for": f.For != 0, "bytes": f.Bytes != 0, "count": f.Count != 0,
+		"factor": f.Factor != 0, "latency": f.Latency != 0,
+	} {
+		if set && !slices.Contains(allowed, name) {
+			return fmt.Errorf("%s does not take %s", f.Kind, name)
 		}
-		if _, err := s.nodeIndex(f.Node); err != nil {
-			return err
+	}
+	device := func() (devRef, error) {
+		if f.Device == "" {
+			return devRef{}, fmt.Errorf("%s needs a device", f.Kind)
 		}
+		return s.resolve(f.Device)
+	}
+	node := func(id string) error {
+		if id == "" {
+			return nil
+		}
+		_, err := s.nodeIndex(id)
+		return err
+	}
+	switch f.Kind {
+	case FaultHostPressure:
 		if f.Bytes == 0 {
 			return errors.New("host-pressure needs bytes")
 		}
-		return nil
-	}
-	if f.Device == "" || f.Node != "" {
-		return fmt.Errorf("%s takes device, not node", f.Kind)
-	}
-	r, err := s.resolve(f.Device)
-	if err != nil {
-		return err
-	}
-	if r.dev < 0 && f.Kind != FaultOOM {
-		return fmt.Errorf("%s does not apply to the CPU device; use host-pressure", f.Kind)
-	}
-	if f.Kind == FaultExternalAlloc && f.Bytes == 0 {
-		return errors.New("external-alloc needs bytes")
-	}
-	if f.For != 0 && (f.Kind == FaultOOM || f.Kind == FaultDeviceReturn) {
-		return fmt.Errorf("%s does not take for", f.Kind)
+		return node(f.Node)
+	case FaultOOM:
+		if _, err := device(); err != nil {
+			return err
+		}
+		if f.Phase != "" && f.Phase != PhaseLoad && f.Phase != PhaseContext && f.Phase != PhaseDecode {
+			return fmt.Errorf("oom phase %q is not load, context or decode", f.Phase)
+		}
+		if f.Model != "" && !engineFault(f) {
+			return errors.New("oom in the load phase counts allocations and does not take model")
+		}
+	case FaultDeviceLost, FaultDeviceReturn, FaultExternalAlloc, FaultThrottle:
+		r, err := device()
+		if err != nil {
+			return err
+		}
+		if r.dev < 0 && f.Kind != FaultThrottle {
+			return fmt.Errorf("%s does not apply to the CPU device; use host-pressure", f.Kind)
+		}
+		if f.Kind == FaultExternalAlloc && f.Bytes == 0 {
+			return errors.New("external-alloc needs bytes")
+		}
+		if f.Kind == FaultThrottle && !(f.Factor > 0 && f.Factor <= 1) {
+			return errors.New("throttle needs 0 < factor <= 1")
+		}
+	case FaultSlowLink:
+		if (f.Device == "") == (f.Node == "") || f.Peer == "" {
+			return errors.New("slow-link needs one end in device or node, and peer")
+		}
+		if _, ok := s.endpoint(f.Device + f.Node); !ok {
+			return fmt.Errorf("unknown link end %q", f.Device+f.Node)
+		}
+		if _, ok := s.endpoint(f.Peer); !ok {
+			return fmt.Errorf("unknown link end %q", f.Peer)
+		}
+		if f.Factor == 0 && f.Latency == 0 || f.Factor > 1 {
+			return errors.New("slow-link needs 0 < factor <= 1 or a latency")
+		}
+	case FaultSlowLoad:
+		if f.Factor < 1 {
+			return errors.New("slow-load needs factor >= 1")
+		}
+	case FaultWorkerCrash, FaultWorkerHang:
+		if f.Phase != "" && f.Phase != PhaseLoad && f.Phase != PhaseDecode {
+			return fmt.Errorf("%s phase %q is not load or decode", f.Kind, f.Phase)
+		}
 	}
 	return nil
+}
+
+// endpoint resolves a link end, a node ID or a device reference, to its
+// canonical ID.
+func (s Scenario) endpoint(ref string) (string, bool) {
+	for n := range s.Nodes {
+		if s.NodeID(n) == ref {
+			return ref, true
+		}
+	}
+	r, err := s.resolve(ref)
+	if err != nil {
+		return "", false
+	}
+	node := s.NodeID(r.node)
+	if r.dev < 0 {
+		return DeviceID(node, "cpu"), true
+	}
+	return DeviceID(node, s.Nodes[r.node].Devices[r.dev].StableID()), true
 }

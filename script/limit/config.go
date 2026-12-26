@@ -57,6 +57,8 @@ type WorkerConfig struct {
 	// VDevice runs the worker on simulated hardware (a vdevice profile or
 	// scenario file) instead of GoInfer or llama.cpp.
 	VDevice string `json:"vdevice,omitempty"`
+	// Isolated runs the model in a supervised worker process.
+	Isolated bool `json:"isolated,omitempty"`
 }
 
 // scenarioConfig is the report-facing description of one scenario's limits
@@ -249,6 +251,9 @@ spec:
 	}
 	if c.Sessions > 0 && c.SessionTTL > 0 {
 		fmt.Fprintf(&b, "    sessionTTL: %s\n", c.SessionTTL)
+	}
+	if c.Isolated {
+		b.WriteString("    isolation: worker\n")
 	}
 	fmt.Fprintf(&b, `  models:
     - id: %s

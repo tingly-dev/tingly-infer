@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
@@ -140,4 +141,56 @@ func PlacementDevices(sim *vdevice.Sim, node string) ([]placement.Device, error)
 		out = append(out, placement.Device{ID: d.Backend + "/" + stable, Name: d.Name, Backend: d.Backend, Kind: d.Kind, Description: d.Description, TotalBytes: d.TotalBytes, FreeBytes: d.FreeBytes})
 	}
 	return out, nil
+}
+
+// Portable returns the form of ref another process can open: the absolute
+// path of a scenario file or a built-in profile name. A name given to
+// Register exists only in this process and is an error.
+func Portable(ref string) (string, error) {
+	if st, err := os.Stat(ref); err == nil && !st.IsDir() {
+		return filepath.Abs(ref)
+	}
+	if slices.Contains(vdevice.Profiles(), ref) {
+		return ref, nil
+	}
+	return "", fmt.Errorf("vdevice: %q is registered in this process only; an isolated worker needs a profile or scenario file", ref)
+}
+
+// OpenWorker prepares the shared Sim of an isolated worker process in its
+// life-th life (0 for the first start). Each worker builds its own Sim from
+// the scenario to model time; the host's Sim stays the authority for memory.
+// worker-crash and worker-hang faults fire in the first Count lives only, so
+// a restarted worker recovers instead of failing forever.
+func OpenWorker(ref string, life int) (*vdevice.Sim, error) {
+	sc, err := vdevice.LoadFile(ref)
+	if err != nil {
+		return nil, err
+	}
+	kept := sc.Faults[:0]
+	for _, f := range sc.Faults {
+		if f.Kind == vdevice.FaultWorkerCrash || f.Kind == vdevice.FaultWorkerHang {
+			if max(f.Count, 1) <= life {
+				continue
+			}
+			f.Count = 1
+		}
+		kept = append(kept, f)
+	}
+	sc.Faults = kept
+	s, err := vdevice.New(sc)
+	if err != nil {
+		return nil, err
+	}
+	if abs, err := filepath.Abs(ref); err == nil {
+		if st, err := os.Stat(ref); err == nil && !st.IsDir() {
+			ref = abs
+		}
+	}
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if shared.sims == nil {
+		shared.sims = map[string]*vdevice.Sim{}
+	}
+	shared.sims[ref] = s
+	return s, nil
 }

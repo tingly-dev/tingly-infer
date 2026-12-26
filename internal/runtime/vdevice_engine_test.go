@@ -179,3 +179,77 @@ func TestVDeviceOOMAndDeviceLoss(t *testing.T) {
 		}
 	})
 }
+
+// TestVDeviceEngineFaults drives the V2 engine faults through the Manager:
+// a decode OOM fails one request and the instance keeps serving, a context
+// OOM fails the request that claims a context, and a throttled card slows
+// the next request.
+func TestVDeviceEngineFaults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+		m, _ := simManager(t, sim, map[string]int64{"m": 2 * gib}, ModelConfig{ID: "m"})
+		defer m.Close()
+		if _, _, err := simChat(m, "m"); err != nil { // loads
+			t.Fatal(err)
+		}
+		_, base, err := simChat(m, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, phase := range []string{vdevice.PhaseDecode, vdevice.PhaseContext} {
+			if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultOOM, Device: "CUDA0", Phase: phase}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := simChat(m, "m"); !errors.Is(err, contracts.ErrBackend) || !strings.Contains(err.Error(), "out of device memory") {
+				t.Fatal(phase, err)
+			}
+			if _, _, err := simChat(m, "m"); err != nil {
+				t.Fatal("no recovery after", phase, err)
+			}
+		}
+		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultThrottle, Device: "CUDA0", Factor: 0.25}); err != nil {
+			t.Fatal(err)
+		}
+		_, slow, err := simChat(m, "m")
+		if err != nil || slow < 3*base {
+			t.Fatal(slow, base, err)
+		}
+		if st := m.Status()["m"]; st.Loads != 1 {
+			t.Fatalf("faults restarted the instance: %+v", st)
+		}
+	})
+}
+
+// TestVDeviceMemoryPressurePolicy: with VDevice set, the pressure monitor
+// reads the simulated host, so host-pressure faults are what it sees.
+func TestVDeviceMemoryPressurePolicy(t *testing.T) {
+	sim := vdevice.MustNew(vdevice.MustProfile("cpu-laptop-16g"))
+	ref := "pressure-" + t.Name()
+	unregister, err := vdev.Register(ref, sim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unregister()
+	m := &Manager{models: map[string]*service{}, open: loadEndpoint}
+	defer m.Close()
+	p := DefaultMemoryPressurePolicy()
+	p.Enabled, p.VDevice, p.Interval = true, ref, time.Hour
+	if err := m.SetMemoryPressure(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultHostPressure, Bytes: 10 * vdevice.GiB}); err != nil {
+		t.Fatal(err)
+	}
+	m.pressureMu.Lock()
+	probe := m.pressure.probe
+	m.pressureMu.Unlock()
+	r, err := probe.Read()
+	_, avail, _ := sim.Host("")
+	if err != nil || r.Available != avail || r.Total != 16<<30 {
+		t.Fatal(r, avail, err)
+	}
+	p.VDevice = "no-such-scenario"
+	if err := m.SetMemoryPressure(p); err == nil {
+		t.Fatal("unknown vdevice accepted")
+	}
+}

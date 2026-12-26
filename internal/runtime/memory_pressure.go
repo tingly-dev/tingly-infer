@@ -9,6 +9,7 @@ import (
 
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 )
 
 // MemoryPressurePolicy configures reaction to OS memory pressure. Percentages
@@ -24,6 +25,10 @@ type MemoryPressurePolicy struct {
 	CriticalPercent float64
 	Interval        time.Duration
 	Cooldown        time.Duration
+	// VDevice reads host memory from a simulated machine (a vdevice profile,
+	// scenario file or registered name; its first node) instead of the OS,
+	// so host-pressure faults drive the controller. Experimental.
+	VDevice string
 }
 
 // DefaultMemoryPressurePolicy returns the conservative local default: act
@@ -174,7 +179,15 @@ func (r *memoryPressureRunner) status() MemoryPressureStatus {
 // session whose KV was offloaded into host RAM becomes stale when pressure
 // releases that copy.
 func (m *Manager) SetMemoryPressure(p MemoryPressurePolicy) error {
-	_, err := m.configureMemoryPressure(p, nil, true)
+	var probe memory.Probe
+	if p.VDevice != "" && p.Enabled {
+		s, err := vdev.Shared(p.VDevice)
+		if err != nil {
+			return err
+		}
+		probe = vdev.Probe(s, "")
+	}
+	_, err := m.configureMemoryPressure(p, probe, true)
 	return err
 }
 

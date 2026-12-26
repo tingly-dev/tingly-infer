@@ -148,7 +148,7 @@ func printScenarioList(w io.Writer) {
 	for _, d := range scenarioDefs {
 		fmt.Fprintf(w, "%-12s %-62s %s\n", d.Name, d.Knobs, d.Description)
 	}
-	fmt.Fprintln(w, "\ndefault: all six scenarios. Use --only context,long to select a subset.")
+	fmt.Fprintln(w, "\ndefault: the six real scenarios, plus the fault scenarios with --vdevice. Use --only context,long to select a subset.")
 }
 
 type runner struct {
@@ -172,7 +172,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
-	names, err := parseScenarioList(o.only)
+	names, err := parseScenarioList(o.only, o.vdevice != "")
 	if err != nil {
 		return err
 	}
@@ -231,6 +231,16 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
+	}
+	for i, p := range plans {
+		if len(p.Faults) == 0 {
+			continue
+		}
+		path, err := writeFaultScenario(o.vdevice, filepath.Join(outDir, p.Name), p)
+		if err != nil {
+			return fmt.Errorf("scenario %s: %w", p.Name, err)
+		}
+		plans[i].Worker.VDevice, plans[i].Config.VDevice = path, path
 	}
 	bin, err := buildWorker(o, outDir)
 	if err != nil {
@@ -318,6 +328,8 @@ func (r *runner) runScenario(plan scenarioPlan) ScenarioReport {
 		runMemory(sr)
 	case "mixed":
 		runMixed(sr)
+	case "oom-recovery", "worker-crash", "slow-device":
+		runFaults(sr)
 	default:
 		addCheck(&sr.rep, "scenario", false, fmt.Sprintf("unknown scenario %q", plan.Name), "only", "choose from the scenarios printed by --list")
 	}

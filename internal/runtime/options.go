@@ -136,6 +136,9 @@ type CPUOptions struct {
 	digestCache *model.DigestCache
 	// timing reports every cold-start stage at info level instead of debug.
 	timing bool
+	// simWorker marks a simulated engine inside an isolated worker whose
+	// host already charged the simulator (see loadIsolated).
+	simWorker bool
 	// KVType is the llama.cpp KV cache element type: f16, q8_0 or q4_0.
 	// The empty value selects f16. Quantized caches need flash attention,
 	// which llama.cpp enables automatically on capable backends.
@@ -184,10 +187,8 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		switch {
 		case o.Backend != "llama":
 			return o, fmt.Errorf("%w: a simulated device (vdevice) stands in for llama.cpp, not backend %q", ErrUnsupported, o.Backend)
-		case o.Isolation != nil || o.MMProj != "" || len(o.Adapters) > 0:
-			// Batch is accepted so configurations valid for llama.cpp stay
-			// valid, but V1 serializes lanes without a batching gain.
-			return o, fmt.Errorf("%w: vdevice does not simulate isolated workers, projectors or LoRA yet", ErrUnsupported)
+		case o.MMProj != "" || len(o.Adapters) > 0:
+			return o, fmt.Errorf("%w: vdevice does not simulate projectors or LoRA", ErrUnsupported)
 		}
 	}
 	if err := o.validateOffload(); err != nil {
