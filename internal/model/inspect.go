@@ -330,6 +330,8 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 	m.FileType, _ = g.Uint("general.file_type")
 	m.Quantization = quantization(g)
 	m.Hadamard, _ = g.Uint("prism.hadamard.version")
+	m.Experts, _ = g.Uint(arch + ".expert_count")
+	m.ExpertsUsed, _ = g.Uint(arch + ".expert_used_count")
 	m.Tokens = tok
 	m.Embedding, m.EmbeddingOnly = embedding, embeddingOnly
 	if embedding {

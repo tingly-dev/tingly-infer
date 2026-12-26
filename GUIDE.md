@@ -1161,7 +1161,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
 | runtime | 每个文本模型覆盖 `spec.runtime` 的子集：sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、batch、parallel。未写字段继承全局值。sessions、前缀、batch、KV 量化与 offload 对仅嵌入模型不可用，`validate` 在加载前拒绝；image 块不能设置。进程级 offload 预算仍会截断单个模型的值，见[按模型的运行参数](.design/lifecycle.md#按模型的运行参数) |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
-| placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）、row（llama.cpp 的按行切分，仅 CUDA/SYCL）、tensor（llama.cpp 张量并行）或 auto（相同型号且有 NVLink 等快速链路时选 tensor，否则 layer），规则见[切分模式](.design/resources.md#切分模式)。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
+| placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）、row（llama.cpp 的按行切分，仅 CUDA/SYCL）、tensor（llama.cpp 张量并行）或 auto（相同型号且有 NVLink 等快速链路时选 tensor，否则 layer），规则见[切分模式](.design/resources.md#切分模式)。layers 为 0 时使用 CPU。cpuExperts（-1 或 N）把 MoE 路由专家留在主机，tensorOverrides（`[{pattern, device}]`，device 为设备名或 CPU）等同 llama.cpp `-ot`，见[专家下放](.design/resources.md#专家下放moe)。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
 | kvType | 每个文本模型覆盖全局 kvType：f16、q8_0 或 q4_0；image 块不能设置。量化 V 缓存要求 flash attention，见[KV 量化](.design/resources.md#kv-量化) |
 | replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
@@ -1489,7 +1489,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | preload | 启动时加载，默认 false |
 | keep_alive | 空闲时长，例如 30s、5m。省略或 0 不定时卸载，仍可被 LRU 淘汰 |
 | persistent | 保护已加载实例免于自动淘汰，不能搭配正的 keep_alive。始终常驻还需 preload |
-| devices、split、split_mode、offload_layers | 覆盖全局设备、比例、切分方式和卸载层数。offload_layers 为 0 时使用 CPU。省略设备时自动选卡 |
+| devices、split、split_mode、offload_layers、cpu_experts、tensor_overrides | 覆盖全局设备、比例、切分方式、卸载层数、主机专家数与张量覆盖。offload_layers 为 0 时使用 CPU。省略设备时自动选卡 |
 | adapters | 可选 LoRA 数组，每项含 name、path、sha256。path 相对清单目录，摘要为完整 SHA-256 |
 | replicas | 可选数组，每项包含上一行的覆盖字段，例如 `[{"devices":"CUDA0"},{"offload_layers":0}]` |
 | -max-loaded | 启动参数，限制同时加载的模型数量，默认 0 不限 |

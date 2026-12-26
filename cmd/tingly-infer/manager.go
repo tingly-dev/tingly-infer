@@ -20,6 +20,9 @@ type placement struct {
 	Split  *string `json:"split"`
 	Mode   *string `json:"split_mode"`
 	Layers *int    `json:"offload_layers"`
+	// CPUExperts and TensorOverrides keep tensors on the host or a device.
+	CPUExperts      *int                   `json:"cpu_experts"`
+	TensorOverrides []infer.TensorOverride `json:"tensor_overrides"`
 }
 
 func (p placement) apply(o *infer.CPUOptions) {
@@ -30,6 +33,8 @@ func (p placement) apply(o *infer.CPUOptions) {
 			o.Split = ""
 			o.SplitMode = ""
 			o.DeviceBudget = nil
+			o.CPUExperts = 0
+			o.TensorOverrides = nil
 		}
 	}
 	if p.Device != nil {
@@ -41,6 +46,12 @@ func (p placement) apply(o *infer.CPUOptions) {
 	}
 	if p.Mode != nil {
 		o.SplitMode = *p.Mode
+	}
+	if p.CPUExperts != nil {
+		o.CPUExperts = *p.CPUExperts
+	}
+	if p.TensorOverrides != nil {
+		o.TensorOverrides = p.TensorOverrides
 	}
 }
 
@@ -282,7 +293,9 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 		}
 		for _, o := range options[1:] {
 			layers := o.OffloadLayers
-			cfg.Replicas = append(cfg.Replicas, infer.Replica{Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode, OffloadLayers: &layers})
+			experts := o.CPUExperts
+			cfg.Replicas = append(cfg.Replicas, infer.Replica{Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode, OffloadLayers: &layers,
+				CPUExperts: &experts, TensorOverrides: o.TensorOverrides})
 		}
 		configs = append(configs, cfg)
 	}

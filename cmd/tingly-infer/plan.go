@@ -434,7 +434,7 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	if o.Context > desc.Context {
 		return planInfeasible(res, fmt.Sprintf("context %d exceeds the model window %d", o.Context, desc.Context))
 	}
-	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}}}
+	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}, Architecture: desc.Architecture, Experts: desc.Experts, Hadamard: desc.Hadamard}}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 	if c.KVBytesPerToken == 0 {
 		return res, fmt.Errorf("plan %s: GGUF header lacks attention geometry; cannot estimate KV", cfg.Path)
@@ -448,7 +448,10 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		if o.OffloadLayers == -1 {
 			blocks = desc.KV.Blocks
 		}
-		policy := planner.Policy{NoEvict: true}
+		policy := planner.Policy{NoEvict: true, SplitMode: o.SplitMode, NoTensor: planner.TensorSupport(desc.Architecture, desc.Hadamard)}
+		if o.SplitMode == planner.SplitAuto {
+			policy.Links = planner.ProbeNVLinks()
+		}
 		if o.OffloadLayers != -1 {
 			policy.MaxLevel = planner.LevelMultiDevice
 		}
@@ -460,7 +463,9 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 			}
 			rooms = append(rooms, r)
 		}
-		if p, err := planner.Plan(rooms, runtimepkg.Demand(c, blocks), policy); err == nil {
+		base := runtimepkg.Demand(c, blocks)
+		demand := runtimepkg.TensorDemand(cfg.Path, spec, o, base)
+		if p, err := planner.Plan(rooms, demand, policy); err == nil {
 			res.Placement = &p
 			if p.Level != planner.LevelCPU {
 				var chosen []deviceView
@@ -477,6 +482,20 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 					o.OffloadLayers = p.OffloadLayers
 					res.Request.OffloadLayers = p.OffloadLayers
 					c = runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
+				}
+				// Host experts (explicit rules or the expert tier) leave the
+				// device weights; embeddings were never counted on them.
+				host := demand.HostMiB - min(base.HostMiB, demand.HostMiB)
+				if p.CPUExperts > 0 {
+					host += p.HostMiB - min(demand.HostMiB, p.HostMiB)
+				}
+				if host > 0 {
+					host = min(host, c.WeightsMiB)
+					c.WeightsMiB -= host
+					c.TotalMiB -= min(host, c.TotalMiB)
+					c.WeightBytes -= min(host<<20, c.WeightBytes)
+					c.ResidentWeightBytes -= min(host<<20, c.ResidentWeightBytes)
+					c.TotalBytes -= min(host<<20, c.TotalBytes)
 				}
 			}
 		}
@@ -735,6 +754,9 @@ func describePlacement(p planner.Placement) string {
 	case planner.LevelCPU:
 		return "cpu only"
 	case planner.LevelOffload:
+		if p.CPUExperts > 0 {
+			return fmt.Sprintf("experts of %d blocks on the host (~%d MiB), every layer on %s", p.CPUExperts, p.HostMiB, strings.Join(p.Partition.Devices, ","))
+		}
 		depth := fmt.Sprintf("%d offload layers", p.OffloadLayers)
 		if p.OffloadLayers <= 0 {
 			depth = fmt.Sprintf("%.0f%% of layers", p.Fraction*100)
@@ -747,7 +769,10 @@ func describePlacement(p planner.Placement) string {
 		for i, r := range p.Partition.Ratios {
 			parts[i] = strconv.FormatUint(r, 10)
 		}
-		s += " split " + strings.Join(parts, ",")
+		s += " " + p.Partition.Kind + " split " + strings.Join(parts, ",")
+	}
+	if p.Reason != "" {
+		s += " (" + p.Reason + ")"
 	}
 	return s
 }

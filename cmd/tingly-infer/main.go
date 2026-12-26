@@ -126,6 +126,14 @@ func run() error {
 	flag.StringVar(&opts.Devices, "devices", "", "comma-separated device names from -list-devices (default first device, managed: automatic)")
 	flag.StringVar(&opts.Split, "split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
 	flag.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split: layer (default), row (CUDA/SYCL row split), tensor (llama.cpp tensor parallelism) or auto (tensor for identical cards on NVLink, else layer)")
+	flag.IntVar(&opts.CPUExperts, "cpu-experts", 0, "MoE models: keep routed experts in host memory, -1 all or N blocks (llama.cpp --cpu-moe/--n-cpu-moe); automatic placement chooses N when the model does not fit")
+	flag.Func("override-tensor", "pattern=device: keep GGUF tensors matching the regex on a device or CPU, like llama.cpp -ot (repeatable)", func(s string) error {
+		r, err := infer.ParseTensorOverride(s)
+		if err == nil {
+			opts.TensorOverrides = append(opts.TensorOverrides, r)
+		}
+		return err
+	})
 	replicas := flag.Int("replicas", 1, "instances of a single managed GGUF, routed to the least-loaded one")
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")

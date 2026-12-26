@@ -33,6 +33,18 @@ type workload struct {
 	attn    float64 // attention FLOPs per (token, earlier token) pair
 	kv      float64 // KV bytes per cached token, all layers
 	act     float64 // activation bytes crossing a layer boundary
+	// hostExperts are expert bytes the CPU reads per step at hostBW, out
+	// of weights (CPU experts of offloaded layers). Like the rest of the
+	// model they are read whole: the roofline treats MoE as dense.
+	hostExperts, hostBW float64
+}
+
+// hostTime is the CPU's serial share of a step for host-resident experts.
+func (w workload) hostTime() float64 {
+	if w.hostExperts <= 0 || w.hostBW <= 0 {
+		return 0
+	}
+	return w.hostExperts / w.hostBW
 }
 
 // bitsPerWeight approximates a GGUF quantization label, defaulting to 8.
@@ -153,7 +165,7 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 	}
 	// Row/tensor members run in parallel and pay their reductions for every
 	// token of the step (stages).
-	return seconds(stages(segs, func(s segment) float64 {
+	return seconds(w.hostTime() + stages(segs, func(s segment) float64 {
 		return max((w.weights+kvRead)*s.frac/s.bw, comp*s.frac/s.flops)
 	}, func(s segment) float64 {
 		return s.syncs * (tokens*w.act/s.syncBW + s.syncLt.Seconds())

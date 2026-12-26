@@ -324,12 +324,26 @@ type ModelParams struct {
 	// each device in Devices, in the same order. A nil slice lets llama.cpp
 	// divide evenly. LoadModel validates the values and pads the native array
 	// to llama_max_devices() for the duration of the load.
-	TensorSplit  []float32
-	VocabOnly    bool
-	CheckTensors bool
+	TensorSplit []float32
+	// TensorOverrides place the weights whose GGUF tensor names match a
+	// pattern in a device's buffer, first match wins (llama.cpp's -ot and
+	// --cpu-moe). Pattern is a std::regex (ECMAScript) searched in the
+	// tensor name. Device must come from this Library's Devices; a CPU
+	// device keeps the tensors in host memory. LoadModel builds the
+	// NULL-terminated native array and keeps it alive for the load only:
+	// llama.cpp reads the overrides while creating tensors.
+	TensorOverrides []TensorOverride
+	VocabOnly       bool
+	CheckTensors    bool
 
 	raw         modelParams
 	initialized bool
+}
+
+// TensorOverride is one tensor_buft_overrides entry.
+type TensorOverride struct {
+	Pattern string
+	Device  Device
 }
 
 // ContextParams controls context creation. Obtain it from
@@ -513,7 +527,7 @@ func (l *Library) LoadModel(path string, params ModelParams) (*Model, error) {
 		return nil, err
 	}
 	raw := params.native(l)
-	// The native call reads both arrays during loading, and purego does not
+	// The native call reads these arrays during loading, and purego does not
 	// keep a Go pointer alive across the FFI transition. Pin them for the
 	// duration of the call.
 	var pin runtime.Pinner
@@ -551,6 +565,30 @@ func (l *Library) LoadModel(path string, params ModelParams) (*Model, error) {
 		}
 		pin.Pin(&split[0])
 		raw.tensorSplit = &split[0]
+	}
+	if len(params.TensorOverrides) > 0 {
+		limit := int(l.sym.llamaMaxTensorBuftOverrides())
+		if len(params.TensorOverrides) > limit {
+			return nil, fmt.Errorf("%w: %d tensor overrides, the library supports %d", ErrBadParam, len(params.TensorOverrides), limit)
+		}
+		list := make([]modelTensorBuftOverride, len(params.TensorOverrides)+1) // NULL-terminated
+		for i, o := range params.TensorOverrides {
+			if o.Pattern == "" || strings.IndexByte(o.Pattern, 0) >= 0 {
+				return nil, fmt.Errorf("%w: tensor override %d has an empty pattern or a NUL byte", ErrBadParam, i)
+			}
+			if o.Device.lib != l || o.Device.handle == 0 {
+				return nil, fmt.Errorf("%w: tensor override %d device %q did not come from this Library's Devices()", ErrBadParam, i, o.Device.Name)
+			}
+			buft := l.sym.ggmlBackendDevBufferType(o.Device.handle)
+			if buft == 0 {
+				return nil, fmt.Errorf("%w: device %q has no buffer type", ErrBadParam, o.Device.Name)
+			}
+			pattern := append([]byte(o.Pattern), 0)
+			pin.Pin(&pattern[0])
+			list[i] = modelTensorBuftOverride{pattern: &pattern[0], buft: buft}
+		}
+		pin.Pin(&list[0])
+		raw.tensorBuftOverrides = &list[0]
 	}
 	h := l.sym.llamaModelLoadFromFile(path, raw)
 	if h == 0 {

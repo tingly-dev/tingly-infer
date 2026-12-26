@@ -37,6 +37,9 @@ symbols:
     - name: llama_max_devices
       signature: size_t llama_max_devices()
       hash: 56223e5cdc331bbee87a508b33072c3c0768bc69963ad7f104f1b46fe1d55329
+    - name: llama_max_tensor_buft_overrides
+      signature: size_t llama_max_tensor_buft_overrides()
+      hash: 7f46dbeb1c7b8012da9e1da9b0b16ce684ff980e76dba37e98a8f7441ab30536
     - name: llama_model_default_params
       signature: struct llama_model_params llama_model_default_params()
       hash: fc9791af90f335817b77d881d8aa2354a8655de2c074893307a303a3d2bd4a4e
@@ -231,6 +234,9 @@ symbols:
     - name: ggml_backend_dev_get_props
       signature: void ggml_backend_dev_get_props(struct ggml_backend_device*, struct ggml_backend_dev_props*)
       hash: 2e8272d7aa77ad8803b020df735481e91b9816112a3b34b7d9da1af08ada1715
+    - name: ggml_backend_dev_buffer_type
+      signature: struct ggml_backend_buffer_type* ggml_backend_dev_buffer_type(struct ggml_backend_device*)
+      hash: 54a1d4763f754564a5b18a0d973f5816f4bd1145018e28f7d1b01624f003fda7
     - name: ggml_backend_dev_backend_reg
       signature: struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)
       hash: adca1fa27f6f72779a1435221b7de3ab10a8ceb0879de1b1a7576bc21e67c5d3
@@ -494,6 +500,23 @@ structs:
           go_type: ggmlBackendDevCaps
           offset: 48
           size: 6
+    - name: llama_model_tensor_buft_override
+      go_name: modelTensorBuftOverride
+      size: 16
+      align: 8
+      fields:
+        - name: pattern
+          c_type: const char*
+          go_name: pattern
+          go_type: '*byte'
+          offset: 0
+          size: 8
+        - name: buft
+          c_type: struct ggml_backend_buffer_type*
+          go_name: buft
+          go_type: backendBufferTypeHandle
+          offset: 8
+          size: 8
     - name: llama_chat_message
       go_name: chatMessage
       size: 16
@@ -525,7 +548,7 @@ structs:
         - name: tensor_buft_overrides
           c_type: const struct llama_model_tensor_buft_override*
           go_name: tensorBuftOverrides
-          go_type: modelTensorBuftOverrideHandle
+          go_type: '*modelTensorBuftOverride'
           offset: 8
           size: 8
         - name: n_gpu_layers

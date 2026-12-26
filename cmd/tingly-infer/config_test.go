@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"go.yaml.in/yaml/v3"
 )
 
 const service = `apiVersion: infer.tingly.dev/v1alpha1
@@ -720,5 +721,28 @@ func TestPlacementSplitModes(t *testing.T) {
 	auto := "auto"
 	if _, err := (placementEntry{Devices: []string{"CUDA0"}, SplitMode: &auto}).override(); err != nil {
 		t.Fatal("auto on one device resolves to no split", err)
+	}
+}
+
+func TestPlacementTensorRules(t *testing.T) {
+	var e placementEntry
+	if err := yaml.Unmarshal([]byte("cpuExperts: -1\ntensorOverrides:\n  - {pattern: 'blk\\.[0-3]\\.ffn_.*_exps', device: CUDA1}\n"), &e); err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.override()
+	if err != nil || *r.CPUExperts != -1 || len(r.TensorOverrides) != 1 || r.TensorOverrides[0].Device != "CUDA1" {
+		t.Fatal(r, err)
+	}
+	var o infer.CPUOptions
+	r.apply(&o)
+	if o.CPUExperts != -1 || len(o.TensorOverrides) != 1 {
+		t.Fatal(o.CPUExperts, o.TensorOverrides)
+	}
+	bad := -2
+	if _, err := (placementEntry{CPUExperts: &bad}).override(); err == nil {
+		t.Fatal("cpuExperts -2 accepted")
+	}
+	if _, err := (placementEntry{TensorOverrides: []infer.TensorOverride{{Pattern: "(", Device: "CPU"}}}).override(); err == nil {
+		t.Fatal("bad regex accepted")
 	}
 }

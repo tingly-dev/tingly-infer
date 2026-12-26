@@ -526,6 +526,10 @@ type placementEntry struct {
 	Split     []float32 `yaml:"split"`
 	SplitMode *string   `yaml:"splitMode"`
 	Layers    *int      `yaml:"layers"`
+	// CPUExperts keeps MoE routed experts on the host: -1 all, N blocks.
+	CPUExperts *int `yaml:"cpuExperts"`
+	// TensorOverrides pin tensors by name pattern to a device or CPU.
+	TensorOverrides []infer.TensorOverride `yaml:"tensorOverrides"`
 }
 
 func (p placementEntry) override() (placement, error) {
@@ -567,6 +571,18 @@ func (p placementEntry) override() (placement, error) {
 			return r, fmt.Errorf("%s split requires several devices or automatic placement", mode)
 		}
 		r.Mode = &mode
+	}
+	if p.CPUExperts != nil {
+		if n := *p.CPUExperts; n < -1 || n > 65535 {
+			return r, fmt.Errorf("cpuExperts must be -1, 0 or 1..65535, got %d", n)
+		}
+		r.CPUExperts = p.CPUExperts
+	}
+	if p.TensorOverrides != nil {
+		if err := infer.ValidTensorOverrides(p.TensorOverrides); err != nil {
+			return r, fmt.Errorf("tensorOverrides: %w", err)
+		}
+		r.TensorOverrides = p.TensorOverrides
 	}
 	return r, nil
 }

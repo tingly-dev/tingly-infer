@@ -345,3 +345,27 @@ func TestTensorSplitWithoutOffload(t *testing.T) {
 		e.Close()
 	})
 }
+
+// TestHostExpertsCost: experts read from host memory make a step slower than
+// all weights on the card.
+func TestHostExpertsCost(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+		step := func(cfg Config) time.Duration {
+			e := load(t, s, spec, cfg)
+			defer e.Close()
+			start := time.Now()
+			if _, err := e.Chat.Decode(t.Context(), prompt(16), 4, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(start)
+		}
+		gb := uint64(1 << 30)
+		all := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}})
+		experts := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb / 2}, HostBytes: 5e8, HostExpertBytes: 5e8})
+		if experts <= all {
+			t.Fatalf("host experts %v should be slower than all on the card %v", experts, all)
+		}
+	})
+}

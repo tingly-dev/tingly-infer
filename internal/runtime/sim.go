@@ -79,7 +79,7 @@ func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOp
 	for _, r := range ratios {
 		sum += r
 	}
-	d := estimateDemand(size, spec, opts)
+	d, _ := deviceDemand(path, size, spec, opts)
 	cfg := sim.Config{
 		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers, SplitMode: opts.backendSplitMode(),
 		FileBytes: size, KVType: opts.KVType, Context: opts.Context, DeviceBudget: opts.DeviceBudget, Tag: spec.ID, Batch: opts.Batch,
@@ -91,6 +91,13 @@ func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOp
 		gpuWeights = p
 	}
 	cfg.HostBytes = size - min(size, gpuWeights)
+	if len(devices) > 0 {
+		tensors, err := planTensors(path, opts)
+		if err != nil {
+			return sim.Config{}, opts, err
+		}
+		cfg.HostExpertBytes = min(tensors.HostBytes, cfg.HostBytes)
+	}
 	shares := deviceShares(d, ratios, len(devices))
 	for i := range devices {
 		ratio := 1.0

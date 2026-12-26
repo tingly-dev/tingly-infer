@@ -35,6 +35,9 @@
 // devices and zero layers llama.cpp loads on the CPU; a positive layer count
 // with no device list lets llama.cpp choose among every visible device, so
 // callers that need a predictable placement should pass Devices explicitly.
+// TensorOverrides maps tensor-name patterns to a device buffer
+// (tensor_buft_overrides), for example MoE experts to the CPU device; the
+// list is bounded by llama_max_tensor_buft_overrides().
 // A device value from another Library or one without a native handle is
 // rejected with ErrBadParam before the native loader runs.
 //
