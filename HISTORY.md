@@ -32,7 +32,27 @@
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
 | 2026-12-22 | 本分支 | OCR 轻量化（GLM-OCR）：Jinja 沙箱通用支持 `macro`（64 层深度预算）与字面量哨兵前缀；新增 `glm-ocr`（Q8_0 + Q8_0 投影，MIT）并设为 OCR 默认；同套件 8/8、63 s / 1.6 GiB（Qwen3 64 s / 2.7 GiB，3B 131 s / 4.4 GiB） |
 | 2026-12-26 | 本分支 | 逐层设备需求：GGUF 张量表逐层权重、输出头与输入层，按 llama.cpp 层分配求部分卸载深度与多卡份额；本地 4 个 GGUF 张量字节与文件数据段一致 |
+| 2026-12-26 | 本分支 | vdevice V4：多机故障（node-leave/join、partition）、跨节点流水线、`vdevice predict` 与 `vdevice calibrate`；M2 Max CPU 基线校准后解码误差 0%、TTFT −18%..0% |
 
+
+## 2026-12-26 · vdevice 校准与多机（V4）
+
+**目的**　让模拟时序可以对齐真实测量，并为多机设计提供测试台。设计见 [vdevice §9.4](.design/vdevice.md)。
+
+**校准**　`tingly-infer vdevice calibrate mac-m2max-64g -from eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json -model <Qwen2.5-0.5B Q8_0>`（llama.cpp b13368，M2 Max 8 线程 CPU）。CPU 峰值按 400 GB/s、4 TFLOPS **[推断]**，拟合出 `cpuEfficiency` 内存 0.237、算力 0.552，写入内置 profile `mac-m2max-64g`。
+
+| 测量 | 拟合前误差 | 拟合后误差 |
+| --- | --- | --- |
+| 解码 tok/s | +195% | 0% |
+| TTFT 130 token | — | 0% |
+| TTFT 1024 token | — | −11% |
+| TTFT 21 token | — | −18%（开销主导，不参与拟合） |
+
+拟合前按缺省 1 TFLOPS 时算力效率出现 221%，工具截到 1 并提示峰值偏低，因此 profile 改用 4 TFLOPS。GPU/多卡校准待真机 eval-perf 报告。
+
+**预测**　`vdevice predict`（Qwen2.5-0.5B Q8_0，单请求）：`4x-mac-studio-tb5` 上 1/2/4 台 Mac 层流水线 812.7/806.1/793.1 tok/s（只多出每 token 的 TB 跳转，不会更快）；`2x-rtx3090-nvlink` 上 layer 956.8、tensor 1501.4、row 1233.0 tok/s。均为模型数字，不是实测。
+
+**验证**　`go run ./script/check all`、`CGO_ENABLED=1 go test -race` 相关包；节点故障、分区下跨节点 `Occupy` 失败、合成测量拟合回原效率均有单测。
 
 ## 2026-12-26 · 逐层设备需求（多设备缺口 5）
 

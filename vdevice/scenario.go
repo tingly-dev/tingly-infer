@@ -43,6 +43,9 @@ const (
 	FaultHangLoad      = "hang-load"      // the next Count loads of Model stall for For (default a day), then fail
 	FaultWorkerCrash   = "worker-crash"   // the engine running Model dies at its next load or step
 	FaultWorkerHang    = "worker-hang"    // the engine running Model stops responding at its next load or step
+	FaultNodeLeave     = "node-leave"     // Node leaves the cluster with all its devices; epoch++
+	FaultNodeJoin      = "node-join"      // a node that left comes back empty; epoch++
+	FaultPartition     = "partition"      // Node and Peer (node IDs) cannot reach each other; epoch++
 )
 
 // Phases of oom, worker-crash and worker-hang faults.
@@ -53,7 +56,8 @@ const (
 )
 
 var faultKinds = []string{FaultDeviceLost, FaultDeviceReturn, FaultOOM, FaultExternalAlloc, FaultHostPressure,
-	FaultThrottle, FaultSlowLink, FaultSlowLoad, FaultHangLoad, FaultWorkerCrash, FaultWorkerHang}
+	FaultThrottle, FaultSlowLink, FaultSlowLoad, FaultHangLoad, FaultWorkerCrash, FaultWorkerHang,
+	FaultNodeLeave, FaultNodeJoin, FaultPartition}
 
 // engineFault reports whether a fault is armed for an engine rather than
 // applied to the Sim's own state.
@@ -125,6 +129,9 @@ type Node struct {
 	// TFLOPS the CPU's dense FP16 throughput.
 	MemBandwidth Rate    `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
 	TFLOPS       float64 `json:"tflops,omitempty" yaml:"tflops,omitempty"`
+	// CPUEfficiency is the fraction of MemBandwidth and TFLOPS the CPU
+	// reaches (defaults as for devices); calibration fits it.
+	CPUEfficiency Efficiency `json:"cpuEfficiency,omitzero" yaml:"cpuEfficiency,omitempty"`
 	// Disk is the read throughput for loading weights; zero means 2GB/s.
 	Disk    Rate     `json:"disk,omitempty" yaml:"disk,omitempty"`
 	Devices []Device `json:"devices,omitempty" yaml:"devices,omitempty"`
@@ -186,8 +193,9 @@ type Link struct {
 type Fault struct {
 	Kind string `json:"kind" yaml:"kind"`
 	// Device is a device reference for device faults; Node selects the
-	// node for host-pressure (empty means the first node). Peer is the other
-	// end of slow-link, a device reference or node ID.
+	// node for host-pressure (empty means the first node) and the node
+	// faults. Peer is the other end of slow-link (a device reference or node
+	// ID) and of partition (a node ID).
 	Device string `json:"device,omitempty" yaml:"device,omitempty"`
 	Node   string `json:"node,omitempty" yaml:"node,omitempty"`
 	Peer   string `json:"peer,omitempty" yaml:"peer,omitempty"`
@@ -206,8 +214,8 @@ type Fault struct {
 	// steps of Model, or of any model. A step is one sequence's prefill or
 	// one of its tokens, so a batched step of four sequences counts four.
 	AfterSteps int `json:"afterSteps,omitempty" yaml:"afterSteps,omitempty"`
-	// For reverts device-lost, external-alloc, host-pressure, throttle and
-	// slow-link after this long; zero keeps the
+	// For reverts device-lost, external-alloc, host-pressure, throttle,
+	// slow-link, node-leave (as node-join) and partition after this long; zero keeps the
 	// fault in effect. For hang-load and worker-hang it is how long the
 	// engine stalls (default a day).
 	For Duration `json:"for,omitempty" yaml:"for,omitempty"`
@@ -412,6 +420,9 @@ func (s Scenario) Validate() error {
 		if !finite(node.TFLOPS) || !finite(float64(node.MemBandwidth)) || !finite(float64(node.Disk)) {
 			return fmt.Errorf("vdevice: node %s: negative tflops, bandwidth or disk", id)
 		}
+		if e := node.CPUEfficiency; !(e.Memory >= 0 && e.Memory <= 1) || !(e.Compute >= 0 && e.Compute <= 1) {
+			return fmt.Errorf("vdevice: node %s: cpuEfficiency must be within 0..1", id)
+		}
 		names := map[string]bool{CPUName: true}
 		ids[DeviceID(id, "cpu")] = true
 		for _, d := range node.Devices {
@@ -492,6 +503,7 @@ func (s Scenario) checkFault(f Fault) error {
 		FaultThrottle: "device factor for", FaultSlowLink: "device node peer factor latency for",
 		FaultSlowLoad: "model factor count", FaultHangLoad: "model count for",
 		FaultWorkerCrash: "model phase count", FaultWorkerHang: "model phase count for",
+		FaultNodeLeave: "node for", FaultNodeJoin: "node", FaultPartition: "node peer for",
 	}[f.Kind]
 	allowed := strings.Fields(fields)
 	for name, set := range map[string]bool{
@@ -566,6 +578,18 @@ func (s Scenario) checkFault(f Fault) error {
 	case FaultWorkerCrash, FaultWorkerHang:
 		if f.Phase != "" && f.Phase != PhaseLoad && f.Phase != PhaseDecode {
 			return fmt.Errorf("%s phase %q is not load or decode", f.Kind, f.Phase)
+		}
+	case FaultNodeLeave, FaultNodeJoin, FaultPartition:
+		if f.Node == "" {
+			return fmt.Errorf("%s needs a node", f.Kind)
+		}
+		if err := node(f.Node); err != nil {
+			return err
+		}
+		if f.Kind == FaultPartition {
+			if f.Peer == "" || f.Peer == f.Node || node(f.Peer) != nil {
+				return errors.New("partition needs a peer node other than node")
+			}
 		}
 	}
 	return nil

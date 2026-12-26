@@ -1,0 +1,23 @@
+# The Apple M2 Max machine of the committed eval-perf baselines
+# (eval/perf/*apple-m2-max*); Metal sees about three quarters of memory.
+name: mac-m2max-64g
+description: Mac with M2 Max, 64 GB unified memory
+nodes:
+  - os: darwin
+    arch: arm64
+    ram: 64GiB
+    ramReserved: 6GiB
+    memBandwidth: 400GB/s
+    tflops: 4 # CPU, dense FP16 [inferred]
+    # Fitted by `tingly-infer vdevice calibrate` to the llama.cpp b13368 CPU
+    # baseline eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json
+    # (decode 0%, TTFT 130 0%, TTFT 1024 -11% after the fit; HISTORY.md).
+    cpuEfficiency: {memory: 0.237, compute: 0.552}
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M2 Max
+        memory: 48GiB
+        memBandwidth: 400GB/s
+        tflops: 13.6

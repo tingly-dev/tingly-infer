@@ -11,7 +11,7 @@ import (
 
 func TestProfilesLoad(t *testing.T) {
 	names := Profiles()
-	if len(names) != 8 {
+	if len(names) != 9 {
 		t.Fatalf("profiles: %v", names)
 	}
 	for _, name := range names {

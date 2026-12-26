@@ -150,15 +150,19 @@ func resolve(cfg Config) ([]vdevice.DeviceState, vdevice.DeviceState, vdevice.To
 	if !slices.ContainsFunc(topo.Nodes, func(n vdevice.NodeState) bool { return n.ID == node }) {
 		return nil, vdevice.DeviceState{}, topo, fmt.Errorf("sim: unknown node %q", node)
 	}
+	// Devices on Node go by engine name; any live device also by
+	// node/name, so a placement may span nodes (layer pipeline over links).
 	byName := map[string]vdevice.DeviceState{}
 	var cpu vdevice.DeviceState
 	for _, d := range topo.Devices {
-		if d.Node != node {
+		if d.Kind == vdevice.KindCPU {
+			if d.Node == node {
+				cpu = d
+			}
 			continue
 		}
-		if d.Kind == vdevice.KindCPU {
-			cpu = d
-		} else {
+		byName[d.Node+"/"+d.Name] = d
+		if d.Node == node {
 			byName[d.Name] = d
 		}
 	}
@@ -229,25 +233,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	}
 	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	e.batch.e = e
-	var disk float64
-	for _, n := range topo.Nodes {
-		if n.ID == cpu.Node {
-			disk = n.Disk
-		}
-	}
-	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.OffloadLayers, cpu, topo.Links)
-	// Without offloaded layers there are no device segments to parallelize.
-	if len(devices) > 1 && len(e.segs) >= len(devices) && (cfg.SplitMode == "row" || cfg.SplitMode == "tensor") {
-		reductions := 2.0 // tensor: after attention and after the FFN of each block
-		if cfg.SplitMode == "row" {
-			reductions = 4 // row gathers every split matmul on the main device [inferred]
-		}
-		var onDevice float64 // share of the layers the stage runs
-		for _, sg := range e.segs[:len(devices)] {
-			onDevice += sg.frac
-		}
-		parallelize(e.segs[:len(devices)], float64(max(cfg.Layers, 1))*reductions*onDevice, topo.Links)
-	}
+	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
@@ -290,7 +276,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 
 	// Loading reads the weights from disk and initializes every device.
 	// Memory is claimed first, so a load that cannot fit fails at once.
-	load := seconds(float64(cfg.FileBytes)/disk) + time.Duration(len(devices))*deviceInit
+	load := loadTime(cfg.FileBytes, e.segs, topo, len(devices))
 	act := cfg.Sim.Engine(cfg.Tag, e.ids, vdevice.PhaseLoad)
 	if act.Crash {
 		return fail(e.crash())
@@ -379,9 +365,22 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLa
 		add(cpu, 1-onDevice, defaultCPUBandwidth, defaultCPUTFLOPS)
 	}
 	for i := range segs[:len(segs)-1] {
+		a, b := segs[i].id, segs[i+1].id
 		segs[i].linkBW, segs[i].linkLt = defaultLinkBW, defaultLinkLatency
+		if na, nb := nodeOf(a), nodeOf(b); na != nb {
+			// Across machines the node link carries the activations,
+			// unless the scenario links the two devices directly.
+			segs[i].linkBW, segs[i].linkLt = defaultNodeLinkBW, defaultNodeLinkLatency
+			a, b = na, nb
+			for _, l := range links {
+				if (l.A == segs[i].id && l.B == segs[i+1].id) || (l.B == segs[i].id && l.A == segs[i+1].id) {
+					a, b = segs[i].id, segs[i+1].id
+				}
+			}
+		}
+		segs[i].linkA, segs[i].linkB = a, b
 		for _, l := range links {
-			if (l.A == segs[i].id && l.B == segs[i+1].id) || (l.B == segs[i].id && l.A == segs[i+1].id) {
+			if (l.A == a && l.B == b) || (l.B == a && l.A == b) {
 				if l.Bandwidth > 0 {
 					segs[i].linkBW = l.Bandwidth
 				}
@@ -418,6 +417,48 @@ func parallelize(group []segment, syncs float64, links []vdevice.LinkState) {
 		group[i].syncs = syncs
 		group[i].syncBW, group[i].syncLt = bw, lt
 	}
+}
+
+// layout is the pipeline of a placement: segments, with a row or tensor
+// split's device segments turned into one parallel stage.
+func layout(cfg Config, devices []vdevice.DeviceState, cpu vdevice.DeviceState, links []vdevice.LinkState) ([]segment, []string) {
+	segs, ids := segments(devices, cfg.Ratios, cfg.Layers, cfg.OffloadLayers, cpu, links)
+	// Without offloaded layers there are no device segments to parallelize.
+	if len(devices) > 1 && len(segs) >= len(devices) && (cfg.SplitMode == "row" || cfg.SplitMode == "tensor") {
+		reductions := 2.0 // tensor: after attention and after the FFN of each block
+		if cfg.SplitMode == "row" {
+			reductions = 4 // row gathers every split matmul on the main device [inferred]
+		}
+		var onDevice float64 // share of the layers the stage runs
+		for _, sg := range segs[:len(devices)] {
+			onDevice += sg.frac
+		}
+		parallelize(segs[:len(devices)], float64(max(cfg.Layers, 1))*reductions*onDevice, links)
+	}
+	return segs, ids
+}
+
+// loadTime is reading the weights and initializing the devices. Every node
+// reads its own share of the layers from its own disk, in parallel, so a
+// pipeline across machines loads as fast as its slowest node.
+func loadTime(fileBytes uint64, segs []segment, topo vdevice.Topology, devices int) time.Duration {
+	share := map[string]float64{}
+	for _, sg := range segs {
+		share[nodeOf(sg.id)] += sg.frac
+	}
+	var read time.Duration
+	for _, n := range topo.Nodes {
+		if f := share[n.ID]; f > 0 && n.Disk > 0 {
+			read = max(read, seconds(f*float64(fileBytes)/n.Disk))
+		}
+	}
+	return read + time.Duration(devices)*deviceInit
+}
+
+// nodeOf is the node of a device ID (node/vdevice/stable).
+func nodeOf(id string) string {
+	node, _, _ := strings.Cut(id, "/")
+	return node
 }
 
 // State is the simulated KV of one sequence: the tokens it has evaluated.
@@ -508,7 +549,7 @@ func (e *engine) adjusted() []segment {
 			segs[i].flops *= v
 		}
 		if i < len(segs)-1 {
-			f, extra := e.cfg.Sim.LinkSpeed(segs[i].id, segs[i+1].id)
+			f, extra := e.cfg.Sim.LinkSpeed(segs[i].linkA, segs[i].linkB)
 			segs[i].linkBW *= f
 			segs[i].linkLt += extra
 		}

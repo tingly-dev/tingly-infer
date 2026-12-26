@@ -19,6 +19,8 @@ const (
 	defaultCPUTFLOPS       = 1
 	defaultLinkBW          = 25e9 // PCIe 4.0 x16, effective
 	defaultLinkLatency     = 10 * time.Microsecond
+	defaultNodeLinkBW      = 125e6 // 1 GbE, between machines without a scenario link
+	defaultNodeLinkLatency = 200 * time.Microsecond
 	deviceInit             = 100 * time.Millisecond // per device, on load
 	gqa                    = 4                      // assumed query heads per KV head
 )
@@ -68,6 +70,9 @@ type segment struct {
 	flops  float64 // achieved FLOP/s
 	linkBW float64 // to the next segment
 	linkLt time.Duration
+	// linkA/linkB name the link to the next segment as the scenario does:
+	// the two devices, or their nodes across machines without a direct link.
+	linkA, linkB string
 	// parallel marks a member of a row/tensor stage: consecutive parallel
 	// segments run at once and the stage costs its slowest member plus
 	// syncs reductions per token over syncBW/syncLt.

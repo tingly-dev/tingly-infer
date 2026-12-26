@@ -2,6 +2,7 @@ package vdevice
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -170,4 +171,101 @@ func TestFaultValidation(t *testing.T) {
 	if len(seen) != 3 || (*OutputLength)(nil).Length(1, 2) != -1 {
 		t.Fatal(seen)
 	}
+}
+
+func TestNodeFaults(t *testing.T) {
+	sc, err := Load([]byte(`
+extends: 4x-mac-studio-tb5
+faults:
+  - {kind: node-leave, node: mac2, at: 1m, for: 2m}
+  - {kind: partition, node: mac1, peer: mac3, at: 5m, for: 1m}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := MustNew(sc)
+		links := len(s.Topology().Links)
+		if _, err := s.Alloc("mac2/MTL0", uint64(GiB), "m"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		topo := s.Topology()
+		if topo.Epoch != 1 || len(topo.Nodes) != 3 || slices.ContainsFunc(topo.Devices, func(d DeviceState) bool { return d.Node == "mac2" }) {
+			t.Fatalf("mac2 still present: %+v", topo)
+		}
+		if len(topo.Links) >= links {
+			t.Fatalf("links to mac2 kept: %d of %d", len(topo.Links), links)
+		}
+		if _, err := s.Alloc("mac2/CPU", 1, "m"); !errors.Is(err, ErrDeviceLost) {
+			t.Fatal(err)
+		}
+		if _, _, err := s.Host("mac2"); !errors.Is(err, ErrNodeGone) {
+			t.Fatal(err)
+		}
+		if _, err := s.Occupy([]string{"mac1/MTL0", "mac2/MTL0"}, time.Millisecond); !errors.Is(err, ErrDeviceLost) {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Minute) // joins back, empty
+		if d, lost, _ := s.Device("mac2/MTL0"); lost || d.UsedBytes != 0 || s.Epoch() != 2 {
+			t.Fatalf("%+v lost=%v epoch=%d", d, lost, s.Epoch())
+		}
+		time.Sleep(2 * time.Minute)
+		if _, err := s.Occupy([]string{"mac1/MTL0", "mac3/MTL0"}, time.Millisecond); !errors.Is(err, ErrUnreachable) {
+			t.Fatal("partitioned nodes worked together:", err)
+		}
+		if _, err := s.Occupy([]string{"mac1/MTL0", "mac2/MTL0"}, time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range s.Topology().Links {
+			if (strings.HasPrefix(l.A, "mac1") && strings.HasPrefix(l.B, "mac3")) || (strings.HasPrefix(l.A, "mac3") && strings.HasPrefix(l.B, "mac1")) {
+				t.Fatalf("partitioned link listed: %+v", l)
+			}
+		}
+		time.Sleep(time.Minute)
+		if _, err := s.Occupy([]string{"mac1/MTL0", "mac3/MTL0"}, time.Millisecond); err != nil || s.Epoch() != 4 {
+			t.Fatal(err, s.Epoch())
+		}
+	})
+	for _, bad := range []string{
+		"{kind: node-leave, at: 0s}",
+		"{kind: node-leave, node: nowhere, at: 0s}",
+		"{kind: partition, node: mac1, at: 0s}",
+		"{kind: partition, node: mac1, peer: mac1, at: 0s}",
+		"{kind: node-join, node: mac1, for: 1m, at: 0s}",
+	} {
+		if _, err := Load([]byte("extends: 4x-mac-studio-tb5\nfaults:\n  - " + bad)); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
+func TestNodeJoinKeepsDeviceFaults(t *testing.T) {
+	sc, err := Load([]byte(`
+extends: 2x-rtx4090-pcie4
+faults:
+  - {kind: device-lost, device: CUDA0, at: 1s}
+  - {kind: device-lost, device: CUDA1, at: 1s, for: 2s}
+  - {kind: node-leave, node: local, at: 2s, for: 3s}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := MustNew(sc)
+		time.Sleep(4 * time.Second) // CUDA1's return comes while the node is away
+		if _, lost, _ := s.Device("CUDA1"); !lost {
+			t.Fatal("CUDA1 returned on a gone node")
+		}
+		time.Sleep(2 * time.Second) // node joins
+		if _, lost, _ := s.Device("CUDA0"); !lost {
+			t.Fatal("node-join revived a device lost for good")
+		}
+		if _, lost, _ := s.Device("CUDA1"); lost {
+			t.Fatal("CUDA1 did not come back with its node")
+		}
+		if _, lost, _ := s.Device("CPU"); lost {
+			t.Fatal("CPU did not come back with its node")
+		}
+	})
 }
