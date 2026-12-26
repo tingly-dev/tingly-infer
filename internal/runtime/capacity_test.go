@@ -105,13 +105,14 @@ func TestFitCapacity(t *testing.T) {
 		{"two devices", 2, 1, 1000, 2, "memory"},
 		{"two replicas share", 1, 2, 8192, 4, "token positions"},
 	} {
-		slots, limited := FitCapacity(c, tc.devices, tc.replicas, tc.budget)
+		ratios, budgets := evenSplit(tc.devices, tc.budget)
+		slots, limited := FitCapacity(c, ratios, budgets, tc.replicas)
 		if slots != tc.slots || limited != tc.limited {
 			t.Errorf("%s: %d/%q, want %d/%q", tc.name, slots, limited, tc.slots, tc.limited)
 		}
 	}
 	small := EstimateCapacity(qwen05BBytes, qwen05B(), CPUOptions{Context: 512, Parallel: 1})
-	if slots, limited := FitCapacity(small, 1, 1, 8192); slots != 16 || limited != "token positions" {
+	if slots, limited := FitCapacity(small, nil, []uint64{8192}, 1); slots != 16 || limited != "token positions" {
 		t.Fatalf("512-window slots = %d/%q", slots, limited)
 	}
 	// A batched adapter request holds a private context per parallel slot;
@@ -121,9 +122,34 @@ func TestFitCapacity(t *testing.T) {
 	if adapter.Contexts != 4 || adapter.Slots != 2 {
 		t.Fatalf("adapter contexts = %+v", adapter)
 	}
-	if slots, limited := FitCapacity(adapter, 1, 1, 1432); slots != 1 || limited != "memory" {
+	if slots, limited := FitCapacity(adapter, nil, []uint64{1432}, 1); slots != 1 || limited != "memory" {
 		t.Fatalf("adapter slots = %d/%q", slots, limited)
 	}
+}
+
+// Heterogeneous devices: the split follows the planner's ratios, so the small
+// card is not charged half the weights as an even split would.
+func TestFitCapacityRatios(t *testing.T) {
+	c := EstimateCapacity(qwen05BBytes, qwen05B(), CPUOptions{Context: 2048, Parallel: 1})
+	even, _ := FitCapacity(c, []uint64{1, 1}, []uint64{3000, 450}, 1)
+	byRoom, _ := FitCapacity(c, []uint64{3000 - 256, 450 - 256}, []uint64{3000, 450}, 1)
+	if even != 0 || byRoom == 0 {
+		t.Fatalf("even %d, by room %d", even, byRoom)
+	}
+	if _, limited := FitCapacity(c, []uint64{1}, []uint64{}, 1); limited != "token positions (budget unknown)" {
+		t.Fatal(limited)
+	}
+}
+
+func evenSplit(devices int, budget uint64) (ratios, budgets []uint64) {
+	if budget == 0 {
+		return nil, nil
+	}
+	for range devices {
+		ratios = append(ratios, 1)
+		budgets = append(budgets, budget)
+	}
+	return ratios, budgets
 }
 
 func TestSuggestSlots(t *testing.T) {

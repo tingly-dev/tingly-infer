@@ -13,85 +13,21 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
 
 const gib = 1 << 30
 
-func TestChoosePlacement(t *testing.T) {
-	// Heterogeneous cards: 24 GiB and 8 GiB usable, plus a Vulkan view.
-	devices := []gpuView{{"CUDA0", "CUDA", 8 << 10, 10 << 10}, {"CUDA1", "CUDA", 24 << 10, 30 << 10}, {"Vulkan0", "Vulkan", 30 << 10, 30 << 10}}
-	small := demand{weights: 4 << 10, kv: 512, workspace: 256}
-	c, err := choosePlacement(devices[:2], small, nil, true)
-	if err != nil || !slices.Equal(c.names, []string{"CUDA1"}) || c.ratios != nil {
-		t.Fatal("expected the card with most free memory", c, err)
-	}
-	// A sibling replica already uses CUDA1, so spread onto CUDA0.
-	c, err = choosePlacement(devices[:2], small, []string{"CUDA1"}, true)
-	if err != nil || !slices.Equal(c.names, []string{"CUDA0"}) {
-		t.Fatal(c, err)
-	}
-	// Avoidance is a preference: fall back to a shared card when needed.
-	c, err = choosePlacement(devices[:2], demand{weights: 12 << 10, workspace: 256}, []string{"CUDA1"}, true)
-	if err != nil || !slices.Equal(c.names, []string{"CUDA1"}) {
-		t.Fatal(c, err)
-	}
-	// Too large for one card: layer split in proportion to room after workspace.
-	large := demand{weights: 28 << 10, kv: 1 << 10, workspace: 256}
-	c, err = choosePlacement(devices[:2], large, nil, true)
-	if err != nil || !slices.Equal(c.names, []string{"CUDA1", "CUDA0"}) || !slices.Equal(c.ratios, []uint64{24<<10 - 256, 8<<10 - 256}) {
-		t.Fatal(c, err)
-	}
-	for i, share := range c.shares {
-		if share > devices[1-i].FreeMiB+1 {
-			t.Fatal("share exceeds device", c.shares)
-		}
-	}
-	// Without an explicit layer count multi-device placement is not allowed.
-	// CUDA1 alone could hold it once emptied, so this is ErrBusy (evictable).
-	if _, err := choosePlacement(devices[:2], large, nil, false); !errors.Is(err, scheduler.ErrBusy) {
-		t.Fatal(err)
-	}
-	// With smaller cards nothing short of a split helps: a permanent error.
-	if _, err := choosePlacement([]gpuView{{"CUDA0", "CUDA", 8 << 10, 10 << 10}, {"CUDA1", "CUDA", 20 << 10, 24 << 10}}, large, nil, false); err == nil || errors.Is(err, scheduler.ErrBusy) {
-		t.Fatal(err)
-	}
-	// Backends are never mixed even when their sum would fit.
-	if _, err := choosePlacement([]gpuView{{"CUDA0", "CUDA", 20 << 10, 0}, {"Vulkan0", "Vulkan", 20 << 10, 0}}, large, nil, true); err == nil {
-		t.Fatal("mixed backends", err)
-	}
-	// Backends are tried in enumeration order; a later one is used only when
-	// an earlier one cannot hold the model at all.
-	c, err = choosePlacement([]gpuView{devices[0], devices[2]}, large, nil, true)
-	if err != nil || !slices.Equal(c.names, []string{"Vulkan0"}) {
-		t.Fatal(c, err)
-	}
-	// Insufficient memory reports ErrBusy with the best available group.
-	var none *ErrNoPlacement
-	// Insufficient free memory that eviction could fix reports ErrBusy with
-	// the best group and the candidate devices.
-	_, err = choosePlacement(devices[:2], demand{weights: 36 << 10, workspace: 256}, nil, true)
-	if !errors.As(err, &none) || !errors.Is(err, ErrBusy) || none.Available != 32<<10-256 || none.Backend != "CUDA" || len(none.Devices) != 2 {
-		t.Fatal(err)
-	}
-	// More than the devices hold even when empty is a permanent error.
-	if _, err := choosePlacement(devices[:2], demand{weights: 40 << 10, workspace: 256}, nil, true); err == nil || errors.Is(err, ErrBusy) {
-		t.Fatal(err)
-	}
-	if _, err := choosePlacement(nil, small, nil, true); err == nil || errors.Is(err, ErrBusy) {
-		t.Fatal("no devices must be a configuration error", err)
-	}
-}
-
 func TestEstimateDemand(t *testing.T) {
 	spec := model.Spec{KV: model.KVGeometry{Blocks: 24, KVHeads: 2, KeyLength: 64, ValueLength: 64}}
 	d := estimateDemand(500<<20, spec, CPUOptions{Context: 512, Parallel: 2, Sessions: 1, GPULayers: -1})
 	// 512 tokens * 12 KiB = 6 MiB per sequence, three sequences.
-	if d.weights != 500 || d.kv != 18 || d.workspace != 768 {
+	if d.LayerMiB != 500 || d.KVMiB != 18 || d.WorkspaceMiB != 768 || d.Layers != 24 {
 		t.Fatal(d)
 	}
 	d = estimateDemand(500<<20, spec, CPUOptions{Context: 512, GPULayers: 12})
-	if d.weights != 300 {
+	if d.LayerMiB != 300 || d.Layers != 0 {
 		t.Fatal("partial offload estimate", d)
 	}
 }
@@ -99,19 +35,23 @@ func TestEstimateDemand(t *testing.T) {
 // The same fake device holds a model with a q8_0 KV cache but not with f16:
 // the admission estimate, not the weights, decides the placement.
 func TestPlacementKVQuantization(t *testing.T) {
-	gpus := []llamacpp.LlamaGPU{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 4860 << 20, TotalBytes: 6000 << 20}}
+	// Nothing else is loaded: free equals the usable total, so eviction
+	// cannot help and only the KV type decides between full and partial.
+	gpus := []llamacpp.LlamaGPU{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 4860 << 20, TotalBytes: 4860 << 20}}
 	spec := model.Spec{KV: model.KVGeometry{Blocks: 24, KVHeads: 2, KeyLength: 64, ValueLength: 64}}
 	o := CPUOptions{Backend: "llama", GPULayers: -1, Context: 2048, Parallel: 1}
-	if _, err := place(gpus, nil, nil, 4*gib, spec, o); err == nil {
-		t.Fatal("f16 KV estimate should not fit")
+	// With f16 KV the full model does not fit: partial offload keeps some
+	// layers on the host instead of failing.
+	if got, err := placeOpts(gpus, nil, nil, 4*gib, spec, o); err != nil || got.GPUDevice != "CUDA0" || got.GPULayers <= 0 || got.GPULayers >= 24 {
+		t.Fatal("f16 KV estimate should fall back to partial offload", got, err)
 	}
 	o.KVType = model.KVTypeQ8_0
-	got, err := place(gpus, nil, nil, 4*gib, spec, o)
-	if err != nil || got.GPUDevice != "CUDA0" {
+	got, err := placeOpts(gpus, nil, nil, 4*gib, spec, o)
+	if err != nil || got.GPUDevice != "CUDA0" || got.GPULayers != -1 {
 		t.Fatal(got, err)
 	}
 	d := estimateDemand(4*gib, spec, o)
-	if d.kv >= estimateDemand(4*gib, spec, CPUOptions{Context: 2048, Parallel: 1}).kv {
+	if d.KVMiB >= estimateDemand(4*gib, spec, CPUOptions{Context: 2048, Parallel: 1}).KVMiB {
 		t.Fatal("quantized demand did not shrink", d)
 	}
 }
@@ -123,19 +63,19 @@ func TestPlace(t *testing.T) {
 	}
 	spec := model.Spec{KV: model.KVGeometry{Blocks: 32, KVHeads: 8, KeyLength: 128, ValueLength: 128}}
 	o := CPUOptions{Backend: "llama", GPULayers: -1, Context: 2048, Parallel: 1}
-	got, err := place(gpus, nil, nil, 4*gib, spec, o)
+	got, err := placeOpts(gpus, nil, nil, 4*gib, spec, o)
 	if err != nil || got.GPUDevice != "CUDA1" || got.GPUSplit != "" {
 		t.Fatal(got, err)
 	}
 	// The allowed list from a device profile restricts candidates.
-	got, err = place(gpus, []string{"CUDA0"}, nil, 4*gib, spec, o)
+	got, err = placeOpts(gpus, []string{"CUDA0"}, nil, 4*gib, spec, o)
 	if err != nil || got.GPUDevice != "CUDA0" {
 		t.Fatal(got, err)
 	}
 	// Ledger reservations shrink a device's usable memory.
 	b, _ := memory.NewVRAMBudget(12<<10, 512)
 	o.VRAM = b
-	got, err = place(gpus, nil, nil, 12*gib, spec, o)
+	got, err = placeOpts(gpus, nil, nil, 12*gib, spec, o)
 	if err != nil || got.GPUDevice != "CUDA1,CUDA0" || got.GPUSplit == "" {
 		t.Fatal(got, err)
 	}
@@ -144,17 +84,59 @@ func TestPlace(t *testing.T) {
 	}
 	o.VRAM = nil
 	o.GPUSplitMode = "row"
-	got, err = place(gpus, nil, nil, 4*gib, spec, o)
+	got, err = placeOpts(gpus, nil, nil, 4*gib, spec, o)
 	if err != nil || got.GPUSplitMode != "" {
 		t.Fatal("row mode on one device", got, err)
 	}
-	got, err = place(gpus, nil, nil, 20*gib, spec, o)
+	got, err = placeOpts(gpus, nil, nil, 20*gib, spec, o)
 	if err != nil || got.GPUSplitMode != "row" || got.GPUDevice != "CUDA1,CUDA0" {
 		t.Fatal(got, err)
 	}
-	if _, err := place(gpus, nil, nil, 40*gib, spec, o); err == nil || errors.Is(err, ErrBusy) {
-		t.Fatal("larger than both cards when empty must not evict", err)
+	// Larger than both cards even when empty: partial offload over both,
+	// not eviction.
+	got, p, err := place(gpus, nil, nil, 40*gib, spec, o, false)
+	if err != nil || p.Level != placement.LevelOffload || got.GPUDevice != "CUDA1,CUDA0" || got.GPULayers <= 0 || got.GPULayers >= 32 {
+		t.Fatal("partial offload", got, p, err)
 	}
+	if _, err := llamacpp.LayerRatios(got.GPUDevice, got.GPUSplit, got.GPULayers); err != nil {
+		t.Fatal(err)
+	}
+	// An explicit layer count fixes the depth: no offload tier.
+	o.GPULayers = 32
+	if _, _, err := place(gpus, nil, nil, 60*gib, spec, o, false); err == nil || errors.Is(err, ErrBusy) {
+		t.Fatal("explicit depth must not degrade", err)
+	}
+	// Far beyond the cards: CPU only.
+	o.GPULayers = -1
+	got, p, err = place(gpus, nil, nil, 2000*gib, spec, o, false)
+	if err != nil || p.Level != placement.LevelCPU || got.GPULayers != 0 || got.GPUDevice != "" || got.GPUSplitMode != "" {
+		t.Fatal("CPU fallback", got, p, err)
+	}
+	// Unknown layer count: offload cannot be expressed, so CPU.
+	got, p, err = place(gpus, nil, nil, 40*gib, model.Spec{}, o, false)
+	if err != nil || p.Level != placement.LevelCPU || got.GPULayers != 0 || got.GPUDevice != "" {
+		t.Fatal("unknown depth must not offload", got, p, err)
+	}
+	// No GPU at all: CPU as well.
+	if got, p, err = place(nil, nil, nil, 4*gib, spec, o, false); err != nil || p.Level != placement.LevelCPU || got.GPULayers != 0 {
+		t.Fatal(got, p, err)
+	}
+	// Busy cards that would hold the model when empty: evict first, with a
+	// fallback recorded; degrade skips eviction.
+	busy := []llamacpp.LlamaGPU{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 2 * gib, TotalBytes: 24 * gib}}
+	var none *ErrNoPlacement
+	if _, _, err := place(busy, nil, nil, 8*gib, spec, o, false); !errors.As(err, &none) || !none.Fallback || !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	got, p, err = place(busy, nil, nil, 8*gib, spec, o, true)
+	if err != nil || p.Level != placement.LevelOffload || got.GPUDevice != "CUDA0" {
+		t.Fatal("degrade", got, p, err)
+	}
+}
+
+func placeOpts(gpus []llamacpp.LlamaGPU, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions) (CPUOptions, error) {
+	o, _, err := place(gpus, allowed, avoid, fileBytes, spec, o, false)
+	return o, err
 }
 
 func TestAutoPlacementPrecedence(t *testing.T) {
@@ -216,14 +198,18 @@ func placementManager(t *testing.T, gpus *fakeGPUs, sizes map[string]int64, conf
 			sum += r
 		}
 		d := estimateDemand(uint64(st.Size()), spec, o)
-		for i, name := range strings.Split(o.GPUDevice, ",") {
+		names := strings.Split(o.GPUDevice, ",")
+		if o.GPUDevice == "" {
+			names = nil // automatic placement chose the CPU
+		}
+		for i, name := range names {
 			if _, ok := gpus.total[name]; !ok {
 				return nil, errors.New("unknown device " + name)
 			}
 			before := gpus.total[name] - gpus.used[name]
-			share := d.total()
+			share := d.Total()
 			if len(ratios) > 1 {
-				share = d.share(float64(ratios[i] / sum))
+				share = demandShare(d, float64(ratios[i]/sum))
 			}
 			// Simulate the driver using 10 percent less than the estimate.
 			gpus.used[name] += share * 9 / 10
@@ -271,10 +257,11 @@ func TestManagerAutoPlacement(t *testing.T) {
 	gpuOpts := CPUOptions{Library: "lib", GPULayers: -1, Context: 512, Parallel: 1}
 	explicit := gpuOpts
 	explicit.GPUDevice = "CUDA0"
-	m := placementManager(t, gpus, map[string]int64{"auto": 6 * gib, "pinned": 6 * gib, "big": 12 * gib, "huge": 30 * gib},
+	m := placementManager(t, gpus, map[string]int64{"auto": 6 * gib, "pinned": 6 * gib, "big": 12 * gib, "big2": 12 * gib, "huge": 30 * gib},
 		ModelConfig{ID: "auto", Options: gpuOpts},
 		ModelConfig{ID: "pinned", Options: explicit},
 		ModelConfig{ID: "big", Options: gpuOpts},
+		ModelConfig{ID: "big2", Options: gpuOpts},
 		ModelConfig{ID: "huge", Options: gpuOpts},
 	)
 	defer m.Close()
@@ -305,30 +292,48 @@ func TestManagerAutoPlacement(t *testing.T) {
 		t.Fatal("explicit placement overridden", s)
 	}
 	// A third model needs more than both cards have left. Both instances are
-	// leased, so nothing may be evicted and the request is rejected.
+	// leased, so nothing may be evicted: it degrades to partial offload
+	// instead of being rejected.
 	big := m.one("big")
-	var none *ErrNoPlacement
-	if _, err := m.acquire(t.Context(), big); !errors.As(err, &none) || !errors.Is(err, ErrBusy) {
-		t.Fatal("expected placement pressure", err)
+	if _, err := m.acquire(t.Context(), big); err != nil {
+		t.Fatal("expected partial offload", err)
 	}
-	// Once idle, the LRU GPU instance is evicted and the model splits or fits.
+	if s := m.Status()["big"]; s.Placement == nil || s.Placement.Level != "offload" || s.Placement.GPULayers <= 0 || s.Placement.GPULayers >= 16 {
+		t.Fatal("expected partial offload", s.Placement)
+	}
+	m.release(big)
+	// Once idle, LRU GPU instances are evicted and an equally large model
+	// loads with every layer offloaded.
 	m.release(a)
 	m.release(p)
-	if _, err := m.acquire(t.Context(), big); err != nil {
+	big2 := m.one("big2")
+	if _, err := m.acquire(t.Context(), big2); err != nil {
 		t.Fatal(err)
 	}
-	defer m.release(big)
+	defer m.release(big2)
 	st := m.Status()
-	// A model larger than both cards fails without evicting the idle one.
+	if s := st["big2"].Placement; s == nil || !s.Auto || (s.Level != "device" && s.Level != "multi-device") {
+		t.Fatal("expected eviction before degrading", s)
+	}
+	if st["auto"].Unloads+st["pinned"].Unloads+st["big"].Unloads == 0 {
+		t.Fatal("nothing evicted", st)
+	}
+	// A model larger than both cards even when empty degrades without
+	// evicting the idle ones.
 	huge := m.one("huge")
-	if _, err := m.acquire(t.Context(), huge); err == nil || errors.Is(err, ErrBusy) {
+	if _, err := m.acquire(t.Context(), huge); err != nil {
 		t.Fatal(err)
 	}
-	if after := m.Status(); after["auto"].Unloads+after["pinned"].Unloads != st["auto"].Unloads+st["pinned"].Unloads {
+	defer m.release(huge)
+	after := m.Status()
+	unloads := func(st map[string]ManagedStatus) uint64 {
+		return st["auto"].Unloads + st["pinned"].Unloads + st["big"].Unloads
+	}
+	if unloads(after) != unloads(st) {
 		t.Fatal("oversized model evicted others", after)
 	}
-	if st["auto"].Unloads+st["pinned"].Unloads == 0 || st["big"].Placement == nil || !st["big"].Placement.Auto {
-		t.Fatal(st)
+	if lv := after["huge"].Placement; lv == nil || (lv.Level != "offload" && lv.Level != "cpu") {
+		t.Fatal("expected offload or CPU", lv)
 	}
 	if st["auto"].Placement == nil {
 		t.Fatal("placement history lost on unload")

@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 )
 
 // MaxTokenPositions is the per-model KV position budget shared by option
@@ -136,34 +137,47 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 	}
 }
 
-// FitCapacity reports how many full-window contexts fit one device budget when
-// the instance is spread over devices and replicas share each device's budget.
-// Private contexts beyond parallel+sessions+prefix slots (batched adapter
-// requests) are held constant: they consume the budget without counting as
-// requested contexts. limited is "token positions" when the 8192-position
-// budget is the binding constraint, "memory" when the budget is, and "token
-// positions (budget unknown)" when budgetMiB is zero.
-func FitCapacity(c CapacityEstimate, devices, replicas int, budgetMiB uint64) (slots int, limited string) {
-	if devices < 1 {
-		devices = 1
-	}
+// FitCapacity reports how many full-window contexts fit when one instance is
+// split over devices by ratios (the layer weights the placement planner
+// returns; empty means one device) and replicas share each device's budget.
+// budgets holds one usable MiB figure per device; empty means unknown. Private
+// contexts beyond parallel+sessions+prefix slots (batched adapter requests)
+// are held constant: they consume the budget without counting as requested
+// contexts. limited is "token positions" when the 8192-position budget is the
+// binding constraint, "memory" when a device budget is, and "token positions
+// (budget unknown)" when budgets is empty.
+func FitCapacity(c CapacityEstimate, ratios []uint64, budgets []uint64, replicas int) (slots int, limited string) {
 	if replicas < 1 {
 		replicas = 1
 	}
 	extras := max(c.Contexts-c.Slots, 0)
 	tokenSlots := MaxTokenPositions/c.Context - extras
-	if budgetMiB == 0 {
+	if len(budgets) == 0 {
 		return min(max(tokenSlots, 0), MaxCapacitySlots), "token positions (budget unknown)"
 	}
-	// Layer split divides sizes, while every device keeps a full workspace per
-	// context, matching demand.share and the VRAM ledger.
-	weights := ceilDiv(c.WeightsMiB, uint64(devices))
-	perContext := ceilDiv(c.KVMiBPerSlot, uint64(devices)) + WorkspaceMiB
-	shared := uint64(replicas) * weights
-	if shared >= budgetMiB {
-		return 0, "memory"
+	if len(ratios) == 0 {
+		ratios = []uint64{1}
 	}
-	contexts := int((budgetMiB - shared) / (uint64(replicas) * perContext))
+	var sum uint64
+	for _, r := range ratios {
+		sum += r
+	}
+	contexts := -1
+	for i, r := range ratios {
+		budget := budgets[min(i, len(budgets)-1)]
+		// Layer split divides sizes, while every device keeps a full
+		// workspace per context, matching the planner and the VRAM ledger.
+		weights := ceilDiv(c.WeightsMiB*r, sum)
+		perContext := ceilDiv(c.KVMiBPerSlot*r, sum) + WorkspaceMiB
+		shared := uint64(replicas) * weights
+		if shared >= budget {
+			return 0, "memory"
+		}
+		n := int((budget - shared) / (uint64(replicas) * perContext))
+		if contexts < 0 || n < contexts {
+			contexts = n
+		}
+	}
 	if contexts <= extras {
 		return 0, "memory"
 	}
@@ -172,6 +186,17 @@ func FitCapacity(c CapacityEstimate, devices, replicas int, budgetMiB uint64) (s
 		return min(memorySlots, MaxCapacitySlots), "memory"
 	}
 	return min(max(tokenSlots, 0), MaxCapacitySlots), "token positions"
+}
+
+// Demand converts an estimate to the device planner's demand. blocks is the
+// repeating layer count, passed when the planner may choose the offload depth
+// (GPULayers -1) and zero when the depth is fixed or unknown.
+func Demand(c CapacityEstimate, blocks uint64) placement.Demand {
+	fixed := mib(c.ProjectorBytes + c.AdapterBytes)
+	return placement.Demand{
+		LayerMiB: c.WeightsMiB - min(fixed, c.WeightsMiB), FixedMiB: fixed,
+		KVMiB: c.KVMiB, WorkspaceMiB: c.WorkspaceMiB, Layers: int(blocks),
+	}
 }
 
 // SuggestSlots decomposes a context count into the configuration that keeps

@@ -144,7 +144,7 @@ func TestManagerMetrics(t *testing.T) {
 	}
 	for i, e := range svc.replicas {
 		e.prepare = func() (loader, error) {
-			return func([]string) (*endpoint, error) {
+			return func([]string, bool) (*endpoint, error) {
 				return &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 3, time.Minute),
 					tier: mustTier(t), placement: &PlacementStatus{Devices: []DevicePlacement{{Name: "CUDA" + string(rune('0'+i)), EstimatedMiB: 100, MeasuredMiB: 90, TotalMiB: 1000}}},
 					generate: func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {

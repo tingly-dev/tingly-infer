@@ -238,7 +238,7 @@ func TestMemoryPressureReleasesCachesAndOffloadedKV(t *testing.T) {
 	e := m.one("m")
 	e.svc.config.Path = sizedModelFile(t, 100)
 	e.prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) {
+		return func([]string, bool) (*endpoint, error) {
 			return &endpoint{prefixes: pool, tier: tier, close: func() error { return nil }}, nil
 		}, nil
 	}
@@ -306,7 +306,7 @@ func TestMemoryPressureFreshReadingNotDoubleCounted(t *testing.T) {
 		e := m.one(id)
 		e.svc.config.Path = path
 		e.prepare = func() (loader, error) {
-			return func([]string) (*endpoint, error) {
+			return func([]string, bool) (*endpoint, error) {
 				return &endpoint{prefixes: pool, tier: tier, close: func() error { return nil }}, nil
 			}, nil
 		}
@@ -362,7 +362,7 @@ func TestMemoryPressureFreshLowerReadingNotMasked(t *testing.T) {
 		e := m.one(id)
 		e.svc.config.Path = path
 		e.prepare = func() (loader, error) {
-			return func([]string) (*endpoint, error) {
+			return func([]string, bool) (*endpoint, error) {
 				return &endpoint{prefixes: pool, tier: tier, close: func() error { return nil }}, nil
 			}, nil
 		}
@@ -424,7 +424,7 @@ func TestMemoryPressureCloseErrorNotCredited(t *testing.T) {
 	defer m.Close()
 	m.one("m").svc.config.Path = sizedModelFile(t, 100)
 	m.one("m").prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) {
+		return func([]string, bool) (*endpoint, error) {
 			return &endpoint{close: func() error { return errors.New("close failed") }}, nil
 		}, nil
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
@@ -265,6 +266,47 @@ func CompiledBackends() []string { return device.CompiledBackends() }
 
 // LlamaGPUs enumerates local GGML devices from a trusted library directory.
 func LlamaGPUs(lib string) ([]LlamaGPU, error) { return llamacpp.LlamaGPUs(lib) }
+
+// Device is one provider-agnostic accelerator: llama.cpp enumeration, a
+// pre-install system probe or a simulator can produce it. See
+// .design/multi-gpu.md for the vocabulary.
+type Device = placement.Device
+
+// Placement is one instance's resolved device layout and fit tier.
+type Placement = placement.Placement
+
+// Partition is a layer split over an ordered device group.
+type Partition = placement.Partition
+
+// FitLevel is a placement tier, from best to worst.
+type FitLevel = placement.Level
+
+const (
+	FitDevice       = placement.LevelDevice
+	FitMultiDevice  = placement.LevelMultiDevice
+	FitOffload      = placement.LevelOffload
+	FitCPU          = placement.LevelCPU
+	FitMultiNode    = placement.LevelMultiNode
+	FitInsufficient = placement.LevelInsufficient
+)
+
+// LlamaDevices enumerates local GPUs from a trusted library directory as
+// provider-agnostic devices. The ID is backend/name until the binding exposes
+// PCI bus ids.
+func LlamaDevices(lib string) ([]Device, error) {
+	gpus, err := llamacpp.LlamaGPUs(lib)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Device, len(gpus))
+	for i, g := range gpus {
+		out[i] = Device{
+			ID: g.Backend + "/" + g.Name, Name: g.Name, Backend: g.Backend, Kind: placement.KindGPU,
+			Description: g.Description, TotalBytes: g.TotalBytes, FreeBytes: g.FreeBytes,
+		}
+	}
+	return out, nil
+}
 
 // NewVRAMBudget creates a shared per-device admission ledger in MiB.
 func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {

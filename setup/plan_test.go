@@ -34,7 +34,8 @@ func TestRuntimeResolutionMatrix(t *testing.T) {
 		{RuntimeLlama, "windows", "amd64", "cpu", true, "windows-amd64-cpu", llamapack.Version, filepath.Join(llamapack.Version, "windows-amd64-cpu")},
 		{RuntimeLlama, "windows", "amd64", "cuda", true, "windows-amd64-cuda", llamapack.Version, filepath.Join(llamapack.Version, "windows-amd64-cuda")},
 		{RuntimeLlama, "darwin", "arm64", "metal", true, "darwin-arm64-metal", llamapack.Version, filepath.Join(llamapack.Version, "darwin-arm64-metal")},
-		{RuntimeLlama, "darwin", "arm64", "", true, "darwin-arm64-cpu", llamapack.Version, filepath.Join(llamapack.Version, "darwin-arm64-cpu")},
+		// An empty profile for another platform: Apple Silicon defaults to Metal.
+		{RuntimeLlama, "darwin", "arm64", "", true, "darwin-arm64-metal", llamapack.Version, filepath.Join(llamapack.Version, "darwin-arm64-metal")},
 		// Upstream stopped publishing macOS x64 archives.
 		{RuntimeLlama, "darwin", "amd64", "cpu", false, "darwin-amd64-cpu", llamapack.Version, filepath.Join(llamapack.Version, "darwin-amd64-cpu")},
 		{RuntimeLlama, "linux", "amd64", "tpu", false, "linux-amd64-tpu", llamapack.Version, filepath.Join(llamapack.Version, "linux-amd64-tpu")},
@@ -42,7 +43,8 @@ func TestRuntimeResolutionMatrix(t *testing.T) {
 		{RuntimeWhisper, "linux", "amd64", "cpu", true, "linux-amd64-cpu", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "linux-amd64-cpu")},
 		{RuntimeWhisper, "linux", "arm64", "cpu", true, "linux-arm64-cpu", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "linux-arm64-cpu")},
 		{RuntimeWhisper, "windows", "amd64", "cpu", true, "windows-amd64-cpu", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "windows-amd64-cpu")},
-		{RuntimeWhisper, "linux", "amd64", "cuda", false, "linux-amd64-cuda", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "linux-amd64-cuda")},
+		// No GPU build pinned: speech and image fall back to the CPU build.
+		{RuntimeWhisper, "linux", "amd64", "cuda", true, "linux-amd64-cpu", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "linux-amd64-cpu")},
 		{RuntimeWhisper, "darwin", "arm64", "cpu", false, "darwin-arm64-cpu", whisperpack.Version, filepath.Join("whisper", whisperpack.Version, "darwin-arm64-cpu")},
 
 		{RuntimeSDCPP, "linux", "amd64", "cpu", true, "linux-amd64-cpu", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "linux-amd64-cpu")},
@@ -51,7 +53,8 @@ func TestRuntimeResolutionMatrix(t *testing.T) {
 		{RuntimeSDCPP, "darwin", "arm64", "cpu", true, "darwin-arm64-cpu", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "darwin-arm64-cpu")},
 		{RuntimeSDCPP, "windows", "amd64", "amd", true, "windows-amd64-amd", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "windows-amd64-amd")},
 		{RuntimeSDCPP, "linux", "arm64", "cpu", false, "linux-arm64-cpu", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "linux-arm64-cpu")},
-		{RuntimeSDCPP, "linux", "amd64", "cuda", false, "linux-amd64-cuda", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "linux-amd64-cuda")},
+		{RuntimeSDCPP, "linux", "amd64", "cuda", true, "linux-amd64-cpu", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "linux-amd64-cpu")},
+		{RuntimeSDCPP, "linux", "arm64", "cuda", false, "linux-arm64-cuda", sdcpppack.Version, filepath.Join("sdcpp", sdcpppack.Version, "linux-arm64-cuda")},
 
 		{RuntimeMLX, "darwin", "arm64", "metal", true, "darwin-arm64", mlxpack.Version, filepath.Join("mlx", mlxpack.Version, "darwin-arm64")},
 		{RuntimeMLX, "darwin", "arm64", "cpu", true, "darwin-arm64", mlxpack.Version, filepath.Join("mlx", mlxpack.Version, "darwin-arm64")},

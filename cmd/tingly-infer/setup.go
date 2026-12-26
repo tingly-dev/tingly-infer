@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/hfcache"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
@@ -48,7 +49,19 @@ type setupReport struct {
 	Config   string         `json:"config"`
 	Commands setupCommands  `json:"commands"`
 	Plan     string         `json:"plan,omitempty"`
+	Device   *setupDevice   `json:"device,omitempty"`
 	Warnings []string       `json:"warnings,omitempty"`
+}
+
+// setupDevice is the GPU side of the plan, reported for GPU profiles only.
+type setupDevice struct {
+	Profile   string           `json:"profile"`
+	Detected  bool             `json:"detected"`
+	Devices   []infer.Device   `json:"devices,omitempty"`
+	Level     string           `json:"level,omitempty"`
+	Placement *infer.Placement `json:"placement,omitempty"`
+	Verdict   string           `json:"verdict"`
+	Summary   string           `json:"summary"`
 }
 
 type setupModelInfo struct {
@@ -141,8 +154,9 @@ func runSetupWith(args []string, deps setupDeps) error {
 	noLib := fs.Bool("no-lib", false, "skip installing the native runtime")
 	dryRun := fs.Bool("dry-run", false, "show the model, files and RAM guidance without downloading or writing")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
+	profileFlag := fs.String("profile", deps.profile, "acceleration profile: cpu, cuda, amd, metal, or auto to detect the GPU")
 	fs.Usage = func() {
-		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--yes] [--json] [--dry-run]")
+		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--profile auto] [--yes] [--json] [--dry-run]")
 		fs.PrintDefaults()
 	}
 	if err := parseOperatorFlags(fs, args); err != nil {
@@ -168,8 +182,12 @@ func runSetupWith(args []string, deps setupDeps) error {
 		deps.hostMemory = hostMemory
 	}
 	totalMem, availMem, memOK := deps.hostMemory()
+	profile := *profileFlag
+	if profile == "auto" {
+		profile = "" // setup detects the GPU on the running platform
+	}
 	plan, err := setup.PlanFromCatalog(ctx, cat, *modelName, setup.Host{
-		GOOS: deps.goos, GOARCH: deps.goarch, Profile: deps.profile,
+		GOOS: deps.goos, GOARCH: deps.goarch, Profile: profile,
 		TotalRAM: totalMem, AvailableRAM: availMem, RAMKnown: memOK,
 	})
 	if err != nil {
@@ -195,6 +213,15 @@ func runSetupWith(args []string, deps setupDeps) error {
 			Verdict: string(plan.RAM.Verdict), Guidance: plan.RAM.Describe(),
 		},
 		Warnings: append([]string(nil), plan.Warnings...),
+	}
+	if plan.Host.Profile != setup.ProfileCPU {
+		report.Device = &setupDevice{
+			Profile: plan.Host.Profile, Detected: plan.Host.ProfileDetected, Devices: plan.Device.Devices,
+			Level: string(plan.Device.Level), Verdict: string(plan.Fit.Verdict), Summary: plan.Fit.Summary,
+		}
+		if plan.Device.Level != "" {
+			report.Device.Placement = &plan.Device.Placement
+		}
 	}
 	if len(plan.Runtimes) > 0 {
 		report.Runtime = setupRuntime{Version: plan.Runtimes[0].Version, Target: plan.Runtimes[0].Target}
@@ -346,7 +373,14 @@ func runSetupWith(args []string, deps setupDeps) error {
 			library = "none"
 		}
 		configPath := filepath.Join(root, "service.yaml")
-		configText := renderService(model, library, imageLibrary)
+		gpuLayers := 0
+		if library != "none" {
+			// The same offload request the Go API gets from ModelConfig.
+			if cfg, err := res.ModelConfig(""); err == nil {
+				gpuLayers = cfg.Options.GPULayers
+			}
+		}
+		configText := renderService(model, library, imageLibrary, gpuLayers)
 		state, err := writeStarterService(configPath, configText)
 		if err != nil {
 			return fail(err)
@@ -465,6 +499,13 @@ func printSetupHeader(out io.Writer, report setupReport, model *catalog.Model, p
 	fmt.Fprintf(out, "  memory   %s\n", report.RAM.Guidance)
 	fmt.Fprintf(out, "  dir      %s\n", report.Dir)
 	fmt.Fprintf(out, "  endpoint %s (cache %s)\n", report.Endpoint, strings.Join(report.Cache, ", "))
+	if d := report.Device; d != nil {
+		var names []string
+		for _, dev := range d.Devices {
+			names = append(names, fmt.Sprintf("%s %s %d MiB free", dev.Name, dev.ID, dev.FreeBytes>>20))
+		}
+		fmt.Fprintf(out, "  gpu      %s (detected %v): %s [%s]\n", d.Profile, d.Detected, d.Summary, strings.Join(names, "; "))
+	}
 	if len(plan.Runtimes) == 0 {
 		fmt.Fprintf(out, "  runtime  %s (skipped)\n", report.Runtime.Target)
 		return
@@ -638,7 +679,16 @@ func writeStarterService(path, content string) (string, error) {
 
 // renderService writes a starter InferenceService file with paths relative to
 // the file and the pinned source plan, so `pull` can re-fetch the same bytes.
-func renderService(m *catalog.Model, library, imageLibrary string) string {
+// gpuLayersLine requests GPU offload in the starter service for a GPU
+// runtime; a CPU runtime writes nothing.
+func gpuLayersLine(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("    gpuLayers: %d\n", n)
+}
+
+func renderService(m *catalog.Model, library, imageLibrary string, gpuLayers int) string {
 	var b strings.Builder
 	context := 2048
 	if m.Hardware == catalog.HardwareEmbedding {
@@ -655,10 +705,10 @@ spec:
   runtime:
     library: %s
     context: %d
-  resources:
+%s  resources:
     maxLoaded: 1
   models:
-`, setupPort, yamlScalar(library), context)
+`, setupPort, yamlScalar(library), context, gpuLayersLine(gpuLayers))
 	primary, _ := m.Primary()
 	if m.Hardware == catalog.HardwareImage {
 		fmt.Fprintf(&b, `    - id: %s

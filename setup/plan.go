@@ -84,6 +84,10 @@ type ModelPlan struct {
 	Files    []FilePlan
 	Runtimes []RuntimePlan
 	RAM      catalog.RAMFit
+	// Device is the VRAM side: devices, recommended placement and tier.
+	Device DeviceFit
+	// Fit merges RAM and VRAM into the one verdict a model card shows.
+	Fit      Fit
 	Warnings []string
 }
 
@@ -130,7 +134,7 @@ func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string
 	if host.zero() {
 		host = DetectHost()
 	} else {
-		host = host.resolved()
+		host = host.detect().resolved()
 	}
 	p := &ModelPlan{
 		Model: *model,
@@ -162,6 +166,12 @@ func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string
 	if p.RAM.Verdict == catalog.RAMInsufficient || p.RAM.Verdict == catalog.RAMTight {
 		p.Warnings = append(p.Warnings, "memory: "+p.RAM.Describe())
 	}
+	target := ""
+	if len(p.Runtimes) > 0 {
+		target = p.Runtimes[0].Target
+	}
+	p.Device = planDevices(model, host, target)
+	p.Fit = mergeFit(p.RAM, p.Device, host)
 	return p, nil
 }
 
@@ -193,6 +203,23 @@ func runtimeForHardware(hw catalog.Hardware) Runtime {
 	}
 }
 
+// cpuFallback keeps whisper.cpp and stable-diffusion.cpp on their CPU build
+// when no build is pinned for the GPU profile, so a CUDA host still gets a
+// working speech or image runtime.
+func cpuFallback[T any](target string, h Host, assets func(string) (T, bool)) string {
+	if h.Profile == ProfileCPU {
+		return target
+	}
+	if _, ok := assets(target); ok {
+		return target
+	}
+	cpu := h.GOOS + "-" + h.GOARCH + "-" + ProfileCPU
+	if _, ok := assets(cpu); ok {
+		return cpu
+	}
+	return target
+}
+
 // PlanRuntime describes the pinned runtime libraries for kind on host without
 // checking what is installed. An unsupported target is reported with
 // Supported=false and a Reason rather than an error.
@@ -215,6 +242,7 @@ func PlanRuntime(kind Runtime, host Host) (RuntimePlan, error) {
 		}
 		return rt, nil
 	case RuntimeWhisper:
+		target = cpuFallback(target, h, whisperpack.AssetsFor)
 		rt := RuntimePlan{
 			Runtime: kind, Version: whisperpack.Version, Target: target,
 			RelDir: filepath.Join("whisper", whisperpack.Version, target),
@@ -232,6 +260,7 @@ func PlanRuntime(kind Runtime, host Host) (RuntimePlan, error) {
 		}
 		return rt, nil
 	case RuntimeSDCPP:
+		target = cpuFallback(target, h, sdcpppack.AssetsFor)
 		rt := RuntimePlan{
 			Runtime: kind, Version: sdcpppack.Version, Target: target,
 			RelDir: filepath.Join("sdcpp", sdcpppack.Version, target),

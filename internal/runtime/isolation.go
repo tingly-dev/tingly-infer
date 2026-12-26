@@ -414,7 +414,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	}
 	var vram *memory.Reservation
 	if o.VRAM != nil {
-		if vram, err = reserveIsolated(path, o); err != nil {
+		if vram, err = reserveIsolated(path, spec, o); err != nil {
 			return nil, err
 		}
 	}
@@ -505,7 +505,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 // reserveIsolated charges the worker's largest footprint up front: each
 // device's weight share plus a context for every sequence the instance may
 // hold. The host cannot see the worker's lazy context leases.
-func reserveIsolated(path string, o CPUOptions) (*memory.Reservation, error) {
+func reserveIsolated(path string, spec model.Spec, o CPUOptions) (*memory.Reservation, error) {
 	if o.GPUDevice == "" {
 		return nil, errors.New("an isolated VRAM budget requires explicit or automatically placed devices")
 	}
@@ -518,6 +518,9 @@ func reserveIsolated(path string, o CPUOptions) (*memory.Reservation, error) {
 		return nil, err
 	}
 	size := uint64(st.Size())
+	if partial := partialWeightBytes(path, spec, o); partial > 0 {
+		size = partial
+	}
 	for _, a := range o.Adapters {
 		if as, err := os.Stat(a.Path); err == nil {
 			size += uint64(as.Size())

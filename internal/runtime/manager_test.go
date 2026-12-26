@@ -35,7 +35,7 @@ func addService(m *Manager, id string, n int) *service {
 			device = fmt.Sprintf("%s%d", id, i)
 		}
 		e.prepare = func() (loader, error) {
-			return func([]string) (*endpoint, error) {
+			return func([]string, bool) (*endpoint, error) {
 				return &endpoint{admission: scheduler.NewAdmission(1, 0, 0), gpuDevice: device, close: func() error { return nil }}, nil
 			}, nil
 		}
@@ -153,7 +153,7 @@ func TestManagerPressureAndRetry(t *testing.T) {
 	load, _ := c.prepare()
 	attempt := 0
 	c.prepare = func() (loader, error) {
-		return func(avoid []string) (*endpoint, error) {
+		return func(avoid []string, _ bool) (*endpoint, error) {
 			attempt++
 			switch attempt {
 			case 1:
@@ -161,7 +161,7 @@ func TestManagerPressureAndRetry(t *testing.T) {
 			case 2:
 				return nil, &memory.Pressure{Device: "b"}
 			}
-			return load(avoid)
+			return load(avoid, false)
 		}, nil
 	}
 	if _, err := m.acquire(t.Context(), c); err == nil {
@@ -189,7 +189,7 @@ func TestLoadErrorHidesPaths(t *testing.T) {
 	e.svc.config.Path = model
 	e.svc.config.Options.MMProj = projector
 	e.prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) {
+		return func([]string, bool) (*endpoint, error) {
 			return nil, fmt.Errorf("llama: cannot open %s or %s", model, projector)
 		}, nil
 	}

@@ -87,7 +87,7 @@ func TestManagerEmbed(t *testing.T) {
 	svc := &service{config: ModelConfig{ID: "emb"}, info: model.Info{ID: "emb", Embedding: true, EmbeddingOnly: true}, embedding: true}
 	e := &managed{svc: svc, index: 0, obs: new(observe.Recorder)}
 	e.prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) {
+		return func([]string, bool) (*endpoint, error) {
 			return fakeEmbeddingEndpoint("emb", func(_ context.Context, texts []string) (backend.Embeddings, error) {
 				return backend.Embeddings{Vectors: [][]float32{{0.5, 0.5}}, Tokens: len(texts)}, nil
 			}), nil
