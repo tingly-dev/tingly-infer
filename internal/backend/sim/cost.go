@@ -172,7 +172,9 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 	host := w.hostTime()
 	if w.kvHost {
 		// The KV cache and the attention over it run on the CPU, serially
-		// with the device stage.
+		// with the device stage. All of it moves, including the share of
+		// layers a partial offload already leaves on the CPU segment, so
+		// partial offload with a host KV is an upper bound.
 		host += max(kvRead/w.hostBW, attn/w.hostFlops)
 		kvRead, attn = 0, 0
 	}

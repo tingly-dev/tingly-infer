@@ -178,7 +178,7 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 		workspace = WorkspaceMiB
 	}
 	workspaceBytes := workspace << 20 * uint64(contexts)
-	kvHost := o.KVPlacement == KVPlacementHost && o.OffloadLayers != 0
+	kvHost := o.KVPlacement == KVPlacementHost && (o.OffloadLayers == -1 || o.OffloadLayers > 0)
 	deviceKV := perSlotMiB * uint64(contexts)
 	if kvHost {
 		deviceKV = 0
