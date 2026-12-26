@@ -1,0 +1,333 @@
+# vdevice：用于推理模拟的虚拟设备（讨论稿）
+
+> 状态：**讨论中，未实现**。本文是设计取舍与接入方案；调研性质的旁证（同类模拟器、已有测试替身）放在 [.research/vdevice-prior-art.md](../.research/vdevice-prior-art.md)。
+>
+> 关系：vdevice 是多设备与多机推理（`.design/multi-gpu.md`）抽象（Node/Device/Link/Topology、Demand/Fit/Cost、Placement、纪元）下的**一个设备提供者**。该文档当前在分支 `tp/draft-multi-gpu-inference-adr-7fd244`，尚未合并；本文引用其 §5 的词汇，不重复定义。
+>
+> 标注约定：**[已核]** 在当前 main（`5f7c0db`）代码里核对过；**[文档]** 来自公开资料，未在本机复现；**[推断]** 是我的推理或估算。
+
+## 1. 问题
+
+我们没有多卡机器、没有 Mac 集群，CI 也没有 GPU。可推理管理层里越来越多的逻辑只在“有设备”时才跑：自动选卡与层切分、VRAM 账本、部分卸载降级、压力驱逐、副本反亲和、冷启动与空闲卸载、准入排队与合批、隔离 worker 的崩溃重启。今天这些逻辑靠三类手段验证：
+
+- 零散的测试替身：`placement_test.go` 里的 `fakeGPUs` 按估算的 90% 模拟驱动占用、卸载时归还 **[已核]**；`memory_pressure_test.go` 的 `fakePressureProbe` **[已核]**；`isolation_test.go` 的 `fakeWorkerModel/fakeWorkerGenerate` **[已核]**。每个替身各写各的，互不组合，没有时间和带宽概念。
+- GoInfer CPU 与 TinyStories 参考后端：能真实生成，但没有设备、没有显存，速度与 GPU 无关。
+- 用户的真机验收：昂贵、慢、不可重复，只能做最后一步。
+
+vdevice 把这些替身收敛成**一个可配置、可组合、确定性的虚拟硬件**：一份场景描述（机器、设备、链路、模型形状、故障脚本），在其上真实地运行 Manager、规划器、账本、调度器和（可选的）隔离 worker，只把“读设备、分配显存、执行一步解码”换成模拟。
+
+它与 TB 的 vmodel 同源但层次不同：vmodel 模拟**网关之上游**（协议正确的假模型，替代真实提供商）；vdevice 模拟**Infer 之下的硬件**（替代 GPU、主机内存和链路），Infer 本身的代码全部真实运行。
+
+## 2. 目标与非目标
+
+**目标**
+
+1. **G1 管理逻辑可测**：在无 GPU 的 Linux CI 上覆盖多卡/多机放置、VRAM 账本、Fit 档位与部分卸载降级、压力驱逐、副本、冷启动/空闲卸载、准入、合批。
+2. **G2 故障可注入**：设备丢失、加载/解码 OOM、外部进程抢占显存、链路变慢、设备降频、worker 崩溃/卡死、主机内存压力，按时间或事件触发。
+3. **G3 确定性**：同一场景、同一种子，事件轨迹逐行一致；能写黄金文件；在 `testing/synctest` 气泡内运行时虚拟时间瞬间推进。
+4. **G4 量级可信的时序**：首 token 时间、解码速度、加载时间按 roofline 模型给出合理量级，足以驱动排队、超时、合批和“多卡反而更慢”这类行为；可用真机测量校准。
+5. **G5 一份配置、多处复用**：Go API 与 YAML 场景文件同构；单元测试、`script/limit`、`script/soak`、evalperf、TB 的 UI/e2e 都消费同一套 profile。
+6. **G6 走同一抽象**：作为 multi-gpu §5 的 Device/Topology 提供者，规划器分不出真假设备；不引入第二套放置词汇。
+
+**非目标**
+
+- **不是性能预测器**。数字只要求量级正确、趋势正确（更多带宽更快、跨卡有代价），不作为对外性能承诺，也不替代真机验收（multi-gpu §10 仍要真机）。
+- **不模拟数值**。不产出真实 logits，不验证模型输出质量、采样分布或不同切分下的逐字一致；这些归[后端对拍](parity.md)。
+- **不模拟驱动细节**：不模拟 CUDA 流、kernel、碎片化分配器、Metal 驻留集。分配器只用“开销 + 系数”两参数近似。
+- **不做数据中心规模**：与“本地、小规模推理优先”的范围约定一致，目标是 1–8 台机器、每台 1–8 个设备，不做数千卡调度仿真。
+- **不进入生产默认路径**：必须显式开启；开启时所有状态输出标记 `simulated`（见 §11）。是否像 vmodel 那样作为面向用户的“目标硬件预演”留作开放问题。
+
+## 3. 总体结构
+
+```mermaid
+flowchart TB
+  SC[场景 Scenario<br/>YAML / Go API / 内置 profile] --> SIM[internal/vdevice.Sim<br/>设备状态权威 · 时钟 · 故障调度 · 轨迹]
+  SIM -->|DeviceProvider<br/>今天: gpus/probe 钩子<br/>multi-gpu 后: Topology| MGR[runtime.Manager<br/>规划 · 驱逐 · 副本 · 冷启动]
+  SIM -->|memory.Probe| PR[内存压力控制器]
+  SIM -->|backend=sim| ENG[模拟引擎 backend.Engine<br/>Decode / NewState / Account]
+  MGR --> ENG
+  ENG -->|真实| LEDGER[memory VRAM 账本]
+  ENG -->|真实| SCHED[scheduler 准入 / Batcher]
+  ENG -->|真实| CACHE[cache 会话池 / 前缀]
+  ENG -.隔离模式.-> W[isolate worker 子进程<br/>运行同一模拟引擎]
+  SIM -->|setup.Host 覆盖| SETUP[setup.Plan / DeviceFit]
+  SIM --> TR[事件轨迹 JSONL<br/>黄金文件 · 报告]
+```
+
+真实运行的部分：Manager、规划器（`choosePlacement`/将来的 Plan）、VRAM 账本、HostBudget、内存压力状态机、准入、Batcher、会话池与前缀缓存、模板与分词（见 §6.3）、HTTP 服务、隔离 worker 的帧协议与看门狗。
+
+被替换的只有四个接缝：**设备枚举**、**主机内存读数**、**引擎执行**、**时间**。
+
+## 4. 接入点
+
+### 4.1 设备提供者（放置与 Fit）
+
+**今天的接缝 [已核]**：`Manager` 有可替换字段 `gpus func(lib string) ([]llamacpp.LlamaGPU, error)` 和隔离模式下的 `probe func(lib, iso)`（[manager.go](../internal/runtime/manager.go)），`place` 只消费 `LlamaGPU{Name, Backend, FreeBytes, TotalBytes}`（[placement.go](../internal/runtime/placement.go)）。vdevice 第一步就填这两个钩子：`Sim.LlamaGPUs(lib)` 返回当前纪元下所有存活设备，`FreeBytes = Total − Reserved − 真实占用 − 外部占用`。这一步不需要改运行时接口，直接替代 `fakeGPUs`。
+
+**multi-gpu 落地后**：规划器改吃 `Topology` 快照。vdevice 实现同一个内部接口：
+
+```go
+// internal/topology（名称随 multi-gpu 定）
+type Provider interface {
+    Snapshot(ctx context.Context) (Topology, error) // 带纪元号
+    Changes() <-chan uint64                         // 纪元变化通知；静态宿主可返回 nil
+}
+```
+
+本地真实提供者从 llama.cpp/MLX 枚举设备、按类型推断链路；vdevice 从场景构造节点、设备和**显式链路**（带宽、延迟、`Source: "simulated"`）。设备 ID 遵循 multi-gpu 的 `节点/后端/稳定标识`：vdevice 用场景里的 `busID`，没有时用后端加序号，节点默认 `local`（多机场景用场景里的节点 ID）。设备丢失、链路变化让纪元递增，Manager 走 multi-gpu §5.5 的“失效 → 卸载 → 重新规划 → 重新加载”路径——这条路径今天没有任何真实硬件能稳定触发，vdevice 是它唯一可重复的测试来源。
+
+### 4.2 主机内存
+
+`memory.Probe` 接口只有 `Read() (Reading, error)` **[已核]**（[pressure.go](../internal/memory/pressure.go)），`configureMemoryPressure` 接受注入的 probe **[已核]**。vdevice 提供 `Sim.HostProbe()`：可用内存 = 节点 RAM − 保留 − CPU 侧权重（部分卸载、专家下放、全 CPU 实例） − KV 主机卸载层 − 脚本注入的外部占用；PSI 由一个简单函数按“可用比例低于阈值的持续时间”合成，也可以脚本直接给定读数序列。统一内存设备（Mac）的显存与主机内存是**同一池**，两边读数一起变化。
+
+### 4.3 模拟引擎（可选，backend `sim`）
+
+只测放置与账本时不需要引擎（沿用今天“假 endpoint”的写法，但占用改由 `Sim` 计算）。要测准入、合批、TTFT、超时、取消、会话与前缀复用、隔离 worker 时，需要一个**真正走 `backend.Engine` 的模拟后端**：
+
+- 选择方式：`CPUOptions.Backend = "sim"`（与 `llama`、`cpu`、`mlx` 并列，`backendName()` 已按字符串分派 **[已核]**）。
+- `backend.Engine` 字段全部真实填充 **[已核字段]**：
+  - `Chat *generation.Model`：模板和分词照常；`Decode(ctx, tokens, limit, state, sampling, emit)` 由模拟实现——按 §6 的时序在时钟上推进，逐个 `emit` 生成的 token。
+  - `NewState`：模拟 `cache.State`，记录已“解码”的 token ID，`Match` 返回最长公共前缀，`Retained` 如实返回。于是前缀命中会**真的**缩短下一次的预填充时间。
+  - `Account`：通过 `memory.ReserveDevices` 在真实账本上扣费，和 llama 路径一致；同时向 `Sim` 申请“真实占用”（见 §6.2），两者故意不相等。
+  - `Memory []DeviceMemory`：加载前后从 `Sim` 读空闲量，`placementStatus` 因此能报告 `estimated_mib` 与 `measured_mib` 的差。
+  - `BatchStats`：开启合批时，模拟引擎实现 `scheduler.stepExecutor`（`Execute([]*Step)`），一步耗时由批内 token 数和 lane 数决定，Batcher 本身真实运行。
+- 设备与切分：模拟引擎读取 Manager 已解析好的 `GPUDevice/GPUSplit/GPUSplitMode/GPULayers`（今天）或 `Placement`（multi-gpu 后），不自己做放置，只“执行”放置并据此计算时序和占用。
+
+### 4.4 隔离 worker
+
+[故障隔离](isolation.md)让每个 llama 副本跑在子进程里 **[已核]**。模拟引擎也可以在 worker 里运行：`MaybeRunWorker` 识别 `backend=sim`，worker 内部构造同一个模拟引擎。这样“worker 崩溃”是**真实的进程退出**（`os.Exit` 或自杀信号），看门狗、退避重启、在途请求失败、gob 线协议（含 [isolation-wire-fields](isolation.md) 的指针零值陷阱）全部真实覆盖。
+
+**状态权威只有一个**：设备占用由宿主进程里的 `Sim` 计算。worker 只负责时序、token 生成和 worker 级故障；它从加载请求中拿到场景、种子和自己的放置，占用是放置的纯函数，宿主据此记账，不需要跨进程同步分配。worker 退出时宿主按放置一次性归还。
+
+### 4.5 `setup.Host` 覆盖
+
+`setup.Host` 今天只有 `GOOS/GOARCH/Profile/TotalRAM/AvailableRAM/RAMKnown`，`DetectHost` 的 Profile 固定为 `cpu` **[已核]**。multi-gpu §5.6 计划给 `Host` 加 `Topology`、给 `ModelPlan` 加 `DeviceFit`。vdevice 提供公开函数把 profile 变成一个 `setup.Host`：
+
+```go
+h := vdevice.MustProfile("2x-rtx4090-pcie4").Host() // GOOS/GOARCH/Profile=cuda/RAM/Topology
+plan, _ := setup.PlanFromCatalog(cat, h, ...)       // 安装前的 Fit 用虚拟硬件计算
+```
+
+这使“安装前能不能跑”的判断和 TB 的模型卡文案可以对着任意虚拟机器测试，而不需要下载任何运行库（§10）。
+
+## 5. 设备模型
+
+每个设备的参数分为**容量**（决定 Fit）、**速度**（决定 Cost 与时序）和**分配器真相**（决定估算偏差）。
+
+| 字段 | 含义 | 用于 |
+|---|---|---|
+| `id`、`busID` | 引擎风格名（`CUDA0`、`Metal`、`Vulkan1`）与稳定标识 | 放置、账本键、multi-gpu 稳定 ID |
+| `kind` | `gpu` / `igpu` / `unified` / `cpu` / `accel` | Fit 档位、统一内存共享 |
+| `backend` | `CUDA` / `ROCm` / `Vulkan` / `Metal` / `CPU` | “不混后端”规则、引擎能力 |
+| `description` | 显示名，如 `NVIDIA GeForce RTX 4090` | 状态与 UI |
+| `memory` | 总容量 | Fit |
+| `reserved` | 驱动/显示/系统保留，不可分配 | 让 `free < total` 成为常态 |
+| `memBandwidth` | 显存/内存带宽，字节/秒 | 解码时间 |
+| `compute` | 按精度的峰值吞吐：`f16`、`q8`、`q4`（FLOP/s） | 预填充时间 |
+| `efficiency` | `memory`、`compute` 达成率（0–1），默认 0.7 / 0.5 [推断] | 从峰值到实际 |
+| `allocator` | `contextOverhead`（每个 context 的固定开销）、`factor`（实际/理论）、`granularity` | 估算 vs 实测偏差 |
+| `loadBandwidth` | 主机到设备装载速度（缺省取链路带宽） | 冷启动时间 |
+
+**节点**：`id`、`os/arch`、`ram`、`ramReserved`、`disk`（读带宽，影响加载）、`devices`。CPU 总是一个隐式设备（`<node>/CPU`），带宽取主机内存带宽，用来表达部分卸载与专家下放。
+
+**链路**：`a`、`b`（设备或节点 ID）、`kind`（`same-memory`/`nvlink`/`pcie`/`tb-rdma`/`tb-ip`/`ethernet`/`wifi`）、`bandwidth`、`latency`。未声明的节点内链路按 multi-gpu §2.2 的量级由 `kind` 推断；节点间链路必须显式声明。
+
+### 5.1 内置 profile（数值为公开规格的量级，**[文档/推断]**，可被场景覆盖）
+
+| profile | 构成 | 对应 multi-gpu 场景 |
+|---|---|---|
+| `cpu-laptop-16g` | 16 GB RAM，无独显 | 基线 |
+| `rtx4060-8g-32g` | 1× RTX 4060 8 GB（~272 GB/s）+ 32 GB DDR5 | S4 单卡 + CPU |
+| `2x-rtx4090-pcie4` | 2× RTX 4090 24 GB（~1 TB/s），PCIe 4.0 x16（~25 GB/s 有效） | S1 同构 |
+| `rtx3090-rtx4060-pcie` | 3090 24 GB + 4060 8 GB，第二卡 x4 | S1 异构，比例与慢卡在关键路径 |
+| `2x-rtx3090-nvlink` | 2× 3090 + NVLink 桥（~50 GB/s 量级） | S1 快链路，张量并行对照 |
+| `mac-m2pro-32g` | 单台统一内存 32 GB（~200 GB/s） | Metal 单机 |
+| `4x-mac-studio-tb5` | 4× M3 Ultra 512 GB（~800 GB/s），TB5 环（~10 GB/s，RDMA 级延迟） | S2 Mac 集群 |
+| `homelab-mixed` | Linux 1× 4090 + Mac 64 GB + 笔记本，1 GbE / 10 GbE | S3 混合 |
+
+profile 是普通场景文件，以 `embed` 打包在公开包里；用户可以 `extends: 2x-rtx4090-pcie4` 再改个别字段。
+
+## 6. 工作负载代价模型
+
+### 6.1 模型形状
+
+模拟需要的是模型的**形状**，不是权重。两种来源：
+
+1. **仅头部的 GGUF（推荐）**：读取真实 GGUF 的元数据与张量表，得到逐张量字节（区分 `blk.N.*`、`token_embd`、`output`、专家张量 `*_exps`）、层数、KV 头、头维、词表、上下文、chat template 与词表。可以用一个小工具把真实 GGUF 剥成“头 + 稀疏空洞”的文件（几 MB），或直接引用 HF 缓存里已有的文件只读头部。这样 70B、235B-A22B 这种我们跑不动的模型也能有**精确的逐层字节**，同时顺带解决 multi-gpu §9 缺口 5（估算按文件大小均摊）——Demand 应读张量表，vdevice 与真实规划器共用这一读取函数。
+2. **参数化形状**：`family/params/activeParams/layers/hidden/ffn/heads/kvHeads/headDim/vocab/experts/expertsUsed/quant`，按常见架构公式算出逐层字节。用于手写极端情况（超长上下文、巨大词表）和 TB UI 测试。
+
+### 6.2 内存：估算 vs 真相
+
+规划器与账本用的是**估算**（今天的 `EstimateCapacity`/`estimateDemand` **[已核]**，将来的 Demand）。vdevice 计算的是**真相**，二者故意来自不同公式，否则测试就是同义反复：
+
+```
+真实占用(设备 d, 实例 i) =
+    Σ 落在 d 上的张量字节 × allocator.factor
+  + contexts × allocator.contextOverhead                 // 每个 llama context 的驱动开销
+  + KV：已分配的位置数 × 每位置 KV 字节(按 KVType)      // 可选“按需增长”而非一次性
+  + 计算缓冲：f(batchTokens, hidden, vocab, n_ubatch)      // 输出头 logits 缓冲在词表大时显著
+  + 向上取整到 allocator.granularity
+```
+
+- `allocator.factor < 1` 重现今天 `fakeGPUs` 的“驱动比估算少用 10%”；`> 1` 制造“估算偏低 → 加载 OOM”，用来验证 10% 余量、`ErrNoPlacement`/`ErrBusy` 驱逐、`measured_mib` 校准。
+- KV 可选“预分配”（llama 今天的行为）或“按需增长”（用于测试解码中途 OOM）。
+- 统一内存设备上，真实占用同时计入主机可用内存。
+
+### 6.3 时序：roofline
+
+记一个实例的放置为若干**段**（layer 切分的每个设备、CPU 尾部各是一段；tensor 切分是一个并行组）。对一段 s，记 `W_s` 为该段每步要读的权重字节（MoE 只计激活专家），`F_s` 为每 token 的 FLOP（≈ 2 × 段内激活参数），`B_s`、`C_s` 为设备带宽和算力乘效率。
+
+- **解码一步（批大小 b，各序列当前长度 L_j）**：
+  `t_s = max( (W_s + Σ_j KV_s(L_j)) / B_s ,  b·F_s / C_s )`
+  - layer 切分：`t = Σ_s t_s + (段数−1) × (b·hidden·act_bytes / link_bw + link_lat)`
+  - tensor 切分：`t = max_s t_s + 层数 × 2 × (allreduce_bytes / link_bw + link_lat)`
+  - 这直接产生“低并发时多卡反而更慢”“慢卡/慢链路在关键路径”这类行为。
+- **预填充一块（n 个 token，起始位置 p）**：`t_s = max( W_s / B_s , (n·F_s + attn(n, p)) / C_s )`，`attn` 按层数 × 头 × 头维 × n × (p + n/2) 计算二次项；分块大小遵循真实的 `BatchTokens`。
+- **加载**：`Σ 段字节 / min(disk, loadBandwidth) + 每设备初始化常数`；冷启动、驱逐后重载的耗时因此与模型大小成正比，`keepAlive` 与 `maxLoaded` 的取舍可以被测出来。
+- **抖动**：每步乘以 `1 + ε`，`ε` 由 `(seed, 设备, 步序号)` 哈希得到，默认关闭；开启时仍是确定的。
+- **故障修正**：降频乘 `compute/memory` 系数，慢链路改 `link_bw/lat`（§7）。
+
+与 multi-gpu Cost 的关系：Cost 是**规划器的估计**，§6.3 是**模拟世界的物理**。两者可以共享同一套纯函数（输入段与链路，输出时间），但参数来源不同：规划器用保守常数或校准值，vdevice 用场景里的“真实”效率与抖动。真机测量（evalperf、`/healthz` placement）可以反过来拟合 profile 的 `efficiency`，见 §9.4。
+
+### 6.4 token 内容
+
+模拟引擎需要输出“看起来像文本”的 token，并尊重 `max_tokens`、停止串、`finish_reason`、工具调用：
+
+- 默认：由 `(seed, 提示哈希)` 决定的确定性填充词（从模型词表里取常见词），长度由场景的 `output` 分布（固定、均匀、或对数正态）决定；到上限返回 `length`，否则 `stop`。用提示哈希而非到达顺序，保证并发下仍确定。
+- 可插拔 `Responder` 接口：测试可给出固定回复、工具调用回复，或接入 TB vmodel 的脚本回复（content 由 vmodel 决定，时序由 vdevice 决定）。
+- 分词与模板：有 GGUF 头时用公开 `tokenizer` 包和内嵌模板，token 计数真实；纯参数化形状时用内置的字节级分词器与 ChatML 模板。
+
+## 7. 故障注入与脚本化场景
+
+故障是场景里的一条规则：**触发条件 + 动作 + 持续时间**。
+
+| 动作 | 效果 | 覆盖的逻辑 |
+|---|---|---|
+| `deviceLost{device}` | 设备从枚举中消失，纪元 +1；其上实例的下一次 Decode/Execute 返回设备错误 | 实例失败、重新规划、副本兜底 |
+| `deviceReturn{device}` | 设备恢复（可改容量），纪元 +1 | 重新纳入放置 |
+| `oom{device, phase: load\|context\|decode, once}` | 指定阶段的下一次分配失败 | 加载失败回滚、账本归还、降档 |
+| `externalAlloc{device, bytes}` | 外部进程占用显存（账本不知道） | `min(free, ledger)`、估算失效 |
+| `hostPressure{available\|psi 序列}` | 主机读数按脚本变化 | 压力状态机、驱逐保护等级 |
+| `slowLink{link, bandwidth×, latency+}` | 链路降速 | 多卡时序、超时 |
+| `throttle{device, compute×, memory×}` | 设备降频 | 慢设备在关键路径 |
+| `slowLoad{model, ×}` / `hangLoad{model}` | 加载变慢或卡住 | 加载超时、并发冷启动 |
+| `workerCrash{model, at: load\|step N}` | 隔离 worker 进程退出 | 看门狗、退避重启、在途请求失败 |
+| `workerHang{model}` | worker 停止响应 | 看门狗超时 |
+| `nodeLeave{node}` / `partition{a, b}` | 多机：节点离开或网络分区（后续阶段） | 成员、纪元、跨节点实例失效 |
+
+**触发条件**：`at: 30s`（模拟时间）、`after: {loads|requests|tokens|steps: N, model: x}`（事件计数）、`when: {model: x, state: ready}`（状态边沿）、`probability: p`（由种子决定，确定）。`for: 10s` 给出持续时间，到期自动撤销（`deviceReturn` 等）。
+
+**运行时注入**：除了场景脚本，测试可调用 `sim.Inject(fault)` 在任意时刻注入；TB 的开发模式可经一个仅在模拟模式下注册的调试端点注入（§10）。
+
+**断言（可选）**：场景文件可带 `expect` 段，供 `vdevice run` 和 limit/soak 的场景执行器检查，例如：
+
+```yaml
+expect:
+  - placement: {model: large, devices: [CUDA0, CUDA1]}
+  - evicted: {model: small, before: large.ready}
+  - noErrors: {except: [device_lost]}
+  - p95TTFT: {model: qwen, below: 800ms}
+```
+
+Go 测试直接对 `sim.Trace()` 和 Manager 状态写断言，不需要这一段。
+
+## 8. 确定性与时钟
+
+- **一个时钟抽象，两种模式**：`virtual` 与 `scaled`。模拟引擎、故障调度器、加载延时统一调用时钟的 `Sleep/After/Now`。
+  - `virtual`：直接使用标准库 `time`，配合 `testing/synctest`（Go 1.25 起稳定，本仓库 `control_test.go` 已在用 **[已核]**）。气泡内所有 goroutine 阻塞时虚拟时间瞬间推进，一个“跑 10 分钟”的驱逐场景几毫秒完成，且调度顺序确定。
+  - `scaled`：真实时间乘一个系数（如 `0.01` 即 100 倍速），用于跨进程（隔离 worker、`script/limit` 起的真实服务、TB e2e）——这些场景有真实管道/套接字 I/O，不能放进 synctest 气泡。
+- **确定性的来源**：种子派生的伪随机（按 `(seed, 设备, 实例, 步序号)` 或提示哈希，不按 goroutine 到达顺序取随机数）；设备枚举按 ID 排序；故障按“时间，再规则序号”排序；轨迹事件带模拟时间与单调序号。
+- **轨迹**：`sim.Trace()` 返回事件序列，可写 JSONL：`load_start/load_done/alloc/free/oom/step{kind,lanes,tokens,dur}/fault/epoch/evict`。synctest 下同一场景两次运行逐行一致，可作黄金文件；scaled 模式只保证事件集合与顺序约束，不保证时间戳逐值一致。
+- **synctest 的边界**：气泡内不能有真实网络或子进程；隔离 worker 场景只能 scaled；`net/http` 端到端可用 `httptest` + 内存管道放进气泡，具体可行性实现时核对 **[推断]**。
+
+## 9. 使用方式
+
+### 9.1 单元与集成测试（Go）
+
+```go
+func TestEvictToFitLargeModel(t *testing.T) {
+    synctest.Test(t, func(t *testing.T) {
+        s := vdevtest.New(t, "2x-rtx4090-pcie4", vdevice.Seed(1))
+        m := vdevtest.Manager(t, s, 0, // maxLoaded 0
+            s.Model("qwen-7b-q4", runtime.ModelConfig{ID: "a", KeepAlive: 5 * time.Minute}),
+            s.Model("qwen-7b-q4", runtime.ModelConfig{ID: "b"}),
+            s.Model("llama-70b-q4", runtime.ModelConfig{ID: "big"}))
+        chat(t, m, "a"); chat(t, m, "b")          // a→CUDA0, b→CUDA1
+        time.Sleep(time.Minute)
+        chat(t, m, "big")                          // 驱逐空闲的 a、b，层切分两卡
+        s.Inject(vdevice.DeviceLost("CUDA1"))
+        _, err := chatErr(m, "big")                // 在途失败，下次冷启动降档到 offload
+        ...
+        golden.Check(t, s.Trace())
+    })
+}
+```
+
+`vdevtest`（内部测试助手）负责把 `Sim` 接到 Manager 的 `gpus/probe/open` 钩子和压力 probe 上。迁移目标：`placement_test.go` 的 `fakeGPUs`、`memory_pressure_test.go` 的 probe 替身逐步改用它；现有断言不变。
+
+### 9.2 `script/limit` 与 `script/soak`
+
+- 增加 `--vdevice <profile|scenario.yaml>`：生成的 `InferenceService` YAML 带 `runtime.backend: sim` 与 `simulation.scenario`，worker 以 scaled 时钟运行。现有六个场景在“GPU”上照跑，不需要 GPU。
+- 新增只在 vdevice 下有意义的 limit 场景：`multi-model`（maxLoaded 0 下 3 个模型争 2 张卡）、`device-lost`、`oom-recovery`、`pressure-evict`。
+- soak：长时间混合负载 + 周期性故障脚本（每 10 分钟丢一张卡再恢复），检查无泄漏（账本归零、goroutine/fd 回到基线）、无卡死、错误只出现在预期窗口。
+- 报告带 `simulated: true` 与场景摘要。
+
+### 9.3 evalperf
+
+- `--vdevice` 给出“如果在这台机器上”的**预测表**（TTFT、tok/s、加载时间、各放置候选），用于比较放置策略（layer vs row、异构比例），不是性能结论。
+- 报告与基线文件带 `simulated` 标记，基线比较拒绝真/模拟混比。
+
+### 9.4 校准
+
+真机跑一次 evalperf 或 limit，记录实测（`/healthz` placement 的 `measured_mib`、TTFT、tok/s）；`vdevice calibrate` 拟合 profile 的 `efficiency` 与 `allocator`，写回一个派生 profile。用户的多卡/Mac 结果进来后，内置 profile 逐步从“公开规格”变成“实测校准”。（后期阶段）
+
+## 10. TB 如何使用
+
+TB 原生嵌入 Infer（`Runtime.Chat`），可以在**没有 GPU 的开发机和 CI** 上：
+
+- **模型卡与安装对话框**：用 `vdevice.Profile(...).Host()` 作为 `setup.Host`，对同一目录分别渲染 `cpu-laptop-16g`、`rtx4060-8g-32g`、`2x-rtx4090-pcie4`、`4x-mac-studio-tb5` 下的卡片状态（可运行 / 较慢 / 需要多台设备 / 内存不足）和对话框文案（multi-gpu §7）。配合现有 `ui-preview` 截图做视觉回归。
+- **聊天与加载体验**：TB 配置（或环境变量，例如 `TINGLY_INFER_VDEVICE=2x-rtx4090-pcie4`，名称待定）让 infer 扩展以 `backend: sim` 运行；流式速度、冷启动进度、排队与 429 都有真实时序，前端不必区分。
+- **故障演示与 e2e**：模拟模式下注册一个调试端点（例如 `/api/v1/infer/debug/vdevice/faults`，仅模拟模式存在）注入设备丢失、OOM、worker 崩溃，验证 UI 的错误态、重新加载与提示。
+- **安装**：模拟模式下 `setup.Ensure` 不下载运行库（运行时解析为 `sim`），模型文件用头部 GGUF 或纯形状——“虚拟安装”的具体语义是开放问题（§13）。
+- **与 vmodel 组合**：vmodel 测网关路由与协议，vdevice 测 infer 扩展；需要时 vdevice 的 `Responder` 可以接 vmodel 脚本，让同一个 e2e 同时有确定的内容和真实的时序。
+
+## 11. 包放置与可见性
+
+遵循[包结构](packages.md)的规则：根部公共包只依赖标准库/小依赖、不引用 `internal/...`；运行时装配留在 `internal/`。
+
+| 包 | 公开？ | 内容 |
+|---|---|---|
+| `vdevice` | **公开** | 纯数据：`Scenario/Node/Device/Link/ModelShape/Fault/Trigger/Expect`、YAML/JSON 解析与校验（依赖已有的 `go.yaml.in/yaml/v3` **[已核]**）、内置 profile 目录（embed）、`Profile(name)`、`Profiles()`、`(Scenario).Host() setup.Host`（若会形成 import 环则改由 `setup.HostFromScenario` 提供）。不含时钟、引擎、状态。TB 只需它和根包 `infer`。 |
+| `internal/vdevice` | 内部 | `Sim`：设备状态权威、真相分配、故障调度、时钟、轨迹；`LlamaGPUs`/`Topology` 提供者；`HostProbe`；代价模型。 |
+| `internal/backend/sim` | 内部 | 模拟引擎：`backend.Engine`、`generation.Model.Decode`、`cache.State`、`stepExecutor`、`Responder`。 |
+| `internal/vdevice/vdevtest` | 内部测试助手 | 接 Manager 钩子、黄金轨迹比较。 |
+| 根包 `infer` | 公开 | 一个开启入口，例如 `ManagerOptions.Simulation *vdevice.Scenario` 或 `infer.WithVDevice(...)`；`ModelConfig.Backend = "sim"`。 |
+| `cmd`/CLI | — | `-vdevice <profile|file>`；`tingly-infer vdevice list|show|run|calibrate`；InferenceService 增加 `spec.simulation`。 |
+
+**安全与误用**：模拟必须显式开启；开启后 `/healthz`、`/metrics`、placement、设备 ID（节点名默认 `sim`）都带 `simulated` 标记，TB 若在生产配置中看到模拟模式应在 UI 明示。调试注入端点只在模拟模式注册。
+
+**拓扑类型的归属**：multi-gpu 草案把 `Device/Link/Topology` 放在根包 `infer`。公开 `vdevice` 不能导入根包（根包将导入运行时，运行时导入 `internal/vdevice`，后者导入公开 `vdevice`，只要公开 `vdevice` 不回指根包就没有环）。因此 `vdevice` 只定义**场景规格**类型，内部转换为运行时 `Topology` 快照——规格与快照本来就不是同一种东西（规格有效率、故障；快照有纪元、空闲量）。是否另建叶子包 `topology` 由 multi-gpu 线程决定，见 §13。
+
+## 12. 分阶段
+
+| 阶段 | 内容 | 完成标志 | 依赖 |
+|---|---|---|---|
+| **V0 设备与内存（小）** | 公开 `vdevice` 数据类型 + 4 个 profile；`internal/vdevice.Sim` 的设备状态、真相分配、`LlamaGPUs` 适配、`HostProbe`、virtual 时钟、轨迹；`vdevtest`；把 `fakeGPUs` 与压力 probe 替身迁过来 | 现有放置/驱逐/压力测试改用 vdevice 后全部通过；新增 2x4090、异构、设备丢失（下次冷启动）的 Manager 测试，synctest 下黄金轨迹稳定 | 无（只用今天的钩子），可与 multi-gpu P0 并行 |
+| **V1 模拟引擎** | backend `sim`：Decode 时序、模拟 State（前缀真实缩短预填充）、账本扣费、DeviceMemory；确定性 token 填充；CLI `-vdevice`、InferenceService `simulation`；`simulated` 标记；`script/limit --vdevice` | limit 六个场景在 vdevice 下通过；同场景两次轨迹一致 | V0 |
+| **V2 故障与合批** | 全部单机故障；`stepExecutor` 合批时序；隔离 worker 运行 sim（真实崩溃/卡死）；limit 新场景与 soak 故障脚本；`expect` 断言与 `vdevice run` | 设备丢失/OOM/worker 崩溃三条恢复路径有可重复测试；soak 1 小时（scaled）无泄漏 | V1 |
+| **V3 接入统一抽象** | 实现 multi-gpu 的 Topology Provider（纪元、链路）；`setup.Host` 覆盖与 DeviceFit 测试；部分卸载/专家下放的 CPU 段时序；TB 开发模式与 UI/e2e | 规划器 Fit 六档在各 profile 下有表驱动测试；TB 模型卡在 4 个 profile 下截图回归 | multi-gpu P0/P1 |
+| **V4 多机与校准** | 多节点、`nodeLeave/partition`；evalperf 预测表；`vdevice calibrate`；Responder 接 vmodel | 用户真机数据校准后的 profile 误差记录在 HISTORY | multi-gpu P2、真机数据 |
+
+按“并行逐步推进、不追求全部实现”的原则，V0 不依赖任何未合并工作，可以立即开始；后续阶段按需要选做。
+
+## 13. 开放问题
+
+1. **定位**：vdevice 只作为测试/开发工具（隐藏开关），还是也像 vmodel 一样面向用户，提供“在目标硬件上预演”（例如 TB 里“如果我有 2×4090 能跑什么”）？后者要求更认真的 profile 维护与文案。
+2. **包放置**：公开 `vdevice`（纯数据）+ `internal/vdevice`（模拟）+ `internal/backend/sim` 是否可以？拓扑类型放根包 `infer` 还是叶子包 `topology`（需与 multi-gpu 线程对齐）？
+3. **模型形状来源**：是否接受“仅头部 GGUF”为首选（需要一个剥离工具，并把 Demand 改为读张量表，与 multi-gpu 缺口 5 合并做），纯参数化形状为补充？
+4. **token 内容**：默认确定性填充够不够？是否需要首版就支持 `Responder` 接 vmodel 脚本？
+5. **时序保真度**：roofline + 效率系数 + 可选抖动是否足够？还是需要像 Vidur 那样按算子剖面建模（我建议不需要，见 [.research](../.research/vdevice-prior-art.md)）？
+6. **隔离 worker**：是否在 V2 就让 sim 跑在真实子进程里以覆盖崩溃重启？代价是这类测试只能 scaled 时钟、较慢。
+7. **TB 虚拟安装**：模拟模式下 `setup.Ensure` 应该完全不落盘，还是下载真实模型文件但跳过运行库？TB 的开关用配置字段还是环境变量？
+8. **故障脚本表达力**：时间、计数、状态边沿、概率四类触发是否够用，还是需要条件组合（“当 big 就绪且 CUDA0 占用 > 80% 时”）？
+9. **优先级**：V0 是否现在就与 multi-gpu P0 并行开工？
