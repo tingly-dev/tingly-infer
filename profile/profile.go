@@ -7,17 +7,17 @@ import (
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 )
 
 // Device selects a local device matching the requested acceleration profile.
-func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
+func Device(profile, name string, devices []infer.Device) (string, error) {
 	if strings.Contains(name, ",") {
 		seen := map[string]bool{}
 		for _, id := range strings.Split(name, ",") {
 			if id == "" || seen[id] {
-				return "", fmt.Errorf("empty or duplicate GPU %q", id)
+				return "", fmt.Errorf("empty or duplicate device %q", id)
 			}
 			seen[id] = true
 			if _, err := Device(profile, id, devices); err != nil {
@@ -65,7 +65,7 @@ func Device(profile, name string, devices []infer.LlamaGPU) (string, error) {
 
 // Devices lists every local device matching the profile, for automatic
 // placement. It fails like Device when none matches.
-func Devices(profile string, devices []infer.LlamaGPU) ([]string, error) {
+func Devices(profile string, devices []infer.Device) ([]string, error) {
 	var names []string
 	for _, d := range devices {
 		if name, err := Device(profile, d.Name, devices); err == nil {

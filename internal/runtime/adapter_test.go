@@ -10,7 +10,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 )
@@ -48,7 +48,7 @@ func TestNormalizeAdapters(t *testing.T) {
 func TestAdapterOptionLimits(t *testing.T) {
 	digest := strings.Repeat("a", 64)
 	lora := []backend.LoRA{{Name: "tone", Path: "/a.gguf", SHA256: digest}}
-	if _, err := (CPUOptions{Backend: "llama", GPULayers: metal.Auto, Parallel: 4, Batch: true, Sessions: 8, PrefixSlots: 5, Context: 128, Adapters: lora}).normalized(); err == nil || !strings.Contains(err.Error(), "at most 20 sequences") {
+	if _, err := (CPUOptions{Backend: "llama", OffloadLayers: metal.Auto, Parallel: 4, Batch: true, Sessions: 8, PrefixSlots: 5, Context: 128, Adapters: lora}).normalized(); err == nil || !strings.Contains(err.Error(), "at most 20 sequences") {
 		t.Fatalf("metal sequence cap: %v", err)
 	}
 	if _, err := imageOptions(CPUOptions{Adapters: lora}); !errors.Is(err, ErrUnsupported) {

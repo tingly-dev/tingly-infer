@@ -20,7 +20,7 @@ func TestPlanTiers(t *testing.T) {
 	large := Demand{LayerMiB: 28 << 10, KVMiB: 1 << 10, WorkspaceMiB: 256, Layers: 32}
 
 	p, err := Plan([]Room{cuda0, cuda1}, small, Policy{})
-	if err != nil || p.Level != LevelDevice || !slices.Equal(p.Partition.Devices, []string{"CUDA1"}) || p.GPULayers != -1 {
+	if err != nil || p.Level != LevelDevice || !slices.Equal(p.Partition.Devices, []string{"CUDA1"}) || p.OffloadLayers != -1 {
 		t.Fatal("one card with most free memory", p, err)
 	}
 	p, err = Plan([]Room{cuda0, cuda1}, small, Policy{Avoid: []string{"CUDA1"}})
@@ -65,13 +65,13 @@ func TestPlanPartialOffload(t *testing.T) {
 	if err != nil || p.Level != LevelOffload || p.Partition.Kind != "layer" || len(p.Partition.Devices) != 2 {
 		t.Fatal("multi-device partial offload", p, err)
 	}
-	if p.GPULayers <= 0 || p.GPULayers >= 40 || p.HostMiB == 0 {
+	if p.OffloadLayers <= 0 || p.OffloadLayers >= 40 || p.HostMiB == 0 {
 		t.Fatal(p)
 	}
 	// The chosen depth fits and one more layer would not.
 	room := uint64(8<<10-256) + 24<<10 - 256 - d.KVMiB
-	if d.LayeredMiB(p.GPULayers) > room || d.LayeredMiB(p.GPULayers+1) <= room {
-		t.Fatal("not the deepest offload", p.GPULayers, d.LayeredMiB(p.GPULayers), room)
+	if d.LayeredMiB(p.OffloadLayers) > room || d.LayeredMiB(p.OffloadLayers+1) <= room {
+		t.Fatal("not the deepest offload", p.OffloadLayers, d.LayeredMiB(p.OffloadLayers), room)
 	}
 	var sum uint64
 	for i, s := range p.Shares {
@@ -83,7 +83,7 @@ func TestPlanPartialOffload(t *testing.T) {
 	// Unknown layer count reports a fraction.
 	d.Layers = 0
 	p, err = Plan(rooms[1:], d, Policy{})
-	if err != nil || p.Level != LevelOffload || p.GPULayers != 0 || p.Fraction <= 0 || p.Fraction >= 1 {
+	if err != nil || p.Level != LevelOffload || p.OffloadLayers != 0 || p.Fraction <= 0 || p.Fraction >= 1 {
 		t.Fatal("fractional offload", p, err)
 	}
 }

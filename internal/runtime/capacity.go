@@ -87,9 +87,9 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 		contexts += o.Parallel
 	}
 	weightBytes := fileBytes
-	if o.GPULayers > 0 && spec.KV.Blocks > 0 && uint64(o.GPULayers) < spec.KV.Blocks {
+	if o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks {
 		// Partial offload: approximate repeating layers with 20 percent slack.
-		weightBytes = min(weightBytes, (weightBytes*6*uint64(o.GPULayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
+		weightBytes = min(weightBytes, (weightBytes*6*uint64(o.OffloadLayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
 	}
 	var projectorBytes, adapterBytes uint64
 	if spec.Projector.Size > 0 {
@@ -105,8 +105,8 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 	// weightsMiB mirrors the historic placement estimate: round the checkpoint
 	// first, then apply partial offload, then add projector and adapters whole.
 	weightsMiB := mib(fileBytes)
-	if o.GPULayers > 0 && spec.KV.Blocks > 0 && uint64(o.GPULayers) < spec.KV.Blocks {
-		weightsMiB = min(weightsMiB, (weightsMiB*6*uint64(o.GPULayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
+	if o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks {
+		weightsMiB = min(weightsMiB, (weightsMiB*6*uint64(o.OffloadLayers)+5*spec.KV.Blocks-1)/(5*spec.KV.Blocks))
 	}
 	weightsMiB += mib(projectorBytes + adapterBytes)
 
@@ -190,7 +190,7 @@ func FitCapacity(c CapacityEstimate, ratios []uint64, budgets []uint64, replicas
 
 // Demand converts an estimate to the device planner's demand. blocks is the
 // repeating layer count, passed when the planner may choose the offload depth
-// (GPULayers -1) and zero when the depth is fixed or unknown.
+// (OffloadLayers -1) and zero when the depth is fixed or unknown.
 func Demand(c CapacityEstimate, blocks uint64) placement.Demand {
 	fixed := mib(c.ProjectorBytes + c.AdapterBytes)
 	return placement.Demand{

@@ -454,19 +454,19 @@ func imageOptions(o CPUOptions) (CPUOptions, error) {
 }
 
 // imageReplica applies one replica's placement to an image instance.
-// GPULayers is a llama.cpp concept: a synthesized zero (the JSON catalog
+// OffloadLayers is a llama.cpp concept: a synthesized zero (the JSON catalog
 // always writes it) must not clear the device or the shared VRAM budget that
 // image loading uses.
 func imageReplica(base CPUOptions, r Replica) CPUOptions {
 	o := base
-	if r.GPUDevice != "" {
-		o.GPUDevice, o.GPUSplit = r.GPUDevice, ""
+	if r.Devices != "" {
+		o.Devices, o.Split = r.Devices, ""
 	}
-	if r.GPUSplit != "" {
-		o.GPUSplit = r.GPUSplit
+	if r.Split != "" {
+		o.Split = r.Split
 	}
-	if r.GPUSplitMode != "" {
-		o.GPUSplitMode = r.GPUSplitMode
+	if r.SplitMode != "" {
+		o.SplitMode = r.SplitMode
 	}
 	return o
 }
@@ -754,7 +754,7 @@ func openImageContext(lib *sdcpp.Library, spec ImageSpec, o CPUOptions) (*endpoi
 	ep.image.reservation = reservation
 	ep.image.device = device
 	ep.image.probe = &probe
-	ep.gpuDevice = device // lets the Manager evict this instance under pressure
+	ep.deviceNames = device // lets the Manager evict this instance under pressure
 	ep.image.rssBefore = before
 	if now := hostRSSBytes(); now > before {
 		ep.image.measured = (now - before) >> 20
@@ -798,7 +798,7 @@ func imageContextOptions(spec ImageSpec) sdcpp.ContextOptions {
 }
 
 func imageDevice(spec ImageSpec, o CPUOptions) string {
-	if d, _, _ := strings.Cut(o.GPUDevice, ","); d != "" {
+	if d, _, _ := strings.Cut(o.Devices, ","); d != "" {
 		return d
 	}
 	if d, _, _ := strings.Cut(spec.Backend, ","); d != "" {

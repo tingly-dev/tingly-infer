@@ -102,7 +102,7 @@ func TestPlanGoldenText(t *testing.T) {
 	for _, want := range []string{
 		"plan: text model Qwen2.5-0.5B-Instruct",
 		"architecture qwen2, quantization Q8_0, weights 644.4 MiB (675710816 B)",
-		"request context=512 parallel=1 sessions=0 prefix-slots=0 kv=f16 gpu-layers=-1 replicas=1 devices=1",
+		"request context=512 parallel=1 sessions=0 prefix-slots=0 kv=f16 offload-layers=-1 replicas=1 devices=1",
 		"device device0 (theoretical, budget 8192 MiB, reserve-mib):",
 		"weights 675710816 B | projector 0 B | adapters 0 B",
 		"KV 12288 B/token, 6291456 B/slot x 1 context = 6291456 B",
@@ -297,9 +297,9 @@ spec:
 	}
 }
 
-func TestPlanTheoreticalMultipleGPUs(t *testing.T) {
+func TestPlanTheoreticalMultipleDevices(t *testing.T) {
 	path := planQwen(t)
-	out, err := runPlanString(t, "-model", path, "-gpus", "2", "-reserve-mib", "8192", "-json")
+	out, err := runPlanString(t, "-model", path, "-device-count", "2", "-reserve-mib", "8192", "-json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,11 +436,11 @@ func TestPlanRejectsBadInputs(t *testing.T) {
 	}
 }
 
-// With detected devices and no -device or -gpus, plan runs the Manager's
+// With detected devices and no -devices or -device-count, plan runs the Manager's
 // planner: heterogeneous cards split by room after workspaces, not evenly.
 func TestPlanAutoPlacementMatchesManager(t *testing.T) {
 	path := planQwen(t)
-	cfg := &infer.ModelConfig{Path: path, Options: infer.CPUOptions{GPULayers: -1, Context: 2048, Parallel: 1}}
+	cfg := &infer.ModelConfig{Path: path, Options: infer.CPUOptions{OffloadLayers: -1, Context: 2048, Parallel: 1}}
 	views := []deviceView{
 		{Name: "CUDA0", Backend: "CUDA", FreeMiB: 500, CapMiB: 500},
 		{Name: "CUDA1", Backend: "CUDA", FreeMiB: 700, CapMiB: 700},
@@ -469,7 +469,7 @@ func TestPlanAutoPlacementMatchesManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := res.Placement; p == nil || p.Level != planner.LevelOffload || p.GPULayers <= 0 || p.GPULayers >= 24 || res.Request.GPULayers != p.GPULayers {
+	if p := res.Placement; p == nil || p.Level != planner.LevelOffload || p.OffloadLayers <= 0 || p.OffloadLayers >= 24 || res.Request.OffloadLayers != p.OffloadLayers {
 		t.Fatalf("placement = %+v, request %+v", res.Placement, res.Request)
 	}
 	if !strings.Contains(res.Recommendation, "partial offload") {

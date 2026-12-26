@@ -60,8 +60,8 @@ func TestPlanOnProfiles(t *testing.T) {
 		if tc.level == placement.LevelMultiDevice && tc.profile == "rtx3090-rtx4060-pcie" && p.Partition.Ratios[0] < 2*p.Partition.Ratios[1] {
 			t.Errorf("heterogeneous split should favour the 3090: %v", p.Partition.Ratios)
 		}
-		if tc.level == placement.LevelOffload && (p.GPULayers <= 0 || p.GPULayers >= 32) {
-			t.Errorf("%s %d GiB: offload layers %d", tc.profile, tc.gib, p.GPULayers)
+		if tc.level == placement.LevelOffload && (p.OffloadLayers <= 0 || p.OffloadLayers >= 32) {
+			t.Errorf("%s %d GiB: offload layers %d", tc.profile, tc.gib, p.OffloadLayers)
 		}
 	}
 }

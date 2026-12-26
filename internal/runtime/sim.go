@@ -32,15 +32,15 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	}
 	size := uint64(st.Size())
 	var devices []string
-	if opts.GPULayers != 0 {
-		if opts.GPUDevice != "" {
-			devices = strings.Split(opts.GPUDevice, ",")
-		} else if gpus, _ := vdev.LlamaGPUs(s, "")(""); len(gpus) > 0 {
+	if opts.OffloadLayers != 0 {
+		if opts.Devices != "" {
+			devices = strings.Split(opts.Devices, ",")
+		} else if gpus, _ := vdev.LlamaDevices(s, "")(""); len(gpus) > 0 {
 			devices = []string{gpus[0].Name} // llama.cpp's default device
-			opts.GPUDevice = gpus[0].Name
+			opts.Devices = gpus[0].Name
 		}
 	}
-	ratios, err := llamacpp.LayerRatios(opts.GPUDevice, opts.GPUSplit, opts.GPULayers)
+	ratios, err := llamacpp.LayerRatios(opts.Devices, opts.Split, opts.OffloadLayers)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	}
 	d := estimateDemand(size, spec, opts)
 	cfg := sim.Config{
-		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), GPULayers: opts.GPULayers,
+		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers,
 		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID,
 	}
 	gpuWeights := size

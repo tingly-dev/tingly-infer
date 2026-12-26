@@ -9,7 +9,7 @@ spec:
     observe: true
   runtime:
     library: auto
-    gpuLayers: -1
+    offloadLayers: -1
     context: 2048
   resources:
     maxLoaded: 2

@@ -77,8 +77,8 @@ func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, round
 		Quantization: quant,
 	}
 	gpu := "none"
-	if strings.TrimSpace(st.GPUDevice) != "" {
-		gpu = st.GPUDevice
+	if strings.TrimSpace(st.Devices) != "" {
+		gpu = st.Devices
 	}
 	cfg := map[string]any{
 		"threads":    runtime.GOMAXPROCS(0),
@@ -92,9 +92,9 @@ func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, round
 	if st.KV != nil {
 		cfg["kv_type"] = st.KV.Type
 	}
-	if strings.TrimSpace(st.GPUDevice) != "" {
-		cfg["gpu_device"] = st.GPUDevice
-		cfg["gpu_layers"] = st.GPULayers
+	if strings.TrimSpace(st.Devices) != "" {
+		cfg["devices"] = st.Devices
+		cfg["offload_layers"] = st.OffloadLayers
 	}
 	ver := runtime.Version()
 	if v := engineversion.GoInfer(); v != "" {

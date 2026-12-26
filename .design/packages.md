@@ -82,7 +82,7 @@ flowchart TD
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |
 | [memory](../internal/memory/vram.go) | 每个设备的预算、预留和释放 |
-| [device](../internal/device/device.go) | GoInfer 可选编译后端和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/devices.go) |
+| [goinfer](../internal/backend/goinfer/backend.go) | GoInfer 引擎、可选编译后端（cuda/metal 构建标签）和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/devices.go) |
 | [server](../internal/server/http.go) | HTTP 传输适配：路由、方法、鉴权、身份、multipart 与 body 上限、SSE 写与 flush、超时和状态映射。解析与编码调用 `protocol` |
 | [protocol](../protocol/doc.go) | 公共包：OpenAI 兼容接口的 wire 类型、纯解析/校验、JSON 与 SSE 编码、请求边界常量。不导入 `net/http` 或 `internal/...`，TB 等外部宿主可直接引用 |
 | [llama](../llama/doc.go) | 公共包：自持 llama.cpp purego 绑定，由固定 b13368 头文件与 [surface 清单](../llama/surface.yaml) 生成，加载时校验符号、`llama_version()` 与布局；llama 引擎、对拍与升级检查的唯一原生入口 |

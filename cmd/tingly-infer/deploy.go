@@ -171,7 +171,7 @@ func runValidate(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "InferenceService %q (%s)\n", dep.file.Metadata.Name, absPath(dep.path))
 	// Resolve the llama.cpp target once, both for option validation and for
 	// the host report. profile.Library only inspects files; it loads no code.
-	dep.lib, dep.libErr = profile.Library(deviceProfile, svc.lib, opts.GPULayers != 0)
+	dep.lib, dep.libErr = profile.Library(deviceProfile, svc.lib, opts.OffloadLayers != 0)
 	v.printService(dep)
 	v.printModels(dep)
 	v.checkDuplicateModels(dep)
@@ -209,9 +209,9 @@ func (v *validator) printService(dep *deployment) {
 	if o.Isolation != nil {
 		isolationName = "worker"
 	}
-	v.printf("  runtime library=%s context=%d parallel=%d queue=%d queueTimeout=%s batch=%t sessions=%d gpuLayers=%d kvType=%s isolation=%s\n",
+	v.printf("  runtime library=%s context=%d parallel=%d queue=%d queueTimeout=%s batch=%t sessions=%d offloadLayers=%d kvType=%s isolation=%s\n",
 		displayLib(svc.lib), o.Context, o.Parallel, o.Queue, o.QueueTimeout, o.Batch, o.Sessions,
-		o.GPULayers, displayKVType(o.KVType), isolationName)
+		o.OffloadLayers, displayKVType(o.KVType), isolationName)
 	if dep.lib != "" {
 		v.printf("  llama binding=self-owned (chat, embeddings, adapters, media, device placement/GPU offload, tiered KV offload and built-in templates)\n")
 	}
@@ -419,9 +419,9 @@ func (v *validator) printPlacement(name string, cfg *infer.ModelConfig) {
 	// Replicas is the full instance list; empty means one instance using the
 	// model's own placement.
 	instances := max(1, len(cfg.Replicas))
-	v.printf("  placement %s replicas=%d\n", placementLabel(cfg.Options.GPUDevice, cfg.Options.GPULayers, cfg.Options.GPUSplit), instances)
+	v.printf("  placement %s replicas=%d\n", placementLabel(cfg.Options.Devices, cfg.Options.OffloadLayers, cfg.Options.Split), instances)
 	for i, r := range cfg.Replicas {
-		v.printf("    replica %d %s\n", i+1, replicaLabel(r, cfg.Options.GPULayers))
+		v.printf("    replica %d %s\n", i+1, replicaLabel(r, cfg.Options.OffloadLayers))
 	}
 }
 
@@ -469,8 +469,8 @@ func (v *validator) checkBudget(dep *deployment) {
 		v.failf("", "resources: %v", err)
 		return
 	}
-	if o.GPULayers == 0 {
-		v.failf("", "resources.vramMiB requires a GPU placement (gpuLayers must not be 0)")
+	if o.OffloadLayers == 0 {
+		v.failf("", "resources.vramMiB requires device offload (offloadLayers must not be 0)")
 	}
 }
 
@@ -510,7 +510,7 @@ func (v *validator) checkHost(dep *deployment) {
 		}
 		return
 	}
-	devices, err := infer.LlamaGPUs(lib)
+	devices, err := infer.LlamaDevices(lib)
 	if err != nil {
 		v.warnf("", "cannot load llama.cpp from %s: %v", lib, err)
 		return
@@ -520,7 +520,7 @@ func (v *validator) checkHost(dep *deployment) {
 		available[d.Name] = true
 	}
 	if len(available) == 0 {
-		v.printf("host: no llama.cpp GPUs reported\n")
+		v.printf("host: no llama.cpp devices reported\n")
 	}
 	for i := range dep.configs {
 		cfg := &dep.configs[i]
@@ -541,7 +541,7 @@ func (v *validator) checkHost(dep *deployment) {
 			}
 		}
 	}
-	if deviceProfile != "cpu" && o.GPULayers != 0 {
+	if deviceProfile != "cpu" && o.OffloadLayers != 0 {
 		if _, err := profile.Devices(deviceProfile, devices); err != nil {
 			v.warnf("", "no %s device matches the configured placement: %v", deviceProfile, err)
 		}
@@ -575,10 +575,10 @@ func placedDevices(cfg *infer.ModelConfig) []string {
 			}
 		}
 	}
-	add(cfg.Options.GPUDevice)
+	add(cfg.Options.Devices)
 	for _, r := range cfg.Replicas {
-		if r.GPUDevice != "" {
-			add(r.GPUDevice)
+		if r.Devices != "" {
+			add(r.Devices)
 		}
 	}
 	return out
@@ -1114,13 +1114,13 @@ func placementLabel(device string, layers int, split string) string {
 }
 
 func replicaLabel(r infer.Replica, layers int) string {
-	if r.GPULayers != nil {
-		layers = *r.GPULayers
+	if r.OffloadLayers != nil {
+		layers = *r.OffloadLayers
 	}
-	return placementLabel(r.GPUDevice, layers, r.GPUSplit)
+	return placementLabel(r.Devices, layers, r.Split)
 }
 
-func deviceList(devices []infer.LlamaGPU) string {
+func deviceList(devices []infer.Device) string {
 	if len(devices) == 0 {
 		return "none"
 	}

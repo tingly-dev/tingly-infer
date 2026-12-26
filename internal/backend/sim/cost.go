@@ -11,14 +11,14 @@ import (
 // Fallback figures for devices whose scenario omits them [inferred
 // magnitudes, see .design/vdevice.md §6.3].
 const (
-	defaultGPUBandwidth = 500e9 // bytes/s
-	defaultGPUTFLOPS    = 50
-	defaultCPUBandwidth = 50e9
-	defaultCPUTFLOPS    = 1
-	defaultLinkBW       = 25e9 // PCIe 4.0 x16, effective
-	defaultLinkLatency  = 10 * time.Microsecond
-	deviceInit          = 100 * time.Millisecond // per device, on load
-	gqa                 = 4                      // assumed query heads per KV head
+	defaultDeviceBandwidth = 500e9 // bytes/s
+	defaultDeviceTFLOPS    = 50
+	defaultCPUBandwidth    = 50e9
+	defaultCPUTFLOPS       = 1
+	defaultLinkBW          = 25e9 // PCIe 4.0 x16, effective
+	defaultLinkLatency     = 10 * time.Microsecond
+	deviceInit             = 100 * time.Millisecond // per device, on load
+	gqa                    = 4                      // assumed query heads per KV head
 )
 
 // workload is the device-independent cost of one model, from its GGUF

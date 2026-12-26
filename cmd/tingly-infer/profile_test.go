@@ -9,7 +9,7 @@ import (
 )
 
 func TestProfileDevice(t *testing.T) {
-	devices := []infer.LlamaGPU{
+	devices := []infer.Device{
 		{Name: "Vulkan0", Backend: "Vulkan", Description: "Intel Arc"},
 		{Name: "CUDA0", Backend: "CUDA"},
 		{Name: "Vulkan1", Backend: "Vulkan", Description: "AMD Radeon RX"},
@@ -45,7 +45,7 @@ func TestProfileDeviceDiagnostics(t *testing.T) {
 	if _, err := profile.Device("metal", "", nil); err == nil || !strings.Contains(err.Error(), "no local GPUs") {
 		t.Fatal(err)
 	}
-	if _, err := profile.Device("metal", "MTL1", []infer.LlamaGPU{{Name: "MTL0", Backend: "MTL"}}); err == nil || !strings.Contains(err.Error(), "MTL0 [MTL]") {
+	if _, err := profile.Device("metal", "MTL1", []infer.Device{{Name: "MTL0", Backend: "MTL"}}); err == nil || !strings.Contains(err.Error(), "MTL0 [MTL]") {
 		t.Fatal(err)
 	}
 }

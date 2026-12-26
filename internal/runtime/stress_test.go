@@ -124,12 +124,12 @@ func (w *chaosWorld) replace(id string) {
 	w.digests[p] += "+"
 }
 
-func (w *chaosWorld) gpus(string) ([]llamacpp.LlamaGPU, error) {
+func (w *chaosWorld) devices(string) ([]llamacpp.Device, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var out []llamacpp.LlamaGPU
+	var out []llamacpp.Device
 	for _, name := range chaosDevices {
-		out = append(out, llamacpp.LlamaGPU{Name: name, Backend: "CUDA", FreeBytes: (w.total[name] - w.used[name]) << 20, TotalBytes: w.total[name] << 20})
+		out = append(out, llamacpp.Device{Name: name, Backend: "CUDA", FreeBytes: (w.total[name] - w.used[name]) << 20, TotalBytes: w.total[name] << 20})
 	}
 	return out, nil
 }
@@ -154,13 +154,13 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 	var devices []string
 	var shares []uint64
 	var res *memory.Reservation
-	if o.GPUDevice != "" {
+	if o.Devices != "" {
 		st, err := os.Stat(path)
 		if err != nil {
 			return nil, err
 		}
 		d := estimateDemand(uint64(st.Size()), spec, o)
-		ratios, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
+		ratios, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers)
 		if err != nil {
 			return nil, err
 		}
@@ -169,7 +169,7 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 			sum += r
 		}
 		var charges []memory.DeviceCharge
-		for i, name := range strings.Split(o.GPUDevice, ",") {
+		for i, name := range strings.Split(o.Devices, ",") {
 			share := d.Total()
 			if len(ratios) > 1 {
 				share = demandShare(d, float64(ratios[i]/sum))
@@ -195,7 +195,7 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 		w.mu.Unlock()
 	}
 	tier, err := cache.NewTier(cache.OffloadConfig{HostBytes: int64(o.OffloadMiB) << 20, DiskBytes: int64(o.OffloadDiskMiB) << 20,
-		Dir: o.OffloadDir, Fingerprint: spec.SHA256 + "|" + o.GPUDevice + "|" + strconv.Itoa(o.Context), Host: o.OffloadHost})
+		Dir: o.OffloadDir, Fingerprint: spec.SHA256 + "|" + o.Devices + "|" + strconv.Itoa(o.Context), Host: o.OffloadHost})
 	if err != nil {
 		release()
 		return nil, err
@@ -203,7 +203,7 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 	newKV := func() cache.State { w.liveKV.Add(1); return &chaosKV{w: w} }
 	ep := &endpoint{spec: spec, policy: o.Policy, backend: "llama", window: o.Context, batch: o.Batch,
 		caps:      Capabilities{Streaming: true, SessionCache: o.Sessions > 0, PrefixCache: o.PrefixSlots > 0, DynamicBatch: o.Batch},
-		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout), gpuDevice: o.GPUDevice, gpuSplit: o.GPUSplit, gpuLayers: o.GPULayers,
+		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout), deviceNames: o.Devices, splitWeights: o.Split, offloadLayers: o.OffloadLayers,
 		account: res.Account(), observations: new(observe.Recorder), tier: tier,
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, newKV), prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, newKV)}
 	ep.sessions.SetTier(tier)
@@ -407,7 +407,7 @@ type chaosKnobs struct {
 }
 
 func (w *chaosWorld) catalog(k chaosKnobs) []ModelConfig {
-	base := CPUOptions{Backend: "llama", Library: "lib", GPULayers: -1, Context: 512, Parallel: 2, Batch: true,
+	base := CPUOptions{Backend: "llama", Library: "lib", OffloadLayers: -1, Context: 512, Parallel: 2, Batch: true,
 		Sessions: 3, PrefixSlots: 2, MinPrefixTokens: 16, Queue: 8, QueueTimeout: 300 * time.Millisecond, SessionTTL: 2 * time.Second,
 		VRAM: w.vram, OffloadMiB: 1, OffloadDiskMiB: 2, OffloadDir: w.kvDir, OffloadHost: w.host}
 	path := func(id string) string { return filepath.Join(w.dir, id+".gguf") }
@@ -424,7 +424,7 @@ func (w *chaosWorld) catalog(k chaosKnobs) []ModelConfig {
 	zero := 0
 	g := base
 	g.Parallel, g.PrefixSlots = k.gammaParallel, k.gammaPrefix
-	out = append(out, ModelConfig{ID: "gamma", Path: path("gamma"), Options: g, Replicas: []Replica{{GPULayers: &zero}, {}}})
+	out = append(out, ModelConfig{ID: "gamma", Path: path("gamma"), Options: g, Replicas: []Replica{{OffloadLayers: &zero}, {}}})
 	if k.delta {
 		out = append(out, ModelConfig{ID: "delta", Path: path("delta"), Options: base, Persistent: k.deltaPersistent})
 	}
@@ -844,7 +844,7 @@ func TestStressChaos(t *testing.T) {
 	}
 	const maxLoaded = 4
 	m, err := newManager(w.catalog(chaosKnobs{beta: true, delta: true, alphaReplicas: 2, gammaParallel: 2, gammaPrefix: 2}), maxLoaded,
-		&Manager{resolve: w.resolve, open: w.open, gpus: w.gpus})
+		&Manager{resolve: w.resolve, open: w.open, devices: w.devices})
 	if err != nil {
 		t.Fatal(err)
 	}

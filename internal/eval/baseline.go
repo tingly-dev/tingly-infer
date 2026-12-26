@@ -37,7 +37,7 @@ func BuildFingerprint(info EngineInfo, config map[string]any, runtimeVersion str
 		cfg["engine"] = info.Engine
 	}
 	gpu := "none"
-	if g, ok := cfg["gpu_device"].(string); ok && g != "" {
+	if g, ok := cfg["devices"].(string); ok && g != "" {
 		gpu = g
 	}
 	model := artifact.Model{

@@ -18,12 +18,12 @@ import (
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
-// LlamaGPUs returns a replacement for llamacpp.LlamaGPUs that lists the live
+// LlamaDevices returns a replacement for llamacpp.Devices that lists the live
 // GPU, integrated-GPU, unified and accelerator devices of one node ("" is the
 // first), in scenario order, under their engine names. CPU devices are left
 // out, as GGML's own listing does. The library argument is ignored.
-func LlamaGPUs(sim *vdevice.Sim, node string) func(lib string) ([]llamacpp.LlamaGPU, error) {
-	return func(string) ([]llamacpp.LlamaGPU, error) {
+func LlamaDevices(sim *vdevice.Sim, node string) func(lib string) ([]llamacpp.Device, error) {
+	return func(string) ([]llamacpp.Device, error) {
 		if _, _, err := sim.Host(node); err != nil {
 			return nil, err
 		}
@@ -32,12 +32,12 @@ func LlamaGPUs(sim *vdevice.Sim, node string) func(lib string) ([]llamacpp.Llama
 		if want == "" {
 			want = topo.Nodes[0].ID
 		}
-		var out []llamacpp.LlamaGPU
+		var out []llamacpp.Device
 		for _, d := range topo.Devices {
 			if d.Node != want || d.Kind == vdevice.KindCPU {
 				continue
 			}
-			out = append(out, llamacpp.LlamaGPU{Name: d.Name, Backend: d.Backend, Description: d.Description, FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes})
+			out = append(out, llamacpp.Device{Name: d.Name, Backend: d.Backend, Description: d.Description, FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes})
 		}
 		return out, nil
 	}

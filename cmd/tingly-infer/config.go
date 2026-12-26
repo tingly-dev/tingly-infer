@@ -63,7 +63,7 @@ type configFile struct {
 			BatchTokens     *int           `yaml:"batchTokens"`
 			Sessions        *int           `yaml:"sessions"`
 			SessionTTL      *time.Duration `yaml:"sessionTTL"`
-			GPULayers       *int           `yaml:"gpuLayers"`
+			OffloadLayers   *int           `yaml:"offloadLayers"`
 			// VDevice runs every model on simulated hardware: a vdevice
 			// profile or scenario file. Experimental.
 			VDevice *string `yaml:"vdevice"`
@@ -389,7 +389,7 @@ type speechEntry struct {
 	Path       string `yaml:"path"`
 	Library    string `yaml:"library"`
 	Threads    *int   `yaml:"threads"`
-	UseGPU     *bool  `yaml:"useGpu"`
+	Offload    *bool  `yaml:"offload"`
 	Language   string `yaml:"language"`
 	Translate  *bool  `yaml:"translate"`
 	BeamSize   *int   `yaml:"beamSize"`
@@ -408,8 +408,8 @@ func (e speechEntry) model() *infer.SpeechModel {
 	if e.Threads != nil {
 		m.Threads = *e.Threads
 	}
-	if e.UseGPU != nil {
-		m.UseGPU = *e.UseGPU
+	if e.Offload != nil {
+		m.Offload = *e.Offload
 	}
 	if e.Translate != nil {
 		m.Translate = *e.Translate
@@ -533,7 +533,7 @@ func (p placementEntry) override() (placement, error) {
 		seen := map[string]bool{}
 		for _, name := range p.Devices {
 			if name == "" || strings.TrimSpace(name) != name || strings.Contains(name, ",") || seen[name] {
-				return r, fmt.Errorf("invalid or duplicate GPU %q", name)
+				return r, fmt.Errorf("invalid or duplicate device %q", name)
 			}
 			seen[name] = true
 		}
@@ -869,7 +869,7 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "batch-tokens", r.BatchTokens)
 	setDefault(values, "sessions", r.Sessions)
 	setDefault(values, "session-ttl", r.SessionTTL)
-	setDefault(values, "gpu-layers", r.GPULayers)
+	setDefault(values, "offload-layers", r.OffloadLayers)
 	setDefault(values, "vdevice", r.VDevice)
 	setDefault(values, "kv-type", r.KVType)
 	setDefault(values, "isolation", r.Isolation)

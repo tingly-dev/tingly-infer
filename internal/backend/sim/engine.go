@@ -39,9 +39,9 @@ type Config struct {
 	Devices []string
 	// Ratios split the offloaded layers between Devices; nil splits evenly.
 	Ratios []float32
-	// Layers is the repeating block count and GPULayers how many of them
+	// Layers is the repeating block count and OffloadLayers how many of them
 	// run on Devices (-1 all); the rest run on the node's CPU.
-	Layers, GPULayers int
+	Layers, OffloadLayers int
 	// Shares are the bytes each device holds (weights, KV and workspace,
 	// as the placement estimated them); the device allocator turns them into
 	// simulated usage. HostBytes are held in host RAM by CPU layers.
@@ -126,7 +126,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if cpu.ID == "" {
 		return nil, fmt.Errorf("sim: node %s has no CPU device", node)
 	}
-	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.GPULayers, cpu, topo.Links)
+	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.OffloadLayers, cpu, topo.Links)
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
@@ -209,13 +209,13 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 
 // segments lays out the pipeline: the offloaded layers over the devices by
 // ratio, then the remaining layers on the CPU.
-func segments(devices []vdevice.DeviceState, ratios []float32, layers, gpuLayers int, cpu vdevice.DeviceState, links []vdevice.LinkState) ([]segment, []string) {
-	onGPU := 1.0
+func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLayers int, cpu vdevice.DeviceState, links []vdevice.LinkState) ([]segment, []string) {
+	onDevice := 1.0
 	switch {
-	case len(devices) == 0 || gpuLayers == 0:
-		onGPU = 0
-	case gpuLayers > 0 && layers > 0 && gpuLayers < layers:
-		onGPU = float64(gpuLayers) / float64(layers)
+	case len(devices) == 0 || offloadLayers == 0:
+		onDevice = 0
+	case offloadLayers > 0 && layers > 0 && offloadLayers < layers:
+		onDevice = float64(offloadLayers) / float64(layers)
 	}
 	var sum float64
 	for i := range devices {
@@ -244,17 +244,17 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, gpuLayers
 		segs = append(segs, segment{id: d.ID, frac: frac, bw: bw * mem, flops: tf * 1e12 * comp})
 		ids = append(ids, d.ID)
 	}
-	if onGPU > 0 {
+	if onDevice > 0 {
 		for i, d := range devices {
 			share := 1 / float64(len(devices))
 			if sum > 0 && i < len(ratios) {
 				share = float64(ratios[i]) / sum
 			}
-			add(d, onGPU*share, defaultGPUBandwidth, defaultGPUTFLOPS)
+			add(d, onDevice*share, defaultDeviceBandwidth, defaultDeviceTFLOPS)
 		}
 	}
-	if onGPU < 1 {
-		add(cpu, 1-onGPU, defaultCPUBandwidth, defaultCPUTFLOPS)
+	if onDevice < 1 {
+		add(cpu, 1-onDevice, defaultCPUBandwidth, defaultCPUTFLOPS)
 	}
 	for i := range segs[:len(segs)-1] {
 		segs[i].linkBW, segs[i].linkLt = defaultLinkBW, defaultLinkLatency

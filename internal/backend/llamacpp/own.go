@@ -89,22 +89,22 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 	var devices []llamabind.Device
 	var label string
 	var ratios []float32
-	if opts.GPULayers != 0 {
-		if !ValidSplitMode(opts.GPUSplitMode) {
-			return nil, fmt.Errorf("unknown split mode %q", opts.GPUSplitMode)
+	if opts.OffloadLayers != 0 {
+		if !ValidSplitMode(opts.SplitMode) {
+			return nil, fmt.Errorf("unknown split mode %q", opts.SplitMode)
 		}
-		devices, err = ownOffloadDevices(lib, opts.GPUDevice)
+		devices, err = ownOffloadDevices(lib, opts.Devices)
 		if err != nil {
 			return nil, err
 		}
-		ratios, err = LayerRatios(opts.GPUDevice, opts.GPUSplit, opts.GPULayers)
+		ratios, err = LayerRatios(opts.Devices, opts.Split, opts.OffloadLayers)
 		if err != nil {
 			return nil, err
 		}
 		label = strings.Join(deviceNames(devices), ",")
-		applyOwnPlacement(&params, devices, ratios, opts.GPULayers, opts.GPUSplitMode)
+		applyOwnPlacement(&params, devices, ratios, opts.OffloadLayers, opts.SplitMode)
 	} else {
-		// Explicit CPU path (gpu-layers 0): clear the placement so a
+		// Explicit CPU path (offload-layers 0): clear the placement so a
 		// GPU-capable build cannot inherit the library's default devices.
 		params.NGpuLayers = 0
 		params.Devices = nil
@@ -347,8 +347,8 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 		return nil, err
 	}
 	size := uint64(info.Size())
-	if opts.GPUWeightMiB > 0 {
-		size = opts.GPUWeightMiB << 20
+	if opts.DeviceWeightMiB > 0 {
+		size = opts.DeviceWeightMiB << 20
 	}
 	// Adapter buffers are allocated next to the weights and follow the same
 	// layer placement. reserveIsolated and the Metal planner charge them the

@@ -16,10 +16,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -108,25 +108,25 @@ type Status struct {
 	Quant       string                    `json:"quant"`
 	// ToolStats counts constrained-call outcomes for this replica. It is set
 	// for chat endpoints and refreshes with each status snapshot.
-	ToolStats    *generation.ToolStats `json:"tool_stats,omitempty"`
-	Resident     bool                  `json:"resident"`
-	GPUSplit     string                `json:"gpu_split,omitempty"`
-	GPUSplitMode string                `json:"gpu_split_mode,omitempty"`
-	Placement    *PlacementStatus      `json:"placement,omitempty"`
-	GPUDevice    string                `json:"gpu_device"`
-	GPULayers    int                   `json:"gpu_layers_requested"`
-	Context      int                   `json:"context"`
-	Parallel     int                   `json:"parallel"`
-	BatchTokens  int                   `json:"batch_tokens"`
-	Active       int                   `json:"active"`
-	Queue        int                   `json:"queue"`
-	Waiting      int                   `json:"waiting"`
-	Batch        bool                  `json:"cpu_batch"`
-	SessionLimit int                   `json:"session_limit"`
-	Sessions     int                   `json:"sessions"`
-	IdleTTL      string                `json:"session_idle_ttl,omitempty"`
-	Capabilities Capabilities          `json:"capabilities"`
-	Policy       Policy                `json:"policy"`
+	ToolStats     *generation.ToolStats `json:"tool_stats,omitempty"`
+	Resident      bool                  `json:"resident"`
+	Split         string                `json:"split,omitempty"`
+	SplitMode     string                `json:"split_mode,omitempty"`
+	Placement     *PlacementStatus      `json:"placement,omitempty"`
+	Devices       string                `json:"devices"`
+	OffloadLayers int                   `json:"offload_layers_requested"`
+	Context       int                   `json:"context"`
+	Parallel      int                   `json:"parallel"`
+	BatchTokens   int                   `json:"batch_tokens"`
+	Active        int                   `json:"active"`
+	Queue         int                   `json:"queue"`
+	Waiting       int                   `json:"waiting"`
+	Batch         bool                  `json:"cpu_batch"`
+	SessionLimit  int                   `json:"session_limit"`
+	Sessions      int                   `json:"sessions"`
+	IdleTTL       string                `json:"session_idle_ttl,omitempty"`
+	Capabilities  Capabilities          `json:"capabilities"`
+	Policy        Policy                `json:"policy"`
 	// Adapters reports every configured LoRA adapter of a chat endpoint.
 	Adapters []AdapterStatus `json:"lora_adapters,omitempty"`
 	// Image is set for diffusion endpoints instead of the chat-context fields.
@@ -314,7 +314,7 @@ func (o CPUOptions) validateKV(spec model.Spec) error {
 func fingerprint(engine *backend.Engine, o CPUOptions) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%q %q %q %q %q %d %q %q %d %s", engine.Chat.Spec.SHA256, engine.Chat.Projector.SHA256, engine.Backend, engine.Quant, engine.Device,
-		o.GPULayers, o.GPUDevice, o.GPUSplit, o.Context, o.KVType)
+		o.OffloadLayers, o.Devices, o.Split, o.Context, o.KVType)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -372,15 +372,15 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		SessionCache: o.Sessions > 0,
 		PrefixCache:  o.PrefixSlots > 0,
 		DynamicBatch: o.Batch && o.Backend == "llama",
-		CPUBatch:     o.Batch && o.GPULayers == 0,
-		LayerOffload: o.GPULayers != 0,
+		CPUBatch:     o.Batch && o.OffloadLayers == 0,
+		LayerOffload: o.OffloadLayers != 0,
 		LoRA:         len(adapters) > 0,
 	}
 	ep := &endpoint{spec: m.Spec, caps: caps, policy: o.Policy, backend: engine.Backend, batch: o.Batch, window: o.Context, batchTokens: o.BatchTokens, adapters: adapters,
 		digests:   o.digestCache,
 		kv:        kvStats(m.Spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, gpuDevice: engine.Device, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
+		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, deviceNames: engine.Device, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}
@@ -441,8 +441,8 @@ func (e *endpoint) snapshotStatus() Status {
 	if e.speech != nil {
 		return e.speech.status(e)
 	}
-	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, GPUDevice: e.gpuDevice, GPUSplit: e.gpuSplit, GPUSplitMode: e.splitMode, GPULayers: e.gpuLayers, Placement: e.placement,
-		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.gpuLayers == 0, Capabilities: e.caps, Policy: e.policy}
+	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, Devices: e.deviceNames, Split: e.splitWeights, SplitMode: e.splitMode, OffloadLayers: e.offloadLayers, Placement: e.placement,
+		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.offloadLayers == 0, Capabilities: e.caps, Policy: e.policy}
 	// Copy the shared estimate: status readers get a snapshot they may modify
 	// without changing later /healthz or /metrics output.
 	if e.kv != nil {
@@ -805,38 +805,38 @@ func adapterNamespace(name string, scale float32) string {
 type embedFunc func(context.Context, []string) (backend.Embeddings, error)
 
 type endpoint struct {
-	gpuSplit     string
-	splitMode    string
-	placement    *PlacementStatus
-	observations *observe.Recorder
-	metalPlan    metal.Plan
-	kv           *KVStats
-	spec         model.Spec
-	prefixes     *cache.Pool
-	tier         *cache.Tier
-	batchStats   func() *scheduler.BatchStats
-	account      *memory.Account
-	adapters     map[string]*adapterState
-	caps         Capabilities
-	policy       Policy
-	gpuDevice    string
-	gpuLayers    int
-	backend      string
-	resident     bool
-	quant        string
-	sessions     *cache.Pool
-	adapterMu    sync.Mutex
-	generate     chatFunc
-	toolStats    func() generation.ToolStats
-	embed        embedFunc
-	admission    *scheduler.Admission
-	batch        bool
-	batchTokens  int
-	window       int
-	close        func() error
-	remote       *remote            // isolated instance, nil in-process
-	image        *imageBackend      // diffusion instance, nil for chat
-	speech       *speechBackend     // whisper transcription instance, always remote
-	digests      *model.DigestCache // process-local digest cache, nil in strict mode
-	admin        adminCounters      // operator cache action counters
+	splitWeights  string
+	splitMode     string
+	placement     *PlacementStatus
+	observations  *observe.Recorder
+	metalPlan     metal.Plan
+	kv            *KVStats
+	spec          model.Spec
+	prefixes      *cache.Pool
+	tier          *cache.Tier
+	batchStats    func() *scheduler.BatchStats
+	account       *memory.Account
+	adapters      map[string]*adapterState
+	caps          Capabilities
+	policy        Policy
+	deviceNames   string
+	offloadLayers int
+	backend       string
+	resident      bool
+	quant         string
+	sessions      *cache.Pool
+	adapterMu     sync.Mutex
+	generate      chatFunc
+	toolStats     func() generation.ToolStats
+	embed         embedFunc
+	admission     *scheduler.Admission
+	batch         bool
+	batchTokens   int
+	window        int
+	close         func() error
+	remote        *remote            // isolated instance, nil in-process
+	image         *imageBackend      // diffusion instance, nil for chat
+	speech        *speechBackend     // whisper transcription instance, always remote
+	digests       *model.DigestCache // process-local digest cache, nil in strict mode
+	admin         adminCounters      // operator cache action counters
 }

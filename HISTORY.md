@@ -1875,3 +1875,15 @@ psi totals: some=915114394 full=876509241
 - 真实冒烟：全新临时目录经 `setup.Plan("qwen2.5-0.5b", Host{})` → `setup.Ensure`：从 GitHub 下载并校验 llama.cpp `b13368` CPU 归档 `llama-b13368-bin-ubuntu-x64.tar.gz`（24,501,903 B）安装到 `<dir>/lib/b13368/linux-amd64-cpu`（事件 start→progress→downloaded→extract→installed）；模型 675,710,816 B 从本机 HF 缓存命中（`cache=true`，零字节下载）并经 SHA-256 校验发布到 `<dir>/models/qwen2.5-0.5b/model.gguf`；`Result.ModelConfig("local-chat")` → `infer.Open` → 一次 chat 输出 `"Paris"`（prompt 41 / completion 1 tokens，总耗时约 182 ms，TTFT 159 ms，测试墙钟约 8.7 s，含运行库下载与模型摘要校验）。
 
 并发安装同一归档/同一运行库目标由 `internal/installpack` 的锁文件串行化（下载与暂存安装均在锁内，陈旧锁 10 分钟后回收），并发测试覆盖单次下载与单次暂存安装。未验证：macOS GPU/Metal、CUDA 与 Windows 真机运行；MLX 运行库在 macOS arm64 上的源码构建路径。TB 侧接入改动清单见[首次运行](.design/setup.md#tb-接入)。
+
+## 2026-12-26 · 设备命名统一（破坏性改名）
+
+公开 API、CLI、服务 YAML、状态 JSON 与文档统一使用“设备（device）”术语，完整对照表见[多设备 §3.10](.design/multi-gpu.md#310-命名约定)。未正式发布，直接改名，不保留别名：
+
+- Go：`CPUOptions`/`Replica` 的 `GPULayers`/`GPUDevice`/`GPUSplit`/`GPUSplitMode` → `OffloadLayers`/`Devices`/`Split`/`SplitMode`；`SpeechModel.UseGPU` → `Offload`；删除 `infer.LlamaGPU`/`infer.LlamaGPUs`，改用 `infer.Device`/`infer.LlamaDevices`；`Runtime.GPUOffload()` → `Offload()`；`profile.Device/Devices` 接收 `[]infer.Device`。
+- 包：`internal/device` 并入 `internal/backend/goinfer`，`internal/device/metal` → `internal/metal`。
+- CLI：`-gpu-layers`/`-gpu-device`/`-gpu-split`/`-gpu-split-mode`/`-list-gpus` → `-offload-layers`/`-devices`/`-split`/`-split-mode`/`-list-devices`；`plan` 的 `-device`/`-gpus` → `-devices`/`-device-count`。对应环境变量改为 `TINGLY_INFER_OFFLOAD_LAYERS`、`TINGLY_INFER_DEVICES`、`TINGLY_INFER_SPLIT(_MODE)`、`TINGLY_TEST_DEVICES`。
+- YAML：`spec.runtime.gpuLayers` → `offloadLayers`，语音 `useGpu` → `offload`。`-models` JSON：`gpu_device`/`gpu_split`/`gpu_split_mode`/`gpu_layers` → `devices`/`split`/`split_mode`/`offload_layers`。
+- 状态 JSON：`gpu_device`/`gpu_layers_requested`/`gpu_split`/`gpu_split_mode` → `devices`/`offload_layers_requested`/`split`/`split_mode`；`placement.gpu_layers` 与 `plan -json` 的 `gpu_layers` → `offload_layers`；`doctor` 检查项 `gpu` → `devices`。
+
+保留 GPU 的地方是确实特指 GPU 硬件的：设备类型 `gpu`/`igpu`、原生绑定字段、Metal 规划、MLX `"gpu"` 设备、CUDA/AMD 探测与 GoInfer 的 `cuda`/`metal` 构建标签。`vdevice` 作为设备提供者名保留。TB 固定在 v0.2.0，重新固定版本时需按上表调整。

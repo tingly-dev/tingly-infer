@@ -28,7 +28,7 @@ var (
 		native
 		Handler() http.Handler
 		Status() infer.Status
-		GPUOffload() (string, int)
+		Offload() (string, int)
 		ChatSession(context.Context, string, string, []infer.Message, infer.ChatOptions, func(string) error) (infer.Result, string, error)
 		ForgetSession(string, string) error
 		ForgetPrefixes(string) error
@@ -36,7 +36,7 @@ var (
 	_ func(string, infer.CPUOptions) (*infer.Runtime, error)   = infer.Open
 	_ func(string, infer.CPUOptions) (*infer.CPU, error)       = infer.OpenCPUWithOptions
 	_ func(string, infer.CPUOptions) (*infer.Directory, error) = infer.OpenDirectoryWithOptions
-	_ func(string) ([]infer.LlamaGPU, error)                   = infer.LlamaGPUs
+	_ func(string) ([]infer.Device, error)                     = infer.LlamaDevices
 	_ func(uint64, uint64) (*infer.VRAMBudget, error)          = infer.NewVRAMBudget
 )
 

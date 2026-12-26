@@ -927,7 +927,7 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 		engineVersion = "unknown"
 	}
 	gpu := "none"
-	if g := strings.TrimSpace(status.GPUDevice); g != "" {
+	if g := strings.TrimSpace(status.Devices); g != "" {
 		gpu = g
 	}
 	model := artifact.Model{

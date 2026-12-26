@@ -113,18 +113,18 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 			return nil, err
 		}
 		return json.Marshal(ep.status())
-	case "gpus":
+	case "devices":
 		var lib string
 		if err := json.Unmarshal(body, &lib); err != nil {
 			return nil, err
 		}
-		gpus, err := llamacpp.LlamaGPUs(lib)
+		devices, err := llamacpp.Devices(lib)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]probedGPU, len(gpus))
-		for i, g := range gpus {
-			out[i] = probedGPU{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
+		out := make([]probedDevice, len(devices))
+		for i, g := range devices {
+			out[i] = probedDevice{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
 		}
 		return json.Marshal(out)
 	case "forget":

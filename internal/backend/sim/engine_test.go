@@ -54,8 +54,8 @@ func load(t *testing.T, s *vdevice.Sim, spec model.Spec, cfg Config) *backend.En
 	if cfg.FileBytes == 0 {
 		cfg.FileBytes = 1e9
 	}
-	if cfg.GPULayers == 0 && len(cfg.Devices) > 0 {
-		cfg.GPULayers = -1
+	if cfg.OffloadLayers == 0 && len(cfg.Devices) > 0 {
+		cfg.OffloadLayers = -1
 	}
 	e, err := Load(spec, cfg)
 	if err != nil {
@@ -194,7 +194,7 @@ func TestOffloadAndMultiDevice(t *testing.T) {
 		gb := uint64(1 << 30)
 		one := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}})
 		two := step(Config{Devices: []string{"CUDA0", "CUDA1"}, Ratios: []float32{1, 1}, Shares: []uint64{gb, gb}})
-		half := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}, GPULayers: 12, HostBytes: 5e8})
+		half := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}, OffloadLayers: 12, HostBytes: 5e8})
 		cpu := step(Config{Devices: []string{}, Shares: []uint64{}, HostBytes: 1e9})
 		// A layer split pipelines: no faster for one stream, plus a hop.
 		if two <= one {

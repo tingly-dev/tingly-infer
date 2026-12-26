@@ -10,7 +10,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -62,7 +61,7 @@ func Load(path string, spec model.Spec, opts backend.Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := device.Check(opts.Backend, opts.Context, model.EffectiveBackend(), model.ResidentActive(), model.ResidentContextCap()); err != nil {
+	if err := checkBackend(opts.Backend, opts.Context, model.EffectiveBackend(), model.ResidentActive(), model.ResidentContextCap()); err != nil {
 		report := model.BackendReport()
 		model.Close()
 		return nil, fmt.Errorf("%w (%s)", err, report)

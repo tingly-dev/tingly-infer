@@ -57,22 +57,22 @@
 
 ```sh
 # 1. 设备枚举与放置
-task llama:check -- -gpu-layers -1
+task llama:check -- -offload-layers -1
 
 # 2. 单元/对拍门禁（CPU 与 GPU 同一套用例）
 CGO_ENABLED=0 go test ./...
 task parity
 
 # 3. 真实生成与放置状态
-task start MODEL="$TINGLY_QWEN" -- -gpu-layers -1
-curl -s localhost:18191/healthz | jq '.models[] | {gpu_device, gpu_layers_requested, placement}'
+task start MODEL="$TINGLY_QWEN" -- -offload-layers -1
+curl -s localhost:18191/healthz | jq '.models[] | {devices, offload_layers_requested, placement}'
 
 # 4. 完整端到端与 1 分钟 soak
 task e2e -- -llama
 task soak -- -lib "$YZMA_LIB" -duration 1m
 ```
 
-目标：`-gpu-layers -1` 的加载、输出与 `Status().placement` 在 GPU 上无回归；若失败，先修自持绑定，不要恢复 yzma。
+目标：`-offload-layers -1` 的加载、输出与 `Status().placement` 在 GPU 上无回归；若失败，先修自持绑定，不要恢复 yzma。
 
 ## 保留的 yzma 名称
 

@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
-	"github.com/tingly-dev/tingly-infer/internal/device"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 )
@@ -100,15 +100,15 @@ const DefaultBatchTokens = 256
 // CPUOptions bounds in-flight work per model, independently of directory size.
 // Zero values preserve single-request, non-queued operation.
 type CPUOptions struct {
-	Template     tpl.Options
-	VRAM         *memory.VRAMBudget
-	Policy       Policy
-	SessionTTL   time.Duration
-	GPULayers    int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
-	GPUDevice    string // comma-separated ordered device names; empty selects first GPU
-	GPUSplit     string // optional positive layer weights, e.g. "3,2"
-	GPUSplitMode string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
-	Library      string // trusted llama.cpp directory for Backend="llama"
+	Template      tpl.Options
+	VRAM          *memory.VRAMBudget
+	Policy        Policy
+	SessionTTL    time.Duration
+	OffloadLayers int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
+	Devices       string // comma-separated ordered device names; empty selects first GPU
+	Split         string // optional positive layer weights, e.g. "3,2"
+	SplitMode     string // "" or "layer" splits layers; "row" selects llama.cpp row split for multiple devices
+	Library       string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -259,8 +259,8 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 		return o, errors.New("disk KV offload requires a host offload budget")
 	case (o.OffloadDir == "") != (o.OffloadDiskMiB == 0) || o.OffloadDir != "" && !filepath.IsAbs(o.OffloadDir):
 		return o, errors.New("disk KV offload requires an absolute directory and a budget")
-	case o.GPULayers == metal.Auto && positions > 20:
-		return o, errors.New("automatic Metal planning supports at most 20 sequences; set explicit gpu layers")
+	case o.OffloadLayers == metal.Auto && positions > 20:
+		return o, errors.New("automatic Metal planning supports at most 20 sequences; set explicit offload layers")
 	}
 	// A per-model offload budget is only a share of the process-wide host
 	// ledger. Clamp it after validating the configured value, so a typo still
@@ -292,45 +292,45 @@ func (o CPUOptions) validateDevice(spec model.Spec) error {
 	if o.Backend == "metal" && o.Quant == "w8a8" {
 		return errors.New("Metal requires 4-bit projections")
 	}
-	if !slices.Contains(device.CompiledBackends(), o.Backend) {
-		return fmt.Errorf("%s unavailable in this build (compiled %v)", o.Backend, device.CompiledBackends())
+	if !slices.Contains(goinfer.CompiledBackends(), o.Backend) {
+		return fmt.Errorf("%s unavailable in this build (compiled %v)", o.Backend, goinfer.CompiledBackends())
 	}
 	return nil
 }
 
 func (o CPUOptions) validateOffload() error {
-	if _, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers); err != nil {
+	if _, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers); err != nil {
 		return err
 	}
-	if !llamacpp.ValidSplitMode(o.GPUSplitMode) {
-		return fmt.Errorf("split mode must be layer or row, got %q", o.GPUSplitMode)
+	if !llamacpp.ValidSplitMode(o.SplitMode) {
+		return fmt.Errorf("split mode must be layer or row, got %q", o.SplitMode)
 	}
-	if o.GPUSplitMode != "" && (o.GPULayers == 0 || o.GPULayers == metal.Auto) {
-		return errors.New("split mode requires manual GPU offload")
+	if o.SplitMode != "" && (o.OffloadLayers == 0 || o.OffloadLayers == metal.Auto) {
+		return errors.New("split mode requires manual device offload")
 	}
-	if o.GPUSplitMode == "row" && o.GPUDevice != "" && !strings.Contains(o.GPUDevice, ",") {
+	if o.SplitMode == "row" && o.Devices != "" && !strings.Contains(o.Devices, ",") {
 		return errors.New("row split requires multiple devices")
 	}
-	if o.VRAM != nil && (o.GPULayers == 0 || !memory.Valid(o.VRAM)) {
-		return errors.New("VRAM budget requires GPU offload and a valid budget")
+	if o.VRAM != nil && (o.OffloadLayers == 0 || !memory.Valid(o.VRAM)) {
+		return errors.New("VRAM budget requires device offload and a valid budget")
 	}
-	if o.GPULayers == 0 && o.GPUDevice == "" {
+	if o.OffloadLayers == 0 && o.Devices == "" {
 		return nil
 	}
 	if o.Backend != "llama" {
-		return errors.New("gpu-layers and gpu-device require the llama backend")
+		return errors.New("offload-layers and devices require the llama backend")
 	}
-	if o.GPULayers == 0 {
-		return errors.New("gpu-device requires nonzero gpu-layers")
+	if o.OffloadLayers == 0 {
+		return errors.New("devices requires nonzero offload-layers")
 	}
-	if o.GPULayers == metal.Auto && o.VRAM != nil {
+	if o.OffloadLayers == metal.Auto && o.VRAM != nil {
 		return errors.New("automatic Metal planning and manual VRAM budgets are mutually exclusive")
 	}
-	if o.GPULayers < metal.Auto || o.GPULayers > 65535 {
-		return errors.New("gpu-layers must be -1, 0 or 1..65535")
+	if o.OffloadLayers < metal.Auto || o.OffloadLayers > 65535 {
+		return errors.New("offload-layers must be -1, 0 or 1..65535")
 	}
 	if o.Parallel > 1 && !o.Batch {
-		return errors.New("llama GPU requires parallel=1 or batching")
+		return errors.New("llama device offload requires parallel=1 or batching")
 	}
 	return nil
 }
@@ -338,7 +338,7 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: o.GPULayers, VRAM: o.VRAM,
+		Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode, OffloadLayers: o.OffloadLayers, VRAM: o.VRAM,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}

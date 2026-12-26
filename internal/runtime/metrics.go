@@ -332,8 +332,8 @@ func addSource(x *observe.Exposition, src metricSource) {
 		for _, d := range placement.Devices {
 			dl := with("device", d.Name)
 			x.Gauge("tingly_infer_placement_estimated_bytes", "Admission estimate of the replica's footprint on a device at its last GPU load.", float64(d.EstimatedMiB*bytesPerMiB), dl...)
-			x.Gauge("tingly_infer_placement_measured_bytes", "Free device memory consumed by the replica's last GPU load.", float64(d.MeasuredMiB*bytesPerMiB), dl...)
-			x.Gauge("tingly_infer_placement_device_total_bytes", "Device memory reported at the replica's last GPU load.", float64(d.TotalMiB*bytesPerMiB), dl...)
+			x.Gauge("tingly_infer_placement_measured_bytes", "Free device memory consumed by the replica's last device load.", float64(d.MeasuredMiB*bytesPerMiB), dl...)
+			x.Gauge("tingly_infer_placement_device_total_bytes", "Device memory reported at the replica's last device load.", float64(d.TotalMiB*bytesPerMiB), dl...)
 		}
 	}
 

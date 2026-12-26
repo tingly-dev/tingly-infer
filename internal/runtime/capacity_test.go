@@ -75,7 +75,7 @@ func TestEstimateCapacityPartialOffloadAndComponents(t *testing.T) {
 	if err := os.WriteFile(adapter, make([]byte, 1000), 0600); err != nil {
 		t.Fatal(err)
 	}
-	o := CPUOptions{Context: 512, Parallel: 1, GPULayers: 12, KVType: model.KVTypeF16,
+	o := CPUOptions{Context: 512, Parallel: 1, OffloadLayers: 12, KVType: model.KVTypeF16,
 		Adapters: []backend.LoRA{{Name: "tone", Path: adapter, SHA256: strings.Repeat("a", 64)}}}
 	c := EstimateCapacity(qwen05BBytes, spec, o)
 	// Partial offload keeps 12/24 layers with a 20 percent slack, then the

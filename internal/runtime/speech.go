@@ -43,9 +43,9 @@ type SpeechModel struct {
 	Library string `json:"library,omitempty"`
 	// Threads is the decoder thread count; zero keeps the library default.
 	Threads int `json:"threads,omitempty"`
-	// UseGPU asks whisper.cpp for an accelerated backend. The pinned CPU
+	// Offload asks whisper.cpp for an accelerated backend. The pinned CPU
 	// builds fall back to the CPU.
-	UseGPU bool `json:"use_gpu,omitempty"`
+	Offload bool `json:"offload,omitempty"`
 	// Language is the default ISO 639-1 code; empty detects the language.
 	Language string `json:"language,omitempty"`
 	// Translate translates speech to English by default.
@@ -72,7 +72,7 @@ type SpeechSpec struct {
 	ID, Digest, Path, Library string
 	Size                      int64
 	Threads                   int
-	UseGPU                    bool
+	Offload                   bool
 	Language                  string
 	Translate                 bool
 	BeamSize, MaxTokens       int
@@ -124,7 +124,7 @@ func speechModel(cfg ModelConfig, hash bool) (SpeechSpec, error) {
 		library = abs
 	}
 	spec := SpeechSpec{
-		Path: path, Library: library, Threads: m.Threads, UseGPU: m.UseGPU,
+		Path: path, Library: library, Threads: m.Threads, Offload: m.Offload,
 		Language: strings.TrimSpace(m.Language), Translate: m.Translate,
 		BeamSize: m.BeamSize, MaxTokens: m.MaxTokens,
 		MaxBytes: m.MaxBytes, MaxSeconds: m.MaxSeconds,
@@ -325,7 +325,7 @@ func openSpeechWorker(spec SpeechSpec, o CPUOptions) (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, err := lib.NewContext(spec.Path, whisper.ContextParams{UseGPU: spec.UseGPU})
+	ctx, err := lib.NewContext(spec.Path, whisper.ContextParams{UseGPU: spec.Offload})
 	if err != nil {
 		lib.Close()
 		return nil, err

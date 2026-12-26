@@ -17,7 +17,7 @@
 
 约束：
 
-- **未正式发布，允许破坏性变更**，规则见 [AGENTS.md](../AGENTS.md#保持架构边界)。现有 `CPUOptions.GPULayers/GPUDevice/GPUSplit/GPUSplitMode`、`LlamaGPUs`、`setup.Host`、`ModelPlan` 都可以被新类型替换，不保留兼容层；正式发布时用户会另行通知。TB 侧随之调整。
+- **未正式发布，允许破坏性变更**，规则见 [AGENTS.md](../AGENTS.md#保持架构边界)。现有 `CPUOptions.OffloadLayers/Devices/Split/SplitMode`、`LlamaDevices`、`setup.Host`、`ModelPlan` 都可以被新类型替换（命名已统一为设备术语，见 §3.10），不保留兼容层；正式发布时用户会另行通知。TB 侧随之调整。
 - 单二进制、`CGO_ENABLED=0`。公开后端契约仍按用户决定推迟，下文“引擎能力”与“设备提供者”是内部接口。
 - 并行、逐步推进，不追求一次支持所有模式。
 - TB MVP：模型卡只显示能否运行；`max_loaded` 0、按需加载、空闲 5 分钟卸载、内存压力下驱逐空闲模型。
@@ -232,6 +232,41 @@ type DeviceFit struct {
 
 每步先扣 10% 驱动余量和账本剩余；“清空空闲模型就能放下”返回 Busy 交给 Manager 驱逐，“清空也放不下”时降一档而不是逐个驱逐。
 
+### 3.10 命名约定
+
+公开 API、CLI、YAML、状态 JSON 与指标统一使用**设备（device）**术语，不再用 “GPU” 指代“可分配内存的计算单元”。CPU、集显、统一内存和模拟设备都是设备；“卸载（offload）”指把层放到非 CPU 设备上。只在确实特指 GPU 硬件时保留 GPU：设备类型 `gpu`/`igpu`（`KindGPU`）、GGML 设备类型常量、原生绑定镜像的 C 字段（`n_gpu_layers`、`main_gpu`、`use_gpu`、`whisper.ContextParams.UseGPU`）、Metal 规划（`internal/metal` 的 `gpu_weights_mib`/工作集）、MLX 的 `"gpu"` 执行设备、catalog 的 `HardwareGPU` 硬件类别、主机指纹里的 GPU 型号，以及 GoInfer 的 `cuda`/`metal` 构建标签与 `TINGLY_GPU` 测试变量。
+
+`vdevice` 保留：它是与 `ggml`/`mlx`/`host`/`remote` 并列的设备提供者（ID 为 `节点/vdevice/稳定标识`），如同 vmodel 与 model 并列；公开包 `vdevice` 与 `internal/vdevice` 的包名不变。
+
+已统一的名称（未发布，直接改名，不保留别名）：
+
+| 位置 | 旧名 | 新名 |
+|---|---|---|
+| `CPUOptions` / `ModelConfig.Options` | `GPULayers` | `OffloadLayers`（-2 自动 Metal，0 CPU，-1 全部，正数为层数） |
+| 同上 | `GPUDevice` | `Devices`（逗号分隔的有序设备名） |
+| 同上 | `GPUSplit` / `GPUSplitMode` | `Split` / `SplitMode` |
+| `runtime.Replica` | `GPUDevice`/`GPUSplit`/`GPUSplitMode`/`GPULayers` | `Devices`/`Split`/`SplitMode`/`OffloadLayers` |
+| `internal/backend.Config` | `GPUWeightMiB`、`GPU*` | `DeviceWeightMiB`、同上 |
+| `SpeechModel` / `SpeechSpec` | `UseGPU`（JSON `use_gpu`） | `Offload`（JSON `offload`） |
+| 根包 | `LlamaGPU`、`LlamaGPUs(lib)` | 删除，用 `Device`、`LlamaDevices(lib)` |
+| `Runtime` | `GPUOffload()` | `Offload()` |
+| `internal/backend/llamacpp` | `LlamaGPU`、`LlamaGPUs` | `Device`、`Devices` |
+| `internal/vdevice` | `LlamaGPUs(sim, node)` | `LlamaDevices(sim, node)` |
+| `profile.Device/Devices` 参数 | `[]infer.LlamaGPU` | `[]infer.Device` |
+| 包 | `internal/device`（GoInfer 编译后端与驻留检查） | 并入 `internal/backend/goinfer`（`backend.go`、`backend_cuda.go`、`backend_metal.go`） |
+| 包 | `internal/device/metal` | `internal/metal` |
+| CLI（serve/reload/plan） | `-gpu-layers`、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-list-gpus` | `-offload-layers`、`-devices`、`-split`、`-split-mode`、`-list-devices` |
+| CLI `plan` | `-device`、`-gpus N` | `-devices`、`-device-count N` |
+| 环境变量（文档、Taskfile、测试） | `TINGLY_INFER_GPU_LAYERS`、`_GPU_DEVICE`、`_GPU_SPLIT`、`_GPU_SPLIT_MODE`、`TINGLY_TEST_GPUS` | `TINGLY_INFER_OFFLOAD_LAYERS`、`TINGLY_INFER_DEVICES`、`TINGLY_INFER_SPLIT`、`TINGLY_INFER_SPLIT_MODE`、`TINGLY_TEST_DEVICES` |
+| 服务 YAML | `spec.runtime.gpuLayers`、语音 `useGpu` | `spec.runtime.offloadLayers`、`offload`（模型级 `placement.devices/split/splitMode/layers` 原本就是设备术语） |
+| `-models` JSON / 副本覆盖 | `gpu_device`、`gpu_split`、`gpu_split_mode`、`gpu_layers` | `devices`、`split`、`split_mode`、`offload_layers` |
+| `Status` JSON（`/healthz`） | `gpu_device`、`gpu_layers_requested`、`gpu_split`、`gpu_split_mode` | `devices`、`offload_layers_requested`、`split`、`split_mode` |
+| `Placement` / `placement` 状态与 `plan -json` | `gpu_layers` | `offload_layers` |
+| `doctor` 检查项 | `gpu` | `devices` |
+| 隔离 worker 帧 | `gpus` | `devices` |
+
+`VRAM*`（`VRAMBudget`、`-vram-mib`、`resources.vramMiB`）暂未改名：它是逐设备的准入账本，语义已是设备内存，改名牵涉面大，留待账本按设备 ID 计费（§3.8）时一并处理。
+
 ## 4. 取舍与决策
 
 ### 4.1 逐模式评估
@@ -286,14 +321,14 @@ type DeviceFit struct {
 
 与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**。P0a“单机 GPU 放置基础”已处理 1–4，状态写在每条末尾：
 
-1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `GPULayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
+1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `OffloadLayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
    **已修复**：空 Profile 在运行中的平台上探测（`nvidia-smi`/NVIDIA 驱动 → cuda，amdgpu sysfs → amd/Vulkan，Apple Silicon → metal，只在有固定运行库时采用），`Host.Devices` 记录预探测的设备与显存；显式 Profile 为手动覆盖。`ModelConfig` 按已安装运行库请求卸载（cuda/amd `-1`，metal `AutoMetal`）。见[首次运行](setup.md#公共-setup-api)。
 2. **自动放置没有部分卸载降级**：`choosePlacement` 只有“全放下”或报错（[placement.go](../internal/runtime/placement.go)）。
    **已修复**：共享规划器 [internal/placement](../internal/placement/placement.go) 按 单卡 → 同后端多卡 → 部分卸载（层数最多的单卡或多卡组）→ CPU 搜索；“清空空闲模型就能放下”时先驱逐，没有可驱逐实例时降档（`ErrNoPlacement.Fallback` + Manager degrade 重试）。见[自动选卡](resources.md#自动选卡与实测校准)。
-3. **setup.Plan 只有 RAM 判断**：`ModelPlan` 只有 `RAM catalog.RAMFit`（[plan.go](../setup/plan.go)）；设备枚举 `LlamaGPUs` 需要已安装的原生库，安装前拿不到显存。
+3. **setup.Plan 只有 RAM 判断**：`ModelPlan` 只有 `RAM catalog.RAMFit`（[plan.go](../setup/plan.go)）；设备枚举 `LlamaDevices` 需要已安装的原生库，安装前拿不到显存。
    **已修复**：`ModelPlan.Device`（设备、推荐放置、档位、需求/可用量）与合并 RAM 的 `ModelPlan.Fit`（ok/slow/tight/insufficient/unknown）；安装前用开放问题 7 的方案 (b) 系统探测，安装后 `Result.DeviceFit` 读 GGUF 头精确计算，`RuntimeDevices` 可换成运行库枚举。
 4. **`plan` 命令与 Manager 两套数字**：`FitCapacity` 把权重与 KV 按设备数均分并对所有设备用同一预算（[capacity.go](../internal/runtime/capacity.go)）；Manager 按每卡空闲量比例切分。
-   **已修复**：`plan` 在检测到设备且未指定 `-device`/`-gpus` 时调用同一规划器并报告 `placement`；`FitCapacity` 改为按每卡比例与每卡预算计算；显式设备按 `-gpu-split` 或均分，与运行时一致。
+   **已修复**：`plan` 在检测到设备且未指定 `-devices`/`-device-count` 时调用同一规划器并报告 `placement`；`FitCapacity` 改为按每卡比例与每卡预算计算；显式设备按 `-split` 或均分，与运行时一致。
 5. **估算按文件大小均摊**：不读逐张量大小，无法区分专家、输出头与注意力。
    **未处理（P1）**：需要解析 GGUF 张量表并改 Demand 形状，不属于“便宜”的改动。
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
@@ -317,15 +352,15 @@ type DeviceFit struct {
 
 ```bash
 LIB=lib/b13368/linux-amd64-cuda
-tingly-infer -list-gpus -lib $LIB
+tingly-infer -list-devices -lib $LIB
 nvidia-smi topo -m                                       # NVLink / PIX / PHB / SYS
 nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,memory.used --format=csv
-tingly-infer plan -model big.gguf -lib $LIB -gpu-layers -1 -context 8192 -json
-tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -context 8192   # 自动放置
+tingly-infer plan -model big.gguf -lib $LIB -offload-layers -1 -context 8192 -json
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192   # 自动放置
 curl -s localhost:<port>/healthz | jq '[.models[]?.placement]'       # 逐卡 estimated_mib / measured_mib
-tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -gpu-split 1,1
-tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -gpu-split 1,1 -gpu-split-mode row
-TINGLY_TEST_GPUS=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1
+tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode row
+TINGLY_TEST_DEVICES=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
   CGO_ENABLED=0 go test ./internal/runtime -run TestAutoPlacementCheckpoint -v
 ```
 
@@ -337,18 +372,18 @@ P0a 落地后的补充验收（预期写在注释里）：
 tingly-infer setup --model qwen3-8b --profile auto --dry-run
 tingly-infer setup --model qwen3-8b --profile auto --dry-run --json | jq '.device'
 nvidia-smi --query-gpu=index,pci.bus_id,memory.free --format=csv   # 与上面的 ID/空闲量对照
-# 2. plan 走共享规划器：不写 -device/-gpus，看 JSON 的 placement 与逐卡 total_mib 是否按余量
+# 2. plan 走共享规划器：不写 -devices/-device-count，看 JSON 的 placement 与逐卡 total_mib 是否按余量
 tingly-infer plan -model big.gguf -lib $LIB -context 8192 -json | jq '{placement, devices: [.devices[] | {name, total_mib, budget_mib}]}'
 # 3. 部分卸载降级：选一个单卡放不下、两卡合计也放不下的模型，应自动部分卸载而不是报错
-tingly-infer -model huge.gguf -lib $LIB -gpu-layers -1 -context 4096
-curl -s localhost:<port>/healthz | jq '[.models[]?.placement | {level, gpu_layers, devices}]'   # level=offload
+tingly-infer -model huge.gguf -lib $LIB -offload-layers -1 -context 4096
+curl -s localhost:<port>/healthz | jq '[.models[]?.placement | {level, offload_layers, devices}]'   # level=offload
 # 4. 驱逐优先、无可驱逐时降档：两个模型常驻占满卡且都有请求在跑时请求第三个，应 offload 而不是 503
 ```
 
 Mac（Apple Silicon）：
 
 ```bash
-# setup 探测应为 metal，MTL0 为统一内存的 3/4，device.level=device；安装后 ModelConfig.GPULayers=-2 (AutoMetal)
+# setup 探测应为 metal，MTL0 为统一内存的 3/4，device.level=device；安装后 ModelConfig.OffloadLayers=-2 (AutoMetal)
 tingly-infer setup --model qwen3-4b --profile auto --dry-run --json | jq '.device'
 sysctl -n hw.memsize                                               # 对照：总量 × 3/4
 tingly-infer plan -model qwen3-4b.gguf -lib lib/b13368/darwin-arm64-metal -json | jq '.placement'

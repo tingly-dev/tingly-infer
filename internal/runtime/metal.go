@@ -5,8 +5,8 @@ import (
 	"os"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
@@ -18,12 +18,12 @@ func (r *Runtime) MetalPlan() (metal.Plan, bool) {
 }
 
 func planMetal(path string, s model.Spec, o *CPUOptions) (metal.Plan, func(), error) {
-	devices, err := llamacpp.LlamaGPUs(o.Library)
+	devices, err := llamacpp.Devices(o.Library)
 	if err != nil {
 		return metal.Plan{}, nil, err
 	}
 	for _, gpu := range devices {
-		if !metal.Matches(gpu.Backend) || (o.GPUDevice != "" && gpu.Name != o.GPUDevice) {
+		if !metal.Matches(gpu.Backend) || (o.Devices != "" && gpu.Name != o.Devices) {
 			continue
 		}
 		ram, err := metal.PhysicalBytes()
@@ -56,8 +56,8 @@ func planMetal(path string, s model.Spec, o *CPUOptions) (metal.Plan, func(), er
 			release()
 			return metal.Plan{}, nil, err
 		}
-		o.GPULayers, o.GPUDevice = p.Layers, gpu.Name
+		o.OffloadLayers, o.Devices = p.Layers, gpu.Name
 		return p, release, nil
 	}
-	return metal.Plan{}, nil, fmt.Errorf("automatic offload requires a matching Metal device (%q)", o.GPUDevice)
+	return metal.Plan{}, nil, fmt.Errorf("automatic offload requires a matching Metal device (%q)", o.Devices)
 }
