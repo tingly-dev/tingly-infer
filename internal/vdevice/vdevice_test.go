@@ -8,10 +8,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
-func TestLlamaGPUsAndProbe(t *testing.T) {
+func TestLlamaDevicesAndProbe(t *testing.T) {
 	sim := vdevice.MustNew(vdevice.MustProfile("homelab-mixed"))
 	for node, want := range map[string]string{"": "CUDA0", "linux": "CUDA0", "mac": "MTL0", "laptop": ""} {
-		gpus, err := LlamaGPUs(sim, node)("ignored")
+		gpus, err := LlamaDevices(sim, node)("ignored")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -26,14 +26,14 @@ func TestLlamaGPUsAndProbe(t *testing.T) {
 	if _, err := sim.Alloc("linux/CUDA0", 4<<30, "m"); err != nil {
 		t.Fatal(err)
 	}
-	gpus, _ := LlamaGPUs(sim, "linux")("")
+	gpus, _ := LlamaDevices(sim, "linux")("")
 	if g := gpus[0]; g.Backend != "CUDA" || g.TotalBytes != 24<<30 || g.FreeBytes != 20<<30-500<<20 || g.Description == "" {
 		t.Fatalf("%+v", g)
 	}
 	if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "linux/CUDA0"}); err != nil {
 		t.Fatal(err)
 	}
-	if gpus, _ := LlamaGPUs(sim, "linux")(""); len(gpus) != 0 {
+	if gpus, _ := LlamaDevices(sim, "linux")(""); len(gpus) != 0 {
 		t.Fatal("lost device still listed", gpus)
 	}
 	r, err := Probe(sim, "mac").Read()
@@ -45,9 +45,9 @@ func TestLlamaGPUsAndProbe(t *testing.T) {
 	}
 }
 
-func TestLlamaGPUsUnknownNode(t *testing.T) {
+func TestLlamaDevicesUnknownNode(t *testing.T) {
 	sim := vdevice.MustNew(vdevice.MustProfile("homelab-mixed"))
-	if _, err := LlamaGPUs(sim, "linx")(""); err == nil {
+	if _, err := LlamaDevices(sim, "linx")(""); err == nil {
 		t.Fatal("unknown node listed no devices instead of failing")
 	}
 }

@@ -55,7 +55,7 @@ func TestOwnDeviceEnumerationLive(t *testing.T) {
 		t.Fatalf("automatic GPU device: %v", err)
 	}
 	// The production loader must reject before touching the model file.
-	_, err = loadOwn("/nonexistent.gguf", model.Spec{}, backend.Config{Library: libPath, GPULayers: -1, Context: 64})
+	_, err = loadOwn("/nonexistent.gguf", model.Spec{}, backend.Config{Library: libPath, OffloadLayers: -1, Context: 64})
 	if err == nil || !strings.Contains(err.Error(), "CPU only") {
 		t.Fatalf("loadOwn GPU offload: %v", err)
 	}

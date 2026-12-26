@@ -66,16 +66,16 @@ type planComponent struct {
 }
 
 type planRequest struct {
-	Context     int    `json:"context,omitempty"`
-	Contexts    int    `json:"contexts,omitempty"`
-	Parallel    int    `json:"parallel"`
-	Sessions    int    `json:"sessions"`
-	PrefixSlots int    `json:"prefix_slots"`
-	KVType      string `json:"kv_type,omitempty"`
-	GPULayers   int    `json:"gpu_layers"`
-	Replicas    int    `json:"replicas"`
-	Devices     int    `json:"devices"`
-	BudgetMiB   uint64 `json:"budget_mib,omitempty"`
+	Context       int    `json:"context,omitempty"`
+	Contexts      int    `json:"contexts,omitempty"`
+	Parallel      int    `json:"parallel"`
+	Sessions      int    `json:"sessions"`
+	PrefixSlots   int    `json:"prefix_slots"`
+	KVType        string `json:"kv_type,omitempty"`
+	OffloadLayers int    `json:"offload_layers"`
+	Replicas      int    `json:"replicas"`
+	Devices       int    `json:"devices"`
+	BudgetMiB     uint64 `json:"budget_mib,omitempty"`
 }
 
 type planDevice struct {
@@ -130,7 +130,7 @@ type deviceView struct {
 }
 
 // planDevices is the candidate set with the split the runtime would use.
-// Auto is true when no -device or -gpus was given and devices were detected:
+// Auto is true when no -devices or -device-count was given and devices were detected:
 // the shared planner then chooses devices and ratios like the Manager.
 type planDevices struct {
 	views  []deviceView
@@ -145,8 +145,8 @@ func runPlan(args []string, out io.Writer) error {
 	configPath := fs.String("config", "", "InferenceService YAML or JSON file")
 	id := fs.String("id", "", "plan only this model ID from -config")
 	image := fs.Bool("image", false, "plan a diffusion model: -model is the diffusion file, or -config image entries")
-	device := fs.String("device", "", "comma-separated device names; informational without a llama.cpp library")
-	gpus := fs.Int("gpus", 0, "identical theoretical devices to plan (default 1; ignored when -device is set)")
+	devices := fs.String("devices", "", "comma-separated device names; informational without a llama.cpp library")
+	deviceCount := fs.Int("device-count", 0, "identical theoretical devices to plan (default 1; ignored when -devices is set)")
 	replicas := fs.Int("replicas", 1, "instances sharing each device budget")
 	reserve := fs.Uint64("reserve-mib", 0, "per-device budget in MiB (default: detected free memory, else unknown)")
 	prefixSlots := fs.Int("prefix-slots", 0, "independent automatic KV prefix slots (0..8)")
@@ -155,7 +155,7 @@ func runPlan(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "usage: tingly-infer plan (-model FILE | -config FILE) [options]")
 		fmt.Fprintln(out, "Estimates weights, KV and workspace per device without loading weights.")
 		fmt.Fprintln(out, "Common options: -context 2048 -parallel 1 -sessions 0 -kv-type f16")
-		fmt.Fprintln(out, "                -device cuda0,cuda1 -gpus 2 -replicas 1 -reserve-mib 8192 -json")
+		fmt.Fprintln(out, "                -devices cuda0,cuda1 -device-count 2 -replicas 1 -reserve-mib 8192 -json")
 		fs.PrintDefaults()
 	}
 	if err := parseOperatorFlags(fs, args); err != nil {
@@ -188,8 +188,8 @@ func runPlan(args []string, out io.Writer) error {
 	}
 	// A device plan assumes every layer is offloaded unless the operator says
 	// otherwise. CPU-sized weights would otherwise understate the footprint.
-	if !explicit["gpu-layers"] && (*device != "" || *gpus > 0 || *reserve > 0) {
-		opts.GPULayers = -1
+	if !explicit["offload-layers"] && (*devices != "" || *deviceCount > 0 || *reserve > 0) {
+		opts.OffloadLayers = -1
 	}
 
 	var configs []infer.ModelConfig
@@ -217,7 +217,7 @@ func runPlan(args []string, out io.Writer) error {
 		}
 	}
 
-	views, err := discoverPlanDevices(*device, *gpus, planLibrary(svc.lib))
+	views, err := discoverPlanDevices(*devices, *deviceCount, planLibrary(svc.lib))
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func runPlan(args []string, out io.Writer) error {
 		} else if cfg.Speech != nil {
 			res, err = buildSpeechPlan(cfg, r, effectiveBudget)
 		} else {
-			res, err = buildTextPlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown, *device == "" && *gpus == 0)
+			res, err = buildTextPlan(cfg, r, views, *reserve, effectiveBudget, budgetKnown, *devices == "" && *deviceCount == 0)
 		}
 		if err != nil {
 			return err
@@ -310,14 +310,14 @@ func planLibrary(lib string) string {
 // discoverPlanDevices returns the devices to report. Names are informational
 // when no llama.cpp library was configured or discovered; the caller still
 // prints estimates, marked theoretical.
-func discoverPlanDevices(names string, gpus int, lib string) ([]deviceView, error) {
-	if names == "" && gpus == 0 {
-		gpus = -1 // every detected device; the planner chooses among them
+func discoverPlanDevices(names string, count int, lib string) ([]deviceView, error) {
+	if names == "" && count == 0 {
+		count = -1 // every detected device; the planner chooses among them
 	}
-	var detected []infer.LlamaGPU
+	var detected []infer.Device
 	discovered := false
 	if lib != "" && lib != "auto" {
-		list, err := infer.LlamaGPUs(lib)
+		list, err := infer.LlamaDevices(lib)
 		if err != nil {
 			return nil, fmt.Errorf("plan: list devices from %s: %w", lib, err)
 		}
@@ -348,21 +348,21 @@ func discoverPlanDevices(names string, gpus int, lib string) ([]deviceView, erro
 			views = append(views, view)
 		}
 	} else {
-		if gpus < 0 && len(detected) > 0 {
-			gpus = len(detected)
+		if count < 0 && len(detected) > 0 {
+			count = len(detected)
 		}
-		if gpus <= 0 {
-			gpus = 1
+		if count <= 0 {
+			count = 1
 		}
-		if len(detected) > 0 && gpus > len(detected) {
-			gpus = len(detected)
+		if len(detected) > 0 && count > len(detected) {
+			count = len(detected)
 		}
 		if len(detected) == 0 {
-			for i := 0; i < gpus; i++ {
+			for i := 0; i < count; i++ {
 				views = append(views, deviceView{Name: fmt.Sprintf("device%d", i), Theoretical: true})
 			}
 		} else {
-			for _, d := range detected[:gpus] {
+			for _, d := range detected[:count] {
 				r := planner.Usable(planner.Device{Name: d.Name, Backend: d.Backend, FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes})
 				views = append(views, deviceView{Name: d.Name, Backend: d.Backend, FreeMiB: r.FreeMiB, CapMiB: r.CapMiB})
 			}
@@ -383,7 +383,7 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	res := planResult{
 		Command: "plan", Schema: planSchema, Kind: "text",
 		Model:   planModel{ID: cfg.ID, Name: filepath.Base(cfg.Path)},
-		Request: planRequest{Context: o.Context, Parallel: o.Parallel, Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(), GPULayers: o.GPULayers, Replicas: replicas, Devices: len(views), BudgetMiB: effectiveBudget},
+		Request: planRequest{Context: o.Context, Parallel: o.Parallel, Sessions: o.Sessions, PrefixSlots: o.PrefixSlots, KVType: o.KVType.String(), OffloadLayers: o.OffloadLayers, Replicas: replicas, Devices: len(views), BudgetMiB: effectiveBudget},
 	}
 	desc, err := model.Describe(cfg.Path)
 	if err != nil {
@@ -423,15 +423,15 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	}
 	var ratios []uint64
 	observed := len(views) > 0 && !views[0].Theoretical
-	if auto && observed && o.GPULayers != 0 {
+	if auto && observed && o.OffloadLayers != 0 {
 		// The same planner the Manager runs at load time, on current free
 		// memory: one device, several of one backend, partial offload, CPU.
 		var blocks uint64
-		if o.GPULayers == -1 {
+		if o.OffloadLayers == -1 {
 			blocks = desc.KV.Blocks
 		}
 		policy := planner.Policy{NoEvict: true}
-		if o.GPULayers != -1 {
+		if o.OffloadLayers != -1 {
 			policy.MaxLevel = planner.LevelMultiDevice
 		}
 		var rooms []planner.Room
@@ -455,15 +455,15 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 				}
 				views, ratios = chosen, p.Partition.Ratios
 				res.Request.Devices = len(views)
-				if p.GPULayers > 0 {
-					o.GPULayers = p.GPULayers
-					res.Request.GPULayers = p.GPULayers
+				if p.OffloadLayers > 0 {
+					o.OffloadLayers = p.OffloadLayers
+					res.Request.OffloadLayers = p.OffloadLayers
 					c = runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 				}
 			}
 		}
-	} else if o.GPUSplit != "" && len(views) > 1 {
-		ratios = splitRatios(o.GPUSplit, len(views))
+	} else if o.Split != "" && len(views) > 1 {
+		ratios = splitRatios(o.Split, len(views))
 	}
 	res.Request.Contexts = c.Contexts
 	res.Model.ProjectorBytes = c.ProjectorBytes
@@ -587,7 +587,7 @@ func textAssumptions(views []deviceView) []string {
 		"KV = padded context (multiples of 256) x blocks x (row(K) + row(V)) using ggml block sizes: f16 64 B, q8_0 34 B, q4_0 18 B per 32 elements",
 		"workspace = 256 MiB per allocated context per device",
 		"device budget is admission arithmetic; driver overhead, CUDA contexts and temporary ggml buffers are not included",
-		"weights and KV follow the layer split: automatic placement uses the room left after workspaces (as the Manager), -gpu-split its weights, otherwise even; every device charges a full workspace per context",
+		"weights and KV follow the layer split: automatic placement uses the room left after workspaces (as the Manager), -split its weights, otherwise even; every device charges a full workspace per context",
 	}
 	theoretical := false
 	for _, v := range views {
@@ -636,7 +636,7 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 	return out
 }
 
-// splitRatios converts -gpu-split weights to integer ratios; invalid input
+// splitRatios converts -split weights to integer ratios; invalid input
 // falls back to an even split, which option validation reports separately.
 func splitRatios(split string, n int) []uint64 {
 	parts := strings.Split(split, ",")
@@ -692,8 +692,8 @@ func describePlacement(p planner.Placement) string {
 	case planner.LevelCPU:
 		return "cpu only"
 	case planner.LevelOffload:
-		depth := fmt.Sprintf("%d gpu layers", p.GPULayers)
-		if p.GPULayers <= 0 {
+		depth := fmt.Sprintf("%d offload layers", p.OffloadLayers)
+		if p.OffloadLayers <= 0 {
 			depth = fmt.Sprintf("%.0f%% of layers", p.Fraction*100)
 		}
 		return fmt.Sprintf("partial offload, %s on %s, ~%d MiB on the host", depth, strings.Join(p.Partition.Devices, ","), p.HostMiB)
@@ -853,8 +853,8 @@ func printEmbeddingPlan(out io.Writer, res planResult) {
 
 func printTextPlan(out io.Writer, res planResult) {
 	fmt.Fprintf(out, "  architecture %s, quantization %s, weights %s (%d B)\n", res.Model.Architecture, res.Model.Quantization, humanMiB(res.Model.FileBytes), res.Model.FileBytes)
-	fmt.Fprintf(out, "  request context=%d parallel=%d sessions=%d prefix-slots=%d kv=%s gpu-layers=%d replicas=%d devices=%d\n",
-		res.Request.Context, res.Request.Parallel, res.Request.Sessions, res.Request.PrefixSlots, res.Request.KVType, res.Request.GPULayers, res.Request.Replicas, res.Request.Devices)
+	fmt.Fprintf(out, "  request context=%d parallel=%d sessions=%d prefix-slots=%d kv=%s offload-layers=%d replicas=%d devices=%d\n",
+		res.Request.Context, res.Request.Parallel, res.Request.Sessions, res.Request.PrefixSlots, res.Request.KVType, res.Request.OffloadLayers, res.Request.Replicas, res.Request.Devices)
 	for _, d := range res.Devices {
 		budget := "unknown"
 		if d.BudgetSource != "unknown" {

@@ -28,14 +28,14 @@ type AdapterInfo struct {
 // Config carries only the resolved execution settings. Queue, policy and
 // cache lifetimes stay with the runtime.
 type Config struct {
-	GPUWeightMiB                                 uint64 // partial offload estimate, zero charges the entire file
-	Backend, Quant, Library, GPUDevice, GPUSplit string
+	DeviceWeightMiB                         uint64 // partial offload estimate, zero charges the entire file
+	Backend, Quant, Library, Devices, Split string
 	// Projector is the trusted mmproj GGUF that enables llama.cpp vision.
-	Projector                                 string
-	GPUSplitMode                              string // "", "layer" or "row" for multiple devices
-	GPULayers, Parallel, Context, BatchTokens int
-	Adapters                                  []LoRA
-	Batch, PrefixCache                        bool
+	Projector                                     string
+	SplitMode                                     string // "", "layer" or "row" for multiple devices
+	OffloadLayers, Parallel, Context, BatchTokens int
+	Adapters                                      []LoRA
+	Batch, PrefixCache                            bool
 	// KVType selects the llama.cpp KV cache element type. The zero value is
 	// f16.
 	KVType model.KVType

@@ -30,8 +30,8 @@ faults:
 	}
 	var trace bytes.Buffer
 	synctest.Test(t, func(t *testing.T) {
-		gpus := newSimGPUs(t, sc)
-		opts := CPUOptions{Library: "lib", GPULayers: -1, Context: 512, Parallel: 1}
+		gpus := newSimDevices(t, sc)
+		opts := CPUOptions{Library: "lib", OffloadLayers: -1, Context: 512, Parallel: 1}
 		m := placementManager(t, gpus, map[string]int64{"a": 14 * gib, "b": 14 * gib, "big": 36 * gib, "c": 20 * gib},
 			ModelConfig{ID: "a", Options: opts},
 			ModelConfig{ID: "b", Options: opts},
@@ -47,7 +47,7 @@ faults:
 			}
 			return e
 		}
-		device := func(id string) string { return m.Status()[id].Runtime.GPUDevice }
+		device := func(id string) string { return m.Status()[id].Runtime.Devices }
 
 		// One model per card: CUDA1 reserves less, so it has more room first.
 		a, b := use("a"), use("b")
@@ -59,7 +59,7 @@ faults:
 		// room left on both cards.
 		big := use("big")
 		p := m.Status()["big"].Placement
-		if p == nil || p.Level != "offload" || p.GPULayers <= 0 || p.GPULayers >= 16 || device("big") != "CUDA1,CUDA0" {
+		if p == nil || p.Level != "offload" || p.OffloadLayers <= 0 || p.OffloadLayers >= 16 || device("big") != "CUDA1,CUDA0" {
 			t.Fatalf("expected a two-card partial offload: %q %+v", device("big"), p)
 		}
 		time.Sleep(time.Minute)

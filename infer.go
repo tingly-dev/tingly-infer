@@ -9,12 +9,12 @@ import (
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
+	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
@@ -182,7 +182,6 @@ type (
 	PrefixStats   = cache.PrefixStats
 	SessionInfo   = cache.SessionInfo
 	BatchStats    = scheduler.BatchStats
-	LlamaGPU      = llamacpp.LlamaGPU
 	VRAMBudget    = memory.VRAMBudget
 	VRAMStatus    = memory.VRAMStatus
 	KVStats       = runtime.KVStats
@@ -264,10 +263,7 @@ func Load(weights, tokenizer string) (*Model, error) { return runtime.Load(weigh
 func LoadQwen(lib, path string) (*Qwen, error) { return runtime.LoadQwen(lib, path) }
 
 // CompiledBackends reports linked GoInfer implementations, not device availability.
-func CompiledBackends() []string { return device.CompiledBackends() }
-
-// LlamaGPUs enumerates local GGML devices from a trusted library directory.
-func LlamaGPUs(lib string) ([]LlamaGPU, error) { return llamacpp.LlamaGPUs(lib) }
+func CompiledBackends() []string { return goinfer.CompiledBackends() }
 
 // Device is one provider-agnostic accelerator: llama.cpp enumeration, a
 // pre-install system probe or a simulator can produce it. See
@@ -302,16 +298,16 @@ func RegisterVDevice(name string, sim *vdevice.Sim) (unregister func(), err erro
 	return vdev.Register(name, sim)
 }
 
-// LlamaDevices enumerates local GPUs from a trusted library directory as
-// provider-agnostic devices. The ID is backend/name until the binding exposes
-// PCI bus ids.
+// LlamaDevices enumerates the local GPU and integrated-GPU devices of a
+// trusted llama.cpp library directory as provider-agnostic devices. The ID is
+// backend/name until the binding exposes PCI bus ids.
 func LlamaDevices(lib string) ([]Device, error) {
-	gpus, err := llamacpp.LlamaGPUs(lib)
+	devices, err := llamacpp.Devices(lib)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Device, len(gpus))
-	for i, g := range gpus {
+	out := make([]Device, len(devices))
+	for i, g := range devices {
 		out[i] = Device{
 			ID: g.Backend + "/" + g.Name, Name: g.Name, Backend: g.Backend, Kind: placement.KindGPU,
 			Description: g.Description, TotalBytes: g.TotalBytes, FreeBytes: g.FreeBytes,
@@ -550,7 +546,7 @@ type PlacementStatus = runtime.PlacementStatus
 type DevicePlacement = runtime.DevicePlacement
 
 // NewManager verifies the catalog and opens only models marked Preload.
-// Llama GPU models without GPUDevice are placed on load from free memory.
+// Llama GPU models without Devices are placed on load from free memory.
 // A zero maxLoaded disables the model count limit.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	return runtime.NewManager(configs, maxLoaded)

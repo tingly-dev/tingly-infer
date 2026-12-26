@@ -170,7 +170,7 @@ func LayerRatios(names, ratios string, layers int) ([]float32, error) {
 	ids := strings.Split(names, ",")
 	if len(ids) == 1 {
 		if ratios != "" {
-			return nil, errors.New("gpu-split requires multiple devices")
+			return nil, errors.New("split requires multiple devices")
 		}
 		return []float32{1}, nil
 	}

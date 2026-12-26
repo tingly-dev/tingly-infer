@@ -1,4 +1,4 @@
-package device
+package goinfer
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 // CompiledBackends reports linked implementations, not hardware availability.
 func CompiledBackends() []string { return decoder.CompiledBackends() }
 
-func Check(request string, window int, effective string, resident bool, capacity int) error {
+func checkBackend(request string, window int, effective string, resident bool, capacity int) error {
 	if request != effective || (request != "cpu" && !resident) {
 		return fmt.Errorf("requested %s, got %s (resident=%t), refusing fallback", request, effective, resident)
 	}

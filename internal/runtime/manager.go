@@ -18,9 +18,9 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
@@ -31,7 +31,7 @@ import (
 // ModelConfig registers one trusted local checkpoint. A zero KeepAlive disables
 // expiry. Persistent entries are also protected from automatic LRU eviction.
 // Replicas lists independent instances; empty means one instance using
-// Options. Llama GPU instances without GPUDevice are placed automatically,
+// Options. Llama GPU instances without Devices are placed automatically,
 // restricted to AutoDevices when it is not empty. Image selects a multi-file
 // diffusion model; Speech selects a whisper.cpp transcription model; both are
 // mutually exclusive with Path and each other.
@@ -47,30 +47,30 @@ type ModelConfig struct {
 }
 
 // Replica overrides the placement of one instance. Zero values inherit
-// Options. GPULayers=0 makes a CPU replica.
+// Options. OffloadLayers=0 makes a CPU replica.
 type Replica struct {
-	GPUDevice, GPUSplit, GPUSplitMode string
-	GPULayers                         *int
+	Devices, Split, SplitMode string
+	OffloadLayers             *int
 }
 
 // MaxReplicas bounds instances per model ID.
 const MaxReplicas = 16
 
 func (r Replica) apply(o CPUOptions) CPUOptions {
-	if r.GPULayers != nil {
-		o.GPULayers = *r.GPULayers
-		if o.GPULayers == 0 {
-			o.GPUDevice, o.GPUSplit, o.GPUSplitMode, o.VRAM = "", "", "", nil
+	if r.OffloadLayers != nil {
+		o.OffloadLayers = *r.OffloadLayers
+		if o.OffloadLayers == 0 {
+			o.Devices, o.Split, o.SplitMode, o.VRAM = "", "", "", nil
 		}
 	}
-	if r.GPUDevice != "" {
-		o.GPUDevice, o.GPUSplit = r.GPUDevice, ""
+	if r.Devices != "" {
+		o.Devices, o.Split = r.Devices, ""
 	}
-	if r.GPUSplit != "" {
-		o.GPUSplit = r.GPUSplit
+	if r.Split != "" {
+		o.Split = r.Split
 	}
-	if r.GPUSplitMode != "" {
-		o.GPUSplitMode = r.GPUSplitMode
+	if r.SplitMode != "" {
+		o.SplitMode = r.SplitMode
 	}
 	return o
 }
@@ -250,8 +250,8 @@ type Manager struct {
 	held    []*managed
 	olds    map[*service]bool
 	wake    chan struct{} // closed on capacity changes while a reload waits
-	gpus    func(lib string) ([]llamacpp.LlamaGPU, error)
-	probe   func(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) // isolated placement
+	devices func(lib string) ([]llamacpp.Device, error)
+	probe   func(lib string, iso *Isolation) ([]llamacpp.Device, error) // isolated placement
 	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
 	resolve func(cfg ModelConfig) (model.Spec, error)
 	// openImage and resolveImage are the diffusion counterparts. They are
@@ -378,7 +378,7 @@ func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, e
 // maxLoaded and preloading count replicas, not model IDs.
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	return newManager(configs, maxLoaded, &Manager{
-		gpus: llamacpp.LlamaGPUs, probe: probeGPUs, open: loadEndpoint, resolve: resolveSpec,
+		devices: llamacpp.Devices, probe: probeDevices, open: loadEndpoint, resolve: resolveSpec,
 		openImage: loadImageModel, resolveImage: ResolveImageModel, resolveSpeech: ResolveSpeechModel,
 	})
 }
@@ -670,16 +670,16 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 			if err != nil {
 				return nil, err
 			}
-			list := m.gpus
+			list := m.devices
 			if o.VDevice != "" {
 				sim, err := vdev.Shared(o.VDevice)
 				if err != nil {
 					return nil, err
 				}
-				list = vdev.LlamaGPUs(sim, "")
+				list = vdev.LlamaDevices(sim, "")
 			} else if iso := o.Isolation; iso != nil && m.probe != nil {
 				// Keep llama.cpp out of the host when instances are isolated.
-				list = func(lib string) ([]llamacpp.LlamaGPU, error) { return m.probe(lib, iso) }
+				list = func(lib string) ([]llamacpp.Device, error) { return m.probe(lib, iso) }
 			}
 			gpus, err := list(o.Library)
 			if err != nil {
@@ -1362,7 +1362,7 @@ func relieves(e, v *managed, pressure error) bool {
 	if pressure == nil || errors.Is(pressure, errNoIdle) {
 		return true
 	}
-	devices := strings.Split(v.ep.gpuDevice, ",")
+	devices := strings.Split(v.ep.deviceNames, ",")
 	var p *memory.Pressure
 	var none *ErrNoPlacement
 	switch {
@@ -1372,7 +1372,7 @@ func relieves(e, v *managed, pressure error) bool {
 		// Only instances on candidate devices free room for placement.
 		return slices.ContainsFunc(devices, func(d string) bool { return slices.Contains(none.Devices, d) })
 	}
-	return e.options.GPULayers == metal.Auto && v.ep.metalPlan.Layers > 0
+	return e.options.OffloadLayers == metal.Auto && v.ep.metalPlan.Layers > 0
 }
 
 // Retry only admission failures. Never replay a partially generated request.
@@ -1460,8 +1460,8 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 		// Placement spreads replicas of one model across devices.
 		var avoid []string
 		for _, r := range e.svc.replicas {
-			if r != e && r.ep != nil && r.ep.gpuDevice != "" {
-				avoid = append(avoid, strings.Split(r.ep.gpuDevice, ",")...)
+			if r != e && r.ep != nil && r.ep.deviceNames != "" {
+				avoid = append(avoid, strings.Split(r.ep.deviceNames, ",")...)
 			}
 		}
 		m.mu.Unlock()

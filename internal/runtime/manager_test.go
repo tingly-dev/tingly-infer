@@ -36,7 +36,7 @@ func addService(m *Manager, id string, n int) *service {
 		}
 		e.prepare = func() (loader, error) {
 			return func([]string, bool) (*endpoint, error) {
-				return &endpoint{admission: scheduler.NewAdmission(1, 0, 0), gpuDevice: device, close: func() error { return nil }}, nil
+				return &endpoint{admission: scheduler.NewAdmission(1, 0, 0), deviceNames: device, close: func() error { return nil }}, nil
 			}, nil
 		}
 		svc.replicas = append(svc.replicas, e)

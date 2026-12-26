@@ -59,7 +59,7 @@ func TestLlamaBatch(t *testing.T) {
 }
 
 func TestLlamaSequencePolicy(t *testing.T) {
-	opts := CPUOptions{Backend: "llama", Parallel: 2, Batch: true, GPULayers: -1, Sessions: 1}
+	opts := CPUOptions{Backend: "llama", Parallel: 2, Batch: true, OffloadLayers: -1, Sessions: 1}
 	for _, id := range []string{model.QwenID, model.Qwen4BitID, model.SmolID, model.Qwen3ID} {
 		if _, err := opts.resolve(testSpec(id)); err != nil {
 			t.Fatal(id, err)

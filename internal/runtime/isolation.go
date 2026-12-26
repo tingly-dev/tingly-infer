@@ -16,10 +16,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -491,7 +491,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		digests:   o.digestCache,
 		kv:        kvStats(spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		quant:     st.Quant, resident: st.Resident, gpuDevice: st.GPUDevice, gpuSplit: o.GPUSplit, splitMode: o.GPUSplitMode, gpuLayers: o.GPULayers,
+		quant:     st.Quant, resident: st.Resident, deviceNames: st.Devices, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}
 	ep.close = func() error {
 		err := w.Close()
@@ -506,14 +506,14 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 // device's weight share plus a context for every sequence the instance may
 // hold. The host cannot see the worker's lazy context leases.
 func reserveIsolated(path string, spec model.Spec, o CPUOptions) (*memory.Reservation, error) {
-	if o.GPUDevice == "" {
+	if o.Devices == "" {
 		return nil, errors.New("an isolated VRAM budget requires explicit or automatically placed devices")
 	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	ratios, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
+	ratios, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers)
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +535,7 @@ func reserveIsolated(path string, spec model.Spec, o CPUOptions) (*memory.Reserv
 		sequences += o.Parallel
 	}
 	contexts := uint64(max(1, sequences)) * o.VRAM.ContextMiB()
-	names := strings.Split(o.GPUDevice, ",")
+	names := strings.Split(o.Devices, ",")
 	charges := make([]memory.DeviceCharge, len(names))
 	for i, name := range names {
 		weights := uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20)))
@@ -657,7 +657,7 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 		caps: Capabilities{Image: true}, backend: "sdcpp", image: b,
 		digests:      o.digestCache,
 		admission:    scheduler.NewAdmission(1, o.Queue, o.QueueTimeout),
-		observations: new(observe.Recorder), remote: r, gpuDevice: device,
+		observations: new(observe.Recorder), remote: r, deviceNames: device,
 	}
 	ep.close = func() error {
 		err := w.Close()
@@ -719,9 +719,9 @@ func (r *remote) transcribe(ctx context.Context, req SpeechRequest) (SpeechResul
 	return out, nil
 }
 
-// probeGPUs enumerates devices in a short-lived worker, so that automatic
+// probeDevices enumerates devices in a short-lived worker, so that automatic
 // placement of isolated instances never loads llama.cpp into the host.
-func probeGPUs(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) {
+func probeDevices(lib string, iso *Isolation) ([]llamacpp.Device, error) {
 	cmd, err := iso.command()
 	if err != nil {
 		return nil, err
@@ -740,25 +740,25 @@ func probeGPUs(lib string, iso *Isolation) ([]llamacpp.LlamaGPU, error) {
 		return nil, err
 	}
 	body, _ := json.Marshal(lib)
-	f, err := c.Call(ctx, &isolate.Frame{Method: "gpus", Body: body}, false, nil)
+	f, err := c.Call(ctx, &isolate.Frame{Method: "devices", Body: body}, false, nil)
 	if err != nil {
 		return nil, err
 	}
 	if f.Err != nil {
 		return nil, wireError(f.Err)
 	}
-	var out []probedGPU
+	var out []probedDevice
 	if err := json.Unmarshal(f.Body, &out); err != nil {
 		return nil, err
 	}
-	gpus := make([]llamacpp.LlamaGPU, len(out))
+	gpus := make([]llamacpp.Device, len(out))
 	for i, g := range out {
-		gpus[i] = llamacpp.LlamaGPU{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
+		gpus[i] = llamacpp.Device{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
 	}
 	return gpus, nil
 }
 
-type probedGPU struct {
+type probedDevice struct {
 	Name, Backend, Description string
 	FreeBytes, TotalBytes      uint64
 }
@@ -849,7 +849,7 @@ func (o CPUOptions) validateIsolation() error {
 	if o.Backend != "llama" {
 		return fmt.Errorf("%w: isolation runs llama.cpp workers and requires the llama backend", ErrUnsupported)
 	}
-	if o.GPULayers == metal.Auto {
+	if o.OffloadLayers == metal.Auto {
 		return fmt.Errorf("%w: automatic Metal planning cannot run isolated, set GPU layers", ErrUnsupported)
 	}
 	return o.Isolation.validate()

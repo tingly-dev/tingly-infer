@@ -745,7 +745,7 @@ func TestIsolationValidation(t *testing.T) {
 	spec := fakeIsolatedSpec()
 	for _, o := range []CPUOptions{
 		{Isolation: &Isolation{}}, // GoInfer CPU
-		{Backend: "llama", Library: "x", GPULayers: -2, Isolation: &Isolation{}}, // Metal planner
+		{Backend: "llama", Library: "x", OffloadLayers: -2, Isolation: &Isolation{}}, // Metal planner
 		{Backend: "llama", Library: "x", Isolation: &Isolation{HangTimeout: -1}},
 		{Backend: "llama", Library: "x", Isolation: &Isolation{Command: []string{""}}},
 	} {

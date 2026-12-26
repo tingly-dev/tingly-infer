@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
@@ -15,19 +14,6 @@ func TestStrictBackend(t *testing.T) {
 		o, err := o.normalized()
 		if err == nil && o.validateDevice(testSpec(model.QwenID)) == nil {
 			t.Fatalf("accepted %+v", o)
-		}
-	}
-	for _, tc := range []struct {
-		actual   string
-		resident bool
-		capacity int
-		ok       bool
-	}{
-		{"cpu", false, 0, false}, {"cuda", false, 2048, false}, {"cuda", true, 1024, false}, {"cuda", true, 2048, true},
-	} {
-		err := device.Check("cuda", 2048, tc.actual, tc.resident, tc.capacity)
-		if (err == nil) != tc.ok {
-			t.Errorf("%+v: %v", tc, err)
 		}
 	}
 }

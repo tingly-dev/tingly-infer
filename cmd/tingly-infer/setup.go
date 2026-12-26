@@ -373,14 +373,14 @@ func runSetupWith(args []string, deps setupDeps) error {
 			library = "none"
 		}
 		configPath := filepath.Join(root, "service.yaml")
-		gpuLayers := 0
+		offloadLayers := 0
 		if library != "none" {
 			// The same offload request the Go API gets from ModelConfig.
 			if cfg, err := res.ModelConfig(""); err == nil {
-				gpuLayers = cfg.Options.GPULayers
+				offloadLayers = cfg.Options.OffloadLayers
 			}
 		}
-		configText := renderService(model, library, imageLibrary, gpuLayers)
+		configText := renderService(model, library, imageLibrary, offloadLayers)
 		state, err := writeStarterService(configPath, configText)
 		if err != nil {
 			return fail(err)
@@ -679,16 +679,16 @@ func writeStarterService(path, content string) (string, error) {
 
 // renderService writes a starter InferenceService file with paths relative to
 // the file and the pinned source plan, so `pull` can re-fetch the same bytes.
-// gpuLayersLine requests GPU offload in the starter service for a GPU
+// offloadLayersLine requests GPU offload in the starter service for a GPU
 // runtime; a CPU runtime writes nothing.
-func gpuLayersLine(n int) string {
+func offloadLayersLine(n int) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("    gpuLayers: %d\n", n)
+	return fmt.Sprintf("    offloadLayers: %d\n", n)
 }
 
-func renderService(m *catalog.Model, library, imageLibrary string, gpuLayers int) string {
+func renderService(m *catalog.Model, library, imageLibrary string, offloadLayers int) string {
 	var b strings.Builder
 	context := 2048
 	if m.Hardware == catalog.HardwareEmbedding {
@@ -708,7 +708,7 @@ spec:
 %s  resources:
     maxLoaded: 1
   models:
-`, setupPort, yamlScalar(library), context, gpuLayersLine(gpuLayers))
+`, setupPort, yamlScalar(library), context, offloadLayersLine(offloadLayers))
 	primary, _ := m.Primary()
 	if m.Hardware == catalog.HardwareImage {
 		fmt.Fprintf(&b, `    - id: %s

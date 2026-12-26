@@ -16,31 +16,31 @@ import (
 
 // placement overrides inherited GPU settings. Nil fields inherit.
 type placement struct {
-	Device *string `json:"gpu_device"`
-	Split  *string `json:"gpu_split"`
-	Mode   *string `json:"gpu_split_mode"`
-	Layers *int    `json:"gpu_layers"`
+	Device *string `json:"devices"`
+	Split  *string `json:"split"`
+	Mode   *string `json:"split_mode"`
+	Layers *int    `json:"offload_layers"`
 }
 
 func (p placement) apply(o *infer.CPUOptions) {
 	if p.Layers != nil {
-		o.GPULayers = *p.Layers
-		if o.GPULayers == 0 {
-			o.GPUDevice = ""
-			o.GPUSplit = ""
-			o.GPUSplitMode = ""
+		o.OffloadLayers = *p.Layers
+		if o.OffloadLayers == 0 {
+			o.Devices = ""
+			o.Split = ""
+			o.SplitMode = ""
 			o.VRAM = nil
 		}
 	}
 	if p.Device != nil {
-		o.GPUDevice = *p.Device
-		o.GPUSplit = ""
+		o.Devices = *p.Device
+		o.Split = ""
 	}
 	if p.Split != nil {
-		o.GPUSplit = *p.Split
+		o.Split = *p.Split
 	}
 	if p.Mode != nil {
-		o.GPUSplitMode = *p.Mode
+		o.SplitMode = *p.Mode
 	}
 }
 
@@ -157,7 +157,7 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 				p.apply(&o)
 				// GPU layers are a llama.cpp setting; image replicas carry
 				// only their placement.
-				cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode})
+				cfg.Replicas = append(cfg.Replicas, infer.Replica{Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode})
 			}
 			configs = append(configs, cfg)
 			continue
@@ -281,8 +281,8 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 			}
 		}
 		for _, o := range options[1:] {
-			layers := o.GPULayers
-			cfg.Replicas = append(cfg.Replicas, infer.Replica{GPUDevice: o.GPUDevice, GPUSplit: o.GPUSplit, GPUSplitMode: o.GPUSplitMode, GPULayers: &layers})
+			layers := o.OffloadLayers
+			cfg.Replicas = append(cfg.Replicas, infer.Replica{Devices: o.Devices, Split: o.Split, SplitMode: o.SplitMode, OffloadLayers: &layers})
 		}
 		configs = append(configs, cfg)
 	}
@@ -292,17 +292,17 @@ func resolveModelsWith(path string, entries []registration, base infer.CPUOption
 // applyProfile checks explicit devices against the device profile. Without a
 // device the Manager places the model automatically among profile matches.
 func applyProfile(o *infer.CPUOptions, cfg *infer.ModelConfig) error {
-	if deviceProfile == "cpu" || o.GPULayers == 0 {
+	if deviceProfile == "cpu" || o.OffloadLayers == 0 {
 		return nil
 	}
-	devices, err := infer.LlamaGPUs(o.Library)
+	devices, err := infer.LlamaDevices(o.Library)
 	if err != nil {
 		return err
 	}
-	if o.GPUDevice == "" && o.GPULayers != infer.AutoMetal {
+	if o.Devices == "" && o.OffloadLayers != infer.AutoMetal {
 		cfg.AutoDevices, err = profile.Devices(deviceProfile, devices)
 		return err
 	}
-	o.GPUDevice, err = profile.Device(deviceProfile, o.GPUDevice, devices)
+	o.Devices, err = profile.Device(deviceProfile, o.Devices, devices)
 	return err
 }

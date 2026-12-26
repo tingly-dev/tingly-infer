@@ -8,7 +8,7 @@ spec:
     timeout: 5m
   runtime:
     library: auto
-    gpuLayers: -1
+    offloadLayers: -1
     context: 2048
     sessions: 2
   resources:

@@ -46,7 +46,7 @@ func (r record) comparable(o record) bool {
 	}
 	return r.sameEnvironment(o) && r.sameHardware(o) && r.Model.TemplateSHA == o.Model.TemplateSHA && r.Model.Renderer == o.Model.Renderer && r.Model.SHA256 == o.Model.SHA256 && r.CaseSHA == o.CaseSHA &&
 		r.MaxTokens == o.MaxTokens && r.Rounds == o.Rounds && (r.Metal == nil) == (o.Metal == nil) &&
-		a.Backend == b.Backend && a.Quant == b.Quant && kv(a) == kv(b) && a.GPUSplit == b.GPUSplit && a.GPUDevice == b.GPUDevice && a.GPULayers == b.GPULayers &&
+		a.Backend == b.Backend && a.Quant == b.Quant && kv(a) == kv(b) && a.Split == b.Split && a.Devices == b.Devices && a.OffloadLayers == b.OffloadLayers &&
 		a.Context == b.Context && a.Parallel == b.Parallel && a.Resident == b.Resident && a.SessionLimit == b.SessionLimit &&
 		a.Capabilities.DynamicBatch == b.Capabilities.DynamicBatch && a.Capabilities.CPUBatch == b.Capabilities.CPUBatch
 }

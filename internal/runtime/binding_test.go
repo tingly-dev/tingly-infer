@@ -31,8 +31,8 @@ func TestLlamaSurfaceAdmission(t *testing.T) {
 			o.Adapters = []backend.LoRA{{Name: "a", Path: "/mall/a.gguf", SHA256: strings.Repeat("a", 64)}}
 		}, ""},
 		{"offload", func(o *CPUOptions) { o.Sessions, o.OffloadMiB = 1, 16 }, ""},
-		{"gpu-layers", func(o *CPUOptions) { o.GPULayers = -2 }, ""},
-		{"devices", func(o *CPUOptions) { o.GPULayers, o.GPUDevice = -1, "MTL0" }, ""},
+		{"offload-layers", func(o *CPUOptions) { o.OffloadLayers = -2 }, ""},
+		{"devices", func(o *CPUOptions) { o.OffloadLayers, o.Devices = -1, "MTL0" }, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,16 +52,16 @@ func TestLlamaSurfaceAdmission(t *testing.T) {
 	}
 }
 
-// TestLlamaExplicitCPULayers is the -gpu-layers 0 regression: the CPU path
+// TestLlamaExplicitCPULayers is the -offload-layers 0 regression: the CPU path
 // must keep no device list, split or VRAM ledger.
 func TestLlamaExplicitCPULayers(t *testing.T) {
-	o := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, GPULayers: 0}
+	o := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, OffloadLayers: 0}
 	resolved, err := o.resolve(ownSpec())
 	if err != nil {
-		t.Fatalf("gpu-layers 0: %v", err)
+		t.Fatalf("offload-layers 0: %v", err)
 	}
 	cfg := resolved.config()
-	if cfg.GPULayers != 0 || cfg.GPUDevice != "" || cfg.GPUSplit != "" || cfg.GPUSplitMode != "" || cfg.VRAM != nil {
+	if cfg.OffloadLayers != 0 || cfg.Devices != "" || cfg.Split != "" || cfg.SplitMode != "" || cfg.VRAM != nil {
 		t.Fatalf("CPU configuration changed: %+v", cfg)
 	}
 }

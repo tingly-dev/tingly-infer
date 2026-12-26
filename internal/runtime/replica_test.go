@@ -31,7 +31,7 @@ func sessionReplicas(t *testing.T, m *Manager, id string, n int) *service {
 				}
 				ep.caps.SessionCache = true
 				ep.sessions = cache.New(2, 0, time.Minute, func() cache.State { return nil })
-				name := ep.gpuDevice
+				name := ep.deviceNames
 				ep.generate = func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {
 					return contracts.Result{Text: name}, nil
 				}
@@ -84,7 +84,7 @@ func prefixReplicas(t *testing.T, m *Manager, id string, n, slots int) *service 
 				}
 				ep.prefixes = cache.New(slots, 1, time.Minute, func() cache.State { return &fakeKV{} })
 				ep.caps.PrefixCache = true
-				ep.generate = prefixGenerate(ep.gpuDevice)
+				ep.generate = prefixGenerate(ep.deviceNames)
 				return ep, nil
 			}, nil
 		}
@@ -167,7 +167,7 @@ func TestReplicaFailover(t *testing.T) {
 		return func([]string, bool) (*endpoint, error) { return nil, errors.New("device lost") }, nil
 	}
 	e, ep, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
-	if err != nil || e != svc.replicas[1] || ep.gpuDevice != "chat1" {
+	if err != nil || e != svc.replicas[1] || ep.deviceNames != "chat1" {
 		t.Fatal("did not fall through to the healthy replica", err)
 	}
 	m.release(e)
@@ -581,7 +581,7 @@ func TestReplicaCacheLocalityLive(t *testing.T) {
 	base := CPUOptions{Backend: "cpu", Context: 512, Parallel: 2, PrefixSlots: 1, MinPrefixTokens: 16}
 	measure := func(w RouteWeights) (hits, total int) {
 		m, err := NewManager([]ModelConfig{{ID: "chat", Path: path, Options: base,
-			Replicas: []Replica{{GPULayers: &zero}, {GPULayers: &zero}}}}, 0)
+			Replicas: []Replica{{OffloadLayers: &zero}, {OffloadLayers: &zero}}}}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -644,11 +644,11 @@ func TestReplicaWarmup(t *testing.T) {
 
 func TestReplicaOptions(t *testing.T) {
 	zero := 0
-	base := CPUOptions{Library: "lib", GPULayers: -1, GPUDevice: "CUDA0", GPUSplitMode: "layer"}
-	if o := (Replica{GPULayers: &zero}).apply(base); o.GPULayers != 0 || o.GPUDevice != "" || o.GPUSplitMode != "" {
+	base := CPUOptions{Library: "lib", OffloadLayers: -1, Devices: "CUDA0", SplitMode: "layer"}
+	if o := (Replica{OffloadLayers: &zero}).apply(base); o.OffloadLayers != 0 || o.Devices != "" || o.SplitMode != "" {
 		t.Fatal("CPU replica kept GPU settings", o)
 	}
-	if o := (Replica{GPUDevice: "CUDA1,CUDA2", GPUSplit: "1,1", GPUSplitMode: "row"}).apply(base); o.GPUDevice != "CUDA1,CUDA2" || o.GPUSplit != "1,1" || o.GPUSplitMode != "row" {
+	if o := (Replica{Devices: "CUDA1,CUDA2", Split: "1,1", SplitMode: "row"}).apply(base); o.Devices != "CUDA1,CUDA2" || o.Split != "1,1" || o.SplitMode != "row" {
 		t.Fatal(o)
 	}
 	if o := (Replica{}).apply(base); !reflect.DeepEqual(o, base) {

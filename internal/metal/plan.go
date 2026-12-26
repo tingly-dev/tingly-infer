@@ -63,10 +63,10 @@ func mib(bytes uint64) uint64 { return (bytes + 1048575) >> 20 }
 
 func estimate(r Request, hostUsed, gpuUsed uint64) (Plan, error) {
 	if r.Blocks == 0 || r.Blocks > 65534 || r.KVBytesPerToken == 0 || r.KVBytesPerToken > 1<<40 || r.Window < 1 || r.Window > 8192 || r.Sequences < 1 || r.Sequences > 20 || r.FileBytes == 0 || r.FileBytes > 1<<60 {
-		return Plan{}, fmt.Errorf("invalid Metal model geometry, specify -gpu-layers explicitly")
+		return Plan{}, fmt.Errorf("invalid Metal model geometry, specify -offload-layers explicitly")
 	}
 	if r.PhysicalBytes == 0 || r.TotalBytes == 0 {
-		return Plan{}, fmt.Errorf("missing Metal memory information, specify -gpu-layers explicitly")
+		return Plan{}, fmt.Errorf("missing Metal memory information, specify -offload-layers explicitly")
 	}
 	p := Plan{Blocks: r.Blocks, Sequences: r.Sequences}
 	p.HostLimit = (r.PhysicalBytes >> 20) * 3 / 4

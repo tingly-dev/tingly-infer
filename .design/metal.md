@@ -16,7 +16,7 @@ flowchart LR
 
 在 Apple Silicon 上运行 `task llama:fetch`、`task llama:check`，随后执行 `task start MODEL=...` 或 `task tb:start MODEL=...`。mac 和 mac:metal 默认传入 -2。仅运行 `task mac` 会交叉构建，实际加载发生在启动时。
 
-原生 Go 使用 `infer.Open(path, infer.CPUOptions{Library: dir, GPULayers: infer.AutoMetal, PrefixSlots: 2})`。未指定库时仍需显式选择 llama.cpp 并提供可信库。TB 单独启动时设置 TINGLY_INFER_PROFILE=metal、TINGLY_INFER_GPU_LAYERS=-2 和库路径。本次不修改 TB 的默认配置。GPU 层数 0、-1、正整数保持 CPU、全部层和指定层数语义。手动 VRAM 预算沿用原逻辑，在 Metal 配置下省略层数时按 -1 处理，显式 -2 与手动预算互斥。
+原生 Go 使用 `infer.Open(path, infer.CPUOptions{Library: dir, OffloadLayers: infer.AutoMetal, PrefixSlots: 2})`。未指定库时仍需显式选择 llama.cpp 并提供可信库。TB 单独启动时设置 TINGLY_INFER_PROFILE=metal、TINGLY_INFER_OFFLOAD_LAYERS=-2 和库路径。本次不修改 TB 的默认配置。GPU 层数 0、-1、正整数保持 CPU、全部层和指定层数语义。手动 VRAM 预算沿用原逻辑，在 Metal 配置下省略层数时按 -1 处理，显式 -2 与手动预算互斥。
 
 ## 预算与资源生命周期
 
@@ -30,7 +30,7 @@ KV 字节 = 层数 × (row(type, KV 头数 × K 维度) + row(type, KV 头数 ×
 统一内存预留 = 完整文件大小 + 适配器文件字节 + 每序列预留 × 序列数
 ```
 
-[规划器](../internal/device/metal/plan.go)使用下列初始经验参数，后续按实测校准。量化 KV 的行宽须为 32 的倍数，配置阶段会拒绝不满足的模型。
+[规划器](../internal/metal/plan.go)使用下列初始经验参数，后续按实测校准。量化 KV 的行宽须为 32 的倍数，配置阶段会拒绝不满足的模型。
 
 - 通过无 CGO 的 sysctl 读取 hw.memsize。进程内自动规划的模型共用物理内存 75% 上限，部分卸载也计入完整权重。该值不能表示系统实时空闲内存。
 - GPU 工作集上限取统一内存上限与 GGML 总量 90% 的较小值。可用空间再受 GGML 当前空闲量 90% 限制。先保留全部序列空间，再尝试全量卸载。部分卸载使用文件大小除以层数并增加 20% 余量。零层可用、几何参数缺失或预算不足时报错，不自动改用 CPU。
@@ -50,7 +50,7 @@ export YZMA_LIB="$PWD/lib/b13368/darwin-arm64-metal"
 export TINGLY_QWEN="$PWD/.local/qwen.gguf"
 TINGLY_TEST_METAL=1 CGO_ENABLED=0 go test -count=1 -v -run '^TestAutoMetalPrefix$' ./internal/runtime
 task bench MODEL="$TINGLY_QWEN" ROUNDS=10 > metal.jsonl
-task bench MODEL="$TINGLY_QWEN" ROUNDS=10 -- -gpu-layers 0 > cpu.jsonl
+task bench MODEL="$TINGLY_QWEN" ROUNDS=10 -- -offload-layers 0 > cpu.jsonl
 ```
 
 真机测试固定使用内置 Qwen2.5 Q8_0，检查设备选择、KV 估算、前缀命中、输出一致与清理后额度归还。另需对照 llama.cpp 加载日志确认真实卸载层数。Linux 上的模拟预算和交叉编译无法验证 Metal 驱动执行或性能。

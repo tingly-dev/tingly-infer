@@ -10,8 +10,8 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -33,11 +33,11 @@ type DevicePlacement struct {
 type PlacementStatus struct {
 	Auto bool `json:"auto"`
 	// Level is the automatic fit tier: device, multi-device or offload.
-	Level     string            `json:"level,omitempty"`
-	GPULayers int               `json:"gpu_layers,omitempty"`
-	SplitMode string            `json:"split_mode,omitempty"`
-	Split     string            `json:"split,omitempty"`
-	Devices   []DevicePlacement `json:"devices"`
+	Level         string            `json:"level,omitempty"`
+	OffloadLayers int               `json:"offload_layers,omitempty"`
+	SplitMode     string            `json:"split_mode,omitempty"`
+	Split         string            `json:"split,omitempty"`
+	Devices       []DevicePlacement `json:"devices"`
 }
 
 // estimateDemand is the planner demand for the resolved options. With an
@@ -45,24 +45,24 @@ type PlacementStatus struct {
 // with -1 the planner may scale it itself.
 func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) placement.Demand {
 	var blocks uint64
-	if o.GPULayers == -1 {
+	if o.OffloadLayers == -1 {
 		blocks = spec.KV.Blocks
 	}
 	return Demand(EstimateCapacity(fileBytes, spec, o), blocks)
 }
 
 // partialWeightBytes is the checkpoint share a partial offload of
-// o.GPULayers keeps on devices, or zero when every layer is offloaded. The
+// o.OffloadLayers keeps on devices, or zero when every layer is offloaded. The
 // VRAM ledger charges it instead of the whole file.
 func partialWeightBytes(path string, spec model.Spec, o CPUOptions) uint64 {
-	if o.GPULayers <= 0 || spec.KV.Blocks == 0 || uint64(o.GPULayers) >= spec.KV.Blocks {
+	if o.OffloadLayers <= 0 || spec.KV.Blocks == 0 || uint64(o.OffloadLayers) >= spec.KV.Blocks {
 		return 0
 	}
 	st, err := os.Stat(path)
 	if err != nil {
 		return 0
 	}
-	return EstimateCapacity(uint64(st.Size()), spec, CPUOptions{GPULayers: o.GPULayers}).WeightBytes
+	return EstimateCapacity(uint64(st.Size()), spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
 }
 
 // demandShare is one device's estimate when the layer-following part of d is
@@ -91,12 +91,12 @@ func (e *ErrNoPlacement) Unwrap() error { return scheduler.ErrBusy }
 // autoPlacement reports whether the Manager should choose devices itself.
 // Explicit devices, CPU loads and the Metal planner always take precedence.
 func autoPlacement(o CPUOptions) bool {
-	return o.backendName() == "llama" && o.GPUDevice == "" && o.GPULayers != 0 && o.GPULayers != metal.Auto
+	return o.backendName() == "llama" && o.Devices == "" && o.OffloadLayers != 0 && o.OffloadLayers != metal.Auto
 }
 
 // rooms converts a driver snapshot to planner rooms, applying the driver
 // margin, the allow-list and the VRAM ledger.
-func rooms(gpus []llamacpp.LlamaGPU, allowed []string, vram *memory.VRAMBudget) []placement.Room {
+func rooms(gpus []llamacpp.Device, allowed []string, vram *memory.VRAMBudget) []placement.Room {
 	var out []placement.Room
 	for _, g := range gpus {
 		if len(allowed) > 0 && !slices.Contains(allowed, g.Name) {
@@ -112,14 +112,14 @@ func rooms(gpus []llamacpp.LlamaGPU, allowed []string, vram *memory.VRAMBudget) 
 	return out
 }
 
-// place resolves GPUDevice, GPUSplit and, for -1, GPULayers from current free
+// place resolves Devices, Split and, for -1, OffloadLayers from current free
 // memory using the shared planner: one device, several devices of one
 // backend, partial offload, then CPU. degrade skips eviction and takes the
 // best tier that fits now. It returns the chosen placement for Status.
-func place(gpus []llamacpp.LlamaGPU, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, degrade bool) (CPUOptions, placement.Placement, error) {
+func place(gpus []llamacpp.Device, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, degrade bool) (CPUOptions, placement.Placement, error) {
 	d := estimateDemand(fileBytes, spec, o)
 	policy := placement.Policy{Avoid: avoid, NoEvict: degrade}
-	if o.GPULayers != -1 {
+	if o.OffloadLayers != -1 {
 		// An explicit layer count fixes the depth: choose devices only.
 		policy.MaxLevel = placement.LevelMultiDevice
 	}
@@ -131,28 +131,28 @@ func place(gpus []llamacpp.LlamaGPU, allowed, avoid []string, fileBytes uint64, 
 		}
 		return o, p, err
 	}
-	if p.Level == placement.LevelOffload && p.GPULayers <= 0 {
+	if p.Level == placement.LevelOffload && p.OffloadLayers <= 0 {
 		// Without a layer count llama.cpp cannot be told how deep to
 		// offload; run on the CPU rather than overfill the device.
 		p = placement.Placement{Level: placement.LevelCPU, Partition: placement.Partition{Kind: "none"}, HostMiB: d.LayerMiB + d.FixedMiB + d.KVMiB}
 	}
 	switch p.Level {
 	case placement.LevelCPU:
-		o.GPULayers, o.GPUDevice, o.GPUSplit, o.GPUSplitMode = 0, "", "", ""
+		o.OffloadLayers, o.Devices, o.Split, o.SplitMode = 0, "", "", ""
 		return o, p, nil
 	case placement.LevelOffload:
-		o.GPULayers = p.GPULayers
+		o.OffloadLayers = p.OffloadLayers
 	}
-	o.GPUDevice = strings.Join(p.Partition.Devices, ",")
-	o.GPUSplit = ""
+	o.Devices = strings.Join(p.Partition.Devices, ",")
+	o.Split = ""
 	if len(p.Partition.Ratios) > 1 {
 		parts := make([]string, len(p.Partition.Ratios))
 		for i, r := range p.Partition.Ratios {
 			parts[i] = strconv.FormatUint(r, 10)
 		}
-		o.GPUSplit = strings.Join(parts, ",")
-	} else if o.GPUSplitMode == "row" {
-		o.GPUSplitMode = "" // one device needs no split
+		o.Split = strings.Join(parts, ",")
+	} else if o.SplitMode == "row" {
+		o.SplitMode = "" // one device needs no split
 	}
 	return o, p, nil
 }
@@ -163,7 +163,7 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	if len(mem) == 0 {
 		return nil
 	}
-	p := &PlacementStatus{SplitMode: o.GPUSplitMode, Split: o.GPUSplit, GPULayers: o.GPULayers}
+	p := &PlacementStatus{SplitMode: o.SplitMode, Split: o.Split, OffloadLayers: o.OffloadLayers}
 	if len(mem) > 1 && p.SplitMode == "" {
 		p.SplitMode = "layer"
 	}
@@ -172,7 +172,7 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 		size = uint64(st.Size())
 	}
 	d := estimateDemand(size, spec, o)
-	ratios, err := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
+	ratios, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers)
 	if err != nil || len(ratios) != len(mem) {
 		ratios = nil
 	}

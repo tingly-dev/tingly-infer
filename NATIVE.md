@@ -7,11 +7,11 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 回调返回错误会停止解码。最终 Result 包含全文、调用、用量和停止原因，流式调用方不要重复输出全文。
 同一个 Runtime 的 Handler 和 Chat 共享排队与并发额度。停止接收请求后在回调外调用 Close，等待在途调用退出。
 
-[推理观测](.design/observability.md)提供单请求采样和累计指标。原生自动装载使用 `GPULayers: infer.AutoMetal`，见 [Metal 与 KV 预算](.design/metal.md)。
+[推理观测](.design/observability.md)提供单请求采样和累计指标。原生自动装载使用 `OffloadLayers: infer.AutoMetal`，见 [Metal 与 KV 预算](.design/metal.md)。
 
 ## llama.cpp
 
-Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 GPULayers、GPUDevice 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
+Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 OffloadLayers、Devices 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
 自持 `llama` 绑定在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
 SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。

@@ -49,17 +49,17 @@ func run() error {
 	}
 	opts := infer.CPUOptions{Backend: "llama", Library: dir}
 	if *device == "metal" {
-		opts.GPULayers = infer.AutoMetal
+		opts.OffloadLayers = infer.AutoMetal
 	} else if *device != "cpu" {
-		devices, err := infer.LlamaGPUs(dir)
+		devices, err := infer.LlamaDevices(dir)
 		if err != nil {
 			return err
 		}
-		opts.GPUDevice, err = profile.Device(*device, "", devices)
+		opts.Devices, err = profile.Device(*device, "", devices)
 		if err != nil {
 			return err
 		}
-		opts.GPULayers = -1
+		opts.OffloadLayers = -1
 	}
 	r, err := infer.Open(*file, opts)
 	if err != nil {

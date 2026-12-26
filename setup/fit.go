@@ -20,7 +20,7 @@ type DeviceFit struct {
 	// memory figures).
 	Level infer.FitLevel
 	// Placement is the recommended layout: devices, split ratios and GPU
-	// layers. GPULayers is 0 with a Fraction when the layer count is unknown
+	// layers. OffloadLayers is 0 with a Fraction when the layer count is unknown
 	// before installation.
 	Placement infer.Placement
 	Devices   []infer.Device
@@ -218,7 +218,7 @@ func (r *Result) DeviceFit(host Host) (DeviceFit, error) {
 		}
 	}
 	spec := model.Spec{KV: desc.KV, Info: model.Info{Projector: model.Component{Size: projector}}}
-	o := runtimepkg.CPUOptions{Context: min(model.DefaultContext, max(desc.Context, 128)), Parallel: 1, GPULayers: -1}
+	o := runtimepkg.CPUOptions{Context: min(model.DefaultContext, max(desc.Context, 128)), Parallel: 1, OffloadLayers: -1}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 	return fitDevices(runtimepkg.Demand(c, desc.KV.Blocks), host, placement.Policy{NoEvict: true}), nil
 }

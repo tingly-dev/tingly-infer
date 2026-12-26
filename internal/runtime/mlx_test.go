@@ -72,7 +72,7 @@ func TestMLXOptionValidation(t *testing.T) {
 		{name: "lora", edit: func(o *CPUOptions) {
 			o.Adapters = []backend.LoRA{{Name: "a", Path: "/a", SHA256: strings.Repeat("0", 64)}}
 		}, want: "LoRA"},
-		{name: "gpu layers", edit: func(o *CPUOptions) { o.GPULayers = -1 }, want: "llama backend"},
+		{name: "offload layers", edit: func(o *CPUOptions) { o.OffloadLayers = -1 }, want: "llama backend"},
 		{name: "isolation", edit: func(o *CPUOptions) { o.Isolation = &Isolation{} }, want: ""},
 		{name: "pinned", cfg: func(c *ModelConfig) { c.PinnedOnly = true }, want: "pinned"},
 		{name: "gguf path", cfg: func(c *ModelConfig) { c.Path = filepath.Join(dir, "config.json") }, want: "directory"},

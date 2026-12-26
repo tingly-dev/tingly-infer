@@ -62,7 +62,7 @@ flowchart TB
 
 ### 4.1 设备提供者（放置与 Fit）
 
-**今天的接缝 [已核]**：`Manager` 有可替换字段 `gpus func(lib string) ([]llamacpp.LlamaGPU, error)` 和隔离模式下的 `probe func(lib, iso)`（[manager.go](../internal/runtime/manager.go)），`place` 只消费 `LlamaGPU{Name, Backend, FreeBytes, TotalBytes}`（[placement.go](../internal/runtime/placement.go)）。V0 已填这个钩子：`internal/vdevice.LlamaGPUs(sim, node)` 返回该节点当前存活的非 CPU 设备（引擎名、后端、描述），`FreeBytes = Memory − Reserved − 已分配 − 外部占用`（统一内存/集显再与主机可用取小）。不改运行时接口，`placement_test.go` 的 `fakeGPUs` 已由它替代。
+**今天的接缝 [已核]**：`Manager` 有可替换字段 `devices func(lib string) ([]llamacpp.Device, error)` 和隔离模式下的 `probe func(lib, iso)`（[manager.go](../internal/runtime/manager.go)），`place` 只消费 `Device{Name, Backend, FreeBytes, TotalBytes}`（[placement.go](../internal/runtime/placement.go)）。V0 已填这个钩子：`internal/vdevice.LlamaDevices(sim, node)` 返回该节点当前存活的非 CPU 设备（引擎名、后端、描述），`FreeBytes = Memory − Reserved − 已分配 − 外部占用`（统一内存/集显再与主机可用取小）。不改运行时接口，`placement_test.go` 的 `fakeGPUs` 已由它替代。
 
 **multi-gpu P0 落地后**：规划器改吃 `Topology` 快照，提供者接口按 [§3.7](multi-gpu.md#37-go-类型草案) 为 `Name() / Topology(ctx) / Watch(ctx)`。V0 的 `Sim.Topology()` 已经按该形状输出（`Epoch`、`Nodes`、含 CPU 的 `Devices`、`Links`），届时只需一个薄适配：`Name()` 返回 `vdevice`，`Watch` 在纪元变化时通知。
 
@@ -251,7 +251,7 @@ faults:
   - {kind: device-lost, device: CUDA1, at: 10m}
 `))
 synctest.Test(t, func(t *testing.T) {
-    gpus := newSimGPUs(t, sc) // Manager.gpus = internal/vdevice.LlamaGPUs(sim, "")
+    gpus := newSimDevices(t, sc) // Manager.devices = internal/vdevice.LlamaDevices(sim, "")
     m := placementManager(t, gpus, sizes, configs...) // 假 llama 加载向 Sim 分配估算值
     a, b := use("a"), use("b")       // 一卡一个
     big := use("big")                // a、b 被占用无可驱逐：降级为两卡部分卸载（Level offload）
@@ -301,7 +301,7 @@ synctest.Test(t, func(t *testing.T) {
 | 包 | 公开？ | 内容 |
 |---|---|---|
 | `vdevice` | **公开，实验性** | 场景规格：`Scenario/Node/Device/Allocator/Link/Fault`、单位类型 `Bytes/Rate/Duration`、`Load/LoadFile`（严格 YAML/JSON，`extends` 内置 profile）、`Validate`；内置 profile（embed）`Profiles/Profile/MustProfile`；**模拟状态** `Sim`（`New/Alloc/Inject/Topology/Device/Host/Epoch/Trace/WriteTrace`）与快照类型 `Topology/NodeState/DeviceState/LinkState`、`Event`、`OOMError/ErrOutOfMemory/ErrDeviceLost`。只依赖标准库与 `go.yaml.in/yaml/v3`（`TestImportBoundary` 锁定），Infer 的测试可直接用它预演硬件、注入故障与断言轨迹（TB 用法暂缓，决策 8）。 |
-| `internal/vdevice` | 内部 | 运行时接缝的适配：`LlamaGPUs(sim, node)` 替代 `Manager.gpus`/`probe`，`Probe(sim, node)` 实现 `memory.Probe`，`PlacementDevices(sim, node)` 给规划器；进程级 `Shared(ref)`/`Register(ref, sim)`；V3 增加 Topology 提供者适配。 |
+| `internal/vdevice` | 内部 | 运行时接缝的适配：`LlamaDevices(sim, node)` 替代 `Manager.devices`/`probe`，`Probe(sim, node)` 实现 `memory.Probe`，`PlacementDevices(sim, node)` 给规划器；进程级 `Shared(ref)`/`Register(ref, sim)`；V3 增加 Topology 提供者适配。 |
 | `setup` | 公开 | `HostFromVDevice(sim, node)` 把一个模拟节点变成 `setup.Host`，`DeviceSourceVDevice` 标记设备来源。目前用于 Infer 测试；TB 预演用途暂缓（决策 8）。 |
 | `internal/backend/sim` | 内部（V1 已实现） | 模拟引擎：`backend.Engine`、`Decode` 时序、模拟 `cache.State`（含 Offloader）、代价模型 `cost.go`；V2 加 `stepExecutor` 合批与 `Responder`。 |
 | 根包 `infer` | 公开 | `CPUOptions.VDevice`（别名自运行时）与 `RegisterVDevice(name, sim)`（Go 调用方登记自己的 `Sim`；面向 TB 宿主的用法暂缓，决策 8）。 |
@@ -318,7 +318,7 @@ synctest.Test(t, func(t *testing.T) {
 1. **定位**：包可以对外，但标注为**实验性、不承诺稳定**；godoc 与本文都写明。（用户确认；使用范围见决策 8）
 2. **包放置**：采用公开 `vdevice` + `internal/vdevice` + `internal/backend/sim`。对外有用的部分可以公开：模拟状态 `Sim` 本身只依赖标准库，因此放在公开包，Go 调用方不经运行时也能预演与断言；运行时接缝的适配留在内部。（用户确认）
 3. **与 multi-gpu §3.6 对齐**：vdevice 是提供者 `vdevice`；设备 ID `<node>/vdevice/<stable>`，单节点为 `local`；`Kind` 报告被模拟的硬件类型，模拟身份由 `Provider` 表达（建议从 §3.7 草案删去 `virtual` 类型）；链路 `Source` 为 `simulated`；设备丢失/恢复推进纪元。
-4. **推进**：V0 立即开工，与 multi-gpu P0 并行，只使用现有测试接缝（`Manager.gpus/probe/open`、`configureMemoryPressure` 的 probe 参数），不改 `placement.go` 与 `setup` 的现有逻辑（只新增 `setup.HostFromVDevice`），避免与单机放置修复线程（#187，已先合并）冲突。
+4. **推进**：V0 立即开工，与 multi-gpu P0 并行，只使用现有测试接缝（`Manager.devices/probe/open`、`configureMemoryPressure` 的 probe 参数），不改 `placement.go` 与 `setup` 的现有逻辑（只新增 `setup.HostFromVDevice`），避免与单机放置修复线程（#187，已先合并）冲突。
 5. **故障生效方式**：惰性生效（Sim 每次被调用时先应用到期故障），轨迹记录计划时间；不起后台 goroutine，synctest 下天然确定。未支持的故障类型在校验时报错。
 6. **模拟引擎扮演 llama.cpp（V1）**：不新增 `backend: sim` 的配置分支，而是 `VDevice` 让实例走 llama 的全部校验与放置，只把 `llamacpp.Load` 换成 `sim.Load`；`Engine.Backend` 报 `sim`。理由：llama 路径上与设备相关的规则（并行需合批、KV 量化、会话需要序列管理、自动放置）正是要验证的对象，另起一个后端名会让这些分支在模拟下失效。
 7. **设备时间线放在公开 `Sim`**：`Sim.Occupy(devices, d)` 让共享设备的工作串行，`Scale` 应用 `timeScale`；代价模型（roofline）放在 `internal/backend/sim`，因为它依赖模型元数据。
@@ -328,7 +328,7 @@ synctest.Test(t, func(t *testing.T) {
 
 | 阶段 | 内容 | 完成标志 | 依赖 |
 |---|---|---|---|
-| **V0 设备与内存（已完成）** | 公开 `vdevice`：场景类型、单位、严格加载与 `extends`、8 个内置 profile、`Sim`（分配器真相、统一内存共享主机、5 类故障、两种触发、`for` 撤销、纪元、Topology 快照、JSONL 轨迹）；`internal/vdevice` 的 `LlamaGPUs`/`Probe` 适配；`setup.HostFromVDevice`；`fakeGPUs` 替换为 Sim | 原放置测试通过；新增 2×4090 上“占用时降级为两卡部分卸载 → 丢卡 → 驱逐后单卡重新放置”的 Manager 测试与压力卸载测试（基于 #187 的共享规划器）；synctest 下两次运行轨迹一致并与黄金文件（`vdevice/testdata`、`internal/runtime/testdata`）一致 | 无 |
+| **V0 设备与内存（已完成）** | 公开 `vdevice`：场景类型、单位、严格加载与 `extends`、8 个内置 profile、`Sim`（分配器真相、统一内存共享主机、5 类故障、两种触发、`for` 撤销、纪元、Topology 快照、JSONL 轨迹）；`internal/vdevice` 的 `LlamaDevices`/`Probe` 适配；`setup.HostFromVDevice`；`fakeGPUs` 替换为 Sim | 原放置测试通过；新增 2×4090 上“占用时降级为两卡部分卸载 → 丢卡 → 驱逐后单卡重新放置”的 Manager 测试与压力卸载测试（基于 #187 的共享规划器）；synctest 下两次运行轨迹一致并与黄金文件（`vdevice/testdata`、`internal/runtime/testdata`）一致 | 无 |
 | **V1 模拟引擎（已完成）** | `internal/backend/sim`：roofline 时序、设备时间线排队、模拟 State（前缀/会话命中缩短预填充、KV 卸载载荷）、账本扣费、真实占用与 OOM 回滚、DeviceMemory、加载时间；`CPUOptions.VDevice`、`-vdevice`、`spec.runtime.vdevice`、`infer.RegisterVDevice`；`script/limit --vdevice`；#187 的规划器层级与 Manager 回退顺序在 profile 上的测试（`internal/placement/profiles_test.go`、`internal/runtime/vdevice_engine_test.go`），含 OOM 与丢卡 | 引擎单测（synctest 精确时长）；limit 在 2×4090 上 5/6 通过（memory 的磁盘溢出见证见 §9.2）；Manager 在 2×4090、3090+4060 上的回退顺序、OOM 回滚、丢卡后重新放置 | V0 |
 | **V2 故障与合批** | 合批收益（`stepExecutor` 或引擎内步合并）；`slowLink`/`throttle`/`slowLoad`/`workerCrash`/`workerHang`；隔离 worker 运行 sim（真实崩溃/卡死）；模拟模式下内存压力读 `Sim` 主机内存；输出长度分布；limit 新场景（multi-model、device-lost、oom-recovery、pressure-evict）与 soak 故障脚本；`expect` 断言与 `vdevice run` | 设备丢失/OOM/worker 崩溃三条恢复路径有可重复测试；soak 1 小时（scaled）无泄漏 | V1 |
 | **V3 接入统一抽象** | 实现 multi-gpu 的 Topology Provider（纪元、链路）；Manager 响应纪元失效；DeviceFit（`setup.Plan`）的表驱动测试改用 profile；部分卸载/专家下放的 CPU 段时序（TB 开发模式与 UI/e2e 暂缓，决策 8） | 规划器 Fit 六档在各 profile 下有表驱动测试 | multi-gpu P0/P1 |

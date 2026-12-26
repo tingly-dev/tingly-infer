@@ -48,8 +48,8 @@ func simManager(t *testing.T, sim *vdevice.Sim, sizes map[string]int64, configs 
 	m := &Manager{models: map[string]*service{}, open: loadEndpoint}
 	for i := range configs {
 		configs[i].Options.VDevice = ref
-		if configs[i].Options.GPULayers == 0 {
-			configs[i].Options.GPULayers = -1
+		if configs[i].Options.OffloadLayers == 0 {
+			configs[i].Options.OffloadLayers = -1
 		}
 		if configs[i].Options.Context == 0 {
 			configs[i].Options.Context = 512
@@ -83,7 +83,7 @@ func TestVDeviceFallbackOrder(t *testing.T) {
 		}
 
 		res, small, err := simChat(m, "small")
-		if err != nil || res.CompletionTokens != 16 || level("small") != "device" || m.Status()["small"].Runtime.GPUDevice != "CUDA1" {
+		if err != nil || res.CompletionTokens != 16 || level("small") != "device" || m.Status()["small"].Runtime.Devices != "CUDA1" {
 			t.Fatalf("small: %+v %v level %s", res, err, level("small"))
 		}
 		// pair needs both cards; the idle small model is evicted first.
@@ -122,7 +122,7 @@ func TestVDeviceHeterogeneousSplit(t *testing.T) {
 		m, _ := simManager(t, sim, map[string]int64{"fits": 16 * gib, "split": 24 * gib},
 			ModelConfig{ID: "fits"}, ModelConfig{ID: "split"})
 		defer m.Close()
-		if _, _, err := simChat(m, "fits"); err != nil || m.Status()["fits"].Runtime.GPUDevice != "CUDA0" {
+		if _, _, err := simChat(m, "fits"); err != nil || m.Status()["fits"].Runtime.Devices != "CUDA0" {
 			t.Fatal("fits belongs on the 3090", err, m.Status()["fits"].Runtime)
 		}
 		if err := m.Unload("fits"); err != nil {
@@ -132,14 +132,14 @@ func TestVDeviceHeterogeneousSplit(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := m.Status()["split"]
-		parts := strings.Split(s.Runtime.GPUSplit, ",")
+		parts := strings.Split(s.Runtime.Split, ",")
 		if s.Placement.Level != "multi-device" || len(parts) != 2 {
 			t.Fatalf("%+v %+v", s.Runtime, s.Placement)
 		}
 		big, _ := strconv.Atoi(parts[0])
 		little, _ := strconv.Atoi(parts[1])
-		if s.Runtime.GPUDevice != "CUDA0,CUDA1" || big < 2*little {
-			t.Fatalf("split %s over %s should favour the 3090", s.Runtime.GPUSplit, s.Runtime.GPUDevice)
+		if s.Runtime.Devices != "CUDA0,CUDA1" || big < 2*little {
+			t.Fatalf("split %s over %s should favour the 3090", s.Runtime.Split, s.Runtime.Devices)
 		}
 	})
 }
@@ -164,7 +164,7 @@ func TestVDeviceOOMAndDeviceLoss(t *testing.T) {
 			t.Fatal("failed load leaked", d.UsedBytes)
 		}
 		// b fits CUDA1 even with the inflated allocator.
-		if _, _, err := simChat(m, "b"); err != nil || m.Status()["b"].Runtime.GPUDevice != "CUDA1" {
+		if _, _, err := simChat(m, "b"); err != nil || m.Status()["b"].Runtime.Devices != "CUDA1" {
 			t.Fatal(err, m.Status()["b"].Runtime)
 		}
 		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "CUDA1"}); err != nil {
@@ -174,7 +174,7 @@ func TestVDeviceOOMAndDeviceLoss(t *testing.T) {
 			t.Fatal("requests on a lost card should fail", err)
 		}
 		// a now only sees CUDA0, whose allocator is exact.
-		if _, _, err := simChat(m, "a"); err != nil || m.Status()["a"].Runtime.GPUDevice != "CUDA0" {
+		if _, _, err := simChat(m, "a"); err != nil || m.Status()["a"].Runtime.Devices != "CUDA0" {
 			t.Fatal(err, m.Status()["a"].Runtime)
 		}
 	})

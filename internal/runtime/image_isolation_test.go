@@ -265,7 +265,7 @@ func TestIsolatedImageVRAMBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := isolatedImageOptions(time.Minute)
-	o.GPUDevice, o.VRAM = "CUDA0", budget
+	o.Devices, o.VRAM = "CUDA0", budget
 	ep := openFakeIsolatedImageWith(t, o)
 	if used := budget.Remaining("CUDA0"); used >= 8192 {
 		t.Fatalf("no reservation: %d", used)

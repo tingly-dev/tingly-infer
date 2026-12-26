@@ -94,7 +94,7 @@ func TestPlanDeviceFitTiers(t *testing.T) {
 		if plan.Device.Level != tc.level || plan.Fit.Verdict != tc.verdict || !plan.Device.Estimated || plan.Fit.Summary == "" {
 			t.Errorf("%s: device %+v fit %+v", tc.name, plan.Device, plan.Fit)
 		}
-		if tc.level == infer.FitOffload && (plan.Device.Placement.Fraction <= 0 || plan.Device.Placement.Fraction >= 1 || plan.Device.Placement.GPULayers != 0) {
+		if tc.level == infer.FitOffload && (plan.Device.Placement.Fraction <= 0 || plan.Device.Placement.Fraction >= 1 || plan.Device.Placement.OffloadLayers != 0) {
 			t.Errorf("%s: offload without a layer count reports a fraction: %+v", tc.name, plan.Device.Placement)
 		}
 	}
@@ -138,8 +138,8 @@ func TestModelConfigRequestsGPU(t *testing.T) {
 			Runtimes: []RuntimeResult{{Runtime: RuntimeLlama, Target: tc.target, Dir: "/lib/llama", State: StateInstalled}},
 		}
 		cfg, err := r.ModelConfig("")
-		if err != nil || cfg.Options.GPULayers != tc.layers {
-			t.Errorf("%s: GPULayers %d, want %d (%v)", tc.target, cfg.Options.GPULayers, tc.layers, err)
+		if err != nil || cfg.Options.OffloadLayers != tc.layers {
+			t.Errorf("%s: OffloadLayers %d, want %d (%v)", tc.target, cfg.Options.OffloadLayers, tc.layers, err)
 		}
 	}
 }

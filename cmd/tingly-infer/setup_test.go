@@ -499,11 +499,11 @@ func TestRenderServiceGPULayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := cat.Get("qwen2.5-0.5b")
-	if s := renderService(m, "/lib/cpu", "", 0); strings.Contains(s, "gpuLayers") {
+	if s := renderService(m, "/lib/cpu", "", 0); strings.Contains(s, "offloadLayers") {
 		t.Fatal(s)
 	}
 	s := renderService(m, "/lib/cuda", "", -1)
-	if !strings.Contains(s, "    library: /lib/cuda\n    context: 2048\n    gpuLayers: -1\n  resources:") {
+	if !strings.Contains(s, "    library: /lib/cuda\n    context: 2048\n    offloadLayers: -1\n  resources:") {
 		t.Fatal(s)
 	}
 	path := filepath.Join(t.TempDir(), "service.yaml")

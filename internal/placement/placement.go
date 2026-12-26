@@ -138,9 +138,9 @@ type Placement struct {
 	Level     Level     `json:"level"`
 	Partition Partition `json:"partition"`
 	Shares    []uint64  `json:"shares_mib,omitempty"` // estimated MiB per device
-	// GPULayers is -1 for every layer, N for partial offload with a known
+	// OffloadLayers is -1 for every layer, N for partial offload with a known
 	// layer count, and 0 on the CPU or when the layer count is unknown.
-	GPULayers int `json:"gpu_layers"`
+	OffloadLayers int `json:"offload_layers"`
 	// Fraction of the layer-following weights on devices: 1 full, 0 CPU.
 	Fraction float64 `json:"fraction"`
 	// HostMiB estimates weights left in host memory.
@@ -230,7 +230,7 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 			if d.Total() <= group[0].FreeMiB {
 				return Placement{
 					Level: LevelDevice, Partition: Partition{Kind: "none", Devices: []string{group[0].Name}},
-					Shares: []uint64{d.Total()}, GPULayers: -1, Fraction: 1,
+					Shares: []uint64{d.Total()}, OffloadLayers: -1, Fraction: 1,
 				}, nil
 			}
 			if !multi {
@@ -247,7 +247,7 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 				if n == 0 || room < split {
 					continue
 				}
-				pl := Placement{Level: LevelMultiDevice, Partition: Partition{Kind: "layer"}, GPULayers: -1, Fraction: 1}
+				pl := Placement{Level: LevelMultiDevice, Partition: Partition{Kind: "layer"}, OffloadLayers: -1, Fraction: 1}
 				for _, g := range group[:n+1] {
 					if g.FreeMiB <= d.WorkspaceMiB {
 						continue
@@ -357,7 +357,7 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Plac
 				if n == 0 {
 					continue
 				}
-				pl.GPULayers = int(n)
+				pl.OffloadLayers = int(n)
 				layered = d.LayeredMiB(int(n))
 				pl.Fraction = float64(n) / float64(l)
 			} else {

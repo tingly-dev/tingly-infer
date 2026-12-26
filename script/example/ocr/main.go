@@ -201,18 +201,18 @@ func transcribe(weights, mmproj, lib, device, image, prompt string, maxTokens, c
 	opts := infer.CPUOptions{Backend: "llama", Library: dir, MMProj: mmproj, Context: contextSize}
 	switch device {
 	case "metal":
-		opts.GPULayers = infer.AutoMetal
+		opts.OffloadLayers = infer.AutoMetal
 	case "cpu":
 	default:
-		devices, err := infer.LlamaGPUs(dir)
+		devices, err := infer.LlamaDevices(dir)
 		if err != nil {
 			return err
 		}
-		opts.GPUDevice, err = profile.Device(device, "", devices)
+		opts.Devices, err = profile.Device(device, "", devices)
 		if err != nil {
 			return err
 		}
-		opts.GPULayers = -1
+		opts.OffloadLayers = -1
 	}
 	r, err := infer.Open(weights, opts)
 	if err != nil {

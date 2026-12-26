@@ -6,18 +6,18 @@ import (
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
-// LlamaGPU describes a local GGML device. Memory is a snapshot before loading.
-type LlamaGPU struct {
+// Device describes a local GGML device. Memory is a snapshot before loading.
+type Device struct {
 	Name                  string
 	Backend               string
 	Description           string
 	FreeBytes, TotalBytes uint64
 }
 
-// LlamaGPUs loads the trusted library used by Load and enumerates its local
+// Devices loads the trusted library used by Load and enumerates its local
 // GPU and integrated-GPU devices. RPC devices are excluded: offloading across
 // a network backend is not part of the placement and ledger model.
-func LlamaGPUs(lib string) ([]LlamaGPU, error) {
+func Devices(lib string) ([]Device, error) {
 	l, err := OpenLibrary(lib)
 	if err != nil {
 		return nil, err
@@ -26,7 +26,7 @@ func LlamaGPUs(lib string) ([]LlamaGPU, error) {
 	if err != nil {
 		return nil, err
 	}
-	var devices []LlamaGPU
+	var devices []Device
 	for _, d := range all {
 		if d.Type != llamabind.DeviceTypeGPU && d.Type != llamabind.DeviceTypeIGPU {
 			continue
@@ -34,7 +34,7 @@ func LlamaGPUs(lib string) ([]LlamaGPU, error) {
 		if strings.EqualFold(d.Backend, "RPC") {
 			continue
 		}
-		devices = append(devices, LlamaGPU{
+		devices = append(devices, Device{
 			Name: d.Name, Backend: d.Backend, Description: d.Description,
 			FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes,
 		})

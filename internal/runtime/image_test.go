@@ -570,20 +570,20 @@ func TestImageReplicaKeepsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := CPUOptions{GPUDevice: "CUDA0", VRAM: budget}
+	base := CPUOptions{Devices: "CUDA0", VRAM: budget}
 	zero := 0
-	o, err := imageOptions(imageReplica(base, Replica{GPULayers: &zero}))
+	o, err := imageOptions(imageReplica(base, Replica{OffloadLayers: &zero}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.VRAM != budget || o.GPUDevice != "CUDA0" || o.GPUSplit != "" {
+	if o.VRAM != budget || o.Devices != "CUDA0" || o.Split != "" {
 		t.Fatalf("budget cleared: %+v", o)
 	}
-	o, err = imageOptions(imageReplica(base, Replica{GPUDevice: "CUDA1", GPUSplit: "2"}))
+	o, err = imageOptions(imageReplica(base, Replica{Devices: "CUDA1", Split: "2"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.GPUDevice != "CUDA1" || o.GPUSplit != "2" || o.VRAM != budget {
+	if o.Devices != "CUDA1" || o.Split != "2" || o.VRAM != budget {
 		t.Fatalf("placement override: %+v", o)
 	}
 }

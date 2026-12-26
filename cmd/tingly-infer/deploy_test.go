@@ -249,7 +249,7 @@ func TestValidateBadBudget(t *testing.T) {
 kind: InferenceService
 metadata: {name: test}
 spec:
-  runtime: {library: none, gpuLayers: -1}
+  runtime: {library: none, offloadLayers: -1}
   resources: {vramMiB: 4096}
   models:
     - id: qwen
@@ -278,7 +278,7 @@ func TestValidateReplicasWithPlacement(t *testing.T) {
 kind: InferenceService
 metadata: {name: test}
 spec:
-  runtime: {gpuLayers: -1, context: 512}
+  runtime: {offloadLayers: -1, context: 512}
   models:
     - id: qwen
       path: qwen.gguf

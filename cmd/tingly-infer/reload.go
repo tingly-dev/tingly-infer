@@ -88,7 +88,7 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
 	fs.Uint64Var(&s.budget, "vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
 	fs.Uint64Var(&s.contextCost, "vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
-	fs.IntVar(&opts.GPULayers, "gpu-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
+	fs.IntVar(&opts.OffloadLayers, "offload-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
 	fs.IntVar(&opts.Sessions, "sessions", 0, "max idle and active KV sessions per model (0 disables)")
 	fs.IntVar(&opts.Parallel, "parallel", 1, "concurrent requests per model (llama GPU concurrency requires -batch)")
 	fs.IntVar(&opts.Queue, "queue", 0, "maximum waiting requests per model")
@@ -252,19 +252,19 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	opts := s.base
 	opts.Context, opts.Parallel, opts.Queue, opts.QueueTimeout = o.Context, o.Parallel, o.Queue, o.QueueTimeout
 	opts.Batch, opts.BatchTokens, opts.Sessions, opts.SessionTTL = o.Batch, o.BatchTokens, o.Sessions, o.SessionTTL
-	opts.GPULayers, opts.KVType = o.GPULayers, o.KVType
+	opts.OffloadLayers, opts.KVType = o.OffloadLayers, o.KVType
 	if opts.Isolation, err = isolation(next.isolation, next.hangTimeout); err != nil {
 		return nil, 0, next.reload, err
 	}
-	if opts.Backend != "llama" && opts.GPULayers != 0 {
-		return nil, 0, next.reload, errors.New("GPU layer controls require a llama.cpp library")
+	if opts.Backend != "llama" && opts.OffloadLayers != 0 {
+		return nil, 0, next.reload, errors.New("device offload controls require a llama.cpp library")
 	}
 	if opts.VRAM != nil {
-		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
-			opts.GPULayers = -1
+		if opts.OffloadLayers == infer.AutoMetal && !explicit["offload-layers"] {
+			opts.OffloadLayers = -1
 		}
-		if opts.GPULayers == 0 {
-			return nil, 0, next.reload, errors.New("VRAM budget requires gpuLayers")
+		if opts.OffloadLayers == 0 {
+			return nil, 0, next.reload, errors.New("VRAM budget requires offloadLayers")
 		}
 	}
 	configs, err := resolveModels(s.path, entries, opts, next.pinned)

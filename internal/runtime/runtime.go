@@ -11,7 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/tingly-dev/tingly-infer/internal/device/metal"
+	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -159,10 +159,10 @@ func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	return m.endpoint, nil
 }
 
-// GPUOffload reports the selected llama device and requested layer budget.
+// Offload reports the selected llama device and requested layer budget.
 // It does not measure per-tensor placement or physical memory residency.
-func (r *Runtime) GPUOffload() (device string, layers int) {
-	return r.ep.gpuDevice, r.ep.gpuLayers
+func (r *Runtime) Offload() (device string, layers int) {
+	return r.ep.deviceNames, r.ep.offloadLayers
 }
 
 func (r *Runtime) Capabilities() Capabilities { return r.ep.caps }
@@ -251,7 +251,7 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	var plan metal.Plan
 	var release func()
 	started := time.Now()
-	if opts.GPULayers == metal.Auto {
+	if opts.OffloadLayers == metal.Auto {
 		plan, release, err = planMetal(path, spec, &opts)
 		if err != nil {
 			return nil, err
@@ -259,9 +259,9 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	}
 	opts.stage("plan", time.Since(started), false)
 	config := opts.config()
-	config.GPUWeightMiB = plan.GPUWeights
-	if config.GPUWeightMiB == 0 {
-		config.GPUWeightMiB = mib(partialWeightBytes(path, spec, opts))
+	config.DeviceWeightMiB = plan.GPUWeights
+	if config.DeviceWeightMiB == 0 {
+		config.DeviceWeightMiB = mib(partialWeightBytes(path, spec, opts))
 	}
 	config.Projector = opts.MMProj
 	started = time.Now()

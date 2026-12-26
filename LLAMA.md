@@ -99,17 +99,17 @@ GPU 能力取决于加载的 GGML 动态库与本机驱动。CPU 发行包不包
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
-./tingly-infer -lib "$YZMA_LIB" -list-gpus
+./tingly-infer -lib "$YZMA_LIB" -list-devices
 ./tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
-  -gpu-device CUDA0 -gpu-layers 12
+  -devices CUDA0 -offload-layers 12
 ```
 
 | Worker 参数 | TB 启动环境 | 语义 |
 |---|---|---|
 | -lib | TINGLY_INFER_LIB | 可信 llama.cpp 动态库目录 |
-| -gpu-layers | TINGLY_INFER_GPU_LAYERS | -2 [Metal 自动规划](.design/metal.md)，0 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
-| -gpu-device | TINGLY_INFER_GPU_DEVICE | 精确匹配设备名，省略时选第一个本机 GPU。按需加载模式（-lazy、-keep-alive、-models、-config）省略时按空闲显存自动选卡。指定设备需要非零层数 |
-| -gpu-split-mode | 未开放 | 多卡切分方式，layer（默认）或 row。row 由 llama.cpp 按行切分矩阵，需要多卡或自动选卡 |
+| -offload-layers | TINGLY_INFER_OFFLOAD_LAYERS | -2 [Metal 自动规划](.design/metal.md)，0 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
+| -devices | TINGLY_INFER_DEVICES | 精确匹配设备名，省略时选第一个本机 GPU。按需加载模式（-lazy、-keep-alive、-models、-config）省略时按空闲显存自动选卡。指定设备需要非零层数 |
+| -split-mode | 未开放 | 多卡切分方式，layer（默认）或 row。row 由 llama.cpp 按行切分矩阵，需要多卡或自动选卡 |
 | -vram-mib | TINGLY_INFER_VRAM_MIB | 单设备预留上限，和下一项同时指定 |
 | -vram-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |
 | -parallel / -batch | TINGLY_INFER_PARALLEL / TINGLY_INFER_BATCH | 并发槽数和批处理开关，默认 1 和 false |
@@ -121,8 +121,8 @@ TB 原生模式在 [注册及启动](NATIVE.md) 两步均提供环境变量。�
 
 ```sh
 export TINGLY_INFER_LIB="$YZMA_LIB"
-export TINGLY_INFER_GPU_LAYERS=-1
-export TINGLY_INFER_GPU_DEVICE=CUDA0
+export TINGLY_INFER_OFFLOAD_LAYERS=-1
+export TINGLY_INFER_DEVICES=CUDA0
 ```
 
 默认选择单个独显或集成 GPU，显式指定多个设备时启用分层，开启 KQV 和算子卸载。默认单并发。支持多序列的模型可用 -batch -parallel 2 启用动态批处理。
@@ -131,12 +131,12 @@ CPU 模式需同时取消设备、比例和层数设置。不会修改 GoInfer �
 
 ### 复验与边界
 
-- 独立服务的 /healthz 提供 gpu_device、gpu_layers_requested。原生模式使用启动日志和 Runtime.GPUOffload()。resident 仍仅描述 GoInfer 的驻留解码。
+- 独立服务的 /healthz 提供 devices、offload_layers_requested。原生模式使用启动日志和 Runtime.Offload()。resident 仍仅描述 GoInfer 的驻留解码。
 - 这些字段表示选中的设备和请求层数。实际分配取决于 GGML，检查加载日志中的 offloaded 层数、设备缓冲区和硬件监控。部分算子可能仍由 CPU 执行。采样与工具约束仍在 Go 侧。
-- GPU 主机上设置 YZMA_LIB、TINGLY_QWEN 和 TINGLY_INFER_GPU_DEVICE 后运行下列测试。未指定设备时仅验证设备缺失和拒绝路径。硬件测试需确认实际层数后，再以相同模型、提示和上下文对比 CPU 的首 token 延迟、生成速度和显存峰值。
+- GPU 主机上设置 YZMA_LIB、TINGLY_QWEN 和 TINGLY_INFER_DEVICES 后运行下列测试。未指定设备时仅验证设备缺失和拒绝路径。硬件测试需确认实际层数后，再以相同模型、提示和上下文对比 CPU 的首 token 延迟、生成速度和显存峰值。
 
 ```sh
-CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaDeviceCheckpoint$' ./internal/runtime
 ```
 
 执行以下基准可比较 CPU 与指定 GPU。未设置设备名时只测 CPU。
@@ -156,19 +156,19 @@ GoInfer 的 -tags metal 和 -backend metal 仅用于 GoInfer。下面的 llama.c
 
 ```sh
 CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
-./tingly-infer -lib "$YZMA_LIB" -list-gpus
+./tingly-infer -lib "$YZMA_LIB" -list-devices
 ```
 
 b13368 的 Metal 后端注册名为 MTL。复制第一列实际设备名，例如 MTL0。使用 Task 时运行 `task llama:check TARGET=mac`，默认自动选择，无需手填设备名。
 
 ```sh
-export TINGLY_INFER_GPU_DEVICE=MTL0
-export TINGLY_INFER_GPU_LAYERS=-1
+export TINGLY_INFER_DEVICES=MTL0
+export TINGLY_INFER_OFFLOAD_LAYERS=-1
 export TINGLY_INFER_MODEL="$TINGLY_QWEN"
 export TINGLY_INFER_LIB="$YZMA_LIB"
-CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaDeviceCheckpoint$' ./internal/runtime
 ./tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
-  -gpu-device "$TINGLY_INFER_GPU_DEVICE" -gpu-layers "$TINGLY_INFER_GPU_LAYERS"
+  -devices "$TINGLY_INFER_DEVICES" -offload-layers "$TINGLY_INFER_OFFLOAD_LAYERS"
 ```
 
 TB 原生模式可直接沿用上述四个 TINGLY_INFER 环境变量，按 [原生接入](NATIVE.md) 注册并启动，无需启动独立进程。
@@ -181,18 +181,18 @@ Apple Silicon 使用统一内存，设备枚举显示的内存值不能视为独
 
 ```sh
 task start TARGET=linux:cuda MODEL=/models/chat.gguf -- \
-  -gpu-device CUDA0,CUDA1 -gpu-split 3,2 -gpu-layers -1 \
+  -devices CUDA0,CUDA1 -split 3,2 -offload-layers -1 \
   -vram-mib 16000 -vram-context-mib 1024
 ```
 
-Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, GPUDevice:"CUDA0,CUDA1", GPUSplit:"3,2", GPULayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。
+Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, Devices:"CUDA0,CUDA1", Split:"3,2", OffloadLayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。
 
-追加 `-gpu-split-mode row`（YAML 为 placement.splitMode: row，Go 为 GPUSplitMode:"row"）改用 llama.cpp 的按行切分，比例数组含义不变。Infer 只选择 llama.cpp 已有的模式，不实现张量并行。行切分的速度依赖卡间带宽和后端实现，尚未实测。
+追加 `-split-mode row`（YAML 为 placement.splitMode: row，Go 为 SplitMode:"row"）改用 llama.cpp 的按行切分，比例数组含义不变。Infer 只选择 llama.cpp 已有的模式，不实现张量并行。行切分的速度依赖卡间带宽和后端实现，尚未实测。
 
 在有双卡的目标主机上，可用真实 Qwen2.5 Q8_0 验收。检查日志中每张卡的模型缓冲区和 KV 分配，并对照驱动报告确认分层。测试检查设备选择与生成结果，实际分布需要另行核实。
 
 ```sh
 YZMA_LIB="$PWD/lib/b13368/linux-amd64-cuda" TINGLY_QWEN="$PWD/.local/qwen.gguf" \
-  TINGLY_INFER_GPU_DEVICE=CUDA0,CUDA1 TINGLY_INFER_GPU_SPLIT=3,2 \
-  CGO_ENABLED=0 go test -v -count=1 -run '^TestLlamaGPUCheckpoint$' ./internal/runtime
+  TINGLY_INFER_DEVICES=CUDA0,CUDA1 TINGLY_INFER_SPLIT=3,2 \
+  CGO_ENABLED=0 go test -v -count=1 -run '^TestLlamaDeviceCheckpoint$' ./internal/runtime
 ```

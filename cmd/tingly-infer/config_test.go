@@ -20,7 +20,7 @@ metadata:
   labels: {env: test}
 spec:
   server: {port: 18200, timeout: 2m}
-  runtime: {library: ./lib, gpuLayers: -1, batch: false, defaultMaxTokens: 1024, contextOverflow: truncate, kvType: q8_0}
+  runtime: {library: ./lib, offloadLayers: -1, batch: false, defaultMaxTokens: 1024, contextOverflow: truncate, kvType: q8_0}
   resources: {maxLoaded: 1}
   routing: {cacheWeight: 3, pinWeight: 1}
   models:
@@ -75,7 +75,7 @@ func configFlags() *flag.FlagSet {
 	fs.Int("batch-tokens", 0, "")
 	fs.Int("sessions", 0, "")
 	fs.Duration("session-ttl", 0, "")
-	fs.Int("gpu-layers", 0, "")
+	fs.Int("offload-layers", 0, "")
 	fs.Var(kvTypeValue{kv}, "kv-type", "")
 	fs.String("isolation", "", "")
 	fs.Duration("worker-hang-timeout", 0, "")
@@ -110,28 +110,28 @@ func TestConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "gpu-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "context-overflow": "truncate", "route-cache-weight": "3", "route-pin-weight": "1", "kv-type": "q8_0"} {
+	for k, want := range map[string]string{"port": "18100", "max-loaded": "0", "lib": filepath.Join(dir, "lib"), "offload-layers": "-1", "timeout": "2m0s", "batch": "false", "default-max-tokens": "1024", "context-overflow": "truncate", "route-cache-weight": "3", "route-pin-weight": "1", "kv-type": "q8_0"} {
 		if got := fs.Lookup(k).Value.String(); got != want {
 			t.Errorf("%s = %s, want %s", k, got, want)
 		}
 	}
-	configs, err := resolveModels(path, entries, infer.CPUOptions{GPULayers: -1}, true)
+	configs, err := resolveModels(path, entries, infer.CPUOptions{OffloadLayers: -1}, true)
 	if err != nil || len(configs) != 4 {
 		t.Fatal(configs, err)
 	}
 	big, small, pool, mixed := configs[0], configs[1], configs[2], configs[3]
-	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.GPUDevice != "CUDA0,CUDA1" || big.Options.GPUSplit != "3,2" || big.Options.GPUSplitMode != "row" || !big.PinnedOnly || small.Options.GPULayers != 0 || big.Replicas != nil || big.Options.KVType != infer.KVTypeQ4_0 {
+	if big.ID != "large" || big.Path != filepath.Join(dir, "large.gguf") || !big.Preload || big.KeepAlive != 3*time.Minute || big.Options.Devices != "CUDA0,CUDA1" || big.Options.Split != "3,2" || big.Options.SplitMode != "row" || !big.PinnedOnly || small.Options.OffloadLayers != 0 || big.Replicas != nil || big.Options.KVType != infer.KVTypeQ4_0 {
 		t.Fatal(configs)
 	}
 	if len(big.Options.Adapters) != 1 || big.Options.Adapters[0].Name != "tone" || big.Options.Adapters[0].Path != filepath.Join(dir, "adapters", "tone.gguf") || len(small.Options.Adapters) != 0 {
 		t.Fatalf("adapters: %+v", big.Options.Adapters)
 	}
 	// Count alone gives automatically placed replicas: no device anywhere.
-	if len(pool.Replicas) != 2 || pool.Options.GPUDevice != "" || pool.Replicas[0].GPUDevice != "" || *pool.Replicas[1].GPULayers != -1 {
+	if len(pool.Replicas) != 2 || pool.Options.Devices != "" || pool.Replicas[0].Devices != "" || *pool.Replicas[1].OffloadLayers != -1 {
 		t.Fatal(pool)
 	}
 	r := mixed.Replicas
-	if len(r) != 3 || r[0].GPUDevice != "CUDA0" || r[1].GPUDevice != "CUDA1" || r[2].GPUDevice != "" || *r[2].GPULayers != 0 || *r[1].GPULayers != -1 {
+	if len(r) != 3 || r[0].Devices != "CUDA0" || r[1].Devices != "CUDA1" || r[2].Devices != "" || *r[2].OffloadLayers != 0 || *r[1].OffloadLayers != -1 {
 		t.Fatal(r)
 	}
 }
@@ -426,7 +426,7 @@ func TestServiceExamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(file, err)
 		}
-		if _, err := resolveModels(path, entries, infer.CPUOptions{GPULayers: -1}, false); err != nil {
+		if _, err := resolveModels(path, entries, infer.CPUOptions{OffloadLayers: -1}, false); err != nil {
 			t.Fatal(file, err)
 		}
 	}

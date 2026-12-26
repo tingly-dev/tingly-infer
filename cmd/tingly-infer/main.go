@@ -120,10 +120,10 @@ func run() error {
 	flag.BoolVar(&opts.Policy.DisableTools, "disable-tools", false, "reject tools and tool history")
 	flag.BoolVar(&opts.Policy.DisableThinking, "disable-thinking", false, "reject explicit thinking requests")
 	checkLib := flag.Bool("check-lib", false, "check llama.cpp and selected device without loading weights")
-	listGPUs := flag.Bool("list-gpus", false, "list local llama.cpp GPUs from -lib")
-	flag.StringVar(&opts.GPUDevice, "gpu-device", "", "comma-separated device names from -list-gpus (default first GPU, managed: automatic)")
-	flag.StringVar(&opts.GPUSplit, "gpu-split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
-	flag.StringVar(&opts.GPUSplitMode, "gpu-split-mode", "", "multi-device split: layer (default) or row (llama.cpp row split)")
+	listDevices := flag.Bool("list-devices", false, "list local llama.cpp devices (GPU and integrated GPU) from -lib")
+	flag.StringVar(&opts.Devices, "devices", "", "comma-separated device names from -list-devices (default first device, managed: automatic)")
+	flag.StringVar(&opts.Split, "split", "", "relative layer weights in device order, e.g. 3,2 (default equal)")
+	flag.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split: layer (default) or row (llama.cpp row split)")
 	replicas := flag.Int("replicas", 1, "instances of a single managed GGUF, routed to the least-loaded one")
 	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
 	list := flag.Bool("list-backends", false, "list compiled backends and exit")
@@ -195,7 +195,7 @@ func run() error {
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
 		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
 	}
-	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listGPUs || *list) {
+	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listDevices || *list) {
 		return errors.New("managed models require serving mode without -model-dir")
 	}
 	if *speechModel == "" && (*speechLib != "" || explicit["speech-threads"] || explicit["speech-language"] || explicit["speech-max-seconds"]) {
@@ -228,7 +228,7 @@ func run() error {
 		return errors.New("-lazy and -keep-alive require a GGUF -model")
 	}
 	if explicit["bench-suite"] {
-		if *suite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench-cache"] || explicit["bench-tokens"] {
+		if *suite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listDevices || explicit["bench-cache"] || explicit["bench-tokens"] {
 			return errors.New("-bench-suite requires a manifest without single-model or inspection flags")
 		}
 		if !explicit["bench"] {
@@ -238,7 +238,7 @@ func run() error {
 			return errors.New("-bench requires 1..10000 rounds")
 		}
 	} else if explicit["bench"] {
-		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *list || *checkLib || *listGPUs {
+		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *list || *checkLib || *listDevices {
 			return errors.New("-bench requires 1..10000 rounds, 1..8192 tokens and a single GGUF")
 		}
 		if *paired {
@@ -266,24 +266,24 @@ func run() error {
 		default:
 			return fmt.Errorf("-vdevice simulates llama.cpp and cannot run with -backend %s", opts.Backend)
 		}
-		if opts.GPULayers == 0 && !explicit["gpu-layers"] {
-			opts.GPULayers = -1
+		if opts.OffloadLayers == 0 && !explicit["offload-layers"] {
+			opts.OffloadLayers = -1
 		}
 	}
 	var libErr error
-	*lib, libErr = profile.Library(deviceProfile, *lib, opts.VDevice == "" && (*checkLib || *listGPUs || opts.GPULayers != 0 || opts.Backend == "llama"))
+	*lib, libErr = profile.Library(deviceProfile, *lib, opts.VDevice == "" && (*checkLib || *listDevices || opts.OffloadLayers != 0 || opts.Backend == "llama"))
 	if libErr != nil {
 		return libErr
 	}
-	if *listGPUs || *checkLib {
-		devices, err := infer.LlamaGPUs(*lib)
+	if *listDevices || *checkLib {
+		devices, err := infer.LlamaDevices(*lib)
 		if err != nil {
 			return err
 		}
 		if *checkLib {
 			selected := "cpu"
 			if deviceProfile != "cpu" {
-				selected, err = profile.Device(deviceProfile, opts.GPUDevice, devices)
+				selected, err = profile.Device(deviceProfile, opts.Devices, devices)
 				if err != nil {
 					return err
 				}
@@ -291,10 +291,10 @@ func run() error {
 			fmt.Printf("Loaded llama.cpp from %s (profile %s, device %s)\n", *lib, deviceProfile, selected)
 		}
 		if len(devices) == 0 {
-			fmt.Println("No local llama.cpp GPUs found")
+			fmt.Println("No local llama.cpp devices found")
 		}
-		for _, gpu := range devices {
-			fmt.Printf("%s [%s] %s (free/total MiB: %d/%d)\n", gpu.Name, gpu.Backend, gpu.Description, gpu.FreeBytes>>20, gpu.TotalBytes>>20)
+		for _, d := range devices {
+			fmt.Printf("%s [%s] %s (free/total MiB: %d/%d)\n", d.Name, d.Backend, d.Description, d.FreeBytes>>20, d.TotalBytes>>20)
 		}
 		return nil
 	}
@@ -308,7 +308,7 @@ func run() error {
 		return fmt.Errorf("context overflow policy must be %q or %q", infer.OverflowError, infer.OverflowTruncate)
 	}
 	if explicit["parity"] {
-		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listGPUs || explicit["bench"] || explicit["bench-suite"] {
+		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listDevices || explicit["bench"] || explicit["bench-suite"] {
 			return errors.New("-parity requires a YAML suite without single-model or inspection flags")
 		}
 		// A CPU build leaves -lib empty, but parity runs the llama-backed
@@ -370,26 +370,26 @@ func run() error {
 		opts.Library = *lib
 	}
 	var autoDevices []string
-	if *catalog == "" && deviceProfile != "cpu" && opts.GPULayers != 0 && opts.VDevice == "" {
+	if *catalog == "" && deviceProfile != "cpu" && opts.OffloadLayers != 0 && opts.VDevice == "" {
 		if *lib == "" {
 			return fmt.Errorf("%s profile requires -lib or YZMA_LIB with compatible llama.cpp libraries", deviceProfile)
 		}
-		devices, err := infer.LlamaGPUs(*lib)
+		devices, err := infer.LlamaDevices(*lib)
 		if err != nil {
 			return err
 		}
-		if managed && opts.GPUDevice == "" && opts.GPULayers != infer.AutoMetal {
+		if managed && opts.Devices == "" && opts.OffloadLayers != infer.AutoMetal {
 			// The Manager chooses among matching devices when each replica loads.
 			autoDevices, err = profile.Devices(deviceProfile, devices)
 		} else {
-			opts.GPUDevice, err = profile.Device(deviceProfile, opts.GPUDevice, devices)
+			opts.Devices, err = profile.Device(deviceProfile, opts.Devices, devices)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if opts.Backend != "llama" && (opts.GPULayers != 0 || opts.GPUDevice != "") {
-		return errors.New("GPU layer controls require -lib")
+	if opts.Backend != "llama" && (opts.OffloadLayers != 0 || opts.Devices != "") {
+		return errors.New("device offload controls require -lib")
 	}
 	var err error
 	// Serving-mode lifecycle hooks. closeRuntime drains shared loads and
@@ -407,11 +407,11 @@ func run() error {
 	// One ledger for every model this process serves.
 	opts.OffloadHost = infer.NewHostBudget(*hostLimit)
 	if *budget != 0 || *contextCost != 0 {
-		if opts.GPULayers == infer.AutoMetal && !explicit["gpu-layers"] {
-			opts.GPULayers = -1
+		if opts.OffloadLayers == infer.AutoMetal && !explicit["offload-layers"] {
+			opts.OffloadLayers = -1
 		}
-		if opts.GPULayers == 0 {
-			return errors.New("VRAM budget requires -gpu-layers")
+		if opts.OffloadLayers == 0 {
+			return errors.New("VRAM budget requires -offload-layers")
 		}
 		b, err := infer.NewVRAMBudget(*budget, *contextCost)
 		if err != nil {
@@ -518,7 +518,7 @@ func run() error {
 		}
 		id = m.ID()
 		if p, ok := m.MetalPlan(); ok {
-			applog.Info(context.Background(), "metal_plan", "device", m.Status().GPUDevice, "layers", p.Layers, "blocks", p.Blocks,
+			applog.Info(context.Background(), "metal_plan", "device", m.Status().Devices, "layers", p.Layers, "blocks", p.Blocks,
 				"host_mib", p.Host, "gpu_mib", p.GPU, "kv_mib", p.KV, "sequences", p.Sequences)
 		}
 		server.Handler = m.Handler()

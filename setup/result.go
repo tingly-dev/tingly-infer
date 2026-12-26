@@ -15,8 +15,8 @@ import (
 // Options, Replicas and so on) before handing it to infer.NewManager. An MLX
 // model's Path is its model directory and Options select the mlx backend
 // with the installed MLX runtime; it loads on macOS arm64 only. A llama.cpp
-// model installed with a GPU runtime requests GPU offload (GPULayers -1, or
-// infer.AutoMetal on Metal); set Options.GPULayers to 0 to force the CPU.
+// model installed with a GPU runtime requests GPU offload (OffloadLayers -1, or
+// infer.AutoMetal on Metal); set Options.OffloadLayers to 0 to force the CPU.
 func (r *Result) ModelConfig(id string) (infer.ModelConfig, error) {
 	if r == nil {
 		return infer.ModelConfig{}, errors.New("setup: nil result")
@@ -72,17 +72,17 @@ func (r *Result) ModelConfig(id string) (infer.ModelConfig, error) {
 		cfg.Path = r.Path
 		cfg.Options = infer.CPUOptions{Library: lib, MMProj: r.Projector}
 		if lib != "" {
-			cfg.Options.GPULayers = gpuLayersFor(r.runtimeProfile(RuntimeLlama))
+			cfg.Options.OffloadLayers = offloadLayersFor(r.runtimeProfile(RuntimeLlama))
 		}
 	}
 	return cfg, nil
 }
 
-// gpuLayersFor requests GPU offload for a GPU runtime: Metal plans unified
+// offloadLayersFor requests GPU offload for a GPU runtime: Metal plans unified
 // memory itself, and CUDA or Vulkan use the Manager's automatic placement
 // (one device, several devices, partial offload, then CPU). A cpu runtime
 // keeps every layer on the host.
-func gpuLayersFor(profile string) int {
+func offloadLayersFor(profile string) int {
 	switch profile {
 	case ProfileMetal:
 		return infer.AutoMetal

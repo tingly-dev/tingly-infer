@@ -961,7 +961,7 @@ CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
 
-llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。普通 CPU 构建可通过 -gpu-layers 开启 GPU 卸载。
+llama 支持多轮、流式、工具和 -model-dir。使用 GGUF 原始量化，默认每次创建独立上下文，显式会话可复用 KV，见 [.design](.design/resources.md)。普通 CPU 构建可通过 -offload-layers 开启 GPU 卸载。
 
 ### llama.cpp 绑定（自持 `llama` 包）
 
@@ -976,17 +976,17 @@ go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 
 媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）与分层 KV 卸载全部走这条路径。KV 卸载使用指纹、隔离键、主机/磁盘预算、LRU 与指标；序列状态经 `Context.StateSeqGetData`/`StateSeqSetData` 读写，恢复失败退回预填充并计数，不会报错。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）通过 `llama_chat_apply_template` 渲染。媒体请求总是重算预填充并绕过前缀缓存；LoRA 请求使用私有 KV 上下文，缓存键仍带适配器与 scale 变体。
 
-GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-gpu-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-gpu-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
+GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-devices`、`-split`、`-split-mode`、`-offload-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-offload-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
 
 > **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
 > ```sh
 > export YZMA_LIB=/path/to/b13368/<platform>-<arch>-cuda   # 或 metal
 > export TINGLY_QWEN=/path/to/model.gguf
-> go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -list-gpus
+> go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -list-devices
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
->   -gpu-layers -1 -gpu-device CUDA0 -context 512 -parallel 1
-> # CPU 回归：同一命令改用 -gpu-layers 0
+>   -offload-layers -1 -devices CUDA0 -context 512 -parallel 1
+> # CPU 回归：同一命令改用 -offload-layers 0
 > YZMA_LIB="$YZMA_LIB" TINGLY_QWEN="$TINGLY_QWEN" task parity
 > YZMA_LIB="$YZMA_LIB" go test -run 'TestDevicesSurface|TestOwnDeviceEnumerationLive' ./llama ./internal/backend/llamacpp
 > ```
@@ -1154,7 +1154,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | apiVersion、kind | 固定为 `infer.tingly.dev/v1alpha1` 和 `InferenceService`。文件由 Infer 在本地读取，无需 kubectl |
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
-| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、gpuLayers、kvType、isolation、workerHangTimeout、digestCacheFile、memoryPressure。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。memoryPressure 响应操作系统内存压力，见[操作系统内存压力](#操作系统内存压力)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
+| spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、offloadLayers、kvType、isolation、workerHangTimeout、digestCacheFile、memoryPressure。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。memoryPressure 响应操作系统内存压力，见[操作系统内存压力](#操作系统内存压力)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
 | spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
@@ -1304,7 +1304,7 @@ cd /srv/infer && ./tingly-infer validate --config service.yaml
 ./tingly-infer plan -model .local/qwen.gguf -context 2048 -parallel 2 -kv-type q8_0 -reserve-mib 8192
 
 # 服务配置中的某个模型；有库时按设备可用显存估算
-./tingly-infer plan -config config/local.yaml -model qwen -device cuda0,cuda1 -gpus 2
+./tingly-infer plan -config config/local.yaml -model qwen -devices cuda0,cuda1 -device-count 2
 
 # 生图模型：按组件文件与每百万像素工作区估算
 ./tingly-infer plan -image -model .local/sd_turbo-f16-q8_0.gguf -reserve-mib 8192
@@ -1313,9 +1313,9 @@ cd /srv/infer && ./tingly-infer validate --config service.yaml
 ./tingly-infer plan -model .local/qwen.gguf -context 8192 -reserve-mib 8192 --json
 ```
 
-主要选项：`-context`、`-parallel`、`-sessions`、`-prefix-slots`、`-kv-type`、`-gpu-layers`、`-replicas`、`-reserve-mib`（每卡预算）、`-device`/`-gpus`、`-image`、`-json`；`-config` 时 `-model` 是模型 ID，也可用 `-id`。每张设备打印权重、mmproj 投影与 LoRA 字节，按 ggml 块大小计算的 KV 每 token / 每槽字节，工作区、总量与预算内最大上下文数。生图打印各组件大小、默认与最大请求的工作区和总量、预算内最大副本数；组件只读文件大小与头部，不算摘要。配置中的纯嵌入模型按 `kind=embedding` 报告权重，不参与 KV 容量，也不会让同配置的其他模型无法规划。
+主要选项：`-context`、`-parallel`、`-sessions`、`-prefix-slots`、`-kv-type`、`-offload-layers`、`-replicas`、`-reserve-mib`（每卡预算）、`-devices`/`-device-count`、`-image`、`-json`；`-config` 时 `-model` 是模型 ID，也可用 `-id`。每张设备打印权重、mmproj 投影与 LoRA 字节，按 ggml 块大小计算的 KV 每 token / 每槽字节，工作区、总量与预算内最大上下文数。生图打印各组件大小、默认与最大请求的工作区和总量、预算内最大副本数；组件只读文件大小与头部，不算摘要。配置中的纯嵌入模型按 `kind=embedding` 报告权重，不参与 KV 容量，也不会让同配置的其他模型无法规划。
 
-`-reserve-mib` 给出每卡预算；没有它且 `-lib`/配置文件提供了可加载的 llama.cpp 库时，使用 `LlamaGPUs` 的可用量并保留 10% 驱动余量。没有库或设备时 `-device` 只是名字，报告会标注 `theoretical` 并说明估算未经实测。`-device` 与 `-gpus` 接受任意名字/数量；多卡按层均分权重与 KV，每张卡各计一份完整工作区，副本共享每卡预算。
+`-reserve-mib` 给出每卡预算；没有它且 `-lib`/配置文件提供了可加载的 llama.cpp 库时，使用 `LlamaDevices` 的可用量并保留 10% 驱动余量。没有库或设备时 `-devices` 只是名字，报告会标注 `theoretical` 并说明估算未经实测。`-devices` 与 `-device-count` 接受任意名字/数量；多卡按层均分权重与 KV，每张卡各计一份完整工作区，副本共享每卡预算。
 
 位置上限与启动校验相同：`(parallel + sessions + prefix-slots) × context ≤ 8192`（合批 LoRA 另有每路私有上下文）。因此 `-context 8192 -parallel 4` 即使预算 8 GB 也会直接拒绝，打印 `plan: infeasible: per-model capacity 32768 exceeds 8192 token positions` 并以 1 退出。预算不足或请求超过模型窗口也按 infeasible 处理；JSON 中给出 `error`、`summary.maximum` 与 `summary.fits`，脚本可据此判断。估算只做准入算术，不含驱动、CUDA 上下文与 ggml 临时缓冲区，校准方式同[显存预留](.design/resources.md#按设备预留显存)。
 
@@ -1419,7 +1419,7 @@ curl -fsS http://127.0.0.1:18191/healthz   # models.<id>.worker: state、pid、c
 curl -fsS http://127.0.0.1:18191/metrics | grep tingly_infer_worker_
 ```
 
-子进程退出或超过 `-worker-hang-timeout`（默认 2m）没有进度时，正在处理的请求返回 429 和 Retry-After，随后自动重启并重新加载模型。会话与前缀缓存随子进程丢失，旧会话句柄返回 409。隔离只适用于 llama 后端，不能与自动 Metal 规划（`-gpu-layers -2`）同用。GPU 设备配置的启动检查（`-list-gpus`、设备配置匹配）仍在父进程中加载一次库；Manager 自动选卡改由短命子进程枚举设备。设计与实测见[故障隔离](.design/isolation.md)。
+子进程退出或超过 `-worker-hang-timeout`（默认 2m）没有进度时，正在处理的请求返回 429 和 Retry-After，随后自动重启并重新加载模型。会话与前缀缓存随子进程丢失，旧会话句柄返回 409。隔离只适用于 llama 后端，不能与自动 Metal 规划（`-offload-layers -2`）同用。GPU 设备配置的启动检查（`-list-devices`、设备配置匹配）仍在父进程中加载一次库；Manager 自动选卡改由短命子进程枚举设备。设计与实测见[故障隔离](.design/isolation.md)。
 
 ### 自动选卡与多实例
 
@@ -1435,7 +1435,7 @@ KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = p
 - 单卡放得下时选空闲最多的一张，同一模型的其他副本已占用的卡排在最后。
 - 单卡放不下且 layers 为 -1 或正数时，在同一后端内按空闲量从大到小加卡，按扣除工作区后的余量设置分层比例。不同后端（例如同一张卡的 CUDA 与 Vulkan 视图）不会混用，按 GGML 枚举顺序尝试。
 - 当前空闲量放不下时返回 ErrBusy（HTTP 429），Manager 先按 LRU 释放候选卡上的一个空闲实例再重试，没有可释放实例时拒绝请求。即使候选卡全空也放不下时直接报错，不释放任何实例。
-- 显式的 placement.devices、-gpu-device 或 JSON 的 gpu_device 总是优先，不做自动选卡。Metal 的 -2 自动规划保持原逻辑。设备 profile（如 cuda、amd）只限定候选卡。
+- 显式的 placement.devices、-devices 或 JSON 的 devices 总是优先，不做自动选卡。Metal 的 -2 自动规划保持原逻辑。设备 profile（如 cuda、amd）只限定候选卡。
 
 `/healthz` 中每个实例的 `placement` 给出 auto、split_mode、split 以及逐卡的 estimated_mib、free_before_mib、free_after_mib、measured_mib。measured 为加载前后 GGML 空闲量之差，只覆盖权重和加载期间创建的上下文，不含按需创建的会话 KV，也会受到其他进程同时分配的影响。卸载后仍保留最后一次放置记录，便于比对估算。异构多卡上的实机验证尚未完成，估算参数仍需校准。
 
@@ -1489,9 +1489,9 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
 | preload | 启动时加载，默认 false |
 | keep_alive | 空闲时长，例如 30s、5m。省略或 0 不定时卸载，仍可被 LRU 淘汰 |
 | persistent | 保护已加载实例免于自动淘汰，不能搭配正的 keep_alive。始终常驻还需 preload |
-| gpu_device、gpu_split、gpu_split_mode、gpu_layers | 覆盖全局设备、比例、切分方式和卸载层数。gpu_layers 为 0 时使用 CPU。省略设备时自动选卡 |
+| devices、split、split_mode、offload_layers | 覆盖全局设备、比例、切分方式和卸载层数。offload_layers 为 0 时使用 CPU。省略设备时自动选卡 |
 | adapters | 可选 LoRA 数组，每项含 name、path、sha256。path 相对清单目录，摘要为完整 SHA-256 |
-| replicas | 可选数组，每项包含上一行的覆盖字段，例如 `[{"gpu_device":"CUDA0"},{"gpu_layers":0}]` |
+| replicas | 可选数组，每项包含上一行的覆盖字段，例如 `[{"devices":"CUDA0"},{"offload_layers":0}]` |
 | -max-loaded | 启动参数，限制同时加载的模型数量，默认 0 不限 |
 
 ### LoRA 适配器
@@ -1526,9 +1526,9 @@ curl -sSN http://127.0.0.1:18191/v1/chat/completions \
 
 ```json
 [
-  {"id":"qwen","path":"qwen.gguf","gpu_device":"CUDA0","keep_alive":"5m"},
-  {"id":"hy","path":"hy-mt.gguf","gpu_device":"CUDA1","keep_alive":"2m"},
-  {"id":"large","path":"large.gguf","gpu_device":"CUDA0,CUDA1","gpu_split":"3,2","keep_alive":"15m"}
+  {"id":"qwen","path":"qwen.gguf","devices":"CUDA0","keep_alive":"5m"},
+  {"id":"hy","path":"hy-mt.gguf","devices":"CUDA1","keep_alive":"2m"},
+  {"id":"large","path":"large.gguf","devices":"CUDA0,CUDA1","split":"3,2","keep_alive":"15m"}
 ]
 ```
 
