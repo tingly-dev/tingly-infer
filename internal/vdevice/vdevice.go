@@ -6,6 +6,7 @@ package vdevice
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -217,4 +218,32 @@ func Links(sim *vdevice.Sim, node string) []placement.Link {
 		}
 	}
 	return out
+}
+
+// Provider is the multi-gpu device provider of a Sim (§3.6): every node, its
+// accelerators and CPU, the links, and the Sim's epoch.
+func Provider(sim *vdevice.Sim) placement.Provider { return provider{sim} }
+
+type provider struct{ sim *vdevice.Sim }
+
+func (provider) Name() string    { return vdevice.Provider }
+func (p provider) Epoch() uint64 { return p.sim.Epoch() }
+
+func (p provider) Topology(context.Context) (placement.Topology, error) {
+	t := p.sim.Topology()
+	out := placement.Topology{Epoch: t.Epoch}
+	for _, n := range t.Nodes {
+		out.Nodes = append(out.Nodes, placement.Node{ID: n.ID, OS: n.OS, Arch: n.Arch, TotalRAM: n.TotalRAM, AvailableRAM: n.AvailableRAM})
+	}
+	for _, d := range t.Devices {
+		stable := cmp.Or(d.PhysicalID, d.Name)
+		out.Devices = append(out.Devices, placement.NodeDevice{
+			Device: placement.Device{ID: d.Backend + "/" + stable, Name: d.Name, Backend: d.Backend, Kind: d.Kind, Description: d.Description, TotalBytes: d.TotalBytes, FreeBytes: d.FreeBytes},
+			Node:   d.Node, Provider: d.Provider,
+		})
+	}
+	for _, l := range t.Links {
+		out.Links = append(out.Links, placement.Link{A: l.A, B: l.B, Kind: l.Kind, Bandwidth: l.Bandwidth, Latency: l.Latency, Source: l.Source})
+	}
+	return out, nil
 }

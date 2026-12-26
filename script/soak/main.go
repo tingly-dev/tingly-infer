@@ -13,12 +13,19 @@
 // CGO_ENABLED=0 go run ./script/soak -duration 30s
 // TINGLY_QWEN=/path/qwen.gguf go run ./script/soak -duration 5m -replicas 2 -second-model /path/q4.gguf
 //
+// With -vdevice the worker runs on simulated hardware (experimental, see
+// .design/vdevice.md); -fault-every adds a device-lost script, so the leak
+// checks also cover unloading and re-placing models whose card disappears:
+//
+// go run ./script/soak -vdevice 2x-rtx4090-pcie4 -fault-every 1m -duration 5m
+//
 // The tool builds ./cmd/tingly-infer unless -bin names an existing binary.
 // Samples are JSONL under .local/soak/<timestamp>/ with a summary table.
 package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +39,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/vdevice"
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -45,6 +55,8 @@ type options struct {
 	secondModel string
 	embedModel  string
 	lib         string
+	vdevice     string        // simulated hardware: a vdevice profile or scenario file
+	faultEvery  time.Duration // with vdevice: lose an accelerator this often, for half the period
 	bin         string
 	repo        string
 	out         string
@@ -86,6 +98,8 @@ func parseFlags() options {
 	flag.StringVar(&o.secondModel, "second-model", "", "optional second chat GGUF added by the midway reload")
 	flag.StringVar(&o.embedModel, "embed-model", "", "optional embedding GGUF; needs -lib so the worker uses llama.cpp")
 	flag.StringVar(&o.lib, "lib", "", "llama.cpp directory passed to the worker; makes every model use llama.cpp")
+	flag.StringVar(&o.vdevice, "vdevice", "", "experimental: run on simulated hardware, a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; excludes -lib")
+	flag.DurationVar(&o.faultEvery, "fault-every", 0, "with -vdevice: lose an accelerator (in turn) this often for half the period (e.g. 10m); 0 injects nothing")
 	flag.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	flag.StringVar(&o.repo, "repo", ".", "repository root")
 	flag.StringVar(&o.out, "out", "", "output directory (default .local/soak/<timestamp>)")
@@ -162,6 +176,17 @@ func (o *options) validate() error {
 	}
 	if o.embedModel != "" && o.lib == "" {
 		return errors.New("-embed-model needs -lib: embedding models require llama.cpp")
+	}
+	if o.vdevice != "" && o.lib != "" {
+		return errors.New("-vdevice replaces -lib: the simulated engine needs no llama.cpp runtime")
+	}
+	if o.faultEvery < 0 || o.faultEvery > 0 && o.vdevice == "" {
+		return errors.New("-fault-every needs -vdevice and a positive period")
+	}
+	if o.vdevice != "" {
+		if _, err := vdevice.LoadFile(o.vdevice); err != nil {
+			return err
+		}
 	}
 	if o.embedModel != "" && (o.sessions > 0 || o.offloadMiB > 0) {
 		return errors.New("-embed-model needs -sessions 0 and -kv-offload-mib 0: runtime options are host-wide and an embedding-only model rejects chat KV")
@@ -243,7 +268,7 @@ spec:
     parallel: %d
     queue: %d
     sessions: %d
-%s  resources:
+%s%s  resources:
     maxLoaded: %d
   reload:
     wait: 25s
@@ -251,7 +276,7 @@ spec:
   models:
     - id: %s
       path: %s
-`, port, o.requestRing, o.context, parallel, queue, o.sessions, ttlLine(o.sessions), o.maxLoaded(), chatID, strconv.Quote(o.model))
+`, port, o.requestRing, o.context, parallel, queue, o.sessions, ttlLine(o.sessions), batchLine(o, parallel), o.maxLoaded(), chatID, strconv.Quote(o.model))
 	if o.replicas > 1 {
 		fmt.Fprintf(&b, "      replicas:\n        count: %d\n", o.replicas)
 	}
@@ -266,6 +291,7 @@ spec:
 }
 
 type soak struct {
+	vdevice string // the scenario file the worker runs on, with the fault script
 	o       options
 	dir     string
 	cfgPath string
@@ -326,6 +352,11 @@ func run() error {
 	s := &soak{o: o, dir: dir, cfgPath: filepath.Join(dir, "service.yaml"), logPath: filepath.Join(dir, "worker.log"),
 		baseURL: fmt.Sprintf("http://127.0.0.1:%d", port), reloadAt: o.reloadAt}
 	s.client = &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{}}
+	if o.vdevice != "" {
+		if s.vdevice, err = soakScenario(o, dir); err != nil {
+			return err
+		}
+	}
 	if err := writeFile(s.cfgPath, serviceYAML(o, port, false, o.parallel, o.queue)); err != nil {
 		return err
 	}
@@ -417,10 +448,14 @@ func (s *soak) sampleLoop(cancel context.CancelFunc, done <-chan struct{}) {
 	}
 }
 
-func (s *soak) workerCommand(port int) string {
+// workerArgs is the worker command line after the binary.
+func (s *soak) workerArgs(port int) []string {
 	args := []string{"-config", s.cfgPath, "-port", strconv.Itoa(port)}
 	if s.o.lib != "" {
 		args = append(args, "-lib", s.o.lib)
+	}
+	if s.vdevice != "" {
+		args = append(args, "-lib", "none", "-vdevice", s.vdevice)
 	}
 	if s.o.offloadMiB > 0 {
 		args = append(args, "-kv-offload-mib", strconv.Itoa(s.o.offloadMiB), "-kv-offload-dir", filepath.Join(s.dir, "offload"))
@@ -428,6 +463,11 @@ func (s *soak) workerCommand(port int) string {
 			args = append(args, "-kv-offload-disk-mib", strconv.Itoa(s.o.offloadDisk))
 		}
 	}
+	return args
+}
+
+func (s *soak) workerCommand(port int) string {
+	args := s.workerArgs(port)
 	bin := s.o.bin
 	if bin == "" {
 		bin = filepath.Join(s.dir, "tingly-infer")
@@ -455,17 +495,7 @@ func (s *soak) startWorker(port int) error {
 		return err
 	}
 	s.logFile = logFile
-	args := []string{"-config", s.cfgPath, "-port", strconv.Itoa(port)}
-	if s.o.lib != "" {
-		args = append(args, "-lib", s.o.lib)
-	}
-	if s.o.offloadMiB > 0 {
-		args = append(args, "-kv-offload-mib", strconv.Itoa(s.o.offloadMiB), "-kv-offload-dir", filepath.Join(s.dir, "offload"))
-		if s.o.offloadDisk > 0 {
-			args = append(args, "-kv-offload-disk-mib", strconv.Itoa(s.o.offloadDisk))
-		}
-	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(bin, s.workerArgs(port)...)
 	cmd.Dir = s.o.repo
 	// A key in the parent shell would make the worker demand a bearer token
 	// the soak does not send. The soak owns this child; never inherit it.
@@ -738,3 +768,50 @@ func clock(d time.Duration) string {
 }
 
 func mib(bytes float64) float64 { return bytes / (1 << 20) }
+
+// batchLine enables batching on simulated hardware, which stands in for
+// llama.cpp on a GPU: parallel requests there need it.
+func batchLine(o options, parallel int) string {
+	if o.vdevice != "" && parallel > 1 {
+		return "    batch: true\n"
+	}
+	return ""
+}
+
+// soakScenario writes the scenario the worker runs on: -vdevice plus, with
+// -fault-every, a device-lost every period that lasts half of it, taking the
+// first node's accelerators in turn, over the traffic duration.
+func soakScenario(o options, dir string) (string, error) {
+	sc, err := vdevice.LoadFile(o.vdevice)
+	if err != nil {
+		return "", err
+	}
+	sc.Name, sc.Extends = cmp.Or(sc.Name, "custom")+"+soak", ""
+	if o.faultEvery > 0 {
+		if len(sc.Nodes) == 0 {
+			return "", errors.New("-vdevice scenario has no nodes")
+		}
+		devs := sc.Nodes[0].Devices
+		if len(devs) == 0 {
+			return "", errors.New("-fault-every needs a scenario with an accelerator to lose")
+		}
+		// Take the accelerators in turn, so a model sitting on any of them
+		// is hit and moves to one that came back.
+		k := 0
+		for at := o.faultEvery; at < o.duration; at += o.faultEvery {
+			when := vdevice.Duration(at)
+			dev := devs[k%len(devs)]
+			k++
+			sc.Faults = append(sc.Faults, vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: sc.NodeID(0) + "/" + dev.Name, At: &when, For: vdevice.Duration(o.faultEvery / 2)})
+		}
+	}
+	if err := sc.Validate(); err != nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(sc)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "vdevice.yaml")
+	return path, writeFile(path, string(data))
+}

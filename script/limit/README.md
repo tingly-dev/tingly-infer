@@ -172,7 +172,7 @@ payload is sized like llama.cpp's (tokens in use x KV bytes per token), far
 smaller than the GoInfer snapshot the 8 MiB default was tuned for, and 2 MiB
 holds about one session so evictions spill to disk.
 
-With `--vdevice` the default run adds three fault scenarios (they refuse to
+With `--vdevice` the default run adds four fault scenarios (they refuse to
 run without it). Each writes `<scenario>/vdevice.yaml`, the chosen scenario
 plus its faults, and sends 8 sequential requests so the step-count trigger
 fires at a known point (warmup 2 steps, then `max_tokens + 1` per request):
@@ -182,4 +182,5 @@ fires at a known point (warmup 2 steps, then `max_tokens + 1` per request):
 | `oom-recovery` | decode-phase `oom` on every device of the first node, armed in request 3 | exactly one request fails (500), later ones succeed |
 | `worker-crash` | `worker-crash` with `isolation: worker`, armed in request 3 | the worker process exits (status 3), the supervisor restarts it once, at most two requests fail, the last succeeds |
 | `slow-device` | `throttle` to 25% after request 4 | no errors, median request at least 2.5x slower |
+| `device-lost` | `device-lost` of every accelerator of the first node, in request 3 (skipped on CPU-only scenarios) | exactly one request fails, the Manager unloads the stale placement (`stale_unloads` in `/healthz`) and the last request succeeds on the CPU |
 

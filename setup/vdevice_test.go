@@ -1,7 +1,13 @@
 package setup
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer"
@@ -56,5 +62,76 @@ func TestHostFromVDevice(t *testing.T) {
 	}
 	if _, err := HostFromVDevice(sim, "nowhere"); err == nil {
 		t.Fatal("unknown node accepted")
+	}
+}
+
+// TestDeviceFitOnProfiles is the setup.Plan fit table on every built-in
+// profile and catalog model, checked against testdata/vdevice-fit.txt
+// (TINGLY_UPDATE_GOLDEN=1 rewrites it) so planner changes show up as a
+// readable diff. On each profile a bigger download never gets a better
+// tier.
+func TestDeviceFitOnProfiles(t *testing.T) {
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rank := map[infer.FitLevel]int{infer.FitDevice: 0, infer.FitMultiDevice: 1, infer.FitOffload: 2, infer.FitCPU: 3}
+	var table strings.Builder
+	for _, profile := range vdevice.Profiles() {
+		h, err := HostFromVDevice(vdevice.MustNew(vdevice.MustProfile(profile)), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		type row struct {
+			name string
+			plan *ModelPlan
+		}
+		var rows []row
+		for _, name := range cat.Names() {
+			p, err := PlanFromCatalog(context.Background(), cat, name, h)
+			if err != nil {
+				continue // not a chat model for this host (image, speech, platform)
+			}
+			if _, ok := rank[p.Device.Level]; !ok {
+				continue
+			}
+			rows = append(rows, row{name, p})
+		}
+		slices.SortStableFunc(rows, func(a, b row) int {
+			return cmp.Or(cmp.Compare(a.plan.Device.NeedMiB, b.plan.Device.NeedMiB), cmp.Compare(a.name, b.name))
+		})
+		best := 0
+		for _, r := range rows {
+			lvl := rank[r.plan.Device.Level]
+			// Image and speech runtimes are not offered devices (offer 0);
+			// they plan on the CPU by design and stay out of the order check.
+			if r.plan.Device.OfferMiB > 0 || len(h.Devices) == 0 {
+				if lvl < best {
+					t.Errorf("%s: %s (need %d MiB) fits %s, better than a smaller model", profile, r.name, r.plan.Device.NeedMiB, r.plan.Device.Level)
+				}
+				best = max(best, lvl)
+			}
+			fmt.Fprintf(&table, "%-22s %-28s %-13s need=%6d offer=%6d devices=%s fit=%s\n", profile, r.name, r.plan.Device.Level,
+				r.plan.Device.NeedMiB, r.plan.Device.OfferMiB, strings.Join(r.plan.Device.Placement.Partition.Devices, ","), r.plan.Fit.Verdict)
+		}
+		if len(rows) == 0 {
+			t.Errorf("%s: no model planned", profile)
+		}
+	}
+	path := filepath.Join("testdata", "vdevice-fit.txt")
+	if os.Getenv("TINGLY_UPDATE_GOLDEN") != "" {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(table.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(want) != table.String() {
+		t.Fatalf("fit table differs from %s (TINGLY_UPDATE_GOLDEN=1 to rewrite):\n%s", path, table.String())
 	}
 }

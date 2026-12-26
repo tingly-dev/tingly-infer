@@ -1,0 +1,169 @@
+2x-rtx3090-nvlink      local       1 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx3090-nvlink      local       4 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx3090-nvlink      local       8 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx3090-nvlink      local      16 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx3090-nvlink      local      24 GiB  multi-device  devices=CUDA1,CUDA0  ratios=[21592 21412] layers=-1 host=0
+2x-rtx3090-nvlink      local      32 GiB  multi-device  devices=CUDA1,CUDA0  ratios=[21592 21412] layers=-1 host=0
+2x-rtx3090-nvlink      local      48 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=23 host=6758
+2x-rtx3090-nvlink      local      64 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=17 host=23756
+2x-rtx3090-nvlink      local      96 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=11 host=57753
+2x-rtx3090-nvlink      local     128 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=8 host=91750
+2x-rtx3090-nvlink      local     256 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=4 host=222822
+2x-rtx3090-nvlink      local     400 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=2 host=378880
+2x-rtx3090-nvlink      local     512 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=2 host=484966
+2x-rtx4090-pcie4       local       1 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx4090-pcie4       local       4 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx4090-pcie4       local       8 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx4090-pcie4       local      16 GiB  device        devices=CUDA1        ratios=[] layers=-1 host=0
+2x-rtx4090-pcie4       local      24 GiB  multi-device  devices=CUDA1,CUDA0  ratios=[21592 21412] layers=-1 host=0
+2x-rtx4090-pcie4       local      32 GiB  multi-device  devices=CUDA1,CUDA0  ratios=[21592 21412] layers=-1 host=0
+2x-rtx4090-pcie4       local      48 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=23 host=6758
+2x-rtx4090-pcie4       local      64 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=17 host=23756
+2x-rtx4090-pcie4       local      96 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=11 host=57753
+2x-rtx4090-pcie4       local     128 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=8 host=91750
+2x-rtx4090-pcie4       local     256 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=4 host=222822
+2x-rtx4090-pcie4       local     400 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=2 host=378880
+2x-rtx4090-pcie4       local     512 GiB  offload       devices=CUDA1,CUDA0  ratios=[21592 21412] layers=2 host=484966
+4x-mac-studio-tb5      mac1        1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1        4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1        8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       24 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       32 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       48 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       64 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1       96 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1      128 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1      256 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1      400 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac1      512 GiB  offload       devices=MTL0         ratios=[] layers=20 host=131072
+4x-mac-studio-tb5      mac2        1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2        4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2        8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       24 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       32 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       48 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       64 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2       96 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2      128 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2      256 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2      400 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac2      512 GiB  offload       devices=MTL0         ratios=[] layers=20 host=131072
+4x-mac-studio-tb5      mac3        1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3        4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3        8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       24 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       32 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       48 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       64 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3       96 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3      128 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3      256 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3      400 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac3      512 GiB  offload       devices=MTL0         ratios=[] layers=20 host=131072
+4x-mac-studio-tb5      mac4        1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4        4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4        8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       24 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       32 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       48 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       64 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4       96 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4      128 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4      256 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4      400 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+4x-mac-studio-tb5      mac4      512 GiB  offload       devices=MTL0         ratios=[] layers=20 host=131072
+cpu-laptop-16g         local       1 GiB  cpu           devices=             ratios=[] layers=0 host=1536
+cpu-laptop-16g         local       4 GiB  cpu           devices=             ratios=[] layers=0 host=4608
+cpu-laptop-16g         local       8 GiB  cpu           devices=             ratios=[] layers=0 host=8704
+cpu-laptop-16g         local      16 GiB  cpu           devices=             ratios=[] layers=0 host=16896
+cpu-laptop-16g         local      24 GiB  cpu           devices=             ratios=[] layers=0 host=25088
+cpu-laptop-16g         local      32 GiB  cpu           devices=             ratios=[] layers=0 host=33280
+cpu-laptop-16g         local      48 GiB  cpu           devices=             ratios=[] layers=0 host=49664
+cpu-laptop-16g         local      64 GiB  cpu           devices=             ratios=[] layers=0 host=66048
+cpu-laptop-16g         local      96 GiB  cpu           devices=             ratios=[] layers=0 host=98816
+cpu-laptop-16g         local     128 GiB  cpu           devices=             ratios=[] layers=0 host=131584
+cpu-laptop-16g         local     256 GiB  cpu           devices=             ratios=[] layers=0 host=262656
+cpu-laptop-16g         local     400 GiB  cpu           devices=             ratios=[] layers=0 host=410112
+cpu-laptop-16g         local     512 GiB  cpu           devices=             ratios=[] layers=0 host=524800
+homelab-mixed          linux       1 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+homelab-mixed          linux       4 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+homelab-mixed          linux       8 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+homelab-mixed          linux      16 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+homelab-mixed          linux      24 GiB  offload       devices=CUDA0        ratios=[] layers=22 host=4300
+homelab-mixed          linux      32 GiB  offload       devices=CUDA0        ratios=[] layers=17 host=11878
+homelab-mixed          linux      48 GiB  offload       devices=CUDA0        ratios=[] layers=11 host=28876
+homelab-mixed          linux      64 GiB  offload       devices=CUDA0        ratios=[] layers=8 host=45875
+homelab-mixed          linux      96 GiB  offload       devices=CUDA0        ratios=[] layers=5 host=79872
+homelab-mixed          linux     128 GiB  offload       devices=CUDA0        ratios=[] layers=4 host=111411
+homelab-mixed          linux     256 GiB  offload       devices=CUDA0        ratios=[] layers=2 host=242483
+homelab-mixed          linux     400 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=394240
+homelab-mixed          linux     512 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=504627
+homelab-mixed          mac         1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac         4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac         8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac        16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac        24 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac        32 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+homelab-mixed          mac        48 GiB  offload       devices=MTL0         ratios=[] layers=23 host=6758
+homelab-mixed          mac        64 GiB  offload       devices=MTL0         ratios=[] layers=17 host=23756
+homelab-mixed          mac        96 GiB  offload       devices=MTL0         ratios=[] layers=11 host=57753
+homelab-mixed          mac       128 GiB  offload       devices=MTL0         ratios=[] layers=8 host=91750
+homelab-mixed          mac       256 GiB  offload       devices=MTL0         ratios=[] layers=4 host=222822
+homelab-mixed          mac       400 GiB  offload       devices=MTL0         ratios=[] layers=2 host=378880
+homelab-mixed          mac       512 GiB  offload       devices=MTL0         ratios=[] layers=2 host=484966
+homelab-mixed          laptop      1 GiB  cpu           devices=             ratios=[] layers=0 host=1536
+homelab-mixed          laptop      4 GiB  cpu           devices=             ratios=[] layers=0 host=4608
+homelab-mixed          laptop      8 GiB  cpu           devices=             ratios=[] layers=0 host=8704
+homelab-mixed          laptop     16 GiB  cpu           devices=             ratios=[] layers=0 host=16896
+homelab-mixed          laptop     24 GiB  cpu           devices=             ratios=[] layers=0 host=25088
+homelab-mixed          laptop     32 GiB  cpu           devices=             ratios=[] layers=0 host=33280
+homelab-mixed          laptop     48 GiB  cpu           devices=             ratios=[] layers=0 host=49664
+homelab-mixed          laptop     64 GiB  cpu           devices=             ratios=[] layers=0 host=66048
+homelab-mixed          laptop     96 GiB  cpu           devices=             ratios=[] layers=0 host=98816
+homelab-mixed          laptop    128 GiB  cpu           devices=             ratios=[] layers=0 host=131584
+homelab-mixed          laptop    256 GiB  cpu           devices=             ratios=[] layers=0 host=262656
+homelab-mixed          laptop    400 GiB  cpu           devices=             ratios=[] layers=0 host=410112
+homelab-mixed          laptop    512 GiB  cpu           devices=             ratios=[] layers=0 host=524800
+mac-m2pro-32g          local       1 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+mac-m2pro-32g          local       4 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+mac-m2pro-32g          local       8 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+mac-m2pro-32g          local      16 GiB  device        devices=MTL0         ratios=[] layers=-1 host=0
+mac-m2pro-32g          local      24 GiB  offload       devices=MTL0         ratios=[] layers=23 host=3379
+mac-m2pro-32g          local      32 GiB  offload       devices=MTL0         ratios=[] layers=17 host=11878
+mac-m2pro-32g          local      48 GiB  offload       devices=MTL0         ratios=[] layers=11 host=28876
+mac-m2pro-32g          local      64 GiB  offload       devices=MTL0         ratios=[] layers=8 host=45875
+mac-m2pro-32g          local      96 GiB  offload       devices=MTL0         ratios=[] layers=5 host=79872
+mac-m2pro-32g          local     128 GiB  offload       devices=MTL0         ratios=[] layers=4 host=111411
+mac-m2pro-32g          local     256 GiB  offload       devices=MTL0         ratios=[] layers=2 host=242483
+mac-m2pro-32g          local     400 GiB  offload       devices=MTL0         ratios=[] layers=1 host=394240
+mac-m2pro-32g          local     512 GiB  offload       devices=MTL0         ratios=[] layers=1 host=504627
+rtx3090-rtx4060-pcie   local       1 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx3090-rtx4060-pcie   local       4 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx3090-rtx4060-pcie   local       8 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx3090-rtx4060-pcie   local      16 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx3090-rtx4060-pcie   local      24 GiB  multi-device  devices=CUDA0,CUDA1  ratios=[21412 6936] layers=-1 host=0
+rtx3090-rtx4060-pcie   local      32 GiB  offload       devices=CUDA0,CUDA1  ratios=[21412 6936] layers=22 host=5734
+rtx3090-rtx4060-pcie   local      48 GiB  offload       devices=CUDA0,CUDA1  ratios=[21412 6936] layers=15 host=21504
+rtx3090-rtx4060-pcie   local      64 GiB  offload       devices=CUDA0,CUDA1  ratios=[21412 6936] layers=11 host=38502
+rtx3090-rtx4060-pcie   local      96 GiB  offload       devices=CUDA0,CUDA1  ratios=[21412 6936] layers=7 host=72499
+rtx3090-rtx4060-pcie   local     128 GiB  offload       devices=CUDA0,CUDA1  ratios=[21412 6936] layers=5 host=106496
+rtx3090-rtx4060-pcie   local     256 GiB  offload       devices=CUDA0        ratios=[] layers=2 host=242483
+rtx3090-rtx4060-pcie   local     400 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=394240
+rtx3090-rtx4060-pcie   local     512 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=504627
+rtx4060-8g-32g         local       1 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx4060-8g-32g         local       4 GiB  device        devices=CUDA0        ratios=[] layers=-1 host=0
+rtx4060-8g-32g         local       8 GiB  offload       devices=CUDA0        ratios=[] layers=20 host=2048
+rtx4060-8g-32g         local      16 GiB  offload       devices=CUDA0        ratios=[] layers=10 host=10240
+rtx4060-8g-32g         local      24 GiB  offload       devices=CUDA0        ratios=[] layers=6 host=19046
+rtx4060-8g-32g         local      32 GiB  offload       devices=CUDA0        ratios=[] layers=5 host=26624
+rtx4060-8g-32g         local      48 GiB  offload       devices=CUDA0        ratios=[] layers=3 host=43622
+rtx4060-8g-32g         local      64 GiB  offload       devices=CUDA0        ratios=[] layers=2 host=60620
+rtx4060-8g-32g         local      96 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=94617
+rtx4060-8g-32g         local     128 GiB  offload       devices=CUDA0        ratios=[] layers=1 host=126156
+rtx4060-8g-32g         local     256 GiB  cpu           devices=             ratios=[] layers=0 host=262656
+rtx4060-8g-32g         local     400 GiB  cpu           devices=             ratios=[] layers=0 host=410112
+rtx4060-8g-32g         local     512 GiB  cpu           devices=             ratios=[] layers=0 host=524800

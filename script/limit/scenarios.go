@@ -37,6 +37,7 @@ var scenarioDefs = []scenarioDef{
 	{"oom-recovery", "vdevice only: an injected decode-time device OOM fails exactly one request; the instance keeps serving", "faults", true},
 	{"worker-crash", "vdevice only: the isolated worker process exits mid-request; the supervisor restarts it and requests recover", "isolation, faults", true},
 	{"slow-device", "vdevice only: the device is throttled to a quarter of its speed mid-run; decode rate drops accordingly without errors", "faults", true},
+	{"device-lost", "vdevice only: every accelerator disappears mid-request; the Manager unloads the stale placement and serves from what is left", "faults", true},
 }
 
 var scenarioIndex = func() map[string]scenarioDef {
@@ -200,7 +201,7 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 				return nil, fmt.Errorf("scenario mixed: duration %s must be 5s..30m (knob: --duration)", p.Duration)
 			}
 			p.Notes = append(p.Notes, "mixed uses context 1024 so parallel 4 + sessions 2 fits the 8192-position budget (6*1024=6144); near-context prompts target ~85% of it")
-		case "oom-recovery", "worker-crash", "slow-device":
+		case "oom-recovery", "worker-crash", "slow-device", "device-lost":
 			devs, err := faultDevices(o.vdevice)
 			if err != nil {
 				return nil, fmt.Errorf("scenario %s: %w", name, err)
@@ -227,6 +228,15 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 					p.Faults = append(p.Faults, vdevice.Fault{Kind: vdevice.FaultThrottle, Device: dev, Factor: 0.25, AfterSteps: 2 + 4*perRequest})
 				}
 				p.Notes = append(p.Notes, strings.Join(devs, ", ")+" run at 25% speed after the fourth request")
+			case "device-lost":
+				if strings.HasSuffix(devs[0], "/"+vdevice.CPUName) {
+					p.Notes = append(p.Notes, "skipped: the scenario has no accelerator to lose")
+					break
+				}
+				for _, dev := range devs {
+					p.Faults = append(p.Faults, vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: dev, AfterSteps: 2 + 2*perRequest + 5})
+				}
+				p.Notes = append(p.Notes, strings.Join(devs, ", ")+" are lost during the third request; later requests run on the CPU")
 			}
 			p.Config.MaxTokens = p.MaxTokens
 		default:
@@ -1457,6 +1467,11 @@ func runFaults(sr *scenarioRun) {
 	w := sr.w
 	m := &sr.rep.Metrics
 	plan := sr.plan
+	if len(plan.Faults) == 0 {
+		sr.shutdown(time.Second, 16, 16)
+		addInfo(&sr.rep, "skipped", "no fault applies to this simulated machine")
+		return
+	}
 	var reqs []faultRequest
 	var ids []string
 	firstFail := -1
@@ -1495,7 +1510,7 @@ func runFaults(sr *scenarioRun) {
 	end := sr.shutdown(time.Second, 16, 16)
 
 	switch plan.Name {
-	case "oom-recovery", "worker-crash":
+	case "oom-recovery", "worker-crash", "device-lost":
 		allowed := int64(1)
 		if plan.Worker.Isolated {
 			allowed = 2 // a request racing the restart may see the worker down
@@ -1505,6 +1520,11 @@ func runFaults(sr *scenarioRun) {
 			"faults", "the injected fault should fail one request (two for a crash racing the restart) after the clean ones")
 		addCheck(&sr.rep, "recovered", lastOK,
 			fmt.Sprintf("last request ok=%v", lastOK), "faults, isolation", "requests after the fault should succeed again")
+		if plan.Name == "device-lost" {
+			addCheck(&sr.rep, "replaced", end.StaleUnloads >= 1,
+				fmt.Sprintf("stale placement unloads=%d", end.StaleUnloads),
+				"faults", "the Manager should unload the placement that lost its devices and place the model again")
+		}
 		if plan.Worker.Isolated {
 			addCheck(&sr.rep, "worker_restarted", end.WorkerCrashes == 1 && end.WorkerRestarts >= 1,
 				fmt.Sprintf("worker crashes=%.0f restarts=%.0f", end.WorkerCrashes, end.WorkerRestarts),

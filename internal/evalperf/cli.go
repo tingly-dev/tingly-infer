@@ -43,6 +43,7 @@ type readyInfo struct {
 type flags struct {
 	opts        Options
 	lib         string
+	vdevice     string
 	engine      string
 	concurrency string
 	hardware    string
@@ -73,6 +74,7 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs.StringVar(&f.opts.Model, "model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "trusted GGUF path (default $TINGLY_QWEN or .local/qwen.gguf; catalog default qwen2.5-0.5b)")
 	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto (llama if -lib resolves, else cpu), cpu or llama")
 	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables (an explicit unusable path is an error for auto/llama)")
+	fs.StringVar(&f.vdevice, "vdevice", "", "experimental: predict on simulated hardware, a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; reports engine sim and refuses to compare with real baselines")
 	fs.IntVar(&f.opts.Threads, "threads", 8, "GOMAXPROCS and worker threads (1..8)")
 	fs.IntVar(&f.opts.Context, "context", 2048, "context window per slot (128..8192)")
 	fs.IntVar(&f.opts.Parallel, "parallel", 4, "parallel admission slots of the concurrency runtime (1..4)")
@@ -138,7 +140,19 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 	// GoInfer CPU would measure a different engine than the operator asked
 	// for. An explicit cpu engine does not use the llama.cpp library at all.
 	opts := f.opts
+	if f.vdevice != "" {
+		if opts.Engine != EngineAuto && opts.Engine != EngineSim {
+			return 1, fmt.Errorf("-vdevice replaces -engine %s: the simulated engine stands in for llama.cpp", opts.Engine)
+		}
+		abs, err := filepath.Abs(f.vdevice)
+		if st, statErr := os.Stat(f.vdevice); statErr == nil && !st.IsDir() && err == nil {
+			f.vdevice = abs // children run in another directory
+		}
+		opts.Engine, opts.VDevice = EngineSim, f.vdevice
+	}
 	switch opts.Engine {
+	case EngineSim:
+		opts.Library = ""
 	case EngineCPU:
 		opts.Library = ""
 	case EngineAuto, EngineLlama:
@@ -183,6 +197,9 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 		base, err := ReadReport(f.compare)
 		if err != nil {
 			return 1, fmt.Errorf("compare %s: %w", f.compare, err)
+		}
+		if (base.Fingerprint.Engine == EngineSim) != (opts.Engine == EngineSim) {
+			return 1, fmt.Errorf("compare %s: refusing to compare a simulated report with a real one (engines %s and %s)", f.compare, base.Fingerprint.Engine, opts.Engine)
 		}
 		baseline = &base
 	}

@@ -78,13 +78,18 @@ faults:
 		if device("c") != "CUDA0" || st["c"].Placement.Level != "device" || st["b"].State != "registered" || st["big"].State != "registered" {
 			t.Fatalf("expected c alone on CUDA0 after evicting b and big: %q %+v", device("c"), st)
 		}
-		// a still counts as loaded on the lost CUDA1: the Manager does not
-		// yet react to topology epochs (multi-gpu §3.5), which vdevice makes
-		// visible here. Update this assertion when it does.
-		if st["a"].State != "idle" {
-			t.Fatalf("a: %s", st["a"].State)
+		// a sat idle on CUDA1 when it was lost. Its next request finds the
+		// placement stale, unloads it and places it again on what is left
+		// (multi-gpu §3.5).
+		if st["a"].State != "idle" || st["a"].Runtime.Devices != "CUDA1" {
+			t.Fatalf("a before its next request: %s %q", st["a"].State, st["a"].Runtime.Devices)
 		}
 		m.release(c)
+		use("a")
+		if st := m.Status()["a"]; st.StaleUnloads != 1 || st.Runtime.Devices != "CUDA0" {
+			t.Fatalf("a after its next request: %+v", st)
+		}
+		m.release(m.one("a"))
 		if err := gpus.sim.WriteTrace(&trace); err != nil {
 			t.Fatal(err)
 		}

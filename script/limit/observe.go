@@ -22,6 +22,7 @@ type snapshot struct {
 	HeapAllocBytes    float64           `json:"heap_alloc_bytes"`
 	Parallel          float64           `json:"parallel"`
 	WorkerCrashes     float64           `json:"worker_crashes,omitempty"`
+	StaleUnloads      uint64            `json:"stale_unloads,omitempty"`
 	WorkerRestarts    float64           `json:"worker_restarts,omitempty"`
 	Active            float64           `json:"active"`
 	QueueCapacity     float64           `json:"queue_capacity"`
@@ -165,9 +166,10 @@ type healthBody struct {
 }
 
 type healthAny struct {
-	State    string      `json:"state"`
-	Leases   int         `json:"leases"`
-	Replicas []healthAny `json:"replicas"`
+	State        string      `json:"state"`
+	Leases       int         `json:"leases"`
+	StaleUnloads uint64      `json:"stale_unloads"`
+	Replicas     []healthAny `json:"replicas"`
 }
 
 // applyHealth takes the model lifecycle state from /healthz.
@@ -175,6 +177,7 @@ func applyHealth(smp *snapshot, h healthBody) {
 	for _, m := range h.Models {
 		smp.State = m.State
 		smp.Replicas = 1 + len(m.Replicas)
+		smp.StaleUnloads = m.StaleUnloads
 		return
 	}
 }
