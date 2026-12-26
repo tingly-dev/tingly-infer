@@ -455,7 +455,7 @@ func imageOptions(o CPUOptions) (CPUOptions, error) {
 
 // imageReplica applies one replica's placement to an image instance.
 // OffloadLayers is a llama.cpp concept: a synthesized zero (the JSON catalog
-// always writes it) must not clear the device or the shared VRAM budget that
+// always writes it) must not clear the device or the shared device budget that
 // image loading uses.
 func imageReplica(base CPUOptions, r Replica) CPUOptions {
 	o := base
@@ -663,7 +663,7 @@ func newImageEndpoint(spec ImageSpec, o CPUOptions, version string, generate fun
 }
 
 // loadImageModel opens the sd.cpp library, creates one context and charges the
-// shared VRAM ledger when a device budget is configured. An isolated model
+// shared device ledger when a device budget is configured. An isolated model
 // loads the context in its worker instead.
 func loadImageModel(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	o, err := imageOptions(o)
@@ -690,13 +690,13 @@ func openImageContext(lib *sdcpp.Library, spec ImageSpec, o CPUOptions) (*endpoi
 	consts.EagerLoad = true
 	device := imageDevice(spec, o)
 	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
-	if consts.MaxVRAM == "" && o.VRAM != nil && device != "" {
+	if consts.MaxVRAM == "" && o.DeviceBudget != nil && device != "" {
 		consts.MaxVRAM = fmt.Sprintf("%dM", estimated)
 	}
 	var reservation *memory.Reservation
 	var err error
-	if o.VRAM != nil && device != "" {
-		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
+	if o.DeviceBudget != nil && device != "" {
+		reservation, err = memory.ReserveDevices(o.DeviceBudget, []memory.DeviceCharge{{
 			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
 		}})
 		if err != nil {

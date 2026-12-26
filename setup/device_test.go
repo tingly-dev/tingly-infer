@@ -147,7 +147,7 @@ func TestModelConfigRequestsGPU(t *testing.T) {
 func TestParseNvidiaSMI(t *testing.T) {
 	out := []byte("0, NVIDIA GeForce RTX 4090, 00000000:01:00.0, 24564, 23000\n1, NVIDIA GeForce RTX 3090, 00000000:C1:00.0, 24576, 30000\nbad line\n")
 	d := parseNvidiaSMI(out)
-	if len(d) != 2 || d[0].Name != "CUDA0" || d[0].ID != "CUDA/0000:01:00.0" || d[1].ID != "CUDA/0000:c1:00.0" ||
+	if len(d) != 2 || d[0].Name != "CUDA0" || d[0].ID != "local/host/0000:01:00.0" || d[0].PhysicalID != "0000:01:00.0" || d[1].ID != "local/host/0000:c1:00.0" ||
 		d[0].TotalBytes != 24564<<20 || d[0].FreeBytes != 23000<<20 || d[1].FreeBytes != d[1].TotalBytes {
 		t.Fatalf("%+v", d)
 	}

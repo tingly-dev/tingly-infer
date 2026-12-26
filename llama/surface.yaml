@@ -228,6 +228,9 @@ symbols:
     - name: ggml_backend_dev_memory
       signature: void ggml_backend_dev_memory(struct ggml_backend_device*, size_t*, size_t*)
       hash: f25e1dd7e4c2ca019eb0a30161578e55dd59dda4ab70cd6d557be0f6ff1416c7
+    - name: ggml_backend_dev_get_props
+      signature: void ggml_backend_dev_get_props(struct ggml_backend_device*, struct ggml_backend_dev_props*)
+      hash: 2e8272d7aa77ad8803b020df735481e91b9816112a3b34b7d9da1af08ada1715
     - name: ggml_backend_dev_backend_reg
       signature: struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)
       hash: adca1fa27f6f72779a1435221b7de3ab10a8ceb0879de1b1a7576bc21e67c5d3
@@ -403,6 +406,94 @@ symbols:
       hash: 94773af036621078b804e4a4f36551b2f444b6fef3893f18f1cb5bf201ca4324
       library: mtmd
 structs:
+    - name: ggml_backend_dev_caps
+      go_name: ggmlBackendDevCaps
+      size: 6
+      align: 1
+      fields:
+        - name: async
+          c_type: bool
+          go_name: async
+          go_type: bool
+          offset: 0
+          size: 1
+        - name: host_buffer
+          c_type: bool
+          go_name: hostBuffer
+          go_type: bool
+          offset: 1
+          size: 1
+        - name: buffer_from_host_ptr
+          c_type: bool
+          go_name: bufferFromHostPtr
+          go_type: bool
+          offset: 2
+          size: 1
+        - name: events
+          c_type: bool
+          go_name: events
+          go_type: bool
+          offset: 3
+          size: 1
+        - name: mmap_support
+          c_type: bool
+          go_name: mmapSupport
+          go_type: bool
+          offset: 4
+          size: 1
+        - name: fast_async_host_input
+          c_type: bool
+          go_name: fastAsyncHostInput
+          go_type: bool
+          offset: 5
+          size: 1
+    - name: ggml_backend_dev_props
+      go_name: ggmlBackendDevProps
+      size: 56
+      align: 8
+      fields:
+        - name: name
+          c_type: const char*
+          go_name: name
+          go_type: '*byte'
+          offset: 0
+          size: 8
+        - name: description
+          c_type: const char*
+          go_name: description
+          go_type: '*byte'
+          offset: 8
+          size: 8
+        - name: memory_free
+          c_type: size_t
+          go_name: memoryFree
+          go_type: uintptr
+          offset: 16
+          size: 8
+        - name: memory_total
+          c_type: size_t
+          go_name: memoryTotal
+          go_type: uintptr
+          offset: 24
+          size: 8
+        - name: type
+          c_type: enum ggml_backend_dev_type
+          go_name: type_
+          go_type: GgmlBackendDevType
+          offset: 32
+          size: 4
+        - name: device_id
+          c_type: const char*
+          go_name: deviceId
+          go_type: '*byte'
+          offset: 40
+          size: 8
+        - name: caps
+          c_type: struct ggml_backend_dev_caps
+          go_name: caps
+          go_type: ggmlBackendDevCaps
+          offset: 48
+          size: 6
     - name: llama_chat_message
       go_name: chatMessage
       size: 16

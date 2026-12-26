@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 )
@@ -20,9 +21,10 @@ type metricSource struct {
 	managed        *ManagedStatus // lifecycle, nil outside Manager
 	status         *Status        // nil while not loaded
 	obs            *observe.Recorder
-	image          *imageStatsState   // image counters, survive unloading
-	speech         *speechStatsState  // speech counters, survive unloading
-	digests        *model.DigestCache // process-wide cache, emitted once
+	image          *imageStatsState     // image counters, survive unloading
+	speech         *speechStatsState    // speech counters, survive unloading
+	digests        *model.DigestCache   // process-wide cache, emitted once
+	budget         *memory.DeviceBudget // shared device ledger, emitted once
 }
 
 const bytesPerMiB = 1 << 20
@@ -58,7 +60,7 @@ func (m *Manager) WriteMetrics(w io.Writer) error {
 	for _, id := range slices.Sorted(maps.Keys(m.models)) {
 		for _, e := range m.models[id].replicas {
 			s := m.replicaStatus(e)
-			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats, speech: e.speechStats, digests: e.options.digestCache})
+			src = append(src, metricSource{model: id, replica: strconv.Itoa(e.index), managed: &s, status: s.Runtime, obs: e.obs, image: e.imageStats, speech: e.speechStats, digests: e.options.digestCache, budget: e.options.DeviceBudget})
 		}
 	}
 	m.mu.Unlock()
@@ -75,7 +77,7 @@ func endpointSources(routes map[string]*endpoint) []metricSource {
 	for _, id := range slices.Sorted(maps.Keys(routes)) {
 		e := routes[id]
 		s := e.status()
-		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e), speech: speechStatsOf(e), digests: e.digests})
+		src = append(src, metricSource{model: id, replica: "0", status: &s, obs: e.observations, image: imageStatsOf(e), speech: speechStatsOf(e), digests: e.digests, budget: e.account.Budget()})
 	}
 	return src
 }
@@ -127,11 +129,30 @@ func writeMetrics(w io.Writer, sources []metricSource, pressure *MemoryPressureS
 			addDigestMetrics(&x, src.digests)
 		}
 	}
+	// The device ledger is shared by pointer; emit each ledger once.
+	ledgers := make(map[*memory.DeviceBudget]bool)
+	for _, src := range sources {
+		if src.budget != nil && !ledgers[src.budget] {
+			ledgers[src.budget] = true
+			addDeviceBudgetMetrics(&x, src.budget)
+		}
+	}
 	for _, src := range sources {
 		addSource(&x, src)
 	}
 	_, err := x.WriteTo(w)
 	return err
+}
+
+// addDeviceBudgetMetrics writes the shared device ledger, one series per
+// stable device ID it has seen. The device label is the engine name when
+// known; both labels are operator-controlled hardware identifiers.
+func addDeviceBudgetMetrics(x *observe.Exposition, b *memory.DeviceBudget) {
+	for _, d := range b.Snapshot() {
+		l := []observe.Label{{Name: "device_id", Value: d.ID}, {Name: "device", Value: d.Name}}
+		x.Gauge("tingly_infer_device_budget_limit_bytes", "Device memory admission limit of the shared ledger, per device.", float64(d.Limit*bytesPerMiB), l...)
+		x.Gauge("tingly_infer_device_budget_reserved_bytes", "Device memory reserved in the shared ledger by every instance, per device.", float64(d.Reserved*bytesPerMiB), l...)
+	}
 }
 
 // addMemoryPressureMetrics writes process-wide OS memory pressure series once
@@ -237,7 +258,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 			g("prefix_cache_slots", "Configured automatic prefix cache slots.", float64(p.Slots))
 			g("prefix_cache_entries", "Automatic prefix cache entries.", float64(p.Entries))
 			c("prefix_cache_hits", "Requests that reused a cached prefix.", float64(p.Hits))
-			c("prefix_cache_reclaims", "Idle prefixes evicted under VRAM pressure.", float64(p.Reclaimed))
+			c("prefix_cache_reclaims", "Idle prefixes evicted under device memory pressure.", float64(p.Reclaimed))
 			c("prefix_cache_reused_tokens", "Prompt tokens served from cached prefixes.", float64(p.ReusedTokens))
 			c("prefix_cache_written_tokens", "Prompt tokens retained in the prefix cache.", float64(p.WrittenTokens))
 			g("prefix_cache_pinned_entries", "Prefix entries holding live cache_control breakpoints.", float64(p.PinnedEntries))
@@ -327,6 +348,13 @@ func addSource(x *observe.Exposition, src metricSource) {
 		x.Histogram("tingly_infer_speech_load_wait_seconds", "Time transcription requests waited for a cold model load.", s.LoadWait, l...)
 		x.Histogram("tingly_infer_speech_transcribe_seconds", "Native whisper.cpp time of transcription requests.", s.Transcribe, l...)
 		x.Histogram("tingly_infer_speech_duration_seconds", "Wall time of a transcription request, including decoding.", s.Duration, l...)
+	}
+
+	if st := src.status; st != nil && st.DeviceBudget != nil {
+		for _, d := range st.DeviceBudget.Devices {
+			x.Gauge("tingly_infer_device_budget_instance_bytes", "Device memory this replica holds in the shared ledger (weights and leased contexts).",
+				float64(d.Instance*bytesPerMiB), append(slices.Clip(l), observe.Label{Name: "device_id", Value: d.ID}, observe.Label{Name: "device", Value: d.Name})...)
+		}
 	}
 
 	if placement != nil {

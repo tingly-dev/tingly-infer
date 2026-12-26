@@ -12,9 +12,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,11 +91,11 @@ func loadDeployment(path string, fs *flag.FlagSet, svc *serviceSettings, opts *i
 	if _, err := svc.pressurePolicy(); err != nil {
 		return nil, err
 	}
-	if svc.budget != 0 || svc.contextCost != 0 {
+	if svc.budget != 0 || svc.contextCost != 0 || svc.deviceLimits != "" {
 		// A malformed budget is reported by checkBudget; here it only feeds the
 		// same option resolution serving uses.
-		if b, err := infer.NewVRAMBudget(svc.budget, svc.contextCost); err == nil {
-			opts.VRAM = b
+		if b, err := newDeviceBudget(svc.budget, svc.contextCost, svc.deviceLimits); err == nil {
+			opts.DeviceBudget = b
 		}
 	}
 	configs, err := resolveModelsWith(path, entries, *opts, svc.pinned, nil)
@@ -215,7 +218,7 @@ func (v *validator) printService(dep *deployment) {
 	if dep.lib != "" {
 		v.printf("  llama binding=self-owned (chat, embeddings, adapters, media, device placement/GPU offload, tiered KV offload and built-in templates)\n")
 	}
-	v.printf("  resources maxLoaded=%d vram=%s\n", svc.maxLoaded, displayBudget(svc.budget, svc.contextCost))
+	v.printf("  resources maxLoaded=%d deviceBudget=%s\n", svc.maxLoaded, displayBudget(svc.budget, svc.contextCost, svc.deviceLimits))
 	v.printf("  reload wait=%s inPlace=%t\n", svc.reload.Wait, svc.reload.InPlace)
 	v.printf("  routing cacheWeight=%d pinWeight=%d\n", svc.routing.Cache, svc.routing.Pinned)
 	v.printf("  memory pressure mode=%s low=%g%% high=%g%% critical=%g%% interval=%s cooldown=%s\n",
@@ -462,15 +465,15 @@ func (v *validator) checkServer(dep *deployment) {
 
 func (v *validator) checkBudget(dep *deployment) {
 	svc, o := dep.svc, dep.opts
-	if svc.budget == 0 && svc.contextCost == 0 {
+	if svc.budget == 0 && svc.contextCost == 0 && svc.deviceLimits == "" {
 		return
 	}
-	if _, err := infer.NewVRAMBudget(svc.budget, svc.contextCost); err != nil {
+	if _, err := newDeviceBudget(svc.budget, svc.contextCost, svc.deviceLimits); err != nil {
 		v.failf("", "resources: %v", err)
 		return
 	}
 	if o.OffloadLayers == 0 {
-		v.failf("", "resources.vramMiB requires device offload (offloadLayers must not be 0)")
+		v.failf("", "resources.deviceMiB requires device offload (offloadLayers must not be 0)")
 	}
 }
 
@@ -1093,11 +1096,53 @@ func displayKVType(t infer.KVType) string {
 	return t.String()
 }
 
-func displayBudget(limit, context uint64) string {
+func displayBudget(limit, context uint64, limits string) string {
 	if limit == 0 && context == 0 {
 		return "none"
 	}
-	return fmt.Sprintf("%d MiB/device, %d MiB/context", limit, context)
+	s := fmt.Sprintf("%d MiB/device, %d MiB/context", limit, context)
+	if limits != "" {
+		s += ", overrides " + limits
+	}
+	return s
+}
+
+// newDeviceBudget builds the shared device ledger from -device-mib,
+// -device-context-mib and -device-limits (device=MiB pairs, comma separated;
+// a device is a stable ID or an engine name).
+func newDeviceBudget(limit, context uint64, limits string) (*infer.DeviceBudget, error) {
+	b, err := infer.NewDeviceBudget(limit, context)
+	if err != nil {
+		return nil, err
+	}
+	for _, pair := range strings.Split(limits, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		at := strings.LastIndex(pair, "=")
+		if at <= 0 {
+			return nil, fmt.Errorf("device limit %q: want device=MiB", pair)
+		}
+		mib, err := strconv.ParseUint(strings.TrimSpace(pair[at+1:]), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("device limit %q: %w", pair, err)
+		}
+		if err := b.SetDeviceLimit(strings.TrimSpace(pair[:at]), mib); err != nil {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
+// formatDeviceLimits renders resources.deviceLimits as the -device-limits
+// flag value, sorted by device for stable reload comparison.
+func formatDeviceLimits(m map[string]uint64) string {
+	parts := make([]string, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, m[k]))
+	}
+	return strings.Join(parts, ",")
 }
 
 func placementLabel(device string, layers int, split string) string {

@@ -38,7 +38,7 @@ func LlamaDevices(sim *vdevice.Sim, node string) func(lib string) ([]llamacpp.De
 			if d.Node != want || d.Kind == vdevice.KindCPU {
 				continue
 			}
-			out = append(out, llamacpp.Device{Name: d.Name, Backend: d.Backend, Description: d.Description, FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes})
+			out = append(out, llamacpp.Device{ID: d.ID, BusID: d.PhysicalID, Name: d.Name, Backend: d.Backend, Description: d.Description, FreeBytes: d.FreeBytes, TotalBytes: d.TotalBytes})
 		}
 		return out, nil
 	}

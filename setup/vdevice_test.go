@@ -27,7 +27,7 @@ func TestHostFromVDevice(t *testing.T) {
 		return h, p
 	}
 	h, p := plan("2x-rtx4090-pcie4", "qwen3-8b")
-	if h.Profile != ProfileCUDA || h.GOOS != "linux" || len(h.Devices) != 2 || h.Devices[0].ID != "CUDA/0000:01:00.0" || !h.RAMKnown {
+	if h.Profile != ProfileCUDA || h.GOOS != "linux" || len(h.Devices) != 2 || h.Devices[0].ID != "local/vdevice/0000:01:00.0" || h.Devices[0].PhysicalID != "0000:01:00.0" || !h.RAMKnown {
 		t.Fatalf("%+v", h)
 	}
 	if p.Device.Level != infer.FitDevice || p.Fit.Verdict != FitOK {

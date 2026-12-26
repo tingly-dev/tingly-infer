@@ -37,7 +37,7 @@ var (
 	_ func(string, infer.CPUOptions) (*infer.CPU, error)       = infer.OpenCPUWithOptions
 	_ func(string, infer.CPUOptions) (*infer.Directory, error) = infer.OpenDirectoryWithOptions
 	_ func(string) ([]infer.Device, error)                     = infer.LlamaDevices
-	_ func(uint64, uint64) (*infer.VRAMBudget, error)          = infer.NewVRAMBudget
+	_ func(uint64, uint64) (*infer.DeviceBudget, error)        = infer.NewDeviceBudget
 )
 
 func TestNativeContract(t *testing.T) {

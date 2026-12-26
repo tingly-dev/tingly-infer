@@ -39,7 +39,7 @@ KV 字节 = 层数 × (row(type, KV 头数 × K 维度) + row(type, KV 头数 ×
 
 ## KV Cache
 
-复用[现有策略](prefix.md)。TB 决定 Scope，Infer 比较实际 token，最后一个输入 token 重算 logits。独立 worker 使用显式会话。GPU 模式让 llama.cpp 卸载 KQV。显式会话与自动前缀使用独立上下文，普通批处理请求使用共享多序列上下文。KV 元素类型由 `kvType` 决定，量化 V 缓存要求 flash attention（llama.cpp 自动启用），规划器的每序列 KV 估算随类型降低；手动 `-vram-context-mib` 需自行调整，见[KV 量化](resources.md#kv-量化)。
+复用[现有策略](prefix.md)。TB 决定 Scope，Infer 比较实际 token，最后一个输入 token 重算 logits。独立 worker 使用显式会话。GPU 模式让 llama.cpp 卸载 KQV。显式会话与自动前缀使用独立上下文，普通批处理请求使用共享多序列上下文。KV 元素类型由 `kvType` 决定，量化 V 缓存要求 flash attention（llama.cpp 自动启用），规划器的每序列 KV 估算随类型降低；手动 `-device-context-mib` 需自行调整，见[KV 量化](resources.md#kv-量化)。
 
 启用预算时，分配 context 前再次检查 GGML 空闲量。若不足，释放账本锁，回收本模型最久空闲的自动前缀并重试，最多八次。不会回收在用租约或显式会话。仍无法分配返回 ErrBusy。对应计数为 `Status().PrefixCache.Reclaimed`，JSON 名为 pressure_evictions。此机制不响应已经发生的驱动分配失败。启用[分层 KV 卸载](prefix.md#分层-kv-卸载)时，被回收的前缀先复制到主机内存，下次命中时恢复。
 

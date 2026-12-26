@@ -13,8 +13,10 @@ spec:
     context: 2048
   resources:
     maxLoaded: 2
-    vramMiB: 16000
-    vramContextMiB: 1024
+    deviceMiB: 16000
+    deviceContextMiB: 1024
+    # deviceLimits:             # optional per-device overrides (stable ID or engine name)
+    #   CUDA1: 12000
   models:
     - id: qwen
       path: ../.local/qwen.gguf

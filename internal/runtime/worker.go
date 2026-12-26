@@ -129,11 +129,7 @@ func (w *worker) control(ctx context.Context, method string, body []byte) ([]byt
 		if err != nil {
 			return nil, err
 		}
-		out := make([]probedDevice, len(devices))
-		for i, g := range devices {
-			out[i] = probedDevice{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
-		}
-		return json.Marshal(out)
+		return json.Marshal(devices)
 	case "forget":
 		var req forgetRequest
 		if err := json.Unmarshal(body, &req); err != nil {

@@ -11,7 +11,7 @@ import (
 	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
 )
 
-// DeviceFit is the VRAM side of a plan: the devices considered, the placement
+// DeviceFit is the device side of a plan: the devices considered, the placement
 // the shared planner recommends (the same function the Manager runs at load
 // time) and its tier. The final placement is still decided at load time,
 // because free memory changes with other models.
@@ -44,7 +44,7 @@ const (
 	FitUnknown      FitVerdict = "unknown"
 )
 
-// Fit merges the RAM and VRAM judgements into one verdict.
+// Fit merges the RAM and device memory judgements into one verdict.
 type Fit struct {
 	Level   infer.FitLevel
 	Verdict FitVerdict

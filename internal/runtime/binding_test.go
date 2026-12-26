@@ -54,7 +54,7 @@ func TestLlamaSurfaceAdmission(t *testing.T) {
 }
 
 // TestLlamaExplicitCPULayers is the -offload-layers 0 regression: the CPU path
-// must keep no device list, split or VRAM ledger.
+// must keep no device list, split or device ledger.
 func TestLlamaExplicitCPULayers(t *testing.T) {
 	o := CPUOptions{Backend: "llama", Library: "/trusted/llama", Context: 512, OffloadLayers: 0}
 	resolved, err := o.resolve(ownSpec())
@@ -62,7 +62,7 @@ func TestLlamaExplicitCPULayers(t *testing.T) {
 		t.Fatalf("offload-layers 0: %v", err)
 	}
 	cfg := resolved.config()
-	if cfg.OffloadLayers != 0 || cfg.Devices != "" || cfg.Split != "" || cfg.SplitMode != "" || cfg.VRAM != nil {
+	if cfg.OffloadLayers != 0 || cfg.Devices != "" || cfg.Split != "" || cfg.SplitMode != "" || cfg.DeviceBudget != nil {
 		t.Fatalf("CPU configuration changed: %+v", cfg)
 	}
 }

@@ -175,19 +175,20 @@ type (
 	Usage        = contracts.Usage
 	// CacheControl is an Anthropic cache_control breakpoint on a Block,
 	// a Tool or ChatOptions.SystemBlocks.
-	CacheControl  = contracts.CacheControl
-	CacheCreation = contracts.CacheCreation
-	PrefixKey     = cache.PrefixKey
-	Identity      = cache.Identity
-	PrefixStats   = cache.PrefixStats
-	SessionInfo   = cache.SessionInfo
-	BatchStats    = scheduler.BatchStats
-	VRAMBudget    = memory.VRAMBudget
-	VRAMStatus    = memory.VRAMStatus
-	KVStats       = runtime.KVStats
-	HostBudget    = memory.HostBudget
-	Model         = runtime.Model
-	Qwen          = runtime.Qwen
+	CacheControl       = contracts.CacheControl
+	CacheCreation      = contracts.CacheCreation
+	PrefixKey          = cache.PrefixKey
+	Identity           = cache.Identity
+	PrefixStats        = cache.PrefixStats
+	SessionInfo        = cache.SessionInfo
+	BatchStats         = scheduler.BatchStats
+	DeviceBudget       = memory.DeviceBudget
+	DeviceBudgetStatus = memory.DeviceBudgetStatus
+	DeviceLedger       = memory.DeviceLedger
+	KVStats            = runtime.KVStats
+	HostBudget         = memory.HostBudget
+	Model              = runtime.Model
+	Qwen               = runtime.Qwen
 
 	// CacheFlushOptions, CacheFlushReport, CacheForgetReport and
 	// CacheSession describe the operator cache endpoints shared by Runtime,
@@ -314,7 +315,9 @@ func RegisterVDevice(name string, sim *vdevice.Sim) (unregister func(), err erro
 
 // LlamaDevices enumerates the local GPU and integrated-GPU devices of a
 // trusted llama.cpp library directory as provider-agnostic devices. The ID is
-// backend/name until the binding exposes PCI bus ids.
+// local/ggml/<PCI bus id> when GGML reports one and local/ggml/<lower-case
+// name> otherwise; one card registered by two backends (CUDA and Vulkan)
+// appears twice with the same ID and PhysicalID.
 func LlamaDevices(lib string) ([]Device, error) {
 	devices, err := llamacpp.Devices(lib)
 	if err != nil {
@@ -323,16 +326,16 @@ func LlamaDevices(lib string) ([]Device, error) {
 	out := make([]Device, len(devices))
 	for i, g := range devices {
 		out[i] = Device{
-			ID: g.Backend + "/" + g.Name, Name: g.Name, Backend: g.Backend, Kind: placement.KindGPU,
+			ID: g.ID, PhysicalID: g.BusID, Name: g.Name, Backend: g.Backend, Kind: placement.KindGPU,
 			Description: g.Description, TotalBytes: g.TotalBytes, FreeBytes: g.FreeBytes,
 		}
 	}
 	return out, nil
 }
 
-// NewVRAMBudget creates a shared per-device admission ledger in MiB.
-func NewVRAMBudget(limitMiB, contextMiB uint64) (*VRAMBudget, error) {
-	return memory.NewVRAMBudget(limitMiB, contextMiB)
+// NewDeviceBudget creates a shared per-device admission ledger in MiB.
+func NewDeviceBudget(limitMiB, contextMiB uint64) (*DeviceBudget, error) {
+	return memory.NewDeviceBudget(limitMiB, contextMiB)
 }
 
 // NewHostBudget creates a process-level ledger for offloaded KV in host RAM.

@@ -29,7 +29,7 @@ func (p placement) apply(o *infer.CPUOptions) {
 			o.Devices = ""
 			o.Split = ""
 			o.SplitMode = ""
-			o.VRAM = nil
+			o.DeviceBudget = nil
 		}
 	}
 	if p.Device != nil {

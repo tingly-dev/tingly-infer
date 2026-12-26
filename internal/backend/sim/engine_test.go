@@ -246,11 +246,11 @@ func TestVRAMLedger(t *testing.T) {
 	spec := fixtureSpec(t)
 	synctest.Test(t, func(t *testing.T) {
 		s := vdevice.MustNew(oneCard())
-		budget, err := memory.NewVRAMBudget(4096, 256)
+		budget, err := memory.NewDeviceBudget(4096, 256)
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := load(t, s, spec, Config{VRAM: budget, WeightMiB: []uint64{1000}})
+		e := load(t, s, spec, Config{DeviceBudget: budget, WeightMiB: []uint64{1000}})
 		if st := e.Account.Status(); st.Reserved != 1000 {
 			t.Fatalf("%+v", st)
 		}
@@ -263,10 +263,10 @@ func TestVRAMLedger(t *testing.T) {
 		}
 		st.Dispose()
 		e.Close()
-		if r := budget.Remaining("CUDA0"); r != 4096 {
+		if r := budget.Remaining(memory.DeviceRef{Name: "CUDA0"}); r != 4096 {
 			t.Fatal("ledger not returned", r)
 		}
-		if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{1}, FileBytes: 1, VRAM: budget, WeightMiB: []uint64{5000}}); err == nil {
+		if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{1}, FileBytes: 1, DeviceBudget: budget, WeightMiB: []uint64{5000}}); err == nil {
 			t.Fatal("over-budget load accepted")
 		}
 	})

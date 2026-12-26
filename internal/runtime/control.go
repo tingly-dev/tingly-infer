@@ -99,14 +99,14 @@ type KVStats struct {
 
 // Status contains no model paths, credentials, prompts or session IDs.
 type Status struct {
-	PrefixCache *cache.PrefixStats        `json:"prefix_cache,omitempty"`
-	KVOffload   *cache.OffloadStats       `json:"kv_offload,omitempty"`
-	KV          *KVStats                  `json:"kv,omitempty"`
-	BatchStats  *scheduler.BatchStats     `json:"batch_stats,omitempty"`
-	Admission   *scheduler.AdmissionStats `json:"admission,omitempty"`
-	VRAM        *memory.VRAMStatus        `json:"vram,omitempty"`
-	Backend     string                    `json:"backend"`
-	Quant       string                    `json:"quant"`
+	PrefixCache  *cache.PrefixStats         `json:"prefix_cache,omitempty"`
+	KVOffload    *cache.OffloadStats        `json:"kv_offload,omitempty"`
+	KV           *KVStats                   `json:"kv,omitempty"`
+	BatchStats   *scheduler.BatchStats      `json:"batch_stats,omitempty"`
+	Admission    *scheduler.AdmissionStats  `json:"admission,omitempty"`
+	DeviceBudget *memory.DeviceBudgetStatus `json:"device_budget,omitempty"`
+	Backend      string                     `json:"backend"`
+	Quant        string                     `json:"quant"`
 	// ToolStats counts constrained-call outcomes for this replica. It is set
 	// for chat endpoints and refreshes with each status snapshot.
 	ToolStats     *generation.ToolStats `json:"tool_stats,omitempty"`
@@ -449,7 +449,7 @@ func (e *endpoint) snapshotStatus() Status {
 	if e.speech != nil {
 		return e.speech.status(e)
 	}
-	s := Status{VRAM: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, Devices: e.deviceNames, Split: e.splitWeights, SplitMode: e.splitMode, OffloadLayers: e.offloadLayers, Placement: e.placement,
+	s := Status{DeviceBudget: e.account.Status(), Backend: e.backend, Quant: e.quant, Resident: e.resident, Devices: e.deviceNames, Split: e.splitWeights, SplitMode: e.splitMode, OffloadLayers: e.offloadLayers, Placement: e.placement,
 		Context: e.window, BatchTokens: e.batchTokens, Batch: e.batch && e.offloadLayers == 0, Capabilities: e.caps, Policy: e.policy}
 	// Copy the shared estimate: status readers get a snapshot they may modify
 	// without changing later /healthz or /metrics output.

@@ -230,6 +230,29 @@ type samplerHandle uintptr
 type samplerSeqConfigHandle uintptr
 type vocabHandle uintptr
 
+// ggmlBackendDevCaps mirrors struct ggml_backend_dev_caps (size 6, align 1).
+type ggmlBackendDevCaps struct {
+	async              bool
+	hostBuffer         bool
+	bufferFromHostPtr  bool
+	events             bool
+	mmapSupport        bool
+	fastAsyncHostInput bool
+}
+
+// ggmlBackendDevProps mirrors struct ggml_backend_dev_props (size 56, align 8).
+type ggmlBackendDevProps struct {
+	name        *byte
+	description *byte
+	memoryFree  uintptr
+	memoryTotal uintptr
+	type_       GgmlBackendDevType
+	_           [4]byte
+	deviceId    *byte
+	caps        ggmlBackendDevCaps
+	_           [2]byte
+}
+
 // chatMessage mirrors struct llama_chat_message (size 16, align 8).
 type chatMessage struct {
 	role    *byte
@@ -523,6 +546,7 @@ type symbols struct {
 	ggmlBackendDevDescription           func(backendDevHandle) string
 	ggmlBackendDevType                  func(backendDevHandle) GgmlBackendDevType
 	ggmlBackendDevMemory                func(backendDevHandle, *uintptr, *uintptr)
+	ggmlBackendDevGetProps              func(backendDevHandle, *ggmlBackendDevProps)
 	ggmlBackendDevBackendReg            func(backendDevHandle) backendRegHandle
 	ggmlBackendRegName                  func(backendRegHandle) string
 	ggmlBackendLoadAllFromPath          func(string)
@@ -600,6 +624,7 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.ggmlBackendDevDescription, h, "ggml_backend_dev_description", &missing)
 	bindSymbol(&s.ggmlBackendDevType, h, "ggml_backend_dev_type", &missing)
 	bindSymbol(&s.ggmlBackendDevMemory, h, "ggml_backend_dev_memory", &missing)
+	bindSymbol(&s.ggmlBackendDevGetProps, h, "ggml_backend_dev_get_props", &missing)
 	bindSymbol(&s.ggmlBackendDevBackendReg, h, "ggml_backend_dev_backend_reg", &missing)
 	bindSymbol(&s.ggmlBackendRegName, h, "ggml_backend_reg_name", &missing)
 	bindSymbol(&s.ggmlBackendLoadAllFromPath, h, "ggml_backend_load_all_from_path", &missing)
@@ -774,6 +799,7 @@ var symbolNames = []string{
 	"ggml_backend_dev_description",
 	"ggml_backend_dev_type",
 	"ggml_backend_dev_memory",
+	"ggml_backend_dev_get_props",
 	"ggml_backend_dev_backend_reg",
 	"ggml_backend_reg_name",
 	"ggml_backend_load_all_from_path",
@@ -891,6 +917,7 @@ var symbolSignatures = map[string]string{
 	"ggml_backend_dev_description":             "const char* ggml_backend_dev_description(struct ggml_backend_device*)",
 	"ggml_backend_dev_type":                    "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
 	"ggml_backend_dev_memory":                  "void ggml_backend_dev_memory(struct ggml_backend_device*, size_t*, size_t*)",
+	"ggml_backend_dev_get_props":               "void ggml_backend_dev_get_props(struct ggml_backend_device*, struct ggml_backend_dev_props*)",
 	"ggml_backend_dev_backend_reg":             "struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)",
 	"ggml_backend_reg_name":                    "const char* ggml_backend_reg_name(struct ggml_backend_reg*)",
 	"ggml_backend_load_all_from_path":          "void ggml_backend_load_all_from_path(const char*)",
@@ -951,6 +978,23 @@ type layoutCheck struct {
 }
 
 var layoutChecks = []layoutCheck{
+	{CName: "ggml_backend_dev_caps", GoValue: ggmlBackendDevCaps{}, Size: 6, Fields: []layoutFieldCheck{
+		{"async", 0, 1},
+		{"hostBuffer", 1, 1},
+		{"bufferFromHostPtr", 2, 1},
+		{"events", 3, 1},
+		{"mmapSupport", 4, 1},
+		{"fastAsyncHostInput", 5, 1},
+	}},
+	{CName: "ggml_backend_dev_props", GoValue: ggmlBackendDevProps{}, Size: 56, Fields: []layoutFieldCheck{
+		{"name", 0, 8},
+		{"description", 8, 8},
+		{"memoryFree", 16, 8},
+		{"memoryTotal", 24, 8},
+		{"type_", 32, 4},
+		{"deviceId", 40, 8},
+		{"caps", 48, 6},
+	}},
 	{CName: "llama_chat_message", GoValue: chatMessage{}, Size: 16, Fields: []layoutFieldCheck{
 		{"role", 0, 8},
 		{"content", 8, 8},

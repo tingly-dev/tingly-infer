@@ -127,7 +127,7 @@ TestLoRAHotReload 走 Manager 的卸载/重载路径；其余真实权重用例�
 
 **校验与能力过滤**　覆盖值在转换成 `ModelConfig` 时叠加到默认值上，再与 GGUF 描述一起执行 `CPUOptions.resolve`，因此 Manager 构造、`validate` 和热重载都会在加载前检查。仅嵌入模型没有聊天 KV：sessions、prefixSlots、batch 以及 KV 量化/offload 都会被拒绝，错误信息点名该模型，而不是等到第一次冷启动。生图条目不能设置 `runtime`；`kvOffloadDir` 必须是绝对路径，且与叠加后的磁盘预算成对。默认值本身若与模型种类冲突，同样在解析阶段拒绝，不会静默改写。运维需要为同一进程内的嵌入模型显式写 `sessions: 0` 等零值，或把聊天参数放在聊天模型自己的 `runtime` 块里。
 
-**全局约束**　覆盖只影响单个实例的准入与 KV 布局。进程级账本不受影响：`-kv-offload-host-limit-mib` 的 host 账本仍由所有模型共享，每个模型的 `kvOffloadMiB` 会先按进程预算截断，再据此创建 offload tier 和报告 `/healthz`；VRAM 账本、`maxLoaded` 与每模型的 8192 token 位置预算仍在原有位置统一执行。热重载按解析后的 `ModelConfig` 比较，只有覆盖值变化的模型被替换，其他模型的实例、会话和 KV 保留。
+**全局约束**　覆盖只影响单个实例的准入与 KV 布局。进程级账本不受影响：`-kv-offload-host-limit-mib` 的 host 账本仍由所有模型共享，每个模型的 `kvOffloadMiB` 会先按进程预算截断，再据此创建 offload tier 和报告 `/healthz`；设备账本、`maxLoaded` 与每模型的 8192 token 位置预算仍在原有位置统一执行。热重载按解析后的 `ModelConfig` 比较，只有覆盖值变化的模型被替换，其他模型的实例、会话和 KV 保留。
 
 **观测**　`/healthz` 的每个文本模型新增 `options`：context、parallel、queue、sessions、sessionTTL、prefixSlots、kvType、batch、batchTokens、kvOffloadMiB 与 kvOffloadDiskMiB，已加载和未加载时都可用，值是 resolve 后的生效值。`validate` 逐模型打印叠加后的配置子集，标注为 configured，因为 GGUF 上下文上限与嵌入默认值要到实例创建时才确定；两者以 `/healthz` 为准。示例见 [config/mixed.yaml](../config/mixed.yaml)。
 
@@ -154,7 +154,7 @@ TestLoRAHotReload 走 Manager 的卸载/重载路径；其余真实权重用例�
 
 **显存约束**　先加载后切换需要新旧实例同时驻留。容量不足时，加载按现有规则淘汰空闲实例。没有空闲实例时按[满载下的重载](#满载下的重载)等待或原地替换。降低 maxLoaded 只约束之后的加载，不主动卸载超出上限的已加载实例。
 
-**进程级字段**　监听端口、请求超时、observe、llama.cpp 库路径以及 vramMiB、vramContextMiB 无法在运行中修改。端口和超时属于已启动的 http.Server，动态库在进程内只加载一次，显存账本被所有实例共享。文件中这些字段变化时，重载被拒绝并提示 `cannot change without a restart`。鉴权来自环境变量 TINGLY_INFER_API_KEY，不在文件中。其余全局字段（context、parallel、queue、sessions、offloadLayers、pinnedOnly 等）和 maxLoaded 可以实时修改，修改后受影响的模型全部归为替换。
+**进程级字段**　监听端口、请求超时、observe、llama.cpp 库路径以及 deviceMiB、deviceContextMiB、deviceLimits 无法在运行中修改。端口和超时属于已启动的 http.Server，动态库在进程内只加载一次，显存账本被所有实例共享。文件中这些字段变化时，重载被拒绝并提示 `cannot change without a restart`。鉴权来自环境变量 TINGLY_INFER_API_KEY，不在文件中。其余全局字段（context、parallel、queue、sessions、offloadLayers、pinnedOnly 等）和 maxLoaded 可以实时修改，修改后受影响的模型全部归为替换。
 
 **触发**　独立服务以 -config 启动时，Unix 上 SIGHUP 触发重载。设置 TINGLY_INFER_API_KEY 后另开放 `POST /admin/reload`，与推理接口使用同一 bearer 校验，返回 ReloadResult。配置或预热被拒绝时返回 409，关闭或超时返回 503，均附带当前 generation。SIGHUP 重载不设超时，进程退出时取消。未设置密钥时不注册该端点。[重载器](../cmd/tingly-infer/reload.go)与启动共用 defineServiceFlags：在新的 FlagSet 上先套用启动时的命令行参数，再读取文件，因此命令行参数继续覆盖文件，文件中删去的字段回到默认值，结果与重启一致。TB 等 Go 调用方直接调用 Manager.Reload 和 Generation。旧 JSON 清单（-models）不支持重载。
 

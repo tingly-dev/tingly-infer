@@ -13,6 +13,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
@@ -21,7 +22,7 @@ import (
 
 // allowedLabels are the only label names /metrics may emit. Every one has a
 // bounded value set controlled by the operator or by code.
-var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le", "level", "kind", "split_mode"}
+var allowedLabels = []string{"model", "replica", "state", "device", "device_id", "outcome", "reason", "type", "le", "level", "kind", "split_mode"}
 
 func parseMetrics(t *testing.T, text string) []observe.Parsed {
 	t.Helper()
@@ -337,5 +338,47 @@ func TestDigestCacheMetrics(t *testing.T) {
 	opts.SetDigestCache(second)
 	if !effectiveOptions(opts).PersistentDigestCache {
 		t.Fatal("effective options hide the persistent digest cache")
+	}
+}
+
+// TestDeviceBudgetMetrics emits the shared ledger once per device ID and the
+// replica's own share per device.
+func TestDeviceBudgetMetrics(t *testing.T) {
+	b, err := memory.NewDeviceBudget(1000, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetDeviceLimit("CUDA1", 500); err != nil {
+		t.Fatal(err)
+	}
+	free := func() uint64 { return 1 << 40 }
+	r, err := memory.ReserveDevices(b, []memory.DeviceCharge{
+		{ID: "local/ggml/0000:01:00.0", Name: "CUDA0", FreeBytes: free, WeightMiB: 100},
+		{ID: "local/ggml/0000:02:00.0", Name: "CUDA1", FreeBytes: free, WeightMiB: 50},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	st := &Status{DeviceBudget: r.Account().Status()}
+	src := []metricSource{{model: "a", replica: "0", status: st, budget: b}, {model: "b", replica: "0", budget: b}}
+	var w strings.Builder
+	if err := writeMetrics(&w, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := parseMetrics(t, w.String())
+	if metricValue(t, s, "tingly_infer_device_budget_limit_bytes", "device_id", "local/ggml/0000:02:00.0", "device", "CUDA1") != 500<<20 ||
+		metricValue(t, s, "tingly_infer_device_budget_reserved_bytes", "device_id", "local/ggml/0000:01:00.0") != 100<<20 ||
+		metricValue(t, s, "tingly_infer_device_budget_instance_bytes", "model", "a", "device_id", "local/ggml/0000:02:00.0") != 50<<20 {
+		t.Fatal(w.String())
+	}
+	n := 0
+	for _, p := range s {
+		if p.Name == "tingly_infer_device_budget_limit_bytes" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("ledger emitted %d limit series, want 2 (once per device)", n)
 	}
 }

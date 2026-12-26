@@ -110,8 +110,9 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 | -offload-layers | TINGLY_INFER_OFFLOAD_LAYERS | -2 [Metal 自动规划](.design/metal.md)，0 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
 | -devices | TINGLY_INFER_DEVICES | 精确匹配设备名，省略时选第一个本机 GPU。按需加载模式（-lazy、-keep-alive、-models、-config）省略时按空闲显存自动选卡。指定设备需要非零层数 |
 | -split-mode | 未开放 | 多卡切分方式，layer（默认）或 row。row 由 llama.cpp 按行切分矩阵，需要多卡或自动选卡 |
-| -vram-mib | TINGLY_INFER_VRAM_MIB | 单设备预留上限，和下一项同时指定 |
-| -vram-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |
+| -device-mib | TINGLY_INFER_VRAM_MIB（TB v0.2.0 的旧名） | 单设备预留上限，和下一项同时指定 |
+| -device-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB（同上） | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |
+| -device-limits | 未开放 | 逐设备覆盖 -device-mib，如 `CUDA1=12000,local/ggml/0000:02:00.0=8000`，键为稳定设备 ID 或引擎名 |
 | -parallel / -batch | TINGLY_INFER_PARALLEL / TINGLY_INFER_BATCH | 并发槽数和批处理开关，默认 1 和 false |
 | -kv-type | 未开放 | KV 缓存类型 f16（默认）、q8_0 或 q4_0；量化 V 缓存要求 flash attention，见 [KV 量化](.design/resources.md#kv-量化) |
 
@@ -182,7 +183,7 @@ Apple Silicon 使用统一内存，设备枚举显示的内存值不能视为独
 ```sh
 task start TARGET=linux:cuda MODEL=/models/chat.gguf -- \
   -devices CUDA0,CUDA1 -split 3,2 -offload-layers -1 \
-  -vram-mib 16000 -vram-context-mib 1024
+  -device-mib 16000 -device-context-mib 1024
 ```
 
 Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, Devices:"CUDA0,CUDA1", Split:"3,2", OffloadLayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。

@@ -150,9 +150,9 @@ func (s *soak) evaluate() {
 	}
 
 	if !s.final.ledgerPresent() {
-		skip("vram_ledger", "no device ledger (CPU backend or no VRAM budget)")
+		skip("device_ledger", "no device ledger (CPU backend or no device budget)")
 	} else {
-		add("vram_ledger", true, s.final.ledgerReserved() == 0,
+		add("device_ledger", true, s.final.ledgerReserved() == 0,
 			fmt.Sprintf("reserved %.0f MiB after drain", s.final.ledgerReserved()))
 	}
 

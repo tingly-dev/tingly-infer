@@ -102,7 +102,7 @@ const DefaultBatchTokens = 256
 // Zero values preserve single-request, non-queued operation.
 type CPUOptions struct {
 	Template      tpl.Options
-	VRAM          *memory.VRAMBudget
+	DeviceBudget  *memory.DeviceBudget
 	Policy        Policy
 	SessionTTL    time.Duration
 	OffloadLayers int    // llama: -2 auto Metal, zero CPU, -1 all, positive number of layers
@@ -130,7 +130,7 @@ type CPUOptions struct {
 	// VDevice runs the model on simulated hardware instead of a native
 	// engine: a built-in vdevice profile, a scenario file, or a name given
 	// to infer.RegisterVDevice. The instance behaves like llama.cpp
-	// (automatic placement, VRAM ledger, sessions, prefix cache) with
+	// (automatic placement, device ledger, sessions, prefix cache) with
 	// modelled timing and Engine "sim". Experimental; see .design/vdevice.md.
 	VDevice string
 	Quant   string // auto, w8a8, w4a8, or w4a8-head4
@@ -318,8 +318,8 @@ func (o CPUOptions) validateOffload() error {
 	if (o.SplitMode == placement.SplitRow || o.SplitMode == placement.SplitTensor) && o.Devices != "" && !strings.Contains(o.Devices, ",") {
 		return fmt.Errorf("%s split requires multiple devices", o.SplitMode)
 	}
-	if o.VRAM != nil && (o.OffloadLayers == 0 || !memory.Valid(o.VRAM)) {
-		return errors.New("VRAM budget requires device offload and a valid budget")
+	if o.DeviceBudget != nil && (o.OffloadLayers == 0 || !memory.Valid(o.DeviceBudget)) {
+		return errors.New("device budget requires device offload and a valid budget")
 	}
 	if o.OffloadLayers == 0 && o.Devices == "" {
 		return nil
@@ -330,8 +330,8 @@ func (o CPUOptions) validateOffload() error {
 	if o.OffloadLayers == 0 {
 		return errors.New("devices requires nonzero offload-layers")
 	}
-	if o.OffloadLayers == metal.Auto && o.VRAM != nil {
-		return errors.New("automatic Metal planning and manual VRAM budgets are mutually exclusive")
+	if o.OffloadLayers == metal.Auto && o.DeviceBudget != nil {
+		return errors.New("automatic Metal planning and manual device budgets are mutually exclusive")
 	}
 	if o.OffloadLayers < metal.Auto || o.OffloadLayers > 65535 {
 		return errors.New("offload-layers must be -1, 0 or 1..65535")
@@ -345,7 +345,7 @@ func (o CPUOptions) validateOffload() error {
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
-		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, VRAM: o.VRAM,
+		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, DeviceBudget: o.DeviceBudget,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}

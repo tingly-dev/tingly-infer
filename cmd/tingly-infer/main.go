@@ -293,8 +293,17 @@ func run() error {
 		if len(devices) == 0 {
 			fmt.Println("No local llama.cpp devices found")
 		}
+		seen := map[string]string{}
 		for _, d := range devices {
-			fmt.Printf("%s [%s] %s (free/total MiB: %d/%d)\n", d.Name, d.Backend, d.Description, d.FreeBytes>>20, d.TotalBytes>>20)
+			fmt.Printf("%s [%s] %s (free/total MiB: %d/%d) id=%s", d.Name, d.Backend, d.Description, d.FreeBytes>>20, d.TotalBytes>>20, d.ID)
+			if first, ok := seen[d.ID]; ok {
+				// One card registered by two backends: the ledger and
+				// automatic placement treat both names as one device.
+				fmt.Printf(" (same device as %s)", first)
+			} else {
+				seen[d.ID] = d.Name
+			}
+			fmt.Println()
 		}
 		return nil
 	}
@@ -409,18 +418,18 @@ func run() error {
 	}
 	// One ledger for every model this process serves.
 	opts.OffloadHost = infer.NewHostBudget(*hostLimit)
-	if *budget != 0 || *contextCost != 0 {
+	if *budget != 0 || *contextCost != 0 || svc.deviceLimits != "" {
 		if opts.OffloadLayers == infer.AutoMetal && !explicit["offload-layers"] {
 			opts.OffloadLayers = -1
 		}
 		if opts.OffloadLayers == 0 {
-			return errors.New("VRAM budget requires -offload-layers")
+			return errors.New("device budget requires -offload-layers")
 		}
-		b, err := infer.NewVRAMBudget(*budget, *contextCost)
+		b, err := newDeviceBudget(*budget, *contextCost, svc.deviceLimits)
 		if err != nil {
 			return err
 		}
-		opts.VRAM = b
+		opts.DeviceBudget = b
 	}
 	if *suite != "" {
 		return bench.Run(os.Stdout, *suite, *host, opts, *pinned, *rounds, *timeout)

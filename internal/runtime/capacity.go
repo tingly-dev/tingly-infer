@@ -231,7 +231,7 @@ func FitCapacity(c CapacityEstimate, ratios []uint64, budgets []uint64, replicas
 	for i := range ratios {
 		budget := budgets[min(i, len(budgets)-1)]
 		// Layer split divides sizes, while every device keeps a full
-		// workspace per context, matching the planner and the VRAM ledger.
+		// workspace per context, matching the planner and the device ledger.
 		perContext := uint64(float64(c.KVMiBPerSlot)*kvShare[i]+0.999999) + c.WorkspacePerContext()
 		shared := uint64(replicas) * weights[i]
 		if shared >= budget {

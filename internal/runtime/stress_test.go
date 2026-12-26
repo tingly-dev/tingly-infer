@@ -5,7 +5,7 @@ package runtime
 //	TINGLY_STRESS=1 go test -run TestStressChaos ./internal/runtime
 //	TINGLY_STRESS=20s CGO_ENABLED=1 go test -race -count=10 -run TestStressChaos ./internal/runtime
 //
-// A Manager with replicas, automatic GPU placement, a shared VRAM ledger,
+// A Manager with replicas, automatic GPU placement, a shared device ledger,
 // tiered KV offload (RAM and disk) and a shared host budget serves fake
 // llama endpoints with injected latency and failures. Native and HTTP clients
 // mix priorities, identities, sessions, prefixes, cancellations and
@@ -52,9 +52,9 @@ import (
 const (
 	chaosSystem = "You are the archive assistant. Read the shipping ledger carefully, " +
 		"answer only from it, cite the season and the port, and keep every answer short. "
-	chaosKey  = "gw"
-	poison    = -1 // marks KV of a generation that has not finished
-	vramLimit = 6200
+	chaosKey    = "gw"
+	poison      = -1 // marks KV of a generation that has not finished
+	budgetLimit = 6200
 )
 
 var chaosDevices = []string{"CUDA0", "CUDA1", "CUDA2"}
@@ -81,7 +81,7 @@ func stressDuration(t *testing.T) time.Duration {
 type chaosWorld struct {
 	dir, kvDir string
 	host       *memory.HostBudget
-	vram       *memory.VRAMBudget
+	budget     *memory.DeviceBudget
 
 	mu         sync.Mutex
 	digests    map[string]string
@@ -145,7 +145,7 @@ func (w *chaosWorld) free(name string) func() uint64 {
 func jitter(lo, hi time.Duration) time.Duration { return lo + rand.N(hi-lo+1) }
 
 // open builds an endpoint the way newEndpoint does, around a fake engine
-// that charges fake device memory and the shared VRAM ledger.
+// that charges fake device memory and the shared device ledger.
 func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {
 	time.Sleep(jitter(0, 2*time.Millisecond))
 	if rand.IntN(1000) < w.loadFail {
@@ -174,7 +174,7 @@ func (w *chaosWorld) open(path string, spec model.Spec, o CPUOptions) (*endpoint
 			devices, shares = append(devices, name), append(shares, share)
 			charges = append(charges, memory.DeviceCharge{Name: name, FreeBytes: w.free(name), WeightMiB: share})
 		}
-		if res, err = memory.ReserveDevices(o.VRAM, charges); err != nil {
+		if res, err = memory.ReserveDevices(o.DeviceBudget, charges); err != nil {
 			return nil, err
 		}
 		w.mu.Lock()
@@ -406,7 +406,7 @@ type chaosKnobs struct {
 func (w *chaosWorld) catalog(k chaosKnobs) []ModelConfig {
 	base := CPUOptions{Backend: "llama", Library: "lib", OffloadLayers: -1, Context: 512, Parallel: 2, Batch: true,
 		Sessions: 3, PrefixSlots: 2, MinPrefixTokens: 16, Queue: 8, QueueTimeout: 300 * time.Millisecond, SessionTTL: 2 * time.Second,
-		VRAM: w.vram, OffloadMiB: 1, OffloadDiskMiB: 2, OffloadDir: w.kvDir, OffloadHost: w.host}
+		DeviceBudget: w.budget, OffloadMiB: 1, OffloadDiskMiB: 2, OffloadDir: w.kvDir, OffloadHost: w.host}
 	path := func(id string) string { return filepath.Join(w.dir, id+".gguf") }
 	alpha := ModelConfig{ID: "alpha", Path: path("alpha"), Options: base, Replicas: make([]Replica, k.alphaReplicas)}
 	if k.alphaKeep {
@@ -517,10 +517,10 @@ func chaosLedgerCheck(w *chaosWorld, m *Manager) {
 			if r.Runtime == nil {
 				continue
 			}
-			if v := r.Runtime.VRAM; v != nil {
-				for dev, n := range v.Devices {
-					if n > v.Limit {
-						w.violate("%s: VRAM ledger of %s over budget or negative: %d of %d MiB", id, dev, n, v.Limit)
+			if v := r.Runtime.DeviceBudget; v != nil {
+				for _, dev := range v.Devices {
+					if dev.Reserved > dev.Limit || dev.Instance > dev.Reserved {
+						w.violate("%s: device ledger of %s over budget or negative: %d (instance %d) of %d MiB", id, dev.ID, dev.Reserved, dev.Instance, dev.Limit)
 					}
 				}
 			}
@@ -817,11 +817,11 @@ func sessionClient(w *chaosWorld, url string, client *http.Client, n int, keys *
 func TestStressChaos(t *testing.T) {
 	duration := stressDuration(t)
 	baseline := goruntime.NumGoroutine()
-	vram, err := memory.NewVRAMBudget(vramLimit, 32)
+	budget, err := memory.NewDeviceBudget(budgetLimit, 32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &chaosWorld{dir: t.TempDir(), kvDir: filepath.Join(t.TempDir(), "kv"), host: memory.NewHostBudget(2), vram: vram,
+	w := &chaosWorld{dir: t.TempDir(), kvDir: filepath.Join(t.TempDir(), "kv"), host: memory.NewHostBudget(2), budget: budget,
 		digests: map[string]string{}, total: map[string]uint64{}, used: map[string]uint64{},
 		loadFail: 30, decodeFail: 8, restoreFail: 50}
 	for _, d := range chaosDevices {
@@ -958,8 +958,8 @@ func TestStressChaos(t *testing.T) {
 		w.mu.Lock()
 		used := w.used[d]
 		w.mu.Unlock()
-		if r := vram.Remaining(d); r != vramLimit || used != 0 {
-			t.Errorf("device %s after Close: ledger remaining %d of %d MiB, fake used %d MiB", d, r, vramLimit, used)
+		if r := budget.Remaining(memory.DeviceRef{Name: d}); r != budgetLimit || used != 0 {
+			t.Errorf("device %s after Close: ledger remaining %d of %d MiB, fake used %d MiB", d, r, budgetLimit, used)
 		}
 	}
 	if left, err := os.ReadDir(w.kvDir); err != nil || len(left) != 0 {

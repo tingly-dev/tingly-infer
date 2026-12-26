@@ -1,7 +1,7 @@
 // Package vdevice simulates inference hardware: machines, devices, links and
 // host memory, with scripted faults and a deterministic event trace. It is the
 // "vdevice" device provider of .design/multi-gpu.md §3.6 and lets placement,
-// the VRAM ledger, memory-pressure eviction and fault recovery be tested and
+// the device ledger, memory-pressure eviction and fault recovery be tested and
 // previewed without the hardware. See .design/vdevice.md.
 //
 // Experimental: the package, the scenario file format and the built-in

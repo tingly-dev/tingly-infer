@@ -24,7 +24,8 @@
 - **已暴露 [已核]**：`ModelParams` 的 `NGpuLayers`、`MainGPU`、`SplitMode`（生成代码含 `SplitModeTensor` 常量）、`Devices`、`TensorSplit`；`ContextParams` 的 `OffloadKQV`、`OpOffload`、`KVUnified`、`SWAFull`；`StateSeqGetData/SetData`。
 - **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer、row 或 tensor（`SplitModeTensor`）、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.SplitMode` 接受 layer/row/tensor/auto（auto 由自动选卡按规则解析）；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
 - **自动放置 [已核]**：Manager 冷启动时，对 `GPULayers` 为 -1 或正数且未指定设备的实例，按空闲量选单卡或同后端多卡层切分，10% 余量、账本取小、副本避让、ErrNoPlacement 触发驱逐（[placement.go](../internal/runtime/placement.go)）。即[设计文档 §3.9](../.design/multi-gpu.md#39-自动规划的默认搜索)第 1、2 步（只有 layer）。
-- **未暴露 [已核]**：`tensor_buft_overrides`、设备 `device_id`、RPC 设备、草稿模型的独立放置。
+- **已暴露（P1 设备账本）**：`ggml_backend_dev_get_props` → `llama.Device.BusID`（设备 `device_id`），用于稳定设备 ID 与 CUDA/Vulkan 去重；CUDA/Vulkan 是否真正填写待实卡确认 **[推断]**。
+- **未暴露 [已核]**：`tensor_buft_overrides`、RPC 设备、草稿模型的独立放置。
 
 ## MLX / mlx-c
 

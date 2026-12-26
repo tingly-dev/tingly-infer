@@ -80,6 +80,11 @@ type Device struct {
 	Type       DeviceType
 	FreeBytes  uint64
 	TotalBytes uint64
+	// BusID is ggml_backend_dev_props.device_id: the lower-case PCI bus id
+	// ("0000:c1:00.0") for PCI devices, empty when the backend does not know
+	// it. CUDA and Vulkan report the same id for the same card, which makes
+	// it the stable physical identity of a device.
+	BusID string
 
 	lib    *Library
 	handle backendDevHandle
@@ -262,8 +267,12 @@ func (l *Library) Devices() ([]Device, error) {
 		// server, so enumeration leaves its snapshot empty. Device.Memory
 		// still probes on request.
 		var free, total uintptr
+		var busID string
 		if !strings.EqualFold(backend, "RPC") {
 			l.sym.ggmlBackendDevMemory(dev, &free, &total)
+			var props ggmlBackendDevProps
+			l.sym.ggmlBackendDevGetProps(dev, &props)
+			busID = strings.ToLower(strings.TrimSpace(goCString(props.deviceId)))
 		}
 		out = append(out, Device{
 			Index:       i,
@@ -273,6 +282,7 @@ func (l *Library) Devices() ([]Device, error) {
 			Type:        DeviceType(l.sym.ggmlBackendDevType(dev)),
 			FreeBytes:   uint64(free),
 			TotalBytes:  uint64(total),
+			BusID:       busID,
 			lib:         l,
 			handle:      dev,
 		})

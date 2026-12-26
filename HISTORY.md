@@ -316,6 +316,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 | 2026-12-25 | 本分支 | MLX 经 Manager 服务（`Backend="mlx"`）与 MLX 目录条目；Linux CPU mlx-c 上 SmolLM2-135M-8bit 经 Manager 回答 “The capital of France is Paris.”（37 token 提示首 token 42.6 s，CPU 参考后端），Metal 待 Mac 验证 |
 | 2026-12-25 | `v0.2.0` | 发布 v0.2.0：MLX 经 Manager 服务与 MLX 目录条目；用户在 Apple Silicon Mac 上的 Metal 验证（setup → Open → GPU 对话与工具调用、MLX 相关 go test）全部通过 |
 | 2026-12-26 | 本分支 | llama.cpp 切分模式 row/tensor/auto：规则版选择（NVLink 同型号→tensor）、架构拒绝名单、`nvidia-smi topo` 链路、sim 并行阶段代价；vdevice 验证，实卡待测 |
+| 2026-12-26 | 本分支 | 设备账本按稳定设备 ID（PCI 总线号）计费、逐卡上限与指标，`VRAM*` → `DeviceBudget`/`-device-mib`，CUDA/Vulkan 同卡去重 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
 
@@ -1914,3 +1915,12 @@ psi totals: some=915114394 full=876509241
 多卡实例的切分方式补齐到 b13368 的 `llama_split_mode`：`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`（默认）、`row`、`tensor` 或 `auto`，后端把 `tensor` 映射为 `SplitModeTensor`（绑定原本已有该字段与常量，无需重新生成）。规划器新增 `ChooseSplit`：row 只在 CUDA/SYCL 生效；tensor 受 b13368 架构拒绝名单与 Hadamard 折叠权重限制，显式设备时在加载前报错、自动选卡时回退 layer；auto 只在相同型号且每对卡都有 NVLink/XGMI/≥50 GB/s 链路时选 tensor。链路来自 vdevice 拓扑或 `nvidia-smi topo -m`。`placement.reason` 与 `tingly_infer_placement_info{level,split_mode}` 记录选择。sim 引擎把 row/tensor 建模为并行阶段加每层归约。
 
 规则依据核对 b13368 源码（`src/llama.cpp`、`src/llama-model.cpp`、`src/llama-arch.cpp`），见[引擎能力](.research/multi-device-engines.md)。验证：`CGO_ENABLED=0 go test ./...`、`go vet ./...`，vdevice 上 `2x-rtx3090-nvlink` 选 tensor 且模拟解码快于 layer，`2x-rtx4090-pcie4` 与 `rtx3090-rtx4060-pcie` 保持 layer。本机无 GPU，实卡吞吐与显存分布未验证。
+
+## 2026-12-26 · 设备账本按稳定 ID 计费（破坏性改名）
+
+多设备 P1 的基础部分（[多设备 §3.8、§3.10、§6 缺口 6](.design/multi-gpu.md#6-现状缺口main-5f7c0db)）：
+
+- 绑定新增 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps` 布局（56/6 字节，`llamagen -check` 与布局测试覆盖），`llama.Device.BusID` 为 PCI 总线号。本机 b13368 CPU 库（`lib/b13368/linux-amd64-cpu`）`TestDevicesSurface` 通过，CPU 设备总线号为空；CUDA/Vulkan 是否填写待用户多卡机器确认。
+- 设备 ID 改为 `local/ggml/<总线号>`（无总线号时 `local/ggml/<小写设备名>`），安装前探测 `local/host/...`，vdevice `local/vdevice/...`；`infer.Device.PhysicalID` 为总线号。同一张卡的 CUDA0/Vulkan0 共用 ID，自动放置候选去重保留厂商后端，`-list-devices` 标注别名。
+- `VRAMBudget` → `DeviceBudget`（`NewDeviceBudget`、`DeviceBudgetStatus`、`DeviceLedger`），`CPUOptions.VRAM` → `DeviceBudget`，`-vram-mib`/`-vram-context-mib` → `-device-mib`/`-device-context-mib`，YAML `resources.vramMiB`/`vramContextMiB` → `deviceMiB`/`deviceContextMiB`，状态 JSON `vram` → `device_budget`（逐卡 `devices[]`）。账本以稳定 ID 为键，新增逐卡上限 `-device-limits`/`resources.deviceLimits`/`SetDeviceLimit`，指标 `tingly_infer_device_budget_{limit,reserved,instance}_bytes`。
+- 验证：`CGO_ENABLED=0 go run ./script/check all`，`internal/memory`、`internal/runtime`、`internal/backend/...` 的 race 测试；vdevice 两卡档案覆盖逐卡上限与 ID 键（`TestRoomsStableDeviceIDs`）。实卡命令见[多设备 §7](.design/multi-gpu.md#7-风险与验证)。TB 固定 v0.2.0，环境变量 `TINGLY_INFER_VRAM_MIB` 属于 TB，重新固定时随之改名。

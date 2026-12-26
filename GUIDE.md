@@ -976,7 +976,7 @@ go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 
 媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）与分层 KV 卸载全部走这条路径。KV 卸载使用指纹、隔离键、主机/磁盘预算、LRU 与指标；序列状态经 `Context.StateSeqGetData`/`StateSeqSetData` 读写，恢复失败退回预填充并计数，不会报错。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）通过 `llama_chat_apply_template` 渲染。媒体请求总是重算预填充并绕过前缀缓存；LoRA 请求使用私有 KV 上下文，缓存键仍带适配器与 scale 变体。
 
-GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-devices`、`-split`、`-split-mode`、`-offload-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row/tensor 切分（`split_mode` 1/2/3）并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-offload-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
+GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-devices`、`-split`、`-split-mode`、`-offload-layers`、`-device-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row/tensor 切分（`split_mode` 1/2/3）并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-offload-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
 
 > **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
@@ -1147,7 +1147,7 @@ kill -HUP "$(pgrep -x tingly-infer)"
 curl -fsS -X POST -H "Authorization: Bearer $TINGLY_INFER_API_KEY" http://127.0.0.1:18191/admin/reload
 ```
 
-HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、drainTimeout、observe、requestRing、library、digestCacheFile、vramMiB 和 vramContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
+HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation 以及 added、removed、replaced、unchanged 四个列表，失败时返回 409（配置或预热被拒绝）或 503（关闭、超时）和原因。未变化的模型保留实例与会话。变化的模型先加载新实例再切换，旧实例在途请求结束后卸载。移除的模型立即停止接受新请求。任何错误都会让整个重载失效，旧配置继续生效。/healthz 顶层的 generation 表示已生效的配置版本，draining 表示仍在排空的旧副本数。port、timeout、drainTimeout、observe、requestRing、library、digestCacheFile、deviceMiB 和 deviceContextMiB 不能热修改，修改后重载会被拒绝，需要重启。新旧实例同时驻留需要额外显存。没有空闲槽位或显存时，重载最多等待 `spec.reload.wait`（默认 30s，同时受 /admin/reload 的 timeout 约束），先淘汰期间第一个空闲的模型。`spec.reload.inPlace` 默认开启：如果只能腾出被替换模型自己的旧实例，就排空并卸载它，再加载新实例。这段时间该模型的新请求排队而不报错，新配置加载失败时恢复旧实例。需要被替换模型零中断时，把 inPlace 设为 false，代价是满载下重载可能等到超时被拒绝。详见[满载下的重载](.design/lifecycle.md#满载下的重载)。
 
 | 字段 | 含义 |
 |---|---|
@@ -1155,7 +1155,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | metadata | 必填 name，可选 labels 和 annotations，仅作说明 |
 | spec.server | port、timeout、drainTimeout、observe、requestRing（`/debug/requests` 环大小，0 关闭）。监听地址固定为回环地址，鉴权仍用环境变量 TINGLY_INFER_API_KEY。drainTimeout 是 SIGTERM/SIGINT 等待在途请求与子进程的上限，默认 30s，写 `0s` 表示立即强制退出 |
 | spec.runtime | library、pinnedOnly、context、defaultMaxTokens、contextOverflow、parallel、queue、queueTimeout、batch、batchTokens、sessions、sessionTTL、offloadLayers、kvType、isolation、workerHangTimeout、digestCacheFile、memoryPressure。digestCacheFile 是 opt-in 的跨进程摘要缓存文件，相对路径按配置文件解析，默认关闭，见[冷启动计时与摘要缓存](#冷启动计时与摘要缓存)。kvType 为 f16（默认）、q8_0 或 q4_0，见[KV 量化](.design/resources.md#kv-量化)。contextOverflow 为 error（默认）或 truncate，见[上下文溢出策略](.design/generation.md#上下文溢出策略)。memoryPressure 响应操作系统内存压力，见[操作系统内存压力](#操作系统内存压力)。`llamaBinding` 已删除，出现即报 `removed`；llama.cpp 只有自持绑定，覆盖聊天、嵌入、适配器、媒体、分层 KV 卸载与 GPU 放置。isolation 为 inProcess（默认）或 worker，见[故障隔离](#故障隔离) |
-| spec.resources | maxLoaded 限制同时加载数量。手动显存预算同时设置 vramMiB 和 vramContextMiB，按每张卡计 |
+| spec.resources | maxLoaded 限制同时加载数量。手动设备内存预算同时设置 deviceMiB 和 deviceContextMiB，按每张卡计；deviceLimits 按稳定设备 ID 或引擎名逐卡覆盖上限 |
 | spec.reload | wait 为满载时等待槽位或显存的上限，默认 30s，0 表示立即拒绝。inPlace 默认 true，允许排空并原地替换被替换模型的旧实例。均可热修改，本次重载即按新值执行，重载被拒绝时恢复原值 |
 | spec.routing | cacheWeight 是持有请求前缀的副本可以多忙几个租用仍被优先，默认 2，0 关闭前缀偏好；pinWeight 是活动 `cache_control` pin 的额外加权，默认 2。进程级设置，热重载不能修改。自动前缀目前只对启用了 PrefixSlots 的 Go 嵌入调用开放，独立 HTTP 请求不带 Scope，此块对它们无效，见[多副本缓存局部性路由](.design/prefix.md#多副本缓存局部性路由) |
 | spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
@@ -1430,7 +1430,7 @@ Manager 加载 llama GPU 模型时，若模型和全局配置都没有指定设�
 KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = parallel + sessions + 前缀槽，合批且实例挂有 LoRA 适配器时再加 parallel
 ```
 
-每 token 字节按 kvType 的实际块大小计算，见 [KV 量化](.design/resources.md#kv-量化)；量化后估算随之降低，但手动 `-vram-context-mib` 不受影响，需要自行校准。
+每 token 字节按 kvType 的实际块大小计算，见 [KV 量化](.design/resources.md#kv-量化)；量化后估算随之降低，但手动 `-device-context-mib` 不受影响，需要自行校准。
 
 - 单卡放得下时选空闲最多的一张，同一模型的其他副本已占用的卡排在最后。
 - 单卡放不下且 layers 为 -1 或正数时，在同一后端内按空闲量从大到小加卡，按扣除工作区后的余量设置分层比例。不同后端（例如同一张卡的 CUDA 与 Vulkan 视图）不会混用，按 GGML 枚举顺序尝试。
@@ -1536,7 +1536,7 @@ curl -sSN http://127.0.0.1:18191/v1/chat/completions \
 task llama:fetch TARGET=linux:cuda
 task llama:check TARGET=linux:cuda
 task serve TARGET=linux:cuda MODELS=.local/gpu-models.json -- \
-  -max-loaded 2 -vram-mib 16000 -vram-context-mib 1024 -timeout 10m
+  -max-loaded 2 -device-mib 16000 -device-context-mib 1024 -timeout 10m
 ```
 
-同一进程共用一套 llama.cpp 库。预算对每张卡分别生效。查询 /healthz 的 runtime.vram.reserved_by_device_mib 查看预留。详见[多卡分层](LLAMA.md#多卡分层)和[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。JSON 清单为静态配置，修改后重启。需要热重载时改用 [YAML 服务配置](#yaml-服务配置)或 -model-dir。
+同一进程共用一套 llama.cpp 库。预算对每张卡分别生效。查询 /healthz 的 runtime.device_budget.devices 查看预留。详见[多卡分层](LLAMA.md#多卡分层)和[生命周期](.design/lifecycle.md#按需加载与空闲卸载)。JSON 清单为静态配置，修改后重启。需要热重载时改用 [YAML 服务配置](#yaml-服务配置)或 -model-dir。

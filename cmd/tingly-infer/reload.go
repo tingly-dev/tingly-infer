@@ -25,6 +25,7 @@ type serviceSettings struct {
 	observe, pinned     bool
 	lib                 string
 	budget, contextCost uint64
+	deviceLimits        string
 	digestCacheFile     string
 	reload              infer.ReloadPolicy
 	routing             infer.RouteWeights
@@ -86,8 +87,9 @@ func defineServiceFlags(fs *flag.FlagSet, opts *infer.CPUOptions) *serviceSettin
 	fs.IntVar(&s.port, "port", 18191, "HTTP port (see -host for the bind address)")
 	fs.BoolVar(&s.pinned, "pinned-only", false, "accept only built-in GGUF and mmproj digests, including on directory reload")
 	fs.DurationVar(&opts.SessionTTL, "session-ttl", 0, "idle KV session lifetime (0 defaults to 5m)")
-	fs.Uint64Var(&s.budget, "vram-mib", 0, "per-device reservation limit for llama offload (MiB)")
-	fs.Uint64Var(&s.contextCost, "vram-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -vram-mib")
+	fs.Uint64Var(&s.budget, "device-mib", 0, "per-device memory reservation limit for llama offload (MiB)")
+	fs.Uint64Var(&s.contextCost, "device-context-mib", 0, "estimated KV and workspace MiB per sequence, required with -device-mib")
+	fs.StringVar(&s.deviceLimits, "device-limits", "", "per-device overrides of -device-mib, e.g. CUDA0=8192,local/ggml/0000:01:00.0=4096 (stable ID or engine name)")
 	fs.IntVar(&opts.OffloadLayers, "offload-layers", defaultLayers, "llama layers to offload: -2 auto Metal, 0 CPU, -1 all, or a positive count")
 	fs.IntVar(&opts.Sessions, "sessions", 0, "max idle and active KV sessions per model (0 disables)")
 	fs.IntVar(&opts.Parallel, "parallel", 1, "concurrent requests per model (llama GPU concurrency requires -batch)")
@@ -227,8 +229,9 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 		{"spec.server.requestRing", s.start.requestRing, next.requestRing},
 		{"spec.runtime.library", s.start.lib, next.lib},
 		{"spec.runtime.digestCacheFile", s.start.digestCacheFile, next.digestCacheFile},
-		{"spec.resources.vramMiB", s.start.budget, next.budget},
-		{"spec.resources.vramContextMiB", s.start.contextCost, next.contextCost},
+		{"spec.resources.deviceMiB", s.start.budget, next.budget},
+		{"spec.resources.deviceContextMiB", s.start.contextCost, next.contextCost},
+		{"spec.resources.deviceLimits", s.start.deviceLimits, next.deviceLimits},
 		{"spec.routing.cacheWeight", s.start.routing.Cache, next.routing.Cache},
 		{"spec.routing.pinWeight", s.start.routing.Pinned, next.routing.Pinned},
 		{"spec.runtime.memoryPressure", s.start.memoryPressure, next.memoryPressure},
@@ -259,12 +262,12 @@ func (s *serviceReloader) prepare() ([]infer.ModelConfig, int, infer.ReloadPolic
 	if opts.Backend != "llama" && opts.OffloadLayers != 0 {
 		return nil, 0, next.reload, errors.New("device offload controls require a llama.cpp library")
 	}
-	if opts.VRAM != nil {
+	if opts.DeviceBudget != nil {
 		if opts.OffloadLayers == infer.AutoMetal && !explicit["offload-layers"] {
 			opts.OffloadLayers = -1
 		}
 		if opts.OffloadLayers == 0 {
-			return nil, 0, next.reload, errors.New("VRAM budget requires offloadLayers")
+			return nil, 0, next.reload, errors.New("device budget requires offloadLayers")
 		}
 	}
 	configs, err := resolveModels(s.path, entries, opts, next.pinned)

@@ -35,12 +35,8 @@ func HostFromVDevice(sim *vdevice.Sim, node string) (Host, error) {
 		if d.Node != node || d.Kind == vdevice.KindCPU {
 			continue
 		}
-		stable := d.PhysicalID
-		if stable == "" {
-			stable = d.Name
-		}
 		h.Devices = append(h.Devices, infer.Device{
-			ID: d.Backend + "/" + stable, Name: d.Name, Backend: d.Backend, Kind: d.Kind,
+			ID: d.ID, PhysicalID: d.PhysicalID, Name: d.Name, Backend: d.Backend, Kind: d.Kind,
 			Description: DeviceSourceVDevice, TotalBytes: d.TotalBytes, FreeBytes: d.FreeBytes,
 		})
 	}
