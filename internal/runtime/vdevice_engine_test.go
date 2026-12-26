@@ -1,0 +1,181 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/model/mlxfixture"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+	"github.com/tingly-dev/tingly-infer/vdevice"
+)
+
+// simSpec is the tiny fixture tokenizer and template with a 16-layer
+// geometry, enough for placement estimates and the simulated engine.
+func simSpec(t *testing.T) model.Spec {
+	t.Helper()
+	dir := t.TempDir()
+	if err := mlxfixture.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := model.ResolveMLX(dir, false, model.ResolveOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.MLX = nil
+	spec.Info.ID, spec.Quantization = "sim-fixture", "Q4_K_M"
+	spec.KV = model.KVGeometry{Blocks: 16, KVHeads: 8, KeyLength: 32, ValueLength: 32}
+	return spec
+}
+
+// simManager serves configs from the real simulated engine on a registered
+// Sim: placement, the VRAM ledger, the endpoint and the engine all run; only
+// the hardware is simulated.
+func simManager(t *testing.T, sim *vdevice.Sim, sizes map[string]int64, configs ...ModelConfig) (*Manager, string) {
+	t.Helper()
+	ref := "test-" + strings.ReplaceAll(t.Name(), "/", "-")
+	unregister, err := vdev.Register(ref, sim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unregister)
+	m := &Manager{models: map[string]*service{}, open: loadEndpoint}
+	for i := range configs {
+		configs[i].Options.VDevice = ref
+		if configs[i].Options.GPULayers == 0 {
+			configs[i].Options.GPULayers = -1
+		}
+		if configs[i].Options.Context == 0 {
+			configs[i].Options.Context = 512
+		}
+	}
+	registerSized(t, m, simSpec(t), sizes, configs...)
+	return m, ref
+}
+
+func simChat(m *Manager, id string) (contracts.Result, time.Duration, error) {
+	start := time.Now()
+	res, err := m.Chat(context.Background(), id, []contracts.Message{{Role: "user", Content: "hello"}}, contracts.ChatOptions{MaxTokens: 16}, nil)
+	return res, time.Since(start), err
+}
+
+// TestVDeviceFallbackOrder runs the planner's tiers on two simulated RTX
+// 4090s with the real engine: one card, idle eviction before a multi-card
+// split, partial offload while everything is leased, and eviction before an
+// oversized model would fall to the CPU.
+func TestVDeviceFallbackOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+		m, _ := simManager(t, sim, map[string]int64{"small": 8 * gib, "pair": 40 * gib, "medium": 20 * gib, "huge": 60 * gib},
+			ModelConfig{ID: "small"}, ModelConfig{ID: "pair"}, ModelConfig{ID: "medium"}, ModelConfig{ID: "huge"})
+		defer m.Close()
+		level := func(id string) string {
+			if p := m.Status()[id].Placement; p != nil {
+				return p.Level
+			}
+			return ""
+		}
+
+		res, small, err := simChat(m, "small")
+		if err != nil || res.CompletionTokens != 16 || level("small") != "device" || m.Status()["small"].Runtime.GPUDevice != "CUDA1" {
+			t.Fatalf("small: %+v %v level %s", res, err, level("small"))
+		}
+		// pair needs both cards; the idle small model is evicted first.
+		if _, _, err := simChat(m, "pair"); err != nil || level("pair") != "multi-device" || m.Status()["small"].State != "registered" {
+			t.Fatalf("pair: %v level %s small %s", err, level("pair"), m.Status()["small"].State)
+		}
+		// While pair is leased, medium can only partially offload.
+		pair := m.one("pair")
+		if _, err := m.acquire(t.Context(), pair); err != nil {
+			t.Fatal(err)
+		}
+		_, slow, err := simChat(m, "medium")
+		if err != nil || (level("medium") != "offload" && level("medium") != "cpu") {
+			t.Fatalf("medium: %v level %s", err, level("medium"))
+		}
+		if slow <= small {
+			t.Fatalf("an offloaded model (%v) should be slower than one on a card (%v)", slow, small)
+		}
+		m.release(pair)
+		// Larger than both empty cards, and the cards are full: no layer
+		// fits now, so the idle pair is evicted rather than falling to the
+		// CPU, and huge partially offloads.
+		if _, _, err := simChat(m, "huge"); err != nil || level("huge") != "offload" || m.Status()["pair"].State != "registered" {
+			t.Fatalf("huge: %v level %s pair %s", err, level("huge"), m.Status()["pair"].State)
+		}
+		if s := m.Status()["huge"]; s.Runtime.Backend != "sim" {
+			t.Fatalf("backend %q", s.Runtime.Backend)
+		}
+	})
+}
+
+// TestVDeviceHeterogeneousSplit splits by room on a 3090 + 4060 pair.
+func TestVDeviceHeterogeneousSplit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("rtx3090-rtx4060-pcie"))
+		m, _ := simManager(t, sim, map[string]int64{"fits": 16 * gib, "split": 24 * gib},
+			ModelConfig{ID: "fits"}, ModelConfig{ID: "split"})
+		defer m.Close()
+		if _, _, err := simChat(m, "fits"); err != nil || m.Status()["fits"].Runtime.GPUDevice != "CUDA0" {
+			t.Fatal("fits belongs on the 3090", err, m.Status()["fits"].Runtime)
+		}
+		if err := m.Unload("fits"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := simChat(m, "split"); err != nil {
+			t.Fatal(err)
+		}
+		s := m.Status()["split"]
+		parts := strings.Split(s.Runtime.GPUSplit, ",")
+		if s.Placement.Level != "multi-device" || len(parts) != 2 {
+			t.Fatalf("%+v %+v", s.Runtime, s.Placement)
+		}
+		big, _ := strconv.Atoi(parts[0])
+		little, _ := strconv.Atoi(parts[1])
+		if s.Runtime.GPUDevice != "CUDA0,CUDA1" || big < 2*little {
+			t.Fatalf("split %s over %s should favour the 3090", s.Runtime.GPUSplit, s.Runtime.GPUDevice)
+		}
+	})
+}
+
+// TestVDeviceOOMAndDeviceLoss covers an estimate that undershoots the
+// driver and a card that disappears under a loaded model.
+func TestVDeviceOOMAndDeviceLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sc := vdevice.MustProfile("2x-rtx4090-pcie4")
+		sc.Nodes[0].Devices[1].Allocator.Factor = 1.5 // CUDA1's driver needs 50% more than estimated
+		sim := vdevice.MustNew(sc)
+		m, _ := simManager(t, sim, map[string]int64{"a": 18 * gib, "b": 12 * gib},
+			ModelConfig{ID: "a"}, ModelConfig{ID: "b"})
+		defer m.Close()
+		// a is placed on CUDA1 (more free), fits the estimate, but not the
+		// simulated driver: the load fails and nothing leaks.
+		_, _, err := simChat(m, "a")
+		if !errors.Is(err, contracts.ErrBackend) || !errors.Is(err, vdevice.ErrOutOfMemory) && !strings.Contains(err.Error(), "out of device memory") {
+			t.Fatal("expected a simulated OOM", err)
+		}
+		if d, _, _ := sim.Device("CUDA1"); d.UsedBytes != 0 {
+			t.Fatal("failed load leaked", d.UsedBytes)
+		}
+		// b fits CUDA1 even with the inflated allocator.
+		if _, _, err := simChat(m, "b"); err != nil || m.Status()["b"].Runtime.GPUDevice != "CUDA1" {
+			t.Fatal(err, m.Status()["b"].Runtime)
+		}
+		if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "CUDA1"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := simChat(m, "b"); !errors.Is(err, contracts.ErrBackend) {
+			t.Fatal("requests on a lost card should fail", err)
+		}
+		// a now only sees CUDA0, whose allocator is exact.
+		if _, _, err := simChat(m, "a"); err != nil || m.Status()["a"].Runtime.GPUDevice != "CUDA0" {
+			t.Fatal(err, m.Status()["a"].Runtime)
+		}
+	})
+}

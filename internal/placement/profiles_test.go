@@ -1,0 +1,99 @@
+package placement_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/placement"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+	"github.com/tingly-dev/tingly-infer/vdevice"
+)
+
+func rooms(t *testing.T, sim *vdevice.Sim, node string) []placement.Room {
+	t.Helper()
+	devices, err := vdev.PlacementDevices(sim, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []placement.Room
+	for _, d := range devices {
+		out = append(out, placement.Usable(d))
+	}
+	return out
+}
+
+func model(gib uint64) placement.Demand {
+	return placement.Demand{LayerMiB: gib << 10, KVMiB: 512, WorkspaceMiB: 256, Layers: 32}
+}
+
+// TestPlanOnProfiles runs the tiers on the built-in vdevice profiles, whose
+// reserved memory, heterogeneous cards and unified memory the hand-made
+// rooms above do not cover.
+func TestPlanOnProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		profile, node string
+		gib           uint64
+		level         placement.Level
+		devices       []string
+	}{
+		{"cpu-laptop-16g", "", 4, placement.LevelCPU, nil},
+		{"rtx4060-8g-32g", "", 4, placement.LevelDevice, []string{"CUDA0"}},
+		{"rtx4060-8g-32g", "", 12, placement.LevelOffload, []string{"CUDA0"}},
+		{"2x-rtx4090-pcie4", "", 16, placement.LevelDevice, []string{"CUDA1"}}, // CUDA1 reserves less
+		{"2x-rtx4090-pcie4", "", 36, placement.LevelMultiDevice, []string{"CUDA1", "CUDA0"}},
+		{"2x-rtx4090-pcie4", "", 50, placement.LevelOffload, []string{"CUDA1", "CUDA0"}},
+		{"rtx3090-rtx4060-pcie", "", 20, placement.LevelDevice, []string{"CUDA0"}},
+		{"rtx3090-rtx4060-pcie", "", 26, placement.LevelMultiDevice, []string{"CUDA0", "CUDA1"}},
+		{"2x-rtx3090-nvlink", "", 40, placement.LevelMultiDevice, []string{"CUDA1", "CUDA0"}},
+		{"mac-m2pro-32g", "", 16, placement.LevelDevice, []string{"MTL0"}},
+		{"mac-m2pro-32g", "", 30, placement.LevelOffload, []string{"MTL0"}},
+		{"4x-mac-studio-tb5", "mac3", 300, placement.LevelDevice, []string{"MTL0"}},
+		{"homelab-mixed", "laptop", 4, placement.LevelCPU, nil},
+	} {
+		sim := vdevice.MustNew(vdevice.MustProfile(tc.profile))
+		p, err := placement.Plan(rooms(t, sim, tc.node), model(tc.gib), placement.Policy{})
+		if err != nil || p.Level != tc.level || !slices.Equal(p.Partition.Devices, tc.devices) {
+			t.Errorf("%s %d GiB: got %s %v (%v), want %s %v", tc.profile, tc.gib, p.Level, p.Partition.Devices, err, tc.level, tc.devices)
+			continue
+		}
+		if tc.level == placement.LevelMultiDevice && tc.profile == "rtx3090-rtx4060-pcie" && p.Partition.Ratios[0] < 2*p.Partition.Ratios[1] {
+			t.Errorf("heterogeneous split should favour the 3090: %v", p.Partition.Ratios)
+		}
+		if tc.level == placement.LevelOffload && (p.GPULayers <= 0 || p.GPULayers >= 32) {
+			t.Errorf("%s %d GiB: offload layers %d", tc.profile, tc.gib, p.GPULayers)
+		}
+	}
+}
+
+// TestPlanFollowsSimulatedFaults: live free memory, not capacity, decides,
+// and a lost card leaves the plan.
+func TestPlanFollowsSimulatedFaults(t *testing.T) {
+	sim := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+	// Another process takes most of CUDA1: a 16 GiB model goes to CUDA0.
+	if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultExternalAlloc, Device: "CUDA1", Bytes: 20 * vdevice.GiB}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := placement.Plan(rooms(t, sim, ""), model(16), placement.Policy{})
+	if err != nil || !slices.Equal(p.Partition.Devices, []string{"CUDA0"}) {
+		t.Fatal(p, err)
+	}
+	// The external memory is not ours to evict: a 36 GiB model would fit
+	// both cards if they were empty, so the planner asks for eviction...
+	var nr *placement.NoRoom
+	if _, err := placement.Plan(rooms(t, sim, ""), model(36), placement.Policy{}); !errors.As(err, &nr) || !nr.Fallback {
+		t.Fatal("expected an eviction request with a fallback", err)
+	}
+	// ...and with nothing to evict it degrades to a partial offload.
+	if p, err := placement.Plan(rooms(t, sim, ""), model(36), placement.Policy{NoEvict: true}); err != nil || p.Level != placement.LevelOffload {
+		t.Fatal(p, err)
+	}
+	// Losing CUDA1 leaves one card: 36 GiB no longer fits even when empty.
+	if err := sim.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "CUDA1"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = placement.Plan(rooms(t, sim, ""), model(36), placement.Policy{})
+	if err != nil || p.Level != placement.LevelOffload || !slices.Equal(p.Partition.Devices, []string{"CUDA0"}) {
+		t.Fatal(p, err)
+	}
+}

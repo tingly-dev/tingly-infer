@@ -17,6 +17,7 @@ task limit -- --only concurrency --concurrency-clients 16
 task limit -- --only mixed --duration 30s
 task limit -- --only context --context-prompt 7900
 task limit -- --dry-run                        # print worker YAML and commands only
+task limit -- --vdevice 2x-rtx4090-pcie4         # simulated GPUs (experimental vdevice), no llama.cpp needed
 ```
 
 The default model is `$TINGLY_QWEN`, then `.local/qwen.gguf`. Prepare it with
@@ -155,3 +156,17 @@ default set via `task limit`, 155.2 s wall time, all 6 scenarios PASS:
 The host is shared, so timings drift by 10% or more between runs; the report
 records `loadavg_start`/`loadavg_end` and CPU/RAM/GPU fingerprint so runs stay
 comparable.
+
+## Simulated hardware (`--vdevice`)
+
+`--vdevice <profile|scenario.yaml>` runs every worker with `-lib none -vdevice …`:
+the experimental vdevice engine stands in for llama.cpp on simulated devices
+(see `.design/vdevice.md`). The real GGUF header supplies the tokenizer,
+template and geometry; weights are not loaded. Scenarios with parallel > 1
+get `batch: true`, as llama.cpp on a GPU requires, but V1 simulates no
+batching gain. The report's engine reads `sim:<profile>`. `--vdevice`
+excludes `--lib` and a non-cpu `--profile`. Timings follow the profile's
+modelled hardware, not this host. The memory scenario's disk-spill witness
+is tuned for GoInfer snapshots; the simulated KV payload (tokens x KV bytes,
+like llama.cpp) may stay within the host budget and not spill.
+

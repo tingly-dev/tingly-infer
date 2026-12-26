@@ -76,7 +76,7 @@ flowchart TD
 | [setup](../setup/doc.go) | 公共包：资源脚手架。`Plan`/`PlanFromCatalog` 生成固定的模型文件与按平台解析的运行库计划；`Ensure` 经 HF 缓存下载/续传/校验并安装版本化原生运行库，报告序列化进度与字节进度并支持取消；`Doctor`/`CheckRuntime` 离线核对 present/missing/outdated/invalid/unsupported；`Remove` 只删受管资源；`Result.ModelConfig` 产出 `infer.ModelConfig`。导出签名不含 `internal` 类型；不新增 HTTP，见[首次运行](setup.md)与[TB 接入](setup.md#tb-接入) |
 | [vdevice](../vdevice/doc.go) | 公共包，**实验性**：推理模拟的虚拟硬件。场景与内置 profile（严格 YAML/JSON）、`Sim`（分配器真相、故障注入、纪元、Topology 快照、确定性 JSONL 轨迹）。只依赖标准库与 `go.yaml.in/yaml/v3`；运行时接缝适配在 `internal/vdevice`。见[vdevice](vdevice.md) |
 | [tokenizer](../tokenizer/doc.go) | 公共包：纯 Go 分词器，读取 GGUF 内嵌词表或 `tokenizer.json`，实现 byte-level BPE 与 SentencePiece byte-fallback、预分词器注册表与显式 `PreTokenizerDecline`、特殊/新增 token 分段编码、`Decode`/`NewStream`/`TokenText`。不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm` |
-| [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp 和 TinyStories 参考实现分目录维护 |
+| [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp、TinyStories 参考实现与 vdevice 模拟引擎（`sim`，实验性）分目录维护 |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |

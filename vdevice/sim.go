@@ -1,6 +1,7 @@
 package vdevice
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,6 +81,8 @@ type devState struct {
 	external uint64
 	oom      int
 	allocs   int
+	until    time.Time     // queued work ends here
+	busy     time.Duration // total simulated work, unscaled
 }
 
 type timedFault struct {
@@ -107,7 +110,7 @@ func New(sc Scenario, opts ...Option) (*Sim, error) {
 	s.start = s.now()
 	for n, node := range sc.Nodes {
 		ns := &nodeState{id: sc.NodeID(n), spec: node}
-		ns.cpu = &devState{node: ns, id: DeviceID(ns.id, "cpu"), kind: KindCPU, spec: Device{Name: CPUName, Backend: "CPU", Kind: KindCPU, Memory: node.RAM, MemBandwidth: node.MemBandwidth}}
+		ns.cpu = &devState{node: ns, id: DeviceID(ns.id, "cpu"), kind: KindCPU, spec: Device{Name: CPUName, Backend: "CPU", Kind: KindCPU, Memory: node.RAM, MemBandwidth: node.MemBandwidth, TFLOPS: node.TFLOPS}}
 		for _, d := range node.Devices {
 			kind := d.Kind
 			if kind == "" {
@@ -442,6 +445,8 @@ type NodeState struct {
 	Arch         string `json:"arch,omitempty"`
 	TotalRAM     uint64 `json:"total_ram"`
 	AvailableRAM uint64 `json:"available_ram"`
+	// Disk is the weight read throughput in bytes/s, default applied.
+	Disk float64 `json:"disk"`
 }
 
 // DeviceState is one live device in a snapshot. TotalBytes is the device
@@ -459,8 +464,14 @@ type DeviceState struct {
 	FreeBytes     uint64  `json:"free_bytes"`
 	UsedBytes     uint64  `json:"used_bytes"`
 	ExternalBytes uint64  `json:"external_bytes,omitempty"`
-	MemBandwidth  float64 `json:"mem_bandwidth,omitempty"` // bytes/s
-	TFLOPS        float64 `json:"tflops,omitempty"`
+	MemBandwidth  float64 `json:"mem_bandwidth,omitempty"` // bytes/s, peak
+	TFLOPS        float64 `json:"tflops,omitempty"`        // dense FP16, peak
+	// MemEfficiency and ComputeEfficiency are the achieved fractions of
+	// the peaks, defaults applied.
+	MemEfficiency     float64 `json:"mem_efficiency"`
+	ComputeEfficiency float64 `json:"compute_efficiency"`
+	// Busy is the total simulated work queued on the device (unscaled).
+	Busy time.Duration `json:"busy_ns,omitempty"`
 }
 
 // LinkState is a link between live endpoints, which are node or device IDs.
@@ -479,7 +490,50 @@ func (s *Sim) state(d *devState) DeviceState {
 		PhysicalID: d.spec.Stable, Description: d.spec.Description,
 		TotalBytes: uint64(d.spec.Memory), FreeBytes: s.free(d), UsedBytes: d.used, ExternalBytes: d.external,
 		MemBandwidth: float64(d.spec.MemBandwidth), TFLOPS: d.spec.TFLOPS,
+		MemEfficiency: cmp.Or(d.spec.Efficiency.Memory, 0.7), ComputeEfficiency: cmp.Or(d.spec.Efficiency.Compute, 0.5),
+		Busy: d.busy,
 	}
+}
+
+// Scale applies the scenario's TimeScale to a simulated duration.
+func (s *Sim) Scale(d time.Duration) time.Duration {
+	if s.sc.TimeScale == 0 {
+		return d
+	}
+	return time.Duration(float64(d) * s.sc.TimeScale)
+}
+
+// Occupy queues d of simulated work that needs all the given devices at
+// once, after work already queued on any of them, and returns how long the
+// caller should wait from now (scaled by TimeScale). Work from different
+// callers on a shared device therefore serializes, as on real hardware. It
+// fails with ErrDeviceLost when one of the devices is lost.
+func (s *Sim) Occupy(refs []string, d time.Duration) (time.Duration, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.advance()
+	now := s.now()
+	start := now
+	devs := make([]*devState, 0, len(refs))
+	for _, ref := range refs {
+		if _, err := s.sc.resolve(ref); err != nil {
+			return 0, err
+		}
+		dev := s.lookup(ref)
+		if dev.lost {
+			return 0, fmt.Errorf("%w: %s", ErrDeviceLost, dev.id)
+		}
+		if dev.until.After(start) {
+			start = dev.until
+		}
+		devs = append(devs, dev)
+	}
+	end := start.Add(s.Scale(d))
+	for _, dev := range devs {
+		dev.until = end
+		dev.busy += d
+	}
+	return end.Sub(now), nil
 }
 
 // Topology returns the current snapshot.
@@ -489,7 +543,7 @@ func (s *Sim) Topology() Topology {
 	s.advance()
 	t := Topology{Scenario: s.sc.Name, Epoch: s.epoch}
 	for _, n := range s.nodes {
-		t.Nodes = append(t.Nodes, NodeState{ID: n.id, OS: n.spec.OS, Arch: n.spec.Arch, TotalRAM: uint64(n.spec.RAM), AvailableRAM: s.hostFree(n)})
+		t.Nodes = append(t.Nodes, NodeState{ID: n.id, OS: n.spec.OS, Arch: n.spec.Arch, TotalRAM: uint64(n.spec.RAM), AvailableRAM: s.hostFree(n), Disk: cmp.Or(float64(n.spec.Disk), 2e9)})
 		t.Devices = append(t.Devices, s.state(n.cpu))
 		for _, d := range n.devs {
 			if !d.lost {

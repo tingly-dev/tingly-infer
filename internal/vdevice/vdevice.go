@@ -5,8 +5,14 @@
 package vdevice
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
+	"sync"
+
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
@@ -47,4 +53,83 @@ type probe struct {
 func (p probe) Read() (memory.Reading, error) {
 	total, available, err := p.sim.Host(p.node)
 	return memory.Reading{Total: total, Available: available}, err
+}
+
+var shared struct {
+	mu   sync.Mutex
+	sims map[string]*vdevice.Sim
+}
+
+// Shared returns the process-wide Sim for ref: a name given to Register, a
+// built-in profile or a scenario file. The first use creates it from the
+// profile or file; every later use (other models, the Manager's placement)
+// shares its device state, as models on one machine share its hardware.
+func Shared(ref string) (*vdevice.Sim, error) {
+	if ref == "" {
+		return nil, errors.New("vdevice: empty scenario reference")
+	}
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if s := shared.sims[ref]; s != nil {
+		return s, nil
+	}
+	sc, err := vdevice.LoadFile(ref)
+	if err != nil {
+		return nil, err
+	}
+	s, err := vdevice.New(sc)
+	if err != nil {
+		return nil, err
+	}
+	if shared.sims == nil {
+		shared.sims = map[string]*vdevice.Sim{}
+	}
+	shared.sims[ref] = s
+	return s, nil
+}
+
+// Register makes sim the shared Sim for ref, so callers can prepare a
+// scenario (or keep a handle to inject faults) before models use it. It
+// fails if ref is already in use; the returned function forgets it.
+func Register(ref string, sim *vdevice.Sim) (func(), error) {
+	if ref == "" || sim == nil {
+		return nil, errors.New("vdevice: register needs a name and a Sim")
+	}
+	shared.mu.Lock()
+	defer shared.mu.Unlock()
+	if shared.sims[ref] != nil {
+		return nil, fmt.Errorf("vdevice: %q is already in use", ref)
+	}
+	if shared.sims == nil {
+		shared.sims = map[string]*vdevice.Sim{}
+	}
+	shared.sims[ref] = sim
+	return func() {
+		shared.mu.Lock()
+		defer shared.mu.Unlock()
+		if shared.sims[ref] == sim {
+			delete(shared.sims, ref)
+		}
+	}, nil
+}
+
+// PlacementDevices lists one node's live accelerators ("" is the first) as
+// planner devices, IDs in the planner's backend/stable-id form.
+func PlacementDevices(sim *vdevice.Sim, node string) ([]placement.Device, error) {
+	if _, _, err := sim.Host(node); err != nil {
+		return nil, err
+	}
+	topo := sim.Topology()
+	if node == "" {
+		node = topo.Nodes[0].ID
+	}
+	var out []placement.Device
+	for _, d := range topo.Devices {
+		if d.Node != node || d.Kind == vdevice.KindCPU {
+			continue
+		}
+		stable := cmp.Or(d.PhysicalID, d.Name)
+		out = append(out, placement.Device{ID: d.Backend + "/" + stable, Name: d.Name, Backend: d.Backend, Kind: d.Kind, Description: d.Description, TotalBytes: d.TotalBytes, FreeBytes: d.FreeBytes})
+	}
+	return out, nil
 }

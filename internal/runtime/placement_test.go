@@ -250,6 +250,14 @@ func placementManager(t *testing.T, gpus *simGPUs, sizes map[string]int64, confi
 		ep.close = func() error { release(); return nil }
 		return ep, nil
 	}
+	registerSized(t, m, spec, sizes, configs...)
+	return m
+}
+
+// registerSized adds configs to m, each with a sparse checkpoint file of
+// sizes[ID] bytes standing in for its GGUF and the given spec.
+func registerSized(t *testing.T, m *Manager, spec model.Spec, sizes map[string]int64, configs ...ModelConfig) {
+	t.Helper()
 	dir := t.TempDir()
 	for _, cfg := range configs {
 		cfg.Path = filepath.Join(dir, cfg.ID+".gguf")
@@ -274,7 +282,6 @@ func placementManager(t *testing.T, gpus *simGPUs, sizes map[string]int64, confi
 		}
 		m.models[cfg.ID] = svc
 	}
-	return m
 }
 
 func TestManagerAutoPlacement(t *testing.T) {

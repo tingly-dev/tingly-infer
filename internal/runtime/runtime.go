@@ -130,6 +130,12 @@ func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	if opts.backendName() == BackendMLX {
 		return loadMLX(path, spec, opts)
 	}
+	if opts.VDevice != "" {
+		if err := model.AttachTokens(path, &spec); err != nil {
+			return nil, err
+		}
+		return loadSim(path, spec, opts)
+	}
 	if opts.MMProj != "" {
 		opts.Backend = "llama"
 	}

@@ -302,3 +302,39 @@ func TestReviewRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOccupySerializesAndScales(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sc := MustProfile("2x-rtx4090-pcie4")
+		sc.TimeScale = 0.5
+		s := MustNew(sc)
+		w1, err := s.Occupy([]string{"CUDA0"}, time.Second)
+		if err != nil || w1 != 500*time.Millisecond {
+			t.Fatal(w1, err)
+		}
+		// Work needing both cards queues behind CUDA0's.
+		w2, _ := s.Occupy([]string{"CUDA0", "CUDA1"}, time.Second)
+		if w2 != time.Second {
+			t.Fatal(w2)
+		}
+		// CUDA1 alone now waits for the shared step too.
+		w3, _ := s.Occupy([]string{"CUDA1"}, 0)
+		if w3 != time.Second {
+			t.Fatal(w3)
+		}
+		time.Sleep(2 * time.Second)
+		if w, _ := s.Occupy([]string{"CUDA1"}, time.Second); w != 500*time.Millisecond {
+			t.Fatal("idle device should start now", w)
+		}
+		if d, _, _ := s.Device("CUDA0"); d.Busy != 2*time.Second {
+			t.Fatal(d.Busy)
+		}
+		_ = s.Inject(Fault{Kind: FaultDeviceLost, Device: "CUDA1"})
+		if _, err := s.Occupy([]string{"CUDA0", "CUDA1"}, time.Second); !errors.Is(err, ErrDeviceLost) {
+			t.Fatal(err)
+		}
+		if _, err := s.Occupy([]string{"nope"}, time.Second); err == nil {
+			t.Fatal("unknown device accepted")
+		}
+	})
+}

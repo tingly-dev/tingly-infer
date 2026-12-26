@@ -258,8 +258,17 @@ func run() error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(info)
 	}
+	if opts.VDevice != "" {
+		// A simulated device stands in for llama.cpp; no library is loaded.
+		if opts.Backend == "cpu" {
+			opts.Backend = "llama"
+		}
+		if opts.GPULayers == 0 && !explicit["gpu-layers"] {
+			opts.GPULayers = -1
+		}
+	}
 	var libErr error
-	*lib, libErr = profile.Library(deviceProfile, *lib, *checkLib || *listGPUs || opts.GPULayers != 0 || opts.Backend == "llama")
+	*lib, libErr = profile.Library(deviceProfile, *lib, opts.VDevice == "" && (*checkLib || *listGPUs || opts.GPULayers != 0 || opts.Backend == "llama"))
 	if libErr != nil {
 		return libErr
 	}
@@ -358,7 +367,7 @@ func run() error {
 		opts.Library = *lib
 	}
 	var autoDevices []string
-	if *catalog == "" && deviceProfile != "cpu" && opts.GPULayers != 0 {
+	if *catalog == "" && deviceProfile != "cpu" && opts.GPULayers != 0 && opts.VDevice == "" {
 		if *lib == "" {
 			return fmt.Errorf("%s profile requires -lib or YZMA_LIB with compatible llama.cpp libraries", deviceProfile)
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	infer "github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 // Compile through the public import path, as the gateway and other Go clients do.
@@ -64,3 +65,20 @@ var (
 	_ infer.MetricsWriter = (*infer.Manager)(nil)
 	_ http.Handler        = infer.MetricsHandler((*infer.Manager)(nil))
 )
+
+func TestRegisterVDevice(t *testing.T) {
+	sim := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+	forget, err := infer.RegisterVDevice("api-test-4060", sim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := infer.RegisterVDevice("api-test-4060", sim); err == nil {
+		t.Fatal("duplicate name accepted")
+	}
+	forget()
+	forget, err = infer.RegisterVDevice("api-test-4060", sim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forget()
+}

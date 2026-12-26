@@ -22,6 +22,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 // AutoMetal selects the Metal device and plans layer offload and KV memory.
@@ -289,6 +291,16 @@ const (
 	FitMultiNode    = placement.LevelMultiNode
 	FitInsufficient = placement.LevelInsufficient
 )
+
+// RegisterVDevice makes sim the simulated hardware that models with
+// CPUOptions.VDevice == name run on, so a host (TB, tests) can build a
+// scenario, keep the Sim to inject faults or read its trace, and share it
+// between models. It fails if name is in use; the returned function forgets
+// it. Without registration, VDevice names a built-in profile or a scenario
+// file and the process creates the Sim on first use. Experimental.
+func RegisterVDevice(name string, sim *vdevice.Sim) (unregister func(), err error) {
+	return vdev.Register(name, sim)
+}
 
 // LlamaDevices enumerates local GPUs from a trusted library directory as
 // provider-agnostic devices. The ID is backend/name until the binding exposes
