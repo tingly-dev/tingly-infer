@@ -284,14 +284,22 @@ type DeviceFit struct {
 
 ## 6. 现状缺口（main 5f7c0db）
 
-与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**；main 前进后，开工前需要重新确认：
+与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**。P0a“单机 GPU 放置基础”已处理 1–4，状态写在每条末尾：
 
 1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `GPULayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
+   **已修复**：空 Profile 在运行中的平台上探测（`nvidia-smi`/NVIDIA 驱动 → cuda，amdgpu sysfs → amd/Vulkan，Apple Silicon → metal，只在有固定运行库时采用），`Host.Devices` 记录预探测的设备与显存；显式 Profile 为手动覆盖。`ModelConfig` 按已安装运行库请求卸载（cuda/amd `-1`，metal `AutoMetal`）。见[首次运行](setup.md#公共-setup-api)。
 2. **自动放置没有部分卸载降级**：`choosePlacement` 只有“全放下”或报错（[placement.go](../internal/runtime/placement.go)）。
+   **已修复**：共享规划器 [internal/placement](../internal/placement/placement.go) 按 单卡 → 同后端多卡 → 部分卸载（层数最多的单卡或多卡组）→ CPU 搜索；“清空空闲模型就能放下”时先驱逐，没有可驱逐实例时降档（`ErrNoPlacement.Fallback` + Manager degrade 重试）。见[自动选卡](resources.md#自动选卡与实测校准)。
 3. **setup.Plan 只有 RAM 判断**：`ModelPlan` 只有 `RAM catalog.RAMFit`（[plan.go](../setup/plan.go)）；设备枚举 `LlamaGPUs` 需要已安装的原生库，安装前拿不到显存。
+   **已修复**：`ModelPlan.Device`（设备、推荐放置、档位、需求/可用量）与合并 RAM 的 `ModelPlan.Fit`（ok/slow/tight/insufficient/unknown）；安装前用开放问题 7 的方案 (b) 系统探测，安装后 `Result.DeviceFit` 读 GGUF 头精确计算，`RuntimeDevices` 可换成运行库枚举。
 4. **`plan` 命令与 Manager 两套数字**：`FitCapacity` 把权重与 KV 按设备数均分并对所有设备用同一预算（[capacity.go](../internal/runtime/capacity.go)）；Manager 按每卡空闲量比例切分。
+   **已修复**：`plan` 在检测到设备且未指定 `-device`/`-gpus` 时调用同一规划器并报告 `placement`；`FitCapacity` 改为按每卡比例与每卡预算计算；显式设备按 `-gpu-split` 或均分，与运行时一致。
 5. **估算按文件大小均摊**：不读逐张量大小，无法区分专家、输出头与注意力。
+   **未处理（P1）**：需要解析 GGUF 张量表并改 Demand 形状，不属于“便宜”的改动。
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
+   **部分处理**：`infer.Device.ID` 已就位，预探测的设备 ID 用 PCI 总线号（nvidia-smi 归一为 ggml 的 `0000:01:00.0` 形式，amdgpu 取 sysfs 链接）；运行库枚举仍为 `后端/名字`，因为绑定尚未生成 `ggml_backend_dev_get_props`（含嵌套结构体，需要 purego 布局验证），放置与账本仍用引擎名。留给 P1。
+
+已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（按层权重、固定组件、KV、工作区、层数）；`Partition`（none/layer）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。Topology/Link/纪元、Cost 排序与 Capability 未实现；测试用假设备，vdevice 落地后可直接产出 `[]infer.Device` 或 `[]Room`。
 
 ## 7. 风险与验证
 
@@ -319,6 +327,32 @@ tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -g
 tingly-infer -model big.gguf -lib $LIB -gpu-layers -1 -gpu-device CUDA0,CUDA1 -gpu-split 1,1 -gpu-split-mode row
 TINGLY_TEST_GPUS=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
   CGO_ENABLED=0 go test ./internal/runtime -run TestAutoPlacementCheckpoint -v
+```
+
+P0a 落地后的补充验收（预期写在注释里）：
+
+```bash
+# 1. 安装前探测与设备适配（与 TB 的 setup.Plan(ctx, name, setup.Host{}) 同一路径）：
+#    应为 gpu cuda (detected true)，逐卡带 PCI 总线号与空闲 MiB，device.level 为 device/multi-device
+tingly-infer setup --model qwen3-8b --profile auto --dry-run
+tingly-infer setup --model qwen3-8b --profile auto --dry-run --json | jq '.device'
+nvidia-smi --query-gpu=index,pci.bus_id,memory.free --format=csv   # 与上面的 ID/空闲量对照
+# 2. plan 走共享规划器：不写 -device/-gpus，看 JSON 的 placement 与逐卡 total_mib 是否按余量
+tingly-infer plan -model big.gguf -lib $LIB -context 8192 -json | jq '{placement, devices: [.devices[] | {name, total_mib, budget_mib}]}'
+# 3. 部分卸载降级：选一个单卡放不下、两卡合计也放不下的模型，应自动部分卸载而不是报错
+tingly-infer -model huge.gguf -lib $LIB -gpu-layers -1 -context 4096
+curl -s localhost:<port>/healthz | jq '[.models[]?.placement | {level, gpu_layers, devices}]'   # level=offload
+# 4. 驱逐优先、无可驱逐时降档：两个模型常驻占满卡且都有请求在跑时请求第三个，应 offload 而不是 503
+```
+
+Mac（Apple Silicon）：
+
+```bash
+# setup 探测应为 metal，MTL0 为统一内存的 3/4，device.level=device；安装后 ModelConfig.GPULayers=-2 (AutoMetal)
+tingly-infer setup --model qwen3-4b --profile auto --dry-run --json | jq '.device'
+sysctl -n hw.memsize                                               # 对照：总量 × 3/4
+tingly-infer plan -model qwen3-4b.gguf -lib lib/b13368/darwin-arm64-metal -json | jq '.placement'
+CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Detect|Fit|Plan|Place'
 ```
 
 以上是当前 CLI；新类型落地后命令随之更新。

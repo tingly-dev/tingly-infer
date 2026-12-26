@@ -101,7 +101,7 @@ func TestTraceColdLoad(t *testing.T) {
 		release := make(chan struct{})
 		for _, e := range svc.replicas {
 			e.prepare = func() (loader, error) {
-				return func([]string) (*endpoint, error) {
+				return func([]string, bool) (*endpoint, error) {
 					<-release
 					time.Sleep(5 * time.Millisecond)
 					return traceEndpoint("cold", traceGenerate("cold")), nil
@@ -386,7 +386,7 @@ func TestTraceBatchSeededRoute(t *testing.T) {
 		release := make(chan struct{})
 		for _, e := range svc.replicas {
 			e.prepare = func() (loader, error) {
-				return func([]string) (*endpoint, error) {
+				return func([]string, bool) (*endpoint, error) {
 					<-release
 					time.Sleep(5 * time.Millisecond)
 					return traceEndpoint("batched", traceGenerate("ok")), nil

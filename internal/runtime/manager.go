@@ -23,6 +23,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
 
@@ -172,7 +173,10 @@ type flight struct {
 }
 
 // loader receives devices held by sibling replicas, which placement avoids.
-type loader func(avoid []string) (*endpoint, error)
+// degrade asks automatic placement to take the best tier that fits now
+// (partial offload or CPU) instead of reporting ErrNoPlacement, once no idle
+// instance is left to evict.
+type loader func(avoid []string, degrade bool) (*endpoint, error)
 
 // managed is one replica. All lifecycle fields are guarded by Manager.mu.
 type managed struct {
@@ -539,7 +543,7 @@ func (m *Manager) imageService(cfg ModelConfig, seen map[string]bool) (*service,
 			// A preloaded model warms up: one step pages the weights in at
 			// startup instead of on the first request.
 			s.Warmup = cfg.Preload
-			return func([]string) (*endpoint, error) { return m.openImage(s, opts) }, nil
+			return func([]string, bool) (*endpoint, error) { return m.openImage(s, opts) }, nil
 		}
 		svc.replicas = append(svc.replicas, e)
 	}
@@ -585,7 +589,7 @@ func (m *Manager) speechService(cfg ModelConfig, seen map[string]bool) (*service
 			if s.Digest != svc.speech.Digest {
 				return nil, errors.New("registered speech model changed, reload the configuration")
 			}
-			return func([]string) (*endpoint, error) { return loadSpeechModel(s, opts) }, nil
+			return func([]string, bool) (*endpoint, error) { return loadSpeechModel(s, opts) }, nil
 		}
 		svc.replicas = append(svc.replicas, e)
 	}
@@ -655,9 +659,11 @@ func (m *Manager) Generation() uint64 {
 // loader places automatic replicas at load time, when free memory is known.
 // Explicit devices, CPU replicas and the Metal planner skip placement.
 func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
-	return func(avoid []string) (*endpoint, error) {
+	return func(avoid []string, degrade bool) (*endpoint, error) {
 		o := e.options
 		auto := autoPlacement(o)
+		var chosen placement.Placement
+		gpuCount := 0
 		if auto {
 			st, err := os.Stat(path)
 			if err != nil {
@@ -672,13 +678,23 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 			if err != nil {
 				return nil, err
 			}
-			if o, err = place(gpus, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o); err != nil {
+			gpuCount = len(gpus)
+			if o, chosen, err = place(gpus, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o, degrade); err != nil {
 				return nil, err
 			}
 		}
 		ep, err := m.open(path, s, o)
-		if err == nil && auto && ep.placement != nil {
-			ep.placement.Auto = true
+		if err == nil && auto {
+			if ep.placement == nil && chosen.Level == placement.LevelCPU {
+				ep.placement = &PlacementStatus{Devices: []DevicePlacement{}}
+				if gpuCount == 0 {
+					applog.Warn(context.Background(), "automatic placement found no GPU; loading on the CPU", "model", e.svc.config.ID, "library", o.Library)
+				}
+			}
+			if ep.placement != nil {
+				ep.placement.Auto = true
+				ep.placement.Level = string(chosen.Level)
+			}
 		}
 		return ep, err
 	}
@@ -1359,6 +1375,7 @@ func relieves(e, v *managed, pressure error) bool {
 func (m *Manager) load(e *managed) (*endpoint, error) {
 	var pressure error
 	var load loader
+	degrade := false
 	for {
 		m.mu.Lock()
 		if m.closed {
@@ -1408,6 +1425,13 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			}
 		}
 		if pressure != nil || m.max > 0 && count >= m.max {
+			var none *ErrNoPlacement
+			if victim == nil && !degrade && errors.As(pressure, &none) && none.Fallback && !(m.max > 0 && count >= m.max) {
+				// Nothing left to evict: settle for partial offload or CPU.
+				degrade, pressure = true, nil
+				m.mu.Unlock()
+				continue
+			}
 			if victim == nil {
 				m.mu.Unlock()
 				if pressure != nil {
@@ -1423,7 +1447,7 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			if err := m.retire(victim); err != nil {
 				return nil, err
 			}
-			pressure = nil
+			pressure, degrade = nil, false // freed memory may allow a better tier
 			continue
 		}
 		// Placement spreads replicas of one model across devices.
@@ -1434,7 +1458,7 @@ func (m *Manager) load(e *managed) (*endpoint, error) {
 			}
 		}
 		m.mu.Unlock()
-		ep, err := load(avoid)
+		ep, err := load(avoid, degrade)
 		if !errors.Is(err, ErrBusy) {
 			return ep, err
 		}

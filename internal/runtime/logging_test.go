@@ -124,7 +124,7 @@ func TestManagerRejectionLogsBusyRequest(t *testing.T) {
 	addService(m, "busy", 1)
 	e := m.one("busy")
 	e.prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) { return nil, scheduler.ErrBusy }, nil
+		return func([]string, bool) (*endpoint, error) { return nil, scheduler.ErrBusy }, nil
 	}
 	var buf bytes.Buffer
 	lg, err := applog.New(&buf, "json", "debug")

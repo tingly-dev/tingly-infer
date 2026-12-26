@@ -490,3 +490,29 @@ func TestSetupSpeechReportsInstalledRuntime(t *testing.T) {
 		t.Fatalf("installed runtime still warned about:\n%s", out)
 	}
 }
+
+// A GPU runtime writes the same offload request ModelConfig returns; the
+// starter service must still parse.
+func TestRenderServiceGPULayers(t *testing.T) {
+	cat, err := catalog.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := cat.Get("qwen2.5-0.5b")
+	if s := renderService(m, "/lib/cpu", "", 0); strings.Contains(s, "gpuLayers") {
+		t.Fatal(s)
+	}
+	s := renderService(m, "/lib/cuda", "", -1)
+	if !strings.Contains(s, "    library: /lib/cuda\n    context: 2048\n    gpuLayers: -1\n  resources:") {
+		t.Fatal(s)
+	}
+	path := filepath.Join(t.TempDir(), "service.yaml")
+	if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var opts infer.CPUOptions
+	fs, _ := newOperatorFlags("test", io.Discard, &opts)
+	if _, _, err := readServiceConfig(path, fs); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -16,7 +16,7 @@
 
 ## 运行时解析与目录布局
 
-`setup.PlanRuntime` 按目标平台解析固定版本的原生运行库。`Host.Profile` 取 `cpu`（默认）、`metal`、`amd` 或 `cuda`；`llama`/`whisper`/`sdcpp` 使用 `GOOS-GOARCH-Profile` 三元组，MLX 使用 `darwin-arm64`。没有固定构建的平台返回 `Supported=false` 与原因，并写入 `ModelPlan.Warnings`，不阻断模型文件安装。
+`setup.PlanRuntime` 按目标平台解析固定版本的原生运行库。`Host.Profile` 取 `cpu`、`metal`、`amd` 或 `cuda`，空值见下文“GPU Profile 探测”；`llama`/`whisper`/`sdcpp` 使用 `GOOS-GOARCH-Profile` 三元组，MLX 使用 `darwin-arm64`。没有固定构建的平台返回 `Supported=false` 与原因，并写入 `ModelPlan.Warnings`，不阻断模型文件安装。
 
 | 运行时 | 固定版本 | 平台目标 | 布局（相对 `Options.LibDir`） | 说明 |
 |---|---|---|---|---|
@@ -34,9 +34,23 @@
 [`setup`](../setup/doc.go) 是资源脚手架门面；导出签名只使用标准库、`catalog`、根包 `infer` 与 `setup` 自己的类型，不暴露 `internal/...` 类型。
 
 ```go
-type Host struct { GOOS, GOARCH, Profile string; TotalRAM, AvailableRAM uint64; RAMKnown bool }
+type Host struct {
+	GOOS, GOARCH, Profile string // Profile "" = detect; "cpu" forces CPU
+	ProfileDetected       bool
+	TotalRAM, AvailableRAM uint64
+	RAMKnown              bool
+	Devices               []infer.Device // pre-install probe, or RuntimeDevices
+}
+type ModelPlan struct { /* … */ RAM catalog.RAMFit; Device DeviceFit; Fit Fit; /* … */ }
+type DeviceFit struct {
+	Level infer.FitLevel; Placement infer.Placement; Devices []infer.Device
+	NeedMiB, OfferMiB uint64; Estimated bool; Reason string
+}
+type Fit struct { Level infer.FitLevel; Verdict FitVerdict; Summary string } // ok, slow, tight, insufficient, unknown
 
 func DetectHost() Host
+func RuntimeDevices(lib string) ([]infer.Device, error)
+func (r *Result) DeviceFit(host Host) (DeviceFit, error)
 func Plan(ctx context.Context, modelName string, host Host) (*ModelPlan, error)
 func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string, host Host) (*ModelPlan, error)
 func PlanRuntime(kind Runtime, host Host) (RuntimePlan, error)
@@ -53,12 +67,15 @@ func (r *Result) Runtime(kind Runtime) (RuntimeResult, bool)
 func (r *Result) RuntimeDir(kind Runtime) string
 ```
 
-- `Plan`/`PlanFromCatalog` 无网络、无文件写入：返回固定的 `FilePlan`（角色、相对 `Dir` 的路径、仓库/提交/路径/大小/SHA-256）、`RuntimePlan`（版本、目标、相对 `LibDir` 目录、资产清单、是否受支持及原因、是否必需）、`RAM` 判定与警告；不受支持时警告同时带上 `Note`（如 macOS whisper 的自建指引）。零值 `Host` 探测当前机器（含内存）；显式 `Host` 便于测试与跨平台规划。
+- **GPU Profile 探测**：`Host.Profile` 为空表示探测，显式值是手动覆盖（`cpu` 强制只用 CPU）。只探测运行中的平台，且不加载任何原生库（[多设备](multi-gpu.md)开放问题 7 的方案 (b)）：Linux/Windows 上 `nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,memory.free`（3 秒超时）成功即为 `cuda` 并给出逐卡显存与 PCI 总线号；Linux 只有 NVIDIA 驱动（`/proc/driver/nvidia/version`）或 Windows 只有 `nvcuda.dll` 时为 `cuda` 但显存未知；Linux amdgpu sysfs 中厂商 `0x1002` 且独立显存 ≥ 2 GiB 的卡选 `amd`（Vulkan 构建），读取 `mem_info_vram_total/used`；Apple Silicon 选 `metal`，设备为统一内存的 3/4（与 Metal 规划的主机上限一致）。探测到的 Profile 只有在存在固定 llama.cpp 运行库时才采用，否则回到 `cpu`。为其他平台规划时空 Profile 为 `cpu`，darwin/arm64 为 `metal`。whisper.cpp 与 stable-diffusion.cpp 没有对应 GPU 构建时回退到同平台的 CPU 构建，GPU 主机上语音与生图仍可安装。预探测的设备名（`CUDA0`、`Vulkan0`、`MTL0`）只是标签，运行库编号可能不同；ID 使用 PCI 总线号（`CUDA/0000:01:00.0`）。
+- **设备适配**：`ModelPlan.Device` 用与 Manager 相同的规划器（[internal/placement](../internal/placement/placement.go)）在 `Host.Devices` 上给出档位与推荐放置（设备、比例、GPU 层数），顺序为单卡 → 同后端多卡 → 部分卸载 → CPU。安装前没有 GGUF 头，需求取权重文件大小、投影整份、KV 按权重 1/8（64 MiB–1 GiB）的余量、一份 256 MiB 工作区，`Estimated` 为真；层数未知时部分卸载给出 `Fraction`、`GPULayers` 为 0。MLX 与生图只允许单设备、不部分卸载，放不下时为 CPU；语音恒为 CPU。安装后 `Result.DeviceFit` 读 GGUF 头按默认窗口精确计算（与 `plan` 命令、Manager 同一组函数），可配合 `RuntimeDevices`（进程内加载已安装的 llama.cpp 枚举，得到准确引擎名与空闲量）使用。最终放置仍在加载时决定。
+- **合并判定**：`ModelPlan.Fit` 把 RAM 与显存合成一个结论供模型卡显示：`device`/`multi-device` → `ok`（RAM 不足时 `tight`，权重加载时经主机内存）；`offload` → `slow`（RAM 不足时 `insufficient`）；`cpu` → 按 RAM 判定，GPU 主机上的 `ok` 降为 `slow`；`insufficient` → `insufficient`；显存未知时沿用 RAM 判定。部分卸载门槛（开放问题 10）暂不设，任何至少一层可卸载的情况都算 `offload`。
+- `Plan`/`PlanFromCatalog` 无网络、无文件写入：返回固定的 `FilePlan`（角色、相对 `Dir` 的路径、仓库/提交/路径/大小/SHA-256）、`RuntimePlan`（版本、目标、相对 `LibDir` 目录、资产清单、是否受支持及原因、是否必需）、`RAM` 判定与警告；不受支持时警告同时带上 `Note`（如 macOS whisper 的自建指引）。零值 `Host` 探测当前机器（含内存与 GPU）；显式 `Host` 便于测试与跨平台规划。
 - `Ensure` 幂等：已存在且摘要匹配的文件/运行库直接复用并发 `present` 事件，不联网；缺失文件经 `modelfetch`/`hfcache` 按 HF 缓存布局下载，已有摘要不符的文件报 `ErrDigestMismatch` 并拒绝覆盖；不完整下载通过 Range 续传；运行库使用暂存目录与收据，损坏副本先轮转再重装（`Options.NoRepair` 可关闭修复）。`Context` 取消会中止下载/解压并保留可续传部分；同一运行库目标与同一归档分别以锁文件串行化，并发安装只会执行一次，跳过项的结果目录留空。
 - `Options` 包含 `Dir`、`LibDir`、`CacheDir`、`Endpoint`、`Offline`、`Concurrency`、`NoRepair`、`SkipRuntimes`、`HTTPClient`、`MLX{MlxC,Venv}` 与 `Progress func(Event)`。`Offline` 对模型文件与运行库归档同时禁止网络，只使用已校验的本地缓存，缺失时返回包装 `ErrOffline` 的错误。图片/动画进度使用 `hfcache.Options.OnBytes` 的字节回调，事件在回调侧串行化。
 - `Doctor` 离线核对模型文件 SHA-256 与运行库收据，状态为 `present`、`missing`、`mismatch`、`invalid`、`outdated`（存在旧版本目录但缺少固定版本）或 `unsupported`；模型文件缺失/不符/损坏、必需运行库缺失/过期/损坏以及任何损坏的运行库安装进入 `Errors`；`mlx` 条目的文件全部校验通过后，`Doctor` 还离线解析该目录（`model.ResolveMLX` 推导计划、分词器与模板，`mlxgo.CheckPlan` 确认 Go 图实现了该家族），不能服务的目录进入 `Errors`；CPU/嵌入模型缺失或过期的 llama 与不支持的平台进入 `Warnings`，RAM 判定同 CLI 分级。`CheckRuntime` 是同一逻辑的单运行库版本，供脚本 `-check` 使用。
 - `Remove` 只删除 `Plan` 声明的模型文件（含已空的模型目录），删除前检查路径不会逃出 `Dir`；运行库目录被同一 `LibDir` 下所有模型共享，默认保留，只有 `Options.RemoveRuntimes` 显式开启时才一并删除。它不碰 HF 缓存，也不删除模型目录中的非受管文件。
-- `Result.ModelConfig` 把安装结果映射为 `infer.ModelConfig`：文本/嵌入/多模态填 `Path`、`CPUOptions.Library` 与 `MMProj`；无 llama 运行时的 CPU 文本模型留空 `Library` 走 GoInfer 回退；MLX 填 `Path`=模型目录（`Result.Dir`）与 `CPUOptions{Backend: infer.BackendMLX, Library: <MLX 运行时目录>}`；语音填 `Speech.Path`/`Library`；图像填 `Image.Diffusion`/`Library` 及文本编码器/VAE/视觉组件。生命周期（`Preload`、`KeepAlive`、副本）仍由调用方设置。
+- `Result.ModelConfig` 把安装结果映射为 `infer.ModelConfig`：文本/嵌入/多模态填 `Path`、`CPUOptions.Library` 与 `MMProj`，并按已安装 llama 运行库的 Profile 请求 GPU 卸载：`cuda`/`amd` 为 `GPULayers: -1`（交给 Manager 自动放置，含部分卸载与 CPU 降级），`metal` 为 `infer.AutoMetal`，`cpu` 为 0；调用方可改回 0 强制 CPU；无 llama 运行时的 CPU 文本模型留空 `Library` 走 GoInfer 回退；MLX 填 `Path`=模型目录（`Result.Dir`）与 `CPUOptions{Backend: infer.BackendMLX, Library: <MLX 运行时目录>}`；语音填 `Speech.Path`/`Library`；图像填 `Image.Diffusion`/`Library` 及文本编码器/VAE/视觉组件。生命周期（`Preload`、`KeepAlive`、副本）仍由调用方设置。
 
 考虑过的方案：(a) 让 TB 调用 CLI 或脚本——跨进程、进度与取消难传，且脚本在二进制分发中不存在；(b) 只公开 `hfcache`/`catalog` 并让 TB 自己拼装——重复摘要校验、覆盖策略与运行库布局，容易分叉；(c) 放入已推迟的后端/引擎契约包——该包仍待用户决定，不在本任务创建。因此选择独立 `setup` 包，内部调用既有 `hfcache`、`modelfetch` 与运行库 pack。
 
@@ -73,6 +90,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 tingly-infer setup --offline --model qwen2.5-0.5b   # 只用本地缓存（模型与运行库归档）
 tingly-infer setup --no-lib --json                  # 不装原生运行库，输出机器可读报告
 tingly-infer setup --model qwen3-4b --dry-run       # 只看模型、文件与 RAM 指引，不下载不写盘
+tingly-infer setup --profile auto --dry-run         # 探测 GPU Profile，打印 gpu 行（设备、PCI ID、空闲量与合并判定）
 ```
 
 步骤固定为：用 `setup.PlanFromCatalog` 生成计划；用 `setup.Ensure` 安装或校验条目所需的原生运行库（llama.cpp、whisper.cpp 或 stable-diffusion.cpp）；经 HF 缓存把模型拉到 `<dir>/models/<短名>/`；写 `<dir>/service.yaml`；在本机运行 `plan`；打印可复制的 `serve` 与 `curl` 命令。
@@ -83,7 +101,8 @@ tingly-infer setup --model qwen3-4b --dry-run       # 只看模型、文件与 R
 - 已有且内容相同的 `service.yaml` 保留；内容不同则报错，避免覆盖手工修改。
 - 图像条目安装 stable-diffusion.cpp 运行时（支持矩阵见上表）并把绝对库目录写进 `image.library`；平台不受支持时警告并省略该字段。语音条目安装 whisper.cpp 运行时，不写 `service.yaml`、不运行 `plan`，打印带 `TINGLY_INFER_DIR` 与 `WHISPER_LIB` 的 `task whisper:transcribe` 命令；`--no-lib` 时打印警告。
 - `mlx` 条目（darwin/arm64）安装 MLX 运行时与模型目录，但不写 `service.yaml`：服务配置还没有选择 mlx 后端的字段，写出的配置会把 GGUF 路径指向 safetensors 文件。命令打印警告，说明 MLX 经 Go API（`setup.Ensure` → `Result.ModelConfig` → `infer.NewManager`）服务。
-- `--json` 输出稳定报告（`ok`、`dry_run`、`model`、`ram`、`runtime`、`files`、`config`、`commands`、`plan`、`warnings`）。交互确认只在标准输入是终端且没有 `--yes` 时出现。
+- `--profile` 默认取构建时的 Profile（Taskfile 的 `PROFILE`，普通构建为 `cpu`），`auto` 交给 `setup` 探测。GPU Profile 时头部多一行 `gpu`，JSON 多一个 `device` 对象（profile、detected、devices、level、placement、verdict、summary）；装了 GPU llama 运行库时 `service.yaml` 的 `runtime` 写入与 `Result.ModelConfig` 相同的 `gpuLayers`（cuda/amd `-1`，metal `-2`）。
+- `--json` 输出稳定报告（`ok`、`dry_run`、`model`、`ram`、`runtime`、`files`、`config`、`commands`、`plan`、`warnings`，GPU 时另有 `device`）。交互确认只在标准输入是终端且没有 `--yes` 时出现。
 - 头部 `memory` 行比较主机内存与目录指引（“needs about N GiB RAM (M GiB recommended); you have X total, Y available”）；低于最低或推荐值时记入警告。`--dry-run` 不安装运行时、不下载、不建目录、不写配置，用 `setup.CheckRuntime` 判断运行库是否已存在，只报告将执行的动作和 RAM 指引。
 
 ## 分发入口
@@ -134,12 +153,14 @@ m, err := infer.NewManager([]infer.ModelConfig{cfg}, 1)
 
 TB 侧需要做的改动（本仓库不改 tingly-box）：
 
-1. 本地 provider 配置从“绝对 GGUF 路径 + lib 目录”改为（或新增）目录短名、`Profile`（cpu/metal/amd/cuda）与可选缓存/镜像设置；启动本地模型前用 `setup.Plan`/`Ensure` 准备资源。
+1. 本地 provider 配置从“绝对 GGUF 路径 + lib 目录”改为（或新增）目录短名、`Profile`（空=自动探测，或 cpu/metal/amd/cuda 手动覆盖）与可选缓存/镜像设置；启动本地模型前用 `setup.Plan`/`Ensure` 准备资源。空 Profile 现在真正探测：CUDA 主机会下载约 800 MB 的 CUDA 运行库（含 cudart），需要在安装对话框里说明；不想要时传 `cpu`。
 2. 把 `Event` 映射到下载/安装进度界面（`Stage` + `Action` + `Done`/`Total`）；用户取消时取消传给 `Ensure` 的 `context`，下次重试会续传。
 3. 把 `ErrOffline`、`ErrDigestMismatch`、`ErrSizeMismatch` 映射为可操作提示（切换镜像、检查缓存、移走被篡改文件），不要自动覆盖已有文件。
 4. 用 `Result.ModelConfig("local-chat")` 构造 `infer.ModelConfig`，保留 TB 自己的生命周期策略（`Preload`、`KeepAlive`、副本、隔离设置）；设备/后端切换时用新的 `Host.Profile` 重新 `Plan` 与 `Ensure`。
 5. 模型管理界面用 `setup.Doctor`/`Report` 显示“已安装/缺失/过期/损坏/不支持”，用 `Remove` 提供卸载；HF 缓存清理仍交给 `huggingface-cli` 或 TB 自己的缓存策略。
 6. 删除对 `script/llama`、`script/whisper`、`script/sdcpp` 等脚本的 shell 调用；失败路径保留 `setup` 返回的错误链。
+7. 模型卡只显示 `plan.Fit.Verdict`（`ok` 可运行、`slow` 较慢、`tight` 内存紧张、`insufficient` 内存不足、`unknown`）与 `plan.Fit.Summary`；安装对话框在 `plan.Device.Level` 为 `multi-device`/`offload` 时加一行说明（“将使用 2 张显卡”“部分在 CPU 上运行”）。`Placement` 的比例与层数不进 UI。
+8. 不要再自己设置 `GPULayers`/`GPUDevice`：`ModelConfig` 已按运行库请求 GPU；Manager 在加载时放置。
 
 ### MLX（tingly-infer-mlx）
 

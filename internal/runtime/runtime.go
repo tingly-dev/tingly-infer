@@ -254,6 +254,9 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	opts.stage("plan", time.Since(started), false)
 	config := opts.config()
 	config.GPUWeightMiB = plan.GPUWeights
+	if config.GPUWeightMiB == 0 {
+		config.GPUWeightMiB = mib(partialWeightBytes(path, spec, opts))
+	}
 	config.Projector = opts.MMProj
 	started = time.Now()
 	engine, err := llamacpp.Load(path, spec, config)

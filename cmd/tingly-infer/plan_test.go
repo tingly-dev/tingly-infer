@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer"
+	planner "github.com/tingly-dev/tingly-infer/internal/placement"
 )
 
 // planQwen writes a Qwen2.5-0.5B-shaped GGUF header and pads the file to the
@@ -430,5 +433,51 @@ func TestPlanRejectsBadInputs(t *testing.T) {
 	}
 	if !strings.Contains(out, "exceeds the model window") {
 		t.Fatalf("output = %s", out)
+	}
+}
+
+// With detected devices and no -device or -gpus, plan runs the Manager's
+// planner: heterogeneous cards split by room after workspaces, not evenly.
+func TestPlanAutoPlacementMatchesManager(t *testing.T) {
+	path := planQwen(t)
+	cfg := &infer.ModelConfig{Path: path, Options: infer.CPUOptions{GPULayers: -1, Context: 2048, Parallel: 1}}
+	views := []deviceView{
+		{Name: "CUDA0", Backend: "CUDA", FreeMiB: 500, CapMiB: 500},
+		{Name: "CUDA1", Backend: "CUDA", FreeMiB: 700, CapMiB: 700},
+	}
+	res, err := buildTextPlan(cfg, 1, views, 0, 500, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := res.Placement
+	if p == nil || p.Level != planner.LevelMultiDevice || strings.Join(p.Partition.Devices, ",") != "CUDA1,CUDA0" {
+		t.Fatalf("placement = %+v", p)
+	}
+	if len(res.Devices) != 2 || res.Devices[0].TotalMiB <= res.Devices[1].TotalMiB {
+		t.Fatalf("split must follow room, got %+v", res.Devices)
+	}
+	for i, d := range res.Devices {
+		if d.TotalMiB > views[1-i].FreeMiB {
+			t.Fatalf("device %s over budget: %d > %d", d.Name, d.TotalMiB, views[1-i].FreeMiB)
+		}
+	}
+	if !res.Summary.Fits || !strings.Contains(res.Recommendation, "multi-device on CUDA1,CUDA0") {
+		t.Fatalf("summary %+v, recommendation %q", res.Summary, res.Recommendation)
+	}
+	// One small card: partial offload at the deepest layer count that fits.
+	res, err = buildTextPlan(cfg, 1, views[:1], 0, 500, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := res.Placement; p == nil || p.Level != planner.LevelOffload || p.GPULayers <= 0 || p.GPULayers >= 24 || res.Request.GPULayers != p.GPULayers {
+		t.Fatalf("placement = %+v, request %+v", res.Placement, res.Request)
+	}
+	if !strings.Contains(res.Recommendation, "partial offload") {
+		t.Fatal(res.Recommendation)
+	}
+	// Explicit devices keep the runtime's even split and report no placement.
+	res, err = buildTextPlan(cfg, 1, views, 0, 500, true, false)
+	if err != nil || res.Placement != nil || res.Devices[0].TotalMiB != res.Devices[1].TotalMiB {
+		t.Fatal(res.Devices, err)
 	}
 }

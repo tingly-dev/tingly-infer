@@ -24,8 +24,8 @@ func sessionReplicas(t *testing.T, m *Manager, id string, n int) *service {
 	for _, e := range svc.replicas {
 		load, _ := e.prepare()
 		e.prepare = func() (loader, error) {
-			return func(avoid []string) (*endpoint, error) {
-				ep, err := load(avoid)
+			return func(avoid []string, _ bool) (*endpoint, error) {
+				ep, err := load(avoid, false)
 				if err != nil {
 					return nil, err
 				}
@@ -77,8 +77,8 @@ func prefixReplicas(t *testing.T, m *Manager, id string, n, slots int) *service 
 			t.Fatal(err)
 		}
 		e.prepare = func() (loader, error) {
-			return func(avoid []string) (*endpoint, error) {
-				ep, err := load(avoid)
+			return func(avoid []string, _ bool) (*endpoint, error) {
+				ep, err := load(avoid, false)
 				if err != nil {
 					return nil, err
 				}
@@ -164,7 +164,7 @@ func TestReplicaFailover(t *testing.T) {
 	svc := addService(m, "chat", 2)
 	broken := svc.replicas[0]
 	broken.prepare = func() (loader, error) {
-		return func([]string) (*endpoint, error) { return nil, errors.New("device lost") }, nil
+		return func([]string, bool) (*endpoint, error) { return nil, errors.New("device lost") }, nil
 	}
 	e, ep, err := m.acquireRoute(t.Context(), svc, -1, cache.PrefixKey{}, cache.Identity{}, "")
 	if err != nil || e != svc.replicas[1] || ep.gpuDevice != "chat1" {
@@ -420,8 +420,8 @@ func TestReplicaRemoteHint(t *testing.T) {
 	for _, e := range svc.replicas {
 		load, _ := e.prepare()
 		e.prepare = func() (loader, error) {
-			return func(avoid []string) (*endpoint, error) {
-				ep, err := load(avoid)
+			return func(avoid []string, _ bool) (*endpoint, error) {
+				ep, err := load(avoid, false)
 				if err != nil {
 					return nil, err
 				}
