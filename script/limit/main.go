@@ -99,14 +99,6 @@ func parseFlags(args []string, stdout, stderr io.Writer) (*options, error) {
 }
 
 func (o *options) validate() error {
-	switch o.profile {
-	case "cpu", "cuda", "metal", "amd":
-	default:
-		return fmt.Errorf("profile %q must be cpu, cuda, metal or amd", o.profile)
-	}
-	if o.profile != "cpu" && o.lib == "" {
-		return fmt.Errorf("profile %s requires --lib pointing at the matching llama.cpp directory", o.profile)
-	}
 	if o.vdevice != "" {
 		if o.lib != "" || o.profile != "cpu" {
 			return errors.New("--vdevice replaces --lib and --profile: the simulated engine needs no llama.cpp runtime")
@@ -119,6 +111,14 @@ func (o *options) validate() error {
 		if _, err := vdevice.LoadFile(o.vdevice); err != nil {
 			return err
 		}
+	}
+	switch o.profile {
+	case "cpu", "cuda", "metal", "amd":
+	default:
+		return fmt.Errorf("profile %q must be cpu, cuda, metal or amd", o.profile)
+	}
+	if o.profile != "cpu" && o.lib == "" {
+		return fmt.Errorf("profile %s requires --lib pointing at the matching llama.cpp directory", o.profile)
 	}
 	if o.port < 0 || o.port > 65535 {
 		return fmt.Errorf("port %d must be 0..65535", o.port)

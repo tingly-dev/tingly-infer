@@ -260,8 +260,11 @@ func run() error {
 	}
 	if opts.VDevice != "" {
 		// A simulated device stands in for llama.cpp; no library is loaded.
-		if opts.Backend == "cpu" {
+		switch {
+		case !explicit["backend"] || opts.Backend == "llama":
 			opts.Backend = "llama"
+		default:
+			return fmt.Errorf("-vdevice simulates llama.cpp and cannot run with -backend %s", opts.Backend)
 		}
 		if opts.GPULayers == 0 && !explicit["gpu-layers"] {
 			opts.GPULayers = -1

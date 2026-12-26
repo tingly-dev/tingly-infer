@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
@@ -67,6 +69,12 @@ var shared struct {
 func Shared(ref string) (*vdevice.Sim, error) {
 	if ref == "" {
 		return nil, errors.New("vdevice: empty scenario reference")
+	}
+	if st, err := os.Stat(ref); err == nil && !st.IsDir() {
+		// One file, however it is spelled, is one machine.
+		if abs, err := filepath.Abs(ref); err == nil {
+			ref = abs
+		}
 	}
 	shared.mu.Lock()
 	defer shared.mu.Unlock()

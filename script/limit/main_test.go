@@ -475,6 +475,9 @@ func TestVDeviceWorkerArgs(t *testing.T) {
 			t.Errorf("accepted %+v", bad)
 		}
 	}
+	if err := (&options{vdevice: "2x-rtx4090-pcie4", profile: "cuda", repo: "."}).validate(); err == nil || !strings.Contains(err.Error(), "--vdevice replaces") {
+		t.Fatal(err)
+	}
 	if got := engineName("", "/x/busy.yaml"); got != "sim:busy.yaml" {
 		t.Fatal(got)
 	}

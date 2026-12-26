@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -298,8 +299,8 @@ func (s Scenario) Validate() error {
 	if len(s.Nodes) == 0 {
 		return errors.New("vdevice: scenario needs at least one node")
 	}
-	if s.TimeScale < 0 {
-		return errors.New("vdevice: timeScale must not be negative")
+	if !(s.TimeScale >= 0) || math.IsInf(s.TimeScale, 0) {
+		return errors.New("vdevice: timeScale must be a finite nonnegative number")
 	}
 	nodes := map[string]bool{}
 	ids := map[string]bool{}
@@ -315,7 +316,7 @@ func (s Scenario) Validate() error {
 		if node.RAM == 0 || node.RAMReserved >= node.RAM {
 			return fmt.Errorf("vdevice: node %s needs ram above ramReserved", id)
 		}
-		if node.TFLOPS < 0 || node.MemBandwidth < 0 || node.Disk < 0 {
+		if !finite(node.TFLOPS) || !finite(float64(node.MemBandwidth)) || !finite(float64(node.Disk)) {
 			return fmt.Errorf("vdevice: node %s: negative tflops, bandwidth or disk", id)
 		}
 		names := map[string]bool{CPUName: true}
@@ -342,10 +343,10 @@ func (s Scenario) Validate() error {
 			if d.Memory == 0 || d.Reserved >= d.Memory {
 				return fmt.Errorf("vdevice: device %s needs memory above reserved", where)
 			}
-			if d.Allocator.Factor < 0 || d.TFLOPS < 0 || d.MemBandwidth < 0 {
+			if !finite(d.Allocator.Factor) || !finite(d.TFLOPS) || !finite(float64(d.MemBandwidth)) {
 				return fmt.Errorf("vdevice: device %s: negative allocator factor, tflops or bandwidth", where)
 			}
-			if e := d.Efficiency; e.Memory < 0 || e.Memory > 1 || e.Compute < 0 || e.Compute > 1 {
+			if e := d.Efficiency; !(e.Memory >= 0 && e.Memory <= 1) || !(e.Compute >= 0 && e.Compute <= 1) {
 				return fmt.Errorf("vdevice: device %s: efficiency must be within 0..1", where)
 			}
 		}
@@ -376,6 +377,9 @@ func (s Scenario) Validate() error {
 	}
 	return nil
 }
+
+// finite reports a finite nonnegative number.
+func finite(v float64) bool { return v >= 0 && !math.IsInf(v, 0) }
 
 // checkFault validates a fault without its trigger.
 func (s Scenario) checkFault(f Fault) error {

@@ -2,6 +2,7 @@ package vdevice
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,8 @@ func TestValidate(t *testing.T) {
 		"efficiency above 1": one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Efficiency: Efficiency{Memory: 1.5}}),
 		"negative timescale": {TimeScale: -1, Nodes: []Node{{RAM: GiB}}},
 		"negative disk":      {Nodes: []Node{{RAM: GiB, Disk: -1}}},
+		"NaN efficiency":     one(Device{Name: "X", Backend: "CUDA", Memory: GiB, Efficiency: Efficiency{Compute: math.NaN()}}),
+		"infinite timescale": {TimeScale: math.Inf(1), Nodes: []Node{{RAM: GiB}}},
 		"bad link end": func() Scenario {
 			s := one(gpu("CUDA0", GiB))
 			s.Links = []Link{{A: "CUDA0", B: "CUDA9", Kind: "pcie"}}

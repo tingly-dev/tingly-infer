@@ -44,6 +44,13 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(devices) > 1 && len(ratios) != len(devices) {
+		// No split given (or one that does not match): llama.cpp splits evenly.
+		ratios = make([]float32, len(devices))
+		for i := range ratios {
+			ratios[i] = 1
+		}
+	}
 	var sum float32
 	for _, r := range ratios {
 		sum += r

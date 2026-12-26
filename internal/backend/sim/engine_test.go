@@ -271,3 +271,28 @@ func TestVRAMLedger(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewEdgeCases(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := vdevice.MustNew(oneCard())
+		e := load(t, s, spec, Config{})
+		st := e.NewState()
+		if _, err := e.Chat.Decode(t.Context(), prompt(8), 1, st, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Chat.Decode(t.Context(), nil, 1, st, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); !errors.Is(err, contracts.ErrBackend) {
+			t.Fatal("empty prompt on a used state", err)
+		}
+		// A load that cannot fit fails before the modelled load time.
+		start := time.Now()
+		if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{64 << 30}, FileBytes: 1e12}); err == nil || time.Since(start) != 0 {
+			t.Fatal("oversized load", err, time.Since(start))
+		}
+		// Zero efficiencies fall back to the defaults instead of free work.
+		segs, _ := segments([]vdevice.DeviceState{{ID: "g", MemBandwidth: 1e9, TFLOPS: 1}}, nil, 4, -1, vdevice.DeviceState{ID: "c"}, nil)
+		if segs[0].bw != 0.7e9 || segs[0].flops != 0.5e12 {
+			t.Fatalf("%+v", segs[0])
+		}
+	})
+}

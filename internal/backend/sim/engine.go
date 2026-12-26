@@ -123,10 +123,10 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 		}
 		devices[i] = d
 	}
+	if cpu.ID == "" {
+		return nil, fmt.Errorf("sim: node %s has no CPU device", node)
+	}
 	e.segs, e.ids = segments(devices, cfg.Ratios, cfg.Layers, cfg.GPULayers, cpu, topo.Links)
-
-	// Loading reads the weights from disk and initializes every device.
-	time.Sleep(cfg.Sim.Scale(seconds(float64(cfg.FileBytes)/nodeState.Disk) + time.Duration(len(devices))*deviceInit))
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
@@ -172,6 +172,10 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 		}
 		held = append(held, a)
 	}
+
+	// Loading reads the weights from disk and initializes every device.
+	// Memory is claimed first, so a load that cannot fit fails at once.
+	time.Sleep(cfg.Sim.Scale(seconds(float64(cfg.FileBytes)/nodeState.Disk) + time.Duration(len(devices))*deviceInit))
 
 	words, err := spec.Tokens.Encode(filler, false)
 	if err != nil || len(words) == 0 {
@@ -230,7 +234,14 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, gpuLayers
 		if tf == 0 {
 			tf = defTF
 		}
-		segs = append(segs, segment{id: d.ID, frac: frac, bw: bw * d.MemEfficiency, flops: tf * 1e12 * d.ComputeEfficiency})
+		mem, comp := d.MemEfficiency, d.ComputeEfficiency
+		if !(mem > 0 && mem <= 1) {
+			mem = 0.7
+		}
+		if !(comp > 0 && comp <= 1) {
+			comp = 0.5
+		}
+		segs = append(segs, segment{id: d.ID, frac: frac, bw: bw * mem, flops: tf * 1e12 * comp})
 		ids = append(ids, d.ID)
 	}
 	if onGPU > 0 {
@@ -318,6 +329,9 @@ func (e *engine) wait(ctx context.Context, d time.Duration) error {
 }
 
 func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+	if len(ids) == 0 {
+		return 0, fmt.Errorf("%w: sim: empty prompt", contracts.ErrBackend)
+	}
 	st, _ := state.(*State)
 	if st == nil {
 		// A stateless request still holds one context while it runs.
