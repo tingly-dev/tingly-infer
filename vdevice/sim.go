@@ -56,10 +56,22 @@ type Sim struct {
 	nodes   []*nodeState
 	timed   []timedFault
 	counted []*countedFault
+	stepped []Fault               // afterSteps faults not yet due
+	armed   []*armedFault         // engine faults waiting for their point
+	slow    map[[2]string][]Fault // slow-link faults in effect, by sorted endpoint pair
 	order   uint64
 	allocs  int
+	steps   int
+	mSteps  map[string]int // steps per model
 	seq     uint64
 	trace   []Event
+}
+
+// armedFault is an engine fault whose trigger fired; it waits for an engine
+// to reach its phase Left more times.
+type armedFault struct {
+	f    Fault
+	left int
 }
 
 type nodeState struct {
@@ -83,6 +95,16 @@ type devState struct {
 	allocs   int
 	until    time.Time     // queued work ends here
 	busy     time.Duration // total simulated work, unscaled
+	throttle []float64     // speed factors of throttle faults in effect
+}
+
+// speed is the product of the throttles in effect.
+func (d *devState) speed() float64 {
+	v := 1.0
+	for _, f := range d.throttle {
+		v *= f
+	}
+	return v
 }
 
 type timedFault struct {
@@ -103,7 +125,7 @@ func New(sc Scenario, opts ...Option) (*Sim, error) {
 	if err := sc.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Sim{sc: sc, now: time.Now}
+	s := &Sim{sc: sc, now: time.Now, slow: map[[2]string][]Fault{}, mSteps: map[string]int{}}
 	for _, o := range opts {
 		o(s)
 	}
@@ -123,6 +145,10 @@ func New(sc Scenario, opts ...Option) (*Sim, error) {
 	for _, f := range sc.Faults {
 		if f.At != nil {
 			s.schedule(time.Duration(*f.At), f, 0, false)
+			continue
+		}
+		if f.AfterSteps > 0 {
+			s.stepped = append(s.stepped, f)
 			continue
 		}
 		c := &countedFault{f: f}
@@ -215,6 +241,21 @@ func (s *Sim) fireCounted() {
 }
 
 func (s *Sim) apply(f Fault, at time.Duration) {
+	if engineFault(f) {
+		n := max(f.Count, 1)
+		s.armed = append(s.armed, &armedFault{f: f, left: n})
+		s.record(Event{At: Duration(at), Kind: f.Kind, Device: s.devID(f.Device), Tag: f.Model, Detail: fmt.Sprintf("armed for %d %s", n, engineWhere(f))})
+		return
+	}
+	if f.Kind == FaultSlowLink {
+		k := s.linkKey(f.Device+f.Node, f.Peer)
+		s.slow[k] = append(s.slow[k], f)
+		s.record(Event{At: Duration(at), Kind: f.Kind, Device: k[0], Node: k[1], Detail: linkDetail(f)})
+		if f.For > 0 {
+			s.schedule(at+time.Duration(f.For), f, 0, true)
+		}
+		return
+	}
 	if f.Kind == FaultHostPressure {
 		n := s.nodes[0]
 		if i, err := s.sc.nodeIndex(f.Node); err == nil {
@@ -252,6 +293,12 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 	case FaultOOM:
 		d.oom += max(f.Count, 1)
 		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: fmt.Sprintf("next %d allocations fail", max(f.Count, 1))})
+	case FaultThrottle:
+		d.throttle = append(d.throttle, f.Factor)
+		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: fmt.Sprintf("speed %g", d.speed())})
+		if f.For > 0 {
+			s.schedule(at+time.Duration(f.For), f, 0, true)
+		}
 	case FaultExternalAlloc:
 		if d.lost {
 			s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: "device lost"})
@@ -267,13 +314,31 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 
 func (s *Sim) revert(t timedFault) {
 	f := t.f
-	if f.Kind == FaultHostPressure {
+	switch f.Kind {
+	case FaultHostPressure:
 		n := s.nodes[0]
 		if i, err := s.sc.nodeIndex(f.Node); err == nil {
 			n = s.nodes[i]
 		}
 		n.pressure -= min(n.pressure, uint64(f.Bytes))
 		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Node: n.id, Bytes: uint64(f.Bytes), Free: u(s.hostFree(n))})
+		return
+	case FaultSlowLink:
+		k := s.linkKey(f.Device+f.Node, f.Peer)
+		if i := slices.IndexFunc(s.slow[k], func(g Fault) bool { return g.Factor == f.Factor && g.Latency == f.Latency }); i >= 0 {
+			s.slow[k] = slices.Delete(s.slow[k], i, i+1)
+		}
+		if len(s.slow[k]) == 0 {
+			delete(s.slow, k)
+		}
+		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Device: k[0], Node: k[1]})
+		return
+	case FaultThrottle:
+		d := s.lookup(f.Device)
+		if i := slices.Index(d.throttle, f.Factor); i >= 0 {
+			d.throttle = slices.Delete(d.throttle, i, i+1)
+		}
+		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Device: d.id, Detail: fmt.Sprintf("speed %g", d.speed())})
 		return
 	}
 	d := s.lookup(f.Device)
@@ -472,9 +537,13 @@ type DeviceState struct {
 	ComputeEfficiency float64 `json:"compute_efficiency"`
 	// Busy is the total simulated work queued on the device (unscaled).
 	Busy time.Duration `json:"busy_ns,omitempty"`
+	// Speed is the fraction of the modelled speed the device runs at (below
+	// 1 while throttled).
+	Speed float64 `json:"speed"`
 }
 
 // LinkState is a link between live endpoints, which are node or device IDs.
+// Bandwidth and Latency include slow-link faults in effect.
 type LinkState struct {
 	A         string        `json:"a"`
 	B         string        `json:"b"`
@@ -491,7 +560,7 @@ func (s *Sim) state(d *devState) DeviceState {
 		TotalBytes: uint64(d.spec.Memory), FreeBytes: s.free(d), UsedBytes: d.used, ExternalBytes: d.external,
 		MemBandwidth: float64(d.spec.MemBandwidth), TFLOPS: d.spec.TFLOPS,
 		MemEfficiency: cmp.Or(d.spec.Efficiency.Memory, 0.7), ComputeEfficiency: cmp.Or(d.spec.Efficiency.Compute, 0.5),
-		Busy: d.busy,
+		Busy: d.busy, Speed: d.speed(),
 	}
 }
 
@@ -564,7 +633,8 @@ func (s *Sim) Topology() Topology {
 		a, okA := end(l.A)
 		b, okB := end(l.B)
 		if okA && okB {
-			t.Links = append(t.Links, LinkState{A: a, B: b, Kind: l.Kind, Bandwidth: float64(l.Bandwidth), Latency: time.Duration(l.Latency), Source: "simulated"})
+			factor, extra := s.linkSpeed(s.linkKey(l.A, l.B))
+			t.Links = append(t.Links, LinkState{A: a, B: b, Kind: l.Kind, Bandwidth: float64(l.Bandwidth) * factor, Latency: time.Duration(l.Latency) + extra, Source: "simulated"})
 		}
 	}
 	return t
@@ -636,4 +706,167 @@ func (s *Sim) WriteTrace(w io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// devID is the full ID of a device reference, or "" for none.
+func (s *Sim) devID(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	if d := s.lookup(ref); d != nil {
+		return d.id
+	}
+	return ""
+}
+
+func engineWhere(f Fault) string {
+	switch {
+	case f.Kind == FaultSlowLoad || f.Kind == FaultHangLoad || f.Phase == PhaseLoad:
+		return "loads"
+	case f.Phase == PhaseContext:
+		return "context claims"
+	}
+	return "steps"
+}
+
+func (s *Sim) linkKey(a, b string) [2]string {
+	a, _ = s.sc.endpoint(a)
+	b, _ = s.sc.endpoint(b)
+	if b < a {
+		a, b = b, a
+	}
+	return [2]string{a, b}
+}
+
+func linkDetail(f Fault) string {
+	return fmt.Sprintf("bandwidth x%g, latency +%s", cmp.Or(f.Factor, 1), time.Duration(f.Latency))
+}
+
+// linkSpeed is the bandwidth factor and added latency of the slow-link
+// faults on a canonical pair. Callers hold mu.
+func (s *Sim) linkSpeed(k [2]string) (float64, time.Duration) {
+	factor, extra := 1.0, time.Duration(0)
+	for _, f := range s.slow[k] {
+		factor *= cmp.Or(f.Factor, 1)
+		extra += time.Duration(f.Latency)
+	}
+	return factor, extra
+}
+
+// Speed reports the fraction of its modelled speed a device runs at: 1
+// normally, lower while throttled.
+func (s *Sim) Speed(ref string) (float64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.advance()
+	if _, err := s.sc.resolve(ref); err != nil {
+		return 0, err
+	}
+	return s.lookup(ref).speed(), nil
+}
+
+// LinkSpeed reports the fraction of its bandwidth the link between two
+// endpoints (device references or node IDs) keeps and the latency added to
+// it, from slow-link faults in effect. Unknown endpoints report (1, 0).
+func (s *Sim) LinkSpeed(a, b string) (float64, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.advance()
+	return s.linkSpeed(s.linkKey(a, b))
+}
+
+// EngineAction is what a simulated engine must do at a point it reported to
+// Engine. The zero value means "carry on".
+type EngineAction struct {
+	// Slowdown multiplies the load time (slow-load); 0 means 1.
+	Slowdown float64
+	// Hang stalls the engine for Stall and then fails (hang-load,
+	// worker-hang). Crash ends the engine's process when it runs in an
+	// isolated worker and fails the call otherwise (worker-crash).
+	Hang  bool
+	Stall time.Duration
+	Crash bool
+	// OOM fails the call with an out-of-memory error (oom in the context or
+	// decode phase).
+	OOM *OOMError
+}
+
+// defaultStall is how long hang faults stall without a "for".
+const defaultStall = 24 * time.Hour
+
+// Engine reports that an engine running model on the given devices (IDs or
+// references) reached phase (PhaseLoad, PhaseContext or PhaseDecode), and
+// returns the armed engine faults that fire there, consuming them. Each
+// decode-phase call is one step for afterSteps triggers.
+func (s *Sim) Engine(model string, devices []string, phase string) EngineAction {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.advance()
+	at := s.elapsed()
+	ids := make([]string, 0, len(devices))
+	for _, ref := range devices {
+		ids = append(ids, s.devID(ref))
+	}
+	var act EngineAction
+	kept := s.armed[:0]
+	for _, a := range s.armed {
+		f := a.f
+		fires := (f.Model == "" || f.Model == model) && faultPhase(f) == phase
+		if fires && f.Kind == FaultOOM {
+			fires = slices.Contains(ids, s.devID(f.Device))
+		}
+		if fires {
+			switch f.Kind {
+			case FaultSlowLoad:
+				act.Slowdown = cmp.Or(act.Slowdown, 1) * f.Factor
+			case FaultHangLoad, FaultWorkerHang:
+				act.Hang, act.Stall = true, cmp.Or(time.Duration(f.For), defaultStall)
+			case FaultWorkerCrash:
+				act.Crash = true
+			case FaultOOM:
+				d := s.lookup(f.Device)
+				act.OOM = &OOMError{Device: d.id, Free: s.free(d), Injected: true}
+			}
+			s.record(Event{At: Duration(at), Kind: f.Kind + "-fired", Device: s.devID(f.Device), Tag: model, Detail: phase})
+			a.left--
+		}
+		if a.left > 0 {
+			kept = append(kept, a)
+		}
+	}
+	s.armed = kept
+	// Step triggers count this step; what they arm fires from the next one.
+	if phase == PhaseDecode {
+		s.steps++
+		s.mSteps[model]++
+		kept := s.stepped[:0]
+		var due []Fault
+		for _, f := range s.stepped {
+			n := s.steps
+			if f.Model != "" {
+				n = s.mSteps[f.Model]
+			}
+			if n >= f.AfterSteps {
+				due = append(due, f)
+			} else {
+				kept = append(kept, f)
+			}
+		}
+		s.stepped = kept
+		for _, f := range due {
+			s.apply(f, at)
+		}
+	}
+	return act
+}
+
+// faultPhase is the engine phase an engine fault fires in.
+func faultPhase(f Fault) string {
+	switch f.Kind {
+	case FaultSlowLoad, FaultHangLoad:
+		return PhaseLoad
+	case FaultWorkerCrash, FaultWorkerHang:
+		return cmp.Or(f.Phase, PhaseDecode)
+	}
+	return f.Phase
 }

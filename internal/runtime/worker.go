@@ -15,6 +15,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 )
 
 // workerOpen loads the model of a worker. Tests replace it with a fake.
@@ -40,6 +41,12 @@ func openWorkerModel(req workerLoad) (*endpoint, error) {
 	}
 	if spec.SHA256 != req.SHA256 || spec.TemplateSHA != req.TemplateSHA || spec.Identity != req.Identity {
 		return nil, errors.New("registered model, template or projector changed, reload the configuration")
+	}
+	if req.Options.VDevice != "" {
+		if _, err := vdev.OpenWorker(req.Options.VDevice, req.Life); err != nil {
+			return nil, err
+		}
+		req.Options.simWorker = true
 	}
 	return loadEndpoint(req.Path, spec, req.Options)
 }

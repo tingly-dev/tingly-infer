@@ -1,7 +1,9 @@
 package sim
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,35 +77,59 @@ func seconds(s float64) time.Duration {
 	return time.Duration(s * float64(time.Second))
 }
 
-// prefill is the time to evaluate n prompt tokens after past cached ones:
-// each segment is bound by reading its weights or by compute, segments run
-// one after another, and activations cross every boundary.
+// lane is one sequence's share of an engine step: n prompt tokens after
+// past cached ones (prefill), or one generated token at position past.
+type lane struct {
+	n, past int
+	decode  bool
+}
+
+// prefill is the time to evaluate n prompt tokens after past cached ones.
 func (w workload) prefill(segs []segment, n, past int) time.Duration {
+	return w.step(segs, []lane{{n: n, past: past}})
+}
+
+// decode is the time of one generated token at position pos.
+func (w workload) decode(segs []segment, pos int) time.Duration {
+	return w.step(segs, []lane{{n: 1, past: pos, decode: true}})
+}
+
+// step is the time of one engine step over several sequences, as llama.cpp's
+// continuous batching runs it: each segment reads its weights once for the
+// whole step, plus the KV cache of every decoding sequence, or is bound by
+// the summed compute; segments run one after another and the activations of
+// every token cross each boundary. A single lane is the unbatched cost.
+func (w workload) step(segs []segment, lanes []lane) time.Duration {
+	// Sum in a fixed order so concurrent arrivals give identical times.
+	lanes = slices.Clone(lanes)
+	slices.SortFunc(lanes, func(a, b lane) int {
+		return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.past, b.past), cmp.Compare(boolInt(a.decode), boolInt(b.decode)))
+	})
+	var tokens, kvRead, comp float64
+	for _, l := range lanes {
+		nf, pf := float64(l.n), float64(l.past)
+		tokens += nf
+		if l.decode {
+			kvRead += w.kv * pf
+			comp += w.flops + w.attn*pf
+		} else {
+			comp += nf*w.flops + w.attn*nf*(pf+nf/2)
+		}
+	}
 	var t float64
-	nf, pf := float64(n), float64(past)
 	for i, s := range segs {
-		mem := w.weights * s.frac / s.bw
-		comp := (nf*w.flops + w.attn*nf*(pf+nf/2)) * s.frac / s.flops
-		t += max(mem, comp)
+		mem := (w.weights + kvRead) * s.frac / s.bw
+		t += max(mem, comp*s.frac/s.flops)
 		if i < len(segs)-1 {
-			t += nf*w.act/s.linkBW + s.linkLt.Seconds()
+			t += tokens*w.act/s.linkBW + s.linkLt.Seconds()
 		}
 	}
 	return seconds(t)
 }
 
-// decode is the time of one generated token at position pos: reading the
-// weights and the KV cache dominates on every device of the pipeline.
-func (w workload) decode(segs []segment, pos int) time.Duration {
-	var t float64
-	pf := float64(pos)
-	for i, s := range segs {
-		mem := (w.weights + w.kv*pf) * s.frac / s.bw
-		comp := (w.flops + w.attn*pf) * s.frac / s.flops
-		t += max(mem, comp)
-		if i < len(segs)-1 {
-			t += w.act/s.linkBW + s.linkLt.Seconds()
-		}
+func boolInt(b bool) int {
+	if b {
+		return 1
 	}
-	return seconds(t)
+	return 0
 }

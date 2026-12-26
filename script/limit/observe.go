@@ -21,6 +21,8 @@ type snapshot struct {
 	OpenFDs           float64           `json:"open_fds"`
 	HeapAllocBytes    float64           `json:"heap_alloc_bytes"`
 	Parallel          float64           `json:"parallel"`
+	WorkerCrashes     float64           `json:"worker_crashes,omitempty"`
+	WorkerRestarts    float64           `json:"worker_restarts,omitempty"`
 	Active            float64           `json:"active"`
 	QueueCapacity     float64           `json:"queue_capacity"`
 	Queued            float64           `json:"queued"`
@@ -91,6 +93,10 @@ func parseMetrics(text string, smp *snapshot) error {
 			continue
 		}
 		switch p.Name {
+		case "tingly_infer_worker_crashes_total":
+			smp.WorkerCrashes += p.Value
+		case "tingly_infer_worker_restarts_total":
+			smp.WorkerRestarts += p.Value
 		case "tingly_infer_admission_parallel":
 			smp.Parallel += p.Value
 		case "tingly_infer_admission_active":

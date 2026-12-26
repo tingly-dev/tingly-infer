@@ -13,7 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/isolate"
@@ -23,6 +25,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
 	"github.com/tingly-dev/tingly-infer/whisper"
 )
@@ -177,6 +180,9 @@ type workerLoad struct {
 	// Timing is carried separately because CPUOptions keeps the flag
 	// unexported (and so out of the JSON options payload).
 	Timing bool
+	// Life counts the worker's restarts for a simulated engine (VDevice
+	// set): worker-crash and worker-hang faults fire in early lives only.
+	Life   int
 	Image  *workerImageLoad
 	Speech *workerSpeechLoad
 }
@@ -426,19 +432,44 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		vram.Release()
 		return nil, fmt.Errorf("%w: KV offload host budget cannot hold %d MiB", ErrBusy, o.OffloadMiB)
 	}
+	uncharge := func() {}
+	var simMemory []backend.DeviceMemory
 	release := func() {
 		vram.Release()
 		if hostBytes > 0 {
 			host.Release(hostBytes)
 		}
+		uncharge()
 	}
 	child := o
+	if o.VDevice != "" {
+		// The host's Sim is the authority for simulated memory: charge the
+		// placement here; the worker only models time on its own copy.
+		var cfg sim.Config
+		if cfg, o, err = simConfig(path, spec, o); err == nil {
+			uncharge, simMemory, err = sim.Charge(cfg)
+		}
+		if err == nil {
+			child = o
+			child.VDevice, err = vdev.Portable(o.VDevice)
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+	}
 	child.Isolation, child.VRAM, child.OffloadHost = nil, nil, nil
-	body, err := json.Marshal(workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child, Timing: child.timing})
-	if err != nil {
+	life := 0
+	load := func() ([]byte, error) {
+		req := workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child, Timing: child.timing, Life: life}
+		life++
+		return json.Marshal(req)
+	}
+	if _, err := load(); err != nil {
 		release()
 		return nil, err
 	}
+	life = 0
 	r := &remote{hang: cmp.Or(iso.HangTimeout, isolate.DefaultHangTimeout), pooling: spec.Pooling}
 	// llama.cpp's pooled width is authoritative: a decoder chat checkpoint may
 	// declare a GGUF embedding_length that differs from n_embd_out, and the
@@ -456,6 +487,10 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		// the connection now so a forced shutdown can interrupt the load.
 		untrack := trackWorker(o.Isolation, c.Kill)
 		defer untrack()
+		body, err := load()
+		if err != nil {
+			return err
+		}
 		f, err := c.Call(ctx, &isolate.Frame{Method: "load", Body: body}, false, nil)
 		if err != nil {
 			return err
@@ -493,6 +528,10 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		quant:     st.Quant, resident: st.Resident, deviceNames: st.Devices, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}
+	if simMemory != nil {
+		// The worker's copy of the Sim did not allocate; the host measured.
+		ep.placement = placementStatus(path, spec, o, simMemory)
+	}
 	ep.close = func() error {
 		err := w.Close()
 		untrack()

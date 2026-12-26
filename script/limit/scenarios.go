@@ -1,30 +1,42 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/vdevice"
+	"go.yaml.in/yaml/v3"
 )
 
 type scenarioDef struct {
 	Name        string
 	Description string
 	Knobs       string
+	// Simulated scenarios inject vdevice faults and run only with --vdevice.
+	Simulated bool
 }
 
 // scenarioDefs is the ordered registry; the default run executes all of them.
 var scenarioDefs = []scenarioDef{
-	{"context", "prompt near the 8192-token window with the full remaining output budget, plus an overflow rejection check", "context, prompt target, max_tokens"},
-	{"concurrency", "parallel=4 queue=8 with 16 concurrent streaming clients; verifies admission, 429/Retry-After, tail latency and leaks", "parallel, queue, queueTimeout, clients"},
-	{"long", "streamed 512-token generation plus a mid-stream client cancellation and recovery check", "context, max_tokens, timeout"},
-	{"batch", "32-item /v1/batches with ordering, max-items and 1 MiB max-body boundary checks", "batch items, batch bytes, parallel, queue"},
-	{"memory", "tight KV offload host/disk budgets forcing eviction, spill and restore without OOM", "sessions, kvOffloadMiB, kvOffloadDiskMiB, kvOffloadHostLimitMiB"},
-	{"mixed", "all scenarios simultaneously (near-context, streaming, sessions/offload, batch, bursts, cancellations) for a bounded duration", "context, parallel, queue, sessions, budgets, duration"},
+	{"context", "prompt near the 8192-token window with the full remaining output budget, plus an overflow rejection check", "context, prompt target, max_tokens", false},
+	{"concurrency", "parallel=4 queue=8 with 16 concurrent streaming clients; verifies admission, 429/Retry-After, tail latency and leaks", "parallel, queue, queueTimeout, clients", false},
+	{"long", "streamed 512-token generation plus a mid-stream client cancellation and recovery check", "context, max_tokens, timeout", false},
+	{"batch", "32-item /v1/batches with ordering, max-items and 1 MiB max-body boundary checks", "batch items, batch bytes, parallel, queue", false},
+	{"memory", "tight KV offload host/disk budgets forcing eviction, spill and restore without OOM", "sessions, kvOffloadMiB, kvOffloadDiskMiB, kvOffloadHostLimitMiB", false},
+	{"mixed", "all scenarios simultaneously (near-context, streaming, sessions/offload, batch, bursts, cancellations) for a bounded duration", "context, parallel, queue, sessions, budgets, duration", false},
+	{"oom-recovery", "vdevice only: an injected decode-time device OOM fails exactly one request; the instance keeps serving", "faults", true},
+	{"worker-crash", "vdevice only: the isolated worker process exits mid-request; the supervisor restarts it and requests recover", "isolation, faults", true},
+	{"slow-device", "vdevice only: the device is throttled to a quarter of its speed mid-run; decode rate drops accordingly without errors", "faults", true},
 }
 
 var scenarioIndex = func() map[string]scenarioDef {
@@ -35,20 +47,24 @@ var scenarioIndex = func() map[string]scenarioDef {
 	return m
 }()
 
-func defaultScenarioNames() []string {
-	out := make([]string, len(scenarioDefs))
-	for i, d := range scenarioDefs {
-		out[i] = d.Name
+// defaultScenarioNames lists the default run: every scenario, the
+// simulated fault scenarios only on simulated hardware.
+func defaultScenarioNames(simulated bool) []string {
+	var out []string
+	for _, d := range scenarioDefs {
+		if !d.Simulated || simulated {
+			out = append(out, d.Name)
+		}
 	}
 	return out
 }
 
 // parseScenarioList resolves --only (comma and/or space separated) and
 // preserves the caller's order. Empty selects the default safe set.
-func parseScenarioList(spec string) ([]string, error) {
+func parseScenarioList(spec string, simulated bool) ([]string, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
-		return defaultScenarioNames(), nil
+		return defaultScenarioNames(simulated), nil
 	}
 	parts := strings.FieldsFunc(spec, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n'
@@ -60,8 +76,12 @@ func parseScenarioList(spec string) ([]string, error) {
 		if p == "" {
 			continue
 		}
-		if _, ok := scenarioIndex[p]; !ok {
-			return nil, fmt.Errorf("unknown scenario %q; available: %s", p, strings.Join(defaultScenarioNames(), ", "))
+		def, ok := scenarioIndex[p]
+		if !ok {
+			return nil, fmt.Errorf("unknown scenario %q; available: %s", p, strings.Join(defaultScenarioNames(true), ", "))
+		}
+		if def.Simulated && !simulated {
+			return nil, fmt.Errorf("scenario %q injects simulated faults and needs --vdevice", p)
 		}
 		if seen[p] {
 			continue
@@ -70,7 +90,7 @@ func parseScenarioList(spec string) ([]string, error) {
 		out = append(out, p)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no scenarios selected; available: %s", strings.Join(defaultScenarioNames(), ", "))
+		return nil, fmt.Errorf("no scenarios selected; available: %s", strings.Join(defaultScenarioNames(simulated), ", "))
 	}
 	return out, nil
 }
@@ -87,6 +107,10 @@ type scenarioPlan struct {
 	Duration       time.Duration
 	RequestTimeout time.Duration
 	Notes          []string
+	// Faults are added to the --vdevice scenario for this run (simulated
+	// scenarios only); Requests is their sequential request count.
+	Faults   []vdevice.Fault
+	Requests int
 }
 
 func normalizeWorker(c WorkerConfig) WorkerConfig {
@@ -153,6 +177,13 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 			c := WorkerConfig{Context: 256, Parallel: 2, Queue: 2, Sessions: 2, SessionTTL: 20 * time.Second,
 				QueueTimeout: 10 * time.Second, RequestRing: 64, ServerTimeout: 2 * time.Minute,
 				OffloadMiB: 8, OffloadDiskMiB: 16, OffloadHostLimitMiB: 16}
+			if o.vdevice != "" {
+				// The simulated KV payload is sized like llama.cpp's (tokens
+				// in use x bytes per token), smaller than GoInfer's snapshot
+				// the 8 MiB budget was tuned for; 2 MiB holds about one
+				// session, so evictions spill to disk as intended.
+				c.OffloadMiB = 2
+			}
 			p = makePlan(name, o, c, nil)
 			p.Notes = append(p.Notes, "small host/disk offload budgets force evicted session KV onto the tier and spill it to disk; reuse restores it")
 		case "mixed":
@@ -169,6 +200,35 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 				return nil, fmt.Errorf("scenario mixed: duration %s must be 5s..30m (knob: --duration)", p.Duration)
 			}
 			p.Notes = append(p.Notes, "mixed uses context 1024 so parallel 4 + sessions 2 fits the 8192-position budget (6*1024=6144); near-context prompts target ~85% of it")
+		case "oom-recovery", "worker-crash", "slow-device":
+			devs, err := faultDevices(o.vdevice)
+			if err != nil {
+				return nil, fmt.Errorf("scenario %s: %w", name, err)
+			}
+			c := WorkerConfig{Context: 1024, Parallel: 1, Queue: 4, QueueTimeout: 30 * time.Second, RequestRing: 64, ServerTimeout: 2 * time.Minute}
+			p = makePlan(name, o, c, func(p *scenarioPlan) { p.MaxTokens, p.Requests = 16, 8 })
+			// Steps (one prefill plus one per token) count from the worker's
+			// start: the warmup takes 2, each request MaxTokens+1.
+			perRequest := p.MaxTokens + 1
+			switch name {
+			case "oom-recovery":
+				for _, dev := range devs {
+					p.Faults = append(p.Faults, vdevice.Fault{Kind: vdevice.FaultOOM, Device: dev, Phase: vdevice.PhaseDecode, AfterSteps: 2 + 2*perRequest + 5})
+				}
+				p.Notes = append(p.Notes, "a decode-phase OOM on "+strings.Join(devs, ", ")+" (whichever holds the model) is armed during the third request and fails the next step")
+			case "worker-crash":
+				p.Worker.Isolated = true
+				p.Faults = []vdevice.Fault{{Kind: vdevice.FaultWorkerCrash, AfterSteps: 2 + 2*perRequest + 5}}
+				p.Notes = append(p.Notes, "the isolated worker exits (status 3) in the third request; its first restart runs without the fault")
+			case "slow-device":
+				p.MaxTokens = 64
+				perRequest = p.MaxTokens + 1
+				for _, dev := range devs {
+					p.Faults = append(p.Faults, vdevice.Fault{Kind: vdevice.FaultThrottle, Device: dev, Factor: 0.25, AfterSteps: 2 + 4*perRequest})
+				}
+				p.Notes = append(p.Notes, strings.Join(devs, ", ")+" run at 25% speed after the fourth request")
+			}
+			p.Config.MaxTokens = p.MaxTokens
 		default:
 			return nil, fmt.Errorf("unknown scenario %q", name)
 		}
@@ -185,6 +245,8 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 			p.RequestTimeout = time.Minute
 		case "mixed":
 			p.RequestTimeout = 90 * time.Second
+		default:
+			p.RequestTimeout = time.Minute
 		}
 		if err := p.Worker.validate(); err != nil {
 			return nil, fmt.Errorf("scenario %s: %w", name, err)
@@ -1331,4 +1393,141 @@ func runMixed(sr *scenarioRun) {
 		"context, --duration", "mixed near-context requests did not use a prompt close to the configured target; check calibration and the request ring")
 	addInfo(&sr.rep, "latency", fmt.Sprintf("TTFT p50=%.1f ms p95=%.1f ms; total p50=%.1f ms p95=%.1f ms; queue wait p95=%.1f ms max=%.1f ms; decode %.1f tok/s",
 		m.TTFTP50Ms, m.TTFTP95Ms, m.TotalP50Ms, m.TotalP95Ms, m.QueueWaitP95Ms, m.QueueWaitMaxMs, m.DecodeTokensPerS))
+}
+
+// ---- simulated fault scenarios (--vdevice only) ----
+
+// faultDevices lists the devices the fault scenarios target: every
+// accelerator of the scenario's first node (placement picks among them), or
+// its CPU.
+func faultDevices(ref string) ([]string, error) {
+	if ref == "" {
+		return nil, errors.New("needs --vdevice")
+	}
+	sc, err := vdevice.LoadFile(ref)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range sc.Nodes[0].Devices {
+		out = append(out, sc.NodeID(0)+"/"+d.Name)
+	}
+	if len(out) == 0 {
+		out = []string{sc.NodeID(0) + "/" + vdevice.CPUName}
+	}
+	return out, nil
+}
+
+// writeFaultScenario derives the scenario file of one run: the --vdevice
+// scenario plus the plan's faults.
+func writeFaultScenario(ref, dir string, p scenarioPlan) (string, error) {
+	sc, err := vdevice.LoadFile(ref)
+	if err != nil {
+		return "", err
+	}
+	sc.Name = cmp.Or(sc.Name, "custom") + "+" + p.Name
+	sc.Extends = ""
+	sc.Faults = append(sc.Faults, p.Faults...)
+	if err := sc.Validate(); err != nil {
+		return "", err
+	}
+	data, err := yaml.Marshal(sc)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "vdevice.yaml")
+	return path, os.WriteFile(path, data, 0o644)
+}
+
+type faultRequest struct {
+	res chatResult
+	err error
+}
+
+func (f faultRequest) ok() bool { return f.err == nil && f.res.Status == 200 }
+
+// runFaults sends the plan's requests one after another (so the step count
+// that triggers the fault is deterministic), retrying a failed request after
+// a worker crash until the restarted worker answers, then checks the
+// scenario's recovery contract.
+func runFaults(sr *scenarioRun) {
+	w := sr.w
+	m := &sr.rep.Metrics
+	plan := sr.plan
+	var reqs []faultRequest
+	var ids []string
+	firstFail := -1
+	for i := range plan.Requests {
+		ctx, cancel := context.WithTimeout(context.Background(), plan.RequestTimeout)
+		id := fmt.Sprintf("limit-%s-%d", plan.Name, i)
+		res, err := w.chatNonStream(ctx, densePrompt(40), plan.MaxTokens, id, "")
+		cancel()
+		r := faultRequest{res, err}
+		reqs, ids = append(reqs, r), append(ids, id)
+		m.Requests++
+		if r.ok() {
+			m.OK++
+			m.PromptTokens += int64(res.PromptTokens)
+			m.CompletionTokens += int64(res.CompletionTokens)
+			continue
+		}
+		m.Errors++
+		if firstFail < 0 {
+			firstFail = i
+		}
+		detail := fmt.Sprintf("request %d: status %d %s", i, res.Status, truncate(res.ErrorMessage, 160))
+		if err != nil {
+			detail = fmt.Sprintf("request %d: %v", i, err)
+		}
+		sr.rep.Notes = append(sr.rep.Notes, detail)
+		if plan.Worker.Isolated {
+			// Give the supervisor time to restart the worker.
+			time.Sleep(time.Second)
+		}
+	}
+	failures := m.Errors
+	lastOK := len(reqs) > 0 && reqs[len(reqs)-1].ok()
+	records := sr.fetchRing()
+	sr.applyTraces(records)
+	end := sr.shutdown(time.Second, 16, 16)
+
+	switch plan.Name {
+	case "oom-recovery", "worker-crash":
+		allowed := int64(1)
+		if plan.Worker.Isolated {
+			allowed = 2 // a request racing the restart may see the worker down
+		}
+		addCheck(&sr.rep, "fault_contained", failures >= 1 && failures <= allowed && firstFail >= 1,
+			fmt.Sprintf("%d of %d requests failed, first at request %d (fault armed during request 2)", failures, len(reqs), firstFail),
+			"faults", "the injected fault should fail one request (two for a crash racing the restart) after the clean ones")
+		addCheck(&sr.rep, "recovered", lastOK,
+			fmt.Sprintf("last request ok=%v", lastOK), "faults, isolation", "requests after the fault should succeed again")
+		if plan.Worker.Isolated {
+			addCheck(&sr.rep, "worker_restarted", end.WorkerCrashes == 1 && end.WorkerRestarts >= 1,
+				fmt.Sprintf("worker crashes=%.0f restarts=%.0f", end.WorkerCrashes, end.WorkerRestarts),
+				"isolation", "the crash should be a real worker exit followed by a supervised restart")
+		}
+	case "slow-device":
+		median := func(from, to int) float64 {
+			var v []float64
+			for _, r := range reqs[from:to] {
+				if r.ok() {
+					v = append(v, r.res.TotalMS)
+				}
+			}
+			if len(v) == 0 {
+				return 0
+			}
+			slices.Sort(v)
+			return v[len(v)/2]
+		}
+		before, after := median(1, 4), median(5, len(reqs))
+		addCheck(&sr.rep, "no_errors", failures == 0, fmt.Sprintf("%d failed", failures), "faults", "throttling must slow requests, not fail them")
+		addCheck(&sr.rep, "throttled", before > 0 && after/before >= 2.5,
+			fmt.Sprintf("median request %.1f ms before, %.1f ms after (x%.2f; device at 25%%, HTTP overhead not throttled)", before, after, after/max(before, 1e-9)),
+			"faults", "a device at a quarter of its speed should make requests at least 2.5 times slower")
+	}
 }
