@@ -42,7 +42,7 @@ flowchart TB
 | 原生接入 | [生成与协议](generation.md)、[图像输入](generation.md#图像输入)、[音频输入](generation.md#音频输入)、[嵌入请求](generation.md#嵌入请求)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic 内容块](gateway-usage.md#决策在原生类型中采用-anthropic-内容块) |
 | 宿主原生能力 | [macOS Vision OCR 与 AVSpeechSynthesizer TTS](apple-native.md) | [可行性与候选能力](apple-native.md#候选能力对比)、[与 VLM OCR 的分工](apple-native.md#与-vlm-ocr-的分工)、[与 llama.cpp TTS 的分工](apple-native.md#与-llamacpp-tts-的分工) |
 | LoRA 适配器 | [实例生命周期](lifecycle.md#lora-适配器生命周期)、[请求与缓存分区](prefix.md#缓存隔离) | [清单、校验与选择](models.md#lora-适配器) |
-| 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置)、[多实例调度](lifecycle.md#多实例调度)、[部署前校验与拉取](lifecycle.md#部署前校验与拉取)、[离线与内网部署](bundle.md) | [多卡分层与设备预算](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分)、[多设备与多机推理（讨论稿）](multi-gpu.md) |
+| 模型管理 | [按需加载与空闲卸载](lifecycle.md#按需加载与空闲卸载)、[服务配置](lifecycle.md#服务配置)、[多实例调度](lifecycle.md#多实例调度)、[部署前校验与拉取](lifecycle.md#部署前校验与拉取)、[离线与内网部署](bundle.md) | [多卡分层与设备预算](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[行切分](resources.md#行切分)、[多设备与多机推理（讨论稿）](multi-gpu.md)、[模式调研](../.research/multi-device-modes.md) |
 | 首次运行 | [模型目录、安装与体检](setup.md)、[公共 setup API](setup.md#公共-setup-api)、[`setup` 步骤](setup.md#setup)、[`doctor` 分级](setup.md#doctor) | [模型目录与固定摘要](setup.md#模型目录)、[运行时解析与布局](setup.md#运行时解析与目录布局)、[TB 接入](setup.md#tb-接入) |
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射)、[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
 | 资源管理 | [显存与批处理](resources.md)、[KV 量化](resources.md#kv-量化)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消)、[KV 量化](resources.md#kv-量化) |
@@ -58,6 +58,8 @@ flowchart TB
 | 语音与音乐生成 | [TTS](tts.md)、[音乐生成](music.md) | [TTS 引擎选型](tts.md#结论)、[音乐引擎选型](music.md#结论) |
 | 动态库分发 | [安装与发现](execution.md#动态库安装与发现)、[发行包与容器](execution.md#发行包与容器)、[平台操作](../LLAMA.md) | [动态库复用](execution.md#动态库复用) |
 | 第三方许可 | [组件声明、数据来源与生成流程](licensing.md) | [单一声明数据](licensing.md#决策)、[分发边界](licensing.md#分发边界) |
+
+模式原理、外部系统与引擎能力的调研记录在[调研索引](../.research/README.md)。
 
 历史资料包括[早期方案与验收计划](decisions.md)、[独立仓库迁移](migration.md)和[原提交对照](commits.md)。
 
