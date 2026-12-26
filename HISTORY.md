@@ -1955,6 +1955,6 @@ psi totals: some=915114394 full=876509241
 
 ## 2026-12-26 · KV 放主机（offload_kqv）
 
-`CPUOptions.KVPlacement`（`-kv-placement`、`placement.kv`、`-models` 的 `kv_placement`）取 `device` 或 `host`，`host` 对应 llama.cpp `-nkvo`：后端在有设备卸载时设 `offload_kqv=false`，`op_offload` 不变。规划器把 KV 从设备需求挪到主机份额，状态增加 `placement.kv_placement`/`kv_mib`，sim 引擎把 KV 读与注意力记为每步的 CPU 时间。主设备不另设选项（设备列表即主设备顺序），输出层随层切分落在最后一张卡，精确布局已计入。
+`CPUOptions.KVPlacement`（`-kv-placement`、`placement.kv`、`-models` 的 `kv_placement`）取 `device` 或 `host`，`host` 对应 llama.cpp `-nkvo`：后端在有设备卸载时设 `offload_kqv=false`，`op_offload` 不变。规划器把 KV 从设备需求挪到主机份额，状态增加 `placement.kv_placement`/`kv_mib`，sim 引擎把 KV 读与注意力记为每步的 CPU 时间。主设备不另设选项（设备列表即主设备顺序），输出层随层切分落在最后一张卡，精确布局已计入。顺带修复：自动放置降到 CPU 时保留了设备预算，选项校验报 `device budget requires device offload`，模型加载失败（vdevice `2x-rtx4090-pcie4` 加 `-device-limits CUDA0=300,CUDA1=300` 复现，`TestPlaceCPUDropsDeviceBudget`）。
 
 验证：`CGO_ENABLED=0 go test ./...`；`YZMA_LIB=… go test ./internal/backend/llamacpp -run TestOwnKVPlacementLive` 在真实 b13368 CPU 库的默认上下文参数上检查 `offload_kqv` 映射，通过。本机无 GPU，实卡显存节省与解码减速未测量。

@@ -287,6 +287,9 @@ func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []stri
 		// Every weight is on the host: tensor rules have nothing to move.
 		o.OffloadLayers, o.Devices, o.Split, o.SplitMode = 0, "", "", ""
 		o.CPUExperts, o.TensorOverrides, o.KVPlacement = 0, nil, ""
+		// The device budget charges device memory only and is rejected
+		// without device offload.
+		o.DeviceBudget = nil
 		return o, p, nil
 	case placement.LevelOffload:
 		o.OffloadLayers = p.OffloadLayers

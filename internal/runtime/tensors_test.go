@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
@@ -283,5 +284,28 @@ func TestKVPlacementHost(t *testing.T) {
 	bad := CPUOptions{Backend: "llama", Library: "/l", Context: 512, OffloadLayers: -1, KVPlacement: "disk"}
 	if _, err := bad.resolve(ownSpec()); err == nil {
 		t.Fatal("unknown KV placement accepted")
+	}
+}
+
+// TestPlaceCPUDropsDeviceBudget: when no device holds the model, the CPU
+// fallback must not keep the device budget, which validation only accepts
+// with device offload.
+func TestPlaceCPUDropsDeviceBudget(t *testing.T) {
+	budget, err := memory.NewDeviceBudget(24000, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 24, KVHeads: 2, KeyLength: 64, ValueLength: 64}}
+	o := CPUOptions{Backend: "llama", Library: "/l", OffloadLayers: -1, Context: 2048, Parallel: 1, DeviceBudget: budget}
+	gpus := []llamacpp.Device{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 200 << 20, TotalBytes: 200 << 20}}
+	got, p, err := place(gpus, nil, nil, nil, 4*gib, spec, o, tensorDemand{}, true)
+	if err != nil || p.Level != placement.LevelCPU {
+		t.Fatal(p, err)
+	}
+	if got.DeviceBudget != nil {
+		t.Fatal("CPU placement kept the device budget")
+	}
+	if _, err := got.resolve(ownSpec()); err != nil {
+		t.Fatal(err)
 	}
 }
