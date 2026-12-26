@@ -49,6 +49,9 @@ faults:
 	if st := r.Status(); st.Backend != "sim" || st.Worker == nil {
 		t.Fatalf("%+v", st)
 	}
+	if p := r.Status().Placement; p == nil || len(p.Devices) != 1 || p.Devices[0].MeasuredMiB == 0 || p.Devices[0].MeasuredMiB > 2*p.Devices[0].EstimatedMiB+1 || p.Devices[0].FreeAfterMiB == 0 {
+		t.Fatalf("host-measured placement: %+v", p)
+	}
 	msgs := say("hello")
 	_, err = r.Chat(t.Context(), msgs, contracts.ChatOptions{MaxTokens: 8}, nil)
 	if !errors.Is(err, ErrWorker) || !strings.Contains(err.Error(), "exit status 3") {

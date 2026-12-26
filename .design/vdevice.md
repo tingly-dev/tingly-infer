@@ -93,7 +93,7 @@ flowchart TB
 
 [故障隔离](isolation.md)让每个 llama 副本跑在子进程里 **[已核]**。`VDevice` 与 `Isolation` 可以同时开启：模拟引擎在 worker 里运行，`worker-crash` 是**真实的进程退出**（退出码 3，`sim.CrashExitCode`），`worker-hang` 在 worker 里忽略取消、真的卡住，看门狗、退避重启、在途请求失败与 gob 线协议全部真实覆盖。
 
-- **状态权威只有一个**：宿主在 `loadIsolated` 里用与进程内相同的 `simConfig` 算出放置份额，`sim.Charge` 向宿主的 `Sim` 申请，实例关闭时归还；worker 以 `Accounted` 运行，不再分配，只建自己的 `Sim` 副本计时（`internal/vdevice.OpenWorker`）。因此跨 worker 的设备排队（`Occupy`）不共享，每个 worker 的时间线是独立的 **[已知简化]**。
+- **状态权威只有一个**：宿主在 `loadIsolated` 里用与进程内相同的 `simConfig` 算出放置份额，`sim.Charge` 向宿主的 `Sim` 申请，实例关闭时归还；worker 以 `Accounted` 运行，不再分配，只建自己的 `Sim` 副本计时（`internal/vdevice.OpenWorker`）。因此跨 worker 的设备排队（`Occupy`）不共享，每个 worker 的时间线是独立的 **[已知简化]**。设备与主机故障（`device-lost`、`external-alloc`、`host-pressure`）作用于宿主的 `Sim`（放置与记账）；worker 副本里的同一条定时故障相对 worker 自己的启动时间，只影响它的计时（`throttle`、`slow-link`、丢卡后的步失败）。隔离场景里要让计时故障可预期，用 `afterSteps` 触发。
 - **场景引用要能跨进程**：worker 收到 `internal/vdevice.Portable` 的结果（场景文件的绝对路径或内置 profile 名）；`RegisterVDevice` 的名字只存在于宿主进程，与隔离同时使用时报错。
 - **按生命周期计数**：`workerLoad.Life` 记录 worker 的第几次启动；`worker-crash`/`worker-hang` 只在前 `count` 次生命中生效，每次生命最多触发一次，所以重启后的 worker 会恢复，而不是无限崩溃。worker 的定时故障相对它自己的启动时间。
 - 测试：`internal/runtime/vdevice_isolation_test.go`（需要 `TINGLY_QWEN` 指向任意 GGUF，只读头部，不需要 llama.cpp 库）。
@@ -220,7 +220,7 @@ V1 实现在 [cost.go](../internal/backend/sim/cost.go)：参数量 = 文件字�
 
 **引擎故障**（`slow-load`、`hang-load`、`worker-crash`、`worker-hang`、context/decode 阶段的 `oom`）由触发条件**武装**，等引擎到达对应时刻才**触发**：引擎在加载、申请上下文、每一步（预填充或一个 token）时调用 `Sim.Engine(model, devices, phase)`，取回 `EngineAction` 并消耗匹配的故障。`model` 匹配实例的模型 ID（分配标签），oom 还要求实例运行在该设备上。轨迹里武装记为故障名，触发记为 `<kind>-fired`。
 
-**触发条件**：`at: 30s`（模拟时间）、`afterAllocs: N`（分配尝试计数，可限定设备）、`afterSteps: N`（V2：引擎步数，指定 `model` 时只数该模型的步；本步计入，武装的故障从下一步起生效），三者恰好一个。`for: 10s` 给出持续时间，到期自动撤销（`device-lost` 到期即 `device-return`）。`when`（状态边沿）与 `probability`（种子决定）未实现：步数触发已能把故障放到请求序列里的确定位置。故障在 Sim 下次被调用时惰性生效，轨迹记录其计划时间，因此不需要后台 goroutine，synctest 下结果逐行一致。
+**触发条件**：`at: 30s`（模拟时间）、`afterAllocs: N`（分配尝试计数，可限定设备）、`afterSteps: N`（V2：引擎步数，一步是一个序列的预填充或它的一个 token，合批的一步有几个序列就计几步；指定 `model` 时只数该模型的步；本步计入，武装的故障从下一步起生效），三者恰好一个。`for: 10s` 给出持续时间，到期自动撤销（`device-lost` 到期即 `device-return`）。`when`（状态边沿）与 `probability`（种子决定）未实现：步数触发已能把故障放到请求序列里的确定位置。故障在 Sim 下次被调用时惰性生效，轨迹记录其计划时间，因此不需要后台 goroutine，synctest 下结果逐行一致。
 
 **运行时注入**：除了场景脚本，测试可调用 `sim.Inject(fault)` 在任意时刻注入；经 HTTP 调试端点注入的设想随 TB 用法暂缓（§10、决策 8）。
 

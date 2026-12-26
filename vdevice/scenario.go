@@ -203,7 +203,8 @@ type Fault struct {
 	// been made (on Device when set, otherwise on any device).
 	AfterAllocs int `json:"afterAllocs,omitempty" yaml:"afterAllocs,omitempty"`
 	// AfterSteps fires the fault once simulated engines have run this many
-	// steps (prefills and tokens) of Model, or of any model.
+	// steps of Model, or of any model. A step is one sequence's prefill or
+	// one of its tokens, so a batched step of four sequences counts four.
 	AfterSteps int `json:"afterSteps,omitempty" yaml:"afterSteps,omitempty"`
 	// For reverts device-lost, external-alloc, host-pressure, throttle and
 	// slow-link after this long; zero keeps the

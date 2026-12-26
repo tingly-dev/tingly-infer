@@ -103,17 +103,21 @@ type engine struct {
 // Charge claims a placement's memory on the simulated devices: Shares on
 // Devices and HostBytes on the node's CPU. The isolated host calls it for a
 // worker that runs with Accounted; Load calls it otherwise. The returned
-// release is idempotent.
-func Charge(cfg Config) (release func(), err error) {
+// release is idempotent; the memory report is what Engine.Memory would be.
+func Charge(cfg Config) (release func(), mem []backend.DeviceMemory, err error) {
 	devices, cpu, _, err := resolve(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	held, _, err := charge(cfg, devices, cpu)
+	held, after, err := charge(cfg, devices, cpu)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return releaser(held), nil
+	mem = make([]backend.DeviceMemory, len(devices))
+	for i, d := range devices {
+		mem[i] = backend.DeviceMemory{Name: d.Name, FreeBefore: d.FreeBytes, FreeAfter: after[i], TotalBytes: d.TotalBytes}
+	}
+	return releaser(held), mem, nil
 }
 
 func releaser(held []*vdevice.Allocation) func() {
@@ -248,7 +252,11 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 		}
 		e.account = lease.Account()
 	}
-	if !cfg.Accounted {
+	if cfg.Accounted {
+		// The host charged its own Sim and reports the measurement; this
+		// copy saw no allocation.
+		mem = nil
+	} else {
 		var after []uint64
 		if held, after, err = charge(cfg, devices, cpu); err != nil {
 			return fail(err)
@@ -502,12 +510,13 @@ type batcher struct {
 }
 
 type pending struct {
+	ctx  context.Context
 	l    lane
 	done chan error
 }
 
 func (b *batcher) join(ctx context.Context, l lane) error {
-	p := &pending{l: l, done: make(chan error, 1)}
+	p := &pending{ctx: ctx, l: l, done: make(chan error, 1)}
 	b.mu.Lock()
 	b.pending = append(b.pending, p)
 	lead := !b.leading
@@ -536,12 +545,20 @@ func (b *batcher) step() {
 	batch := b.pending
 	b.pending, b.leading = nil, false
 	b.mu.Unlock()
-	lanes := make([]lane, len(batch))
-	for i, p := range batch {
-		lanes[i] = p.l
+	// A sequence whose caller gave up costs nothing (the leader still runs
+	// the step for the others).
+	lanes := make([]lane, 0, len(batch))
+	for _, p := range batch {
+		if p.ctx.Err() == nil {
+			lanes = append(lanes, p.l)
+		}
 	}
 	e := b.e
-	w, err := e.cfg.Sim.Occupy(e.ids, e.work.step(e.adjusted(), lanes))
+	var w time.Duration
+	var err error
+	if len(lanes) > 0 {
+		w, err = e.cfg.Sim.Occupy(e.ids, e.work.step(e.adjusted(), lanes))
+	}
 	if err != nil {
 		err = fmt.Errorf("%w: %v", contracts.ErrBackend, err)
 	} else {

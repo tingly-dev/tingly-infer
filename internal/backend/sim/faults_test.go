@@ -166,6 +166,11 @@ func TestWorkerCrashExits(t *testing.T) {
 		if d, _, _ := s.Device("CUDA0"); d.UsedBytes != 0 {
 			t.Fatal("an accounted worker allocated", d.UsedBytes)
 		}
+		cfg.Sim, cfg.Exit = vdevice.MustNew(oneCard()), nil
+		e, err := Load(spec, cfg)
+		if err != nil || e.Memory != nil {
+			t.Fatal("an accounted engine reports no measurement of its own", err)
+		}
 	})
 }
 
@@ -189,9 +194,12 @@ func TestOutputLength(t *testing.T) {
 
 func TestChargeForIsolatedHost(t *testing.T) {
 	s := vdevice.MustNew(oneCard())
-	release, err := Charge(Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{3 << 30}, HostBytes: 1 << 30, Tag: "w"})
+	release, mem, err := Charge(Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{3 << 30}, HostBytes: 1 << 30, Tag: "w"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(mem) != 1 || mem[0].FreeBefore-mem[0].FreeAfter != 3<<30 {
+		t.Fatalf("%+v", mem)
 	}
 	if d, _, _ := s.Device("CUDA0"); d.UsedBytes != 3<<30 {
 		t.Fatal(d.UsedBytes)
@@ -201,7 +209,38 @@ func TestChargeForIsolatedHost(t *testing.T) {
 	if d, _, _ := s.Device("CUDA0"); d.UsedBytes != 0 {
 		t.Fatal(d.UsedBytes)
 	}
-	if _, err := Charge(Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{9 << 30}}); !errors.Is(err, contracts.ErrBackend) {
+	if _, _, err := Charge(Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{9 << 30}}); !errors.Is(err, contracts.ErrBackend) {
 		t.Fatal(err)
 	}
+}
+
+// A sequence cancelled before its batch step runs adds no cost to it.
+func TestBatchDropsCancelledLanes(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := vdevice.MustNew(oneCard())
+		e := &engine{cfg: Config{Sim: s, Batch: true}, work: newWorkload(spec, 1e9, ""),
+			segs: []segment{{id: "local/vdevice/cuda0", frac: 1, bw: 100e9, flops: 100e12}}, ids: []string{"local/vdevice/cuda0"}}
+		e.batch.e = e
+		big := lane{n: 4000}
+		done, cancel := context.WithCancel(t.Context())
+		cancel()
+		start := time.Now()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := e.batch.join(t.Context(), lane{n: 10}); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if err := e.batch.join(done, big); !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
+		want := max(gather, e.work.step(e.segs, []lane{{n: 10}}))
+		if got := time.Since(start); got != want {
+			t.Fatalf("took %v, want %v (cancelled lane charged)", got, want)
+		}
+	})
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
@@ -432,6 +433,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		return nil, fmt.Errorf("%w: KV offload host budget cannot hold %d MiB", ErrBusy, o.OffloadMiB)
 	}
 	uncharge := func() {}
+	var simMemory []backend.DeviceMemory
 	release := func() {
 		vram.Release()
 		if hostBytes > 0 {
@@ -445,7 +447,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		// placement here; the worker only models time on its own copy.
 		var cfg sim.Config
 		if cfg, o, err = simConfig(path, spec, o); err == nil {
-			uncharge, err = sim.Charge(cfg)
+			uncharge, simMemory, err = sim.Charge(cfg)
 		}
 		if err == nil {
 			child = o
@@ -526,6 +528,10 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
 		quant:     st.Quant, resident: st.Resident, deviceNames: st.Devices, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}
+	if simMemory != nil {
+		// The worker's copy of the Sim did not allocate; the host measured.
+		ep.placement = placementStatus(path, spec, o, simMemory)
+	}
 	ep.close = func() error {
 		err := w.Close()
 		untrack()
