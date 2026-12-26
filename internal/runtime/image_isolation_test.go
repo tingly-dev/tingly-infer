@@ -259,7 +259,7 @@ func TestIsolatedImageProbeFailure(t *testing.T) {
 // instead of loading a different model.
 // An isolated image instance charges the shared ledger once and hands the
 // same figure to the child as max_vram.
-func TestIsolatedImageVRAMBudget(t *testing.T) {
+func TestIsolatedImageDeviceBudget(t *testing.T) {
 	budget, err := memory.NewDeviceBudget(8192, 512)
 	if err != nil {
 		t.Fatal(err)
