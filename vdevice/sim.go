@@ -19,6 +19,12 @@ var ErrOutOfMemory = errors.New("vdevice: out of device memory")
 // ErrDeviceLost reports an allocation on a device that is currently lost.
 var ErrDeviceLost = errors.New("vdevice: device lost")
 
+// ErrNodeGone reports a node that left the cluster (node-leave).
+var ErrNodeGone = errors.New("vdevice: node left the cluster")
+
+// ErrUnreachable reports work spanning nodes that a partition separates.
+var ErrUnreachable = errors.New("vdevice: nodes partitioned")
+
 // OOMError describes a failed allocation.
 type OOMError struct {
 	Device             string // device ID
@@ -59,6 +65,7 @@ type Sim struct {
 	stepped []Fault               // afterSteps faults not yet due
 	armed   []*armedFault         // engine faults waiting for their point
 	slow    map[[2]string][]Fault // slow-link faults in effect, by sorted endpoint pair
+	parts   map[[2]string]int     // partitions in effect, by sorted node pair
 	order   uint64
 	allocs  int
 	steps   int
@@ -76,6 +83,8 @@ type armedFault struct {
 
 type nodeState struct {
 	id       string
+	gone     bool   // left the cluster (node-leave)
+	gen      uint64 // bumped on leave, invalidating older scheduled joins
 	spec     Node
 	pressure uint64 // host bytes taken by host-pressure faults
 	cpu      *devState
@@ -125,14 +134,14 @@ func New(sc Scenario, opts ...Option) (*Sim, error) {
 	if err := sc.Validate(); err != nil {
 		return nil, err
 	}
-	s := &Sim{sc: sc, now: time.Now, slow: map[[2]string][]Fault{}, mSteps: map[string]int{}}
+	s := &Sim{sc: sc, now: time.Now, slow: map[[2]string][]Fault{}, parts: map[[2]string]int{}, mSteps: map[string]int{}}
 	for _, o := range opts {
 		o(s)
 	}
 	s.start = s.now()
 	for n, node := range sc.Nodes {
 		ns := &nodeState{id: sc.NodeID(n), spec: node}
-		ns.cpu = &devState{node: ns, id: DeviceID(ns.id, "cpu"), kind: KindCPU, spec: Device{Name: CPUName, Backend: "CPU", Kind: KindCPU, Memory: node.RAM, MemBandwidth: node.MemBandwidth, TFLOPS: node.TFLOPS}}
+		ns.cpu = &devState{node: ns, id: DeviceID(ns.id, "cpu"), kind: KindCPU, spec: Device{Name: CPUName, Backend: "CPU", Kind: KindCPU, Memory: node.RAM, MemBandwidth: node.MemBandwidth, TFLOPS: node.TFLOPS, Efficiency: node.CPUEfficiency}}
 		for _, d := range node.Devices {
 			kind := d.Kind
 			if kind == "" {
@@ -209,6 +218,10 @@ func (s *Sim) advance() {
 		switch {
 		case t.undo:
 			s.revert(t)
+		case t.f.Kind == FaultNodeJoin && t.gen != 0:
+			if n := s.node(t.f.Node); n.gen == t.gen {
+				s.apply(t.f, t.at)
+			}
 		case t.gen != 0 && s.lookup(t.f.Device).gen != t.gen:
 			// The return scheduled by a device-lost "for": the device came
 			// back or was lost again since, so this outage already ended.
@@ -254,6 +267,11 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 		if f.For > 0 {
 			s.schedule(at+time.Duration(f.For), f, 0, true)
 		}
+		return
+	}
+	switch f.Kind {
+	case FaultNodeLeave, FaultNodeJoin, FaultPartition:
+		s.applyNode(f, at)
 		return
 	}
 	if f.Kind == FaultHostPressure {
@@ -323,6 +341,14 @@ func (s *Sim) revert(t timedFault) {
 		n.pressure -= min(n.pressure, uint64(f.Bytes))
 		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Node: n.id, Bytes: uint64(f.Bytes), Free: u(s.hostFree(n))})
 		return
+	case FaultPartition:
+		k := nodePair(f.Node, f.Peer)
+		if s.parts[k]--; s.parts[k] <= 0 {
+			delete(s.parts, k)
+		}
+		s.epoch++
+		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Node: k[0], Detail: "peer " + k[1]})
+		return
 	case FaultSlowLink:
 		k := s.linkKey(f.Device+f.Node, f.Peer)
 		if i := slices.IndexFunc(s.slow[k], func(g Fault) bool { return g.Factor == f.Factor && g.Latency == f.Latency }); i >= 0 {
@@ -372,6 +398,9 @@ func sub(a, b uint64) uint64 {
 // hostFree is node RAM not reserved, not used by CPU or shared-memory
 // devices and not taken by host pressure.
 func (s *Sim) hostFree(n *nodeState) uint64 {
+	if n.gone {
+		return 0
+	}
 	used := n.cpu.used + n.pressure
 	for _, d := range n.devs {
 		if d.kind == KindUnified || d.kind == KindIGPU {
@@ -592,6 +621,11 @@ func (s *Sim) Occupy(refs []string, d time.Duration) (time.Duration, error) {
 		if dev.lost {
 			return 0, fmt.Errorf("%w: %s", ErrDeviceLost, dev.id)
 		}
+		for _, other := range devs {
+			if s.partitioned(other.node, dev.node) {
+				return 0, fmt.Errorf("%w: %s and %s", ErrUnreachable, other.node.id, dev.node.id)
+			}
+		}
 		if dev.until.After(start) {
 			start = dev.until
 		}
@@ -612,6 +646,9 @@ func (s *Sim) Topology() Topology {
 	s.advance()
 	t := Topology{Scenario: s.sc.Name, Epoch: s.epoch}
 	for _, n := range s.nodes {
+		if n.gone {
+			continue
+		}
 		t.Nodes = append(t.Nodes, NodeState{ID: n.id, OS: n.spec.OS, Arch: n.spec.Arch, TotalRAM: uint64(n.spec.RAM), AvailableRAM: s.hostFree(n), Disk: cmp.Or(float64(n.spec.Disk), 2e9)})
 		t.Devices = append(t.Devices, s.state(n.cpu))
 		for _, d := range n.devs {
@@ -620,19 +657,19 @@ func (s *Sim) Topology() Topology {
 			}
 		}
 	}
-	end := func(ref string) (string, bool) {
+	end := func(ref string) (string, *nodeState, bool) {
 		for _, n := range s.nodes {
 			if n.id == ref {
-				return ref, true
+				return ref, n, !n.gone
 			}
 		}
 		d := s.lookup(ref)
-		return d.id, !d.lost
+		return d.id, d.node, !d.lost
 	}
 	for _, l := range s.sc.Links {
-		a, okA := end(l.A)
-		b, okB := end(l.B)
-		if okA && okB {
+		a, na, okA := end(l.A)
+		b, nb, okB := end(l.B)
+		if okA && okB && !s.partitioned(na, nb) {
 			factor, extra := s.linkSpeed(s.linkKey(l.A, l.B))
 			t.Links = append(t.Links, LinkState{A: a, B: b, Kind: l.Kind, Bandwidth: float64(l.Bandwidth) * factor, Latency: time.Duration(l.Latency) + extra, Source: "simulated"})
 		}
@@ -663,6 +700,9 @@ func (s *Sim) Host(node string) (total, available uint64, err error) {
 		return 0, 0, err
 	}
 	n := s.nodes[i]
+	if n.gone {
+		return uint64(n.spec.RAM), 0, fmt.Errorf("%w: %s", ErrNodeGone, n.id)
+	}
 	return uint64(n.spec.RAM), s.hostFree(n), nil
 }
 
@@ -869,4 +909,68 @@ func faultPhase(f Fault) string {
 		return cmp.Or(f.Phase, PhaseDecode)
 	}
 	return f.Phase
+}
+
+func nodePair(a, b string) [2]string {
+	if b < a {
+		a, b = b, a
+	}
+	return [2]string{a, b}
+}
+
+// node finds a node by ID ("" is the first).
+func (s *Sim) node(id string) *nodeState {
+	i, err := s.sc.nodeIndex(id)
+	if err != nil {
+		return s.nodes[0]
+	}
+	return s.nodes[i]
+}
+
+// partitioned reports that a partition separates two distinct nodes.
+func (s *Sim) partitioned(a, b *nodeState) bool {
+	return a != nil && b != nil && a != b && s.parts[nodePair(a.id, b.id)] > 0
+}
+
+// applyNode applies node-leave, node-join and partition.
+func (s *Sim) applyNode(f Fault, at time.Duration) {
+	n := s.node(f.Node)
+	all := append([]*devState{n.cpu}, n.devs...)
+	switch f.Kind {
+	case FaultNodeLeave:
+		if n.gone {
+			s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Detail: "already gone"})
+			return
+		}
+		n.gone, n.pressure = true, 0
+		n.gen++
+		for _, d := range all {
+			d.lost, d.used, d.external, d.oom = true, 0, 0, 0
+			d.gen++
+		}
+		s.epoch++
+		s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id})
+		if f.For > 0 {
+			s.schedule(at+time.Duration(f.For), Fault{Kind: FaultNodeJoin, Node: n.id}, n.gen, false)
+		}
+	case FaultNodeJoin:
+		if !n.gone {
+			s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Detail: "not gone"})
+			return
+		}
+		n.gone = false
+		for _, d := range all {
+			d.lost = false
+		}
+		s.epoch++
+		s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Free: u(s.hostFree(n))})
+	case FaultPartition:
+		k := nodePair(f.Node, f.Peer)
+		s.parts[k]++
+		s.epoch++
+		s.record(Event{At: Duration(at), Kind: f.Kind, Node: k[0], Detail: "peer " + k[1]})
+		if f.For > 0 {
+			s.schedule(at+time.Duration(f.For), f, 0, true)
+		}
+	}
 }

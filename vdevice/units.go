@@ -131,6 +131,9 @@ func (r Rate) String() string {
 	if r != 0 && math.Mod(float64(r), 1e9) == 0 {
 		return strconv.FormatFloat(float64(r)/1e9, 'f', -1, 64) + "GB/s"
 	}
+	if r != 0 && math.Mod(float64(r), 1e6) == 0 {
+		return strconv.FormatFloat(float64(r)/1e6, 'f', -1, 64) + "MB/s"
+	}
 	return strconv.FormatFloat(float64(r), 'f', -1, 64) + "B/s"
 }
 

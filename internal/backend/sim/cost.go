@@ -19,6 +19,8 @@ const (
 	defaultCPUTFLOPS       = 1
 	defaultLinkBW          = 25e9 // PCIe 4.0 x16, effective
 	defaultLinkLatency     = 10 * time.Microsecond
+	defaultNodeLinkBW      = 125e6 // 1 GbE, between machines without a scenario link
+	defaultNodeLinkLatency = 200 * time.Microsecond
 	deviceInit             = 100 * time.Millisecond // per device, on load
 	gqa                    = 4                      // assumed query heads per KV head
 )

@@ -19,10 +19,12 @@ import (
 //	tingly-infer vdevice list                    built-in profiles
 //	tingly-infer vdevice show <ref> [-json]      resolved scenario and topology
 //	tingly-infer vdevice faults <ref> [-until D] fault timeline replayed to D
+//	tingly-infer vdevice predict <ref> -model m.gguf [-devices ...]  cost model for one request
+//	tingly-infer vdevice calibrate -from report.json -scenario <ref> -model m.gguf
 //
 // The reference comes first, flags after it.
 func runVDevice(args []string, out io.Writer) error {
-	usage := errors.New("usage: tingly-infer vdevice list | show <profile|scenario.yaml> [-json] | faults <profile|scenario.yaml> [-until 1h]")
+	usage := errors.New("usage: tingly-infer vdevice list | show <profile|scenario.yaml> [-json] | faults <profile|scenario.yaml> [-until 1h] | predict <ref> -model m.gguf | calibrate -from report.json -scenario <ref> -model m.gguf")
 	if len(args) == 0 {
 		return usage
 	}
@@ -41,6 +43,10 @@ func runVDevice(args []string, out io.Writer) error {
 			fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", name, len(sc.Nodes), strings.Join(devs, ", "), sc.Description)
 		}
 		return w.Flush()
+	case "predict":
+		return runVDevicePredict(args[1:], out)
+	case "calibrate":
+		return runVDeviceCalibrate(args[1:], out)
 	case "show", "faults":
 		fs := flag.NewFlagSet("vdevice "+args[0], flag.ContinueOnError)
 		fs.SetOutput(out)
