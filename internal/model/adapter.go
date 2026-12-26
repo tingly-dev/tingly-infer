@@ -76,6 +76,12 @@ type Info struct {
 	// Hadamard is prism.hadamard.version, zero when the weights are not
 	// Hadamard-folded. llama.cpp cannot split folded weights by tensor.
 	Hadamard uint64 `json:"hadamard,omitempty"`
+	// Experts is the GGUF <arch>.expert_count of a mixture-of-experts
+	// checkpoint, zero for a dense one. Placement may keep the routed
+	// experts in host memory (ExpertBytes sizes them).
+	Experts uint64 `json:"experts,omitempty"`
+	// ExpertsUsed is <arch>.expert_used_count: experts routed per token.
+	ExpertsUsed uint64 `json:"experts_used,omitempty"`
 }
 
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer

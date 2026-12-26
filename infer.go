@@ -288,6 +288,16 @@ const (
 	SplitAuto   = placement.SplitAuto
 )
 
+// TensorOverride pins GGUF tensors matching Pattern to Device ("CPU" for
+// host memory), like llama.cpp -ot; see CPUOptions.TensorOverrides.
+type TensorOverride = runtime.TensorOverride
+
+// ParseTensorOverride parses the pattern=device form of -override-tensor.
+func ParseTensorOverride(s string) (TensorOverride, error) { return runtime.ParseTensorOverride(s) }
+
+// ValidTensorOverrides checks tensor override rules as CPUOptions does.
+func ValidTensorOverrides(rules []TensorOverride) error { return runtime.ValidTensorOverrides(rules) }
+
 // ValidSplitMode reports whether mode is empty or a known split mode.
 func ValidSplitMode(mode string) bool { return placement.ValidSplitMode(mode) }
 

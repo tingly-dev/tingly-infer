@@ -51,6 +51,9 @@ type ModelConfig struct {
 type Replica struct {
 	Devices, Split, SplitMode string
 	OffloadLayers             *int
+	// CPUExperts and TensorOverrides, when set, replace the model's rules.
+	CPUExperts      *int
+	TensorOverrides []TensorOverride
 }
 
 // MaxReplicas bounds instances per model ID.
@@ -61,7 +64,14 @@ func (r Replica) apply(o CPUOptions) CPUOptions {
 		o.OffloadLayers = *r.OffloadLayers
 		if o.OffloadLayers == 0 {
 			o.Devices, o.Split, o.SplitMode, o.DeviceBudget = "", "", "", nil
+			o.CPUExperts, o.TensorOverrides = 0, nil
 		}
+	}
+	if r.CPUExperts != nil {
+		o.CPUExperts = *r.CPUExperts
+	}
+	if r.TensorOverrides != nil {
+		o.TensorOverrides = r.TensorOverrides
 	}
 	if r.Devices != "" {
 		o.Devices, o.Split = r.Devices, ""
@@ -700,7 +710,8 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 			if o.SplitMode == placement.SplitAuto && len(gpus) > 1 {
 				links = m.deviceLinks(o, gpus)
 			}
-			if o, chosen, err = place(gpus, links, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o, degrade); err != nil {
+			td := tensorDemandFor(path, s, o)
+			if o, chosen, err = place(gpus, links, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o, td, degrade); err != nil {
 				return nil, err
 			}
 		}

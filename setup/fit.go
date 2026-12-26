@@ -168,6 +168,9 @@ func mergeFit(ram catalog.RAMFit, dev DeviceFit, h Host) Fit {
 			f.Verdict = FitInsufficient
 		}
 		f.Summary = fmt.Sprintf("runs partly on the CPU (about %.0f%% of layers on %s), slower", dev.Placement.Fraction*100, devices)
+		if dev.Placement.CPUExperts > 0 {
+			f.Summary = fmt.Sprintf("runs on %s with some MoE experts on the CPU, slower", devices)
+		}
 	case infer.FitCPU:
 		f.Verdict = ramVerdict
 		f.Summary = "runs on the CPU"
@@ -217,8 +220,10 @@ func (r *Result) DeviceFit(host Host) (DeviceFit, error) {
 			projector = info.Size
 		}
 	}
-	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: projector}}}
+	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: projector}, Architecture: desc.Architecture, Experts: desc.Experts}}
 	o := runtimepkg.CPUOptions{Context: min(model.DefaultContext, max(desc.Context, 128)), Parallel: 1, OffloadLayers: -1}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
-	return fitDevices(runtimepkg.Demand(c, desc.KV.Blocks), host, placement.Policy{NoEvict: true}), nil
+	// A MoE checkpoint may reach the expert tier (routed experts on the host).
+	d := runtimepkg.TensorDemand(r.Path, spec, o, runtimepkg.Demand(c, desc.KV.Blocks))
+	return fitDevices(d, host, placement.Policy{NoEvict: true}), nil
 }

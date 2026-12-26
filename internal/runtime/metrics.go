@@ -378,6 +378,7 @@ func addSource(x *observe.Exposition, src metricSource) {
 			// Level and split mode are small fixed enumerations.
 			x.Gauge("tingly_infer_placement_info", "Placement of the replica's last device load: fit level and llama split mode (none, layer, row, tensor).", 1,
 				append(with("level", cmp.Or(placement.Level, "manual")), observe.Label{Name: "split_mode", Value: cmp.Or(placement.SplitMode, "none")})...)
+			g("placement_host_bytes", "Weights the replica's last device load kept in host memory (partial offload, CPU experts, CPU tensor overrides).", float64(placement.HostMiB*bytesPerMiB))
 		}
 	}
 

@@ -141,6 +141,11 @@ type Demand struct {
 	// HostMiB is weights that stay in host memory whatever the placement,
 	// such as token embeddings (llama.cpp's input layer).
 	HostMiB uint64
+	// ExpertBytes are the routed-expert bytes of each repeating layer
+	// (index = layer, zero for a dense layer), part of BlockBytes or of
+	// LayerMiB; nil for a dense model. The expert tier keeps whole layers'
+	// experts in host memory (llama.cpp --n-cpu-moe).
+	ExpertBytes []uint64
 }
 
 // Total is the footprint on a single device.
@@ -304,6 +309,11 @@ type Placement struct {
 	Fraction float64 `json:"fraction"`
 	// HostMiB estimates weights left in host memory.
 	HostMiB uint64 `json:"host_mib"`
+	// CPUExperts is how many blocks keep their routed experts in host
+	// memory (the expert tier); every layer stays offloaded. Zero
+	// otherwise; equal to the number of expert layers when every expert is
+	// on the host.
+	CPUExperts int `json:"cpu_experts,omitempty"`
 	// Reason explains a split mode that differs from the request, or the
 	// auto rule's choice.
 	Reason string `json:"reason,omitempty"`
@@ -451,11 +461,24 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 	}
 	var lower *Placement
 	if p.allows(LevelOffload) {
-		if off, ok := offload(rooms, backends, d, multi, false, p); ok {
-			lower = &off
-		} else if evict == nil {
-			if _, ok := offload(rooms, backends, d, multi, true, p); ok {
-				evict = best
+		// MoE first: attention and shared weights stay on the devices and
+		// only routed experts move to the host, which costs far less than
+		// moving whole layers. Eviction that reaches the expert tier is
+		// preferred over a layer offload that fits now.
+		if ex, ok := expertOffload(rooms, backends, d, multi, false, p); ok {
+			lower = &ex
+		} else {
+			if evict == nil {
+				if _, ok := expertOffload(rooms, backends, d, multi, true, p); ok {
+					evict = best
+				}
+			}
+			if off, ok := offload(rooms, backends, d, multi, false, p); ok {
+				lower = &off
+			} else if evict == nil {
+				if _, ok := offload(rooms, backends, d, multi, true, p); ok {
+					evict = best
+				}
 			}
 		}
 	}
@@ -642,6 +665,159 @@ func backendGroup(rooms []Room, backend string, skipAvoid bool, avoid []string) 
 	}
 	slices.SortStableFunc(group, func(x, y Room) int { return cmp.Compare(y.FreeMiB, x.FreeMiB) })
 	return group
+}
+
+// groupRooms returns one backend's rooms by descending free memory; empty
+// evaluates them as if the devices were empty.
+func groupRooms(rooms []Room, b string, empty bool) []Room {
+	group := backendGroup(rooms, b, false, nil)
+	if empty {
+		for i := range group {
+			group[i].FreeMiB = max(group[i].CapMiB, group[i].FreeMiB)
+		}
+		slices.SortStableFunc(group, func(x, y Room) int { return cmp.Compare(y.FreeMiB, x.FreeMiB) })
+	}
+	return group
+}
+
+// ExpertLayers lists the layers that have routed experts.
+func (d Demand) ExpertLayers() []int {
+	var blocks []int
+	for i, b := range d.ExpertBytes {
+		if b > 0 && (d.Layers <= 0 || i < d.Layers) {
+			blocks = append(blocks, i)
+		}
+	}
+	return blocks
+}
+
+// WithHostExperts is d with the experts of the chosen layers moved to the
+// host, and the moved bytes.
+func (d Demand) WithHostExperts(chosen []int) (Demand, uint64) {
+	var host uint64
+	e := d
+	e.ExpertBytes = nil
+	if d.Exact() {
+		e.BlockBytes = slices.Clone(d.BlockBytes)
+	}
+	for _, b := range chosen {
+		moved := d.ExpertBytes[b]
+		if d.Exact() {
+			moved = min(moved, e.BlockBytes[b])
+			e.BlockBytes[b] -= moved
+		}
+		host += moved
+	}
+	if d.Exact() {
+		sum := d.OutputBytes
+		for _, b := range e.BlockBytes {
+			sum += b
+		}
+		e.LayerMiB = mib(sum)
+	} else {
+		e.LayerMiB -= min(mib(host), e.LayerMiB)
+	}
+	return e, host
+}
+
+// fullFit places every layer of d on one device of group or, with multi, on
+// a growing prefix of it (exact layer layout or proportional room).
+func fullFit(group []Room, d Demand, multi bool, mode string, p Policy) (Placement, bool) {
+	if len(group) == 0 {
+		return Placement{}, false
+	}
+	if d.Total() <= group[0].FreeMiB {
+		return Placement{Partition: Partition{Kind: "none", Devices: []string{group[0].Name}}, Shares: []uint64{d.Total()}}, true
+	}
+	if !multi {
+		return Placement{}, false
+	}
+	if d.Exact() {
+		pl, ok := exactMulti(group, d)
+		if ok {
+			applySplit(&pl, group, mode, p, d.WorkspaceMiB)
+		}
+		return pl, ok
+	}
+	split := d.LayerMiB + d.FixedMiB + d.KVMiB
+	var room uint64
+	var used []Room
+	var ratios []uint64
+	for _, g := range group {
+		if g.FreeMiB <= d.WorkspaceMiB {
+			break
+		}
+		room += g.FreeMiB - d.WorkspaceMiB
+		used = append(used, g)
+		ratios = append(ratios, g.FreeMiB-d.WorkspaceMiB)
+		if len(used) > 1 && room >= split {
+			pl := Placement{Partition: Partition{Devices: names(used), Ratios: ratios}, Shares: Shares(split, d.WorkspaceMiB, ratios)}
+			pl.Partition.Kind, pl.Reason = ChooseSplit(used, mode, p.Links, p.NoTensor)
+			return pl, true
+		}
+	}
+	return Placement{}, false
+}
+
+// expertOffload finds the placement that keeps the fewest layers' routed
+// experts in host memory while every layer, the KV cache, fixed weights and
+// a workspace per device stay on one device or a growing group of one
+// backend (llama.cpp's --n-cpu-moe). The host layers are spread evenly
+// (SpreadExperts) so a layer split loses experts on every device. It fails
+// for dense models and when even every expert on the host leaves too much.
+// A multi-device group keeps layer split under auto, like partial offload.
+func expertOffload(rooms []Room, backends []string, d Demand, multi, empty bool, p Policy) (Placement, bool) {
+	blocks := d.ExpertLayers()
+	if len(blocks) == 0 {
+		return Placement{}, false
+	}
+	mode := p.SplitMode
+	if mode == SplitAuto {
+		mode = SplitLayer
+	}
+	var best Placement
+	found := false
+	for _, b := range backends {
+		group := groupRooms(rooms, b, empty)
+		for n := 1; n <= len(blocks) && (!found || n < best.CPUExperts); n++ {
+			e, host := d.WithHostExperts(SpreadExperts(n, blocks))
+			pl, ok := fullFit(group, e, multi, mode, p)
+			if !ok {
+				continue
+			}
+			pl.Level, pl.OffloadLayers, pl.Fraction = LevelOffload, -1, 1
+			pl.CPUExperts, pl.HostMiB = n, mib(host)+d.HostMiB
+			best, found = pl, true
+			break
+		}
+	}
+	return best, found
+}
+
+func names(rooms []Room) []string {
+	out := make([]string, len(rooms))
+	for i, r := range rooms {
+		out[i] = r.Name
+	}
+	return out
+}
+
+// SpreadExperts picks n of the blocks that have experts to keep on the host,
+// evenly spaced, so that every device of a layer split loses a share of its
+// experts proportional to its layers and the planned ratios stay valid. n at
+// or above len(blocks) returns every block.
+func SpreadExperts(n int, blocks []int) []int {
+	if n <= 0 || len(blocks) == 0 {
+		return nil
+	}
+	if n >= len(blocks) {
+		return slices.Clone(blocks)
+	}
+	out := make([]int, n)
+	for i := range n {
+		out[i] = blocks[(2*i+1)*len(blocks)/(2*n)]
+	}
+	return out
 }
 
 // offload finds the partial offload holding the most layers. Fixed weights,

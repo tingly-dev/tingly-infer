@@ -40,8 +40,13 @@ type PlacementStatus struct {
 	Split         string `json:"split,omitempty"`
 	// Reason explains the automatic split-mode choice or why a requested
 	// row or tensor split fell back to layer.
-	Reason  string            `json:"reason,omitempty"`
-	Devices []DevicePlacement `json:"devices"`
+	Reason string `json:"reason,omitempty"`
+	// HostMiB estimates weights kept in host memory by partial offload, CPU
+	// experts or CPU tensor overrides; CPUExperts is the resolved
+	// CPUOptions.CPUExperts (-1 every expert).
+	HostMiB    uint64            `json:"host_mib,omitempty"`
+	CPUExperts int               `json:"cpu_experts,omitempty"`
+	Devices    []DevicePlacement `json:"devices"`
 }
 
 // estimateDemand is the planner demand for the resolved options. With an
@@ -55,23 +60,40 @@ func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) placement.D
 	return Demand(EstimateCapacity(fileBytes, spec, o), blocks)
 }
 
-// partialWeightBytes is the checkpoint share an offload of o.OffloadLayers
-// keeps on devices, or zero to charge the whole file. With a tensor table it
-// is the exact device weight of any offload (-1 or N), which leaves token
-// embeddings on the host; otherwise only a partial offload is scaled. The
-// device ledger charges it instead of the whole file.
+// partialWeightBytes is the checkpoint share kept on devices, or zero to
+// charge the whole file. With a tensor table it is the exact device weight
+// of any offload (-1 or N), which leaves token embeddings on the host;
+// otherwise only a partial offload is scaled. CPU experts and CPU tensor
+// overrides are subtracted (for a file-size partial offload this overcounts
+// the host part of tensors in already-CPU layers). The device ledger charges
+// it instead of the whole file.
 func partialWeightBytes(path string, spec model.Spec, o CPUOptions) uint64 {
-	if exactWeights(spec) && (o.OffloadLayers == -1 || o.OffloadLayers > 0) {
-		return EstimateCapacity(0, spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
+	var host uint64
+	if o.CPUExperts != 0 || len(o.TensorOverrides) > 0 {
+		if plan, err := planTensors(path, o); err == nil {
+			host = plan.HostBytes
+		}
 	}
-	if o.OffloadLayers <= 0 || spec.KV.Blocks == 0 || uint64(o.OffloadLayers) >= spec.KV.Blocks {
+	var device uint64
+	switch partial := o.OffloadLayers > 0 && spec.KV.Blocks > 0 && uint64(o.OffloadLayers) < spec.KV.Blocks; {
+	case exactWeights(spec) && (o.OffloadLayers == -1 || o.OffloadLayers > 0):
+		device = EstimateCapacity(0, spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
+	case partial || host > 0:
+		st, err := os.Stat(path)
+		if err != nil {
+			return 0
+		}
+		device = uint64(st.Size())
+		if partial {
+			device = EstimateCapacity(device, spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
+		}
+	default:
 		return 0
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return 0
+	if host == 0 {
+		return device
 	}
-	return EstimateCapacity(uint64(st.Size()), spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
+	return max(device-min(host, device), 1)
 }
 
 // deviceShares is each of n devices' estimate when every layer of d is
@@ -139,17 +161,102 @@ func rooms(gpus []llamacpp.Device, allowed []string, budget *memory.DeviceBudget
 	return out
 }
 
+// tensorDemand is what the checkpoint's tensor directory adds to the
+// planner demand: the routed-expert bytes of each layer, and the bytes
+// explicit rules (CPUExperts, TensorOverrides) keep on the host.
+type tensorDemand struct {
+	Experts   []uint64 // routed expert bytes per layer; nil for dense models
+	HostBytes uint64
+	Explicit  bool // CPUExperts or TensorOverrides are set
+	Generic   bool // TensorOverrides are set: only their total is known
+}
+
+// expertBytes is the routed-expert size of each layer: from the exact
+// tensor table when the spec has one, otherwise read from the file.
+func expertBytes(path string, spec model.Spec) []uint64 {
+	if spec.Experts == 0 {
+		return nil
+	}
+	if exactWeights(spec) {
+		out := make([]uint64, len(spec.Weights.Blocks))
+		for i, b := range spec.Weights.Blocks {
+			out[i] = b.Experts
+		}
+		return out
+	}
+	sizes, err := model.TensorSizes(path)
+	if err != nil {
+		return nil
+	}
+	return model.ExpertBlocks(sizes)
+}
+
+// tensorDemandFor reads the tensor directory when it matters: explicit
+// rules, or a mixture-of-experts model the planner may offload with
+// OffloadLayers -1. Errors leave the file-size estimate in place.
+func tensorDemandFor(path string, spec model.Spec, o CPUOptions) tensorDemand {
+	t := tensorDemand{Explicit: o.CPUExperts != 0 || len(o.TensorOverrides) > 0, Generic: len(o.TensorOverrides) > 0}
+	if t.Explicit {
+		if plan, err := planTensors(path, o); err == nil {
+			t.HostBytes = plan.HostBytes
+		}
+	}
+	if o.OffloadLayers == -1 && !t.Generic {
+		t.Experts = expertBytes(path, spec)
+	}
+	return t
+}
+
+// TensorDemand adjusts a planner demand for the checkpoint's tensor rules
+// and routed experts exactly as automatic placement does, for the plan
+// command and setup.
+func TensorDemand(path string, spec model.Spec, o CPUOptions, d placement.Demand) placement.Demand {
+	return tensorDemandFor(path, spec, o).apply(d, o)
+}
+
+// apply moves explicit host bytes out of the device demand, or describes
+// the experts for the expert tier. CPUExperts alone on an exact demand
+// removes the chosen layers' experts from their blocks, as the backend's
+// rule does; generic overrides only subtract their total and drop the
+// per-layer sizes.
+func (t tensorDemand) apply(d placement.Demand, o CPUOptions) placement.Demand {
+	if t.Explicit {
+		if !t.Generic && len(t.Experts) > 0 && (!d.Exact() || len(t.Experts) == d.Layers) {
+			d.ExpertBytes = t.Experts
+			chosen := d.ExpertLayers()
+			if o.CPUExperts > 0 {
+				chosen = placement.SpreadExperts(o.CPUExperts, chosen)
+			}
+			e, host := d.WithHostExperts(chosen)
+			e.HostMiB += mib(host)
+			return e
+		}
+		if t.HostBytes > 0 {
+			d.LayerMiB -= min(mib(t.HostBytes), d.LayerMiB)
+			d.HostMiB += mib(t.HostBytes)
+			d.BlockBytes, d.OutputBytes = nil, 0
+		}
+		return d
+	}
+	if o.OffloadLayers == -1 && (!d.Exact() || len(t.Experts) == d.Layers) {
+		d.ExpertBytes = t.Experts
+	}
+	return d
+}
+
 // place resolves Devices, Split, SplitMode and, for -1, OffloadLayers from
 // current free memory using the shared planner: one device, several devices
 // of one backend, partial offload, then CPU. links are the known device
 // interconnects the split-mode rules weigh. degrade skips eviction and takes
 // the best tier that fits now. It returns the chosen placement for Status.
-func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, degrade bool) (CPUOptions, placement.Placement, error) {
-	d := estimateDemand(fileBytes, spec, o)
+func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, td tensorDemand, degrade bool) (CPUOptions, placement.Placement, error) {
+	d := td.apply(estimateDemand(fileBytes, spec, o), o)
 	policy := placement.Policy{Avoid: avoid, NoEvict: degrade, SplitMode: o.SplitMode, Links: links,
 		NoTensor: placement.TensorSupport(spec.Architecture, spec.Hadamard)}
-	if o.OffloadLayers != -1 {
-		// An explicit layer count fixes the depth: choose devices only.
+	explicit := o.CPUExperts != 0 || len(o.TensorOverrides) > 0
+	if o.OffloadLayers != -1 || explicit {
+		// An explicit layer count fixes the depth, and explicit tensor rules
+		// fix what stays on the host: choose devices only.
 		policy.MaxLevel = placement.LevelMultiDevice
 	}
 	p, err := placement.Plan(rooms(gpus, allowed, o.DeviceBudget), d, policy)
@@ -158,19 +265,32 @@ func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []stri
 		if errors.As(err, &nr) {
 			return o, p, &ErrNoPlacement{Required: nr.Required, Available: nr.Available, Backend: nr.Backend, Devices: nr.Devices, Fallback: nr.Fallback}
 		}
-		return o, p, err
+		if !explicit || o.OffloadLayers != -1 {
+			return o, p, err
+		}
+		// The rules do not fit any device group even when empty: run on
+		// the CPU like any other model that no device holds.
+		p = placement.Placement{Level: placement.LevelCPU, Partition: placement.Partition{Kind: "none"}, HostMiB: d.LayerMiB + d.FixedMiB + d.KVMiB + d.HostMiB}
 	}
-	if p.Level == placement.LevelOffload && p.OffloadLayers <= 0 {
+	if p.Level == placement.LevelOffload && (p.OffloadLayers == 0 || p.OffloadLayers < 0 && p.CPUExperts == 0) {
 		// Without a layer count llama.cpp cannot be told how deep to
 		// offload; run on the CPU rather than overfill the device.
 		p = placement.Placement{Level: placement.LevelCPU, Partition: placement.Partition{Kind: "none"}, HostMiB: d.LayerMiB + d.FixedMiB + d.KVMiB}
 	}
 	switch p.Level {
 	case placement.LevelCPU:
+		// Every weight is on the host: tensor rules have nothing to move.
 		o.OffloadLayers, o.Devices, o.Split, o.SplitMode = 0, "", "", ""
+		o.CPUExperts, o.TensorOverrides = 0, nil
 		return o, p, nil
 	case placement.LevelOffload:
 		o.OffloadLayers = p.OffloadLayers
+		if p.CPUExperts > 0 {
+			o.CPUExperts = p.CPUExperts
+			if p.CPUExperts >= len(d.ExpertLayers()) {
+				o.CPUExperts = -1
+			}
+		}
 	}
 	o.Devices = strings.Join(p.Partition.Devices, ",")
 	o.Split = ""
@@ -200,6 +320,21 @@ func appliedSplit(p *PlacementStatus, applied string) {
 	p.SplitMode = applied
 }
 
+// deviceDemand is the demand the resolved options leave on the devices and
+// the weight bytes kept in host memory (partial offload, CPU experts, CPU
+// tensor overrides).
+func deviceDemand(path string, size uint64, spec model.Spec, o CPUOptions) (placement.Demand, uint64) {
+	d := estimateDemand(size, spec, o)
+	if o.CPUExperts != 0 || len(o.TensorOverrides) > 0 {
+		d = tensorDemandFor(path, spec, o).apply(d, o)
+	}
+	device := partialWeightBytes(path, spec, o)
+	if device == 0 || device >= size {
+		return d, 0
+	}
+	return d, size - device
+}
+
 // placementStatus combines the estimate for the resolved options with the
 // driver snapshots taken by the backend. It returns nil for CPU loads.
 func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.DeviceMemory) *PlacementStatus {
@@ -214,7 +349,9 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	if st, err := os.Stat(path); err == nil {
 		size = uint64(st.Size())
 	}
-	d := estimateDemand(size, spec, o)
+	d, host := deviceDemand(path, size, spec, o)
+	p.HostMiB = mib(host)
+	p.CPUExperts = o.CPUExperts
 	ratios, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers)
 	if err != nil || len(ratios) != len(mem) {
 		ratios = nil

@@ -226,6 +226,9 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	if err := o.validateKV(spec); err != nil {
 		return o, err
 	}
+	if o.CPUExperts != 0 && spec.Experts == 0 {
+		return o, fmt.Errorf("%w: cpu experts need a mixture-of-experts model; %s declares no %s.expert_count", ErrUnsupported, id, spec.Architecture)
+	}
 	if o.SplitMode == placement.SplitTensor && o.Devices != "" {
 		// Automatic placement falls back to layer itself; an explicit tensor
 		// split on a model llama.cpp cannot split would fail inside the load.

@@ -25,7 +25,8 @@
 - **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer、row 或 tensor（`SplitModeTensor`）、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.SplitMode` 接受 layer/row/tensor/auto（auto 由自动选卡按规则解析）；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
 - **自动放置 [已核]**：Manager 冷启动时，对 `GPULayers` 为 -1 或正数且未指定设备的实例，按空闲量选单卡或同后端多卡层切分，10% 余量、账本取小、副本避让、ErrNoPlacement 触发驱逐（[placement.go](../internal/runtime/placement.go)）。即[设计文档 §3.9](../.design/multi-gpu.md#39-自动规划的默认搜索)第 1、2 步（只有 layer）。
 - **已暴露（P1 设备账本）**：`ggml_backend_dev_get_props` → `llama.Device.BusID`（设备 `device_id`），用于稳定设备 ID 与 CUDA/Vulkan 去重；CUDA/Vulkan 是否真正填写待实卡确认 **[推断]**。
-- **未暴露 [已核]**：`tensor_buft_overrides`、RPC 设备、草稿模型的独立放置。
+- **已接 [已核]**：`tensor_buft_overrides`（`ModelParams.TensorOverrides`，CPU 专家与通用 `-ot`）。
+- **未暴露 [已核]**：RPC 设备、草稿模型的独立放置。
 
 ## MLX / mlx-c
 
@@ -50,7 +51,7 @@
 | 部分卸载（层） | ◐ 手动 ✓，自动降级 ✗ | ✗（统一内存，无意义） | ✗ |
 | 节点内层切分 | ✓ 手动+自动，实卡未验收 | ✗ 单机单设备 | ✗ |
 | 节点内张量并行 | ◐ row/tensor 可配、auto 规则选 tensor，未实卡验收 | ✗ | ✗ |
-| 专家下放 CPU | ◐ `tensor_buft_overrides` 未接 | ✗ | ✗（Inkling 专家仅 CPU） |
+| 专家下放 CPU | ◐ `tensor_buft_overrides` 已接，自动专家档，未实卡验收 | ✗ | ✗（Inkling 专家仅 CPU） |
 | KV 放主机 | ◐ `offload_kqv` 已绑定未开放 | ✗ | — |
 | KV 分层卸载 | ✓ | ◐ | — |
 | 副本 | ✓ | ✓（Manager） | ✓ |

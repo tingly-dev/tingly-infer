@@ -193,3 +193,77 @@ func TestPlanSweepOnProfiles(t *testing.T) {
 		t.Fatalf("sweep differs from %s (TINGLY_UPDATE_GOLDEN=1 to rewrite):\n%s", path, table.String())
 	}
 }
+
+// TestExpertTierOnProfiles: a MoE model that does not fit keeps attention
+// and every layer on the devices and moves the fewest blocks' experts to the
+// host, before any layer offload; a dense model of the same size still
+// offloads layers.
+func TestExpertTierOnProfiles(t *testing.T) {
+	moe := func(gib, expertGiB uint64) placement.Demand {
+		d := model(gib)
+		d.Layers = 48
+		for range 48 {
+			d.ExpertBytes = append(d.ExpertBytes, expertGiB<<30/48)
+		}
+		return d
+	}
+	for _, tc := range []struct {
+		profile string
+		d       placement.Demand
+		devices []string
+	}{
+		{"rtx4060-8g-32g", moe(17, 15), []string{"CUDA0"}},            // Qwen3-30B-A3B Q4_K_M class
+		{"2x-rtx4090-pcie4", moe(60, 56), []string{"CUDA1", "CUDA0"}}, // 100B-class MoE
+		{"mac-m2pro-32g", moe(30, 27), []string{"MTL0"}},
+	} {
+		sim := vdevice.MustNew(vdevice.MustProfile(tc.profile))
+		p, err := placement.Plan(rooms(t, sim, ""), tc.d, placement.Policy{})
+		if err != nil || p.Level != placement.LevelOffload || p.OffloadLayers != -1 || p.CPUExperts <= 0 || p.CPUExperts >= 48 || !slices.Equal(p.Partition.Devices, tc.devices) {
+			t.Errorf("%s: %+v %v", tc.profile, p, err)
+			continue
+		}
+		var dev uint64
+		for _, s := range p.Shares {
+			dev += s
+		}
+		// Host plus devices hold the whole model; each device stays in room.
+		if want := tc.d.Total() - p.HostMiB + uint64(len(p.Shares)-1)*tc.d.WorkspaceMiB; dev < want || dev > want+uint64(len(p.Shares)) {
+			t.Errorf("%s: host %d + devices %d, want devices %d", tc.profile, p.HostMiB, dev, want)
+		}
+		if p.HostMiB != (uint64(p.CPUExperts)*tc.d.ExpertBytes[0]+1<<20-1)>>20 {
+			t.Errorf("%s: host %d for %d blocks", tc.profile, p.HostMiB, p.CPUExperts)
+		}
+		for i, r := range rooms(t, sim, "") {
+			for j, name := range p.Partition.Devices {
+				if r.Name == name && p.Shares[j] > r.FreeMiB {
+					t.Errorf("%s: %s share %d > room %d (%d)", tc.profile, name, p.Shares[j], r.FreeMiB, i)
+				}
+			}
+		}
+		dense := tc.d
+		dense.ExpertBytes = nil
+		if q, err := placement.Plan(rooms(t, sim, ""), dense, placement.Policy{}); err != nil || q.Level != placement.LevelOffload || q.CPUExperts != 0 || q.OffloadLayers <= 0 {
+			t.Errorf("%s dense: %+v %v", tc.profile, q, err)
+		}
+	}
+	// Experts larger than the room even with every expert on the host:
+	// layer offload takes over.
+	sim := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+	d := moe(30, 10)
+	if p, err := placement.Plan(rooms(t, sim, ""), d, placement.Policy{}); err != nil || p.CPUExperts != 0 || p.OffloadLayers <= 0 {
+		t.Fatal(p, err)
+	}
+}
+
+func TestSpreadExperts(t *testing.T) {
+	blocks := []int{1, 2, 3, 4, 5, 6, 7, 8}
+	if got := placement.SpreadExperts(2, blocks); !slices.Equal(got, []int{3, 7}) {
+		t.Fatal(got)
+	}
+	if got := placement.SpreadExperts(9, blocks); !slices.Equal(got, blocks) {
+		t.Fatal(got)
+	}
+	if placement.SpreadExperts(0, blocks) != nil {
+		t.Fatal("zero")
+	}
+}

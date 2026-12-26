@@ -114,7 +114,16 @@ type CPUOptions struct {
 	// for similar cards on a fast link (layer otherwise; layer with
 	// explicit devices). See placement.ChooseSplit.
 	SplitMode string
-	Library   string // trusted llama.cpp directory for Backend="llama"
+	// CPUExperts keeps the routed experts of a mixture-of-experts model in
+	// host memory while every layer stays offloaded (llama.cpp --cpu-moe /
+	// --n-cpu-moe): -1 every expert, N the experts of N evenly spread
+	// blocks, 0 none. Automatic placement sets it for the expert tier.
+	CPUExperts int
+	// TensorOverrides pin GGUF tensors by name pattern to a device or the
+	// host ("CPU"), like llama.cpp -ot. Host bytes are charged to the host,
+	// not the device ledger.
+	TensorOverrides []TensorOverride
+	Library         string // trusted llama.cpp directory for Backend="llama"
 	// MMProj is a trusted llama.cpp multimodal projector GGUF. The llama
 	// backend loads it next to the text model and exposes the image and/or
 	// audio input its encoder declares.
@@ -318,6 +327,17 @@ func (o CPUOptions) validateOffload() error {
 	if (o.SplitMode == placement.SplitRow || o.SplitMode == placement.SplitTensor) && o.Devices != "" && !strings.Contains(o.Devices, ",") {
 		return fmt.Errorf("%s split requires multiple devices", o.SplitMode)
 	}
+	if o.CPUExperts < -1 || o.CPUExperts > 65535 {
+		return errors.New("cpu experts must be -1, 0 or 1..65535")
+	}
+	if err := validTensorOverrides(o.TensorOverrides); err != nil {
+		return err
+	}
+	if (o.CPUExperts != 0 || len(o.TensorOverrides) > 0) && (o.Backend != "llama" || o.OffloadLayers != -1) {
+		// With a partial offload the host rules would overlap CPU layers,
+		// which the ledger cannot tell apart.
+		return errors.New("cpu experts and tensor overrides require the llama backend with offload-layers -1")
+	}
 	if o.DeviceBudget != nil && (o.OffloadLayers == 0 || !memory.Valid(o.DeviceBudget)) {
 		return errors.New("device budget requires device offload and a valid budget")
 	}
@@ -346,7 +366,8 @@ func (o CPUOptions) config() backend.Config {
 	return backend.Config{
 		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
 		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, DeviceBudget: o.DeviceBudget,
-		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
+		TensorOverrides: o.TensorOverrides,
+		Context:         o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
 		PrefixCache: o.PrefixSlots > 0, KVType: o.KVType, Timing: o.timing,
 	}
 }

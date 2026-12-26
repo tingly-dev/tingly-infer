@@ -212,13 +212,13 @@ const (
 )
 
 type adapterLoraHandle uintptr
+type backendBufferTypeHandle uintptr
 type backendDevHandle uintptr
 type backendRegHandle uintptr
 type contextHandle uintptr
 type memoryHandle uintptr
 type modelHandle uintptr
 type modelKvOverrideHandle uintptr
-type modelTensorBuftOverrideHandle uintptr
 type mtmdBitmapHandle uintptr
 type mtmdContextHandle uintptr
 type mtmdHelperGenAudioHandle uintptr
@@ -253,6 +253,12 @@ type ggmlBackendDevProps struct {
 	_           [2]byte
 }
 
+// modelTensorBuftOverride mirrors struct llama_model_tensor_buft_override (size 16, align 8).
+type modelTensorBuftOverride struct {
+	pattern *byte
+	buft    backendBufferTypeHandle
+}
+
 // chatMessage mirrors struct llama_chat_message (size 16, align 8).
 type chatMessage struct {
 	role    *byte
@@ -262,7 +268,7 @@ type chatMessage struct {
 // modelParams mirrors struct llama_model_params (size 80, align 8).
 type modelParams struct {
 	devices                  *backendDevHandle
-	tensorBuftOverrides      modelTensorBuftOverrideHandle
+	tensorBuftOverrides      *modelTensorBuftOverride
 	nGpuLayers               int32
 	splitMode                SplitMode
 	loadMode                 LoadMode
@@ -483,6 +489,7 @@ type symbols struct {
 	llamaBackendFree                    func()
 	llamaVersion                        func() string
 	llamaMaxDevices                     func() uintptr
+	llamaMaxTensorBuftOverrides         func() uintptr
 	llamaModelDefaultParams             func() modelParams
 	llamaModelLoadFromFile              func(string, modelParams) modelHandle
 	llamaModelFree                      func(modelHandle)
@@ -547,6 +554,7 @@ type symbols struct {
 	ggmlBackendDevType                  func(backendDevHandle) GgmlBackendDevType
 	ggmlBackendDevMemory                func(backendDevHandle, *uintptr, *uintptr)
 	ggmlBackendDevGetProps              func(backendDevHandle, *ggmlBackendDevProps)
+	ggmlBackendDevBufferType            func(backendDevHandle) backendBufferTypeHandle
 	ggmlBackendDevBackendReg            func(backendDevHandle) backendRegHandle
 	ggmlBackendRegName                  func(backendRegHandle) string
 	ggmlBackendLoadAllFromPath          func(string)
@@ -561,6 +569,7 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.llamaBackendFree, h, "llama_backend_free", &missing)
 	bindSymbol(&s.llamaVersion, h, "llama_version", &missing)
 	bindSymbol(&s.llamaMaxDevices, h, "llama_max_devices", &missing)
+	bindSymbol(&s.llamaMaxTensorBuftOverrides, h, "llama_max_tensor_buft_overrides", &missing)
 	bindSymbol(&s.llamaModelDefaultParams, h, "llama_model_default_params", &missing)
 	bindSymbol(&s.llamaModelLoadFromFile, h, "llama_model_load_from_file", &missing)
 	bindSymbol(&s.llamaModelFree, h, "llama_model_free", &missing)
@@ -625,6 +634,7 @@ func (s *symbols) bind(h uintptr) []string {
 	bindSymbol(&s.ggmlBackendDevType, h, "ggml_backend_dev_type", &missing)
 	bindSymbol(&s.ggmlBackendDevMemory, h, "ggml_backend_dev_memory", &missing)
 	bindSymbol(&s.ggmlBackendDevGetProps, h, "ggml_backend_dev_get_props", &missing)
+	bindSymbol(&s.ggmlBackendDevBufferType, h, "ggml_backend_dev_buffer_type", &missing)
 	bindSymbol(&s.ggmlBackendDevBackendReg, h, "ggml_backend_dev_backend_reg", &missing)
 	bindSymbol(&s.ggmlBackendRegName, h, "ggml_backend_reg_name", &missing)
 	bindSymbol(&s.ggmlBackendLoadAllFromPath, h, "ggml_backend_load_all_from_path", &missing)
@@ -736,6 +746,7 @@ var symbolNames = []string{
 	"llama_backend_free",
 	"llama_version",
 	"llama_max_devices",
+	"llama_max_tensor_buft_overrides",
 	"llama_model_default_params",
 	"llama_model_load_from_file",
 	"llama_model_free",
@@ -800,6 +811,7 @@ var symbolNames = []string{
 	"ggml_backend_dev_type",
 	"ggml_backend_dev_memory",
 	"ggml_backend_dev_get_props",
+	"ggml_backend_dev_buffer_type",
 	"ggml_backend_dev_backend_reg",
 	"ggml_backend_reg_name",
 	"ggml_backend_load_all_from_path",
@@ -854,6 +866,7 @@ var symbolSignatures = map[string]string{
 	"llama_backend_free":                       "void llama_backend_free()",
 	"llama_version":                            "const char* llama_version()",
 	"llama_max_devices":                        "size_t llama_max_devices()",
+	"llama_max_tensor_buft_overrides":          "size_t llama_max_tensor_buft_overrides()",
 	"llama_model_default_params":               "struct llama_model_params llama_model_default_params()",
 	"llama_model_load_from_file":               "struct llama_model* llama_model_load_from_file(const char*, struct llama_model_params)",
 	"llama_model_free":                         "void llama_model_free(struct llama_model*)",
@@ -918,6 +931,7 @@ var symbolSignatures = map[string]string{
 	"ggml_backend_dev_type":                    "enum ggml_backend_dev_type ggml_backend_dev_type(struct ggml_backend_device*)",
 	"ggml_backend_dev_memory":                  "void ggml_backend_dev_memory(struct ggml_backend_device*, size_t*, size_t*)",
 	"ggml_backend_dev_get_props":               "void ggml_backend_dev_get_props(struct ggml_backend_device*, struct ggml_backend_dev_props*)",
+	"ggml_backend_dev_buffer_type":             "struct ggml_backend_buffer_type* ggml_backend_dev_buffer_type(struct ggml_backend_device*)",
 	"ggml_backend_dev_backend_reg":             "struct ggml_backend_reg* ggml_backend_dev_backend_reg(struct ggml_backend_device*)",
 	"ggml_backend_reg_name":                    "const char* ggml_backend_reg_name(struct ggml_backend_reg*)",
 	"ggml_backend_load_all_from_path":          "void ggml_backend_load_all_from_path(const char*)",
@@ -994,6 +1008,10 @@ var layoutChecks = []layoutCheck{
 		{"type_", 32, 4},
 		{"deviceId", 40, 8},
 		{"caps", 48, 6},
+	}},
+	{CName: "llama_model_tensor_buft_override", GoValue: modelTensorBuftOverride{}, Size: 16, Fields: []layoutFieldCheck{
+		{"pattern", 0, 8},
+		{"buft", 8, 8},
 	}},
 	{CName: "llama_chat_message", GoValue: chatMessage{}, Size: 16, Fields: []layoutFieldCheck{
 		{"role", 0, 8},

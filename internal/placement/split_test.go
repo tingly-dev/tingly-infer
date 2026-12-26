@@ -1,6 +1,7 @@
 package placement
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -93,5 +94,52 @@ func TestExactDemandSplitMode(t *testing.T) {
 	p, err := Plan(rooms, d, Policy{SplitMode: SplitAuto, Links: nv})
 	if err != nil || p.Level != LevelOffload || p.Partition.Kind != SplitLayer {
 		t.Fatalf("%+v %v", p, err)
+	}
+}
+
+func TestExpertTierMinimal(t *testing.T) {
+	rooms := []Room{{Name: "CUDA0", Backend: "CUDA", FreeMiB: 10000}}
+	d := Demand{LayerMiB: 11500, KVMiB: 500, Layers: 8, ExpertBytes: []uint64{1000 << 20, 1000 << 20, 1000 << 20, 1000 << 20, 1000 << 20, 1000 << 20, 1000 << 20, 1000 << 20}}
+	p, err := Plan(rooms, d, Policy{})
+	if err != nil || p.CPUExperts != 2 || p.HostMiB != 2000 || p.Shares[0] != 10000 || p.Level != LevelOffload {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Like layer offload, a busy device takes more host experts now rather
+	// than evicting for a better split; only a full fit asks for eviction.
+	rooms[0].CapMiB, rooms[0].FreeMiB = 10000, 5000
+	if p, err := Plan(rooms, d, Policy{}); err != nil || p.CPUExperts != 7 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// Too busy for even all experts on the host: eviction is requested
+	// because the expert tier would fit on the empty device.
+	rooms[0].FreeMiB = 3000
+	var nr *NoRoom
+	if _, err := Plan(rooms, d, Policy{}); !errors.As(err, &nr) || !nr.Fallback {
+		t.Fatal(err)
+	}
+}
+
+// TestExpertTierExact: with exact per-layer sizes the expert tier removes
+// the chosen layers' experts from their blocks and lays the rest out like
+// llama.cpp, over two cards when one is not enough.
+func TestExpertTierExact(t *testing.T) {
+	d := Demand{Layers: 8, KVMiB: 400, WorkspaceMiB: 100, OutputBytes: 300 << 20, HostMiB: 200}
+	for range 8 {
+		d.BlockBytes = append(d.BlockBytes, 2000<<20)
+		d.ExpertBytes = append(d.ExpertBytes, 1800<<20)
+	}
+	d.LayerMiB = 8*2000 + 300
+	rooms := []Room{{Name: "CUDA0", Backend: "CUDA", FreeMiB: 6000}, {Name: "CUDA1", Backend: "CUDA", FreeMiB: 6000}}
+	p, err := Plan(rooms, d, Policy{})
+	if err != nil || p.Level != LevelOffload || p.OffloadLayers != -1 || len(p.Partition.Devices) != 2 || p.Partition.Kind != SplitLayer {
+		t.Fatalf("%+v %v", p, err)
+	}
+	// 16.3 GiB of layers in 2 x 5.9 GiB: at least three layers' experts go.
+	if p.CPUExperts < 3 || p.HostMiB != uint64(p.CPUExperts)*1800+200 || p.Shares[0] > 6000 || p.Shares[1] > 6000 {
+		t.Fatalf("%+v", p)
+	}
+	one, err := Plan(rooms[:1], d, Policy{})
+	if err != nil || one.CPUExperts <= p.CPUExperts || len(one.Partition.Devices) != 1 {
+		t.Fatalf("%+v %v", one, err)
 	}
 }

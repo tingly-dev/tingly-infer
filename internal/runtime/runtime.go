@@ -259,6 +259,14 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	}
 	opts.stage("plan", time.Since(started), false)
 	config := opts.config()
+	tensors, err := planTensors(path, opts)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
+	}
+	config.TensorOverrides = tensors.Rules
 	config.DeviceWeightMiB = plan.GPUWeights
 	if config.DeviceWeightMiB == 0 {
 		config.DeviceWeightMiB = mib(partialWeightBytes(path, spec, opts))

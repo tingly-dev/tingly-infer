@@ -125,3 +125,14 @@ func TestOwnReserveChargesAdapters(t *testing.T) {
 		t.Fatalf("reserved %d MiB, want 2 (model + adapter)", got)
 	}
 }
+
+func TestSelectTensorOverrides(t *testing.T) {
+	all := []llamabind.Device{{Name: "CPU", Type: llamabind.DeviceTypeCPU}, {Name: "CUDA0", Type: llamabind.DeviceTypeGPU}, {Name: "CUDA1", Type: llamabind.DeviceTypeGPU}}
+	got, err := selectTensorOverrides(all, []backend.TensorOverride{{Pattern: "exps", Device: "cpu"}, {Pattern: "output", Device: "CUDA1"}})
+	if err != nil || len(got) != 2 || got[0].Device.Name != "CPU" || got[1].Device.Name != "CUDA1" || got[0].Pattern != "exps" {
+		t.Fatal(got, err)
+	}
+	if _, err := selectTensorOverrides(all, []backend.TensorOverride{{Pattern: "x", Device: "CUDA7"}}); err == nil {
+		t.Fatal("unknown device accepted")
+	}
+}

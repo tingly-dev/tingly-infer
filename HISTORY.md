@@ -337,6 +337,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 | 2026-12-25 | `v0.2.0` | 发布 v0.2.0：MLX 经 Manager 服务与 MLX 目录条目；用户在 Apple Silicon Mac 上的 Metal 验证（setup → Open → GPU 对话与工具调用、MLX 相关 go test）全部通过 |
 | 2026-12-26 | 本分支 | llama.cpp 切分模式 row/tensor/auto：规则版选择（NVLink 同型号→tensor）、架构拒绝名单、`nvidia-smi topo` 链路、sim 并行阶段代价；vdevice 验证，实卡待测 |
 | 2026-12-26 | 本分支 | 设备账本按稳定设备 ID（PCI 总线号）计费、逐卡上限与指标，`VRAM*` → `DeviceBudget`/`-device-mib`，CUDA/Vulkan 同卡去重 |
+| 2026-12-26 | 本分支 | MoE 专家下放：`tensor_buft_overrides` 绑定、`-cpu-experts`/`-override-tensor`、部分卸载之前的专家档与主机记账；vdevice 验证，实卡待测 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
 
@@ -1944,3 +1945,9 @@ psi totals: some=915114394 full=876509241
 - 设备 ID 改为 `local/ggml/<总线号>`（无总线号时 `local/ggml/<小写设备名>`），安装前探测 `local/host/...`，vdevice `local/vdevice/...`；`infer.Device.PhysicalID` 为总线号。同一张卡的 CUDA0/Vulkan0 共用 ID，自动放置候选去重保留厂商后端，`-list-devices` 标注别名。
 - `VRAMBudget` → `DeviceBudget`（`NewDeviceBudget`、`DeviceBudgetStatus`、`DeviceLedger`），`CPUOptions.VRAM` → `DeviceBudget`，`-vram-mib`/`-vram-context-mib` → `-device-mib`/`-device-context-mib`，YAML `resources.vramMiB`/`vramContextMiB` → `deviceMiB`/`deviceContextMiB`，状态 JSON `vram` → `device_budget`（逐卡 `devices[]`）。账本以稳定 ID 为键，新增逐卡上限 `-device-limits`/`resources.deviceLimits`/`SetDeviceLimit`，指标 `tingly_infer_device_budget_{limit,reserved,instance}_bytes`。
 - 验证：`CGO_ENABLED=0 go run ./script/check all`，`internal/memory`、`internal/runtime`、`internal/backend/...` 的 race 测试；vdevice 两卡档案覆盖逐卡上限与 ID 键（`TestRoomsStableDeviceIDs`）。实卡命令见[多设备 §7](.design/multi-gpu.md#7-风险与验证)。TB 固定 v0.2.0，环境变量 `TINGLY_INFER_VRAM_MIB` 属于 TB，重新固定时随之改名。
+
+## 2026-12-26 · MoE 专家下放（tensor_buft_overrides）
+
+自持绑定接通 `tensor_buft_overrides`（新增 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 与覆盖结构体，llamagen 重新生成）。`-cpu-experts`/`placement.cpuExperts`（-1 全部、N 块）对应 llama.cpp `--cpu-moe`/`--n-cpu-moe`，`-override-tensor pattern=device`/`tensorOverrides` 对应 `-ot`。MoE 由 `expert_count` 识别，路由专家逐张量计量；规划器在部分卸载之前新增专家档：全部层上卡、最少的 N 个块（均匀分布）专家进主机。账本、`placement.host_mib`/`cpu_experts`、`tingly_infer_placement_host_bytes` 与 sim 引擎都按主机份额记账。
+
+验证：`CGO_ENABLED=0 go test ./...`、`go vet ./...`；vdevice `rtx4060-8g-32g` 上约 10 GiB 的 MoE 经 Manager + sim 引擎走专家档并回答。真实 b13368 CPU 库（`go run ./script/llama linux-amd64-cpu`）加 Qwen2.5-0.5B Q8_0：`LLAMA_LIB=… TINGLY_QWEN=… go test ./llama -run TestTensorOverridesLive` 通过，日志出现 `tensor output.weight (137 MiB q8_0) buffer type overridden to CPU` 与 `tensor overrides to CPU are used with mmap enabled` 提示，畸形正则只让加载失败。本机无 GPU，实卡加载与吞吐未验证。

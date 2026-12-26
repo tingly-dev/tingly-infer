@@ -104,6 +104,9 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 			return nil, err
 		}
 		label = strings.Join(deviceNames(devices), ",")
+		if params.TensorOverrides, err = ownTensorOverrides(lib, opts.TensorOverrides); err != nil {
+			return nil, err
+		}
 		split = applyOwnPlacement(&params, devices, ratios, opts.OffloadLayers, opts.SplitMode)
 	} else {
 		// Explicit CPU path (offload-layers 0): clear the placement so a
@@ -348,6 +351,36 @@ func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device
 // backend (ggml_backend_split_buffer_type).
 func rowBackend(backend string) bool {
 	return strings.EqualFold(backend, "CUDA") || strings.EqualFold(backend, "SYCL")
+}
+
+// ownTensorOverrides resolves rule device names against this library: "CPU"
+// is the host CPU device, anything else an engine device name.
+func ownTensorOverrides(lib *llamabind.Library, rules []backend.TensorOverride) ([]llamabind.TensorOverride, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	all, err := lib.Devices()
+	if err != nil {
+		return nil, err
+	}
+	return selectTensorOverrides(all, rules)
+}
+
+func selectTensorOverrides(all []llamabind.Device, rules []backend.TensorOverride) ([]llamabind.TensorOverride, error) {
+	out := make([]llamabind.TensorOverride, len(rules))
+	for i, r := range rules {
+		k := slices.IndexFunc(all, func(d llamabind.Device) bool {
+			if strings.EqualFold(r.Device, "CPU") {
+				return d.Type == llamabind.DeviceTypeCPU
+			}
+			return d.Name == r.Device
+		})
+		if k < 0 {
+			return nil, fmt.Errorf("tensor override %q: the llama binding found no device %q", r.Pattern, r.Device)
+		}
+		out[i] = llamabind.TensorOverride{Pattern: r.Pattern, Device: all[k]}
+	}
+	return out, nil
 }
 
 func deviceNames(devices []llamabind.Device) []string {

@@ -182,6 +182,22 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **代价与验证**：显存份额沿用按比例的估算，tensor 的镜像小张量（norm 等）忽略不计。sim 引擎把 row/tensor 的设备段并成一个并行阶段，加上每层两次（row 记四次）归约的链路时间，NVLink 双 3090 上 tensor 解码快于 layer、增益大于 PCIe 双 4090（TestTensorSplitCost、TestVDeviceAutoSplitMode）。internal/placement 的 TestChooseSplit、TestSplitModesOnProfiles、TestParseNvidiaTopo 覆盖规则，llamacpp 的 TestApplyOwnPlacement 覆盖参数映射。实卡吞吐与显存分布需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
 
+## 专家下放（MoE）
+
+混合专家模型的大部分权重是路由专家（`blk.N.ffn_{gate,up,down,gate_up}_exps`），每个 token 只读其中几个；注意力、共享专家（`_shexp`）、范数与 KV 每个 token 都读。单卡放不下时，把专家留在主机、其余全部上卡，比按层部分卸载快得多：llama.cpp 的 `--cpu-moe`/`--n-cpu-moe` 就是这么做的，底层是 `tensor_buft_overrides`（张量名正则 → 缓冲类型）。
+
+**绑定**：`surface.yaml` 增加 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 和 `llama_model_tensor_buft_override` 结构体（由 llamagen 生成）。`llama.ModelParams.TensorOverrides` 接收 `{Pattern, Device}`，设备来自同一 `Library.Devices()`，CPU 设备即主机内存（其缓冲类型就是 `ggml_backend_cpu_buffer_type()`，llama.cpp 据此启用 CPU 额外缓冲类型）。LoadModel 构造以 NULL 结尾的数组并在加载期间固定；b13368 只在加载时读取这些规则（`llama_model_loader`），模型构造时只记录“有无覆盖”。
+
+**配置**：`CPUOptions.CPUExperts`（`-cpu-experts`、`placement.cpuExperts`、`-models` 的 `cpu_experts`）取 -1（全部专家在主机）、N（N 个块的专家在主机）或 0；`CPUOptions.TensorOverrides`（`-override-tensor pattern=device` 可重复、`placement.tensorOverrides`、`tensor_overrides`）是通用的 `-ot`，设备写引擎名或 `CPU`。显式规则排在专家规则前面，先匹配者生效。模式用 Go 正则预检，并拒绝 `(?`、`\A`、`\z`、`\Q`、`\E`、`\p` 等 std::regex 不接受的写法；实测畸形正则只让 llama.cpp 加载失败（`error loading model: Parenthesis is not closed.`），不会终止进程。两者都要求 llama 后端且卸载层数为 -1（与部分卸载合用时主机规则会与 CPU 层重叠，账本无法区分，因此拒绝）；显式规则固定了主机部分，自动选卡只选设备（最多到多卡档），任何设备组清空后都放不下时整体走 CPU；模型没有 `expert_count` 时 `CPUExperts` 在加载前报 ErrUnsupported。
+
+**规划**（`placement.Plan`，自动选卡、`plan` 与 setup 共用）：MoE 由 GGUF 元数据 `<arch>.expert_count` 识别，逐层专家字节取自[逐层估算](#逐层估算)的张量表（`Spec.Weights.Blocks[i].Experts`），没有张量表时由 `model.TensorSizes` 映射张量目录读取（类型未知时按全文件平均字节数估算），放入 `Demand.ExpertBytes`。档位顺序为 单卡 → 同后端多卡 → **专家档** → 部分卸载 → CPU。专家档在单卡或增长的同后端卡组上求最小 N：设备承担全部层（-1）、固定权重、全部 KV 与每卡工作区，N 个块的专家进主机；有张量表时把这 N 层的专家从各自的块字节中扣掉，再按 llama.cpp 的层分配求逐卡份额（`Demand.WithHostExperts` + 精确布局），否则按比例。N 个块在有专家的块中均匀分布（`SpreadExperts`），这样层切分下每张卡按层数比例少掉专家，规划的比例依然成立；连全部专家都放到主机仍放不下时交给部分卸载。驱逐规则与部分卸载一致：现在能放下就取较多主机专家，不为更少的主机专家驱逐；只有清空空闲模型后专家档或全量能放下时才请求驱逐。
+
+**记账**：设备账本按“设备权重 − 主机张量字节”计费（`partialWeightBytes`；有张量表时设备权重已不含嵌入）；`placement.host_mib`、`placement.cpu_experts` 与 `tingly_infer_placement_host_bytes` 报告主机份额；隔离 worker 的预留走同一函数。sim 引擎把主机专家作为每步一次的 CPU 读，从设备读量中扣除。
+
+**代价**：均匀分布的 N 块不等同于 llama.cpp `--n-cpu-moe` 的“前 N 块”，但内存总量相同且不破坏比例。规则只看路由专家，不处理 DeepSeek 首几层的稠密 FFN（它们本来就不匹配）。主机内存压力视野目前只看系统读数，不按实例的主机份额估算释放量。
+
+**验证**：`TestTensorOverridesNative`（桩符号检查原生数组、NULL 结尾、缓冲类型与校验）、`TestSelectTensorOverrides`、`TestTensorSizesAndExperts`、`TestExpertTierOnProfiles`（vdevice `rtx4060-8g-32g`、`2x-rtx4090-pcie4`、`mac-m2pro-32g` 上的 MoE 走专家档，同尺寸稠密模型仍按层卸载）、`TestExpertTierMinimal`、`TestExpertTierExact`、`TestExpertBytesFromTensorTable`、`TestPlanTensors`、`TestPlaceExpertTier`、`TestVDeviceExpertTier`（Manager + sim 引擎端到端）、`TestHostExpertsCost`。实卡加载与吞吐需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
+
 ## 容量规划
 
 `tingly-infer plan` 在不加载权重和原生库的前提下回答“模型能否在此设备运行、能开多少个完整上下文”。它只读 GGUF 有界头部（[Describe](../internal/model/describe.go)，最多 32 MiB，不计算摘要，也不解析分词器/模板），并复用准入公式，避免命令与实际加载产生两套数字。选项、配置与路径解析沿用 `validate`/`pull` 的公共代码。

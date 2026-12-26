@@ -55,9 +55,13 @@ type Config struct {
 	// simulated usage. HostBytes are held in host RAM by CPU layers.
 	Shares    []uint64
 	HostBytes uint64
-	FileBytes uint64
-	KVType    model.KVType
-	Context   int
+	// HostExpertBytes are the routed-expert weights of offloaded layers kept
+	// in host memory (CPU experts); part of HostBytes. Each token reads the
+	// routed share of them on the CPU, serially with the device stage.
+	HostExpertBytes uint64
+	FileBytes       uint64
+	KVType          model.KVType
+	Context         int
 	// DeviceBudget, when valid, is charged WeightMiB per device on load and one
 	// context per active sequence, like the llama backend.
 	DeviceBudget *memory.DeviceBudget
@@ -234,6 +238,18 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
 	e.batch.e = e
 	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
+	if cfg.HostExpertBytes > 0 && len(devices) > 0 {
+		e.work.hostExperts = min(float64(cfg.HostExpertBytes), e.work.weights)
+		e.work.weights -= e.work.hostExperts
+		bw, eff := cpu.MemBandwidth, cpu.MemEfficiency
+		if bw == 0 {
+			bw = defaultCPUBandwidth
+		}
+		if !(eff > 0 && eff <= 1) {
+			eff = 0.7
+		}
+		e.work.hostBW = bw * eff
+	}
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation

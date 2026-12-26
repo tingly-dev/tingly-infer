@@ -31,8 +31,11 @@ type Config struct {
 	DeviceWeightMiB                         uint64 // partial offload estimate, zero charges the entire file
 	Backend, Quant, Library, Devices, Split string
 	// Projector is the trusted mmproj GGUF that enables llama.cpp vision.
-	Projector                                     string
-	SplitMode                                     string // "", "layer" or "row" for multiple devices
+	Projector string
+	SplitMode string // "", "layer", "row" or "tensor" for multiple devices
+	// TensorOverrides place matching weights on a device buffer, first
+	// match wins: Device is an engine device name or "CPU" (host memory).
+	TensorOverrides                               []TensorOverride
 	OffloadLayers, Parallel, Context, BatchTokens int
 	Adapters                                      []LoRA
 	Batch, PrefixCache                            bool
@@ -43,6 +46,13 @@ type Config struct {
 	// from debug to info, matching the runtime's -timing output.
 	Timing       bool
 	DeviceBudget *memory.DeviceBudget
+}
+
+// TensorOverride is one llama.cpp tensor_buft_overrides rule. Pattern is an
+// ECMAScript regular expression searched in the GGUF tensor name.
+type TensorOverride struct {
+	Pattern string `json:"pattern"`
+	Device  string `json:"device"`
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and

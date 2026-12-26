@@ -342,7 +342,7 @@ type DeviceFit struct {
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
    **已处理**：绑定生成 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps`（56/6 字节，`llamagen` 布局检查覆盖），`llama.Device.BusID` 取 `device_id`（PCI 总线号，小写；RPC 设备不探测）。ggml 设备 ID 为 `local/ggml/<总线号>`，没有时回退到 `local/ggml/<小写设备名>`（设备名自带后端序号，与 vdevice 的回退规则一致）。同一张卡被 CUDA 与 Vulkan 都枚举时 ID 相同：账本共用一条记录；自动放置的候选经 `llamacpp.Unique` 去重并保留厂商后端（显式白名单只列 Vulkan 别名时仍用 Vulkan）；`-list-devices` 打印 `id=` 并标注 `(same device as CUDA0)`。`Placement.devices[]` 状态也带 `id`。安装前探测用 `local/host/<总线号>`，`PhysicalID` 与 ggml 一致。**未验证**：CUDA/Vulkan 后端在 b13368 实际是否填写 `device_id` 只能在用户的多卡机器上确认（命令见 §7）；本机 CPU 库已确认符号可绑定且 CPU 设备返回空总线号。
 
-已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现。
+已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。专家档（§3.9 第 3 步）已实现：MoE 路由专家经 `tensor_buft_overrides` 留在主机，见[专家下放](resources.md#专家下放moe)。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现。
 
 ## 7. 风险与验证
 
@@ -444,7 +444,7 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 |---|---|---|
 | P0a 单节点闭环 | §6 缺口 1–4；部分卸载降级；setup 设备适配；TB 模型卡状态 | Plan 三处一致；用户多卡机器上 layer 切分验收 |
 | P0b 提供者与 vdevice（并行） | DeviceProvider 接口、拓扑与纪元；`ggml`/`host` 提供者；vdevice（另行设计） | 规划器与 Manager 在 vdevice 多卡/异构拓扑上通过 |
-| P1 逐张量估算与专家/组件放置 | Demand 读 GGUF 张量表；绑定 `tensor_buft_overrides`；MoE 专家下放；mmproj 独立放置；稳定设备 ID | 30B-A3B 类模型在单卡 + CPU 上可运行并有实测 |
+| P1 逐张量估算与专家/组件放置 | Demand 读 GGUF 张量表；绑定 `tensor_buft_overrides`（已完成）；MoE 专家下放（已完成，待实测）；mmproj 独立放置；稳定设备 ID | 30B-A3B 类模型在单卡 + CPU 上可运行并有实测 |
 | P2 Mac 集群多机层切分 | mlx-c 分布式绑定；Go 图层边界分段；静态主机清单 + 认证；纪元与失败重载 | 双 Mac 对拍 mlx-lm 基线 |
 | P3 按需扩展 | 节点内张量并行进自动规划（已有规则版 `auto`，Cost 排序待实测校准）；TB5 RDMA 张量并行；KV 放主机；草稿分离；llama.cpp RPC + 认证隧道；跨节点分离研究 | 各自实测数据 |
 | 观察 | 序列并行、跨节点专家并行、广域群 | 出现具体需求 |
