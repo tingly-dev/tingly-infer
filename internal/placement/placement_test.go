@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-// fake builds a room; tests switch to vdevice once it lands.
+// fake builds a hand-made room; profiles_test.go runs the tiers on vdevice
+// profiles.
 func fake(name, backend string, free, capacity uint64) Room {
 	return Room{Name: name, Backend: backend, FreeMiB: free, CapMiB: capacity}
 }
