@@ -2,6 +2,7 @@ package evalperf
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
@@ -364,5 +365,38 @@ func TestRunCLIRejectsPositionalArguments(t *testing.T) {
 	}
 	if _, err := parseFlags([]string{"-threads", "4", "extra"}, &stderr); err == nil || !strings.Contains(err.Error(), "extra") {
 		t.Fatalf("parseFlags(flags + positional) = %v; want error naming extra", err)
+	}
+}
+
+// TestVDeviceEngine: -vdevice selects the sim engine, conflicts with an
+// explicit native engine, and a simulated run refuses a real baseline.
+func TestVDeviceEngine(t *testing.T) {
+	o := Options{Model: "m.gguf", VDevice: "2x-rtx4090-pcie4", Library: "lib"}
+	if err := o.normalize(); err != nil || o.Engine != EngineSim || o.Library != "" {
+		t.Fatal(o.Engine, o.Library, err)
+	}
+	bad := Options{Model: "m.gguf", Engine: EngineSim}
+	if err := bad.normalize(); err == nil {
+		t.Fatal("sim without a vdevice accepted")
+	}
+	var stdout, stderr bytes.Buffer
+	if _, err := runCLI([]string{"-engine", EngineCPU, "-vdevice", "2x-rtx4090-pcie4", "-model", "x"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "replaces -engine") {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	model := filepath.Join(dir, "m.gguf")
+	if err := os.WriteFile(model, []byte("GGUF"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "real.json")
+	real := sampleReport()
+	real.Fingerprint.Engine = engineNameLlama
+	data, _ := json.Marshal(real)
+	if err := os.WriteFile(base, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runCLI([]string{"-vdevice", "2x-rtx4090-pcie4", "-model", model, "-compare", base, "-out", "-"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "simulated report with a real one") {
+		t.Fatal(err)
 	}
 }

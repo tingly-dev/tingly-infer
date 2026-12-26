@@ -334,7 +334,7 @@ type DeviceFit struct {
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
    **部分处理**：`infer.Device.ID` 已就位，预探测的设备 ID 用 PCI 总线号（nvidia-smi 归一为 ggml 的 `0000:01:00.0` 形式，amdgpu 取 sysfs 链接）；运行库枚举仍为 `后端/名字`，因为绑定尚未生成 `ggml_backend_dev_get_props`（含嵌套结构体，需要 purego 布局验证），放置与账本仍用引擎名。留给 P1。
 
-已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。Topology/Link/纪元、Cost 排序与 Capability 未实现；测试用假设备，vdevice 落地后可直接产出 `[]infer.Device` 或 `[]Room`。
+已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现。
 
 ## 7. 风险与验证
 

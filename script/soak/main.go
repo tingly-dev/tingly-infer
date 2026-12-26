@@ -99,7 +99,7 @@ func parseFlags() options {
 	flag.StringVar(&o.embedModel, "embed-model", "", "optional embedding GGUF; needs -lib so the worker uses llama.cpp")
 	flag.StringVar(&o.lib, "lib", "", "llama.cpp directory passed to the worker; makes every model use llama.cpp")
 	flag.StringVar(&o.vdevice, "vdevice", "", "experimental: run on simulated hardware, a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; excludes -lib")
-	flag.DurationVar(&o.faultEvery, "fault-every", 0, "with -vdevice: lose the first accelerator this often for half the period (e.g. 10m); 0 injects nothing")
+	flag.DurationVar(&o.faultEvery, "fault-every", 0, "with -vdevice: lose an accelerator (in turn) this often for half the period (e.g. 10m); 0 injects nothing")
 	flag.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	flag.StringVar(&o.repo, "repo", ".", "repository root")
 	flag.StringVar(&o.out, "out", "", "output directory (default .local/soak/<timestamp>)")
@@ -779,8 +779,8 @@ func batchLine(o options, parallel int) string {
 }
 
 // soakScenario writes the scenario the worker runs on: -vdevice plus, with
-// -fault-every, a device-lost of the first accelerator every period that
-// lasts half of it, over the traffic duration.
+// -fault-every, a device-lost every period that lasts half of it, taking the
+// first node's accelerators in turn, over the traffic duration.
 func soakScenario(o options, dir string) (string, error) {
 	sc, err := vdevice.LoadFile(o.vdevice)
 	if err != nil {
@@ -792,9 +792,14 @@ func soakScenario(o options, dir string) (string, error) {
 		if len(devs) == 0 {
 			return "", errors.New("-fault-every needs a scenario with an accelerator to lose")
 		}
+		// Take the accelerators in turn, so a model sitting on any of them
+		// is hit and moves to one that came back.
+		k := 0
 		for at := o.faultEvery; at < o.duration; at += o.faultEvery {
 			when := vdevice.Duration(at)
-			sc.Faults = append(sc.Faults, vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: sc.NodeID(0) + "/" + devs[0].Name, At: &when, For: vdevice.Duration(o.faultEvery / 2)})
+			dev := devs[k%len(devs)]
+			k++
+			sc.Faults = append(sc.Faults, vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: sc.NodeID(0) + "/" + dev.Name, At: &when, For: vdevice.Duration(o.faultEvery / 2)})
 		}
 	}
 	if err := sc.Validate(); err != nil {

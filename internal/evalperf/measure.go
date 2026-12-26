@@ -27,6 +27,9 @@ const (
 	EngineCPU   = "cpu"
 	EngineLlama = "llama"
 	EngineAuto  = "auto"
+	// EngineSim runs on simulated hardware (Options.VDevice): the report is
+	// a prediction for that machine, not a measurement of this one.
+	EngineSim = "sim"
 
 	engineNameCPU   = "goinfer-cpu"
 	engineNameLlama = "llama"
@@ -54,6 +57,7 @@ type Options struct {
 	Model             string        `json:"model"`
 	Engine            string        `json:"engine"` // cpu or llama
 	Library           string        `json:"library,omitempty"`
+	VDevice           string        `json:"vdevice,omitempty"`
 	Threads           int           `json:"threads"`
 	Context           int           `json:"context"`
 	Parallel          int           `json:"parallel"`
@@ -165,8 +169,15 @@ func (o *Options) normalize() error {
 			o.Engine = EngineCPU
 		}
 	}
+	if o.VDevice != "" {
+		o.Engine, o.Library = EngineSim, ""
+	}
 	switch o.Engine {
 	case EngineCPU, EngineLlama:
+	case EngineSim:
+		if o.VDevice == "" {
+			return errors.New("sim engine needs a vdevice profile or scenario")
+		}
 	default:
 		return fmt.Errorf("unknown engine %q: use cpu, llama or auto", o.Engine)
 	}
@@ -473,10 +484,15 @@ func openRuntimeWith(o Options, parallel, prefixSlots int) (*infer.Runtime, erro
 		Parallel:    parallel,
 		PrefixSlots: prefixSlots,
 	}
-	if o.Engine == EngineLlama {
+	switch o.Engine {
+	case EngineLlama:
 		opts.Backend = "llama"
 		opts.Library = o.Library
-	} else {
+	case EngineSim:
+		// The simulated engine stands in for llama.cpp on the devices, where
+		// parallel requests need batching.
+		opts.VDevice, opts.OffloadLayers, opts.Batch = o.VDevice, -1, parallel > 1
+	default:
 		opts.Backend = "cpu"
 	}
 	return infer.Open(o.Model, opts)
@@ -918,10 +934,15 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 	}
 	engine := engineNameCPU
 	engineVersion := engineversion.GoInfer()
-	if opts.Engine == EngineLlama {
+	switch opts.Engine {
+	case EngineLlama:
 		engine = engineNameLlama
 		engineVersion = engineversion.Llama(opts.Library, llamapack.Version)
 		cfg["library_version"] = engineVersion
+	case EngineSim:
+		engine, engineVersion = EngineSim, "vdevice:"+filepath.Base(opts.VDevice)
+		cfg["vdevice"] = opts.VDevice
+		cfg["simulated"] = true
 	}
 	if engineVersion == "" {
 		engineVersion = "unknown"
