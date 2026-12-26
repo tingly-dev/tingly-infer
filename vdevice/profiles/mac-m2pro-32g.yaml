@@ -1,0 +1,17 @@
+# One Apple Silicon machine; Metal sees about three quarters of unified memory.
+name: mac-m2pro-32g
+description: Mac with M2 Pro, 32 GB unified memory
+nodes:
+  - os: darwin
+    arch: arm64
+    ram: 32GiB
+    ramReserved: 4GiB
+    memBandwidth: 200GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M2 Pro
+        memory: 24GiB
+        memBandwidth: 200GB/s
+        tflops: 7

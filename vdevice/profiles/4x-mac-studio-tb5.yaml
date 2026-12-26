@@ -1,0 +1,65 @@
+# Four Mac Studios in a Thunderbolt 5 ring (S2). Figures are public-spec magnitudes.
+name: 4x-mac-studio-tb5
+description: 4x Mac Studio M3 Ultra 512 GB, Thunderbolt 5 ring
+nodes:
+  - id: mac1
+    os: darwin
+    arch: arm64
+    ram: 512GiB
+    ramReserved: 16GiB
+    memBandwidth: 800GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M3 Ultra
+        memory: 448GiB
+        memBandwidth: 800GB/s
+        tflops: 28
+  - id: mac2
+    os: darwin
+    arch: arm64
+    ram: 512GiB
+    ramReserved: 16GiB
+    memBandwidth: 800GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M3 Ultra
+        memory: 448GiB
+        memBandwidth: 800GB/s
+        tflops: 28
+  - id: mac3
+    os: darwin
+    arch: arm64
+    ram: 512GiB
+    ramReserved: 16GiB
+    memBandwidth: 800GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M3 Ultra
+        memory: 448GiB
+        memBandwidth: 800GB/s
+        tflops: 28
+  - id: mac4
+    os: darwin
+    arch: arm64
+    ram: 512GiB
+    ramReserved: 16GiB
+    memBandwidth: 800GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M3 Ultra
+        memory: 448GiB
+        memBandwidth: 800GB/s
+        tflops: 28
+links:
+  - {a: mac1, b: mac2, kind: tb-rdma, bandwidth: 10GB/s, latency: 10us}
+  - {a: mac2, b: mac3, kind: tb-rdma, bandwidth: 10GB/s, latency: 10us}
+  - {a: mac3, b: mac4, kind: tb-rdma, bandwidth: 10GB/s, latency: 10us}
+  - {a: mac4, b: mac1, kind: tb-rdma, bandwidth: 10GB/s, latency: 10us}

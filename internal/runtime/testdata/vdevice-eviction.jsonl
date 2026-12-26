@@ -1,0 +1,9 @@
+{"seq":1,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:02:00.0","tag":"a","bytes":15309209600,"free":10146021376}
+{"seq":2,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:01:00.0","tag":"b","bytes":15309209600,"free":9936306176}
+{"seq":3,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:02:00.0","tag":"big","bytes":9063890944,"free":1082130432}
+{"seq":4,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:01:00.0","tag":"big","bytes":8877244416,"free":1059061760}
+{"seq":5,"at":"10m0s","kind":"device-lost","epoch":1,"device":"local/vdevice/0000:02:00.0"}
+{"seq":6,"at":"11m0s","kind":"free","epoch":1,"device":"local/vdevice/0000:01:00.0","tag":"b","bytes":15309209600,"free":16368271360}
+{"seq":7,"at":"11m0s","kind":"free","epoch":1,"device":"local/vdevice/0000:02:00.0","tag":"big","bytes":9063890944,"detail":"device lost since allocation"}
+{"seq":8,"at":"11m0s","kind":"free","epoch":1,"device":"local/vdevice/0000:01:00.0","tag":"big","bytes":8877244416,"free":25245515776}
+{"seq":9,"at":"11m0s","kind":"alloc","epoch":1,"device":"local/vdevice/0000:01:00.0","tag":"c","bytes":21751660544,"free":3493855232}

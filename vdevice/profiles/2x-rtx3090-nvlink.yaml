@@ -1,0 +1,28 @@
+# Two 3090s with an NVLink bridge: the fast-link tensor-parallel comparison.
+name: 2x-rtx3090-nvlink
+description: 2x RTX 3090 24 GB with NVLink bridge, 64 GB DDR4
+nodes:
+  - os: linux
+    arch: amd64
+    ram: 64GiB
+    ramReserved: 6GiB
+    memBandwidth: 45GB/s
+    devices:
+      - name: CUDA0
+        stable: "0000:01:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 3090
+        memory: 24GiB
+        reserved: 500MiB
+        memBandwidth: 936GB/s
+        tflops: 71
+      - name: CUDA1
+        stable: "0000:02:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 3090
+        memory: 24GiB
+        reserved: 300MiB
+        memBandwidth: 936GB/s
+        tflops: 71
+links:
+  - {a: CUDA0, b: CUDA1, kind: nvlink, bandwidth: 50GB/s, latency: 3us}

@@ -1,0 +1,13 @@
+{"seq":1,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:01:00.0","tag":"large","bytes":12884901888,"free":12360613888}
+{"seq":2,"at":"0s","kind":"alloc","epoch":0,"device":"local/vdevice/0000:05:00.0","tag":"small","bytes":4294967296,"free":4085252096}
+{"seq":3,"at":"0s","kind":"oom","epoch":0,"device":"local/vdevice/0000:05:00.0","detail":"next 1 allocations fail"}
+{"seq":4,"at":"0s","kind":"alloc-failed","epoch":0,"device":"local/vdevice/0000:05:00.0","tag":"after-oom","bytes":1048576,"free":4085252096,"detail":"oom: injected"}
+{"seq":5,"at":"30s","kind":"external-alloc","epoch":0,"device":"local/vdevice/0000:01:00.0","bytes":4294967296,"free":8065646592}
+{"seq":6,"at":"45s","kind":"alloc-failed","epoch":0,"device":"local/vdevice/0000:01:00.0","tag":"squeezed","bytes":10737418240,"free":8065646592,"detail":"oom: insufficient memory"}
+{"seq":7,"at":"1m30s","kind":"host-pressure","epoch":0,"node":"local","bytes":53687091200,"free":8589934592}
+{"seq":8,"at":"1m30s","kind":"external-alloc-end","epoch":0,"device":"local/vdevice/0000:01:00.0","bytes":4294967296,"free":12360613888}
+{"seq":9,"at":"1m40s","kind":"host-pressure-end","epoch":0,"node":"local","bytes":53687091200,"free":62277025792}
+{"seq":10,"at":"2m0s","kind":"device-lost","epoch":1,"device":"local/vdevice/0000:05:00.0"}
+{"seq":11,"at":"2m45s","kind":"free","epoch":1,"device":"local/vdevice/0000:05:00.0","tag":"small","bytes":4294967296,"detail":"device lost since allocation"}
+{"seq":12,"at":"3m0s","kind":"device-return","epoch":2,"device":"local/vdevice/0000:05:00.0","free":8380219392}
+{"seq":13,"at":"4m45s","kind":"free","epoch":2,"device":"local/vdevice/0000:01:00.0","tag":"large","bytes":12884901888,"free":25245515776}
