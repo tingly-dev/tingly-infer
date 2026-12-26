@@ -43,8 +43,10 @@ type Scenario struct {
 	// Name identifies the scenario in traces and status output.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
 	// Extends names a built-in profile used as the base. Fields set here
-	// override it: Name, Description and Seed replace; Nodes and Links
-	// replace the base lists when non-empty; Faults are appended.
+	// override it: Name, Description and Seed replace; Links replace the
+	// base list when non-empty; Faults are appended. Nodes, when non-empty,
+	// replace the base nodes and drop the base links and faults, which name
+	// base devices.
 	Extends     string `json:"extends,omitempty" yaml:"extends,omitempty"`
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 	// Seed feeds every pseudo-random choice, so a scenario is reproducible.
@@ -188,13 +190,15 @@ func (s Scenario) over(base Scenario) Scenario {
 	if s.Seed != 0 {
 		out.Seed = s.Seed
 	}
+	baseFaults := slices.Clone(base.Faults)
 	if len(s.Nodes) > 0 {
-		out.Nodes = s.Nodes
+		// The base links and faults name the base devices.
+		out.Nodes, out.Links, baseFaults = s.Nodes, nil, nil
 	}
 	if len(s.Links) > 0 {
 		out.Links = s.Links
 	}
-	out.Faults = append(slices.Clone(base.Faults), s.Faults...)
+	out.Faults = append(baseFaults, s.Faults...)
 	return out
 }
 

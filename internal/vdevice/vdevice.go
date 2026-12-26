@@ -16,6 +16,9 @@ import (
 // out, as GGML's own listing does. The library argument is ignored.
 func LlamaGPUs(sim *vdevice.Sim, node string) func(lib string) ([]llamacpp.LlamaGPU, error) {
 	return func(string) ([]llamacpp.LlamaGPU, error) {
+		if _, _, err := sim.Host(node); err != nil {
+			return nil, err
+		}
 		topo := sim.Topology()
 		want := node
 		if want == "" {

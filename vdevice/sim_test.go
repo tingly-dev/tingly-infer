@@ -264,3 +264,41 @@ func TestConcurrentUse(t *testing.T) {
 		t.Fatal(d.ExternalBytes)
 	}
 }
+
+func TestReviewRegressions(t *testing.T) {
+	// A return scheduled by "for" must not end a later outage early.
+	synctest.Test(t, func(t *testing.T) {
+		sc := MustProfile("2x-rtx4090-pcie4")
+		sc.Faults = []Fault{{Kind: FaultDeviceLost, Device: "CUDA1", At: dur(0), For: Duration(10 * time.Minute)}}
+		s := MustNew(sc)
+		time.Sleep(time.Minute)
+		_ = s.Inject(Fault{Kind: FaultDeviceReturn, Device: "CUDA1"})
+		time.Sleep(time.Minute)
+		_ = s.Inject(Fault{Kind: FaultDeviceLost, Device: "CUDA1"})
+		time.Sleep(10 * time.Minute)
+		if _, lost, _ := s.Device("CUDA1"); !lost || s.Epoch() != 3 {
+			t.Fatal("stale scheduled return revived the device", lost, s.Epoch())
+		}
+	})
+	// External memory on a unified device is host memory too.
+	s := MustNew(MustProfile("mac-m2pro-32g"))
+	if err := s.Inject(Fault{Kind: FaultExternalAlloc, Device: "MTL0", Bytes: 20 * GiB}); err != nil {
+		t.Fatal(err)
+	}
+	if _, avail, _ := s.Host(""); avail != uint64(8*GiB) {
+		t.Fatal(avail)
+	}
+	// A full device records free 0 instead of omitting it.
+	s = MustNew(Scenario{Nodes: []Node{{RAM: GiB, Devices: []Device{{Name: "X", Backend: "CUDA", Memory: GiB}}}}})
+	if _, err := s.Alloc("X", uint64(GiB), "all"); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := s.WriteTrace(&buf); err != nil || !bytes.Contains(buf.Bytes(), []byte(`"free":0`)) {
+		t.Fatal(buf.String(), err)
+	}
+	// Own nodes drop the base links and faults, which name base devices.
+	if _, err := Load([]byte("extends: 2x-rtx4090-pcie4\nnodes: [{ram: 8GiB, devices: [{name: CUDA0, backend: CUDA, memory: 4GiB}]}]\n")); err != nil {
+		t.Fatal(err)
+	}
+}

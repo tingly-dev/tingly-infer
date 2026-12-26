@@ -42,3 +42,10 @@ func TestLlamaGPUsAndProbe(t *testing.T) {
 		t.Fatal("unknown node accepted")
 	}
 }
+
+func TestLlamaGPUsUnknownNode(t *testing.T) {
+	sim := vdevice.MustNew(vdevice.MustProfile("homelab-mixed"))
+	if _, err := LlamaGPUs(sim, "linx")(""); err == nil {
+		t.Fatal("unknown node listed no devices instead of failing")
+	}
+}

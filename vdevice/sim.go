@@ -177,9 +177,13 @@ func (s *Sim) advance() {
 	for len(s.timed) > 0 && s.timed[0].at <= now {
 		t := s.timed[0]
 		s.timed = s.timed[1:]
-		if t.undo {
+		switch {
+		case t.undo:
 			s.revert(t)
-		} else {
+		case t.gen != 0 && s.lookup(t.f.Device).gen != t.gen:
+			// The return scheduled by a device-lost "for": the device came
+			// back or was lost again since, so this outage already ended.
+		default:
 			s.apply(t.f, t.at)
 		}
 	}
@@ -214,7 +218,7 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 			n = s.nodes[i]
 		}
 		n.pressure += uint64(f.Bytes)
-		s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Bytes: uint64(f.Bytes), Free: s.hostFree(n)})
+		s.record(Event{At: Duration(at), Kind: f.Kind, Node: n.id, Bytes: uint64(f.Bytes), Free: u(s.hostFree(n))})
 		if f.For > 0 {
 			s.schedule(at+time.Duration(f.For), f, 0, true)
 		}
@@ -241,7 +245,7 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 		}
 		d.lost = false
 		s.epoch++
-		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Free: s.free(d)})
+		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Free: u(s.free(d))})
 	case FaultOOM:
 		d.oom += max(f.Count, 1)
 		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Detail: fmt.Sprintf("next %d allocations fail", max(f.Count, 1))})
@@ -251,7 +255,7 @@ func (s *Sim) apply(f Fault, at time.Duration) {
 			return
 		}
 		d.external += uint64(f.Bytes)
-		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Bytes: uint64(f.Bytes), Free: s.free(d)})
+		s.record(Event{At: Duration(at), Kind: f.Kind, Device: d.id, Bytes: uint64(f.Bytes), Free: u(s.free(d))})
 		if f.For > 0 {
 			s.schedule(at+time.Duration(f.For), f, d.gen, true)
 		}
@@ -266,7 +270,7 @@ func (s *Sim) revert(t timedFault) {
 			n = s.nodes[i]
 		}
 		n.pressure -= min(n.pressure, uint64(f.Bytes))
-		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Node: n.id, Bytes: uint64(f.Bytes), Free: s.hostFree(n)})
+		s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Node: n.id, Bytes: uint64(f.Bytes), Free: u(s.hostFree(n))})
 		return
 	}
 	d := s.lookup(f.Device)
@@ -274,7 +278,7 @@ func (s *Sim) revert(t timedFault) {
 		return
 	}
 	d.external -= min(d.external, uint64(f.Bytes))
-	s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Device: d.id, Bytes: uint64(f.Bytes), Free: s.free(d)})
+	s.record(Event{At: Duration(t.at), Kind: f.Kind + "-end", Device: d.id, Bytes: uint64(f.Bytes), Free: u(s.free(d))})
 }
 
 // Inject applies a fault now, ignoring its trigger. For still schedules the
@@ -303,7 +307,7 @@ func (s *Sim) hostFree(n *nodeState) uint64 {
 	used := n.cpu.used + n.pressure
 	for _, d := range n.devs {
 		if d.kind == KindUnified || d.kind == KindIGPU {
-			used += d.used
+			used += d.used + d.external
 		}
 	}
 	return sub(uint64(n.spec.RAM-n.spec.RAMReserved), used)
@@ -355,7 +359,7 @@ func (a *Allocation) Release() {
 		return
 	}
 	a.dev.used -= min(a.dev.used, a.bytes)
-	s.record(Event{At: Duration(s.elapsed()), Kind: "free", Device: a.dev.id, Tag: a.tag, Bytes: a.bytes, Free: s.free(a.dev)})
+	s.record(Event{At: Duration(s.elapsed()), Kind: "free", Device: a.dev.id, Tag: a.tag, Bytes: a.bytes, Free: u(s.free(a.dev))})
 }
 
 // Alloc charges request bytes, scaled by the device allocator, to the device
@@ -405,11 +409,11 @@ func (s *Sim) Alloc(ref string, request uint64, tag string) (*Allocation, error)
 		if oom.Injected {
 			detail = "oom: injected"
 		}
-		s.record(Event{At: at, Kind: "alloc-failed", Device: d.id, Tag: tag, Bytes: need, Free: free, Detail: detail})
+		s.record(Event{At: at, Kind: "alloc-failed", Device: d.id, Tag: tag, Bytes: need, Free: u(free), Detail: detail})
 		return nil, oom
 	}
 	d.used += need
-	s.record(Event{At: at, Kind: "alloc", Device: d.id, Tag: tag, Bytes: need, Free: s.free(d)})
+	s.record(Event{At: at, Kind: "alloc", Device: d.id, Tag: tag, Bytes: need, Free: u(s.free(d))})
 	return &Allocation{sim: s, dev: d, gen: d.gen, bytes: need, tag: tag}, nil
 }
 
@@ -549,9 +553,11 @@ type Event struct {
 	Node   string   `json:"node,omitempty"`
 	Tag    string   `json:"tag,omitempty"`
 	Bytes  uint64   `json:"bytes,omitempty"`
-	Free   uint64   `json:"free,omitempty"` // free bytes on Device (or Node's host) afterwards
+	Free   *uint64  `json:"free,omitempty"` // free bytes on Device (or Node's host) afterwards; nil when not applicable
 	Detail string   `json:"detail,omitempty"`
 }
+
+func u(v uint64) *uint64 { return &v }
 
 func (s *Sim) record(e Event) {
 	s.seq++
