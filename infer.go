@@ -273,8 +273,22 @@ type Device = placement.Device
 // Placement is one instance's resolved device layout and fit tier.
 type Placement = placement.Placement
 
-// Partition is a layer split over an ordered device group.
+// Partition splits an instance over an ordered device group; Kind is none,
+// layer, row or tensor.
 type Partition = placement.Partition
+
+// Multi-device split modes for CPUOptions.SplitMode. They map to llama.cpp's
+// split_mode; SplitAuto lets automatic placement choose tensor for similar
+// cards on a fast link and layer otherwise (see .design/multi-gpu.md).
+const (
+	SplitLayer  = placement.SplitLayer
+	SplitRow    = placement.SplitRow
+	SplitTensor = placement.SplitTensor
+	SplitAuto   = placement.SplitAuto
+)
+
+// ValidSplitMode reports whether mode is empty or a known split mode.
+func ValidSplitMode(mode string) bool { return placement.ValidSplitMode(mode) }
 
 // FitLevel is a placement tier, from best to worst.
 type FitLevel = placement.Level

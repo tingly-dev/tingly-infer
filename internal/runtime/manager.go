@@ -252,6 +252,8 @@ type Manager struct {
 	wake    chan struct{} // closed on capacity changes while a reload waits
 	devices func(lib string) ([]llamacpp.Device, error)
 	probe   func(lib string, iso *Isolation) ([]llamacpp.Device, error) // isolated placement
+	// nvlinks reads the NVIDIA link matrix once; auto split mode weighs it.
+	nvlinks func() []placement.Link
 	open    func(path string, spec model.Spec, o CPUOptions) (*endpoint, error)
 	resolve func(cfg ModelConfig) (model.Spec, error)
 	// openImage and resolveImage are the diffusion counterparts. They are
@@ -379,6 +381,7 @@ func resolveCheckpoint(path string, opts CPUOptions, pinned bool) (model.Spec, e
 func NewManager(configs []ModelConfig, maxLoaded int) (*Manager, error) {
 	return newManager(configs, maxLoaded, &Manager{
 		devices: llamacpp.Devices, probe: probeDevices, open: loadEndpoint, resolve: resolveSpec,
+		nvlinks:   sync.OnceValue(placement.ProbeNVLinks),
 		openImage: loadImageModel, resolveImage: ResolveImageModel, resolveSpeech: ResolveSpeechModel,
 	})
 }
@@ -686,7 +689,11 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 				return nil, err
 			}
 			gpuCount = len(gpus)
-			if o, chosen, err = place(gpus, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o, degrade); err != nil {
+			var links []placement.Link
+			if o.SplitMode == placement.SplitAuto && len(gpus) > 1 {
+				links = m.deviceLinks(o, gpus)
+			}
+			if o, chosen, err = place(gpus, links, e.svc.config.AutoDevices, avoid, uint64(st.Size()), s, o, degrade); err != nil {
 				return nil, err
 			}
 		}
@@ -701,10 +708,28 @@ func (m *Manager) loader(e *managed, path string, s model.Spec) loader {
 			if ep.placement != nil {
 				ep.placement.Auto = true
 				ep.placement.Level = string(chosen.Level)
+				ep.placement.Reason = chosen.Reason
 			}
 		}
 		return ep, err
 	}
+}
+
+// deviceLinks are the interconnects between the devices of an automatic
+// placement: the simulated topology for a vdevice instance, the NVIDIA link
+// matrix for CUDA devices, none otherwise (auto then keeps layer split).
+func (m *Manager) deviceLinks(o CPUOptions, gpus []llamacpp.Device) []placement.Link {
+	if o.VDevice != "" {
+		sim, err := vdev.Shared(o.VDevice)
+		if err != nil {
+			return nil
+		}
+		return vdev.Links(sim, "")
+	}
+	if m.nvlinks != nil && slices.ContainsFunc(gpus, func(g llamacpp.Device) bool { return strings.EqualFold(g.Backend, "CUDA") }) {
+		return m.nvlinks()
+	}
+	return nil
 }
 
 func (m *Manager) IDs() []string {

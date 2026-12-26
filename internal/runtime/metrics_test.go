@@ -21,7 +21,7 @@ import (
 
 // allowedLabels are the only label names /metrics may emit. Every one has a
 // bounded value set controlled by the operator or by code.
-var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le", "level", "kind"}
+var allowedLabels = []string{"model", "replica", "state", "device", "outcome", "reason", "type", "le", "level", "kind", "split_mode"}
 
 func parseMetrics(t *testing.T, text string) []observe.Parsed {
 	t.Helper()
@@ -146,7 +146,7 @@ func TestManagerMetrics(t *testing.T) {
 		e.prepare = func() (loader, error) {
 			return func([]string, bool) (*endpoint, error) {
 				return &endpoint{caps: Capabilities{Streaming: true}, admission: scheduler.NewAdmission(1, 3, time.Minute),
-					tier: mustTier(t), placement: &PlacementStatus{Devices: []DevicePlacement{{Name: "CUDA" + string(rune('0'+i)), EstimatedMiB: 100, MeasuredMiB: 90, TotalMiB: 1000}}},
+					tier: mustTier(t), placement: &PlacementStatus{Level: "multi-device", SplitMode: "tensor", Devices: []DevicePlacement{{Name: "CUDA" + string(rune('0'+i)), EstimatedMiB: 100, MeasuredMiB: 90, TotalMiB: 1000}}},
 					generate: func(context.Context, []contracts.Message, contracts.ChatOptions, func(string) error) (contracts.Result, error) {
 						return contracts.Result{PromptTokens: 7, Text: "x"}, nil
 					}, close: func() error { return nil }}, nil
@@ -193,6 +193,9 @@ func TestManagerMetrics(t *testing.T) {
 	}
 	if metricValue(t, s, "tingly_infer_placement_measured_bytes", "replica", served) != 90<<20 || metricValue(t, s, "tingly_infer_placement_estimated_bytes", "replica", served) != 100<<20 {
 		t.Fatal("placement")
+	}
+	if metricValue(t, s, "tingly_infer_placement_info", "replica", served, "level", "multi-device", "split_mode", "tensor") != 1 {
+		t.Fatal("placement info")
 	}
 	if !hasMetric(s, "tingly_infer_kv_offload_ram_bytes") || hasMetric(s, "tingly_infer_batch_calls_total") {
 		t.Fatal("optional families")

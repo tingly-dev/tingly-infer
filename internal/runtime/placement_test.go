@@ -94,9 +94,35 @@ func TestPlace(t *testing.T) {
 	if err != nil || got.SplitMode != "row" || got.Devices != "CUDA1,CUDA0" {
 		t.Fatal(got, err)
 	}
+	// Auto picks tensor only with a fast link between similar cards; these
+	// two differ in size, so it stays layer and says why.
+	o.SplitMode = placement.SplitAuto
+	nv := []placement.Link{{A: "CUDA0", B: "CUDA1", Kind: placement.LinkNVLink}}
+	got, p, err := place(gpus, nv, nil, nil, 20*gib, spec, o, false)
+	if err != nil || got.SplitMode != placement.SplitLayer || p.Reason == "" {
+		t.Fatal("auto on dissimilar cards", got, p, err)
+	}
+	twins := []llamacpp.Device{
+		{Name: "CUDA0", Backend: "CUDA", Description: "RTX 3090", FreeBytes: 20 * gib, TotalBytes: 24 * gib},
+		{Name: "CUDA1", Backend: "CUDA", Description: "RTX 3090", FreeBytes: 20 * gib, TotalBytes: 24 * gib},
+	}
+	if got, p, err = place(twins, nv, nil, nil, 24*gib, spec, o, false); err != nil || got.SplitMode != placement.SplitTensor || got.Split == "" {
+		t.Fatal("auto on NVLink twins", got, p, err)
+	}
+	if got, _, err = place(twins, nil, nil, nil, 24*gib, spec, o, false); err != nil || got.SplitMode != placement.SplitLayer {
+		t.Fatal("auto without links", got, err)
+	}
+	// The architecture deny list wins over an explicit tensor request.
+	o.SplitMode = placement.SplitTensor
+	deny := spec
+	deny.Architecture = "olmoe"
+	if got, p, err = place(twins, nv, nil, nil, 24*gib, deny, o, false); err != nil || got.SplitMode != placement.SplitLayer || !strings.Contains(p.Reason, "olmoe") {
+		t.Fatal("tensor on an unsupported architecture", got, p, err)
+	}
+	o.SplitMode = "row"
 	// Larger than both cards even when empty: partial offload over both,
 	// not eviction.
-	got, p, err := place(gpus, nil, nil, 40*gib, spec, o, false)
+	got, p, err = place(gpus, nil, nil, nil, 40*gib, spec, o, false)
 	if err != nil || p.Level != placement.LevelOffload || got.Devices != "CUDA1,CUDA0" || got.OffloadLayers <= 0 || got.OffloadLayers >= 32 {
 		t.Fatal("partial offload", got, p, err)
 	}
@@ -105,39 +131,39 @@ func TestPlace(t *testing.T) {
 	}
 	// An explicit layer count fixes the depth: no offload tier.
 	o.OffloadLayers = 32
-	if _, _, err := place(gpus, nil, nil, 60*gib, spec, o, false); err == nil || errors.Is(err, ErrBusy) {
+	if _, _, err := place(gpus, nil, nil, nil, 60*gib, spec, o, false); err == nil || errors.Is(err, ErrBusy) {
 		t.Fatal("explicit depth must not degrade", err)
 	}
 	// Far beyond the cards: CPU only.
 	o.OffloadLayers = -1
-	got, p, err = place(gpus, nil, nil, 2000*gib, spec, o, false)
+	got, p, err = place(gpus, nil, nil, nil, 2000*gib, spec, o, false)
 	if err != nil || p.Level != placement.LevelCPU || got.OffloadLayers != 0 || got.Devices != "" || got.SplitMode != "" {
 		t.Fatal("CPU fallback", got, p, err)
 	}
 	// Unknown layer count: offload cannot be expressed, so CPU.
-	got, p, err = place(gpus, nil, nil, 40*gib, model.Spec{}, o, false)
+	got, p, err = place(gpus, nil, nil, nil, 40*gib, model.Spec{}, o, false)
 	if err != nil || p.Level != placement.LevelCPU || got.OffloadLayers != 0 || got.Devices != "" {
 		t.Fatal("unknown depth must not offload", got, p, err)
 	}
 	// No GPU at all: CPU as well.
-	if got, p, err = place(nil, nil, nil, 4*gib, spec, o, false); err != nil || p.Level != placement.LevelCPU || got.OffloadLayers != 0 {
+	if got, p, err = place(nil, nil, nil, nil, 4*gib, spec, o, false); err != nil || p.Level != placement.LevelCPU || got.OffloadLayers != 0 {
 		t.Fatal(got, p, err)
 	}
 	// Busy cards that would hold the model when empty: evict first, with a
 	// fallback recorded; degrade skips eviction.
 	busy := []llamacpp.Device{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 2 * gib, TotalBytes: 24 * gib}}
 	var none *ErrNoPlacement
-	if _, _, err := place(busy, nil, nil, 8*gib, spec, o, false); !errors.As(err, &none) || !none.Fallback || !errors.Is(err, ErrBusy) {
+	if _, _, err := place(busy, nil, nil, nil, 8*gib, spec, o, false); !errors.As(err, &none) || !none.Fallback || !errors.Is(err, ErrBusy) {
 		t.Fatal(err)
 	}
-	got, p, err = place(busy, nil, nil, 8*gib, spec, o, true)
+	got, p, err = place(busy, nil, nil, nil, 8*gib, spec, o, true)
 	if err != nil || p.Level != placement.LevelOffload || got.Devices != "CUDA0" {
 		t.Fatal("degrade", got, p, err)
 	}
 }
 
 func placeOpts(gpus []llamacpp.Device, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions) (CPUOptions, error) {
-	o, _, err := place(gpus, allowed, avoid, fileBytes, spec, o, false)
+	o, _, err := place(gpus, nil, allowed, avoid, fileBytes, spec, o, false)
 	return o, err
 }
 
@@ -405,5 +431,22 @@ func TestAutoPlacementCheckpoint(t *testing.T) {
 	res, err := run(t.Context(), []contracts.Message{{Role: "user", Content: "Hello!"}}, contracts.ChatOptions{MaxTokens: 4}, nil, contracts.SessionRequest{Key: "new", Owner: "http:test", Publish: func(k string) { next = k }})
 	if err != nil || res.Text == "" || next == "" {
 		t.Fatal(res, err)
+	}
+}
+
+// TestAppliedSplit reports the engine's split when llama.cpp cannot honour
+// the request (row on Vulkan), and leaves matching or single-device status.
+func TestAppliedSplit(t *testing.T) {
+	p := &PlacementStatus{SplitMode: "row"}
+	appliedSplit(p, "layer")
+	if p.SplitMode != "layer" || !strings.Contains(p.Reason, "row split") {
+		t.Fatal(p)
+	}
+	p = &PlacementStatus{SplitMode: "tensor", Reason: "auto: similar devices on a fast link"}
+	appliedSplit(p, "tensor")
+	appliedSplit(nil, "layer")
+	appliedSplit(p, "")
+	if p.SplitMode != "tensor" || !strings.HasPrefix(p.Reason, "auto") {
+		t.Fatal(p)
 	}
 }

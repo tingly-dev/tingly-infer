@@ -516,7 +516,8 @@ func (e imageEntry) model() *infer.ImageModel {
 }
 
 // placementEntry omits devices for automatic placement. splitMode selects
-// llama.cpp's layer (default) or row split for multiple devices.
+// llama.cpp's layer (default), row or tensor split for multiple devices, or
+// auto (placement.ChooseSplit).
 type placementEntry struct {
 	Devices   []string  `yaml:"devices"`
 	Split     []float32 `yaml:"split"`
@@ -556,11 +557,11 @@ func (p placementEntry) override() (placement, error) {
 	}
 	if p.SplitMode != nil {
 		mode := *p.SplitMode
-		if mode != "layer" && mode != "row" {
-			return r, fmt.Errorf("splitMode must be layer or row, got %q", mode)
+		if mode == "" || !infer.ValidSplitMode(mode) {
+			return r, fmt.Errorf("splitMode must be layer, row, tensor or auto, got %q", mode)
 		}
-		if mode == "row" && len(p.Devices) == 1 {
-			return r, errors.New("row split requires several devices or automatic placement")
+		if (mode == infer.SplitRow || mode == infer.SplitTensor) && len(p.Devices) == 1 {
+			return r, fmt.Errorf("%s split requires several devices or automatic placement", mode)
 		}
 		r.Mode = &mode
 	}

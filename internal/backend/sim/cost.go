@@ -68,6 +68,36 @@ type segment struct {
 	flops  float64 // achieved FLOP/s
 	linkBW float64 // to the next segment
 	linkLt time.Duration
+	// parallel marks a member of a row/tensor stage: consecutive parallel
+	// segments run at once and the stage costs its slowest member plus
+	// syncs reductions per token over syncBW/syncLt.
+	parallel bool
+	syncs    float64
+	syncBW   float64
+	syncLt   time.Duration
+}
+
+// stages walks segs, folding each run of parallel members into one stage.
+// cost returns one member's time; sync returns a stage's reduction time.
+func stages(segs []segment, cost func(segment) float64, sync func(segment) float64, hop func(segment) float64) float64 {
+	var t float64
+	for i := 0; i < len(segs); i++ {
+		s := segs[i]
+		stage := cost(s)
+		if s.parallel {
+			for i+1 < len(segs) && segs[i+1].parallel {
+				i++
+				stage = max(stage, cost(segs[i]))
+			}
+			stage += sync(s)
+			s = segs[i]
+		}
+		t += stage
+		if i < len(segs)-1 {
+			t += hop(s)
+		}
+	}
+	return t
 }
 
 func seconds(s float64) time.Duration {
@@ -116,15 +146,15 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 			comp += nf*w.flops + w.attn*nf*(pf+nf/2)
 		}
 	}
-	var t float64
-	for i, s := range segs {
-		mem := (w.weights + kvRead) * s.frac / s.bw
-		t += max(mem, comp*s.frac/s.flops)
-		if i < len(segs)-1 {
-			t += tokens*w.act/s.linkBW + s.linkLt.Seconds()
-		}
-	}
-	return seconds(t)
+	// Row/tensor members run in parallel and pay their reductions for every
+	// token of the step (stages).
+	return seconds(stages(segs, func(s segment) float64 {
+		return max((w.weights+kvRead)*s.frac/s.bw, comp*s.frac/s.flops)
+	}, func(s segment) float64 {
+		return s.syncs * (tokens*w.act/s.syncBW + s.syncLt.Seconds())
+	}, func(s segment) float64 {
+		return tokens*w.act/s.linkBW + s.linkLt.Seconds()
+	}))
 }
 
 func boolInt(b bool) int {

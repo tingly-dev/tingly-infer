@@ -976,7 +976,7 @@ go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 
 媒体（mmproj）、LoRA（模型级和请求级）、嵌入（包括声明 pooling 的聊天模型）与分层 KV 卸载全部走这条路径。KV 卸载使用指纹、隔离键、主机/磁盘预算、LRU 与指标；序列状态经 `Context.StateSeqGetData`/`StateSeqSetData` 读写，恢复失败退回预填充并计数，不会报错。llama.cpp 内建模板（`-llama-template` 或 GGUF 声明的内置名）通过 `llama_chat_apply_template` 渲染。媒体请求总是重算预填充并绕过前缀缓存；LoRA 请求使用私有 KV 上下文，缓存键仍带适配器与 scale 变体。
 
-GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-devices`、`-split`、`-split-mode`、`-offload-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row 切分并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-offload-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
+GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-devices`、`-split`、`-split-mode`、`-offload-layers`、`-vram-mib` 与自动 Metal 规划都会传入模型参数。绑定按名称把设备映射到自己的 `ggml_backend_dev_t` 列表，排除 RPC 设备，单卡不切分，多卡使用 layer/row/tensor 切分（`split_mode` 1/2/3）并把比例数组补齐到 `llama_max_devices()`；设备不可用时在加载前报 `... found no GPU device ...` 或 `... no matching local llama GPU ...`。`-offload-layers 0` 走纯 CPU 路径（无设备列表、无张量切分、关闭 KQV/算子卸载）。
 
 > **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
@@ -1161,7 +1161,7 @@ HTTP 端点只在设置 TINGLY_INFER_API_KEY 时存在，成功返回 generation
 | spec.models[] | 必填 path，可选 id 和 adapters。省略 id 时按权重推导，adapters 见下文 |
 | runtime | 每个文本模型覆盖 `spec.runtime` 的子集：sessions、sessionTTL、prefixSlots、kvType、kvOffloadMiB、kvOffloadDiskMiB、kvOffloadDir、batchTokens、batch、parallel。未写字段继承全局值。sessions、前缀、batch、KV 量化与 offload 对仅嵌入模型不可用，`validate` 在加载前拒绝；image 块不能设置。进程级 offload 预算仍会截断单个模型的值，见[按模型的运行参数](.design/lifecycle.md#按模型的运行参数) |
 | lifecycle | 每个模型独立配置 preload、keepAlive、persistent。时长用 30s、5m 等格式，省略时不定时卸载。persistent 为 true 时免于自动淘汰 |
-| placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）或 row，row 使用 llama.cpp 自带的按行切分。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
+| placement | 每个模型可设置 devices、split、splitMode 和 layers。多卡顺序对应 split 的正数权重，省略权重时均分。splitMode 为 layer（默认）、row（llama.cpp 的按行切分，仅 CUDA/SYCL）、tensor（llama.cpp 张量并行）或 auto（相同型号且有 NVLink 等快速链路时选 tensor，否则 layer），规则见[切分模式](.design/resources.md#切分模式)。layers 为 0 时使用 CPU。省略 devices 时按空闲显存[自动选卡](#自动选卡与多实例) |
 | isolation | 每个模型覆盖全局 isolation：inProcess 或 worker |
 | kvType | 每个文本模型覆盖全局 kvType：f16、q8_0 或 q4_0；image 块不能设置。量化 V 缓存要求 flash attention，见[KV 量化](.design/resources.md#kv-量化) |
 | replicas | 同一 ID 的多个实例。count 生成自动放置的副本，placements 按副本逐个覆盖 placement，两者同时出现时数量须一致，最多 16 个 |
@@ -1437,7 +1437,7 @@ KV = 对齐到 256 的窗口 × 每 token KV 字节 × 序列数，序列数 = p
 - 当前空闲量放不下时返回 ErrBusy（HTTP 429），Manager 先按 LRU 释放候选卡上的一个空闲实例再重试，没有可释放实例时拒绝请求。即使候选卡全空也放不下时直接报错，不释放任何实例。
 - 显式的 placement.devices、-devices 或 JSON 的 devices 总是优先，不做自动选卡。Metal 的 -2 自动规划保持原逻辑。设备 profile（如 cuda、amd）只限定候选卡。
 
-`/healthz` 中每个实例的 `placement` 给出 auto、split_mode、split 以及逐卡的 estimated_mib、free_before_mib、free_after_mib、measured_mib。measured 为加载前后 GGML 空闲量之差，只覆盖权重和加载期间创建的上下文，不含按需创建的会话 KV，也会受到其他进程同时分配的影响。卸载后仍保留最后一次放置记录，便于比对估算。异构多卡上的实机验证尚未完成，估算参数仍需校准。
+`/healthz` 中每个实例的 `placement` 给出 auto、level、split_mode（实际传给 llama.cpp 的模式）、reason（auto 的选择或 row/tensor 回退为 layer 的原因）、split 以及逐卡的 estimated_mib、free_before_mib、free_after_mib、measured_mib。measured 为加载前后 GGML 空闲量之差，只覆盖权重和加载期间创建的上下文，不含按需创建的会话 KV，也会受到其他进程同时分配的影响。卸载后仍保留最后一次放置记录，便于比对估算。异构多卡上的实机验证尚未完成，估算参数仍需校准。
 
 replicas 让一个模型 ID 拥有多个独立实例，例如每张卡一份或附加一个 CPU 副本。
 

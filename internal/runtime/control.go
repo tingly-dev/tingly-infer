@@ -22,6 +22,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
@@ -224,6 +225,13 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	}
 	if err := o.validateKV(spec); err != nil {
 		return o, err
+	}
+	if o.SplitMode == placement.SplitTensor && o.Devices != "" {
+		// Automatic placement falls back to layer itself; an explicit tensor
+		// split on a model llama.cpp cannot split would fail inside the load.
+		if why := placement.TensorSupport(spec.Architecture, spec.Hadamard); why != "" {
+			return o, fmt.Errorf("%w: %s; use split mode layer", ErrUnsupported, why)
+		}
 	}
 	if spec.EmbeddingOnly && (o.Sessions > 0 || o.PrefixSlots > 0 || o.Batch) {
 		return o, fmt.Errorf("%w: embedding model %s has no chat KV state for sessions, prefixes or batching", ErrUnsupported, id)

@@ -8,7 +8,7 @@
 
 | 能力 | 头文件中的依据 | 结论 |
 |---|---|---|
-| 切分模式 | `enum llama_split_mode`：`NONE`、`LAYER`、`ROW`（注释：“use tensor parallelism if supported”）、`TENSOR = 3` | **[已核]** 存在独立的 tensor 模式；`ggml_backend_dev_type` 还新增了 `META`：“wrapping multiple other devices for tensor parallelism”。成熟度与适用后端未核 |
+| 切分模式 | `enum llama_split_mode`：`NONE`、`LAYER`、`ROW`（注释：“use tensor parallelism if supported”）、`TENSOR = 3` | **[已核]** 存在独立的 tensor 模式；`ggml_backend_dev_type` 还新增了 `META`：“wrapping multiple other devices for tensor parallelism”。按 b13368 源码（`src/llama.cpp` `llama_prepare_model_devices`、`src/llama-model.cpp`）：tensor 把 `devices` 包成一个 meta 设备，`tensor_split` 决定各卡切片；`llm_arch_supports_sm_tensor` 拒绝 47 个架构，`prism.hadamard` 折叠权重也被拒绝；row 只在后端导出 `ggml_backend_split_buffer_type`（CUDA、SYCL）时生效，否则等同 layer；`main_gpu` 只在 `NONE` 时选单卡。各后端上 meta 设备的成熟度与吞吐未测 |
 | 设备与比例 | `llama_model_params.devices`、`main_gpu`、`tensor_split`（按 `llama_max_devices()`） | **[已核]** |
 | 逐张量放置 | `tensor_buft_overrides`（`pattern` → `buft`），`llama_max_tensor_buft_overrides()` | **[已核]** 专家下放 CPU、组件级放置的底层机制 |
 | KV 位置 | `llama_context_params.offload_kqv`（“including the KV cache”）、`op_offload`、`kv_unified`、`swa_full` | **[已核]** KV 可留主机 |
@@ -22,9 +22,9 @@
 ## Infer 当前绑定与运行时
 
 - **已暴露 [已核]**：`ModelParams` 的 `NGpuLayers`、`MainGPU`、`SplitMode`（生成代码含 `SplitModeTensor` 常量）、`Devices`、`TensorSplit`；`ContextParams` 的 `OffloadKQV`、`OpOffload`、`KVUnified`、`SWAFull`；`StateSeqGetData/SetData`。
-- **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer 或 row、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.GPUSplitMode` 只接受 layer/row；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
+- **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer、row 或 tensor（`SplitModeTensor`）、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.SplitMode` 接受 layer/row/tensor/auto（auto 由自动选卡按规则解析）；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
 - **自动放置 [已核]**：Manager 冷启动时，对 `GPULayers` 为 -1 或正数且未指定设备的实例，按空闲量选单卡或同后端多卡层切分，10% 余量、账本取小、副本避让、ErrNoPlacement 触发驱逐（[placement.go](../internal/runtime/placement.go)）。即[设计文档 §3.9](../.design/multi-gpu.md#39-自动规划的默认搜索)第 1、2 步（只有 layer）。
-- **未暴露 [已核]**：`tensor_buft_overrides`、设备 `device_id`、tensor 模式、RPC 设备、草稿模型的独立放置。
+- **未暴露 [已核]**：`tensor_buft_overrides`、设备 `device_id`、RPC 设备、草稿模型的独立放置。
 
 ## MLX / mlx-c
 
@@ -48,7 +48,7 @@
 | 单设备 | ✓（自动选卡） | ✓ | ✓ CPU；◐ cuda/metal 实验 |
 | 部分卸载（层） | ◐ 手动 ✓，自动降级 ✗ | ✗（统一内存，无意义） | ✗ |
 | 节点内层切分 | ✓ 手动+自动，实卡未验收 | ✗ 单机单设备 | ✗ |
-| 节点内张量并行 | ◐ row 可配未验收；tensor 模式未接 | ✗ | ✗ |
+| 节点内张量并行 | ◐ row/tensor 可配、auto 规则选 tensor，未实卡验收 | ✗ | ✗ |
 | 专家下放 CPU | ◐ `tensor_buft_overrides` 未接 | ✗ | ✗（Inkling 专家仅 CPU） |
 | KV 放主机 | ◐ `offload_kqv` 已绑定未开放 | ✗ | — |
 | KV 分层卸载 | ✓ | ◐ | — |

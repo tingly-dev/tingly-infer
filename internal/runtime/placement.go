@@ -33,11 +33,14 @@ type DevicePlacement struct {
 type PlacementStatus struct {
 	Auto bool `json:"auto"`
 	// Level is the automatic fit tier: device, multi-device or offload.
-	Level         string            `json:"level,omitempty"`
-	OffloadLayers int               `json:"offload_layers,omitempty"`
-	SplitMode     string            `json:"split_mode,omitempty"`
-	Split         string            `json:"split,omitempty"`
-	Devices       []DevicePlacement `json:"devices"`
+	Level         string `json:"level,omitempty"`
+	OffloadLayers int    `json:"offload_layers,omitempty"`
+	SplitMode     string `json:"split_mode,omitempty"`
+	Split         string `json:"split,omitempty"`
+	// Reason explains the automatic split-mode choice or why a requested
+	// row or tensor split fell back to layer.
+	Reason  string            `json:"reason,omitempty"`
+	Devices []DevicePlacement `json:"devices"`
 }
 
 // estimateDemand is the planner demand for the resolved options. With an
@@ -119,7 +122,7 @@ func rooms(gpus []llamacpp.Device, allowed []string, vram *memory.VRAMBudget) []
 		if len(allowed) > 0 && !slices.Contains(allowed, g.Name) {
 			continue
 		}
-		r := placement.Usable(placement.Device{Name: g.Name, Backend: g.Backend, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes})
+		r := placement.Usable(placement.Device{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes})
 		if vram != nil {
 			r.FreeMiB = min(r.FreeMiB, vram.Remaining(g.Name))
 			r.CapMiB = min(r.CapMiB, vram.Limit())
@@ -129,13 +132,15 @@ func rooms(gpus []llamacpp.Device, allowed []string, vram *memory.VRAMBudget) []
 	return out
 }
 
-// place resolves Devices, Split and, for -1, OffloadLayers from current free
-// memory using the shared planner: one device, several devices of one
-// backend, partial offload, then CPU. degrade skips eviction and takes the
-// best tier that fits now. It returns the chosen placement for Status.
-func place(gpus []llamacpp.Device, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, degrade bool) (CPUOptions, placement.Placement, error) {
+// place resolves Devices, Split, SplitMode and, for -1, OffloadLayers from
+// current free memory using the shared planner: one device, several devices
+// of one backend, partial offload, then CPU. links are the known device
+// interconnects the split-mode rules weigh. degrade skips eviction and takes
+// the best tier that fits now. It returns the chosen placement for Status.
+func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []string, fileBytes uint64, spec model.Spec, o CPUOptions, degrade bool) (CPUOptions, placement.Placement, error) {
 	d := estimateDemand(fileBytes, spec, o)
-	policy := placement.Policy{Avoid: avoid, NoEvict: degrade}
+	policy := placement.Policy{Avoid: avoid, NoEvict: degrade, SplitMode: o.SplitMode, Links: links,
+		NoTensor: placement.TensorSupport(spec.Architecture, spec.Hadamard)}
 	if o.OffloadLayers != -1 {
 		// An explicit layer count fixes the depth: choose devices only.
 		policy.MaxLevel = placement.LevelMultiDevice
@@ -162,16 +167,30 @@ func place(gpus []llamacpp.Device, allowed, avoid []string, fileBytes uint64, sp
 	}
 	o.Devices = strings.Join(p.Partition.Devices, ",")
 	o.Split = ""
+	o.SplitMode = ""
+	if len(p.Partition.Devices) > 1 {
+		o.SplitMode = p.Partition.Kind
+	}
 	if len(p.Partition.Ratios) > 1 {
 		parts := make([]string, len(p.Partition.Ratios))
 		for i, r := range p.Partition.Ratios {
 			parts[i] = strconv.FormatUint(r, 10)
 		}
 		o.Split = strings.Join(parts, ",")
-	} else if o.SplitMode == "row" {
-		o.SplitMode = "" // one device needs no split
 	}
 	return o, p, nil
+}
+
+// appliedSplit records the split mode the engine actually used when it
+// differs from the request (row on a backend without a split buffer).
+func appliedSplit(p *PlacementStatus, applied string) {
+	if p == nil || applied == "" || applied == p.SplitMode {
+		return
+	}
+	if p.Reason == "" {
+		p.Reason = fmt.Sprintf("%s split is not available on these devices; llama.cpp splits %s", p.SplitMode, applied)
+	}
+	p.SplitMode = applied
 }
 
 // placementStatus combines the estimate for the resolved options with the
@@ -180,9 +199,9 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	if len(mem) == 0 {
 		return nil
 	}
-	p := &PlacementStatus{SplitMode: o.SplitMode, Split: o.Split, OffloadLayers: o.OffloadLayers}
+	p := &PlacementStatus{SplitMode: o.backendSplitMode(), Split: o.Split, OffloadLayers: o.OffloadLayers}
 	if len(mem) > 1 && p.SplitMode == "" {
-		p.SplitMode = "layer"
+		p.SplitMode = placement.SplitLayer
 	}
 	var size uint64
 	if st, err := os.Stat(path); err == nil {

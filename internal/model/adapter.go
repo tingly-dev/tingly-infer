@@ -73,6 +73,9 @@ type Info struct {
 	EmbeddingOnly bool   `json:"embedding_only,omitempty"`
 	Pooling       string `json:"pooling,omitempty"`
 	EmbeddingDim  int    `json:"embedding_dim,omitempty"`
+	// Hadamard is prism.hadamard.version, zero when the weights are not
+	// Hadamard-folded. llama.cpp cannot split folded weights by tensor.
+	Hadamard uint64 `json:"hadamard,omitempty"`
 }
 
 // Spec belongs to a single loaded checkpoint. Never share a mutable tokenizer

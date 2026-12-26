@@ -7,8 +7,9 @@
 // accelerator, a Room is its usable memory after margins and ledger limits, a
 // Partition splits layers over an ordered device group, a Placement is one
 // instance's resolved layout, Level is the fit tier and Policy bounds the
-// search. Only the single-node subset (none and layer partitions, partial
-// offload, CPU) is implemented.
+// search. Only the single-node subset (none, layer, row and tensor
+// partitions, partial offload, CPU) is implemented; split.go holds the
+// split-mode rules.
 package placement
 
 import (
@@ -67,6 +68,7 @@ type Device struct {
 // Room is the memory placement may use on one device, in MiB.
 type Room struct {
 	Name, Backend string
+	Description   string // card model, compared by the split-mode rules
 	FreeMiB       uint64 // usable now, after margins and ledger limits
 	CapMiB        uint64 // usable if the device were empty; zero means FreeMiB
 }
@@ -77,7 +79,7 @@ const MarginPercent = 10
 // Usable converts a device snapshot to a room with the driver margin applied.
 func Usable(d Device) Room {
 	return Room{
-		Name: d.Name, Backend: d.Backend,
+		Name: d.Name, Backend: d.Backend, Description: d.Description,
 		FreeMiB: d.FreeBytes >> 20 * (100 - MarginPercent) / 100,
 		CapMiB:  d.TotalBytes >> 20 * (100 - MarginPercent) / 100,
 	}
@@ -250,9 +252,9 @@ func Shares(split, workspace uint64, ratios []uint64) []uint64 {
 	return out
 }
 
-// Partition is a layer split over an ordered device group.
+// Partition splits an instance over an ordered device group.
 type Partition struct {
-	Kind    string   `json:"kind"` // none or layer
+	Kind    string   `json:"kind"` // none, layer, row or tensor (llama.cpp split_mode)
 	Devices []string `json:"devices,omitempty"`
 	Ratios  []uint64 `json:"ratios,omitempty"` // positive weights, empty for one device
 }
@@ -269,6 +271,9 @@ type Placement struct {
 	Fraction float64 `json:"fraction"`
 	// HostMiB estimates weights left in host memory.
 	HostMiB uint64 `json:"host_mib"`
+	// Reason explains a split mode that differs from the request, or the
+	// auto rule's choice.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Policy bounds the automatic search. A manual placement bypasses it.
@@ -279,6 +284,11 @@ type Policy struct {
 	Avoid []string
 	// NoEvict degrades to a lower tier instead of reporting NoRoom.
 	NoEvict bool
+	// SplitMode is the requested multi-device split: empty or layer, row,
+	// tensor or auto (see ChooseSplit). Links and NoTensor feed its rules.
+	SplitMode string
+	Links     []Link
+	NoTensor  string
 }
 
 func (p Policy) allows(l Level) bool {
@@ -365,6 +375,7 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 			}
 			if d.Exact() {
 				if pl, ok := exactMulti(group, d); ok {
+					applySplit(&pl, group, p.SplitMode, p, d.WorkspaceMiB)
 					return pl, nil
 				}
 			}
@@ -376,15 +387,18 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 				if n == 0 || room < split || d.Exact() {
 					continue
 				}
-				pl := Placement{Level: LevelMultiDevice, Partition: Partition{Kind: "layer"}, OffloadLayers: -1, Fraction: 1}
+				pl := Placement{Level: LevelMultiDevice, OffloadLayers: -1, Fraction: 1}
+				var used []Room
 				for _, g := range group[:n+1] {
 					if g.FreeMiB <= d.WorkspaceMiB {
 						continue
 					}
+					used = append(used, g)
 					pl.Partition.Devices = append(pl.Partition.Devices, g.Name)
 					pl.Partition.Ratios = append(pl.Partition.Ratios, g.FreeMiB-d.WorkspaceMiB)
 				}
 				if len(pl.Partition.Devices) > 1 {
+					pl.Partition.Kind, pl.Reason = ChooseSplit(used, p.SplitMode, p.Links, p.NoTensor)
 					pl.Shares = Shares(split, d.WorkspaceMiB, pl.Partition.Ratios)
 					return pl, nil
 				}
@@ -404,10 +418,10 @@ func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 	}
 	var lower *Placement
 	if p.allows(LevelOffload) {
-		if off, ok := offload(rooms, backends, d, multi, false); ok {
+		if off, ok := offload(rooms, backends, d, multi, false, p); ok {
 			lower = &off
 		} else if evict == nil {
-			if _, ok := offload(rooms, backends, d, multi, true); ok {
+			if _, ok := offload(rooms, backends, d, multi, true, p); ok {
 				evict = best
 			}
 		}
@@ -511,6 +525,29 @@ func layout(group []Room, d Demand, n int) (names []string, ratios, shares []uin
 	return names, ratios, shares, ok
 }
 
+// applySplit resolves the split mode of a multi-device placement built for a
+// layer split. A row or tensor split cuts every layer by the ratios instead
+// of assigning whole layers, so the device shares become proportional.
+func applySplit(pl *Placement, group []Room, mode string, p Policy, workspace uint64) {
+	if len(pl.Partition.Devices) < 2 {
+		return
+	}
+	var used []Room
+	for _, name := range pl.Partition.Devices {
+		if i := slices.IndexFunc(group, func(r Room) bool { return r.Name == name }); i >= 0 {
+			used = append(used, group[i])
+		}
+	}
+	pl.Partition.Kind, pl.Reason = ChooseSplit(used, mode, p.Links, p.NoTensor)
+	if pl.Partition.Kind != SplitLayer && len(pl.Shares) == len(pl.Partition.Ratios) {
+		var total uint64
+		for _, s := range pl.Shares {
+			total += s - min(s, workspace)
+		}
+		pl.Shares = Shares(total, workspace, pl.Partition.Ratios)
+	}
+}
+
 // exactMulti tries growing prefixes of one backend's group, sorted by free
 // memory, for a full offload with exact layer sizes.
 func exactMulti(group []Room, d Demand) (Placement, bool) {
@@ -577,8 +614,10 @@ func backendGroup(rooms []Room, backend string, skipAvoid bool, avoid []string) 
 // offload finds the partial offload holding the most layers. Fixed weights,
 // the whole KV cache and a workspace per device stay on the devices, as the
 // ledger charges them; only layer weights move to the host. Ties prefer
-// fewer devices. empty evaluates rooms as if the devices were empty.
-func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Placement, bool) {
+// fewer devices. empty evaluates rooms as if the devices were empty. A
+// multi-device offload keeps layer split unless the policy explicitly asks
+// for row or tensor: auto only weighs full placements.
+func offload(rooms []Room, backends []string, d Demand, multi, empty bool, p Policy) (Placement, bool) {
 	if d.LayerMiB == 0 {
 		return Placement{}, false
 	}
@@ -595,6 +634,11 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Plac
 		}
 		if d.Exact() {
 			if pl, ok := exactOffload(group, d, multi); ok && (!found || pl.Fraction > bestScore) {
+				mode := p.SplitMode
+				if mode == SplitAuto {
+					mode = SplitLayer
+				}
+				applySplit(&pl, group, mode, p, d.WorkspaceMiB)
 				best, bestScore, found = pl, pl.Fraction, true
 			}
 			continue
@@ -602,6 +646,7 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Plac
 		var room uint64
 		var ratios []uint64
 		var names []string
+		var used []Room
 		for k, g := range group {
 			if k > 0 && !multi {
 				break
@@ -612,6 +657,7 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Plac
 			room += g.FreeMiB - d.WorkspaceMiB
 			ratios = append(ratios, g.FreeMiB-d.WorkspaceMiB)
 			names = append(names, g.Name)
+			used = append(used, g)
 			if room <= d.FixedMiB+d.KVMiB {
 				continue
 			}
@@ -637,7 +683,11 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool) (Plac
 			}
 			pl.HostMiB = d.LayerMiB - min(layered, d.LayerMiB)
 			if len(names) > 1 {
-				pl.Partition.Kind = "layer"
+				mode := p.SplitMode
+				if mode == SplitAuto {
+					mode = SplitLayer
+				}
+				pl.Partition.Kind, pl.Reason = ChooseSplit(used, mode, p.Links, p.NoTensor)
 				pl.Partition.Ratios = slices.Clone(ratios)
 			}
 			pl.Shares = Shares(layered+d.FixedMiB+d.KVMiB, d.WorkspaceMiB, ratios)

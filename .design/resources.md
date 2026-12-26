@@ -164,9 +164,23 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **验证**　internal/placement 的 TestPlanTiers、TestPlanPartialOffload、TestPlanOffloadNeedsEviction 用假设备覆盖各档位、异构容量、副本避让、分层、后端隔离、驱逐优先与降档（vdevice 落地后切换到它）。TestPlace 检查候选过滤、账本限额、行切分、部分卸载、显式深度与 CPU 降级。TestManagerAutoPlacement 验证显式优先、估算与测量记录、无可释放实例时降为部分卸载、释放空闲实例后全量放置，以及超大模型降档而不驱逐他人。设置 TINGLY_TEST_DEVICES=1、YZMA_LIB、TINGLY_QWEN 后运行 TestAutoPlacementCheckpoint 输出实卡的估算与测量。异构多卡的实机验证尚未完成。
 
-## 行切分
+## 切分模式
 
-llama.cpp 提供 SplitModeRow，把矩阵按行分到多张卡。placement.splitMode、-split-mode 和 CPUOptions.SplitMode 可以选择 layer 或 row，比例数组含义不变。单卡显式指定 row 会被拒绝，自动选卡只选中一张卡时忽略 row。Infer 只传递 llama.cpp 已有的模式，不自行实现张量并行，拓扑感知优化也不在本次范围内。TestLayers 检查参数映射，实卡吞吐和显存分布待测。
+多卡实例的切分方式映射到 llama.cpp b13368 的 `llama_split_mode`：`layer`（默认，整层连同 KV 按比例分到各卡，单流每段只过一次卡间边界）、`row`（旧的按行切分，依赖后端的 split buffer，b13368 只有 CUDA 与 SYCL 提供，其他后端上 llama.cpp 静默按层切）、`tensor`（b13368 新增的张量并行：把设备组包装成一个 meta 设备，每层在所有卡上同时计算、每块做归约，`tensor_split` 给出各卡的切片比例）。`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`、`row`、`tensor` 或 `auto`；比例数组含义不变。
+
+**规则**（[split.go](../internal/placement/split.go) `ChooseSplit`，自动选卡、`plan` 与 setup 共用）：
+
+- `layer` 总是有效，也是默认值。用户明确声明“layer 保持默认”，`auto` 必须显式开启。
+- `row` 要求整组都在 CUDA/SYCL 上，否则按 `layer` 放置并在 `placement.reason` 写明原因；显式设备同样如此：llama 后端在其他后端上直接用 layer（与 llama.cpp 的静默行为一致），`Engine.SplitMode` 回报实际模式，状态里的 `split_mode` 与 `reason` 随之更正。
+- `tensor` 要求同一后端，且模型能被 llama.cpp 按张量切：b13368 的 `llm_arch_supports_sm_tensor` 拒绝 47 个架构（deepseek2、olmoe、mamba、nemotron_h 等，名单见 `tensorUnsupported`），带 `prism.hadamard.version` 的折叠权重也被拒绝。自动选卡遇到这些模型退回 `layer` 并写原因；显式设备加 `tensor` 时在加载前报 ErrUnsupported，而不是让 llama.cpp 在加载中途抛错。
+- `auto` 只在 `tensor` 有效、卡相同（描述一致、容量相差不超过 15%）且每对卡之间都有快速链路（NVLink、XGMI 或不低于 50 GB/s）时选 `tensor`，其余选 `layer`。PCIe 上每块两次归约的同步延迟通常抵消并行读权重的收益（[模式调研](../.research/multi-device-modes.md)），异构卡则每层等最慢的成员。`auto` 不自动选 `row`：b13368 中 `tensor` 是 row 的后继，row 只保留给显式请求。
+- 单卡永不切分；部分卸载的多卡组在 `auto` 下保持 `layer`，显式 `row`/`tensor` 原样传递（n_gpu_layers 计入 meta 设备上的层）。
+
+**链路来源**：vdevice 实例读模拟拓扑的链路；CUDA 设备读一次 `nvidia-smi topo -m`（`NV#` 记为 nvlink，PIX/PXB/PHB/NODE/SYS 记为 pcie），按 nvidia-smi 序号映射到 `CUDA<i>`，并按数字形式的 `CUDA_VISIBLE_DEVICES` 重新编号，UUID 形式则放弃映射。nvidia-smi 序号与 CUDA 默认的“最快优先”顺序只在相同型号的卡上一致，而 `auto` 只会在相同型号的卡上选 `tensor`，所以这个假设不影响结论。其他后端没有链路信息，`auto` 保持 `layer`。
+
+**观测**：`Status.placement` 的 `split_mode` 是实际传给 llama.cpp 的模式，`reason` 解释 `auto` 的选择或显式请求的回退；`tingly_infer_placement_info{level,split_mode}` 指标给出同样的信息。
+
+**代价与验证**：显存份额沿用按比例的估算，tensor 的镜像小张量（norm 等）忽略不计。sim 引擎把 row/tensor 的设备段并成一个并行阶段，加上每层两次（row 记四次）归约的链路时间，NVLink 双 3090 上 tensor 解码快于 layer、增益大于 PCIe 双 4090（TestTensorSplitCost、TestVDeviceAutoSplitMode）。internal/placement 的 TestChooseSplit、TestSplitModesOnProfiles、TestParseNvidiaTopo 覆盖规则，llamacpp 的 TestApplyOwnPlacement 覆盖参数映射。实卡吞吐与显存分布需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
 
 ## 容量规划
 

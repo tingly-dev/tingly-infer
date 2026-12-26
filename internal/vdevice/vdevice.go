@@ -194,3 +194,27 @@ func OpenWorker(ref string, life int) (*vdevice.Sim, error) {
 	shared.sims[ref] = s
 	return s, nil
 }
+
+// Links lists the simulated interconnects between one node's devices ("" is
+// the first) under their engine names, for the split-mode rules.
+func Links(sim *vdevice.Sim, node string) []placement.Link {
+	topo := sim.Topology()
+	if node == "" && len(topo.Nodes) > 0 {
+		node = topo.Nodes[0].ID
+	}
+	names := map[string]string{}
+	for _, d := range topo.Devices {
+		if d.Node == node && d.Kind != vdevice.KindCPU {
+			names[d.ID] = d.Name
+		}
+	}
+	var out []placement.Link
+	for _, l := range topo.Links {
+		a, okA := names[l.A]
+		b, okB := names[l.B]
+		if okA && okB {
+			out = append(out, placement.Link{A: a, B: b, Kind: l.Kind, Bandwidth: l.Bandwidth})
+		}
+	}
+	return out
+}
