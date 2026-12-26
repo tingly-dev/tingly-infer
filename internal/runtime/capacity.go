@@ -84,6 +84,10 @@ type CapacityEstimate struct {
 	// WorkspaceMiBPerContext is ComputeMiB for this model and context.
 	WorkspaceMiBPerContext uint64 `json:"workspace_mib_per_context"`
 	TotalMiB               uint64 `json:"total_mib"`
+	// KVHost is set when the KV cache stays in host memory (KVPlacement
+	// host with device offload): the KV counts in TotalBytes but not in
+	// TotalMiB or any device's share.
+	KVHost bool `json:"kv_host,omitempty"`
 
 	weights       *model.Weights // exact per-layer sizes, nil for "file"
 	offloadLayers int            // the n_gpu_layers WeightBytes covers; <0 all
@@ -174,7 +178,13 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 		workspace = WorkspaceMiB
 	}
 	workspaceBytes := workspace << 20 * uint64(contexts)
+	kvHost := o.KVPlacement == KVPlacementHost && o.OffloadLayers != 0
+	deviceKV := perSlotMiB * uint64(contexts)
+	if kvHost {
+		deviceKV = 0
+	}
 	return CapacityEstimate{
+		KVHost:                 kvHost,
 		HostWeightBytes:        hostBytes,
 		WeightSource:           source,
 		WorkspaceMiBPerContext: workspace,
@@ -197,7 +207,7 @@ func EstimateCapacity(fileBytes uint64, spec model.Spec, o CPUOptions) CapacityE
 		KVMiBPerSlot:           perSlotMiB,
 		KVMiB:                  perSlotMiB * uint64(contexts),
 		WorkspaceMiB:           workspace * uint64(contexts),
-		TotalMiB:               weightsMiB + perSlotMiB*uint64(contexts) + workspace*uint64(contexts),
+		TotalMiB:               weightsMiB + deviceKV + workspace*uint64(contexts),
 	}
 }
 
@@ -284,11 +294,14 @@ func DeviceParts(c CapacityEstimate, ratios []uint64) (weights []uint64, kv []fl
 			weights[i] = w[i] + ceilDiv(fixed*ratios[i], sum)
 			kv[i] = float64(one[i]-w[i]) / float64(1<<20) * scale
 		}
-		return weights, kv
+	} else {
+		for i, r := range ratios {
+			weights[i] = ceilDiv(c.WeightsMiB*r, sum)
+			kv[i] = float64(r) / float64(sum)
+		}
 	}
-	for i, r := range ratios {
-		weights[i] = ceilDiv(c.WeightsMiB*r, sum)
-		kv[i] = float64(r) / float64(sum)
+	if c.KVHost {
+		clear(kv)
 	}
 	return weights, kv
 }
@@ -300,6 +313,16 @@ func DeviceParts(c CapacityEstimate, ratios []uint64) (weights []uint64, kv []fl
 // depth n keeps only the output layer and the last n-1 repeating layers (and
 // their KV), so a full placement of the demand is exactly that offload.
 func Demand(c CapacityEstimate, blocks uint64) placement.Demand {
+	d := layerDemand(c, blocks)
+	if c.KVHost {
+		d.HostMiB += d.KVMiB
+		d.KVMiB = 0
+	}
+	return d
+}
+
+// layerDemand is Demand with the KV on the devices.
+func layerDemand(c CapacityEstimate, blocks uint64) placement.Demand {
 	fixed := mib(c.ProjectorBytes + c.AdapterBytes)
 	if w := c.weights; w != nil {
 		all := w.BlockBytes()

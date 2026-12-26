@@ -369,3 +369,27 @@ func TestHostExpertsCost(t *testing.T) {
 		}
 	})
 }
+
+// TestKVOnHostCost: with the KV cache on the host a long-context decode
+// step is slower than with the cache on the card.
+func TestKVOnHostCost(t *testing.T) {
+	spec := fixtureSpec(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+		step := func(cfg Config) time.Duration {
+			e := load(t, s, spec, cfg)
+			defer e.Close()
+			start := time.Now()
+			if _, err := e.Chat.Decode(t.Context(), prompt(1000), 8, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(start)
+		}
+		gb := uint64(1 << 30)
+		device := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}})
+		host := step(Config{Devices: []string{"CUDA0"}, Shares: []uint64{gb}, KVOnHost: true})
+		if host <= device {
+			t.Fatalf("host KV %v should be slower than device KV %v", host, device)
+		}
+	})
+}

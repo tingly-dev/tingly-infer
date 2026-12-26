@@ -37,6 +37,10 @@ type workload struct {
 	// of weights (CPU experts of offloaded layers). Like the rest of the
 	// model they are read whole: the roofline treats MoE as dense.
 	hostExperts, hostBW float64
+	// kvHost keeps the KV cache and the attention on the CPU (hostBW,
+	// hostFlops).
+	kvHost    bool
+	hostFlops float64
 }
 
 // hostTime is the CPU's serial share of a step for host-resident experts.
@@ -152,20 +156,30 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 	slices.SortFunc(lanes, func(a, b lane) int {
 		return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.past, b.past), cmp.Compare(boolInt(a.decode), boolInt(b.decode)))
 	})
-	var tokens, kvRead, comp float64
+	var tokens, kvRead, comp, attn float64
 	for _, l := range lanes {
 		nf, pf := float64(l.n), float64(l.past)
 		tokens += nf
 		if l.decode {
 			kvRead += w.kv * pf
-			comp += w.flops + w.attn*pf
+			comp += w.flops
+			attn += w.attn * pf
 		} else {
-			comp += nf*w.flops + w.attn*nf*(pf+nf/2)
+			comp += nf * w.flops
+			attn += w.attn * nf * (pf + nf/2)
 		}
 	}
+	host := w.hostTime()
+	if w.kvHost {
+		// The KV cache and the attention over it run on the CPU, serially
+		// with the device stage.
+		host += max(kvRead/w.hostBW, attn/w.hostFlops)
+		kvRead, attn = 0, 0
+	}
+	comp += attn
 	// Row/tensor members run in parallel and pay their reductions for every
 	// token of the step (stages).
-	return seconds(w.hostTime() + stages(segs, func(s segment) float64 {
+	return seconds(host + stages(segs, func(s segment) float64 {
 		return max((w.weights+kvRead)*s.frac/s.bw, comp*s.frac/s.flops)
 	}, func(s segment) float64 {
 		return s.syncs * (tokens*w.act/s.syncBW + s.syncLt.Seconds())

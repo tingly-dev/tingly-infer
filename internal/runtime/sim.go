@@ -97,6 +97,12 @@ func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOp
 			return sim.Config{}, opts, err
 		}
 		cfg.HostExpertBytes = min(tensors.HostBytes, cfg.HostBytes)
+		if opts.KVPlacement == KVPlacementHost {
+			kv := opts
+			kv.KVPlacement = ""
+			cfg.KVOnHost = true
+			cfg.HostBytes += estimateDemand(size, spec, kv).KVMiB << 20
+		}
 	}
 	shares := deviceShares(d, ratios, len(devices))
 	for i := range devices {

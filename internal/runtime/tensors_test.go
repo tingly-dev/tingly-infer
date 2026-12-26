@@ -240,3 +240,48 @@ func TestTensorRuleValidation(t *testing.T) {
 		t.Fatal(got.CPUExperts, p, err)
 	}
 }
+
+// TestKVPlacementHost: the host KV cache leaves the device demand, so a
+// model that overflows one card with its KV fits it whole; status reports
+// the KV on the host; validation needs device offload.
+func TestKVPlacementHost(t *testing.T) {
+	spec := model.Spec{KV: model.KVGeometry{Blocks: 32, KVHeads: 8, KeyLength: 128, ValueLength: 128}}
+	o := CPUOptions{Backend: "llama", OffloadLayers: -1, Context: 8192, Parallel: 4}
+	gpus := []llamacpp.Device{{Name: "CUDA0", Backend: "CUDA", FreeBytes: 12 * gib, TotalBytes: 12 * gib}}
+	d := estimateDemand(9*gib, spec, o)
+	if d.KVMiB < 2048 {
+		t.Fatalf("fixture KV too small: %+v", d)
+	}
+	if _, p, err := place(gpus, nil, nil, nil, 9*gib, spec, o, tensorDemand{}, false); err != nil || p.Level == placement.LevelDevice {
+		t.Fatal("device KV should not fit one card", p, err)
+	}
+	o.KVPlacement = KVPlacementHost
+	got, p, err := place(gpus, nil, nil, nil, 9*gib, spec, o, tensorDemand{}, false)
+	if err != nil || p.Level != placement.LevelDevice || got.KVPlacement != KVPlacementHost {
+		t.Fatal(got.KVPlacement, p, err)
+	}
+	if h := estimateDemand(9*gib, spec, o); h.KVMiB != 0 || h.HostMiB < d.KVMiB {
+		t.Fatalf("%+v", h)
+	}
+	if !o.config().KVOnHost {
+		t.Fatal("backend flag")
+	}
+	c := EstimateCapacity(9*gib, spec, o)
+	if !c.KVHost || c.TotalMiB != c.WeightsMiB+c.WorkspaceMiB || c.TotalBytes < c.KVBytes {
+		t.Fatalf("capacity %+v", c)
+	}
+	if _, kv := DeviceParts(c, []uint64{1, 1}); kv[0] != 0 || kv[1] != 0 {
+		t.Fatal("device KV share", kv)
+	}
+	if n, limited := FitCapacity(c, nil, []uint64{12 * 1024}, 1); n < 1 || limited != "token positions" {
+		t.Fatal(n, limited)
+	}
+	cpu := CPUOptions{Backend: "llama", Library: "/l", Context: 512, KVPlacement: KVPlacementHost}
+	if _, err := cpu.resolve(ownSpec()); err == nil {
+		t.Fatal("host KV without offload accepted")
+	}
+	bad := CPUOptions{Backend: "llama", Library: "/l", Context: 512, OffloadLayers: -1, KVPlacement: "disk"}
+	if _, err := bad.resolve(ownSpec()); err == nil {
+		t.Fatal("unknown KV placement accepted")
+	}
+}

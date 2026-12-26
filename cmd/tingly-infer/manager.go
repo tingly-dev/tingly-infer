@@ -23,6 +23,7 @@ type placement struct {
 	// CPUExperts and TensorOverrides keep tensors on the host or a device.
 	CPUExperts      *int                   `json:"cpu_experts"`
 	TensorOverrides []infer.TensorOverride `json:"tensor_overrides"`
+	KV              *string                `json:"kv_placement"`
 }
 
 func (p placement) apply(o *infer.CPUOptions) {
@@ -35,6 +36,7 @@ func (p placement) apply(o *infer.CPUOptions) {
 			o.DeviceBudget = nil
 			o.CPUExperts = 0
 			o.TensorOverrides = nil
+			o.KVPlacement = ""
 		}
 	}
 	if p.Device != nil {
@@ -52,6 +54,9 @@ func (p placement) apply(o *infer.CPUOptions) {
 	}
 	if p.TensorOverrides != nil {
 		o.TensorOverrides = p.TensorOverrides
+	}
+	if p.KV != nil {
+		o.KVPlacement = *p.KV
 	}
 }
 

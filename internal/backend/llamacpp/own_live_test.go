@@ -105,3 +105,29 @@ func TestOwnBindingBuiltinTemplateLive(t *testing.T) {
 		t.Fatalf("generation through the built-in renderer: %+v", result)
 	}
 }
+
+// TestOwnKVPlacementLive checks the context parameters a device-resident
+// model asks for: KQV (and the KV cache) offloaded by default, kept on the
+// host with KVOnHost, and both off for a CPU load.
+func TestOwnKVPlacementLive(t *testing.T) {
+	libPath := os.Getenv("YZMA_LIB")
+	if libPath == "" {
+		t.Skip("set YZMA_LIB")
+	}
+	lib, err := OpenLibrary(libPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offload, kvHost, kqv, op bool
+	}{{true, false, true, true}, {true, true, false, true}, {false, false, false, false}} {
+		m := &ownModel{lib: lib, window: 512, offload: tc.offload, kvHost: tc.kvHost}
+		p, err := m.contextParams(1, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.OffloadKQV != tc.kqv || p.OpOffload != tc.op {
+			t.Errorf("%+v: offload_kqv=%v op_offload=%v", tc, p.OffloadKQV, p.OpOffload)
+		}
+	}
+}

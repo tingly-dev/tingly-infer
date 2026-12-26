@@ -120,7 +120,7 @@ func (m *ownModel) embedSeqs(ctx context.Context, seqs [][]int32, total, maxLen 
 	// A device-resident model also keeps KQV and host ops
 	// on the device. A CPU load leaves both off so a GPU-capable build cannot
 	// move work the device account is not tracking.
-	p.OffloadKQV = m.offload
+	p.OffloadKQV = m.offload && !m.kvHost
 	p.OpOffload = m.offload
 	lease, err := m.account.Contexts(units)
 	if err != nil {

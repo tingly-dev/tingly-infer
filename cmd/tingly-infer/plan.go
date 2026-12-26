@@ -678,6 +678,9 @@ func textDevices(c runtimepkg.CapacityEstimate, views []deviceView, ratios []uin
 			weightBytes = (weightsMiB[i] - min(fixedMiB, weightsMiB[i])) << 20
 			kvPart = func(n uint64) uint64 { return uint64(float64(n)*kvShare[i] + 0.999999) }
 		}
+		if c.KVHost {
+			kvPart = func(uint64) uint64 { return 0 }
+		}
 		totalBytes := weightBytes + part(c.ProjectorBytes+c.AdapterBytes) + kvPart(c.KVBytesPerSlot)*uint64(c.Contexts) + c.WorkspaceBytes
 		out = append(out, planDevice{
 			Name:            v.Name,

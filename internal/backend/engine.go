@@ -35,7 +35,10 @@ type Config struct {
 	SplitMode string // "", "layer", "row" or "tensor" for multiple devices
 	// TensorOverrides place matching weights on a device buffer, first
 	// match wins: Device is an engine device name or "CPU" (host memory).
-	TensorOverrides                               []TensorOverride
+	TensorOverrides []TensorOverride
+	// KVOnHost keeps the KV cache and the attention (KQV) ops in host
+	// memory while layers are offloaded (llama.cpp offload_kqv = false).
+	KVOnHost                                      bool
 	OffloadLayers, Parallel, Context, BatchTokens int
 	Adapters                                      []LoRA
 	Batch, PrefixCache                            bool

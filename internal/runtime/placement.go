@@ -44,14 +44,19 @@ type PlacementStatus struct {
 	// HostMiB estimates weights kept in host memory by partial offload, CPU
 	// experts or CPU tensor overrides; CPUExperts is the resolved
 	// CPUOptions.CPUExperts (-1 every expert).
-	HostMiB    uint64            `json:"host_mib,omitempty"`
-	CPUExperts int               `json:"cpu_experts,omitempty"`
-	Devices    []DevicePlacement `json:"devices"`
+	HostMiB    uint64 `json:"host_mib,omitempty"`
+	CPUExperts int    `json:"cpu_experts,omitempty"`
+	// KVPlacement is "host" when the KV cache stays in host memory; KVMiB
+	// is then its estimate, counted in HostMiB as well.
+	KVPlacement string            `json:"kv_placement,omitempty"`
+	KVMiB       uint64            `json:"kv_mib,omitempty"`
+	Devices     []DevicePlacement `json:"devices"`
 }
 
 // estimateDemand is the planner demand for the resolved options. With an
 // explicit partial offload the checkpoint is already scaled to its layers;
 // with -1 the planner may scale it itself.
+// A host KV cache (KVPlacement host) moves the KV share off the devices.
 func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) placement.Demand {
 	var blocks uint64
 	if o.OffloadLayers == -1 {
@@ -281,7 +286,7 @@ func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []stri
 	case placement.LevelCPU:
 		// Every weight is on the host: tensor rules have nothing to move.
 		o.OffloadLayers, o.Devices, o.Split, o.SplitMode = 0, "", "", ""
-		o.CPUExperts, o.TensorOverrides = 0, nil
+		o.CPUExperts, o.TensorOverrides, o.KVPlacement = 0, nil, ""
 		return o, p, nil
 	case placement.LevelOffload:
 		o.OffloadLayers = p.OffloadLayers
@@ -352,6 +357,12 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	d, host := deviceDemand(path, size, spec, o)
 	p.HostMiB = mib(host)
 	p.CPUExperts = o.CPUExperts
+	if o.KVPlacement == KVPlacementHost {
+		kv := o
+		kv.KVPlacement = ""
+		p.KVPlacement, p.KVMiB = KVPlacementHost, estimateDemand(size, spec, kv).KVMiB
+		p.HostMiB += p.KVMiB
+	}
 	ratios, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers)
 	if err != nil || len(ratios) != len(mem) {
 		ratios = nil

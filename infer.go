@@ -295,6 +295,12 @@ type TensorOverride = runtime.TensorOverride
 // ParseTensorOverride parses the pattern=device form of -override-tensor.
 func ParseTensorOverride(s string) (TensorOverride, error) { return runtime.ParseTensorOverride(s) }
 
+// KV cache placements for CPUOptions.KVPlacement.
+const (
+	KVPlacementDevice = runtime.KVPlacementDevice
+	KVPlacementHost   = runtime.KVPlacementHost
+)
+
 // ValidTensorOverrides checks tensor override rules as CPUOptions does.
 func ValidTensorOverrides(rules []TensorOverride) error { return runtime.ValidTensorOverrides(rules) }
 
