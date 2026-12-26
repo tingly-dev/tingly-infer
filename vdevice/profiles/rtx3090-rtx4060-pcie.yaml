@@ -1,0 +1,28 @@
+# Heterogeneous pair: the small card sits on a x4 slot (S1, heterogeneous).
+name: rtx3090-rtx4060-pcie
+description: RTX 3090 24 GB + RTX 4060 8 GB (x4), 64 GB DDR4
+nodes:
+  - os: linux
+    arch: amd64
+    ram: 64GiB
+    ramReserved: 6GiB
+    memBandwidth: 45GB/s
+    devices:
+      - name: CUDA0
+        stable: "0000:01:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 3090
+        memory: 24GiB
+        reserved: 500MiB
+        memBandwidth: 936GB/s
+        tflops: 71
+      - name: CUDA1
+        stable: "0000:05:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 4060
+        memory: 8GiB
+        reserved: 200MiB
+        memBandwidth: 272GB/s
+        tflops: 15
+links:
+  - {a: CUDA0, b: CUDA1, kind: pcie, bandwidth: 6GB/s, latency: 20us}

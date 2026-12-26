@@ -128,7 +128,7 @@ Deployment(model=X, replicas=2, anti-affinity=node)
 
 ### 3.6 与 vdevice 的接口
 
-vdevice（模拟设备，放在 infer 库，类似 TB 的 vmodel，用于推理模拟与测试验证）由单独的设计负责。本文只约定接口边界：
+vdevice（模拟设备，放在 infer 库，类似 TB 的 vmodel，用于推理模拟与测试验证）由[单独的设计](vdevice.md)负责，V0（设备与内存）已实现。本文只约定接口边界：
 
 - vdevice 是一个 **DeviceProvider**，可以声明任意节点、设备、链路（容量、带宽、延迟、故障注入），拓扑纪元可由测试推进。
 - 规划器、账本、Manager 的放置与驱逐路径对 vdevice 与真实提供者一视同仁，因此多卡、异构、多节点、成员变化都可以在没有硬件的机器上测试。

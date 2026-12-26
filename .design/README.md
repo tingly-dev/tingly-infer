@@ -46,6 +46,7 @@ flowchart TB
 | 首次运行 | [模型目录、安装与体检](setup.md)、[公共 setup API](setup.md#公共-setup-api)、[`setup` 步骤](setup.md#setup)、[`doctor` 分级](setup.md#doctor) | [模型目录与固定摘要](setup.md#模型目录)、[运行时解析与布局](setup.md#运行时解析与目录布局)、[TB 接入](setup.md#tb-接入) |
 | KV 缓存 | [生命周期](lifecycle.md)、[前缀复用](prefix.md)、[终端身份](prefix.md#终端身份) | [缓存隔离](prefix.md#缓存隔离)、[终端会话映射](prefix.md#终端会话映射)、[多副本缓存局部性路由](prefix.md#多副本缓存局部性路由) |
 | 资源管理 | [显存与批处理](resources.md)、[KV 量化](resources.md#kv-量化)、[Metal](metal.md) | [显存预留](resources.md#显存预留)、[按步组批](resources.md#按步组批)、[批内优先级与取消](resources.md#批内优先级与取消)、[KV 量化](resources.md#kv-量化) |
+| 推理模拟 | [vdevice 虚拟设备（实验性）](vdevice.md)、[同类调研](../.research/vdevice-prior-art.md) | [目标与非目标](vdevice.md#2-目标与非目标)、[接入点](vdevice.md#4-接入点)、[决策](vdevice.md#121-决策2026-12-26)、[分阶段](vdevice.md#122-阶段) |
 | 离线批处理 | [批量推理](control.md#批量推理) | [后台优先级、分块与开发入口](control.md#批量推理) |
 | 投机解码 | [受阻的草稿模型调研](speculative.md) | [解阻后的设计](speculative.md#解阻后的设计整理自本次需求尚未实现) |
 | 模型接入 | [模型识别](models.md)、[模板选择与渲染](templates.md) | [模板选择](templates.md#模板选择) |

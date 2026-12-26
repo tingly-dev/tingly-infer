@@ -1,0 +1,43 @@
+# A Linux GPU box, a Mac and a laptop on Ethernet (S3, mixed vendors).
+name: homelab-mixed
+description: Linux 1x RTX 4090 + Mac 64 GB + laptop, 10 GbE / 1 GbE
+nodes:
+  - id: linux
+    os: linux
+    arch: amd64
+    ram: 64GiB
+    ramReserved: 6GiB
+    memBandwidth: 80GB/s
+    devices:
+      - name: CUDA0
+        stable: "0000:01:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 4090
+        memory: 24GiB
+        reserved: 500MiB
+        memBandwidth: 1008GB/s
+        tflops: 165
+  - id: mac
+    os: darwin
+    arch: arm64
+    ram: 64GiB
+    ramReserved: 6GiB
+    memBandwidth: 400GB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M2 Max
+        memory: 48GiB
+        memBandwidth: 400GB/s
+        tflops: 13
+  - id: laptop
+    os: linux
+    arch: amd64
+    ram: 16GiB
+    ramReserved: 4GiB
+    memBandwidth: 50GB/s
+links:
+  - {a: linux, b: mac, kind: ethernet, bandwidth: 1.25GB/s, latency: 100us}
+  - {a: linux, b: laptop, kind: ethernet, bandwidth: 125MB/s, latency: 300us}
+  - {a: mac, b: laptop, kind: ethernet, bandwidth: 125MB/s, latency: 300us}

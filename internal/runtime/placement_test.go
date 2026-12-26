@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +15,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 const gib = 1 << 30
@@ -157,72 +159,95 @@ func TestAutoPlacementPrecedence(t *testing.T) {
 	}
 }
 
-// placementManager loads fake llama endpoints. Free memory follows the
-// estimates of loaded instances, so eviction makes room like a real device.
-type fakeGPUs struct {
-	total map[string]uint64
-	used  map[string]uint64
+// simGPUs serves the Manager's device listing from a simulated cluster and
+// counts enumerations, so tests can check when placement probes devices.
+type simGPUs struct {
+	sim   *vdevice.Sim
+	list  func(string) ([]llamacpp.LlamaGPU, error)
 	calls int
 }
 
-func (f *fakeGPUs) list(string) ([]llamacpp.LlamaGPU, error) {
-	f.calls++
-	var out []llamacpp.LlamaGPU
-	for _, name := range slices.Sorted(func(yield func(string) bool) {
-		for k := range f.total {
-			if !yield(k) {
-				return
-			}
-		}
-	}) {
-		out = append(out, llamacpp.LlamaGPU{Name: name, Backend: "CUDA", FreeBytes: (f.total[name] - f.used[name]) << 20, TotalBytes: f.total[name] << 20})
+func newSimGPUs(t *testing.T, sc vdevice.Scenario) *simGPUs {
+	t.Helper()
+	sim, err := vdevice.New(sc)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out, nil
+	return &simGPUs{sim: sim, list: vdev.LlamaGPUs(sim, "")}
+}
+
+func (g *simGPUs) gpus(lib string) ([]llamacpp.LlamaGPU, error) {
+	g.calls++
+	return g.list(lib)
+}
+
+// cudaCards is one node with the given CUDA cards (GiB, no reservation) whose
+// driver uses 10 percent less than the placement estimate.
+func cudaCards(gibs ...vdevice.Bytes) vdevice.Scenario {
+	node := vdevice.Node{RAM: 64 * vdevice.GiB}
+	for i, g := range gibs {
+		node.Devices = append(node.Devices, vdevice.Device{
+			Name: "CUDA" + strconv.Itoa(i), Backend: "CUDA", Memory: g * vdevice.GiB,
+			Allocator: vdevice.Allocator{Factor: 0.9},
+		})
+	}
+	return vdevice.Scenario{Name: "test-cards", Nodes: []vdevice.Node{node}}
 }
 
 // placementManager registers configs whose Path field is ignored: each ID gets
-// a sparse file of sizes[ID] bytes.
-func placementManager(t *testing.T, gpus *fakeGPUs, sizes map[string]int64, configs ...ModelConfig) *Manager {
+// a sparse file of sizes[ID] bytes. Its fake llama loads charge the simulated
+// devices with the placement estimate, so eviction makes room like a real
+// device and the allocator factor sets the measured-vs-estimated gap.
+func placementManager(t *testing.T, gpus *simGPUs, sizes map[string]int64, configs ...ModelConfig) *Manager {
 	t.Helper()
 	spec := model.Spec{KV: model.KVGeometry{Blocks: 16, KVHeads: 8, KeyLength: 32, ValueLength: 32}}
-	m := &Manager{models: map[string]*service{}, gpus: gpus.list}
+	m := &Manager{models: map[string]*service{}, gpus: gpus.gpus}
+	sim := gpus.sim
 	m.open = func(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {
 		st, err := os.Stat(path)
 		if err != nil {
 			return nil, err
 		}
-		var mem []backend.DeviceMemory
+		id := strings.TrimSuffix(filepath.Base(path), ".gguf")
 		ratios, _ := llamacpp.LayerRatios(o.GPUDevice, o.GPUSplit, o.GPULayers)
 		var sum float32
 		for _, r := range ratios {
 			sum += r
 		}
 		d := estimateDemand(uint64(st.Size()), spec, o)
+		var mem []backend.DeviceMemory
+		var held []*vdevice.Allocation
+		release := func() {
+			for _, a := range held {
+				a.Release()
+			}
+		}
 		names := strings.Split(o.GPUDevice, ",")
 		if o.GPUDevice == "" {
 			names = nil // automatic placement chose the CPU
 		}
 		for i, name := range names {
-			if _, ok := gpus.total[name]; !ok {
-				return nil, errors.New("unknown device " + name)
+			before, _, err := sim.Device(name)
+			if err != nil {
+				release()
+				return nil, err
 			}
-			before := gpus.total[name] - gpus.used[name]
 			share := d.Total()
 			if len(ratios) > 1 {
 				share = demandShare(d, float64(ratios[i]/sum))
 			}
-			// Simulate the driver using 10 percent less than the estimate.
-			gpus.used[name] += share * 9 / 10
-			mem = append(mem, backend.DeviceMemory{Name: name, FreeBefore: before << 20, FreeAfter: (gpus.total[name] - gpus.used[name]) << 20, TotalBytes: gpus.total[name] << 20})
+			a, err := sim.Alloc(name, share<<20, id)
+			if err != nil {
+				release()
+				return nil, err
+			}
+			held = append(held, a)
+			after, _, _ := sim.Device(name)
+			mem = append(mem, backend.DeviceMemory{Name: name, FreeBefore: before.FreeBytes, FreeAfter: after.FreeBytes, TotalBytes: after.TotalBytes})
 		}
 		ep := &endpoint{admission: scheduler.NewAdmission(max(1, o.Parallel), 0, 0), gpuDevice: o.GPUDevice, gpuSplit: o.GPUSplit}
 		ep.placement = placementStatus(path, spec, o, mem)
-		ep.close = func() error {
-			for _, d := range mem {
-				gpus.used[d.Name] -= (d.FreeBefore - d.FreeAfter) >> 20
-			}
-			return nil
-		}
+		ep.close = func() error { release(); return nil }
 		return ep, nil
 	}
 	dir := t.TempDir()
@@ -253,7 +278,7 @@ func placementManager(t *testing.T, gpus *fakeGPUs, sizes map[string]int64, conf
 }
 
 func TestManagerAutoPlacement(t *testing.T) {
-	gpus := &fakeGPUs{total: map[string]uint64{"CUDA0": 8 << 10, "CUDA1": 16 << 10}, used: map[string]uint64{}}
+	gpus := newSimGPUs(t, cudaCards(8, 16))
 	gpuOpts := CPUOptions{Library: "lib", GPULayers: -1, Context: 512, Parallel: 1}
 	explicit := gpuOpts
 	explicit.GPUDevice = "CUDA0"

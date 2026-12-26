@@ -1,0 +1,9 @@
+# A 16 GB laptop without a discrete GPU. Figures are public-spec magnitudes.
+name: cpu-laptop-16g
+description: 16 GB laptop, CPU only
+nodes:
+  - os: linux
+    arch: amd64
+    ram: 16GiB
+    ramReserved: 4GiB
+    memBandwidth: 50GB/s

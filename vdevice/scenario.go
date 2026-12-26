@@ -1,0 +1,387 @@
+package vdevice
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Provider is the device provider name of simulated devices (multi-gpu §3.1).
+const Provider = "vdevice"
+
+// Device kinds. A simulated device reports the kind of the hardware it
+// stands in for; Provider, not Kind, marks it as simulated.
+const (
+	KindGPU     = "gpu"     // discrete GPU with its own memory
+	KindIGPU    = "igpu"    // integrated GPU sharing host memory
+	KindUnified = "unified" // unified memory (Apple Silicon); allocations also use host RAM
+	KindCPU     = "cpu"     // host CPU; every node has an implicit one
+	KindAccel   = "accel"   // other accelerator
+)
+
+// Fault kinds supported by this version. Others in .design/vdevice.md §7
+// (slow links, throttling, worker crashes) arrive with the simulated engine.
+const (
+	FaultDeviceLost    = "device-lost"    // device disappears; its allocations are gone; epoch++
+	FaultDeviceReturn  = "device-return"  // a lost device comes back empty; epoch++
+	FaultOOM           = "oom"            // the next Count allocations on Device fail
+	FaultExternalAlloc = "external-alloc" // another process takes Bytes on Device
+	FaultHostPressure  = "host-pressure"  // another process takes Bytes of host RAM on Node
+)
+
+var faultKinds = []string{FaultDeviceLost, FaultDeviceReturn, FaultOOM, FaultExternalAlloc, FaultHostPressure}
+
+// Scenario is a simulated cluster: nodes with devices, links between them and
+// a fault script. The zero values of optional fields are documented per field.
+type Scenario struct {
+	// Name identifies the scenario in traces and status output.
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
+	// Extends names a built-in profile used as the base. Fields set here
+	// override it: Name, Description and Seed replace; Links replace the
+	// base list when non-empty; Faults are appended. Nodes, when non-empty,
+	// replace the base nodes and drop the base links and faults, which name
+	// base devices.
+	Extends     string `json:"extends,omitempty" yaml:"extends,omitempty"`
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	// Seed feeds every pseudo-random choice, so a scenario is reproducible.
+	Seed   uint64  `json:"seed,omitempty" yaml:"seed,omitempty"`
+	Nodes  []Node  `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Links  []Link  `json:"links,omitempty" yaml:"links,omitempty"`
+	Faults []Fault `json:"faults,omitempty" yaml:"faults,omitempty"`
+}
+
+// Node is one machine running Infer. A single-node scenario may leave ID
+// empty, which means "local".
+type Node struct {
+	ID   string `json:"id,omitempty" yaml:"id,omitempty"`
+	OS   string `json:"os,omitempty" yaml:"os,omitempty"`
+	Arch string `json:"arch,omitempty" yaml:"arch,omitempty"`
+	// RAM is total host memory; RAMReserved is kept by the OS and other
+	// programs. The implicit CPU device offers RAM-RAMReserved.
+	RAM         Bytes `json:"ram" yaml:"ram"`
+	RAMReserved Bytes `json:"ramReserved,omitempty" yaml:"ramReserved,omitempty"`
+	// MemBandwidth is host memory bandwidth, used by CPU segments.
+	MemBandwidth Rate     `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
+	Devices      []Device `json:"devices,omitempty" yaml:"devices,omitempty"`
+}
+
+// Device is one simulated accelerator. Devices are listed in engine order.
+type Device struct {
+	// Name is the engine-visible name, such as CUDA0 or MTL0, unique per node.
+	Name string `json:"name" yaml:"name"`
+	// Stable is the stable identifier (PCI bus ID when the hardware has
+	// one). Empty uses the lower-cased Name. The device ID is
+	// node/vdevice/stable.
+	Stable      string `json:"stable,omitempty" yaml:"stable,omitempty"`
+	Backend     string `json:"backend" yaml:"backend"`
+	Kind        string `json:"kind,omitempty" yaml:"kind,omitempty"` // default gpu
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+	// Memory is the device capacity; Reserved is held by the driver,
+	// display or OS and never allocatable.
+	Memory   Bytes `json:"memory" yaml:"memory"`
+	Reserved Bytes `json:"reserved,omitempty" yaml:"reserved,omitempty"`
+	// MemBandwidth and TFLOPS (dense FP16) drive the timing model of the
+	// simulated engine; they are informational until then.
+	MemBandwidth Rate      `json:"memBandwidth,omitempty" yaml:"memBandwidth,omitempty"`
+	TFLOPS       float64   `json:"tflops,omitempty" yaml:"tflops,omitempty"`
+	Allocator    Allocator `json:"allocator,omitzero" yaml:"allocator,omitempty"`
+}
+
+// Allocator models how much an allocation really costs compared with the
+// request, so estimates and "measured" usage can deliberately disagree.
+type Allocator struct {
+	// Factor scales every request; zero means 1. Below 1 the driver uses
+	// less than estimated, above 1 an estimate undershoots.
+	Factor float64 `json:"factor,omitempty" yaml:"factor,omitempty"`
+	// Overhead is added once per allocation (a context's driver cost).
+	Overhead Bytes `json:"overhead,omitempty" yaml:"overhead,omitempty"`
+}
+
+// Link connects two endpoints: node IDs or device references (see Ref).
+type Link struct {
+	A         string   `json:"a" yaml:"a"`
+	B         string   `json:"b" yaml:"b"`
+	Kind      string   `json:"kind" yaml:"kind"` // same-memory, nvlink, pcie, tb-rdma, tb-ip, ethernet, wifi, wan
+	Bandwidth Rate     `json:"bandwidth,omitempty" yaml:"bandwidth,omitempty"`
+	Latency   Duration `json:"latency,omitempty" yaml:"latency,omitempty"`
+}
+
+// Fault is one scripted event. Exactly one trigger, At or AfterAllocs, must
+// be set in a scenario; Sim.Inject ignores triggers and applies at once.
+type Fault struct {
+	Kind string `json:"kind" yaml:"kind"`
+	// Device is a device reference for device faults; Node selects the
+	// node for host-pressure (empty means the first node).
+	Device string `json:"device,omitempty" yaml:"device,omitempty"`
+	Node   string `json:"node,omitempty" yaml:"node,omitempty"`
+	// At fires the fault this long after the Sim was created.
+	At *Duration `json:"at,omitempty" yaml:"at,omitempty"`
+	// AfterAllocs fires the fault once this many allocation attempts have
+	// been made (on Device when set, otherwise on any device).
+	AfterAllocs int `json:"afterAllocs,omitempty" yaml:"afterAllocs,omitempty"`
+	// For reverts device-lost, external-alloc and host-pressure after this
+	// long. Zero keeps the fault in effect.
+	For Duration `json:"for,omitempty" yaml:"for,omitempty"`
+	// Bytes is the amount taken by external-alloc and host-pressure.
+	Bytes Bytes `json:"bytes,omitempty" yaml:"bytes,omitempty"`
+	// Count is the number of failing allocations for oom; zero means 1.
+	Count int `json:"count,omitempty" yaml:"count,omitempty"`
+}
+
+// Load parses a YAML (or JSON) scenario, resolves Extends and validates it.
+// Unknown fields are errors.
+func Load(data []byte) (Scenario, error) { return load(data, true) }
+
+func load(data []byte, extends bool) (Scenario, error) {
+	var s Scenario
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&s); err != nil {
+		if errors.Is(err, io.EOF) {
+			return Scenario{}, errors.New("vdevice: empty scenario")
+		}
+		return Scenario{}, fmt.Errorf("vdevice: %w", err)
+	}
+	if s.Extends != "" && !extends {
+		return Scenario{}, errors.New("vdevice: a built-in profile must not extend another")
+	}
+	if s.Extends != "" {
+		base, err := Profile(s.Extends)
+		if err != nil {
+			return Scenario{}, err
+		}
+		s = s.over(base)
+	}
+	if err := s.Validate(); err != nil {
+		return Scenario{}, err
+	}
+	return s, nil
+}
+
+// LoadFile reads a scenario file, or a built-in profile when path names one
+// (see Profiles) and no such file exists.
+func LoadFile(path string) (Scenario, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) && slices.Contains(Profiles(), path) {
+		return Profile(path)
+	}
+	if err != nil {
+		return Scenario{}, fmt.Errorf("vdevice: %w", err)
+	}
+	return Load(data)
+}
+
+// over applies s on top of base.
+func (s Scenario) over(base Scenario) Scenario {
+	out := base
+	out.Extends = s.Extends
+	if s.Name != "" {
+		out.Name = s.Name
+	}
+	if s.Description != "" {
+		out.Description = s.Description
+	}
+	if s.Seed != 0 {
+		out.Seed = s.Seed
+	}
+	baseFaults := slices.Clone(base.Faults)
+	if len(s.Nodes) > 0 {
+		// The base links and faults name the base devices.
+		out.Nodes, out.Links, baseFaults = s.Nodes, nil, nil
+	}
+	if len(s.Links) > 0 {
+		out.Links = s.Links
+	}
+	out.Faults = append(baseFaults, s.Faults...)
+	return out
+}
+
+// NodeID returns the effective ID of node i ("local" for an unnamed single node).
+func (s Scenario) NodeID(i int) string {
+	if s.Nodes[i].ID == "" {
+		return "local"
+	}
+	return s.Nodes[i].ID
+}
+
+// StableID returns the effective stable identifier of d.
+func (d Device) StableID() string {
+	if d.Stable != "" {
+		return d.Stable
+	}
+	return strings.ToLower(d.Name)
+}
+
+// DeviceID is the multi-gpu device ID shape node/provider/stable-id.
+func DeviceID(node, stable string) string { return node + "/" + Provider + "/" + stable }
+
+// CPUName is the engine name of every node's implicit CPU device.
+const CPUName = "CPU"
+
+type devRef struct {
+	node, dev int // dev == -1 is the implicit CPU device
+}
+
+// resolve finds a device by full ID, node/name, node/stable, or a bare name
+// or stable ID that is unique across the scenario.
+func (s Scenario) resolve(ref string) (devRef, error) {
+	var hits []devRef
+	add := func(r devRef) {
+		if !slices.Contains(hits, r) {
+			hits = append(hits, r)
+		}
+	}
+	for n := range s.Nodes {
+		node := s.NodeID(n)
+		match := func(name, stable string) bool {
+			return ref == DeviceID(node, stable) || ref == node+"/"+name || ref == node+"/"+stable || ref == name || ref == stable
+		}
+		if match(CPUName, "cpu") {
+			add(devRef{n, -1})
+		}
+		for d, dev := range s.Nodes[n].Devices {
+			if match(dev.Name, dev.StableID()) {
+				add(devRef{n, d})
+			}
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return devRef{}, fmt.Errorf("vdevice: unknown device %q", ref)
+	case 1:
+		return hits[0], nil
+	}
+	return devRef{}, fmt.Errorf("vdevice: device %q is ambiguous; use node/name or the full ID", ref)
+}
+
+func (s Scenario) nodeIndex(id string) (int, error) {
+	if id == "" {
+		return 0, nil
+	}
+	for n := range s.Nodes {
+		if s.NodeID(n) == id {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("vdevice: unknown node %q", id)
+}
+
+// Validate reports the first inconsistency in the scenario.
+func (s Scenario) Validate() error {
+	if len(s.Nodes) == 0 {
+		return errors.New("vdevice: scenario needs at least one node")
+	}
+	nodes := map[string]bool{}
+	ids := map[string]bool{}
+	for n, node := range s.Nodes {
+		id := s.NodeID(n)
+		if node.ID == "" && len(s.Nodes) > 1 {
+			return errors.New("vdevice: every node needs an id in a multi-node scenario")
+		}
+		if strings.Contains(id, "/") || nodes[id] {
+			return fmt.Errorf("vdevice: node id %q is duplicate or contains '/'", id)
+		}
+		nodes[id] = true
+		if node.RAM == 0 || node.RAMReserved >= node.RAM {
+			return fmt.Errorf("vdevice: node %s needs ram above ramReserved", id)
+		}
+		names := map[string]bool{CPUName: true}
+		ids[DeviceID(id, "cpu")] = true
+		for _, d := range node.Devices {
+			where := id + "/" + d.Name
+			if d.Name == "" || strings.Contains(d.Name, "/") || names[d.Name] {
+				return fmt.Errorf("vdevice: device %q on node %s: name empty, duplicate, reserved or contains '/'", d.Name, id)
+			}
+			names[d.Name] = true
+			full := DeviceID(id, d.StableID())
+			if strings.Contains(d.StableID(), "/") || ids[full] {
+				return fmt.Errorf("vdevice: device %s: stable id %q duplicate or contains '/'", where, d.StableID())
+			}
+			ids[full] = true
+			switch d.Kind {
+			case "", KindGPU, KindIGPU, KindUnified, KindAccel:
+			default:
+				return fmt.Errorf("vdevice: device %s: kind %q not one of gpu, igpu, unified, accel (cpu is implicit)", where, d.Kind)
+			}
+			if d.Backend == "" {
+				return fmt.Errorf("vdevice: device %s needs a backend", where)
+			}
+			if d.Memory == 0 || d.Reserved >= d.Memory {
+				return fmt.Errorf("vdevice: device %s needs memory above reserved", where)
+			}
+			if d.Allocator.Factor < 0 || d.TFLOPS < 0 || d.MemBandwidth < 0 {
+				return fmt.Errorf("vdevice: device %s: negative allocator factor, tflops or bandwidth", where)
+			}
+		}
+	}
+	for i, l := range s.Links {
+		for _, end := range []string{l.A, l.B} {
+			if nodes[end] {
+				continue
+			}
+			if _, err := s.resolve(end); err != nil {
+				return fmt.Errorf("vdevice: link %d: %w", i, err)
+			}
+		}
+		if l.A == l.B || l.Kind == "" || l.Bandwidth < 0 || l.Latency < 0 {
+			return fmt.Errorf("vdevice: link %d (%s-%s) needs distinct ends, a kind and nonnegative bandwidth and latency", i, l.A, l.B)
+		}
+	}
+	for i, f := range s.Faults {
+		if err := s.checkFault(f); err != nil {
+			return fmt.Errorf("vdevice: fault %d: %w", i, err)
+		}
+		if (f.At != nil) == (f.AfterAllocs > 0) {
+			return fmt.Errorf("vdevice: fault %d (%s) needs exactly one trigger: at or afterAllocs", i, f.Kind)
+		}
+		if f.At != nil && *f.At < 0 {
+			return fmt.Errorf("vdevice: fault %d: negative at", i)
+		}
+	}
+	return nil
+}
+
+// checkFault validates a fault without its trigger.
+func (s Scenario) checkFault(f Fault) error {
+	if !slices.Contains(faultKinds, f.Kind) {
+		return fmt.Errorf("kind %q not supported (supported: %s)", f.Kind, strings.Join(faultKinds, ", "))
+	}
+	if f.For < 0 || f.Count < 0 || f.AfterAllocs < 0 {
+		return errors.New("negative for, count or afterAllocs")
+	}
+	if f.Kind == FaultHostPressure {
+		if f.Device != "" {
+			return errors.New("host-pressure takes node, not device")
+		}
+		if _, err := s.nodeIndex(f.Node); err != nil {
+			return err
+		}
+		if f.Bytes == 0 {
+			return errors.New("host-pressure needs bytes")
+		}
+		return nil
+	}
+	if f.Device == "" || f.Node != "" {
+		return fmt.Errorf("%s takes device, not node", f.Kind)
+	}
+	r, err := s.resolve(f.Device)
+	if err != nil {
+		return err
+	}
+	if r.dev < 0 && f.Kind != FaultOOM {
+		return fmt.Errorf("%s does not apply to the CPU device; use host-pressure", f.Kind)
+	}
+	if f.Kind == FaultExternalAlloc && f.Bytes == 0 {
+		return errors.New("external-alloc needs bytes")
+	}
+	if f.For != 0 && (f.Kind == FaultOOM || f.Kind == FaultDeviceReturn) {
+		return fmt.Errorf("%s does not take for", f.Kind)
+	}
+	return nil
+}

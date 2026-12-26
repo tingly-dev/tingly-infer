@@ -1,0 +1,18 @@
+# One 8 GB card plus a large host: the single GPU + CPU offload case (S4).
+name: rtx4060-8g-32g
+description: 1x RTX 4060 8 GB, 32 GB DDR5
+nodes:
+  - os: linux
+    arch: amd64
+    ram: 32GiB
+    ramReserved: 4GiB
+    memBandwidth: 70GB/s
+    devices:
+      - name: CUDA0
+        stable: "0000:01:00.0"
+        backend: CUDA
+        description: NVIDIA GeForce RTX 4060
+        memory: 8GiB
+        reserved: 300MiB
+        memBandwidth: 272GB/s
+        tflops: 15
