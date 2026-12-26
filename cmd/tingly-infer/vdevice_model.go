@@ -26,13 +26,14 @@ import (
 // mac1/MTL0,mac2/MTL0`. Nothing is loaded or allocated.
 func runVDevicePredict(args []string, out io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: tingly-infer vdevice predict <profile|scenario.yaml> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,...|all|cpu] [-split 3,1] [-offload-layers N] [-prompt 512] [-tokens 128] [-node id]")
+		return errors.New("usage: tingly-infer vdevice predict <profile|scenario.yaml> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,...|all|cpu] [-split 3,1] [-split-mode layer|row|tensor] [-offload-layers N] [-prompt 512] [-tokens 128] [-node id]")
 	}
 	fs := flag.NewFlagSet("vdevice predict", flag.ContinueOnError)
 	fs.SetOutput(out)
 	modelPath := fs.String("model", "", "GGUF whose header gives the model's shape (weights are not read)")
 	devices := fs.String("devices", "", "placement: engine names on -node, node/NAME across nodes, all (every accelerator, in node order), or cpu; default the first accelerator of -node")
 	split := fs.String("split", "", "layer ratios per device, e.g. 3,1 (default even)")
+	splitMode := fs.String("split-mode", "", "llama split over several devices: layer (default), row or tensor")
 	offload := fs.Int("offload-layers", -1, "layers on the devices (-1 all; the rest run on -node's CPU)")
 	node := fs.String("node", "", "node whose CPU runs the remaining layers (default the first)")
 	prompt := fs.Int("prompt", 512, "prompt tokens")
@@ -70,7 +71,7 @@ func runVDevicePredict(args []string, out io.Writer) error {
 		}
 	}
 	cfg := sim.Config{Sim: s, Node: *node, Devices: names, Shares: make([]uint64, len(names)), Ratios: ratios,
-		Layers: int(spec.KV.Blocks), OffloadLayers: *offload, FileBytes: size, Tag: spec.ID}
+		Layers: int(spec.KV.Blocks), OffloadLayers: *offload, FileBytes: size, Tag: spec.ID, SplitMode: *splitMode}
 	if len(names) == 0 {
 		cfg.OffloadLayers = 0
 	}
@@ -81,7 +82,7 @@ func runVDevicePredict(args []string, out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "scenario\t%s (simulated)\n", cmp.Or(sc.Name, args[0]))
 	fmt.Fprintf(w, "model\t%s, %s, %d layers, %s\n", spec.ID, spec.Quantization, spec.KV.Blocks, vdevice.Bytes(size))
-	fmt.Fprintf(w, "pipeline\t%s\n", strings.Join(p.Devices, " -> "))
+	fmt.Fprintf(w, "pipeline\t%s (%s split)\n", strings.Join(p.Devices, " -> "), cmp.Or(*splitMode, "layer"))
 	fmt.Fprintf(w, "load\t%s\n", p.Load.Round(time.Millisecond))
 	fmt.Fprintf(w, "ttft (%d tokens)\t%s\n", *prompt, p.TTFT.Round(time.Microsecond))
 	fmt.Fprintf(w, "decode\t%.1f tok/s (%s/token)\n", p.DecodeTPS, p.Decode.Round(time.Microsecond))

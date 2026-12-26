@@ -3,6 +3,7 @@ package sim
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
@@ -30,6 +31,11 @@ type Prediction struct {
 func Predict(spec model.Spec, cfg Config, prompt, output int) (Prediction, error) {
 	if prompt < 1 || output < 1 {
 		return Prediction{}, errors.New("sim: predict needs a prompt and an answer")
+	}
+	switch cfg.SplitMode {
+	case "", "layer", "row", "tensor":
+	default:
+		return Prediction{}, fmt.Errorf("sim: unknown split mode %q", cfg.SplitMode)
 	}
 	devices, cpu, topo, err := resolve(cfg)
 	if err != nil {
