@@ -346,6 +346,34 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/soak {{.CLI_ARGS}}'
 
+  multigpu:test:
+    desc: Unit tests for multi-device placement (split modes, MoE expert tier, KV on host) on fakes and vdevice profiles
+    cmds:
+      - CGO_ENABLED=0 go test -count=1 ./internal/placement ./internal/backend/sim ./llama
+      - CGO_ENABLED=0 go test -count=1 ./internal/runtime ./cmd/tingly-infer -run 'Split|Expert|Tensor|KV|Placement|VDevice|PlanAuto|PlanVDevice'
+
+  multigpu:plan:
+    desc: Plan MODEL on PROFILE (vdevice) or this machine with LIB; SPLIT_MODE=layer|row|tensor|auto, CPU_EXPERTS=-1|N, KV=device|host, RESERVE_MIB=, extra flags after --
+    env:
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer plan -model "$INFER_MODEL"
+        {{if .PROFILE}}-vdevice {{.PROFILE}}{{else}}-lib "{{.LIB}}"{{end}} -offload-layers -1
+        {{if .SPLIT_MODE}}-split-mode {{.SPLIT_MODE}}{{end}} {{if .CPU_EXPERTS}}-cpu-experts {{.CPU_EXPERTS}}{{end}}
+        {{if .KV}}-kv-placement {{.KV}}{{end}} {{if .RESERVE_MIB}}-reserve-mib {{.RESERVE_MIB}}{{end}} {{.CLI_ARGS}}
+
+  multigpu:serve:
+    desc: Serve MODEL with automatic placement on PROFILE (vdevice, no GPU needed) or real devices with LIB; same SPLIT_MODE/CPU_EXPERTS/KV vars, extra flags after --
+    env:
+      INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$INFER_MODEL" -keep-alive 1h
+        {{if .PROFILE}}-vdevice {{.PROFILE}}{{else}}-lib "{{.LIB}}" -offload-layers -1{{end}}
+        {{if .SPLIT_MODE}}-split-mode {{.SPLIT_MODE}}{{end}} {{if .CPU_EXPERTS}}-cpu-experts {{.CPU_EXPERTS}}{{end}}
+        {{if .KV}}-kv-placement {{.KV}}{{end}} {{.CLI_ARGS}}
+
   limit:
     desc: Push a real worker to configured limits, e.g. task limit -- --only context,long
     env:

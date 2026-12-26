@@ -496,3 +496,26 @@ func TestPlanVDevice(t *testing.T) {
 		t.Fatal("unknown vdevice accepted")
 	}
 }
+
+// TestPlanVDeviceSplitAuto: auto split reads the simulated topology, so the
+// NVLink pair plans tensor and the PCIe pair layer.
+func TestPlanVDeviceSplitAuto(t *testing.T) {
+	path := planQwen(t)
+	for profile, want := range map[string]string{"2x-rtx3090-nvlink": "tensor", "2x-rtx4090-pcie4": "layer"} {
+		views, err := discoverPlanDevices("", 0, "", profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range views {
+			views[i].FreeMiB, views[i].CapMiB = 700, 700 // too small for one card
+		}
+		cfg := &infer.ModelConfig{Path: path, Options: infer.CPUOptions{OffloadLayers: -1, Context: 2048, Parallel: 1, SplitMode: "auto", VDevice: profile}}
+		res, err := buildTextPlan(cfg, 1, views, 0, 500, true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := res.Placement; p == nil || p.Level != planner.LevelMultiDevice || p.Partition.Kind != want {
+			t.Fatalf("%s: %+v", profile, res.Placement)
+		}
+	}
+}

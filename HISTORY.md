@@ -338,6 +338,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 | 2026-12-26 | 本分支 | llama.cpp 切分模式 row/tensor/auto：规则版选择（NVLink 同型号→tensor）、架构拒绝名单、`nvidia-smi topo` 链路、sim 并行阶段代价；vdevice 验证，实卡待测 |
 | 2026-12-26 | 本分支 | 设备账本按稳定设备 ID（PCI 总线号）计费、逐卡上限与指标，`VRAM*` → `DeviceBudget`/`-device-mib`，CUDA/Vulkan 同卡去重 |
 | 2026-12-26 | 本分支 | KV 放主机（`offload_kqv`）：`-kv-placement`、主机记账与 sim 代价；主设备/输出层说明 |
+| 2026-12-26 | 本分支 | 多卡验收：`plan -split-mode/-cpu-experts/-kv-placement`、vdevice 拓扑驱动 auto、`task multigpu:plan` 等 |
 | 2026-12-26 | 本分支 | MoE 专家下放：`tensor_buft_overrides` 绑定、`-cpu-experts`/`-override-tensor`、部分卸载之前的专家档与主机记账；vdevice 验证，实卡待测 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
@@ -1958,3 +1959,10 @@ psi totals: some=915114394 full=876509241
 `CPUOptions.KVPlacement`（`-kv-placement`、`placement.kv`、`-models` 的 `kv_placement`）取 `device` 或 `host`，`host` 对应 llama.cpp `-nkvo`：后端在有设备卸载时设 `offload_kqv=false`，`op_offload` 不变。规划器把 KV 从设备需求挪到主机份额，状态增加 `placement.kv_placement`/`kv_mib`，sim 引擎把 KV 读与注意力记为每步的 CPU 时间。主设备不另设选项（设备列表即主设备顺序），输出层随层切分落在最后一张卡，精确布局已计入。顺带修复：自动放置降到 CPU 时保留了设备预算，选项校验报 `device budget requires device offload`，模型加载失败（vdevice `2x-rtx4090-pcie4` 加 `-device-limits CUDA0=300,CUDA1=300` 复现，`TestPlaceCPUDropsDeviceBudget`）。
 
 验证：`CGO_ENABLED=0 go test ./...`；`YZMA_LIB=… go test ./internal/backend/llamacpp -run TestOwnKVPlacementLive` 在真实 b13368 CPU 库的默认上下文参数上检查 `offload_kqv` 映射，通过。本机无 GPU，实卡显存节省与解码减速未测量。
+
+## 2026-12-26 · 多卡验收命令与 plan 选项
+
+`plan` 增加 `-split-mode`、`-cpu-experts`、`-kv-placement`；`-vdevice` 下 `auto` 读模拟拓扑的链路（此前读本机 `nvidia-smi`，NVLink 档案也被判为 layer）。Taskfile 新增 `multigpu:test`、`multigpu:plan`、`multigpu:serve`；多设备 §7 补充切分、专家与 KV 的实卡验收命令。
+
+验证：`go run ./script/check all`；`task multigpu:plan PROFILE=2x-rtx3090-nvlink SPLIT_MODE=auto RESERVE_MIB=700` 输出 `tensor split 377,377 (auto: similar devices on a fast link)`；`task multigpu:serve PROFILE=2x-rtx4090-pcie4 KV=host` 的 `/healthz` 报告 `kv_placement: host`。
+
