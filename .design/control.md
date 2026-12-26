@@ -44,7 +44,7 @@ Runtime 额外提供 Status、ChatSession、ForgetSession 和独立服务入口�
 | SessionTTL | -session-ttl | 未开放 | 0，启用 sessions 后默认 5m |
 | Parallel / Batch | -parallel / -batch | TINGLY_INFER_PARALLEL / TINGLY_INFER_BATCH | 1 / false |
 | BatchTokens | -batch-tokens | 未开放 | 启用批处理时 256 |
-| VRAM | -vram-mib / -vram-context-mib | TINGLY_INFER_VRAM_MIB / TINGLY_INFER_VRAM_CONTEXT_MIB | 不启用 |
+| DeviceBudget | -device-mib / -device-context-mib / -device-limits（YAML spec.resources.deviceMiB / deviceContextMiB / deviceLimits） | TINGLY_INFER_VRAM_MIB / TINGLY_INFER_VRAM_CONTEXT_MIB（TB v0.2.0 旧名） | 不启用 |
 
 正的输出上限必须小于有效窗口。Inkling 先将窗口收紧到 512。输入和输出总预算仍在分词后校验。超出时由 `Policy.ContextOverflow` 决定：`error` 拒绝并返回 `context_length_exceeded`，`truncate` 删除最旧的完整轮次、再按码点裁剪系统提示词，丢弃的 token 记入 `truncated_tokens` 和指标；带图像或音频的请求始终报错，不裁剪媒体。规则与审计见[上下文溢出策略](generation.md#上下文溢出策略)。独立 HTTP 请求省略 max_tokens 时，预算取剩余窗口、DefaultMaxTokens 和 MaxOutputTokens 的最小值，不会因策略上限被拒，见[默认输出长度](generation.md#默认输出长度)。原生 Go 调用方须显式传入 MaxTokens。
 禁用工具同时拒绝工具定义、assistant 的调用历史和 tool 回传。禁用思考拒绝显式打开开关，不能保证模型内部没有推理过程。

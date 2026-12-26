@@ -250,7 +250,7 @@ kind: InferenceService
 metadata: {name: test}
 spec:
   runtime: {library: none, offloadLayers: -1}
-  resources: {vramMiB: 4096}
+  resources: {deviceMiB: 4096}
   models:
     - id: qwen
       path: qwen.gguf
@@ -264,7 +264,7 @@ spec:
 	if !errors.As(err, &status) || status != 1 {
 		t.Fatalf("want exit 1, got %v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "VRAM budget requires 0 < context MiB < limit MiB") {
+	if !strings.Contains(out.String(), "device budget requires 0 < context MiB < limit MiB") {
 		t.Fatalf("budget not rejected:\n%s", out.String())
 	}
 }

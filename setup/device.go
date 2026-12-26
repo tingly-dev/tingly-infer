@@ -16,6 +16,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 )
 
 // Profiles name the native acceleration target of a runtime.
@@ -110,7 +111,7 @@ func appleDevices(totalRAM uint64) []infer.Device {
 	}
 	limit := totalRAM / 4 * 3
 	return []infer.Device{{
-		ID: "Metal/MTL0", Name: "MTL0", Backend: "Metal", Kind: "unified",
+		ID: placement.DeviceID(placement.LocalNode, placement.ProviderHost, "mtl0"), Name: "MTL0", Backend: "Metal", Kind: "unified",
 		Description: "Apple Silicon GPU (unified memory, " + DeviceSourceProbe + ")",
 		TotalBytes:  limit, FreeBytes: limit,
 	}}
@@ -151,7 +152,7 @@ func parseNvidiaSMI(out []byte) []infer.Device {
 			continue
 		}
 		devices = append(devices, infer.Device{
-			ID: "CUDA/" + normalizePCI(f[2]), Name: "CUDA" + f[0], Backend: "CUDA", Kind: "gpu",
+			ID: placement.DeviceID(placement.LocalNode, placement.ProviderHost, normalizePCI(f[2])), PhysicalID: normalizePCI(f[2]), Name: "CUDA" + f[0], Backend: "CUDA", Kind: "gpu",
 			Description: f[1] + " (" + DeviceSourceProbe + ")",
 			TotalBytes:  total << 20, FreeBytes: min(free, total) << 20,
 		})
@@ -195,10 +196,10 @@ func amdgpuDevices(drm string) []infer.Device {
 		}
 		id := pci
 		if id == "" {
-			id = filepath.Base(card)
+			id = strings.ToLower(filepath.Base(card))
 		}
 		devices = append(devices, infer.Device{
-			ID: "Vulkan/" + id, Name: fmt.Sprintf("Vulkan%d", len(devices)), Backend: "Vulkan", Kind: "gpu",
+			ID: placement.DeviceID(placement.LocalNode, placement.ProviderHost, id), PhysicalID: pci, Name: fmt.Sprintf("Vulkan%d", len(devices)), Backend: "Vulkan", Kind: "gpu",
 			Description: "AMD GPU " + pci + " (" + DeviceSourceProbe + ")",
 			TotalBytes:  total, FreeBytes: total - min(used, total),
 		})

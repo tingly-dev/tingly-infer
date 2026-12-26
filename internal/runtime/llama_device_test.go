@@ -23,11 +23,11 @@ func TestLlamaOffloadOptions(t *testing.T) {
 			t.Fatal(o)
 		}
 	}
-	b, err := memory.NewVRAMBudget(1024, 128)
+	b, err := memory.NewDeviceBudget(1024, 128)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (CPUOptions{VRAM: b}).normalized(); err == nil {
+	if _, err := (CPUOptions{DeviceBudget: b}).normalized(); err == nil {
 		t.Fatal("accepted CPU budget")
 	}
 }
@@ -130,7 +130,7 @@ func TestAutoMetalPrefix(t *testing.T) {
 	defer r.Close()
 	p, ok := r.MetalPlan()
 	before := r.Status()
-	if !ok || p.Sequences != 3 || p.KV != 6 || p.Blocks != 24 || before.Devices == "" || before.VRAM == nil {
+	if !ok || p.Sequences != 3 || p.KV != 6 || p.Blocks != 24 || before.Devices == "" || before.DeviceBudget == nil {
 		t.Fatal(p, before)
 	}
 	opt := contracts.ChatOptions{MaxTokens: 8, Prefix: cache.PrefixKey{Scope: "metal-test"}}
@@ -143,11 +143,11 @@ func TestAutoMetalPrefix(t *testing.T) {
 	if err != nil || cold.CachedTokens != 0 || warm.CachedTokens == 0 || warm.Text != cold.Text || cold.Text == "" {
 		t.Fatal(cold, warm, err)
 	}
-	if r.Status().VRAM.Reserved != before.VRAM.Reserved+p.Context {
-		t.Fatal(r.Status().VRAM)
+	if r.Status().DeviceBudget.Reserved != before.DeviceBudget.Reserved+p.Context {
+		t.Fatal(r.Status().DeviceBudget)
 	}
-	if err := r.ForgetPrefixes(opt.Prefix.Scope); err != nil || r.Status().VRAM.Reserved != before.VRAM.Reserved {
-		t.Fatal(r.Status().VRAM, err)
+	if err := r.ForgetPrefixes(opt.Prefix.Scope); err != nil || r.Status().DeviceBudget.Reserved != before.DeviceBudget.Reserved {
+		t.Fatal(r.Status().DeviceBudget, err)
 	}
 	t.Log(p, warm.CachedTokens)
 }

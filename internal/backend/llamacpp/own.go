@@ -21,6 +21,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
@@ -84,7 +85,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		return nil, err
 	}
 	// The runtime resolves automatic placement, Metal planning, manual
-	// device/split selection and the VRAM ledger before Load. Translate those
+	// device/split selection and the device ledger before Load. Translate those
 	// names to this library's handles and hand the result to llama.cpp.
 	var devices []llamabind.Device
 	var label string
@@ -112,7 +113,7 @@ func loadOwn(path string, spec model.Spec, opts backend.Config) (*backend.Engine
 		params.TensorSplit = nil
 	}
 	var weights *memory.Reservation
-	if opts.VRAM != nil && len(devices) > 0 {
+	if opts.DeviceBudget != nil && len(devices) > 0 {
 		weights, err = ownReserve(path, devices, ratios, opts)
 		if err != nil {
 			return nil, err
@@ -357,7 +358,7 @@ func deviceNames(devices []llamabind.Device) []string {
 	return out
 }
 
-// ownReserve charges the weights against the shared VRAM ledger using the
+// ownReserve charges the weights against the shared device ledger using the
 // same split proportions llama.cpp receives.
 func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts backend.Config) (*memory.Reservation, error) {
 	info, err := os.Stat(path)
@@ -384,6 +385,7 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 	for i, d := range devices {
 		dev := d
 		charges[i] = memory.DeviceCharge{
+			ID:        placement.GGMLDeviceID(d.BusID, d.Name),
 			Name:      d.Name,
 			WeightMiB: uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20))),
 			FreeBytes: func() uint64 {
@@ -396,7 +398,7 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 			},
 		}
 	}
-	return memory.ReserveDevices(opts.VRAM, charges)
+	return memory.ReserveDevices(opts.DeviceBudget, charges)
 }
 
 // ownMeasure snapshots each device's free memory after loading. FreeBefore
@@ -404,7 +406,7 @@ func ownReserve(path string, devices []llamabind.Device, ratios []float32, opts 
 func ownMeasure(devices []llamabind.Device) []backend.DeviceMemory {
 	out := make([]backend.DeviceMemory, len(devices))
 	for i, d := range devices {
-		out[i] = backend.DeviceMemory{Name: d.Name, FreeBefore: d.FreeBytes, TotalBytes: d.TotalBytes}
+		out[i] = backend.DeviceMemory{ID: placement.GGMLDeviceID(d.BusID, d.Name), Name: d.Name, FreeBefore: d.FreeBytes, TotalBytes: d.TotalBytes}
 		if free, _, err := d.Memory(); err == nil {
 			out[i].FreeAfter = free
 		}
@@ -725,7 +727,7 @@ func (m *ownModel) contextParams(n, batch int) (llamabind.ContextParams, error) 
 	p.NThreadsBatch = p.NThreads
 	// A device-resident model also keeps KQV and host
 	// ops on the device. A CPU load leaves both off so a GPU-capable build
-	// cannot move work the VRAM account is not tracking.
+	// cannot move work the device account is not tracking.
 	p.OffloadKQV = m.offload
 	p.OpOffload = m.offload
 	if m.kvType.Quantized() {

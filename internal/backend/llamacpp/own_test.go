@@ -95,7 +95,7 @@ func TestApplyOwnPlacement(t *testing.T) {
 	}
 }
 
-// TestOwnReserveChargesAdapters keeps the VRAM ledger consistent with the
+// TestOwnReserveChargesAdapters keeps the device ledger consistent with the
 // isolated worker and Metal planner: adapter bytes are allocated beside the
 // weights and must be part of the charge.
 func TestOwnReserveChargesAdapters(t *testing.T) {
@@ -109,13 +109,13 @@ func TestOwnReserveChargesAdapters(t *testing.T) {
 	}
 	model := write("model.gguf", 1<<20)
 	adapter := write("adapter.gguf", 1<<20)
-	budget, err := memory.NewVRAMBudget(8, 1)
+	budget, err := memory.NewDeviceBudget(8, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reservation, err := ownReserve(model, []llamabind.Device{{Name: "CUDA0", FreeBytes: 64 << 20, TotalBytes: 64 << 20}}, []float32{1}, backend.Config{
-		VRAM:     budget,
-		Adapters: []backend.LoRA{{Name: "a", Path: adapter}},
+		DeviceBudget: budget,
+		Adapters:     []backend.LoRA{{Name: "a", Path: adapter}},
 	})
 	if err != nil {
 		t.Fatal(err)

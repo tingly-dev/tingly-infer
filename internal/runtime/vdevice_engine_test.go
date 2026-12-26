@@ -35,7 +35,7 @@ func simSpec(t *testing.T) model.Spec {
 }
 
 // simManager serves configs from the real simulated engine on a registered
-// Sim: placement, the VRAM ledger, the endpoint and the engine all run; only
+// Sim: placement, the device ledger, the endpoint and the engine all run; only
 // the hardware is simulated.
 func simManager(t *testing.T, sim *vdevice.Sim, sizes map[string]int64, configs ...ModelConfig) (*Manager, string) {
 	t.Helper()

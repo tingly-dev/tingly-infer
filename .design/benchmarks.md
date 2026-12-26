@@ -301,7 +301,7 @@ TINGLY_INFER_API_KEY=k go run ./script/loadgen -url http://127.0.0.1:8080 -model
 | 嵌入（可选） | 每 7 秒 2 条 | `/v1/embeddings` 与惰性加载 |
 | 配置热重载 | 每次运行 1 次 | 新增模型或替换实例、generation、旧实例卸载 |
 
-**采样**　每个间隔汇总一次进程与模型状态，写入 `samples.jsonl`，末尾输出 `summary.txt` 和 `summary.json`。模型维度把各副本相加；设备账本从 `/healthz` 读取，因为共享 VRAM 账本不按模型导出。
+**采样**　每个间隔汇总一次进程与模型状态，写入 `samples.jsonl`，末尾输出 `summary.txt` 和 `summary.json`。模型维度把各副本相加；设备账本从 `/healthz` 读取，因为共享设备账本不按模型导出。
 
 | 字段 | 来源 |
 |---|---|

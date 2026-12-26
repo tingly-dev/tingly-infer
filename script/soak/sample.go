@@ -180,12 +180,11 @@ type healthModel struct {
 }
 
 type healthRT struct {
-	Sessions int `json:"sessions"`
-	VRAM     *struct {
-		LimitMiB    uint64            `json:"limit_mib"`
-		ReservedMiB uint64            `json:"reserved_mib"`
-		Devices     map[string]uint64 `json:"reserved_by_device_mib"`
-	} `json:"vram"`
+	Sessions     int `json:"sessions"`
+	DeviceBudget *struct {
+		LimitMiB    uint64 `json:"limit_mib"`
+		ReservedMiB uint64 `json:"reserved_mib"`
+	} `json:"device_budget"`
 }
 
 func (s *soak) scrape(elapsed time.Duration) (sample, error) {
@@ -331,11 +330,11 @@ func applyHealth(smp *sample, h healthBody) {
 		}
 		var limit, reserved float64
 		add := func(rt *healthRT) {
-			if rt == nil || rt.VRAM == nil {
+			if rt == nil || rt.DeviceBudget == nil {
 				return
 			}
-			reserved += float64(rt.VRAM.ReservedMiB)
-			if l := float64(rt.VRAM.LimitMiB); l > limit {
+			reserved += float64(rt.DeviceBudget.ReservedMiB)
+			if l := float64(rt.DeviceBudget.LimitMiB); l > limit {
 				limit = l
 			}
 		}

@@ -10,11 +10,11 @@
 
 ## 按设备预留显存
 
-显式开启 llama GPU 卸载时，可配 -vram-mib 8192 -vram-context-mib 512。两项必须成对设置，示例值需要按模型、窗口和设备实测校准。TB 使用 TINGLY_INFER_VRAM_MIB 和 TINGLY_INFER_VRAM_CONTEXT_MIB。[Metal 自动规划](metal.md)另有默认预算，其他配置默认不限制。Go 调用方通过 NewVRAMBudget 创建账本，给多个 Open 传同一个 CPUOptions.VRAM 指针可共享限额。目录及其热更新自动共享。独立账本和其他进程只能通过设备空闲量间接感知。
+显式开启 llama GPU 卸载时，可配 -device-mib 8192 -device-context-mib 512。两项必须成对设置，示例值需要按模型、窗口和设备实测校准。`-device-limits CUDA1=12000,local/ggml/0000:02:00.0=8000`（YAML `spec.resources.deviceLimits`）逐设备覆盖默认上限，键可以是稳定设备 ID 或引擎名，ID 优先。TB v0.2.0 仍使用 TINGLY_INFER_VRAM_MIB 和 TINGLY_INFER_VRAM_CONTEXT_MIB，重新固定版本时随之改名。[Metal 自动规划](metal.md)另有默认预算，其他配置默认不限制。Go 调用方通过 NewDeviceBudget 创建账本（`SetDeviceLimit` 设逐设备上限），给多个 Open 传同一个 CPUOptions.DeviceBudget 指针可共享限额。目录及其热更新自动共享。独立账本和其他进程只能通过设备空闲量间接感知。
 
-[账本](../internal/memory/vram.go) 在同一把锁下对设备组逐卡检查，全部满足才一次扣费，每次取剩余额度和设备空闲 MiB 的较小值，空闲未知按零处理。手动卸载时以完整 GGUF 大小按分层比例分配，每卡向上取整到 MiB，部分卸载也不打折。加载时检查至少一个上下文的余量。创建 context 时按配置估值扣费，空闲会话继续计费。释放 native 对象后归还，失败路径同样归还。超限返回 ErrBusy，目录重载失败保留原快照，不驱逐在途请求。Runtime.Status 和 /healthz 的 vram 中 reserved_mib 是所选设备的共享预留合计，reserved_by_device_mib 给出逐卡数值，不代表实际分配量。
+[账本](../internal/memory/device.go) 在同一把锁下对设备组逐卡检查，全部满足才一次扣费，每次取剩余额度和设备空闲 MiB 的较小值，空闲未知按零处理。手动卸载时以完整 GGUF 大小按分层比例分配，每卡向上取整到 MiB，部分卸载也不打折。加载时检查至少一个上下文的余量。创建 context 时按配置估值扣费，空闲会话继续计费。释放 native 对象后归还，失败路径同样归还。超限返回 ErrBusy，目录重载失败保留原快照，不驱逐在途请求。账本以稳定设备 ID（`local/ggml/<PCI 总线号>`，无总线号时 `local/ggml/<小写设备名>`，见[多设备 §3.1](multi-gpu.md#31-设备提供者与拓扑)）为键：同一张卡被 CUDA 与 Vulkan 同时枚举（CUDA0、Vulkan0）时共用一条记录，一个实例同时扣同一张卡两次会被拒绝；只知道设备名的调用方（图像模型、隔离 worker 的 `-devices CUDA0`）使用账本已经学到的“名字→ID”映射，没学到时暂以名字为键，之后学到配对时并入 ID 记录，不会重复计数；逐卡上限的名字覆盖对同一张卡的所有别名生效，取最小值。Runtime.Status 和 /healthz 的 `device_budget` 中 `reserved_mib` 是所选设备的共享预留合计，`devices[]` 逐卡给出 `id`、`name`、生效上限 `limit_mib`、全部实例的 `reserved_mib` 与本实例的 `instance_mib`，不代表实际分配量。Prometheus 导出 `tingly_infer_device_budget_limit_bytes` / `_reserved_bytes`（每个账本每设备一次，标签 `device_id`、`device`）和逐副本的 `tingly_infer_device_budget_instance_bytes`。
 
-这是准入估算，不能限制驱动分配。外部并行分配、统一内存、GGML 临时工作区都可能造成差异。TestVRAMBudget 用模拟设备覆盖并发争用、释放与空闲量不足，实卡峰值待测。自持 `llama` 绑定使用该账本和分摊比例；它在加载前读取 `ggml_backend_dev_memory` 的空闲量完成扣费，加载后再读一次写入 placement。KV 缓存量化会降低实际 KV 占用，但手动预算仍按 `-vram-context-mib` 扣费；启用[KV 量化](#kv-量化)后应重新校准该值。
+这是准入估算，不能限制驱动分配。外部并行分配、统一内存、GGML 临时工作区都可能造成差异。TestDeviceBudget 用模拟设备覆盖并发争用、释放与空闲量不足，实卡峰值待测。自持 `llama` 绑定使用该账本和分摊比例；它在加载前读取 `ggml_backend_dev_memory` 的空闲量完成扣费，加载后再读一次写入 placement。KV 缓存量化会降低实际 KV 占用，但手动预算仍按 `-device-context-mib` 扣费；启用[KV 量化](#kv-量化)后应重新校准该值。
 
 ## 按步动态批处理
 
@@ -52,7 +52,7 @@ capabilities.dynamic_batch 表示调度已启用。batch_stats.calls 统计成�
 
 **影响**　超限可拒绝新请求或保留旧目录快照。保守估算可能少用显存，也无法消除临时工作区和其他进程造成的内存压力。
 
-**验证**　用 TestVRAMBudget 检查并发、超限与释放。按设备实测峰值时分开报告预留量和驱动实际分配。
+**验证**　用 TestDeviceBudget 检查并发、超限与释放。按设备实测峰值时分开报告预留量和驱动实际分配。
 
 ## 按步组批
 
@@ -77,7 +77,7 @@ q4_0  每 32 元素 18 字节（一个 f16 比例 + 32 个 4-bit）
 每 token 字节 = 层数 × (row(K 头数 × K 维度) + row(V 头数 × V 维度))
 ```
 
-Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16）、6528 字节（q8_0，53.1%）和 3456 字节（q4_0，28.1%）。512 窗口对应 6 MiB、3.19 MiB 和 1.69 MiB。估算进入自动选卡、Metal 规划器、`Status.KV` 与 Prometheus 指标；显式会话和前缀槽按每个 context 分别计入。手动显存预算仍按 `-vram-context-mib` 扣费，启用量化后应自行调低该值。
+Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16）、6528 字节（q8_0，53.1%）和 3456 字节（q4_0，28.1%）。512 窗口对应 6 MiB、3.19 MiB 和 1.69 MiB。估算进入自动选卡、Metal 规划器、`Status.KV` 与 Prometheus 指标；显式会话和前缀槽按每个 context 分别计入。手动显存预算仍按 `-device-context-mib` 扣费，启用量化后应自行调低该值。
 
 创建 context 前校验：仅 llama 后端可用；K/V 行宽须为 32 的倍数；编码器-only 模型拒绝；未知类型在配置解析时报错。量化 V 缓存要求 flash attention，由 llama.cpp 自动启用；后端不支持时 context 创建失败，错误会注明量化 KV 需要 flash attention。`/healthz` 每个实例的 `kv` 给出 `type`、`bytes_per_token`、`bytes_per_slot`（窗口与规划器一样对齐到 256）、`slots` 和 `bytes`。
 

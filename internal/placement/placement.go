@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Level is the fit tier, from best to worst.
@@ -49,12 +50,43 @@ const (
 	KindUnified = "unified" // shares host memory, for example Apple Silicon
 )
 
+// LocalNode is the node part of every device ID on this host.
+const LocalNode = "local"
+
+// Device providers that appear in device IDs.
+const (
+	ProviderGGML = "ggml" // llama.cpp/GGML enumeration
+	ProviderHost = "host" // pre-install system probe (nvidia-smi, sysfs)
+)
+
+// DeviceID joins the stable device ID node/provider/stable-id.
+func DeviceID(node, provider, stable string) string {
+	return node + "/" + provider + "/" + stable
+}
+
+// GGMLDeviceID is the ID of a local GGML device: the lower-case PCI bus id
+// when GGML reports one (CUDA and Vulkan report the same id for one card),
+// otherwise the lower-case engine name, which carries the backend index
+// (cuda0, mtl0). It matches vdevice's stable-id fallback.
+func GGMLDeviceID(busID, name string) string {
+	stable := strings.ToLower(strings.TrimSpace(busID))
+	if stable == "" {
+		stable = strings.ToLower(name)
+	}
+	return DeviceID(LocalNode, ProviderGGML, stable)
+}
+
 // Device is one accelerator on the local node. It does not depend on how it
 // was discovered: llama.cpp enumeration, a system probe or a simulator.
 type Device struct {
-	// ID is stable across restarts when the provider knows a PCI bus id,
-	// for example CUDA/0000:c1:00.0; otherwise backend/name.
+	// ID is node/provider/stable-id, stable across restarts and enumeration
+	// order when the provider knows a PCI bus id, for example
+	// local/ggml/0000:c1:00.0; otherwise the stable part is the lower-case
+	// engine name (local/ggml/cuda0). The device ledger is keyed by it.
 	ID string `json:"id"`
+	// PhysicalID is the PCI bus id when known. Two providers or backends
+	// seeing the same card report the same PhysicalID.
+	PhysicalID string `json:"physical_id,omitempty"`
 	// Name is the engine device name passed to llama.cpp, for example CUDA0.
 	// A pre-install probe has no engine name and uses its own label.
 	Name        string `json:"name"`
@@ -67,6 +99,7 @@ type Device struct {
 
 // Room is the memory placement may use on one device, in MiB.
 type Room struct {
+	ID            string // stable device ID, the ledger key
 	Name, Backend string
 	Description   string // card model, compared by the split-mode rules
 	FreeMiB       uint64 // usable now, after margins and ledger limits
@@ -79,7 +112,7 @@ const MarginPercent = 10
 // Usable converts a device snapshot to a room with the driver margin applied.
 func Usable(d Device) Room {
 	return Room{
-		Name: d.Name, Backend: d.Backend, Description: d.Description,
+		ID: d.ID, Name: d.Name, Backend: d.Backend, Description: d.Description,
 		FreeMiB: d.FreeBytes >> 20 * (100 - MarginPercent) / 100,
 		CapMiB:  d.TotalBytes >> 20 * (100 - MarginPercent) / 100,
 	}
@@ -235,7 +268,7 @@ func (d Demand) split(n int, ratios []uint64) []uint64 {
 }
 
 // Shares divides split (the layer-following part) by ratios and adds the
-// workspace to every device, matching the VRAM ledger.
+// workspace to every device, matching the device ledger.
 func Shares(split, workspace uint64, ratios []uint64) []uint64 {
 	var sum uint64
 	for _, r := range ratios {

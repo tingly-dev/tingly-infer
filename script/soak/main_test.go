@@ -93,8 +93,8 @@ func TestApplyHealthAggregatesLedger(t *testing.T) {
 	const body = `{"status":"ready","generation":3,"models":{"chat":{
 		"state":"idle","leases":0,
 		"replicas":[
-			{"state":"idle","runtime":{"sessions":1,"vram":{"limit_mib":100,"reserved_mib":5}}},
-			{"state":"running","runtime":{"sessions":2,"vram":{"limit_mib":100,"reserved_mib":7}}}
+			{"state":"idle","runtime":{"sessions":1,"device_budget":{"limit_mib":100,"reserved_mib":5}}},
+			{"state":"running","runtime":{"sessions":2,"device_budget":{"limit_mib":100,"reserved_mib":7}}}
 		]}}}`
 	var h healthBody
 	if err := json.Unmarshal([]byte(body), &h); err != nil {

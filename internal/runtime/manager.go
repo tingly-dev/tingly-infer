@@ -60,7 +60,7 @@ func (r Replica) apply(o CPUOptions) CPUOptions {
 	if r.OffloadLayers != nil {
 		o.OffloadLayers = *r.OffloadLayers
 		if o.OffloadLayers == 0 {
-			o.Devices, o.Split, o.SplitMode, o.VRAM = "", "", "", nil
+			o.Devices, o.Split, o.SplitMode, o.DeviceBudget = "", "", "", nil
 		}
 	}
 	if r.Devices != "" {
@@ -1798,16 +1798,16 @@ func (m *Manager) warm(ctx context.Context, e *managed, staged []*service, until
 }
 
 // sameService reports whether a reload can keep the running service.
-// The shared VRAM budget is compared by identity, the rest by value.
+// The shared device budget is compared by identity, the rest by value.
 func sameService(old, next *service) bool {
 	if old.info.SHA256 != next.info.SHA256 || old.info.TemplateSHA != next.info.TemplateSHA || old.info.Identity != next.info.Identity {
 		return false
 	}
 	a, b := old.config, next.config
-	if a.Options.VRAM != b.Options.VRAM {
+	if a.Options.DeviceBudget != b.Options.DeviceBudget {
 		return false
 	}
-	a.Options.VRAM, b.Options.VRAM = nil, nil
+	a.Options.DeviceBudget, b.Options.DeviceBudget = nil, nil
 	return reflect.DeepEqual(a, b)
 }
 

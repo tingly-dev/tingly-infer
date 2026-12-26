@@ -84,9 +84,9 @@ type ModelPlan struct {
 	Files    []FilePlan
 	Runtimes []RuntimePlan
 	RAM      catalog.RAMFit
-	// Device is the VRAM side: devices, recommended placement and tier.
+	// Device is the device side: devices, recommended placement and tier.
 	Device DeviceFit
-	// Fit merges RAM and VRAM into the one verdict a model card shows.
+	// Fit merges RAM and device memory into the one verdict a model card shows.
 	Fit      Fit
 	Warnings []string
 }

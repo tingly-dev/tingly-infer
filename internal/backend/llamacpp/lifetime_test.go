@@ -8,8 +8,8 @@ import (
 )
 
 func TestSessionReservationLifetime(t *testing.T) {
-	b, _ := memory.NewVRAMBudget(1024, 128)
-	weights, err := memory.ReserveModel(b, "gpu", func() uint64 { return 1024 << 20 }, 0)
+	b, _ := memory.NewDeviceBudget(1024, 128)
+	weights, err := memory.ReserveModel(b, memory.DeviceRef{Name: "gpu"}, func() uint64 { return 1024 << 20 }, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

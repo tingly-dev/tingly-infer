@@ -1,6 +1,6 @@
 // Package sim is the simulated inference engine of vdevice V1: a
 // backend.Engine that runs the real template, tokenizer, admission, caches
-// and VRAM ledger, but replaces the model graph with modelled time on
+// and device ledger, but replaces the model graph with modelled time on
 // simulated devices. Prefill and decode durations follow a roofline over the
 // placement's devices (.design/vdevice.md §6.3) and serialize with other work
 // queued on the same simulated device; prefix and session hits shorten
@@ -58,10 +58,10 @@ type Config struct {
 	FileBytes uint64
 	KVType    model.KVType
 	Context   int
-	// VRAM, when valid, is charged WeightMiB per device on load and one
+	// DeviceBudget, when valid, is charged WeightMiB per device on load and one
 	// context per active sequence, like the llama backend.
-	VRAM      *memory.VRAMBudget
-	WeightMiB []uint64
+	DeviceBudget *memory.DeviceBudget
+	WeightMiB    []uint64
 	// Tag labels the allocations in the simulator trace (the model ID);
 	// engine faults select instances by it.
 	Tag string
@@ -120,7 +120,7 @@ func Charge(cfg Config) (release func(), mem []backend.DeviceMemory, err error) 
 	}
 	mem = make([]backend.DeviceMemory, len(devices))
 	for i, d := range devices {
-		mem[i] = backend.DeviceMemory{Name: d.Name, FreeBefore: d.FreeBytes, FreeAfter: after[i], TotalBytes: d.TotalBytes}
+		mem[i] = backend.DeviceMemory{ID: d.ID, Name: d.Name, FreeBefore: d.FreeBytes, FreeAfter: after[i], TotalBytes: d.TotalBytes}
 	}
 	return releaser(held), mem, nil
 }
@@ -203,7 +203,7 @@ func charge(cfg Config, devices []vdevice.DeviceState, cpu vdevice.DeviceState) 
 }
 
 // Load places the model on the simulated devices: it waits the modelled load
-// time, charges the VRAM ledger and the simulated allocators, and returns an
+// time, charges the device ledger and the simulated allocators, and returns an
 // engine whose Decode spends modelled time.
 func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if cfg.Sim == nil {
@@ -215,7 +215,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if spec.EmbeddingOnly {
 		return nil, fmt.Errorf("%w: sim: embedding-only models are not simulated", contracts.ErrBackend)
 	}
-	if cfg.VRAM != nil && len(cfg.WeightMiB) != len(cfg.Devices) {
+	if cfg.DeviceBudget != nil && len(cfg.WeightMiB) != len(cfg.Devices) {
 		return nil, errors.New("sim: shares do not match devices")
 	}
 	switch cfg.SplitMode {
@@ -258,18 +258,18 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	}
 	mem := make([]backend.DeviceMemory, len(devices))
 	for i, d := range devices {
-		mem[i] = backend.DeviceMemory{Name: d.Name, FreeBefore: d.FreeBytes, TotalBytes: d.TotalBytes}
+		mem[i] = backend.DeviceMemory{ID: d.ID, Name: d.Name, FreeBefore: d.FreeBytes, TotalBytes: d.TotalBytes}
 	}
-	if memory.Valid(cfg.VRAM) && len(devices) > 0 {
+	if memory.Valid(cfg.DeviceBudget) && len(devices) > 0 {
 		charges := make([]memory.DeviceCharge, len(devices))
 		for i, d := range devices {
 			id := d.ID
-			charges[i] = memory.DeviceCharge{Name: d.Name, WeightMiB: cfg.WeightMiB[i], FreeBytes: func() uint64 {
+			charges[i] = memory.DeviceCharge{ID: id, Name: d.Name, WeightMiB: cfg.WeightMiB[i], FreeBytes: func() uint64 {
 				s, _, _ := cfg.Sim.Device(id)
 				return s.FreeBytes
 			}}
 		}
-		if lease, err = memory.ReserveDevices(cfg.VRAM, charges); err != nil {
+		if lease, err = memory.ReserveDevices(cfg.DeviceBudget, charges); err != nil {
 			return nil, err
 		}
 		e.account = lease.Account()
@@ -456,7 +456,7 @@ func (s *State) Restore(id string, tokens []int, data []byte, _ func()) error {
 func (s *State) Match(ids []int) int { return cache.ReusablePrefix(s.tokens, ids) }
 func (s *State) Retained() int       { return len(s.tokens) }
 
-// Dispose returns the sequence's context to the VRAM ledger.
+// Dispose returns the sequence's context to the device ledger.
 func (s *State) Dispose() {
 	s.lease.Release()
 	s.lease, s.leased, s.tokens = nil, false, nil

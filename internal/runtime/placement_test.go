@@ -75,8 +75,8 @@ func TestPlace(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	// Ledger reservations shrink a device's usable memory.
-	b, _ := memory.NewVRAMBudget(12<<10, 512)
-	o.VRAM = b
+	b, _ := memory.NewDeviceBudget(12<<10, 512)
+	o.DeviceBudget = b
 	got, err = placeOpts(gpus, nil, nil, 12*gib, spec, o)
 	if err != nil || got.Devices != "CUDA1,CUDA0" || got.Split == "" {
 		t.Fatal(got, err)
@@ -84,7 +84,7 @@ func TestPlace(t *testing.T) {
 	if _, err := llamacpp.LayerRatios(got.Devices, got.Split, got.OffloadLayers); err != nil {
 		t.Fatal("placement produced invalid split", err)
 	}
-	o.VRAM = nil
+	o.DeviceBudget = nil
 	o.SplitMode = "row"
 	got, err = placeOpts(gpus, nil, nil, 4*gib, spec, o)
 	if err != nil || got.SplitMode != "" {
@@ -448,5 +448,53 @@ func TestAppliedSplit(t *testing.T) {
 	appliedSplit(p, "")
 	if p.SplitMode != "tensor" || !strings.HasPrefix(p.Reason, "auto") {
 		t.Fatal(p)
+	}
+}
+
+// TestRoomsStableDeviceIDs covers the ledger keyed by stable device ID: one
+// card registered by CUDA and Vulkan is offered once (under CUDA) unless the
+// allow-list names the Vulkan alias, both names read one ledger entry, and a
+// per-device limit set by engine name bounds the vdevice card it names.
+func TestRoomsStableDeviceIDs(t *testing.T) {
+	card := placement.GGMLDeviceID("0000:01:00.0", "CUDA0")
+	gpus := []llamacpp.Device{
+		{ID: placement.GGMLDeviceID("0000:01:00.0", "Vulkan0"), BusID: "0000:01:00.0", Name: "Vulkan0", Backend: "Vulkan", FreeBytes: 10 * gib, TotalBytes: 10 * gib},
+		{ID: card, BusID: "0000:01:00.0", Name: "CUDA0", Backend: "CUDA", FreeBytes: 10 * gib, TotalBytes: 10 * gib},
+		{ID: placement.GGMLDeviceID("", "Vulkan1"), Name: "Vulkan1", Backend: "Vulkan", FreeBytes: 4 * gib, TotalBytes: 4 * gib},
+	}
+	budget, err := memory.NewDeviceBudget(8192, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := rooms(gpus, nil, budget)
+	if len(got) != 2 || got[0].Name != "CUDA0" || got[0].ID != "local/ggml/0000:01:00.0" || got[1].ID != "local/ggml/vulkan1" {
+		t.Fatalf("rooms %+v", got)
+	}
+	// A CUDA reservation on the card shrinks the room offered as Vulkan0.
+	res, err := memory.ReserveDevices(budget, []memory.DeviceCharge{{ID: card, Name: "CUDA0", FreeBytes: func() uint64 { return 10 * gib }, WeightMiB: 4096}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Release()
+	got = rooms(gpus, []string{"Vulkan0"}, budget)
+	if len(got) != 1 || got[0].Name != "Vulkan0" || got[0].FreeMiB != 8192-4096 {
+		t.Fatalf("Vulkan0 alias did not see the CUDA reservation: %+v", got)
+	}
+
+	// vdevice: two cards with PCI ids; CUDA1 limited by name.
+	sc := cudaCards(8, 16)
+	sc.Nodes[0].Devices[0].Stable = "0000:01:00.0"
+	sc.Nodes[0].Devices[1].Stable = "0000:02:00.0"
+	sim := newSimDevices(t, sc)
+	list, err := sim.devices("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := budget.SetDeviceLimit("CUDA1", 2048); err != nil {
+		t.Fatal(err)
+	}
+	got = rooms(list, nil, budget)
+	if len(got) != 2 || got[1].ID != "local/vdevice/0000:02:00.0" || got[1].FreeMiB != 2048 || got[1].CapMiB != 2048 || got[0].FreeMiB <= 2048 {
+		t.Fatalf("vdevice rooms %+v", got)
 	}
 }

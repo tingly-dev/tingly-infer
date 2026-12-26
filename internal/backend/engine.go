@@ -41,8 +41,8 @@ type Config struct {
 	KVType model.KVType
 	// Timing promotes lazy load-time stages (such as native context creation)
 	// from debug to info, matching the runtime's -timing output.
-	Timing bool
-	VRAM   *memory.VRAMBudget
+	Timing       bool
+	DeviceBudget *memory.DeviceBudget
 }
 
 // Engine is the result of loading a backend. The runtime drains requests and
@@ -81,6 +81,7 @@ type Embeddings struct {
 // DeviceMemory is a driver snapshot, not an allocation trace. Concurrent
 // allocations by other processes or loads distort the difference.
 type DeviceMemory struct {
+	ID                                string // stable device ID, empty when unknown
 	Name                              string
 	FreeBefore, FreeAfter, TotalBytes uint64
 }

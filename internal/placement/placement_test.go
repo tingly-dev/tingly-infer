@@ -135,3 +135,15 @@ func TestUsableAndShares(t *testing.T) {
 		t.Fatal(d.LayeredMiB(12))
 	}
 }
+
+func TestGGMLDeviceID(t *testing.T) {
+	for _, c := range []struct{ bus, name, want string }{
+		{"0000:C1:00.0", "CUDA0", "local/ggml/0000:c1:00.0"},
+		{"", "MTL0", "local/ggml/mtl0"},
+		{" ", "Vulkan1", "local/ggml/vulkan1"},
+	} {
+		if got := GGMLDeviceID(c.bus, c.name); got != c.want {
+			t.Errorf("GGMLDeviceID(%q, %q) = %q, want %q", c.bus, c.name, got, c.want)
+		}
+	}
+}

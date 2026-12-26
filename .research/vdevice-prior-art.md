@@ -11,7 +11,7 @@
 | `internal/runtime/placement_test.go` `fakeGPUs` **[已核]** | 设备总量/占用；加载按估算的 90% 扣占用，关闭时归还；Manager 的 `gpus`/`open` 钩子注入 | 只有容量；无时间、无链路、无故障；只在一个测试文件里可用 |
 | `internal/runtime/memory_pressure_test.go` `fakePressureProbe` **[已核]** | 主机内存读数序列 | 与设备、模型占用无关联 |
 | `internal/runtime/isolation_test.go` `fakeWorkerModel/Generate` **[已核]** | 隔离 worker 内的假模型 | 无时序模型；故障需逐测试手写 |
-| `internal/memory/vram_test.go`（`TestVRAMBudget`）**[已核，文档提及]** | 并发争用下的账本 | 纯账本，无驱动真相 |
+| `internal/memory/device_test.go`（`TestDeviceBudget`）**[已核，文档提及]** | 并发争用下的账本 | 纯账本，无驱动真相 |
 | TinyStories / GoInfer CPU **[已核]** | 真实生成 | 无设备概念 |
 
 结论：替身已经证明 Manager 的钩子足以注入虚拟设备（`gpus`、`probe`、`open`、`resolve` 都是字段），缺的是一个统一、带时间和故障的实现。

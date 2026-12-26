@@ -419,7 +419,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		return nil, err
 	}
 	var vram *memory.Reservation
-	if o.VRAM != nil {
+	if o.DeviceBudget != nil {
 		if vram, err = reserveIsolated(path, spec, o); err != nil {
 			return nil, err
 		}
@@ -458,7 +458,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 			return nil, err
 		}
 	}
-	child.Isolation, child.VRAM, child.OffloadHost = nil, nil, nil
+	child.Isolation, child.DeviceBudget, child.OffloadHost = nil, nil, nil
 	life := 0
 	load := func() ([]byte, error) {
 		req := workerLoad{Path: path, SHA256: spec.SHA256, TemplateSHA: spec.TemplateSHA, Identity: spec.Identity, Options: child, Timing: child.timing, Life: life}
@@ -546,7 +546,7 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 // hold. The host cannot see the worker's lazy context leases.
 func reserveIsolated(path string, spec model.Spec, o CPUOptions) (*memory.Reservation, error) {
 	if o.Devices == "" {
-		return nil, errors.New("an isolated VRAM budget requires explicit or automatically placed devices")
+		return nil, errors.New("an isolated device budget requires explicit or automatically placed devices")
 	}
 	st, err := os.Stat(path)
 	if err != nil {
@@ -573,14 +573,14 @@ func reserveIsolated(path string, spec model.Spec, o CPUOptions) (*memory.Reserv
 	if o.Batch && len(o.Adapters) > 0 {
 		sequences += o.Parallel
 	}
-	contexts := uint64(max(1, sequences)) * o.VRAM.ContextMiB()
+	contexts := uint64(max(1, sequences)) * o.DeviceBudget.ContextMiB()
 	names := strings.Split(o.Devices, ",")
 	charges := make([]memory.DeviceCharge, len(names))
 	for i, name := range names {
 		weights := uint64(math.Ceil(float64(size) * float64(ratios[i]) / total / (1 << 20)))
 		charges[i] = memory.DeviceCharge{Name: name, WeightMiB: weights + contexts, FreeBytes: func() uint64 { return math.MaxUint64 }}
 	}
-	return memory.ReserveDevices(o.VRAM, charges)
+	return memory.ReserveDevices(o.DeviceBudget, charges)
 }
 
 // DefaultImageHangTimeout bounds an image worker that reports no progress. A
@@ -615,11 +615,11 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 	device := imageDevice(spec, o)
 	estimated := spec.EstimateMiB(spec.Defaults.MaxWidth, spec.Defaults.MaxHeight)
 	var reservation *memory.Reservation
-	if o.VRAM != nil && device != "" {
+	if o.DeviceBudget != nil && device != "" {
 		// The host cannot see the worker's allocations, so charge the whole
 		// estimate once and release it at unload. The child gets the same
 		// figure as max_vram, as the in-process path does.
-		reservation, err = memory.ReserveDevices(o.VRAM, []memory.DeviceCharge{{
+		reservation, err = memory.ReserveDevices(o.DeviceBudget, []memory.DeviceCharge{{
 			Name: device, FreeBytes: func() uint64 { return ^uint64(0) }, WeightMiB: estimated,
 		}})
 		if err != nil {
@@ -635,7 +635,7 @@ func loadImageIsolated(spec ImageSpec, o CPUOptions) (*endpoint, error) {
 		}
 	}
 	child := o
-	child.Isolation, child.VRAM = nil, nil
+	child.Isolation, child.DeviceBudget = nil, nil
 	body, err := json.Marshal(workerLoad{Image: &workerImageLoad{Spec: spec, Options: child}})
 	if err != nil {
 		release()
@@ -786,20 +786,12 @@ func probeDevices(lib string, iso *Isolation) ([]llamacpp.Device, error) {
 	if f.Err != nil {
 		return nil, wireError(f.Err)
 	}
-	var out []probedDevice
-	if err := json.Unmarshal(f.Body, &out); err != nil {
+	// The worker sends llamacpp.Device values, stable IDs included.
+	var gpus []llamacpp.Device
+	if err := json.Unmarshal(f.Body, &gpus); err != nil {
 		return nil, err
 	}
-	gpus := make([]llamacpp.Device, len(out))
-	for i, g := range out {
-		gpus[i] = llamacpp.Device{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes}
-	}
 	return gpus, nil
-}
-
-type probedDevice struct {
-	Name, Backend, Description string
-	FreeBytes, TotalBytes      uint64
 }
 
 // Error codes carry sentinels across the process boundary.

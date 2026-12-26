@@ -21,6 +21,7 @@ import (
 // observed around loading. Measured is FreeBefore-FreeAfter and only covers
 // weights and contexts created during load, not KV created on demand.
 type DevicePlacement struct {
+	ID            string `json:"id,omitempty"` // stable device ID
 	Name          string `json:"name"`
 	EstimatedMiB  uint64 `json:"estimated_mib"`
 	FreeBeforeMiB uint64 `json:"free_before_mib"`
@@ -58,7 +59,7 @@ func estimateDemand(fileBytes uint64, spec model.Spec, o CPUOptions) placement.D
 // keeps on devices, or zero to charge the whole file. With a tensor table it
 // is the exact device weight of any offload (-1 or N), which leaves token
 // embeddings on the host; otherwise only a partial offload is scaled. The
-// VRAM ledger charges it instead of the whole file.
+// device ledger charges it instead of the whole file.
 func partialWeightBytes(path string, spec model.Spec, o CPUOptions) uint64 {
 	if exactWeights(spec) && (o.OffloadLayers == -1 || o.OffloadLayers > 0) {
 		return EstimateCapacity(0, spec, CPUOptions{OffloadLayers: o.OffloadLayers}).WeightBytes
@@ -115,17 +116,23 @@ func autoPlacement(o CPUOptions) bool {
 }
 
 // rooms converts a driver snapshot to planner rooms, applying the driver
-// margin, the allow-list and the VRAM ledger.
-func rooms(gpus []llamacpp.Device, allowed []string, vram *memory.VRAMBudget) []placement.Room {
-	var out []placement.Room
+// margin, the allow-list and the device ledger. One card enumerated by two
+// backends (CUDA0 and Vulkan0 with one PCI bus id) is offered once, under
+// the vendor backend, and the ledger is read by its stable ID.
+func rooms(gpus []llamacpp.Device, allowed []string, budget *memory.DeviceBudget) []placement.Room {
+	var candidates []llamacpp.Device
 	for _, g := range gpus {
-		if len(allowed) > 0 && !slices.Contains(allowed, g.Name) {
-			continue
+		if len(allowed) == 0 || slices.Contains(allowed, g.Name) {
+			candidates = append(candidates, g)
 		}
-		r := placement.Usable(placement.Device{Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes})
-		if vram != nil {
-			r.FreeMiB = min(r.FreeMiB, vram.Remaining(g.Name))
-			r.CapMiB = min(r.CapMiB, vram.Limit())
+	}
+	var out []placement.Room
+	for _, g := range llamacpp.Unique(candidates) {
+		r := placement.Usable(placement.Device{ID: g.ID, Name: g.Name, Backend: g.Backend, Description: g.Description, FreeBytes: g.FreeBytes, TotalBytes: g.TotalBytes})
+		if budget != nil {
+			ref := memory.DeviceRef{ID: g.ID, Name: g.Name}
+			r.FreeMiB = min(r.FreeMiB, budget.Remaining(ref))
+			r.CapMiB = min(r.CapMiB, budget.DeviceLimit(ref))
 		}
 		out = append(out, r)
 	}
@@ -145,7 +152,7 @@ func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []stri
 		// An explicit layer count fixes the depth: choose devices only.
 		policy.MaxLevel = placement.LevelMultiDevice
 	}
-	p, err := placement.Plan(rooms(gpus, allowed, o.VRAM), d, policy)
+	p, err := placement.Plan(rooms(gpus, allowed, o.DeviceBudget), d, policy)
 	if err != nil {
 		var nr *placement.NoRoom
 		if errors.As(err, &nr) {
@@ -215,7 +222,7 @@ func placementStatus(path string, spec model.Spec, o CPUOptions, mem []backend.D
 	shares := deviceShares(d, ratios, len(mem))
 	for i, m := range mem {
 		p.Devices = append(p.Devices, DevicePlacement{
-			Name: m.Name, EstimatedMiB: shares[i], TotalMiB: m.TotalBytes >> 20,
+			ID: m.ID, Name: m.Name, EstimatedMiB: shares[i], TotalMiB: m.TotalBytes >> 20,
 			FreeBeforeMiB: m.FreeBefore >> 20, FreeAfterMiB: m.FreeAfter >> 20,
 			MeasuredMiB: (m.FreeBefore - min(m.FreeAfter, m.FreeBefore)) >> 20,
 		})

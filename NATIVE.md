@@ -250,7 +250,7 @@ _, err = m.Chat(ctx, "chat", []infer.Message{
 return err
 ```
 
-将初始化和 Close 放到服务生命周期，在每个请求中调用 Chat。Status 返回清单状态，Unload 可主动释放空闲模型。多卡预算通过相同的 VRAMBudget 指针在多个 ModelConfig.Options 之间共享。当前 TB 实验分支仍按原 Runtime 入口接入，使用 Manager 需要调用方显式采用这个 API。参见[清单和空闲策略](GUIDE.md#按需加载与空闲卸载)。
+将初始化和 Close 放到服务生命周期，在每个请求中调用 Chat。Status 返回清单状态，Unload 可主动释放空闲模型。多卡预算通过相同的 DeviceBudget 指针在多个 ModelConfig.Options 之间共享。当前 TB 实验分支仍按原 Runtime 入口接入，使用 Manager 需要调用方显式采用这个 API。参见[清单和空闲策略](GUIDE.md#按需加载与空闲卸载)。
 
 ## 进程隔离
 

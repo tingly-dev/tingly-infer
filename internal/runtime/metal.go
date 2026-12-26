@@ -51,7 +51,7 @@ func planMetal(path string, s model.Spec, o *CPUOptions) (metal.Plan, func(), er
 		if err != nil {
 			return metal.Plan{}, nil, err
 		}
-		o.VRAM, err = memory.NewVRAMBudget(p.GPU, p.Context)
+		o.DeviceBudget, err = memory.NewDeviceBudget(p.GPU, p.Context)
 		if err != nil {
 			release()
 			return metal.Plan{}, nil, err

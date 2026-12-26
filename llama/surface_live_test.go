@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/llama"
@@ -302,6 +303,10 @@ func TestDevicesSurface(t *testing.T) {
 		if d.Name == "" || d.Backend == "" || d.Description == "" {
 			t.Errorf("incomplete device: %+v", d)
 		}
+		if d.BusID != strings.ToLower(d.BusID) || strings.ContainsAny(d.BusID, " /") {
+			t.Errorf("%s bus id %q is not a lower-case PCI address", d.Name, d.BusID)
+		}
+		t.Logf("device %s bus id %q", d.Name, d.BusID)
 		if d.Type != llama.DeviceTypeCPU {
 			continue
 		}

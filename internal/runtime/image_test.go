@@ -564,26 +564,26 @@ func TestImageIsolationValidation(t *testing.T) {
 }
 
 // A synthesized zero GPU layer count (the JSON catalog always writes it) must
-// not clear an image replica's device or shared VRAM budget.
+// not clear an image replica's device or shared device budget.
 func TestImageReplicaKeepsBudget(t *testing.T) {
-	budget, err := memory.NewVRAMBudget(4096, 512)
+	budget, err := memory.NewDeviceBudget(4096, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := CPUOptions{Devices: "CUDA0", VRAM: budget}
+	base := CPUOptions{Devices: "CUDA0", DeviceBudget: budget}
 	zero := 0
 	o, err := imageOptions(imageReplica(base, Replica{OffloadLayers: &zero}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.VRAM != budget || o.Devices != "CUDA0" || o.Split != "" {
+	if o.DeviceBudget != budget || o.Devices != "CUDA0" || o.Split != "" {
 		t.Fatalf("budget cleared: %+v", o)
 	}
 	o, err = imageOptions(imageReplica(base, Replica{Devices: "CUDA1", Split: "2"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Devices != "CUDA1" || o.Split != "2" || o.VRAM != budget {
+	if o.Devices != "CUDA1" || o.Split != "2" || o.DeviceBudget != budget {
 		t.Fatalf("placement override: %+v", o)
 	}
 }

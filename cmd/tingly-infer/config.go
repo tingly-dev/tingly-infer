@@ -79,9 +79,12 @@ type configFile struct {
 			MemoryPressure *memoryPressureEntry `yaml:"memoryPressure"`
 		} `yaml:"runtime"`
 		Resources struct {
-			MaxLoaded      *int    `yaml:"maxLoaded"`
-			VRAMMiB        *uint64 `yaml:"vramMiB"`
-			VRAMContextMiB *uint64 `yaml:"vramContextMiB"`
+			MaxLoaded        *int    `yaml:"maxLoaded"`
+			DeviceMiB        *uint64 `yaml:"deviceMiB"`
+			DeviceContextMiB *uint64 `yaml:"deviceContextMiB"`
+			// DeviceLimits overrides deviceMiB per device, keyed by stable
+			// device ID (local/ggml/0000:01:00.0) or engine name (CUDA0).
+			DeviceLimits map[string]uint64 `yaml:"deviceLimits"`
 		} `yaml:"resources"`
 		// Reload controls how a hot reload finds room for replacements.
 		Reload struct {
@@ -880,8 +883,11 @@ func readServiceConfig(path string, fs *flag.FlagSet) (*configFile, []registrati
 	setDefault(values, "reload-in-place", c.Spec.Reload.InPlace)
 	setDefault(values, "route-cache-weight", c.Spec.Routing.CacheWeight)
 	setDefault(values, "route-pin-weight", c.Spec.Routing.PinWeight)
-	setDefault(values, "vram-mib", b.VRAMMiB)
-	setDefault(values, "vram-context-mib", b.VRAMContextMiB)
+	setDefault(values, "device-mib", b.DeviceMiB)
+	setDefault(values, "device-context-mib", b.DeviceContextMiB)
+	if len(b.DeviceLimits) > 0 {
+		values["device-limits"] = formatDeviceLimits(b.DeviceLimits)
+	}
 	if mp := r.MemoryPressure; mp != nil {
 		if mp.Mode != "" {
 			values["memory-pressure"] = mp.Mode

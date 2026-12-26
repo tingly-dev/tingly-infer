@@ -259,15 +259,15 @@ func TestIsolatedImageProbeFailure(t *testing.T) {
 // instead of loading a different model.
 // An isolated image instance charges the shared ledger once and hands the
 // same figure to the child as max_vram.
-func TestIsolatedImageVRAMBudget(t *testing.T) {
-	budget, err := memory.NewVRAMBudget(8192, 512)
+func TestIsolatedImageDeviceBudget(t *testing.T) {
+	budget, err := memory.NewDeviceBudget(8192, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
 	o := isolatedImageOptions(time.Minute)
-	o.Devices, o.VRAM = "CUDA0", budget
+	o.Devices, o.DeviceBudget = "CUDA0", budget
 	ep := openFakeIsolatedImageWith(t, o)
-	if used := budget.Remaining("CUDA0"); used >= 8192 {
+	if used := budget.Remaining(memory.DeviceRef{Name: "CUDA0"}); used >= 8192 {
 		t.Fatalf("no reservation: %d", used)
 	}
 	if _, err := ep.runImage(t.Context(), ImageRequest{Prompt: "cat"}); err != nil {
@@ -280,7 +280,7 @@ func TestIsolatedImageVRAMBudget(t *testing.T) {
 	if err := ep.close(); err != nil {
 		t.Fatal(err)
 	}
-	if left := budget.Remaining("CUDA0"); left != 8192 {
+	if left := budget.Remaining(memory.DeviceRef{Name: "CUDA0"}); left != 8192 {
 		t.Fatalf("reservation leaked: %d", left)
 	}
 }

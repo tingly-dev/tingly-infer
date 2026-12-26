@@ -119,7 +119,7 @@ func (m *ownModel) embedSeqs(ctx context.Context, seqs [][]int32, total, maxLen 
 	p.NThreadsBatch = p.NThreads
 	// A device-resident model also keeps KQV and host ops
 	// on the device. A CPU load leaves both off so a GPU-capable build cannot
-	// move work the VRAM account is not tracking.
+	// move work the device account is not tracking.
 	p.OffloadKQV = m.offload
 	p.OpOffload = m.offload
 	lease, err := m.account.Contexts(units)

@@ -8,7 +8,7 @@
 
 ## 1. 问题
 
-我们没有多卡机器、没有 Mac 集群，CI 也没有 GPU。可推理管理层里越来越多的逻辑只在“有设备”时才跑：自动选卡与层切分、VRAM 账本、部分卸载降级、压力驱逐、副本反亲和、冷启动与空闲卸载、准入排队与合批、隔离 worker 的崩溃重启。今天这些逻辑靠三类手段验证：
+我们没有多卡机器、没有 Mac 集群，CI 也没有 GPU。可推理管理层里越来越多的逻辑只在“有设备”时才跑：自动选卡与层切分、设备账本、部分卸载降级、压力驱逐、副本反亲和、冷启动与空闲卸载、准入排队与合批、隔离 worker 的崩溃重启。今天这些逻辑靠三类手段验证：
 
 - 零散的测试替身：`placement_test.go` 里的 `fakeGPUs` 按估算的 90% 模拟驱动占用、卸载时归还 **[已核]**；`memory_pressure_test.go` 的 `fakePressureProbe` **[已核]**；`isolation_test.go` 的 `fakeWorkerModel/fakeWorkerGenerate` **[已核]**。每个替身各写各的，互不组合，没有时间和带宽概念。
 - GoInfer CPU 与 TinyStories 参考后端：能真实生成，但没有设备、没有显存，速度与 GPU 无关。
@@ -22,7 +22,7 @@ vdevice 把这些替身收敛成**一个可配置、可组合、确定性的虚�
 
 **目标**
 
-1. **G1 管理逻辑可测**：在无 GPU 的 Linux CI 上覆盖多卡/多机放置、VRAM 账本、Fit 档位与部分卸载降级、压力驱逐、副本、冷启动/空闲卸载、准入、合批。
+1. **G1 管理逻辑可测**：在无 GPU 的 Linux CI 上覆盖多卡/多机放置、设备账本、Fit 档位与部分卸载降级、压力驱逐、副本、冷启动/空闲卸载、准入、合批。
 2. **G2 故障可注入**：设备丢失、加载/解码 OOM、外部进程抢占显存、链路变慢、设备降频、worker 崩溃/卡死、主机内存压力，按时间或事件触发。
 3. **G3 确定性**：同一场景、同一种子，事件轨迹逐行一致；能写黄金文件；在 `testing/synctest` 气泡内运行时虚拟时间瞬间推进。
 4. **G4 量级可信的时序**：首 token 时间、解码速度、加载时间按 roofline 模型给出合理量级，足以驱动排队、超时、合批和“多卡反而更慢”这类行为；可用真机测量校准。
@@ -46,7 +46,7 @@ flowchart TB
   SIM -->|memory.Probe| PR[内存压力控制器]
   SIM -->|backend=sim| ENG[模拟引擎 backend.Engine<br/>Decode / NewState / Account]
   MGR --> ENG
-  ENG -->|真实| LEDGER[memory VRAM 账本]
+  ENG -->|真实| LEDGER[memory 设备账本]
   ENG -->|真实| SCHED[scheduler 准入 / Batcher]
   ENG -->|真实| CACHE[cache 会话池 / 前缀]
   ENG -.隔离模式.-> W[isolate worker 子进程<br/>运行同一模拟引擎]
@@ -54,7 +54,7 @@ flowchart TB
   SIM --> TR[事件轨迹 JSONL<br/>黄金文件 · 报告]
 ```
 
-真实运行的部分：Manager、规划器（`choosePlacement`/将来的 Plan）、VRAM 账本、HostBudget、内存压力状态机、准入、Batcher、会话池与前缀缓存、模板与分词（见 §6.3）、HTTP 服务、隔离 worker 的帧协议与看门狗。
+真实运行的部分：Manager、规划器（`choosePlacement`/将来的 Plan）、设备账本、HostBudget、内存压力状态机、准入、Batcher、会话池与前缀缓存、模板与分词（见 §6.3）、HTTP 服务、隔离 worker 的帧协议与看门狗。
 
 被替换的只有四个接缝：**设备枚举**、**主机内存读数**、**引擎执行**、**时间**。
 
@@ -76,12 +76,12 @@ flowchart TB
 
 只测放置与账本时不需要引擎（V0 的假 endpoint 写法，占用由 `Sim` 计算）。要测准入、TTFT、超时、取消、会话与前缀复用时，用**真正走 `backend.Engine` 的模拟引擎** [internal/backend/sim](../internal/backend/sim/engine.go)：
 
-- **开启方式**：`CPUOptions.VDevice = "<profile|scenario 文件|RegisterVDevice 的名字>"`，CLI `-vdevice`，InferenceService `spec.runtime.vdevice`。模拟实例**扮演 llama.cpp**：`backendName()` 视为 `llama`，因此自动放置、VRAM 账本、会话、前缀缓存、KV 卸载与 llama 的配置校验全部照常生效；`Status.Backend` 报告 `sim`，作为模拟标记。不加载任何原生库（`-lib` 被忽略）。同一进程里引用同一场景的模型共享一个 `Sim`（`internal/vdevice.Shared`），宿主也可以用 `infer.RegisterVDevice(name, sim)` 先登记自己的 `Sim` 以便注入故障、读取轨迹。
+- **开启方式**：`CPUOptions.VDevice = "<profile|scenario 文件|RegisterVDevice 的名字>"`，CLI `-vdevice`，InferenceService `spec.runtime.vdevice`。模拟实例**扮演 llama.cpp**：`backendName()` 视为 `llama`，因此自动放置、设备账本、会话、前缀缓存、KV 卸载与 llama 的配置校验全部照常生效；`Status.Backend` 报告 `sim`，作为模拟标记。不加载任何原生库（`-lib` 被忽略）。同一进程里引用同一场景的模型共享一个 `Sim`（`internal/vdevice.Shared`），宿主也可以用 `infer.RegisterVDevice(name, sim)` 先登记自己的 `Sim` 以便注入故障、读取轨迹。
 - **模型形状**：V1 读取真实 GGUF 的头部（分词器、模板、KV 几何、量化标签），不读权重；权重字节取文件大小，参数量按量化位宽估算（§6.3）。纯参数化形状留到后续。
 - `backend.Engine` 字段 **[已核字段]**：
   - `Chat`：模板与分词照常；`Decode` 先按 §6.3 计算未命中部分的预填充，再逐 token 计算解码，每一步通过 `Sim.Occupy` 在放置涉及的所有设备上排队，等待时间尊重 `ctx` 取消。共享同一设备的实例（包括其他模型）因此互相排队，与真实硬件一致。
   - `NewState`：模拟 KV，记录已求值的 token；`Match` 返回最长公共前缀，**前缀与会话命中真实缩短预填充**（至少重算最后一个 token）。实现 `cache.Offloader`：卸载载荷与真实 KV 一样大（token 数 × 每 token KV 字节），所以主机/磁盘卸载预算的行为与硬件一致。
-  - `Account`：配置了 VRAM 账本时，加载按权重份额 `ReserveDevices`，每个活动序列 `Contexts(1)`，与 llama 路径一致。
+  - `Account`：配置了 设备账本时，加载按权重份额 `ReserveDevices`，每个活动序列 `Contexts(1)`，与 llama 路径一致。
   - 真实占用：加载时按放置份额（权重、KV、工作区，与规划器同一估算）向 `Sim.Alloc` 申请，经各设备分配器放大或缩小；部分卸载与纯 CPU 的层权重占用主机内存（CPU 设备）。分配失败（真实不足或注入的 OOM）使加载以 `ErrBackend` 失败并完整回滚。
   - `Memory []DeviceMemory`：加载前后从 `Sim` 读空闲量，`placement` 报告 `estimated_mib` 与 `measured_mib` 的差。
 - **加载时间**：文件字节 ÷ 节点 `disk`（缺省 2 GB/s）+ 每设备 100 ms 初始化，乘场景 `timeScale`。

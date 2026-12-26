@@ -14,7 +14,7 @@ import (
 // loadSim stands a simulated engine in for llama.cpp. The placement already
 // chosen (automatically by the Manager or by explicit devices) decides which
 // simulated devices hold which share, using the same estimates as the
-// planner and the VRAM ledger; the simulator's allocators decide how much
+// planner and the device ledger; the simulator's allocators decide how much
 // that really costs. See .design/vdevice.md.
 func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	opts.Backend = "llama"
@@ -82,7 +82,7 @@ func simConfig(path string, spec model.Spec, opts CPUOptions) (sim.Config, CPUOp
 	d := estimateDemand(size, spec, opts)
 	cfg := sim.Config{
 		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers, SplitMode: opts.backendSplitMode(),
-		FileBytes: size, KVType: opts.KVType, Context: opts.Context, VRAM: opts.VRAM, Tag: spec.ID, Batch: opts.Batch,
+		FileBytes: size, KVType: opts.KVType, Context: opts.Context, DeviceBudget: opts.DeviceBudget, Tag: spec.ID, Batch: opts.Batch,
 	}
 	gpuWeights := size
 	if len(devices) == 0 {

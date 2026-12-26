@@ -213,7 +213,7 @@ type DeviceFit struct {
 - **setup.Plan**：RAM 判断与 `DeviceFit` 合并为一个结果；安装期结果只用于展示和选运行时，**最终放置在加载时决定**。
 - **Result.ModelConfig**：GPU Profile 下默认给出 Policy，不写死设备名。
 - **Manager**：冷启动调用 Plan（现有 `place` 相当于“单节点、P∈{none, layer}”子集）；ErrBusy 驱逐与重试语义不变；纪元变化时把受影响实例标记为待重载。
-- **VRAM 账本**：按 Placement 的逐设备份额扣费，以设备 ID 而非引擎名为键；CPU 份额进入内存压力视野。
+- **设备账本**（`memory.DeviceBudget`，原 `VRAMBudget`）：按 Placement 的逐设备份额扣费，以设备 ID 而非引擎名为键；CPU 份额进入内存压力视野。**已实现键与上限部分**：键为 `节点/提供者/稳定标识`（ggml 设备为 `local/ggml/<PCI 总线号>`，无总线号时 `local/ggml/<小写设备名>`；vdevice 为 `local/vdevice/<stable>`），同一张卡的 CUDA0/Vulkan0 共用一条记录、单实例重复扣同一张卡被拒绝；只带设备名的扣费（图像、隔离 worker）沿用账本学到的名字→ID 映射。默认每卡一个上限，`SetDeviceLimit`/`-device-limits`/`resources.deviceLimits` 按 ID 或引擎名逐卡覆盖（ID 优先）。`/healthz` 的 `device_budget.devices[]` 与 `tingly_infer_device_budget_{limit,reserved,instance}_bytes` 指标逐卡报告（见[资源](resources.md#按设备预留显存)）。CPU 份额进入内存压力视野仍待做。
 - **副本**：Deployment 级反亲和，按设备或节点故障域。
 - **内存压力**：部分卸载与专家下放实例的估算释放量按 CPU 份额计算。
 - **`tingly-infer plan`**：调用同一个 Plan，消除与 Manager 的两套数字（§6 缺口 4）。
@@ -264,8 +264,16 @@ type DeviceFit struct {
 | `Placement` / `placement` 状态与 `plan -json` | `gpu_layers` | `offload_layers` |
 | `doctor` 检查项 | `gpu` | `devices` |
 | 隔离 worker 帧 | `gpus` | `devices` |
+| 根包 / `internal/memory` | `VRAMBudget`、`NewVRAMBudget`、`VRAMStatus` | `DeviceBudget`、`NewDeviceBudget`、`DeviceBudgetStatus`（新增 `DeviceLedger`、`SetDeviceLimit`、`Snapshot`） |
+| `CPUOptions` / `backend.Config` / `sim.Config` | `VRAM` | `DeviceBudget` |
+| `memory.ReserveModel` / `Remaining` | 设备名字符串 | `memory.DeviceRef{ID, Name}`；`DeviceCharge` 新增 `ID` |
+| CLI | `-vram-mib`、`-vram-context-mib` | `-device-mib`、`-device-context-mib`；新增 `-device-limits` |
+| 服务 YAML | `spec.resources.vramMiB`、`vramContextMiB` | `spec.resources.deviceMiB`、`deviceContextMiB`；新增 `deviceLimits` |
+| `Status` JSON（`/healthz`） | `vram`，逐卡 `reserved_by_device_mib`（按引擎名） | `device_budget`，逐卡 `devices[]`（`id`、`name`、`limit_mib`、`reserved_mib`、`instance_mib`） |
+| 设备 ID | `CUDA/0000:01:00.0`、`backend/name` | `local/ggml/0000:01:00.0`、`local/ggml/cuda0`；安装前探测为 `local/host/...`，vdevice 为 `local/vdevice/...`；`Device.PhysicalID` 为 PCI 总线号 |
+| 错误文案 | `... VRAM requires N MiB` | `... device memory requires N MiB` |
 
-`VRAM*`（`VRAMBudget`、`-vram-mib`、`resources.vramMiB`）暂未改名：它是逐设备的准入账本，语义已是设备内存，改名牵涉面大，留待账本按设备 ID 计费（§3.8）时一并处理。
+保留原名：sd.cpp 的 `MaxVRAM`/`max_vram`（原生参数镜像）；TB v0.2.0 的启动环境变量 `TINGLY_INFER_VRAM_MIB`/`TINGLY_INFER_VRAM_CONTEXT_MIB` 属于 TB，重新固定版本时随 TB 改名。
 
 ## 4. 取舍与决策
 
@@ -319,7 +327,7 @@ type DeviceFit struct {
 
 ## 6. 现状缺口（main 5f7c0db）
 
-与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**。P0a“单机 GPU 放置基础”已处理 1–4，状态写在每条末尾：
+与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**。P0a“单机 GPU 放置基础”已处理 1–4，P1 设备账本与稳定 ID 处理了 6，状态写在每条末尾：
 
 1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `OffloadLayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
    **已修复**：空 Profile 在运行中的平台上探测（`nvidia-smi`/NVIDIA 驱动 → cuda，amdgpu sysfs → amd/Vulkan，Apple Silicon → metal，只在有固定运行库时采用），`Host.Devices` 记录预探测的设备与显存；显式 Profile 为手动覆盖。`ModelConfig` 按已安装运行库请求卸载（cuda/amd `-1`，metal `AutoMetal`）。见[首次运行](setup.md#公共-setup-api)。
@@ -332,7 +340,7 @@ type DeviceFit struct {
 5. **估算按文件大小均摊**：不读逐张量大小，无法区分专家、输出头与注意力。
    **已处理**：`model.ReadWeights` 从 GGUF 头读张量表，按层归类（输入层、重复层的注意力/FFN/路由专家、输出层）；`Demand` 携带逐层字节，规划器按 llama.cpp 的层分配（输出层先上设备、`tensor_split` 连续切层）求部分卸载深度与多卡份额，KV 随层，计算缓冲区按模型维度估算。张量表不可用时回退到文件大小。滑窗/混合层的 KV 仍按稠密计。见[逐层估算](resources.md#逐层估算)。
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
-   **部分处理**：`infer.Device.ID` 已就位，预探测的设备 ID 用 PCI 总线号（nvidia-smi 归一为 ggml 的 `0000:01:00.0` 形式，amdgpu 取 sysfs 链接）；运行库枚举仍为 `后端/名字`，因为绑定尚未生成 `ggml_backend_dev_get_props`（含嵌套结构体，需要 purego 布局验证），放置与账本仍用引擎名。留给 P1。
+   **已处理**：绑定生成 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps`（56/6 字节，`llamagen` 布局检查覆盖），`llama.Device.BusID` 取 `device_id`（PCI 总线号，小写；RPC 设备不探测）。ggml 设备 ID 为 `local/ggml/<总线号>`，没有时回退到 `local/ggml/<小写设备名>`（设备名自带后端序号，与 vdevice 的回退规则一致）。同一张卡被 CUDA 与 Vulkan 都枚举时 ID 相同：账本共用一条记录；自动放置的候选经 `llamacpp.Unique` 去重并保留厂商后端（显式白名单只列 Vulkan 别名时仍用 Vulkan）；`-list-devices` 打印 `id=` 并标注 `(same device as CUDA0)`。`Placement.devices[]` 状态也带 `id`。安装前探测用 `local/host/<总线号>`，`PhysicalID` 与 ggml 一致。**未验证**：CUDA/Vulkan 后端在 b13368 实际是否填写 `device_id` 只能在用户的多卡机器上确认（命令见 §7）；本机 CPU 库已确认符号可绑定且 CPU 设备返回空总线号。
 
 已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。Topology/Link/纪元、Cost 排序与 Capability 未实现；测试用假设备，vdevice 落地后可直接产出 `[]infer.Device` 或 `[]Room`。
 
@@ -394,6 +402,22 @@ curl -s localhost:<port>/healthz | jq '[.models[]?.placement.devices[] | {name, 
 tingly-infer -model huge.gguf -lib $LIB -offload-layers -1 -context 4096 2>&1 | grep -i offloaded
 # 8. 手动比例对照：同一模型 -split 1,1 时两卡 measured_mib 之差约等于输出层大小
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1
+```
+
+设备账本与稳定 ID 的验收（P1，预期写在注释里）：
+
+```bash
+# 1. 稳定 ID：每行 id=local/ggml/<PCI 总线号>，应与 nvidia-smi 的 pci.bus_id（小写、8 位域）一致
+tingly-infer -list-devices -lib $LIB
+nvidia-smi --query-gpu=index,pci.bus_id --format=csv
+# 同时装有 CUDA 与 Vulkan 后端的库：同一张卡出现两行，第二行带 "(same device as CUDA0)"
+# 2. 账本按 ID 计费与逐卡上限：CUDA1 上限压到 4000 MiB 后，自动放置应避开或只部分使用 CUDA1
+tingly-infer -models models.json -lib $LIB -offload-layers -1 -device-mib 20000 -device-context-mib 512 -device-limits CUDA1=4000
+curl -s localhost:<port>/healthz | jq '[.. | .device_budget? // empty | .devices[]]'   # id / limit_mib / reserved_mib / instance_mib
+curl -s localhost:<port>/metrics | grep tingly_infer_device_budget_                              # 每卡一次 limit/reserved，逐副本 instance
+# 3. 跨后端去重（有 Vulkan 别名时）：一个模型用 -devices CUDA0、另一个用 -devices Vulkan0，
+#    两者 reserved_mib 应相加在同一个 id 上；超过上限时第二个返回 503（device memory requires）
+TINGLY_TEST_DEVICES=1 YZMA_LIB=$PWD/$LIB CGO_ENABLED=0 go test ./llama -run TestDevicesSurface -v   # 日志打印每个设备的 bus id
 ```
 
 Mac（Apple Silicon）：

@@ -107,7 +107,7 @@ func TestReloadConfig(t *testing.T) {
 		"observe":  strings.Replace(reloadService, "port: 18200", "port: 18200, observe: true", 1),
 		"library":  strings.Replace(reloadService, "parallel: 2", "parallel: 2, library: /opt/llama", 1),
 		"binding":  strings.Replace(reloadService, "parallel: 2", "parallel: 2, llamaBinding: other", 1),
-		"vram":     strings.Replace(reloadService, "maxLoaded: 2", "maxLoaded: 2, vramMiB: 4096", 1),
+		"device":   strings.Replace(reloadService, "maxLoaded: 2", "maxLoaded: 2, deviceMiB: 4096", 1),
 		"typo":     strings.Replace(reloadService, "parallel: 2", "paralel: 2", 1),
 		"parallel": strings.Replace(reloadService, "parallel: 2", "parallel: 0", 1),
 		"limit":    strings.Replace(reloadService, "maxLoaded: 2", "maxLoaded: -1", 1),
