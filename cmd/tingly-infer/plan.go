@@ -20,6 +20,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	planner "github.com/tingly-dev/tingly-infer/internal/placement"
 	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 	"github.com/tingly-dev/tingly-infer/profile"
 )
 
@@ -191,7 +192,7 @@ func runPlan(args []string, out io.Writer) error {
 	}
 	// A device plan assumes every layer is offloaded unless the operator says
 	// otherwise. CPU-sized weights would otherwise understate the footprint.
-	if !explicit["offload-layers"] && (*devices != "" || *deviceCount > 0 || *reserve > 0) {
+	if !explicit["offload-layers"] && (*devices != "" || *deviceCount > 0 || *reserve > 0 || opts.VDevice != "") {
 		opts.OffloadLayers = -1
 	}
 
@@ -220,7 +221,7 @@ func runPlan(args []string, out io.Writer) error {
 		}
 	}
 
-	views, err := discoverPlanDevices(*devices, *deviceCount, planLibrary(svc.lib))
+	views, err := discoverPlanDevices(*devices, *deviceCount, planLibrary(svc.lib), opts.VDevice)
 	if err != nil {
 		return err
 	}
@@ -256,6 +257,9 @@ func runPlan(args []string, out io.Writer) error {
 			return err
 		}
 		res.RAM = planRAMGuidance(cat, cfg.ID, configModelPath(cfg), totalMem, availMem, memOK)
+		if opts.VDevice != "" {
+			res.Assumptions = append(res.Assumptions, "devices are simulated (vdevice "+opts.VDevice+"), not this machine's")
+		}
 		results = append(results, res)
 	}
 	if len(results) == 0 {
@@ -313,13 +317,24 @@ func planLibrary(lib string) string {
 // discoverPlanDevices returns the devices to report. Names are informational
 // when no llama.cpp library was configured or discovered; the caller still
 // prints estimates, marked theoretical.
-func discoverPlanDevices(names string, count int, lib string) ([]deviceView, error) {
+// With vdevice set, the devices come from that simulated machine instead.
+func discoverPlanDevices(names string, count int, lib, vdevice string) ([]deviceView, error) {
 	if names == "" && count == 0 {
 		count = -1 // every detected device; the planner chooses among them
 	}
 	var detected []infer.Device
 	discovered := false
-	if lib != "" && lib != "auto" {
+	if vdevice != "" {
+		sim, err := vdev.Shared(vdevice)
+		if err != nil {
+			return nil, fmt.Errorf("plan: %w", err)
+		}
+		list, err := vdev.PlacementDevices(sim, "")
+		if err != nil {
+			return nil, fmt.Errorf("plan: %w", err)
+		}
+		detected, discovered = list, true
+	} else if lib != "" && lib != "auto" {
 		list, err := infer.LlamaDevices(lib)
 		if err != nil {
 			return nil, fmt.Errorf("plan: list devices from %s: %w", lib, err)

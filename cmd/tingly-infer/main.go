@@ -82,6 +82,8 @@ func runMain(args []string) error {
 			return runEvalPerf(args[1:], os.Stdout)
 		case "eval-report":
 			return runEvalReport(args[1:], os.Stdout)
+		case "vdevice":
+			return runVDevice(args[1:], os.Stdout)
 		}
 	}
 	return run()

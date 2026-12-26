@@ -481,3 +481,18 @@ func TestPlanAutoPlacementMatchesManager(t *testing.T) {
 		t.Fatal(res.Devices, err)
 	}
 }
+
+// TestPlanVDevice plans against a simulated machine: the planner sees the
+// profile's cards, not this host's, and the report says so.
+func TestPlanVDevice(t *testing.T) {
+	views, err := discoverPlanDevices("", 0, "", "rtx3090-rtx4060-pcie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 2 {
+		t.Fatalf("%+v", views)
+	}
+	if _, err := discoverPlanDevices("", 0, "", "no-such-profile"); err == nil {
+		t.Fatal("unknown vdevice accepted")
+	}
+}

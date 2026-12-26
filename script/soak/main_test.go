@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 const exposition = `# HELP tingly_infer_process_goroutines goroutines
@@ -281,5 +283,25 @@ func TestServerErrorsAllowStaleSessions(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("an unexplained server error was not failed")
+	}
+}
+
+func TestSoakVDeviceScenario(t *testing.T) {
+	o := options{vdevice: "2x-rtx4090-pcie4", faultEvery: time.Minute, duration: 5 * time.Minute, parallel: 2}
+	path, err := soakScenario(o, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := vdevice.LoadFile(path)
+	if err != nil || len(sc.Faults) != 4 || sc.Faults[0].Kind != vdevice.FaultDeviceLost || time.Duration(sc.Faults[0].For) != 30*time.Second {
+		t.Fatal(sc.Faults, err)
+	}
+	if !strings.Contains(batchLine(o, 2), "batch: true") || batchLine(options{}, 2) != "" {
+		t.Fatal("simulated GPUs need batching for parallel requests")
+	}
+	cpu := o
+	cpu.vdevice = "cpu-laptop-16g"
+	if _, err := soakScenario(cpu, t.TempDir()); err == nil {
+		t.Fatal("nothing to lose on a CPU-only machine")
 	}
 }

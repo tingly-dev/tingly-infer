@@ -20,7 +20,7 @@ func TestParseScenarioList(t *testing.T) {
 	if len(all) != 6 || all[0] != "context" || all[len(all)-1] != "mixed" {
 		t.Fatalf("default list = %v", all)
 	}
-	if sim, _ := parseScenarioList("", true); len(sim) != len(scenarioDefs) || sim[len(sim)-1] != "slow-device" {
+	if sim, _ := parseScenarioList("", true); len(sim) != len(scenarioDefs) || sim[len(sim)-1] != "device-lost" {
 		t.Fatalf("simulated default list = %v", sim)
 	}
 	if _, err := parseScenarioList("worker-crash", false); err == nil || !strings.Contains(err.Error(), "--vdevice") {

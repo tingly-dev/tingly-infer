@@ -2,7 +2,11 @@ package placement_test
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/placement"
@@ -142,5 +146,50 @@ func TestSplitModesOnProfiles(t *testing.T) {
 		if err != nil || p.Level != placement.LevelOffload || p.Partition.Kind != want {
 			t.Errorf("offload %s: %+v %v", mode, p, err)
 		}
+	}
+}
+
+// TestPlanSweepOnProfiles plans a range of dense model sizes on every
+// profile and node: tiers never improve as the model grows, and the whole
+// table matches testdata/vdevice-sweep.txt (TINGLY_UPDATE_GOLDEN=1 rewrites
+// it), so a planner change shows as a diff across all simulated machines.
+func TestPlanSweepOnProfiles(t *testing.T) {
+	rank := map[placement.Level]int{placement.LevelDevice: 0, placement.LevelMultiDevice: 1, placement.LevelOffload: 2, placement.LevelCPU: 3}
+	var table strings.Builder
+	for _, profile := range vdevice.Profiles() {
+		sc := vdevice.MustProfile(profile)
+		for n := range sc.Nodes {
+			node := sc.NodeID(n)
+			sim := vdevice.MustNew(sc)
+			best := 0
+			for _, gib := range []uint64{1, 4, 8, 16, 24, 32, 48, 64, 96, 128, 256, 400, 512} {
+				p, err := placement.Plan(rooms(t, sim, node), model(gib), placement.Policy{})
+				if err != nil {
+					t.Fatalf("%s/%s %d GiB: %v", profile, node, gib, err)
+				}
+				if rank[p.Level] < best {
+					t.Errorf("%s/%s: %d GiB fits %s, better than a smaller model", profile, node, gib, p.Level)
+				}
+				best = max(best, rank[p.Level])
+				fmt.Fprintf(&table, "%-22s %-8s %4d GiB  %-13s devices=%-12s ratios=%v layers=%d host=%d\n",
+					profile, node, gib, p.Level, strings.Join(p.Partition.Devices, ","), p.Partition.Ratios, p.OffloadLayers, p.HostMiB)
+			}
+		}
+	}
+	path := filepath.Join("testdata", "vdevice-sweep.txt")
+	if os.Getenv("TINGLY_UPDATE_GOLDEN") != "" {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(table.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(want) != table.String() {
+		t.Fatalf("sweep differs from %s (TINGLY_UPDATE_GOLDEN=1 to rewrite):\n%s", path, table.String())
 	}
 }

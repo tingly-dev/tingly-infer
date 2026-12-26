@@ -328,7 +328,7 @@ func (r *runner) runScenario(plan scenarioPlan) ScenarioReport {
 		runMemory(sr)
 	case "mixed":
 		runMixed(sr)
-	case "oom-recovery", "worker-crash", "slow-device":
+	case "oom-recovery", "worker-crash", "slow-device", "device-lost":
 		runFaults(sr)
 	default:
 		addCheck(&sr.rep, "scenario", false, fmt.Sprintf("unknown scenario %q", plan.Name), "only", "choose from the scenarios printed by --list")
