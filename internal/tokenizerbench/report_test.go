@@ -64,11 +64,11 @@ func fixedReport() Report {
 		},
 	}
 	SummarizeBackend(&tok, c)
-	legacy := BackendResult{
-		Name: BackendGoInfer, Kind: "go-legacy", Version: "v0.27.0", Status: StatusDeclined,
+	declined := BackendResult{
+		Name: BackendLlama, Kind: "llama.cpp", Version: "b13368", Status: StatusDeclined,
 		Reason: `GGUF tokenizer.ggml.pre="smollm" is not a known pre-tokenizer`,
 	}
-	SummarizeBackend(&legacy, c)
+	SummarizeBackend(&declined, c)
 	model := artifact.Model{
 		Name: "qwen2.5-0.5b", ID: "qwen2.5-0.5b-instruct", Architecture: "qwen2", Family: "qwen2",
 		SHA256: strings.Repeat("1", 64), Quantization: "Q8_0", FileBytes: 123456789, FileMiB: 117.737,
@@ -81,13 +81,13 @@ func fixedReport() Report {
 	}
 	cfg := map[string]any{
 		"threads": 1, "warmups": 2, "repetitions": 2, "target_ms": 20, "max_ops": 4096,
-		"backends": []string{BackendTokenizer, BackendGoInfer}, "tokenizer_version": "v1",
-		"goinfer_version": "v0.27.0", "llama_version": "b13368",
+		"backends": []string{BackendTokenizer, BackendLlama}, "tokenizer_version": "v1",
+		"llama_version":         "b13368",
 		"hf_tokenizers_version": "", "corpus_sha256": strings.Repeat("3", 64),
 	}
-	versions := map[string]string{"tokenizer": "v1", "goinfer": "v0.27.0", "llama": "b13368"}
+	versions := map[string]string{"tokenizer": "v1", "llama": "b13368"}
 	date := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	fp := BuildFingerprint(model, cfg, versions, "go1.27.0 goinfer=v0.27.0 llama.cpp=b13368 tokenizer=v1", true, date, []float64{1, 2, 3}, []float64{1.5, 2, 3}, &host)
+	fp := BuildFingerprint(model, cfg, versions, "go1.27.0 llama.cpp=b13368 tokenizer=v1", true, date, []float64{1, 2, 3}, []float64{1.5, 2, 3}, &host)
 	// BuildFingerprint takes the Go patch release from the host, but CI
 	// resolves go.mod's go1.27.0 while developers may run a newer patch. Pin
 	// it so the golden measures the marshal contract, not the toolchain.
@@ -98,7 +98,7 @@ func fixedReport() Report {
 		Fingerprint: fp,
 		Model:       model,
 		Corpus:      CorpusInfo{Path: "benchmark/tokenizer/corpus.json", SHA256: strings.Repeat("3", 64), Cases: 3, Buckets: []string{"cjk", "english", "chat"}},
-		Backends:    []BackendResult{tok, legacy},
+		Backends:    []BackendResult{tok, declined},
 		Notes:       []string{"fixture note"},
 	}
 }
@@ -191,7 +191,7 @@ func TestParseReportRejectsUnknownSchema(t *testing.T) {
 func TestSummarizeBackendAggregates(t *testing.T) {
 	c := testCorpus()
 	b := BackendResult{
-		Name: BackendGoInfer, Kind: "go-legacy", Status: StatusDeclined,
+		Name: BackendLlama, Kind: "llama.cpp", Status: StatusDeclined,
 	}
 	SummarizeBackend(&b, c)
 	if b.Summary == nil || b.Summary.Parity.Cases != 3 || b.Summary.Parity.Declined != 3 || b.Summary.Encode.Tokens != 0 {

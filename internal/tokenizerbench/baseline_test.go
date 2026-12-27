@@ -46,13 +46,6 @@ func TestCommittedTokenizerBaselines(t *testing.T) {
 				if b.Status == StatusOK && (b.Summary.Parity.Mismatched != 0 || b.Summary.Parity.DecodeMismatched != 0) {
 					t.Errorf("%s: hf-tokenizers parity mismatches = %d encode / %d decode", path, b.Summary.Parity.Mismatched, b.Summary.Parity.DecodeMismatched)
 				}
-			case BackendGoInfer:
-				if b.Status == StatusOK && (b.Summary.Parity.Mismatched != 0 || b.Summary.Parity.DecodeMismatched != 0) {
-					t.Errorf("%s: goinfer parity mismatches = %d encode / %d decode", path, b.Summary.Parity.Mismatched, b.Summary.Parity.DecodeMismatched)
-				}
-				if b.Status == StatusDeclined && b.Reason == "" {
-					t.Errorf("%s: declined goinfer backend has no reason", path)
-				}
 			}
 		}
 		if tok == nil || tok.Status != StatusOK {

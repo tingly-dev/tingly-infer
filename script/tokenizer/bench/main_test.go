@@ -12,11 +12,11 @@ import (
 )
 
 func TestParseBackends(t *testing.T) {
-	got, err := parseBackends(" tokenizer,goinfer ,llama,hf-tokenizers ")
-	if err != nil || len(got) != 4 || got[0] != tokenizerbench.BackendTokenizer || got[3] != tokenizerbench.BackendHF {
+	got, err := parseBackends(" tokenizer, llama ,hf-tokenizers ")
+	if err != nil || len(got) != 3 || got[0] != tokenizerbench.BackendTokenizer || got[2] != tokenizerbench.BackendHF {
 		t.Fatalf("parseBackends = %v, %v", got, err)
 	}
-	for _, bad := range []string{"", "tokenizer,tokenizer", "bogus"} {
+	for _, bad := range []string{"", "tokenizer,tokenizer", "bogus", "goinfer"} {
 		if _, err := parseBackends(bad); err == nil {
 			t.Errorf("parseBackends(%q) accepted", bad)
 		}
@@ -45,8 +45,8 @@ func TestApplyParityMatchesAndMismatches(t *testing.T) {
 	}
 
 	// Matching comparison backend.
-	b := newResult(tokenizerbench.BackendGoInfer, tokenizerbench.HashIDs(ids), tokenizerbench.HashText("中文"))
-	applyParity(&b, corpus, expected, tokenizerbench.BackendGoInfer)
+	b := newResult(tokenizerbench.BackendLlama, tokenizerbench.HashIDs(ids), tokenizerbench.HashText("中文"))
+	applyParity(&b, corpus, expected, tokenizerbench.BackendLlama)
 	tokenizerbench.SummarizeBackend(&b, corpus)
 	if b.Cases[0].Parity != tokenizerbench.ParityMatch || b.Cases[0].DecodeParity != tokenizerbench.ParityMatch ||
 		b.Summary.Parity.Matched != 1 || b.Summary.Parity.DecodeMatched != 1 || b.Summary.Parity.DecodeMismatched != 0 {
@@ -54,8 +54,8 @@ func TestApplyParityMatchesAndMismatches(t *testing.T) {
 	}
 
 	// Decode-only mismatch must be recorded even when encode ids match.
-	b = newResult(tokenizerbench.BackendGoInfer, tokenizerbench.HashIDs(ids), tokenizerbench.HashText("different"))
-	applyParity(&b, corpus, expected, tokenizerbench.BackendGoInfer)
+	b = newResult(tokenizerbench.BackendLlama, tokenizerbench.HashIDs(ids), tokenizerbench.HashText("different"))
+	applyParity(&b, corpus, expected, tokenizerbench.BackendLlama)
 	tokenizerbench.SummarizeBackend(&b, corpus)
 	if b.Cases[0].Parity != tokenizerbench.ParityMatch || b.Cases[0].DecodeParity != tokenizerbench.ParityMismatch ||
 		b.Summary.Parity.Mismatched != 0 || b.Summary.Parity.DecodeMismatched != 1 {
