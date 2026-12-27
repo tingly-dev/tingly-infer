@@ -248,6 +248,22 @@
           "readme": false
         }
       ]
+    },
+    {
+      "id": "adapted",
+      "title": "Code adapted into Tingly Infer",
+      "components": [
+        {
+          "name": "goinfer chat (github.com/townsendmerino/goinfer v0.27.0)",
+          "role": "Chat-template family renderers, tool-call dialects, reasoning splitters and budgets",
+          "role_zh": "对话模板家族渲染器、工具调用方言、思考拆分与预算",
+          "license": "MIT",
+          "upstream": "https://github.com/townsendmerino/goinfer",
+          "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
+          "use": "`internal/chat` ports this logic (Copyright (c) 2026 Francis Townsend-Merino), restructured for Infer; `internal/chat/testdata/codec` holds the upstream codec census goldens used as the equivalence oracle.",
+          "readme": false
+        }
+      ]
     }
   ]
 }
