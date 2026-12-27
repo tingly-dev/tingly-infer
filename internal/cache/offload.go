@@ -39,6 +39,10 @@ type OffloadConfig struct {
 	Dir                  string
 	// Fingerprint binds entries to the model digest and context parameters.
 	Fingerprint string
+	// HostBytes bounds every payload held in RAM, including payloads queued
+	// for or being written to disk. A payload must fit HostBytes to be kept,
+	// even when DiskBytes is larger.
+	//
 	// Host is the process-level ledger shared by every model's tier. Bytes
 	// held in RAM, including payloads still being written to disk, are
 	// charged to it until the write returns. Nil uses a private, unlimited
@@ -330,8 +334,10 @@ func (t *Tier) reserve(e *cacheEntry, handle string, expires time.Time) *offload
 
 // put copies a detached idle state into its placeholder. It runs without
 // the pool lock and never fails the eviction: unsupported states, payloads
-// above every budget and placeholders forgotten meanwhile are dropped. A
-// payload above the host budget goes straight to disk.
+// above the host budget, payloads that cannot fit behind RAM still held by
+// in-flight disk writes, and placeholders forgotten meanwhile are dropped.
+// Every payload passes through RAM before it can reach disk, so the host
+// budget also bounds what the disk tier can accept.
 func (t *Tier) put(r *offloaded, s State) {
 	defer close(r.ready)
 	t.mu.Lock()
@@ -348,7 +354,7 @@ func (t *Tier) put(r *offloaded, s State) {
 		tokens, data, err = o.Offload(t.cfg.Fingerprint)
 	}
 	size := int64(len(data))
-	reject := !ok || err != nil || len(tokens) == 0 || size > max(t.cfg.HostBytes, t.cfg.DiskBytes) || !time.Now().Before(r.expires)
+	reject := !ok || err != nil || len(tokens) == 0 || size > t.cfg.HostBytes || !time.Now().Before(r.expires)
 	var sum [32]byte
 	if !reject {
 		sum = sha256.Sum256(data)
@@ -358,12 +364,17 @@ func (t *Tier) put(r *offloaded, s State) {
 	if r.elem == nil {
 		return // forgotten, expired or closed while copying
 	}
-	if reject || !t.chargeLocked(r, size) {
+	// Refuse before touching other entries when only in-flight writes would
+	// be left holding RAM: nothing is evicted or deduplicated for a payload
+	// that cannot be kept.
+	if reject || !t.canFitLocked(r, size) {
 		t.stats.Rejected++
 		t.removeLocked(r)
 		return
 	}
-	// A prefix entry whose tokens this one extends is redundant.
+	// A prefix entry whose tokens this one extends is redundant. Drop it
+	// before making room, so its bytes count toward the new payload instead
+	// of an unrelated entry being evicted.
 	if r.handle == "" {
 		for el := t.lru.Front(); el != nil; {
 			next := el.Next()
@@ -380,12 +391,17 @@ func (t *Tier) put(r *offloaded, s State) {
 			el = next
 		}
 	}
+	if !t.fitLocked(r, size) || !t.chargeLocked(r, size) {
+		t.stats.Rejected++
+		t.removeLocked(r)
+		return
+	}
 	r.tokens, r.data, r.size, r.sum, r.at = tokens, data, size, sum, inHost
 	r.charged = true
 	t.lru.MoveToFront(r.elem)
 	t.stats.Offloads++
 	t.stats.HostBytes += size
-	t.balanceLocked()
+	t.balanceLocked(size)
 }
 
 // releaseHostLocked drops the host charge of a payload that is no longer
@@ -400,54 +416,90 @@ func (t *Tier) releaseHostLocked(r *offloaded) {
 	t.host.Release(r.size)
 }
 
-// chargeLocked reserves size bytes in the process ledger, evicting this
-// tier's oldest RAM entries if the shared limit is reached.
-func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
-	for !t.host.TryReserve(size) {
-		var victim *offloaded
-		for el := t.lru.Back(); el != nil && victim == nil; el = el.Prev() {
-			if r := el.Value.(*offloaded); r != self && r.at == inHost {
-				victim = r
-			}
-		}
-		if victim == nil {
+// fitLocked makes room for a size-byte payload under this tier's host
+// budget by evicting its oldest entries whose RAM can be released at once.
+// host_bytes counts every payload held in RAM, including queued and in-flight
+// disk writes, so it never exceeds the budget. A payload that does not fit
+// behind the writes in flight is refused rather than waiting for the disk.
+func (t *Tier) fitLocked(self *offloaded, size int64) bool {
+	for t.stats.HostBytes+size > t.cfg.HostBytes {
+		if !t.evictOldestRAMLocked(self) {
 			return false
 		}
-		t.stats.Evictions++
-		t.removeLocked(victim)
 	}
 	return true
 }
 
-// balanceLocked queues the oldest RAM entries for disk, then evicts the
-// oldest entries until both budgets hold. RAM still held by queued writes
-// is bounded by the host budget, or by one payload when that is larger: an
-// entry that does not fit behind the writes in flight is evicted (counted
-// in evictions) rather than queued, trading a cold prefill for bounded RAM
-// and an eviction that never waits for the disk.
-func (t *Tier) balanceLocked() {
-	for el := t.lru.Back(); el != nil && t.stats.HostBytes-t.stats.WritingBytes > t.cfg.HostBytes; {
-		prev := el.Prev()
-		if r := el.Value.(*offloaded); r.at == inHost {
-			// An in-flight write keeps its bytes in stats.DiskBytes until it
-			// returns and cannot be evicted to make room synchronously, so
-			// spills that would exceed the disk budget are dropped rather
-			// than displacing live cached disk entries.
-			if t.dir == "" || t.closed || r.size > t.cfg.DiskBytes ||
-				t.stats.WritingBytes > 0 && t.stats.WritingBytes+r.size > t.cfg.HostBytes ||
-				t.inflightDiskBytes > 0 && t.stats.DiskBytes+r.size > t.cfg.DiskBytes {
-				t.stats.Evictions++
-				t.removeLocked(r)
-			} else {
-				r.at = writing
-				t.stats.WritingBytes += r.size
-				t.stats.DiskBytes += r.size
-				t.stats.PendingWrites++
-				t.queue = append(t.queue, r)
-				t.cond.Broadcast()
-			}
+// canFitLocked reports whether fitLocked can make room for size bytes:
+// every entry other than self except in-flight writes can be released.
+func (t *Tier) canFitLocked(self *offloaded, size int64) bool {
+	held := t.stats.HostBytes
+	for el := t.lru.Front(); el != nil; el = el.Next() {
+		if r := el.Value.(*offloaded); r != self && releasable(r) {
+			held -= r.size
 		}
-		el = prev
+	}
+	return held+size <= t.cfg.HostBytes
+}
+
+// releasable reports whether removing r frees its host RAM at once.
+func releasable(r *offloaded) bool {
+	return r.at == inHost || r.at == writing && !r.inflight
+}
+
+// chargeLocked reserves size bytes in the process ledger, evicting this
+// tier's oldest RAM entries if the shared limit is reached.
+func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
+	for !t.host.TryReserve(size) {
+		if !t.evictOldestRAMLocked(self) {
+			return false
+		}
+	}
+	return true
+}
+
+// evictOldestRAMLocked evicts the least recently offloaded entry other than
+// self whose host RAM is released immediately: one in RAM or still queued for
+// disk. An in-flight write keeps its payload until the writer returns, so it
+// is never chosen. It reports whether an entry was evicted.
+func (t *Tier) evictOldestRAMLocked(self *offloaded) bool {
+	for el := t.lru.Back(); el != nil; el = el.Prev() {
+		if r := el.Value.(*offloaded); r != self && releasable(r) {
+			t.stats.Evictions++
+			t.removeLocked(r)
+			return true
+		}
+	}
+	return false
+}
+
+// balanceLocked queues the oldest RAM entries for disk until the entries
+// left in RAM leave headroom for one more payload of the size just admitted,
+// so the next offload usually finds room once the writes finish instead of
+// evicting. Queued payloads stay in RAM, and in host_bytes, until written.
+// Entries that cannot spill (no disk tier, larger than the disk budget, or no
+// disk budget left behind a write in flight) stay in RAM; fitLocked evicts
+// them when room is needed. Then the oldest disk entries are evicted until
+// the disk budget holds.
+func (t *Tier) balanceLocked(headroom int64) {
+	if t.dir != "" && !t.closed {
+		for el := t.lru.Back(); el != nil && t.stats.HostBytes-t.stats.WritingBytes > t.cfg.HostBytes-headroom; el = el.Prev() {
+			// An in-flight write keeps its bytes in stats.DiskBytes until it
+			// returns and cannot be evicted to make room synchronously, so a
+			// spill that would exceed the disk budget waits in RAM rather
+			// than displacing live cached disk entries.
+			r := el.Value.(*offloaded)
+			if r.at != inHost || r.size > t.cfg.DiskBytes ||
+				t.inflightDiskBytes > 0 && t.stats.DiskBytes+r.size > t.cfg.DiskBytes {
+				continue
+			}
+			r.at = writing
+			t.stats.WritingBytes += r.size
+			t.stats.DiskBytes += r.size
+			t.stats.PendingWrites++
+			t.queue = append(t.queue, r)
+			t.cond.Broadcast()
+		}
 	}
 	for el := t.lru.Back(); el != nil && t.stats.DiskBytes > t.cfg.DiskBytes; {
 		prev := el.Prev()

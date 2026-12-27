@@ -58,8 +58,10 @@ func TestOffloadRestore(t *testing.T) {
 				}
 			}
 			if tc.disk {
-				// Force every offload through the disk tier.
-				o.OffloadMiB, o.OffloadDiskMiB = 1, 512
+				// Force every offload through the disk tier: the ~8 MiB
+				// payload fits the host budget but leaves no headroom for a
+				// second one, so it is queued for disk at once.
+				o.OffloadMiB, o.OffloadDiskMiB = 12, 512
 				o.OffloadDir = filepath.Join(t.TempDir(), "kv")
 			}
 			r, err := Open(path, o)
