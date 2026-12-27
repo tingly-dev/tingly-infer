@@ -38,7 +38,7 @@ flowchart TB
 
 | 主题 | 实现说明 | 设计决策 |
 |---|---|---|
-| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md)、[故障隔离](isolation.md) | [后端职责](execution.md#后端职责)、[受监管的 llama.cpp 子进程](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)、[yzma 退役清单](yzma-retirement.md) |
+| 运行时与后端 | [包结构](packages.md)、[控制面](control.md)、[硬件与执行](execution.md)、[故障隔离](isolation.md) | [后端职责](execution.md#后端职责)、[受监管的 llama.cpp 子进程](isolation.md#决策每个副本一个子进程匿名管道加令牌复用内部类型)、[yzma 退役清单](yzma-retirement.md)、[GoInfer 退役计划](goinfer-retirement.md)、[使用清单](../.research/goinfer-usage.md) |
 | 原生接入 | [生成与协议](generation.md)、[图像输入](generation.md#图像输入)、[音频输入](generation.md#音频输入)、[嵌入请求](generation.md#嵌入请求)、[TB 双协议用量](gateway-usage.md) | [协议与身份](gateway-usage.md#协议与身份)、[Anthropic 内容块](gateway-usage.md#决策在原生类型中采用-anthropic-内容块) |
 | 宿主原生能力 | [macOS Vision OCR 与 AVSpeechSynthesizer TTS](apple-native.md) | [可行性与候选能力](apple-native.md#候选能力对比)、[与 VLM OCR 的分工](apple-native.md#与-vlm-ocr-的分工)、[与 llama.cpp TTS 的分工](apple-native.md#与-llamacpp-tts-的分工) |
 | LoRA 适配器 | [实例生命周期](lifecycle.md#lora-适配器生命周期)、[请求与缓存分区](prefix.md#缓存隔离) | [清单、校验与选择](models.md#lora-适配器) |
