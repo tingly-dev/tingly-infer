@@ -54,15 +54,15 @@ r, err := infer.Open(path, opts)
 
 Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；`<think>\n\n</think>\n\n` 只出现在生成提示末尾（末轮 assistant 的 `loop.last` 情况除外）。上游 `goinfer/chat` 为保持逐轮 KV 复用，`HistQwen3` 在关闭思考时给每条 assistant 历史消息都写空骨架。两者文本与 id 都不同，多轮提示会多出一组 `[151667, 271, 151668, 271]`，可能降低回答质量。
 
-适配器在 [Spec.RenderPrompt](../internal/model/adapter.go) 里补偿：仅 qwen3、pre-tokenizer 为 `qwen2`、仅关闭思考、且末轮不是 assistant 时，用模板的 thinking-on 历史规则（`HistQwen3Think`）渲染消息，再追加模板在关闭思考时自带的生成提示后缀。该后缀在加载时从模板取得（标准 Qwen3 为 `<think>`、`\n\n`、`</think>`、`\n\n` 四个 segment，两个控制标记按特殊 token 编码），并且只在 thinking-on 生成提示本身不带后缀时才启用；带 `<think>\n` 后缀的变体保持原结构化规则。选择 thinking-on 历史规则而不是通用 ChatML，是因为它保留模板在空 content 时对重放工具调用的条件换行（`assistant\n<tool_call>`，通用规则会多一个换行），并在工具循环的 assistant 轮重放 reasoning 时写出骨架。`qwen35` 预分词（Qwen3.5 可能以 qwen3 架构导出）不进入该分支，其模板两种模式都写骨架。返回给调用方的模板仍是 `ThinkOff`，所以回复解析、停止 id、工具语法与思考预算不变；显式 Jinja 覆盖与末轮 assistant 保持原行为。
+[internal/chat](../internal/chat/history.go) 直接按 HF 模板渲染：Qwen3 的历史规则（`histQwen3`）与思考模式无关，assistant 历史轮只在带 reasoning（含内嵌 `<think>`）或作为最后一条 user 查询之后的末轮 assistant（`loop.last` 预填）时写骨架；关闭思考只改变生成提示，即追加模板自带的 `<think>`、`\n\n`、`</think>`、`\n\n` 四个 segment（两个控制标记按特殊 token 编码）。带 `<think>\n` 开启后缀的变体与标准模板共用同一历史规则。适配层不再有补偿：`Spec.RenderPrompt` 只调用请求模板的 `RenderToolsSegments`。`qwen35` 模板由 `histQwen35` 处理，两种模式都写骨架，不受影响。返回给调用方的模板仍是 `ThinkOff`，所以回复解析、停止 id、工具语法与思考预算不变。
 
-残余差异：HF 模板对最后一条 user 查询之前的 assistant 轮一律按原文渲染；上面的 thinking-on 历史规则会对这些轮去掉 content 前导换行，并在带 reasoning 或内嵌 `<think>` 时重放推理。正常 API 历史（无 reasoning、内容不以换行开头）与语料用例逐 id 一致，这类重放属于边缘路径。若要完全逐轮复刻，需要在上游把“历史轮”和“生成提示”拆开。
+残余差异：HF 模板对最后一条 user 查询之前的 assistant 轮一律按原文渲染；`histQwen3` 为保持逐轮 KV 复用，对这些轮去掉 content 前导换行，并在带 reasoning 或内嵌 `<think>` 时重放推理。正常 API 历史（无 reasoning、内容不以换行开头）与语料用例逐 id 一致，这类重放属于边缘路径。
 
 分词一致性测试新增 `chat/multi-turn-history`（两个 assistant 历史轮）。Qwen2.5-0.5B 与 Qwen3-0.6B 的 37/37 用例（31 文本 + 6 聊天）逐 id 一致。真实 Qwen3-0.6B 两轮聊天与缓存复用见 [HISTORY](../HISTORY.md#2026-12-15--qwen3-多轮模板对齐)。
 
 模板变化会改变 token id，旧前缀因此不再命中。缓存仍按 id 比较（`ReusablePrefix`），新提示在旧骨架出现的位置即停止复用，不会把旧 KV 当作新前缀；两轮实测复用 21 个 token，正好停在第一轮生成提示骨架之前。若要在修正模板的同时恢复上游的整轮复用，应在上游修正 `HistQwen3` 的关闭思考分支，而不是在本仓库放宽比较。
 
-**后续修正**：此规则已随移植进入 [internal/chat](../internal/chat/history.go)，不再需要上游报告。`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。可在 internal/chat 中区分“生成提示”与“历史轮”（或在 `ThinkOff` 下采用 `histQwen3Think`），同时更新 census 金样并删除适配层补丁。
+**后续修正（已完成）**：上游 `goinfer/chat` v0.27.0 在关闭思考时对每条 assistant 历史轮写空骨架，曾由适配层的 `qwen3OffSuffix` 补偿；该规则现已在 internal/chat 中修正，补丁随之删除，census 金样按差异逐条更新（见 [HISTORY](../HISTORY.md#2026-12-27--chat-渲染修正移入-internalchat)）。
 
 ## 工具调用重放的一致性验证
 
@@ -74,7 +74,7 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 `is_error` 没有对应的模板字段：`chat.Turn` 也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
 
-覆盖矩阵（32 文本 + 11 聊天 = 43 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 与解码文本一致 43/43；大模型的 tokenizer-only 参考（Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B）由 `TestTokenizerJSONConformance` 无权重验证，聊天模板不支持的用例记为 decline；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
+覆盖矩阵（32 文本 + 11 聊天 = 43 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 与解码文本一致 43/43；大模型的 tokenizer-only 参考（Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B）由 `TestTokenizerJSONConformance` 无权重验证，聊天模板不支持的用例记为 decline；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[internal/chat](../internal/chat/dialect_chatml.go) 的 ChatML 工具渲染现在只在 content 非空或前面已有调用时写这个换行（`chatml`/`mellum2` 家族均适用，此前由适配层的 `dropEmptyToolCallNewline` 补偿）。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
 
 ## 缓存与重载
 

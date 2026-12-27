@@ -28,6 +28,7 @@
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
 | 2026-12-27 | 本分支 | 自研 `internal/chat` 取代 `goinfer/chat`：census 金样全量一致，五个评测套件对基线输出变化 0 |
+| 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，五个评测套件输出变化 0 |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
@@ -38,6 +39,19 @@
 | 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
 | 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
 
+
+## 2026-12-27 · chat 渲染修正移入 internal/chat
+
+`internal/chat` 直接修正从上游继承的两处渲染差异，删除 `internal/model/adapter.go` 中对应的补丁（`captureQwen3OffSuffix`/`qwen3OffSuffix` 与 `dropEmptyToolCallNewline`）。`Spec.RenderPrompt` 只调用请求模板的 `RenderToolsSegments`。
+
+- **Qwen3 关闭思考的历史**　`histQwen3` 与思考模式无关：assistant 历史轮只在带 reasoning 或作为最后一条 user 查询之后的末轮（`loop.last` 预填）时写 `<think>` 骨架，关闭思考只在生成提示后追加闭合骨架。删除 `histQwen3Think`。末轮预填在开启思考时现在也写骨架（与 HF 一致，请求校验本不接受末轮 assistant）。
+- **ChatML 工具调用换行**　`renderChatMLTools` 的非历史分支只在 content 非空或前面已有调用时于 `<tool_call>` 前写换行，与两条分支合并为一段代码。适用于所有 `chatml`/`mellum2` 模板，包括 `<tool_call>` 不是特殊 token 的词表（旧补丁按 segment 匹配，不覆盖这类词表）。
+
+census 金样逐条更新，不重新录制：65 个用例，分两类且全部由脚本核对为仅含该类差异。56 个是 `think=asis` 下 `tool_call_result`/`two_tool_results` 的 `assistant\n\n` → `assistant\n`（24 个来源）；9 个是 Qwen3（qwen3-0.6b bf16/fp8、qwen3-4b 模板）`think=off` 下 `multi_turn`、`tool_call_result`、`tool_loop_then_user` 去掉历史轮的空骨架。
+
+HF 对照：`script/chat/hf_census_parity.py` 用 jinja2 按 transformers 的方式渲染各来源自带模板，比较系统轮之后的历史。250 个可渲染用例中与 HF 一致的从 81 变为 113，变化的用例无一从一致变为不一致；仍不一致的是 Go 渲染近似的模板（Qwen3.5 Hermes 与原生 XML、无工具支持的 Qwen2.5-VL/LFM2.5-VL、`asis` 下丢弃 reasoning 等既有差异）。`TestTokenizerConformance`（真实 GGUF，HF 参考）Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 各 43/43。
+
+评测（GoInfer CPU，`--compare --offline`）：smoke 4→4、json 11→11、tools 20→20、thinking（Qwen3-0.6B）20→20、text 19→19，输出变化均为 0。
 
 ## 2026-12-27 · 移除 GoInfer CPU 后端
 

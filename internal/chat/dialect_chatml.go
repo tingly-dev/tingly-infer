@@ -23,29 +23,28 @@ func renderChatMLTools(has func(string) bool, system string, turns []Turn, tools
 		switch m.Role {
 		case "assistant":
 			b.lit("<|im_start|>assistant\n")
+			content := m.Content
 			if hist != histNone {
-				block, reasoning, content := qwenAssistant(hist, m, i, lq)
+				var block bool
+				var reasoning string
+				block, reasoning, content = qwenAssistant(hist, m, i, lq, i == len(turns)-1)
 				if block {
 					b.lit("<think>")
 					b.txt("\n" + reasoning + "\n")
 					b.lit("</think>\n\n")
 				}
-				b.txt(content)
-				for ci, c := range m.ToolCalls {
-					if ci > 0 || content != "" {
-						b.txt("\n")
-					}
-					b.lit("<tool_call>\n")
-					b.txt(callObjectJSON(c, "arguments"))
-					b.lit("\n</tool_call>")
+			}
+			b.txt(content)
+			// The role line already ends in a newline: as in the HF templates
+			// (Qwen2.5, Qwen3), only content or a previous call is followed
+			// by one before <tool_call>.
+			for ci, c := range m.ToolCalls {
+				if ci > 0 || content != "" {
+					b.txt("\n")
 				}
-			} else {
-				b.txt(m.Content)
-				for _, c := range m.ToolCalls {
-					b.lit("\n<tool_call>\n")
-					b.txt(callObjectJSON(c, "arguments"))
-					b.lit("\n</tool_call>")
-				}
+				b.lit("<tool_call>\n")
+				b.txt(callObjectJSON(c, "arguments"))
+				b.lit("\n</tool_call>")
 			}
 			b.lit("<|im_end|>\n")
 		case "tool":
