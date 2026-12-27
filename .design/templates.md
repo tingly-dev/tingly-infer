@@ -92,7 +92,7 @@ llama.cpp 对持久 KV 请求将最后一个输入位置单独解码，使首次
 
 **决策**　按家族移植上游逻辑并按 Infer 的结构重写：单包、`Segment` 直接用 [tokenizer.Segment](../tokenizer/tokenizer.go)、模板值不可变（`With*` 返回副本）、渲染函数显式接收 `*Template`。只保留 Infer 用到的接口：`Detect`、各家族构造函数、`RenderSegments`/`RenderToolsSegments`、`Stops`、`Reasoning`、`WithThinking`/`WithToolFormat`/`WithReasoningEffort`、`ToolCallWrapper`/`ToolCallOpener`、`ParseToolCallsFor`、`NewReplySplitter`、`NewReasoningBudgetFor`、`NewBareAwareProseStreamer`/`StreamableLen`。不移植宽松（fenced）工具调用、`ToolGrammar`、`GenerationTail`、`StopIDs` 与 `PrepareTokenizer`，Infer 已有各自实现或从不启用。上游是 MIT 许可，署名见 [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md)。
 
-**验证**　等价性以上游的 codec census 金样为准，复制在 [testdata/codec](../internal/chat/testdata/codec/README.md)：62 个模板来源（构造函数、仓库固定模板、分词器、本地模型的模板与词表探测结果）× 思考模式 × 工具格式 × 推理强度，逐段比较固定对话的渲染结果、停止符、工具起始符、思考标记与回复拆分，并逐行比较各家族的工具调用解析。[census_test.go](../internal/chat/census_test.go) 不依赖 goinfer，删除依赖后继续作为回归。图像用例（需多模态块构造）与 token id（需分词器文件）不重放。分阶段合入期间，尚未落地的方言记在 `census_pending_test.go`，由对应变更移除。
+**验证**　等价性以上游的 codec census 金样为准，复制在 [testdata/codec](../internal/chat/testdata/codec/README.md)：62 个模板来源（构造函数、仓库固定模板、分词器、本地模型的模板与词表探测结果）× 思考模式 × 工具格式 × 推理强度，逐段比较固定对话的渲染结果、停止符、工具起始符、思考标记与回复拆分，并逐行比较各家族的工具调用解析。[census_test.go](../internal/chat/census_test.go) 不依赖 goinfer，删除依赖后继续作为回归。图像用例（需多模态块构造）与 token id（需分词器文件）不重放。当前全部 62 个来源、185 个变体、1665 次文本渲染、1008 次回复拆分与 1260 行解析一致；Harmony、Gemma 4 工具与 Inkling 2 另有移植的流式拆分测试与 Inkling 2 金样 [inkling2_chat_goldens.json](../internal/chat/testdata/inkling2_chat_goldens.json)。
 
 ## 模板选择
 

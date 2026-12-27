@@ -248,9 +248,6 @@ func TestCodecCensus(t *testing.T) {
 			if base.Name() != rec.Detect {
 				t.Fatalf("Detect = %q, census %q", base.Name(), rec.Detect)
 			}
-			if pendingFamilies[base.Name()] {
-				t.Skipf("family %s pending", base.Name())
-			}
 			if len(only) > 0 && !only[base.Name()] {
 				t.Skipf("family %s not selected by CHAT_CENSUS_FAMILIES", base.Name())
 			}
@@ -280,9 +277,6 @@ func TestCodecCensus(t *testing.T) {
 					conv, ok := censusConversations[c.Conv]
 					if !ok {
 						continue // image and audio cases need the media block builders
-					}
-					if conv.tools && pendingTools {
-						continue
 					}
 					cases++
 					var got []Segment
@@ -352,9 +346,6 @@ func jsonSame(a, b json.RawMessage) bool {
 }
 
 func TestToolCallParseCensus(t *testing.T) {
-	if pendingTools {
-		t.Skip("tool dialects pending")
-	}
 	var doc struct {
 		Outputs  map[string]string `json:"outputs"`
 		Families []struct {
