@@ -1,15 +1,13 @@
 package template
 
 import (
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
-// prepareTokenizer mirrors what goinfer's chat.DetectFor did for its own
-// tokenizer: the template's structural markup becomes the marker set that
-// content segments must keep literal. We call chat.Detect directly and set the
-// markers on our tokenizer, so the template layer does not need to own a
-// goinfer tokenizer instance.
+// prepareTokenizer makes the template's structural markup the marker set that
+// content segments must keep literal, so user text matches the vocabulary's
+// non-special added tokens while the template's own markers stay literal.
 func prepareTokenizer(t *chat.Template, tok *tokenizer.Tokenizer) {
 	tok.SetContentMarkers(markerSources(t, tok.ChatTemplate())...)
 }
@@ -51,8 +49,7 @@ func markerSources(t *chat.Template, jinja string) []string {
 }
 
 // mediaSentinels are the image/audio sentinel strings multimodal blocks are
-// spliced in with, kept literal in content segments like goinfer's
-// chat.prepareTokenizer does.
+// spliced in with, kept literal in content segments.
 var mediaSentinels = []string{
 	"<image_soft_token>", "<start_of_image>", "<end_of_image>",
 	"<|image|>", "<|image>", "<image|>",

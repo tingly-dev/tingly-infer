@@ -27,6 +27,7 @@
 | 2026-12-19 | 本分支 | 纯 Go MP3 解码：`input_audio` format `mp3`、`audio/mpeg`、参考 PCM 容差与 fuzz、LFM2-Audio 实测 |
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
+| 2026-12-27 | 本分支 | 自研 `internal/chat` 取代 `goinfer/chat`：census 金样全量一致，五个评测套件对基线输出变化 0 |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
@@ -2009,3 +2010,12 @@ psi totals: some=915114394 full=876509241
 
 验证：`go run ./script/check all`；`task multigpu:plan PROFILE=2x-rtx3090-nvlink SPLIT_MODE=auto RESERVE_MIB=700` 输出 `tensor split 377,377 (auto: similar devices on a fast link)`；`task multigpu:serve PROFILE=2x-rtx4090-pcie4 KV=host` 的 `/healthz` 报告 `kv_placement: host`。
 
+## 2026-12-27 · 自研 chat 层取代 goinfer/chat
+
+`internal/chat` 移植并重构 `goinfer/chat` v0.27.0（MIT，署名见 THIRD_PARTY_NOTICES）。template、model、generation 改为引用它，生产依赖图中不再有 `goinfer/chat`。
+
+- 等价性：上游 codec census 金样（`internal/chat/testdata/codec`）全部重放一致：62 个来源、185 个变体、1665 次文本渲染、1008 次回复拆分、1260 行工具调用解析。图像用例与 token id 不重放。
+- 流式：`FuzzReplies` 300 s、6480 万次执行无失败；此前修正了 Harmony/Inkling 2 拆分器继承自上游的分块相关问题（块边界空白与半个字符、以 `<` 开头的散文、超长 Harmony 头）。Llama 3 解析在散文含 `{` 时也能读到调用。
+- 评测（GoInfer CPU，`--compare --offline`）：smoke 4→4、json 11→11（硬检查 12/12）、tools 20→20（15/15）、thinking 20→20（Qwen3-0.6B，2/2）、text 19→19，五个套件输出变化均为 0。
+- llama.cpp b13368 CPU 对照（工作流 A 合并后，同机同模型）：main 与本分支的五个套件 76 个用例结果逐项相同（smoke 4/4、json 11/12、tools 20/20、thinking 17/20、text 19/20，两侧失败用例一致，非本变更引入）。
+- HF 分词参考（`TestTokenizerConformance`，含聊天与工具用例）：Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 各 43/43。

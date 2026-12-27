@@ -313,7 +313,7 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 				m.Template = program.Builtin
 			}
 		} else {
-			m.Template, m.Renderer = tmpl.Name(), "goinfer"
+			m.Template, m.Renderer = tmpl.Name(), "chat"
 		}
 	}
 	m.KV = geometry(g, arch)

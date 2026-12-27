@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 // blockStream turns visible text, reasoning and validated calls into

@@ -67,7 +67,7 @@ type Sample struct {
 	// prefix, so records can be correlated without recording the prompt.
 	PromptBytes int    `json:"prompt_bytes,omitempty"`
 	PromptHash  string `json:"prompt_hash,omitempty"`
-	// Renderer names the one prompt renderer the request used: goinfer,
+	// Renderer names the one prompt renderer the request used: chat,
 	// jinja, llama or raw. A request never mixes renderers, so this records
 	// which family produced the prompt.
 	Renderer string `json:"renderer,omitempty"`
@@ -242,7 +242,7 @@ func (t *Trace) Prompt(bytes int, hash string) {
 	}
 }
 
-// Renderer records which prompt renderer produced the request: goinfer,
+// Renderer records which prompt renderer produced the request: chat,
 // jinja, llama or raw. It is one value per request because the prompt is
 // rendered once, by one renderer.
 func (t *Trace) Renderer(name string) {

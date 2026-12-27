@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 var fuzzTemplates = []func() *chat.Template{chat.ChatML, chat.Llama3, chat.Mistral, chat.Gemma3, chat.Inkling2, chat.Harmony}

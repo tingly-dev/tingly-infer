@@ -121,7 +121,7 @@ func ResolveMLX(dir string, pinnedOnly bool, o ResolveOptions) (Spec, error) {
 	if program != nil {
 		m.Template, m.Renderer = program.Renderer, program.Renderer
 	} else {
-		m.Template, m.Renderer = tmpl.Name(), "goinfer"
+		m.Template, m.Renderer = tmpl.Name(), "chat"
 	}
 	m.Name = mlxName(abs)
 	m.Architecture = arch

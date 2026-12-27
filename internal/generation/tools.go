@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/gbnf"
 	"github.com/tingly-dev/tingly-infer/internal/media"
-	"github.com/townsendmerino/goinfer/chat"
 	"github.com/townsendmerino/goinfer/constrain"
 )
 
@@ -294,8 +294,8 @@ func expandUser(out []entry, blocks []contracts.Block) ([]entry, error) {
 				parts = append(parts, c.Text)
 			}
 			content := strings.Join(parts, "\n")
-			// No template can read an error flag: GoInfer's chat.Turn
-			// (v0.27) has none, and the Jinja path renders no tool turns.
+			// No template can read an error flag: chat.Turn
+			// has none, and the Jinja path renders no tool turns.
 			// The prefix is the only signal the model gets that the call
 			// failed.
 			content = contracts.ToolResultContent(content, b.IsError)

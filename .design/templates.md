@@ -5,7 +5,7 @@ flowchart LR
   F[可信 GGUF 与本地文件] --> T[template.Discover]
   O[显式覆盖] --> T
   T --> S[template.Select]
-  S --> G[GoInfer 结构化模板]
+  S --> G[internal/chat 结构化模板]
   S --> J[纯 Go Jinja]
   S --> L[llama.cpp 内置模板]
   S --> R[显式 raw]
@@ -22,9 +22,9 @@ flowchart LR
 ## 选择顺序
 
 1. 显式覆盖只选一项。-chat-template 读取受信 Jinja 文件，-llama-template 选择一个 libllama 已注册的内置名，-raw 仅接受单条 user 输入，保持原有聊天接口。
-2. 默认优先使用 GGUF 中的 tokenizer.chat_template。若该值本身是 llama.cpp 已注册的内置 renderer 名（如 `chatml`），整条请求交给原生渲染器，不再尝试 Jinja 或 Go 结构化模板；标识符形状（小写字母、数字、`.`、`-`、`_`）但未注册的值按未支持的内置名在识别阶段直接报错，不回退到 Jinja/Go。其余情况中，Qwen、SmolLM 和 Inkling 已有结构化路径优先采用 GoInfer 模板识别。无法识别的 Jinja 转入通用渲染。其他架构的内嵌消息模板直接按 Jinja 解析，避免从单个控制符猜测完整格式。
+2. 默认优先使用 GGUF 中的 tokenizer.chat_template。若该值本身是 llama.cpp 已注册的内置 renderer 名（如 `chatml`），整条请求交给原生渲染器，不再尝试 Jinja 或 Go 结构化模板；标识符形状（小写字母、数字、`.`、`-`、`_`）但未注册的值按未支持的内置名在识别阶段直接报错，不回退到 Jinja/Go。其余情况中，Qwen、SmolLM 和 Inkling 已有结构化路径优先采用 [internal/chat](../internal/chat/doc.go) 的模板识别。无法识别的 Jinja 转入通用渲染。其他架构的内嵌消息模板直接按 Jinja 解析，避免从单个控制符猜测完整格式。
 3. 无内嵌模板时依次查找模型同目录的 chat_template.jinja 和 tokenizer_config.json。后者支持 chat_template 字符串和带 default 条目的命名数组。目录共用文件时，相同文件适用于其中所有缺模板的模型。
-4. 仍无来源时由 GoInfer 根据词表中的特殊标记识别内置格式。无匹配则报错。已选文件损坏、编译失败或渲染不能保持内容边界时拒绝，不自动降级到裸提示。
+4. 仍无来源时由 internal/chat 根据词表中的特殊标记识别内置格式。无匹配则报错。已选文件损坏、编译失败或渲染不能保持内容边界时拒绝，不自动降级到裸提示。
 
 CLI 和 Go 分别使用 `task inspect MODEL=... -- -chat-template ./chat.jinja` 与 `infer.InspectWithTemplate(path, opts.Template)`。返回 template_source、renderer、template_sha256。检查阶段不加载动态库，内置名称先对照固定 b13368 名单核对；Open 时再用实际库的 `llama_chat_builtin_templates` 复核，具体消息分支在生成时执行。
 
@@ -48,7 +48,7 @@ r, err := infer.Open(path, opts)
 
 ### 内置 renderer 的验证范围
 
-仓库固定的 Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 与 SmolVLM-256M 的 GGUF 都在 tokenizer.chat_template 内嵌 Jinja，文本请求因此走 GoInfer 结构化模板或 Jinja；SmolVLM 的媒体提示由 llama.cpp 按内嵌文本的标记识别为 smolvlm 内置 renderer。为了让“声明内置名”的检查点也进入验证，`llama/chat_test.go` 构造一个只含元数据的最小 GGUF，把 tokenizer.chat_template 写成 `chatml`，经 `model.Resolve` 断言 renderer 为 llama，并用占位符校验后的 `Program.Segments` 输出与自持绑定的 `ChatApplyTemplate` 逐字节比较。同一测试还对全部注册名（含长提示的缓冲区增长）检查确定性与内容并按字面固定默认 chatml 布局，同时检查固定名单与 `llama_chat_builtin_templates` 一致。未注册的名字在识别阶段返回 `unsupported llama.cpp chat template`，不会静默降级。
+仓库固定的 Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 与 SmolVLM-256M 的 GGUF 都在 tokenizer.chat_template 内嵌 Jinja，文本请求因此走 internal/chat 结构化模板或 Jinja；SmolVLM 的媒体提示由 llama.cpp 按内嵌文本的标记识别为 smolvlm 内置 renderer。为了让“声明内置名”的检查点也进入验证，`llama/chat_test.go` 构造一个只含元数据的最小 GGUF，把 tokenizer.chat_template 写成 `chatml`，经 `model.Resolve` 断言 renderer 为 llama，并用占位符校验后的 `Program.Segments` 输出与自持绑定的 `ChatApplyTemplate` 逐字节比较。同一测试还对全部注册名（含长提示的缓冲区增长）检查确定性与内容并按字面固定默认 chatml 布局，同时检查固定名单与 `llama_chat_builtin_templates` 一致。未注册的名字在识别阶段返回 `unsupported llama.cpp chat template`，不会静默降级。
 
 ## Qwen3 多轮历史与思考骨架
 
@@ -62,7 +62,7 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 模板变化会改变 token id，旧前缀因此不再命中。缓存仍按 id 比较（`ReusablePrefix`），新提示在旧骨架出现的位置即停止复用，不会把旧 KV 当作新前缀；两轮实测复用 21 个 token，正好停在第一轮生成提示骨架之前。若要在修正模板的同时恢复上游的整轮复用，应在上游修正 `HistQwen3` 的关闭思考分支，而不是在本仓库放宽比较。
 
-**上游候选报告（未提交，需用户批准）**：`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。建议上游区分“生成提示”与“历史轮”，或在 `ThinkOff` 下采用 `HistQwen3Think` 的历史规则。
+**后续修正**：此规则已随移植进入 [internal/chat](../internal/chat/history.go)，不再需要上游报告。`goinfer/chat` v0.27.0 的 `historyKind` 让 Qwen3 关闭思考使用 `HistQwen3`，后者对任意 assistant 轮（reasoning 为空时）输出空骨架；模型的 HF 模板只在 `loop.index0 > last_query_index` 时写骨架，且无 reasoning 的历史轮保持原文。可在 internal/chat 中区分“生成提示”与“历史轮”（或在 `ThinkOff` 下采用 `histQwen3Think`），同时更新 census 金样并删除适配层补丁。
 
 ## 工具调用重放的一致性验证
 
@@ -72,7 +72,7 @@ Qwen3 的 HF 模板在关闭思考时，assistant 历史消息按原文渲染；
 
 实参按客户端回传的原文重放，以保持工具循环的 KV 前缀（重新序列化会让重放历史偏离模型实际生成的调用文本）；Qwen2.5 模板会用 `tojson` 重新序列化实参，因此参考采用它的规范空格形式。若客户端给出紧凑文本，重放文本与 HF 参考只在空格上不同，`TestReplayedToolCallArgumentsVerbatim` 固定这一行为。
 
-`is_error` 没有对应的模板字段：GoInfer `chat.Turn`（v0.27）也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
+`is_error` 没有对应的模板字段：`chat.Turn` 也没有该字段，`contracts.ToolResultContent` 把结果文本改为 `Error: ...`（空内容为 `Error`）。生成器应用同一规则，参考即我们的管线应产生的文本。
 
 覆盖矩阵（32 文本 + 11 聊天 = 43 用例）：自持 `tokenizer` 包下 Qwen2.5-0.5B、Qwen3-0.6B 与 SmolLM2-135M 的分词参考均逐 id 与解码文本一致 43/43；大模型的 tokenizer-only 参考（Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B）由 `TestTokenizerJSONConformance` 无权重验证，聊天模板不支持的用例记为 decline；Qwen2.5 遇到开启思考的工具用例时断言适配器拒绝（`thinking unavailable for this template`）；SmolLM2 适配器仅文本，工具重放跳过 Go 渲染对比，但参考渲染文本仍逐 id 比较，且其路由仍由 llama.cpp 原生编码。修复的真实差异：goInfer v0.27 的通用 ChatML 工具渲染在 assistant 空 content 时于角色后多写一个换行（`assistant\n\n<tool_call>`），与 HF 模板及 llama.cpp 的 `assistant\n<tool_call>` 不同；[Spec.RenderPrompt](../internal/model/adapter.go) 在 `chatml`/`mellum2` 家族上去掉这个多余换行。Qwen2.5 的 `chat/tool-call`、`chat/tool-call-parallel`、`chat/tool-call-error` 因此由 271（`\n\n`）变为 198（`\n`），逐 id 一致，见 [HISTORY](../HISTORY.md#2026-12-16--工具调用重放的分词一致性)。
 
@@ -88,7 +88,7 @@ llama.cpp 对持久 KV 请求将最后一个输入位置单独解码，使首次
 
 ## 自研 chat 包
 
-**背景**　结构化模板、工具调用方言和思考拆分原先来自 `goinfer/chat` v0.27.0。按[移除 GoInfer 的决定](decisions.md)，这部分改为仓库内的 [internal/chat](../internal/chat/doc.go)。
+**背景**　结构化模板、工具调用方言和思考拆分原先来自 `goinfer/chat` v0.27.0。按[移除 GoInfer 的决定](decisions.md)，这部分改为仓库内的 [internal/chat](../internal/chat/doc.go)，template、model 与 generation 只引用它，`go list -deps` 中不再出现 `goinfer/chat`。
 
 **决策**　按家族移植上游逻辑并按 Infer 的结构重写：单包、`Segment` 直接用 [tokenizer.Segment](../tokenizer/tokenizer.go)、模板值不可变（`With*` 返回副本）、渲染函数显式接收 `*Template`。只保留 Infer 用到的接口：`Detect`、各家族构造函数、`RenderSegments`/`RenderToolsSegments`、`Stops`、`Reasoning`、`WithThinking`/`WithToolFormat`/`WithReasoningEffort`、`ToolCallWrapper`/`ToolCallOpener`、`ParseToolCallsFor`、`NewReplySplitter`、`NewReasoningBudgetFor`、`NewBareAwareProseStreamer`/`StreamableLen`。不移植宽松（fenced）工具调用、`ToolGrammar`、`GenerationTail`、`StopIDs` 与 `PrepareTokenizer`，Infer 已有各自实现或从不启用。上游是 MIT 许可，署名见 [THIRD_PARTY_NOTICES](../THIRD_PARTY_NOTICES.md)。
 
@@ -100,7 +100,7 @@ llama.cpp 对持久 KV 请求将最后一个输入位置单独解码，使首次
 
 **背景**　同一模型家族的不同 GGUF 可能自带不同提示格式。仅凭模型名注册专用适配器会遗漏模板差异。
 
-**决策**　显式配置优先。自动模式依次查找 GGUF、同目录模板文件、分词器配置和已知词表格式。保留结构化 GoInfer 路径，为文本提供 Go Jinja 渲染，允许显式选择 llama.cpp 内置模板或 raw。
+**决策**　显式配置优先。自动模式依次查找 GGUF、同目录模板文件、分词器配置和已知词表格式。保留结构化 internal/chat 路径，为文本提供 Go Jinja 渲染，允许显式选择 llama.cpp 内置模板或 raw。
 
 **影响**　新文本模型可复用已有渲染器。模板不能保证分词、工具或思考能力。无法安全渲染时拒绝请求，模板变更后重新加载实例并隔离旧 KV。
 
