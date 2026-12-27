@@ -59,14 +59,14 @@ src = "internal/chat/testdata/codec/sources"
 args = [a for a in sys.argv[1:] if a != "-v"]
 base = args[0] if args else "HEAD"
 convs = set(args[1].split(",")) if len(args) > 1 else set(CONVS)
-tot = {"old": 0, "new": 0, "n": 0}
+tot = {"old": 0, "new": 0, "n": 0, "declined": 0}
 for f in sorted(os.listdir(src)):
     new = load(os.path.join(src, f), None)
     if not new.get("chat_template") or "<|im_start|>" not in new["chat_template"]: continue
     old = load(os.path.join(src, f), base)
     try: tmpl = env.from_string(new["chat_template"])
     except Exception as e:
-        print("SKIP", new["source"], e); continue
+        print("SKIP", new["source"], e, file=sys.stderr); continue
     for vi, v in enumerate(new["variants"]):
         think = dict(x.split("=") for x in v["variant"].split(","))
         if think.get("think") not in ("asis", "off", "on") or think.get("tools") == "template": continue
@@ -76,8 +76,11 @@ for f in sorted(os.listdir(src)):
             tools, msgs = CONVS[c["conv"]]
             try:
                 hf = tmpl.render(messages=msgs, tools=TOOLS if tools else None, add_generation_prompt=True, bos_token="", eos_token="", **kw)
-            except Exception:
-                continue  # the template declines this conversation
+            except Exception as e:
+                # The template declines this conversation (raise_exception).
+                tot["declined"] += 1
+                print(f"declined  {new['source']} {v['variant']} {c['conv']}: {e}", file=sys.stderr)
+                continue
             want = history(hf)
             got_new = history(text(c["segments"]))
             got_old = history(text(old["variants"][vi]["cases"][ci]["segments"]))
@@ -89,3 +92,5 @@ for f in sorted(os.listdir(src)):
                 if tag != "FIXED" and "-v" in sys.argv:
                     print("  hf :", repr(want)); print("  new:", repr(got_new))
 print(tot)
+if tot["n"] == 0:
+    sys.exit("no case rendered")

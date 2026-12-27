@@ -28,7 +28,6 @@
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
 | 2026-12-27 | 本分支 | 自研 `internal/chat` 取代 `goinfer/chat`：census 金样全量一致，五个评测套件对基线输出变化 0 |
-| 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
@@ -38,6 +37,7 @@
 | 2026-12-27 | 本分支 | 多卡模拟与 plan 修正：MoE 只读路由专家、PCIe 归约经主机中转、plan 逐卡行扣主机专家、`vdevice predict` 显存检查与专家/KV 参数、单 GGUF 在 vdevice 上自动放置、`mac-m2max-32g`（含拟合 disk） |
 | 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
 | 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
+| 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 
 
 ## 2026-12-27 · chat 渲染修正移入 internal/chat

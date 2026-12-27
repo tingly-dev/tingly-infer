@@ -83,14 +83,16 @@ func splitTagged(content string) (reasoning, rest string, ok bool) {
 }
 
 // qwenAssistant applies the Qwen/Mellum history rule to the assistant turn at
-// idx (lq is lastQueryIndex; last marks the final turn). Qwen3 and Qwen3.5 keep the think block the
-// model generated on every turn, wherever the last query is, so each request
-// extends the previous prompt and reply and the KV prefix survives; the
-// upstream templates drop it before the last query. Qwen3 writes the block
-// only on a turn that has reasoning, or on a trailing assistant turn after the
-// last query (a prefill), as its template does in both thinking modes:
-// enable_thinking=false changes the generation prompt (the closed block), not
-// the history. Mellum2.1 keeps its template's rule.
+// idx (lq is lastQueryIndex; last marks the final turn). Qwen3 and Qwen3.5
+// replay a turn's reasoning wherever the last query is, so a request extends
+// the previous prompt and reply; the upstream templates drop it before the
+// last query. Qwen3.5 writes the block on every turn, as its template does.
+// Qwen3 writes it only on a turn that has reasoning, or on a trailing
+// assistant turn after the last query (a prefill), as its template does in
+// both thinking modes: enable_thinking=false changes the generation prompt
+// (the closed block), not the history. A thinking-off Qwen3 reply therefore
+// loses KV reuse at the closed block its prompt ended with, as with the
+// checkpoint's own template. Mellum2.1 keeps its template's rule.
 func qwenAssistant(kind histKind, t Turn, idx, lq int, last bool) (block bool, reasoning, content string) {
 	content, reasoning = t.Content, t.Reasoning
 	if kind == histQwen35 {
