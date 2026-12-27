@@ -19,7 +19,7 @@ func FuzzOffloadFile(f *testing.F) {
 	f.Add(uint8(4), []byte("garbage"), uint16(100))
 	root := filepath.Join(f.TempDir(), "kv")
 	f.Fuzz(func(t *testing.T, mode uint8, patch []byte, at uint16) {
-		tier, err := NewTier(OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root, Fingerprint: "model-a"})
+		tier, err := NewTier(OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root, Fingerprint: "model-a"})
 		if err != nil {
 			t.Fatal(err)
 		}

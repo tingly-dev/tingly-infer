@@ -184,7 +184,7 @@ func TestOffloadBudgetAndRejects(t *testing.T) {
 
 func TestOffloadDiskTier(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 150, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 250, DiskBytes: 1 << 20, Dir: root})
 	p := New(1, 2, time.Minute, func() State { return &offKV{pad: 90} })
 	p.SetTier(tier)
 	defer p.Close()
@@ -194,7 +194,7 @@ func TestOffloadDiskTier(t *testing.T) {
 	fill(t, p, "s", c) // a spills to disk, b stays in RAM
 	tier.drain()
 	s := tier.Stats()
-	if s.Spills != 1 || s.DiskBytes == 0 || s.HostBytes > 150 {
+	if s.Spills != 1 || s.DiskBytes == 0 || s.HostBytes > 250 {
 		t.Fatal(s)
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "kv-*", "*.kv"))
@@ -342,12 +342,13 @@ func TestPressureReclaimOffloads(t *testing.T) {
 
 func TestDropHostKeepsDiskAndDropsSessions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "offload")
-	tier := newTier(t, OffloadConfig{HostBytes: 20, DiskBytes: 1 << 20, Dir: dir})
+	tier := newTier(t, OffloadConfig{HostBytes: 30, DiskBytes: 1 << 20, Dir: dir})
 	p := New(1, 2, time.Minute, func() State { return &offKV{} })
 	p.SetTier(tier)
 	defer p.Close()
 	// Three 12-byte payloads through a one-slot pool: two enter the tier and
-	// the older one spills to disk because the host budget is 20 bytes.
+	// the older one spills to disk: a 30-byte host budget keeps room for a
+	// third payload only with one entry in RAM.
 	fill(t, p, "alice", seq(1, 4))
 	fill(t, p, "bob", seq(10, 4))
 	fill(t, p, "carol", seq(20, 4))
@@ -401,7 +402,7 @@ func TestDropHostKeepsDiskAndDropsSessions(t *testing.T) {
 func TestDropHostDoesNotReleaseInFlightWrite(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
 	ledger := memory.NewHostBudget(1)
-	tier := newTier(t, OffloadConfig{HostBytes: 200, DiskBytes: 1 << 20, Dir: root, Host: ledger})
+	tier := newTier(t, OffloadConfig{HostBytes: 3 * 78, DiskBytes: 1 << 20, Dir: root, Host: ledger})
 	writing, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
@@ -410,8 +411,9 @@ func TestDropHostDoesNotReleaseInFlightWrite(t *testing.T) {
 	p := New(1, 2, time.Minute, func() State { return &offKV{pad: 64} })
 	p.SetTier(tier)
 	defer p.Close()
-	// Four payloads through a one-slot pool. The host budget holds two, so
-	// the oldest entry is queued to the writer while two stay in RAM.
+	// Four payloads through a one-slot pool. The host budget holds three,
+	// including the one being written, so the oldest entry is queued to the
+	// writer and two stay in RAM, leaving headroom for the next payload.
 	for i := range 4 {
 		fill(t, p, "s", seq(10*i, 6))
 	}
@@ -565,7 +567,7 @@ func files(t *testing.T, root string) []string {
 // served from RAM, never from the partial file.
 func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	writing, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
@@ -579,13 +581,13 @@ func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
 	within(t, "evicting into a slow disk", func() { fill(t, p, "b", seq(20, 6)) })
 	<-writing // a is now being written
 	within(t, "other request", func() {
-		// Evicts b. RAM held by writes is capped at the host budget, so b
-		// is dropped instead of queued behind a.
+		// Evicts b. a's in-flight write holds the whole host budget and
+		// cannot release it at once, so b is refused rather than waiting.
 		fill(t, p, "c", seq(40, 6))
 		p.PrefixStats()
 		tier.Stats()
 	})
-	if s := tier.Stats(); s.PendingWrites != 1 || s.Evictions != 1 || s.Entries != 1 || s.Spills != 0 || s.WritingBytes == 0 || s.HostBytes != s.WritingBytes {
+	if s := tier.Stats(); s.PendingWrites != 1 || s.Rejected != 1 || s.Evictions != 0 || s.Entries != 1 || s.Spills != 0 || s.WritingBytes == 0 || s.HostBytes != s.WritingBytes {
 		t.Fatal(s)
 	}
 	// Restore during the write: served from RAM. The in-flight write still
@@ -603,8 +605,8 @@ func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
 	tier.drain()
 	s := tier.Stats()
 	// a's file was deleted when the writer saw it restored. Its payload
-	// stayed charged while the write was in flight, so c could not queue
-	// behind it under the one-byte host budget and was evicted instead.
+	// stayed charged while the write was in flight, so c could not fit
+	// beside it under the host budget and was refused.
 	if s.Spills != 0 || s.PendingWrites != 0 || s.WritingBytes != 0 || s.Restores != 1 || s.RestoreFailures != 0 || len(files(t, root)) != 0 || s.Entries != 0 {
 		t.Fatal(s, files(t, root))
 	}
@@ -617,34 +619,43 @@ func TestOffloadSlowDiskDoesNotBlock(t *testing.T) {
 // keeps its charge until the writer returns.
 func TestOffloadEvictInFlightWriteKeepsCharge(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 60, DiskBytes: 1 << 20, Dir: root})
+	// 100 bytes hold the 76-byte first payload with no headroom for another,
+	// so it goes straight to the writer, and still fit a 16-byte payload
+	// beside it.
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	writing, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(open) // runs before tier.Close, so a failed test cannot hang
 	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
 	owner := [32]byte{1}
-	put := func(ids []int) {
-		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
+	put := func(ids []int, pad int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: pad, fakeKV: fakeKV{tokens: ids}}}, "")
 	}
-	put(seq(1, 4)) // 76 bytes: above the host budget, queued to the writer
+	put(seq(1, 4), 64) // 76 bytes, queued to the writer
 	<-writing
 	held := tier.Stats()
-	if held.WritingBytes == 0 || held.HostBytes != held.WritingBytes || held.Entries != 1 || held.ProcessHostBytes != held.HostBytes {
+	if held.WritingBytes != 76 || held.HostBytes != held.WritingBytes || held.Entries != 1 || held.ProcessHostBytes != held.HostBytes {
 		t.Fatalf("setup: %+v", held)
 	}
-	// Longer prefix of the same owner: dedup removes the in-flight entry and
-	// the new entry is too large to queue behind it, so it is evicted too.
-	put(seq(1, 8))
+	// Longer prefix of the same owner (16 bytes): dedup removes the in-flight
+	// entry, whose payload stays charged beside the new entry.
+	put(seq(1, 8), 0)
 	mid := tier.Stats()
-	if mid.Entries != 0 || mid.PendingWrites != held.PendingWrites || mid.WritingBytes != held.WritingBytes ||
-		mid.DiskBytes != held.DiskBytes || mid.HostBytes != held.WritingBytes || mid.ProcessHostBytes != held.HostBytes {
-		t.Fatalf("eviction released in-flight write early: %+v", mid)
+	if mid.Entries != 1 || mid.PendingWrites != held.PendingWrites || mid.WritingBytes != held.WritingBytes ||
+		mid.DiskBytes != held.DiskBytes || mid.HostBytes != held.WritingBytes+16 || mid.ProcessHostBytes != mid.HostBytes || mid.HostBytes > mid.HostBudget {
+		t.Fatalf("dedup released in-flight write early: %+v", mid)
+	}
+	// A third payload does not fit beside the in-flight bytes: the resident
+	// entry is evicted, the in-flight one keeps its charge.
+	put(seq(50, 4), 0)
+	if s := tier.Stats(); s.Evictions != 1 || s.Entries != 1 || s.HostBytes != held.WritingBytes+12 || s.WritingBytes != held.WritingBytes {
+		t.Fatalf("eviction released in-flight write early: %+v", s)
 	}
 	open()
 	tier.drain()
 	after := tier.Stats()
-	if after.Entries != 0 || after.HostBytes != 0 || after.WritingBytes != 0 || after.ProcessHostBytes != 0 ||
+	if after.Entries != 1 || after.HostBytes != 12 || after.WritingBytes != 0 || after.ProcessHostBytes != 12 ||
 		after.Spills != 0 || after.DiskBytes != 0 || len(files(t, root)) != 0 {
 		t.Fatalf("after write: %+v", after)
 	}
@@ -654,7 +665,7 @@ func TestOffloadEvictInFlightWriteKeepsCharge(t *testing.T) {
 // releases every charge when the writer returns.
 func TestOffloadWriteFailureAfterRemove(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 20, DiskBytes: 1 << 20, Dir: root})
 	writing, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
@@ -693,7 +704,7 @@ func TestOffloadWriteFailureAfterRemove(t *testing.T) {
 // write completes and leaves nothing to restore.
 func TestOffloadForgetDuringWrite(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 20, DiskBytes: 1 << 20, Dir: root})
 	writing, release := make(chan struct{}, 8), make(chan struct{})
 	var once sync.Once
 	open := func() { once.Do(func() { close(release) }) }
@@ -738,7 +749,7 @@ func TestOffloadForgetDuringWrite(t *testing.T) {
 // slow filesystem cannot block claims or accounting on the tier.
 func TestOffloadRemoveUnlinksOutsideLock(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 150, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 250, DiskBytes: 1 << 20, Dir: root})
 	owner := [32]byte{1}
 	put := func(ids []int) {
 		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 90, fakeKV: fakeKV{tokens: ids}}}, "")
@@ -819,7 +830,7 @@ func TestOffloadRemoveUnlinksOutsideLock(t *testing.T) {
 // after releasing Tier.mu, so other tier operations proceed meanwhile.
 func TestOffloadWriterUnlinksOutsideLock(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	writing, releaseWrite := make(chan struct{}, 8), make(chan struct{})
 	var onceWrite sync.Once
 	openWrite := func() { onceWrite.Do(func() { close(releaseWrite) }) }
@@ -867,7 +878,7 @@ func TestOffloadWriterUnlinksOutsideLock(t *testing.T) {
 // Close waits for a pending unlink before removing the private directory.
 func TestOffloadCloseWaitsForPendingUnlink(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 150, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 250, DiskBytes: 1 << 20, Dir: root})
 	owner := [32]byte{1}
 	put := func(ids []int) {
 		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 90, fakeKV: fakeKV{tokens: ids}}}, "")
@@ -919,7 +930,7 @@ func TestOffloadPendingUnlinkDoesNotEvictDiskEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	size := int64(len(sample))
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
+	tier := newTier(t, OffloadConfig{HostBytes: size, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
 	owner := [32]byte{1}
 	put := func(ids []int) {
 		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
@@ -967,7 +978,7 @@ func TestOffloadPendingUnlinkDoesNotEvictDiskEntry(t *testing.T) {
 
 // Bytes of an entry removed while its write is in flight stay charged to
 // disk_bytes until the write returns, but must not make disk pressure evict
-// a live disk-cached entry.
+// a live disk-cached entry: the new spill waits in RAM instead.
 func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
 	const fp = "model-a"
@@ -976,25 +987,26 @@ func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	size := int64(len(sample))
-	tier := newTier(t, OffloadConfig{HostBytes: 2 * size, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
+	// Three payloads fit in RAM; the disk holds two.
+	tier := newTier(t, OffloadConfig{HostBytes: 3 * size, DiskBytes: 2 * size, Dir: root, Fingerprint: fp})
 	owner := [32]byte{1}
-	put := func(ids []int) {
-		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: ids}}}, "")
+	put := func(ids []int, pad int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: pad, fakeKV: fakeKV{tokens: ids}}}, "")
 	}
-	has := func(ids []int) bool {
+	find := func(ids []int) *offloaded {
 		for el := tier.lru.Front(); el != nil; el = el.Next() {
-			if slices.Equal(el.Value.(*offloaded).tokens, ids) {
-				return true
+			if r := el.Value.(*offloaded); slices.Equal(r.tokens, ids) {
+				return r
 			}
 		}
-		return false
+		return nil
 	}
 	a, b, c, d, e := seq(1, 4), seq(10, 4), seq(20, 4), seq(30, 4), seq(40, 4)
-	put(a)
-	put(b)
-	put(c)
+	put(a, 64)
+	put(b, 64)
+	put(c, 64) // keeps headroom for one more: a spills
 	tier.drain()
-	if s := tier.Stats(); s.DiskBytes != size || !has(a) {
+	if s := tier.Stats(); s.DiskBytes != size || find(a) == nil || find(a).at != onDisk {
 		t.Fatalf("setup: %+v", s)
 	}
 	writing, releaseWrite := make(chan struct{}, 8), make(chan struct{})
@@ -1002,7 +1014,7 @@ func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
 	openWrite := func() { onceWrite.Do(func() { close(releaseWrite) }) }
 	t.Cleanup(openWrite)
 	tier.beforeWrite = func() { writing <- struct{}{}; <-releaseWrite }
-	put(d) // queues b to the writer
+	put(d, 64) // queues b to the writer
 	<-writing
 	if n := tier.forgetCountIf(func(r *offloaded) bool { return slices.Equal(r.tokens, b) }); n != 1 {
 		t.Fatalf("removed %d entries; want 1", n)
@@ -1011,18 +1023,25 @@ func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
 	if held.DiskBytes != 2*size || held.WritingBytes != size || held.PendingWrites != 1 {
 		t.Fatalf("in-flight removal not charged: %+v", held)
 	}
-	put(e)
+	// e is larger than the in-flight bytes, so it evicts c and d from RAM and
+	// then wants to spill. The disk budget is taken by a and b's in-flight
+	// write, so e stays in RAM rather than displacing a.
+	const pad = 125 // 137 bytes: above 1.5 and at most 2 payloads
+	put(e, pad)
 	mid := tier.Stats()
-	if !has(a) || has(c) {
-		t.Fatalf("disk pressure evicted the cached entry instead of the new spill: entries %d, evictions %d", mid.Entries, mid.Evictions)
+	if r := find(a); r == nil || r.at != onDisk {
+		t.Fatal("disk pressure evicted the cached entry")
 	}
-	if mid.Evictions != 1 || mid.DiskBytes != 2*size || mid.DiskBytes > mid.DiskBudget {
+	if r := find(e); r == nil || r.at != inHost {
+		t.Fatal("new spill did not wait in RAM")
+	}
+	if mid.Evictions != 2 || mid.DiskBytes != 2*size || mid.HostBytes > mid.HostBudget || mid.PendingWrites != 1 {
 		t.Fatalf("after spill: %+v", mid)
 	}
 	openWrite()
 	tier.drain()
 	after := tier.Stats()
-	if !has(a) || after.DiskBytes != size || after.PendingWrites != 0 || after.WritingBytes != 0 || len(files(t, root)) != 1 {
+	if find(a) == nil || after.DiskBytes != size || after.PendingWrites != 0 || after.WritingBytes != 0 || len(files(t, root)) != 1 {
 		t.Fatalf("after write: %+v, files %v", after, files(t, root))
 	}
 }
@@ -1030,7 +1049,7 @@ func TestOffloadInFlightRemovalPreservesDiskEntry(t *testing.T) {
 // A transient unlink error is retried by the writer and the file is removed.
 func TestOffloadUnlinkRetriesTransientFailure(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
 	tier.drain()
 	victim := tier.lru.Back().Value.(*offloaded)
@@ -1069,7 +1088,7 @@ func TestOffloadUnlinkRetriesTransientFailure(t *testing.T) {
 // the operator to remove.
 func TestOffloadUnlinkFailureReported(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
 	tier.drain()
 	victim := tier.lru.Back().Value.(*offloaded)
@@ -1102,7 +1121,7 @@ func TestOffloadUnlinkFailureReported(t *testing.T) {
 // writer instead of leaking the file until Close.
 func TestOffloadRestoreUnlinkRetries(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kv")
-	tier := newTier(t, OffloadConfig{HostBytes: 1, DiskBytes: 1 << 20, Dir: root})
+	tier := newTier(t, OffloadConfig{HostBytes: 100, DiskBytes: 1 << 20, Dir: root})
 	offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: 64, fakeKV: fakeKV{tokens: seq(1, 4)}}}, "")
 	tier.drain()
 	c := tier.claim(tier.lru.Back().Value.(*offloaded))
@@ -1292,5 +1311,193 @@ func TestTakePrefixRestoreReportsRestore(t *testing.T) {
 	p.Finish(k, true, len(ids), len(a))
 	if _, _, restored := p.TakePrefixRestore(PrefixKey{Scope: "alice"}, Identity{}, ids, nil); restored {
 		t.Fatal("live entry reported a restore")
+	}
+}
+
+// host_bytes counts payloads queued for, or being written to, disk. The host
+// budget must bound all of it: an offload that would exceed it first evicts
+// the oldest entries whose RAM is released at once, and is refused when only
+// in-flight writes hold the RAM. Before this fix RAM held by writes was
+// excluded from the budget, so a tier fitting two payloads held three
+// (script/limit memory at 2 MiB peaked at 2.75 MiB).
+func TestOffloadHostBudgetIncludesWrites(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const fp = "model-a"
+	_, sample, err := (&offKV{pad: 90, fakeKV: fakeKV{tokens: seq(1, 5)}}).Offload(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(sample))
+	budget := 2*size + size/2 // two payloads fit, three do not
+	ledger := memory.NewHostBudget(0)
+	tier := newTier(t, OffloadConfig{HostBytes: budget, DiskBytes: 1 << 20, Dir: root, Fingerprint: fp, Host: ledger})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	owner := [32]byte{1}
+	put := func(ids []int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: 90, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	check := func(what string) *OffloadStats {
+		t.Helper()
+		s := tier.Stats()
+		if s.HostBytes > s.HostBudget || s.ProcessHostBytes != s.HostBytes {
+			t.Fatalf("%s: host bytes %d over budget %d: %+v", what, s.HostBytes, s.HostBudget, s)
+		}
+		return s
+	}
+	a, b, c, d := seq(1, 5), seq(20, 5), seq(40, 5), seq(60, 5)
+	put(a)
+	if s := check("a"); s.PendingWrites != 0 || s.Entries != 1 {
+		t.Fatalf("a: %+v", s)
+	}
+	put(b) // no headroom left for a third payload: a is queued to the writer
+	select {
+	case <-writing:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a was not queued for disk before the budget filled: %+v", tier.Stats())
+	}
+	if s := check("b"); s.PendingWrites != 1 || s.WritingBytes != size || s.Entries != 2 {
+		t.Fatalf("b: %+v", s)
+	}
+	put(c) // a's write is in flight: b is evicted to make room for c
+	if s := check("c"); s.Evictions != 1 || s.Entries != 2 || s.Rejected != 0 || s.HostBytes != 2*size {
+		t.Fatalf("c: %+v", s)
+	}
+	// Forget c: a's in-flight write and d are then the only RAM holders.
+	tier.forgetCountIf(func(r *offloaded) bool { return slices.Equal(r.tokens, c) })
+	put(d)
+	if s := check("d"); s.Entries != 2 || s.Rejected != 0 {
+		t.Fatalf("d: %+v", s)
+	}
+	// e does not fit next to them; the in-flight write cannot release its
+	// RAM, so d, the oldest releasable entry, is evicted.
+	put(seq(80, 5))
+	if s := check("e"); s.Rejected != 0 || s.Evictions != 2 {
+		t.Fatalf("e: %+v", s)
+	}
+	open()
+	tier.drain()
+	s := check("drained")
+	if s.Spills == 0 || s.PendingWrites != 0 || s.WritingBytes != 0 {
+		t.Fatalf("drained: %+v", s)
+	}
+}
+
+// The script/limit memory reproduction: llama.cpp b13368 CPU with Qwen2.5
+// 0.5B Q8_0 offloads 1.375 MiB session payloads into a 2 MiB host tier.
+// The old accounting left the first payload resident (it fits), then queued
+// it for disk when the second arrived and kept both in RAM: 2.75 MiB.
+func TestOffloadHostBudgetStalledWriter(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const payload = 11 << 17 // 1.375 MiB
+	pad := payload - len("model-a|") - 5
+	tier := newTier(t, OffloadConfig{HostBytes: 2 << 20, DiskBytes: 16 << 20, Dir: root})
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	tier.beforeWrite = func() { <-release }
+	for i := range 6 {
+		offer(tier, &cacheEntry{owner: [32]byte{1}, session: &offKV{pad: pad, fakeKV: fakeKV{tokens: seq(20*i, 5)}}}, "")
+		if s := tier.Stats(); s.HostBytes > s.HostBudget || s.ProcessHostBytes > s.HostBudget {
+			t.Fatalf("offload %d: host bytes %.4f MiB over budget %.0f MiB: %+v", i, float64(s.HostBytes)/(1<<20), float64(s.HostBudget)/(1<<20), s)
+		}
+	}
+	open()
+	tier.drain()
+	if s := tier.Stats(); s.Spills == 0 || s.HostBytes > s.HostBudget {
+		t.Fatalf("drained: %+v", s)
+	}
+}
+
+// A payload that cannot fit behind RAM held by in-flight writes is refused,
+// and a payload above the host budget is refused even with a disk tier: it
+// would have to sit in RAM while its file is written.
+func TestOffloadRefusesWhenOnlyInFlightWritesHoldRAM(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const fp = "model-a"
+	_, sample, err := (&offKV{pad: 90, fakeKV: fakeKV{tokens: seq(1, 5)}}).Offload(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(sample))
+	tier := newTier(t, OffloadConfig{HostBytes: size, DiskBytes: 1 << 20, Dir: root, Fingerprint: fp})
+	writing, release := make(chan struct{}, 8), make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
+	tier.beforeWrite = func() { writing <- struct{}{}; <-release }
+	owner := [32]byte{1}
+	put := func(ids []int, pad int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: pad, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	put(seq(1, 5), 90) // fills the budget and goes straight to the writer
+	select {
+	case <-writing:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("payload filling the budget was not queued for disk: %+v", tier.Stats())
+	}
+	put(seq(20, 5), 90)
+	if s := tier.Stats(); s.Rejected != 1 || s.Evictions != 0 || s.HostBytes != size || s.Entries != 1 {
+		t.Fatalf("second payload: %+v", s)
+	}
+	open()
+	tier.drain()
+	put(seq(40, 5), 91) // one byte above the host budget
+	tier.drain()
+	if s := tier.Stats(); s.Rejected != 2 || s.Spills != 1 || s.Entries != 1 || s.HostBytes != 0 {
+		t.Fatalf("oversized payload: %+v", s)
+	}
+}
+
+// Concurrent offloads of mixed sizes against a slow disk never push RAM held
+// by the tier, or by the shared process ledger, past the host budget.
+func TestOffloadHostBudgetConcurrent(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kv")
+	const budget = 1000
+	ledger := memory.NewHostBudget(0)
+	tier := newTier(t, OffloadConfig{HostBytes: budget, DiskBytes: 4000, Dir: root, Host: ledger})
+	tier.beforeWrite = func() { time.Sleep(200 * time.Microsecond) }
+	stop := make(chan struct{})
+	var over sync.Once
+	var bad *OffloadStats
+	sampled := make(chan struct{})
+	go func() {
+		defer close(sampled)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if s := tier.Stats(); s.HostBytes > budget || s.ProcessHostBytes > budget {
+				over.Do(func() { bad = s })
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 60 {
+				ids := seq(1000*g+10*i, 4)
+				offer(tier, &cacheEntry{owner: [32]byte{byte(g)}, session: &offKV{pad: 50 + 37*((g+i)%9), fakeKV: fakeKV{tokens: ids}}}, "")
+			}
+		}()
+	}
+	wg.Wait()
+	tier.drain()
+	close(stop)
+	<-sampled
+	if bad != nil {
+		t.Fatalf("host budget exceeded: %+v", bad)
+	}
+	s := tier.Stats()
+	if s.HostBytes > budget || s.DiskBytes > s.DiskBudget || s.Spills == 0 || s.Offloads == 0 {
+		t.Fatalf("final: %+v", s)
 	}
 }
