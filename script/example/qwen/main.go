@@ -15,6 +15,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/modelfetch"
+	"github.com/tingly-dev/tingly-infer/profile"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 func main() {
 	model := flag.String("model", ".local/qwen.gguf", "Qwen2.5 0.5B Instruct Q8_0 GGUF")
 	prompt := flag.String("prompt", "请用一句话介绍自己。", "user message")
+	lib := flag.String("lib", "auto", "llama.cpp library directory (auto: YZMA_LIB or the managed lib/ pack)")
 	fetch := flag.Bool("fetch", false, "download the example weights and exit")
 	flag.Parse()
 	if *fetch {
@@ -35,7 +37,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, res.Describe())
 		return
 	}
-	if err := chat(*model, *prompt); err != nil {
+	if err := chat(*model, *prompt, *lib); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -48,9 +50,13 @@ func fetchModel(ctx context.Context, dest, want string) (modelfetch.Result, erro
 	})
 }
 
-func chat(path, prompt string) error {
+func chat(path, prompt, lib string) error {
 	// OpenPinned checks the GGUF digest against Infer's catalog.
-	r, err := infer.OpenPinned(path, infer.CPUOptions{})
+	dir, err := profile.Library("cpu", lib, true)
+	if err != nil {
+		return err
+	}
+	r, err := infer.OpenPinned(path, infer.CPUOptions{Backend: "llama", Library: dir})
 	if os.IsNotExist(err) {
 		return fmt.Errorf("%w (run task example:qwen:fetch or set MODEL)", err)
 	}

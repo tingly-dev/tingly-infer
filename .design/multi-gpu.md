@@ -253,7 +253,7 @@ type DeviceFit struct {
 | `internal/backend/llamacpp` | `LlamaGPU`、`LlamaGPUs` | `Device`、`Devices` |
 | `internal/vdevice` | `LlamaGPUs(sim, node)` | `LlamaDevices(sim, node)` |
 | `profile.Device/Devices` 参数 | `[]infer.LlamaGPU` | `[]infer.Device` |
-| 包 | `internal/device`（GoInfer 编译后端与驻留检查） | 并入 `internal/backend/goinfer`（`backend.go`、`backend_cuda.go`、`backend_metal.go`） |
+| 包 | `internal/device`（GoInfer 编译后端与驻留检查） | 并入 `internal/backend/goinfer`（当时的重命名；该目录已于 2026-12-27 随 GoInfer 后端删除） |
 | 包 | `internal/device/metal` | `internal/metal` |
 | CLI（serve/reload/plan） | `-gpu-layers`、`-gpu-device`、`-gpu-split`、`-gpu-split-mode`、`-list-gpus` | `-offload-layers`、`-devices`、`-split`、`-split-mode`、`-list-devices` |
 | CLI `plan` | `-device`、`-gpus N` | `-devices`、`-device-count N` |

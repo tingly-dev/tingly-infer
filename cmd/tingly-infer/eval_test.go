@@ -465,9 +465,9 @@ func TestEvalCLIUsageAndModelErrors(t *testing.T) {
 	if code != 3 || !strings.Contains(msg, "no suite could run") || !strings.Contains(msg, "qwen2.5-0.5b") {
 		t.Fatalf("missing model: %d %q", code, msg)
 	}
-	code, _, msg = invokeEval(t, "--suite", suitePath, "--model", "m", "--http", "http://127.0.0.1:1", "--backend", "llama")
+	code, _, msg = invokeEval(t, "--suite", suitePath, "--model", "m", "--http", "http://127.0.0.1:1", "--engine", "llama")
 	if code != 2 || !strings.Contains(msg, "cannot be used with --http") {
-		t.Fatalf("http+backend: %d %q", code, msg)
+		t.Fatalf("http+engine: %d %q", code, msg)
 	}
 	code, _, msg = invokeEval(t, "--suite", suitePath, "--model", "m", "--compare", "--record-baseline", filepath.Join(dir, "b.json"))
 	if code != 2 || !strings.Contains(msg, "cannot be combined") {
@@ -498,7 +498,7 @@ func TestEvalCLIUsageAndModelErrors(t *testing.T) {
 }
 
 func TestBaselineTarget(t *testing.T) {
-	fp := eval.Fingerprint{Engine: "goinfer-cpu", EngineVersion: "v0.27.0"}
+	fp := eval.Fingerprint{Engine: "llama", EngineVersion: "b13368"}
 	llamaFP := eval.Fingerprint{Engine: "llama", EngineVersion: "b13368"}
 	cases := []struct {
 		arg   string
@@ -508,8 +508,8 @@ func TestBaselineTarget(t *testing.T) {
 		want  string
 	}{
 		{"/tmp/base.json", "text", fp, 1, "/tmp/base.json"},
-		{"/tmp/dir", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json"},
-		{"/tmp/dir/", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json"},
+		{"/tmp/dir", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.llama-b13368.json"},
+		{"/tmp/dir/", "text", fp, 1, "/tmp/dir/text.qwen2.5-0.5b.llama-b13368.json"},
 		{"/tmp/dir", "text", llamaFP, 2, "/tmp/dir/text.qwen2.5-0.5b.llama-b13368.json"},
 	}
 	for _, tc := range cases {
@@ -784,7 +784,7 @@ cases:
 		t.Fatalf("image without library: code %d msg %q", code, msg)
 	}
 
-	// A corrupt text model is still a generic failure (exit 1), not skip.
+	// A plain text suite also needs llama.cpp now: there is no pure-Go engine.
 	chatSuite := writeEvalSuite(t, dir, "chat.yaml", `
 suite: chat_lib
 version: 1
@@ -797,8 +797,8 @@ cases:
     checks: [{type: contains, name: hi, value: hi}]
 `)
 	code, _, msg = invokeEval(t, "--suite", chatSuite, "--model", modelPath, "--pull=false", "--library", "none")
-	if code != 1 || !strings.Contains(msg, "open model") {
-		t.Fatalf("corrupt text model: code %d msg %q", code, msg)
+	if code != 3 || !strings.Contains(msg, "llama.cpp runtime") {
+		t.Fatalf("text without library: code %d msg %q", code, msg)
 	}
 }
 
@@ -818,23 +818,23 @@ func TestResolvedModelNameUsesCatalogIdentity(t *testing.T) {
 
 func TestEngineKeyIsolatesAdaptersAndProjectors(t *testing.T) {
 	base := eval.ModelRef{Name: "m", Path: "/models/m.gguf"}
-	k1 := engineKey(base, "cpu", "", "auto", 2048)
-	if k1 != engineKey(base, "cpu", "", "auto", 2048) {
+	k1 := engineKey(base, "llama", "", 2048)
+	if k1 != engineKey(base, "llama", "", 2048) {
 		t.Fatal("identical refs produced different keys")
 	}
 	withAdapter := base
 	withAdapter.AdapterName = "astro"
 	withAdapter.AdapterPath = "/adapters/astro.gguf"
 	withAdapter.AdapterSHA256 = "abc"
-	if k1 == engineKey(withAdapter, "cpu", "", "auto", 2048) {
+	if k1 == engineKey(withAdapter, "llama", "", 2048) {
 		t.Fatal("adapter ref shared a key with the base model")
 	}
 	withProjector := base
 	withProjector.ProjectorPath = "/models/mmproj.gguf"
-	if k1 == engineKey(withProjector, "cpu", "", "auto", 2048) {
+	if k1 == engineKey(withProjector, "llama", "", 2048) {
 		t.Fatal("projector ref shared a key with the base model")
 	}
-	if k1 == engineKey(base, "llama", "/lib", "auto", 2048) {
+	if k1 == engineKey(base, "llama", "/lib", 2048) {
 		t.Fatal("backend/library change shared a key")
 	}
 }
@@ -1018,7 +1018,7 @@ cases:
 func TestBuildEvalConfigImageKind(t *testing.T) {
 	info := eval.EngineInfo{Mode: "in-process", Engine: "sdcpp", ModelID: "sd-turbo", ModelSHA256: strings.Repeat("a", 64)}
 	ref := &eval.ModelRef{Image: true}
-	cfg := buildEvalConfig(info, 2048, 1, "cpu", "/opt/sdcpp", "w8a8", ref)
+	cfg := buildEvalConfig(info, 2048, 1, "/opt/sdcpp", ref)
 	for _, k := range []string{"backend", "compute_quant", "context", "default_temperature", "default_max_tokens", "library"} {
 		if _, ok := cfg[k]; ok {
 			t.Errorf("image fingerprint recorded irrelevant field %q: %v", k, cfg)
@@ -1030,8 +1030,8 @@ func TestBuildEvalConfigImageKind(t *testing.T) {
 
 	// Text/GGUF runs still record the backend, quantization, context and
 	// chat defaults.
-	textCfg := buildEvalConfig(eval.EngineInfo{Mode: "in-process", Engine: "goinfer-cpu"}, 2048, 2, "cpu", "", "w8a8", nil)
-	if textCfg["backend"] != "cpu" || textCfg["compute_quant"] != "w8a8" || textCfg["context"] != 2048 ||
+	textCfg := buildEvalConfig(eval.EngineInfo{Mode: "in-process", Engine: "llama"}, 2048, 2, "", nil)
+	if textCfg["backend"] != "llama" || textCfg["compute_quant"] != "gguf" || textCfg["context"] != 2048 ||
 		textCfg["count"] != 2 || textCfg["default_temperature"] != eval.DefaultTemperature || textCfg["default_max_tokens"] != eval.DefaultMaxTokens {
 		t.Fatalf("text config fields: %v", textCfg)
 	}
@@ -1153,7 +1153,6 @@ func TestEvalCLIUnifiedAutoDryRun(t *testing.T) {
 	for _, want := range []string{
 		"eval plan:",
 		"suite text",
-		"engine=cpu",
 		"suite embed",
 		"engine=llama",
 		"suite image",
@@ -1171,33 +1170,33 @@ func TestEvalCLIUnifiedAutoDryRun(t *testing.T) {
 		}
 	}
 
-	// ENGINE=cpu skips llama/sdcpp suites with explicit reasons.
-	code, out, msg = invokeEval(t, "--suite", "all", "--suite-dir", suiteDir, "--engine", "cpu", "--dry-run")
+	// ENGINE=llama skips the sdcpp suite with an explicit reason.
+	code, out, msg = invokeEval(t, "--suite", "all", "--suite-dir", suiteDir, "--engine", "llama", "--dry-run")
 	if code != 0 {
-		t.Fatalf("dry-run cpu: code %d msg %q out %s", code, msg, out)
+		t.Fatalf("dry-run llama: code %d msg %q out %s", code, msg, out)
 	}
-	if !strings.Contains(out, "ENGINE=cpu") || !strings.Contains(out, "sdcpp") {
-		t.Fatalf("cpu plan should explain skipped suites:\n%s", out)
+	if !strings.Contains(out, "ENGINE=llama") || !strings.Contains(out, "sdcpp") {
+		t.Fatalf("llama plan should explain skipped suites:\n%s", out)
 	}
 }
 
 func TestEvalCLIUnifiedPerfDryRun(t *testing.T) {
 	isolateEvalEnv(t)
-	code, out, msg := invokeEval(t, "--suite", "perf", "--engine", "cpu", "--dry-run")
+	code, out, msg := invokeEval(t, "--suite", "perf", "--engine", "llama", "--dry-run")
 	if code != 0 {
 		t.Fatalf("perf dry-run: code %d msg %q out %s", code, msg, out)
 	}
-	for _, want := range []string{"perf  engine=cpu", "-engine cpu", "-lib none", "-name qwen2.5-0.5b", "-model "} {
+	for _, want := range []string{"perf  engine=llama", "-engine llama", "-name qwen2.5-0.5b", "-model "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("perf dry-run missing %q:\n%s", want, out)
 		}
 	}
 	// PERF=1 alongside quality suites plans both.
-	code, out, msg = invokeEval(t, "--suite", "smoke", "--suite-dir", evalSuitesDir(), "--perf", "--engine", "cpu", "--dry-run")
+	code, out, msg = invokeEval(t, "--suite", "smoke", "--suite-dir", evalSuitesDir(), "--perf", "--engine", "llama", "--dry-run")
 	if code != 0 {
 		t.Fatalf("eval+perf dry-run: code %d msg %q out %s", code, msg, out)
 	}
-	if !strings.Contains(out, "suite smoke") || !strings.Contains(out, "perf  engine=cpu") {
+	if !strings.Contains(out, "suite smoke") || !strings.Contains(out, "perf  engine=llama") {
 		t.Fatalf("combined plan:\n%s", out)
 	}
 }
@@ -1227,7 +1226,7 @@ func TestEvalCLIUnifiedOfflineAllSkipsUnavailable(t *testing.T) {
 
 func TestEvalCLIReportFlag(t *testing.T) {
 	isolateEvalEnv(t)
-	basePath := filepath.Join("..", "..", "eval", "baselines", "smoke.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json")
+	basePath := filepath.Join("..", "..", "eval", "baselines", "embed.bge-small.llama-b13368.json")
 	code, out, msg := invokeEval(t, "--suite", "none", "--report", "json", "--report-files", basePath)
 	if code != 0 {
 		t.Fatalf("report: code %d msg %q out %s", code, msg, out)

@@ -239,7 +239,7 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 	if spec.EmbeddingOnly && (o.Sessions > 0 || o.PrefixSlots > 0 || o.Batch) {
 		return o, fmt.Errorf("%w: embedding model %s has no chat KV state for sessions, prefixes or batching", ErrUnsupported, id)
 	}
-	if o.PrefixSlots > 0 && (!spec.Sequences || (o.Backend != "cpu" && o.Backend != "llama")) {
+	if o.PrefixSlots > 0 && (!spec.Sequences || o.Backend != "llama") {
 		return o, fmt.Errorf("%w: prefix cache for %s on %s", ErrUnsupported, id, o.Backend)
 	}
 	if spec.SingleSequence && (o.Parallel != 1 || o.Sessions > 0) {
@@ -277,19 +277,8 @@ func (o CPUOptions) resolve(spec model.Spec) (CPUOptions, error) {
 		if (o.Sessions > 0 || o.Batch) && !spec.Sequences {
 			return o, fmt.Errorf("%w: llama sequence management for %s", ErrUnsupported, id)
 		}
-		if o.Quant != "" && o.Quant != "auto" {
-			return o, fmt.Errorf("%w: llama uses GGUF quantization", ErrUnsupported)
-		}
 	} else {
-		if o.Library != "" {
-			return o, errors.New("library requires llama backend")
-		}
-		if o.MMProj != "" {
-			return o, errors.New("mmproj requires the llama backend")
-		}
-		if err := o.validateDevice(spec); err != nil {
-			return o, err
-		}
+		return o, fmt.Errorf("unknown backend %q", o.Backend)
 	}
 	if len(o.Adapters) > 0 && o.Backend != "llama" {
 		return o, fmt.Errorf("%w: LoRA adapters require the llama backend", ErrUnsupported)
@@ -420,7 +409,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 }
 
 // kvStats reports the configured KV cache estimate for llama chat instances.
-// GoInfer owns a different KV layout, encoder-only models have no cache and a
+// MLX owns a different KV layout, encoder-only models have no cache and a
 // header without full attention geometry cannot be estimated; all three omit
 // the field rather than reporting zero bytes.
 func kvStats(spec model.Spec, o CPUOptions) *KVStats {
@@ -836,8 +825,8 @@ type endpoint struct {
 	deviceNames   string
 	offloadLayers int
 	backend       string
-	resident      bool
 	quant         string
+	resident      bool
 	sessions      *cache.Pool
 	adapterMu     sync.Mutex
 	generate      chatFunc

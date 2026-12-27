@@ -27,14 +27,6 @@ func TestQwen(t *testing.T) {
 	}
 }
 
-func TestLlamaOptions(t *testing.T) {
-	for _, o := range []CPUOptions{{Quant: "w8a8"}} {
-		if _, err := loadLlama("", testSpec(model.QwenID), o); err == nil || !strings.Contains(err.Error(), "GGUF quantization") {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestLlamaTools(t *testing.T) {
 	lib := os.Getenv("YZMA_LIB")
 	if lib == "" {
@@ -79,9 +71,6 @@ func TestLlamaSmol(t *testing.T) {
 	if path == "" || lib == "" {
 		t.Skip("set TINGLY_SMOL and YZMA_LIB")
 	}
-	if _, err := OpenCPU(path); err == nil {
-		t.Fatal("new llama model leaked into GoInfer")
-	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
 	if err != nil {
 		t.Fatal(err)
@@ -102,19 +91,23 @@ func TestLlamaSmol(t *testing.T) {
 	}
 }
 
-// The pinned Q4_K_M export runs on GoInfer CPU without a dynamic library.
-func TestGoInferQwenQ4(t *testing.T) {
+// The pinned Q4_K_M export runs on llama.cpp.
+func TestQwenQ4(t *testing.T) {
 	path := os.Getenv("TINGLY_QWEN_Q4")
 	if path == "" {
 		t.Skip("set TINGLY_QWEN_Q4")
 	}
-	r, err := OpenPinned(path, CPUOptions{Backend: "cpu", Sessions: 1, Context: 512})
+	lib := os.Getenv("YZMA_LIB")
+	if lib == "" {
+		t.Skip("set YZMA_LIB")
+	}
+	r, err := OpenPinned(path, CPUOptions{Backend: "llama", Library: lib, Sessions: 1, Context: 512})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
 	info := r.ModelInfo()
-	if info.ID != model.Qwen4BitID || !info.Pinned || info.LlamaOnly || info.NativeTokenizer || info.Quantization != "Q4_K_M" || r.Status().Backend == "llama" {
+	if info.ID != model.Qwen4BitID || !info.Pinned || info.Quantization != "Q4_K_M" || r.Status().Backend != "llama" {
 		t.Fatal(info, r.Status())
 	}
 	msgs := []contracts.Message{{Role: "user", Content: "What is the capital of France? Answer in one word."}}

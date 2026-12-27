@@ -60,13 +60,13 @@ The runtime libraries are installed automatically by `task eval` (pinned
 llama.cpp `b13368` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
 `sdcpp:fetch`). Manual overrides: `LIB=<dir>` or `LLAMA_LIB` / `SDCPP_LIB`.
 Embedding, LoRA, vision and audio use the llama.cpp library (`llama`
-engine); image generation uses the sd.cpp library (`sdcpp` engine); thinking
-runs on GoInfer CPU with no library.
+engine); image generation uses the sd.cpp library (`sdcpp` engine). Text,
+JSON, tools, smoke and thinking suites also use llama.cpp; there is no
+pure-Go engine.
 
 Pinned files and digests:
 
-- `qwen3-0.6b`: `Qwen3-0.6B-Q8_0.gguf`, SHA-256 `9465e63a…bb031` (GoInfer CPU,
-  no native library required).
+- `qwen3-0.6b`: `Qwen3-0.6B-Q8_0.gguf`, SHA-256 `9465e63a…bb031` (llama.cpp).
 - `bge-small`: `bge-small-en-v1.5-q8_0.gguf`, SHA-256 `ec38e8da…f514`.
 - `lora`: base `qwen2.5-0.5b-instruct-q8_0.gguf` (`ca59ca7f…844e`) with
   AstroTrust LoRA GGUF `f3a2f7bf…2c50` (r=8, alpha=16).
@@ -83,7 +83,7 @@ TARGET=linux:cpu` (sd.cpp `master-1247-bb5af6a`); `task eval` finds them in
 `lib/` automatically. On raw invocations, `--library`/`LIB` selects an
 explicit llama.cpp directory or sd.cpp directory/file. Embedding, LoRA,
 vision and audio use the llama engine; image generation uses the sdcpp
-engine; thinking uses GoInfer CPU with no library.
+engine; the text, JSON, tools, smoke and thinking suites use llama.cpp too.
 
 ## Running and comparing
 
@@ -104,8 +104,8 @@ task eval SUITE=embed
 task eval SUITE=vision,audio
 task eval SUITE=ocr
 task eval SUITE=image
-task eval ENGINE=cpu            # GoInfer CPU suites only (text/json/tools/smoke/thinking)
 task eval ENGINE=llama          # llama.cpp for non-image suites of this host
+task eval ENGINE=llama PROFILE=cpu  # llama.cpp CPU build
 task eval ENGINE=sdcpp          # stable-diffusion.cpp image suite
 task eval DRY_RUN=1             # show the resolved model/engine/library plan
 ```
@@ -138,9 +138,10 @@ x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
 
 - in-process mode, context 2048, default temperature 0,
   default seed 42, default max_tokens 64, count 1;
-- `qwen2.5-0.5b` (text/json/tools/smoke) and `qwen3-0.6b` (thinking) on the
-  GoInfer CPU engine (`goinfer-cpu-v0.27.0`, `backend: cpu`,
-  `compute_quant: auto`);
+- text/json/tools/smoke (`qwen2.5-0.5b`) and thinking (`qwen3-0.6b`) were
+  originally recorded on the GoInfer CPU engine, which has been removed;
+  those baselines were deleted and these suites have no current baseline
+  until the next recorded llama.cpp run;
 - llama.cpp for embedding, LoRA, vision, OCR and audio: the original baselines use
   `b13171` (files named `llama-b13171`, recorded with the matching older
   binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that

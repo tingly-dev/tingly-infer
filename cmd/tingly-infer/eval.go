@@ -2,8 +2,8 @@ package main
 
 // eval is the unified evaluation and benchmark entry point. By default it runs
 // every applicable quality suite for the host, resolving each suite's catalog
-// model, engine and runtime library automatically (GoInfer CPU, llama.cpp,
-// stable-diffusion.cpp) and preparing missing pinned assets when allowed. It
+// model, engine and runtime library automatically (llama.cpp,
+// stable-diffusion.cpp, MLX) and preparing missing pinned assets when allowed. It
 // also runs the local performance track (--perf / --suite perf), the MLX
 // Go-graph benchmark (--engine mlx) and optional baseline comparison reports.
 
@@ -121,11 +121,9 @@ func runEval(args []string, out io.Writer) error {
 	recordPath := fs.String("record-baseline", "", "write quality baselines here (file for one suite, directory for several)")
 	verbose := fs.Bool("verbose", false, "print every case and its checks")
 	count := fs.Int("count", 1, "repeat each case N times; every repetition must pass")
-	backend := fs.String("backend", "", "deprecated alias for --engine cpu|llama")
-	engineArg := fs.String("engine", evalrun.EngineAuto, "engine: auto, cpu (GoInfer CPU), llama, metal, sdcpp or mlx")
+	engineArg := fs.String("engine", evalrun.EngineAuto, "engine: auto, llama, metal, sdcpp or mlx")
 	profileArg := fs.String("profile", "", "llama.cpp build profile override (cpu, metal, cuda, amd)")
 	library := fs.String("library", "", "explicit llama.cpp / stable-diffusion.cpp / MLX library path (default: auto-detect or prepare)")
-	quant := fs.String("quant", "auto", "GoInfer quantization: auto, w8a8, w4a8, w4a8-head4")
 	contextSize := fs.Int("context", 0, "model context window (0 uses the runtime default)")
 	suiteDir := fs.String("suite-dir", "eval/suites", "directory of YAML suites")
 	baselineDir := fs.String("baseline-dir", "eval/baselines", "directory of committed baselines")
@@ -166,7 +164,7 @@ func runEval(args []string, out io.Writer) error {
 	measurementTimeout := fs.Duration("measurement-timeout", 0, "performance: overall deadline shared by measure and cold-start children")
 
 	fs.Usage = func() {
-		fmt.Fprintln(out, "usage: tingly-infer eval [--suite all|perf|names] [--engine auto|cpu|llama|metal|sdcpp|mlx] [--model <catalog|path>] [flags]")
+		fmt.Fprintln(out, "usage: tingly-infer eval [--suite all|perf|names] [--engine auto|llama|metal|sdcpp|mlx] [--model <catalog|path>] [flags]")
 		fmt.Fprintln(out, "Runs quality suites and benchmarks with auto-detected platform, libraries and models.")
 		fs.PrintDefaults()
 	}
@@ -198,28 +196,17 @@ func runEval(args []string, out io.Writer) error {
 		return usage("--record-baseline cannot be combined with --compare or --baseline")
 	}
 	if *httpURL != "" {
-		for _, name := range []string{"backend", "engine", "profile", "library", "quant", "context", "perf", "out", "perf-compare", "mlx-device", "prompts", "steps", "revision"} {
+		for _, name := range []string{"engine", "profile", "library", "context", "perf", "out", "perf-compare", "mlx-device", "prompts", "steps", "revision"} {
 			if explicit[name] {
 				return usage("--%s cannot be used with --http", name)
 			}
 		}
 	}
 	engineVal := *engineArg
-	if explicit["backend"] && explicit["engine"] {
-		return usage("--backend and --engine cannot be combined; use --engine")
-	}
-	if explicit["backend"] {
-		switch *backend {
-		case "cpu", "llama":
-			engineVal = *backend
-		default:
-			return usage("--backend must be cpu or llama")
-		}
-	}
 	switch engineVal {
-	case evalrun.EngineAuto, evalrun.EngineCPU, evalrun.EngineLlama, evalrun.EngineMetal, evalrun.EngineSDCPP, evalrun.EngineMLX:
+	case evalrun.EngineAuto, evalrun.EngineLlama, evalrun.EngineMetal, evalrun.EngineSDCPP, evalrun.EngineMLX:
 	default:
-		return usage("--engine must be auto, cpu, llama, metal, sdcpp or mlx, got %q", engineVal)
+		return usage("--engine must be auto, llama, metal, sdcpp or mlx, got %q", engineVal)
 	}
 	switch *profileArg {
 	case "", "cpu", "metal", "cuda", "amd":
@@ -405,7 +392,7 @@ func runEval(args []string, out io.Writer) error {
 
 	if runnable == 0 {
 		info := eval.EngineInfo{Mode: "none", Engine: "none"}
-		fp := eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, "cpu", "", *quant, nil), versionString(), now)
+		fp := eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, "", nil), versionString(), now)
 		for i := range suites {
 			fingerprints[i] = fp
 		}
@@ -433,7 +420,7 @@ func runEval(args []string, out io.Writer) error {
 			}
 			engines[i] = httpEngine
 			info := httpEngine.Info()
-			fingerprints[i] = eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, "cpu", "", *quant, ref), versionString(), now)
+			fingerprints[i] = eval.BuildFingerprint(info, buildEvalConfig(info, effectiveContext, *count, "", ref), versionString(), now)
 		}
 	} else {
 		type procGroup struct {
@@ -448,10 +435,10 @@ func runEval(args []string, out io.Writer) error {
 			sp := plan.Suites[i]
 			ref := sp.Model
 			modelNames[i] = resolvedModelName(ref, plan.RequestedCatalog)
-			key := engineKey(ref, sp.Backend, sp.Library, *quant, effectiveContext)
+			key := engineKey(ref, sp.Backend, sp.Library, effectiveContext)
 			g := groups[key]
 			if g == nil {
-				proc, err := eval.OpenProcessEngine(ref, sp.Backend, sp.Library, *quant, *contextSize)
+				proc, err := eval.OpenProcessEngine(ref, sp.Backend, sp.Library, *contextSize)
 				if err != nil {
 					code := evalExitFail
 					if eval.IsEngineUnavailable(err) {
@@ -464,7 +451,7 @@ func runEval(args []string, out io.Writer) error {
 				groups[key] = g
 			}
 			engines[i] = g.engine
-			fingerprints[i] = eval.BuildFingerprint(g.info, buildEvalConfig(g.info, effectiveContext, *count, sp.Backend, sp.Library, *quant, &ref), versionString(), now)
+			fingerprints[i] = eval.BuildFingerprint(g.info, buildEvalConfig(g.info, effectiveContext, *count, sp.Library, &ref), versionString(), now)
 		}
 	}
 
@@ -823,7 +810,7 @@ func baselineTarget(recordPath, suite, modelName string, suiteCount int, fp eval
 // Image (sdcpp) runs use only the fields that apply to the image kind: the
 // text/GGUF backend, quantization, context window and chat sampling defaults
 // are not part of what an image run measures.
-func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, backend, library, quant string, ref *eval.ModelRef) map[string]any {
+func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, library string, ref *eval.ModelRef) map[string]any {
 	imageKind := info.Engine == "sdcpp" || (ref != nil && ref.Image)
 	cfg := map[string]any{
 		"mode":   info.Mode,
@@ -847,9 +834,6 @@ func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, backend,
 		if info.Engine == "llama" {
 			cfg["backend"] = "llama"
 			cfg["compute_quant"] = "gguf"
-		} else {
-			cfg["backend"] = backend
-			cfg["compute_quant"] = quant
 		}
 		if library != "" && info.Engine == "llama" {
 			cfg["library"] = library
@@ -874,10 +858,10 @@ func resolvedModelName(ref eval.ModelRef, requestedCatalog string) string {
 // engineKey identifies an in-process engine configuration so suites with the
 // same resolved model, projector and adapter share one loaded runtime while
 // suites declaring different adapters or projectors stay isolated.
-func engineKey(ref eval.ModelRef, backend, library, quant string, context int) string {
-	return fmt.Sprintf("%q|%q|%q|%q|%q|%d|%q|%q|%q",
+func engineKey(ref eval.ModelRef, backend, library string, context int) string {
+	return fmt.Sprintf("%q|%q|%q|%q|%q|%d|%q|%q",
 		ref.Path, ref.ProjectorPath, ref.AdapterName, ref.AdapterPath, ref.AdapterSHA256,
-		context, backend, library, quant)
+		context, backend, library)
 }
 
 // localIdentity reads the digest and quantization of a locally resolvable

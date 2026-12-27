@@ -744,7 +744,7 @@ func TestIsolatedEmbedManager(t *testing.T) {
 func TestIsolationValidation(t *testing.T) {
 	spec := fakeIsolatedSpec()
 	for _, o := range []CPUOptions{
-		{Isolation: &Isolation{}}, // GoInfer CPU
+		{Backend: "mlx", Isolation: &Isolation{}},                                    // workers run llama.cpp only
 		{Backend: "llama", Library: "x", OffloadLayers: -2, Isolation: &Isolation{}}, // Metal planner
 		{Backend: "llama", Library: "x", Isolation: &Isolation{HangTimeout: -1}},
 		{Backend: "llama", Library: "x", Isolation: &Isolation{Command: []string{""}}},

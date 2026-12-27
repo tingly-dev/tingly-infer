@@ -22,7 +22,7 @@ func baselineComponent(s string) string {
 
 // BaselineEngineKey returns "<engine>-<version>", the compact engine identity
 // used in baseline filenames (for example "llama-b13368",
-// "goinfer-cpu-v0.27.0" or "sdcpp-master-1247-bb5af6a").
+// "llama-b13368" or "sdcpp-master-1247-bb5af6a").
 func BaselineEngineKey(fp Fingerprint) string {
 	return baselineComponent(fp.Engine) + "-" + baselineComponent(fp.EngineVersion)
 }

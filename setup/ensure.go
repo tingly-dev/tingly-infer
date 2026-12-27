@@ -342,8 +342,8 @@ func Ensure(ctx context.Context, plan *ModelPlan, opts Options) (*Result, error)
 }
 
 // EnsureRuntime installs or verifies one runtime plan under opts.LibDir. An
-// unsupported target is an error; Ensure skips it with a warning instead,
-// because some CPU text models fall back to GoInfer.
+// unsupported target is an error; Ensure skips it with a warning instead, so
+// the model files are still fetched for another host.
 func EnsureRuntime(ctx context.Context, rt RuntimePlan, opts Options) (RuntimeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -7,12 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
-	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -136,9 +134,9 @@ type CPUOptions struct {
 	MMProj string
 	// Adapters are pinned LoRA adapters loaded with this model instance.
 	Adapters []backend.LoRA
-	// Backend selects the engine: "" or "auto" (GoInfer CPU, or llama when
-	// Library is set), "cpu", "llama", "cuda", "metal" or "mlx". The MLX
-	// backend serves a Hugging Face safetensors directory (Path) through the
+	// Backend selects the engine: "" or "auto" (llama.cpp), "llama" or
+	// "mlx". There is no pure-Go engine: llama needs Library (or an
+	// isolated worker, or VDevice for the simulator). The MLX backend serves a Hugging Face safetensors directory (Path) through the
 	// Go MLX graph and needs Library to name the mlx-c runtime; it runs on
 	// macOS arm64 only.
 	Backend string
@@ -153,7 +151,6 @@ type CPUOptions struct {
 	// (automatic placement, device ledger, sessions, prefix cache) with
 	// modelled timing and Engine "sim". Experimental; see .design/vdevice.md.
 	VDevice string
-	Quant   string // auto, w8a8, w4a8, or w4a8-head4
 	// MLXDevice selects the MLX execution device: "gpu" (Metal, the
 	// default) or "cpu". It requires Backend="mlx".
 	MLXDevice string
@@ -231,11 +228,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	if o.Adapters, err = normalizeAdapters(o.Adapters); err != nil {
 		return o, err
 	}
-	switch o.Quant {
-	case "", "auto", "w8a8", "w4a8", "w4a8-head4":
-	default:
-		return o, fmt.Errorf("unsupported quantization %q", o.Quant)
-	}
 	if o.Parallel == 0 {
 		o.Parallel = 1
 	}
@@ -303,28 +295,6 @@ func (o CPUOptions) normalized() (CPUOptions, error) {
 	return o, nil
 }
 
-func (o CPUOptions) validateDevice(spec model.Spec) error {
-	if o.Backend == "cpu" {
-		return nil
-	}
-	if spec.NativeExperts {
-		return errors.New("native Inkling experts are currently CPU-only in tingly-infer")
-	}
-	if o.Backend != "cuda" && o.Backend != "metal" {
-		return fmt.Errorf("unknown backend %q", o.Backend)
-	}
-	if o.Parallel != 1 || o.Sessions != 0 || o.Batch {
-		return errors.New("GPU requires parallel=1, sessions=0 and batch disabled")
-	}
-	if o.Backend == "metal" && o.Quant == "w8a8" {
-		return errors.New("Metal requires 4-bit projections")
-	}
-	if !slices.Contains(goinfer.CompiledBackends(), o.Backend) {
-		return fmt.Errorf("%s unavailable in this build (compiled %v)", o.Backend, goinfer.CompiledBackends())
-	}
-	return nil
-}
-
 func (o CPUOptions) validateOffload() error {
 	if _, err := llamacpp.LayerRatios(o.Devices, o.Split, o.OffloadLayers); err != nil {
 		return err
@@ -384,7 +354,7 @@ func (o CPUOptions) validateOffload() error {
 
 func (o CPUOptions) config() backend.Config {
 	return backend.Config{
-		Backend: o.Backend, Quant: o.Quant, Library: o.Library,
+		Backend: o.Backend, Library: o.Library,
 		Devices: o.Devices, Split: o.Split, SplitMode: o.backendSplitMode(), OffloadLayers: o.OffloadLayers, DeviceBudget: o.DeviceBudget,
 		TensorOverrides: o.TensorOverrides, KVOnHost: o.KVPlacement == KVPlacementHost,
 		Context: o.Context, Parallel: o.Parallel, Batch: o.Batch, BatchTokens: o.BatchTokens, Adapters: o.Adapters,
@@ -454,10 +424,7 @@ func validAdapterName(name string) bool {
 
 func (o CPUOptions) backendName() string {
 	if o.Backend == "" || o.Backend == "auto" {
-		if o.Library != "" || o.VDevice != "" {
-			return "llama"
-		}
-		return "cpu"
+		return "llama"
 	}
 	return o.Backend
 }

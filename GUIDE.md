@@ -4,7 +4,7 @@
 
 - [构建与启动](#task-构建与启动) · [首次运行](#首次运行下载的二进制) · [模型下载](#模型下载hfcache) · [自定义 GGUF](#接入自己的-gguf) · [图像输入](#图像输入视觉理解) · [混元翻译](#混元翻译与通用模板)
 - [音频输入](#音频输入语音理解) · [嵌入](#嵌入模型与-v1embeddings) · [图像生成与编辑](#图像生成与编辑) · [批量推理](#批量推理v1batches) · [MLX](#mlx仅-macos-arm64)
-- [Qwen2.5](#纯-go-运行-qwen25) · [Qwen3](#纯-go-运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
+- [Qwen2.5](#运行-qwen25) · [Qwen3](#运行-qwen3) · [Qwen3.5](#qwen35-文本模型) · [Inkling](#inkling-2-mini-文本实验)
 - [智能体演示](#智能体演示agentqwen)
 - [流式工具调用](#工具调用和流式响应) · [多模型](#同时提供多个模型) · [调度](#调度与容量) · [缓存](#会话缓存和鉴权) · [评测](#推理观测和评测)
 
@@ -37,7 +37,7 @@ HF_ENDPOINT=https://hf-mirror.com tingly-infer setup --model qwen3-0.6b
 ```sh
 tingly-infer setup --json                   # 机器可读报告（含 ram 指引）
 tingly-infer setup --offline                # 只用本地缓存（模型与运行库归档）
-tingly-infer setup --no-lib                 # 不安装原生运行库（CPU 文本回退 GoInfer）
+tingly-infer setup --no-lib                 # 不安装原生运行库（GGUF 文本需要 llama.cpp，之后可用 task llama:fetch 补装）
 tingly-infer setup --model qwen3-4b --dry-run  # 只看模型、文件与 RAM 指引，不下载不写盘
 ```
 
@@ -148,21 +148,20 @@ task bench:report INPUT=.local/base.jsonl
 task bench:report INPUT=.local/new.jsonl BASELINE=.local/base.jsonl TOLERANCE=10
 ```
 
-对比自持 `llama` 绑定和 GoInfer CPU 时运行 `task bench:backends`（默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。JSON 顶层嵌入统一的 `fingerprint`（模型摘要/量化、各引擎版本与名称、提示/token/线程/上下文配置、CPU/RAM/GPU/OS/OS 版本与起止 loadavg，`engines[]` 行另有 `engine_version`），`bench:suite`/`bench` 的每行 JSONL 也携带同一 `fingerprint`。所有评测与 benchmark 产物共用统一自描述元数据（`schema` + `fingerprint`），定义见 [`internal/artifact`](internal/artifact/artifact.go) 与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
+测量自持 `llama` 绑定时运行 `task bench:backends`（`ENGINES` 默认只有 `llama`，已不再对比 GoInfer；默认 128/1024 token 提示、64 token 生成、3 轮、8 线程）。每个引擎在独立子进程中测量，缺少动态库的引擎标为 unavailable 并继续；表格写 stderr，JSON 写 stdout，`JSON=.local/backends.json` 同时落盘。JSON 顶层嵌入统一的 `fingerprint`（模型摘要/量化、各引擎版本与名称、提示/token/线程/上下文配置、CPU/RAM/GPU/OS/OS 版本与起止 loadavg，`engines[]` 行另有 `engine_version`），`bench:suite`/`bench` 的每行 JSONL 也携带同一 `fingerprint`。所有评测与 benchmark 产物共用统一自描述元数据（`schema` + `fingerprint`），定义见 [`internal/artifact`](internal/artifact/artifact.go) 与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。默认权重为 `.local/qwen.gguf`，可用 `MODEL` 与 `LIB` 覆盖。详见[后端横向对比](.design/benchmarks.md#后端横向对比)。
 
-评测与性能基准统一入口是 `task eval`（子命令 `tingly-infer eval`，参数都可在 `--` 后透传）：不做额外配置时它会按主机平台自动选择每个套件的引擎（GoInfer CPU / llama.cpp / stable-diffusion.cpp）、查找或安装固定版本的运行时库（`lib/<tag>/<target>`、`lib/sdcpp/...`、`lib/mlx/...`）并按 catalog 固定提交/大小/SHA-256 自动补齐缺失模型（默认 `PULL=1`；`OFFLINE=1` 或 `PULL=0` 禁止一切下载，`DRY_RUN=1` 只打印解析计划）。常用变量：`SUITE=all|smoke|text,json|perf|none`、`ENGINE=auto|cpu|llama|metal|sdcpp|mlx`、`MODEL=<catalog|路径>`、`PERF=1`（质量+性能）、`COMPARE=1`、`REPORT=md|csv|json`、`OUT=`、`PERF_COMPARE=`、`PROFILE=cpu|metal`、`LIB=`；`task eval:record` 与 `task eval:report` 分别录制和对比基线，旧的 `task eval:perf`/`task bench:mlx` 仍作为一行兼容别名。沙盒/离线环境无需手动导出 `TINGLY_*` 或库路径，缺失资产会给出明确原因与修复提示。
+评测与性能基准统一入口是 `task eval`（子命令 `tingly-infer eval`，参数都可在 `--` 后透传）：不做额外配置时它会按主机平台自动选择每个套件的引擎（llama.cpp / stable-diffusion.cpp / MLX）、查找或安装固定版本的运行时库（`lib/<tag>/<target>`、`lib/sdcpp/...`、`lib/mlx/...`）并按 catalog 固定提交/大小/SHA-256 自动补齐缺失模型（默认 `PULL=1`；`OFFLINE=1` 或 `PULL=0` 禁止一切下载，`DRY_RUN=1` 只打印解析计划）。常用变量：`SUITE=all|smoke|text,json|perf|none`、`ENGINE=auto|llama|metal|sdcpp|mlx`、`MODEL=<catalog|路径>`、`PERF=1`（质量+性能）、`COMPARE=1`、`REPORT=md|csv|json`、`OUT=`、`PERF_COMPARE=`、`PROFILE=cpu|metal`、`LIB=`；`task eval:record` 与 `task eval:report` 分别录制和对比基线，旧的 `task eval:perf`/`task bench:mlx` 仍作为一行兼容别名。沙盒/离线环境无需手动导出 `TINGLY_*` 或库路径，缺失资产会给出明确原因与修复提示。
 
 ```sh
 task eval                         # 本机适用的全部质量套件（自动引擎/模型/库）
 task eval SUITE=smoke             # 冒烟
-task eval ENGINE=cpu              # 只用 GoInfer CPU
 task eval ENGINE=llama            # llama.cpp（macOS arm64 优先 Metal，其余 CPU）
 task eval PERF=1                  # 质量套件 + 本地性能评测
-task eval SUITE=perf ENGINE=cpu   # 只跑性能评测
+task eval SUITE=perf              # 只跑性能评测
 task eval DRY_RUN=1               # 查看解析计划，不下载不运行
 ```
 
-本地性能评测（`SUITE=perf` 或 `PERF=1`）默认对 catalog 默认模型 `qwen2.5-0.5b` 测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json`）。`ENGINE=cpu|llama|metal|auto` 选择引擎（auto 在找到 llama.cpp 库时优先 llama.cpp，否则 GoInfer CPU），`MODEL=` 指定权重，其余性能参数可经 `--` 传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `PERF_COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`--cold-start-reps` 限制 1..10），可用 `--measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg，类型定义见 [`internal/artifact`](internal/artifact/artifact.go)）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。直接子命令 `tingly-infer eval-perf`（`task eval:perf`）仍保留原有参数语义。详见[本地性能评测](.design/benchmarks.md#本地性能评测)与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。
+本地性能评测（`SUITE=perf` 或 `PERF=1`）默认对 catalog 默认模型 `qwen2.5-0.5b` 测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-llama-b13368-8t.json`）。`ENGINE=llama|metal|auto` 选择引擎（auto 即 llama.cpp，找不到库时报错），`MODEL=` 指定权重，其余性能参数可经 `--` 传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `PERF_COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`--cold-start-reps` 限制 1..10），可用 `--measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg，类型定义见 [`internal/artifact`](internal/artifact/artifact.go)）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。直接子命令 `tingly-infer eval-perf`（`task eval:perf`）仍保留原有参数语义。详见[本地性能评测](.design/benchmarks.md#本地性能评测)与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。
 
 基线对比使用只读命令 `task eval:report`（子命令 `tingly-infer eval-report`）：默认读取 `eval/baselines/*.json` 与 `eval/perf/*.json`，也可用可重复或逗号分隔的 `--files <路径|通配符>` 任选基线，`--label NAME=路径|通配符`（或按 `--files` 顺序的位置标签）给列/行起名，`--format auto|table|md|csv|json` 选择输出：`auto`（默认）在交互终端打印对齐的终端表格，管道/重定向或 `--out` 时输出 Markdown，`table` 显式选择终端表格，`md`/`csv`/`json` 强制对应格式，`--out <文件>` 写入文件，`--cases` 以矩阵列出逐用例 pass/fail（用例 id 取并集，缺失记 `-`）。基线类型按顶层 `schema` 自动识别（`eval-baseline-v1` 质量基线、`eval-perf-v1` 性能报告与 `bench-mlx-v1` MLX 基准报告，旧的无 schema MLX bench JSON 也能读取并标为 legacy）；同一命令混合多类时终端表格/Markdown/JSON 拆成质量、性能与 MLX 基准段落，CSV 只容纳单表，混合多类会报错并提示用 `--files` 选择单一类型或改用 md/json；格式错误或未知 schema 会报错并指出文件。质量表每个基线一行，列出标签、文件名、套件、模型、系统、硬件摘要、引擎、引擎版本（`engine_version`）、量化、后端、上下文、通过数/总数、通过率、硬检查与排序后的各 tag 计数；性能表以指标为行、所选性能基线为列，单元格给出中位数与最小-最大波动并统一单位（毫秒行中位数达到 1 秒时显示为秒），表头列出硬件、引擎、引擎版本、loadavg 与配置；MLX 基准表按提示长度列出 TTFT、prefill/decode 吞吐与峰值内存。输出按标签、套件、模型排序，重复标签在各表格与 CSV 中均加 `#2` 后缀，不修改原始 JSON。示例：
 
@@ -177,7 +176,7 @@ task eval:report -- --files 'eval/baselines/embed.bge-small.*.json' \
 
 详见 [`eval/README.md`](eval/README.md#comparing-baselines)。
 
-极限压力测试运行 `task limit`（[script/limit](script/limit/README.md)），在真实 worker 上逐个跑 `context`（~7900 token 提示加满输出预算）、`concurrency`（`parallel=4` + `queue=8`、16 个并发流式客户端，检查 429/`Retry-After` 与队列等待）、`long`（512 token 流式生成加中途取消）、`batch`（32 项及 1024 项/1 MiB 边界）、`memory`（收紧 KV 卸载预算强制淘汰、落盘与恢复）和 `mixed`（以上同时跑 `--duration`，默认 60 秒），报告每个场景的通过/失败、TTFT、tok/s、队列等待、峰值 RSS、429 计数、卸载计数与机器/负载指纹，写入 `.local/limit/<时间>/report.json` 与 `summary.txt`。失败项会指出触发的限制和对应配置项（`context`、`parallel`、`queue`、`queueTimeout`、卸载预算等）。`--list` 列出场景，`--only context,long` 只跑子集，`--dry-run` 只打印生成的 worker 配置；默认使用 GoInfer CPU，`--lib` 切换 llama.cpp，`--profile cuda|metal` 加对应库用于 GPU。CPU 默认集在本机约 2.5 分钟完成，启动前会按 8192 token 位置限制和主机可用内存拒绝会 OOM 的配置。详见[极限压力测试](.design/benchmarks.md#极限压力测试)。
+极限压力测试运行 `task limit`（[script/limit](script/limit/README.md)），在真实 worker 上逐个跑 `context`（~7900 token 提示加满输出预算）、`concurrency`（`parallel=4` + `queue=8`、16 个并发流式客户端，检查 429/`Retry-After` 与队列等待）、`long`（512 token 流式生成加中途取消）、`batch`（32 项及 1024 项/1 MiB 边界）、`memory`（收紧 KV 卸载预算强制淘汰、落盘与恢复）和 `mixed`（以上同时跑 `--duration`，默认 60 秒），报告每个场景的通过/失败、TTFT、tok/s、队列等待、峰值 RSS、429 计数、卸载计数与机器/负载指纹，写入 `.local/limit/<时间>/report.json` 与 `summary.txt`。失败项会指出触发的限制和对应配置项（`context`、`parallel`、`queue`、`queueTimeout`、卸载预算等）。`--list` 列出场景，`--only context,long` 只跑子集，`--dry-run` 只打印生成的 worker 配置；默认使用 llama.cpp（`-lib auto`，需先 `task llama:fetch`），`--lib` 指定库目录，`--vdevice` 改用模拟引擎，`--profile cuda|metal` 加对应库用于 GPU。CPU 默认集在本机约 2.5 分钟完成，启动前会按 8192 token 位置限制和主机可用内存拒绝会 OOM 的配置。详见[极限压力测试](.design/benchmarks.md#极限压力测试)。
 
 后端回归使用[对拍矩阵](benchmark/parity.yaml)。导出 TINGLY_QWEN、TINGLY_QWEN3、TINGLY_EMBED、TINGLY_VLM、TINGLY_MMPROJ 和 TINGLY_LORA 后运行 `task parity`。引擎 A 是已提交基线，B 是自持绑定；`task parity:record` 显式重录基线。表格写到 stderr，JSON 报告写到 `.local/parity-report.json`，缺失的模型或媒体按 skip 列出。详见[后端基线](.design/parity.md)。
 
@@ -435,7 +434,7 @@ curl -s localhost:18192/v1/embeddings -H 'Content-Type: application/json' \
 
 响应是 OpenAI 形状：`data[].embedding` 按输入顺序返回，向量已做 L2 归一化；`usage.prompt_tokens` 为编码后的输入 token 数。`/v1/models` 的 `capabilities` 标出 `chat`、`embeddings`、`images`、`transcriptions`，以及多模态模型的 `vision`、`audio`；编码器模型只开放 `embeddings`，`POST /v1/chat/completions` 对它返回 404。文本原样编码，Infer 不添加 BGE 的查询指令等前缀，需要时由调用方自行拼接。
 
-限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型和 GoInfer CPU 后端也不提供该路径。隔离 worker 经 `EmbedRequest` 帧同样提供嵌入，编码器-only 模型可以隔离并只开放嵌入。
+限制都是显式返回 400，不会静默改变结果：`input` 只接受字符串或字符串数组（不接受 token ID 数组），单次最多 2048 条；`encoding_format` 只接受省略或 `float`；`dimensions` 暂不支持。`batchTokens`（零值默认 1024）限制每次原生调用的编码 token 数；更大的批次会拆成多次调用，结果顺序不变，单条文本自身超过预算时返回 400。单次请求最多 2048 条文本。没有 pooling 元数据的聊天模型不开放嵌入；生图模型也不提供该路径。隔离 worker 经 `EmbedRequest` 帧同样提供嵌入，编码器-only 模型可以隔离并只开放嵌入。
 
 ## 图像生成与编辑
 
@@ -550,14 +549,14 @@ task start TARGET=linux:cpu MODEL=/path/to/qwen.gguf -- -port 18192 -sessions 1
 task build TARGET=mac:cpu CPU_ARCH=amd64
 ```
 
-task start 自动发现 [lib/ 内的对应动态库](LLAMA.md#动态库安装)。CPU 未安装时使用 GoInfer，已安装时可用 LIB=none 强制使用 GoInfer。[Metal 自动规划](.design/metal.md)默认考虑统一内存与 KV 空间，其他 GPU 配置默认请求卸载全部层。AMD 指显卡，支持 HIP/ROCm 或能识别 Radeon/AMD 的 Vulkan 设备。找不到匹配设备时启动报错。更多说明见[平台设计](.design/execution.md#task-平台构建)和[示例](script/example/README.md)。
+task start 自动发现 [lib/ 内的对应动态库](LLAMA.md#动态库安装)。没有对应动态库时 GGUF 无法加载，先运行 task llama:fetch；不再有纯 Go 回退。[Metal 自动规划](.design/metal.md)默认考虑统一内存与 KV 空间，其他 GPU 配置默认请求卸载全部层。AMD 指显卡，支持 HIP/ROCm 或能识别 Radeon/AMD 的 Vulkan 设备。找不到匹配设备时启动报错。更多说明见[平台设计](.design/execution.md#task-平台构建)和[示例](script/example/README.md)。
 
 ## 管理策略
 
 [控制面与能力声明](.design/control.md) · [模型、队列与原生会话](.design/lifecycle.md)
 
 独立服务示例参数为 `-sessions 1 -session-ttl 2m -max-output-tokens 256 -disable-tools`。
-在支持会话的 GoInfer CPU 或 llama.cpp 模型上使用。GET /healthz 查看 capabilities、policy、sessions 和 queue。
+在支持会话的 llama.cpp 模型上使用。GET /healthz 查看 capabilities、policy、sessions 和 queue。
 Go 调用者可用 Runtime.Status() 和 Directory.Status()。TB 原生端支持环境变量
 TINGLY_INFER_MAX_OUTPUT_TOKENS、TINGLY_INFER_DISABLE_TOOLS、TINGLY_INFER_DISABLE_THINKING。
 TB 原生模式可按鉴权范围自动复用前缀，显式 KV 会话仍由调用方管理。
@@ -569,14 +568,15 @@ Go 调用方可用 [PrefixSlots 和 ChatOptions.Prefix](.design/prefix.md) 在�
 
 `-kv-type`（YAML `spec.runtime.kvType`，单模型 `spec.models[].kvType`，JSON `kv_type`）选择 llama.cpp 的 KV 缓存类型：`f16`（默认）、`q8_0` 或 `q4_0`，同时作用于 K 和 V。量化把 KV 内存降到约一半（q8_0）或三成（q4_0），但会改变 logits；小模型上 q4_0 可能明显降低输出质量，默认保持 f16。量化 V 缓存要求 flash attention，llama.cpp 会自动启用，后端不支持时加载失败并给出说明。仅 llama 后端可用，K/V 行宽须为 32 的倍数。估算与实测见[KV 量化](.design/resources.md#kv-量化)。
 
-## 纯 Go 运行 Qwen2.5
+## 运行 Qwen2.5
 
 从仓库根目录执行。使用官方 Qwen2.5-0.5B-Instruct Q8_0 GGUF（约 645 MiB）。
-启动时校验文件哈希。GoInfer 直接加载权重，不写入 .giw 缓存。CPU 路径使用 Go 和汇编，
-无需 llama.cpp、CGO 或外部推理服务。Linux amd64 已验证。
+启动时校验文件哈希。权重由 llama.cpp 加载，需先 `task llama:fetch` 安装固定版本运行库（服务默认 `-lib auto`，
+也可用 `-lib` 或 YZMA_LIB 指定）；不需要 CGO 或外部推理服务。没有原生库时可用 `-vdevice` 模拟器检查调度，但不产生真实文本。
 
 ```sh
 mkdir -p .local
+task llama:fetch
 task example:qwen:fetch
 export TINGLY_QWEN="$PWD/.local/qwen.gguf"
 CGO_ENABLED=0 go test -count=1 ./...
@@ -658,17 +658,17 @@ curl -fsS http://127.0.0.1:18191/v1/rerank -H 'Content-Type: application/json' -
   "documents":["A person performs music on a guitar","The stock market fell sharply on Tuesday"]}'
 ```
 
-Go 调用方可直接使用 OpenCPU 和 CPU.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
+Go 调用方使用 `infer.Open`（`CPUOptions{Backend: "llama", Library: ...}`）返回的 Runtime.Chat。回调收到完整 UTF-8 文本片段，返回错误可中止生成。
 传 nil 回调只读取最终 Result。请求结束后再关闭模型。基准测试在 Infer 仓库根目录执行，
 需设置 TINGLY_QWEN，排除权重加载，吞吐包含预填充。
 
 ```sh
-CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x ./internal/runtime
+YZMA_LIB="$PWD/lib/b13368/linux-amd64-cpu" CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x ./internal/runtime
 ```
 
 ## 工具调用和流式响应
 
-GoInfer 后端使用 `POST /v1/chat/completions`。Infer 只生成结构化调用，
+工具调用使用 `POST /v1/chat/completions`。Infer 只生成结构化调用，
 调用方负责权限检查、执行、超时和结果回传。TinyStories不支持工具。
 下例在已启动、配置了鉴权的 Qwen2.5 工作进程上运行，测试不访问天气服务。
 
@@ -706,7 +706,7 @@ message.tool_calls 的 function.arguments 为 JSON 字符串。下一轮保留�
   参数必须是 JSON 对象。默认检查名称和参数形状，调用方仍须验证业务字段。
   function.strict 为 true 时使用 GoInfer JSON Schema 子集校验最终参数，
   仅支持闭合对象等可编译约束。声明无法编译时拒绝请求。
-- 小模型（如 Qwen2.5-0.5B 走 GoInfer 提示解析的 auto 路径）偶尔会把 schema 关键词
+- 小模型（如 Qwen2.5-0.5B 走提示解析的 auto 路径）偶尔会把 schema 关键词
   （`required`、`type`）或其他工具的字段写进 arguments。非严格调用返回前，若参数 schema
   在某层声明 `additionalProperties:false`，运行时会递归删除该层未声明的键（含已声明对象
   属性与数组元素）；没有额外键时参数字节不变，`additionalProperties` 为 true、省略或为
@@ -754,7 +754,7 @@ TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -run '^TestBoxToolBrid
 
 [script/agent](script/agent/README.md) 在进程内加载 Qwen2.5-0.5B Q8_0，声明 `calculator`、`clock`、`weather`、`note`
 四个本地工具，用运行时已有的工具调用路径完成“算数 → 查时间 → 总结”的循环。整个过程不需要外部服务，工具结果是纯文本，
-默认走 GoInfer CPU。默认提示要求至少两次调用。
+默认走 llama.cpp（`LIB` 默认 auto，需先 `task llama:fetch`）。默认提示要求至少两次调用。
 
 ```sh
 task example:qwen:fetch          # 首次准备 .local/qwen.gguf
@@ -767,15 +767,14 @@ task agent:qwen -- -list-tools   # 工具名、说明与 JSON Schema
 
 预期先看到 `→ calculator {"expression":"23*17"}` / `← 391`，再看到 `→ clock {"timezone":"Asia/Shanghai"}`
 和带时区的时间，随后模型给出最终中文回答；每步打印耗时与 token 数，结尾汇总步数、调用数和 token。
-GoInfer 的 auto 模式不做语法约束，0.5B 仍可能把 schema 里的 `required` 等额外字段写进 arguments；
+auto 模式不做语法约束，0.5B 仍可能把 schema 里的 `required` 等额外字段写进 arguments；
 运行时会在非严格调用返回前按 `additionalProperties:false` 删除这些未声明键，所以工具和记录里看到的是干净参数。
-同一调用重复出现时会提醒一次，仍然重复则停止并说明原因。`LIB` 给出 llama.cpp 目录时改用 `Backend="llama"`，
-参数由语法约束，但更慢且不保证选对工具；`tool_choice=required` 可用于观察语法约束。
+同一调用重复出现时会提醒一次，仍然重复则停止并说明原因。`tool_choice=required` 时参数由语法约束，可用于观察语法约束；0.5B 不保证选对工具。
 
 `weather` 返回的是**模拟数据**：按城市和日期稳定生成，以 `[mock]` 开头并明确说明不是真实预报，不要把它当作天气服务使用。
 `calculator` 只解析数字、`+ - * / % ^`、括号和空白，不经过 shell。更多参数与测试方法见[脚本说明](script/agent/README.md)。
 
-## 纯 Go 运行 Qwen3
+## 运行 Qwen3
 
 从仓库根目录执行。使用 [Qwen3-0.6B 官方 GGUF](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF)。
 文件名可更改，SHA-256 和模型 ID 在 internal/model/catalog.go 中绑定。仅从可信来源加载，运行期间请勿替换文件。
@@ -834,47 +833,23 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 首次加载可能需要几分钟，-timeout 仅约束请求。短算术样本验证加载、文本回调和停止，
 请勿据此推断低比特模型的任务质量。
 
-## 量化和设备选择
+## 设备选择
 
-在 Infer 仓库根目录运行。默认构建仅链接 CPU。显式选择设备，未编入后端、加载后未驻留或
-设备窗口不足时拒绝启动。`-list-backends` 列出已编译的实现，设备可用性要通过实际加载确认。
-`/healthz` 的每个模型都包含 backend、resident 和 quant。resident 表示 GPU 解码器已驻留，
-CPU 返回 false。以下选项适用于 GoInfer 的单文件和目录模式。
-
-| -quant | 用途 |
-| --- | --- |
-| auto | CPU 上的 Qwen 用 w8a8，GPU 上的 Qwen 用 w4a8，Inkling 保留原始专家布局 |
-| w8a8 | INT8 权重和激活，CPU 默认精度。Metal 不接受该选项 |
-| w4a8 | 4 位投影权重，CPU 使用 W4A8 算子，保留 8 位嵌入与输出表 |
-| w4a8-head4 | 嵌入与输出表也用 4 位，可能降低罕见词准确率 |
-
-这些选项控制加载时的布局。磁盘上的 GGUF 摘要和模型 ID 不变。
-GPU 使用各自的设备内核，quant 表示加载配置，不保证每个算子均使用同种精度。
-Inkling 仅接受 auto 或 w4a8，状态中显示 w4a8-native-experts，目前仅支持 CPU。
+在 Infer 仓库根目录运行。文本模型只走 llama.cpp：`-backend` 取 `auto`（默认）或 `llama`，设备由所选运行库
+（`task llama:fetch TARGET=linux:cuda` 等）与 `-offload-layers`、`-devices` 决定，`-list-devices` 与 `-check-lib` 查看本机设备。
+`cpu`、`cuda`、`metal` 不再是 `-backend` 的取值，`-quant` 与 `-list-backends` 已删除；量化由 GGUF 文件本身决定
+（Q8_0、Q4_K_M 等），KV 量化见 `-kv-type`。`/healthz` 的每个模型仍包含 backend、resident 和 quant 字段。
+Inkling 的原生专家路径随 GoInfer 后端一同删除，现在与其他 GGUF 一样由 llama.cpp 加载。
+设备验收用 llama.cpp 的运行库在目标主机上跑[真实设备清单](.design/multi-gpu.md)，没有 GPU 时用 `-vdevice` 模拟器预演。
 
 ```sh
-# Linux NVIDIA 主机，需要可用的驱动与 libcuda.so.1
-CGO_ENABLED=0 go build -tags cuda -o tingly-infer ./cmd/tingly-infer
-./tingly-infer -list-backends
-# 在 Apple Silicon Mac 上改用下列构建
-CGO_ENABLED=0 go build -tags metal -o tingly-infer ./cmd/tingly-infer
-```
-
-GPU 限制为单模型单执行槽，不开启 CPU 批处理和跨请求会话，可设置等待队列。
-设置好上文的 TINGLY_QWEN 后，在目标设备选择 cuda 或 metal 进行验收。
-测试会检查实际后端、驻留与中文回答。对比时使用相同的 w4a8，保持模型和输入相同。
-
-```sh
-export TINGLY_GPU=cuda
-CGO_ENABLED=0 go test -count=1 -tags "$TINGLY_GPU" -run '^TestDeviceCheckpoint$' -v ./internal/runtime
-CGO_ENABLED=0 go test -tags "$TINGLY_GPU" -run '^$' -bench '^BenchmarkGPU$' -benchtime=10x ./internal/runtime
-CGO_ENABLED=0 go test -run '^TestQuantProfiles$' -bench '^BenchmarkQuant$' -benchtime=10x ./internal/runtime
+task llama:fetch TARGET=linux:cuda      # Linux NVIDIA，需要可用的驱动
+./tingly-infer -model "$TINGLY_QWEN" -lib auto -list-devices
 ```
 
 ## 使用 Box CLI 接入
 
 以下命令假设同级的 ../tingly-box 已检出 experiment/tingly-infer 分支。
-下面以 CPU 为例，CUDA 或 Metal 时将两处 cpu 同时改成对应后端。
 只向受信任的本机进程提供密钥。示例使用临时配置，密钥会作为提供商凭证保存在该配置中。
 
 ```sh
@@ -882,10 +857,10 @@ cfg=$(mktemp -d)
 go build -C ../tingly-box -o "$cfg/tingly-box" ./cli/tingly-box
 (CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer)
 export TINGLY_INFER_API_KEY="$(openssl rand -hex 32)"
-./tingly-infer -model "$TINGLY_QWEN" -backend cpu -quant w4a8 -queue 2 &
+./tingly-infer -model "$TINGLY_QWEN" -lib auto -queue 2 &
 worker=$!
 # 等待 serving 启动日志后执行
-"$cfg/tingly-box" --config-dir "$cfg" infer connect --model qwen2.5-0.5b-instruct --alias local-chat --backend cpu --quant w4a8
+"$cfg/tingly-box" --config-dir "$cfg" infer connect --model qwen2.5-0.5b-instruct --alias local-chat
 unset TINGLY_INFER_API_KEY
 "$cfg/tingly-box" --config-dir "$cfg" start --no-daemon --browser=false --host 127.0.0.1
 # 结束 Box 后关闭工作进程
@@ -941,7 +916,7 @@ CGO_ENABLED=0 go test -count=1 -v -run '^TestDirectoryCheckpoints$' ./internal/r
 在同一网络命名空间内添加 OpenAI 兼容提供商，API Base 填
 `http://127.0.0.1:18191/v1`，模型填 `qwen2.5-0.5b-instruct`，若客户端要求密钥可填
 占位符 `local`。在仓库根目录运行以下测试验证 Box 客户端对普通与流式响应的解析。
-需要已在默认端口提供纯 Go Qwen2.5 模型。
+需要已在默认端口提供 Qwen2.5 模型。
 
 ```sh
 TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat$' ./internal/client
@@ -998,7 +973,7 @@ GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-de
 TinyStories 仅支持单条 user 消息、贪心解码、非流式请求。
 TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持两个并发请求。
 
-## 纯 Go 验证模型 · TinyStories
+## 纯 Go 参考模型 · TinyStories
 
 默认构建用标准库在 CPU 上运行
 [karpathy/tinyllamas](https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K)
@@ -1043,7 +1018,7 @@ curl -fsS http://127.0.0.1:18191/healthz
   默认等待 10 秒，最长 1 分钟。客户端取消会释放等待位置。
 - `-context` 包含模板的上下文预算，默认 2048。每个模型最多预留 8192 个 token 位置。
   这是逻辑准入上限，不能替代操作系统内存限制。部署前可先用 [`plan`](#容量规划plan) 估算权重、KV 与工作区。
-- `-batch` 显式合并同模型并发请求的解码步骤，需要至少两个执行位置。GoInfer 独立预填充，llama.cpp 支持分块预填充与生成合批，显式会话单独执行。
+- `-batch` 显式合并同模型并发请求的解码步骤，需要至少两个执行位置。llama.cpp 支持分块预填充与生成合批，显式会话单独执行。
   遇到不支持的架构会拒绝加载。小模型默认关闭，先实测再启用。
 - `-batch-tokens` 限制 llama 合批每步解码的 token 数，取值 parallel..2048，默认 256。较小的值缩短短请求首段延迟，同时降低吞吐。
   Go 调用方可设置 ChatOptions.Priority 让请求优先排队和预填充，队列满时挤出排在末尾的低优先级请求，见[批内优先级与取消](.design/resources.md#批内优先级与取消)。

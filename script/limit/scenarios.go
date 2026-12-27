@@ -159,7 +159,7 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 			if p.Clients < 1 || p.Clients > 64 {
 				return nil, fmt.Errorf("scenario concurrency: clients %d must be 1..64 (knob: --concurrency-clients)", p.Clients)
 			}
-			p.Notes = append(p.Notes, "parallel=4 is the GoInfer/llama CPU maximum; context 2048 keeps 4*2048 within the 8192 token-position budget")
+			p.Notes = append(p.Notes, "parallel=4 is the llama.cpp CPU maximum here; context 2048 keeps 4*2048 within the 8192 token-position budget")
 		case "long":
 			c := WorkerConfig{Context: 2048, Parallel: 1, Queue: 1, QueueTimeout: 10 * time.Second, RequestRing: 32, ServerTimeout: 5 * time.Minute}
 			p = makePlan(name, o, c, func(p *scenarioPlan) { p.MaxTokens = o.longTokens })
@@ -177,12 +177,13 @@ func plansFor(o *options, names []string) ([]scenarioPlan, error) {
 		case "memory":
 			c := WorkerConfig{Context: 256, Parallel: 2, Queue: 2, Sessions: 2, SessionTTL: 20 * time.Second,
 				QueueTimeout: 10 * time.Second, RequestRing: 64, ServerTimeout: 2 * time.Minute,
-				OffloadMiB: 8, OffloadDiskMiB: 16, OffloadHostLimitMiB: 16}
+				// llama.cpp's KV payload is tokens in use x bytes per token:
+				// 3 MiB holds about two sessions, so evictions spill to disk
+				// as intended (measured on Qwen2.5 0.5B: 8 MiB never spilled).
+				OffloadMiB: 3, OffloadDiskMiB: 16, OffloadHostLimitMiB: 16}
 			if o.vdevice != "" {
-				// The simulated KV payload is sized like llama.cpp's (tokens
-				// in use x bytes per token), smaller than GoInfer's snapshot
-				// the 8 MiB budget was tuned for; 2 MiB holds about one
-				// session, so evictions spill to disk as intended.
+				// The simulated payload is sized the same way but smaller;
+				// 2 MiB holds about one session.
 				c.OffloadMiB = 2
 			}
 			p = makePlan(name, o, c, nil)
@@ -563,7 +564,7 @@ func runContext(sr *scenarioRun) {
 			m.PrefillMs = round(rec.PrefillMS, 1)
 			m.PrefillTokensPerS = round(rec.PrefillRate, 1)
 			if m.PrefillMs == 0 && rec.TTFTMS > 0 {
-				// GoInfer does not report a separate prefill stage; TTFT is
+				// Without a separate prefill stage in the record, TTFT is
 				// prompt prefill plus first-token sampling for this request.
 				m.PrefillMs = round(rec.TTFTMS, 1)
 				if pt := int(m.PromptTokens); pt > 0 {

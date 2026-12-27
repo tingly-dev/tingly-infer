@@ -28,9 +28,9 @@ Windows CUDA 的 cudart 发行包名不含构建号，例如 `cudart-llama-bin-w
 
 默认路径为 `lib/b13368/<系统>-<架构>-<配置>/`。Task 和 Go 安装器都校验已安装目录，文件集合及 SHA-256 一致时直接跳过，不改动目录。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>` 并打印路径供检查，最后原子替换；下载或解压失败时旧目录保持原位。同级最多保留两个备份，更旧的会自动删除并打印被删路径。严格部署可传 `-no-repair`，或设置 `LLAMA_NO_REPAIR=1`（`true` 亦可），保持校验失败即拒绝、不移动目录的行为。使用 Task 时用 `LLAMA_NO_REPAIR=1 task llama:fetch`；直接运行安装器时用 `CGO_ENABLED=0 go run ./script/llama -no-repair linux-amd64-cpu`。若旧目录无法改名（例如动态库仍被进程占用），安装器报错退出，需要先停止占用进程。
 
-缺少安装目录时，安装器先检查 `lib/b13368/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](internal/llamapack/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB（沿用的目录环境变量名，不引入 yzma 代码），二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。CPU 可用 `task start LIB=none` 指定 GoInfer。
+缺少安装目录时，安装器先检查 `lib/b13368/.archives/` 下同名发行包的字节数与 SHA-256，只下载缺失或损坏的包。离线部署可按[固定清单](internal/llamapack/assets.go)预置归档，CUDA 需同时准备主包与运行库。安装成功后可清理 .archives 释放磁盘空间，不影响已安装的库。task start 不会自动联网。LIB 优先于 YZMA_LIB（沿用的目录环境变量名，不引入 yzma 代码），二者均未指定时采用 auto。手工指定的目录须可信，不使用安装清单校验。没有纯 Go 回退：`LIB=none` 只用于 vdevice 模拟器或非 GGUF 模型，加载 GGUF 会报错。
 
-直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13368/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例仍走 GoInfer CPU。
+直接运行 CLI 时可从 Infer 仓库根目录传 `-lib auto`。TB 原生模式继续显式传 TINGLY_INFER_LIB，例如 Apple Silicon 指向 `lib/b13368/darwin-arm64-metal` 的绝对路径，并按需设置 GPU 层数。动态库和模型分别安装，Qwen 示例同样经 llama.cpp 运行。
 
 ## whisper.cpp 语音转文字运行库
 
@@ -78,7 +78,7 @@ WHISPER_LIB=lib/whisper/b5907/darwin-arm64-cpu task whisper:transcribe MODEL=whi
 | 模型 ID | 权重来源 | Linux amd64 CPU 验收 |
 |---|---|---|
 | smollm2-135m-instruct-q8-0 | [SmolLM2 135M Q8_0](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q8_0.gguf) | 流式文本。采用 libllama 的 smollm 分词，只有模板控制段解析特殊标记。未开放工具 |
-| qwen2.5-0.5b-instruct-q4-k-m | [Qwen2.5 0.5B Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) | 工具调用、结果回传及流式文本，与 Q8_0 分开注册。无动态库时也可由 GoInfer CPU 运行 |
+| qwen2.5-0.5b-instruct-q4-k-m | [Qwen2.5 0.5B Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf) | 工具调用、结果回传及流式文本，与 Q8_0 分开注册 |
 | inkling-2-mini-iq2-xxs | [Inkling 2 Mini 准备说明](GUIDE.md#inkling-2-mini-文本实验) | 512 token 窗口、单并发，验证单个强制工具调用。自动工具选择未验收 |
 
 继续支持原有 Qwen2.5、Qwen3、Qwen3.5 三个 Q8_0 权重。前两项新增权重只在 llama 后端识别。
@@ -93,7 +93,7 @@ CGO_ENABLED=0 go test -timeout 15m -count=1 -v -run '^TestLlama(Smol|Tools|Inkli
 GPU 能力取决于加载的 GGML 动态库与本机驱动。CPU 发行包不包含 CUDA 等 GPU 后端。
 选择和 b13368 匹配的 GPU 发行包，校验来源和散列，将整套库放到专用目录。
 自持 `llama` 绑定会从该目录加载原生插件，禁止使用用户上传路径。进程启动后切换库需要重启。
-无需 GoInfer 的 cuda 或 metal 构建标签。
+Infer 本身不需要 cuda 或 metal 构建标签，设备由所选动态库决定。
 
 在 Infer 仓库根目录执行。示例中的 CUDA0 必须替换成实际枚举到的设备名。
 
@@ -128,11 +128,11 @@ export TINGLY_INFER_DEVICES=CUDA0
 
 默认选择单个独显或集成 GPU，显式指定多个设备时启用分层，开启 KQV 和算子卸载。默认单并发。支持多序列的模型可用 -batch -parallel 2 启用动态批处理。
 找不到设备或模型加载失败时返回错误，不重试 CPU。单个目录内各模型独立分配资源，显存不足时优先减少层数、上下文或加载的模型数量。
-CPU 模式需同时取消设备、比例和层数设置。不会修改 GoInfer 的 cuda、metal 路径。
+CPU 模式需同时取消设备、比例和层数设置。
 
 ### 复验与边界
 
-- 独立服务的 /healthz 提供 devices、offload_layers_requested。原生模式使用启动日志和 Runtime.Offload()。resident 仍仅描述 GoInfer 的驻留解码。
+- 独立服务的 /healthz 提供 devices、offload_layers_requested。原生模式使用启动日志和 Runtime.Offload()。resident 是遗留字段，不能据此判断 llama.cpp 的卸载情况。
 - 这些字段表示选中的设备和请求层数。实际分配取决于 GGML，检查加载日志中的 offloaded 层数、设备缓冲区和硬件监控。部分算子可能仍由 CPU 执行。采样与工具约束仍在 Go 侧。
 - GPU 主机上设置 YZMA_LIB、TINGLY_QWEN 和 TINGLY_INFER_DEVICES 后运行下列测试。未指定设备时仅验证设备缺失和拒绝路径。硬件测试需确认实际层数后，再以相同模型、提示和上下文对比 CPU 的首 token 延迟、生成速度和显存峰值。
 
@@ -151,7 +151,7 @@ CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x ./in
 ## Apple Silicon 上的 Metal
 
 llama.cpp 通过自持 `llama` 绑定加载支持 Metal 的 macOS arm64 库。将 YZMA_LIB 指向可信的 b13368 发行包内包含 libllama.dylib 的目录，保留配套 GGML 动态库与 Metal 资源。
-GoInfer 的 -tags metal 和 -backend metal 仅用于 GoInfer。下面的 llama.cpp 路径不需要它们。
+Metal 由所选动态库提供，不需要 `-tags metal`，`-backend` 保持 auto 或 llama。
 
 在 Mac 上设置好 YZMA_LIB 和 TINGLY_QWEN，进入 Infer 仓库根目录执行以下命令。
 

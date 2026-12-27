@@ -6,7 +6,7 @@ per scenario with a generated `InferenceService` YAML, drives real HTTP
 requests against it, samples `/metrics`, `/healthz` and `/debug/requests`, and
 writes a pass/fail table plus `report.json` under `.local/limit/<timestamp>/`.
 
-It uses GoInfer CPU by default and only the standard library (plus the
+It runs the worker on llama.cpp (`-lib auto`: YZMA_LIB or the managed `lib/` pack, so `task llama:fetch` first) or on the vdevice simulator (`--vdevice`, no native library), and uses only the standard library (plus the
 repository's `internal/observe` parser), so it builds with `CGO_ENABLED=0`.
 
 ```sh
@@ -33,12 +33,14 @@ choose a directory.
 | `concurrency` | context 2048, parallel 4, queue 8, queueTimeout 30s | 16 simultaneous streaming clients (parallel + queue + 4): expects 12 admitted and 4 `429` with `Retry-After`, verifies the server's `admission_rejected` counter matches, peak active/queued stay within bounds, queue waits and tail TTFT are recorded, and goroutines/fds return to baseline. | `parallel`, `queue`, `queueTimeout`, `--concurrency-clients` |
 | `long` | context 2048, parallel 1, queue 1 | Streams a 512-token generation to `finish_reason=length`, then starts a second stream and cancels it as soon as the first content delta arrives. Verifies the abort, slot release, `canceled` outcome counter and a healthy follow-up request. | `max_tokens`, `context`, `timeout`, `--long-tokens` |
 | `batch` | context 2048, parallel 4, queue 8 | Sends a 32-item `POST /v1/batches` request and checks order, per-item usage and finish reasons; then verifies 1025 items are rejected (400, max 1024) and a body over 1 MiB is rejected (400, max 1 MiB). | `maxBatchItems`, `maxBatchBytes`, `parallel`, `queue`, `--batch-items` |
-| `memory` | context 256, parallel 2, queue 2, sessions 2, KV offload 8 MiB host / 16 MiB disk, shared host ledger 16 MiB | Churns explicit sessions to force eviction into the offload tier, a spill to disk and restore on reuse; checks offload/restore and, when a disk tier is configured, at least one disk-spill witness counter move (fails with a clear reason when no spill occurred; a host-only config with no disk tier does not require a spill), host/disk offload stay within budget, no OOM, and the private offload directory is empty after exit. | `sessions`, `kvOffloadMiB`, `kvOffloadDiskMiB`, `kvOffloadHostLimitMiB` |
+| `memory` | context 256, parallel 2, queue 2, sessions 2, KV offload 3 MiB host (2 MiB under `--vdevice`) / 16 MiB disk, shared host ledger 16 MiB | Churns explicit sessions to force eviction into the offload tier, a spill to disk and restore on reuse; checks offload/restore and, when a disk tier is configured, at least one disk-spill witness counter move (fails with a clear reason when no spill occurred; a host-only config with no disk tier does not require a spill), host/disk offload stay within budget, no OOM, and the private offload directory is empty after exit. | `sessions`, `kvOffloadMiB`, `kvOffloadDiskMiB`, `kvOffloadHostLimitMiB` |
 | `mixed` | context 1024, parallel 4, queue 8, sessions 2, KV offload 16/32 MiB, 12 clients + bursts + batches | All of the above simultaneously for `--duration` (default 60s): near-context requests, short/long streams, mid-stream cancellations, explicit session churn, a 16-client burst, and batches. Checks zero unexpected errors, every workload class ran, offload moved, admission bounds held, and the worker drained and exited cleanly. `context 1024` is used because `(parallel 4 + sessions 2) * 1024 = 6144 <= 8192` positions. | `context`, `parallel`, `queue`, `sessions`, budgets, `--duration` |
 
-Each scenario launches its own worker and runs with `-lib none` (GoInfer CPU)
-by default. Pass `--lib PATH` for the llama.cpp runtime; the worker then uses
-llama.cpp with the profile baked into the binary.
+Each scenario launches its own worker and runs with `-lib auto`
+by default (the managed llama.cpp pack, failing clearly when it is missing).
+Pass `--lib PATH` for a specific llama.cpp runtime; the worker uses it with the
+profile baked into the binary. `--vdevice` runs the worker with `-lib none`
+against the simulator.
 
 ### GPU example
 
@@ -55,9 +57,8 @@ task limit -- --profile cuda --lib lib/b13368/linux-amd64-cuda \
 task limit -- --profile metal --lib lib/b13368/darwin-arm64-metal
 ```
 
-Use `--lib` (llama.cpp) for the concurrency and memory scenarios on a GPU:
-GoInfer's CUDA/Metal builds require `parallel=1`, `sessions=0` and no batching,
-while the llama backend supports parallel slots, sessions and KV offload. On a
+Pass the matching `--lib` for a GPU: the llama backend supports parallel slots,
+sessions and KV offload for the concurrency and memory scenarios. On a
 CPU-only host the report says `gpu: none detected` and every budget is sized
 from host RAM.
 
@@ -74,7 +75,7 @@ fingerprint and every check; `report.json` uses schema
   "host": {"os": "linux", "arch": "amd64", "cpus": 80, "cpu_model": "...",
            "ram_total_bytes": 0, "ram_available_bytes": 0,
            "loadavg_start": [0, 0, 0], "loadavg_end": [0, 0, 0], "gpu": "none detected"},
-  "options": {"engine": "goinfer-cpu", "profile": "cpu", "scenarios": "..."},
+  "options": {"engine": "llama", "profile": "cpu", "scenarios": "..."},
   "scenarios": [{
     "name": "concurrency",
     "status": "PASS",
@@ -140,7 +141,7 @@ the real `memory` scenario against a local GGUF.
 
 ## Measured result (CPU reference)
 
-2026-12-17, Qwen2.5-0.5B-Instruct Q8_0, GoInfer CPU, 80 logical cores
+2026-12-17, Qwen2.5-0.5B-Instruct Q8_0, GoInfer CPU (the backend since removed; kept as the historical reference), 80 logical cores
 (shared Xeon E5-2698 v4 host, load average 16.7 -> 53.3 during the run),
 default set via `task limit`, 155.2 s wall time, all 6 scenarios PASS:
 
@@ -168,9 +169,10 @@ merges concurrent steps (one weight read per step). The report's engine reads
 `sim:<profile>`. `--vdevice` excludes `--lib` and a non-cpu `--profile`.
 Timings follow the profile's modelled hardware, not this host. The memory
 scenario uses a 2 MiB host offload budget under `--vdevice`: the simulated KV
-payload is sized like llama.cpp's (tokens in use x KV bytes per token), far
-smaller than the GoInfer snapshot the 8 MiB default was tuned for, and 2 MiB
-holds about one session so evictions spill to disk.
+payload is sized like llama.cpp's (tokens in use x KV bytes per token) but
+smaller; 2 MiB holds about one session so evictions spill to disk. On
+llama.cpp the default is 3 MiB: the former 8 MiB, tuned for GoInfer
+snapshots, never spilled to disk on Qwen2.5 0.5B.
 
 With `--vdevice` the default run adds four fault scenarios (they refuse to
 run without it). Each writes `<scenario>/vdevice.yaml`, the chosen scenario

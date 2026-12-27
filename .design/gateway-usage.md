@@ -7,7 +7,7 @@ flowchart LR
   TB <-->|同一原生 provider| C[TB nativeClient]
   C -->|完整消息、Scope、Identity、可选 SessionID| R[Infer Runtime.Chat]
   R --> P[同模型、同范围、同终端身份前缀匹配]
-  P --> B[GoInfer CPU 或 llama.cpp]
+  P --> B[llama.cpp]
   B -->|实际读取与保留长度| R
   R -->|增量回调与最终 Result| C
 ```
@@ -158,13 +158,13 @@ TB 现有 nativeClient 用 `infer.ChatRequest` 严格解码并调用 `Options()`
 | 新增一套 Anthropic 专用的 Chat 方法和类型 | 不采用。两套入口需要分别维护准入、缓存和策略，容易产生差异 |
 | 在现有 Message、ChatOptions、Result 上追加块字段和块回调 | 采用。所有入口仍经过 endpoint.run，旧调用方不受影响 |
 
-**实现**　[contracts/blocks.go](../internal/contracts/blocks.go) 定义 Block、BlockEvent 和 Usage，JSON 键与 Anthropic 相同。[对话展开](../internal/generation/tools.go) 把块消息展开为模板使用的轮次。[块流](../internal/generation/blocks.go) 从可见文本、回复分离器得到的推理和已校验的工具调用生成块事件，并用 GoInfer 的 ReasoningBudget 在预算用尽时强制结束推理。stop_reason 在生成层与 FinishReason 一同确定。
+**实现**　[contracts/blocks.go](../internal/contracts/blocks.go) 定义 Block、BlockEvent 和 Usage，JSON 键与 Anthropic 相同。[对话展开](../internal/generation/tools.go) 把块消息展开为模板使用的轮次。[块流](../internal/generation/blocks.go) 从可见文本、回复分离器得到的推理和已校验的工具调用生成块事件，并用 GoInfer 库的 ReasoningBudget 在预算用尽时强制结束推理。stop_reason 在生成层与 FinishReason 一同确定。
 
 **代价**　思考内容现在会出现在 Result.Blocks 和 OnBlock 中。需要隐藏推理的部署由 TB 决定是否转发，或用 Policy.DisableThinking 关闭思考。is_error 只能以文本前缀表达（见上表）。tool_use 的参数在校验后整体发出，客户端看不到逐 token 的参数。原生 stop 上限从 4 提高到 16，过滤器开销随序列数线性增长。
 
 **验证**　[Anthropic 对齐测试](../internal/runtime/anthropic_test.go) 用脚本化后端驱动真实生成层，覆盖文本块事件顺序、四种 stop_reason 及 stop_sequence 回显、tool_use 块与 OnToolCall 的 ID 一致、块形式与 OpenAI 形式的工具往返渲染出相同提示、is_error 和随结果发送的文本、各类非法块在解码前被拒绝、System 字段、top_k 透传、思考块、思考预算强制截断、思考在工具循环中回放、用量拆分，以及 OnBlock 计入流式能力检查、历史中的工具块受工具策略约束。原有 OpenAI 测试全部通过。
 
-[真实权重测试](../internal/runtime/anthropic_live_test.go) 现在覆盖 Qwen3-0.6B Q8_0（SHA-256 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`，`task fetch` 经 `hfcache` 取得，内置 ID `qwen3-0.6b`）。`TestThinkingBlocksLive` 在 GoInfer CPU、窗口 2048 上验证：
+[真实权重测试](../internal/runtime/anthropic_live_test.go) 现在覆盖 Qwen3-0.6B Q8_0（SHA-256 `9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031`，`task fetch` 经 `hfcache` 取得，内置 ID `qwen3-0.6b`）。`TestThinkingBlocksLive` 在 GoInfer CPU（当时的默认后端，现已删除）、窗口 2048 上验证：
 
 - 提示 `只回答数字：1+1等于几？`（18 prompt tokens）、预算 8、上限 200：生成 72 token，思考块 8 token（文本重编码 7），块为 thinking→text，`end_turn`；`Result.Blocks`、每个 `OnBlock` delta 的累加和可见 `Text` 一致。
 - 块事件按每块 `content_block_start`、若干 `content_block_delta`、`content_block_stop` 排列（Index 递增、不交错），测试断言块顺序与 delta 累加；`message_start`、`message_delta`、`message_stop` 由网关在调用前后添加，测试不验证网关的这层报文。
@@ -196,4 +196,4 @@ TB 现有 nativeClient 用 `infer.ChatRequest` 严格解码并调用 `Options()`
 
 **代价**　带 pin 的条目长期占住槽位，不带断点的请求在槽满时退回普通解码；同一 Scope 下的槽位公平性由 TB 控制谁能标记断点。tools 断点与系统提示绑定。带断点的请求多一次模板渲染。
 
-**验证**　见[缓存断点](prefix.md#缓存断点anthropic-cache_control)的验证段。真实权重：Qwen2.5 0.5B Q8_0、GoInfer CPU 上 1h 系统断点冷请求写 27、读 0，第二个问题读 38、写 0，结果记录在 [HISTORY](../HISTORY.md)。
+**验证**　见[缓存断点](prefix.md#缓存断点anthropic-cache_control)的验证段。真实权重：Qwen2.5 0.5B Q8_0、GoInfer CPU（当时的默认后端，现已删除）上 1h 系统断点冷请求写 27、读 0，第二个问题读 38、写 0，结果记录在 [HISTORY](../HISTORY.md)。

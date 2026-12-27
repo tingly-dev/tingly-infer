@@ -95,7 +95,6 @@ type Spec struct {
 	// Weights is the GGUF tensor table summarised for device planning; nil
 	// when the header could not be sized, which falls back to file size.
 	Weights        *Weights
-	NativeExperts  bool
 	SingleSequence bool
 	// MLX is set for an MLX safetensors directory resolved by ResolveMLX.
 	MLX *MLX
@@ -153,7 +152,6 @@ func selectAdapter(m *Spec) error {
 			return fmt.Errorf("incompatible Inkling template or tokenizer")
 		}
 		m.Adapter = "inkling2"
-		m.NativeExperts = true
 		m.LlamaOnly = false
 		m.NativeTokenizer = false
 		m.Tools = m.Format.SupportsTools()

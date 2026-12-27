@@ -30,7 +30,6 @@ import (
 // Engine names accepted by the unified entry point.
 const (
 	EngineAuto  = "auto"
-	EngineCPU   = "cpu"
 	EngineLlama = "llama"
 	EngineMetal = "metal"
 	EngineSDCPP = "sdcpp"
@@ -195,8 +194,8 @@ type SuitePlan struct {
 	Suite      *eval.Suite
 	ModelArg   string
 	Model      eval.ModelRef
-	Engine     string // cpu, llama, sdcpp or http
-	Backend    string // cpu or llama for eval.OpenProcessEngine
+	Engine     string // llama, sdcpp or http
+	Backend    string // llama for eval.OpenProcessEngine
 	Library    string
 	SkipReason string
 	SkipKind   SkipKind
@@ -205,7 +204,7 @@ type SuitePlan struct {
 // PerfPlan is the resolved local performance evaluation.
 type PerfPlan struct {
 	Enabled  bool
-	Engine   string // cpu or llama
+	Engine   string // llama
 	Library  string
 	ModelArg string
 	Model    eval.ModelRef
@@ -277,9 +276,9 @@ func BuildPlan(ctx context.Context, opts Options, deps Deps) (*Plan, error) {
 		opts.Engine = EngineAuto
 	}
 	switch opts.Engine {
-	case EngineAuto, EngineCPU, EngineLlama, EngineMetal, EngineSDCPP, EngineMLX:
+	case EngineAuto, EngineLlama, EngineMetal, EngineSDCPP, EngineMLX:
 	default:
-		return nil, usagef("unknown engine %q: use auto, cpu, llama, metal, sdcpp or mlx", opts.Engine)
+		return nil, usagef("unknown engine %q: use auto, llama, metal, sdcpp or mlx", opts.Engine)
 	}
 	deps.fill()
 	if opts.HTTP {
@@ -413,7 +412,6 @@ func (p *planner) planSuite(s *eval.Suite, skipCatalog string) (SuitePlan, error
 		return sp, nil
 	}
 	sp.Engine = engine
-	sp.Backend = "cpu"
 	if engine == EngineLlama {
 		sp.Backend = "llama"
 	}
@@ -533,18 +531,13 @@ func classifySuite(s *eval.Suite, cat *catalog.Catalog) (engine, reason string) 
 			}
 		}
 	}
-	return EngineCPU, "GoInfer CPU"
+	return EngineLlama, "default text engine"
 }
 
 func effectiveEngine(requested, reqEngine, reqReason string) (engine, skipReason string) {
 	switch requested {
 	case "", EngineAuto:
 		return reqEngine, ""
-	case EngineCPU:
-		if reqEngine == EngineCPU {
-			return EngineCPU, ""
-		}
-		return "", fmt.Sprintf("suite needs the %s engine (%s); requested ENGINE=cpu", reqEngine, reqReason)
 	case EngineLlama, EngineMetal:
 		if reqEngine == EngineSDCPP {
 			return "", fmt.Sprintf("suite needs the sdcpp engine (%s); requested ENGINE=%s", reqReason, requested)
@@ -556,7 +549,7 @@ func effectiveEngine(requested, reqEngine, reqReason string) (engine, skipReason
 		}
 		return EngineSDCPP, ""
 	case EngineMLX:
-		return "", "MLX engine runs the MLX performance benchmark; quality suites need cpu, llama or sdcpp"
+		return "", "MLX engine runs the MLX performance benchmark; quality suites need llama or sdcpp"
 	default:
 		return "", fmt.Sprintf("unknown engine %q", requested)
 	}

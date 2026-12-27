@@ -20,7 +20,6 @@ type native interface {
 }
 
 var (
-	_ native        = (*infer.CPU)(nil)
 	_ native        = (*infer.Runtime)(nil)
 	_ infer.Backend = (native)(nil)
 	_ http.Handler  = (*infer.Directory)(nil)
@@ -34,7 +33,6 @@ var (
 		ForgetPrefixes(string) error
 	} = (*infer.Runtime)(nil)
 	_ func(string, infer.CPUOptions) (*infer.Runtime, error)   = infer.Open
-	_ func(string, infer.CPUOptions) (*infer.CPU, error)       = infer.OpenCPUWithOptions
 	_ func(string, infer.CPUOptions) (*infer.Directory, error) = infer.OpenDirectoryWithOptions
 	_ func(string) ([]infer.Device, error)                     = infer.LlamaDevices
 	_ func(uint64, uint64) (*infer.DeviceBudget, error)        = infer.NewDeviceBudget
@@ -60,7 +58,6 @@ func TestNativeContract(t *testing.T) {
 // TB can scrape or embed the exposition through the public API.
 var (
 	_ infer.MetricsWriter = (*infer.Runtime)(nil)
-	_ infer.MetricsWriter = (*infer.CPU)(nil)
 	_ infer.MetricsWriter = (*infer.Directory)(nil)
 	_ infer.MetricsWriter = (*infer.Manager)(nil)
 	_ http.Handler        = infer.MetricsHandler((*infer.Manager)(nil))

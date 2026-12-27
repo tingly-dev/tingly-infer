@@ -35,7 +35,18 @@
 | 2026-12-26 | 本分支 | vdevice V4：多机故障（node-leave/join、partition）、跨节点流水线、`vdevice predict` 与 `vdevice calibrate`；M2 Max CPU 基线校准后解码误差 0%、TTFT −18%..0% |
 | 2026-12-27 | 本分支 | 多卡模拟与 plan 修正：MoE 只读路由专家、PCIe 归约经主机中转、plan 逐卡行扣主机专家、`vdevice predict` 显存检查与专家/KV 参数、单 GGUF 在 vdevice 上自动放置、`mac-m2max-32g`（含拟合 disk） |
 | 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
+| 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
 
+
+## 2026-12-27 · 移除 GoInfer CPU 后端
+
+**目的**　GoInfer 后端既不被 TB 使用也不在 MVP 内，却与 aikit 和 `gocudrv` 一起阻止 Infer 降到 Go 1.26；这是“去掉 goinfer/aikit 并统一到 Go 1.26”计划的工作线 A。决策、代价与保留的依赖见[移除 GoInfer CPU 后端](.design/execution.md#移除-goinfer-cpu-后端2026-12-27)。
+
+**变更**　删除 `internal/backend/goinfer` 与 `internal/runtime/cpu.go`，以及公开的 `infer.CPU`、`OpenCPU`、`OpenCPUWithOptions`、`CompiledBackends`、`CPUOptions.Quant`、`model.Spec.NativeExperts`；`-backend` 只接受 auto/llama/mlx，CLI 删除 `-quant` 与 `-list-backends`；`eval` 删除 `--backend`/`--quant` 与 `cpu` 引擎，goinfer-cpu 基线与性能报告一并删除；`bench:backends` 只测 llama；`script/limit`、`script/e2e`、`script/agent`、`example:qwen`、`serve:qwen` 改走 llama.cpp 或 vdevice 模拟引擎。goinfer 的采样、对话、约束、分词包与 aikit 的 GGUF 读取仍是依赖，由其余工作线替换。
+
+**验证**　`CGO_ENABLED=0 go test ./...` 通过（无原生库的部分由模拟引擎覆盖）。真实权重在 llama.cpp b13368 CPU 上运行：Qwen2.5-0.5B Q8_0 与 Q4_K_M、Qwen3-0.6B、SmolLM2；runtime 的实机测试 TestQwenCheckpoint、TestQwen3Checkpoint、TestThinkingBudgetLive、TestCacheControlLive、TestOpenAICheckpoint、TestSessionCheckpoint、TestParallelCheckpoint、TestQwenQ4、TestLlamaSmol、TestToolCheckpoint、TestReplicaCacheLocalityLive、TestContextOverflowLive 全部通过；`script/check eval` 的 smoke 套件在 llama.cpp 上 4/4。text、json、tools、thinking 套件暂无当前基线，等下一次 llama.cpp 录制补上，不伪造。
+
+**限制**　没有原生库就不能真实推理；以往的 GoInfer CPU 数字（本文件较早的条目、README 的对比表曾引用）保留为历史记录，不能再复现。
 
 ## 2026-12-27 · 多卡后续：单模型自动放置、主机内存、Metal 预算
 

@@ -6,6 +6,8 @@
 
 2026-12-13 · 实验分支 experiment/tingly-infer
 
+> 后续变更：本文的“纯 Go CPU 后端默认”“OpenCPU/CPU.Chat”“W8A8/W4A8 量化”与 GoInfer 的 CUDA/Metal 构建，已在 2026-12-27 随 GoInfer 后端一并删除；现在所有 GGUF 文本模型只走 llama.cpp，没有纯 Go 回退，无原生库时用 vdevice 模拟引擎做 CI 与测试。原因、代价与验证见[移除 GoInfer CPU 后端](execution.md#移除-goinfer-cpu-后端2026-12-27)。下文保留当时的记录。
+
 ## 决策
 
 Qwen 和 Inkling 默认使用纯 Go CPU 后端。Tingly Infer 负责请求校验、上下文预算、流式协议、

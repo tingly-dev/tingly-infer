@@ -169,7 +169,9 @@ func TestValidateValidConfig(t *testing.T) {
 	text := out.String()
 	for _, want := range []string{
 		"validate: ok",
-		"summary: 1 model(s), 0 error(s), 0 warning(s)",
+		// No llama.cpp library on the test host: every GGUF needs one.
+		"summary: 1 model(s), 0 error(s), 1 warning(s)",
+		"needs llama.cpp, but no library is available",
 		"gguf qwen2",
 		"weights source Qwen/Qwen2.5-0.5B-Instruct-GGUF@" + testRevision[:12],
 		"(verified)",
@@ -178,7 +180,7 @@ func TestValidateValidConfig(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "WARNING") || strings.Contains(text, "ERROR") {
+	if strings.Contains(text, "ERROR") {
 		t.Errorf("unexpected finding:\n%s", text)
 	}
 }
@@ -473,13 +475,11 @@ func TestValidateOptionChecks(t *testing.T) {
 	dir := t.TempDir()
 	weights := ggufFixture(t, "qwen2", "qwen2", "<|im_start|>", 3)
 	writeFixture(t, filepath.Join(dir, "qwen.gguf"), weights)
-	// library none makes these genuine config errors, not host warnings: a
-	// quantized KV cache and sessions need the llama backend, and a TTL
-	// without a cache is invalid under either backend.
+	// These are genuine config errors, not host warnings: a TTL without a
+	// cache and batching without parallel slots are invalid.
 	for _, tc := range []struct {
 		name, runtime, want string
 	}{
-		{"kv-without-llama", "{library: none, kvType: q8_0}", "KV cache quantization requires the llama backend"},
 		{"session-ttl", "{library: none, sessionTTL: 30s}", "session TTL must be positive with caching enabled"},
 		{"batch-without-parallel", "{library: none, batch: true}", "batching requires parallel >= 2"},
 	} {

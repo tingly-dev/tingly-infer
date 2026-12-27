@@ -37,7 +37,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Apple Silicon array and model-graph runtime for the experimental MLX engine
 - **License:** MIT ([license text](https://github.com/ml-explore/mlx/blob/main/LICENSE))
 - **Upstream:** [https://github.com/ml-explore/mlx](https://github.com/ml-explore/mlx)
-- **How Infer uses it:** Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp and GoInfer paths do not load it.
+- **How Infer uses it:** Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp path does not load it.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ### mlx-c
@@ -52,18 +52,18 @@ The Infer source tree and its release archives do not include compiled native li
 
 ### github.com/townsendmerino/goinfer
 
-- **Role:** Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends
+- **Role:** Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines
 - **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
 - **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
-- **How Infer uses it:** Imported as a Go module, including the `goinfer/backend/cuda` and `goinfer/backend/metal` modules; it is the default engine when no native library is selected.
+- **How Infer uses it:** Imported as a Go module for its library packages; its CPU engine and CUDA/Metal backends are no longer used. Being replaced by in-house code.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/townsendmerino/aikit/v2
 
-- **Role:** Tokenizers, chat-template helpers, grammar support and tensor primitives used by the GoInfer path
+- **Role:** Former GGUF metadata reader, kept only as a test reference
 - **License:** MIT ([license text](https://github.com/townsendmerino/aikit/blob/main/LICENSE))
 - **Upstream:** [https://github.com/townsendmerino/aikit](https://github.com/townsendmerino/aikit)
-- **How Infer uses it:** Imported as a Go module for model inspection, tokenization and the pure-Go generation path.
+- **How Infer uses it:** Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/ebitengine/purego
@@ -112,14 +112,6 @@ The Infer source tree and its release archives do not include compiled native li
 - **License:** MIT ([license text](https://github.com/dustin/go-humanize/blob/master/LICENSE))
 - **Upstream:** [https://github.com/dustin/go-humanize](https://github.com/dustin/go-humanize)
 - **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
-- **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
-
-### github.com/eitamring/gocudrv
-
-- **Role:** Transitive dependency of the GoInfer CUDA backend (cgo-free CUDA driver binding)
-- **License:** MIT ([license text](https://github.com/eitamring/gocudrv/blob/main/LICENSE))
-- **Upstream:** [https://github.com/eitamring/gocudrv](https://github.com/eitamring/gocudrv)
-- **How Infer uses it:** Used by `goinfer/backend/cuda` for device discovery and driver calls.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/go-logr/logr

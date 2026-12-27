@@ -48,7 +48,7 @@
           "license": "MIT",
           "upstream": "https://github.com/ml-explore/mlx",
           "license_url": "https://github.com/ml-explore/mlx/blob/main/LICENSE",
-          "use": "Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp and GoInfer paths do not load it.",
+          "use": "Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp path does not load it.",
           "readme": true
         },
         {
@@ -69,22 +69,22 @@
       "components": [
         {
           "name": "github.com/townsendmerino/goinfer",
-          "role": "Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends",
-          "role_zh": "纯 Go CPU 推理引擎：解码循环、KV 状态、量化，以及可选的 CUDA/Metal 设备后端",
+          "role": "Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines",
+          "role_zh": "各引擎共用的采样类型、对话模板、工具调用解析、语法约束与分词辅助",
           "license": "MIT",
           "upstream": "https://github.com/townsendmerino/goinfer",
           "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
-          "use": "Imported as a Go module, including the `goinfer/backend/cuda` and `goinfer/backend/metal` modules; it is the default engine when no native library is selected.",
+          "use": "Imported as a Go module for its library packages; its CPU engine and CUDA/Metal backends are no longer used. Being replaced by in-house code.",
           "readme": true
         },
         {
           "name": "github.com/townsendmerino/aikit/v2",
-          "role": "Tokenizers, chat-template helpers, grammar support and tensor primitives used by the GoInfer path",
-          "role_zh": "GoInfer 路径使用的分词器、对话模板辅助、语法支持与张量原语",
+          "role": "Former GGUF metadata reader, kept only as a test reference",
+          "role_zh": "原 GGUF 元数据读取器，仅作测试参照保留",
           "license": "MIT",
           "upstream": "https://github.com/townsendmerino/aikit",
           "license_url": "https://github.com/townsendmerino/aikit/blob/main/LICENSE",
-          "use": "Imported as a Go module for model inspection, tokenization and the pure-Go generation path.",
+          "use": "Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.",
           "readme": true
         },
         {
@@ -145,16 +145,6 @@
           "upstream": "https://github.com/dustin/go-humanize",
           "license_url": "https://github.com/dustin/go-humanize/blob/master/LICENSE",
           "use": "Reached transitively through the GoInfer and aikit modules.",
-          "readme": false
-        },
-        {
-          "name": "github.com/eitamring/gocudrv",
-          "role": "Transitive dependency of the GoInfer CUDA backend (cgo-free CUDA driver binding)",
-          "role_zh": "GoInfer CUDA 后端的传递依赖（免 CGO 的 CUDA 驱动绑定）",
-          "license": "MIT",
-          "upstream": "https://github.com/eitamring/gocudrv",
-          "license_url": "https://github.com/eitamring/gocudrv/blob/main/LICENSE",
-          "use": "Used by `goinfer/backend/cuda` for device discovery and driver calls.",
           "readme": false
         },
         {

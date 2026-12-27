@@ -15,6 +15,7 @@ import (
 
 func TestMeasurementTimeoutCapsDefaultDerivedBudget(t *testing.T) {
 	base := DefaultOptions()
+	base.Library = "lib"
 	if err := base.normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -36,6 +37,7 @@ func TestMeasurementTimeoutCapsDefaultDerivedBudget(t *testing.T) {
 func smallBudgetOptions(t *testing.T) Options {
 	t.Helper()
 	base := DefaultOptions()
+	base.Library = "lib"
 	base.Timeout = 10 * time.Second
 	base.Reps = 1
 	base.LongReps = 1
@@ -135,6 +137,7 @@ func TestMeasurementTimeoutSaturatesAndCapsOverflowProneOptions(t *testing.T) {
 
 func TestMeasurementTimeoutExplicitOverride(t *testing.T) {
 	opts := DefaultOptions()
+	opts.Library = "lib"
 	opts.MeasurementTimeout = 45 * time.Minute
 	if err := opts.normalize(); err != nil {
 		t.Fatal(err)
@@ -170,7 +173,7 @@ func TestMeasurementTimeoutFlagValidation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code, err := runCLI([]string{"-engine", EngineCPU, "-model", missingModel, "-measurement-timeout", tc.flag}, &stdout, &stderr)
+			code, err := runCLI([]string{"-vdevice", "2x-rtx4090-pcie4", "-model", missingModel, "-measurement-timeout", tc.flag}, &stdout, &stderr)
 			if err == nil || code != 1 {
 				t.Fatalf("runCLI(-measurement-timeout %s) = %d, %v; want validation failure", tc.flag, code, err)
 			}
@@ -223,6 +226,7 @@ func TestRemainingBudgetSharesOverallDeadline(t *testing.T) {
 
 func TestChildrenRejectExhaustedOverallDeadline(t *testing.T) {
 	opts := DefaultOptions()
+	opts.Library = "lib"
 	if err := opts.normalize(); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +261,7 @@ func TestChildTimeoutErrorMessage(t *testing.T) {
 func TestColdStartRepsValidation(t *testing.T) {
 	o := DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	o.ColdStartReps = maxColdStartReps
 	if err := o.normalize(); err != nil {
 		t.Fatalf("cold start reps %d should be accepted: %v", maxColdStartReps, err)
@@ -268,7 +272,7 @@ func TestColdStartRepsValidation(t *testing.T) {
 	}
 	missingModel := filepath.Join(t.TempDir(), "missing.gguf")
 	var stdout, stderr bytes.Buffer
-	code, err := runCLI([]string{"-engine", EngineCPU, "-model", missingModel, "-cold-start-reps", strconv.Itoa(maxColdStartReps + 1)}, &stdout, &stderr)
+	code, err := runCLI([]string{"-vdevice", "2x-rtx4090-pcie4", "-model", missingModel, "-cold-start-reps", strconv.Itoa(maxColdStartReps + 1)}, &stdout, &stderr)
 	if err == nil || code != 1 || !strings.Contains(err.Error(), "cold start reps must be 1..") {
 		t.Fatalf("runCLI(-cold-start-reps over cap) = %d, %v; want validation failure", code, err)
 	}
@@ -334,20 +338,14 @@ func TestRunCLIExplicitUnusableLibFailsInsteadOfFallingBack(t *testing.T) {
 	}
 }
 
-func TestRunCLICPUEngineIgnoresUnusableLib(t *testing.T) {
+func TestRunCLIAutoWithoutLibraryIsAnError(t *testing.T) {
 	t.Setenv("YZMA_LIB", "")
-	missing := filepath.Join(t.TempDir(), "no-such-llama-lib")
+	t.Setenv("INFER_LIB", "")
 	missingModel := filepath.Join(t.TempDir(), "missing-model.gguf")
 	var stdout, stderr bytes.Buffer
-	code, err := runCLI([]string{"-engine", EngineCPU, "-lib", missing, "-model", missingModel}, &stdout, &stderr)
-	if err == nil || code != 1 {
-		t.Fatalf("runCLI(cpu, unusable lib) = %d, %v; want model error", code, err)
-	}
-	if strings.Contains(err.Error(), missing) {
-		t.Fatalf("cpu engine should ignore -lib, got library error: %v", err)
-	}
-	if !strings.Contains(err.Error(), missingModel) {
-		t.Fatalf("expected model error, got: %v", err)
+	code, err := runCLI([]string{"-lib", "none", "-model", missingModel}, &stdout, &stderr)
+	if err == nil || code != 1 || !strings.Contains(err.Error(), "no pure-Go engine") {
+		t.Fatalf("runCLI(auto, no library) = %d, %v; want no-library error", code, err)
 	}
 }
 
@@ -380,7 +378,7 @@ func TestVDeviceEngine(t *testing.T) {
 		t.Fatal("sim without a vdevice accepted")
 	}
 	var stdout, stderr bytes.Buffer
-	if _, err := runCLI([]string{"-engine", EngineCPU, "-vdevice", "2x-rtx4090-pcie4", "-model", "x"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "replaces -engine") {
+	if _, err := runCLI([]string{"-engine", EngineLlama, "-vdevice", "2x-rtx4090-pcie4", "-model", "x"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "replaces -engine") {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

@@ -24,14 +24,12 @@ import (
 
 // Engine identifiers used in the fingerprint.
 const (
-	EngineCPU   = "cpu"
 	EngineLlama = "llama"
 	EngineAuto  = "auto"
 	// EngineSim runs on simulated hardware (Options.VDevice): the report is
 	// a prediction for that machine, not a measurement of this one.
 	EngineSim = "sim"
 
-	engineNameCPU   = "goinfer-cpu"
 	engineNameLlama = "llama"
 )
 
@@ -55,7 +53,7 @@ const (
 // Options configures one local performance evaluation run.
 type Options struct {
 	Model             string        `json:"model"`
-	Engine            string        `json:"engine"` // cpu or llama
+	Engine            string        `json:"engine"` // llama or sim
 	Library           string        `json:"library,omitempty"`
 	VDevice           string        `json:"vdevice,omitempty"`
 	Threads           int           `json:"threads"`
@@ -84,8 +82,8 @@ type Options struct {
 	SharedHost         bool          `json:"shared_host"`
 }
 
-// DefaultOptions returns the baseline configuration: Qwen2.5-0.5B on GoInfer
-// CPU, 8 threads, greedy decoding, 2048-token context, parallel 4 for the
+// DefaultOptions returns the baseline configuration: Qwen2.5-0.5B on llama.cpp
+// (CPU build by default), 8 threads, greedy decoding, 2048-token context, parallel 4 for the
 // concurrency sweep and two prefix-cache slots.
 func DefaultOptions() Options {
 	return Options{
@@ -163,23 +161,22 @@ func (o *Options) normalize() error {
 		o.Scope = d.Scope
 	}
 	if o.Engine == "" || o.Engine == EngineAuto {
-		if o.Library != "" {
-			o.Engine = EngineLlama
-		} else {
-			o.Engine = EngineCPU
+		if o.Library == "" && o.VDevice == "" {
+			return errors.New("performance needs the llama.cpp library (-lib or LLAMA_LIB) or a -vdevice profile; there is no pure-Go engine")
 		}
+		o.Engine = EngineLlama
 	}
 	if o.VDevice != "" {
 		o.Engine, o.Library = EngineSim, ""
 	}
 	switch o.Engine {
-	case EngineCPU, EngineLlama:
+	case EngineLlama:
 	case EngineSim:
 		if o.VDevice == "" {
 			return errors.New("sim engine needs a vdevice profile or scenario")
 		}
 	default:
-		return fmt.Errorf("unknown engine %q: use cpu, llama or auto", o.Engine)
+		return fmt.Errorf("unknown engine %q: use llama, sim or auto", o.Engine)
 	}
 	if o.Threads < 1 || o.Threads > 8 {
 		return errors.New("threads must be 1..8 (llama.cpp caps native threads at 8)")
@@ -492,8 +489,6 @@ func openRuntimeWith(o Options, parallel, prefixSlots int) (*infer.Runtime, erro
 		// The simulated engine stands in for llama.cpp on the devices, where
 		// parallel requests need batching.
 		opts.VDevice, opts.OffloadLayers, opts.Batch = o.VDevice, -1, parallel > 1
-	default:
-		opts.Backend = "cpu"
 	}
 	return infer.Open(o.Model, opts)
 }
@@ -932,8 +927,7 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 	if status.Backend != "" {
 		cfg["backend"] = status.Backend
 	}
-	engine := engineNameCPU
-	engineVersion := engineversion.GoInfer()
+	var engine, engineVersion string
 	switch opts.Engine {
 	case EngineLlama:
 		engine = engineNameLlama
@@ -968,7 +962,6 @@ func buildFingerprint(info infer.ModelInfo, status infer.Status, opts Options, s
 		Model:          model,
 		Engine:         engine,
 		EngineVersion:  engineVersion,
-		ModuleVersion:  engineversion.GoInfer(),
 		RuntimeVersion: runtimeVersion(opts.Engine),
 		Config:         cfg,
 		GPU:            gpu,
@@ -988,9 +981,6 @@ func modelFile(path string) string {
 
 func runtimeVersion(engine string) string {
 	ver := runtime.Version()
-	if v := engineversion.GoInfer(); v != "" {
-		ver += " goinfer=" + v
-	}
 	if engine == EngineLlama {
 		ver += " llama.cpp=" + llamapack.Version
 	}

@@ -143,7 +143,10 @@ func (e *ErrNoPlacement) Unwrap() error { return scheduler.ErrBusy }
 // autoPlacement reports whether the Manager should choose devices itself.
 // Explicit devices, CPU loads and the Metal planner always take precedence.
 func autoPlacement(o CPUOptions) bool {
-	return o.backendName() == "llama" && o.Devices == "" && o.OffloadLayers != 0 && o.OffloadLayers != metal.Auto
+	// Devices come from the llama.cpp library or a simulated machine; without
+	// either there is nothing to enumerate.
+	return o.backendName() == "llama" && (o.Library != "" || o.VDevice != "") &&
+		o.Devices == "" && o.OffloadLayers != 0 && o.OffloadLayers != metal.Auto
 }
 
 // placesAlone reports whether a model opened without a Manager resolves
@@ -151,7 +154,7 @@ func autoPlacement(o CPUOptions) bool {
 // machine, layers offloaded without explicit devices (the Manager places
 // the same cases).
 func placesAlone(o CPUOptions) bool {
-	return autoPlacement(o) && (o.Library != "" || o.VDevice != "")
+	return autoPlacement(o)
 }
 
 // Device enumeration and link probes for placeAlone; tests replace them.

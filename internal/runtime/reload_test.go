@@ -46,7 +46,7 @@ func (f *fakeFiles) resolve(cfg ModelConfig) (model.Spec, error) {
 	if !ok {
 		return model.Spec{}, fmt.Errorf("open %s: no such file", cfg.Path)
 	}
-	return model.Spec{Info: model.Info{ID: cfg.Path, SHA256: digest, Vision: cfg.Options.MMProj != "", Audio: cfg.Options.MMProj != ""}}, nil
+	return model.Spec{Info: model.Info{ID: cfg.Path, SHA256: digest, Sequences: true, Vision: cfg.Options.MMProj != "", Audio: cfg.Options.MMProj != ""}}, nil
 }
 
 func (f *fakeFiles) open(path string, spec model.Spec, o CPUOptions) (*endpoint, error) {

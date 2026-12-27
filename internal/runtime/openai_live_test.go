@@ -8,9 +8,8 @@ import (
 	"testing"
 )
 
-// TestOpenAICheckpoint runs the OpenAI controls against real weights: the
-// llama.cpp backend with YZMA_LIB and TINGLY_QWEN, and GoInfer with
-// TINGLY_QWEN alone.
+// TestOpenAICheckpoint runs the OpenAI controls against real weights on the
+// llama.cpp backend. Set YZMA_LIB and TINGLY_QWEN.
 func TestOpenAICheckpoint(t *testing.T) {
 	path := os.Getenv("TINGLY_QWEN")
 	if path == "" {
@@ -19,14 +18,6 @@ func TestOpenAICheckpoint(t *testing.T) {
 	t.Run("llama", func(t *testing.T) {
 		r := llamaFixture(t, CPUOptions{Sessions: 1})
 		checkOpenAI(t, r.Handler(), r.ID(), true)
-	})
-	t.Run("goinfer", func(t *testing.T) {
-		r, err := Open(path, CPUOptions{Sessions: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer r.Close()
-		checkOpenAI(t, r.Handler(), r.ID(), false)
 	})
 }
 

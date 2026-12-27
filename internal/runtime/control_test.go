@@ -174,7 +174,6 @@ func TestNativeSessionCheckpoint(t *testing.T) {
 func testSpec(id string) model.Spec {
 	s := model.Spec{Info: model.Info{ID: id, Sequences: id == model.QwenID || id == model.Qwen4BitID || id == model.Qwen3ID || id == model.SmolID}}
 	if id == model.InklingID {
-		s.NativeExperts = true
 		s.SingleSequence = true
 		s.MaxContext = 512
 	}

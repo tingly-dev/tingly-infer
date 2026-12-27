@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Try a local model in two steps (Task: serve:qwen / serve:hy, curl:qwen / curl:hy).
 #
-#   serve: fetch weights if missing (HY also installs and checks llama.cpp),
-#          build, then run the standalone worker in the foreground until Ctrl-C.
+#   serve: fetch weights if missing, install and check llama.cpp, build, then run the standalone worker in the foreground until Ctrl-C.
 #   curl:  against a running worker, wait for /healthz, read the model ID from
 #          /v1/models and run blocking and streaming chat checks with curl.
 #
@@ -10,7 +9,7 @@
 #
 # Environment (set by the Taskfile, all overridable):
 #   TRY_MODEL   GGUF path (serve)               TRY_PORT    loopback port (18191)
-#   TRY_LIB     -lib value: none, auto, dir     TRY_TARGET  Task TARGET for build/llama
+#   TRY_LIB     -lib value: auto or dir         TRY_TARGET  Task TARGET for build/llama
 #   TRY_BIN     worker binary built by `task build TARGET=...`
 #   TRY_TOKENS  max_tokens per request (128)    TRY_WAIT    seconds curl waits for /healthz (120)
 #   DRY_RUN=1   print steps and commands without running them
@@ -49,11 +48,10 @@ tokens=${TRY_TOKENS:-128}
 wait_secs=${TRY_WAIT:-120}
 if [ "$kind" = qwen ]; then
 	model=${TRY_MODEL:-.local/qwen.gguf}
-	lib=${TRY_LIB:-none}
 else
 	model=${TRY_MODEL:-.local/hy-mt.gguf}
-	lib=${TRY_LIB:-auto}
 fi
+lib=${TRY_LIB:-auto}
 base="http://127.0.0.1:$port"
 
 # hfcache reads HF_ENDPOINT and the hub cache from the environment; show the
@@ -114,14 +112,15 @@ if [ "$mode" = serve ]; then
 	else
 		step "Fetch HY-MT1.5 1.8B Q4_K_M to $model if missing (SHA-256 verified; $hf_env)"
 		if [ -f "$model" ]; then echo "  found $model"; else run task example:hy:fetch HY_MODEL="$model"; fi
-		if [ "$lib" = none ]; then
-			echo "HY-MT needs llama.cpp; LIB=none is not supported" >&2
-			exit 2
-		fi
-		step "Install and check llama.cpp for TARGET=$target"
-		[ "$lib" != auto ] || run task llama:fetch TARGET="$target"
-		run task llama:check TARGET="$target" LIB="$lib"
 	fi
+	# There is no pure-Go engine: every model runs on llama.cpp.
+	if [ "$lib" = none ]; then
+		echo "the worker needs llama.cpp; LIB=none is not supported" >&2
+		exit 2
+	fi
+	step "Install and check llama.cpp for TARGET=$target"
+	[ "$lib" != auto ] || run task llama:fetch TARGET="$target"
+	run task llama:check TARGET="$target" LIB="$lib"
 
 	step "Build worker for TARGET=$target"
 	run task build TARGET="$target"

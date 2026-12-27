@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/bench"
-	"github.com/tingly-dev/tingly-infer/internal/engineversion"
 
 	"github.com/tingly-dev/tingly-infer"
 )
@@ -26,9 +25,9 @@ func sampleReport() Report {
 		Fingerprint: Fingerprint{
 			ModelSHA256:    strings.Repeat("a", 64),
 			Quant:          "Q8_0",
-			Engine:         engineNameCPU,
-			EngineVersion:  "v0.27.0",
-			RuntimeVersion: "go1.27.3 goinfer=v0.27.0",
+			Engine:         engineNameLlama,
+			EngineVersion:  "b13368",
+			RuntimeVersion: "go1.27.3 llama.cpp=b13368",
 			Config: map[string]any{
 				"threads": 8, "context": 2048, "parallel": 4,
 				"cache_parallel": 1, "prefix_slots": 2,
@@ -388,7 +387,7 @@ func TestCompareReportsMissingMetrics(t *testing.T) {
 func TestFormatTable(t *testing.T) {
 	out := FormatTable(sampleReport())
 	for _, want := range []string{
-		"local performance eval", "qwen2.5-0.5b", "goinfer-cpu", "engine_version=v0.27.0", "Q8_0",
+		"local performance eval", "qwen2.5-0.5b", "llama", "engine_version=b13368", "Q8_0",
 		"cold_start.order_to_ready_ms", "ttft.1024.ttft_ms", "concurrency.4.ttft_degradation_percent",
 		"cache_hit.same_prompt.ttft_reduction_percent", "disk.model_mib", "stability.errors",
 		"note: host is shared",
@@ -415,7 +414,7 @@ func TestOptionsNormalizeAndLevels(t *testing.T) {
 	}
 	o := DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	if err := o.normalize(); err != nil {
 		t.Fatalf("default options normalize: %v", err)
 	}
@@ -430,6 +429,7 @@ func TestOptionsNormalizeAndLevels(t *testing.T) {
 	}
 	bad = o
 	bad.Engine = EngineLlama
+	bad.VDevice = ""
 	bad.Library = ""
 	if err := bad.normalize(); err == nil {
 		t.Fatal("llama without library should fail")
@@ -437,10 +437,6 @@ func TestOptionsNormalizeAndLevels(t *testing.T) {
 }
 
 func TestBuildFingerprintRecordsEngineVersion(t *testing.T) {
-	cpu := buildFingerprint(infer.ModelInfo{SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"}, infer.Status{}, Options{Engine: EngineCPU, Threads: 8, Context: 2048, Parallel: 4, CacheParallel: 1, PrefixSlots: 2, Reps: 1, LongReps: 1, Concurrency: []int{1}, ConcurrencyRounds: 1, StabilityDuration: time.Second, SwitchColdReps: 1, ColdStartReps: 1}, nil, nil, "2026-01-01T00:00:00Z")
-	if cpu.Engine != engineNameCPU || cpu.EngineVersion != engineversion.GoInfer() {
-		t.Fatalf("cpu fingerprint engine version = %q (%s), want %q", cpu.EngineVersion, cpu.Engine, engineversion.GoInfer())
-	}
 	llama := buildFingerprint(infer.ModelInfo{SHA256: strings.Repeat("a", 64), Quantization: "Q4_K_M"}, infer.Status{}, Options{Engine: EngineLlama, Library: "/opt/lib/b13171/linux-amd64-cpu", Threads: 8, Context: 2048, Parallel: 4, CacheParallel: 1, PrefixSlots: 2, Reps: 1, LongReps: 1, Concurrency: []int{1}, ConcurrencyRounds: 1, StabilityDuration: time.Second, SwitchColdReps: 1, ColdStartReps: 1}, nil, nil, "2026-01-01T00:00:00Z")
 	if llama.Engine != engineNameLlama || llama.EngineVersion != "b13171" || llama.Config["library_version"] != "b13171" {
 		t.Fatalf("llama fingerprint = %+v", llama)
@@ -448,8 +444,8 @@ func TestBuildFingerprintRecordsEngineVersion(t *testing.T) {
 }
 
 func TestHardwareSlugAndOutputPath(t *testing.T) {
-	slug := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", EngineCPU, "v0.27.0", 8)
-	if slug != "xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t" {
+	slug := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", EngineLlama, "b13368", 8)
+	if slug != "xeon-e5-2698-v4-llama-b13368-8t" {
 		t.Fatalf("slug = %q", slug)
 	}
 	if got := HardwareSlug("Apple M4", EngineLlama, "b13171", 4); got != "apple-m4-llama-b13171-4t" {
@@ -459,7 +455,7 @@ func TestHardwareSlugAndOutputPath(t *testing.T) {
 		t.Fatalf("unknown version slug = %q", got)
 	}
 	path := DefaultOutputPath(sampleReport())
-	if path != "eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json" {
+	if path != "eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-llama-b13368-8t.json" {
 		t.Fatalf("output path = %q", path)
 	}
 	llama := sampleReport()
@@ -545,7 +541,7 @@ func TestOutputPathNeverOverwritesCompareBaseline(t *testing.T) {
 func TestNormalizeConcurrencyAndRepsValidation(t *testing.T) {
 	o := DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	o.Concurrency = []int{2, 1, 4}
 	if err := o.normalize(); err != nil {
 		t.Fatal(err)
@@ -578,7 +574,7 @@ func TestNormalizeConcurrencyAndRepsValidation(t *testing.T) {
 func TestOptionsNormalizeBoundsDecodeTokensAgainstContext(t *testing.T) {
 	o := DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	o.Context = 2048
 	o.DecodeTokens = 2048
 	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") || !strings.Contains(err.Error(), "2048") {
@@ -595,14 +591,14 @@ func TestOptionsNormalizeBoundsDecodeTokensAgainstContext(t *testing.T) {
 	// Extreme values must not wrap the budget comparison.
 	o = DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	o.DecodeTokens = int(^uint(0) >> 1)
 	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "decode tokens") {
 		t.Fatalf("max-int decode tokens accepted: %v", err)
 	}
 	o = DefaultOptions()
 	o.Model = "model.gguf"
-	o.Engine = EngineCPU
+	o.VDevice = "2x-rtx4090-pcie4"
 	o.TTFTMaxTokens = int(^uint(0) >> 1)
 	if err := o.normalize(); err == nil || !strings.Contains(err.Error(), "too small") {
 		t.Fatalf("max-int ttft tokens accepted: %v", err)

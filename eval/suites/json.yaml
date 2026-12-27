@@ -1,5 +1,5 @@
 # Core JSON suite: schema-valid structured output with field value checks.
-# response_format uses only keywords GoInfer's strict JSON Schema grammar
+# response_format uses only keywords the backend's strict JSON Schema grammar
 # enforces; checks may assert stricter properties (patterns, ranges) with the
 # json_schema check type.
 suite: json

@@ -34,11 +34,6 @@ func (r *Runtime) WriteMetrics(w io.Writer) error {
 	return writeEndpointMetrics(w, map[string]*endpoint{r.id: r.ep})
 }
 
-// WriteMetrics writes the Prometheus text exposition for this model.
-func (m *CPU) WriteMetrics(w io.Writer) error {
-	return writeEndpointMetrics(w, map[string]*endpoint{m.ID(): m.endpoint})
-}
-
 // WriteMetrics writes the Prometheus text exposition for the current model set.
 func (d *Directory) WriteMetrics(w io.Writer) error {
 	d.mu.Lock()

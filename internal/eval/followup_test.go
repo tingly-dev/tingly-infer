@@ -202,7 +202,7 @@ func TestImageLibraryAcceptsFileOrDir(t *testing.T) {
 	if err != nil || !ref.Image {
 		t.Fatalf("resolve image: %+v %v", ref, err)
 	}
-	_, err = OpenProcessEngine(ref, "cpu", libFile, "auto", 0)
+	_, err = OpenProcessEngine(ref, "llama", libFile, 0)
 	if err == nil {
 		t.Fatal("loading a bogus library should fail")
 	}
@@ -211,11 +211,11 @@ func TestImageLibraryAcceptsFileOrDir(t *testing.T) {
 	}
 	// Existing empty directories are unavailable too: the shared library
 	// file must actually be present inside.
-	_, err = OpenProcessEngine(ref, "cpu", t.TempDir(), "auto", 0)
+	_, err = OpenProcessEngine(ref, "llama", t.TempDir(), 0)
 	if !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "is not available") {
 		t.Fatalf("empty library dir should be unavailable: %v", err)
 	}
-	_, err = OpenProcessEngine(ref, "cpu", filepath.Join(dir, "missing-lib"), "auto", 0)
+	_, err = OpenProcessEngine(ref, "llama", filepath.Join(dir, "missing-lib"), 0)
 	if !IsEngineUnavailable(err) || !strings.Contains(err.Error(), "is not available") {
 		t.Fatalf("missing library path should be unavailable: %v", err)
 	}

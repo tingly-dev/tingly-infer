@@ -15,7 +15,7 @@ import (
 
 func TestLlamaOffloadOptions(t *testing.T) {
 	for _, o := range []CPUOptions{
-		{Backend: "cpu", OffloadLayers: -1}, {Backend: "cuda", Devices: "CUDA0"},
+		{Backend: "mlx", OffloadLayers: -1}, {Backend: "mlx", Devices: "CUDA0"},
 		{Backend: "llama", OffloadLayers: -3}, {Backend: "llama", OffloadLayers: 65536},
 		{Backend: "llama", Devices: "CUDA0"}, {Backend: "llama", OffloadLayers: 4, Parallel: 2},
 	} {

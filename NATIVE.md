@@ -1,6 +1,6 @@
 # Tingly Infer 原生调用
 
-Go 1.27，CGO_ENABLED=0。用 Open(path, CPUOptions{}) 创建 Runtime，
+Go 1.27，CGO_ENABLED=0。用 Open(path, CPUOptions{Backend: "llama", Library: dir}) 创建 Runtime（没有纯 Go 引擎，Library 为 llama.cpp 库目录），
 通过 Backend.Chat(ctx, messages, options, emit) 传入完整历史及正数 MaxTokens。
 原生形状以 Anthropic Messages 为首要协议：System、内容块、cache_control、thinking 与 stop_sequence 都有 1:1 字段，OpenAI 文本与工具请求复用同一个 Chat。
 emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用。
@@ -13,7 +13,7 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 
 Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 OffloadLayers、Devices 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
 自持 `llama` 绑定在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
-SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。GoInfer 提供模板、采样、约束与工具解析，llama.cpp 负责加载 GGUF、构图和计算 logits。
+SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。Infer 在 Go 侧（含 GoInfer 库的采样、约束与工具解析）处理模板、采样与工具，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
 CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
@@ -76,7 +76,7 @@ Manager 通过模型 ID 复用同一套冷启动、准入、设备预算和指�
 vectors, usage, err := m.Embed(ctx, "bge-small", texts)
 ```
 
-`Capabilities().Embedding` 表示该实例可以嵌入，`EmbeddingOnly` 表示它没有聊天模板、只能嵌入；对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，反向调用 Chat 同样拒绝。调用方负责拼接模型要求的指令前缀，Infer 原样编码。HTTP 入口见[使用指南](GUIDE.md#嵌入模型与-v1embeddings)，`/v1/models` 的 `capabilities` 用于路由判断。生图模型和 GoInfer CPU 后端不提供嵌入；隔离 worker 经 `EmbedRequest` 帧同样提供，编码器-only 模型可以隔离并只开放嵌入，见[故障隔离](.design/isolation.md)。
+`Capabilities().Embedding` 表示该实例可以嵌入，`EmbeddingOnly` 表示它没有聊天模板、只能嵌入；对没有池化元数据的聊天模型调用 Embed 返回 `ErrUnsupported`，反向调用 Chat 同样拒绝。调用方负责拼接模型要求的指令前缀，Infer 原样编码。HTTP 入口见[使用指南](GUIDE.md#嵌入模型与-v1embeddings)，`/v1/models` 的 `capabilities` 用于路由判断。生图模型不提供嵌入；隔离 worker 经 `EmbedRequest` 帧同样提供，编码器-only 模型可以隔离并只开放嵌入，见[故障隔离](.design/isolation.md)。
 
 ## 生图调用
 
@@ -89,7 +89,6 @@ flowchart LR
   O[OpenAI Chat] --> TB[TB 鉴权、路由与协议适配]
   A[Anthropic Messages] --> TB
   TB <-->|Go 方法与增量回调| R[Infer Runtime]
-  R --> G[GoInfer]
   R --> L[llama 绑定 + llama.cpp CPU / GPU]
   TB -.可选 HTTP.-> W[独立 Infer worker]
 ```
@@ -119,7 +118,7 @@ TINGLY_CACHE_TEST=1 TINGLY_TOOL_BOX_PORT=18477 CGO_ENABLED=0 go test -count=1 -v
 
 默认配置单独保存在 `.local/tb`。可用 `task tb:start MODEL=/path/to/model.gguf TB_CONFIG=/path/to/config TB_PORT=18478 ALIAS=my-model` 覆盖。相同配置可重复注册，换模型遇到冲突时指定新配置目录。测试默认使用 local-chat。模型若不支持序列回退，需指定 `PREFIX_SLOTS=0`。
 
-macOS 默认 Metal，Linux 和 Windows 默认 CPU。用与 llama:fetch 相同的 TARGET（如 mac:cpu、linux:cuda、win:amd）选择本机设备。LIB 可显式指定库目录，纯 Go CPU 可选 LIB=none 配合 CPU 目标和受支持的权重。
+macOS 默认 Metal，Linux 和 Windows 默认 CPU。用与 llama:fetch 相同的 TARGET（如 mac:cpu、linux:cuda、win:amd）选择本机设备。LIB 可显式指定库目录；没有纯 Go 回退，GGUF 必须有 llama.cpp 库。
 
 本地任务默认 PREFIX_SLOTS=2。共享密钥的客户端共用缓存范围。需要关闭或加载不支持前缀复用的模型（如 Qwen3.5、Inkling）时使用 `task tb:start PREFIX_SLOTS=0`。手工启动 TB 时按需设置 TINGLY_INFER_PREFIX_SLOTS，未设置默认关闭。详见[缓存用量与身份](.design/gateway-usage.md)。
 
@@ -153,7 +152,7 @@ mattn/go-sqlite3。关闭 CGO 会选中该驱动的 static_mock.go，打开数�
 ```sh
 task tb:build
 export TINGLY_INFER_MODEL="$PWD/.local/qwen.gguf"
-# 下面以 Linux amd64 CPU 为例。使用 GoInfer CPU 时 unset TINGLY_INFER_LIB
+# 下面以 Linux amd64 CPU 为例。TINGLY_INFER_LIB 必须指向 llama.cpp 库目录
 export TINGLY_INFER_LIB="$PWD/lib/b13368/linux-amd64-cpu"
 cfg="$(mktemp -d)"
 ./.local/bin/tingly-box --config-dir "$cfg" infer connect --native --model qwen2.5-0.5b-instruct --alias local-chat

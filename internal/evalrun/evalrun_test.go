@@ -248,8 +248,8 @@ func TestAutoPlanLinuxWithoutLibraries(t *testing.T) {
 	if len(plan.Suites) != 3 {
 		t.Fatalf("plans = %d", len(plan.Suites))
 	}
-	if sp := plan.Suites[0]; sp.SkipKind != SkipNone || sp.Engine != EngineCPU || sp.Backend != "cpu" || sp.Library != "" {
-		t.Errorf("text plan: %+v", sp)
+	if sp := plan.Suites[0]; sp.SkipKind != SkipUnavailable || !strings.Contains(sp.SkipReason, "llama") {
+		t.Errorf("text should skip for missing llama (no pure-Go engine): %+v", sp)
 	}
 	if sp := plan.Suites[1]; sp.SkipKind != SkipUnavailable || !strings.Contains(sp.SkipReason, "llama") {
 		t.Errorf("embed should skip for missing llama: %+v", sp)
@@ -276,11 +276,11 @@ func TestAutoPlanInstalledLibraries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
-	// text -> GoInfer CPU; embed/vision -> llama; image -> sdcpp.
-	if sp := plan.Suites[0]; sp.Engine != EngineCPU {
+	// text, embed and vision -> llama; image -> sdcpp.
+	if sp := plan.Suites[0]; sp.Engine != EngineLlama {
 		t.Errorf("text engine = %s", sp.Engine)
 	}
-	for _, i := range []int{1, 2} {
+	for _, i := range []int{0, 1, 2} {
 		sp := plan.Suites[i]
 		if sp.SkipKind != SkipNone || sp.Engine != EngineLlama || sp.Backend != "llama" {
 			t.Errorf("suite %s plan: %+v", sp.Suite.Name, sp)
@@ -419,25 +419,8 @@ func TestEngineOverridesAndMLXSkip(t *testing.T) {
 	t.Setenv("TINGLY_TEST_LORA", "")
 	platform := Platform{"linux", "amd64"}
 
-	// ENGINE=cpu runs only GoInfer-CPU suites and skips the rest clearly.
-	plan, err := BuildPlan(context.Background(), Options{
-		Suites: []*eval.Suite{textSuite(t), embedSuite(t), imageSuite(t)}, Engine: EngineCPU, Pull: false,
-	}, fakeDeps(t, platform, root, nil, st))
-	if err != nil {
-		t.Fatalf("BuildPlan cpu: %v", err)
-	}
-	if plan.Suites[0].SkipKind != SkipNone || plan.Suites[0].Engine != EngineCPU {
-		t.Errorf("text under cpu: %+v", plan.Suites[0])
-	}
-	if sp := plan.Suites[1]; sp.SkipKind != SkipUnavailable || !strings.Contains(sp.SkipReason, "ENGINE=cpu") || !strings.Contains(sp.SkipReason, "llama") {
-		t.Errorf("embed under cpu: %+v", sp)
-	}
-	if sp := plan.Suites[2]; sp.SkipKind != SkipUnavailable || !strings.Contains(sp.SkipReason, "ENGINE=cpu") {
-		t.Errorf("image under cpu: %+v", sp)
-	}
-
 	// ENGINE=llama runs text on llama too, but still skips image (sdcpp).
-	plan, err = BuildPlan(context.Background(), Options{
+	plan, err := BuildPlan(context.Background(), Options{
 		Suites: []*eval.Suite{textSuite(t), embedSuite(t), imageSuite(t)}, Engine: EngineLlama, Pull: false,
 	}, fakeDeps(t, platform, root, nil, st))
 	if err != nil {
@@ -469,30 +452,18 @@ func TestPerfPlanEngineSelection(t *testing.T) {
 	ctx := context.Background()
 	platform := Platform{"linux", "amd64"}
 
-	// No llama library: auto selects GoInfer CPU.
+	// No llama library: the performance track is unavailable (no pure-Go engine).
 	st := &fakeState{}
-	plan, err := BuildPlan(ctx, Options{Engine: EngineAuto, Perf: true, Pull: false}, fakeDeps(t, platform, t.TempDir(), nil, st))
-	if err != nil {
-		t.Fatalf("BuildPlan perf auto: %v", err)
-	}
-	if !plan.Perf.Enabled || plan.Perf.Engine != EngineCPU {
-		t.Fatalf("perf = %+v", plan.Perf)
-	}
-	if plan.Perf.Model.Catalog != "qwen2.5-0.5b" {
-		t.Fatalf("default perf model = %+v", plan.Perf.Model)
-	}
-	args := strings.Join(plan.Perf.Args, " ")
-	for _, want := range []string{"-model ", "-engine cpu", "-lib none", "-name qwen2.5-0.5b"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("perf args missing %q: %s", want, args)
-		}
+	_, err := BuildPlan(ctx, Options{Engine: EngineAuto, Perf: true, Pull: false}, fakeDeps(t, platform, t.TempDir(), nil, st))
+	if err == nil || !strings.Contains(err.Error(), "llama.cpp runtime") {
+		t.Fatalf("perf auto without library: %v", err)
 	}
 
 	// Installed llama library: auto selects llama.
 	root := t.TempDir()
 	st2 := &fakeState{llamaVerify: map[string]bool{"linux-amd64-cpu": true}}
 	createLlamaDir(t, root, "linux-amd64-cpu")
-	plan, err = BuildPlan(ctx, Options{Engine: EngineAuto, Perf: true, Pull: false, PerfOptions: PerfOptions{Out: "x.json", Extra: []string{"-threads=4"}}}, fakeDeps(t, platform, root, nil, st2))
+	plan, err := BuildPlan(ctx, Options{Engine: EngineAuto, Perf: true, Pull: false, PerfOptions: PerfOptions{Out: "x.json", Extra: []string{"-threads=4"}}}, fakeDeps(t, platform, root, nil, st2))
 	if err != nil {
 		t.Fatalf("BuildPlan perf llama auto: %v", err)
 	}
@@ -715,9 +686,10 @@ func TestHTTPPlanSkipsEngineRequirements(t *testing.T) {
 }
 
 func TestCatalogMismatchSkipOnlyForAll(t *testing.T) {
-	st := &fakeState{}
+	st := &fakeState{llamaVerify: map[string]bool{"linux-amd64-cpu": true}}
 	ctx := context.Background()
 	root := t.TempDir()
+	createLlamaDir(t, root, "linux-amd64-cpu")
 	platform := Platform{"linux", "amd64"}
 
 	plan, err := BuildPlan(ctx, Options{
@@ -741,24 +713,22 @@ func TestCatalogMismatchSkipOnlyForAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPlan explicit: %v", err)
 	}
-	if sp := plan.Suites[0]; !strings.Contains(sp.SkipReason, "llama") && sp.SkipKind == SkipNone {
-		// Engine auto requires llama; with no lib this skips, but not for catalog mismatch.
-		t.Errorf("explicit mismatched suite unexpected: %+v", sp)
-	}
 	if sp := plan.Suites[0]; strings.Contains(sp.SkipReason, "catalog") {
 		t.Errorf("explicit suite should not skip for catalog mismatch: %+v", sp)
 	}
 }
 
 func TestExplicitCatalogMatchedModelKeepsCatalogIdentity(t *testing.T) {
-	st := &fakeState{}
+	root := t.TempDir()
+	st := &fakeState{llamaVerify: map[string]bool{"linux-amd64-cpu": true}}
+	createLlamaDir(t, root, "linux-amd64-cpu")
 	plan, err := BuildPlan(context.Background(), Options{
 		Suites:    []*eval.Suite{textSuite(t)},
 		AllSuites: false,
 		Model:     "/data/qwen2.5-0.5b.gguf",
-		Engine:    EngineCPU,
+		Engine:    EngineLlama,
 		Pull:      false,
-	}, fakeDeps(t, Platform{"linux", "amd64"}, t.TempDir(), nil, st))
+	}, fakeDeps(t, Platform{"linux", "amd64"}, root, nil, st))
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -771,8 +741,8 @@ func TestExplicitCatalogMatchedModelKeepsCatalogIdentity(t *testing.T) {
 	}
 	// Explicitly named suite with a different catalog model also still runs.
 	plan, err = BuildPlan(context.Background(), Options{
-		Suites: []*eval.Suite{embedSuite(t)}, Model: "/data/qwen2.5-0.5b.gguf", Engine: EngineCPU, Pull: false,
-	}, fakeDeps(t, Platform{"linux", "amd64"}, t.TempDir(), nil, st))
+		Suites: []*eval.Suite{embedSuite(t)}, Model: "/data/qwen2.5-0.5b.gguf", Engine: EngineLlama, Pull: false,
+	}, fakeDeps(t, Platform{"linux", "amd64"}, root, nil, st))
 	if err != nil {
 		t.Fatalf("BuildPlan explicit: %v", err)
 	}

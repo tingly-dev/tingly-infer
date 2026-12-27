@@ -249,7 +249,7 @@ tasks:
       - '"{{.BIN}}" -model "$INFER_MODEL" -lib "$INFER_LIB" -bench "$INFER_ROUNDS" -bench-host "$INFER_HOST" {{.CLI_ARGS}}'
 
   bench:backends:
-    desc: Compare the self-owned llama.cpp and GoInfer CPU engines on a fixed prompt set (table and JSON)
+    desc: Measure the self-owned llama.cpp engine on a fixed prompt set (table and JSON)
     vars: *platform
     preconditions: *native
     env:
@@ -258,7 +258,7 @@ tasks:
       BENCH_REPS: '{{.REPS | default "3"}}'
       BENCH_PROMPTS: '{{.PROMPTS | default "128,1024"}}'
       BENCH_TOKENS: '{{.TOKENS | default "64"}}'
-      BENCH_ENGINES: '{{.ENGINES | default "llama,cpu"}}'
+      BENCH_ENGINES: '{{.ENGINES | default "llama"}}'
       BENCH_THREADS: '{{.THREADS | default "8"}}'
       BENCH_JSON: '{{.JSON}}'
     cmds:
@@ -312,7 +312,7 @@ tasks:
       - 'CGO_ENABLED=0 go run ./cmd/bench-report -input "$REPORT_INPUT" -baseline "$REPORT_BASE" -tolerance "$REPORT_LIMIT"'
 
   eval:perf:
-    desc: Deprecated alias for `task eval SUITE=perf PERF=1` (ENGINE=auto|cpu|llama, MODEL=, LIB=, COMPARE=, OUT=)
+    desc: Deprecated alias for `task eval SUITE=perf PERF=1` (ENGINE=auto|llama, MODEL=, LIB=, COMPARE=, OUT=)
     cmds:
       - >-
         CGO_ENABLED=0 go run ./cmd/tingly-infer eval --suite perf --perf
@@ -386,7 +386,7 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
   eval:
-    desc: Run eval suites and benchmarks with auto-detected platform, libraries and models (SUITE=all|smoke|perf, ENGINE=auto|cpu|llama|metal|mlx|sdcpp, MODEL=, PERF=1, REPORT=md|csv|json, PULL=0, OFFLINE=1, DRY_RUN=1)
+    desc: Run eval suites and benchmarks with auto-detected platform, libraries and models (SUITE=all|smoke|perf, ENGINE=auto|llama|metal|mlx|sdcpp, MODEL=, PERF=1, REPORT=md|csv|json, PULL=0, OFFLINE=1, DRY_RUN=1)
     cmds:
       - >-
         CGO_ENABLED=0 go run ./cmd/tingly-infer eval
@@ -699,11 +699,12 @@ tasks:
     cmds: [{task: build, vars: {TARGET: 'linux:cuda'}}]
 
   example:qwen:
-    desc: Run a local Qwen2.5 chat example and exit
+    desc: Run a local Qwen2.5 chat example on llama.cpp and exit (MODEL=, LIB=; needs task llama:fetch)
     env:
       INFER_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
+      INFER_LIB: '{{.LIB | default "auto"}}'
     cmds:
-      - CGO_ENABLED=0 go run ./script/example/qwen -model "$INFER_MODEL" {{.CLI_ARGS}}
+      - CGO_ENABLED=0 go run ./script/example/qwen -model "$INFER_MODEL" -lib "$INFER_LIB" {{.CLI_ARGS}}
 
   example:qwen:fetch:
     desc: Download and verify Qwen2.5 0.5B Q8_0 through hfcache (~645 MiB; cache first, HF_ENDPOINT applies)
@@ -785,18 +786,12 @@ tasks:
         {{if .OFFLINE}}-offline{{end}}
 
   serve:qwen:
-    desc: Fetch Qwen2.5 if missing and serve it on PORT until Ctrl-C (pure Go by default; DRY_RUN=1)
-    vars:
-      # Pure Go unless a llama.cpp directory is given; GoInfer needs the CPU
-      # profile of the host target (e.g. mac -> mac:cpu).
-      QWEN_LIB: '{{if eq .LIB "auto"}}none{{else}}{{.LIB}}{{end}}'
+    desc: Fetch Qwen2.5 and llama.cpp if missing and serve it on PORT until Ctrl-C (DRY_RUN=1)
     cmds:
       - task: try:serve
         vars:
           KIND: qwen
           TRY_MODEL: '{{.MODEL | default .DEFAULT_MODEL}}'
-          LIB: '{{.QWEN_LIB}}'
-          TARGET: '{{if and (eq .QWEN_LIB "none") (not (hasSuffix ":cpu" .TARGET))}}{{first (splitList ":" .TARGET)}}:cpu{{else}}{{.TARGET}}{{end}}'
 
   serve:hy:
     desc: Fetch HY-MT1.5 and llama.cpp if missing and serve it on PORT until Ctrl-C (DRY_RUN=1)

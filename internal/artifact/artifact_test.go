@@ -86,7 +86,7 @@ func TestBuildFingerprintFields(t *testing.T) {
 	}
 	// Engine-only GPU defaults to none; model family falls back to architecture.
 	host := testHost()
-	fp2 := Build(BuildInput{Model: Model{Name: "m", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0", Architecture: "qwen2"}, Engine: "goinfer-cpu", Config: map[string]any{}, Host: &host})
+	fp2 := Build(BuildInput{Model: Model{Name: "m", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0", Architecture: "qwen2"}, Engine: "llama", Config: map[string]any{}, Host: &host})
 	if fp2.Hardware.GPU != "none" || fp2.ModelFamily != "qwen2" || fp2.ModelName != "m" {
 		t.Fatalf("defaults: %+v", fp2)
 	}
@@ -349,7 +349,7 @@ func TestPathHelpers(t *testing.T) {
 	if got := FileModelName("mlx-community/Qwen2.5-0.5B-Instruct-4bit"); got != "Qwen2.5-0.5B-Instruct-4bit" {
 		t.Fatalf("FileModelName = %q", got)
 	}
-	if got := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", "cpu", "v0.27.0", 8); got != "xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t" {
+	if got := HardwareSlug("Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz", "llama", "b13368", 8); got != "xeon-e5-2698-v4-llama-b13368-8t" {
 		t.Fatalf("cpu slug = %q", got)
 	}
 	if got := HardwareSlug("Apple M4", "llama", "b13171", 4); got != "apple-m4-llama-b13171-4t" {

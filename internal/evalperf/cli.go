@@ -72,7 +72,7 @@ func parseFlags(args []string, stderr io.Writer) (flags, error) {
 	fs := flag.NewFlagSet("eval-perf", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.opts.Model, "model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "trusted GGUF path (default $TINGLY_QWEN or .local/qwen.gguf; catalog default qwen2.5-0.5b)")
-	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto (llama if -lib resolves, else cpu), cpu or llama")
+	fs.StringVar(&f.engine, "engine", EngineAuto, "inference engine: auto or llama (needs -lib; there is no pure-Go engine)")
 	fs.StringVar(&f.lib, "lib", envOr("INFER_LIB", "auto"), "llama.cpp directory for -engine llama/auto; auto uses YZMA_LIB then lib/<version>/<target>; none disables (an explicit unusable path is an error for auto/llama)")
 	fs.StringVar(&f.vdevice, "vdevice", "", "experimental: predict on simulated hardware, a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; reports engine sim and refuses to compare with real baselines")
 	fs.IntVar(&f.opts.Threads, "threads", 8, "GOMAXPROCS and worker threads (1..8)")
@@ -137,8 +137,8 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 
 	// Resolve the engine/library before validation. An explicit library path
 	// that is unusable is an error for auto/llama: silently falling back to
-	// GoInfer CPU would measure a different engine than the operator asked
-	// for. An explicit cpu engine does not use the llama.cpp library at all.
+	// another engine would measure something different than the operator asked
+	// for. There is no pure-Go fallback: without a library, auto is an error.
 	opts := f.opts
 	if f.vdevice != "" {
 		if opts.Engine != EngineAuto && opts.Engine != EngineSim {
@@ -153,8 +153,6 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 	switch opts.Engine {
 	case EngineSim:
 		opts.Library = ""
-	case EngineCPU:
-		opts.Library = ""
 	case EngineAuto, EngineLlama:
 		lib, err := resolveLib(f.lib)
 		if err != nil {
@@ -165,8 +163,7 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 				opts.Engine = EngineLlama
 				opts.Library = lib
 			} else {
-				opts.Engine = EngineCPU
-				opts.Library = ""
+				return 1, errors.New("performance needs a usable llama.cpp library (-lib or LLAMA_LIB) or -vdevice; there is no pure-Go engine")
 			}
 		} else {
 			if lib == "" {
@@ -175,7 +172,7 @@ func runCLI(args []string, stdout, stderr io.Writer) (int, error) {
 			opts.Library = lib
 		}
 	default:
-		return 1, fmt.Errorf("unknown engine %q: use auto, cpu or llama", opts.Engine)
+		return 1, fmt.Errorf("unknown engine %q: use auto, llama or sim", opts.Engine)
 	}
 	if err := opts.normalize(); err != nil {
 		return 1, err

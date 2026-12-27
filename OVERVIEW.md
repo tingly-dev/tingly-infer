@@ -15,7 +15,7 @@
 
 1. **先注册。** 启动带 `TINGLY_INFER_API_KEY` 的 Infer，加载已校验的权重。在 Box 启动前运行 `tingly-box infer connect --model qwen2.5-0.5b-instruct --alias local-chat`。Box 验证匿名请求被拒绝，带密钥检查 `/healthz`，再请求生成一个 token。通过后写入或复用提供商和 OpenAI 规则。Anthropic 需要另加一条场景规则。相同配置可重复执行，冲突时拒绝覆盖。
 2. **客户端发起请求。** 客户端把 `get_weather` 的参数定义和问题发到 TB，选择 `local-chat`。客户端使用 Box 模型令牌。TB 选择实际模型，改用提供商密钥访问 Infer。客户端不需要接触工作进程密钥。
-3. **Infer 生成调用。** 请求通过限流和上下文检查后，Infer 使用模型模板渲染工具和历史，调用 GoInfer 解码。Qwen3.5 自动模式可输出 XML，强制模式使用可约束的 JSON。Inkling 使用独立调用通道。Infer 统一提取函数名和参数，生成调用 ID。
+3. **Infer 生成调用。** 请求通过限流和上下文检查后，Infer 使用模型模板渲染工具和历史，经 llama.cpp 解码。Qwen3.5 自动模式可输出 XML，强制模式使用可约束的 JSON。Inkling 使用独立调用通道。Infer 统一提取函数名和参数，生成调用 ID。
 4. **结果逐步返回。** 首个生成 token 触发角色帧。可见正文可以增量发送，未完成的标签留在解析器里。ChatML 的调用闭合并校验后才发送名称和参数两帧，参数不会逐字节外发。裸 JSON 和 Inkling 调用在本轮末尾确认。普通响应使用同一份解析结果。
 5. **客户端完成工具轮次。** 正常结束后，客户端检查权限并执行工具，将模拟结果“巴黎 25°C”与对应 ID 一起回传。第二轮携带完整历史和工具定义，模型据此组织回答。收到截断、错误事件或断流时放弃执行。
 
@@ -33,7 +33,8 @@
 | Tingly Box | 模型令牌、场景规则、别名、提供商凭证、协议转换和用量统计 | [注册逻辑](https://github.com/tingly-dev/tingly-box/blob/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/usecase/infer.go) · [协议转换](https://github.com/tingly-dev/tingly-box/tree/f32110db0ad477ade8661d8a9557d77b70c0c165/internal/protocol/stream/) |
 | Infer 模型管理 | 按[元数据选择适配器](.design/models.md)，以 SHA-256 标识内容，支持单文件或目录。Unix 目录模式接收 SIGHUP，新增权重加载成功后才切换，旧请求结束后释放移除的模型 | [目录管理](internal/runtime/directory.go) · [权重清单](internal/model/catalog.go) |
 | Infer 服务层 | 请求校验、限流、取消、超时、显式会话、工具历史和流式响应 | [HTTP](internal/server/http.go) · [调度](internal/scheduler/admission.go) · [会话](internal/cache/sessions.go) · [工具解析](internal/generation/tools.go) · [SSE](internal/server/stream.go) |
-| GoInfer v0.27.0 与 aikit v2.2.1 | 对话模板、分词、语法约束、KV 状态、量化算子与自回归解码。Infer 通过 Go 包直接调用，默认 CPU 构建无需 CGO 或外部模型服务 | [依赖版本](go.mod) · [生成循环](internal/backend/goinfer/engine.go) · [后端检查](internal/backend/goinfer/backend.go) |
+| llama.cpp（自持 `llama` 绑定） | GGUF 加载、构图、KV 状态与 logits 计算；没有纯 Go 回退，无原生库时只有 vdevice 模拟器可用于测试。库经 purego 加载，构建无需 CGO | [绑定](internal/backend/llamacpp/binding.go) · [引擎说明](.design/execution.md) |
+| GoInfer v0.27.0 与 aikit v2.2.1（库） | 采样类型、对话模板、分词、语法约束与 GGUF 元数据读取，不再作为推理后端；后续由自有实现替换 | [依赖版本](go.mod) · [去除 GoInfer 后端](.design/execution.md#移除-goinfer-cpu-后端2026-12-27) |
 | 独立实验路径 | TinyStories 用于排查逐层数值。显式使用 gguf 标签和 -lib 时，自持 `llama` 绑定调用 llama.cpp 做对照。两者仅提供简化的单轮接口 | [参考模型](internal/backend/stories/transformer.go) · [原生对照](https://github.com/tingly-dev/tingly-infer/blob/d26f651704da6e674626f07ba6a0add5b9adccab/qwen.go) |
 
 ## 现阶段如何选型
@@ -47,8 +48,8 @@
 
 - **资源默认值。** Qwen 默认窗口 2048，包含模板、历史和输出预算。每模型默认单并发、无等待队列，忙时返回 429。请求总期限默认 3 分钟。目录重载时新旧权重可能同时占用内存。
 - **复用与隔离。** 显式 KV 会话默认关闭，直接调用时以凭证和模型实例隔离，空闲五分钟过期。TB 使用共享提供商凭证，不能据此区分终端用户，当前没有默认透传会话头。
-- **量化选择。** 默认 CPU 采用 W8A8。Qwen2.5 单次短请求的进程峰值约 667 MiB，W4A8 约 517 MiB，输出表也量化后约 397 MiB。两轮速度排序不同，不能据此保证加速。
-- **设备选择。** CUDA 与 Metal 是可选构建，显式选择 GPU 时检查驻留和窗口，不满足条件就拒绝启动。本轮只有构建与无驱动路径记录，尚无 GPU 真机吞吐或正确性结论。
+- **量化选择。** 量化由 GGUF 文件本身决定（Q8_0、Q4_K_M 等）。GoInfer 时期的 W8A8/W4A8 加载期量化已随后端删除，当时的内存与速度记录留在 [HISTORY](HISTORY.md)，不再适用。
+- **设备选择。** GPU 由所选 llama.cpp 运行库提供，显式选择设备时检查窗口，不满足条件就拒绝启动。GoInfer 自带的 CUDA/Metal 构建已删除。尚无 GPU 真机吞吐或正确性结论。
 
 ## M5 工作进程模式待定事项与建议验收顺序
 

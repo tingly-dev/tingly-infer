@@ -91,7 +91,7 @@ func (p *planner) resolveMLXLibrary() (string, error) {
 	}
 	target := p.deps.Platform.GOOS + "-" + p.deps.Platform.GOARCH
 	if target != "darwin-arm64" {
-		return "", fmt.Errorf("no pinned MLX runtime for %s: MLX is provisioned for macOS arm64 only; set MLX_LIB to a local build or use ENGINE=cpu/llama", target)
+		return "", fmt.Errorf("no pinned MLX runtime for %s: MLX is provisioned for macOS arm64 only; set MLX_LIB to a local build or use ENGINE=llama", target)
 	}
 	dir := filepath.Join(p.root, mlxpack.Dir(target))
 	if _, err := os.Stat(dir); err == nil {

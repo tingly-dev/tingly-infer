@@ -2,7 +2,7 @@
 
 ## 跨请求 KV
 
-[会话池](../internal/cache/sessions.go) 通过 cache.State 的 Match、Retained 和 Dispose 查找及释放状态。认证域、租用、TTL、LRU、失败丢弃和主动释放遵循[生命周期](lifecycle.md)。GoInfer 状态由 Go 回收，llama.cpp 在池删除条目时释放 context。关闭实例先排空请求、关闭池，再释放模型。未传 [Prefix](prefix.md) 的普通 Chat 不查找会话。TB 本地任务默认开启[自动前缀复用](gateway-usage.md)。
+[会话池](../internal/cache/sessions.go) 通过 cache.State 的 Match、Retained 和 Dispose 查找及释放状态。认证域、租用、TTL、LRU、失败丢弃和主动释放遵循[生命周期](lifecycle.md)。llama.cpp 在池删除条目时释放 context。关闭实例先排空请求、关闭池，再释放模型。未传 [Prefix](prefix.md) 的普通 Chat 不查找会话。TB 本地任务默认开启[自动前缀复用](gateway-usage.md)。
 
 [llama 适配](../internal/backend/llamacpp/own_kv.go) 为每个显式会话延迟创建一个 context。保存成功 Decode 的 token ID，包括已回送的生成 token。最后一次采样可能尚未回送。每轮重新编码完整历史，取与已解码序列的最长相同前缀，最多保留新输入长度减一。移除后缀再计算最后一个输入位置以刷新 logits。不能局部删除时清空重算，底层报错时废弃会话。采样和工具约束每轮重建。CachedTokens 只记实际跳过的位置。
 
@@ -32,7 +32,7 @@ flowchart LR
   S -->|结束或取消| F[归还序列或会话]
 ```
 
-启动示例为 `-lib "$YZMA_LIB" -model "$TINGLY_QWEN" -parallel 2 -batch -sessions 1`。TB 原生启动设置 TINGLY_INFER_PARALLEL=2 和 TINGLY_INFER_BATCH=true。默认关闭。llama 的支持列表同 KV。GPU 并发需要开启批处理。显式会话占用相同的准入槽位，走独立 context，不参与合批。GoInfer CPU 继续复用上游的批处理。
+启动示例为 `-lib "$YZMA_LIB" -model "$TINGLY_QWEN" -parallel 2 -batch -sessions 1`。TB 原生启动设置 TINGLY_INFER_PARALLEL=2 和 TINGLY_INFER_BATCH=true。默认关闭。llama 的支持列表同 KV。GPU 并发需要开启批处理。显式会话占用相同的准入槽位，走独立 context，不参与合批。
 
 [调度器](../internal/scheduler/batching.go) 通过泛型 stepExecutor 交付 token、序列号和绝对位置，接收每路可独立修改的 logits。替换计算库只需为这层提供串行执行、清序列及关闭操作，另行适配权重与分词。每路一次提交完整的待解码输入，由调度器决定每步取多少，只有提交的最后一块需要输出行（Step.Final）。单路立即执行，多路从首个就绪步骤起设置 250 微秒收集定时器，收齐提前执行。实际等待受系统定时精度影响。新请求可在其余请求生成途中加入。慢回调只占自身执行槽。
 
@@ -103,7 +103,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 - 调度器每步先放清理和生成 token，预算至少等于并行路数，生成不会被预填充饿死。同级预填充较短的先取完，其余平分剩余预算。不同优先级之间是严格优先，持续的高优先级输入会推迟低优先级预填充，但路数不超过 4，每路的输入有限。
 - 每步开始前检查各提交的 context。已取消的提交直接返回，序列在 Release 时清除，其他序列的 KV 和位置不受影响。
 
-**代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。GoInfer CPU 批解码由上游控制，只有准入优先级生效。取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。准入没有老化机制，持续的高优先级请求会让低优先级请求超时或被挤出，调用方须限制可以提高优先级的来源。
+**代价**　较小的预算缩短短请求的首段延迟，但增加 Decode 次数，长请求首段延迟和总吞吐下降。默认 256 在实测中与 512 吞吐相当、短请求首段更快。（已删除的 GoInfer CPU 批解码曾由上游控制，只有准入优先级生效。）取消不能打断正在执行的原生 Decode，延迟上限为一步耗时。被挤出的请求需要调用方重试。准入没有老化机制，持续的高优先级请求会让低优先级请求超时或被挤出，调用方须限制可以提高优先级的来源。
 
 **验证**　TestComposePriority 检查组批顺序和公平切分，TestPriorityFirstToken 让高优先级短请求在低优先级预填充的某一步执行期间入队，要求下一步先放入它的全部 30 个 token；此时低优先级只剩 16 个 token，只按长度排序会先放低优先级，因此该断言只在严格优先时成立。TestBatchCancelIsolation 用按历史计算 logits 的假模型在预填充和解码阶段取消，核对另一序列输出、两路确实合批、取消后该路不再执行、步边界丢弃和槽位复用。两项测试都不依赖 goroutine 调度：取消按被取消请求自身的 KV 长度触发，不按全局块数（全局块数也计入另一路，长请求晚到时会在提交前就被取消，Submit 直接返回，调度器不计 aborted）；两路在提交前都已占用序列，调度器会在虚拟时钟下等齐两路再执行。TestPriorityQueue 和 TestRequestPriority 检查准入排序、挤出、拒绝和超时计数。真实权重见 TestLlamaBatchCancelPrefill 与 TestLlamaMixedLoad。
 

@@ -11,7 +11,7 @@ import (
 // TestLiveMeasurement runs the full measurement path against a real model.
 // It is opt-in because it loads weights and prefills 1024 tokens several
 // times; set TINGLY_EVALPERF_LIVE=1 and point TINGLY_EVALPERF_MODEL or
-// TINGLY_QWEN at a Qwen2.5-Q8_0 GGUF (or use .local/qwen.gguf).
+// TINGLY_QWEN at a Qwen2.5-Q8_0 GGUF (or use .local/qwen.gguf) and LLAMA_LIB at a llama.cpp directory.
 func TestLiveMeasurement(t *testing.T) {
 	if os.Getenv("TINGLY_EVALPERF_LIVE") != "1" {
 		t.Skip("set TINGLY_EVALPERF_LIVE=1 to run the live performance measurement")
@@ -28,7 +28,12 @@ func TestLiveMeasurement(t *testing.T) {
 	}
 	opts := DefaultOptions()
 	opts.Model = model
-	opts.Engine = EngineCPU
+	lib := os.Getenv("LLAMA_LIB")
+	if lib == "" {
+		t.Skip("set LLAMA_LIB to a llama.cpp library directory (there is no pure-Go engine)")
+	}
+	opts.Engine = EngineLlama
+	opts.Library = lib
 	opts.Reps = 1
 	opts.LongReps = 1
 	opts.DecodeTokens = 2

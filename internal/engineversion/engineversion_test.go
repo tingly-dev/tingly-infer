@@ -3,7 +3,6 @@ package engineversion
 import (
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"testing"
 )
 
@@ -29,48 +28,6 @@ func TestLlama(t *testing.T) {
 	for lib, want := range cases {
 		if got := Llama(lib, pin); got != want {
 			t.Errorf("Llama(%q, %q) = %q, want %q", lib, pin, got, want)
-		}
-	}
-}
-
-func TestFromBuildInfo(t *testing.T) {
-	bi := &debug.BuildInfo{Deps: []*debug.Module{
-		{Path: "example.com/other", Version: "v1.0.0"},
-		{Path: "github.com/townsendmerino/goinfer", Version: "v0.27.0"},
-	}}
-	if got := FromBuildInfo(bi); got != "v0.27.0" {
-		t.Errorf("release version = %q, want v0.27.0", got)
-	}
-	bi.Deps[1].Replace = &debug.Module{Path: "../goinfer"}
-	if got := FromBuildInfo(bi); got != "" {
-		t.Errorf("local replace version = %q, want empty", got)
-	}
-	bi.Deps[1].Replace = &debug.Module{Path: "github.com/fork/goinfer", Version: "v0.28.0"}
-	if got := FromBuildInfo(bi); got != "v0.28.0" {
-		t.Errorf("replaced module version = %q, want v0.28.0", got)
-	}
-	bi.Deps[1] = &debug.Module{Path: "github.com/townsendmerino/goinfer", Version: "(devel)"}
-	if got := FromBuildInfo(bi); got != "" {
-		t.Errorf("devel version = %q, want empty", got)
-	}
-	if got := FromBuildInfo(nil); got != "" {
-		t.Errorf("nil build info = %q, want empty", got)
-	}
-}
-
-func TestSDCPP(t *testing.T) {
-	cases := map[string]string{
-		"unknown bb5af6a":             "master-1247-bb5af6a",
-		"master-1247-bb5af6a bb5af6a": "master-1247-bb5af6a",
-		"1.0 abc123":                  "1.0-abc123",
-		"1.0":                         "1.0",
-		"unknown deadbee":             "deadbee",
-		"unknown":                     "",
-		"":                            "",
-	}
-	for raw, want := range cases {
-		if got := SDCPP(raw); got != want {
-			t.Errorf("SDCPP(%q) = %q, want %q", raw, got, want)
 		}
 	}
 }

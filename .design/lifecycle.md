@@ -4,7 +4,7 @@
 
 [Open](../internal/runtime/runtime.go) 按模型文件计算 SHA-256，由 [model](models.md) 选择兼容 ID 或生成内容相关 ID，按元数据确定能力。文件名不提供可信身份。当前清单内每个 ID 只有一个散列，Qwen2.5 的两种量化使用不同 ID。目录必须由运营方控制，替换权重采用原子重命名，加载期间不得原地修改文件。
 
-单模型 Runtime 在 Chat、ChatSession 和 Handler 活动期间持有读锁，Close 取得写锁后释放实例，重复关闭安全。Close 应由外部生命周期调用，不能在生成回调中调用。旧 OpenCPU 使用者仍需先自行排空再关闭。
+单模型 Runtime 在 Chat、ChatSession 和 Handler 活动期间持有读锁，Close 取得写锁后释放实例，重复关闭安全。Close 应由外部生命周期调用，不能在生成回调中调用。已删除的 OpenCPU 使用者当时需先自行排空再关闭。
 
 [Directory](../internal/runtime/directory.go) 只管理独立服务的一组模型。启动和重载都扫描普通 GGUF 文件，拒绝空目录、重复 ID 及无效 GGUF，严格模式另拒绝未知摘要。配置对整组生效。Unix 命令行通过 SIGHUP 触发重载。
 
@@ -29,7 +29,7 @@ flowchart LR
 
 | 设置 | 约束 |
 |---|---|
-| Parallel | 1 至 4，GoInfer GPU 或 Inkling 限 1，llama GPU 多路需要 -batch |
+| Parallel | 1 至 4，Inkling 限 1，llama GPU 多路需要 -batch |
 | Queue / QueueTimeout | 默认 0 个等待名额，最多 128 个。默认等待 10 秒，上限 1 分钟 |
 | Context | 默认 2048，允许 128 至 8192，Inkling 限 512 |
 | Sessions | 默认关闭，最多 8。加载配置须满足 (Parallel + Sessions + PrefixSlots) × Context ≤ 8192；批处理且配置适配器时再计入 Parallel |
@@ -38,7 +38,7 @@ flowchart LR
 
 ## KV 所有权
 
-[sessions.go](../internal/cache/sessions.go) 控制 GoInfer CPU 和 llama.cpp 的显式会话。会话池属于模型实例，底层 decoder.Session 存储和复用实际状态。只有支持会话的模型且配置 Sessions > 0 才启用。llama.cpp 在显式会话内保留独立上下文，GoInfer GPU 禁用面向其他请求的驻留状态复用。
+[sessions.go](../internal/cache/sessions.go) 控制 llama.cpp 的显式会话。会话池属于模型实例，底层引擎状态存储和复用实际 KV。只有支持会话的模型且配置 Sessions > 0 才启用。llama.cpp 在显式会话内保留独立上下文。
 
 | 操作 | Go 调用者 | 独立服务 |
 |---|---|---|

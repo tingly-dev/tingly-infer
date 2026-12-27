@@ -75,8 +75,8 @@
         "ram_bytes": 17179869184,
         "gpu": "none"
       },
-      "engine": "goinfer-cpu",
-      "engine_version": "v0.27.0",
+      "engine": "llama",
+      "engine_version": "b13368",
       "quant": "Q8_0",
       "backend": "cpu",
       "context": 2048,
@@ -102,13 +102,13 @@
       "fingerprint": {
         "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "quant": "Q8_0",
-        "engine": "goinfer-cpu",
-        "engine_version": "v0.27.0",
+        "engine": "llama",
+        "engine_version": "b13368",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "cpu",
           "context": 2048,
-          "engine": "goinfer-cpu",
+          "engine": "llama",
           "mode": "in-process"
         },
         "hardware": {
@@ -132,8 +132,8 @@
       "fingerprint": {
         "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "quant": "Q8_0",
-        "engine": "goinfer-cpu",
-        "engine_version": "v0.27.0",
+        "engine": "llama",
+        "engine_version": "b13368",
         "runtime_version": "test-runtime",
         "config": {
           "backend": "cpu",

@@ -55,7 +55,7 @@ type WorkerConfig struct {
 	ServerTimeout       time.Duration `json:"-"`
 	ServerTimeoutMS     int64         `json:"server_timeout_ms"`
 	// VDevice runs the worker on simulated hardware (a vdevice profile or
-	// scenario file) instead of GoInfer or llama.cpp.
+	// scenario file) instead of llama.cpp.
 	VDevice string `json:"vdevice,omitempty"`
 	// Isolated runs the model in a supervised worker process.
 	Isolated bool `json:"isolated,omitempty"`
@@ -269,18 +269,21 @@ func yamlQuote(s string) string {
 }
 
 // workerArgs builds the worker command line for one scenario. With lib empty
-// the worker is forced onto GoInfer CPU via -lib none, even when a managed
-// llama.cpp pack exists in lib/. Otherwise lib is passed through, and the
-// profile baked into the binary selects the device. A VDevice replaces both
-// with the simulated engine on that profile or scenario.
+// the worker resolves llama.cpp itself (-lib auto: YZMA_LIB or the managed
+// lib/ pack); otherwise lib is passed through, and the profile baked into the
+// binary selects the device. A VDevice replaces both with the simulated
+// engine on that profile or scenario and runs with -lib none.
 func workerArgs(cfgPath string, port int, lib, offloadDir string, c WorkerConfig) []string {
 	// Bind loopback explicitly: TINGLY_INFER_HOST in the caller's shell must
 	// not move the listener away from the address the driver connects to.
 	args := []string{"-config", cfgPath, "-host", "127.0.0.1", "-port", strconv.Itoa(port)}
-	if lib != "" {
-		args = append(args, "-lib", lib)
-	} else {
+	switch {
+	case c.VDevice != "":
 		args = append(args, "-lib", "none")
+	case lib != "":
+		args = append(args, "-lib", lib)
+	default:
+		args = append(args, "-lib", "auto")
 	}
 	if c.VDevice != "" {
 		args = append(args, "-vdevice", c.VDevice)

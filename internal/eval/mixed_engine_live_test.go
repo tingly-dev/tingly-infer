@@ -27,7 +27,7 @@ func TestLlamaThenImageEngineLive(t *testing.T) {
 		t.Skip("set YZMA_LIB, TINGLY_QWEN, TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	ctx := context.Background()
-	text, err := OpenProcessEngine(ModelRef{Name: "qwen", Path: qwen}, "llama", llamaLib, "auto", 512)
+	text, err := OpenProcessEngine(ModelRef{Name: "qwen", Path: qwen}, "llama", llamaLib, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestLlamaThenImageEngineLive(t *testing.T) {
 	if _, err := text.Chat(ctx, []contracts.Message{{Role: "user", Content: "Say hi."}}, contracts.ChatOptions{MaxTokens: 4}); err != nil {
 		t.Fatal(err)
 	}
-	img, err := OpenProcessEngine(ModelRef{Name: "sd", Path: sdModel, Image: true}, "", sdLib, "", 0)
+	img, err := OpenProcessEngine(ModelRef{Name: "sd", Path: sdModel, Image: true}, "", sdLib, 0)
 	if err != nil {
 		t.Fatalf("image engine after llama.cpp: %v", err)
 	}

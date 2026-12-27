@@ -233,14 +233,14 @@ func runDoctorWith(args []string, deps doctorDeps) error {
 	var info *libCheck
 	switch {
 	case libPath == "" && libSetting == "none":
-		checks.info("runtime", "native runtime disabled (runtime.library: none); CPU text models use GoInfer")
+		checks.info("runtime", "native runtime disabled (runtime.library: none); GGUF models cannot run without llama.cpp")
 	case libPath == "":
 		// A configured path that does not exist is an error; an absent
-		// auto/none setting is a normal CPU-only installation.
+		// auto/none setting may be a host that only serves speech or images.
 		if dep != nil && libSetting != "" && libSetting != "auto" {
 			checks.fail("runtime", fmt.Sprintf("configured runtime.library %s is not installed", libSetting), "reinstall with tingly-infer setup, or fix runtime.library")
 		} else {
-			checks.add("info", "runtime", "no llama.cpp runtime found; CPU text models use GoInfer, while vision/audio need llama.cpp", "run tingly-infer setup")
+			checks.add("info", "runtime", "no llama.cpp runtime found; GGUF models need it to run", "run tingly-infer setup")
 		}
 	default:
 		got, err := deps.checkLib(libPath)

@@ -25,8 +25,8 @@ func TestKVTypeOptions(t *testing.T) {
 	if _, err := (CPUOptions{Backend: "llama", KVType: "q4_k"}).resolve(spec); err == nil {
 		t.Fatal("accepted an unknown kv type")
 	}
-	// GoInfer owns a different KV layout and cannot quantize it.
-	if _, err := (CPUOptions{KVType: "q4_0"}).resolve(spec); !errors.Is(err, ErrUnsupported) {
+	// MLX owns a different KV layout and cannot quantize it.
+	if _, err := (CPUOptions{Backend: "mlx", KVType: "q4_0"}).resolve(spec); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
 	// llama.cpp stores a quantized row as whole 32-element blocks.
@@ -66,7 +66,7 @@ func TestKVStats(t *testing.T) {
 	if kv := kvStats(spec, small); kv == nil || kv.BytesPerSlot != 6528*256 {
 		t.Fatalf("padded slot %+v", kv)
 	}
-	if kvStats(spec, CPUOptions{Backend: "cpu", Context: 512}) != nil {
-		t.Fatal("GoInfer must not report a llama KV estimate")
+	if kvStats(spec, CPUOptions{Backend: "mlx", Context: 512}) != nil {
+		t.Fatal("MLX must not report a llama KV estimate")
 	}
 }

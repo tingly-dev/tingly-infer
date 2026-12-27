@@ -1,6 +1,5 @@
-// Command bench compares the available inference engines (the
-// self-owned llama binding and GoInfer CPU) on one model and a fixed prompt
-// set. Each engine runs in its own child process so model load time, peak RSS
+// Command bench measures the available inference engines (today the
+// self-owned llama binding) on one model and a fixed prompt set. Each engine runs in its own child process so model load time, peak RSS
 // and timings are not mixed between engines.
 //
 // The human-readable table goes to stderr and the JSON report to stdout, so
@@ -40,7 +39,7 @@ func run() error {
 	var (
 		modelFlag   = flag.String("model", envOr("INFER_MODEL", ".local/qwen.gguf"), "GGUF checkpoint to benchmark")
 		libFlag     = flag.String("lib", envOr("INFER_LIB", "auto"), "trusted llama.cpp directory, auto for YZMA_LIB or lib/<version>/<target>")
-		enginesFlag = flag.String("engines", "llama,cpu", "comma-separated engines: llama, cpu")
+		enginesFlag = flag.String("engines", "llama", "comma-separated engines: llama")
 		promptsFlag = flag.String("prompts", "128,1024", "comma-separated prompt token targets")
 		repsFlag    = flag.Int("reps", 3, "recorded repetitions per prompt and engine")
 		tokensFlag  = flag.Int("tokens", 64, "generated tokens per request")
@@ -305,11 +304,6 @@ func calibrate(spec bench.EngineSpec, model, lib string, prompts []bench.PromptC
 func calibrationEngine(engines []bench.EngineSpec, lib string) (bench.EngineSpec, bool) {
 	for _, e := range engines {
 		if e.Kind == bench.KindLlama && libraryUsable(lib) {
-			return e, true
-		}
-	}
-	for _, e := range engines {
-		if e.Kind == bench.KindCPU {
 			return e, true
 		}
 	}

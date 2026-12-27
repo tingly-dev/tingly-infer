@@ -46,9 +46,9 @@ var checkpoints = map[string]Checkpoint{
 	// The projector, not the catalog, decides whether the component role is
 	// audio-projector.
 	LFM2AudioSHA256: {Projector: LFM2AudioProjectorSHA256, LlamaOnly: true},
-	// GoInfer v0.27 dequantizes its Q4_K/Q6_K tensors, so it runs on either backend.
+	// Pinned Qwen2.5 Q4_K_M export (runs on llama.cpp like every GGUF).
 	"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db": {ID: Qwen4BitID},
-	// SmolLM2 needs libllama for its smollm pre-tokenizer, which GoInfer declines.
+	// SmolLM2 keeps libllama encoding for its smollm pre-tokenizer.
 	"5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83": {ID: SmolID, LlamaOnly: true},
 }
 

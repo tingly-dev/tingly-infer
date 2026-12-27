@@ -153,7 +153,7 @@ func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string
 		if err != nil {
 			return nil, err
 		}
-		rt.Required = runtimeRequired(model.Hardware)
+		rt.Required = true
 		if !rt.Supported {
 			msg := rt.Reason
 			if rt.Note != "" {
@@ -176,20 +176,9 @@ func PlanFromCatalog(ctx context.Context, cat *catalog.Catalog, modelName string
 }
 
 // runtimeForHardware maps a catalog hardware class to the native runtime it
-// needs beyond GoInfer. Speech uses whisper.cpp, image uses
-// stable-diffusion.cpp, MLX directories use the mlx-c runtime, and the rest
-// use llama.cpp.
-// runtimeRequired reports whether a model class cannot run without its native
-// runtime. CPU and embedding models may fall back to GoInfer when llama.cpp is
-// absent, so their runtime is installed by default but optional for Doctor.
-func runtimeRequired(hw catalog.Hardware) bool {
-	switch hw {
-	case catalog.HardwareCPU, catalog.HardwareEmbedding:
-		return false
-	}
-	return true
-}
-
+// needs. Speech uses whisper.cpp, image uses stable-diffusion.cpp, MLX
+// directories use the mlx-c runtime, and the rest use llama.cpp. Every model
+// needs its runtime: there is no pure-Go engine.
 func runtimeForHardware(hw catalog.Hardware) Runtime {
 	switch hw {
 	case catalog.HardwareSpeech:
