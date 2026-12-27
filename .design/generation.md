@@ -189,6 +189,28 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 **验证**　[gbnf 单元测试](../internal/gbnf/gbnf_test.go)覆盖子集、可选属性、enum 转义、多调用 wrapper、type 数组、`$defs`/`$ref`、primitive `anyOf`、`pattern`、整数区间与每个被拒绝的 keyword；[假后端测试](../internal/runtime/tool_grammar_test.go)覆盖强制调用、auto 惰性语法与触发词、普通回答不变、`tool_choice:none`、多调用块顺序、拒绝路径与计数；[真实模型测试](../internal/runtime/grammar_live_test.go)在 Qwen2.5-0.5B-Instruct Q8_0 上对同一强制调用比较语法约束与提示解析，[auto 对照](../internal/runtime/tool_lazy_live_test.go)在同类提示上比较惰性语法与提示解析并核对普通回答逐字一致，数字见 [HISTORY](../HISTORY.md#2026-12-15--自动工具调用惰性语法与更宽-schema-子集)。
 
+### Go 侧语法引擎（替换 GoInfer constrain）
+
+**背景**　GoInfer 依赖要整体移除（工作流 F）。现在 GoInfer `constrain` 承担三件事：response_format（json_object / json_schema）在所有后端上的 Go 侧 masker；没有原生语法的后端（GoInfer、MLX）上强制工具调用的 masker；`strict` 工具参数的事后校验。llama.cpp 上的工具语法已经走 [internal/gbnf](../internal/gbnf/gbnf.go) 加原生采样器。
+
+**决策**
+
+- 新增 [internal/grammar](../internal/grammar/engine.go)：在 Go 里解析并执行 GBNF。schema 只有一个编译器 internal/gbnf，原生路径和 Go 路径执行的是同一段 GBNF，语言一致，不再维护第二套宽容编译。
+- 引擎沿用 llama.cpp `src/llama-grammar.cpp` 的设计（MIT，只借鉴设计，未复制源码）：规则拍平成元素序列，`*`/`+`/`{m,n}` 改写成右递归规则，解析状态是一组栈，栈顶是下一个字符类；规则引用位于序列末尾时不压续延帧（尾调用），所以重复不会让栈变深。拒绝左递归（含可空的循环）。字符类按码点匹配，不完整的 UTF-8 前缀按其可能的码点区间判断，因此字节级 token 可以拆开多字节字符，非法 UTF-8 一律拒绝。
+- 性能：栈帧做 hash-consing，状态集合再驻留成按字节惰性构建的 DFA；token 掩码沿词表的前序字节 trie 走一遍，每个 trie 节点一次缓存的转移，死状态整棵子树跳过；每个 DFA 状态的整张掩码位图也缓存（字符串内部等重复状态直接复用）。DFA 超过 16384 个状态时在两步之间清空并保留当前状态，掩码缓存随之作废。一次掩码遍历新增的状态数受语法位置数乘以最长 token 长度约束，不在遍历中途清空；Qwen2.5 词表上语料里最坏的首步只建了 78 个状态（json_object）。GBNF 降级展开后的元素总数限制在 2^20，叠加的重复（`x{1024}{1024}`）在解析时报错。
+- 掩码规则与 GoInfer masker 相同：结束 token 只在句子完整时放行；没有字节的 id（控制 token、填充词表）永远屏蔽；`StopWhenComplete` 在完整后只屏蔽纯空白 token，不屏蔽能继续延长值的 token；已提交 token 不合语法时只放行结束 token。
+- internal/gbnf 新增 `Schema`（单个 schema 的紧凑规范形式，供 json_schema）、`JSONObject`（任意 JSON 对象，token 之间至多 64 个空白字节，对应 GoInfer 的 `maxStructuralWS`）与 `Canonical`（紧凑、成员按名排序、数字原样、重复键报错，用于按值而不是按格式校验 strict 参数）。enum/const 字面量与 `Canonical` 只转义引号、反斜杠和控制字符，`<`、`&`、U+2028/U+2029 按模型自然写法原样出现。
+- 分阶段：本阶段只加引擎与等价测试，调用方不变；随后扩大 gbnf 子集（GoInfer 支持而 gbnf 拒绝的 keyword），最后切换 generation 的调用方并删除对 `goinfer/constrain` 的引用。
+
+**等价性（相对 GoInfer v0.27.0）**　[goinfer_equiv_test.go](../internal/grammar/goinfer_equiv_test.go) 在 141 个 schema 上比较（eval json/tools 套件、GoInfer 自带的 schema_pin/pydantic/opencode 夹具、手写用例），GoInfer 移除时随依赖一起删除：
+
+- 两边都能编译的 98 个：自研语法生成的每个前缀与完整文档 GoInfer 都接受（自研语言从不更宽）；GoInfer 去掉空白生成的文档经 `Canonical` 后自研语法全部接受。唯一例外是 GoInfer 宽容编译工具参数时丢掉的约束（opencode `read` 的 `maximum`），这类文档被自研语法拒绝，计数而不判失败。
+- json_object：300 条随机游走上每一步的 ASCII 下一字节集合完全一致；差异只在非 ASCII 字节（GoInfer 不校验 UTF-8）。
+- Qwen2.5 真实词表（`TINGLY_QWEN`）：所有 schema 与 json_object 的掩码游走中，自研放行集合始终是 GoInfer 的子集；json_object 上 GoInfer 多放行的只有使 UTF-8 非法的 token。schema 上多出的是空白、非规范成员顺序与原始字节。
+- 只有 GoInfer 能编译的：`minItems`/`maxItems`、`$id`、省略 type 的对象、非 primitive 的 `anyOf`、递归 `$ref`、`discriminator`、`exclusiveMinimum`；只有自研能编译的：integer `maximum`、`pattern`。
+
+**实测**　Qwen2.5 词表（151,936）、3 字段 schema、40 步从新 masker 开始（含 DFA 预热），Xeon E5-2698 v4：自研约 1.08 ms/步，GoInfer 约 1.95 ms/步；词表 trie 每个模型构建一次约 150 ms。
+
 ### 小模型工具参数可靠性
 
 **背景**　GoInfer 的 auto 工具调用只靠提示解析，没有语法约束。本地 Qwen2.5-0.5B 在 `script/agent` 演示中会把 schema 关键词回显进参数（例如 `calculator {"expression":"23*17","required":["expression"]}`），多步提示里还会把 `note` 的字段混进 `weather` 调用；`tool_choice=required` 下模型会连续生成同一调用。公开 tools 套件的 `tool_call` 检查只要求声明的参数子集匹配，因此这些多余键不会让套件失败，基线原本 16/16。

@@ -39,6 +39,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -640,7 +641,7 @@ func (c *compiler) enum(raw any, path string, types []string) (string, error) {
 		if !matchesTypes(v, types) {
 			return "", fmt.Errorf(`schema at %s has an "enum" value that does not match "type" %v`, path, types)
 		}
-		raw, err := json.Marshal(v)
+		raw, err := marshalLiteral(v)
 		if err != nil {
 			return "", fmt.Errorf(`schema at %s has an "enum" value that cannot be encoded: %v`, path, err)
 		}
@@ -888,11 +889,42 @@ func scalar(v any) bool {
 
 // quoteJSON returns the compact JSON encoding of s (including its quotes).
 func quoteJSON(s string) string {
-	b, err := json.Marshal(s)
-	if err != nil {
-		return `""`
+	return string(appendQuoted(nil, s))
+}
+
+// appendQuoted appends s as a JSON string with the minimal escapes: quote,
+// backslash and control characters. Unlike encoding/json it leaves <, >, &,
+// U+2028 and U+2029 raw, so a literal is the text a model naturally writes.
+// Invalid UTF-8 becomes U+FFFD, as in encoding/json.
+func appendQuoted(b []byte, s string) []byte {
+	const hex = "0123456789abcdef"
+	b = append(b, '"')
+	for _, r := range strings.ToValidUTF8(s, "\uFFFD") {
+		switch {
+		case r == '"' || r == '\\':
+			b = append(b, '\\', byte(r))
+		case r == '\n':
+			b = append(b, '\\', 'n')
+		case r == '\r':
+			b = append(b, '\\', 'r')
+		case r == '\t':
+			b = append(b, '\\', 't')
+		case r < 0x20:
+			b = append(b, '\\', 'u', '0', '0', hex[r>>4], hex[r&0xF])
+		default:
+			b = utf8.AppendRune(b, r)
+		}
 	}
-	return string(b)
+	return append(b, '"')
+}
+
+// marshalLiteral encodes an enum or const scalar as compact JSON, strings
+// through appendQuoted.
+func marshalLiteral(v any) ([]byte, error) {
+	if s, ok := v.(string); ok {
+		return appendQuoted(nil, s), nil
+	}
+	return json.Marshal(v)
 }
 
 // lit turns raw text into a GBNF string literal. Only one escape layer is
