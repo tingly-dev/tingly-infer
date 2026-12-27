@@ -79,12 +79,12 @@
         },
         {
           "name": "github.com/townsendmerino/aikit/v2",
-          "role": "GGUF metadata reading used for model inspection",
-          "role_zh": "模型检查使用的 GGUF 元数据读取",
+          "role": "Former GGUF metadata reader, kept only as a test reference",
+          "role_zh": "原 GGUF 元数据读取器，仅作测试参照保留",
           "license": "MIT",
           "upstream": "https://github.com/townsendmerino/aikit",
           "license_url": "https://github.com/townsendmerino/aikit/blob/main/LICENSE",
-          "use": "Imported as a Go module for GGUF model inspection. Being replaced by in-house code.",
+          "use": "Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.",
           "readme": true
         },
         {

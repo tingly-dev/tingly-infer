@@ -368,7 +368,7 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 | MLX | Apple Silicon array and model-graph runtime for the experimental MLX engine | MIT |
 | mlx-c | C API that exposes MLX arrays and operations to Go | MIT |
 | github.com/townsendmerino/goinfer | Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines | MIT |
-| github.com/townsendmerino/aikit/v2 | GGUF metadata reading used for model inspection | MIT |
+| github.com/townsendmerino/aikit/v2 | Former GGUF metadata reader, kept only as a test reference | MIT |
 | github.com/ebitengine/purego | dlopen/dlsym FFI without CGO | Apache-2.0 |
 | github.com/nikolalohinski/gonja/v2 | Jinja2 chat-template rendering | MIT |
 | go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |

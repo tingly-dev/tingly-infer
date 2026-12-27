@@ -368,7 +368,7 @@ Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系�
 | MLX | 实验性 MLX 引擎使用的 Apple Silicon 数组与模型图运行时 | MIT |
 | mlx-c | 向 Go 暴露 MLX 数组与算子的 C API | MIT |
 | github.com/townsendmerino/goinfer | 各引擎共用的采样类型、对话模板、工具调用解析、语法约束与分词辅助 | MIT |
-| github.com/townsendmerino/aikit/v2 | 模型检查使用的 GGUF 元数据读取 | MIT |
+| github.com/townsendmerino/aikit/v2 | 原 GGUF 元数据读取器，仅作测试参照保留 | MIT |
 | github.com/ebitengine/purego | 无需 CGO 的 dlopen/dlsym FFI | Apache-2.0 |
 | github.com/nikolalohinski/gonja/v2 | Jinja2 对话模板渲染 | MIT |
 | go.yaml.in/yaml/v3 | 解析 InferenceService 配置、对拍套件与模型目录的 YAML | MIT AND Apache-2.0 |

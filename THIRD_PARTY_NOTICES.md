@@ -60,10 +60,10 @@ The Infer source tree and its release archives do not include compiled native li
 
 ### github.com/townsendmerino/aikit/v2
 
-- **Role:** GGUF metadata reading used for model inspection
+- **Role:** Former GGUF metadata reader, kept only as a test reference
 - **License:** MIT ([license text](https://github.com/townsendmerino/aikit/blob/main/LICENSE))
 - **Upstream:** [https://github.com/townsendmerino/aikit](https://github.com/townsendmerino/aikit)
-- **How Infer uses it:** Imported as a Go module for GGUF model inspection. Being replaced by in-house code.
+- **How Infer uses it:** Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/ebitengine/purego

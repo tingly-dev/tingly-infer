@@ -38,7 +38,6 @@ Linked Go modules
 | github.com/nikolalohinski/gonja/v2 | v2.10.0 | MIT | Copyright (c) 2013-2014 Florian Schlachter | https://github.com/nikolalohinski/gonja | https://github.com/nikolalohinski/gonja/blob/master/LICENSE | https://pkg.go.dev/github.com/nikolalohinski/gonja/v2@v2.10.0 |
 | github.com/pkg/errors | v0.9.1 | BSD-2-Clause | Copyright (c) 2015, Dave Cheney <dave@cheney.net>; All rights reserved. | https://github.com/pkg/errors | https://github.com/pkg/errors/blob/master/LICENSE | https://pkg.go.dev/github.com/pkg/errors@v0.9.1 |
 | github.com/sirupsen/logrus | v1.9.3 | MIT | Copyright (c) 2014 Simon Eskildsen | https://github.com/sirupsen/logrus | https://github.com/sirupsen/logrus/blob/master/LICENSE | https://pkg.go.dev/github.com/sirupsen/logrus@v1.9.3 |
-| github.com/townsendmerino/aikit/v2 | v2.2.1 | MIT | Copyright (c) 2026 Francis Townsend-Merino | https://github.com/townsendmerino/aikit | https://github.com/townsendmerino/aikit/blob/main/LICENSE | https://pkg.go.dev/github.com/townsendmerino/aikit/v2@v2.2.1 |
 | github.com/townsendmerino/goinfer | v0.27.0 | MIT | Copyright (c) 2026 Francis Townsend-Merino | https://github.com/townsendmerino/goinfer | https://github.com/townsendmerino/goinfer/blob/main/LICENSE | https://pkg.go.dev/github.com/townsendmerino/goinfer@v0.27.0 |
 | go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | Copyright (c) 2006-2010 Kirill Simonov; Copyright (c) 2006-2011 Kirill Simonov; Copyright (c) 2011-2019 Canonical Ltd | https://github.com/yaml/go-yaml | https://github.com/yaml/go-yaml/blob/v3.0.6/LICENSE | https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6 |
 | golang.org/x/exp | v0.0.0-20240719175910-8a7402abbf56 | BSD-3-Clause | Copyright 2009 The Go Authors. | https://github.com/golang/exp | https://github.com/golang/exp/blob/master/LICENSE | https://pkg.go.dev/golang.org/x/exp@v0.0.0-20240719175910-8a7402abbf56 |
@@ -318,7 +317,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 License: MIT (1077 bytes)
-Used by: github.com/dustin/go-humanize, github.com/json-iterator/go, github.com/nikolalohinski/gonja/v2, github.com/sirupsen/logrus, github.com/townsendmerino/aikit/v2, github.com/townsendmerino/goinfer
+Used by: github.com/dustin/go-humanize, github.com/json-iterator/go, github.com/nikolalohinski/gonja/v2, github.com/sirupsen/logrus, github.com/townsendmerino/goinfer
 ================================================================================
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -404,53 +403,6 @@ Upstream NOTICE files are reproduced in full. Apache-2.0 requires a
 redistributor to carry them; every linked module that ships one is
 included, including MIT-licensed modules whose NOTICE records bundled
 third-party attribution.
-
-================================================================================
-Module: github.com/townsendmerino/aikit/v2 v2.2.1
-File:   NOTICE
-================================================================================
-
-aikit
-Copyright (c) 2026 Francis Townsend-Merino
-
-This product includes the following third-party components when distributed
-with embedded model artifacts:
-
-──────────────────────────────────────────────────────────────────────────────
-potion-code-16M model weights and tokenizer
-──────────────────────────────────────────────────────────────────────────────
-
-Distributed via Hugging Face: https://huggingface.co/minishlab/potion-code-16M
-Copyright (c) 2024 Minish Lab — Thomas van Dongen, Stephan Tulkens
-Licensed under the MIT License.
-
-Files: model.safetensors, tokenizer.json, config.json
-
-──────────────────────────────────────────────────────────────────────────────
-Upstream lineage attribution
-──────────────────────────────────────────────────────────────────────────────
-
-potion-code-16M is a static-embedding distillation of:
-
-    nomic-ai/CodeRankEmbed
-    Copyright (c) Nomic AI
-    Licensed under the MIT License.
-    https://huggingface.co/nomic-ai/CodeRankEmbed
-
-which is itself initialized from:
-
-    Snowflake/snowflake-arctic-embed-m-long
-    Copyright (c) Snowflake Inc.
-    Licensed under the Apache License, Version 2.0.
-    https://huggingface.co/Snowflake/snowflake-arctic-embed-m-long
-
-A copy of the Apache License, Version 2.0, may be obtained at:
-    http://www.apache.org/licenses/LICENSE-2.0
-
-──────────────────────────────────────────────────────────────────────────────
-
-For a generated listing of Go-module dependencies and their licenses, see
-THIRD_PARTY_LICENSES.md (produced by `go-licenses report`).
 
 ================================================================================
 Module: github.com/townsendmerino/goinfer v0.27.0
