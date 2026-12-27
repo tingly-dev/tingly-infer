@@ -22,3 +22,7 @@ rows are skipped because Infer does not enable lenient parsing.
 
 When a deliberate change alters a render, update the affected record and say
 why in the commit; do not re-record wholesale.
+
+`../inkling2_chat_goldens.json` holds Inkling 2 renders pinned against the
+checkpoint template; it also comes from goinfer v0.27.0 (`chat/testdata`, MIT
+License) and is replayed by `inkling2_test.go`.
