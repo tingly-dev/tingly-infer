@@ -1,0 +1,43 @@
+# GoInfer 与 aikit 退役计划
+
+2026-12-27：用户决定把 `github.com/townsendmerino/goinfer` 和 `github.com/townsendmerino/aikit/v2` 全部换成自研代码，完成后 infer 降到 Go 1.26（原话："我们其实已经有大量内容都是自研的了，反而进一步证明，没必要依赖 goinfer 和 aikit。规划，并行多个 pr 全部转移为自研。等全部完毕后，降级为 1.26"）。使用清单和证据见[调研](../.research/goinfer-usage.md)。
+
+## 背景与旧决定
+
+[早期决策](decisions.md)把 GoInfer 作为默认纯 Go CPU 后端，"锁版本，暂不 Fork"，chat、tokenizer、decoder 也直接复用上游的公开包。之后出现了三点变化：
+
+- 默认推理路径已经换成 llama.cpp（自持 `llama` 绑定）和 mlx，GoInfer 后端不在 TB 的 MVP 路径上。
+- 上游从 goinfer v0.15 / aikit v2.0 起要求 Go 1.27，而 TB 的 CI 固定在 1.26。infer 自己的代码在 1.26 下就能构建。
+- 生产主路径（llamacpp、generation、model）也 import 了 `decoder`、`chat`、`constrain`、`tokenizer` 和 aikit `gguf`，所以只删掉后端摆脱不了 1.27。
+
+## 考虑过的方案
+
+| 方案 | 结论 |
+|---|---|
+| 只把后端放进 build tag 或单独模块 | 不行：主路径仍然 import 上游包 |
+| tingly-dev 下改名 fork 并修成 1.26 | 最快（3 处一行改动），但长期要同步上游，也违背"不 fork" |
+| 给上游提 PR 降低 go 行 | 要依赖上游，用户不接受 |
+| vendor 需要的小块 | 可行，但维护的仍是别人的代码 |
+| **全部自研（选定）** | 工作量最大；之后依赖面和 Go 版本都由我们自己控制 |
+
+## 工作流
+
+A–F 并行，各自开 PR；G 放在最后。
+
+| 编号 | 工作流 | 范围 | 完成标志 |
+|---|---|---|---|
+| A | 移除 GoInfer 后端 | `internal/backend/goinfer`、cuda/metal 子模块、`infer.OpenCPU*`/`runtime.CPU`/`CompiledBackends`、bench/limit/eval 里的 `goinfer-cpu`、`engineversion.GoInfer`、相关文档 | 仓库内没有任何地方 import `goinfer/backend/*`，也不再用 `decoder.Load`/`Session` |
+| B | 自研采样类型 | `SampleInfo`/`SamplingParams`/`NewSampler`/`TokenLogprob` 移到 infer 内部包；llamacpp、generation、sim、mlxgo、parity 全部改用新包 | 生产代码不再 import `goinfer/decoder` |
+| C | 自研 GGUF reader | 替换 aikit `gguf`（model、runtime/image、eval/imagemodel、llamacpp/helpers）。goinfer `pull` 目前未被 import | 不再 import `aikit` |
+| D | 改用自研 `tokenizer/` | 把 `goinfer/tokenizer` 换成仓库根的 `tokenizer/`；tokenizer bench 去掉 goinfer 对照 | 不再 import `goinfer/tokenizer` |
+| E | 自研 chat | 模板识别、Turn/Tool/ToolCall、按家族的 tool-call 解析、思考模式、流式解析；复用 `internal/template` | 不再 import `goinfer/chat`；conformance 和 fuzz 测试全部通过 |
+| F | 自研 constrain | GBNF、JSON Schema、tool-call 语法 masker（llama.cpp 路径可交给原生 grammar） | 不再 import `goinfer/constrain` |
+| G（最后） | 删依赖、降到 1.26 | go.mod/go.sum 删掉 goinfer/aikit，go 行改为 1.26；更新 CI、AGENTS.md、README、许可声明、[早期决策](decisions.md) | `GOTOOLCHAIN=go1.26.12 CGO_ENABLED=0 go test ./...` 和 `go vet ./...` 通过 |
+
+A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 F 都改 `internal/generation`，合并时需要协调顺序。
+
+## 代价与验证
+
+- 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。
+- 主要回归风险在 tool-call 解析和模板识别（工作流 E），靠 `internal/model` 的 conformance 测试、`internal/generation` 的 fuzz 测试和真实模型对拍兜底。
+- 二进制体积的变化未实测，G 完成后补测。
