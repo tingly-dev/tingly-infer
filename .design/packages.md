@@ -78,6 +78,7 @@ flowchart TD
 | [tokenizer](../tokenizer/doc.go) | 公共包：纯 Go 分词器，读取 GGUF 内嵌词表或 `tokenizer.json`，实现 byte-level BPE 与 SentencePiece byte-fallback、预分词器注册表与显式 `PreTokenizerDecline`、特殊/新增 token 分段编码、`Decode`/`NewStream`/`TokenText`。不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm` |
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp、TinyStories 参考实现与 vdevice 模拟引擎（`sim`，实验性）分目录维护 |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
+| [chat](../internal/chat/doc.go) | 自研对话模板家族：识别、结构化渲染、工具调用方言、思考拆分与预算，见[自研 chat 包](templates.md#自研-chat-包) |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
 | [sampling](../internal/sampling/sampling.go) | 宿主侧采样器：贪心、温度（Philox Gumbel-max）、top-k/top-p/min-p、logit bias、重复/存在/频率惩罚与 logprobs。llama.cpp、mlxgo 与对拍引擎共用，同一 seed 与 GoInfer 采样器逐位一致（top-p ≥ 1 视为关闭、全 -Inf 行取 argmax 两处有意不同），见[生成](generation.md) |
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
