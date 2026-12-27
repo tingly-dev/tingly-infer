@@ -57,7 +57,7 @@ func TestSchemaTopLevelShapes(t *testing.T) {
 
 func TestSchemaRejectsUnsupported(t *testing.T) {
 	for _, schema := range []string{
-		``, `[]`, `{"type":"object","additionalProperties":true}`, `{"type":"string","minLength":1}`, `{"oneOf":[{"type":"string"}]}`,
+		``, `[]`, `{"type":"object","additionalProperties":true}`, `{"type":"string","minLength":1}`, `{"oneOf":[{"type":"integer"},{"type":"number"}]}`,
 	} {
 		if _, err := gbnf.Schema(json.RawMessage(schema)); err == nil {
 			t.Errorf("Schema(%s) succeeded", schema)
@@ -102,5 +102,96 @@ func TestCanonical(t *testing.T) {
 		if _, err := gbnf.Canonical([]byte(in)); err == nil {
 			t.Errorf("Canonical(%q) succeeded", in)
 		}
+	}
+}
+
+// TestWidenedSubset covers keywords GoInfer's compiler accepted and this
+// package now compiles exactly.
+func TestWidenedSubset(t *testing.T) {
+	cases := []struct {
+		schema string
+		accept []string
+		reject []string
+	}{
+		{`{"type":"array","items":{"type":"integer"},"minItems":2,"maxItems":3}`,
+			[]string{`[1,2]`, `[1,2,3]`}, []string{`[]`, `[1]`, `[1,2,3,4]`}},
+		{`{"type":"array","items":{"type":"integer"},"minItems":1}`,
+			[]string{`[1]`, `[1,2,3,4,5]`}, []string{`[]`}},
+		{`{"type":"array","items":{"type":"integer"},"maxItems":1}`,
+			[]string{`[]`, `[7]`}, []string{`[1,2]`}},
+		{`{"type":"array","items":{"type":"integer"},"maxItems":0}`,
+			[]string{`[]`}, []string{`[1]`}},
+		{`{"type":"integer","exclusiveMinimum":0,"exclusiveMaximum":10.5}`,
+			[]string{`1`, `10`}, []string{`0`, `11`, `-1`}},
+		{`{"type":"integer","minimum":3,"exclusiveMinimum":1}`,
+			[]string{`3`}, []string{`2`}},
+		{`{"$id":"x","properties":{"a":{"type":"string"}},"required":["a"]}`,
+			[]string{`{"a":"s"}`}, []string{`{}`, `"s"`}},
+		{`{"anyOf":[{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"]},{"type":"array","items":{"type":"string"}},{"type":"null"}]}`,
+			[]string{`{"a":1}`, `["x"]`, `null`}, []string{`{"b":1}`, `[1]`}},
+		// Pydantic Optional[Model].
+		{`{"$defs":{"Home":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}},"type":"object","properties":{"home":{"anyOf":[{"$ref":"#/$defs/Home"},{"type":"null"}]}},"required":["home"]}`,
+			[]string{`{"home":null}`, `{"home":{"city":"x"}}`}, []string{`{"home":{}}`}},
+		// Recursion through an array and through an optional member.
+		{`{"$defs":{"C":{"type":"object","properties":{"text":{"type":"string"},"replies":{"type":"array","items":{"$ref":"#/$defs/C"}}},"required":["text","replies"]}},"$ref":"#/$defs/C"}`,
+			[]string{`{"replies":[],"text":"a"}`, `{"replies":[{"replies":[{"replies":[],"text":"c"}],"text":"b"}],"text":"a"}`},
+			[]string{`{"replies":[{}],"text":"a"}`}},
+		{`{"$defs":{"N":{"type":"object","properties":{"v":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}},"required":["v"]}},"$ref":"#/$defs/N"}`,
+			[]string{`{"v":1}`, `{"next":{"next":null,"v":2},"v":1}`}, []string{`{"next":{},"v":1}`}},
+		// Discriminated union (pydantic emits oneOf + discriminator).
+		{`{"$defs":{"Cat":{"type":"object","properties":{"kind":{"const":"cat"},"lives":{"type":"integer"}},"required":["kind","lives"]},"Dog":{"type":"object","properties":{"kind":{"enum":["dog"]},"good":{"type":"boolean"}},"required":["kind"]}},"oneOf":[{"$ref":"#/$defs/Cat"},{"$ref":"#/$defs/Dog"}],"discriminator":{"propertyName":"kind"}}`,
+			[]string{`{"kind":"cat","lives":9}`, `{"kind":"dog"}`, `{"good":true,"kind":"dog"}`}, []string{`{"kind":"cat"}`, `{"kind":"cow"}`}},
+		{`{"type":"object","properties":{"a":{"type":"number","minimum":0},"b":{"type":"number","minimum":0}},"required":["a","b"]}`,
+			[]string{`{"a":0,"b":1.5e3}`}, []string{`{"a":-1,"b":0}`}},
+		{`{"enum":[{"b":1,"a":[true]},[1,"x"],"s"]}`,
+			[]string{`{"a":[true],"b":1}`, `[1,"x"]`, `"s"`}, []string{`{"b":1,"a":[true]}`}},
+		{`{"type":"string","enum":["a",1,null]}`,
+			[]string{`"a"`}, []string{`1`, `null`}},
+		{`{"oneOf":[{"type":"string"},{"type":"integer"},{"type":"null"}]}`,
+			[]string{`"a"`, `1`, `null`}, []string{`1.5`}},
+	}
+	for _, tc := range cases {
+		g := compileSchema(t, tc.schema)
+		for _, doc := range tc.accept {
+			if !g.Match([]byte(doc)) {
+				t.Errorf("%s rejects %s", tc.schema, doc)
+			}
+		}
+		for _, doc := range tc.reject {
+			if g.Match([]byte(doc)) {
+				t.Errorf("%s accepts %s", tc.schema, doc)
+			}
+		}
+	}
+}
+
+func TestFormats(t *testing.T) {
+	for format, docs := range map[string][2][]string{
+		"date":      {{`"2024-02-29"`, `"1999-12-31"`}, {`"2024-13-01"`, `"2024-00-10"`, `"2024-01-32"`, `"24-01-01"`}},
+		"time":      {{`"23:59:60Z"`, `"08:00:00.123+05:30"`, `"00:00:00z"`}, {`"24:00:00Z"`, `"12:00:00"`, `"12:60:00Z"`, `"12:00:00.Z"`}},
+		"date-time": {{`"2024-01-01T12:00:00Z"`, `"2024-01-01t12:00:00-01:00"`}, {`"2024-01-01 12:00:00Z"`}},
+		"uuid":      {{`"123e4567-e89b-12d3-a456-426614174000"`}, {`"123e4567e89b12d3a456426614174000"`, `"123e4567-e89b-12d3-a456-42661417400g"`}},
+		"ipv4":      {{`"192.168.0.1"`, `"255.255.255.255"`, `"0.0.0.0"`}, {`"256.1.1.1"`, `"01.1.1.1"`, `"1.1.1"`}},
+		"email":     {{`"a.b+c@example.co"`, `"x@a-b.io"`}, {`"a..b@x.io"`, `".a@x.io"`, `"a@x"`, `"a@-x.io"`, `"a@x-.io"`}},
+		"hostname":  {{`"anything at all"`}, {}}, // unknown formats are annotations
+	} {
+		g := compileSchema(t, `{"type":"string","format":"`+format+`"}`)
+		for _, doc := range docs[0] {
+			if !g.Match([]byte(doc)) {
+				t.Errorf("%s rejects %s", format, doc)
+			}
+		}
+		for _, doc := range docs[1] {
+			if g.Match([]byte(doc)) {
+				t.Errorf("%s accepts %s", format, doc)
+			}
+		}
+	}
+	// Two properties sharing a format share its rule.
+	if _, err := gbnf.Schema(json.RawMessage(`{"type":"object","properties":{"a":{"type":"string","format":"date"},"b":{"type":"string","format":"date"}},"required":["a","b"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gbnf.Schema(json.RawMessage(`{"type":"string","format":"date","pattern":"^.*$"}`)); err == nil {
+		t.Fatal("format with pattern must be refused")
 	}
 }
