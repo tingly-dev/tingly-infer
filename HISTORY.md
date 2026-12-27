@@ -384,6 +384,7 @@ LFM2-Audio-1.5B Q8_0 权重（`adbe4997…e214`）与音频 mmproj
 | 2026-12-26 | 本分支 | KV 放主机（`offload_kqv`）：`-kv-placement`、主机记账与 sim 代价；主设备/输出层说明 |
 | 2026-12-26 | 本分支 | 多卡验收：`plan -split-mode/-cpu-experts/-kv-placement`、vdevice 拓扑驱动 auto、`task multigpu:plan` 等 |
 | 2026-12-26 | 本分支 | MoE 专家下放：`tensor_buft_overrides` 绑定、`-cpu-experts`/`-override-tensor`、部分卸载之前的专家档与主机记账；vdevice 验证，实卡待测 |
+| 2026-12-27 | 本分支 | 自研约束解码替换 GoInfer constrain：141 个 schema 等价对拍；json/tools 套件在 GoInfer CPU 与 llama.cpp 上 0 个输出变化 |
 
 ## 2026-12-16 · 批量下载 CLI 路径
 

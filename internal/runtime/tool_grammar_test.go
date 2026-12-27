@@ -304,14 +304,14 @@ func TestGrammarFallbackCountsRepaired(t *testing.T) {
 	}
 }
 
-// GoInfer keeps its existing masker: a schema the native GBNF subset rejects
-// still decodes there, constrained by whatever the lenient compiler enforces.
-func TestGoInferKeepsMaskerForWiderSchemas(t *testing.T) {
+// A backend without a native grammar sampler runs the same GBNF through the
+// in-house Go masker.
+func TestMaskerWithoutNativeGrammar(t *testing.T) {
 	m, _ := toolModel(t, parisCall)
 	tools := toolDefs(t, `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"mode":{"anyOf":[{"type":"string"},{"type":"integer"}]}},"required":["city"]}}}]`)
 	m.Decode = func(_ context.Context, _ []int, limit int, _ cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
 		if opts.Grammar != "" || opts.LogitProcessor == nil {
-			t.Fatalf("GoInfer did not use its masker: grammar=%q", opts.Grammar)
+			t.Fatalf("the Go masker was not installed: grammar=%q", opts.Grammar)
 		}
 		for i := 0; i < len(parisCall) && i < limit; i++ {
 			if err := yield(sampling.Result{ID: int(parisCall[i])}); err != nil {
@@ -324,5 +324,17 @@ func TestGoInferKeepsMaskerForWiderSchemas(t *testing.T) {
 		contracts.ChatOptions{Tools: tools, ToolChoice: json.RawMessage(`"required"`), MaxTokens: 128}, nil)
 	if err != nil || len(res.ToolCalls) != 1 {
 		t.Fatal(err, res)
+	}
+}
+
+// Without a native sampler the schema subset is the same: a keyword outside
+// it is a client error, not a silent fallback to prompt parsing.
+func TestMaskerRejectsUnsupportedSchema(t *testing.T) {
+	m, _ := toolModel(t, parisCall)
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"allOf":[{"type":"string"}]}}}}}]`)
+	_, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "pick"}},
+		contracts.ChatOptions{Tools: tools, ToolChoice: json.RawMessage(`"required"`), MaxTokens: 32}, nil)
+	if err == nil || !strings.Contains(err.Error(), "allOf") {
+		t.Fatalf("error %v does not name allOf", err)
 	}
 }

@@ -25,14 +25,16 @@ func compileSchema(t *testing.T, schema string) *grammar.Grammar {
 func TestSchemaLanguage(t *testing.T) {
 	g := compileSchema(t, `{"type":"object","properties":{"b":{"type":"integer","minimum":1,"maximum":12},"a":{"type":"string","enum":["x<y","z&w"]},"c":{"type":"array","items":{"type":["number","null"]}}},"required":["a","b"],"additionalProperties":false}`)
 	for doc, want := range map[string]bool{
-		`{"a":"x<y","b":3}`:                 true,
-		`{"a":"z&w","b":12,"c":[1.5,null]}`: true,
-		`{"a":"x\u003cy","b":3}`:            false, // literals are written unescaped
-		`{"b":3,"a":"x<y"}`:                 false, // canonical order only
-		`{"a":"x<y","b":13}`:                false,
-		`{"a":"x<y"}`:                       false,
-		`{"a": "x<y","b":3}`:                false, // compact only
-		`{"a":"x<y","b":3,"d":1}`:           false,
+		`{"b":3,"a":"x<y"}`:                   true,
+		`{"b":12,"a":"z&w","c":[1.5,null]}`:   true,
+		`{"b":3,"a":"x\u003cy"}`:              false, // literals are written unescaped
+		`{"a":"x<y","b":3}`:                   false, // declared order only
+		`{"b":13,"a":"x<y"}`:                  false,
+		`{"a":"x<y"}`:                         false,
+		"{\n  \"b\": 3,\n  \"a\": \"x<y\"\n}": true,  // formatting whitespace
+		`{"b":  3,"a":"x<y"}`:                 false, // one byte before a value
+		`{"b" :3,"a":"x<y"}`:                  false, // none before a colon
+		`{"b":3,"a":"x<y","d":1}`:             false,
 	} {
 		if got := g.Match([]byte(doc)); got != want {
 			t.Errorf("%s: got %v want %v", doc, got, want)
@@ -134,13 +136,13 @@ func TestWidenedSubset(t *testing.T) {
 			[]string{`{"home":null}`, `{"home":{"city":"x"}}`}, []string{`{"home":{}}`}},
 		// Recursion through an array and through an optional member.
 		{`{"$defs":{"C":{"type":"object","properties":{"text":{"type":"string"},"replies":{"type":"array","items":{"$ref":"#/$defs/C"}}},"required":["text","replies"]}},"$ref":"#/$defs/C"}`,
-			[]string{`{"replies":[],"text":"a"}`, `{"replies":[{"replies":[{"replies":[],"text":"c"}],"text":"b"}],"text":"a"}`},
-			[]string{`{"replies":[{}],"text":"a"}`}},
+			[]string{`{"text":"a","replies":[]}`, `{"text":"a","replies":[{"text":"b","replies":[{"text":"c","replies":[]}]}]}`},
+			[]string{`{"text":"a","replies":[{}]}`, `{"replies":[],"text":"a"}`}},
 		{`{"$defs":{"N":{"type":"object","properties":{"v":{"type":"integer"},"next":{"anyOf":[{"$ref":"#/$defs/N"},{"type":"null"}]}},"required":["v"]}},"$ref":"#/$defs/N"}`,
-			[]string{`{"v":1}`, `{"next":{"next":null,"v":2},"v":1}`}, []string{`{"next":{},"v":1}`}},
+			[]string{`{"v":1}`, `{"v":1,"next":{"v":2,"next":null}}`}, []string{`{"v":1,"next":{}}`}},
 		// Discriminated union (pydantic emits oneOf + discriminator).
 		{`{"$defs":{"Cat":{"type":"object","properties":{"kind":{"const":"cat"},"lives":{"type":"integer"}},"required":["kind","lives"]},"Dog":{"type":"object","properties":{"kind":{"enum":["dog"]},"good":{"type":"boolean"}},"required":["kind"]}},"oneOf":[{"$ref":"#/$defs/Cat"},{"$ref":"#/$defs/Dog"}],"discriminator":{"propertyName":"kind"}}`,
-			[]string{`{"kind":"cat","lives":9}`, `{"kind":"dog"}`, `{"good":true,"kind":"dog"}`}, []string{`{"kind":"cat"}`, `{"kind":"cow"}`}},
+			[]string{`{"kind":"cat","lives":9}`, `{"kind":"dog"}`, `{"kind":"dog","good":true}`}, []string{`{"kind":"cat"}`, `{"kind":"cow"}`}},
 		{`{"type":"object","properties":{"a":{"type":"number","minimum":0},"b":{"type":"number","minimum":0}},"required":["a","b"]}`,
 			[]string{`{"a":0,"b":1.5e3}`}, []string{`{"a":-1,"b":0}`}},
 		{`{"enum":[{"b":1,"a":[true]},[1,"x"],"s"]}`,
@@ -193,5 +195,33 @@ func TestFormats(t *testing.T) {
 	}
 	if _, err := gbnf.Schema(json.RawMessage(`{"type":"string","format":"date","pattern":"^.*$"}`)); err == nil {
 		t.Fatal("format with pattern must be refused")
+	}
+}
+
+// Schema keeps the declared member order; CanonicalSchema accepts exactly
+// the Canonical form of the same values.
+func TestDeclaredOrderAndCanonicalSchema(t *testing.T) {
+	const schema = `{"type":"object","properties":{"reasoning":{"type":"string"},"answer":{"type":"integer"},"extra":{"type":"boolean"}},"required":["reasoning","answer"]}`
+	g := compileSchema(t, schema)
+	for doc, want := range map[string]bool{
+		`{"reasoning":"r","answer":1}`:              true,
+		`{"reasoning":"r","answer":1,"extra":true}`: true,
+		`{"answer":1,"reasoning":"r"}`:              false,
+	} {
+		if g.Match([]byte(doc)) != want {
+			t.Errorf("Schema %s: want %v", doc, want)
+		}
+	}
+	src, err := gbnf.CanonicalSchema(json.RawMessage(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cg, err := grammar.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canon, err := gbnf.Canonical([]byte(`{ "reasoning": "r", "extra": true, "answer": 1 }`))
+	if err != nil || !cg.Match(canon) || cg.Match([]byte(`{"reasoning":"r","answer":1}`)) {
+		t.Fatalf("canonical %s: %v", canon, err)
 	}
 }

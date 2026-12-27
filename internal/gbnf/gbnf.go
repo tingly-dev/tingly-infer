@@ -75,6 +75,13 @@ type compiler struct {
 	// refs maps a "$ref" to the rule compiled for its target, so a target
 	// used twice is compiled once and a recursive one refers to itself.
 	refs map[string]string
+	// order holds the declared key order of every object in the schema
+	// document, keyed by map identity (Schema). Without it members are
+	// sorted by name, the canonical order tool calls use.
+	order map[uintptr][]string
+	// spaced admits formatting whitespace between JSON tokens (Schema):
+	// ws, bounded, at structural positions and sp, one byte, before a value.
+	spaced bool
 	// formats records the shared rules already emitted (string formats
 	// and the non-negative number).
 	formats map[string]bool
@@ -106,48 +113,9 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		if tool.Name == "" {
 			return "", errors.New("gbnf: empty tool name")
 		}
-		schema, err := decodeSchema(tool.Parameters)
+		args, err := c.arguments(tool)
 		if err != nil {
-			return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
-		}
-		// A document may describe its arguments through a top-level
-		// "$ref" to "$defs". Resolve that before the object checks; nested
-		// references resolve against the same document.
-		c.root, c.active, c.refs = schema, map[string]bool{}, map[string]string{}
-		if schema, err = c.topSchema(schema); err != nil {
-			return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
-		}
-		// planTools accepts a parameter document that omits "type"; a tool's
-		// arguments are an object by definition, so infer it when nothing
-		// says otherwise. A top-level type array only counts when it admits
-		// an object: the arguments value is never null.
-		if _, ok := schema["type"]; !ok && objectish(schema) {
-			schema["type"] = "object"
-		}
-		if types, isArray := schema["type"].([]any); isArray {
-			admitted := false
-			for _, typ := range types {
-				admitted = admitted || typ == "object"
-			}
-			if !admitted {
-				return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
-			}
-			schema["type"] = "object"
-		}
-		if typ, _ := schema["type"].(string); typ != "object" {
-			return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
-		}
-		// The canonical no-argument tool declares an object without
-		// properties. Close it; a nested property-less object means "any
-		// object", which object() refuses instead of narrowing to "{}".
-		if emptyProperties(schema) {
-			if _, ok := schema["additionalProperties"]; !ok {
-				schema["additionalProperties"] = false
-			}
-		}
-		args, err := c.value(schema, "tool "+tool.Name+" parameters", 0)
-		if err != nil {
-			return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
+			return "", err
 		}
 		object := c.fresh("object")
 		c.add(object, join(
@@ -182,6 +150,67 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 	return c.render(), nil
 }
 
+// Arguments returns a GBNF document whose root accepts one tool's arguments
+// object in the canonical form ToolCalls constrains. Matching
+// Canonical(arguments) against it validates a strict call by value.
+func Arguments(tool Tool) (string, error) {
+	c := newCompiler()
+	args, err := c.arguments(tool)
+	if err != nil {
+		return "", err
+	}
+	c.add("root", args)
+	return c.render(), nil
+}
+
+// arguments compiles one tool's parameter schema as its arguments object.
+func (c *compiler) arguments(tool Tool) (string, error) {
+	schema, err := decodeSchema(tool.Parameters)
+	if err != nil {
+		return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
+	}
+	// A document may describe its arguments through a top-level
+	// "$ref" to "$defs". Resolve that before the object checks; nested
+	// references resolve against the same document.
+	c.root, c.active, c.refs = schema, map[string]bool{}, map[string]string{}
+	if schema, err = c.topSchema(schema); err != nil {
+		return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
+	}
+	// planTools accepts a parameter document that omits "type"; a tool's
+	// arguments are an object by definition, so infer it when nothing
+	// says otherwise. A top-level type array only counts when it admits
+	// an object: the arguments value is never null.
+	if _, ok := schema["type"]; !ok && objectish(schema) {
+		schema["type"] = "object"
+	}
+	if types, isArray := schema["type"].([]any); isArray {
+		admitted := false
+		for _, typ := range types {
+			admitted = admitted || typ == "object"
+		}
+		if !admitted {
+			return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
+		}
+		schema["type"] = "object"
+	}
+	if typ, _ := schema["type"].(string); typ != "object" {
+		return "", fmt.Errorf(`gbnf: tool %q parameters must have "type":"object"`, tool.Name)
+	}
+	// The canonical no-argument tool declares an object without
+	// properties. Close it; a nested property-less object means "any
+	// object", which object() refuses instead of narrowing to "{}".
+	if emptyProperties(schema) {
+		if _, ok := schema["additionalProperties"]; !ok {
+			schema["additionalProperties"] = false
+		}
+	}
+	args, err := c.value(schema, "tool "+tool.Name+" parameters", 0)
+	if err != nil {
+		return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
+	}
+	return args, nil
+}
+
 func newCompiler() *compiler { return &compiler{} }
 
 func (c *compiler) fresh(prefix string) string {
@@ -204,10 +233,30 @@ func union(c *compiler, prefix string, refs []string) string {
 	return name
 }
 
+// ws and sp return the whitespace rules in spaced mode and nothing
+// otherwise; join drops the empty parts.
+func (c *compiler) ws() string {
+	if c.spaced {
+		return "ws"
+	}
+	return ""
+}
+
+func (c *compiler) sp() string {
+	if c.spaced {
+		return "sp"
+	}
+	return ""
+}
+
 func (c *compiler) render() string {
 	var b strings.Builder
 	for _, r := range sharedRules() {
 		b.WriteString(r.name + " ::= " + r.body + "\n")
+	}
+	if c.spaced {
+		fmt.Fprintf(&b, "ws ::= [ \\t\\n\\r]{0,%d}\n", maxSpace)
+		b.WriteString("sp ::= [ \\t\\n\\r]?\n")
 	}
 	for _, r := range c.rules {
 		b.WriteString(r.name + " ::= " + r.body + "\n")
@@ -796,17 +845,13 @@ func (c *compiler) object(schema map[string]any, path string, depth int) (string
 	if err != nil {
 		return "", err
 	}
-	names := make([]string, 0, len(props))
-	for name := range props {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := c.memberOrder(schema, props)
 	if len(names) == 0 {
 		if _, ok := schema["additionalProperties"]; !ok {
 			return "", fmt.Errorf(`schema at %s is an object with no "properties" and no "additionalProperties":false`, path)
 		}
 		name := c.fresh("object")
-		c.add(name, `"{" "}"`)
+		c.add(name, join(lit("{"), c.ws(), lit("}")))
 		return name, nil
 	}
 	values := make([]string, len(names))
@@ -827,18 +872,18 @@ func (c *compiler) object(schema map[string]any, path string, depth int) (string
 	c.add(first(len(names)), `""`)
 	c.add(next(len(names)), `""`)
 	for i := len(names) - 1; i >= 0; i-- {
-		member := join(lit(quoteJSON(names[i])), lit(":"), values[i])
+		member := join(lit(quoteJSON(names[i])), lit(":"), c.sp(), values[i], c.ws())
 		_, req := required[names[i]]
 		if req {
 			c.add(first(i), join(member, next(i+1)))
-			c.add(next(i), join(lit(","), member, next(i+1)))
+			c.add(next(i), join(lit(","), c.ws(), member, next(i+1)))
 		} else {
 			c.add(first(i), member+" "+next(i+1)+" | "+first(i+1))
-			c.add(next(i), lit(",")+" "+member+" "+next(i+1)+" | "+next(i+1))
+			c.add(next(i), join(lit(","), c.ws(), member, next(i+1))+" | "+next(i+1))
 		}
 	}
 	name := base
-	c.add(name, join(lit("{"), first(0), lit("}")))
+	c.add(name, join(lit("{"), c.ws(), first(0), lit("}")))
 	return name, nil
 }
 
@@ -864,12 +909,13 @@ func (c *compiler) array(schema map[string]any, path string, depth int) (string,
 	}
 	name := c.fresh("array")
 	if hasMax && maxItems == 0 {
-		c.add(name, join(lit("["), lit("]")))
+		c.add(name, join(lit("["), c.ws(), lit("]")))
 		return name, nil
 	}
+	item = join(item, c.ws())
 	// The first item, then the rest as ("," item) repeated: at least
 	// minItems-1 more and at most maxItems-1.
-	rest := `("," ` + item + ")"
+	rest := "(" + join(lit(","), c.ws(), item) + ")"
 	lo := max(minItems-1, 0)
 	switch {
 	case !hasMax && lo == 0:
@@ -889,7 +935,7 @@ func (c *compiler) array(schema map[string]any, path string, depth int) (string,
 	if minItems == 0 {
 		body = "(" + body + ")?"
 	}
-	c.add(name, join(lit("["), body, lit("]")))
+	c.add(name, join(lit("["), c.ws(), body, lit("]")))
 	return name, nil
 }
 

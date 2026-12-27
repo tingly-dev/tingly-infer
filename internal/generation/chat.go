@@ -14,6 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/grammar"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
@@ -87,8 +88,8 @@ type Model struct {
 	// Audio is true when the loaded backend can evaluate audio input.
 	Audio bool
 	// NativeGrammar is set by a backend that installs Sampling.Grammar as a
-	// llama.cpp grammar sampler. Without it, forced calls keep the goinfer
-	// logit masker and auto calls stay on prompt parsing.
+	// llama.cpp grammar sampler. Without it, forced calls run the same GBNF
+	// through the in-house Go masker and auto calls stay on prompt parsing.
 	NativeGrammar bool
 	// DisableToolGrammar decodes tool calls through the prompt parser: forced
 	// calls lose their grammar and auto calls lose the lazy one. It is a
@@ -99,6 +100,8 @@ type Model struct {
 	Logprobs  bool
 	vocabOnce sync.Once
 	vocab     [][]byte
+	trieOnce  sync.Once
+	trie      *grammar.Vocab
 	tool      toolCounters
 	model.Spec
 	Window int

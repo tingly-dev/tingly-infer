@@ -149,7 +149,10 @@ func goinferDir(t *testing.T) string {
 
 // compiled holds both implementations of one corpus entry.
 type compiled struct {
-	ours   *grammar.Grammar
+	ours *grammar.Grammar
+	// canon accepts the Canonical form of the same values: ours for tool
+	// calls, which are canonical already, CanonicalSchema for schemas.
+	canon  *grammar.Grammar
 	theirs constrain.Grammar
 }
 
@@ -166,6 +169,13 @@ func compile(c corpusSchema) (compiled, error, error) {
 	}
 	if ourErr == nil {
 		out.ours, ourErr = grammar.Parse(src)
+		out.canon = out.ours
+	}
+	if ourErr == nil && !c.tool {
+		var canon string
+		if canon, ourErr = gbnf.CanonicalSchema(c.raw); ourErr == nil {
+			out.canon, ourErr = grammar.Parse(canon)
+		}
 	}
 	return out, ourErr, theirErr
 }
@@ -312,7 +322,7 @@ func TestEquivalenceSchemas(t *testing.T) {
 				}
 				canon = []byte(chatmlPrefix + `{"name":"` + call.Name + `","arguments":` + string(args) + "}" + chatmlSuffix)
 			}
-			if !g.ours.Match(canon) {
+			if !g.canon.Match(canon) {
 				if lenient {
 					narrower++
 					continue
