@@ -8,8 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/townsendmerino/goinfer/constrain"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // Limits follow the OpenAI API where it defines them. The OpenAI request
@@ -81,7 +81,7 @@ func (m *Model) checkControls(opt contracts.ChatOptions) error {
 // structured installs a grammar that only admits the requested JSON. The
 // answer ends at the first complete document, so stops must hold the
 // template's end-of-turn tokens.
-func (m *Model) structured(f *contracts.ResponseFormat, s *decoder.SamplingParams) error {
+func (m *Model) structured(f *contracts.ResponseFormat, s *sampling.Params) error {
 	if f == nil {
 		return nil
 	}

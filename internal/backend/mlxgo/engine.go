@@ -17,9 +17,9 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/mlx"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // Device names accepted by EngineOptions.Device.
@@ -134,10 +134,10 @@ func (e *Engine) stop(id int, extra []int) bool {
 }
 
 // decode runs the prompt through Prefill and samples up to limit tokens with
-// the shared goinfer sampler. Forced tool calls, structured output and
+// the shared internal/sampling sampler. Forced tool calls, structured output and
 // thinking budgets arrive as LogitProcessor masks, exactly as on the llama
 // path; there is no native grammar, so a lazy grammar stays on prompt parsing.
-func (e *Engine) decode(ctx context.Context, ids []int, limit int, _ cache.State, s generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (e *Engine) decode(ctx context.Context, ids []int, limit int, _ cache.State, s generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	if s.Adapter.Name != "" {
 		return 0, fmt.Errorf("%w: MLX has no LoRA adapters", contracts.ErrBackend)
 	}
@@ -151,8 +151,8 @@ func (e *Engine) decode(ctx context.Context, ids []int, limit int, _ cache.State
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	params := s.SamplingParams
-	sampler := decoder.NewSampler(params)
+	params := s.Params
+	sampler := sampling.New(params)
 	sampler.Observe(ids...)
 	prompt := make([]int32, len(ids))
 	for i, id := range ids {

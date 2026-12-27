@@ -16,9 +16,9 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 const mediaTemplate = `{%- for message in messages %}{{- '<|im_start|>' + message.role + '\n' + message.content + '<|im_end|>\n' }}{%- endfor %}{%- if add_generation_prompt %}{{- '<|im_start|>assistant\n' }}{%- endif %}`
@@ -73,9 +73,9 @@ func scriptDecoder(text string, promptTokens int) MediaDecode {
 	for i := range text {
 		ids[i] = int(text[i])
 	}
-	return func(_ context.Context, parts []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	return func(_ context.Context, parts []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		for _, id := range ids {
-			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+			if err := yield(sampling.Result{ID: id}); err != nil {
 				return 0, 0, 0, err
 			}
 		}
@@ -86,13 +86,13 @@ func scriptDecoder(text string, promptTokens int) MediaDecode {
 func TestChatImagePartsPreserveOrder(t *testing.T) {
 	m := mediaModel(t)
 	var parts []Part
-	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		parts = got
 		if limit != 8 {
 			t.Errorf("limit = %d", limit)
 		}
 		for _, id := range []int{'R', 'e', 'd'} {
-			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+			if err := yield(sampling.Result{ID: id}); err != nil {
 				return 0, 0, 0, err
 			}
 		}
@@ -203,10 +203,10 @@ func TestChatImageSessionReceivesState(t *testing.T) {
 	m := mediaModel(t)
 	state := &staticState{}
 	var got cache.State
-	m.MediaDecode = func(_ context.Context, _ []Part, limit int, _ bool, s cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, _ []Part, limit int, _ bool, s cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		got = s
 		for _, id := range []int{'o', 'k'} {
-			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+			if err := yield(sampling.Result{ID: id}); err != nil {
 				return 0, 0, 0, err
 			}
 		}
@@ -224,7 +224,7 @@ func TestChatImageSessionReceivesState(t *testing.T) {
 
 func TestChatMediaDecodeError(t *testing.T) {
 	m := mediaModel(t)
-	m.MediaDecode = func(context.Context, []Part, int, bool, cache.State, Sampling, func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(context.Context, []Part, int, bool, cache.State, Sampling, func(sampling.Result) error) (int, int, int, error) {
 		return 0, 0, 0, errors.New("projector failed")
 	}
 	_, err := m.Chat(context.Background(), []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: contracts.BlockImage, Source: pngSource(t)}}}}, contracts.ChatOptions{MaxTokens: 8, Temperature: 0}, nil)
@@ -235,9 +235,9 @@ func TestChatMediaDecodeError(t *testing.T) {
 
 func TestChatMediaFitReportsLength(t *testing.T) {
 	m := mediaModel(t)
-	m.MediaDecode = func(_ context.Context, _ []Part, _ int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, _ []Part, _ int, _ bool, _ cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		for _, id := range []int{'a', 'b', 'c'} {
-			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+			if err := yield(sampling.Result{ID: id}); err != nil {
 				return 0, 0, 0, err
 			}
 		}
@@ -297,10 +297,10 @@ func TestChatAudioPartsPreserveOrder(t *testing.T) {
 	m := mediaModel(t)
 	m.Audio = true
 	var parts []Part
-	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		parts = got
 		for _, id := range []int{'N', 'e', 'w'} {
-			if err := yield(decoder.SampleInfo{ID: id}); err != nil {
+			if err := yield(sampling.Result{ID: id}); err != nil {
 				return 0, 0, 0, err
 			}
 		}
@@ -420,7 +420,7 @@ func TestChatDecodesMP3Audio(t *testing.T) {
 	m := mediaModel(t)
 	m.Audio = true
 	var parts []Part
-	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, got []Part, limit int, _ bool, _ cache.State, _ Sampling, yield func(sampling.Result) error) (int, int, int, error) {
 		parts = got
 		return 90, 0, limit, nil
 	}

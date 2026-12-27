@@ -10,8 +10,8 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/vdevice"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 func withFaults(sc vdevice.Scenario, faults ...vdevice.Fault) vdevice.Scenario {
@@ -21,7 +21,7 @@ func withFaults(sc vdevice.Scenario, faults ...vdevice.Fault) vdevice.Scenario {
 
 func at(d time.Duration) *vdevice.Duration { v := vdevice.Duration(d); return &v }
 
-func discard(decoder.SampleInfo) error { return nil }
+func discard(sampling.Result) error { return nil }
 
 // TestBatchingGain: four concurrent decodes share each step's weight read,
 // so a batched engine finishes much sooner than one that takes turns, and
@@ -182,7 +182,7 @@ func TestOutputLength(t *testing.T) {
 		e := load(t, vdevice.MustNew(sc), spec, Config{})
 		for i := range 10 {
 			n := 0
-			if _, err := e.Chat.Decode(t.Context(), prompt(10+i), 100, nil, generation.Sampling{}, func(decoder.SampleInfo) error { n++; return nil }); err != nil {
+			if _, err := e.Chat.Decode(t.Context(), prompt(10+i), 100, nil, generation.Sampling{}, func(sampling.Result) error { n++; return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if n < 3 || n > 5 {

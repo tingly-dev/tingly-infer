@@ -26,8 +26,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/vdevice"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // Backend is the Engine.Backend name reported by simulated instances.
@@ -721,7 +721,7 @@ func (b *batcher) step() {
 	}
 }
 
-func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	if len(ids) == 0 {
 		return 0, fmt.Errorf("%w: sim: empty prompt", contracts.ErrBackend)
 	}
@@ -768,13 +768,13 @@ func (e *engine) decode(ctx context.Context, ids []int, limit int, state cache.S
 			return 0, err
 		}
 		tok := e.filler[next%len(e.filler)]
-		for skip := 0; slices.Contains(sampling.StopIDs, tok) && skip < len(e.filler); skip++ {
+		for skip := 0; slices.Contains(opts.StopIDs, tok) && skip < len(e.filler); skip++ {
 			next++
 			tok = e.filler[next%len(e.filler)]
 		}
 		next++
 		st.tokens = append(st.tokens, tok)
-		if err := yield(decoder.SampleInfo{ID: tok}); err != nil {
+		if err := yield(sampling.Result{ID: tok}); err != nil {
 			if errors.Is(err, contracts.ErrHalt) {
 				return reused, nil
 			}

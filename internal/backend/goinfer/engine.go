@@ -12,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/townsendmerino/goinfer/decoder"
 )
@@ -124,7 +125,7 @@ func (g *State) Restore(id string, tokens []int, data []byte, _ func()) error {
 	return nil
 }
 
-func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	// A second simultaneous generation on a resident decoder
 	// would otherwise silently consume a CPU fallback while the slot is busy.
 	if m.Resident {
@@ -142,7 +143,7 @@ func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache
 	// GoInfer keeps its existing path: the goinfer masker for forced calls or
 	// prompt parsing for auto. It has no native GBNF sampler, so a grammar is
 	// never installed here.
-	tokens, gen := generate(ctx, ids, limit, sampling.SamplingParams)
+	tokens, gen := generate(ctx, ids, limit, decoder.SamplingParams(opts.Params))
 
 	var err error
 	for id := range tokens {
@@ -151,7 +152,7 @@ func (m *Engine) decodeGo(ctx context.Context, ids []int, limit int, state cache
 			err = ctx.Err()
 		}
 		if err == nil {
-			err = yield(decoder.SampleInfo{ID: id})
+			err = yield(sampling.Result{ID: id})
 			if err != nil {
 				cancel()
 			}

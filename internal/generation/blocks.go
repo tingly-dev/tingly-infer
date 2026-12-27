@@ -5,9 +5,9 @@ import (
 	"errors"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // blockStream turns visible text, reasoning and validated calls into
@@ -93,7 +93,7 @@ func (t specialTokens) TokenID(text string) (int, bool) {
 
 // thinkingBudget forces the end of reasoning after limit tokens. It composes
 // with an existing logit processor.
-func (m *Model) thinkingBudget(t *chat.Template, turns []chat.Turn, limit int, s *decoder.SamplingParams) error {
+func (m *Model) thinkingBudget(t *chat.Template, turns []chat.Turn, limit int, s *sampling.Params) error {
 	if limit == 0 {
 		return nil
 	}

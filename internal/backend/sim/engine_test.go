@@ -14,8 +14,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/model/mlxfixture"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/vdevice"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // fixtureSpec is a tiny real tokenizer and template with a large model's
@@ -101,7 +101,7 @@ func TestDecodeTimingAndPrefixReuse(t *testing.T) {
 		w := newWorkload(spec, 1e9, "")
 		st := e.NewState()
 		var got []int
-		yield := func(i decoder.SampleInfo) error { got = append(got, i.ID); return nil }
+		yield := func(i sampling.Result) error { got = append(got, i.ID); return nil }
 
 		ids := prompt(3000)
 		start := time.Now()
@@ -132,9 +132,9 @@ func TestDecodeTimingAndPrefixReuse(t *testing.T) {
 		}
 		// Output is deterministic and avoids stop tokens.
 		var a, b []int
-		_, _ = e.Chat.Decode(t.Context(), ids, 5, nil, generation.Sampling{}, func(i decoder.SampleInfo) error { a = append(a, i.ID); return nil })
-		stop := generation.Sampling{SamplingParams: decoder.SamplingParams{StopIDs: []int{a[1]}}}
-		_, _ = e.Chat.Decode(t.Context(), ids, 5, nil, stop, func(i decoder.SampleInfo) error { b = append(b, i.ID); return nil })
+		_, _ = e.Chat.Decode(t.Context(), ids, 5, nil, generation.Sampling{}, func(i sampling.Result) error { a = append(a, i.ID); return nil })
+		stop := generation.Sampling{Params: sampling.Params{StopIDs: []int{a[1]}}}
+		_, _ = e.Chat.Decode(t.Context(), ids, 5, nil, stop, func(i sampling.Result) error { b = append(b, i.ID); return nil })
 		if a[0] != b[0] || b[1] == a[1] {
 			t.Fatal(a, b)
 		}
@@ -160,7 +160,7 @@ func TestSharedDeviceSerializes(t *testing.T) {
 		b := load(t, s, spec, Config{Tag: "b", Shares: []uint64{1 << 30}, Devices: []string{"CUDA0"}})
 		run := func(e *backend.Engine) time.Duration {
 			start := time.Now()
-			if _, err := e.Chat.Decode(context.Background(), prompt(64), 20, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+			if _, err := e.Chat.Decode(context.Background(), prompt(64), 20, nil, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 				t.Error(err)
 			}
 			return time.Since(start)
@@ -186,7 +186,7 @@ func TestOffloadAndMultiDevice(t *testing.T) {
 			e := load(t, s, spec, cfg)
 			defer e.Close()
 			start := time.Now()
-			if _, err := e.Chat.Decode(t.Context(), prompt(16), 1, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+			if _, err := e.Chat.Decode(t.Context(), prompt(16), 1, nil, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			return time.Since(start)
@@ -217,7 +217,7 @@ func TestFaults(t *testing.T) {
 		if err := s.Inject(vdevice.Fault{Kind: vdevice.FaultDeviceLost, Device: "CUDA0"}); err != nil {
 			t.Fatal(err)
 		}
-		_, err := e.Chat.Decode(t.Context(), prompt(8), 2, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil })
+		_, err := e.Chat.Decode(t.Context(), prompt(8), 2, nil, generation.Sampling{}, func(sampling.Result) error { return nil })
 		if !errors.Is(err, contracts.ErrBackend) {
 			t.Fatal("decode on a lost device", err)
 		}
@@ -236,7 +236,7 @@ func TestFaults(t *testing.T) {
 		e = load(t, s, spec, Config{})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Microsecond)
 		defer cancel()
-		if _, err := e.Chat.Decode(ctx, prompt(4000), 1, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := e.Chat.Decode(ctx, prompt(4000), 1, nil, generation.Sampling{}, func(sampling.Result) error { return nil }); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
 	})
@@ -255,7 +255,7 @@ func TestVRAMLedger(t *testing.T) {
 			t.Fatalf("%+v", st)
 		}
 		st := e.NewState()
-		if _, err := e.Chat.Decode(t.Context(), prompt(8), 1, st, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+		if _, err := e.Chat.Decode(t.Context(), prompt(8), 1, st, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if r := e.Account.Status().Reserved; r != 1256 {
@@ -278,10 +278,10 @@ func TestReviewEdgeCases(t *testing.T) {
 		s := vdevice.MustNew(oneCard())
 		e := load(t, s, spec, Config{})
 		st := e.NewState()
-		if _, err := e.Chat.Decode(t.Context(), prompt(8), 1, st, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+		if _, err := e.Chat.Decode(t.Context(), prompt(8), 1, st, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.Chat.Decode(t.Context(), nil, 1, st, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); !errors.Is(err, contracts.ErrBackend) {
+		if _, err := e.Chat.Decode(t.Context(), nil, 1, st, generation.Sampling{}, func(sampling.Result) error { return nil }); !errors.Is(err, contracts.ErrBackend) {
 			t.Fatal("empty prompt on a used state", err)
 		}
 		// A load that cannot fit fails before the modelled load time.
@@ -380,7 +380,7 @@ func TestHostExpertsCost(t *testing.T) {
 			e := load(t, s, spec, cfg)
 			defer e.Close()
 			start := time.Now()
-			if _, err := e.Chat.Decode(t.Context(), prompt(16), 4, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+			if _, err := e.Chat.Decode(t.Context(), prompt(16), 4, nil, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			return time.Since(start)
@@ -404,7 +404,7 @@ func TestKVOnHostCost(t *testing.T) {
 			e := load(t, s, spec, cfg)
 			defer e.Close()
 			start := time.Now()
-			if _, err := e.Chat.Decode(t.Context(), prompt(1000), 8, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
+			if _, err := e.Chat.Decode(t.Context(), prompt(1000), 8, nil, generation.Sampling{}, func(sampling.Result) error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			return time.Since(start)

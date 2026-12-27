@@ -18,10 +18,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/parity"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // LlamaRT exposes the self-owned llama binding through the parity contract. It
@@ -346,11 +346,11 @@ func (m *llamartModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]i
 // decodeChat mirrors the production decode loop without the shared-lane
 // scheduler, KV persistence or adapters. Parity runs one prompt per request
 // with a fresh context, which is exactly that subset.
-func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, _ cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, _ cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if sampling.Adapter.Name != "" {
+	if opts.Adapter.Name != "" {
 		// The binding exposes Context.SetAdapters, but the parity contract
 		// selects a per-request adapter by name and this engine has no name
 		// registry; the matrix applies adapters at Open instead.
@@ -376,17 +376,17 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 	// rejects the grammar.
 	var grammar *llama.Sampler
 	var tokenData []llama.TokenData
-	if sampling.Grammar != "" {
+	if opts.Grammar != "" {
 		var g *llama.Sampler
 		var gerr error
-		if len(sampling.Triggers) > 0 {
-			g, gerr = m.model.NewGrammarSamplerLazy(sampling.Grammar, "root", sampling.Triggers)
+		if len(opts.Triggers) > 0 {
+			g, gerr = m.model.NewGrammarSamplerLazy(opts.Grammar, "root", opts.Triggers)
 		} else {
-			g, gerr = m.model.NewGrammarSampler(sampling.Grammar, "root")
+			g, gerr = m.model.NewGrammarSampler(opts.Grammar, "root")
 		}
 		if gerr != nil || g == nil {
-			if sampling.OnGrammarFallback != nil {
-				sampling.OnGrammarFallback()
+			if opts.OnGrammarFallback != nil {
+				opts.OnGrammarFallback()
 			}
 		} else {
 			grammar = g
@@ -395,8 +395,8 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 		}
 	}
 
-	params := sampling.SamplingParams
-	sampler := decoder.NewSampler(params)
+	params := opts.Params
+	sampler := sampling.New(params)
 	sampler.Observe(prompt...)
 
 	// Prefill in the same chunk shape as the production loop and read logits only
@@ -443,7 +443,7 @@ func (m *llamartModel) decodeChat(ctx context.Context, prompt []int, limit int, 
 		}
 		if grammar != nil {
 			// The grammar sampler masks logits for tokens that would break the
-			// call; the goinfer sampler still chooses among the rest.
+			// call; the in-house sampler still chooses among the rest.
 			n := min(len(logits), len(tokenData))
 			for i := 0; i < n; i++ {
 				tokenData[i] = llama.TokenData{ID: int32(i), Logit: logits[i]}

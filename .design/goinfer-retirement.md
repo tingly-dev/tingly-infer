@@ -40,6 +40,8 @@ A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 
 
 **C 进展（2026-12-27）**：生产代码已不再 import aikit。新增公共包 [gguf](../gguf/doc.go)（只依赖标准库）：全部元数据类型含嵌套数组、张量表与 b13368 全部 ggml 类型的存储字节、有界的只读头部解析、`FuzzParse`；model、runtime/image、eval/imagemodel、llamacpp LoRA 检查和放置用的 `TensorSizes` 都已改用它，`model.ReadWeights` 删掉了私有读取器。与 aikit 的对拍覆盖本机 15 个真实 GGUF，元数据与张量表全部一致，见[模型](models.md)。`gguf/aikit_equiv_test.go` 是仓库里最后一个 aikit import，G 删依赖时一并删除。goinfer `pull` 确认未被 import，无需替换。分词器的 GGUF 流式读取（`tokenizer/gguf.go`）改用 `gguf` 包另开 PR。
 
+**B 进展（2026-12-27）**：已完成。自研 [internal/sampling](../internal/sampling/sampling.go)（`Params`/`Result`/`TokenLogprob`/`New`）取代 `decoder` 的采样类型与采样器；llamacpp、generation、sim、mlxgo、parity 已全部改用，`go list -deps` 不再含 `goinfer/decoder`、cpuengine 或 blockdraft。切换前的等价测试在同一 seed 下与 GoInfer 逐位一致（两处有意差异见[采样器](generation.md#采样器2026-12-27)）。剩下 import `decoder` 的只有 GoInfer 后端本身与 `runtime/sessions_test.go`（随 A 删除），以及 `internal/sampling/equivalence_test.go`（随 G 删除）；GoInfer 后端在此之前把 `sampling.Params` 直接转换为 `decoder.SamplingParams`（两者字段一致）。
+
 ## 代价与验证
 
 - 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。
