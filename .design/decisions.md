@@ -159,7 +159,7 @@ chat.Turn 和 chat.ToolCall。模板生成带可信标记的分段提示，工�
 | 阶段 | 复用能力 | Infer 的职责 |
 | --- | --- | --- |
 | 提示 | chat.RenderToolsSegments、tokenizer.EncodeSegments | 选择模板、校验历史、计算上下文预算 |
-| 生成 | constrain.ToolCallsGrammar、Masker | 强制调用时为单次请求创建语法状态，按模型延迟缓存只读词表 |
+| 生成 | constrain.ToolCallsGrammar、Masker（2026-12 起为自研 internal/gbnf + internal/grammar，见 [Go 侧语法引擎](generation.md#go-侧语法引擎替换-goinfer-constrain)） | 强制调用时为单次请求创建语法状态，按模型延迟缓存只读词表 |
 | 回复 | tokenizer.Stream、chat.ReplySplitter、ProseStreamer、ParseToolCallsFor | 隔离推理通道，缓存不完整标记，校验调用并分配 ID |
 | 输出 | 现有 eventStream、Box 的 OpenAI 与 Anthropic 转换器 | 普通与流式共用一次解析，按 index 关联函数和参数，统一计量和取消 |
 

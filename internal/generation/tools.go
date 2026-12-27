@@ -13,8 +13,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/gbnf"
+	"github.com/tingly-dev/tingly-infer/internal/grammar"
 	"github.com/tingly-dev/tingly-infer/internal/media"
-	"github.com/townsendmerino/goinfer/constrain"
 )
 
 var functionName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
@@ -63,9 +63,11 @@ func objectSchema(raw []byte) bool {
 }
 
 type toolPlan struct {
-	tools    []chat.Tool
-	allowed  map[string]bool
-	strict   map[string]constrain.Grammar
+	tools   []chat.Tool
+	allowed map[string]bool
+	// strict holds the arguments grammar of each strict tool; a call is
+	// validated by matching its canonical arguments.
+	strict   map[string]*grammar.Grammar
 	prune    map[string]*schemaNode
 	required bool
 	// auto is true when the model may choose whether to call a tool. It is
@@ -80,7 +82,7 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 		return p, errors.New("too many tools")
 	}
 	p.allowed = map[string]bool{}
-	p.strict = map[string]constrain.Grammar{}
+	p.strict = map[string]*grammar.Grammar{}
 	p.prune = map[string]*schemaNode{}
 	for _, def := range opt.Tools {
 		f := def.Function
@@ -95,9 +97,13 @@ func planTools(opt contracts.ChatOptions) (toolPlan, error) {
 			return p, errors.New("tool parameters must be an object schema")
 		}
 		if f.Strict {
-			g, err := constrain.JSONSchema(f.Parameters)
+			src, err := gbnf.Arguments(gbnf.Tool{Name: f.Name, Parameters: f.Parameters})
 			if err != nil {
 				return p, fmt.Errorf("unsupported strict schema for %s: %w", f.Name, err)
+			}
+			g, err := grammar.Parse(src)
+			if err != nil {
+				return p, fmt.Errorf("%w: strict grammar for %s: %v", contracts.ErrBackend, f.Name, err)
 			}
 			p.strict[f.Name] = g
 		}
@@ -162,35 +168,23 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
 				specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
 			}
 		}
-		if m.NativeGrammar {
-			// A model may call several tools in one turn, but only when the
-			// template envelopes each call: without a wrapper there is no
-			// separator to read.
-			multiple := !p.single && (array || (prefix != "" && suffix != ""))
-			grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
-			if err != nil {
-				// The declared schema is outside the enforced subset. A silently
-				// weakened grammar would let an invalid call through, so this is
-				// a client error naming the keyword, not a fallback.
-				return fmt.Errorf("unsupported tool schema: %w", err)
-			}
-			s.Grammar = grammar
-			return nil
-		}
-		// GoInfer keeps its existing path: the goinfer masker, whose lenient
-		// schema compile accepts more than the native GBNF subset. If even that
-		// fails, decode through the prompt parser.
-		var mask []constrain.ToolSpec
-		for _, tool := range specs {
-			mask = append(mask, constrain.ToolSpec{Name: tool.Name, Parameters: tool.Parameters})
-		}
-		g, err := constrain.ToolCallsGrammar(prefix, suffix, key, array, mask)
+		// A model may call several tools in one turn, but only when the
+		// template envelopes each call: without a wrapper there is no
+		// separator to read. The Go masker stops at the first complete
+		// call (StopWhenComplete), so it keeps to one, as before.
+		multiple := m.NativeGrammar && !p.single && (array || (prefix != "" && suffix != ""))
+		src, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
 		if err != nil {
-			m.NoteGrammarFailure(err)
+			// The declared schema is outside the enforced subset. A silently
+			// weakened grammar would let an invalid call through, so this is
+			// a client error naming the keyword, not a fallback.
+			return fmt.Errorf("unsupported tool schema: %w", err)
+		}
+		if m.NativeGrammar {
+			s.Grammar = src
 			return nil
 		}
-		s.LogitProcessor = constrain.NewMasker(g, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
-		return nil
+		return m.mask(src, &s.Params)
 	}
 	if !p.auto || !m.NativeGrammar || !ok {
 		// Auto stays unconstrained where no native grammar exists, and a
@@ -209,11 +203,11 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
 	for _, tool := range p.tools {
 		specs = append(specs, gbnf.Tool{Name: tool.Name, Parameters: tool.Parameters})
 	}
-	grammar, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
+	src, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
 	if err != nil {
 		return fmt.Errorf("unsupported tool schema: %w", err)
 	}
-	s.Grammar = grammar
+	s.Grammar = src
 	s.Triggers = []string{regexp.QuoteMeta(trigger)}
 	return nil
 }
@@ -503,13 +497,10 @@ func (r *toolReply) publish(c chat.ToolCall) error {
 		}
 	}
 	if g := r.plan.strict[c.Name]; g != nil {
-		g.Reset()
-		if !g.TryBytes(args) {
+		// The grammar fixes one formatting; compare values, not bytes.
+		canon, err := gbnf.Canonical(args)
+		if err != nil || !g.Match(canon) {
 			return r.reject(fmt.Errorf("%w: arguments violate tool schema", contracts.ErrBackend))
-		}
-		g.Commit(args)
-		if !g.CanEnd() {
-			return r.reject(contracts.ErrBackend)
 		}
 	}
 	call := contracts.ToolCall{ID: "call_" + rand.Text(), Type: "function"}

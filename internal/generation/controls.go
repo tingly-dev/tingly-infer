@@ -8,8 +8,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/gbnf"
+	"github.com/tingly-dev/tingly-infer/internal/grammar"
 	"github.com/tingly-dev/tingly-infer/internal/sampling"
-	"github.com/townsendmerino/goinfer/constrain"
 )
 
 // Limits follow the OpenAI API where it defines them. The OpenAI request
@@ -88,20 +89,43 @@ func (m *Model) structured(f *contracts.ResponseFormat, s *sampling.Params) erro
 	if len(s.StopIDs) == 0 {
 		return errors.New("response_format is unsupported for this model template")
 	}
-	var grammar constrain.Grammar = &objectGrammar{inner: constrain.JSON()}
+	src := gbnf.JSONObject()
 	if f.Type == "json_schema" {
 		var err error
-		if grammar, err = constrain.JSONSchema(f.Schema); err != nil {
+		if src, err = gbnf.Schema(f.Schema); err != nil {
 			return fmt.Errorf("unsupported response_format schema: %w", err)
 		}
 	}
-	s.LogitProcessor = constrain.NewMasker(grammar, m.tokenBytes(), s.StopIDs).StopWhenComplete().Process
+	return m.mask(src, s)
+}
+
+// mask installs a Go-side logit mask for a GBNF grammar. The answer ends at
+// the first complete sentence, so s.StopIDs must hold the end tokens.
+func (m *Model) mask(src string, s *sampling.Params) error {
+	g, err := grammar.Parse(src)
+	if err != nil {
+		// gbnf produced it, so this is a bug, not a client error.
+		return fmt.Errorf("%w: grammar: %v", contracts.ErrBackend, err)
+	}
+	s.LogitProcessor = grammar.NewMasker(g, m.grammarVocab(), s.StopIDs).StopWhenComplete().Process
 	return nil
 }
 
 func (m *Model) tokenBytes() [][]byte {
-	m.vocabOnce.Do(func() { m.vocab = constrain.TokenBytes(m.VocabSize, m.Tokens.TokenText) })
+	m.vocabOnce.Do(func() {
+		m.vocab = make([][]byte, m.VocabSize)
+		for id := range m.vocab {
+			m.vocab[id] = m.Tokens.TokenText(id)
+		}
+	})
 	return m.vocab
+}
+
+// grammarVocab is the vocabulary trie constrained decoding masks against,
+// built on first use.
+func (m *Model) grammarVocab() *grammar.Vocab {
+	m.trieOnce.Do(func() { m.trie = grammar.NewVocab(m.tokenBytes()) })
+	return m.trie
 }
 
 func (m *Model) logprob(id int, logprob float64) contracts.TokenLogprob {
@@ -201,43 +225,4 @@ func visibleLen(raw []byte) int {
 		}
 	}
 	return len(strings.ToValidUTF8(string(raw), "\uFFFD"))
-}
-
-// objectGrammar narrows free JSON to an object, which json_object promises.
-// A schema cannot express that: the constrain package rejects a freeform
-// object schema.
-type objectGrammar struct {
-	inner   constrain.Grammar
-	started bool
-}
-
-func (g *objectGrammar) admits(bs []byte) bool {
-	if g.started {
-		return true
-	}
-	for _, b := range bs {
-		switch b {
-		case ' ', '\t', '\n', '\r':
-			continue
-		case '{':
-			return true
-		}
-		return false
-	}
-	return true
-}
-
-func (g *objectGrammar) TryBytes(bs []byte) bool { return g.admits(bs) && g.inner.TryBytes(bs) }
-
-func (g *objectGrammar) Commit(bs []byte) {
-	g.started = g.started || strings.TrimLeft(string(bs), " \t\n\r") != ""
-	g.inner.Commit(bs)
-}
-
-func (g *objectGrammar) CanEnd() bool { return g.started && g.inner.CanEnd() }
-
-func (g *objectGrammar) Reset() { g.started = false; g.inner.Reset() }
-
-func (g *objectGrammar) Clone() constrain.Grammar {
-	return &objectGrammar{inner: g.inner.Clone(), started: g.started}
 }

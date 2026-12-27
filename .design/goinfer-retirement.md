@@ -44,6 +44,8 @@ A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 
 
 **E 进展（2026-12-27）**：已完成。[internal/chat](../internal/chat/doc.go) 取代 `goinfer/chat`：家族识别与渲染、ChatML/Qwen3.5 XML/Mistral/Llama 3/Flint/Gemma 4/Harmony/Inkling 2 的工具调用方言、思考协议与预算、回复拆分与散文流。等价性以上游 codec census 金样为准（62 个来源、185 个变体、1665 次文本渲染、1008 次回复拆分、1260 行解析全部一致），另有 `FuzzReplies` 要求任意输出在任意分块下拆分一致（修正了几处继承自上游的流式边界问题，census 不变）。切换后（工作流 A 合并前）Qwen2.5-0.5B 与 Qwen3-0.6B 在 GoInfer CPU 上的 smoke/json/tools/thinking/text 五个套件对基线输出变化均为 0，HF 分词参考 43/43×3 一致。见[自研 chat 包](templates.md#自研-chat-包)。
 
+**F 进展（2026-12-27）**：已完成。自研 [internal/grammar](../internal/grammar/engine.go)（GBNF 解析与按字节的增量识别器、惰性 DFA、词表 trie 掩码）执行 [internal/gbnf](../internal/gbnf/gbnf.go) 编译出的语法，llama.cpp 原生采样器与 Go masker 共用一个 schema 编译器；gbnf 子集扩大到覆盖 GoInfer 能编译的 schema（等价语料 141 个中 126 个两边都能编译，余下 5 个是故意非法的用例或 GoInfer 忽略同级 type 的情况）。response_format、无原生语法后端的强制工具调用与 strict 参数校验已切换，生产代码不再 import `goinfer/constrain`；切换后 json/tools 套件在 GoInfer CPU 上与基线、在 llama.cpp 上与切换前逐字一致。`internal/grammar/goinfer_equiv_test.go` 随 G 删除。详见[Go 侧语法引擎](generation.md#go-侧语法引擎替换-goinfer-constrain)。
+
 ## 代价与验证
 
 - 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。

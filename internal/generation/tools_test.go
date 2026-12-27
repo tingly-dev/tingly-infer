@@ -259,3 +259,31 @@ func TestToolSchemaRestoresXMLTypes(t *testing.T) {
 }
 
 const weather = `[{"type":"function","function":{"name":"get_weather","description":"Get current weather in a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`
+
+// Strict calls are validated by value against the in-house arguments
+// grammar: formatting and member order do not matter, the schema does.
+func TestStrictValidatesValues(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		ok   bool
+	}{
+		{`{"city":"Paris"}`, true},
+		{`{ "city" : "Paris" }`, true},
+		{"{\n  \"city\": \"Par\\u0069s\"\n}", true},
+		{`{"city":1}`, false},
+		{`{}`, false},
+		{`{"city":"Paris","days":2}`, false}, // the strict default closes the object
+		{`{"city":"Paris","city":"Rome"}`, false},
+	} {
+		r := testReply(t, &strings.Builder{})
+		failed := 0
+		r.fail = func() { failed++ }
+		err := r.push(`<tool_call>{"name":"get_weather","arguments":` + tc.args + `}</tool_call>`)
+		if tc.ok != (err == nil && len(r.calls) == 1) || tc.ok == (failed > 0) {
+			t.Errorf("%s: err %v calls %d failed %d", tc.args, err, len(r.calls), failed)
+		}
+		if tc.ok && r.calls[0].Function.Arguments != tc.args {
+			t.Errorf("%s: arguments rewritten to %s", tc.args, r.calls[0].Function.Arguments)
+		}
+	}
+}

@@ -16,7 +16,7 @@
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码（自持 `tokenizer` 包的 `EncodeSegments`，见[分词一致性](models.md#分词一致性)），SmolLM2 仍由 libllama 原生编码处理其预分词规则。
 2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 库的 ReasoningBudget 在预算用尽时强制输出结束标记。
-3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；原生语法不可用或编译失败时，强制调用回退到 GoInfer 库的 constrain masker，auto 只走提示解析（GoInfer 后端已删除，masker 与提示解析留在生成层）。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
+3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；没有原生语法的后端（如 MLX）把同一段 GBNF 交给自研 Go masker（[internal/grammar](../internal/grammar/engine.go)），auto 只走提示解析。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 在所有后端都用自研 Go masker 做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
@@ -164,13 +164,13 @@ stop 作用于可见正文，位于回复分离器和工具解析之后，所以
 
 ### 结构化输出
 
-json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非法 token，并在文档完整后只允许结束 token。json_object 使用自由 JSON 语法再限定首个非空白字符为 `{`，因为约束器拒绝无属性的自由对象 schema。约束需要模板的结束 token，原生模板程序（无 StopIDs）的模型返回 400。截断时 finish_reason 为 length，JSON 可能不完整，与 OpenAI 一致。strict=false 仍按 schema 约束，比 OpenAI 更严格但不改变有效输出的含义。
+json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子集与工具调用相同；成员按 schema 声明顺序，结构 token 之间允许至多 64 个空白字节、值前至多 1 个，与 GoInfer 的界限相同），[internal/grammar](../internal/grammar/mask.go) 的 Masker 逐步屏蔽非法 token，并在文档完整后只允许结束 token。json_object 使用 `gbnf.JSONObject`：任意 JSON 对象，同样的空白界限。子集之外的 schema 返回 400 并带 keyword 名。约束需要模板的结束 token，原生模板程序（无 StopIDs）的模型返回 400。截断时 finish_reason 为 length，JSON 可能不完整，与 OpenAI 一致。strict=false 仍按 schema 约束，比 OpenAI 更严格但不改变有效输出的含义。
 
 ### 工具调用语法约束
 
-> 2026-12-27 起 GoInfer 后端已删除，下文所说“GoInfer 路径”指当时与 llama.cpp 并列的 CPU 后端；约束 masker 与提示解析现在只作为 llama.cpp 原生语法不可用时的回退保留在生成层，见[移除 GoInfer CPU 后端](execution.md#移除-goinfer-cpu-后端2026-12-27)。
+> 2026-12-27 起 GoInfer 后端已删除，下文所说“GoInfer 路径”指当时与 llama.cpp 并列的 CPU 后端，见[移除 GoInfer CPU 后端](execution.md#移除-goinfer-cpu-后端2026-12-27)；没有原生语法的后端现在用自研 Go masker 执行同一段 GBNF，见[Go 侧语法引擎](#go-侧语法引擎替换-goinfer-constrain)。
 
-**背景**　强制工具调用（tool_choice 为 `"required"`，Anthropic 的 `any`，或指定函数 `tool`）必须产生一次合法调用；自动调用（auto）不强制，但模型一旦决定调用，参数同样应当是 schema 合法的。原先两个后端都用 GoInfer `constrain` 的 Go 侧 logit mask，逐 token 试探语法。它可靠，但工具 schema 走宽容编译，且每步掩码都在 Go 里计算。目标是把声明里的 schema 编译成 llama.cpp 的 GBNF，让原生采样器执行约束；auto 只在模型写出调用标记之后才启用语法，普通回答不受影响。
+**背景**　强制工具调用（tool_choice 为 `"required"`，Anthropic 的 `any`，或指定函数 `tool`）必须产生一次合法调用；自动调用（auto）不强制，但模型一旦决定调用，参数同样应当是 schema 合法的。原先两个后端都用 GoInfer `constrain` 的 Go 侧 logit mask，逐 token 试探语法。它可靠，但工具 schema 走宽容编译，且每步掩码都在 Go 里计算（之后 constrain 被自研引擎替换，见[Go 侧语法引擎](#go-侧语法引擎替换-goinfer-constrain)）。目标是把声明里的 schema 编译成 llama.cpp 的 GBNF，让原生采样器执行约束；auto 只在模型写出调用标记之后才启用语法，普通回答不受影响。
 
 **决策**
 
@@ -178,14 +178,14 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 - 支持的 JSON Schema 子集：object（required/optional；省略 type 但写了 properties/required 时按 object 处理）、string、number、integer、boolean、null、array（单一 items，`minItems`/`maxItems` 至多 1024）、enum/const（任意 JSON 值，对象与数组按规范编码匹配；与同级 `type` 不符的值不可达，直接丢弃，全部不符则 400）、type 数组（如 `["string","null"]`）、局部 `$ref`（同一文档内，每个目标编译成一条命名规则；允许递归，但循环上必须有对象或数组，否则是左递归，400）、任意分支的 `anyOf`、可证明互斥的 `oneOf`（分支类型两两不相交，integer 与 number 视为相交；或所有分支都是对象且共同 required 一个取值各不相同的 const/单值 enum 标签属性，即判别联合，`discriminator` 只作注解）、anchored `pattern`、`format`（date、time、date-time、uuid、ipv4、email 精确约束，定义与 GoInfer 相同；其余 format 按 JSON Schema 2020-12 视为注解；与 `pattern` 同用则 400），以及 integer 的 `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`（数值形式）和 number 的 `minimum: 0`（不带负号，因此也不接受与 0 相等的 `-0`，只窄不宽）。对象或数组类型的 enum/const 只接受其规范编码（紧凑、成员排序），与其余输出的规范形式一致。`$id`、`$anchor` 是注解。任意嵌套至 32 层，每个对象至多 64 个属性。对象一律闭合：显式 `additionalProperties:false`；工具最外层的参数对象若没有 properties，按无参数工具的惯例闭合。嵌套的无 properties 对象表示“任意对象”，无法精确表达，按不支持的 keyword 拒绝。
 - `pattern` 只编译完整锚定的 `^...$`，支持字面量、`.`、字符类（含 `\d`、`\w`、`\D`、`\W`、`\S`）、分组与 `* + ? {m} {m,} {m,n}`。JSON 字符串不能裸写的字符（引号、反斜杠、控制字符）会从字符类中扣除；取反字符类与 `\S`/`.` 保持取反形式，因此语法只会比 schema 更窄，不会放宽。反向引用、lookaround、未锚定的表达式、未识别的字母转义（如 `\n`、`\p`）以及只匹配不可裸写字符的表达式都返回 400 并带 keyword 名。
 - integer 的边界用精确的十进制区间语法表达：按位数分段，边界段用前缀树而不是枚举全部值，负数、跨零与单边边界都支持；`minimum` 先向上取整、`maximum` 先向下取整，区间为空则 400。number 上只支持 `minimum: 0`（不带负号），其余边界仍不支持（无法廉价地精确表达小数范围）。
-- 子集之外的 keyword（可能重叠的 oneOf、allOf、minLength、draft 4 布尔形式的 exclusiveMinimum、additionalProperties:true 等）在 llama.cpp 上返回 400，错误信息带 keyword 名。静默放宽的语法会让调用方以为某个约束生效，却仍可能产出非法调用。GoInfer 不走这套严格编译：它保持原有的 constrain masker 与宽容 schema 编译，因此这些 schema 在 GoInfer 强制调用下仍可用（masker 能表达的部分被约束，其余留给解析器）。
+- 子集之外的 keyword（可能重叠的 oneOf、allOf、minLength、draft 4 布尔形式的 exclusiveMinimum、additionalProperties:true 等）在 llama.cpp 上返回 400，错误信息带 keyword 名。静默放宽的语法会让调用方以为某个约束生效，却仍可能产出非法调用。没有原生语法的后端现在用同一个编译器，同样返回 400；此前 GoInfer 的宽容编译会把这类 schema 降级为提示解析。
 - llama.cpp 后端把 GBNF 放进 `generation.Sampling.Grammar`，[decodeLlama](../internal/backend/llamacpp/own.go) 用 `llama_sampler_init_grammar` 创建原生语法采样器，每步对候选 logits 应用后交给现有 Go 采样器，接受 token 后推进语法状态。
 - auto 的惰性约束：`Sampling.Triggers` 非空时，llama.cpp 改用 `llama_sampler_init_grammar_lazy_patterns`。触发词取模板 wrapper 的前缀去掉分隔空白（ChatML/Hermes 为 `<tool_call>`，Mistral 为 `[TOOL_CALLS]`），并作为正则转义后交给采样器；llama.cpp 只在生成文本首次匹配后从匹配处开始套用语法，之前的文本逐 token 完全不受约束。因此模型不调用工具时输出与原来逐 token 一致，一旦写出 `<tool_call>`，调用对象、工具名、参数和 `</tool_call>` 都由语法保证合法。多个调用仍由 wrapper 之间的 `\n` 连接，`parallel_tool_calls=false` 时语法只接受一次调用；llama3 的裸对象没有标记可触发，gemma4/Qwen3.5 的原生 XML 没有 JSON wrapper，这些模板的 auto 继续只走提示解析。GoInfer 没有原生语法采样器，auto 也不变。
 - tool_choice 语义不变：none 丢弃工具且不装语法，required/any 立即约束任一已声明工具，指定函数只约束该函数。auto 在 llama.cpp 上现在会因 schema 超出子集而 400（与强制调用一致），不再静默不约束。
 - 回退：schema 在子集之外是客户端错误，不静默解码；原生采样器创建失败（例如 llama.cpp 拒绝这段 GBNF）时每个原因只记一次日志、计入 grammar failures，并继续用提示解析，请求不失败。GoInfer 的 masker 编译失败时同样记日志并改用提示解析。解析器拒绝的调用计入 parse failures；语法不可用但仍恢复出的调用计入 repaired（auto 没有 repaired 计数，因为它本来就允许不调用）。
 - 观测：每个已加载模型的 `ToolStats` 经 `Status.ToolStats` 与 `/metrics` 暴露 `tingly_infer_tool_grammar_failures_total`、`tingly_infer_tool_parse_failures_total`、`tingly_infer_tool_repaired_total`。`CPUOptions.DisableToolGrammar` 是诊断和基准开关，默认关闭；打开后强制与 auto 都改走提示解析。
 
-**影响**　约束输出使用规范属性顺序，不保留 schema 的书写顺序；数组只支持单一 items，不支持 min/maxItems。auto 现在在 llama.cpp 的 enveloped 模板上受惰性语法保护，普通回答不受影响；GoInfer 的 auto 仍不约束。`pattern` 的与 schema 的差异只在 JSON 转义字符上，是收窄而非放宽；局部 `$ref` 不能跨文档，循环引用被拒绝；primitive `anyOf` 之外的分支组合仍不支持。GBNF 只在 llama.cpp 生效。原生语法以模型的 EOG token 结束调用，终止符不是 EOG 的模板需要改走 GoInfer masker。语法在请求准备阶段构建，逐 token 掩码在 C++ 内，未测 CPU 性能差异；惰性触发在触发前的接受只累积一个文本缓冲。
+**影响**　工具调用的约束输出使用规范属性顺序（按名称排序），不保留 schema 的书写顺序（response_format 保留）；数组只支持单一 items。auto 现在在 llama.cpp 的 enveloped 模板上受惰性语法保护，普通回答不受影响；GoInfer 的 auto 仍不约束。`pattern` 的与 schema 的差异只在 JSON 转义字符上，是收窄而非放宽；局部 `$ref` 不能跨文档。原生采样器只在 llama.cpp 生效，其他后端由 Go masker 执行同一段 GBNF。原生语法以模型的 EOG token 结束调用，终止符不是 EOG 的模板需要改走 Go masker。语法在请求准备阶段构建，逐 token 掩码在 C++ 内，未测 CPU 性能差异；惰性触发在触发前的接受只累积一个文本缓冲。
 
 考虑过的替代方案：只保留 Go 侧 masker（可行且后端无关，但用不上 llama.cpp 原生采样器，工具 schema 也仍走宽容编译）；对 auto 使用非惰性语法（会约束普通回答，不可接受）；用触发 token 列表代替正则（特殊 token 在不同分词器中不稳定，且分词边界可能切开标记）；把未锚定 pattern 或任意整数范围翻译成语法（会显著扩大编译器，且容易在边界上出错，留作后续）。
 
@@ -202,16 +202,20 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 - 性能：栈帧做 hash-consing，状态集合再驻留成按字节惰性构建的 DFA；token 掩码沿词表的前序字节 trie 走一遍，每个 trie 节点一次缓存的转移，死状态整棵子树跳过；每个 DFA 状态的整张掩码位图也缓存（字符串内部等重复状态直接复用）。DFA 超过 16384 个状态时在两步之间清空并保留当前状态，掩码缓存随之作废。一次掩码遍历新增的状态数受语法位置数乘以最长 token 长度约束，不在遍历中途清空；Qwen2.5 词表上语料里最坏的首步只建了 78 个状态（json_object）。GBNF 降级展开后的元素总数限制在 2^20，叠加的重复（`x{1024}{1024}`）在解析时报错。
 - 掩码规则与 GoInfer masker 相同：结束 token 只在句子完整时放行；没有字节的 id（控制 token、填充词表）永远屏蔽；`StopWhenComplete` 在完整后只屏蔽纯空白 token，不屏蔽能继续延长值的 token；已提交 token 不合语法时只放行结束 token。
 - internal/gbnf 新增 `Schema`（单个 schema 的紧凑规范形式，供 json_schema）、`JSONObject`（任意 JSON 对象，token 之间至多 64 个空白字节，对应 GoInfer 的 `maxStructuralWS`）与 `Canonical`（紧凑、成员按名排序、数字原样、重复键报错，用于按值而不是按格式校验 strict 参数）。enum/const 字面量与 `Canonical` 只转义引号、反斜杠和控制字符，`<`、`&`、U+2028/U+2029 按模型自然写法原样出现。
-- 分阶段：[#210](https://github.com/tingly-dev/tingly-infer/pull/210) 加引擎与等价测试，调用方不变；第二步扩大 gbnf 子集，覆盖 GoInfer 支持而 gbnf 拒绝的 keyword（见上文子集，llama.cpp 原生路径同样受益）；最后切换 generation 的调用方并删除对 `goinfer/constrain` 的引用。
+- 分阶段：[#210](https://github.com/tingly-dev/tingly-infer/pull/210) 加引擎与等价测试；[#214](https://github.com/tingly-dev/tingly-infer/pull/214) 扩大 gbnf 子集，覆盖 GoInfer 支持而 gbnf 拒绝的 keyword（见上文子集，llama.cpp 原生路径同样受益）；第三步切换 generation，生产代码不再 import `goinfer/constrain`，只剩 `internal/grammar/goinfer_equiv_test.go`，随 G 删除。
+- 切换后的调用方：response_format 用 `gbnf.Schema`/`gbnf.JSONObject` 加 Go masker（所有后端，与之前一样走 Go 侧）。强制工具调用在没有原生语法的后端改用 `gbnf.ToolCalls` 加 Go masker，与 llama.cpp 原生路径执行同一段语法；Go masker 在第一个完整调用处停止，所以仍只接受一次调用（与之前相同），llama.cpp 原生路径的多调用不变。schema 超出子集时两条路径都返回 400，不再记 grammar failure 后退回提示解析。`strict` 工具在 planTools 时用 `gbnf.Arguments` 编译参数语法，发布前把参数经 `gbnf.Canonical` 规范化后匹配，按值校验，空白和成员顺序不影响结果，重复键被拒绝。词表 trie 按模型在第一次约束请求时构建一次。
+- response_format 的成员按 schema 声明顺序（例如先 `reasoning` 后 `answer` 的 schema 依赖这个顺序），并允许格式化空白（结构位置至多 64 字节、值前至多 1 字节，同 GoInfer）：只排序且紧凑的第一版让 json 套件 11/12 个输出改变（含一个答错），保留顺序和空白后与 GoInfer 基线逐字一致。`gbnf.CanonicalSchema` 给出同一 schema 的排序紧凑形式，供按值校验与等价测试使用。
 
 **等价性（相对 GoInfer v0.27.0）**　[goinfer_equiv_test.go](../internal/grammar/goinfer_equiv_test.go) 在 141 个 schema 上比较（eval json/tools 套件、GoInfer 自带的 schema_pin/pydantic/opencode 夹具、手写用例），GoInfer 移除时随依赖一起删除：
 
-- 两边都能编译的 126 个（扩大子集前为 98 个）：自研语法生成的每个前缀与完整文档 GoInfer 都接受（自研语言从不更宽）；GoInfer 去掉空白生成的文档经 `Canonical` 后自研语法全部接受。唯一例外是 GoInfer 宽容编译工具参数时丢掉的约束（opencode `read` 的 `maximum`、`bash` 的 `exclusiveMinimum`），这类文档被自研语法拒绝，计数而不判失败。
+- 两边都能编译的 126 个（扩大子集前为 98 个）：自研语法生成的每个前缀与完整文档 GoInfer 都接受（自研语言从不更宽）；GoInfer 去掉空白生成的文档经 `Canonical` 后自研语法全部接受。response_format 的 schema 用 `CanonicalSchema` 检查。唯一例外是 GoInfer 宽容编译工具参数时丢掉的约束（opencode `read` 的 `maximum`、`bash` 的 `exclusiveMinimum`），这类文档被自研语法拒绝，计数而不判失败。
 - json_object：300 条随机游走上每一步的 ASCII 下一字节集合完全一致；差异只在非 ASCII 字节（GoInfer 不校验 UTF-8）。
 - Qwen2.5 真实词表（`TINGLY_QWEN`）：所有 schema 与 json_object 的掩码游走中，自研放行集合始终是 GoInfer 的子集；json_object 上 GoInfer 多放行的只有使 UTF-8 非法的 token。schema 上多出的是空白、非规范成员顺序与原始字节。
 - 只有 GoInfer 能编译的剩下 5 个：eval tools 套件里 3 个故意非法的工具（参数不是对象、参数是字符串、未锚定 `pattern`；planTools 本来就先拒绝，或套件期望 400），以及 `{"type":"string","enum":[1,2]}` 与 `{"type":"integer","const":"x"}`：GoInfer 忽略同级 type 接受这些值，按 JSON Schema 它们不可达，自研返回 400。只有自研能编译的：integer `maximum`、`exclusiveMinimum`、`pattern`。
 
 扩大后的构造（`{m,n}` 重复、递归规则、format 规则、结构化 enum 字面量）由 [native_live_test.go](../internal/gbnf/native_live_test.go) 交给 llama.cpp b13368 自己的 GBNF 解析器，全部可创建采样器（需要 `YZMA_LIB` 与 `TINGLY_QWEN`）。
+
+**评测**　切换后 Qwen2.5-0.5B Q8_0，seed 固定：GoInfer CPU 上（工作流 A 删除该后端之前测）json 11/12、tools 20/20，与 `goinfer-cpu-v0.27.0` 基线比较 0 个输出变化（逐字一致，json-bool 在基线中就失败）；llama.cpp b13368 CPU 上 json 11/12、tools 20/20，与切换前的 main（含 A、E 合并后）相比 32 个用例 0 个输出变化，总耗时 json 5.6 s 对 5.7 s、tools 24.9 s 对 26.8 s（主机负载有波动）。
 
 **实测**　Qwen2.5 词表（151,936）、3 字段 schema、40 步从新 masker 开始（含 DFA 预热），Xeon E5-2698 v4：自研约 1.08 ms/步，GoInfer 约 1.95 ms/步；词表 trie 每个模型构建一次约 150 ms。
 
