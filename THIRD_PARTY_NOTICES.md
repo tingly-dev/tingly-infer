@@ -199,10 +199,10 @@ The Infer source tree and its release archives do not include compiled native li
 ### goinfer chat (github.com/townsendmerino/goinfer v0.27.0)
 
 - **Role:** Chat-template family renderers, tool-call dialects, reasoning splitters and budgets
-- **License:** MIT, Copyright (c) 2026 Francis Townsend-Merino ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
-- **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer) (`chat`, `internal/chat`)
-- **How Infer uses it:** `internal/chat` ports this logic, restructured for Infer; `internal/chat/testdata/codec` holds the upstream codec census goldens used as the equivalence oracle.
-- **Distribution:** Adapted source compiled into the binary; the goldens are test data only.
+- **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
+- **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
+- **How Infer uses it:** `internal/chat` ports this logic (Copyright (c) 2026 Francis Townsend-Merino), restructured for Infer; `internal/chat/testdata/codec` holds the upstream codec census goldens used as the equivalence oracle.
+- **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ## Model weights
 
