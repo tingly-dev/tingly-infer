@@ -1501,3 +1501,24 @@ func TestOffloadHostBudgetConcurrent(t *testing.T) {
 		t.Fatalf("final: %+v", s)
 	}
 }
+
+// A payload that extends a resident prefix replaces it: the redundant entry's
+// bytes make room before any unrelated entry is evicted.
+func TestOffloadDedupMakesRoomBeforeEviction(t *testing.T) {
+	tier := newTier(t, OffloadConfig{HostBytes: 2 * 102})
+	owner := [32]byte{1}
+	put := func(ids []int, pad int) {
+		offer(tier, &cacheEntry{owner: owner, session: &offKV{pad: pad, fakeKV: fakeKV{tokens: ids}}}, "")
+	}
+	other, prefix := seq(50, 4), seq(1, 4)
+	put(other, 90)                      // 102 bytes, oldest
+	put(prefix, 90)                     // 102 bytes: the budget is full
+	put(append(prefix, 5, 6, 7, 8), 86) // 102 bytes, extends prefix
+	s := tier.Stats()
+	if s.Evictions != 0 || s.Rejected != 0 || s.Entries != 2 || s.HostBytes != 204 {
+		t.Fatalf("dedup did not make room: %+v", s)
+	}
+	if tier.lru.Back().Value.(*offloaded).tokens[0] != other[0] {
+		t.Fatal("unrelated entry evicted")
+	}
+}

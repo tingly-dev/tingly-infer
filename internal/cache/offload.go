@@ -39,6 +39,10 @@ type OffloadConfig struct {
 	Dir                  string
 	// Fingerprint binds entries to the model digest and context parameters.
 	Fingerprint string
+	// HostBytes bounds every payload held in RAM, including payloads queued
+	// for or being written to disk. A payload must fit HostBytes to be kept,
+	// even when DiskBytes is larger.
+	//
 	// Host is the process-level ledger shared by every model's tier. Bytes
 	// held in RAM, including payloads still being written to disk, are
 	// charged to it until the write returns. Nil uses a private, unlimited
@@ -360,12 +364,17 @@ func (t *Tier) put(r *offloaded, s State) {
 	if r.elem == nil {
 		return // forgotten, expired or closed while copying
 	}
-	if reject || !t.fitLocked(r, size) || !t.chargeLocked(r, size) {
+	// Refuse before touching other entries when only in-flight writes would
+	// be left holding RAM: nothing is evicted or deduplicated for a payload
+	// that cannot be kept.
+	if reject || !t.canFitLocked(r, size) {
 		t.stats.Rejected++
 		t.removeLocked(r)
 		return
 	}
-	// A prefix entry whose tokens this one extends is redundant.
+	// A prefix entry whose tokens this one extends is redundant. Drop it
+	// before making room, so its bytes count toward the new payload instead
+	// of an unrelated entry being evicted.
 	if r.handle == "" {
 		for el := t.lru.Front(); el != nil; {
 			next := el.Next()
@@ -381,6 +390,11 @@ func (t *Tier) put(r *offloaded, s State) {
 			}
 			el = next
 		}
+	}
+	if !t.fitLocked(r, size) || !t.chargeLocked(r, size) {
+		t.stats.Rejected++
+		t.removeLocked(r)
+		return
 	}
 	r.tokens, r.data, r.size, r.sum, r.at = tokens, data, size, sum, inHost
 	r.charged = true
@@ -416,6 +430,23 @@ func (t *Tier) fitLocked(self *offloaded, size int64) bool {
 	return true
 }
 
+// canFitLocked reports whether fitLocked can make room for size bytes:
+// every entry other than self except in-flight writes can be released.
+func (t *Tier) canFitLocked(self *offloaded, size int64) bool {
+	held := t.stats.HostBytes
+	for el := t.lru.Front(); el != nil; el = el.Next() {
+		if r := el.Value.(*offloaded); r != self && releasable(r) {
+			held -= r.size
+		}
+	}
+	return held+size <= t.cfg.HostBytes
+}
+
+// releasable reports whether removing r frees its host RAM at once.
+func releasable(r *offloaded) bool {
+	return r.at == inHost || r.at == writing && !r.inflight
+}
+
 // chargeLocked reserves size bytes in the process ledger, evicting this
 // tier's oldest RAM entries if the shared limit is reached.
 func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
@@ -433,7 +464,7 @@ func (t *Tier) chargeLocked(self *offloaded, size int64) bool {
 // is never chosen. It reports whether an entry was evicted.
 func (t *Tier) evictOldestRAMLocked(self *offloaded) bool {
 	for el := t.lru.Back(); el != nil; el = el.Prev() {
-		if r := el.Value.(*offloaded); r != self && (r.at == inHost || r.at == writing && !r.inflight) {
+		if r := el.Value.(*offloaded); r != self && releasable(r) {
 			t.stats.Evictions++
 			t.removeLocked(r)
 			return true
