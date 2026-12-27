@@ -189,7 +189,7 @@ func OpenProcessEngine(ref ModelRef, backend, library string, context int) (*Pro
 		return nil, err
 	}
 	modelInfo := rt.ModelInfo()
-	engineName, engineVersion := opts.Backend, ""
+	engineName, engineVersion := opts.Backend, "unknown"
 	if opts.Backend == "llama" {
 		engineVersion = engineversion.Llama(library, llama.LlamaCPPVersion)
 	}
