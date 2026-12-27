@@ -3,9 +3,12 @@ package tokenizer
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // TestAddedTokenBounds rejects added tokens longer than the trie cap, which
@@ -108,7 +111,7 @@ func TestGGUFRejectsDeclaredArrayBeyondInput(t *testing.T) {
 	b = binary.LittleEndian.AppendUint32(b, 8) // string elements
 	b = binary.LittleEndian.AppendUint64(b, maxGGUFArray)
 	_, err := LoadGGUFBytes(b)
-	if err == nil || !strings.Contains(err.Error(), "exceeds the remaining") {
+	if !errors.Is(err, gguf.ErrFormat) || !strings.Contains(err.Error(), "more bytes than remain") {
 		t.Fatalf("truncated declared array: %v", err)
 	}
 }
@@ -119,5 +122,24 @@ func TestTiktokenRankBounds(t *testing.T) {
 	raw := fmt.Sprintf("YQ== %d\n", maxTokenID+1)
 	if _, err := parseTiktoken([]byte(raw), ""); err == nil {
 		t.Fatal("rank above maxTokenID was accepted")
+	}
+}
+
+// TestGGUFMetadataPrefixLoads keeps LoadGGUFBytes working on a slice that
+// ends after the metadata, before the tensor table it declares.
+func TestGGUFMetadataPrefixLoads(t *testing.T) {
+	tokens := []string{"<unk>", "<s>", "</s>", "a", "b"}
+	blob := writeGGUF(
+		kvString(keyModel, "gpt2"),
+		kvStringArray(keyTokens, tokens),
+		kvStringArray(keyMerges, []string{"a b"}),
+	)
+	binary.LittleEndian.PutUint64(blob[8:], 3) // three tensors, none present
+	tok, err := LoadGGUFBytes(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Size() != len(tokens) {
+		t.Fatalf("size = %d", tok.Size())
 	}
 }

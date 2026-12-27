@@ -2,12 +2,14 @@ package tokenizer
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"reflect"
 	"strings"
+
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // GGUF metadata keys used by the tokenizer loaders.
@@ -84,275 +86,23 @@ func (m *ggufMeta) uint(key string) (uint64, bool) {
 }
 
 const (
-	maxGGUFString  = 16 << 20
-	maxGGUFArray   = 1 << 22
-	maxGGUFTotal   = 512 << 20
-	maxSkipElems   = 1 << 28
-	ggufMaxNesting = 8
+	maxGGUFString = 16 << 20
+	maxGGUFArray  = 1 << 22
+	maxGGUFTotal  = 512 << 20
 )
 
-// skipValue skips one GGUF metadata value of the given type.
-func skipValue(r io.Reader, vtype uint32, depth int) error {
-	switch vtype {
-	case 0, 1, 7:
-		return discardN(r, 1)
-	case 2, 3:
-		return discardN(r, 2)
-	case 4, 5, 6:
-		return discardN(r, 4)
-	case 8:
-		n, err := readU64(r)
-		if err != nil {
-			return err
-		}
-		if n > maxGGUFString*16 {
-			return fmt.Errorf("GGUF string length %d is out of range", n)
-		}
-		return discardN(r, int64(n))
-	case 10, 11, 12:
-		return discardN(r, 8)
-	case 9:
-		if depth >= ggufMaxNesting {
-			return fmt.Errorf("GGUF metadata arrays nest too deeply")
-		}
-		elemType, err := readU32(r)
-		if err != nil {
-			return err
-		}
-		count, err := readU64(r)
-		if err != nil {
-			return err
-		}
-		if count > maxSkipElems {
-			return fmt.Errorf("GGUF array length %d is out of range", count)
-		}
-		switch elemType {
-		case 0, 1, 7:
-			return discardN(r, int64(count))
-		case 2, 3:
-			return discardN(r, int64(count)*2)
-		case 4, 5, 6:
-			return discardN(r, int64(count)*4)
-		case 10, 11, 12:
-			return discardN(r, int64(count)*8)
-		case 8:
-			for range count {
-				n, err := readU64(r)
-				if err != nil {
-					return err
-				}
-				if n > maxGGUFString*16 {
-					return fmt.Errorf("GGUF string length %d is out of range", n)
-				}
-				if err := discardN(r, int64(n)); err != nil {
-					return err
-				}
-			}
-			return nil
-		case 9:
-			for range count {
-				if err := skipValue(r, 9, depth+1); err != nil {
-					return err
-				}
-			}
-			return nil
-		default:
-			return fmt.Errorf("unknown GGUF array element type %d", elemType)
-		}
-	default:
-		return fmt.Errorf("unknown GGUF value type %d", vtype)
-	}
-}
-
-func discardN(r io.Reader, n int64) error {
-	_, err := io.CopyN(io.Discard, r, n)
-	return err
-}
-
-func readU32(r io.Reader) (uint32, error) {
-	var b [4]byte
-	if _, err := io.ReadFull(r, b[:]); err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint32(b[:]), nil
-}
-
-func readU64(r io.Reader) (uint64, error) {
-	var b [8]byte
-	if _, err := io.ReadFull(r, b[:]); err != nil {
-		return 0, err
-	}
-	return binary.LittleEndian.Uint64(b[:]), nil
-}
-
-func readGGUFString(r io.Reader, limit uint64) (string, error) {
-	n, err := readU64(r)
-	if err != nil {
-		return "", err
-	}
-	if n > limit {
-		return "", fmt.Errorf("GGUF string length %d exceeds %d", n, limit)
-	}
-	if n == 0 {
-		return "", nil
-	}
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return "", err
-	}
-	return string(buf), nil
-}
-
-func readFixed(r io.Reader, n int) ([]byte, error) {
-	buf := make([]byte, n)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
-	}
-	return buf, nil
-}
-
-// readUintValue reads a GGUF scalar integer or bool as uint64.
-func readUintValue(r io.Reader, vtype uint32) (uint64, error) {
-	switch vtype {
-	case 0, 7:
-		b, err := readFixed(r, 1)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(b[0]), nil
-	case 1:
-		b, err := readFixed(r, 1)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(int64(int8(b[0]))), nil
-	case 2:
-		b, err := readFixed(r, 2)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(binary.LittleEndian.Uint16(b)), nil
-	case 3:
-		b, err := readFixed(r, 2)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(int64(int16(binary.LittleEndian.Uint16(b)))), nil
-	case 4:
-		b, err := readFixed(r, 4)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(binary.LittleEndian.Uint32(b)), nil
-	case 5:
-		b, err := readFixed(r, 4)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(int64(int32(binary.LittleEndian.Uint32(b)))), nil
-	case 10:
-		return readU64(r)
-	case 11:
-		v, err := readU64(r)
-		if err != nil {
-			return 0, err
-		}
-		return uint64(int64(v)), nil
-	}
-	return 0, fmt.Errorf("GGUF key expects an integer, got value type %d", vtype)
-}
-
-func readInt32Value(r io.Reader, vtype uint32) (int32, error) {
-	v, err := readUintValue(r, vtype)
-	if err != nil {
-		return 0, err
-	}
-	if int64(v) < -1<<31 || int64(v) > 1<<31-1 {
-		return 0, fmt.Errorf("GGUF integer %d is outside int32 range", int64(v))
-	}
-	return int32(int64(v)), nil
-}
-
-func readFloatValue(r io.Reader, vtype uint32) (float32, error) {
-	b, err := readFixed(r, 4)
-	if err != nil {
-		return 0, err
-	}
-	return math.Float32frombits(binary.LittleEndian.Uint32(b)), nil
-}
-
-// remainingBytes reports how many bytes the reader still holds, when it can
-// tell (bytes.Reader or an opened file). It lets a declared array length be
-// checked against the real input before allocating its slice.
-func remainingBytes(r io.Reader) (int64, bool) {
-	switch v := r.(type) {
-	case interface{ Len() int }:
-		return int64(v.Len()), true
-	case *os.File:
-		st, err := v.Stat()
-		if err != nil {
-			return 0, false
-		}
-		cur, err := v.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return 0, false
-		}
-		return st.Size() - cur, true
-	}
-	return 0, false
-}
-
-// ggufElemMinBytes is the smallest encoded element size for a GGUF value type,
-// or 0 when the type is unsupported in an integer/float array.
-func ggufElemMinBytes(vtype uint32) int64 {
-	switch vtype {
-	case 0, 1, 7:
-		return 1
-	case 2, 3:
-		return 2
-	case 4, 5, 6:
-		return 4
-	case 10, 11, 12:
-		return 8
-	}
-	return 0
-}
-
-func checkGGUFArrayFits(r io.Reader, key string, count uint64, minElem int64) error {
-	if minElem <= 0 {
-		return fmt.Errorf("GGUF key %q: unsupported array element size", key)
-	}
-	if rem, ok := remainingBytes(r); ok && count > uint64(rem/minElem) {
-		return fmt.Errorf("GGUF key %q: array length %d exceeds the remaining %d bytes", key, count, rem)
-	}
-	return nil
-}
-
-func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
-	var magic [4]byte
-	if _, err := io.ReadFull(r, magic[:]); err != nil {
-		return nil, err
-	}
-	if string(magic[:]) != "GGUF" {
-		return nil, fmt.Errorf("missing GGUF magic")
-	}
-	version, err := readU32(r)
+// readGGUFMeta reads the tokenizer keys of a GGUF metadata section from r
+// (size bytes in total, at most limit read) through the shared gguf reader;
+// other values are skipped without being decoded, and the tensor table is
+// not read. The array caps apply after decoding; limit bounds allocation.
+func readGGUFMeta(r io.Reader, size, limit int64) (*ggufMeta, error) {
+	g, err := gguf.Read(r, size, gguf.Options{
+		Limit:        limit,
+		MetadataOnly: true,
+		Keep:         func(k string) bool { return wantFor(k) != wantSkip },
+	})
 	if err != nil {
 		return nil, err
-	}
-	if version < 2 || version > 3 {
-		return nil, fmt.Errorf("unsupported GGUF version %d", version)
-	}
-	_, err = readU64(r) // tensor count
-	if err != nil {
-		return nil, err
-	}
-	kvCount, err := readU64(r)
-	if err != nil {
-		return nil, err
-	}
-	if kvCount > 1<<20 {
-		return nil, fmt.Errorf("GGUF metadata entry count %d is out of range", kvCount)
 	}
 	m := &ggufMeta{
 		strs:        map[string]string{},
@@ -363,153 +113,127 @@ func readGGUFMeta(r io.Reader) (*ggufMeta, error) {
 		present:     map[string]bool{},
 	}
 	total := 0
-	for range kvCount {
-		key, err := readGGUFString(r, 1<<16)
-		if err != nil {
-			return nil, err
-		}
-		vtype, err := readU32(r)
-		if err != nil {
-			return nil, err
-		}
-		want := wantFor(key)
-		if want == wantSkip {
-			if err := skipValue(r, vtype, 0); err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
+	// File order keeps the first reported error stable.
+	for _, key := range g.Keys {
+		v, kept := g.Metadata[key]
+		if !kept {
 			continue
 		}
 		m.present[key] = true
-		switch want {
+		switch wantFor(key) {
 		case wantString:
-			if vtype != 8 {
-				return nil, fmt.Errorf("GGUF key %q: expected string, got type %d", key, vtype)
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("GGUF key %q: expected string, got %T", key, v)
 			}
-			s, err := readGGUFString(r, maxGGUFString)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
+			if len(s) > maxGGUFString {
+				return nil, fmt.Errorf("GGUF key %q: string length %d exceeds %d", key, len(s), maxGGUFString)
 			}
 			m.strs[key] = s
 		case wantInt:
-			v, err := readUintValue(r, vtype)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
+			u, ok := intBits(v)
+			if !ok {
+				return nil, fmt.Errorf("GGUF key %q: expected an integer, got %T", key, v)
 			}
-			m.uints[key] = v
+			m.uints[key] = u
 		case wantStringArray:
-			if vtype != 9 {
-				return nil, fmt.Errorf("GGUF key %q: expected array, got type %d", key, vtype)
+			arr, ok := v.([]string)
+			if !ok {
+				return nil, fmt.Errorf("GGUF key %q: expected string array, got %T", key, v)
 			}
-			elemType, err := readU32(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
+			if len(arr) > maxGGUFArray {
+				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, len(arr))
 			}
-			if elemType != 8 {
-				return nil, fmt.Errorf("GGUF key %q: expected string array, got element type %d", key, elemType)
-			}
-			count, err := readU64(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
-			if count > maxGGUFArray {
-				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
-			}
-			// Every element carries at least an 8-byte length prefix.
-			if err := checkGGUFArrayFits(r, key, count, 8); err != nil {
-				return nil, err
-			}
-			limit := uint64(maxGGUFString)
+			limit := maxGGUFString
 			if key == keyTokens || key == keyMerges {
 				limit = 1 << 20
 			}
-			out := make([]string, count)
-			for i := range out {
-				s, err := readGGUFString(r, limit)
-				if err != nil {
-					return nil, fmt.Errorf("GGUF key %q[%d]: %w", key, i, err)
+			for i, s := range arr {
+				if len(s) > limit {
+					return nil, fmt.Errorf("GGUF key %q[%d]: string length %d exceeds %d", key, i, len(s), limit)
 				}
 				total += len(s)
 				if total > maxGGUFTotal {
 					return nil, fmt.Errorf("GGUF tokenizer metadata exceeds %d bytes", maxGGUFTotal)
 				}
-				out[i] = s
 			}
-			m.strArrays[key] = out
+			m.strArrays[key] = arr
 		case wantIntArray:
-			if vtype != 9 {
-				return nil, fmt.Errorf("GGUF key %q: expected array, got type %d", key, vtype)
-			}
-			elemType, err := readU32(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
-			count, err := readU64(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
-			if count > maxGGUFArray {
-				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
-			}
-			if err := checkGGUFArrayFits(r, key, count, ggufElemMinBytes(elemType)); err != nil {
-				return nil, err
-			}
-			out := make([]int32, count)
-			for i := range out {
-				v, err := readInt32Value(r, elemType)
-				if err != nil {
-					return nil, fmt.Errorf("GGUF key %q[%d]: %w", key, i, err)
+			if x, ok := v.([]int32); ok {
+				if len(x) > maxGGUFArray {
+					return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, len(x))
 				}
-				out[i] = v
+				m.intArrays[key] = x
+				continue
+			}
+			rv := reflect.ValueOf(v)
+			if rv.Kind() != reflect.Slice {
+				return nil, fmt.Errorf("GGUF key %q: expected integer array, got %T", key, v)
+			}
+			if rv.Len() > maxGGUFArray {
+				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, rv.Len())
+			}
+			out := make([]int32, rv.Len())
+			for i := range out {
+				u, ok := intBits(rv.Index(i).Interface())
+				if !ok {
+					return nil, fmt.Errorf("GGUF key %q: expected integer array, got %T", key, v)
+				}
+				if n := int64(u); n < math.MinInt32 || n > math.MaxInt32 {
+					return nil, fmt.Errorf("GGUF key %q[%d]: GGUF integer %d is outside int32 range", key, i, n)
+				}
+				out[i] = int32(int64(u))
 			}
 			m.intArrays[key] = out
 		case wantFloatArray:
-			if vtype != 9 {
-				return nil, fmt.Errorf("GGUF key %q: expected array, got type %d", key, vtype)
-			}
-			elemType, err := readU32(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
-			count, err := readU64(r)
-			if err != nil {
-				return nil, fmt.Errorf("GGUF key %q: %w", key, err)
-			}
-			if count > maxGGUFArray {
-				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, count)
-			}
-			if elemType != 6 && elemType != 12 {
-				return nil, fmt.Errorf("GGUF key %q: expected float array, got element type %d", key, elemType)
-			}
-			minElem := int64(4)
-			if elemType == 12 {
-				minElem = 8
-			}
-			if err := checkGGUFArrayFits(r, key, count, minElem); err != nil {
-				return nil, err
-			}
-			out := make([]float32, count)
-			for i := range out {
-				switch elemType {
-				case 6:
-					v, err := readFloatValue(r, elemType)
-					if err != nil {
-						return nil, fmt.Errorf("GGUF key %q[%d]: %w", key, i, err)
-					}
-					out[i] = v
-				case 12:
-					b, err := readFixed(r, 8)
-					if err != nil {
-						return nil, fmt.Errorf("GGUF key %q[%d]: %w", key, i, err)
-					}
-					out[i] = float32(math.Float64frombits(binary.LittleEndian.Uint64(b)))
-				default:
-					return nil, fmt.Errorf("GGUF key %q: expected float array, got element type %d", key, elemType)
+			var out []float32
+			switch x := v.(type) {
+			case []float32:
+				out = x
+			case []float64:
+				out = make([]float32, len(x))
+				for i, f := range x {
+					out[i] = float32(f)
 				}
+			default:
+				return nil, fmt.Errorf("GGUF key %q: expected float array, got %T", key, v)
+			}
+			if len(out) > maxGGUFArray {
+				return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, len(out))
 			}
 			m.floatArrays[key] = out
 		}
 	}
 	return m, nil
+}
+
+// intBits reads an integer or bool scalar as uint64; signed values keep
+// their two's-complement bits.
+func intBits(v any) (uint64, bool) {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	case uint8:
+		return uint64(x), true
+	case uint16:
+		return uint64(x), true
+	case uint32:
+		return uint64(x), true
+	case uint64:
+		return x, true
+	case int8:
+		return uint64(int64(x)), true
+	case int16:
+		return uint64(int64(x)), true
+	case int32:
+		return uint64(int64(x)), true
+	case int64:
+		return uint64(x), true
+	}
+	return 0, false
 }
 
 // LoadGGUF reads a .gguf file's embedded tokenizer metadata without mapping or
@@ -520,12 +244,14 @@ func LoadGGUF(path string) (*Tokenizer, error) {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil {
+	st, err := f.Stat()
+	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
-	} else if !st.Mode().IsRegular() {
+	}
+	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %s is not a regular file", path)
 	}
-	meta, err := readGGUFMeta(f)
+	meta, err := readGGUFMeta(f, st.Size(), maxGGUFTotal)
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
 	}
@@ -538,7 +264,7 @@ func LoadGGUF(path string) (*Tokenizer, error) {
 
 // LoadGGUFBytes loads the tokenizer from an in-memory GGUF header slice.
 func LoadGGUFBytes(raw []byte) (*Tokenizer, error) {
-	meta, err := readGGUFMeta(bytes.NewReader(raw))
+	meta, err := readGGUFMeta(bytes.NewReader(raw), int64(len(raw)), int64(len(raw)))
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUFBytes: %w", err)
 	}

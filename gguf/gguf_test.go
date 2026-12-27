@@ -146,6 +146,26 @@ func TestKeepSkipsValues(t *testing.T) {
 	}
 }
 
+func TestMetadataOnly(t *testing.T) {
+	raw := build(sampleKVs(), sampleTensors(), 0)
+	full, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cut inside the tensor table: a full parse fails, metadata-only succeeds.
+	cut := raw[:full.HeaderSize-10]
+	if _, err := Parse(cut); err == nil {
+		t.Fatal("truncated tensor table accepted")
+	}
+	f, err := Read(bytes.NewReader(cut), int64(len(cut)), Options{MetadataOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Tensors) != 0 || f.DataOffset != 0 || !reflect.DeepEqual(f.Metadata, full.Metadata) {
+		t.Fatalf("metadata-only = %+v", f)
+	}
+}
+
 func TestRejects(t *testing.T) {
 	base := func(kvs []kv, ts []tensor) []byte { return build(kvs, ts, 0) }
 	cases := map[string][]byte{

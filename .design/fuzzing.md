@@ -55,7 +55,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 
 - 用 `*` 做字符串重复或数值乘法的模板会被拒绝。常见聊天模板不用乘法，已知格式在编译 Jinja 之前就由 GoInfer 检测接管。确实需要乘法的模型可以改用 llama.cpp 内置模板（`-llama-template`）或 raw 模式。
 - gonja 的求值器无法挂钩，因此单个表达式仍能拼出最多 257 份不超过 `MaxBytes` 的值，`list.append` 和对很多条消息的嵌套循环也只受渲染输出和 range 预算间接约束。这种病态模板仍可能占用较多内存或 CPU，但已不能从几个字节放大到耗尽内存。模板来自运维选择的文件，严格模式（`-pinned-only`）只接受内置摘要。彻底解决需要给求值器加步数和大小预算，这超出本次范围。
-- GGUF 头由自持 [gguf](../gguf/doc.go) 包解析（取代 aikit `gguf`，2026-12-27）；`FuzzParse` 首次运行 45 秒约 1080 万次执行无失败。分词器加载仍有独立的 GGUF 流式读取（`tokenizer/gguf.go`）。
+- GGUF 头由自持 [gguf](../gguf/doc.go) 包解析（取代 aikit `gguf`，2026-12-27）；`FuzzParse` 首次运行 45 秒约 1080 万次执行无失败。分词器的 GGUF 加载也经 `gguf.Read`，仓库内只剩这一个 GGUF 解析器。
 
 ## 运行方法
 
