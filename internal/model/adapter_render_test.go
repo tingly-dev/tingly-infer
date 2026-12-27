@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/townsendmerino/goinfer/chat"
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 )
 
 // qwen3TestTemplate carries the fingerprints GoInfer's detectors use for the

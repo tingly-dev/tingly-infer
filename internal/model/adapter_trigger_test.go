@@ -3,7 +3,7 @@ package model
 import (
 	"testing"
 
-	"github.com/townsendmerino/goinfer/chat"
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 )
 
 // The lazy grammar keys on the literal that opens the template's tool call;

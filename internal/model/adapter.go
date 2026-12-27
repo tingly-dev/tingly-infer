@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 // Component roles name the files a model descriptor declares. The projector
@@ -193,8 +193,8 @@ func (m *Spec) captureQwen3OffSuffix() {
 	if m.Adapter != "qwen3" || m.PreTokenizer != "qwen2" || m.Format == nil {
 		return
 	}
-	on := chatSegments(m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil))
-	off := chatSegments(m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil))
+	on := m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil)
+	off := m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil)
 	if len(off) <= len(on) || segmentText(off[:len(on)]) != segmentText(on) {
 		return
 	}
@@ -249,16 +249,16 @@ func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*
 
 // RenderPrompt renders system and turns with the adapter's history rule. Most
 // templates render themselves; Qwen3 with thinking off does not, because
-// GoInfer's structured template writes an empty <think> block on every
-// assistant history turn to keep the KV prefix stable across turns
-// (goinfer/chat/history.go, HistQwen3). Qwen3's own HF template renders history
+// the structured template writes an empty <think> block on every assistant
+// history turn to keep the KV prefix stable across turns (internal/chat,
+// histQwen3). Qwen3's own HF template renders history
 // turns plain and writes the closed block only on the generation prompt. Render
 // that history with the template's thinking-on rule, which keeps a turn's
 // reasoning and the conditional newline before a replayed tool call, then
 // append the template's own thinking-off suffix captured at load time.
 func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
 	segments := m.renderPrompt(t, system, turns, tools)
-	// Both ChatML families share toolwire.RenderChatML's non-history branch.
+	// Both ChatML families share the ChatML tool renderer's non-history branch.
 	if t != nil && (t.Name() == "chatml" || t.Name() == "mellum2") {
 		segments = dropEmptyToolCallNewline(segments)
 	}
@@ -273,28 +273,14 @@ func (m Spec) renderPrompt(t *chat.Template, system string, turns []chat.Turn, t
 	// writes the scaffold inside that turn; our request validation does not
 	// accept one, and the structured template already matches it.
 	if len(m.qwen3OffSuffix) == 0 || t.ThinkMode() != chat.ThinkOff || trailingAssistant(turns) {
-		return chatSegments(t.RenderToolsSegments(system, turns, tools))
+		return t.RenderToolsSegments(system, turns, tools)
 	}
-	segments := chatSegments(t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools))
+	segments := t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools)
 	return append(segments, m.qwen3OffSuffix...)
 }
 
-// chatSegments converts goinfer's template segments into this module's
-// tokenizer segments so the rest of the pipeline does not depend on the
-// upstream segment type.
-func chatSegments(in []chat.Segment) []tokenizer.Segment {
-	if in == nil {
-		return nil
-	}
-	out := make([]tokenizer.Segment, len(in))
-	for i, s := range in {
-		out[i] = tokenizer.Segment{Text: s.Text, Special: s.Special}
-	}
-	return out
-}
-
 // dropEmptyToolCallNewline removes one newline the ChatML tool renderer writes
-// twice. In goinfer v0.27 toolwire.RenderChatML, the non-history branch emits
+// twice: in its non-history branch (internal/chat, ported from goinfer v0.27) it emits
 // "<|im_start|>assistant\n" and then "\n<tool_call>", so an assistant turn with
 // no content gains a blank line. The HF templates (Qwen2.5, Qwen3) and
 // llama.cpp write the role newline only when the turn has content, and the

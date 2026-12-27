@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 func prunePlan(t *testing.T, defs ...contracts.Tool) toolPlan {

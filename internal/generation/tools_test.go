@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/server"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 func weatherPlan(t *testing.T) toolPlan {

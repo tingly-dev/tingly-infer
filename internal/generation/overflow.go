@@ -3,8 +3,8 @@ package generation
 import (
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 // splitRounds groups turns into complete rounds. A round starts at a user turn

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 // Options selects at most one override. Zero values prefer embedded metadata.
@@ -128,7 +128,7 @@ func Discover(path, embedded string, o Options) (Source, error) {
 	return Source{Kind: "builtin"}, nil
 }
 
-// Select preserves GoInfer's structured tool and reasoning templates. Explicit
+// Select prefers internal/chat's structured tool and reasoning templates. Explicit
 // files always execute their own formatting even if they contain known markers.
 func Select(src Source, tok *tokenizer.Tokenizer, structured bool) (*chat.Template, *Program, error) {
 	switch src.Kind {

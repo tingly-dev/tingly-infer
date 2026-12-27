@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
@@ -19,7 +20,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/chat"
 )
 
 // Part is one ordered piece of a rendered prompt. Exactly one of Text, Image
@@ -264,7 +264,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	// One prompt, one renderer: the same choice drives BOS handling and the
 	// trace record. A media prompt may use the checkpoint's own native
 	// template even when the text adapter is a Go structured template.
-	renderer := "goinfer"
+	renderer := "chat"
 	switch {
 	case opt.Raw:
 		renderer = "raw"
