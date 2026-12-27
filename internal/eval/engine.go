@@ -161,7 +161,9 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 		if !libraryPathAvailable(library) {
 			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("stable-diffusion.cpp library %q is not available", library)}
 		}
-		rt, err := infer.OpenImage(infer.ImageModel{Diffusion: ref.Path, Library: library}, infer.CPUOptions{})
+		// A supervised worker keeps sd.cpp's ggml out of this process, so an
+		// image suite can run after llama.cpp suites in the same eval run.
+		rt, err := infer.OpenImage(infer.ImageModel{Diffusion: ref.Path, Library: library}, infer.CPUOptions{Isolation: &infer.Isolation{}})
 		if err != nil {
 			return nil, err
 		}
