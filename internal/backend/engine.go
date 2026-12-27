@@ -28,8 +28,8 @@ type AdapterInfo struct {
 // Config carries only the resolved execution settings. Queue, policy and
 // cache lifetimes stay with the runtime.
 type Config struct {
-	DeviceWeightMiB                         uint64 // partial offload estimate, zero charges the entire file
-	Backend, Quant, Library, Devices, Split string
+	DeviceWeightMiB                  uint64 // partial offload estimate, zero charges the entire file
+	Backend, Library, Devices, Split string
 	// Projector is the trusted mmproj GGUF that enables llama.cpp vision.
 	Projector string
 	SplitMode string // "", "layer", "row" or "tensor" for multiple devices

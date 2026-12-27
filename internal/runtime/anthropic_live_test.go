@@ -28,10 +28,7 @@ func TestThinkingBudgetLive(t *testing.T) {
 			if path == "" {
 				t.Skip("set " + key)
 			}
-			m, err := OpenCPU(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			m := openLlama(t, path, CPUOptions{})
 			defer m.Close()
 			if !m.Capabilities().Thinking {
 				t.Skip(m.ID() + " has no thinking mode")
@@ -48,7 +45,7 @@ func TestThinkingBudgetLive(t *testing.T) {
 					thinking += b.Thinking
 				}
 			}
-			ids, err := m.engine.Chat.Tokens.EncodeSegments([]tokenizer.Segment{{Text: thinking}}, false)
+			ids, err := m.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{{Text: thinking}}, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,10 +98,7 @@ func TestThinkingBlocksLive(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN3 to the official Qwen3-0.6B Q8_0 checkpoint")
 	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
 	if m.ID() != model.Qwen3ID {
 		t.Skip(m.ID() + " is not the pinned Qwen3-0.6B checkpoint")
@@ -143,7 +137,7 @@ func TestThinkingBlocksLive(t *testing.T) {
 	if strings.Contains(thinking, "think>") || strings.Contains(answer, "think>") {
 		t.Fatalf("control tags leaked: thinking %q answer %q", thinking, answer)
 	}
-	ids, err := m.engine.Chat.Tokens.EncodeSegments([]tokenizer.Segment{{Text: thinking}}, false)
+	ids, err := m.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{{Text: thinking}}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,8 +393,7 @@ func windowNotIn(s, avoid string, n, from int) string {
 }
 
 // TestCacheControlLive maps a system breakpoint on a real BPE tokenizer and
-// reuses it through the backend's prefix cache. Set TINGLY_QWEN, and YZMA_LIB
-// to also run llama.cpp:
+// reuses it through the llama.cpp prefix cache. Set TINGLY_QWEN and YZMA_LIB:
 //
 //	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13368/linux-amd64-cpu \
 //	go test -count=1 -v -run TestCacheControlLive ./internal/runtime
@@ -409,43 +402,13 @@ func TestCacheControlLive(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN")
 	}
-	backends := map[string]CPUOptions{
-		"goinfer": {PrefixSlots: 2},
-		"llama":   {PrefixSlots: 2, Backend: "llama", Library: os.Getenv("YZMA_LIB")},
-	}
-	for name, o := range backends {
-		t.Run(name, func(t *testing.T) {
-			if o.Backend == "llama" && o.Library == "" {
-				t.Skip("set YZMA_LIB to also run the llama.cpp backend")
-			}
-			cacheControlLive(t, path, o)
-		})
-	}
-}
-
-// openLive opens a real backend and returns its prefix pool. The CPU
-// constructor only builds the GoInfer engine; llama.cpp needs Open.
-func openLive(path string, o CPUOptions) (Backend, *cache.Pool, error) {
-	if o.backendName() == "llama" {
-		r, err := Open(path, o)
-		if err != nil {
-			return nil, nil, err
-		}
-		return r, r.ep.prefixes, nil
-	}
-	m, err := OpenCPUWithOptions(path, o)
-	if err != nil {
-		return nil, nil, err
-	}
-	return m, m.endpoint.prefixes, nil
+	cacheControlLive(t, path, CPUOptions{PrefixSlots: 2})
 }
 
 func cacheControlLive(t *testing.T, path string, o CPUOptions) {
-	m, prefixes, err := openLive(path, o)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, o)
 	defer m.Close()
+	prefixes := m.ep.prefixes
 	if prefixes == nil {
 		t.Fatal("backend has no prefix pool")
 	}

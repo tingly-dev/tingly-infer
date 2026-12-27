@@ -67,7 +67,6 @@ func TestMLXOptionValidation(t *testing.T) {
 		{name: "sessions", edit: func(o *CPUOptions) { o.Sessions = 1 }, want: "sessions=0"},
 		{name: "prefix", edit: func(o *CPUOptions) { o.PrefixSlots = 1 }, want: "prefix"},
 		{name: "kv", edit: func(o *CPUOptions) { o.KVType = "q8_0" }, want: "llama backend"},
-		{name: "quant", edit: func(o *CPUOptions) { o.Quant = "w4a8" }, want: "quantization"},
 		{name: "mmproj", edit: func(o *CPUOptions) { o.MMProj = filepath.Join(dir, "x.gguf") }, want: "projector"},
 		{name: "lora", edit: func(o *CPUOptions) {
 			o.Adapters = []backend.LoRA{{Name: "a", Path: "/a", SHA256: strings.Repeat("0", 64)}}

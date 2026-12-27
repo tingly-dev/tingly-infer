@@ -55,7 +55,7 @@ ChatOptions.Identity 是宿主填写的可信终端身份，包含 Tenant、User
 
 模板、工具定义、思考模式都经过实际分词。至少保留最后一个输入位置重算 logits。可复用长度达到 MinPrefixTokens（默认 16）才选取该条目，优先最长，相同长度时优先相同 SessionID。输入过短时直接跳过。无匹配时申请新槽，满时淘汰最久未使用的空闲项。命中后独占并更新该槽，旧分支不会另外保存。全部忙时使用普通路径。显存预算不足仍按原有准入规则拒绝。
 
-GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际命中计数。当前限支持序列回退的白名单模型。llama.cpp 租用的 KV 使用独立 context，计入显存预留，不参与共享批处理。Status.PrefixCache 仅报告配置、条目数、成功命中次数与累计实际复用与写入的输入 token。
+引擎使用相同选择逻辑，各自负责回退及实际命中计数。当前限支持序列回退的白名单模型。llama.cpp 租用的 KV 使用独立 context，计入显存预留，不参与共享批处理。Status.PrefixCache 仅报告配置、条目数、成功命中次数与累计实际复用与写入的输入 token。
 
 [池测试](../internal/cache/prefix_test.go)与[运行时测试](../internal/runtime/prefix_test.go) 覆盖阈值、无范围、同 ID 不同范围、跨会话、最长前缀、忙时绕过、过期、主动清理、取消以及显式会话优先。设置 TINGLY_QWEN 和 YZMA_LIB 后运行 `go test -count=1 -v -run '^TestPrefix' ./internal/cache ./internal/runtime`。
 
@@ -99,14 +99,14 @@ GoInfer CPU 和 llama.cpp 使用相同选择逻辑，各自负责回退及实际
 | --- | --- | --- |
 | 只扩大槽数 | 无新代码 | 受 8192 位置和显存上限约束，空闲槽占设备内存 |
 | 自写 KV 序列化 | 格式可控 | 需按架构处理布局，违背[引擎范围](packages.md) |
-| 引擎序列状态接口加主机/磁盘分层（选用） | llama.cpp 和 GoInfer 均已提供，格式由引擎校验 | 恢复需拷贝；拷贝与读写在锁外，写盘由后台协程完成 |
+| 引擎序列状态接口加主机/磁盘分层（选用） | llama.cpp 已提供（GoInfer 后端当时也提供，已删除），格式由引擎校验 | 恢复需拷贝；拷贝与读写在锁外，写盘由后台协程完成 |
 
 **选择**　[cache.Tier](../internal/cache/offload.go) 由每个模型的前缀池和显式会话池共享。只有容量淘汰和压力回收（`dropOldestIdleLocked`）会写入分层。TTL 过期、ForgetPrefixes、Forget 和取消仍直接销毁，并同步删除已卸载副本。条目保留原有空闲期限，卸载不会延长会话寿命。
 
 - 键与池相同：`owner` 摘要（前缀为 Scope 加[终端身份](#终端会话映射)，显式会话为凭据加身份）。前缀条目没有句柄，显式会话按原句柄和 owner 恢复，两类条目不会互相匹配。分层同时保存 Scope 摘要和三级身份摘要，ForgetPrefixes 与 ForgetIdentity 一并删除已卸载副本。
 - 前缀查找只在分层条目比所有空闲槽更长时才恢复，并要求达到 MinPrefixTokens。恢复的条目移出分层。恢复失败时若原空闲槽仍在则改用它，否则冷算。同一 owner 中被更长序列覆盖的条目直接删除。
 - llama.cpp 使用 `llama_state_seq_get_data` / `set_data`（自持绑定 `Context.StateSeqGetData` / `StateSeqSetData`），负载前缀为指纹摘要。运行时层的池、指纹、隔离键、预算、LRU 和指标共用，状态拷贝与写入由自持绑定完成。新 context 需要显存租约，不能在池锁内创建，所以恢复延迟到 decode 时写入，并用 `MemorySeqPosMax` 核对位置数。失败时清空序列冷算并计数。
-- GoInfer 使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
+- 已删除的 GoInfer 后端当时使用 `decoder.Session.Snapshot` 和 `Model.LoadSession`，指纹作为快照 ID，引擎检查几何、CRC 与模型身份，再逐个比较 token。引擎拒绝快照的状态（循环层、MLA、多模态）在淘汰时丢弃，计为 rejected。
 - 指纹为模型 SHA-256、后端、量化、设备、GPU 层数与切分、Context 的摘要。分层另存负载 SHA-256，磁盘文件头带指纹和负载摘要，读取时逐项核对。
 - 主机预算按字节 LRU。超出时先把最旧条目写盘，磁盘关闭或超出磁盘预算则淘汰。单个负载超过两层预算时不保存。磁盘目录须为绝对路径且权限 0700，每个模型在其中创建独立的 `kv-*` 子目录，文件 0600，Close 时整体删除，不跨进程复用。进程崩溃会留下该子目录，需由运维清理。
 
@@ -127,7 +127,7 @@ r, err := infer.Open(path, infer.CPUOptions{
 
 **主机内存账本**　分层占用的主机内存（含正在写盘的负载，即使条目已在写盘在途时被遗忘、恢复认领或淘汰）计入进程级 [memory.HostBudget](../internal/memory/host.go)，与设备显存账本并列。选择进程级共享账本而不是只报告，因为每模型的 `-kv-offload-mib` 相加可能超出机器内存。`-kv-offload-host-limit-mib`（Go API 为 `CPUOptions.OffloadHost`，`infer.NewHostBudget`）设定所有模型合计上限，0 表示只统计。账本已满时，分层先淘汰本模型最旧的内存条目，仍不够则拒绝本次卸载（计入 rejected），不会跨模型淘汰。未提供账本的运行时共用包内一个不限额账本。`kv_offload` 新增 pending_writes、writing_bytes、write_failures、unlink_failures、process_host_bytes 与 process_host_limit_bytes。
 
-**代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。
+**代价**　发起淘汰的请求仍要等自己的 Offload 拷贝完成，设备到主机的拷贝无法省去，但其他请求不再等待。拷贝期间被淘汰条目对前缀查找不可见，可能多一次冷算。写盘期间同一负载同时占内存与磁盘预算。主机层占进程 RAM，可由进程级账本限制，但不计入显存账本。磁盘文件与内存中的 KV 一样敏感，依赖目录权限保护，未加密。（已删除的 GoInfer CPU 的 KV 本就在主机内存，卸载只节省槽位。）
 
 **验证**　[分层测试](../internal/cache/offload_test.go)用假状态覆盖淘汰与恢复、范围隔离、优先空闲槽与更长前缀、覆盖去重、预算与拒绝、磁盘权限与清理、篡改文件冷算、指纹不符、显式会话句柄恢复与过期、压力回收、终端身份隔离与撤销。锁外拷贝由慢写盘不阻塞同模型请求、写盘中恢复取内存副本、写盘中遗忘删除文件、写盘在途时遗忘/恢复认领/淘汰/去重与 DropHost 仍保留主机账本计费、写盘在途移除期间新溢出不会额外淘汰已落盘缓存条目、删除磁盘文件（已落盘条目移除与写盘在途条目）不持分层锁阻塞认领与统计、unlink 临时失败重试与持续失败计数报告、拷贝期间池锁空闲且会话请求等待或遗忘生效、进程账本跨模型限额等测试覆盖，均在 `-race` 下运行。[运行时测试](../internal/runtime/offload_test.go)在设置 TINGLY_QWEN 和 YZMA_LIB 后，以单槽 694 token 提示比较冷算与恢复的贪心输出和耗时，覆盖自持绑定 `own` 的主机层、强制写盘和 GoInfer CPU。[对拍门禁](../benchmark/parity.yaml)的 `qwen25-offload` 把前缀 KV 拷出、关闭源上下文、恢复进新会话并重放尾部，要求恢复后的 logits 与基线逐位一致。结果记录在 [HISTORY](../HISTORY.md)。
 
@@ -191,7 +191,7 @@ flowchart LR
 
 **指标**　每个副本的 `ManagedStatus.Route` 与 `/metrics` 的 `tingly_infer_route_decisions_total{reason=cache_hit|least_loaded|affinity}` 统计成功选中的原因，`tingly_infer_route_saved_tokens_total` 累计命中路由预计复用的位置数（保留位置减一，最后一个位置仍需重算 logits）。这些是估计值：请求仍逐 token 核对，跨身份共享与 `cache_control` 语义不变。
 
-**验证**　[副本测试](../internal/runtime/replica_test.go)用确定性分词和真实前缀池跑两副本：交替的无关流量下缓存感知路由的命中率高于盲目最少租用；会话句柄仍固定；卸载或淘汰后不再命中；pin 权重生效。真实 Qwen2.5 0.5B Q8_0（GoInfer CPU、两副本、单前缀槽）的数字见 [HISTORY](../HISTORY.md)，设置 `TINGLY_QWEN` 后运行 `go test -run TestReplicaCacheLocalityLive ./internal/runtime`。混沌套件检查“每次命中估算的复用位置不超过一个上下文窗口”。
+**验证**　[副本测试](../internal/runtime/replica_test.go)用确定性分词和真实前缀池跑两副本：交替的无关流量下缓存感知路由的命中率高于盲目最少租用；会话句柄仍固定；卸载或淘汰后不再命中；pin 权重生效。真实 Qwen2.5 0.5B Q8_0（当时的 GoInfer CPU，现已删除；两副本、单前缀槽）的数字见 [HISTORY](../HISTORY.md)，设置 `TINGLY_QWEN` 后运行 `go test -run TestReplicaCacheLocalityLive ./internal/runtime`。混沌套件检查“每次命中估算的复用位置不超过一个上下文窗口”。
 
 ## 运维缓存管理
 

@@ -72,10 +72,7 @@ func TestParallelCheckpoint(t *testing.T) {
 	prompts := []string{"Write a story about a little rabbit.", "Write a story about a little kitten."}
 	var baseline [2]string
 	for _, batch := range []bool{false, true} {
-		m, err := OpenCPUWithOptions(path, CPUOptions{Parallel: 2, Batch: batch})
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := openLlama(t, path, CPUOptions{Parallel: 2, Batch: batch})
 		var group sync.WaitGroup
 		start := time.Now()
 		for i, prompt := range prompts {
@@ -92,8 +89,11 @@ func TestParallelCheckpoint(t *testing.T) {
 			})
 		}
 		group.Wait()
-		stats := m.engine.Model.CPUBatchStats()
-		t.Logf("batch=%v elapsed=%s steps=%d batched tokens=%d", batch, time.Since(start), stats.Steps, stats.StepTokens)
+		var calls, tokens uint64
+		if stats := m.Status().BatchStats; stats != nil {
+			calls, tokens = stats.Calls, stats.Tokens
+		}
+		t.Logf("batch=%v elapsed=%s calls=%d batched tokens=%d", batch, time.Since(start), calls, tokens)
 		if err := m.Close(); err != nil {
 			t.Fatal(err)
 		}

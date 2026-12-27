@@ -13,11 +13,11 @@ import (
 func (p *planner) planPerf() (PerfPlan, error) {
 	var pp PerfPlan
 	switch p.opts.Engine {
-	case EngineAuto, EngineCPU, EngineLlama, EngineMetal:
+	case EngineAuto, EngineLlama, EngineMetal:
 	case EngineSDCPP:
-		return pp, usagef("the performance track supports auto, cpu, llama or metal (not sdcpp); run quality image suites with --suite image")
+		return pp, usagef("the performance track supports auto, llama or metal (not sdcpp); run quality image suites with --suite image")
 	case EngineMLX:
-		return pp, usagef("--perf is for the cpu/llama performance track; ENGINE=mlx runs the MLX benchmark directly")
+		return pp, usagef("--perf is for the llama performance track; ENGINE=mlx runs the MLX benchmark directly")
 	default:
 		return pp, usagef("unknown engine %q", p.opts.Engine)
 	}
@@ -54,8 +54,9 @@ func (p *planner) planPerf() (PerfPlan, error) {
 	switch engine {
 	case EngineAuto, "":
 		// Keep the existing eval-perf auto behavior: use llama.cpp when a
-		// usable library is already installed, otherwise GoInfer CPU. Auto
-		// never installs a library just for the performance track.
+		// usable library is already installed, otherwise the track is
+		// unavailable (there is no pure-Go engine). Auto never installs a
+		// library just for the performance track.
 		found, perr := p.probeLlamaLibrary()
 		if perr != nil {
 			return pp, perr
@@ -64,11 +65,8 @@ func (p *planner) planPerf() (PerfPlan, error) {
 			engine, lib = EngineLlama, found
 			p.note("performance auto selected llama.cpp (%s)", found)
 		} else {
-			engine = EngineCPU
-			p.note("performance auto selected GoInfer CPU (no llama.cpp runtime installed)")
+			return pp, unavailable("performance needs the llama.cpp runtime and none is installed (run task llama:fetch or pass LIB=<dir>)")
 		}
-	case EngineCPU:
-		engine = EngineCPU
 	case EngineLlama, EngineMetal:
 		engine = EngineLlama
 		l, lerr := p.llamaLibrary()
@@ -78,12 +76,7 @@ func (p *planner) planPerf() (PerfPlan, error) {
 		lib = l
 	}
 
-	args := []string{"-model", ref.Path, "-engine", engine}
-	if engine == EngineLlama {
-		args = append(args, "-lib", lib)
-	} else {
-		args = append(args, "-lib", "none")
-	}
+	args := []string{"-model", ref.Path, "-engine", engine, "-lib", lib}
 	if ref.Catalog != "" {
 		args = append(args, "-name", ref.Catalog)
 	}

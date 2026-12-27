@@ -22,14 +22,14 @@ downloads). `eval:record`, `eval:report` and `check:eval` remain the focused
 baseline and CI commands.
 
 ```sh
-# Run every quality suite applicable on this host (GoInfer CPU, llama.cpp and
+# Run every quality suite applicable on this host (llama.cpp and
 # stable-diffusion.cpp are selected per suite; missing pinned assets are
 # prepared automatically into lib/, ~/.tingly-infer/models or the HF cache)
 task eval
 
 # Focused suites, quick smoke, explicit model, or a single engine variant
 task eval SUITE=smoke
-task eval SUITE=text,json,tools ENGINE=cpu
+task eval SUITE=text,json,tools PROFILE=cpu   # llama.cpp CPU build
 task eval MODEL=qwen2.5-0.5b
 task eval ENGINE=llama            # llama.cpp: Metal on macOS arm64, CPU elsewhere
 task eval ENGINE=metal            # explicit llama.cpp Metal profile (macOS arm64)
@@ -40,9 +40,9 @@ task eval ENGINE=mlx MLX_DEVICE=cpu
 # Compare, record, performance, reports, dry-run and offline
 task eval COMPARE=1 SUITE=text,json,tools MODEL=qwen2.5-0.5b
 task eval PERF=1                  # quality suites + local performance track
-task eval SUITE=perf ENGINE=cpu   # performance track only
+task eval SUITE=perf              # performance track only
 task eval REPORT=md               # also render the baseline comparison report
-task eval OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json SUITE=perf
+task eval OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json SUITE=perf
 task eval DRY_RUN=1               # print the resolved plan; download/run nothing
 task eval OFFLINE=1 PULL=0        # never download models or libraries
 task eval -- --suite smoke --model qwen2.5-0.5b --json .local/eval-smoke.json
@@ -69,7 +69,7 @@ Task variables map to flags; all are optional:
 | Variable | Default | Meaning |
 |---|---|---|
 | `SUITE` | `all` | Quality suites to run (`all`, comma-separated names, `perf` for the performance track only, or `none`) |
-| `ENGINE` | `auto` | `auto`, `cpu` (GoInfer CPU), `llama`, `metal` (llama.cpp Metal), `sdcpp` (image) or `mlx` (MLX Go-graph benchmark). Aliases `goinfer` are not used; `--backend cpu\|llama` remains a deprecated alias for `--engine` |
+| `ENGINE` | `auto` | `auto`, `llama`, `metal` (llama.cpp Metal), `sdcpp` (image) or `mlx` (MLX Go-graph benchmark). There is no pure-Go engine: run llama.cpp on CPU with `PROFILE=cpu` |
 | `MODEL` | per-suite catalog | Catalog name, GGUF path, `env:VAR` or env var name; without it each suite uses its `models.catalog` hint and performance uses the catalog default (`qwen2.5-0.5b`) |
 | `PERF` | `0` | `1` adds the local performance track after the quality suites |
 | `REPORT` | unset | `auto`, `table`, `md`, `csv` or `json`: after the run render the read-only baseline comparison report (same data as `eval:report`; `REPORT_OUT`, `REPORT_FILES` select a file and inputs) |
@@ -94,9 +94,9 @@ What the Go orchestrator resolves automatically:
 2. **Engines per suite (auto).** Suites with `kind: image` or an image catalog
    model use `sdcpp`; suites with an embedding/vision/audio catalog model,
    `kind: embed`, a projector/adapter hint or media blocks use `llama`; the
-   rest use GoInfer CPU (`cpu`). An explicit `ENGINE` applies only to
+   rest also use `llama`. An explicit `ENGINE` applies only to
    compatible suites; incompatible suites are skipped with a clear reason
-   (for example `suite needs the sdcpp engine (image case); requested ENGINE=cpu`).
+   (for example `suite needs the sdcpp engine (image case); requested ENGINE=llama`).
 3. **Models.** Catalog names resolve in this order: the suite's `models.env`
    hint when set to an existing file; `<TINGLY_INFER_DIR|~/.tingly-infer>/models/
    <name>/<dest>`; the local Hugging Face hub cache (offline); and, when
@@ -147,7 +147,7 @@ Flags:
 |---|---|
 | `--suite <names\|all\|perf\|none>` | Comma-separated suite names (or `.yaml` paths), `all` for every `*.yaml` in `--suite-dir`, `perf` for the performance track only (equivalent to `--perf` alone), or `none` |
 | `--model <name\|path>` | Catalog model name, GGUF path, `env:VAR` or an env var name; omitted means each suite's `models.catalog` (performance: catalog default `qwen2.5-0.5b`) |
-| `--engine auto\|cpu\|llama\|metal\|sdcpp\|mlx` | Engine selection; `auto` picks per suite/engine defaults (default). `cpu` = GoInfer CPU, `llama`/`metal` = llama.cpp, `sdcpp` = image, `mlx` = MLX Go-graph performance benchmark |
+| `--engine auto\|llama\|metal\|sdcpp\|mlx` | Engine selection; `auto` picks per suite/engine defaults (default). `llama`/`metal` = llama.cpp (use `--profile cpu` for the CPU build), `sdcpp` = image, `mlx` = MLX Go-graph performance benchmark |
 | `--profile cpu\|metal\|cuda\|amd` | llama.cpp build profile override (`metal` and `llama` auto-prefer Metal on macOS arm64) |
 | `--library <path>` | Explicit llama.cpp directory, stable-diffusion.cpp directory/file or MLX library path; `auto` detects/prepares, `none` disables |
 | `--pull[=false]` | Auto-prepare missing pinned models and runtime libraries (default true); `--pull=false` is read-only resolution |
@@ -169,8 +169,6 @@ Flags:
 | `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
 | `--verbose` | Print every case and its checks, and every comparison delta |
 | `-count N` | Repeat every case N times; a case passes only if every repetition passes (default 1) |
-| `--backend cpu\|llama` | Deprecated alias for `--engine cpu\|llama` (cannot be combined with `--engine`) |
-| `--quant <name>` | GoInfer quantization: `auto`, `w8a8`, `w4a8`, `w4a8-head4` |
 | `--context N` | Context window; 0 keeps the runtime default (2048) |
 | `--suite-dir <dir>` | Suite directory (default `eval/suites`) |
 | `--baseline-dir <dir>` | Baseline directory (default `eval/baselines`) |
@@ -308,9 +306,8 @@ is unset or empty the suite is **skipped** with a clear reason (exit 0,
 `"skipped": true` and `skip_reason` in the JSON); it is not a load error. A
 set variable pointing at a missing file is an explicit error. Adapters require
 the llama engine; `ENGINE=auto` selects `llama` for suites with an adapter or
-projector hint and prepares/uses the managed library, while an explicit
-`ENGINE=cpu` skips such suites with a reason. The raw CLI still accepts
-`--backend llama --library <dir>` (or `--library <dir>` with automatic
+projector hint and prepares/uses the managed library. The raw CLI accepts
+`--engine llama --library <dir>` (or `--library <dir>` with automatic
 selection).
 
 ### Case options
@@ -487,7 +484,7 @@ set.
 
 Baselines are committed at
 `eval/baselines/<suite>.<model>.<engine>-<version>.json`, for example
-`text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json` or
+`text.qwen2.5-0.5b.llama-b13368.json` or
 `embed.bge-small.llama-b13368.json`. Each file contains the score summary
 (passed/failed, per-tag counts, hard-check counts), per-case results with every
 check outcome and the output preview/hash, and a `fingerprint`:
@@ -498,13 +495,12 @@ check outcome and the output preview/hash, and a `fingerprint`:
   "model_family": "qwen2",
   "model_sha256": "ca59ca7f...",
   "quant": "Q8_0",
-  "engine": "goinfer-cpu",
-  "engine_version": "v0.27.0",
+  "engine": "llama",
+  "engine_version": "b13368",
   "go_version": "go1.27.4",
-  "module_version": "v0.27.0",
   "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
   "config": {
-    "mode": "in-process", "backend": "cpu", "compute_quant": "auto",
+    "mode": "in-process", "backend": "llama", "compute_quant": "gguf",
     "context": 2048, "count": 1, "default_temperature": 0,
     "default_seed": 42, "default_max_tokens": 64
   },
@@ -545,7 +541,6 @@ overwrites the previous result:
 
 | Engine | `engine_version` | Example filename |
 |---|---|---|
-| `goinfer-cpu` | GoInfer module version from the build (`go.mod`); `unknown` for a local source replace | `text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json` |
 | `llama` | llama.cpp release/build tag from the managed path `lib/<tag>/<target>`, else the binding pin | `embed.bge-small.llama-b13171.json`, `embed.bge-small.llama-b13368.json` |
 | `sdcpp` | stable-diffusion.cpp version/commit (or pinned release tag) | `image.sd-turbo.sdcpp-master-1247-bb5af6a.json` |
 | `http` | `unknown` (the worker API does not expose its engine version) | `cli_suite.served.http-unknown.json` |
@@ -577,7 +572,7 @@ file; they never rewrite it. If no baseline matches, the run fails and names
 the exact path it looked for.
 
 The committed baselines were migrated on 2026-12-18 to versioned filenames:
-the GoInfer CPU baselines record GoInfer `v0.27.0`, the earlier llama.cpp
+the earlier llama.cpp
 baselines record `b13171` (kept alongside the new `b13368` embed baseline), and
 the image baseline records stable-diffusion.cpp `master-1247-bb5af6a`.
 
@@ -588,7 +583,7 @@ as `fingerprint_warnings` in the JSON; they **never** block a comparison or
 change the exit code. The `date` is ignored when comparing.
 
 Missing-field warnings only apply to fields meaningful for the run kind:
-`quant` is required for GGUF text engines (`goinfer-cpu`, `llama`) but empty
+`quant` is required for GGUF text engines (`llama`) but empty
 `quant` is valid for image (`sdcpp`) and HTTP worker baselines, and for HTTP
 runs `model_sha256`/`quant` are optional local enrichment (compared only when
 both sides recorded a value). Image baselines therefore do not warn about an
@@ -633,8 +628,8 @@ task eval:report -- \
 
 # Two chosen quality baselines with clear labels
 task eval:report -- \
-  --files eval/baselines/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json,new/text.json \
-  --label before=eval/baselines/text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json \
+  --files eval/baselines/embed.bge-small.llama-b13368.json,new/embed.json \
+  --label before=eval/baselines/embed.bge-small.llama-b13368.json \
   --label after=new/text.json
 
 # Per-case pass/fail matrix (union of case ids, "-" when a baseline lacks a case)
@@ -725,10 +720,10 @@ The local performance track and the MLX Go-graph benchmark share the same
 unified entry and resolution:
 
 ```sh
-# Performance only on the auto-selected engine (llama.cpp when installed, else GoInfer CPU)
+# Performance only on llama.cpp (auto needs an installed library; there is no pure-Go engine)
 task eval SUITE=perf
-# Baseline GoInfer CPU performance and compare with a committed report
-task eval SUITE=perf ENGINE=cpu PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+# Run llama.cpp performance and compare with a committed report
+task eval SUITE=perf ENGINE=llama PERF_COMPARE=eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json
 # Quality suites plus performance in one command
 task eval PERF=1
 # MLX benchmark on macOS arm64 (GPU default, CPU reference optional)
@@ -756,11 +751,11 @@ editing old cases to move the score.
 
 | Suite | Cases | Models (baselines) | What it covers |
 |---|---|---|---|
-| `text` | 20 | `qwen2.5-0.5b` | zh/en QA, arithmetic, rewriting, instruction following |
-| `json` | 12 | `qwen2.5-0.5b` | schema-valid JSON with field value checks; `response_format` |
-| `tools` | 20 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, schema-validated arguments, malformed-schema rejection |
-| `smoke` | 4 | `qwen2.5-0.5b` | fast cross-suite subset used by `script/check eval` |
-| `thinking` | 20 | `qwen3-0.6b` | thinking on/off, reasoning budget enforcement, stop sequences |
+| `text` | 20 | (none yet) | zh/en QA, arithmetic, rewriting, instruction following |
+| `json` | 12 | (none yet) | schema-valid JSON with field value checks; `response_format` |
+| `tools` | 20 | (none yet) | single/multi tool calls, required/forced/auto modes, schema-validated arguments, malformed-schema rejection |
+| `smoke` | 4 | (none yet) | fast cross-suite subset used by `script/check eval` |
+| `thinking` | 20 | (none yet) | thinking on/off, reasoning budget enforcement, stop sequences |
 | `embed` | 9 | `bge-small` | embedding shape, determinism and pinned coordinates |
 | `lora` | 18 | `qwen2.5-0.5b` | LoRA adapter effect and scale-zero equivalence to the base model |
 | `vision` | 16 | `smolvlm-256m` | SmolVLM colour, shape and yes/no questions over tiny PNG fixtures |
@@ -768,13 +763,16 @@ editing old cases to move the score.
 | `image` | 8 | `sd-turbo` | SD-Turbo fixed-seed PNG hashes and output shape |
 | `ocr` | 8 | `glm-ocr`, `qwen3-vl-2b`, `qwen2.5-vl-3b` | GLM-OCR text, field and table extraction over committed PNG fixtures (general-vision and 3B alternatives retained) |
 
-Baselines recorded on the current machine cover every suite: GoInfer CPU
-(`goinfer-cpu-v0.27.0`) for `qwen2.5-0.5b` and `qwen3-0.6b`, llama.cpp for
-`bge-small` (`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA),
-`smolvlm-256m`, `lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b`
-(`llama-b13171` or `llama-b13368`), and stable-diffusion.cpp
-(`sdcpp-master-1247-bb5af6a`) for `sd-turbo`. SmolLM2-135M needs the llama
-backend and is not recorded with GoInfer CPU. See
+There is no pure-Go engine: every suite needs the llama.cpp or
+stable-diffusion.cpp library (CI and tests without native libraries use the
+vdevice simulator, which is a prediction and never produces quality
+baselines). Committed baselines currently cover llama.cpp for `bge-small`
+(`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA), `smolvlm-256m`,
+`lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b` (`llama-b13171` or
+`llama-b13368`), and stable-diffusion.cpp (`sdcpp-master-1247-bb5af6a`) for
+`sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` suites have no
+current baseline (the earlier ones were recorded with the removed GoInfer
+engine); they get a llama baseline on the next recorded run. See
 [`eval/suites/README.md`](suites/README.md) for per-suite env variables and
 assets.
 

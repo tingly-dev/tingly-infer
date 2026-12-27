@@ -59,10 +59,9 @@ func TestSuiteRecordGoldenWithFingerprint(t *testing.T) {
 	at := time.Date(2026, 12, 19, 2, 21, 0, 0, time.UTC)
 	fp := artifact.Build(artifact.BuildInput{
 		Model:          model,
-		Engine:         "goinfer-cpu",
-		EngineVersion:  "v0.27.0",
-		ModuleVersion:  "v0.27.0",
-		RuntimeVersion: "go1.27.4 goinfer=v0.27.0",
+		Engine:         "llama",
+		EngineVersion:  "b13171",
+		RuntimeVersion: "go1.27.4 llama.cpp=b13171",
 		GoVersion:      "go1.27.4",
 		Config: map[string]any{
 			"threads":    8,
@@ -70,8 +69,8 @@ func TestSuiteRecordGoldenWithFingerprint(t *testing.T) {
 			"parallel":   1,
 			"max_tokens": 16,
 			"rounds":     3,
-			"backend":    "cpu",
-			"quant":      "auto",
+			"backend":    "llama",
+			"quant":      "gguf",
 		},
 		GPU:          "none",
 		SharedHost:   true,
@@ -85,8 +84,8 @@ func TestSuiteRecordGoldenWithFingerprint(t *testing.T) {
 		OS: "darwin", Arch: "arm64", Go: "go1.27.4", Threads: 8, MaxTokens: 16, Finish: "length",
 		Model:   infer.ModelInfo{ID: "qwen2.5-0.5b-instruct", Architecture: "qwen2", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"},
 		CaseSHA: strings.Repeat("b", 64), TextSHA: strings.Repeat("c", 64),
-		Status:      infer.Status{Backend: "cpu", Context: 2048, Parallel: 1, Quant: "auto"},
-		Sample:      infer.Sample{Model: "qwen2.5-0.5b-instruct", Backend: "cpu", Outcome: "ok", Prompt: 32, Output: 16, TTFT: 100, Total: 1600, DecodeRate: 10, Prefill: 60},
+		Status:      infer.Status{Backend: "llama", Context: 2048, Parallel: 1, Quant: "gguf"},
+		Sample:      infer.Sample{Model: "qwen2.5-0.5b-instruct", Backend: "llama", Outcome: "ok", Prompt: 32, Output: 16, TTFT: 100, Total: 1600, DecodeRate: 10, Prefill: 60},
 		Fingerprint: &fp,
 	}
 	data, err := json.MarshalIndent(r, "", "  ")
@@ -104,7 +103,7 @@ func TestSuiteRecordGoldenWithFingerprint(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Fingerprint == nil || decoded.Fingerprint.Engine != "goinfer-cpu" || decoded.Fingerprint.OSVersion != "macOS 15.5 (24F74)" {
+	if decoded.Fingerprint == nil || decoded.Fingerprint.Engine != "llama" || decoded.Fingerprint.OSVersion != "macOS 15.5 (24F74)" {
 		t.Fatalf("decoded fingerprint = %+v", decoded.Fingerprint)
 	}
 	bad := decoded
@@ -131,7 +130,7 @@ func TestBackendsReportGoldenWithFingerprint(t *testing.T) {
 		Engines: []EngineResult{
 			{Engine: "llama", Kind: KindLlama, EngineVersion: "b13171", Status: StatusOK, LoadMS: 1500, PeakRSSMiB: 800, Reps: 3,
 				Prompts: []PromptResult{{Name: "128", TargetTokens: 128, PromptTokens: 128, TTFT: StatOf([]float64{10, 20}), Prefill: StatOf([]float64{100, 200}), Decode: StatOf([]float64{50, 60}), Wall: StatOf([]float64{900, 1000})}}},
-			{Engine: "cpu", Kind: KindCPU, EngineVersion: "v0.27.0", Status: StatusOK, LoadMS: 1400, PeakRSSMiB: 810, Reps: 3,
+			{Engine: "own", Kind: KindLlama, EngineVersion: "b13368", Status: StatusOK, LoadMS: 1400, PeakRSSMiB: 810, Reps: 3,
 				Prompts: []PromptResult{{Name: "128", TargetTokens: 128, PromptTokens: 128, TTFT: StatOf([]float64{9, 11}), Prefill: StatOf([]float64{110, 120}), Decode: StatOf([]float64{61, 63}), Wall: StatOf([]float64{880, 900})}}},
 		},
 	}
@@ -139,7 +138,7 @@ func TestBackendsReportGoldenWithFingerprint(t *testing.T) {
 	if err := report.Fingerprint.Validate(); err != nil {
 		t.Fatalf("backends fingerprint invalid: %v", err)
 	}
-	if report.Fingerprint.Engine != "llama+goinfer-cpu" || report.Fingerprint.EngineVersion != "b13171+v0.27.0" {
+	if report.Fingerprint.Engine != "llama+own" || report.Fingerprint.EngineVersion != "b13171+b13368" {
 		t.Fatalf("engine summary = %q / %q", report.Fingerprint.Engine, report.Fingerprint.EngineVersion)
 	}
 	if report.Fingerprint.ModelName != "qwen2.5-0.5b-instruct" || report.Fingerprint.Quant != "Q8_0" {
@@ -162,7 +161,7 @@ func TestSuiteRowsWithFingerprintsAcrossCases(t *testing.T) {
 			Model:          artifact.Model{Name: "chat", ID: "chat", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"},
 			Engine:         "llama",
 			EngineVersion:  "b13171",
-			RuntimeVersion: "go1.27.4 goinfer=v0.27.0 llama.cpp=b13171",
+			RuntimeVersion: "go1.27.4 llama.cpp=b13171",
 			Config:         map[string]any{"max_tokens": maxTokens, "threads": 4, "context": 512, "rounds": 1},
 			GPU:            "none",
 			Date:           time.Date(2026, 12, 19, 2, 21, 0, 0, time.UTC),
@@ -193,9 +192,9 @@ func TestCompareRejectsDifferentHardwareFingerprint(t *testing.T) {
 	buildFP := func(host artifact.Host, engineVersion string) *artifact.Fingerprint {
 		fp := artifact.Build(artifact.BuildInput{
 			Model:          artifact.Model{Name: "chat", ID: "chat", SHA256: strings.Repeat("a", 64), Quantization: "Q8_0"},
-			Engine:         "goinfer-cpu",
+			Engine:         "llama",
 			EngineVersion:  engineVersion,
-			RuntimeVersion: "go1.27.4 goinfer=" + engineVersion,
+			RuntimeVersion: "go1.27.4 llama.cpp=" + engineVersion,
 			Config:         map[string]any{"max_tokens": 16, "threads": 4, "context": 512, "rounds": 1},
 			GPU:            "none",
 			Date:           time.Date(2026, 12, 19, 2, 21, 0, 0, time.UTC),
@@ -206,13 +205,13 @@ func TestCompareRejectsDifferentHardwareFingerprint(t *testing.T) {
 	host := metadataHost()
 	base := example()
 	base.Model.Quantization = "Q8_0"
-	base.Fingerprint = buildFP(host, "v0.27.0")
+	base.Fingerprint = buildFP(host, "b13171")
 	baseDS, err := rows(t, base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	same := base
-	same.Fingerprint = buildFP(host, "v0.28.0") // different build, same hardware: comparable
+	same.Fingerprint = buildFP(host, "b13368") // different build, same hardware: comparable
 	curDS, err := rows(t, same)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +224,7 @@ func TestCompareRejectsDifferentHardwareFingerprint(t *testing.T) {
 	otherHost.CPUModel = "Other CPU"
 	otherHost.RAMBytes = 1 << 34
 	other := base
-	other.Fingerprint = buildFP(otherHost, "v0.27.0")
+	other.Fingerprint = buildFP(otherHost, "b13171")
 	curDS, err = rows(t, other)
 	if err != nil {
 		t.Fatal(err)

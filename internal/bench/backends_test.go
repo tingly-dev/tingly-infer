@@ -9,13 +9,12 @@ import (
 )
 
 func TestParseEngines(t *testing.T) {
-	got, err := ParseEngines("own, cpu")
+	got, err := ParseEngines("own")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []EngineSpec{
 		{Name: EngineLlama, Kind: KindLlama},
-		{Name: EngineCPU, Kind: KindCPU},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -25,7 +24,7 @@ func TestParseEngines(t *testing.T) {
 			t.Fatalf("engine %d: got %+v want %+v", i, got[i], want[i])
 		}
 	}
-	for _, bad := range []string{"", "llama,llama", "gpu", "llama,own"} {
+	for _, bad := range []string{"", "llama,llama", "gpu", "cpu", "llama,own"} {
 		if _, err := ParseEngines(bad); err == nil {
 			t.Fatalf("%q: expected an error", bad)
 		}
@@ -97,8 +96,8 @@ func TestMeasureRefusesWithoutLibrary(t *testing.T) {
 
 func TestMeasureRejectsInvalidConfig(t *testing.T) {
 	for _, cfg := range []Config{
-		{Model: "model.gguf", Engine: EngineSpec{Name: EngineCPU, Kind: KindCPU}, Prompts: []PromptCase{{Name: "128"}}},
-		{Model: "model.gguf", Engine: EngineSpec{Name: EngineCPU, Kind: KindCPU}, Repetitions: 1, Context: 512},
+		{Model: "model.gguf", Engine: EngineSpec{Name: EngineLlama, Kind: KindLlama}, Library: "/lib", Prompts: []PromptCase{{Name: "128"}}},
+		{Model: "model.gguf", Engine: EngineSpec{Name: EngineLlama, Kind: KindLlama}, Library: "/lib", Repetitions: 1, Context: 512},
 	} {
 		res := Measure(cfg)
 		if res.Status != StatusFailed {
@@ -125,11 +124,11 @@ func TestFormatTable(t *testing.T) {
 				Prompts: []PromptResult{{Name: "128", TargetTokens: 128, PromptTokens: 128,
 					TTFT: StatOf([]float64{9, 11}), Prefill: StatOf([]float64{110, 120}),
 					Decode: StatOf([]float64{61, 63}), Wall: StatOf([]float64{880, 900}), Reps: rep(62, 890)}}},
-			{Engine: "cpu", Kind: KindCPU, Status: StatusUnavailable, Reason: "model unsupported"},
+			{Engine: "sim", Kind: KindLlama, Status: StatusUnavailable, Reason: "model unsupported"},
 		},
 	}
 	table := FormatTable(report)
-	for _, want := range []string{"yzma", "own", "cpu", "unavailable: model unsupported", "prompt 128", "threads=8"} {
+	for _, want := range []string{"yzma", "own", "sim", "unavailable: model unsupported", "prompt 128", "threads=8"} {
 		if !strings.Contains(table, want) {
 			t.Fatalf("table missing %q:\n%s", want, table)
 		}

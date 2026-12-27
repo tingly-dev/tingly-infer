@@ -13,7 +13,6 @@ func TestBaselineFileName(t *testing.T) {
 		fp           Fingerprint
 		want         string
 	}{
-		{"text", "qwen2.5-0.5b", Fingerprint{Engine: "goinfer-cpu", EngineVersion: "v0.27.0"}, "text.qwen2.5-0.5b.goinfer-cpu-v0.27.0.json"},
 		{"text", "qwen2.5-0.5b", Fingerprint{Engine: "llama", EngineVersion: "b13368"}, "text.qwen2.5-0.5b.llama-b13368.json"},
 		{"image", "sd-turbo", Fingerprint{Engine: "sdcpp", EngineVersion: "master-1247-bb5af6a"}, "image.sd-turbo.sdcpp-master-1247-bb5af6a.json"},
 		{"smoke", "served model", Fingerprint{Engine: "http"}, "smoke.served_model.http-unknown.json"},
@@ -56,7 +55,7 @@ func TestResolveBaseline(t *testing.T) {
 	t.Run("same engine older version preferred over newer other engine", func(t *testing.T) {
 		dir := t.TempDir()
 		older := writeTestBaseline(t, dir, "text", model, "llama", "b13171", "2026-01-01T00:00:00Z")
-		writeTestBaseline(t, dir, "text", model, "goinfer-cpu", "v0.27.0", "2026-12-31T00:00:00Z")
+		writeTestBaseline(t, dir, "text", model, "sdcpp", "master-1", "2026-12-31T00:00:00Z")
 		res, err := ResolveBaseline(dir, "text", model, cur)
 		if err != nil {
 			t.Fatal(err)
@@ -81,13 +80,13 @@ func TestResolveBaseline(t *testing.T) {
 
 	t.Run("any engine newest when no same engine", func(t *testing.T) {
 		dir := t.TempDir()
-		writeTestBaseline(t, dir, "text", model, "goinfer-cpu", "v0.26.0", "2026-01-01T00:00:00Z")
-		newer := writeTestBaseline(t, dir, "text", model, "goinfer-cpu", "v0.27.0", "2026-06-01T00:00:00Z")
+		writeTestBaseline(t, dir, "text", model, "sdcpp", "master-1", "2026-01-01T00:00:00Z")
+		newer := writeTestBaseline(t, dir, "text", model, "sdcpp", "master-2", "2026-06-01T00:00:00Z")
 		res, err := ResolveBaseline(dir, "text", model, cur)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Path != newer || res.Exact || res.EngineKey != "goinfer-cpu-v0.27.0" {
+		if res.Path != newer || res.Exact || res.EngineKey != "sdcpp-master-2" {
 			t.Fatalf("resolution = %+v, want %s", res, newer)
 		}
 	})
@@ -137,13 +136,13 @@ func TestResolveBaseline(t *testing.T) {
 
 	t.Run("same date uses natural version order", func(t *testing.T) {
 		dir := t.TempDir()
-		writeTestBaseline(t, dir, "text", model, "goinfer-cpu", "v0.9.0", "2026-01-01T00:00:00Z")
-		newer := writeTestBaseline(t, dir, "text", model, "goinfer-cpu", "v0.10.0", "2026-01-01T00:00:00Z")
-		res, err := ResolveBaseline(dir, "text", model, Fingerprint{Engine: "goinfer-cpu", EngineVersion: "v0.11.0"})
+		writeTestBaseline(t, dir, "text", model, "llama", "b9", "2026-01-01T00:00:00Z")
+		newer := writeTestBaseline(t, dir, "text", model, "llama", "b10", "2026-01-01T00:00:00Z")
+		res, err := ResolveBaseline(dir, "text", model, Fingerprint{Engine: "llama", EngineVersion: "b11"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Path != newer || res.EngineKey != "goinfer-cpu-v0.10.0" {
+		if res.Path != newer || res.EngineKey != "llama-b10" {
 			t.Fatalf("resolution = %+v, want %s", res, newer)
 		}
 	})

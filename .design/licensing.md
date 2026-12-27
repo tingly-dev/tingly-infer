@@ -2,7 +2,7 @@
 
 [设计索引](README.md) · [README 第三方组件](../README.md#third-party-components) · [完整声明](../THIRD_PARTY_NOTICES.md) · [许可与全文](../THIRD_PARTY_LICENSES.txt)
 
-Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），纯 Go 路径依赖 GoInfer、aikit 与 go-mp3。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
+Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），Go 侧依赖 GoInfer（采样、对话、约束、分词辅助）、aikit（GGUF 元数据）与 go-mp3；GoInfer 不再是推理后端。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
 
 ## 决策
 

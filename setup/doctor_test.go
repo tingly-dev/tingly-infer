@@ -284,18 +284,14 @@ func TestModelConfigVariants(t *testing.T) {
 		t.Fatal("vision model accepted a missing llama runtime")
 	}
 
-	// CPU chat model without a runtime falls back to GoInfer.
+	// A CPU chat model needs llama.cpp too: there is no pure-Go engine.
 	cpu := &Result{
 		Model:    catalog.Model{Name: "chat", Hardware: catalog.HardwareCPU},
 		Path:     "/models/chat/model.gguf",
 		Runtimes: []RuntimeResult{{Runtime: RuntimeLlama, State: StateSkipped}},
 	}
-	cfg, err = cpu.ModelConfig("local-chat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Options.Library != "" || cfg.Path != cpu.Path {
-		t.Fatalf("cpu config = %+v", cfg)
+	if _, err := cpu.ModelConfig("local-chat"); err == nil {
+		t.Fatal("CPU model accepted a missing llama runtime")
 	}
 
 	// Speech.
@@ -347,7 +343,7 @@ func TestModelConfigVariants(t *testing.T) {
 	}
 }
 
-func TestDoctorCPUFallbackRuntimeIsWarning(t *testing.T) {
+func TestDoctorCPURuntimeIsRequired(t *testing.T) {
 	body := []byte("tiny-model-bytes")
 	cat := oneFileCatalog("tiny", catalog.HardwareCPU, body)
 	plan, err := PlanFromCatalog(context.Background(), cat, "tiny", hostLinuxCPU())
@@ -360,10 +356,7 @@ func TestDoctorCPUFallbackRuntimeIsWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.OK || len(rep.Errors) != 0 {
-		t.Fatalf("CPU model without llama.cpp should be runnable via GoInfer: %+v", rep)
-	}
-	if rep.Runtimes[0].State != StateMissing || len(rep.Warnings) == 0 {
-		t.Fatalf("report = %+v", rep)
+	if rep.OK || len(rep.Errors) == 0 || rep.Runtimes[0].State != StateMissing || !rep.Runtimes[0].Required {
+		t.Fatalf("CPU model without llama.cpp must not be runnable: %+v", rep)
 	}
 }

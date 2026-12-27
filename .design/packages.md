@@ -56,7 +56,6 @@ flowchart TD
     R -->|请求准入| S[scheduler]
     R -->|租用和归还| K[cache]
     R --> G[generation 模板、采样参数和工具]
-    G -->|Decode 回调| A[backend/goinfer]
     G -->|Decode 回调| B[backend/llamacpp]
     B -->|可选逐步合批| S
     B -->|权重和上下文预留| V[memory]
@@ -76,7 +75,7 @@ flowchart TD
 | [setup](../setup/doc.go) | 公共包：资源脚手架。`Plan`/`PlanFromCatalog` 生成固定的模型文件与按平台解析的运行库计划；`Ensure` 经 HF 缓存下载/续传/校验并安装版本化原生运行库，报告序列化进度与字节进度并支持取消；`Doctor`/`CheckRuntime` 离线核对 present/missing/outdated/invalid/unsupported；`Remove` 只删受管资源；`Result.ModelConfig` 产出 `infer.ModelConfig`。导出签名不含 `internal` 类型；不新增 HTTP，见[首次运行](setup.md)与[TB 接入](setup.md#tb-接入) |
 | [vdevice](../vdevice/doc.go) | 公共包，**实验性**：推理模拟的虚拟硬件。场景与内置 profile（严格 YAML/JSON）、`Sim`（分配器真相、故障注入、纪元、Topology 快照、确定性 JSONL 轨迹）。只依赖标准库与 `go.yaml.in/yaml/v3`；运行时接缝适配在 `internal/vdevice`。见[vdevice](vdevice.md) |
 | [tokenizer](../tokenizer/doc.go) | 公共包：纯 Go 分词器，读取 GGUF 内嵌词表或 `tokenizer.json`，实现 byte-level BPE 与 SentencePiece byte-fallback、预分词器注册表与显式 `PreTokenizerDecline`、特殊/新增 token 分段编码、`Decode`/`NewStream`/`TokenText`。不引用 `internal/...`，只依赖标准库与 `golang.org/x/text/unicode/norm` |
-| [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp、TinyStories 参考实现与 vdevice 模拟引擎（`sim`，实验性）分目录维护 |
+| [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。llama.cpp、TinyStories 参考实现与 vdevice 模拟引擎（`sim`，实验性）分目录维护；GoInfer 后端已于 2026-12-27 删除，见[决策](execution.md#移除-goinfer-cpu-后端2026-12-27) |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
 | [chat](../internal/chat/doc.go) | 自研对话模板家族：识别、结构化渲染、工具调用方言、思考拆分与预算，见[自研 chat 包](templates.md#自研-chat-包) |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
@@ -84,7 +83,6 @@ flowchart TD
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |
 | [memory](../internal/memory/device.go) | 每个设备的预算、预留和释放 |
-| [goinfer](../internal/backend/goinfer/backend.go) | GoInfer 引擎、可选编译后端（cuda/metal 构建标签）和驻留检查。GGML 设备句柄留在 [llamacpp](../internal/backend/llamacpp/devices.go) |
 | [server](../internal/server/http.go) | HTTP 传输适配：路由、方法、鉴权、身份、multipart 与 body 上限、SSE 写与 flush、超时和状态映射。解析与编码调用 `protocol` |
 | [protocol](../protocol/doc.go) | 公共包：OpenAI 兼容接口的 wire 类型、纯解析/校验、JSON 与 SSE 编码、请求边界常量。不导入 `net/http` 或 `internal/...`，TB 等外部宿主可直接引用 |
 | [llama](../llama/doc.go) | 公共包：自持 llama.cpp purego 绑定，由固定 b13368 头文件与 [surface 清单](../llama/surface.yaml) 生成，加载时校验符号、`llama_version()` 与布局；llama 引擎、对拍与升级检查的唯一原生入口 |
@@ -107,7 +105,7 @@ flowchart TD
 2. 在 internal/backend 下实现加载器，按 backend.Config 装配 backend.Engine。使用 generation.Prepare 绑定分词和模板，设置词表大小与 Decode。解码函数接收输入 ID、生成上限、可选 cache.State、采样参数和逐 token 回调，返回实际复用的输入数。回调失败时停止生成并排空底层工作。
 3. 支持 KV 的实现提供 NewState。Match 比较已解码的 ID，Retained 给出确实保留的位置数，Dispose 释放底层资源。缓存池在 Finish 时扣除复用和生成部分。未支持的能力要在加载或准入时拒绝。
 4. 在 [加载分派](../internal/runtime/runtime.go) 注册后端。只有支持相应能力的后端才提供批处理统计、显存账本和设备信息。关闭时先排空请求和释放缓存，再关闭后端资源。TinyStories 保留单提示参考路径。
-5. 增加冷启动与复用结果一致性、取消、关闭和资源释放测试。可参考 [GoInfer](../internal/backend/goinfer/engine.go) 和 [llama.cpp](../internal/backend/llamacpp/own.go)。
+5. 增加冷启动与复用结果一致性、取消、关闭和资源释放测试。可参考 [llama.cpp](../internal/backend/llamacpp/own.go) 和[模拟引擎](../internal/backend/sim)。
 
 ## 兼容性与验证
 

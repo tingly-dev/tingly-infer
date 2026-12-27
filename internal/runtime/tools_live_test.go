@@ -20,10 +20,7 @@ func TestToolCheckpoint(t *testing.T) {
 			if path == "" {
 				t.Skip("set " + key)
 			}
-			m, err := OpenCPU(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			m := openLlama(t, path, CPUOptions{})
 			defer m.Close()
 			h := m.Handler()
 			messages := []contracts.Message{{Role: "user", Content: "Call get_weather with city Paris. Use the tool."}}
@@ -58,7 +55,7 @@ func TestToolCheckpoint(t *testing.T) {
 			}
 			t.Log(call.Function)
 			if m.ID() == model.Qwen35ID {
-				t.Logf("native XML template: %t", m.engine.Chat.Format.DeclaresNativeTools())
+				t.Logf("native XML template: %t", m.ep.spec.Format.DeclaresNativeTools())
 				auto := post(false, "auto", 96)
 				if !strings.Contains(auto, `"finish_reason":"tool_calls"`) || !strings.Contains(auto, "Paris") || !strings.Contains(auto, "get_weather") {
 					t.Fatal(auto)
@@ -79,19 +76,6 @@ func TestToolCheckpoint(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestInklingForcedTool(t *testing.T) {
-	path := os.Getenv("TINGLY_INKLING")
-	if path == "" {
-		t.Skip("set TINGLY_INKLING")
-	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	checkInklingTool(t, m)
 }
 
 func TestLlamaInklingTool(t *testing.T) {

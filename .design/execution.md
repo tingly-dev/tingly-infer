@@ -7,19 +7,18 @@ Infer 复用成熟引擎的模型计算图和算子。平台按请求准入，ll
 | 路径 | 执行责任 | 主要限制 |
 |---|---|---|
 | [TinyStories](../internal/backend/stories/transformer.go) | Go 实现矩阵向量乘、RMSNorm、旋转编码、带 KV 的注意力和前向循环 | 独立参考路径，用于逐层数值调试，只有单轮贪心文本 |
-| [GoInfer](../internal/backend/goinfer/engine.go) | decoder.Load 解析权重和执行模型。Generate 负责自回归循环，Infer 提供采样参数、停止 ID 和约束处理器 | 取消后要排空 token 通道，避免提前复用槽位。只有支持的 CPU 模型可启用批解码 |
-| [llama.cpp](../internal/backend/llamacpp/own.go) | 自持 [llama 绑定](../llama/doc.go) 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
+| [llama.cpp](../internal/backend/llamacpp/own.go) | 自持 [llama 绑定](../llama/doc.go) 调用 libllama 加载权重、建图并 Decode。Go 逐批预填充，取最后一行 logits、施加语法约束并用 GoInfer 库的采样器选择下一 token | 默认每次请求创建独立 context，显式会话可复用，[动态批处理](resources.md)共享多序列 context。借用的 logits 在下一次 Decode 之前消费。取消发生在批次或生成步骤之间 |
 | [llama.cpp 嵌入](../internal/backend/llamacpp/own.go) | 同一 Model 的 embeddings 上下文：按 GGUF 自带的 pooling 配置，一次调用解码整个文本批次，每个序列取一条池化向量并做 L2 归一化 | 单独实现 [backend.Embedder](../internal/backend/engine.go)，不需要聊天模板；编码器模型走 llama_encode，解码器嵌入模型走 llama_decode。每次原生调用新建 context，按实际 n_ctx（至少 256 位置/序列）计入设备账本；`BatchTokens` 限制每次调用的 token 数，超过 llama.cpp 的 256 序列或 8192 位置上限时拆成多次调用 |
 
-[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端共用[模型描述和适配器](models.md)。Qwen2.5、Qwen3、Qwen3.5、Inkling 2 Mini 的特定权重由两者共享。SmolLM2 Q8_0 仅对 llama 开放。Qwen2.5 Q4_K_M 两个后端均可，GoInfer 在加载时将 K 量化重量化为 w8a8 或 w4a8。原因和纯 Go 的覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
+[model.go](../internal/backend/stories/model.go) 保留 TinyStories 的权重和分词文件校验。正式后端（llama.cpp，实验性的 MLX 与 vdevice 模拟引擎另文说明）共用[模型描述和适配器](models.md)。所有 GGUF 文本模型都由 llama.cpp 执行，不再有纯 Go 后端；GoInfer 后端的移除原因和代价见[移除 GoInfer CPU 后端](#移除-goinfer-cpu-后端2026-12-27)，更早的纯 Go 覆盖边界见[纯 Go 路径的定位](#纯-go-路径的定位)。具体文件及验证范围见 [LLAMA.md](../LLAMA.md)。
 
 嵌入模型由 [model/inspect.go](../internal/model/inspect.go) 读取 `general.architecture`、`<arch>.pooling_type` 与 `<arch>.embedding_length`。只有 mean、cls、last 三种池化进入嵌入路径；none 与 rank 分别属于逐 token 输出和分类头。声明宽度与 `token_embd.weight` 第一维不一致时在识别阶段拒绝，加载后还会用 `llama_model_n_embd_out` 和上下文实际 pooling 再校验一次。编码器架构（如 BERT 系列）或没有解码器张量的模型不加载 Go 分词器，也不需要聊天模板，因此 Spec.Tokens 为空，只实现 Embed 调用路径；Chat 在入口处以 `ErrUnsupported` 拒绝。带池化元数据的解码器聊天模型同时开放 Chat 和 Embed，未声明池化的聊天模型对 Embed 返回同一错误。离开进程的隔离 worker 通过 `EmbedRequest`/`EmbedReply` 承载嵌入：带池化的聊天模型在隔离下同时提供聊天与嵌入，编码器-only 模型可以声明隔离并只提供嵌入（Chat 仍按原错误拒绝），见[故障隔离](isolation.md)。
 
 ## 量化与设备
 
-- GoInfer CPU 默认 W8A8。W4A8 降低投影权重占用，w4a8-head4 继续压缩输出相关权重。Inkling 使用原始专家量化和 W4A8，要求 inkling2 模板。文件的 GGUF 量化名与加载后的执行布局要分开看。
-- GoInfer 的 CUDA 与 Metal 使用可选构建标签注册。显式 GPU 模式检查编译支持、实际后端、驻留状态与窗口容量。生成期间遇到 resident declined 也返回错误。见 [backend.go](../internal/backend/goinfer/backend.go)。
-- llama.cpp 使用 GGUF 原始权重布局，拒绝 GoInfer 重量化参数。同一进程固定一个可信库目录。函数表在进程内存续，模型由 ModelFree 释放，上下文由 Free 释放。原生库存在 ABI 和进程级崩溃风险。
+- 量化由 GGUF 文件本身决定（Q8_0、Q4_K_M 等），llama.cpp 使用原始权重布局，不做加载期重量化；`-quant` 与 `CPUOptions.Quant`（w8a8、w4a8、w4a8-head4）随 GoInfer 后端删除。KV 量化见[资源](resources.md#kv-量化)。
+- 设备由所选 llama.cpp 运行库与 `-devices`、`-offload-layers` 决定，没有 CUDA/Metal 构建标签，`-backend` 只接受 auto、llama、mlx。
+- llama.cpp 同一进程固定一个可信库目录。函数表在进程内存续，模型由 ModelFree 释放，上下文由 Free 释放。原生库存在 ABI 和进程级崩溃风险。
 - [GPU 选择与卸载](../internal/backend/llamacpp/devices.go) 枚举本机 GPU 和集成 GPU，排除 RPC。默认 CPU，显式请求时将有序设备列表传给 GGML，多卡使用分层模式，设备与比例数组固定到加载结束。非零层数打开 KQV 和算子卸载。实际驻留、设备支持的算子、缓冲分配仍由 GGML 决定。自持 `llama` 绑定按名称映射到自己的设备句柄并写入模型参数，见[设备与卸载绑定](#设备与卸载绑定2026-12-16)。
 
 ## 构建和验收
@@ -49,7 +48,7 @@ Infer 独立模块使用 Go 1.27，CGO_ENABLED=0 可构建，llama 模式还需�
 
 Task 的 status 调用 `go run ./script/llama -check <target>`，只校验本地安装。直接运行安装器时也执行相同校验。目录存在但校验失败时，安装器先在临时目录准备并校验新副本，再把旧目录在同一父目录原子改名为 `<target>.invalid-<UTC 时间戳>`，打印路径后原子替换，并只保留两个备份（[installpack](../internal/installpack/installpack.go)）；下载或解压失败时旧目录保持原位。`-no-repair` 或 `LLAMA_NO_REPAIR=1` 保持拒绝行为，校验通过的目录不做任何写入。sd.cpp 安装器共用该逻辑，环境变量为 `SDCPP_NO_REPAIR`；whisper.cpp 安装器同样共用，环境变量为 `WHISPER_NO_REPAIR`，安装目录为 `lib/whisper/<版本>/<平台>/`，只发布 Linux x64/arm64 与 Windows x64 的 CPU 共享库，macOS 从固定源码构建，见 [LLAMA.md](../LLAMA.md#whispercpp-语音转文字运行库)。安装目录不存在时按发行文件名复用 `lib/b13368/.archives/` 中长度和 SHA-256 均匹配的普通文件。新下载先写入同目录临时文件，校验并关闭成功后再改名。macOS CPU 和 Metal 可共用同一归档，CUDA 每个归档独立判断。
 
-[目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。只有 CPU 且整套库缺失时允许自动使用 GoInfer，校验失败直接报错。检查任务通过自持 `llama` 绑定加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
+[目录校验](../internal/llamapack/pack.go) 在本地写入 .sha256.json。重复 fetch、自动发现和检查均校验文件集合及各文件摘要，避免意外增删或损坏插件。该清单无法防御有权同时修改目录和清单的用户，lib/ 应由部署者独占写权限。显式 LIB 路径保留原有信任边界。整套库缺失或校验失败都直接报错，不再回退到纯 Go；需要无库运行时只能用 `-vdevice` 模拟器。检查任务通过自持 `llama` 绑定加载库并复用设备匹配逻辑，无需加载模型，不代表已实测 GPU 推理。
 
 Linux amd64 已实测本机 CPU 包下载、重复校验、设备检查和 task start 自动加载 Qwen2.5 Q4。另验证 macOS arm64 Metal、Windows x64 CPU 和 Vulkan 包的下载与解压。上游自 b13358 起不再发布 macOS x64 归档，b13368 清单随之移除 `darwin-amd64-cpu` 与 `darwin-amd64-metal`；macOS arm64 仍同时提供 CPU 与 Metal 配置。Windows x64 CUDA 的主包与 cudart 名称已对照 b13368 release 元数据确认（CUDA 12.4），但尚未在 Windows CUDA 真机下载、解压或加载；CUDA 推理与非 Linux 设备加载待真机验证。
 
@@ -99,13 +98,15 @@ task llama:upgrade-check VERSION=b13368 -- -full # 另外运行 task e2e 与 1 �
 
 **背景**　模型构图和量化算子迭代快。逐个用 Go 重写会让每种新架构都依赖自研实现，完整托管给外部服务又会分散资源控制。
 
-**决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。GoInfer 支持纯 Go CPU 路径，自持 `llama` 绑定在进程内加载 llama.cpp 处理 GGUF 构图和解码。Infer 可关闭 CGO 构建。
+**决策**　对 Go 调用方保留 Runtime 和 Backend。Infer 判断模型能力、执行准入、调度、取消和计量。自持 `llama` 绑定在进程内加载 llama.cpp 处理 GGUF 构图和解码（2026-12-27 起这是唯一的 GGUF 文本后端）。Infer 可关闭 CGO 构建。
 
 **影响**　部署端无需 Python。llama.cpp 仍需要匹配的动态库，进程内加载时原生故障会终止宿主进程。需要故障隔离时为模型开启 `Isolation`，每个副本在受监管的子进程中运行 llama.cpp，见[故障隔离](isolation.md)。
 
-**验证**　运行 `CGO_ENABLED=0 go test ./...`，另用真实权重分别验证两个后端。交叉构建不能证明 GPU 可用。
+**验证**　运行 `CGO_ENABLED=0 go test ./...`（无原生库时由 vdevice 模拟引擎覆盖），另用真实权重验证 llama.cpp。交叉构建不能证明 GPU 可用。
 
 ## 纯 Go 路径的定位
+
+> 状态：2026-12-27 被[移除 GoInfer CPU 后端](#移除-goinfer-cpu-后端2026-12-27)取代。下文保留当时的探测与决策：纯 Go 回退不再存在，但“不为纯 Go 增加逐架构代码”“分词器由自持包提供”的结论仍成立。
 
 llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时的回退。
 
@@ -126,6 +127,16 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 **影响**　部署方需要动态库才能使用 SmolLM2、Llama 3 等新模型（其原生编码路由保持不变）。纯 Go 覆盖面的计算部分仍随 GoInfer 上游扩展，Infer 不维护分叉；分词一致性问题可在自持包内独立修复与验证。
 
 **验证**　探测用 decoder.Load 与当时 GoInfer 分词器直接调用，记录见 [HISTORY.md](../HISTORY.md)。自持分词器由 `CGO_ENABLED=0 go test ./tokenizer`、`TestTokenizerConformance`（Qwen2.5、Qwen3、SmolLM2 43/43）与 `TestTokenizerJSONConformance`（大模型 tokenizer-only 参考）验证，见[模型分词一致性](models.md#分词一致性)。
+
+## 移除 GoInfer CPU 后端（2026-12-27）
+
+**背景**　GoInfer 后端既不被 TB 接入路径使用，也不在 MVP 范围内（TB 经 llama.cpp 与 MLX 提供模型），却要长期维护一套与 llama.cpp 并行的加载、量化、批处理和 CUDA/Metal 代码。更重要的是，GoInfer 与它依赖的 aikit 要求更高的 Go 版本，连同 `gocudrv` 等库依赖，使 Infer 无法降到 TB 使用的 Go 1.26。去掉这些依赖是计划中的三条工作线之一：A 移除 GoInfer 后端（本节），其余两条以自有实现替换仍在使用的 GoInfer 采样、对话、约束、分词包与 aikit 的 GGUF 读取，之后统一到 Go 1.26。该计划文档在仓库之外，这里只记录结论。
+
+**决策**　删除 `internal/backend/goinfer` 与 `internal/runtime/cpu.go`，并删除公开 API `infer.CPU`、`OpenCPU`、`OpenCPUWithOptions`、`CompiledBackends`、`runtime.CPU`、`CPUOptions.Quant` 与 `model.Spec.NativeExperts`。`CPUOptions.Backend` 只接受 ""/auto（即 llama.cpp）、llama、mlx；cpu、cuda、metal 视为未知取值。CLI 删除 `-quant`、`-list-backends`，`-backend` 默认 auto；单个 GGUF 或 `-model-dir` 未给 `-lib` 时解析 `-lib auto`（托管的 `lib/` 包），缺失则明确报错，`-lib none` 加 GGUF 同样报错。评测删除 `--backend`、`--quant` 与 `cpu` 引擎，goinfer-cpu 基线和性能报告一并删除；`bench:backends` 只测 llama。**不保留纯 Go 回退**：运行 GGUF 要么有 llama.cpp 库，要么用 vdevice 模拟引擎（`-vdevice`，`internal/backend/sim`，无需原生库）。CI 与无原生库的测试使用模拟引擎，需要真实权重的测试在没有 YZMA_LIB 时跳过。TinyStories 参考模型（`infer.Load`）从未使用 GoInfer，保持不变。GoInfer 的 `decoder` 采样类型、`chat`、`constrain`、`tokenizer` 与 aikit 的 `gguf` 仍是 Go 依赖，由另外两条工作线替换；`model.Info.LlamaOnly` 暂时保留，但所有 GGUF 现在都走 llama.cpp。
+
+**代价**　没有原生库就不能做真实推理，开箱示例（`example:qwen`、`serve:qwen`、`agent:qwen`）与 `script/e2e` 的文本步骤都要先 `task llama:fetch`；GoInfer 的 CUDA 与 Metal 路径、加载期 W8A8/W4A8 量化和 Inkling 的原生专家路径（NativeExperts）一并消失，Inkling 现在只能走 llama.cpp；README 与 [HISTORY](../HISTORY.md) 中的 GoInfer 对比数字成为历史记录，不再能复现。
+
+**验证**　`CGO_ENABLED=0 go test ./...` 通过；在 llama.cpp b13368 CPU 上用 Qwen2.5-0.5B Q8_0/Q4_K_M、Qwen3-0.6B 与 SmolLM2 真实权重运行 runtime 的实机测试（TestQwenCheckpoint、TestQwen3Checkpoint、TestThinkingBudgetLive、TestCacheControlLive、TestOpenAICheckpoint、TestSessionCheckpoint、TestParallelCheckpoint、TestQwenQ4、TestLlamaSmol、TestToolCheckpoint、TestReplicaCacheLocalityLive、TestContextOverflowLive）全部通过，`script/check eval` 的 smoke 套件在 llama.cpp 上 4/4。记录见 [HISTORY](../HISTORY.md)。
 
 ## MLX 后端（重新评估 2026-12-15）
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer"
 	inferlog "github.com/tingly-dev/tingly-infer/internal/log"
+	"github.com/tingly-dev/tingly-infer/profile"
 )
 
 const defaultPrompt = "先算 23*17，再查一下现在北京几点，最后用一句话总结。"
@@ -33,7 +34,7 @@ func main() {
 func run() error {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	model := fs.String("model", envOr("TINGLY_QWEN", ".local/qwen.gguf"), "local GGUF checkpoint")
-	lib := fs.String("lib", envOr("YZMA_LIB", ""), "llama.cpp library directory; empty, auto or none uses GoInfer CPU")
+	lib := fs.String("lib", envOr("YZMA_LIB", ""), "llama.cpp library directory; empty or auto uses the managed lib/ pack")
 	prompt := fs.String("prompt", defaultPrompt, "user message")
 	maxSteps := fs.Int("max-steps", 5, "maximum model turns")
 	choice := fs.String("tool-choice", "auto", "tool_choice mode: auto or required")
@@ -61,14 +62,11 @@ func run() error {
 		return nil
 	}
 
-	backend := "GoInfer CPU"
-	opts := infer.CPUOptions{}
-	switch *lib {
-	case "", "auto", "none":
-	default:
-		backend = "llama.cpp (" + *lib + ")"
-		opts.Backend, opts.Library = "llama", *lib
+	libDir := *lib
+	if libDir == "" {
+		libDir = "auto"
 	}
+	backend := "llama.cpp (" + libDir + ")"
 	if *dryRun {
 		fmt.Printf("model:   %s\n", *model)
 		fmt.Printf("backend: %s\n", backend)
@@ -84,6 +82,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// There is no pure-Go engine: the demo runs on llama.cpp.
+	resolved, err := profile.Library("cpu", libDir, true)
+	if err != nil {
+		return err
+	}
+	opts := infer.CPUOptions{Backend: "llama", Library: resolved}
 	// The runtime logs one record per request at info. A demo transcript is
 	// easier to read without it; warnings and errors still reach stderr.
 	if !*verbose {

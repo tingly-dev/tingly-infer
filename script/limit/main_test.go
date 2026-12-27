@@ -194,7 +194,7 @@ func TestWorkerYAMLAndArgs(t *testing.T) {
 		t.Fatalf("sessionTTL must be omitted when sessions are disabled:\n%s", y)
 	}
 	args := strings.Join(workerArgs("/cfg.yaml", 18001, "", "/tmp/off", c), " ")
-	for _, want := range []string{"-host 127.0.0.1", "-lib none", "-kv-offload-mib 8", "-kv-offload-disk-mib 16", "-kv-offload-dir /tmp/off", "-kv-offload-host-limit-mib 16"} {
+	for _, want := range []string{"-host 127.0.0.1", "-lib auto", "-kv-offload-mib 8", "-kv-offload-disk-mib 16", "-kv-offload-dir /tmp/off", "-kv-offload-host-limit-mib 16"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("args %q missing %q", args, want)
 		}
@@ -338,7 +338,7 @@ func TestReportJSONShapeAndFormatting(t *testing.T) {
 		Schema: Schema, StartedAt: time.Now(), FinishedAt: time.Now(), DurationMS: 2000,
 		Model: "/models/qwen.gguf", ModelBytes: 645 << 20,
 		Host:      HostFingerprint{OS: "linux", Arch: "amd64", CPUs: 80, CPUModel: "test-cpu", RAMTotalBytes: 247 << 30, RAMAvailableBytes: 176 << 30, LoadAvgStart: []float64{1, 2, 3}, GPU: "none detected"},
-		Options:   OptionsSummary{Model: "qwen.gguf", Engine: "goinfer-cpu", Profile: "cpu", Scenarios: "context,memory", ContextPrompt: 7900},
+		Options:   OptionsSummary{Model: "qwen.gguf", Engine: "llama", Profile: "cpu", Scenarios: "context,memory", ContextPrompt: 7900},
 		Scenarios: []ScenarioReport{ok, bad},
 	}
 	rep.finish()
@@ -417,7 +417,7 @@ func TestListAndDryRunWiring(t *testing.T) {
 	if err := run([]string{"--dry-run", "--only", "memory"}, &out, &errb); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"runtime:", "context: 256", "sessions: 2", "-kv-offload-mib 8", "-lib none"} {
+	for _, want := range []string{"runtime:", "context: 256", "sessions: 2", "-kv-offload-mib 3", "-lib auto"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("--dry-run missing %q:\n%s", want, out.String())
 		}

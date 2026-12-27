@@ -443,16 +443,9 @@ func HardwareSlug(cpu, engine, engineVersion string, threads int) string {
 		keep = []string{"unknown"}
 	}
 	eng := strings.TrimSpace(engine)
-	switch eng {
-	case "", "cpu", "goinfer-cpu":
-		eng = "goinfer-cpu"
-	case "llama":
-		eng = "llama"
-	default:
-		eng = SafeName(eng)
-		if eng == "" {
-			eng = "unknown"
-		}
+	eng = SafeName(eng)
+	if eng == "" {
+		eng = "unknown"
 	}
 	ver := SafeName(engineVersion)
 	if ver == "" {

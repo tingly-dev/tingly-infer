@@ -153,7 +153,6 @@ func run() error {
 	only := flag.String("only", "", "comma-separated step names (default: config steps or all)")
 	list := flag.Bool("list", false, "print step names, groups and descriptions")
 	out := flag.String("out", "", "directory for generated images (default: a temp directory)")
-	llamaText := flag.Bool("llama", false, "run the text chat steps on llama.cpp instead of GoInfer CPU (requires YZMA_LIB)")
 	flag.Parse()
 
 	rootPath, err := filepath.Abs(*root)
@@ -194,9 +193,8 @@ func run() error {
 	}
 	e := &env{
 		cfg: cfg, root: rootPath, tmp: tmp, outDir: images,
-		baseCtx:   context.Background(),
-		client:    &http.Client{},
-		llamaText: *llamaText,
+		baseCtx: context.Background(),
+		client:  &http.Client{},
 	}
 	defer e.close()
 
@@ -323,10 +321,6 @@ type env struct {
 	ctx     context.Context
 	client  *http.Client
 	note    string
-	// llamaText moves the text chat steps from GoInfer to llama.cpp. The
-	// llama-only steps always use llama.cpp. Default behaviour is
-	// unchanged.
-	llamaText bool
 
 	mu      sync.Mutex
 	bin     string
@@ -445,7 +439,7 @@ func (e *env) llama() (string, error) {
 	return filepath.Dir(path), nil
 }
 
-// textInstance is the part of Runtime and CPU the text steps use.
+// textInstance is the part of Runtime the text steps use.
 type textInstance interface {
 	ID() string
 	Capabilities() runtime.Capabilities
@@ -454,19 +448,14 @@ type textInstance interface {
 	Handler() http.Handler
 }
 
-// openText loads a text checkpoint through GoInfer, or through llama.cpp when
-// -llama was passed.
+// openText loads a text checkpoint through llama.cpp; there is no pure-Go
+// engine, so the step is skipped without YZMA_LIB.
 func (e *env) openText(path string) (textInstance, error) {
-	opts := runtime.CPUOptions{Context: e.cfg.Context}
-	if !e.llamaText {
-		return runtime.OpenCPUWithOptions(path, opts)
-	}
 	lib, err := e.llama()
 	if err != nil {
 		return nil, err
 	}
-	opts.Backend, opts.Library = "llama", lib
-	return runtime.Open(path, opts)
+	return runtime.Open(path, runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context})
 }
 
 func (e *env) sdlib() (string, error) {
@@ -841,14 +830,11 @@ func (e *env) stepReplicas() error {
 	if err != nil {
 		return err
 	}
-	opts := runtime.CPUOptions{Context: e.cfg.Context, PrefixSlots: 2, Parallel: 1}
-	if e.llamaText {
-		lib, err := e.llama()
-		if err != nil {
-			return err
-		}
-		opts.Backend, opts.Library = "llama", lib
+	lib, err := e.llama()
+	if err != nil {
+		return err
 	}
+	opts := runtime.CPUOptions{Backend: "llama", Library: lib, Context: e.cfg.Context, PrefixSlots: 2, Parallel: 1}
 	m, err := runtime.NewManager([]runtime.ModelConfig{{
 		ID:        "e2e-replicas",
 		Path:      path,
@@ -1464,7 +1450,7 @@ func (e *env) stepMetrics() error {
 		return err
 	}
 	observe.EnableRing(e.cfg.Server.RequestRing)
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -1540,7 +1526,7 @@ func (e *env) stepRequests() error {
 		return skipf("request ring disabled (server.requestRing=0)")
 	}
 	observe.EnableRing(e.cfg.Server.RequestRing)
-	m, err := runtime.OpenCPUWithOptions(path, runtime.CPUOptions{Context: e.cfg.Context})
+	m, err := e.openText(path)
 	if err != nil {
 		return fmt.Errorf("load qwen: %w", err)
 	}
@@ -1774,16 +1760,14 @@ func (e *env) stepServe() error {
 	if err != nil {
 		return err
 	}
-	// The second model is SmolLM2, which needs llama.cpp. Serve qwen through
-	// the same library when it is installed; otherwise stay on GoInfer with
-	// qwen alone.
+	// Both models run on llama.cpp; SmolLM2 is optional.
+	lib, err := e.llama()
+	if err != nil {
+		return err
+	}
 	models := []map[string]any{modelEntry("qwen", qwen, true)}
-	lib := "none"
-	if resolved, err := e.llama(); err == nil {
-		lib = resolved
-		if smollm, err := e.weights("smollm"); err == nil {
-			models = append(models, modelEntry("smollm", smollm, false))
-		}
+	if smollm, err := e.weights("smollm"); err == nil {
+		models = append(models, modelEntry("smollm", smollm, false))
 	}
 	port, err := freePort()
 	if err != nil {
@@ -1854,11 +1838,15 @@ func (e *env) stepDrain() error {
 	if err != nil {
 		return err
 	}
+	lib, err := e.llama()
+	if err != nil {
+		return err
+	}
 	port, err := freePort()
 	if err != nil {
 		return err
 	}
-	cfgPath, err := e.writeServiceConfig("drain", []map[string]any{modelEntry("qwen", qwen, true)}, port, e.cfg.Server.DrainTimeout, 0, "")
+	cfgPath, err := e.writeServiceConfig("drain", []map[string]any{modelEntry("qwen", qwen, true)}, port, e.cfg.Server.DrainTimeout, 0, lib)
 	if err != nil {
 		return err
 	}

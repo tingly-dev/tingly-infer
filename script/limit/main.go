@@ -20,8 +20,9 @@
 //	CGO_ENABLED=0 go run ./script/limit --list
 //
 // The tool builds ./cmd/tingly-infer unless --bin names an existing binary.
-// CPU defaults use GoInfer; pass --lib for llama.cpp and --profile cuda|metal|amd
-// for a GPU build.
+// The worker runs llama.cpp: --lib names the runtime (default auto: YZMA_LIB
+// or the managed lib/ pack) and --profile cuda|metal|amd selects a GPU build.
+// --vdevice runs the simulated engine instead and needs no native library.
 package main
 
 import (
@@ -75,7 +76,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (*options, error) {
 	fs := flag.NewFlagSet("limit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.model, "model", defaultModel(), "chat GGUF (default $TINGLY_QWEN or .local/qwen.gguf)")
-	fs.StringVar(&o.lib, "lib", "", "llama.cpp runtime directory passed to the worker (default: GoInfer CPU via -lib none)")
+	fs.StringVar(&o.lib, "lib", "", "llama.cpp runtime directory passed to the worker (default auto: YZMA_LIB or the managed lib/ pack)")
 	fs.StringVar(&o.vdevice, "vdevice", "", "run the worker on simulated hardware: a vdevice profile (e.g. 2x-rtx4090-pcie4) or scenario file; excludes --lib")
 	fs.StringVar(&o.bin, "bin", "", "existing worker binary (default: build ./cmd/tingly-infer)")
 	fs.StringVar(&o.repo, "repo", ".", "repository root for the worker and generated files")
@@ -340,10 +341,7 @@ func engineName(lib, vdev string) string {
 	if vdev != "" {
 		return "sim:" + filepath.Base(vdev)
 	}
-	if lib != "" {
-		return "llama"
-	}
-	return "goinfer-cpu"
+	return "llama"
 }
 
 func sha256File(path string) (string, error) {

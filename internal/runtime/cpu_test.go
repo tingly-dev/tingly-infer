@@ -61,15 +61,12 @@ func TestStreamAdmissionAndFailure(t *testing.T) {
 	}
 }
 
-func TestCPUCheckpoint(t *testing.T) {
+func TestQwenCheckpoint(t *testing.T) {
 	path := os.Getenv("TINGLY_QWEN")
 	if path == "" {
 		t.Skip("set TINGLY_QWEN to the official Q8_0 checkpoint")
 	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
 	ctx := t.Context()
 	msgs := []contracts.Message{{Role: "user", Content: "中国的首都是哪里？请简短回答。"}}
@@ -104,25 +101,16 @@ func TestCPUCheckpoint(t *testing.T) {
 	}
 }
 
-// BenchmarkCPUChat excludes loading and measures time to the first complete
+// BenchmarkChat excludes loading and measures time to the first complete
 // text fragment, which can take more than one token for byte-level vocabularies.
-func BenchmarkCPUChat(b *testing.B) { benchmarkChat(b, CPUOptions{}) }
-
-func BenchmarkQuant(b *testing.B) {
-	for _, q := range []string{"w8a8", "w4a8", "w4a8-head4"} {
-		b.Run(q, func(b *testing.B) { benchmarkChat(b, CPUOptions{Quant: q}) })
-	}
-}
+func BenchmarkChat(b *testing.B) { benchmarkChat(b, CPUOptions{}) }
 
 func benchmarkChat(b *testing.B, opts CPUOptions) {
 	path := os.Getenv("TINGLY_QWEN")
 	if path == "" {
 		b.Skip("set TINGLY_QWEN")
 	}
-	m, err := OpenCPUWithOptions(path, opts)
-	if err != nil {
-		b.Fatal(err)
-	}
+	m := openLlama(b, path, opts)
 	defer m.Close()
 	msgs := []contracts.Message{{Role: "user", Content: "Write a story about a little rabbit."}}
 	opt := contracts.ChatOptions{MaxTokens: 48}
@@ -147,36 +135,4 @@ func benchmarkChat(b *testing.B, opts CPUOptions) {
 	}
 	b.ReportMetric(float64(first.Microseconds())/1000/float64(b.N), "ms/first-text")
 	b.ReportMetric(float64(count)/total.Seconds(), "output-tokens/s")
-}
-
-func TestQuantProfiles(t *testing.T) {
-	if _, err := (CPUOptions{Quant: "int04"}).normalized(); err == nil {
-		t.Fatal("invalid quant accepted")
-	}
-	path := os.Getenv("TINGLY_QWEN")
-	if path == "" {
-		t.Skip("set TINGLY_QWEN")
-	}
-	for _, q := range []string{"w8a8", "w4a8", "w4a8-head4"} {
-		t.Run(q, func(t *testing.T) {
-			m, err := OpenCPUWithOptions(path, CPUOptions{Quant: q})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer m.Close()
-			want := "int4"
-			if q == "w8a8" {
-				want = "int8int8"
-			}
-			if m.engine.Model.Quant() != want || m.endpoint.quant != q || m.engine.Model.ResidentProjsInt4() != (want == "int4") {
-				t.Fatalf("wrong profile %s / %s", m.engine.Model.Quant(), m.endpoint.quant)
-			}
-			for _, sample := range []struct{ ask, want string }{{"中国的首都是哪里？请简短回答。", "北京"}, {"What is the capital of France? Answer in English.", "Paris"}} {
-				r, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: sample.ask}}, contracts.ChatOptions{MaxTokens: 24}, nil)
-				if err != nil || !strings.Contains(r.Text, sample.want) {
-					t.Errorf("%+v %v", r, err)
-				}
-			}
-		})
-	}
 }

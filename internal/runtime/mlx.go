@@ -66,8 +66,6 @@ func (o CPUOptions) validateMLX(spec model.Spec) error {
 		return fmt.Errorf("%w: isolated workers run llama.cpp; the mlx backend loads in-process", ErrUnsupported)
 	case o.Parallel != 1 || o.Sessions != 0 || o.PrefixSlots != 0 || o.Batch:
 		return fmt.Errorf("%w: the mlx backend holds one KV cache per instance and requires parallel=1, sessions=0, prefix slots=0 and batching off; add replicas for concurrency", ErrUnsupported)
-	case o.Quant != "" && o.Quant != "auto":
-		return fmt.Errorf("%w: the mlx backend uses the checkpoint's own quantization", ErrUnsupported)
 	case len(o.Adapters) > 0:
 		return fmt.Errorf("%w: LoRA adapters require the llama backend", ErrUnsupported)
 	}

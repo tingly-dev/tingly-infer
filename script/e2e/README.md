@@ -43,7 +43,7 @@ export TINGLY_SD_LIB=$PWD/lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu
 generated PNGs; otherwise they land in a temporary directory that the run
 removes.
 
-Steps that only need GoInfer (chat, streaming, tools, thinking, replicas,
-batch, `/metrics`, `/debug/requests`, serve, validate, pull) run without any
-native library. LoRA, KV q8_0, embeddings, vision and audio need
-`YZMA_LIB`; the image steps need `TINGLY_SD_LIB` and `TINGLY_SD_MODEL`.
+There is no pure-Go engine: every text step (chat, streaming, tools, thinking,
+replicas, batch, `/metrics`, `/debug/requests`, serve, drain) needs
+`YZMA_LIB` and is skipped without it; validate and pull need no library. LoRA,
+KV q8_0, embeddings, vision and audio need it as well; the image steps need `TINGLY_SD_LIB` and `TINGLY_SD_MODEL`.

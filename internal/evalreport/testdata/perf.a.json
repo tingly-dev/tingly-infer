@@ -4,8 +4,8 @@
   "fingerprint": {
     "model_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "quant": "Q8_0",
-    "engine": "goinfer-cpu",
-    "engine_version": "v0.27.0",
+    "engine": "llama",
+    "engine_version": "b13368",
     "runtime_version": "test-runtime",
     "config": {
       "backend": "cpu",

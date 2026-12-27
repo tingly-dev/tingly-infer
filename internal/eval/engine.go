@@ -66,8 +66,8 @@ type ImageOutput struct {
 // EngineInfo identifies what produced a report for the baseline fingerprint.
 type EngineInfo struct {
 	Mode              string // in-process or http
-	Engine            string // goinfer-cpu, llama, sdcpp or http
-	EngineVersion     string // engine build, e.g. goinfer v0.27.0, llama.cpp b13368, sd.cpp master-1247-bb5af6a
+	Engine            string // llama, sdcpp or http
+	EngineVersion     string // engine build, e.g. llama.cpp b13368, sd.cpp master-1247-bb5af6a
 	ModelID           string
 	ModelArchitecture string
 	ModelSHA256       string
@@ -143,14 +143,11 @@ func libraryDirAvailable(dir string) bool {
 }
 
 // OpenProcessEngine loads one local checkpoint and returns its in-process
-// engine. backend is "cpu" (GoInfer) or "llama"; quant is a GoInfer
-// quantization name; context zero keeps the runtime default (2048).
-func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int) (*ProcessEngine, error) {
-	if backend == "" {
-		backend = "cpu"
-	}
-	if quant == "" {
-		quant = "auto"
+// engine. backend is "llama" (the default; "" and "auto" also mean llama) and
+// needs a llama.cpp library; context zero keeps the runtime default (2048).
+func OpenProcessEngine(ref ModelRef, backend, library string, context int) (*ProcessEngine, error) {
+	if backend == "" || backend == "auto" {
+		backend = "llama"
 	}
 	if ref.Image {
 		if library == "" {
@@ -171,26 +168,16 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 		info := EngineInfo{Mode: "in-process", Engine: "sdcpp", EngineVersion: engineversion.SDCPP(runtimeStatus(rt)), ModelID: rt.ID(), ModelSHA256: sha}
 		return &ProcessEngine{rt: rt, info: info}, nil
 	}
-	opts := infer.CPUOptions{Backend: backend, Quant: quant, Context: context}
+	opts := infer.CPUOptions{Backend: backend, Context: context}
 	if ref.ProjectorPath != "" {
 		opts.MMProj = ref.ProjectorPath
-		if opts.Backend == "cpu" {
-			opts.Backend = "llama"
-		}
 	}
 	if ref.AdapterPath != "" {
-		if opts.Backend != "llama" {
-			if library != "" {
-				opts.Backend = "llama"
-			} else {
-				return nil, &EngineUnavailableError{Detail: fmt.Sprintf("LoRA adapter %s requires the llama backend: pass --backend llama --library <llama.cpp directory>", ref.AdapterName)}
-			}
-		}
 		opts.Adapters = []backendpkg.LoRA{{Name: ref.AdapterName, Path: ref.AdapterPath, SHA256: ref.AdapterSHA256}}
 	}
 	if opts.Backend == "llama" {
 		if strings.TrimSpace(library) == "" {
-			return nil, &EngineUnavailableError{Detail: "llama backend (needed by --backend llama, a projector or an adapter) requires --library <llama.cpp directory>"}
+			return nil, &EngineUnavailableError{Detail: "llama backend requires --library <llama.cpp directory>"}
 		}
 		if !libraryDirAvailable(library) {
 			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("llama.cpp library directory %q is not available", library)}
@@ -202,9 +189,9 @@ func OpenProcessEngine(ref ModelRef, backend, library, quant string, context int
 		return nil, err
 	}
 	modelInfo := rt.ModelInfo()
-	engineName, engineVersion := "goinfer-cpu", engineversion.GoInfer()
+	engineName, engineVersion := opts.Backend, ""
 	if opts.Backend == "llama" {
-		engineName, engineVersion = "llama", engineversion.Llama(library, llama.LlamaCPPVersion)
+		engineVersion = engineversion.Llama(library, llama.LlamaCPPVersion)
 	}
 	info := EngineInfo{
 		Mode:              "in-process",

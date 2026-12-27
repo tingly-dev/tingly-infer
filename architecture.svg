@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1520" height="1290" viewBox="0 0 1520 1290" role="img" aria-labelledby="title desc">
 <title id="title">Tingly Box 与 tingly-infer 的架构及验收状态</title>
-<desc id="desc">客户端通过 Box 调用独立的 Infer 进程。Infer 管理模型与调度，复用 GoInfer 进行本地生成，并将文本与工具调用转为 OpenAI 报文。图下方区分已验证、待验证和待开发功能。</desc>
+<desc id="desc">客户端通过 Box 调用独立的 Infer 进程。Infer 管理模型与调度，复用 llama.cpp 进行本地生成，并将文本与工具调用转为 OpenAI 报文。图下方区分已验证、待验证和待开发功能。</desc>
 <defs>
 <marker id="a0" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4L0 8Z" fill="#235ba7"/></marker>
 <marker id="a1" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L8 4L0 8Z" fill="#006f62"/></marker>
@@ -71,7 +71,7 @@
 <text x="437" y="746" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">强制调用时约束采样</text>
 <path d="M742 669h35" fill="none" stroke="#445e70" stroke-width="2.5" marker-end="url(#a2)"/>
 <rect x="782" y="562" width="321" height="214" rx="14" fill="#fff" stroke="#d4e0e7" stroke-width="2" stroke-dasharray="none"/>
-<text x="802" y="597" font-size="18" fill="#6748a1" font-weight="700" text-anchor="start">GoInfer + aikit</text>
+<text x="802" y="597" font-size="18" fill="#6748a1" font-weight="700" text-anchor="start">llama.cpp</text>
 <text x="802" y="638" font-size="25" fill="#102c42" font-weight="700" text-anchor="start">本地生成</text>
 <text x="802" y="680" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">预填充与 KV 缓存</text>
 <text x="802" y="713" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">量化矩阵计算、逐步解码</text>

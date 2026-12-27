@@ -22,7 +22,7 @@
 | total_ms | 入口到完成缓存记账及释放准入槽，包括末尾解析，排除观测回调 |
 | prompt_tokens / cached_tokens / cache_write_tokens / output_tokens | 完整输入、实际命中、新保留输入、生成 token。无缓存时写入为零 |
 
-各项存在包含关系，不能直接求和。GoInfer 的上游生成接口未暴露 logits 边界，因此省略 llama.cpp 专有阶段。没有首 token、可见文本或有效速率时对应可选字段省略。失败时可保留部分生成计数，缓存统计以成功返回的结果为准。
+各项存在包含关系，不能直接求和。没有 logits 边界的引擎（已删除的 GoInfer 后端曾是其一）省略 llama.cpp 专有阶段。没有首 token、可见文本或有效速率时对应可选字段省略。失败时可保留部分生成计数，缓存统计以成功返回的结果为准。
 
 ## 原生与 worker
 

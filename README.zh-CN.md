@@ -20,7 +20,7 @@ Tingly Infer 把本地模型变成可运维的推理服务。Go 程序获得原�
 - **是管理层，不是代理。** Infer 决定模型何时加载、哪些请求可以执行、哪个副本持有 KV、模型能预留多少显存，以及原生工作进程崩溃后如何处理。计算仍由 llama.cpp 完成，Infer 让它可运维。
 - **无需 CGO，运行时也不需要 Python。** 服务、库与所有引擎绑定都用 `CGO_ENABLED=0` 构建，动态库按显式路径经 purego 打开。Python 只出现在开发阶段，为已提交的对拍基线生成 MLX 参考值。
 - **Anthropic 优先，兼容 OpenAI。** 原生 Go 契约与 Anthropic Messages 一一对应：system 块、内容块、`cache_control`、思考预算、停止序列和分项用量。OpenAI Chat、补全、嵌入、重排、生图与语音转写是同一运行时的 HTTP 适配层。一个工作进程可以经 [Tingly Box](https://github.com/tingly-dev/tingly-box) 同时服务两类客户端。
-- **一个二进制，多种引擎。** llama.cpp 负责 GGUF 文本与多模态，GoInfer 提供纯 Go CPU 路径，stable-diffusion.cpp 负责生图与编辑，whisper.cpp 负责语音转文字，MLX 面向 Apple Silicon。每个绑定在使用前都会解析所需符号；llama 与 whisper 绑定还会校验固定的库版本。
+- **一个二进制，多种引擎。** llama.cpp 负责 GGUF 文本与多模态，stable-diffusion.cpp 负责生图与编辑，whisper.cpp 负责语音转文字，MLX 面向 Apple Silicon。每个绑定在使用前都会解析所需符号；llama 与 whisper 绑定还会校验固定的库版本。
 - **运维工具是内置的。** YAML `InferenceService`、`validate`/`pull`/`plan`、就绪与排空、按模型限制、副本放置、崩溃隔离、Prometheus 指标和请求级追踪。
 
 Infer 有意不做网关：身份、租户、配额和对外协议转换属于 Tingly Box 或你自己的边缘层。它也不是 llama.cpp 的重写：计算交给引擎，Infer 负责治理。
@@ -29,16 +29,17 @@ Infer 有意不做网关：身份、租户、配额和对外协议转换属于 T
 
 需要 Go 1.27+ 与 [Task v3](https://taskfile.dev/installation/)。以下命令在仓库根目录执行。
 
-### 1. 纯 Go 得到第一个回答
+### 1. 得到第一个回答
 
 不需要原生库，也不需要 CGO。首次会下载官方 Qwen2.5-0.5B-Instruct Q8_0 权重（约 645 MiB，校验 SHA-256；已有 Hugging Face 缓存时直接复用）。
 
 ```sh
+task llama:fetch
 task example:qwen:fetch
 task example:qwen -- -prompt "What is the capital of France?"
 ```
 
-示例打印回答后退出，使用 GoInfer 纯 Go CPU 引擎。
+示例打印回答后退出，运行在 llama.cpp 上（`LIB=` 可指向其它库目录）。
 
 ### 2. 用 llama.cpp 提供 GGUF 服务
 
@@ -61,7 +62,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   }'
 ```
 
-流式响应以 `[DONE]` 结束。模型 ID 见 `GET /v1/models`。`TARGET=` 选择本机构建（例如 `mac:cpu`、`linux:cuda`、`win:amd`）；交叉构建用 `task build` 与 `task llama:fetch`，`task start` 必须在目标主机上运行。即使已安装 llama.cpp，`LIB=none` 也会强制走 GoInfer。
+流式响应以 `[DONE]` 结束。模型 ID 见 `GET /v1/models`。`TARGET=` 选择本机构建（例如 `mac:cpu`、`linux:cuda`、`win:amd`）；交叉构建用 `task build` 与 `task llama:fetch`，`task start` 必须在目标主机上运行。
 
 ### 3. 语音转文字
 
@@ -104,9 +105,9 @@ import (
 )
 
 func main() {
-	// 空选项选择纯 Go CPU 引擎。改用 llama.cpp 时把 Library 指向可信目录，
-	// 并把 Backend 设为 "llama"。
-	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{})
+	// 不再有纯 Go 引擎：Library 指向可信的 llama.cpp 目录
+	// （task llama:fetch 安装的托管包位于 lib/<build>/<target>）。
+	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13368/linux-amd64-cpu"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -164,7 +165,6 @@ flowchart LR
     gen["生成层<br/>模板 · 分词器 · 采样<br/>工具 · 思考 · 媒体"]
     mgmt --> gen
     gen --> llama["llama.cpp<br/>llama 绑定（purego）"]
-    gen --> cpu["GoInfer<br/>纯 Go CPU"]
     gen --> sd["stable-diffusion.cpp<br/>sdcpp 绑定（purego）"]
     gen -.-> mlx["MLX（实验）<br/>mlx 绑定（purego）"]
   end
@@ -174,9 +174,9 @@ flowchart LR
 
 **管理层。** 这是产品的核心。模型注册表负责加载、预热与淘汰；准入与调度分配并发槽、排队位置与优先级；缓存层处理显式会话、自动前缀、`cache_control` pin 以及主机/磁盘 KV 卸载；副本按负载与缓存局部性路由；资源账本约束显存、主机内存与上下文；隔离层监管原生工作进程。
 
-**生成层。** GGUF 元数据决定适配器、分词器与模板。渲染优先使用模型内置的 Jinja 模板或 llama.cpp 内置模板；采样、工具语法、思考块、媒体 parts 与 Anthropic 风格的块事件都在这一层，所有引擎共用。
+**生成层。** GGUF 元数据决定适配器、分词器与模板。渲染优先使用模型内置的 Jinja 模板或 llama.cpp 内置模板；采样、工具语法、思考块、媒体 parts 与 Anthropic 风格的块事件都在这一层，所有引擎共用。采样、对话、语法与分词辅助来自 GoInfer 库，它已不再是引擎。
 
-**引擎。** llama.cpp 经自持 `llama` 绑定加载，绑定由固定头文件生成，并在加载时自检。GoInfer 为受支持模型提供纯 Go CPU 回退。stable-diffusion.cpp 经 `sdcpp` 运行，MLX 经 `mlx` 运行，但它的图运行时仍是实验性质，尚未接入服务管理层。动态库只从显式可信路径打开，不在系统路径中搜索。
+**引擎。** llama.cpp 经自持 `llama` 绑定加载，绑定由固定头文件生成，并在加载时自检。没有纯 Go 回退：运行 GGUF 需要 llama.cpp 库，vdevice 模拟器（`-vdevice`）不需要，用于 CI 与测试。stable-diffusion.cpp 经 `sdcpp` 运行，MLX 经 `mlx` 运行，但它的图运行时仍是实验性质，尚未接入服务管理层。动态库只从显式可信路径打开，不在系统路径中搜索。
 
 **运维。** 指标、请求追踪、结构化日志与管理 API 共用同一个请求 ID 和同一个 bearer。它们是运维接口，不是事后补丁。
 
@@ -199,12 +199,11 @@ flowchart LR
 
 以下数字全部来自 [HISTORY.md](HISTORY.md)，均在 Linux amd64 CPU 上测得。目前没有 GPU 吞吐数据。测试主机为共享环境（load average 约 6–21），这些数字说明方向与量级，不是 SLA；请在你自己的硬件上重跑 `task bench:backends`。
 
-**引擎对比。** Qwen2.5-0.5B-Instruct Q8_0，2,048 token 上下文，贪心采样，生成 64 token，8 线程，5 轮中位数。TTFT 为首 token 时间，提示分别为 128 与 1,022 token。证据：[后端横向基准](HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu)。
+**引擎对比。** Qwen2.5-0.5B-Instruct Q8_0，2,048 token 上下文，贪心采样，生成 64 token，8 线程，5 轮中位数。TTFT 为首 token 时间，提示分别为 128 与 1,022 token。证据：[后端横向基准](HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu)。该次测得的纯 Go GoInfer CPU 后端（TTFT 717 ms，解码 48.1 与 38.3 tok/s）已被移除。
 
 | 引擎 | TTFT 128 | 预填充 128 | 解码 128 | TTFT 1,022 | 预填充 1,022 | 解码 1,022 |
 |---|---:|---:|---:|---:|---:|---:|
 | llama.cpp（自持绑定） | 407 ms | 314 tok/s | 50.8 tok/s | 3.26 s | 314 tok/s | 48.1 tok/s |
-| GoInfer（纯 Go CPU） | 717 ms | 179 tok/s | 48.1 tok/s | 6.10 s | 167 tok/s | 38.3 tok/s |
 
 **缓存与冷启动收益。**
 
@@ -224,8 +223,8 @@ flowchart LR
 
 | 输入 | 本仓库验证过的模型 | 引擎 | 说明 |
 |---|---|---|---|
-| 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini | llama.cpp；Qwen2.5 另有 GoInfer | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
-| 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考后端 | 不是 GGUF；用于协议与数值检查。 |
+| 文本 GGUF | Qwen2.5-0.5B、Qwen3-0.6B、Qwen3.5-0.8B、SmolLM2-135M、HY-MT1.5-1.8B、Inkling-2-Mini | llama.cpp | 工具与思考取决于模型和模板；用 `task inspect` 查看选中的适配器。 |
+| 参考模型 | TinyStories（`stories260K.bin` + `tok512.bin`） | `infer.Load`，纯 Go 参考模型（不经 GoInfer） | 不是 GGUF；用于协议与数值检查。 |
 | 视觉 | SmolVLM-256M + mmproj；GLM-OCR、Qwen3-VL-2B 或 Qwen2.5-VL-3B + mmproj（OCR） | llama.cpp mtmd | PNG/JPEG/GIF，不支持 WebP；图像请求不使用前缀与会话 KV。 |
 | 音频 | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | 无 CGO 构建支持 WAV 与 MP3；不支持 AAC；音频与图像不能混用。 |
 | 语音转文字 | Whisper Base/Small/Large-v3 Turbo（ggml） | whisper.cpp | 只支持 WAV/MP3；`/v1/audio/transcriptions`（json、text、verbose_json）；Linux 与 Windows 提供 CPU 预编译运行库；macOS 需自建；不支持 srt/vtt。 |
@@ -317,7 +316,7 @@ docker run --rm -p 18191:18191 --read-only --tmpfs /tmp tingly-infer:cpu
 
 **已在真实硬件上验证（Linux amd64 CPU）。**
 
-- 纯 Go 与 llama.cpp CPU 两条路径，覆盖工具、思考、视觉、音频、嵌入、重排、LoRA、批量、副本、KV 卸载与 KV 量化。
+- llama.cpp CPU 路径，覆盖工具、思考、视觉、音频、嵌入、重排、LoRA、批量、副本、KV 卸载与 KV 量化。
 - `task e2e`：2026-12-15 全量 19/19 步，包括生图、img2img、排空与 YAML 服务启动。
 - `task parity`：自持 llama 绑定替换旧实现后，12/12 个必需用例通过已提交基线。
 - 双副本、5 分钟、2,566 次请求的浸泡：goroutine 与文件描述符保持在基线（+1 / +0），会话按 TTL 归零，错误率与 KV 账本均无泄漏。
@@ -343,7 +342,7 @@ README 是入口，更深入的材料目前以中文维护：
 | [script/limit/](script/limit/README.md) | 极限压力测试（`task limit`）：接近 8192 token 的上下文、parallel=4 queue=8 并发、长流式中止、批量边界、KV 卸载反复与混合负载，输出 `.local/limit/` 下的通过/失败 JSON 与表格。 |
 | [script/check/](script/check/README.md) | 仓库检查（`task check`、`task check:changed`）：fmt、generated、tidy、docs、vet、cross、test、eval 与按变更范围缩放的 `changed` 模式。 |
 | [.design/](.design/README.md) | 按主题组织的设计决策；[roadmap.md](.design/roadmap.md) 是唯一的任务跟踪表。 |
-| [script/example/](script/example/README.md) | 可直接运行的示例，包括纯 Go Qwen 与混元翻译。 |
+| [script/example/](script/example/README.md) | 可直接运行的示例，包括基于 llama.cpp 的 Qwen 与混元翻译。 |
 | [hfcache](hfcache/doc.go)、[llama](llama/doc.go)、[mlx](mlx/doc.go)、[sdcpp](sdcpp/doc.go)、[ggml](ggml/doc.go)、[limitread](limitread/doc.go) | 代码中的公共包文档。 |
 
 ## 参与开发
@@ -368,8 +367,8 @@ Tingly Infer 是独立项目，与下列项目无从属、背书或赞助关系�
 | whisper.cpp | WAV 与 MP3 音频的语音转文字 | MIT |
 | MLX | 实验性 MLX 引擎使用的 Apple Silicon 数组与模型图运行时 | MIT |
 | mlx-c | 向 Go 暴露 MLX 数组与算子的 C API | MIT |
-| github.com/townsendmerino/goinfer | 纯 Go CPU 推理引擎：解码循环、KV 状态、量化，以及可选的 CUDA/Metal 设备后端 | MIT |
-| github.com/townsendmerino/aikit/v2 | GoInfer 路径使用的分词器、对话模板辅助、语法支持与张量原语 | MIT |
+| github.com/townsendmerino/goinfer | 各引擎共用的采样类型、对话模板、工具调用解析、语法约束与分词辅助 | MIT |
+| github.com/townsendmerino/aikit/v2 | 模型检查使用的 GGUF 元数据读取 | MIT |
 | github.com/ebitengine/purego | 无需 CGO 的 dlopen/dlsym FFI | Apache-2.0 |
 | github.com/nikolalohinski/gonja/v2 | Jinja2 对话模板渲染 | MIT |
 | go.yaml.in/yaml/v3 | 解析 InferenceService 配置、对拍套件与模型目录的 YAML | MIT AND Apache-2.0 |

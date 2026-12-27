@@ -19,7 +19,7 @@
 |---|---|
 | `model_name` / `model_revision` / `model_family` / `model_file` | 模型名或仓库 ID、revision/commit、架构家族、权重文件名 |
 | `model_sha256` / `projector_sha256` / `adapter_sha256` / `quant` | 权重、投影器、LoRA 的 SHA-256 与量化；MLX 等整仓库快照没有单文件摘要时用 `model_revision` 标识 |
-| `engine` / `engine_version` / `go_version` / `module_version` / `runtime_version` | 引擎名与构建版本、Go 版本、GoInfer 模块版本、组合运行时串 |
+| `engine` / `engine_version` / `go_version` / `module_version` / `runtime_version` | 引擎名与构建版本、Go 版本、模块版本、组合运行时串 |
 | `config` | 引擎与运行配置：线程、上下文、设备、提示大小/token 预算、步数、重复次数、并发等（各产物写适用项） |
 | `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`（引擎使用的 GPU/设备名，CPU 路径记 `none`）、起止 `loadavg_start`/`loadavg_end`、`shared_host` |
 | `os` / `os_version` / `arch` / `date` | `GOOS/GOARCH`、系统版本（macOS 产品版本与 build、Linux 发行版与内核）、架构、UTC RFC3339 时间 |
@@ -86,15 +86,15 @@ task bench:report INPUT=.local/bench/new.jsonl BASELINE=.local/bench/base.jsonl 
 固定权重 + 固定提示 → 每个引擎独立子进程 → 预热丢弃 → N 轮采样 → 中位数与范围 → 表格 + JSON
 ```
 
-[对比实现](../internal/bench/backends.go)和[命令](../script/bench/main.go)回答“同一个模型和提示，自持 `llama` 绑定与 GoInfer CPU 各需要多少时间”。命令为 `task bench:backends`，可用 MODEL、LIB、ENGINES=llama,cpu（`own` 仍作为 `llama` 的别名接受）、REPS=3、PROMPTS=128,1024、TOKENS=64、THREADS=8、JSON=path 覆盖。
+[对比实现](../internal/bench/backends.go)和[命令](../script/bench/main.go)回答“同一个模型和提示，自持 `llama` 绑定需要多少时间”（2026-12-27 前还与 GoInfer CPU 对比，该后端已删除，当时的对比数字留在 [HISTORY](../HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu)）。命令为 `task bench:backends`，可用 MODEL、LIB、ENGINES=llama（默认；`own` 仍作为 `llama` 的别名接受，`cpu` 已拒绝）、REPS=3、PROMPTS=128,1024、TOKENS=64、THREADS=8、JSON=path 覆盖。
 
 - 每个引擎在独立子进程中加载和推理。模型加载时间、`VmHWM` 峰值 RSS 不会跨引擎累计；自持绑定的进程级库句柄也只需要在一个进程内固定。
-- 加载时间只覆盖打开模型（`Open`/`OpenCPU`），不含首次请求建立上下文。每个提示先发一次丢弃的预热请求，再记录 REPS 次。
+- 加载时间只覆盖打开模型（`Open`），不含首次请求建立上下文。每个提示先发一次丢弃的预热请求，再记录 REPS 次。
 - 请求使用 greedy 采样（temperature 0）、关闭前缀和会话缓存，并断言零缓存命中、恰好生成 TOKENS 个 token；否则该引擎标记 failed 并给出原因，不写入可比的样本。
 - TTFT 取请求观测器的首 token 时间；prefill_tok/s 统一定义为 prompt_tokens / TTFT，包含上下文建立和首 token 采样，因此可跨引擎比较；decode_tok/s 取观测器；wall 为 `Chat` 的墙钟时间；峰值 RSS 为子进程 `VmHWM`。
 - 提示文本由所有引擎共享。运行前用第一个可用引擎在真实分词器上反复试探，把填充文本标定到目标 token 数；表格同时给出目标与实际 token 数。
-- 缺少或无有效 `-lib`/`YZMA_LIB`/受管 `lib/` 目录的 llama 引擎标为 unavailable 并打印原因，其余引擎继续；库存在但模型、内存或绑定初始化失败标为 failed。CPU 路径始终尝试。只要有一个引擎完成测量命令就成功。每个引擎子进程默认有 10 分钟上限，避免加载或推理挂死拖住整轮。
-- 报告记录机器、核数、RAM、GPU、OS 版本、起止 loadavg 和线程数，并在顶层嵌入共享 `fingerprint`（`engine` 为参与引擎按顺序的连接如 `llama+goinfer-cpu`，`engine_version` 同理；`config` 记录 prompts/tokens/threads/context/repetitions/engines 等），每个 `engines[]` 行另记 `engine_version`。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 经共享探针读取（Linux `VmHWM`、macOS `getrusage`），未知平台显示 `-`。
+- 缺少或无有效 `-lib`/`YZMA_LIB`/受管 `lib/` 目录的 llama 引擎标为 unavailable 并打印原因，其余引擎继续；库存在但模型、内存或绑定初始化失败标为 failed。只要有一个引擎完成测量命令就成功。每个引擎子进程默认有 10 分钟上限，避免加载或推理挂死拖住整轮。
+- 报告记录机器、核数、RAM、GPU、OS 版本、起止 loadavg 和线程数，并在顶层嵌入共享 `fingerprint`（`engine` 为参与引擎按顺序的连接如 `llama`，`engine_version` 同理；`config` 记录 prompts/tokens/threads/context/repetitions/engines 等），每个 `engines[]` 行另记 `engine_version`。共享主机上时间波动大，应先看 loadavg 与 min-max 范围再比较；正式基线应在固定负载下重复采样。THREADS 取 1-8（默认 8），因为 llama.cpp 原生线程上限为 8，允许更多会让 CPU 路径单独受益而失真。峰值 RSS 经共享探针读取（Linux `VmHWM`、macOS `getrusage`），未知平台显示 `-`。
 - 表格写 stderr，JSON 写 stdout，因此 `task bench:backends > report.json` 两者都可用；`JSON=path` 额外落盘。单元测试覆盖统计、提示构建、表格、缺库拒绝路径与带指纹的 JSON golden，真实基线见 [HISTORY](../HISTORY.md)。
 
 ## 分词器基准
@@ -147,18 +147,18 @@ JSON 报告 eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json ─�
 
 ### 运行与基线
 
-统一入口默认模型是 catalog 默认的 `qwen2.5-0.5b`（Q8_0），解析顺序为 `MODEL`/`--model`、suite 提示（质量套件）、安装目录、本地 HF 缓存，允许拉取（默认）时按 catalog 固定版本/大小/SHA-256 下载；`MODEL` 也可直接给路径或 `$TINGLY_QWEN`。`ENGINE=auto` 在 `LIB`/`LLAMA_LIB`/`YZMA_LIB`/`INFER_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则用 GoInfer CPU（性能的 `auto` 不会为了性能轨迹自动安装 llama.cpp）；显式 `ENGINE=llama`/`metal` 会在允许时准备 llama.cpp 库，显式传入但不可用的库路径会直接报错并指出该路径，而不是静默回退；显式 `ENGINE=cpu` 不使用库路径。直接子命令 `tingly-infer eval-perf` 仍保留原有 `-engine`/`-lib`/`-model` 参数语义。基线显式使用 `ENGINE=cpu`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`，文件名中的 slug 由 CPU 型号、引擎、引擎版本和线程数生成（例如 `xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t`、`apple-m4-llama-b13171-8t`），因此升级引擎后会生成新文件而不是覆盖旧基线；`-name` 覆盖模型名，`-hardware` 完全覆盖生成的 slug（需要自行保留版本信息）。
+统一入口默认模型是 catalog 默认的 `qwen2.5-0.5b`（Q8_0），解析顺序为 `MODEL`/`--model`、suite 提示（质量套件）、安装目录、本地 HF 缓存，允许拉取（默认）时按 catalog 固定版本/大小/SHA-256 下载；`MODEL` 也可直接给路径或 `$TINGLY_QWEN`。`ENGINE=auto` 在 `LIB`/`LLAMA_LIB`/`YZMA_LIB`/`INFER_LIB`/受管 `lib/` 解析到可用 llama.cpp 目录时用 llama.cpp，否则报错并提示 `task llama:fetch`，没有纯 Go 回退（性能的 `auto` 不会为了性能轨迹自动安装 llama.cpp）；显式 `ENGINE=llama`/`metal` 会在允许时准备 llama.cpp 库，显式传入但不可用的库路径会直接报错并指出该路径，而不是静默回退；`ENGINE=cpu` 已不存在。直接子命令 `tingly-infer eval-perf` 仍保留原有 `-engine`/`-lib`/`-model` 参数语义。基线使用 `ENGINE=llama`、8 线程、2048 上下文、greedy 解码。报告默认写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`，文件名中的 slug 由 CPU 型号、引擎、引擎版本和线程数生成（例如 `apple-m4-llama-b13171-8t`、`apple-m2-max-llama-b13368-8t`），因此升级引擎后会生成新文件而不是覆盖旧基线；`-name` 覆盖模型名，`-hardware` 完全覆盖生成的 slug（需要自行保留版本信息）。
 
 ```sh
-# 本机基线：Qwen2.5-0.5B Q8_0，GoInfer CPU，8 线程；约 80 秒
+# 本机基线：Qwen2.5-0.5B Q8_0，llama.cpp CPU，8 线程；约 80 秒
 # （缺少模型的固定 catalog 文件时 task eval 会自动按固定摘要拉取）
-task eval SUITE=perf ENGINE=cpu
+task eval SUITE=perf ENGINE=llama
 
 # 同一配置重跑并与已提交基线比较（指纹不一致会警告但仍输出对比）
 # 自动输出路径若与基线相同会改写到 .local/eval-perf/，不会覆盖已提交基线
-task eval SUITE=perf ENGINE=cpu PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+task eval SUITE=perf ENGINE=llama PERF_COMPARE=eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json
 # 显式指定 OUT 与基线相同会被拒绝
-task eval SUITE=perf ENGINE=cpu OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-goinfer-cpu-v0.27.0-8t.json
+task eval SUITE=perf ENGINE=llama OUT=.local/new.json PERF_COMPARE=eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json
 
 # 质量套件与性能一起跑；或只用 llama.cpp
 task eval PERF=1
@@ -166,10 +166,10 @@ task eval SUITE=perf ENGINE=llama MODEL=/path/to/model.gguf
 # 先看解析出的引擎/模型/库计划，不下载不运行
 task eval SUITE=perf DRY_RUN=1
 # 兼容别名（等价于第一条）
-task eval:perf ENGINE=cpu
+task eval:perf ENGINE=llama
 ```
 
-已提交的基线在本机（Intel Xeon E5-2698 v4，80 逻辑核，共享主机）测得（另有 Apple M2 Max / M4 的 macOS arm64 报告），配置和原始重复样本都写在报告里；2026-12-18 起旧报告已按引擎版本重命名（GoInfer `v0.27.0`、llama.cpp `b13171`）。`eval/perf/` 只保存报告 JSON，不保存权重。
+已提交的 Qwen 性能基线来自 Apple M2 Max / M4 的 macOS arm64（llama.cpp）；Xeon E5-2698 v4 上的 GoInfer 报告已随后端删除，该主机只保留分词器与 whisper 基线，配置和原始重复样本都写在报告里；2026-12-18 起旧报告已按引擎版本重命名；2026-12-27 随 GoInfer 后端删除了 goinfer-cpu 的基线与性能报告，现存报告均为 llama.cpp 或 MLX。`eval/perf/` 只保存报告 JSON，不保存权重。
 
 整次测量的总截止时间由 `measurementTimeout` 按配置的工作量推导（测量请求窗口数 × 每请求 `-timeout`，加上稳定性时长、冷启动探针子进程窗口与 30 秒启动余量），默认配置的最坏情况为 176m36s（测量 174m36s + 1 个探针 2m），但推导值封顶为 30 分钟，避免配置过大或子进程挂起时一次测量阻塞数小时；默认运行约 80 秒，不受影响。测量子进程与冷启动探针子进程共享这一总截止时间，探针还能由 `-cold-start-reps`（限制 1..10）控制数量，每个探针另受固定 2 分钟上限约束（不随 `-timeout` 缩短，避免较慢的模型打开被误杀）。确需更长预算时用 `-measurement-timeout <dur>` 显式覆盖（10 秒到 24 小时，覆盖整次测量共享的总截止时间）；否则子进程超时会报出实际截止时间，并给出可调低的参数（`-reps`、`-long-reps`、`-concurrency-rounds`、`-timeout`、`-stability`、`-switch-cold-reps`、`-cold-start-reps`）以及显式覆盖选项。推导与乘法使用饱和运算，极大的重复次数或超时值不会溢出成负数或极小的截止时间。
 
@@ -185,10 +185,10 @@ task eval:perf ENGINE=cpu
 | `model_sha256` | GGUF 全文 SHA-256 |
 | `projector_sha256` / `adapter_sha256` | 多模态投影器与 LoRA 适配器摘要（可选） |
 | `quant` | GGUF 量化类型（如 `Q8_0`） |
-| `engine` | `goinfer-cpu` 或 `llama`（与质量评测基线一致） |
-| `engine_version` | GoInfer 模块版本（如 `v0.27.0`）、llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`），与质量基线规则一致 |
-| `go_version` / `module_version` | Go 工具链版本与 GoInfer 模块版本（可选） |
-| `runtime_version` | Go 版本加 `goinfer=<version>`，llama 时再追加 `llama.cpp=<b13368>` |
+| `engine` | `llama`（或 vdevice 下的 `sim`）；历史报告可能含 `goinfer-cpu` |
+| `engine_version` | llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`），与质量基线规则一致 |
+| `go_version` / `module_version` | Go 工具链版本与模块版本（可选；性能报告不再填 GoInfer 版本） |
+| `runtime_version` | Go 版本，llama 时再追加 `llama.cpp=<b13368>` |
 | `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
 | `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`（引擎使用的设备名或 `none`），另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
 | `os` / `os_version` / `arch` | `GOOS/GOARCH`、系统版本（macOS 产品版本与 build、Linux 发行版与内核）与架构（后两者可选） |
@@ -203,7 +203,7 @@ task eval:perf ENGINE=cpu
 - **冷启动（order-to-ready）**：父进程从启动空白子进程起，到子进程 `Open` 返回并写出就绪时间戳为止的墙钟时间；`load_ms` 是子进程内 `Open` 自身耗时（含摘要校验与加载）。默认 2 次重复：测量子进程一次，另一个只加载后立即退出的探针子进程一次；`-cold-start-reps` 可选 1..10，探针与测量子进程共享总截止时间。计时用子进程写入的 Unix 时间戳与父进程启动时间对齐，避免轮询误差。
 - **TTFT（16/128/1024 token 目标）**：按目标 token 数用真实分词器标定提示，记录每次请求观测器的 `ttft_ms`、实测 prompt token 数、prefill 速率和范围。1024 目标默认重复 2 次，其余 3 次。Qwen ChatML 的 system/user 框架本身约 20 个 token，最短又能让贪心生成填满预算的短提示实测为 21 token；`target_tokens` 保留 16 并在 `prompt_tokens` 记录实测值，不把框架算成内容。长度目标用指令单独探测一次的基准 token 与一次填充探测估计字符/token 斜率，避免 1024 标定反复预填充拖慢整轮。
 - **解码速率**：短提示上贪心生成 `-decode-tokens`（默认 32）token，取请求观测器的 `decode_tokens_per_second`（缺失时退回 `(输出 token-1)/(总耗时-TTFT)`），同时记录 TTFT 与总耗时。所有定量生成断言输出 token 数恰好等于上限，避免 EOS 提前结束造成不可比。
-- **常驻内存**：稳定性循环中经 `/proc/self/statm` 采样当前 RSS（并给出中位数与范围），`peak_rss_mib` 取进程 `VmHWM`（包含原生引擎分配，即 `internal/bench` 的峰值 RSS 口径）；`engine_memory_source` 标明来源，引擎通过 `Status` 暴露 KV 字节（llama.cpp）或显存放置实测（llama GPU）时附加 `engine_kv_cache_mib`/`engine_placement_mib`。GoInfer 没有额外的引擎内存计数器，此时峰值就是 `VmHWM`。
+- **常驻内存**：稳定性循环中经 `/proc/self/statm` 采样当前 RSS（并给出中位数与范围），`peak_rss_mib` 取进程 `VmHWM`（包含原生引擎分配，即 `internal/bench` 的峰值 RSS 口径）；`engine_memory_source` 标明来源，引擎通过 `Status` 暴露 KV 字节（llama.cpp）或显存放置实测（llama GPU）时附加 `engine_kv_cache_mib`/`engine_placement_mib`。没有额外的引擎内存计数器时，峰值就是 `VmHWM`。
 - **模型切换**：热切换是已常驻模型的第一个 token 延迟（`resident_first_token_ms`，3 次）；冷切换先关闭当前实例再重新打开并发出请求，`cold_open_ms` 是打开耗时，`cold_to_first_token_ms` 从关闭起算到首 token（含关闭、打开和 TTFT）。为节省时间冷切换默认 2 次，`-switch-cold-reps` 可调整。
 - **并发 2–4 退化**：在同一个运行时上以 1、2、4 并发（`-concurrency`，需包含 1）同时发出固定提示请求，默认 2 轮；记录每档全部请求的 TTFT/总耗时/解码速率、每轮墙钟和聚合输出吞吐，`ttft_degradation_percent`/`total_degradation_percent` 相对并发 1 中位数。
 - **缓存命中收益**：`same_prompt` 清空前缀后先冷请求再同提示热请求；`system_prompt` 用同一段 system 提示搭配两个不同短问题，验证系统前缀被复用。每轮记录冷/热 TTFT、热请求 `cached_tokens` 与 `ttft_reduction_percent = (冷中位数-热中位数)/冷中位数`。
@@ -348,15 +348,15 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13368/linux-amd64-cpu 
 
 **问题**　[持续浸泡](#持续浸泡泄漏测试)关注泄漏，[本地性能评测](#本地性能评测)关注单一维度的基准，但没有一个可重复的入口把运行时推到已配置的限制上：接近 8192 的上下文、`parallel=4` 加满队列、长流式中途取消、批量上限、收紧的卸载预算，以及这些同时发生。手工 `curl` 难以复现，失败时也往往看不出是哪个限制被触发。
 
-**方案**　[script/limit](../script/limit/main.go) 只依赖标准库（指标解析复用 `internal/observe`），以 `CGO_ENABLED=0` 构建被测 worker，每个场景启动一个独立 worker（独立 `InferenceService` YAML 和空闲端口），施加真实 HTTP 请求，采样 `/metrics`、`/healthz` 和 `/debug/requests`，最后用 SIGTERM 关闭并检查干净退出。默认模型取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`，默认走 GoInfer CPU（`-lib none`）；`--lib` 切换 llama.cpp，`--profile cpu|cuda|metal|amd` 选择构建的设备 profile。
+**方案**　[script/limit](../script/limit/main.go) 只依赖标准库（指标解析复用 `internal/observe`），以 `CGO_ENABLED=0` 构建被测 worker，每个场景启动一个独立 worker（独立 `InferenceService` YAML 和空闲端口），施加真实 HTTP 请求，采样 `/metrics`、`/healthz` 和 `/debug/requests`，最后用 SIGTERM 关闭并检查干净退出。默认模型取 `$TINGLY_QWEN` 或 `.local/qwen.gguf`，默认走 llama.cpp（worker 以 `-lib auto` 解析托管包）；`--lib` 指定库目录，`--vdevice` 改用模拟引擎，`--profile cpu|cuda|metal|amd` 选择构建的设备 profile。
 
 | 场景 | 配置与驱动 | 判定 |
 |---|---|---|
-| `context` | context 8192、parallel 1；用真实分词器两次小探测把提示标定到目标 token 数（默认 7900，23 KiB，低于 32 KiB 文本上限），省略 `max_tokens` 用满剩余窗口；另发一条超出窗口的请求 | 提示 token 接近目标、`finish_reason` 为 `stop` 或 `length`、提示加输出不超窗、测量 prefill（GoInfer 以 TTFT 计）与峰值 RSS、超窗返回 400 `context_length_exceeded` |
+| `context` | context 8192、parallel 1；用真实分词器两次小探测把提示标定到目标 token 数（默认 7900，23 KiB，低于 32 KiB 文本上限），省略 `max_tokens` 用满剩余窗口；另发一条超出窗口的请求 | 提示 token 接近目标、`finish_reason` 为 `stop` 或 `length`、提示加输出不超窗、测量 prefill（无单独 prefill 阶段时以 TTFT 计）与峰值 RSS、超窗返回 400 `context_length_exceeded` |
 | `concurrency` | context 2048、parallel 4、queue 8、queueTimeout 30s；16 个同时开始的流式客户端（> 12 容量） | 12 个成功、4 个 429 且带 `Retry-After`、服务端 `admission_rejected+timed_out` 与 429 数一致、无超时、峰值 active/queued 不超 4/8、队列等待被记录、goroutine/fd 回到基线 |
 | `long` | context 2048、parallel 1；流式 512 token 计数提示；再发一条在首个内容 delta 到达时取消的流式请求 | 完整流结束于 `length` 且有 `[DONE]`、生成长度达到预算一半以上、取消中止流、槽位归还、`canceled` 计数增加、取消后小请求成功 |
 | `batch` | context 2048、parallel 4、queue 8；`POST /v1/batches` 32 项；另发 1025 项与大于 1 MiB 的请求体 | 32 项顺序与用量正确；1025 项和超 1 MiB 请求体都被 400 拒绝（1024 项与 1 MiB 上限） |
-| `memory` | context 256、parallel 2、sessions 2；卸载主机 8 MiB、磁盘 16 MiB、进程主机账本 16 MiB；显式会话反复创建与复用 | 触发淘汰、恢复与落盘（`kv_offloads`/`kv_offload_restores`/`kv_offload_disk_spills` 增长）、主机与磁盘峰值不超预算、无 OOM、退出后私有卸载目录为空 |
+| `memory` | context 256、parallel 2、sessions 2；卸载主机 3 MiB（`--vdevice` 下 2 MiB；原 8 MiB 按 GoInfer 快照调校，在 llama.cpp 上不会落盘）、磁盘 16 MiB、进程主机账本 16 MiB；显式会话反复创建与复用 | 触发淘汰、恢复与落盘（`kv_offloads`/`kv_offload_restores`/`kv_offload_disk_spills` 增长）、主机与磁盘峰值不超预算、无 OOM、退出后私有卸载目录为空 |
 | `mixed` | context 1024（(4+2)×1024=6144 ≤ 8192）、parallel 4、queue 8、sessions 2、卸载 16/32 MiB；12 个连续客户端 + 16 路突发 + 每 10 秒批量 + 近上下文请求，持续 `--duration`（默认 60s） | 无意外错误、每类负载都有成功样本、卸载计数增长、active/queued 不越界、`canceled` 计数增长、排空后回到 0/0 并干净退出 |
 
 **报告与失败定位**　每场景输出硬检查（pass/fail）与说明项（info），顶层汇总为场景表 + 机器/负载指纹（CPU、核数、RAM、起止 loadavg、GPU、OS/架构、Go 版本、模型摘要）+ 失败列表，同时写入 `.local/limit/<时间>/summary.txt` 与 `report.json`（schema `tingly-infer/limit-v1`）。每个失败带 `knob` 与 `hint`，直接指出要调整的配置项（`context`、`parallel`、`queue`、`queueTimeout`、`sessions`、`kvOffloadMiB`、`kvOffloadDiskMiB`、`kvOffloadHostLimitMiB`）。任一场景失败时命令以非零退出。
@@ -375,7 +375,7 @@ CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13368/linux-amd64-cpu 
 
 **运行**　`task e2e`，或 `CGO_ENABLED=0 go run ./script/e2e`。`--list` 打印步骤、分组和说明；`--only chat,vision` 只跑指定步骤。每一步自包含：缺少权重、投影文件或动态库时以缺失路径跳过，不计失败。模型角色通过 YAML 的 `env` 与 `default` 解析，默认路径指向 `.local/`；也可用 `--root` 改变仓库根。生成的图片写到 `--out`（默认临时目录）。
 
-**取舍**　矩阵默认使用真实本地权重和真实动态库，而不是假后端：假后端已经由单元测试和压力套件覆盖，这里要验证的是真实加载、真实分词与真实 HTTP 形状。为了把总时长压在一分钟左右，聊天/工具/思考/批量/副本走 GoInfer CPU，只有 KV 量化、LoRA、嵌入、视觉、音频和生图需要 llama.cpp/sd.cpp；副作用是缺少动态库时这六步跳过，其余步骤仍可运行。各步骤自包含会重复加载权重（0.5B 模型约 1 至 3 秒），换取 `--only` 的独立可执行性和失败隔离；图片步骤共享一个 Manager，避免重复加载 sd.cpp。
+**取舍**　矩阵默认使用真实本地权重和真实动态库，而不是假后端：假后端已经由单元测试和压力套件覆盖，这里要验证的是真实加载、真实分词与真实 HTTP 形状。为了把总时长压在一分钟左右，所有文本步骤都走 llama.cpp（GoInfer 后端已删除，不再有无库可运行的子集），生图需要 sd.cpp；缺少动态库时这些步骤跳过，validate 与 pull 仍可运行。各步骤自包含会重复加载权重（0.5B 模型约 1 至 3 秒），换取 `--only` 的独立可执行性和失败隔离；图片步骤共享一个 Manager，避免重复加载 sd.cpp。
 
 **判定**　每条聊天路径要求非空文本和有效 token 计数；工具调用要求 `finish_reason=tool_calls` 和 `city=Paris`；思考预算要求存在 thinking 块且受预算限制的推理短于不限额运行；副本路由要求第二次相同前缀请求的 `cached_tokens>0` 且至少一次 cache-hit 路由；KV 要求状态报告 `q8_0`；嵌入要求 384 维 L2 归一化且相关句余弦大于无关句；视觉要求识别红色；音频要求识别报纸出版方；生图要求可解码的 256×256 PNG，img2img 要求结果与输入不同；`/metrics` 要求严格解析出 `tingly_infer_requests_total`；请求环要求记录数增长且不含提示文本。CLI 步骤要求进程退出码为 0，排空步骤还要求排空期间新请求被拒绝而进行中的流正常收到 `[DONE]`。
 

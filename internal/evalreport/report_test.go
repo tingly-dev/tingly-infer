@@ -30,6 +30,11 @@ func loadFixtures(t *testing.T) Collection {
 
 func checkGolden(t *testing.T, name string, got []byte) {
 	t.Helper()
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(filepath.Join("testdata", "golden", name), got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want, err := os.ReadFile(filepath.Join("testdata", "golden", name))
 	if err != nil {
 		t.Fatalf("read golden %s: %v", name, err)
@@ -302,7 +307,7 @@ func TestPerfTableAcrossTwoRuns(t *testing.T) {
 	for _, want := range []string{
 		"label: perf-a (testdata/perf.a.json)",
 		"label: perf-b (testdata/perf.b.json)",
-		"engine=goinfer-cpu engine_version=v0.27.0", "engine=llama engine_version=b13171",
+		"engine=llama engine_version=b13368", "engine=llama engine_version=b13171",
 		"hardware: Example CPU, 8 cores, 16.0 GiB, gpu=none",
 		"loadavg: 1.00/2.00/3.00 -> 1.50/2.00/3.00 shared_host=true",
 		"loadavg: 4.00/5.00/6.00 -> 4.50/5.00/6.00 shared_host=true",

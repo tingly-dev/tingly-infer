@@ -15,8 +15,8 @@
 ## 从历史到输出
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码（自持 `tokenizer` 包的 `EncodeSegments`，见[分词一致性](models.md#分词一致性)），SmolLM2 仍由 libllama 原生编码处理其预分词规则。
-2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 的 ReasoningBudget 在预算用尽时强制输出结束标记。
-3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；GoInfer 没有原生语法，强制调用继续用 constrain masker，auto 只走提示解析。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
+2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 库的 ReasoningBudget 在预算用尽时强制输出结束标记。
+3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；原生语法不可用或编译失败时，强制调用回退到 GoInfer 库的 constrain masker，auto 只走提示解析（GoInfer 后端已删除，masker 与提示解析留在生成层）。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 仍用 GoInfer 约束器做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
 
@@ -117,8 +117,8 @@ llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts
 | stream | 支持 | SSE，提交前失败保留 HTTP 状态码 |
 | stream_options.include_usage | 支持 | 结束帧后追加 choices 为空的用量帧。stream=false 时给出返回 400 |
 | response_format | 支持 | text、json_object、json_schema。与 tools 或 enable_thinking 同用返回 400；schema 无法编译返回 400 |
-| logprobs、top_logprobs | 部分支持 | 仅 llama.cpp 后端，非流式，top_logprobs ≤ 20，不能与 tools 或 thinking 同用。GoInfer 的 Generate 只返回 token ID，返回 400 |
-| presence_penalty、frequency_penalty | 支持 | [-2,2]，由 GoInfer 采样器实现，llama.cpp 路径补上了提示词历史 |
+| logprobs、top_logprobs | 部分支持 | 仅 llama.cpp 后端，非流式，top_logprobs ≤ 20，不能与 tools 或 thinking 同用。其他引擎只返回 token ID 时返回 400 |
+| presence_penalty、frequency_penalty | 支持 | [-2,2]，由 GoInfer 库的采样器实现，llama.cpp 路径补上了提示词历史 |
 | logit_bias | 支持 | 键为词表 ID，值 [-100,100]，越界 400 |
 | tools、tool_choice、parallel_tool_calls | 支持 | 见上文工具流程 |
 | enable_thinking | 支持 | Infer 扩展，仅思考模型 |
@@ -158,7 +158,7 @@ Open WebUI 等 OpenAI 客户端常省略 max_tokens。原先 HTTP 默认 64，�
 
 ### 停止序列
 
-stop 作用于可见正文，位于回复分离器和工具解析之后，所以隐藏思考和工具调用语法不会触发截断。[过滤器](../internal/generation/controls.go)暂存可能成为某个停止序列前缀的尾部，跨 token 和跨 SSE 片段的匹配不会漏出首字节。匹配后解码回调返回 contracts.ErrHalt，两个后端都把它当作结束 token：llama.cpp 跳出循环，GoInfer 取消生成并排空通道，KV 与 token 记录保持一致，会话可以继续复用。finish_reason 为 stop，即使恰好用满 max_tokens；StopReason 为 stop_sequence，StopSequence 给出命中的序列。OpenAI 入口限 4 个序列，原生调用方至多 16 个。
+stop 作用于可见正文，位于回复分离器和工具解析之后，所以隐藏思考和工具调用语法不会触发截断。[过滤器](../internal/generation/controls.go)暂存可能成为某个停止序列前缀的尾部，跨 token 和跨 SSE 片段的匹配不会漏出首字节。匹配后解码回调返回 contracts.ErrHalt，后端把它当作结束 token：llama.cpp 跳出循环，KV 与 token 记录保持一致，会话可以继续复用。finish_reason 为 stop，即使恰好用满 max_tokens；StopReason 为 stop_sequence，StopSequence 给出命中的序列。OpenAI 入口限 4 个序列，原生调用方至多 16 个。
 
 考虑过在 HTTP 层包装 emit 并取消上下文，但取消会被准入层记为失败并丢弃会话 KV，且原生 Go 调用方得不到同样的行为，因此放在生成层。
 
@@ -167,6 +167,8 @@ stop 作用于可见正文，位于回复分离器和工具解析之后，所以
 json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非法 token，并在文档完整后只允许结束 token。json_object 使用自由 JSON 语法再限定首个非空白字符为 `{`，因为约束器拒绝无属性的自由对象 schema。约束需要模板的结束 token，原生模板程序（无 StopIDs）的模型返回 400。截断时 finish_reason 为 length，JSON 可能不完整，与 OpenAI 一致。strict=false 仍按 schema 约束，比 OpenAI 更严格但不改变有效输出的含义。
 
 ### 工具调用语法约束
+
+> 2026-12-27 起 GoInfer 后端已删除，下文所说“GoInfer 路径”指当时与 llama.cpp 并列的 CPU 后端；约束 masker 与提示解析现在只作为 llama.cpp 原生语法不可用时的回退保留在生成层，见[移除 GoInfer CPU 后端](execution.md#移除-goinfer-cpu-后端2026-12-27)。
 
 **背景**　强制工具调用（tool_choice 为 `"required"`，Anthropic 的 `any`，或指定函数 `tool`）必须产生一次合法调用；自动调用（auto）不强制，但模型一旦决定调用，参数同样应当是 schema 合法的。原先两个后端都用 GoInfer `constrain` 的 Go 侧 logit mask，逐 token 试探语法。它可靠，但工具 schema 走宽容编译，且每步掩码都在 Go 里计算。目标是把声明里的 schema 编译成 llama.cpp 的 GBNF，让原生采样器执行约束；auto 只在模型写出调用标记之后才启用语法，普通回答不受影响。
 
@@ -213,6 +215,8 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 ### 小模型工具参数可靠性
 
+> 本节的 GoInfer CPU 实测记录于该后端存在期间（2026-12-27 已删除），数字保留为历史记录；默认路径现为 llama.cpp，解析期裁剪对所有引擎仍然生效。
+
 **背景**　GoInfer 的 auto 工具调用只靠提示解析，没有语法约束。本地 Qwen2.5-0.5B 在 `script/agent` 演示中会把 schema 关键词回显进参数（例如 `calculator {"expression":"23*17","required":["expression"]}`），多步提示里还会把 `note` 的字段混进 `weather` 调用；`tool_choice=required` 下模型会连续生成同一调用。公开 tools 套件的 `tool_call` 检查只要求声明的参数子集匹配，因此这些多余键不会让套件失败，基线原本 16/16。
 
 **决策**
@@ -250,7 +254,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 ### 对数概率
 
-后端回调从 token ID 改为 `sampling.Result`（原 GoInfer `decoder.SampleInfo`）。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
+后端回调从 token ID 改为 `sampling.Result`（原 GoInfer `decoder.SampleInfo`）。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），已删除的 GoInfer 后端当时只给出 ID，generation.Model.Logprobs 现在只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
 
 ### 验证
 

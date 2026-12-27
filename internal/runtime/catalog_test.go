@@ -17,7 +17,7 @@ func TestRejectMalformedCheckpoint(t *testing.T) {
 	if err := os.WriteFile(path, []byte("GGUF"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenCPU(path); err == nil || !strings.Contains(err.Error(), "invalid GGUF") {
+	if _, err := Open(path, CPUOptions{}); err == nil || !strings.Contains(err.Error(), "invalid GGUF") {
 		t.Fatalf("expected invalid header rejection, got %v", err)
 	}
 }
@@ -27,10 +27,7 @@ func TestQwen3Checkpoint(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN3 to the official Q8_0 checkpoint")
 	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
 	if m.ID() != model.Qwen3ID {
 		t.Fatal(m.ID())
@@ -64,10 +61,7 @@ func TestQwen35Checkpoint(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN35 to the Unsloth Q8_0 checkpoint")
 	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
 	if m.ID() != model.Qwen35ID {
 		t.Fatal(m.ID())
@@ -93,13 +87,10 @@ func TestInklingCheckpoint(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_INKLING to the Unsloth Inkling 2 Mini UD-IQ2_XXS GGUF")
 	}
-	m, err := OpenCPU(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
-	if m.ID() != model.InklingID || m.endpoint.window != 512 {
-		t.Fatalf("unexpected Inkling settings %s %d", m.ID(), m.endpoint.window)
+	if m.ID() != model.InklingID || m.ep.window != 512 {
+		t.Fatalf("unexpected Inkling settings %s %d", m.ID(), m.ep.window)
 	}
 	var stream strings.Builder
 	r, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "What is 1+1? Answer with a single digit."}}, contracts.ChatOptions{MaxTokens: 12}, func(s string) error { stream.WriteString(s); return nil })

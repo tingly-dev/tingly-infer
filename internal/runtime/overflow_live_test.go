@@ -35,10 +35,7 @@ func TestContextOverflowLive(t *testing.T) {
 	}
 
 	t.Run("error", func(t *testing.T) {
-		m, err := OpenCPUWithOptions(path, CPUOptions{Context: 512})
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := openLlama(t, path, CPUOptions{Context: 512})
 		defer m.Close()
 		w := httptest.NewRecorder()
 		m.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body(m.ID()))))
@@ -58,10 +55,7 @@ func TestContextOverflowLive(t *testing.T) {
 	})
 
 	t.Run("truncate", func(t *testing.T) {
-		m, err := OpenCPUWithOptions(path, CPUOptions{Context: 512, Policy: Policy{ContextOverflow: contracts.OverflowTruncate}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := openLlama(t, path, CPUOptions{Context: 512, Policy: Policy{ContextOverflow: contracts.OverflowTruncate}})
 		defer m.Close()
 		w := httptest.NewRecorder()
 		m.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body(m.ID()))))

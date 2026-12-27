@@ -177,15 +177,7 @@ func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 	if err := model.AttachTokens(path, &spec); err != nil {
 		return nil, err
 	}
-	if opts.backendName() == "llama" {
-		return loadLlama(path, spec, opts)
-	}
-
-	m, err := loadCPU(path, spec, opts)
-	if err != nil {
-		return nil, err
-	}
-	return m.endpoint, nil
+	return loadLlama(path, spec, opts)
 }
 
 // Offload reports the selected llama device and requested layer budget.

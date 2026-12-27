@@ -25,7 +25,6 @@ const BackendsSchema = artifact.BenchBackendsSchema
 
 // Engine kinds in a backend comparison.
 const (
-	KindCPU   = "cpu"
 	KindLlama = "llama"
 )
 
@@ -39,18 +38,17 @@ const (
 // Engine names accepted on the command line.
 const (
 	EngineLlama = "llama"
-	EngineCPU   = "cpu"
 )
 
-// EngineSpec names one comparable engine. Kind selects the GoInfer CPU path
-// or the self-owned llama.cpp path.
+// EngineSpec names one comparable engine. Kind selects the engine path; the
+// self-owned llama.cpp binding is the only one today.
 type EngineSpec struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
 }
 
-// ParseEngines turns "llama,cpu" into engine specs. "own" is accepted as an
-// alias for the one llama.cpp binding so older invocations keep working.
+// ParseEngines turns a comma-separated list such as "llama" into engine
+// specs. "own" is accepted as an alias for the one llama.cpp binding.
 func ParseEngines(list string) ([]EngineSpec, error) {
 	var engines []EngineSpec
 	seen := map[string]bool{}
@@ -70,10 +68,8 @@ func ParseEngines(list string) ([]EngineSpec, error) {
 		switch canonical {
 		case EngineLlama:
 			engines = append(engines, EngineSpec{Name: EngineLlama, Kind: KindLlama})
-		case EngineCPU:
-			engines = append(engines, EngineSpec{Name: EngineCPU, Kind: KindCPU})
 		default:
-			return nil, fmt.Errorf("unknown engine %q: use llama or cpu", name)
+			return nil, fmt.Errorf("unknown engine %q: use llama", name)
 		}
 	}
 	if len(engines) == 0 {
@@ -199,9 +195,6 @@ func BuildBackendsFingerprint(r BackendsReport, loadStart, loadEnd []float64, da
 	seenTarget := map[int]bool{}
 	for _, e := range r.Engines {
 		name := e.Engine
-		if e.Kind == KindCPU {
-			name = "goinfer-cpu"
-		}
 		if !seenName[name] {
 			seenName[name] = true
 			names = append(names, name)
@@ -265,9 +258,6 @@ func BuildBackendsFingerprint(r BackendsReport, loadStart, loadEnd []float64, da
 		goVersion = runtime.Version()
 	}
 	runtimeVersion := goVersion
-	if mv := engineversion.GoInfer(); mv != "" {
-		runtimeVersion += " goinfer=" + mv
-	}
 	engineVersion := strings.Join(versions, "+")
 	if engineVersion == "" {
 		engineVersion = "unknown"
@@ -276,7 +266,6 @@ func BuildBackendsFingerprint(r BackendsReport, loadStart, loadEnd []float64, da
 		Model:          model,
 		Engine:         strings.Join(names, "+"),
 		EngineVersion:  engineVersion,
-		ModuleVersion:  engineversion.GoInfer(),
 		RuntimeVersion: runtimeVersion,
 		GoVersion:      goVersion,
 		Config:         cfg,
@@ -458,8 +447,6 @@ func Measure(cfg Config) EngineResult {
 
 func openEngine(cfg Config) (chatRuntime, error) {
 	switch cfg.Engine.Kind {
-	case KindCPU:
-		return infer.OpenCPUWithOptions(cfg.Model, infer.CPUOptions{Context: cfg.Context})
 	case KindLlama:
 		return infer.Open(cfg.Model, infer.CPUOptions{Backend: "llama", Library: cfg.Library, Context: cfg.Context})
 	default:
@@ -526,10 +513,6 @@ func engineVersionOf(cfg Config) string {
 	switch cfg.Engine.Kind {
 	case KindLlama:
 		if v := engineversion.Llama(cfg.Library, llamapack.Version); v != "" {
-			return v
-		}
-	case KindCPU:
-		if v := engineversion.GoInfer(); v != "" {
 			return v
 		}
 	}

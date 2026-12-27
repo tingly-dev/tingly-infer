@@ -303,7 +303,7 @@ func runSetupWith(args []string, deps setupDeps) error {
 	}
 	if *noLib {
 		report.Runtime.State = setup.StateSkipped
-		report.Warnings = append(report.Warnings, "no native runtime installed (--no-lib); CPU text models fall back to GoInfer, while vision/audio need llama.cpp and image needs stable-diffusion.cpp")
+		report.Warnings = append(report.Warnings, "no native runtime installed (--no-lib); GGUF models need llama.cpp and image needs stable-diffusion.cpp before they can serve (there is no pure-Go engine)")
 		if !*asJSON {
 			fmt.Fprintln(deps.stdout, "runtime: skipped (--no-lib)")
 		}
@@ -346,7 +346,7 @@ func runSetupWith(args []string, deps setupDeps) error {
 	// instead of writing a configuration the server would reject.
 	if model.Hardware == catalog.HardwareMLX {
 		// The InferenceService file has no field for the mlx backend yet, so
-		// a starter config would point the llama/GoInfer path at a
+		// a starter config would point the llama path at a
 		// safetensors file. Embedding apps serve MLX through the Go API.
 		report.Warnings = append(report.Warnings, "MLX models are served through the Go API on macOS arm64 (setup.Ensure, Result.ModelConfig, infer.NewManager); the service file does not select the mlx backend yet, so setup wrote none")
 	} else if model.Hardware == catalog.HardwareSpeech {
@@ -547,7 +547,7 @@ func finishSetupDryRun(deps setupDeps, plan *setup.ModelPlan, root string, noLib
 		report.Runtime.State = "skipped"
 	case noLib:
 		report.Runtime.State = "skipped"
-		report.Warnings = append(report.Warnings, "no native runtime installed (--no-lib); CPU text models fall back to GoInfer, while vision/audio need llama.cpp and image needs stable-diffusion.cpp")
+		report.Warnings = append(report.Warnings, "no native runtime installed (--no-lib); GGUF models need llama.cpp and image needs stable-diffusion.cpp before they can serve (there is no pure-Go engine)")
 	case !rt.Supported:
 		report.Runtime.State = "skipped"
 	default:

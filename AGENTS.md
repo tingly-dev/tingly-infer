@@ -14,7 +14,7 @@
 
 - 正式发布前允许破坏性变更，不强制保持根包 `infer` 公开 API 与 TB 原生接入的兼容，改动时同步调整 TB；正式发布由用户另行通知。新增实现按[包职责](.design/packages.md)放入对应模块。
 - TB 负责身份、鉴权、路由和对外协议，原生接入直接调用 Go API。Infer 提供推理、流式回调、用量和缓存机制。缓存范围由调用方提供，详见[前缀复用](.design/prefix.md)。
-- Infer 管理模型生命周期、准入、调度与资源预算。计算优先复用 GoInfer 和经自持 `llama` 包加载的 llama.cpp。保持 Infer 支持 `CGO_ENABLED=0`，TB 沿用自身构建配置。
+- Infer 管理模型生命周期、准入、调度与资源预算。计算经自持 `llama` 包加载的 llama.cpp 执行（另有实验性 MLX 与 vdevice 模拟引擎）；没有纯 Go 推理后端，无原生库的测试与 CI 使用模拟引擎。保持 Infer 支持 `CGO_ENABLED=0`，TB 沿用自身构建配置。
 - 接入模型时先检查 GGUF 元数据和[通用模板](.design/templates.md)能力。只有确认通用路径无法表达模型差异时，才增加专用逻辑并补充回归用例。
 
 ## 验证与提交

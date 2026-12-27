@@ -4,7 +4,7 @@
 
 每个主题在同一份文档里说明设计取舍、实现和验证方法。
 
-TB 管理身份、路由和对外协议。Infer 决定模型何时可用、哪些请求能执行、使用哪个设备、缓存保留多久。计算引擎加载权重、执行模型图并管理物理缓冲区。GoInfer 的生成循环与 llama.cpp 的逐步解码分工不同，见[计算后端](execution.md)。
+TB 管理身份、路由和对外协议。Infer 决定模型何时可用、哪些请求能执行、使用哪个设备、缓存保留多久。计算引擎加载权重、执行模型图并管理物理缓冲区。文本模型由 llama.cpp 逐步解码，没有纯 Go 回退，见[计算后端](execution.md)。
 
 ```mermaid
 flowchart TB
@@ -22,12 +22,10 @@ flowchart TB
     P[资源配置与请求策略] --> R
     R --> Q[准入与 KV 租用]
     Q --> T[模板与输入编码]
-    T --> C[GoInfer Generate]
     T -->|独立上下文| L[llama 绑定 / llama.cpp Decode]
     T --> B[Infer 动态批处理] --> L
     V[显存预算] --> E
     V --> L
-    C --> O[增量解码与工具校验]
     L --> O
   end
   O -->|Result 与回调| TB

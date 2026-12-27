@@ -136,9 +136,7 @@ func run() error {
 		return err
 	})
 	replicas := flag.Int("replicas", 1, "instances of a single managed GGUF, routed to the least-loaded one")
-	flag.StringVar(&opts.Backend, "backend", "cpu", "cpu, cuda, metal or llama")
-	list := flag.Bool("list-backends", false, "list compiled backends and exit")
-	flag.StringVar(&opts.Quant, "quant", "auto", "GoInfer quantization: auto, w8a8, w4a8, w4a8-head4")
+	flag.StringVar(&opts.Backend, "backend", "auto", "engine: auto or llama (llama.cpp; MLX models are configured with -config)")
 	flag.IntVar(&opts.OffloadMiB, "kv-offload-mib", 0, "host RAM per model for evicted session and prefix KV (0 disables)")
 	flag.IntVar(&opts.OffloadDiskMiB, "kv-offload-disk-mib", 0, "optional disk budget per model for offloaded KV, requires -kv-offload-dir")
 	flag.StringVar(&opts.OffloadDir, "kv-offload-dir", "", "absolute private (0700) directory for offloaded KV files")
@@ -206,7 +204,7 @@ func run() error {
 	if *maxLoaded < 0 || *keep < 0 || explicit["max-loaded"] && *catalog == "" || explicit["models"] && *catalog == "" {
 		return errors.New("expected nonnegative limits and a catalog for -max-loaded")
 	}
-	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listDevices || *list) {
+	if managed && (*dir != "" || *inspect || explicit["bench"] || explicit["bench-suite"] || explicit["parity"] || *checkLib || *listDevices) {
 		return errors.New("managed models require serving mode without -model-dir")
 	}
 	if *speechModel == "" && (*speechLib != "" || explicit["speech-threads"] || explicit["speech-language"] || explicit["speech-max-seconds"]) {
@@ -239,7 +237,7 @@ func run() error {
 		return errors.New("-lazy and -keep-alive require a GGUF -model")
 	}
 	if explicit["bench-suite"] {
-		if *suite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listDevices || explicit["bench-cache"] || explicit["bench-tokens"] {
+		if *suite == "" || *dir != "" || *weights != "" || *inspect || *checkLib || *listDevices || explicit["bench-cache"] || explicit["bench-tokens"] {
 			return errors.New("-bench-suite requires a manifest without single-model or inspection flags")
 		}
 		if !explicit["bench"] {
@@ -249,7 +247,7 @@ func run() error {
 			return errors.New("-bench requires 1..10000 rounds")
 		}
 	} else if explicit["bench"] {
-		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *list || *checkLib || *listDevices {
+		if *rounds < 1 || *rounds > 10000 || *tokens < 1 || *tokens > 8192 || *dir != "" || !strings.EqualFold(filepath.Ext(*weights), ".gguf") || *inspect || *checkLib || *listDevices {
 			return errors.New("-bench requires 1..10000 rounds, 1..8192 tokens and a single GGUF")
 		}
 		if *paired {
@@ -281,8 +279,14 @@ func run() error {
 			opts.OffloadLayers = -1
 		}
 	}
+	// There is no pure-Go engine: a GGUF served without a simulated device
+	// runs on llama.cpp, so an unset -lib resolves the managed lib/ pack.
+	servesGGUF := !managed && opts.VDevice == "" && (*dir != "" || strings.EqualFold(filepath.Ext(*weights), ".gguf"))
+	if *lib == "" && servesGGUF {
+		*lib = "auto"
+	}
 	var libErr error
-	*lib, libErr = profile.Library(deviceProfile, *lib, opts.VDevice == "" && (*checkLib || *listDevices || opts.OffloadLayers != 0 || opts.Backend == "llama"))
+	*lib, libErr = profile.Library(deviceProfile, *lib, opts.VDevice == "" && (*checkLib || *listDevices || opts.OffloadLayers != 0 || opts.Backend == "llama" || servesGGUF))
 	if libErr != nil {
 		return libErr
 	}
@@ -318,17 +322,13 @@ func run() error {
 		}
 		return nil
 	}
-	if *list {
-		fmt.Println(strings.Join(append(infer.CompiledBackends(), "llama"), ", "))
-		return nil
-	}
 	switch opts.Policy.ContextOverflow {
 	case infer.OverflowError, infer.OverflowTruncate:
 	default:
 		return fmt.Errorf("context overflow policy must be %q or %q", infer.OverflowError, infer.OverflowTruncate)
 	}
 	if explicit["parity"] {
-		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *list || *checkLib || *listDevices || explicit["bench"] || explicit["bench-suite"] {
+		if *paritySuite == "" || *dir != "" || *weights != "" || *inspect || *checkLib || *listDevices || explicit["bench"] || explicit["bench-suite"] {
 			return errors.New("-parity requires a YAML suite without single-model or inspection flags")
 		}
 		// A CPU build leaves -lib empty, but parity runs the llama-backed
@@ -386,7 +386,7 @@ func run() error {
 		return errors.New("choose -model or -model-dir")
 	}
 	if *lib != "" {
-		if opts.Backend != "cpu" && opts.Backend != "llama" {
+		if opts.Backend != "auto" && opts.Backend != "" && opts.Backend != "llama" {
 			return errors.New("-lib requires llama backend")
 		}
 		opts.Backend = "llama"
@@ -453,8 +453,8 @@ func run() error {
 	if !managed && *weights == "" {
 		*weights = "stories260K.bin"
 	}
-	if !managed && *dir == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") && (opts.Backend != "cpu" || opts.Quant != "auto") {
-		return errors.New("selected backend or quantization requires GGUF")
+	if !managed && *dir == "" && !strings.EqualFold(filepath.Ext(*weights), ".gguf") && opts.Backend != "auto" && opts.Backend != "" {
+		return errors.New("selected backend requires GGUF")
 	}
 	if managed {
 		configs := []infer.ModelConfig{{Path: *weights, Options: opts, KeepAlive: *keep, Preload: !*lazy, PinnedOnly: *pinned, AutoDevices: autoDevices}}

@@ -17,7 +17,7 @@ func TestPrefixPolicy(t *testing.T) {
 		{PrefixSlots: -1}, {PrefixSlots: 9}, {MinPrefixTokens: 1},
 		{PrefixSlots: 1, MinPrefixTokens: 128, Context: 128},
 		{PrefixSlots: 2, Sessions: 2, Context: 2048},
-		{Backend: "metal", PrefixSlots: 1},
+		{Backend: "mlx", PrefixSlots: 1},
 	} {
 		if _, err := o.resolve(testSpec(model.QwenID)); err == nil {
 			t.Fatal(o)

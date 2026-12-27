@@ -1,4 +1,4 @@
-// Package infer runs local language models through GoInfer or llama.cpp.
+// Package infer runs local language models through llama.cpp or MLX.
 // Open a Runtime for native Chat calls or use its Handler for HTTP clients.
 // Close it after use, outside generation callbacks.
 package infer
@@ -9,7 +9,6 @@ import (
 	"net/http"
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
-	"github.com/tingly-dev/tingly-infer/internal/backend/goinfer"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
@@ -85,7 +84,7 @@ const (
 // over-long request; use errors.As to read them.
 type ContextOverflowError = contracts.ContextOverflowError
 
-// Backend is the native chat contract implemented by Runtime and CPU.
+// Backend is the native chat contract implemented by Runtime.
 type Backend = runtime.Backend
 
 // Runtime shares admission and caches between native requests and its Handler.
@@ -93,9 +92,6 @@ type Runtime = runtime.Runtime
 
 // Directory serves a reloadable snapshot of local models.
 type Directory = runtime.Directory
-
-// CPU runs a trusted checkpoint through GoInfer.
-type CPU = runtime.CPU
 
 // CPUOptions configures loading, devices and per-model resource limits.
 type CPUOptions = runtime.CPUOptions
@@ -248,11 +244,7 @@ const (
 // Open loads a trusted checkpoint, including compatible models outside the
 // built-in catalog. Use OpenPinned for digest-only admission.
 func Open(path string, opts CPUOptions) (*Runtime, error) { return runtime.Open(path, opts) }
-func OpenCPU(path string) (*CPU, error)                   { return runtime.OpenCPU(path) }
-func OpenCPUWithOptions(path string, opts CPUOptions) (*CPU, error) {
-	return runtime.OpenCPUWithOptions(path, opts)
-}
-func OpenDirectory(path string) (*Directory, error) { return runtime.OpenDirectory(path) }
+func OpenDirectory(path string) (*Directory, error)       { return runtime.OpenDirectory(path) }
 func OpenDirectoryWithOptions(path string, opts CPUOptions) (*Directory, error) {
 	return runtime.OpenDirectoryWithOptions(path, opts)
 }
@@ -262,9 +254,6 @@ func Load(weights, tokenizer string) (*Model, error) { return runtime.Load(weigh
 
 // LoadQwen keeps the original single-prompt llama.cpp entry point.
 func LoadQwen(lib, path string) (*Qwen, error) { return runtime.LoadQwen(lib, path) }
-
-// CompiledBackends reports linked GoInfer implementations, not device availability.
-func CompiledBackends() []string { return goinfer.CompiledBackends() }
 
 // Device is one provider-agnostic accelerator: llama.cpp enumeration, a
 // pre-install system probe or a simulator can produce it. See

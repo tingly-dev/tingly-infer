@@ -79,8 +79,9 @@ func Devices(profile string, devices []infer.Device) ([]string, error) {
 	return names, nil
 }
 
-// Auto-discovery is opt-in for direct CLI users, and enabled by task start.
-// Plain CPU starts may use GoInfer when no managed pack exists.
+// Library resolves the llama.cpp directory: "auto" finds the managed lib/
+// pack for the device profile, "none" disables llama.cpp. There is no pure-Go
+// engine, so required callers fail when no runtime is found.
 func Library(deviceProfile, lib string, required bool) (string, error) {
 	if lib == "none" {
 		if required {

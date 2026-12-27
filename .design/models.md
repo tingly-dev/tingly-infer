@@ -14,14 +14,14 @@ flowchart LR
   M --> P[infer.Inspect 返回 ModelInfo]
   M --> R[runtime 检查设备与预算]
   M --> G[generation 渲染与解析]
-  R --> B[GoInfer 或 llama.cpp]
+  R --> B[llama.cpp]
   G --> B
   TB[TB 原生调用] --> R
 ```
 
 ## 文件身份与信任
 
-- `Open`、`OpenCPU` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查权重完整摘要；设置 mmproj 时还要求投影摘要与该权重在清单中的条目一致，未知投影会被拒绝，错误包含投影文件路径。目录每次重载都执行同样检查。
+- `Open` 和目录入口默认允许部署方提供的清单外文件。旧版本依赖固定摘要控制准入的部署应使用 `OpenPinned`、`OpenPinnedDirectory` 或 worker 的 `-pinned-only`。严格模式在解析前查权重完整摘要；设置 mmproj 时还要求投影摘要与该权重在清单中的条目一致，未知投影会被拒绝，错误包含投影文件路径。目录每次重载都执行同样检查。
 - [内置清单](../internal/model/catalog.go)保留原六个 API ID 和已知后端限制，每条可附带一个投影摘要；两个模型可共用同一投影，投影按文件摘要识别，不因引用它的模型而复制身份。仅固定投影的条目可留空 ID，权重继续使用内容派生 ID，因此新增投影不会改变既有路由。SmolVLM-256M 的视觉权重与 mmproj、LFM2-Audio-1.5B 的音频权重与 mmproj 均已入清单，音频投影记录为 `audio-projector` 角色。新文件使用 `gguf-<名称或架构>-<SHA-256 前 24 位十六进制>`，名称转为小写 ASCII，连续非字母数字折叠成连字符，最长 32 字符。改名不改变路由，重新量化或修改元数据会产生新 ID。TB 对外别名可保持 `local-chat`。
 - 描述中的 `Identity` 对权重与投影的 `role:digest` 行取 SHA-256，与图像模型的多文件组合摘要一致；`SHA256` 仍只是权重摘要，公开 ID 只在权重变化时改变。mmproj 是 `RoleProjector` 组件，记录摘要与大小；只含音频编码器的投影使用 `RoleAudioProjector`（`audio-projector`），同时含视觉编码器时沿用 `projector`。重命名投影不改变身份，替换内容则改变。
 - [目录](../internal/runtime/directory.go)每次扫描重新解析权重与投影；默认摘要缓存会复用未变化文件的摘要，`-strict-digest` 时才重新计算完整摘要。仅当权重、模板与投影摘要均相同时复用实例、分词器、缓存与准入槽；权重相同但投影内容改变时拒绝整次更新，避免同一 ID 静默换用新投影。配置的投影文件即使位于扫描目录内也不作为模型。拒绝重复 ID、与旧快照 ID 冲突的新摘要，以及解析或加载失败的整次更新。文件应只读，发布时原子重命名。后端会按路径重新打开文件，检查到加载期间禁止并发替换。
@@ -74,7 +74,7 @@ flowchart LR
 
 | 适配器 | 输入编码与后端 | 工具与思考 | 序列回退 |
 |---|---|---|---|
-| qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q8_0 与 Q4_K_M 均可走 GoInfer 或 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
+| qwen2、qwen3、qwen35 | ChatML，优先 Go 分词，内置 Q8_0 与 Q4_K_M 均走 llama.cpp | 根据模板开放工具，后两者按模板开放思考 | 前两者允许 |
 | smollm2 | llama 架构、smollm 预分词、ChatML；自持分词器支持 `smollm` 预分词，适配器仍保持 libllama 原生编码 | 仅文本 | 允许 |
 | llama3 | llama 架构和 llama3 模板；自持分词器支持 `llama-bpe`，适配器仍保持 libllama 原生编码 | 仅文本 | 允许，尚待真机权重验证 |
 | inkling2 | inkling2_loop、专用预分词与模板，单序列，窗口至多 512 | 适配器生成通道头和调用语法参数 | 关闭 |
@@ -177,7 +177,7 @@ task tb:start MODEL="$TINGLY_SMOL_Q4" LIB="$YZMA_LIB" TB_CONFIG=.local/tb-smol
 - 流水线：byte-level BPE（GPT-2、Qwen、SmolLM2/SmolLM3、Llama-3/3.2、Phi-4、StarCoder2、OLMo、Falcon、DeepSeek-V2/V3/R1）与 SentencePiece byte-fallback BPE（llama/SPM，含 `<0xNN>` 字节回退与分数优先合并；Llama-2/Phi-3 的 `Prepend ▁` + `Replace` 空格、Mistral/Mixtral 的 `Metaspace`、Yi 的 `Replace` 无 `Prepend` + decoder `Strip`、Gemma 2/3 的 `Split{" "}` `MergedWithPrevious`）。预分词器由注册表选择：`qwen2`/`qwen2.5`/`qwen`（cl100k，1 位数字上限，NFC）、`qwen35`（Qwen3.5 的 cl100k 变体：`[\p{L}\p{M}]+` 允许组合记号留在字母段内，排除于标点段；1 位数字上限，NFC）、`llama-bpe`/`llama3`/`llama-v3`（cl100k，3 位数字上限，ignore_merges，无归一化）、`smollm`（GPT-2 原始正则 + 逐数字切分，无归一化）、`gpt-2`/`gpt2`/`default`、`gpt-4o`（o200k）、`inkling2`（o200k + ignore_merges）、`flint`、`mellum2`、`dbrx`、`tekken`（`mellum2` 已按 llama.cpp 修正为 GPT-2 原始正则 + 逐数字，而非 cl100k），以及本轮新增的 `starcoder`、`olmo`、`falcon`、`deepseek-coder`、`deepseek-llm`、`deepseek-v3` 与别名 `deepseek-r1-qwen`、`qwen4`、`falcon3`、`mpt`、`phi-2`。`tokenizer.model` 另有两类加载器：SentencePiece ModelProto（BPE、identity 归一化、允许 dummy prefix；非特殊 piece 全为 USER_DEFINED 时按 SentencePiece 的贪婪最长匹配编码，如 InternLM3）与 GLM-4 的 tiktoken `<base64 token> <rank>` 文件（cl100k + byte-level BPE，按 rank 合并）。`tokenizer.json` 的 `Split` 正则按形状分类；多阶段 `Sequence` 按完整阶段表识别（DeepSeek 五段 Split + 逐数字、DeepSeek 3 的数字/CJK/带 `(?!\S)` 的分段交替、Falcon 的标点/GPT-2/数字段/三位分组），改变任一阶段即拒绝；支持 `Digits{individual_digits}`、纯 `ByteLevel{use_regex}` 与 Phi-4 的 `Removed`+`invert`（等价 `Isolated`，因为已注册交替覆盖全部字符）。Hugging Face 正则的 `\s`/`\S` 是 Unicode White_Space，编译前只在字符类外翻译成 Go 的等价字符类（类内出现即拒绝）。GGUF preset 沿用 llama.cpp 的行为：`olmo` 不做 NFC（与带 NFC 归一化器的 `tokenizer.json` 路径不同），`deepseek-llm` 的分组数字与 HF DeepSeek-V2 的逐数字也不同。
 - 显式拒绝：未知 `tokenizer.ggml.pre`、无法识别的 `Split` 正则/节点形状（含不支持的 SPM 预分词节点与未知多阶段组合）、不支持的归一化器（含 SentencePiece 非 identity/nmt_nfkc 的普通化、`remove_extra_whitespaces=true`、`escape_whitespaces=false`、非 BPE 模型）、带 `single_word` 的新增 token，以及 `normalized` 与 `lstrip`/`rstrip` 同时出现的组合不会被静默猜测；`normalized:true` 本身按 HF 两阶段语义支持。词表仍可加载与解码（供原生后端解码输出与词表查询），但 `PreTokenizerDecline()` 给出原因，`Encode`/`EncodeSegments` 返回 `ErrUnsupportedPreTokenizer`；适配器据此路由到 llama.cpp。
 - 特殊与新增 token：从 GGUF `token_type`、`tokenizer.json` 的 `added_tokens` 或 `tokenizer_config.json` 的 `added_tokens_decoder` 构建最长匹配 trie（`.model` 路径按 HF 慢速分词器的方式在原文中匹配这些 token）。`normalized:true` 的 token 在归一化后的文本中匹配（先按 `normalized:false` 切分原文，再逐块归一化，再匹配其独立归一化后的表面，例如 `Prepend ▁` 下 `<s>` 匹配 `▁<s>`）；Llama-2、DeepSeek、OLMo 依赖该语义。`Segment{Text, Special}` 区分可信模板标记与用户内容：`SetContentMarkers` 让内容段匹配非特殊新增 token，同时把模板结构标记保留为字面文本，防止用户输入伪造 `<|im_end|>` 等控制 token。支持 `lstrip`/`rstrip`（含跨 segment 边界）、NFC/NFKC/NFD/NFKD 归一化、GPT-2 bytes-to-unicode 映射、SPM `▁` 前缀/空格规则、decoder `Strip` 的前导空格数量，以及 GGUF/配置文件中的 BOS/EOS/PAD/UNK 与 turn 标记。
-- 集成方式：`internal/model.Spec.Tokens` 是 `*tokenizer.Tokenizer`；解析与 `AttachTokens` 构建自持分词器，模板选择用它的 `ChatTemplate`/`Has`/`TokenText` 恢复 BOS/EOS 与模板标记，生成层用 `EncodeSegments` 编码控制段和内容段、用 `NewStream` 解码输出、用 `TokenText` 生成语法掩码。GoInfer decoder 接收预编码的 id，因此自持分词器不改变其生成循环。llama.cpp 原生编码（`NativeTokenizer`）与后端路由保持不变：SmolLM2 与 llama3 虽已在自持分词器中通过参考验证，仍由 libllama 编码以维持对拍零回归。
+- 集成方式：`internal/model.Spec.Tokens` 是 `*tokenizer.Tokenizer`；解析与 `AttachTokens` 构建自持分词器，模板选择用它的 `ChatTemplate`/`Has`/`TokenText` 恢复 BOS/EOS 与模板标记，生成层用 `EncodeSegments` 编码控制段和内容段、用 `NewStream` 解码输出、用 `TokenText` 生成语法掩码。当时的 GoInfer decoder 接收预编码的 id（该后端已于 2026-12-27 删除）。llama.cpp 原生编码（`NativeTokenizer`）与后端路由保持不变：SmolLM2 与 llama3 虽已在自持分词器中通过参考验证，仍由 libllama 编码以维持对拍零回归。
 - 与 goinfer 分词器的边界（2026-12-27）：生成、模板、模型与基准代码都不再 import `goinfer/tokenizer`。唯一残留是上游 `goinfer/chat` 的 `chat.Segment`（`goinfer/tokenizer.Segment` 的类型别名），它在 [chatSegments](../internal/model/adapter.go) 与 [prepareTokenizer](../internal/template/markers.go) 处转换为自持 `tokenizer.Segment`，随 chat 自研一并消失；此后 `go list -deps` 中不再出现 `goinfer/tokenizer`。
 - 语料与参考数据在 [internal/model/testdata/tokenizer](../internal/model/testdata/tokenizer)。`corpus.json` 由生成器和 Go 测试共读；`<模型>.json` 记录参考文本、id、HF 解码文本与逐用例的聊天模板拒绝原因，每份约 15–23 KiB；`assets.json` 固定大模型 tokenizer-only 文件（`tokenizer.json` 或 `tokenizer.model`）的 HF 仓库、revision、文件 SHA-256 与同文件变体列表，由 `script/tokenizer/fetch` 与测试共用。大模型的 `tokenizer.json`/`tokenizer.model` 不入库，只从共享 HF 缓存读取。
 - 语料类别：中文、英文、混合、代码、emoji、组合记号（`unicode/combining`，NFC 后仍残留的 Devanagari/泰文/非组合记号，用于固定 Qwen3.5 的 `\p{L}\p{M}` 切分）、空白边界（前后空格、制表符、CRLF、零宽字符、Unicode 空格、NFC 分解）、长重复、特殊标记，以及受支持适配器的聊天模板渲染（system、多轮 user/assistant、两个 assistant 历史轮、末轮 assistant、中文、代码、工具调用重放）；共 32 个文本 + 11 个聊天用例。

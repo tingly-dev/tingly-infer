@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/artifact"
-	"github.com/tingly-dev/tingly-infer/internal/engineversion"
 )
 
 const (
@@ -54,7 +53,6 @@ func BuildFingerprint(info EngineInfo, config map[string]any, runtimeVersion str
 		Model:          model,
 		Engine:         info.Engine,
 		EngineVersion:  info.EngineVersion,
-		ModuleVersion:  engineversion.GoInfer(),
 		RuntimeVersion: runtimeVersion,
 		Config:         cfg,
 		GPU:            gpu,
@@ -421,7 +419,7 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 	// run kind: image (sdcpp) runs have no weight quantization, and HTTP worker
 	// runs treat the model digest, quant and projector/adapter digests as
 	// optional local enrichment (compared only when both sides recorded one).
-	quantApplies := cur.Engine == "goinfer-cpu" || cur.Engine == "llama"
+	quantApplies := cur.Engine == "llama"
 	optional := func(name, b, c string) {
 		if b != "" && c != "" && b != c {
 			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))

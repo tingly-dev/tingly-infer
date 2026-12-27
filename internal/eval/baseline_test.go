@@ -325,8 +325,8 @@ func fullFingerprint() Fingerprint {
 	return Fingerprint{
 		ModelSHA256:    strings.Repeat("a", 64),
 		Quant:          "Q8_0",
-		Engine:         "goinfer-cpu",
-		EngineVersion:  "v0.27.0",
+		Engine:         "llama",
+		EngineVersion:  "b13368",
 		RuntimeVersion: "version-1",
 		Config:         map[string]any{"mode": "in-process", "count": 1, "context": 2048},
 		Hardware:       Hardware{CPUModel: "Test CPU", Cores: 8, RAMBytes: 1 << 30, GPU: "none"},
@@ -355,7 +355,7 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 	changed := cur
 	changed.ModelSHA256 = strings.Repeat("b", 64)
 	changed.Quant = "Q4_K_M"
-	changed.Engine = "llama"
+	changed.Engine = "sdcpp"
 	changed.EngineVersion = "b13171"
 	changed.RuntimeVersion = "version-2"
 	changed.Hardware.CPUModel = "Other CPU"
@@ -483,15 +483,15 @@ func TestBaselineRoundTrip(t *testing.T) {
 
 func TestBuildFingerprint(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
-	info := EngineInfo{Mode: "in-process", Engine: "goinfer-cpu", EngineVersion: "v0.27.0", ModelSHA256: "abc", Quant: "Q8_0", AdapterSHA256: "def"}
+	info := EngineInfo{Mode: "in-process", Engine: "llama", EngineVersion: "b13368", ModelSHA256: "abc", Quant: "Q8_0", AdapterSHA256: "def"}
 	fp := BuildFingerprint(info, map[string]any{"context": 2048}, "v1", now)
-	if fp.ModelSHA256 != "abc" || fp.Quant != "Q8_0" || fp.Engine != "goinfer-cpu" || fp.EngineVersion != "v0.27.0" || fp.AdapterSHA256 != "def" {
+	if fp.ModelSHA256 != "abc" || fp.Quant != "Q8_0" || fp.Engine != "llama" || fp.EngineVersion != "b13368" || fp.AdapterSHA256 != "def" {
 		t.Fatalf("fingerprint: %+v", fp)
 	}
 	if fp.RuntimeVersion != "v1" || fp.OS != OSName() || fp.Date != "2026-12-17T12:00:00Z" {
 		t.Fatalf("meta: %+v", fp)
 	}
-	if fp.Config["mode"] != "in-process" || fp.Config["engine"] != "goinfer-cpu" || fp.Config["context"] != 2048 {
+	if fp.Config["mode"] != "in-process" || fp.Config["engine"] != "llama" || fp.Config["context"] != 2048 {
 		t.Fatalf("config: %+v", fp.Config)
 	}
 	if fp.Hardware.GPU != "none" || fp.Hardware.Cores < 1 {

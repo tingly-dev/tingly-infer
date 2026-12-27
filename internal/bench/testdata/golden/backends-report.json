@@ -6,16 +6,15 @@
     "model_family": "qwen2",
     "model_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "quant": "Q8_0",
-    "engine": "llama+goinfer-cpu",
-    "engine_version": "b13171+v0.27.0",
+    "engine": "llama+own",
+    "engine_version": "b13171+b13368",
     "go_version": "go1.27.4",
-    "module_version": "v0.27.0",
-    "runtime_version": "go1.27.4 goinfer=v0.27.0",
+    "runtime_version": "go1.27.4",
     "config": {
       "context": 2048,
       "engines": [
         "llama",
-        "cpu"
+        "own"
       ],
       "prompts": [
         128
@@ -139,9 +138,9 @@
       ]
     },
     {
-      "engine": "cpu",
-      "kind": "cpu",
-      "engine_version": "v0.27.0",
+      "engine": "own",
+      "kind": "llama",
+      "engine_version": "b13368",
       "status": "ok",
       "load_ms": 1400,
       "peak_rss_mib": 810,

@@ -11,7 +11,7 @@
 我们没有多卡机器、没有 Mac 集群，CI 也没有 GPU。可推理管理层里越来越多的逻辑只在“有设备”时才跑：自动选卡与层切分、设备账本、部分卸载降级、压力驱逐、副本反亲和、冷启动与空闲卸载、准入排队与合批、隔离 worker 的崩溃重启。今天这些逻辑靠三类手段验证：
 
 - 零散的测试替身：`placement_test.go` 里的 `fakeGPUs` 按估算的 90% 模拟驱动占用、卸载时归还 **[已核]**；`memory_pressure_test.go` 的 `fakePressureProbe` **[已核]**；`isolation_test.go` 的 `fakeWorkerModel/fakeWorkerGenerate` **[已核]**。每个替身各写各的，互不组合，没有时间和带宽概念。
-- GoInfer CPU 与 TinyStories 参考后端：能真实生成，但没有设备、没有显存，速度与 GPU 无关。
+- TinyStories 参考后端与 llama.cpp CPU 构建：能真实生成，但没有设备、没有显存，速度与 GPU 无关（GoInfer CPU 曾是第三条，已于 2026-12-27 删除）。
 - 用户的真机验收：昂贵、慢、不可重复，只能做最后一步。
 
 vdevice 把这些替身收敛成**一个可配置、可组合、确定性的虚拟硬件**：一份场景描述（机器、设备、链路、模型形状、故障脚本），在其上真实地运行 Manager、规划器、账本、调度器和（可选的）隔离 worker，只把“读设备、分配显存、执行一步解码”换成模拟。

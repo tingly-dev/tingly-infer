@@ -100,7 +100,7 @@ func TestPlanModelAndWarnings(t *testing.T) {
 	if len(plan.Files) != 1 || plan.Files[0].RelPath != filepath.Join("models", "qwen2.5-0.5b", "model.gguf") {
 		t.Fatalf("files = %+v", plan.Files)
 	}
-	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Runtime != RuntimeLlama || plan.Runtimes[0].Required || !plan.Runtimes[0].Supported {
+	if len(plan.Runtimes) != 1 || plan.Runtimes[0].Runtime != RuntimeLlama || !plan.Runtimes[0].Required || !plan.Runtimes[0].Supported {
 		t.Fatalf("runtimes = %+v", plan.Runtimes)
 	}
 	if len(plan.Warnings) != 0 {

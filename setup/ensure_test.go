@@ -410,12 +410,9 @@ func TestEnsureSkipsUnsupportedRuntime(t *testing.T) {
 	if !events.has(StageRuntime, ActionSkip) {
 		t.Fatalf("events = %+v", events.events)
 	}
-	cfg, err := res.ModelConfig("local-chat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Options.Library != "" {
-		t.Fatalf("CPU text model should fall back to GoInfer, got library %q", cfg.Options.Library)
+	// There is no pure-Go engine: without llama.cpp the GGUF has no config.
+	if _, err := res.ModelConfig("local-chat"); err == nil || !strings.Contains(err.Error(), "needs the llama.cpp runtime") {
+		t.Fatalf("CPU text model without llama.cpp: %v", err)
 	}
 }
 

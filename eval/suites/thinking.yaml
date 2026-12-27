@@ -4,7 +4,7 @@
 # Thinking is off when options.thinking_budget is omitted; a positive budget
 # turns thinking on and caps the hidden reasoning tokens. Every case is greedy
 # (temperature 0, seed 42). Expected answers were recorded on the configuration
-# in eval/suites/README.md (GoInfer CPU, Qwen3-0.6B Q8_0).
+# in eval/suites/README.md (Qwen3-0.6B Q8_0).
 suite: thinking
 version: 1
 description: Qwen3 thinking on/off, budget enforcement and stop sequences

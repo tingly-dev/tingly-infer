@@ -16,7 +16,7 @@ import (
 func TestOffloadBudgetClampedByProcess(t *testing.T) {
 	spec := model.Spec{Info: model.Info{ID: "chat", Sequences: true}}
 	host := memory.NewHostBudget(64)
-	o, err := (CPUOptions{Backend: "cpu", Context: 512, Sessions: 2, OffloadMiB: 512, OffloadHost: host}).resolve(spec)
+	o, err := (CPUOptions{Backend: "llama", Context: 512, Sessions: 2, OffloadMiB: 512, OffloadHost: host}).resolve(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,18 +24,18 @@ func TestOffloadBudgetClampedByProcess(t *testing.T) {
 		t.Fatalf("offload not clamped: %d", o.OffloadMiB)
 	}
 	// A smaller per-model budget is left alone.
-	o, err = (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 32, OffloadHost: host}).resolve(spec)
+	o, err = (CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadMiB: 32, OffloadHost: host}).resolve(spec)
 	if err != nil || o.OffloadMiB != 32 {
 		t.Fatal("small budget changed", o.OffloadMiB, err)
 	}
 	// An unlimited ledger (zero) only reports and does not clamp.
-	o, err = (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 512}).resolve(spec)
+	o, err = (CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadMiB: 512}).resolve(spec)
 	if err != nil || o.OffloadMiB != 512 {
 		t.Fatal("unlimited ledger clamped", o.OffloadMiB, err)
 	}
 	// A configured value outside the accepted range is still a typo even
 	// though a process limit would have hidden it.
-	if _, err := (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 1<<20 + 1, OffloadHost: host}).resolve(spec); err == nil {
+	if _, err := (CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadMiB: 1<<20 + 1, OffloadHost: host}).resolve(spec); err == nil {
 		t.Fatal("out-of-range offload accepted under a process limit")
 	}
 }
@@ -44,16 +44,16 @@ func TestOffloadBudgetClampedByProcess(t *testing.T) {
 // may supply only the disk tier and inherit the host budget.
 func TestOffloadOverrideUsesInheritedHost(t *testing.T) {
 	spec := model.Spec{Info: model.Info{ID: "chat", Sequences: true}}
-	o, err := (CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 64,
+	o, err := (CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadMiB: 64,
 		OffloadDiskMiB: 128, OffloadDir: "/var/tmp/kv"}).resolve(spec)
 	if err != nil || o.OffloadMiB != 64 || o.OffloadDiskMiB != 128 {
 		t.Fatal("layered offload rejected", o.OffloadMiB, o.OffloadDiskMiB, err)
 	}
-	nohost := CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadDiskMiB: 64, OffloadDir: "/var/tmp/kv"}
+	nohost := CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadDiskMiB: 64, OffloadDir: "/var/tmp/kv"}
 	if _, err := nohost.resolve(spec); err == nil {
 		t.Fatal("disk offload accepted without a host budget")
 	}
-	nodisk := CPUOptions{Backend: "cpu", Context: 512, Sessions: 1, OffloadMiB: 64, OffloadDir: "/var/tmp/kv"}
+	nodisk := CPUOptions{Backend: "llama", Context: 512, Sessions: 1, OffloadMiB: 64, OffloadDir: "/var/tmp/kv"}
 	if _, err := nodisk.resolve(spec); err == nil {
 		t.Fatal("offload directory accepted without a disk budget")
 	}

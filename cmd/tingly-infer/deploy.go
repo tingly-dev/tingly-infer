@@ -61,7 +61,7 @@ type deployment struct {
 	configs    []infer.ModelConfig
 	opts       infer.CPUOptions
 	svc        *serviceSettings
-	needsLlama map[int]bool // texts requiring the llama.cpp backend
+	needsLlama map[int]bool // GGUF models, which all run on llama.cpp
 	lib        string       // resolved llama.cpp directory, empty when absent
 	libErr     error
 }
@@ -260,20 +260,17 @@ func (v *validator) printText(dep *deployment, index int, name string, entry *mo
 		v.failf(name, "%s is not a regular file", cfg.Path)
 	default:
 		v.printf("  path %s (%d bytes, %s)\n", cfg.Path, info.Size(), hfcache.HumanBytes(info.Size()))
-		// Validate the descriptor and the options serving would apply. The
-		// backend is chosen like startup: llama.cpp whenever a library is
-		// allowed, because resolve only checks llama-side options.
+		// Validate the descriptor and the options serving would apply. Every
+		// GGUF runs on llama.cpp: there is no pure-Go engine.
 		check := *cfg
+		check.Options.Backend = "llama"
+		check.Options.Library = ""
 		if dep.svc.lib != "none" {
-			check.Options.Backend = "llama"
 			check.Options.Library = dep.lib
-		} else {
-			check.Options.Backend = "cpu"
-			check.Options.Library = ""
 		}
 		model, err := infer.ValidateModel(check)
 		if model.SHA256 != "" {
-			dep.needsLlama[index] = model.LlamaOnly
+			dep.needsLlama[index] = true
 			if model.ID != "" && cfg.ID == "" {
 				// Manager derives an omitted ID from the checkpoint; keep the
 				// report and duplicate detection consistent with it.
@@ -503,7 +500,7 @@ func (v *validator) checkHost(dep *deployment) {
 		v.printf("host: no llama.cpp library (device profile %s)\n", deviceProfile)
 	}
 
-	// A generic GGUF needs llama.cpp even when no GPU layers were requested.
+	// Every GGUF needs llama.cpp, even when no GPU layers were requested.
 	if lib == "" {
 		for i := range dep.configs {
 			if dep.configs[i].Image != nil || !dep.needsLlama[i] {

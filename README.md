@@ -20,7 +20,7 @@ A thin wrapper is enough to call a model once. A service needs to decide what ha
 - **A management layer, not a proxy.** Infer decides when a model is loaded, which requests may run, which replica holds the KV cache, how much VRAM a model may reserve, and what happens when a native worker crashes. llama.cpp still does the math; Infer makes it manageable.
 - **No CGO, no Python at runtime.** The server, the library and every engine binding build with `CGO_ENABLED=0`. Shared libraries are opened by explicit path with purego. Python appears only in development, as an MLX reference oracle for committed parity fixtures.
 - **Anthropic-first, OpenAI-compatible.** The native Go contract mirrors Anthropic Messages: system blocks, content blocks, `cache_control`, thinking budgets, stop sequences and split usage. OpenAI Chat, completions, embeddings, rerank and images are HTTP adapters over the same runtime. One worker can serve both audiences through [Tingly Box](https://github.com/tingly-dev/tingly-box).
-- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, GoInfer for a pure-Go CPU path, stable-diffusion.cpp for image generation and editing, whisper.cpp for speech-to-text, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama and whisper bindings also require their pinned library versions.
+- **One binary, several engines.** llama.cpp for GGUF text and multimodal models, stable-diffusion.cpp for image generation and editing, whisper.cpp for speech-to-text, MLX for Apple Silicon. Each binding resolves its required symbols before use; the llama and whisper bindings also require their pinned library versions.
 - **Operator tooling included.** YAML `InferenceService` files, `validate`/`pull`/`plan`, readiness and drain, per-model limits, replica placement, crash isolation, Prometheus metrics and request-level tracing.
 
 Infer is deliberately not a gateway: identity, tenants, quotas and public protocol conversion belong to Tingly Box or your own edge. It is also not a reimplementation of llama.cpp: the engines compute, Infer governs.
@@ -29,16 +29,17 @@ Infer is deliberately not a gateway: identity, tenants, quotas and public protoc
 
 Requirements: Go 1.27+ and [Task v3](https://taskfile.dev/installation/). Commands run from the repository root.
 
-### 1. First answer, pure Go
+### 1. First answer
 
-No native library, no CGO. This downloads the official Qwen2.5-0.5B-Instruct Q8_0 weights (about 645 MiB, SHA-256 verified; an existing Hugging Face cache is reused).
+Needs the pinned llama.cpp runtime (`task llama:fetch`, see step 2) but no CGO; the binary loads it at run time. This downloads the official Qwen2.5-0.5B-Instruct Q8_0 weights (about 645 MiB, SHA-256 verified; an existing Hugging Face cache is reused).
 
 ```sh
+task llama:fetch
 task example:qwen:fetch
 task example:qwen -- -prompt "What is the capital of France?"
 ```
 
-The example prints the answer and exits. It runs on GoInfer, the pure-Go CPU engine.
+The example prints the answer and exits. It runs on llama.cpp (`LIB=` points at another library directory).
 
 ### 2. Serve a GGUF with llama.cpp
 
@@ -61,7 +62,7 @@ curl -fsSN http://127.0.0.1:18191/v1/chat/completions \
   }'
 ```
 
-The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects the host build (for example `mac:cpu`, `linux:cuda`, `win:amd`); cross-target builds are done with `task build` and `task llama:fetch`, while `task start` must run on the target host. `LIB=none` forces the GoInfer path even when a llama.cpp runtime is installed.
+The stream ends with `[DONE]`. Model IDs are listed by `GET /v1/models`. `TARGET=` selects the host build (for example `mac:cpu`, `linux:cuda`, `win:amd`); cross-target builds are done with `task build` and `task llama:fetch`, while `task start` must run on the target host.
 
 ### 3. Transcribe speech
 
@@ -104,9 +105,9 @@ import (
 )
 
 func main() {
-	// Empty options select the pure-Go CPU engine. Set Library to a trusted
-	// llama.cpp directory (and Backend "llama") for the llama.cpp engine.
-	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{})
+	// There is no pure-Go engine: Library names a trusted llama.cpp directory
+	// (the managed pack from task llama:fetch is lib/<build>/<target>).
+	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13368/linux-amd64-cpu"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -164,7 +165,6 @@ flowchart LR
     gen["Generation layer<br/>templates · tokenizers · sampling<br/>tools · thinking · media"]
     mgmt --> gen
     gen --> llama["llama.cpp<br/>llama binding (purego)"]
-    gen --> cpu["GoInfer<br/>pure Go CPU"]
     gen --> sd["stable-diffusion.cpp<br/>sdcpp binding (purego)"]
     gen -.-> mlx["MLX (experimental)<br/>mlx binding (purego)"]
   end
@@ -174,9 +174,9 @@ flowchart LR
 
 **Management layer.** This is the product. A model registry loads, preloads or evicts models; admission and scheduling assign parallel slots, queue positions and priorities; the cache layer handles explicit sessions, automatic prefixes, `cache_control` pins and host/disk KV offload; replicas route by load and cache locality; resource ledgers enforce VRAM, host memory and context limits; isolation supervises native workers.
 
-**Generation layer.** GGUF metadata selects the adapter, tokenizer and template. Rendering prefers the model's embedded Jinja template or a llama.cpp built-in; sampling, tool grammar, thinking blocks, media parts and Anthropic-style block events live here, shared by every engine.
+**Generation layer.** GGUF metadata selects the adapter, tokenizer and template. Rendering prefers the model's embedded Jinja template or a llama.cpp built-in; sampling, tool grammar, thinking blocks, media parts and Anthropic-style block events live here, shared by every engine. The sampling, chat, grammar and tokenizer helpers come from the GoInfer library, which is no longer an engine.
 
-**Engines.** llama.cpp is loaded through the self-owned `llama` binding, generated from pinned headers and self-checked at load time. GoInfer is a pure-Go CPU fallback for supported models. stable-diffusion.cpp runs through `sdcpp`; MLX runs through `mlx`, though its graph runtime is experimental and not yet wired into the serving manager. Libraries are only opened from explicit, trusted paths — never searched on the system.
+**Engines.** llama.cpp is loaded through the self-owned `llama` binding, generated from pinned headers and self-checked at load time. There is no pure-Go fallback: running a GGUF needs the llama.cpp library, while the vdevice simulator (`-vdevice`) needs none and backs CI and tests. stable-diffusion.cpp runs through `sdcpp`; MLX runs through `mlx`, though its graph runtime is experimental and not yet wired into the serving manager. Libraries are only opened from explicit, trusted paths — never searched on the system.
 
 **Operations.** Metrics, request tracing, structured logs and the admin API share one request ID and one bearer token. They are operator-facing, not an afterthought.
 
@@ -199,12 +199,11 @@ These packages live at the repository root and can be imported by other programs
 
 Every number below comes from [HISTORY.md](HISTORY.md) and was measured on Linux amd64 CPU. There are no GPU throughput numbers yet. The host was shared (load average roughly 6–21), so treat these as direction and magnitude, not as an SLA; re-run `task bench:backends` on your hardware.
 
-**Engine comparison.** Qwen2.5-0.5B-Instruct Q8_0, 2,048-token context, greedy sampling, 64 output tokens, 8 threads, median of 5 rounds. TTFT is time to first token; prompts are 128 and 1,022 tokens. Evidence: [backend benchmark](HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu).
+**Engine comparison.** Qwen2.5-0.5B-Instruct Q8_0, 2,048-token context, greedy sampling, 64 output tokens, 8 threads, median of 5 rounds. TTFT is time to first token; prompts are 128 and 1,022 tokens. Evidence: [backend benchmark](HISTORY.md#2026-12-16--后端横向基准yzma--own--goinfer-cpu). The pure-Go GoInfer CPU backend measured in that run (717 ms TTFT, 48.1 and 38.3 tok/s decode) has since been removed.
 
 | Engine | TTFT 128 | Prefill 128 | Decode 128 | TTFT 1,022 | Prefill 1,022 | Decode 1,022 |
 |---|---:|---:|---:|---:|---:|---:|
 | llama.cpp via self-owned binding | 407 ms | 314 tok/s | 50.8 tok/s | 3.26 s | 314 tok/s | 48.1 tok/s |
-| GoInfer, pure Go CPU | 717 ms | 179 tok/s | 48.1 tok/s | 6.10 s | 167 tok/s | 38.3 tok/s |
 
 **Cache and cold-start gains.**
 
@@ -224,8 +223,8 @@ The prefix rows repeat nearly identical input, which is the most favorable case;
 
 | Input | Models verified in this repository | Engine | Notes |
 |---|---|---|---|
-| Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp; GoInfer for Qwen2.5 | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
-| Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference backend | Not GGUF; used for protocol and numeric checks. |
+| Text GGUF | Qwen2.5-0.5B, Qwen3-0.6B, Qwen3.5-0.8B, SmolLM2-135M, HY-MT1.5-1.8B, Inkling-2-Mini | llama.cpp | Tools and thinking depend on the model/template; `task inspect` reports the chosen adapter. |
+| Reference model | TinyStories (`stories260K.bin` + `tok512.bin`) | `infer.Load`, pure-Go reference model (no GoInfer) | Not GGUF; used for protocol and numeric checks. |
 | Vision | SmolVLM-256M + mmproj; GLM-OCR, Qwen3-VL-2B or Qwen2.5-VL-3B + mmproj for OCR | llama.cpp mtmd | PNG/JPEG/GIF, no WebP; image requests bypass prefix and session KV. |
 | Audio | LFM2-Audio-1.5B + mmproj | llama.cpp mtmd | WAV and MP3 in the no-CGO build; AAC unsupported; audio and images cannot be mixed. |
 | Speech to text | Whisper Base/Small/Large-v3 Turbo (ggml) | whisper.cpp | WAV/MP3 only; `/v1/audio/transcriptions` (json, text, verbose_json); CPU runtime prebuilt for Linux and Windows; macOS builds from source; srt/vtt not supported. |
@@ -317,7 +316,7 @@ Set `TINGLY_INFER_API_KEY` whenever the container is reachable from other hosts:
 
 **Verified on real hardware (Linux amd64 CPU).**
 
-- Pure-Go and llama.cpp CPU paths, including tools, thinking, vision, audio, embeddings, rerank, LoRA, batch, replicas, KV offload and KV quantization.
+- llama.cpp CPU path, including tools, thinking, vision, audio, embeddings, rerank, LoRA, batch, replicas, KV offload and KV quantization.
 - `task e2e`: 19/19 steps on 2026-12-15, including image generation, img2img, drain and YAML service startup.
 - `task parity`: 12/12 required cases against committed baselines after the self-owned llama binding replaced the previous one.
 - A five-minute soak with two replicas and 2,566 requests: goroutines and file descriptors stayed at baseline (+1 / +0), sessions expired to zero, and the error rate and KV ledger showed no leak.
@@ -343,7 +342,7 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [script/limit/](script/limit/README.md) | Limit stress suite (`task limit`): near-8192-token context, parallel=4 queue=8 concurrency, long streaming with abort, batch boundaries, KV offload churn and mixed load, with pass/fail JSON and table under `.local/limit/`. |
 | [script/check/](script/check/README.md) | Repository checks (`task check`, `task check:changed`): fmt, generated, tidy, docs, vet, cross, test, eval and the scoped `changed` mode. |
 | [.design/](.design/README.md) | Topic-based design decisions; [roadmap.md](.design/roadmap.md) is the only task tracker. |
-| [script/example/](script/example/README.md) | Runnable examples, including pure-Go Qwen and HY-MT translation. |
+| [script/example/](script/example/README.md) | Runnable examples, including Qwen and HY-MT translation on llama.cpp. |
 | [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |
 
 ## Contributing
@@ -368,8 +367,8 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 | whisper.cpp | Speech-to-text transcription of WAV and MP3 audio | MIT |
 | MLX | Apple Silicon array and model-graph runtime for the experimental MLX engine | MIT |
 | mlx-c | C API that exposes MLX arrays and operations to Go | MIT |
-| github.com/townsendmerino/goinfer | Pure-Go CPU inference engine: decode loop, KV state, quantization and optional CUDA/Metal device backends | MIT |
-| github.com/townsendmerino/aikit/v2 | Tokenizers, chat-template helpers, grammar support and tensor primitives used by the GoInfer path | MIT |
+| github.com/townsendmerino/goinfer | Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines | MIT |
+| github.com/townsendmerino/aikit/v2 | GGUF metadata reading used for model inspection | MIT |
 | github.com/ebitengine/purego | dlopen/dlsym FFI without CGO | Apache-2.0 |
 | github.com/nikolalohinski/gonja/v2 | Jinja2 chat-template rendering | MIT |
 | go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |

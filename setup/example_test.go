@@ -14,7 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/setup"
 )
 
-// Example installs a small pinned model through a fake Hub and builds its
+// Example installs a small pinned model through a fake Hub and asks for its
 // runtime configuration. It mirrors what an embedding app does for a catalog
 // model, without touching the network.
 func Example() {
@@ -54,13 +54,14 @@ func Example() {
 	if err != nil {
 		panic(err)
 	}
-	cfg, err := res.ModelConfig("local-chat")
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(cfg.ID, res.Files[0].State, events > 0, cfg.Options.Library == "")
+	fmt.Println(res.Files[0].State, events > 0)
+	// The runtime was skipped, and a GGUF has no engine without llama.cpp
+	// (there is no pure-Go fallback), so no ModelConfig can be built yet.
+	_, err = res.ModelConfig("local-chat")
+	fmt.Println(err)
 	// Output:
-	// local-chat fetched true true
+	// fetched true
+	// setup: model tiny needs the llama.cpp runtime, which was not installed
 }
 
 // Example_tinglyBox shows the Tingly Box flow: a config with only a catalog

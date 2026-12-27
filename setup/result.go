@@ -62,18 +62,14 @@ func (r *Result) ModelConfig(id string) (infer.ModelConfig, error) {
 		cfg.Path = r.Dir
 		cfg.Options = infer.CPUOptions{Backend: infer.BackendMLX, Library: lib}
 	default:
+		// Every GGUF runs on llama.cpp: there is no pure-Go engine.
 		lib := r.RuntimeDir(RuntimeLlama)
-		switch r.Model.Hardware {
-		case catalog.HardwareVision, catalog.HardwareAudio, catalog.HardwareGPU:
-			if lib == "" {
-				return cfg, fmt.Errorf("setup: model %s needs the llama.cpp runtime, which was not installed", r.Model.Name)
-			}
+		if lib == "" {
+			return cfg, fmt.Errorf("setup: model %s needs the llama.cpp runtime, which was not installed", r.Model.Name)
 		}
 		cfg.Path = r.Path
 		cfg.Options = infer.CPUOptions{Library: lib, MMProj: r.Projector}
-		if lib != "" {
-			cfg.Options.OffloadLayers = offloadLayersFor(r.runtimeProfile(RuntimeLlama))
-		}
+		cfg.Options.OffloadLayers = offloadLayersFor(r.runtimeProfile(RuntimeLlama))
 	}
 	return cfg, nil
 }

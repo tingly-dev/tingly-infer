@@ -52,11 +52,10 @@ type record struct {
 // buildRecordFingerprint assembles the unified metadata block for a benchmark
 // row from the runtime status, model descriptor and case options.
 func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, rounds int) *artifact.Fingerprint {
-	engineName, engineVersion := "goinfer-cpu", engineversion.GoInfer()
+	var engineName, engineVersion string
 	switch st.Backend {
-	case "llama":
+	case "", "llama":
 		engineName, engineVersion = "llama", engineversion.Llama("", llamapack.Version)
-	case "", "cpu", "goinfer-cpu":
 	default:
 		engineName = st.Backend
 		engineVersion = "unknown"
@@ -97,9 +96,6 @@ func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, round
 		cfg["offload_layers"] = st.OffloadLayers
 	}
 	ver := runtime.Version()
-	if v := engineversion.GoInfer(); v != "" {
-		ver += " goinfer=" + v
-	}
 	if engineName == "llama" {
 		ver += " llama.cpp=" + llamapack.Version
 	}
@@ -107,7 +103,6 @@ func buildRecordFingerprint(info infer.ModelInfo, st infer.Status, c Case, round
 		Model:          model,
 		Engine:         engineName,
 		EngineVersion:  engineVersion,
-		ModuleVersion:  engineversion.GoInfer(),
 		RuntimeVersion: ver,
 		Config:         cfg,
 		GPU:            gpu,
