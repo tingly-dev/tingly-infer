@@ -11,15 +11,13 @@
     "engine": "tokenizer",
     "engine_version": "v1",
     "go_version": "go1.27.0",
-    "module_version": "v0.27.0",
-    "runtime_version": "go1.27.0 goinfer=v0.27.0 llama.cpp=b13368 tokenizer=v1",
+    "runtime_version": "go1.27.0 llama.cpp=b13368 tokenizer=v1",
     "config": {
       "backends": [
         "tokenizer",
-        "goinfer"
+        "llama"
       ],
       "corpus_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-      "goinfer_version": "v0.27.0",
       "hf_tokenizers_version": "",
       "llama_version": "b13368",
       "max_ops": 4096,
@@ -499,9 +497,9 @@
       ]
     },
     {
-      "name": "goinfer",
-      "kind": "go-legacy",
-      "version": "v0.27.0",
+      "name": "llama",
+      "kind": "llama.cpp",
+      "version": "b13368",
       "status": "declined",
       "reason": "GGUF tokenizer.ggml.pre=\"smollm\" is not a known pre-tokenizer",
       "summary": {

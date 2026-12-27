@@ -37,7 +37,6 @@ const (
 // Backend names used by the harness.
 const (
 	BackendTokenizer = "tokenizer"
-	BackendGoInfer   = "goinfer"
 	BackendLlama     = "llama"
 	BackendHF        = "hf-tokenizers"
 )

@@ -36,6 +36,8 @@ A–F 并行，各自开 PR；G 放在最后。
 
 A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 F 都改 `internal/generation`，合并时需要协调顺序。
 
+**D 进展（2026-12-27）**：已完成。生产路径（model、generation、template、sim、llamacpp）此前已改用自持 `tokenizer`（编码、`EncodeSegments` 控制段隔离、`NewStream` 流式解码、特殊/新增 token），最后一个直接 import 是 tokenizer bench 的 `goinfer` 对照后端，已删除。删除前在 Qwen2.5-0.5B 与 Qwen3-0.6B Q8_0 上，goinfer 与自持分词器 23/23 语料用例的编码 id 与解码文本摘要一致（SmolLM2 goinfer 拒绝）。剩下的传递依赖只有 `goinfer/chat` 的 `chat.Segment` 类型别名，随 E 一起消失，见[模型分词一致性](models.md#分词一致性)。
+
 ## 代价与验证
 
 - 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。

@@ -226,15 +226,14 @@ run at measurement time and never imported by the runtime or Go tests.
   allocation counts cover only Go-side buffers (the native `llama_tokenize`
   allocation is outside Go MemStats).
 - llama.cpp decode concatenates `TokenToPiece(id, true)` per id (the public
-  binding surface). Segment cases use `EncodeSegments` for `tokenizer` and
-  `goinfer`; `llama` and `hf-tokenizers` encode the flattened text with
+  binding surface). Segment cases use `EncodeSegments` for `tokenizer`;
+  `llama` and `hf-tokenizers` encode the flattened text with
   special-token parsing enabled, matching the segment ids for the corpus.
 - The self-owned tokenizer's ids and decoded text are the corpus reference.
   The benchmark fails if the self-owned tokenizer or the HF reference
   mismatches in either encoded ids or decoded text; comparison backends record
   per-case parity and mismatch notes without failing (see the Qwen2.5 NFC
-  difference above). `goinfer` on SmolLM2 is recorded as declined with its
-  `PreTokenizerDecline` reason. If the self-owned tokenizer declines or cannot
+  difference above). If the self-owned tokenizer declines or cannot
   load the model, other backends still run and parity is recorded as
   `unverified` (`skipped` in the summary) instead of aborting the run.
 - Shared host: loadavg is sampled before and after; the committed baselines
@@ -258,7 +257,7 @@ task tokenizer:bench \
 # eval/perf/<model>.<hardware>-tokenizer-v1-<threads>t.json path
 CGO_ENABLED=0 go run ./script/tokenizer/bench \
   -model /path/model.gguf -hf-model /path/tokenizer.json \
-  -backends tokenizer,goinfer,llama,hf-tokenizers \
+  -backends tokenizer,llama,hf-tokenizers \
   -warmups 2 -reps 7 -target-ms 20 -threads 1 -out -
 
 # Compare committed or ad-hoc baselines (eval-report recognizes tokenizer-bench-v1)
@@ -290,7 +289,11 @@ python3 script/tokenizer/bench_hf.py \
 Recorded 2026-12-20 on `Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz`, 80 cores,
 247.5 GiB, Linux/amd64, Go 1.27.3, shared host with loadavg about 6.0–6.5;
 `tokenizer=v1`, `goinfer=v0.27.0`, `llama.cpp=b13368`, `hf-tokenizers=0.23.2`,
-reps=7, warmups=2, threads=1. Files:
+reps=7, warmups=2, threads=1. These baselines predate the removal of the
+GoInfer dependency (2026-12-27): they still carry a historical `goinfer` row
+for the legacy `goinfer/tokenizer` package, which the harness no longer
+measures (`-backends` accepts `tokenizer`, `llama` and `hf-tokenizers`).
+Files:
 
 - `eval/perf/qwen2.5-0.5b.xeon-e5-2698-v4-tokenizer-v1-1t.json` (model SHA-256
   `ca59ca7f…844e`, corpus SHA-256 `6127d134…9dff`, 12,969 corpus tokens)

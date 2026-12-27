@@ -1,8 +1,7 @@
 // Command bench measures and compares tokenizer implementations on one GGUF
 // checkpoint and the fixed corpus in benchmark/tokenizer/corpus.json.
 //
-// It measures the self-owned pure-Go tokenizer package (tokenizer), the legacy
-// goinfer/tokenizer package from the existing module, llama.cpp's native
+// It measures the self-owned pure-Go tokenizer package (tokenizer), llama.cpp's native
 // tokenize/detokenize surface through the public llama binding, and optionally
 // Hugging Face tokenizers through the Python measurement script in
 // script/tokenizer/bench_hf.py. Each backend runs in its own child process so
@@ -40,7 +39,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/tokenizerbench"
 	"github.com/tingly-dev/tingly-infer/llama"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	gtok "github.com/townsendmerino/goinfer/tokenizer"
 )
 
 type childConfig struct {
@@ -75,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		modelName    = flag.String("model-name", "", "model name recorded in the report (default: catalog name or model id)")
 		corpusFlag   = flag.String("corpus", "benchmark/tokenizer/corpus.json", "fixed benchmark corpus JSON")
 		libFlag      = flag.String("lib", envOr("INFER_LIB", "auto"), "llama.cpp library directory, auto (YZMA_LIB or lib/<version>/<target>), or none")
-		backendsFlag = flag.String("backends", "tokenizer,goinfer,llama,hf-tokenizers", "comma-separated backends: tokenizer, goinfer, llama, hf-tokenizers")
+		backendsFlag = flag.String("backends", "tokenizer,llama,hf-tokenizers", "comma-separated backends: tokenizer, llama, hf-tokenizers")
 		hfTokenFlag  = flag.String("hf-model", "", "path to the model's tokenizer.json for the Hugging Face tokenizers reference backend (optional)")
 		hfPythonFlag = flag.String("hf-python", envOr("PYTHON", "python3"), "Python interpreter for the HF tokenizers measurement script")
 		hfScriptFlag = flag.String("hf-script", "script/tokenizer/bench_hf.py", "Python HF tokenizers measurement script")
@@ -150,7 +148,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		switch name {
 		case tokenizerbench.BackendHF:
 			res = runHFBackend(name, *hfTokenFlag, *hfPythonFlag, *hfScriptFlag, *corpusFlag, cfg, *threadsFlag, *timeoutFlag, *verboseFlag, tmp, stderr)
-		case tokenizerbench.BackendTokenizer, tokenizerbench.BackendGoInfer, tokenizerbench.BackendLlama:
+		case tokenizerbench.BackendTokenizer, tokenizerbench.BackendLlama:
 			if name == tokenizerbench.BackendLlama && lib == "" {
 				res = tokenizerbench.BackendResult{
 					Name:    name,
@@ -172,9 +170,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		if res.Version == "" && name == tokenizerbench.BackendTokenizer {
 			res.Version = tokenizer.Version
-		}
-		if res.Version == "" && name == tokenizerbench.BackendGoInfer {
-			res.Version = engineversion.GoInfer()
 		}
 		if name == tokenizerbench.BackendHF && res.Status == tokenizerbench.StatusOK {
 			hfVersion = res.Version
@@ -218,7 +213,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		"max_ops":               cfg.MaxOps,
 		"backends":              backendNames(results),
 		"tokenizer_version":     tokenizer.Version,
-		"goinfer_version":       versionList["goinfer"],
 		"llama_version":         versionList["llama"],
 		"hf_tokenizers_version": versionList["hf_tokenizers"],
 		"corpus_sha256":         corpusSHA,
@@ -277,9 +271,9 @@ func parseBackends(spec string) ([]string, error) {
 			continue
 		}
 		switch name {
-		case tokenizerbench.BackendTokenizer, tokenizerbench.BackendGoInfer, tokenizerbench.BackendLlama, tokenizerbench.BackendHF:
+		case tokenizerbench.BackendTokenizer, tokenizerbench.BackendLlama, tokenizerbench.BackendHF:
 		default:
-			return nil, fmt.Errorf("unknown backend %q: use tokenizer, goinfer, llama or hf-tokenizers", name)
+			return nil, fmt.Errorf("unknown backend %q: use tokenizer, llama or hf-tokenizers", name)
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("duplicate backend %q", name)
@@ -297,8 +291,6 @@ func backendKind(name string) string {
 	switch name {
 	case tokenizerbench.BackendTokenizer:
 		return "go-pure"
-	case tokenizerbench.BackendGoInfer:
-		return "go-legacy"
 	case tokenizerbench.BackendLlama:
 		return "llama.cpp"
 	case tokenizerbench.BackendHF:
@@ -369,7 +361,7 @@ func applyParity(b *tokenizerbench.BackendResult, corpus *tokenizerbench.Corpus,
 	if b.Status != tokenizerbench.StatusOK {
 		return
 	}
-	supportsSegments := backend == tokenizerbench.BackendTokenizer || backend == tokenizerbench.BackendGoInfer
+	supportsSegments := backend == tokenizerbench.BackendTokenizer
 	for i := range b.Cases {
 		cr := &b.Cases[i]
 		ec, ok := expected[cr.ID]
@@ -454,17 +446,10 @@ func catalogMeta(sha string) (name, repo, revision string) {
 func recordVersions(results []tokenizerbench.BackendResult, lib, hfVersion string) (map[string]string, string) {
 	versions := map[string]string{
 		"tokenizer":     tokenizer.Version,
-		"goinfer":       engineversion.GoInfer(),
 		"llama":         engineversion.Llama(lib, llamapack.Version),
 		"hf_tokenizers": hfVersion,
 	}
-	if versions["goinfer"] == "" {
-		versions["goinfer"] = "unknown"
-	}
 	rv := runtime.Version()
-	if v := versions["goinfer"]; v != "" && v != "unknown" {
-		rv += " goinfer=" + v
-	}
 	if v := versions["llama"]; v != "" {
 		rv += " llama.cpp=" + v
 	}
@@ -480,7 +465,7 @@ func reportNotes(results []tokenizerbench.BackendResult, referenceNote string) [
 		"Timings are medians over repetitions with min/max in each metric; the host is shared, so check fingerprint.hardware.loadavg_start/loadavg_end before comparing runs.",
 		"allocs_per_op and alloc_bytes_per_op come from Go runtime MemStats (go-memstats): for llama.cpp they count only Go-side allocations, and for hf-tokenizers they are omitted because the Python/Rust implementation does not report Go-compatible allocation counts.",
 		"llama.cpp is loaded with vocab_only=true; model weights are not mapped. decode measures TokenToPiece per id plus concatenation.",
-		"Parity compares encode ids and decoded text digests against the self-owned tokenizer on the same corpus; segment cases use EncodeSegments for tokenizer/goinfer and flattened text for llama.cpp/hf-tokenizers.",
+		"Parity compares encode ids and decoded text digests against the self-owned tokenizer on the same corpus; segment cases use EncodeSegments for tokenizer and flattened text for llama.cpp/hf-tokenizers.",
 	}
 	if referenceNote != "" {
 		notes = append(notes, "Parity reference unavailable ("+referenceNote+"); case parity is recorded as unverified and skipped.")
@@ -673,8 +658,6 @@ func runChild(cfgPath, outPath string) error {
 	switch cc.Backend {
 	case tokenizerbench.BackendTokenizer:
 		res, err = childTokenizer(cc, corpus, mcfg)
-	case tokenizerbench.BackendGoInfer:
-		res, err = childGoInfer(cc, corpus, mcfg)
 	case tokenizerbench.BackendLlama:
 		res, err = childLlama(cc, corpus, mcfg)
 	default:
@@ -727,45 +710,6 @@ func (c tokenizerCodec) Encode(tc tokenizerbench.Case) ([]int, error) {
 }
 
 func (c tokenizerCodec) Decode(ids []int) (string, error) { return c.tok.Decode(ids) }
-
-func childGoInfer(cc childConfig, corpus *tokenizerbench.Corpus, mcfg tokenizerbench.MeasureConfig) (tokenizerbench.BackendResult, error) {
-	version := engineversion.GoInfer()
-	if version == "" {
-		version = "unknown"
-	}
-	tok, err := gtok.LoadGGUF(cc.Model)
-	if err != nil {
-		return tokenizerbench.BackendResult{}, err
-	}
-	if d := tok.PreTokenizerDecline(); d != "" {
-		return tokenizerbench.BackendResult{
-			Name: tokenizerbench.BackendGoInfer, Kind: "go-legacy", Version: version,
-			Status: tokenizerbench.StatusDeclined, Reason: d,
-		}, nil
-	}
-	codec := goInferCodec{tok: tok}
-	res, err := tokenizerbench.Measure(tokenizerbench.BackendGoInfer, "go-legacy", version, "go-memstats", codec, corpus, mcfg)
-	if err != nil {
-		return tokenizerbench.BackendResult{}, err
-	}
-	res.PeakRSSBytes = artifact.ProcessPeakRSS()
-	return res, nil
-}
-
-type goInferCodec struct{ tok *gtok.Tokenizer }
-
-func (c goInferCodec) Encode(tc tokenizerbench.Case) ([]int, error) {
-	if tc.IsSegments() {
-		segs := make([]gtok.Segment, len(tc.Segments))
-		for i, s := range tc.Segments {
-			segs[i] = gtok.Segment{Text: s.Text, Special: s.Special}
-		}
-		return c.tok.EncodeSegments(segs, false)
-	}
-	return c.tok.Encode(tc.Text, false)
-}
-
-func (c goInferCodec) Decode(ids []int) (string, error) { return c.tok.Decode(ids) }
 
 func childLlama(cc childConfig, corpus *tokenizerbench.Corpus, mcfg tokenizerbench.MeasureConfig) (tokenizerbench.BackendResult, error) {
 	version := engineversion.Llama(cc.Library, llamapack.Version)

@@ -261,7 +261,7 @@ as a measurement-time reference; the Go harness invokes it when
 `task tokenizer:bench MODEL=... HF_MODEL=...` is given a `tokenizer.json`.
 The Go side lives in [`script/tokenizer/bench`](bench/main.go) and
 [`internal/tokenizerbench`](../../internal/tokenizerbench); it compares the
-self-owned `tokenizer` package, legacy `goinfer/tokenizer`, llama.cpp via the
+self-owned `tokenizer` package, llama.cpp via the
 public `llama` binding, and optionally HF `tokenizers`, runs each backend in a
 child process, and writes a self-describing report
 (`tingly-infer/tokenizer-bench-v1`) to

@@ -44,7 +44,7 @@ func TestTokenizerMarkdownAndTableIncludeProvenance(t *testing.T) {
 			"tokenizer.tokenizer.encode_tokens_per_second",
 			"tokenizer.tokenizer.decode_ns_per_token",
 			"backends:",
-			"goinfer=v0.27.0 declined",
+			"llama=b13368 declined",
 			"corpus_sha256",
 		} {
 			if !strings.Contains(text, want) {
