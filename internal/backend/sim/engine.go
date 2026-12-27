@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"math"
 	"os"
 	"slices"
 	"strings"
@@ -238,29 +237,8 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
+	e := newEngine(spec, cfg, devices, cpu, topo)
 	e.batch.e = e
-	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
-	if (cfg.HostExpertBytes > 0 || cfg.KVOnHost) && len(devices) > 0 {
-		e.work.hostExperts = min(float64(cfg.HostExpertBytes), e.work.weights)
-		e.work.weights -= e.work.hostExperts
-		bw, eff := cpu.MemBandwidth, cpu.MemEfficiency
-		if bw == 0 {
-			bw = defaultCPUBandwidth
-		}
-		if !(eff > 0 && eff <= 1) {
-			eff = 0.7
-		}
-		e.work.hostBW = bw * eff
-		tf, ceff := cpu.TFLOPS, cpu.ComputeEfficiency
-		if tf == 0 {
-			tf = defaultCPUTFLOPS
-		}
-		if !(ceff > 0 && ceff <= 1) {
-			ceff = 0.5
-		}
-		e.work.kvHost, e.work.hostFlops = cfg.KVOnHost, tf*1e12*ceff
-	}
 
 	var held []*vdevice.Allocation
 	var lease *memory.Reservation
@@ -342,6 +320,33 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	}, nil
 }
 
+// newEngine builds the cost model of a placement: the pipeline segments and
+// the workload, with host experts and a host KV moved to the node's CPU.
+// Load and Predict share it.
+func newEngine(spec model.Spec, cfg Config, devices []vdevice.DeviceState, cpu vdevice.DeviceState, topo vdevice.Topology) *engine {
+	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
+	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
+	if (cfg.HostExpertBytes > 0 || cfg.KVOnHost) && len(devices) > 0 {
+		bw, eff := cpu.MemBandwidth, cpu.MemEfficiency
+		if bw == 0 {
+			bw = defaultCPUBandwidth
+		}
+		if !(eff > 0 && eff <= 1) {
+			eff = 0.7
+		}
+		tf, ceff := cpu.TFLOPS, cpu.ComputeEfficiency
+		if tf == 0 {
+			tf = defaultCPUTFLOPS
+		}
+		if !(ceff > 0 && ceff <= 1) {
+			ceff = 0.5
+		}
+		e.work = e.work.withHost(float64(cfg.HostExpertBytes), bw*eff, tf*1e12*ceff)
+		e.work.kvHost = cfg.KVOnHost
+	}
+	return e
+}
+
 // segments lays out the pipeline: the offloaded layers over the devices by
 // ratio, then the remaining layers on the CPU.
 func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLayers int, cpu vdevice.DeviceState, links []vdevice.LinkState) ([]segment, []string) {
@@ -418,31 +423,60 @@ func segments(devices []vdevice.DeviceState, ratios []float32, layers, offloadLa
 	return segs, ids
 }
 
+// Reduction costs of a row/tensor stage by link kind [inferred, see
+// .design/vdevice.md §6.3]. Consumer GPUs on PCIe have no peer-to-peer
+// access, so llama.cpp stages every reduction through host memory (device
+// to host, host to device) and synchronizes the streams around it; NVLink
+// and shared memory copy peer to peer with a light event wait.
+const (
+	stagedSyncOverhead = 30 * time.Microsecond
+	peerSyncOverhead   = 4 * time.Microsecond
+)
+
+// linkSync is how a reduction crosses a link of the given kind: the number
+// of copies of the activations and the fixed synchronization cost.
+func linkSync(kind string) (copies float64, overhead time.Duration) {
+	switch kind {
+	case "nvlink", "same-memory":
+		return 1, peerSyncOverhead
+	}
+	return 2, stagedSyncOverhead
+}
+
 // parallelize turns the device segments of a row or tensor split into one
-// parallel stage. syncs is the number of reductions per token over the
-// stage; each costs the activation over the slowest link between any two
-// members (the default PCIe figures for an unlisted pair) plus the largest
-// latency. The last member keeps its link to the CPU segment, if any.
+// parallel stage. syncs is the number of reductions per step over the
+// stage; each costs what the most expensive link between any two members
+// costs for one token of activations (an unlisted pair is PCIe with the
+// default figures): its copies over the link bandwidth and latency plus the
+// synchronization overhead (linkSync). The last member keeps its link to
+// the CPU segment, if any.
 func parallelize(group []segment, syncs float64, links []vdevice.LinkState) {
-	bw, lt := math.Inf(1), time.Duration(0)
+	var bw float64
+	var lt, over time.Duration
+	var copies, worst float64
 	for i := range group {
 		for j := i + 1; j < len(group); j++ {
-			pbw, plt := float64(defaultLinkBW), defaultLinkLatency
+			pbw, plt, kind := float64(defaultLinkBW), defaultLinkLatency, "pcie"
 			for _, l := range links {
 				if (l.A == group[i].id && l.B == group[j].id) || (l.B == group[i].id && l.A == group[j].id) {
 					if l.Bandwidth > 0 {
 						pbw = l.Bandwidth
 					}
-					plt = l.Latency
+					plt, kind = l.Latency, l.Kind
 				}
 			}
-			bw, lt = min(bw, pbw), max(lt, plt)
+			c, o := linkSync(kind)
+			// Compare pairs at a typical activation of a few KiB.
+			if cost := c*(4096/pbw+plt.Seconds()) + o.Seconds(); copies == 0 || cost > worst {
+				bw, lt, copies, over, worst = pbw, plt, c, o, cost
+			}
 		}
 	}
 	for i := range group {
 		group[i].parallel = true
 		group[i].syncs = syncs
 		group[i].syncBW, group[i].syncLt = bw, lt
+		group[i].syncCopies, group[i].syncOverhead = copies, over
 	}
 }
 

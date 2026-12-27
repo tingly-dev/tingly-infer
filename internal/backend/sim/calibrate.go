@@ -88,7 +88,7 @@ func Calibrate(spec model.Spec, fileBytes uint64, kv model.KVType, dev vdevice.D
 	for _, m := range ms {
 		if m.Kind == vdevice.MeasureDecode {
 			t := 1 / m.TokensPerSecond
-			mem = append(mem, (w.weights+w.kv*float64(m.Tokens))/(peakBW*t))
+			mem = append(mem, (w.read(1)+w.kv*float64(m.Tokens))/(peakBW*t))
 		}
 	}
 	fit.Memory = capped("memory bandwidth", median(mem))
@@ -100,10 +100,10 @@ func Calibrate(spec model.Spec, fileBytes uint64, kv model.KVType, dev vdevice.D
 		}
 		n := float64(m.Tokens)
 		pre := m.Ms/1000 - w.decode(seg(em, 1), m.Tokens).Seconds()
-		if pre <= 0 || w.weights/(peakBW*em) >= pre {
+		if pre <= 0 || w.read(float64(m.Tokens))/(peakBW*em) >= pre {
 			continue // memory bound or overhead: says nothing about compute
 		}
-		comp = append(comp, (n*w.flops+w.attn*n*n/2)/(peakF*pre))
+		comp = append(comp, (n*(w.flops+w.expertFlops)+w.attn*n*n/2)/(peakF*pre))
 	}
 	fit.Compute = capped("compute", median(comp))
 	var disks []float64

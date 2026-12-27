@@ -297,39 +297,63 @@ func TestReviewEdgeCases(t *testing.T) {
 	})
 }
 
-// TestTensorSplitCost: a tensor split reads each layer on both cards at once,
-// so a single stream decodes faster than a layer split; the reductions make
-// the gain smaller on PCIe than on NVLink, and row pays more reductions.
-func TestTensorSplitCost(t *testing.T) {
+// splitShape is a dense model shape for the split-cost tests: blocks, KV
+// heads x 128 head width and the Q4 file size.
+func splitShape(t *testing.T, blocks, kvHeads uint64, file uint64) (model.Spec, uint64) {
 	spec := fixtureSpec(t)
-	synctest.Test(t, func(t *testing.T) {
-		gb := uint64(1 << 30)
-		step := func(profile, mode string) time.Duration {
-			s := vdevice.MustNew(vdevice.MustProfile(profile))
-			e := load(t, s, spec, Config{Devices: []string{"CUDA0", "CUDA1"}, Ratios: []float32{1, 1}, Shares: []uint64{gb, gb}, Layers: 24, SplitMode: mode})
-			defer e.Close()
-			start := time.Now()
-			if _, err := e.Chat.Decode(t.Context(), prompt(16), 8, nil, generation.Sampling{}, func(decoder.SampleInfo) error { return nil }); err != nil {
-				t.Fatal(err)
+	spec.Quantization = "Q4_K_M"
+	spec.KV = model.KVGeometry{Blocks: blocks, KVHeads: kvHeads, KeyLength: 128, ValueLength: 128}
+	return spec, file
+}
+
+// splitPredict is one request's prediction on two cards of profile.
+func splitPredict(t *testing.T, spec model.Spec, file uint64, profile, mode string) Prediction {
+	t.Helper()
+	s := vdevice.MustNew(vdevice.MustProfile(profile))
+	p, err := Predict(spec, Config{Sim: s, Devices: []string{"CUDA0", "CUDA1"}, Ratios: []float32{1, 1}, Shares: []uint64{0, 0},
+		Layers: int(spec.KV.Blocks), OffloadLayers: -1, FileBytes: file, SplitMode: mode}, 512, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestTensorSplitCost: a tensor split reads each layer on both cards at once,
+// so on NVLink a single stream decodes much faster than a layer split. On
+// PCIe consumer cards every reduction is staged through host memory and
+// synchronized, so the gain mostly vanishes, as ChooseSplit assumes (layer
+// on PCIe); row pays more reductions than tensor. Regression: the PCIe
+// reduction cost was a single 10 µs copy, which gave tensor 1.7-1.9x over
+// layer on PCIe, the same as on NVLink.
+func TestTensorSplitCost(t *testing.T) {
+	for _, m := range []struct {
+		name                string
+		blocks, heads, file uint64
+		minNVLink, maxPCIe  float64
+	}{
+		{"7b", 28, 4, 4_700_000_000, 1.5, 1.15},
+		{"32b", 64, 8, 19_800_000_000, 1.5, 1.4},
+	} {
+		spec, file := splitShape(t, m.blocks, m.heads, m.file)
+		gain := func(profile string) float64 {
+			layer, tensor := splitPredict(t, spec, file, profile, "layer"), splitPredict(t, spec, file, profile, "tensor")
+			row := splitPredict(t, spec, file, profile, "row")
+			if row.Decode <= tensor.Decode {
+				t.Errorf("%s %s: row %v should cost more than tensor %v", m.name, profile, row.Decode, tensor.Decode)
 			}
-			return time.Since(start)
+			return float64(layer.Decode) / float64(tensor.Decode)
 		}
-		for _, profile := range []string{"2x-rtx3090-nvlink", "2x-rtx4090-pcie4"} {
-			layer, row, tensor := step(profile, "layer"), step(profile, "row"), step(profile, "tensor")
-			if !(tensor < layer && tensor < row) {
-				t.Errorf("%s: tensor %v should beat layer %v and row %v", profile, tensor, layer, row)
-			}
+		nv, pcie := gain("2x-rtx3090-nvlink"), gain("2x-rtx4090-pcie4")
+		t.Logf("%s: tensor/layer decode NVLink %.2fx, PCIe %.2fx", m.name, nv, pcie)
+		if nv < m.minNVLink || pcie > m.maxPCIe || nv <= pcie {
+			t.Errorf("%s: tensor over layer NVLink %.2fx (want >= %.2f), PCIe %.2fx (want <= %.2f)", m.name, nv, m.minNVLink, pcie, m.maxPCIe)
 		}
-		nvGain := float64(step("2x-rtx3090-nvlink", "layer")) / float64(step("2x-rtx3090-nvlink", "tensor"))
-		pcieGain := float64(step("2x-rtx4090-pcie4", "layer")) / float64(step("2x-rtx4090-pcie4", "tensor"))
-		if nvGain <= pcieGain {
-			t.Errorf("NVLink gain %.3f should exceed PCIe gain %.3f", nvGain, pcieGain)
-		}
-		s := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
-		if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{gb}, SplitMode: "columns"}); err == nil {
-			t.Fatal("unknown split mode accepted")
-		}
-	})
+	}
+	spec := fixtureSpec(t)
+	s := vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4"))
+	if _, err := Load(spec, Config{Sim: s, Devices: []string{"CUDA0"}, Shares: []uint64{1 << 30}, SplitMode: "columns"}); err == nil {
+		t.Fatal("unknown split mode accepted")
+	}
 }
 
 // TestTensorSplitWithoutOffload: a row or tensor request with every layer on
@@ -392,4 +416,62 @@ func TestKVOnHostCost(t *testing.T) {
 			t.Fatalf("host KV %v should be slower than device KV %v", host, device)
 		}
 	})
+}
+
+// moeShape is a Qwen3-30B-A3B-like Q4 checkpoint: 48 blocks, 128 experts of
+// which 8 are routed per token, 17 GB of the 18.4 GB file in routed experts.
+func moeShape(t *testing.T) (model.Spec, uint64) {
+	spec := fixtureSpec(t)
+	spec.Quantization = "Q4_K_M"
+	spec.KV = model.KVGeometry{Blocks: 48, KVHeads: 4, KeyLength: 128, ValueLength: 128}
+	spec.Experts, spec.ExpertsUsed = 128, 8
+	w := &model.Weights{Embedding: 300_000_000, Output: 300_000_000}
+	for range 48 {
+		w.Blocks = append(w.Blocks, model.BlockWeights{Attention: 16_000_000, Experts: 354_000_000, Other: 1_000_000})
+	}
+	spec.Weights = w
+	return spec, 18_376_294_400
+}
+
+// TestMoEReadsRoutedExperts: a token reads only its routed experts, so a
+// mixture-of-experts model decodes far faster than a dense one of the same
+// size, and keeping the experts on the host (expert tier) beats a partial
+// layer offload of the same device memory and the CPU alone. A long prompt
+// touches nearly every expert. Regression: the roofline read every expert
+// per token, which erased the expert tier's benefit.
+func TestMoEReadsRoutedExperts(t *testing.T) {
+	spec, file := moeShape(t)
+	dense := spec
+	dense.Experts, dense.ExpertsUsed = 0, 0
+	predict := func(sp model.Spec, profile string, cfg Config) Prediction {
+		t.Helper()
+		cfg.Sim = vdevice.MustNew(vdevice.MustProfile(profile))
+		cfg.Layers, cfg.FileBytes = 48, file
+		cfg.Shares = make([]uint64, len(cfg.Devices))
+		p, err := Predict(sp, cfg, 512, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	card := Config{Devices: []string{"CUDA0"}, OffloadLayers: -1}
+	moe, flat := predict(spec, "2x-rtx4090-pcie4", card), predict(dense, "2x-rtx4090-pcie4", card)
+	if moe.DecodeTPS < 4*flat.DecodeTPS {
+		t.Fatalf("MoE %.1f tok/s should be several times dense %.1f tok/s", moe.DecodeTPS, flat.DecodeTPS)
+	}
+	w := newWorkload(spec, file, model.KVTypeF16)
+	if r1, r512 := w.read(1), w.read(512); r1 > 0.2*float64(file) || r512 < 0.95*float64(file) {
+		t.Fatalf("bytes read: one token %.3g, 512 tokens %.3g of %d", r1, r512, file)
+	}
+	var experts uint64
+	for _, b := range spec.Weights.Blocks {
+		experts += b.Experts
+	}
+	tier := predict(spec, "rtx4060-8g-32g", Config{Devices: []string{"CUDA0"}, OffloadLayers: -1, HostExpertBytes: experts})
+	partial := predict(spec, "rtx4060-8g-32g", Config{Devices: []string{"CUDA0"}, OffloadLayers: 17})
+	cpu := predict(spec, "rtx4060-8g-32g", Config{})
+	t.Logf("4090 MoE %.1f, dense %.1f; 4060 expert tier %.1f, partial %.1f, cpu %.1f tok/s", moe.DecodeTPS, flat.DecodeTPS, tier.DecodeTPS, partial.DecodeTPS, cpu.DecodeTPS)
+	if !(tier.DecodeTPS > partial.DecodeTPS && tier.DecodeTPS > cpu.DecodeTPS) {
+		t.Fatalf("expert tier %.1f tok/s should beat partial offload %.1f and CPU %.1f", tier.DecodeTPS, partial.DecodeTPS, cpu.DecodeTPS)
+	}
 }

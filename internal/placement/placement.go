@@ -361,7 +361,19 @@ func (e *NoRoom) Error() string {
 // with the most layers, then CPU. It never mixes backends. When emptying
 // idle instances would reach a better tier it returns *NoRoom, unless the
 // policy says NoEvict.
+//
+// HostMiB is every byte left in host memory, on any tier: Demand.HostMiB
+// (token embeddings, host experts, a host KV) plus the layers a partial
+// offload keeps on the CPU.
 func Plan(rooms []Room, d Demand, p Policy) (Placement, error) {
+	pl, err := plan(rooms, d, p)
+	if err == nil && (pl.Level == LevelDevice || pl.Level == LevelMultiDevice) {
+		pl.HostMiB = d.HostMiB
+	}
+	return pl, err
+}
+
+func plan(rooms []Room, d Demand, p Policy) (Placement, error) {
 	if len(rooms) == 0 {
 		if p.allows(LevelCPU) {
 			return cpu(d), nil
@@ -890,7 +902,7 @@ func offload(rooms []Room, backends []string, d Demand, multi, empty bool, p Pol
 				}
 				pl.Fraction = float64(layered) / float64(d.LayerMiB)
 			}
-			pl.HostMiB = d.LayerMiB - min(layered, d.LayerMiB)
+			pl.HostMiB = d.LayerMiB - min(layered, d.LayerMiB) + d.HostMiB
 			if len(names) > 1 {
 				mode := p.SplitMode
 				if mode == SplitAuto {

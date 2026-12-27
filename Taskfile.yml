@@ -370,7 +370,7 @@ tasks:
     cmds:
       - >-
         CGO_ENABLED=0 go run ./cmd/tingly-infer -model "$INFER_MODEL" -keep-alive 1h
-        {{if .PROFILE}}-vdevice {{.PROFILE}}{{else}}-lib "{{.LIB}}" -offload-layers -1{{end}}
+        {{if .PROFILE}}-vdevice {{.PROFILE}}{{else}}-lib "{{.LIB}}"{{end}} -offload-layers -1
         {{if .SPLIT_MODE}}-split-mode {{.SPLIT_MODE}}{{end}} {{if .CPU_EXPERTS}}-cpu-experts {{.CPU_EXPERTS}}{{end}}
         {{if .KV}}-kv-placement {{.KV}}{{end}} {{.CLI_ARGS}}
 

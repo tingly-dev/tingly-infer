@@ -25,9 +25,9 @@ type Descriptor struct {
 	// Weights is the tensor table for exact device demand; nil when the
 	// header could not be sized.
 	Weights *Weights
-	// Experts and Hadamard mirror Info: expert_count and
-	// prism.hadamard.version, zero when absent.
-	Experts, Hadamard uint64
+	// Experts, ExpertsUsed and Hadamard mirror Info: expert_count,
+	// expert_used_count and prism.hadamard.version, zero when absent.
+	Experts, ExpertsUsed, Hadamard uint64
 }
 
 // Describe reads at most 32 MiB of the GGUF header and returns the architecture,
@@ -88,6 +88,7 @@ func Describe(path string) (Descriptor, error) {
 		KV:            geometry(g, arch),
 		EmbeddingOnly: embedding && !decoder,
 		Experts:       func() uint64 { v, _ := g.Uint(arch + ".expert_count"); return v }(),
+		ExpertsUsed:   func() uint64 { v, _ := g.Uint(arch + ".expert_used_count"); return v }(),
 		Hadamard:      func() uint64 { v, _ := g.Uint("prism.hadamard.version"); return v }(),
 	}, nil
 }

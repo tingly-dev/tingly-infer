@@ -443,6 +443,7 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		return res, fmt.Errorf("plan %s: GGUF header lacks attention geometry; cannot estimate KV", cfg.Path)
 	}
 	var ratios []uint64
+	tier := 0 // blocks whose experts the expert tier keeps on the host
 	observed := len(views) > 0 && !views[0].Theoretical
 	if auto && observed && o.OffloadLayers != 0 {
 		// The same planner the Manager runs at load time, on current free
@@ -497,25 +498,15 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 					res.Request.OffloadLayers = p.OffloadLayers
 					c = runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 				}
-				// Host experts (explicit rules or the expert tier) leave the
-				// device weights; embeddings were never counted on them.
-				host := demand.HostMiB - min(base.HostMiB, demand.HostMiB)
-				if p.CPUExperts > 0 {
-					host += p.HostMiB - min(demand.HostMiB, p.HostMiB)
-				}
-				if host > 0 {
-					host = min(host, c.WeightsMiB)
-					c.WeightsMiB -= host
-					c.TotalMiB -= min(host, c.TotalMiB)
-					c.WeightBytes -= min(host<<20, c.WeightBytes)
-					c.ResidentWeightBytes -= min(host<<20, c.ResidentWeightBytes)
-					c.TotalBytes -= min(host<<20, c.TotalBytes)
-				}
+				tier = p.CPUExperts
 			}
 		}
 	} else if o.Split != "" && len(views) > 1 {
 		ratios = splitRatios(o.Split, len(views))
 	}
+	// Host experts (explicit rules or the expert tier) leave every
+	// device's weights, as the planner's demand already does.
+	c = planHostExperts(c, cfg.Path, desc, o, tier)
 	res.Request.Contexts = c.Contexts
 	res.Model.ProjectorBytes = c.ProjectorBytes
 	res.Model.AdapterBytes = c.AdapterBytes
@@ -543,10 +534,59 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 	}
 	res.Summary = planSummary{Unit: "context", Requested: c.Slots, Maximum: maximum, Fits: c.Slots <= maximum, LimitedBy: limited}
 	res.Recommendation = textRecommendation(res, c)
+	if o.OffloadLayers != 0 && (o.CPUExperts != 0 || len(o.TensorOverrides) > 0) && c.HostWeightBytes > 0 {
+		res.Recommendation += fmt.Sprintf("; %s in host memory (~%d MiB of host weights)", hostRulesText(o), mibBytes(c.HostWeightBytes))
+	}
 	if p := res.Placement; p != nil {
 		res.Recommendation += "; automatic placement: " + describePlacement(*p)
 	}
 	return res, nil
+}
+
+// planHostExperts moves what stays in host memory under explicit tensor
+// rules (o.CPUExperts, CPU tensor overrides) or the expert tier (tier
+// blocks) out of the devices' weights, so the per-device rows and the fit
+// see the same device demand as the planner. The blocks follow the
+// backend's rule: every expert block, or n spread over them.
+func planHostExperts(c runtimepkg.CapacityEstimate, path string, desc model.Descriptor, o infer.CPUOptions, tier int) runtimepkg.CapacityEstimate {
+	if o.OffloadLayers == 0 {
+		return c
+	}
+	n := o.CPUExperts
+	if n == 0 {
+		n = tier
+	}
+	var blocks []int
+	if desc.Weights != nil && n != 0 {
+		for i, b := range desc.Weights.Blocks {
+			if b.Experts > 0 {
+				blocks = append(blocks, i)
+			}
+		}
+		if n > 0 && n < len(blocks) {
+			blocks = planner.SpreadExperts(n, blocks)
+		}
+	}
+	if len(o.TensorOverrides) > 0 || (o.CPUExperts != 0 && blocks == nil) {
+		// Generic rules: only their total is known.
+		return c.WithHostExperts(nil, runtimepkg.HostTensorBytes(path, o))
+	}
+	if blocks == nil {
+		return c
+	}
+	return c.WithHostExperts(blocks, 0)
+}
+
+// hostRulesText names explicit host rules for the recommendation.
+func hostRulesText(o infer.CPUOptions) string {
+	switch {
+	case len(o.TensorOverrides) > 0:
+		return "CPU tensor overrides keep their tensors"
+	case o.CPUExperts < 0:
+		return "routed experts of every block"
+	default:
+		return fmt.Sprintf("routed experts of %d blocks", o.CPUExperts)
+	}
 }
 
 // buildSpeechPlan sizes one whisper model. It runs on the CPU in a supervised

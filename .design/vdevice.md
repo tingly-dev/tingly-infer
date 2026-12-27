@@ -153,7 +153,7 @@ V3 的表驱动测试：`setup/vdevice_test.go` 的 `TestDeviceFitOnProfiles` �
 | `rtx3090-rtx4060-pcie` | 3090 24 GB + 4060 8 GB，第二卡 x4 | S1 异构，比例与慢卡在关键路径 |
 | `2x-rtx3090-nvlink` | 2× 3090 + NVLink 桥（~50 GB/s 量级） | S1 快链路，张量并行对照 |
 | `mac-m2pro-32g` | 单台统一内存 32 GB（~200 GB/s） | Metal 单机 |
-| `mac-m2max-64g` | M2 Max 统一内存 64 GB（~400 GB/s）；CPU 效率由 `vdevice calibrate` 对仓库内 llama.cpp CPU 基线拟合（V4，§9.4） | 实测校准示例 |
+| `mac-m2max-32g` | 用户的 M2 Max，统一内存 32 GB（MLX 报告 `ram_bytes` 34359738368；~400 GB/s），Metal 可用约 2/3（21.3 GiB）；CPU 效率与 `disk`（154 MB/s，即报告 Open 中位时间折算，含 Open 的全部开销）由 `vdevice calibrate` 对仓库内 llama.cpp CPU 基线拟合（V4，§9.4）。原名 `mac-m2max-64g`，内存写错且缺 disk（加载预测 −92%），2026-12-27 改名修正 | 实测校准示例 |
 | `4x-mac-studio-tb5` | 4× M3 Ultra 512 GB（~800 GB/s），TB5 环（~10 GB/s，RDMA 级延迟） | S2 Mac 集群 |
 | `homelab-mixed` | Linux 1× 4090 + Mac 64 GB + 笔记本，1 GbE / 10 GbE | S3 混合 |
 
@@ -192,12 +192,14 @@ profile 是普通场景文件，以 `embed` 打包在公开包里；用户可以
 - **解码一步（批大小 b，各序列当前长度 L_j）**：
   `t_s = max( (W_s + Σ_j KV_s(L_j)) / B_s ,  b·F_s / C_s )`
   - layer 切分：`t = Σ_s t_s + (段数−1) × (b·hidden·act_bytes / link_bw + link_lat)`
-  - tensor 切分：`t = max_s t_s + 层数 × 2 × (allreduce_bytes / link_bw + link_lat)`
+  - tensor 切分：`t = max_s t_s + 层数 × 2 × (copies × (b·act_bytes / link_bw + link_lat) + sync_overhead)`；row 每层 4 次归约。`copies`/`sync_overhead` 按链路种类取 **[推断]**：PCIe（含未列出的设备对）上消费级卡没有 P2P，每次归约经主机内存中转两次并同步流，取 2 次、30 µs；NVLink 与同一内存点对点，取 1 次、4 µs。结果：7B 级单流解码 tensor 相对 layer 在 PCIe 上约 1.1×，在 NVLink 上约 1.8×；32B 级 PCIe 约 1.4×，NVLink 约 1.9×（`TestTensorSplitCost`），与 `ChooseSplit`“PCIe 上用 layer”一致。修正前每次归约只算一次 10 µs 拷贝，PCIe 与 NVLink 都是 1.7–1.9×（multi-gpu-results §4.2）。
   - 这直接产生“低并发时多卡反而更慢”“慢卡/慢链路在关键路径”这类行为。
 - **预填充一块（n 个 token，起始位置 p）**：`t_s = max( W_s / B_s , (n·F_s + attn(n, p)) / C_s )`，`attn` 按层数 × 头 × 头维 × n × (p + n/2) 计算二次项；分块大小遵循真实的 `BatchTokens`。
 - **加载**：`Σ 段字节 / min(disk, loadBandwidth) + 每设备初始化常数`；冷启动、驱逐后重载的耗时因此与模型大小成正比，`keepAlive` 与 `maxLoaded` 的取舍可以被测出来。
 - **抖动**：每步乘以 `1 + ε`，`ε` 由 `(seed, 设备, 步序号)` 哈希得到，默认关闭；开启时仍是确定的。
 - **故障修正**：降频乘 `compute/memory` 系数，慢链路改 `link_bw/lat`（§7）。V2 实现：每一步开始时引擎向 `Sim.Speed`/`Sim.LinkSpeed` 取当前系数，按段缩放带宽与算力、按段间链路缩放带宽并加延迟，所以故障在运行中途生效。
+
+MoE（头部有 `expert_count` 与 `expert_used_count`、张量表里有 `*_exps`）：一个 token 只读、只算路由到的那份专家，`route = expert_used_count / expert_count`；一步 T 个 token 读到的专家比例按独立路由取 `1 − (1 − route)^T`，所以解码只读约 route 份，长预填充几乎读全部。专家档（CPU experts）把被选块的专家移到主机，CPU 每步读它们被触及的那份、算路由到的那份（取两者较大），与设备段串行。修正前专家按稠密整读，Qwen3-30B-A3B 在 4090 上只有 ~37 tok/s，专家档相对部分卸载的优势消失（multi-gpu-results §4.1）；`TestMoEReadsRoutedExperts` 覆盖。
 
 V1 实现在 [cost.go](../internal/backend/sim/cost.go)：参数量 = 文件字节 × 8 ÷ 量化位宽（Q8≈8.5、Q4≈4.5 …），隐藏维按 KV 头 × 头维 × 4（假设 GQA 为 4）估计 **[推断]**；未声明带宽/算力的设备用 GPU 500 GB/s、50 TFLOPS，CPU 50 GB/s、1 TFLOPS，链路缺省 PCIe 25 GB/s、10 µs。
 
@@ -297,7 +299,7 @@ synctest.Test(t, func(t *testing.T) {
 
 ### 9.3 evalperf
 
-- **V4**：`tingly-infer vdevice predict <ref> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,…|all|cpu] [-split-mode layer|row|tensor] [-split 3,1] [-offload-layers N] [-prompt N] [-tokens N]` 不加载、不分配地计算一次请求的加载时间、TTFT、解码速度与总时长（`sim.Predict`，当前生效的故障计入），用来快速比较放置、切分方式与机器，例如 `4x-mac-studio-tb5` 上 1/2/4 台 Mac 的层流水线（单请求只多出每 token 一次 TB 跳转，不会更快），或 NVLink 3090 上 layer/row/tensor。
+- **V4**：`tingly-infer vdevice predict <ref> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,…|all|cpu] [-split-mode layer|row|tensor] [-split 3,1] [-offload-layers N] [-cpu-experts -1|N] [-kv-placement host] [-context N] [-prompt N] [-tokens N]` 只读 GGUF 头（不需要分词器、不哈希权重，稀疏的“仅头部”大模型文件也能用），按服务时同一套估算（`runtime.SimConfig`：每卡份额含权重、KV、workspace，主机字节、专家与主机 KV）检查显存与主机内存是否放得下（放不下时打印 `fit NO` 与缺口，时序照常给出并注明“假设已加载”），并不加载、不分配地计算一次请求的加载时间、TTFT、解码速度与总时长（`sim.Predict`，当前生效的故障计入），用来快速比较放置、切分方式与机器，例如 `4x-mac-studio-tb5` 上 1/2/4 台 Mac 的层流水线（单请求只多出每 token 一次 TB 跳转，不会更快），或 NVLink 3090 上 layer/row/tensor。
 - **V3 已实现** `tingly-infer eval-perf -vdevice <ref>`：引擎为 `sim`（`Fingerprint.Engine = "sim"`、`EngineVersion = "vdevice:<场景>"`、`config.simulated = true`），子进程（冷启动探测）同样在模拟硬件上运行，并行时开合批。得到的是“如果在这台机器上”的**预测表**（TTFT、tok/s、加载时间），用于比较放置与硬件，不是性能结论。
 - `-compare` 拒绝真/模拟混比（一方引擎是 `sim` 另一方不是时直接报错，在测量之前）。
 
@@ -311,7 +313,7 @@ synctest.Test(t, func(t *testing.T) {
 - 加载时间减去每设备初始化给出磁盘速度（它包含 Open 做的一切，不只是读文件，所以只作参考）；
 - 超过 1 的效率被截到 1，并提示“profile 的峰值偏低”。
 
-输出是派生场景（`<base>-calibrated`：设备的 `efficiency`，CPU 时为节点的新字段 `cpuEfficiency`，以及 `disk`），并打印每个测量在拟合前后的模型误差。第一次真实校准（2026-12-26，见 HISTORY）用仓库里的 `eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json`（llama.cpp b13368 在 M2 Max 的 CPU 上）拟合新的内置 profile `mac-m2max-64g` 的 CPU：内存效率 0.237、算力效率 0.552（CPU 峰值按 4 TFLOPS **[推断]**；按缺省 1 TFLOPS 时拟合出 221%，工具因此提示峰值偏低）；拟合后解码 0%、TTFT（130）0%、TTFT（1024）−11%、TTFT（21）−18% 的误差。GPU 与多卡的校准等用户在 CUDA/Metal 上跑出 eval-perf 报告后用同一命令完成。
+输出是派生场景（`<base>-calibrated`：设备的 `efficiency`，CPU 时为节点的新字段 `cpuEfficiency`，以及 `disk`），并打印每个测量在拟合前后的模型误差。第一次真实校准（2026-12-26，见 HISTORY）用仓库里的 `eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json`（llama.cpp b13368 在 M2 Max 的 CPU 上）拟合新的内置 profile `mac-m2max-32g` 的 CPU：内存效率 0.237、算力效率 0.552（CPU 峰值按 4 TFLOPS **[推断]**；按缺省 1 TFLOPS 时拟合出 221%，工具因此提示峰值偏低）；拟合后解码 0%、TTFT（130）0%、TTFT（1024）−11%、TTFT（21）−18% 的误差。GPU 与多卡的校准等用户在 CUDA/Metal 上跑出 eval-perf 报告后用同一命令完成。
 
 ## 10. TB 如何使用（暂缓，目前不计划）
 
@@ -367,7 +369,7 @@ synctest.Test(t, func(t *testing.T) {
 | **V1 模拟引擎（已完成）** | `internal/backend/sim`：roofline 时序、设备时间线排队、模拟 State（前缀/会话命中缩短预填充、KV 卸载载荷）、账本扣费、真实占用与 OOM 回滚、DeviceMemory、加载时间；`CPUOptions.VDevice`、`-vdevice`、`spec.runtime.vdevice`、`infer.RegisterVDevice`；`script/limit --vdevice`；#187 的规划器层级与 Manager 回退顺序在 profile 上的测试（`internal/placement/profiles_test.go`、`internal/runtime/vdevice_engine_test.go`），含 OOM 与丢卡 | 引擎单测（synctest 精确时长）；limit 在 2×4090 上 5/6 通过（memory 的磁盘溢出见证见 §9.2）；Manager 在 2×4090、3090+4060 上的回退顺序、OOM 回滚、丢卡后重新放置 | V0 |
 | **V2 故障与合批（已完成）** | 引擎故障 `slow-load`/`hang-load`/`worker-crash`/`worker-hang`、context/decode 阶段 `oom`，设备/链路故障 `throttle`/`slow-link`，`afterSteps` 触发（`Sim.Engine`/`Speed`/`LinkSpeed`）；引擎内步合并的合批收益；隔离 worker 运行 sim（宿主 `Sim` 记账、worker 计时、按生命周期计数）；`MemoryPressurePolicy.VDevice`；`output` 长度区间；limit 的 memory 预算修正与 `oom-recovery`/`worker-crash`/`slow-device` | 设备 OOM、worker 崩溃/卡死的恢复路径有可重复测试（`internal/backend/sim/faults_test.go`、`internal/runtime/vdevice_engine_test.go`、`vdevice_isolation_test.go`）；limit `--vdevice 2x-rtx4090-pcie4` 9/9 通过 | V1 |
 | **V3 接入统一抽象（已完成）** | `placement.Topology/Provider` 与 `internal/vdevice.Provider`；Manager 按纪元使失效放置卸载并重新放置（`binding`、`StaleUnloads`）；`setup.Plan` 与规划器在全部 profile 上的表驱动黄金测试；`plan -vdevice`、`eval-perf -vdevice`（`sim` 引擎、拒绝混比）、`vdevice list|show|faults`；limit `device-lost`；soak `-vdevice -fault-every` | 2×4090 上丢卡后实例迁到另一张卡（`TestVDeviceStaleOnRelease`、淘汰黄金轨迹）；limit `device-lost` 通过；soak 带周期性丢卡通过 | V2 |
-| **V4 多机与校准（已完成）** | `node-leave`/`node-join`/`partition`（成员进拓扑与纪元，`ErrNodeGone`/`ErrUnreachable`）；模拟引擎的放置可以跨节点（`node/NAME`，节点链路承载激活，缺省 1 GbE；每个节点从自己的磁盘并行读自己那份层，加载时间取最慢的节点，符合 MLX 分布式各机各读分片 **[推断]**，llama RPC 由主机推权重时会更慢）；`sim.Predict` 与 `vdevice predict`；`vdevice.Calibration`、`sim.Calibrate` 与 `vdevice calibrate`（吃 eval-perf 报告）；节点 `cpuEfficiency`；内置 `mac-m2max-64g` 由真实基线校准 | 节点故障、跨节点流水线与分区失败有测试；合成测量能被拟合回原效率；M2 Max CPU 基线校准误差记录在 HISTORY | V3 |
+| **V4 多机与校准（已完成）** | `node-leave`/`node-join`/`partition`（成员进拓扑与纪元，`ErrNodeGone`/`ErrUnreachable`）；模拟引擎的放置可以跨节点（`node/NAME`，节点链路承载激活，缺省 1 GbE；每个节点从自己的磁盘并行读自己那份层，加载时间取最慢的节点，符合 MLX 分布式各机各读分片 **[推断]**，llama RPC 由主机推权重时会更慢）；`sim.Predict` 与 `vdevice predict`；`vdevice.Calibration`、`sim.Calibrate` 与 `vdevice calibrate`（吃 eval-perf 报告）；节点 `cpuEfficiency`；内置 `mac-m2max-32g` 由真实基线校准 | 节点故障、跨节点流水线与分区失败有测试；合成测量能被拟合回原效率；M2 Max CPU 基线校准误差记录在 HISTORY | V3 |
 
 V0–V4 已全部完成。未做、按需再选的：`expect` 断言段与 `vdevice run`（Go 测试与 limit/soak 的检查已覆盖同样的断言）、`when`/`probability` 触发、预填充分块、`Responder` 接口、原生 `ggml`/`host` 提供者（multi-gpu P0b）。GPU 与多卡 profile 的校准等真机 eval-perf 报告；Manager 的跨节点放置属于 multi-gpu P2，届时 vdevice 的多节点拓扑与 `predict` 可直接作为它的测试台。
 

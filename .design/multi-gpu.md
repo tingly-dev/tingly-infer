@@ -433,6 +433,11 @@ task multigpu:plan MODEL=big.gguf SPLIT_MODE=auto PROFILE=2x-rtx3090-nvlink RESE
 # 2. MoE 专家下放：llama.cpp 日志出现 "buffer type overridden to CPU"，placement.cpu_experts 与 host_mib 非零
 tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -offload-layers -1 -cpu-experts -1 2>&1 | grep -m3 "overridden to CPU"
 tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -keep-alive 1h   # 单卡放不下时自动走专家档（level=offload, offload_layers=-1）
+# 真机上自动放置只在 Manager 里（-keep-alive/-lazy/-config）；-vdevice 上单个 GGUF 不加 -keep-alive 也会自动放置（runtime.Open 对模拟机器调用同一规划器）
+tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -vdevice rtx4060-8g-32g     # 期望 level=offload、cpu_experts>0，而不是 OOM 退出
+# plan 的逐卡行与 fits 结论都扣除主机上的专家；placement.host_mib 含专家、嵌入层与主机 KV
+task multigpu:plan MODEL=qwen3-30b-a3b-q4_k_m.gguf PROFILE=rtx4060-8g-32g -- -context 8192   # fits:true，devices[0].weights_bytes 远小于文件
+tingly-infer vdevice predict rtx4060-8g-32g -model qwen3-30b-a3b-q4_k_m.gguf -cpu-experts -1 -context 8192   # fit yes；不加 -cpu-experts 时 fit NO
 # 3. KV 放主机：placement.kv_placement=host，逐卡 measured_mib 比默认少约 kv_mib，解码随上下文变慢
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192 -kv-placement host
 ```
