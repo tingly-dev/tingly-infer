@@ -6,48 +6,10 @@ package engineversion
 import (
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/sdcpppack"
 )
-
-// GoInfer returns the GoInfer module version compiled into this binary, or
-// empty when build information does not carry it (for example a workspace
-// build without module metadata or a local replace directive that points at
-// unreleased source).
-func GoInfer() string {
-	if bi, ok := debug.ReadBuildInfo(); ok {
-		return FromBuildInfo(bi)
-	}
-	return ""
-}
-
-// FromBuildInfo reads the GoInfer dependency version from build info. A
-// replaced module only reports its replacement version when that version is
-// known; a local filesystem replace yields empty so unreleased code is not
-// mislabeled as the released dependency version.
-func FromBuildInfo(bi *debug.BuildInfo) string {
-	if bi == nil {
-		return ""
-	}
-	for _, dep := range bi.Deps {
-		if dep.Path != "github.com/townsendmerino/goinfer" {
-			continue
-		}
-		if dep.Replace != nil {
-			if dep.Replace.Version != "" && dep.Replace.Version != "(devel)" {
-				return dep.Replace.Version
-			}
-			return ""
-		}
-		if dep.Version == "" || dep.Version == "(devel)" {
-			return ""
-		}
-		return dep.Version
-	}
-	return ""
-}
 
 // Llama chooses the version recorded for a llama.cpp run. A managed or
 // version-named install directory (for example lib/b13368/linux-amd64-cpu)
