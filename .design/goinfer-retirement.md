@@ -42,7 +42,7 @@ A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 
 
 **B 进展（2026-12-27）**：已完成。自研 [internal/sampling](../internal/sampling/sampling.go)（`Params`/`Result`/`TokenLogprob`/`New`）取代 `decoder` 的采样类型与采样器；llamacpp、generation、sim、mlxgo、parity 已全部改用，`go list -deps` 不再含 `goinfer/decoder`、cpuengine 或 blockdraft。切换前的等价测试在同一 seed 下与 GoInfer 逐位一致（两处有意差异见[采样器](generation.md#采样器2026-12-27)）。剩下 import `decoder` 的只有 GoInfer 后端本身与 `runtime/sessions_test.go`（随 A 删除），以及 `internal/sampling/equivalence_test.go`（随 G 删除）；GoInfer 后端在此之前把 `sampling.Params` 直接转换为 `decoder.SamplingParams`（两者字段一致）。
 
-**E 进展（2026-12-27）**：已完成。[internal/chat](../internal/chat/doc.go) 取代 `goinfer/chat`：家族识别与渲染、ChatML/Qwen3.5 XML/Mistral/Llama 3/Flint/Gemma 4/Harmony/Inkling 2 的工具调用方言、思考协议与预算、回复拆分与散文流。等价性以上游 codec census 金样为准（62 个来源、185 个变体、1665 次文本渲染、1008 次回复拆分、1260 行解析全部一致），另有 `FuzzReplies` 要求任意输出在任意分块下拆分一致（修正了几处继承自上游的流式边界问题，census 不变）。切换后 Qwen2.5-0.5B 与 Qwen3-0.6B 在 GoInfer CPU 上的 smoke/json/tools/thinking/text 五个套件对基线输出变化均为 0，HF 分词参考 43/43×3 一致。见[自研 chat 包](templates.md#自研-chat-包)。
+**E 进展（2026-12-27）**：已完成。[internal/chat](../internal/chat/doc.go) 取代 `goinfer/chat`：家族识别与渲染、ChatML/Qwen3.5 XML/Mistral/Llama 3/Flint/Gemma 4/Harmony/Inkling 2 的工具调用方言、思考协议与预算、回复拆分与散文流。等价性以上游 codec census 金样为准（62 个来源、185 个变体、1665 次文本渲染、1008 次回复拆分、1260 行解析全部一致），另有 `FuzzReplies` 要求任意输出在任意分块下拆分一致（修正了几处继承自上游的流式边界问题，census 不变）。切换后（工作流 A 合并前）Qwen2.5-0.5B 与 Qwen3-0.6B 在 GoInfer CPU 上的 smoke/json/tools/thinking/text 五个套件对基线输出变化均为 0，HF 分词参考 43/43×3 一致。见[自研 chat 包](templates.md#自研-chat-包)。
 
 ## 代价与验证
 
