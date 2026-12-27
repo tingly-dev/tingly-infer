@@ -218,6 +218,14 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 [script/agent](../script/agent/README.md) 把上面这条工具路径完整用在本地 Qwen2.5-0.5B 上：声明 `calculator`、`clock`、`weather`（模拟数据）和 `note`，以 `tool_choice` auto 生成调用，把纯文本结果作为 `tool` 消息回传，直到模型给出最终回答。它验证调用与结果的往返、重复调用检测和每步用量；非严格调用的未声明参数由运行时在返回前裁剪，它不再需要自行忽略 schema 回显，重复调用仍由 agent 的提醒/停止逻辑兜底。`task agent:qwen` 是入口，假模型测试覆盖异常路径，`TestAgentLive` 在设置 `TINGLY_QWEN` 时检查至少两次调用与计算结果。
 
+### 采样器（2026-12-27）
+
+宿主侧采样在自研的 [internal/sampling](../internal/sampling/sampling.go)，取代 GoInfer `decoder` 的采样器（移除 GoInfer 依赖的 B 线）。算法逐步沿用 GoInfer，目的是同一 seed 继续产出同样的 token：纯温度采样是 Philox4x32-10 Gumbel-max（流只取决于 seed、步数与 logits）；带 top-k/top-p/min-p 时在 logit 空间选候选、按（概率降序、id 升序）排序后用 `math/rand` 做累积抽样；top-p 的归一化分母按固定 64 块折叠，结果与核数无关。惩罚只在配置时记录历史，全窗口用增量计数。
+
+两处有意与 GoInfer 不同：单独的 top-p ≥ 1 视为关闭，走纯温度路径（GoInfer 会每步对整个词表排序，并换用另一条随机流，而 OpenAI 客户端常默认发 top_p=1）；整行都被屏蔽为 -Inf 时取 argmax（GoInfer 的过滤路径会从 NaN 概率里返回任意 token）。
+
+**验证**　[equivalence_test.go](../internal/sampling/equivalence_test.go) 在依赖还在时把两个采样器放在同一多步流上逐位比较 ID、logprob 与 top 候选：24 组参数（贪心、各温度、各过滤及组合、三种惩罚与窗口、bias、logprobs）× 5 种行形状（宽分布、尖峰、近均匀、grammar 式屏蔽、整数并列）× 多个 seed，词表 1 到 8192 默认跑，`-args -qwen-vocab` 再加 32000 与 151936，全部一致。[sampling_test.go](../internal/sampling/sampling_test.go) 不依赖 GoInfer：Random123 Philox 已知答案、从 GoInfer 记录的 seed 流、过滤与屏蔽边界、惩罚、logprobs 数值，以及 GOMAXPROCS 1/2/8 下同一条流。
+
 ### 对数概率
 
 后端回调从 token ID 改为 decoder.SampleInfo。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。

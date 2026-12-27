@@ -79,6 +79,7 @@ flowchart TD
 | [backend](../internal/backend/engine.go) | 加载配置与后端资源交付。GoInfer、llama.cpp、TinyStories 参考实现与 vdevice 模拟引擎（`sim`，实验性）分目录维护 |
 | [template](templates.md) | 模板发现、编译、渲染与控制标记隔离 |
 | [generation](../internal/generation/chat.go) | 对话模板、分词、采样参数、增量文本与工具解析 |
+| [sampling](../internal/sampling/sampling.go) | 宿主侧采样器：贪心、温度（Philox Gumbel-max）、top-k/top-p/min-p、logit bias、重复/存在/频率惩罚与 logprobs。llama.cpp、mlxgo 与对拍引擎共用，同一 seed 与 GoInfer 采样器逐位一致（top-p ≥ 1 视为关闭、全 -Inf 行取 argmax 两处有意不同），见[生成](generation.md) |
 | [scheduler](../internal/scheduler/admission.go) | 请求槽位、等待队列、超时与[合批](../internal/scheduler/batching.go) |
 | [cache](../internal/cache/sessions.go) | 作用域、TTL、LRU、独占租约、前缀匹配和缓存用量 |
 | [memory](../internal/memory/device.go) | 每个设备的预算、预留和释放 |
