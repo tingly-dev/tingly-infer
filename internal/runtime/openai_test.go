@@ -17,9 +17,9 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // byteTokenizer is a byte-level BPE vocabulary: ids 0-255 are raw bytes,
@@ -75,7 +75,7 @@ type fakeDecoder struct {
 // Closing quotes and brackets rank first so documents finish quickly.
 var preference = map[byte]float32{'"': 10, '}': 9, ']': 8, '0': 7, '1': 7, ',': 4, ':': 4, '{': 3, '[': 3, 'a': 2, ' ': 1}
 
-func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	f.mu.Lock()
 	f.params, f.prompt, f.yields, f.limit = params, slices.Clone(ids), 0, limit
 	script := f.script
@@ -105,11 +105,11 @@ func (f *fakeDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.
 		if slices.Contains(params.StopIDs, id) {
 			break
 		}
-		info := decoder.SampleInfo{ID: id}
+		info := sampling.Result{ID: id}
 		if params.Logprobs {
 			info.Logprob = -0.25
 			for k := range params.TopLogprobs {
-				info.Top = append(info.Top, decoder.TokenLogprob{ID: 'a' + k, Logprob: -float64(k + 1)})
+				info.Top = append(info.Top, sampling.TokenLogprob{ID: 'a' + k, Logprob: -float64(k + 1)})
 			}
 		}
 		f.mu.Lock()

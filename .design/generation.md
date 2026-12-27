@@ -228,7 +228,7 @@ json_schema 由 GoInfer `constrain.JSONSchema` 编译，Masker 逐步屏蔽非�
 
 ### 对数概率
 
-后端回调从 token ID 改为 decoder.SampleInfo。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
+后端回调从 token ID 改为 `sampling.Result`（原 GoInfer `decoder.SampleInfo`）。llama.cpp 路径改用采样器的 SampleWithInfo（Sample 本身就调用它，无额外成本），GoInfer 路径的 Generate 只给出 ID，因此 generation.Model.Logprobs 只在 llama.cpp 后端为真。条目按可见正文长度截断，停止序列之后的 token 不返回。流式 logprobs 需要把 token 对齐到暂存后的片段，暂不支持。
 
 ### 验证
 

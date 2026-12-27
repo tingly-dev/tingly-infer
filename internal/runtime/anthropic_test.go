@@ -13,10 +13,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // These tests pin the native API to Anthropic Messages semantics with the
@@ -351,7 +351,7 @@ type tokenDecoder struct {
 	prompt []int
 }
 
-func (d *tokenDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (d *tokenDecoder) decode(ctx context.Context, ids []int, limit int, _ cache.State, params generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	d.prompt = slices.Clone(ids)
 	var generated []int
 	for i := 0; len(generated) < limit && i < len(d.script); i++ {
@@ -374,7 +374,7 @@ func (d *tokenDecoder) decode(ctx context.Context, ids []int, limit int, _ cache
 		if slices.Contains(params.StopIDs, next) {
 			break
 		}
-		if err := yield(decoder.SampleInfo{ID: next}); err != nil {
+		if err := yield(sampling.Result{ID: next}); err != nil {
 			if errors.Is(err, contracts.ErrHalt) {
 				break
 			}

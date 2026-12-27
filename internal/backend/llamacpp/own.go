@@ -22,11 +22,11 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // ownModel is the llama.cpp engine. It drives the self-owned public llama
@@ -515,14 +515,14 @@ func (m *ownModel) encodeNative(parts []tokenizer.Segment, addBOS bool) ([]int, 
 // decodeOwn is the text decode loop over the self-owned binding. It mirrors
 // decodeLlama step for step so the two bindings produce identical greedy
 // output and logits on the same library: chunked prefill, the final prompt
-// position replayed as a one-token step for persistent KV, the goinfer sampler
+// position replayed as a one-token step for persistent KV, the in-house sampler
 // hand-off, optional native grammar masking, cancellation between steps and
 // the shared decode batcher.
-func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
+func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, stateCache cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	lora, err := m.ownAdapter(sampling.Adapter)
+	lora, err := m.ownAdapter(opts.Adapter)
 	if err != nil {
 		return 0, err
 	}
@@ -569,8 +569,8 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 		if lora != nil {
 			// A cached context only ever sees the adapter named in its cache
 			// key. Scale zero leaves the base weights active.
-			if err := kv.state.SetAdapters([]*llamabind.Adapter{lora}, []float32{sampling.Adapter.Scale}); err != nil {
-				return 0, fmt.Errorf("%w: set LoRA adapter %q: %v", contracts.ErrBackend, sampling.Adapter.Name, err)
+			if err := kv.state.SetAdapters([]*llamabind.Adapter{lora}, []float32{opts.Adapter.Scale}); err != nil {
+				return 0, fmt.Errorf("%w: set LoRA adapter %q: %v", contracts.ErrBackend, opts.Adapter.Name, err)
 			}
 		}
 	}
@@ -582,19 +582,19 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 	// keep decoding through the prompt parser.
 	var grammar *llamabind.Sampler
 	var tokenData []llamabind.TokenData
-	if sampling.Grammar != "" {
+	if opts.Grammar != "" {
 		var g *llamabind.Sampler
 		var gerr error
-		if len(sampling.Triggers) > 0 {
-			g, gerr = m.model.NewGrammarSamplerLazy(sampling.Grammar, "root", sampling.Triggers)
+		if len(opts.Triggers) > 0 {
+			g, gerr = m.model.NewGrammarSamplerLazy(opts.Grammar, "root", opts.Triggers)
 		} else {
-			g, gerr = m.model.NewGrammarSampler(sampling.Grammar, "root")
+			g, gerr = m.model.NewGrammarSampler(opts.Grammar, "root")
 		}
 		if gerr != nil || g == nil {
-			sum := sha256.Sum256([]byte(sampling.Grammar))
+			sum := sha256.Sum256([]byte(opts.Grammar))
 			m.NoteGrammarFailure(fmt.Errorf("llama.cpp rejected the generated grammar %x", sum[:8]))
-			if sampling.OnGrammarFallback != nil {
-				sampling.OnGrammarFallback()
+			if opts.OnGrammarFallback != nil {
+				opts.OnGrammarFallback()
 			}
 		} else {
 			grammar = g
@@ -603,9 +603,9 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 		}
 	}
 
-	params := sampling.SamplingParams
-	sampler := decoder.NewSampler(params)
-	// Presence and frequency penalties read the history, as in GoInfer's loop.
+	params := opts.Params
+	sampler := sampling.New(params)
+	// Presence and frequency penalties read the history, prompt included.
 	sampler.Observe(prompt...)
 	generated := make([]int, 0, limit)
 	trace := observe.From(ctx)
@@ -660,7 +660,7 @@ func (m *ownModel) decodeOwn(ctx context.Context, prompt []int, limit int, state
 		}
 		if grammar != nil {
 			// The grammar sampler masks logits for tokens that would break the
-			// call; the goinfer sampler still chooses among the rest.
+			// call; the in-house sampler still chooses among the rest.
 			n := min(len(logits), len(tokenData))
 			for i := 0; i < n; i++ {
 				tokenData[i] = llamabind.TokenData{ID: int32(i), Logit: logits[i]}

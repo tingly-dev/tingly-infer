@@ -8,7 +8,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
-	"github.com/townsendmerino/goinfer/decoder"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 )
 
 // A media prompt is tokenized only by the multimodal backend, and its image or
@@ -20,7 +20,7 @@ func TestContextOverflowMediaIsNeverTruncated(t *testing.T) {
 	m.Window = 64
 	sawParts, sawImage := 0, false
 	var overflow *contracts.ContextOverflowError
-	m.MediaDecode = func(_ context.Context, parts []Part, limit int, _ bool, _ cache.State, _ Sampling, _ func(decoder.SampleInfo) error) (int, int, int, error) {
+	m.MediaDecode = func(_ context.Context, parts []Part, limit int, _ bool, _ cache.State, _ Sampling, _ func(sampling.Result) error) (int, int, int, error) {
 		sawParts = len(parts)
 		for _, p := range parts {
 			if p.Image != nil {

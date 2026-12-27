@@ -16,10 +16,10 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // Part is one ordered piece of a rendered prompt. Exactly one of Text, Image
@@ -33,10 +33,10 @@ type Part struct {
 
 // Sampling is one request's decoding control. Grammar is a GBNF document the
 // llama.cpp backend installs as a native grammar sampler; backends without
-// native grammar ignore it. The remaining parameters are the goinfer sampler
+// native grammar ignore it. The remaining parameters are the internal/sampling
 // settings every backend already honours.
 type Sampling struct {
-	decoder.SamplingParams
+	sampling.Params
 	// Adapter selects one configured LoRA adapter for this request. Backends
 	// without adapter support ignore it.
 	Adapter Adapter
@@ -65,7 +65,7 @@ type Adapter struct {
 // positions and the effective output limit after the context window was
 // applied. It must handle the context window itself because media token
 // counts are only known after mtmd tokenizes the prompt.
-type MediaDecode func(context.Context, []Part, int, bool, cache.State, Sampling, func(decoder.SampleInfo) error) (promptTokens, cached, limit int, err error)
+type MediaDecode func(context.Context, []Part, int, bool, cache.State, Sampling, func(sampling.Result) error) (promptTokens, cached, limit int, err error)
 
 // Model owns prompt construction and token interpretation for all engines.
 type Model struct {
@@ -74,7 +74,7 @@ type Model struct {
 	// Decode reports each sampled token. Info carries log-probabilities only
 	// when the backend sets Logprobs and the request asks for them. A callback
 	// returning contracts.ErrHalt ends generation cleanly.
-	Decode func(context.Context, []int, int, cache.State, Sampling, func(decoder.SampleInfo) error) (int, error)
+	Decode func(context.Context, []int, int, cache.State, Sampling, func(sampling.Result) error) (int, error)
 	// MediaDecode is set by a backend with a multimodal projector. Vision and
 	// Audio report which modalities it accepted. MediaProgram and MediaRender
 	// are used only for media-bearing prompts, so text-only requests keep the
@@ -95,7 +95,7 @@ type Model struct {
 	// diagnostic and benchmark switch; correctness does not depend on it.
 	DisableToolGrammar bool
 	VocabSize          int
-	// Logprobs reports whether Decode fills SampleInfo log-probabilities.
+	// Logprobs reports whether Decode fills Result log-probabilities.
 	Logprobs  bool
 	vocabOnce sync.Once
 	vocab     [][]byte
@@ -347,16 +347,16 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		}
 	}
 	params := Sampling{Adapter: Adapter{Name: opt.Adapter, Scale: opt.AdapterScale},
-		SamplingParams: decoder.SamplingParams{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
+		Params: sampling.Params{Temperature: opt.Temperature, TopP: opt.TopP, TopK: opt.TopK, Seed: opt.Seed, StopIDs: stops,
 			PresencePenalty: opt.PresencePenalty, FrequencyPenalty: opt.FrequencyPenalty, LogitBias: opt.LogitBias,
 			Logprobs: opt.Logprobs, TopLogprobs: opt.TopLogprobs}}
 	if err := plan.constrain(m, template, &params); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := m.structured(opt.ResponseFormat, &params.SamplingParams); err != nil {
+	if err := m.structured(opt.ResponseFormat, &params.Params); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params.SamplingParams); err != nil {
+	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params.Params); err != nil {
 		return contracts.Result{}, err
 	}
 	var marks []cache.Breakpoint
@@ -453,7 +453,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 		return reply.push(piece)
 	}
 	var logprobs []contracts.TokenLogprob
-	consume := func(info decoder.SampleInfo) error {
+	consume := func(info sampling.Result) error {
 		id := info.ID
 		trace.Token()
 		if result.CompletionTokens == 0 {

@@ -10,8 +10,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/media"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 // decodeMediaOwn evaluates an ordered text/image/audio prompt through mtmd on
@@ -19,15 +19,15 @@ import (
 // recompute prefill: image and audio chunks are embeddings, not tokens, so
 // token-based KV matching cannot validate them. The state keeps no tokens,
 // which also stops the session pool from offering this KV to a later request.
-func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (promptTokens, cached, effective int, err error) {
+func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, limit int, fit bool, stateCache cache.State, opts generation.Sampling, yield func(sampling.Result) error) (promptTokens, cached, effective int, err error) {
 	// Tools cannot be combined with media (Chat rejects the pair), so
-	// sampling.Grammar is always empty here; the goinfer masker can still come
+	// opts.Grammar is always empty here; the goinfer masker can still come
 	// from response_format.
-	lora, err := m.ownAdapter(sampling.Adapter)
+	lora, err := m.ownAdapter(opts.Adapter)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	params := sampling.SamplingParams
+	params := opts.Params
 	if err := ctx.Err(); err != nil {
 		return 0, 0, 0, err
 	}
@@ -76,8 +76,8 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 		return 0, 0, 0, err
 	}
 	if lora != nil {
-		if err := kv.state.SetAdapters([]*llamabind.Adapter{lora}, []float32{sampling.Adapter.Scale}); err != nil {
-			return 0, 0, 0, fmt.Errorf("%w: set LoRA adapter %q: %v", contracts.ErrBackend, sampling.Adapter.Name, err)
+		if err := kv.state.SetAdapters([]*llamabind.Adapter{lora}, []float32{opts.Adapter.Scale}); err != nil {
+			return 0, 0, 0, fmt.Errorf("%w: set LoRA adapter %q: %v", contracts.ErrBackend, opts.Adapter.Name, err)
 		}
 	}
 	trace := observe.From(ctx)
@@ -92,7 +92,7 @@ func (m *ownModel) decodeMediaOwn(ctx context.Context, parts []generation.Part, 
 	if err != nil || len(logits) == 0 {
 		return 0, 0, 0, fmt.Errorf("%w: logits unavailable (%v)", contracts.ErrBackend, err)
 	}
-	sampler := decoder.NewSampler(params)
+	sampler := sampling.New(params)
 	sampler.Observe(textTokens...)
 	step, err := m.batch(kv, 1)
 	if err != nil {

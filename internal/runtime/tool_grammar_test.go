@@ -11,8 +11,8 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
+	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/townsendmerino/goinfer/chat"
-	"github.com/townsendmerino/goinfer/decoder"
 )
 
 const weatherDays = `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"},"units":{"enum":["celsius","fahrenheit"]}}},"required":["city","days"]}},
@@ -284,15 +284,15 @@ func TestGrammarFallbackCountsRepaired(t *testing.T) {
 <tool_call>{"name":"get_weather","arguments":{"city":"Lyon"}}</tool_call>`
 	m, f := toolModel(t, script)
 	m.NativeGrammar = true
-	m.Decode = func(ctx context.Context, ids []int, limit int, state cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
-		if sampling.Grammar == "" {
+	m.Decode = func(ctx context.Context, ids []int, limit int, state cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
+		if opts.Grammar == "" {
 			t.Fatal("grammar not requested")
 		}
-		if sampling.OnGrammarFallback == nil {
+		if opts.OnGrammarFallback == nil {
 			t.Fatal("fallback callback missing")
 		}
-		sampling.OnGrammarFallback()
-		return f.decode(ctx, ids, limit, state, sampling, yield)
+		opts.OnGrammarFallback()
+		return f.decode(ctx, ids, limit, state, opts, yield)
 	}
 	res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "q"}},
 		contracts.ChatOptions{Tools: toolDefs(t, weatherTools), ToolChoice: json.RawMessage(`"required"`), MaxTokens: 256}, nil)
@@ -309,12 +309,12 @@ func TestGrammarFallbackCountsRepaired(t *testing.T) {
 func TestGoInferKeepsMaskerForWiderSchemas(t *testing.T) {
 	m, _ := toolModel(t, parisCall)
 	tools := toolDefs(t, `[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"mode":{"anyOf":[{"type":"string"},{"type":"integer"}]}},"required":["city"]}}}]`)
-	m.Decode = func(_ context.Context, _ []int, limit int, _ cache.State, sampling generation.Sampling, yield func(decoder.SampleInfo) error) (int, error) {
-		if sampling.Grammar != "" || sampling.LogitProcessor == nil {
-			t.Fatalf("GoInfer did not use its masker: grammar=%q", sampling.Grammar)
+	m.Decode = func(_ context.Context, _ []int, limit int, _ cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
+		if opts.Grammar != "" || opts.LogitProcessor == nil {
+			t.Fatalf("GoInfer did not use its masker: grammar=%q", opts.Grammar)
 		}
 		for i := 0; i < len(parisCall) && i < limit; i++ {
-			if err := yield(decoder.SampleInfo{ID: int(parisCall[i])}); err != nil {
+			if err := yield(sampling.Result{ID: int(parisCall[i])}); err != nil {
 				return 0, err
 			}
 		}
