@@ -93,7 +93,8 @@ func Open(path string, opts Options) (*File, error) {
 
 // Read parses a GGUF header from r, whose total length is size bytes (the
 // file size). Counts in the header are checked against size before any
-// allocation. Read consumes only the header.
+// allocation. Read stops after the header, but buffers up to 64 KiB ahead,
+// so r's position afterwards is unspecified.
 func Read(r io.Reader, size int64, opts Options) (*File, error) {
 	limit := opts.Limit
 	if limit <= 0 {
