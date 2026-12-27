@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/townsendmerino/aikit/v2/gguf"
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // ProjectorInfo identifies a trusted multimodal projector (mmproj) file.
@@ -118,21 +118,20 @@ func ResolveProjectorCached(path string, cache *DigestCache) (ProjectorInfo, err
 	if _, err := io.ReadFull(f, header); err != nil {
 		return ProjectorInfo{}, err
 	}
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return ProjectorInfo{}, fmt.Errorf("invalid projector GGUF or header exceeds 32 MiB: %w", err)
 	}
-	defer g.Close()
-	arch, _ := g.Str("general.architecture")
-	kind, _ := g.Str("general.type")
-	projector, _ := g.Str("clip.projector_type")
+	arch, _ := g.String("general.architecture")
+	kind, _ := g.String("general.type")
+	projector, _ := g.String("clip.projector_type")
 	if arch == "" || (kind != "" && kind != "clip-vision" && kind != "clip-audio" && kind != "mmproj") {
 		return ProjectorInfo{}, fmt.Errorf("not a multimodal projector: architecture %q, type %q", arch, kind)
 	}
 	// b13368 declares the encoders explicitly. The legacy fallback applies
 	// only when neither key is present: an explicit false must stay false.
-	vision, presentVision := g.Metadata["clip.has_vision_encoder"].(bool)
-	audio, presentAudio := g.Metadata["clip.has_audio_encoder"].(bool)
+	vision, presentVision := g.Bool("clip.has_vision_encoder")
+	audio, presentAudio := g.Bool("clip.has_audio_encoder")
 	if !presentVision && !presentAudio {
 		dim, hasProjection := g.Uint("clip.vision.projection_dim")
 		vision = kind == "clip-vision" || (kind != "clip-audio" && arch == "clip" && (projector != "" || hasProjection && dim > 0))

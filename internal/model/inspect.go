@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/gguf"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
-	"github.com/townsendmerino/aikit/v2/gguf"
 )
 
 const maxHeader = 32 << 20
@@ -188,12 +188,11 @@ func withSum(err error, sum string) error {
 // templateMetadata reads the embedded chat template without building the
 // tokenizer. It is used only when a live descriptor carries no tokenizer.
 func templateMetadata(header []byte) string {
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return ""
 	}
-	defer g.Close()
-	s, _ := g.Str("tokenizer.chat_template")
+	s, _ := g.String("tokenizer.chat_template")
 	return s
 }
 
@@ -234,26 +233,25 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 	if timer != nil {
 		stage = timer.stage
 	}
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return Spec{}, fmt.Errorf("invalid GGUF or header exceeds 32 MiB: %w", err)
 	}
-	defer g.Close()
-	if kind, ok := g.Str("general.type"); ok && kind != "model" {
+	if kind, ok := g.String("general.type"); ok && kind != "model" {
 		return Spec{}, fmt.Errorf("expected a model, got %q", kind)
 	}
 	if shards, _ := g.Uint("split.count"); shards > 1 {
 		return Spec{}, fmt.Errorf("split GGUF is unsupported")
 	}
-	arch, _ := g.Str("general.architecture")
-	name, _ := g.Str("general.name")
+	arch, _ := g.String("general.architecture")
+	name, _ := g.String("general.name")
 	limit, _ := g.Uint(arch + ".context_length")
-	dims, _ := g.Dims("token_embd.weight")
+	dims, _ := tensorDims(g, "token_embd.weight")
 	poolRaw, hasPool := g.Uint(arch + ".pooling_type")
 	pooling, embedding := poolingName(poolRaw, hasPool)
 	// Known encoder families can carry attention-normalisation tensors, so the
 	// architecture name is stronger evidence than one decoder tensor.
-	decoder := !encoderArch(arch) && g.Has("blk.0.attn_norm.weight")
+	decoder := !encoderArch(arch) && hasTensor(g, "blk.0.attn_norm.weight")
 	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !decoder && !embedding {
 		return Spec{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
 	}
@@ -277,7 +275,7 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 	// vocabulary for it, so the tokenizer is skipped here and attached at
 	// load time instead. This keeps -inspect and catalog registration from
 	// building a vocabulary they do not use.
-	embedded, _ := g.Str("tokenizer.chat_template")
+	embedded, _ := g.String("tokenizer.chat_template")
 	var tok *tokenizer.Tokenizer
 	var m Spec
 	if embeddingOnly {
@@ -289,7 +287,7 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 		if err != nil {
 			return Spec{}, err
 		}
-		pre, _ := g.Str("tokenizer.ggml.pre")
+		pre, _ := g.String("tokenizer.ggml.pre")
 		structured := arch == "inkling2_loop" || (arch == "llama" && pre == "smollm") || isQwen(arch, pre)
 		if !src.Native() {
 			tok, err = tokenizer.LoadGGUFBytes(header)
@@ -297,7 +295,7 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 				return Spec{}, err
 			}
 			// Some exports pad the embedding rows above the tokenizer vocabulary.
-			if tok.Size() > dims[1] {
+			if uint64(tok.Size()) > dims[1] {
 				return Spec{}, fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
 			}
 		}
@@ -325,8 +323,8 @@ func parseHeader(header []byte, path string, opts tpl.Options, timer *digestTime
 	}
 	m.Weights, _ = ReadWeights(header, fileSize, arch)
 	m.Name, m.Architecture, m.Context = name, arch, int(limit)
-	m.Tokenizer, _ = g.Str("tokenizer.ggml.model")
-	m.PreTokenizer, _ = g.Str("tokenizer.ggml.pre")
+	m.Tokenizer, _ = g.String("tokenizer.ggml.model")
+	m.PreTokenizer, _ = g.String("tokenizer.ggml.pre")
 	m.FileType, _ = g.Uint("general.file_type")
 	m.Quantization = quantization(g)
 	m.Hadamard, _ = g.Uint("prism.hadamard.version")
@@ -368,12 +366,11 @@ func AttachTokens(path string, m *Spec) error {
 	}
 	// Resolve skipped this validation together with the tokenizer build; the
 	// vocabulary must still fit the embedding table before generation uses it.
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return err
 	}
-	defer g.Close()
-	if dims, _ := g.Dims("token_embd.weight"); len(dims) == 2 && tok.Size() > dims[1] {
+	if dims, _ := tensorDims(g, "token_embd.weight"); len(dims) == 2 && uint64(tok.Size()) > dims[1] {
 		return fmt.Errorf("tokenizer size %d exceeds embedding vocabulary %d", tok.Size(), dims[1])
 	}
 	m.Tokens = tok
@@ -409,7 +406,7 @@ func poolingName(raw uint64, ok bool) (string, bool) {
 }
 
 // general.file_type describes the predominant encoding, not every tensor.
-func quantization(g *gguf.GGUFFile) string {
+func quantization(g *gguf.File) string {
 	n, ok := g.Uint("general.file_type")
 	if !ok {
 		return "unknown"
@@ -422,7 +419,7 @@ func quantization(g *gguf.GGUFFile) string {
 
 // geometry estimates dense attention storage. For hybrid models this treats
 // every block as attention. Unavailable metadata only disables auto planning.
-func geometry(g *gguf.GGUFFile, arch string) KVGeometry {
+func geometry(g *gguf.File, arch string) KVGeometry {
 	get := func(key string) uint64 { v, _ := g.Uint(arch + "." + key); return v }
 	layers, heads := get("block_count"), get("attention.head_count")
 	kv, ok := g.Uint(arch + ".attention.head_count_kv")

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/townsendmerino/aikit/v2/gguf"
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // ExpertPattern matches the routed-expert weights of a repeating block in
@@ -24,36 +24,27 @@ type TensorSize struct {
 }
 
 // TensorSizes lists the tensors of a GGUF checkpoint with their stored
-// bytes. It maps the file read-only and reads only the tensor directory. A
-// tensor whose type size is unknown is estimated from the file's average
-// bytes per element.
+// bytes. It reads only the header, skipping metadata values. A tensor whose
+// type size is unknown is estimated from the file's average bytes per
+// element.
 func TensorSizes(path string) ([]TensorSize, error) {
-	g, err := gguf.OpenGGUFMmap(path)
+	g, err := gguf.Open(path, gguf.Options{Keep: func(string) bool { return false }})
 	if err != nil {
 		return nil, err
 	}
-	defer g.Close()
-	names := g.Names()
-	out := make([]TensorSize, len(names))
-	elems := make([]uint64, len(names))
+	out := make([]TensorSize, len(g.Tensors))
 	var known, knownElems uint64
-	sized := make([]bool, len(names))
-	for i, name := range names {
-		dims, _ := g.Dims(name)
-		n := uint64(1)
-		for _, d := range dims {
-			n *= uint64(max(d, 0))
-		}
-		out[i].Name, elems[i] = name, n
-		if size, ok := g.TensorBytes(name); ok {
-			out[i].Bytes, sized[i] = uint64(size), true
-			known += uint64(size)
-			knownElems += n
+	for i, t := range g.Tensors {
+		out[i].Name = t.Name
+		if size, ok := t.Bytes(); ok {
+			out[i].Bytes = size
+			known += size
+			knownElems += t.Elements()
 		}
 	}
-	for i := range out {
-		if !sized[i] && knownElems > 0 {
-			out[i].Bytes = uint64(float64(elems[i]) * float64(known) / float64(knownElems))
+	for i, t := range g.Tensors {
+		if _, ok := t.Bytes(); !ok && knownElems > 0 {
+			out[i].Bytes = uint64(float64(t.Elements()) * float64(known) / float64(knownElems))
 		}
 	}
 	return out, nil

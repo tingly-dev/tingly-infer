@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/gguf"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
@@ -27,7 +28,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 	"github.com/tingly-dev/tingly-infer/sdcpp"
-	"github.com/townsendmerino/aikit/v2/gguf"
 )
 
 // Image types are shared with the thin HTTP surface. The native API reports
@@ -421,12 +421,11 @@ func imageMetadata(head []byte, size int64) (format, architecture string) {
 
 // ggufHeader reads general.architecture through the bounded GGUF parser.
 func ggufHeader(buf []byte) (string, error) {
-	g, err := gguf.OpenGGUFBytes(buf)
+	g, err := gguf.Parse(buf)
 	if err != nil {
 		return "", err
 	}
-	defer g.Close()
-	arch, _ := g.Str("general.architecture")
+	arch, _ := g.String("general.architecture")
 	return arch, nil
 }
 

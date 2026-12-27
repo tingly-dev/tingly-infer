@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tingly-dev/tingly-infer/gguf"
 	"github.com/tingly-dev/tingly-infer/internal/backend"
-	"github.com/townsendmerino/aikit/v2/gguf"
 )
 
 const (
@@ -118,23 +118,22 @@ func inspectLoRA(a backend.LoRA, arch string, blocks uint64) (int64, error) {
 	if got := hex.EncodeToString(h.Sum(nil)); got != a.SHA256 {
 		return size, fmt.Errorf("digest %s does not match pinned %s", got, a.SHA256)
 	}
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return size, fmt.Errorf("invalid GGUF: %w", err)
 	}
-	defer g.Close()
-	if kind, _ := g.Str("general.type"); kind != "adapter" {
+	if kind, _ := g.String("general.type"); kind != "adapter" {
 		return size, fmt.Errorf("expected general.type adapter, got %q", kind)
 	}
-	if kind, _ := g.Str("adapter.type"); kind != "lora" {
+	if kind, _ := g.String("adapter.type"); kind != "lora" {
 		return size, fmt.Errorf("expected adapter.type lora, got %q", kind)
 	}
-	if base, ok := g.Str("general.architecture"); !ok || base != arch {
+	if base, ok := g.String("general.architecture"); !ok || base != arch {
 		return size, fmt.Errorf("base architecture %q does not match model %q", base, arch)
 	}
 	if blocks > 0 {
-		for _, name := range g.Names() {
-			if n, ok := blockIndex(name); ok && uint64(n)+1 > blocks {
+		for _, t := range g.Tensors {
+			if n, ok := blockIndex(t.Name); ok && uint64(n)+1 > blocks {
 				return size, fmt.Errorf("targets block %d beyond the model's %d blocks", n, blocks)
 			}
 		}

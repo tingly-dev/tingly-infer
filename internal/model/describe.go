@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/townsendmerino/aikit/v2/gguf"
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // Descriptor is the bounded-header metadata capacity planning needs. It
@@ -53,26 +53,25 @@ func Describe(path string) (Descriptor, error) {
 	if _, err = io.ReadFull(f, header); err != nil {
 		return Descriptor{}, err
 	}
-	g, err := gguf.OpenGGUFBytes(header)
+	g, err := gguf.Parse(header)
 	if err != nil {
 		return Descriptor{}, fmt.Errorf("invalid GGUF or header exceeds 32 MiB: %w", err)
 	}
-	defer g.Close()
-	if kind, ok := g.Str("general.type"); ok && kind != "model" {
+	if kind, ok := g.String("general.type"); ok && kind != "model" {
 		return Descriptor{}, fmt.Errorf("expected a model, got %q", kind)
 	}
 	if shards, _ := g.Uint("split.count"); shards > 1 {
 		return Descriptor{}, fmt.Errorf("split GGUF is unsupported")
 	}
-	arch, _ := g.Str("general.architecture")
-	name, _ := g.Str("general.name")
+	arch, _ := g.String("general.architecture")
+	name, _ := g.String("general.name")
 	limit, _ := g.Uint(arch + ".context_length")
-	dims, _ := g.Dims("token_embd.weight")
+	dims, _ := tensorDims(g, "token_embd.weight")
 	poolRaw, hasPool := g.Uint(arch + ".pooling_type")
 	_, embedding := poolingName(poolRaw, hasPool)
 	// Match Resolve's decoder test: encoder families have no causal decoder
 	// even when they carry attention-normalisation tensors.
-	decoder := !encoderArch(arch) && g.Has("blk.0.attn_norm.weight")
+	decoder := !encoderArch(arch) && hasTensor(g, "blk.0.attn_norm.weight")
 	if len(arch) == 0 || len(arch) > 128 || len(name) > 512 || limit < 128 || limit > 1<<31-1 || len(dims) != 2 || dims[0] < 1 || dims[1] < 1 || !decoder && !embedding {
 		return Descriptor{}, fmt.Errorf("missing or invalid architecture, context length or decoder tensors")
 	}

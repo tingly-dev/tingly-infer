@@ -1,6 +1,6 @@
 # 包边界与后端接入
 
-2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`limitread`、`tokenizer`、`protocol`、`vdevice`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；`setup` 与 `profile` 是公共门面，内部可调用 `internal/` 的安装器与设备包，但导出签名不出现 `internal/...` 类型；引擎图构建与运行时装配仍留在 `internal/`。
+2026-12-14 · 基线 `133585f`。独立仓库沿用 `github.com/tingly-dev/tingly-infer` 和包名 `infer`。业务代码只需导入根包。已有设备配置入口 `profile` 继续保留。仓库根部的公共包（`hfcache`、`llama`、`mlx`、`mlx/graph`、`mlx/plan`、`sdcpp`、`ggml`、`gguf`、`limitread`、`tokenizer`、`protocol`、`vdevice`）可被外部直接 import，只依赖标准库或 purego，不引用 `internal/...`；`setup` 与 `profile` 是公共门面，内部可调用 `internal/` 的安装器与设备包，但导出签名不出现 `internal/...` 类型；引擎图构建与运行时装配仍留在 `internal/`。
 
 ## 协议层与传输层
 
@@ -87,6 +87,7 @@ flowchart TD
 | [protocol](../protocol/doc.go) | 公共包：OpenAI 兼容接口的 wire 类型、纯解析/校验、JSON 与 SSE 编码、请求边界常量。不导入 `net/http` 或 `internal/...`，TB 等外部宿主可直接引用 |
 | [llama](../llama/doc.go) | 公共包：自持 llama.cpp purego 绑定，由固定 b13368 头文件与 [surface 清单](../llama/surface.yaml) 生成，加载时校验符号、`llama_version()` 与布局；llama 引擎、对拍与升级检查的唯一原生入口 |
 | [sdcpp](../sdcpp/doc.go) | stable-diffusion.cpp 的 purego 绑定（公共包）：不透明选项、生成、进度、取消、结果复制与 init image/mask。生命周期、准入、隔离与请求追踪由 runtime 接入，见[图像生成](image.md) |
+| [gguf](../gguf/doc.go) | 公共包：自持 GGUF 头读取器（只依赖标准库）。全部元数据类型（含数组与嵌套数组）、张量表（名称、ggml 类型、形状、偏移，按 b13368 块布局计算每种类型含量化类型的存储字节）；只读头部，计数先按剩余字节校验再分配、默认 32 MiB 上限、嵌套 ≤16 层，重复键/张量名、非 2 的幂 `general.alignment`、>4 维与超 int64 元素数按 llama.cpp 拒绝；`Options.Keep` 跳过不需要的值。取代 aikit `gguf`，model、runtime/image、eval、llamacpp 适配器检查与放置的张量统计都经它读取 |
 | [ggml](../ggml/doc.go) | 公共包：按 SHA-256 标识引擎目录下的 ggml 核心库，拒绝同一进程加载不同构建；llama.cpp 与 sdcpp 加载前共用 |
 | [limitread](../limitread/doc.go) | 公共包：带字节上限读取不可信文件；图清单、模型计划、下载清单等共用 |
 | [atomicfile](../internal/atomicfile/atomicfile.go) | 内部助手：报告与基线写入走临时文件+rename，替换目标路径上的符号链接而不是跟随它 |
