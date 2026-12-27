@@ -8,7 +8,6 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/model"
-	"github.com/tingly-dev/tingly-infer/internal/placement"
 	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
@@ -42,36 +41,6 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	}
 	ep.placement = placementStatus(path, spec, opts, engine.Memory)
 	return ep, nil
-}
-
-// simPlace resolves automatic placement for a single model on its simulated
-// machine with the Manager's planner, taking the best tier that fits now.
-func simPlace(path string, spec model.Spec, opts CPUOptions) (CPUOptions, *placement.Placement, error) {
-	s, err := vdev.Shared(opts.VDevice)
-	if err != nil {
-		return opts, nil, err
-	}
-	o, err := opts.resolve(spec)
-	if err != nil {
-		return opts, nil, err
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return opts, nil, err
-	}
-	gpus, err := vdev.LlamaDevices(s, "")(o.Library)
-	if err != nil {
-		return opts, nil, err
-	}
-	var links []placement.Link
-	if o.SplitMode == placement.SplitAuto && len(gpus) > 1 {
-		links = vdev.Links(s, "")
-	}
-	o, chosen, err := place(gpus, links, nil, nil, uint64(st.Size()), spec, o, tensorDemandFor(path, spec, o), true)
-	if err != nil {
-		return opts, nil, err
-	}
-	return o, &chosen, nil
 }
 
 // simConfig turns resolved options into the simulated placement: devices,

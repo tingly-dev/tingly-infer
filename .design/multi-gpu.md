@@ -433,7 +433,8 @@ task multigpu:plan MODEL=big.gguf SPLIT_MODE=auto PROFILE=2x-rtx3090-nvlink RESE
 # 2. MoE 专家下放：llama.cpp 日志出现 "buffer type overridden to CPU"，placement.cpu_experts 与 host_mib 非零
 tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -offload-layers -1 -cpu-experts -1 2>&1 | grep -m3 "overridden to CPU"
 tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB -keep-alive 1h   # 单卡放不下时自动走专家档（level=offload, offload_layers=-1）
-# 真机上自动放置只在 Manager 里（-keep-alive/-lazy/-config）；-vdevice 上单个 GGUF 不加 -keep-alive 也会自动放置（runtime.Open 对模拟机器调用同一规划器）
+# 单个 GGUF 不加 -keep-alive 也会自动放置（runtime.Open 在真机与 -vdevice 上都调用 Manager 的同一规划器，候选限于设备 profile 匹配的卡）
+tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -lib $LIB                # 期望与 -keep-alive 相同的 level/cpu_experts，而不是整模型压到第一张卡上 OOM
 tingly-infer -model qwen3-30b-a3b-q4_k_m.gguf -vdevice rtx4060-8g-32g     # 期望 level=offload、cpu_experts>0，而不是 OOM 退出
 # plan 的逐卡行与 fits 结论都扣除主机上的专家；placement.host_mib 含专家、嵌入层与主机 KV
 task multigpu:plan MODEL=qwen3-30b-a3b-q4_k_m.gguf PROFILE=rtx4060-8g-32g -- -context 8192   # fits:true，devices[0].weights_bytes 远小于文件
@@ -447,9 +448,9 @@ tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192 -kv-plac
 Mac（Apple Silicon）：
 
 ```bash
-# setup 探测应为 metal，MTL0 为统一内存的 3/4，device.level=device；安装后 ModelConfig.OffloadLayers=-2 (AutoMetal)
+# setup 探测应为 metal，MTL0 为 Metal 推荐工作集：≤ 36 GB 时约统一内存的 2/3（32 GB → 21.3 GiB），更大时 3/4，device.level=device；安装后 ModelConfig.OffloadLayers=-2 (AutoMetal)
 tingly-infer setup --model qwen3-4b --profile auto --dry-run --json | jq '.device'
-sysctl -n hw.memsize                                               # 对照：总量 × 3/4
+sysctl -n hw.memsize                                               # 对照：总量 × 2/3（≤ 36 GB）或 × 3/4；llama.cpp 日志的 recommendedMaxWorkingSetSize 为准
 tingly-infer plan -model qwen3-4b.gguf -lib lib/b13368/darwin-arm64-metal -json | jq '.placement'
 CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Detect|Fit|Plan|Place'
 ```

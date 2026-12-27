@@ -194,3 +194,36 @@ func TestVDevicePredictFit(t *testing.T) {
 		t.Fatalf("host KV:\n%s", kv)
 	}
 }
+
+// TestPlanHostMemoryOnCPUProfile: a CPU-only simulated machine plans for
+// the host and checks its RAM. Regression: plan treated cpu-laptop-16g as a
+// theoretical device of unknown size and said the 17 GiB model fits.
+func TestPlanHostMemoryOnCPUProfile(t *testing.T) {
+	path := planMoE(t)
+	out, err := runPlanString(t, "-model", path, "-vdevice", "cpu-laptop-16g", "-context", "2048", "-json")
+	if err == nil {
+		t.Fatalf("plan accepted a model larger than the host:\n%s", out)
+	}
+	var res planResult
+	if jerr := json.Unmarshal([]byte(out), &res); jerr != nil {
+		t.Fatal(out, jerr)
+	}
+	s := res.Summary
+	if s.Fits || s.LimitedBy != "host memory" || s.HostMiB < 17<<10 || s.HostAvailableMiB != 12<<10 || len(res.Devices) != 0 || res.Request.OffloadLayers != 0 {
+		t.Fatalf("summary %+v devices %d request %+v", s, len(res.Devices), res.Request)
+	}
+	if !strings.Contains(res.Recommendation, "host memory") {
+		t.Fatal(res.Recommendation)
+	}
+	// A small model fits the same host.
+	small := planQwen(t)
+	if ok := planJSON(t, "-model", small, "-vdevice", "cpu-laptop-16g"); !ok.Summary.Fits || ok.Summary.HostMiB == 0 {
+		t.Fatalf("%+v", ok.Summary)
+	}
+	// On a machine with a card the host share is checked too: the expert
+	// tier keeps most experts on the 32 GB host, which holds them.
+	tier := planJSON(t, "-model", path, "-vdevice", "rtx4060-8g-32g", "-context", "8192")
+	if !tier.Summary.Fits || tier.Summary.HostMiB < 8<<10 || tier.Summary.HostAvailableMiB == 0 {
+		t.Fatalf("%+v", tier.Summary)
+	}
+}

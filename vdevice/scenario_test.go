@@ -205,3 +205,31 @@ func TestValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestMetalWorkingSet: a Mac profile with up to 36 GB offers Metal about
+// two thirds of unified memory, as macOS's recommendedMaxWorkingSetSize
+// (llama.cpp's MTL0 memory) does: 21.3 GiB on 32 GB. Regression:
+// mac-m2pro-32g claimed 24 GiB (three quarters).
+func TestMetalWorkingSet(t *testing.T) {
+	checked := 0
+	for _, name := range Profiles() {
+		for _, n := range MustProfile(name).Nodes {
+			if n.RAM > 36*GiB {
+				continue
+			}
+			for _, d := range n.Devices {
+				if d.Kind != KindUnified {
+					continue
+				}
+				want := float64(n.RAM) * 2 / 3
+				if got := float64(d.Memory); math.Abs(got-want) > 0.01*want {
+					t.Errorf("%s: %s offers %s of %s RAM, want about %s", name, d.Name, d.Memory, n.RAM, Bytes(want))
+				}
+				checked++
+			}
+		}
+	}
+	if checked < 2 {
+		t.Fatalf("checked %d small Macs, want mac-m2pro-32g and mac-m2max-32g", checked)
+	}
+}

@@ -75,7 +75,7 @@ func TestAllocAccounting(t *testing.T) {
 func TestUnifiedMemorySharesHost(t *testing.T) {
 	s := MustNew(MustProfile("mac-m2pro-32g"))
 	total, avail, _ := s.Host("")
-	if total != uint64(32*GiB) || avail != uint64(28*GiB) || free(t, s, "MTL0") != uint64(24*GiB) {
+	if total != uint64(32*GiB) || avail != uint64(28*GiB) || free(t, s, "MTL0") != uint64(21845*MiB) {
 		t.Fatal(total, avail)
 	}
 	a, err := s.Alloc("MTL0", uint64(20*GiB), "m")
@@ -86,10 +86,10 @@ func TestUnifiedMemorySharesHost(t *testing.T) {
 		t.Fatal(avail)
 	}
 	// Host use by CPU-side memory shrinks what Metal can still take.
-	if _, err := s.Alloc("CPU", uint64(6*GiB), "kv-offload"); err != nil {
+	if _, err := s.Alloc("CPU", uint64(7*GiB), "kv-offload"); err != nil {
 		t.Fatal(err)
 	}
-	if got := free(t, s, "MTL0"); got != uint64(2*GiB) {
+	if got := free(t, s, "MTL0"); got != uint64(1*GiB) {
 		t.Fatal(got)
 	}
 	a.Release()
