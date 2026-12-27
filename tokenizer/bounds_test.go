@@ -124,3 +124,22 @@ func TestTiktokenRankBounds(t *testing.T) {
 		t.Fatal("rank above maxTokenID was accepted")
 	}
 }
+
+// TestGGUFMetadataPrefixLoads keeps LoadGGUFBytes working on a slice that
+// ends after the metadata, before the tensor table it declares.
+func TestGGUFMetadataPrefixLoads(t *testing.T) {
+	tokens := []string{"<unk>", "<s>", "</s>", "a", "b"}
+	blob := writeGGUF(
+		kvString(keyModel, "gpt2"),
+		kvStringArray(keyTokens, tokens),
+		kvStringArray(keyMerges, []string{"a b"}),
+	)
+	binary.LittleEndian.PutUint64(blob[8:], 3) // three tensors, none present
+	tok, err := LoadGGUFBytes(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Size() != len(tokens) {
+		t.Fatalf("size = %d", tok.Size())
+	}
+}

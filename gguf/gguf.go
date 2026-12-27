@@ -44,6 +44,10 @@ type Options struct {
 	// Other values are still validated but skipped without being decoded,
 	// which keeps a probe for one key from materialising the vocabulary.
 	Keep func(key string) bool
+	// MetadataOnly stops after the metadata section: Tensors stays empty
+	// and HeaderSize/DataOffset are zero, so a prefix holding only the
+	// metadata is enough.
+	MetadataOnly bool
 }
 
 // File is a parsed GGUF header.
@@ -103,7 +107,7 @@ func Read(r io.Reader, size int64, opts Options) (*File, error) {
 	if size < 0 {
 		return nil, fmt.Errorf("%w: negative size", ErrFormat)
 	}
-	d := &decoder{r: bufio.NewReaderSize(r, 64<<10), size: size, limit: limit, keep: opts.Keep}
+	d := &decoder{r: bufio.NewReaderSize(r, 64<<10), size: size, limit: limit, keep: opts.Keep, metaOnly: opts.MetadataOnly}
 	f, err := d.file()
 	if err != nil {
 		return nil, err
@@ -116,6 +120,7 @@ type decoder struct {
 	pos         int64
 	size, limit int64
 	keep        func(string) bool
+	metaOnly    bool
 	scratch     [8]byte
 	depth       int
 }
@@ -231,6 +236,9 @@ func (d *decoder) file() (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if d.metaOnly {
+		nt = 0
+	}
 	if err := d.budget(sat(nt, 24)+sat(nkv, 13), "header counts"); err != nil {
 		return nil, err
 	}
@@ -321,6 +329,9 @@ func (d *decoder) file() (*File, error) {
 		}
 		f.index[t.Name] = int(i)
 		f.Tensors = append(f.Tensors, t)
+	}
+	if d.metaOnly {
+		return f, nil
 	}
 	f.HeaderSize = uint64(d.pos)
 	f.DataOffset = (f.HeaderSize + f.Alignment - 1) / f.Alignment * f.Alignment

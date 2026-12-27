@@ -91,11 +91,16 @@ const (
 	maxGGUFTotal  = 512 << 20
 )
 
-// readGGUFMeta reads the tokenizer keys of a GGUF header from r (size bytes
-// in total) through the shared gguf reader; other values are skipped
-// without being decoded.
-func readGGUFMeta(r io.Reader, size int64) (*ggufMeta, error) {
-	g, err := gguf.Read(r, size, gguf.Options{Keep: func(k string) bool { return wantFor(k) != wantSkip }})
+// readGGUFMeta reads the tokenizer keys of a GGUF metadata section from r
+// (size bytes in total, at most limit read) through the shared gguf reader;
+// other values are skipped without being decoded, and the tensor table is
+// not read. The array caps apply after decoding; limit bounds allocation.
+func readGGUFMeta(r io.Reader, size, limit int64) (*ggufMeta, error) {
+	g, err := gguf.Read(r, size, gguf.Options{
+		Limit:        limit,
+		MetadataOnly: true,
+		Keep:         func(k string) bool { return wantFor(k) != wantSkip },
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +113,12 @@ func readGGUFMeta(r io.Reader, size int64) (*ggufMeta, error) {
 		present:     map[string]bool{},
 	}
 	total := 0
-	for key, v := range g.Metadata {
+	// File order keeps the first reported error stable.
+	for _, key := range g.Keys {
+		v, kept := g.Metadata[key]
+		if !kept {
+			continue
+		}
 		m.present[key] = true
 		switch wantFor(key) {
 		case wantString:
@@ -149,6 +159,13 @@ func readGGUFMeta(r io.Reader, size int64) (*ggufMeta, error) {
 			}
 			m.strArrays[key] = arr
 		case wantIntArray:
+			if x, ok := v.([]int32); ok {
+				if len(x) > maxGGUFArray {
+					return nil, fmt.Errorf("GGUF key %q: array length %d is out of range", key, len(x))
+				}
+				m.intArrays[key] = x
+				continue
+			}
 			rv := reflect.ValueOf(v)
 			if rv.Kind() != reflect.Slice {
 				return nil, fmt.Errorf("GGUF key %q: expected integer array, got %T", key, v)
@@ -234,7 +251,7 @@ func LoadGGUF(path string) (*Tokenizer, error) {
 	if !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %s is not a regular file", path)
 	}
-	meta, err := readGGUFMeta(f, st.Size())
+	meta, err := readGGUFMeta(f, st.Size(), maxGGUFTotal)
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUF: %w", err)
 	}
@@ -247,7 +264,7 @@ func LoadGGUF(path string) (*Tokenizer, error) {
 
 // LoadGGUFBytes loads the tokenizer from an in-memory GGUF header slice.
 func LoadGGUFBytes(raw []byte) (*Tokenizer, error) {
-	meta, err := readGGUFMeta(bytes.NewReader(raw), int64(len(raw)))
+	meta, err := readGGUFMeta(bytes.NewReader(raw), int64(len(raw)), int64(len(raw)))
 	if err != nil {
 		return nil, fmt.Errorf("tokenizer.LoadGGUFBytes: %w", err)
 	}
