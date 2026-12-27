@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -108,20 +109,23 @@ func (s *harmonySplitter) Push(chunk string) (reasoning, content string) {
 	for {
 		switch s.state {
 		case hmTop:
-			tr := strings.TrimLeft(s.buf, " \t\r\n")
+			tr := strings.TrimLeftFunc(s.buf, unicode.IsSpace)
 			if tr == "" {
 				return out[hmToReasoning].String(), out[hmToContent].String()
 			}
 			i, which, hold := hmScan(s.buf, hmTopMarkers)
 			if i < 0 {
-				if !strings.HasPrefix(tr, "<") || hold == 0 {
-					keep := len(strings.TrimRight(s.buf[:len(s.buf)-hold], " \t\r\n"))
+				// Only the held suffix can still become a marker; the text
+				// before it is stray answer text whatever comes next.
+				// Trailing whitespace and a partial rune wait for what follows.
+				n := len(s.buf) - max(hold, partialRune(s.buf))
+				if keep := len(strings.TrimRightFunc(s.buf[:n], unicode.IsSpace)); keep > 0 {
 					strayText(s.buf[:keep])
 					s.buf = s.buf[keep:]
 				}
 				return out[hmToReasoning].String(), out[hmToContent].String()
 			}
-			if lead := strings.TrimRight(s.buf[:i], " \t\r\n"); strings.TrimSpace(lead) != "" {
+			if lead := strings.TrimRightFunc(s.buf[:i], unicode.IsSpace); lead != "" {
 				strayText(lead)
 			}
 			s.stray = false
@@ -134,16 +138,24 @@ func (s *harmonySplitter) Push(chunk string) (reasoning, content string) {
 			}
 		case hmHeader:
 			i := strings.Index(s.buf, hmMessageTok)
+			n := i // header text available before the message marker
 			if i < 0 {
-				if len(s.header)+len(s.buf) > hmMaxHeader {
-					s.stray = false
-					strayText(s.header + s.buf)
-					s.header, s.buf, s.state = "", "", hmTop
-					continue
-				}
 				_, _, hold := hmScan(s.buf, []string{hmMessageTok})
-				s.header += s.buf[:len(s.buf)-hold]
-				s.buf = s.buf[len(s.buf)-hold:]
+				n = len(s.buf) - hold
+			}
+			if len(s.header)+n > hmMaxHeader {
+				// An over-long header is stray text up to the byte that
+				// overflows it; the rest is read again from the top level,
+				// so the cut does not depend on chunking.
+				cut := hmMaxHeader - len(s.header) + 1
+				s.stray = false
+				strayText(s.header + s.buf[:cut])
+				s.header, s.buf, s.state = "", s.buf[cut:], hmTop
+				continue
+			}
+			if i < 0 {
+				s.header += s.buf[:n]
+				s.buf = s.buf[n:]
 				return out[hmToReasoning].String(), out[hmToContent].String()
 			}
 			s.header += s.buf[:i]

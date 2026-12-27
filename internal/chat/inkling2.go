@@ -319,7 +319,9 @@ func (s *inklingSplitter) Push(chunk string) (reasoning, content string) {
 	place := func(text string) {
 		switch s.state {
 		case ikIdle:
-			if strings.TrimSpace(text) != "" {
+			// Stray text outside a message is content; whitespace alone is
+			// dropped until such text has started.
+			if strings.TrimSpace(text) != "" || s.started && s.route == rtContent {
 				s.route = rtContent
 				emit(rtContent, text)
 			}
@@ -332,8 +334,14 @@ func (s *inklingSplitter) Push(chunk string) (reasoning, content string) {
 	for !s.done {
 		i, m := firstInklingMarker(s.buf)
 		if i < 0 {
-			keep := inklingHold(s.buf)
+			keep := max(inklingHold(s.buf), partialRune(s.buf))
 			text := s.buf[:len(s.buf)-keep]
+			if s.state == ikIdle && !s.started && strings.TrimSpace(text) == "" {
+				// Whitespace outside a message is dropped only before a
+				// marker; hold it until the reply shows which, so the split
+				// does not depend on chunking.
+				break
+			}
 			s.buf = s.buf[len(s.buf)-keep:]
 			place(text)
 			break

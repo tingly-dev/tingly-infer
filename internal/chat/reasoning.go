@@ -329,3 +329,16 @@ func (r *ReplySplitter) complete(s string) string {
 	r.carry = append(r.carry[:0], buf[end:]...)
 	return out
 }
+
+// partialRune is the length of an incomplete UTF-8 sequence ending s.
+func partialRune(s string) int {
+	for k := 1; k <= min(utf8.UTFMax-1, len(s)); k++ {
+		if utf8.RuneStart(s[len(s)-k]) {
+			if !utf8.FullRuneInString(s[len(s)-k:]) {
+				return k
+			}
+			return 0
+		}
+	}
+	return 0
+}
