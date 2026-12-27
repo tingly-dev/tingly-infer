@@ -125,16 +125,16 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 	return &Runtime{id: spec.ID, ep: ep, iso: opts.Isolation}, nil
 }
 
-// loadSingle loads one model opened without a Manager. On a simulated
-// machine it first resolves automatic placement, as the Manager would.
+// loadSingle loads one model opened without a Manager. Automatic
+// placement (llama with every layer offloaded and no explicit devices, on
+// real or simulated devices) is resolved first, as the Manager would: one
+// device, several, the expert tier, partial offload or the CPU, instead of
+// every layer on llama.cpp's default device.
 func loadSingle(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 	var err error
 	var chosen *placement.Placement
-	if opts.VDevice != "" && autoPlacement(opts) {
-		// A simulated machine exists to exercise automatic placement: place
-		// a single model as the Manager would (expert tier, several cards,
-		// partial offload) instead of loading every layer on the first card.
-		if opts, chosen, err = simPlace(path, spec, opts); err != nil {
+	if placesAlone(opts) {
+		if opts, chosen, err = placeAlone(path, spec, opts); err != nil {
 			return nil, err
 		}
 	}

@@ -34,7 +34,16 @@
 | 2026-12-26 | 本分支 | 逐层设备需求：GGUF 张量表逐层权重、输出头与输入层，按 llama.cpp 层分配求部分卸载深度与多卡份额；本地 4 个 GGUF 张量字节与文件数据段一致 |
 | 2026-12-26 | 本分支 | vdevice V4：多机故障（node-leave/join、partition）、跨节点流水线、`vdevice predict` 与 `vdevice calibrate`；M2 Max CPU 基线校准后解码误差 0%、TTFT −18%..0% |
 | 2026-12-27 | 本分支 | 多卡模拟与 plan 修正：MoE 只读路由专家、PCIe 归约经主机中转、plan 逐卡行扣主机专家、`vdevice predict` 显存检查与专家/KV 参数、单 GGUF 在 vdevice 上自动放置、`mac-m2max-32g`（含拟合 disk） |
+| 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
 
+
+## 2026-12-27 · 多卡后续：单模型自动放置、主机内存、Metal 预算
+
+**单模型自动放置**　`runtime.Open`（`tingly-infer -model x.gguf -lib ...`，不加 `-keep-alive`）在 llama 全部卸载且未指定设备时调用 Manager 的规划器（单卡、多卡、专家档、部分卸载、CPU），候选限于设备 profile 匹配的卡（`CPUOptions.AutoDevices`）；之前整模型放到 profile 的第一张卡，放不下就 OOM。`-model-dir` 与显式 `-devices` 不变。`TestOpenPlacesOnRealDevices` 用假设备列表覆盖（本机无 GPU，真卡待验收）。
+
+**plan 主机内存**　`plan -vdevice` 的 RAM 指引与检查用模拟主机：每副本主机占用（纯 CPU 为整个实例，否则为留在主机的权重与 KV）超过模拟主机可用内存时 `fits:false`、`limited_by: host memory`。`cpu-laptop-16g`（12 GiB 可用）上 17 GiB 的 30B-A3B 形状现在报放不下（之前“fits (budget unknown)”）。真机只给 RAM 指引，不改退出码。`TestPlanHostMemoryOnCPUProfile`。
+
+**Metal 预算**　32 GB Mac 的 Metal 推荐工作集约为统一内存的 2/3（21.3 GiB）。`mac-m2pro-32g` 由 24 GiB 改为 21845 MiB（`mac-m2max-32g` 已是）；`setup` 的 Apple 探测 ≤ 36 GB 用 2/3、更大用 3/4 **[推断，macOS 缺省]**。`TestMetalWorkingSet` 检查所有 ≤ 36 GB 的 Mac profile；vdevice 金样中 `mac-m2pro-32g` 的 offer 由 22118 变为 19660 MiB。
 
 ## 2026-12-27 · 多卡模拟与 plan 修正
 

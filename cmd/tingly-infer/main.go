@@ -404,6 +404,11 @@ func run() error {
 		if managed && opts.Devices == "" && opts.OffloadLayers != infer.AutoMetal {
 			// The Manager chooses among matching devices when each replica loads.
 			autoDevices, err = profile.Devices(deviceProfile, devices)
+		} else if *dir == "" && opts.Devices == "" && opts.OffloadLayers != infer.AutoMetal {
+			// A single GGUF opened directly gets the same automatic placement
+			// among the matching devices (multi-device, expert tier, partial
+			// offload) instead of every layer on the first one.
+			opts.AutoDevices, err = profile.Devices(deviceProfile, devices)
 		} else {
 			opts.Devices, err = profile.Device(deviceProfile, opts.Devices, devices)
 		}

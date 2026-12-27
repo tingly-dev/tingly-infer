@@ -1,4 +1,6 @@
-# One Apple Silicon machine; Metal sees about three quarters of unified memory.
+# One Apple Silicon machine with 32 GB. Metal's recommended working set
+# (recommendedMaxWorkingSetSize, what llama.cpp offers as MTL0 memory) on a
+# 32 GB Mac is about two thirds of unified memory: 21.3 GiB, not 24.
 name: mac-m2pro-32g
 description: Mac with M2 Pro, 32 GB unified memory
 nodes:
@@ -12,6 +14,6 @@ nodes:
         backend: Metal
         kind: unified
         description: Apple M2 Pro
-        memory: 24GiB
+        memory: 21845MiB
         memBandwidth: 200GB/s
         tflops: 7

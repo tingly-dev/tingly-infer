@@ -119,7 +119,7 @@ plan, _ := setup.PlanFromCatalog(ctx, cat, "qwen3-8b", h) // plan.Device / plan.
 
 V3 的表驱动测试：`setup/vdevice_test.go` 的 `TestDeviceFitOnProfiles` 对每个内置 profile × 目录里每个模型跑 `PlanFromCatalog`，结果写成 [setup/testdata/vdevice-fit.txt](../setup/testdata/vdevice-fit.txt)；`internal/placement` 的 `TestPlanSweepOnProfiles` 对每个 profile 的每个节点扫 1–512 GiB 的稠密模型，写成 [vdevice-sweep.txt](../internal/placement/testdata/vdevice-sweep.txt)。两者都检查“模型变大档位不会变好”，并以黄金文件比较（`TINGLY_UPDATE_GOLDEN=1` 重写），规划器改动会以可读的差异出现在所有虚拟机器上。目录里的模型都在 8B 以内，所以档位的变化主要靠扫描表覆盖。
 
-**CLI（V3）**：`tingly-infer plan -vdevice <profile|file>` 用模拟机器的设备做计划（报告附“devices are simulated”假设）；`tingly-infer vdevice list | show <ref> [-json] | faults <ref> [-until D]` 列出 profile、展示解析后的场景与拓扑、在私有时钟上预演定时故障脚本（计数触发的故障列为“等待负载”）。
+**CLI（V3）**：`tingly-infer plan -vdevice <profile|file>` 用模拟机器的设备做计划（报告附“devices are simulated”假设）；RAM 指引与主机内存检查用模拟主机的内存（`summary.host_mib` 对 `host_available_mib`，放不下时 `limited_by: host memory`、退出码 1）；没有加速器的 profile（如 `cpu-laptop-16g`）按纯 CPU 计划，不再假设一张大小未知的理论设备；`tingly-infer vdevice list | show <ref> [-json] | faults <ref> [-until D]` 列出 profile、展示解析后的场景与拓扑、在私有时钟上预演定时故障脚本（计数触发的故障列为“等待负载”）。
 
 ## 5. 设备模型
 
@@ -152,7 +152,7 @@ V3 的表驱动测试：`setup/vdevice_test.go` 的 `TestDeviceFitOnProfiles` �
 | `2x-rtx4090-pcie4` | 2× RTX 4090 24 GB（~1 TB/s），PCIe 4.0 x16（~25 GB/s 有效） | S1 同构 |
 | `rtx3090-rtx4060-pcie` | 3090 24 GB + 4060 8 GB，第二卡 x4 | S1 异构，比例与慢卡在关键路径 |
 | `2x-rtx3090-nvlink` | 2× 3090 + NVLink 桥（~50 GB/s 量级） | S1 快链路，张量并行对照 |
-| `mac-m2pro-32g` | 单台统一内存 32 GB（~200 GB/s） | Metal 单机 |
+| `mac-m2pro-32g` | 单台统一内存 32 GB（~200 GB/s），Metal 可用 21.3 GiB（推荐工作集，2026-12-27 由 24 GiB 修正） | Metal 单机 |
 | `mac-m2max-32g` | 用户的 M2 Max，统一内存 32 GB（MLX 报告 `ram_bytes` 34359738368；~400 GB/s），Metal 可用约 2/3（21.3 GiB）；CPU 效率与 `disk`（154 MB/s，即报告 Open 中位时间折算，含 Open 的全部开销）由 `vdevice calibrate` 对仓库内 llama.cpp CPU 基线拟合（V4，§9.4）。原名 `mac-m2max-64g`，内存写错且缺 disk（加载预测 −92%），2026-12-27 改名修正 | 实测校准示例 |
 | `4x-mac-studio-tb5` | 4× M3 Ultra 512 GB（~800 GB/s），TB5 环（~10 GB/s，RDMA 级延迟） | S2 Mac 集群 |
 | `homelab-mixed` | Linux 1× 4090 + Mac 64 GB + 笔记本，1 GbE / 10 GbE | S3 混合 |

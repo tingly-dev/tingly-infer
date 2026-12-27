@@ -346,3 +346,56 @@ func TestSingleModelSimPlacement(t *testing.T) {
 		}
 	})
 }
+
+// TestOpenPlacesOnRealDevices: a model opened without a Manager on real
+// llama devices gets the Manager's automatic placement, restricted to the
+// profile's devices. Regression: Open put every layer on llama.cpp's
+// default (or the profile's first) device, so a MoE model larger than the
+// card failed instead of taking the expert tier unless -keep-alive routed
+// it through the Manager.
+func TestOpenPlacesOnRealDevices(t *testing.T) {
+	gib := uint64(1 << 30)
+	devices := []llamacpp.Device{
+		{ID: "local/ggml/0000:01:00.0", Name: "CUDA0", Backend: "CUDA", FreeBytes: 8 * gib, TotalBytes: 8 * gib},
+		{ID: "local/ggml/0000:02:00.0", Name: "CUDA1", Backend: "CUDA", FreeBytes: 6 * gib, TotalBytes: 6 * gib},
+	}
+	old := aloneDevices
+	aloneDevices = func(string) ([]llamacpp.Device, error) { return devices[:1], nil }
+	t.Cleanup(func() { aloneDevices = old })
+	path := moeGGUF(t, 16, 24<<20, 100<<20) // ~10 GiB
+	spec := simSpec(t)
+	spec.Experts, spec.ExpertsUsed = 64, 8
+	opts := CPUOptions{Library: "/l", OffloadLayers: -1, Context: 512}
+	if !placesAlone(opts) {
+		t.Fatal("automatic options not placed")
+	}
+	o, p, err := placeAlone(path, spec, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Level != placement.LevelOffload || p.CPUExperts <= 0 || o.Devices != "CUDA0" || o.CPUExperts == 0 {
+		t.Fatalf("placement %+v options devices=%q experts=%d", p, o.Devices, o.CPUExperts)
+	}
+	// Two cards that hold it together: a multi-device split, unless the
+	// profile allows only one of them.
+	aloneDevices = func(string) ([]llamacpp.Device, error) { return devices, nil }
+	small := moeGGUF(t, 16, 24<<20, 75<<20) // ~7.8 GiB: too big for one card, fits two
+	if _, p, err := placeAlone(small, spec, opts); err != nil || p.Level != placement.LevelMultiDevice {
+		t.Fatalf("%+v %v", p, err)
+	}
+	only := opts
+	only.AutoDevices = []string{"CUDA1"}
+	if o, p, err := placeAlone(small, spec, only); err != nil || o.Devices != "CUDA1" || p.Level == placement.LevelMultiDevice {
+		t.Fatalf("restricted: %q %+v %v", o.Devices, p, err)
+	}
+	for _, o := range []CPUOptions{
+		{Library: "/l", OffloadLayers: -1, Devices: "CUDA0"}, // explicit devices
+		{Library: "/l"},                    // CPU
+		{OffloadLayers: -1},                // no llama library
+		{Library: "/l", OffloadLayers: -2}, // Metal planner
+	} {
+		if placesAlone(o) {
+			t.Errorf("%+v placed automatically", o)
+		}
+	}
+}

@@ -102,14 +102,18 @@ func probeAccelerators(goos, goarch string, totalRAM uint64) (string, []infer.De
 	return ProfileCPU, nil
 }
 
-// appleDevices models Apple Silicon's GPU as one unified-memory device. Metal
-// lets the GPU wire about three quarters of physical memory, which is the
-// host limit the Metal planner uses.
+// appleDevices models Apple Silicon's GPU as one unified-memory device sized
+// like Metal's recommendedMaxWorkingSetSize, which llama.cpp reports as the
+// MTL0 memory: about two thirds of physical memory up to 36 GB (21.3 GiB on
+// a 32 GB Mac) and three quarters above [inferred from macOS defaults].
 func appleDevices(totalRAM uint64) []infer.Device {
 	if totalRAM == 0 {
 		return nil
 	}
 	limit := totalRAM / 4 * 3
+	if totalRAM <= 36<<30 {
+		limit = totalRAM / 3 * 2
+	}
 	return []infer.Device{{
 		ID: placement.DeviceID(placement.LocalNode, placement.ProviderHost, "mtl0"), Name: "MTL0", Backend: "Metal", Kind: "unified",
 		Description: "Apple Silicon GPU (unified memory, " + DeviceSourceProbe + ")",

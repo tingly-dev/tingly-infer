@@ -106,6 +106,12 @@ type planSummary struct {
 	Maximum   int    `json:"maximum"`
 	Fits      bool   `json:"fits"`
 	LimitedBy string `json:"limited_by,omitempty"`
+	// HostMiB is what one replica keeps in host memory: everything on the
+	// CPU, otherwise the weights and KV left on the host.
+	// HostAvailableMiB is the simulated host's free memory, when the plan
+	// runs on a vdevice profile (the fit then checks it).
+	HostMiB          uint64 `json:"host_mib,omitempty"`
+	HostAvailableMiB uint64 `json:"host_available_mib,omitempty"`
 }
 
 type planImage struct {
@@ -234,6 +240,15 @@ func runPlan(args []string, out io.Writer) error {
 	effectiveBudget, budgetKnown := planBudget(views, *reserve)
 	cat, _ := catalog.Load()
 	totalMem, availMem, memOK := hostMemory()
+	if opts.VDevice != "" {
+		// The simulated machine's host memory, not this one's.
+		sim, err := vdev.Shared(opts.VDevice)
+		if err != nil {
+			return fmt.Errorf("plan: %w", err)
+		}
+		totalMem, availMem, err = sim.Host("")
+		memOK = err == nil
+	}
 
 	var results []planResult
 	for i := range configs {
@@ -262,6 +277,9 @@ func runPlan(args []string, out io.Writer) error {
 		res.RAM = planRAMGuidance(cat, cfg.ID, configModelPath(cfg), totalMem, availMem, memOK)
 		if opts.VDevice != "" {
 			res.Assumptions = append(res.Assumptions, "devices are simulated (vdevice "+opts.VDevice+"), not this machine's")
+			if memOK {
+				hostFit(&res, availMem>>20, r)
+			}
 		}
 		results = append(results, res)
 	}
@@ -294,6 +312,23 @@ func runPlan(args []string, out io.Writer) error {
 		return exitStatus(1)
 	}
 	return nil
+}
+
+// hostFit checks a text plan's host memory against the simulated host's
+// free memory: replicas each keep Summary.HostMiB there. A real host's free
+// memory moves with everything else running, so only RAM guidance is given
+// for it.
+func hostFit(res *planResult, availableMiB uint64, replicas int) {
+	if res.Kind != "text" || res.Error != "" {
+		return
+	}
+	res.Summary.HostAvailableMiB = availableMiB
+	need := res.Summary.HostMiB * uint64(max(replicas, 1))
+	if need <= availableMiB || !res.Summary.Fits {
+		return
+	}
+	res.Summary.Fits, res.Summary.Maximum, res.Summary.LimitedBy = false, 0, "host memory"
+	res.Recommendation = fmt.Sprintf("does not fit: needs %d MiB of host memory, %d MiB available on the simulated host", need, availableMiB)
 }
 
 // planMatches accepts a configured ID, or the "models[i]" label validate uses
@@ -335,6 +370,11 @@ func discoverPlanDevices(names string, count int, lib, vdevice string) ([]device
 		list, err := vdev.PlacementDevices(sim, "")
 		if err != nil {
 			return nil, fmt.Errorf("plan: %w", err)
+		}
+		if len(list) == 0 && names == "" {
+			// A CPU-only simulated machine: plan for the host, not for a
+			// theoretical device of unknown size.
+			return nil, nil
 		}
 		detected, discovered = list, true
 	} else if lib != "" && lib != "auto" {
@@ -438,6 +478,11 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		return planInfeasible(res, fmt.Sprintf("context %d exceeds the model window %d", o.Context, desc.Context))
 	}
 	spec := model.Spec{KV: desc.KV, Weights: desc.Weights, Info: model.Info{Projector: model.Component{Size: int64(projectorBytes)}, Architecture: desc.Architecture, Experts: desc.Experts, Hadamard: desc.Hadamard}}
+	if len(views) == 0 {
+		// No device (a CPU-only machine): everything runs on the host.
+		o.OffloadLayers, o.CPUExperts, o.KVPlacement = 0, 0, ""
+		res.Request.OffloadLayers = 0
+	}
 	c := runtimepkg.EstimateCapacity(uint64(desc.FileBytes), spec, o)
 	if c.KVBytesPerToken == 0 {
 		return res, fmt.Errorf("plan %s: GGUF header lacks attention geometry; cannot estimate KV", cfg.Path)
@@ -533,6 +578,17 @@ func buildTextPlan(cfg *infer.ModelConfig, replicas int, views []deviceView, res
 		res.Devices[i].MaxSlots, res.Devices[i].LimitedBy = maximum, limited
 	}
 	res.Summary = planSummary{Unit: "context", Requested: c.Slots, Maximum: maximum, Fits: c.Slots <= maximum, LimitedBy: limited}
+	switch {
+	case len(views) == 0 || o.OffloadLayers == 0:
+		res.Summary.HostMiB = mibBytes(c.TotalBytes)
+	case res.Placement != nil && res.Placement.Level == planner.LevelCPU:
+		res.Summary.HostMiB = res.Placement.HostMiB + c.WorkspaceMiB
+	default:
+		res.Summary.HostMiB = mibBytes(c.HostWeightBytes)
+		if c.KVHost {
+			res.Summary.HostMiB += c.KVMiB
+		}
+	}
 	res.Recommendation = textRecommendation(res, c)
 	if o.OffloadLayers != 0 && (o.CPUExperts != 0 || len(o.TensorOverrides) > 0) && c.HostWeightBytes > 0 {
 		res.Recommendation += fmt.Sprintf("; %s in host memory (~%d MiB of host weights)", hostRulesText(o), mibBytes(c.HostWeightBytes))
@@ -949,6 +1005,9 @@ func printPlan(out io.Writer, res planResult) {
 		fmt.Fprintf(out, "summary: %d %s requested; fit unknown\n", res.Summary.Requested, plural(res.Summary.Unit, res.Summary.Requested))
 	} else {
 		fmt.Fprintf(out, "summary: %d %s requested, %s fit; %s\n", res.Summary.Requested, plural(res.Summary.Unit, res.Summary.Requested), maximum, res.Summary.LimitedBy)
+	}
+	if res.Summary.HostAvailableMiB > 0 {
+		fmt.Fprintf(out, "host: %d MiB per replica, %d MiB available on the simulated host\n", res.Summary.HostMiB, res.Summary.HostAvailableMiB)
 	}
 	fmt.Fprintf(out, "recommendation: %s\n", res.Recommendation)
 }

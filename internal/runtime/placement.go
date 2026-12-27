@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,11 +11,14 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 // DevicePlacement compares the admission estimate with GGML free memory
@@ -140,6 +144,67 @@ func (e *ErrNoPlacement) Unwrap() error { return scheduler.ErrBusy }
 // Explicit devices, CPU loads and the Metal planner always take precedence.
 func autoPlacement(o CPUOptions) bool {
 	return o.backendName() == "llama" && o.Devices == "" && o.OffloadLayers != 0 && o.OffloadLayers != metal.Auto
+}
+
+// placesAlone reports whether a model opened without a Manager resolves
+// automatic placement: llama on real devices (a library) or a simulated
+// machine, layers offloaded without explicit devices (the Manager places
+// the same cases).
+func placesAlone(o CPUOptions) bool {
+	return autoPlacement(o) && (o.Library != "" || o.VDevice != "")
+}
+
+// Device enumeration and link probes for placeAlone; tests replace them.
+var (
+	aloneDevices = llamacpp.Devices
+	aloneNVLinks = placement.ProbeNVLinks
+)
+
+// placeAlone resolves automatic placement for one model with the Manager's
+// planner on current free memory, restricted to o.AutoDevices when set. It
+// takes the best tier that fits now (there is nothing to evict).
+func placeAlone(path string, spec model.Spec, opts CPUOptions) (CPUOptions, *placement.Placement, error) {
+	o, err := opts.resolve(spec)
+	if err != nil {
+		return opts, nil, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return opts, nil, err
+	}
+	list := aloneDevices
+	var sim *vdevice.Sim
+	switch {
+	case o.VDevice != "":
+		if sim, err = vdev.Shared(o.VDevice); err != nil {
+			return opts, nil, err
+		}
+		list = vdev.LlamaDevices(sim, "")
+	case o.Isolation != nil:
+		// Keep llama.cpp out of the host when the instance is isolated.
+		list = func(lib string) ([]llamacpp.Device, error) { return probeDevices(lib, o.Isolation) }
+	}
+	gpus, err := list(o.Library)
+	if err != nil {
+		return opts, nil, err
+	}
+	var links []placement.Link
+	if o.SplitMode == placement.SplitAuto && len(gpus) > 1 {
+		switch {
+		case sim != nil:
+			links = vdev.Links(sim, "")
+		case slices.ContainsFunc(gpus, func(g llamacpp.Device) bool { return strings.EqualFold(g.Backend, "CUDA") }):
+			links = aloneNVLinks()
+		}
+	}
+	o, chosen, err := place(gpus, links, o.AutoDevices, nil, uint64(st.Size()), spec, o, tensorDemandFor(path, spec, o), true)
+	if err != nil {
+		return opts, nil, err
+	}
+	if chosen.Level == placement.LevelCPU {
+		applog.Warn(context.Background(), "automatic placement chose the CPU", "model", spec.ID, "library", o.Library, "devices", len(gpus), "allowed", o.AutoDevices)
+	}
+	return o, &chosen, nil
 }
 
 // rooms converts a driver snapshot to planner rooms, applying the driver

@@ -176,9 +176,14 @@ func TestAMDGPUSysfs(t *testing.T) {
 	}
 }
 
+// TestAppleDevices: Metal's working set is two thirds of memory up to 36 GB
+// (21.3 GiB on a 32 GB Mac, not 24) and three quarters above.
 func TestAppleDevices(t *testing.T) {
 	d := appleDevices(32 << 30)
-	if len(d) != 1 || d[0].Kind != "unified" || d[0].TotalBytes != 24<<30 {
+	if len(d) != 1 || d[0].Kind != "unified" || d[0].TotalBytes != (32<<30)/3*2 {
+		t.Fatalf("%+v", d)
+	}
+	if d := appleDevices(64 << 30); d[0].TotalBytes != 48<<30 {
 		t.Fatalf("%+v", d)
 	}
 	if appleDevices(0) != nil {

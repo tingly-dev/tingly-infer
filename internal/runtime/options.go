@@ -142,6 +142,11 @@ type CPUOptions struct {
 	// Go MLX graph and needs Library to name the mlx-c runtime; it runs on
 	// macOS arm64 only.
 	Backend string
+	// AutoDevices restricts the automatic placement of a model opened
+	// without a Manager (Open with OffloadLayers -1 and no Devices) to these
+	// device names, such as a device profile's matches; empty allows every
+	// device. Managed models use ModelConfig.AutoDevices.
+	AutoDevices []string
 	// VDevice runs the model on simulated hardware instead of a native
 	// engine: a built-in vdevice profile, a scenario file, or a name given
 	// to infer.RegisterVDevice. The instance behaves like llama.cpp
