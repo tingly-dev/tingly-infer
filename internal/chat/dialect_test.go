@@ -58,3 +58,10 @@ func TestRenderChatMLToolsGroupsResults(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestParseLlama3_braceInProse(t *testing.T) {
+	calls, lead := parseLlama3(`I'll call it {now}: {"name":"get_time","parameters":{}}`)
+	if len(calls) != 1 || calls[0].Name != "get_time" || lead != "I'll call it {now}:" {
+		t.Fatalf("calls=%+v lead=%q", calls, lead)
+	}
+}

@@ -54,10 +54,16 @@ func renderLlama3Tools(has func(string) bool, system string, turns []Turn, tools
 // <|python_tag|>, and the prose before it.
 func parseLlama3(out string) ([]ToolCall, string) {
 	s := strings.TrimPrefix(strings.TrimSpace(out), "<|python_tag|>")
-	if lb := strings.IndexByte(s, '{'); lb >= 0 {
+	// Prose before the call may itself contain braces, so each '{' is tried
+	// until one starts a named call object.
+	for lb := 0; ; lb++ {
+		i := strings.IndexByte(s[lb:], '{')
+		if i < 0 {
+			return nil, strings.TrimSpace(out)
+		}
+		lb += i
 		if c, ok := callFromJSON(s[lb:], "parameters"); ok {
 			return []ToolCall{c}, strings.TrimSpace(s[:lb])
 		}
 	}
-	return nil, strings.TrimSpace(out)
 }
