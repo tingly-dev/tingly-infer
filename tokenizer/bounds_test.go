@@ -3,9 +3,12 @@ package tokenizer
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // TestAddedTokenBounds rejects added tokens longer than the trie cap, which
@@ -108,7 +111,7 @@ func TestGGUFRejectsDeclaredArrayBeyondInput(t *testing.T) {
 	b = binary.LittleEndian.AppendUint32(b, 8) // string elements
 	b = binary.LittleEndian.AppendUint64(b, maxGGUFArray)
 	_, err := LoadGGUFBytes(b)
-	if err == nil || !strings.Contains(err.Error(), "exceeds the remaining") {
+	if !errors.Is(err, gguf.ErrFormat) || !strings.Contains(err.Error(), "more bytes than remain") {
 		t.Fatalf("truncated declared array: %v", err)
 	}
 }
