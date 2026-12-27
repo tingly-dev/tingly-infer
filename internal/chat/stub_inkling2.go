@@ -33,3 +33,10 @@ func inkling2Segments(effort, system string, turns []Turn, tools []Tool) []Segme
 func parseInklingTools(out string) ([]ToolCall, string) { return nil, out }
 
 func newInklingSplitter() replyCore { return stubCore{} }
+
+// stubCore passes every chunk through as answer text.
+type stubCore struct{}
+
+func (stubCore) Push(c string) (string, string) { return "", c }
+func (stubCore) Flush() (string, string)        { return "", "" }
+func (stubCore) InReasoning() bool              { return false }
