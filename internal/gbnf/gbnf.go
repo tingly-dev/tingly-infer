@@ -12,22 +12,27 @@
 //
 // Supported subset:
 //   - object: properties (required and optional), additionalProperties:false
-//     (an omitted additionalProperties is treated as closed for tool
-//     arguments), nested to depth 32
+//     (an omitted additionalProperties is treated as closed), nested to
+//     depth 32; a schema with properties/required but no type is an object
 //   - string, number, integer, boolean, null, and a type array naming any of
 //     them (for example ["string","null"])
-//   - array with one items schema
-//   - enum over strings, numbers, booleans and null (mixed types are allowed
-//     when no type narrows the value, or when a type array admits each value)
-//   - local "$ref" pointers to "$defs" or "definitions" in the same document
-//   - anyOf over primitive branches (string, number, integer, boolean, null)
+//   - array with one items schema, minItems and maxItems (up to 1024)
+//   - enum and const over any JSON values (objects and arrays match their
+//     canonical encoding); values outside a sibling "type" are dropped
+//   - local "$ref" pointers into the same document, including recursive
+//     ones as long as an object or array lies on the cycle
+//   - anyOf over any branches; oneOf when the branches provably exclude each
+//     other (distinct types, or objects with a distinct const tag property)
 //   - "pattern" on a string, when it is a fully anchored ^...$ expression in
 //     the small regular subset described in compilePattern
-//   - "minimum"/"maximum" on an integer, compiled to an exact decimal range
+//   - "format" date, time, date-time, uuid, ipv4 and email on a string; other
+//     formats are annotations, as JSON Schema 2020-12 defines them
+//   - "minimum"/"maximum"/"exclusiveMinimum"/"exclusiveMaximum" on an
+//     integer, compiled to an exact decimal range; "minimum":0 on a number
 //
 // Annotations (description, title, default, examples, $comment, deprecated,
-// readOnly, writeOnly, $schema, $defs, definitions) are ignored: they do not
-// change the language.
+// readOnly, writeOnly, $schema, $defs, definitions, $id, $anchor,
+// discriminator) are ignored: they do not change the language.
 package gbnf
 
 import (
@@ -37,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -66,6 +72,12 @@ type compiler struct {
 	// per tool. active guards against a reference cycle while it is walked.
 	root   map[string]any
 	active map[string]bool
+	// refs maps a "$ref" to the rule compiled for its target, so a target
+	// used twice is compiled once and a recursive one refers to itself.
+	refs map[string]string
+	// formats records the shared rules already emitted (string formats
+	// and the non-negative number).
+	formats map[string]bool
 }
 
 // ToolCalls returns a GBNF document whose root accepts a tool call framed by
@@ -101,7 +113,7 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		// A document may describe its arguments through a top-level
 		// "$ref" to "$defs". Resolve that before the object checks; nested
 		// references resolve against the same document.
-		c.root, c.active = schema, map[string]bool{}
+		c.root, c.active, c.refs = schema, map[string]bool{}, map[string]string{}
 		if schema, err = c.topSchema(schema); err != nil {
 			return "", fmt.Errorf("gbnf: tool %q: %w", tool.Name, err)
 		}
@@ -227,9 +239,13 @@ func (c *compiler) value(schema map[string]any, path string, depth int) (string,
 	if raw, ok := schema["anyOf"]; ok {
 		return c.anyOf(raw, schema, path, depth)
 	}
+	if raw, ok := schema["oneOf"]; ok {
+		return c.oneOf(raw, schema, path, depth)
+	}
 	if err := unknownKeyword(schema, path); err != nil {
 		return "", err
 	}
+	schema = impliedObject(schema)
 	constValue, hasConst := schema["const"]
 	if _, ok := schema["enum"]; ok {
 		if hasConst {
@@ -274,13 +290,13 @@ func (c *compiler) value(schema map[string]any, path string, depth int) (string,
 	}
 	switch typ {
 	case "object":
-		return c.object(schema, path, depth)
+		return c.container(func() (string, error) { return c.object(schema, path, depth) })
 	case "array":
-		return c.array(schema, path, depth)
+		return c.container(func() (string, error) { return c.array(schema, path, depth) })
 	case "string":
 		return c.string(schema, path)
 	case "number":
-		return "jsonnum", nil
+		return c.number(schema, path)
 	case "integer":
 		return c.integer(schema, path)
 	case "boolean":
@@ -319,7 +335,7 @@ func (c *compiler) unionType(schema map[string]any, types []string, path string,
 		if typ != "number" {
 			continue
 		}
-		for _, k := range []string{"minimum", "maximum"} {
+		for _, k := range []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"} {
 			if _, ok := schema[k]; ok {
 				return "", fmt.Errorf("schema at %s uses unsupported schema keyword %q on a number branch", path, k)
 			}
@@ -364,16 +380,39 @@ func (c *compiler) reference(raw any, schema map[string]any, path string, depth 
 		}
 		return "", fmt.Errorf(`schema at %s combines "$ref" with unsupported keyword %q`, path, k)
 	}
+	if c.active[ref] {
+		return "", fmt.Errorf(`schema at %s has a "$ref" cycle at %q that no object or array breaks`, path, ref)
+	}
+	if name, ok := c.refs[ref]; ok {
+		return name, nil
+	}
 	target, err := c.resolve(ref, path)
 	if err != nil {
 		return "", err
 	}
-	if c.active[ref] {
-		return "", fmt.Errorf(`schema at %s has a "$ref" cycle at %q`, path, ref)
-	}
+	// The rule is named before its body compiles, so a recursive reference
+	// inside an object or array resolves to it. A cycle that reaches the
+	// same reference before any container would be a left-recursive rule.
+	name := c.fresh("ref")
+	c.refs[ref] = name
 	c.active[ref] = true
-	defer delete(c.active, ref)
-	return c.value(target, path+" -> "+ref, depth+1)
+	body, err := c.value(target, path+" -> "+ref, depth+1)
+	delete(c.active, ref)
+	if err != nil {
+		return "", err
+	}
+	c.add(name, body)
+	return name, nil
+}
+
+// container runs f with the reference cycle guard cleared: the object or
+// array being compiled consumes a byte before any nested value, so a
+// reference reached from inside it is no longer left-recursive.
+func (c *compiler) container(f func() (string, error)) (string, error) {
+	saved := c.active
+	c.active = map[string]bool{}
+	defer func() { c.active = saved }()
+	return f()
 }
 
 // topSchema follows a top-level "$ref" so the tool's root document can be
@@ -423,89 +462,241 @@ func (c *compiler) resolve(ref, path string) (map[string]any, error) {
 	return target, nil
 }
 
-// anyOf compiles a union of primitive branches. Object and array branches are
-// refused: their interaction with a sibling object schema is not something
-// this package can express without silently dropping a constraint.
+// anyOf compiles a union of branches. A value matching any branch is valid,
+// which is exactly the grammar alternation; no sibling keyword is allowed,
+// so nothing has to be merged into the branches.
 func (c *compiler) anyOf(raw any, schema map[string]any, path string, depth int) (string, error) {
 	if err := checkKeywords(schema, path, anyOfKeywords); err != nil {
 		return "", err
 	}
-	branches, ok := raw.([]any)
-	if !ok || len(branches) == 0 {
-		return "", fmt.Errorf(`schema at %s has an "anyOf" that is not a non-empty array`, path)
+	return c.branches("anyOf", raw, path, depth)
+}
+
+// oneOf compiles "exactly one branch" as an alternation, which is only exact
+// when no value can match two branches. exclusiveBranches proves that or the
+// schema is refused.
+func (c *compiler) oneOf(raw any, schema map[string]any, path string, depth int) (string, error) {
+	if err := checkKeywords(schema, path, oneOfKeywords); err != nil {
+		return "", err
 	}
-	if len(branches) > maxBranches {
-		return "", fmt.Errorf(`schema at %s has more than %d "anyOf" branches`, path, maxBranches)
+	list, _ := raw.([]any)
+	if err := c.exclusiveBranches(list, path); err != nil {
+		return "", err
+	}
+	return c.branches("oneOf", raw, path, depth)
+}
+
+func (c *compiler) branches(keyword string, raw any, path string, depth int) (string, error) {
+	list, ok := raw.([]any)
+	if !ok || len(list) == 0 {
+		return "", fmt.Errorf(`schema at %s has an %q that is not a non-empty array`, path, keyword)
+	}
+	if len(list) > maxBranches {
+		return "", fmt.Errorf(`schema at %s has more than %d %q branches`, path, maxBranches, keyword)
 	}
 	var refs []string
-	for i, rawBranch := range branches {
+	for i, rawBranch := range list {
 		branch, ok := rawBranch.(map[string]any)
 		if !ok {
-			return "", fmt.Errorf(`schema at %s has an "anyOf" branch that is not an object`, path)
+			return "", fmt.Errorf(`schema at %s has an %q branch that is not an object`, path, keyword)
 		}
-		primitive, err := c.primitive(branch, path, map[string]bool{})
-		if err != nil {
-			return "", err
-		}
-		if !primitive {
-			return "", fmt.Errorf(`schema at %s has an "anyOf" branch that is not a primitive type`, path)
-		}
-		rule, err := c.value(branch, fmt.Sprintf("%s.anyOf[%d]", path, i), depth+1)
+		rule, err := c.value(branch, fmt.Sprintf("%s.%s[%d]", path, keyword, i), depth+1)
 		if err != nil {
 			return "", err
 		}
 		refs = append(refs, rule)
 	}
-	return union(c, "anyOf", refs), nil
+	return union(c, keyword, refs), nil
 }
 
-// primitive reports whether a branch describes only a scalar. A local
-// reference is followed so a branch cannot hide an object behind "$ref".
-func (c *compiler) primitive(schema map[string]any, path string, seen map[string]bool) (bool, error) {
-	if ref, ok := schema["$ref"]; ok {
-		name, ok := ref.(string)
-		if !ok {
-			return false, fmt.Errorf(`schema at %s has a "$ref" that is not a string`, path)
-		}
-		if seen[name] {
-			return false, fmt.Errorf(`schema at %s has a "$ref" cycle at %q`, path, name)
-		}
-		seen[name] = true
-		target, err := c.resolve(name, path)
-		if err != nil {
-			return false, err
-		}
-		return c.primitive(target, path, seen)
+// exclusiveBranches proves that no JSON value matches two oneOf branches,
+// in one of two ways: the branches' types are pairwise disjoint (integer and
+// number overlap), or every branch is an object that requires one shared
+// property whose const values all differ (a discriminated union).
+func (c *compiler) exclusiveBranches(list []any, path string) error {
+	refuse := fmt.Errorf(`schema at %s has "oneOf" branches that may overlap: only branches of distinct types or objects with a distinct const tag are supported`, path)
+	if len(list) == 0 {
+		return nil // branches reports the shape error
 	}
-	if values, ok := schema["enum"].([]any); ok {
-		for _, v := range values {
-			if !scalar(v) {
-				return false, nil
+	resolved := make([]map[string]any, len(list))
+	for i, raw := range list {
+		branch, ok := raw.(map[string]any)
+		if !ok {
+			return nil
+		}
+		target, err := c.deref(branch, path)
+		if err != nil {
+			return err
+		}
+		resolved[i] = target
+	}
+	seen := map[string]bool{}
+	disjoint := true
+	for _, b := range resolved {
+		types, err := declaredTypes(b, path)
+		if err != nil {
+			return err
+		}
+		if _, ok := b["type"]; !ok && objectish(b) && hasAny(b, "properties", "required", "additionalProperties") {
+			types = []string{"object"}
+		}
+		if len(types) == 0 || hasAny(b, "enum", "const", "anyOf", "oneOf") {
+			disjoint = false
+			break
+		}
+		for _, typ := range types {
+			if typ == "integer" {
+				typ = "number"
+			}
+			if seen[typ] {
+				disjoint = false
+			}
+			seen[typ] = true
+		}
+	}
+	if disjoint {
+		return nil
+	}
+	// Discriminated objects: a property required by every branch with a
+	// single literal value, distinct per branch.
+	var candidates []string
+	for i, b := range resolved {
+		names, _ := b["required"].([]any)
+		var here []string
+		for _, n := range names {
+			if s, ok := n.(string); ok {
+				here = append(here, s)
 			}
 		}
-		return true, nil
+		if i == 0 {
+			candidates = here
+			continue
+		}
+		var keep []string
+		for _, n := range candidates {
+			for _, h := range here {
+				if n == h {
+					keep = append(keep, n)
+					break
+				}
+			}
+		}
+		candidates = keep
 	}
-	if v, ok := schema["const"]; ok {
-		return scalar(v), nil
-	}
-	types, err := declaredTypes(schema, path)
-	if err != nil {
-		return false, err
-	}
-	if len(types) == 0 {
-		return false, nil
-	}
-	for _, typ := range types {
-		switch typ {
-		case "string", "number", "integer", "boolean", "null":
-		default:
-			return false, nil
+	sort.Strings(candidates)
+	for _, name := range candidates {
+		tags := map[string]bool{}
+		ok := true
+		for _, b := range resolved {
+			props, _ := b["properties"].(map[string]any)
+			prop, _ := props[name].(map[string]any)
+			if prop == nil {
+				ok = false
+				break
+			}
+			prop, err := c.deref(prop, path)
+			if err != nil {
+				return err
+			}
+			tag, single := singleLiteral(prop)
+			if !single || tags[tag] {
+				ok = false
+				break
+			}
+			tags[tag] = true
+		}
+		if ok {
+			return nil
 		}
 	}
-	return true, nil
+	return refuse
+}
+
+// deref follows local references to the schema they name.
+func (c *compiler) deref(schema map[string]any, path string) (map[string]any, error) {
+	for range maxDepth {
+		ref, ok := schema["$ref"].(string)
+		if !ok {
+			return schema, nil
+		}
+		target, err := c.resolve(ref, path)
+		if err != nil {
+			return nil, err
+		}
+		schema = target
+	}
+	return nil, fmt.Errorf(`schema at %s has a "$ref" chain longer than %d`, path, maxDepth)
+}
+
+// singleLiteral returns the one value a const or one-element enum admits,
+// encoded as JSON.
+func singleLiteral(schema map[string]any) (string, bool) {
+	v, ok := schema["const"]
+	if !ok {
+		values, isList := schema["enum"].([]any)
+		if !isList || len(values) != 1 {
+			return "", false
+		}
+		v = values[0]
+	}
+	if !scalar(v) {
+		return "", false
+	}
+	raw, err := marshalLiteral(v)
+	return string(raw), err == nil
+}
+
+func hasAny(schema map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if _, ok := schema[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// impliedObject gives an untyped schema that only describes object members
+// its object type, the way validators read it for object instances. A
+// schema that also could describe other values keeps its meaning.
+// The input is not modified: a "$defs" target may be read again.
+func impliedObject(schema map[string]any) map[string]any {
+	if _, ok := schema["type"]; ok || !objectish(schema) {
+		return schema
+	}
+	if !hasAny(schema, "properties", "required", "additionalProperties") {
+		return schema
+	}
+	typed := make(map[string]any, len(schema)+1)
+	for k, v := range schema {
+		typed[k] = v
+	}
+	typed["type"] = "object"
+	return typed
 }
 
 func (c *compiler) string(schema map[string]any, path string) (string, error) {
+	if raw, ok := schema["format"]; ok {
+		format, isString := raw.(string)
+		if !isString {
+			return "", fmt.Errorf(`schema at %s has a "format" that is not a string`, path)
+		}
+		if body, known := formats[format]; known {
+			if _, both := schema["pattern"]; both {
+				return "", fmt.Errorf(`schema at %s combines "format" %q with "pattern"`, path, format)
+			}
+			name := "format-" + format
+			if !c.formats[format] {
+				if c.formats == nil {
+					c.formats = map[string]bool{}
+				}
+				c.formats[format] = true
+				c.add(name, body)
+			}
+			return name, nil
+		}
+		// Any other format is an annotation, as JSON Schema 2020-12 defines
+		// it: the string stays free.
+	}
 	raw, ok := schema["pattern"]
 	if !ok {
 		return "jsonstr", nil
@@ -523,6 +714,29 @@ func (c *compiler) string(schema map[string]any, path string) (string, error) {
 	return name, nil
 }
 
+// number compiles a number. The only bound a grammar states cheaply is
+// "minimum": 0, a number without a minus sign. That also refuses -0, which
+// equals 0: narrower than the schema, never wider.
+func (c *compiler) number(schema map[string]any, path string) (string, error) {
+	raw, ok := schema["minimum"]
+	if !ok {
+		return "jsonnum", nil
+	}
+	if n, isNumber := raw.(json.Number); isNumber {
+		if r, valid := new(big.Rat).SetString(string(n)); valid && r.Sign() == 0 {
+			if !c.formats["jsonnonneg"] {
+				if c.formats == nil {
+					c.formats = map[string]bool{}
+				}
+				c.formats["jsonnonneg"] = true
+				c.add("jsonnonneg", `("0" | [1-9] [0-9]*) ("." [0-9]+)? ([eE] ("+" | "-")? [0-9]+)?`)
+			}
+			return "jsonnonneg", nil
+		}
+	}
+	return "", fmt.Errorf(`schema at %s uses unsupported schema keyword "minimum" on a number: only 0 is supported`, path)
+}
+
 func (c *compiler) integer(schema map[string]any, path string) (string, error) {
 	minimum, hasMin, err := bound(schema, "minimum", true, path)
 	if err != nil {
@@ -531,6 +745,24 @@ func (c *compiler) integer(schema map[string]any, path string) (string, error) {
 	maximum, hasMax, err := bound(schema, "maximum", false, path)
 	if err != nil {
 		return "", err
+	}
+	// Exclusive bounds (the numeric form of draft 6 and later): the smallest
+	// integer above x is floor(x)+1, the largest below it ceil(x)-1.
+	if low, ok, err := bound(schema, "exclusiveMinimum", false, path); err != nil {
+		return "", err
+	} else if ok {
+		low.Add(low, bigOne)
+		if !hasMin || low.Cmp(minimum) > 0 {
+			minimum, hasMin = low, true
+		}
+	}
+	if high, ok, err := bound(schema, "exclusiveMaximum", true, path); err != nil {
+		return "", err
+	} else if ok {
+		high.Sub(high, bigOne)
+		if !hasMax || high.Cmp(maximum) < 0 {
+			maximum, hasMax = high, true
+		}
 	}
 	if !hasMin && !hasMax {
 		return "jsonint", nil
@@ -615,13 +847,81 @@ func (c *compiler) array(schema map[string]any, path string, depth int) (string,
 	if !ok {
 		return "", fmt.Errorf(`schema at %s needs an "items" object schema`, path)
 	}
+	minItems, hasMin, err := count(schema, "minItems", path)
+	if err != nil {
+		return "", err
+	}
+	maxItems, hasMax, err := count(schema, "maxItems", path)
+	if err != nil {
+		return "", err
+	}
+	if hasMin && hasMax && minItems > maxItems {
+		return "", fmt.Errorf(`schema at %s has "minItems" above "maxItems"`, path)
+	}
 	item, err := c.value(items, path+".items", depth+1)
 	if err != nil {
 		return "", err
 	}
 	name := c.fresh("array")
-	c.add(name, join(lit("["), "("+item+` ("," `+item+")*)?", lit("]")))
+	if hasMax && maxItems == 0 {
+		c.add(name, join(lit("["), lit("]")))
+		return name, nil
+	}
+	// The first item, then the rest as ("," item) repeated: at least
+	// minItems-1 more and at most maxItems-1.
+	rest := `("," ` + item + ")"
+	lo := max(minItems-1, 0)
+	switch {
+	case !hasMax && lo == 0:
+		rest += "*"
+	case !hasMax:
+		rest += fmt.Sprintf("{%d,}", lo)
+	case lo == maxItems-1:
+		if lo == 0 {
+			rest = ""
+		} else {
+			rest += fmt.Sprintf("{%d}", lo)
+		}
+	default:
+		rest += fmt.Sprintf("{%d,%d}", lo, maxItems-1)
+	}
+	body := join(item, rest)
+	if minItems == 0 {
+		body = "(" + body + ")?"
+	}
+	c.add(name, join(lit("["), body, lit("]")))
 	return name, nil
+}
+
+// maxCount bounds minItems/maxItems: each count expands into grammar rules.
+const maxCount = 1024
+
+// count reads a non-negative integer keyword.
+func count(schema map[string]any, name, path string) (int, bool, error) {
+	raw, ok := schema[name]
+	if !ok {
+		return 0, false, nil
+	}
+	var n int64
+	var err error
+	switch v := raw.(type) {
+	case json.Number:
+		n, err = v.Int64()
+	case float64:
+		n = int64(v)
+		if float64(n) != v {
+			err = errors.New("not an integer")
+		}
+	default:
+		err = errors.New("not a number")
+	}
+	if err != nil || n < 0 {
+		return 0, false, fmt.Errorf(`schema at %s has a %q that is not a non-negative integer`, path, name)
+	}
+	if n > maxCount {
+		return 0, false, fmt.Errorf(`schema at %s has a %q above %d`, path, name, maxCount)
+	}
+	return int(n), true, nil
 }
 
 func (c *compiler) enum(raw any, path string, types []string) (string, error) {
@@ -635,13 +935,12 @@ func (c *compiler) enum(raw any, path string, types []string) (string, error) {
 	seen := map[string]bool{}
 	var alts []string
 	for _, v := range values {
-		if !scalar(v) {
-			return "", fmt.Errorf(`schema at %s has an "enum" value that is not a string, number, boolean or null`, path)
-		}
+		// A value must satisfy both "enum" and "type", so one outside the
+		// type is unreachable and dropping it is exact.
 		if !matchesTypes(v, types) {
-			return "", fmt.Errorf(`schema at %s has an "enum" value that does not match "type" %v`, path, types)
+			continue
 		}
-		raw, err := marshalLiteral(v)
+		raw, err := canonicalLiteral(v)
 		if err != nil {
 			return "", fmt.Errorf(`schema at %s has an "enum" value that cannot be encoded: %v`, path, err)
 		}
@@ -651,9 +950,54 @@ func (c *compiler) enum(raw any, path string, types []string) (string, error) {
 			alts = append(alts, lit)
 		}
 	}
+	if len(alts) == 0 {
+		return "", fmt.Errorf(`schema at %s has no "enum" value that matches "type" %v`, path, types)
+	}
 	name := c.fresh("enum")
 	c.add(name, strings.Join(alts, " | "))
 	return name, nil
+}
+
+// canonicalLiteral encodes an enum or const value in the canonical form the
+// grammars produce: objects and arrays compact with sorted members, so a
+// structured value is one fixed literal.
+func canonicalLiteral(v any) ([]byte, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		names := make([]string, 0, len(x))
+		for k := range x {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		out := []byte{'{'}
+		for i, k := range names {
+			if i > 0 {
+				out = append(out, ',')
+			}
+			out = appendQuoted(out, k)
+			out = append(out, ':')
+			sub, err := canonicalLiteral(x[k])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub...)
+		}
+		return append(out, '}'), nil
+	case []any:
+		out := []byte{'['}
+		for i, e := range x {
+			if i > 0 {
+				out = append(out, ',')
+			}
+			sub, err := canonicalLiteral(e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, sub...)
+		}
+		return append(out, ']'), nil
+	}
+	return marshalLiteral(v)
 }
 
 // declaredTypes returns the type names beside an enum or const (none means
@@ -707,9 +1051,18 @@ func matchesType(v any, typ string) bool {
 		return ok
 	case "null":
 		return v == nil
-	case "number":
-		_, ok := v.(json.Number)
+	case "object":
+		_, ok := v.(map[string]any)
 		return ok
+	case "array":
+		_, ok := v.([]any)
+		return ok
+	case "number":
+		switch v.(type) {
+		case json.Number, float64:
+			return true
+		}
+		return false
 	case "integer":
 		switch n := v.(type) {
 		case json.Number:
@@ -725,22 +1078,27 @@ func matchesType(v any, typ string) bool {
 var annotations = map[string]bool{
 	"description": true, "title": true, "default": true, "examples": true,
 	"$comment": true, "deprecated": true, "readOnly": true, "writeOnly": true,
-	"$schema": true, "$defs": true, "definitions": true,
+	"$schema": true, "$defs": true, "definitions": true, "$id": true, "$anchor": true,
+	// OpenAPI's discriminator only names the tag property; exclusivity is
+	// checked on the branches themselves (exclusiveBranches).
+	"discriminator": true,
 }
 
 var (
 	objectKeywords = keywords("type", "properties", "required", "additionalProperties")
-	arrayKeywords  = keywords("type", "items")
+	arrayKeywords  = keywords("type", "items", "minItems", "maxItems")
 	// Scalar keywords differ per type: a pattern only constrains strings and
 	// integer bounds are the only numeric range a grammar expresses cheaply.
-	stringKeywords  = keywords("type", "pattern")
-	numberKeywords  = keywords("type")
-	integerKeywords = keywords("type", "minimum", "maximum")
+	stringKeywords  = keywords("type", "pattern", "format")
+	numberKeywords  = keywords("type", "minimum")
+	integerKeywords = keywords("type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 	scalarKeywords  = keywords("type")
 	enumKeywords    = keywords("type", "enum", "const")
 	anyOfKeywords   = keywords("anyOf")
+	oneOfKeywords   = keywords("oneOf")
 	allKeywords     = keywords("type", "properties", "required", "additionalProperties",
-		"items", "enum", "const", "pattern", "anyOf", "minimum", "maximum")
+		"items", "minItems", "maxItems", "enum", "const", "pattern", "format", "anyOf", "oneOf",
+		"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 )
 
 // typeKeywords validates the keywords that can constrain one declared type.

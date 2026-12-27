@@ -23,7 +23,7 @@ func Schema(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("gbnf: %w", err)
 	}
 	c := newCompiler()
-	c.root, c.active = schema, map[string]bool{}
+	c.root, c.active, c.refs = schema, map[string]bool{}, map[string]string{}
 	value, err := c.value(schema, "schema", 0)
 	if err != nil {
 		return "", fmt.Errorf("gbnf: %w", err)

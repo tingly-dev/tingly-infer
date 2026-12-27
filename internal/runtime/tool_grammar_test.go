@@ -200,11 +200,11 @@ func TestForcedToolGrammarNamesOneFunction(t *testing.T) {
 func TestToolGrammarRejectsUnsupportedSchema(t *testing.T) {
 	m, _ := toolModel(t, parisCall)
 	m.NativeGrammar = true
-	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"object","properties":{},"additionalProperties":false}]}}}}}]`)
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"allOf":[{"type":"string"},{"type":"string","pattern":"^a$"}]}}}}}]`)
 	_, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "pick"}},
 		contracts.ChatOptions{Tools: tools, ToolChoice: json.RawMessage(`"required"`), MaxTokens: 32}, nil)
-	if err == nil || !strings.Contains(err.Error(), "anyOf") {
-		t.Fatalf("error %v does not name anyOf", err)
+	if err == nil || !strings.Contains(err.Error(), "allOf") {
+		t.Fatalf("error %v does not name allOf", err)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestToolGrammarRejectsUnsupportedSchema(t *testing.T) {
 func TestAutoToolGrammarRejectsUnsupportedSchema(t *testing.T) {
 	m, _ := toolModel(t, parisCall)
 	m.NativeGrammar = true
-	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}}}}}]`)
+	tools := toolDefs(t, `[{"type":"function","function":{"name":"pick","parameters":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"},{"type":"string","pattern":"^a$"}]}}}}}]`)
 	_, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "pick"}},
 		contracts.ChatOptions{Tools: tools, MaxTokens: 32}, nil)
 	if err == nil || !strings.Contains(err.Error(), "oneOf") {
