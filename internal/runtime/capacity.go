@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
@@ -366,3 +367,55 @@ func ceilDiv(n, d uint64) uint64 {
 }
 
 func mib(bytes uint64) uint64 { return (bytes + 1<<20 - 1) >> 20 }
+
+// WithHostExperts is c with the routed experts of blocks kept in host
+// memory (CPU experts, the expert tier): they leave the device weights,
+// and so every device's share, and join the host weights. With a tensor
+// table only blocks the offload puts on devices count; without one (or
+// with nil blocks, for generic CPU tensor overrides) hostBytes, the rules'
+// total, leaves the file-size weights.
+func (c CapacityEstimate) WithHostExperts(blocks []int, hostBytes uint64) CapacityEstimate {
+	moved := hostBytes
+	if w := c.weights; w != nil && blocks != nil {
+		n := len(w.Blocks)
+		first := 0 // first offloaded block
+		if c.offloadLayers > 0 {
+			first = n - min(max(c.offloadLayers-1, 0), n)
+		}
+		clone := *w
+		clone.Blocks = slices.Clone(w.Blocks)
+		moved = 0
+		for _, b := range blocks {
+			if b >= first && b < n {
+				moved += clone.Blocks[b].Experts
+				clone.Blocks[b].Experts = 0
+			}
+		}
+		c.weights = &clone
+	}
+	moved = min(moved, c.WeightBytes)
+	if moved == 0 {
+		return c
+	}
+	before := c.WeightsMiB
+	c.WeightBytes -= moved
+	c.HostWeightBytes += moved
+	if c.weights != nil {
+		c.WeightsMiB = mib(c.WeightBytes) + mib(c.ProjectorBytes+c.AdapterBytes)
+	} else {
+		c.WeightsMiB -= min(mib(moved), c.WeightsMiB)
+	}
+	c.TotalMiB -= min(before-c.WeightsMiB, c.TotalMiB)
+	return c
+}
+
+// HostTensorBytes is what explicit tensor rules (CPUExperts,
+// TensorOverrides to the CPU) keep in host memory, from the checkpoint's
+// tensor table; zero without rules or when the table cannot be read.
+func HostTensorBytes(path string, o CPUOptions) uint64 {
+	plan, err := planTensors(path, o)
+	if err != nil {
+		return 0
+	}
+	return plan.HostBytes
+}

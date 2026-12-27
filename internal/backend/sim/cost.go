@@ -28,27 +28,54 @@ const (
 // workload is the device-independent cost of one model, from its GGUF
 // header: everything is per token unless noted.
 type workload struct {
-	weights float64 // bytes read per decode step (all layers)
+	weights float64 // dense bytes read per decode step (all layers, not routed experts)
 	flops   float64 // dense FLOPs per token, about 2 x parameters
-	attn    float64 // attention FLOPs per (token, earlier token) pair
-	kv      float64 // KV bytes per cached token, all layers
-	act     float64 // activation bytes crossing a layer boundary
-	// hostExperts are expert bytes the CPU reads per step at hostBW, out
-	// of weights (CPU experts of offloaded layers). Like the rest of the
-	// model they are read whole: the roofline treats MoE as dense.
-	hostExperts, hostBW float64
+	// experts are the routed-expert bytes on the devices (all layers) and
+	// expertFlops the FLOPs one token spends in its routed share of them.
+	// route is expert_used_count / expert_count: a token reads only its
+	// routed experts, a step of T tokens the union touched(T) of theirs.
+	experts, expertFlops, route float64
+	attn                        float64 // attention FLOPs per (token, earlier token) pair
+	kv                          float64 // KV bytes per cached token, all layers
+	act                         float64 // activation bytes crossing a layer boundary
+	// hostExperts are routed-expert bytes of offloaded layers kept in host
+	// memory (CPU experts). The CPU reads the touched share of them at
+	// hostBW and runs hostExpertFlops per token at hostFlops, serially with
+	// the device stage. hostRoute is their routed share (1 for bytes that
+	// are not routed experts, such as generic CPU tensor overrides).
+	hostExperts, hostExpertFlops, hostRoute, hostBW float64
 	// kvHost keeps the KV cache and the attention on the CPU (hostBW,
 	// hostFlops).
 	kvHost    bool
 	hostFlops float64
 }
 
-// hostTime is the CPU's serial share of a step for host-resident experts.
-func (w workload) hostTime() float64 {
+// touched is the share of the experts a step of tokens reads when each
+// token routes to the share route of them independently: 1-(1-route)^T.
+// Dense weights (route 1) are always read whole.
+func touched(route, tokens float64) float64 {
+	if route >= 1 || route <= 0 {
+		return 1
+	}
+	return 1 - math.Pow(1-route, max(tokens, 1))
+}
+
+// read is the bytes a step of tokens reads from the device weights.
+func (w workload) read(tokens float64) float64 {
+	return w.weights + w.experts*touched(w.route, tokens)
+}
+
+// hostTime is the CPU's serial share of a step of tokens for host-resident
+// experts: reading the touched experts or computing the routed ones.
+func (w workload) hostTime(tokens float64) float64 {
 	if w.hostExperts <= 0 || w.hostBW <= 0 {
 		return 0
 	}
-	return w.hostExperts / w.hostBW
+	t := w.hostExperts * touched(w.hostRoute, tokens) / w.hostBW
+	if w.hostFlops > 0 {
+		t = max(t, tokens*w.hostExpertFlops/w.hostFlops)
+	}
+	return t
 }
 
 // bitsPerWeight approximates a GGUF quantization label, defaulting to 8.
@@ -65,17 +92,61 @@ func bitsPerWeight(q string) float64 {
 	return 8
 }
 
+// newWorkload sizes a model. A mixture-of-experts checkpoint (expert_count
+// and expert_used_count in the header, routed-expert tensors in the tensor
+// table) reads and computes only its routed share of the experts per token;
+// a dense one reads every weight.
 func newWorkload(spec model.Spec, fileBytes uint64, kv model.KVType) workload {
-	params := float64(fileBytes) * 8 / bitsPerWeight(spec.Quantization)
+	bpw := bitsPerWeight(spec.Quantization)
+	file := float64(fileBytes)
+	var experts float64
+	route := 1.0
+	if spec.Experts > 0 && spec.ExpertsUsed > 0 && spec.ExpertsUsed < spec.Experts && spec.Weights != nil {
+		for _, b := range spec.Weights.Blocks {
+			experts += float64(b.Experts)
+		}
+		experts = min(experts, file)
+		route = float64(spec.ExpertsUsed) / float64(spec.Experts)
+	}
 	g := spec.KV
 	hidden := float64(g.KVHeads*g.KeyLength) * gqa
 	return workload{
-		weights: float64(fileBytes),
-		flops:   2 * params,
-		attn:    4 * float64(g.Blocks) * hidden,
-		kv:      float64(g.BytesPerToken(kv)),
-		act:     2 * hidden,
+		weights:     file - experts,
+		flops:       2 * (file - experts) * 8 / bpw,
+		experts:     experts,
+		expertFlops: 2 * experts * 8 / bpw * route,
+		route:       route,
+		hostRoute:   1,
+		attn:        4 * float64(g.Blocks) * hidden,
+		kv:          float64(g.BytesPerToken(kv)),
+		act:         2 * hidden,
 	}
+}
+
+// withHost moves hostBytes of the device weights to the CPU (CPU experts):
+// routed experts first, and the rest, if the checkpoint has no routed
+// experts (generic CPU tensor overrides), out of the dense weights.
+func (w workload) withHost(hostBytes, hostBW, hostFlops float64) workload {
+	w.hostBW, w.hostFlops = hostBW, hostFlops
+	if hostBytes <= 0 {
+		return w
+	}
+	if w.experts > 0 {
+		moved := min(hostBytes, w.experts)
+		share := moved / w.experts
+		w.hostExperts, w.hostRoute = moved, w.route
+		w.hostExpertFlops = w.expertFlops * share
+		w.experts -= moved
+		w.expertFlops -= w.hostExpertFlops
+		return w
+	}
+	moved := min(hostBytes, w.weights)
+	share := moved / max(w.weights, 1)
+	w.hostExperts, w.hostRoute = moved, 1
+	w.hostExpertFlops = w.flops * share
+	w.weights -= moved
+	w.flops -= w.hostExpertFlops
+	return w
 }
 
 // segment is the part of the layers one device runs, in pipeline order.
@@ -91,11 +162,15 @@ type segment struct {
 	linkA, linkB string
 	// parallel marks a member of a row/tensor stage: consecutive parallel
 	// segments run at once and the stage costs its slowest member plus
-	// syncs reductions per token over syncBW/syncLt.
-	parallel bool
-	syncs    float64
-	syncBW   float64
-	syncLt   time.Duration
+	// syncs reductions per step. Each reduction moves the step's
+	// activations syncCopies times over syncBW, paying syncLt per copy, plus
+	// syncOverhead for synchronizing the members (see linkSync).
+	parallel     bool
+	syncs        float64
+	syncBW       float64
+	syncLt       time.Duration
+	syncCopies   float64
+	syncOverhead time.Duration
 }
 
 // stages walks segs, folding each run of parallel members into one stage.
@@ -162,14 +237,14 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 		tokens += nf
 		if l.decode {
 			kvRead += w.kv * pf
-			comp += w.flops
+			comp += w.flops + w.expertFlops
 			attn += w.attn * pf
 		} else {
-			comp += nf * w.flops
+			comp += nf * (w.flops + w.expertFlops)
 			attn += w.attn * nf * (pf + nf/2)
 		}
 	}
-	host := w.hostTime()
+	host := w.hostTime(tokens)
 	if w.kvHost {
 		// The KV cache and the attention over it run on the CPU, serially
 		// with the device stage. All of it moves, including the share of
@@ -179,12 +254,13 @@ func (w workload) step(segs []segment, lanes []lane) time.Duration {
 		kvRead, attn = 0, 0
 	}
 	comp += attn
+	weights := w.read(tokens)
 	// Row/tensor members run in parallel and pay their reductions for every
-	// token of the step (stages).
+	// step (stages).
 	return seconds(host + stages(segs, func(s segment) float64 {
-		return max((w.weights+kvRead)*s.frac/s.bw, comp*s.frac/s.flops)
+		return max((weights+kvRead)*s.frac/s.bw, comp*s.frac/s.flops)
 	}, func(s segment) float64 {
-		return s.syncs * (tokens*w.act/s.syncBW + s.syncLt.Seconds())
+		return s.syncs * (s.syncCopies*(tokens*w.act/s.syncBW+s.syncLt.Seconds()) + s.syncOverhead.Seconds())
 	}, func(s segment) float64 {
 		return tokens*w.act/s.linkBW + s.linkLt.Seconds()
 	}))

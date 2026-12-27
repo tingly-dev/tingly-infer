@@ -15,9 +15,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	infer "github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 	"go.yaml.in/yaml/v3"
 )
@@ -27,7 +29,7 @@ import (
 // mac1/MTL0,mac2/MTL0`. Nothing is loaded or allocated.
 func runVDevicePredict(args []string, out io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: tingly-infer vdevice predict <profile|scenario.yaml> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,...|all|cpu] [-split 3,1] [-split-mode layer|row|tensor] [-offload-layers N] [-prompt 512] [-tokens 128] [-node id]")
+		return errors.New("usage: tingly-infer vdevice predict <profile|scenario.yaml> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,...|all|cpu] [-split 3,1] [-split-mode layer|row|tensor] [-offload-layers N] [-cpu-experts N] [-kv-placement host] [-context 4096] [-prompt 512] [-tokens 128] [-node id]")
 	}
 	fs := flag.NewFlagSet("vdevice predict", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -37,6 +39,9 @@ func runVDevicePredict(args []string, out io.Writer) error {
 	splitMode := fs.String("split-mode", "", "llama split over several devices: layer (default), row or tensor")
 	offload := fs.Int("offload-layers", -1, "layers on the devices (-1 all; the rest run on -node's CPU)")
 	node := fs.String("node", "", "node whose CPU runs the remaining layers (default the first)")
+	cpuExperts := fs.Int("cpu-experts", 0, "MoE models: routed experts of -1 all or N blocks in host memory")
+	kvPlacement := fs.String("kv-placement", "", "KV cache placement: device (default) or host")
+	contextLen := fs.Int("context", model.DefaultContext, "context window the fit check sizes the KV for")
 	prompt := fs.Int("prompt", 512, "prompt tokens")
 	tokens := fs.Int("tokens", 128, "generated tokens")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -71,11 +76,19 @@ func runVDevicePredict(args []string, out io.Writer) error {
 			return fmt.Errorf("-split has %d ratios for %d devices", len(ratios), len(names))
 		}
 	}
-	cfg := sim.Config{Sim: s, Node: *node, Devices: names, Shares: make([]uint64, len(names)), Ratios: ratios,
-		Layers: int(spec.KV.Blocks), OffloadLayers: *offload, FileBytes: size, Tag: spec.ID, SplitMode: *splitMode}
+	// The placement serving would load: per-device shares (weights, KV,
+	// workspace), host bytes, CPU experts and host KV, as the Manager's
+	// estimates size them, so predict can check the fit.
+	opts := infer.CPUOptions{OffloadLayers: *offload, Devices: strings.Join(names, ","), Split: *split, SplitMode: *splitMode,
+		CPUExperts: *cpuExperts, KVPlacement: *kvPlacement, Context: *contextLen, Parallel: 1}
 	if len(names) == 0 {
-		cfg.OffloadLayers = 0
+		opts.OffloadLayers, opts.CPUExperts, opts.KVPlacement = 0, 0, ""
 	}
+	cfg, err := runtimepkg.SimConfig(s, *modelPath, spec, opts)
+	if err != nil {
+		return err
+	}
+	cfg.Node = *node // SimConfig applied -split (validated above) to the ratios and shares
 	p, err := sim.Predict(spec, cfg, *prompt, *tokens)
 	if err != nil {
 		return err
@@ -84,6 +97,17 @@ func runVDevicePredict(args []string, out io.Writer) error {
 	fmt.Fprintf(w, "scenario\t%s (simulated)\n", cmp.Or(sc.Name, args[0]))
 	fmt.Fprintf(w, "model\t%s, %s, %d layers, %s\n", spec.ID, spec.Quantization, spec.KV.Blocks, vdevice.Bytes(size))
 	fmt.Fprintf(w, "pipeline\t%s (%s split)\n", strings.Join(p.Devices, " -> "), cmp.Or(*splitMode, "layer"))
+	if cfg.HostExpertBytes > 0 {
+		fmt.Fprintf(w, "host experts\t%s\n", vdevice.Bytes(cfg.HostExpertBytes))
+	}
+	if cfg.KVOnHost {
+		fmt.Fprintf(w, "kv\thost\n")
+	}
+	if p.Fits {
+		fmt.Fprintf(w, "fit\tyes (context %d)\n", *contextLen)
+	} else {
+		fmt.Fprintf(w, "fit\tNO (context %d): %s; timings below assume it loaded\n", *contextLen, strings.Join(p.Misfits, "; "))
+	}
 	fmt.Fprintf(w, "load\t%s\n", p.Load.Round(time.Millisecond))
 	fmt.Fprintf(w, "ttft (%d tokens)\t%s\n", *prompt, p.TTFT.Round(time.Microsecond))
 	fmt.Fprintf(w, "decode\t%.1f tok/s (%s/token)\n", p.DecodeTPS, p.Decode.Round(time.Microsecond))
@@ -128,20 +152,26 @@ func predictDevices(s *vdevice.Sim, node, spec string) ([]string, error) {
 	return strings.Split(spec, ","), nil
 }
 
-// vdeviceModel reads a GGUF's shape and size.
+// vdeviceModel reads a GGUF's shape and size from its header alone: no
+// tokenizer is needed and the weights are neither read nor hashed, so a
+// header-only sparse file of a big model works.
 func vdeviceModel(path string) (model.Spec, uint64, error) {
 	if path == "" {
 		return model.Spec{}, 0, errors.New("-model is required: its GGUF header gives the model's shape")
 	}
-	st, err := os.Stat(path)
+	desc, err := model.Describe(path)
 	if err != nil {
 		return model.Spec{}, 0, err
 	}
-	spec, err := model.Resolve(path, false)
-	if err != nil {
-		return model.Spec{}, 0, err
+	if desc.EmbeddingOnly {
+		return model.Spec{}, 0, errors.New("embedding-only models are not simulated")
 	}
-	return spec, uint64(st.Size()), nil
+	id := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	return model.Spec{
+		Info: model.Info{ID: id, Architecture: desc.Architecture, Quantization: desc.Quantization, Context: desc.Context, MaxContext: desc.Context,
+			Experts: desc.Experts, ExpertsUsed: desc.ExpertsUsed, Hadamard: desc.Hadamard, Sequences: true},
+		KV: desc.KV, Weights: desc.Weights,
+	}, uint64(desc.FileBytes), nil
 }
 
 // runVDeviceCalibrate fits a device's efficiency (and the node's disk speed)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
 // Prediction is what the cost model says one request takes on a placement,
@@ -20,6 +21,11 @@ type Prediction struct {
 	DecodeTPS float64       `json:"decode_tokens_per_second"`
 	// Total is TTFT plus the remaining tokens.
 	Total time.Duration `json:"total"`
+	// Fits reports whether cfg's Shares and HostBytes fit the free memory
+	// of their devices and the node's RAM now; Misfits names each one
+	// that does not. The timings assume the placement loaded anyway.
+	Fits    bool     `json:"fits"`
+	Misfits []string `json:"misfits,omitempty"`
 }
 
 // Predict evaluates the cost model for one request of prompt tokens and an
@@ -40,10 +46,18 @@ func Predict(spec model.Spec, cfg Config, prompt, output int) (Prediction, error
 	if err != nil {
 		return Prediction{}, err
 	}
-	e := &engine{cfg: cfg, work: newWorkload(spec, cfg.FileBytes, cfg.KVType)}
-	e.segs, e.ids = layout(cfg, devices, cpu, topo.Links)
+	e := newEngine(spec, cfg, devices, cpu, topo)
 	segs := e.adjusted()
 	p := Prediction{Devices: e.ids, Load: loadTime(cfg.FileBytes, e.segs, topo, len(devices))}
+	for i, d := range devices {
+		if cfg.Shares[i] > d.FreeBytes {
+			p.Misfits = append(p.Misfits, fmt.Sprintf("%s needs %s, %s free", d.ID, vdevice.Bytes(cfg.Shares[i]), vdevice.Bytes(d.FreeBytes)))
+		}
+	}
+	if cfg.HostBytes > cpu.FreeBytes {
+		p.Misfits = append(p.Misfits, fmt.Sprintf("host memory of %s needs %s, %s free", cpu.Node, vdevice.Bytes(cfg.HostBytes), vdevice.Bytes(cpu.FreeBytes)))
+	}
+	p.Fits = len(p.Misfits) == 0
 	p.TTFT = e.work.prefill(segs, prompt, 0) + e.work.decode(segs, prompt)
 	var sum time.Duration
 	for i := range output {

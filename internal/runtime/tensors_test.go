@@ -309,3 +309,40 @@ func TestPlaceCPUDropsDeviceBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSingleModelSimPlacement: a model opened without a Manager on a
+// simulated machine gets automatic placement too, so a MoE model too big
+// for the card takes the expert tier. Regression: Open loaded every layer
+// on the first simulated card and failed with out of device memory unless
+// -keep-alive routed it through the Manager.
+func TestSingleModelSimPlacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sim := vdevice.MustNew(vdevice.MustProfile("rtx4060-8g-32g"))
+		ref := "test-" + t.Name()
+		unregister, err := vdev.Register(ref, sim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unregister()
+		path := moeGGUF(t, 16, 24<<20, 100<<20) // ~10 GiB, an 8 GiB card
+		spec := simSpec(t)
+		spec.Experts, spec.ExpertsUsed = 64, 8
+		opts := CPUOptions{VDevice: ref, OffloadLayers: -1, Context: 512}
+		ep, err := loadSingle(path, spec, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ep.close()
+		p := ep.placement
+		if p == nil || !p.Auto || p.Level != "offload" || p.CPUExperts <= 0 {
+			t.Fatalf("%+v", p)
+		}
+		// Explicit devices keep the manual placement, which does not fit.
+		manual := opts
+		manual.Devices = "CUDA0"
+		if ep, err := loadSingle(path, spec, manual); err == nil {
+			ep.close()
+			t.Fatal("whole model on the 8 GiB card loaded")
+		}
+	})
+}

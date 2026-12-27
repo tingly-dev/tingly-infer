@@ -33,7 +33,30 @@
 | 2026-12-22 | 本分支 | OCR 轻量化（GLM-OCR）：Jinja 沙箱通用支持 `macro`（64 层深度预算）与字面量哨兵前缀；新增 `glm-ocr`（Q8_0 + Q8_0 投影，MIT）并设为 OCR 默认；同套件 8/8、63 s / 1.6 GiB（Qwen3 64 s / 2.7 GiB，3B 131 s / 4.4 GiB） |
 | 2026-12-26 | 本分支 | 逐层设备需求：GGUF 张量表逐层权重、输出头与输入层，按 llama.cpp 层分配求部分卸载深度与多卡份额；本地 4 个 GGUF 张量字节与文件数据段一致 |
 | 2026-12-26 | 本分支 | vdevice V4：多机故障（node-leave/join、partition）、跨节点流水线、`vdevice predict` 与 `vdevice calibrate`；M2 Max CPU 基线校准后解码误差 0%、TTFT −18%..0% |
+| 2026-12-27 | 本分支 | 多卡模拟与 plan 修正：MoE 只读路由专家、PCIe 归约经主机中转、plan 逐卡行扣主机专家、`vdevice predict` 显存检查与专家/KV 参数、单 GGUF 在 vdevice 上自动放置、`mac-m2max-32g`（含拟合 disk） |
 
+
+## 2026-12-27 · 多卡模拟与 plan 修正
+
+**目的**　修正结果报告（项目输出 `infer/multi-gpu-results.md` §4）发现的模拟器与 `plan` 问题。设计见 [vdevice §6.3](.design/vdevice.md) 与 [multi-gpu §7](.design/multi-gpu.md)。
+
+**模拟器代价模型**（均为模型数字，不是实测；`go test ./internal/backend/sim -run 'TestTensorSplitCost|TestMoEReadsRoutedExperts' -v`）：
+
+| 场景 | 修正前 | 修正后 |
+| --- | --- | --- |
+| tensor/layer 单流解码，7B 级 Q4，PCIe（2×4090） | 1.7–1.9× | 1.09× |
+| 同上，NVLink（2×3090） | 1.7–1.9× | 1.80× |
+| tensor/layer，32B 级 Q4，PCIe / NVLink | 1.7–1.9× / 同 | 1.37× / 1.89× |
+| 30B-A3B 形状（128 选 8）在 4090 上解码 | ≈ 稠密（~37 tok/s） | 282 tok/s（同尺寸稠密 38） |
+| 同一形状在 4060 8 GB：专家档 / 部分卸载 17 层 / 纯 CPU | 专家档最慢 | 34.2 / 26.6 / 19.6 tok/s |
+
+PCIe 每次归约按两次经主机拷贝加 30 µs 同步、NVLink 一次拷贝加 4 µs **[推断]**，等真机 row/tensor 数据再校准。
+
+**plan**　逐卡行与 fits 结论扣除主机上的专家（专家档与显式 `-cpu-experts`），`placement.host_mib` 在所有档位都含嵌入层、主机专家与主机 KV；修正前 30B-A3B 在 `rtx4060-8g-32g` 上报整个模型 18 GB 在卡上、`does not fit`。
+
+**profile**　用户的 M2 Max 是 32 GB（MLX 报告 `ram_bytes` 34359738368），`mac-m2max-64g` 改名 `mac-m2max-32g`，Metal 可用 21.3 GiB，加入 `vdevice calibrate` 拟合的 `disk: 154MB/s`：加载预测 4387.7 ms 对实测中位 4397.6 ms（修正前 337.9 ms，−92%）。这个 disk 值是一次冷、一次热 Open 的中位数折算，包含 Open 的全部开销。
+
+**验证**　`CGO_ENABLED=0 go run ./script/check all`、交叉构建、`CGO_ENABLED=1 go test -race` 相关包；每项修正都有回归测试（`TestTensorSplitCost`、`TestMoEReadsRoutedExperts`、`TestPlanHostExperts`、`TestVDevicePredictFit`、`TestSingleModelSimPlacement`），vdevice 金样随 profile 改名重新生成。
 
 ## 2026-12-26 · vdevice 校准与多机（V4）
 

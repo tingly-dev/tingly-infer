@@ -46,7 +46,7 @@ func TestVDeviceCalibrationPieces(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := calibrationFromReport(rep, "x/report.json")
-	c.Scenario = "mac-m2max-64g"
+	c.Scenario = "mac-m2max-32g"
 	if err := c.Validate(); err != nil || c.Device != "" || c.Source != "report.json" || len(c.Measurements) != 5 || c.Measurements[0].Kind != vdevice.MeasureDecode {
 		t.Fatalf("%+v %v", c, err)
 	}
@@ -108,7 +108,7 @@ func TestVDeviceModelCommands(t *testing.T) {
 	}
 	out.Reset()
 	derived := filepath.Join(t.TempDir(), "cal.yaml")
-	err := runVDevice([]string{"calibrate", "-from", filepath.Join("..", "..", "eval", "perf", "qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json"), "-scenario", "mac-m2max-64g", "-model", path, "-out", derived}, &out)
+	err := runVDevice([]string{"calibrate", "-from", filepath.Join("..", "..", "eval", "perf", "qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json"), "-scenario", "mac-m2max-32g", "-model", path, "-out", derived}, &out)
 	if err != nil || !strings.Contains(out.String(), "decode 37") {
 		t.Fatal(out.String(), err)
 	}

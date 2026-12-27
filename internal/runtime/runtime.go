@@ -14,6 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/observe"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
 	"github.com/tingly-dev/tingly-infer/internal/server"
 )
@@ -117,11 +118,39 @@ func open(path string, opts CPUOptions, pinned bool) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	ep, err := loadEndpoint(path, spec, opts)
+	ep, err := loadSingle(path, spec, opts)
 	if err != nil {
 		return nil, err
 	}
 	return &Runtime{id: spec.ID, ep: ep, iso: opts.Isolation}, nil
+}
+
+// loadSingle loads one model opened without a Manager. On a simulated
+// machine it first resolves automatic placement, as the Manager would.
+func loadSingle(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
+	var err error
+	var chosen *placement.Placement
+	if opts.VDevice != "" && autoPlacement(opts) {
+		// A simulated machine exists to exercise automatic placement: place
+		// a single model as the Manager would (expert tier, several cards,
+		// partial offload) instead of loading every layer on the first card.
+		if opts, chosen, err = simPlace(path, spec, opts); err != nil {
+			return nil, err
+		}
+	}
+	ep, err := loadEndpoint(path, spec, opts)
+	if err != nil {
+		return nil, err
+	}
+	if chosen != nil {
+		if ep.placement == nil && chosen.Level == placement.LevelCPU {
+			ep.placement = &PlacementStatus{Devices: []DevicePlacement{}}
+		}
+		if ep.placement != nil {
+			ep.placement.Auto, ep.placement.Level, ep.placement.Reason = true, string(chosen.Level), chosen.Reason
+		}
+	}
+	return ep, nil
 }
 
 func loadEndpoint(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {

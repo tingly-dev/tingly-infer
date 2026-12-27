@@ -1,0 +1,29 @@
+# The Apple M2 Max machine of the committed eval-perf baselines
+# (eval/perf/*apple-m2-max*): the MLX reports record 32 GiB of RAM
+# (hardware.ram_bytes 34359738368). Metal's recommended working set on a
+# 32 GB Mac is about two thirds of unified memory (21.3 GiB).
+name: mac-m2max-32g
+description: Mac with M2 Max, 32 GB unified memory
+nodes:
+  - os: darwin
+    arch: arm64
+    ram: 32GiB
+    ramReserved: 4GiB
+    memBandwidth: 400GB/s
+    tflops: 4 # CPU, dense FP16 [inferred]
+    # Fitted by `tingly-infer vdevice calibrate` to the llama.cpp b13368 CPU
+    # baseline eval/perf/qwen2.5-0.5b.apple-m2-max-llama-b13368-8t.json
+    # (decode 0%, TTFT 130 0%, TTFT 1024 -11%, load 0% after the fit;
+    # HISTORY.md). The disk figure is the report's median Open time (one cold
+    # and one warm run) over the file size, so it stands for everything a
+    # load does, not raw SSD speed.
+    cpuEfficiency: {memory: 0.237, compute: 0.552}
+    disk: 154MB/s
+    devices:
+      - name: MTL0
+        backend: Metal
+        kind: unified
+        description: Apple M2 Max
+        memory: 21845MiB
+        memBandwidth: 400GB/s
+        tflops: 13.6
