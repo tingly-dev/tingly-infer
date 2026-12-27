@@ -12,6 +12,7 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 
 | 目标 | 位置 | 输入与检查 |
 |---|---|---|
+| `FuzzParse` | [gguf](../gguf/fuzz_test.go) | 任意字节经 `gguf.Parse`：只能返回结果或 `ErrFormat`/`ErrHeaderTooLarge`；接受的头重新编码后必须解析出相同的键、值与张量表，`Keep` 跳过值不改变是否接受 |
 | `FuzzParseHeader` | [internal/model](../internal/model/fuzz_test.go) | 任意 GGUF 头字节（≤32 MiB）经 `parse` 识别，即 Resolve/Inspect 的同一路径。接受时必须有架构、上下文长度和分词器 |
 | `FuzzSegments` | [internal/template](../internal/template/fuzz_test.go) | 固定模板加恶意消息内容。用户文本不能变成控制段，各段拼接后与真实渲染一致 |
 | `FuzzCompile` | 同上 | 模板源码本身视为半可信输入（GGUF 元数据、覆盖文件），编译和渲染只能返回错误 |
@@ -54,13 +55,14 @@ Infer 的解析器会读到来自外部的数据：下载的 GGUF、其中嵌入
 
 - 用 `*` 做字符串重复或数值乘法的模板会被拒绝。常见聊天模板不用乘法，已知格式在编译 Jinja 之前就由 GoInfer 检测接管。确实需要乘法的模型可以改用 llama.cpp 内置模板（`-llama-template`）或 raw 模式。
 - gonja 的求值器无法挂钩，因此单个表达式仍能拼出最多 257 份不超过 `MaxBytes` 的值，`list.append` 和对很多条消息的嵌套循环也只受渲染输出和 range 预算间接约束。这种病态模板仍可能占用较多内存或 CPU，但已不能从几个字节放大到耗尽内存。模板来自运维选择的文件，严格模式（`-pinned-only`）只接受内置摘要。彻底解决需要给求值器加步数和大小预算，这超出本次范围。
-- GGUF 解析依赖上游 aikit 和 goinfer tokenizer。本次模糊测试没有在其中发现崩溃。
+- GGUF 头由自持 [gguf](../gguf/doc.go) 包解析（取代 aikit `gguf`，2026-12-27）；`FuzzParse` 首次运行 45 秒约 1080 万次执行无失败。分词器加载仍有独立的 GGUF 流式读取（`tokenizer/gguf.go`）。
 
 ## 运行方法
 
 Go 一次只能对一个包里的一个目标做模糊测试：
 
 ```sh
+go test ./gguf -run '^$' -fuzz '^FuzzParse$' -fuzztime 3m
 go test ./internal/model -run '^$' -fuzz '^FuzzParseHeader$' -fuzztime 3m
 go test ./internal/template -run '^$' -fuzz '^FuzzCompile$' -fuzztime 3m
 go test ./internal/generation -run '^$' -fuzz '^FuzzToolOutput$' -fuzztime 3m

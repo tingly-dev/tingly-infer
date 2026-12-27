@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/townsendmerino/aikit/v2/gguf"
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // maxModelHeaderBytes bounds the prefix read to detect a model kind, matching
@@ -79,12 +79,11 @@ func detectImageModelPath(path string) bool {
 				return false
 			}
 		}
-		g, err := gguf.OpenGGUFBytes(buf)
+		g, err := gguf.Parse(buf)
 		if err != nil {
 			return false
 		}
-		defer g.Close()
-		arch, _ := g.Str("general.architecture")
+		arch, _ := g.String("general.architecture")
 		arch = strings.ToLower(strings.TrimSpace(arch))
 		if arch == "" {
 			return true

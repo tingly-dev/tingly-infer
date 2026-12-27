@@ -2,6 +2,8 @@
 
 模型选择集中在 [internal/model](../internal/model/inspect.go)。TB 决定身份、别名和协议，Infer 决定如何解释权重、渲染对话、开放能力，计算后端负责加载并运行模型图。
 
+GGUF 头统一由公共包 [gguf](../gguf/doc.go) 读取（2026-12-27 取代 aikit `gguf`）：Resolve/Describe/投影/LoRA 适配器检查解析已读入的 32 MiB 有界头部，放置用的 `TensorSizes` 用 `gguf.Open` 只读文件头并跳过元数据值（不再 mmap 整个文件）。与 aikit v2.2.1 的对拍（`gguf/aikit_equiv_test.go`，`TINGLY_GGUF_FILES` 指向文件或目录）覆盖本机 15 个真实 GGUF（Qwen2.5 0.5B Q8_0/Q4_K_M、Qwen3 0.6B、SmolLM2 Q8_0/Q4_K_M、bge-small、Qwen2.5 LoRA、SmolVLM 与 mmproj、Qwen2.5-VL-3B 与 mmproj、LFM2-Audio 与 mmproj、SD-Turbo、SDXL-Turbo）：元数据键与值、张量名、形状和存储字节全部一致，且各文件张量按对齐首尾相接、正好结束于文件末尾；`Describe`、`Resolve`（Info、KV 几何、Weights、分词器）、`ResolveProjector` 与 `TensorSizes` 在替换前后输出逐字相同。分卷 GGUF 仍按 `split.count` 拒绝。新读取器比旧路径严格，只拒绝 llama.cpp b13368 `gguf_init` 同样拒绝的文件：重复键或张量名、非 u32 或非 2 的幂的 `general.alignment`、超过 4 维、元素数超过 int64；已知类型的最内维不是整块时不计算字节（旧 `ReadWeights` 只要求总元素数整块）。
+
 ```mermaid
 flowchart LR
   F[可信 GGUF] --> H[完整 SHA-256 与有界头部]

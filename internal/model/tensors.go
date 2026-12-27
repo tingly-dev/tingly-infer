@@ -1,13 +1,16 @@
 package model
 
 import (
-	"encoding/binary"
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/tingly-dev/tingly-infer/gguf"
 )
 
 // Weights summarises a GGUF tensor table for device planning. Sizes are the
@@ -101,21 +104,10 @@ func (w *Weights) LayeredBytes(n int) uint64 {
 	return total
 }
 
-// ggmlTypeSize maps enum ggml_type (llama/headers/ggml.h, b13368) to elements
-// and bytes per block. Types missing here are sized from the gap to the next
-// tensor's offset.
-var ggmlTypeSize = map[uint32][2]uint64{
-	0: {1, 4}, 1: {1, 2}, 2: {32, 18}, 3: {32, 20}, 6: {32, 22}, 7: {32, 24}, 8: {32, 34}, 9: {32, 36},
-	10: {256, 84}, 11: {256, 110}, 12: {256, 144}, 13: {256, 176}, 14: {256, 210}, 15: {256, 292},
-	16: {256, 66}, 17: {256, 74}, 18: {256, 98}, 19: {256, 50}, 20: {32, 18}, 21: {256, 110}, 22: {256, 82},
-	23: {256, 136}, 24: {1, 1}, 25: {1, 2}, 26: {1, 4}, 27: {1, 8}, 28: {1, 8}, 29: {256, 56}, 30: {1, 2},
-	34: {256, 54}, 35: {256, 66}, 39: {32, 17}, 40: {64, 36}, 43: {1, 1},
-}
-
 type tensorInfo struct {
 	name   string
 	dims   []uint64
-	typ    uint32
+	typ    gguf.Type
 	offset uint64
 	size   uint64 // zero until resolved
 }
@@ -127,61 +119,23 @@ var errTensorTable = errors.New("GGUF tensor table")
 // data. fileSize is the whole file's size and sizes the last tensor when its
 // type is unknown; zero means unknown. arch selects the FFN width key.
 func ReadWeights(header []byte, fileSize uint64, arch string) (*Weights, error) {
-	r := ggufReader{b: header}
-	if r.u32() != 0x46554747 {
-		return nil, fmt.Errorf("%w: bad magic", errTensorTable)
+	ffKey, headsKey := arch+".feed_forward_length", arch+".attention.head_count"
+	g, err := gguf.Read(bytes.NewReader(header), int64(len(header)), gguf.Options{
+		Limit: int64(len(header)),
+		Keep:  func(k string) bool { return k == ffKey || k == headsKey },
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errTensorTable, err)
 	}
-	if v := r.u32(); v != 2 && v != 3 {
-		return nil, fmt.Errorf("%w: unsupported version %d", errTensorTable, v)
+	// Per-layer widths are arrays: keep the widest layer.
+	w := &Weights{FeedForward: maxUint(g.Metadata[ffKey]), Heads: maxUint(g.Metadata[headsKey])}
+	tensors := make([]tensorInfo, len(g.Tensors))
+	for i, t := range g.Tensors {
+		tensors[i] = tensorInfo{name: t.Name, dims: t.Dims, typ: t.Type, offset: t.Offset}
 	}
-	nt, nkv := r.u64(), r.u64()
-	if r.err != nil || nt > uint64(len(header))/24 || nkv > uint64(len(header))/12 {
-		return nil, fmt.Errorf("%w: counts exceed header", errTensorTable)
-	}
-	align := uint64(32)
-	var ff, heads uint64
-	for i := uint64(0); i < nkv && r.err == nil; i++ {
-		key := r.str()
-		typ := r.u32()
-		switch {
-		case key == "general.alignment" && typ == 4:
-			align = uint64(r.u32())
-		case (key == arch+".feed_forward_length" || key == arch+".attention.head_count") && typ <= 12 && typ != 8 && typ != 7:
-			// Per-layer widths are arrays: keep the widest layer.
-			v := r.maxUint(typ)
-			if strings.HasSuffix(key, "head_count") {
-				heads = v
-			} else {
-				ff = v
-			}
-		default:
-			r.skip(typ, 0)
-		}
-	}
-	if align == 0 || align > 1<<20 {
-		return nil, fmt.Errorf("%w: invalid alignment %d", errTensorTable, align)
-	}
-	tensors := make([]tensorInfo, 0, nt)
-	for i := uint64(0); i < nt && r.err == nil; i++ {
-		t := tensorInfo{name: r.str()}
-		nd := r.u32()
-		if nd > 8 {
-			return nil, fmt.Errorf("%w: tensor %q has %d dims", errTensorTable, t.name, nd)
-		}
-		for range nd {
-			t.dims = append(t.dims, r.u64())
-		}
-		t.typ, t.offset = r.u32(), r.u64()
-		tensors = append(tensors, t)
-	}
-	if r.err != nil {
-		return nil, fmt.Errorf("%w: %v", errTensorTable, r.err)
-	}
-	start := (uint64(r.p) + align - 1) / align * align
-	if err := sizeTensors(tensors, fileSize, start); err != nil {
+	if err := sizeTensors(tensors, fileSize, g.DataOffset); err != nil {
 		return nil, err
 	}
-	w := &Weights{FeedForward: ff, Heads: heads}
 	tied := true
 	for _, t := range tensors {
 		switch {
@@ -254,21 +208,16 @@ func sizeTensors(ts []tensorInfo, fileSize, dataStart uint64) error {
 	})
 	for k, i := range order {
 		t := &ts[i]
-		if bs, ok := ggmlTypeSize[t.typ]; ok {
-			n := uint64(1)
-			for _, d := range t.dims {
-				if d != 0 && n > math.MaxUint64/d {
-					return fmt.Errorf("%w: tensor %q overflows", errTensorTable, t.name)
-				}
-				n *= d
+		if _, _, known := t.typ.Layout(); known {
+			ti := gguf.TensorInfo{Type: t.typ, Dims: t.dims}
+			size, ok := ti.Bytes()
+			if !ok {
+				return fmt.Errorf("%w: tensor %q (%s) is not a whole number of blocks", errTensorTable, t.name, t.typ)
 			}
-			if n%bs[0] != 0 {
-				return fmt.Errorf("%w: tensor %q has %d elements, not a multiple of %d", errTensorTable, t.name, n, bs[0])
-			}
-			t.size = n / bs[0] * bs[1]
-			if t.size > 1<<50 {
+			if size > 1<<50 {
 				return fmt.Errorf("%w: tensor %q is too large", errTensorTable, t.name)
 			}
+			t.size = size
 			continue
 		}
 		end := uint64(0)
@@ -285,117 +234,40 @@ func sizeTensors(ts []tensorInfo, fileSize, dataStart uint64) error {
 	return nil
 }
 
-type ggufReader struct {
-	b   []byte
-	p   int
-	err error
-}
-
-func (r *ggufReader) need(n uint64) []byte {
-	if r.err != nil {
-		return nil
+// maxUint reads an integer metadata value, or the largest element of a
+// numeric array; floats truncate, negative values and other types read as 0.
+func maxUint(v any) uint64 {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return 0
 	}
-	if n > uint64(len(r.b)-r.p) {
-		r.err = errors.New("header truncated")
-		return nil
+	if rv.Kind() == reflect.Slice {
+		var m uint64
+		for i := range rv.Len() {
+			m = max(m, maxUint(rv.Index(i).Interface()))
+		}
+		return m
 	}
-	s := r.b[r.p : r.p+int(n)]
-	r.p += int(n)
-	return s
-}
-
-func (r *ggufReader) u32() uint32 {
-	if s := r.need(4); s != nil {
-		return binary.LittleEndian.Uint32(s)
+	switch rv.Kind() {
+	case reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return rv.Uint()
+	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return uint64(max(rv.Int(), 0))
+	case reflect.Float32, reflect.Float64:
+		if f := rv.Float(); f > 0 && f < math.MaxUint64 {
+			return uint64(f)
+		}
 	}
 	return 0
 }
 
-func (r *ggufReader) u64() uint64 {
-	if s := r.need(8); s != nil {
-		return binary.LittleEndian.Uint64(s)
-	}
-	return 0
+// tensorDims returns a tensor's dimensions (GGUF order) when present.
+func tensorDims(g *gguf.File, name string) ([]uint64, bool) {
+	t, ok := g.Tensor(name)
+	return t.Dims, ok
 }
 
-func (r *ggufReader) str() string { return string(r.need(r.u64())) }
-
-// scalar sizes of GGUF metadata value types; 8 (string) and 9 (array) vary.
-var ggufScalar = [13]uint64{1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8}
-
-// uint reads an integer metadata value of type typ (floats truncate).
-func (r *ggufReader) uint(typ uint32) uint64 {
-	s := r.need(ggufScalar[typ])
-	if s == nil {
-		return 0
-	}
-	switch len(s) {
-	case 1:
-		return uint64(s[0])
-	case 2:
-		return uint64(binary.LittleEndian.Uint16(s))
-	case 4:
-		v := binary.LittleEndian.Uint32(s)
-		if typ == 6 {
-			return uint64(math.Float32frombits(v))
-		}
-		return uint64(v)
-	}
-	v := binary.LittleEndian.Uint64(s)
-	if typ == 12 {
-		return uint64(math.Float64frombits(v))
-	}
-	return v
-}
-
-// maxUint reads an integer scalar, or the largest element of a numeric
-// array, of metadata type typ. Other arrays are skipped and read as zero.
-func (r *ggufReader) maxUint(typ uint32) uint64 {
-	if typ != 9 {
-		return r.uint(typ)
-	}
-	start := r.p
-	et, n := r.u32(), r.u64()
-	if r.err != nil {
-		return 0
-	}
-	if et >= 13 || et == 7 || ggufScalar[et] == 0 || n > uint64(len(r.b)) {
-		r.p = start
-		r.skip(9, 0)
-		return 0
-	}
-	var v uint64
-	for i := uint64(0); i < n && r.err == nil; i++ {
-		v = max(v, r.uint(et))
-	}
-	return v
-}
-
-func (r *ggufReader) skip(typ uint32, depth int) {
-	switch {
-	case r.err != nil:
-	case typ == 8:
-		r.need(r.u64())
-	case typ == 9:
-		if depth > 4 {
-			r.err = errors.New("nested arrays too deep")
-			return
-		}
-		et, n := r.u32(), r.u64()
-		if et < 13 && ggufScalar[et] > 0 {
-			if n > uint64(len(r.b)) {
-				r.err = errors.New("header truncated")
-				return
-			}
-			r.need(n * ggufScalar[et])
-			return
-		}
-		for i := uint64(0); i < n && r.err == nil; i++ {
-			r.skip(et, depth+1)
-		}
-	case typ < 13:
-		r.need(ggufScalar[typ])
-	default:
-		r.err = fmt.Errorf("unknown metadata type %d", typ)
-	}
+func hasTensor(g *gguf.File, name string) bool {
+	_, ok := g.Tensor(name)
+	return ok
 }

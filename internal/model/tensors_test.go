@@ -66,11 +66,11 @@ func TestReadWeightsClassifies(t *testing.T) {
 		{"blk.0.attn_q.weight", []uint64{64, 64}, 1},
 		{"blk.0.attn_norm.weight", []uint64{64}, 0},
 		{"blk.0.ffn_up.weight", []uint64{64, 128}, 1},
-		{"blk.1.ffn_up_exps.weight", []uint64{64, 128, 4}, 12}, // Q4_K: 32768/256*144
+		{"blk.1.ffn_up_exps.weight", []uint64{256, 32, 4}, 12}, // Q4_K: 32768/256*144
 		{"blk.1.ffn_gate_inp.weight", []uint64{64, 4}, 0},
 		{"blk.1.ffn_up_shexp.weight", []uint64{64, 128}, 1},
 		{"rope_freqs.weight", []uint64{32}, 0},
-		{"blk.1.attn_k.weight", []uint64{100}, 41}, // unknown size: offset gap
+		{"blk.1.attn_k.weight", []uint64{100}, 200}, // unknown size: offset gap
 	}
 	sizes := []uint64{68000, 256, 8192, 256, 16384, 18432, 1024, 16384, 128, 77}
 	h := tensorGGUF(t, "qwen2", map[string]uint32{"qwen2.feed_forward_length": 128, "qwen2.attention.head_count": 8}, ts, sizes)
@@ -145,23 +145,17 @@ func TestReadWeightsReal(t *testing.T) {
 }
 
 func TestMaxUintArray(t *testing.T) {
-	enc := func(vs ...any) []byte {
-		var b bytes.Buffer
-		for _, v := range vs {
-			if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return b.Bytes()
-	}
 	// A per-layer feed_forward_length array reads as its widest layer.
-	r := ggufReader{b: enc(uint32(4), uint64(3), uint32(8192), uint32(14336), uint32(4096), uint32(7))}
-	if v := r.maxUint(9); v != 14336 || r.err != nil || r.u32() != 7 {
-		t.Fatal(v, r.err)
+	if v := maxUint([]uint32{8192, 14336, 4096}); v != 14336 {
+		t.Fatal(v)
 	}
-	// A string array is skipped and reads as zero.
-	r = ggufReader{b: enc(uint32(8), uint64(1), uint64(2), []byte("ab"), uint32(7))}
-	if v := r.maxUint(9); v != 0 || r.err != nil || r.u32() != 7 {
-		t.Fatal(v, r.err)
+	// A string array, a negative value or a missing key reads as zero.
+	for _, v := range []any{[]string{"ab"}, int32(-1), nil} {
+		if got := maxUint(v); got != 0 {
+			t.Fatalf("maxUint(%#v) = %d", v, got)
+		}
+	}
+	if v := maxUint(float32(11.7)); v != 11 {
+		t.Fatal(v)
 	}
 }

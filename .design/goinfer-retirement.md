@@ -38,6 +38,8 @@ A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 
 
 **D 进展（2026-12-27）**：已完成。生产路径（model、generation、template、sim、llamacpp）此前已改用自持 `tokenizer`（编码、`EncodeSegments` 控制段隔离、`NewStream` 流式解码、特殊/新增 token），最后一个直接 import 是 tokenizer bench 的 `goinfer` 对照后端，已删除。删除前在 Qwen2.5-0.5B 与 Qwen3-0.6B Q8_0 上，goinfer 与自持分词器 23/23 语料用例的编码 id 与解码文本摘要一致（SmolLM2 goinfer 拒绝）。剩下的传递依赖只有 `goinfer/chat` 的 `chat.Segment` 类型别名，随 E 一起消失，见[模型分词一致性](models.md#分词一致性)。
 
+**C 进展（2026-12-27）**：生产代码已不再 import aikit。新增公共包 [gguf](../gguf/doc.go)（只依赖标准库）：全部元数据类型含嵌套数组、张量表与 b13368 全部 ggml 类型的存储字节、有界的只读头部解析、`FuzzParse`；model、runtime/image、eval/imagemodel、llamacpp LoRA 检查和放置用的 `TensorSizes` 都已改用它，`model.ReadWeights` 删掉了私有读取器。与 aikit 的对拍覆盖本机 15 个真实 GGUF，元数据与张量表全部一致，见[模型](models.md)。`gguf/aikit_equiv_test.go` 是仓库里最后一个 aikit import，G 删依赖时一并删除。goinfer `pull` 确认未被 import，无需替换。分词器的 GGUF 流式读取（`tokenizer/gguf.go`）改用 `gguf` 包另开 PR。
+
 ## 代价与验证
 
 - 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。
