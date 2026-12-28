@@ -436,3 +436,62 @@ func TestConsoleIsCompact(t *testing.T) {
 		t.Errorf("final summary:\n%s", text)
 	}
 }
+
+func TestEvalBreachNeedsExplanation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "eval.json")
+	// A known miss plus a hard-check breach: the breach is not explained.
+	body := `{"suites":[{"suite":"json","cases":[{"id":"json-bool","status":"fail"}],
+		"comparison":{"ok":false,"breaches":["hard checks 4/4 -> 3/4"],"cases":[]}}]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(p, s)
+	if s.Status != StatusFail {
+		t.Fatalf("hard-check breach hidden as %+v", s)
+	}
+	// Only fingerprint notes and a non-zero exit: not downgraded to known.
+	body = `{"suites":[{"suite":"smoke","cases":[{"id":"a","status":"pass"}],"fingerprint_warnings":["fingerprint os mismatch: baseline linux, current darwin"],"comparison":{"ok":true}}]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s = &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(p, s)
+	if s.Status != StatusFail {
+		t.Fatalf("unexplained exit downgraded: %+v", s)
+	}
+}
+
+func TestGoTestBuildFailureAndCumulativeStatus(t *testing.T) {
+	calls := 0
+	e := &Env{LogDir: t.TempDir(), Exec: func(context.Context, string, []string, string, []string) (string, int, error) {
+		calls++
+		if calls == 1 {
+			return `{"ImportPath":"x/setup","Action":"build-output","Output":"setup/a.go:3:2: undefined: Foo\n"}
+{"ImportPath":"x/setup","Action":"build-fail"}
+{"Action":"fail","Package":"x/setup"}
+`, 1, nil
+		}
+		return goTestJSON("pkg", "TestA", "pass", ""), 0, nil
+	}}
+	s := &Step{ID: "b"}
+	e.goTest(context.Background(), s, "./setup")
+	e.goTest(context.Background(), s, "./other")
+	if s.Status != StatusFail || !strings.Contains(s.Reason, "build or package failure") || !slices.ContainsFunc(s.Excerpt, func(l string) bool { return strings.Contains(l, "undefined: Foo") }) {
+		t.Fatalf("build failure: %+v", s)
+	}
+	calls = 0
+	e.Exec = func(context.Context, string, []string, string, []string) (string, int, error) {
+		calls++
+		if calls == 1 {
+			return goTestJSON("pkg", "TestA", "skip", "    a_test.go:1: no model"), 0, nil
+		}
+		return goTestJSON("pkg", "TestB", "pass", ""), 0, nil
+	}
+	s = &Step{ID: "c"}
+	e.goTest(context.Background(), s, "./a")
+	e.goTest(context.Background(), s, "./b")
+	if s.Status != StatusPass || s.Reason != "" {
+		t.Fatalf("all-skipped then pass: %+v", s)
+	}
+}

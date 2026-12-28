@@ -329,13 +329,13 @@ func (e *Env) cmd(ctx context.Context, s *Step, argv []string, keep *regexp.Rege
 
 // testEvent is one line of `go test -json`.
 type testEvent struct {
-	Action, Package, Test, Output string
+	Action, Package, Test, Output, ImportPath string
 }
 
 // testCounts accumulates go test results across invocations of one step.
 type testCounts struct {
-	pass, fail, skip, pkgOK, pkgFail int
-	skipReason                       string
+	pass, fail, skip, pkgOK, pkgFail, buildFail int
+	skipReason                                  string
 }
 
 // goTest runs `go test -count=1 -json`: nothing is streamed, the readable
@@ -344,6 +344,11 @@ type testCounts struct {
 // all-skipped run into an unexpected skip.
 func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 	argv := append([]string{"go", "test", "-count=1", "-json"}, args...)
+	if streamTo != nil { // -v: stream readable text, not JSON events
+		prev := streamTo
+		streamTo = &jsonText{w: prev}
+		defer func() { streamTo = prev }()
+	}
 	if s.Command == "" {
 		s.Command = displayCommand(e.Root, argv)
 	} else {
@@ -359,6 +364,7 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 	var text strings.Builder
 	var problems []string
 	testOut := map[string][]string{}
+	pkgOut := map[string][]string{}
 	for _, line := range splitLines(out) {
 		var ev testEvent
 		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &ev) != nil {
@@ -371,16 +377,32 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 		}
 		key := ev.Package + " " + ev.Test
 		switch ev.Action {
+		case "build-output":
+			text.WriteString(ev.Output)
+			if t := strings.TrimSpace(ev.Output); t != "" {
+				problems = append(problems, t)
+			}
+		case "build-fail":
+			c.buildFail++
+			problems = append(problems, "build failed: "+ev.ImportPath)
 		case "output":
 			text.WriteString(ev.Output)
 			if ev.Test != "" {
 				testOut[key] = append(testOut[key], strings.TrimRight(ev.Output, "\n"))
+			} else {
+				pkgOut[ev.Package] = append(pkgOut[ev.Package], strings.TrimRight(ev.Output, "\n"))
 			}
 		case "pass", "fail", "skip":
 			if ev.Test == "" {
 				if ev.Action == "fail" {
 					c.pkgFail++
 					problems = append(problems, "FAIL "+ev.Package)
+					// Package-level output: panics, TestMain and setup errors.
+					for _, l := range pkgOut[ev.Package] {
+						if t := strings.TrimSpace(l); reRelevant.MatchString(t) && t != "FAIL" && !strings.HasPrefix(t, "FAIL\t") {
+							problems = append(problems, "    "+t)
+						}
+					}
 				} else if ev.Action == "pass" {
 					c.pkgOK++
 				}
@@ -410,28 +432,71 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 		fmt.Fprintf(f, "$ %s\n%s", strings.Join(argv, " "), text.String())
 		f.Close()
 	}
-	s.ExitCode = code
+	if code != 0 || s.ExitCode == 0 {
+		s.ExitCode = code
+	}
 	s.metric("tests", fmt.Sprintf("%d pass, %d fail, %d skip", c.pass, c.fail, c.skip))
 	if c.pkgOK+c.pkgFail > 1 {
 		s.metric("packages", fmt.Sprintf("%d ok, %d fail", c.pkgOK, c.pkgFail))
 	}
 	if err != nil || code != 0 {
+		// Failures are sticky across the invocations of one step.
 		s.Status = StatusFail
-		if err != nil {
+		switch {
+		case err != nil:
 			s.Reason = err.Error()
-		} else {
+		case c.fail == 0 && (c.buildFail > 0 || c.pkgFail > 0):
+			s.Reason = fmt.Sprintf("build or package failure in %d package(s)", max(c.buildFail, c.pkgFail))
+		default:
 			s.Reason = fmt.Sprintf("%d test(s) failed in %d package(s)", c.fail, c.pkgFail)
 		}
-		s.Excerpt = append(s.Excerpt, e.scrubLines(excerpt(problems, 15))...)
+		// problems is already curated (FAIL lines, test errors, build
+		// output); keep it in order, de-duplicated.
+		for _, l := range e.scrubLines(problems) {
+			if !slices.Contains(s.Excerpt, l) {
+				s.Excerpt = append(s.Excerpt, l)
+			}
+		}
+		if len(s.Excerpt) > 15 {
+			s.Excerpt = s.Excerpt[:15]
+		}
 		s.Tail = tail(e.scrubLines(splitLines(text.String())), 40)
 		return
 	}
-	if s.Status == "" || s.Status == StatusPass {
-		s.Status = StatusPass
-		if c.pass == 0 && c.skip > 0 {
-			s.Status = StatusSkip
-			s.Reason = "every test skipped: " + firstNonEmpty(c.skipReason, "see log")
+	if s.Status == StatusFail {
+		return
+	}
+	// Decide from the cumulative counts after every invocation.
+	s.Status, s.Reason = StatusPass, ""
+	if c.pass == 0 && c.skip > 0 {
+		s.Status = StatusSkip
+		s.Reason = "every test skipped: " + firstNonEmpty(c.skipReason, "see log")
+	}
+}
+
+// jsonText turns streamed `go test -json` events back into readable output.
+type jsonText struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (j *jsonText) Write(p []byte) (int, error) {
+	j.buf = append(j.buf, p...)
+	for {
+		i := bytes.IndexByte(j.buf, '\n')
+		if i < 0 {
+			return len(p), nil
 		}
+		line := j.buf[:i]
+		var ev testEvent
+		if json.Unmarshal(line, &ev) == nil && ev.Action != "" {
+			if ev.Output != "" {
+				io.WriteString(j.w, ev.Output)
+			}
+		} else {
+			j.w.Write(append(line, '\n'))
+		}
+		j.buf = j.buf[i+1:]
 	}
 }
 
@@ -561,6 +626,7 @@ func analyzeEval(path string, s *Step) {
 		return
 	}
 	var problems, known, warnings []string
+	explainedBreaches := 0
 	addOnce := func(list *[]string, v string) {
 		if !slices.Contains(*list, v) {
 			*list = append(*list, v)
@@ -575,11 +641,15 @@ func analyzeEval(path string, s *Step) {
 				}
 			}
 		}
-		explained := true
+		// A breach is explained only when every non-passing case is a known
+		// miss or fails in the baseline too, and the breach is about pass
+		// counts; anything else (hard checks, other gates) is a problem.
+		explained, nonPassing := true, 0
 		for _, c := range su.Cases {
 			if c.Status == "pass" {
 				continue
 			}
+			nonPassing++
 			switch {
 			case KnownCaseMisses[c.ID] != "":
 				addOnce(&known, fmt.Sprintf("%s/%s: %s", su.Suite, c.ID, KnownCaseMisses[c.ID]))
@@ -592,7 +662,8 @@ func analyzeEval(path string, s *Step) {
 		}
 		if cmp := su.Comparison; cmp != nil && !cmp.OK {
 			for _, b := range cmp.Breaches {
-				if explained {
+				if explained && nonPassing > 0 && strings.Contains(strings.ToLower(b), "pass") && !strings.Contains(strings.ToLower(b), "hard") {
+					explainedBreaches++
 					addOnce(&known, fmt.Sprintf("%s: %s (explained by the known misses above)", su.Suite, b))
 				} else {
 					addOnce(&problems, su.Suite+": "+b)
@@ -618,7 +689,7 @@ func analyzeEval(path string, s *Step) {
 		s.Status = StatusFail
 		s.Reason = fmt.Sprintf("%d unexplained eval problem(s)", len(problems))
 		s.Excerpt = problems
-	case s.Status == StatusFail && s.ExitCode != 0 && len(known) > 0 && s.Reason == "":
+	case s.Status == StatusFail && s.ExitCode != 0 && explainedBreaches > 0 && s.Reason == "":
 		s.Status = StatusKnown
 		s.Reason = "eval exited non-zero only for known issues"
 		s.Excerpt = nil

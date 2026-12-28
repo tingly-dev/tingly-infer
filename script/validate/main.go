@@ -272,8 +272,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 	if n := len(rep.Warnings); n > 0 {
 		fmt.Fprintf(stdout, "warnings: %d (listed in the report)\n", n)
 	}
-	fmt.Fprintf(stdout, "report: %s\n", relTo(root, md))
-	_ = js
+	fmt.Fprintf(stdout, "report: %s (details: %s)\n", relTo(root, md), filepath.Base(js))
 	if rep.Verdict != StatusPass {
 		return 1, nil
 	}
@@ -315,10 +314,7 @@ func Plan(e *Env, selected []string) []planned {
 }
 
 func shortDuration(d time.Duration) string {
-	switch {
-	case d < time.Second:
-		return d.Round(100 * time.Millisecond).String()
-	case d < time.Minute:
+	if d < time.Minute {
 		return d.Round(100 * time.Millisecond).String()
 	}
 	return d.Round(time.Second).String()
