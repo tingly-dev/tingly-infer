@@ -121,17 +121,18 @@ func TestDirectoryRejectsEmptyAndBadReload(t *testing.T) {
 	}
 }
 
-// TestDirectoryCheckpoints exercises the real CPU decoders in the same process.
-// The fixture directory is temporary and never modifies the source weights.
+// TestDirectoryCheckpoints exercises real llama.cpp checkpoints in the same
+// process. The fixture directory is temporary and never modifies the source
+// weights.
 func TestDirectoryCheckpoints(t *testing.T) {
-	a, b := os.Getenv("TINGLY_QWEN"), os.Getenv("TINGLY_QWEN3")
-	if a == "" || b == "" {
-		t.Skip("set TINGLY_QWEN and TINGLY_QWEN3")
+	a, b, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("TINGLY_QWEN3"), os.Getenv("YZMA_LIB")
+	if a == "" || b == "" || lib == "" {
+		t.Skip("set TINGLY_QWEN, TINGLY_QWEN3 and YZMA_LIB")
 	}
 	path := t.TempDir()
 	add := func(name, src string) { t.Helper(); addCheckpoint(t, path, name, src) }
 	add("first.gguf", a)
-	d, err := OpenDirectory(path)
+	d, err := OpenDirectoryWithOptions(path, CPUOptions{Library: lib})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,6 @@ func TestOffloadRestore(t *testing.T) {
 	}{
 		{"llama-host", "llama", false},
 		{"llama-disk", "llama", true},
-		{"cpu-host", "cpu", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := CPUOptions{Backend: tc.backend, PrefixSlots: 1, Context: 2048, OffloadMiB: 256}

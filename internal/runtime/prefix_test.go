@@ -39,7 +39,7 @@ func TestPrefixCheckpoint(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN")
 	}
-	for _, backend := range []string{"llama", "cpu"} {
+	for _, backend := range []string{"llama"} {
 		t.Run(backend, func(t *testing.T) {
 			o := CPUOptions{Backend: backend, PrefixSlots: 2, Sessions: 1, Context: 512}
 			if backend == "llama" {

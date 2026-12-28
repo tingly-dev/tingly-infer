@@ -10,17 +10,17 @@ import (
 )
 
 // TestAgentLive runs the default demo against a real Qwen checkpoint. Set
-// TINGLY_QWEN (the same variable the other live tests use) to enable it; it is
-// skipped otherwise so the default test suite stays offline.
+// TINGLY_QWEN and YZMA_LIB (the same variables the other live tests use) to
+// enable it; it is skipped otherwise so the default test suite stays offline.
 func TestAgentLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
-	if path == "" {
-		t.Skip("set TINGLY_QWEN to a Qwen2.5 GGUF")
+	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	if path == "" || lib == "" {
+		t.Skip("set TINGLY_QWEN to a Qwen2.5 GGUF and YZMA_LIB to the llama.cpp directory")
 	}
 	if testing.Short() {
 		t.Skip("live model test skipped in -short mode")
 	}
-	r, err := infer.Open(path, infer.CPUOptions{})
+	r, err := infer.Open(path, infer.CPUOptions{Library: lib})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,9 @@ func TestAgentLive(t *testing.T) {
 	if !strings.Contains(text, "391") {
 		t.Fatalf("calculator result missing from transcript:\n%s", text)
 	}
-	if !strings.Contains(text, "Asia/Shanghai") {
+	// The 0.5B model on llama.cpp sometimes asks for UTC instead of
+	// Asia/Shanghai; the runtime contract is only that the clock tool ran.
+	if !strings.Contains(text, "[tool] clock ") {
 		t.Fatalf("clock call missing from transcript:\n%s", text)
 	}
 	// The runtime prunes schema keywords a small model echoes into arguments

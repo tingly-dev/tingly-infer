@@ -108,11 +108,11 @@ func TestInklingCheckpoint(t *testing.T) {
 // scaffold), so its cached prefix must stop at the first id that changed and
 // never extend across the old generation-prompt scaffold.
 func TestQwen3MultiTurnLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN3")
-	if path == "" {
-		t.Skip("set TINGLY_QWEN3 to the official Q8_0 checkpoint")
+	path, lib := os.Getenv("TINGLY_QWEN3"), os.Getenv("YZMA_LIB")
+	if path == "" || lib == "" {
+		t.Skip("set TINGLY_QWEN3 to the official Q8_0 checkpoint and YZMA_LIB")
 	}
-	r, err := Open(path, CPUOptions{PrefixSlots: 2, Context: 1024})
+	r, err := Open(path, CPUOptions{Library: lib, PrefixSlots: 2, Context: 1024})
 	if err != nil {
 		t.Fatal(err)
 	}
