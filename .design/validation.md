@@ -47,13 +47,37 @@
 
   每一步都记录命令、状态（pass/fail/skip）、退出码、耗时、关键行，失败时另记最后 40 行。不适用的步骤记为 skip 并写明原因。`go test` 的用例如果全部被跳过（例如缺少资源），整步记为 skip，原因取第一条跳过信息。
 - **服务冒烟**：在空闲端口启动服务子进程，等 `/healthz` 返回 200 后，先从 `/v1/models` 取模型 ID，再发 chat 和 `json_object` 两个请求（真实引擎必须返回合法 JSON；模拟引擎输出的是占位文本，不做校验），然后读 `/healthz` 里的 placement 并压缩成一行（如 `CUDA0 572 MiB + CUDA1 672 MiB, host 144 MiB, offload -1, split tensor`）。停止服务时，Unix 发 Interrupt，Windows 直接 Kill；30 秒内没退出就强杀，并把这一步记为失败。
-- **报告**：写到 `validate-out/validate-report.<host>.<commit>.md` 和 `.json`，`validate-out/` 已加入 gitignore。头部的指纹用统一的 `internal/artifact.Build` 生成（OS、CPU、内存、GPU），另外记录主机名、提交号（是否 dirty）、Go 版本、setup Profile 和设备、四个运行库的固定版本、testassets 解析到的资源路径（家目录写成 `~`）。顶部是总表：总体结论、每步状态，以及从 eval JSON 读出的通过率、从性能报告读出的解码 tok/s（中位数）和各步骤的 placement。完整日志放在 `validate-out/logs/<UTC 时间戳>/<step>.log`。
+- **只报告有问题的部分**（2026-12-28 第二轮。用户反馈："这个 test 的常规输出太多了，不合理啊，我们只要看有问题的就能反馈"）：
+  - **终端**：
+    - 每个步骤只打一行，包括状态符号（✓、✗、~ 表示已知问题、! 表示意外跳过）、名称、耗时和一个关键指标：eval 通过率、tok/s、placement、测试计数或 predict 结果。
+    - 子进程输出不显示在终端，只写进日志。在终端上，正在运行的步骤显示一行 `… id`，完成后被结果行覆盖。
+    - 不适用当前预设的步骤合并成一行"− N not applicable"。
+    - 失败时只打印不超过 15 行摘录（FAIL 行和报错行，不是整段尾部输出），以及完整日志的路径。
+    - 结束时打印总体结论、计数、问题列表和报告路径。
+    - `-v`/`VERBOSE=1` 会把子进程输出同时实时打到终端。
+  - **`go test`**：改用 `-json`，不再加 `-v`。原始事件存在 `<step>.gotest.jsonl`，可读的输出写进 `<step>.log`。步骤据此统计通过、失败、跳过的测试数；失败时摘录失败测试的 `_test.go:N:` 行和编译错误；如果用例全部被跳过，整步记为意外跳过，原因取第一条跳过信息。
+  - **报告**：写到 `validate-out/validate-report.<host>.<preset>.<commit>.md` 和 `.json`。文件名带上预设，这样同一台机器跑多个预设时不会互相覆盖。Markdown 部分控制在几十行，可以直接粘贴，结构如下：
+    1. 标题写明结论，下一行是计数、预设、提交号、系统和耗时；
+    2. **Needs attention**：只列失败、意外跳过和去重后的警告，每项附摘录和日志路径；没有问题时写一句 "Nothing"；
+    3. **Known issues**：已知问题，不算失败；
+    4. **Results**：所有执行过的步骤放在一张紧凑表里，不适用的步骤合成一行；
+    5. **Host**：三行机器信息。
+
+    每一步的命令、关键行、尾部输出、跳过原因，以及完整指纹，都只放在 JSON 里。完整日志在 `validate-out/logs/<UTC 时间戳>/`。
+  - **已知问题**：下面几类不算失败，步骤状态记为 `known`，不影响结论。
+    - 文档里记录过的小模型质量问题：`json-bool`、`en-qa-animal`、`on-budget-48-add-zh`，它们在已提交的基线里同样失败；
+    - 其他在基线里同样失败的用例；
+    - 完全由上面这些用例引起的阈值突破；
+    - 基线来自另一台主机或另一个设备 Profile（只比较通过率），以及 Go 版本等指纹差异。这类说明按内容去重，几个套件重复出现的同一条警告只记一次。
+
+    只有基线里通过、这次却失败的用例（regressed），以及不能用已知问题解释的阈值突破，才算失败。
 - **选项**：
   - `--quick`：跳过 `check all` 和所有 eval（质量、图像、性能、MLX 基准、calibrate）；
   - `--steps a,b`：只跑这些步骤，支持前缀匹配，例如 `multigpu`；`build` 总会执行，因为后面的步骤要用它构建出的二进制；
   - `--fetch=false`：不下载；
   - `--list`：只打印预设和计划；
-  - `--out DIR`：指定报告目录。
+  - `--out DIR`：指定报告目录；
+  - `-v`/`VERBOSE=1`：把子进程输出实时打到终端。
 - **环境变量**：资源都经 `internal/testassets` 从默认 HF 缓存和 `~/.tingly-infer` 解析（见[真实模型测试](setup.md#真实模型测试live-tests)）。子进程环境会清掉 `GOOS`、`GOARCH` 和 `TINGLY_TEST_ASSETS`，并设置 `CGO_ENABLED=0`。
 - 原来检查服务配置的 `task validate CONFIG=...` 改名为 `task validate:config`。项目还在发布前阶段，允许破坏性改名。
 
@@ -72,4 +96,5 @@
 ## 验证
 
 - `go test ./script/validate`：用假的主机、命令执行和服务跑 darwin/arm64 的完整流程，断言 mac-metal 的步骤、metal eval、MLX 拉取、calibrate 的 `-device MTL0`、serve 的 `-offload-layers -2`、通过率和 tok/s 汇总以及 Markdown 内容；另外覆盖：某步失败后继续执行并记录尾部输出、`--quick`/`--fetch=false`、CUDA 双卡的切分参数、单卡跳过切分、预设探测表、用例全部跳过时整步记为 skip、placement 压缩、子进程环境清理。
+- live 测试分两个进程跑：主进程加 `-skip TestRealImage`，然后单独跑 `-run TestRealImage ./internal/runtime`。原因是，#228 之后本机装有 sd.cpp 运行库和 sd-turbo 时，进程内的图像测试会在已经加载了 llama.cpp ggml 的同一个测试进程里再加载 sd.cpp 的 ggml，被 ggml 冲突保护拒绝；这几个测试单独运行时都能通过（约 155 秒）。`task live:test` 也按同样方式拆分。
 - 实机（2026-12-28，这台 Linux）：不设环境变量运行 `task validate`，自动选择 linux-cpu，结果 PASS，16 pass、11 skip（多卡项和 MLX 在这个预设下不适用）。eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8；解码 54.5 tok/s；calibrate 与 predict 都通过。`task validate PROFILE=vdevice` 结果 PASS，13 pass、14 skip：serve 和六项多卡切分都在 `2x-rtx4090-pcie4` 上通过，predict 四个 profile 分别为 1022.8、278.9、410.1、51.3 tok/s。

@@ -56,6 +56,15 @@
   - predict：2x-rtx4090 1022.8 tok/s、rtx4060 278.9 tok/s、M2 Max 410.1 tok/s、CPU 笔记本 51.3 tok/s。
 
 
+第二轮（同日，用户反馈"常规输出太多，只要看有问题的"）：终端每步只打一行，不适用的步骤合并成一行，失败时最多打 15 行摘录；`go test` 改用 `-json`；报告开头先列需要处理的问题，已知问题单独列出，执行过的步骤放一张表，其余细节都放进 JSON。前后对比（这台机器，不含 task 自己打印的首行）：
+
+| 运行 | 终端行数 | 报告行数 |
+|---|---|---|
+| `PROFILE=vdevice` | 45 → 18 | 352 → 35 |
+| linux-cpu `QUICK=1` | 45 → 17 | 336 → 33 |
+
+`--steps eval` 的结果：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8，结论 PASS。`json-bool`、`en-qa-animal`、`on-budget-48-add-zh` 和 Go 版本指纹差异列为 4 条已知问题。live 测试把 `TestRealImage*` 拆到单独的进程里跑：本机装有 sd.cpp 后，这些测试和 llama.cpp 测试在同一进程中会触发 ggml 冲突保护；拆分后 1032 pass、0 fail。
+
 ## 2026-12-27 · chat 渲染修正移入 internal/chat
 
 `internal/chat` 直接修正从上游继承的两处渲染差异，删除 `internal/model/adapter.go` 中对应的补丁（`captureQwen3OffSuffix`/`qwen3OffSuffix` 与 `dropEmptyToolCallNewline`）。`Spec.RenderPrompt` 只调用请求模板的 `RenderToolsSegments`。

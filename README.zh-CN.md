@@ -353,7 +353,7 @@ README 是入口，更深入的材料目前以中文维护：
 git pull && task validate
 ```
 
-它按操作系统和 setup 探测到的 GPU Profile 自动选择预设，把运行库和 live 测试模型拉进默认 Hugging Face 缓存（无需环境变量），然后依次运行快速检查、live 测试、TB 路径冒烟、服务冒烟（chat、`json_object`、`/healthz` 放置）、与已提交基线对比的 eval、性能 eval 与 `vdevice calibrate`、`vdevice predict`。某一步失败后继续执行后面的步骤。报告写到 `validate-out/validate-report.<host>.<commit>.md`（另有同名 `.json`），完整日志在 `validate-out/logs/`。
+它按操作系统和 setup 探测到的 GPU Profile 自动选择预设，把运行库和 live 测试模型拉进默认 Hugging Face 缓存（无需环境变量），然后依次运行快速检查、live 测试、TB 路径冒烟、服务冒烟（chat、`json_object`、`/healthz` 放置）、与已提交基线对比的 eval、性能 eval 与 `vdevice calibrate`、`vdevice predict`。某一步失败后继续执行后面的步骤。报告写到 `validate-out/validate-report.<host>.<preset>.<commit>.md`（另有同名 `.json`），完整日志在 `validate-out/logs/`。
 
 | 预设 | 内容 |
 |---|---|
@@ -363,7 +363,7 @@ git pull && task validate
 | `linux-vulkan` | AMD 等 Vulkan GPU（llama.cpp 的 `amd` 构建），同样的 GPU 检查 |
 | `vdevice` | 只用模拟硬件：在 vdevice profile 上跑服务、多卡切分与预测 |
 
-`PROFILE=<预设>` 覆盖自动探测，`QUICK=1` 跳过 `check all` 和 eval，`STEPS=serve,eval` 只跑指定步骤，`FETCH=0` 不下载，`task validate -- --list` 打印计划。详见 [.design/validation.md](.design/validation.md)。
+`PROFILE=<预设>` 覆盖自动探测，`QUICK=1` 跳过 `check all` 和 eval，`STEPS=serve,eval` 只跑指定步骤，`FETCH=0` 不下载，`VERBOSE=1` 实时打印每条命令的输出，`task validate -- --list` 打印计划。终端每步只打一行，只有出问题时才打印摘录；报告开头先列需要处理的问题，文档记录过的模型质量问题列为已知问题，不算失败。详见 [.design/validation.md](.design/validation.md)。
 
 ## 参与开发
 
