@@ -751,11 +751,11 @@ editing old cases to move the score.
 
 | Suite | Cases | Models (baselines) | What it covers |
 |---|---|---|---|
-| `text` | 20 | (none yet) | zh/en QA, arithmetic, rewriting, instruction following |
-| `json` | 12 | (none yet) | schema-valid JSON with field value checks; `response_format` |
-| `tools` | 20 | (none yet) | single/multi tool calls, required/forced/auto modes, schema-validated arguments, malformed-schema rejection |
-| `smoke` | 4 | (none yet) | fast cross-suite subset used by `script/check eval` |
-| `thinking` | 20 | (none yet) | thinking on/off, reasoning budget enforcement, stop sequences |
+| `text` | 20 | `qwen2.5-0.5b` | zh/en QA, arithmetic, rewriting, instruction following |
+| `json` | 12 | `qwen2.5-0.5b` | schema-valid JSON with field value checks; `response_format` |
+| `tools` | 20 | `qwen2.5-0.5b` | single/multi tool calls, required/forced/auto modes, schema-validated arguments, malformed-schema rejection |
+| `smoke` | 4 | `qwen2.5-0.5b` | fast cross-suite subset used by `script/check eval` |
+| `thinking` | 20 | `qwen3-0.6b` | thinking on/off, reasoning budget enforcement, stop sequences |
 | `embed` | 9 | `bge-small` | embedding shape, determinism and pinned coordinates |
 | `lora` | 18 | `qwen2.5-0.5b` | LoRA adapter effect and scale-zero equivalence to the base model |
 | `vision` | 16 | `smolvlm-256m` | SmolVLM colour, shape and yes/no questions over tiny PNG fixtures |
@@ -767,12 +767,19 @@ There is no pure-Go engine: every suite needs the llama.cpp or
 stable-diffusion.cpp library (CI and tests without native libraries use the
 vdevice simulator, which is a prediction and never produces quality
 baselines). Committed baselines currently cover llama.cpp for `bge-small`
-(`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA), `smolvlm-256m`,
+(`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA on `llama-b13171`;
+text, json, tools and smoke on `llama-b13368`), `qwen3-0.6b` (thinking,
+`llama-b13368`), `smolvlm-256m`,
 `lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b` (`llama-b13171` or
 `llama-b13368`), and stable-diffusion.cpp (`sdcpp-master-1247-bb5af6a`) for
-`sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` suites have no
-current baseline (the earlier ones were recorded with the removed GoInfer
-engine); they get a llama baseline on the next recorded run. See
+`sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
+first recorded on the removed GoInfer engine and re-recorded on llama.cpp
+`b13368` CPU on 2026-12-28: smoke 4/4, text 19/20, json 11/12, tools 20/20,
+thinking 20/20. The two failures (`en-qa-animal` answers "Baa!", `json-bool`
+answers `false`) also failed on GoInfer and are recorded model limits. Three
+thinking cases that pinned GoInfer's exact greedy text were retuned to check
+the behaviour they are named after; the reasons are in comments in
+[`suites/thinking.yaml`](suites/thinking.yaml). See
 [`eval/suites/README.md`](suites/README.md) for per-suite env variables and
 assets.
 

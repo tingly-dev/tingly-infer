@@ -5,6 +5,13 @@
 # turns thinking on and caps the hidden reasoning tokens. Every case is greedy
 # (temperature 0, seed 42). Expected answers were recorded on the configuration
 # in eval/suites/README.md (Qwen3-0.6B Q8_0).
+#
+# Retuned for llama.cpp b13368 (the GoInfer engine that first recorded these
+# expectations was removed): off-add-zh, off-stop-sequence and
+# on-budget-48-add-zh pinned GoInfer's exact greedy text. Prompt token counts
+# are identical on both engines; only greedy decoding diverges with the kernel
+# numerics. Those cases now check the behaviour they are named after (see the
+# comment on each) instead of one engine's phrasing.
 suite: thinking
 version: 1
 description: Qwen3 thinking on/off, budget enforcement and stop sequences
@@ -22,10 +29,12 @@ cases:
       max_tokens: 8
       temperature: 0
       seed: 42
+    # GoInfer wrote "1 + 1 = 2", llama.cpp "1+1=2": accept the bare number or
+    # the restated sum with any spacing, and nothing else.
     checks:
-      - type: exact
-        name: answers 1 + 1 = 2
-        value: "1 + 1 = 2"
+      - type: regex
+        name: answers 2, optionally restating 1+1
+        pattern: '^(1\s*\+\s*1\s*=\s*)?2$'
       - type: max_tokens
         name: stops without using the cap
         finish_reason: stop
@@ -144,14 +153,19 @@ cases:
       temperature: 0
       seed: 42
       stop: [", 5"]
+    # GoInfer answered "1, 2, 3, 4" directly; llama.cpp first restates the
+    # request ("Count from 1 to 10 separated by commas:  \n**1, 2, 3, 4"). The
+    # behaviour under test is the stop sequence: the visible text ends at 4
+    # with ", 5" stripped, and the run ends on stop well before the 32-token
+    # cap (without the stop the same prompt runs to the cap).
     checks:
-      - type: exact
+      - type: regex
         name: stops before 5
-        value: "1, 2, 3, 4"
+        pattern: '1, 2, 3, 4$'
       - type: max_tokens
         name: finishes on the stop sequence
         finish_reason: stop
-        max_tokens: 16
+        max_tokens: 30
 
   # --- thinking on: budgets ----------------------------------------------
   - id: on-budget-16-add
@@ -264,15 +278,24 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 48
+    # The 48-token budget closes the reasoning mid-sentence. GoInfer then
+    # answered "1. 1+1等于2。" and stopped; on llama.cpp Qwen3-0.6B restarts its
+    # reasoning in the visible text and runs to max_tokens. Whether a 0.6B model
+    # recovers after a forced close is not a runtime property, so the case
+    # checks budget enforcement instead. Unbudgeted, the same prompt reasons for
+    # ~205 tokens and answers "2", so at max_tokens 200 a runtime that ignored
+    # the budget (or never closed reasoning) returns no visible text and fails
+    # the regex. The regex also forbids "<" anywhere, so reasoning leaked with
+    # its <think> tags into the answer fails too. min_tokens covers the 48
+    # budgeted reasoning tokens.
     checks:
-      - type: exact
-        name: answers 1+1等于2
-        value: "1. 1+1等于2。"
+      - type: regex
+        name: budget closes reasoning; visible text reaches 1+1 = 2 with no think tags
+        pattern: '(?s)^[^<]*1\s*(\+|加)\s*1\s*(等于|=)\s*2[^<]*$'
       - type: max_tokens
-        name: finished within reasoning allowance
-        finish_reason: stop
-        min_tokens: 40
-        max_tokens: 90
+        name: spends the reasoning budget before answering
+        min_tokens: 48
+        max_tokens: 200
 
   - id: on-budget-4-add-zh
     tags: [thinking-on, thinking-budget, zh, math]

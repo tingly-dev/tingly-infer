@@ -133,15 +133,21 @@ status 3, and auto-resolved suites that cannot run are skipped with reasons.
 
 The baselines in [`eval/baselines`](../baselines) use versioned filenames
 (`<suite>.<model>.<engine>-<version>.json`) so an engine upgrade keeps the old
-result. They were recorded on 2026-12-17, 2026-12-18 and 2026-12-21 on Linux
+result. They were recorded on 2026-12-17, 2026-12-18, 2026-12-21 and 2026-12-28 on Linux
 x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
 
 - in-process mode, context 2048, default temperature 0,
   default seed 42, default max_tokens 64, count 1;
 - text/json/tools/smoke (`qwen2.5-0.5b`) and thinking (`qwen3-0.6b`) were
-  originally recorded on the GoInfer CPU engine, which has been removed;
-  those baselines were deleted and these suites have no current baseline
-  until the next recorded llama.cpp run;
+  originally recorded on the removed GoInfer CPU engine and were re-recorded on
+  llama.cpp `b13368` (`lib/b13368/linux-amd64-cpu`, files named
+  `llama-b13368`) on 2026-12-28. Compared with the GoInfer results, the prompt
+  token counts are identical and pass counts match except for three thinking
+  cases that pinned GoInfer's greedy phrasing (`off-add-zh`,
+  `off-stop-sequence`, `on-budget-48-add-zh`). Those were retuned to check
+  behaviour, with the reasons in `thinking.yaml`. The GoInfer baselines
+  (`*.goinfer-cpu-v0.27.0.json`) remain in git history at the parent of
+  commit `072833c` (#211) for that comparison;
 - llama.cpp for embedding, LoRA, vision, OCR and audio: the original baselines use
   `b13171` (files named `llama-b13171`, recorded with the matching older
   binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that
