@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/mlxpack"
@@ -154,12 +155,16 @@ func TestPlanModelAndWarnings(t *testing.T) {
 		t.Fatalf("vision runtime = %+v", vision.Runtimes[0])
 	}
 
-	// A zero host detects the running host.
+	// A zero host detects the running host. The accelerator probe is faked so
+	// the result is the same on a CPU-only Linux box, a GPU host and a Mac;
+	// TestDetectHostProfile and TestPlanDarwinMetal cover detected GPUs.
+	fakeProbe(t, ProfileCPU)
 	detected, err := Plan(ctx, "", Host{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detected.Model.Name != "qwen2.5-0.5b" || detected.Host.GOOS != runtime.GOOS || detected.Host.GOARCH != runtime.GOARCH || detected.Host.Profile != "cpu" {
+	if detected.Model.Name != "qwen2.5-0.5b" || detected.Host.GOOS != runtime.GOOS || detected.Host.GOARCH != runtime.GOARCH ||
+		detected.Host.Profile != ProfileCPU || !detected.Host.ProfileDetected || detected.Host.Devices != nil {
 		t.Fatalf("detected host = %+v", detected.Host)
 	}
 
@@ -199,4 +204,28 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestPlanDarwinMetal plans for a 32 GB Apple Silicon Mac. On Linux CI the
+// darwin host is a foreign platform (no probe; the darwin/arm64 default is
+// metal); on a Mac the faked probe also selects metal. Devices are given so
+// both paths plan the same unified-memory device.
+func TestPlanDarwinMetal(t *testing.T) {
+	fakeProbe(t, ProfileMetal, appleDevices(32<<30)...)
+	plan, err := Plan(context.Background(), "qwen2.5-0.5b", Host{GOOS: "darwin", GOARCH: "arm64",
+		TotalRAM: 32 << 30, AvailableRAM: 20 << 30, Devices: appleDevices(32 << 30)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Host.Profile != ProfileMetal || plan.Runtimes[0].Target != "darwin-arm64-metal" || !plan.Runtimes[0].Supported {
+		t.Fatalf("host = %+v, runtime = %+v", plan.Host, plan.Runtimes[0])
+	}
+	if plan.RAM.Verdict != catalog.RAMOK || plan.Device.Level != infer.FitDevice || plan.Fit.Verdict != FitOK || plan.Fit.Summary != "runs on MTL0" {
+		t.Fatalf("ram = %+v, device = %+v, fit = %+v", plan.RAM, plan.Device, plan.Fit)
+	}
+	if d := plan.Host.Devices[0]; d.ID != "local/host/mtl0" || d.PhysicalID != "" {
+		// Apple's GPU has no PCI bus id; the name-derived ID matches the
+		// runtime's local/ggml/mtl0 fallback.
+		t.Fatalf("device = %+v", d)
+	}
 }

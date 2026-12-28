@@ -2,7 +2,10 @@
 
 package main
 
-import "golang.org/x/sys/unix"
+import (
+	"github.com/tingly-dev/tingly-infer/internal/memory"
+	"golang.org/x/sys/unix"
+)
 
 func diskFree(path string) (free, total uint64, ok bool) {
 	var st unix.Statfs_t
@@ -13,10 +16,14 @@ func diskFree(path string) (free, total uint64, ok bool) {
 	return uint64(st.Bavail) * bsize, st.Blocks * bsize, true
 }
 
-// hostMemory reports the installed memory. macOS has no portable "available"
-// figure without sampling vm_stat, so available stays zero and doctor treats
-// it as unknown.
+// hostMemory reports installed and available memory. Available comes from the
+// same sysctl/vm_stat reading the memory-pressure monitor uses (free +
+// inactive + speculative pages); if that fails only the total is known and
+// available stays zero, which doctor treats as unknown.
 func hostMemory() (total, available uint64, ok bool) {
+	if r, err := memory.NewProbe().Read(); err == nil {
+		return r.Total, r.Available, true
+	}
 	total, err := unix.SysctlUint64("hw.memsize")
 	if err != nil {
 		return 0, 0, false
