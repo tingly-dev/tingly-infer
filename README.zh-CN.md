@@ -6,7 +6,7 @@
 
 Tingly Infer 把本地模型变成可运维的推理服务。Go 程序获得原生推理 API，运维获得一个 Go 二进制：准入、调度、KV 与前缀缓存、副本、预算、故障隔离和观测都在里面。原生请求模型以 Anthropic Messages 为准，OpenAI 通过 HTTP 提供；llama.cpp、stable-diffusion.cpp 与 MLX 都经自持 purego 绑定加载，运行时不依赖 CGO，也不依赖 Python。
 
-[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
 [![无 CGO](https://img.shields.io/badge/CGO-disabled-success)](Taskfile.yml)
 [![许可证：MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE.txt)
 [![解码 50.8 tok/s](https://img.shields.io/badge/decode-50.8%20tok%2Fs-informational)](#性能)
@@ -27,7 +27,7 @@ Infer 有意不做网关：身份、租户、配额和对外协议转换属于 T
 
 ## 快速开始
 
-需要 Go 1.27+ 与 [Task v3](https://taskfile.dev/installation/)。以下命令在仓库根目录执行。
+需要 Go 1.26+ 与 [Task v3](https://taskfile.dev/installation/)。以下命令在仓库根目录执行。
 
 ### 1. 得到第一个回答
 
@@ -174,7 +174,7 @@ flowchart LR
 
 **管理层。** 这是产品的核心。模型注册表负责加载、预热与淘汰；准入与调度分配并发槽、排队位置与优先级；缓存层处理显式会话、自动前缀、`cache_control` pin 以及主机/磁盘 KV 卸载；副本按负载与缓存局部性路由；资源账本约束显存、主机内存与上下文；隔离层监管原生工作进程。
 
-**生成层。** GGUF 元数据决定适配器、分词器与模板。渲染优先使用模型内置的 Jinja 模板或 llama.cpp 内置模板；采样、工具语法、思考块、媒体 parts 与 Anthropic 风格的块事件都在这一层，所有引擎共用。采样、对话、语法与分词辅助来自 GoInfer 库，它已不再是引擎。
+**生成层。** GGUF 元数据决定适配器、分词器与模板。渲染优先使用模型内置的 Jinja 模板或 llama.cpp 内置模板；采样、工具语法、思考块、媒体 parts 与 Anthropic 风格的块事件都在这一层，所有引擎共用。采样、对话模板、语法约束、分词器与 GGUF 读取均为自研 Go 包，不链接第三方推理库。
 
 **引擎。** llama.cpp 经自持 `llama` 绑定加载，绑定由固定头文件生成，并在加载时自检。没有纯 Go 回退：运行 GGUF 需要 llama.cpp 库，vdevice 模拟器（`-vdevice`）不需要，用于 CI 与测试。stable-diffusion.cpp 经 `sdcpp` 运行，MLX 经 `mlx` 运行，但它的图运行时仍是实验性质，尚未接入服务管理层。动态库只从显式可信路径打开，不在系统路径中搜索。
 

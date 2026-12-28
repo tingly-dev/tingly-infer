@@ -9,7 +9,7 @@
 # first request loads the baked-in model. Both images run as uid 65532, keep
 # models and libraries under /data, and work with a read-only root filesystem
 # (`--read-only --tmpfs /tmp`).
-ARG GO_VERSION=1.27
+ARG GO_VERSION=1.26
 
 # ---------------------------------------------------------------- builder
 FROM golang:${GO_VERSION}-bookworm AS build

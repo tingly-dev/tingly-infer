@@ -68,26 +68,6 @@
       "title": "Go modules compiled into Tingly Infer",
       "components": [
         {
-          "name": "github.com/townsendmerino/goinfer",
-          "role": "Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines",
-          "role_zh": "各引擎共用的采样类型、对话模板、工具调用解析、语法约束与分词辅助",
-          "license": "MIT",
-          "upstream": "https://github.com/townsendmerino/goinfer",
-          "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
-          "use": "Imported as a Go module for its library packages; its CPU engine and CUDA/Metal backends are no longer used. Being replaced by in-house code.",
-          "readme": true
-        },
-        {
-          "name": "github.com/townsendmerino/aikit/v2",
-          "role": "Former GGUF metadata reader, kept only as a test reference",
-          "role_zh": "原 GGUF 元数据读取器，仅作测试参照保留",
-          "license": "MIT",
-          "upstream": "https://github.com/townsendmerino/aikit",
-          "license_url": "https://github.com/townsendmerino/aikit/blob/main/LICENSE",
-          "use": "Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.",
-          "readme": true
-        },
-        {
           "name": "github.com/ebitengine/purego",
           "role": "dlopen/dlsym FFI without CGO",
           "role_zh": "无需 CGO 的 dlopen/dlsym FFI",
@@ -251,6 +231,26 @@
           "upstream": "https://github.com/townsendmerino/goinfer",
           "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
           "use": "`internal/chat` ports this logic (Copyright (c) 2026 Francis Townsend-Merino), restructured for Infer; `internal/chat/testdata/codec` holds the upstream codec census goldens used as the equivalence oracle.",
+          "readme": false
+        },
+        {
+          "name": "goinfer sampler (github.com/townsendmerino/goinfer v0.27.0)",
+          "role": "Token sampling algorithms: Gumbel-max temperature draws, top-k/top-p/min-p filters, penalties and logprobs",
+          "role_zh": "采样算法：Gumbel-max 温度采样、top-k/top-p/min-p 过滤、惩罚项与 logprobs",
+          "license": "MIT",
+          "upstream": "https://github.com/townsendmerino/goinfer",
+          "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
+          "use": "`internal/sampling` follows GoInfer's `decoder` sampler step for step (Copyright (c) 2026 Francis Townsend-Merino) so seeds draw the same tokens; `internal/sampling/testdata` holds stream hashes recorded from it as the equivalence oracle.",
+          "readme": false
+        },
+        {
+          "name": "goinfer constrain (github.com/townsendmerino/goinfer v0.27.0)",
+          "role": "JSON Schema string-format definitions and the schema test corpus",
+          "role_zh": "JSON Schema 字符串格式定义与 schema 测试语料",
+          "license": "MIT",
+          "upstream": "https://github.com/townsendmerino/goinfer",
+          "license_url": "https://github.com/townsendmerino/goinfer/blob/main/LICENSE",
+          "use": "`internal/gbnf` follows the string-format definitions of GoInfer's `constrain` package (Copyright (c) 2026 Francis Townsend-Merino), written as GBNF; `internal/grammar/testdata` holds its schema fixtures and recorded grammar behaviour as the equivalence oracle.",
           "readme": false
         }
       ]

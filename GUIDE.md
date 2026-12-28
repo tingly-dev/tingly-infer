@@ -519,7 +519,7 @@ task eval ENGINE=mlx MLX_DEVICE=cpu    # MLX CPU 参考构建
 
 [通过 TB 同时提供 OpenAI 和 Anthropic](NATIVE.md#一键启动) · [缓存用量口径](.design/gateway-usage.md)
 
-从本仓库根目录执行。需要 Go 1.27 和 Task v3（已验证 3.45.5）。
+从本仓库根目录执行。需要 Go 1.26 和 Task v3（已验证 3.45.5）。
 
 ```sh
 task --list
@@ -617,7 +617,7 @@ top_p（0–1，0 关闭）和 seed。max_tokens 与 max_completion_tokens 二�
 |---|---|
 | stop | 字符串或最多 4 个字符串。可见正文在首个匹配处截断，匹配文本不返回，finish_reason 为 stop。流式输出暂存可能构成匹配的后缀，跨片段匹配也不会漏出前几个字节 |
 | seed | 省略时每个请求随机取种子；给定 seed 与相同参数可复现 temperature>0 的采样 |
-| response_format | text、json_object（任意 JSON 对象）或 json_schema（GoInfer JSON Schema 子集，无法编译时 400）。语法约束逐 token 屏蔽非法输出，文档完整即结束。不能与 tools 或 enable_thinking 同用；length 截断时 JSON 可能不完整 |
+| response_format | text、json_object（任意 JSON 对象）或 json_schema（Infer 支持的 JSON Schema 子集，见 internal/gbnf；无法编译时 400）。语法约束逐 token 屏蔽非法输出，文档完整即结束。不能与 tools 或 enable_thinking 同用；length 截断时 JSON 可能不完整 |
 | logprobs、top_logprobs | 仅 llama.cpp 后端、非流式、无工具和思考时可用，top_logprobs 最多 20。stop 截断后的 token 不返回 |
 | presence_penalty、frequency_penalty、logit_bias | 范围分别为 [-2,2] 和 [-100,100]，logit_bias 的键是模型词表 ID |
 | stream_options.include_usage | 结束帧之后追加一帧 choices 为空的用量，再发 [DONE] |
@@ -704,7 +704,7 @@ message.tool_calls 的 function.arguments 为 JSON 字符串。下一轮保留�
   需要关闭 enable_thinking。强制模式不支持的语法或配置会返回 400。
 - 最多 64 个不同名的 function，名称限 1–64 个英文字母、数字、下划线或连字符。
   参数必须是 JSON 对象。默认检查名称和参数形状，调用方仍须验证业务字段。
-  function.strict 为 true 时使用 GoInfer JSON Schema 子集校验最终参数，
+  function.strict 为 true 时使用 Infer 支持的 JSON Schema 子集校验最终参数，
   仅支持闭合对象等可编译约束。声明无法编译时拒绝请求。
 - 小模型（如 Qwen2.5-0.5B 走提示解析的 auto 路径）偶尔会把 schema 关键词
   （`required`、`type`）或其他工具的字段写进 arguments。非严格调用返回前，若参数 schema
@@ -981,7 +981,7 @@ TinyStories 使用模型名 stories260K，最大总预算为 512 tokens，支持
 
 从仓库根目录启动，两个示例使用同一端口，请分别运行。
 
-需要 Go 1.27。两份文件合计约 1 MiB，首次下载后可离线运行。
+需要 Go 1.26。两份文件合计约 1 MiB，首次下载后可离线运行。
 加载时校验 SHA-256，仅接受下列配套文件。使用或分发模型前请查阅上游许可。
 
 ```sh

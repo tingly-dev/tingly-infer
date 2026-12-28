@@ -18,10 +18,10 @@ func TestStandaloneBridge(t *testing.T) {
 	gateway := filepath.Join(dir, "box checkout")
 	root := filepath.Join(dir, "infer checkout")
 	files := map[string]string{
-		filepath.Join(root, "go.mod"):                       "module " + current + "\ngo 1.27.0\n",
+		filepath.Join(root, "go.mod"):                       "module " + current + "\ngo 1.26.0\n",
 		filepath.Join(root, "infer.go"):                     "package infer\nconst Name = \"standalone\"\n",
-		filepath.Join(gateway, "go.mod"):                    "module example.org/box\ngo 1.27.0\n",
-		filepath.Join(gateway, "native.work"):               "go 1.27.0\nuse (\n.\n./infer\n)\n",
+		filepath.Join(gateway, "go.mod"):                    "module example.org/box\ngo 1.26.0\n",
+		filepath.Join(gateway, "native.work"):               "go 1.26.0\nuse (\n.\n./infer\n)\n",
 		filepath.Join(gateway, "native.work.sum"):           "",
 		filepath.Join(gateway, "internal/client/native.go"): "//go:build infer\n\npackage client\nimport \"" + legacy + "\"\nconst Name = infer.Name\n",
 		filepath.Join(gateway, "cli/tingly-box/main.go"):    "package main\nimport \"example.org/box/internal/client\"\nfunc main(){print(client.Name)}\n",
