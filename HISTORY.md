@@ -2001,7 +2001,7 @@ psi totals: some=915114394 full=876509241
 
 ## 2026-12-26 · 设备账本按稳定 ID 计费（破坏性改名）
 
-多设备 P1 的基础部分（[多设备 §3.8、§3.10、§6 缺口 6](.design/multi-gpu.md#6-现状缺口main-5f7c0db)）：
+多设备 P1 的基础部分（[多设备 §3.8、§3.10、§6 缺口 6](.design/multi-gpu.md#6-已处理的缺口发现于-main-5f7c0db)）：
 
 - 绑定新增 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps` 布局（56/6 字节，`llamagen -check` 与布局测试覆盖），`llama.Device.BusID` 为 PCI 总线号。本机 b13368 CPU 库（`lib/b13368/linux-amd64-cpu`）`TestDevicesSurface` 通过，CPU 设备总线号为空；CUDA/Vulkan 是否填写待用户多卡机器确认。
 - 设备 ID 改为 `local/ggml/<总线号>`（无总线号时 `local/ggml/<小写设备名>`），安装前探测 `local/host/...`，vdevice `local/vdevice/...`；`infer.Device.PhysicalID` 为总线号。同一张卡的 CUDA0/Vulkan0 共用 ID，自动放置候选去重保留厂商后端，`-list-devices` 标注别名。
