@@ -1,6 +1,6 @@
 # 多设备与多机推理
 
-> 状态：**单节点子集实现中**：P0a（层切分、自动放置、部分卸载）与 llama.cpp 切分模式（layer/row/tensor/auto，§6 末）已落地；其余仍在讨论。本文只记录我们要决定和构建的内容：正交维度、抽象、取舍决策、分阶段、现状缺口和待定问题。模式原理、通信量与外部系统的调研见[多设备模式调研](../.research/multi-device-modes.md)，现有引擎能做到哪一步见[引擎能力映射](../.research/multi-device-engines.md)。实现上的限制只影响分阶段，不用来删减方案。
+> 状态（2026-12-28，main 531a87f）：**单节点子集已实现，待真机验收**。P0a 单机放置（[#187](https://github.com/tingly-dev/tingly-infer/pull/187)）、设备命名（[#191](https://github.com/tingly-dev/tingly-infer/pull/191)）、按稳定 ID 的设备账本（[#192](https://github.com/tingly-dev/tingly-infer/pull/192)）、逐层需求（[#193](https://github.com/tingly-dev/tingly-infer/pull/193)）、切分模式 layer/row/tensor/auto（[#194](https://github.com/tingly-dev/tingly-infer/pull/194)）、MoE 专家下放 CPU（[#197](https://github.com/tingly-dev/tingly-infer/pull/197)）、KV 放主机（[#199](https://github.com/tingly-dev/tingly-infer/pull/199)）、plan 参数与验收任务（[#200](https://github.com/tingly-dev/tingly-infer/pull/200)）及修复（[#201](https://github.com/tingly-dev/tingly-infer/pull/201)、[#203](https://github.com/tingly-dev/tingly-infer/pull/203)）已合并；vdevice V0–V4（[#188](https://github.com/tingly-dev/tingly-infer/pull/188)、[#189](https://github.com/tingly-dev/tingly-infer/pull/189)、[#195](https://github.com/tingly-dev/tingly-infer/pull/195)、[#196](https://github.com/tingly-dev/tingly-infer/pull/196)、[#198](https://github.com/tingly-dev/tingly-infer/pull/198)）提供无硬件测试。GoInfer 已移除、Go 降到 1.26（[#211](https://github.com/tingly-dev/tingly-infer/pull/211)、[#220](https://github.com/tingly-dev/tingly-infer/pull/220)），llama.cpp 与 MLX 是剩下的两个引擎。剩余工作见 [§9](#9-剩余工作)，待用户回答的问题见 [§10](#10-开放问题)。本文只记录我们要决定和构建的内容：正交维度、抽象、取舍决策、分阶段、现状缺口和待定问题。模式原理、通信量与外部系统的调研见[多设备模式调研](../.research/multi-device-modes.md)，现有引擎能做到哪一步见[引擎能力映射](../.research/multi-device-engines.md)。实现上的限制只影响分阶段，不用来删减方案。
 >
 > 已落地、相关的部分：[多卡分层](resources.md#多卡分层的取舍)、[自动选卡](resources.md#自动选卡与实测校准)、[切分模式](resources.md#切分模式)、[容量规划](resources.md#容量规划)、[多实例调度](lifecycle.md#多实例调度)、[故障隔离](isolation.md)。
 
@@ -21,7 +21,8 @@
 - 单二进制、`CGO_ENABLED=0`。公开后端契约仍按用户决定推迟，下文“引擎能力”与“设备提供者”是内部接口。
 - 并行、逐步推进，不追求一次支持所有模式。
 - TB MVP：模型卡只显示能否运行；`max_loaded` 0、按需加载、空闲 5 分钟卸载、内存压力下驱逐空闲模型。
-- 没有多卡机器和 Mac 集群；多设备性能结论在用户机器上验收前都只是推断。测试依赖模拟设备（见 §3.6 与 vdevice）。
+- 没有多卡机器和 Mac 集群；多设备性能结论在用户机器上验收前都只是推断。测试依赖模拟设备（见 §3.6 与 [vdevice](vdevice.md)），模拟结果未校准。
+- TB 固定在 infer v0.2.0，只发布当前 MVP，不随本文新增功能改动（用户 2026-12-26）；vdevice 只服务 Infer。
 
 ## 2. 正交维度
 
@@ -128,7 +129,7 @@ Deployment(model=X, replicas=2, anti-affinity=node)
 
 ### 3.6 与 vdevice 的接口
 
-vdevice（模拟设备，放在 infer 库，类似 TB 的 vmodel，用于推理模拟与测试验证）由[单独的设计](vdevice.md)负责，V0（设备与内存）已实现。本文只约定接口边界：
+vdevice（模拟设备，放在 infer 库，类似 TB 的 vmodel，用于推理模拟与测试验证）由[单独的设计](vdevice.md)负责，V0–V4 已实现：模拟设备与主机内存、模拟引擎、引擎与节点故障、拓扑提供者与 Manager 纪元失效、跨节点流水线、`predict`/`calibrate`。本文只约定接口边界：
 
 - vdevice 是一个 **DeviceProvider**，可以声明任意节点、设备、链路（容量、带宽、延迟、故障注入），拓扑纪元可由测试推进。
 - 规划器、账本、Manager 的放置与驱逐路径对 vdevice 与真实提供者一视同仁，因此多卡、异构、多节点、成员变化都可以在没有硬件的机器上测试。
@@ -234,7 +235,7 @@ type DeviceFit struct {
 
 ### 3.10 命名约定
 
-公开 API、CLI、YAML、状态 JSON 与指标统一使用**设备（device）**术语，不再用 “GPU” 指代“可分配内存的计算单元”。CPU、集显、统一内存和模拟设备都是设备；“卸载（offload）”指把层放到非 CPU 设备上。只在确实特指 GPU 硬件时保留 GPU：设备类型 `gpu`/`igpu`（`KindGPU`）、GGML 设备类型常量、原生绑定镜像的 C 字段（`n_gpu_layers`、`main_gpu`、`use_gpu`、`whisper.ContextParams.UseGPU`）、Metal 规划（`internal/metal` 的 `gpu_weights_mib`/工作集）、MLX 的 `"gpu"` 执行设备、catalog 的 `HardwareGPU` 硬件类别、主机指纹里的 GPU 型号，以及 GoInfer 的 `cuda`/`metal` 构建标签与 `TINGLY_GPU` 测试变量。
+公开 API、CLI、YAML、状态 JSON 与指标统一使用**设备（device）**术语，不再用 “GPU” 指代“可分配内存的计算单元”。CPU、集显、统一内存和模拟设备都是设备；“卸载（offload）”指把层放到非 CPU 设备上。只在确实特指 GPU 硬件时保留 GPU：设备类型 `gpu`/`igpu`（`KindGPU`）、GGML 设备类型常量、原生绑定镜像的 C 字段（`n_gpu_layers`、`main_gpu`、`use_gpu`、`whisper.ContextParams.UseGPU`）、Metal 规划（`internal/metal` 的 `gpu_weights_mib`/工作集）、MLX 的 `"gpu"` 执行设备、catalog 的 `HardwareGPU` 硬件类别、主机指纹里的 GPU 型号。（GoInfer 的 `cuda`/`metal` 构建标签与 `TINGLY_GPU` 测试变量已随 GoInfer 删除，[#211](https://github.com/tingly-dev/tingly-infer/pull/211)。）
 
 `vdevice` 保留：它是与 `ggml`/`mlx`/`host`/`remote` 并列的设备提供者（ID 为 `节点/vdevice/稳定标识`），如同 vmodel 与 model 并列；公开包 `vdevice` 与 `internal/vdevice` 的包名不变。
 
@@ -303,21 +304,23 @@ type DeviceFit struct {
 | 多机（llama.cpp RPC） | — | — | ★★ | — | 中 | 上游自述不安全 | 认证隧道 |
 | 广域群（Petals 式） | — | — | ★ | — | 很高 | 隐私、延迟 | — |
 
-### 4.2 建议的决策（待用户确认）
+### 4.2 决策与进展
 
-不否决任何模式，只给顺序和理由。
+不否决任何模式，只给顺序和理由。每条末尾是 2026-12-28 的进展。
 
-- **决策 1：抽象一次到位，实现分档推进。**采用 §3 的提供者/拓扑/切分树/Placement/Deployment/Demand/Fit/Cost/Policy/Capability。先填单节点子集，类型按树形、节点 ID 与提供者设计。允许直接替换现有 GPU 字段。
-- **决策 2（现在）：单节点基础闭环。**GPU 自动接通（§6 缺口 1）、部分卸载降级、setup 设备适配、Plan 三处统一、节点内层切分验收。S1/S4 价值最高、复杂度最低，也是 TB 用上 GPU 的前提。
-- **决策 3（现在，并行）：DeviceProvider 接口与 vdevice。**先有提供者接口和模拟设备，后续所有阶段才能在无硬件环境下测试。vdevice 本身另行设计。
-- **决策 4（下一步）：MoE 专家下放 CPU 与组件放置。**本地跑大 MoE 的最大杠杆，llama.cpp 已有底层机制，代价是逐张量估算。
-- **决策 5（下一步）：Mac 集群多机层切分，基于 MLX distributed。**S2 价值 ★★★；mlx-c 已导出通信原语；我们的 MLX 路线是 Go 构图 + mlx-c 运行时，分段即在 Go 图的层边界加 send/recv。成员先用静态主机清单，动态发现推后。
-- **决策 6（稍后）：多机张量并行（TB5 RDMA）、节点内张量并行进入自动规划、跨节点预填充/解码分离、草稿分离、KV 放主机。**都有价值，但依赖新硬件、上游成熟度或前面的基础设施。跨节点分离要求跨引擎 KV 格式，单列研究项。
-- **决策 7（稍后，可按需求提前）：llama.cpp RPC 跨机。**让 Linux GPU 机加入拓扑，但必须包认证隧道；与 MLX 多机共用成员与信任模型。
+- **决策 1：抽象一次到位，实现分档推进。**采用 §3 的提供者/拓扑/切分树/Placement/Deployment/Demand/Fit/Cost/Policy/Capability。先填单节点子集，类型按树形、节点 ID 与提供者设计。允许直接替换现有 GPU 字段。**进展**：已按此实现单节点子集（见 §6 末），命名统一见 §3.10（#191）。
+- **决策 2（现在）：单节点基础闭环。**GPU 自动接通（§6 缺口 1）、部分卸载降级、setup 设备适配、Plan 三处统一、节点内层切分验收。S1/S4 价值最高、复杂度最低，也是 TB 用上 GPU 的前提。**进展**：完成（#187、#193、#200、#203），待真机验收。
+- **决策 3（现在，并行）：DeviceProvider 接口与 vdevice。**先有提供者接口和模拟设备，后续所有阶段才能在无硬件环境下测试。vdevice 本身另行设计。**进展**：vdevice V0–V4 完成，拓扑提供者与纪元已接入 Manager（#196）；原生 `ggml`/`host` 提供者未做（设备仍由放置时直接枚举）。
+- **决策 4（下一步）：MoE 专家下放 CPU 与组件放置。**本地跑大 MoE 的最大杠杆，llama.cpp 已有底层机制，代价是逐张量估算。**进展**：逐张量估算（#193）与专家下放（#197）完成；mmproj 等组件独立放置未做。
+- **决策 5（下一步）：Mac 集群多机层切分，基于 MLX distributed。**S2 价值 ★★★；mlx-c 已导出通信原语；我们的 MLX 路线是 Go 构图 + mlx-c 运行时，分段即在 Go 图的层边界加 send/recv。成员先用静态主机清单，动态发现推后。**进展**：未开始；vdevice 已能模拟跨节点流水线与节点故障（#198），可作测试床。
+- **决策 6（稍后）：多机张量并行（TB5 RDMA）、节点内张量并行进入自动规划、跨节点预填充/解码分离、草稿分离、KV 放主机。**都有价值，但依赖新硬件、上游成熟度或前面的基础设施。跨节点分离要求跨引擎 KV 格式，单列研究项。**进展**：节点内 tensor 已有规则版 `auto`（#194）；KV 放主机已作显式选项（#199）；其余未开始。
+- **决策 7（稍后，可按需求提前）：llama.cpp RPC 跨机。**让 Linux GPU 机加入拓扑，但必须包认证隧道；与 MLX 多机共用成员与信任模型。**进展**：未开始，RPC 设备仍被排除。
 - **决策 8（观察）：序列并行、跨节点专家并行、广域群。**抽象已能表达，出现具体需求再排期。
-- **决策 9：路由边界。**一个实例内部跨节点由 Infer 负责（它是放置的一部分）；多个独立实例之间的路由留在 TB，与“网关功能属于 TB”一致。
+- **决策 9：路由边界。**一个实例内部跨节点由 Infer 负责（它是放置的一部分）；多个独立实例之间的路由留在 TB，与“网关功能属于 TB”一致。**进展**：作为默认边界执行，用户未提出异议。
 
 ## 5. TB 集成
+
+> TB 目前固定在 infer v0.2.0，以下是 TB 重新固定版本后的目标形态，现在不改 TB。重新固定时需要跟随 #191/#192 的改名（`CPUOptions` 四个字段与设备预算），见项目输出 `infer/v0.3.0-readiness.md`。
 
 - **配置**：随 Infer 的新类型调整，不保留旧 `gpu_*` 字段的兼容；默认全自动，不需要 UI；高级用户手写 YAML 给出手动 Placement 或 Policy。多机时增加节点清单（地址 + 凭据），默认空。
 - **模型卡**：只显示合并后的一个状态。`device`/`multi-device` →“可运行”；`offload` →“可运行（较慢）”；有 GPU 时 `cpu` →“仅 CPU（较慢）”；`multi-node` →“需要多台设备”；`insufficient` →“内存不足”。
@@ -325,9 +328,9 @@ type DeviceFit struct {
 - **重新规划**：TB 启动、Profile 变化、设备或节点成员变化时重算模型卡状态；运行中的变化由 Manager 在下次冷启动处理。
 - **加载策略不变**：多设备、多节点实例仍是一个实例，驱逐粒度不变。
 
-## 6. 现状缺口（main 5f7c0db）
+## 6. 已处理的缺口（发现于 main 5f7c0db）
 
-与取舍无关，无论选哪条路线都要先处理。以下均在 5f7c0db 上按所列函数核对 **[已核]**。P0a“单机 GPU 放置基础”已处理 1–4，P1 设备账本与稳定 ID 处理了 6，状态写在每条末尾：
+这些缺口在 5f7c0db 上按所列函数核对 **[已核]**，现已全部处理：1–4 由 #187，5 由 #193，6 由 #192。状态写在每条末尾：
 
 1. **TB 路径实际不用 GPU**：`setup.DetectHost` 的 Profile 固定为 `cpu`（[host.go](../setup/host.go)）；`Result.ModelConfig` 不设置 `OffloadLayers`（[result.go](../setup/result.go)）。TB 未显式配置 profile 时，即使有 CUDA 卡也会安装 CPU 运行时并在 CPU 上运行；TB 配置注释写“empty detects it”，实际总是 cpu。
    **已修复**：空 Profile 在运行中的平台上探测（`nvidia-smi`/NVIDIA 驱动 → cuda，amdgpu sysfs → amd/Vulkan，Apple Silicon → metal，只在有固定运行库时采用），`Host.Devices` 记录预探测的设备与显存；显式 Profile 为手动覆盖。`ModelConfig` 按已安装运行库请求卸载（cuda/amd `-1`，metal `AutoMetal`）。见[首次运行](setup.md#公共-setup-api)。
@@ -342,7 +345,7 @@ type DeviceFit struct {
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
    **已处理**：绑定生成 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps`（56/6 字节，`llamagen` 布局检查覆盖），`llama.Device.BusID` 取 `device_id`（PCI 总线号，小写；RPC 设备不探测）。ggml 设备 ID 为 `local/ggml/<总线号>`，没有时回退到 `local/ggml/<小写设备名>`（设备名自带后端序号，与 vdevice 的回退规则一致）。同一张卡被 CUDA 与 Vulkan 都枚举时 ID 相同：账本共用一条记录；自动放置的候选经 `llamacpp.Unique` 去重并保留厂商后端（显式白名单只列 Vulkan 别名时仍用 Vulkan）；`-list-devices` 打印 `id=` 并标注 `(same device as CUDA0)`。`Placement.devices[]` 状态也带 `id`。安装前探测用 `local/host/<总线号>`，`PhysicalID` 与 ggml 一致。**未验证**：CUDA/Vulkan 后端在 b13368 实际是否填写 `device_id` 只能在用户的多卡机器上确认（命令见 §7）；本机 CPU 库已确认符号可绑定且 CPU 设备返回空总线号。
 
-已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。专家档（§3.9 第 3 步）已实现：MoE 路由专家经 `tensor_buft_overrides` 留在主机，见[专家下放](resources.md#专家下放moe)。KV 放置（§3 的 K 维）实现了跟随层与主机两种（`offload_kqv`），主机 KV 从设备需求中扣除，主设备与输出层的处理见 [KV 放置与主设备](resources.md#kv-放置与主设备)。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现。
+已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。专家档（§3.9 第 3 步）已实现：MoE 路由专家经 `tensor_buft_overrides` 留在主机，见[专家下放](resources.md#专家下放moe)。KV 放置（§3 的 K 维）实现了跟随层与主机两种（`offload_kqv`），主机 KV 从设备需求中扣除，主设备与输出层的处理见 [KV 放置与主设备](resources.md#kv-放置与主设备)。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现（见 §9）。
 
 ## 7. 风险与验证
 
@@ -350,7 +353,7 @@ type DeviceFit struct {
 
 **无硬件验证**：
 
-- 规划器是纯函数：用 vdevice 或假拓扑做表驱动测试，覆盖各档位、降级、账本受限、副本反亲和、纪元变化后失效、清空也放不下时降档。现有 `TestChoosePlacement` 的 `gpuView` 可作为起点。
+- 规划器是纯函数（[internal/placement](../internal/placement/placement.go)）：用 vdevice 配置做表驱动测试，覆盖各档位、降级、账本受限、副本反亲和、纪元变化后失效、清空也放不下时降档；`task multigpu:test` 汇总运行。
 - Demand 用本地真实 GGUF 头（Qwen2.5 0.5B、Qwen3 0.6B）做黄金值；`plan`、setup、Manager 三处一致性测试。
 - Cost 模型用[调研 §1.3](../.research/multi-device-modes.md#13-每种切分要传多少-推断以一个-70b-级稠密模型为例) 的手算例子做黄金值，并接入 `estimated_mib`/`measured_mib` 校准。
 - 多机协议：两个本地进程 + 注入延迟/丢包的回环链路模拟节点；MLX 分布式原语可在 Linux CPU 版 libmlxc 上以 `ring` 后端做两进程冒烟 **[推断，待核]**。
@@ -463,27 +466,48 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 
 ## 8. 分阶段
 
-并行推进，每阶段独立可交付。
+并行推进，每阶段独立可交付。状态截至 2026-12-28（main 531a87f）。
 
-| 阶段 | 内容 | 完成标志 |
-|---|---|---|
-| P0a 单节点闭环 | §6 缺口 1–4；部分卸载降级；setup 设备适配；TB 模型卡状态 | Plan 三处一致；用户多卡机器上 layer 切分验收 |
-| P0b 提供者与 vdevice（并行） | DeviceProvider 接口、拓扑与纪元；`ggml`/`host` 提供者；vdevice（另行设计） | 规划器与 Manager 在 vdevice 多卡/异构拓扑上通过 |
-| P1 逐张量估算与专家/组件放置 | Demand 读 GGUF 张量表；绑定 `tensor_buft_overrides`（已完成）；MoE 专家下放（已完成，待实测）；mmproj 独立放置；稳定设备 ID | 30B-A3B 类模型在单卡 + CPU 上可运行并有实测 |
-| P2 Mac 集群多机层切分 | mlx-c 分布式绑定；Go 图层边界分段；静态主机清单 + 认证；纪元与失败重载 | 双 Mac 对拍 mlx-lm 基线 |
-| P3 按需扩展 | 节点内张量并行进自动规划（已有规则版 `auto`，Cost 排序待实测校准）；TB5 RDMA 张量并行；KV 放主机（显式选项已完成，见 [KV 放置](resources.md#kv-放置与主设备)，自动档位待实测）；草稿分离；llama.cpp RPC + 认证隧道；跨节点分离研究 | 各自实测数据 |
-| 观察 | 序列并行、跨节点专家并行、广域群 | 出现具体需求 |
+| 阶段 | 内容 | 状态 | 完成标志 |
+|---|---|---|---|
+| P0a 单节点闭环 | §6 缺口 1–4；部分卸载降级；setup 设备适配与 GPU 探测；Plan 三处统一 | **已实现**（[#187](https://github.com/tingly-dev/tingly-infer/pull/187)、[#203](https://github.com/tingly-dev/tingly-infer/pull/203)），待真机验收 | 用户多卡机器上 layer 切分验收 |
+| P0b 提供者与 vdevice | 拓扑、纪元与提供者接口；vdevice；`ggml`/`host` 原生提供者 | **部分**：vdevice V0–V4 与 Manager 纪元失效已实现（[#188](https://github.com/tingly-dev/tingly-infer/pull/188)、[#189](https://github.com/tingly-dev/tingly-infer/pull/189)、[#195](https://github.com/tingly-dev/tingly-infer/pull/195)、[#196](https://github.com/tingly-dev/tingly-infer/pull/196)、[#198](https://github.com/tingly-dev/tingly-infer/pull/198)）；原生提供者未做 | 规划器与 Manager 在 vdevice 多卡/异构拓扑上通过（已达成） |
+| P1 逐张量估算与专家/组件放置 | 命名统一；稳定设备 ID 与账本；GGUF 张量表需求；MoE 专家下放；mmproj 独立放置 | **大部分已实现**：[#191](https://github.com/tingly-dev/tingly-infer/pull/191)、[#192](https://github.com/tingly-dev/tingly-infer/pull/192)、[#193](https://github.com/tingly-dev/tingly-infer/pull/193)、[#197](https://github.com/tingly-dev/tingly-infer/pull/197)；mmproj 独立放置未做 | 30B-A3B 类模型在单卡 + CPU 上实测（模拟已通过，真机待测） |
+| P2 Mac 集群多机层切分 | mlx-c 分布式绑定；Go 图层边界分段；静态主机清单 + 认证；纪元与失败重载 | **未开始**（vdevice 跨节点流水线可作测试床） | 双 Mac 对拍 mlx-lm 基线 |
+| P3 按需扩展 | 节点内张量并行；KV 放主机；TB5 RDMA 张量并行；草稿分离；llama.cpp RPC + 认证隧道；跨节点分离研究 | **部分**：切分模式 layer/row/tensor/auto 的规则版（[#194](https://github.com/tingly-dev/tingly-infer/pull/194)）、KV 放主机显式选项（[#199](https://github.com/tingly-dev/tingly-infer/pull/199)）、plan 参数与 `multigpu:*` 任务（[#200](https://github.com/tingly-dev/tingly-infer/pull/200)、[#201](https://github.com/tingly-dev/tingly-infer/pull/201)）；其余未开始 | 各自实测数据 |
+| 观察 | 序列并行、跨节点专家并行、广域群 | 未排期 | 出现具体需求 |
 
-## 9. 开放问题
+## 9. 剩余工作
 
-1. **抽象**：是否接受 §3 的提供者/拓扑（Node/Device/Link + 纪元）、切分树、Placement/Deployment、Fit 与 Cost 分离、Policy/Capability？Fit 的六档是否合适？
-2. **优先级**：Mac 集群多机（P2）排在 MoE 专家下放（P1）之前还是之后？
-3. **多机形态**：第一版用静态主机清单（类似 `mlx.launch`）还是局域网自动发现（类似 exo）？认证用预共享密钥还是 mTLS？
-4. **路由边界（决策 9）**：实例内跨节点归 Infer、实例间路由归 TB，是否同意？
-5. **跨节点预填充/解码分离**（GPU 机预填充 + Mac 解码）：是否立项研究跨引擎 KV 中间格式，还是先只做同引擎？
-6. **llama.cpp RPC**：是否作为 Linux GPU 机加入拓扑的路径，前提是包认证隧道？
-7. **安装前设备探测**：(a) 先装小运行时包只做枚举；(b) 读 `nvidia-smi`/sysfs/IOKit 等系统信息（无 cgo，按厂商实现，即 `host` 提供者）；(c) 安装前只给 RAM 判断。选哪个？
-8. **GPU Profile 自动探测**：TB 默认是否自动选择 cuda/amd（会下载数百 MB 的运行时），还是保持 cpu、由用户切换？
-9. **默认目标**：自动规划默认“容量优先”还是“单流延迟优先”？单卡放得下时选“空闲最多”（现状）还是“刚好放下”？
-10. **部分卸载门槛**：CPU 层占比超过多少时，模型卡从“较慢”改为“不建议”？
-11. **验收硬件**：多卡机器几张卡、型号/厂商、有无 NVLink（`nvidia-smi topo -m` 输出）？有几台 Mac、什么互联（TB4/TB5/以太网）、macOS 版本？
+按依赖排列。第 1 项阻塞其余的性能结论，但不阻塞功能开发。
+
+1. **真机验收与校准**：在用户的多卡机器上跑 §7 的命令与 `infer/multi-gpu-validation.md` 清单，确认 CUDA/Vulkan 是否填写 PCI 总线号、`estimated_mib` 与 `measured_mib` 的偏差、layer/row/tensor 的实际吞吐、专家档与 KV 放主机的速度；用 `tingly-infer vdevice calibrate` 把 eval-perf 报告回灌到 vdevice 配置。目前所有吞吐数字都来自未校准的模拟（项目输出 `infer/multi-gpu-results.md`）。Mac 单机的 Metal 部分同样未校准。
+2. **`auto` 切分与档位的代价排序**：§3.2 的 Cost 尚未用于在候选之间排序，`auto` 是规则版（同型号 + 快速链路 → tensor）。拿到第 1 项数据后改为按 Cost 排序，并决定 KV 放主机、专家档是否进入自动档位的更多场景。
+3. **原生提供者**：`ggml`/`host` 实现 `Provider`，让真机设备也有纪元与热插拔失效（目前只有 vdevice 有）。
+4. **组件放置**：mmproj、草稿等组件的独立放置（§2 的 C 维）。
+5. **多机（真实）**：MLX distributed（P2：mlx-c 分布式绑定、Go 图分段、静态主机清单 + 认证、成员与纪元）；llama.cpp RPC（加认证隧道，解除对 RPC 设备的排除）。
+6. **草稿模型放另一张卡**：依赖投机解码解阻（[投机解码](speculative.md)仍受阻）。
+7. **预填充/解码分离**：先同引擎同节点（`state_seq` 导出导入），跨节点或跨引擎需要 KV 中间格式，属研究项。
+8. **TB5 RDMA 张量并行**：依赖第 5 项的 MLX 多机与新 macOS、TB5 硬件。
+9. **TB 跟进**：TB 重新固定 infer 版本时随 #191/#192 改名，并按 §5 显示合并后的适配度；目前按用户决定暂缓。
+10. **观察项**：序列并行、跨节点专家并行、广域群，出现需求再排期。
+
+## 10. 开放问题
+
+已关闭（保留以便追溯）：
+
+- 抽象是否接受（原问题 1）：按 §3 实现并合并，未见异议，关闭。
+- Mac 集群与 MoE 专家下放谁先（原问题 2）：专家档已落地（#197），问题失效。
+- 安装前设备探测（原问题 7）：采用 (b) 系统探测（`nvidia-smi`/sysfs/Apple），#187。
+- GPU Profile 自动探测（原问题 8）：Infer 空 Profile 自动探测并只在有固定运行库时采用（#187）；TB 仍在 v0.2.0，不受影响。
+- 默认目标与单卡选择（原问题 9）：保持“容量优先、单卡选空闲最多”，待第 9 节第 1 项的数据再比较。
+- 部分卸载门槛（原问题 10）：setup 已给出合并结论 `ok/slow/tight/insufficient/unknown`，“不建议”的门槛随 TB 跟进再定。
+- 路由边界（原问题 4）：按决策 9 执行。
+- 跨节点分离（原问题 5）：先只做同引擎，跨引擎 KV 格式列为研究项（§9 第 7 项）。
+
+仍需用户回答：
+
+1. **验收硬件**：多卡机器几张卡、型号/厂商、有无 NVLink（`nvidia-smi topo -m` 的输出）？是否方便跑 `infer/multi-gpu-validation.md` 的清单？有几台 Mac、什么互联（TB4/TB5/以太网）、macOS 版本？
+2. **下一步方向**：真机数据回来之前，是先开始 MLX 多机（P2），还是先做原生提供者与组件放置（§9 第 3、4 项），多机等校准之后？
+3. **多机形态**（开始 P2 时需要）：第一版用静态主机清单（类似 `mlx.launch`）还是局域网自动发现（类似 exo）？节点认证用预共享密钥还是 mTLS？
+4. **llama.cpp RPC**：是否作为 Linux GPU 机加入多机拓扑的路径（前提是我们包一层认证隧道）？
