@@ -55,7 +55,7 @@
 <path d="M1172 443h31" fill="none" stroke="#235ba7" stroke-width="2.5" marker-end="url(#a0)"/>
 <text x="52" y="535" font-size="20" fill="#006f62" font-weight="700" text-anchor="start">02</text>
 <text x="99" y="535" font-size="26" fill="#102c42" font-weight="700" text-anchor="start">Infer 如何把 token 变成可用的 API 报文</text>
-<text x="1466" y="533" font-size="19" fill="#445e70" font-weight="400" text-anchor="end">绿色为 Infer 的服务逻辑，紫色为复用的推理库</text>
+<text x="1466" y="533" font-size="19" fill="#445e70" font-weight="400" text-anchor="end">绿色为 Infer 的自研逻辑，紫色为复用的推理库</text>
 <rect x="52" y="562" width="321" height="214" rx="14" fill="#fff" stroke="#d4e0e7" stroke-width="2" stroke-dasharray="none"/>
 <text x="72" y="597" font-size="18" fill="#006f62" font-weight="700" text-anchor="start">Infer</text>
 <text x="72" y="638" font-size="25" fill="#102c42" font-weight="700" text-anchor="start">请求准入</text>
@@ -64,7 +64,7 @@
 <text x="72" y="746" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">处理超时和取消</text>
 <path d="M377 669h35" fill="none" stroke="#445e70" stroke-width="2.5" marker-end="url(#a2)"/>
 <rect x="417" y="562" width="321" height="214" rx="14" fill="#fff" stroke="#d4e0e7" stroke-width="2" stroke-dasharray="none"/>
-<text x="437" y="597" font-size="18" fill="#6748a1" font-weight="700" text-anchor="start">GoInfer</text>
+<text x="437" y="597" font-size="18" fill="#006f62" font-weight="700" text-anchor="start">Infer</text>
 <text x="437" y="638" font-size="25" fill="#102c42" font-weight="700" text-anchor="start">模板与分词</text>
 <text x="437" y="680" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">按模型渲染工具和历史</text>
 <text x="437" y="713" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">分词后检查上下文预算</text>
@@ -78,7 +78,7 @@
 <text x="802" y="746" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">CPU 默认，GPU 可选</text>
 <path d="M1107 669h35" fill="none" stroke="#445e70" stroke-width="2.5" marker-end="url(#a2)"/>
 <rect x="1147" y="562" width="321" height="214" rx="14" fill="#fff" stroke="#d4e0e7" stroke-width="2" stroke-dasharray="none"/>
-<text x="1167" y="597" font-size="18" fill="#006f62" font-weight="700" text-anchor="start">Infer + GoInfer</text>
+<text x="1167" y="597" font-size="18" fill="#006f62" font-weight="700" text-anchor="start">Infer</text>
 <text x="1167" y="638" font-size="25" fill="#102c42" font-weight="700" text-anchor="start">回复与流式输出</text>
 <text x="1167" y="680" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">分离推理内容和正文</text>
 <text x="1167" y="713" font-size="20" fill="#445e70" font-weight="400" text-anchor="start">解析工具，检查参数</text>
@@ -87,7 +87,7 @@
 <text x="76" y="837" font-size="21" fill="#006f62" font-weight="700" text-anchor="start">模型管理</text>
 <text x="232" y="837" font-size="21" fill="#173349" font-weight="400" text-anchor="start">固定 GGUF 摘要  ·  单文件或目录加载  ·  热重载失败保留旧模型  ·  旧请求排空后卸载</text>
 <text x="76" y="883" font-size="21" fill="#6748a1" font-weight="700" text-anchor="start">运行依赖</text>
-<text x="232" y="883" font-size="21" fill="#173349" font-weight="400" text-anchor="start">Go 1.27  /  GoInfer v0.27.0  /  aikit v2.2.1</text>
+<text x="232" y="883" font-size="21" fill="#173349" font-weight="400" text-anchor="start">Go 1.26  /  CGO_ENABLED=0  /  llama.cpp（purego）</text>
 <text x="821" y="883" font-size="19" fill="#445e70" font-weight="700" text-anchor="start">独立对照路径</text>
 <text x="975" y="883" font-size="20" fill="#173349" font-weight="400" text-anchor="start">TinyStories  ·  llama binding + llama.cpp</text>
 <text x="52" y="965" font-size="20" fill="#006f62" font-weight="700" text-anchor="start">03</text>

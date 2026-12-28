@@ -2,7 +2,7 @@
 
 [设计索引](README.md) · [README 第三方组件](../README.md#third-party-components) · [完整声明](../THIRD_PARTY_NOTICES.md) · [许可与全文](../THIRD_PARTY_LICENSES.txt)
 
-Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），Go 侧依赖 GoInfer（采样、对话、约束、分词辅助）、aikit（GGUF 元数据）与 go-mp3；GoInfer 不再是推理后端。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
+Tingly Infer 自己只提供管理层与自持绑定；计算依赖 llama.cpp、stable-diffusion.cpp、MLX（经 mlx-c），Go 侧依赖 purego、gonja、yaml、x/sys 与 go-mp3。GoInfer 与 aikit 已在 2026-12-27（[退役计划](goinfer-retirement.md)工作流 G）从 go.mod 删除；`internal/chat`、`internal/sampling` 与 `internal/gbnf` 改写自 GoInfer 的部分在“改写进 Infer 的代码”分组里保留 MIT 署名。这些项目都不是 Tingly 的，必须在 README 与发行物中准确署名，同时不能暗示上游背书或把第三方代码算作本项目的一部分。
 
 ## 决策
 
@@ -34,7 +34,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 
 - **源码树与发行归档**不包含原生库，也不包含模型权重。运行期只从运维方控制的显式路径打开原生库；`llama:fetch`、`sdcpp:fetch`、`mlx:fetch` 与 `setup` 下载固定版本的上游构建，权重由用户提供。
 - **可选 `cpu` 容器镜像**在构建期运行 `setup`，把固定版本的 llama.cpp CPU 运行库与 SmolLM2 演示模型装进镜像，因此该镜像会再分发这些组件；声明中的全局分发说明明确写出这一例外。两个镜像都把 `THIRD_PARTY_NOTICES.md` 与 `THIRD_PARTY_LICENSES.txt` 放到 `/usr/share/doc/tingly-infer/`。
-- **Go 模块**（GoInfer、aikit、purego、gonja、yaml、x/sys、go-mp3 及其传递依赖）编译进二进制，属于正常静态链接；声明按模块列出许可。
+- **Go 模块**（purego、gonja、yaml、x/sys、go-mp3 及其传递依赖）编译进二进制，属于正常静态链接；声明按模块列出许可。
 - **macOS 系统框架**（Foundation、CoreFoundation、CoreGraphics、Vision、AVFoundation 等）随操作系统提供。本仓库与发行归档不分发这些二进制，运行期只经 purego 调用公开 API，因此不在本文件中列出；ObjC 运行时能力由已列出的 purego 提供。使用需要 TCC 授权的 API（如语音识别）或参与 App Store 分发时，按 Apple 平台规则单独评估，见 [macOS 原生能力](apple-native.md#平台许可与分发)。
 - **模型权重**不随本仓库分发，各自适用其许可（例如 Qwen 为 Apache-2.0，LLaMA 系列为 Meta Llama 社区许可）；用户负责合规。
 
@@ -48,8 +48,7 @@ README（两种语言）、`THIRD_PARTY_NOTICES.md` 与 `tingly-infer licenses` 
 | stable-diffusion.cpp | MIT | [LICENSE](https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE) |
 | MLX | MIT | [LICENSE](https://github.com/ml-explore/mlx/blob/main/LICENSE) |
 | mlx-c | MIT | [LICENSE](https://github.com/ml-explore/mlx-c/blob/main/LICENSE) |
-| goinfer | MIT | [LICENSE](https://github.com/townsendmerino/goinfer/blob/main/LICENSE) |
-| aikit | MIT | [LICENSE](https://github.com/townsendmerino/aikit/blob/main/LICENSE) |
+| goinfer（改写来源） | MIT | [LICENSE](https://github.com/townsendmerino/goinfer/blob/main/LICENSE) |
 | purego | Apache-2.0 | [LICENSE](https://github.com/ebitengine/purego/blob/main/LICENSE) |
 | go-mp3 | Apache-2.0 | [LICENSE](https://github.com/hajimehoshi/go-mp3/blob/main/LICENSE) |
 | gonja | MIT | [LICENSE](https://github.com/nikolalohinski/gonja/blob/master/LICENSE) |

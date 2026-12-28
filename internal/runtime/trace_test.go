@@ -22,7 +22,7 @@ import (
 // traceEndpoint builds a fake chat endpoint that records through observe.
 func traceEndpoint(id string, gen chatFunc) *endpoint {
 	return &endpoint{
-		spec:         model.Spec{ID: id},
+		spec:         model.Spec{Info: model.Info{ID: id}},
 		backend:      "fake",
 		caps:         Capabilities{Streaming: true},
 		window:       2048,

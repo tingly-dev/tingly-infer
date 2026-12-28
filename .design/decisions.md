@@ -2,7 +2,7 @@
 
 当前接口、能力与限制以[设计索引](README.md)中的主题文档为准。
 
-2026-12-27：GoInfer 与 aikit 决定全部换成自研并降到 Go 1.26，见 [GoInfer 退役计划](goinfer-retirement.md)。下文中复用 GoInfer 的决定将被取代。
+2026-12-27：GoInfer 与 aikit 决定全部换成自研并降到 Go 1.26，见 [GoInfer 退役计划](goinfer-retirement.md)。工作流 G（同日）已删除两个依赖并把 go 行降到 1.26，下文中复用 GoInfer 的决定已被取代。
 
 2026-12-13 · 实验分支 experiment/tingly-infer
 

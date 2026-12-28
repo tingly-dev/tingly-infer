@@ -1,6 +1,6 @@
 # Tingly Infer 原生调用
 
-Go 1.27，CGO_ENABLED=0。用 Open(path, CPUOptions{Backend: "llama", Library: dir}) 创建 Runtime（没有纯 Go 引擎，Library 为 llama.cpp 库目录），
+Go 1.26，CGO_ENABLED=0。用 Open(path, CPUOptions{Backend: "llama", Library: dir}) 创建 Runtime（没有纯 Go 引擎，Library 为 llama.cpp 库目录），
 通过 Backend.Chat(ctx, messages, options, emit) 传入完整历史及正数 MaxTokens。
 原生形状以 Anthropic Messages 为首要协议：System、内容块、cache_control、thinking 与 stop_sequence 都有 1:1 字段，OpenAI 文本与工具请求复用同一个 Chat。
 emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用。
@@ -13,7 +13,7 @@ emit 接收可见文本，ChatOptions.OnToolCall 接收校验后的函数调用�
 
 Open 的 CPUOptions{Backend:"llama", Library:dir} 默认选择 llama.cpp CPU。可用 OffloadLayers、Devices 配置 [GPU 卸载](LLAMA.md)。可用 `infer.Inspect(path)` 预览[适配结果](.design/models.md)。默认接受可信清单外权重，严格模式使用 OpenPinned 或 OpenPinnedDirectory。
 自持 `llama` 绑定在同一进程中固定一个可信库目录，升级动态库后需重启。释放模型和请求上下文时保留进程级函数表。
-SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。Infer 在 Go 侧（含 GoInfer 库的采样、约束与工具解析）处理模板、采样与工具，llama.cpp 负责加载 GGUF、构图和计算 logits。
+SmolLM2 和通用适配器使用 libllama 编码。具体选择见 native_tokenizer 字段。Infer 在 Go 侧（自研的采样、语法约束与工具解析）处理模板、采样与工具，llama.cpp 负责加载 GGUF、构图和计算 logits。
 读取 logits 后直接采样，下一次 Decode 前结束借用。取消在每批预填充和每个解码步骤间检查。
 使用现有 Qwen 三个权重，设置 YZMA_LIB、TINGLY_QWEN、TINGLY_QWEN3、TINGLY_QWEN35 后运行
 CGO_ENABLED=0 go test -run TestLlamaTools -count=1 ./internal/runtime 验证强制调用、结果回传和增量文本。
@@ -95,7 +95,7 @@ flowchart LR
 
 ### 一键启动
 
-先准备同级的 Tingly Box 实验分支。已有检出可用 `task tb:start TB_DIR=/path/to/tingly-box`。在 Infer 仓库根目录执行，需要 Go 1.27、Task v3 和 TB 的 CGO 编译环境。
+先准备同级的 Tingly Box 实验分支。已有检出可用 `task tb:start TB_DIR=/path/to/tingly-box`。在 Infer 仓库根目录执行，需要 Go 1.26、Task v3 和 TB 的 CGO 编译环境。
 
 ```sh
 git clone -b experiment/tingly-infer https://github.com/tingly-dev/tingly-box.git ../tingly-box  # 已有可跳过

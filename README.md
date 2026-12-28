@@ -6,7 +6,7 @@
 
 Tingly Infer turns local models into a managed inference service. Go programs get a native inference API; operators get one Go binary with admission, scheduling, KV and prefix caching, replicas, budgets, worker isolation and observability. Anthropic Messages is the native request model, OpenAI is served over HTTP, and llama.cpp, stable-diffusion.cpp and MLX run through self-owned purego bindings — no CGO and no Python at runtime.
 
-[![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
 [![CGO-free](https://img.shields.io/badge/CGO-disabled-success)](Taskfile.yml)
 [![License: MPL 2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE.txt)
 [![Decode 50.8 tok/s](https://img.shields.io/badge/decode-50.8%20tok%2Fs-informational)](#performance)
@@ -27,7 +27,7 @@ Infer is deliberately not a gateway: identity, tenants, quotas and public protoc
 
 ## Quick start
 
-Requirements: Go 1.27+ and [Task v3](https://taskfile.dev/installation/). Commands run from the repository root.
+Requirements: Go 1.26+ and [Task v3](https://taskfile.dev/installation/). Commands run from the repository root.
 
 ### 1. First answer
 
@@ -174,7 +174,7 @@ flowchart LR
 
 **Management layer.** This is the product. A model registry loads, preloads or evicts models; admission and scheduling assign parallel slots, queue positions and priorities; the cache layer handles explicit sessions, automatic prefixes, `cache_control` pins and host/disk KV offload; replicas route by load and cache locality; resource ledgers enforce VRAM, host memory and context limits; isolation supervises native workers.
 
-**Generation layer.** GGUF metadata selects the adapter, tokenizer and template. Rendering prefers the model's embedded Jinja template or a llama.cpp built-in; sampling, tool grammar, thinking blocks, media parts and Anthropic-style block events live here, shared by every engine. The sampling, chat, grammar and tokenizer helpers come from the GoInfer library, which is no longer an engine.
+**Generation layer.** GGUF metadata selects the adapter, tokenizer and template. Rendering prefers the model's embedded Jinja template or a llama.cpp built-in; sampling, tool grammar, thinking blocks, media parts and Anthropic-style block events live here, shared by every engine. Sampling, chat templates, grammar constraints, the tokenizer and the GGUF reader are in-house Go packages; no third-party inference library is linked.
 
 **Engines.** llama.cpp is loaded through the self-owned `llama` binding, generated from pinned headers and self-checked at load time. There is no pure-Go fallback: running a GGUF needs the llama.cpp library, while the vdevice simulator (`-vdevice`) needs none and backs CI and tests. stable-diffusion.cpp runs through `sdcpp`; MLX runs through `mlx`, though its graph runtime is experimental and not yet wired into the serving manager. Libraries are only opened from explicit, trusted paths — never searched on the system.
 
@@ -367,8 +367,6 @@ Tingly Infer is an independent project. It is not affiliated with, endorsed by, 
 | whisper.cpp | Speech-to-text transcription of WAV and MP3 audio | MIT |
 | MLX | Apple Silicon array and model-graph runtime for the experimental MLX engine | MIT |
 | mlx-c | C API that exposes MLX arrays and operations to Go | MIT |
-| github.com/townsendmerino/goinfer | Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines | MIT |
-| github.com/townsendmerino/aikit/v2 | Former GGUF metadata reader, kept only as a test reference | MIT |
 | github.com/ebitengine/purego | dlopen/dlsym FFI without CGO | Apache-2.0 |
 | github.com/nikolalohinski/gonja/v2 | Jinja2 chat-template rendering | MIT |
 | go.yaml.in/yaml/v3 | YAML parsing for InferenceService configs, parity suites and the catalog | MIT AND Apache-2.0 |

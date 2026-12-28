@@ -26,7 +26,7 @@ func seedClassifyTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for rel, body := range map[string]string{
-		"go.mod":                                    "module example.com/tmp\n\ngo 1.27.0\n",
+		"go.mod":                                    "module example.com/tmp\n\ngo 1.26.0\n",
 		"GUIDE.md":                                  "# guide\n",
 		"infer.go":                                  "package infer\n",
 		"internal/foo/foo.go":                       "package foo\n",
@@ -494,7 +494,7 @@ func initGitRepo(t *testing.T, branch string) string {
 	git(t, root, "config", "user.email", "check@example.com")
 	git(t, root, "config", "user.name", "Check Test")
 	git(t, root, "config", "commit.gpgsign", "false")
-	writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.27.0\n")
+	writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.26.0\n")
 	writeRepoFile(t, root, "internal/foo/foo.go", "package foo\n")
 	writeRepoFile(t, root, "GUIDE.md", "# guide\n")
 	git(t, root, "add", "-A")
@@ -558,7 +558,7 @@ func TestScopeFromGit(t *testing.T) {
 	})
 
 	t.Run("global file change falls back", func(t *testing.T) {
-		writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.27.0\n\n// changed\n")
+		writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.26.0\n\n// changed\n")
 		sc, _, err := scopeFromGit(root, "")
 		if err != nil {
 			t.Fatal(err)
@@ -566,7 +566,7 @@ func TestScopeFromGit(t *testing.T) {
 		if !sc.full || !strings.Contains(sc.reason, "go.mod") {
 			t.Errorf("scope = %+v, want full fallback mentioning go.mod", sc)
 		}
-		writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.27.0\n")
+		writeRepoFile(t, root, "go.mod", "module example.com/tmp\n\ngo 1.26.0\n")
 	})
 
 	t.Run("clean branch with no changes falls back", func(t *testing.T) {
@@ -735,7 +735,7 @@ func TestChangedExplicitIntegration(t *testing.T) {
 		t.Skip("go is not in PATH")
 	}
 	root := t.TempDir()
-	writeRepoFile(t, root, "go.mod", "module example.com/scoped\n\ngo 1.27.0\n")
+	writeRepoFile(t, root, "go.mod", "module example.com/scoped\n\ngo 1.26.0\n")
 	writeRepoFile(t, root, "p/p.go", "package p\n\nfunc Add(a, b int) int { return a + b }\n")
 	writeRepoFile(t, root, "p/p_test.go", "package p\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"bad sum\")\n\t}\n}\n")
 	t.Chdir(root)
