@@ -3,13 +3,13 @@ package runtime
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestPrefixPolicy(t *testing.T) {
@@ -35,17 +35,17 @@ func TestPrefixPolicy(t *testing.T) {
 }
 
 func TestPrefixCheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	for _, backend := range []string{"llama"} {
 		t.Run(backend, func(t *testing.T) {
 			o := CPUOptions{Backend: backend, PrefixSlots: 2, Sessions: 1, Context: 512}
 			if backend == "llama" {
-				o.Library = os.Getenv("YZMA_LIB")
+				o.Library = testassets.Getenv("YZMA_LIB")
 				if o.Library == "" {
-					t.Skip("set YZMA_LIB")
+					testassets.Skip(t, "set YZMA_LIB")
 				}
 			}
 			r, err := Open(path, o)

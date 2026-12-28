@@ -283,6 +283,33 @@ func TestSetupNoLib(t *testing.T) {
 	}
 }
 
+// TestSetupNoConfig installs an extra model next to a service.yaml written
+// for another model: the file is neither rewritten nor treated as a conflict.
+func TestSetupNoConfig(t *testing.T) {
+	body := []byte("extra-model")
+	h := newSetupHarness(t, testCatalog("tiny", catalog.HardwareCPU, body), body)
+	cfgPath := filepath.Join(h.dir, "service.yaml")
+	if err := os.WriteFile(cfgPath, []byte("other model\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(t, "--model", "tiny", "--no-lib"); err == nil || !strings.Contains(h.out.String(), "already exists and differs") {
+		t.Fatalf("without --no-config: err = %v, output:\n%s", err, h.out.String())
+	}
+	h.out.Reset()
+	if err := h.run(t, "--model", "tiny", "--no-lib", "--no-config"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := os.ReadFile(cfgPath); err != nil || string(cfg) != "other model\n" {
+		t.Fatalf("service.yaml changed: %q %v", cfg, err)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "models", "tiny", "model.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	if h.planCalls != 0 || strings.Contains(h.out.String(), "serve with") || !strings.Contains(h.out.String(), "ready.") {
+		t.Fatalf("plan calls %d, output:\n%s", h.planCalls, h.out.String())
+	}
+}
+
 func TestSetupImageConfig(t *testing.T) {
 	body := []byte("image-bytes")
 	h := newSetupHarness(t, testCatalog("sd-tiny", catalog.HardwareImage, body), body)

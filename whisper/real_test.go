@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/media"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealTranscription loads a real whisper.cpp build and model. It needs the
@@ -17,9 +18,9 @@ import (
 //	WHISPER_MODEL=~/.tingly-infer/models/whisper-small/model.bin \
 //	CGO_ENABLED=0 go test ./whisper -run TestRealTranscription -v
 func TestRealTranscription(t *testing.T) {
-	libPath, modelPath := os.Getenv("WHISPER_LIB"), os.Getenv("WHISPER_MODEL")
+	libPath, modelPath := testassets.Getenv("WHISPER_LIB"), testassets.Getenv("WHISPER_MODEL")
 	if libPath == "" || modelPath == "" {
-		t.Skip("set WHISPER_LIB and WHISPER_MODEL to run the live transcription")
+		testassets.Skip(t, "set WHISPER_LIB and WHISPER_MODEL to run the live transcription")
 	}
 	data, err := os.ReadFile(filepath.Join("..", "benchmark", "media", "audio-quick-brown-fox.wav"))
 	if err != nil {

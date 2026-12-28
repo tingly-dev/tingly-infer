@@ -3,18 +3,18 @@ package runtime
 import (
 	"encoding/json"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/server"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestSessionCheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	m := openLlama(t, path, CPUOptions{Sessions: 1})
 	defer m.Close()

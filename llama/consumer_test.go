@@ -3,23 +3,16 @@ package llama_test
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/llama"
 )
 
-func firstEnv(names ...string) string {
-	for _, n := range names {
-		if v := os.Getenv(n); v != "" {
-			return v
-		}
-	}
-	return ""
-}
+func firstEnv(names ...string) string { return testassets.First(names...) }
 
 // TestNewRequiresPath checks the explicit-path contract: no environment or
 // system search, and a typed error callers can match.
@@ -94,10 +87,10 @@ func (l *testLogger) Printf(format string, args ...any) {
 // TestLive exercises the full text path against a real library and model.
 // It skips when LLAMA_LIB or a model path is absent.
 func TestLive(t *testing.T) {
-	libPath := os.Getenv("LLAMA_LIB")
+	libPath := testassets.Getenv("LLAMA_LIB")
 	modelPath := firstEnv("TINGLY_QWEN", "LLAMART_MODEL")
 	if libPath == "" || modelPath == "" {
-		t.Skip("set LLAMA_LIB and TINGLY_QWEN (or LLAMART_MODEL) to run the live test")
+		testassets.Skip(t, "set LLAMA_LIB and TINGLY_QWEN (or LLAMART_MODEL) to run the live test")
 	}
 
 	var progress atomic.Int32
@@ -308,9 +301,9 @@ func TestLive(t *testing.T) {
 
 // TestCheck is the standalone self-check entry point.
 func TestCheck(t *testing.T) {
-	libPath := os.Getenv("LLAMA_LIB")
+	libPath := testassets.Getenv("LLAMA_LIB")
 	if libPath == "" {
-		t.Skip("set LLAMA_LIB to run the self-check")
+		testassets.Skip(t, "set LLAMA_LIB to run the self-check")
 	}
 	info, err := llama.Check(llama.Options{LibraryPath: libPath})
 	if err != nil {

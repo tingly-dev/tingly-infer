@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
 )
 
@@ -30,9 +31,9 @@ import (
 //	MLX_ORACLE_DEVICE  cpu (default) or gpu; must match the exported graphs
 //	MLX_ORACLE_SKIP_PERTURB  set to skip the deliberate-failure half
 func TestOracleExportedGraph(t *testing.T) {
-	lib := os.Getenv("MLX_LIB")
+	lib := testassets.Getenv("MLX_LIB")
 	if lib == "" {
-		t.Skip("MLX_LIB not set: the oracle test needs libmlxc")
+		testassets.Skip(t, "MLX_LIB not set: the oracle test needs libmlxc")
 	}
 	refsDir := env("MLX_ORACLE_REFS", filepath.Join("..", "refs"))
 	refFiles, err := filepath.Glob(filepath.Join(refsDir, "*.json"))

@@ -9,11 +9,11 @@ import (
 	"image/color"
 	"image/png"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestVisionLive asks a tiny VLM about a generated solid-red square. It is
@@ -24,9 +24,9 @@ import (
 //	YZMA_LIB=lib/b13368/linux-amd64-cpu \
 //	go test ./internal/runtime -run TestVisionLive -v
 func TestVisionLive(t *testing.T) {
-	weights, projector, lib := os.Getenv("TINGLY_VLM"), os.Getenv("TINGLY_MMPROJ"), os.Getenv("YZMA_LIB")
+	weights, projector, lib := testassets.Getenv("TINGLY_VLM"), testassets.Getenv("TINGLY_MMPROJ"), testassets.Getenv("YZMA_LIB")
 	if weights == "" || projector == "" || lib == "" {
-		t.Skip("set TINGLY_VLM, TINGLY_MMPROJ and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_VLM, TINGLY_MMPROJ and YZMA_LIB")
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 128, 128))
 	for y := range 128 {

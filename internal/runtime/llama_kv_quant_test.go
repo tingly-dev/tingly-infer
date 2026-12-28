@@ -1,21 +1,21 @@
 package runtime
 
 import (
-	"os"
 	"slices"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestLlamaKVQuant compares greedy decoding with an f16 and a q8_0 KV cache.
 // Quantizing the cache trades numerical precision for memory: this live check
 // reports how far the outputs drift and what the admission estimate saves.
 func TestLlamaKVQuant(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
 	if lib == "" || path == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	// A fixed instruction prompt, about 128 tokens after the chat template.
 	prompt := "Explain in simple English why the sky appears blue during the day and red at sunset. " +

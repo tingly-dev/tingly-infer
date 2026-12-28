@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func fakeManager(t *testing.T, max int, ids ...string) *Manager {
@@ -203,9 +203,9 @@ func TestLoadErrorHidesPaths(t *testing.T) {
 }
 
 func TestManagedCheckpoint(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
 	m, err := NewManager([]ModelConfig{{ID: "chat", Path: path, Options: CPUOptions{Library: lib, Context: 512}}}, 1)
 	if err != nil {

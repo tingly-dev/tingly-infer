@@ -1,7 +1,6 @@
 package llamacpp
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	llamabind "github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -17,9 +17,9 @@ import (
 // GPU offload request must fail with the clear "CPU only" message instead of
 // letting llama.cpp fall back silently.
 func TestOwnDeviceEnumerationLive(t *testing.T) {
-	libPath := os.Getenv("YZMA_LIB")
+	libPath := testassets.Getenv("YZMA_LIB")
 	if libPath == "" {
-		t.Skip("set YZMA_LIB to run")
+		testassets.Skip(t, "set YZMA_LIB to run")
 	}
 	lib, err := OpenLibrary(libPath)
 	if err != nil {
@@ -66,9 +66,9 @@ func TestOwnDeviceEnumerationLive(t *testing.T) {
 // Qwen checkpoint embeds Jinja, so the explicit override makes the resolved
 // Spec take the same path a GGUF declaring "chatml" would.
 func TestOwnBindingBuiltinTemplateLive(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
 	spec, err := model.ResolveWith(path, false, nil, tpl.Options{LlamaBuiltin: "chatml"})
 	if err != nil {
@@ -110,9 +110,9 @@ func TestOwnBindingBuiltinTemplateLive(t *testing.T) {
 // model asks for: KQV (and the KV cache) offloaded by default, kept on the
 // host with KVOnHost, and both off for a CPU load.
 func TestOwnKVPlacementLive(t *testing.T) {
-	libPath := os.Getenv("YZMA_LIB")
+	libPath := testassets.Getenv("YZMA_LIB")
 	if libPath == "" {
-		t.Skip("set YZMA_LIB")
+		testassets.Skip(t, "set YZMA_LIB")
 	}
 	lib, err := OpenLibrary(libPath)
 	if err != nil {

@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestContextOverflowLive pins the policy against the real Qwen2.5-0.5B Q8_0
@@ -16,9 +16,9 @@ import (
 // budget, and truncate drops the oldest round, reports the dropped tokens and
 // still answers the current question.
 func TestContextOverflowLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to the official Q8_0 checkpoint")
+		testassets.Skip(t, "set TINGLY_QWEN to the official Q8_0 checkpoint")
 	}
 	long := strings.Repeat("这是一段用来填满上下文的长文本。", 60)
 	msgs := []contracts.Message{

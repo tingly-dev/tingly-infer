@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestBenchPairs(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_SMOL_Q4"), os.Getenv("YZMA_LIB")
+	path, lib := os.Getenv("TINGLY_SMOL_Q4"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_SMOL_Q4 and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_SMOL_Q4 and YZMA_LIB")
 	}
 	r, err := infer.Open(path, infer.CPUOptions{Library: lib, Context: 512, PrefixSlots: 1})
 	if err != nil {

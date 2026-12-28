@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestOffloadPolicy(t *testing.T) {
@@ -33,9 +33,9 @@ func TestOffloadPolicy(t *testing.T) {
 // TestOffloadRestore evicts a long prefix from a single slot, restores it
 // from host RAM or disk and compares output and latency with the cold run.
 func TestOffloadRestore(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	prompt := "Read these notes, then answer the question at the end.\n" +
 		strings.Repeat("The archive lists ships, ports, cargo weights and departure dates for each season. ", 40) +
@@ -51,9 +51,9 @@ func TestOffloadRestore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			o := CPUOptions{Backend: tc.backend, PrefixSlots: 1, Context: 2048, OffloadMiB: 256}
 			if tc.backend == "llama" {
-				o.Library = os.Getenv("YZMA_LIB")
+				o.Library = testassets.Getenv("YZMA_LIB")
 				if o.Library == "" {
-					t.Skip("set YZMA_LIB")
+					testassets.Skip(t, "set YZMA_LIB")
 				}
 			}
 			if tc.disk {

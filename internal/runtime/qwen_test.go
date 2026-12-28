@@ -8,14 +8,15 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestQwen(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
-	if path == "" || os.Getenv("YZMA_LIB") == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+	path := testassets.Getenv("TINGLY_QWEN")
+	if path == "" || testassets.Getenv("YZMA_LIB") == "" {
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
-	q, err := LoadQwen(os.Getenv("YZMA_LIB"), path)
+	q, err := LoadQwen(testassets.Getenv("YZMA_LIB"), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,15 +29,15 @@ func TestQwen(t *testing.T) {
 }
 
 func TestLlamaTools(t *testing.T) {
-	lib := os.Getenv("YZMA_LIB")
+	lib := testassets.Getenv("YZMA_LIB")
 	if lib == "" {
-		t.Skip("set YZMA_LIB")
+		testassets.Skip(t, "set YZMA_LIB")
 	}
 	for _, k := range []string{"TINGLY_QWEN", "TINGLY_QWEN3", "TINGLY_QWEN35", "TINGLY_QWEN_Q4"} {
 		t.Run(k, func(t *testing.T) {
-			path := os.Getenv(k)
+			path := testassets.Getenv(k)
 			if path == "" {
-				t.Skip("set " + k)
+				testassets.Skip(t, "set "+k)
 			}
 			r, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
 			if err != nil {
@@ -67,9 +68,9 @@ func TestLlamaTools(t *testing.T) {
 }
 
 func TestLlamaSmol(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_SMOL"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_SMOL"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_SMOL and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_SMOL and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
 	if err != nil {
@@ -97,9 +98,9 @@ func TestQwenQ4(t *testing.T) {
 	if path == "" {
 		t.Skip("set TINGLY_QWEN_Q4")
 	}
-	lib := os.Getenv("YZMA_LIB")
+	lib := testassets.Getenv("YZMA_LIB")
 	if lib == "" {
-		t.Skip("set YZMA_LIB")
+		testassets.Skip(t, "set YZMA_LIB")
 	}
 	r, err := OpenPinned(path, CPUOptions{Backend: "llama", Library: lib, Sessions: 1, Context: 512})
 	if err != nil {

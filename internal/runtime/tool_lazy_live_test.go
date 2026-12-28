@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestLlamaAutoLazyGrammarReliability compares tool_choice auto with and
@@ -19,9 +19,9 @@ import (
 // $ref/$defs branch. Correctness of the values is not asserted for this
 // comparison, only that a schema-valid call appears; the same host is shared.
 func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
 
 	// This schema exercises the widened compiler: type arrays, $defs/$ref,

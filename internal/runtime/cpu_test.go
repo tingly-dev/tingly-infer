@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestInvalidChat(t *testing.T) {
@@ -62,9 +62,9 @@ func TestStreamAdmissionAndFailure(t *testing.T) {
 }
 
 func TestQwenCheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to the official Q8_0 checkpoint")
+		testassets.Skip(t, "set TINGLY_QWEN to the official Q8_0 checkpoint")
 	}
 	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
@@ -106,9 +106,9 @@ func TestQwenCheckpoint(t *testing.T) {
 func BenchmarkChat(b *testing.B) { benchmarkChat(b, CPUOptions{}) }
 
 func benchmarkChat(b *testing.B, opts CPUOptions) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		b.Skip("set TINGLY_QWEN")
+		testassets.Skip(b, "set TINGLY_QWEN")
 	}
 	m := openLlama(b, path, opts)
 	defer m.Close()

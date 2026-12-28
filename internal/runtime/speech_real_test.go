@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/media"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealSpeechTranscription loads the real whisper.cpp runtime and a pinned
@@ -21,9 +22,9 @@ import (
 //	WHISPER_MODEL=~/.tingly-infer/models/whisper-small/model.bin \
 //	CGO_ENABLED=0 go test ./internal/runtime -run TestRealSpeechTranscription -v
 func TestRealSpeechTranscription(t *testing.T) {
-	lib, model := os.Getenv("WHISPER_LIB"), os.Getenv("WHISPER_MODEL")
+	lib, model := testassets.Getenv("WHISPER_LIB"), testassets.Getenv("WHISPER_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set WHISPER_LIB and WHISPER_MODEL to run the live transcription")
+		testassets.Skip(t, "set WHISPER_LIB and WHISPER_MODEL to run the live transcription")
 	}
 	data, err := os.ReadFile(filepath.Join("..", "..", "benchmark", "media", "audio-quick-brown-fox.wav"))
 	if err != nil {
@@ -57,9 +58,9 @@ func TestRealSpeechTranscription(t *testing.T) {
 
 // TestRealSpeechCancel proves the native abort callback stops a long encode.
 func TestRealSpeechCancel(t *testing.T) {
-	lib, model := os.Getenv("WHISPER_LIB"), os.Getenv("WHISPER_MODEL")
+	lib, model := testassets.Getenv("WHISPER_LIB"), testassets.Getenv("WHISPER_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set WHISPER_LIB and WHISPER_MODEL to run the live cancellation")
+		testassets.Skip(t, "set WHISPER_LIB and WHISPER_MODEL to run the live cancellation")
 	}
 	data, err := os.ReadFile(filepath.Join("..", "..", "benchmark", "media", "audio-quick-brown-fox.wav"))
 	if err != nil {

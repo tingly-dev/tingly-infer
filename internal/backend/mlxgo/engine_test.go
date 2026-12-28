@@ -15,6 +15,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/model/mlxfixture"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // scripted is a fake sequence whose logits pick the next scripted token.
@@ -212,9 +213,9 @@ func TestEngineMasksPaddedRows(t *testing.T) {
 // honours LogitProcessor and that the parser returns the call. It needs only
 // the tokenizer files from the hub cache, not a native library.
 func TestEngineToolCallQwen(t *testing.T) {
-	root := os.Getenv("MLX_GO_MODELS")
+	root := testassets.Getenv("MLX_GO_MODELS")
 	if root == "" {
-		t.Skip("set MLX_GO_MODELS to a hub cache holding mlx-community/Qwen2.5-0.5B-Instruct-4bit")
+		testassets.Skip(t, "set MLX_GO_MODELS to a hub cache holding mlx-community/Qwen2.5-0.5B-Instruct-4bit")
 	}
 	dir := filepath.Join(root, "models--mlx-community--Qwen2.5-0.5B-Instruct-4bit", "snapshots", "a5339a4131f135d0fdc6a5c8b5bbed2753bbe0f3")
 	if _, err := os.Stat(dir); err != nil {

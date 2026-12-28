@@ -24,8 +24,13 @@ var defaultRacePackages = []string{"./internal/runtime", "./internal/observe", "
 // and applies the given overrides. Host commands must not inherit a
 // cross-compilation environment: `GOOS=windows task check:test` would otherwise
 // build test binaries that cannot run here.
+//
+// TINGLY_TEST_ASSETS=env keeps the fast checks hermetic: live tests then run
+// only for assets named by explicit environment variables, not for whatever
+// models and runtimes this machine has cached (see internal/testassets and
+// `task live:test`).
 func hostEnv(overrides ...string) []string {
-	return append([]string{"GOOS=", "GOARCH="}, overrides...)
+	return append([]string{"GOOS=", "GOARCH=", "TINGLY_TEST_ASSETS=env"}, overrides...)
 }
 
 // checkFmt runs gofmt in check mode. It formats no files: gofmt -l lists the

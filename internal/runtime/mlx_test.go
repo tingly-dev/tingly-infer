@@ -11,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model/mlxfixture"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func mlxFixture(t *testing.T) string {
@@ -101,9 +102,9 @@ func TestMLXOptionValidation(t *testing.T) {
 // on Linux (see .design/mlx.md) or the setup-installed runtime on a Mac.
 func mlxLibrary(t *testing.T) string {
 	t.Helper()
-	lib := os.Getenv("MLX_LIB")
+	lib := testassets.Getenv("MLX_LIB")
 	if lib == "" {
-		t.Skip("set MLX_LIB to an mlx-c library to run the MLX backend end to end")
+		testassets.Skip(t, "set MLX_LIB to an mlx-c library to run the MLX backend end to end")
 	}
 	withMLXPlatform(t, true)
 	return lib
@@ -150,9 +151,9 @@ func TestMLXManagerFixture(t *testing.T) {
 // Linux CPU build this takes tens of seconds; on a Mac set MLX_DEVICE=gpu.
 func TestMLXManagerRealModel(t *testing.T) {
 	lib := mlxLibrary(t)
-	root := os.Getenv("MLX_GO_MODELS")
+	root := testassets.Getenv("MLX_GO_MODELS")
 	if root == "" {
-		t.Skip("set MLX_GO_MODELS to a Hugging Face hub cache holding mlx-community/SmolLM2-135M-Instruct-8bit")
+		testassets.Skip(t, "set MLX_GO_MODELS to a Hugging Face hub cache holding mlx-community/SmolLM2-135M-Instruct-8bit")
 	}
 	dir := filepath.Join(root, "models--mlx-community--SmolLM2-135M-Instruct-8bit", "snapshots", "0f0d9b8218915bc34d401e1a340b8c049d300d5e")
 	if _, err := os.Stat(dir); err != nil {

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"os"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/metal"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestLlamaOffloadOptions(t *testing.T) {
@@ -35,9 +37,9 @@ func TestLlamaOffloadOptions(t *testing.T) {
 // Run without a GPU to exercise rejection, or explicitly name a device to
 // require an actual model load and generation. Check llama loader logs for placement.
 func TestLlamaDeviceCheckpoint(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
 	if lib == "" || path == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	devices, err := llamacpp.Devices(lib)
 	if err != nil {
@@ -78,9 +80,9 @@ func TestLlamaDeviceCheckpoint(t *testing.T) {
 // BenchmarkLlamaChat compares request latency including context allocation,
 // without model loading. The first visible text may span multiple tokens.
 func BenchmarkLlamaChat(b *testing.B) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
 	if lib == "" || path == "" {
-		b.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(b, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	run := func(b *testing.B, device string, layers int) {
 		r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Devices: device, OffloadLayers: layers})
@@ -117,11 +119,22 @@ func BenchmarkLlamaChat(b *testing.B) {
 	}
 }
 
-// Native Metal smoke test. It must not pass via CPU fallback.
+// Native Metal smoke test. It must not pass via CPU fallback. It runs by
+// default on Apple Silicon (TINGLY_TEST_METAL=0 opts out) and elsewhere only
+// with TINGLY_TEST_METAL=1.
 func TestAutoMetalPrefix(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
-	if os.Getenv("TINGLY_TEST_METAL") != "1" {
-		t.Skip("set TINGLY_TEST_METAL=1, YZMA_LIB and TINGLY_QWEN")
+	switch os.Getenv("TINGLY_TEST_METAL") {
+	case "1":
+	case "":
+		if goruntime.GOOS != "darwin" || goruntime.GOARCH != "arm64" {
+			t.Skip("Metal smoke runs on Apple Silicon; set TINGLY_TEST_METAL=1 to force it")
+		}
+	default:
+		t.Skip("TINGLY_TEST_METAL=" + os.Getenv("TINGLY_TEST_METAL"))
+	}
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
+	if lib == "" || path == "" {
+		testassets.Skip(t, "Metal smoke needs YZMA_LIB and TINGLY_QWEN")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, OffloadLayers: metal.Auto, PrefixSlots: 2, Context: 512})
 	if err != nil {

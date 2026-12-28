@@ -7,6 +7,7 @@ import (
 
 	infer "github.com/tingly-dev/tingly-infer"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestMain lets the test binary act as the isolated image worker that
@@ -21,10 +22,10 @@ func TestMain(m *testing.M) {
 // stable-diffusion.cpp, which ships a different ggml build. The image engine
 // must run in a worker so the second load does not trip the ggml guard.
 func TestLlamaThenImageEngineLive(t *testing.T) {
-	llamaLib, qwen := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
-	sdLib, sdModel := os.Getenv("TINGLY_SD_LIB"), os.Getenv("TINGLY_SD_MODEL")
+	llamaLib, qwen := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
+	sdLib, sdModel := testassets.Getenv("TINGLY_SD_LIB"), testassets.Getenv("TINGLY_SD_MODEL")
 	if llamaLib == "" || qwen == "" || sdLib == "" || sdModel == "" {
-		t.Skip("set YZMA_LIB, TINGLY_QWEN, TINGLY_SD_LIB and TINGLY_SD_MODEL")
+		testassets.Skip(t, "set YZMA_LIB, TINGLY_QWEN, TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	ctx := context.Background()
 	text, err := OpenProcessEngine(ModelRef{Name: "qwen", Path: qwen}, "llama", llamaLib, 512)

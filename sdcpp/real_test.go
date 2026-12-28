@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealGenerate loads the real library and generates one image on CPU.
@@ -14,9 +16,9 @@ import (
 // single-file checkpoint, e.g. SD-Turbo sd_turbo-f16-q8_0.gguf. TINGLY_SD_OUT
 // optionally names a PNG to keep.
 func TestRealGenerate(t *testing.T) {
-	lib, model := os.Getenv("TINGLY_SD_LIB"), os.Getenv("TINGLY_SD_MODEL")
+	lib, model := testassets.Getenv("TINGLY_SD_LIB"), testassets.Getenv("TINGLY_SD_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set TINGLY_SD_LIB and TINGLY_SD_MODEL")
+		testassets.Skip(t, "set TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	l, err := Load(lib)
 	if err != nil {

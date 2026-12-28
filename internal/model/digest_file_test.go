@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func newPersistentCache(t *testing.T, file string) *DigestCache {
@@ -292,7 +294,7 @@ func TestDigestMatchesSHA256Sum(t *testing.T) {
 		}
 	}
 	check(writeDigestModel(t, t.TempDir(), fixture(t, "qwen2", "qwen2", "<|im_start|>", 1, 3)))
-	if path := os.Getenv("TINGLY_QWEN"); path != "" {
+	if path := testassets.Getenv("TINGLY_QWEN"); path != "" {
 		check(path)
 	}
 }

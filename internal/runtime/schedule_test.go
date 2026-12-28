@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestValidateCapacity(t *testing.T) {
@@ -65,9 +65,9 @@ func TestRequestPriority(t *testing.T) {
 }
 
 func TestParallelCheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	prompts := []string{"Write a story about a little rabbit.", "Write a story about a little kitten."}
 	var baseline [2]string

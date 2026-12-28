@@ -11,6 +11,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -214,12 +215,12 @@ func TestNativeSegmentsReconstruct(t *testing.T) {
 
 func liveLibraryPath(t *testing.T) string {
 	t.Helper()
-	path := os.Getenv("LLAMA_LIB")
+	path := testassets.Getenv("LLAMA_LIB")
 	if path == "" {
-		path = os.Getenv("YZMA_LIB")
+		path = testassets.Getenv("YZMA_LIB")
 	}
 	if path == "" {
-		t.Skip("set LLAMA_LIB or YZMA_LIB to run")
+		testassets.Skip(t, "set LLAMA_LIB or YZMA_LIB to run")
 	}
 	return path
 }

@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 type fakeTensor struct {
@@ -112,9 +114,9 @@ func TestReadWeightsClassifies(t *testing.T) {
 // TestReadWeightsReal checks a real checkpoint: every tensor byte is accounted
 // for, so input + device weights equal the data section up to alignment.
 func TestReadWeightsReal(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	f, err := os.Open(path)
 	if err != nil {

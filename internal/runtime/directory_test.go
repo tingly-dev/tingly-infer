@@ -23,6 +23,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func TestPrepareRollback(t *testing.T) {
@@ -125,9 +126,9 @@ func TestDirectoryRejectsEmptyAndBadReload(t *testing.T) {
 // process. The fixture directory is temporary and never modifies the source
 // weights.
 func TestDirectoryCheckpoints(t *testing.T) {
-	a, b, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("TINGLY_QWEN3"), os.Getenv("YZMA_LIB")
+	a, b, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("TINGLY_QWEN3"), testassets.Getenv("YZMA_LIB")
 	if a == "" || b == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN, TINGLY_QWEN3 and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN, TINGLY_QWEN3 and YZMA_LIB")
 	}
 	path := t.TempDir()
 	add := func(name, src string) { t.Helper(); addCheckpoint(t, path, name, src) }
@@ -222,9 +223,9 @@ func addCheckpoint(t *testing.T, path, name, src string) {
 	}
 }
 func TestUnpinnedReload(t *testing.T) {
-	file, lib := os.Getenv("TINGLY_SMOL_Q4"), os.Getenv("YZMA_LIB")
+	file, lib := os.Getenv("TINGLY_SMOL_Q4"), testassets.Getenv("YZMA_LIB")
 	if file == "" || lib == "" {
-		t.Skip("set TINGLY_SMOL_Q4 and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_SMOL_Q4 and YZMA_LIB")
 	}
 	dir := t.TempDir()
 	addCheckpoint(t, dir, "one.gguf", file)
@@ -252,9 +253,9 @@ func TestUnpinnedReload(t *testing.T) {
 }
 
 func TestTemplateReload(t *testing.T) {
-	file, lib := os.Getenv("TINGLY_SMOL_Q4"), os.Getenv("YZMA_LIB")
+	file, lib := os.Getenv("TINGLY_SMOL_Q4"), testassets.Getenv("YZMA_LIB")
 	if file == "" || lib == "" {
-		t.Skip("set TINGLY_SMOL_Q4 and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_SMOL_Q4 and YZMA_LIB")
 	}
 	dir := t.TempDir()
 	addCheckpoint(t, dir, "one.gguf", file)

@@ -3,17 +3,18 @@ package runtime
 import (
 	"encoding/json"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestOpenAICheckpoint runs the OpenAI controls against real weights on the
 // llama.cpp backend. Set YZMA_LIB and TINGLY_QWEN.
 func TestOpenAICheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	t.Run("llama", func(t *testing.T) {
 		r := llamaFixture(t, CPUOptions{Sessions: 1})

@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // The reference values in testdata/ops.json come from Python MLX 0.32.5 via
@@ -87,9 +89,9 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	path := os.Getenv("MLX_LIB")
+	path := testassets.Getenv("MLX_LIB")
 	if path == "" {
-		t.Skip("MLX_LIB is not set; skipping MLX op tests")
+		testassets.Skip(t, "MLX_LIB is not set; skipping MLX op tests")
 	}
 	raw, err := os.ReadFile("testdata/ops.json")
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 )
 
@@ -19,9 +20,9 @@ import (
 // the placement's memory for the worker's lifetime. It needs only a GGUF
 // header (no llama.cpp library).
 func TestVDeviceIsolatedWorker(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to a GGUF (only its header and tokenizer are read)")
+		testassets.Skip(t, "set TINGLY_QWEN to a GGUF (only its header and tokenizer are read)")
 	}
 	scenario := filepath.Join(t.TempDir(), "crashy.yaml")
 	if err := os.WriteFile(scenario, []byte(`
@@ -76,9 +77,9 @@ faults:
 // TestVDeviceIsolatedHang: a worker-hang ignores cancellation inside the
 // worker, so the host's watchdog kills and restarts it.
 func TestVDeviceIsolatedHang(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to a GGUF (only its header and tokenizer are read)")
+		testassets.Skip(t, "set TINGLY_QWEN to a GGUF (only its header and tokenizer are read)")
 	}
 	scenario := filepath.Join(t.TempDir(), "hangs.yaml")
 	if err := os.WriteFile(scenario, []byte("extends: cpu-laptop-16g\ntimeScale: 0.001\nfaults:\n  - {kind: worker-hang, afterSteps: 2}\n"), 0o600); err != nil {

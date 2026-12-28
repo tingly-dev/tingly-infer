@@ -13,6 +13,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/artifact"
 	"github.com/tingly-dev/tingly-infer/internal/eval"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/internal/whisperpack"
 )
 
@@ -29,7 +30,7 @@ func TestLiveASRBench(t *testing.T) {
 		t.Fatal(err)
 	}
 	modelPath, model := liveModel(t, root)
-	libPath := strings.TrimSpace(os.Getenv("WHISPER_LIB"))
+	libPath := strings.TrimSpace(testassets.Getenv("WHISPER_LIB"))
 	if libPath == "" {
 		libPath = filepath.Join(root, whisperpack.Dir(runtime.GOOS+"-"+runtime.GOARCH+"-cpu"))
 	}

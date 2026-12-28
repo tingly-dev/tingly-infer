@@ -2,9 +2,9 @@ package llama_test
 
 import (
 	"errors"
-	"os"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -12,10 +12,10 @@ import (
 // on the host CPU device: the load must succeed and the model tokenize. A malformed std::regex must fail the load, not the
 // process.
 func TestTensorOverridesLive(t *testing.T) {
-	libPath := os.Getenv("LLAMA_LIB")
+	libPath := testassets.Getenv("LLAMA_LIB")
 	modelPath := firstEnv("TINGLY_QWEN", "LLAMART_MODEL")
 	if libPath == "" || modelPath == "" {
-		t.Skip("set LLAMA_LIB and TINGLY_QWEN to run the live test")
+		testassets.Skip(t, "set LLAMA_LIB and TINGLY_QWEN to run the live test")
 	}
 	lib, err := llama.New(llama.Options{LibraryPath: libPath, Logger: &testLogger{}})
 	if err != nil {

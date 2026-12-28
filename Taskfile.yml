@@ -385,6 +385,32 @@ tasks:
     desc: Run the end-to-end smoke matrix with small local models (CLI_ARGS=-list or -only chat,vision)
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
+  live:fetch:
+    desc: Fetch the live-test models into the default Hugging Face cache and install the runtime with tingly-infer setup (PROFILE=auto|cpu|metal|cuda|amd; MODELS="a b" replaces the default list and skips the MLX models); adds MLX on Apple Silicon
+    vars:
+      LIVE_PROFILE: '{{.PROFILE | default "auto"}}'
+      LIVE_MODELS: '{{.MODELS | default "qwen2.5-0.5b qwen3-0.6b smollm2-135m bge-small smolvlm-256m"}}'
+      LIVE_MLX: '{{if and (eq OS "darwin") (eq ARCH "arm64") (not .MODELS)}}mlx-qwen2.5-0.5b mlx-qwen3-0.6b mlx-smollm2-135m{{end}}'
+    cmds:
+      - |
+        set -e
+        for m in {{.LIVE_MODELS}}; do
+          CGO_ENABLED=0 go run ./cmd/tingly-infer setup --model "$m" --profile "{{.LIVE_PROFILE}}" --no-config --yes
+        done
+        for m in {{.LIVE_MLX}}; do
+          CGO_ENABLED=0 go run ./cmd/tingly-infer setup --model "$m" --no-lib --no-config --yes
+        done
+      - '{{if .LIVE_MLX}}task mlx:fetch{{else}}true{{end}}'
+
+  live:test:
+    desc: Run the live tests against the default HF cache and installed runtimes with no env vars (PKGS=, RUN=, TIMEOUT=); run task live:fetch first
+    vars:
+      LIVE_PKGS: '{{.PKGS | default ". ./internal/runtime ./internal/backend/llamacpp ./llama ./gguf ./internal/chat ./internal/grammar ./internal/sampling ./internal/gbnf ./internal/model ./setup ./whisper ./sdcpp ./mlx ./internal/backend/mlxgo"}}'
+    cmds:
+      - >-
+        CGO_ENABLED=0 go test -count=1 -timeout {{.TIMEOUT | default "60m"}}
+        {{if .RUN}}-run '{{.RUN}}'{{end}} {{.CLI_ARGS}} {{.LIVE_PKGS}}
+
   eval:
     desc: Run eval suites and benchmarks with auto-detected platform, libraries and models (SUITE=all|smoke|perf, ENGINE=auto|llama|metal|mlx|sdcpp, MODEL=, PERF=1, REPORT=md|csv|json, PULL=0, OFFLINE=1, DRY_RUN=1)
     cmds:

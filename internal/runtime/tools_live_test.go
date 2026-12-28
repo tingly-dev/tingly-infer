@@ -9,6 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 const weather = `[{"type":"function","function":{"name":"get_weather","description":"Get current weather in a city.","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]`
@@ -16,9 +17,9 @@ const weather = `[{"type":"function","function":{"name":"get_weather","descripti
 func TestToolCheckpoint(t *testing.T) {
 	for _, key := range []string{"TINGLY_QWEN", "TINGLY_QWEN3", "TINGLY_QWEN35"} {
 		t.Run(key, func(t *testing.T) {
-			path := os.Getenv(key)
+			path := testassets.Getenv(key)
 			if path == "" {
-				t.Skip("set " + key)
+				testassets.Skip(t, "set "+key)
 			}
 			m := openLlama(t, path, CPUOptions{})
 			defer m.Close()
@@ -79,9 +80,9 @@ func TestToolCheckpoint(t *testing.T) {
 }
 
 func TestLlamaInklingTool(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_INKLING"), os.Getenv("YZMA_LIB")
+	path, lib := os.Getenv("TINGLY_INKLING"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_INKLING and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_INKLING and YZMA_LIB")
 	}
 	m, err := Open(path, CPUOptions{Backend: "llama", Library: lib})
 	if err != nil {

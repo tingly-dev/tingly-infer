@@ -1,13 +1,13 @@
 package runtime
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // ownFixture opens the same Qwen checkpoint through the self-owned llama
@@ -15,10 +15,10 @@ import (
 func ownFixture(t *testing.T, o CPUOptions) *Runtime {
 	t.Helper()
 	o.Backend = "llama"
-	o.Library = os.Getenv("YZMA_LIB")
-	path := os.Getenv("TINGLY_QWEN")
+	o.Library = testassets.Getenv("YZMA_LIB")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if o.Library == "" || path == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	r, err := Open(path, o)
 	if err != nil {
@@ -59,9 +59,9 @@ func TestOwnBindingBatching(t *testing.T) {
 // wire: the child process loads the own binding and returns the same answer as
 // the in-process own engine.
 func TestOwnBindingIsolated(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
 	if lib == "" || path == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	msgs := []contracts.Message{{Role: "user", Content: "Name one primary color."}}
 	opt := contracts.ChatOptions{MaxTokens: 8, Temperature: 0}

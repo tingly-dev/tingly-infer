@@ -13,16 +13,17 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // loraFixture opens Qwen2.5 with one pinned adapter. TINGLY_LORA must be a
 // GGUF LoRA trained on exactly the TINGLY_QWEN checkpoint.
 func loraFixture(t *testing.T, o CPUOptions, adapters ...backend.LoRA) *Runtime {
 	t.Helper()
-	o.Backend, o.Library = "llama", os.Getenv("YZMA_LIB")
-	path := os.Getenv("TINGLY_QWEN")
+	o.Backend, o.Library = "llama", testassets.Getenv("YZMA_LIB")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if o.Library == "" || path == "" || len(adapters) == 0 {
-		t.Skip("set YZMA_LIB, TINGLY_QWEN and TINGLY_LORA")
+		testassets.Skip(t, "set YZMA_LIB, TINGLY_QWEN and TINGLY_LORA")
 	}
 	o.Adapters = adapters
 	r, err := Open(path, o)
@@ -201,9 +202,9 @@ func TestLoRASessionKeying(t *testing.T) {
 // TestLoRAHotReload frees adapter handles with the idle instance and loads
 // them again on the next request.
 func TestLoRAHotReload(t *testing.T) {
-	lib, path, loraPath := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN"), os.Getenv("TINGLY_LORA")
+	lib, path, loraPath := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN"), os.Getenv("TINGLY_LORA")
 	if lib == "" || path == "" || loraPath == "" {
-		t.Skip("set YZMA_LIB, TINGLY_QWEN and TINGLY_LORA")
+		testassets.Skip(t, "set YZMA_LIB, TINGLY_QWEN and TINGLY_LORA")
 	}
 	astro := pinned(t, "astro", loraPath)
 	m, err := NewManager([]ModelConfig{{ID: "qwen", Path: path, Options: CPUOptions{Backend: "llama", Library: lib, Context: 512, Adapters: []backend.LoRA{astro}}}}, 1)

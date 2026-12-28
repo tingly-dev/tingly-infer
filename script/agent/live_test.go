@@ -2,20 +2,20 @@ package main
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestAgentLive runs the default demo against a real Qwen checkpoint. Set
 // TINGLY_QWEN and YZMA_LIB (the same variables the other live tests use) to
 // enable it; it is skipped otherwise so the default test suite stays offline.
 func TestAgentLive(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN to a Qwen2.5 GGUF and YZMA_LIB to the llama.cpp directory")
+		testassets.Skip(t, "set TINGLY_QWEN to a Qwen2.5 GGUF and YZMA_LIB to the llama.cpp directory")
 	}
 	if testing.Short() {
 		t.Skip("live model test skipped in -short mode")

@@ -8,14 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealFiles parses real checkpoints named by TINGLY_GGUF_FILES (a list of .gguf files or directories, separated by
 // the OS path-list separator).
 func TestRealFiles(t *testing.T) {
-	list := os.Getenv("TINGLY_GGUF_FILES")
+	list := testassets.Getenv("TINGLY_GGUF_FILES")
 	if list == "" {
-		t.Skip("set TINGLY_GGUF_FILES to parse real checkpoints")
+		testassets.Skip(t, "set TINGLY_GGUF_FILES to parse real checkpoints")
 	}
 	var files []string
 	for _, p := range filepath.SplitList(list) {
