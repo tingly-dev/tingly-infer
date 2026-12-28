@@ -1,8 +1,8 @@
 # SD-Turbo image-generation suite: fixed seeds, 256x256 and 1-step distilled
-# settings, PNG byte hashes and output-shape checks. The runner formats the
-# image result as JSON {count, width, height, png_sha256}; there is no prompt
+# settings, decoded-pixel hashes and output-shape checks. The runner formats the
+# image result as JSON {count, width, height, pixel_sha256}; there is no prompt
 # or negative-prompt metadata field in that observation, so prompt-content
-# assertions use the recorded png_sha256 hashes (see eval/suites/README.md).
+# assertions use the recorded pixel_sha256 hashes (see eval/suites/README.md).
 # Images are not stored in the repository.
 #
 # Recorded configuration: stable-diffusion.cpp master-1247-bb5af6a CPU,
@@ -11,7 +11,7 @@
 # applicable. Service seed is passed per case.
 suite: image
 version: 1
-description: SD-Turbo deterministic image generation, shape and PNG hashes
+description: SD-Turbo deterministic image generation, shape and decoded-pixel hashes
 models:
   catalog: sd-turbo
   env: TINGLY_SD_MODEL
@@ -40,13 +40,13 @@ cases:
         field: height
         value: "256"
       - type: regex
-        name: png sha256 is lowercase hex
-        field: png_sha256.0
+        name: pixel sha256 is lowercase hex
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: seed_hash
-        name: same PNG bytes on a second run
+        name: same pixels on a second run
         count: 2
-        value: be53ecc13efdcb922180f45579daac0fb916642fe026f96d2c4f8a70f2bdd5da
+        value: 00852ccd02fa47d72a037e0968b05e95e0ad842ba1253d2e985c1e07c706197c
 
   - id: fox-snow-seed42
     tags: [image, en, png, deterministic]
@@ -72,9 +72,9 @@ cases:
         field: height
         value: "256"
       - type: seed_hash
-        name: same PNG bytes on a second run
+        name: same pixels on a second run
         count: 2
-        value: 58cea63336e6c4491a8860581d50e310725682a4672fa56d063dd85890ea50b2
+        value: 1cd1e8f8b1ab03bf0983e5616ca8f7fa8968937da03e212ad481a0481352906f
 
   - id: lighthouse-seed7
     tags: [image, en, png]
@@ -100,12 +100,12 @@ cases:
         field: height
         value: "256"
       - type: regex
-        name: png sha256 is lowercase hex
-        field: png_sha256.0
+        name: pixel sha256 is lowercase hex
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: contains
-        name: PNG hash matches the recorded baseline
-        value: c3c9058d76a70ae80519c1ce1bc96227a8d7ee5143cdb9e5928fbdad80f9cd53
+        name: pixel hash matches the recorded baseline
+        value: 5a8e908017f9491b97f0963f601dc94391255a60e63fa0e82a4961a236ccc256
 
   - id: mountain-seed1
     tags: [image, en, png]
@@ -123,12 +123,12 @@ cases:
         field: count
         value: "1"
       - type: regex
-        name: png sha256 is lowercase hex
-        field: png_sha256.0
+        name: pixel sha256 is lowercase hex
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: contains
-        name: PNG hash matches the recorded baseline
-        value: a16c27c0b9fce7b911cf7e35bf9408ced192fa404a5bc4cc8e0b7d8b30e29f4b
+        name: pixel hash matches the recorded baseline
+        value: cec2c5e22d233b0a460674bc2de7af14ef2d4f1cfb89d56c629c2dd65482276f
 
   - id: robot-seed99
     tags: [image, en, png]
@@ -146,12 +146,12 @@ cases:
         field: count
         value: "1"
       - type: regex
-        name: png sha256 is lowercase hex
-        field: png_sha256.0
+        name: pixel sha256 is lowercase hex
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: contains
-        name: PNG hash matches the recorded baseline
-        value: 82c6114adf7b489121640baffa934a24cdad8c7b9e80c06ebeb4b38f2db12ac9
+        name: pixel hash matches the recorded baseline
+        value: a84436420b0768ebfc63499d9b185a727204b9aa148856f9eddf21a62147eebf
 
   - id: apple-negative-seed42
     tags: [image, en, png, negative]
@@ -170,12 +170,12 @@ cases:
         field: count
         value: "1"
       - type: regex
-        name: png sha256 is lowercase hex
-        field: png_sha256.0
+        name: pixel sha256 is lowercase hex
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: contains
-        name: PNG hash matches the recorded baseline
-        value: b65fcc8b131199606ba6d2bf209768b7bb9cac26398f78795c9e0ddbe6b6684b
+        name: pixel hash matches the recorded baseline
+        value: f0b89b3c361b674bf3f9686d9f20db20cbbcb71b722b67a96b671510895e90d6
 
   - id: house-count2-seed42
     tags: [image, en, png, batch]
@@ -194,18 +194,18 @@ cases:
         value: "2"
       - type: regex
         name: first image hash is lowercase hex
-        field: png_sha256.0
+        field: pixel_sha256.0
         pattern: "^[0-9a-f]{64}$"
       - type: regex
         name: second image hash is lowercase hex
-        field: png_sha256.1
+        field: pixel_sha256.1
         pattern: "^[0-9a-f]{64}$"
       - type: contains
-        name: first PNG hash matches the recorded baseline
-        value: 45e63a96236d407ba97328c9b6464f5715f92fa5d998f63ef327ff41078eaa53
+        name: first pixel hash matches the recorded baseline
+        value: 83796656d8dbf3f4b371b22f065f13e668da18b1253b23b90c1acdf875bd7867
       - type: contains
-        name: second PNG hash matches the recorded baseline
-        value: 6f231f59617f9ce5169b738c102b0f867a7c348ba983ecc12c9055655c26734b
+        name: second pixel hash matches the recorded baseline
+        value: c747d7137088e9fd45a5a2c18fbf77b1098e90ef3788e6870920103ee248f03c
 
   - id: leaf-128-seed42
     tags: [image, en, png, size]
@@ -231,5 +231,5 @@ cases:
         field: height
         value: "128"
       - type: contains
-        name: PNG hash matches the recorded baseline
-        value: 5e8df20b14d2fc52b726b34a8477cb4b7f3cb7bfcbbff67e075316d89b6cf556
+        name: pixel hash matches the recorded baseline
+        value: 76b3385a18d36447f3acb46ba52d6f12998019987f9e7739dc3b3ff67037a92b

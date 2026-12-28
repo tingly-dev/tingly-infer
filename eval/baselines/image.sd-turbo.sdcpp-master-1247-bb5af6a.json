@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "image",
   "model": "sd-turbo",
-  "date": "2026-12-17T12:37:30Z",
+  "date": "2026-12-28T06:36:34Z",
   "summary": {
     "passed": 8,
     "failed": 0,
@@ -70,20 +70,20 @@
           "passed": true
         },
         {
-          "name": "png sha256 is lowercase hex",
+          "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
         },
         {
-          "name": "same PNG bytes on a second run",
+          "name": "same pixels on a second run",
           "type": "seed_hash",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"021f0e05ae16a7929a984f9565b6bdd3281788bdbd4bdfa7d7ee4884a79395cf\"]}",
-      "output_sha256": "be53ecc13efdcb922180f45579daac0fb916642fe026f96d2c4f8a70f2bdd5da",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5f16bc9e26916923d8bbd13eeb8f0814f6c85daf04413082979a78bd0c7b118e\"]}",
+      "output_sha256": "00852ccd02fa47d72a037e0968b05e95e0ad842ba1253d2e985c1e07c706197c",
       "finish_reason": "stop",
-      "duration_ms": 13668,
+      "duration_ms": 13025,
       "runs": 2
     },
     {
@@ -112,15 +112,15 @@
           "passed": true
         },
         {
-          "name": "same PNG bytes on a second run",
+          "name": "same pixels on a second run",
           "type": "seed_hash",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"001e87a18197a53c292ed36b000dfeb4cbf3eedbb450960397cf1c62aede048a\"]}",
-      "output_sha256": "58cea63336e6c4491a8860581d50e310725682a4672fa56d063dd85890ea50b2",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"21932ce4d7ce9421e91beb29be03af01dd3769f641ab629aede07c5f8ae5065d\"]}",
+      "output_sha256": "1cd1e8f8b1ab03bf0983e5616ca8f7fa8968937da03e212ad481a0481352906f",
       "finish_reason": "stop",
-      "duration_ms": 12978,
+      "duration_ms": 14600,
       "runs": 2
     },
     {
@@ -148,20 +148,20 @@
           "passed": true
         },
         {
-          "name": "png sha256 is lowercase hex",
+          "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
         },
         {
-          "name": "PNG hash matches the recorded baseline",
+          "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"c3c9058d76a70ae80519c1ce1bc96227a8d7ee5143cdb9e5928fbdad80f9cd53\"]}",
-      "output_sha256": "0bdae13f91a4b612119a16e9efdd756ee6f395f82923b0a249ef53190bfc8a68",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5a8e908017f9491b97f0963f601dc94391255a60e63fa0e82a4961a236ccc256\"]}",
+      "output_sha256": "a28c36c37b36ad9c7a17466e00979284633c129e055ac56722143fa6097f1f7a",
       "finish_reason": "stop",
-      "duration_ms": 6985,
+      "duration_ms": 7373,
       "runs": 1
     },
     {
@@ -179,20 +179,20 @@
           "passed": true
         },
         {
-          "name": "png sha256 is lowercase hex",
+          "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
         },
         {
-          "name": "PNG hash matches the recorded baseline",
+          "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"a16c27c0b9fce7b911cf7e35bf9408ced192fa404a5bc4cc8e0b7d8b30e29f4b\"]}",
-      "output_sha256": "4d06bdae2d2bedfa324106c169c3d13e0aac81205ad4a06ac04ca09c4b9e94fb",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"cec2c5e22d233b0a460674bc2de7af14ef2d4f1cfb89d56c629c2dd65482276f\"]}",
+      "output_sha256": "5cc5c160aaa41d87a27e3e67af4ed0171c31e2cda1502f1797dda331d7c49ebc",
       "finish_reason": "stop",
-      "duration_ms": 5946,
+      "duration_ms": 6708,
       "runs": 1
     },
     {
@@ -210,20 +210,20 @@
           "passed": true
         },
         {
-          "name": "png sha256 is lowercase hex",
+          "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
         },
         {
-          "name": "PNG hash matches the recorded baseline",
+          "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"82c6114adf7b489121640baffa934a24cdad8c7b9e80c06ebeb4b38f2db12ac9\"]}",
-      "output_sha256": "e07a8f1545cf395723a57281799ebbc3bf10bd6bdd0b1d511225f9be95242a8f",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"a84436420b0768ebfc63499d9b185a727204b9aa148856f9eddf21a62147eebf\"]}",
+      "output_sha256": "514df91c94ff35623399c4d8759a673fcc1d92254eb03cb1bafce550e4e1744e",
       "finish_reason": "stop",
-      "duration_ms": 6003,
+      "duration_ms": 6332,
       "runs": 1
     },
     {
@@ -242,20 +242,20 @@
           "passed": true
         },
         {
-          "name": "png sha256 is lowercase hex",
+          "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
         },
         {
-          "name": "PNG hash matches the recorded baseline",
+          "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"png_sha256\":[\"b65fcc8b131199606ba6d2bf209768b7bb9cac26398f78795c9e0ddbe6b6684b\"]}",
-      "output_sha256": "5baca228c8065cfc54eeeebb0137cd4694438252c776e7c297f171f83d221add",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"f0b89b3c361b674bf3f9686d9f20db20cbbcb71b722b67a96b671510895e90d6\"]}",
+      "output_sha256": "5f6b1dfb876813f5402848ed18f892da1201d5097d3ddaf8a7063a0f4e0eba1e",
       "finish_reason": "stop",
-      "duration_ms": 6166,
+      "duration_ms": 6650,
       "runs": 1
     },
     {
@@ -284,20 +284,20 @@
           "passed": true
         },
         {
-          "name": "first PNG hash matches the recorded baseline",
+          "name": "first pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         },
         {
-          "name": "second PNG hash matches the recorded baseline",
+          "name": "second pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":2,\"width\":256,\"height\":256,\"png_sha256\":[\"45e63a96236d407ba97328c9b6464f5715f92fa5d998f63ef327ff41078eaa53\",\"6f231f59617f9ce5169b738c102b0f867a7c348ba983ecc12c9055655c26734b\"]}",
-      "output_sha256": "88846364e919d17adede15ca1ec4f3712997f7541b33c65a120ff0780bb65244",
+      "output": "{\"count\":2,\"width\":256,\"height\":256,\"pixel_sha256\":[\"83796656d8dbf3f4b371b22f065f13e668da18b1253b23b90c1acdf875bd7867\",\"c747d7137088e9fd45a5a2c18fbf77b1098e90ef3788e6870920103ee248f03c\"]}",
+      "output_sha256": "b51f4c1d70e2328cb582931d8c6be70b22c4ba1385133b6be68170bda499347d",
       "finish_reason": "stop",
-      "duration_ms": 11365,
+      "duration_ms": 13218,
       "runs": 1
     },
     {
@@ -326,23 +326,24 @@
           "passed": true
         },
         {
-          "name": "PNG hash matches the recorded baseline",
+          "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":128,\"height\":128,\"png_sha256\":[\"5e8df20b14d2fc52b726b34a8477cb4b7f3cb7bfcbbff67e075316d89b6cf556\"]}",
-      "output_sha256": "366d1278092953ee952d1b939c93265a867e40b037c285e12d7d9b2a3e2cae85",
+      "output": "{\"count\":1,\"width\":128,\"height\":128,\"pixel_sha256\":[\"76b3385a18d36447f3acb46ba52d6f12998019987f9e7739dc3b3ff67037a92b\"]}",
+      "output_sha256": "13ba9c5b054168debbae1af70ff3db22ea19b1f6058402136b1486c42adc09e0",
       "finish_reason": "stop",
-      "duration_ms": 1748,
+      "duration_ms": 2742,
       "runs": 1
     }
   ],
   "fingerprint": {
+    "model_name": "image-c26dc4db8a98",
     "model_sha256": "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580",
-    "quant": "",
     "engine": "sdcpp",
     "engine_version": "master-1247-bb5af6a",
+    "go_version": "go1.26.12",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "count": 1,
@@ -354,9 +355,21 @@
       "cpu_model": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
       "cores": 80,
       "ram_bytes": 265764175872,
-      "gpu": "none"
+      "gpu": "none",
+      "loadavg_start": [
+        26.5,
+        31.37,
+        27.09
+      ],
+      "loadavg_end": [
+        26.5,
+        31.37,
+        27.09
+      ]
     },
     "os": "linux/amd64",
-    "date": "2026-12-17T12:37:30Z"
+    "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
+    "arch": "amd64",
+    "date": "2026-12-28T06:36:34Z"
   }
 }

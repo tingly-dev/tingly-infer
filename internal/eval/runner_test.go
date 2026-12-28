@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -376,7 +378,7 @@ func TestEmbedAndImageKinds(t *testing.T) {
     steps: 2
     options: {seed: 7}
     checks:
-      - {type: json_schema, name: shape, schema: {type: object, properties: {count: {const: 1}, width: {const: 64}, height: {const: 48}}, required: [count, width, height, png_sha256]}}
+      - {type: json_schema, name: shape, schema: {type: object, properties: {count: {const: 1}, width: {const: 64}, height: {const: 48}}, required: [count, width, height, pixel_sha256]}}
       - {type: numeric, name: width, field: width, target: 64, tolerance: 0}
       - {type: seed_hash, name: stable}
 `))
@@ -387,7 +389,7 @@ func TestEmbedAndImageKinds(t *testing.T) {
 	var gotReq ImageRequest
 	eng.imageFn = func(_ context.Context, req ImageRequest) ([]ImageOutput, error) {
 		gotReq = req
-		return []ImageOutput{{PNG: []byte("fakepng"), Width: 64, Height: 48}}, nil
+		return []ImageOutput{{PNG: testPNG(t), Width: 64, Height: 48}}, nil
 	}
 	sr := RunSuite(context.Background(), suite, eng, RunOptions{ModelName: "fake"})
 	if sr.Passed != 2 || sr.Failed != 0 {
@@ -400,7 +402,7 @@ func TestEmbedAndImageKinds(t *testing.T) {
 		Count  int      `json:"count"`
 		Width  int      `json:"width"`
 		Height int      `json:"height"`
-		PNGSHA []string `json:"png_sha256"`
+		PNGSHA []string `json:"pixel_sha256"`
 	}
 	if err := json.Unmarshal([]byte(sr.Cases[1].Output), &obs); err != nil {
 		t.Fatalf("image output json: %v (%q)", err, sr.Cases[1].Output)
@@ -418,7 +420,7 @@ func TestEmbedAndImageKinds(t *testing.T) {
 `))
 	eng.imageFn = func(_ context.Context, req ImageRequest) ([]ImageOutput, error) {
 		gotReq = req
-		return []ImageOutput{{PNG: []byte("p"), Width: 1, Height: 1}}, nil
+		return []ImageOutput{{PNG: testPNG(t), Width: 1, Height: 1}}, nil
 	}
 	sr2 := RunSuite(context.Background(), suite2, eng, RunOptions{})
 	if sr2.Passed != 1 || gotReq.Seed == nil || *gotReq.Seed != 42 {
@@ -783,4 +785,42 @@ func TestResolveModel(t *testing.T) {
 		t.Fatalf("missing adapter: %v", err)
 	}
 	_ = emptyHome
+}
+
+// TestPixelSHA256IgnoresPNGEncoding pins image hashes to pixels: the same
+// pixels compressed differently (as Go 1.26 and 1.27 do) hash the same, and a
+// changed pixel or size does not.
+func TestPixelSHA256IgnoresPNGEncoding(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 3, 2))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 17)
+	}
+	encode := func(m image.Image, level png.CompressionLevel) []byte {
+		var buf bytes.Buffer
+		if err := (&png.Encoder{CompressionLevel: level}).Encode(&buf, m); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	fast, best := encode(img, png.BestSpeed), encode(img, png.BestCompression)
+	if bytes.Equal(fast, best) {
+		t.Fatal("test needs two different PNG encodings")
+	}
+	a, err := pixelSHA256(fast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := pixelSHA256(best); err != nil || a != b {
+		t.Fatalf("same pixels hashed differently: %s vs %s (%v)", a, b, err)
+	}
+	img.Pix[0]++
+	if c, _ := pixelSHA256(encode(img, png.DefaultCompression)); c == a {
+		t.Fatal("changed pixel kept the hash")
+	}
+	if d, _ := pixelSHA256(encode(image.NewRGBA(image.Rect(0, 0, 2, 3)), png.DefaultCompression)); d == a {
+		t.Fatal("different size kept the hash")
+	}
+	if _, err := pixelSHA256([]byte("not a png")); err == nil {
+		t.Fatal("invalid PNG accepted")
+	}
 }
