@@ -320,7 +320,7 @@ type DeviceFit struct {
 
 ## 5. TB 集成
 
-> TB 目前固定在 infer v0.2.0，以下是 TB 重新固定版本后的目标形态，现在不改 TB。重新固定时需要跟随 #191/#192 的改名（`CPUOptions` 四个字段与设备预算），见项目输出 `infer/v0.3.0-readiness.md`。
+> TB 目前固定在 infer v0.2.0，以下是 TB 重新固定版本后的目标形态，现在不改 TB。重新固定时需要跟随 #191/#192 的改名（`CPUOptions` 四个字段与设备预算），见项目共享输出目录（仓库外）的 `infer/v0.3.0-readiness.md`。
 
 - **配置**：随 Infer 的新类型调整，不保留旧 `gpu_*` 字段的兼容；默认全自动，不需要 UI；高级用户手写 YAML 给出手动 Placement 或 Policy。多机时增加节点清单（地址 + 凭据），默认空。
 - **模型卡**：只显示合并后的一个状态。`device`/`multi-device` →“可运行”；`offload` →“可运行（较慢）”；有 GPU 时 `cpu` →“仅 CPU（较慢）”；`multi-node` →“需要多台设备”；`insufficient` →“内存不足”。
@@ -337,7 +337,7 @@ type DeviceFit struct {
 2. **自动放置没有部分卸载降级**：`choosePlacement` 只有“全放下”或报错（[placement.go](../internal/runtime/placement.go)）。
    **已修复**：共享规划器 [internal/placement](../internal/placement/placement.go) 按 单卡 → 同后端多卡 → 部分卸载（层数最多的单卡或多卡组）→ CPU 搜索；“清空空闲模型就能放下”时先驱逐，没有可驱逐实例时降档（`ErrNoPlacement.Fallback` + Manager degrade 重试）。见[自动选卡](resources.md#自动选卡与实测校准)。
 3. **setup.Plan 只有 RAM 判断**：`ModelPlan` 只有 `RAM catalog.RAMFit`（[plan.go](../setup/plan.go)）；设备枚举 `LlamaDevices` 需要已安装的原生库，安装前拿不到显存。
-   **已修复**：`ModelPlan.Device`（设备、推荐放置、档位、需求/可用量）与合并 RAM 的 `ModelPlan.Fit`（ok/slow/tight/insufficient/unknown）；安装前用开放问题 7 的方案 (b) 系统探测，安装后 `Result.DeviceFit` 读 GGUF 头精确计算，`RuntimeDevices` 可换成运行库枚举。
+   **已修复**：`ModelPlan.Device`（设备、推荐放置、档位、需求/可用量）与合并 RAM 的 `ModelPlan.Fit`（ok/slow/tight/insufficient/unknown）；安装前用系统探测方案 (b)（[多设备 §10](#10-开放问题) 已关闭的原问题 7） 系统探测，安装后 `Result.DeviceFit` 读 GGUF 头精确计算，`RuntimeDevices` 可换成运行库枚举。
 4. **`plan` 命令与 Manager 两套数字**：`FitCapacity` 把权重与 KV 按设备数均分并对所有设备用同一预算（[capacity.go](../internal/runtime/capacity.go)）；Manager 按每卡空闲量比例切分。
    **已修复**：`plan` 在检测到设备且未指定 `-devices`/`-device-count` 时调用同一规划器并报告 `placement`；`FitCapacity` 改为按每卡比例与每卡预算计算；显式设备按 `-split` 或均分，与运行时一致。
 5. **估算按文件大小均摊**：不读逐张量大小，无法区分专家、输出头与注意力。
@@ -446,7 +446,7 @@ tingly-infer vdevice predict rtx4060-8g-32g -model qwen3-30b-a3b-q4_k_m.gguf -cp
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192 -kv-placement host
 ```
 
-完整命令与预期输出见项目输出目录的 `infer/multi-gpu-validation.md`；`task multigpu:test` 运行全部相关单元测试。
+完整命令与预期输出见项目共享输出目录（仓库外）的 `infer/multi-gpu-validation.md`；`task multigpu:test` 运行全部相关单元测试。
 
 Mac（Apple Silicon）：
 
@@ -481,12 +481,12 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 
 按依赖排列。第 1 项阻塞其余的性能结论，但不阻塞功能开发。
 
-1. **真机验收与校准**：在用户的多卡机器上跑 §7 的命令与 `infer/multi-gpu-validation.md` 清单，确认 CUDA/Vulkan 是否填写 PCI 总线号、`estimated_mib` 与 `measured_mib` 的偏差、layer/row/tensor 的实际吞吐、专家档与 KV 放主机的速度；用 `tingly-infer vdevice calibrate` 把 eval-perf 报告回灌到 vdevice 配置。目前所有吞吐数字都来自未校准的模拟（项目输出 `infer/multi-gpu-results.md`）。Mac 单机的 Metal 部分同样未校准。
+1. **真机验收与校准**：在用户的多卡机器上跑 §7 的命令与项目共享输出目录（仓库外）的 `infer/multi-gpu-validation.md` 清单，确认 CUDA/Vulkan 是否填写 PCI 总线号、`estimated_mib` 与 `measured_mib` 的偏差、layer/row/tensor 的实际吞吐、专家档与 KV 放主机的速度；用 `tingly-infer vdevice calibrate` 把 eval-perf 报告回灌到 vdevice 配置。目前所有吞吐数字都来自未校准的模拟（项目共享输出目录（仓库外）的 `infer/multi-gpu-results.md`）。Mac 单机的 Metal 部分同样未校准。
 2. **`auto` 切分与档位的代价排序**：§3.2 的 Cost 尚未用于在候选之间排序，`auto` 是规则版（同型号 + 快速链路 → tensor）。拿到第 1 项数据后改为按 Cost 排序，并决定 KV 放主机、专家档是否进入自动档位的更多场景。
 3. **原生提供者**：`ggml`/`host` 实现 `Provider`，让真机设备也有纪元与热插拔失效（目前只有 vdevice 有）。
 4. **组件放置**：mmproj、草稿等组件的独立放置（§2 的 C 维）。
 5. **多机（真实）**：MLX distributed（P2：mlx-c 分布式绑定、Go 图分段、静态主机清单 + 认证、成员与纪元）；llama.cpp RPC（加认证隧道，解除对 RPC 设备的排除）。
-6. **草稿模型放另一张卡**：依赖投机解码解阻（[投机解码](speculative.md)仍受阻）。
+6. **草稿模型放另一张卡**：依赖投机解码解阻（[投机解码](speculative.md)在 main 531a87f 上仍标为受阻，2026-12-28 核对）。
 7. **预填充/解码分离**：先同引擎同节点（`state_seq` 导出导入），跨节点或跨引擎需要 KV 中间格式，属研究项。
 8. **TB5 RDMA 张量并行**：依赖第 5 项的 MLX 多机与新 macOS、TB5 硬件。
 9. **TB 跟进**：TB 重新固定 infer 版本时随 #191/#192 改名，并按 §5 显示合并后的适配度；目前按用户决定暂缓。
@@ -500,14 +500,17 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 - Mac 集群与 MoE 专家下放谁先（原问题 2）：专家档已落地（#197），问题失效。
 - 安装前设备探测（原问题 7）：采用 (b) 系统探测（`nvidia-smi`/sysfs/Apple），#187。
 - GPU Profile 自动探测（原问题 8）：Infer 空 Profile 自动探测并只在有固定运行库时采用（#187）；TB 仍在 v0.2.0，不受影响。
-- 默认目标与单卡选择（原问题 9）：保持“容量优先、单卡选空闲最多”，待第 9 节第 1 项的数据再比较。
 - 部分卸载门槛（原问题 10）：setup 已给出合并结论 `ok/slow/tight/insufficient/unknown`，“不建议”的门槛随 TB 跟进再定。
 - 路由边界（原问题 4）：按决策 9 执行。
 - 跨节点分离（原问题 5）：先只做同引擎，跨引擎 KV 格式列为研究项（§9 第 7 项）。
 
+暂缓（不是关闭）：
+
+- 默认目标与单卡选择（原问题 9）：暂时保持“容量优先、单卡选空闲最多”；真机数据回来后随 §9 第 2 项重新比较“空闲最多”与“刚好放下”。
+
 仍需用户回答：
 
-1. **验收硬件**：多卡机器几张卡、型号/厂商、有无 NVLink（`nvidia-smi topo -m` 的输出）？是否方便跑 `infer/multi-gpu-validation.md` 的清单？有几台 Mac、什么互联（TB4/TB5/以太网）、macOS 版本？
+1. **验收硬件**：多卡机器几张卡、型号/厂商、有无 NVLink（`nvidia-smi topo -m` 的输出）？是否方便跑验收清单（§7 的命令；完整版在项目共享输出目录（仓库外）的 `infer/multi-gpu-validation.md`）？有几台 Mac、什么互联（TB4/TB5/以太网）、macOS 版本？
 2. **下一步方向**：真机数据回来之前，是先开始 MLX 多机（P2），还是先做原生提供者与组件放置（§9 第 3、4 项），多机等校准之后？
 3. **多机形态**（开始 P2 时需要）：第一版用静态主机清单（类似 `mlx.launch`）还是局域网自动发现（类似 exo）？节点认证用预共享密钥还是 mTLS？
 4. **llama.cpp RPC**：是否作为 Linux GPU 机加入多机拓扑的路径（前提是我们包一层认证隧道）？
