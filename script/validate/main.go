@@ -162,6 +162,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 			state := "run"
 			if p.reason != "" {
 				state = "skip: " + p.reason
+			} else if p.hint != "" {
+				state = "skip (unless an earlier step installs it): " + p.hint
 			}
 			fmt.Fprintf(stdout, "  %-25s %s\n", p.def.ID, state)
 		}
@@ -201,9 +203,19 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 	for _, p := range plan {
 		s := &Step{ID: p.def.ID, Title: p.def.Title}
 		rep.Steps = append(rep.Steps, s)
-		if p.reason != "" {
-			s.Status, s.Reason = StatusSkip, p.reason
-			fmt.Fprintf(stdout, "  %-25s skip  %s\n", s.ID, p.reason)
+		reason := p.reason
+		if reason == "" && e.buildFailed && p.def.NeedsBin {
+			reason = "build failed; this step needs the tingly-infer binary"
+		}
+		if reason == "" && p.def.Skip != nil {
+			reason = p.def.Skip(e) // after the fetch steps, not at plan time
+		}
+		if reason == "" && p.def.Run == nil {
+			reason = "not implemented"
+		}
+		if reason != "" {
+			s.Status, s.Reason = StatusSkip, reason
+			fmt.Fprintf(stdout, "  %-25s skip  %s\n", s.ID, reason)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -215,6 +227,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 		p.def.Run(ctx, e, s)
 		if s.Status == "" {
 			s.Status = StatusPass
+		}
+		if s.ID == "build" && s.Status == StatusFail {
+			e.buildFailed = true
 		}
 		s.Seconds = time.Since(t0).Seconds()
 		s.Duration = time.Since(t0).Round(100 * time.Millisecond).String()
@@ -237,8 +252,12 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 }
 
 type planned struct {
-	def    StepDef
+	def StepDef
+	// reason is the static skip (selection, --quick, --fetch, preset).
 	reason string
+	// hint is the host-dependent Skip as seen before any step ran; it is
+	// re-evaluated right before the step, after the fetch steps.
+	hint string
 }
 
 // Plan decides, for every step, whether it runs or why it is skipped.
@@ -253,13 +272,15 @@ func Plan(e *Env, selected []string) []planned {
 			reason = "--quick"
 		case d.Fetch && !e.Fetch:
 			reason = "--fetch=false"
-		case d.Skip != nil:
-			reason = d.Skip(e)
 		}
-		if reason == "" && d.Run == nil {
+		hint := ""
+		if reason == "" && d.Skip != nil {
+			hint = d.Skip(e)
+		}
+		if reason == "" && hint == "" && d.Run == nil {
 			reason = "not implemented"
 		}
-		out = append(out, planned{def: d, reason: reason})
+		out = append(out, planned{def: d, reason: reason, hint: hint})
 	}
 	return out
 }

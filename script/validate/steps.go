@@ -44,7 +44,8 @@ type Env struct {
 	// BaseEnv is the environment for child commands.
 	BaseEnv []string
 	// artifacts produced by earlier steps (perf report path, ...).
-	files map[string]string
+	files       map[string]string
+	buildFailed bool
 }
 
 // StepDef declares one step.
@@ -54,7 +55,10 @@ type StepDef struct {
 	Heavy bool
 	// Fetch steps download and need --fetch.
 	Fetch bool
-	// Skip returns a reason to skip on this preset or host, or "".
+	// NeedsBin marks steps that run the built tingly-infer binary.
+	NeedsBin bool
+	// Skip returns a reason to skip on this preset or host, or "". It is
+	// evaluated right before the step runs.
 	Skip func(e *Env) string
 	Run  func(ctx context.Context, e *Env, s *Step)
 }
@@ -120,15 +124,15 @@ func Steps() []StepDef {
 		{ID: "check", Title: "Fast checks (script/check all)", Heavy: true, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.cmd(ctx, s, []string{"go", "run", "./script/check", "all"}, reCheck, nil)
 		}},
-		{ID: "setup-detect", Title: "setup --dry-run auto-detection", Run: runSetupDetect},
+		{ID: "setup-detect", NeedsBin: true, Title: "setup --dry-run auto-detection", Run: runSetupDetect},
 		{ID: "llama-fetch", Title: "Install the pinned llama.cpp runtime (lib/)", Fetch: true, Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.cmd(ctx, s, []string{"go", "run", "./script/llama", e.target()}, reAny, nil)
 		}},
-		{ID: "live-fetch", Title: "Fetch the live-test models (setup --no-config)", Fetch: true, Skip: notSimulated, Run: runLiveFetch},
-		{ID: "llama-check", Title: "Load the llama.cpp runtime (-check-lib)", Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "live-fetch", NeedsBin: true, Title: "Fetch the live-test models (setup --no-config)", Fetch: true, Skip: notSimulated, Run: runLiveFetch},
+		{ID: "llama-check", NeedsBin: true, Title: "Load the llama.cpp runtime (-check-lib)", Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.cmd(ctx, s, []string{e.Bin, "-lib", "auto", "-check-lib"}, reAny, nil)
 		}},
-		{ID: "list-devices", Title: "List llama.cpp devices", Skip: notSimulated, Run: runListDevices},
+		{ID: "list-devices", NeedsBin: true, Title: "List llama.cpp devices", Skip: notSimulated, Run: runListDevices},
 		{ID: "metal-smoke", Title: "Native Metal smoke (TestAutoMetalPrefix)", Skip: func(e *Env) string {
 			if e.Preset.Profile != "metal" {
 				return "Metal smoke runs on the mac-metal preset only"
@@ -150,7 +154,7 @@ func Steps() []StepDef {
 		{ID: "tb-path", Title: "TB path: setup.Plan → Ensure → ModelConfig → Manager → tool call → json_schema", Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.goTest(ctx, s, "-v", "-run", "^TestTBPathSmokeLive$", ".")
 		}},
-		{ID: "serve", Title: "Serve smoke: chat, json_object, /healthz placement", Skip: needQwen, Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "serve", NeedsBin: true, Title: "Serve smoke: chat, json_object, /healthz placement", Skip: needQwen, Run: func(ctx context.Context, e *Env, s *Step) {
 			args := []string{"-model", e.qwen()}
 			if e.Preset.Simulated {
 				args = append(args, "-vdevice", e.Preset.VDevice, "-lib", "none")
@@ -162,7 +166,7 @@ func Steps() []StepDef {
 		multiGPU("multigpu-layer", "Layer split across two devices", true, "-split", "1,1"),
 		multiGPU("multigpu-row", "Row split (CUDA/SYCL)", true, "-split", "1,1", "-split-mode", "row"),
 		multiGPU("multigpu-tensor", "Tensor split (llama.cpp tensor parallelism)", true, "-split", "1,1", "-split-mode", "tensor"),
-		{ID: "multigpu-auto-plan", Title: "Automatic split choice (plan -split-mode auto)", Skip: multiSkip(true), Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "multigpu-auto-plan", NeedsBin: true, Title: "Automatic split choice (plan -split-mode auto)", Skip: multiSkip(true), Run: func(ctx context.Context, e *Env, s *Step) {
 			args := []string{e.Bin, "plan", "-model", e.qwen(), "-split-mode", "auto", "-context", "8192"}
 			if e.Preset.Simulated {
 				args = append(args, "-vdevice", e.Preset.VDevice)
@@ -183,7 +187,7 @@ func Steps() []StepDef {
 			}
 			return "no MoE model in the catalog; follow multi-gpu-validation.md §5 with a local MoE GGUF"
 		}},
-		{ID: "eval", Title: "Eval " + EvalSuites + " against the baselines", Heavy: true, Skip: func(e *Env) string {
+		{ID: "eval", NeedsBin: true, Title: "Eval " + EvalSuites + " against the baselines", Heavy: true, Skip: func(e *Env) string {
 			if e.Preset.Engine == "" || e.Preset.Simulated {
 				return "simulated preset: quality evals need a real engine"
 			}
@@ -191,11 +195,11 @@ func Steps() []StepDef {
 		}, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.eval(ctx, s, EvalSuites, e.Preset.Engine, true)
 		}},
-		{ID: "eval-image", Title: "Eval image suite (stable-diffusion.cpp)", Heavy: true, Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "eval-image", NeedsBin: true, Title: "Eval image suite (stable-diffusion.cpp)", Heavy: true, Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.eval(ctx, s, "image", "", false)
 		}},
-		{ID: "eval-perf", Title: "Performance eval (decode tok/s, TTFT, load)", Heavy: true, Run: runPerf},
-		{ID: "vdevice-calibrate", Title: "vdevice calibrate from the eval-perf report", Heavy: true, Skip: func(e *Env) string {
+		{ID: "eval-perf", NeedsBin: true, Title: "Performance eval (decode tok/s, TTFT, load)", Heavy: true, Run: runPerf},
+		{ID: "vdevice-calibrate", NeedsBin: true, Title: "vdevice calibrate from the eval-perf report", Heavy: true, Skip: func(e *Env) string {
 			if e.Preset.Simulated {
 				return "simulated preset: calibration needs a real eval-perf report"
 			}
@@ -210,14 +214,14 @@ func Steps() []StepDef {
 		{ID: "mlx-test", Title: "MLX tests (runtime + mlxgo)", Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.goTest(ctx, s, "-v", "-run", "MLX|Parity|Engine", "./internal/runtime", "./internal/backend/mlxgo")
 		}},
-		{ID: "eval-mlx", Title: "MLX benchmark (eval --engine mlx)", Heavy: true, Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "eval-mlx", NeedsBin: true, Title: "MLX benchmark (eval --engine mlx)", Heavy: true, Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
 			out := e.file("mlx-perf.json")
 			e.cmd(ctx, s, []string{e.Bin, "eval", "--suite", "none", "--engine", "mlx", "--out", out}, reAny, nil)
 			if v := decodeTPS(out); v != "" {
 				s.metric("tok_s.mlx", v)
 			}
 		}},
-		{ID: "vdevice-predict", Title: "vdevice predict for the matching profile", Skip: firstReason(func(e *Env) string {
+		{ID: "vdevice-predict", NeedsBin: true, Title: "vdevice predict for the matching profile", Skip: firstReason(func(e *Env) string {
 			if e.Preset.VDevice == "" {
 				return "no simulated vdevice profile matches this preset"
 			}
@@ -248,7 +252,7 @@ func multiSkip(needTwo bool) func(*Env) string {
 }
 
 func multiGPU(id, title string, needTwo bool, extra ...string) StepDef {
-	return StepDef{ID: id, Title: title, Skip: multiSkip(needTwo), Run: func(ctx context.Context, e *Env, s *Step) {
+	return StepDef{ID: id, Title: title, NeedsBin: true, Skip: multiSkip(needTwo), Run: func(ctx context.Context, e *Env, s *Step) {
 		args := []string{"-model", e.qwen(), "-context", "8192"}
 		if e.Preset.Simulated {
 			args = append(args, "-vdevice", e.Preset.VDevice, "-lib", "none")
@@ -406,13 +410,13 @@ func runLiveFetch(ctx context.Context, e *Env, s *Step) {
 
 func runListDevices(ctx context.Context, e *Env, s *Step) {
 	e.cmd(ctx, s, []string{e.Bin, "-lib", "auto", "-list-devices"}, reAny, func(out string, s *Step) {
-		n := 0
-		for _, l := range splitLines(out) {
-			if f := strings.Fields(l); len(f) > 0 && regexp.MustCompile(`^(CUDA|MTL|Vulkan|ROCm|SYCL)\d+`).MatchString(f[0]) {
-				n++
-			}
+		names := deviceNames(out)
+		s.metric("devices", fmt.Sprint(len(names)))
+		// The multi-GPU steps pass these names to -devices; the runtime's
+		// own list is authoritative over the pre-install probe labels.
+		if len(names) > 0 && !e.Preset.Simulated {
+			e.Devices = names
 		}
-		s.metric("devices", fmt.Sprint(n))
 	})
 }
 
@@ -515,7 +519,6 @@ func evalPassRates(path string) map[string]string {
 		Suites []struct {
 			Suite         string
 			Passed, Total int
-			PassRate      float64 `json:"pass_rate"`
 		}
 	}
 	if json.Unmarshal(data, &rep) != nil {
@@ -523,9 +526,9 @@ func evalPassRates(path string) map[string]string {
 	}
 	out := map[string]string{}
 	for _, s := range rep.Suites {
-		rate := s.PassRate
-		if rate <= 1 {
-			rate *= 100
+		rate := 0.0
+		if s.Total > 0 {
+			rate = 100 * float64(s.Passed) / float64(s.Total)
 		}
 		out[s.Suite] = fmt.Sprintf("%d/%d (%.0f%%)", s.Passed, s.Total, rate)
 	}
@@ -699,4 +702,17 @@ func (e *Env) scrubLines(lines []string) []string {
 		out[i] = l
 	}
 	return out
+}
+
+var reDeviceName = regexp.MustCompile(`^(CUDA|MTL|Vulkan|ROCm|SYCL)\d+$`)
+
+// deviceNames returns the llama.cpp device names from -list-devices output.
+func deviceNames(out string) []string {
+	var names []string
+	for _, l := range splitLines(out) {
+		if f := strings.Fields(l); len(f) > 0 && reDeviceName.MatchString(f[0]) {
+			names = append(names, f[0])
+		}
+	}
+	return names
 }

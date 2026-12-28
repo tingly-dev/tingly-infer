@@ -44,7 +44,7 @@
 
 ## 2026-12-28 · 平台验证 task validate
 
-`task validate`（`script/validate`）把一台机器的完整验证收敛为一条命令，输出一份报告 `validate-out/validate-report.<host>.<commit>.md/.json`，设计见 [平台验证](.design/validation.md)。在这台主机上运行（Xeon E5-2698 v4，80 线程，与其他线程共享，无 GPU），未设置 TINGLY_*、YZMA_LIB、MLX_* 环境变量，main 为 `6385c11` 加本改动：
+原来检查配置的 `task validate CONFIG=...` 改名为 `task validate:config`。`task validate`（`script/validate`）把一台机器的完整验证收敛为一条命令，输出一份报告 `validate-out/validate-report.<host>.<commit>.md/.json`，设计见 [平台验证](.design/validation.md)。在这台主机上运行（Xeon E5-2698 v4，80 线程，与其他线程共享，无 GPU），未设置 TINGLY_*、YZMA_LIB、MLX_* 环境变量，main 为 `6385c11` 加本改动：
 
 - 自动选择 `linux-cpu` 预设：PASS，16 pass、0 fail、11 skip（多卡项和 MLX 不适用），用时 17m14s。
   - 各步耗时：check all 34s，live 测试 8m40s，TB 路径冒烟 9.3s，服务冒烟 4.4s，质量 eval 1m11s，图像 eval 5m31s（含首次安装 sd.cpp CPU 运行库），性能 eval 50s。

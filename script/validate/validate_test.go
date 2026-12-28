@@ -16,9 +16,10 @@ import (
 
 // fakeHost records every command and answers with canned output.
 type fakeHost struct {
-	calls  [][]string
-	serves [][]string
-	fail   map[string]bool // step log base names that fail
+	calls   [][]string
+	serves  [][]string
+	fail    map[string]bool // step log base names that fail
+	devices []string        // -list-devices answer
 }
 
 func (f *fakeHost) exec(_ context.Context, _ string, _ []string, logPath string, argv []string) (string, int, error) {
@@ -48,7 +49,11 @@ func (f *fakeHost) exec(_ context.Context, _ string, _ []string, logPath string,
 	case strings.Contains(joined, "vdevice predict"):
 		return "load 4.4s\ndecode              410.1 tok/s (2.439ms/token)\n", 0, nil
 	case strings.Contains(joined, "-list-devices"):
-		return "MTL0  Apple M2 Max  21845 MiB\n", 0, nil
+		var b strings.Builder
+		for _, d := range f.devices {
+			b.WriteString(d + "  device  8 GiB\n")
+		}
+		return b.String(), 0, nil
 	}
 	return "done\n", 0, nil
 }
@@ -61,6 +66,7 @@ func (f *fakeHost) serve(_ context.Context, _ *Env, args []string, _ string) (*S
 func fakeDeps(t *testing.T, goos, goarch, profile string, devices []string, f *fakeHost) (Deps, string) {
 	t.Helper()
 	root := t.TempDir()
+	f.devices = devices
 	return Deps{
 		GOOS: goos, GOARCH: goarch,
 		DetectHost: func() (string, bool, []string) { return profile, true, devices },
@@ -272,5 +278,75 @@ func TestScrubLines(t *testing.T) {
 	got := e.scrubLines([]string{"lib /repo/x/lib/a", "cache " + home + "/.cache"})
 	if got[0] != "lib ./lib/a" || got[1] != "cache ~/.cache" {
 		t.Fatal(got)
+	}
+}
+
+// TestFetchBeforeSkip: a fresh machine has no model until live-fetch runs in
+// the same invocation; the serve smoke must still run.
+func TestFetchBeforeSkip(t *testing.T) {
+	f := &fakeHost{}
+	d, root := fakeDeps(t, "linux", "amd64", "cpu", nil, f)
+	fetched := false
+	exec := d.Exec
+	d.Exec = func(ctx context.Context, dir string, env []string, log string, argv []string) (string, int, error) {
+		if strings.Contains(strings.Join(argv, " "), "--no-config") {
+			fetched = true
+		}
+		return exec(ctx, dir, env, log, argv)
+	}
+	d.Asset = func(k string) string {
+		if fetched {
+			return "/models/" + k
+		}
+		return ""
+	}
+	var out bytes.Buffer
+	if _, err := run(context.Background(), []string{"--steps", "live-fetch,serve", "--list"}, &out, d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "unless an earlier step installs it") {
+		t.Errorf("--list hides the pending skip:\n%s", out.String())
+	}
+	if _, err := run(context.Background(), []string{"--steps", "live-fetch,serve"}, &bytes.Buffer{}, d); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := readReport(t, root)
+	if s := step(r, "serve"); s.Status != StatusPass {
+		t.Fatalf("serve after live-fetch: %+v", s)
+	}
+}
+
+func TestBuildFailureSkipsBinarySteps(t *testing.T) {
+	f := &fakeHost{fail: map[string]bool{"build": true}}
+	d, root := fakeDeps(t, "linux", "amd64", "cpu", nil, f)
+	if code, _ := run(context.Background(), []string{"--steps", "unit,serve,vdevice-predict"}, &bytes.Buffer{}, d); code != 1 {
+		t.Fatal(code)
+	}
+	r, _ := readReport(t, root)
+	if step(r, "unit").Status != StatusPass {
+		t.Error("unit tests do not need the binary")
+	}
+	for _, id := range []string{"serve", "vdevice-predict"} {
+		if s := step(r, id); s.Status != StatusSkip || !strings.Contains(s.Reason, "build failed") {
+			t.Errorf("%s: %+v", id, s)
+		}
+	}
+}
+
+func TestListDevicesNamesDriveSplits(t *testing.T) {
+	f := &fakeHost{}
+	d, _ := fakeDeps(t, "linux", "amd64", "cuda", []string{"GPU-A", "GPU-B"}, f)
+	exec := d.Exec
+	d.Exec = func(ctx context.Context, dir string, env []string, log string, argv []string) (string, int, error) {
+		if slices.Contains(argv, "-list-devices") {
+			return "CUDA0  NVIDIA RTX 3090  24 GiB\nCUDA1  NVIDIA RTX 4060  8 GiB\n", 0, nil
+		}
+		return exec(ctx, dir, env, log, argv)
+	}
+	if _, err := run(context.Background(), []string{"--steps", "list-devices,multigpu-layer"}, &bytes.Buffer{}, d); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.serves) != 1 || !strings.Contains(strings.Join(f.serves[0], " "), "-devices CUDA0,CUDA1") {
+		t.Fatalf("serves: %v", f.serves)
 	}
 }

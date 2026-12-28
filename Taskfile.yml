@@ -169,7 +169,7 @@ tasks:
     desc: Simulated validation run (no GPU or native library); same report as task validate
     cmds:
       - task: validate
-        vars: {PROFILE: vdevice, QUICK: '{{.QUICK}}', STEPS: '{{.STEPS}}'}
+        vars: {PROFILE: vdevice, QUICK: '{{.QUICK}}', STEPS: '{{.STEPS}}', FETCH: '{{.FETCH}}'}
 
   validate:config:
     desc: Check CONFIG before serving; STRICT=1 also fails on warnings
