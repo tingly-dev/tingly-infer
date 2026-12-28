@@ -193,11 +193,6 @@ func (t *Template) historyKind() histKind {
 	if t == nil || t.reason == nil || t.think == ThinkAsIs {
 		return histNone
 	}
-	if t.reason.hist == histQwen3 {
-		if on, ok := t.reason.effectiveOn(t.think); ok && on {
-			return histQwen3Think
-		}
-	}
 	return t.reason.hist
 }
 

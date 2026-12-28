@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/tingly-dev/tingly-infer/internal/chat"
@@ -98,11 +97,6 @@ type Spec struct {
 	SingleSequence bool
 	// MLX is set for an MLX safetensors directory resolved by ResolveMLX.
 	MLX *MLX
-	// qwen3OffSuffix is the Qwen3 template's thinking-off generation-prompt
-	// suffix, captured when the same template's thinking-on prompt adds none.
-	// It lets thinking-off history use the plain thinking-on history rule and
-	// still end the generation prompt like the checkpoint's own template.
-	qwen3OffSuffix []tokenizer.Segment
 }
 
 func (m Spec) CheckBackend(backend string) error {
@@ -179,26 +173,7 @@ func selectAdapter(m *Spec) error {
 	if m.Adapter == "generic" && (t == "inkling2" || strings.HasPrefix(arch, "inkling")) {
 		return fmt.Errorf("unsupported Inkling architecture or template")
 	}
-	m.captureQwen3OffSuffix()
 	return nil
-}
-
-// captureQwen3OffSuffix records the thinking-off generation-prompt segments
-// when the template's thinking-on prompt appends none. The standard Qwen3
-// template qualifies; a variant that opens <think> when thinking is on does
-// not, and keeps the structured per-turn history rule.
-func (m *Spec) captureQwen3OffSuffix() {
-	// PreTokenizer qwen35 marks a Qwen3.5 checkpoint whose GGUF reports the
-	// qwen3 architecture; its template keeps the scaffold in both modes.
-	if m.Adapter != "qwen3" || m.PreTokenizer != "qwen2" || m.Format == nil {
-		return
-	}
-	on := m.Format.WithThinking(chat.ThinkOn).RenderSegments("", nil)
-	off := m.Format.WithThinking(chat.ThinkOff).RenderSegments("", nil)
-	if len(off) <= len(on) || segmentText(off[:len(on)]) != segmentText(on) {
-		return
-	}
-	m.qwen3OffSuffix = slices.Clone(off[len(on):])
 }
 
 // Prompt derives a per-request template. Only names validated by the tool
@@ -247,66 +222,13 @@ func (m Spec) Prompt(thinking, tools, required bool, allowed map[string]bool) (*
 	return template, answerStart, nil
 }
 
-// RenderPrompt renders system and turns with the adapter's history rule. Most
-// templates render themselves; Qwen3 with thinking off does not, because
-// the structured template writes an empty <think> block on every assistant
-// history turn to keep the KV prefix stable across turns (internal/chat,
-// histQwen3). Qwen3's own HF template renders history
-// turns plain and writes the closed block only on the generation prompt. Render
-// that history with the template's thinking-on rule, which keeps a turn's
-// reasoning and the conditional newline before a replayed tool call, then
-// append the template's own thinking-off suffix captured at load time.
+// RenderPrompt renders system and turns with tools through the request's
+// template, which applies the checkpoint's history rule itself.
 func (m Spec) RenderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
-	segments := m.renderPrompt(t, system, turns, tools)
-	// Both ChatML families share the ChatML tool renderer's non-history branch.
-	if t != nil && (t.Name() == "chatml" || t.Name() == "mellum2") {
-		segments = dropEmptyToolCallNewline(segments)
-	}
-	return segments
-}
-
-func (m Spec) renderPrompt(t *chat.Template, system string, turns []chat.Turn, tools []chat.Tool) []tokenizer.Segment {
 	if t == nil {
 		return nil
 	}
-	// A trailing assistant message is the HF loop.last prefill case, which
-	// writes the scaffold inside that turn; our request validation does not
-	// accept one, and the structured template already matches it.
-	if len(m.qwen3OffSuffix) == 0 || t.ThinkMode() != chat.ThinkOff || trailingAssistant(turns) {
-		return t.RenderToolsSegments(system, turns, tools)
-	}
-	segments := t.WithThinking(chat.ThinkOn).RenderToolsSegments(system, turns, tools)
-	return append(segments, m.qwen3OffSuffix...)
-}
-
-// dropEmptyToolCallNewline removes one newline the ChatML tool renderer writes
-// twice: in its non-history branch (internal/chat, ported from goinfer v0.27) it emits
-// "<|im_start|>assistant\n" and then "\n<tool_call>", so an assistant turn with
-// no content gains a blank line. The HF templates (Qwen2.5, Qwen3) and
-// llama.cpp write the role newline only when the turn has content, and the
-// Qwen3 history branch already does. The shape is unambiguous: the role text is
-// template-controlled, so only an empty-content tool call produces it.
-func dropEmptyToolCallNewline(segments []tokenizer.Segment) []tokenizer.Segment {
-	for i := 1; i+1 < len(segments); i++ {
-		if segments[i-1].Special && segments[i-1].Text == "<|im_start|>" &&
-			!segments[i].Special && segments[i].Text == "assistant\n\n" &&
-			segments[i+1].Special && segments[i+1].Text == "<tool_call>" {
-			segments[i].Text = "assistant\n"
-		}
-	}
-	return segments
-}
-
-func trailingAssistant(turns []chat.Turn) bool {
-	return len(turns) > 0 && turns[len(turns)-1].Role == "assistant"
-}
-
-func segmentText(segments []tokenizer.Segment) string {
-	var b strings.Builder
-	for _, segment := range segments {
-		b.WriteString(segment.Text)
-	}
-	return b.String()
+	return t.RenderToolsSegments(system, turns, tools)
 }
 
 // ToolCallWrapper matches the grammar to the header emitted by Prompt.

@@ -37,7 +37,21 @@
 | 2026-12-27 | 本分支 | 多卡模拟与 plan 修正：MoE 只读路由专家、PCIe 归约经主机中转、plan 逐卡行扣主机专家、`vdevice predict` 显存检查与专家/KV 参数、单 GGUF 在 vdevice 上自动放置、`mac-m2max-32g`（含拟合 disk） |
 | 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
 | 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
+| 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 
+
+## 2026-12-27 · chat 渲染修正移入 internal/chat
+
+`internal/chat` 直接修正从上游继承的两处渲染差异，删除 `internal/model/adapter.go` 中对应的补丁（`captureQwen3OffSuffix`/`qwen3OffSuffix` 与 `dropEmptyToolCallNewline`）。`Spec.RenderPrompt` 只调用请求模板的 `RenderToolsSegments`。
+
+- **Qwen3 关闭思考的历史**　`histQwen3` 与思考模式无关：assistant 历史轮只在带 reasoning 或作为最后一条 user 查询之后的末轮（`loop.last` 预填）时写 `<think>` 骨架，关闭思考只在生成提示后追加闭合骨架。删除 `histQwen3Think`。末轮预填在开启思考时现在也写骨架（与 HF 一致，请求校验本不接受末轮 assistant）。
+- **ChatML 工具调用换行**　`renderChatMLTools` 的非历史分支只在 content 非空或前面已有调用时于 `<tool_call>` 前写换行，与两条分支合并为一段代码。适用于所有 `chatml`/`mellum2` 模板，包括 `<tool_call>` 不是特殊 token 的词表（旧补丁按 segment 匹配，不覆盖这类词表）。
+
+census 金样逐条更新，不重新录制：65 个用例，分两类且全部由脚本核对为仅含该类差异。56 个是 `think=asis` 下 `tool_call_result`/`two_tool_results` 的 `assistant\n\n` → `assistant\n`（24 个来源）；9 个是 Qwen3（qwen3-0.6b bf16/fp8、qwen3-4b 模板）`think=off` 下 `multi_turn`、`tool_call_result`、`tool_loop_then_user` 去掉历史轮的空骨架。
+
+HF 对照：`script/chat/hf_census_parity.py` 用 jinja2 按 transformers 的方式渲染各来源自带模板，比较系统轮之后的历史。250 个可渲染用例中与 HF 一致的从 81 变为 113，变化的用例无一从一致变为不一致；仍不一致的是 Go 渲染近似的模板（Qwen3.5 Hermes 与原生 XML、无工具支持的 Qwen2.5-VL/LFM2.5-VL、`asis` 下丢弃 reasoning 等既有差异）。`TestTokenizerConformance`（真实 GGUF，HF 参考）Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 各 43/43。
+
+评测：在 #216 的分支头（GoInfer CPU 尚未移除，`--compare --offline` 对比当时的 goinfer-cpu 基线）smoke 4→4、json 11→11、tools 20→20、thinking（Qwen3-0.6B）20→20、text 19→19，输出变化均为 0。变基到移除 GoInfer 后的 main，在 llama.cpp b13368 CPU 上 smoke 4/4、tools 20/20（Qwen2.5-0.5B Q8_0，main 上已无这两个套件的基线）；thinking（Qwen3-0.6B Q8_0）17/20，与未改动的 main 失败用例与输出完全相同（单轮用例，不涉及本次渲染变化）。
 
 ## 2026-12-27 · 移除 GoInfer CPU 后端
 

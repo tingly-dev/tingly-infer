@@ -50,7 +50,7 @@ func renderQwen35XML(has func(string) bool, system string, turns []Turn, tools [
 	for i, m := range turns {
 		switch m.Role {
 		case "assistant":
-			block, reasoning, content := qwenAssistant(hist, m, i, lq)
+			block, reasoning, content := qwenAssistant(hist, m, i, lq, i == len(turns)-1)
 			content = strings.TrimSpace(content)
 			b.lit("<|im_start|>assistant\n")
 			if block {

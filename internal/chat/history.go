@@ -15,10 +15,6 @@ const (
 	histQwen35
 	histGemma4
 	histMellum21
-	// histQwen3Think is histQwen3 with thinking on: the generation prompt
-	// leaves the think block to the model, so a history turn carries one only
-	// when it has reasoning.
-	histQwen3Think
 )
 
 // detectHistory classifies a ChatML template's assistant reasoning replay rule.
@@ -87,12 +83,17 @@ func splitTagged(content string) (reasoning, rest string, ok bool) {
 }
 
 // qwenAssistant applies the Qwen/Mellum history rule to the assistant turn at
-// idx (lq is lastQueryIndex). Qwen3 and Qwen3.5 keep the think block the
-// model generated on every turn, wherever the last query is, so each request
-// extends the previous prompt and reply and the KV prefix survives; the
-// upstream templates drop it before the last query. Mellum2.1 keeps its
-// template's rule.
-func qwenAssistant(kind histKind, t Turn, idx, lq int) (block bool, reasoning, content string) {
+// idx (lq is lastQueryIndex; last marks the final turn). Qwen3 and Qwen3.5
+// replay a turn's reasoning wherever the last query is, so a request extends
+// the previous prompt and reply; the upstream templates drop it before the
+// last query. Qwen3.5 writes the block on every turn, as its template does.
+// Qwen3 writes it only on a turn that has reasoning, or on a trailing
+// assistant turn after the last query (a prefill), as its template does in
+// both thinking modes: enable_thinking=false changes the generation prompt
+// (the closed block), not the history. A thinking-off Qwen3 reply therefore
+// loses KV reuse at the closed block its prompt ended with, as with the
+// checkpoint's own template. Mellum2.1 keeps its template's rule.
+func qwenAssistant(kind histKind, t Turn, idx, lq int, last bool) (block bool, reasoning, content string) {
 	content, reasoning = t.Content, t.Reasoning
 	if kind == histQwen35 {
 		content = strings.TrimSpace(content)
@@ -106,9 +107,7 @@ func qwenAssistant(kind histKind, t Turn, idx, lq int) (block bool, reasoning, c
 	case histQwen35:
 		return true, strings.TrimSpace(reasoning), content
 	case histQwen3:
-		return true, strings.Trim(reasoning, "\n"), strings.TrimLeft(content, "\n")
-	case histQwen3Think:
-		if r := strings.Trim(reasoning, "\n"); r != "" {
+		if r := strings.Trim(reasoning, "\n"); r != "" || last && idx > lq {
 			return true, r, strings.TrimLeft(content, "\n")
 		}
 		return false, "", strings.TrimLeft(content, "\n")

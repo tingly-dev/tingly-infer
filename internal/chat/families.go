@@ -144,7 +144,7 @@ func chatMLSegments(system string, turns []Turn, hist histKind) []Segment {
 	for i, t := range turns {
 		b.sp("<|im_start|>")
 		if t.Role == "assistant" && hist != histNone {
-			block, reasoning, content := qwenAssistant(hist, t, i, lq)
+			block, reasoning, content := qwenAssistant(hist, t, i, lq, i == len(turns)-1)
 			if block {
 				b.ct("assistant\n")
 				b.sp("<think>")
