@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,7 +38,7 @@ func (f *fakeHost) exec(_ context.Context, _ string, _ []string, logPath string,
 	}
 	switch {
 	case strings.Contains(joined, " test "):
-		return "=== RUN   TestX\n--- PASS: TestX (0.01s)\nok  \tpkg\t0.1s\n", 0, nil
+		return goTestJSON("pkg", "TestX", "pass", ""), 0, nil
 	case strings.Contains(joined, "setup --model qwen2.5-0.5b --profile auto --dry-run --json"):
 		return `{"runtime":{"target":"darwin-arm64-metal","version":"b13368","state":"planned"},"device":{"profile":"metal","detected":true,"summary":"Apple M2 Max"}}`, 0, nil
 	case strings.Contains(joined, " eval ") && strings.Contains(joined, "--json"):
@@ -85,9 +86,33 @@ func fakeDeps(t *testing.T, goos, goarch, profile string, devices []string, f *f
 	}, root
 }
 
-func readReport(t *testing.T, root string) (*Report, string) {
+// goTestJSON renders one test's `go test -json` events.
+func goTestJSON(pkg, test, action, output string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	_ = enc.Encode(testEvent{Action: "run", Package: pkg, Test: test})
+	for _, l := range splitLines(output) {
+		_ = enc.Encode(testEvent{Action: "output", Package: pkg, Test: test, Output: l + "\n"})
+	}
+	_ = enc.Encode(testEvent{Action: action, Package: pkg, Test: test})
+	pkgAction := "pass"
+	if action == "fail" {
+		pkgAction = "fail"
+	}
+	_ = enc.Encode(testEvent{Action: pkgAction, Package: pkg})
+	return b.String()
+}
+
+func readReport(t *testing.T, root string, preset ...string) (*Report, string) {
 	t.Helper()
-	base := filepath.Join(root, "validate-out", "validate-report.studio.local.abc123")
+	matches, _ := filepath.Glob(filepath.Join(root, "validate-out", "validate-report.studio.local.*.abc123.json"))
+	if len(preset) > 0 {
+		matches = []string{filepath.Join(root, "validate-out", "validate-report.studio.local."+preset[0]+".abc123.json")}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("reports: %v", matches)
+	}
+	base := strings.TrimSuffix(matches[0], ".json")
 	data, err := os.ReadFile(base + ".json")
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +176,7 @@ func TestMacMetalRunWithFakes(t *testing.T) {
 	if r.Summary.EvalPassRates["thinking"] != "90/96 (94%)" || r.Summary.TokensPerSec["decode"] != "123.5" || r.Summary.TokensPerSec["mlx"] != "123.5" {
 		t.Errorf("summary: %+v", r.Summary)
 	}
-	for _, want := range []string{"**Verdict: PASS**", "| metal-smoke | ✅ pass", "**Eval pass rates:**", "MTL0 600 MiB"} {
+	for _, want := range []string{"# tingly-infer validation: PASS", "Nothing. Every step", "| metal-smoke | ✅ pass", "smoke 4/4 · thinking 90/96", "MTL0 600 MiB", "Not applicable ("} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q", want)
 		}
@@ -175,8 +200,8 @@ func TestFailureContinues(t *testing.T) {
 	if step(r, "unit").Status != StatusPass || step(r, "serve").Status != StatusPass {
 		t.Error("steps after a failure did not run")
 	}
-	if !strings.Contains(md, "Failure tail") {
-		t.Error("markdown lacks the failure tail")
+	if !strings.Contains(md, "### ✗ check") || !strings.Contains(md, "boom line 1") || strings.Index(md, "## Needs attention") > strings.Index(md, "## Results") {
+		t.Errorf("markdown does not lead with the failure:\n%s", md)
 	}
 }
 
@@ -247,7 +272,7 @@ func TestDetectPreset(t *testing.T) {
 func TestEnvOnlySkipBecomesSkip(t *testing.T) {
 	s := &Step{ID: "x"}
 	e := &Env{Exec: func(context.Context, string, []string, string, []string) (string, int, error) {
-		return "--- SKIP: TestA (0.00s)\n    a_test.go:1: set TINGLY_QWEN\nok  \tpkg\n", 0, nil
+		return goTestJSON("pkg", "TestA", "skip", "=== RUN   TestA\n    a_test.go:1: set TINGLY_QWEN\n--- SKIP: TestA (0.00s)"), 0, nil
 	}, LogDir: t.TempDir()}
 	e.goTest(context.Background(), s, "./x")
 	if s.Status != StatusSkip || !strings.Contains(s.Reason, "set TINGLY_QWEN") {
@@ -348,5 +373,125 @@ func TestListDevicesNamesDriveSplits(t *testing.T) {
 	}
 	if len(f.serves) != 1 || !strings.Contains(strings.Join(f.serves[0], " "), "-devices CUDA0,CUDA1") {
 		t.Fatalf("serves: %v", f.serves)
+	}
+}
+
+func TestEvalKnownIssues(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "eval.json")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	fp := `"fingerprint_warnings":["fingerprint go_version mismatch: baseline go1.27.0, current go1.26.12"]`
+	// A known miss that breaches the pass-count gate: known, not a failure.
+	s := &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(write(`{"suites":[
+		{"suite":"json","cases":[{"id":"json-bool","status":"fail"},{"id":"a","status":"pass"}],`+fp+`,
+		 "comparison":{"ok":false,"breaches":["passed 12 -> 11"],"pass_rate_only":true,"cases":[{"id":"json-bool","delta":"regressed"}]}},
+		{"suite":"text","cases":[{"id":"b","status":"pass"}],`+fp+`,"comparison":{"ok":true}}]}`), s)
+	if s.Status != StatusKnown || len(s.Excerpt) != 0 {
+		t.Fatalf("known miss: %+v", s)
+	}
+	joined := strings.Join(s.Known, "\n")
+	if strings.Count(joined, "go_version mismatch") != 1 || !strings.Contains(joined, "json/json-bool") || !strings.Contains(joined, "another host") {
+		t.Errorf("known notes not de-duplicated or incomplete:\n%s", joined)
+	}
+	// An unknown regression stays a failure with a short excerpt.
+	s = &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(write(`{"suites":[{"suite":"tools","cases":[{"id":"tool-x","status":"fail"}],
+		"comparison":{"ok":false,"breaches":["hard checks 20/20 -> 19/20"],"cases":[{"id":"tool-x","delta":"regressed"}]}}]}`), s)
+	if s.Status != StatusFail || len(s.Excerpt) != 2 || !strings.Contains(s.Excerpt[0], "tools/tool-x regressed") {
+		t.Fatalf("regression: %+v", s)
+	}
+}
+
+func TestConsoleIsCompact(t *testing.T) {
+	f := &fakeHost{fail: map[string]bool{"unit": true}}
+	d, _ := fakeDeps(t, "linux", "amd64", "cpu", nil, f)
+	exec := d.Exec
+	d.Exec = func(ctx context.Context, dir string, env []string, log string, argv []string) (string, int, error) {
+		if strings.Contains(log, "unit") {
+			var b strings.Builder
+			for i := range 200 {
+				b.WriteString(goTestJSON("pkg", fmt.Sprintf("TestOK%d", i), "pass", "noise line"))
+			}
+			b.WriteString(goTestJSON("pkg", "TestBroken", "fail", "=== RUN   TestBroken\n    broken_test.go:7: want 2, got 3\n--- FAIL: TestBroken (0.00s)"))
+			return b.String(), 1, nil
+		}
+		return exec(ctx, dir, env, log, argv)
+	}
+	var out bytes.Buffer
+	code, _ := run(context.Background(), []string{"--quick"}, &out, d)
+	text := out.String()
+	if code != 1 || strings.Contains(text, "noise line") || !strings.Contains(text, "broken_test.go:7: want 2, got 3") || !strings.Contains(text, "full log:") {
+		t.Fatalf("console:\n%s", text)
+	}
+	if n := len(splitLines(text)); n > 30 {
+		t.Errorf("console has %d lines:\n%s", n, text)
+	}
+	if !strings.Contains(text, "problems:\n  - unit:") || !strings.Contains(text, "report: ") {
+		t.Errorf("final summary:\n%s", text)
+	}
+}
+
+func TestEvalBreachNeedsExplanation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "eval.json")
+	// A known miss plus a hard-check breach: the breach is not explained.
+	body := `{"suites":[{"suite":"json","cases":[{"id":"json-bool","status":"fail"}],
+		"comparison":{"ok":false,"breaches":["hard checks 4/4 -> 3/4"],"cases":[]}}]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(p, s)
+	if s.Status != StatusFail {
+		t.Fatalf("hard-check breach hidden as %+v", s)
+	}
+	// Only fingerprint notes and a non-zero exit: not downgraded to known.
+	body = `{"suites":[{"suite":"smoke","cases":[{"id":"a","status":"pass"}],"fingerprint_warnings":["fingerprint os mismatch: baseline linux, current darwin"],"comparison":{"ok":true}}]}`
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s = &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(p, s)
+	if s.Status != StatusFail {
+		t.Fatalf("unexplained exit downgraded: %+v", s)
+	}
+}
+
+func TestGoTestBuildFailureAndCumulativeStatus(t *testing.T) {
+	calls := 0
+	e := &Env{LogDir: t.TempDir(), Exec: func(context.Context, string, []string, string, []string) (string, int, error) {
+		calls++
+		if calls == 1 {
+			return `{"ImportPath":"x/setup","Action":"build-output","Output":"setup/a.go:3:2: undefined: Foo\n"}
+{"ImportPath":"x/setup","Action":"build-fail"}
+{"Action":"fail","Package":"x/setup"}
+`, 1, nil
+		}
+		return goTestJSON("pkg", "TestA", "pass", ""), 0, nil
+	}}
+	s := &Step{ID: "b"}
+	e.goTest(context.Background(), s, "./setup")
+	e.goTest(context.Background(), s, "./other")
+	if s.Status != StatusFail || !strings.Contains(s.Reason, "build or package failure") || !slices.ContainsFunc(s.Excerpt, func(l string) bool { return strings.Contains(l, "undefined: Foo") }) {
+		t.Fatalf("build failure: %+v", s)
+	}
+	calls = 0
+	e.Exec = func(context.Context, string, []string, string, []string) (string, int, error) {
+		calls++
+		if calls == 1 {
+			return goTestJSON("pkg", "TestA", "skip", "    a_test.go:1: no model"), 0, nil
+		}
+		return goTestJSON("pkg", "TestB", "pass", ""), 0, nil
+	}
+	s = &Step{ID: "c"}
+	e.goTest(context.Background(), s, "./a")
+	e.goTest(context.Background(), s, "./b")
+	if s.Status != StatusPass || s.Reason != "" {
+		t.Fatalf("all-skipped then pass: %+v", s)
 	}
 }

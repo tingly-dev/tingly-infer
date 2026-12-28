@@ -154,7 +154,7 @@ tasks:
         {{if or (not .CONFIG) (ne .LIB "auto")}}-lib "$INFER_LIB"{{end}} {{.CLI_ARGS}}
 
   validate:
-    desc: Validate this machine end to end and write validate-out/validate-report.<host>.<commit>.md/.json (PROFILE=auto|mac-metal|linux-cpu|linux-cuda|linux-vulkan|windows-cpu|windows-cuda|vdevice, QUICK=1, STEPS=a,b, FETCH=0; --list shows the plan)
+    desc: Validate this machine end to end and write validate-out/validate-report.<host>.<preset>.<commit>.md/.json (PROFILE=auto|mac-metal|linux-cpu|linux-cuda|linux-vulkan|windows-cpu|windows-cuda|vdevice, QUICK=1, STEPS=a,b, FETCH=0, VERBOSE=1; --list shows the plan)
     aliases: [validate:mac, validate:linux, validate:windows]
     cmds:
       - >-
@@ -163,13 +163,14 @@ tasks:
         {{if and .QUICK (ne .QUICK "0")}}--quick{{end}}
         {{if .STEPS}}--steps "{{.STEPS}}"{{end}}
         {{if eq (.FETCH | default "1") "0"}}--fetch=false{{end}}
+        {{if and .VERBOSE (ne .VERBOSE "0")}}-v{{end}}
         {{.CLI_ARGS}}
 
   validate:vdevice:
     desc: Simulated validation run (no GPU or native library); same report as task validate
     cmds:
       - task: validate
-        vars: {PROFILE: vdevice, QUICK: '{{.QUICK}}', STEPS: '{{.STEPS}}', FETCH: '{{.FETCH}}'}
+        vars: {PROFILE: vdevice, QUICK: '{{.QUICK}}', STEPS: '{{.STEPS}}', FETCH: '{{.FETCH}}', VERBOSE: '{{.VERBOSE}}'}
 
   validate:config:
     desc: Check CONFIG before serving; STRICT=1 also fails on warnings
@@ -425,9 +426,12 @@ tasks:
     vars:
       LIVE_PKGS: '{{.PKGS | default ". ./internal/runtime ./internal/backend/llamacpp ./llama ./gguf ./internal/chat ./internal/grammar ./internal/sampling ./internal/gbnf ./internal/model ./setup ./whisper ./sdcpp ./mlx ./internal/backend/mlxgo"}}'
     cmds:
+      # The in-process image tests (TestRealImage*) load sd.cpp's ggml and
+      # need a test process where llama.cpp's ggml is not loaded yet.
       - >-
         CGO_ENABLED=0 go test -count=1 -timeout {{.TIMEOUT | default "60m"}}
-        {{if .RUN}}-run '{{.RUN}}'{{end}} {{.CLI_ARGS}} {{.LIVE_PKGS}}
+        {{if .RUN}}-run '{{.RUN}}'{{else}}-skip TestRealImage{{end}} {{.CLI_ARGS}} {{.LIVE_PKGS}}
+      - '{{if not .RUN}}CGO_ENABLED=0 go test -count=1 -timeout 30m -run TestRealImage {{.CLI_ARGS}} ./internal/runtime{{else}}true{{end}}'
 
   eval:
     desc: Run eval suites and benchmarks with auto-detected platform, libraries and models (SUITE=all|smoke|perf, ENGINE=auto|llama|metal|mlx|sdcpp, MODEL=, PERF=1, REPORT=md|csv|json, PULL=0, OFFLINE=1, DRY_RUN=1)

@@ -210,7 +210,7 @@ live 测试默认使用 `setup` 的结果，不需要任何环境变量（2026-1
 
 ```sh
 task live:fetch            # setup --no-config 拉 qwen2.5-0.5b qwen3-0.6b smollm2-135m bge-small smolvlm-256m（PROFILE=auto）；Apple Silicon 另拉 mlx-* 并 task mlx:fetch
-task live:test             # 零环境变量跑 live 测试；PKGS=、RUN=、TIMEOUT= 可覆盖
+task live:test             # 零环境变量跑 live 测试；PKGS=、RUN=、TIMEOUT= 可覆盖；TestRealImage* 单独一个进程（sd.cpp 与 llama.cpp 的 ggml 不能同进程加载）
 ```
 
 `script/check` 给子命令设置 `TINGLY_TEST_ASSETS=env`：快速检查里的 `go test ./...` 只认显式环境变量，不因本机缓存了模型就跑 live 测试，结果与 CI 一致。

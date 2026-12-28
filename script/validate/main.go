@@ -11,7 +11,7 @@
 //
 // Steps continue after a failure. Models come from the default Hugging Face
 // cache and ~/.tingly-infer (internal/testassets); no environment variables
-// are needed. The report goes to validate-out/validate-report.<host>.<commit>.md
+// are needed. The report goes to validate-out/validate-report.<host>.<preset>.<commit>.md
 // and .json; full step logs go to validate-out/logs/<timestamp>/.
 package main
 
@@ -101,6 +101,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 	steps := fs.String("steps", "", "comma-separated step IDs or prefixes to run (default all); see --list")
 	outDir := fs.String("out", "validate-out", "report directory (relative to the repository root)")
 	list := fs.Bool("list", false, "print the presets and the step plan, then exit")
+	var verbose bool
+	fs.BoolVar(&verbose, "v", false, "stream every child command's output to the terminal")
+	fs.BoolVar(&verbose, "verbose", false, "same as -v")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0, nil
@@ -199,30 +202,43 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 		}
 		rep.Header.Installed[k] = e.scrubLines([]string{v})[0]
 	}
-	fmt.Fprintf(stdout, "validate: preset %s (%s), %d steps, logs in %s\n", preset.Name, preset.Description, len(plan), rep.LogDir)
+	con := newConsole(stdout, verbose)
+	if verbose {
+		streamTo = stdout
+		defer func() { streamTo = nil }()
+	}
+	fmt.Fprintf(stdout, "validate: %s · %d steps · full logs in %s\n", preset.Name, len(plan), rep.LogDir)
+	var na []string
 	for _, p := range plan {
 		s := &Step{ID: p.def.ID, Title: p.def.Title}
 		rep.Steps = append(rep.Steps, s)
-		reason := p.reason
+		reason, applicable := p.reason, p.reason == ""
 		if reason == "" && e.buildFailed && p.def.NeedsBin {
 			reason = "build failed; this step needs the tingly-infer binary"
 		}
 		if reason == "" && p.def.Skip != nil {
 			reason = p.def.Skip(e) // after the fetch steps, not at plan time
+			// A missing model is a problem; a step that does not apply to
+			// this preset or host is not.
+			applicable = reason != "" && reason == needQwen(e)
 		}
 		if reason == "" && p.def.Run == nil {
 			reason = "not implemented"
 		}
 		if reason != "" {
-			s.Status, s.Reason = StatusSkip, reason
-			fmt.Fprintf(stdout, "  %-25s skip  %s\n", s.ID, reason)
+			s.Status, s.Reason, s.NotApplicable = StatusSkip, reason, !applicable
+			if s.NotApplicable {
+				na = append(na, s.ID)
+			} else {
+				con.result(s)
+			}
 			continue
 		}
 		if ctx.Err() != nil {
 			s.Status, s.Reason = StatusSkip, "interrupted"
 			continue
 		}
-		fmt.Fprintf(stdout, "  %-25s ...\n", s.ID)
+		con.running(s.ID)
 		t0 := time.Now()
 		p.def.Run(ctx, e, s)
 		if s.Status == "" {
@@ -232,19 +248,31 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 			e.buildFailed = true
 		}
 		s.Seconds = time.Since(t0).Seconds()
-		s.Duration = time.Since(t0).Round(100 * time.Millisecond).String()
-		line := fmt.Sprintf("  %-25s %-5s %s", s.ID, s.Status, s.Duration)
-		if s.Reason != "" {
-			line += "  " + truncate(s.Reason, 120)
-		}
-		fmt.Fprintln(stdout, line)
+		s.Duration = shortDuration(time.Since(t0))
+		con.result(s)
+	}
+	if len(na) > 0 {
+		fmt.Fprintf(stdout, "  − %d not applicable to %s: %s\n", len(na), preset.Name, truncate(strings.Join(na, ", "), 200))
 	}
 	rep.finish(start)
 	md, js, err := rep.Write(out)
 	if err != nil {
 		return 2, err
 	}
-	fmt.Fprintf(stdout, "\nverdict: %s (%d pass, %d fail, %d skip)\nreport:  %s\n         %s\n", strings.ToUpper(rep.Verdict), rep.Counts.Pass, rep.Counts.Fail, rep.Counts.Skip, md, js)
+	fmt.Fprintf(stdout, "\n%s · %s · %s\n", strings.ToUpper(rep.Verdict), rep.CountLine(), rep.Duration)
+	if len(rep.Problems) > 0 {
+		fmt.Fprintln(stdout, "problems:")
+		for _, p := range rep.Problems {
+			fmt.Fprintf(stdout, "  - %s\n", truncate(p, 160))
+		}
+	}
+	if n := len(rep.Known); n > 0 {
+		fmt.Fprintf(stdout, "known issues: %d (listed in the report, not failures)\n", n)
+	}
+	if n := len(rep.Warnings); n > 0 {
+		fmt.Fprintf(stdout, "warnings: %d (listed in the report)\n", n)
+	}
+	fmt.Fprintf(stdout, "report: %s (details: %s)\n", relTo(root, md), filepath.Base(js))
 	if rep.Verdict != StatusPass {
 		return 1, nil
 	}
@@ -283,6 +311,13 @@ func Plan(e *Env, selected []string) []planned {
 		out = append(out, planned{def: d, reason: reason, hint: hint})
 	}
 	return out
+}
+
+func shortDuration(d time.Duration) string {
+	if d < time.Minute {
+		return d.Round(100 * time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
 }
 
 func matches(id string, selected []string) bool {

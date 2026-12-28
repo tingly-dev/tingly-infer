@@ -17,10 +17,13 @@ const (
 	StatusPass = "pass"
 	StatusFail = "fail"
 	StatusSkip = "skip"
+	// StatusKnown is a step whose only problems are documented, expected
+	// ones (KnownCaseMisses, cross-host drift); it does not fail the run.
+	StatusKnown = "known"
 )
 
 // SchemaVersion names the report format.
-const SchemaVersion = "tingly-infer/validate-report-v1"
+const SchemaVersion = "tingly-infer/validate-report-v2"
 
 // Report is the single self-describing validation artifact.
 type Report struct {
@@ -34,6 +37,9 @@ type Report struct {
 	Header   Header     `json:"host"`
 	Steps    []*Step    `json:"steps"`
 	Summary  Summary    `json:"summary"`
+	Problems []string   `json:"problems,omitempty"`
+	Known    []string   `json:"known,omitempty"`
+	Warnings []string   `json:"warnings,omitempty"`
 	Notes    []string   `json:"notes,omitempty"`
 	Command  string     `json:"command"`
 	LogDir   string     `json:"log_dir,omitempty"`
@@ -56,21 +62,29 @@ type Header struct {
 
 // Step is one validation step and its outcome.
 type Step struct {
-	ID       string            `json:"id"`
-	Title    string            `json:"title"`
-	Command  string            `json:"command,omitempty"`
-	Status   string            `json:"status"`
-	ExitCode int               `json:"exit_code"`
-	Duration string            `json:"duration"`
-	Seconds  float64           `json:"seconds"`
-	Reason   string            `json:"reason,omitempty"`
-	Key      []string          `json:"key_lines,omitempty"`
-	Tail     []string          `json:"failure_tail,omitempty"`
-	Metrics  map[string]string `json:"metrics,omitempty"`
-	Log      string            `json:"log,omitempty"`
+	ID       string  `json:"id"`
+	Title    string  `json:"title"`
+	Command  string  `json:"command,omitempty"`
+	Status   string  `json:"status"`
+	ExitCode int     `json:"exit_code"`
+	Duration string  `json:"duration"`
+	Seconds  float64 `json:"seconds"`
+	Reason   string  `json:"reason,omitempty"`
+	// NotApplicable marks skips that follow from the preset or the flags
+	// (--quick, --steps, --fetch); other skips need attention.
+	NotApplicable bool              `json:"not_applicable,omitempty"`
+	Excerpt       []string          `json:"excerpt,omitempty"`
+	Known         []string          `json:"known,omitempty"`
+	Warnings      []string          `json:"warnings,omitempty"`
+	Key           []string          `json:"key_lines,omitempty"`
+	Tail          []string          `json:"failure_tail,omitempty"`
+	Metrics       map[string]string `json:"metrics,omitempty"`
+	Log           string            `json:"log,omitempty"`
+
+	tests *testCounts
 }
 
-// Summary holds the headline numbers for the top table.
+// Summary holds the headline numbers.
 type Summary struct {
 	EvalPassRates map[string]string `json:"eval_pass_rates,omitempty"`
 	TokensPerSec  map[string]string `json:"tokens_per_second,omitempty"`
@@ -79,23 +93,45 @@ type Summary struct {
 
 // StepCounts tallies the step statuses.
 type StepCounts struct {
-	Pass int `json:"pass"`
-	Fail int `json:"fail"`
-	Skip int `json:"skip"`
+	Pass          int `json:"pass"`
+	Fail          int `json:"fail"`
+	Known         int `json:"known"`
+	Skip          int `json:"skip"`
+	NotApplicable int `json:"not_applicable"`
 }
 
 func (r *Report) finish(start time.Time) {
 	r.Duration = time.Since(start).Round(time.Second).String()
 	r.Counts = StepCounts{}
+	r.Problems, r.Known, r.Warnings = nil, nil, nil
 	r.Summary = Summary{EvalPassRates: map[string]string{}, TokensPerSec: map[string]string{}, Placement: map[string]string{}}
+	seenKnown, seenWarn := map[string]bool{}, map[string]bool{}
 	for _, s := range r.Steps {
-		switch s.Status {
-		case StatusPass:
+		switch {
+		case s.Status == StatusPass:
 			r.Counts.Pass++
-		case StatusFail:
+		case s.Status == StatusFail:
 			r.Counts.Fail++
+			r.Problems = append(r.Problems, s.ID+": "+firstNonEmpty(s.Reason, firstOf(s.Excerpt), "failed"))
+		case s.Status == StatusKnown:
+			r.Counts.Known++
+		case s.NotApplicable:
+			r.Counts.NotApplicable++
 		default:
 			r.Counts.Skip++
+			r.Problems = append(r.Problems, s.ID+" skipped: "+s.Reason)
+		}
+		for _, k := range s.Known {
+			if !seenKnown[k] {
+				seenKnown[k] = true
+				r.Known = append(r.Known, k)
+			}
+		}
+		for _, w := range s.Warnings {
+			if !seenWarn[w] {
+				seenWarn[w] = true
+				r.Warnings = append(r.Warnings, w)
+			}
 		}
 		for k, v := range s.Metrics {
 			switch {
@@ -114,99 +150,127 @@ func (r *Report) finish(start time.Time) {
 	}
 }
 
-// Markdown renders the report for humans.
+// CountLine is the one-line tally used by the terminal and the report.
+func (r *Report) CountLine() string {
+	parts := []string{fmt.Sprintf("%d passed", r.Counts.Pass), fmt.Sprintf("%d failed", r.Counts.Fail)}
+	if r.Counts.Known > 0 {
+		parts = append(parts, fmt.Sprintf("%d known", r.Counts.Known))
+	}
+	if r.Counts.Skip > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped unexpectedly", r.Counts.Skip))
+	}
+	parts = append(parts, fmt.Sprintf("%d not applicable", r.Counts.NotApplicable))
+	return strings.Join(parts, " · ")
+}
+
+// Markdown renders the report: what needs attention first, then one compact
+// results table, the host, and a pointer to the JSON and logs for details.
 func (r *Report) Markdown() string {
 	var b strings.Builder
 	h := r.Header
-	fmt.Fprintf(&b, "# tingly-infer validation report\n\n")
-	fmt.Fprintf(&b, "**Verdict: %s** — %d pass, %d fail, %d skip · preset `%s`", strings.ToUpper(r.Verdict), r.Counts.Pass, r.Counts.Fail, r.Counts.Skip, r.Preset)
+	fp := h.Fingerprint
+	dirty := ""
+	if h.Dirty {
+		dirty = " (dirty)"
+	}
+	fmt.Fprintf(&b, "# tingly-infer validation: %s\n\n", strings.ToUpper(r.Verdict))
+	preset := r.Preset
 	if r.Detected {
-		b.WriteString(" (auto-detected)")
+		preset += " (auto)"
 	}
 	if r.Quick {
-		b.WriteString(" · quick")
+		preset += ", quick"
 	}
-	fmt.Fprintf(&b, " · %s · started %s\n\n", r.Duration, r.Started)
+	fmt.Fprintf(&b, "%s · preset %s · commit `%s`%s · %s · %s · started %s\n\n", r.CountLine(), preset, h.Commit, dirty, osLine(fp), r.Duration, r.Started)
 
-	b.WriteString("| Host | |\n|---|---|\n")
-	fp := h.Fingerprint
-	row := func(k, v string) {
-		if v != "" {
-			fmt.Fprintf(&b, "| %s | %s |\n", k, mdCell(v))
+	b.WriteString("## Needs attention\n\n")
+	attention := 0
+	for _, s := range r.Steps {
+		if s.Status != StatusFail && (s.Status != StatusSkip || s.NotApplicable) {
+			continue
+		}
+		attention++
+		if s.Status == StatusSkip {
+			fmt.Fprintf(&b, "- **%s** skipped: %s\n", s.ID, s.Reason)
+			continue
+		}
+		fmt.Fprintf(&b, "### ✗ %s — %s\n\n", s.ID, s.Title)
+		if s.Reason != "" {
+			fmt.Fprintf(&b, "%s\n\n", s.Reason)
+		}
+		if s.Command != "" {
+			fmt.Fprintf(&b, "`%s` (exit %d, %s)\n\n", truncate(s.Command, 200), s.ExitCode, s.Duration)
+		}
+		if len(s.Excerpt) > 0 {
+			b.WriteString("```text\n" + strings.Join(s.Excerpt, "\n") + "\n```\n\n")
+		}
+		if s.Log != "" {
+			fmt.Fprintf(&b, "Full log: `%s`\n\n", s.Log)
 		}
 	}
-	row("commit", h.Commit+map[bool]string{true: " (dirty)", false: ""}[h.Dirty])
+	for _, w := range r.Warnings {
+		attention++
+		fmt.Fprintf(&b, "- warning: %s\n", w)
+	}
+	if attention == 0 {
+		b.WriteString("Nothing. Every step that applies to this preset passed.\n")
+	}
+	b.WriteString("\n")
+
+	if len(r.Known) > 0 {
+		b.WriteString("## Known issues (not failures)\n\n")
+		for _, k := range r.Known {
+			fmt.Fprintf(&b, "- %s\n", k)
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## Results\n\n| Step | Status | Time | Result |\n|---|---|---|---|\n")
+	var na []string
+	for _, s := range r.Steps {
+		if s.Status == StatusSkip && s.NotApplicable {
+			na = append(na, s.ID)
+			continue
+		}
+		detail := s.Headline()
+		if s.Status != StatusPass && s.Reason != "" {
+			detail = s.Reason
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", s.ID, statusIcon(s.Status), s.Duration, mdCell(truncate(detail, 160)))
+	}
+	if len(na) > 0 {
+		fmt.Fprintf(&b, "\nNot applicable (%d): %s. Reasons are in the JSON report.\n", len(na), strings.Join(na, ", "))
+	}
+
+	b.WriteString("\n## Host\n\n")
+	fmt.Fprintf(&b, "- %s · %s (%d cores) · %.0f GiB RAM · gpu %s\n", firstNonEmpty(h.Hostname, "host"), fp.Hardware.CPUModel, fp.Hardware.Cores, float64(fp.Hardware.RAMBytes)/(1<<30), firstNonEmpty(fp.Hardware.GPU, "none"))
+	auto := ""
+	if h.ProfileAuto {
+		auto = " (detected)"
+	}
+	fmt.Fprintf(&b, "- setup profile %s%s", h.Profile, auto)
+	if len(h.Devices) > 0 {
+		fmt.Fprintf(&b, " · devices %s", strings.Join(h.Devices, ", "))
+	}
+	fmt.Fprintf(&b, " · %s\n", h.GoVersion)
+	var rts []string
+	for _, k := range sortedKeys(h.Runtimes) {
+		rts = append(rts, k+" "+h.Runtimes[k])
+	}
+	fmt.Fprintf(&b, "- runtimes: %s\n", strings.Join(rts, ", "))
+	for _, n := range r.Notes {
+		fmt.Fprintf(&b, "- note: %s\n", n)
+	}
+	fmt.Fprintf(&b, "\nPer-step commands, key lines and tails are in the `.json` report; full logs are in `%s`.\n", r.LogDir)
+	return b.String()
+}
+
+func osLine(fp artifact.Fingerprint) string {
 	osName := fp.OS
 	if !strings.Contains(osName, "/") && fp.Arch != "" {
 		osName += "/" + fp.Arch
 	}
-	row("os", strings.TrimSpace(osName+" "+fp.OSVersion))
-	row("cpu", fmt.Sprintf("%s (%d cores)", fp.Hardware.CPUModel, fp.Hardware.Cores))
-	if fp.Hardware.RAMBytes > 0 {
-		row("ram", fmt.Sprintf("%.1f GiB", float64(fp.Hardware.RAMBytes)/(1<<30)))
-	}
-	row("gpu", fp.Hardware.GPU)
-	row("setup profile", h.Profile+map[bool]string{true: " (detected)", false: ""}[h.ProfileAuto])
-	row("devices", strings.Join(h.Devices, "; "))
-	row("go", h.GoVersion)
-	for _, k := range sortedKeys(h.Runtimes) {
-		row("runtime "+k, h.Runtimes[k])
-	}
-	for _, k := range sortedKeys(h.Installed) {
-		row("asset "+k, h.Installed[k])
-	}
-	b.WriteString("\n## Summary\n\n| Step | Status | Time | Detail |\n|---|---|---|---|\n")
-	for _, s := range r.Steps {
-		detail := s.Reason
-		if detail == "" {
-			var parts []string
-			for _, k := range sortedKeys(s.Metrics) {
-				parts = append(parts, k+"="+s.Metrics[k])
-			}
-			detail = strings.Join(parts, ", ")
-		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", s.ID, statusIcon(s.Status), s.Duration, mdCell(truncate(detail, 240)))
-	}
-	if len(r.Summary.EvalPassRates) > 0 {
-		b.WriteString("\n**Eval pass rates:** ")
-		b.WriteString(joinMap(r.Summary.EvalPassRates))
-		b.WriteString("\n")
-	}
-	if len(r.Summary.TokensPerSec) > 0 {
-		b.WriteString("\n**Decode tok/s:** ")
-		b.WriteString(joinMap(r.Summary.TokensPerSec))
-		b.WriteString("\n")
-	}
-	if len(r.Summary.Placement) > 0 {
-		b.WriteString("\n**Placement:**\n\n")
-		for _, k := range sortedKeys(r.Summary.Placement) {
-			fmt.Fprintf(&b, "- %s: `%s`\n", k, truncate(r.Summary.Placement[k], 400))
-		}
-	}
-	if len(r.Notes) > 0 {
-		b.WriteString("\n**Notes:**\n\n")
-		for _, n := range r.Notes {
-			fmt.Fprintf(&b, "- %s\n", n)
-		}
-	}
-	b.WriteString("\n## Steps\n")
-	for _, s := range r.Steps {
-		fmt.Fprintf(&b, "\n### %s — %s (%s)\n\n", s.ID, s.Title, s.Status)
-		if s.Command != "" {
-			fmt.Fprintf(&b, "`%s` · exit %d · %s\n", s.Command, s.ExitCode, s.Duration)
-		}
-		if s.Reason != "" {
-			fmt.Fprintf(&b, "\n%s\n", s.Reason)
-		}
-		if len(s.Key) > 0 {
-			b.WriteString("\n```text\n" + strings.Join(s.Key, "\n") + "\n```\n")
-		}
-		if len(s.Tail) > 0 {
-			b.WriteString("\nFailure tail:\n\n```text\n" + strings.Join(s.Tail, "\n") + "\n```\n")
-		}
-	}
-	fmt.Fprintf(&b, "\n---\nGenerated by `%s` (%s). Full step logs: `%s`.\n", r.Command, r.Schema, r.LogDir)
-	return b.String()
+	return strings.TrimSpace(osName + " " + fp.OSVersion)
 }
 
 // Write stores the Markdown and JSON reports in dir and returns their paths.
@@ -214,7 +278,7 @@ func (r *Report) Write(dir string) (md, js string, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
 	}
-	base := fmt.Sprintf("validate-report.%s.%s", artifact.SafeName(r.Header.Hostname), artifact.SafeName(r.Header.Commit))
+	base := fmt.Sprintf("validate-report.%s.%s.%s", artifact.SafeName(r.Header.Hostname), artifact.SafeName(r.Preset), artifact.SafeName(r.Header.Commit))
 	md = filepath.Join(dir, base+".md")
 	js = filepath.Join(dir, base+".json")
 	if err := os.WriteFile(md, []byte(r.Markdown()), 0o644); err != nil {
@@ -233,8 +297,10 @@ func statusIcon(s string) string {
 		return "✅ pass"
 	case StatusFail:
 		return "❌ fail"
+	case StatusKnown:
+		return "🟡 known"
 	}
-	return "⏭ skip"
+	return "⚠️ skip"
 }
 
 func mdCell(s string) string {
@@ -249,6 +315,22 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstOf(v []string) string {
+	if len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -256,12 +338,4 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func joinMap(m map[string]string) string {
-	var parts []string
-	for _, k := range sortedKeys(m) {
-		parts = append(parts, k+" "+m[k])
-	}
-	return strings.Join(parts, " · ")
 }

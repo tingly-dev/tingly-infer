@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -68,6 +69,10 @@ var LivePackages = []string{".", "./internal/runtime", "./internal/backend/llama
 	"./internal/chat", "./internal/grammar", "./internal/sampling", "./internal/gbnf", "./internal/model",
 	"./setup", "./whisper", "./sdcpp", "./mlx", "./internal/backend/mlxgo"}
 
+// ImageTests are the in-process stable-diffusion.cpp tests that need a test
+// process without llama.cpp's ggml.
+const ImageTests = "TestRealImage"
+
 // LiveModels mirrors testassets.LiveFetch.
 var LiveModels = []string{"qwen2.5-0.5b", "qwen3-0.6b", "smollm2-135m", "bge-small", "smolvlm-256m"}
 
@@ -111,7 +116,6 @@ func firstReason(fs ...func(*Env) string) func(*Env) string {
 }
 
 var (
-	reTest     = regexp.MustCompile(`^(ok|FAIL|---|panic:|PASS$|\s+\S+_test\.go:\d+:)`)
 	reCheck    = regexp.MustCompile(`^(all:|\s+(PASS|FAIL|SKIP)\s)`)
 	reEvalLine = regexp.MustCompile(`(?i)^(suite|smoke|tools|text|json|thinking|image|eval:|.*comparison vs|\s+passed )`)
 	reAny      = regexp.MustCompile(`\S`)
@@ -139,10 +143,14 @@ func Steps() []StepDef {
 			}
 			return ""
 		}, Run: func(ctx context.Context, e *Env, s *Step) {
-			e.goTest(ctx, s, "-v", "-run", "^TestAutoMetalPrefix$", "./internal/runtime")
+			e.goTest(ctx, s, "-run", "^TestAutoMetalPrefix$", "./internal/runtime")
 		}},
 		{ID: "live-test", Title: "Live tests on the default HF cache (task live:test)", Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
-			e.goTest(ctx, s, append([]string{"-timeout", "60m"}, LivePackages...)...)
+			// The in-process image tests load sd.cpp's ggml next to the
+			// llama.cpp one the other tests loaded, which the ggml guard
+			// rejects, so they run in their own test process.
+			e.goTest(ctx, s, append([]string{"-timeout", "60m", "-skip", ImageTests}, LivePackages...)...)
+			e.goTest(ctx, s, "-timeout", "30m", "-run", ImageTests, "./internal/runtime")
 		}},
 		{ID: "unit", Title: "Setup, catalog, placement and device unit tests", Run: func(ctx context.Context, e *Env, s *Step) {
 			pkgs := []string{"./setup", "./catalog", "./internal/placement", "./internal/metal", "./internal/testassets"}
@@ -152,7 +160,7 @@ func Steps() []StepDef {
 			e.goTest(ctx, s, pkgs...)
 		}},
 		{ID: "tb-path", Title: "TB path: setup.Plan → Ensure → ModelConfig → Manager → tool call → json_schema", Skip: notSimulated, Run: func(ctx context.Context, e *Env, s *Step) {
-			e.goTest(ctx, s, "-v", "-run", "^TestTBPathSmokeLive$", ".")
+			e.goTest(ctx, s, "-run", "^TestTBPathSmokeLive$", ".")
 		}},
 		{ID: "serve", NeedsBin: true, Title: "Serve smoke: chat, json_object, /healthz placement", Skip: needQwen, Run: func(ctx context.Context, e *Env, s *Step) {
 			args := []string{"-model", e.qwen()}
@@ -212,7 +220,7 @@ func Steps() []StepDef {
 			e.cmd(ctx, s, []string{"go", "run", "./script/mlx", "-check"}, reAny, nil)
 		}},
 		{ID: "mlx-test", Title: "MLX tests (runtime + mlxgo)", Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
-			e.goTest(ctx, s, "-v", "-run", "MLX|Parity|Engine", "./internal/runtime", "./internal/backend/mlxgo")
+			e.goTest(ctx, s, "-run", "MLX|Parity|Engine", "./internal/runtime", "./internal/backend/mlxgo")
 		}},
 		{ID: "eval-mlx", NeedsBin: true, Title: "MLX benchmark (eval --engine mlx)", Heavy: true, Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
 			out := e.file("mlx-perf.json")
@@ -309,6 +317,7 @@ func (e *Env) cmd(ctx context.Context, s *Step, argv []string, keep *regexp.Rege
 			s.Reason = err.Error()
 		}
 		s.Tail = tail(lines, 40)
+		s.Excerpt = excerpt(lines, 15)
 	} else if s.Status == "" {
 		s.Status = StatusPass
 	}
@@ -318,49 +327,194 @@ func (e *Env) cmd(ctx context.Context, s *Step, argv []string, keep *regexp.Rege
 	return out
 }
 
-// goTest runs go test -count=1 and turns an all-skipped run into a skip.
-func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
-	argv := append([]string{"go", "test", "-count=1"}, args...)
-	e.cmd(ctx, s, argv, reTest, func(out string, s *Step) {
-		pass := strings.Count(out, "--- PASS")
-		skip := strings.Count(out, "--- SKIP")
-		if pass+skip > 0 {
-			s.metric("tests", fmt.Sprintf("%d pass, %d skip", pass, skip))
-		}
-		var okPkgs, failPkgs int
-		for _, l := range splitLines(out) {
-			switch {
-			case strings.HasPrefix(l, "ok  "):
-				okPkgs++
-			case strings.HasPrefix(l, "FAIL\t"):
-				failPkgs++
-			}
-		}
-		if okPkgs+failPkgs > 1 {
-			s.metric("packages", fmt.Sprintf("%d ok, %d fail", okPkgs, failPkgs))
-		}
-		if s.Status == StatusPass && pass == 0 && skip > 0 {
-			s.Status = StatusSkip
-			s.Reason = "every test skipped: " + firstSkipReason(out)
-		}
-	})
+// testEvent is one line of `go test -json`.
+type testEvent struct {
+	Action, Package, Test, Output, ImportPath string
 }
 
-func firstSkipReason(out string) string {
-	lines := splitLines(out)
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "--- SKIP") {
-			var msg []string
-			for j := i + 1; j < len(lines) && j < i+4 && !strings.HasPrefix(strings.TrimSpace(lines[j]), "---"); j++ {
-				msg = append(msg, strings.TrimSpace(lines[j]))
+// testCounts accumulates go test results across invocations of one step.
+type testCounts struct {
+	pass, fail, skip, pkgOK, pkgFail, buildFail int
+	skipReason                                  string
+}
+
+// goTest runs `go test -count=1 -json`: nothing is streamed, the readable
+// output goes to the step log, the raw events to <step>.gotest.jsonl, and
+// the step records test counts, the failing tests' key lines, and turns an
+// all-skipped run into an unexpected skip.
+func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
+	argv := append([]string{"go", "test", "-count=1", "-json"}, args...)
+	if streamTo != nil { // -v: stream readable text, not JSON events
+		prev := streamTo
+		streamTo = &jsonText{w: prev}
+		defer func() { streamTo = prev }()
+	}
+	if s.Command == "" {
+		s.Command = displayCommand(e.Root, argv)
+	} else {
+		s.Command += " && " + displayCommand(e.Root, argv)
+	}
+	s.Log = relTo(e.Root, e.logPath(s.ID))
+	raw := filepath.Join(e.LogDir, s.ID+".gotest.jsonl")
+	out, code, err := e.Exec(ctx, e.Root, e.BaseEnv, raw, argv)
+	if s.tests == nil {
+		s.tests = &testCounts{}
+	}
+	c := s.tests
+	var text strings.Builder
+	var problems []string
+	testOut := map[string][]string{}
+	pkgOut := map[string][]string{}
+	for _, line := range splitLines(out) {
+		var ev testEvent
+		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &ev) != nil {
+			// Build errors and other non-JSON output.
+			text.WriteString(line + "\n")
+			if strings.TrimSpace(line) != "" {
+				problems = append(problems, line)
 			}
-			if len(msg) == 0 && i > 0 {
-				msg = append(msg, strings.TrimSpace(lines[i-1]))
+			continue
+		}
+		key := ev.Package + " " + ev.Test
+		switch ev.Action {
+		case "build-output":
+			text.WriteString(ev.Output)
+			if t := strings.TrimSpace(ev.Output); t != "" {
+				problems = append(problems, t)
 			}
-			return strings.Join(msg, " ")
+		case "build-fail":
+			c.buildFail++
+			problems = append(problems, "build failed: "+ev.ImportPath)
+		case "output":
+			text.WriteString(ev.Output)
+			if ev.Test != "" {
+				testOut[key] = append(testOut[key], strings.TrimRight(ev.Output, "\n"))
+			} else {
+				pkgOut[ev.Package] = append(pkgOut[ev.Package], strings.TrimRight(ev.Output, "\n"))
+			}
+		case "pass", "fail", "skip":
+			if ev.Test == "" {
+				if ev.Action == "fail" {
+					c.pkgFail++
+					problems = append(problems, "FAIL "+ev.Package)
+					// Package-level output: panics, TestMain and setup errors.
+					for _, l := range pkgOut[ev.Package] {
+						if t := strings.TrimSpace(l); reRelevant.MatchString(t) && t != "FAIL" && !strings.HasPrefix(t, "FAIL\t") {
+							problems = append(problems, "    "+t)
+						}
+					}
+				} else if ev.Action == "pass" {
+					c.pkgOK++
+				}
+				continue
+			}
+			switch ev.Action {
+			case "pass":
+				c.pass++
+			case "skip":
+				c.skip++
+				if c.skipReason == "" {
+					c.skipReason = skipMessage(testOut[key])
+				}
+			case "fail":
+				c.fail++
+				problems = append(problems, "--- FAIL: "+ev.Test+" ("+ev.Package+")")
+				for _, l := range testOut[key] {
+					if t := strings.TrimSpace(l); reRelevant.MatchString(t) && !strings.HasPrefix(t, "=== ") && !strings.HasPrefix(t, "--- FAIL") {
+						problems = append(problems, "    "+t)
+					}
+				}
+			}
+			delete(testOut, key)
 		}
 	}
-	return "see log"
+	if f, ferr := os.OpenFile(e.logPath(s.ID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); ferr == nil {
+		fmt.Fprintf(f, "$ %s\n%s", strings.Join(argv, " "), text.String())
+		f.Close()
+	}
+	if code != 0 || s.ExitCode == 0 {
+		s.ExitCode = code
+	}
+	s.metric("tests", fmt.Sprintf("%d pass, %d fail, %d skip", c.pass, c.fail, c.skip))
+	if c.pkgOK+c.pkgFail > 1 {
+		s.metric("packages", fmt.Sprintf("%d ok, %d fail", c.pkgOK, c.pkgFail))
+	}
+	if err != nil || code != 0 {
+		// Failures are sticky across the invocations of one step.
+		s.Status = StatusFail
+		switch {
+		case err != nil:
+			s.Reason = err.Error()
+		case c.fail == 0 && (c.buildFail > 0 || c.pkgFail > 0):
+			s.Reason = fmt.Sprintf("build or package failure in %d package(s)", max(c.buildFail, c.pkgFail))
+		default:
+			s.Reason = fmt.Sprintf("%d test(s) failed in %d package(s)", c.fail, c.pkgFail)
+		}
+		// problems is already curated (FAIL lines, test errors, build
+		// output); keep it in order, de-duplicated.
+		for _, l := range e.scrubLines(problems) {
+			if !slices.Contains(s.Excerpt, l) {
+				s.Excerpt = append(s.Excerpt, l)
+			}
+		}
+		if len(s.Excerpt) > 15 {
+			s.Excerpt = s.Excerpt[:15]
+		}
+		s.Tail = tail(e.scrubLines(splitLines(text.String())), 40)
+		return
+	}
+	if s.Status == StatusFail {
+		return
+	}
+	// Decide from the cumulative counts after every invocation.
+	s.Status, s.Reason = StatusPass, ""
+	if c.pass == 0 && c.skip > 0 {
+		s.Status = StatusSkip
+		s.Reason = "every test skipped: " + firstNonEmpty(c.skipReason, "see log")
+	}
+}
+
+// jsonText turns streamed `go test -json` events back into readable output.
+type jsonText struct {
+	w   io.Writer
+	buf []byte
+}
+
+func (j *jsonText) Write(p []byte) (int, error) {
+	j.buf = append(j.buf, p...)
+	for {
+		i := bytes.IndexByte(j.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		line := j.buf[:i]
+		var ev testEvent
+		if json.Unmarshal(line, &ev) == nil && ev.Action != "" {
+			if ev.Output != "" {
+				io.WriteString(j.w, ev.Output)
+			}
+		} else {
+			j.w.Write(append(line, '\n'))
+		}
+		j.buf = j.buf[i+1:]
+	}
+}
+
+// skipMessage is the first t.Skip message in a test's output.
+func skipMessage(lines []string) string {
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "=== ") || strings.HasPrefix(t, "--- ") {
+			continue
+		}
+		if i := strings.Index(t, ".go:"); i >= 0 {
+			if j := strings.Index(t[i:], ": "); j >= 0 {
+				t = t[i+j+2:]
+			}
+		}
+		return t
+	}
+	return ""
 }
 
 func runBuild(ctx context.Context, e *Env, s *Step) {
@@ -433,6 +587,113 @@ func (e *Env) eval(ctx context.Context, s *Step, suites, engine string, withProf
 	for k, v := range evalPassRates(out) {
 		s.metric("pass_rate."+k, v)
 	}
+	analyzeEval(out, s)
+}
+
+// KnownCaseMisses are documented model-quality misses of the small default
+// models; they appear in the committed baselines too (see eval/README.md and
+// .design/generation.md) and are reported as known, not as failures.
+var KnownCaseMisses = map[string]string{
+	"json-bool":           "qwen2.5-0.5b answers the boolean question wrongly (fails in the baseline too)",
+	"en-qa-animal":        "qwen2.5-0.5b answers \"Baa!\" (fails in the baseline too)",
+	"on-budget-48-add-zh": "qwen3-0.6b answers \"1\" after the closing phrase (fails in the baseline too)",
+}
+
+// analyzeEval sorts an eval --json report into problems (unexplained
+// regressions and breaches) and known issues (documented misses, cases that
+// fail in the baseline too, cross-host and toolchain fingerprint drift).
+func analyzeEval(path string, s *Step) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var rep struct {
+		Suites []struct {
+			Suite string
+			Cases []struct {
+				ID, Status string
+			}
+			FingerprintWarnings []string `json:"fingerprint_warnings"`
+			Comparison          *struct {
+				OK           bool
+				Breaches     []string
+				PassRateOnly bool `json:"pass_rate_only"`
+				Cases        []struct{ ID, Delta string }
+			}
+		}
+	}
+	if json.Unmarshal(data, &rep) != nil {
+		return
+	}
+	var problems, known, warnings []string
+	explainedBreaches := 0
+	addOnce := func(list *[]string, v string) {
+		if !slices.Contains(*list, v) {
+			*list = append(*list, v)
+		}
+	}
+	for _, su := range rep.Suites {
+		regressed := map[string]bool{}
+		if su.Comparison != nil {
+			for _, c := range su.Comparison.Cases {
+				if c.Delta == "regressed" {
+					regressed[c.ID] = true
+				}
+			}
+		}
+		// A breach is explained only when every non-passing case is a known
+		// miss or fails in the baseline too, and the breach is about pass
+		// counts; anything else (hard checks, other gates) is a problem.
+		explained, nonPassing := true, 0
+		for _, c := range su.Cases {
+			if c.Status == "pass" {
+				continue
+			}
+			nonPassing++
+			switch {
+			case KnownCaseMisses[c.ID] != "":
+				addOnce(&known, fmt.Sprintf("%s/%s: %s", su.Suite, c.ID, KnownCaseMisses[c.ID]))
+			case regressed[c.ID]:
+				explained = false
+				addOnce(&problems, fmt.Sprintf("%s/%s regressed (%s; passes in the baseline)", su.Suite, c.ID, c.Status))
+			default:
+				addOnce(&known, fmt.Sprintf("%s/%s: fails in the baseline too", su.Suite, c.ID))
+			}
+		}
+		if cmp := su.Comparison; cmp != nil && !cmp.OK {
+			for _, b := range cmp.Breaches {
+				if explained && nonPassing > 0 && strings.Contains(strings.ToLower(b), "pass") && !strings.Contains(strings.ToLower(b), "hard") {
+					explainedBreaches++
+					addOnce(&known, fmt.Sprintf("%s: %s (explained by the known misses above)", su.Suite, b))
+				} else {
+					addOnce(&problems, su.Suite+": "+b)
+				}
+			}
+		}
+		for _, w := range su.FingerprintWarnings {
+			switch {
+			case strings.Contains(w, "another host") || strings.Contains(w, "different host") || strings.HasPrefix(w, "fingerprint "):
+				addOnce(&known, "baseline fingerprint differs: "+strings.TrimPrefix(w, "fingerprint "))
+			default:
+				addOnce(&warnings, w)
+			}
+		}
+		if su.Comparison != nil && su.Comparison.PassRateOnly {
+			addOnce(&known, "baselines were recorded on another host or device profile: only pass rates are compared, output changes are expected")
+		}
+	}
+	s.Known = append(s.Known, known...)
+	s.Warnings = append(s.Warnings, warnings...)
+	switch {
+	case len(problems) > 0:
+		s.Status = StatusFail
+		s.Reason = fmt.Sprintf("%d unexplained eval problem(s)", len(problems))
+		s.Excerpt = problems
+	case s.Status == StatusFail && s.ExitCode != 0 && explainedBreaches > 0 && s.Reason == "":
+		s.Status = StatusKnown
+		s.Reason = "eval exited non-zero only for known issues"
+		s.Excerpt = nil
+	}
 }
 
 func runPerf(ctx context.Context, e *Env, s *Step) {
@@ -502,7 +763,9 @@ func (e *Env) serve(ctx context.Context, s *Step, args []string) {
 	if err != nil {
 		s.Status, s.Reason, s.ExitCode = StatusFail, err.Error(), 1
 		if data, rerr := os.ReadFile(e.logPath(s.ID)); rerr == nil {
-			s.Tail = tail(e.scrubLines(splitLines(string(data))), 40)
+			lines := e.scrubLines(splitLines(string(data)))
+			s.Tail = tail(lines, 40)
+			s.Excerpt = excerpt(lines, 15)
 		}
 		return
 	}
@@ -588,6 +851,9 @@ func findDecode(v any, inDecode bool) (float64, bool) {
 	return 0, false
 }
 
+// streamTo, when set (-v), also receives every child command's output.
+var streamTo io.Writer
+
 // RealExec runs a command, teeing its output to logPath.
 func RealExec(ctx context.Context, dir string, env []string, logPath string, argv []string) (string, int, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
@@ -603,7 +869,10 @@ func RealExec(ctx context.Context, dir string, env []string, logPath string, arg
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
-	w := io.MultiWriter(&buf, f)
+	var w io.Writer = io.MultiWriter(&buf, f)
+	if streamTo != nil {
+		w = io.MultiWriter(&buf, f, streamTo)
+	}
 	cmd.Stdout, cmd.Stderr = w, w
 	cmd.WaitDelay = 10 * time.Second
 	err = cmd.Run()
