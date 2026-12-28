@@ -164,7 +164,7 @@ Flags:
 | `--mlx-device gpu\|cpu`, `--prompts`, `--steps` | MLX benchmark device and workload overrides (`MLX_DEVICE`, `MLX_PROMPTS`, `MLX_STEPS` also apply) |
 | `--json <file>` | Write the JSON report envelope (`-` writes JSON to stdout; table and all diagnostic lines go to stderr) |
 | `--baseline <file>` | Compare against this baseline file (implies `--compare`; single runnable suite only, skipped suites do not count) |
-| `--compare` | Compare with the baseline resolved under `--baseline-dir` (exact engine/version first, then the newest same-model baseline) and apply thresholds |
+| `--compare` | Compare with the baseline resolved under `--baseline-dir` (same engine/version and host first, then the newest same-model baseline) and apply thresholds |
 | `--record-baseline <path>` | Write baselines for the run: a `.json` file when only one suite is runnable (skipped suites do not count), or a directory writing `<suite>.<model>.<engine>-<version>.json` per suite |
 | `--http <url>` | Run against a worker's OpenAI-compatible routes instead of in-process |
 | `--verbose` | Print every case and its checks, and every comparison delta |
@@ -560,14 +560,36 @@ file; old results remain in their existing versioned files. Recording an older
 engine version again needs a binary whose binding accepts that engine build
 (the current llama.cpp binding rejects mismatched library versions).
 
-Default `--compare` resolves the baseline without `--baseline` in this order:
+Default `--compare` resolves the baseline without `--baseline` by ranking the
+versioned baselines for the same suite and model (newest `date` first within a
+rank):
 
-1. the exact file for the current engine and `engine_version`;
-2. the most recently recorded versioned baseline (`date`) for the same suite
-   and model, preferring the same engine over another engine;
-3. the legacy unversioned `<suite>.<model>.json`, when present.
+1. same engine, `engine_version` and host;
+2. same engine and host, another version;
+3. same engine and version on another host;
+4. same engine, any version or host;
+5. another engine;
 
-When step 2 or 3 is used, the run prints a `note:` line naming the missing
+then the legacy unversioned `<suite>.<model>.json`, when present.
+
+The *host* is `<os>-<arch>-<profile>` (for example `linux-amd64-cpu` or
+`darwin-arm64-metal`). The profile is the llama.cpp runtime's device profile:
+a managed `lib/<version>/<target>` runtime for Metal, CUDA or Vulkan offloads
+layers the same way `serve` does (Metal plans unified memory itself, CUDA and
+Vulkan offload every layer) and records `config.profile`; CPU runs record no
+profile and count as `cpu`. Different hardware legitimately changes greedy
+outputs, so recording into a directory whose canonical file was recorded on
+another host writes a host-qualified file instead of overwriting it:
+`<suite>.<model>.<engine>-<version>.<host>.json`, for example
+`thinking.qwen3-0.6b.llama-b13368.darwin-arm64-metal.json`.
+
+When the selected baseline comes from another host, the per-field machine
+warnings (OS, arch, Go version, hardware, library, profile) collapse into one
+line, `baseline from a different host/engine (linux/amd64 cpu vs darwin/arm64
+metal); output diffs expected, pass rate compared only`, output changes are
+not counted, and the comparison gates only on pass count and hard checks.
+
+When the version differs, the run prints a `note:` line naming the missing
 current key and the selected file/version, and fingerprint warnings report the
 `engine_version` mismatch. Comparisons always apply thresholds to the selected
 file; they never rewrite it. If no baseline matches, the run fails and names

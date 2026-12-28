@@ -485,6 +485,11 @@ func openRuntimeWith(o Options, parallel, prefixSlots int) (*infer.Runtime, erro
 	case EngineLlama:
 		opts.Backend = "llama"
 		opts.Library = o.Library
+		// A GPU runtime offloads like serve does; llama.cpp needs batching to
+		// run parallel requests on a device.
+		if opts.OffloadLayers = llamapack.OffloadLayers(o.Library); opts.OffloadLayers != 0 {
+			opts.Batch = parallel > 1
+		}
 	case EngineSim:
 		// The simulated engine stands in for llama.cpp on the devices, where
 		// parallel requests need batching.

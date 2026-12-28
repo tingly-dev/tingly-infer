@@ -189,6 +189,9 @@ type Comparison struct {
 	HardChecks     HardCheckDelta `json:"hard_checks"`
 	Cases          []CaseDelta    `json:"cases"`
 	OutputChanges  int            `json:"output_changes"`
+	// PassRateOnly is set when the baseline ran on a different host or
+	// device profile: output changes are expected and not counted.
+	PassRateOnly bool `json:"pass_rate_only,omitempty"`
 }
 
 // HardChecksOf counts hard checks across cases.
@@ -397,22 +400,35 @@ func passWord(ok bool) string {
 }
 
 // CompareFingerprint returns human-readable warnings for missing or mismatched
-// fingerprint fields. Warnings never block a comparison.
+// fingerprint fields. Warnings never block a comparison. When the baseline ran
+// on a different host or device profile (see CrossHost), the machine fields
+// (os, arch, Go version, hardware, library and profile) collapse into one
+// note, since they are expected to differ.
 func CompareFingerprint(base, cur Fingerprint) []string {
 	if base.IsZero() {
 		return []string{"baseline has no fingerprint; comparison continues"}
 	}
+	cross := CrossHost(base, cur)
 	var warn []string
+	if cross {
+		warn = append(warn, crossHostNote(base, cur))
+	}
+	add := func(field, msg string) {
+		if cross && hostField(field) {
+			return
+		}
+		warn = append(warn, msg)
+	}
 	scalar := func(name, b, c string, skipBothEmpty bool) {
 		if skipBothEmpty && b == "" && c == "" {
 			return
 		}
 		if b == "" {
-			warn = append(warn, fmt.Sprintf("baseline fingerprint is missing %s", name))
+			add(name, fmt.Sprintf("baseline fingerprint is missing %s", name))
 			return
 		}
 		if b != c {
-			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
+			add(name, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
 		}
 	}
 	// Missing-field warnings only apply to fields that are meaningful for the
@@ -422,7 +438,7 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 	quantApplies := cur.Engine == "llama"
 	optional := func(name, b, c string) {
 		if b != "" && c != "" && b != c {
-			warn = append(warn, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
+			add(name, fmt.Sprintf("fingerprint %s mismatch: baseline %s, current %s", name, quoteFingerprint(b), quoteFingerprint(c)))
 		}
 	}
 	if cur.Engine == "http" {
@@ -437,7 +453,7 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 		if quantApplies {
 			scalar("quant", base.Quant, cur.Quant, true)
 		} else if base.Quant != cur.Quant {
-			warn = append(warn, fmt.Sprintf("fingerprint quant mismatch: baseline %s, current %s", quoteFingerprint(base.Quant), quoteFingerprint(cur.Quant)))
+			add("quant", fmt.Sprintf("fingerprint quant mismatch: baseline %s, current %s", quoteFingerprint(base.Quant), quoteFingerprint(cur.Quant)))
 		}
 	}
 	scalar("engine", base.Engine, cur.Engine, false)
@@ -455,18 +471,18 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 	optional("module_version", base.ModuleVersion, cur.ModuleVersion)
 	scalar("hardware.cpu_model", base.Hardware.CPUModel, cur.Hardware.CPUModel, false)
 	if base.Hardware.Cores == 0 {
-		warn = append(warn, "baseline fingerprint is missing hardware.cores")
+		add("hardware.cores", "baseline fingerprint is missing hardware.cores")
 	} else if base.Hardware.Cores != cur.Hardware.Cores {
-		warn = append(warn, fmt.Sprintf("fingerprint hardware.cores mismatch: baseline %d, current %d", base.Hardware.Cores, cur.Hardware.Cores))
+		add("hardware.cores", fmt.Sprintf("fingerprint hardware.cores mismatch: baseline %d, current %d", base.Hardware.Cores, cur.Hardware.Cores))
 	}
 	if base.Hardware.RAMBytes == 0 {
-		warn = append(warn, "baseline fingerprint is missing hardware.ram_bytes")
+		add("hardware.ram_bytes", "baseline fingerprint is missing hardware.ram_bytes")
 	} else if base.Hardware.RAMBytes != cur.Hardware.RAMBytes {
-		warn = append(warn, fmt.Sprintf("fingerprint hardware.ram_bytes mismatch: baseline %d, current %d", base.Hardware.RAMBytes, cur.Hardware.RAMBytes))
+		add("hardware.ram_bytes", fmt.Sprintf("fingerprint hardware.ram_bytes mismatch: baseline %d, current %d", base.Hardware.RAMBytes, cur.Hardware.RAMBytes))
 	}
 	scalar("hardware.gpu", base.Hardware.GPU, cur.Hardware.GPU, false)
 	if len(base.Config) == 0 {
-		warn = append(warn, "baseline fingerprint is missing config")
+		add("config", "baseline fingerprint is missing config")
 	} else {
 		keys := map[string]bool{}
 		for k := range base.Config {
@@ -483,16 +499,16 @@ func CompareFingerprint(base, cur Fingerprint) []string {
 		for _, k := range sorted {
 			bv, okBase := base.Config[k]
 			if !okBase {
-				warn = append(warn, fmt.Sprintf("baseline fingerprint config is missing %q", k))
+				add("config."+k, fmt.Sprintf("baseline fingerprint config is missing %q", k))
 				continue
 			}
 			cv, okCur := cur.Config[k]
 			if !okCur {
-				warn = append(warn, fmt.Sprintf("fingerprint config.%s mismatch: baseline %s, current <missing>", k, compactJSON(bv)))
+				add("config."+k, fmt.Sprintf("fingerprint config.%s mismatch: baseline %s, current <missing>", k, compactJSON(bv)))
 				continue
 			}
 			if compactJSON(bv) != compactJSON(cv) {
-				warn = append(warn, fmt.Sprintf("fingerprint config.%s mismatch: baseline %s, current %s", k, compactJSON(bv), compactJSON(cv)))
+				add("config."+k, fmt.Sprintf("fingerprint config.%s mismatch: baseline %s, current %s", k, compactJSON(bv), compactJSON(cv)))
 			}
 		}
 	}

@@ -170,3 +170,113 @@ func TestResolveBaseline(t *testing.T) {
 		}
 	})
 }
+
+func hostFingerprint(version, osArch, profile, date string) Fingerprint {
+	fp := Fingerprint{Engine: "llama", EngineVersion: version, OS: osArch, Date: date, Config: map[string]any{"mode": "in-process"}}
+	if profile != "" {
+		fp.Config["profile"] = profile
+	}
+	return fp
+}
+
+func writeHostBaseline(t *testing.T, dir, name string, fp Fingerprint) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := SaveBaseline(path, Baseline{Schema: BaselineSchema, Suite: "thinking", Model: "qwen3-0.6b", Date: fp.Date, Fingerprint: fp}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestBaselineHost(t *testing.T) {
+	for _, tc := range []struct {
+		fp   Fingerprint
+		want string
+	}{
+		{hostFingerprint("b1", "linux/amd64", "", ""), "linux-amd64-cpu"},
+		{hostFingerprint("b1", "darwin/arm64", "metal", ""), "darwin-arm64-metal"},
+		{hostFingerprint("b1", "", "metal", ""), ""},
+	} {
+		if got := BaselineHost(tc.fp); got != tc.want {
+			t.Errorf("BaselineHost(%+v) = %q, want %q", tc.fp, got, tc.want)
+		}
+	}
+	linux := hostFingerprint("b1", "linux/amd64", "", "")
+	if CrossHost(linux, linux) || CrossHost(hostFingerprint("b1", "", "", ""), hostFingerprint("b1", "darwin/arm64", "metal", "")) {
+		t.Fatal("same or unknown host reported as cross-host")
+	}
+	if !CrossHost(linux, hostFingerprint("b1", "darwin/arm64", "metal", "")) || !CrossHost(linux, hostFingerprint("b1", "linux/amd64", "cuda", "")) {
+		t.Fatal("different OS or profile not reported as cross-host")
+	}
+}
+
+func TestResolveBaselinePrefersSameHost(t *testing.T) {
+	const suite, model = "thinking", "qwen3-0.6b"
+	mac := hostFingerprint("b13368", "darwin/arm64", "metal", "2026-12-28T00:00:00Z")
+	linux := hostFingerprint("b13368", "linux/amd64", "", "2026-12-27T00:00:00Z")
+
+	t.Run("host-qualified file wins over the canonical cross-host file", func(t *testing.T) {
+		dir := t.TempDir()
+		writeHostBaseline(t, dir, BaselineFileName(suite, model, linux), linux)
+		want := writeHostBaseline(t, dir, HostBaselineFileName(suite, model, mac), mac)
+		res, err := ResolveBaseline(dir, suite, model, mac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Path != want || !res.Exact {
+			t.Fatalf("resolution = %+v, want %s", res, want)
+		}
+		// The Linux host still resolves its own canonical file.
+		res, err = ResolveBaseline(dir, suite, model, linux)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Path != filepath.Join(dir, BaselineFileName(suite, model, linux)) {
+			t.Fatalf("linux resolution = %+v", res)
+		}
+	})
+
+	t.Run("same host older version beats other host same version", func(t *testing.T) {
+		dir := t.TempDir()
+		writeHostBaseline(t, dir, BaselineFileName(suite, model, linux), linux)
+		old := hostFingerprint("b13171", "darwin/arm64", "metal", "2026-01-01T00:00:00Z")
+		want := writeHostBaseline(t, dir, HostBaselineFileName(suite, model, old), old)
+		res, err := ResolveBaseline(dir, suite, model, mac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Path != want || res.Exact {
+			t.Fatalf("resolution = %+v, want %s", res, want)
+		}
+	})
+
+	t.Run("cross-host fallback is still exact by version", func(t *testing.T) {
+		dir := t.TempDir()
+		want := writeHostBaseline(t, dir, BaselineFileName(suite, model, linux), linux)
+		res, err := ResolveBaseline(dir, suite, model, mac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Path != want || !res.Exact {
+			t.Fatalf("resolution = %+v, want %s", res, want)
+		}
+	})
+}
+
+func TestBaselineRecordName(t *testing.T) {
+	const suite, model = "thinking", "qwen3-0.6b"
+	mac := hostFingerprint("b13368", "darwin/arm64", "metal", "2026-12-28T00:00:00Z")
+	linux := hostFingerprint("b13368", "linux/amd64", "", "2026-12-27T00:00:00Z")
+	dir := t.TempDir()
+	if got := BaselineRecordName(dir, suite, model, mac); got != BaselineFileName(suite, model, mac) {
+		t.Fatalf("empty dir record name = %q", got)
+	}
+	writeHostBaseline(t, dir, BaselineFileName(suite, model, linux), linux)
+	if got := BaselineRecordName(dir, suite, model, linux); got != BaselineFileName(suite, model, linux) {
+		t.Fatalf("same host record name = %q", got)
+	}
+	want := "thinking.qwen3-0.6b.llama-b13368.darwin-arm64-metal.json"
+	if got := BaselineRecordName(dir, suite, model, mac); got != want {
+		t.Fatalf("cross-host record name = %q, want %q", got, want)
+	}
+}

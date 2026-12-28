@@ -26,6 +26,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 	"github.com/tingly-dev/tingly-infer/internal/evalreport"
 	"github.com/tingly-dev/tingly-infer/internal/evalrun"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 )
 
@@ -557,6 +558,9 @@ func runEval(args []string, out io.Writer) error {
 				fmt.Fprintf(statusOut, "note: baseline %s was recorded for model %q, current run is %q\n", baseFile, base.Model, modelNames[i])
 			}
 			cmp := eval.CompareReports(*base, *sr, baseFile)
+			if eval.CrossHost(base.Fingerprint, fingerprints[i]) {
+				cmp.IgnoreOutputs()
+			}
 			sr.Comparison = &cmp
 			if !cmp.OK {
 				failed = true
@@ -794,7 +798,7 @@ func baselineTarget(recordPath, suite, modelName string, suiteCount int, fp eval
 	if recordPath == "" {
 		return "", errors.New("record-baseline path is empty")
 	}
-	file := eval.BaselineFileName(suite, modelName, fp)
+	file := eval.BaselineRecordName(recordPath, suite, modelName, fp)
 	if suiteCount == 1 && strings.HasSuffix(strings.ToLower(recordPath), ".json") {
 		return recordPath, nil
 	}
@@ -837,6 +841,11 @@ func buildEvalConfig(info eval.EngineInfo, effectiveContext, count int, library 
 		}
 		if library != "" && info.Engine == "llama" {
 			cfg["library"] = library
+			// GPU runtimes offload layers (see eval.OpenProcessEngine); cpu is
+			// the default and stays unrecorded so CPU baselines keep matching.
+			if profile := llamapack.ProfileOf(library); profile != "" && profile != "cpu" {
+				cfg["profile"] = profile
+			}
 		}
 	}
 	return cfg

@@ -33,6 +33,32 @@ func BaselineFileName(suite, model string, fp Fingerprint) string {
 	return fmt.Sprintf("%s.%s.%s.json", baselineComponent(suite), SanitizeName(model), BaselineEngineKey(fp))
 }
 
+// HostBaselineFileName returns the host-qualified baseline filename,
+// "<suite>.<model>.<engine>-<version>.<host>.json", recorded when the
+// unqualified file already holds a baseline from a different host or device
+// profile (see BaselineHost).
+func HostBaselineFileName(suite, model string, fp Fingerprint) string {
+	return fmt.Sprintf("%s.%s.%s.%s.json", baselineComponent(suite), SanitizeName(model), BaselineEngineKey(fp), baselineComponent(BaselineHost(fp)))
+}
+
+// BaselineRecordName picks the filename a new baseline is written to under
+// dir: the unqualified versioned name, unless that file holds a baseline from
+// another host or device profile, which a Metal or CUDA recording must not
+// overwrite. Then the host-qualified name is used.
+func BaselineRecordName(dir, suite, model string, fp Fingerprint) string {
+	name := BaselineFileName(suite, model, fp)
+	if BaselineHost(fp) == "" {
+		return name
+	}
+	if _, err := os.Stat(filepath.Join(dir, HostBaselineFileName(suite, model, fp))); err == nil {
+		return HostBaselineFileName(suite, model, fp)
+	}
+	if existing, err := LoadBaseline(filepath.Join(dir, name)); err == nil && CrossHost(existing.Fingerprint, fp) {
+		return HostBaselineFileName(suite, model, fp)
+	}
+	return name
+}
+
 // LegacyBaselineFileName returns the unversioned filename used before engine
 // versions were part of the baseline name.
 func LegacyBaselineFileName(suite, model string) string {
@@ -53,20 +79,22 @@ type BaselineResolution struct {
 }
 
 // ResolveBaseline finds the baseline for suite and model under dir using the
-// default --compare rule:
-//  1. the exact versioned file for the current engine and version;
-//  2. otherwise the most recently recorded versioned baseline for the same
-//     suite and model, preferring the same engine;
-//  3. otherwise the legacy unversioned <suite>.<model>.json file.
+// default --compare rule. Versioned baselines for the same suite and model are
+// ranked, newest first within a rank:
+//  1. same engine, version and host (BaselineHost: OS, arch and device
+//     profile), including a host-qualified file;
+//  2. same engine and host, another version;
+//  3. same engine and version on another host;
+//  4. same engine, any version or host;
+//  5. any engine;
 //
-// Exact is true only for the first case; callers should print a note when they
-// compare against a fallback so a different engine version is never silent.
+// and the legacy unversioned <suite>.<model>.json file comes last.
+//
+// Exact is true when the engine and version match; callers should print a
+// note when they compare against another version so it is never silent, and
+// use CrossHost to compare pass rates only against another host.
 func ResolveBaseline(dir, suite, model string, fp Fingerprint) (BaselineResolution, error) {
 	exactPath := filepath.Join(dir, BaselineFileName(suite, model, fp))
-	if info, err := os.Stat(exactPath); err == nil && info.Mode().IsRegular() {
-		return BaselineResolution{Path: exactPath, EngineKey: BaselineEngineKey(fp), Exact: true}, nil
-	}
-
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return BaselineResolution{}, err
@@ -76,8 +104,11 @@ func ResolveBaseline(dir, suite, model string, fp Fingerprint) (BaselineResoluti
 		path string
 		key  string
 		date time.Time
+		rank int
 	}
-	var sameEngine, anyEngine []candidate
+	wantKey := BaselineEngineKey(fp)
+	var candidates []candidate
+	exactBroken := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") ||
@@ -92,7 +123,11 @@ func ResolveBaseline(dir, suite, model string, fp Fingerprint) (BaselineResoluti
 		base, err := LoadBaseline(m)
 		if err != nil {
 			// A stray or partially written JSON file matching the glob must not
-			// hide a valid fallback baseline.
+			// hide a valid fallback baseline. The exact file still wins below
+			// so its load error is reported rather than silently skipped.
+			if m == exactPath {
+				exactBroken = true
+			}
 			continue
 		}
 		if base.Suite != suite || base.Model != model {
@@ -103,32 +138,44 @@ func ResolveBaseline(dir, suite, model string, fp Fingerprint) (BaselineResoluti
 		if t, perr := time.Parse(time.RFC3339, base.Date); perr == nil {
 			date = t
 		}
-		c := candidate{path: m, key: key, date: date}
-		anyEngine = append(anyEngine, c)
-		if base.Fingerprint.Engine == fp.Engine {
-			sameEngine = append(sameEngine, c)
+		sameEngine := base.Fingerprint.Engine == fp.Engine
+		sameHost := !CrossHost(base.Fingerprint, fp)
+		rank := 5
+		switch {
+		case sameEngine && key == wantKey && sameHost:
+			rank = 1
+		case sameEngine && sameHost:
+			rank = 2
+		case sameEngine && key == wantKey:
+			rank = 3
+		case sameEngine:
+			rank = 4
 		}
+		candidates = append(candidates, candidate{path: m, key: key, date: date, rank: rank})
 	}
-	pickNewest := func(list []candidate) (candidate, bool) {
-		if len(list) == 0 {
-			return candidate{}, false
-		}
-		sort.SliceStable(list, func(i, j int) bool {
-			if !list[i].date.Equal(list[j].date) {
-				return list[i].date.After(list[j].date)
+	if exactBroken {
+		return BaselineResolution{Path: exactPath, EngineKey: wantKey, Exact: true}, nil
+	}
+	if len(candidates) > 0 {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			if a.rank != b.rank {
+				return a.rank < b.rank
 			}
-			if c := naturalCompare(list[i].key, list[j].key); c != 0 {
+			// Within the exact rank the unqualified file is the canonical one.
+			if a.rank == 1 && (a.path == exactPath) != (b.path == exactPath) {
+				return a.path == exactPath
+			}
+			if !a.date.Equal(b.date) {
+				return a.date.After(b.date)
+			}
+			if c := naturalCompare(a.key, b.key); c != 0 {
 				return c > 0
 			}
-			return list[i].path > list[j].path
+			return a.path > b.path
 		})
-		return list[0], true
-	}
-	if c, ok := pickNewest(sameEngine); ok {
-		return BaselineResolution{Path: c.path, EngineKey: c.key}, nil
-	}
-	if c, ok := pickNewest(anyEngine); ok {
-		return BaselineResolution{Path: c.path, EngineKey: c.key}, nil
+		c := candidates[0]
+		return BaselineResolution{Path: c.path, EngineKey: c.key, Exact: c.key == wantKey}, nil
 	}
 
 	legacyPath := filepath.Join(dir, LegacyBaselineFileName(suite, model))

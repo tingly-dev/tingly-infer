@@ -1035,6 +1035,15 @@ func TestBuildEvalConfigImageKind(t *testing.T) {
 		textCfg["count"] != 2 || textCfg["default_temperature"] != eval.DefaultTemperature || textCfg["default_max_tokens"] != eval.DefaultMaxTokens {
 		t.Fatalf("text config fields: %v", textCfg)
 	}
+	// A GPU runtime records its profile (it offloads layers); cpu stays
+	// unrecorded so existing CPU baselines keep an identical config.
+	info = eval.EngineInfo{Mode: "in-process", Engine: "llama"}
+	if cfg := buildEvalConfig(info, 2048, 1, "lib/b13368/darwin-arm64-metal", nil); cfg["profile"] != "metal" || cfg["library"] != "lib/b13368/darwin-arm64-metal" {
+		t.Fatalf("metal config fields: %v", cfg)
+	}
+	if cfg := buildEvalConfig(info, 2048, 1, "lib/b13368/linux-amd64-cpu", nil); cfg["profile"] != nil {
+		t.Fatalf("cpu config records a profile: %v", cfg)
+	}
 
 	// The committed image baseline uses exactly the image config fields so
 	// comparing a fresh image run does not warn about irrelevant fields.
