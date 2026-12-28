@@ -39,6 +39,21 @@
 | 2026-12-27 | 本分支 | 多卡后续：真机单 GGUF 不加 `-keep-alive` 也自动放置；`plan -vdevice` 检查模拟主机内存、纯 CPU profile 按 CPU 计划；32 GB Mac 的 Metal 预算改为 21.3 GiB（profile 与 setup 探测） |
 | 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
 | 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
+| 2026-12-28 | 本分支 | 平台验证 `task validate`（`script/validate`）：预设自动探测，单一 Markdown/JSON 报告；linux-cpu 16 pass/11 skip，vdevice 13 pass/14 skip |
+
+
+## 2026-12-28 · 平台验证 task validate
+
+`task validate`（`script/validate`）把一台机器的完整验证收敛为一条命令，输出一份报告 `validate-out/validate-report.<host>.<commit>.md/.json`，设计见 [平台验证](.design/validation.md)。在这台主机上运行（Xeon E5-2698 v4，80 线程，与其他线程共享，无 GPU），未设置 TINGLY_*、YZMA_LIB、MLX_* 环境变量，main 为 `6385c11` 加本改动：
+
+- 自动选择 `linux-cpu` 预设：PASS，16 pass、0 fail、11 skip（多卡项和 MLX 不适用），用时 17m14s。
+  - 各步耗时：check all 34s，live 测试 8m40s，TB 路径冒烟 9.3s，服务冒烟 4.4s，质量 eval 1m11s，图像 eval 5m31s（含首次安装 sd.cpp CPU 运行库），性能 eval 50s。
+  - eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8。
+  - 解码 54.5 tok/s（qwen2.5-0.5b Q8_0）；`vdevice calibrate`（cpu-laptop-16g）与 predict（51.3 tok/s）通过。
+- `task validate PROFILE=vdevice`：PASS，13 pass、14 skip。
+  - 在 `2x-rtx4090-pcie4` 上，serve 与 layer、row、tensor 切分（CUDA0 572 MiB + CUDA1 672 MiB）、KV 放主机内存、部分卸载、自动切分计划都通过；
+  - `eval-perf -vdevice` 模拟解码 462.7 tok/s；
+  - predict：2x-rtx4090 1022.8 tok/s、rtx4060 278.9 tok/s、M2 Max 410.1 tok/s、CPU 笔记本 51.3 tok/s。
 
 
 ## 2026-12-27 · chat 渲染修正移入 internal/chat

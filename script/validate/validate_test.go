@@ -1,0 +1,276 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/artifact"
+)
+
+// fakeHost records every command and answers with canned output.
+type fakeHost struct {
+	calls  [][]string
+	serves [][]string
+	fail   map[string]bool // step log base names that fail
+}
+
+func (f *fakeHost) exec(_ context.Context, _ string, _ []string, logPath string, argv []string) (string, int, error) {
+	f.calls = append(f.calls, argv)
+	id := strings.TrimSuffix(filepath.Base(logPath), ".log")
+	if f.fail[id] {
+		return "boom line 1\nboom line 2\n", 1, nil
+	}
+	joined := strings.Join(argv, " ")
+	write := func(flag, body string) {
+		if i := slices.Index(argv, flag); i >= 0 && i+1 < len(argv) {
+			_ = os.MkdirAll(filepath.Dir(argv[i+1]), 0o755)
+			_ = os.WriteFile(argv[i+1], []byte(body), 0o644)
+		}
+	}
+	switch {
+	case strings.Contains(joined, " test "):
+		return "=== RUN   TestX\n--- PASS: TestX (0.01s)\nok  \tpkg\t0.1s\n", 0, nil
+	case strings.Contains(joined, "setup --model qwen2.5-0.5b --profile auto --dry-run --json"):
+		return `{"runtime":{"target":"darwin-arm64-metal","version":"b13368","state":"planned"},"device":{"profile":"metal","detected":true,"summary":"Apple M2 Max"}}`, 0, nil
+	case strings.Contains(joined, " eval ") && strings.Contains(joined, "--json"):
+		write("--json", `{"suites":[{"suite":"smoke","passed":4,"total":4,"pass_rate":1},{"suite":"thinking","passed":90,"total":96,"pass_rate":0.9375}]}`)
+		return "smoke  4/4  100.0%\n", 0, nil
+	case strings.Contains(joined, "--perf") || strings.Contains(joined, "--engine mlx"):
+		write("--out", `{"dimensions":{"decode":{"decode_tokens_per_second":{"median":123.45}}}}`)
+		return "decode 123.4 tok/s\n", 0, nil
+	case strings.Contains(joined, "vdevice predict"):
+		return "load 4.4s\ndecode              410.1 tok/s (2.439ms/token)\n", 0, nil
+	case strings.Contains(joined, "-list-devices"):
+		return "MTL0  Apple M2 Max  21845 MiB\n", 0, nil
+	}
+	return "done\n", 0, nil
+}
+
+func (f *fakeHost) serve(_ context.Context, _ *Env, args []string, _ string) (*ServeOutcome, error) {
+	f.serves = append(f.serves, args)
+	return &ServeOutcome{Key: []string{"chat: hi"}, Placement: "MTL0 600 MiB, offload -2"}, nil
+}
+
+func fakeDeps(t *testing.T, goos, goarch, profile string, devices []string, f *fakeHost) (Deps, string) {
+	t.Helper()
+	root := t.TempDir()
+	return Deps{
+		GOOS: goos, GOARCH: goarch,
+		DetectHost: func() (string, bool, []string) { return profile, true, devices },
+		Exec:       f.exec, Serve: f.serve,
+		Asset: func(k string) string {
+			if k == "MLX_GO_MODELS" {
+				return ""
+			}
+			return "/models/" + k
+		},
+		Root:     func() (string, error) { return root, nil },
+		Commit:   func(string) (string, bool) { return "abc123", false },
+		Hostname: func() string { return "studio.local" },
+		Now:      func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC) },
+		Host:     &artifact.Host{OS: goos, Arch: goarch, CPUModel: "Apple M2 Max", Cores: 12, RAMBytes: 32 << 30},
+	}, root
+}
+
+func readReport(t *testing.T, root string) (*Report, string) {
+	t.Helper()
+	base := filepath.Join(root, "validate-out", "validate-report.studio.local.abc123")
+	data, err := os.ReadFile(base + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r Report
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	md, err := os.ReadFile(base + ".md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &r, string(md)
+}
+
+func step(r *Report, id string) *Step {
+	for _, s := range r.Steps {
+		if s.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+func TestMacMetalRunWithFakes(t *testing.T) {
+	f := &fakeHost{}
+	d, root := fakeDeps(t, "darwin", "arm64", "metal", []string{"MTL0"}, f)
+	var out bytes.Buffer
+	code, err := run(context.Background(), nil, &out, d)
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v\n%s", code, err, out.String())
+	}
+	r, md := readReport(t, root)
+	if r.Preset != "mac-metal" || !r.Detected || r.Verdict != StatusPass || r.Header.Commit != "abc123" {
+		t.Fatalf("report header: %+v", r)
+	}
+	for _, id := range []string{"build", "check", "metal-smoke", "live-test", "tb-path", "serve", "eval", "eval-image", "eval-perf", "vdevice-calibrate", "mlx-check", "mlx-test", "eval-mlx", "vdevice-predict"} {
+		if s := step(r, id); s == nil || s.Status != StatusPass {
+			t.Errorf("step %s: %+v", id, s)
+		}
+	}
+	for _, id := range []string{"multigpu-layer", "multigpu-moe"} {
+		if s := step(r, id); s == nil || s.Status != StatusSkip || s.Reason == "" {
+			t.Errorf("step %s should skip with a reason: %+v", id, s)
+		}
+	}
+	var sawMetalEval, sawCalibrate, sawMLXFetch, sawBuildProfile bool
+	for _, c := range f.calls {
+		j := strings.Join(c, " ")
+		sawMetalEval = sawMetalEval || strings.Contains(j, "eval --suite "+EvalSuites) && strings.Contains(j, "--engine metal")
+		sawCalibrate = sawCalibrate || strings.Contains(j, "vdevice calibrate") && strings.Contains(j, "-scenario mac-m2max-32g") && strings.Contains(j, "-device MTL0")
+		sawMLXFetch = sawMLXFetch || strings.Contains(j, "setup --model mlx-qwen2.5-0.5b --no-lib")
+		sawBuildProfile = sawBuildProfile || strings.Contains(j, "-X main.deviceProfile=metal")
+	}
+	if !sawMetalEval || !sawCalibrate || !sawMLXFetch || !sawBuildProfile {
+		t.Errorf("metal eval %v, calibrate %v, mlx fetch %v, build profile %v", sawMetalEval, sawCalibrate, sawMLXFetch, sawBuildProfile)
+	}
+	if len(f.serves) != 1 || !slices.Contains(f.serves[0], "-offload-layers") || !slices.Contains(f.serves[0], "-2") {
+		t.Errorf("serve args: %v", f.serves)
+	}
+	if r.Summary.EvalPassRates["thinking"] != "90/96 (94%)" || r.Summary.TokensPerSec["decode"] != "123.5" || r.Summary.TokensPerSec["mlx"] != "123.5" {
+		t.Errorf("summary: %+v", r.Summary)
+	}
+	for _, want := range []string{"**Verdict: PASS**", "| metal-smoke | ✅ pass", "**Eval pass rates:**", "MTL0 600 MiB"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q", want)
+		}
+	}
+}
+
+func TestFailureContinues(t *testing.T) {
+	f := &fakeHost{fail: map[string]bool{"check": true}}
+	d, root := fakeDeps(t, "linux", "amd64", "cpu", nil, f)
+	code, err := run(context.Background(), []string{"--steps", "check,unit,serve"}, &bytes.Buffer{}, d)
+	if err != nil || code != 1 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	r, md := readReport(t, root)
+	if r.Preset != "linux-cpu" || r.Verdict != StatusFail || len(r.Steps) != 4 || r.Steps[0].ID != "build" {
+		t.Fatalf("report: %+v", r)
+	}
+	if c := step(r, "check"); c.Status != StatusFail || c.ExitCode != 1 || len(c.Tail) == 0 {
+		t.Errorf("check: %+v", c)
+	}
+	if step(r, "unit").Status != StatusPass || step(r, "serve").Status != StatusPass {
+		t.Error("steps after a failure did not run")
+	}
+	if !strings.Contains(md, "Failure tail") {
+		t.Error("markdown lacks the failure tail")
+	}
+}
+
+func TestQuickAndMultiGPU(t *testing.T) {
+	f := &fakeHost{}
+	d, root := fakeDeps(t, "linux", "amd64", "cuda", []string{"CUDA0", "CUDA1"}, f)
+	if code, err := run(context.Background(), []string{"--quick", "--fetch=false"}, &bytes.Buffer{}, d); err != nil || code != 0 {
+		t.Fatal(code, err)
+	}
+	r, _ := readReport(t, root)
+	if r.Preset != "linux-cuda" {
+		t.Fatal(r.Preset)
+	}
+	for id, want := range map[string]string{"check": "--quick", "eval": "--quick", "live-fetch": "--fetch=false", "mlx-check": "MLX runs on the mac-metal preset only"} {
+		if s := step(r, id); s.Status != StatusSkip || s.Reason != want {
+			t.Errorf("%s: %+v", id, s)
+		}
+	}
+	var split bool
+	for _, a := range f.serves {
+		j := strings.Join(a, " ")
+		split = split || strings.Contains(j, "-devices CUDA0,CUDA1 -split 1,1 -split-mode tensor")
+	}
+	if !split || step(r, "multigpu-row").Status != StatusPass {
+		t.Errorf("multi-GPU serves: %v", f.serves)
+	}
+}
+
+func TestSingleGPUSkipsSplits(t *testing.T) {
+	f := &fakeHost{}
+	d, root := fakeDeps(t, "linux", "amd64", "cuda", []string{"CUDA0"}, f)
+	if _, err := run(context.Background(), []string{"--quick", "--steps", "multigpu"}, &bytes.Buffer{}, d); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := readReport(t, root)
+	if s := step(r, "multigpu-layer"); s.Status != StatusSkip || !strings.Contains(s.Reason, "found 1") {
+		t.Errorf("layer: %+v", s)
+	}
+	if s := step(r, "multigpu-kv-host"); s.Status != StatusPass {
+		t.Errorf("kv-host: %+v", s)
+	}
+}
+
+func TestDetectPreset(t *testing.T) {
+	for _, tc := range []struct{ goos, arch, profile, want string }{
+		{"darwin", "arm64", "metal", "mac-metal"},
+		{"linux", "amd64", "cpu", "linux-cpu"},
+		{"linux", "amd64", "cuda", "linux-cuda"},
+		{"linux", "arm64", "amd", "linux-vulkan"},
+		{"windows", "amd64", "cuda", "windows-cuda"},
+		{"windows", "amd64", "cpu", "windows-cpu"},
+		{"darwin", "amd64", "cpu", ""},
+	} {
+		if p, _ := DetectPreset(tc.goos, tc.arch, tc.profile); p.Name != tc.want {
+			t.Errorf("%s/%s/%s = %q, want %q", tc.goos, tc.arch, tc.profile, p.Name, tc.want)
+		}
+	}
+	for _, alias := range []string{"mac", "sim", "vulkan", "linux-cuda"} {
+		if _, err := LookupPreset(alias); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := LookupPreset("nope"); err == nil {
+		t.Error("unknown preset accepted")
+	}
+}
+
+func TestEnvOnlySkipBecomesSkip(t *testing.T) {
+	s := &Step{ID: "x"}
+	e := &Env{Exec: func(context.Context, string, []string, string, []string) (string, int, error) {
+		return "--- SKIP: TestA (0.00s)\n    a_test.go:1: set TINGLY_QWEN\nok  \tpkg\n", 0, nil
+	}, LogDir: t.TempDir()}
+	e.goTest(context.Background(), s, "./x")
+	if s.Status != StatusSkip || !strings.Contains(s.Reason, "set TINGLY_QWEN") {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestPlacementSummary(t *testing.T) {
+	short, raw := placement([]byte(`{"models":[{"id":"q","placement":{"devices":[{"name":"CUDA0","estimated_mib":572},{"name":"CUDA1","estimated_mib":672}],"host_mib":144,"offload_layers":-1,"split_mode":"tensor","kv_placement":"host"}}]}`))
+	if short != "CUDA0 572 MiB + CUDA1 672 MiB, host 144 MiB, offload -1, split tensor, kv_placement host" || raw == "" {
+		t.Fatalf("%q %q", short, raw)
+	}
+	if s, _ := placement([]byte(`{"status":"ok"}`)); s != "none reported (CPU only)" {
+		t.Fatal(s)
+	}
+}
+
+func TestChildEnvDropsOverrides(t *testing.T) {
+	env := childEnv([]string{"GOOS=windows", "TINGLY_TEST_ASSETS=env", "HOME=/h", "CGO_ENABLED=1"})
+	if !slices.Equal(env, []string{"HOME=/h", "CGO_ENABLED=0"}) {
+		t.Fatal(env)
+	}
+}
+
+func TestScrubLines(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	e := &Env{Root: "/repo/x"}
+	got := e.scrubLines([]string{"lib /repo/x/lib/a", "cache " + home + "/.cache"})
+	if got[0] != "lib ./lib/a" || got[1] != "cache ~/.cache" {
+		t.Fatal(got)
+	}
+}
