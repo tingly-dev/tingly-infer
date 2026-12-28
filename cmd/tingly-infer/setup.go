@@ -152,11 +152,12 @@ func runSetupWith(args []string, deps setupDeps) error {
 	endpoint := fs.String("endpoint", "", "Hugging Face endpoint or mirror for this run")
 	offline := fs.Bool("offline", false, "use only local caches for model files and runtime archives")
 	noLib := fs.Bool("no-lib", false, "skip installing the native runtime")
+	noConfig := fs.Bool("no-config", false, "fetch the model and runtime without writing or checking service.yaml (for installing extra models)")
 	dryRun := fs.Bool("dry-run", false, "show the model, files and RAM guidance without downloading or writing")
 	asJSON := fs.Bool("json", false, "emit a machine-readable report")
 	profileFlag := fs.String("profile", deps.profile, "acceleration profile: cpu, cuda, amd, metal, or auto to detect the GPU")
 	fs.Usage = func() {
-		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--profile auto] [--yes] [--json] [--dry-run]")
+		fmt.Fprintln(deps.stdout, "usage: tingly-infer setup [--model NAME] [--dir DIR] [--profile auto] [--yes] [--json] [--dry-run] [--no-lib] [--no-config]")
 		fs.PrintDefaults()
 	}
 	if err := parseOperatorFlags(fs, args); err != nil {
@@ -344,7 +345,10 @@ func runSetupWith(args []string, deps setupDeps) error {
 	// Starter service file. Transcription models are not chat models: they
 	// have no InferenceService yet, so setup prints the transcribe command
 	// instead of writing a configuration the server would reject.
-	if model.Hardware == catalog.HardwareMLX {
+	if *noConfig {
+		// Fetch-only: leave an existing service.yaml (written for another
+		// model) alone, so several models can be installed in one directory.
+	} else if model.Hardware == catalog.HardwareMLX {
 		// The InferenceService file has no field for the mlx backend yet, so
 		// a starter config would point the llama path at a
 		// safetensors file. Embedding apps serve MLX through the Go API.
@@ -422,9 +426,12 @@ func runSetupWith(args []string, deps setupDeps) error {
 		encodeJSONReport(deps.stdout, report)
 		return nil
 	}
-	if report.Commands.Transcribe != "" {
+	switch {
+	case report.Commands.Transcribe != "":
 		fmt.Fprintf(deps.stdout, "\nready. transcribe with:\n  %s\n", report.Commands.Transcribe)
-	} else {
+	case report.Commands.Serve == "":
+		fmt.Fprintf(deps.stdout, "\nready.\n")
+	default:
 		fmt.Fprintf(deps.stdout, "\nready. serve with:\n  %s\n", report.Commands.Serve)
 	}
 	if len(report.Warnings) > 0 {

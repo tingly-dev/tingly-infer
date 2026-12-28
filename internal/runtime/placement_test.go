@@ -15,6 +15,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
@@ -399,9 +400,9 @@ func TestManagerAutoPlacement(t *testing.T) {
 // On heterogeneous cards compare placement.devices estimated_mib with
 // measured_mib in the log; that comparison is still pending on real hardware.
 func TestAutoPlacementCheckpoint(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_QWEN")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_QWEN")
 	if os.Getenv("TINGLY_TEST_DEVICES") != "1" || lib == "" || path == "" {
-		t.Skip("set TINGLY_TEST_DEVICES=1, YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_TEST_DEVICES=1, YZMA_LIB and TINGLY_QWEN")
 	}
 	gpus, err := llamacpp.Devices(lib)
 	if err != nil || len(gpus) == 0 {

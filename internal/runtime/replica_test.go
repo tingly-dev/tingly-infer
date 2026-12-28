@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/scheduler"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // sessionReplicas gives each fake replica a session pool and makes it answer
@@ -573,13 +573,13 @@ func TestReplicaUnloadedNotPreferred(t *testing.T) {
 // real llama.cpp CPU replicas. Set TINGLY_QWEN to a Qwen2.5 GGUF and
 // YZMA_LIB; it skips otherwise.
 func TestReplicaCacheLocalityLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to a Qwen2.5 GGUF")
+		testassets.Skip(t, "set TINGLY_QWEN to a Qwen2.5 GGUF")
 	}
-	lib := os.Getenv("YZMA_LIB")
+	lib := testassets.Getenv("YZMA_LIB")
 	if lib == "" {
-		t.Skip("set YZMA_LIB")
+		testassets.Skip(t, "set YZMA_LIB")
 	}
 	zero := 0
 	base := CPUOptions{Backend: "llama", Library: lib, Context: 512, Parallel: 2, PrefixSlots: 1, MinPrefixTokens: 16}

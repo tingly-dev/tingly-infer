@@ -6,13 +6,13 @@ import (
 	"errors"
 	"math"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // cosine returns the cosine similarity of two equal-length vectors.
@@ -31,9 +31,9 @@ func cosine(a, b []float32) float64 {
 // independence and the HTTP shape. Set TINGLY_EMBED to a bge or MiniLM GGUF and
 // YZMA_LIB to the llama.cpp directory.
 func TestRealEmbed(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_EMBED")
 	if lib == "" || path == "" {
-		t.Skip("set TINGLY_EMBED and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_EMBED and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
 	if err != nil {
@@ -209,9 +209,9 @@ func TestRealEmbed(t *testing.T) {
 // kills the worker and checks that the next batch waits for the restart. Set
 // TINGLY_EMBED to a bge or MiniLM GGUF and YZMA_LIB to the llama.cpp directory.
 func TestRealEmbedIsolated(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_EMBED")
 	if lib == "" || path == "" {
-		t.Skip("set TINGLY_EMBED and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_EMBED and YZMA_LIB")
 	}
 	texts := []string{
 		"A man is playing a guitar.",
@@ -302,9 +302,9 @@ func TestRealEmbedIsolated(t *testing.T) {
 // TestRealEmbedBatchLimit checks that an input over the configured native
 // batch limit is rejected before decoding. Set TINGLY_EMBED and YZMA_LIB.
 func TestRealEmbedBatchLimit(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_EMBED")
 	if lib == "" || path == "" {
-		t.Skip("set TINGLY_EMBED and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_EMBED and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512, BatchTokens: 8})
 	if err != nil {
@@ -323,9 +323,9 @@ func TestRealEmbedBatchLimit(t *testing.T) {
 // BenchmarkRealEmbed measures a 3-text batch after the model is loaded. The
 // context is created per request, so this includes llama context allocation.
 func BenchmarkRealEmbed(b *testing.B) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_EMBED")
 	if lib == "" || path == "" {
-		b.Skip("set TINGLY_EMBED and YZMA_LIB")
+		testassets.Skip(b, "set TINGLY_EMBED and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	infer "github.com/tingly-dev/tingly-infer"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // Optional out-of-catalog checkpoint, see .design/models.md.
@@ -21,7 +22,7 @@ func TestUnpinnedSmol(t *testing.T) {
 	if m.Pinned || m.ID == infer.SmolID || m.Architecture != "llama" || m.Adapter != "smollm2" || m.Template != "chatml" || !m.LlamaOnly || m.Tools || !m.Sequences || m.Quantization != "Q4_K_M" {
 		t.Fatalf("%+v", m)
 	}
-	lib := os.Getenv("YZMA_LIB")
+	lib := testassets.Getenv("YZMA_LIB")
 	opts := infer.CPUOptions{Library: lib, PrefixSlots: 1, Context: 512}
 	if r, err := infer.OpenPinned(path, opts); err == nil {
 		r.Close()
@@ -30,7 +31,7 @@ func TestUnpinnedSmol(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lib == "" {
-		t.Skip("set YZMA_LIB for generation")
+		testassets.Skip(t, "set YZMA_LIB for generation")
 	}
 	r, err := infer.Open(path, opts)
 	if err != nil {
@@ -64,9 +65,9 @@ func TestUnpinnedSmol(t *testing.T) {
 }
 
 func TestEmbeddedTranslation(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_HY_MT"), os.Getenv("YZMA_LIB")
+	path, lib := os.Getenv("TINGLY_HY_MT"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_HY_MT and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_HY_MT and YZMA_LIB")
 	}
 	r, err := infer.Open(path, infer.CPUOptions{Library: lib, PrefixSlots: 1, Context: 512})
 	if err != nil {

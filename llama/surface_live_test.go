@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -17,12 +18,12 @@ import (
 
 func liveLibrary(t *testing.T) *llama.Library {
 	t.Helper()
-	path := os.Getenv("LLAMA_LIB")
+	path := testassets.Getenv("LLAMA_LIB")
 	if path == "" {
-		path = os.Getenv("YZMA_LIB")
+		path = testassets.Getenv("YZMA_LIB")
 	}
 	if path == "" {
-		t.Skip("set LLAMA_LIB or YZMA_LIB to run")
+		testassets.Skip(t, "set LLAMA_LIB or YZMA_LIB to run")
 	}
 	lib, err := llama.New(llama.Options{LibraryPath: path})
 	if err != nil {
@@ -34,9 +35,9 @@ func liveLibrary(t *testing.T) *llama.Library {
 
 func liveModel(t *testing.T, lib *llama.Library, env string) *llama.Model {
 	t.Helper()
-	path := os.Getenv(env)
+	path := testassets.Getenv(env)
 	if path == "" {
-		t.Skipf("set %s to run", env)
+		testassets.Skipf(t, "set %s to run", env)
 	}
 	params, err := lib.DefaultModelParams()
 	if err != nil {
@@ -211,9 +212,9 @@ func TestAdapterSurface(t *testing.T) {
 func TestProjectorSurface(t *testing.T) {
 	lib := liveLibrary(t)
 	model := liveModel(t, lib, "TINGLY_VLM")
-	projectorPath := os.Getenv("TINGLY_MMPROJ")
+	projectorPath := testassets.Getenv("TINGLY_MMPROJ")
 	if projectorPath == "" {
-		t.Skip("set TINGLY_MMPROJ to run")
+		testassets.Skip(t, "set TINGLY_MMPROJ to run")
 	}
 	mtmd, err := lib.MTMD()
 	if err != nil {

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // Small v3 metadata fixture for inspection only. Never hand this to a decoder.
@@ -114,9 +116,9 @@ func TestAdapterEvidence(t *testing.T) {
 }
 
 func TestQwenKVGeometry(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	m, err := Resolve(path, true)
 	if err != nil || m.KV.Blocks != 24 || m.KV.DefaultBytesPerToken() != 12288 {

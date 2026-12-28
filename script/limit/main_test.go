@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
@@ -436,7 +437,7 @@ func TestLiveLimit(t *testing.T) {
 	if os.Getenv("TINGLY_LIMIT_LIVE") != "1" {
 		t.Skip("set TINGLY_LIMIT_LIVE=1 to run the live limit scenario (needs a real GGUF)")
 	}
-	model := os.Getenv("TINGLY_QWEN")
+	model := testassets.Getenv("TINGLY_QWEN")
 	if model == "" {
 		model = filepath.Join(".local", "qwen.gguf")
 	}

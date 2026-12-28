@@ -21,6 +21,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/gbnf"
 	"github.com/tingly-dev/tingly-infer/internal/grammar"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
@@ -276,9 +277,9 @@ func mustGrammar(t testing.TB, src string) *grammar.Grammar {
 
 func qwenVocab(t testing.TB) [][]byte {
 	t.Helper()
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("TINGLY_QWEN not set")
+		testassets.Skip(t, "TINGLY_QWEN not set")
 	}
 	tk, err := tokenizer.LoadGGUF(path)
 	if err != nil {

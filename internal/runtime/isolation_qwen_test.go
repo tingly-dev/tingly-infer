@@ -2,12 +2,12 @@ package runtime
 
 import (
 	"errors"
-	"os"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestIsolatedQwen compares in-process and isolated llama.cpp on real
@@ -15,9 +15,9 @@ import (
 // the caller, KV session reuse inside the worker, and recovery after the
 // worker is killed mid-stream.
 func TestIsolatedQwen(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
 	base := CPUOptions{Backend: "llama", Library: lib, Context: 1024, Sessions: 1}
 	local, err := Open(path, base)

@@ -37,6 +37,11 @@ inside the repository (it walks up to the directory holding `go.mod` and
 `vet`, `cross`, `test`, `eval`. It keeps going after a failure and ends with a
 per-check summary.
 
+Every `go` command runs with `TINGLY_TEST_ASSETS=env`, so live tests only see
+assets named by explicit environment variables (`TINGLY_QWEN`, `YZMA_LIB`, ...)
+and not the models and runtimes this machine has cached. Run the live tests
+with `task live:test` instead (see `.design/setup.md`, "真实模型测试").
+
 Flags:
 
 - `--verbose` (or `-v`) streams each command's output instead of showing it

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
@@ -41,9 +41,9 @@ func closingPhraseTokens(t *testing.T, m *Runtime) int {
 func TestThinkingBudgetLive(t *testing.T) {
 	for _, key := range []string{"TINGLY_QWEN", "TINGLY_QWEN3", "TINGLY_QWEN35"} {
 		t.Run(key, func(t *testing.T) {
-			path := os.Getenv(key)
+			path := testassets.Getenv(key)
 			if path == "" {
-				t.Skip("set " + key)
+				testassets.Skip(t, "set "+key)
 			}
 			m := openLlama(t, path, CPUOptions{})
 			defer m.Close()
@@ -112,9 +112,9 @@ func TestThinkingBudgetLive(t *testing.T) {
 //
 //	TINGLY_QWEN3=/path/Qwen3-0.6B-Q8_0.gguf go test -count=1 -v -run TestThinkingBlocksLive ./internal/runtime
 func TestThinkingBlocksLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN3")
+	path := testassets.Getenv("TINGLY_QWEN3")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN3 to the official Qwen3-0.6B Q8_0 checkpoint")
+		testassets.Skip(t, "set TINGLY_QWEN3 to the official Qwen3-0.6B Q8_0 checkpoint")
 	}
 	m := openLlama(t, path, CPUOptions{})
 	defer m.Close()
@@ -425,9 +425,9 @@ func windowNotIn(s, avoid string, n, from int) string {
 //	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13368/linux-amd64-cpu \
 //	go test -count=1 -v -run TestCacheControlLive ./internal/runtime
 func TestCacheControlLive(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+		testassets.Skip(t, "set TINGLY_QWEN")
 	}
 	cacheControlLive(t, path, CPUOptions{PrefixSlots: 2})
 }

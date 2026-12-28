@@ -98,7 +98,7 @@ tingly-infer setup --profile auto --dry-run         # 探测 GPU Profile，打�
 - 安装目录来自 `--dir`、`TINGLY_INFER_DIR` 或 `~/.tingly-infer`。`service.yaml` 里的模型路径相对配置文件，运行时库写绝对路径，因此可以在任意工作目录启动。
 - `--endpoint` 只影响本次下载；不写进配置。下载失败的错误会点名 `HF_ENDPOINT`、`HF_HUB_CACHE` 和 `--offline` 三个补救方向。
 - 已有且摘要一致的文件视为“present”，不会重新下载；摘要不一致时报错并要求先移走文件，绝不覆盖。第二次运行只做校验，不联网。
-- 已有且内容相同的 `service.yaml` 保留；内容不同则报错，避免覆盖手工修改。
+- 已有且内容相同的 `service.yaml` 保留；内容不同则报错，避免覆盖手工修改。`--no-config` 只拉模型和运行库，不写也不比较 `service.yaml`、不运行 `plan`，用于在同一目录追加模型（`task live:fetch` 依赖它）。
 - 图像条目安装 stable-diffusion.cpp 运行时（支持矩阵见上表）并把绝对库目录写进 `image.library`；平台不受支持时警告并省略该字段。语音条目安装 whisper.cpp 运行时，不写 `service.yaml`、不运行 `plan`，打印带 `TINGLY_INFER_DIR` 与 `WHISPER_LIB` 的 `task whisper:transcribe` 命令；`--no-lib` 时打印警告。
 - `mlx` 条目（darwin/arm64）安装 MLX 运行时与模型目录，但不写 `service.yaml`：服务配置还没有选择 mlx 后端的字段，写出的配置会把 GGUF 路径指向 safetensors 文件。命令打印警告，说明 MLX 经 Go API（`setup.Ensure` → `Result.ModelConfig` → `infer.NewManager`）服务。
 - `--profile` 默认取构建时的 Profile（Taskfile 的 `PROFILE`，普通构建为 `cpu`），`auto` 交给 `setup` 探测。GPU Profile 时头部多一行 `gpu`，JSON 多一个 `device` 对象（profile、detected、devices、level、placement、verdict、summary）；装了 GPU llama 运行库时 `service.yaml` 的 `runtime` 写入与 `Result.ModelConfig` 相同的 `offloadLayers`（cuda/amd `-1`，metal `-2`）。
@@ -180,6 +180,41 @@ res2, err := m.Chat(ctx, "tingly-infer-mlx", msgs, opts, emit)
 - 每个实例只持有一个 KV：要求 `Parallel=1`、`Sessions=0`、`PrefixSlots=0`、不批处理；并发用 `Replicas`（每个副本各加载一份权重）。`CPUOptions.MLXDevice` 取 `gpu`（默认，Metal）或 `cpu`。
 - MLX 运行时安装时 `libmlxc.dylib` 从固定 mlx-c 提交构建（需要 Xcode 命令行工具与 cmake），或通过 `Options.MLX.MlxC` 指定预构建文件。
 
+## 真实模型测试（live tests）
+
+live 测试默认使用 `setup` 的结果，不需要任何环境变量（2026-12-28 决策：用户要求“都用默认 hf cache，不要特殊指定”）。`internal/testassets` 按下列顺序解析每个资源，绝不下载：
+
+1. 历来的环境变量（`TINGLY_QWEN`、`YZMA_LIB`、`MLX_GO_MODELS` 等），设置即优先；
+2. 模型：目录条目的固定文件，先查 `<TINGLY_INFER_DIR|~/.tingly-infer>/models/<短名>/<dest>`，再按固定 revision 离线查默认 HF 缓存（`HF_HUB_CACHE`、`HF_HOME/hub`、`XDG_CACHE_HOME/huggingface/hub`、`~/.cache/huggingface/hub`），字节数须与目录一致；运行库：仓库 `lib/`（`task llama:fetch` 等），再查 `~/.tingly-infer/lib`（`setup`），按主机 Profile 顺序（Apple Silicon 为 metal、cpu；其余为 cpu、cuda、amd、vulkan），llama.cpp 目录还要通过 `llamapack.Verify`；
+3. 都没有时 `testassets.Skip` 跳过，并为消息中每个缺失变量给出目录名与 `tingly-infer setup --model <名>` 命令。
+
+| 变量 | 默认来源 |
+|---|---|
+| `TINGLY_QWEN`、`TINGLY_MODEL`、`LLAMART_MODEL` | `qwen2.5-0.5b` |
+| `TINGLY_QWEN3` | `qwen3-0.6b` |
+| `TINGLY_SMOL` | `smollm2-135m` |
+| `TINGLY_EMBED` | `bge-small` |
+| `TINGLY_VLM` / `TINGLY_MMPROJ` | `smolvlm-256m` 权重 / projector |
+| `TINGLY_AUDIO` / `TINGLY_AUDIO_MMPROJ` | `lfm2-audio` 权重 / projector |
+| `TINGLY_SD_MODEL` | `sd-turbo` |
+| `WHISPER_MODEL` | `whisper-small` |
+| `TINGLY_GGUF_FILES` | 以上能解析到的全部 GGUF |
+| `YZMA_LIB`、`LLAMA_LIB` | `lib/b13368/<os>-<arch>-<profile>`，再 `~/.tingly-infer/lib/...`；两者任一显式设置都优先 |
+| `WHISPER_LIB`、`TINGLY_SD_LIB` | `lib/whisper/...`、`lib/sdcpp/...`，再 `~/.tingly-infer/lib/...` |
+| `MLX_LIB` | `lib/mlx/0.32.5/darwin-arm64/libmlxc.dylib`（`task mlx:fetch`），再 `~/.tingly-infer/lib/mlx/...` |
+| `MLX_GO_MODELS` | 第一个含目录 MLX 快照的默认 HF 缓存根 |
+
+没有目录条目、仍只认环境变量的：`TINGLY_QWEN_Q4`、`TINGLY_SMOL_Q4`、`TINGLY_QWEN35`、`TINGLY_LORA`（本地转换的适配器）、`TINGLY_INKLING`、`TINGLY_HY_MT`、`TINGLY_COMPLETION`、`TINGLY_WHISPER_MODEL`（asrbench 自己按目录名解析）、`MLX_PERF_*`、`MLX_ORACLE_*`，以及重型基准的开关（`TINGLY_ASR_LIVE`、`TINGLY_EVALPERF_LIVE`、`TINGLY_LIMIT_LIVE`、`TINGLY_STRESS`、`TINGLY_BATCH_LOAD`）。`catalog/mlx_test.go` 属于 `catalog` 包自身，不能导入 `testassets`（循环依赖），仍只认 `MLX_GO_MODELS`。
+
+`TestAutoMetalPrefix` 在 darwin/arm64 上默认运行（`TINGLY_TEST_METAL=0` 关闭），其他平台要 `TINGLY_TEST_METAL=1`。
+
+```sh
+task live:fetch            # setup --no-config 拉 qwen2.5-0.5b qwen3-0.6b smollm2-135m bge-small smolvlm-256m（PROFILE=auto）；Apple Silicon 另拉 mlx-* 并 task mlx:fetch
+task live:test             # 零环境变量跑 live 测试；PKGS=、RUN=、TIMEOUT= 可覆盖
+```
+
+`script/check` 给子命令设置 `TINGLY_TEST_ASSETS=env`：快速检查里的 `go test ./...` 只认显式环境变量，不因本机缓存了模型就跑 live 测试，结果与 CI 一致。
+
 ## 验证
 
 - `go test ./setup`：平台解析矩阵（llama/whisper/sdcpp/mlx 的支持目标、版本与相对目录）；模型计划与 RAM 警告；假 HF Hub 上的下载、字节进度、摘要不符、已有文件不覆盖、离线缓存命中/缺失、取消后 Range 续传；假运行库归档与 `EnsureRuntime`、修复与 `NoRepair`；`Doctor` 的 present/missing/mismatch/invalid/outdated/unsupported；`Remove` 只删受管资源与路径逃逸拒绝；`Result.ModelConfig` 的文本/视觉/语音/图像/MLX 分支；`mlx_test.go` 用合成 MLX 目录（`internal/model/mlxfixture`）覆盖 MLX 计划的运行时矩阵、假 Hub 上的目录安装与幂等、`ModelConfig` 的 mlx 配置和 Doctor 对不可服务目录的报错；`example_test.go` 的目录名 → Ensure → ModelConfig/Manager 示例。
@@ -187,4 +222,5 @@ res2, err := m.Chat(ctx, "tingly-infer-mlx", msgs, opts, emit)
 - `go test ./internal/llamapack ./internal/whisperpack ./internal/sdcpppack ./internal/mlxpack`：清单、解包、符号链接、收据、修复与缓存。
 - `go test ./hfcache ./internal/modelfetch`：`OnBytes` 字节进度、原有续传/并发/离线/镜像测试。
 - `go test ./cmd/tingly-infer`：`setup` 用内存 Hub 和临时目录跑两遍，证明第二次零下载、零网络、配置不变；`--dry-run` 不下载、不安装、不写盘并输出 RAM 指引；`plan` 与 `doctor` 的 RAM 指引、分级、JSON 与无配置路径。
+- `go test ./internal/testassets`：临时 HF 缓存与安装目录上的解析顺序（字节数不符不认、安装目录优先、环境变量优先、`TINGLY_TEST_ASSETS=env`）、每个变量都对应目录里的固定文件、跳过提示只匹配完整变量名。
 - 主机实测：`CGO_ENABLED=0 go run ./script/check all` 与 darwin/windows 交叉构建；Linux 上以全新目录 `Ensure` `qwen2.5-0.5b` + llama.cpp `b13368` 后 `infer.Open` 完成一次 chat（结果见 HISTORY.md）。

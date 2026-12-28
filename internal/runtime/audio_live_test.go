@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestAudioLive asks a small speech model to identify the publisher named in
@@ -23,9 +24,9 @@ import (
 //	YZMA_LIB=lib/b13368/linux-amd64-cpu \
 //	go test ./internal/runtime -run TestAudioLive -v
 func TestAudioLive(t *testing.T) {
-	weights, projector, lib := os.Getenv("TINGLY_AUDIO"), os.Getenv("TINGLY_AUDIO_MMPROJ"), os.Getenv("YZMA_LIB")
+	weights, projector, lib := testassets.Getenv("TINGLY_AUDIO"), testassets.Getenv("TINGLY_AUDIO_MMPROJ"), testassets.Getenv("YZMA_LIB")
 	if weights == "" || projector == "" || lib == "" {
-		t.Skip("set TINGLY_AUDIO, TINGLY_AUDIO_MMPROJ and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_AUDIO, TINGLY_AUDIO_MMPROJ and YZMA_LIB")
 	}
 	m, err := Open(weights, CPUOptions{Backend: "llama", Library: lib, MMProj: projector, Context: 2048})
 	if err != nil {
@@ -97,9 +98,9 @@ func TestAudioLive(t *testing.T) {
 // TestAudioLiveRejectsWrongModality proves a text-only model does not accept
 // audio on the same path.
 func TestAudioLiveRejectsWrongModality(t *testing.T) {
-	weights, lib := os.Getenv("TINGLY_MODEL"), os.Getenv("YZMA_LIB")
+	weights, lib := testassets.Getenv("TINGLY_MODEL"), testassets.Getenv("YZMA_LIB")
 	if weights == "" || lib == "" {
-		t.Skip("set TINGLY_MODEL and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_MODEL and YZMA_LIB")
 	}
 	m, err := Open(weights, CPUOptions{Backend: "llama", Library: lib, Context: 1024})
 	if err != nil {

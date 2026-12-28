@@ -9,14 +9,16 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // realImage builds the SD-Turbo image descriptor used by the real tests.
 func realImage(t *testing.T) (*ImageModel, int64) {
 	t.Helper()
-	lib, model := os.Getenv("TINGLY_SD_LIB"), os.Getenv("TINGLY_SD_MODEL")
+	lib, model := testassets.Getenv("TINGLY_SD_LIB"), testassets.Getenv("TINGLY_SD_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set TINGLY_SD_LIB and TINGLY_SD_MODEL")
+		testassets.Skip(t, "set TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	return &ImageModel{
 		Diffusion: model, Library: lib, Threads: 16,
@@ -149,9 +151,9 @@ func TestRealImagePreloadWarmup(t *testing.T) {
 // TestRealImageBadComponent proves a broken component fails at load time, not
 // on the first request, and reports a failed probe. It needs only the library.
 func TestRealImageBadComponent(t *testing.T) {
-	lib := os.Getenv("TINGLY_SD_LIB")
+	lib := testassets.Getenv("TINGLY_SD_LIB")
 	if lib == "" {
-		t.Skip("set TINGLY_SD_LIB")
+		testassets.Skip(t, "set TINGLY_SD_LIB")
 	}
 	bad := filepath.Join(t.TempDir(), "bad.gguf")
 	if err := os.WriteFile(bad, []byte("not a model"), 0o600); err != nil {

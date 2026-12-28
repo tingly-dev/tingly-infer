@@ -1,10 +1,10 @@
 package runtime
 
 import (
-	"os"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestStrictBackend: only llama.cpp and MLX remain. The GoInfer names
@@ -30,7 +30,7 @@ func TestStrictBackend(t *testing.T) {
 // no pure-Go engine, so they skip without YZMA_LIB.
 func openLlama(tb testing.TB, path string, o CPUOptions) *Runtime {
 	tb.Helper()
-	lib := os.Getenv("YZMA_LIB")
+	lib := testassets.Getenv("YZMA_LIB")
 	if lib == "" {
 		tb.Skip("set YZMA_LIB to the llama.cpp directory")
 	}

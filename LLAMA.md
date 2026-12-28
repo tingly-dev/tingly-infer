@@ -153,26 +153,23 @@ CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkLlamaChat$' -benchtime=5x ./in
 llama.cpp 通过自持 `llama` 绑定加载支持 Metal 的 macOS arm64 库。将 YZMA_LIB 指向可信的 b13368 发行包内包含 libllama.dylib 的目录，保留配套 GGML 动态库与 Metal 资源。
 Metal 由所选动态库提供，不需要 `-tags metal`，`-backend` 保持 auto 或 llama。
 
-在 Mac 上设置好 YZMA_LIB 和 TINGLY_QWEN，进入 Infer 仓库根目录执行以下命令。
+在 Infer 仓库根目录执行以下命令，不需要设置环境变量：`task llama:fetch` 把 Metal 库装到 `lib/b13368/darwin-arm64-metal`，`task live:fetch` 用 `tingly-infer setup` 把测试模型拉进默认 HF 缓存和 `~/.tingly-infer/models/`，live 测试经 `internal/testassets` 自动找到它们（见[真实模型测试](.design/setup.md#真实模型测试live-tests)）。
 
 ```sh
-CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
-./tingly-infer -lib "$YZMA_LIB" -list-devices
+task llama:fetch && task llama:check
+task live:fetch
+CGO_ENABLED=0 go run ./cmd/tingly-infer -lib auto -list-devices
+CGO_ENABLED=0 go test -count=1 -v -run '^TestAutoMetalPrefix$' ./internal/runtime
 ```
 
 b13368 的 Metal 后端注册名为 MTL。复制第一列实际设备名，例如 MTL0。使用 Task 时运行 `task llama:check TARGET=mac`，默认自动选择，无需手填设备名。
 
 ```sh
-export TINGLY_INFER_DEVICES=MTL0
-export TINGLY_INFER_OFFLOAD_LAYERS=-1
-export TINGLY_INFER_MODEL="$TINGLY_QWEN"
-export TINGLY_INFER_LIB="$YZMA_LIB"
-CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaDeviceCheckpoint$' ./internal/runtime
-./tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
-  -devices "$TINGLY_INFER_DEVICES" -offload-layers "$TINGLY_INFER_OFFLOAD_LAYERS"
+TINGLY_INFER_DEVICES=MTL0 CGO_ENABLED=0 go test -count=1 -v -run '^TestLlamaDeviceCheckpoint$' ./internal/runtime
+CGO_ENABLED=0 go run ./cmd/tingly-infer -model ~/.tingly-infer/models/qwen2.5-0.5b/model.gguf -devices MTL0 -offload-layers -1
 ```
 
-TB 原生模式可直接沿用上述四个 TINGLY_INFER 环境变量，按 [原生接入](NATIVE.md) 注册并启动，无需启动独立进程。
+TB 原生模式可设置 TINGLY_INFER_DEVICES、TINGLY_INFER_OFFLOAD_LAYERS、TINGLY_INFER_MODEL 和 TINGLY_INFER_LIB 四个环境变量，按 [原生接入](NATIVE.md) 注册并启动，无需启动独立进程。
 Apple Silicon 使用统一内存，设备枚举显示的内存值不能视为独占显存。验证时检查 llama.cpp 的 Metal 初始化、实际卸载层数和活动监视器的 GPU 历史记录。
 当前已用 CGO_ENABLED=0 交叉编译 darwin/arm64 的 Infer 命令与测试程序，Metal 真机推理待验证。
 

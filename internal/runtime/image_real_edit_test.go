@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealImageManagerEdit runs the img2img and inpainting paths end to end
@@ -18,9 +20,9 @@ import (
 // TINGLY_SD_LIB and TINGLY_SD_MODEL; TINGLY_SD_EDIT_DIR optionally keeps the
 // three PNGs.
 func TestRealImageManagerEdit(t *testing.T) {
-	lib, model := os.Getenv("TINGLY_SD_LIB"), os.Getenv("TINGLY_SD_MODEL")
+	lib, model := testassets.Getenv("TINGLY_SD_LIB"), testassets.Getenv("TINGLY_SD_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set TINGLY_SD_LIB and TINGLY_SD_MODEL")
+		testassets.Skip(t, "set TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	cfg := ModelConfig{
 		ID: "sd-turbo",

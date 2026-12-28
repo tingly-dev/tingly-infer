@@ -15,6 +15,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	tpl "github.com/tingly-dev/tingly-infer/internal/template"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
@@ -199,14 +200,7 @@ func readTokenJSON(t *testing.T, path string, dst any) {
 	}
 }
 
-func firstEnv(names ...string) string {
-	for _, name := range names {
-		if value := os.Getenv(name); value != "" {
-			return value
-		}
-	}
-	return ""
-}
+func firstEnv(names ...string) string { return testassets.First(names...) }
 
 // decodeWindow shows the reference text around a mismatch. The reference ids
 // index the same vocabulary for every compared family.

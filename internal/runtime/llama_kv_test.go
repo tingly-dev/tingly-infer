@@ -3,20 +3,20 @@ package runtime
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 func llamaFixture(t *testing.T, o CPUOptions) *Runtime {
 	t.Helper()
 	o.Backend = "llama"
-	o.Library = os.Getenv("YZMA_LIB")
-	path := os.Getenv("TINGLY_QWEN")
+	o.Library = testassets.Getenv("YZMA_LIB")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if o.Library == "" || path == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN")
 	}
 	r, err := Open(path, o)
 	if err != nil {

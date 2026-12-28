@@ -9,6 +9,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
 
@@ -98,9 +99,9 @@ func TestVDeviceCalibrationPieces(t *testing.T) {
 // TestVDeviceModelCommands runs predict and calibrate end to end on a real
 // GGUF header.
 func TestVDeviceModelCommands(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
+	path := testassets.Getenv("TINGLY_QWEN")
 	if path == "" {
-		t.Skip("set TINGLY_QWEN to a GGUF (header only)")
+		testassets.Skip(t, "set TINGLY_QWEN to a GGUF (header only)")
 	}
 	var out bytes.Buffer
 	if err := runVDevice([]string{"predict", "4x-mac-studio-tb5", "-model", path, "-devices", "all"}, &out); err != nil || !strings.Contains(out.String(), "mac4/vdevice/mtl0") {

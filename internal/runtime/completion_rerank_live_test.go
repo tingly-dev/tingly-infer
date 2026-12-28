@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestCompletionRawLive compares the raw /v1/completions path with the
@@ -15,9 +16,9 @@ import (
 // fewer tokens (no chat template) and echo the prompt verbatim. Set
 // TINGLY_COMPLETION to a small instruct GGUF and YZMA_LIB to llama.cpp.
 func TestCompletionRawLive(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_COMPLETION")
+	lib, path := testassets.Getenv("YZMA_LIB"), os.Getenv("TINGLY_COMPLETION")
 	if lib == "" || path == "" {
-		t.Skip("set TINGLY_COMPLETION and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_COMPLETION and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
 	if err != nil {
@@ -69,9 +70,9 @@ func TestCompletionRawLive(t *testing.T) {
 // TestRerankLive ranks documents with the embedding-backed /v1/rerank route.
 // Set TINGLY_EMBED to bge-small (or similar) and YZMA_LIB to llama.cpp.
 func TestRerankLive(t *testing.T) {
-	lib, path := os.Getenv("YZMA_LIB"), os.Getenv("TINGLY_EMBED")
+	lib, path := testassets.Getenv("YZMA_LIB"), testassets.Getenv("TINGLY_EMBED")
 	if lib == "" || path == "" {
-		t.Skip("set TINGLY_EMBED and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_EMBED and YZMA_LIB")
 	}
 	r, err := Open(path, CPUOptions{Backend: "llama", Library: lib, Context: 512})
 	if err != nil {

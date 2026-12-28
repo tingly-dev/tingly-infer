@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestRealImageManager runs SD-Turbo through the Manager on CPU: the model
@@ -16,9 +18,9 @@ import (
 // library file) and TINGLY_SD_MODEL a single-file checkpoint. TINGLY_SD_OUT
 // optionally keeps the PNG.
 func TestRealImageManager(t *testing.T) {
-	lib, model := os.Getenv("TINGLY_SD_LIB"), os.Getenv("TINGLY_SD_MODEL")
+	lib, model := testassets.Getenv("TINGLY_SD_LIB"), testassets.Getenv("TINGLY_SD_MODEL")
 	if lib == "" || model == "" {
-		t.Skip("set TINGLY_SD_LIB and TINGLY_SD_MODEL")
+		testassets.Skip(t, "set TINGLY_SD_LIB and TINGLY_SD_MODEL")
 	}
 	cfg := ModelConfig{
 		ID: "sd-turbo",

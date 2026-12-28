@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestLiveMeasurement runs the full measurement path against a real model.
@@ -18,7 +20,7 @@ func TestLiveMeasurement(t *testing.T) {
 	}
 	model := os.Getenv("TINGLY_EVALPERF_MODEL")
 	if model == "" {
-		model = os.Getenv("TINGLY_QWEN")
+		model = testassets.Getenv("TINGLY_QWEN")
 	}
 	if model == "" {
 		model = ".local/qwen.gguf"
@@ -28,9 +30,9 @@ func TestLiveMeasurement(t *testing.T) {
 	}
 	opts := DefaultOptions()
 	opts.Model = model
-	lib := os.Getenv("LLAMA_LIB")
+	lib := testassets.Getenv("LLAMA_LIB")
 	if lib == "" {
-		t.Skip("set LLAMA_LIB to a llama.cpp library directory (there is no pure-Go engine)")
+		testassets.Skip(t, "set LLAMA_LIB to a llama.cpp library directory (there is no pure-Go engine)")
 	}
 	opts.Engine = EngineLlama
 	opts.Library = lib

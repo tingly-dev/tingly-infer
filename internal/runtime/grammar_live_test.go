@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 )
 
 // TestLlamaToolGrammarReliability compares the same forced tool_choice with
@@ -17,9 +17,9 @@ import (
 // enum, integer hours, boolean alerts) and correct when the values match the
 // prompt. The host is shared, so this records reliability, not latency.
 func TestLlamaToolGrammarReliability(t *testing.T) {
-	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
-		t.Skip("set TINGLY_QWEN and YZMA_LIB")
+		testassets.Skip(t, "set TINGLY_QWEN and YZMA_LIB")
 	}
 
 	var tools []contracts.Tool

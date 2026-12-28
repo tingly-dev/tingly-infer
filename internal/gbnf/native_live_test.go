@@ -2,10 +2,10 @@ package gbnf_test
 
 import (
 	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/gbnf"
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/llama"
 )
 
@@ -13,13 +13,13 @@ import (
 // GBNF parser, so the native path accepts what the Go engine runs. It needs
 // YZMA_LIB (or LLAMA_LIB) and TINGLY_QWEN.
 func TestNativeGrammarCompiles(t *testing.T) {
-	libPath := os.Getenv("LLAMA_LIB")
+	libPath := testassets.Getenv("LLAMA_LIB")
 	if libPath == "" {
-		libPath = os.Getenv("YZMA_LIB")
+		libPath = testassets.Getenv("YZMA_LIB")
 	}
-	modelPath := os.Getenv("TINGLY_QWEN")
+	modelPath := testassets.Getenv("TINGLY_QWEN")
 	if libPath == "" || modelPath == "" {
-		t.Skip("set YZMA_LIB and TINGLY_QWEN to run")
+		testassets.Skip(t, "set YZMA_LIB and TINGLY_QWEN to run")
 	}
 	lib, err := llama.New(llama.Options{LibraryPath: libPath})
 	if err != nil {

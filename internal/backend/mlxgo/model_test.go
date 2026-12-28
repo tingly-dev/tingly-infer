@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tingly-dev/tingly-infer/internal/testassets"
 	"github.com/tingly-dev/tingly-infer/mlx"
 	"github.com/tingly-dev/tingly-infer/mlx/graph/oracle"
 	"github.com/tingly-dev/tingly-infer/mlx/plan"
@@ -30,9 +31,9 @@ var (
 
 func openLib(t *testing.T) *mlx.Library {
 	t.Helper()
-	path := os.Getenv("MLX_LIB")
+	path := testassets.Getenv("MLX_LIB")
 	if path == "" {
-		t.Skip("MLX_LIB is not set; skipping MLX graph parity")
+		testassets.Skip(t, "MLX_LIB is not set; skipping MLX graph parity")
 	}
 	libOnce.Do(func() { lib, libErr = mlx.Open(path) })
 	if libErr != nil {
@@ -76,9 +77,9 @@ func modelDir(root, repo, revision string) (string, error) {
 }
 
 func TestParity(t *testing.T) {
-	root := os.Getenv("MLX_GO_MODELS")
+	root := testassets.Getenv("MLX_GO_MODELS")
 	if root == "" {
-		t.Skip("MLX_GO_MODELS is not set; set it to the HF cache root holding the reference models")
+		testassets.Skip(t, "MLX_GO_MODELS is not set; set it to the HF cache root holding the reference models")
 	}
 	files, err := filepath.Glob(filepath.Join(refDir(), "*.json"))
 	if err != nil || len(files) == 0 {
@@ -118,9 +119,9 @@ func TestParity(t *testing.T) {
 // TestThroughput records prefill and decode speed on the host running it. It
 // makes no performance claim; run it manually with -v to see the numbers.
 func TestThroughput(t *testing.T) {
-	root := os.Getenv("MLX_GO_MODELS")
+	root := testassets.Getenv("MLX_GO_MODELS")
 	if root == "" {
-		t.Skip("MLX_GO_MODELS is not set")
+		testassets.Skip(t, "MLX_GO_MODELS is not set")
 	}
 	repo := os.Getenv("MLX_GO_THROUGHPUT_MODEL")
 	if repo == "" {
