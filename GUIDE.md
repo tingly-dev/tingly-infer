@@ -1231,7 +1231,7 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 ./tingly-infer pull --config config/local.yaml --model qwen --offline
 ```
 
-仓库内也可用 `task validate CONFIG=config/qwen-0.5b.yaml`（`STRICT=1` 加严）和 `task pull CONFIG=config/qwen-0.5b.yaml MODEL=qwen DRY_RUN=1 OFFLINE=1`。`MODEL` 只作为可选的模型 ID 过滤：未设置时 `pull` 不会转发 `--model`，也不会采用 TINGLY_QWEN 或默认权重路径；其他任务未设置 `MODEL` 时仍按 TINGLY_QWEN、`.local/qwen.gguf` 的顺序回退。
+仓库内也可用 `task validate:config CONFIG=config/qwen-0.5b.yaml`（`STRICT=1` 加严）和 `task pull CONFIG=config/qwen-0.5b.yaml MODEL=qwen DRY_RUN=1 OFFLINE=1`。`MODEL` 只作为可选的模型 ID 过滤：未设置时 `pull` 不会转发 `--model`，也不会采用 TINGLY_QWEN 或默认权重路径；其他任务未设置 `MODEL` 时仍按 TINGLY_QWEN、`.local/qwen.gguf` 的顺序回退。
 
 `validate` 输出服务级设置、每个模型的路径、GGUF 元数据与摘要、生命周期、放置与副本，最后给出 `summary: N model(s), N error(s), N warning(s)` 并以非零退出表示失败。它先按启动逻辑解析配置，再用 `runtime.ValidateModel` 执行与加载实例相同的选项解析（后端、KV、并发、会话、策略、offload 与放置），因此服务启动时会拒绝的选项组合也会在这里报错。它还校验服务端口、超时、排空期限、并发与队列、显存预算成对取值且需要 GPU 放置、reload.wait、routing 非负、副本数量与 placement 数量一致、KV 类型、隔离模式，以及 weights、mmproj、LoRA、生图组件的存在、大小与 SHA-256。声明了 `source` 时还会把磁盘摘要与 source 的 sha256/size 对照。缺少本机库或设备只算警告，因为同一份配置可能先在其他主机上检查；`--strict` 把它们当成错误，适合 CI。
 

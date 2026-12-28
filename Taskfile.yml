@@ -154,6 +154,24 @@ tasks:
         {{if or (not .CONFIG) (ne .LIB "auto")}}-lib "$INFER_LIB"{{end}} {{.CLI_ARGS}}
 
   validate:
+    desc: Validate this machine end to end and write validate-out/validate-report.<host>.<commit>.md/.json (PROFILE=auto|mac-metal|linux-cpu|linux-cuda|linux-vulkan|windows-cpu|windows-cuda|vdevice, QUICK=1, STEPS=a,b, FETCH=0; --list shows the plan)
+    aliases: [validate:mac, validate:linux, validate:windows]
+    cmds:
+      - >-
+        GOOS= GOARCH= CGO_ENABLED=0 go run ./script/validate
+        --profile "{{.PROFILE | default "auto"}}"
+        {{if and .QUICK (ne .QUICK "0")}}--quick{{end}}
+        {{if .STEPS}}--steps "{{.STEPS}}"{{end}}
+        {{if eq (.FETCH | default "1") "0"}}--fetch=false{{end}}
+        {{.CLI_ARGS}}
+
+  validate:vdevice:
+    desc: Simulated validation run (no GPU or native library); same report as task validate
+    cmds:
+      - task: validate
+        vars: {PROFILE: vdevice, QUICK: '{{.QUICK}}', STEPS: '{{.STEPS}}', FETCH: '{{.FETCH}}'}
+
+  validate:config:
     desc: Check CONFIG before serving; STRICT=1 also fails on warnings
     vars: *platform
     preconditions:

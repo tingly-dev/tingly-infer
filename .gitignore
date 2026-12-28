@@ -14,3 +14,6 @@
 __pycache__/
 *.pyc
 /dist/
+
+# script/validate reports, logs and binaries
+/validate-out/

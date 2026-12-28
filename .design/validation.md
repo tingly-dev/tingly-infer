@@ -1,0 +1,75 @@
+# 平台验证（`task validate`）
+
+> 2026-12-28 决策。用户在 Mac 上验证 v0.3.0 时说："测试结果都不在文件里啊，不方便发送呢"，随后又要求"其他平台模式也可以加一组"。本文记录一条命令、多套平台预设、单一报告文件的设计。
+
+## 问题
+
+原来的验证清单有十几条命令，结果分散在终端里。用户只能自己复制粘贴，回传的内容不完整，也看不出机器信息、提交号和运行库版本。不同硬件（Metal、CUDA 多卡、Vulkan、Windows、纯模拟）的检查项也不一样，原来只有 Mac 有一份手写清单，多卡验证另有一份手工清单（multi-gpu-validation，未入库；多卡设计见 [multi-gpu.md](multi-gpu.md)）。
+
+## 选择
+
+`script/validate` 是一个 Go 程序（入口为 `task validate`，别名 `validate:mac`、`validate:linux`、`validate:windows`、`validate:vdevice`）：
+
+- **只用 Go，不依赖 shell 逻辑**：macOS、Linux、Windows 都能跑。子命令只有 `go build`、`go test`、`go run ./script/...` 和刚构建的 `tingly-infer` 二进制。二进制的 `main.deviceProfile` 按预设注入，所以 `-lib auto` 会找到 metal、cuda 等对应的包。
+- **预设**：按 GOOS 和 `setup.DetectHost` 探测到的 Profile 自动选择，也可以用 `--profile`/`PROFILE=` 指定。
+
+  | 预设 | llama.cpp Profile | eval 引擎 | 额外内容 | vdevice 对照 |
+  |---|---|---|---|---|
+  | `mac-metal` | metal | metal | Metal 冒烟（`TestAutoMetalPrefix`）、MLX 拉取/`mlx:check`/MLX 测试/MLX 基准，serve `-offload-layers -2` | `mac-m2max-32g`，calibrate `-device MTL0` |
+  | `linux-cpu` | cpu | llama | — | `cpu-laptop-16g` |
+  | `linux-cuda` | cuda | llama（`--profile cuda`） | ≥2 卡：layer/row/tensor 切分、`plan -split-mode auto`；≥1 卡：KV 放主机内存、部分卸载（12 层） | `rtx4060-8g-32g`，calibrate `-device CUDA0` |
+  | `linux-vulkan` | amd（Vulkan 构建） | llama（`--profile amd`） | 同 linux-cuda | 无对应内置 profile，predict/calibrate 记为 skip |
+  | `windows-cpu` / `windows-cuda` | cpu / cuda | llama | windows-cuda 同 linux-cuda | 同 linux |
+  | `vdevice` | —（`-lib none`） | — | 在 `2x-rtx4090-pcie4` 上跑 serve 和全部多卡切分，`eval-perf -vdevice`，对四个内置 profile 做 predict | `2x-rtx4090-pcie4` |
+
+  MoE 专家放 CPU 这一项总是记为 skip：catalog 里没有 MoE 模型，需要按多卡验证文档 §5 用本地 GGUF 手工跑。
+- **步骤固定、按序执行，失败后继续**：
+
+  1. 构建；
+  2. `check all`；
+  3. `setup --dry-run --json` 自动探测，记录 Profile 和运行时；
+  4. `llama:fetch`；
+  5. `live:fetch`；
+  6. `-check-lib`；
+  7. `-list-devices`；
+  8. Metal 冒烟；
+  9. `live:test`；
+  10. 单元测试；
+  11. TB 路径冒烟（`TestTBPathSmokeLive`，在仓库内复现原来外部的 tb-path-smoke 程序）；
+  12. 服务冒烟；
+  13. 多卡项；
+  14. 质量 eval（`smoke,tools,text,json,thinking --compare`）；
+  15. 图像 eval；
+  16. 性能 eval；
+  17. `vdevice calibrate`；
+  18. MLX 三项；
+  19. `vdevice predict`。
+
+  每一步都记录命令、状态（pass/fail/skip）、退出码、耗时、关键行，失败时另记最后 40 行。不适用的步骤记为 skip 并写明原因。`go test` 的用例如果全部被跳过（例如缺少资源），整步记为 skip，原因取第一条跳过信息。
+- **服务冒烟**：在空闲端口启动服务子进程，等 `/healthz` 返回 200 后，先从 `/v1/models` 取模型 ID，再发 chat 和 `json_object` 两个请求（真实引擎必须返回合法 JSON；模拟引擎输出的是占位文本，不做校验），然后读 `/healthz` 里的 placement 并压缩成一行（如 `CUDA0 572 MiB + CUDA1 672 MiB, host 144 MiB, offload -1, split tensor`）。停止服务时，Unix 发 Interrupt，Windows 直接 Kill；30 秒内没退出就强杀，并把这一步记为失败。
+- **报告**：写到 `validate-out/validate-report.<host>.<commit>.md` 和 `.json`，`validate-out/` 已加入 gitignore。头部的指纹用统一的 `internal/artifact.Build` 生成（OS、CPU、内存、GPU），另外记录主机名、提交号（是否 dirty）、Go 版本、setup Profile 和设备、四个运行库的固定版本、testassets 解析到的资源路径（家目录写成 `~`）。顶部是总表：总体结论、每步状态，以及从 eval JSON 读出的通过率、从性能报告读出的解码 tok/s（中位数）和各步骤的 placement。完整日志放在 `validate-out/logs/<UTC 时间戳>/<step>.log`。
+- **选项**：
+  - `--quick`：跳过 `check all` 和所有 eval（质量、图像、性能、MLX 基准、calibrate）；
+  - `--steps a,b`：只跑这些步骤，支持前缀匹配，例如 `multigpu`；`build` 总会执行，因为后面的步骤要用它构建出的二进制；
+  - `--fetch=false`：不下载；
+  - `--list`：只打印预设和计划；
+  - `--out DIR`：指定报告目录。
+- **环境变量**：资源都经 `internal/testassets` 从默认 HF 缓存和 `~/.tingly-infer` 解析（见[真实模型测试](setup.md#真实模型测试live-tests)）。子进程环境会清掉 `GOOS`、`GOARCH` 和 `TINGLY_TEST_ASSETS`，并设置 `CGO_ENABLED=0`。
+- 原来检查服务配置的 `task validate CONFIG=...` 改名为 `task validate:config`。项目还在发布前阶段，允许破坏性改名。
+
+## 备选方案
+
+- **Shell 脚本或 Taskfile 串联**：Windows 上不可用，解析输出也脆弱，所以没有采用。
+- **每个平台各写一份清单**：信息仍然分散，回传也不统一，所以没有采用。
+- **在进程内调用 eval、setup 等 Go API**：可以少起子进程，但单步崩溃会拖垮整份报告，也和用户手工执行的命令不一致。最终选择子进程，并用同一份日志记录。
+
+## 代价
+
+- 在这台 Linux CPU 主机（80 线程，共享负载）上完整运行一次约 17 分钟，其中 live 测试 8m40s、图像 eval 5m31s（首次安装 sd.cpp 运行库）、质量 eval 1m11s、性能 eval 50s；`--quick` 省掉 eval 和 `check all`，约 10 分钟。
+- 多卡项用的是 qwen2.5-0.5b 这样的小模型：能验证切分路径、placement 和请求能跑通，但测不出大模型的显存压力。大模型和 MoE 仍按多卡验证文档手工跑。
+- `linux-vulkan` 没有对应的 vdevice 内置 profile，所以 predict 和 calibrate 记为 skip。
+
+## 验证
+
+- `go test ./script/validate`：用假的主机、命令执行和服务跑 darwin/arm64 的完整流程，断言 mac-metal 的步骤、metal eval、MLX 拉取、calibrate 的 `-device MTL0`、serve 的 `-offload-layers -2`、通过率和 tok/s 汇总以及 Markdown 内容；另外覆盖：某步失败后继续执行并记录尾部输出、`--quick`/`--fetch=false`、CUDA 双卡的切分参数、单卡跳过切分、预设探测表、用例全部跳过时整步记为 skip、placement 压缩、子进程环境清理。
+- 实机（2026-12-28，这台 Linux）：不设环境变量运行 `task validate`，自动选择 linux-cpu，结果 PASS，16 pass、11 skip（多卡项和 MLX 在这个预设下不适用）。eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8；解码 54.5 tok/s；calibrate 与 predict 都通过。`task validate PROFILE=vdevice` 结果 PASS，13 pass、14 skip：serve 和六项多卡切分都在 `2x-rtx4090-pcie4` 上通过，predict 四个 profile 分别为 1022.8、278.9、410.1、51.3 tok/s。

@@ -345,6 +345,26 @@ README 是入口，更深入的材料目前以中文维护：
 | [script/example/](script/example/README.md) | 可直接运行的示例，包括基于 llama.cpp 的 Qwen 与混元翻译。 |
 | [hfcache](hfcache/doc.go)、[llama](llama/doc.go)、[mlx](mlx/doc.go)、[sdcpp](sdcpp/doc.go)、[ggml](ggml/doc.go)、[limitread](limitread/doc.go) | 代码中的公共包文档。 |
 
+## 验证一台机器
+
+一条命令完成整机验证，并写出一份可直接发回的报告：
+
+```sh
+git pull && task validate
+```
+
+它按操作系统和 setup 探测到的 GPU Profile 自动选择预设，把运行库和 live 测试模型拉进默认 Hugging Face 缓存（无需环境变量），然后依次运行快速检查、live 测试、TB 路径冒烟、服务冒烟（chat、`json_object`、`/healthz` 放置）、与已提交基线对比的 eval、性能 eval 与 `vdevice calibrate`、`vdevice predict`。某一步失败后继续执行后面的步骤。报告写到 `validate-out/validate-report.<host>.<commit>.md`（另有同名 `.json`），完整日志在 `validate-out/logs/`。
+
+| 预设 | 内容 |
+|---|---|
+| `mac-metal` | Apple Silicon：Metal 冒烟、Metal eval、MLX 检查/测试/基准 |
+| `linux-cpu`、`windows-cpu` | CPU 构建与 eval |
+| `linux-cuda`、`windows-cuda` | CUDA 构建；两张及以上 GPU 时另测 layer/row/tensor 切分、自动切分计划、KV 放主机内存、部分卸载 |
+| `linux-vulkan` | AMD 等 Vulkan GPU（llama.cpp 的 `amd` 构建），同样的 GPU 检查 |
+| `vdevice` | 只用模拟硬件：在 vdevice profile 上跑服务、多卡切分与预测 |
+
+`PROFILE=<预设>` 覆盖自动探测，`QUICK=1` 跳过 `check all` 和 eval，`STEPS=serve,eval` 只跑指定步骤，`FETCH=0` 不下载，`task validate -- --list` 打印计划。详见 [.design/validation.md](.design/validation.md)。
+
 ## 参与开发
 
 ```sh

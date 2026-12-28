@@ -345,6 +345,26 @@ The README is the front door. Deeper material is maintained in Chinese today:
 | [script/example/](script/example/README.md) | Runnable examples, including Qwen and HY-MT translation on llama.cpp. |
 | [hfcache](hfcache/doc.go), [llama](llama/doc.go), [mlx](mlx/doc.go), [sdcpp](sdcpp/doc.go), [ggml](ggml/doc.go), [limitread](limitread/doc.go) | Public package documentation in the code. |
 
+## Validate a machine
+
+One command checks a machine end to end and writes a single report to send back:
+
+```sh
+git pull && task validate
+```
+
+It auto-detects a preset from the OS and the setup-detected GPU profile, fetches the runtime and the live-test models into the default Hugging Face cache (no environment variables), then runs the fast checks, live tests, a TB-path smoke, a serve smoke (chat, `json_object`, `/healthz` placement), the evals against the committed baselines, the performance eval with `vdevice calibrate`, and `vdevice predict`. Every step continues after a failure. The report is `validate-out/validate-report.<host>.<commit>.md` (with a `.json` twin); full step logs go to `validate-out/logs/`.
+
+| Preset | Runs |
+|---|---|
+| `mac-metal` | Apple Silicon: Metal smoke, Metal evals, MLX check/tests/benchmark |
+| `linux-cpu`, `windows-cpu` | CPU build and evals |
+| `linux-cuda`, `windows-cuda` | CUDA build; with two or more GPUs also layer/row/tensor split, automatic split plan, KV on host, partial offload |
+| `linux-vulkan` | AMD and other Vulkan GPUs (the `amd` llama.cpp build), same GPU checks |
+| `vdevice` | Simulated hardware only: serve, multi-GPU splits and predictions on vdevice profiles |
+
+`PROFILE=<preset>` overrides detection, `QUICK=1` skips `check all` and the evals, `STEPS=serve,eval` selects steps, `FETCH=0` skips downloads, and `task validate -- --list` prints the plan. See [.design/validation.md](.design/validation.md).
+
 ## Contributing
 
 ```sh
