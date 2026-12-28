@@ -225,6 +225,72 @@ func TestReasoningBudget_closingPhrase(t *testing.T) {
 	}
 }
 
+// byteLookup is an encLookup whose tokens also report their bytes; ids
+// missing from bytes decode to "x".
+type byteLookup struct {
+	encLookup
+	bytes map[int][]byte
+}
+
+func (l byteLookup) TokenBytes(id int) []byte {
+	if b, ok := l.bytes[id]; ok {
+		return b
+	}
+	return []byte("x")
+}
+
+func TestReasoningBudget_waitsForSplitCharacter(t *testing.T) {
+	tm := qwen3Template(t).WithThinking(ThinkOn).WithBudgetClose(BudgetClose{Default: "ok", Chinese: "好"})
+	hao := []byte("好") // e5 a5 bd
+	ids := byteLookup{encLookup{"<think>": 10, "</think>": 11}, map[int][]byte{
+		20: hao, 21: hao[:2], 22: hao[2:], 24: {0xf0},
+	}}
+	turns := []Turn{{Role: "user", Content: "你好"}}
+	logits := make([]float32, 32000)
+	step := func(b *ReasoningBudget, gen []int) int {
+		clear(logits)
+		if !b.Gate(gen) {
+			return -1
+		}
+		b.Process(gen, logits)
+		return forced(logits)
+	}
+	b := tm.NewReasoningBudgetFor(ids, turns, 2)
+	// "好" then the first two bytes of another "好": the limit falls inside a
+	// character, so nothing is forced until its last byte arrives.
+	if got := step(b, []int{10, 20, 21}); got != -1 {
+		t.Fatalf("forced %d in the middle of a character", got)
+	}
+	gen := []int{10, 20, 21, 22}
+	for _, want := range []int{1000 + '好', 11} {
+		got := step(b, gen)
+		if got != want {
+			t.Fatalf("forced %d, want %d (generated %v)", got, want, gen)
+		}
+		gen = append(gen, got)
+	}
+	// On a boundary the phrase starts at the limit.
+	if got := step(b, []int{10, 20, 20}); got != 1000+'好' {
+		t.Fatalf("boundary forced %d, want 好", got)
+	}
+	// A natural close while waiting disarms the budget.
+	if got := step(b, []int{10, 20, 21, 11}); got != -1 {
+		t.Fatalf("forced %d after a natural close", got)
+	}
+	// Malformed bytes that never complete stop the wait after utf8.UTFMax tokens.
+	stuck := []int{10, 20, 24, 24, 24, 24, 24}
+	if got := step(b, stuck[:6]); got != -1 {
+		t.Fatalf("forced %d before the wait cap", got)
+	}
+	if got := step(b, stuck); got != 1000+'好' {
+		t.Fatalf("capped wait forced %d, want 好", got)
+	}
+	// Without TokenBytes the budget forces at the limit.
+	if got := step(tm.NewReasoningBudgetFor(ids.encLookup, turns, 2), []int{10, 20, 21}); got != 1000+'好' {
+		t.Fatalf("no byte lookup forced %d, want 好", got)
+	}
+}
+
 func TestReasoningBudget_harmony(t *testing.T) {
 	ids := mapLookup{"<|channel|>": 5, "analysis": 35, "<|message|>": 8, "<|end|>": 7, "<|start|>": 6, "assistant": 73, "final": 17}
 	for _, mode := range []ThinkMode{ThinkAsIs, ThinkTemplate, ThinkOn, ThinkOff} {

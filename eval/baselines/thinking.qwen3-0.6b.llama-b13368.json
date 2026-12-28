@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "thinking",
   "model": "qwen3-0.6b",
-  "date": "2026-12-28T02:48:17Z",
+  "date": "2026-12-28T02:59:34Z",
   "summary": {
     "passed": 19,
     "failed": 1,
@@ -93,7 +93,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 5,
-      "duration_ms": 428,
+      "duration_ms": 397,
       "runs": 1
     },
     {
@@ -121,7 +121,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 2,
-      "duration_ms": 387,
+      "duration_ms": 333,
       "runs": 1
     },
     {
@@ -150,7 +150,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 20,
       "completion_tokens": 5,
-      "duration_ms": 904,
+      "duration_ms": 765,
       "runs": 2
     },
     {
@@ -178,7 +178,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 28,
       "completion_tokens": 12,
-      "duration_ms": 624,
+      "duration_ms": 548,
       "runs": 1
     },
     {
@@ -206,7 +206,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 27,
       "completion_tokens": 6,
-      "duration_ms": 462,
+      "duration_ms": 425,
       "runs": 1
     },
     {
@@ -234,7 +234,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 10,
-      "duration_ms": 492,
+      "duration_ms": 487,
       "runs": 1
     },
     {
@@ -262,7 +262,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 27,
-      "duration_ms": 830,
+      "duration_ms": 800,
       "runs": 1
     },
     {
@@ -291,7 +291,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 48,
-      "duration_ms": 1389,
+      "duration_ms": 1240,
       "runs": 1
     },
     {
@@ -320,7 +320,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 56,
-      "duration_ms": 1729,
+      "duration_ms": 1369,
       "runs": 1
     },
     {
@@ -349,7 +349,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 36,
-      "duration_ms": 1416,
+      "duration_ms": 973,
       "runs": 1
     },
     {
@@ -378,7 +378,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 50,
-      "duration_ms": 1871,
+      "duration_ms": 1257,
       "runs": 1
     },
     {
@@ -407,7 +407,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 58,
-      "duration_ms": 2010,
+      "duration_ms": 1723,
       "runs": 1
     },
     {
@@ -437,7 +437,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 68,
-      "duration_ms": 5948,
+      "duration_ms": 2008,
       "runs": 1
     },
     {
@@ -466,7 +466,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 13,
-      "duration_ms": 791,
+      "duration_ms": 641,
       "runs": 1
     },
     {
@@ -495,7 +495,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 48,
-      "duration_ms": 1988,
+      "duration_ms": 1570,
       "runs": 1
     },
     {
@@ -524,7 +524,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 49,
-      "duration_ms": 1842,
+      "duration_ms": 1539,
       "runs": 1
     },
     {
@@ -553,7 +553,7 @@
       "finish_reason": "length",
       "prompt_tokens": 18,
       "completion_tokens": 16,
-      "duration_ms": 855,
+      "duration_ms": 750,
       "runs": 1
     },
     {
@@ -600,7 +600,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 54,
-      "duration_ms": 1897,
+      "duration_ms": 1698,
       "runs": 1
     },
     {
@@ -629,7 +629,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 21,
       "completion_tokens": 56,
-      "duration_ms": 2075,
+      "duration_ms": 1684,
       "runs": 1
     }
   ],
@@ -640,7 +640,7 @@
     "quant": "Q8_0",
     "engine": "llama",
     "engine_version": "b13368",
-    "go_version": "go1.27.0",
+    "go_version": "go1.26.12",
     "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
     "config": {
       "backend": "llama",
@@ -660,19 +660,19 @@
       "ram_bytes": 265764175872,
       "gpu": "none",
       "loadavg_start": [
-        23.47,
-        31.46,
-        32.85
+        5.85,
+        12.48,
+        21.79
       ],
       "loadavg_end": [
-        23.47,
-        31.46,
-        32.85
+        5.85,
+        12.48,
+        21.79
       ]
     },
     "os": "linux/amd64",
     "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
     "arch": "amd64",
-    "date": "2026-12-28T02:48:17Z"
+    "date": "2026-12-28T02:59:34Z"
   }
 }

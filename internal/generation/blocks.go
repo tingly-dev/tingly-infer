@@ -101,6 +101,10 @@ func (t specialTokens) EncodeText(text string) ([]int, bool) {
 	return ids, true
 }
 
+// TokenBytes is the raw bytes id decodes to, so the budget can wait for a
+// split multi-byte character.
+func (t specialTokens) TokenBytes(id int) []byte { return t.m.Tokens.TokenText(id) }
+
 // thinkingBudget forces the end of reasoning after limit tokens, with the
 // family's closing phrase when maxTokens leaves room for it. It composes
 // with an existing logit processor.

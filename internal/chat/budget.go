@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"unicode"
+	"unicode/utf8"
 )
 
 // TokenLookup resolves a single-token string to its vocabulary id.
@@ -16,6 +17,15 @@ type TokenLookup interface {
 // it the budget forces the bare close token.
 type TextEncoder interface {
 	EncodeText(text string) ([]int, bool)
+}
+
+// TokenBytes is an optional TokenLookup extension that returns the raw bytes
+// a token decodes to. With it a budget waits for a multi-byte UTF-8
+// character split across tokens to finish before it forces the close, as
+// llama.cpp's reasoning budget does; without it the budget forces at the
+// limit.
+type TokenBytes interface {
+	TokenBytes(id int) []byte
 }
 
 // BudgetClose is the text a reasoning budget forces before the close token
@@ -85,14 +95,17 @@ func (t *Template) WithBudgetClose(c BudgetClose) *Template {
 // the reasoning block, Process forces the sequence that closes it: the
 // family's closing phrase, if any, then the close token. As in llama.cpp's
 // reasoning budget, the phrase comes after the limit, so the block holds
-// limit free tokens plus the phrase. Harmony instead fits its forced
-// transition to the final channel inside the limit.
+// limit free tokens plus the phrase; when the limit splits a multi-byte
+// UTF-8 character, forcing waits until it is complete. Harmony instead fits
+// its forced transition to the final channel inside the limit.
 type ReasoningBudget struct {
 	openID, closeID int
 	opens           bool
 	limit           int
-	// seq is the closing phrase plus closeID, forced from inside token limit.
-	seq []int
+	// seq is the closing phrase plus closeID, forced from inside token limit
+	// or, with bytes, from the first character boundary after it.
+	seq   []int
+	bytes func(int) []byte
 
 	// Harmony: the analysis header the reply must start with, the message
 	// end token, and the forced transition.
@@ -119,8 +132,12 @@ func (t *Template) NewReasoningBudgetFor(tk TokenLookup, turns []Turn, limit int
 		return nil
 	}
 	phrase := closingTokens(tk, t.BudgetClose().phrase(turns), closeID)
-	return &ReasoningBudget{openID: openID, closeID: closeID, opens: t.PromptOpensThinkFor(turns), limit: limit,
+	b := &ReasoningBudget{openID: openID, closeID: closeID, opens: t.PromptOpensThinkFor(turns), limit: limit,
 		seq: append(phrase, closeID)}
+	if tb, ok := tk.(TokenBytes); ok {
+		b.bytes = tb.TokenBytes
+	}
+	return b
 }
 
 // closingTokens encodes phrase as plain text, or nil when it is empty, the
@@ -197,11 +214,54 @@ func (b *ReasoningBudget) forcedThink(generated []int) int {
 		start = i + 1
 	}
 	inside := generated[start:]
+	at := b.forceAt(inside)
 	n := len(inside)
-	if n < b.limit || n >= b.limit+len(b.seq) || slices.Contains(inside[:b.limit], b.closeID) {
+	if at < 0 || n >= at+len(b.seq) || slices.Contains(inside[:at], b.closeID) {
 		return -1
 	}
-	return b.seq[n-b.limit]
+	return b.seq[n-at]
+}
+
+// maxUTF8Wait bounds the tokens a budget waits past its limit for a
+// character to finish; a longer run of continuation bytes is malformed
+// anyway.
+const maxUTF8Wait = utf8.UTFMax
+
+// forceAt is where in inside the forced sequence starts: the limit, or the
+// first token after it that ends a multi-byte character the reasoning left
+// open. It is -1 while the budget is not spent or the character is pending.
+func (b *ReasoningBudget) forceAt(inside []int) int {
+	if len(inside) < b.limit {
+		return -1
+	}
+	if b.bytes == nil {
+		return b.limit
+	}
+	for at := b.limit; at <= len(inside); at++ {
+		if at == b.limit+maxUTF8Wait || b.boundary(inside[:at]) {
+			return at
+		}
+	}
+	return -1
+}
+
+// boundary reports whether the bytes of ids end on a UTF-8 character
+// boundary. Only the last utf8.UTFMax bytes matter.
+func (b *ReasoningBudget) boundary(ids []int) bool {
+	var tail []byte
+	for i := len(ids) - 1; i >= 0 && len(tail) < utf8.UTFMax; i-- {
+		tail = append(slices.Clone(b.bytes(ids[i])), tail...)
+	}
+	if len(tail) > utf8.UTFMax {
+		tail = tail[len(tail)-utf8.UTFMax:]
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		if utf8.RuneStart(tail[i]) {
+			return tail[i] < utf8.RuneSelf || utf8.FullRune(tail[i:])
+		}
+	}
+	// Only continuation bytes: malformed, nothing to wait for.
+	return true
 }
 
 // forced is the token Process forces on this step, or -1.
