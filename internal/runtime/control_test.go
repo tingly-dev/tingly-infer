@@ -142,11 +142,11 @@ func TestManagedSessions(t *testing.T) {
 }
 
 func TestNativeSessionCheckpoint(t *testing.T) {
-	path := os.Getenv("TINGLY_QWEN")
-	if path == "" {
-		t.Skip("set TINGLY_QWEN")
+	path, lib := os.Getenv("TINGLY_QWEN"), os.Getenv("YZMA_LIB")
+	if path == "" || lib == "" {
+		t.Skip("set TINGLY_QWEN and YZMA_LIB")
 	}
-	r, err := Open(path, CPUOptions{Sessions: 1, Policy: Policy{MaxOutputTokens: 12}})
+	r, err := Open(path, CPUOptions{Library: lib, Sessions: 1, Policy: Policy{MaxOutputTokens: 12}})
 	if err != nil {
 		t.Fatal(err)
 	}
