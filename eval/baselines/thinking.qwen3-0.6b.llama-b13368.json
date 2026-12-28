@@ -2,12 +2,12 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "thinking",
   "model": "qwen3-0.6b",
-  "date": "2026-12-28T01:39:30Z",
+  "date": "2026-12-28T02:48:17Z",
   "summary": {
-    "passed": 20,
-    "failed": 0,
+    "passed": 19,
+    "failed": 1,
     "total": 20,
-    "pass_rate": 1,
+    "pass_rate": 0.95,
     "tags": {
       "deterministic": {
         "passed": 1,
@@ -30,7 +30,7 @@
         "total": 1
       },
       "math": {
-        "passed": 11,
+        "passed": 10,
         "total": 11
       },
       "max-tokens": {
@@ -46,7 +46,7 @@
         "total": 3
       },
       "thinking-budget": {
-        "passed": 11,
+        "passed": 10,
         "total": 11
       },
       "thinking-off": {
@@ -54,11 +54,11 @@
         "total": 7
       },
       "thinking-on": {
-        "passed": 13,
+        "passed": 12,
         "total": 13
       },
       "zh": {
-        "passed": 5,
+        "passed": 4,
         "total": 5
       }
     },
@@ -93,7 +93,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 5,
-      "duration_ms": 399,
+      "duration_ms": 428,
       "runs": 1
     },
     {
@@ -121,7 +121,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 22,
       "completion_tokens": 2,
-      "duration_ms": 346,
+      "duration_ms": 387,
       "runs": 1
     },
     {
@@ -150,7 +150,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 20,
       "completion_tokens": 5,
-      "duration_ms": 874,
+      "duration_ms": 904,
       "runs": 2
     },
     {
@@ -178,7 +178,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 28,
       "completion_tokens": 12,
-      "duration_ms": 680,
+      "duration_ms": 624,
       "runs": 1
     },
     {
@@ -206,7 +206,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 27,
       "completion_tokens": 6,
-      "duration_ms": 502,
+      "duration_ms": 462,
       "runs": 1
     },
     {
@@ -234,7 +234,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 10,
-      "duration_ms": 600,
+      "duration_ms": 492,
       "runs": 1
     },
     {
@@ -262,7 +262,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 24,
       "completion_tokens": 27,
-      "duration_ms": 1090,
+      "duration_ms": 830,
       "runs": 1
     },
     {
@@ -276,22 +276,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "answers two",
-          "type": "exact",
+          "name": "short visible answer, no restarted reasoning",
+          "type": "regex",
           "passed": true
         },
         {
-          "name": "spends reasoning tokens then stops",
+          "name": "budget, closing phrase and answer, then stop",
           "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "\n\nThe answer is 2.",
-      "output_sha256": "62ff597a14800de0a023996c7346094cb89dd305cfeb33cfd08f7bfe94b5949c",
+      "output": "1 + 1 = 2",
+      "output_sha256": "405e2f00a5b04d5c62156079c324e5e1374ad9b7eaa34a43ebc11ec2cec99697",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 27,
-      "duration_ms": 1147,
+      "completion_tokens": 48,
+      "duration_ms": 1389,
       "runs": 1
     },
     {
@@ -305,22 +305,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "answers two",
-          "type": "exact",
+          "name": "short visible answer, no restarted reasoning",
+          "type": "regex",
           "passed": true
         },
         {
-          "name": "spends more reasoning tokens than the 16 budget",
+          "name": "budget, closing phrase and answer, then stop",
           "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "\n\nThe answer is 2.",
-      "output_sha256": "62ff597a14800de0a023996c7346094cb89dd305cfeb33cfd08f7bfe94b5949c",
+      "output": "1 + 1 = 2",
+      "output_sha256": "405e2f00a5b04d5c62156079c324e5e1374ad9b7eaa34a43ebc11ec2cec99697",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 35,
-      "duration_ms": 1024,
+      "completion_tokens": 56,
+      "duration_ms": 1729,
       "runs": 1
     },
     {
@@ -334,22 +334,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "truncated reasoning still answers",
-          "type": "exact",
+          "name": "short visible answer, no restarted reasoning",
+          "type": "regex",
           "passed": true
         },
         {
-          "name": "completion covers budget and answer",
+          "name": "budget, closing phrase and answer, then stop",
           "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "1 + 1 equals 2.",
-      "output_sha256": "b28493c98c7dac19c9a66c5a626f32247ad64fb9a505acac0c4e06b46e1e40e9",
+      "output": "1 + 1 = 2",
+      "output_sha256": "405e2f00a5b04d5c62156079c324e5e1374ad9b7eaa34a43ebc11ec2cec99697",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 15,
-      "duration_ms": 598,
+      "completion_tokens": 36,
+      "duration_ms": 1416,
       "runs": 1
     },
     {
@@ -363,22 +363,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "answers Paris in a sentence after reasoning",
-          "type": "exact",
+          "name": "answers Paris without restarted reasoning",
+          "type": "regex",
           "passed": true
         },
         {
-          "name": "finished within reasoning allowance",
+          "name": "budget, closing phrase and answer, then stop",
           "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "The capital of France is Paris.",
-      "output_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+      "output": "Paris",
+      "output_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
       "finish_reason": "stop",
       "prompt_tokens": 18,
-      "completion_tokens": 34,
-      "duration_ms": 952,
+      "completion_tokens": 50,
+      "duration_ms": 1871,
       "runs": 1
     },
     {
@@ -392,22 +392,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "larger budget answers Paris to the single word",
-          "type": "exact",
+          "name": "answers Paris without restarted reasoning",
+          "type": "regex",
           "passed": true
         },
         {
-          "name": "finished within reasoning allowance",
+          "name": "budget, closing phrase and answer, then stop",
           "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "Paris.",
-      "output_sha256": "bdff8c417ab50e95e95cce16035a3799c7e00104de4a7b3453f06728c620faf7",
+      "output": "Paris",
+      "output_sha256": "5dd272b4f316b776a7b8e3d0894b37e1e42be3d5d3b204b8a5836cc50597a6b1",
       "finish_reason": "stop",
       "prompt_tokens": 18,
-      "completion_tokens": 37,
-      "duration_ms": 1008,
+      "completion_tokens": 58,
+      "duration_ms": 2010,
       "runs": 1
     },
     {
@@ -418,12 +418,13 @@
         "zh",
         "math"
       ],
-      "status": "pass",
+      "status": "fail",
       "checks": [
         {
           "name": "budget closes reasoning; visible text reaches 1+1 = 2 with no think tags",
           "type": "regex",
-          "passed": true
+          "passed": false,
+          "detail": "output \"1\" does not match \"(?s)^[^\u003c]*1\\\\s*(\\\\+|加)\\\\s*1\\\\s*(等于|=)\\\\s*2[^\u003c]*$\""
         },
         {
           "name": "spends the reasoning budget before answering",
@@ -431,12 +432,12 @@
           "passed": true
         }
       ],
-      "output": "好的，用户的问题是“只回答数字：1+1等于几？”，看起来他们希望我直接给出答案，而不需要解释。首先，我需要确认用户是否真的只希望得到数字，而不需要任何文字解释。可能用户是在测试我的反应，或者他们希望快速得到答案。\n\n接下来，我需要考虑如何回应。根据规则，我应该只回答数字，所以直接给出1+1的结果即可。同时，我需要确保回答准确无误，符合数学规则。1加1等于2，所以正确的答案是2。用户可能只是希望得到这个数字，而不需要额外的信息。因此，我应该明确回答，并保持简洁。\n\n另外，用户可能没有意识到需要只回答数字，所以",
-      "output_sha256": "f80e4bcf0418d4112d8a0582c93080c82805c26fbc26e00f3cbd13c5771b4941",
-      "finish_reason": "length",
+      "output": "1",
+      "output_sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "finish_reason": "stop",
       "prompt_tokens": 18,
-      "completion_tokens": 200,
-      "duration_ms": 6423,
+      "completion_tokens": 68,
+      "duration_ms": 5948,
       "runs": 1
     },
     {
@@ -465,7 +466,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 18,
       "completion_tokens": 13,
-      "duration_ms": 740,
+      "duration_ms": 791,
       "runs": 1
     },
     {
@@ -479,17 +480,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "answers four",
-          "type": "exact",
+          "name": "short visible answer, no restarted reasoning",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "budget, closing phrase and answer, then stop",
+          "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "The answer is 4.",
-      "output_sha256": "ae758477f843049bd252ceb5498aa33f190326589ee92cbe5a1ab563f54bc05b",
+      "output": "2 + 2 = 4",
+      "output_sha256": "e93dff0d1076b537cd1bd659d14bb77d5fd47db13204a227cb3cd66e81dd454c",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 25,
-      "duration_ms": 1086,
+      "completion_tokens": 48,
+      "duration_ms": 1988,
       "runs": 1
     },
     {
@@ -503,17 +509,22 @@
       "status": "pass",
       "checks": [
         {
-          "name": "answers six",
-          "type": "exact",
+          "name": "short visible answer, no restarted reasoning",
+          "type": "regex",
+          "passed": true
+        },
+        {
+          "name": "budget, closing phrase and answer, then stop",
+          "type": "max_tokens",
           "passed": true
         }
       ],
-      "output": "\n\nThe answer is 6.",
-      "output_sha256": "e9451603ac231d709e27ebc426b6f067b4cea4065e66ca65d0f16064e4f390ed",
+      "output": "3 + 3 = 6.",
+      "output_sha256": "03f6ed8ea66f9fd7c3d57f9f1857afc09c15d0fee9875443338113e899d54fb8",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 27,
-      "duration_ms": 1231,
+      "completion_tokens": 49,
+      "duration_ms": 1842,
       "runs": 1
     },
     {
@@ -542,7 +553,7 @@
       "finish_reason": "length",
       "prompt_tokens": 18,
       "completion_tokens": 16,
-      "duration_ms": 825,
+      "duration_ms": 855,
       "runs": 1
     },
     {
@@ -564,7 +575,7 @@
       "runs": 1
     },
     {
-      "id": "on-stop-visible-dot",
+      "id": "on-stop-visible-equals",
       "tags": [
         "thinking-on",
         "stop",
@@ -574,7 +585,7 @@
       "status": "pass",
       "checks": [
         {
-          "name": "stop strips the trailing period",
+          "name": "stop cuts the visible answer before =",
           "type": "exact",
           "passed": true
         },
@@ -584,12 +595,12 @@
           "passed": true
         }
       ],
-      "output": "\n\nThe answer is 2",
-      "output_sha256": "800a5619cd4d4098ee84c62c885f303a3463fb7085c67a56cad7121e289122c8",
+      "output": "1 + 1",
+      "output_sha256": "72fce59447a01f488b1169d2d742679cfe306a89772d67fef018bcfe95431f68",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 35,
-      "duration_ms": 1246,
+      "completion_tokens": 54,
+      "duration_ms": 1897,
       "runs": 1
     },
     {
@@ -613,12 +624,12 @@
           "passed": true
         }
       ],
-      "output": "\n\nThe answer is ",
-      "output_sha256": "4950739a15a3c6d36d44fe452eb9430c5f4d4ac760b9aac85a5b7e2d3b87752d",
+      "output": "1 + 1 = ",
+      "output_sha256": "54eb229447b5409cd2ec18e2376a2f9b413d4186bddcd509086ab79ee41b6a04",
       "finish_reason": "stop",
       "prompt_tokens": 21,
-      "completion_tokens": 34,
-      "duration_ms": 1324,
+      "completion_tokens": 56,
+      "duration_ms": 2075,
       "runs": 1
     }
   ],
@@ -649,19 +660,19 @@
       "ram_bytes": 265764175872,
       "gpu": "none",
       "loadavg_start": [
-        10.15,
-        17.51,
-        13.26
+        23.47,
+        31.46,
+        32.85
       ],
       "loadavg_end": [
-        10.15,
-        17.51,
-        13.26
+        23.47,
+        31.46,
+        32.85
       ]
     },
     "os": "linux/amd64",
     "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
     "arch": "amd64",
-    "date": "2026-12-28T01:39:30Z"
+    "date": "2026-12-28T02:48:17Z"
   }
 }

@@ -12,6 +12,13 @@
 # are identical on both engines; only greedy decoding diverges with the kernel
 # numerics. Those cases now check the behaviour they are named after (see the
 # comment on each) instead of one engine's phrasing.
+#
+# When a budget runs out the runtime forces the family's closing phrase
+# ("Considering the limited time by the user, ..." for English prompts) and
+# then </think>; budgeted thinking-on cases count those ~23 tokens and check
+# for a short answer instead of the bare-close phrasing. Cases whose
+# max_tokens cannot hold budget + phrase + 16 answer tokens (4-add-zh,
+# 8-output-cap) still get a bare </think>.
 suite: thinking
 version: 1
 description: Qwen3 thinking on/off, budget enforcement and stop sequences
@@ -178,16 +185,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 16
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: answers two
-        value: "The answer is 2."
+      - type: regex
+        name: short visible answer, no restarted reasoning
+        pattern: '(?s)^[^<]{0,40}\b2\b[^<]{0,20}$'
       - type: max_tokens
-        name: spends reasoning tokens then stops
+        name: budget, closing phrase and answer, then stop
         finish_reason: stop
-        min_tokens: 10
-        max_tokens: 40
-
+        min_tokens: 38
+        max_tokens: 64
   - id: on-budget-24-add
     tags: [thinking-on, thinking-budget, en, math]
     messages:
@@ -198,16 +206,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 24
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: answers two
-        value: "The answer is 2."
+      - type: regex
+        name: short visible answer, no restarted reasoning
+        pattern: '(?s)^[^<]{0,40}\b2\b[^<]{0,20}$'
       - type: max_tokens
-        name: spends more reasoning tokens than the 16 budget
+        name: budget, closing phrase and answer, then stop
         finish_reason: stop
-        min_tokens: 20
-        max_tokens: 50
-
+        min_tokens: 46
+        max_tokens: 72
   - id: on-budget-4-add
     tags: [thinking-on, thinking-budget, en, math]
     messages:
@@ -218,16 +227,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 4
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: truncated reasoning still answers
-        value: "1 + 1 equals 2."
+      - type: regex
+        name: short visible answer, no restarted reasoning
+        pattern: '(?s)^[^<]{0,40}\b2\b[^<]{0,20}$'
       - type: max_tokens
-        name: completion covers budget and answer
+        name: budget, closing phrase and answer, then stop
         finish_reason: stop
-        min_tokens: 8
-        max_tokens: 30
-
+        min_tokens: 26
+        max_tokens: 48
   - id: on-budget-24-capital
     tags: [thinking-on, thinking-budget, en, qa]
     messages:
@@ -238,16 +248,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 24
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: answers Paris in a sentence after reasoning
-        value: "The capital of France is Paris."
+      - type: regex
+        name: answers Paris without restarted reasoning
+        pattern: '^\s*(The capital of France is )?Paris\.?$'
       - type: max_tokens
-        name: finished within reasoning allowance
+        name: budget, closing phrase and answer, then stop
         finish_reason: stop
-        min_tokens: 20
-        max_tokens: 50
-
+        min_tokens: 46
+        max_tokens: 72
   - id: on-budget-32-capital
     tags: [thinking-on, thinking-budget, en, qa]
     messages:
@@ -258,16 +269,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 32
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: larger budget answers Paris to the single word
-        value: "Paris."
+      - type: regex
+        name: answers Paris without restarted reasoning
+        pattern: '^\s*(The capital of France is )?Paris\.?$'
       - type: max_tokens
-        name: finished within reasoning allowance
+        name: budget, closing phrase and answer, then stop
         finish_reason: stop
-        min_tokens: 20
-        max_tokens: 60
-
+        min_tokens: 54
+        max_tokens: 80
   - id: on-budget-48-add-zh
     tags: [thinking-on, thinking-budget, zh, math]
     messages:
@@ -278,16 +290,13 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 48
-    # The 48-token budget closes the reasoning mid-sentence. GoInfer then
-    # answered "1. 1+1等于2。" and stopped; on llama.cpp Qwen3-0.6B restarts its
-    # reasoning in the visible text and runs to max_tokens. Whether a 0.6B model
-    # recovers after a forced close is not a runtime property, so the case
-    # checks budget enforcement instead. Unbudgeted, the same prompt reasons for
-    # ~205 tokens and answers "2", so at max_tokens 200 a runtime that ignored
-    # the budget (or never closed reasoning) returns no visible text and fails
-    # the regex. The regex also forbids "<" anywhere, so reasoning leaked with
-    # its <think> tags into the answer fails too. min_tokens covers the 48
-    # budgeted reasoning tokens.
+    # Bare </think> closed the reasoning mid-sentence and Qwen3-0.6B restarted
+    # it in the visible text up to max_tokens (the regex passed on "1加1等于2"
+    # inside that leak). With the closing phrase the model stops reasoning
+    # but answers "1", so this case currently FAILS: a 0.6B answer-quality
+    # result, kept visible on purpose. Unbudgeted, the same prompt reasons for
+    # ~205 tokens and answers "2". The regex forbids "<" anywhere, so leaked
+    # <think> tags fail too.
     checks:
       - type: regex
         name: budget closes reasoning; visible text reaches 1+1 = 2 with no think tags
@@ -327,11 +336,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 16
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: answers four
-        value: "The answer is 4."
-
+      - type: regex
+        name: short visible answer, no restarted reasoning
+        pattern: '(?s)^[^<]{0,40}\b4\b[^<]{0,20}$'
+      - type: max_tokens
+        name: budget, closing phrase and answer, then stop
+        finish_reason: stop
+        min_tokens: 38
+        max_tokens: 64
   - id: on-budget-16-add3
     tags: [thinking-on, thinking-budget, en, math]
     messages:
@@ -342,11 +357,17 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 16
+    # The budget forces the closing phrase (~23 tokens) and </think>, so the
+    # completion is the budget plus the phrase plus a short answer.
     checks:
-      - type: exact
-        name: answers six
-        value: "The answer is 6."
-
+      - type: regex
+        name: short visible answer, no restarted reasoning
+        pattern: '(?s)^[^<]{0,40}\b6\b[^<]{0,20}$'
+      - type: max_tokens
+        name: budget, closing phrase and answer, then stop
+        finish_reason: stop
+        min_tokens: 38
+        max_tokens: 64
   - id: on-budget-8-output-cap
     tags: [thinking-on, thinking-budget, zh, max-tokens]
     messages:
@@ -380,7 +401,7 @@ cases:
     expect_error: "thinking budget requires thinking and must be between 1 and max_tokens-1"
 
   # --- thinking on: stop sequences and visible answers --------------------
-  - id: on-stop-visible-dot
+  - id: on-stop-visible-equals
     tags: [thinking-on, stop, en, math]
     messages:
       - role: user
@@ -390,17 +411,18 @@ cases:
       temperature: 0
       seed: 42
       thinking_budget: 24
-      stop: ["."]
+      stop: [" ="]
+    # With the closing phrase the answer is "1 + 1 = 2" with no period, so the
+    # stop is " =" to keep a visible stop sequence under test.
     checks:
       - type: exact
-        name: stop strips the trailing period
-        value: "The answer is 2"
+        name: stop cuts the visible answer before =
+        value: "1 + 1"
       - type: max_tokens
         name: finishes on the visible stop sequence
         finish_reason: stop
-        min_tokens: 20
-        max_tokens: 50
-
+        min_tokens: 46
+        max_tokens: 56
   - id: on-stop-visible-digit
     tags: [thinking-on, stop, en, math]
     messages:
@@ -415,9 +437,9 @@ cases:
     checks:
       - type: exact
         name: stop matches the visible answer digit
-        value: "The answer is"
+        value: "1 + 1 = "
       - type: max_tokens
         name: finishes on the visible stop sequence
         finish_reason: stop
-        min_tokens: 20
-        max_tokens: 50
+        min_tokens: 46
+        max_tokens: 56

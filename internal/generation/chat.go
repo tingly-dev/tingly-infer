@@ -359,7 +359,7 @@ func (m *Model) Chat(ctx context.Context, messages []contracts.Message, opt cont
 	if err := m.structured(opt.ResponseFormat, &params.Params); err != nil {
 		return contracts.Result{}, err
 	}
-	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, &params.Params); err != nil {
+	if err := m.thinkingBudget(template, turns, opt.ThinkingBudget, opt.MaxTokens, &params.Params); err != nil {
 		return contracts.Result{}, err
 	}
 	var marks []cache.Breakpoint

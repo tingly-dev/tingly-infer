@@ -15,7 +15,7 @@
 ## 从历史到输出
 
 1. [对话与工具](../internal/generation/tools.go) 校验角色顺序、函数名、参数对象及调用 ID，工具结果要匹配未结束的调用。模型模板决定系统提示、工具定义和历史布局。模板标记与用户文本分段编码（自持 `tokenizer` 包的 `EncodeSegments`，见[分词一致性](models.md#分词一致性)），SmolLM2 仍由 libllama 原生编码处理其预分词规则。
-2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 GoInfer 库的 ReasoningBudget 在预算用尽时强制输出结束标记。
+2. [生成入口](../internal/generation/chat.go) 在编码后检查输入与生成总预算；超窗时按[上下文溢出策略](#上下文溢出策略)拒绝或裁剪。Qwen3 系列按请求配置思考模式，回复分离器只把可见文本交给 emit 和 Text，思考仍计入生成预算。原生调用方可从 Result.Blocks 和 OnBlock 的 thinking 块读取推理，OpenAI 入口不输出推理。ThinkingBudget 用 [internal/chat](../internal/chat/budget.go) 的 ReasoningBudget 在预算用尽时强制输出家族的收尾短语和结束标记，见[思考预算收尾短语](#思考预算收尾短语)。
 3. 自动调用遵循已适配的模型模板；llama.cpp 上 auto 使用惰性 GBNF，模型写出模板的调用标记后才开始约束，未调用时逐 token 与原来一致。强制工具调用（tool_choice 为 required/any 或指定函数）同样把声明的 schema 编译成 GBNF，交给原生语法采样器；没有原生语法的后端（如 MLX）把同一段 GBNF 交给自研 Go masker（[internal/grammar](../internal/grammar/engine.go)），auto 只走提示解析。完整解析后检查允许的名称和参数，非严格调用在 schema 禁止额外属性时删除未声明字段，严格模式额外验证 schema。response_format 在所有后端都用自研 Go masker 做结构化输出，见下文参数审计、[工具调用语法约束](#工具调用语法约束)与[小模型工具参数可靠性](#小模型工具参数可靠性)。
 4. 文本以增量回调发出。工具参数通过校验后才触发 OnToolCall，截断时不下发未完成的参数。上层按索引分开发送函数名和参数。Infer 不执行工具。客户端执行后须带调用 ID 和完整历史重入。
 5. Result 返回全文、工具列表、按生成顺序排列的内容块、提示和生成 token 数、缓存命中数，以及 OpenAI 的 FinishReason（stop、length、tool_calls）和 Anthropic 的 StopReason 与 StopSequence。已消费回调的客户端应避免重复输出全文。Anthropic 字段的完整对照见[Anthropic Messages 对齐](gateway-usage.md#anthropic-messages-对齐)。
@@ -265,6 +265,31 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 ### 验证
 
 [假后端 HTTP 测试](../internal/runtime/openai_test.go)用无合并的字节级分词器驱动真实的生成层，逐字段检查拒绝、透传、跨片段 stop（含多字节字符和流式）、include_usage、两种 response_format 在非 JSON 脚本下仍产出有效 JSON、logprobs 截断和路由 404。[真实权重测试](../internal/runtime/openai_live_test.go)在设置 TINGLY_QWEN（llama.cpp 另需 YZMA_LIB）时对两个后端验证 json_schema、流式 stop、seed 复现和 logprobs。
+
+## 思考预算收尾短语
+
+**问题**　预算用尽时只强制一个裸 `</think>`，推理在半句处被截断。Qwen3-0.6B 常在可见回答里重新开始推理（「好的，用户的问题是…」），直到 max_tokens。
+
+**决策（草案，待用户确认）**　参照 Qwen 的预算建议和 llama.cpp b13368 的 `--reasoning-budget-message`（[common/reasoning-budget.cpp](https://github.com/ggml-org/llama.cpp/blob/b13368/common/reasoning-budget.cpp)：预算计满后逐 token 强制 `message + </think>`，消息不计入预算，默认不注入），预算用尽后先强制一段收尾短语，再强制 `</think>`：
+
+- 短语按家族配置：`Reasoning.budgetClose`（`BudgetClose{Default, Chinese}`），`Template.WithBudgetClose` 可覆盖，零值退回裸 `</think>`。`<think>` 家族（Qwen3、Qwen3.5、Flint）默认英文用 Qwen 原句 `Considering the limited time by the user, I have to give the solution based on the thinking directly now.`；最后一条 user 轮含汉字时用中文 `考虑到用户的时间有限，我现在必须根据已有的思考直接给出答案。`。Harmony、Gemma 4 不加短语。
+- 与 llama.cpp 一致，短语排在预算之后（推理块 = 预算 + 短语 + `</think>`）。短语挤占预算的方案在小预算下必须退回裸标记，实测更差。
+- 生成层用 `FitOutput(max_tokens)`：放不下预算 + 短语 + `</think>` + 16 个回答 token 时退回裸 `</think>`，免得输出上限都花在短语上。
+- 短语以纯文本编码（不解析特殊 token），编码里含结束标记时放弃短语。llama.cpp 还会等多字节 UTF-8 字符写完再强制，Infer 目前没有做。
+
+**测量**　llama.cpp b13368 CPU，贪心解码。自建 96 例测量套件（中英各 8 题 × 预算 16/32/48/64/96/128，max_tokens 384）。「干净答对」= 以 stop 结束、包含正确答案、可见文本没有重启推理的痕迹：
+
+| 模型 | 变体 | 以 stop 结束（作答率） | 可见推理泄漏 | 干净答对 | 平均 token |
+|---|---|---|---|---|---|
+| Qwen3-0.6B | 裸 `</think>` | 76% | 53% | 47% | 217 |
+| Qwen3-0.6B | 短语放在预算内 | 94% | 20% | 75% | 128 |
+| Qwen3-0.6B | 短语放在预算后（按语言） | 100% | 2% | 93% | 105 |
+| Qwen3-0.6B | 短语放在预算后（全英文） | 100% | 0% | 96% | 110 |
+| Qwen3-1.7B | 裸 `</think>` | 77% | 35% | 65% | 216 |
+| Qwen3-1.7B | 短语放在预算后（按语言） | 100% | 2% | 98% | 141 |
+| Qwen3-1.7B | 短语放在预算后（全英文） | 100% | 1% | 99% | 155 |
+
+中文提示用中文短语和用英文短语相差 1–3 例（共 48 例），在噪声范围内；中文短语回答更短，1.7B 上中文回答也更多（45/48 对 42/48），所以默认按语言选择。thinking 套件的预算用例原先锁定裸标记下的贪心原文，现改为检查简短回答、不重启推理，token 窗口加上约 23 个短语 token。基线 19/20：`on-budget-48-add-zh` 不再泄漏，但 0.6B 回答「1」，判为失败并保留可见（裸标记下这个用例只是靠泄漏文本里的「1加1等于2」通过）。
 
 ## 嵌入请求
 

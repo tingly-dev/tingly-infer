@@ -28,8 +28,10 @@ type Template struct {
 	defaultSystem string
 
 	reason *Reasoning
-	think  ThinkMode
-	effort string
+	// budgetClose overrides the reasoning protocol's budget closing phrases.
+	budgetClose *BudgetClose
+	think       ThinkMode
+	effort      string
 
 	// nativeTools: the checkpoint's template declares a native tool form
 	// (Qwen3.5 XML, Gemma 4's), selected by toolFormat or nativeByDefault.

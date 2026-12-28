@@ -91,16 +91,27 @@ func (t specialTokens) TokenID(text string) (int, bool) {
 	return ids[0], true
 }
 
-// thinkingBudget forces the end of reasoning after limit tokens. It composes
+// EncodeText encodes plain text (a budget closing phrase) without special
+// tokens.
+func (t specialTokens) EncodeText(text string) ([]int, bool) {
+	ids, err := t.m.encode([]tokenizer.Segment{{Text: text}}, false)
+	if err != nil || len(ids) == 0 {
+		return nil, false
+	}
+	return ids, true
+}
+
+// thinkingBudget forces the end of reasoning after limit tokens, with the
+// family's closing phrase when maxTokens leaves room for it. It composes
 // with an existing logit processor.
-func (m *Model) thinkingBudget(t *chat.Template, turns []chat.Turn, limit int, s *sampling.Params) error {
+func (m *Model) thinkingBudget(t *chat.Template, turns []chat.Turn, limit, maxTokens int, s *sampling.Params) error {
 	if limit == 0 {
 		return nil
 	}
 	if t == nil {
 		return errors.New("thinking budget is unsupported for this model template")
 	}
-	budget := t.NewReasoningBudgetFor(specialTokens{m}, turns, limit)
+	budget := t.NewReasoningBudgetFor(specialTokens{m}, turns, limit).FitOutput(maxTokens)
 	if budget == nil {
 		return errors.New("thinking budget is unsupported for this model template")
 	}

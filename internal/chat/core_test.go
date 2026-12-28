@@ -144,6 +144,87 @@ func TestReasoningBudget_delimiters(t *testing.T) {
 	}
 }
 
+// encLookup is a mapLookup that also encodes plain text: each rune becomes
+// one token 1000+rune.
+type encLookup map[string]int
+
+func (m encLookup) TokenID(s string) (int, bool) { v, ok := m[s]; return v, ok }
+
+func (m encLookup) EncodeText(s string) ([]int, bool) {
+	var ids []int
+	for _, r := range s {
+		ids = append(ids, 1000+int(r))
+	}
+	return ids, len(ids) > 0
+}
+
+func TestReasoningBudget_closingPhrase(t *testing.T) {
+	tm := qwen3Template(t).WithThinking(ThinkOn).WithBudgetClose(BudgetClose{Default: "ok", Chinese: "好"})
+	ids := encLookup{"<think>": 10, "</think>": 11}
+	logits := make([]float32, 32000)
+	step := func(b *ReasoningBudget, gen []int) int {
+		clear(logits)
+		if !b.Gate(gen) {
+			return -1
+		}
+		b.Process(gen, logits)
+		return forced(logits)
+	}
+	// limit 4, phrase "ok": 4 free reasoning tokens, then o, k, </think>.
+	b := tm.NewReasoningBudgetFor(ids, []Turn{{Role: "user", Content: "hi"}}, 4)
+	gen := []int{10, 1, 2, 3}
+	if got := step(b, gen); got != -1 {
+		t.Fatalf("forced %d before the limit", got)
+	}
+	gen = append(gen, 4)
+	for _, want := range []int{1000 + 'o', 1000 + 'k', 11} {
+		got := step(b, gen)
+		if got != want {
+			t.Fatalf("forced %d, want %d (generated %v)", got, want, gen)
+		}
+		gen = append(gen, got)
+	}
+	if step(b, append(gen, 5)) != -1 {
+		t.Fatalf("forced after the close: %v", gen)
+	}
+	// A natural close before the limit disarms the budget.
+	if got := step(b, []int{10, 1, 11, 2, 3, 4}); got != -1 {
+		t.Fatalf("forced %d after a natural close", got)
+	}
+	// A Chinese user turn picks the Chinese phrase.
+	zh := tm.NewReasoningBudgetFor(ids, []Turn{{Role: "user", Content: "你好"}}, 4)
+	if got := step(zh, []int{10, 1, 2, 3, 4}); got != 1000+'好' {
+		t.Fatalf("zh forced %d, want 好", got)
+	}
+	// Without a Chinese phrase, a Chinese turn gets the default.
+	def := qwen3Template(t).WithThinking(ThinkOn).WithBudgetClose(BudgetClose{Default: "ok"}).NewReasoningBudgetFor(ids, []Turn{{Role: "user", Content: "你好"}}, 4)
+	if got := step(def, []int{10, 1, 2, 3, 4}); got != 1000+'o' {
+		t.Fatalf("zh without a Chinese phrase forced %d, want o", got)
+	}
+	// FitOutput keeps the phrase only with room for a short answer after it.
+	if got := step(tm.NewReasoningBudgetFor(ids, nil, 4).FitOutput(4+3+minAnswerTokens), []int{10, 1, 2, 3, 4}); got != 1000+'o' {
+		t.Fatalf("roomy cap forced %d, want o", got)
+	}
+	if got := step(tm.NewReasoningBudgetFor(ids, nil, 4).FitOutput(4+2+minAnswerTokens), []int{10, 1, 2, 3, 4}); got != 11 {
+		t.Fatalf("tight cap forced %d, want </think>", got)
+	}
+	// A lookup that cannot encode text forces the bare close.
+	bare := tm.NewReasoningBudgetFor(mapLookup{"<think>": 10, "</think>": 11}, nil, 6)
+	if got := step(bare, []int{10, 1, 2, 3, 4, 5, 6}); got != 11 {
+		t.Fatalf("no encoder forced %d, want </think>", got)
+	}
+	// The zero override disables the phrase; the family default is Qwen's.
+	if got := qwen3Template(t).WithBudgetClose(BudgetClose{}).BudgetClose(); got != (BudgetClose{}) {
+		t.Fatalf("zero override: %+v", got)
+	}
+	if got := qwen3Template(t).BudgetClose(); got != thinkBudgetClose {
+		t.Fatalf("qwen3 default: %+v", got)
+	}
+	if got := Harmony().BudgetClose(); got != (BudgetClose{}) {
+		t.Fatalf("harmony has no phrase: %+v", got)
+	}
+}
+
 func TestReasoningBudget_harmony(t *testing.T) {
 	ids := mapLookup{"<|channel|>": 5, "analysis": 35, "<|message|>": 8, "<|end|>": 7, "<|start|>": 6, "assistant": 73, "final": 17}
 	for _, mode := range []ThinkMode{ThinkAsIs, ThinkTemplate, ThinkOn, ThinkOff} {

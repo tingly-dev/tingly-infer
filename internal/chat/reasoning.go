@@ -19,6 +19,8 @@ type Reasoning struct {
 	gemma4            bool
 	oldGemma4         bool
 	bareOff           bool
+	// budgetClose is what a reasoning budget forces before the close token.
+	budgetClose BudgetClose
 }
 
 // Open is the text that opens a reply's reasoning.
@@ -66,7 +68,7 @@ func (r *Reasoning) suffix(m ThinkMode) []Segment {
 func (r *Reasoning) offScaffold() bool { return r == nil || !r.oldGemma4 && !r.bareOff }
 
 func thinkTags() *Reasoning {
-	return &Reasoning{open: "<think>", close: "</think>", openTok: "<think>", closeTok: "</think>"}
+	return &Reasoning{open: "<think>", close: "</think>", openTok: "<think>", closeTok: "</think>", budgetClose: thinkBudgetClose}
 }
 
 var (
