@@ -281,7 +281,9 @@ messages:
   `numeric` (with `field`) and `seed_hash` checks apply.
 - `kind: image` uses `prompt`, optional `negative_prompt`, `width`, `height`,
   `steps`, `count` and `options.seed`. The observation is JSON
-  `{"count": N, "width": W, "height": H, "png_sha256": ["..."]}`. An image
+  `{"count": N, "width": W, "height": H, "pixel_sha256": ["..."]}`, where each
+  hash covers the decoded pixels (8-bit NRGBA plus size), so it does not depend
+  on the Go release's PNG encoder. An image
   model passed as a direct path or `env:VAR` is detected from its header
   (a GGUF with no `general.architecture` or an `sd*`/`stable-diffusion*`/
   diffusion-family architecture, or a safetensors file), so it opens the image

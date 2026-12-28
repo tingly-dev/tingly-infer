@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,9 @@ import (
 	"fmt"
 	"github.com/tingly-dev/tingly-infer/internal/atomicfile"
 	"github.com/tingly-dev/tingly-infer/limitread"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -256,18 +260,22 @@ func executeSample(parent context.Context, c *Case, engine Engine, timeout time.
 		hashes := make([]string, len(images))
 		width, height := 0, 0
 		for i, img := range images {
-			sum := sha256.Sum256(img.PNG)
-			hashes[i] = hex.EncodeToString(sum[:])
+			sum, err := pixelSHA256(img.PNG)
+			if err != nil {
+				s.Error = fmt.Sprintf("image %d: %v", i, err)
+				return s
+			}
+			hashes[i] = sum
 			if i == 0 {
 				width, height = img.Width, img.Height
 			}
 		}
 		raw, err := json.Marshal(struct {
-			Count  int      `json:"count"`
-			Width  int      `json:"width"`
-			Height int      `json:"height"`
-			PNGSHA []string `json:"png_sha256"`
-		}{Count: len(images), Width: width, Height: height, PNGSHA: hashes})
+			Count    int      `json:"count"`
+			Width    int      `json:"width"`
+			Height   int      `json:"height"`
+			PixelSHA []string `json:"pixel_sha256"`
+		}{Count: len(images), Width: width, Height: height, PixelSHA: hashes})
 		if err != nil {
 			s.Error = err.Error()
 			return s
@@ -278,6 +286,24 @@ func executeSample(parent context.Context, c *Case, engine Engine, timeout time.
 		s.Error = fmt.Sprintf("unknown case kind %q", c.KindName())
 	}
 	return s
+}
+
+// pixelSHA256 hashes an image's decoded pixels (as 8-bit NRGBA, prefixed by
+// its size) rather than its PNG bytes: Go's PNG encoder output changes between
+// Go releases (1.26 and 1.27 compress the same pixels differently), so byte
+// hashes would tie image baselines to the toolchain.
+func pixelSHA256(data []byte) (string, error) {
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("decode PNG: %w", err)
+	}
+	b := img.Bounds()
+	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	draw.Draw(nrgba, nrgba.Bounds(), img, b.Min, draw.Src)
+	h := sha256.New()
+	fmt.Fprintf(h, "%dx%d\n", b.Dx(), b.Dy())
+	h.Write(nrgba.Pix)
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // LoadBaseline reads a baseline JSON file.
