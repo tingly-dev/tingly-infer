@@ -15,14 +15,20 @@ import (
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
-// closingPhraseTokens is the token length of a budget closing phrase.
-func closingPhraseTokens(t *testing.T, m *Runtime, phrase string) int {
+// closingPhraseTokens is the token length of the longer default budget
+// closing phrase plus the UTF-8 wait, the most a thinking block may run past
+// its budget.
+func closingPhraseTokens(t *testing.T, m *Runtime) int {
 	t.Helper()
-	ids, err := m.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{{Text: phrase}}, false)
-	if err != nil {
-		t.Fatal(err)
+	n := 0
+	for _, phrase := range []string{chat.ThinkBudgetClose().Default, chat.ThinkBudgetClose().Chinese} {
+		ids, err := m.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{{Text: phrase}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n = max(n, len(ids))
 	}
-	return len(ids)
+	return n + 3
 }
 
 // TestThinkingBudgetLive checks Anthropic thinking.budget_tokens on real
@@ -63,7 +69,7 @@ func TestThinkingBudgetLive(t *testing.T) {
 			t.Logf("budget %d: thinking %d tokens, completion %d, stop %s, answer %q", budget, len(ids), res.CompletionTokens, res.StopReason, res.Text)
 			// Re-encoding the decoded text may differ by a token at the edges;
 			// the forced closing phrase follows the budget.
-			if len(res.Blocks) == 0 || res.Blocks[0].Type != contracts.BlockThinking || thinking == "" || len(ids) > budget+closingPhraseTokens(t, m, chat.ThinkBudgetClose().Chinese)+2 {
+			if len(res.Blocks) == 0 || res.Blocks[0].Type != contracts.BlockThinking || thinking == "" || len(ids) > budget+closingPhraseTokens(t, m)+2 {
 				t.Fatalf("thinking block for budget %d: %+v (%d tokens)", budget, res.Blocks, len(ids))
 			}
 			switch res.StopReason {
@@ -154,7 +160,7 @@ func TestThinkingBlocksLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The forced closing phrase follows the budget.
-	if len(ids) > budget+closingPhraseTokens(t, m, chat.ThinkBudgetClose().Chinese)+2 {
+	if len(ids) > budget+closingPhraseTokens(t, m)+2 {
 		t.Fatalf("thinking %d tokens over budget %d plus the closing phrase: %q", len(ids), budget, thinking)
 	}
 	if base.StopReason != contracts.StopEndTurn || base.FinishReason != "stop" {

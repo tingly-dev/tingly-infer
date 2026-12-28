@@ -32,7 +32,7 @@ type TokenBytes interface {
 // when it runs out, so the model hands over to the answer instead of being
 // cut mid-sentence (Qwen's budget guidance; llama.cpp's
 // --reasoning-budget-message). Chinese is used when the last user turn
-// contains Han characters, Default otherwise. An empty phrase forces the bare
+// contains Han characters and no kana, Default otherwise. An empty phrase forces the bare
 // close token.
 type BudgetClose struct {
 	Default, Chinese string
@@ -50,20 +50,26 @@ var thinkBudgetClose = BudgetClose{
 // phrase picks the closing phrase for a reply to turns.
 func (c BudgetClose) phrase(turns []Turn) string {
 	if c.Chinese != "" {
-		if i := lastUserIndex(turns); i >= 0 && hasHan(turns[i].Content) {
+		if i := lastUserIndex(turns); i >= 0 && isChinese(turns[i].Content) {
 			return c.Chinese
 		}
 	}
 	return c.Default
 }
 
-func hasHan(s string) bool {
+// isChinese reports whether s has Han characters and no kana, so Japanese
+// text (which also uses kanji) keeps the default phrase.
+func isChinese(s string) bool {
+	han := false
 	for _, r := range s {
-		if unicode.Is(unicode.Han, r) {
-			return true
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			return false
+		case unicode.Is(unicode.Han, r):
+			han = true
 		}
 	}
-	return false
+	return han
 }
 
 // BudgetClose returns the closing phrases t's reasoning budget forces.
@@ -214,8 +220,12 @@ func (b *ReasoningBudget) forcedThink(generated []int) int {
 		start = i + 1
 	}
 	inside := generated[start:]
-	at := b.forceAt(inside)
 	n := len(inside)
+	if n >= b.limit+maxUTF8Wait+len(b.seq) {
+		// Past any forced sequence: skip the byte scan on later steps.
+		return -1
+	}
+	at := b.forceAt(inside)
 	if at < 0 || n >= at+len(b.seq) || slices.Contains(inside[:at], b.closeID) {
 		return -1
 	}

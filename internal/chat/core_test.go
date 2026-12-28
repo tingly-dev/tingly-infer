@@ -196,6 +196,11 @@ func TestReasoningBudget_closingPhrase(t *testing.T) {
 	if got := step(zh, []int{10, 1, 2, 3, 4}); got != 1000+'好' {
 		t.Fatalf("zh forced %d, want 好", got)
 	}
+	// Japanese (kanji with kana) keeps the default phrase.
+	ja := tm.NewReasoningBudgetFor(ids, []Turn{{Role: "user", Content: "東京の天気は？"}}, 4)
+	if got := step(ja, []int{10, 1, 2, 3, 4}); got != 1000+'o' {
+		t.Fatalf("ja forced %d, want o", got)
+	}
 	// Without a Chinese phrase, a Chinese turn gets the default.
 	def := qwen3Template(t).WithThinking(ThinkOn).WithBudgetClose(BudgetClose{Default: "ok"}).NewReasoningBudgetFor(ids, []Turn{{Role: "user", Content: "你好"}}, 4)
 	if got := step(def, []int{10, 1, 2, 3, 4}); got != 1000+'o' {

@@ -272,8 +272,8 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 
 **决策（草案，待用户确认）**　参照 Qwen 的预算建议和 llama.cpp b13368 的 `--reasoning-budget-message`（[common/reasoning-budget.cpp](https://github.com/ggml-org/llama.cpp/blob/b13368/common/reasoning-budget.cpp)：预算计满后逐 token 强制 `message + </think>`，消息不计入预算，默认不注入），预算用尽后先强制一段收尾短语，再强制 `</think>`：
 
-- 短语按家族配置：`Reasoning.budgetClose`（`BudgetClose{Default, Chinese}`），`Template.WithBudgetClose` 可覆盖，零值退回裸 `</think>`。`<think>` 家族（Qwen3、Qwen3.5、Flint）默认英文用 Qwen 原句 `Considering the limited time by the user, I have to give the solution based on the thinking directly now.`；最后一条 user 轮含汉字时用中文 `考虑到用户的时间有限，我现在必须根据已有的思考直接给出答案。`。Harmony、Gemma 4 不加短语。
-- 与 llama.cpp 一致，短语排在预算之后（推理块 = 预算 + 短语 + `</think>`）。短语挤占预算的方案在小预算下必须退回裸标记，实测更差。
+- 短语按家族配置：`Reasoning.budgetClose`（`BudgetClose{Default, Chinese}`），`Template.WithBudgetClose` 可覆盖，零值退回裸 `</think>`。`<think>` 家族（Qwen3、Qwen3.5、Flint）默认英文用 Qwen 原句 `Considering the limited time by the user, I have to give the solution based on the thinking directly now.`；最后一条 user 轮含汉字且不含假名（日文保持英文）时用中文 `考虑到用户的时间有限，我现在必须根据已有的思考直接给出答案。`。Harmony、Gemma 4 不加短语。
+- 与 llama.cpp 一致，短语排在预算之后（推理块 = 预算 + 短语 + `</think>`），`ThinkingBudget` 注释与 Anthropic 映射都写明了这个超出量；Harmony 仍把强制序列放在预算内。短语挤占预算的方案在小预算下必须退回裸标记，实测更差。
 - 生成层用 `FitOutput(max_tokens)`：放不下预算 + 短语 + `</think>` + 16 个回答 token 时退回裸 `</think>`，免得输出上限都花在短语上。
 - 短语以纯文本编码（不解析特殊 token），编码里含结束标记时放弃短语。
 - 与 llama.cpp 的 `WAITING_UTF8` 一样，预算落在被拆到多个 token 的多字节 UTF-8 字符中间时，先让模型写完这个字符再强制（看推理末尾至多 4 个字节，最多多等 4 个 token，畸形字节不再等），避免中文推理以半个字符收尾。
