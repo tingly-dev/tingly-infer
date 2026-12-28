@@ -49,6 +49,8 @@ func TestNativeContract(t *testing.T) {
 	}
 	opt.Prefix = infer.PrefixKey{Scope: "private-scope", SessionID: "private-id"}
 	opt.OnToolCall = func(int, infer.ToolCall) error { return nil }
+	// Go callers must be able to name every ChatOptions field type.
+	opt.ResponseFormat = &infer.ResponseFormat{Type: "json_schema", Schema: json.RawMessage(`{"type":"object"}`)}
 	var r infer.Runtime
 	if _, _, err := r.ChatSession(t.Context(), "owner", "new", req.Messages, opt, nil); !errors.Is(err, infer.ErrStale) {
 		t.Fatalf("stale handle error changed: %v", err)
