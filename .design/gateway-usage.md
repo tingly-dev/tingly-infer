@@ -102,7 +102,7 @@ Anthropic Messages 是首要协议。TB 负责报文、SSE、鉴权、路由和�
 | disable_parallel_tool_use | 一致 | 一致 | ParallelToolCalls=false |
 | any 或 tool 与 thinking 同用 | 一致 | 一致 | 两边都拒绝；Qwen3-0.6B 上强制调用与 thinking 在原生和 HTTP 入口均返回 400 |
 | thinking.type enabled / disabled | 一致 | 一致 | EnableThinking。模型不支持时返回 ErrUnsupported |
-| thinking.budget_tokens | 缺失 | 一致 | ThinkingBudget，取值 1 到 MaxTokens−1。本地窗口小，不强制 Anthropic 的 1024 下限。模板没有推理标记时报错。Qwen3-0.6B Q8_0 上预算 8 生成 8 个思考 token 后强制结束并回答 |
+| thinking.budget_tokens | 缺失 | 一致 | ThinkingBudget，取值 1 到 MaxTokens−1。本地窗口小，不强制 Anthropic 的 1024 下限。模板没有推理标记时报错。预算用尽后强制家族收尾短语和结束标记（短语不计入预算，见[思考预算收尾短语](generation.md#思考预算收尾短语)）。Qwen3-0.6B Q8_0 上预算 8 得到 8 个思考 token、约 15 个中文短语 token 后结束并回答 |
 | stop_sequences | 有损：至多 4 个 | 一致 | Stop。原生至多 16 个，每个至多 256 字节。OpenAI 入口仍限 4 个。Qwen3-0.6B 实测只匹配可见正文，隐藏思考中的匹配不触发 |
 | temperature | 一致 | 一致 | 取值 [0,2]，覆盖 Anthropic 的 [0,1] |
 | top_p | 一致 | 一致 | TopP |

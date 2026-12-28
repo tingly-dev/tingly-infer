@@ -9,10 +9,27 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/cache"
+	"github.com/tingly-dev/tingly-infer/internal/chat"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
+
+// closingPhraseTokens is the token length of the longer default budget
+// closing phrase plus the UTF-8 wait, the most a thinking block may run past
+// its budget.
+func closingPhraseTokens(t *testing.T, m *Runtime) int {
+	t.Helper()
+	n := 0
+	for _, phrase := range []string{chat.ThinkBudgetClose().Default, chat.ThinkBudgetClose().Chinese} {
+		ids, err := m.ep.spec.Tokens.EncodeSegments([]tokenizer.Segment{{Text: phrase}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n = max(n, len(ids))
+	}
+	return n + 3
+}
 
 // TestThinkingBudgetLive checks Anthropic thinking.budget_tokens on real
 // reasoning weights: the thinking block stays within the budget and the run
@@ -50,8 +67,9 @@ func TestThinkingBudgetLive(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("budget %d: thinking %d tokens, completion %d, stop %s, answer %q", budget, len(ids), res.CompletionTokens, res.StopReason, res.Text)
-			// Re-encoding the decoded text may differ by a token at the edges.
-			if len(res.Blocks) == 0 || res.Blocks[0].Type != contracts.BlockThinking || thinking == "" || len(ids) > budget+2 {
+			// Re-encoding the decoded text may differ by a token at the edges;
+			// the forced closing phrase follows the budget.
+			if len(res.Blocks) == 0 || res.Blocks[0].Type != contracts.BlockThinking || thinking == "" || len(ids) > budget+closingPhraseTokens(t, m)+2 {
 				t.Fatalf("thinking block for budget %d: %+v (%d tokens)", budget, res.Blocks, len(ids))
 			}
 			switch res.StopReason {
@@ -141,8 +159,9 @@ func TestThinkingBlocksLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) > budget+2 {
-		t.Fatalf("thinking %d tokens over budget %d: %q", len(ids), budget, thinking)
+	// The forced closing phrase follows the budget.
+	if len(ids) > budget+closingPhraseTokens(t, m)+2 {
+		t.Fatalf("thinking %d tokens over budget %d plus the closing phrase: %q", len(ids), budget, thinking)
 	}
 	if base.StopReason != contracts.StopEndTurn || base.FinishReason != "stop" {
 		t.Fatalf("stop %q/%q", base.StopReason, base.FinishReason)
@@ -168,6 +187,14 @@ func TestThinkingBlocksLive(t *testing.T) {
 	}
 
 	// A stop sequence in the visible answer ends at the match and is echoed.
+	// With the budget's closing phrase the 1+1 answer is a single digit, so
+	// the stop checks use a prompt whose answer is a sentence.
+	messages = []contracts.Message{{Role: "user", Blocks: []contracts.Block{{Type: "text", Text: "用一句话介绍巴黎。"}}}}
+	sentence, _ := ask(t, messages, contracts.ChatOptions{MaxTokens: maxTokens, EnableThinking: true, ThinkingBudget: budget})
+	if len(sentence.Blocks) != 2 || sentence.StopReason != contracts.StopEndTurn {
+		t.Fatalf("sentence reply %+v", sentence)
+	}
+	thinking, answer = sentence.Blocks[0].Thinking, sentence.Blocks[1].Text
 	stop := windowNotIn(answer, thinking, 8, 4)
 	if stop == "" {
 		t.Fatal("no visible stop window outside reasoning")
@@ -253,7 +280,7 @@ func TestThinkingBlocksLive(t *testing.T) {
 	// Thinking replayed in Message.Blocks reaches the prompt and the model
 	// keeps answering.
 	history := []contracts.Message{
-		messages[0],
+		{Role: "user", Blocks: []contracts.Block{{Type: "text", Text: prompt}}},
 		{Role: "assistant", Blocks: base.Blocks},
 		{Role: "user", Blocks: []contracts.Block{{Type: "text", Text: "请再确认一次，只回答数字。"}}},
 	}

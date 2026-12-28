@@ -44,8 +44,12 @@ type ChatOptions struct {
 	// OnToolCall, which keep their meaning.
 	OnBlock        func(BlockEvent) error
 	EnableThinking bool
-	// ThinkingBudget caps the reasoning tokens when EnableThinking is set, as
-	// Anthropic thinking.budget_tokens. Zero leaves only MaxTokens as the cap.
+	// ThinkingBudget caps the free reasoning tokens when EnableThinking is
+	// set, as Anthropic thinking.budget_tokens. When it runs out, <think>
+	// families append a short closing phrase (and finish a split UTF-8
+	// character) before closing the block, as llama.cpp does, so the thinking
+	// block can exceed the budget by that phrase; Harmony fits its forced
+	// transition inside the budget. Zero leaves only MaxTokens as the cap.
 	ThinkingBudget int
 	// System is the system prompt given separately from the messages, as in
 	// Anthropic Messages. It cannot be combined with a leading system message.
