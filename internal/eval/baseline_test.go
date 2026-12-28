@@ -362,7 +362,6 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 	changed.Hardware.Cores = 16
 	changed.Hardware.RAMBytes = 2 << 30
 	changed.Hardware.GPU = "cuda"
-	changed.OS = "darwin/arm64"
 	changed.Config = map[string]any{"mode": "http", "count": 2, "context": 4096, "extra": true}
 	changed.ProjectorSHA256 = strings.Repeat("c", 64)
 	changed.AdapterSHA256 = strings.Repeat("d", 64)
@@ -378,7 +377,6 @@ func TestCompareFingerprintWarnings(t *testing.T) {
 		"fingerprint hardware.cores mismatch",
 		"fingerprint hardware.ram_bytes mismatch",
 		"fingerprint hardware.gpu mismatch",
-		"fingerprint os mismatch",
 		"fingerprint config.mode mismatch",
 		"fingerprint config.count mismatch",
 		"fingerprint config.context mismatch",
@@ -510,4 +508,31 @@ func containsSubstring(list []string, sub string) bool {
 
 func testNow() time.Time {
 	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+}
+
+func TestCompareFingerprintCrossHost(t *testing.T) {
+	base := fullFingerprint()
+	base.Config["library"] = "lib/b13368/linux-amd64-cpu"
+	base.GoVersion = "go1.26.12"
+	cur := fullFingerprint()
+	cur.OS, cur.Arch, cur.GoVersion = "darwin/arm64", "arm64", "go1.27.5"
+	cur.Hardware = Hardware{CPUModel: "Apple M2 Max", Cores: 12, RAMBytes: 32 << 30, GPU: "none"}
+	cur.Config["library"] = "lib/b13368/darwin-arm64-metal"
+	cur.Config["profile"] = "metal"
+	cur.Config["context"] = 4096
+	w := CompareFingerprint(base, cur)
+	want := []string{
+		"baseline from a different host/engine (linux/amd64 cpu vs darwin/arm64 metal); output diffs expected, pass rate compared only",
+		"fingerprint config.context mismatch: baseline 2048, current 4096",
+	}
+	if strings.Join(w, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("warnings:\n%s\nwant:\n%s", strings.Join(w, "\n"), strings.Join(want, "\n"))
+	}
+
+	cmp := CompareReports(Baseline{Cases: []CaseReport{{ID: "a", Status: "pass", OutputSHA256: "x"}, {ID: "b", Status: "pass", OutputSHA256: "y"}}},
+		SuiteReport{Cases: []CaseReport{{ID: "a", Status: "pass", OutputSHA256: "z"}, {ID: "b", Status: "fail", OutputSHA256: "y"}}}, "f")
+	cmp.IgnoreOutputs()
+	if cmp.OK || cmp.OutputChanges != 0 || cmp.Cases[0].OutputChanged || !cmp.PassRateOnly {
+		t.Fatalf("pass-rate-only comparison = %+v", cmp)
+	}
 }

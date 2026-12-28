@@ -435,9 +435,13 @@ func WriteTable(w io.Writer, rep Report, verbose bool) {
 				status = "BREACH"
 			}
 			fmt.Fprintf(w, "\n%s comparison vs %s: %s\n", sr.Suite, cmp.BaselineFile, status)
-			fmt.Fprintf(w, "  passed %d -> %d (delta %+d), hard checks %d/%d -> %d/%d, output changes %d\n",
+			outputs := fmt.Sprintf("output changes %d", cmp.OutputChanges)
+			if cmp.PassRateOnly {
+				outputs = "outputs not compared (different host)"
+			}
+			fmt.Fprintf(w, "  passed %d -> %d (delta %+d), hard checks %d/%d -> %d/%d, %s\n",
 				cmp.PassedBaseline, cmp.PassedCurrent, cmp.PassedDelta,
-				cmp.HardChecks.BaselinePassed, cmp.HardChecks.BaselineTotal, cmp.HardChecks.Passed, cmp.HardChecks.Total, cmp.OutputChanges)
+				cmp.HardChecks.BaselinePassed, cmp.HardChecks.BaselineTotal, cmp.HardChecks.Passed, cmp.HardChecks.Total, outputs)
 			for _, breach := range cmp.Breaches {
 				fmt.Fprintf(w, "  BREACH: %s\n", breach)
 			}

@@ -24,6 +24,7 @@ import (
 	backendpkg "github.com/tingly-dev/tingly-infer/internal/backend"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/engineversion"
+	"github.com/tingly-dev/tingly-infer/internal/llamapack"
 )
 
 // Engine is the backend eval cases execute against. ProcessEngine wraps the
@@ -183,6 +184,9 @@ func OpenProcessEngine(ref ModelRef, backend, library string, context int) (*Pro
 			return nil, &EngineUnavailableError{Detail: fmt.Sprintf("llama.cpp library directory %q is not available", library)}
 		}
 		opts.Library = library
+		// A GPU runtime runs with the offload serve and setup default to, so
+		// ENGINE=metal measures Metal rather than CPU compute.
+		opts.OffloadLayers = llamapack.OffloadLayers(library)
 	}
 	rt, err := infer.Open(ref.Path, opts)
 	if err != nil {
