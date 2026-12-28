@@ -206,7 +206,7 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 - 切换后的调用方：response_format 用 `gbnf.Schema`/`gbnf.JSONObject` 加 Go masker（所有后端，与之前一样走 Go 侧）。强制工具调用在没有原生语法的后端改用 `gbnf.ToolCalls` 加 Go masker，与 llama.cpp 原生路径执行同一段语法；Go masker 在第一个完整调用处停止，所以仍只接受一次调用（与之前相同），llama.cpp 原生路径的多调用不变。schema 超出子集时两条路径都返回 400，不再记 grammar failure 后退回提示解析。`strict` 工具在 planTools 时用 `gbnf.Arguments` 编译参数语法，发布前把参数经 `gbnf.Canonical` 规范化后匹配，按值校验，空白和成员顺序不影响结果，重复键被拒绝。词表 trie 按模型在第一次约束请求时构建一次。
 - response_format 的成员按 schema 声明顺序（例如先 `reasoning` 后 `answer` 的 schema 依赖这个顺序），并允许格式化空白（结构位置至多 64 字节、值前至多 1 字节，同 GoInfer）：只排序且紧凑的第一版让 json 套件 11/12 个输出改变（含一个答错），保留顺序和空白后与 GoInfer 基线逐字一致。`gbnf.CanonicalSchema` 给出同一 schema 的排序紧凑形式，供按值校验与等价测试使用。
 
-**等价性（相对 GoInfer v0.27.0）**　[goinfer_equiv_test.go](../internal/grammar/goinfer_equiv_test.go) 在 141 个 schema 上比较（eval json/tools 套件、GoInfer 自带的 schema_pin/pydantic/opencode 夹具、手写用例），GoInfer 移除时随依赖一起删除：
+**等价性（相对 GoInfer v0.27.0）**　依赖还在时的实时对拍在 141 个 schema 上比较（eval json/tools 套件、GoInfer 自带的 schema_pin/pydantic/opencode 夹具、手写用例）。工作流 G 删依赖前把 GoInfer 的行为录成 [testdata/goinfer_grammar.json](../internal/grammar/testdata/README.md)：每个 schema 是否可编译与 GoInfer 生成的文档，以及 200 条 json_object 游走的逐步 ASCII 可接受字节集；[goinfer_golden_test.go](../internal/grammar/goinfer_golden_test.go) 回放它（完备性与 json_object 逐字节一致仍是硬断言；“GoInfer 接受自研的每个前缀”无法录制，退化为自研文档必须是合法 JSON；真实词表的 token 掩码对比随依赖删除）。当时的实时结果：
 
 - 两边都能编译的 126 个（扩大子集前为 98 个）：自研语法生成的每个前缀与完整文档 GoInfer 都接受（自研语言从不更宽）；GoInfer 去掉空白生成的文档经 `Canonical` 后自研语法全部接受。response_format 的 schema 用 `CanonicalSchema` 检查。唯一例外是 GoInfer 宽容编译工具参数时丢掉的约束（opencode `read` 的 `maximum`、`bash` 的 `exclusiveMinimum`），这类文档被自研语法拒绝，计数而不判失败。
 - json_object：300 条随机游走上每一步的 ASCII 下一字节集合完全一致；差异只在非 ASCII 字节（GoInfer 不校验 UTF-8）。
@@ -256,7 +256,7 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 
 两处有意与 GoInfer 不同：单独的 top-p ≥ 1 视为关闭，走纯温度路径（GoInfer 会每步对整个词表排序，并换用另一条随机流，而 OpenAI 客户端常默认发 top_p=1）；整行都被屏蔽为 -Inf 时取 argmax（GoInfer 的过滤路径会从 NaN 概率里返回任意 token）。
 
-**验证**　[equivalence_test.go](../internal/sampling/equivalence_test.go) 在依赖还在时把两个采样器放在同一多步流上逐位比较 ID、logprob 与 top 候选：24 组参数（贪心、各温度、各过滤及组合、三种惩罚与窗口、bias、logprobs）× 5 种行形状（宽分布、尖峰、近均匀、grammar 式屏蔽、整数并列）× 多个 seed，词表 1 到 8192 默认跑，`-args -qwen-vocab` 再加 32000 与 151936，全部一致。[sampling_test.go](../internal/sampling/sampling_test.go) 不依赖 GoInfer：Random123 Philox 已知答案、从 GoInfer 记录的 seed 流、过滤与屏蔽边界、惩罚、logprobs 数值，以及 GOMAXPROCS 1/2/8 下同一条流。
+**验证**　依赖还在时的等价测试把两个采样器放在同一多步流上逐位比较 ID、logprob 与 top 候选：24 组参数（贪心、各温度、各过滤及组合、三种惩罚与窗口、bias、logprobs）× 5 种行形状（宽分布、尖峰、近均匀、grammar 式屏蔽、整数并列）× 多个 seed，词表 1 到 8192 默认跑，`-args -qwen-vocab` 再加 32000 与 151936，全部一致。工作流 G 删依赖前把 GoInfer 在默认 2760 条流（53280 行）上的结果逐流哈希、NaN 行的选择录成 [testdata/goinfer_streams.json](../internal/sampling/testdata/README.md)，[golden_test.go](../internal/sampling/golden_test.go) 回放，逐位比较的覆盖不变（大词表的可选项不再保留）。[sampling_test.go](../internal/sampling/sampling_test.go) 不依赖 GoInfer：Random123 Philox 已知答案、从 GoInfer 记录的 seed 流、过滤与屏蔽边界、惩罚、logprobs 数值，以及 GOMAXPROCS 1/2/8 下同一条流。
 
 ### 对数概率
 

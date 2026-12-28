@@ -28,6 +28,7 @@
 | 2026-12-19 | 本分支 | 自持纯 Go 分词器（公共 `tokenizer` 包）：Qwen2.5/Qwen3/SmolLM2 参考 42/42，llama3 合成夹具 15/15；模型层/模板/生成层/MLX 脚本迁移 |
 | 2026-12-20 | 本分支 | 分词器大模型覆盖（无权重）：Qwen2.5-7B、Qwen3-8B、Qwen3.5-27B、Llama-3.1-8B、Gemma-3-27B、Mistral-Small-3.1-24B 的 tokenizer-only 参考 id+decode 一致；新增 Qwen3.5 组合记号预分词与 Gemma SPM Split 校验、`task tokenizer:fetch`/`tokenizer:conformance` |
 | 2026-12-27 | 本分支 | 自研 `internal/chat` 取代 `goinfer/chat`：census 金样全量一致，五个评测套件对基线输出变化 0 |
+| 2026-12-28 | 本分支 | 工作流 G：删除 GoInfer/aikit 依赖，go 行降为 1.26；上游行为录为 testdata，check all、交叉构建、race、真机冒烟、limit（含 vdevice）通过 |
 | 2026-12-21 | 本分支 | 语音转文字：whisper.cpp b5907 的 purego `whisper` 绑定、`script/whisper` 安装器、catalog `speech` 模型与 `task whisper:transcribe`；CPU 实测 small 模型转写夹具 |
 | 2026-12-21 | 本分支 | OCR（Qwen2.5-VL-3B）：目录条目、`task ocr`、`ocr` 套件 8/8 与 CPU 基线；640×360 单图编码 6.9 s、推理 12–16 s |
 | 2026-12-22 | 本分支 | OCR 轻量化：Qwen3-VL-2B Q8_0 8/8、64 s / 2.7 GiB 取代 3B 成为默认（3B 131 s / 4.4 GiB）；评估 HunyuanOCR（8/8 但许可限制）、LightOnOCR-2（4/8）、GLM-OCR（模板不可解析）、PaddleOCR-VL/dots.ocr/DeepSeek-OCR/Qianfan-OCR（更重或需布局运行时）、GOT-OCR2/PP-OCRv5（无 llama.cpp 路径） |
@@ -2034,3 +2035,14 @@ psi totals: some=915114394 full=876509241
 - 评测（GoInfer CPU，`--compare --offline`）：smoke 4→4、json 11→11（硬检查 12/12）、tools 20→20（15/15）、thinking 20→20（Qwen3-0.6B，2/2）、text 19→19，五个套件输出变化均为 0。
 - llama.cpp b13368 CPU 对照（工作流 A 合并后，同机同模型）：main 与本分支的五个套件 76 个用例结果逐项相同（smoke 4/4、json 11/12、tools 20/20、thinking 17/20、text 19/20，两侧失败用例一致，非本变更引入）。
 - HF 分词参考（`TestTokenizerConformance`，含聊天与工具用例）：Qwen2.5-0.5B、Qwen3-0.6B、SmolLM2-135M 各 43/43。
+
+## 2026-12-28 · 删除 GoInfer/aikit 依赖，降到 Go 1.26
+
+[GoInfer 退役计划](.design/goinfer-retirement.md)的工作流 G。Linux amd64 CPU，Go 1.26.12（本机默认），CGO_ENABLED=0，llama.cpp b13368，Qwen2.5-0.5B-Instruct Q8_0。
+
+- 依赖：go.mod/go.sum/go.work 删除 `github.com/townsendmerino/goinfer` v0.27.0 与 `github.com/townsendmerino/aikit/v2` v2.2.1，`go list -deps ./...` 中二者计数为 0；`go 1.26.0`，无 `toolchain` 行。
+- 对拍转金样：删依赖前用上游录制，采样 2760 条流 53280 行逐位一致（[testdata](internal/sampling/testdata/README.md)），语法 141 个 schema（126 个两边可编译）与 200 条 json_object 游走 12047 步逐字节一致（[testdata](internal/grammar/testdata/README.md)）。
+- `CGO_ENABLED=0 go run ./script/check all`：fmt、generated、tidy、docs、vet、cross、test、eval 8/8 通过；`script/check build` 与 windows/arm64 交叉构建通过；`script/check race` 与 generation/scheduler/sampling/grammar/chat/server/gguf/tokenizer 的 `-race` 通过。
+- 真机冒烟（HTTP）：对话回答 "Paris."；SSE 流 12 个 data 帧；强制工具调用返回 `get_weather({"city":"Paris"})`，流式同样以 `tool_calls` 结束；json_schema 输出 `{"name":"Ann","age":30}`，json_object 输出 `{"ok":true}`。eval tools 20/20、json 11/12（`json-bool` 在 main 上同样失败）。
+- `script/limit` 默认 6/6 PASS（mixed 447 请求 0 错误），`--vdevice 2x-rtx4090-pcie4` 10/10 PASS（含 4 个故障场景）。
+- `GOTOOLCHAIN=go1.27.5 go build ./... && go vet ./...` 通过。

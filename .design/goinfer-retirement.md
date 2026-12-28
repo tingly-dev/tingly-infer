@@ -46,8 +46,14 @@ A 和 B 都改 `internal/backend/{sim,mlxgo}` 和 `internal/generation`，E 和 
 
 **F 进展（2026-12-27）**：已完成。自研 [internal/grammar](../internal/grammar/engine.go)（GBNF 解析与按字节的增量识别器、惰性 DFA、词表 trie 掩码）执行 [internal/gbnf](../internal/gbnf/gbnf.go) 编译出的语法，llama.cpp 原生采样器与 Go masker 共用一个 schema 编译器；gbnf 子集扩大到覆盖 GoInfer 能编译的 schema（等价语料 141 个中 126 个两边都能编译，余下 5 个是故意非法的用例或 GoInfer 忽略同级 type 的情况）。response_format、无原生语法后端的强制工具调用与 strict 参数校验已切换，生产代码不再 import `goinfer/constrain`；切换后 json/tools 套件在 GoInfer CPU 上与基线、在 llama.cpp 上与切换前逐字一致。`internal/grammar/goinfer_equiv_test.go` 随 G 删除。详见[Go 侧语法引擎](generation.md#go-侧语法引擎替换-goinfer-constrain)。
 
+**G 进展（2026-12-28）**：已完成，退役计划全部结束。go.mod/go.sum/go.work 删除 `github.com/townsendmerino/goinfer` 与 `github.com/townsendmerino/aikit/v2`，`go list -deps ./...` 不再包含二者；go 行降为 `go 1.26.0`（go.mod 与 go.work，不加 `toolchain` 行，仓库没有子模块），CI 的 `go-version-file`、Dockerfile `GO_VERSION`、AGENTS/GUIDE/README（两种语言）/NATIVE 与 `script/check`、`script/tb` 夹具随之改为 1.26。仍 import 上游的三个对拍测试删除前，把上游行为录成普通 testdata 保留覆盖：采样 2760 条流（53280 行）的逐流哈希与 NaN 行选择（[internal/sampling/testdata](../internal/sampling/testdata/README.md)）；141 个 schema 的可编译性与 GoInfer 生成文档、200 条 json_object 游走的逐步 ASCII 字节集（[internal/grammar/testdata](../internal/grammar/testdata/README.md)）；aikit 对拍删除，真实文件的张量布局检查保留为 `gguf/real_files_test.go`。录制不了的两项：GoInfer 接受自研每个前缀（退化为自研文档必须是合法 JSON）、真实词表 token 掩码对比。chat 的 census 金样本来就是 testdata，不受影响。改写自 GoInfer 的 `internal/chat`、`internal/sampling`、`internal/gbnf` 在许可声明的“改写进 Infer 的代码”分组保留 MIT 署名；传递依赖（logrus、json-iterator 等）全部来自 gonja，二进制链接的模块集合不变（13 个）。降级时发现两处自家测试用了 1.27 才允许的“复合字面量给提升字段赋值”（`model.Spec{ID: …}`），已改为显式 `Info: model.Info{…}`。
+
+验证（Linux amd64，Go 1.26.12 为本机默认工具链）：`CGO_ENABLED=0 go run ./script/check all` 8/8 通过（含 eval smoke 4/4）；`script/check build`（linux/darwin arm64、windows amd64）与 windows/arm64 交叉构建通过；`script/check race` 及 generation、scheduler、sampling、grammar、chat、server、gguf、tokenizer 的 `-race` 通过；llama.cpp b13368 + Qwen2.5-0.5B Q8_0 真机冒烟：普通对话、SSE 流、强制工具调用（普通与流式，finish `tool_calls`）、json_schema 与 json_object 输出均可解析；eval tools 20/20，json 11/12（`json-bool` 在 main 上同样失败，模型答案问题，与本改动无关）；`script/limit` 默认 6/6、`--vdevice 2x-rtx4090-pcie4` 10/10 通过。`GOTOOLCHAIN=go1.27.5 go build ./... && go vet ./...` 也通过。
+
+TB 跟进：重新固定到包含本改动的 infer 版本后，TB 根 `go.mod`、`go.work` 与 `gui/wails3` 可以退回 `go 1.26.0`。
+
 ## 代价与验证
 
 - 去掉后端后，"不装原生库也能推理"的路径不再存在；没有原生库时只剩 `sim` 测试替身。
 - 主要回归风险在 tool-call 解析和模板识别（工作流 E），靠 `internal/model` 的 conformance 测试、`internal/generation` 的 fuzz 测试和真实模型对拍兜底。
-- 二进制体积的变化未实测，G 完成后补测。
+- 二进制体积：GoInfer 与 aikit 在 G 之前已不链接进 `cmd/tingly-infer`（`THIRD_PARTY_LICENSES.txt` 的模块集合在 G 前后都是 13 个），删依赖不改变链接的模块；工具链从 1.27 换到 1.26 后的体积未单独测量。

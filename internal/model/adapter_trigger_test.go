@@ -22,7 +22,7 @@ func TestToolCallTrigger(t *testing.T) {
 		{"inkling2 channel", "inkling2", chat.ChatML(), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := Spec{Adapter: tc.adapter}
+			spec := Spec{Info: Info{Adapter: tc.adapter}}
 			if got := spec.ToolCallTrigger(tc.format); got != tc.want {
 				t.Fatalf("trigger %q, want %q", got, tc.want)
 			}

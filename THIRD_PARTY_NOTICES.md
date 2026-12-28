@@ -50,22 +50,6 @@ The Infer source tree and its release archives do not include compiled native li
 
 ## Go modules compiled into Tingly Infer
 
-### github.com/townsendmerino/goinfer
-
-- **Role:** Sampling types, chat templates, tool-call parsing, grammar constraints and tokenizer helpers shared by the engines
-- **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
-- **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
-- **How Infer uses it:** Imported as a Go module for its library packages; its CPU engine and CUDA/Metal backends are no longer used. Being replaced by in-house code.
-- **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
-
-### github.com/townsendmerino/aikit/v2
-
-- **Role:** Former GGUF metadata reader, kept only as a test reference
-- **License:** MIT ([license text](https://github.com/townsendmerino/aikit/blob/main/LICENSE))
-- **Upstream:** [https://github.com/townsendmerino/aikit](https://github.com/townsendmerino/aikit)
-- **How Infer uses it:** Still required in go.mod for an equivalence test against the in-house gguf reader; no longer compiled into Tingly Infer binaries. Removed with the module requirement.
-- **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
-
 ### github.com/ebitengine/purego
 
 - **Role:** dlopen/dlsym FFI without CGO
@@ -111,7 +95,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (human-readable sizes)
 - **License:** MIT ([license text](https://github.com/dustin/go-humanize/blob/master/LICENSE))
 - **Upstream:** [https://github.com/dustin/go-humanize](https://github.com/dustin/go-humanize)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/go-logr/logr
@@ -119,7 +103,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (logging interface)
 - **License:** Apache-2.0 ([license text](https://github.com/go-logr/logr/blob/master/LICENSE))
 - **Upstream:** [https://github.com/go-logr/logr](https://github.com/go-logr/logr)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Listed in go.mod through gonja's module graph (its tests); not compiled into Tingly Infer binaries.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/json-iterator/go
@@ -127,7 +111,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (JSON codec)
 - **License:** MIT ([license text](https://github.com/json-iterator/go/blob/master/LICENSE))
 - **Upstream:** [https://github.com/json-iterator/go](https://github.com/json-iterator/go)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/modern-go/concurrent
@@ -151,7 +135,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (error wrapping)
 - **License:** BSD-2-Clause ([license text](https://github.com/pkg/errors/blob/master/LICENSE))
 - **Upstream:** [https://github.com/pkg/errors](https://github.com/pkg/errors)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### github.com/sirupsen/logrus
@@ -159,7 +143,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (structured logging)
 - **License:** MIT ([license text](https://github.com/sirupsen/logrus/blob/master/LICENSE))
 - **Upstream:** [https://github.com/sirupsen/logrus](https://github.com/sirupsen/logrus)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### golang.org/x/exp
@@ -167,7 +151,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (experimental packages)
 - **License:** BSD-3-Clause ([license text](https://github.com/golang/exp/blob/master/LICENSE))
 - **Upstream:** [https://github.com/golang/exp](https://github.com/golang/exp)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### golang.org/x/net
@@ -175,7 +159,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (networking helpers)
 - **License:** BSD-3-Clause ([license text](https://github.com/golang/net/blob/master/LICENSE))
 - **Upstream:** [https://github.com/golang/net](https://github.com/golang/net)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Listed in go.mod through gonja's module graph (its tests); not compiled into Tingly Infer binaries.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ### golang.org/x/text
@@ -183,7 +167,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Transitive Go dependency (text encoding and normalization)
 - **License:** BSD-3-Clause ([license text](https://github.com/golang/text/blob/master/LICENSE))
 - **Upstream:** [https://github.com/golang/text](https://github.com/golang/text)
-- **How Infer uses it:** Reached transitively through the GoInfer and aikit modules.
+- **How Infer uses it:** Reached transitively through gonja.
 - **Distribution:** Go module dependency, statically linked into the binary for the builds that include it.
 
 ## Code adapted into Tingly Infer
@@ -194,6 +178,22 @@ The Infer source tree and its release archives do not include compiled native li
 - **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
 - **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
 - **How Infer uses it:** `internal/chat` ports this logic (Copyright (c) 2026 Francis Townsend-Merino), restructured for Infer; `internal/chat/testdata/codec` holds the upstream codec census goldens used as the equivalence oracle.
+- **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
+
+### goinfer sampler (github.com/townsendmerino/goinfer v0.27.0)
+
+- **Role:** Token sampling algorithms: Gumbel-max temperature draws, top-k/top-p/min-p filters, penalties and logprobs
+- **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
+- **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
+- **How Infer uses it:** `internal/sampling` follows GoInfer's `decoder` sampler step for step (Copyright (c) 2026 Francis Townsend-Merino) so seeds draw the same tokens; `internal/sampling/testdata` holds stream hashes recorded from it as the equivalence oracle.
+- **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
+
+### goinfer constrain (github.com/townsendmerino/goinfer v0.27.0)
+
+- **Role:** JSON Schema string-format definitions and the schema test corpus
+- **License:** MIT ([license text](https://github.com/townsendmerino/goinfer/blob/main/LICENSE))
+- **Upstream:** [https://github.com/townsendmerino/goinfer](https://github.com/townsendmerino/goinfer)
+- **How Infer uses it:** `internal/gbnf` follows the string-format definitions of GoInfer's `constrain` package (Copyright (c) 2026 Francis Townsend-Merino), written as GBNF; `internal/grammar/testdata` holds its schema fixtures and recorded grammar behaviour as the equivalence oracle.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ## Model weights

@@ -124,7 +124,7 @@
           "license": "MIT",
           "upstream": "https://github.com/dustin/go-humanize",
           "license_url": "https://github.com/dustin/go-humanize/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         },
         {
@@ -134,7 +134,7 @@
           "license": "Apache-2.0",
           "upstream": "https://github.com/go-logr/logr",
           "license_url": "https://github.com/go-logr/logr/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Listed in go.mod through gonja's module graph (its tests); not compiled into Tingly Infer binaries.",
           "readme": false
         },
         {
@@ -144,7 +144,7 @@
           "license": "MIT",
           "upstream": "https://github.com/json-iterator/go",
           "license_url": "https://github.com/json-iterator/go/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         },
         {
@@ -174,7 +174,7 @@
           "license": "BSD-2-Clause",
           "upstream": "https://github.com/pkg/errors",
           "license_url": "https://github.com/pkg/errors/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         },
         {
@@ -184,7 +184,7 @@
           "license": "MIT",
           "upstream": "https://github.com/sirupsen/logrus",
           "license_url": "https://github.com/sirupsen/logrus/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         },
         {
@@ -194,7 +194,7 @@
           "license": "BSD-3-Clause",
           "upstream": "https://github.com/golang/exp",
           "license_url": "https://github.com/golang/exp/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         },
         {
@@ -204,7 +204,7 @@
           "license": "BSD-3-Clause",
           "upstream": "https://github.com/golang/net",
           "license_url": "https://github.com/golang/net/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Listed in go.mod through gonja's module graph (its tests); not compiled into Tingly Infer binaries.",
           "readme": false
         },
         {
@@ -214,7 +214,7 @@
           "license": "BSD-3-Clause",
           "upstream": "https://github.com/golang/text",
           "license_url": "https://github.com/golang/text/blob/master/LICENSE",
-          "use": "Reached transitively through the GoInfer and aikit modules.",
+          "use": "Reached transitively through gonja.",
           "readme": false
         }
       ]
