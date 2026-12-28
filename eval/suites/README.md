@@ -145,7 +145,9 @@ x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   token counts are identical and pass counts match except for three thinking
   cases that pinned GoInfer's greedy phrasing (`off-add-zh`,
   `off-stop-sequence`, `on-budget-48-add-zh`). Those were retuned to check
-  behaviour, with the reasons in `thinking.yaml`;
+  behaviour, with the reasons in `thinking.yaml`. The GoInfer baselines
+  (`*.goinfer-cpu-v0.27.0.json`) remain in git history at the parent of
+  commit `072833c` (#211) for that comparison;
 - llama.cpp for embedding, LoRA, vision, OCR and audio: the original baselines use
   `b13171` (files named `llama-b13171`, recorded with the matching older
   binding and `lib/b13171/linux-amd64-cpu`; the current binding rejects that

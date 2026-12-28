@@ -282,12 +282,16 @@ cases:
     # answered "1. 1+1等于2。" and stopped; on llama.cpp Qwen3-0.6B restarts its
     # reasoning in the visible text and runs to max_tokens. Whether a 0.6B model
     # recovers after a forced close is not a runtime property, so the case
-    # checks that the budget was spent (completion covers the 48 reasoning
-    # tokens) and that the visible text arrives at 1+1 = 2.
+    # checks budget enforcement instead. Unbudgeted, the same prompt reasons for
+    # ~205 tokens and answers "2", so at max_tokens 200 a runtime that ignored
+    # the budget (or never closed reasoning) returns no visible text and fails
+    # the regex. The regex also forbids "<" anywhere, so reasoning leaked with
+    # its <think> tags into the answer fails too. min_tokens covers the 48
+    # budgeted reasoning tokens.
     checks:
       - type: regex
-        name: visible text concludes 1+1 equals 2
-        pattern: '1\s*(\+|加)\s*1\s*(等于|=)\s*2'
+        name: budget closes reasoning; visible text reaches 1+1 = 2 with no think tags
+        pattern: '(?s)^[^<]*1\s*(\+|加)\s*1\s*(等于|=)\s*2[^<]*$'
       - type: max_tokens
         name: spends the reasoning budget before answering
         min_tokens: 48
