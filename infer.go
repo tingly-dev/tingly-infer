@@ -155,20 +155,23 @@ type AdapterStatus = runtime.AdapterStatus
 type LoRA = backend.LoRA
 
 type (
-	ChatRequest  = server.ChatRequest
-	BatchBody    = server.BatchBody
-	BatchItem    = server.BatchItem
-	Message      = contracts.Message
-	Tool         = contracts.Tool
-	ToolCall     = contracts.ToolCall
-	ChatOptions  = contracts.ChatOptions
-	Result       = contracts.Result
-	BatchRequest = contracts.BatchRequest
-	BatchResult  = contracts.BatchResult
-	BatchOptions = contracts.BatchOptions
-	Block        = contracts.Block
-	BlockEvent   = contracts.BlockEvent
-	Usage        = contracts.Usage
+	ChatRequest = server.ChatRequest
+	BatchBody   = server.BatchBody
+	BatchItem   = server.BatchItem
+	Message     = contracts.Message
+	Tool        = contracts.Tool
+	ToolCall    = contracts.ToolCall
+	ChatOptions = contracts.ChatOptions
+	// ResponseFormat is ChatOptions.ResponseFormat: Type "json_object", or
+	// "json_schema" with Schema holding the JSON Schema.
+	ResponseFormat = contracts.ResponseFormat
+	Result         = contracts.Result
+	BatchRequest   = contracts.BatchRequest
+	BatchResult    = contracts.BatchResult
+	BatchOptions   = contracts.BatchOptions
+	Block          = contracts.Block
+	BlockEvent     = contracts.BlockEvent
+	Usage          = contracts.Usage
 	// CacheControl is an Anthropic cache_control breakpoint on a Block,
 	// a Tool or ChatOptions.SystemBlocks.
 	CacheControl       = contracts.CacheControl
