@@ -11,6 +11,7 @@ import (
 func isolate(t *testing.T) string {
 	t.Helper()
 	tmp := t.TempDir()
+	t.Chdir(tmp) // no repository lib/ tree
 	t.Setenv("HOME", tmp)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "xdg"))
 	t.Setenv("HF_HOME", "")
@@ -94,6 +95,10 @@ func TestHints(t *testing.T) {
 	}
 	if got := withHints("set TINGLY_QWEN_Q4"); got != "set TINGLY_QWEN_Q4" {
 		t.Errorf("env-only key got a hint: %q", got)
+	}
+	t.Setenv(ModeEnv, "env")
+	if got := withHints("set TINGLY_QWEN"); !strings.Contains(got, ModeEnv+"=env") {
+		t.Errorf("env-only mode not explained: %q", got)
 	}
 }
 

@@ -386,7 +386,7 @@ tasks:
     cmds:
       - 'CGO_ENABLED=0 go run ./script/e2e {{.CLI_ARGS}}'
   live:fetch:
-    desc: Fetch the live-test models into the default Hugging Face cache and install the runtime with tingly-infer setup (PROFILE=auto|cpu|metal|cuda|amd, MODELS="qwen2.5-0.5b ..."); adds MLX on Apple Silicon
+    desc: Fetch the live-test models into the default Hugging Face cache and install the runtime with tingly-infer setup (PROFILE=auto|cpu|metal|cuda|amd; MODELS="a b" replaces the default list and skips the MLX models); adds MLX on Apple Silicon
     vars:
       LIVE_PROFILE: '{{.PROFILE | default "auto"}}'
       LIVE_MODELS: '{{.MODELS | default "qwen2.5-0.5b qwen3-0.6b smollm2-135m bge-small smolvlm-256m"}}'

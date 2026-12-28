@@ -361,19 +361,15 @@ func mlxLib() string {
 }
 
 // mlxModels returns the first default hub cache root that holds a pinned
-// catalog MLX snapshot, falling back to the first existing root.
+// catalog MLX snapshot, or "" so the MLX tests skip with the fetch hint.
 func mlxModels() string {
 	cat, err := catalog.Load()
 	if err != nil {
 		return ""
 	}
-	var first string
 	for _, root := range hfcache.DefaultCacheDirs() {
 		if info, err := os.Stat(root); err != nil || !info.IsDir() {
 			continue
-		}
-		if first == "" {
-			first = root
 		}
 		for _, name := range MLXCatalog {
 			m, ok := cat.Get(name)
@@ -387,7 +383,7 @@ func mlxModels() string {
 			}
 		}
 	}
-	return first
+	return ""
 }
 
 // Hint says how to provide key, or "" for an unknown key.
@@ -477,6 +473,9 @@ func withHints(msg string) string {
 	hints := Hints(msg)
 	if len(hints) == 0 {
 		return msg
+	}
+	if envOnly() {
+		return msg + "\n  " + ModeEnv + "=env: only explicit environment variables are used (script/check sets this); run `task live:test` to use the installed models and runtimes"
 	}
 	return msg + "\n  " + strings.Join(hints, "\n  ")
 }
