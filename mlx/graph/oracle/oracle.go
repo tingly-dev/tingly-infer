@@ -371,7 +371,7 @@ func Run(step Step, ref *Reference, opt Options) (*Report, error) {
 	}
 	rep := &Report{
 		Model: ref.Model, Versions: ref.Versions, Reduction: ref.Reduction,
-		Prompt: len(ref.Prompt), LogitDType: ref.LogitDType, FirstDivergence: -1,
+		Prompt: len(ref.Prompt), Tolerance: tol, LogitDType: ref.LogitDType, FirstDivergence: -1,
 	}
 	logits, err := step.Prefill(ref.Prompt)
 	if err != nil {
