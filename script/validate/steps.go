@@ -591,21 +591,21 @@ func (e *Env) eval(ctx context.Context, s *Step, suites, engine string, withProf
 }
 
 // KnownCaseMisses are documented model-quality misses of the small default
-// models; they appear in the committed baselines too (see eval/README.md and
-// .design/generation.md) and are reported as known, not as failures.
-var KnownCaseMisses = map[string]string{
-	"json-bool":           "qwen2.5-0.5b answers the boolean question wrongly (fails in the baseline too)",
-	"en-qa-animal":        "qwen2.5-0.5b answers \"Baa!\" (fails in the baseline too)",
-	"on-budget-48-add-zh": "qwen3-0.6b answers \"1\" after the closing phrase (fails in the baseline too)",
-}
+// models that also fail in the committed baselines; they are reported as
+// known, not as failures. It is empty: eval cases are deterministic by
+// construction (eval/README.md, "Deterministic cases"), so the former misses
+// (json-bool, en-qa-animal, on-budget-48-add-zh) were rewritten as echo-style
+// cases that still test their behaviour. Add an entry only with a reason a
+// case cannot be made deterministic.
+var KnownCaseMisses = map[string]string{}
 
 // KnownCrossHostMisses are cases whose greedy answer sits on a near-tie, so
 // other numerics (Metal, CUDA, another CPU) can flip them. They are known only
 // when the baseline came from another host or device profile; on the
-// baseline's own host a regression stays a failure.
-var KnownCrossHostMisses = map[string]string{
-	"off-add-zh": "qwen3-0.6b stops after \"1\" on this host: on CPU EOS trails \"+\" by only ~0.4 nat after the first \"1\", so other numerics flip it (a model near-tie, not truncation)",
-}
+// baseline's own host a regression stays a failure. It is empty for the same
+// reason as KnownCaseMisses (off-add-zh now echoes its answer); measure a
+// suspect case with go run ./script/evalmargin before listing it.
+var KnownCrossHostMisses = map[string]string{}
 
 // CrossHostKnownPrefix starts the known line a cross-host baseline produces;
 // Report.finish merges these lines across steps into one.

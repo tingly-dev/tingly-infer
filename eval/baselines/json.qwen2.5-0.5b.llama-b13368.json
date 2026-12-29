@@ -2,19 +2,19 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "json",
   "model": "qwen2.5-0.5b",
-  "date": "2026-12-28T01:34:27Z",
+  "date": "2026-12-29T01:58:51Z",
   "summary": {
-    "passed": 11,
-    "failed": 1,
+    "passed": 12,
+    "failed": 0,
     "total": 12,
-    "pass_rate": 0.9166666666666666,
+    "pass_rate": 1,
     "tags": {
       "classify": {
         "passed": 2,
         "total": 2
       },
       "en": {
-        "passed": 8,
+        "passed": 9,
         "total": 9
       },
       "extract": {
@@ -26,11 +26,11 @@
         "total": 2
       },
       "json": {
-        "passed": 11,
+        "passed": 12,
         "total": 12
       },
       "math": {
-        "passed": 3,
+        "passed": 4,
         "total": 4
       },
       "qa": {
@@ -73,7 +73,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 48,
       "completion_tokens": 10,
-      "duration_ms": 418,
+      "duration_ms": 559,
       "runs": 1
     },
     {
@@ -92,7 +92,7 @@
         },
         {
           "name": "name is Alice",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         },
         {
@@ -106,7 +106,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 58,
       "completion_tokens": 17,
-      "duration_ms": 575,
+      "duration_ms": 557,
       "runs": 1
     },
     {
@@ -125,7 +125,7 @@
         },
         {
           "name": "sentiment is positive",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         }
       ],
@@ -134,7 +134,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 63,
       "completion_tokens": 7,
-      "duration_ms": 442,
+      "duration_ms": 407,
       "runs": 1
     },
     {
@@ -144,7 +144,7 @@
         "en",
         "math"
       ],
-      "status": "fail",
+      "status": "pass",
       "checks": [
         {
           "name": "matches schema",
@@ -154,16 +154,15 @@
         {
           "name": "answer is true",
           "type": "exact",
-          "passed": false,
-          "detail": "got \"false\", want \"true\""
+          "passed": true
         }
       ],
-      "output": "{\n  \"answer\": false\n}",
-      "output_sha256": "ab27dfa557aa0be658cb1d24ee1917a8e826d12608e88dde91d0c4da6d0008fe",
+      "output": "{\n  \"answer\": true\n}",
+      "output_sha256": "29add19500a21b9070a90942a3479eb5bee4077e58b01eaf72dd426e515d3f06",
       "finish_reason": "stop",
-      "prompt_tokens": 49,
+      "prompt_tokens": 54,
       "completion_tokens": 8,
-      "duration_ms": 434,
+      "duration_ms": 350,
       "runs": 1
     },
     {
@@ -182,12 +181,12 @@
         },
         {
           "name": "city 是北京",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         },
         {
           "name": "country 是中国",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         }
       ],
@@ -196,7 +195,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 53,
       "completion_tokens": 16,
-      "duration_ms": 682,
+      "duration_ms": 576,
       "runs": 1
     },
     {
@@ -215,7 +214,7 @@
         },
         {
           "name": "name is Bob",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         },
         {
@@ -229,7 +228,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 52,
       "completion_tokens": 18,
-      "duration_ms": 699,
+      "duration_ms": 584,
       "runs": 1
     },
     {
@@ -257,7 +256,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 52,
       "completion_tokens": 12,
-      "duration_ms": 549,
+      "duration_ms": 410,
       "runs": 1
     },
     {
@@ -281,7 +280,7 @@
         },
         {
           "name": "first item is apple",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         }
       ],
@@ -290,7 +289,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 63,
       "completion_tokens": 31,
-      "duration_ms": 1049,
+      "duration_ms": 831,
       "runs": 1
     },
     {
@@ -309,7 +308,7 @@
         },
         {
           "name": "status is ok",
-          "type": "exact",
+          "type": "echo",
           "passed": true
         }
       ],
@@ -318,7 +317,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 41,
       "completion_tokens": 6,
-      "duration_ms": 413,
+      "duration_ms": 293,
       "runs": 1
     },
     {
@@ -346,7 +345,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 55,
       "completion_tokens": 17,
-      "duration_ms": 716,
+      "duration_ms": 545,
       "runs": 1
     },
     {
@@ -374,7 +373,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 47,
       "completion_tokens": 10,
-      "duration_ms": 490,
+      "duration_ms": 453,
       "runs": 1
     },
     {
@@ -402,7 +401,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 43,
       "completion_tokens": 9,
-      "duration_ms": 457,
+      "duration_ms": 480,
       "runs": 1
     }
   ],
@@ -433,19 +432,19 @@
       "ram_bytes": 265764175872,
       "gpu": "none",
       "loadavg_start": [
-        39.79,
-        23.56,
-        12.69
+        18.14,
+        18.67,
+        17.58
       ],
       "loadavg_end": [
-        39.79,
-        23.56,
-        12.69
+        18.14,
+        18.67,
+        17.58
       ]
     },
     "os": "linux/amd64",
     "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
     "arch": "amd64",
-    "date": "2026-12-28T01:34:27Z"
+    "date": "2026-12-29T01:58:51Z"
   }
 }

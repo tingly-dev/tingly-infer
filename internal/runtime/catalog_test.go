@@ -10,6 +10,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
 	"github.com/tingly-dev/tingly-infer/internal/model"
 	"github.com/tingly-dev/tingly-infer/internal/testassets"
+	"github.com/tingly-dev/tingly-infer/internal/textmatch"
 	"github.com/tingly-dev/tingly-infer/tokenizer"
 )
 
@@ -33,7 +34,13 @@ func TestQwen3Checkpoint(t *testing.T) {
 	if m.ID() != model.Qwen3ID {
 		t.Fatal(m.ID())
 	}
-	messages := []contracts.Message{{Role: "user", Content: "只回答数字：1+1等于几？"}}
+	// An echo prompt keeps the answer deterministic across hosts: the test is
+	// about the checkpoint and the thinking toggle, not arithmetic. The old
+	// "只回答数字：1+1等于几？" sits on a near-tie on Qwen3-0.6B (after the
+	// first "1", "+" leads EOS by only ~0.4 nat on CPU), so Metal answered
+	// "1". Here "2" leads the runner-up by ~16 nat on linux-amd64 CPU
+	// (go run ./script/evalmargin).
+	messages := []contracts.Message{{Role: "user", Content: "只回复数字 2，不要输出其他内容。"}}
 	for _, tc := range []struct {
 		think bool
 		limit int
@@ -51,8 +58,8 @@ func TestQwen3Checkpoint(t *testing.T) {
 			if r.FinishReason != "length" || r.Text != "" {
 				t.Fatal("truncated reasoning should not produce visible output")
 			}
-		} else if !strings.Contains(r.Text, "2") || r.FinishReason != "stop" {
-			t.Error("expected a complete answer containing 2")
+		} else if !textmatch.Echoes(r.Text, "2") || r.FinishReason != "stop" {
+			t.Errorf("expected a complete answer echoing 2, got %q (%s)", r.Text, r.FinishReason)
 		}
 	}
 }

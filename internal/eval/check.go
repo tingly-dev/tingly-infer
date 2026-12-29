@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/textmatch"
 )
 
 // Sample is one request result before checks are applied. For chat cases Text
@@ -143,6 +144,20 @@ func evalSingle(c *Check, s Sample) CheckResult {
 		}
 		if err := schema.Validate(v); err != nil {
 			return fail(c, "%v", err)
+		}
+		return pass(c)
+	case CheckEcho:
+		subject, err := checkSubject(s.Text, c.Field)
+		if err != nil {
+			return fail(c, "%v", err)
+		}
+		values := c.EchoValues()
+		if c.Whole != nil && *c.Whole {
+			if !textmatch.Equals(subject, values...) {
+				return fail(c, "output %q is not %q (tolerant)", truncate(subject, 120), strings.Join(values, `" or "`))
+			}
+		} else if !textmatch.Echoes(subject, values...) {
+			return fail(c, "output %q does not echo %q (tolerant)", truncate(subject, 120), strings.Join(values, `" or "`))
 		}
 		return pass(c)
 	case CheckToolCall:

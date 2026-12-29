@@ -145,7 +145,10 @@ x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   token counts are identical and pass counts match except for three thinking
   cases that pinned GoInfer's greedy phrasing (`off-add-zh`,
   `off-stop-sequence`, `on-budget-48-add-zh`). Those were retuned to check
-  behaviour, with the reasons in `thinking.yaml`. The GoInfer baselines
+  behaviour, with the reasons in `thinking.yaml`. On 2026-12-29 text, json
+  and thinking were re-recorded on the same host after near-tie cases were
+  rewritten as echo-style cases with tolerant checks (`../README.md`,
+  "Deterministic cases"): text 20/20, json 12/12, thinking 20/20. The GoInfer baselines
   (`*.goinfer-cpu-v0.27.0.json`) remain in git history at the parent of
   commit `072833c` (#211) for that comparison;
 - llama.cpp for embedding, LoRA, vision, OCR and audio: the original baselines use

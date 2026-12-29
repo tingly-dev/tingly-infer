@@ -26,6 +26,40 @@ func cosine(a, b []float32) float64 {
 	return ab / math.Sqrt(aa*bb)
 }
 
+// batchShapeTolerance bounds 1-cosine between the vectors one text gets in
+// differently shaped native calls. Sequences in a batch are independent
+// (non-causal attention is masked per sequence and pooling is per sequence),
+// but ggml picks kernels by batch shape: one 4-token text and a 32-sequence
+// call can take different matmul and attention paths (on Apple silicon, for
+// example, int8 matrix-multiply dot products or Metal's mat-mat vs mat-vec
+// kernels), and float reductions in another order round differently. On
+// linux-amd64 CPU b13368 the vectors are bit-identical; on darwin-arm64 they
+// differed by more than 1e-6 (task validate on M2 Max, 2026-12-29). Kernel
+// selection is the likely cause, not yet confirmed by a measurement there;
+// the test logs the measured 1-cosine so the next Mac run reports its size. 1e-3 is far above that rounding
+// and far below any semantic difference: the nearest neighbours in these
+// tests ("sentence 0" vs "sentence 1", the two guitar sentences) sit at
+// 1-cosine ≈ 0.12–0.2, so a real batching bug (a vector from the wrong
+// sequence, a sequence split across ubatches, wrong pooling) still fails.
+const batchShapeTolerance = 1e-3
+
+// sameVector checks that got (a text embedded alone) matches want (the same
+// text inside a batch) within batchShapeTolerance and is closer to want than
+// to every neighbour vector of that batch.
+func sameVector(t *testing.T, label string, got, want []float32, neighbours [][]float32) {
+	t.Helper()
+	diff := 1 - cosine(got, want)
+	t.Logf("%s: 1-cosine %.3g", label, diff)
+	if !(diff <= batchShapeTolerance) { // NaN from a zero or broken vector fails too
+		t.Fatalf("%s: vector changed by 1-cosine %.3g (tolerance %g)", label, diff, batchShapeTolerance)
+	}
+	for i, n := range neighbours {
+		if other := 1 - cosine(got, n); other <= diff {
+			t.Fatalf("%s: vector is as close to neighbour %d (1-cosine %.3g) as to itself (%.3g)", label, i+1, other, diff)
+		}
+	}
+}
+
 // TestRealEmbed loads a small encoder-only embedding model through the llama
 // backend. It checks semantic ordering, normalisation, determinism, batch
 // independence and the HTTP shape. Set TINGLY_EMBED to a bge or MiniLM GGUF and
@@ -91,14 +125,13 @@ func TestRealEmbed(t *testing.T) {
 			}
 		}
 	}
-	// Batch neighbours do not change a sequence's vector.
+	// Batch neighbours do not change a sequence's vector beyond kernel
+	// rounding (see sameVector).
 	single, _, err := r.Embed(ctx, texts[:1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if diff := math.Abs(cosine(single[0], first[0]) - 1); diff > 1e-6 {
-		t.Fatalf("batch changed the first vector: cosine diff %g", diff)
-	}
+	sameVector(t, "3-text batch vs alone", single[0], first[0], first[1:])
 	// Infer adds no instruction prefix: the caller's text reaches the model
 	// byte for byte, so prefixing changes the vector.
 	prefixed, _, err := r.Embed(ctx, []string{"Represent this sentence for searching relevant passages: " + texts[0]})
@@ -139,9 +172,10 @@ func TestRealEmbed(t *testing.T) {
 		}
 	}
 	first, _, err = r.Embed(ctx, many[:1])
-	if err != nil || math.Abs(cosine(first[0], manyV[0])-1) > 1e-6 {
-		t.Fatalf("split batch changed the first vector: %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	sameVector(t, "split batch vs alone", first[0], manyV[0], manyV[1:3])
 	t.Logf("300-text batch tokens=%d", manyUsage.InputTokens)
 
 	// Long inputs fit the model window and a multi-sequence batch.

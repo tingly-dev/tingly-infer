@@ -65,10 +65,10 @@
 
     每一步的命令、关键行、尾部输出、跳过原因，以及完整指纹，都只放在 JSON 里。完整日志在 `validate-out/logs/<UTC 时间戳>/`。
   - **已知问题**：下面几类不算失败，步骤状态记为 `known`，不影响结论。
-    - 文档里记录过的小模型质量问题：`json-bool`、`en-qa-animal`、`on-budget-48-add-zh`，它们在已提交的基线里同样失败；
+    - 文档里记录过的小模型质量问题（`KnownCaseMisses`），它们在已提交的基线里同样失败。列表目前为空：2026-12-29 起 eval 用例按“确定性用例”原则构造（[评测](eval.md)），原来的 `json-bool`、`en-qa-animal`、`on-budget-48-add-zh` 已改为回显用例；
     - 其他在基线里同样失败的用例；
     - 完全由上面这些用例引起的阈值突破；
-    - 基线来自另一台主机或另一个设备 Profile 时，近乎平局、换数值就会翻转的用例（`KnownCrossHostMisses`，目前是 `off-add-zh`：CPU 上第一个 "1" 之后 EOS 只比 "+" 低约 0.4 nat，Metal 会选 EOS）；同主机基线下它回退仍算失败；
+    - 基线来自另一台主机或另一个设备 Profile 时，近乎平局、换数值就会翻转的用例（`KnownCrossHostMisses`）。列表目前为空，原来的 `off-add-zh` 已改为回显提示；新增条目前先用 `script/evalmargin` 量出差距并说明为什么无法改成确定性用例。同主机基线下回退仍算失败；
     - 只在录制主机上比较、在本机被跳过的检查（`host:` 钉住的图像像素哈希），列出数量和录制主机；
     - 基线来自另一台主机或另一个设备 Profile（只比较通过率），以及 Go 版本等指纹差异。这类说明按内容去重；各 eval 步骤的跨主机说明合并成一行 `cross-host baseline (A vs B; A vs C): output diffs expected, pass rate compared only`。
 

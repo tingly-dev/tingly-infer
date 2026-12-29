@@ -464,6 +464,14 @@ func TestEvaluateEachCheckPassAndFail(t *testing.T) {
 		{name: "contains insensitive pass", check: `{type: contains, name: c, value: PARIS, case_sensitive: false}`, sample: chatSample, want: true},
 		{name: "contains keeps whitespace", check: `{type: contains, name: c, value: "Paris "}`, sample: chatSample, want: false, wantIn: "does not contain"},
 		{name: "contains whitespace value", check: `{type: contains, name: c, value: " "}`, sample: textSample("nospace"), want: false, wantIn: "does not contain"},
+		// echo
+		{name: "echo restated", check: `{type: echo, name: c, value: "2"}`, sample: textSample("The answer is **2**."), want: true},
+		{name: "echo cjk", check: `{type: echo, name: c, value: "2"}`, sample: textSample("答案是２。"), want: true},
+		{name: "echo not a substring of a number", check: `{type: echo, name: c, value: "2"}`, sample: textSample("12"), want: false, wantIn: "does not echo"},
+		{name: "echo variants", check: `{type: echo, name: c, values: ["北京", "Beijing"]}`, sample: textSample("It is beijing!"), want: true},
+		{name: "echo whole pass", check: `{type: echo, name: c, value: "hello", whole: true}`, sample: textSample(" **HELLO!** "), want: true},
+		{name: "echo whole rejects restatement", check: `{type: echo, name: c, value: "paris", whole: true}`, sample: textSample("It is Paris."), want: false, wantIn: "is not"},
+		{name: "echo field", check: `{type: echo, name: c, value: "alice", field: name}`, sample: jsonSample, want: true},
 		// regex
 		{name: "regex pass", check: `{type: regex, name: c, pattern: "^P[a-z]+$"}`, sample: chatSample, want: true},
 		{name: "regex fail", check: `{type: regex, name: c, pattern: "^L"}`, sample: chatSample, want: false, wantIn: "does not match"},

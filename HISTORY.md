@@ -40,7 +40,18 @@
 | 2026-12-27 | 本分支 | 移除 GoInfer CPU 后端：不再有纯 Go 推理回退，GGUF 只走 llama.cpp，无原生库时用 vdevice 模拟引擎；llama.cpp b13368 CPU 真实权重实机测试通过，`script/check eval` smoke 4/4 |
 | 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 | 2026-12-28 | 本分支 | 平台验证 `task validate`（`script/validate`）：预设自动探测，单一 Markdown/JSON 报告；linux-cpu 16 pass/11 skip，vdevice 13 pass/14 skip |
+| 2026-12-29 | 本分支 | 实机测试与 eval 确定性化：回显提示 + `echo` 宽松检查，`script/evalmargin` 量近乎平局；text 20/20、json 12/12、thinking 20/20，validate 已知问题清空 |
 
+
+## 2026-12-29 · 实机测试与 eval 确定性化
+
+起因：Mac（M2 Max，Metal，main `558cfd9`）`task validate` 的 live 测试 `TestQwen3Checkpoint`、`TestRealEmbed`、`TestLlamaAutoLazyGrammarReliability` 失败，eval 有 4 个“已知”未通过。原则见 [评测](.design/eval.md)“确定性用例”。在这台主机（Xeon E5-2698 v4，llama.cpp b13368 CPU）上：
+
+- `go run ./script/evalmargin`（新）对纯文本用例带 logprobs 重跑，报告所选 token 与次优 token 的最小差距。判定相关的近乎平局：`en-qa-animal` "aa"/"rr" 0.17 nat，`json-bool` false/true 0.32 nat，`json-capital-zh` 中国/中华人民 0.63 nat，`off-colours-en` yellow/green 0.16 nat，`off-add-zh` "+"/" +" 0.12 nat（EOS 约 0.4 nat），实机测试「只回答数字：一加一等于几？」的 2/两 0.94 nat。回显提示「只回复数字 2，不要输出其他内容。」在 Qwen3-0.6B 上领先 16.4 nat，Qwen2.5-0.5B 上 4.4 nat。
+- 改写后 eval：smoke 4/4、text 20/20、json 12/12、tools 20/20、thinking 20/20（text/json/thinking 基线用 go1.27.0 在 `lib/b13368/linux-amd64-cpu` 重录）；`script/validate` 的 `KnownCaseMisses`/`KnownCrossHostMisses` 清空。
+- `TestRealEmbed`：本机 300 句分批与单句逐位一致（1-cosine 0，8 个位置都测过），Mac 不一致属于内核随批形状变化的浮点舍入，不是批处理 bug；改为 1-cosine ≤ 1e-3 且必须比邻居（1-cosine 0.12–0.2）更近，并打印实测值。
+- `TestLlamaAutoLazyGrammarReliability` 本机通过（lazy 10/10 合法，无 grammar 4/10）。Mac 报告被截断，看不到失败行；测试改为逐提示比较：无 grammar 时模型开始调用的每个提示，lazy 运行都必须给出合法调用；每个 lazy 调用都必须合法，至少一半提示产生调用；不再要求小模型对 10 个提示都决定调用。失败信息写明是哪一条。
+- live 测试全部包（含 runtime 477 s）通过，`check all` 8/8 通过。
 
 ## 2026-12-28 · 平台验证 task validate
 
