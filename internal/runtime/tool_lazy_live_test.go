@@ -121,7 +121,10 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 	}
 
 	// Plain answers must be identical: the lazy grammar has not triggered, so
-	// greedy decoding cannot change. A content mismatch is a failure.
+	// greedy decoding cannot change. A content mismatch is a failure. A tool
+	// is offered, so the 0.5B model may start a call even here (it did on
+	// darwin-arm64); the lazy run must then still succeed with a valid call,
+	// and that prompt is not compared.
 	plainPrompts := []string{
 		"What is the capital of France? Answer in one sentence.",
 		"Say hello in three words.",
@@ -129,18 +132,27 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 		"What is 2 + 2? Answer with the number only.",
 		"Write one short sentence about rain.",
 	}
-	answers := func(rt *Runtime) []string {
-		out := make([]string, len(plainPrompts))
+	type answer struct {
+		text string
+		call bool // the model started a tool call
+		err  error
+	}
+	answers := func(rt *Runtime) []answer {
+		out := make([]answer, len(plainPrompts))
 		for i, prompt := range plainPrompts {
 			res, err := rt.Chat(t.Context(), []contracts.Message{{Role: "user", Content: prompt}}, contracts.ChatOptions{
 				Tools: tools, MaxTokens: 48,
 			}, nil)
-			if err != nil {
-				t.Fatalf("%q: %v", prompt, err)
-			}
-			out[i] = res.Text
+			out[i] = answer{text: res.Text, call: len(res.ToolCalls) > 0 || strings.Contains(res.Text, "<tool_call>"), err: err}
 		}
 		return out
+	}
+	grammarFailures := func(rt *Runtime) uint64 {
+		if st := rt.Status().ToolStats; st != nil {
+			t.Logf("tool stats: grammar_failures=%d parse_failures=%d repaired=%d", st.GrammarFailures, st.ParseFailures, st.Repaired)
+			return st.GrammarFailures
+		}
+		return 0
 	}
 
 	open := func(disable bool) *Runtime {
@@ -153,7 +165,12 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 
 	rt := open(false)
 	lazy := run(rt)
-	stats := rt.Status().ToolStats
+	// A grammar that does not install leaves auto calls on the prompt
+	// parser, which explains invalid calls below; report it first.
+	if f := grammarFailures(rt); f != 0 {
+		rt.Close()
+		t.Fatalf("native lazy grammar failed to install %d times (see the \"tool grammar unavailable\" log); TestLazyToolGrammarLive in ./llama isolates it", f)
+	}
 	lazyPlain := answers(rt)
 	rt.Close()
 	plain := open(true)
@@ -165,15 +182,19 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 	t.Logf("lazy grammar:      valid %d/%d calls %d rejected %d", lazy.valid, n, lazy.calls, lazy.failed)
 	t.Logf("prompt-parsed:     valid %d/%d calls %d rejected %d", parsed.valid, n, parsed.calls, parsed.failed)
 	t.Logf("example lazy arguments: %s", lazy.example)
-	for i := range plainPrompts {
-		if lazyPlain[i] != parsedPlain[i] {
-			t.Fatalf("plain answer %d changed with the lazy grammar:\n%q\n%q", i, lazyPlain[i], parsedPlain[i])
-		}
-	}
-	if stats != nil {
-		t.Logf("tool stats: grammar_failures=%d parse_failures=%d repaired=%d", stats.GrammarFailures, stats.ParseFailures, stats.Repaired)
-		if stats.GrammarFailures != 0 {
-			t.Fatalf("native lazy grammar failed to install %d times", stats.GrammarFailures)
+	for i, prompt := range plainPrompts {
+		l, p := lazyPlain[i], parsedPlain[i]
+		switch {
+		case l.err != nil:
+			t.Errorf("%q: lazy run failed: %v", prompt, l.err)
+		case l.call:
+			// The grammar fired and made the call valid; without it the same
+			// greedy start may fail to parse, so there is nothing to compare.
+			t.Logf("%q: the model called a tool (%s); not compared", prompt, l.text)
+		case p.err != nil || p.call:
+			t.Errorf("%q: plain answer %q with the lazy grammar, but without it the model started a call (%v)", prompt, l.text, p.err)
+		case l.text != p.text:
+			t.Errorf("%q: plain answer changed with the lazy grammar:\n%q\n%q", prompt, l.text, p.text)
 		}
 	}
 	// The grammar makes a call's shape deterministic; whether the model calls
@@ -187,7 +208,11 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 		t.Fatalf("rejected requests: lazy %d, prompt-parsed %d", lazy.failed, parsed.failed)
 	}
 	if lazy.valid != lazy.calls {
-		t.Fatalf("lazy grammar produced %d schema-invalid call(s) of %d", lazy.calls-lazy.valid, lazy.calls)
+		// llama.cpp's grammar is compact JSON; a spaced invalid call means the
+		// grammar never constrained it (trigger did not fire or mask had no
+		// effect), not that the model chose badly. Device numerics cannot
+		// produce a schema-invalid constrained call.
+		t.Fatalf("lazy grammar produced %d schema-invalid call(s) of %d: the grammar did not constrain them; run TestLazyToolGrammarLive in ./llama to see which step fails", lazy.calls-lazy.valid, lazy.calls)
 	}
 	for i, prompt := range prompts {
 		if parsed.attempted[i] && !lazy.validAt[i] {
