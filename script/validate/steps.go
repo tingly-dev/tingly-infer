@@ -599,6 +599,37 @@ var KnownCaseMisses = map[string]string{
 	"on-budget-48-add-zh": "qwen3-0.6b answers \"1\" after the closing phrase (fails in the baseline too)",
 }
 
+// KnownCrossHostMisses are cases whose greedy answer sits on a near-tie, so
+// other numerics (Metal, CUDA, another CPU) can flip them. They are known only
+// when the baseline came from another host or device profile; on the
+// baseline's own host a regression stays a failure.
+var KnownCrossHostMisses = map[string]string{
+	"off-add-zh": "qwen3-0.6b stops after \"1\" on this host: on CPU EOS trails \"+\" by only ~0.4 nat after the first \"1\", so other numerics flip it (a model near-tie, not truncation)",
+}
+
+// CrossHostKnownPrefix starts the known line a cross-host baseline produces;
+// Report.finish merges these lines across steps into one.
+const CrossHostKnownPrefix = "cross-host baseline ("
+
+// crossHostSuffix ends that line.
+const crossHostSuffix = "): output diffs expected, pass rate compared only"
+
+// crossHostPair extracts "linux/amd64 cpu vs darwin/arm64 metal" from eval's
+// one-line cross-host fingerprint note.
+func crossHostPair(w string) (string, bool) {
+	const head = "baseline from a different host/engine ("
+	i := strings.Index(w, head)
+	if i < 0 {
+		return "", false
+	}
+	rest := w[i+len(head):]
+	j := strings.Index(rest, ")")
+	if j < 0 {
+		return "", false
+	}
+	return rest[:j], true
+}
+
 // analyzeEval sorts an eval --json report into problems (unexplained
 // regressions and breaches) and known issues (documented misses, cases that
 // fail in the baseline too, cross-host and toolchain fingerprint drift).
@@ -612,6 +643,10 @@ func analyzeEval(path string, s *Step) {
 			Suite string
 			Cases []struct {
 				ID, Status string
+				Checks     []struct {
+					Skipped bool
+					Detail  string
+				}
 			}
 			FingerprintWarnings []string `json:"fingerprint_warnings"`
 			Comparison          *struct {
@@ -633,6 +668,21 @@ func analyzeEval(path string, s *Step) {
 		}
 	}
 	for _, su := range rep.Suites {
+		crossHost := su.Comparison != nil && su.Comparison.PassRateOnly
+		skipped, skipNote := 0, ""
+		for _, c := range su.Cases {
+			for _, ch := range c.Checks {
+				if ch.Skipped {
+					skipped++
+					if skipNote == "" {
+						skipNote = strings.TrimPrefix(ch.Detail, "runs agree; ")
+					}
+				}
+			}
+		}
+		if skipped > 0 {
+			addOnce(&known, fmt.Sprintf("%s: %d host-pinned check(s) skipped (%s); size, determinism and non-blank checks still gate the cases", su.Suite, skipped, skipNote))
+		}
 		regressed := map[string]bool{}
 		if su.Comparison != nil {
 			for _, c := range su.Comparison.Cases {
@@ -653,6 +703,8 @@ func analyzeEval(path string, s *Step) {
 			switch {
 			case KnownCaseMisses[c.ID] != "":
 				addOnce(&known, fmt.Sprintf("%s/%s: %s", su.Suite, c.ID, KnownCaseMisses[c.ID]))
+			case crossHost && KnownCrossHostMisses[c.ID] != "":
+				addOnce(&known, fmt.Sprintf("%s/%s: %s", su.Suite, c.ID, KnownCrossHostMisses[c.ID]))
 			case regressed[c.ID]:
 				explained = false
 				addOnce(&problems, fmt.Sprintf("%s/%s regressed (%s; passes in the baseline)", su.Suite, c.ID, c.Status))
@@ -670,7 +722,13 @@ func analyzeEval(path string, s *Step) {
 				}
 			}
 		}
+		noted := false
 		for _, w := range su.FingerprintWarnings {
+			if pair, ok := crossHostPair(w); ok {
+				noted = true
+				addOnce(&known, CrossHostKnownPrefix+pair+crossHostSuffix)
+				continue
+			}
 			switch {
 			case strings.Contains(w, "another host") || strings.Contains(w, "different host") || strings.HasPrefix(w, "fingerprint "):
 				addOnce(&known, "baseline fingerprint differs: "+strings.TrimPrefix(w, "fingerprint "))
@@ -678,7 +736,7 @@ func analyzeEval(path string, s *Step) {
 				addOnce(&warnings, w)
 			}
 		}
-		if su.Comparison != nil && su.Comparison.PassRateOnly {
+		if crossHost && !noted {
 			addOnce(&known, "baselines were recorded on another host or device profile: only pass rates are compared, output changes are expected")
 		}
 	}

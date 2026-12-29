@@ -36,6 +36,9 @@ type CheckResult struct {
 	Type   string `json:"type"`
 	Passed bool   `json:"passed"`
 	Detail string `json:"detail,omitempty"`
+	// Skipped marks a host-pinned check that was not compared on this host
+	// (see Check.Host); it counts as passed.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 func pass(c *Check) CheckResult {
@@ -168,6 +171,26 @@ func evalSingle(c *Check, s Sample) CheckResult {
 	default:
 		return fail(c, "unknown check type %q", c.Type)
 	}
+}
+
+// EvaluateOnHost applies one check on host (BaselineHost form; "" means
+// unknown). A check pinned to another host is skipped, except that seed_hash
+// still requires every run to produce the same output.
+func EvaluateOnHost(c *Check, samples []Sample, host string) CheckResult {
+	if c.Host == "" || host == "" || c.Host == host {
+		return Evaluate(c, samples)
+	}
+	note := fmt.Sprintf("value recorded on %s, not compared on %s", c.Host, host)
+	if c.Type == CheckSeedHash {
+		loose := *c
+		loose.Value = nil
+		res := Evaluate(&loose, samples)
+		if res.Passed {
+			res.Detail, res.Skipped = "runs agree; "+note, true
+		}
+		return res
+	}
+	return CheckResult{Name: c.Name, Type: c.Type, Passed: true, Skipped: true, Detail: note}
 }
 
 func evalSeedHash(c *Check, samples []Sample) CheckResult {

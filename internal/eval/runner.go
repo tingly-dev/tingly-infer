@@ -13,6 +13,7 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -114,6 +115,7 @@ func RunAll(ctx context.Context, suites []*Suite, engine Engine, opts RunOptions
 func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, root, audioOverride string) CaseReport {
 	start := time.Now()
 	cr := CaseReport{ID: c.ID, Tags: append([]string(nil), c.Tags...)}
+	host := BaselineHost(opts.Fingerprint)
 	runs := opts.count()
 	for _, chk := range c.Checks {
 		if chk.Type == CheckSeedHash {
@@ -188,7 +190,7 @@ func runCase(parent context.Context, c *Case, engine Engine, opts RunOptions, ro
 	cr.Status = "pass"
 	for i := range c.Checks {
 		chk := &c.Checks[i]
-		res := Evaluate(chk, samples)
+		res := EvaluateOnHost(chk, samples, host)
 		cr.Checks = append(cr.Checks, res)
 		if !res.Passed {
 			cr.Status = "fail"
@@ -258,24 +260,26 @@ func executeSample(parent context.Context, c *Case, engine Engine, timeout time.
 			return s
 		}
 		hashes := make([]string, len(images))
+		stddev := make([]float64, len(images))
 		width, height := 0, 0
 		for i, img := range images {
-			sum, err := pixelSHA256(img.PNG)
+			sum, sd, err := pixelStats(img.PNG)
 			if err != nil {
 				s.Error = fmt.Sprintf("image %d: %v", i, err)
 				return s
 			}
-			hashes[i] = sum
+			hashes[i], stddev[i] = sum, sd
 			if i == 0 {
 				width, height = img.Width, img.Height
 			}
 		}
 		raw, err := json.Marshal(struct {
-			Count    int      `json:"count"`
-			Width    int      `json:"width"`
-			Height   int      `json:"height"`
-			PixelSHA []string `json:"pixel_sha256"`
-		}{Count: len(images), Width: width, Height: height, PixelSHA: hashes})
+			Count    int       `json:"count"`
+			Width    int       `json:"width"`
+			Height   int       `json:"height"`
+			PixelSHA []string  `json:"pixel_sha256"`
+			StdDev   []float64 `json:"pixel_stddev"`
+		}{Count: len(images), Width: width, Height: height, PixelSHA: hashes, StdDev: stddev})
 		if err != nil {
 			s.Error = err.Error()
 			return s
@@ -288,14 +292,17 @@ func executeSample(parent context.Context, c *Case, engine Engine, timeout time.
 	return s
 }
 
-// pixelSHA256 hashes an image's decoded pixels (as 8-bit NRGBA, prefixed by
+// pixelStats hashes an image's decoded pixels (as 8-bit NRGBA, prefixed by
 // its size) rather than its PNG bytes: Go's PNG encoder output changes between
 // Go releases (1.26 and 1.27 compress the same pixels differently), so byte
-// hashes would tie image baselines to the toolchain.
-func pixelSHA256(data []byte) (string, error) {
+// hashes would tie image baselines to the toolchain. It also returns the
+// standard deviation of the pixels' luma (0–255, one decimal), which tells a
+// real picture from a blank or flat one on any host, where the exact pixels
+// differ.
+func pixelStats(data []byte) (string, float64, error) {
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
-		return "", fmt.Errorf("decode PNG: %w", err)
+		return "", 0, fmt.Errorf("decode PNG: %w", err)
 	}
 	b := img.Bounds()
 	nrgba := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
@@ -303,7 +310,19 @@ func pixelSHA256(data []byte) (string, error) {
 	h := sha256.New()
 	fmt.Fprintf(h, "%dx%d\n", b.Dx(), b.Dy())
 	h.Write(nrgba.Pix)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum, sq float64
+	n := float64(len(nrgba.Pix) / 4)
+	for i := 0; i+3 < len(nrgba.Pix); i += 4 {
+		y := 0.299*float64(nrgba.Pix[i]) + 0.587*float64(nrgba.Pix[i+1]) + 0.114*float64(nrgba.Pix[i+2])
+		sum += y
+		sq += y * y
+	}
+	sd := 0.0
+	if n > 0 {
+		mean := sum / n
+		sd = math.Round(math.Sqrt(math.Max(0, sq/n-mean*mean))*10) / 10
+	}
+	return hex.EncodeToString(h.Sum(nil)), sd, nil
 }
 
 // LoadBaseline reads a baseline JSON file.
@@ -426,6 +445,9 @@ func WriteTable(w io.Writer, rep Report, verbose bool) {
 				}
 			}
 		}
+		if n := skippedChecks(sr.Cases); n > 0 {
+			fmt.Fprintf(w, "note: %s: %d host-pinned check(s) not compared on this host (%s); size, determinism and other checks still apply\n", sr.Suite, n, skippedDetail(sr.Cases))
+		}
 		for _, warning := range sr.FingerprintWarnings {
 			fmt.Fprintf(w, "warning: %s: %s\n", sr.Suite, warning)
 		}
@@ -460,4 +482,29 @@ func WriteTable(w io.Writer, rep Report, verbose bool) {
 			}
 		}
 	}
+}
+
+func skippedChecks(cases []CaseReport) int {
+	n := 0
+	for _, c := range cases {
+		for _, ch := range c.Checks {
+			if ch.Skipped {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// skippedDetail is the host note of the first skipped check, for example
+// "value recorded on linux-amd64-cpu, not compared on darwin-arm64-cpu".
+func skippedDetail(cases []CaseReport) string {
+	for _, c := range cases {
+		for _, ch := range c.Checks {
+			if ch.Skipped {
+				return strings.TrimPrefix(ch.Detail, "runs agree; ")
+			}
+		}
+	}
+	return ""
 }

@@ -495,3 +495,60 @@ func TestGoTestBuildFailureAndCumulativeStatus(t *testing.T) {
 		t.Fatalf("all-skipped then pass: %+v", s)
 	}
 }
+
+// TestEvalCrossHostTriage: a near-tie case regressing against another host's
+// baseline is known, host-pinned skipped checks are listed, and the cross-host
+// note from several eval steps folds into one report line.
+func TestEvalCrossHostTriage(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	note := func(cur string) string {
+		return `"fingerprint_warnings":["baseline from a different host/engine (linux/amd64 cpu vs ` + cur + `); output diffs expected, pass rate compared only"]`
+	}
+	thinking := `{"suites":[{"suite":"thinking","cases":[{"id":"off-add-zh","status":"fail"},{"id":"on-budget-48-add-zh","status":"fail"},{"id":"x","status":"pass"}],` + note("darwin/arm64 metal") + `,
+		"comparison":{"ok":false,"breaches":["pass count dropped: baseline 19, current 18"],"pass_rate_only":true,"cases":[{"id":"off-add-zh","delta":"regressed"},{"id":"on-budget-48-add-zh","delta":"same"}]}}]}`
+	evalStep := &Step{ID: "eval", Status: StatusFail, ExitCode: 1}
+	analyzeEval(write("eval.json", thinking), evalStep)
+	if evalStep.Status != StatusKnown {
+		t.Fatalf("cross-host near-tie: %+v", evalStep)
+	}
+	if !strings.Contains(strings.Join(evalStep.Known, "\n"), "thinking/off-add-zh: qwen3-0.6b stops after") {
+		t.Fatalf("near-tie not listed as known: %v", evalStep.Known)
+	}
+
+	// The same regression against a same-host baseline is a failure.
+	same := strings.Replace(strings.Replace(thinking, note("darwin/arm64 metal")+",", "", 1), `"pass_rate_only":true,`, "", 1)
+	s := &Step{Status: StatusFail, ExitCode: 1}
+	analyzeEval(write("same.json", same), s)
+	if s.Status != StatusFail {
+		t.Fatalf("same-host regression hidden: %+v", s)
+	}
+
+	image := `{"suites":[{"suite":"image","cases":[{"id":"cat","status":"pass","checks":[{"skipped":true,"detail":"runs agree; value recorded on linux-amd64-cpu, not compared on darwin-arm64-cpu"}]},
+		{"id":"fox","status":"pass","checks":[{"skipped":true,"detail":"value recorded on linux-amd64-cpu, not compared on darwin-arm64-cpu"}]}],` + note("darwin/arm64 cpu") + `,
+		"comparison":{"ok":true,"pass_rate_only":true,"cases":[]}}]}`
+	imageStep := &Step{ID: "eval-image", Status: StatusPass}
+	analyzeEval(write("image.json", image), imageStep)
+	if imageStep.Status != StatusPass || !strings.Contains(strings.Join(imageStep.Known, "\n"), "image: 2 host-pinned check(s) skipped (value recorded on linux-amd64-cpu, not compared on darwin-arm64-cpu)") {
+		t.Fatalf("image step: %+v", imageStep)
+	}
+
+	r := &Report{Steps: []*Step{evalStep, imageStep}}
+	r.finish(time.Now())
+	var cross []string
+	for _, k := range r.Known {
+		if strings.Contains(k, "different host") || strings.Contains(k, "cross-host") || strings.Contains(k, "another host") {
+			cross = append(cross, k)
+		}
+	}
+	want := "cross-host baseline (linux/amd64 cpu vs darwin/arm64 metal; linux/amd64 cpu vs darwin/arm64 cpu): output diffs expected, pass rate compared only"
+	if len(cross) != 1 || cross[0] != want {
+		t.Fatalf("cross-host lines = %q, want one %q", cross, want)
+	}
+}
