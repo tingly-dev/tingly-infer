@@ -251,7 +251,7 @@ func TestEngineToolCallQwen(t *testing.T) {
 			t.Fatalf("%s: %v", choice, err)
 		}
 		if len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Name != "get_weather" || !strings.Contains(res.ToolCalls[0].Function.Arguments, "Paris") || res.FinishReason != "tool_calls" {
-			t.Fatalf("%s: result %+v", choice, res)
+			t.Fatalf("%s: result %+v steps %v", choice, res, seq.steps)
 		}
 	}
 }

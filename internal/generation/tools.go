@@ -173,7 +173,16 @@ func (p toolPlan) constrain(m *Model, t *chat.Template, s *Sampling) error {
 		// separator to read. The Go masker stops at the first complete
 		// call (StopWhenComplete), so it keeps to one, as before.
 		multiple := m.NativeGrammar && !p.single && (array || (prefix != "" && suffix != ""))
-		src, err := gbnf.ToolCalls(prefix, suffix, key, array, multiple, specs)
+		// The Go masker admits the formatting whitespace the model was
+		// trained to write, as the GoInfer masker it replaced did: a
+		// compact-only call pushes the model off its spelling at every
+		// separator (MLX TestEngineToolCallQwen). llama.cpp keeps the
+		// compact grammar its tool baselines were recorded with.
+		compile := gbnf.SpacedToolCalls
+		if m.NativeGrammar {
+			compile = gbnf.ToolCalls
+		}
+		src, err := compile(prefix, suffix, key, array, multiple, specs)
 		if err != nil {
 			// The declared schema is outside the enforced subset. A silently
 			// weakened grammar would let an invalid call through, so this is

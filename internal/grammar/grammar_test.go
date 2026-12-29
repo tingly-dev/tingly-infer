@@ -1,10 +1,13 @@
 package grammar
 
 import (
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/tingly-dev/tingly-infer/internal/gbnf"
 )
 
 const jsonGBNF = `
@@ -231,5 +234,53 @@ func TestMaskerFlushDropsMasks(t *testing.T) {
 	m.Process([]int{0, 1, 2}, logits) // after "c": the new id 1
 	if math.IsInf(float64(logits[3]), -1) || !math.IsInf(float64(logits[1]), -1) {
 		t.Fatalf("after a flush the mask must follow the new state: %v", logits)
+	}
+}
+
+// The Go masker compiles tool calls with gbnf.SpacedToolCalls: the spelling a
+// model was trained on must match, while the name, keys and argument types
+// stay as exact as in the compact grammar llama.cpp runs.
+func TestSpacedToolCalls(t *testing.T) {
+	tools := []gbnf.Tool{{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city"]}`)}}
+	compile := func(f func(string, string, string, bool, bool, []gbnf.Tool) (string, error), array bool) *Grammar {
+		prefix, suffix := "<tool_call>\n", "\n</tool_call>"
+		if array {
+			prefix, suffix = "[TOOL_CALLS]", ""
+		}
+		src, err := f(prefix, suffix, "arguments", array, false, tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	compact, spaced := compile(gbnf.ToolCalls, false), compile(gbnf.SpacedToolCalls, false)
+	wrap := func(s string) []byte { return []byte("<tool_call>\n" + s + "\n</tool_call>") }
+	for _, tc := range []struct {
+		doc             string
+		compact, spaced bool
+	}{
+		{`{"name":"get_weather","arguments":{"city":"Paris"}}`, true, true},
+		{`{"name": "get_weather", "arguments": {"city": "Paris", "days": 3}}`, false, true},
+		{"{\n  \"name\": \"get_weather\",\n  \"arguments\": {\"city\": \"Paris\"}\n}", false, true},
+		{`{"name": "get_time", "arguments": {"city": "Paris"}}`, false, false},
+		{`{"name": "get_weather", "arguments": {"city": 3}}`, false, false},
+		{`{"name": "get_weather", "arguments": {"days": 3}}`, false, false},
+		{`{"name" : "get_weather", "arguments": {"city": "Paris"}}`, false, false},
+		{`{"name":  "get_weather", "arguments": {"city": "Paris"}}`, false, false},
+	} {
+		if got := compact.Match(wrap(tc.doc)); got != tc.compact {
+			t.Errorf("compact %q = %v", tc.doc, got)
+		}
+		if got := spaced.Match(wrap(tc.doc)); got != tc.spaced {
+			t.Errorf("spaced %q = %v", tc.doc, got)
+		}
+	}
+	array := compile(gbnf.SpacedToolCalls, true)
+	if !array.Match([]byte(`[TOOL_CALLS][ {"name": "get_weather", "arguments": {"city": "Paris"}} ]`)) {
+		t.Error("spaced array call rejected")
 	}
 }

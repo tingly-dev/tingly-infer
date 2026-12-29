@@ -338,3 +338,54 @@ func TestMaskerRejectsUnsupportedSchema(t *testing.T) {
 		t.Fatalf("error %v does not name allOf", err)
 	}
 }
+
+// The Go masker must admit the spacing models write. Qwen2.5 spells a call
+// {"name": "f", "arguments": {...}}; a compact-only grammar masks the space
+// after every separator, so a decoder that prefers the trained spelling
+// derails at the first ':' and never closes the call (the MLX regression of
+// TestEngineToolCallQwen after workstream F). The fake decoder applies the
+// processor to real logits and takes the argmax, as mlxgo does.
+func TestMaskerAdmitsTrainedSpacing(t *testing.T) {
+	const spaced = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\", \"days\": 3}}\n</tool_call>"
+	for _, script := range []string{spaced, parisDays} {
+		m, _ := toolModel(t, "")
+		m.Decode = func(_ context.Context, _ []int, limit int, _ cache.State, opts generation.Sampling, yield func(sampling.Result) error) (int, error) {
+			if opts.LogitProcessor == nil {
+				t.Fatal("the Go masker was not installed")
+			}
+			var generated []int
+			for len(generated) < limit {
+				logits := make([]float32, m.VocabSize)
+				want := endOfTurn
+				if len(generated) < len(script) {
+					want = int(script[len(generated)])
+				}
+				logits[want] = 10
+				opts.LogitProcessor(generated, logits)
+				id := 0
+				for i, v := range logits {
+					if v > logits[id] {
+						id = i
+					}
+				}
+				if slices.Contains(opts.StopIDs, id) {
+					break
+				}
+				if err := yield(sampling.Result{ID: id}); err != nil {
+					return 0, err
+				}
+				generated = append(generated, id)
+			}
+			return 0, nil
+		}
+		res, err := m.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "weather?"}},
+			contracts.ChatOptions{Tools: toolDefs(t, weatherDays), ToolChoice: json.RawMessage(`"required"`), MaxTokens: 160}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.FinishReason != "tool_calls" || len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Name != "get_weather" ||
+			!strings.Contains(res.ToolCalls[0].Function.Arguments, "Paris") {
+			t.Fatalf("%q: %+v", script, res)
+		}
+	}
+}

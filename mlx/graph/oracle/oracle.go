@@ -41,6 +41,24 @@ const Format = 1
 // caller may override it in Options.
 const DefaultTolerance = 5e-2
 
+// BFloat16ULPs is the logit tolerance, in units in the last place, of a
+// reference whose model computes bfloat16 logits (logit_dtype "bfloat16").
+// bfloat16 keeps 8 significand bits to float16's 11, so one ULP at magnitude
+// 16 to 32 is 0.125: DefaultTolerance is below a single bfloat16 step, and any
+// valid change of kernel order (another CPU's SIMD width, Accelerate instead
+// of OpenBLAS) fails the check while every rank is preserved. Qwen3-0.6B-4bit
+// captured on linux/amd64 CPU and replayed on an M2 Max CPU differs by 0.375,
+// three ULPs, with 16/16 argmax and greedy matches. Four ULPs (0.5 there, 0.25
+// below 16) still sits well under the 2.2 to 6.1 a wrong graph produces.
+const BFloat16ULPs = 4
+
+// Logit dtypes a reference may record.
+const (
+	Float32  = "float32"
+	Float16  = "float16"
+	BFloat16 = "bfloat16"
+)
+
 // Reduction kinds.
 const (
 	TopK = "top-k"
@@ -81,6 +99,9 @@ type Reference struct {
 	Versions   Versions
 	Reduction  Reduction
 	Tolerance  float64
+	// LogitDType is the dtype the model computes logits in before the
+	// float32 cast (float32, float16 or bfloat16); empty when unrecorded.
+	LogitDType string
 	Argmax     []int32 // argmax of each position's logits
 	Greedy     []int32 // token produced at each position (same as Argmax in mlx-lm)
 
@@ -103,6 +124,7 @@ type wire struct {
 	Versions       Versions  `json:"versions"`
 	Reduction      Reduction `json:"reduction"`
 	LogitTolerance float64   `json:"logit_tolerance,omitempty"`
+	LogitDType     string    `json:"logit_dtype,omitempty"`
 	Argmax         []int32   `json:"argmax"`
 	Greedy         []int32   `json:"greedy"`
 	TopIndices     string    `json:"top_indices_b64,omitempty"`
@@ -123,7 +145,7 @@ func Load(path string) (*Reference, error) {
 	r := &Reference{
 		Format: w.Format, Model: w.Model, Revision: w.Revision, PromptText: w.PromptText,
 		Prompt: w.Prompt, Steps: w.Steps, VocabSize: w.VocabSize, Versions: w.Versions,
-		Reduction: w.Reduction, Tolerance: w.LogitTolerance, Argmax: w.Argmax, Greedy: w.Greedy,
+		Reduction: w.Reduction, Tolerance: w.LogitTolerance, LogitDType: w.LogitDType, Argmax: w.Argmax, Greedy: w.Greedy,
 	}
 	if err := r.validate(w); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -137,6 +159,11 @@ func (r *Reference) validate(w wire) error {
 	}
 	if r.Model == "" {
 		return fmt.Errorf("no model")
+	}
+	switch r.LogitDType {
+	case "", Float32, Float16, BFloat16:
+	default:
+		return fmt.Errorf("unknown logit_dtype %q", r.LogitDType)
 	}
 	if len(r.Prompt) == 0 {
 		return fmt.Errorf("empty prompt")
@@ -288,6 +315,10 @@ type StepReport struct {
 	RefGreedy  int
 	GreedyOK   bool
 	WithinTol  bool
+	// Tolerance is the bound this step was held to: the run's tolerance,
+	// widened to BFloat16ULPs at the step's largest reference logit for a
+	// bfloat16 reference.
+	Tolerance float64
 }
 
 // Report is the outcome of one oracle run.
@@ -296,7 +327,9 @@ type Report struct {
 	Versions  Versions
 	Reduction Reduction
 	Prompt    int
-	Tolerance float64
+	// Tolerance is the widest bound any step was held to.
+	Tolerance  float64
+	LogitDType string
 
 	Steps           []StepReport
 	MaxAbsDiff      float64
@@ -318,7 +351,7 @@ func (r *Report) failures() []string {
 				at = "at an unretained rank"
 			}
 			out = append(out, fmt.Sprintf("step %d: max |logit diff| %g %s exceeds tolerance %g",
-				s.Step, s.MaxAbsDiff, at, r.Tolerance))
+				s.Step, s.MaxAbsDiff, at, s.Tolerance))
 		}
 	}
 	return out
@@ -338,7 +371,7 @@ func Run(step Step, ref *Reference, opt Options) (*Report, error) {
 	}
 	rep := &Report{
 		Model: ref.Model, Versions: ref.Versions, Reduction: ref.Reduction,
-		Prompt: len(ref.Prompt), Tolerance: tol, FirstDivergence: -1,
+		Prompt: len(ref.Prompt), Tolerance: tol, LogitDType: ref.LogitDType, FirstDivergence: -1,
 	}
 	logits, err := step.Prefill(ref.Prompt)
 	if err != nil {
@@ -356,6 +389,7 @@ func Run(step Step, ref *Reference, opt Options) (*Report, error) {
 		}
 		rep.Steps = append(rep.Steps, sr)
 		rep.MaxAbsDiff = max(rep.MaxAbsDiff, sr.MaxAbsDiff)
+		rep.Tolerance = max(rep.Tolerance, sr.Tolerance)
 		if sr.ArgmaxOK {
 			rep.ArgmaxMatches++
 		}
@@ -410,8 +444,26 @@ func compareStep(ref *Reference, i int, got []float32, tol float64) (StepReport,
 	sr.ArgmaxOK = sr.Argmax == sr.RefArgmax
 	sr.Greedy, sr.RefGreedy = sr.Argmax, int(ref.Greedy[i])
 	sr.GreedyOK = sr.Greedy == sr.RefGreedy
-	sr.WithinTol = sr.MaxAbsDiff <= tol
+	sr.Tolerance = tol
+	if ref.LogitDType == BFloat16 {
+		var peak float64
+		for _, v := range values {
+			peak = max(peak, math.Abs(float64(v)))
+		}
+		sr.Tolerance = max(tol, BFloat16ULPs*bfloat16ULP(peak))
+	}
+	sr.WithinTol = sr.MaxAbsDiff <= sr.Tolerance
 	return sr, nil
+}
+
+// bfloat16ULP is the spacing of bfloat16 values at magnitude x: 7 stored
+// significand bits, so 2^(exponent-7).
+func bfloat16ULP(x float64) float64 {
+	if x == 0 || math.IsInf(x, 0) || math.IsNaN(x) {
+		return 0
+	}
+	_, exp := math.Frexp(x) // x = frac * 2^exp, frac in [0.5, 1)
+	return math.Ldexp(1, exp-1-7)
 }
 
 func argmax(v []float32) int {
@@ -445,7 +497,11 @@ func (r *Report) String() string {
 	if r.Reduction.Kind == TopK {
 		red = fmt.Sprintf("top-%d logits", r.Reduction.K)
 	}
-	fmt.Fprintf(&b, "prompt %d tokens, %d positions, %s, tolerance %g\n", r.Prompt, len(r.Steps), red, r.Tolerance)
+	tol := fmt.Sprintf("tolerance %g", r.Tolerance)
+	if r.LogitDType == BFloat16 {
+		tol += fmt.Sprintf(" (bfloat16 logits: %d ULPs)", BFloat16ULPs)
+	}
+	fmt.Fprintf(&b, "prompt %d tokens, %d positions, %s, %s\n", r.Prompt, len(r.Steps), red, tol)
 	b.WriteString("step   max|logit diff|   argmax      greedy\n")
 	for _, s := range r.Steps {
 		arg := "ok"

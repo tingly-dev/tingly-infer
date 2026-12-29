@@ -581,6 +581,8 @@ logits 以 base64 小端 float32 存放，下标为 uint32；16 个位置、top-
 
 **容差**　贪心 token 必须**完全一致**：图只要改了某个排名就是错的，与数值差多小无关。logits 默认允许绝对误差 5e-2（参考文件记录，`-tol` 可覆盖）。理由：float16 logits 最大约 30，一个 ULP 是 2^-6 ≈ 0.0156，不同但正确的内核顺序可能差几个 ULP；5e-2 约为该量级下的三个 ULP，仍远小于错误图的差异（本机扰动实验为 2.2–6.1，且贪心分叉）。导出的 `.mlxfn` 是 mlx-lm 自己追踪的同一张图，测试按**差 0** 断言，比这个容差更严格。
 
+**bfloat16 logits（2026-12-29）**　上面的 5e-2 按 float16 logits 推出。Qwen3-0.6B-4bit 的 logits 是 bfloat16：参考文件里 1024 个 top 值全部可由 bfloat16 精确表示（Qwen2.5 只有 131 个、SmolLM2 136 个，三者都可由 float16 精确表示）。bfloat16 只有 8 位有效位，16–32 之间一个 ULP 是 0.125，默认容差不到一个 ULP。Linux/amd64 CPU 上 Go 图与参考差 0；用户的 M2 Max CPU（mlx 0.32.5）上 argmax 与贪心 16/16 一致，最大差 0.375，恰为三个 bfloat16 ULP，是另一套 CPU 内核的累加顺序所致，不是我们的代码：`TestParity` 直接驱动模型图，不经过 padding 行掩码、logit processor 或采样器，而这些在 v0.2.0 之后才改过；Go 图本身自 v0.2.0 起没有改动。v0.2.0 时 `MLX_GO_MODELS` 需要手动设置，验证流程里没有 `mlx-test` 步骤（#228/#230 之后才默认从 HF 缓存找到模型），所以这很可能是这项测试第一次在 Mac 上跑。处理：参考文件新增 `logit_dtype`（`oracle.py` 记录模型输出转换为 float32 之前的 dtype，已有的三份按上面的证据手工补上）；`logit_dtype` 为 `bfloat16` 时每一步的容差放宽为该步最大参考 logit 处的 4 个 bfloat16 ULP（`oracle.BFloat16ULPs`，16–32 为 0.5，8–16 为 0.25），仍远小于错误图的 2.2–6.1；float16 参考不变。贪心与 argmax 仍要求完全一致。
+
 **工作流（新增一个架构）**
 
 1. 在 `oracle-models.txt` 或命令行加入该架构的一个小模型，运行 `script/mlxexport/oracle.sh`（或分步运行 `oracle.py`、`mlxexport.py`）。

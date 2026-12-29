@@ -260,6 +260,7 @@ func TestLoadRejectsBadFiles(t *testing.T) {
 		"missing versions":    func(w *wire) { w.Versions = Versions{} },
 		"greedy out of range": func(w *wire) { w.Greedy = []int32{7} },
 		"unknown reduction":   func(w *wire) { w.Reduction = Reduction{Kind: "sampled"} },
+		"unknown logit dtype": func(w *wire) { w.LogitDType = "float8" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -292,4 +293,43 @@ func equalI32(a, b []int32) bool {
 		}
 	}
 	return true
+}
+
+// A bfloat16 reference is held to BFloat16ULPs, not to DefaultTolerance,
+// which is below one bfloat16 step at the magnitude of real logits. The
+// numbers are Qwen3-0.6B-4bit's: a linux/amd64 CPU reference replayed on an
+// Apple M2 Max CPU moved a logit near 22 by 0.375 (three ULPs).
+func TestBFloat16ToleranceInULPs(t *testing.T) {
+	logits := [][]float32{{0, 1, 22.875, 2, 3}, {0, 1, 9.5, 2, 3}}
+	ref := fullRef(t, logits)
+	ref.LogitDType = BFloat16
+	for _, tc := range []struct {
+		name string
+		got  [][]float32
+		ok   bool
+	}{
+		{"three ULPs at 22", [][]float32{{0, 1, 22.5, 2, 3}, {0, 1, 9.5, 2, 3}}, true},
+		{"four ULPs at 22", [][]float32{{0, 1, 23.375, 2, 3}, {0, 1, 9.5, 2, 3}}, true},
+		{"five ULPs at 22", [][]float32{{0, 1, 23.5, 2, 3}, {0, 1, 9.5, 2, 3}}, false},
+		// The bound follows the step's own magnitude: 0.0625 per ULP below 16.
+		{"four ULPs at 9.5", [][]float32{{0, 1, 22.875, 2, 3}, {0, 1, 9.75, 2, 3}}, true},
+		{"five ULPs at 9.5", [][]float32{{0, 1, 22.875, 2, 3}, {0, 1, 9.8125, 2, 3}}, false},
+		{"a wrong graph", [][]float32{{0, 1, 25, 2, 3}, {0, 1, 9.5, 2, 3}}, false},
+	} {
+		rep, err := Run(&fakeStep{steps: tc.got}, ref, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.OK != tc.ok {
+			t.Errorf("%s: OK=%v, want %v\n%s", tc.name, rep.OK, tc.ok, rep)
+		}
+	}
+	// Without the dtype the same three-ULP drift is a failure, as before.
+	ref.LogitDType = ""
+	if rep, _ := Run(&fakeStep{steps: [][]float32{{0, 1, 22.5, 2, 3}, {0, 1, 9.5, 2, 3}}}, ref, Options{}); rep.OK {
+		t.Errorf("float16-default reference accepted 0.375:\n%s", rep)
+	}
+	if bfloat16ULP(16) != 0.125 || bfloat16ULP(15.9) != 0.0625 || bfloat16ULP(1) != 1.0/128 {
+		t.Errorf("bfloat16ULP: %g %g %g", bfloat16ULP(16), bfloat16ULP(15.9), bfloat16ULP(1))
+	}
 }
