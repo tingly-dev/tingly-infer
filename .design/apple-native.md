@@ -36,7 +36,7 @@ macOS 自带一批不依赖模型权重、不依赖下载的推理能力，适�
 | 取消（OCR） | 原生调用本身没有取消钩子；`Engine.Recognize` 在 `context` 取消时立即返回，已开始的原生调用在后台跑完才归还并发槽，避免取消后超发 |
 | 音频缓冲 | `writeUtterance:toBufferCallback:` 的回调是 Objective-C block。`objc.NewBlock` 把 Go 函数变成堆上的 block，回调收到 `AVAudioBuffer`；实现只读取 `AVAudioPCMBuffer`，支持 Float32、Int16、Int32，按 `format.channelCount` 与 `buffer.stride` 复制成交错 16-bit PCM |
 | 完成信号 | 回调里的空缓冲不是可靠终点（内部 chunk 边界也会发空缓冲）。用 `objc.RegisterClass` + `objc.NewIMP` 注册一个 `AVSpeechSynthesizerDelegate`，以 `didFinishSpeechUtterance:` 作为唯一完成信号，`didCancelSpeechUtterance:` 映射为取消 |
-| 线程（TTS） | 合成在 `runtime.LockOSThread` 的线程上创建 synthesizer、注册 delegate 并发起写缓冲，然后在该线程上以 `CFRunLoopRunInMode(kCFRunLoopDefaultMode, 50ms, false)` 反复泵 run loop（等待到 50 ms 超时或被 `CFRunLoopStop` 唤醒；`true` 会在每次处理 source 后立即返回，空 run loop 时容易空转），直到 delegate 回调或超时。回调可能来自另一个线程，状态用互斥锁保护 |
+| 线程（TTS） | 合成在 `runtime.LockOSThread` 的线程上创建 synthesizer、注册 delegate 并发起写缓冲，然后在该线程上以 `CFRunLoopRunInMode(kCFRunLoopDefaultMode, 50ms, false)` 反复泵 run loop（等待到 50 ms 超时或被 `CFRunLoopStop` 唤醒；`true` 会在每次处理 source 后立即返回，空 run loop 时容易空转），直到 delegate 回调或超时。macOS 27.3 把回调投递到进程主线程，所以调用线程要么是主线程，要么有 `apple.Main` 在主线程泵 run loop（见[实现](#实现)）；状态用互斥锁保护 |
 | 取消（TTS） | 每 50 ms 检查 `context`；取消或超时时调用 `stopSpeakingAtBoundary:AVSpeechBoundaryImmediate`，最多再等 500 ms 让 `didCancel` 到达，然后归还并发槽 |
 
 ### 平台、许可与分发
@@ -105,7 +105,7 @@ fmt.Println(audio.SampleRate, audio.Channels, audio.Duration(), audio.Voice)
 ### TTS 的格式、线程与完成语义
 
 - **格式**：`AVSpeechSynthesizer` 决定输出采样率与声道数（常见为 22050 Hz 单声道 Float32）。实现从 `AVAudioPCMBuffer.format` 读取 `sampleRate`、`channelCount`、`commonFormat` 与 `isInterleaved`，并按 `buffer.stride` 读取每个声道；同一 utterance 内格式变化会报错。Float32 裁剪到 `[-1,1]` 后四舍五入为 Int16，Int16 直接复制，Int32 右移 16 位。
-- **run loop**：`writeUtterance:toBufferCallback:` 是异步 API，缓冲区与 delegate 事件依赖线程的 run loop。实现把整次合成固定在 `runtime.LockOSThread` 的 OS 线程上，先发起写入，再用 `CFRunLoopRunInMode` 以 50 ms 一片泵循环；回调即使来自其它线程也不会破坏状态（互斥锁保护）。Apple 论坛的 DTS 回复与多个实现都指出：**必须持续服务拥有 synthesizer 的 run loop，阻塞等待或只在其它线程等待都收不到缓冲**。本实现泵调用线程的 run loop，因此从主 goroutine（尤其是 `script/applesay`）调用最稳；若某个 macOS 版本只把回调投递到进程主队列，后台 goroutine 调用会直到超时才返回，这一点必须真机验证，TB 必要时应在主线程调度语音请求。
+- **run loop 与主线程**：`writeUtterance:toBufferCallback:` 是异步 API。2026-12-28 首次真机验证（M2 Max，macOS 27.3）中 `TestSpeechSynthesizeDarwin` 60 s 超时：测试 goroutine 不在主线程，而 macOS 27.3 把 PCM 缓冲与 `didFinish` 都投递到**进程主线程**（与 [SignalLadder #277](https://github.com/JWhite212/SignalLadder/pull/277)、[apple-speech-synthesis-mcp](https://github.com/eneko-codes/apple-speech-synthesis-mcp) 的实测一致：主线程被阻塞时既收不到缓冲也收不到 didFinish；主 run loop 有人服务时一秒内完成），只泵调用线程自己的 run loop 永远等不到。Go 进程的主线程平时停在运行时里，不服务主队列。现在的规则：合成仍固定在 `runtime.LockOSThread` 的调用线程上，用 `CFRunLoopRunInMode` 以 50 ms 一片泵循环；调用线程是主线程（`pthread_main_np`，如 `script/applesay` 在 `init` 里锁定主线程）时这就服务了主队列；否则程序须经 [`apple.Main`](../apple/mainloop.go)（根包 `infer.NativeMain`）启动——它在主线程上泵主 run loop，程序本体在另一个 goroutine 运行，`apple` 的测试用 `TestMain` + `init` 中的 `runtime.LockOSThread` 接入。两者都不满足时 `Synthesize` 立即返回 `ErrUnavailable` 并说明原因，而不是等到超时；超时错误会附带已收到的缓冲数、帧数与空缓冲数，便于区分"回调没投递"与"缺结束信号"。TB 若要提供 TTS，需要在其 `main` 中接入 `NativeMain`。
 - **完成**：实现**不**把 `frameLength == 0` 的空缓冲当作结束：Apple 论坛的 DTS 回复说明 macOS 在写完后调用 delegate，iOS 17 起又不再发送零帧缓冲，把空缓冲当 EOS 在长文本上可能提前截断。只有 `speechSynthesizer:didFinishSpeechUtterance:` 结束一次合成，`didCancelSpeechUtterance:` 标记系统取消。若两者都未在超时前到达，返回 `context.DeadlineExceeded`，并停止 synthesizer。
 - **取消**：`SpeechEngine.Synthesize` 在调用方 goroutine 上运行原生调用，保留调用线程的 run loop 归属（CLI 与 TB 的主线程调度因此有效）；原生实现每 50 ms 检查 `context`，取消或超时后调用 `stopSpeakingAtBoundary:`，最多再等 500 ms，然后返回。注入的 `Synthesizer` 必须遵守 `context`；不遵守时调用方会等它返回。并发槽在原生调用真正返回后才释放。
 - **为什么默认并发 1**：每次合成独占一个 OS 线程与 run loop，系统语音服务本身也会串行调度；默认 1 最稳，确有需要可提高到 4。
@@ -166,7 +166,7 @@ Linux 测试覆盖：OCR 与 TTS 的参数规范化与拒绝、假实现的路�
 
 - [`vision_darwin_test.go`](../apple/vision_darwin_test.go)：用提交的发票图片校验文本、置信度与框范围，并验证不支持的语言被拒绝。
 - [`speech_darwin_test.go`](../apple/speech_darwin_test.go)：列出系统语音；合成一句英文，校验采样率/声道数、时长、非静音比例与 WAV 头；验证未安装语音被拒绝与已过期 context 的映射。
-- `script/applesay` 是同一能力的命令行入口：用 `runtime.LockOSThread` 把 CLI 固定在主线程，作为 run loop 的参考环境。
+- `script/applesay` 是同一能力的命令行入口：在 `init` 中 `runtime.LockOSThread` 把 main goroutine 固定在主线程，主线程上的合成自己服务主 run loop。`apple` 测试包经 `TestMain` 调用 `apple.Main`，`TestMainServesMainThread` 确认接线有效。
 
 Mac 真机命令（需要 macOS 10.15+；macOS 12+ 才能验证 OCR 语言枚举）：
 
@@ -188,7 +188,7 @@ go run ./script/applesay -text-file speech.txt -lang en-US -rate 0.45 -json -out
 - TTS 使用系统已安装语音，音色与语言取决于用户的“系统设置 → 辅助功能 → 朗读内容”中的语音包；公开 API 不提供 Siri/个人语音。增强/高级语音需要用户预先下载。
 - 只支持纯文本，不暴露 SSML、marker/逐词时间戳、音素或参考音频；长文本需调用方自行切分（单次上限 16 KiB），也不提供流式 PCM。
 - `Rate`、`Pitch`、`Volume` 的零值表示默认值，因此无法请求语速 0 或音量 0；`Pitch` 限制在 0.5–2.0，超出会被拒绝。
-- run loop 依赖：AVFoundation 把缓冲与 delegate 事件投递到 run loop；实现泵调用线程的 run loop。Apple DTS 与社区实现都强调必须持续泵这个 run loop，阻塞等待收不到回调；若某个 macOS 版本只投递到进程主队列，从非主 goroutine 调用可能直到超时才返回。这一点必须在 Mac 上验证，必要时由 TB 在主线程安排调用（`runtime.LockOSThread` + 事件循环）；`script/applesay` 已在主线程锁定，可作为对照。
+- run loop 依赖：AVFoundation（macOS 27.3 实测）把缓冲与 delegate 事件投递到进程主线程；非主线程调用必须有 `apple.Main` 在主线程泵 run loop，否则立即报 `ErrUnavailable`。修复后的真机复验待用户在 Mac 上重跑 `task validate`。
 - 观察是文本观察，不是版面行：一条观察可能覆盖整段，阅读顺序不保证；不做表格结构、字段抽取、方向校正。`image.Decode` 不读 EXIF 方向；GIF 只取首帧。
 - 置信度是 Vision 的候选置信度，不等于业务准确率；关键字段仍需人工复核。
 - OCR 原生调用开始后不能被中断，取消只保证调用方及时返回；大量取消会暂时占满并发槽。TTS 会调用 `stopSpeakingAtBoundary:`，但系统停止仍需短暂时间。

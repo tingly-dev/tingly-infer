@@ -50,7 +50,7 @@ func (s *Sampler) filter(logits []float32) []weighted {
 	case minP > 0:
 		// e_i ≥ minP·e_max ⟺ logit_i ≥ maxL + T·ln(minP)
 		s.cands = grow(s.cands, len(logits))
-		cand = minPCandidates(logits, maxL+temperature*math.Log(minP), s.cands)
+		cand = minPCandidates(logits, maxL+float64(temperature*plog(minP)), s.cands)
 	default: // only top-p: SampleWithInfo filters only when one of the three cuts
 		cand = topPCandidates(logits, temperature, maxL, z, topP)
 	}
@@ -60,7 +60,7 @@ func (s *Sampler) filter(logits []float32) []weighted {
 	s.pairs = grow(s.pairs, len(cand))
 	pairs := s.pairs
 	for i, id := range cand {
-		pairs[i] = weighted{id: id, p: math.Exp((float64(logits[id]) - maxL) / temperature)}
+		pairs[i] = weighted{id: id, p: pexp((float64(logits[id]) - maxL) / temperature)}
 	}
 	slices.SortFunc(pairs, func(a, b weighted) int {
 		switch {
@@ -201,7 +201,7 @@ func topPCandidates(logits []float32, temperature, maxL, z, topP float64) []int 
 		cand := topKByLogit(logits, b)
 		var sum float64
 		for _, id := range cand {
-			sum += math.Exp((float64(logits[id]) - maxL) / temperature)
+			sum += pexp((float64(logits[id]) - maxL) / temperature)
 		}
 		if sum >= target || b >= n {
 			return cand
@@ -269,7 +269,7 @@ func chunkedZ(logits []float32, maxv, temperature float64, scratch []float64) fl
 	forEachChunk(len(logits), func(c, lo, hi int) {
 		var s float64
 		for i := lo; i < hi; i++ {
-			e := math.Exp((float64(logits[i]) - maxv) / temperature)
+			e := pexp((float64(logits[i]) - maxv) / temperature)
 			scratch[i] = e
 			s += e
 		}

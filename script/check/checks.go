@@ -92,10 +92,11 @@ func checkVet(c *context) error {
 	return nil
 }
 
-// checkCross is the cheap non-Unix compile guard in the fast set. Files tagged
-// `!unix` (such as script/limit/signal_other.go) are invisible to the host vet
-// and test steps, so one windows/amd64 target is compiled and vetted here while
-// the full four-target matrix stays in `build`.
+// checkCross is the cheap cross-platform compile guard in the fast set. Files
+// tagged `!unix` (such as script/limit/signal_other.go) or `darwin` are
+// invisible to the host vet and test steps, so windows/amd64 is compiled and
+// vetted and darwin/arm64 is vetted here, while the full four-target matrix
+// stays in `build`.
 func checkCross(c *context) error {
 	if err := c.noArgs(); err != nil {
 		return err
@@ -109,6 +110,13 @@ func checkCross(c *context) error {
 	}
 	if _, err := c.exec(env, "go", "vet", "-tags", "mlxspike", "./..."); err != nil {
 		return fmt.Errorf("windows/amd64 mlxspike vet: %w", err)
+	}
+	// darwin/arm64 vet type-checks the darwin-only files (mlx, apple, Metal
+	// loaders) together with their tests, which catches import cycles that
+	// exist only in darwin test builds.
+	darwin := []string{"CGO_ENABLED=0", "GOOS=darwin", "GOARCH=arm64"}
+	if _, err := c.exec(darwin, "go", "vet", "./..."); err != nil {
+		return fmt.Errorf("darwin/arm64 vet: %w", err)
 	}
 	return nil
 }

@@ -44,16 +44,19 @@
 // returns promptly, and the native request already in flight is allowed to
 // finish before its slot is reused.
 //
-// AVSpeechSynthesizer is asynchronous and delivers buffers and delegate
-// events to the run loop of the thread that owns it, so a blocking wait never
-// receives them. SpeechEngine calls the native synthesizer on the caller's
-// goroutine, and the native implementation locks that OS thread and pumps its
-// CFRunLoop until AVSpeechSynthesizerDelegate reports completion or the
-// context expires. A caller that pins the main OS thread (for example the
-// applesay command) therefore owns the main run loop; a service that calls
-// from a background goroutine should schedule speech work on the main thread
-// if its macOS version only delivers to the process main queue. Cancellation
-// and the default two minute timeout stop the synthesizer and release the
-// concurrency slot once it returns. Speech synthesis defaults to one
+// AVSpeechSynthesizer is asynchronous and delivers its PCM buffers and the
+// didFinish delegate event on the process main thread (measured on macOS
+// 27.3), so a blocking wait never receives them and neither does a background
+// thread pumping its own run loop. SpeechEngine calls the native synthesizer
+// on the caller's goroutine; the native implementation locks that OS thread
+// and pumps its CFRunLoop until AVSpeechSynthesizerDelegate reports
+// completion or the context expires. That works when the caller is on the
+// main thread (the applesay command pins main in an init function) or when
+// the program runs its entry point through Main, which pumps the main run
+// loop while the program runs on other goroutines. Otherwise Synthesize fails
+// at once with ErrUnavailable instead of hanging until its timeout.
+// Cancellation and the default two minute timeout stop the synthesizer and
+// release the concurrency slot once it returns; a timeout error says how many
+// buffers had arrived. Speech synthesis defaults to one
 // concurrent call.
 package apple

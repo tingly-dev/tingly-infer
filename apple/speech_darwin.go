@@ -351,6 +351,11 @@ func (s *speech) Synthesize(ctx context.Context, text string, opts SpeechOptions
 	a := s.api
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if !mainThreadServiced() {
+		// AVFoundation delivers the buffers and didFinish to the main
+		// thread; nobody would ever run them.
+		return SpeechResult{}, fmt.Errorf("%w: %s", ErrUnavailable, speechMainThreadHint)
+	}
 	pool := a.autoreleasePoolPush()
 	defer a.autoreleasePoolPop(pool)
 
@@ -434,7 +439,7 @@ func (s *speech) Synthesize(ctx context.Context, text string, opts SpeechOptions
 				// Mark the state finished so a late callback that races this
 				// return is ignored instead of appending to the result.
 				state.finishKind(speechFinishCancelled)
-				return SpeechResult{}, ctxErr
+				return SpeechResult{}, fmt.Errorf("%w (%s)", ctxErr, state.progress())
 			}
 		}
 		if a.cfRunLoopRunInMode(mode, speechRunSlice, false) == cfRunLoopRunFinished {
@@ -520,6 +525,11 @@ func (s *speech) describeVoice(v objc.ID) Voice {
 	}
 }
 
+// speechMainThreadHint explains the main-thread requirement in errors.
+const speechMainThreadHint = "AVSpeechSynthesizer delivers audio and completion on the main thread, " +
+	"which this process does not service: call Synthesize on the main thread, " +
+	"or run the program (or TestMain) through apple.Main with runtime.LockOSThread in an init function"
+
 // speechState collects buffers and completion for one synthesis call. The
 // buffer callback and the delegate can run on different threads.
 type speechState struct {
@@ -535,8 +545,11 @@ type speechState struct {
 	common     int64
 	samples    []int16
 	err        error
-	done       bool
-	cancelled  bool
+	// buffers and emptyBuffers count callbacks for timeout diagnostics.
+	buffers      int
+	emptyBuffers int
+	done         bool
+	cancelled    bool
 }
 
 type speechFinish int
@@ -562,6 +575,19 @@ func (st *speechState) snapshot() (done, cancelled bool, err error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st.done, st.cancelled, st.err
+}
+
+// progress describes what arrived so far, for a timeout error: no buffers at
+// all points at callback delivery, buffers without didFinish at the end
+// signal.
+func (st *speechState) progress() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	frames := 0
+	if st.channels > 0 {
+		frames = len(st.samples) / st.channels
+	}
+	return fmt.Sprintf("received %d audio buffers (%d frames) and %d empty buffers, no didFinish", st.buffers, frames, st.emptyBuffers)
 }
 
 func (st *speechState) result() (sampleRate, channels int, samples []int16, err error) {
@@ -602,8 +628,10 @@ func (st *speechState) appendLocked(buffer objc.ID) error {
 	}
 	frames := int(a.msgUint(buffer, a.selFrameLength))
 	if frames == 0 {
+		st.emptyBuffers++
 		return nil
 	}
+	st.buffers++
 	if frames > maxSpeechBufferFrames {
 		return fmt.Errorf("buffer has %d frames", frames)
 	}

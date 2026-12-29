@@ -1,4 +1,7 @@
-package mlx
+// This file is in the external mlx_test package because internal/testassets
+// imports internal/mlxpack, which imports mlx on darwin: an in-package test
+// importing testassets is an import cycle there.
+package mlx_test
 
 import (
 	"encoding/json"
@@ -11,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/tingly-dev/tingly-infer/internal/testassets"
+	. "github.com/tingly-dev/tingly-infer/mlx"
 )
 
 // The reference values in testdata/ops.json come from Python MLX 0.32.5 via

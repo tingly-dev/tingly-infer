@@ -110,6 +110,10 @@ func parseEvalSelection(arg, dir string) (evalSelection, error) {
 	return sel, nil
 }
 
+// evalStderr receives eval's diagnostics and, with --json -, its human table.
+// Tests replace it to assert on (and not print) that output.
+var evalStderr io.Writer = os.Stderr
+
 func runEval(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -239,7 +243,7 @@ func runEval(args []string, out io.Writer) error {
 	statusOut := io.Writer(out)
 	if *jsonPath == "-" {
 		// Keep stdout a single JSON document.
-		statusOut = os.Stderr
+		statusOut = evalStderr
 	}
 
 	// Collect explicitly set performance flags so they override evalperf
@@ -578,7 +582,7 @@ func runEval(args []string, out io.Writer) error {
 		if err := eval.WriteJSON(out, rep); err != nil {
 			return &evalExitError{code: evalExitFail, msg: err.Error()}
 		}
-		eval.WriteTable(os.Stderr, rep, *verbose)
+		eval.WriteTable(evalStderr, rep, *verbose)
 	} else {
 		eval.WriteTable(out, rep, *verbose)
 		if *jsonPath != "" {
@@ -602,16 +606,16 @@ func runEval(args []string, out io.Writer) error {
 	// its own established report format.
 	secondaryOut := io.Writer(out)
 	if *jsonPath == "-" {
-		secondaryOut = os.Stderr
+		secondaryOut = evalStderr
 	}
 	if plan.Perf.Enabled {
-		code := evalperf.Main(plan.Perf.Args, secondaryOut, os.Stderr)
+		code := evalperf.Main(plan.Perf.Args, secondaryOut, evalStderr)
 		if code != 0 && exitCode == 0 {
 			exitCode = code
 		}
 	}
 	if plan.MLX.Enabled {
-		if err := evalrun.RunMLX(ctx, plan.MLX.Dir, plan.MLX, secondaryOut, os.Stderr); err != nil {
+		if err := evalrun.RunMLX(ctx, plan.MLX.Dir, plan.MLX, secondaryOut, evalStderr); err != nil {
 			return &evalExitError{code: evalExitFail, msg: fmt.Sprintf("mlx benchmark: %v", err)}
 		}
 	}

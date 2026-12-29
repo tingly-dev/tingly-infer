@@ -188,6 +188,14 @@ The Infer source tree and its release archives do not include compiled native li
 - **How Infer uses it:** `internal/sampling` follows GoInfer's `decoder` sampler step for step (Copyright (c) 2026 Francis Townsend-Merino) so seeds draw the same tokens; `internal/sampling/testdata` holds stream hashes recorded from it as the equivalence oracle.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
+### Go math exp/log/log1p (go.dev/src/math)
+
+- **Role:** Architecture-independent exp, log and log1p for the sampler
+- **License:** BSD-3-Clause ([license text](https://go.dev/LICENSE))
+- **Upstream:** [https://go.dev/src/math](https://go.dev/src/math)
+- **How Infer uses it:** `internal/sampling/portable.go` rewrites Go's math.Exp amd64 FMA assembly (from Naoki Shibata's public-domain SLEEF) and the pure-Go math.Log and math.Log1p (from FreeBSD msun / Sun fdlibm, freely redistributable with notice) without fused multiply-adds (Copyright 2009 The Go Authors), so a seed samples and reports the same bits on every architecture.
+- **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
+
 ### goinfer constrain (github.com/townsendmerino/goinfer v0.27.0)
 
 - **Role:** JSON Schema string-format definitions and the schema test corpus

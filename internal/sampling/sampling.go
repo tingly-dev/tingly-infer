@@ -16,7 +16,6 @@ package sampling
 import (
 	"cmp"
 	"errors"
-	"math"
 	"math/rand"
 	"slices"
 )
@@ -267,7 +266,7 @@ func logprobs(logits []float32, chosen int, temperature float64, topN int, dst [
 		temperature = 1
 	}
 	probs := softmax(logits, temperature, dst)
-	lp := math.Log(probs[chosen])
+	lp := plog(probs[chosen])
 	if topN <= 0 {
 		return lp, nil
 	}
@@ -278,7 +277,7 @@ func logprobs(logits []float32, chosen int, temperature float64, topN int, dst [
 	})
 	top := make([]TokenLogprob, topN)
 	for i, id := range idx {
-		top[i] = TokenLogprob{ID: id, Logprob: math.Log(probs[id])}
+		top[i] = TokenLogprob{ID: id, Logprob: plog(probs[id])}
 	}
 	return lp, top
 }
@@ -294,7 +293,7 @@ func softmax(logits []float32, temperature float64, dst []float64) []float64 {
 	}
 	var sum float64
 	for i, v := range logits {
-		e := math.Exp((float64(v) - maxv) / temperature)
+		e := pexp((float64(v) - maxv) / temperature)
 		dst[i] = e
 		sum += e
 	}
