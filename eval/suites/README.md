@@ -253,13 +253,17 @@ under `eval/fixtures/` is about 54 KiB.
   `thinking_budget` is supported on the in-process engine only; the HTTP
   engine rejects it because the OpenAI-compatible route has no budget field.
 - **Image prompt metadata:** the image observation is
-  `{count, width, height, pixel_sha256}`; there is no prompt or negative-prompt
+  `{count, width, height, pixel_sha256, pixel_stddev}`; there is no prompt or negative-prompt
   field to match with `contains`. Prompt behaviour is therefore pinned through
   the recorded `pixel_sha256` values (and `seed_hash` on two cases). The hash
   covers the decoded 8-bit NRGBA pixels and the size, not the PNG bytes: Go's
   PNG encoder output differs between Go releases (1.26 and 1.27 compress the
   same SD-Turbo images differently), and byte hashes broke the suite on the
-  Go 1.26 downgrade. Image cases
+  Go 1.26 downgrade. The pixels themselves differ across hosts (darwin/arm64
+  and linux/amd64 sd.cpp CPU builds round differently), so the hash checks
+  carry `host: linux-amd64-cpu`: elsewhere they are skipped (`seed_hash` still
+  requires two runs to agree) and the size, count and non-blank checks
+  (`pixel_stddev` between 30 and 120) gate each case. Image cases
   expose only `seed` plus `prompt`, `negative_prompt`, `width`, `height`,
   `steps` and `count`; runtime image defaults (CFG 7, default sampler, 512x512,
   20 steps) apply to omitted fields, and the suite sets 256x256 and 1 step

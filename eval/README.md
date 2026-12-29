@@ -281,9 +281,11 @@ messages:
   `numeric` (with `field`) and `seed_hash` checks apply.
 - `kind: image` uses `prompt`, optional `negative_prompt`, `width`, `height`,
   `steps`, `count` and `options.seed`. The observation is JSON
-  `{"count": N, "width": W, "height": H, "pixel_sha256": ["..."]}`, where each
-  hash covers the decoded pixels (8-bit NRGBA plus size), so it does not depend
-  on the Go release's PNG encoder. An image
+  `{"count": N, "width": W, "height": H, "pixel_sha256": ["..."], "pixel_stddev": [...]}`,
+  where each hash covers the decoded pixels (8-bit NRGBA plus size), so it does
+  not depend on the Go release's PNG encoder, and `pixel_stddev` is the
+  standard deviation of each image's luma (0–255, one decimal): a `numeric`
+  check on it tells a real picture from a blank one on any host. An image
   model passed as a direct path or `env:VAR` is detected from its header
   (a GGUF with no `general.architecture` or an `sd*`/`stable-diffusion*`/
   diffusion-family architecture, or a safetensors file), so it opens the image
@@ -353,6 +355,14 @@ Fields not used by a type are rejected at load time.
 | `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, explicit answer cues (`answer`/`答案`, including underscore labels like `final_answer`) win, using the first standalone token after the last such cue in the same sentence; otherwise the last secondary word cue (`result`/`results`/`total`/`结果`, excluding identifiers like `subtotal`) or equation cue (`equals`/`=`/`等于`, excluding comparisons like `>=`) selects its first standalone token in the same sentence / lone-result side; else the first standalone token. Standalone means not preceded by an ASCII letter, digit or underscore (except a leading-dot decimal like `.5`), not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`; trailing unit letters like `42ms`/`3.5s` are allowed, while radix prefixes, incomplete exponents and ordinals are not. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal or field value outside float64 range fails with a range error (`out of range`) |
 | `max_tokens` | `finish_reason` (`stop`/`length`/`tool_calls`), `min_tokens`, `max_tokens` | All set conditions hold on `finish_reason` and completion tokens |
 | `seed_hash` | optional `count` (2..10, default 2), optional `value` (64-hex sha256) | Every repetition produced the same canonical output hash; if `value` is set, the hash equals it |
+
+Any check may set `host: <os>-<arch>-<profile>` (for example
+`linux-amd64-cpu`, the host key described under baselines) to pin it to the
+host its value was recorded on. Image pixel hashes need this: sd.cpp's CPU
+kernels produce different pixels on darwin/arm64 than on linux/amd64. On
+another host the check is reported as skipped (`"skipped": true`, counted as
+passed), except that `seed_hash` still requires every run to agree; on the
+recorded host, or when the run's host is unknown, it is compared as usual.
 
 `field` is a dot-separated JSON path into the answer's JSON value (for
 example `answer`, `order.items.0`). For object schemas the JSON value is

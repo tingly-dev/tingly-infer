@@ -333,6 +333,11 @@ type Check struct {
 	// subset-only meaning.
 	ValidateSchema *bool `yaml:"validate_schema,omitempty"`
 	StrictArgs     *bool `yaml:"strict_args,omitempty"`
+	// Host pins the check to the host it was recorded on, as BaselineHost
+	// names it (for example linux-amd64-cpu). Image pixel hashes depend on
+	// the CPU and device: on another host such a check is skipped, except
+	// that seed_hash still requires the runs to agree with each other.
+	Host string `yaml:"host,omitempty"`
 
 	regex      *regexp.Regexp
 	compiled   *jsonSchema
@@ -848,6 +853,9 @@ func (c *Case) ContractsOptions() (contracts.ChatOptions, error) {
 }
 
 func (c *Check) validate() error {
+	if c.Host != "" && !checkHostRE.MatchString(c.Host) {
+		return fmt.Errorf("host %q must be <os>-<arch>-<profile>, for example linux-amd64-cpu", c.Host)
+	}
 	if c.Name == "" {
 		return errors.New("field name is required")
 	}
@@ -966,6 +974,8 @@ func (c *Check) validate() error {
 	}
 	return nil
 }
+
+var checkHostRE = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9_]+-[a-z0-9]+$`)
 
 var checkAllowedFields = map[string]map[string]bool{
 	CheckExact:      {"value": true, "case_sensitive": true, "field": true},

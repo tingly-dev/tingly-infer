@@ -1,9 +1,15 @@
 # SD-Turbo image-generation suite: fixed seeds, 256x256 and 1-step distilled
 # settings, decoded-pixel hashes and output-shape checks. The runner formats the
-# image result as JSON {count, width, height, pixel_sha256}; there is no prompt
-# or negative-prompt metadata field in that observation, so prompt-content
-# assertions use the recorded pixel_sha256 hashes (see eval/suites/README.md).
-# Images are not stored in the repository.
+# image result as JSON {count, width, height, pixel_sha256, pixel_stddev}; there
+# is no prompt or negative-prompt metadata field in that observation, so
+# prompt-content assertions use the recorded pixel_sha256 hashes (see
+# eval/suites/README.md). Images are not stored in the repository.
+#
+# Pixel hashes are exact only on the host they were recorded on: sd.cpp's CPU
+# kernels round differently on darwin/arm64 than on linux/amd64. Hash checks
+# therefore carry `host: linux-amd64-cpu`; on another host they are skipped
+# (seed_hash still requires two runs to agree), and the size, count and
+# non-blank (luma standard deviation 30–120) checks gate the case.
 #
 # Recorded configuration: stable-diffusion.cpp master-1247-bb5af6a CPU,
 # SD-Turbo Q8_0 single-file checkpoint, runtime image defaults (CFG 7, default
@@ -39,6 +45,11 @@ cases:
         name: height is 256
         field: height
         value: "256"
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: regex
         name: pixel sha256 is lowercase hex
         field: pixel_sha256.0
@@ -46,7 +57,8 @@ cases:
       - type: seed_hash
         name: same pixels on a second run
         count: 2
-        value: 00852ccd02fa47d72a037e0968b05e95e0ad842ba1253d2e985c1e07c706197c
+        value: 828087204a019517d70c14396a289974e22abe116203271bb3aabd6b36a1336e
+        host: linux-amd64-cpu
 
   - id: fox-snow-seed42
     tags: [image, en, png, deterministic]
@@ -71,10 +83,16 @@ cases:
         name: height is 256
         field: height
         value: "256"
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: seed_hash
         name: same pixels on a second run
         count: 2
-        value: 1cd1e8f8b1ab03bf0983e5616ca8f7fa8968937da03e212ad481a0481352906f
+        value: a21c763fd98b77c9bc67cca08dddab7a9b5553124fc1767d01937435ebad0f0f
+        host: linux-amd64-cpu
 
   - id: lighthouse-seed7
     tags: [image, en, png]
@@ -99,6 +117,11 @@ cases:
         name: height is 256
         field: height
         value: "256"
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: regex
         name: pixel sha256 is lowercase hex
         field: pixel_sha256.0
@@ -106,6 +129,7 @@ cases:
       - type: contains
         name: pixel hash matches the recorded baseline
         value: 5a8e908017f9491b97f0963f601dc94391255a60e63fa0e82a4961a236ccc256
+        host: linux-amd64-cpu
 
   - id: mountain-seed1
     tags: [image, en, png]
@@ -118,6 +142,11 @@ cases:
     options:
       seed: 1
     checks:
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: exact
         name: one 256x256 image
         field: count
@@ -129,6 +158,7 @@ cases:
       - type: contains
         name: pixel hash matches the recorded baseline
         value: cec2c5e22d233b0a460674bc2de7af14ef2d4f1cfb89d56c629c2dd65482276f
+        host: linux-amd64-cpu
 
   - id: robot-seed99
     tags: [image, en, png]
@@ -141,6 +171,11 @@ cases:
     options:
       seed: 99
     checks:
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: exact
         name: one 256x256 image
         field: count
@@ -152,6 +187,7 @@ cases:
       - type: contains
         name: pixel hash matches the recorded baseline
         value: a84436420b0768ebfc63499d9b185a727204b9aa148856f9eddf21a62147eebf
+        host: linux-amd64-cpu
 
   - id: apple-negative-seed42
     tags: [image, en, png, negative]
@@ -165,6 +201,11 @@ cases:
     options:
       seed: 42
     checks:
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: exact
         name: one 256x256 image
         field: count
@@ -176,6 +217,7 @@ cases:
       - type: contains
         name: pixel hash matches the recorded baseline
         value: f0b89b3c361b674bf3f9686d9f20db20cbbcb71b722b67a96b671510895e90d6
+        host: linux-amd64-cpu
 
   - id: house-count2-seed42
     tags: [image, en, png, batch]
@@ -188,6 +230,16 @@ cases:
     options:
       seed: 42
     checks:
+      - type: numeric
+        name: first image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
+      - type: numeric
+        name: second image is not blank
+        field: pixel_stddev.1
+        target: 75
+        tolerance: 45
       - type: exact
         name: two images
         field: count
@@ -203,9 +255,11 @@ cases:
       - type: contains
         name: first pixel hash matches the recorded baseline
         value: 83796656d8dbf3f4b371b22f065f13e668da18b1253b23b90c1acdf875bd7867
+        host: linux-amd64-cpu
       - type: contains
         name: second pixel hash matches the recorded baseline
         value: c747d7137088e9fd45a5a2c18fbf77b1098e90ef3788e6870920103ee248f03c
+        host: linux-amd64-cpu
 
   - id: leaf-128-seed42
     tags: [image, en, png, size]
@@ -230,6 +284,12 @@ cases:
         name: height is 128
         field: height
         value: "128"
+      - type: numeric
+        name: image is not blank
+        field: pixel_stddev.0
+        target: 75
+        tolerance: 45
       - type: contains
         name: pixel hash matches the recorded baseline
         value: 76b3385a18d36447f3acb46ba52d6f12998019987f9e7739dc3b3ff67037a92b
+        host: linux-amd64-cpu

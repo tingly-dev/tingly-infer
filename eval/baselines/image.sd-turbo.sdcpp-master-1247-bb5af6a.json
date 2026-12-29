@@ -2,7 +2,7 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "image",
   "model": "sd-turbo",
-  "date": "2026-12-28T06:36:34Z",
+  "date": "2026-12-29T01:01:35Z",
   "summary": {
     "passed": 8,
     "failed": 0,
@@ -70,6 +70,11 @@
           "passed": true
         },
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
@@ -80,10 +85,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5f16bc9e26916923d8bbd13eeb8f0814f6c85daf04413082979a78bd0c7b118e\"]}",
-      "output_sha256": "00852ccd02fa47d72a037e0968b05e95e0ad842ba1253d2e985c1e07c706197c",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5f16bc9e26916923d8bbd13eeb8f0814f6c85daf04413082979a78bd0c7b118e\"],\"pixel_stddev\":[95.9]}",
+      "output_sha256": "828087204a019517d70c14396a289974e22abe116203271bb3aabd6b36a1336e",
       "finish_reason": "stop",
-      "duration_ms": 13025,
+      "duration_ms": 13956,
       "runs": 2
     },
     {
@@ -112,15 +117,20 @@
           "passed": true
         },
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "same pixels on a second run",
           "type": "seed_hash",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"21932ce4d7ce9421e91beb29be03af01dd3769f641ab629aede07c5f8ae5065d\"]}",
-      "output_sha256": "1cd1e8f8b1ab03bf0983e5616ca8f7fa8968937da03e212ad481a0481352906f",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"21932ce4d7ce9421e91beb29be03af01dd3769f641ab629aede07c5f8ae5065d\"],\"pixel_stddev\":[88.4]}",
+      "output_sha256": "a21c763fd98b77c9bc67cca08dddab7a9b5553124fc1767d01937435ebad0f0f",
       "finish_reason": "stop",
-      "duration_ms": 14600,
+      "duration_ms": 13882,
       "runs": 2
     },
     {
@@ -148,6 +158,11 @@
           "passed": true
         },
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "pixel sha256 is lowercase hex",
           "type": "regex",
           "passed": true
@@ -158,10 +173,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5a8e908017f9491b97f0963f601dc94391255a60e63fa0e82a4961a236ccc256\"]}",
-      "output_sha256": "a28c36c37b36ad9c7a17466e00979284633c129e055ac56722143fa6097f1f7a",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"5a8e908017f9491b97f0963f601dc94391255a60e63fa0e82a4961a236ccc256\"],\"pixel_stddev\":[77.3]}",
+      "output_sha256": "5671040021f833bfaabfc5222b44f1f84ff1cdedc61b09984bff9aac0ca8a0d9",
       "finish_reason": "stop",
-      "duration_ms": 7373,
+      "duration_ms": 6733,
       "runs": 1
     },
     {
@@ -174,6 +189,11 @@
       "status": "pass",
       "checks": [
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "one 256x256 image",
           "type": "exact",
           "passed": true
@@ -189,10 +209,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"cec2c5e22d233b0a460674bc2de7af14ef2d4f1cfb89d56c629c2dd65482276f\"]}",
-      "output_sha256": "5cc5c160aaa41d87a27e3e67af4ed0171c31e2cda1502f1797dda331d7c49ebc",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"cec2c5e22d233b0a460674bc2de7af14ef2d4f1cfb89d56c629c2dd65482276f\"],\"pixel_stddev\":[92.8]}",
+      "output_sha256": "d1343a67615ff51ce2f03742d3968d287e2f4310a7b978c33f1230d8573f9155",
       "finish_reason": "stop",
-      "duration_ms": 6708,
+      "duration_ms": 7168,
       "runs": 1
     },
     {
@@ -205,6 +225,11 @@
       "status": "pass",
       "checks": [
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "one 256x256 image",
           "type": "exact",
           "passed": true
@@ -220,10 +245,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"a84436420b0768ebfc63499d9b185a727204b9aa148856f9eddf21a62147eebf\"]}",
-      "output_sha256": "514df91c94ff35623399c4d8759a673fcc1d92254eb03cb1bafce550e4e1744e",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"a84436420b0768ebfc63499d9b185a727204b9aa148856f9eddf21a62147eebf\"],\"pixel_stddev\":[99.6]}",
+      "output_sha256": "8e01dc3ca60697ee5f0ba3460dd1ae2a7a2c9f533c1dc0c5319be4610666b80e",
       "finish_reason": "stop",
-      "duration_ms": 6332,
+      "duration_ms": 7311,
       "runs": 1
     },
     {
@@ -237,6 +262,11 @@
       "status": "pass",
       "checks": [
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "one 256x256 image",
           "type": "exact",
           "passed": true
@@ -252,10 +282,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"f0b89b3c361b674bf3f9686d9f20db20cbbcb71b722b67a96b671510895e90d6\"]}",
-      "output_sha256": "5f6b1dfb876813f5402848ed18f892da1201d5097d3ddaf8a7063a0f4e0eba1e",
+      "output": "{\"count\":1,\"width\":256,\"height\":256,\"pixel_sha256\":[\"f0b89b3c361b674bf3f9686d9f20db20cbbcb71b722b67a96b671510895e90d6\"],\"pixel_stddev\":[100]}",
+      "output_sha256": "bf91fbf50a0c3b6424d7a2e33d30396313d1d6be96bd915dacea3fee397e1382",
       "finish_reason": "stop",
-      "duration_ms": 6650,
+      "duration_ms": 6701,
       "runs": 1
     },
     {
@@ -268,6 +298,16 @@
       ],
       "status": "pass",
       "checks": [
+        {
+          "name": "first image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
+          "name": "second image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
         {
           "name": "two images",
           "type": "exact",
@@ -294,10 +334,10 @@
           "passed": true
         }
       ],
-      "output": "{\"count\":2,\"width\":256,\"height\":256,\"pixel_sha256\":[\"83796656d8dbf3f4b371b22f065f13e668da18b1253b23b90c1acdf875bd7867\",\"c747d7137088e9fd45a5a2c18fbf77b1098e90ef3788e6870920103ee248f03c\"]}",
-      "output_sha256": "b51f4c1d70e2328cb582931d8c6be70b22c4ba1385133b6be68170bda499347d",
+      "output": "{\"count\":2,\"width\":256,\"height\":256,\"pixel_sha256\":[\"83796656d8dbf3f4b371b22f065f13e668da18b1253b23b90c1acdf875bd7867\",\"c747d7137088e9fd45a5a2c18fbf77b1098e90ef3788e6870920103ee248f03c\"],\"pixel_stddev\":[104.9,86.2]}",
+      "output_sha256": "218bf852999ae13f755d585516cd96d9d759dc01b6d7dea7573193e9069cc3e8",
       "finish_reason": "stop",
-      "duration_ms": 13218,
+      "duration_ms": 12136,
       "runs": 1
     },
     {
@@ -326,15 +366,20 @@
           "passed": true
         },
         {
+          "name": "image is not blank",
+          "type": "numeric",
+          "passed": true
+        },
+        {
           "name": "pixel hash matches the recorded baseline",
           "type": "contains",
           "passed": true
         }
       ],
-      "output": "{\"count\":1,\"width\":128,\"height\":128,\"pixel_sha256\":[\"76b3385a18d36447f3acb46ba52d6f12998019987f9e7739dc3b3ff67037a92b\"]}",
-      "output_sha256": "13ba9c5b054168debbae1af70ff3db22ea19b1f6058402136b1486c42adc09e0",
+      "output": "{\"count\":1,\"width\":128,\"height\":128,\"pixel_sha256\":[\"76b3385a18d36447f3acb46ba52d6f12998019987f9e7739dc3b3ff67037a92b\"],\"pixel_stddev\":[93]}",
+      "output_sha256": "426a74b374801f0db22fa98c39d1d70a2eaaf48a9b7794746653880cc2771365",
       "finish_reason": "stop",
-      "duration_ms": 2742,
+      "duration_ms": 1877,
       "runs": 1
     }
   ],
@@ -357,19 +402,19 @@
       "ram_bytes": 265764175872,
       "gpu": "none",
       "loadavg_start": [
-        26.5,
-        31.37,
-        27.09
+        40.2,
+        24.8,
+        12.52
       ],
       "loadavg_end": [
-        26.5,
-        31.37,
-        27.09
+        40.2,
+        24.8,
+        12.52
       ]
     },
     "os": "linux/amd64",
     "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
     "arch": "amd64",
-    "date": "2026-12-28T06:36:34Z"
+    "date": "2026-12-29T01:01:35Z"
   }
 }

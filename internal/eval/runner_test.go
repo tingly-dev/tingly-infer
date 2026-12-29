@@ -787,10 +787,11 @@ func TestResolveModel(t *testing.T) {
 	_ = emptyHome
 }
 
-// TestPixelSHA256IgnoresPNGEncoding pins image hashes to pixels: the same
+// TestPixelStatsIgnoresPNGEncoding pins image hashes to pixels: the same
 // pixels compressed differently (as Go 1.26 and 1.27 do) hash the same, and a
-// changed pixel or size does not.
-func TestPixelSHA256IgnoresPNGEncoding(t *testing.T) {
+// changed pixel or size does not. The luma deviation tells a flat image from
+// a picture.
+func TestPixelStatsIgnoresPNGEncoding(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 3, 2))
 	for i := range img.Pix {
 		img.Pix[i] = byte(i * 17)
@@ -806,21 +807,29 @@ func TestPixelSHA256IgnoresPNGEncoding(t *testing.T) {
 	if bytes.Equal(fast, best) {
 		t.Fatal("test needs two different PNG encodings")
 	}
-	a, err := pixelSHA256(fast)
+	a, sd, err := pixelStats(fast)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, err := pixelSHA256(best); err != nil || a != b {
+	if sd < 10 {
+		t.Fatalf("varied image stddev = %v", sd)
+	}
+	if b, _, err := pixelStats(best); err != nil || a != b {
 		t.Fatalf("same pixels hashed differently: %s vs %s (%v)", a, b, err)
 	}
 	img.Pix[0]++
-	if c, _ := pixelSHA256(encode(img, png.DefaultCompression)); c == a {
+	if c, _, _ := pixelStats(encode(img, png.DefaultCompression)); c == a {
 		t.Fatal("changed pixel kept the hash")
 	}
-	if d, _ := pixelSHA256(encode(image.NewRGBA(image.Rect(0, 0, 2, 3)), png.DefaultCompression)); d == a {
+	flat := image.NewRGBA(image.Rect(0, 0, 2, 3))
+	d, flatSD, _ := pixelStats(encode(flat, png.DefaultCompression))
+	if d == a {
 		t.Fatal("different size kept the hash")
 	}
-	if _, err := pixelSHA256([]byte("not a png")); err == nil {
+	if flatSD != 0 {
+		t.Fatalf("flat image stddev = %v, want 0", flatSD)
+	}
+	if _, _, err := pixelStats([]byte("not a png")); err == nil {
 		t.Fatal("invalid PNG accepted")
 	}
 }

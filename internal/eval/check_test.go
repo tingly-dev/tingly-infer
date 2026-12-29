@@ -838,3 +838,40 @@ func TestCompileSchemaRejectsTrailingTokens(t *testing.T) {
 		}
 	}
 }
+
+// TestEvaluateOnHost: a host-pinned value is compared only on its host;
+// elsewhere it is skipped, but seed_hash still requires the runs to agree.
+func TestEvaluateOnHost(t *testing.T) {
+	contains := parseCheck(t, "      - {type: contains, name: c, value: abc, host: linux-amd64-cpu}")
+	other := []Sample{textSample("xyz")}
+	if r := EvaluateOnHost(contains, other, "linux-amd64-cpu"); r.Passed || r.Skipped {
+		t.Fatalf("same host = %+v, want compared and failed", r)
+	}
+	if r := EvaluateOnHost(contains, other, ""); r.Passed {
+		t.Fatalf("unknown host = %+v, want compared", r)
+	}
+	r := EvaluateOnHost(contains, other, "darwin-arm64-cpu")
+	if !r.Passed || !r.Skipped || !strings.Contains(r.Detail, "recorded on linux-amd64-cpu, not compared on darwin-arm64-cpu") {
+		t.Fatalf("other host = %+v, want skipped", r)
+	}
+
+	want := OutputHash("a", nil)
+	seed := parseCheck(t, "      - {type: seed_hash, name: s, value: "+strings.Repeat("0", 64)+", host: linux-amd64-cpu}")
+	agree := []Sample{textSample("a"), textSample("a")}
+	if r := EvaluateOnHost(seed, agree, "linux-amd64-cpu"); r.Passed {
+		t.Fatalf("pinned seed_hash on its host = %+v, want hash mismatch (got %s)", r, want)
+	}
+	if r := EvaluateOnHost(seed, agree, "darwin-arm64-metal"); !r.Passed || !r.Skipped {
+		t.Fatalf("seed_hash on other host = %+v, want runs-agree pass", r)
+	}
+	if r := EvaluateOnHost(seed, []Sample{textSample("a"), textSample("b")}, "darwin-arm64-metal"); r.Passed {
+		t.Fatalf("diverging runs on other host = %+v, want fail", r)
+	}
+}
+
+func TestCheckHostValidated(t *testing.T) {
+	src := suiteYAML("  - id: c\n    tags: [t]\n    messages: [{role: user, content: hi}]\n    checks:\n      - {type: contains, name: c, value: abc, host: Linux/AMD64}\n")
+	if _, err := Parse([]byte(src)); err == nil || !strings.Contains(err.Error(), "host") {
+		t.Fatalf("bad host accepted: %v", err)
+	}
+}

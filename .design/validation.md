@@ -68,7 +68,9 @@
     - 文档里记录过的小模型质量问题：`json-bool`、`en-qa-animal`、`on-budget-48-add-zh`，它们在已提交的基线里同样失败；
     - 其他在基线里同样失败的用例；
     - 完全由上面这些用例引起的阈值突破；
-    - 基线来自另一台主机或另一个设备 Profile（只比较通过率），以及 Go 版本等指纹差异。这类说明按内容去重，几个套件重复出现的同一条警告只记一次。
+    - 基线来自另一台主机或另一个设备 Profile 时，近乎平局、换数值就会翻转的用例（`KnownCrossHostMisses`，目前是 `off-add-zh`：CPU 上第一个 "1" 之后 EOS 只比 "+" 低约 0.4 nat，Metal 会选 EOS）；同主机基线下它回退仍算失败；
+    - 只在录制主机上比较、在本机被跳过的检查（`host:` 钉住的图像像素哈希），列出数量和录制主机；
+    - 基线来自另一台主机或另一个设备 Profile（只比较通过率），以及 Go 版本等指纹差异。这类说明按内容去重；各 eval 步骤的跨主机说明合并成一行 `cross-host baseline (A vs B; A vs C): output diffs expected, pass rate compared only`。
 
     只有基线里通过、这次却失败的用例（regressed），以及不能用已知问题解释的阈值突破，才算失败。
 - **选项**：

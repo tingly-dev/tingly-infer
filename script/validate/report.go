@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -106,6 +107,9 @@ func (r *Report) finish(start time.Time) {
 	r.Problems, r.Known, r.Warnings = nil, nil, nil
 	r.Summary = Summary{EvalPassRates: map[string]string{}, TokensPerSec: map[string]string{}, Placement: map[string]string{}}
 	seenKnown, seenWarn := map[string]bool{}, map[string]bool{}
+	// Cross-host baseline notes from every eval step fold into one line.
+	var crossPairs []string
+	crossAt := -1
 	for _, s := range r.Steps {
 		switch {
 		case s.Status == StatusPass:
@@ -122,6 +126,17 @@ func (r *Report) finish(start time.Time) {
 			r.Problems = append(r.Problems, s.ID+" skipped: "+s.Reason)
 		}
 		for _, k := range s.Known {
+			if pair, ok := strings.CutPrefix(k, CrossHostKnownPrefix); ok {
+				pair = strings.TrimSuffix(pair, crossHostSuffix)
+				if !slices.Contains(crossPairs, pair) {
+					crossPairs = append(crossPairs, pair)
+				}
+				if crossAt < 0 {
+					crossAt = len(r.Known)
+					r.Known = append(r.Known, "")
+				}
+				continue
+			}
 			if !seenKnown[k] {
 				seenKnown[k] = true
 				r.Known = append(r.Known, k)
@@ -143,6 +158,9 @@ func (r *Report) finish(start time.Time) {
 				r.Summary.Placement[s.ID] = v
 			}
 		}
+	}
+	if crossAt >= 0 {
+		r.Known[crossAt] = CrossHostKnownPrefix + strings.Join(crossPairs, "; ") + crossHostSuffix
 	}
 	r.Verdict = StatusPass
 	if r.Counts.Fail > 0 {
