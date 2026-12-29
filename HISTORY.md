@@ -41,6 +41,7 @@
 | 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 | 2026-12-28 | 本分支 | 平台验证 `task validate`（`script/validate`）：预设自动探测，单一 Markdown/JSON 报告；linux-cpu 16 pass/11 skip，vdevice 13 pass/14 skip |
 | 2026-12-29 | 本分支 | 实机测试与 eval 确定性化：回显提示 + `echo` 宽松检查，`script/evalmargin` 量近乎平局；text 20/20、json 12/12、thinking 20/20，validate 已知问题清空 |
+| 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |
 
 
 ## 2026-12-29 · 实机测试与 eval 确定性化
@@ -2081,4 +2082,3 @@ psi totals: some=915114394 full=876509241
 - 真机冒烟（HTTP）：对话回答 "Paris."；SSE 流 12 个 data 帧；强制工具调用返回 `get_weather({"city":"Paris"})`，流式同样以 `tool_calls` 结束；json_schema 输出 `{"name":"Ann","age":30}`，json_object 输出 `{"ok":true}`。eval tools 20/20、json 11/12（`json-bool` 在 main 上同样失败）。
 - `script/limit` 默认 6/6 PASS（mixed 447 请求 0 错误），`--vdevice 2x-rtx4090-pcie4` 10/10 PASS（含 4 个故障场景）。
 - `GOTOOLCHAIN=go1.27.5 go build ./... && go vet ./...` 通过。
-| 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |
