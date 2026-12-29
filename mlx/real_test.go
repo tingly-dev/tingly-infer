@@ -89,6 +89,13 @@ type env struct {
 	data   *refData
 	stream *Stream
 	arrays map[string]*Array
+	// exactHalf compares float16/bfloat16 results bit for bit instead of
+	// within halfULPs: conversions round deterministically on every host;
+	// only computed ops may differ in the last place.
+	exactHalf bool
+	// keepGoing reports a value mismatch with Errorf instead of Fatalf, so
+	// one run shows every failing case of a table (TestActivations).
+	keepGoing bool
 }
 
 func newEnv(t *testing.T) *env {
@@ -205,9 +212,9 @@ func (e *env) spec(name string) refCase {
 }
 
 // check compares got with the case's out tensor. Floating results are cast to
-// float32; float32 results are compared with an absolute tolerance, float16
-// and bfloat16 results in units in the last place of their dtype (see
-// halfULPs). Integer and bool results must match exactly.
+// float32; float32 results are compared with an absolute tolerance, results
+// whose op output or reference is float16/bfloat16 in units in the last place
+// of that dtype (see compareDtype and halfULPs). Integer and bool results must match exactly.
 func (e *env) check(c refCase, got *Array, err error) {
 	e.t.Helper()
 	if err != nil {
@@ -251,7 +258,11 @@ func (e *env) check(c refCase, got *Array, err error) {
 		if err != nil {
 			e.t.Fatalf("%s ref: %v", c.Out, err)
 		}
-		e.compareF32(c.Out, wd, gv, wv)
+		// ops.json stores half-precision results widened to float32 (the
+		// generator casts before saving), so the reference dtype alone
+		// would compare a float16 op at float32's 1e-5. The precision of a
+		// result is the narrower of the two dtypes.
+		e.compareF32(c.Out, compareDtype(gd, wd), gv, wv)
 	case Uint32:
 		gv, err := got.Uint32s(e.stream)
 		if err != nil {
@@ -312,6 +323,18 @@ func wantF32(t *refTensor) ([]float32, error) {
 	return out, nil
 }
 
+// compareDtype is the precision a float result is judged at: a half-precision
+// result (or reference) carries only its own significand bits, whichever side
+// holds them.
+func compareDtype(got, want Dtype) Dtype {
+	for _, d := range []Dtype{BFloat16, Float16} {
+		if got == d || want == d {
+			return d
+		}
+	}
+	return Float32
+}
+
 // halfULPs is how far, in units in the last place of the result dtype, a
 // float16 or bfloat16 element may be from the reference. The references come
 // from Python MLX on one host; another host's CPU kernels may compute in
@@ -345,13 +368,22 @@ func (e *env) compareF32(name string, dtype Dtype, got, want []float32) {
 		d := math.Abs(float64(got[i]) - float64(want[i]))
 		tol := 1e-5
 		if dtype == Float16 || dtype == BFloat16 {
+			ulps := float64(halfULPs)
+			if e.exactHalf {
+				ulps = 0
+			}
 			// The larger magnitude's spacing, so a pair straddling a
 			// power of two is measured in the coarser binade.
-			tol = halfULPs * halfULP(dtype, max(math.Abs(float64(got[i])), math.Abs(float64(want[i]))))
+			tol = ulps * halfULP(dtype, max(math.Abs(float64(got[i])), math.Abs(float64(want[i]))))
 		}
 		if d > tol || math.IsNaN(float64(got[i])) != math.IsNaN(float64(want[i])) {
 			n := min(len(got), len(want), 8)
-			e.t.Fatalf("%s: element %d is %v, want %v (diff %g, tolerance %g %s); got[0:%d]=%v want[0:%d]=%v", name, i, got[i], want[i], d, tol, dtype, n, got[:n], n, want[:n])
+			report := e.t.Fatalf
+			if e.keepGoing {
+				report = e.t.Errorf
+			}
+			report("%s: element %d is %v, want %v (diff %g, tolerance %g %s); got[0:%d]=%v want[0:%d]=%v", name, i, got[i], want[i], d, tol, dtype, n, got[:n], n, want[:n])
+			return
 		}
 	}
 }
@@ -368,6 +400,7 @@ func (e *env) compareInt(name string, n int, at func(int) (int64, int64)) {
 
 func TestShapeAndDtypeOps(t *testing.T) {
 	e := newEnv(t)
+	e.exactHalf = true // astype/creation must round identically everywhere
 	for _, name := range []string{"reshape", "transpose", "slice", "concat", "broadcast", "astype_f16", "create_f16", "astype_bf16", "create_bf16"} {
 		c := e.spec(name)
 		var got *Array
@@ -424,6 +457,7 @@ func TestElementwise(t *testing.T) {
 
 func TestActivations(t *testing.T) {
 	e := newEnv(t)
+	e.keepGoing = true // report every activation that misses, not just the first
 	cases := []struct {
 		name string
 		fn   func(*Array, *Stream) (*Array, error)
@@ -717,6 +751,35 @@ func TestLibraryIdentity(t *testing.T) {
 	}
 	if _, err := Open("/nonexistent/libmlxc.so"); err == nil {
 		t.Fatal("opening a missing library succeeded")
+	}
+}
+
+// TestCompareDtype pins which precision a float result is judged at. The
+// half-precision activation references are stored widened to float32, which
+// is why #235's dtype-aware tolerance missed silu16_out.
+func TestCompareDtype(t *testing.T) {
+	for _, c := range []struct{ got, want, is Dtype }{
+		{Float16, Float32, Float16}, // silu_f16: f16 output, f32-stored reference
+		{Float32, Float16, Float16},
+		{BFloat16, Float32, BFloat16},
+		{Float32, Float32, Float32},
+	} {
+		if d := compareDtype(c.got, c.want); d != c.is {
+			t.Errorf("compareDtype(%s, %s) = %s, want %s", c.got, c.want, d, c.is)
+		}
+	}
+}
+
+// TestMacSiluF16Row replays the silu_f16 row the M2 Max CPU produced against
+// the stored reference: two elements are one float16 ULP off (arm64 computes
+// in native half precision). It must pass as an f16 result, and it does exceed
+// float32's 1e-5, which is what the reference dtype alone selected in #235.
+func TestMacSiluF16Row(t *testing.T) {
+	mac := []float32{-0.14233398, -0.27368164, -0.109375, 0, 0.140625, 1.2265625, 2.8574219, 6.9921875}
+	ref := []float32{-0.142333984375, -0.273681640625, -0.10943603515625, 0, 0.1405029296875, 1.2265625, 2.857421875, 6.9921875}
+	(&env{t: t}).compareF32("silu16_out", compareDtype(Float16, Float32), mac, ref)
+	if d := math.Abs(float64(mac[2]) - float64(ref[2])); d <= 1e-5 {
+		t.Fatalf("the replayed row no longer exceeds float32's 1e-5 (diff %g); the test is vacuous", d)
 	}
 }
 

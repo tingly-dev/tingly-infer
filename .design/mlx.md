@@ -485,7 +485,7 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 
 ### 验证
 
-[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；float32 结果按绝对误差 1e-5 比较，float16/bfloat16 结果按各自 dtype 的 2 ULP 比较（M2 Max CPU 的 f16 silu 在 -0.109 处差 1 ULP：参考值来自另一主机，半精度内核的中间舍入可能不同）；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
+[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；float32 结果按绝对误差 1e-5 比较，算子输出或参考值为 float16/bfloat16 时按该 dtype 的 2 ULP 比较（ops.json 把半精度结果放宽成 float32 存储，所以精度取两者中较窄者，#235 只看参考 dtype 而漏掉了 silu16_out）；astype/创建类转换仍逐位比较。M2 Max 的 CPU 流上 f16 silu 有两个元素差 1 ULP：arm64 有原生半精度运算，MLX 在 arm64 CPU 上按 f16 逐步计算，而参考值在 x86 上先升为 f32 再舍入，这是设备差异而非错误（测试用的是 CPU 流，不是 Metal）。`TestActivations` 会报告所有未通过的用例而不是停在第一个；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
 
 ### mlx-c 上不可用或不顺手的算子
 
