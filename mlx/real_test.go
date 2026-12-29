@@ -260,8 +260,8 @@ func (e *env) check(c refCase, got *Array, err error) {
 		}
 		// ops.json stores half-precision results widened to float32 (the
 		// generator casts before saving), so the reference dtype alone
-		// would compare a float16 op at float32's 1e-5. The precision of a
-		// result is the narrower of the two dtypes.
+		// would compare a float16 op at float32's 1e-5. A result is judged at
+		// the half-precision dtype on either side.
 		e.compareF32(c.Out, compareDtype(gd, wd), gv, wv)
 	case Uint32:
 		gv, err := got.Uint32s(e.stream)
@@ -400,7 +400,7 @@ func (e *env) compareInt(name string, n int, at func(int) (int64, int64)) {
 
 func TestShapeAndDtypeOps(t *testing.T) {
 	e := newEnv(t)
-	e.exactHalf = true // astype/creation must round identically everywhere
+	e.exactHalf = true // data movement and astype/creation round identically everywhere
 	for _, name := range []string{"reshape", "transpose", "slice", "concat", "broadcast", "astype_f16", "create_f16", "astype_bf16", "create_bf16"} {
 		c := e.spec(name)
 		var got *Array
