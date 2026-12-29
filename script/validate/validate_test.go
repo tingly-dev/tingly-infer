@@ -600,7 +600,7 @@ func TestLiveTestRun(t *testing.T) {
 	}}
 	s := &Step{ID: "live-test"}
 	liveTestStep(t).Run(context.Background(), e, s)
-	if len(calls) != 3 || !slices.Contains(calls[0], "TestActivations|TestRealImagePreloadWarmup") || !slices.Contains(calls[0], ImageTests) ||
+	if len(calls) != 3 || !slices.Contains(calls[0], "TestActivations|TestRealImagePreloadWarmup") || !slices.Contains(calls[0], "^"+ImageTests) ||
 		!slices.Contains(calls[2], "^(TestRealImagePreloadWarmup)$") || s.Status != StatusPass || s.Metrics["tests"] != "2 pass, 0 fail, 0 skip" {
 		t.Fatalf("calls %q step %+v", calls, s)
 	}
@@ -618,6 +618,20 @@ func TestLiveTestRun(t *testing.T) {
 	liveTestStep(t).Run(context.Background(), e, s)
 	if len(calls) != 2 || s.Status != StatusSkip || !strings.Contains(s.Reason, "TestNoSuch") {
 		t.Fatalf("no match: calls %q step %+v", calls, s)
+	}
+
+	// A failed listing must not silently drop the image tests.
+	list = "./internal/runtime: build failed\n"
+	e.Exec = func(_ context.Context, _ string, _ []string, _ string, argv []string) (string, int, error) {
+		if slices.Contains(argv, "-list") {
+			return list, 1, nil
+		}
+		return goTestJSON("x/mlx", "TestActivations", "pass", ""), 0, nil
+	}
+	s = &Step{ID: "live-test"}
+	liveTestStep(t).Run(context.Background(), e, s)
+	if s.Status != StatusFail || !strings.Contains(s.Reason, "-list") {
+		t.Fatalf("list failure: %+v", s)
 	}
 }
 

@@ -153,12 +153,17 @@ func Steps() []StepDef {
 			// llama.cpp one the other tests loaded, which the ggml guard
 			// rejects, so they run in their own test process.
 			if e.Run == "" {
-				e.goTest(ctx, s, append([]string{"-timeout", "60m", "-skip", ImageTests}, LivePackages...)...)
-				e.goTest(ctx, s, "-timeout", "30m", "-run", ImageTests, "./internal/runtime")
+				e.goTest(ctx, s, append([]string{"-timeout", "60m", "-skip", "^" + ImageTests}, LivePackages...)...)
+				e.goTest(ctx, s, "-timeout", "30m", "-run", "^"+ImageTests, "./internal/runtime")
 				return
 			}
-			e.goTest(ctx, s, append([]string{"-timeout", "60m", "-run", e.Run, "-skip", ImageTests}, LivePackages...)...)
-			if names := e.imageTests(ctx); len(names) > 0 {
+			e.goTest(ctx, s, append([]string{"-timeout", "60m", "-run", e.Run, "-skip", "^" + ImageTests}, LivePackages...)...)
+			names, err := e.imageTests(ctx)
+			if err != nil {
+				s.Status, s.Reason = StatusFail, "listing the image tests for --run failed: "+err.Error()
+				return
+			}
+			if len(names) > 0 {
 				e.goTest(ctx, s, "-timeout", "30m", "-run", "^("+strings.Join(names, "|")+")$", "./internal/runtime")
 			}
 			if c := s.tests; s.Status != StatusFail && c != nil && c.pass+c.fail+c.skip == 0 {
@@ -482,11 +487,14 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 
 // imageTests lists the ImageTests that match e.Run, so a --run selection
 // still runs them in their own test process.
-func (e *Env) imageTests(ctx context.Context) []string {
-	out, code, err := e.Exec(ctx, e.Root, e.BaseEnv, filepath.Join(e.LogDir, "live-test.list.log"),
-		[]string{"go", "test", "-list", e.Run, "./internal/runtime"})
-	if err != nil || code != 0 {
-		return nil
+func (e *Env) imageTests(ctx context.Context) ([]string, error) {
+	log := filepath.Join(e.LogDir, "live-test.list.log")
+	out, code, err := e.Exec(ctx, e.Root, e.BaseEnv, log, []string{"go", "test", "-list", e.Run, "./internal/runtime"})
+	if err == nil && code != 0 {
+		err = fmt.Errorf("go test -list exited %d, see %s", code, relTo(e.Root, log))
+	}
+	if err != nil {
+		return nil, err
 	}
 	var names []string
 	for _, l := range splitLines(out) {
@@ -494,7 +502,7 @@ func (e *Env) imageTests(ctx context.Context) []string {
 			names = append(names, l)
 		}
 	}
-	return names
+	return names, nil
 }
 
 // failBlock is the excerpt of one failed test: its --- FAIL line and its
