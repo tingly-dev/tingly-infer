@@ -38,8 +38,11 @@ type Env struct {
 	GOOS, GOARCH           string
 	Devices                []string
 	Quick, Fetch           bool
-	Exec                   ExecFunc
-	Serve                  ServeFunc
+	// Run limits the live-test step to the tests matching this go test
+	// -run pattern ("" runs them all).
+	Run   string
+	Exec  ExecFunc
+	Serve ServeFunc
 	// Asset resolves a live-test asset variable (testassets.Getenv).
 	Asset func(key string) string
 	// BaseEnv is the environment for child commands.
@@ -149,8 +152,23 @@ func Steps() []StepDef {
 			// The in-process image tests load sd.cpp's ggml next to the
 			// llama.cpp one the other tests loaded, which the ggml guard
 			// rejects, so they run in their own test process.
-			e.goTest(ctx, s, append([]string{"-timeout", "60m", "-skip", ImageTests}, LivePackages...)...)
-			e.goTest(ctx, s, "-timeout", "30m", "-run", ImageTests, "./internal/runtime")
+			if e.Run == "" {
+				e.goTest(ctx, s, append([]string{"-timeout", "60m", "-skip", "^" + ImageTests}, LivePackages...)...)
+				e.goTest(ctx, s, "-timeout", "30m", "-run", "^"+ImageTests, "./internal/runtime")
+				return
+			}
+			e.goTest(ctx, s, append([]string{"-timeout", "60m", "-run", e.Run, "-skip", "^" + ImageTests}, LivePackages...)...)
+			names, err := e.imageTests(ctx)
+			if err != nil {
+				s.Status, s.Reason = StatusFail, "listing the image tests for --run failed: "+err.Error()
+				return
+			}
+			if len(names) > 0 {
+				e.goTest(ctx, s, "-timeout", "30m", "-run", "^("+strings.Join(names, "|")+")$", "./internal/runtime")
+			}
+			if c := s.tests; s.Status != StatusFail && c != nil && c.pass+c.fail+c.skip == 0 {
+				s.Status, s.Reason = StatusSkip, "no live test matched --run "+e.Run
+			}
 		}},
 		{ID: "unit", Title: "Setup, catalog, placement and device unit tests", Run: func(ctx context.Context, e *Env, s *Step) {
 			pkgs := []string{"./setup", "./catalog", "./internal/placement", "./internal/metal", "./internal/testassets"}
@@ -336,6 +354,10 @@ type testEvent struct {
 type testCounts struct {
 	pass, fail, skip, pkgOK, pkgFail, buildFail int
 	skipReason                                  string
+	// failed holds one excerpt block per failed test; other holds build
+	// and package-level problems. Both accumulate across invocations.
+	failed [][]string
+	other  []string
 }
 
 // goTest runs `go test -count=1 -json`: nothing is streamed, the readable
@@ -362,7 +384,7 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 	}
 	c := s.tests
 	var text strings.Builder
-	var problems []string
+	problems := c.other
 	testOut := map[string][]string{}
 	pkgOut := map[string][]string{}
 	for _, line := range splitLines(out) {
@@ -418,11 +440,8 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 				}
 			case "fail":
 				c.fail++
-				problems = append(problems, "--- FAIL: "+ev.Test+" ("+ev.Package+")")
-				for _, l := range testOut[key] {
-					if t := strings.TrimSpace(l); reRelevant.MatchString(t) && !strings.HasPrefix(t, "=== ") && !strings.HasPrefix(t, "--- FAIL") {
-						problems = append(problems, "    "+t)
-					}
+				if block := failBlock(ev.Package, ev.Test, testOut[key], c.failed); block != nil {
+					c.failed = append(c.failed, block)
 				}
 			}
 			delete(testOut, key)
@@ -450,16 +469,8 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 		default:
 			s.Reason = fmt.Sprintf("%d test(s) failed in %d package(s)", c.fail, c.pkgFail)
 		}
-		// problems is already curated (FAIL lines, test errors, build
-		// output); keep it in order, de-duplicated.
-		for _, l := range e.scrubLines(problems) {
-			if !slices.Contains(s.Excerpt, l) {
-				s.Excerpt = append(s.Excerpt, l)
-			}
-		}
-		if len(s.Excerpt) > 15 {
-			s.Excerpt = s.Excerpt[:15]
-		}
+		c.other = problems
+		s.Excerpt = e.scrubLines(failExcerpt(c.failed, c.other))
 		s.Tail = tail(e.scrubLines(splitLines(text.String())), 40)
 		return
 	}
@@ -472,6 +483,80 @@ func (e *Env) goTest(ctx context.Context, s *Step, args ...string) {
 		s.Status = StatusSkip
 		s.Reason = "every test skipped: " + firstNonEmpty(c.skipReason, "see log")
 	}
+}
+
+// imageTests lists the ImageTests that match e.Run, so a --run selection
+// still runs them in their own test process.
+func (e *Env) imageTests(ctx context.Context) ([]string, error) {
+	log := filepath.Join(e.LogDir, "live-test.list.log")
+	out, code, err := e.Exec(ctx, e.Root, e.BaseEnv, log, []string{"go", "test", "-list", e.Run, "./internal/runtime"})
+	if err == nil && code != 0 {
+		err = fmt.Errorf("go test -list exited %d, see %s", code, relTo(e.Root, log))
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, l := range splitLines(out) {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, ImageTests) && !strings.ContainsAny(l, " \t") {
+			names = append(names, l)
+		}
+	}
+	return names, nil
+}
+
+// failBlock is the excerpt of one failed test: its --- FAIL line and its
+// assertion lines, the first one and the last two when there are more (a
+// t.Fatal is usually last, earlier t.Log lines give context). A parent
+// test with no output of its own is dropped when a subtest already failed.
+func failBlock(pkg, test string, out []string, failed [][]string) []string {
+	var lines []string
+	for _, l := range out {
+		t := strings.TrimSpace(l)
+		if reRelevant.MatchString(t) && !strings.HasPrefix(t, "=== ") && !strings.HasPrefix(t, "--- ") {
+			lines = append(lines, "    "+t)
+		}
+	}
+	if len(lines) == 0 {
+		for _, b := range failed {
+			if strings.HasPrefix(b[0], "--- FAIL: "+test+"/") {
+				return nil
+			}
+		}
+	}
+	if len(lines) > failLines {
+		lines = append([]string{lines[0], fmt.Sprintf("    … %d more line(s) in the log …", len(lines)-3)}, lines[len(lines)-2:]...)
+	}
+	return append([]string{"--- FAIL: " + test + " (" + pkg + ")"}, lines...)
+}
+
+// failLines and failExcerptMax bound the excerpt: every failed test gets
+// its own block, so one noisy test cannot hide another's reason.
+const (
+	failLines      = 4
+	failExcerptMax = 40
+)
+
+// failExcerpt joins the failed-test blocks and then the build and package
+// problems, de-duplicated, within failExcerptMax lines.
+func failExcerpt(failed [][]string, other []string) []string {
+	var out []string
+	for i, b := range failed {
+		if len(out)+len(b) > failExcerptMax-1 && i > 0 {
+			out = append(out, fmt.Sprintf("… and %d more failed test(s), see the log", len(failed)-i))
+			break
+		}
+		out = append(out, b...)
+	}
+	for _, l := range other {
+		if len(out) >= failExcerptMax {
+			break
+		}
+		if !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // jsonText turns streamed `go test -json` events back into readable output.

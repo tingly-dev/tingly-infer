@@ -41,6 +41,7 @@
 | 2026-12-27 | 本分支 | chat 渲染修正移入 `internal/chat`：Qwen3 关闭思考的历史轮按原文渲染、ChatML 空 content 工具调用不再多换行；删除适配层补丁，census 65 个用例按差异更新，评测输出变化 0 |
 | 2026-12-28 | 本分支 | 平台验证 `task validate`（`script/validate`）：预设自动探测，单一 Markdown/JSON 报告；linux-cpu 16 pass/11 skip，vdevice 13 pass/14 skip |
 | 2026-12-29 | 本分支 | 实机测试与 eval 确定性化：回显提示 + `echo` 宽松检查，`script/evalmargin` 量近乎平局；text 20/20、json 12/12、thinking 20/20，validate 已知问题清空 |
+| 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |
 
 
 ## 2026-12-29 · 实机测试与 eval 确定性化
