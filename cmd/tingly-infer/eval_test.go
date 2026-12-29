@@ -1233,8 +1233,8 @@ func TestEvalCLIUnifiedPerfDryRun(t *testing.T) {
 // TestEvalCLIUnifiedMLXUnavailable checks that --engine mlx without a usable
 // runtime or model exits 3 (unavailable) with a reason. Off macOS arm64 the
 // reason is the platform; on macOS arm64 the isolated, offline HF cache holds
-// no MLX model, so the reason is the missing runtime (no lib/mlx in this
-// checkout) or the missing model.
+// no MLX model, so the reason is the missing (or unverified) runtime or the
+// missing model.
 func TestEvalCLIUnifiedMLXUnavailable(t *testing.T) {
 	isolateEvalEnv(t)
 	t.Setenv("MLX_LIB", "")
@@ -1249,7 +1249,9 @@ func TestEvalCLIUnifiedMLXUnavailable(t *testing.T) {
 		}
 		return
 	}
-	if !strings.Contains(msg, "MLX runtime is not installed") && !strings.Contains(msg, "is not available locally") {
+	// Which MLX piece is missing depends on whether this checkout ran
+	// `task mlx:fetch`; either way the reason names MLX.
+	if !strings.Contains(msg, "MLX") {
 		t.Fatalf("mlx on darwin/arm64 with an empty offline cache: msg %q", msg)
 	}
 }

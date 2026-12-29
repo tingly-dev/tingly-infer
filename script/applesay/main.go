@@ -30,7 +30,6 @@ import (
 func init() { runtime.LockOSThread() }
 
 func main() {
-
 	text := flag.String("text", "", "text to synthesize")
 	textFile := flag.String("text-file", "", "read the text from this file instead of -text")
 	out := flag.String("out", "", "output WAV path")

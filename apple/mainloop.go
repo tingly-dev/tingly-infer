@@ -20,8 +20,9 @@ package apple
 // itself pumps the run loop and needs no Main. Without either, Synthesize
 // fails at once with ErrUnavailable instead of waiting for its timeout.
 //
-// Called from any other thread, or on any other platform, Main simply runs fn
-// on the caller's goroutine.
+// Call Main once, from the main goroutine. Called from any other thread, while
+// another Main is already running, or on any other platform, it simply runs
+// fn on the caller's goroutine.
 func Main(fn func() int) int {
 	return runMain(fn)
 }
