@@ -99,6 +99,9 @@ cases:
       - type: echo
         name: third primary colour
         values: [yellow, green]
+      - type: regex
+        name: a short list, no leaked reasoning
+        pattern: '^[^<\n]{0,40}$'
       - type: seed_hash
         name: same output on a second run
         count: 2

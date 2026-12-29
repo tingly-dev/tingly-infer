@@ -34,8 +34,9 @@ func cosine(a, b []float32) float64 {
 // example, int8 matrix-multiply dot products or Metal's mat-mat vs mat-vec
 // kernels), and float reductions in another order round differently. On
 // linux-amd64 CPU b13368 the vectors are bit-identical; on darwin-arm64 they
-// are not (task validate on M2 Max, 2026-12-29; the test logs the measured
-// 1-cosine so the next run reports its size). 1e-3 is far above that rounding
+// differed by more than 1e-6 (task validate on M2 Max, 2026-12-29). Kernel
+// selection is the likely cause, not yet confirmed by a measurement there;
+// the test logs the measured 1-cosine so the next Mac run reports its size. 1e-3 is far above that rounding
 // and far below any semantic difference: the nearest neighbours in these
 // tests ("sentence 0" vs "sentence 1", the two guitar sentences) sit at
 // 1-cosine ≈ 0.12–0.2, so a real batching bug (a vector from the wrong
@@ -49,7 +50,7 @@ func sameVector(t *testing.T, label string, got, want []float32, neighbours [][]
 	t.Helper()
 	diff := 1 - cosine(got, want)
 	t.Logf("%s: 1-cosine %.3g", label, diff)
-	if diff > batchShapeTolerance {
+	if !(diff <= batchShapeTolerance) { // NaN from a zero or broken vector fails too
 		t.Fatalf("%s: vector changed by 1-cosine %.3g (tolerance %g)", label, diff, batchShapeTolerance)
 	}
 	for i, n := range neighbours {

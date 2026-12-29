@@ -86,10 +86,13 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 	type report struct {
 		valid, calls, failed int
 		example              string
+		// attempted marks prompts where the model started a call (a
+		// parsed call or a <tool_call> opening); validAt marks valid calls.
+		attempted, validAt []bool
 	}
 	run := func(rt *Runtime) report {
-		var out report
-		for _, prompt := range prompts {
+		out := report{attempted: make([]bool, len(prompts)), validAt: make([]bool, len(prompts))}
+		for i, prompt := range prompts {
 			res, err := rt.Chat(t.Context(), []contracts.Message{{Role: "user", Content: prompt}}, contracts.ChatOptions{
 				Tools: tools, MaxTokens: 128,
 			}, nil)
@@ -98,6 +101,7 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 				out.failed++
 				continue
 			}
+			out.attempted[i] = len(res.ToolCalls) > 0 || strings.Contains(res.Text, "<tool_call>")
 			if len(res.ToolCalls) != 1 || res.ToolCalls[0].Function.Name != "get_weather" {
 				t.Logf("%q: no call (%s)", prompt, strings.TrimSpace(res.Text))
 				continue
@@ -108,6 +112,7 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 				continue
 			}
 			out.valid++
+			out.validAt[i] = true
 			if out.example == "" {
 				out.example = res.ToolCalls[0].Function.Arguments
 			}
@@ -172,19 +177,22 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 		}
 	}
 	// The grammar makes a call's shape deterministic; whether the model calls
-	// at all is its own greedy decision, made before the trigger and so the
-	// same with and without the grammar on one host, but a near-tie for some
-	// prompts on other numerics (Metal, CUDA). So require every lazy call to
-	// be schema-valid, no call the prompt parser found to be lost, and enough
-	// calls for the comparison to mean something; do not require all n.
-	if lazy.failed != 0 {
-		t.Fatalf("lazy grammar rejected %d request(s)", lazy.failed)
+	// at all is its own greedy decision. That decision is made before the
+	// trigger, so on one host it is the same with and without the grammar,
+	// but on other numerics (Metal, CUDA) it can be a near-tie for some
+	// prompts. So compare per prompt on this host: wherever the run without
+	// the grammar started a call, the lazy run must return a schema-valid
+	// one, and every lazy call must be valid. Do not require all n prompts.
+	if lazy.failed != 0 || parsed.failed != 0 {
+		t.Fatalf("rejected requests: lazy %d, prompt-parsed %d", lazy.failed, parsed.failed)
 	}
 	if lazy.valid != lazy.calls {
 		t.Fatalf("lazy grammar produced %d schema-invalid call(s) of %d", lazy.calls-lazy.valid, lazy.calls)
 	}
-	if lazy.calls < parsed.calls {
-		t.Fatalf("lazy grammar lost calls: %d, prompt-parsed %d", lazy.calls, parsed.calls)
+	for i, prompt := range prompts {
+		if parsed.attempted[i] && !lazy.validAt[i] {
+			t.Errorf("%q: the model started a call without the grammar, but the lazy run has no valid call", prompt)
+		}
 	}
 	if lazy.calls < n/2 {
 		t.Fatalf("only %d/%d prompts produced a call; the comparison needs at least %d", lazy.calls, n, n/2)

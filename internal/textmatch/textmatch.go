@@ -14,8 +14,9 @@ import (
 // Normalize folds text for tolerant comparison: full-width ASCII forms and
 // the ideographic space become ASCII, letters are lower-cased, punctuation
 // (including Markdown emphasis, quotes and CJK punctuation) becomes a space,
-// and runs of whitespace collapse to one space. A '.' or ',' between two
-// digits is kept, so "2.5" stays one number. Symbols such as + = $ are kept.
+// and runs of whitespace collapse to one space. A '.', ',', '-' or '/'
+// between two digits is kept, so "2.5" and "2-1" stay intact. Symbols such as
+// + = $ are kept.
 func Normalize(s string) string {
 	rs := []rune(s)
 	for i, r := range rs {
@@ -31,7 +32,7 @@ func Normalize(s string) string {
 	space := true
 	for i, r := range rs {
 		r = unicode.ToLower(r)
-		if (r == '.' || r == ',') && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]) {
+		if strings.ContainsRune(".,-/", r) && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]) {
 			b.WriteRune(r)
 			continue
 		}
@@ -100,13 +101,28 @@ func joins(a, b rune) bool {
 }
 
 // decimal reports whether a digit match is part of a longer number such as
-// 2.5 or 1,000 (Normalize keeps those separators).
+// 2.5 or 1,000 (Normalize keeps those separators) or an operand of an
+// arithmetic expression such as 2+1 or 1×2. A result after "=" is not an
+// operand, so "1+1=2" still echoes "2".
 func decimal(before string, first, last rune, after string) bool {
-	if unicode.IsDigit(last) && len(after) >= 2 && (after[0] == '.' || after[0] == ',') && unicode.IsDigit(firstRune(after[1:])) {
-		return true
+	if unicode.IsDigit(last) {
+		a := strings.TrimPrefix(after, " ")
+		if r := firstRune(a); operator(r) || ((r == '.' || r == ',') && unicode.IsDigit(firstRune(a[1:]))) {
+			return true
+		}
 	}
-	n := len(before)
-	return unicode.IsDigit(first) && n >= 2 && (before[n-1] == '.' || before[n-1] == ',') && unicode.IsDigit(lastRune(before[:n-1]))
+	if unicode.IsDigit(first) {
+		b := strings.TrimSuffix(before, " ")
+		if r := lastRune(b); operator(r) || ((r == '.' || r == ',') && unicode.IsDigit(lastRune(b[:len(b)-1]))) {
+			return true
+		}
+	}
+	return false
+}
+
+// operator reports arithmetic operators Normalize keeps between operands.
+func operator(r rune) bool {
+	return strings.ContainsRune("+-*/×÷^", r)
 }
 
 func word(r rune) bool { return r != 0 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }

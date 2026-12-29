@@ -44,7 +44,7 @@ YAML 套件（用例 + 检查） ─┐
 
 用 `go run ./script/evalmargin` 度量：对每个纯文本 chat 用例带 logprobs 重跑，打印所选 token 与次优 token 的最小差距（nat）。低于约 2 nat 视为近乎平局；两个 token 都能通过检查时无害，次优 token 会让检查失败时必须改写用例。thinking 开启和工具用例拿不到 logprobs（运行时不公开推理和工具语法的 logprobs），最后一个可见 token 之后的停止决策也测不到，这些用例保持结构检查。
 
-按此原则，`en-qa-animal`（"aa" 领先 "rr" 0.17 nat，答 "Baa!"）、`json-bool`（`false` 领先 `true` 0.32 nat）、`on-budget-48-add-zh` 与跨主机的 `off-add-zh`（CPU 上第一个 "1" 之后 EOS 只比 "+" 低约 0.4 nat，Metal 选 EOS）改为回显用例并在 llama.cpp b13368 CPU 上重录基线（text 20/20、json 12/12、thinking 20/20），`script/validate` 的已知问题列表随之清空。实机测试遵循同一原则：`TestQwen3Checkpoint` 等改用回显提示与 `textmatch.Echoes`；`TestRealEmbed` 对不同批形状的同一文本按 1-cosine ≤ 1e-3 比较并要求比任何邻居都近（linux/amd64 CPU 上逐位一致，darwin/arm64 上内核随批形状变化、浮点归约顺序不同）；`TestLlamaAutoLazyGrammarReliability` 要求每个触发的调用都符合 schema、不少于无 grammar 时的调用数，而不要求小模型对每个提示都决定调用工具。
+按此原则，`en-qa-animal`（"aa" 领先 "rr" 0.17 nat，答 "Baa!"）、`json-bool`（`false` 领先 `true` 0.32 nat）、`on-budget-48-add-zh` 与跨主机的 `off-add-zh`（CPU 上第一个 "1" 之后 EOS 只比 "+" 低约 0.4 nat，Metal 选 EOS）改为回显用例并在 llama.cpp b13368 CPU 上重录基线（text 20/20、json 12/12、thinking 20/20），`script/validate` 的已知问题列表随之清空。实机测试遵循同一原则：`TestQwen3Checkpoint` 等改用回显提示与 `textmatch.Echoes`；`TestRealEmbed` 对不同批形状的同一文本按 1-cosine ≤ 1e-3 比较并要求比任何邻居都近（linux/amd64 CPU 上逐位一致，darwin/arm64 上内核随批形状变化、浮点归约顺序不同）；`TestLlamaAutoLazyGrammarReliability` 逐提示比较同主机两次运行：无 grammar 时开始调用的提示，lazy 运行必须给出符合 schema 的调用，每个 lazy 调用都必须合法，而不要求小模型对每个提示都决定调用工具（调用与否在触发前决定，同主机一致，跨主机可能是近乎平局）。
 
 ## 运行与执行路径
 
