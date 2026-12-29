@@ -95,6 +95,24 @@ type compiler struct {
 // prefix/suffix/argsKey come from the model template, so the grammar matches
 // exactly the text the parser will later read.
 func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Tool) (string, error) {
+	return toolCalls(newCompiler(), prefix, suffix, argsKey, array, multiple, tools)
+}
+
+// SpacedToolCalls is ToolCalls with Schema's formatting whitespace: up to
+// maxSpace bytes between structural tokens and one byte before a value. The
+// name, keys, member order and arguments are constrained exactly as in
+// ToolCalls; only the spacing a model was trained to write (ChatML's
+// {"name": "f", "arguments": {...}}) stays admitted. It is the grammar of
+// the Go-side masker, which, unlike llama.cpp's sampler, ranks only the
+// tokens the grammar admits; a compact-only call forces a model off its
+// trained spelling at every separator.
+func SpacedToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Tool) (string, error) {
+	c := newCompiler()
+	c.spaced = true
+	return toolCalls(c, prefix, suffix, argsKey, array, multiple, tools)
+}
+
+func toolCalls(c *compiler, prefix, suffix, argsKey string, array, multiple bool, tools []Tool) (string, error) {
 	if len(tools) == 0 {
 		return "", errors.New("gbnf: no tools")
 	}
@@ -107,7 +125,6 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 	if multiple && !array && (prefix == "" || suffix == "") {
 		return "", errors.New("gbnf: repeated calls need a wrapping prefix and suffix")
 	}
-	c := newCompiler()
 	var objects, envelopes []string
 	for _, tool := range tools {
 		if tool.Name == "" {
@@ -119,10 +136,10 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		}
 		object := c.fresh("object")
 		c.add(object, join(
-			lit("{"),
-			lit(`"name"`), lit(":"), lit(quoteJSON(tool.Name)),
-			lit(","),
-			lit(quoteJSON(argsKey)), lit(":"), args,
+			lit("{"), c.ws(),
+			lit(`"name"`), lit(":"), c.sp(), lit(quoteJSON(tool.Name)), c.ws(),
+			lit(","), c.ws(),
+			lit(quoteJSON(argsKey)), lit(":"), c.sp(), args, c.ws(),
 			lit("}"),
 		))
 		objects = append(objects, object)
@@ -136,9 +153,10 @@ func ToolCalls(prefix, suffix, argsKey string, array, multiple bool, tools []Too
 		body := c.fresh("array")
 		items := union(c, "item", objects)
 		if multiple {
-			c.add(body, `"[" `+items+` ("," `+items+`)* "]"`)
+			item := join(items, c.ws())
+			c.add(body, join(lit("["), c.ws(), item, "("+join(lit(","), c.ws(), item)+")*", lit("]")))
 		} else {
-			c.add(body, `"[" `+items+` "]"`)
+			c.add(body, join(lit("["), c.ws(), items, c.ws(), lit("]")))
 		}
 		c.add("root", join(lit(prefix), body, lit(suffix)))
 	} else if multiple {

@@ -230,7 +230,13 @@ def capture(model: Model, ids, steps: int, top_k: int, full_vocab_max: int, tol:
 
     net, config = utils.load_model(Path(model.path))
     cache = make_prompt_cache(net)
-    logits = [np.array(net(mx.array([ids], dtype=mx.int32), cache=cache)[0, -1, :].astype(mx.float32))]
+    first = net(mx.array([ids], dtype=mx.int32), cache=cache)[0, -1, :]
+    # The native dtype sets the oracle's tolerance: a bfloat16 step at
+    # magnitude 16 is 0.125, wider than the float16-sized default.
+    logit_dtype = str(first.dtype).rsplit(".", 1)[-1]  # "mlx.core.bfloat16" -> "bfloat16"
+    if logit_dtype not in ("float32", "float16", "bfloat16"):
+        raise RuntimeError(f"unexpected logit dtype {first.dtype}")
+    logits = [np.array(first.astype(mx.float32))]
     greedy = [int(np.argmax(logits[-1]))]
     for _ in tqdm(range(steps), desc=f"decode {Path(model.spec).name}", unit="step", leave=False):
         l = net(mx.array([[greedy[-1]]], dtype=mx.int32), cache=cache)[0, -1, :].astype(mx.float32)
@@ -259,6 +265,7 @@ def capture(model: Model, ids, steps: int, top_k: int, full_vocab_max: int, tol:
         "tokenizer": tokenizer_note,
         "device": device,
         "logit_tolerance": tol,
+        "logit_dtype": logit_dtype,
         "argmax": greedy,
         "greedy": greedy,
     }
