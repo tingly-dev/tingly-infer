@@ -148,11 +148,12 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 		return out
 	}
 	grammarFailures := func(rt *Runtime) uint64 {
-		if st := rt.Status().ToolStats; st != nil {
-			t.Logf("tool stats: grammar_failures=%d parse_failures=%d repaired=%d", st.GrammarFailures, st.ParseFailures, st.Repaired)
-			return st.GrammarFailures
+		st := rt.Status().ToolStats
+		if st == nil {
+			t.Fatal("the llama runtime reports no tool stats; the grammar install check cannot run")
 		}
-		return 0
+		t.Logf("tool stats: grammar_failures=%d parse_failures=%d repaired=%d", st.GrammarFailures, st.ParseFailures, st.Repaired)
+		return st.GrammarFailures
 	}
 
 	open := func(disable bool) *Runtime {
@@ -189,10 +190,17 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 			t.Errorf("%q: lazy run failed: %v", prompt, l.err)
 		case l.call:
 			// The grammar fired and made the call valid; without it the same
-			// greedy start may fail to parse, so there is nothing to compare.
-			t.Logf("%q: the model called a tool (%s); not compared", prompt, l.text)
-		case p.err != nil || p.call:
-			t.Errorf("%q: plain answer %q with the lazy grammar, but without it the model started a call (%v)", prompt, l.text, p.err)
+			// greedy start may fail to parse, so the texts are not compared.
+			// The start itself precedes the trigger and must match.
+			if p.err == nil && !p.call {
+				t.Errorf("%q: the lazy run called a tool, but without the grammar the model answered %q; the trigger fired on prose", prompt, p.text)
+			} else {
+				t.Logf("%q: the model called a tool in both runs (without the grammar: %v); not compared", prompt, p.err)
+			}
+		case p.err != nil:
+			t.Errorf("%q: plain answer %q with the lazy grammar, but the run without it failed: %v", prompt, l.text, p.err)
+		case p.call:
+			t.Errorf("%q: plain answer %q with the lazy grammar, but without it the model started a call: %q", prompt, l.text, p.text)
 		case l.text != p.text:
 			t.Errorf("%q: plain answer changed with the lazy grammar:\n%q\n%q", prompt, l.text, p.text)
 		}
