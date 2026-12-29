@@ -7,6 +7,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,44 +110,74 @@ func TestRealImageIsolated(t *testing.T) {
 }
 
 // TestRealImagePreloadWarmup preloads a model at startup: the one-step warm-up
-// pages the weights in, so the first request skips the slow load.
+// pages the weights in, so the first request is served by the loaded model
+// instead of paying the load.
+//
+// The assertions are structural, not timed: the model is idle with an ok probe
+// after NewManager, and the first request does not load it again (Loads stays
+// the same). Resident-memory growth is checked only where it is measured: on
+// Linux (procfs) with a CPU runtime. macOS has no /proc/self/statm, so
+// MeasuredMiB is 0 there, and a GPU runtime keeps the weights in device memory.
 func TestRealImagePreloadWarmup(t *testing.T) {
 	img, seed := realImage(t)
 	cfg := ModelConfig{ID: "sd-warm", Image: img, Preload: true}
 	start := time.Now()
 	m, err := NewManager([]ModelConfig{cfg}, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("preload failed (library %s, model %s): %v", img.Library, img.Diffusion, err)
 	}
 	defer m.Close()
 	loaded := time.Since(start)
 	s := m.Status()["sd-warm"]
 	if s.State != "idle" || s.Runtime == nil || s.Runtime.Image == nil {
-		t.Fatalf("preload did not load: %+v", s)
+		t.Fatalf("after preload the model is %q with runtime %+v; want idle with an image runtime (load error %q)", s.State, s.Runtime, s.LoadError)
 	}
-	if s.Runtime.Image.Probe == nil || s.Runtime.Image.Probe.State != "ok" {
-		t.Fatalf("probe: %+v", s.Runtime.Image.Probe)
+	im := s.Runtime.Image
+	if im.Probe == nil || im.Probe.State != "ok" {
+		t.Fatalf("preload warm-up probe is %+v; want state ok", im.Probe)
 	}
-	if s.Runtime.Image.MeasuredMiB < 1000 {
-		t.Fatalf("warm-up did not page in the weights: %+v", s.Runtime.Image)
+	t.Logf("preloaded in %v: probe %+v, measured %d MiB, loads %d", loaded, im.Probe, im.MeasuredMiB, s.Loads)
+	switch gpu := imageGPURuntime(img.Library); {
+	case hostRSSBytes() == 0:
+		t.Logf("page-in check skipped: resident memory is not measured on %s (no /proc/self/statm)", goruntime.GOOS)
+	case gpu != "":
+		t.Logf("page-in check skipped: the %s runtime keeps the weights in device memory", gpu)
+	case im.MeasuredMiB < 1000:
+		t.Fatalf("warm-up grew resident memory by only %d MiB on a CPU runtime; want at least 1000 MiB (the SD-Turbo weights are memory-mapped and the warm-up step should touch them)", im.MeasuredMiB)
 	}
-	t.Logf("preloaded in %v: probe %+v, measured %d MiB", loaded, s.Runtime.Image.Probe, s.Runtime.Image.MeasuredMiB)
 
 	start = time.Now()
 	res, err := m.GenerateImage(t.Context(), "sd-warm", ImageRequest{
 		Prompt: "a lovely cat sitting on a wooden table, photo", Seed: &seed,
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("first request after preload: %v", err)
 	}
+	took := time.Since(start)
 	if len(res.Images) != 1 {
-		t.Fatalf("result %+v", res)
+		t.Fatalf("first request after preload returned %d images; want 1 (result %+v)", len(res.Images), res)
 	}
-	if d := time.Since(start); d > 10*time.Second {
-		t.Fatalf("first request after preload still paid the load: %v", d)
-	} else {
-		t.Logf("first request after preload: %v", d)
+	if after := m.Status()["sd-warm"]; after.Loads != s.Loads {
+		t.Fatalf("first request after preload loaded the model again: loads %d before, %d after (state %q)", s.Loads, after.Loads, after.State)
 	}
+	t.Logf("first request after preload: %v (preload with warm-up took %v)", took, loaded)
+}
+
+// imageGPURuntime names the device profile of a stable-diffusion.cpp runtime
+// installed under its target triple (lib/sdcpp/<version>/<os>-<arch>-<profile>),
+// or "" for a CPU or unrecognised runtime.
+func imageGPURuntime(lib string) string {
+	dir := lib
+	if fi, err := os.Stat(lib); err == nil && !fi.IsDir() {
+		dir = filepath.Dir(lib)
+	}
+	base := filepath.Base(filepath.Clean(dir))
+	for _, p := range []string{"metal", "cuda", "amd", "vulkan"} {
+		if strings.HasSuffix(base, "-"+p) {
+			return p
+		}
+	}
+	return ""
 }
 
 // TestRealImageBadComponent proves a broken component fails at load time, not
