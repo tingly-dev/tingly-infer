@@ -116,8 +116,9 @@ func TestRealImageIsolated(t *testing.T) {
 // The assertions are structural, not timed: the model is idle with an ok probe
 // after NewManager, and the first request does not load it again (Loads stays
 // the same). Resident-memory growth is checked only where it is measured: on
-// Linux (procfs) with a CPU runtime. macOS has no /proc/self/statm, so
-// MeasuredMiB is 0 there, and a GPU runtime keeps the weights in device memory.
+// Linux (procfs) and macOS (proc_pid_rusage) with a CPU runtime. Other
+// platforms report no resident memory, so MeasuredMiB is 0 there, and a GPU
+// runtime keeps the weights in device memory.
 func TestRealImagePreloadWarmup(t *testing.T) {
 	img, seed := realImage(t)
 	cfg := ModelConfig{ID: "sd-warm", Image: img, Preload: true}
@@ -139,7 +140,7 @@ func TestRealImagePreloadWarmup(t *testing.T) {
 	t.Logf("preloaded in %v: probe %+v, measured %d MiB, loads %d", loaded, im.Probe, im.MeasuredMiB, s.Loads)
 	switch gpu := imageGPURuntime(img.Library); {
 	case hostRSSBytes() == 0:
-		t.Logf("page-in check skipped: resident memory is not measured on %s (no /proc/self/statm)", goruntime.GOOS)
+		t.Logf("page-in check skipped: resident memory is not measured on %s", goruntime.GOOS)
 	case gpu != "":
 		t.Logf("page-in check skipped: the %s runtime keeps the weights in device memory", gpu)
 	case im.MeasuredMiB < 1000:

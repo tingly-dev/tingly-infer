@@ -394,7 +394,7 @@ TINGLY_SD_LIB=… TINGLY_SD_MODEL=… TINGLY_SD_OUT=manager.png \
 
 - 上下文以 `eager_load=true` 创建并调用 `sd_ctx_set_model_options_for_generation(..., SD_RESULT_IMAGE)`。探测校验模型家族与组件可读性，损坏文件在冷启动时报错（实测 6 毫秒失败），但不把权重读入内存。
 - `preload` 的模型在探测后额外执行一次 1 步、默认尺寸的生成，把权重真正载入；代价在启动时支付，首个请求不再承担加载。非 preload 的模型仍在首个请求时加载。
-- 探测（含预热）结果在 `ImageStatus.Probe`（state、耗时、错误、时间），随 `/healthz` 的 `models.<id>.runtime.image.probe` 暴露；失败时另见同一模型的 `probe` 与 `load_error` 字段。`MeasuredMiB` 取加载后观察到的最大的 RSS 增长（mmap 页面在生成时大量驻留）。
+- 探测（含预热）结果在 `ImageStatus.Probe`（state、耗时、错误、时间），随 `/healthz` 的 `models.<id>.runtime.image.probe` 暴露；失败时另见同一模型的 `probe` 与 `load_error` 字段。`MeasuredMiB` 取加载后观察到的最大的 RSS 增长（mmap 页面在生成时大量驻留）。RSS 在 Linux 读 `/proc/self/statm`，在 macOS 经 purego 调用 libSystem 的 `proc_pid_rusage`（`RUSAGE_INFO_V2` 的 `ri_resident_size`）读取；两者都不可用时 `measured_mib` 保持 0。
 
 **实测**
 

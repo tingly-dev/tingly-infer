@@ -9,9 +9,10 @@ import (
 
 // addProcessMetrics writes process-wide gauges once per exposition. They let a
 // soak or scrape watch goroutines, live heap, resident bytes and file
-// descriptors without a side channel. RSS and fd counts are zero where the
-// platform does not expose them through procfs. The heap figure comes from
-// runtime/metrics, which does not stop the world the way ReadMemStats does.
+// descriptors without a side channel. RSS comes from procfs on Linux and
+// proc_pid_rusage on macOS; open fds are procfs-only and zero elsewhere. The
+// heap figure comes from runtime/metrics, which does not stop the world the
+// way ReadMemStats does.
 func addProcessMetrics(x *observe.Exposition) {
 	sample := []rmetrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	rmetrics.Read(sample)
@@ -21,6 +22,6 @@ func addProcessMetrics(x *observe.Exposition) {
 	}
 	x.Gauge("tingly_infer_process_goroutines", "Live goroutines in the worker process.", float64(goruntime.NumGoroutine()))
 	x.Gauge("tingly_infer_process_heap_alloc_bytes", "Live allocated Go heap objects.", float64(heap))
-	x.Gauge("tingly_infer_process_rss_bytes", "Resident set size reported by procfs; zero when unavailable.", float64(processRSSBytes()))
+	x.Gauge("tingly_infer_process_rss_bytes", "Resident set size of the process; zero when unavailable.", float64(processRSSBytes()))
 	x.Gauge("tingly_infer_process_open_fds", "Open file descriptors reported by procfs; zero when unavailable.", float64(processOpenFDs()))
 }

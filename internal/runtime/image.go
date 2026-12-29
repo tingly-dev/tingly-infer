@@ -820,23 +820,6 @@ func filePathForRole(s ImageSpec, role string) string {
 	return ""
 }
 
-// hostRSSBytes reports the resident set size on Linux and zero elsewhere.
-func hostRSSBytes() uint64 {
-	data, err := os.ReadFile("/proc/self/statm")
-	if err != nil {
-		return 0
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) < 2 {
-		return 0
-	}
-	pages, err := strconv.ParseUint(fields[1], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return pages * uint64(os.Getpagesize())
-}
-
 // defaultImageStrength is sd.cpp's denoising strength for img2img. A request
 // that leaves Strength zero gets it explicitly, so the value also reaches the
 // trace and the isolated worker.
