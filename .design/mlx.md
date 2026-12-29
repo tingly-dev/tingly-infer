@@ -485,7 +485,7 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 
 ### 验证
 
-[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
+[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；float32 结果按绝对误差 1e-5 比较，float16/bfloat16 结果按各自 dtype 的 2 ULP 比较（M2 Max CPU 的 f16 silu 在 -0.109 处差 1 ULP：参考值来自另一主机，半精度内核的中间舍入可能不同）；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
 
 ### mlx-c 上不可用或不顺手的算子
 

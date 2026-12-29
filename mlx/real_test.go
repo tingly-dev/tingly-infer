@@ -205,8 +205,9 @@ func (e *env) spec(name string) refCase {
 }
 
 // check compares got with the case's out tensor. Floating results are cast to
-// float32 and compared with an absolute tolerance; integer and bool results
-// must match exactly.
+// float32; float32 results are compared with an absolute tolerance, float16
+// and bfloat16 results in units in the last place of their dtype (see
+// halfULPs). Integer and bool results must match exactly.
 func (e *env) check(c refCase, got *Array, err error) {
 	e.t.Helper()
 	if err != nil {
@@ -250,7 +251,7 @@ func (e *env) check(c refCase, got *Array, err error) {
 		if err != nil {
 			e.t.Fatalf("%s ref: %v", c.Out, err)
 		}
-		e.compareF32(c.Out, gv, wv)
+		e.compareF32(c.Out, wd, gv, wv)
 	case Uint32:
 		gv, err := got.Uint32s(e.stream)
 		if err != nil {
@@ -311,16 +312,46 @@ func wantF32(t *refTensor) ([]float32, error) {
 	return out, nil
 }
 
-func (e *env) compareF32(name string, got, want []float32) {
+// halfULPs is how far, in units in the last place of the result dtype, a
+// float16 or bfloat16 element may be from the reference. The references come
+// from Python MLX on one host; another host's CPU kernels may compute in
+// native half precision instead of widening to float32 (the M2 Max's silu
+// float16 is one ULP off at -0.109), so each rounded intermediate of an
+// elementwise op can move the last bit. Two ULPs admits that and still fails
+// on any real error: a wrong formula is off by far more than 2^-9 relative.
+// float32 keeps its absolute 1e-5.
+const halfULPs = 2
+
+// halfULP is the spacing of dtype values at magnitude x: float16 keeps 10
+// stored significand bits (subnormal spacing 2^-24), bfloat16 7 (2^-133).
+func halfULP(dtype Dtype, x float64) float64 {
+	bits, minExp := 10, -14
+	if dtype == BFloat16 {
+		bits, minExp = 7, -126
+	}
+	if x == 0 || math.IsInf(x, 0) || math.IsNaN(x) {
+		return math.Ldexp(1, minExp-bits)
+	}
+	_, exp := math.Frexp(math.Abs(x)) // |x| = frac * 2^exp, frac in [0.5, 1)
+	return math.Ldexp(1, max(exp-1, minExp)-bits)
+}
+
+func (e *env) compareF32(name string, dtype Dtype, got, want []float32) {
 	e.t.Helper()
 	if len(got) != len(want) {
 		e.t.Fatalf("%s: %d values, want %d", name, len(got), len(want))
 	}
 	for i := range want {
-		d := math.Abs(float64(got[i] - want[i]))
-		if d > 1e-5 {
+		d := math.Abs(float64(got[i]) - float64(want[i]))
+		tol := 1e-5
+		if dtype == Float16 || dtype == BFloat16 {
+			// The larger magnitude's spacing, so a pair straddling a
+			// power of two is measured in the coarser binade.
+			tol = halfULPs * halfULP(dtype, max(math.Abs(float64(got[i])), math.Abs(float64(want[i]))))
+		}
+		if d > tol || math.IsNaN(float64(got[i])) != math.IsNaN(float64(want[i])) {
 			n := min(len(got), len(want), 8)
-			e.t.Fatalf("%s: element %d is %v, want %v (diff %g); got[0:%d]=%v want[0:%d]=%v", name, i, got[i], want[i], d, n, got[:n], n, want[:n])
+			e.t.Fatalf("%s: element %d is %v, want %v (diff %g, tolerance %g %s); got[0:%d]=%v want[0:%d]=%v", name, i, got[i], want[i], d, tol, dtype, n, got[:n], n, want[:n])
 		}
 	}
 }
@@ -686,5 +717,36 @@ func TestLibraryIdentity(t *testing.T) {
 	}
 	if _, err := Open("/nonexistent/libmlxc.so"); err == nil {
 		t.Fatal("opening a missing library succeeded")
+	}
+}
+
+// TestHalfULP pins the spacing used for float16/bfloat16 comparisons; it needs
+// no MLX library.
+func TestHalfULP(t *testing.T) {
+	for _, c := range []struct {
+		dtype Dtype
+		x     float64
+		want  float64
+	}{
+		{Float16, 1, 0x1p-10},
+		{Float16, 1.5, 0x1p-10},
+		{Float16, 2, 0x1p-9},
+		{Float16, -0.109436035, 0x1p-14}, // the M2 Max silu case: 0.109375 is one ULP away
+		{Float16, 0x1p-20, 0x1p-24},      // subnormal
+		{Float16, 0, 0x1p-24},
+		{BFloat16, 1, 0x1p-7},
+		{BFloat16, 30, 0x1p-3},
+		{BFloat16, 0x1p-130, 0x1p-133},
+	} {
+		if got := halfULP(c.dtype, c.x); got != c.want {
+			t.Errorf("halfULP(%s, %v) = %v, want %v", c.dtype, c.x, got, c.want)
+		}
+	}
+	// The observed miss is within tolerance; three ULPs are not.
+	if d := -0.109375 - -0.109436035; d > halfULPs*halfULP(Float16, 0.109436035) {
+		t.Errorf("one-ULP silu difference %g rejected", d)
+	}
+	if d := 3 * 0x1p-14; d <= halfULPs*halfULP(Float16, 0.109436035) {
+		t.Errorf("three-ULP difference %g accepted", d)
 	}
 }

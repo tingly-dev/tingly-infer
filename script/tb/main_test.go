@@ -14,7 +14,26 @@ func TestStandaloneBridge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs the host toolchain")
 	}
-	dir := t.TempDir()
+	standaloneBridge(t, t.TempDir())
+}
+
+// TestStandaloneBridgeSymlinkedDir builds from a directory reached through a
+// symlink, as every macOS temp dir is (/var -> /private/var). The go command
+// resolves its working directory to the real path, so unresolved go.work and
+// overlay paths failed there with "not one of the workspace modules".
+func TestStandaloneBridgeSymlinkedDir(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the host toolchain")
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(t.TempDir(), alias); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	standaloneBridge(t, alias)
+}
+
+func standaloneBridge(t *testing.T, dir string) {
+	t.Helper()
 	gateway := filepath.Join(dir, "box checkout")
 	root := filepath.Join(dir, "infer checkout")
 	files := map[string]string{

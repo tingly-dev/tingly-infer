@@ -37,6 +37,17 @@ func build(dir, out string) error {
 	if err != nil {
 		return err
 	}
+	// The go command resolves its working directory to the real path when
+	// $PWD does not name it, so the go.work entries and the overlay key must
+	// use real paths too. Otherwise a checkout under a symlink (every macOS
+	// temp dir: /var -> /private/var) is "not one of the workspace modules"
+	// and the overlay never applies.
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return err
+	}
+	if tb, err = filepath.EvalSymlinks(tb); err != nil {
+		return err
+	}
 	tmp, err := os.MkdirTemp("", "tingly-infer-tb-")
 	if err != nil {
 		return err
@@ -71,6 +82,9 @@ func build(dir, out string) error {
 		}
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(tb, path)
+		}
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			path = real
 		}
 		fmt.Fprintln(&buf, strconv.Quote(path))
 	}
@@ -111,7 +125,7 @@ func build(dir, out string) error {
 	}
 	cmd := exec.Command("go", append(args, "./cli/tingly-box")...)
 	cmd.Dir = tb
-	cmd.Env = append(os.Environ(), "GOWORK="+work, "CGO_ENABLED=1")
+	cmd.Env = append(os.Environ(), "GOWORK="+work, "CGO_ENABLED=1", "PWD="+tb)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
