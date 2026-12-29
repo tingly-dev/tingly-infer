@@ -154,7 +154,7 @@ tasks:
         {{if or (not .CONFIG) (ne .LIB "auto")}}-lib "$INFER_LIB"{{end}} {{.CLI_ARGS}}
 
   validate:
-    desc: Validate this machine end to end and write validate-out/validate-report.<host>.<preset>.<commit>.md/.json (PROFILE=auto|mac-metal|linux-cpu|linux-cuda|linux-vulkan|windows-cpu|windows-cuda|vdevice, QUICK=1, STEPS=a,b, FETCH=0, VERBOSE=1; --list shows the plan)
+    desc: Validate this machine end to end and write validate-out/validate-report.<host>.<preset>.<commit>.md/.json (PROFILE=auto|mac-metal|linux-cpu|linux-cuda|linux-vulkan|windows-cpu|windows-cuda|vdevice, QUICK=1, STEPS=a,b, RUN='TestA|TestB' for only those live tests, FETCH=0, VERBOSE=1; --list shows the plan)
     aliases: [validate:mac, validate:linux, validate:windows]
     cmds:
       - >-
@@ -162,6 +162,7 @@ tasks:
         --profile "{{.PROFILE | default "auto"}}"
         {{if and .QUICK (ne .QUICK "0")}}--quick{{end}}
         {{if .STEPS}}--steps "{{.STEPS}}"{{end}}
+        {{if .RUN}}--run '{{.RUN}}'{{end}}
         {{if eq (.FETCH | default "1") "0"}}--fetch=false{{end}}
         {{if and .VERBOSE (ne .VERBOSE "0")}}-v{{end}}
         {{.CLI_ARGS}}

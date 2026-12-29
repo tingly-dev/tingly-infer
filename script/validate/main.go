@@ -100,6 +100,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 	fetch := fs.Bool("fetch", true, "install the runtime and fetch the live-test models first (llama:fetch, live:fetch)")
 	steps := fs.String("steps", "", "comma-separated step IDs or prefixes to run (default all); see --list")
 	outDir := fs.String("out", "validate-out", "report directory (relative to the repository root)")
+	runPat := fs.String("run", "", "run only the live tests matching this go test -run pattern (live-test step)")
 	list := fs.Bool("list", false, "print the presets and the step plan, then exit")
 	var verbose bool
 	fs.BoolVar(&verbose, "v", false, "stream every child command's output to the terminal")
@@ -151,7 +152,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, d Deps) (int, err
 	e := &Env{
 		Root: root, Out: out, LogDir: filepath.Join(out, "logs", stamp), Bin: bin,
 		Preset: preset, GOOS: d.GOOS, GOARCH: d.GOARCH, Devices: devices,
-		Quick: *quick, Fetch: *fetch, Exec: d.Exec, Serve: d.Serve, Asset: d.Asset,
+		Quick: *quick, Fetch: *fetch, Run: *runPat, Exec: d.Exec, Serve: d.Serve, Asset: d.Asset,
 		BaseEnv: childEnv(os.Environ()), files: map[string]string{},
 	}
 	plan := Plan(e, selected)

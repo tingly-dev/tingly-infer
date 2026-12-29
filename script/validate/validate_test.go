@@ -570,3 +570,83 @@ func TestEvalCrossHostTriage(t *testing.T) {
 		t.Fatalf("cross-host lines = %q, want one %q", cross, want)
 	}
 }
+
+// liveTestStep returns the live-test step definition.
+func liveTestStep(t *testing.T) StepDef {
+	t.Helper()
+	for _, d := range Steps() {
+		if d.ID == "live-test" {
+			return d
+		}
+	}
+	t.Fatal("no live-test step")
+	return StepDef{}
+}
+
+// TestLiveTestRun: --run narrows the live tests, matching image tests run in
+// their own process, and a pattern that matches nothing is an unexpected skip.
+func TestLiveTestRun(t *testing.T) {
+	var calls [][]string
+	list := "TestRealImagePreloadWarmup\nok  \tpkg\t0.1s\n"
+	e := &Env{LogDir: t.TempDir(), Run: "TestActivations|TestRealImagePreloadWarmup", Exec: func(_ context.Context, _ string, _ []string, _ string, argv []string) (string, int, error) {
+		calls = append(calls, argv)
+		if slices.Contains(argv, "-list") {
+			return list, 0, nil
+		}
+		if slices.Contains(argv, "^(TestRealImagePreloadWarmup)$") {
+			return goTestJSON("x/runtime", "TestRealImagePreloadWarmup", "pass", ""), 0, nil
+		}
+		return goTestJSON("x/mlx", "TestActivations", "pass", ""), 0, nil
+	}}
+	s := &Step{ID: "live-test"}
+	liveTestStep(t).Run(context.Background(), e, s)
+	if len(calls) != 3 || !slices.Contains(calls[0], "TestActivations|TestRealImagePreloadWarmup") || !slices.Contains(calls[0], ImageTests) ||
+		!slices.Contains(calls[2], "^(TestRealImagePreloadWarmup)$") || s.Status != StatusPass || s.Metrics["tests"] != "2 pass, 0 fail, 0 skip" {
+		t.Fatalf("calls %q step %+v", calls, s)
+	}
+
+	calls, list = nil, "ok  \tpkg\t0.1s\n"
+	e.Run = "TestNoSuch"
+	e.Exec = func(_ context.Context, _ string, _ []string, _ string, argv []string) (string, int, error) {
+		calls = append(calls, argv)
+		if slices.Contains(argv, "-list") {
+			return list, 0, nil
+		}
+		return `{"Action":"pass","Package":"x/mlx"}` + "\n", 0, nil
+	}
+	s = &Step{ID: "live-test"}
+	liveTestStep(t).Run(context.Background(), e, s)
+	if len(calls) != 2 || s.Status != StatusSkip || !strings.Contains(s.Reason, "TestNoSuch") {
+		t.Fatalf("no match: calls %q step %+v", calls, s)
+	}
+}
+
+// TestFailExcerptPerTest: a noisy failed test cannot push another failed
+// test's reason out of the excerpt, even across invocations.
+func TestFailExcerptPerTest(t *testing.T) {
+	var noisy []string
+	for i := range 30 {
+		noisy = append(noisy, fmt.Sprintf("    lazy_test.go:%d: prompt %d: invalid {}", 100+i, i))
+	}
+	noisy = append(noisy, "    lazy_test.go:190: lazy grammar produced 3 schema-invalid call(s)")
+	calls := 0
+	e := &Env{LogDir: t.TempDir(), Exec: func(context.Context, string, []string, string, []string) (string, int, error) {
+		calls++
+		if calls == 1 {
+			return goTestJSON("x/runtime", "TestLazy", "fail", strings.Join(noisy, "\n")), 1, nil
+		}
+		return goTestJSON("x/runtime", "TestRealImagePreloadWarmup", "fail", "time=1 level=INFO msg=load\n    image_test.go:140: warm-up took 9s, want < 2s"), 1, nil
+	}}
+	s := &Step{ID: "live-test"}
+	e.goTest(context.Background(), s, "./a")
+	e.goTest(context.Background(), s, "./b")
+	joined := strings.Join(s.Excerpt, "\n")
+	for _, want := range []string{"--- FAIL: TestLazy", "lazy_test.go:100", "28 more line(s)", "lazy_test.go:190", "--- FAIL: TestRealImagePreloadWarmup", "warm-up took 9s"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("excerpt lacks %q:\n%s", want, joined)
+		}
+	}
+	if len(s.Excerpt) > 12 {
+		t.Fatalf("excerpt too long (%d):\n%s", len(s.Excerpt), joined)
+	}
+}

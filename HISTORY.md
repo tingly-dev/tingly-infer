@@ -2081,3 +2081,4 @@ psi totals: some=915114394 full=876509241
 - 真机冒烟（HTTP）：对话回答 "Paris."；SSE 流 12 个 data 帧；强制工具调用返回 `get_weather({"city":"Paris"})`，流式同样以 `tool_calls` 结束；json_schema 输出 `{"name":"Ann","age":30}`，json_object 输出 `{"ok":true}`。eval tools 20/20、json 11/12（`json-bool` 在 main 上同样失败）。
 - `script/limit` 默认 6/6 PASS（mixed 447 请求 0 错误），`--vdevice 2x-rtx4090-pcie4` 10/10 PASS（含 4 个故障场景）。
 - `GOTOOLCHAIN=go1.27.5 go build ./... && go vet ./...` 通过。
+| 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |

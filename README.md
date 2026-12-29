@@ -363,7 +363,7 @@ It auto-detects a preset from the OS and the setup-detected GPU profile, fetches
 | `linux-vulkan` | AMD and other Vulkan GPUs (the `amd` llama.cpp build), same GPU checks |
 | `vdevice` | Simulated hardware only: serve, multi-GPU splits and predictions on vdevice profiles |
 
-`PROFILE=<preset>` overrides detection, `QUICK=1` skips `check all` and the evals, `STEPS=serve,eval` selects steps, `FETCH=0` skips downloads, `VERBOSE=1` streams every command's output, and `task validate -- --list` prints the plan. The terminal shows one line per step and only prints excerpts for problems; the report leads with what needs attention and lists documented model-quality misses as known issues, not failures. See [.design/validation.md](.design/validation.md).
+`PROFILE=<preset>` overrides detection, `QUICK=1` skips `check all` and the evals, `STEPS=serve,eval` selects steps, `STEPS=live-test RUN='TestA|TestB'` re-runs only those live tests, `FETCH=0` skips downloads, `VERBOSE=1` streams every command's output, and `task validate -- --list` prints the plan. The terminal shows one line per step and only prints excerpts for problems; the report leads with what needs attention and lists documented model-quality misses as known issues, not failures. See [.design/validation.md](.design/validation.md).
 
 ## Contributing
 

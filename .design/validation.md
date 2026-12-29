@@ -52,10 +52,10 @@
     - 每个步骤只打一行，包括状态符号（✓、✗、~ 表示已知问题、! 表示意外跳过）、名称、耗时和一个关键指标：eval 通过率、tok/s、placement、测试计数或 predict 结果。
     - 子进程输出不显示在终端，只写进日志。在终端上，正在运行的步骤显示一行 `… id`，完成后被结果行覆盖。
     - 不适用当前预设的步骤合并成一行"− N not applicable"。
-    - 失败时只打印不超过 15 行摘录（FAIL 行和报错行，不是整段尾部输出），以及完整日志的路径。
+    - 失败时只打印摘录（每个失败测试的 FAIL 行和断言行、报错行，不是整段尾部输出），以及完整日志的路径。
     - 结束时打印总体结论、计数、问题列表和报告路径。
     - `-v`/`VERBOSE=1` 会把子进程输出同时实时打到终端。
-  - **`go test`**：改用 `-json`，不再加 `-v`。原始事件存在 `<step>.gotest.jsonl`，可读的输出写进 `<step>.log`。步骤据此统计通过、失败、跳过的测试数；失败时摘录失败测试的 `_test.go:N:` 行和编译错误；如果用例全部被跳过，整步记为意外跳过，原因取第一条跳过信息。
+  - **`go test`**：改用 `-json`，不再加 `-v`。原始事件存在 `<step>.gotest.jsonl`，可读的输出写进 `<step>.log`。步骤据此统计通过、失败、跳过的测试数；失败时每个失败的测试各占一块摘录：`--- FAIL` 行加上它的断言行，超过 4 行时保留第一行和最后两行（`t.Fatal` 一般在最后），中间写明省略了几行；之后才是编译错误和包级错误，总计不超过 40 行，超出时写明还有几个失败的测试。这样一个日志很多的测试不会把另一个测试的失败原因挤掉（之前 15 行的总上限挤掉过 `TestRealImagePreloadWarmup` 的原因，只剩一行 `--- FAIL`）；如果用例全部被跳过，整步记为意外跳过，原因取第一条跳过信息。
   - **报告**：写到 `validate-out/validate-report.<host>.<preset>.<commit>.md` 和 `.json`。文件名带上预设，这样同一台机器跑多个预设时不会互相覆盖。Markdown 部分控制在几十行，可以直接粘贴，结构如下：
     1. 标题写明结论，下一行是计数、预设、提交号、系统和耗时；
     2. **Needs attention**：只列失败、意外跳过和去重后的警告，每项附摘录和日志路径；没有问题时写一句 "Nothing"；
@@ -76,6 +76,7 @@
 - **选项**：
   - `--quick`：跳过 `check all` 和所有 eval（质量、图像、性能、MLX 基准、calibrate）；
   - `--steps a,b`：只跑这些步骤，支持前缀匹配，例如 `multigpu`；`build` 总会执行，因为后面的步骤要用它构建出的二进制；
+  - `--run 正则`/`RUN='TestA|TestB'`：live-test 步骤只跑匹配的测试，用于单独复验报告里失败的几个测试，例如 `task validate STEPS=live-test RUN='TestActivations|TestLlamaAutoLazyGrammarReliability|TestRealImagePreloadWarmup'`。用单引号是为了 zsh 不把 `|` 当管道。主进程用 `-run 正则 -skip TestRealImage`；再用 `go test -list 正则 ./internal/runtime` 找出匹配的 `TestRealImage*`，放进单独的进程跑。一个测试都没匹配到时，整步记为意外跳过；
   - `--fetch=false`：不下载；
   - `--list`：只打印预设和计划；
   - `--out DIR`：指定报告目录；
@@ -98,5 +99,6 @@
 ## 验证
 
 - `go test ./script/validate`：用假的主机、命令执行和服务跑 darwin/arm64 的完整流程，断言 mac-metal 的步骤、metal eval、MLX 拉取、calibrate 的 `-device MTL0`、serve 的 `-offload-layers -2`、通过率和 tok/s 汇总以及 Markdown 内容；另外覆盖：某步失败后继续执行并记录尾部输出、`--quick`/`--fetch=false`、CUDA 双卡的切分参数、单卡跳过切分、预设探测表、用例全部跳过时整步记为 skip、placement 压缩、子进程环境清理。
+- `--run` 与逐测试摘录：`TestLiveTestRun` 断言调用参数、图像测试的单独进程和无匹配时的意外跳过；`TestFailExcerptPerTest` 断言一个刷出 31 行日志的失败测试之后，另一个进程里失败测试的断言行仍在摘录里。实机（2026-12-29，这台 Linux）：`task validate STEPS=live-test RUN='TestActivations|TestLlamaAutoLazyGrammarReliability|TestRealImagePreloadWarmup'` 结果 PASS，2 pass、1 skip（这台机器没有 MLX 库，所以 `TestActivations` 跳过），用时 1m52s。
 - live 测试分两个进程跑：主进程加 `-skip TestRealImage`，然后单独跑 `-run TestRealImage ./internal/runtime`。原因是，#228 之后本机装有 sd.cpp 运行库和 sd-turbo 时，进程内的图像测试会在已经加载了 llama.cpp ggml 的同一个测试进程里再加载 sd.cpp 的 ggml，被 ggml 冲突保护拒绝；这几个测试单独运行时都能通过（约 155 秒）。`task live:test` 也按同样方式拆分。
 - 实机（2026-12-28，这台 Linux）：不设环境变量运行 `task validate`，自动选择 linux-cpu，结果 PASS，16 pass、11 skip（多卡项和 MLX 在这个预设下不适用）。eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8；解码 54.5 tok/s；calibrate 与 predict 都通过。`task validate PROFILE=vdevice` 结果 PASS，13 pass、14 skip：serve 和六项多卡切分都在 `2x-rtx4090-pcie4` 上通过，predict 四个 profile 分别为 1022.8、278.9、410.1、51.3 tok/s。
