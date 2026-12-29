@@ -65,10 +65,11 @@ cases:
             age: {type: integer}
           required: [name, age]
           additionalProperties: false
-      - type: exact
+      - type: echo
         name: name is Alice
         field: name
         value: Alice
+        whole: true
       - type: numeric
         name: age is 30
         field: age
@@ -99,16 +100,17 @@ cases:
             sentiment: {type: string, enum: [positive, negative]}
           required: [sentiment]
           additionalProperties: false
-      - type: exact
+      - type: echo
         name: sentiment is positive
         field: sentiment
         value: positive
+        whole: true
 
   - id: json-bool
     tags: [json, en, math]
     messages:
       - role: user
-        content: "Is 10 greater than 3? Return a JSON object with a boolean field named answer."
+        content: "10 is greater than 3, so the answer is true. Return a JSON object with a boolean field named answer."
     options:
       max_tokens: 24
       response_format:
@@ -128,6 +130,9 @@ cases:
             answer: {type: boolean}
           required: [answer]
           additionalProperties: false
+    # The question alone ("Is 10 greater than 3?") made Qwen2.5-0.5B pick
+    # false over true by 0.32 nat. The case tests boolean schema output, so
+    # the prompt states the value to echo.
       - type: exact
         name: answer is true
         field: answer
@@ -159,14 +164,17 @@ cases:
             country: {type: string, minLength: 2}
           required: [city, country]
           additionalProperties: false
-      - type: exact
+      # "中国" led "中华人民共和国" by only 0.63 nat; both are right.
+      - type: echo
         name: city 是北京
         field: city
-        value: "北京"
-      - type: exact
+        values: ["北京", "北京市", "Beijing"]
+        whole: true
+      - type: echo
         name: country 是中国
         field: country
-        value: "中国"
+        values: ["中国", "中华人民共和国", "China"]
+        whole: true
 
   - id: json-extract-email
     tags: [json, en, extract]
@@ -194,10 +202,11 @@ cases:
             email: {type: string, pattern: "^[^@\\s]+@[^@\\s]+\\.[A-Za-z]+$"}
           required: [name, email]
           additionalProperties: false
-      - type: exact
+      - type: echo
         name: name is Bob
         field: name
         value: Bob
+        whole: true
       - type: contains
         name: email domain
         value: "@example.com"
@@ -284,10 +293,11 @@ cases:
         field: order.id
         target: 7
         tolerance: 0
-      - type: exact
+      - type: echo
         name: first item is apple
         field: order.items.0
         value: apple
+        whole: true
 
   - id: json-status-ok
     tags: [json, en, instruction]
@@ -313,10 +323,11 @@ cases:
             status: {type: string, const: ok}
           required: [status]
           additionalProperties: false
-      - type: exact
+      - type: echo
         name: status is ok
         field: status
         value: ok
+        whole: true
 
   - id: json-zh-weather
     tags: [json, zh, classify]

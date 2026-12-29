@@ -24,6 +24,7 @@ import (
 
 	"github.com/tingly-dev/tingly-infer/catalog"
 	"github.com/tingly-dev/tingly-infer/internal/contracts"
+	"github.com/tingly-dev/tingly-infer/internal/textmatch"
 	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
@@ -57,6 +58,11 @@ const (
 	CheckNumeric    = "numeric"
 	CheckMaxTokens  = "max_tokens"
 	CheckSeedHash   = "seed_hash"
+	// CheckEcho matches an answer the prompt asked the model to repeat,
+	// tolerant of case, whitespace, punctuation, Markdown emphasis,
+	// full-width forms and (unless whole is set) a restatement around it.
+	// values lists accepted spelling variants such as "北京" and "Beijing".
+	CheckEcho = "echo"
 )
 
 // HardCheckTypes are the checks that gate comparison regardless of suite:
@@ -72,6 +78,7 @@ var checkTypes = map[string]bool{
 	CheckNumeric:    true,
 	CheckMaxTokens:  true,
 	CheckSeedHash:   true,
+	CheckEcho:       true,
 }
 
 // Suite is one eval suite file.
@@ -310,9 +317,13 @@ type ResponseFormat struct {
 // Check is one declarative assertion. Fields not used by the check's Type are
 // rejected at load time so typos do not silently weaken a suite.
 type Check struct {
-	Type          string         `yaml:"type"`
-	Name          string         `yaml:"name"`
-	Value         *string        `yaml:"value,omitempty"`
+	Type  string  `yaml:"type"`
+	Name  string  `yaml:"name"`
+	Value *string `yaml:"value,omitempty"`
+	// Values are the accepted variants of an echo check (with or instead of
+	// value); Whole requires the normalised answer to equal one of them.
+	Values        []string       `yaml:"values,omitempty"`
+	Whole         *bool          `yaml:"whole,omitempty"`
 	Pattern       string         `yaml:"pattern,omitempty"`
 	CaseSensitive *bool          `yaml:"case_sensitive,omitempty"`
 	Schema        *RawSchema     `yaml:"schema,omitempty"`
@@ -883,6 +894,19 @@ func (c *Check) validate() error {
 		if err := validateFieldPath(c.Field); err != nil {
 			return err
 		}
+	case CheckEcho:
+		accepted := c.EchoValues()
+		if len(accepted) == 0 {
+			return errors.New("echo requires value or values")
+		}
+		for _, v := range accepted {
+			if textmatch.Normalize(v) == "" {
+				return fmt.Errorf("echo value %q is empty after normalisation", v)
+			}
+		}
+		if err := validateFieldPath(c.Field); err != nil {
+			return err
+		}
 	case CheckRegex:
 		if c.Pattern != "" && c.Value != nil {
 			return errors.New("regex accepts pattern or value, not both")
@@ -986,6 +1010,7 @@ var checkAllowedFields = map[string]map[string]bool{
 	CheckNumeric:    {"target": true, "tolerance": true, "field": true},
 	CheckMaxTokens:  {"finish_reason": true, "min_tokens": true, "max_tokens": true},
 	CheckSeedHash:   {"count": true, "value": true},
+	CheckEcho:       {"value": true, "values": true, "whole": true, "field": true},
 }
 
 func (c *Check) setFields() []string {
@@ -996,6 +1021,8 @@ func (c *Check) setFields() []string {
 		}
 	}
 	add("value", c.Value != nil)
+	add("values", c.Values != nil)
+	add("whole", c.Whole != nil)
 	add("pattern", c.Pattern != "")
 	add("case_sensitive", c.CaseSensitive != nil)
 	add("schema", c.Schema != nil)
@@ -1011,6 +1038,16 @@ func (c *Check) setFields() []string {
 	add("validate_schema", c.ValidateSchema != nil)
 	add("strict_args", c.StrictArgs != nil)
 	return out
+}
+
+// EchoValues returns the accepted variants of an echo check: value first,
+// then values.
+func (c *Check) EchoValues() []string {
+	var out []string
+	if c.Value != nil {
+		out = append(out, *c.Value)
+	}
+	return append(out, c.Values...)
 }
 
 // ValidateSchemaValue reports whether a tool_call check validates arguments

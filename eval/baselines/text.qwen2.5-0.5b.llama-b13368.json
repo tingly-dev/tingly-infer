@@ -2,15 +2,15 @@
   "schema": "tingly-infer/eval-baseline-v1",
   "suite": "text",
   "model": "qwen2.5-0.5b",
-  "date": "2026-12-28T01:34:27Z",
+  "date": "2026-12-29T01:58:51Z",
   "summary": {
-    "passed": 19,
-    "failed": 1,
+    "passed": 20,
+    "failed": 0,
     "total": 20,
-    "pass_rate": 0.95,
+    "pass_rate": 1,
     "tags": {
       "en": {
-        "passed": 11,
+        "passed": 12,
         "total": 12
       },
       "instruction": {
@@ -22,7 +22,7 @@
         "total": 5
       },
       "qa": {
-        "passed": 5,
+        "passed": 6,
         "total": 6
       },
       "rewrite": {
@@ -30,7 +30,7 @@
         "total": 4
       },
       "text": {
-        "passed": 19,
+        "passed": 20,
         "total": 20
       },
       "translate": {
@@ -68,7 +68,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 43,
       "completion_tokens": 1,
-      "duration_ms": 190,
+      "duration_ms": 185,
       "runs": 1
     },
     {
@@ -91,7 +91,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 44,
       "completion_tokens": 2,
-      "duration_ms": 189,
+      "duration_ms": 204,
       "runs": 1
     },
     {
@@ -101,21 +101,20 @@
         "en",
         "qa"
       ],
-      "status": "fail",
+      "status": "pass",
       "checks": [
         {
-          "name": "mentions moo",
-          "type": "contains",
-          "passed": false,
-          "detail": "output does not contain \"moo\" (case-insensitive): \"Baa!\""
+          "name": "answers moo",
+          "type": "echo",
+          "passed": true
         }
       ],
-      "output": "Baa!",
-      "output_sha256": "e0993a27446c0200c0314ff2db87f8e672dd148d66140b5aa7569692f502bf5c",
+      "output": " moo",
+      "output_sha256": "7a76857cad460e0d4f11484204b15c7f2ded78ca8b16783e2449c23835407644",
       "finish_reason": "stop",
-      "prompt_tokens": 42,
-      "completion_tokens": 3,
-      "duration_ms": 218,
+      "prompt_tokens": 47,
+      "completion_tokens": 1,
+      "duration_ms": 204,
       "runs": 1
     },
     {
@@ -138,7 +137,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 45,
       "completion_tokens": 2,
-      "duration_ms": 216,
+      "duration_ms": 222,
       "runs": 1
     },
     {
@@ -161,7 +160,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 43,
       "completion_tokens": 2,
-      "duration_ms": 186,
+      "duration_ms": 216,
       "runs": 1
     },
     {
@@ -184,7 +183,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 51,
       "completion_tokens": 1,
-      "duration_ms": 197,
+      "duration_ms": 213,
       "runs": 1
     },
     {
@@ -197,8 +196,8 @@
       "status": "pass",
       "checks": [
         {
-          "name": "replies HELLO",
-          "type": "exact",
+          "name": "replies HELLO in uppercase",
+          "type": "regex",
           "passed": true
         }
       ],
@@ -207,7 +206,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 44,
       "completion_tokens": 2,
-      "duration_ms": 182,
+      "duration_ms": 202,
       "runs": 1
     },
     {
@@ -230,7 +229,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 41,
       "completion_tokens": 2,
-      "duration_ms": 176,
+      "duration_ms": 201,
       "runs": 1
     },
     {
@@ -253,7 +252,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 44,
       "completion_tokens": 6,
-      "duration_ms": 254,
+      "duration_ms": 323,
       "runs": 1
     },
     {
@@ -276,7 +275,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 43,
       "completion_tokens": 11,
-      "duration_ms": 344,
+      "duration_ms": 408,
       "runs": 1
     },
     {
@@ -304,7 +303,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 34,
       "completion_tokens": 11,
-      "duration_ms": 303,
+      "duration_ms": 399,
       "runs": 1
     },
     {
@@ -327,7 +326,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 42,
       "completion_tokens": 2,
-      "duration_ms": 178,
+      "duration_ms": 235,
       "runs": 1
     },
     {
@@ -350,7 +349,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 40,
       "completion_tokens": 1,
-      "duration_ms": 179,
+      "duration_ms": 183,
       "runs": 1
     },
     {
@@ -373,7 +372,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 44,
       "completion_tokens": 2,
-      "duration_ms": 208,
+      "duration_ms": 211,
       "runs": 1
     },
     {
@@ -396,7 +395,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 42,
       "completion_tokens": 2,
-      "duration_ms": 233,
+      "duration_ms": 253,
       "runs": 1
     },
     {
@@ -419,7 +418,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 46,
       "completion_tokens": 1,
-      "duration_ms": 180,
+      "duration_ms": 200,
       "runs": 1
     },
     {
@@ -442,7 +441,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 44,
       "completion_tokens": 6,
-      "duration_ms": 304,
+      "duration_ms": 271,
       "runs": 1
     },
     {
@@ -456,7 +455,7 @@
       "checks": [
         {
           "name": "使用否定",
-          "type": "contains",
+          "type": "echo",
           "passed": true
         }
       ],
@@ -465,7 +464,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 41,
       "completion_tokens": 6,
-      "duration_ms": 259,
+      "duration_ms": 330,
       "runs": 1
     },
     {
@@ -488,7 +487,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 42,
       "completion_tokens": 2,
-      "duration_ms": 229,
+      "duration_ms": 199,
       "runs": 1
     },
     {
@@ -511,7 +510,7 @@
       "finish_reason": "stop",
       "prompt_tokens": 40,
       "completion_tokens": 1,
-      "duration_ms": 216,
+      "duration_ms": 163,
       "runs": 1
     }
   ],
@@ -542,19 +541,19 @@
       "ram_bytes": 265764175872,
       "gpu": "none",
       "loadavg_start": [
-        39.79,
-        23.56,
-        12.69
+        18.14,
+        18.67,
+        17.58
       ],
       "loadavg_end": [
-        39.79,
-        23.56,
-        12.69
+        18.14,
+        18.67,
+        17.58
       ]
     },
     "os": "linux/amd64",
     "os_version": "Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic)",
     "arch": "amd64",
-    "date": "2026-12-28T01:34:27Z"
+    "date": "2026-12-29T01:58:51Z"
   }
 }

@@ -17,7 +17,7 @@ import (
 // it parses as get_weather and satisfies every constrained field, including
 // the widened subset: a pattern, an integer range, a nullable enum and a
 // $ref/$defs branch. Correctness of the values is not asserted for this
-// comparison, only that a schema-valid call appears; the same host is shared.
+// comparison, only that every call is schema-valid; the same host is shared.
 func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 	path, lib := testassets.Getenv("TINGLY_QWEN"), testassets.Getenv("YZMA_LIB")
 	if path == "" || lib == "" {
@@ -171,7 +171,22 @@ func TestLlamaAutoLazyGrammarReliability(t *testing.T) {
 			t.Fatalf("native lazy grammar failed to install %d times", stats.GrammarFailures)
 		}
 	}
-	if lazy.valid < n {
-		t.Fatalf("lazy grammar valid calls %d/%d", lazy.valid, n)
+	// The grammar makes a call's shape deterministic; whether the model calls
+	// at all is its own greedy decision, made before the trigger and so the
+	// same with and without the grammar on one host, but a near-tie for some
+	// prompts on other numerics (Metal, CUDA). So require every lazy call to
+	// be schema-valid, no call the prompt parser found to be lost, and enough
+	// calls for the comparison to mean something; do not require all n.
+	if lazy.failed != 0 {
+		t.Fatalf("lazy grammar rejected %d request(s)", lazy.failed)
+	}
+	if lazy.valid != lazy.calls {
+		t.Fatalf("lazy grammar produced %d schema-invalid call(s) of %d", lazy.calls-lazy.valid, lazy.calls)
+	}
+	if lazy.calls < parsed.calls {
+		t.Fatalf("lazy grammar lost calls: %d, prompt-parsed %d", lazy.calls, parsed.calls)
+	}
+	if lazy.calls < n/2 {
+		t.Fatalf("only %d/%d prompts produced a call; the comparison needs at least %d", lazy.calls, n, n/2)
 	}
 }

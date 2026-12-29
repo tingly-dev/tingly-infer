@@ -350,6 +350,7 @@ Fields not used by a type are rejected at load time.
 | `exact` | `value`, optional `case_sensitive` (default true), optional `field` | Trimmed answer equals trimmed `value` (outer whitespace ignored) |
 | `contains` | `value` (must be non-empty), optional `case_sensitive` | Answer contains `value` |
 | `regex` | `pattern` (or `value` as pattern), optional `field` | Go RE2 matches the answer |
+| `echo` | `value` and/or `values` (accepted variants), optional `whole`, optional `field` | The answer echoes one accepted value after tolerant normalisation (see [Deterministic cases](#deterministic-cases)): case, whitespace, punctuation (ASCII and CJK), Markdown emphasis and full-width forms are ignored, and the value must appear as a whole word (`2` matches "The answer is **2**." and "答案是２", not "12" or "2.5"; next to CJK text no word boundary is needed). With `whole: true` the normalised answer must equal a value, so a restatement fails. List spelling variants (`北京`, `Beijing`) in `values` |
 | `json_schema` | `schema` (inline JSON Schema) | A complete JSON value matching the schema's expected top-level shape in the answer validates against `schema` for object schemas (an array before a valid object is skipped; nested values inside a wrong-shape container are not used; a wrong-shape or rejected fenced value does not stop scanning later prose/fences, and malformed/truncated fence contents are scanned separately from text after the closing fence); scalar/non-object schemas require the whole trimmed answer to parse as one JSON value, including untyped keyword-only root schemas (e.g. `{minLength: 5}`, `{items: ...}`) and `not`-only root schemas |
 | `tool_call` | `tool`, optional `args`, optional `validate_schema`, optional `strict_args` | At least one returned call has that name and arguments containing every expected key (nested objects match as subsets, arrays and scalars are equal, numbers compare numerically); with `validate_schema: true`, every returned call with that name must have a JSON-object arguments value validating against the named tool's declared `options.tools[].function.parameters` schema (see below), and `strict_args` applies to every such call too |
 | `numeric` | `target`, `tolerance` (≥ 0), optional `field` | Extracted finite number is within `± tolerance` (inclusive). Without `field`, explicit answer cues (`answer`/`答案`, including underscore labels like `final_answer`) win, using the first standalone token after the last such cue in the same sentence; otherwise the last secondary word cue (`result`/`results`/`total`/`结果`, excluding identifiers like `subtotal`) or equation cue (`equals`/`=`/`等于`, excluding comparisons like `>=`) selects its first standalone token in the same sentence / lone-result side; else the first standalone token. Standalone means not preceded by an ASCII letter, digit or underscore (except a leading-dot decimal like `.5`), not a hyphenated-name suffix like `GPT-4`, and not part of a dotted version like `1.2.3`; trailing unit letters like `42ms`/`3.5s` are allowed, while radix prefixes, incomplete exponents and ordinals are not. With `field`, a JSON path. `NaN`/`Inf` strings (with `field`) and overflowing literals are rejected; a selected literal or field value outside float64 range fails with a range error (`out of range`) |
@@ -770,6 +771,56 @@ reports share the versioned `eval/perf/` path and `tingly-infer/bench-mlx-v1`
 metadata format (`OUT`/`MLX_OUT` override). The legacy `task eval:perf` and
 `task bench:mlx` names forward to `task eval` with the same options.
 
+## Deterministic cases
+
+Greedy decoding is deterministic on one host, but tiny models (Qwen2.5-0.5B,
+Qwen3-0.6B) often choose between two tokens that are a fraction of a nat
+apart. Another CPU, Metal, CUDA or a llama.cpp upgrade changes the logits by a
+few ULPs and flips those choices. A case whose verdict hinges on such a
+near-tie fails on one host and passes on another, which tells nothing about
+the runtime. Cases are therefore deterministic by construction:
+
+1. **Verify structure first.** Prefer checks the runtime guarantees:
+   `json_schema`, `tool_call` with `validate_schema`, `max_tokens` and
+   `finish_reason`, stop-sequence truncation, no leaked `<think>` tags.
+2. **Ask for an echo when content matters.** If the check needs the model's
+   text, make the prompt state the answer and ask the model to repeat it
+   ("只回复数字 2，不要输出其他内容。", "A cow says moo. What sound does a cow
+   make?", "10 is greater than 3, so the answer is true."). The case still
+   tests the behaviour it is named after (thinking toggles, budgets, stop
+   sequences, boolean schema output) without testing a 0.5B model's
+   arithmetic or trivia.
+3. **Match tolerantly.** Use `echo` (or a regex with optional spacing) instead
+   of `exact`: case, whitespace, punctuation, Markdown, full-width forms,
+   optional restatement and CJK/ASCII variants (`values: [中国, 中华人民共和国,
+   China]`) do not change the verdict. Keep `exact` for values a grammar or
+   schema fixes (`const`, enums) and for case-sensitive instructions
+   (uppercase HELLO uses a regex).
+4. **Leave exact text to same-host baselines.** The committed baseline stores
+   each case's output and its hash; `--compare` on the recording host reports
+   every output change (`output changes N`), so byte-level drift is still
+   visible without making a suite check depend on it.
+
+Measure a case before relying on it: `go run ./script/evalmargin -model
+<gguf> -lib <llama.cpp dir> eval/suites/<suite>.yaml` reruns every text-only
+chat case with logprobs and prints the smallest gap between the chosen token
+and the runner-up. A gap under ~2 nat is a near-tie; it is harmless when both
+tokens pass the check (`"Paris"` vs `" Paris"`, `" colours"` vs `" colors"`)
+and must be designed out when the runner-up would fail it. Thinking-on and
+tool cases are not measured (the runtime withholds logprobs for reasoning and
+tool syntax), and the stop decision after the last visible token is not
+covered, so keep those cases structural.
+
+On 2026-12-29 this rule replaced the known misses `text/en-qa-animal`
+("Baa!": "aa" led "rr" by 0.17 nat), `json/json-bool` (`false` led `true` by
+0.32 nat), `thinking/on-budget-48-add-zh` and the cross-host miss
+`thinking/off-add-zh` (both "1": EOS after the first "1" trails "+" by ~0.4 nat
+on CPU, Metal picks EOS). Measured on linux-amd64 CPU, the rewritten text,
+json and thinking-off prompts have no gap under 1.7 nat whose runner-up would
+fail the check ("只回复数字 2" leads by 16 nat); thinking-on cases cannot be
+measured and rely on the same echo prompt. `script/validate` no longer lists
+any of them as known issues.
+
 ## Hold-out rule
 
 Committed suites are visible regression suites: fix bugs and prompts openly and
@@ -808,12 +859,11 @@ text, json, tools and smoke on `llama-b13368`), `qwen3-0.6b` (thinking,
 `llama-b13368`), and stable-diffusion.cpp (`sdcpp-master-1247-bb5af6a`) for
 `sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
 first recorded on the removed GoInfer engine and re-recorded on llama.cpp
-`b13368` CPU on 2026-12-28: smoke 4/4, text 19/20, json 11/12, tools 20/20,
-thinking 20/20. The two failures (`en-qa-animal` answers "Baa!", `json-bool`
-answers `false`) also failed on GoInfer and are recorded model limits. Three
-thinking cases that pinned GoInfer's exact greedy text were retuned to check
-the behaviour they are named after; the reasons are in comments in
-[`suites/thinking.yaml`](suites/thinking.yaml). See
+`b13368` CPU on 2026-12-28. Text, json and thinking were re-recorded on
+2026-12-29 after the cases were made deterministic (see
+[Deterministic cases](#deterministic-cases)): smoke 4/4, text 20/20, json
+12/12, tools 20/20, thinking 20/20. The reasons for each rewritten case are in
+comments in the suite files. See
 [`eval/suites/README.md`](suites/README.md) for per-suite env variables and
 assets.
 

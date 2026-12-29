@@ -386,6 +386,7 @@ func TestEvalKnownIssues(t *testing.T) {
 		return p
 	}
 	fp := `"fingerprint_warnings":["fingerprint go_version mismatch: baseline go1.27.0, current go1.26.12"]`
+	knownMisses(t, map[string]string{"json-bool": "a documented miss"}, nil)
 	// A known miss that breaches the pass-count gate: known, not a failure.
 	s := &Step{Status: StatusFail, ExitCode: 1}
 	analyzeEval(write(`{"suites":[
@@ -437,7 +438,23 @@ func TestConsoleIsCompact(t *testing.T) {
 	}
 }
 
+// knownMisses installs fixture entries in KnownCaseMisses and
+// KnownCrossHostMisses for one test. The committed lists are empty because the
+// eval cases are deterministic; the triage logic must still work for entries.
+func knownMisses(t *testing.T, cases, crossHost map[string]string) {
+	t.Helper()
+	oldCases, oldCross := KnownCaseMisses, KnownCrossHostMisses
+	t.Cleanup(func() { KnownCaseMisses, KnownCrossHostMisses = oldCases, oldCross })
+	if cases != nil {
+		KnownCaseMisses = cases
+	}
+	if crossHost != nil {
+		KnownCrossHostMisses = crossHost
+	}
+}
+
 func TestEvalBreachNeedsExplanation(t *testing.T) {
+	knownMisses(t, map[string]string{"json-bool": "a documented miss"}, nil)
 	p := filepath.Join(t.TempDir(), "eval.json")
 	// A known miss plus a hard-check breach: the breach is not explained.
 	body := `{"suites":[{"suite":"json","cases":[{"id":"json-bool","status":"fail"}],
@@ -500,6 +517,7 @@ func TestGoTestBuildFailureAndCumulativeStatus(t *testing.T) {
 // baseline is known, host-pinned skipped checks are listed, and the cross-host
 // note from several eval steps folds into one report line.
 func TestEvalCrossHostTriage(t *testing.T) {
+	knownMisses(t, nil, map[string]string{"off-add-zh": "qwen3-0.6b stops after \"1\" on this host"})
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)

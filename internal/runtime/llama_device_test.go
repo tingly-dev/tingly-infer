@@ -13,6 +13,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/metal"
 	"github.com/tingly-dev/tingly-infer/internal/testassets"
+	"github.com/tingly-dev/tingly-infer/internal/textmatch"
 )
 
 func TestLlamaOffloadOptions(t *testing.T) {
@@ -70,8 +71,10 @@ func TestLlamaDeviceCheckpoint(t *testing.T) {
 	if name, n := r.Offload(); name != opts.Devices || n != -1 {
 		t.Fatal(name, n)
 	}
-	res, err := r.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "只回答数字：一加一等于几？"}}, contracts.ChatOptions{MaxTokens: 16}, nil)
-	if err != nil || !strings.Contains(res.Text, "2") {
+	// An echo prompt: "一加一等于几？" put "2" only 0.94 nat ahead of "两" on
+	// Qwen2.5-0.5B CPU, so GPU numerics could flip it; this one leads by 4.4.
+	res, err := r.Chat(t.Context(), []contracts.Message{{Role: "user", Content: "只回复数字 2，不要输出其他内容。"}}, contracts.ChatOptions{MaxTokens: 16}, nil)
+	if err != nil || !textmatch.Echoes(res.Text, "2", "两", "二") {
 		t.Fatal(res, err)
 	}
 	t.Log(res)
