@@ -44,6 +44,12 @@
 | 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |
 
 
+## 2026-12-29 · lazy grammar 在 Mac 上未生效的定位
+
+Mac（#236 之后）`TestLlamaAutoLazyGrammarReliability` 的 6 个非法调用（含 `"units":"kilo"`）与本机强制让原生 grammar 安装失败时（临时注入，未提交）的输出逐字相同，包括 JSON 冒号后的空格，而 llama.cpp grammar 只产生紧凑 JSON。所以 Mac 上 grammar 没有约束这些调用：要么没装上，要么没触发，要么 mask 没生效。这不是设备数值差异：grammar 在 CPU 上按 token 文本工作，数值只能改变模型选哪个合法 token，不能产生违反枚举或范围的受约束调用。`days` 的 1..14 和 `units` 枚举是 grammar 承诺的约束（本机 lazy 10/10 合法），测试没有比 grammar 更严。
+
+本机无法复现 Mac 的原因。新增 `llama` 包的 `TestLazyToolGrammarLive`：用固定文本逐 token 驱动 lazy grammar，不依赖模型生成，分别检查安装、触发前不约束、`<tool_call>` 后激活、`days` 范围与 `units` 枚举，本机 0.7 s 通过，Mac 上会指出失败的那一步。可靠性测试改为先报告 `grammar_failures`；普通提示里模型开始调用工具时（本机 "Name two primary colors." 也会）不再比较文本，但 lazy 运行仍必须成功。
+
 ## 2026-12-29 · 实机测试与 eval 确定性化
 
 起因：Mac（M2 Max，Metal，main `558cfd9`）`task validate` 的 live 测试 `TestQwen3Checkpoint`、`TestRealEmbed`、`TestLlamaAutoLazyGrammarReliability` 失败，eval 有 4 个“已知”未通过。原则见 [评测](.design/eval.md)“确定性用例”。在这台主机（Xeon E5-2698 v4，llama.cpp b13368 CPU）上：
