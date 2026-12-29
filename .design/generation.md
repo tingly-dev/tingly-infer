@@ -252,7 +252,7 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 
 ### 采样器（2026-12-27）
 
-宿主侧采样在自研的 [internal/sampling](../internal/sampling/sampling.go)，取代 GoInfer `decoder` 的采样器（移除 GoInfer 依赖的 B 线）。算法逐步沿用 GoInfer，目的是同一 seed 继续产出同样的 token：纯温度采样是 Philox4x32-10 Gumbel-max（流只取决于 seed、步数与 logits）；带 top-k/top-p/min-p 时在 logit 空间选候选、按（概率降序、id 升序）排序后用 `math/rand` 做累积抽样；top-p 的归一化分母按固定 64 块折叠，结果与核数无关。惩罚只在配置时记录历史，全窗口用增量计数。
+宿主侧采样在自研的 [internal/sampling](../internal/sampling/sampling.go)，取代 GoInfer `decoder` 的采样器（移除 GoInfer 依赖的 B 线）。算法逐步沿用 GoInfer，目的是同一 seed 继续产出同样的 token：纯温度采样是 Philox4x32-10 Gumbel-max（流只取决于 seed、步数与 logits）；带 top-k/top-p/min-p 时在 logit 空间选候选、按（概率降序、id 升序）排序后用 `math/rand` 做累积抽样；top-p 的归一化分母按固定 64 块折叠，结果与核数无关。exp、log、log1p 用 [portable.go](../internal/sampling/portable.go) 而非标准库：`math.Exp` 在 amd64 与 arm64 上是不同的汇编（amd64 还按 CPU 是否有 FMA 分支），`math.Log` 只有 amd64 有汇编，arm64 上编译器会把纯 Go 代码里的 `x*y+z` 融合为 FMA，2026-12-28 在 M2 Max 上 `task validate` 因此出现 logprobs 末位不同（qemu-aarch64 复现：所有开启 logprobs 的 4 组参数失败，只抽 token 的流全部一致）。portable.go 以 `math.FMA`（各架构都正确舍入）复写 amd64 FMA 汇编的 exp，并对 fdlibm 的 log/log1p 每个乘积加显式 `float64()` 防止融合；它与录制主机上的标准库逐位相同（GoInfer 流哈希不变），在 arm64 上也逐位相同，min-p 阈值 `maxL+T·ln(minP)` 同样显式舍入。惩罚只在配置时记录历史，全窗口用增量计数。
 
 两处有意与 GoInfer 不同：单独的 top-p ≥ 1 视为关闭，走纯温度路径（GoInfer 会每步对整个词表排序，并换用另一条随机流，而 OpenAI 客户端常默认发 top_p=1）；整行都被屏蔽为 -Inf 时取 argmax（GoInfer 的过滤路径会从 NaN 概率里返回任意 token）。
 

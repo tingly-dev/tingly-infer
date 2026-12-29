@@ -74,8 +74,8 @@ func gumbelKey(logit, invT float32, h uint32) float32 {
 // or 1, and log1p keeps the large-G end precise.
 func gumbelNoise(h uint32) float32 {
 	w := (float64(h) + 0.5) * (1.0 / 4294967296.0)
-	e := -math.Log1p(-w)
-	return float32(-math.Log(e))
+	e := -plog1p(-w)
+	return float32(-plog(e))
 }
 
 // philox4x32 is Philox4x32-10 (Salmon et al., "Parallel Random Numbers: As

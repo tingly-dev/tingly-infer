@@ -47,8 +47,12 @@ func TestSpeechVoicesDarwin(t *testing.T) {
 // TestSpeechSynthesize renders real audio on a Mac and checks that it is
 // plausible speech: the format is sane, the duration matches a sentence, the
 // waveform is not silent and the WAV header is well formed.
+//
+// AVSpeechSynthesizer renders a sentence in well under a second once its
+// main-thread callbacks are serviced (TestMain runs the tests through Main),
+// so 20 s is a generous bound; a timeout error says how many buffers arrived.
 func TestSpeechSynthesizeDarwin(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	probe, err := NewSpeech(SpeechOptions{})
 	if err != nil {
@@ -59,7 +63,7 @@ func TestSpeechSynthesizeDarwin(t *testing.T) {
 		t.Fatalf("Voices: %v", err)
 	}
 	if len(voices) == 0 {
-		t.Skip("no installed voices")
+		t.Skip("no installed voices; install one in System Settings > Accessibility > Spoken Content")
 	}
 	voice := voices[0]
 	for _, candidate := range voices {
@@ -71,7 +75,7 @@ func TestSpeechSynthesizeDarwin(t *testing.T) {
 	if voice.Identifier == "" {
 		t.Skip("installed voice has no identifier")
 	}
-	engine, err := NewSpeech(SpeechOptions{Voice: voice.Identifier, Rate: 0.5, Timeout: 60 * time.Second})
+	engine, err := NewSpeech(SpeechOptions{Voice: voice.Identifier, Rate: 0.5, Timeout: 20 * time.Second})
 	if err != nil {
 		t.Fatalf("NewSpeech: %v", err)
 	}

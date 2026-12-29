@@ -23,12 +23,13 @@ import (
 	"github.com/tingly-dev/tingly-infer/apple"
 )
 
+// init pins the main goroutine to the process main thread. AVSpeechSynthesizer
+// delivers its buffers and didFinish on the main thread, and Synthesize called
+// there pumps that run loop itself; a LockOSThread inside main would only hold
+// if the goroutine had not yet moved off the main thread.
+func init() { runtime.LockOSThread() }
+
 func main() {
-	// AVSpeechSynthesizer delivers its buffers to a run loop. Keeping the
-	// process on the main OS thread makes the CLI the reference environment
-	// for a Mac validation run.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	text := flag.String("text", "", "text to synthesize")
 	textFile := flag.String("text-file", "", "read the text from this file instead of -text")

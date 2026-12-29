@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -76,16 +77,31 @@ func (f *evalFakeServer) setReject(reject bool) {
 
 func invokeEval(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	var out bytes.Buffer
+	code, out, msg, stderr := invokeEvalStderr(t, args...)
+	if stderr != "" {
+		t.Logf("eval stderr:\n%s", stderr)
+	}
+	return code, out, msg
+}
+
+// invokeEvalStderr runs eval with its stderr captured, so the human table that
+// --json - moves to stderr (including the fake server's deliberate FAIL
+// lines) is returned instead of printed into the package's test output.
+func invokeEvalStderr(t *testing.T, args ...string) (int, string, string, string) {
+	t.Helper()
+	var out, stderr bytes.Buffer
+	old := evalStderr
+	evalStderr = &stderr
+	defer func() { evalStderr = old }()
 	err := runEval(args, &out)
 	if err == nil {
-		return 0, out.String(), ""
+		return 0, out.String(), "", stderr.String()
 	}
 	var ee *evalExitError
 	if !errors.As(err, &ee) {
 		t.Fatalf("runEval returned unexpected error type %T: %v", err, err)
 	}
-	return ee.code, out.String(), ee.msg
+	return ee.code, out.String(), ee.msg, stderr.String()
 }
 
 const evalTestSuite = `
@@ -590,10 +606,14 @@ cases:
 	if err := os.WriteFile(basePath, []byte(modified), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, out, msg = invokeEval(t, "--suite", suitePath, "--model", "served", "--http", srv.URL,
+	code, out, msg, stderr := invokeEvalStderr(t, "--suite", suitePath, "--model", "served", "--http", srv.URL,
 		"--baseline", basePath, "--verbose", "--json", "-")
 	if code != 0 {
 		t.Fatalf("verbose compare --json -: code %d msg %q out %s", code, msg, out)
+	}
+	// The table, with the fake server's deliberate miss, is on stderr.
+	if !strings.Contains(stderr, "FAIL second") {
+		t.Errorf("stderr lacks the table:\n%s", stderr)
 	}
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("verbose compare stdout is not pure JSON: %v\n%s", err, out)
@@ -1210,12 +1230,27 @@ func TestEvalCLIUnifiedPerfDryRun(t *testing.T) {
 	}
 }
 
-func TestEvalCLIUnifiedMLXUnavailableOnLinux(t *testing.T) {
+// TestEvalCLIUnifiedMLXUnavailable checks that --engine mlx without a usable
+// runtime or model exits 3 (unavailable) with a reason. Off macOS arm64 the
+// reason is the platform; on macOS arm64 the isolated, offline HF cache holds
+// no MLX model, so the reason is the missing runtime (no lib/mlx in this
+// checkout) or the missing model.
+func TestEvalCLIUnifiedMLXUnavailable(t *testing.T) {
 	isolateEvalEnv(t)
 	t.Setenv("MLX_LIB", "")
 	code, _, msg := invokeEval(t, "--engine", "mlx", "--suite", "none", "--dry-run", "--pull=false")
-	if code != 3 || !strings.Contains(msg, "macOS arm64") {
-		t.Fatalf("mlx on linux: code %d msg %q", code, msg)
+	if code != 3 {
+		t.Fatalf("mlx unavailable: code %d msg %q", code, msg)
+	}
+	host := goruntime.GOOS + "/" + goruntime.GOARCH
+	if host != "darwin/arm64" {
+		if !strings.Contains(msg, "macOS arm64") {
+			t.Fatalf("mlx on %s: msg %q", host, msg)
+		}
+		return
+	}
+	if !strings.Contains(msg, "MLX runtime is not installed") && !strings.Contains(msg, "is not available locally") {
+		t.Fatalf("mlx on darwin/arm64 with an empty offline cache: msg %q", msg)
 	}
 }
 

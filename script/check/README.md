@@ -26,7 +26,7 @@ inside the repository (it walks up to the directory holding `go.mod` and
 | `tidy` | `go mod tidy -diff` (must print nothing) | yes | — |
 | `docs` | `CGO_ENABLED=0 go test -count=1 ./script/docs` — links, task names, design index | yes | — |
 | `vet` | `CGO_ENABLED=0 go vet ./...` and `go vet -tags mlxspike ./...` | yes | — |
-| `cross` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/...` and `go vet ./...` (plus `-tags mlxspike`). Cheap non-Unix compile guard: files tagged `!unix` are invisible to the host `vet`/`test` steps. Windows-only; the full four-target matrix stays in `build` (js/plan9/wasip1 are not supported by the purego dependency). | yes | — |
+| `cross` | `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/... ./script/...` and `go vet ./...` (plus `-tags mlxspike`). Then `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...`, which type-checks darwin-only files with their tests (an mlx test import cycle once passed Linux CI this way). Cheap cross-platform compile guard: files tagged `!unix` or `darwin` are invisible to the host `vet`/`test` steps. The full four-target matrix stays in `build` (js/plan9/wasip1 are not supported by the purego dependency). | yes | — |
 | `test` | `CGO_ENABLED=0 go test -count=1 ./...` | yes | — |
 | `eval` | `go run ./cmd/tingly-infer eval --suite smoke --model <default>` against the local model (`TINGLY_EVAL_MODEL`, `TINGLY_QWEN`, or `qwen2.5-0.5b`). Takes about 7 s with cached weights; reports SKIP when no local model is available. | yes (SKIP without weights) | local model weights |
 | `race` | `CGO_ENABLED=1 go test -race -count=1 ./internal/runtime ./internal/observe ./internal/cache` | no (slow) | a C toolchain (`go env CC` must exist) |
@@ -85,7 +85,7 @@ Path-to-check mapping:
 - Go files map to their package; other files under a package subtree
   (embedded assets, `testdata`) map to the nearest owning package (never the
   root package). Those packages get `fmt` (changed files only), `tidy`, `vet`
-  (host and `-tags mlxspike`), `cross` (windows/amd64 vet, both tags) and
+  (host and `-tags mlxspike`), `cross` (windows/amd64 vet, both tags, and darwin/arm64 vet) and
   `test`. Shared fixtures/source-as-fixture also add their consumer packages:
   `internal/evalreport/testdata` adds `./cmd/tingly-infer`, and
   `internal/llamapack` adds `./script/llamaupgrade`. Reverse dependencies are
@@ -171,7 +171,7 @@ its `test` job; each step calls a subcommand above:
 | Module tidiness | `go run ./script/check tidy` |
 | Documentation | `go run ./script/check docs` |
 | Vet | `go run ./script/check vet` |
-| Cross-build (windows/amd64) | `go run ./script/check cross` |
+| Cross-build (windows/amd64, darwin/arm64 vet) | `go run ./script/check cross` |
 | Tests | `go run ./script/check test` |
 
 The release jobs keep their CI-only steps (artifact upload, GHCR login,

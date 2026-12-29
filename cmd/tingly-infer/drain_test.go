@@ -10,12 +10,59 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tingly-dev/tingly-infer"
+	applog "github.com/tingly-dev/tingly-infer/internal/log"
 )
+
+// lockedBuffer is a string buffer safe for the logger and the test to share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.WriteString(string(p))
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog routes the process logger into a buffer for one test, so an
+// expected error path (a forced exit) is asserted instead of printed as
+// error-level noise in the check output.
+func captureLog(t *testing.T) *lockedBuffer {
+	t.Helper()
+	buf := &lockedBuffer{}
+	l, err := applog.New(buf, "text", "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := applog.Default()
+	applog.SetDefault(l)
+	t.Cleanup(func() { applog.SetDefault(old) })
+	return buf
+}
+
+// wantForcedExitLog asserts the forced-exit path logged both error events.
+func wantForcedExitLog(t *testing.T, logs *lockedBuffer, grace string) {
+	t.Helper()
+	got := logs.String()
+	for _, want := range []string{"msg=drain_grace_exceeded grace=" + grace, "msg=forced_exit"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %q:\n%s", want, got)
+		}
+	}
+}
 
 func authorized(t *testing.T, client *http.Client, method, url, key string) *http.Request {
 	t.Helper()
@@ -314,6 +361,7 @@ func TestServeDrainSignalForcesExit(t *testing.T) {
 		close(started)
 		<-r.Context().Done()
 	})
+	logs := captureLog(t)
 	terminated := make(chan int, 1)
 	exitCode := make(chan int, 1)
 	base, signals, result := serveTest(t, next, 100*time.Millisecond,
@@ -347,6 +395,7 @@ func TestServeDrainSignalForcesExit(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("forced shutdown returned nil")
 	}
+	wantForcedExitLog(t, logs, "100ms")
 }
 
 func TestDrainAbortCountsOnce(t *testing.T) {
@@ -371,6 +420,7 @@ func TestDrainAbortCountsOnce(t *testing.T) {
 }
 
 func TestServeDrainZeroGraceForces(t *testing.T) {
+	logs := captureLog(t)
 	exitCode := make(chan int, 1)
 	_, signals, result := serveTest(t, http.NotFoundHandler(), 0,
 		func() error { t.Error("zero grace must not take the graceful path"); return nil },
@@ -387,6 +437,7 @@ func TestServeDrainZeroGraceForces(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("zero grace returned nil")
 	}
+	wantForcedExitLog(t, logs, "0s")
 }
 
 func TestDrainRejectsNewWorkAfterBegin(t *testing.T) {

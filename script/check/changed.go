@@ -645,7 +645,7 @@ func scopedChecks(registry []*check, sc scope) []*check {
 			},
 			&check{
 				name:        "cross",
-				description: "windows/amd64 vet (and -tags mlxspike) on the affected packages",
+				description: "windows/amd64 vet (and -tags mlxspike) and darwin/arm64 vet on the affected packages",
 				fast:        true,
 				run: func(c *context) error {
 					if err := c.noArgs(); err != nil {
@@ -657,6 +657,10 @@ func scopedChecks(registry []*check, sc scope) []*check {
 					}
 					if _, err := c.exec(env, "go", append([]string{"vet", "-tags", "mlxspike"}, packages...)...); err != nil {
 						return fmt.Errorf("windows/amd64 mlxspike vet: %w", err)
+					}
+					darwin := []string{"CGO_ENABLED=0", "GOOS=darwin", "GOARCH=arm64"}
+					if _, err := c.exec(darwin, "go", append([]string{"vet"}, packages...)...); err != nil {
+						return fmt.Errorf("darwin/arm64 vet: %w", err)
 					}
 					return nil
 				},

@@ -113,3 +113,10 @@ func NewNativeSpeech(opts NativeSpeechOptions) (*NativeSpeech, error) {
 func NewNativeSpeechWithSynthesizer(syn NativeSynthesizer, opts NativeSpeechOptions) (*NativeSpeech, error) {
 	return apple.NewSpeechWithSynthesizer(syn, opts)
 }
+
+// NativeMain runs fn and, on macOS when called from the main thread, services
+// the main run loop until fn returns. AVSpeechSynthesizer delivers audio and
+// completion on the main thread, so a program that calls NativeSpeech from
+// other goroutines runs its entry point through NativeMain (with
+// runtime.LockOSThread in an init function); see apple.Main.
+func NativeMain(fn func() int) int { return apple.Main(fn) }
