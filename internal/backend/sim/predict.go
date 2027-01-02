@@ -46,6 +46,7 @@ func Predict(spec model.Spec, cfg Config, prompt, output int) (Prediction, error
 	if err != nil {
 		return Prediction{}, err
 	}
+	cfg.SplitMode = appliedSplit(cfg.SplitMode, devices)
 	e := newEngine(spec, cfg, devices, cpu, topo)
 	segs := e.adjusted()
 	p := Prediction{Devices: e.ids, Load: loadTime(cfg.FileBytes, e.segs, topo, len(devices))}

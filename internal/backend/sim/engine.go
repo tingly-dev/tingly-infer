@@ -26,6 +26,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/generation"
 	"github.com/tingly-dev/tingly-infer/internal/memory"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	"github.com/tingly-dev/tingly-infer/internal/sampling"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
@@ -237,6 +238,7 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.SplitMode = appliedSplit(cfg.SplitMode, devices)
 	e := newEngine(spec, cfg, devices, cpu, topo)
 	e.batch.e = e
 
@@ -302,13 +304,14 @@ func Load(spec model.Spec, cfg Config) (*backend.Engine, error) {
 	chat.Decode = e.decode
 	closed := false
 	return &backend.Engine{
-		Chat:     chat,
-		Backend:  Backend,
-		Device:   strings.Join(cfg.Devices, ","),
-		Resident: len(devices) > 0,
-		Account:  e.account,
-		Memory:   mem,
-		NewState: func() cache.State { return &State{account: e.account, kvBytes: uint64(e.work.kv)} },
+		Chat:      chat,
+		Backend:   Backend,
+		Device:    strings.Join(cfg.Devices, ","),
+		SplitMode: cfg.SplitMode,
+		Resident:  len(devices) > 0,
+		Account:   e.account,
+		Memory:    mem,
+		NewState:  func() cache.State { return &State{account: e.account, kvBytes: uint64(e.work.kv)} },
 		Close: func() error {
 			if !closed {
 				closed = true
@@ -478,6 +481,22 @@ func parallelize(group []segment, syncs float64, links []vdevice.LinkState) {
 		group[i].syncBW, group[i].syncLt = bw, lt
 		group[i].syncCopies, group[i].syncOverhead = copies, over
 	}
+}
+
+// appliedSplit mirrors llama.cpp: the row split needs a backend split
+// buffer (ggml_backend_split_buffer_type), which only SYCL devices have.
+// A row request on any other backend falls back to layer, as the planner and
+// the llama backend do, instead of asking for an unsupported buffer.
+func appliedSplit(mode string, devices []vdevice.DeviceState) string {
+	if len(devices) < 2 || mode != "row" {
+		return mode
+	}
+	for _, d := range devices {
+		if !placement.RowSupported(d.Backend) {
+			return "layer"
+		}
+	}
+	return mode
 }
 
 // layout is the pipeline of a placement: segments, with a row or tensor

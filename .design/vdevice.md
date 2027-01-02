@@ -192,7 +192,7 @@ profile 是普通场景文件，以 `embed` 打包在公开包里；用户可以
 - **解码一步（批大小 b，各序列当前长度 L_j）**：
   `t_s = max( (W_s + Σ_j KV_s(L_j)) / B_s ,  b·F_s / C_s )`
   - layer 切分：`t = Σ_s t_s + (段数−1) × (b·hidden·act_bytes / link_bw + link_lat)`
-  - tensor 切分：`t = max_s t_s + 层数 × 2 × (copies × (b·act_bytes / link_bw + link_lat) + sync_overhead)`；row 每层 4 次归约。`copies`/`sync_overhead` 按链路种类取 **[推断]**：PCIe（含未列出的设备对）上消费级卡没有 P2P，每次归约经主机内存中转两次并同步流，取 2 次、30 µs；NVLink 与同一内存点对点，取 1 次、4 µs。结果：7B 级单流解码 tensor 相对 layer 在 PCIe 上约 1.1×，在 NVLink 上约 1.8×；32B 级 PCIe 约 1.4×，NVLink 约 1.9×（`TestTensorSplitCost`），与 `ChooseSplit`“PCIe 上用 layer”一致。修正前每次归约只算一次 10 µs 拷贝，PCIe 与 NVLink 都是 1.7–1.9×（multi-gpu-results §4.2）。
+  - tensor 切分：`t = max_s t_s + 层数 × 2 × (copies × (b·act_bytes / link_bw + link_lat) + sync_overhead)`；row 每层 4 次归约（row 只在 SYCL 设备上生效，运行时对 CUDA 等后端先回退 layer 并记录原因）。`copies`/`sync_overhead` 按链路种类取 **[推断]**：PCIe（含未列出的设备对）上消费级卡没有 P2P，每次归约经主机内存中转两次并同步流，取 2 次、30 µs；NVLink 与同一内存点对点，取 1 次、4 µs。结果：7B 级单流解码 tensor 相对 layer 在 PCIe 上约 1.1×，在 NVLink 上约 1.8×；32B 级 PCIe 约 1.4×，NVLink 约 1.9×（`TestTensorSplitCost`），与 `ChooseSplit`“PCIe 上用 layer”一致。修正前每次归约只算一次 10 µs 拷贝，PCIe 与 NVLink 都是 1.7–1.9×（multi-gpu-results §4.2）。
   - 这直接产生“低并发时多卡反而更慢”“慢卡/慢链路在关键路径”这类行为。
 - **预填充一块（n 个 token，起始位置 p）**：`t_s = max( W_s / B_s , (n·F_s + attn(n, p)) / C_s )`，`attn` 按层数 × 头 × 头维 × n × (p + n/2) 计算二次项；分块大小遵循真实的 `BatchTokens`。
 - **加载**：`Σ 段字节 / min(disk, loadBandwidth) + 每设备初始化常数`；冷启动、驱逐后重载的耗时因此与模型大小成正比，`keepAlive` 与 `maxLoaded` 的取舍可以被测出来。
@@ -299,7 +299,7 @@ synctest.Test(t, func(t *testing.T) {
 
 ### 9.3 evalperf
 
-- **V4**：`tingly-infer vdevice predict <ref> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,…|all|cpu] [-split-mode layer|row|tensor] [-split 3,1] [-offload-layers N] [-cpu-experts -1|N] [-kv-placement host] [-context N] [-prompt N] [-tokens N]` 只读 GGUF 头（不需要分词器、不哈希权重，稀疏的“仅头部”大模型文件也能用），按服务时同一套估算（`runtime.SimConfig`：每卡份额含权重、KV、workspace，主机字节、专家与主机 KV）检查显存与主机内存是否放得下（放不下时打印 `fit NO` 与缺口，时序照常给出并注明“假设已加载”），并不加载、不分配地计算一次请求的加载时间、TTFT、解码速度与总时长（`sim.Predict`，当前生效的故障计入），用来快速比较放置、切分方式与机器，例如 `4x-mac-studio-tb5` 上 1/2/4 台 Mac 的层流水线（单请求只多出每 token 一次 TB 跳转，不会更快），或 NVLink 3090 上 layer/row/tensor。
+- **V4**：`tingly-infer vdevice predict <ref> -model m.gguf [-devices CUDA0,CUDA1|node/NAME,…|all|cpu] [-split-mode layer|row|tensor] [-split 3,1] [-offload-layers N] [-cpu-experts -1|N] [-kv-placement host] [-context N] [-prompt N] [-tokens N]` 只读 GGUF 头（不需要分词器、不哈希权重，稀疏的“仅头部”大模型文件也能用），按服务时同一套估算（`runtime.SimConfig`：每卡份额含权重、KV、workspace，主机字节、专家与主机 KV）检查显存与主机内存是否放得下（放不下时打印 `fit NO` 与缺口，时序照常给出并注明“假设已加载”），并不加载、不分配地计算一次请求的加载时间、TTFT、解码速度与总时长（`sim.Predict`，当前生效的故障计入），用来快速比较放置、切分方式与机器，例如 `4x-mac-studio-tb5` 上 1/2/4 台 Mac 的层流水线（单请求只多出每 token 一次 TB 跳转，不会更快），或 NVLink 3090 上 layer/tensor（row 只在 SYCL 设备上生效，CUDA 上请求会回退 layer 并在输出中注明）。
 - **V3 已实现** `tingly-infer eval-perf -vdevice <ref>`：引擎为 `sim`（`Fingerprint.Engine = "sim"`、`EngineVersion = "vdevice:<场景>"`、`config.simulated = true`），子进程（冷启动探测）同样在模拟硬件上运行，并行时开合批。得到的是“如果在这台机器上”的**预测表**（TTFT、tok/s、加载时间），用于比较放置与硬件，不是性能结论。
 - `-compare` 拒绝真/模拟混比（一方引擎是 `sim` 另一方不是时直接报错，在测量之前）。
 

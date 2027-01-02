@@ -27,9 +27,21 @@ func TestChooseSplit(t *testing.T) {
 	if k, r := ChooseSplit(mixed, SplitAuto, nv, ""); k != SplitLayer || !strings.Contains(r, "dissimilar") {
 		t.Fatal(k, r)
 	}
-	// Row needs a split buffer: Vulkan falls back to layer.
+	// Row needs a backend split buffer (SYCL only): CUDA and Vulkan fall
+	// back to layer with a reason instead of failing at model load.
+	if k, r := ChooseSplit(cuda, SplitRow, nv, ""); k != SplitLayer || !strings.Contains(r, "SYCL") {
+		t.Fatal(k, r)
+	}
 	vk := []Room{{Name: "Vulkan0", Backend: "Vulkan", FreeMiB: 8000}, {Name: "Vulkan1", Backend: "Vulkan", FreeMiB: 8000}}
-	if k, r := ChooseSplit(vk, SplitRow, nil, ""); k != SplitLayer || r == "" {
+	if k, r := ChooseSplit(vk, SplitRow, nil, ""); k != SplitLayer || !strings.Contains(r, "SYCL") {
+		t.Fatal(k, r)
+	}
+	sycl := []Room{{Name: "SYCL0", Backend: "SYCL", FreeMiB: 8000}, {Name: "SYCL1", Backend: "SYCL", FreeMiB: 8000}}
+	if k, r := ChooseSplit(sycl, SplitRow, nil, ""); k != SplitRow || r != "" {
+		t.Fatal(k, r)
+	}
+	mixedBackend := []Room{sycl[0], {Name: "CUDA0", Backend: "CUDA", FreeMiB: 8000}}
+	if k, r := ChooseSplit(mixedBackend, SplitRow, nil, ""); k != SplitLayer || !strings.Contains(r, "one backend") {
 		t.Fatal(k, r)
 	}
 	if k, _ := ChooseSplit(vk, SplitTensor, nil, ""); k != SplitTensor {
@@ -80,7 +92,7 @@ func TestExactDemandSplitMode(t *testing.T) {
 	d.LayerMiB = 8*1500 + 500
 	rooms := []Room{{Name: "CUDA0", Backend: "CUDA", Description: "RTX 3090", FreeMiB: 9000}, {Name: "CUDA1", Backend: "CUDA", Description: "RTX 3090", FreeMiB: 9000}}
 	nv := []Link{{A: "CUDA0", B: "CUDA1", Kind: LinkNVLink}}
-	for mode, want := range map[string]string{"": SplitLayer, SplitAuto: SplitTensor, SplitRow: SplitRow} {
+	for mode, want := range map[string]string{"": SplitLayer, SplitAuto: SplitTensor} {
 		p, err := Plan(rooms, d, Policy{SplitMode: mode, Links: nv})
 		if err != nil || p.Level != LevelMultiDevice || p.Partition.Kind != want {
 			t.Fatalf("%q: %+v %v", mode, p, err)
@@ -89,9 +101,23 @@ func TestExactDemandSplitMode(t *testing.T) {
 			t.Fatalf("%q shares %v", mode, p.Shares)
 		}
 	}
+	// Row on CUDA falls back to layer with a reason; SYCL honours it with
+	// proportional shares.
+	p, err := Plan(rooms, d, Policy{SplitMode: SplitRow, Links: nv})
+	if err != nil || p.Level != LevelMultiDevice || p.Partition.Kind != SplitLayer || !strings.Contains(p.Reason, "SYCL") {
+		t.Fatalf("row on CUDA: %+v %v", p, err)
+	}
+	sycl := []Room{{Name: "SYCL0", Backend: "SYCL", Description: "some card", FreeMiB: 9000}, {Name: "SYCL1", Backend: "SYCL", Description: "some card", FreeMiB: 9000}}
+	p, err = Plan(sycl, d, Policy{SplitMode: SplitRow})
+	if err != nil || p.Level != LevelMultiDevice || p.Partition.Kind != SplitRow || p.Reason != "" {
+		t.Fatalf("row on SYCL: %+v %v", p, err)
+	}
+	if p.Shares[0] > 9000 || p.Shares[1] > 9000 || p.Shares[0]+p.Shares[1] < d.LayerMiB+d.KVMiB {
+		t.Fatalf("row shares %v", p.Shares)
+	}
 	// Exact partial offload keeps layer under auto.
 	rooms[0].FreeMiB, rooms[1].FreeMiB = 4000, 4000
-	p, err := Plan(rooms, d, Policy{SplitMode: SplitAuto, Links: nv})
+	p, err = Plan(rooms, d, Policy{SplitMode: SplitAuto, Links: nv})
 	if err != nil || p.Level != LevelOffload || p.Partition.Kind != SplitLayer {
 		t.Fatalf("%+v %v", p, err)
 	}

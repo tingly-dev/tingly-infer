@@ -79,7 +79,7 @@
 - **显存与计算**：权重和 KV 都约 1/N；所有设备同时工作，单流解码可接近 N 倍提速（受同步开销和最慢设备约束）。
 - **何时占优**：S1 同型号卡、NVLink 或 PCIe 直连；S2 中 TB5 RDMA 这类低延迟链路；需要单流低延迟的交互场景。
 - **失败模式**：异构卡时每层等最慢的卡；普通以太网/TCP 上同步延迟吃掉收益；all-reduce 顺序带来的浮点不确定性会让输出与单卡不逐字一致；对 KV 头数、矩阵维度有整除约束。
-- **叫法**：llama.cpp `--split-mode row`（以及新的 tensor 模式，见[引擎能力](multi-device-engines.md#llamacpp-b13368核对本仓库固定的上游头文件-llamaheaders)）；vLLM `tensor_parallel_size`；MLX 分布式 tensor parallel（mlx-lm `shard`）；exo 1.x 张量并行。
+- **叫法**：llama.cpp `--split-mode row`（row 的 split buffer 上游只在 SYCL/Hexagon 实现，CUDA 不支持；以及新的 tensor 模式，见[引擎能力](multi-device-engines.md#llamacpp-b13368核对本仓库固定的上游头文件-llamaheaders)）；vLLM `tensor_parallel_size`；MLX 分布式 tensor parallel（mlx-lm `shard`）；exo 1.x 张量并行。
 
 ### 2.4 专家放置与专家并行（MoE）
 

@@ -17,7 +17,7 @@
   |---|---|---|---|---|
   | `mac-metal` | metal | metal | Metal 冒烟（`TestAutoMetalPrefix`）、MLX 拉取/`mlx:check`/MLX 测试/MLX 基准，serve `-offload-layers -2` | `mac-m2max-32g`，calibrate `-device MTL0` |
   | `linux-cpu` | cpu | llama | — | `cpu-laptop-16g` |
-  | `linux-cuda` | cuda | llama（`--profile cuda`） | ≥2 卡：layer/row/tensor 切分、`plan -split-mode auto`；≥1 卡：KV 放主机内存、部分卸载（12 层） | `rtx4060-8g-32g`，calibrate `-device CUDA0` |
+  | `linux-cuda` | cuda | llama（`--profile cuda`） | ≥2 卡：layer/tensor 切分与 row 请求回退 layer（row 仅 SYCL）、`plan -split-mode auto`；≥1 卡：KV 放主机内存、部分卸载（12 层） | `rtx4060-8g-32g`，calibrate `-device CUDA0` |
   | `linux-vulkan` | amd（Vulkan 构建） | llama（`--profile amd`） | 同 linux-cuda | 无对应内置 profile，predict/calibrate 记为 skip |
   | `windows-cpu` / `windows-cuda` | cpu / cuda | llama | windows-cuda 同 linux-cuda | 同 linux |
   | `vdevice` | —（`-lib none`） | — | 在 `2x-rtx4090-pcie4` 上跑 serve 和全部多卡切分，`eval-perf -vdevice`，对四个内置 profile 做 predict | `2x-rtx4090-pcie4` |
@@ -101,4 +101,4 @@
 - `go test ./script/validate`：用假的主机、命令执行和服务跑 darwin/arm64 的完整流程，断言 mac-metal 的步骤、metal eval、MLX 拉取、calibrate 的 `-device MTL0`、serve 的 `-offload-layers -2`、通过率和 tok/s 汇总以及 Markdown 内容；另外覆盖：某步失败后继续执行并记录尾部输出、`--quick`/`--fetch=false`、CUDA 双卡的切分参数、单卡跳过切分、预设探测表、用例全部跳过时整步记为 skip、placement 压缩、子进程环境清理。
 - `--run` 与逐测试摘录：`TestLiveTestRun` 断言调用参数、图像测试的单独进程和无匹配时的意外跳过；`TestFailExcerptPerTest` 断言一个刷出 31 行日志的失败测试之后，另一个进程里失败测试的断言行仍在摘录里。实机（2026-12-29，这台 Linux）：`task validate STEPS=live-test RUN='TestActivations|TestLlamaAutoLazyGrammarReliability|TestRealImagePreloadWarmup'` 结果 PASS，2 pass、1 skip（这台机器没有 MLX 库，所以 `TestActivations` 跳过），用时 1m52s。
 - live 测试分两个进程跑：主进程加 `-skip TestRealImage`，然后单独跑 `-run TestRealImage ./internal/runtime`。原因是，#228 之后本机装有 sd.cpp 运行库和 sd-turbo 时，进程内的图像测试会在已经加载了 llama.cpp ggml 的同一个测试进程里再加载 sd.cpp 的 ggml，被 ggml 冲突保护拒绝；这几个测试单独运行时都能通过（约 155 秒）。`task live:test` 也按同样方式拆分。
-- 实机（2026-12-28，这台 Linux）：不设环境变量运行 `task validate`，自动选择 linux-cpu，结果 PASS，16 pass、11 skip（多卡项和 MLX 在这个预设下不适用）。eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8；解码 54.5 tok/s；calibrate 与 predict 都通过。`task validate PROFILE=vdevice` 结果 PASS，13 pass、14 skip：serve 和六项多卡切分都在 `2x-rtx4090-pcie4` 上通过，predict 四个 profile 分别为 1022.8、278.9、410.1、51.3 tok/s。
+- 实机（2026-12-28，这台 Linux）：不设环境变量运行 `task validate`，自动选择 linux-cpu，结果 PASS，16 pass、11 skip（多卡项和 MLX 在这个预设下不适用）。eval 通过率：smoke 4/4、tools 20/20、text 19/20、json 11/12、thinking 19/20、image 8/8；解码 54.5 tok/s；calibrate 与 predict 都通过。`task validate PROFILE=vdevice` 结果 PASS，13 pass、14 skip：serve 和六项多卡切分都在 `2x-rtx4090-pcie4` 上通过（row 项在 CUDA 上应能正常加载，报告的 placement 文本显示 split layer），predict 四个 profile 分别为 1022.8、278.9、410.1、51.3 tok/s。

@@ -359,7 +359,7 @@ git pull && task validate
 |---|---|
 | `mac-metal` | Apple Silicon：Metal 冒烟、Metal eval、MLX 检查/测试/基准 |
 | `linux-cpu`、`windows-cpu` | CPU 构建与 eval |
-| `linux-cuda`、`windows-cuda` | CUDA 构建；两张及以上 GPU 时另测 layer/row/tensor 切分、自动切分计划、KV 放主机内存、部分卸载 |
+| `linux-cuda`、`windows-cuda` | CUDA 构建；两张及以上 GPU 时另测 layer/tensor 切分（row 仅 SYCL，CUDA 上回退 layer）、自动切分计划、KV 放主机内存、部分卸载 |
 | `linux-vulkan` | AMD 等 Vulkan GPU（llama.cpp 的 `amd` 构建），同样的 GPU 检查 |
 | `vdevice` | 只用模拟硬件：在 vdevice profile 上跑服务、多卡切分与预测 |
 

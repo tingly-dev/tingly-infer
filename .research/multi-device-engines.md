@@ -8,7 +8,7 @@
 
 | 能力 | 头文件中的依据 | 结论 |
 |---|---|---|
-| 切分模式 | `enum llama_split_mode`：`NONE`、`LAYER`、`ROW`（注释：“use tensor parallelism if supported”）、`TENSOR = 3` | **[已核]** 存在独立的 tensor 模式；`ggml_backend_dev_type` 还新增了 `META`：“wrapping multiple other devices for tensor parallelism”。按 b13368 源码（`src/llama.cpp` `llama_prepare_model_devices`、`src/llama-model.cpp`）：tensor 把 `devices` 包成一个 meta 设备，`tensor_split` 决定各卡切片；`llm_arch_supports_sm_tensor` 拒绝 47 个架构，`prism.hadamard` 折叠权重也被拒绝；row 只在后端导出 `ggml_backend_split_buffer_type`（CUDA、SYCL）时生效，否则等同 layer；`main_gpu` 只在 `NONE` 时选单卡。各后端上 meta 设备的成熟度与吞吐未测 |
+| 切分模式 | `enum llama_split_mode`：`NONE`、`LAYER`、`ROW`（注释：“use tensor parallelism if supported”）、`TENSOR = 3` | **[已核]** 存在独立的 tensor 模式；`ggml_backend_dev_type` 还新增了 `META`：“wrapping multiple other devices for tensor parallelism”。按 b13368 源码（`src/llama.cpp` `llama_prepare_model_devices`、`src/llama-model.cpp`）：tensor 把 `devices` 包成一个 meta 设备，`tensor_split` 决定各卡切片；`llm_arch_supports_sm_tensor` 拒绝 47 个架构，`prism.hadamard` 折叠权重也被拒绝；row 需要后端导出 `ggml_backend_split_buffer_type`：上游只在 SYCL 与 Hexagon 实现，CUDA、Vulkan、Metal 都没有，`llama-model.cpp` 的 `make_gpu_buft_list` 在后端缺少 split buffer 时直接抛 `does not support split buffers`（不是静默按层切）；`main_gpu` 只在 `NONE` 时选单卡。各后端上 meta 设备的成熟度与吞吐未测 |
 | 设备与比例 | `llama_model_params.devices`、`main_gpu`、`tensor_split`（按 `llama_max_devices()`） | **[已核]** |
 | 逐张量放置 | `tensor_buft_overrides`（`pattern` → `buft`），`llama_max_tensor_buft_overrides()` | **[已核]** 专家下放 CPU、组件级放置的底层机制 |
 | KV 位置 | `llama_context_params.offload_kqv`（“including the KV cache”）、`op_offload`、`kv_unified`、`swa_full` | **[已核]** KV 可留主机 |
@@ -22,7 +22,7 @@
 ## Infer 当前绑定与运行时
 
 - **已暴露 [已核]**：`ModelParams` 的 `NGpuLayers`、`MainGPU`、`SplitMode`（生成代码含 `SplitModeTensor` 常量）、`Devices`、`TensorSplit`；`ContextParams` 的 `OffloadKQV`、`OpOffload`、`KVUnified`、`SWAFull`；`StateSeqGetData/SetData`。
-- **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer、row 或 tensor（`SplitModeTensor`）、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.SplitMode` 接受 layer/row/tensor/auto（auto 由自动选卡按规则解析）；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
+- **运行时实际使用 [已核]**：`applyOwnPlacement` 单卡 `SplitModeNone`、多卡 layer、tensor 或 SYCL 上的 row（`SplitModeTensor`；其他后端的 row 回退 layer）、`MainGPU=0`（[own.go](../internal/backend/llamacpp/own.go)）；`CPUOptions.SplitMode` 接受 layer/row/tensor/auto（auto 由自动选卡按规则解析）；`OffloadKQV` 随卸载打开；拒绝跨后端、排除 RPC（[devices.go](../internal/backend/llamacpp/devices.go)）。
 - **自动放置 [已核]**：共享规划器 [internal/placement](../internal/placement/placement.go)（#187）服务 Manager、`tingly-infer plan` 与 `setup.Plan`：对 `OffloadLayers` 为 -1 或正数且未指定设备的实例，按 单卡 → 同后端多卡 → 专家档（#197）→ 部分卸载 → CPU 搜索，10% 余量、账本取小、副本避让，可驱逐时先驱逐、否则降档；需求按 GGUF 张量表逐层计算（#193）。单个 GGUF 的 `runtime.Open` 也走同一规划器（#203）。即[设计文档 §3.9](../.design/multi-gpu.md#39-自动规划的默认搜索)第 1–5 步；第 6 步多节点未做。
 - **已暴露（P1 设备账本）**：`ggml_backend_dev_get_props` → `llama.Device.BusID`（设备 `device_id`），用于稳定设备 ID 与 CUDA/Vulkan 去重；CUDA/Vulkan 是否真正填写待实卡确认 **[推断]**。
 - **已接 [已核]**：`tensor_buft_overrides`（`ModelParams.TensorOverrides`，CPU 专家与通用 `-ot`）。
@@ -46,7 +46,7 @@
 | 单设备 | ✓（自动选卡） | ✓ | ✓ |
 | 部分卸载（层） | ✓ 手动 + 自动降级（#187），未实卡验收 | ✗（统一内存，无意义） | ✓ |
 | 节点内层切分 | ✓ 手动 + 自动，未实卡验收 | ✗ 单机单设备 | ✓ |
-| 节点内张量并行 | ◐ row/tensor 可配、auto 规则选 tensor（#194），未实卡验收 | ✗ | ✓（代价常数未校准） |
+| 节点内张量并行 | ◐ layer/tensor 可配、row 仅 SYCL（CUDA 回退 layer）、auto 规则选 tensor（#194），未实卡验收 | ✗ | ✓（代价常数未校准） |
 | 专家下放 CPU | ✓ `tensor_buft_overrides`，自动专家档（#197），未实卡验收 | ✗ | ✓ |
 | KV 放主机 | ✓ 显式 `-kv-placement host`（#199），未进自动档位 | ✗ | ✓ |
 | KV 分层卸载 | ✓ | ◐ | ✗ 未模拟 |

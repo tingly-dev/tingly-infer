@@ -109,7 +109,7 @@ CGO_ENABLED=0 go build -o tingly-infer ./cmd/tingly-infer
 | -lib | TINGLY_INFER_LIB | 可信 llama.cpp 动态库目录 |
 | -offload-layers | TINGLY_INFER_OFFLOAD_LAYERS | -2 [Metal 自动规划](.design/metal.md)，0 CPU，-1 请求所有层，1 至 65535 请求指定层数 |
 | -devices | TINGLY_INFER_DEVICES | 精确匹配设备名，省略时选第一个本机 GPU。按需加载模式（-lazy、-keep-alive、-models、-config）省略时按空闲显存自动选卡。指定设备需要非零层数 |
-| -split-mode | 未开放 | 多卡切分方式，layer（默认）或 row。row 由 llama.cpp 按行切分矩阵，需要多卡或自动选卡 |
+| -split-mode | 未开放 | 多卡切分方式，layer（默认）、row、tensor 或 auto。row 由 llama.cpp 按行切分矩阵，只在 SYCL 后端实现，CUDA 等其他后端回退 layer 并在 placement.reason 说明；tensor 是 llama.cpp 张量并行 |
 | -device-mib | TINGLY_INFER_VRAM_MIB（TB v0.2.0 的旧名） | 单设备预留上限，和下一项同时指定 |
 | -device-context-mib | TINGLY_INFER_VRAM_CONTEXT_MIB（同上） | 每序列 KV 与工作区估值，见[预算及调度](.design/resources.md) |
 | -device-limits | 未开放 | 逐设备覆盖 -device-mib，如 `CUDA1=12000,local/ggml/0000:02:00.0=8000`，键为稳定设备 ID 或引擎名 |
@@ -185,7 +185,7 @@ task start TARGET=linux:cuda MODEL=/models/chat.gguf -- \
 
 Go 调用对应 `CPUOptions{Backend:"llama", Library:lib, Devices:"CUDA0,CUDA1", Split:"3,2", OffloadLayers:-1}`。设备顺序决定比例顺序，省略比例时均分。设备必须属于同一后端。只指定一张卡时省略比例。自动 Metal 规划仍限单卡。预算数值仅作示例，按每卡上限及上下文峰值调整。分层可扩大单个模型的容量，实际层分布、显存和速度需在目标硬件验证。
 
-追加 `-split-mode row`（YAML 为 placement.splitMode: row，Go 为 SplitMode:"row"）改用 llama.cpp 的按行切分，比例数组含义不变。Infer 只选择 llama.cpp 已有的模式，不实现张量并行。行切分的速度依赖卡间带宽和后端实现，尚未实测。
+追加 `-split-mode tensor`（YAML 为 placement.splitMode: tensor，Go 为 SplitMode:"tensor"）改用 llama.cpp 的张量并行；`-split-mode row` 使用按行切分，比例数组含义不变，但 llama.cpp 只在 SYCL 后端提供 split buffer，CUDA 等其他后端会回退为 layer 并在 `placement.reason` 写明原因，不会在加载时失败。Infer 只选择 llama.cpp 已有的模式，不自行实现张量并行。行切分的速度依赖卡间带宽和后端实现，尚未实测。
 
 在有双卡的目标主机上，可用真实 Qwen2.5 Q8_0 验收。检查日志中每张卡的模型缓冲区和 KV 分配，并对照驱动报告确认分层。测试检查设备选择与生成结果，实际分布需要另行核实。
 
