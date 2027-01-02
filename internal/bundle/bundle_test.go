@@ -79,7 +79,7 @@ func samplePlan(t *testing.T) (Plan, map[string][]byte) {
 	for _, name := range mlxpack.Files {
 		mustWrite(t, filepath.Join(mlxDir, name), []byte("mlx-"+name))
 	}
-	mustWrite(t, filepath.Join(mlxDir, "install.json"), []byte(`{"mlx":"0.32.5","mlxc_commit":"abc123","mlxc_source":"test","mlxc_sha256":"`+digest([]byte("libmlxc"))+`"}`))
+	mustWrite(t, filepath.Join(mlxDir, "install.json"), []byte(`{"mlx":"0.33.0","mlxc_commit":"abc123","mlxc_source":"test","mlxc_sha256":"`+digest([]byte("libmlxc"))+`"}`))
 
 	plan := Plan{
 		Config: File{Local: filepath.Join(root, "service.yaml"), Dest: "service.yaml", Role: "config", Component: "config"},

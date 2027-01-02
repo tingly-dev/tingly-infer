@@ -13,7 +13,7 @@
 ```sh
 # 一次性的 scratch 环境（不要装到系统里）
 python3 -m venv $S/venv && $S/venv/bin/pip install "mlx[cpu]" mlx-lm   # macOS 用 mlx
-# libmlxc：mlx-c 主干固定 MLX v0.32.5，须与 venv 中的 mlx 版本一致
+# libmlxc：mlx-c 主干 3a68346 加 patches/mlx-c-0.33.0.patch 固定 MLX v0.33.0，须与 venv 中的 mlx 版本一致
 cmake -S mlx-c -B build -DBUILD_SHARED_LIBS=ON -DMLX_C_BUILD_EXAMPLES=OFF \
   -DMLX_C_USE_SYSTEM_MLX=ON -DMLX_DIR=$SITE/mlx/share/cmake/MLX && cmake --build build
 script/mlxfn/run.sh $S/venv <mlx 模型目录> $S/out build/libmlxc.so

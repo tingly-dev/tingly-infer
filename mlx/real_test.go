@@ -17,7 +17,7 @@ import (
 	. "github.com/tingly-dev/tingly-infer/mlx"
 )
 
-// The reference values in testdata/ops.json come from Python MLX 0.32.5 via
+// The reference values in testdata/ops.json come from Python MLX 0.33.0 via
 // script/mlxrt/gen_testdata.py. Tests skip when MLX_LIB is unset; no Python is
 // run here.
 

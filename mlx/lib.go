@@ -15,10 +15,11 @@ import (
 // MLXVersion is the MLX release this binding was developed and tested
 // against. mlx-c serializes the MLX version into .mlxfn files and does not
 // check it on import, so the runtime and the graph exporter must agree.
-const MLXVersion = "0.32.5"
+const MLXVersion = "0.33.0"
 
-// MlxCCommit is the pinned mlx-c revision. It is the commit whose CMakeLists
-// fetches MLX v0.32.5.
+// MlxCCommit is the pinned mlx-c revision. script/mlxrt/build.sh builds it
+// with script/mlxrt/patches/mlx-c-0.33.0.patch (from mlx-c PR #150), which
+// adapts it to MLX v0.33.0 and bumps its CMakeLists to fetch v0.33.0.
 const MlxCCommit = "3a6834635226a4c3d72135ade8a5cbc8fd2cfd76"
 
 // handle is one mlx-c object handle. Every handle type (mlx_array,

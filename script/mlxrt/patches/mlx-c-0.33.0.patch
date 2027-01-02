@@ -1,0 +1,38 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fc48bb21..5c9c30b2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -35,7 +35,7 @@ else()
+   FetchContent_Declare(
+     mlx
+     GIT_REPOSITORY "https://github.com/ml-explore/mlx.git"
+-    GIT_TAG v0.32.5)
++    GIT_TAG v0.33.0)
+   FetchContent_MakeAvailable(mlx)
+ endif()
+ 
+diff --git a/mlx/c/fast.cpp b/mlx/c/fast.cpp
+index 16d63b10..ec689d00 100644
+--- a/mlx/c/fast.cpp
++++ b/mlx/c/fast.cpp
+@@ -294,6 +294,8 @@ extern "C" int mlx_fast_gated_delta_update(
+                  : std::nullopt),
+             (mask.ctx ? std::make_optional(mlx_array_get_(mask))
+                       : std::nullopt),
++            std::nullopt,
++            false,
+             mlx_stream_get_(s)));
+   } catch (std::exception& e) {
+     mlx_error(e.what());
+diff --git a/mlx/c/ops.cpp b/mlx/c/ops.cpp
+index 50ba9b84..ad80b68a 100644
+--- a/mlx/c/ops.cpp
++++ b/mlx/c/ops.cpp
+@@ -2991,6 +2991,7 @@ extern "C" int mlx_quantized_matmul(
+             (bits.has_value ? std::make_optional<int>(bits.value)
+                             : std::nullopt),
+             std::string(mode),
++            std::nullopt,
+             mlx_stream_get_(s)));
+   } catch (std::exception& e) {
+     mlx_error(e.what());

@@ -237,7 +237,8 @@ func Steps() []StepDef {
 		{ID: "mlx-check", Title: "MLX runtime check (task mlx:check)", Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
 			e.cmd(ctx, s, []string{"go", "run", "./script/mlx", "-check"}, reAny, nil)
 		}},
-		{ID: "mlx-test", Title: "MLX tests (runtime + mlxgo)", Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
+		{ID: "mlx-test", Title: "MLX tests (binding + runtime + mlxgo)", Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {
+			e.goTest(ctx, s, "./mlx")
 			e.goTest(ctx, s, "-run", "MLX|Parity|Engine", "./internal/runtime", "./internal/backend/mlxgo")
 		}},
 		{ID: "eval-mlx", NeedsBin: true, Title: "MLX benchmark (eval --engine mlx)", Heavy: true, Skip: mlxSkip, Run: func(ctx context.Context, e *Env, s *Step) {

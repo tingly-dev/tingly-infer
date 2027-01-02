@@ -43,7 +43,7 @@ func writeWire(t *testing.T, w wire) string {
 func baseWire(steps, vocab int, prompt []int32) wire {
 	return wire{
 		Format: Format, Model: "test/model", Prompt: prompt, Steps: steps, VocabSize: vocab,
-		Versions: Versions{MLX: "0.32.5", MLXLM: "0.32.2"},
+		Versions: Versions{MLX: "0.33.0", MLXLM: "0.32.2"},
 	}
 }
 

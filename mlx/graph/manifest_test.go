@@ -53,7 +53,7 @@ func fixture(t *testing.T) (store, model string) {
 	// Written as raw JSON so number spellings match what Python emits.
 	man := `{"format": 1, "models": {}, "graphs": {"k1": {
 	  "key": "k1", "format": 1, "arch": "llama", "model_type": "llama",
-	  "mlx": "0.32.5", "mlx_lm": "0.32.2", "device": "cpu", "cache": "kv",
+	  "mlx": "0.33.0", "mlx_lm": "0.32.2", "device": "cpu", "cache": "kv",
 	  "matches": [{"model_type": "llama",
 	    "config": {"hidden_size": 576, "rms_norm_eps": 1e-05, "rope_scaling": null, "tie_word_embeddings": true},
 	    "defaults": {"head_dim": null, "attention_bias": false}, "quantization": {"bits": 8, "group_size": 64}}],
@@ -81,7 +81,7 @@ func fixture(t *testing.T) (store, model string) {
 	return store, model
 }
 
-var rt = Runtime{MLX: "0.32.5", Device: "cpu"}
+var rt = Runtime{MLX: "0.33.0", Device: "cpu"}
 
 func TestFindMatchesAndVerifies(t *testing.T) {
 	store, model := fixture(t)
@@ -177,8 +177,8 @@ func TestFindRejects(t *testing.T) {
 		{name: "default overridden", config: func(c map[string]any) { c["head_dim"] = 64 }, want: "head_dim"},
 		{name: "quantization", config: func(c map[string]any) { c["quantization"] = map[string]any{"group_size": 64, "bits": 4} }, want: "quantization"},
 		{name: "model type", config: func(c map[string]any) { c["model_type"] = "qwen2" }},
-		{name: "mlx version", rt: Runtime{MLX: "0.33.0", Device: "cpu"}, want: "MLX 0.32.5"},
-		{name: "device", rt: Runtime{MLX: "0.32.5", Device: "gpu"}, want: "exported for cpu"},
+		{name: "mlx version", rt: Runtime{MLX: "0.34.0", Device: "cpu"}, want: "MLX 0.33.0"},
+		{name: "device", rt: Runtime{MLX: "0.33.0", Device: "gpu"}, want: "exported for cpu"},
 		{name: "param dtype", shard: map[string]any{
 			"model.norm.weight": map[string]any{"dtype": "BF16", "shape": []int{576}, "data_offsets": []int{0, 0}},
 		}, want: "model.norm.weight is bfloat16"},

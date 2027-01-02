@@ -289,6 +289,23 @@ func TestSameVersion(t *testing.T) {
 	}
 }
 
+func TestCheckMacOSVersion(t *testing.T) {
+	for _, version := range []string{"15", "15.0", "15.7.2", "26.0", "27.3"} {
+		if err := checkMacOSVersion(version, Version); err != nil {
+			t.Fatalf("checkMacOSVersion(%q) = %v, want nil", version, err)
+		}
+	}
+	for _, version := range []string{"13.6", "14.0", "14.7.1"} {
+		err := checkMacOSVersion(version, Version)
+		if err == nil || !strings.Contains(err.Error(), "requires macOS 15 or newer") || !strings.Contains(err.Error(), version) {
+			t.Fatalf("checkMacOSVersion(%q) = %v, want macOS 15 error naming the host", version, err)
+		}
+	}
+	if err := checkMacOSVersion("garbage", Version); err == nil {
+		t.Fatal("accepted an unparseable macOS version")
+	}
+}
+
 // fakeSpec serves a two-member fake wheel over HTTP.
 func fakeSpec(t *testing.T) spec {
 	t.Helper()

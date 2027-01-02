@@ -27,9 +27,10 @@ import (
 // Version is the MLX release both halves must agree on. It is duplicated from
 // mlx on purpose: the packer must fail closed if a wheel or
 // mlx-c commit drifts from the binding, and a test cross-checks the two.
-const Version = "0.32.5"
+const Version = "0.33.0"
 
-// MlxCCommit is the pinned mlx-c revision (see mlx.MlxCCommit).
+// MlxCCommit is the pinned mlx-c revision (see mlx.MlxCCommit). MLX 0.33.0
+// also needs script/mlxrt/patches/mlx-c-0.33.0.patch, applied by build.sh.
 const MlxCCommit = "3a6834635226a4c3d72135ade8a5cbc8fd2cfd76"
 
 const (
@@ -46,7 +47,7 @@ const (
 var Files = []string{"libmlxc.dylib", "libmlx.dylib", "mlx.metallib"}
 
 // Dir returns the install directory for target under the repository's default
-// lib/ tree, for example lib/mlx/0.32.5/darwin-arm64. It is relative so Task
+// lib/ tree, for example lib/mlx/0.33.0/darwin-arm64. It is relative so Task
 // runs from the repository root and tests can chdir to a temporary directory.
 func Dir(target string) string { return DirAt("lib", target) }
 

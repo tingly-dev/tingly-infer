@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,6 +140,9 @@ func installRuntime(target string, sp spec, opt options) error {
 		return fmt.Errorf("no pinned MLX runtime for %q", target)
 	}
 	opt = opt.withDefaults()
+	if err := opt.checkHost(sp); err != nil {
+		return err
+	}
 	dir := DirAt(opt.libDir, target)
 	if _, err := os.Lstat(dir); err == nil {
 		// Reuse the verified installation; a modified one must be removed by
@@ -429,6 +433,37 @@ func requireBuildTools(hasVenv bool, run commandRunner) error {
 	return nil
 }
 
+// checkHost rejects a macOS host older than the pinned wheels support. On
+// other hosts it does nothing: callers there only exercise the fake-install
+// seams in tests.
+func (o options) checkHost(sp spec) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	out, err := o.run("sw_vers", "-productVersion")
+	if err != nil {
+		return fmt.Errorf("read the macOS version: %w", err)
+	}
+	return checkMacOSVersion(strings.TrimSpace(string(out)), sp.mlxVersion)
+}
+
+// checkMacOSVersion reports whether a macOS product version meets the pinned
+// runtime's minimum (derived from the manifest's macosx_<major>_0 wheel tag).
+func checkMacOSVersion(version, mlxVersion string) error {
+	major := version
+	if i := strings.IndexByte(major, '.'); i >= 0 {
+		major = major[:i]
+	}
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return fmt.Errorf("cannot parse macOS version %q", version)
+	}
+	if n < minMacOSMajor {
+		return fmt.Errorf("MLX %s requires macOS %d or newer (this host reports %s)", mlxVersion, minMacOSMajor, version)
+	}
+	return nil
+}
+
 // finalizeDylib makes libmlxc load the sibling libmlx.dylib. mlx-c is linked
 // with @rpath/libmlx.dylib; rewriting that to @loader_path lets the pair live
 // in one directory without DYLD_LIBRARY_PATH. Editing invalidates the ad-hoc
@@ -538,6 +573,9 @@ func packageRuntimeWithLogf(out string, opt options) error {
 	}
 	sp := packages["darwin-arm64"]
 	opt = opt.withDefaults()
+	if err := opt.checkHost(sp); err != nil {
+		return err
+	}
 	if opt.mlxc == "" {
 		if err := requireBuildTools(opt.venv != "", opt.run); err != nil {
 			return err

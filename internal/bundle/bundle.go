@@ -377,6 +377,9 @@ func validate(m *Manifest, digests bool) error {
 			if p.MLX == nil {
 				return fmt.Errorf("bundle: MLX pack %s has no metadata", p.Target)
 			}
+			if p.Version == "" || p.MLX.MLX != p.Version {
+				return fmt.Errorf("bundle: MLX pack %s stamps version %q but carries metadata for MLX %q", p.Target, p.Version, p.MLX.MLX)
+			}
 		default:
 			return fmt.Errorf("bundle: unknown pack kind %q", p.Kind)
 		}
