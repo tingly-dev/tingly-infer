@@ -3,8 +3,9 @@
 # The fixture is referenced by repo-relative path rather than copied. Every
 # case is greedy (temperature 0, seed 42).
 #
-# Expected outputs were recorded with llama.cpp b13171 and the pinned
-# LFM2-Audio-1.5B Q8_0 weights + audio projector. The model is English-first;
+# Expected outputs were recorded with llama.cpp b13171 (re-recorded as
+# llama-b13865 with identical outputs) and the pinned LFM2-Audio-1.5B Q8_0
+# weights + audio projector. The model is English-first;
 # one Chinese prompt checks that transcription is language-agnostic in practice.
 suite: audio
 version: 1

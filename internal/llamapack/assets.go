@@ -16,58 +16,58 @@ type Asset struct {
 }
 
 // Packages pins every supported target to the archives the installer extracts.
-// Pinned from https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13368.
+// Pinned from https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b13865.
 // The CUDA packages also need the corresponding runtime archive. Windows
 // cudart archives omit the build number (cudart-llama-bin-win-cuda-...), while
-// Linux ones include it (cudart-llama-b13368-bin-ubuntu-cuda-...).
+// Linux ones include it (cudart-llama-b13865-bin-ubuntu-cuda-...).
 // Upstream stopped publishing macOS x64 archives as of b13358, so darwin-amd64
 // targets are no longer pinned; macOS arm64 (Metal) remains supported.
 var Packages = map[string][]Asset{
 	"linux-amd64-cpu": {
-		{"llama-b13368-bin-ubuntu-x64.tar.gz", 24501903, "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"},
+		{"llama-b13865-bin-ubuntu-x64.tar.gz", 24927653, "ddd9c07014aaf3c89a2875bd7c1bf7049552616146c5fcf6900aa45b988e8ba3"},
 	},
 	"linux-amd64-amd": {
-		{"llama-b13368-bin-ubuntu-vulkan-x64.tar.gz", 29003767, "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5"},
+		{"llama-b13865-bin-ubuntu-vulkan-x64.tar.gz", 33135057, "f7a269cdb5ebce4780ca1aa2476ed32c47b20f2d360201d2f47cdd076cc4e19f"},
 	},
 	"linux-amd64-cuda": {
-		{"llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", 242645820, "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82"},
-		{"cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", 594379620, "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22"},
+		{"llama-b13865-bin-ubuntu-cuda-12.8-x64.tar.gz", 245408162, "b07002d32522502867768550378f988748eb9d18c65713643a8db9267c01a5d3"},
+		{"cudart-llama-b13865-bin-ubuntu-cuda-12.8-x64.tar.gz", 594379773, "19d763c260e9083a5c52da5c901e16bea05b68281898b448ddfd3f50bbee98a5"},
 	},
 	"linux-arm64-cpu": {
-		{"llama-b13368-bin-ubuntu-arm64.tar.gz", 19904357, "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580"},
+		{"llama-b13865-bin-ubuntu-arm64.tar.gz", 20358666, "c1f1f775a5068b63501403f010005776331a9384a2ac13b06eb983092ed96b13"},
 	},
 	"linux-arm64-amd": {
-		{"llama-b13368-bin-ubuntu-vulkan-arm64.tar.gz", 24392530, "fc115b1915440b027e787cbeb323afca71c79f461ac3e264f0df744b0c4f31be"},
+		{"llama-b13865-bin-ubuntu-vulkan-arm64.tar.gz", 28553050, "4456c362bcd773455b42221666d55332c771a2713e88fa906dc969b3552c334b"},
 	},
 	"linux-arm64-cuda": {
-		{"llama-b13368-bin-ubuntu-cuda-13.5-arm64.tar.gz", 222838975, "0fbf1afb636afa30ec80a8b9c2befd03c2a1e73d4fa9ebd3778fa2d69ff2242e"},
-		{"cudart-llama-b13368-bin-ubuntu-cuda-13.5-arm64.tar.gz", 559874467, "256a0f9dd41147b7d6cee13a6f949b3d6a3500123a3b187695cec4566cb3257d"},
+		{"llama-b13865-bin-ubuntu-cuda-13.5-arm64.tar.gz", 224403340, "dd669b9d38b5f905236f68734a03745682979d4d365c6146cd895ad2d1aac2f0"},
+		{"cudart-llama-b13865-bin-ubuntu-cuda-13.5-arm64.tar.gz", 559873936, "216dea10ecf4aaf4429e206a6a34f3ea3494258b7f63ac28bc15260a997c5847"},
 	},
 	"windows-amd64-cpu": {
-		{"llama-b13368-bin-win-cpu-x64.zip", 27446602, "6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f"},
+		{"llama-b13865-bin-win-cpu-x64.zip", 27842406, "0cb0d604dac80efab250e732999db5bae76eb84c82a18565495156c93eb76949"},
 	},
 	"windows-amd64-amd": {
-		{"llama-b13368-bin-win-vulkan-x64.zip", 30696248, "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07"},
+		{"llama-b13865-bin-win-vulkan-x64.zip", 31264196, "de6308c8e95f087e4cd9189b1e26eb731738677f6e312f9fbd008eed10121305"},
 	},
 	"windows-amd64-cuda": {
-		{"llama-b13368-bin-win-cuda-12.4-x64.zip", 389543210, "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654"},
+		{"llama-b13865-bin-win-cuda-12.4-x64.zip", 393864472, "3aafce6a54b226d1d18394cd64364290f9bfc57cc403dfb3ba39723dd3e45630"},
 		{"cudart-llama-bin-win-cuda-12.4-x64.zip", 391443627, "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"},
 	},
 	"windows-arm64-cpu": {
-		{"llama-b13368-bin-win-cpu-arm64.zip", 15285060, "657c75770f99e64ad1be8714244af0889e68fa77cb12fc080867e497286c7598"},
+		{"llama-b13865-bin-win-cpu-arm64.zip", 15669354, "6890b7cb1fd1d6e6f2ed87aaffdfe3f30593feb413a9058bde3fbd42ed816f2f"},
 	},
 	"windows-arm64-amd": {
-		{"llama-b13368-bin-win-vulkan-arm64.zip", 18888251, "2ec662c8493b390b331fd7ac5162a7841f8c41555422f30767326817c0947400"},
+		{"llama-b13865-bin-win-vulkan-arm64.zip", 20450491, "68309c2e2f554da1bc5f2d2e72498c0f6dbd1bcd5f631ff13a8976e59c9eb5b3"},
 	},
 	"windows-arm64-cuda": {
-		{"llama-b13368-bin-win-cuda-13.5-arm64.zip", 216817086, "f3c6af15f4eedbeeb960a9c926150a4ef8585be1f25088a3e18315959ecfa53c"},
+		{"llama-b13865-bin-win-cuda-13.5-arm64.zip", 218424366, "62f3eb088626eb136ff01c5121d9cfd2c6e08656c3419aec7a29a072e14836d9"},
 		{"cudart-llama-bin-win-cuda-13.5-arm64.zip", 278821062, "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"},
 	},
 	"darwin-arm64-cpu": {
-		{"llama-b13368-bin-macos-arm64.tar.gz", 17629551, "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c"},
+		{"llama-b13865-bin-macos-arm64.tar.gz", 17997488, "3c66f81d553a1727965b95798ad859924db0d38866ffb41ff2f146b4b2aee408"},
 	},
 	"darwin-arm64-metal": {
-		{"llama-b13368-bin-macos-arm64.tar.gz", 17629551, "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c"},
+		{"llama-b13865-bin-macos-arm64.tar.gz", 17997488, "3c66f81d553a1727965b95798ad859924db0d38866ffb41ff2f146b4b2aee408"},
 	},
 }
 

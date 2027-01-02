@@ -32,7 +32,7 @@ const ComputeUbatch = 512
 // ComputeMiB estimates one llama.cpp context's compute buffer from the tensor
 // table: F32 activations of one micro-batch through the widest graph nodes,
 // 4 B x ubatch x (n_vocab + 4 n_embd + 2 n_ff). The logits row (n_vocab)
-// dominates for small models. It assumes flash attention, which b13368
+// dominates for small models. It assumes flash attention, which b13865
 // enables automatically on GPU backends, so the KQ score matrix is not
 // counted. It never returns less than WorkspaceMiB; without a tensor table
 // it returns WorkspaceMiB.

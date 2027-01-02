@@ -497,8 +497,8 @@ set.
 
 Baselines are committed at
 `eval/baselines/<suite>.<model>.<engine>-<version>.json`, for example
-`text.qwen2.5-0.5b.llama-b13368.json` or
-`embed.bge-small.llama-b13368.json`. Each file contains the score summary
+`text.qwen2.5-0.5b.llama-b13865.json` or
+`embed.bge-small.llama-b13865.json`. Each file contains the score summary
 (passed/failed, per-tag counts, hard-check counts), per-case results with every
 check outcome and the output preview/hash, and a `fingerprint`:
 
@@ -509,8 +509,8 @@ check outcome and the output preview/hash, and a `fingerprint`:
   "model_sha256": "ca59ca7f...",
   "quant": "Q8_0",
   "engine": "llama",
-  "engine_version": "b13368",
-  "go_version": "go1.27.4",
+  "engine_version": "b13865",
+  "go_version": "go1.26.12",
   "runtime_version": "tingly-infer dev (commit unknown, built unknown)",
   "config": {
     "mode": "in-process", "backend": "llama", "compute_quant": "gguf",
@@ -554,7 +554,7 @@ overwrites the previous result:
 
 | Engine | `engine_version` | Example filename |
 |---|---|---|
-| `llama` | llama.cpp release/build tag from the managed path `lib/<tag>/<target>`, else the binding pin | `embed.bge-small.llama-b13171.json`, `embed.bge-small.llama-b13368.json` |
+| `llama` | llama.cpp release/build tag from the managed path `lib/<tag>/<target>`, else the binding pin | `embed.bge-small.llama-b13171.json`, `embed.bge-small.llama-b13368.json`, `embed.bge-small.llama-b13865.json` |
 | `sdcpp` | stable-diffusion.cpp version/commit (or pinned release tag) | `image.sd-turbo.sdcpp-master-1247-bb5af6a.json` |
 | `http` | `unknown` (the worker API does not expose its engine version) | `cli_suite.served.http-unknown.json` |
 
@@ -564,7 +564,7 @@ version is the upgrade axis whose history must be retained. The key is
 sanitized to `[A-Za-z0-9._-]`; an unknown version becomes `unknown`.
 
 Recording into a directory writes the versioned filename for each suite, so
-recording with llama.cpp `b13368` after `b13171` adds a new file next to the
+recording with llama.cpp `b13865` after `b13368` adds a new file next to the
 old one. Passing an explicit `.json` path (or an existing regular file) writes
 that exact path. Re-recording the same engine version updates that version's
 file; old results remain in their existing versioned files. Recording an older
@@ -609,7 +609,12 @@ the exact path it looked for.
 The committed baselines were migrated on 2026-12-18 to versioned filenames:
 the earlier llama.cpp
 baselines record `b13171` (kept alongside the new `b13368` embed baseline), and
-the image baseline records stable-diffusion.cpp `master-1247-bb5af6a`.
+the image baseline records stable-diffusion.cpp `master-1247-bb5af6a`. On
+2027-01-02 the llama.cpp `b13865` baselines were recorded for every llama suite
+(`smoke`, `text`, `json`, `tools`, `thinking`, `embed`, `lora`, `vision`,
+`audio`, `ocr` GLM-OCR and `ocr` Qwen3-VL-2B; Qwen2.5-VL-3B was not cached on
+the recording host and keeps its `b13368` baseline) with identical case outputs;
+older `b13171`/`b13368` files remain for comparison.
 
 A LoRA baseline also records `adapter_sha256`; projector models record
 `projector_sha256`. Fingerprint mismatches and missing fields (including a
@@ -659,12 +664,12 @@ task eval:report
 task eval:report -- \
   --files 'eval/baselines/embed.bge-small.*.json' \
   --label before=eval/baselines/embed.bge-small.llama-b13171.json \
-  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+  --label after=eval/baselines/embed.bge-small.llama-b13865.json
 
 # Two chosen quality baselines with clear labels
 task eval:report -- \
-  --files eval/baselines/embed.bge-small.llama-b13368.json,new/embed.json \
-  --label before=eval/baselines/embed.bge-small.llama-b13368.json \
+  --files eval/baselines/embed.bge-small.llama-b13865.json,new/embed.json \
+  --label before=eval/baselines/embed.bge-small.llama-b13865.json \
   --label after=new/text.json
 
 # Per-case pass/fail matrix (union of case ids, "-" when a baseline lacks a case)
@@ -851,13 +856,12 @@ editing old cases to move the score.
 There is no pure-Go engine: every suite needs the llama.cpp or
 stable-diffusion.cpp library (CI and tests without native libraries use the
 vdevice simulator, which is a prediction and never produces quality
-baselines). Committed baselines currently cover llama.cpp for `bge-small`
-(`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA on `llama-b13171`;
-text, json, tools and smoke on `llama-b13368`), `qwen3-0.6b` (thinking,
-`llama-b13368`), `smolvlm-256m`,
-`lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b` (`llama-b13171` or
-`llama-b13368`), and stable-diffusion.cpp (`sdcpp-master-1247-bb5af6a`) for
-`sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
+baselines). Committed baselines currently cover llama.cpp `llama-b13865` for
+`bge-small`, `qwen2.5-0.5b` (text, json, tools, smoke and lora), `qwen3-0.6b`
+(thinking), `smolvlm-256m`, `lfm2-audio`, `glm-ocr` and `qwen3-vl-2b` (older
+`llama-b13171` and `llama-b13368` baselines remain alongside them, and
+`ocr.qwen2.5-vl-3b` keeps `llama-b13368`), and stable-diffusion.cpp
+(`sdcpp-master-1247-bb5af6a`) for `sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
 first recorded on the removed GoInfer engine and re-recorded on llama.cpp
 `b13368` CPU on 2026-12-28. Text, json and thinking were re-recorded on
 2026-12-29 after the cases were made deterministic (see

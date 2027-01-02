@@ -343,7 +343,7 @@ type DeviceFit struct {
 5. **估算按文件大小均摊**：不读逐张量大小，无法区分专家、输出头与注意力。
    **已处理**：`model.ReadWeights` 从 GGUF 头读张量表，按层归类（输入层、重复层的注意力/FFN/路由专家、输出层）；`Demand` 携带逐层字节，规划器按 llama.cpp 的层分配（输出层先上设备、`tensor_split` 连续切层）求部分卸载深度与多卡份额，KV 随层，计算缓冲区按模型维度估算。张量表不可用时回退到文件大小。滑窗/混合层的 KV 仍按稠密计。见[逐层估算](resources.md#逐层估算)。
 6. **设备 ID 不稳定**：放置与账本用引擎设备名（如 `CUDA0`），未用 PCI 总线号。
-   **已处理**：绑定生成 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps`（56/6 字节，`llamagen` 布局检查覆盖），`llama.Device.BusID` 取 `device_id`（PCI 总线号，小写；RPC 设备不探测）。ggml 设备 ID 为 `local/ggml/<总线号>`，没有时回退到 `local/ggml/<小写设备名>`（设备名自带后端序号，与 vdevice 的回退规则一致）。同一张卡被 CUDA 与 Vulkan 都枚举时 ID 相同：账本共用一条记录；自动放置的候选经 `llamacpp.Unique` 去重并保留厂商后端（显式白名单只列 Vulkan 别名时仍用 Vulkan）；`-list-devices` 打印 `id=` 并标注 `(same device as CUDA0)`。`Placement.devices[]` 状态也带 `id`。安装前探测用 `local/host/<总线号>`，`PhysicalID` 与 ggml 一致。**未验证**：CUDA/Vulkan 后端在 b13368 实际是否填写 `device_id` 只能在用户的多卡机器上确认（命令见 §7）；本机 CPU 库已确认符号可绑定且 CPU 设备返回空总线号。
+   **已处理**：绑定生成 `ggml_backend_dev_get_props` 与 `ggml_backend_dev_props`/`_caps`（56/6 字节，`llamagen` 布局检查覆盖），`llama.Device.BusID` 取 `device_id`（PCI 总线号，小写；RPC 设备不探测）。ggml 设备 ID 为 `local/ggml/<总线号>`，没有时回退到 `local/ggml/<小写设备名>`（设备名自带后端序号，与 vdevice 的回退规则一致）。同一张卡被 CUDA 与 Vulkan 都枚举时 ID 相同：账本共用一条记录；自动放置的候选经 `llamacpp.Unique` 去重并保留厂商后端（显式白名单只列 Vulkan 别名时仍用 Vulkan）；`-list-devices` 打印 `id=` 并标注 `(same device as CUDA0)`。`Placement.devices[]` 状态也带 `id`。安装前探测用 `local/host/<总线号>`，`PhysicalID` 与 ggml 一致。**未验证**：CUDA/Vulkan 后端在 b13865 实际是否填写 `device_id` 只能在用户的多卡机器上确认（命令见 §7）；本机 CPU 库已确认符号可绑定且 CPU 设备返回空总线号。
 
 已实现的单节点子集与 §3 的对应：`infer.Device`（=`internal/placement.Device`，提供者无关，ID/Name/Backend/Kind/总量/空闲）；`Room`（扣除 10% 余量与账本后的可用量）；`Demand`（权重、固定组件、KV、工作区、层数，以及来自 GGUF 张量表的逐层字节、输出层与留在主机的输入层）；`Partition`（none/layer/row/tensor，映射 llama.cpp `split_mode`；`Policy.SplitMode` 为 auto 时按 [ChooseSplit](../internal/placement/split.go) 规则在相同型号、快速链路的卡上选 tensor，`Link` 来自 vdevice 拓扑或 `nvidia-smi topo -m`，规则与理由见[切分模式](resources.md#切分模式)）；`Placement`（档位、切分、逐卡份额、GPU 层数、卸载比例、主机份额）；`Level` 六档（`multi-node` 只占位）；`Policy`（最高档位、避让设备、NoEvict）。`Topology`/`Provider`（纪元用廉价的 `Epoch()` 读取，链路复用 `Link`）已在 [internal/placement/topology.go](../internal/placement/topology.go)，第一个实现是 vdevice 提供者；Manager 记录放置的纪元与设备，设备消失时卸载并重新放置（§3.5，见 [vdevice §4.1](vdevice.md#41-设备提供者放置与-fit)）。专家档（§3.9 第 3 步）已实现：MoE 路由专家经 `tensor_buft_overrides` 留在主机，见[专家下放](resources.md#专家下放moe)。KV 放置（§3 的 K 维）实现了跟随层与主机两种（`offload_kqv`），主机 KV 从设备需求中扣除，主设备与输出层的处理见 [KV 放置与主设备](resources.md#kv-放置与主设备)。原生 `ggml`/`host` 提供者、Cost 排序与 Capability 未实现（见 §9）。
 
@@ -362,7 +362,7 @@ type DeviceFit struct {
 **用户多卡机器（CUDA 双卡为例，路径按实际替换）**：
 
 ```bash
-LIB=lib/b13368/linux-amd64-cuda
+LIB=lib/b13865/linux-amd64-cuda
 tingly-infer -list-devices -lib $LIB
 nvidia-smi topo -m                                       # NVLink / PIX / PHB / SYS
 nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,memory.used --format=csv
@@ -454,7 +454,7 @@ Mac（Apple Silicon）：
 # setup 探测应为 metal，MTL0 为 Metal 推荐工作集：≤ 36 GB 时约统一内存的 2/3（32 GB → 21.3 GiB），更大时 3/4，device.level=device；安装后 ModelConfig.OffloadLayers=-2 (AutoMetal)
 tingly-infer setup --model qwen3-4b --profile auto --dry-run --json | jq '.device'
 sysctl -n hw.memsize                                               # 对照：总量 × 2/3（≤ 36 GB）或 × 3/4；llama.cpp 日志的 recommendedMaxWorkingSetSize 为准
-tingly-infer plan -model qwen3-4b.gguf -lib lib/b13368/darwin-arm64-metal -json | jq '.placement'
+tingly-infer plan -model qwen3-4b.gguf -lib lib/b13865/darwin-arm64-metal -json | jq '.placement'
 CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Detect|Fit|Plan|Place'
 ```
 

@@ -1,6 +1,6 @@
 # 语音合成：llama.cpp mtmd 与 audio.cpp 的取舍
 
-2026-12-21 的调研，回答“TTS 是否有不依赖 Python、不依赖 CGO、可直接接入的经典模型”。结论是：**有**。llama.cpp b13368 已通过 `libmtmd` 提供音频生成，Qwen3-TTS 有官方 GGUF，本仓库已完成绑定扩展和最小 CLI 验证。Kokoro-82M 仍是更“经典”的小模型，但它的英文文本前端需要额外的 G2P/模板支持，暂不作为首个接入。
+2026-12-21 的调研（基于 llama.cpp b13368；升级到 b13865 后符号检查确认 `libmtmd` 音频生成符号仍导出，运行时实测仍是 b13368 的记录），回答“TTS 是否有不依赖 Python、不依赖 CGO、可直接接入的经典模型”。结论是：**有**。llama.cpp b13368 已通过 `libmtmd` 提供音频生成，Qwen3-TTS 有官方 GGUF，本仓库已完成绑定扩展和最小 CLI 验证。Kokoro-82M 仍是更“经典”的小模型，但它的英文文本前端需要额外的 G2P/模板支持，暂不作为首个接入。
 
 约束沿用[纯 Go 路径的定位](execution.md#纯-go-路径的定位)：Infer 负责生命周期、准入、调度、预算与协议；计算交给成熟引擎；部署时 `CGO_ENABLED=0`、不使用 Python；不引入 ONNX。模型转换可以在离线阶段使用 Python（与现有 GGUF 流程一致），运行时不需要。
 
@@ -67,7 +67,7 @@
 ### 本仓库已有基础
 
 - [`llama/mtmd.go`](../llama/mtmd.go) 已能加载 mmproj、解码图像/音频、做 mtmd tokenize 与 chunk eval。
-- `llama/surface.yaml` 与 `script/llamagen` 负责固定 b13368 头文件、符号、结构布局和运行时自检；新增音频生成符号沿用同一机制。
+- `llama/surface.yaml` 与 `script/llamagen` 负责固定 b13865 头文件、符号、结构布局和运行时自检；新增音频生成符号沿用同一机制。
 - [音频输入](generation.md#音频输入) 已有 WAV/MP3 解码与重采样，可复用于参考音频与输出格式校验；[语音转文字](audio.md) 已接入 whisper.cpp，可作为 TTS 输出的 ASR 回归。
 
 ## 最小验证（已完成）
@@ -102,7 +102,7 @@
 命令：
 
 ```sh
-CGO_ENABLED=0 go run ./script/tts -lib lib/b13368/linux-amd64-cpu \
+CGO_ENABLED=0 go run ./script/tts -lib lib/b13865/linux-amd64-cpu \
   -m .local/tts/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
   -mm .local/tts/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
   -speaker benchmark/media/audio-quick-brown-fox.wav \
@@ -209,7 +209,7 @@ func (m *Manager) Speech(ctx context.Context, id string, req SpeechRequest) (Spe
 
 ## 风险
 
-- **实验性 API**：上游明确可能破坏兼容。我们固定 b13368、用 `surface.yaml` 自检；升级时必须重跑 `llamagen -check` 和真实样本。
+- **实验性 API**：上游明确可能破坏兼容。我们固定 b13865、用 `surface.yaml` 自检；升级时必须重跑 `llamagen -check` 和真实样本。
 - **G2P/模板**：Kokoro、tiny-voca 等模型在 llama.cpp 路径上需要 `tts` 模板函数；C API 不提供。若用户坚持“经典 Kokoro”，推荐路径是 audio.cpp（eSpeak 可选）或自研 Go G2P，而不是继续扩展 llama 绑定。
 - **许可**：Qwen3-TTS 权重 Apache-2.0；参考音频和克隆声音的授权由部署方负责。Kokoro 的 eSpeak-ng 是 GPL-3.0，不能默认打包进商业分发。
 - **质量**：本线程只验证了可生成、格式正确与非静音，没有听感评测；CPU 实时率约 0.27–0.28x，长文本需要流式或 GPU。

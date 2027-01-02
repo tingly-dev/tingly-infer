@@ -14,10 +14,10 @@ const (
 	// Each token crosses one device boundary per segment; it is the default.
 	SplitLayer = "layer"
 	// SplitRow is llama.cpp's legacy row split: matrix rows of each layer
-	// are spread over the devices through a backend split buffer, which only
-	// CUDA and SYCL provide. Elsewhere llama.cpp silently splits layers.
+	// are spread over the devices through a backend split buffer. The planner
+	// accepts it on CUDA and SYCL and keeps layer elsewhere.
 	SplitRow = "row"
-	// SplitTensor is llama.cpp's tensor parallelism (b13368 meta device):
+	// SplitTensor is llama.cpp's tensor parallelism (b13865 meta device):
 	// every layer runs on all devices with a reduction per block, so the
 	// devices should be similar and linked by a fast interconnect.
 	SplitTensor = "tensor"
@@ -62,22 +62,23 @@ func (l Link) fast() bool {
 // similarCapacity is the largest capacity ratio still called similar cards.
 const similarCapacity = 1.15
 
-// rowBackends provide ggml_backend_split_buffer_type in b13368.
+// rowBackends are the backend names the planner accepts for row split.
 var rowBackends = []string{"CUDA", "SYCL"}
 
-// tensorUnsupported are GGUF architectures for which b13368's
-// llm_arch_supports_sm_tensor returns false: loading them with the tensor
-// split fails. Keep in sync with llama.cpp when the pin moves.
+// tensorUnsupported are GGUF architectures for which b13865's
+// llm_arch_supports_sm_tensor returns false (51 architectures): loading them
+// with the tensor split fails. Keep in sync with llama.cpp when the pin moves.
 var tensorUnsupported = []string{
-	"apertus", "clover_moe", "zaya1", "grok", "mpt", "bloom", "jais", "refact", "plamo2", "minicpm3",
-	"gemma3n", "mamba", "mamba2", "jamba", "falcon-h1", "inkling2", "inkling2_loop", "olmo2", "olmoe",
-	"deepseek2", "deepseek32", "hy_v4", "hy_v4_flash", "dots3note", "xing4_0", "glm-dsa", "bitnet", "t5",
-	"cohere_asr_v2", "nemotron_h", "nemotron_h_moe", "granitehybrid", "minimax-01", "minimax-m2",
-	"minimax-m3", "mistral4", "mistral-large4", "mellum", "flint", "laguna", "kimi-linear", "bailingmoe3",
-	"kimi-k3", "kimi-k31", "raon1", "qwen3tts", "limite",
+	"quark", "apertus", "clover_moe", "zaya1", "grok", "mpt", "bloom", "jais", "refact", "plamo2",
+	"minicpm3", "gemma3n", "mamba", "mamba2", "jamba", "falcon-h1", "inkling2", "inkling2_loop", "olmo2",
+	"olmoe", "deepseek2", "deepseek32", "hy_v4", "hy_v4_next_dfly", "hy_v4_flash", "dots3note", "xing4_0",
+	"glm-dsa", "glm-loop", "bitnet", "t5", "cohere_asr_v2", "nemotron_h", "nemotron_h_moe",
+	"granitehybrid", "minimax-01", "minimax-m2", "minimax-m3", "mistral4", "mistral-large4",
+	"nemochonk", "mellum", "flint", "laguna", "kimi-linear", "bailingmoe3", "kimi-k3", "kimi-k31",
+	"raon1", "qwen3tts", "limite",
 }
 
-// TensorSupport returns why llama.cpp b13368 cannot load a model with the
+// TensorSupport returns why llama.cpp b13865 cannot load a model with the
 // tensor split, or "" when it can. hadamard is the GGUF's
 // prism.hadamard.version (zero when absent): folded weights are rejected.
 func TensorSupport(arch string, hadamard uint64) string {

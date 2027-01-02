@@ -1,5 +1,5 @@
 {
-  "pin": "b13368",
+  "pin": "b13865",
   "libraries": {
     "ggml": {
       "required": [
@@ -20,7 +20,9 @@
       "required": [
         "ggml_backend_cpu_buffer_type",
         "ggml_backend_dev_backend_reg",
+        "ggml_backend_dev_buffer_type",
         "ggml_backend_dev_description",
+        "ggml_backend_dev_get_props",
         "ggml_backend_dev_memory",
         "ggml_backend_dev_name",
         "ggml_backend_dev_type",

@@ -6,8 +6,9 @@
 # exist in suite version 1 (see eval/suites/README.md); cosine ordering is
 # covered by the committed baseline outputs, not by a runtime assertion.
 #
-# Expected coordinates were recorded with llama.cpp b13171 and the pinned
-# BGE-small English v1.5 Q8_0 checkpoint.
+# Expected coordinates were recorded with llama.cpp b13171 (re-recorded as
+# llama-b13865 with identical outputs) and the pinned BGE-small English v1.5
+# Q8_0 checkpoint.
 suite: embed
 version: 1
 description: BGE-small embedding shape, determinism and semantic text pairs

@@ -20,7 +20,7 @@
 
 | 运行时 | 固定版本 | 平台目标 | 布局（相对 `Options.LibDir`） | 说明 |
 |---|---|---|---|---|
-| `llama` | llama.cpp `b13368` | linux/windows amd64/arm64 × cpu/amd/cuda；darwin arm64 × cpu/metal | `<version>/<target>` | 主库 `libllama.so` / `libllama.dylib` / `llama.dll`；上游已停发 darwin-amd64 |
+| `llama` | llama.cpp `b13865` | linux/windows amd64/arm64 × cpu/amd/cuda；darwin arm64 × cpu/metal | `<version>/<target>` | 主库 `libllama.so` / `libllama.dylib` / `llama.dll`；上游已停发 darwin-amd64 |
 | `whisper` | whisper.cpp `b5907` | linux amd64/arm64 cpu；windows amd64 cpu | `whisper/<version>/<target>` | macOS 只有静态 XCFramework，需按 `whisperpack.DarwinMessage` 自建 |
 | `sdcpp` | stable-diffusion.cpp `master-1247-bb5af6a` | linux amd64 cpu/amd；darwin arm64 cpu/metal；windows amd64 cpu/amd | `sdcpp/<version>/<target>` | 主库 `libstable-diffusion` 系列 |
 | `mlx` | MLX `0.33.0` / mlx-c `3a68346` + 0.33.0 补丁 | darwin arm64（macOS 15+） | `mlx/<version>/darwin-arm64` | `libmlx.dylib`、`mlx.metallib` 来自固定 wheel；`libmlxc.dylib` 从固定提交构建或由调用方提供 |
@@ -119,7 +119,7 @@ tingly-infer doctor --dir /opt/infer --json
 tingly-infer doctor --config /etc/tingly/inference.yaml
 ```
 
-一次检查：二进制与 `GOOS/GOARCH/profile`；llama.cpp 绑定版本（用 `llama.Check` 校验运行期 `llama_version()` 与绑定期望的 `1.2.0-dev` 一致，并核对绑定头版本 `b13368` 与安装清单 pin 相同）；模型文件是否存在且摘要匹配；服务配置能否解析；端口是否可用；空闲磁盘和主机内存是否覆盖权重、KV 与工作区；配置模型匹配目录条目时按 `min_ram_gib`/`recommended_ram_gib` 输出 `ram` 检查；以及显卡情况（没有 GPU 时明确写“未检测到 GPU”）。`plan` 在匹配目录条目时同样输出 `memory:` 行。
+一次检查：二进制与 `GOOS/GOARCH/profile`；llama.cpp 绑定版本（用 `llama.Check` 校验运行期 `llama_version()` 与绑定期望的 `1.3.0-dev` 一致，并核对绑定头版本 `b13865` 与安装清单 pin 相同）；模型文件是否存在且摘要匹配；服务配置能否解析；端口是否可用；空闲磁盘和主机内存是否覆盖权重、KV 与工作区；配置模型匹配目录条目时按 `min_ram_gib`/`recommended_ram_gib` 输出 `ram` 检查；以及显卡情况（没有 GPU 时明确写“未检测到 GPU”）。`plan` 在匹配目录条目时同样输出 `memory:` 行。
 
 分级：配置解析失败、模型缺失、摘要不符、运行时版本不匹配、内存不够总容量、磁盘不够是错误；端口被占用、可用内存偏紧、缺少 llama.cpp、模型类别通常需要 GPU 是警告；信息项不改变退出码。只有错误返回非零，警告以 `ok with warnings` 结束。
 
@@ -199,7 +199,7 @@ live 测试默认使用 `setup` 的结果，不需要任何环境变量（2026-1
 | `TINGLY_SD_MODEL` | `sd-turbo` |
 | `WHISPER_MODEL` | `whisper-small` |
 | `TINGLY_GGUF_FILES` | 以上能解析到的全部 GGUF |
-| `YZMA_LIB`、`LLAMA_LIB` | `lib/b13368/<os>-<arch>-<profile>`，再 `~/.tingly-infer/lib/...`；两者任一显式设置都优先 |
+| `YZMA_LIB`、`LLAMA_LIB` | `lib/b13865/<os>-<arch>-<profile>`，再 `~/.tingly-infer/lib/...`；两者任一显式设置都优先 |
 | `WHISPER_LIB`、`TINGLY_SD_LIB` | `lib/whisper/...`、`lib/sdcpp/...`，再 `~/.tingly-infer/lib/...` |
 | `MLX_LIB` | `lib/mlx/0.33.0/darwin-arm64/libmlxc.dylib`（`task mlx:fetch`），再 `~/.tingly-infer/lib/mlx/...` |
 | `MLX_GO_MODELS` | 第一个含目录 MLX 快照的默认 HF 缓存根 |

@@ -4,26 +4,26 @@
 # bound symbol with a signature hash, the by-value struct layouts we depend
 # on, the referenced enum values, the SHA-256 of each pinned header and the
 # llama_version() string the library must report. A deployment that ships a
-# different llama.cpp build must either use this b13368 release or regenerate
+# different llama.cpp build must either use this b13865 release or regenerate
 # the manifest and bindings from that build's headers and review the diff.
 #
 # To bind another symbol or struct, add its name below and run:
 #   go run ./script/llamagen -update -manifest llama/surface.yaml -out llama/bindings_gen.go
 # CI verifies the derived fields with:
 #   go run ./script/llamagen -check -manifest llama/surface.yaml
-version: b13368
-library_version: 1.2.0-dev
+version: b13865
+library_version: 1.3.0-dev
 headers:
     - path: headers/llama.h
-      sha256: e2659bfcc2b84af14beba0839be386cac364756e106273a0390de6c27d84c9b8
+      sha256: 5709e3079e193accfc386c84cd7b0955aab0aa24278c50ef276efc4c33172191
     - path: headers/ggml.h
-      sha256: f885ea05c6da8c85586a59a9754b92e8fc606d7fa7fd7686311e1380cbf4cac7
+      sha256: 08e576b8622d7b44f1c790ff0b64caa986c557e977c350a9e9df999ecd1ac159
     - path: headers/ggml-backend.h
-      sha256: b0068c964884b3dbbb39f9101dfaca0a1397cca78c993794b959462c9d5ac73a
+      sha256: 9c6ae50c00c698b4433166dc2e938863c84245a57ab2db4c99601466d8b80482
     - path: headers/mtmd.h
-      sha256: 2577e89a2f939bc0691ce7d153a059b74455dece416b324bdadc0544ca962f24
+      sha256: 63a128f49db876604ddad2ddf74dcbba260635a0d4fe9fb45e9d65ee83014e24
     - path: headers/mtmd-helper.h
-      sha256: 91a82a1468e3c28daa5c1d4e77d7ba0564bd09eb121e9f380ce97a63b009f6c3
+      sha256: 470f495cd4e9e4202745517bcd8c659b89c780bbe387ac3893e30e73ad7415ef
 symbols:
     - name: llama_backend_init
       signature: void llama_backend_init()
@@ -643,7 +643,7 @@ structs:
           size: 1
     - name: llama_context_params
       go_name: contextParams
-      size: 176
+      size: 200
       align: 8
       fields:
         - name: n_ctx
@@ -796,83 +796,101 @@ structs:
           go_type: GgmlType
           offset: 108
           size: 4
+        - name: type_act
+          c_type: enum ggml_type
+          go_name: typeAct
+          go_type: GgmlType
+          offset: 112
+          size: 4
         - name: moe_cache_size
           c_type: size_t
           go_name: moeCacheSize
           go_type: uintptr
-          offset: 112
+          offset: 120
           size: 8
         - name: moe_cache_cpu_share
           c_type: float
           go_name: moeCacheCpuShare
           go_type: float32
-          offset: 120
+          offset: 128
           size: 4
+        - name: moe_cache_host_size
+          c_type: size_t
+          go_name: moeCacheHostSize
+          go_type: uintptr
+          offset: 136
+          size: 8
+        - name: kv_offload_dir
+          c_type: const char*
+          go_name: kvOffloadDir
+          go_type: '*byte'
+          offset: 144
+          size: 8
         - name: abort_callback
           c_type: fnptr
           go_name: abortCallback
           go_type: uintptr
-          offset: 128
+          offset: 152
           size: 8
         - name: abort_callback_data
           c_type: void*
           go_name: abortCallbackData
           go_type: unsafe.Pointer
-          offset: 136
+          offset: 160
           size: 8
         - name: embeddings
           c_type: bool
           go_name: embeddings
           go_type: bool
-          offset: 144
+          offset: 168
           size: 1
         - name: offload_kqv
           c_type: bool
           go_name: offloadKqv
           go_type: bool
-          offset: 145
+          offset: 169
           size: 1
         - name: no_perf
           c_type: bool
           go_name: noPerf
           go_type: bool
-          offset: 146
+          offset: 170
           size: 1
         - name: op_offload
           c_type: bool
           go_name: opOffload
           go_type: bool
-          offset: 147
+          offset: 171
           size: 1
         - name: swa_full
           c_type: bool
           go_name: swaFull
           go_type: bool
-          offset: 148
+          offset: 172
           size: 1
         - name: kv_unified
           c_type: bool
           go_name: kvUnified
           go_type: bool
-          offset: 149
+          offset: 173
           size: 1
         - name: samplers
           c_type: struct llama_sampler_seq_config*
           go_name: samplers
           go_type: samplerSeqConfigHandle
-          offset: 152
+          offset: 176
           size: 8
         - name: n_samplers
           c_type: size_t
           go_name: nSamplers
           go_type: uintptr
-          offset: 160
+          offset: 184
           size: 8
         - name: ctx_other
           c_type: struct llama_context*
           go_name: ctxOther
           go_type: contextHandle
-          offset: 168
+          offset: 192
           size: 8
     - name: llama_batch
       go_name: batch

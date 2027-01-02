@@ -93,7 +93,7 @@ func TestTargets(t *testing.T) {
 	if err := ValidateManifest(Packages); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := ReleaseURL("cudart-llama-bin-win-cuda-12.4-x64.zip"), "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-bin-win-cuda-12.4-x64.zip"; got != want {
+	if got, want := ReleaseURL("cudart-llama-bin-win-cuda-12.4-x64.zip"), "https://github.com/ggml-org/llama.cpp/releases/download/b13865/cudart-llama-bin-win-cuda-12.4-x64.zip"; got != want {
 		t.Fatalf("ReleaseURL = %q, want %q", got, want)
 	}
 }
@@ -102,23 +102,23 @@ func TestTargets(t *testing.T) {
 // cudart form (no build number in the name) that differs from Linux.
 func TestExpectedAssets(t *testing.T) {
 	cases := map[string][]string{
-		"linux-amd64-cpu":   {"llama-b13368-bin-ubuntu-x64.tar.gz"},
-		"linux-arm64-amd":   {"llama-b13368-bin-ubuntu-vulkan-arm64.tar.gz"},
-		"windows-amd64-cpu": {"llama-b13368-bin-win-cpu-x64.zip"},
+		"linux-amd64-cpu":   {"llama-b13865-bin-ubuntu-x64.tar.gz"},
+		"linux-arm64-amd":   {"llama-b13865-bin-ubuntu-vulkan-arm64.tar.gz"},
+		"windows-amd64-cpu": {"llama-b13865-bin-win-cpu-x64.zip"},
 		"darwin-arm64-metal": {
-			"llama-b13368-bin-macos-arm64.tar.gz",
+			"llama-b13865-bin-macos-arm64.tar.gz",
 		},
 		"windows-amd64-cuda": {
-			"llama-b13368-bin-win-cuda-12.4-x64.zip",
+			"llama-b13865-bin-win-cuda-12.4-x64.zip",
 			"cudart-llama-bin-win-cuda-12.4-x64.zip",
 		},
 		"windows-arm64-cuda": {
-			"llama-b13368-bin-win-cuda-13.5-arm64.zip",
+			"llama-b13865-bin-win-cuda-13.5-arm64.zip",
 			"cudart-llama-bin-win-cuda-13.5-arm64.zip",
 		},
 		"linux-amd64-cuda": {
-			"llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
-			"cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			"llama-b13865-bin-ubuntu-cuda-12.8-x64.tar.gz",
+			"cudart-llama-b13865-bin-ubuntu-cuda-12.8-x64.tar.gz",
 		},
 	}
 	for target, want := range cases {

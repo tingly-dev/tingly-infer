@@ -56,7 +56,7 @@ type RuntimeAsset struct {
 }
 
 // RuntimePlan describes the native runtime a model needs on a host. RelDir is
-// relative to Options.LibDir, for example b13368/linux-amd64-cpu for llama.cpp
+// relative to Options.LibDir, for example b13865/linux-amd64-cpu for llama.cpp
 // or sdcpp/master-1247-bb5af6a/linux-amd64-cpu for stable-diffusion.cpp.
 type RuntimePlan struct {
 	Runtime Runtime

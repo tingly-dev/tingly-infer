@@ -6,7 +6,7 @@
 
 [llama 适配](../internal/backend/llamacpp/own_kv.go) 为每个显式会话延迟创建一个 context。保存成功 Decode 的 token ID，包括已回送的生成 token。最后一次采样可能尚未回送。每轮重新编码完整历史，取与已解码序列的最长相同前缀，最多保留新输入长度减一。移除后缀再计算最后一个输入位置以刷新 logits。不能局部删除时清空重算，底层报错时废弃会话。采样和工具约束每轮重建。CachedTokens 只记实际跳过的位置。
 
-适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13368 CPU 已验证 Qwen2.5。
+适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13865 CPU 已验证 Qwen2.5。
 
 ## 按设备预留显存
 
@@ -151,12 +151,12 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **问题**　原估算把 GGUF 文件大小当作设备权重，部分卸载按层数均摊再加 20%。它把留在主机的词嵌入算进设备，看不到大词表的输出头（Qwen2.5-0.5B Q8_0 的绑定输出头 138 MiB，约占设备权重的 28%），多卡比例也只按空闲量切分，输出头所在的最后一张卡可能超出。
 
-**做法**　[model.ReadWeights](../internal/model/tensors.go) 只读 GGUF 头（不超过 32 MiB）的张量表，按 b13368 `ggml_type` 的块大小计算每个张量的字节，未知类型取到下一个张量偏移的间隔（最后一个用文件末尾）。张量按 llama.cpp `llama_model::load_tensors` 的层归类：`token_embd.*` 是输入层，始终在主机；`blk.N.*` 是第 N 个重复层，再分注意力、FFN（含共享专家）、路由专家（`ffn_*_exps`）与其他；`output.*`/`output_norm.*` 是输出层，缺少 `output.weight` 时 llama.cpp 把词嵌入复制一份到输出层，同样计入。`Spec.Weights` 与 `Descriptor.Weights` 携带结果，Manager、`plan` 与 `setup` 经 `EstimateCapacity` → `Demand` 使用同一份数字。
+**做法**　[model.ReadWeights](../internal/model/tensors.go) 只读 GGUF 头（不超过 32 MiB）的张量表，按 b13865 `ggml_type` 的块大小计算每个张量的字节，未知类型取到下一个张量偏移的间隔（最后一个用文件末尾）。张量按 llama.cpp `llama_model::load_tensors` 的层归类：`token_embd.*` 是输入层，始终在主机；`blk.N.*` 是第 N 个重复层，再分注意力、FFN（含共享专家）、路由专家（`ffn_*_exps`）与其他；`output.*`/`output_norm.*` 是输出层，缺少 `output.weight` 时 llama.cpp 把词嵌入复制一份到输出层，同样计入。`Spec.Weights` 与 `Descriptor.Weights` 携带结果，Manager、`plan` 与 `setup` 经 `EstimateCapacity` → `Demand` 使用同一份数字。
 
 - **层分配**：`n_gpu_layers = n` 时 llama.cpp 把 n_layer+1 个层（重复层加输出层）中的最后 n 个放到设备，所以先放输出层，再放最后 n-1 个重复层。`tensor_split` 把这 n 个层按“第 j 层落在累计比例首次超过 j/n 的设备”连续切分。`placement.Demand.DeviceMiB` 复现这一规则，`LayeredMiB(n)` 给出 n 层的设备权重。
 - **规划**：多卡先按扣除工作区后的余量设比例；不均匀的层使某卡超出时，改为按顺序整层填满各卡，比例写成层数。部分卸载从深到浅找第一个所有份额都放得下的 n。显式层数 N 的需求只保留输出层和最后 N-1 层及其 KV。
 - **KV**：每 token 字节按 `spec.KV.BytesPerToken(kv_type)`（含 KV 量化），乘对齐到 256 的上下文和上下文数（parallel + sessions + prefix 槽 + 批处理适配器私有上下文）；按重复层均分并随层上设备，输出层没有 KV。滑窗层（SWA）与混合/循环层仍按稠密注意力计，结果偏保守。
-- **计算缓冲区**：每个上下文 `4 B × ubatch × (n_vocab + 4·n_embd + 2·n_ff)`，ubatch 取 llama.cpp 默认 512（文本上下文实际用 256），下限 256 MiB。假定 b13368 在 GPU 后端自动开启 flash attention，不计 KQ 分数矩阵。它是估算，用 `measured_mib` 校准。
+- **计算缓冲区**：每个上下文 `4 B × ubatch × (n_vocab + 4·n_embd + 2·n_ff)`，ubatch 取 llama.cpp 默认 512（文本上下文实际用 256），下限 256 MiB。假定 b13865 在 GPU 后端自动开启 flash attention，不计 KQ 分数矩阵。它是估算，用 `measured_mib` 校准。
 - **回退**：张量表不可解析、层数与 `block_count` 不一致或 CPU 加载时，沿用文件大小与 20% 折算（`weight_source: file`）。
 - **账本**：有张量表时 `partialWeightBytes` 对任何卸载（-1 或 N）都返回设备权重，账本、隔离 worker 预留与模拟引擎按它扣费，不再把留在主机的词嵌入算进设备。`ResidentWeightBytes`/`TotalBytes` 包含主机上的权重（词嵌入与未卸载层），是主机加设备的总量。
 
@@ -166,14 +166,14 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 ## 切分模式
 
-多卡实例的切分方式映射到 llama.cpp b13368 的 `llama_split_mode`：`layer`（默认，整层连同 KV 按比例分到各卡，单流每段只过一次卡间边界）、`row`（旧的按行切分，依赖后端的 split buffer，b13368 只有 CUDA 与 SYCL 提供，其他后端上 llama.cpp 静默按层切）、`tensor`（b13368 新增的张量并行：把设备组包装成一个 meta 设备，每层在所有卡上同时计算、每块做归约，`tensor_split` 给出各卡的切片比例）。`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`、`row`、`tensor` 或 `auto`；比例数组含义不变。
+多卡实例的切分方式映射到 llama.cpp b13865 的 `llama_split_mode`：`layer`（默认，整层连同 KV 按比例分到各卡，单流每段只过一次卡间边界）、`row`（旧的按行切分，依赖后端的 split buffer；规划器当前按 CUDA/SYCL 接受，后端不提供时 llama.cpp 在加载时抛错）、`tensor`（张量并行：把设备组包装成一个 meta 设备，每层在所有卡上同时计算、每块做归约，`tensor_split` 给出各卡的切片比例）。`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`、`row`、`tensor` 或 `auto`；比例数组含义不变。
 
 **规则**（[split.go](../internal/placement/split.go) `ChooseSplit`，自动选卡、`plan` 与 setup 共用）：
 
 - `layer` 总是有效，也是默认值。用户明确声明“layer 保持默认”，`auto` 必须显式开启。
-- `row` 要求整组都在 CUDA/SYCL 上，否则按 `layer` 放置并在 `placement.reason` 写明原因；显式设备同样如此：llama 后端在其他后端上直接用 layer（与 llama.cpp 的静默行为一致），`Engine.SplitMode` 回报实际模式，状态里的 `split_mode` 与 `reason` 随之更正。
-- `tensor` 要求同一后端，且模型能被 llama.cpp 按张量切：b13368 的 `llm_arch_supports_sm_tensor` 拒绝 47 个架构（deepseek2、olmoe、mamba、nemotron_h 等，名单见 `tensorUnsupported`），带 `prism.hadamard.version` 的折叠权重也被拒绝。自动选卡遇到这些模型退回 `layer` 并写原因；显式设备加 `tensor` 时在加载前报 ErrUnsupported，而不是让 llama.cpp 在加载中途抛错。
-- `auto` 只在 `tensor` 有效、卡相同（描述一致、容量相差不超过 15%）且每对卡之间都有快速链路（NVLink、XGMI 或不低于 50 GB/s）时选 `tensor`，其余选 `layer`。PCIe 上每块两次归约的同步延迟通常抵消并行读权重的收益（[模式调研](../.research/multi-device-modes.md)），异构卡则每层等最慢的成员。`auto` 不自动选 `row`：b13368 中 `tensor` 是 row 的后继，row 只保留给显式请求。
+- `row` 要求整组都在 CUDA/SYCL 上，否则按 `layer` 放置并在 `placement.reason` 写明原因；`Engine.SplitMode` 回报实际模式，状态里的 `split_mode` 与 `reason` 随之更正。
+- `tensor` 要求同一后端，且模型能被 llama.cpp 按张量切：b13865 的 `llm_arch_supports_sm_tensor` 拒绝 51 个架构（deepseek2、olmoe、mamba、nemotron_h、quark 等，名单见 `tensorUnsupported`），带 `prism.hadamard.version` 的折叠权重也被拒绝。自动选卡遇到这些模型退回 `layer` 并写原因；显式设备加 `tensor` 时在加载前报 ErrUnsupported，而不是让 llama.cpp 在加载中途抛错。
+- `auto` 只在 `tensor` 有效、卡相同（描述一致、容量相差不超过 15%）且每对卡之间都有快速链路（NVLink、XGMI 或不低于 50 GB/s）时选 `tensor`，其余选 `layer`。PCIe 上每块两次归约的同步延迟通常抵消并行读权重的收益（[模式调研](../.research/multi-device-modes.md)），异构卡则每层等最慢的成员。`auto` 不自动选 `row`：`tensor` 是 row 的后继，row 只保留给显式请求。
 - 单卡永不切分；部分卸载的多卡组在 `auto` 下保持 `layer`，显式 `row`/`tensor` 原样传递（n_gpu_layers 计入 meta 设备上的层）。
 
 **链路来源**：vdevice 实例读模拟拓扑的链路；CUDA 设备读一次 `nvidia-smi topo -m`（`NV#` 记为 nvlink，PIX/PXB/PHB/NODE/SYS 记为 pcie），按 nvidia-smi 序号映射到 `CUDA<i>`，并按数字形式的 `CUDA_VISIBLE_DEVICES` 重新编号，UUID 形式则放弃映射。nvidia-smi 序号与 CUDA 默认的“最快优先”顺序只在相同型号的卡上一致，而 `auto` 只会在相同型号的卡上选 `tensor`，所以这个假设不影响结论。其他后端没有链路信息，`auto` 保持 `layer`。
@@ -186,7 +186,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 混合专家模型的大部分权重是路由专家（`blk.N.ffn_{gate,up,down,gate_up}_exps`），每个 token 只读其中几个；注意力、共享专家（`_shexp`）、范数与 KV 每个 token 都读。单卡放不下时，把专家留在主机、其余全部上卡，比按层部分卸载快得多：llama.cpp 的 `--cpu-moe`/`--n-cpu-moe` 就是这么做的，底层是 `tensor_buft_overrides`（张量名正则 → 缓冲类型）。
 
-**绑定**：`surface.yaml` 增加 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 和 `llama_model_tensor_buft_override` 结构体（由 llamagen 生成）。`llama.ModelParams.TensorOverrides` 接收 `{Pattern, Device}`，设备来自同一 `Library.Devices()`，CPU 设备即主机内存（其缓冲类型就是 `ggml_backend_cpu_buffer_type()`，llama.cpp 据此启用 CPU 额外缓冲类型）。LoadModel 构造以 NULL 结尾的数组并在加载期间固定；b13368 只在加载时读取这些规则（`llama_model_loader`），模型构造时只记录“有无覆盖”。
+**绑定**：`surface.yaml` 增加 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 和 `llama_model_tensor_buft_override` 结构体（由 llamagen 生成）。`llama.ModelParams.TensorOverrides` 接收 `{Pattern, Device}`，设备来自同一 `Library.Devices()`，CPU 设备即主机内存（其缓冲类型就是 `ggml_backend_cpu_buffer_type()`，llama.cpp 据此启用 CPU 额外缓冲类型）。LoadModel 构造以 NULL 结尾的数组并在加载期间固定；b13865 只在加载时读取这些规则（`llama_model_loader`），模型构造时只记录“有无覆盖”。
 
 **配置**：`CPUOptions.CPUExperts`（`-cpu-experts`、`placement.cpuExperts`、`-models` 的 `cpu_experts`）取 -1（全部专家在主机）、N（N 个块的专家在主机）或 0；`CPUOptions.TensorOverrides`（`-override-tensor pattern=device` 可重复、`placement.tensorOverrides`、`tensor_overrides`）是通用的 `-ot`，设备写引擎名或 `CPU`。显式规则排在专家规则前面，先匹配者生效。模式用 Go 正则预检，并拒绝 `(?`、`\A`、`\z`、`\Q`、`\E`、`\p` 等 std::regex 不接受的写法；实测畸形正则只让 llama.cpp 加载失败（`error loading model: Parenthesis is not closed.`），不会终止进程。两者都要求 llama 后端且卸载层数为 -1（与部分卸载合用时主机规则会与 CPU 层重叠，账本无法区分，因此拒绝）；显式规则固定了主机部分，自动选卡只选设备（最多到多卡档），任何设备组清空后都放不下时整体走 CPU；模型没有 `expert_count` 时 `CPUExperts` 在加载前报 ErrUnsupported。
 
@@ -204,9 +204,9 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **规划与记账**：`EstimateCapacity` 标记 `kv_host`，KV 仍计入 `total_bytes`，但不再计入 `total_mib` 与各卡份额（`DeviceParts`），`Demand` 把它挪进 `HostMiB`；Manager、`plan`（读配置的 `placement.kv`）与 setup 共用这一估算，规划器（单卡 → 多卡 → 专家档 → 部分卸载）因此在每卡只留权重与工作区的前提下选档位，长上下文、多路并发的模型更可能整模型上卡。KV 放主机是显式选择，不进入自动档位：注意力在 CPU 上逐 token 读完整 KV，解码速度随上下文线性下降，是否值得取决于上下文长度与主机带宽，规划器没有实测数据可依。`placement.kv_placement`、`placement.kv_mib` 报告位置与估算，`host_mib` 包含它；sim 引擎把 KV 读与注意力计算从设备段移到每步的 CPU 时间（`max(KV 字节/主机带宽, 注意力 FLOPs/主机算力)`），`TestKVOnHostCost` 检查长上下文下的减速。设备账本的每上下文预留（`-device-context-mib`）不区分 KV 位置，KV 放主机时偏保守。
 
-**主设备与输出层**：b13368 的 `main_gpu` 只在 `split_mode=none` 时决定整模型所在的设备（行切分下还放中间结果，tensor 模式忽略）。Infer 把选中的设备列表直接传给 `devices`，单卡时列表只有一张、`MainGPU` 固定为 0，多卡时用 layer/row/tensor，所以不需要单独的主设备选项：要换主设备就换 `-devices` 的顺序或单卡名称。输出层（`output.weight` 与最终范数）计入 `n_gpu_layers`：全部卸载或部分卸载时它先上设备，层切分时落在最后一张卡上（llama.cpp 按 `tensor_split` 把 `n_layer+1` 个位置连续切分）。[逐层估算](#逐层估算)的精确布局已经按此把 `OutputBytes` 记到最后一张卡，大词表模型因此在最后一张卡上占用更多；需要把输出层单独放到别处时可用 `-override-tensor 'output\.weight=CPU'` 之类的通用规则。
+**主设备与输出层**：b13865 的 `main_gpu` 只在 `split_mode=none` 时决定整模型所在的设备（行切分下还放中间结果，tensor 模式忽略）。Infer 把选中的设备列表直接传给 `devices`，单卡时列表只有一张、`MainGPU` 固定为 0，多卡时用 layer/row/tensor，所以不需要单独的主设备选项：要换主设备就换 `-devices` 的顺序或单卡名称。输出层（`output.weight` 与最终范数）计入 `n_gpu_layers`：全部卸载或部分卸载时它先上设备，层切分时落在最后一张卡上（llama.cpp 按 `tensor_split` 把 `n_layer+1` 个位置连续切分）。[逐层估算](#逐层估算)的精确布局已经按此把 `OutputBytes` 记到最后一张卡，大词表模型因此在最后一张卡上占用更多；需要把输出层单独放到别处时可用 `-override-tensor 'output\.weight=CPU'` 之类的通用规则。
 
-**验证**：`TestOwnKVPlacementLive`（以真实 b13368 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
+**验证**：`TestOwnKVPlacementLive`（以真实 b13865 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
 
 ## 容量规划
 

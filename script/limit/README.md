@@ -50,11 +50,11 @@ runtime, the same scenarios run on the accelerator:
 
 ```sh
 # Linux NVIDIA CUDA (after task llama:fetch TARGET=linux:cuda)
-task limit -- --profile cuda --lib lib/b13368/linux-amd64-cuda \
+task limit -- --profile cuda --lib lib/b13865/linux-amd64-cuda \
   --only context,concurrency,long,batch,memory
 
 # Apple Silicon Metal (after task llama:fetch or an installed pack)
-task limit -- --profile metal --lib lib/b13368/darwin-arm64-metal
+task limit -- --profile metal --lib lib/b13865/darwin-arm64-metal
 ```
 
 Pass the matching `--lib` for a GPU: the llama backend supports parallel slots,

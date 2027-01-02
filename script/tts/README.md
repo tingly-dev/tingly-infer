@@ -1,7 +1,7 @@
 # llama.cpp TTS demo
 
 Minimal text-to-speech driver for the `libmtmd` audio-generation helper in
-llama.cpp b13368. It loads a backbone GGUF and a matching mmproj, samples
+llama.cpp b13865. It loads a backbone GGUF and a matching mmproj, samples
 semantic tokens from the backbone, and writes the helper's 16-bit PCM WAV.
 
 No Python and no CGO are used at run time. The model must be converted offline
@@ -11,9 +11,9 @@ available.
 ## Build and run
 
 ```sh
-task llama:fetch                 # installs lib/b13368/<host>/
+task llama:fetch                 # installs lib/b13865/<host>/
 CGO_ENABLED=0 go run ./script/tts \
-  -lib lib/b13368/linux-amd64-cpu \
+  -lib lib/b13865/linux-amd64-cpu \
   -m .local/tts/Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
   -mm .local/tts/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
   -speaker benchmark/media/audio-quick-brown-fox.wav \

@@ -48,7 +48,7 @@ means text cases only.
 | GPT-4o / o200k | `gpt-4o`, `inkling2` | none committed | registry/parse only |
 | Tekken / Ozaki (o200k without attached contractions, one digit) | `tekken` | Mistral-Nemo-Instruct-2407 38/38 (5 chat declines) | encode + decode |
 | Mistral-Small Tekken vocabulary with llama-bpe Split | — | Mistral-Small-3.1-24B 32/32 + 11 chat declines | encode + decode |
-| DeepSeek-V2 (five Split stages + individual digits) | `deepseek-coder`, `deepseek-llm` (GGUF presets, digits grouped for `deepseek-llm`) | DeepSeek-V2-Lite 38/38 (5 chat declines) | encode + decode |
+| DeepSeek-V2 (five Split stages + individual digits) | `deepseek-coder`, `deepseek-llm` (GGUF presets, both individual digits as of b13865) | DeepSeek-V2-Lite 38/38 (5 chat declines) | encode + decode |
 | DeepSeek-V3 / R1 (digits, CJK, staged alternation with `(?!\S)`) | `deepseek-v3` | DeepSeek-V3 38/38, DeepSeek-R1 38/38 (5 chat declines each) | encode + decode; dedicated walker because Go `regexp` has no lookahead |
 | Falcon (Punctuation, GPT-2, digit runs, 3-digit groups) | `falcon` | Falcon-7B 32/32 + 11 chat declines | encode + decode |
 | SPM byte-fallback + Prepend ▁ (Llama-2, Phi-3) | SPM (`tokenizer.ggml.model=llama`) | Llama-2-7B 32/32 + 11 chat declines; Phi-3-mini-4k 43/43 | encode + decode; Llama-2's added tokens are `normalized:true` and matched in normalized text |
@@ -100,7 +100,8 @@ Implementation notes that the new families exercise:
   benchmarks therefore still describe the same behavior.
 - **GGUF presets.** `starcoder`, `olmo`, `falcon`, `deepseek-coder`,
   `deepseek-llm` and `deepseek-v3` compile the stage patterns from llama.cpp
-  b13368's `llama-vocab.cpp`; `deepseek-r1-qwen`, `qwen4`, `falcon3`, `mpt` and
+  b13865's `llama-vocab.cpp` (`deepseek-llm` splits digits individually from
+  b13865; b13368 grouped them); `deepseek-r1-qwen`, `qwen4`, `falcon3`, `mpt` and
   `phi-2` are aliases for pipelines already in the registry.
 
 ### Large-model tokenizer references (weight-free)
@@ -271,8 +272,8 @@ Without a local llama.cpp library the `llama` backend is recorded as
 `unavailable` with a reason; without `-hf-model` the `hf-tokenizers` backend is
 recorded as `unavailable`; a missing Python interpreter or `tokenizers`
 package likewise yields an `unavailable` HF row (a script crash is `failed`).
-The remaining backends still run. Install the managed b13368 library with
-`task llama:fetch`.
+The remaining backends still run. Install the managed llama.cpp library (currently
+b13865) with `task llama:fetch`.
 
 To run the HF script standalone:
 

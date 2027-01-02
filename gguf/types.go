@@ -52,7 +52,7 @@ func (t ValueType) size() int64 {
 // Type is a ggml tensor type (enum ggml_type).
 type Type uint32
 
-// ggml tensor types as of llama.cpp b13368 (ggml/include/ggml.h). Numbers
+// ggml tensor types as of llama.cpp b13865 (ggml/include/ggml.h). Numbers
 // upstream removed (4, 5, 31–33, 36–38) are not defined.
 const (
 	F32     Type = 0
@@ -100,7 +100,7 @@ type layout struct {
 }
 
 // layouts is ggml's type_traits: elements per block and bytes per block
-// (sizeof(block_*) from ggml/src/ggml-common.h, b13368).
+// (sizeof(block_*) from ggml/src/ggml-common.h, b13865).
 var layouts = map[Type]layout{
 	F32: {"f32", 1, 4}, F16: {"f16", 1, 2},
 	Q4_0: {"q4_0", 32, 18}, Q4_1: {"q4_1", 32, 20}, Q5_0: {"q5_0", 32, 22}, Q5_1: {"q5_1", 32, 24},

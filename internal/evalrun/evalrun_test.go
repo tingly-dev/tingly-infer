@@ -285,7 +285,7 @@ func TestAutoPlanInstalledLibraries(t *testing.T) {
 		if sp.SkipKind != SkipNone || sp.Engine != EngineLlama || sp.Backend != "llama" {
 			t.Errorf("suite %s plan: %+v", sp.Suite.Name, sp)
 		}
-		if !strings.Contains(sp.Library, "b13368") || !strings.HasSuffix(sp.Library, "linux-amd64-cpu") {
+		if !strings.Contains(sp.Library, llamapack.Version) || !strings.HasSuffix(sp.Library, "linux-amd64-cpu") {
 			t.Errorf("suite %s library = %q", sp.Suite.Name, sp.Library)
 		}
 	}

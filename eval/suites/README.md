@@ -57,7 +57,7 @@ export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
 ```
 
 The runtime libraries are installed automatically by `task eval` (pinned
-llama.cpp `b13368` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
+llama.cpp `b13865` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
 `sdcpp:fetch`). Manual overrides: `LIB=<dir>` or `LLAMA_LIB` / `SDCPP_LIB`.
 Embedding, LoRA, vision and audio use the llama.cpp library (`llama`
 engine); image generation uses the sd.cpp library (`sdcpp` engine). Text,
@@ -78,7 +78,7 @@ Pinned files and digests:
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
 
 The runtime libraries can also be prepared explicitly with `task llama:fetch
-TARGET=linux:cpu` (llama.cpp `b13368`) and `task sdcpp:fetch
+TARGET=linux:cpu` (llama.cpp `b13865`) and `task sdcpp:fetch
 TARGET=linux:cpu` (sd.cpp `master-1247-bb5af6a`); `task eval` finds them in
 `lib/` automatically. On raw invocations, `--library`/`LIB` selects an
 explicit llama.cpp directory or sd.cpp directory/file. Embedding, LoRA,
@@ -133,7 +133,7 @@ status 3, and auto-resolved suites that cannot run are skipped with reasons.
 
 The baselines in [`eval/baselines`](../baselines) use versioned filenames
 (`<suite>.<model>.<engine>-<version>.json`) so an engine upgrade keeps the old
-result. They were recorded on 2026-12-17, 2026-12-18, 2026-12-21 and 2026-12-28 on Linux
+result. They were recorded on 2026-12-17, 2026-12-18, 2026-12-21, 2026-12-28 and 2027-01-02 on Linux
 x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
 
 - in-process mode, context 2048, default temperature 0,
@@ -160,6 +160,11 @@ x86_64, Intel Xeon E5-2698 v4, 80 logical cores, no GPU, with:
   `ocr.qwen3-vl-2b.llama-b13368.json` and the retained
   `ocr.qwen2.5-vl-3b.llama-b13368.json`) so both versions are retained side by
   side;
+- llama.cpp `b13865` (`lib/b13865/linux-amd64-cpu`, files named `llama-b13865`)
+  on 2027-01-02: all llama suites were re-recorded (`smoke`, `text`, `json`,
+  `tools`, `thinking`, `embed`, `lora`, `vision`, `audio`, `ocr` GLM-OCR and
+  `ocr` Qwen3-VL-2B) with 0 case-output changes; Qwen2.5-VL-3B was not in the
+  local cache and keeps `llama-b13368`;
 - stable-diffusion.cpp `master-1247-bb5af6a`
   (`lib/sdcpp/master-1247-bb5af6a/linux-amd64-cpu`, files named
   `sdcpp-master-1247-bb5af6a`) for image; the image fingerprint records the
@@ -179,7 +184,7 @@ versioned filename creates a new file instead of overwriting the old one:
 task eval:record -- --suite embed --model bge-small
 # raw CLI equivalent with an explicit engine/library
 tingly-infer eval --suite embed --model bge-small \
-  --engine llama --library lib/b13368/linux-amd64-cpu \
+  --engine llama --library lib/b13865/linux-amd64-cpu \
   --record-baseline eval/baselines
 ```
 
@@ -194,7 +199,7 @@ an engine version column):
 task eval:report -- \
   --files 'eval/baselines/embed.bge-small.*.json' \
   --label before=eval/baselines/embed.bge-small.llama-b13171.json \
-  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+  --label after=eval/baselines/embed.bge-small.llama-b13865.json
 ```
 
 `--compare` reports fingerprint warnings and treats pass-count or hard-check

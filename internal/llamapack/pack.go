@@ -14,7 +14,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/limitread"
 )
 
-const Version = "b13368"
+const Version = "b13865"
 const receipt = ".sha256.json"
 
 // maxReceiptBytes bounds the receipt before decoding. It maps file names to

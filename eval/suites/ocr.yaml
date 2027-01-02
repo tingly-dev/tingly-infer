@@ -3,8 +3,9 @@
 # script/ocr/gen-fixtures.py, so checks are content assertions rather than
 # byte hashes. Every case is greedy (temperature 0, seed 42).
 #
-# Expected outputs were recorded with llama.cpp b13368 and the pinned
-# ggml-org GLM-OCR Q8_0 weights + Q8_0 projector. The suite is model-agnostic;
+# Expected outputs were recorded with llama.cpp b13368 (GLM-OCR and
+# Qwen3-VL-2B re-recorded as llama-b13865 with identical outputs) and the
+# pinned ggml-org GLM-OCR Q8_0 weights + Q8_0 projector. The suite is model-agnostic;
 # Qwen3-VL-2B and Qwen2.5-VL-3B runs are kept as
 # eval/baselines/ocr.qwen3-vl-2b.llama-b13368.json and
 # eval/baselines/ocr.qwen2.5-vl-3b.llama-b13368.json. Small 640x360 fixtures

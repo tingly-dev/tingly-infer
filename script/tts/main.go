@@ -8,7 +8,7 @@
 // The workflow assumes a TTS model whose converter wrote no "tts" chat
 // template, so the prompt is the text itself. Qwen3-TTS is the reference:
 //
-//	go run ./script/tts -lib lib/b13368/linux-amd64-cpu \
+//	go run ./script/tts -lib lib/b13865/linux-amd64-cpu \
 //	  -m Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
 //	  -mm mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf \
 //	  -speaker benchmark/media/audio-quick-brown-fox.wav \

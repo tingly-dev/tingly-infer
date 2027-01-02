@@ -10,7 +10,7 @@
 // hidden reasoning and tool syntax.
 //
 //	go run ./script/evalmargin -model ~/.tingly-infer/models/qwen2.5-0.5b/model.gguf \
-//	    -lib ~/.tingly-infer/lib/b13368/linux-amd64-cpu eval/suites/text.yaml
+//	    -lib ~/.tingly-infer/lib/b13865/linux-amd64-cpu eval/suites/text.yaml
 package main
 
 import (

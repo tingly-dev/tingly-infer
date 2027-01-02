@@ -15,9 +15,10 @@
 # whenever numerics shift (after the first "1", "+" leads EOS by ~0.4 nat on
 # CPU), the latter leads the runner-up by ~16 nat (script/evalmargin).
 #
-# Retuned for llama.cpp b13368 (the GoInfer engine that first recorded these
-# expectations was removed): off-add-zh, off-stop-sequence and
-# on-budget-48-add-zh pinned GoInfer's exact greedy text. Prompt token counts
+# Retuned for llama.cpp b13368 (re-recorded as llama-b13865 with identical
+# outputs; the GoInfer engine that first recorded these expectations was
+# removed): off-add-zh, off-stop-sequence and on-budget-48-add-zh pinned
+# GoInfer's exact greedy text. Prompt token counts
 # are identical on both engines; only greedy decoding diverges with the kernel
 # numerics. Those cases now check the behaviour they are named after (see the
 # comment on each) instead of one engine's phrasing.
