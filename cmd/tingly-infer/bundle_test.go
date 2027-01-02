@@ -369,7 +369,7 @@ spec:
 		writeConfig(t, filepath.Join(mlxDir, name), []byte("mlx-"+name))
 	}
 	writeConfig(t, filepath.Join(mlxDir, "install.json"),
-		[]byte(`{"mlx":"0.33.0","mlxc_commit":"abc","mlxc_source":"test","mlxc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
+		[]byte(`{"mlx":"`+mlxpack.Version+`","mlxc_commit":"`+mlxpack.MlxCCommit+`","mlxc_source":"test","mlxc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
 	archive := filepath.Join(t.TempDir(), "mlx.tar.gz")
 	if _, err := runBundleCommand(t, func(w io.Writer) error {
 		return runBundleExport([]string{"--config", filepath.Join(root, "service.yaml"), "--mlx-lib", mlxDir, "--out", archive}, w)
@@ -394,6 +394,17 @@ spec:
 	}
 	if err := mlxpack.Verify(filepath.Join(dest, filepath.FromSlash(mlxpack.Dir("darwin-arm64")))); err != nil {
 		t.Fatalf("MLX receipt: %v", err)
+	}
+
+	// A stale runtime directory (for example a leftover 0.32.5 install) must
+	// not be exported under the current pin's version and path.
+	writeConfig(t, filepath.Join(mlxDir, "install.json"),
+		[]byte(`{"mlx":"0.32.5","mlxc_commit":"`+mlxpack.MlxCCommit+`","mlxc_source":"test","mlxc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
+	staleOut, err := runBundleCommand(t, func(w io.Writer) error {
+		return runBundleExport([]string{"--config", filepath.Join(root, "service.yaml"), "--mlx-lib", mlxDir, "--out", filepath.Join(t.TempDir(), "stale.tar.gz")}, w)
+	})
+	if err == nil || !strings.Contains(staleOut, "installed runtime is MLX 0.32.5") || !strings.Contains(staleOut, "task mlx:fetch") {
+		t.Fatalf("stale MLX runtime export: err=%v out=%s", err, staleOut)
 	}
 }
 

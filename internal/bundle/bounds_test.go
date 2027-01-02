@@ -79,4 +79,19 @@ func TestBundleManifestRejectsUnsafeModesAndAcceptsWhisperPack(t *testing.T) {
 	if err := Validate(&badLabel); err == nil || !strings.Contains(err.Error(), "control characters") {
 		t.Fatalf("control characters in role: %v", err)
 	}
+	// An MLX pack must stamp the version its metadata says it carries;
+	// otherwise a stale runtime would be sealed under the current path.
+	badMLX := *m
+	badMLX.Packs = append([]Pack(nil), m.Packs...)
+	for i := range badMLX.Packs {
+		if badMLX.Packs[i].Kind != "mlx" {
+			continue
+		}
+		p := badMLX.Packs[i]
+		p.MLX = &MLXMeta{MLX: "0.32.5", MlxCCommit: "abc", MlxCSource: "test", MlxCSHA256: strings.Repeat("a", 64)}
+		badMLX.Packs[i] = p
+	}
+	if err := Validate(&badMLX); err == nil || !strings.Contains(err.Error(), "0.32.5") {
+		t.Fatalf("MLX metadata version mismatch: %v", err)
+	}
 }

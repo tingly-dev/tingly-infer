@@ -31,7 +31,7 @@
 | [Blaizzy/mlx-vlm](https://github.com/Blaizzy/mlx-vlm) | Python 视觉语言模型 | v0.8.4（2026-12-07） | MIT |
 | [mflux-community/mflux](https://github.com/mflux-community/mflux) | MLX 图像生成 | v.0.24.0（2026-10-27，标签原文如此） | MIT |
 
-[事实] 版本与许可取自 GitHub API 的 release 与 license 字段。MLX 的 PyPI 轮子只有 Apple Silicon（macOS 14、15、26、27）、Linux 和 Windows 的构建，`mlx-metal` 轮子约 46–80 MB；mlx-lm 要求 Python ≥ 3.11，并依赖 transformers ≥ 5.7、numpy、sentencepiece、jinja2（见 [PyPI mlx](https://pypi.org/project/mlx/)、[PyPI mlx-lm](https://pypi.org/project/mlx-lm/)）。
+[事实] 版本与许可取自 GitHub API 的 release 与 license 字段。MLX 0.33.0 的 PyPI 轮子覆盖 Apple Silicon（macOS 15、26、27；macOS 14 已停止发布）、Linux（glibc ≥ 2.39）和 Windows，`mlx-metal` 轮子约 46–83 MB；mlx-lm 要求 Python ≥ 3.11，并依赖 transformers ≥ 5.7、numpy、sentencepiece、jinja2（见 [PyPI mlx](https://pypi.org/project/mlx/)、[PyPI mlx-lm](https://pypi.org/project/mlx-lm/)）。
 
 ### 模型覆盖
 
@@ -796,7 +796,7 @@ script/mlxrt/package.sh dist
 对 Go 图与运行时的影响：
 
 - **签名变化**只涉及 mlx-c 内部对 `mlx::core::quantized_matmul` 与 `mlx::fast::gated_delta_update` 的 C++ 调用；后者绑定未使用，前者新增参数取默认值，量化行为不变（4bit/8bit 量化用例通过）。
-- **数值**：0.33.0 修正 CPU float32 `exp` 的范围约简，并调整 SDPA 全屏蔽行的处理。ops 参考重新生成后只有 5 个 float32 张量末位变化（最大 6e-8），f16/bf16 位模式与索引不变；三个模型的 Python oracle 参考用 0.33.0 重新采集后，贪心序列与 argmax 全部与 0.32.5 相同，但 float16/bf16 logits 在 CPU 上有最多 0.047（float16）与 0.3125（bf16，仍在 4 ULP 内）的差异，top-64 候选的排序/边缘成员随之变化。同一版本下 Go 图与 Python 参考逐值一致（max|Δlogit| = 0，见下），所以参考按固定版本重新采集，容差与判定规则（float32 1e-5、半精度 2 ULP、bf16 4 ULP、贪心/argmax 精确）均未放宽。
+- **数值**：0.33.0 修正 CPU float32 `exp` 的范围约简，并调整 SDPA 全屏蔽行的处理。ops 参考重新生成后只有 5 个 float32 张量末位变化（最大 6e-8），f16/bf16 位模式与索引不变；三个模型的 Python oracle 参考用 0.33.0 重新采集后，贪心序列与 argmax 全部与 0.32.5 相同，但 float16/bf16 logits 在 CPU 上有最多 0.047（float16）与 0.3125（bf16，仍在 4 ULP 内）的差异，top-64 候选的排序/边缘成员随之变化。同一版本下 Go 图与 Python 参考逐值一致（max|Δlogit| = 0，见下），所以参考按固定版本重新采集，容差与判定规则均未放宽：ops 比较中 float32 用绝对误差 1e-5，半精度（f16/bf16，按输出与参考中较窄的 dtype）用 2 ULP；oracle 比较中 float16 logits 用 0.05 绝对容差，bf16 logits 放宽到 4 ULP；贪心与 argmax 始终要求精确一致。
 - **发行包**：0.33.0 移除 macOS 14 与 Ubuntu 22.04 预编译轮子，新增 Python 3.11–3.15 轮子；Linux 轮子要求 glibc ≥ 2.39。macOS 轮子按 `macosx_15_0`/`26_0`/`27_0` 提供，清单固定 `macosx_15_0`（最低要求 macOS 15）。
 - **`.mlxfn` 导入**：0.33.0 改为使用当前线程的 stream（#5094）；运行时已不导入 `.mlxfn`，`script/mlxexport` 的导出流水线保留作对照/回退，跨版本文件本来就不兼容。
 
@@ -811,7 +811,7 @@ Linux 验证（本机 x86-64，glibc 2.43，Python 3.14.7，mlx[cpu]==0.33.0 CPU
 
 [实测] 在 Linux 上可验证的部分：`go test ./internal/mlxpack` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。0.33.0 的 Linux 结果见上一节。
 
-[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建（含新补丁在 Apple clang 下编译）、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.33.0`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。旧的 `lib/mlx/0.32.5/` 目录不会被自动删除，确认 0.33.0 可用后可手工移除。
+[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建（含新补丁在 Apple clang 下编译）、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.33.0`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。旧的 `lib/mlx/0.32.5/` 目录不会被自动删除，确认 0.33.0 可用后可手工移除。`.mlxfn` 导出/导入回退路径（`script/mlxexport` 与 `-tags mlxspike` runner）没有在 0.33.0 下重跑：本次只重采了 ops 与 oracle 参考，运行时用的是 Go 构建的图。
 
 ## 与图像生成目标的关系
 

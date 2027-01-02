@@ -19,9 +19,13 @@ package mlxpack
 //
 // MLX 0.33.0 dropped the macOS 14 wheel; 15 is the oldest platform tag and
 // the one pinned here (26/27 wheels exist with larger metallibs).
+const minMacOSMajor = 15
+
 //
 // To refresh the pin: bump mlx.MLXVersion/MlxCCommit and mlxpack.Version,
-// then read the new wheel digests from
+// add script/mlxrt/patches/mlx-c-<version>.patch if mlx-c main does not yet
+// support the new MLX release (build.sh requires it), then read the new wheel
+// digests from
 // https://pypi.org/pypi/mlx-metal/<version>/json and
 // https://pypi.org/pypi/mlx/<version>/json, extract the members and update
 // their digests with sha256sum. `script/mlx -verify-manifest` checks that the

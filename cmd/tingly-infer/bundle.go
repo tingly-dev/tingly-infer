@@ -387,6 +387,14 @@ func runBundleExport(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "bundle export: --mlx-lib: %v\n", err)
 			return exitStatus(1)
 		}
+		if meta.MLX != mlxpack.Version {
+			fmt.Fprintf(out, "bundle export: --mlx-lib %s: installed runtime is MLX %s but this build pins %s; remove it and run task mlx:fetch\n", *mlxLib, meta.MLX, mlxpack.Version)
+			return exitStatus(1)
+		}
+		if meta.MlxCCommit != mlxpack.MlxCCommit {
+			fmt.Fprintf(out, "bundle export: --mlx-lib %s: installed libmlxc is from %s but this build pins %s; remove it and run task mlx:fetch\n", *mlxLib, meta.MlxCCommit, mlxpack.MlxCCommit)
+			return exitStatus(1)
+		}
 		files, err := flatRuntime(lib, "mlx")
 		if err != nil {
 			fmt.Fprintf(out, "bundle export: %s\n", err)

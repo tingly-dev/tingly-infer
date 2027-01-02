@@ -12,7 +12,7 @@ import (
 // bounds. The f.Add seeds also run as ordinary tests.
 func FuzzManifest(f *testing.F) {
 	f.Add([]byte(`{"format":1,"models":{},"graphs":{}}`))
-	f.Add([]byte(`{"format":1,"graphs":{"k":{"key":"k","format":1,"mlx":"0.32.5","device":"cpu","layers":[],"params":[],"files":[],"matches":[]}}}`))
+	f.Add([]byte(`{"format":1,"graphs":{"k":{"key":"k","format":1,"mlx":"0.33.0","device":"cpu","layers":[],"params":[],"files":[],"matches":[]}}}`))
 	f.Add([]byte(`{"format":1,"graphs":{"k":null}}`))
 	f.Add([]byte(`{"format":1,"graphs":{"k":{"key":"other"}}}`))
 	f.Add([]byte(`{"format":1,"graphs":{"k":{"key":"k","params":[["p","float16",[1,2]]]}}}`))

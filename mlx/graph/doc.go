@@ -13,7 +13,7 @@
 //	if err != nil {
 //		return err
 //	}
-//	g, err := m.Find("/models/Qwen2.5-0.5B-Instruct-4bit", graph.Runtime{MLX: "0.32.5", Device: "gpu"})
+//	g, err := m.Find("/models/Qwen2.5-0.5B-Instruct-4bit", graph.Runtime{MLX: "0.33.0", Device: "gpu"})
 //	if err != nil {
 //		return err // errors.Is(err, graph.ErrNoGraph) when nothing fits
 //	}
