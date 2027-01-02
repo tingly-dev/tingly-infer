@@ -171,7 +171,7 @@ task eval:report -- --format md --out report.md             # 导出 Markdown �
 task eval:report -- --files 'eval/perf/*.json' --format csv --out .local/perf.csv
 task eval:report -- --files 'eval/baselines/embed.bge-small.*.json' \
   --label before=eval/baselines/embed.bge-small.llama-b13171.json \
-  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+  --label after=eval/baselines/embed.bge-small.llama-b13865.json
 ```
 
 详见 [`eval/README.md`](eval/README.md#comparing-baselines)。
