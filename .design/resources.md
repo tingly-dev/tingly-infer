@@ -125,7 +125,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 优先解决单卡容量不足的问题。Infer 选择有序的本地设备、校验正权重并规划预留，llama.cpp 以 SplitModeLayer 分布层与 KV。单卡保持 SplitModeNone。设备列表以空指针结尾，比例数组补齐到 MaxDevices，两者在模型加载调用期间固定。详见[配置](../LLAMA.md#多卡分层)。自持绑定走这份选择，把同一组名称、比例、层数和切分模式写入 `llama_model_params`，并对显存账本使用相同比例。
 
-按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等；自持绑定的 `TestSelectOwnDevices`、`TestApplyOwnPlacement` 验证名称映射、单卡不切分与 layer/row。双卡推理、峰值与吞吐仍需实机验收；自持绑定的 GPU 路径同样未在真机验收。
+按比例估算无法精确反映离散层、输出头和临时缓冲区。每个上下文在每张卡上均按完整配置额预留，避免假定工作区一定按权重比例缩减。TestLayers 验证参数和顺序，TestGroupAtomic 验证失败不扣费及释放幂等；自持绑定的 `TestSelectOwnDevices`、`TestApplyOwnPlacement` 验证名称映射、单卡不切分、layer/tensor 与 SYCL 上的 row（其他后端回退 layer）。双卡推理、峰值与吞吐仍需实机验收；自持绑定的 GPU 路径同样未在真机验收。
 
 ## 自动选卡与实测校准
 
@@ -166,21 +166,21 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 ## 切分模式
 
-多卡实例的切分方式映射到 llama.cpp b13865 的 `llama_split_mode`：`layer`（默认，整层连同 KV 按比例分到各卡，单流每段只过一次卡间边界）、`row`（旧的按行切分，依赖后端的 split buffer；规划器当前按 CUDA/SYCL 接受，后端不提供时 llama.cpp 在加载时抛错）、`tensor`（张量并行：把设备组包装成一个 meta 设备，每层在所有卡上同时计算、每块做归约，`tensor_split` 给出各卡的切片比例）。`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`、`row`、`tensor` 或 `auto`；比例数组含义不变。
+多卡实例的切分方式映射到 llama.cpp b13865 的 `llama_split_mode`：`layer`（默认，整层连同 KV 按比例分到各卡，单流每段只过一次卡间边界）、`row`（旧的按行切分，依赖后端的 split buffer `ggml_backend_split_buffer_type`；上游只在 SYCL 与 Hexagon 实现，Hexagon 不是这里的 llama 推理后端，CUDA、Vulkan、Metal 都没有，`llama-model.cpp` 的 `make_gpu_buft_list` 会报 `does not support split buffers`，因此其他后端一律回退 `layer` 并写明原因）、`tensor`（张量并行：把设备组包装成一个 meta 设备，每层在所有卡上同时计算、每块做归约，`tensor_split` 给出各卡的切片比例）。`-split-mode`、`placement.splitMode`、`-models` 的 `split_mode` 与 `CPUOptions.SplitMode` 取 `layer`、`row`、`tensor` 或 `auto`；比例数组含义不变。
 
 **规则**（[split.go](../internal/placement/split.go) `ChooseSplit`，自动选卡、`plan` 与 setup 共用）：
 
 - `layer` 总是有效，也是默认值。用户明确声明“layer 保持默认”，`auto` 必须显式开启。
-- `row` 要求整组都在 CUDA/SYCL 上，否则按 `layer` 放置并在 `placement.reason` 写明原因；`Engine.SplitMode` 回报实际模式，状态里的 `split_mode` 与 `reason` 随之更正。
+- `row` 只在 SYCL 上生效：llama.cpp 只在 SYCL（与 Hexagon）实现 split buffer，CUDA 不支持（此前把 CUDA 列为支持后端是错误假设）。整组不在 SYCL 上时按 `layer` 放置并在 `placement.reason` 写明原因（`row split needs a SYCL group, <backend> splits layers`）；显式设备同样如此，llama 后端与模拟引擎都回退 layer 并记录 `row split is not available on these devices; llama.cpp splits layer`，`Engine.SplitMode` 回报实际模式，状态的 `split_mode` 与 `reason` 随之更正；`vdevice predict` 也按设备后端回退并输出 `note`。选择回退而不是在加载时报错，是为了避免 llama.cpp 的 `make_gpu_buft_list` 抛错，并与 Vulkan 等其他后端的既有行为一致。
 - `tensor` 要求同一后端，且模型能被 llama.cpp 按张量切：b13865 的 `llm_arch_supports_sm_tensor` 拒绝 51 个架构（deepseek2、olmoe、mamba、nemotron_h、quark 等，名单见 `tensorUnsupported`），带 `prism.hadamard.version` 的折叠权重也被拒绝。自动选卡遇到这些模型退回 `layer` 并写原因；显式设备加 `tensor` 时在加载前报 ErrUnsupported，而不是让 llama.cpp 在加载中途抛错。
 - `auto` 只在 `tensor` 有效、卡相同（描述一致、容量相差不超过 15%）且每对卡之间都有快速链路（NVLink、XGMI 或不低于 50 GB/s）时选 `tensor`，其余选 `layer`。PCIe 上每块两次归约的同步延迟通常抵消并行读权重的收益（[模式调研](../.research/multi-device-modes.md)），异构卡则每层等最慢的成员。`auto` 不自动选 `row`：`tensor` 是 row 的后继，row 只保留给显式请求。
-- 单卡永不切分；部分卸载的多卡组在 `auto` 下保持 `layer`，显式 `row`/`tensor` 原样传递（n_gpu_layers 计入 meta 设备上的层）。
+- 单卡永不切分；部分卸载的多卡组在 `auto` 下保持 `layer`，显式 `row`/`tensor` 仍交给 `ChooseSplit`（`row` 在非 SYCL 上照常回退 `layer` 并写原因；n_gpu_layers 计入 meta 设备上的层）。
 
 **链路来源**：vdevice 实例读模拟拓扑的链路；CUDA 设备读一次 `nvidia-smi topo -m`（`NV#` 记为 nvlink，PIX/PXB/PHB/NODE/SYS 记为 pcie），按 nvidia-smi 序号映射到 `CUDA<i>`，并按数字形式的 `CUDA_VISIBLE_DEVICES` 重新编号，UUID 形式则放弃映射。nvidia-smi 序号与 CUDA 默认的“最快优先”顺序只在相同型号的卡上一致，而 `auto` 只会在相同型号的卡上选 `tensor`，所以这个假设不影响结论。其他后端没有链路信息，`auto` 保持 `layer`。
 
 **观测**：`Status.placement` 的 `split_mode` 是实际传给 llama.cpp 的模式，`reason` 解释 `auto` 的选择或显式请求的回退；`tingly_infer_placement_info{level,split_mode}` 指标给出同样的信息。
 
-**代价与验证**：显存份额沿用按比例的估算，tensor 的镜像小张量（norm 等）忽略不计。sim 引擎把 row/tensor 的设备段并成一个并行阶段，加上每层两次（row 记四次）归约的链路时间，NVLink 双 3090 上 tensor 解码快于 layer、增益大于 PCIe 双 4090（TestTensorSplitCost、TestVDeviceAutoSplitMode）。internal/placement 的 TestChooseSplit、TestSplitModesOnProfiles、TestParseNvidiaTopo 覆盖规则，llamacpp 的 TestApplyOwnPlacement 覆盖参数映射。实卡吞吐与显存分布需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
+**代价与验证**：显存份额沿用按比例的估算，tensor 的镜像小张量（norm 等）忽略不计。sim 引擎把 row/tensor 的设备段并成一个并行阶段，加上每层两次（row 记四次）归约的链路时间，NVLink 双 3090 上 tensor 解码快于 layer、增益大于 PCIe 双 4090（TestTensorSplitCost、TestVDeviceAutoSplitMode）；sim 只在运行时解析后的模式上建模，CUDA 上的显式 row 请求会先回退成 layer（TestVDeviceRowSplitFallback）。internal/placement 的 TestChooseSplit、TestSplitModesOnProfiles、TestParseNvidiaTopo 覆盖规则（包括 CUDA row 回退与 SYCL row 生效），llamacpp 的 TestApplyOwnPlacement 覆盖参数映射。实卡吞吐与显存分布需在多卡机器上按[多卡验收](multi-gpu.md#7-风险与验证)测量。
 
 ## 专家下放（MoE）
 

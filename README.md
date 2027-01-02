@@ -359,7 +359,7 @@ It auto-detects a preset from the OS and the setup-detected GPU profile, fetches
 |---|---|
 | `mac-metal` | Apple Silicon: Metal smoke, Metal evals, MLX check/tests/benchmark |
 | `linux-cpu`, `windows-cpu` | CPU build and evals |
-| `linux-cuda`, `windows-cuda` | CUDA build; with two or more GPUs also layer/row/tensor split, automatic split plan, KV on host, partial offload |
+| `linux-cuda`, `windows-cuda` | CUDA build; with two or more GPUs also layer/tensor split (row is SYCL-only and falls back to layer), automatic split plan, KV on host, partial offload |
 | `linux-vulkan` | AMD and other Vulkan GPUs (the `amd` llama.cpp build), same GPU checks |
 | `vdevice` | Simulated hardware only: serve, multi-GPU splits and predictions on vdevice profiles |
 

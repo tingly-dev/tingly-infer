@@ -14,8 +14,11 @@ const (
 	// Each token crosses one device boundary per segment; it is the default.
 	SplitLayer = "layer"
 	// SplitRow is llama.cpp's legacy row split: matrix rows of each layer
-	// are spread over the devices through a backend split buffer. The planner
-	// accepts it on CUDA and SYCL and keeps layer elsewhere.
+	// SplitRow is llama.cpp's legacy row split: matrix rows of each layer
+	// are spread over the devices through a backend split buffer, which
+	// upstream only implements on SYCL (and Hexagon, not a llama backend
+	// here). On CUDA and other backends llama.cpp's make_gpu_buft_list
+	// throws "does not support split buffers", so Infer falls back to layer.
 	SplitRow = "row"
 	// SplitTensor is llama.cpp's tensor parallelism (b13865 meta device):
 	// every layer runs on all devices with a reduction per block, so the
@@ -62,8 +65,24 @@ func (l Link) fast() bool {
 // similarCapacity is the largest capacity ratio still called similar cards.
 const similarCapacity = 1.15
 
-// rowBackends are the backend names the planner accepts for row split.
-var rowBackends = []string{"CUDA", "SYCL"}
+// rowBackends are the backends whose llama.cpp implementation provides
+// ggml_backend_split_buffer_type. Upstream ships it only for SYCL (and
+// Hexagon, which is not a llama inference backend here); CUDA, Vulkan and
+// Metal do not, and llama.cpp's make_gpu_buft_list rejects a row split on
+// them with "does not support split buffers".
+var rowBackends = []string{"SYCL"}
+
+// RowSupported reports whether llama.cpp implements the row split on
+// backend. The backend name is matched case-insensitively.
+func RowSupported(backend string) bool {
+	return slices.ContainsFunc(rowBackends, func(b string) bool { return strings.EqualFold(b, backend) })
+}
+
+// SplitFallbackReason explains a requested split mode that the selected
+// devices cannot run.
+func SplitFallbackReason(requested, applied string) string {
+	return fmt.Sprintf("%s split is not available on these devices; llama.cpp splits %s", requested, applied)
+}
 
 // tensorUnsupported are GGUF architectures for which b13865's
 // llm_arch_supports_sm_tensor returns false (51 architectures): loading them
@@ -98,7 +117,8 @@ func TensorSupport(arch string, hadamard uint64) string {
 // splits: the result is "none".
 //
 // Rules: layer is always valid. Row needs every device on a backend with a
-// split buffer (CUDA, SYCL). Tensor needs one backend and a model llama.cpp
+// split buffer (SYCL only); elsewhere the request falls back to layer with
+// a reason. Tensor needs one backend and a model llama.cpp
 // can split by tensor. Auto picks tensor only when it is valid, the cards
 // are similar (same description when known, capacities within 15 percent)
 // and every pair has a fast link (NVLink, XGMI or at least 50 GB/s); on PCIe
@@ -114,8 +134,11 @@ func ChooseSplit(group []Room, mode string, links []Link, noTensor string) (kind
 	case "", SplitLayer:
 		return SplitLayer, ""
 	case SplitRow:
-		if !oneBackend || !slices.Contains(rowBackends, strings.ToUpper(backend)) {
-			return SplitLayer, fmt.Sprintf("row split needs a CUDA or SYCL group, %s splits layers", backend)
+		if !oneBackend {
+			return SplitLayer, "row split needs devices of one backend"
+		}
+		if !RowSupported(backend) {
+			return SplitLayer, fmt.Sprintf("row split needs a SYCL group, %s splits layers", backend)
 		}
 		return SplitRow, ""
 	case SplitTensor:

@@ -322,9 +322,11 @@ func ownNoGPU(name string) error {
 // applyOwnPlacement fixes the native placement: a single device never splits,
 // multiple devices use layer, row or tensor split with the ratios the ledger
 // charged (llama.cpp applies tensor_split to layers, rows or tensor slices
-// respectively). Row needs a backend split buffer; the planner accepts CUDA
-// and SYCL, and applies layer elsewhere instead and reports it. It returns the applied mode, empty for
-// one device. loadOwn validates mode before calling it.
+// respectively). Row needs a backend split buffer, which llama.cpp only has
+// on SYCL; elsewhere it would fail in make_gpu_buft_list ("does not support
+// split buffers"), so layer is applied and reported instead. It returns the
+// applied mode, empty for one device. loadOwn validates mode before calling
+// it.
 func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device, ratios []float32, layers int, mode string) string {
 	params.NGpuLayers = int32(layers)
 	params.Devices = devices
@@ -347,10 +349,12 @@ func applyOwnPlacement(params *llamabind.ModelParams, devices []llamabind.Device
 	return ""
 }
 
-// rowBackend reports whether the planner treats backend as supporting the
-// row split (ggml_backend_split_buffer_type).
+// rowBackend reports whether llama.cpp implements the row split on backend
+// (ggml_backend_split_buffer_type). Upstream only has it on SYCL, so CUDA
+// and the other backends fall back to a layer split instead of asking
+// llama.cpp for a split buffer it does not provide.
 func rowBackend(backend string) bool {
-	return strings.EqualFold(backend, "CUDA") || strings.EqualFold(backend, "SYCL")
+	return placement.RowSupported(backend)
 }
 
 // ownTensorOverrides resolves rule device names against this library: "CPU"

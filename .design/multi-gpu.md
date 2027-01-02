@@ -354,6 +354,7 @@ type DeviceFit struct {
 **无硬件验证**：
 
 - 规划器是纯函数（[internal/placement](../internal/placement/placement.go)）：用 vdevice 配置做表驱动测试，覆盖各档位、降级、账本受限、副本反亲和、纪元变化后失效、清空也放不下时降档；`task multigpu:test` 汇总运行。
+- 切分模式可行性：llama.cpp 只在 SYCL 实现 row split（`ggml_backend_split_buffer_type`），CUDA/Vulkan/Metal 请求 row 时规划器、llama 后端与模拟引擎都回退 layer 并写明原因，不会把 llama.cpp 无法执行的模式交出去；`TestChooseSplit`、`TestSplitModesOnProfiles`、`TestApplyOwnPlacement`、`TestVDeviceRowSplitFallback` 覆盖。
 - Demand 用本地真实 GGUF 头（Qwen2.5 0.5B、Qwen3 0.6B）做黄金值；`plan`、setup、Manager 三处一致性测试。
 - Cost 模型用[调研 §1.3](../.research/multi-device-modes.md#13-每种切分要传多少-推断以一个-70b-级稠密模型为例) 的手算例子做黄金值，并接入 `estimated_mib`/`measured_mib` 校准。
 - 多机协议：两个本地进程 + 注入延迟/丢包的回环链路模拟节点；MLX 分布式原语可在 Linux CPU 版 libmlxc 上以 `ring` 后端做两进程冒烟 **[推断，待核]**。
@@ -371,6 +372,7 @@ tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -context 8192   # 自�
 curl -s localhost:<port>/healthz | jq '[.models[]?.placement]'       # 逐卡 estimated_mib / measured_mib
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode row
+  # row 只在 SYCL 上生效；在 CUDA 上应正常加载，placement.split_mode=layer 且 reason 写明 row 回退（不再让 llama.cpp 抛 does not support split buffers）
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -devices CUDA0,CUDA1 -split 1,1 -split-mode tensor
 tingly-infer -model big.gguf -lib $LIB -offload-layers -1 -split-mode auto   # NVLink 同型号 → tensor，否则 layer；看 placement.reason
 TINGLY_TEST_DEVICES=1 YZMA_LIB=$PWD/$LIB TINGLY_QWEN=<gguf> \
@@ -481,7 +483,7 @@ CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Dete
 
 按依赖排列。第 1 项阻塞其余的性能结论，但不阻塞功能开发。
 
-1. **真机验收与校准**：在用户的多卡机器上跑 §7 的命令与项目共享输出目录（仓库外）的 `infer/multi-gpu-validation.md` 清单，确认 CUDA/Vulkan 是否填写 PCI 总线号、`estimated_mib` 与 `measured_mib` 的偏差、layer/row/tensor 的实际吞吐、专家档与 KV 放主机的速度；用 `tingly-infer vdevice calibrate` 把 eval-perf 报告回灌到 vdevice 配置。目前所有吞吐数字都来自未校准的模拟（项目共享输出目录（仓库外）的 `infer/multi-gpu-results.md`）。Mac 单机的 Metal 部分同样未校准。
+1. **真机验收与校准**：在用户的多卡机器上跑 §7 的命令与项目共享输出目录（仓库外）的 `infer/multi-gpu-validation.md` 清单，确认 CUDA/Vulkan 是否填写 PCI 总线号、`estimated_mib` 与 `measured_mib` 的偏差、layer/tensor（以及 SYCL 上 row；CUDA 上 row 请求应回退 layer）的实际吞吐、专家档与 KV 放主机的速度；用 `tingly-infer vdevice calibrate` 把 eval-perf 报告回灌到 vdevice 配置。目前所有吞吐数字都来自未校准的模拟（项目共享输出目录（仓库外）的 `infer/multi-gpu-results.md`）。Mac 单机的 Metal 部分同样未校准。
 2. **`auto` 切分与档位的代价排序**：§3.2 的 Cost 尚未用于在候选之间排序，`auto` 是规则版（同型号 + 快速链路 → tensor）。拿到第 1 项数据后改为按 Cost 排序，并决定 KV 放主机、专家档是否进入自动档位的更多场景。
 3. **原生提供者**：`ggml`/`host` 实现 `Provider`，让真机设备也有纪元与热插拔失效（目前只有 vdevice 有）。
 4. **组件放置**：mmproj、草稿等组件的独立放置（§2 的 C 维）。

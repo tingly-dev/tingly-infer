@@ -294,6 +294,45 @@ func TestVDeviceAutoSplitMode(t *testing.T) {
 	}
 }
 
+// TestVDeviceRowSplitFallback: an explicit row request on simulated CUDA
+// devices mirrors llama.cpp's row split support: only SYCL provides the
+// split buffer, so CUDA falls back to layer and records why, while a SYCL
+// scenario keeps the row split.
+func TestVDeviceRowSplitFallback(t *testing.T) {
+	run := func(sim *vdevice.Sim, devices string) ManagedStatus {
+		var st ManagedStatus
+		synctest.Test(t, func(t *testing.T) {
+			cfg := ModelConfig{ID: "row"}
+			cfg.Options.Devices = devices
+			cfg.Options.SplitMode = "row"
+			m, _ := simManager(t, sim, map[string]int64{"row": 36 * gib}, cfg)
+			defer m.Close()
+			if _, _, err := simChat(m, "row"); err != nil {
+				t.Fatal(err)
+			}
+			st = m.Status()["row"]
+		})
+		return st
+	}
+	cuda := run(vdevice.MustNew(vdevice.MustProfile("2x-rtx4090-pcie4")), "CUDA0,CUDA1")
+	if cuda.Placement == nil || cuda.Placement.SplitMode != "layer" || cuda.Runtime.SplitMode != "layer" || !strings.Contains(cuda.Placement.Reason, "row split") || !strings.Contains(cuda.Placement.Reason, "llama.cpp splits layer") {
+		t.Fatalf("row on CUDA: %+v, %+v", cuda.Placement, cuda.Runtime)
+	}
+	sc := vdevice.MustProfile("2x-rtx4090-pcie4")
+	names := []string{"SYCL0", "SYCL1"}
+	for i := range sc.Nodes[0].Devices {
+		sc.Nodes[0].Devices[i].Name = names[i]
+		sc.Nodes[0].Devices[i].Backend = "SYCL"
+	}
+	for i := range sc.Links {
+		sc.Links[i].A, sc.Links[i].B = names[0], names[1]
+	}
+	sycl := run(vdevice.MustNew(sc), "SYCL0,SYCL1")
+	if sycl.Placement == nil || sycl.Placement.SplitMode != "row" || sycl.Placement.Reason != "" {
+		t.Fatalf("row on SYCL: %+v", sycl.Placement)
+	}
+}
+
 // TestVDeviceStaleOnRelease: an instance busy when its card is lost keeps
 // its lease (the in-flight request fails on its own); the release unloads it
 // at once, returning its ledger and memory, and the next request places it

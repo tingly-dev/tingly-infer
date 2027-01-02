@@ -315,7 +315,9 @@ func loadLlama(path string, spec model.Spec, opts CPUOptions) (*endpoint, error)
 	opts.stage("endpoint", time.Since(started), false)
 	ep.metalPlan = plan
 	ep.placement = placementStatus(path, spec, opts, engine.Memory)
-	appliedSplit(ep.placement, engine.SplitMode)
+	if appliedSplit(ep.placement, engine.SplitMode) {
+		ep.splitMode = engine.SplitMode
+	}
 	return ep, nil
 }
 

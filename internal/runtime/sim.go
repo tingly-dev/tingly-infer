@@ -8,6 +8,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/llamacpp"
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	"github.com/tingly-dev/tingly-infer/internal/placement"
 	vdev "github.com/tingly-dev/tingly-infer/internal/vdevice"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 )
@@ -40,6 +41,9 @@ func loadSim(path string, spec model.Spec, opts CPUOptions) (*endpoint, error) {
 		return nil, err
 	}
 	ep.placement = placementStatus(path, spec, opts, engine.Memory)
+	if appliedSplit(ep.placement, cfg.SplitMode) {
+		ep.splitMode = cfg.SplitMode
+	}
 	return ep, nil
 }
 
@@ -103,8 +107,14 @@ func simConfigOn(s *vdevice.Sim, path string, spec model.Spec, opts CPUOptions) 
 		sum += r
 	}
 	d, _ := deviceDemand(path, size, spec, opts)
+	splitMode := opts.backendSplitMode()
+	if splitMode == placement.SplitRow && !simRowSupported(s, devices) {
+		// llama.cpp implements the row split only on SYCL; mirror the
+		// planner and the llama backend and fall back to layer here.
+		splitMode = placement.SplitLayer
+	}
 	cfg := sim.Config{
-		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers, SplitMode: opts.backendSplitMode(),
+		Sim: s, Devices: devices, Ratios: ratios, Layers: int(spec.KV.Blocks), OffloadLayers: opts.OffloadLayers, SplitMode: splitMode,
 		FileBytes: size, KVType: opts.KVType, Context: opts.Context, DeviceBudget: opts.DeviceBudget, Tag: spec.ID, Batch: opts.Batch,
 	}
 	gpuWeights := size
@@ -137,4 +147,28 @@ func simConfigOn(s *vdevice.Sim, path string, spec model.Spec, opts CPUOptions) 
 		cfg.WeightMiB = append(cfg.WeightMiB, uint64(float64(mib(gpuWeights))*ratio+0.999999))
 	}
 	return cfg, opts, nil
+}
+
+// simRowSupported reports whether every selected simulated device is on a
+// backend llama.cpp implements the row split on (SYCL). Devices resolve by
+// node/NAME or by plain NAME; unknown names leave the request unchanged so
+// the simulator reports them.
+func simRowSupported(s *vdevice.Sim, devices []string) bool {
+	if len(devices) < 2 {
+		return true
+	}
+	for _, name := range devices {
+		for _, d := range s.Topology().Devices {
+			if d.Kind == vdevice.KindCPU {
+				continue
+			}
+			if name != d.Node+"/"+d.Name && (strings.Contains(name, "/") || name != d.Name) {
+				continue
+			}
+			if !placement.RowSupported(d.Backend) {
+				return false
+			}
+		}
+	}
+	return true
 }

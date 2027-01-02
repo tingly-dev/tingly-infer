@@ -189,6 +189,15 @@ func TestVDevicePredictFit(t *testing.T) {
 	if err := runVDevice([]string{"predict", "2x-rtx4090-pcie4", "-model", path, "-devices", "CUDA0,CUDA1", "-split", "3,1"}, &two); err != nil || !strings.Contains(two.String(), "yes (context") {
 		t.Fatalf("two cards, 3:1:\n%s %v", two.String(), err)
 	}
+	// Row split is SYCL-only: on CUDA predict reports the layer fallback and
+	// says why instead of modelling a row split llama.cpp cannot run.
+	var row bytes.Buffer
+	if err := runVDevice([]string{"predict", "2x-rtx4090-pcie4", "-model", path, "-devices", "CUDA0,CUDA1", "-split", "1,1", "-split-mode", "row"}, &row); err != nil {
+		t.Fatal(row.String(), err)
+	}
+	if !strings.Contains(row.String(), "(layer split)") || !strings.Contains(row.String(), "row split is not available on these devices; llama.cpp splits layer") {
+		t.Fatalf("row on CUDA:\n%s", row.String())
+	}
 	kv := run("-cpu-experts", "-1", "-kv-placement", "host")
 	if !regexp.MustCompile(`(?m)^kv +host`).MatchString(kv) || !strings.Contains(kv, "yes (context 8192)") {
 		t.Fatalf("host KV:\n%s", kv)

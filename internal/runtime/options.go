@@ -107,10 +107,11 @@ type CPUOptions struct {
 	Devices       string // comma-separated ordered device names; empty selects first GPU
 	Split         string // optional positive layer weights, e.g. "3,2"
 	// SplitMode selects the llama.cpp multi-device split: "" or "layer"
-	// splits layers, "row" the CUDA/SYCL row split, "tensor" llama.cpp
-	// tensor parallelism, and "auto" lets automatic placement pick tensor
-	// for similar cards on a fast link (layer otherwise; layer with
-	// explicit devices). See placement.ChooseSplit.
+	// splits layers, "row" the SYCL-only row split (other backends fall
+	// back to layer with a reason), "tensor" llama.cpp tensor parallelism,
+	// and "auto" lets automatic placement pick tensor for similar cards on
+	// a fast link (layer otherwise; layer with explicit devices). See
+	// placement.ChooseSplit.
 	SplitMode string
 	// CPUExperts keeps the routed experts of a mixture-of-experts model in
 	// host memory while every layer stays offloaded (llama.cpp --cpu-moe /

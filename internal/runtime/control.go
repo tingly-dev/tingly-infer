@@ -380,7 +380,7 @@ func newEndpoint(engine *backend.Engine, o CPUOptions) (*endpoint, error) {
 		digests:   o.digestCache,
 		kv:        kvStats(m.Spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, deviceNames: engine.Device, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
+		generate:  m.Chat, toolStats: m.ToolStats, quant: engine.Quant, resident: engine.Resident, deviceNames: engine.Device, splitWeights: o.Split, splitMode: o.backendSplitMode(), offloadLayers: o.OffloadLayers,
 		account: engine.Account, batchStats: engine.BatchStats, observations: new(observe.Recorder),
 		sessions: cache.New(o.Sessions, 0, o.SessionTTL, engine.NewState),
 		prefixes: cache.New(o.PrefixSlots, o.MinPrefixTokens, o.SessionTTL, engine.NewState)}

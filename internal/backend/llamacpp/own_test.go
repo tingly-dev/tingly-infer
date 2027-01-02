@@ -78,9 +78,14 @@ func TestApplyOwnPlacement(t *testing.T) {
 	if p.NGpuLayers != -1 || len(p.Devices) != 2 || p.SplitMode != llamabind.SplitModeLayer || len(p.TensorSplit) != 2 || p.TensorSplit[1] != 2 {
 		t.Fatalf("layer split: %+v", p)
 	}
-	applyOwnPlacement(&p, two, ratios, -1, "row")
-	if p.SplitMode != llamabind.SplitModeRow {
-		t.Fatalf("row split: %+v", p)
+	// Row split is SYCL-only in llama.cpp: CUDA falls back to layer instead
+	// of failing in make_gpu_buft_list, SYCL gets the row split.
+	if got := applyOwnPlacement(&p, two, ratios, -1, "row"); got != "layer" || p.SplitMode != llamabind.SplitModeLayer {
+		t.Fatalf("row on CUDA: %s %+v", got, p)
+	}
+	sycl := []llamabind.Device{{Name: "SYCL0", Backend: "SYCL"}, {Name: "SYCL1", Backend: "SYCL"}}
+	if got := applyOwnPlacement(&p, sycl, ratios, -1, "row"); got != "row" || p.SplitMode != llamabind.SplitModeRow {
+		t.Fatalf("row split on SYCL: %s %+v", got, p)
 	}
 	vk := []llamabind.Device{{Name: "Vulkan0", Backend: "Vulkan"}, {Name: "Vulkan1", Backend: "Vulkan"}}
 	if got := applyOwnPlacement(&p, vk, ratios, -1, "row"); got != "layer" || p.SplitMode != llamabind.SplitModeLayer {

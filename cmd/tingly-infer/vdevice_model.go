@@ -19,6 +19,7 @@ import (
 	"github.com/tingly-dev/tingly-infer/internal/backend/sim"
 	"github.com/tingly-dev/tingly-infer/internal/evalperf"
 	"github.com/tingly-dev/tingly-infer/internal/model"
+	planner "github.com/tingly-dev/tingly-infer/internal/placement"
 	runtimepkg "github.com/tingly-dev/tingly-infer/internal/runtime"
 	"github.com/tingly-dev/tingly-infer/vdevice"
 	"go.yaml.in/yaml/v3"
@@ -36,7 +37,7 @@ func runVDevicePredict(args []string, out io.Writer) error {
 	modelPath := fs.String("model", "", "GGUF whose header gives the model's shape (weights are not read)")
 	devices := fs.String("devices", "", "placement: engine names on -node, node/NAME across nodes, all (every accelerator, in node order), or cpu; default the first accelerator of -node")
 	split := fs.String("split", "", "layer ratios per device, e.g. 3,1 (default even)")
-	splitMode := fs.String("split-mode", "", "llama split over several devices: layer (default), row or tensor")
+	splitMode := fs.String("split-mode", "", "llama split over several devices: layer (default), row (SYCL only; falls back to layer) or tensor")
 	offload := fs.Int("offload-layers", -1, "layers on the devices (-1 all; the rest run on -node's CPU)")
 	node := fs.String("node", "", "node whose CPU runs the remaining layers (default the first)")
 	cpuExperts := fs.Int("cpu-experts", 0, "MoE models: routed experts of -1 all or N blocks in host memory")
@@ -96,7 +97,11 @@ func runVDevicePredict(args []string, out io.Writer) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintf(w, "scenario\t%s (simulated)\n", cmp.Or(sc.Name, args[0]))
 	fmt.Fprintf(w, "model\t%s, %s, %d layers, %s\n", spec.ID, spec.Quantization, spec.KV.Blocks, vdevice.Bytes(size))
-	fmt.Fprintf(w, "pipeline\t%s (%s split)\n", strings.Join(p.Devices, " -> "), cmp.Or(*splitMode, "layer"))
+	applied := cmp.Or(cfg.SplitMode, planner.SplitLayer)
+	fmt.Fprintf(w, "pipeline\t%s (%s split)\n", strings.Join(p.Devices, " -> "), applied)
+	if req := *splitMode; req != "" && req != applied && req != planner.SplitAuto {
+		fmt.Fprintf(w, "note\t%s\n", planner.SplitFallbackReason(req, applied))
+	}
 	if cfg.HostExpertBytes > 0 {
 		fmt.Fprintf(w, "host experts\t%s\n", vdevice.Bytes(cfg.HostExpertBytes))
 	}

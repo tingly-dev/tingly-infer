@@ -385,15 +385,17 @@ func place(gpus []llamacpp.Device, links []placement.Link, allowed, avoid []stri
 }
 
 // appliedSplit records the split mode the engine actually used when it
-// differs from the request (row on a backend without a split buffer).
-func appliedSplit(p *PlacementStatus, applied string) {
+// differs from the request (row on a backend without a split buffer). It
+// reports whether the placement was changed.
+func appliedSplit(p *PlacementStatus, applied string) bool {
 	if p == nil || applied == "" || applied == p.SplitMode {
-		return
+		return false
 	}
 	if p.Reason == "" {
-		p.Reason = fmt.Sprintf("%s split is not available on these devices; llama.cpp splits %s", p.SplitMode, applied)
+		p.Reason = placement.SplitFallbackReason(p.SplitMode, applied)
 	}
 	p.SplitMode = applied
+	return true
 }
 
 // deviceDemand is the demand the resolved options leave on the devices and

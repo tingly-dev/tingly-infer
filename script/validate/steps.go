@@ -190,7 +190,7 @@ func Steps() []StepDef {
 			e.serve(ctx, s, args)
 		}},
 		multiGPU("multigpu-layer", "Layer split across two devices", true, "-split", "1,1"),
-		multiGPU("multigpu-row", "Row split (CUDA/SYCL)", true, "-split", "1,1", "-split-mode", "row"),
+		multiGPU("multigpu-row", "Row split request (SYCL only; CUDA falls back to layer)", true, "-split", "1,1", "-split-mode", "row"),
 		multiGPU("multigpu-tensor", "Tensor split (llama.cpp tensor parallelism)", true, "-split", "1,1", "-split-mode", "tensor"),
 		{ID: "multigpu-auto-plan", NeedsBin: true, Title: "Automatic split choice (plan -split-mode auto)", Skip: multiSkip(true), Run: func(ctx context.Context, e *Env, s *Step) {
 			args := []string{e.Bin, "plan", "-model", e.qwen(), "-split-mode", "auto", "-context", "8192"}

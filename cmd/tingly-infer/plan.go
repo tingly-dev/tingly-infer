@@ -161,7 +161,7 @@ func runPlan(args []string, out io.Writer) error {
 	reserve := fs.Uint64("reserve-mib", 0, "per-device budget in MiB (default: detected free memory, else unknown)")
 	prefixSlots := fs.Int("prefix-slots", 0, "independent automatic KV prefix slots (0..8)")
 	asJSON := fs.Bool("json", false, "emit a stable machine-readable report")
-	fs.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split to plan: layer (default), row, tensor or auto")
+	fs.StringVar(&opts.SplitMode, "split-mode", "", "multi-device split to plan: layer (default), row (SYCL only; falls back to layer), tensor or auto")
 	fs.IntVar(&opts.CPUExperts, "cpu-experts", 0, "MoE models: routed experts of -1 all or N blocks in host memory")
 	fs.StringVar(&opts.KVPlacement, "kv-placement", "", "KV cache placement: device (default) or host")
 	fs.Usage = func() {

@@ -1,8 +1,10 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -306,16 +308,54 @@ func splitShape(t *testing.T, blocks, kvHeads uint64, file uint64) (model.Spec, 
 	return spec, file
 }
 
-// splitPredict is one request's prediction on two cards of profile.
-func splitPredict(t *testing.T, spec model.Spec, file uint64, profile, mode string) Prediction {
+// TestAppliedSplitRowNeedsSYCL: llama.cpp implements the row split only on
+// SYCL, so the simulator falls back to layer on CUDA and other backends.
+func TestAppliedSplitRowNeedsSYCL(t *testing.T) {
+	cuda := []vdevice.DeviceState{{Name: "CUDA0", Backend: "CUDA"}, {Name: "CUDA1", Backend: "CUDA"}}
+	sycl := []vdevice.DeviceState{{Name: "SYCL0", Backend: "SYCL"}, {Name: "SYCL1", Backend: "SYCL"}}
+	if got := appliedSplit("row", cuda); got != "layer" {
+		t.Fatalf("row on CUDA = %q, want layer", got)
+	}
+	if got := appliedSplit("row", sycl); got != "row" {
+		t.Fatalf("row on SYCL = %q, want row", got)
+	}
+	if got := appliedSplit("row", cuda[:1]); got != "row" {
+		t.Fatalf("one device never falls back: %q", got)
+	}
+	if got := appliedSplit("tensor", cuda); got != "tensor" {
+		t.Fatalf("tensor = %q", got)
+	}
+}
+
+// splitPredict is one request's prediction on two cards of sc.
+func splitPredict(t *testing.T, spec model.Spec, file uint64, sc vdevice.Scenario, devices []string, mode string) Prediction {
 	t.Helper()
-	s := vdevice.MustNew(vdevice.MustProfile(profile))
-	p, err := Predict(spec, Config{Sim: s, Devices: []string{"CUDA0", "CUDA1"}, Ratios: []float32{1, 1}, Shares: []uint64{0, 0},
+	s := vdevice.MustNew(sc)
+	p, err := Predict(spec, Config{Sim: s, Devices: devices, Ratios: []float32{1, 1}, Shares: []uint64{0, 0},
 		Layers: int(spec.KV.Blocks), OffloadLayers: -1, FileBytes: file, SplitMode: mode}, 512, 128)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// syclProfile is a copy of profile whose two CUDA cards become SYCL cards,
+// for the row-split cost model: llama.cpp implements the row split only on
+// SYCL.
+func syclProfile(profile string) vdevice.Scenario {
+	sc := vdevice.MustProfile(profile)
+	renamed := map[string]string{}
+	for i := range sc.Nodes[0].Devices {
+		d := &sc.Nodes[0].Devices[i]
+		name := strings.Replace(d.Name, "CUDA", "SYCL", 1)
+		renamed[d.Name] = name
+		d.Name, d.Backend = name, "SYCL"
+	}
+	for i := range sc.Links {
+		sc.Links[i].A = cmp.Or(renamed[sc.Links[i].A], sc.Links[i].A)
+		sc.Links[i].B = cmp.Or(renamed[sc.Links[i].B], sc.Links[i].B)
+	}
+	return sc
 }
 
 // TestTensorSplitCost: a tensor split reads each layer on both cards at once,
@@ -336,8 +376,10 @@ func TestTensorSplitCost(t *testing.T) {
 	} {
 		spec, file := splitShape(t, m.blocks, m.heads, m.file)
 		gain := func(profile string) float64 {
-			layer, tensor := splitPredict(t, spec, file, profile, "layer"), splitPredict(t, spec, file, profile, "tensor")
-			row := splitPredict(t, spec, file, profile, "row")
+			sc := vdevice.MustProfile(profile)
+			devices := []string{"CUDA0", "CUDA1"}
+			layer, tensor := splitPredict(t, spec, file, sc, devices, "layer"), splitPredict(t, spec, file, sc, devices, "tensor")
+			row := splitPredict(t, spec, file, syclProfile(profile), []string{"SYCL0", "SYCL1"}, "row")
 			if row.Decode <= tensor.Decode {
 				t.Errorf("%s %s: row %v should cost more than tensor %v", m.name, profile, row.Decode, tensor.Decode)
 			}

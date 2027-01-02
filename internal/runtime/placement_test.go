@@ -91,15 +91,17 @@ func TestPlace(t *testing.T) {
 	if err != nil || got.SplitMode != "" {
 		t.Fatal("row mode on one device", got, err)
 	}
-	got, err = placeOpts(gpus, nil, nil, 20*gib, spec, o)
-	if err != nil || got.SplitMode != "row" || got.Devices != "CUDA1,CUDA0" {
-		t.Fatal(got, err)
+	// Row is SYCL-only in llama.cpp: on CUDA the planner falls back to
+	// layer and records why.
+	got, p, err := place(gpus, nil, nil, nil, 20*gib, spec, o, tensorDemand{}, false)
+	if err != nil || got.SplitMode != placement.SplitLayer || got.Devices != "CUDA1,CUDA0" || !strings.Contains(p.Reason, "SYCL") {
+		t.Fatal(got, p, err)
 	}
 	// Auto picks tensor only with a fast link between similar cards; these
 	// two differ in size, so it stays layer and says why.
 	o.SplitMode = placement.SplitAuto
 	nv := []placement.Link{{A: "CUDA0", B: "CUDA1", Kind: placement.LinkNVLink}}
-	got, p, err := place(gpus, nv, nil, nil, 20*gib, spec, o, tensorDemand{}, false)
+	got, p, err = place(gpus, nv, nil, nil, 20*gib, spec, o, tensorDemand{}, false)
 	if err != nil || got.SplitMode != placement.SplitLayer || p.Reason == "" {
 		t.Fatal("auto on dissimilar cards", got, p, err)
 	}

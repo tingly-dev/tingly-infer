@@ -442,12 +442,12 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		uncharge()
 	}
 	child := o
+	var simCfg sim.Config
 	if o.VDevice != "" {
 		// The host's Sim is the authority for simulated memory: charge the
 		// placement here; the worker only models time on its own copy.
-		var cfg sim.Config
-		if cfg, o, err = simConfig(path, spec, o); err == nil {
-			uncharge, simMemory, err = sim.Charge(cfg)
+		if simCfg, o, err = simConfig(path, spec, o); err == nil {
+			uncharge, simMemory, err = sim.Charge(simCfg)
 		}
 		if err == nil {
 			child = o
@@ -526,11 +526,14 @@ func loadIsolated(path string, spec model.Spec, opts CPUOptions) (*endpoint, err
 		digests:   o.digestCache,
 		kv:        kvStats(spec, o),
 		admission: scheduler.NewAdmission(o.Parallel, o.Queue, o.QueueTimeout),
-		quant:     st.Quant, resident: st.Resident, deviceNames: st.Devices, splitWeights: o.Split, splitMode: o.SplitMode, offloadLayers: o.OffloadLayers,
+		quant:     st.Quant, resident: st.Resident, deviceNames: st.Devices, splitWeights: o.Split, splitMode: cmp.Or(st.SplitMode, o.backendSplitMode()), offloadLayers: o.OffloadLayers,
 		account: vram.Account(), observations: new(observe.Recorder), placement: st.Placement, remote: r}
 	if simMemory != nil {
 		// The worker's copy of the Sim did not allocate; the host measured.
 		ep.placement = placementStatus(path, spec, o, simMemory)
+		if appliedSplit(ep.placement, simCfg.SplitMode) {
+			ep.splitMode = simCfg.SplitMode
+		}
 	}
 	ep.close = func() error {
 		err := w.Close()

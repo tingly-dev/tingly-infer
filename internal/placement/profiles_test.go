@@ -104,7 +104,8 @@ func TestPlanFollowsSimulatedFaults(t *testing.T) {
 
 // TestSplitModesOnProfiles checks the split-mode rules on the multi-GPU
 // profiles: auto runs tensor-parallel only on the NVLink pair of identical
-// cards, explicit row and tensor are honoured on CUDA, and models llama.cpp
+// cards, explicit tensor is honoured on CUDA, row falls back to layer
+// because llama.cpp implements it only on SYCL, and models llama.cpp
 // cannot split by tensor fall back to layer with a reason.
 func TestSplitModesOnProfiles(t *testing.T) {
 	for _, tc := range []struct {
@@ -117,7 +118,7 @@ func TestSplitModesOnProfiles(t *testing.T) {
 		{"2x-rtx3090-nvlink", placement.SplitAuto, placement.TensorSupport("deepseek2", 0), placement.SplitLayer, true},
 		{"2x-rtx4090-pcie4", placement.SplitAuto, "", placement.SplitLayer, true},
 		{"2x-rtx4090-pcie4", placement.SplitTensor, "", placement.SplitTensor, false},
-		{"2x-rtx4090-pcie4", placement.SplitRow, "", placement.SplitRow, false},
+		{"2x-rtx4090-pcie4", placement.SplitRow, "", placement.SplitLayer, true},
 		{"2x-rtx4090-pcie4", placement.SplitTensor, placement.TensorSupport("llama", 1), placement.SplitLayer, true},
 		{"rtx3090-rtx4060-pcie", placement.SplitAuto, "", placement.SplitLayer, true},
 		{"rtx3090-rtx4060-pcie", placement.SplitTensor, "", placement.SplitTensor, false},
@@ -131,6 +132,9 @@ func TestSplitModesOnProfiles(t *testing.T) {
 		p, err := placement.Plan(rooms(t, sim, ""), model(gib), policy)
 		if err != nil || p.Level != placement.LevelMultiDevice || p.Partition.Kind != tc.kind || (p.Reason != "") != tc.reason {
 			t.Errorf("%s %q: got %s %s %q (%v), want %s", tc.profile, tc.mode, p.Level, p.Partition.Kind, p.Reason, err, tc.kind)
+		}
+		if tc.mode == placement.SplitRow && !strings.Contains(p.Reason, "SYCL") {
+			t.Errorf("%s row fallback reason %q does not name SYCL", tc.profile, p.Reason)
 		}
 	}
 	// A model that fits one card never splits, whatever the mode.
