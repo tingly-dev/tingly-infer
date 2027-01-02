@@ -161,7 +161,7 @@ task eval SUITE=perf              # 只跑性能评测
 task eval DRY_RUN=1               # 查看解析计划，不下载不运行
 ```
 
-本地性能评测（`SUITE=perf` 或 `PERF=1`）默认对 catalog 默认模型 `qwen2.5-0.5b` 测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-llama-b13368-8t.json`）。`ENGINE=llama|metal|auto` 选择引擎（auto 即 llama.cpp，找不到库时报错），`MODEL=` 指定权重，其余性能参数可经 `--` 传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `PERF_COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`--cold-start-reps` 限制 1..10），可用 `--measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg，类型定义见 [`internal/artifact`](internal/artifact/artifact.go)）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。直接子命令 `tingly-infer eval-perf`（`task eval:perf`）仍保留原有参数语义。详见[本地性能评测](.design/benchmarks.md#本地性能评测)与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。
+本地性能评测（`SUITE=perf` 或 `PERF=1`）默认对 catalog 默认模型 `qwen2.5-0.5b` 测量冷启动（订单到就绪）、16/128/1024 目标短提示 TTFT、解码 tok/s、常驻 RSS 与进程峰值、模型切换（热/冷重开）、1/2/4 并发退化、同一提示与共享 system 提示的前缀缓存收益、模型磁盘占用和 6 秒短时稳定性，约 80 秒完成并写入 `eval/perf/<model>.<hardware>-<engine>-<version>-<threads>t.json`（如 `qwen2.5-0.5b.xeon-e5-2698-v4-llama-b13865-8t.json`）。`ENGINE=llama|metal|auto` 选择引擎（auto 即 llama.cpp，找不到库时报错），`MODEL=` 指定权重，其余性能参数可经 `--` 传入（如 `-- -threads 4 -reps 2`）。已提交基线位于 `eval/perf/`，重跑时设置 `PERF_COMPARE=eval/perf/<baseline>.json` 会按指标打印中位数变化和 pass/improve/regress 判定（文件名带引擎版本，升级后新报告与旧基线并存）；自动输出路径若与基线相同会改写到 `.local/eval-perf/`，不会覆盖基线（显式 `OUT=` 冲突会被拒绝）。整次测量总超时按配置推导并封顶 30 分钟，测量子进程与冷启动探针子进程共享该截止时间（`--cold-start-reps` 限制 1..10），可用 `--measurement-timeout` 显式覆盖（10 秒到 24 小时）。统一指纹（模型摘要/名称/家族、量化、引擎、引擎版本、Go 与模块版本、配置、CPU/内存/GPU/OS/OS 版本、loadavg，类型定义见 [`internal/artifact`](internal/artifact/artifact.go)）在 macOS 上同样完整采集（无 CGO 经 sysctl/ps/getrusage）；不一致只警告不阻止比较，共享主机的 loadavg 与日期只作溯源。直接子命令 `tingly-infer eval-perf`（`task eval:perf`）仍保留原有参数语义。详见[本地性能评测](.design/benchmarks.md#本地性能评测)与[自描述产物](.design/benchmarks.md#自描述产物统一元数据)。
 
 基线对比使用只读命令 `task eval:report`（子命令 `tingly-infer eval-report`）：默认读取 `eval/baselines/*.json` 与 `eval/perf/*.json`，也可用可重复或逗号分隔的 `--files <路径|通配符>` 任选基线，`--label NAME=路径|通配符`（或按 `--files` 顺序的位置标签）给列/行起名，`--format auto|table|md|csv|json` 选择输出：`auto`（默认）在交互终端打印对齐的终端表格，管道/重定向或 `--out` 时输出 Markdown，`table` 显式选择终端表格，`md`/`csv`/`json` 强制对应格式，`--out <文件>` 写入文件，`--cases` 以矩阵列出逐用例 pass/fail（用例 id 取并集，缺失记 `-`）。基线类型按顶层 `schema` 自动识别（`eval-baseline-v1` 质量基线、`eval-perf-v1` 性能报告与 `bench-mlx-v1` MLX 基准报告，旧的无 schema MLX bench JSON 也能读取并标为 legacy）；同一命令混合多类时终端表格/Markdown/JSON 拆成质量、性能与 MLX 基准段落，CSV 只容纳单表，混合多类会报错并提示用 `--files` 选择单一类型或改用 md/json；格式错误或未知 schema 会报错并指出文件。质量表每个基线一行，列出标签、文件名、套件、模型、系统、硬件摘要、引擎、引擎版本（`engine_version`）、量化、后端、上下文、通过数/总数、通过率、硬检查与排序后的各 tag 计数；性能表以指标为行、所选性能基线为列，单元格给出中位数与最小-最大波动并统一单位（毫秒行中位数达到 1 秒时显示为秒），表头列出硬件、引擎、引擎版本、loadavg 与配置；MLX 基准表按提示长度列出 TTFT、prefill/decode 吞吐与峰值内存。输出按标签、套件、模型排序，重复标签在各表格与 CSV 中均加 `#2` 后缀，不修改原始 JSON。示例：
 
@@ -208,7 +208,7 @@ task start MODEL=/path/to/model.gguf
 llama.cpp 通过 mtmd 处理图片，需要文本模型和独立的 mmproj 投影文件。先准备带 `libmtmd` 的 llama.cpp（`task llama:fetch`），再在启动时声明投影文件：
 
 ```sh
-task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13368/linux-amd64-cpu \
+task start MODEL=/models/SmolVLM-256M-Instruct-Q8_0.gguf LIB=lib/b13865/linux-amd64-cpu \
   -- -mmproj /models/mmproj-SmolVLM-256M-Instruct-Q8_0.gguf
 ```
 
@@ -248,7 +248,7 @@ task ocr:fetch CATALOG=qwen3-vl-2b     # 通用视觉备选（~2.1 GiB），写�
 task ocr:fetch CATALOG=qwen2.5-vl-3b   # 3B 备选（~2.6 GiB），写入 .local/qwen2.5-vl-3b/
 task ocr IMAGE=eval/fixtures/ocr-invoice-en.png
 task ocr IMAGE=eval/fixtures/ocr-receipt-zh.png PROMPT="请识别图片中的所有文字。"
-task ocr IMAGE=... MAX_TOKENS=512 PROFILE=metal LIB=lib/b13368/darwin-arm64-metal
+task ocr IMAGE=... MAX_TOKENS=512 PROFILE=metal LIB=lib/b13865/darwin-arm64-metal
 ```
 
 `task ocr` 打开权重和投影，把图片与提示词作为一条 user 消息发送，打印识别文本；`MODEL=`/`MMPROJ=` 可指向 `setup` 安装到 `~/.tingly-infer/models/glm-ocr/` 的文件。备选模型用 `task ocr:fetch CATALOG=<短名>` 下载后加 `MODEL=.local/<短名>/model.gguf MMPROJ=.local/<短名>/mmproj.gguf` 运行。要长期服务时沿用上面的视觉启动方式：
@@ -329,10 +329,10 @@ go run ./script/applesay -text-file speech.txt -lang en-US -rate 0.45 -json -out
 
 ## 音频输入（语音理解）
 
-同一个 mmproj 机制也支持音频投影（b13368 的 `clip.has_audio_encoder`）。启动方式与图像相同，`-mmproj` 指向音频投影文件；`/v1/models` 会给出 `capabilities.audio=true`，`ModelInfo` 报告 `audio`。模型可以只有音频编码器（例如 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 Q8_0 权重与 mmproj），此时 `vision` 为假，`projector.role` 为 `audio-projector`。严格模式同样接受已入清单的 LFM2-Audio 权重与投影。
+同一个 mmproj 机制也支持音频投影（b13865 的 `clip.has_audio_encoder`）。启动方式与图像相同，`-mmproj` 指向音频投影文件；`/v1/models` 会给出 `capabilities.audio=true`，`ModelInfo` 报告 `audio`。模型可以只有音频编码器（例如 `ggml-org/LFM2-Audio-1.5B-GGUF` 的 Q8_0 权重与 mmproj），此时 `vision` 为假，`projector.role` 为 `audio-projector`。严格模式同样接受已入清单的 LFM2-Audio 权重与投影。
 
 ```sh
-task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13368/linux-amd64-cpu \
+task start MODEL=/models/LFM2-Audio-1.5B-Q8_0.gguf LIB=lib/b13865/linux-amd64-cpu \
   -- -mmproj /models/mmproj-LFM2-Audio-1.5B-Q8_0.gguf
 ```
 
@@ -526,7 +526,7 @@ task --list
 task tb:start                       # 原生 TB 双协议，默认使用 .local/qwen.gguf，需先准备模型
 task example:qwen:fetch             # 可选，下载约 645 MiB 的 Q8_0 权重
 task example:qwen                   # CPU 单轮问答，执行后退出
-task llama:fetch                    # 按本机配置安装到 lib/b13368/
+task llama:fetch                    # 按本机配置安装到 lib/b13865/
 task llama:check                    # 无需模型，检查库和目标设备
 task build                          # 本机默认配置
 task start                          # 构建并启动，默认 127.0.0.1:18191
@@ -663,7 +663,7 @@ Go 调用方使用 `infer.Open`（`CPUOptions{Backend: "llama", Library: ...}`�
 需设置 TINGLY_QWEN，排除权重加载，吞吐包含预填充。
 
 ```sh
-YZMA_LIB="$PWD/lib/b13368/linux-amd64-cpu" CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x ./internal/runtime
+YZMA_LIB="$PWD/lib/b13865/linux-amd64-cpu" CGO_ENABLED=0 go test -run '^$' -bench CPUChat -benchtime=3x ./internal/runtime
 ```
 
 ## 工具调用和流式响应
@@ -924,14 +924,14 @@ TINGLY_INFER_LIVE=1 go test -C ../tingly-box -count=1 -run '^TestTinglyInferChat
 
 ## llama.cpp 后端
 
-通过自持 `llama` 包动态加载 llama.cpp b13368，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
+通过自持 `llama` 包动态加载 llama.cpp b13865，默认 CPU，已验证 Qwen、SmolLM2 和 Inkling 的特定权重，详见 [模型与 GPU 配置](LLAMA.md)。关闭默认服务后，在 Infer 仓库根目录执行。
 动态库具有本机代码执行权限，仅从可信来源获取，核对哈希后在私有目录解压。
 
 ```sh
 # Linux x64 示例
 task llama:fetch TARGET=linux:cpu
 task llama:check TARGET=linux:cpu
-export YZMA_LIB="$PWD/lib/b13368/linux-amd64-cpu" TINGLY_QWEN="$PWD/.local/qwen.gguf"
+export YZMA_LIB="$PWD/lib/b13865/linux-amd64-cpu" TINGLY_QWEN="$PWD/.local/qwen.gguf"
 CGO_ENABLED=0 go test -count=1 -run "TestQwen|TestLlama" ./internal/runtime
 CGO_ENABLED=0 go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN"
 ```
@@ -956,7 +956,7 @@ GPU 卸载与设备选择使用已解析的运行时选项：自动选卡、`-de
 > **未验证风险：** GPU 卸载尚未在真机验收。CPU 主机只能验证设备枚举与无 GPU 时的明确失败；请在目标机器上运行并记录设备名/后端、加载日志、实际驻留与输出：
 >
 > ```sh
-> export YZMA_LIB=/path/to/b13368/<platform>-<arch>-cuda   # 或 metal
+> export YZMA_LIB=/path/to/b13865/<platform>-<arch>-cuda   # 或 metal
 > export TINGLY_QWEN=/path/to/model.gguf
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -list-devices
 > go run ./cmd/tingly-infer -backend llama -lib "$YZMA_LIB" -model "$TINGLY_QWEN" \
@@ -1245,10 +1245,10 @@ YAML 也可写 `spec.runtime.digestCacheFile`，相对路径按配置文件所�
 
 ```sh
 # 联网主机：整理部署树
-mkdir -p deploy/models deploy/lib/b13368/linux-amd64-cpu
+mkdir -p deploy/models deploy/lib/b13865/linux-amd64-cpu
 cp service.yaml deploy/
 cp SmolLM2-135M-Instruct-Q8_0.gguf deploy/models/
-cp -r lib/b13368/linux-amd64-cpu/* deploy/lib/b13368/linux-amd64-cpu/
+cp -r lib/b13865/linux-amd64-cpu/* deploy/lib/b13865/linux-amd64-cpu/
 # 配置里写 path: models/...、library: auto
 
 # 预览：条目、组件字节数与总量，不读取文件内容

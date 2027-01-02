@@ -44,7 +44,7 @@ The example prints the answer and exits. It runs on llama.cpp (`LIB=` points at 
 ### 2. Serve a GGUF with llama.cpp
 
 ```sh
-task llama:fetch    # pinned llama.cpp v1.2.0 (b13368) runtime for this host -> lib/
+task llama:fetch    # pinned llama.cpp v1.3.0 (b13865) runtime for this host -> lib/
 task llama:check    # verify the libraries and device selection
 task start          # build, load .local/qwen.gguf and listen on 127.0.0.1:18191
 ```
@@ -107,7 +107,7 @@ import (
 func main() {
 	// There is no pure-Go engine: Library names a trusted llama.cpp directory
 	// (the managed pack from task llama:fetch is lib/<build>/<target>).
-	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13368/linux-amd64-cpu"})
+	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13865/linux-amd64-cpu"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -187,7 +187,7 @@ These packages live at the repository root and can be imported by other programs
 | Package | Purpose |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | Hugging Face hub cache resolver and downloader: mirrors, resume, offline mode, LFS digests. Standard library only. |
-| [`llama`](llama/doc.go) | Self-owned llama.cpp purego binding generated from pinned b13368 (v1.2.0) headers, with a recorded symbol/layout manifest and a load-time self-check. |
+| [`llama`](llama/doc.go) | Self-owned llama.cpp purego binding generated from pinned b13865 (v1.3.0) headers, with a recorded symbol/layout manifest and a load-time self-check. |
 | [`mlx`](mlx/doc.go) | mlx-c purego binding: arrays, quantized matmul, attention, RoPE, sampling and KV buffers. |
 | [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` plus safetensors headers → a normalized model plan; graph manifests with digest checks. |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego binding for text-to-image, img2img and masked repaint. |

@@ -422,7 +422,7 @@ func windowNotIn(s, avoid string, n, from int) string {
 // TestCacheControlLive maps a system breakpoint on a real BPE tokenizer and
 // reuses it through the llama.cpp prefix cache. Set TINGLY_QWEN and YZMA_LIB:
 //
-//	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13368/linux-amd64-cpu \
+//	TINGLY_QWEN=/path/Qwen2.5-0.5B-Q8_0.gguf YZMA_LIB=$PWD/lib/b13865/linux-amd64-cpu \
 //	go test -count=1 -v -run TestCacheControlLive ./internal/runtime
 func TestCacheControlLive(t *testing.T) {
 	path := testassets.Getenv("TINGLY_QWEN")

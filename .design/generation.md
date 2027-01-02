@@ -87,7 +87,7 @@ llama.cpp 通过 mtmd 处理视觉输入。启动时必须同时提供文本模�
 
 ## 音频输入
 
-llama.cpp b13368 的 mtmd 同时支持音频输入，Infer 复用同一条 parts 管线，不另建音频后端。投影文件通过 `clip.has_vision_encoder` 与 `clip.has_audio_encoder` 声明编码器；`model.ResolveProjector` 读出两者，`ModelInfo.Vision`/`ModelInfo.Audio`、`Status.Capabilities` 与 `/v1/models` 的 `capabilities.vision`/`capabilities.audio` 分别上报。一个投影可以带视觉、音频或两者；请求本身只允许一种媒体，图像与音频同用返回 400。
+llama.cpp b13865 的 mtmd 同时支持音频输入，Infer 复用同一条 parts 管线，不另建音频后端。投影文件通过 `clip.has_vision_encoder` 与 `clip.has_audio_encoder` 声明编码器；`model.ResolveProjector` 读出两者，`ModelInfo.Vision`/`ModelInfo.Audio`、`Status.Capabilities` 与 `/v1/models` 的 `capabilities.vision`/`capabilities.audio` 分别上报。一个投影可以带视觉、音频或两者；请求本身只允许一种媒体，图像与音频同用返回 400。
 
 - 原生 API：user 消息的 `Message.Blocks` 接受 `{"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"..."}}`，`media_type` 为 `audio/wav`（含 `audio/x-wav`、`audio/wave`、`audio/vnd.wave` 别名）或 `audio/mpeg`（含 `audio/mp3` 别名，规范化为 `audio/mpeg`）。这是 Anthropic 内容块的文档化扩展（公开 Anthropic Messages 没有 audio 类型），source 复用图像的 `source` 形状，但只接受 base64；URL 不抓取。
 - OpenAI：`content` 数组接受 `input_audio`，`input_audio.data` 为 base64、`input_audio.format` 接受 `wav`（映射为 `audio/wav`）与 `mp3`（`mpeg` 为别名，映射为 `audio/mpeg`）；`aac` 与其它格式返回 400。音频只允许出现在 user 消息。
@@ -214,7 +214,7 @@ json_schema 由 [gbnf.Schema](../internal/gbnf/schema.go) 编译成 GBNF（子�
 - Qwen2.5 真实词表（`TINGLY_QWEN`）：所有 schema 与 json_object 的掩码游走中，自研放行集合始终是 GoInfer 的子集；json_object 上 GoInfer 多放行的只有使 UTF-8 非法的 token。schema 上多出的是空白、非规范成员顺序与原始字节。
 - 只有 GoInfer 能编译的剩下 5 个：eval tools 套件里 3 个故意非法的工具（参数不是对象、参数是字符串、未锚定 `pattern`；planTools 本来就先拒绝，或套件期望 400），以及 `{"type":"string","enum":[1,2]}` 与 `{"type":"integer","const":"x"}`：GoInfer 忽略同级 type 接受这些值，按 JSON Schema 它们不可达，自研返回 400。只有自研能编译的：integer `maximum`、`exclusiveMinimum`、`pattern`。
 
-扩大后的构造（`{m,n}` 重复、递归规则、format 规则、结构化 enum 字面量）由 [native_live_test.go](../internal/gbnf/native_live_test.go) 交给 llama.cpp b13368 自己的 GBNF 解析器，全部可创建采样器（需要 `YZMA_LIB` 与 `TINGLY_QWEN`）。
+扩大后的构造（`{m,n}` 重复、递归规则、format 规则、结构化 enum 字面量）由 [native_live_test.go](../internal/gbnf/native_live_test.go) 交给 llama.cpp b13865 自己的 GBNF 解析器，全部可创建采样器（需要 `YZMA_LIB` 与 `TINGLY_QWEN`）。
 
 **评测**　切换后 Qwen2.5-0.5B Q8_0，seed 固定：GoInfer CPU 上（工作流 A 删除该后端之前测）json 11/12、tools 20/20，与 `goinfer-cpu-v0.27.0` 基线比较 0 个输出变化（逐字一致，json-bool 在基线中就失败）；llama.cpp b13368 CPU 上 json 11/12、tools 20/20，与切换前的 main（含 A、E 合并后）相比 32 个用例 0 个输出变化，总耗时 json 5.6 s 对 5.7 s、tools 24.9 s 对 26.8 s（主机负载有波动）。
 

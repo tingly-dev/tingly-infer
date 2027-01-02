@@ -32,7 +32,8 @@ func Device(profile, name string, devices []infer.Device) (string, error) {
 		}
 		backend := strings.ToLower(d.Backend)
 		// The GGML Metal backend registers as "MTL" (confirmed in the b13368 macOS
-		// archive); keep the exact device ID for offload.
+		// archive; upstream ggml-metal.cpp still defines it in b13865); keep the
+		// exact device ID for offload.
 		if metal.Matches(backend) {
 			backend = "metal"
 		}

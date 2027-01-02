@@ -44,7 +44,7 @@ task example:qwen -- -prompt "What is the capital of France?"
 ### 2. 用 llama.cpp 提供 GGUF 服务
 
 ```sh
-task llama:fetch    # 为当前主机安装固定版本 llama.cpp v1.2.0（b13368）-> lib/
+task llama:fetch    # 为当前主机安装固定版本 llama.cpp v1.3.0（b13865）-> lib/
 task llama:check    # 校验动态库与设备选择
 task start          # 构建、加载 .local/qwen.gguf，监听 127.0.0.1:18191
 ```
@@ -107,7 +107,7 @@ import (
 func main() {
 	// 不再有纯 Go 引擎：Library 指向可信的 llama.cpp 目录
 	// （task llama:fetch 安装的托管包位于 lib/<build>/<target>）。
-	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13368/linux-amd64-cpu"})
+	rt, err := infer.Open(".local/qwen.gguf", infer.CPUOptions{Backend: "llama", Library: "lib/b13865/linux-amd64-cpu"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -187,7 +187,7 @@ flowchart LR
 | 包 | 用途 |
 |---|---|
 | [`hfcache`](hfcache/doc.go) | Hugging Face hub 缓存解析与下载：镜像、续传、离线、LFS 摘要；只用标准库。 |
-| [`llama`](llama/doc.go) | 自持 llama.cpp purego 绑定，由固定 b13368（v1.2.0）头文件生成，带符号/布局清单与加载时自检。 |
+| [`llama`](llama/doc.go) | 自持 llama.cpp purego 绑定，由固定 b13865（v1.3.0）头文件生成，带符号/布局清单与加载时自检。 |
 | [`mlx`](mlx/doc.go) | mlx-c purego 绑定：数组、量化 matmul、注意力、RoPE、采样与 KV 缓冲。 |
 | [`mlx/plan`](mlx/plan/doc.go) · [`mlx/graph`](mlx/graph/doc.go) | `config.json` 与 safetensors 头 → 归一化模型计划；带摘要校验的图清单。 |
 | [`sdcpp`](sdcpp/doc.go) | stable-diffusion.cpp purego 绑定，支持文生图、img2img 与局部重绘。 |

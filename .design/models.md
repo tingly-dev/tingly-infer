@@ -95,7 +95,7 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 - 托管模型：YAML 的 `spec.models[].mmproj` 或 JSON 清单的 `mmproj`，相对路径按配置文件目录解析
 - Go：`CPUOptions.MMProj`
 
-只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是多模态 GGUF 并按 b13368 的 `clip.has_vision_encoder`、`clip.has_audio_encoder` 读出编码器；旧投影没有这两个键时回退到 `general.type`/`clip.vision.projection_dim`。随后计算完整 SHA-256。加载成功后 `ModelInfo.Vision`/`ModelInfo.Audio` 与 `Capabilities.Vision`/`Capabilities.Audio` 按投影实际包含的编码器为真，`/v1/models` 分别上报 `capabilities.vision`/`capabilities.audio`。`ModelInfo.Projector` 记录投影组件的角色、摘要与大小。`Inspect` 不读取投影文件，因此只检查文本权重时两者均为假。
+只有 llama 后端接受该选项，设置后自动选择 llama 后端。加载前校验投影文件是多模态 GGUF 并按 b13865 的 `clip.has_vision_encoder`、`clip.has_audio_encoder` 读出编码器；旧投影没有这两个键时回退到 `general.type`/`clip.vision.projection_dim`。随后计算完整 SHA-256。加载成功后 `ModelInfo.Vision`/`ModelInfo.Audio` 与 `Capabilities.Vision`/`Capabilities.Audio` 按投影实际包含的编码器为真，`/v1/models` 分别上报 `capabilities.vision`/`capabilities.audio`。`ModelInfo.Projector` 记录投影组件的角色、摘要与大小。`Inspect` 不读取投影文件，因此只检查文本权重时两者均为假。
 
 图像与音频都只允许出现在 user 消息，且同一请求只能使用其中一种；每个请求至多 4 张图或 4 段音频，每段编码后至多 8 MiB（音频解码另受 1670 万采样上限约束）。媒体按内容块顺序渲染，见[图像输入](generation.md#图像输入)与[音频输入](generation.md#音频输入)。媒体请求不使用前缀池，也不复用显式会话的 KV，每次重新预填充。投影文件与权重一样属于部署方信任的输入。严格模式（`-pinned-only`、`OpenPinned`、`OpenPinnedDirectory`）要求投影摘要出现在该权重的清单条目中，未声明投影的条目不能搭配投影；只带文本权重的条目仍可按权重固定。目录模式把一个 `-mmproj` 应用于目录内每个模型，严格模式下每个权重都必须声明同一投影。清单固定 SmolVLM-256M 与 LFM2-Audio-1.5B 的权重和各自 mmproj，测试覆盖共享投影、未知投影、音频投影、目录换投影与重命名。音频解码在 no-CGO 构建中支持 WAV 与纯 Go MP3；AAC 等其它压缩格式没有解码器，请求会被拒绝而不是转码，见[音频输入](generation.md#音频输入)。
 
@@ -113,7 +113,7 @@ llama.cpp 的 mtmd 负责视觉与音频投影，不需要逐架构的模型代�
 
 候选对比（同一套 8 用例，`task eval SUITE=ocr`；时间为用例耗时之和，模型加载不计）：
 
-| 候选 | 规模（权重 + 投影） | 许可 | b13368 路径 | 准确率 / 时间 / 峰值 RSS |
+| 候选 | 规模（权重 + 投影） | 许可 | llama.cpp 路径 | 准确率 / 时间 / 峰值 RSS |
 |---|---:|---|---|---|
 | `glm-ocr`（推荐） | 0.95 + 0.48 GB Q8_0 | MIT | `glm4` + `PROJECTOR_TYPE_GLM4V` | 8/8，63 s，1.6 GiB |
 | `qwen3-vl-2b`（通用视觉/备选） | 1.83 + 0.45 GB Q8_0 | Apache-2.0 | `qwen3vl` + `PROJECTOR_TYPE_QWEN3VL` | 8/8，64 s，2.7 GiB |

@@ -186,9 +186,9 @@ task eval:perf ENGINE=llama
 | `projector_sha256` / `adapter_sha256` | 多模态投影器与 LoRA 适配器摘要（可选） |
 | `quant` | GGUF 量化类型（如 `Q8_0`） |
 | `engine` | `llama`（或 vdevice 下的 `sim`）；历史报告可能含 `goinfer-cpu` |
-| `engine_version` | llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`），与质量基线规则一致 |
+| `engine_version` | llama.cpp 安装 tag/绑定 pin（如 `b13171`、`b13368`、`b13865`），与质量基线规则一致 |
 | `go_version` / `module_version` | Go 工具链版本与模块版本（可选；性能报告不再填 GoInfer 版本） |
-| `runtime_version` | Go 版本，llama 时再追加 `llama.cpp=<b13368>` |
+| `runtime_version` | Go 版本，llama 时再追加 `llama.cpp=<b13865>` |
 | `config` | `threads`、`context`、`parallel`、`cache_parallel`、`prefix_slots`、重复次数、token 预算、并发档位、稳定性时长、后端与（llama 时）库版本 |
 | `hardware` | `cpu_model`、`cores`、`ram_bytes`、`gpu`（引擎使用的设备名或 `none`），另加起止 `loadavg_start`/`loadavg_end` 与 `shared_host` |
 | `os` / `os_version` / `arch` | `GOOS/GOARCH`、系统版本（macOS 产品版本与 build、Linux 发行版与内核）与架构（后两者可选） |
@@ -338,7 +338,7 @@ TINGLY_QWEN=/path/qwen2.5-0.5b-instruct-q8_0.gguf \
   CGO_ENABLED=0 go run ./script/soak -duration 5m -replicas 2 -second-model /path/qwen2.5-0.5b-instruct-q4_k_m.gguf
 
 # llama.cpp 后端与嵌入模型（会话与卸载必须关闭）
-CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13368/linux-amd64-cpu \
+CGO_ENABLED=0 go run ./script/soak -duration 5m -lib lib/b13865/linux-amd64-cpu \
   -sessions 0 -kv-offload-mib 0 -embed-model /path/bge-small-en-v1.5-q8_0.gguf
 ```
 

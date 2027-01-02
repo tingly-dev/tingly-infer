@@ -33,7 +33,7 @@ func cosine(a, b []float32) float64 {
 // call can take different matmul and attention paths (on Apple silicon, for
 // example, int8 matrix-multiply dot products or Metal's mat-mat vs mat-vec
 // kernels), and float reductions in another order round differently. On
-// linux-amd64 CPU b13368 the vectors are bit-identical; on darwin-arm64 they
+// linux-amd64 CPU b13368 and b13865 the vectors are bit-identical; on darwin-arm64 they
 // differed by more than 1e-6 (task validate on M2 Max, 2026-12-29). Kernel
 // selection is the likely cause, not yet confirmed by a measurement there;
 // the test logs the measured 1-cosine so the next Mac run reports its size. 1e-3 is far above that rounding

@@ -362,7 +362,7 @@ type DeviceFit struct {
 **用户多卡机器（CUDA 双卡为例，路径按实际替换）**：
 
 ```bash
-LIB=lib/b13368/linux-amd64-cuda
+LIB=lib/b13865/linux-amd64-cuda
 tingly-infer -list-devices -lib $LIB
 nvidia-smi topo -m                                       # NVLink / PIX / PHB / SYS
 nvidia-smi --query-gpu=index,name,pci.bus_id,memory.total,memory.used --format=csv
@@ -454,7 +454,7 @@ Mac（Apple Silicon）：
 # setup 探测应为 metal，MTL0 为 Metal 推荐工作集：≤ 36 GB 时约统一内存的 2/3（32 GB → 21.3 GiB），更大时 3/4，device.level=device；安装后 ModelConfig.OffloadLayers=-2 (AutoMetal)
 tingly-infer setup --model qwen3-4b --profile auto --dry-run --json | jq '.device'
 sysctl -n hw.memsize                                               # 对照：总量 × 2/3（≤ 36 GB）或 × 3/4；llama.cpp 日志的 recommendedMaxWorkingSetSize 为准
-tingly-infer plan -model qwen3-4b.gguf -lib lib/b13368/darwin-arm64-metal -json | jq '.placement'
+tingly-infer plan -model qwen3-4b.gguf -lib lib/b13865/darwin-arm64-metal -json | jq '.placement'
 CGO_ENABLED=0 go test ./setup ./internal/placement ./internal/runtime -run 'Detect|Fit|Plan|Place'
 ```
 

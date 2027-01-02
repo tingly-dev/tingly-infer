@@ -42,7 +42,20 @@
 | 2026-12-28 | 本分支 | 平台验证 `task validate`（`script/validate`）：预设自动探测，单一 Markdown/JSON 报告；linux-cpu 16 pass/11 skip，vdevice 13 pass/14 skip |
 | 2026-12-29 | 本分支 | 实机测试与 eval 确定性化：回显提示 + `echo` 宽松检查，`script/evalmargin` 量近乎平局；text 20/20、json 12/12、thinking 20/20，validate 已知问题清空 |
 | 2026-12-29 | 本分支 | `task validate STEPS=live-test RUN=...` 单独复验指定 live 测试；报告里每个失败测试各自附断言行 |
+| 2027-01-02 | 本分支 | llama.cpp 升级到 v1.3.0（b13865）：upgrade-check `GO`，对拍逐值一致，eval 10 套件 0 输出变化，e2e（含音频）/soak/live 测试通过 |
 
+
+## 2027-01-02 · llama.cpp 升级到 v1.3.0（b13865）
+
+稳定标签 v1.3.0 的 `nightly-tag.txt` 指向 b13865（标签目标提交 `f1abd29b`）。Linux amd64 CPU、Go 1.26.12、CGO_ENABLED=0：
+
+- 首次 `task llama:upgrade-check VERSION=b13865` 报 `NO-GO`：`llama_version()` 变为 `1.3.0-dev`；`llama_context_params` 176→200 字节（新增 `type_act`、`moe_cache_host_size`、`kv_offload_dir`，之后字段偏移后移）；符号清单把 `ggml_backend_dev_buffer_type`、`ggml_backend_dev_get_props` 误归到 `ggml` 库（surface 启发式，固定版 b13368 也会同样误报），实际由 `ggml-base` 导出。319 条声明无变化、0 个 required 符号缺失。
+- 更新五个头文件（`llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h`、`mtmd-helper.h`）、重新生成 `llama/surface.yaml` 与 `llama/bindings_gen.go`（库版本 `1.3.0-dev`），更新 `llamapack` 版本与 14 个目标的归档大小/SHA-256，符号清单 pin 改为 b13865 并把两个 ggml 符号归到 `ggml-base`。`task llama:verify-manifest` 校验 18 个归档通过；`script/check generated`（含 `llamagen -check`）通过。
+- 按 b13865 源码把 `tensorUnsupported` 同步为 `llm_arch_supports_sm_tensor` 的 51 个架构（新增 `quark`、`hy_v4_next_dfly`、`glm-loop`、`nemochonk`）。投机解码复核仍无公共 C ABI（`libllama.so` 只新增 `llama_model_n_embd_nextn`，`libllama-common.so` 的 202 个 `common_speculative` 导出仍为 C++ 修饰名），见 [.design/speculative.md](.design/speculative.md)。
+- 复检：`task llama:upgrade-check VERSION=b13865 -- -full` => `GO`（0 符号缺失、0 声明变化、175 个布局值无变化、绑定加载通过、12 项对拍一致；e2e 默认资产 16 pass/3 skip/0 fail，显式导出音频后 17 pass/2 skip（仅缺 sd.cpp 库），1 分钟 soak PASS）。
+- 对拍基线重录后仅 `pin`/`created` 变化，12 个用例 token、logits、向量与媒体输出逐值一致。eval 质量套件 `smoke,text,json,tools,thinking,embed,lora,vision,audio,ocr`（`--offline --compare`）全部通过，相对 b13368/b13171 基线 0 个输出变化，因此没有新增 eval 基线文件。
+- live 测试（`. ./internal/runtime ./internal/backend/llamacpp ./llama ./gguf ./internal/chat ./internal/grammar ./internal/sampling ./internal/gbnf ./internal/model ./setup`，`-skip TestRealImage`）全包通过，runtime 469.9 s。macOS arm64 Metal 归档可解压并写入收据，`libggml-metal.dylib` 含 `MTL`；用升级工具交叉做符号检查 0 个 required 缺失。真机 Metal 推理待 Mac 验收。
+- `CGO_ENABLED=0 go run ./script/check all`、`script/check build`、`script/check docs` 通过。验证中发现一个既有问题（未在本次改动）：上游 b13368 与 b13865 都只有 SYCL 和 Hexagon 实现 `ggml_backend_split_buffer_type`，而规划器 `rowBackends` 仍接受 CUDA。
 
 ## 2026-12-29 · lazy grammar 在 Mac 上未生效的定位
 

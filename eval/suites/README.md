@@ -57,7 +57,7 @@ export TINGLY_SD_MODEL=/models/sd_turbo-f16-q8_0.gguf
 ```
 
 The runtime libraries are installed automatically by `task eval` (pinned
-llama.cpp `b13368` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
+llama.cpp `b13865` via `llama:fetch`, sd.cpp `master-1247-bb5af6a` via
 `sdcpp:fetch`). Manual overrides: `LIB=<dir>` or `LLAMA_LIB` / `SDCPP_LIB`.
 Embedding, LoRA, vision and audio use the llama.cpp library (`llama`
 engine); image generation uses the sd.cpp library (`sdcpp` engine). Text,
@@ -78,7 +78,7 @@ Pinned files and digests:
 - `sd-turbo`: `sd_turbo-f16-q8_0.gguf`, SHA-256 `d50be765…1580`.
 
 The runtime libraries can also be prepared explicitly with `task llama:fetch
-TARGET=linux:cpu` (llama.cpp `b13368`) and `task sdcpp:fetch
+TARGET=linux:cpu` (llama.cpp `b13865`) and `task sdcpp:fetch
 TARGET=linux:cpu` (sd.cpp `master-1247-bb5af6a`); `task eval` finds them in
 `lib/` automatically. On raw invocations, `--library`/`LIB` selects an
 explicit llama.cpp directory or sd.cpp directory/file. Embedding, LoRA,

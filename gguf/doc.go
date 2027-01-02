@@ -6,7 +6,7 @@
 // It is pure Go, depends only on the standard library and works with
 // CGO_ENABLED=0. Format reference:
 // https://github.com/ggml-org/ggml/blob/master/docs/gguf.md, checked against
-// llama.cpp b13368 (ggml/src/gguf.cpp).
+// llama.cpp b13865 (ggml/src/gguf.cpp).
 //
 // # Basic use
 //
