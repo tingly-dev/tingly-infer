@@ -4,7 +4,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `requirements.in` / `requirements.lock` | 固定版本与哈希：mlx 0.32.5、mlx-cpu（Linux）或 mlx-metal（macOS）、mlx-lm 0.32.2、numpy、tqdm。`--no-deps` 安装，不装 torch、transformers、huggingface_hub |
+| `requirements.in` / `requirements.lock` | 固定版本与哈希：mlx 0.33.0、mlx-cpu（Linux）或 mlx-metal（macOS）、mlx-lm 0.32.2、numpy、tqdm。`--no-deps` 安装，不装 torch、transformers、huggingface_hub |
 | `requirements-oracle.in` / `.lock` | oracle 环境：基础锁加上 tokenizers，同样按哈希锁定。只在生成参考文件时需要 |
 | `setup.sh` | 用 uv 按锁文件建环境；`--oracle` 选 oracle 锁 |
 | `mlxexport.py` | 导出器：解析模型、算键、跳过已有、按容量分桶导出、写清单。支持批量（`--list`）、`--dry-run`、tqdm 进度 |

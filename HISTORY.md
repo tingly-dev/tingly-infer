@@ -2088,3 +2088,15 @@ psi totals: some=915114394 full=876509241
 - 真机冒烟（HTTP）：对话回答 "Paris."；SSE 流 12 个 data 帧；强制工具调用返回 `get_weather({"city":"Paris"})`，流式同样以 `tool_calls` 结束；json_schema 输出 `{"name":"Ann","age":30}`，json_object 输出 `{"ok":true}`。eval tools 20/20、json 11/12（`json-bool` 在 main 上同样失败）。
 - `script/limit` 默认 6/6 PASS（mixed 447 请求 0 错误），`--vdevice 2x-rtx4090-pcie4` 10/10 PASS（含 4 个故障场景）。
 - `GOTOOLCHAIN=go1.27.5 go build ./... && go vet ./...` 通过。
+
+## 2027-01-02 · MLX 0.32.5 升级到 0.33.0
+
+固定版本从 MLX 0.32.5 升到 0.33.0（2026-12-18 最新发行版）。mlx-c 仍固定提交 `3a68346`（上游尚未合并 0.33.0 支持），新增 `script/mlxrt/patches/mlx-c-0.33.0.patch`（mlx-c PR #150 的三处改动：`quantized_matmul` 的 `global_scale` 与 `gated_delta_update` 的 `state_at`/`intermediate_states` 传默认值、CMake 固定 `v0.33.0`），C API 不变。`script/mlxrt/build.sh` 在 checkout 后应用补丁；`internal/mlxpack` 清单改为 0.33.0 的 `macosx_15_0` 轮子（0.33.0 不再发布 macOS 14 轮子），`script/mlxexport/requirements*.in/lock` 同步。
+
+Linux x86-64，glibc 2.43，Python 3.14.7，`mlx[cpu]==0.33.0` CPU 轮子，mlx-c `3a68346`+补丁构建的 `libmlxc.so`：
+
+- `go test ./mlx`：46 个参考用例通过。0.33.0 修正 CPU float32 exp 等内核，重新生成的 `ops.json` 只有 5 个 float32 张量末位变化（最大 6e-8），f16/bf16 位模式不变；容差未放宽。
+- Python oracle 参考用 MLX 0.33.0 重新采集（`script/mlxexport/refs`）：贪心与 argmax 与 0.32.5 完全一致；float16 logits 最大差 0.047、bf16 最大差 0.3125（4 ULP 内），top-64 边缘排序变化。
+- `go test ./internal/backend/mlxgo -run TestParity`：三个模型对 0.33.0 参考 16/16 argmax、16/16 贪心一致，max|Δlogit| 全为 0；对照旧 0.32.5 参考也通过（最大差 0.046875 / 0.3125）。
+- `go test ./internal/backend/mlxgo` 其余用例、`go test ./internal/runtime -run MLX`（含 SmolLM2 真实权重）、`go run ./script/mlx -verify-manifest`、`go test ./internal/mlxpack ./setup ./internal/bundle ./cmd/tingly-infer` 通过。
+- `task mlx:fetch`/`mlx:check`/`task validate STEPS=mlx-check,mlx-test,eval-mlx` 的 macOS 真机验证待用户在 Mac 上回传（新补丁在 Apple clang 下的编译与 NS 15+ 轮子加载尚未在本机验证）。

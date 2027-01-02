@@ -506,7 +506,7 @@ curl -fsS http://127.0.0.1:18191/v1/batches \
 MLX 是可选实验路径：运行时库由 `task mlx:fetch` 固定并校验，模型图在 Go 侧从 `config.json` 与 safetensors 构建（`internal/backend/mlxgo`），Python 只在测试中作对齐 oracle。尚未提供 `serve:mlx`，它和 `curl:mlx` 仍是路线图中的提议。
 
 ```sh
-task mlx:fetch                    # 安装到 lib/mlx/0.32.5/darwin-arm64/
+task mlx:fetch                    # 安装到 lib/mlx/0.33.0/darwin-arm64/
 task mlx:check                    # 加载两个 dylib 并报告版本
 task eval ENGINE=mlx              # 统一入口：自动定位/安装运行时并跑 MLX 基准
 task eval ENGINE=mlx MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit

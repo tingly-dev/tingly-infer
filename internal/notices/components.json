@@ -48,7 +48,7 @@
           "license": "MIT",
           "upstream": "https://github.com/ml-explore/mlx",
           "license_url": "https://github.com/ml-explore/mlx/blob/main/LICENSE",
-          "use": "Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp path does not load it.",
+          "use": "Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.33.0. The default llama.cpp path does not load it.",
           "readme": true
         },
         {
@@ -58,7 +58,7 @@
           "license": "MIT",
           "upstream": "https://github.com/ml-explore/mlx-c",
           "license_url": "https://github.com/ml-explore/mlx-c/blob/main/LICENSE",
-          "use": "`libmlxc` is opened at run time by the `mlx` purego binding; `mlx:fetch` pins mlx-c commit 3a68346.",
+          "use": "`libmlxc` is opened at run time by the `mlx` purego binding; `mlx:fetch` pins mlx-c commit 3a68346 with the MLX 0.33.0 patch (upstream PR #150).",
           "readme": true
         }
       ]

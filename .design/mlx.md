@@ -23,8 +23,8 @@
 
 | 项目 | 内容 | 最新版本（日期） | 许可 |
 |---|---|---|---|
-| [ml-explore/mlx](https://github.com/ml-explore/mlx) | 数组框架（C++/Python） | v0.32.5（2026-11-25） | MIT |
-| [ml-explore/mlx-c](https://github.com/ml-explore/mlx-c) | MLX 的 C API | 标签 v0.8.0，无 GitHub Release | MIT |
+| [ml-explore/mlx](https://github.com/ml-explore/mlx) | 数组框架（C++/Python） | v0.33.0（2026-12-18） | MIT |
+| [ml-explore/mlx-c](https://github.com/ml-explore/mlx-c) | MLX 的 C API | 主干 `3a68346`（固定 MLX 0.32.5），MLX 0.33.0 适配见 PR #150 | MIT |
 | [ml-explore/mlx-lm](https://github.com/ml-explore/mlx-lm) | Python 文本模型、生成与服务端 | v0.32.2（2026-10-16） | MIT |
 | [ml-explore/mlx-swift](https://github.com/ml-explore/mlx-swift) | Swift 绑定 | 0.33.1（2026-12-07） | MIT |
 | [ml-explore/mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) | Swift 的 LLM/VLM 模型库 | 3.33.0（2026-11-17） | MIT |
@@ -455,8 +455,8 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 
 ### 范围与版本
 
-- **固定版本**：mlx-c 提交 `3a68346`（`MlxCCommit`），其 CMake 固定 MLX `v0.32.5`；绑定与参考值都以 MLX 0.32.5 为准。测试会核对 `mlx_version` 的前缀，不一致直接失败。
-- **构建**：[`script/mlxrt/build.sh`](../script/mlxrt/build.sh) 用 venv 里 MLX 轮子自带的 CMake 包构建 `libmlxc`，不重新编译 MLX。Linux 用 `mlx[cpu]==0.32.5`，macOS 用 `mlx==0.32.5`。Metal 与 CPU 的差异在 MLX 内部，绑定不区分。
+- **固定版本**：MLX `0.33.0`（2026-12-18 发行，2027-01-02 升级），mlx-c 提交 `3a68346`（`MlxCCommit`）加 [`script/mlxrt/patches/mlx-c-0.33.0.patch`](../script/mlxrt/patches/mlx-c-0.33.0.patch)；补丁来自 mlx-c 上游 PR #150（尚未合并），只补 MLX 0.33.0 新增的参数（`quantized_matmul` 的 `global_scale`、`fast::gated_delta_update` 的 `state_at`/`intermediate_states`）并把 mlx-c 的 CMake 固定到 `v0.33.0`，C API 不变。上游合并后删除补丁、只升 `MlxCCommit`。绑定与参考值都以 MLX 0.33.0 为准；测试核对 `mlx_version` 的前缀，不一致直接失败。
+- **构建**：[`script/mlxrt/build.sh`](../script/mlxrt/build.sh) 用 venv 里 MLX 轮子自带的 CMake 包构建 `libmlxc`，不重新编译 MLX。Linux 用 `mlx[cpu]==0.33.0`，macOS 用 `mlx==0.33.0`。Metal 与 CPU 的差异在 MLX 内部，绑定不区分。
 - **无 build tag**：purego 只在运行时解析符号，所以包在没有 MLX 库的主机上照常编译、`go test ./...` 通过；设置 `MLX_LIB` 时算子测试才运行，未设置则跳过。这比编译期 tag 更严：不仅编译，进程启动与其余测试也不需要库。
 - **进程内单实例**：MLX 有全局状态（默认设备、分配器、错误处理），`Open` 只允许一个库；第二次用不同路径打开会报错。
 
@@ -479,13 +479,13 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 ### 使用规则
 
 - **错误**：MLX 只有一个进程级错误回调。绑定把所有原生调用放在同一把锁内，回调里立即把错误串复制成 Go 字符串（MLX 在回调返回后释放该缓冲），调用返回非零时构造 `*mlx.Error{Op, Detail}`。异步求值在工作线程报错时无法归属到某次调用，需要错误时用 `Eval`。
-- **线程**：MLX 0.32 的流按 OS 线程保存。执行协程必须 `runtime.LockOSThread`，并在该协程创建 `Stream`；换线程求值会得到 “There is no Stream(cpu, 0) in current thread”。
+- **线程**：MLX 的流按 OS 线程保存（0.32 与 0.33 相同）。执行协程必须 `runtime.LockOSThread`，并在该协程创建 `Stream`；换线程求值会得到 “There is no Stream(cpu, 0) in current thread”。
 - **所有权**：每个 `*Array` 独占一个原生句柄，`Release` 显式释放，`runtime.AddCleanup` 兜底；不可在 `Release` 后使用，也不要跨协程并发使用。KV 更新是函数式的：`SliceUpdate*` 返回新数组，调用方替换自己的句柄（这与 C 的输出句柄赋值语义一致，但避免了共享句柄）。
 - **读取数据**：`Float32s/Int32s/Uint32s/Bools` 先 `contiguous` 再 `eval` 再拷贝。转置或切片结果是带 stride 的视图，`mlx_array_data_*` 直接返回底层缓冲，不按逻辑顺序，必须连续化。
 
 ### 验证
 
-[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.32.5 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；float32 结果按绝对误差 1e-5 比较，算子输出或参考值为 float16/bfloat16 时按该 dtype 的 2 ULP 比较（ops.json 把半精度结果放宽成 float32 存储，所以精度取两者中较窄者，#235 只看参考 dtype 而漏掉了 silu16_out）；astype/创建类转换仍逐位比较。M2 Max 的 CPU 流上 f16 silu 有两个元素差 1 ULP：测试用的是 CPU 流（`lib.Stream(CPU)`），不是 Metal；参考值等于先升为 f32 计算再舍入到 f16，而按 f16 逐步计算 sigmoid 与乘法（numpy 复算）恰好得到 Mac 第 2 个元素的 -0.109375，因此判断为 arm64 CPU 半精度内核的中间舍入差异（设备差异，非错误），未在 MLX 源码层面逐行确认。`TestActivations` 会报告所有未通过的用例而不是停在第一个；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
+[`script/mlxrt/gen_testdata.py`](../script/mlxrt/gen_testdata.py) 用 Python MLX 0.33.0 生成 [`mlx/testdata/ops.json`](../mlx/testdata/ops.json)（85 个张量、46 个用例），提交后 Go 测试不再运行 Python。0.33.0 修正了 CPU float32 exp 的范围约简等内核，重新生成后仅 5 个 float32 张量与旧值有末位差异（最大 6e-8，远小于 1e-5 容差）：`gelu_fast_out`、`softmax_out`、`sdpa_causal_out`、`rope_out`、`rope_dyn_out`；f16/bf16 位模式、索引与所有用例定义不变。覆盖创建与 f16/bf16 位模式、reshape/transpose/slice/concat、逐元素与 matmul、silu/gelu 三种形式（含 f16 输入，验证常量不被提升为 f32）、sin/cos、softmax、RMSNorm/LayerNorm、argmax/top-k/argpartition/take/sum、put_along_axis、SDPA 的 causal/bool/加性掩码、masked softmax matmul、RoPE 标量与动态 offset、4bit/8bit 量化与量化 matmul、静态与动态 KV 写入、流/求值/内存统计与错误路径。Linux CPU 上全部通过；float32 结果按绝对误差 1e-5 比较，算子输出或参考值为 float16/bfloat16 时按该 dtype 的 2 ULP 比较（ops.json 把半精度结果放宽成 float32 存储，所以精度取两者中较窄者，#235 只看参考 dtype 而漏掉了 silu16_out）；astype/创建类转换仍逐位比较。M2 Max 的 CPU 流上 f16 silu 有两个元素差 1 ULP：测试用的是 CPU 流（`lib.Stream(CPU)`），不是 Metal；参考值等于先升为 f32 计算再舍入到 f16，而按 f16 逐步计算 sigmoid 与乘法（numpy 复算）恰好得到 Mac 第 2 个元素的 -0.109375，因此判断为 arm64 CPU 半精度内核的中间舍入差异（设备差异，非错误），未在 MLX 源码层面逐行确认。`TestActivations` 会报告所有未通过的用例而不是停在第一个；`CGO_ENABLED=0 go test ./...`、`go vet ./...` 不设 `MLX_LIB` 时通过。
 
 ### mlx-c 上不可用或不顺手的算子
 
@@ -496,7 +496,7 @@ CGO_ENABLED=0 go test -tags mlxspike ./script/mlxexport/runner -run TestOracle -
 | f16 / bf16 读数据 | 本构建没有 `mlx_array_data_float16/bfloat16` 与 `mlx_array_item_float16/bfloat16`（`HAS_FLOAT16`/`HAS_BFLOAT16` 未定义） | 写入用原始 uint16 位模式；读取先 `astype(float32)` |
 | SDPA 掩码 | `mask_mode` 只接受 `""`、`"causal"`、`"array"`；数组掩码可以 bool（true 保留）或加性（0 / -inf）。CUDA 不支持 bool 掩码，MLX 内部转成加性 | 绑定两种都接受；CPU 与 Metal 走 MLX 自己的选择 |
 | top-k 采样 | `mlx_topk_axis` 只返回值，不返回索引 | 用 `ArgPartition` + `TakeAxis` 取候选集，或 `PutAlongAxis` 置零后采样 |
-| argmax 返回类型 | MLX 0.32.5 的 `argmax` 返回 uint32，不是 int32 | 绑定如实暴露，用 `Uint32s` 读取 |
+| argmax 返回类型 | MLX 0.33.0 的 `argmax` 返回 uint32，不是 int32 | 绑定如实暴露，用 `Uint32s` 读取 |
 | KV 原地写 | MLX 数组不可变；C 的 `mlx_array_set_` 会替换句柄内容，跨 Go 共享同一句柄容易双释放 | 函数式 `SliceUpdate*`，调用方替换句柄 |
 | 连续化 | `mlx_contiguous` 是 4 参（多一个 `allow_col_major`），与其它一元算子不同，容易漏参导致段错误 | 固定传 `false`，数据读取统一走它 |
 | 跨平台加载 | purego 只在 darwin/BSD/Linux 提供 `Dlopen`/`Dlsym` | 按平台拆分加载器：Unix 用 purego，Windows 用 `LoadLibraryEx`/`GetProcAddress`，其它平台返回不支持 |
@@ -706,7 +706,7 @@ TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型�
 
 ### 选择
 
-- **入口**：`CPUOptions.Backend = infer.BackendMLX`（`"mlx"`），`ModelConfig.Path` 指向模型目录，`CPUOptions.Library` 指向 mlx-c 运行时（文件或目录，setup 安装的 `lib/mlx/0.32.5/darwin-arm64`），`CPUOptions.MLXDevice` 取 `gpu`（默认）或 `cpu`。没有新增 ModelConfig 种类（像 `Image`/`Speech` 那样）：MLX 是文本聊天模型，复用 Manager 的冷启动、空闲卸载、LRU、副本与状态报告，只换引擎。显式声明后端而不是按目录内容猜测，避免把任意目录误判为 MLX。
+- **入口**：`CPUOptions.Backend = infer.BackendMLX`（`"mlx"`），`ModelConfig.Path` 指向模型目录，`CPUOptions.Library` 指向 mlx-c 运行时（文件或目录，setup 安装的 `lib/mlx/0.33.0/darwin-arm64`），`CPUOptions.MLXDevice` 取 `gpu`（默认）或 `cpu`。没有新增 ModelConfig 种类（像 `Image`/`Speech` 那样）：MLX 是文本聊天模型，复用 Manager 的冷启动、空闲卸载、LRU、副本与状态报告，只换引擎。显式声明后端而不是按目录内容猜测，避免把任意目录误判为 MLX。
 - **描述符**：`model.ResolveMLX` 从目录生成与 GGUF 相同的 `model.Spec`：`mlx/plan` 推导计划；Go `tokenizer.json` 分词器（预分词器被拒绝时直接报错，不回退 llama.cpp）；模板按 GGUF 的规则选择（Qwen/SmolLM 的 chatml 走 GoInfer 结构化模板，因而支持工具与 Qwen3 思考；其他走沙箱 Jinja，只支持文本）；身份是 `config.json`、`tokenizer.json`、`tokenizer_config.json`、可选 `chat_template.jinja`/`generation_config.json` 与全部 `model*.safetensors` 的逐文件 SHA-256 再合成的摘要，可用 DigestCache 复用。任何一个文件变化都会让冷启动拒绝已注册的模型。ID 形如 `mlx-<名字>-<摘要前 24 位>`；HF 快照目录取仓库名。`Spec.MLX` 携带计划与 EOG id（分词器 EOS 加 `eos_token_id`），供 Jinja 渲染的模型结束生成。
 - **引擎**：`mlxgo.LoadEngine` 打开进程唯一的 mlx-c 库（macOS 先 dlopen 同目录 `libmlx.dylib`），在选定设备上加载权重，`Decode` 为 `Prefill` → goinfer 采样器 → `Step` 循环。强制工具调用、结构化输出与思考预算以 `LogitProcessor` 掩码进入，与 llama 路径相同；没有原生 GBNF，`auto` 工具调用走提示解析。嵌入矩阵比分词器多出的填充行（Qwen2.5 为 151936 对 151665）在采样前置为 −∞，否则会采到无法解码的 id。
 - **拒绝**：注册时 `mlxgo.CheckPlan` 拒绝 Go 图未实现的家族；选项校验要求 darwin/arm64（其余平台返回包装 `ErrUnsupported` 的错误，交叉构建不受影响）、`Library` 非空、`Parallel=1`、`Sessions=0`、`PrefixSlots=0`、无批处理、无 KV 量化、无 `Quant`、无 mmproj/LoRA/GPU 层/隔离 worker、无 `PinnedOnly`（内置摘要表只固定 GGUF；MLX 目录由 setup 逐文件固定）。引擎内部再用忙标记拒绝并发解码（`ErrBusy`），保护唯一的 KV。
@@ -728,14 +728,14 @@ TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型�
 
 ## 运行时库供给（mlx:fetch，2026-12-15）
 
-[事实] 截至 2026-12-15，MLX 运行时没有可直接下载的 macOS 二进制发行包。macOS 的 `mlx` PyPI wheel 只有 Python 代码和 `mlx/core.cpython-XXX-darwin.so`，**不含** `libmlx.dylib`；原生库放在它声明的依赖 [`mlx-metal`](https://pypi.org/project/mlx-metal/0.32.5/) wheel 里。`mlx-c` 只发布源码标签，没有 GitHub Release 或预编译库。因此一次安装要凑齐两半：
+[事实] 截至 2026-12-15，MLX 运行时没有可直接下载的 macOS 二进制发行包。macOS 的 `mlx` PyPI wheel 只有 Python 代码和 `mlx/core.cpython-XXX-darwin.so`，**不含** `libmlx.dylib`；原生库放在它声明的依赖 [`mlx-metal`](https://pypi.org/project/mlx-metal/0.33.0/) wheel 里。`mlx-c` 只发布源码标签，没有 GitHub Release 或预编译库。因此一次安装要凑齐两半：
 
 | 组成 | 来源 | 为什么必须成对 |
 |---|---|---|
-| `libmlx.dylib`、`mlx.metallib` | `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` 的 `mlx/lib/` | Metal 内核在 `mlx.metallib` 里，由 `libmlx.dylib` 从同目录加载；换版本必须同时换 |
-| `libmlxc.dylib` | 从 [mlx-c](https://github.com/ml-explore/mlx-c) 提交 `3a68346` 源码构建 | mlx-c 把 MLX 版本编进 `mlx_version`，并对 MLX 的 ABI 有要求；与 MLX 0.32.5 编译在一起 |
+| `libmlx.dylib`、`mlx.metallib` | `mlx_metal-0.33.0-py3-none-macosx_15_0_arm64.whl` 的 `mlx/lib/` | Metal 内核在 `mlx.metallib` 里，由 `libmlx.dylib` 从同目录加载；换版本必须同时换 |
+| `libmlxc.dylib` | 从 [mlx-c](https://github.com/ml-explore/mlx-c) 提交 `3a68346` 加 `patches/mlx-c-0.33.0.patch` 源码构建 | mlx-c 把 MLX 版本编进 `mlx_version`，并对 MLX 的 ABI 有要求；与 MLX 0.33.0 编译在一起 |
 
-`mlx` 固定 `MLXVersion = 0.32.5`、`MlxCCommit = 3a68346...`（`mlx/lib.go`）。安装器清单与版本在 `internal/mlxpack`（`assets.go` 与 `pack.go`）；`script/mlx` 只剩参数解析并调用 `setup`/`mlxpack` 的同一实现，`go test ./internal/mlxpack` 交叉核对三处一致，避免只改一处。
+`mlx` 固定 `MLXVersion = 0.33.0`、`MlxCCommit = 3a68346...`，补丁文件是 `script/mlxrt/patches/mlx-c-0.33.0.patch`（`mlx/lib.go`）。安装器清单与版本在 `internal/mlxpack`（`assets.go` 与 `pack.go`）；`script/mlx` 只剩参数解析并调用 `setup`/`mlxpack` 的同一实现，`go test ./internal/mlxpack` 交叉核对三处一致，避免只改一处。
 
 ### 固定清单
 
@@ -743,12 +743,12 @@ TB 内置的 `tingly-infer-mlx` provider 需要经公开 API 服务 MLX 模型�
 
 | 文件 | 大小（字节） | SHA-256 |
 |---|---|---|
-| `mlx-0.32.5-cp312-cp312-macosx_14_0_arm64.whl`（建 venv 用） | 675709 | `d3564cd8286642ce93d74f7a303899c15a45705278766a09c34fa155da4489c4` |
-| `mlx_metal-0.32.5-py3-none-macosx_14_0_arm64.whl` | 45802982 | `c662c3543b9c5da2cbe121269cdf099d14447a48dac2d4d3e96965df3629c787` |
-| ↳ `mlx/lib/libmlx.dylib` → 安装为 `libmlx.dylib` | 21823712 | `2b59923a28080f99d6bff87cf9432f1da5bc641ffab03df6bb8daece764cc2c7` |
-| ↳ `mlx/lib/mlx.metallib` → 安装为 `mlx.metallib` | 153125744 | `ec8ff5107227f9f683f1d61c7940dbfc2a90fb199bf41dce11beb0db5393fca0` |
+| `mlx-0.33.0-cp312-cp312-macosx_15_0_arm64.whl`（建 venv 用） | 688576 | `974ab0b9e187299e15bae3d12faf7978d6980e062e4df0bceb66fdb7981144ce` |
+| `mlx_metal-0.33.0-py3-none-macosx_15_0_arm64.whl` | 46719870 | `fa23fed91f314ab5582aafc3aef731d16b4f0ac311322363fa604817cdbaa193` |
+| ↳ `mlx/lib/libmlx.dylib` → 安装为 `libmlx.dylib` | 22898336 | `c3ac705ffb7eb2a7bd0c916e860447ff55bd1db732117b030a6f53f61f2f4d6e` |
+| ↳ `mlx/lib/mlx.metallib` → 安装为 `mlx.metallib` | 154877232 | `159f137974a8b02b409cc89e2e01936f9f31271d844c80cfefde75acc8f50ec2` |
 
-libmlxc 的构建参数也记录在清单里：`-DCMAKE_BUILD_TYPE=Release`、`-DBUILD_SHARED_LIBS=ON`、`-DMLX_C_BUILD_EXAMPLES=OFF`、`-DMLX_C_USE_SYSTEM_MLX=ON`、`-DMLX_DIR=<venv>/.../mlx/share/cmake/MLX`，由 `script/mlxrt/build.sh` 执行（Ninja 存在时用 Ninja，否则用默认生成器）。选 `cp312` 是因为构建 venv 固定用 Python 3.12；`mlx-metal` 是 `py3-none`，与 Python 版本无关。
+libmlxc 的构建参数也记录在清单里：`-DCMAKE_BUILD_TYPE=Release`、`-DBUILD_SHARED_LIBS=ON`、`-DMLX_C_BUILD_EXAMPLES=OFF`、`-DMLX_C_USE_SYSTEM_MLX=ON`、`-DMLX_DIR=<venv>/.../mlx/share/cmake/MLX`，由 `script/mlxrt/build.sh` 执行（Ninja 存在时用 Ninja，否则用默认生成器）。选 `cp312` 是因为构建 venv 固定用 Python 3.12；`mlx-metal` 是 `py3-none`，与 Python 版本无关。MLX 0.33.0 不再发布 macOS 14 与 Ubuntu 22.04 的预编译轮子：macOS 轮子按 `macosx_15_0`/`26_0`/`27_0` 分三份（后两份的 `mlx.metallib` 更大，约 230 MB），清单固定最保守的 `macosx_15_0`，因此安装需要 macOS 15 及以上。
 
 ### 安装、校验与布局
 
@@ -757,12 +757,12 @@ task mlx:fetch      # 首次安装；已安装且校验通过时直接跳过（s
 task mlx:check      # 校验文件集与摘要，加载两个 dylib，解析绑定用到的全部符号并报告版本
 ```
 
-默认目录是 `lib/mlx/0.32.5/darwin-arm64/`，里面只有 `libmlxc.dylib`、`libmlx.dylib`、`mlx.metallib` 和两个小文件：
+默认目录是 `lib/mlx/0.33.0/darwin-arm64/`，里面只有 `libmlxc.dylib`、`libmlx.dylib`、`mlx.metallib` 和两个小文件：
 
 - `.sha256.json`：文件集与逐文件 SHA-256；校验时重算，任何改动都报错。
-- `install.json`：`{"mlx":"0.32.5","mlxc_commit":"3a68346...","mlxc_source":"build|archive:...|local:...","mlxc_sha256":"..."}`。它本身也计入 receipt，不能单独篡改。
+- `install.json`：`{"mlx":"0.33.0","mlxc_commit":"3a68346...","mlxc_source":"build|archive:...|local:...","mlxc_sha256":"..."}`。它本身也计入 receipt，不能单独篡改。
 
-安装流程与 llama.cpp 相同：先检查 `lib/mlx/0.32.5/.archives/` 里已有的 wheel（大小与 SHA-256 都匹配才复用，可离线），缺的才下载；在临时目录解压、补齐 libmlxc、写 receipt，最后 `rename` 到最终目录。已存在的目录只校验不改写，被改动或版本过期时须手工删除后重新 `fetch`。
+安装流程与 llama.cpp 相同：先检查 `lib/mlx/0.33.0/.archives/` 里已有的 wheel（大小与 SHA-256 都匹配才复用，可离线），缺的才下载；在临时目录解压、补齐 libmlxc、写 receipt，最后 `rename` 到最终目录。已存在的目录只校验不改写，被改动或版本过期时须手工删除后重新 `fetch`。
 
 `MLX_LIB` 仍是显式覆盖。未设置时，统一入口 `task eval ENGINE=mlx`（以及兼容别名 `bench:mlx`）从 `internal/mlxpack` 的固定目录解析安装路径（`internal/mlxpack` 是版本的唯一来源，Taskfile 不再单独写版本号），并在允许拉取时自动运行 `script/mlx` 安装；因此 Mac 上不再需要手传 `MLX_LIB`。`serve:mlx` 将来可以复用同一套解析。路径必须是绝对的，因为 `go test` 以包目录为工作目录。非 macOS 主机仍可用 `MLX_LIB` 指向自己构建的 `libmlxc.so`。
 
@@ -771,7 +771,7 @@ task mlx:check      # 校验文件集与摘要，加载两个 dylib，解析绑�
 清单里的 `mlxc.archive` 目前是 `nil`，所以首次 `task mlx:fetch` 会在本机构建 libmlxc。它需要 macOS arm64、CMake、Xcode command line tools（clang、`install_name_tool`、`codesign`）、git，以及 uv（用固定 wheel 建 Python 3.12 venv）；缺哪个会一次列全。已有 venv 或已有 dylib 时可以跳过对应步骤：
 
 ```sh
-go run ./script/mlx -venv /path/to/venv          # venv 里已装 mlx==0.32.5
+go run ./script/mlx -venv /path/to/venv          # venv 里已装 mlx==0.33.0
 go run ./script/mlx -mlxc /path/libmlxc.dylib    # 用已有构建产物
 ```
 
@@ -783,17 +783,35 @@ go run ./script/mlx -mlxc /path/libmlxc.dylib    # 用已有构建产物
 script/mlxrt/package.sh dist
 ```
 
-它会重新校验 wheel、构建/重签名 libmlxc、加载校验版本，产出 `dist/libmlxc-0.32.5-darwin-arm64.tar.gz` 并打印归档与成员的 SHA-256。把归档上传到发布位置后，把 `size`/`sha256`/`member` 等填进 `internal/mlxpack/assets.go` 的 `mlxc.archive`，安装器就会优先下载固定归档，不再要求 CMake/uv。归档只含 libmlxc，因为另外两半已经由固定 wheel 提供且体量更大（`mlx.metallib` 约 146 MiB）。
+它会重新校验 wheel、构建/重签名 libmlxc、加载校验版本，产出 `dist/libmlxc-0.33.0-darwin-arm64.tar.gz` 并打印归档与成员的 SHA-256。把归档上传到发布位置后，把 `size`/`sha256`/`member` 等填进 `internal/mlxpack/assets.go` 的 `mlxc.archive`，安装器就会优先下载固定归档，不再要求 CMake/uv。归档只含 libmlxc，因为另外两半已经由固定 wheel 提供且体量更大（`mlx.metallib` 约 148 MiB）。
 
 ### 版本一致性
 
 `task mlx:check` 在 macOS 上先用 purego 加载 `libmlx.dylib`，再通过 `mlx.Open` 加载 `libmlxc.dylib` 并解析绑定用到的全部符号，最后读 `mlx_version`。如果 libmlxc 报告的版本与 `install.json`/清单记录的 libmlx 版本不一致（例如手工换了 wheel 里的 dylib），检查失败并提示删除目录后重新 `fetch`，不会带着错配的库继续跑模型。
 
+### MLX 0.32.5 → 0.33.0（2027-01-02）
+
+把固定版本从 MLX 0.32.5（2026-11-25）升到 0.33.0（2026-12-18）。0.33.0 是当前最新发行版；mlx-c 上游主干 `3a68346` 仍固定 0.32.5，MLX 0.33.0 的适配 PR #150 尚未合并，因此固定提交不变，另加 [`script/mlxrt/patches/mlx-c-0.33.0.patch`](../script/mlxrt/patches/mlx-c-0.33.0.patch)（PR #150 的全部三处改动：`quantized_matmul` 的 `global_scale` 传默认值、`gated_delta_update` 的 `state_at`/`intermediate_states` 传默认值、mlx-c 的 CMake 固定 `v0.33.0`）。C API 头文件与导出函数签名不变，Go 绑定无需改调用。
+
+对 Go 图与运行时的影响：
+
+- **签名变化**只涉及 mlx-c 内部对 `mlx::core::quantized_matmul` 与 `mlx::fast::gated_delta_update` 的 C++ 调用；后者绑定未使用，前者新增参数取默认值，量化行为不变（4bit/8bit 量化用例通过）。
+- **数值**：0.33.0 修正 CPU float32 `exp` 的范围约简，并调整 SDPA 全屏蔽行的处理。ops 参考重新生成后只有 5 个 float32 张量末位变化（最大 6e-8），f16/bf16 位模式与索引不变；三个模型的 Python oracle 参考用 0.33.0 重新采集后，贪心序列与 argmax 全部与 0.32.5 相同，但 float16/bf16 logits 在 CPU 上有最多 0.047（float16）与 0.3125（bf16，仍在 4 ULP 内）的差异，top-64 候选的排序/边缘成员随之变化。同一版本下 Go 图与 Python 参考逐值一致（max|Δlogit| = 0，见下），所以参考按固定版本重新采集，容差与判定规则（float32 1e-5、半精度 2 ULP、bf16 4 ULP、贪心/argmax 精确）均未放宽。
+- **发行包**：0.33.0 移除 macOS 14 与 Ubuntu 22.04 预编译轮子，新增 Python 3.11–3.15 轮子；Linux 轮子要求 glibc ≥ 2.39。macOS 轮子按 `macosx_15_0`/`26_0`/`27_0` 提供，清单固定 `macosx_15_0`（最低要求 macOS 15）。
+- **`.mlxfn` 导入**：0.33.0 改为使用当前线程的 stream（#5094）；运行时已不导入 `.mlxfn`，`script/mlxexport` 的导出流水线保留作对照/回退，跨版本文件本来就不兼容。
+
+Linux 验证（本机 x86-64，glibc 2.43，Python 3.14.7，mlx[cpu]==0.33.0 CPU 轮子，mlx-c `3a68346` + 补丁构建的 `libmlxc.so`）：
+
+- `go test ./mlx`：46 个参考用例全部通过（使用 0.33.0 重新生成的 `ops.json`）。
+- `go test ./internal/backend/mlxgo -run TestParity -v`：对照 0.33.0 重新采集的参考，三个模型（Qwen2.5-0.5B-4bit、Qwen3-0.6B-4bit、SmolLM2-135M-8bit）16/16 argmax、16/16 贪心一致，max\|Δlogit\| 全为 **0**；用旧的 0.32.5 参考跑时也通过（最大差 0.046875 / 0.3125，恰好解释了重新采集的原因）。
+- `go test ./internal/backend/mlxgo` 其余用例（引擎、合成目录、tool call、plan/rope/quant 选择）与 `go test ./internal/runtime -run MLX`（含 SmolLM2 真实权重对话）全部通过。
+- `go run ./script/mlx -verify-manifest` 核对 0.33.0 两个 wheel 与两个成员摘要通过；`go test ./internal/mlxpack ./setup ./internal/bundle ./cmd/tingly-infer` 通过。
+
 ### 验证状态
 
-[实测] 在 Linux 上可验证的部分：`go test ./internal/mlxpack` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。
+[实测] 在 Linux 上可验证的部分：`go test ./internal/mlxpack` 覆盖下载与缓存复用、wheel/成员/归档摘要不匹配、损坏安装、过期版本/提交、离线复用与构建回退调用；`go run ./script/mlx -verify-manifest` 从 PyPI 重新下载两个 wheel，逐一核对大小、wheel 摘要与成员摘要并通过。`CGO_ENABLED=0 go test ./...` 与 `go vet ./...` 通过。0.33.0 的 Linux 结果见上一节。
 
-[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.32.5`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。
+[未验证] 本机是 Linux：`task mlx:fetch` 的真实构建（含新补丁在 Apple clang 下编译）、`install_name_tool`/`codesign`、两个 dylib 的动态加载与 `mlx_version` 报告都只能在 Apple Silicon Mac 上验证。首次 Mac 运行应确认 `task mlx:fetch` 完成构建、`task mlx:check` 打印 `mlx 0.33.0`，然后跑一次 `task eval ENGINE=mlx`（或 `task eval ENGINE=mlx DRY_RUN=1` 先看解析计划）。旧的 `lib/mlx/0.32.5/` 目录不会被自动删除，确认 0.33.0 可用后可手工移除。
 
 ## 与图像生成目标的关系
 

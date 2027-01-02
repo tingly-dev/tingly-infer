@@ -2,7 +2,7 @@
 """Generate reference values for mlx tests.
 
 This is CI/conversion-time only: the Go tests read the committed JSON and
-never run Python. It pins the same MLX release as the binding (0.32.5); the
+never run Python. It pins the same MLX release as the binding (0.33.0); the
 values are only meaningful for that version, because op fusion and
 accumulation order can change between releases.
 

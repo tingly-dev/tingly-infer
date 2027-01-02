@@ -23,7 +23,7 @@
 | `llama` | llama.cpp `b13368` | linux/windows amd64/arm64 × cpu/amd/cuda；darwin arm64 × cpu/metal | `<version>/<target>` | 主库 `libllama.so` / `libllama.dylib` / `llama.dll`；上游已停发 darwin-amd64 |
 | `whisper` | whisper.cpp `b5907` | linux amd64/arm64 cpu；windows amd64 cpu | `whisper/<version>/<target>` | macOS 只有静态 XCFramework，需按 `whisperpack.DarwinMessage` 自建 |
 | `sdcpp` | stable-diffusion.cpp `master-1247-bb5af6a` | linux amd64 cpu/amd；darwin arm64 cpu/metal；windows amd64 cpu/amd | `sdcpp/<version>/<target>` | 主库 `libstable-diffusion` 系列 |
-| `mlx` | MLX `0.32.5` / mlx-c `3a68346` | darwin arm64 | `mlx/<version>/darwin-arm64` | `libmlx.dylib`、`mlx.metallib` 来自固定 wheel；`libmlxc.dylib` 从固定提交构建或由调用方提供 |
+| `mlx` | MLX `0.33.0` / mlx-c `3a68346` + 0.33.0 补丁 | darwin arm64（macOS 15+） | `mlx/<version>/darwin-arm64` | `libmlx.dylib`、`mlx.metallib` 来自固定 wheel；`libmlxc.dylib` 从固定提交构建或由调用方提供 |
 
 模型硬件类别到运行时的映射：`speech` → `whisper`，`image` → `sdcpp`，`mlx` → `mlx`，其余 → `llama`。`RuntimePlan.Required` 标记模型不能缺少的运行时：每个模型的运行时都是必需的（2026-12-27 起没有纯 Go 回退，`cpu`/`embedding` 的 `llama` 也不例外）：`Doctor` 把缺失、过期记为错误，`Result.ModelConfig` 在缺少 `llama` 时对所有 GGUF 模型报错，损坏的安装始终报错。`mlx` 条目在 darwin/arm64 以外的主机上，`Plan` 把 MLX 运行时标为不受支持并写入警告，`Ensure` 仍会安装模型文件，但 `Result.ModelConfig` 报错（缺 MLX 运行时）。不带目录条目时仍可用 `PlanRuntime(RuntimeMLX, host)` 与 `EnsureRuntime` 单独安装运行时。
 
@@ -171,7 +171,7 @@ plan, err := setup.Plan(ctx, "mlx-qwen2.5-0.5b", setup.Host{}) // 或 mlx-qwen3-
 res, err := setup.Ensure(ctx, plan, setup.Options{Dir: tbModelDir, Progress: tbProgress})
 cfg, err := res.ModelConfig("tingly-infer-mlx")
 // cfg.Path = <Dir>/models/mlx-qwen2.5-0.5b
-// cfg.Options = infer.CPUOptions{Backend: infer.BackendMLX, Library: <Dir>/lib/mlx/0.32.5/darwin-arm64}
+// cfg.Options = infer.CPUOptions{Backend: infer.BackendMLX, Library: <Dir>/lib/mlx/0.33.0/darwin-arm64}
 m, err := infer.NewManager([]infer.ModelConfig{cfg}, 1)
 res2, err := m.Chat(ctx, "tingly-infer-mlx", msgs, opts, emit)
 ```
@@ -201,7 +201,7 @@ live 测试默认使用 `setup` 的结果，不需要任何环境变量（2026-1
 | `TINGLY_GGUF_FILES` | 以上能解析到的全部 GGUF |
 | `YZMA_LIB`、`LLAMA_LIB` | `lib/b13368/<os>-<arch>-<profile>`，再 `~/.tingly-infer/lib/...`；两者任一显式设置都优先 |
 | `WHISPER_LIB`、`TINGLY_SD_LIB` | `lib/whisper/...`、`lib/sdcpp/...`，再 `~/.tingly-infer/lib/...` |
-| `MLX_LIB` | `lib/mlx/0.32.5/darwin-arm64/libmlxc.dylib`（`task mlx:fetch`），再 `~/.tingly-infer/lib/mlx/...` |
+| `MLX_LIB` | `lib/mlx/0.33.0/darwin-arm64/libmlxc.dylib`（`task mlx:fetch`），再 `~/.tingly-infer/lib/mlx/...` |
 | `MLX_GO_MODELS` | 第一个含目录 MLX 快照的默认 HF 缓存根 |
 
 没有目录条目、仍只认环境变量的：`TINGLY_QWEN_Q4`、`TINGLY_SMOL_Q4`、`TINGLY_QWEN35`、`TINGLY_LORA`（本地转换的适配器）、`TINGLY_INKLING`、`TINGLY_HY_MT`、`TINGLY_COMPLETION`、`TINGLY_WHISPER_MODEL`（asrbench 自己按目录名解析）、`MLX_PERF_*`、`MLX_ORACLE_*`，以及重型基准的开关（`TINGLY_ASR_LIVE`、`TINGLY_EVALPERF_LIVE`、`TINGLY_LIMIT_LIVE`、`TINGLY_STRESS`、`TINGLY_BATCH_LOAD`）。`catalog/mlx_test.go` 属于 `catalog` 包自身，不能导入 `testassets`（循环依赖），仍只认 `MLX_GO_MODELS`。

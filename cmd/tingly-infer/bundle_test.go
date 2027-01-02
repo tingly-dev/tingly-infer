@@ -369,7 +369,7 @@ spec:
 		writeConfig(t, filepath.Join(mlxDir, name), []byte("mlx-"+name))
 	}
 	writeConfig(t, filepath.Join(mlxDir, "install.json"),
-		[]byte(`{"mlx":"0.32.5","mlxc_commit":"abc","mlxc_source":"test","mlxc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
+		[]byte(`{"mlx":"0.33.0","mlxc_commit":"abc","mlxc_source":"test","mlxc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
 	archive := filepath.Join(t.TempDir(), "mlx.tar.gz")
 	if _, err := runBundleCommand(t, func(w io.Writer) error {
 		return runBundleExport([]string{"--config", filepath.Join(root, "service.yaml"), "--mlx-lib", mlxDir, "--out", archive}, w)

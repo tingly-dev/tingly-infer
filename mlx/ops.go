@@ -190,7 +190,7 @@ func (a *Array) Sum(s *Stream, axis int, keepdims bool) (*Array, error) {
 }
 
 // Argmax returns the index of the maximum along axis (uint32 in MLX
-// 0.32.5; read it with Uint32s).
+// 0.33.0; read it with Uint32s).
 func (a *Array) Argmax(s *Stream, axis int, keepdims bool) (*Array, error) {
 	h, err := a.handle()
 	if err != nil {
@@ -211,7 +211,7 @@ func (a *Array) Argmax(s *Stream, axis int, keepdims bool) (*Array, error) {
 }
 
 // ArgPartition returns indices that partition a around kth along axis
-// (uint32 in MLX 0.32.5; read it with Uint32s).
+// (uint32 in MLX 0.33.0; read it with Uint32s).
 // Together with TakeAxis it gives the top-k candidate set for sampling.
 func (a *Array) ArgPartition(s *Stream, kth, axis int) (*Array, error) {
 	h, err := a.handle()

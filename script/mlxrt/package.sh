@@ -9,7 +9,7 @@
 # only carries the half that has no official prebuilt binary, libmlxc.dylib.
 #
 # Needs macOS arm64, CMake, Xcode command line tools, git and uv. Pass
-# MLX_VENV=<venv with mlx==0.32.5> to skip the venv setup, or
+# MLX_VENV=<venv with mlx==0.33.0> to skip the venv setup, or
 # MLX_LIBC=<libmlxc.dylib> to package an existing build.
 set -euo pipefail
 

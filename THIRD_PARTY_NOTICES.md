@@ -37,7 +37,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** Apple Silicon array and model-graph runtime for the experimental MLX engine
 - **License:** MIT ([license text](https://github.com/ml-explore/mlx/blob/main/LICENSE))
 - **Upstream:** [https://github.com/ml-explore/mlx](https://github.com/ml-explore/mlx)
-- **How Infer uses it:** Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.32.5. The default llama.cpp path does not load it.
+- **How Infer uses it:** Reached through mlx-c; the `mlx:fetch` artifacts pin MLX 0.33.0. The default llama.cpp path does not load it.
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ### mlx-c
@@ -45,7 +45,7 @@ The Infer source tree and its release archives do not include compiled native li
 - **Role:** C API that exposes MLX arrays and operations to Go
 - **License:** MIT ([license text](https://github.com/ml-explore/mlx-c/blob/main/LICENSE))
 - **Upstream:** [https://github.com/ml-explore/mlx-c](https://github.com/ml-explore/mlx-c)
-- **How Infer uses it:** `libmlxc` is opened at run time by the `mlx` purego binding; `mlx:fetch` pins mlx-c commit 3a68346.
+- **How Infer uses it:** `libmlxc` is opened at run time by the `mlx` purego binding; `mlx:fetch` pins mlx-c commit 3a68346 with the MLX 0.33.0 patch (upstream PR #150).
 - **Distribution:** Not included as a compiled library in the source tree or release archives; obtained separately at run time.
 
 ## Go modules compiled into Tingly Infer
