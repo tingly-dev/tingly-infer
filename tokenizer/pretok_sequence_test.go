@@ -159,19 +159,20 @@ func TestDeepSeekSplit(t *testing.T) {
 		t.Fatalf("splitDeepSeek = %q, want %q", got, want)
 	}
 
-	// deepseek-llm groups digits through its final \p{N}+ Split instead.
+	// deepseek-llm also splits each digit individually (b13865; b13368 grouped
+	// digits through a final \p{N}+ Split).
 	grouped := &Tokenizer{
 		seqSplits: []*regexp.Regexp{
 			mustRegexp(t, "[\r\n]"),
-			mustRegexp(t, `\s?\p{L}+`),
-			mustRegexp(t, `\s?\p{P}+`),
+			mustRegexp(t, `[A-Za-zµ]+`),
+			mustRegexp(t, `[!-/:-~！-／：-～‘-‟　-。]+`),
 			mustRegexp(t, `\s+$`),
 			mustRegexp(t, `[一-龥ࠀ-一가-퟿]+`),
-			mustRegexp(t, `\p{N}+`),
 		},
+		seqDigits: true,
 	}
 	got = grouped.splitDeepSeek("age 42")
-	want = []string{"age", " ", "42"}
+	want = []string{"age", " ", "4", "2"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("grouped splitDeepSeek = %q, want %q", got, want)
 	}
@@ -305,7 +306,7 @@ func TestGGUFSequencePresets(t *testing.T) {
 		{"olmo", shapeGPT2Original, 0, false, false},
 		{"falcon", shapeFalcon, 1, false, false},
 		{"deepseek-coder", shapeDeepSeek, 4, true, false},
-		{"deepseek-llm", shapeDeepSeek, 6, false, false},
+		{"deepseek-llm", shapeDeepSeek, 5, true, false},
 		{"deepseek-v3", shapeDeepSeek3, 2, false, false},
 	}
 	for _, tc := range cases {

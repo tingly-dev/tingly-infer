@@ -5,8 +5,10 @@ import "regexp"
 // llama.cpp names some multi-stage BPE pre-tokenizers only through
 // tokenizer.ggml.pre. compileSequencePreset returns the compiled stage patterns
 // and whether the pipeline splits each digit individually. The patterns are
-// copied from llama.cpp's llama-vocab.cpp (b13368) for the corresponding
+// copied from llama.cpp's llama-vocab.cpp (b13865) for the corresponding
 // LLAMA_VOCAB_PRE_TYPE so a GGUF checkpoint is tokenized the same way.
+// b13865 changed DEEPSEEK_LLM's final stage from \p{N}+ digit runs to
+// individual digits, matching its Hugging Face pipeline.
 
 // deepseekLLMLetters is llama.cpp's DEEPSEEK_LLM letter class. It is an older
 // explicit-range approximation of Unicode letters, not \p{L}, so it is kept
@@ -31,8 +33,8 @@ func compileSequencePreset(name string) (splits []*regexp.Regexp, individualDigi
 			`\s?[!-/:-~！-／：-～‘-‟　-。]+`,
 			`\s+$`,
 			`[一-龥ࠀ-一가-퟿]+`,
-			`\p{N}+`,
 		}
+		individualDigits = true
 	case "falcon":
 		patterns = []string{`[0-9][0-9][0-9]`}
 	case "deepseek-v3":

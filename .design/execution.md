@@ -168,7 +168,7 @@ llama.cpp 是通用计算路径，纯 Go 只作已支持模型在无动态库时
 
 **背景**　llama 路径经 yzma v1.35.0 调用 libllama，第三方绑定把可用的 llama.cpp 版本锁在它支持的范围；用户决定把依赖转为自持，以测试基线和工具驱动升级。
 
-**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13865 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h` 与 `mtmd-helper.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本，并用 `library: mtmd` 标出必须绑定到 `libmtmd` 的符号。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.3.0-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 176 字节，purego 升级到 v0.11.3（32 个 syscall 槽）。
+**决策**　新增公共包 [llama](../llama/doc.go)（仓库根目录，规则同 [hfcache](../hfcache/doc.go)）。[script/llamagen](../script/llamagen/main.go) 解析固定 b13865 的 `llama.h`、`ggml.h`、`ggml-backend.h`、`mtmd.h` 与 `mtmd-helper.h`，只生成清单声明的子集；[surface.yaml](../llama/surface.yaml) 记录符号签名哈希、按值结构体的字段偏移与大小、枚举值、头文件 SHA-256 和库版本，并用 `library: mtmd` 标出必须绑定到 `libmtmd` 的符号。生成代码用 purego 显式 dlopen 调用方给出的路径，加载时一次性解析全部符号并校验 `llama_version()` 等于清单记录的 `1.3.0-dev`。本 PR 只覆盖文本冒烟（模型与上下文生命周期、分词、批处理、解码、logits、采样链、KV 序列操作、设备枚举），不改现有调用点；迁移经 `internal` 适配器逐步进行。按值结构体最大 200 字节（当前 `llama_context_params`），purego 升级到 v0.11.3（32 个 syscall 槽）。
 
 **影响**　公共包只依赖标准库和 purego，可被外部 Go 模块引用；llama 库路径必须显式给出，不查找系统路径或环境变量（调用后的 GGML 后端注册仍可能读取 `GGML_BACKEND_PATH`）。错误可经 `errors.Is/As` 区分缺符号、版本不符、未加载和已关闭句柄，缺符号时一次列出全部缺失名称。结构布局无法在运行时校验，因此清单记录头文件摘要与布局，换版本必须重新生成并审阅清单 diff。生成器不展开 `#if` 条件分支，所选声明必须位于无条件代码；不翻译联合体、位域、内联函数指针字段或匿名嵌套聚合，选中时直接报错。purego 只在 linux/darwin amd64/arm64 上支持按值结构体，其他平台 `New` 返回 `ErrUnsupportedPlatform`，交叉构建不受影响。本 PR 未迁移调用点，yzma 仍是现网路径。
 

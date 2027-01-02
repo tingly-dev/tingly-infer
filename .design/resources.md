@@ -6,7 +6,7 @@
 
 [llama 适配](../internal/backend/llamacpp/own_kv.go) 为每个显式会话延迟创建一个 context。保存成功 Decode 的 token ID，包括已回送的生成 token。最后一次采样可能尚未回送。每轮重新编码完整历史，取与已解码序列的最长相同前缀，最多保留新输入长度减一。移除后缀再计算最后一个输入位置以刷新 logits。不能局部删除时清空重算，底层报错时废弃会话。采样和工具约束每轮重建。CachedTokens 只记实际跳过的位置。
 
-适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13368 CPU 已验证 Qwen2.5。
+适用 Qwen2.5（含 Q4）、Qwen3、SmolLM。新架构须确认支持回退，Qwen3.5 和 Inkling 未开放。设置 -sessions 1 后按[会话协议](lifecycle.md)显式传句柄。运行 YZMA_LIB 和 TINGLY_QWEN 指向本地库与模型的 `go test -run TestLlamaReuse ./internal/runtime`，核对重复、改写和缩短历史与冷启动输出。b13865 CPU 已验证 Qwen2.5。
 
 ## 按设备预留显存
 
@@ -186,7 +186,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 混合专家模型的大部分权重是路由专家（`blk.N.ffn_{gate,up,down,gate_up}_exps`），每个 token 只读其中几个；注意力、共享专家（`_shexp`）、范数与 KV 每个 token 都读。单卡放不下时，把专家留在主机、其余全部上卡，比按层部分卸载快得多：llama.cpp 的 `--cpu-moe`/`--n-cpu-moe` 就是这么做的，底层是 `tensor_buft_overrides`（张量名正则 → 缓冲类型）。
 
-**绑定**：`surface.yaml` 增加 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 和 `llama_model_tensor_buft_override` 结构体（由 llamagen 生成）。`llama.ModelParams.TensorOverrides` 接收 `{Pattern, Device}`，设备来自同一 `Library.Devices()`，CPU 设备即主机内存（其缓冲类型就是 `ggml_backend_cpu_buffer_type()`，llama.cpp 据此启用 CPU 额外缓冲类型）。LoadModel 构造以 NULL 结尾的数组并在加载期间固定；b13368 只在加载时读取这些规则（`llama_model_loader`），模型构造时只记录“有无覆盖”。
+**绑定**：`surface.yaml` 增加 `ggml_backend_dev_buffer_type`、`llama_max_tensor_buft_overrides` 和 `llama_model_tensor_buft_override` 结构体（由 llamagen 生成）。`llama.ModelParams.TensorOverrides` 接收 `{Pattern, Device}`，设备来自同一 `Library.Devices()`，CPU 设备即主机内存（其缓冲类型就是 `ggml_backend_cpu_buffer_type()`，llama.cpp 据此启用 CPU 额外缓冲类型）。LoadModel 构造以 NULL 结尾的数组并在加载期间固定；b13865 只在加载时读取这些规则（`llama_model_loader`），模型构造时只记录“有无覆盖”。
 
 **配置**：`CPUOptions.CPUExperts`（`-cpu-experts`、`placement.cpuExperts`、`-models` 的 `cpu_experts`）取 -1（全部专家在主机）、N（N 个块的专家在主机）或 0；`CPUOptions.TensorOverrides`（`-override-tensor pattern=device` 可重复、`placement.tensorOverrides`、`tensor_overrides`）是通用的 `-ot`，设备写引擎名或 `CPU`。显式规则排在专家规则前面，先匹配者生效。模式用 Go 正则预检，并拒绝 `(?`、`\A`、`\z`、`\Q`、`\E`、`\p` 等 std::regex 不接受的写法；实测畸形正则只让 llama.cpp 加载失败（`error loading model: Parenthesis is not closed.`），不会终止进程。两者都要求 llama 后端且卸载层数为 -1（与部分卸载合用时主机规则会与 CPU 层重叠，账本无法区分，因此拒绝）；显式规则固定了主机部分，自动选卡只选设备（最多到多卡档），任何设备组清空后都放不下时整体走 CPU；模型没有 `expert_count` 时 `CPUExperts` 在加载前报 ErrUnsupported。
 
@@ -206,7 +206,7 @@ Qwen2.5-0.5B（24 层、2 个 KV 头、64 维）为每 token 12288 字节（f16�
 
 **主设备与输出层**：b13865 的 `main_gpu` 只在 `split_mode=none` 时决定整模型所在的设备（行切分下还放中间结果，tensor 模式忽略）。Infer 把选中的设备列表直接传给 `devices`，单卡时列表只有一张、`MainGPU` 固定为 0，多卡时用 layer/row/tensor，所以不需要单独的主设备选项：要换主设备就换 `-devices` 的顺序或单卡名称。输出层（`output.weight` 与最终范数）计入 `n_gpu_layers`：全部卸载或部分卸载时它先上设备，层切分时落在最后一张卡上（llama.cpp 按 `tensor_split` 把 `n_layer+1` 个位置连续切分）。[逐层估算](#逐层估算)的精确布局已经按此把 `OutputBytes` 记到最后一张卡，大词表模型因此在最后一张卡上占用更多；需要把输出层单独放到别处时可用 `-override-tensor 'output\.weight=CPU'` 之类的通用规则。
 
-**验证**：`TestOwnKVPlacementLive`（以真实 b13368 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
+**验证**：`TestOwnKVPlacementLive`（以真实 b13865 CPU 库的默认上下文参数为底，`offload_kqv` 随选项变化、`op_offload` 不变）、`TestKVPlacementHost`（单卡放不下 KV 时改放主机后整模型上卡，非法组合报错）、`TestKVOnHostCost`。
 
 ## 容量规划
 

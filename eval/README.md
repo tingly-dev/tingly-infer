@@ -664,12 +664,12 @@ task eval:report
 task eval:report -- \
   --files 'eval/baselines/embed.bge-small.*.json' \
   --label before=eval/baselines/embed.bge-small.llama-b13171.json \
-  --label after=eval/baselines/embed.bge-small.llama-b13368.json
+  --label after=eval/baselines/embed.bge-small.llama-b13865.json
 
 # Two chosen quality baselines with clear labels
 task eval:report -- \
-  --files eval/baselines/embed.bge-small.llama-b13368.json,new/embed.json \
-  --label before=eval/baselines/embed.bge-small.llama-b13368.json \
+  --files eval/baselines/embed.bge-small.llama-b13865.json,new/embed.json \
+  --label before=eval/baselines/embed.bge-small.llama-b13865.json \
   --label after=new/text.json
 
 # Per-case pass/fail matrix (union of case ids, "-" when a baseline lacks a case)
@@ -856,13 +856,12 @@ editing old cases to move the score.
 There is no pure-Go engine: every suite needs the llama.cpp or
 stable-diffusion.cpp library (CI and tests without native libraries use the
 vdevice simulator, which is a prediction and never produces quality
-baselines). Committed baselines currently cover llama.cpp for `bge-small`
-(`llama-b13171` and `llama-b13368`), `qwen2.5-0.5b` (LoRA on `llama-b13171`;
-text, json, tools and smoke on `llama-b13368`), `qwen3-0.6b` (thinking,
-`llama-b13368`), `smolvlm-256m`,
-`lfm2-audio` and `glm-ocr` / `qwen3-vl-2b` / `qwen2.5-vl-3b` (`llama-b13171` or
-`llama-b13368`), and stable-diffusion.cpp (`sdcpp-master-1247-bb5af6a`) for
-`sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
+baselines). Committed baselines currently cover llama.cpp `llama-b13865` for
+`bge-small`, `qwen2.5-0.5b` (text, json, tools, smoke and lora), `qwen3-0.6b`
+(thinking), `smolvlm-256m`, `lfm2-audio`, `glm-ocr` and `qwen3-vl-2b` (older
+`llama-b13171` and `llama-b13368` baselines remain alongside them, and
+`ocr.qwen2.5-vl-3b` keeps `llama-b13368`), and stable-diffusion.cpp
+(`sdcpp-master-1247-bb5af6a`) for `sd-turbo`. The `text`, `json`, `tools`, `smoke` and `thinking` baselines were
 first recorded on the removed GoInfer engine and re-recorded on llama.cpp
 `b13368` CPU on 2026-12-28. Text, json and thinking were re-recorded on
 2026-12-29 after the cases were made deterministic (see

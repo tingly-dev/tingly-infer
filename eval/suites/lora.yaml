@@ -3,8 +3,9 @@
 # produce the adapter's sentence. Sentences stop at the first period so each
 # check pins one deterministic clause (temperature 0, seed 42, max_tokens 64).
 #
-# Expected outputs were recorded with llama.cpp b13171, the pinned
-# Qwen2.5-0.5B-Instruct Q8_0 checkpoint and the pinned AstroTrust LoRA GGUF.
+# Expected outputs were recorded with llama.cpp b13171 (re-recorded as
+# llama-b13865 with identical outputs), the pinned Qwen2.5-0.5B-Instruct Q8_0
+# checkpoint and the pinned AstroTrust LoRA GGUF.
 suite: lora
 version: 1
 description: Qwen2.5 LoRA adapter effect and scale-zero equivalence to the base model
